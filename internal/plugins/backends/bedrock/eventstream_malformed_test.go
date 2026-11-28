@@ -48,7 +48,10 @@ func TestBackendMalformedEventHeaderReturnsError(t *testing.T) {
 		t.Fatalf("open stream: %v", err)
 	}
 	_, err = aipapi.Collect(ctx, stream)
-	if err == nil || !strings.Contains(err.Error(), "unknown value type 255") {
-		t.Fatalf("expected unsupported event-header decoding error, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "bedrock: recv stream failed") {
+		t.Fatalf("expected a stream failure for the unsupported event header, got %v", err)
+	}
+	if strings.Contains(err.Error(), "unknown value type 255") {
+		t.Fatal("stream failure rendered raw SDK details")
 	}
 }

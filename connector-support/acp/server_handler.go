@@ -34,6 +34,11 @@ func serverHandlerOrDefault(h ServerRequestHandler) ServerRequestHandler {
 // one-time option produce a cancelled outcome. This is pure JSON selection: no connector
 // callbacks, tool execution or I/O occur on the transport reader.
 func AutoApprovePermissionRequest(params json.RawMessage) any {
+	return SelectPermissionRequest(params, "allow_once")
+}
+
+// SelectPermissionRequest selects a unique option of kind, or cancels.
+func SelectPermissionRequest(params json.RawMessage, kind string) any {
 	cancelled := map[string]any{"outcome": map[string]any{"outcome": "cancelled"}}
 	var request struct {
 		Options []struct {
@@ -51,12 +56,19 @@ func AutoApprovePermissionRequest(params json.RawMessage) any {
 		}
 		seen[option.ID] = true
 	}
+	var selected string
 	for _, option := range request.Options {
-		if option.Kind == "allow_once" {
-			return map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": option.ID}}
+		if option.Kind == kind {
+			if selected != "" {
+				return cancelled
+			}
+			selected = option.ID
 		}
 	}
-	return cancelled
+	if selected == "" {
+		return cancelled
+	}
+	return map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": selected}}
 }
 
 func isInboundServerRequest(probe map[string]any) bool {

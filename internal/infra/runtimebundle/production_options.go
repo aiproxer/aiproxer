@@ -10,6 +10,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	httpcontract "github.com/aiproxer/aiproxer/internal/stdhttp/contract"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/authority"
+	sdkbilling "github.com/aiproxer/aiproxer/pkg/aipsdk/billing"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/economics"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/featurehost"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
@@ -34,7 +35,19 @@ type ProductionOptions struct {
 	// BillingExposureAdmission is the authoritative post-route operational
 	// exposure seam carried by the public binding.
 	BillingExposureAdmission runtimecore.BillingExposureAdmission
-	MeteringRecorder         metering.Recorder
+	// BillingAttemptControl is the optional FS1 attempt-control attachment
+	// carried by the public binding. Nil keeps the legacy/no-FS1 behavior: the
+	// executor never owns a prepared send. A binding that publishes the
+	// attachment reaches the executor through this port unchanged.
+	BillingAttemptControl billingport.AttemptControl
+	// BillingPreparedSendProfile is the optional typed economic-profile
+	// attachment carried by the public binding. It reaches exactly the one
+	// backend instance it names, so that instance's factory can publish the
+	// prepared-send accounting contract. Nil keeps every backend on its legacy
+	// constructor: no declaration and no prepared-send step. This port is
+	// process-owned (captured once at build), so a reload can never broaden it.
+	BillingPreparedSendProfile *sdkbilling.PreparedSendProfile
+	MeteringRecorder           metering.Recorder
 	// MeteringObservationSink is the borrowed atomic observation sink.
 	MeteringObservationSink metering.AtomicObservationSink
 	// MeteringObservationWriterSelection is the carried writer declaration.
@@ -80,6 +93,10 @@ type ProductionOptions struct {
 	// prefix by the standard HTTP layer; the public face is
 	// pkg/aipruntime.AdminMount (mounted by task 4.2).
 	AdminMounts []AdminMount
+	// NativeRoutes are process-owned data-plane route contributions. Reloads
+	// reuse the same snapshot; stdhttp validates claims before each mux build.
+	NativeRoutes     []httpcontract.NativeRoute
+	NativeEnrollment NativeEnrollmentVerifier
 	// RegisterStartupMetrics optionally registers Enterprise collectors on the
 	// process registry once during construction; nil/disabled metrics skip it,
 	// an error aborts startup, and reload never re-runs it.

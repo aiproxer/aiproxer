@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	coremetering "github.com/aiproxer/aiproxer/internal/core/metering"
+	"github.com/aiproxer/aiproxer/internal/plugins/backends/usagecost"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	sdkmetering "github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
 )
@@ -19,6 +20,7 @@ func providerEvidenceDraft(ev aipapi.Event, mapping, sourceKey string) coremeter
 	draft := coremetering.ProviderUsageEvent(ev, mapping, sourceKey)
 	draft.Measures = append(draft.Measures, nativeUsageMeasures(ev.RawUsageJSON)...)
 	draft.Evidence = append(draft.Evidence, nativeUsageEvidence(ev.RawUsageJSON)...)
+	usagecost.AppendCharge(&draft, ev)
 	return draft
 }
 

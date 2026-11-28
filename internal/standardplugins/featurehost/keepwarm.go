@@ -129,16 +129,22 @@ func (l *keepwarmGenerationLifecycle) QuiescePhase() bool { return true }
 // prompt-cache maintenance port, the ledger-owned lifecycle, the deferred
 // metrics swap, and the opaque admin projection. Lifecycle and swap are nil
 // when keep-warm is disabled for the generation.
-func (r *Runtime) keepwarmGenerationPorts(in GenerationInput) (maint runtime.PromptCacheMaintenance, life aipplugin.Lifecycle, swap func(), admin adminkeepwarm.Options, err error) {
-	maint, life, swap, err = r.compileKeepwarm(in)
+func (r *Runtime) keepwarmGenerationPorts(in GenerationInput) (runtime.PromptCacheMaintenance, aipplugin.Lifecycle, func(), adminkeepwarm.Options, error) {
+	maint, life, swap, err := r.compileKeepwarm(in)
 	if err != nil {
 		return nil, nil, nil, adminkeepwarm.Options{}, err
 	}
-	admin, _ = r.KeepwarmAdminProjection()
+	admin, _ := r.KeepwarmAdminProjection()
+	if life == nil {
+		return maint, nil, swap, admin, nil
+	}
+	admin.ReconciliationMounted = func() {
+		life.manager.EnableAccountingReplay(&r.keepwarmAccounting)
+	}
 	return maint, life, swap, admin, nil
 }
 
-func (r *Runtime) compileKeepwarm(in GenerationInput) (runtime.PromptCacheMaintenance, aipplugin.Lifecycle, func(), error) {
+func (r *Runtime) compileKeepwarm(in GenerationInput) (runtime.PromptCacheMaintenance, *keepwarmGenerationLifecycle, func(), error) {
 	if r == nil {
 		return nil, nil, nil, nil
 	}
@@ -216,18 +222,25 @@ func (r *Runtime) compileKeepwarm(in GenerationInput) (runtime.PromptCacheMainte
 }
 
 // keepwarmAccountingHooks adapts the neutral provider-maintenance observer into
-// the keep-warm renewal hook. A delivery failure returns through the existing
-// hook error path unchanged (the manager's bounded retry and accounting_error
-// metric are untouched) and is additionally logged with bounded context
-// (operation/backend/model, never token amounts or payloads), so a failed
-// persistence is observable and never mistaken for successful accounting.
+// the keep-warm renewal hook. An ambiguous provider call is recorded without
+// quantities, using the same operation identity as a known-usage delivery.
 func keepwarmAccountingHooks(observer billingport.ProviderMaintenanceUsageObserver, log *slog.Logger) keepwarm.Hooks {
 	if observer == nil {
 		return keepwarm.Hooks{}
 	}
 	return keepwarm.Hooks{
 		Accounting: func(ctx context.Context, record keepwarm.RenewalRecord) error {
-			if record.Accounting == nil {
+			var evidence billingport.ProviderMaintenanceEvidence
+			switch {
+			case record.Accounting != nil:
+				evidence = maintenanceEvidence(*record.Accounting, record.OperationID)
+			case record.UsageUnknown:
+				evidence = billingport.ProviderMaintenanceEvidence{
+					Source:    billingport.ProviderMaintenanceSourceUnavailable,
+					Authority: billingport.ProviderMaintenanceAuthorityUnavailable,
+					DedupeKey: record.OperationID,
+				}
+			default:
 				return nil
 			}
 			err := observer.ObserveProviderMaintenance(ctx, billingport.ProviderMaintenanceUsage{
@@ -237,7 +250,7 @@ func keepwarmAccountingHooks(observer billingport.ProviderMaintenanceUsageObserv
 				BackendID:   record.BackendID,
 				ModelID:     record.ModelID,
 				RecordedAt:  time.Now().UTC(),
-				Evidence:    maintenanceEvidence(*record.Accounting, record.OperationID),
+				Evidence:    evidence,
 			})
 			if err != nil && log != nil {
 				// Stable accounting-failure category only: the public observer
@@ -257,12 +270,12 @@ func keepwarmAccountingHooks(observer billingport.ProviderMaintenanceUsageObserv
 // maintenanceAccountingLogReason returns a stable, constant diagnostic
 // category for an observer failure without echoing the untrusted message.
 func maintenanceAccountingLogReason(err error) string {
-	switch {
-	case err == nil:
+	switch err {
+	case nil:
 		return ""
-	case errors.Is(err, context.Canceled):
+	case context.Canceled:
 		return "canceled"
-	case errors.Is(err, context.DeadlineExceeded):
+	case context.DeadlineExceeded:
 		return "deadline_exceeded"
 	default:
 		return "accounting_failed"

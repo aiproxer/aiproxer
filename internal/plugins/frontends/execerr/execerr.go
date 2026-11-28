@@ -7,10 +7,12 @@ import (
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/core/billingport"
+	"github.com/aiproxer/aiproxer/internal/core/execbackend"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/core/runtime"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/sessionwire"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	sdkbilling "github.com/aiproxer/aiproxer/pkg/aipsdk/billing"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/prerequest"
 )
 
@@ -44,6 +46,10 @@ const ClientRejectWireMessage = "request rejected"
 // spendable/account billing denials (HTTP 429). Credit and journal types stay
 // out of aipapi; classification uses billing sentinels only.
 const InsufficientCreditWireMessage = "insufficient credit"
+
+// SpendLimitExceededWireMessage is the stable client-safe wire message for a
+// scoped spend-limit refusal. It names no scope value, account, or tenant.
+const SpendLimitExceededWireMessage = "spend limit exceeded"
 
 // Mandatory-buffering wire messages. They are the stable client-safe messages for a
 // completed tool call the tool-call assembler refused closed because a finalizer
@@ -88,6 +94,11 @@ const (
 // authorization store cannot complete admission (HTTP 503).
 const BillingUnavailableWireMessage = "billing unavailable"
 
+// IngressCountUnavailableWireMessage is the stable client-safe wire message for
+// a strict accounting refusal: the ingress token count could not be measured.
+// It names no tokenizer detail, part kind, prompt content, or budget value.
+const IngressCountUnavailableWireMessage = "token accounting unavailable"
+
 // BackendUnavailableWireMessage is the stable client-safe wire message when no
 // candidate can serve the request (a hard capability rejection or a backend
 // open that returned no stream, neither a client-shape reject, HTTP 502). It
@@ -113,6 +124,11 @@ const (
 	KindPolicyMalformed
 	// KindBillingDenied is a pre-Open spendable or account-not-ready denial.
 	KindBillingDenied
+	// KindSpendLimitDenied is a pre-Open scoped spend-limit refusal. It is
+	// distinct from KindBillingDenied so a frontend can render its
+	// protocol-legal payment-required status instead of the generic
+	// insufficient-credit category.
+	KindSpendLimitDenied
 	// KindBillingUnavailable is an authorization-store failure during admission.
 	KindBillingUnavailable
 	// KindBackendUnavailable is no candidate could serve the request: a hard
@@ -122,6 +138,14 @@ const (
 	// it maps to 502 like the openresponses backend_unavailable mapping for
 	// the same predicate.
 	KindBackendUnavailable
+	// KindIngressCountUnavailable is a strict (accounting.preflight.mode:
+	// required) refusal of a request whose frontend-ingress token count could
+	// not be produced. The request was not malformed and no backend failed: an
+	// accounting measurement was unavailable, so the honest answer is a
+	// retryable 503 instead of the generic 500 internal error.
+	KindIngressCountUnavailable
+	KindBackendRateLimited
+	KindModelNotFound
 )
 
 type Outcome struct {
@@ -142,6 +166,30 @@ type Outcome struct {
 func ClassifyExecute(err error) Outcome {
 	if err == nil {
 		return Outcome{Kind: KindInternalError, Status: http.StatusInternalServerError, Message: UnknownExecuteErrorMessage, Err: nil}
+	}
+	if missing, ok := errors.AsType[*routing.ModelNotFoundError](err); ok {
+		return Outcome{Kind: KindModelNotFound, Status: http.StatusNotFound, Message: missing.Error(), Err: err}
+	}
+	// Financial identities precede generic wrapped causes. Never render the
+	// denial's code, diagnostic chain or optional account facts on the wire.
+	switch {
+	case errors.Is(err, sdkbilling.ErrInsufficientFunds), errors.Is(err, sdkbilling.ErrAccountFrozen):
+		return Outcome{Kind: KindBillingDenied, Status: http.StatusTooManyRequests, Message: InsufficientCreditWireMessage, Err: err}
+	case errors.Is(err, sdkbilling.ErrAccountingUnavailable):
+		return Outcome{Kind: KindBillingUnavailable, Status: http.StatusServiceUnavailable, Message: BillingUnavailableWireMessage, Err: err}
+	case errors.Is(err, sdkbilling.ErrSpendLimitExceeded):
+		return Outcome{Kind: KindSpendLimitDenied, Status: http.StatusPaymentRequired, Message: SpendLimitExceededWireMessage, Err: err}
+	case errors.Is(err, sdkbilling.ErrUnsupportedEconomics):
+		return Outcome{Kind: KindClientReject, Status: http.StatusBadRequest, Message: "unsupported economics", Err: err}
+	}
+	if errors.Is(err, execbackend.ErrResourceExhausted) {
+		return Outcome{Kind: KindBackendRateLimited, Status: http.StatusTooManyRequests, Message: execbackend.ErrResourceExhausted.Error(), Err: err}
+	}
+	if errors.Is(err, execbackend.ErrUpstreamPermissionDenied) {
+		return Outcome{Kind: KindClientReject, Status: http.StatusForbidden, Message: execbackend.ErrUpstreamPermissionDenied.Error(), Err: err}
+	}
+	if errors.Is(err, execbackend.ErrUpstreamAuthentication) {
+		return Outcome{Kind: KindBackendUnavailable, Status: http.StatusBadGateway, Message: execbackend.ErrUpstreamAuthentication.Error(), Err: err}
 	}
 	if aipapi.IsSessionDenial(err) {
 		code := aipapi.SessionDenialPublicCode(err)
@@ -248,6 +296,9 @@ func ClassifyExecute(err error) Outcome {
 			}
 		}
 		return Outcome{Kind: KindClientReject, Status: http.StatusForbidden, Message: msg, Err: err}
+	}
+	if runtime.IsIngressCountUnavailable(err) {
+		return Outcome{Kind: KindIngressCountUnavailable, Status: http.StatusServiceUnavailable, Message: IngressCountUnavailableWireMessage, Err: err}
 	}
 	if aipapi.IsAllCandidatesContextLimitExceeded(err) {
 		return Outcome{

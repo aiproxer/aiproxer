@@ -261,7 +261,7 @@ func TestConfigure_UncertifiedInstalledAdapterNeverExecutes(t *testing.T) {
 	}
 }
 
-func TestService_UnknownModelAndMissingWorkspaceNeverSpawn(t *testing.T) {
+func TestService_UnknownModelNeverSpawnsAndMissingWorkspaceUsesPrivateFallback(t *testing.T) {
 	svc, adapter, _, _ := serviceFixture(t, "api_key")
 	inst := configureFixture(t, svc, "api_key")
 	call := turnCall()
@@ -279,9 +279,13 @@ func TestService_UnknownModelAndMissingWorkspaceNeverSpawn(t *testing.T) {
 	if !ok {
 		t.Fatalf("configured instance type: %T", withoutDefault)
 	}
-	_, err = configured.eng.Open(t.Context(), turnCall())
-	if err == nil || adapter.starts != 0 {
-		t.Fatal("missing explicit workspace spawned")
+	stream, err := configured.eng.Open(t.Context(), turnCall())
+	if err != nil {
+		t.Fatalf("no-hint turn: %v", err)
+	}
+	consume(t, stream)
+	if want := configured.eng.turnWorkspace.DefaultDir; want == "" || !slices.Contains(adapter.workspaces, want) {
+		t.Fatalf("no-hint turn did not start in its private default: %v", adapter.workspaces)
 	}
 }
 
@@ -530,8 +534,8 @@ func TestService_DiscoveryCancellationRemovesOwnedWorkspaceAndRoot(t *testing.T)
 		t.Fatal("owned discovery workspace survived")
 	}
 	entries, err = os.ReadDir(inst.eng.stateDir)
-	if err != nil || len(entries) != 0 {
-		t.Fatal("cancelled discovery root survived")
+	if err != nil || len(entries) != 1 || entries[0].Name() != "workspace" {
+		t.Fatal("cancelled discovery leaked state outside the independent turn workspace")
 	}
 	if inst.eng.spec.ResolveModel("") != "" {
 		t.Fatal("cancelled discovery fabricated snapshot")

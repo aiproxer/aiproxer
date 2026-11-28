@@ -30,10 +30,24 @@ type SessionUpdateMapperOptions struct {
 	// RetainRPCError opts into structured terminal errors for local classification.
 	// Raw provider messages/data are not retained. Default mapping is unchanged.
 	RetainRPCError bool
+	// SuppressContextOccupancyUsage drops usage_update notifications instead of
+	// reporting their used counter as provider-billable total tokens. ACP
+	// defines used/size as current context occupancy, not per-turn inference
+	// usage; connectors that cannot prove request-level counters opt in here.
+	SuppressContextOccupancyUsage bool
+	// TerminalResultError rejects a correlated prompt result before emitting success.
+	TerminalResultError   func(result map[string]any) error
+	TerminalRPCError      func(*RPCError) error
+	MapStopReason         bool
+	SuppressTerminalUsage bool
 }
 
 func mergeMapperOptions(cfg Config) SessionUpdateMapperOptions {
-	return cfg.SessionUpdate
+	mapper := cfg.SessionUpdate
+	if mapper.ToolSink == nil {
+		mapper.ToolSink = newToolSummarySink(nil, true)
+	}
+	return mapper
 }
 
 func textFromACPContent(content map[string]any) string {
@@ -101,6 +115,9 @@ func mapSessionUpdateToEvents(ctx context.Context, o SessionUpdateMapperOptions,
 		return []aipapi.Event{{Kind: aipapi.EventWarning, WarningCode: "acp_mode", WarningMessage: strings.TrimSpace(line)}}, nil
 
 	case acpSessionUpdateUsage:
+		if o.SuppressContextOccupancyUsage {
+			return nil, nil
+		}
 		if ev, ok := mapUsageUpdateToEvent(upd); ok {
 			return []aipapi.Event{ev}, nil
 		}
@@ -108,10 +125,7 @@ func mapSessionUpdateToEvents(ctx context.Context, o SessionUpdateMapperOptions,
 
 	case acpToolCall, acpToolCallUpdate:
 		if o.ToolSink != nil {
-			evs, err := o.ToolSink.HandleToolUpdate(ctx, kind, upd)
-			if err != nil || len(evs) > 0 {
-				return evs, err
-			}
+			return o.ToolSink.HandleToolUpdate(ctx, kind, upd)
 		}
 		return []aipapi.Event{{
 			Kind:           aipapi.EventWarning,
@@ -225,14 +239,21 @@ func parseNDJSONLine(ctx context.Context, o SessionUpdateMapperOptions, line str
 	}
 
 	if errObj, ok := probe["error"].(map[string]any); ok && probe["method"] == nil {
-		if o.RetainRPCError {
+		if o.TerminalRPCError != nil && !jsonRPCIDEqual(probe["id"], promptRPCID) {
+			return nil, nil
+		}
+		if o.RetainRPCError || o.TerminalRPCError != nil {
 			var response struct {
 				Error *rpcErrorBody `json:"error"`
 			}
 			if err := json.Unmarshal([]byte(line), &response); err != nil {
 				return nil, err
 			}
-			return nil, &RPCError{Method: "session/prompt", Code: int64(response.Error.Code), ErrorKind: errorKindFromBody(response.Error)}
+			rpc := &RPCError{Method: "session/prompt", Code: int64(response.Error.Code), ErrorKind: errorKindFromBody(response.Error)}
+			if o.TerminalRPCError != nil {
+				return nil, o.TerminalRPCError(rpc)
+			}
+			return nil, rpc
 		}
 		return []aipapi.Event{
 			{Kind: aipapi.EventError, ErrorMessage: formatACPError(errObj)},
@@ -278,11 +299,44 @@ func parseNDJSONLine(ctx context.Context, o SessionUpdateMapperOptions, line str
 	}
 
 	if result, ok := probe["result"].(map[string]any); ok {
-		if usage, ok := mapPromptResultUsage(result); ok {
-			return []aipapi.Event{usage, {Kind: aipapi.EventResponseFinished}}, nil
+		if o.TerminalResultError != nil {
+			if err := o.TerminalResultError(result); err != nil {
+				return nil, err
+			}
 		}
-		return []aipapi.Event{{Kind: aipapi.EventResponseFinished}}, nil
+		finish := aipapi.Event{Kind: aipapi.EventResponseFinished}
+		if o.MapStopReason {
+			finish.FinishReason = canonicalStopReason(result)
+		}
+		if !o.SuppressTerminalUsage {
+			if usage, ok := mapPromptResultUsage(result); ok {
+				return []aipapi.Event{usage, finish}, nil
+			}
+		}
+		return []aipapi.Event{finish}, nil
 	}
 
 	return nil, nil
+}
+
+// canonicalStopReason maps the ACP terminal stopReason onto the canonical
+// finish taxonomy. Unknown reasons pass through trimmed so vendor detail is
+// never silently discarded; an absent reason stays empty and leaves the
+// existing frontend inference unchanged.
+func canonicalStopReason(result map[string]any) string {
+	raw, _ := result["stopReason"].(string)
+	switch reason := strings.ToLower(strings.TrimSpace(raw)); reason {
+	case "":
+		return ""
+	case "end_turn":
+		return "stop"
+	case "max_tokens", "max_turn_requests":
+		return "length"
+	case "refusal":
+		return "content_filter"
+	case "cancelled":
+		return "cancelled"
+	default:
+		return strings.TrimSpace(raw)
+	}
 }

@@ -9,8 +9,7 @@ import (
 	aipstate "github.com/aiproxer/aiproxer/pkg/aipsdk/state"
 )
 
-// NewBranchCoordinator constructs the process-owned coordinator.
-func NewBranchCoordinator(ctx context.Context, cfg Config) (*BranchCoordinator, error) {
+func (cfg Config) withDefaults() Config {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
@@ -29,7 +28,52 @@ func NewBranchCoordinator(ctx context.Context, cfg Config) (*BranchCoordinator, 
 	if cfg.MaxSourceBytes <= 0 {
 		cfg.MaxSourceBytes = DefaultMaxSourceBytes
 	}
-	c := &BranchCoordinator{
+	return cfg
+}
+
+// NewBranchCoordinator constructs the process-owned coordinator.
+func NewBranchCoordinator(ctx context.Context, cfg Config) (*BranchCoordinator, error) {
+	c := branchCoordinator(cfg)
+	c.entries = make(map[string]branchEntry)
+	if err := c.load(ctx); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// ExactStateLookup reads one value and its absolute deadline from the paired store.
+type ExactStateLookup func(context.Context, aipstate.Scope, string, string, any) (bool, time.Time, error)
+
+// NewSelectedBranchCoordinator opens the selected registry under exclusive ownership.
+// A successful v1 switch relinquishes the old writer even if the caller stops afterward.
+func NewSelectedBranchCoordinator(ctx context.Context, cfg Config, lookup ExactStateLookup) (*BranchCoordinator, error) {
+	if lookup == nil {
+		return nil, fmt.Errorf("%w: missing exact selector lookup", ErrInvalidState)
+	}
+	readExact := func(ctx context.Context, out any) (bool, time.Time, error) {
+		return lookup(ctx, aipstate.ScopeGlobal, stateNamespace, stateKey, out)
+	}
+	return newRegistryCoordinator(ctx, cfg, readExact, true)
+}
+
+// NewV2BranchCoordinator exclusively opens the selected v2 registry in the paired store.
+func NewV2BranchCoordinator(ctx context.Context, cfg Config, readExact func(context.Context, any) (bool, time.Time, error)) (*BranchCoordinator, error) {
+	return newRegistryCoordinator(ctx, cfg, readExact, false)
+}
+
+func newRegistryCoordinator(ctx context.Context, cfg Config, readExact func(context.Context, any) (bool, time.Time, error), importLegacy bool) (*BranchCoordinator, error) {
+	selected, err := readSelectedRegistry(ctx, cfg, readExact, importLegacy)
+	if err != nil {
+		return nil, err
+	}
+	c := branchCoordinator(cfg)
+	c.registry = newBranchRegistry(cfg, selected)
+	return c, nil
+}
+
+func branchCoordinator(cfg Config) *BranchCoordinator {
+	cfg = cfg.withDefaults()
+	return &BranchCoordinator{
 		store:             cfg.Store,
 		now:               cfg.Now,
 		maxEntries:        cfg.MaxEntries,
@@ -37,12 +81,7 @@ func NewBranchCoordinator(ctx context.Context, cfg Config) (*BranchCoordinator, 
 		ttl:               cfg.TTL,
 		maxCapsuleBytes:   cfg.MaxCapsuleBytes,
 		maxSourceBytes:    cfg.MaxSourceBytes,
-		entries:           make(map[string]branchEntry),
 	}
-	if err := c.load(ctx); err != nil {
-		return nil, err
-	}
-	return c, nil
 }
 
 func (c *BranchCoordinator) load(ctx context.Context) error {
@@ -68,6 +107,8 @@ func (c *BranchCoordinator) load(ctx context.Context) error {
 			entry.ExpiresAt = c.now().Add(c.ttl)
 		}
 		if entry.ExpiresAt.After(c.now()) {
+			c.lastIncarnation++
+			entry.incarnation = c.lastIncarnation
 			c.entries[entry.Key.Binding()] = cloneBranchEntry(entry)
 		}
 	}
@@ -110,62 +151,92 @@ func (c *BranchCoordinator) cloneEntriesLocked() map[string]branchEntry {
 // Capture records the parent branch before detached child creation. It is
 // idempotent for an existing non-expired branch.
 func (c *BranchCoordinator) Capture(ctx context.Context, key BranchKey) (string, error) {
+	captured, err := c.CaptureBranch(ctx, key)
+	return captured.Binding(), err
+}
+
+// CaptureBranch records the trusted key and returns authority for its exact incarnation.
+func (c *BranchCoordinator) CaptureBranch(ctx context.Context, key BranchKey) (CapturedBranch, error) {
 	if c == nil {
-		return "", ErrBranchNotFound
+		return CapturedBranch{}, ErrBranchNotFound
+	}
+	if c.registry != nil {
+		handle, err := c.registry.capture(ctx, key)
+		if err != nil {
+			return CapturedBranch{}, err
+		}
+		return CapturedBranch{owner: c, key: normalizeBranchKey(key), target: handle}, nil
 	}
 	binding, err := BranchBinding(key)
 	if err != nil {
-		return "", err
+		return CapturedBranch{}, err
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.cleanupLocked(c.now())
 	if entry, ok := c.entries[binding]; ok {
-		return entry.Key.Binding(), nil
+		return CapturedBranch{owner: c, key: entry.Key, incarnation: entry.incarnation}, nil
 	}
 	if len(c.entries) >= c.maxEntries {
-		return "", ErrBranchLimit
+		return CapturedBranch{}, ErrBranchLimit
 	}
 	now := c.now()
+	c.lastIncarnation++
+	entry := branchEntry{
+		Key: normalizeBranchKey(key), State: BranchState{UpdatedAt: now},
+		ExpiresAt: now.Add(c.ttl), incarnation: c.lastIncarnation,
+	}
 	next := c.cloneEntriesLocked()
-	next[binding] = branchEntry{Key: normalizeBranchKey(key), State: BranchState{UpdatedAt: now}, ExpiresAt: now.Add(c.ttl)}
+	next[binding] = entry
 	if err := c.persist(ctx, next); err != nil {
-		return "", fmt.Errorf("compactioncontinuity: persist capture: %w", err)
+		return CapturedBranch{}, fmt.Errorf("compactioncontinuity: persist capture: %w", err)
 	}
 	c.entries = next
-	return binding, nil
+	return CapturedBranch{owner: c, key: entry.Key, incarnation: entry.incarnation}, nil
 }
 
 // Snapshot returns a defensive copy of state for the captured parent branch.
-func (c *BranchCoordinator) Snapshot(_ context.Context, key BranchKey) (BranchState, bool, error) {
+func (c *BranchCoordinator) Snapshot(_ context.Context, branch BranchSelector) (BranchState, bool, error) {
 	if c == nil {
 		return BranchState{}, false, ErrBranchNotFound
 	}
-	binding, err := BranchBinding(key)
+	captured := branch.branchCapture()
+	binding, err := BranchBinding(captured.key)
 	if err != nil {
 		return BranchState{}, false, err
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.cleanupLocked(c.now())
-	entry, ok := c.entries[binding]
-	if !ok {
-		return BranchState{}, false, nil
-	}
-	return cloneBranchState(entry.State), true, nil
+	return c.lookupState(captured, binding)
 }
 
 // Retire removes a branch and its pending state, used for explicit reset/new
 // A-leg replacement. It does not cancel external background work.
-func (c *BranchCoordinator) Retire(ctx context.Context, key BranchKey) error {
-	binding, err := BranchBinding(key)
+func (c *BranchCoordinator) Retire(ctx context.Context, branch BranchSelector) error {
+	captured := branch.branchCapture()
+	binding, err := BranchBinding(captured.key)
 	if err != nil {
+		return err
+	}
+	if captured.owner != nil && captured.owner != c {
+		return ErrStaleBranchCapture
+	}
+	if c.registry != nil {
+		err := c.registry.retire(ctx, c.targetCapture(captured, binding))
+		if missingRegistryTarget(err) {
+			if captured.owner != nil {
+				return ErrStaleBranchCapture
+			}
+			return nil
+		}
 		return err
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.cleanupLocked(c.now())
-	if _, ok := c.entries[binding]; !ok {
+	entry, ok := c.entries[binding]
+	if captured.owner != nil && (!ok || entry.incarnation != captured.incarnation) {
+		return ErrStaleBranchCapture
+	}
+	if !ok {
 		return nil
 	}
 	next := c.cloneEntriesLocked()
@@ -175,4 +246,116 @@ func (c *BranchCoordinator) Retire(ctx context.Context, key BranchKey) error {
 	}
 	c.entries = next
 	return nil
+}
+
+// Each operation selects the same change for both formats. A v2 coordinator
+// only publishes it through the captured target's slot transaction.
+func (c *BranchCoordinator) mutate(ctx context.Context, captured CapturedBranch, binding, operation string, missing error, change func(*BranchState) (bool, error)) (BranchState, error) {
+	if captured.owner != nil && captured.owner != c {
+		return BranchState{}, ErrStaleBranchCapture
+	}
+	apply := func(entry *branchEntry) (bool, error) {
+		changed, err := change(&entry.State)
+		if changed && err == nil {
+			entry.State.UpdatedAt = c.now()
+			entry.ExpiresAt = entry.State.UpdatedAt.Add(c.ttl)
+		}
+		return changed, err
+	}
+	if c.registry != nil {
+		entry, err := c.registry.change(ctx, c.targetCapture(captured, binding), apply)
+		if missingRegistryTarget(err) {
+			if captured.owner != nil {
+				return BranchState{}, ErrStaleBranchCapture
+			}
+			return BranchState{}, missing
+		}
+		return entry.State, err
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.cleanupLocked(c.now())
+	entry, ok := c.entries[binding]
+	if captured.owner != nil && (!ok || entry.incarnation != captured.incarnation) {
+		return BranchState{}, ErrStaleBranchCapture
+	}
+	if !ok {
+		return BranchState{}, missing
+	}
+	hadIntent := entry.State.PendingPreviewIntent != nil
+	changed, err := apply(&entry)
+	if err != nil {
+		return BranchState{}, err
+	}
+	if !changed {
+		return cloneBranchState(entry.State), nil
+	}
+	if !hadIntent && entry.State.PendingPreviewIntent != nil && c.previewIntentCountLocked() >= c.maxPreviewIntents {
+		return BranchState{}, ErrPreviewIntentLimit
+	}
+	next := c.cloneEntriesLocked()
+	next[binding] = entry
+	if err := c.persist(ctx, next); err != nil {
+		return BranchState{}, fmt.Errorf("compactioncontinuity: persist %s: %w", operation, err)
+	}
+	c.entries = next
+	return cloneBranchState(entry.State), nil
+}
+
+func (c *BranchCoordinator) lookupState(captured CapturedBranch, binding string) (BranchState, bool, error) {
+	if captured.owner != nil && captured.owner != c {
+		return BranchState{}, false, ErrStaleBranchCapture
+	}
+	if c.registry != nil {
+		entry, err := c.registry.snapshot(c.targetCapture(captured, binding))
+		if captured.owner != nil && missingRegistryTarget(err) {
+			return BranchState{}, false, ErrStaleBranchCapture
+		}
+		return entry.State, err == nil, nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.cleanupLocked(c.now())
+	entry, ok := c.entries[binding]
+	if captured.owner != nil && (!ok || entry.incarnation != captured.incarnation) {
+		return BranchState{}, false, ErrStaleBranchCapture
+	}
+	return cloneBranchState(entry.State), ok, nil
+}
+
+func (c *BranchCoordinator) targetCapture(captured CapturedBranch, binding string) branchCapture {
+	if captured.owner != nil {
+		return captured.target
+	}
+	return c.registry.currentHandle(binding)
+}
+
+// WithCurrentCapture runs the bounded retained-job disposal only while its
+// captured branch still has authority. The callback must not call the coordinator.
+func (c *BranchCoordinator) WithCurrentCapture(captured CapturedBranch, dispose func()) error {
+	if c == nil || captured.owner != c {
+		return ErrStaleBranchCapture
+	}
+	if c.registry != nil {
+		target, err := c.registry.lockTarget(captured.target, true)
+		if err != nil {
+			return ErrStaleBranchCapture
+		}
+		defer c.registry.unlockWrite(target)
+		dispose()
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry, ok := c.entries[captured.Binding()]
+	if !ok || entry.incarnation != captured.incarnation || !entry.ExpiresAt.After(c.now()) {
+		return ErrStaleBranchCapture
+	}
+	dispose()
+	return nil
+}
+
+func missingRegistryTarget(err error) bool {
+	return err == ErrBranchNotFound || err == ErrBranchMismatch
 }

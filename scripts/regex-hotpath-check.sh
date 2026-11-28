@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Fail if regexp.MustCompile / regexp.Compile appears in hot-path packages without
 # an entry in regex-hotpath-allowlist.txt. Run from repository root.
-# Requires ripgrep (rg); if missing, skips (same pattern as check-adhoc-goroutines.sh).
+# Uses ripgrep (rg) when available.
 
 set -euo pipefail
 

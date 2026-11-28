@@ -118,7 +118,7 @@ func TestProxyMemoryFrozenReplay_PostgresDirect(t *testing.T) {
 
 	// ---- process 1: publish V1, freeze it on the authoritative first turn ----
 	registry1 := prometheus.NewRegistry()
-	rt1, continuityDB1, continuity1 := proxyMemoryReplayProcess(t, ctx, scopedDSN, schema, registry1)
+	rt1, continuityDB1, continuity1 := proxyMemoryReplayProcess(ctx, t, scopedDSN, schema, registry1)
 	out1, captureLife1 := proxyMemoryReplayCompile(t, rt1, clock)
 	require.NoError(t, captureLife1.Start(ctx))
 	t.Cleanup(func() {
@@ -231,7 +231,7 @@ func TestProxyMemoryFrozenReplay_PostgresDirect(t *testing.T) {
 	require.NoError(t, observerDB1.Close())
 
 	registry3 := prometheus.NewRegistry()
-	rt3, continuityDB3, _ := proxyMemoryReplayProcess(t, ctx, scopedDSN, schema, registry3)
+	rt3, continuityDB3, _ := proxyMemoryReplayProcess(ctx, t, scopedDSN, schema, registry3)
 	out3, captureLife3 := proxyMemoryReplayCompile(t, rt3, clock)
 	require.NoError(t, captureLife3.Start(ctx))
 	t.Cleanup(func() {
@@ -330,7 +330,7 @@ func TestProxyMemoryFrozenReplay_PostgresDirect(t *testing.T) {
 // proxyMemoryReplayProcess builds one real featurehost process the way the
 // composition root does on PostgreSQL: the continuity pool plus the production
 // isolated-feature-database opener, so the memory store owns its own pool.
-func proxyMemoryReplayProcess(t *testing.T, ctx context.Context, scopedDSN, schema string, registry *prometheus.Registry) (*Runtime, *bun.DB, *continuitybunstore.Store) {
+func proxyMemoryReplayProcess(ctx context.Context, t *testing.T, scopedDSN, schema string, registry *prometheus.Registry) (*Runtime, *bun.DB, *continuitybunstore.Store) {
 	t.Helper()
 	continuityDB := proxyMemoryPostgresPool(t, scopedDSN, schema, "continuity", 8)
 	continuity, err := continuitybunstore.NewWithContext(ctx, continuityDB)

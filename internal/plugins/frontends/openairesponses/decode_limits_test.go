@@ -45,7 +45,7 @@ func TestDecodeCreate_limits(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			_, err := openairesponses.DecodeCreateRequest([]byte(tt.body), openairesponses.DecodeOptions{RouteSelector: "stub:m"})
+			_, err := openairesponses.DecodeCreateRequest([]byte(tt.body), openairesponses.DecodeOptions{RouteSelector: "stub:m", AllowBodySessionMetadata: true})
 			if err == nil {
 				t.Fatal("expected limit error")
 			}
@@ -59,7 +59,7 @@ func TestDecodeCreate_headersOverrideMetadata(t *testing.T) {
 	h := http.Header{}
 	h.Set(sessionwire.HeaderAuthoritativeSessionID, "hdr-sid")
 	h.Set(sessionwire.HeaderResumeToken, "hdr-tok")
-	d, err := openairesponses.DecodeCreateRequest([]byte(body), openairesponses.DecodeOptions{RouteSelector: "stub:m", Headers: h})
+	d, err := openairesponses.DecodeCreateRequest([]byte(body), openairesponses.DecodeOptions{RouteSelector: "stub:m", Headers: h, AllowBodySessionMetadata: true})
 	if err != nil {
 		t.Fatal(err)
 	}

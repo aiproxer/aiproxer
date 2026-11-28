@@ -22,7 +22,28 @@ import { build } from "esbuild";
 
 const toolRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-// 1. Shim the WebSocket global so server-side WebSocket tests can send the
+// 1. Flush stdout/stderr before exiting. The vendored runner prints its JSON
+//    result with console.log and immediately calls process.exit(). Node drops
+//    pending asynchronous writes to a pipe on process.exit(), so a consumer
+//    capturing stdout through a pipe (the Go harness does) receives truncated
+//    JSON. Drain both streams before honoring the exit; the bounded fallback
+//    still terminates if a stream never drains.
+const exitNow = process.exit.bind(process);
+let exitRequested = false;
+process.exit = (code) => {
+  if (exitRequested) return;
+  exitRequested = true;
+  const finish = () => exitNow(code === undefined ? (process.exitCode ?? 0) : code);
+  const fallback = setTimeout(finish, 5000);
+  process.stdout.write("", () => {
+    process.stderr.write("", () => {
+      clearTimeout(fallback);
+      finish();
+    });
+  });
+};
+
+// 2. Shim the WebSocket global so server-side WebSocket tests can send the
 //    authorization header the OpenResponses frontend requires on upgrade.
 try {
   const { default: WsWebSocket } = await import("ws");
@@ -32,7 +53,7 @@ try {
   process.exit(2);
 }
 
-// 2. Bundle the vendored upstream runner (TS + extensionless imports) in memory.
+// 3. Bundle the vendored upstream runner (TS + extensionless imports) in memory.
 const bundle = await build({
   entryPoints: [path.join(toolRoot, "bin", "compliance-test.ts")],
   bundle: true,
@@ -47,7 +68,7 @@ const bundle = await build({
 const runnerCode = bundle.outputFiles[0].text;
 const runnerPath = path.join(toolRoot, "dist", "compliance-test.mjs");
 
-// 3. Execute the runner with the user-provided arguments. The upstream runner
+// 4. Execute the runner with the user-provided arguments. The upstream runner
 //    calls process.exit(failed > 0 ? 1 : 0), which terminates this process with
 //    the suite's exit code.
 process.argv = [process.execPath, runnerPath, ...process.argv.slice(2)];

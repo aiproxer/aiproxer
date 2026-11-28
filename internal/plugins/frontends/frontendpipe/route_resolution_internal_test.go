@@ -64,7 +64,7 @@ func TestResolveRoute_reportsTheOriginOfEveryRouteSource(t *testing.T) {
 		body := []byte(`{"model":"plain-model"}`)
 		resolved := resolvePreAdmissionRoute(spec, newRequest().Header, PathMatch{})
 		// The body-dependent half runs under the decode-admission permit.
-		resolved = resolveBodyModelRoute(spec, resolved, body)
+		resolved = resolveBodyModelRoute(t.Context(), spec, resolved, body)
 		if resolved.Selector != "wire-backend:default-model" {
 			t.Fatalf("selector = %q", resolved.Selector)
 		}
@@ -82,7 +82,7 @@ func TestResolveRoute_reportsTheOriginOfEveryRouteSource(t *testing.T) {
 		body := []byte(`{"model":"wire-backend:model-a"}`)
 		resolved := resolvePreAdmissionRoute(spec, newRequest().Header, PathMatch{})
 		// The body-dependent half runs under the decode-admission permit.
-		resolved = resolveBodyModelRoute(spec, resolved, body)
+		resolved = resolveBodyModelRoute(t.Context(), spec, resolved, body)
 		if resolved.Selector != "wire-backend:model-a" {
 			t.Fatalf("selector = %q", resolved.Selector)
 		}

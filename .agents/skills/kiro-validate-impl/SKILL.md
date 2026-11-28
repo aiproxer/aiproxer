@@ -16,7 +16,7 @@ Boundary terminology continuity:
 - feature validation checks for cross-task `Boundary Violations`
 
 - **Success Criteria**:
-  - All tasks marked `[x]` in tasks.md
+  - All implementation tasks marked `[x]` in tasks.md. Checkboxes under a `## Feature completion gate` heading are closeout obligations, not implementation tasks, so they are not preconditions. On GO, tick this skill's own gate box in that section and record the verdict and the verified merge SHA there.
   - Full test suite passes (not just per-task tests)
   - Cross-task integration works (data flows between components, interfaces match)
   - Requirements coverage is complete across all tasks (no gaps between tasks)

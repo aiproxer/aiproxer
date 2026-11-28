@@ -59,7 +59,9 @@ func TestR5EconomicCheckpointCapacityRejectionRetainsStickyCaptureLoss(t *testin
 	attempt := newAttemptSession(attemptSessionInput{observationSink: sink})
 	source := &phase7EconomicRuntimeStream{observations: r5ScenarioObservations(fed)}
 
-	attempt.drainStreamUsageEvidence(source)
+	if err := attempt.drainStreamUsageEvidence(source); err != nil {
+		t.Fatal(err)
+	}
 
 	loss := attempt.evidenceCaptureLossSnapshot()
 	if !loss.present {
@@ -156,7 +158,9 @@ func TestR5EconomicObservationCapRejectionRecordsStickyCaptureLoss(t *testing.T)
 	attempt := newAttemptSession(attemptSessionInput{})
 	source := &phase7EconomicRuntimeStream{observations: r5ScenarioObservations(fed)}
 
-	attempt.drainStreamUsageEvidence(source)
+	if err := attempt.drainStreamUsageEvidence(source); err != nil {
+		t.Fatal(err)
+	}
 
 	loss := attempt.evidenceCaptureLossSnapshot()
 	if !loss.present {

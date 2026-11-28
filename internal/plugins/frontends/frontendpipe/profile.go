@@ -9,6 +9,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/largebody"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/routeselect"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk"
 )
 
 // FrontendProfile is the optional internal contract implemented by certified
@@ -43,6 +44,7 @@ type FrontendProfile interface {
 type ProofInput struct {
 	Ctx                  context.Context
 	Headers              http.Header
+	HTTPHeaders          aipsdk.HTTPHeaders
 	URLPath              string
 	Path                 PathMatch
 	RouteSelector        string

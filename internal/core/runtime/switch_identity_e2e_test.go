@@ -27,18 +27,24 @@ func switchE2ETestKey() runtime.SeamDigestKey {
 }
 
 func switchE2EUsageStream(cacheRead int, account string) aipapi.ManagedEventStream {
+	observed := reportedCacheReadEvent(8000, cacheRead)
+	observed.Accounting.ProviderAccountKey = account
 	return aipapi.NewFixedEventStream([]aipapi.Event{
 		{Kind: aipapi.EventResponseStarted},
-		{
-			Kind:            aipapi.EventUsageDelta,
-			InputTokens:     8000,
-			CacheReadTokens: cacheRead,
-			Accounting: aipapi.UsageAccountingMetadata{
-				ProviderAccountKey: account,
-			},
-		},
+		observed,
 		{Kind: aipapi.EventResponseFinished},
 	})
+}
+
+func reportedCacheReadEvent(input, read int) aipapi.Event {
+	return aipapi.Event{
+		Kind: aipapi.EventUsageDelta, InputTokens: input, CacheReadTokens: read,
+		UsagePresence: aipapi.UsagePresence{InputTokens: true, CacheReadTokens: true},
+		Accounting: aipapi.UsageAccountingMetadata{
+			Plane: aipapi.UsagePlaneProviderBillable, Source: aipapi.UsageSourceProviderReported,
+			Authority: aipapi.UsageAuthorityAuthoritative,
+		},
+	}
 }
 
 // TestSwitchIdentity_EndToEnd drives the real executor, usage transport and

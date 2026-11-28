@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/modelregistry"
 )
@@ -94,6 +95,101 @@ func TestStoreSaveFailsClosedWhenFileFlushFails(t *testing.T) {
 	}
 	if len(entries) != 1 {
 		t.Fatalf("a failed save must remove its temp file; entries = %v", entries)
+	}
+}
+
+func TestStagedCachePublishesOnlyAfterHandoff(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "models.json")
+	var authority WriteAuthority
+	active := authority.Candidate(path)
+	authority.Publish(active)
+	if err := active.Save(ctx, snapshot("active")); err != nil {
+		t.Fatal(err)
+	}
+
+	candidate := NewStaged(path, &authority)
+	for _, generation := range []string{"superseded", "candidate"} {
+		if err := candidate.Save(ctx, snapshot(generation)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	loaded, err := candidate.Load(ctx)
+	if err != nil || loaded.Generation != "active" {
+		t.Fatalf("before promotion: %q, %v; want active", loaded.Generation, err)
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if candidate.AwaitPublication(canceled) {
+		t.Fatal("an unpublished cache cannot be ready")
+	}
+	if err := candidate.Publish(ctx); err != nil {
+		t.Fatal(err)
+	}
+	wait, stop := context.WithTimeout(ctx, time.Second)
+	defer stop()
+	if !candidate.AwaitPublication(wait) {
+		t.Fatal("published cache must be ready")
+	}
+	loaded, err = candidate.Load(ctx)
+	if err != nil || loaded.Generation != "candidate" {
+		t.Fatalf("after promotion: %q, %v; want candidate", loaded.Generation, err)
+	}
+}
+
+func TestStoreRetiredWriterCannotReplacePublishedSnapshot(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	path := filepath.Join(t.TempDir(), "models.json")
+	var authority WriteAuthority
+	old := authority.Candidate(path)
+	authority.Publish(old)
+	if err := old.Save(ctx, snapshot("old")); err != nil {
+		t.Fatal(err)
+	}
+
+	atCommit, release := make(chan struct{}), make(chan struct{})
+	old.fileSync = func(f *os.File) error {
+		if err := f.Sync(); err != nil {
+			return err
+		}
+		close(atCommit)
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	finished := make(chan error, 1)
+	go func() { finished <- old.Save(ctx, snapshot("stale")) }()
+	select {
+	case <-atCommit:
+	case err := <-finished:
+		t.Fatalf("old writer did not reach the commit boundary: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+
+	next := authority.Candidate(path)
+	authority.Publish(next)
+	if err := next.Save(ctx, snapshot("new")); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	select {
+	case err := <-finished:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	loaded, err := next.Load(ctx)
+	if err != nil || loaded.Generation != "new" {
+		t.Fatalf("snapshot after releasing stale writer: %q, %v; want new", loaded.Generation, err)
 	}
 }
 

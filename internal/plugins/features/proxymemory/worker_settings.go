@@ -31,7 +31,7 @@ func (w *Worker) claimTarget(ctx context.Context, owner Owner, phase Phase, dead
 		// Only an unavailable store falls back. Invalid persisted policy values
 		// below refuse the job; substituting a target would hide a narrowing.
 		w.metrics.Inc(EventStoreUnavailable)
-		w.log.Warn("proxy-memory settings unavailable; using operator defaults", "event", EventStoreUnavailable, "phase", phase)
+		w.warn("proxy-memory settings unavailable; using operator defaults", "event", EventStoreUnavailable, "phase", phase)
 		stored = StoredOwnerSettings{}
 	}
 	settings, err := w.cfg.projectStoredPhase(phase, stored.For(phase))
@@ -44,7 +44,7 @@ func (w *Worker) claimTarget(ctx context.Context, owner Owner, phase Phase, dead
 		// ordinary target compilation, locks and factual checks still run
 		// before any dispatch.
 		w.metrics.Inc(EventSettingsDependencyMasked)
-		w.log.Warn("proxy-memory settings masked an override dependent on a changed operator target",
+		w.warn("proxy-memory settings masked an override dependent on a changed operator target",
 			"event", EventSettingsDependencyMasked,
 			"phase", phase,
 		)

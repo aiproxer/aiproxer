@@ -10,6 +10,7 @@ import (
 	coremetering "github.com/aiproxer/aiproxer/internal/core/metering"
 	"github.com/aiproxer/aiproxer/internal/core/stream"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/openaiusage"
+	"github.com/aiproxer/aiproxer/internal/plugins/backends/provideranswer"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/packages/ssestream"
@@ -87,7 +88,7 @@ func (s *chatStream) Recv(ctx context.Context) (aipapi.Event, error) {
 			}
 			if err := s.sdk.Err(); err != nil {
 				s.mu.Unlock()
-				return aipapi.Event{}, fmt.Errorf("%s: recv chat stream: %w", s.provider, err)
+				return aipapi.Event{}, fmt.Errorf("%s: recv chat stream: %w", s.provider, provideranswer.FromOpenAISDK(err))
 			}
 			if s.terminalEmitted {
 				s.mu.Unlock()

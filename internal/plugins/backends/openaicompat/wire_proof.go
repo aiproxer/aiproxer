@@ -752,7 +752,7 @@ func attachWireProof(be execbackend.Backend, spec BackendSpec, pool *credpool.Po
 		if model != "" {
 			cand.Primary.Model = model
 		}
-		if be.ResolveCaps != nil && be.ResolveWireCaps == nil {
+		if (be.ResolveCaps != nil || be.ResolveSupport != nil) && be.ResolveWireCaps == nil {
 			return nil
 		}
 		if be.ResolveWireCaps != nil {

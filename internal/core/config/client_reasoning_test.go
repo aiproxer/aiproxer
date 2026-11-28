@@ -46,3 +46,36 @@ func TestRoutingConfig_AttemptPolicy(t *testing.T) {
 		})
 	}
 }
+
+func TestProtocolCompatibilityConfig(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		input ProtocolCompatibility
+		want  ProtocolCompatibility
+	}{
+		{input: "", want: ProtocolDegrade},
+		{input: " degrade ", want: ProtocolDegrade},
+		{input: "REJECT", want: ProtocolReject},
+		{input: "log_skip"},
+	} {
+		t.Run(string(tc.input), func(t *testing.T) {
+			cfg := &Config{Routing: RoutingConfig{ProtocolCompatibility: tc.input, AttemptPolicy: "log_skip"}}
+			err := Validate(cfg)
+			if tc.want == "" {
+				if err == nil || !strings.Contains(err.Error(), "routing.protocol_compatibility") {
+					t.Fatalf("want named protocol compatibility error, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := cfg.Routing.EffectiveProtocolCompatibility(); got != tc.want {
+				t.Fatalf("protocol compatibility = %q, want %q", got, tc.want)
+			}
+			if cfg.Routing.EffectiveAttemptPolicy() != aipapi.AttemptLogSkip {
+				t.Fatal("protocol compatibility changed reasoning replay policy")
+			}
+		})
+	}
+}

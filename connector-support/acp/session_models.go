@@ -9,11 +9,14 @@ import (
 
 // ModelInfo is one model advertised by an ACP agent in a session/new response
 // (schema: models.availableModels[] with modelId, name, and optional
-// description). Agents that do not report models omit the field.
+// description). Agents that do not report models omit the field. Meta is the
+// entry's ACP _meta object, kept opaque for connector-specific capability
+// hints.
 type ModelInfo struct {
 	ModelID     string
 	Name        string
 	Description string
+	Meta        json.RawMessage
 }
 
 // SessionModels is the model state of an ACP session/new response
@@ -30,9 +33,10 @@ func parseSessionModels(result json.RawMessage) SessionModels {
 	var out struct {
 		Models *struct {
 			Available []struct {
-				ModelID     string `json:"modelId"`
-				Name        string `json:"name"`
-				Description string `json:"description"`
+				ModelID     string          `json:"modelId"`
+				Name        string          `json:"name"`
+				Description string          `json:"description"`
+				Meta        json.RawMessage `json:"_meta"`
 			} `json:"availableModels"`
 			CurrentID string `json:"currentModelId"`
 		} `json:"models"`
@@ -49,6 +53,7 @@ func parseSessionModels(result json.RawMessage) SessionModels {
 			ModelID:     m.ModelID,
 			Name:        m.Name,
 			Description: m.Description,
+			Meta:        m.Meta,
 		})
 	}
 	if models.Available == nil {
@@ -66,6 +71,14 @@ func parseSessionModels(result json.RawMessage) SessionModels {
 // (spawn, handshake, cancellation) are explicit errors. Callers preserve
 // context.Canceled/DeadlineExceeded via errors.Is.
 func DiscoverSessionModels(ctx context.Context, cmd []string, cwd string, env []string, starter ProcessStarter, hp HandshakeProfile) (SessionModels, error) {
+	return DiscoverSessionModelsWithOptions(ctx, cmd, cwd, env, starter, hp, TransportOptions{})
+}
+
+// DiscoverSessionModelsWithOptions is DiscoverSessionModels with explicit
+// transport routing options. Inventory discovery must obey the same
+// out-of-turn refusal policy as the connector's live turns, so a connector
+// that opts into RefuseOutOfTurnRequests passes it here too.
+func DiscoverSessionModelsWithOptions(ctx context.Context, cmd []string, cwd string, env []string, starter ProcessStarter, hp HandshakeProfile, options TransportOptions) (SessionModels, error) {
 	if ctx == nil {
 		return SessionModels{}, fmt.Errorf("acp: discover session models: nil context")
 	}
@@ -82,7 +95,7 @@ func DiscoverSessionModels(ctx context.Context, cmd []string, cwd string, env []
 	if err != nil {
 		return SessionModels{}, fmt.Errorf("acp: discover session models: spawn: %w", err)
 	}
-	t := NewStdioTransport(proc, slog.Default())
+	t := newStdioTransportWithOptions(proc, slog.Default(), options)
 	defer func() { _ = t.Close() }()
 	cli := newClientFromTransport(t, slog.Default())
 	if err := runHandshake(ctx, cli, hp); err != nil {

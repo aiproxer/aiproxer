@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/aiproxer/aiproxer/connector-support/acp"
 	"github.com/aiproxer/aiproxer/connectors/claudeagentmodel/internal/bridge"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin"
@@ -84,6 +85,12 @@ func newEngine(ctx context.Context, cfg Config, secrets map[string]string, deps 
 	if cfg.MaxRuntimes < 1 || cfg.MaxRuntimes > MaxRuntimesLimit {
 		return nil, errors.New("claudeagentmodel: max_runtimes must be between 1 and 64")
 	}
+	// Resolve the timers before any filesystem or subprocess work so an invalid
+	// configuration fails closed without a runtime probe.
+	turnWait, pendingTTL, idleTimeout, err := cfg.durations()
+	if err != nil {
+		return nil, err
+	}
 	apiKey := ""
 	if cfg.CredentialSource == "api_key" {
 		apiKey = strings.TrimSpace(secrets["api_key"])
@@ -132,7 +139,6 @@ func newEngine(ctx context.Context, cfg Config, secrets map[string]string, deps 
 	if now == nil {
 		now = time.Now
 	}
-	turnWait, pendingTTL, idleTimeout := cfg.durations()
 	eng := &engine{
 		cfg:       cfg,
 		workspace: workspace,
@@ -171,7 +177,11 @@ func (l *lease) Release() {
 // then reports a typed capacity failure rather than spawning beyond the bound.
 func (e *engine) acquire(ctx context.Context, wait time.Duration) (*lease, error) {
 	if wait <= 0 {
-		wait = e.turnWait()
+		resolved, err := e.turnWait()
+		if err != nil {
+			return nil, err
+		}
+		wait = resolved
 	}
 	deadline := time.Now().Add(wait)
 	for {
@@ -219,11 +229,11 @@ func (e *engine) releaseRuntime() {
 	e.admitMu.Unlock()
 }
 
-func (e *engine) turnWait() time.Duration {
+func (e *engine) turnWait() (time.Duration, error) {
 	if e.cfg.TurnWaitSeconds <= 0 {
-		return time.Duration(DefaultTurnWaitSeconds) * time.Second
+		return time.Duration(DefaultTurnWaitSeconds) * time.Second, nil
 	}
-	return time.Duration(e.cfg.TurnWaitSeconds * float64(time.Second))
+	return acp.TimerDuration("turn_wait_seconds", e.cfg.TurnWaitSeconds)
 }
 
 func secretList(values ...string) []string {
@@ -408,7 +418,11 @@ func (e *engine) discoverySnapshot(ctx context.Context) (bridge.Discovery, error
 
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	admission, err := e.acquire(ctx, e.turnWait())
+	wait, err := e.turnWait()
+	if err != nil {
+		return bridge.Discovery{}, err
+	}
+	admission, err := e.acquire(ctx, wait)
 	if err != nil {
 		return bridge.Discovery{}, err
 	}
@@ -499,6 +513,10 @@ func (e *engine) profile(ctx context.Context, modelID *string) (backendplugin.Re
 		RoutePrefixes:            []string{FactoryKind},
 		EvidenceSource:           "claude-agent-sdk",
 		ProfileVersion:           "claude-agent-sdk/" + e.identity.SDKVersion,
+		// The host owns Responses API retrieval. The SDK owns local transcripts.
+		DialectSupport: backendplugin.DialectSupport{
+			ExtensionTypes: []backendplugin.ExtensionRequirementDTO{{Namespace: "call", Type: "openairesponses.store"}},
+		},
 	}
 	if modelID == nil || strings.TrimSpace(*modelID) == "" || strings.TrimSpace(*modelID) == FactoryKind {
 		return profile, nil
@@ -618,7 +636,7 @@ func (e *engine) Open(ctx context.Context, call *aipapi.Call) (aipapi.ManagedEve
 			Detail: "one request may return at most one new tool result in this connector slice",
 		})
 	case len(trailing) == 1 && hasTrailing:
-		nameOnly := bridge.IsNameOnlyResult(trailing[0])
+		nameOnly := bridge.IsNameOnlyResult(*call, trailing[0])
 		shape := bridge.ClassifyContinuation(*call, trailing[0].CallID)
 		if nameOnly {
 			_, shape, err = bridge.NameContinuation(*call, trailing[0].Name)
@@ -708,7 +726,10 @@ func (e *engine) startTurn(ctx context.Context, call *aipapi.Call, model, effort
 	if err != nil {
 		return nil, classifyEngineError(err)
 	}
-	_, pendingTTL, _ := e.cfg.durations()
+	_, pendingTTL, _, err := e.cfg.durations()
+	if err != nil {
+		return nil, err
+	}
 	turn, err := e.sessions.Start(ctx, e.bridgeLocation(), e.bridgeRuntime(), bridge.TurnRequest{
 		RequestID:     requestID,
 		Model:         model,
@@ -729,7 +750,7 @@ func (e *engine) startTurn(ctx context.Context, call *aipapi.Call, model, effort
 
 func (e *engine) continueTurn(ctx context.Context, call *aipapi.Call, model, effort string, catalog *bridge.Catalog, warnings []aipapi.Event, requestID string, result bridge.ToolResult) (aipapi.ManagedEventStream, error) {
 	sessionKey := strings.TrimSpace(call.Session.AuthoritativeSessionID)
-	nameOnly := bridge.IsNameOnlyResult(result)
+	nameOnly := bridge.IsNameOnlyResult(*call, result)
 	var (
 		session *bridge.Session
 		pending bridge.PendingCall
@@ -839,11 +860,12 @@ func (e *engine) continueTurn(ctx context.Context, call *aipapi.Call, model, eff
 // which decides whether a mixed or role-mismatched suffix is a replay or a typed
 // refusal.
 func (e *engine) hasLivePending(result bridge.ToolResult, call *aipapi.Call) bool {
-	if bridge.IsNameOnlyResult(result) {
+	if bridge.IsNameOnlyResult(*call, result) {
 		return e.sessions.HasLiveName(result.Name)
 	}
 	_, err := e.sessions.Lookup(result.CallID, strings.TrimSpace(call.Session.AuthoritativeSessionID))
-	return err == nil
+	// A name collision can veto replay. Releasing a turn still needs the exact proof.
+	return err == nil || (result.CallID == strings.TrimSpace(result.Name) && e.sessions.HasLiveName(result.Name))
 }
 
 func wrapStream(turn *bridge.Turn, warnings []aipapi.Event) aipapi.ManagedEventStream {

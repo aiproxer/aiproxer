@@ -336,6 +336,13 @@ func (e *Executor) persistFrontendIngressFact(ctx context.Context, holder *check
 // enrichFrontendIngressQuantities deferred-counts the immutable FE call via the
 // existing AdminCountService (tiktoken/provider path) and merges input_token
 // without replacing a Present output_token bound (requirements 2.1, 4.1, 7.2).
+//
+// A count that cannot be produced (unsupported part, wall-clock budget,
+// unavailable counter) is not a refusal by default: the input quantity stays
+// absent, consumers see "unknown", and the degradation is logged and counted.
+// `accounting.preflight.mode: required` is the strict opt-in that keeps
+// refusing, and it publishes the typed ingress-count-unavailable class so a
+// frontend answers honestly instead of with an internal error.
 func (e *Executor) enrichFrontendIngressQuantities(ctx context.Context) error {
 	if e == nil || e.AdminCountService == nil {
 		return nil
@@ -355,8 +362,17 @@ func (e *Executor) enrichFrontendIngressQuantities(ctx context.Context) error {
 		CallID: strings.TrimSpace(call.ID),
 		Call:   call,
 	})
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
 	if err != nil {
-		return err
+		reason := classifyIngressCountReason(err)
+		strict := e.Preflight.Mode() == accountingpreflight.ModeStrict
+		e.recordIngressCountUnavailable(ctx, reason, strict)
+		if strict {
+			return &ingressCountUnavailableError{reasonClass: reason}
+		}
+		return nil
 	}
 	holder.MergeFrontendIngressQuantities(countedInputQuantities(count))
 	return nil
@@ -417,11 +433,23 @@ func (e *Executor) enrichBackendIngressQuantitiesWithDecision(
 	if snap := holder.BackendIngressFor(attemptID); snap != nil && snap.IsWire() {
 		return
 	}
-	qs := countedInputQuantities(decision.Count)
+	qs := backendIngressQuantitiesForDecision(decision)
+	holder.MergeBackendIngressQuantities(attemptID, qs)
+}
+
+// backendIngressQuantitiesForDecision maps a preflight decision onto the
+// attempt-stage ingress additions, including the conservative output bound.
+// A count that did not produce a measured input contributes nothing: merging a
+// present zero would fabricate attempt evidence the operator never measured.
+func backendIngressQuantitiesForDecision(decision accountingpreflight.Decision) []metering.Quantity {
+	var qs []metering.Quantity
+	if !decision.CountUnavailable {
+		qs = countedInputQuantities(decision.Count)
+	}
 	if out, ok := explicitOutputQuantity(decision); ok {
 		qs = append(qs, out)
 	}
-	holder.MergeBackendIngressQuantities(attemptID, qs)
+	return qs
 }
 
 // persistBackendIngressFact appends a real BE-ingress journal fact when a

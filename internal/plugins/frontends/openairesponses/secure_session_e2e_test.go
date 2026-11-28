@@ -81,7 +81,7 @@ func newSecureSessionE2EServer(t *testing.T, principalID string, opts testkit.Se
 	t.Helper()
 	capture := new(sync.Map)
 	ex := testkit.NewStubExecutorWithSecureSession(t, opts, aipapi.NewBackendCaps(aipapi.CapabilityStreaming), capture)
-	h := &openairesponses.Handler{Exec: ex, DefaultRouteSelector: "stub:gpt-4o-mini"}
+	h := &openairesponses.Handler{Exec: ex, DefaultRouteSelector: "stub:gpt-4o-mini", Config: openairesponses.Config{AllowBodySessionMetadata: true}}
 	mux := http.NewServeMux()
 	mux.Handle("/v1/responses", withPrincipal(h, execview.PrincipalView{ID: principalID}))
 	srv := httptest.NewServer(mux)
@@ -133,7 +133,7 @@ func TestSecureSessionE2E_openairesponses_createResume_sameALeg_noTokenOnBackend
 	if sid == "" || tok == "" {
 		t.Fatalf("missing session carriers: sid=%q tok_len=%d", sid, len(tok))
 	}
-	_, _ = io.Copy(io.Discard, resp1.Body)
+	id1 := readInteractiveResponseID(t, resp1.Body)
 
 	c1 := testkit.MustAIPCall(t, mustLoad(capture, "last"))
 	if c1.Session.ALegID == "" {
@@ -162,7 +162,7 @@ func TestSecureSessionE2E_openairesponses_createResume_sameALeg_noTokenOnBackend
 		b, _ := io.ReadAll(resp2.Body)
 		t.Fatalf("second status %d body=%s", resp2.StatusCode, b)
 	}
-	_, _ = io.Copy(io.Discard, resp2.Body)
+	id2 := readInteractiveResponseID(t, resp2.Body)
 
 	c2 := testkit.MustAIPCall(t, mustLoad(capture, "last"))
 	if c2.Session.ALegID != aleg1 {
@@ -171,6 +171,11 @@ func TestSecureSessionE2E_openairesponses_createResume_sameALeg_noTokenOnBackend
 	if strings.TrimSpace(c2.Session.ResumeToken) != "" {
 		t.Fatalf("backend attempt 2 must not include resume token")
 	}
+	if id1 == id2 {
+		t.Fatalf("resumed turn reused the previous response ID %q", id1)
+	}
+	assertOpaqueInteractiveID(t, id1, aleg1, sid)
+	assertOpaqueInteractiveID(t, id2, aleg1, sid)
 }
 
 // --- 11.2 ---
@@ -206,7 +211,7 @@ func TestSecureSessionE2E_denials_wrongOwner(t *testing.T) {
 	ex := testkit.NewStubExecutorWithSecureSession(t, testkit.SecureSessionStubExecutorOptions{
 		Now: func() time.Time { return time.Unix(7000, 0).UTC() },
 	}, aipapi.NewBackendCaps(aipapi.CapabilityStreaming), capture)
-	h := &openairesponses.Handler{Exec: ex, DefaultRouteSelector: "stub:gpt-4o-mini"}
+	h := &openairesponses.Handler{Exec: ex, DefaultRouteSelector: "stub:gpt-4o-mini", Config: openairesponses.Config{AllowBodySessionMetadata: true}}
 	mux := http.NewServeMux()
 	mux.Handle("/v1/responses", withPrincipalFromHeader(h))
 	srv := httptest.NewServer(mux)
@@ -367,7 +372,7 @@ func TestSecureSessionE2E_denials_workspaceMismatch(t *testing.T) {
 		Now:       func() time.Time { return time.Unix(7400, 0).UTC() },
 		Workspace: ws,
 	}, aipapi.NewBackendCaps(aipapi.CapabilityStreaming), capture)
-	h := &openairesponses.Handler{Exec: ex, DefaultRouteSelector: "stub:gpt-4o-mini"}
+	h := &openairesponses.Handler{Exec: ex, DefaultRouteSelector: "stub:gpt-4o-mini", Config: openairesponses.Config{AllowBodySessionMetadata: true}}
 	mux := http.NewServeMux()
 	mux.Handle("/v1/responses", withPrincipal(h, execview.PrincipalView{ID: "ws-owner"}))
 	srv := httptest.NewServer(mux)

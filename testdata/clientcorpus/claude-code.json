@@ -1,0 +1,92 @@
+{
+  "client": "Claude Code",
+  "version": "2.1.332",
+  "path": "/v1/messages",
+  "body": {
+    "model": "claude-sonnet-4-5",
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Fixture user message 1.",
+            "cache_control": {
+              "type": "ephemeral"
+            }
+          }
+        ]
+      }
+    ],
+    "system": [
+      {
+        "type": "text",
+        "text": "Fixture system instruction."
+      },
+      {
+        "type": "text",
+        "text": "Fixture system instruction.",
+        "cache_control": {
+          "type": "ephemeral"
+        }
+      },
+      {
+        "type": "text",
+        "text": "Fixture system instruction.",
+        "cache_control": {
+          "type": "ephemeral"
+        }
+      }
+    ],
+    "tools": [
+      {
+        "name": "Bash",
+        "description": "Fixture tool field.",
+        "input_schema": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "command": {
+              "description": "Fixture tool field.",
+              "type": "string"
+            },
+            "timeout": {
+              "description": "Fixture tool field.",
+              "type": "number"
+            },
+            "description": {
+              "description": "Fixture tool field.",
+              "type": "string"
+            },
+            "dangerouslyDisableSandbox": {
+              "description": "Fixture tool field.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "command"
+          ],
+          "additionalProperties": false
+        }
+      }
+    ],
+    "metadata": {
+      "user_id": "fixture-user"
+    },
+    "max_tokens": 32000,
+    "thinking": {
+      "budget_tokens": 31999,
+      "type": "enabled",
+      "display": "omitted"
+    },
+    "context_management": {
+      "edits": [
+        {
+          "type": "clear_thinking_20251015",
+          "keep": "all"
+        }
+      ]
+    },
+    "stream": true
+  }
+}

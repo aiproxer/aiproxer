@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	corehooks "github.com/aiproxer/aiproxer/internal/core/hooks"
+	"github.com/aiproxer/aiproxer/internal/core/lineage"
 	"github.com/aiproxer/aiproxer/internal/core/safety"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	sdk "github.com/aiproxer/aiproxer/pkg/aipsdk/hooks"
@@ -21,6 +22,13 @@ type reqPartStub struct {
 	explicitMode bool
 	mode         sdk.FailureMode
 	fn           func(context.Context, *aipapi.Call, sdk.PartMeta) error
+}
+
+type panicAfterLog struct{ slog.Handler }
+
+func (h panicAfterLog) Handle(ctx context.Context, record slog.Record) error {
+	_ = h.Handler.Handle(ctx, record)
+	panic("diagnostic sink failed")
 }
 
 func (s *reqPartStub) ID() string { return s.id }
@@ -58,29 +66,39 @@ func TestRunSubmit_failOpen_panicSecondHookStillRuns(t *testing.T) {
 	}
 }
 
-func TestRunSubmit_failOpen_panic_emitsSingleErrorLog(t *testing.T) {
+func TestRunSubmit_failOpen_panic_emitsSingleErrorLogEvenWhenSinkPanics(t *testing.T) {
 	t.Parallel()
 	var buf bytes.Buffer
-	log := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelError}))
-	ctx := corehooks.WithDiagnosticsLogger(context.Background(), log)
+	log := slog.New(panicAfterLog{slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelError})})
+	const secret = "private-submit-panic-value"
+	const inboundTrace = "private-inbound-trace-header"
+	ctx := lineage.WithCallDiag(t.Context(), inboundTrace, "server-a-leg")
+	ctx = corehooks.WithDiagnosticsLogger(ctx, log)
 	first := &stubSubmit{
 		id: "panic", order: 1, explicitMode: true, mode: sdk.FailOpen,
 		handle: func(context.Context, *aipapi.Call, *sdk.SubmitMeta) (sdk.SubmitDecision, error) {
-			panic("boom")
+			panic(secret)
 		},
 	}
-	second := &stubSubmit{id: "after", order: 2, fn: func() {}}
+	ranSecond := false
+	second := &stubSubmit{id: "after", order: 2, fn: func() { ranSecond = true }}
 	bus := corehooks.New(corehooks.Config{SubmitHooks: []sdk.SubmitHook{first, second}})
 	if err := bus.RunSubmit(ctx, testCall(), &sdk.SubmitMeta{Annotations: map[string]string{}}); err != nil {
 		t.Fatal(err)
 	}
 	s := buf.String()
 	const wantSub = "hooks: isolated panic in fail-open hook"
-	if !strings.Contains(s, wantSub) {
-		t.Fatalf("missing fail-open panic log, got %q", s)
+	if !ranSecond {
+		t.Fatal("diagnostic sink panic suppressed the second hook")
 	}
 	if strings.Count(s, wantSub) != 1 {
 		t.Fatalf("want exactly one panic log, got %q", s)
+	}
+	if strings.Contains(s, secret) || strings.Contains(s, inboundTrace) {
+		t.Fatal("diagnostic exposed the panic value or unvalidated trace header")
+	}
+	if !strings.Contains(s, `"a_leg_id":"server-a-leg"`) {
+		t.Fatal("diagnostic dropped server-owned correlation")
 	}
 }
 

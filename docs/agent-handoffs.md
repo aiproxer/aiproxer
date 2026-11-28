@@ -52,6 +52,38 @@ For search-based checks, distinguish matches (`grep` exit 0), no matches (1),
 and execution errors (>1). Decide which match outcome satisfies the check;
 preserve the raw status in its evidence and treat execution errors as failures.
 
+### Record delivery checks
+
+Record each delivery check on its **first** attempt, including broader QA when
+it is in scope. Use one execution index per delivery and a new log per attempt.
+Start on the stable PR head, with scratch outside the worktree:
+
+```sh
+# Set scratch to an existing absolute directory outside the worktree.
+go run ./tools/handoff -task=run -output=summary \
+  -index="$scratch/execution.json" -log="$scratch/changed.log" \
+  -purpose=verification -- make dev-test-changed
+```
+
+If the check fails:
+
+1. Keep the log and receipt. Identify the failing package, test or subtest,
+   tags, and assertion; distinguish test failure from infrastructure failure.
+2. Before retrying the full graph, run that selector on the PR revision and on
+   a clean, identified baseline with the same tags and relevant setup. Record
+   the baseline separately with `-purpose=baseline` and its own log. An isolated
+   pass on both revisions does not establish an unrelated failure or a green
+   suite. If isolation removes the failing conditions, retain that uncertainty
+   and investigate the conditions that mattered.
+3. When a fixture races a background worker, prefer controlling or observing
+   the real transition under test over adding sleeps or extending timeouts.
+   Keep verified baseline repairs in their own slices under
+   [delivery steering](../.kiro/steering/delivery.md#red-main-and-unrelated-failures).
+   After a repair, rerun the affected full gate on the combined PR head.
+4. Retain a disposition for each failed attempt under
+   [closeout evidence](agent-closeout.md#inventory-and-evidence). A retry gets
+   a new receipt and does not erase a previous failure.
+
 ### Assemble recorded evidence
 
 Write only the result metadata, findings and status to a JSON template at the

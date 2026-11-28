@@ -1,0 +1,2 @@
+anthropic==0.86.0
+openai==2.30.0

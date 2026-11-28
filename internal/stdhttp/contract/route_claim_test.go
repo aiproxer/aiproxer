@@ -9,6 +9,66 @@ import (
 	httpcontract "github.com/aiproxer/aiproxer/internal/stdhttp/contract"
 )
 
+func TestValidateNativeRoutes_ExclusiveOwnership(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, firstPath, secondPath, secondMethod, secondOwner string
+		conflict                                               bool
+	}{
+		{"specific route", "/v1/files/{id}", "/v1/files/special", http.MethodGet, "adapter-b", true},
+		{"subtree redirect", "/v1/files/{id}/", "/v1/files/special", http.MethodGet, "adapter-b", true},
+		{"same owner", "/v1/files/{id}", "/v1/files/special", http.MethodGet, " adapter-a ", false},
+		{"different method", "/v1/files/{id}", "/v1/files/special", http.MethodDelete, "adapter-b", false},
+		{"disjoint paths", "/v1/files/{id}", "/v1/batches/{id}", http.MethodGet, "adapter-b", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler := http.NotFoundHandler()
+			routes := []httpcontract.NativeRoute{
+				{Method: http.MethodGet, Pattern: tc.firstPath, OwnerID: "adapter-a", Handler: handler},
+				{Method: tc.secondMethod, Pattern: tc.secondPath, OwnerID: tc.secondOwner, Handler: handler},
+			}
+			for i := range 2 {
+				got, err := httpcontract.ValidateNativeRoutes(routes)
+				if tc.conflict {
+					if !errors.Is(err, httpcontract.ErrRouteConflict) || got != nil ||
+						!strings.Contains(err.Error(), "adapter-a") || !strings.Contains(err.Error(), "adapter-b") {
+						t.Fatalf("order %d: routes=%v, err=%v; want a conflict naming both owners and no routes", i, got, err)
+					}
+				} else if err != nil || len(got) != len(routes) {
+					t.Fatalf("order %d: routes=%v, err=%v; want both routes", i, got, err)
+				}
+				routes[0], routes[1] = routes[1], routes[0]
+			}
+		})
+	}
+}
+
+func TestNativeRouteOverlapsMount(t *testing.T) {
+	for _, tc := range []struct {
+		native, owned string
+		want          bool
+	}{
+		{"/v1/models", "/v1/models", true},
+		{"/v1/models", "HEAD /v1/models", true},
+		{"/v1/models", "POST /v1/models", false},
+		{"/v1/models", "GET /v1/models/", true},
+		{"/v1/{resource}/detail", "/v1/files/{op}", true},
+		{"/v1/files/{id}", "POST /v1/files/", false},
+		{"/v1/files/", "api.test/v1/{resource}/detail", true},
+		{"/v1/files/{$}", "/v1/{resource}/{id}", false},
+		{"/v1/files/{$}", "/v1/{resource}/{tail...}", true},
+		{"/v1/files/{id}", "/v1/files2/", false},
+		{"/v1/models", "/v1/%6dodels", true},
+	} {
+		t.Run(tc.native+" vs "+tc.owned, func(t *testing.T) {
+			route := httpcontract.ValidatedNativeRoute{Method: http.MethodGet, Pattern: tc.native}
+			if got := route.OverlapsMount(tc.owned); got != tc.want {
+				t.Fatalf("overlap=%v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestNormalizeMethodAndPath(t *testing.T) {
 	t.Parallel()
 	method, err := httpcontract.NormalizeMethod(" post ")

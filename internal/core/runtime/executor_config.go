@@ -260,6 +260,10 @@ type BillingRuntime struct {
 	// settlement, retry, cancellation, or client-visible output.
 	BillingLegObserver BillingLegObserver
 	TerminalUsageSink  billingport.TerminalUsageSink
+	// AttemptControl is the optional neutral FS1 attempt-control seam. Nil
+	// keeps the legacy/no-FS1 behavior; the adapter supplies one complete port
+	// or nil. Runtime performs no money evaluation on it.
+	AttemptControl billingport.AttemptControl
 	// BillingIdentity is the composition identity bundle for exposure admission
 	// and terminal call-closure stamping. It contains no hold/authorization identity.
 	BillingIdentity BillingIdentity
@@ -288,6 +292,7 @@ type RoutingRuntime struct {
 	CandidateHealth         policy.CandidateHealth
 	RouteObserver           aipsdk.RouteObserver
 	AffinityStore           affinity.Store
+	NativeHintKey           affinity.NativeHintKey
 	AffinityMissingIdentity affinity.MissingIdentityPolicy
 	TransportFallbackPolicy aipapi.TransportFallbackPolicy
 	RouteOverrideReader     routeoverride.Reader
@@ -296,7 +301,8 @@ type RoutingRuntime struct {
 	// (strip those parts for that attempt, the standard-distribution
 	// default) or reject (today's hard refusal for strict operators).
 	// Empty resolves to log_skip via clientReasoningPolicy.
-	AttemptPolicy aipapi.AttemptPolicy
+	AttemptPolicy         aipapi.AttemptPolicy
+	ProtocolCompatibility config.ProtocolCompatibility
 
 	ExecutionCompositionPolicy config.ExecutionCompositionPolicy
 	BackendExecutionResolver   routing.BackendExecutionResolver
@@ -353,6 +359,9 @@ type AccountingRuntime struct {
 	// TerminalWork accepts durable settle/release intents on post-output failures
 	// (Phase 4.5; requirements 7.7, 8.3; design D9).
 	TerminalWork *terminalworkapp.IntentService
+
+	// IndividualLeaseRecovery is shared by the process's executor generations.
+	IndividualLeaseRecovery *IndividualLeaseRecovery
 }
 
 // UsageAuthorityService is the runtime-owned boundary for accounting authority
@@ -427,12 +436,13 @@ type ExtensionRuntime struct {
 	toolCallFinalizers []toolcall.Finalizer
 }
 
-// CompactionRuntime carries the generation-bound background scheduler client.
+// CompactionRuntime carries compaction dependencies borrowed from the host.
 type CompactionRuntime struct {
 	// BackgroundAux is the generation-bound process scheduler client. The
 	// scheduler itself remains process-owned; this interface lets callbacks
 	// submit work against the executor's frozen generation binding.
-	BackgroundAux auxiliary.BackgroundClient
+	BackgroundAux        auxiliary.BackgroundClient
+	ObserverPanicReports *ObserverPanicReports
 }
 
 // ExecutorConfig groups executor dependencies for explicit construction at the

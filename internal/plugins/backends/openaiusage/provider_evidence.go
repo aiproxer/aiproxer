@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	coremetering "github.com/aiproxer/aiproxer/internal/core/metering"
+	"github.com/aiproxer/aiproxer/internal/plugins/backends/usagecost"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	sdkmetering "github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
 )
@@ -19,41 +20,8 @@ func ProviderEvidenceDraft(ev aipapi.Event, mapping, sourceKey string) coremeter
 	draft := coremetering.ProviderUsageEvent(ev, mapping, sourceKey)
 	draft.Measures = append(draft.Measures, NativeUsageMeasures(ev.RawUsageJSON)...)
 	draft.Evidence = append(draft.Evidence, NativeUsageEvidence(ev.RawUsageJSON)...)
-	if ev.CostPresent && ev.Accounting.Source == aipapi.UsageSourceProviderReported && ev.CostNanoUnits >= 0 && strings.TrimSpace(ev.Currency) != "" {
-		amount, raw := providerCostAmount(ev)
-		if amount != nil {
-			draft.Charges = append(draft.Charges, sdkmetering.ReportedCharge{
-				ChargeItemID: "cost:" + draft.SourceEventKey,
-				Amount:       amount,
-				Currency:     strings.TrimSpace(ev.Currency),
-				Kind:         sdkmetering.ChargeKindAggregate,
-			})
-			// Keep the provider's bounded amount lexeme when the response
-			// actually surfaced it. A nano-unit fallback is sufficient for the
-			// charge amount but must not masquerade as the provider's raw value.
-			if raw != "" {
-				draft.Evidence = append(
-					draft.Evidence,
-					sdkmetering.SafeEvidenceField{Path: "$.cost.amount", Lexeme: raw, Present: true, Acquisition: sdkmetering.AcquisitionProviderResponse},
-					sdkmetering.SafeEvidenceField{Path: "$.cost.currency", Lexeme: strings.TrimSpace(ev.Currency), Present: true, Acquisition: sdkmetering.AcquisitionProviderResponse},
-				)
-			}
-		}
-	}
+	usagecost.AppendCharge(&draft, ev)
 	return draft
-}
-
-func providerCostAmount(ev aipapi.Event) (*sdkmetering.Decimal, string) {
-	raw := strings.TrimSpace(providerCostRawFromUsageJSON(ev.RawUsageJSON))
-	if raw != "" {
-		amount, err := sdkmetering.ParseDecimal(raw)
-		if err != nil || strings.HasPrefix(amount.Coefficient, "-") {
-			return nil, ""
-		}
-		return &amount, raw
-	}
-	amount := sdkmetering.DecimalFromNanoUnits(ev.CostNanoUnits)
-	return &amount, ""
 }
 
 // AnnotateProviderContext attaches identifiers that were actually surfaced by

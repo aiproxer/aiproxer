@@ -137,7 +137,8 @@
       "isLocal",
       "localHandlerID",
       "localStream",
-      "submission"
+      "submission",
+      "turnCancellation"
     ],
     "route_plan_state_fields": [
       "progress"
@@ -149,9 +150,9 @@
     "translation_sites": [
       "internal/core/runtime/executor_route_plan.go:Executor.buildRoutePlan"
     ],
-    "direct_field_copy_assignments": 372,
+    "direct_field_copy_assignments": 371,
     "context_business_state_rereads": 16,
-    "pre_handoff_cleanup_sites": 23
+    "pre_handoff_cleanup_sites": 19
   },
   "target": {
     "attempt_open_params_deleted": true,
@@ -160,6 +161,6 @@
     "max_translation_sites": 1,
     "max_direct_field_copy_assignments": 372,
     "max_context_business_state_rereads": 16,
-    "max_pre_handoff_cleanup_sites": 23
+    "max_pre_handoff_cleanup_sites": 19
   }
 }

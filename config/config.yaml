@@ -6,7 +6,7 @@ server:
   # Optional [http.Server] timeouts (Go duration strings). Omitted fields use stdhttp defaults:
   # read_header_timeout: 10s
   # read_timeout: 30s
-  # write_timeout: 120s
+  # write_timeout: 120s  # per response write; long streams stay open while output continues
   # idle_timeout: 120s
   # shutdown_timeout: 15s  # HTTP drain + host close on process shutdown
   # Decode admission (shared across all mounted frontends). Zero selects finite defaults during Validate
@@ -77,6 +77,19 @@ server:
 #   # retention-compliant storage; the proxy does not redact those fields beyond challenge-summary sanitization.
 #   # event_delivery: default   # structured log sink (default) | disabled | custom (custom needs BuildOptions.AuthEventSink)
 #   # fail_closed (see (B) below) denies the request if the auth-event sink errors; best_effort ignores sink errors.
+#   # Optional operator-declared scope for the local single-user principal. It makes tenant/organization/
+#   # department/workspace/project/cost-centre/role spend limits meaningful in the default deployment.
+#   # Values come only from this config; a client header or body can never supply or override them.
+#   local_attribution:
+#     tenant_id: "tenant-local"
+#     organization_id: "org-local"
+#     department_id: "dept-local"
+#     workspace_id: "ws-local"
+#     project_id: "team-local"
+#     cost_center_id: "cc-local"
+#     roles: ["owner"]
+#     safe_claims: {tier: "local"}
+#     policy_labels: {region: "eu"}
 #
 # (B) Multi-user + local API keys (shared host); start with `aipstd serve --multi-user`.
 # Use loopback or non-loopback listen only with server.auth_mode: external.
@@ -95,6 +108,18 @@ server:
 #       # Each key must be >= 16 characters (Unicode code points). For multi_user on a reachable bind,
 #       # add perimeter rate limiting or WAF brute-force protection; the proxy does not throttle auth attempts.
 #       key: "replace-with-operator-secret-not-committed"
+#       # Optional per-key scope attribution. The frozen scope carries it into billing admission,
+#       # spend limits, and memory ownership. Missing fields stay unknown; nothing is inferred.
+#       attribution:
+#         tenant_id: "tenant-a"
+#         organization_id: "org-a"
+#         department_id: "dept-a"
+#         workspace_id: "ws-a"
+#         project_id: "team-a"
+#         cost_center_id: "cc-a"
+#         roles: ["reader"]
+#         safe_claims: {tier: "gold"}
+#         policy_labels: {region: "eu"}
 #
 # (C) Remote auth (interface-only in OSS): select handler remote; standard binary does not create remote transport clients.
 # You must inject RemoteDecider at the composition root (see internal/infra/runtimebundle BuildOptions).
@@ -109,6 +134,19 @@ server:
 #   remote:
 #     endpoint: "https://auth.example.invalid/v1"
 #     handler: enterprise
+#   # Token-based scope mapping. Only claims that the trusted RemoteDecider already
+#   # placed on the decision's safe claims are read; request headers and bodies are
+#   # never a source. An explicit scope value always wins, so a claim can only fill a
+#   # dimension the verified assertion left unknown. `roles` is a comma-separated list.
+#   claim_attribution:
+#     credential_id: "client_id"
+#     tenant_id: "tenant"
+#     organization_id: "org"
+#     department_id: "dept"
+#     workspace_id: "workspace"
+#     project_id: "project"
+#     cost_center_id: "cost_center"
+#     roles: "groups"
 
 # --- Ingress self-defense ---
 # Operator guide: docs/ingress-self-defense.md
@@ -235,7 +273,7 @@ logging:
 #
 # Excluded (vendor/local/OAuth/agent/custom; no identity HTTP wrap):
 #   openai-codex, openai-codex-app-server,
-#   acp, cursorcliacp, geminicliacp, agycliacp,
+#   acp, cursorcliacp, geminicliacp, agycliacp, codebuddycliacp,
 #   opencode-go, opencode-zen,
 #   ollama, ollama-cloud, llamacpp, lmstudio, vllm, local-stub,
 #   custom-openai-legacy-compatible, custom-openai-responses-compatible,
@@ -289,6 +327,10 @@ routing:
   #   "{affinity=session}[weight=1]openai-a:gpt-4o-mini^[weight=1]openai-b:gpt-4o-mini"
   # Aliases are also accepted: {session_sticky} and {client_sticky}.
   default_route: "openai-responses:gpt-4o-mini"
+  # Bare models prefer an exact canonical match, then an exact native match,
+  # then a configured alias. Use reject to return model_not_found for unknown
+  # or ambiguous names. The default route fallback is logged and counted.
+  # unknown_model: default
   # Opt-in A-leg routing-override admin HTTP (disabled by default). Persistence and
   # runtime enforcement follow continuity even when this surface is off. path_prefix
   # must not overlap other diagnostics or admin mounts (for example /debug/pprof)
@@ -337,6 +379,7 @@ hooks:
 #   refresh_enabled: true
 #   refresh_interval: 1h  # minimum 1h; failed refresh keeps the last successful inventory
 #   fetch_timeout: 30s   # per-backend startup/refresh inventory fetch timeout
+#   pinned_models_only: false  # true keeps /v1/models limited to backend-prefixed IDs
 #   # diagnostics_path: /debug/model-registry  # protected discovery status (not models.dev)
 
 
@@ -354,16 +397,22 @@ continuity:
 
 # Token accounting records provider-billable and client-visible usage through runtime preflight,
 # stream reconstruction, ledger writes, admin dry-run counting, and metrics-safe observations.
+# An ingress count that cannot be produced (count_timeout expiry, or a part the local tokenizer
+# cannot count such as file_ref/video_ref) leaves input_token unknown instead of failing the
+# request: preflight.mode advisory serves with the quantity absent and logs
+# token_accounting_ingress_count_unavailable; mode required refuses with HTTP 503. See
+# docs/token-accounting-ingress.md.
 # accounting:
 #   enabled: true
 #   mode: provider_first          # provider_first | local_only | provider_required
-#   count_timeout: 750ms          # bounds provider/local CountCall and stream reconstruction counts
+#   count_timeout: 750ms          # bounds provider/local CountCall and stream reconstruction counts;
+#                                 # expiry degrades to an unknown ingress count (advisory) or a 503 (required)
 #   tokenizer:
 #     default_encoding: cl100k_base
 #     model_mappings:
 #       gpt-4o-mini: o200k_base
 #   preflight:
-#     mode: advisory              # advisory | required
+#     mode: advisory              # advisory (serve with an unknown count) | required (refuse, HTTP 503)
 #     max_context_tokens: 128000
 #     clamp_max_output_tokens: true
 #   ledger:
@@ -402,7 +451,7 @@ continuity:
 #   enabled: false
 
 # Secure sessions (proxy-owned session id + resume proofs) are always on; omit secure_session to use defaults
-# (memory store, loopback-friendly). Memory store session evidence is non-durable (lost on restart) unless you use
+# (memory store, loopback-friendly). Memory store session evidence is non-durable (lost on restart or LRU eviction) unless you use
 # store: sqlite with sqlite_path below. token_fingerprint_key may be omitted for memory (ephemeral process-local key);
 # sqlite requires token_fingerprint_key (>=32 chars). Continuity keys and provider conversation ids are not proof of
 # session ownership; only proxy-issued resume material authorizes a turn.
@@ -411,6 +460,15 @@ continuity:
 # Durable audit (audit_durability: durable) requires a durable store (sqlite or postgres), not memory.
 # secure_session:
 #   store: memory
+#   # Memory-only retention bounds. Zero/omitted uses 10,000 for each. Changes require restart.
+#   # At the session cap the least recently used idle session is evicted. If every session
+#   # has an in-flight turn, new sessions receive storage unavailable.
+#   # At the item or aggregate byte cap new local evidence is declined. The byte
+#   # estimate includes rows and payloads. Each session has a separate Secret Guard
+#   # quarantine audit slot.
+#   memory_max_sessions: 10000
+#   memory_max_items_per_session: 10000
+#   memory_max_evidence_bytes: 67108864
 #   # sqlite_path: ./data/secure_session.db
 #   # postgres_dsn: "postgres://user:pass@host:5432/secure_session?sslmode=disable"  # when store: postgres
 #   resume_window: 168h

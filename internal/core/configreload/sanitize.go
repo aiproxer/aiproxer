@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"reflect"
 	"regexp"
 	"strings"
 	"unicode"
@@ -157,29 +156,6 @@ func SanitizeFailure(err error) string {
 	return "failure:" + msg
 }
 
-// SanitizePanicValue returns only a safe type token or redacted placeholder.
-func SanitizePanicValue(v any) string {
-	if v == nil {
-		return "panic:nil"
-	}
-	switch x := v.(type) {
-	case string:
-		return "panic:string:" + scrubSecretSubstrings(truncateRunes(x, 48))
-	case error:
-		return "panic:error:" + SanitizeFailure(x)
-	default:
-		t := reflect.TypeOf(v)
-		if t == nil {
-			return "panic:unknown"
-		}
-		name := t.String()
-		if looksSecret(name) {
-			return "panic:type:" + RedactedPlaceholder
-		}
-		return "panic:type:" + truncateRunes(name, 64)
-	}
-}
-
 func scrubSecretSubstrings(s string) string {
 	out := bearerRe.ReplaceAllString(s, "Bearer "+RedactedPlaceholder)
 	out = skTokenRe.ReplaceAllString(out, RedactedPlaceholder)
@@ -196,15 +172,4 @@ func looksSecret(s string) bool {
 		return true
 	}
 	return skTokenRe.MatchString(s) || bearerRe.MatchString(s)
-}
-
-func truncateRunes(s string, maxLen int) string {
-	if maxLen <= 0 {
-		return ""
-	}
-	r := []rune(s)
-	if len(r) <= maxLen {
-		return scrubSecretSubstrings(s)
-	}
-	return scrubSecretSubstrings(string(r[:maxLen]))
 }

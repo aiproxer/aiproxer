@@ -3,6 +3,7 @@ package openaicompat
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"strings"
 	"time"
@@ -71,6 +72,12 @@ func NewBackend(spec BackendSpec) execbackend.Backend {
 	be := execbackend.Backend{
 		Caps:          openaicaps.HostedFull,
 		ReplaySupport: aipapi.ReasoningReplaySupport{},
+		ResolveGenerationControlSupport: func(_ context.Context, call aipapi.Call, _ routing.AttemptCandidate) execbackend.GenerationControlSupport {
+			if resolveFlavor(spec, call) == FlavorResponses {
+				return execbackend.GenerationControlSupport{}
+			}
+			return openaicaps.ChatGenerationControlSupport("", call.Options)
+		},
 		ResolveReplaySupport: func(_ context.Context, call aipapi.Call, cand routing.AttemptCandidate) aipapi.ReasoningReplaySupport {
 			model := resolveModel(spec, cand, call)
 			flavor := openaicaps.FlavorChat
@@ -85,7 +92,12 @@ func NewBackend(spec BackendSpec) execbackend.Backend {
 		IgnoresAuthorityMaxOutputTokensClamp: codexclientcompat.IgnoresClampViaCodexUnsupportedGenParams,
 		ModelInventory:                       spec.Inventory,
 		ResolveCaps: func(_ context.Context, call aipapi.Call, cand routing.AttemptCandidate) aipapi.BackendCaps {
-			return openaicaps.ForHostedModelCompatibleReplay(resolveModel(spec, cand, call), prefixes)
+			caps := openaicaps.ForHostedModelCompatibleReplay(resolveModel(spec, cand, call), prefixes)
+			if resolveFlavor(spec, call) == FlavorChat {
+				caps = maps.Clone(caps)
+				caps[aipapi.CapabilityAssistantRefusal] = struct{}{}
+			}
+			return caps
 		},
 		ResolveWireCaps: func(_ context.Context, cand routing.AttemptCandidate) aipapi.BackendCaps {
 			caps := openaicaps.ForHostedModelCompatibleReplay(cand.Primary.Model, prefixes)

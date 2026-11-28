@@ -57,6 +57,12 @@ type BeginResult struct {
 	IsNew           bool
 	Response        ResponseMetadata
 	EffectivePolicy domain.PolicyMetadata
+	release         func()
+}
+
+// RetentionRelease returns the idempotent cleanup for a retained turn, if any.
+func (r BeginResult) RetentionRelease() func() {
+	return r.release
 }
 
 // ResponseMetadata carries wire-safe session authority for new sessions only.

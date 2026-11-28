@@ -28,6 +28,6 @@ func FuzzMessageToContentToolResultJSON(f *testing.F) {
 				Content:    raw,
 			}},
 		}
-		_, _ = messageToContent(m)
+		_, _ = messageToContent(m, nil)
 	})
 }

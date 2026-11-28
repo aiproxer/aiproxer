@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/core/diag"
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
 )
@@ -104,7 +105,14 @@ func (h *hybridHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	r = r.WithContext(ctx)
-	stopRead := context.AfterFunc(ctx, func() { _ = r.Body.Close() })
+	stopRead := context.AfterFunc(ctx, func() {
+		err := safety.Call(safety.BoundaryWorker, "anthropic_hybrid_body_close", func() error {
+			return r.Body.Close()
+		})
+		if pe, ok := err.(*safety.PanicError); ok {
+			safety.LogPanic(context.WithoutCancel(ctx), h.log, "hybrid request body close panicked", pe)
+		}
+	})
 	defer stopRead()
 	// The server read timeout bounds slow reads; direct mounts must supply
 	// their own HTTP server timeouts, as for the ordinary frontend.

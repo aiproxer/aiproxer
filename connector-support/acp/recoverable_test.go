@@ -14,7 +14,7 @@ import (
 func TestClassifyPreOutputError_RecoverableHTTP(t *testing.T) {
 	t.Parallel()
 	for _, status := range []int{500, 502, 503, 504, 429} {
-		err := classifyPreOutputError(&httpStatusError{Op: "session/prompt", Status: status, Detail: "boom"})
+		err := classifyPreOutputError(&httpStatusError{Op: "session/prompt", Status: status})
 		if !aipapi.IsRecoverablePreOutput(err) {
 			t.Fatalf("HTTP %d classify = terminal, want recoverable pre-output (%v)", status, err)
 		}
@@ -27,7 +27,7 @@ func TestClassifyPreOutputError_RecoverableHTTP(t *testing.T) {
 func TestClassifyPreOutputError_TerminalAuthValidation(t *testing.T) {
 	t.Parallel()
 	for _, status := range []int{400, 401, 403, 404, 422} {
-		err := classifyPreOutputError(&httpStatusError{Op: "session/prompt", Status: status, Detail: "nope"})
+		err := classifyPreOutputError(&httpStatusError{Op: "session/prompt", Status: status})
 		if aipapi.IsRecoverablePreOutput(err) {
 			t.Fatalf("HTTP %d classify = recoverable, want terminal", status)
 		}
@@ -69,7 +69,7 @@ func TestClassifyPreOutputError_NilAndCausePreserved(t *testing.T) {
 		t.Fatalf("wrapped error lost its cause chain: %v", err)
 	}
 	// HTTP 4xx keeps its status identity for diagnostics.
-	hse := classifyPreOutputError(&httpStatusError{Op: "session/prompt", Status: 401, Detail: "invalid key"})
+	hse := classifyPreOutputError(&httpStatusError{Op: "session/prompt", Status: 401})
 	if _, ok := errors.AsType[*httpStatusError](hse); !ok {
 		t.Fatalf("terminal HTTP error lost its typed status: %v", hse)
 	}

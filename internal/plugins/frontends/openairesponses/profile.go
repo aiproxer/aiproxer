@@ -20,8 +20,8 @@ import (
 	frontendlimits "github.com/aiproxer/aiproxer/internal/plugins/frontends/limits"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/sessionwire"
 	"github.com/aiproxer/aiproxer/internal/plugins/openrouterwire"
+	"github.com/aiproxer/aiproxer/internal/plugins/protocols/appmetadata"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk"
 )
 
 type chunkWriterFunc func([]byte) (int, error)
@@ -77,7 +77,16 @@ func parseProofTools(raw json.RawMessage) (parsedTools, error) {
 	if hasNamespaceToolDeclaration(raw) {
 		return parsedTools{}, ErrNamespaceToolsRequiresCanonicalDecode
 	}
-	return parseTools(raw, namespaceToolPolicyProject)
+	parsed, err := parseTools(raw, namespaceToolPolicyProject)
+	if err != nil {
+		return parsedTools{}, err
+	}
+	for _, tool := range parsed.Tools {
+		if tool.Custom != nil {
+			return parsedTools{}, errCustomToolRequiresCanonicalDecode
+		}
+	}
+	return parsed, nil
 }
 
 // namespaceHistoryField reports whether the event is a namespace field inside
@@ -87,6 +96,32 @@ func namespaceHistoryField(e jsonshape.Event, seen bool) bool {
 		return true
 	}
 	return seen
+}
+
+func retainedInputTypeError(kind string, earlier error) error {
+	if isCustomToolHistory(kind) {
+		return errCustomToolRequiresCanonicalDecode
+	}
+	if kind != "" && kind != "message" && earlier == nil {
+		return fmt.Errorf("openairesponses: unsupported input item type %q requires canonical decode", kind)
+	}
+	return earlier
+}
+
+func validateRetainedItemParts(parts []aipapi.Part) error {
+	for _, part := range parts {
+		if part.CustomTool {
+			return errCustomToolRequiresCanonicalDecode
+		}
+		if part.Kind != aipapi.PartToolResult {
+			continue
+		}
+		trimmedContent := bytes.TrimSpace(part.Content)
+		if len(trimmedContent) == 0 || trimmedContent[0] != '"' {
+			return errors.New("non-string function_call_output output requires canonical encoding")
+		}
+	}
+	return nil
 }
 
 // Profile implements frontendpipe.FrontendProfile for OpenAI Responses create (POST /v1/responses).
@@ -106,6 +141,39 @@ type stringInspector struct {
 	trimmer          *largebody.TrimSpaceWriter
 	totalBytes       int64
 	hasNonWhitespace bool
+}
+
+type arrayTextWriter struct {
+	trimmer        *largebody.TrimSpaceWriter
+	rawDestination io.Writer
+	rawBytes       int64
+}
+
+func newArrayTextWriter(dst io.Writer, role aipapi.Role) *arrayTextWriter {
+	if role == aipapi.RoleAssistant {
+		return &arrayTextWriter{trimmer: largebody.NewTrimSpaceWriter(io.Discard), rawDestination: dst}
+	}
+	return &arrayTextWriter{trimmer: largebody.NewTrimSpaceWriter(dst)}
+}
+
+func (w *arrayTextWriter) Write(p []byte) (int, error) {
+	n, err := w.trimmer.Write(p)
+	if err != nil || w.rawDestination == nil {
+		return n, err
+	}
+	n, err = w.rawDestination.Write(p)
+	w.rawBytes += int64(n)
+	return n, err
+}
+
+func (w *arrayTextWriter) Close() error { return w.trimmer.Close() }
+
+func (w *arrayTextWriter) ContentBytes() int64 {
+	n := w.trimmer.TrimmedBytes()
+	if n != 0 && w.rawDestination != nil {
+		return w.rawBytes
+	}
+	return n
 }
 
 func newStringInspector() *stringInspector {
@@ -468,10 +536,7 @@ func (p *Profile) CompileProof(ctx context.Context, in frontendpipe.ProofInput) 
 							}
 						}
 					case "type":
-						tStr := strings.TrimSpace(itemTypeBuf.String())
-						if tStr != "" && tStr != "message" && largeArrayDeclineErr == nil {
-							largeArrayDeclineErr = fmt.Errorf("openairesponses: unsupported input item type %q requires canonical decode", tStr)
-						}
+						largeArrayDeclineErr = retainedInputTypeError(strings.TrimSpace(itemTypeBuf.String()), largeArrayDeclineErr)
 					case "content":
 						currentItemHasContent = true
 					}
@@ -648,8 +713,8 @@ func (p *Profile) CompileProof(ctx context.Context, in frontendpipe.ProofInput) 
 		if err := frontendlimits.Count("metadata", len(metadata), frontendlimits.MaxMetadata); err != nil {
 			return frontendpipe.ProofOutput{}, fmt.Errorf("openairesponses: %w", err)
 		}
-		// Requirement 14.2, 17.5: Reject body-carried AIProxer session metadata
-		if sessionwire.HasSessionMetadata(metadata) {
+		// The retained source is forwarded as-is. Canonical replay strips reserved keys.
+		if appmetadata.HasReserved(metadata) {
 			return frontendpipe.ProofOutput{}, largebody.ErrBodySessionMetadataRejected
 		}
 	}
@@ -657,7 +722,7 @@ func (p *Profile) CompileProof(ctx context.Context, in frontendpipe.ProofInput) 
 	// 6. Resolve route selector precedence (Requirement 4.8, 17.6)
 	route := routing.ExplicitRoute(in.RouteSelector)
 	if route.Selector == "" && in.RouteFromBodyModel {
-		route = in.RoutePrefixes.ResolveInlineOrDefault(model, in.DefaultRouteSelector)
+		route = in.RoutePrefixes.ResolveNamedModel(in.Ctx, model, in.DefaultRouteSelector)
 	}
 	sel := route.Selector
 	if sel == "" {
@@ -722,6 +787,7 @@ func (p *Profile) CompileProof(ctx context.Context, in frontendpipe.ProofInput) 
 		return frontendpipe.ProofOutput{}, fmt.Errorf("openairesponses: marshal model: %w", err)
 	}
 	ext := map[string]json.RawMessage{extModelJSONKey: modelRaw}
+	appmetadata.Capture(ext, appmetadata.Responses, metadata)
 	if b, err := json.Marshal(openrouterwire.FlavorResponses); err == nil {
 		ext[openrouterwire.ExtUpstreamFlavor] = b
 	}
@@ -736,15 +802,15 @@ func (p *Profile) CompileProof(ctx context.Context, in frontendpipe.ProofInput) 
 	// bounded path as well; invalid values decline to canonical decode,
 	// which returns the existing protocol 400 (Requirements 1.1, 1.3).
 	workspaceCall := &aipapi.Call{Extensions: ext}
-	if err := sessionwire.ApplyWorkspaceHint(workspaceCall, in.Headers, aipsdk.HTTPHeaders{}); err != nil {
+	if err := sessionwire.ApplyWorkspaceHint(workspaceCall, in.Headers, in.HTTPHeaders); err != nil {
 		return frontendpipe.ProofOutput{}, fmt.Errorf("openairesponses: %w", err)
 	}
 
 	// 10. Extract session input
 	// Semantic-fact budget enforcement point 2: sessionwire enforces MaxFactBytes
 	sessIn, err := sessionwire.BuildSessionInput(in.Headers, metadata, sessionwire.SessionInputOptions{
-		RejectBodyMetadata: true,
-		MaxFactBytes:       factBudget,
+		HeaderAliases: in.HTTPHeaders,
+		MaxFactBytes:  factBudget,
 	})
 	if err != nil {
 		return frontendpipe.ProofOutput{}, fmt.Errorf("openairesponses: session input: %w", err)
@@ -860,17 +926,8 @@ func (p *Profile) CompileProof(ctx context.Context, in frontendpipe.ProofInput) 
 				}
 				return frontendpipe.ProofOutput{}, fmt.Errorf("openairesponses: input[%d]: %w", i, err)
 			}
-			for _, part := range m.Parts {
-				if part.Kind != aipapi.PartToolResult {
-					continue
-				}
-				trimmedContent := bytes.TrimSpace(part.Content)
-				if len(trimmedContent) == 0 || trimmedContent[0] != '"' {
-					// Requirement 9/17: non-string function_call_output outputs are
-					// re-encoded as strings by the canonical backend while the wire
-					// path forwards raw bytes; keep that shape canonical-only.
-					return frontendpipe.ProofOutput{}, fmt.Errorf("openairesponses: input[%d]: non-string function_call_output output requires canonical encoding", i)
-				}
+			if err := validateRetainedItemParts(m.Parts); err != nil {
+				return frontendpipe.ProofOutput{}, fmt.Errorf("openairesponses: input[%d]: %w", i, err)
 			}
 			msgs = append(msgs, m)
 		}
@@ -922,7 +979,7 @@ func (p *Profile) CompileProof(ctx context.Context, in frontendpipe.ProofInput) 
 
 		var msgIndex int
 		var currMsgWriter *largebody.MessageIdentityWriter
-		var currTrimmer *largebody.TrimSpaceWriter
+		var currText *arrayTextWriter
 		var turnItems []largebody.ClientTurnItemShape
 		var totalPartBytes int64
 		ordinal := int64(len(instructions))
@@ -945,8 +1002,8 @@ func (p *Profile) CompileProof(ctx context.Context, in frontendpipe.ProofInput) 
 				if err != nil {
 					return nil, err
 				}
-				currTrimmer = largebody.NewTrimSpaceWriter(pw)
-				return currTrimmer, nil
+				currText = newArrayTextWriter(pw, role)
+				return currText, nil
 			}
 			return nil, nil
 		}
@@ -958,8 +1015,8 @@ func (p *Profile) CompileProof(ctx context.Context, in frontendpipe.ProofInput) 
 					role = largeArrayRoles[msgIndex]
 				}
 				var partBytes int64
-				if currTrimmer != nil {
-					partBytes = currTrimmer.TrimmedBytes()
+				if currText != nil {
+					partBytes = currText.ContentBytes()
 				}
 				if partBytes == 0 {
 					return errors.New("openairesponses: message content string is empty")
@@ -1255,6 +1312,10 @@ func compileStreamingCompactionFacts(
 					factBuilder.FeedTextChunkBytes(p)
 					return len(p), nil
 				}))
+				trimmer = nil
+				if itemShape.Role == aipapi.RoleAssistant {
+					return mw, nil
+				}
 				trimmer = largebody.NewTrimSpaceWriter(mw)
 				return trimmer, nil
 			}

@@ -172,10 +172,10 @@ func getJSON(ctx context.Context, client *http.Client, endpoint string, headers 
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		return nil, &httpStatusError{
 			status: resp.StatusCode,
-			msg:    fmt.Sprintf("opencode: model discovery HTTP status %d: %s", resp.StatusCode, strings.TrimSpace(string(body))),
+			msg:    fmt.Sprintf("opencode: model discovery HTTP status %d", resp.StatusCode),
 		}
 	}
 	body, err := io.ReadAll(resp.Body)

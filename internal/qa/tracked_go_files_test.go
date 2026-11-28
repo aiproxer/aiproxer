@@ -46,7 +46,7 @@ func listTrackedGoFiles(root string) ([]string, error) {
 		return nil, fmt.Errorf("git ls-files: %w", err)
 	}
 	var files []string
-	for _, name := range strings.Split(strings.TrimRight(string(out), "\x00"), "\x00") {
+	for name := range strings.SplitSeq(strings.TrimRight(string(out), "\x00"), "\x00") {
 		if strings.HasSuffix(name, ".go") {
 			files = append(files, name)
 		}

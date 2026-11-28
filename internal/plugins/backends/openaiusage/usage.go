@@ -2,12 +2,10 @@ package openaiusage
 
 import (
 	"encoding/json"
-	"math"
-	"math/big"
 	"strconv"
 	"strings"
 
-	"github.com/aiproxer/aiproxer/internal/core/accounting"
+	"github.com/aiproxer/aiproxer/internal/plugins/backends/usagecost"
 	"github.com/aiproxer/aiproxer/internal/safecast"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	sdkmetering "github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
@@ -24,8 +22,6 @@ const (
 	// x_aip_cache_write_tokens extension is only a compatible-provider fallback.
 	standardCacheWriteTokensKey = "cache_write_tokens"
 	usageCostKey                = "cost"
-	defaultProviderCurrency     = "USD"
-	providerCostNanoScale       = int64(1_000_000_000)
 )
 
 func ChatUsageEvent(usage openai.CompletionUsage) aipapi.Event {
@@ -179,37 +175,12 @@ func applyUsageCostExtensions(ev *aipapi.Event, extras map[string]respjson.Field
 	}
 	if len(extras) > 0 {
 		if f, ok := extras[usageCostKey]; ok && f.Valid() {
-			applyProviderCost(ev, f.Raw())
+			usagecost.Apply(ev, f.Raw())
 		}
 	}
 	if !ev.CostPresent {
-		applyProviderCost(ev, providerCostRawFromUsageJSON(usageRaw))
+		usagecost.Apply(ev, usagecost.Raw(usageRaw))
 	}
-}
-
-func providerCostRawFromUsageJSON(raw string) string {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return ""
-	}
-	var probe struct {
-		Cost json.RawMessage `json:"cost"`
-	}
-	if err := json.Unmarshal([]byte(raw), &probe); err != nil || len(probe.Cost) == 0 {
-		return ""
-	}
-	return string(probe.Cost)
-}
-
-func applyProviderCost(ev *aipapi.Event, raw string) {
-	nano, ok := providerCostNanoUnits(raw)
-	if !ok || nano < 0 {
-		return
-	}
-	ev.CostNanoUnits = nano
-	ev.Currency = defaultProviderCurrency
-	ev.CostSource = accounting.CostSourceProviderReported
-	ev.CostPresent = true
 }
 
 func intFieldFromJSON(raw string) int {
@@ -231,42 +202,4 @@ func parseIntFieldFromJSON(raw string) (int, bool) {
 		return 0, false
 	}
 	return int(n), true
-}
-
-func providerCostNanoUnits(raw string) (int64, bool) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return 0, false
-	}
-	rat, ok := new(big.Rat).SetString(raw)
-	if !ok {
-		var f float64
-		if err := json.Unmarshal([]byte(raw), &f); err != nil {
-			return 0, false
-		}
-		if f < 0 || math.IsNaN(f) || math.IsInf(f, 0) {
-			return 0, false
-		}
-		scaled := f * float64(providerCostNanoScale)
-		if math.IsInf(scaled, 0) || scaled >= float64(math.MaxInt64) {
-			return 0, false
-		}
-		return int64(scaled + 0.5), true
-	}
-	if rat.Sign() < 0 {
-		return 0, false
-	}
-	if rat.Sign() == 0 {
-		return 0, true
-	}
-	rat.Mul(rat, big.NewRat(providerCostNanoScale, 1))
-	q, r := new(big.Int), new(big.Int)
-	q.QuoRem(rat.Num(), rat.Denom(), r)
-	if new(big.Int).Mul(r, big.NewInt(2)).Cmp(rat.Denom()) >= 0 {
-		q.Add(q, big.NewInt(1))
-	}
-	if !q.IsInt64() {
-		return 0, false
-	}
-	return q.Int64(), true
 }

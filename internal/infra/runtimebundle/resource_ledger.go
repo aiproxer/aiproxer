@@ -8,7 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/aiproxer/aiproxer/internal/core/configreload"
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 )
 
 // ClosePhase classifies when a generation-owned cleanup runs (design Resource Ledger).
@@ -472,15 +472,11 @@ func (l *ResourceLedger) stopReverse(ctx context.Context, match func(*ledgerEntr
 	return out
 }
 
-func safeLedgerStop(ctx context.Context, e *ledgerEntry) (err error) {
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			err = fmt.Errorf("runtimebundle: ledger close panic: %s", configreload.SanitizePanicValue(recovered))
-		}
-	}()
+func safeLedgerStop(ctx context.Context, e *ledgerEntry) error {
 	if e == nil || e.stop == nil {
 		return nil
 	}
-	ctx = ctxOrBackground(ctx)
-	return e.stop(ctx)
+	return safety.Call(safety.BoundaryWorker, "ledger_stop", func() error {
+		return e.stop(ctxOrBackground(ctx))
+	})
 }

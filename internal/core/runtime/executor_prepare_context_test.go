@@ -267,7 +267,7 @@ func TestExecutor_identityBoundTurn_isFrozen(t *testing.T) {
 	}
 	ctx := execview.WithPrincipal(context.Background(), execview.PrincipalView{ID: "u1"})
 
-	ibt, workingCall, _, err := ex.prepareIdentity(ctx, bus, call)
+	ibt, workingCall, _, err := ex.prepareIdentity(ctx, bus, call, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -481,7 +481,7 @@ func TestExecutor_prepareIdentity_sessionMetadataCharacterization(t *testing.T) 
 	}
 	ctx := execview.WithPrincipal(context.Background(), execview.PrincipalView{ID: "u1"})
 
-	ibt, workingCall, _, err := ex.prepareIdentity(ctx, bus, call)
+	ibt, workingCall, _, err := ex.prepareIdentity(ctx, bus, call, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -494,7 +494,7 @@ func TestExecutor_prepareIdentity_sessionMetadataCharacterization(t *testing.T) 
 	}
 
 	detachedCtx := execctx.WithDetachedSession(context.Background(), execctx.DetachedSession{})
-	ibtDetached, workingCallDetached, _, err := ex.prepareIdentity(detachedCtx, bus, call)
+	ibtDetached, workingCallDetached, _, err := ex.prepareIdentity(detachedCtx, bus, call, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

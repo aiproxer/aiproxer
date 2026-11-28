@@ -132,22 +132,18 @@ func StartGenerationHostWorker(ctx context.Context, in GenerationHostInput) (*Ge
 	}
 	in.Log.InfoContext(ctx, "listening", "addr", in.Config.Server.Address)
 	go func() {
-		err := func() (err error) {
-			defer func() {
-				if p := recover(); p != nil {
-					pe := safety.Capture(safety.BoundaryWorker, "listen_and_serve", p)
-					if in.Log != nil {
-						logCtx := context.WithoutCancel(ctx)
-						attrs := diag.IsolatedCrashAttrs(logCtx, pe, diag.CrashAttrOpts{})
-						attrs = diag.AppendIsolatedCrashStack(attrs, pe)
-						in.Log.LogAttrs(logCtx, slog.LevelError, "stdhttp: isolated panic in listenAndServe worker", attrs...)
-					}
-					err = pe
-				}
-			}()
+		err := safety.Call(safety.BoundaryWorker, "listen_and_serve", func() error {
 			return listenAndServe(worker.srv)
-		}()
+		})
 		worker.finishExit(err)
+		if pe, ok := err.(*safety.PanicError); ok {
+			_ = safety.Call(safety.BoundaryWorker, "listen_and_serve_diagnostic", func() error {
+				logCtx := context.WithoutCancel(ctx)
+				attrs := diag.AppendIsolatedCrashStack(diag.IsolatedCrashAttrs(logCtx, pe, diag.CrashAttrOpts{}), pe)
+				in.Log.LogAttrs(logCtx, slog.LevelError, "stdhttp: isolated panic in listenAndServe worker", attrs...)
+				return nil
+			})
+		}
 	}()
 	return worker, nil
 }
@@ -191,7 +187,9 @@ func (w *GenerationHostWorker) closeServeComponents(ctx context.Context) error {
 	hostOpen := !w.hostClosed
 	w.mu.Unlock()
 	if managementOpen {
-		if err := w.in.Management.Shutdown(ctx); err != nil {
+		if err := safety.Call(safety.BoundaryWorker, "generation_management_shutdown", func() error {
+			return w.in.Management.Shutdown(ctx)
+		}); err != nil {
 			out = errors.Join(out, err)
 		} else {
 			w.mu.Lock()
@@ -200,7 +198,9 @@ func (w *GenerationHostWorker) closeServeComponents(ctx context.Context) error {
 		}
 	}
 	if hostOpen {
-		if err := w.in.Host.Close(ctx); err != nil {
+		if err := safety.Call(safety.BoundaryWorker, "generation_host_close", func() error {
+			return w.in.Host.Close(ctx)
+		}); err != nil {
 			out = errors.Join(out, err)
 		} else {
 			w.mu.Lock()
@@ -239,10 +239,8 @@ func (w *GenerationHostWorker) Shutdown(ctx context.Context) error {
 		attempt = &generationHostShutdownAttempt{done: make(chan struct{})}
 		w.attempt = attempt
 		go func() {
-			err := w.runOrderedShutdown()
-			// Publish the attempt result before releasing waiters: every store
-			// happens under w.mu before close(attempt.done), so all joined
-			// callers observe the same completed error.
+			err := safety.Call(safety.BoundaryWorker, "generation_host_ordered_shutdown", w.runOrderedShutdown)
+			// Closing done publishes the immutable result to all joiners.
 			w.mu.Lock()
 			attempt.err = err
 			w.shutdownErr = err
@@ -251,15 +249,11 @@ func (w *GenerationHostWorker) Shutdown(ctx context.Context) error {
 			w.mu.Unlock()
 		}()
 	}
-	done := attempt.done
 	w.mu.Unlock()
 
 	select {
-	case <-done:
-		w.mu.Lock()
-		err := attempt.err
-		w.mu.Unlock()
-		return err
+	case <-attempt.done:
+		return attempt.err
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -300,7 +294,9 @@ func (w *GenerationHostWorker) runOrderedShutdown() error {
 		// cleanup seam (management then host close) retryably.
 		return w.closeServeComponents(shutdownCtx)
 	}
-	if err := httpServerShutdown(shutdownCtx, w.srv); err != nil {
+	if err := safety.Call(safety.BoundaryWorker, "generation_http_drain", func() error {
+		return httpServerShutdown(shutdownCtx, w.srv)
+	}); err != nil {
 		return errors.Join(fmt.Errorf("stdhttp: http server shutdown: %w", err), w.serveError())
 	}
 	// Successful Shutdown closes listeners and drains accepted connections.

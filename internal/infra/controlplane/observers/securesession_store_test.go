@@ -3,10 +3,13 @@ package observers_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/controlplane"
+	"github.com/aiproxer/aiproxer/internal/core/securesession/adapters/memory"
+	"github.com/aiproxer/aiproxer/internal/core/securesession/app"
 	"github.com/aiproxer/aiproxer/internal/core/securesession/domain"
 	"github.com/aiproxer/aiproxer/internal/infra/controlplane/observers"
 	cp "github.com/aiproxer/aiproxer/pkg/aipsdk/controlplane"
@@ -383,5 +386,98 @@ func TestSecureSession_ReadMethodsArePassThroughAndNeverRecord(t *testing.T) {
 	}
 	if len(h.events()) != 0 {
 		t.Fatalf("read methods must never record, got %d", len(h.events()))
+	}
+}
+
+func TestSecureSession_RequiredRecordingFailurePreservesExistingSession(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	h := newHarness(t, cp.RecordingRequiredPreWork, []cp.Category{cp.CategorySession})
+	store := memory.New(memory.Options{MaxSessions: 1})
+	first := sampleCreateRecord()
+	if _, err := store.Create(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	dec := observers.NewSecureSessionStoreDecorator(observers.SecureSessionStoreDecoratorConfig{
+		Delegate: store, Normalizer: h.normal,
+		Recorder: newFailingRecorder(t, h.status, cp.RecordingRequiredPreWork, []cp.Category{cp.CategorySession}),
+	})
+	second := first
+	second.SessionID, second.ALegID, second.ResumeFingerprint[0] = "sess-2", "aleg-2", 1
+	if _, err := dec.Create(ctx, second); err == nil {
+		t.Fatal("expected required event failure")
+	}
+	if _, err := store.LoadByResumeFingerprint(ctx, first.ResumeFingerprint); err != nil {
+		t.Fatalf("required recording failure discarded previous session: %v", err)
+	}
+	if _, err := store.LoadByID(ctx, second.SessionID); !errors.Is(err, domain.ErrSessionNotFound) {
+		t.Fatalf("failed admission published second session: %v", err)
+	}
+}
+
+func TestSecureSession_FullLocalEvidenceStillProjectsControlPlaneEvents(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	h := newHarness(t, cp.RecordingBestEffort, nil)
+	store := memory.New(memory.Options{MaxItemsPerSession: 1, MaxEvidenceBytes: 4 << 10})
+	rec := sampleCreateRecord()
+	rec.Policy.TranscriptEnabled = true
+	if _, err := store.Create(ctx, rec); err != nil {
+		t.Fatal(err)
+	}
+	turnID := domain.TurnID("turn")
+	if err := store.AppendTranscript(ctx, domain.TranscriptItem{SessionID: rec.SessionID, TurnID: turnID, Seq: 1}); err != nil {
+		t.Fatal(err)
+	}
+	dec := observers.NewSecureSessionStoreDecorator(observers.SecureSessionStoreDecoratorConfig{
+		Delegate: store, Normalizer: h.normal, Recorder: h.recorder,
+	})
+	trace := domain.AttemptTrace{
+		SessionID: rec.SessionID, TurnID: turnID, ALegID: rec.ALegID,
+		BLegID: "b-leg", AttemptSeq: 1, StartedAt: fixedTime,
+	}
+	if err := dec.AppendAttemptTrace(ctx, trace); !errors.Is(err, domain.ErrEvidenceRetentionLimit) {
+		t.Fatalf("local attempt append = %v", err)
+	}
+	outcome := domain.AttemptOutcome{
+		SessionID: rec.SessionID, TurnID: turnID, BLegID: trace.BLegID,
+		Success: true, SurfaceState: domain.SurfaceSurfaced, EndedAt: fixedTime,
+	}
+	if err := dec.UpdateAttemptOutcome(ctx, outcome); !errors.Is(err, domain.ErrEvidenceRetentionLimit) {
+		t.Fatalf("local attempt outcome = %v", err)
+	}
+	recorder, err := app.NewRecorder(dec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		err := recorder.RecordPostHookStreamEvent(ctx, app.StreamEventRecordInput{
+			SessionID: rec.SessionID, TurnID: turnID, BLegID: trace.BLegID,
+			EventKind: "content.delta", Now: fixedTime, Policy: rec.Policy,
+		})
+		if !errors.Is(err, domain.ErrEvidenceRetentionLimit) {
+			t.Fatalf("local stream recording = %v", err)
+		}
+	}
+	if err := recorder.RecordPostHookStreamEvent(ctx, app.StreamEventRecordInput{
+		SessionID: rec.SessionID, TurnID: turnID, BLegID: trace.BLegID,
+		EventKind: "usage", IsUsageEvent: true, Now: fixedTime, Policy: rec.Policy,
+		InputTokens: 1, RawUsageJSON: strings.Repeat("x", 4<<10), ProxyCompletedAt: fixedTime,
+	}); !errors.Is(err, domain.ErrEvidenceRetentionLimit) {
+		t.Fatalf("local usage recording = %v", err)
+	}
+	var audits, attempts, usage int
+	for _, event := range h.events() {
+		switch event.Category {
+		case cp.CategoryAudit:
+			audits++
+		case cp.CategoryAttempt:
+			attempts++
+		case cp.CategoryUsage:
+			usage++
+		}
+	}
+	if audits != 3 || attempts != 2 || usage != 1 {
+		t.Fatalf("projected events: audits = %d, attempts = %d, usage = %d", audits, attempts, usage)
 	}
 }

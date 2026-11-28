@@ -216,12 +216,12 @@ func (c *Client) Open(ctx context.Context, call aipapi.Call, targetModel string)
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		respBody, _ := io.ReadAll(resp.Body)
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		_ = resp.Body.Close()
 		return nil, &HTTPError{
 			StatusCode: resp.StatusCode,
 			RetryAfter: resp.Header.Get("Retry-After"),
-			Message:    fmt.Sprintf("cohere: chat request failed (status %d): %s", resp.StatusCode, sanitizeSecret(string(respBody), tok)),
+			Message:    fmt.Sprintf("cohere: chat request failed (status %d)", resp.StatusCode),
 		}
 	}
 
@@ -573,7 +573,7 @@ func (c *Client) ListModels(ctx context.Context, limit uint32) (backendplugin.Li
 		return backendplugin.ListModelsResponse{}, &HTTPError{
 			StatusCode: resp.StatusCode,
 			RetryAfter: resp.Header.Get("Retry-After"),
-			Message:    fmt.Sprintf("cohere: list models failed (status %d): %s", resp.StatusCode, sanitizeSecret(string(bodyBytes), tok)),
+			Message:    fmt.Sprintf("cohere: list models failed (status %d)", resp.StatusCode),
 		}
 	}
 

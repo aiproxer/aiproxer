@@ -159,11 +159,14 @@ func checkSession(ctx context.Context, repo string, s Session, phase string, que
 			continue
 		}
 		record.Command.Record = attempt.Record
-		if err := checkCommandRecord(record.Command.Evidence, record.Command, record.Source); err != nil {
+		err = checkCommandRecord(record.Command.Evidence, record.Command, record.Source)
+		failed := *record.Command.ExitCode != 0
+		unprovenRED := failed && errors.Is(err, errMissingGoTestAssertion)
+		if err != nil && !unprovenRED {
 			report.Pending = append(report.Pending, "verification attempt evidence invalid: "+attempt.Record)
 			continue
 		}
-		if record.Command.Purpose != "red" && *record.Command.ExitCode != 0 && strings.TrimSpace(attempt.Disposition) == "" {
+		if failed && (record.Command.Purpose != "red" || unprovenRED) && strings.TrimSpace(attempt.Disposition) == "" {
 			report.Pending = append(report.Pending, "failed verification needs explicit disposition (retry is not a fix): "+attempt.Record)
 		}
 	}

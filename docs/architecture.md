@@ -54,6 +54,27 @@ Recoverable upstream failures may trigger failover only before the first downstr
 
 These concerns are shared runtime semantics. Provider request shapes, SDK clients, wire payloads, and protocol-specific error rendering stay in adapters and plugins.
 
+### Panic containment contract
+
+Recover application panics at the owned boundary in the goroutine that runs the work. Install the guard before acquiring resources or invoking callbacks that can panic. Use `safety.Call` or `safety.CallValue` for a scoped invocation and `safety.Capture` inside a directly deferred recovery when the owner must publish terminal state. Use the existing boundary and a static, bounded operation name. Packages with restricted imports may use an equivalent local guard with the same outcome and privacy rules.
+
+| Boundary owner | Required outcome |
+| --- | --- |
+| Request | Return a safe protocol error before response commitment. After commitment, terminate through the protocol's error or abort path. |
+| Backend attempt or stream | Fail the affected attempt and release its resources. Use existing failover only before downstream content and when retry is safe. |
+| Connection | Cancel its pumps and waiters, signal termination, and close the owned transport. |
+| Job | Resolve waiters with a truthful result and release the job's resources or hand off unfinished durable work. |
+| Optional worker | Contain failure per item where possible. Report degradation and continue independent work when shared state is known sound. Use existing bounded retry or quarantine policy. |
+| Shared critical worker | Fence the affected scope and mark it unhealthy when correctness is uncertain. Keep security and financial enforcement fail-closed. Use orderly shutdown if the host cannot safely continue serving. |
+
+The owner must cancel or deliver a terminal outcome exactly once, including when a callback or cleanup panics. Use the existing result and cancellation protocol so an abandoned waiter cannot block the producer. Independently guard fallible cleanup steps, release owned locks and handles, and attempt later safe cleanup after a step fails. Keep the primary failure and any actionable cleanup failures. Finish terminal delivery independently of diagnostic sinks. A panic around a durable side effect can leave its outcome unknown. Reconcile using the existing authoritative readback, fencing or idempotency mechanism, or leave a recoverable obligation with its durable owner. Report success or replay only when the recorded state supports it.
+
+One owner reports each recovery. Use a classified error on wire and persisted failure paths. Never format, attach, or unwrap the recovered value, including through its `Error` or `String` methods. Logs use static boundary and operation fields and only approved, sanitized correlation IDs. Metrics use bounded enums or counters. Omit identifiers, panic values, and stacks from labels. Include a stack only in server logs permitted by the existing secrecy policy. Guard diagnostics against a secondary panic and drop a failed diagnostic without retrying the same sink.
+
+An observer failure may be dropped only when that observer has no authority over the result, policy, accounting, or resource ownership, and cannot strand a waiter. Document the owner and why the drop is safe. Emit a bounded diagnostic where a sink exists. Compaction observers receive ordered, metadata-only notifications. The runtime reports panics through the host logger and carries only the active span IDs for correlation. One log call may be in flight per host across reloads. The runtime drops further reports while the slot is occupied, so a stalled sink cannot delay later observers or request completion. The call has a one-second context deadline for cooperative sinks and holds no request or generation resources. Standalone SDK dispatch has no sink, and ordinary observer errors follow the existing fail-open behavior.
+
+Boundary tests should inject sensitive panic values, including an error or Stringer, and a separate failure in cleanup or reporting. Assert the actual terminal outcome, safe diagnostics and persisted error text, continued independent work, and cleanup or durable handoff. Use deterministic synchronization and verify normal error behavior. The [server-crash-isolation design](../.kiro/specs/archive/server-crash-isolation/design.md) describes the original boundaries. The [operations limits](operations-limits.md) describe failures outside application panic recovery.
+
 ## Plugin-owned behavior
 
 Official protocol adapters:

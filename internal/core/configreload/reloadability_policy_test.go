@@ -8,6 +8,7 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/core/config"
 	"github.com/aiproxer/aiproxer/internal/core/configreload"
+	"gopkg.in/yaml.v3"
 )
 
 func TestReloadabilityInventory_EveryTopLevelHasExplicitDisposition(t *testing.T) {
@@ -60,6 +61,7 @@ func TestReloadabilityInventory_SecretBearingMarkedExplicitly(t *testing.T) {
 		"control_plane":  true,
 		"metering":       true,
 		"plugins":        true,
+		"native_apis":    true,
 	}
 	for _, e := range configreload.Inventory() {
 		if want, ok := wantSecret[e.Path]; ok && e.SecretBearing != want {
@@ -292,6 +294,17 @@ func TestReloadabilityClassify_SecretBearingKeysOnly_ReloadableNoValues(t *testi
 	}
 }
 
+func TestReloadabilityClassify_NativeEnrollmentChanges(t *testing.T) {
+	t.Parallel()
+	active, candidate := baseConfig(), baseConfig()
+	active.NativeAPIs = yaml.Node{Kind: yaml.ScalarNode, Value: "old"}
+	candidate.NativeAPIs = yaml.Node{Kind: yaml.ScalarNode, Value: "new"}
+	changes, err := configreload.Classify(active, candidate)
+	if err != nil || len(changes) != 1 || !containsChange(changes, "native_apis", configreload.ChangeReloadable) {
+		t.Fatalf("changes = %v, err = %v; want only native_apis reloadable", changes, err)
+	}
+}
+
 func TestReloadabilityClassify_Noop(t *testing.T) {
 	t.Parallel()
 	active := baseConfig()
@@ -482,4 +495,32 @@ func containsChange(changes []configreload.SafeChange, path string, d configrelo
 		}
 	}
 	return false
+}
+
+func TestClassifySecureSessionRetentionRequiresRestart(t *testing.T) {
+	t.Parallel()
+	active, candidate := baseConfig(), baseConfig()
+	candidate.SecureSession.MemoryMaxSessions = 1
+	candidate.SecureSession.MemoryMaxItemsPerSession = 2
+	candidate.SecureSession.MemoryMaxEvidenceBytes = 1024
+	_, err := configreload.Classify(active, candidate)
+	var restart *configreload.RestartRequiredError
+	if !errors.As(err, &restart) {
+		t.Fatalf("want restart-required error, got %v", err)
+	}
+	want := []string{"secure_session.memory_max_evidence_bytes", "secure_session.memory_max_items_per_session", "secure_session.memory_max_sessions"}
+	if !slices.Equal(restart.RestartRequiredFields, want) {
+		t.Fatalf("restart fields = %v, want %v", restart.RestartRequiredFields, want)
+	}
+}
+
+func TestClassifySecureSessionRetentionDefaultSpellingIsEquivalent(t *testing.T) {
+	t.Parallel()
+	active, candidate := baseConfig(), baseConfig()
+	candidate.SecureSession.MemoryMaxSessions = 10_000
+	candidate.SecureSession.MemoryMaxItemsPerSession = 10_000
+	candidate.SecureSession.MemoryMaxEvidenceBytes = 64 << 20
+	if changes, err := configreload.Classify(active, candidate); err != nil || len(changes) != 0 {
+		t.Fatalf("spelling the default explicitly gave changes %v, error %v", changes, err)
+	}
 }

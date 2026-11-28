@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/b2bua"
+	corestate "github.com/aiproxer/aiproxer/internal/core/state"
 	compactiondetect "github.com/aiproxer/aiproxer/internal/infra/compactiondetect"
 	"github.com/aiproxer/aiproxer/internal/infra/conversationview"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/compactioncontinuity/state"
@@ -16,6 +18,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/standardplugins/featurehost/compaction"
 	hostclassification "github.com/aiproxer/aiproxer/internal/standardplugins/featurehost/sessionclassification"
 	"github.com/aiproxer/aiproxer/internal/standardplugins/featurehost/sessionpolicy"
+	aipstate "github.com/aiproxer/aiproxer/pkg/aipsdk/state"
 	"github.com/uptrace/bun"
 )
 
@@ -33,7 +36,7 @@ type constructionStep struct {
 // caller can substitute factories (Tasks 2.1/2.3, Requirements 2.5/8.4).
 var (
 	newCompactionDetector      = compactiondetect.New
-	newBranchCoordinator       = state.NewBranchCoordinator
+	newBranchCoordinator       = state.NewSelectedBranchCoordinator
 	newCompactionParentPort    = compaction.NewParentPort
 	newInterleavedProcessor    = interleavedthinking.NewProcessor
 	newKeepwarmPolicyStore     = keepwarm.NewPolicyStore
@@ -100,17 +103,15 @@ func NewProcess(ctx context.Context, in ProcessInput) (*Runtime, error) {
 	// None of these resources implement io.Closer; no closer registration required.
 	r.compactionDetector = newCompactionDetector(compactiondetect.Config{})
 
-	coord, err := newBranchCoordinator(ctx, state.Config{Store: in.ExtensionState})
-	if err != nil {
-		return rollback(fmt.Errorf("featurehost: branch coordinator: %w", err))
+	cfg := state.Config{Store: in.ExtensionState, Now: in.Now}
+	readExact := func(ctx context.Context, scope aipstate.Scope, namespace, key string, out any) (bool, time.Time, error) {
+		return corestate.GetMemWithDeadline(ctx, in.ExtensionState, scope, namespace, key, out)
 	}
-	r.branchCoordinator = coord
-
-	port, err := newCompactionParentPort(coord)
+	coord, port, err := newCompactionPair(ctx, cfg, readExact)
 	if err != nil {
-		return rollback(fmt.Errorf("featurehost: parent port: %w", err))
+		return rollback(err)
 	}
-	r.compactionParentPort = port
+	r.branchCoordinator, r.compactionParentPort = coord, port
 
 	// Conversation view process ownership (Task 4.3): store.
 	bunDB := in.BunDB
@@ -187,7 +188,7 @@ func NewProcess(ctx context.Context, in ProcessInput) (*Runtime, error) {
 	// Feature-owned keep-warm collector, registered through the generic
 	// metrics registry (lifetime stays with metrics infrastructure).
 	if in.MetricsRegistry != nil {
-		mc := keepwarm.NewPrometheusCollector()
+		mc := keepwarm.NewPrometheusCollector(&r.keepwarmAccounting)
 		if err := in.MetricsRegistry.Register(mc); err != nil {
 			return rollback(fmt.Errorf("featurehost: keepwarm metrics collector: %w", err))
 		}
@@ -217,4 +218,26 @@ func NewProcess(ctx context.Context, in ProcessInput) (*Runtime, error) {
 	}
 
 	return r, nil
+}
+
+// newCompactionPair requires the caller to join prior writers before reusing a store.
+func newCompactionPair(ctx context.Context, cfg state.Config, readExact state.ExactStateLookup) (*state.BranchCoordinator, *compaction.ParentPort, error) {
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	var coord *state.BranchCoordinator
+	var err error
+	if cfg.Store == nil {
+		coord, err = state.NewBranchCoordinator(ctx, cfg)
+	} else {
+		coord, err = newBranchCoordinator(ctx, cfg, readExact)
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("featurehost: branch coordinator: %w", err)
+	}
+	port, err := newCompactionParentPort(coord)
+	if err != nil {
+		return nil, nil, fmt.Errorf("featurehost: parent port: %w", err)
+	}
+	return coord, port, nil
 }

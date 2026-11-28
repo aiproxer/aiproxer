@@ -5,6 +5,7 @@ import (
 	"errors"
 	"hash/fnv"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/controlplane"
@@ -20,9 +21,9 @@ import (
 // 5.3, 6.6, 8.1, 8.5, 10.7).
 //
 // Behavior:
-//   - Every operation delegates to the existing store first. Recording happens
-//     only after delegate success so authoritative session/A-leg/B-leg ids are
-//     known (design: "Record after delegate succeeds").
+//   - Recording uses authoritative session/A-leg/B-leg IDs from the delegate.
+//     The bounded store commits a new session only after recording succeeds;
+//     a full local evidence store still permits control-plane recording.
 //   - Read methods (Load/Summary/Transcript/Audit/ListAttemptEvidence/etc.) and
 //     CheckReadiness are pure pass-through; they never record and never change
 //     semantics.
@@ -44,9 +45,16 @@ import (
 // The decorator performs no I/O beyond the recorder call and starts no
 // goroutines. It does not alter session, attempt, usage, or audit semantics.
 type SecureSessionStoreDecorator struct {
-	delegate   app.Store
-	normalizer *controlplane.Normalizer
-	recorder   *controlplane.RecorderService
+	delegate      app.Store
+	normalizer    *controlplane.Normalizer
+	recorder      *controlplane.RecorderService
+	cappedAuditID atomic.Uint64
+}
+
+var _ app.TurnRetentionStore = (*SecureSessionStoreDecorator)(nil)
+
+type sessionApprovalStore interface {
+	CreateWithApproval(context.Context, domain.CreateRecord, bool, func(domain.Record) error) (domain.Record, func(), error)
 }
 
 // SecureSessionStoreDecoratorConfig configures a [SecureSessionStoreDecorator].
@@ -68,27 +76,62 @@ func NewSecureSessionStoreDecorator(cfg SecureSessionStoreDecoratorConfig) *Secu
 	}
 }
 
-// Create delegates session creation and records a session-create event after the
-// delegate succeeds.
+// Create records admission and creates the session in the underlying store.
 func (d *SecureSessionStoreDecorator) Create(ctx context.Context, rec domain.CreateRecord) (domain.Record, error) {
-	created, err := d.delegate.Create(ctx, rec)
+	created, _, err := d.create(ctx, rec, false)
+	return created, err
+}
+
+func (d *SecureSessionStoreDecorator) CreateForTurn(ctx context.Context, rec domain.CreateRecord) (domain.Record, func(), error) {
+	return d.create(ctx, rec, true)
+}
+
+func (d *SecureSessionStoreDecorator) create(ctx context.Context, rec domain.CreateRecord, retain bool) (domain.Record, func(), error) {
+	if delegate, ok := d.delegate.(sessionApprovalStore); ok {
+		return delegate.CreateWithApproval(ctx, rec, retain, func(created domain.Record) error {
+			return d.recordSessionCreation(ctx, created)
+		})
+	}
+	var created domain.Record
+	var release func()
+	var err error
+	if delegate, ok := d.delegate.(app.TurnRetentionStore); ok && retain {
+		created, release, err = delegate.CreateForTurn(ctx, rec)
+	} else {
+		created, err = d.delegate.Create(ctx, rec)
+	}
 	if err != nil {
-		return created, err
+		return created, nil, err
 	}
-	if d.recorder != nil && d.normalizer != nil {
-		src := controlplane.SessionSourceRecord{
-			SourceEventKey: "secure-create:" + string(created.SessionID),
-			OccurredAt:     created.CreatedAt,
-			SessionID:      string(created.SessionID),
-			ALegID:         created.ALegID,
-			Action:         cp.SessionActionCreated,
-			Certainty:      "known",
+	if err := d.recordSessionCreation(ctx, created); err != nil {
+		if release != nil {
+			release()
 		}
-		if err := d.recordSessionRequired(ctx, src); err != nil {
-			return created, err
-		}
+		return created, nil, err
 	}
-	return created, nil
+	return created, release, nil
+}
+
+func (d *SecureSessionStoreDecorator) recordSessionCreation(ctx context.Context, created domain.Record) error {
+	if d.recorder == nil || d.normalizer == nil {
+		return nil
+	}
+	return d.recordSessionRequired(ctx, controlplane.SessionSourceRecord{
+		SourceEventKey: "secure-create:" + string(created.SessionID),
+		OccurredAt:     created.CreatedAt,
+		SessionID:      string(created.SessionID),
+		ALegID:         created.ALegID,
+		Action:         cp.SessionActionCreated,
+		Certainty:      "known",
+	})
+}
+
+// RetainTurn forwards retention to stores that can evict an admitted turn.
+func (d *SecureSessionStoreDecorator) RetainTurn(ctx context.Context, id domain.SessionID) (func(), error) {
+	if delegate, ok := d.delegate.(app.TurnRetentionStore); ok {
+		return delegate.RetainTurn(ctx, id)
+	}
+	return nil, nil
 }
 
 // LoadByID is a pass-through read; it never records.
@@ -125,7 +168,8 @@ func (d *SecureSessionStoreDecorator) TouchActivity(ctx context.Context, id doma
 
 // AppendAttemptTrace delegates and records an attempt event (best-effort).
 func (d *SecureSessionStoreDecorator) AppendAttemptTrace(ctx context.Context, trace domain.AttemptTrace) error {
-	if err := d.delegate.AppendAttemptTrace(ctx, trace); err != nil {
+	err := d.delegate.AppendAttemptTrace(ctx, trace)
+	if err != nil && !errors.Is(err, domain.ErrEvidenceRetentionLimit) {
 		return err
 	}
 	if d.recorder != nil && d.normalizer != nil {
@@ -145,13 +189,14 @@ func (d *SecureSessionStoreDecorator) AppendAttemptTrace(ctx context.Context, tr
 		}
 		d.recordAttemptBestEffort(ctx, src)
 	}
-	return nil
+	return err
 }
 
 // UpdateAttemptOutcome delegates and records an attempt-outcome event
 // (best-effort). Post-output failures never trigger retry/failover.
 func (d *SecureSessionStoreDecorator) UpdateAttemptOutcome(ctx context.Context, outcome domain.AttemptOutcome) error {
-	if err := d.delegate.UpdateAttemptOutcome(ctx, outcome); err != nil {
+	err := d.delegate.UpdateAttemptOutcome(ctx, outcome)
+	if err != nil && !errors.Is(err, domain.ErrEvidenceRetentionLimit) {
 		return err
 	}
 	if d.recorder != nil && d.normalizer != nil {
@@ -168,7 +213,7 @@ func (d *SecureSessionStoreDecorator) UpdateAttemptOutcome(ctx context.Context, 
 		}
 		d.recordAttemptBestEffort(ctx, src)
 	}
-	return nil
+	return err
 }
 
 // AppendTranscript is a pass-through; transcripts are not projected into the
@@ -186,7 +231,8 @@ func (d *SecureSessionStoreDecorator) NextTranscriptSeq(ctx context.Context, id 
 // AddUsage delegates and records a usage event (best-effort). Raw usage JSON
 // from the delta is never carried into the normalized event.
 func (d *SecureSessionStoreDecorator) AddUsage(ctx context.Context, delta domain.UsageDelta) error {
-	if err := d.delegate.AddUsage(ctx, delta); err != nil {
+	err := d.delegate.AddUsage(ctx, delta)
+	if err != nil && !errors.Is(err, domain.ErrEvidenceRetentionLimit) {
 		return err
 	}
 	if d.recorder != nil && d.normalizer != nil {
@@ -211,7 +257,7 @@ func (d *SecureSessionStoreDecorator) AddUsage(ctx context.Context, delta domain
 		}
 		d.recordUsageBestEffort(ctx, src)
 	}
-	return nil
+	return err
 }
 
 // NextAuditSeq is a pass-through read.
@@ -219,26 +265,31 @@ func (d *SecureSessionStoreDecorator) NextAuditSeq(ctx context.Context, id domai
 	return d.delegate.NextAuditSeq(ctx, id)
 }
 
-// AppendAudit delegates and records an audit event after the delegate succeeds.
-// When configured required pre-work, a recording failure fails closed before
-// upstream work.
+// AppendAudit projects the event even when the local evidence budget is full.
+// Required recording failures still surface to the caller.
 func (d *SecureSessionStoreDecorator) AppendAudit(ctx context.Context, item domain.AuditItem) error {
-	if err := d.delegate.AppendAudit(ctx, item); err != nil {
+	localErr := d.delegate.AppendAudit(ctx, item)
+	capped := errors.Is(localErr, domain.ErrEvidenceRetentionLimit)
+	if (localErr != nil && !capped) || d.recorder == nil || d.normalizer == nil {
+		return localErr
+	}
+	key := "secure-audit:" + string(item.SessionID) + ":" + string(item.TurnID) + ":" + item.Action + ":" + strconv.FormatInt(item.Seq, 10)
+	if capped {
+		// The local sequence stops advancing at capacity. Each projected item
+		// still needs a distinct key, including repeats of the same action.
+		key += ":capped:" + strconv.FormatUint(d.cappedAuditID.Add(1), 10)
+	}
+	src := controlplane.AuditSourceRecord{
+		SourceEventKey: key,
+		OccurredAt:     item.CreatedAt,
+		SessionID:      string(item.SessionID),
+		Action:         item.Action,
+		Result:         item.Result,
+	}
+	if err := d.recordAudit(ctx, src); err != nil {
 		return err
 	}
-	if d.recorder != nil && d.normalizer != nil {
-		src := controlplane.AuditSourceRecord{
-			SourceEventKey: "secure-audit:" + string(item.SessionID) + ":" + string(item.TurnID) + ":" + item.Action + ":" + strconv.FormatInt(item.Seq, 10),
-			OccurredAt:     item.CreatedAt,
-			SessionID:      string(item.SessionID),
-			Action:         item.Action,
-			Result:         item.Result,
-		}
-		if err := d.recordAudit(ctx, src); err != nil {
-			return err
-		}
-	}
-	return nil
+	return localErr
 }
 
 // Audit is a pass-through read.

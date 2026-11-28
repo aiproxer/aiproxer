@@ -56,20 +56,22 @@ func (a streamAssembler) assemble(ctx context.Context, prep *preparedRequest, pl
 	if out.ready == nil {
 		return nil, errors.New("runtime: nil ready for stream assembly")
 	}
-	// Fallible preparation: sideband drain and final observation before publish.
-	if err := out.ready.Prepare(ctx, rsFacts, responsePipeline, terminal.committed()); err != nil {
-		return nil, err
-	}
 	tx := &streamAssemblyTx{
-		ready: out.ready,
-		guard: prep.guard,
-		slot:  &rs.attempt,
+		ready:   out.ready,
+		guard:   prep.guard,
+		slot:    &rs.attempt,
+		aLegEnd: terminal.aLegEndAuthority,
 	}
 	defer func() {
 		if !tx.committed {
 			tx.Rollback(ctx, errors.New("initial stream assembly failed before return"))
 		}
 	}()
+
+	// Fallible preparation: sideband drain and final observation before publish.
+	if err := out.ready.Prepare(ctx, rsFacts, responsePipeline, terminal.committed()); err != nil {
+		return nil, err
+	}
 
 	var stream aipapi.EventStream = rs
 	// Determine candidate for wrapper selection without consuming ready.
@@ -100,6 +102,7 @@ type streamAssemblyTx struct {
 	ready     *readyAttempt
 	guard     *preStreamGuard
 	slot      *attemptSlot
+	aLegEnd   *aLegEndAuthority
 	committed bool
 }
 
@@ -117,7 +120,10 @@ func (tx *streamAssemblyTx) Commit() error {
 	}
 	tx.committed = true
 	if tx.guard != nil {
-		tx.guard.Handoff()
+		release := tx.guard.Handoff()
+		if tx.aLegEnd != nil {
+			tx.aLegEnd.releaseSecureTurn = release
+		}
 	}
 	return nil
 }

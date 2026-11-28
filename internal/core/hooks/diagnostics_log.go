@@ -45,14 +45,10 @@ func logFailOpenHookPanic(ctx context.Context, phase, hookID string, err error) 
 		return
 	}
 	attrs := make([]slog.Attr, 0, 12)
-	if t := lineage.TraceID(ctx); t != "" {
-		attrs = append(attrs, slog.String("trace_id", t))
-	}
 	if a := lineage.ALegID(ctx); a != "" {
 		attrs = append(attrs, slog.String("a_leg_id", a))
 	}
-	attrs = append(attrs, safety.PanicSlogFieldAttrs(pe)...)
 	attrs = safety.AppendPanicStackAttr(attrs, pe)
 	attrs = append(attrs, slog.String("hook_phase", phase), slog.String("hook_id", hookID))
-	log.LogAttrs(ctx, slog.LevelError, "hooks: isolated panic in fail-open hook", attrs...)
+	safety.LogPanic(ctx, log, "hooks: isolated panic in fail-open hook", pe, attrs...)
 }

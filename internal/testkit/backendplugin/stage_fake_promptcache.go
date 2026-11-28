@@ -15,9 +15,8 @@ import (
 // and a finished OS-command tool event on a successful execute.
 func StageFakePromptCache(tb testing.TB) (pluginRoot string) {
 	tb.Helper()
-	cb, binName := getCachedConnectorBinary(tb, ".", "./internal/testkit/backendplugin/cmd/aip-backendplugin-fake-promptcache", "aip-backendplugin-fake-promptcache")
-	root := tb.TempDir()
-	rel, digest := stageCachedBinary(tb, cb, root, binName)
+	root := ConnectorTempDir(tb)
+	rel, digest := StageConnectorBinary(tb, root, ".", "./internal/testkit/backendplugin/cmd/aip-backendplugin-fake-promptcache", "aip-backendplugin-fake-promptcache")
 	body := fmt.Sprintf(`{
   "schema":"aiproxer.backendplugin.manifest/v1",
   "plugin_id":"com.aiproxer.backend.fake-promptcache",

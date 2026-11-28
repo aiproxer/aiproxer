@@ -122,6 +122,7 @@ func TestFirstPartyCensus_AgentRuntimeExportsAreCovered(t *testing.T) {
 		"agycliacp",
 		"cursorcliacp",
 		"geminicliacp",
+		"codebuddycliacp",
 		"claudeagentacp",
 		"openai-codex",
 		"openai-codex-app-server",

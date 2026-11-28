@@ -8,6 +8,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/plugins/features/codexclientcompat"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/compactioncontinuity"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/downstreamcacheaffinity"
+	"github.com/aiproxer/aiproxer/internal/plugins/features/editprecision"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/interleavedthinking"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/keepwarm"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/modelsystemprompt"
@@ -166,6 +167,7 @@ func StandardBundle() Bundle {
 			{ID: reasoningpreservation.ID, Factory: featureReasoningOutputPreservation},
 			{ID: compactioncontinuity.ID, Factory: featureCompactionContinuity},
 			{ID: downstreamcacheaffinity.ID, Factory: featureDownstreamCacheAffinity},
+			{ID: editprecision.ID, Factory: featureEditPrecision},
 			{ID: interleavedthinking.ID, Factory: featureInterleavedThinking},
 			{ID: modelsystemprompt.ID, Factory: featureModelSystemPrompt},
 			{ID: keepwarm.ID, Factory: featureKeepwarm},

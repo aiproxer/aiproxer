@@ -90,6 +90,30 @@ func CloneGenerationOptions(o GenerationOptions) GenerationOptions {
 		p := *o.TopP
 		out.TopP = &p
 	}
+	if o.TopK != nil {
+		k := *o.TopK
+		out.TopK = &k
+	}
+	out.StopSequences = cloneSlice(o.StopSequences)
+	if o.Seed != nil {
+		out.Seed = new(*o.Seed)
+	}
+	if o.PresencePenalty != nil {
+		out.PresencePenalty = new(*o.PresencePenalty)
+	}
+	if o.FrequencyPenalty != nil {
+		out.FrequencyPenalty = new(*o.FrequencyPenalty)
+	}
+	if o.LogitBias != nil {
+		out.LogitBias = new(maps.Clone(*o.LogitBias))
+	}
+	if o.Suffix != nil {
+		out.Suffix = new(*o.Suffix)
+	}
+	if o.Thinking != nil {
+		thinking := *o.Thinking
+		out.Thinking = &thinking
+	}
 	if o.ParallelToolCalls != nil {
 		b := *o.ParallelToolCalls
 		out.ParallelToolCalls = &b
@@ -104,6 +128,9 @@ func cloneMessages(in []Message) []Message {
 	out := make([]Message, len(in))
 	for i := range in {
 		out[i].Role = in[i].Role
+		if in[i].Name != nil {
+			out[i].Name = new(*in[i].Name)
+		}
 		out[i].Parts = cloneParts(in[i].Parts)
 		if in[i].Metadata != nil {
 			out[i].Metadata = maps.Clone(in[i].Metadata)
@@ -149,6 +176,10 @@ func cloneTools(in []ToolDef) []ToolDef {
 	for i := range in {
 		out[i].Name = in[i].Name
 		out[i].Description = in[i].Description
+		if in[i].Custom != nil {
+			format := *in[i].Custom
+			out[i].Custom = &format
+		}
 		if len(in[i].Parameters) > 0 {
 			out[i].Parameters = append(json.RawMessage(nil), in[i].Parameters...)
 		}
@@ -188,6 +219,7 @@ func cloneItemValue(in Item) Item {
 	}
 	if in.ToolResult != nil {
 		tr := *in.ToolResult
+		tr.CustomOutput = cloneSlice(in.ToolResult.CustomOutput)
 		if len(in.ToolResult.Parts) > 0 {
 			tr.Parts = cloneContentParts(in.ToolResult.Parts)
 		} else {

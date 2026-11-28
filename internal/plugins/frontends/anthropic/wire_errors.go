@@ -1,6 +1,7 @@
 package anthropic
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/decodeqos"
@@ -29,6 +30,14 @@ func (WireErrors) WritePreflightCanceled(w http.ResponseWriter) error {
 
 func (WireErrors) WriteInvalidJSON(w http.ResponseWriter) error {
 	return WriteErrorJSON(w, http.StatusBadRequest, "invalid request JSON", "invalid_request_error")
+}
+
+func (wire WireErrors) WriteDecodeError(w http.ResponseWriter, err error) error {
+	var fieldErr frontendpipe.DecodeFieldError
+	if errors.As(err, &fieldErr) {
+		return WriteErrorJSON(w, http.StatusBadRequest, fieldErr.Error(), "invalid_request_error")
+	}
+	return wire.WriteInvalidJSON(w)
 }
 
 func (WireErrors) WriteAdmissionReject(w http.ResponseWriter, d decodeqos.Decision) error {

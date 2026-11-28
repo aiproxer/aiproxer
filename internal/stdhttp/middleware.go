@@ -47,10 +47,9 @@ type stackHTTPInput struct {
 // paired transport-auth observer consumes exactly the identity the gate snapshotted instead of
 // reparsing forwarding headers.
 //
-// Panic containment: [RecoveryMiddleware] remains between access logging and transport auth so
-// access logs and HTTP metrics still observe inner handler panics as 5xx. [outerRecoveryMiddleware]
-// wraps the full composed stack as a last resort for panics in outer layers (access log, metrics,
-// tracing, or future outer wrappers). [DownstreamServerMiddleware] uses a thin commit-time
+// [RecoveryMiddleware] handles route panics with request correlation. Access logs and
+// HTTP metrics register after ingress admission and report the final outcome decided
+// by [outerRecoveryMiddleware], which also contains panics from outer layers. [DownstreamServerMiddleware] uses a thin commit-time
 // ResponseWriter wrapper so Server policy wins on WriteHeader/Write/Flush (including HTTP 102
 // hold-alive) while preserving Flusher and ResponseController Unwrap. [corehttp.SecurityHeadersMiddleware]
 // is outermost so every response — including panic-generated 500s written by [outerRecoveryMiddleware]
@@ -97,9 +96,13 @@ func stackHTTPHandler(in stackHTTPInput) http.Handler {
 	if in.testOuterWrap != nil {
 		h = in.testOuterWrap(h)
 	}
-	h = outerRecoveryMiddleware(log, h)
+	h = outerRecoveryMiddleware(log, h, httpProm != nil || (cfg != nil && log != nil && cfg.Logging.AccessLog))
 	h = DownstreamServerMiddleware(cfg, h)
-	return corehttp.SecurityHeadersMiddleware(h)
+	h = corehttp.SecurityHeadersMiddleware(h)
+	if cfg != nil {
+		h = perWriteDeadline(h, cfg.Server.EffectiveWriteTimeout())
+	}
+	return h
 }
 
 // selfDefenseAuthHandler selects the transport-auth variant for this generation. With ingress

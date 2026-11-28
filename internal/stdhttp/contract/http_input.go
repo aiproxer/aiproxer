@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/netip"
+	"slices"
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/config"
@@ -147,14 +148,19 @@ type HTTPFrontendInput struct {
 	// ContinuationWiringFactory creates composition-root-owned continuation
 	// state for each frontend mount generation.
 	ContinuationWiringFactory aipsdk.ContinuationMountWiringFactory
+	// NativeRoutes are data-plane route contributions from an Enterprise
+	// composition. They are validated against frontend and host ownership and
+	// mounted inside the standard ingress stack. An empty slice mounts inert
+	// OpenAI Files/Batch error stubs only where ownership is known and free.
+	NativeRoutes []NativeRoute
 	// FrontendRouteClaims optionally maps a frontend factory id to a provider
 	// that computes the normalized owner-aware route claims for one frontend
 	// instance. When set, [stdhttp.MountBundledFrontends] validates route
 	// ownership (owner-aware claims + canonical path takeover) in a
 	// generation-scoped RouteRegistry BEFORE any ServeMux handler is mounted; a
 	// conflict fails the candidate atomically with both-owner diagnostics.
-	// Frontends without a provider participate in no route-ownership
-	// validation, so the seam stays fully generic plugin architecture.
+	// A frontend without a claims provider can mount, but cannot share a
+	// generation with native routes because its ownership is unknown.
 	FrontendRouteClaims map[string]FrontendRouteClaims
 	// LargePayload carries optional large-payload fast-path candidate configuration
 	// for supported frontends.
@@ -175,6 +181,35 @@ type TrafficSnapshot interface {
 	RawCapture() traffic.RawCaptureSink
 	TrafficObserver() traffic.Observer
 	TrafficRedactors() []traffic.Redactor
+}
+
+type copyRawCapture struct{ traffic.RawCaptureSink }
+
+// CopyingRawCapture marks a host-proven sink (or fanout of such sinks) that
+// does not retain the supplied backing slice. Only composition supplies proof.
+func CopyingRawCapture(sink traffic.RawCaptureSink) traffic.RawCaptureSink {
+	return copyRawCapture{sink}
+}
+
+// RawCaptureEndsAtReturn reports whether ingress can retire its own backing
+// after Emit. Unclassified extension sinks keep legacy admission.
+func RawCaptureEndsAtReturn(sink traffic.RawCaptureSink) bool {
+	switch sink.(type) {
+	case nil, traffic.DisabledRawCapture, copyRawCapture:
+		return true
+	default:
+		return false
+	}
+}
+
+// ComposeRawCapture marks a fanout only when every contributing sink is proven.
+func ComposeRawCapture(sinks []traffic.RawCaptureSink) traffic.RawCaptureSink {
+	composed := traffic.MultiRawCapture(sinks...)
+	unproven := slices.ContainsFunc(sinks, func(s traffic.RawCaptureSink) bool { return !RawCaptureEndsAtReturn(s) })
+	if unproven || RawCaptureEndsAtReturn(composed) {
+		return composed
+	}
+	return CopyingRawCapture(composed)
 }
 
 // TrafficPortsFromSnapshot projects a TrafficSnapshot into an immutable

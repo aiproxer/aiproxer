@@ -8,12 +8,9 @@ import (
 	"os/signal"
 	"sync"
 	"sync/atomic"
-	"time"
 
-	sdkreload "github.com/aiproxer/aiproxer/pkg/aipsdk/configreload"
+	"github.com/aiproxer/aiproxer/internal/infra/runtimehost"
 )
-
-const sighupSafeActor = "sighup"
 
 // SIGHUPAdapter is the production Unix OS driving adapter for fixed-source reload.
 // It registers SIGHUP separately from INT/TERM, delivers into one bounded
@@ -144,13 +141,5 @@ func (a *SIGHUPAdapter) invokeReload(ctx context.Context) {
 	if a == nil || a.sink == nil || a.stopped.Load() {
 		return
 	}
-	hostCtx := context.WithoutCancel(ctx)
-	if hostCtx == nil {
-		hostCtx = context.Background()
-	}
-	_ = a.sink.Reload(hostCtx, sdkreload.Trigger{
-		Kind:       sdkreload.TriggerSIGHUP,
-		AcceptedAt: time.Now().UTC(),
-		SafeActor:  sighupSafeActor,
-	})
+	runtimehost.DeliverSIGHUPReload(ctx, a.sink.Reload)
 }

@@ -7,6 +7,7 @@ package execbackend
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 
@@ -22,9 +23,20 @@ import (
 // Backend opens a canonical event stream for one route candidate.
 // Client operation and delivery metadata are carried on [aipapi.Call].Invocation.
 type Backend struct {
-	Caps aipapi.BackendCaps
+	// NativePlanProtocol certifies that this backend's admission fact resolvers
+	// are local for the named native protocol. Empty means uncertified.
+	NativePlanProtocol        string
+	NativePlanEndpoint        string
+	NativePlanOrigin          string
+	NativeCredentialRoot      string
+	Caps                      aipapi.BackendCaps
+	IgnoreOptionalClientTools bool
+	OmitClientSystemPrompt    bool
+	UseContextWorkspace       bool
 	// ResolveCaps, when set, supplies model/candidate-aware capabilities; otherwise Caps is used.
 	ResolveCaps func(ctx context.Context, call aipapi.Call, cand routing.AttemptCandidate) aipapi.BackendCaps
+	// ResolveSupport optionally observes caps, replay and dialect together. Narrow consumers use the individual declarations instead.
+	ResolveSupport func(ctx context.Context, call aipapi.Call, cand routing.AttemptCandidate) SupportObservation
 	// ResolveWireCaps, when set, supplies candidate/model-aware capabilities for wire fast-path evaluation without requiring a synthesized aipapi.Call.
 	ResolveWireCaps func(ctx context.Context, cand routing.AttemptCandidate) aipapi.BackendCaps
 
@@ -34,7 +46,10 @@ type Backend struct {
 	// call. A nil callback means the provider published no fact: the answer is
 	// EffortSupportUnknown, never a refusal.
 	ResolveEffortSupport func(ctx context.Context, call aipapi.Call, cand routing.AttemptCandidate, effort string) EffortSupportState
-	TransportCaps        aipapi.BackendTransportCaps
+	// ResolveGenerationControlSupport supplies the exact generation controls
+	// the adapter can serialize for this candidate and request.
+	ResolveGenerationControlSupport func(context.Context, aipapi.Call, routing.AttemptCandidate) GenerationControlSupport
+	TransportCaps                   aipapi.BackendTransportCaps
 	// ResolveTransportCaps, when set, supplies model/candidate-aware transport capabilities; otherwise TransportCaps is used.
 	ResolveTransportCaps func(ctx context.Context, call aipapi.Call, cand routing.AttemptCandidate) aipapi.BackendTransportCaps
 	Open                 func(ctx context.Context, call aipapi.Call, cand routing.AttemptCandidate) (aipapi.ManagedEventStream, error)
@@ -77,6 +92,21 @@ type Backend struct {
 	// opening with an unenforced limit. Backends that drop or omit the option
 	// (Codex, ACP family, OpenCode, local-stub) must leave this false.
 	EnforcesMaxOutputTokens bool
+	// PreparedSendAccountingVersion declares the neutral prepared-send
+	// accounting contract this backend implements: 0 absent, 1 the final-facts
+	// callback (P04). It is a provider-independent declaration set by the real
+	// constructor, never inferred from a model name. An explicitly FS1 attempt
+	// refuses an unsupported version before Open; legacy/no-binding paths do not
+	// require it.
+	PreparedSendAccountingVersion uint32
+	// WirePreparedSendAccountingVersion declares the neutral prepared-send
+	// contract this backend's wire capability implements: 0 absent, 1 the P04
+	// callback over its exact serialized wire request. It is independent of
+	// PreparedSendAccountingVersion: opaque wire bytes do not imply a financial
+	// bound. A real constructor publishes it only when its wire opener honors
+	// the contract; the generic runtime refuses an undeclared wire attempt
+	// before provider I/O.
+	WirePreparedSendAccountingVersion uint32
 	// IgnoresAuthorityMaxOutputTokensClamp, when set, reports call-specific reasons
 	// the backend drops MaxOutputTokens despite EnforcesMaxOutputTokens.
 	IgnoresAuthorityMaxOutputTokensClamp func(call aipapi.Call) bool
@@ -131,6 +161,13 @@ type CapabilityPreflight struct {
 	Description string
 }
 
+// PreparedSendAccountingVersionV1 is the neutral final-facts prepared-send
+// contract (P04): the adapter invokes the SDK helper after its last economic
+// transform and immediately before each provider inference call. A backend
+// publishes this value from its real constructor only when it implements the
+// contract; the generic runtime switches on the declared value, never a vendor.
+const PreparedSendAccountingVersionV1 uint32 = 1
+
 type BillingFinalizationInput struct {
 	TraceID string
 	ALegID  string
@@ -171,6 +208,44 @@ type EconomicEvidenceSource interface {
 	DrainEconomicEvidenceRecords() []EconomicEvidence
 }
 
+// SupportObservation carries provider declarations for one admission evaluation.
+type SupportObservation struct {
+	Caps    aipapi.BackendCaps
+	Replay  aipapi.ReasoningReplaySupport
+	Dialect aipapi.DialectSupport
+}
+
+// EffectiveSupport resolves one observation for the backend-facing candidate.
+func EffectiveSupport(ctx context.Context, be Backend, call aipapi.Call, cand routing.AttemptCandidate) SupportObservation {
+	var support SupportObservation
+	if be.ResolveSupport != nil {
+		support = resolveCompoundSupport(ctx, be, call, cand)
+	} else {
+		support.Caps = EffectiveCaps(ctx, be, call, cand)
+		support.Replay, support.Dialect = EffectiveReplayDialectSupport(ctx, be, call, cand)
+	}
+	support.Caps = maps.Clone(support.Caps)
+	return support
+}
+
+// EffectiveReplayDialectSupport observes the pair used for projection without
+// resolving the independent builtin capability or transport declarations.
+func EffectiveReplayDialectSupport(ctx context.Context, be Backend, call aipapi.Call, cand routing.AttemptCandidate) (aipapi.ReasoningReplaySupport, aipapi.DialectSupport) {
+	if be.ResolveSupport != nil {
+		support := resolveCompoundSupport(ctx, be, call, cand)
+		return support.Replay, support.Dialect
+	}
+	replay := EffectiveReplaySupport(ctx, be, call, cand)
+	return replay, dialectWithReplay(declaredDialectSupport(ctx, be, call, cand), replay)
+}
+
+func resolveCompoundSupport(ctx context.Context, be Backend, call aipapi.Call, cand routing.AttemptCandidate) SupportObservation {
+	support := be.ResolveSupport(ctx, call, cand)
+	support.Replay = normalizeReplaySupport(support.Replay)
+	support.Dialect = dialectWithReplay(support.Dialect, support.Replay)
+	return support
+}
+
 // EffectiveCaps returns the caps used for negotiation for one backend and candidate.
 func EffectiveCaps(
 	ctx context.Context,
@@ -207,6 +282,10 @@ func EffectiveReplaySupport(
 	if be.ResolveReplaySupport != nil {
 		support = be.ResolveReplaySupport(ctx, call, cand)
 	}
+	return normalizeReplaySupport(support)
+}
+
+func normalizeReplaySupport(support aipapi.ReasoningReplaySupport) aipapi.ReasoningReplaySupport {
 	support.Dialects = aipapi.NormalizeReasoningDialects(support.Dialects)
 	return support
 }
@@ -217,16 +296,26 @@ func EffectiveDialectSupport(
 	call aipapi.Call,
 	cand routing.AttemptCandidate,
 ) aipapi.DialectSupport {
-	support := be.DialectSupport
+	support := declaredDialectSupport(ctx, be, call, cand)
+	return dialectWithReplay(support, EffectiveReplaySupport(ctx, be, call, cand))
+}
+
+func declaredDialectSupport(ctx context.Context, be Backend, call aipapi.Call, cand routing.AttemptCandidate) aipapi.DialectSupport {
 	if be.ResolveDialectSupport != nil {
-		support = be.ResolveDialectSupport(ctx, call, cand)
+		return be.ResolveDialectSupport(ctx, call, cand)
 	}
-	replay := EffectiveReplaySupport(ctx, be, call, cand)
-	for _, d := range replay.Dialects {
-		support.ReasoningDialects = append(support.ReasoningDialects, aipapi.DialectRequirement{
-			Kind:    "reasoning",
-			Dialect: string(aipapi.NormalizeReasoningDialect(d)),
-		})
+	return be.DialectSupport
+}
+
+func dialectWithReplay(support aipapi.DialectSupport, replay aipapi.ReasoningReplaySupport) aipapi.DialectSupport {
+	if len(replay.Dialects) > 0 {
+		support.ReasoningDialects = slices.Clone(support.ReasoningDialects)
+		for _, d := range replay.Dialects {
+			support.ReasoningDialects = append(support.ReasoningDialects, aipapi.DialectRequirement{
+				Kind:    "reasoning",
+				Dialect: string(d),
+			})
+		}
 	}
 	return aipapi.NormalizeDialectSupport(support)
 }

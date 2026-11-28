@@ -3,7 +3,6 @@ package stream
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"sync"
 	"time"
 
@@ -26,8 +25,6 @@ type KeepaliveConfig struct {
 	Interval time.Duration
 	// NewKeepalive builds the synthetic event. Nil selects DefaultKeepaliveEvent.
 	NewKeepalive func() aipapi.Event
-	// Log when set receives the rare reader-panic log when the panic cannot be sent on the result channel.
-	Log *slog.Logger
 }
 
 // KeepaliveEventCode is the WarningCode used for canonical keepalive events.
@@ -128,10 +125,7 @@ func NewKeepalive(s aipapi.EventStream, cfg KeepaliveConfig) (*Keepalive, error)
 		cfg: KeepaliveConfig{
 			Interval:     cfg.Interval,
 			NewKeepalive: kaFn,
-			Log:          cfg.Log,
 		},
-		// Buffer 2: one slot may hold a queued inner event while Recv waits on the keepalive
-		// timer; the reader goroutine must still be able to deliver a panic without dropping it.
 		result: make(chan item, 2),
 		done:   make(chan struct{}),
 	}, nil
@@ -143,18 +137,9 @@ func (k *Keepalive) startReader() {
 			defer func() {
 				if r := recover(); r != nil {
 					pe := safety.Capture(safety.BoundaryWorker, "stream_keepalive_reader", r)
-					ctx := context.Background()
 					select {
 					case k.result <- item{err: pe}:
 					case <-k.done:
-					default:
-						attrs := safety.PanicSlogFieldAttrs(pe)
-						attrs = safety.AppendPanicStackAttr(attrs, pe)
-						log := k.cfg.Log
-						if log == nil {
-							log = slog.Default()
-						}
-						log.LogAttrs(ctx, slog.LevelError, "stream keepalive: reader panic could not be sent on result channel", attrs...)
 					}
 				}
 				close(k.result)

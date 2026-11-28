@@ -12,6 +12,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
 	coremetering "github.com/aiproxer/aiproxer/internal/core/metering"
 	"github.com/aiproxer/aiproxer/internal/core/stream"
+	"github.com/aiproxer/aiproxer/internal/infra/diagredact"
 	"github.com/aiproxer/aiproxer/internal/safecast"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"google.golang.org/genai"
@@ -122,7 +123,7 @@ func (s *genaiStream) Recv(ctx context.Context) (aipapi.Event, error) {
 		if !ok {
 			if err != nil {
 				s.mu.Unlock()
-				return aipapi.Event{}, fmt.Errorf("%s: recv stream: %w", s.backendID, err)
+				return aipapi.Event{}, diagredact.WithSafeMessage(err, s.backendID+": recv stream failed")
 			}
 			if !s.sawResponse {
 				if err := s.pending.Push(aipapi.Event{Kind: aipapi.EventResponseStarted}); err != nil {
@@ -137,7 +138,7 @@ func (s *genaiStream) Recv(ctx context.Context) (aipapi.Event, error) {
 		}
 		if err != nil {
 			s.mu.Unlock()
-			return aipapi.Event{}, fmt.Errorf("%s: recv stream: %w", s.backendID, err)
+			return aipapi.Event{}, diagredact.WithSafeMessage(err, s.backendID+": recv stream failed")
 		}
 		if err := s.handleResponse(resp); err != nil {
 			s.mu.Unlock()
@@ -308,6 +309,8 @@ func usageEvent(resp *genai.GenerateContentResponse) *aipapi.Event {
 	in, inputPresent := geminiNonNegativeInt(int64(u.PromptTokenCount))
 	total, totalPresent := geminiNonNegativeInt(int64(u.TotalTokenCount))
 	cache, cachePresent := geminiNonNegativeInt(int64(u.CachedContentTokenCount))
+	// The SDK's scalar zero cannot distinguish an explicit zero from omission.
+	cachePresent = cachePresent && cache > 0
 	reasoning, reasoningPresent := geminiNonNegativeInt(int64(u.ThoughtsTokenCount))
 	candidates, candidatesPresent := geminiNonNegativeInt(int64(u.CandidatesTokenCount))
 	out := candidates

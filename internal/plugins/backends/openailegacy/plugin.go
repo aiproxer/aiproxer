@@ -2,7 +2,9 @@ package openailegacy
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"time"
 
@@ -16,7 +18,9 @@ import (
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/openaiusage"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/streampeek"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/codexclientcompat"
+	"github.com/aiproxer/aiproxer/internal/plugins/protocols/openaicontrols"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/billing"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/modelinventory"
 )
 
@@ -42,9 +46,16 @@ type Config struct {
 	// upstream_credentials.quota_switch_retry_after at registration.
 	QuotaSwitchThreshold time.Duration
 	DefaultVerbosity     aipapi.VerbosityLevel
+	// FinancialProfile declares the operator-attested FS1 economic facts for
+	// this backend instance. Nil keeps the legacy constructor behavior and
+	// does not advertise prepared-send accounting. A non-nil profile publishes
+	// PreparedSendAccountingVersionV1 and forces one physical HTTP request per
+	// authorized send: SDK retries are zero and inference redirects are not
+	// followed. That override is disclosed by the profile declaration.
+	FinancialProfile *FinancialProfile
 }
 
-const DefaultBaseURL = "https://api.openai.com/v1"
+const DefaultBaseURL = openaicaps.OfficialBaseURL
 
 // New returns a runtime backend that invokes the OpenAI Chat Completions API using openai-go.
 func New(cfg Config) execbackend.Backend {
@@ -54,15 +65,35 @@ func New(cfg Config) execbackend.Backend {
 	if err := normalizeDefaultVerbosity(&cfg.DefaultVerbosity); err != nil {
 		return newConfigErrorBackend(err)
 	}
+	profile := cloneFinancialProfile(cfg.FinancialProfile)
+	if err := profile.validate(); err != nil {
+		return newConfigErrorBackend(fmt.Errorf("%s: financial profile: %w", ID, err))
+	}
 	pool, err := openaicred.NewPoolFromCredentials(cfg.APIKey, cfg.APIKeys, cfg.Credentials)
 	if err != nil {
 		return newConfigErrorBackend(fmt.Errorf("%s: credentials: %w", ID, err))
 	}
 	prefixes := []string{ID}
+	official := openaicaps.IsOfficialEndpoint(cfg.BaseURL)
+	nativeProtocol, nativeEndpoint, nativeOrigin := "", "", ""
+	var dialectSupport aipapi.DialectSupport
+	if official {
+		nativeProtocol, nativeEndpoint, nativeOrigin = "openai", "/v1/chat/completions", DefaultBaseURL
+		dialectSupport.ExtensionTypes = []aipapi.ExtensionRequirement{{Namespace: "call", Type: openaicontrols.ResponsesStore}}
+	}
+	preparedSendVersion := uint32(0)
+	if profile != nil {
+		preparedSendVersion = execbackend.PreparedSendAccountingVersionV1
+	}
 	return execbackend.Backend{
-		Caps:            openaicaps.HostedFull,
-		ReplaySupport:   aipapi.ReasoningReplaySupport{},
-		BackendPrefixes: prefixes,
+		NativePlanEndpoint:            nativeEndpoint,
+		NativePlanOrigin:              nativeOrigin,
+		NativePlanProtocol:            nativeProtocol,
+		Caps:                          chatCaps(openaicaps.HostedFull, official),
+		DialectSupport:                dialectSupport,
+		ReplaySupport:                 aipapi.ReasoningReplaySupport{},
+		BackendPrefixes:               prefixes,
+		PreparedSendAccountingVersion: preparedSendVersion,
 		ModelInventory: modeldiscover.OpenAICompatibleModelsProvider{
 			BaseURL:              cfg.BaseURL,
 			APIKey:               cfg.APIKey,
@@ -75,7 +106,15 @@ func New(cfg Config) execbackend.Backend {
 		EnforcesMaxOutputTokens:              true,
 		IgnoresAuthorityMaxOutputTokensClamp: codexclientcompat.IgnoresClampViaCodexUnsupportedGenParams,
 		ResolveCaps: func(_ context.Context, call aipapi.Call, cand routing.AttemptCandidate) aipapi.BackendCaps {
-			return openaicaps.ForHostedModelCompatibleReplay(resolveModel(cand, call), prefixes)
+			model := resolveModel(cand, call)
+			caps := openaicaps.ForHostedModelCompatibleReplay(model, prefixes)
+			if official && openaicaps.IsGPT62(model) {
+				caps = openaicaps.GPT62ChatCaps(caps)
+			}
+			return chatCaps(caps, official)
+		},
+		ResolveGenerationControlSupport: func(_ context.Context, call aipapi.Call, cand routing.AttemptCandidate) execbackend.GenerationControlSupport {
+			return openaicaps.ChatGenerationControlSupport(resolveModel(cand, call), call.Options)
 		},
 		ResolveReplaySupport: func(_ context.Context, call aipapi.Call, cand routing.AttemptCandidate) aipapi.ReasoningReplaySupport {
 			return openaicaps.ResolveCompatibleReplaySupport(openaicaps.FlavorChat, resolveModel(cand, call), prefixes)
@@ -87,25 +126,88 @@ func New(cfg Config) execbackend.Backend {
 			if call.Options.Verbosity == "" {
 				call.Options.Verbosity = cfg.DefaultVerbosity
 			}
-			p, err := ParamsForCall(&call, cand)
+			p, err := paramsForEndpoint(&call, cand, official, profile)
 			if err != nil {
 				return nil, err
 			}
-			return openaicred.ExecuteWithCredentialPool(ctx, ID, pool, cfg.QuotaSwitchThreshold, func(ctx context.Context, cred credpool.Credential) (aipapi.ManagedEventStream, error) {
-				cli := openaicred.NewClient(cfg.BaseURL, cred.Secret, cfg.HTTPClient, cfg.SDKMaxRetries)
-				if call.Invocation.TransportMode == aipapi.TransportModeNonStreaming {
+			if profile != nil {
+				p, err = paramsForFinancialProfile(p, profile)
+				if err != nil {
+					return nil, err
+				}
+				if err := validateFinancialPayloadShape(p, profile); err != nil {
+					return nil, err
+				}
+			}
+			streaming := call.Invocation.TransportMode != aipapi.TransportModeNonStreaming
+			customTools := projectedCustomNames(call.Tools)
+			attempt := func(ctx context.Context, cred credpool.Credential) (openaicred.PreparedSendAttempt, error) {
+				var receipt billing.PreparedSendReceipt
+				if profile != nil {
+					facts, factsErr := financialPreparedSendFacts(p, profile, cred, streaming)
+					if factsErr != nil {
+						return openaicred.PreparedSendAttempt{}, fmt.Errorf("%w: %w", billing.ErrPreparedSendRefused, factsErr)
+					}
+					var sendErr error
+					receipt, sendErr = billing.BeforePreparedSend(ctx, facts)
+					if sendErr != nil {
+						// Owner errors are returned with their identity intact. A
+						// pre-authorization context end is recognized by that exact
+						// identity, so a timeout before authorization stays
+						// failover-eligible, while a financial refusal stays terminal.
+						// Only an error without the refusal identity is wrapped here.
+						if errors.Is(sendErr, billing.ErrPreparedSendRefused) {
+							return openaicred.PreparedSendAttempt{}, sendErr
+						}
+						return openaicred.PreparedSendAttempt{}, fmt.Errorf("%w: %w", billing.ErrPreparedSendRefused, sendErr)
+					}
+					// A profile-configured adapter is FS1: absence of the
+					// prepared-send owner is not the legacy no-op. Refuse before
+					// client construction or any inference, retry or rotation.
+					if receipt.Token == "" {
+						return openaicred.PreparedSendAttempt{}, fmt.Errorf("%w: no prepared-send owner is attached for the configured financial profile", billing.ErrPreparedSendRefused)
+					}
+				}
+				maxRetries := cfg.SDKMaxRetries
+				httpClient := cfg.HTTPClient
+				if receipt.Token != "" {
+					// FS1 override, disclosed by the profile declaration: one
+					// authorized send cannot become a hidden SDK or redirect replay.
+					maxRetries = openaicred.ZeroSDKMaxRetries()
+					httpClient = noRedirectHTTPClient(cfg.HTTPClient)
+				}
+				cli := openaicred.NewClient(cfg.BaseURL, cred.Secret, httpClient, maxRetries)
+				if !streaming {
 					observePreparedInput(ctx, p)
 					comp, nerr := cli.Chat.Completions.New(ctx, p)
 					if nerr != nil {
-						return nil, nerr
+						return openaicred.PreparedSendAttempt{Receipt: receipt}, nerr
 					}
-					return openaiusage.NewProviderEvidenceStream(CompletionEvents(*comp), "openai.chat.v2"), nil
+					events, mapErr := restoreCustomCompletions(CompletionEvents(*comp), customTools)
+					if mapErr != nil {
+						return openaicred.PreparedSendAttempt{Receipt: receipt}, mapErr
+					}
+					return openaicred.PreparedSendAttempt{
+						Stream:  openaiusage.NewProviderEvidenceStream(events, "openai.chat.v2"),
+						Receipt: receipt,
+					}, nil
 				}
 				observePreparedInput(ctx, p)
 				raw := cli.Chat.Completions.NewStreaming(ctx, p)
-				es := NewChatStream(raw, call.MaxPendingWireEvents)
-				return streampeek.PeekFirst(ctx, es)
-			})
+				es := newChatStream(raw, call.MaxPendingWireEvents, customTools)
+				stream, serr := streampeek.PeekFirst(ctx, es)
+				if serr != nil {
+					return openaicred.PreparedSendAttempt{Receipt: receipt}, serr
+				}
+				return openaicred.PreparedSendAttempt{Stream: stream, Receipt: receipt}, nil
+			}
+			if profile == nil {
+				return openaicred.ExecuteWithCredentialPool(ctx, ID, pool, cfg.QuotaSwitchThreshold, func(ctx context.Context, cred credpool.Credential) (aipapi.ManagedEventStream, error) {
+					result, attemptErr := attempt(ctx, cred)
+					return result.Stream, attemptErr
+				})
+			}
+			return openaicred.ExecuteWithPreparedSendPool(ctx, ID, pool, cfg.QuotaSwitchThreshold, financialPreparedSendPolicy(profile), attempt)
 		},
 	}
 }
@@ -117,6 +219,12 @@ func normalizeDefaultVerbosity(value *aipapi.VerbosityLevel) error {
 	}
 	*value = parsed
 	return nil
+}
+
+func assistantRefusalCaps(base aipapi.BackendCaps) aipapi.BackendCaps {
+	caps := maps.Clone(base)
+	caps[aipapi.CapabilityAssistantRefusal] = struct{}{}
+	return caps
 }
 
 func credentialSecrets(credentials []credpool.Credential) []string {

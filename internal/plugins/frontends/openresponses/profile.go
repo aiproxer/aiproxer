@@ -19,9 +19,9 @@ import (
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/frontendpipe"
 	frontendlimits "github.com/aiproxer/aiproxer/internal/plugins/frontends/limits"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/sessionwire"
+	"github.com/aiproxer/aiproxer/internal/plugins/protocols/appmetadata"
 	proto "github.com/aiproxer/aiproxer/internal/plugins/protocols/openresponses"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk"
 )
 
 type chunkWriterFunc func([]byte) (int, error)
@@ -102,6 +102,24 @@ var openResponsesKnownBodyKeys = map[string]bool{
 	"top_logprobs":           true,
 	"stream_options":         true,
 	"stream":                 true,
+}
+
+func resolveProofRoute(in frontendpipe.ProofInput, model string) routing.ResolvedRoute {
+	route := routing.ExplicitRoute(in.RouteSelector)
+	if route.Selector == "" && in.RouteFromBodyModel {
+		if len(in.RoutePrefixes) == 0 && !routing.HasNamedModelPolicy(in.Ctx) {
+			route = routing.ExplicitRoute(model)
+		} else {
+			route = in.RoutePrefixes.ResolveNamedModel(in.Ctx, model, in.DefaultRouteSelector)
+		}
+	}
+	if route.Selector == "" {
+		route = routing.DefaultRoute(in.DefaultRouteSelector)
+	}
+	if route.Selector == "" {
+		route = routing.ExplicitRoute(model)
+	}
+	return route
 }
 
 // CompileProof compiles protocol proof and response seeds from the
@@ -729,32 +747,19 @@ func (p *Profile) CompileProof(ctx context.Context, in frontendpipe.ProofInput) 
 		if err := frontendlimits.Count("metadata", len(metadata), frontendlimits.MaxMetadata); err != nil {
 			return frontendpipe.ProofOutput{}, fmt.Errorf("openresponses: %w", err)
 		}
-		if sessionwire.HasSessionMetadata(metadata) {
+		if appmetadata.HasReserved(metadata) {
 			return frontendpipe.ProofOutput{}, largebody.ErrBodySessionMetadataRejected
 		}
 	}
 
 	// 8. Route selector precedence (Requirements 4.8, 17.6)
-	route := routing.ExplicitRoute(in.RouteSelector)
-	if route.Selector == "" && in.RouteFromBodyModel {
-		if len(in.RoutePrefixes) == 0 {
-			route = routing.ExplicitRoute(model)
-		} else {
-			route = in.RoutePrefixes.ResolveInlineOrDefault(model, in.DefaultRouteSelector)
-		}
-	}
-	if route.Selector == "" {
-		route = routing.DefaultRoute(in.DefaultRouteSelector)
-	}
-	if route.Selector == "" {
-		route = routing.ExplicitRoute(model)
-	}
+	route := resolveProofRoute(in, model)
 	sel := route.Selector
 
 	// 9. Extract session input
 	sessIn, err := sessionwire.BuildSessionInput(in.Headers, metadata, sessionwire.SessionInputOptions{
-		RejectBodyMetadata: true,
-		MaxFactBytes:       factBudget,
+		HeaderAliases: in.HTTPHeaders,
+		MaxFactBytes:  factBudget,
 	})
 	if err != nil {
 		return frontendpipe.ProofOutput{}, fmt.Errorf("openresponses: session input: %w", err)
@@ -793,7 +798,7 @@ func (p *Profile) CompileProof(ctx context.Context, in frontendpipe.ProofInput) 
 	// bounded path as well; invalid values decline to canonical decode,
 	// which returns the existing protocol 400 (Requirements 1.1, 1.3).
 	workspaceCall := &aipapi.Call{Extensions: make(map[string]json.RawMessage)}
-	if err := sessionwire.ApplyWorkspaceHint(workspaceCall, in.Headers, aipsdk.HTTPHeaders{}); err != nil {
+	if err := sessionwire.ApplyWorkspaceHint(workspaceCall, in.Headers, in.HTTPHeaders); err != nil {
 		return frontendpipe.ProofOutput{}, fmt.Errorf("openresponses: %w", err)
 	}
 	idCfg := largebody.CallIdentityConfig{

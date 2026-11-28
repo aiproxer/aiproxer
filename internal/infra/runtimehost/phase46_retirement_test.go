@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 	"github.com/aiproxer/aiproxer/internal/infra/runtimehost"
 )
 
@@ -178,7 +179,7 @@ func TestManagerRetire_QuiescePanicIsolatedContinuesDrain(t *testing.T) {
 
 	select {
 	case err := <-errCh:
-		if err == nil || !strings.Contains(err.Error(), "quiesce boom") {
+		if pe, ok := errors.AsType[*safety.PanicError](err); !ok || pe.Operation() != "generation_quiesce" || strings.Contains(err.Error(), "quiesce boom") {
 			t.Fatalf("want quiesce panic error, got %v", err)
 		}
 	case <-time.After(2 * time.Second):

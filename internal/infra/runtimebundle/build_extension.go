@@ -10,6 +10,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/hooks"
 	corestate "github.com/aiproxer/aiproxer/internal/core/state"
 	coreworkspace "github.com/aiproxer/aiproxer/internal/core/workspace"
+	httpcontract "github.com/aiproxer/aiproxer/internal/stdhttp/contract"
 	aipfeature "github.com/aiproxer/aiproxer/pkg/aipsdk/feature"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
 	aipstate "github.com/aiproxer/aiproxer/pkg/aipsdk/state"
@@ -28,6 +29,9 @@ type extensionRuntime struct {
 // assembly crosses this boundary.
 func buildExtensionRuntime(bctx buildContext, nowFn func() time.Time, execRunnerProvider func() auxreq.ExecutorRunner, cp *controlPlaneRuntime, policyObs policydecision.Observer, sgPlane extensions.SecretGuardPlane, extensionState aipstate.Store, diagnostic usage.Observer) *extensionRuntime {
 	snap := buildRuntimeSnapshot(bctx.Bus, bctx.Cfg, bctx.Opts, nowFn, execRunnerProvider, cp, policyObs, sgPlane, extensionState, diagnostic)
+	if !httpcontract.RawCaptureEndsAtReturn(snap.RawCapture()) && bctx.Log != nil {
+		bctx.Log.WarnContext(bctx.Parent, "canonical ingress uses legacy decode admission", "reason", "raw_capture_lifetime_unverified")
+	}
 	return &extensionRuntime{Snap: snap}
 }
 
@@ -109,10 +113,6 @@ func buildRuntimeSnapshot(
 			usageObs = usage.ChainObservers(usageObs, diagnostic)
 		}
 	}
-	var trafficRaw traffic.RawCaptureSink = traffic.DisabledRawCapture{}
-	if rawSinks := aipfeature.Get(frozen, aipfeature.PlaneRawCaptureSinks); len(rawSinks) > 0 {
-		trafficRaw = traffic.MultiRawCapture(rawSinks...)
-	}
 	var budgetSrc extensions.TimeoutBudgetSource = extensions.DefaultTimeoutBudgetSource{}
 	if opts != nil && opts.Policy.PolicyTimeoutBudgetSource != nil {
 		budgetSrc = opts.Policy.PolicyTimeoutBudgetSource
@@ -127,7 +127,7 @@ func buildRuntimeSnapshot(
 		Workspace:           ws,
 		TrafficObserver:     trafficObs,
 		UsageObserver:       usageObs,
-		RawCapture:          trafficRaw,
+		RawCapture:          httpcontract.ComposeRawCapture(aipfeature.Get(frozen, aipfeature.PlaneRawCaptureSinks)),
 		FeaturePlanes:       frozen,
 		SecretGuardPlane:    sgPlane,
 		PolicyObserver:      policyObs,

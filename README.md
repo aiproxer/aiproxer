@@ -60,7 +60,7 @@ For the experimental, CLI-only native-login/external-subagent split, see
 
 ### Save tokens and money
 - **Prompt-cache keep-warm** and cache-friendly routing, to cut the cost of cache misses on long sessions.
-- **Cache-health warnings** when something in a session starts defeating the provider's cache.
+- **[Cache-health warnings and enrollment](docs/prompt-cache.md)** for monitoring cache reuse and opting in on supported backends.
 
 ### Stay safe
 - **Secret-leak prevention.** AIProxer can detect your API keys and other configured secrets in outgoing prompts and redact or block them before they reach a model provider.
@@ -129,6 +129,41 @@ Interested in early access? [Open an issue](https://github.com/aiproxer/aiproxer
 4. **Point your agent** at `http://127.0.0.1:8080`, for example with `OPENAI_BASE_URL=http://127.0.0.1:8080/v1` or `ANTHROPIC_BASE_URL=http://127.0.0.1:8080`.
 
 Optional connectors (enterprise clouds, subscription bridges, local runtimes) are installed separately; see the [connector guide](docs/backend-plugins/operator.md). More configuration examples are in [`config/examples/`](config/examples/), and the full documentation is in [`docs/`](docs/).
+
+Before exposing the proxy to real traffic, read [operations limits](docs/operations-limits.md): it states what the process survives, what it needs in order to shut down safely, the configured resource bounds, and which deployment limits are supported.
+
+### Choosing a Responses frontend
+
+These two frontends implement distinct wire contracts, not interchangeable aliases.
+
+| Frontend | Default create endpoint | Conversation handling |
+| --- | --- | --- |
+| `openai-responses` (in the sample config) | `POST /v1/responses` | Send full input history or continue by response ID with proxy authentication. Supports [OpenAI Responses namespace tools](docs/openai-responses-namespace-tools.md). |
+| `openresponses` | `POST /openresponses/v1/responses` | For clients that speak the dated OpenResponses protocol. Supports `previous_response_id` continuation, compaction, and a configurable WebSocket route. |
+
+With proxy authentication, `POST /v1/responses` retains continuation history
+in a bounded in-memory store when `store` is true, omitted, or null. Send the
+returned ID as `previous_response_id` with the next input. IDs are scoped to the
+authenticated principal and frontend. History expires after 24 hours or when
+the frontend generation is retired. This storage supports create continuation.
+Requests without an authenticated principal can send full input history.
+For those requests, explicit `store: true` becomes `store: false` and logs
+`store_not_retained`. Set `strict_store: true` in the frontend's plugin config
+to refuse unauthenticated `store: true` with HTTP 400.
+
+When `store` is false, the proxy skips continuation storage and the built-in
+`openai-responses` backend forwards the opt-out. Routes that cannot honor it
+return HTTP 400 before upstream I/O. Omitted or null `store` uses the
+backend's storage default. [Responses storage policy](docs/backend-plugins/operator.md#responses-storage-policy)
+
+The built-in `openai-responses` backend forwards `truncation: "auto"` and
+`"disabled"`. Routes without automatic truncation support receive the full
+input, which can exceed the backend's context window. Set
+`strict_truncation: true` to require backend support for `"auto"`.
+
+The `openresponses` frontend accepts the SDK defaults `include: []` and
+`truncation: "disabled"`. A continuation chain starts on the frontend that
+will resolve its response IDs.
 
 ---
 

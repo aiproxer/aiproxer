@@ -16,12 +16,19 @@ type APIError struct {
 
 // WriteErrorJSON writes an OpenAI-shaped JSON error before any streamed bytes.
 func WriteErrorJSON(w http.ResponseWriter, status int, message, errType, code string) error {
+	return WriteParamErrorJSON(w, status, message, errType, code, "")
+}
+
+// WriteParamErrorJSON reports an invalid request control in the OpenAI error envelope.
+func WriteParamErrorJSON(w http.ResponseWriter, status int, message, errType, code, param string) error {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	var we APIError
 	we.Error.Message = message
 	we.Error.Type = errType
-	we.Error.Param = nil
+	if param != "" {
+		we.Error.Param = param
+	}
 	if code != "" {
 		we.Error.Code = &code
 	}

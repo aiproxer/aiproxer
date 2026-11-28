@@ -85,7 +85,11 @@ func NewInitialRouteAssessmentGate(
 // the generation's frozen model bindings, so the wire lane addresses the model
 // the backend published even after an inventory refresh withdrew it. Every
 // other route keeps the lane's own resolution.
-func (g *InitialRouteAssessmentGate) routeModelResolver(proof Proof) routing.NativeModelResolver {
+func (g *InitialRouteAssessmentGate) routeModelResolver(ctx context.Context, proof Proof) routing.NativeModelResolver {
+	if proof.RouteOrigin == routing.RouteOriginNamedModel {
+		resolver, _ := routing.NativeModelResolverFromContext(ctx)
+		return resolver
+	}
 	if !proof.RouteOrigin.IsDefaultRoute() {
 		return g.NativeModelResolver
 	}
@@ -111,14 +115,22 @@ func (g *InitialRouteAssessmentGate) Evaluate(ctx context.Context, proof Proof) 
 		return AssessmentDecisionDecline, DeclineReasonRouteIncompatible, nil
 	}
 
+	aliases := g.Aliases
+	resolver := g.routeModelResolver(ctx, proof)
+	if proof.RouteOrigin == routing.RouteOriginNamedModel {
+		if resolver == nil {
+			return AssessmentDecisionDecline, DeclineReasonRouteIncompatible, nil
+		}
+		aliases = nil
+	}
 	// 1. Canonical routing composition: alias, parse, default backend, execution composition, native binding
 	cands, sel, err := routing.ComposeInitialCandidates(
 		rawSelector,
-		g.Aliases,
+		aliases,
 		g.DefaultBackend,
 		g.BackendExecutionResolver,
 		g.ExecutionCompositionPolicy,
-		g.routeModelResolver(proof),
+		resolver,
 	)
 	if err != nil || sel == nil || len(cands) == 0 {
 		return AssessmentDecisionDecline, DeclineReasonRouteIncompatible, nil

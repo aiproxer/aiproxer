@@ -17,6 +17,7 @@ import (
 // have no configuration surface here (requirements 10.1–10.6).
 type ControlPlaneConfig struct {
 	Enabled            bool                        `yaml:"enabled"`
+	AsyncOptionalUsage bool                        `yaml:"async_optional_usage"`
 	Store              string                      `yaml:"store"`
 	SQLitePath         string                      `yaml:"sqlite_path"`
 	PostgresDSN        string                      `yaml:"postgres_dsn"`
@@ -25,6 +26,20 @@ type ControlPlaneConfig struct {
 	Query              ControlPlaneQueryConfig     `yaml:"query"`
 	Retention          ControlPlaneRetentionConfig `yaml:"retention"`
 	RedactionDefault   string                      `yaml:"redaction_default"`
+}
+
+// ValidateAsyncOptionalUsage rejects deferring usage when enabled recording
+// requires usage evidence before work. It does not mutate the candidate.
+func (cp ControlPlaneConfig) ValidateAsyncOptionalUsage() error {
+	if !cp.Enabled || !cp.AsyncOptionalUsage || strings.ToLower(strings.TrimSpace(cp.RecordingPolicy)) != "required_pre_work" {
+		return nil
+	}
+	for _, category := range cp.RequiredCategories {
+		if strings.ToLower(strings.TrimSpace(category)) == "usage" {
+			return fmt.Errorf("control_plane.async_optional_usage: incompatible with required_pre_work for usage")
+		}
+	}
+	return nil
 }
 
 // ControlPlaneQueryConfig controls protected operator query exposure. Query
@@ -143,6 +158,9 @@ func validateControlPlane(cfg *Config) error {
 			return fmt.Errorf("control_plane.required_categories: unknown category %q (want one of %s)", cat, strings.Join(legalControlPlaneCategories, ", "))
 		}
 		cp.RequiredCategories[i] = c
+	}
+	if err := cp.ValidateAsyncOptionalUsage(); err != nil {
+		return err
 	}
 
 	redaction := strings.ToLower(strings.TrimSpace(cp.RedactionDefault))

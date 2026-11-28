@@ -128,6 +128,7 @@ func (h *Handler) buildPipe() {
 					Stream:        false,
 					RouteSelector: decoded.RouteSelector,
 					RouteOrigin:   decoded.RouteOrigin,
+					ModelFallback: decoded.ModelFallback,
 					Extra:         decoded,
 				}, nil
 			}
@@ -151,6 +152,7 @@ func (h *Handler) buildPipe() {
 				Stream:        decoded.Stream,
 				RouteSelector: decoded.RouteSelector,
 				RouteOrigin:   decoded.RouteOrigin,
+				ModelFallback: decoded.ModelFallback,
 				Extra:         decoded,
 			}, nil
 		},
@@ -169,11 +171,6 @@ func (h *Handler) buildPipe() {
 			if create == nil {
 				return &frontendpipe.StatusError{Status: http.StatusBadRequest, Type: "invalid_request_error", Code: "bad_request", Message: "Invalid request"}
 			}
-			// A continuation restores its route from the parent lineage, so the
-			// route the request ends up with is not the route the proxy chose:
-			// the origin becomes the lineage, and the request uses the current
-			// request-bound registry.
-			routeBeforeLineage := decoded.Call.Route.Selector
 			state, err := h.prepareCreateState(ctx, create)
 			if err != nil {
 				return err
@@ -181,9 +178,8 @@ func (h *Handler) buildPipe() {
 			decoded.Call = create.Call
 			decoded.Stream = create.Stream
 			decoded.Extra = state
-			if routeBeforeLineage == "" && decoded.Call.Route.Selector != "" {
-				decoded.RouteOrigin = routing.RouteOriginLineage
-			}
+			decoded.RouteOrigin = create.RouteOrigin
+			decoded.ModelFallback = create.ModelFallback
 			return nil
 		},
 		WrapStream: func(_ context.Context, decoded *frontendpipe.Decoded, inner aipapi.EventStream) (aipapi.EventStream, error) {
@@ -431,7 +427,9 @@ func (h *Handler) prepareCreateState(ctx context.Context, decoded *DecodedCreate
 		}
 		parent = parentRecord
 		decoded.Call = &materialized
-		applyParentLineage(&decoded.Model, decoded.Call, &decoded.PreviousResponseID, parent)
+		if origin := applyParentLineage(&decoded.Model, decoded.Call, &decoded.PreviousResponseID, parent); origin != routing.RouteOriginUnset {
+			decoded.RouteOrigin = origin
+		}
 	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -458,7 +456,10 @@ func (h *Handler) prepareCreateState(ctx context.Context, decoded *DecodedCreate
 
 	var observer aipcont.StreamObserver
 	if decoded.Store && store != nil {
-		lineage := aipcont.Lineage{ProfileID: DefaultProfile, Model: decoded.Model, RouteSelector: decoded.Call.Route.Selector}
+		lineage := aipcont.Lineage{
+			ProfileID: DefaultProfile, Model: decoded.Model, RouteSelector: decoded.Call.Route.Selector,
+			ResolvedModelRoute: decoded.RouteOrigin == routing.RouteOriginNamedModel,
+		}
 		previous := aipcont.ResponseID(decoded.PreviousResponseID)
 		depth := parent.ChainDepth + 1
 		recorderFactory := h.cfg.RecorderFactory

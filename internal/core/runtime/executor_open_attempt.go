@@ -12,6 +12,7 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/core/affinity"
 	"github.com/aiproxer/aiproxer/internal/core/b2bua"
+	"github.com/aiproxer/aiproxer/internal/core/capabilities"
 	"github.com/aiproxer/aiproxer/internal/core/conversationprojection"
 	"github.com/aiproxer/aiproxer/internal/core/diag"
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
@@ -30,6 +31,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/usageevidence"
 	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	sdkbilling "github.com/aiproxer/aiproxer/pkg/aipsdk/billing"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/controltool"
 	sdk "github.com/aiproxer/aiproxer/pkg/aipsdk/hooks"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/promptcache"
@@ -74,6 +76,13 @@ type candidatePlan struct {
 	stickyBinding   bool
 	parallel        bool
 	parentCtx       context.Context
+	// ttftBudget is the request's pre-commit TTFT budget and ttftDeadline is
+	// the absolute bound this raced arm derived from it. The arm's own TTFT
+	// scope is canceled by the race decision, so the transport follows the
+	// request budget from this deadline instead. Sequential attempts leave both
+	// unset and use the inherited TTFT link.
+	ttftBudget   *ttftBudget
+	ttftDeadline ttftContextDeadline
 }
 
 type rejectionKind int
@@ -98,6 +107,7 @@ type candidateEvaluationOutcome struct {
 	facts             modelcatalog.EffectiveFacts
 	preflightDecision accountingpreflight.Decision
 	admitOut          candidateAdmissionOutcome
+	fieldLoss         candidateFieldLoss
 	turn              InterleavedTurn
 }
 type openedAttempt struct {
@@ -142,6 +152,14 @@ type attemptTx struct {
 
 	launchPermit *leglifecycle.LaunchPermit
 
+	// financial is the explicit FS1 prepared-send owner for this attempt. Nil
+	// keeps legacy/no-FS1 behavior. The attempt terminal owner releases it
+	// exactly once; it is never replaced by a failover candidate.
+	financial *financialAttempt
+	// transport owns the canonical billed provider transport context. Nil keeps
+	// unbilled, wire and parallel behavior unchanged.
+	transport *attemptTransport
+
 	// attempt-local resources
 	boundary              *coremetering.BoundaryAccumulator
 	accounting            attemptAccountingTracker
@@ -170,6 +188,20 @@ func rollbackCommandToIntent(cmd sdkterminal.Command) attemptTerminalIntent {
 	default:
 		return IntentSurfacedFailure
 	}
+}
+
+func (tx *attemptTx) noteDispatchAttempt() {
+	if tx == nil || tx.reqFacts.billingCallState == nil {
+		return
+	}
+	tx.reqFacts.billingCallState.noteDispatchAttempt()
+}
+
+func (tx *attemptTx) noteNonDispatch() {
+	if tx == nil || tx.reqFacts.billingCallState == nil {
+		return
+	}
+	tx.reqFacts.billingCallState.noteNonDispatch()
 }
 
 func (e *Executor) newAttemptSession(in attemptSessionInput) *attemptSession {
@@ -231,6 +263,20 @@ func (tx *attemptTx) createSession() *attemptSession {
 		recordAttemptLoggedFn: tx.recordAttemptLoggedFn,
 	}, tx.reqFacts.billingStoreID))
 	tx.session.switchIdentity = tx.switchIdentity
+	// The prepared-send owner is attempt-local state, assigned after
+	// construction like the switch identity so the frozen session-input carrier
+	// stays unchanged for legacy attempts.
+	tx.session.financial = tx.financial
+	// The provider transport owner is attempt-local state assigned after
+	// construction, like the prepared-send owner, so the frozen session-input
+	// carrier does not grow. Installing the cancellation observer here, before
+	// the attempt is registered and handed off, lets the lease start the
+	// evidence read at the cancellation instead of waiting for a receive loop
+	// to reach its own drain.
+	tx.session.transport = tx.transport
+	if tx.transport != nil {
+		tx.transport.observeCallerGone(tx.session.readCallerGoneProviderEvidence)
+	}
 	return tx.session
 }
 
@@ -289,8 +335,9 @@ func (tx *attemptTx) HandoffReady(pending pendingSelectionEffects) *readyAttempt
 	if tx.e == nil {
 		panic("nil executor in handoff")
 	}
+	ready := newReadyAttempt(tx.createSession(), pending)
 	tx.completed = true
-	return newReadyAttempt(tx.createSession(), pending)
+	return ready
 }
 
 func (tx *attemptTx) rollback(ctx context.Context, cmd sdkterminal.Command, evidence attemptEvidence) attemptTerminalResult {
@@ -371,7 +418,13 @@ func (tx *attemptTx) abortLaunchPermit() {
 //   - the commit error, when registration-through-permit failed;
 //   - ctx.Err() when the context died between commit and use;
 //   - the RegisterBLeg error for direct A-leg scope registration.
-func (tx *attemptTx) commitLaunchOrRegister(ctx context.Context, ready *readyAttempt, aScope *leglifecycle.ALeg) error {
+//
+// handoff transfers the attempt transport to the bounded caller-cancel lease
+// once the attempt is registered. A sequential attempt hands off immediately;
+// a raced arm does not, because only the race winner may keep its transport
+// alive past the caller's cancellation. The winner hands off when the race
+// accepts it.
+func (tx *attemptTx) commitLaunchOrRegister(ctx context.Context, ready *readyAttempt, aScope *leglifecycle.ALeg, handoff bool) error {
 	if tx == nil {
 		return nil
 	}
@@ -395,6 +448,9 @@ func (tx *attemptTx) commitLaunchOrRegister(ctx context.Context, ready *readyAtt
 			ready.cancelViaLifecycle(ctx, aipapi.CancelCause{Kind: aipapi.CancelContextDone})
 			return err
 		}
+		if handoff {
+			tx.handoffTransport(ctx)
+		}
 		return nil
 	}
 	if aScope != nil {
@@ -407,7 +463,20 @@ func (tx *attemptTx) commitLaunchOrRegister(ctx context.Context, ready *readyAtt
 		}
 		tx.registered = true
 	}
+	if handoff {
+		tx.handoffTransport(ctx)
+	}
 	return nil
+}
+
+// handoffTransport transfers an already-registered canonical billed attempt's
+// transport to the bounded caller-cancel lease. Before registration the
+// transport remains an ordinary child of the request/open context.
+func (tx *attemptTx) handoffTransport(ctx context.Context) {
+	if tx == nil || tx.transport == nil {
+		return
+	}
+	tx.transport.Handoff(ctx)
 }
 
 func (e *Executor) startAttemptTx(ctx context.Context, rf requestFacts, route routeFacts, cand routing.AttemptCandidate, budget *attemptBudget, failures *candidateFailureHistory) (*attemptTx, error) {
@@ -525,6 +594,13 @@ func (e *Executor) evaluateCandidate(
 		}, nil
 	}
 	pinCandidateRouteIdentity(&attempt, rf.baseline)
+	if be.OmitClientSystemPrompt && omitClientSystemPrompt(&attempt, clientSystemPromptFrom(ctx)) {
+		diag.LogDecision(ctx, e.Log, "client_system_prompt_omitted", diag.AttrOpts{CallID: rf.traceID},
+			slog.String("candidate_key", plan.cand.Key), slog.String("backend", plan.cand.Primary.Backend))
+	}
+	restoreAutomaticCacheControlFromBaseline(rf.baseline, &attempt)
+	restoreOrderedCacheBreakpointsFromBaseline(rf.baseline, &attempt)
+	orderedUnresolved := stripUnresolvableOrderedCache(&attempt)
 	transportCtx, transportSpan := otel.Tracer(otelScopeExecutor).Start(
 		ctx, "aip.executor.candidate_admission",
 		trace.WithAttributes(
@@ -540,7 +616,7 @@ func (e *Executor) evaluateCandidate(
 		safety.BoundaryBackend,
 		"backend_candidate_admission",
 		func() (candidateAdmissionOutcome, error) {
-			return e.evaluateCandidateAdmission(transportCtx, rf.traceID, attempt, plan.cand, be, routeFacts.failoverReq), nil
+			return e.evaluateCandidateAdmission(transportCtx, rf.traceID, attempt, plan.cand, be, routeFacts.failoverReq, orderedUnresolved), nil
 		},
 	)
 	if admitPanicErr != nil {
@@ -590,6 +666,7 @@ func (e *Executor) evaluateCandidate(
 	}
 	e.recordTransportNegotiation(attempt.Invocation.Operation, transportRes.Selected, "accept")
 	attempt.Invocation.TransportMode = transportRes.Selected
+	var fieldLoss candidateFieldLoss
 	if res.Kind == aipapi.NegotiationDowngrade {
 		// A bound feature guard may refuse the strip before it is applied.
 		// The refusal is operation-level: the attempt never opens a
@@ -603,10 +680,18 @@ func (e *Executor) evaluateCandidate(
 			slog.String("candidate_key", plan.cand.Key),
 			slog.String("backend", plan.cand.Primary.Backend),
 		)
-		aipapi.ApplyNegotiatedDowngrades(&attempt, res)
+		fieldLoss = applyCandidateDowngrades(&attempt, res, orderedUnresolved)
+		if hasAutomaticCacheDowngrade(res) {
+			e.noteCandidateProtocolDegradation(ctx, rf.traceID, plan.cand, "initial_admission", diag.DegradedAnthropicAutomaticCacheControl)
+		}
 		e.stripDowngradedReasoningReplay(ctx, rf.traceID, &attempt, plan.cand, res)
 	}
-	preflightDecision, _ := e.runPreflight(ctx, rf.traceID, attempt, plan.cand, facts.Facts)
+	preflightAttempt := attempt
+	admitOut.generationControls.applyToCall(&preflightAttempt)
+	var preflightDecision accountingpreflight.Decision
+	if e.UsageAuthority != nil || !e.deferThinkingPreflight(preflightAttempt.Options, facts.Facts) {
+		preflightDecision, _ = e.runPreflight(ctx, rf.traceID, preflightAttempt, plan.cand, facts.Facts)
+	}
 	eligRan := e.EligibilityResolver != nil
 	if eligRan {
 		facts = e.effectiveFactsForAttempt(ctx, be, attempt, plan.cand)
@@ -637,6 +722,7 @@ func (e *Executor) evaluateCandidate(
 		facts:             facts,
 		preflightDecision: preflightDecision,
 		admitOut:          admitOut,
+		fieldLoss:         fieldLoss,
 		turn:              turn,
 	}, nil
 }
@@ -790,6 +876,9 @@ func (tx *attemptTx) commitSuccessfulOpen(ctx context.Context, so successfulOpen
 	if pe, ok := errors.AsType[*safety.PanicError](bindErr); ok {
 		bindErr = mapBackendPanic(pe, false, so.cand.Key)
 	}
+	if registered := tx.financial.registeredCause(); registered != nil {
+		return true, tx.terminalPreparedSendFailure(ctx, so.cand, fmt.Errorf("%w: %w: %w", sdkbilling.ErrPreparedSendRefused, bindErr, registered), true, so.openSpan)
+	}
 	return true, tx.failOpen(ctx, so.cand, so.plan, openFailure{
 		err:        bindErr,
 		openErr:    contextErr(so.openCtx),
@@ -797,6 +886,14 @@ func (tx *attemptTx) commitSuccessfulOpen(ctx context.Context, so successfulOpen
 		postOpen:   true,
 		bindFailed: true,
 	}, so.openSpan)
+}
+
+func (tx *attemptTx) terminalPreparedSendFailure(ctx context.Context, c routing.AttemptCandidate, err error, bindFailed bool, openSpan trace.Span) error {
+	openSpan.RecordError(err)
+	openSpan.SetStatus(codes.Error, "financial prepared-send failure")
+	tx.recordOpenFailure(ctx, bindFailed, aipapi.AttemptSurfacedFailure, attemptReasonDetail(err), err)
+	tx.rollbackSimple(ctx, sdkterminal.CommandBackendOpenFailure, usagelimit.ReleaseKindLosing, usageevidence.LegOutcomeFailed, nil, "")
+	return fmt.Errorf("executor: backend open %q: %w", c.Primary.Backend, err)
 }
 
 // persistOpenTrace writes the best-effort secure-session attempt trace for one
@@ -834,6 +931,9 @@ func (e *Executor) openAttemptTx(
 			return fmt.Errorf("executor: %w", aipapi.ErrMaxRouteAttempts)
 		}
 		tx.budgetAcquired = true
+		// The request owns this budget; B-leg sequence instead spans all turns
+		// on the A-leg. Raced arms have no local budget and remain ineligible.
+		tx.promptCache.firstSequentialAttempt = tx.promptCache.systemPromptLaunchSeq != 0 && tx.budget.usedNow() == 1
 	}
 	hookCtx := tx.reqFacts.projectContext(ctx, e.Log)
 	if err := tx.reqFacts.bus.RunRequestPartHooks(hookCtx, &attempt, sdk.PartMeta{
@@ -851,7 +951,7 @@ func (e *Executor) openAttemptTx(
 	if err := e.projectCandidateControlTool(hookCtx, tx, be, &attempt, c); err != nil {
 		return err
 	}
-	postHook, postErr := e.rederiveAfterRequestHooks(ctx, tx.reqFacts, tx.routeFacts, &attempt, c, be, plan.stickyBackendID, plan.stickyBinding, tx.failures, plan.parallel)
+	postHook, postErr := e.rederiveAfterRequestHooks(ctx, tx.reqFacts, tx.routeFacts, &attempt, c, be, plan.stickyBackendID, plan.stickyBinding, tx.failures, evalOutcome.admitOut.automaticCacheReported, plan.parallel)
 	if postErr != nil {
 		return postErr
 	}
@@ -921,6 +1021,16 @@ func (e *Executor) openAttemptTx(
 	if perr != nil {
 		return perr
 	}
+	wireCandidate := routing.BackendFacingCandidate(c)
+	if previewRan && e.ProtocolCompatibility.RejectsLoss() {
+		projected, err := recheckClampedThinking(ctx, openCall, be, wireCandidate)
+		if err != nil {
+			return err
+		}
+		if tx.rejectClampedThinking(ctx, projected, plan, facts) {
+			return nil
+		}
+	}
 	authorizedFreeze := aipapi.CloneCall(openCall)
 	admitDecision := preflightDecision
 	holder := tx.reqFacts.metering
@@ -941,19 +1051,29 @@ func (e *Executor) openAttemptTx(
 		}); cerr != nil {
 			return fmt.Errorf("executor: metering backend ingress: %w", cerr)
 		}
+	}
+	if holder != nil || postHook.preflightDeferred {
 		if beDecision, ok := e.runPreflight(ctx, tx.reqFacts.traceID, openCall, c, facts.Facts); ok {
 			if !beDecision.Allowed {
+				if postHook.preflightDeferred {
+					if err := ctx.Err(); err != nil {
+						return err
+					}
+					if beDecision.CountUnavailable {
+						return &ingressCountUnavailableError{reasonClass: classifyIngressCountReason(beDecision.Err)}
+					}
+				}
 				return fmt.Errorf("executor: token accounting preflight: %w", beDecision.Err)
 			}
 			admitDecision = beDecision
-			e.enrichBackendIngressQuantitiesWithDecision(holder, tx.bleg.BLegID, beDecision)
 			if beDecision.AdjustedMaxOutputTokens != nil {
 				adjusted := *beDecision.AdjustedMaxOutputTokens
 				openCall.Options.MaxOutputTokens = &adjusted
 			}
-		} else {
-			e.enrichBackendIngressQuantitiesWithDecision(holder, tx.bleg.BLegID, admitDecision)
 		}
+	}
+	if holder != nil {
+		e.enrichBackendIngressQuantitiesWithDecision(holder, tx.bleg.BLegID, admitDecision)
 		if _, ferr := e.persistBackendIngressFact(ctx, holder, tx.bleg.BLegID); ferr != nil {
 			return fmt.Errorf("executor: metering backend ingress fact: %w", ferr)
 		}
@@ -985,9 +1105,17 @@ func (e *Executor) openAttemptTx(
 	if werr := checkpoint.AssertNotWidened(authorizedFreeze, openCall); werr != nil {
 		return fmt.Errorf("executor: %w", werr)
 	}
-	replay := execbackend.EffectiveReplaySupport(ctx, be, openCall, c)
+	clampedControls, err := recheckClampedThinking(ctx, openCall, be, wireCandidate)
+	if err != nil {
+		return err
+	}
+	if tx.rejectClampedThinking(ctx, clampedControls, plan, facts) {
+		return nil
+	}
+	openCall.Options = clampedControls.apply(openCall.Options)
+	replay, dialect := execbackend.EffectiveReplayDialectSupport(ctx, be, openCall, wireCandidate)
 	projTarget := aipapi.LegacyProjectionTargetFromCaps(facts.EffectiveCaps, replay)
-	projTarget.SupportedExtensions = append([]aipapi.ExtensionRequirement(nil), execbackend.EffectiveDialectSupport(ctx, be, openCall, c).ExtensionTypes...)
+	projTarget.SupportedExtensions = append([]aipapi.ExtensionRequirement(nil), dialect.ExtensionTypes...)
 	adaptedCall, adaptErr := aipapi.AdaptCallForCandidate(aipapi.CloneCall(openCall), projTarget)
 	if adaptErr != nil {
 		tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, usagelimit.ReleaseKindAdmissionFailure, usageevidence.LegOutcomeNeverStarted, nil, "")
@@ -1014,6 +1142,7 @@ func (e *Executor) openAttemptTx(
 		adaptedInjectedPositions = positions
 	}
 	wireCall := adaptedCall
+	truncationLost := stripUnsupportedResponsesTruncation(&wireCall, dialect)
 	wireCall.Session.ClientSessionID = ""
 	wireCall.Session.ContinuityKey = ""
 	wireCall.Session.AuthoritativeSessionID = ""
@@ -1067,13 +1196,29 @@ func (e *Executor) openAttemptTx(
 		}
 	}
 	baseOpenCtx := ctx
-	var cancelOpen context.CancelFunc = func() {}
-	ttftDeadline := ttftContextDeadline{}
-	if tx.failures != nil && tx.failures.progress != nil && tx.failures.progress.ttft != nil {
-		baseOpenCtx, cancelOpen, ttftDeadline = tx.failures.progress.ttft.scopedContext(ctx, e.now(), c.Key, c.Primary.TTFTTimeout)
+	// A parallel arm ends when it hands its winner over, so the arm context
+	// cannot be the transport's ancestor: the opened stream must outlive the
+	// arm. The leg transport descends from the request context instead, and the
+	// arm context cancels it only until the open succeeds. Linking (rather than
+	// parenting) keeps a loser's blocked open reachable from the arm's
+	// cancellation while a handed-off winner keeps its transport.
+	var stopArmWatcher func() bool
+	var legCancel context.CancelFunc
+	if plan.parallel && plan.parentCtx != nil {
+		var legCtx context.Context
+		legCtx, legCancel = context.WithCancel(plan.parentCtx)
+		stopArmWatcher = context.AfterFunc(ctx, legCancel)
+		baseOpenCtx = legCtx
 	}
-	defer cancelOpen()
-
+	openedOK := false
+	defer func() {
+		if stopArmWatcher != nil {
+			stopArmWatcher()
+		}
+		if !openedOK && legCancel != nil {
+			legCancel()
+		}
+	}()
 	if tx.reqFacts.aScope != nil {
 		permitCtx, permit, perr := tx.reqFacts.aScope.BeginBLegLaunch(baseOpenCtx, tx.bleg.BLegID)
 		if perr != nil {
@@ -1086,6 +1231,31 @@ func (e *Executor) openAttemptTx(
 		}
 		tx.launchPermit = permit
 		baseOpenCtx = permitCtx
+	}
+
+	// The TTFT child is the scope's deadline context: refusal classification,
+	// registration and the financial owner read its deadline identity. The
+	// backend open and its stream transport run under a sibling of that child,
+	// which the scope cancels only while the budget is uncommitted. The commit
+	// releases the link, so a committed stream outlives the TTFT deadline; a
+	// pre-commit expiry still ends the transport with the TTFT cause. The
+	// financial-control path below mirrors the large-body wire lane's owner /
+	// transport split, so it shares this transport rule.
+	ttftCtx := baseOpenCtx
+	ttftDeadline := ttftContextDeadline{}
+	openBase := baseOpenCtx
+	var ttftBudget *ttftBudget
+	if tx.failures != nil && tx.failures.progress != nil && tx.failures.progress.ttft != nil {
+		budget := tx.failures.progress.ttft
+		ttftBudget = budget
+		var cancelTTFT context.CancelFunc
+		ttftCtx, cancelTTFT, ttftDeadline = budget.scopedContext(baseOpenCtx, e.now(), c.Key, c.Primary.TTFTTimeout)
+		// The caller's liveness, not the launch permit's, decides expiry: the
+		// permit is aborted on any failed open and must not mask a TTFT timeout.
+		ttftDeadline.parent = ctx
+		if ttftDeadline.scope != ttftTimeoutNone {
+			openBase = budget.transportContext(baseOpenCtx, ttftCtx, cancelTTFT)
+		}
 	}
 
 	// The pre-open invariant: the attempt must still carry the frozen target
@@ -1107,13 +1277,39 @@ func (e *Executor) openAttemptTx(
 	}
 
 	openCtx, openSpan := otel.Tracer(otelScopeExecutor).Start(
-		baseOpenCtx, "aip.executor.backend_open",
+		openBase, "aip.executor.backend_open",
 		trace.WithAttributes(
 			attribute.String("aip.backend", c.Primary.Backend),
 			attribute.Int("aip.b_leg_seq", int(tx.bleg.Seq)),
 		),
 	)
 	defer openSpan.End()
+	// The canonical billed transport starts as an ordinary child of the request
+	// open context. It is detached only after the attempt is registered with the
+	// A-leg owner, so pre-dispatch and pre-handoff cancellation semantics are
+	// unchanged. Unbilled attempts keep the existing context: with no owner
+	// settling provider usage there is nothing to preserve, so a cancellation
+	// keeps its immediate transport teardown. A raced arm owns the transport
+	// from its open, but only the race winner hands it off to the caller-cancel
+	// evidence lease; a loser's terminalization still cancels it immediately.
+	if e.billingOwnerAttached() {
+		tx.transport = newAttemptTransport(openCtx)
+		switch {
+		case ttftBudget != nil && ttftDeadline.scope != ttftTimeoutNone:
+			// Detach must not sever the pre-commit TTFT bound, so the transport
+			// observes the scope's own deadline transition and the budget's
+			// commit disarms it.
+			tx.transport.followTTFT(ttftCtx, ttftBudget)
+		case plan.parallel && plan.ttftBudget != nil && plan.ttftDeadline.scope != ttftTimeoutNone:
+			// The raced arm's TTFT scope dies with the race decision. Follow the
+			// same absolute bound from the request context instead, so a
+			// handed-off winner still stops at it until the request budget
+			// commits its first output.
+			tx.transport.followTTFTDeadline(plan.parentCtx, plan.ttftDeadline.deadline, plan.ttftBudget)
+		}
+		openCtx = tx.transport.Context()
+	}
+	fieldLossReport := deriveCandidateFieldLossReport(wireCall, evalOutcome.fieldLoss, postHook.fieldLoss)
 	openStart := e.now()
 	if aerr := e.assertSecureSessionActiveBeforeOpen(openCtx); aerr != nil {
 		tx.abortLaunchPermit()
@@ -1138,16 +1334,58 @@ func (e *Executor) openAttemptTx(
 	// after the observation (the secure-session denial included): the record
 	// documents the request the proxy prepared, and the leg is still
 	// classified as never started.
-	if openErr := openCtx.Err(); openErr != nil && errors.Is(openErr, context.DeadlineExceeded) {
+	if openErr := ttftCtx.Err(); openErr != nil && (errors.Is(openErr, context.DeadlineExceeded) || ttftDeadline.timedOut(ttftCtx)) {
 		return tx.failOpen(ctx, c, plan, openFailure{
 			err:         openErr,
-			ttftExpired: ttftDeadline.expired(openCtx, openErr),
+			ttftExpired: ttftDeadline.expired(ttftCtx, openErr),
 			ttftScope:   ttftDeadline.scope,
 			openErr:     openErr,
 		}, openSpan)
 	}
+	// Explicit FS1 prepared-send control. The nil attachment is the legacy and
+	// no-FS1 path and changes nothing. A declaring attachment refuses a backend
+	// that does not publish the same neutral contract before any provider I/O,
+	// and registers request-scoped account cancellation work before it can
+	// authorize one physical send. The callback is installed on the exact open
+	// context, after every canonical transform, clamp and adaptation.
+	//
+	// The owner is parented on the TTFT child, so registration, authorization
+	// and refusal keep the deadline identity, while the provider transport is a
+	// cancellable child of the span/open context. The registration cancel
+	// reaches that transport, so a registered freeze ends a blocked open and the
+	// handed-off stream without making the TTFT child an ancestor of either.
+	// This mirrors the large-body wire lane's owner/transport split.
+	if control := e.attemptControl(); control != nil {
+		if verr := requirePreparedSendAccounting(be, c.Primary.Backend); verr != nil {
+			tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, usagelimit.ReleaseKindAdmissionFailure, usageevidence.LegOutcomeNeverStarted, verr, "prepared-send accounting unsupported")
+			return verr
+		}
+		transportCtx := openCtx
+		var transportCancel context.CancelCauseFunc
+		if tx.transport != nil {
+			transportCancel = tx.transport.Cancel
+		} else {
+			transportCtx, transportCancel = context.WithCancelCause(openCtx)
+		}
+		fa, _, ferr := e.newFinancialAttemptWithTransport(ttftCtx, transportCancel, tx, control)
+		if ferr != nil {
+			transportCancel(nil)
+			if errors.Is(ferr, errFinancialPreAuthorizationContext) {
+				return tx.failOpen(ctx, c, plan, openFailure{
+					err:         ferr,
+					ttftExpired: ttftDeadline.expired(ttftCtx, ferr),
+					ttftScope:   ttftDeadline.scope,
+					openErr:     ttftCtx.Err(),
+					openInvoked: false,
+				}, openSpan)
+			}
+			tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, usagelimit.ReleaseKindAdmissionFailure, usageevidence.LegOutcomeNeverStarted, ferr, "prepared-send ownership unavailable")
+			return ferr
+		}
+		tx.financial = fa
+		openCtx = sdkbilling.WithPreparedSendControl(transportCtx, fa)
+	}
 	tx.openStartedAt = openStart
-	tx.openInvoked = true
 	tx.backendAttempted = true
 	tx.authLifecycle.backendAttempted.Store(true)
 	openCtx = identity.WithClientUserAgent(openCtx, wireCall.Invocation.ClientUserAgent)
@@ -1179,7 +1417,13 @@ func (e *Executor) openAttemptTx(
 		ID:  tx.bleg.BLegID,
 		Seq: tx.bleg.Seq,
 	})
+	if be.UseContextWorkspace && applyContextWorkspace(&wireCall, &tx.reqFacts.ingressCall) {
+		diag.LogDecision(openCtx, e.Log, "workspace_inferred_from_client_context", diag.AttrOpts{CallID: tx.reqFacts.traceID},
+			slog.String("candidate_key", c.Key), slog.String("backend", c.Primary.Backend))
+	}
 	stream, err := safety.CallValue(safety.BoundaryBackend, "backend_open", func() (aipapi.ManagedEventStream, error) {
+		tx.openInvoked = true
+		tx.noteDispatchAttempt()
 		return be.Open(openCtx, wireCall, routing.BackendFacingCandidate(c))
 	})
 	// openReturned is the raw acquisition fact: the Open call completed
@@ -1200,16 +1444,33 @@ func (e *Executor) openAttemptTx(
 		// a nil receiver.
 		stream = nil
 		nilStreamErr = nilStreamOpenFailure(c.Key)
-		err = classifyNilStreamOpen(openCtx, nilStreamErr)
+		// Cancellation provenance belongs to the attempt's owner context, not
+		// the provider transport: the transport is a deliberately severable
+		// child, so its Err is the stream's lifetime rather than the open's
+		// request/A-leg/TTFT provenance.
+		err = classifyNilStreamOpen(ttftCtx, nilStreamErr)
 	}
 	// Capture the cancellation provenance before any local cleanup: the open
 	// context is done only when the request, the A-leg or the core's own
 	// budget ended the attempt, never when the adapter returned its own error.
-	openErr := openCtx.Err()
+	openErr := ttftCtx.Err()
 	tx.stream = stream
 	// Snapshot backend-open latency before audit persistence so slow
 	// secure-session storage never inflates the provider duration metric.
 	openDur := time.Since(openStart).Seconds()
+	tx.observeModelFallbackDispatch(openCtx, c.Primary, err)
+	if !isPreparedSendNotDispatched(err) {
+		e.reportCandidateFieldLoss(openCtx, tx.reqFacts.traceID, c, fieldLossReport)
+		if truncationLost {
+			e.noteCandidateProtocolDegradation(openCtx, tx.reqFacts.traceID, c, "post_request_hooks", diag.DegradedResponsesTruncation)
+		}
+		for _, loss := range postHook.generationControls.actualLossesForCall(wireCall) {
+			e.noteCandidateProtocolDegradation(openCtx, tx.reqFacts.traceID, c, "post_request_hooks", loss)
+		}
+		if clampedControls.dropThinking {
+			e.noteCandidateProtocolDegradation(openCtx, tx.reqFacts.traceID, c, "post_output_clamp", diag.DegradedAnthropicThinking)
+		}
+	}
 	// Trace then evidence binding: see commitSuccessfulOpen for the ordering rule.
 	if err == nil {
 		if stop, ferr := tx.commitSuccessfulOpen(ctx, successfulOpen{
@@ -1220,7 +1481,7 @@ func (e *Executor) openAttemptTx(
 			stream:    stream,
 			requestID: wireCall.ID,
 			openStart: openStart,
-			openCtx:   openCtx,
+			openCtx:   ttftCtx,
 			openSpan:  openSpan,
 		}); stop {
 			return ferr
@@ -1237,17 +1498,36 @@ func (e *Executor) openAttemptTx(
 			err = mapBackendPanic(pe, false, c.Key)
 		}
 	}
+	// Retain positive adapter evidence before calling the duration observer.
+	if isPreparedSendNotDispatched(err) {
+		tx.noteNonDispatch()
+		tx.recordSendNoDispatch(ctx)
+	}
 	if e.Metrics != nil {
 		e.Metrics.OnBackendOpenDuration(c.Primary.Backend, openDur)
 	}
 	if err != nil {
 		tx.persistOpenTrace(openCtx, c, openCall, openStart, true)
+		ttftExpired := ttftDeadline.expired(ttftCtx, err)
+		registered := tx.financial.registeredCause()
+		if registered != nil && (!isPreparedSendFailure(err) || !errors.Is(err, registered)) {
+			err = fmt.Errorf("%w: %w: %w", sdkbilling.ErrPreparedSendRefused, err, registered)
+		}
+		var pureContext *preAuthorizationContextEnd
+		contextOnly := errors.As(err, &pureContext) && err == error(pureContext)
+		if contextOnly && registered == nil && !tx.financial.authorizationEntered() {
+			err = pureContext.error
+		}
+		if isPreparedSendFailure(err) {
+			return tx.terminalPreparedSendFailure(ctx, c, err, false, openSpan)
+		}
 		return tx.failOpen(ctx, c, plan, openFailure{
 			err:          err,
-			ttftExpired:  ttftDeadline.expired(openCtx, err),
+			ttftExpired:  ttftExpired,
 			ttftScope:    ttftDeadline.scope,
 			openErr:      openErr,
 			postOpen:     openReturned,
+			openInvoked:  tx.openInvoked,
 			nilStreamErr: nilStreamErr,
 		}, openSpan)
 	}
@@ -1324,6 +1604,7 @@ func (e *Executor) openAttemptTx(
 			}
 		}
 	}
+	openedOK = true
 	return nil
 }
 
@@ -1465,7 +1746,12 @@ func (e *Executor) evaluateAndOpenCandidate(ctx context.Context, req openNextReq
 		return openedAttempt{interleaved: req.interleaved}, err
 	}
 	defer func() {
-		if !tx.completed {
+		if tx.completed {
+			return
+		}
+		if tx.openInvoked || tx.stream != nil {
+			tx.rollbackSimple(ctx, sdkterminal.CommandBackendOpenFailure, "", usageevidence.LegOutcomeFailed, nil, "")
+		} else {
 			tx.rollbackSimple(ctx, sdkterminal.CommandBackendOpenFailure, usagelimit.ReleaseKindAdmissionFailure, usageevidence.LegOutcomeNeverStarted, nil, "")
 		}
 	}()
@@ -1481,12 +1767,19 @@ func (e *Executor) evaluateAndOpenCandidate(ctx context.Context, req openNextReq
 	ready := tx.HandoffReady(pendingSelectionEffects{
 		interleaved: req.interleaved,
 	})
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			tx.abortLaunchPermit()
+			ready.Dispose(ctx, err)
+		}
+	}()
 
 	if req.mode == openModeRetry {
 		ready.setDefaultEvidence(usagelimit.ReleaseKindSwallowed, sdkterminal.CommandSwallowedAttempt, usageevidence.LegOutcomeSwallowed)
 	}
 
-	if err := tx.commitLaunchOrRegister(ctx, ready, req.reqFacts.aScope); err != nil {
+	if err := tx.commitLaunchOrRegister(ctx, ready, req.reqFacts.aScope, true); err != nil {
 		if errors.Is(err, leglifecycle.ErrALegCanceled) {
 			req.progress.excluded[plan.cand.Key] = struct{}{}
 			return openedAttempt{ready: nil, interleaved: req.interleaved}, err
@@ -1507,6 +1800,7 @@ func (e *Executor) evaluateAndOpenCandidate(ctx context.Context, req openNextReq
 	ready.setPending(pendingSelectionEffects{
 		interleaved: interleaved,
 	})
+	handedOff = true
 	return openedAttempt{
 		ready:       ready,
 		interleaved: interleaved,
@@ -1544,20 +1838,65 @@ func (e *Executor) clearAffinityBinding(ctx context.Context, traceID string, key
 }
 
 func (e *Executor) requestSizeEstimateForRouting(ctx context.Context, sel *routing.Selector, call aipapi.Call) routing.RequestSizeEstimate {
-	if e.Preflight != nil && routing.SelectorHasRequestSizeConstraints(sel) {
-		var model, backend string
-		if primary := firstSelectorPrimary(sel); primary != nil {
-			model, backend = primary.Model, primary.Backend
-		}
-		if decision := e.Preflight.Check(ctx, accountingpreflight.Input{Backend: backend, Model: model, CallID: call.ID, Call: call}); decision.Err == nil && decision.Reason != accountingpreflight.ReasonDisabled {
-			return routing.RequestSizeEstimate{Available: true, Tokens: int64(decision.Count.InputTokens) + 1, Basis: "token_accounting_preflight"}
+	if !routing.SelectorHasRequestSizeConstraints(sel) {
+		return routing.RequestSizeEstimate{}
+	}
+	if e.Preflight != nil {
+		if target, ok := e.routeSizeCountTarget(ctx, firstSelectorPrimary(sel), call); ok {
+			if decision := e.Preflight.Check(ctx, accountingpreflight.Input{Backend: target.Backend, Model: target.Model, CallID: call.ID, Call: call}); decision.Err == nil && decision.Reason != accountingpreflight.ReasonDisabled && !decision.CountUnavailable {
+				return routing.RequestSizeEstimate{Available: true, Tokens: int64(decision.Count.InputTokens) + 1, Basis: "token_accounting_preflight"}
+			}
 		}
 	}
-	if !routing.SelectorHasRequestSizeConstraints(sel) || e.RequestTokenEstimator == nil {
+	if e.RequestTokenEstimator == nil {
 		return routing.RequestSizeEstimate{}
 	}
 	est := e.RequestTokenEstimator.EstimateRequestTokens(ctx, call)
-	return routing.RequestSizeEstimate{Available: est.Available, Tokens: est.Input, Basis: est.Basis}
+	if !est.Available || est.Units != "tokens" {
+		return routing.RequestSizeEstimate{Basis: est.Basis}
+	}
+	return routing.RequestSizeEstimate{Available: true, Tokens: est.Input, Basis: est.Basis}
+}
+
+// routeSizeCountTarget uses the same capability and dialect facts as attempt
+// admission. A strict request cannot use a rejected target even just to count.
+func (e *Executor) routeSizeCountTarget(ctx context.Context, primary *routing.Primary, call aipapi.Call) (routing.Primary, bool) {
+	var target routing.Primary
+	if primary != nil {
+		target = *primary
+	}
+	if !capabilities.StrictCacheControl(ctx) {
+		return target, true
+	}
+	_, autoPresent, err := call.AutomaticCacheControl()
+	if err != nil {
+		return target, false
+	}
+	_, orderedPresent, err := call.OrderedCacheBreakpoints()
+	if err != nil {
+		return target, false
+	}
+	if !autoPresent && !orderedPresent {
+		return target, true
+	}
+	be, ok := e.Backends[target.Backend]
+	if primary == nil || !ok {
+		return target, false
+	}
+	candidate := routing.AttemptCandidate{Primary: target, Key: target.String()}
+	wire := routing.BackendFacingCandidate(candidate)
+	support, legacyCapsOnly := e.observeCandidateSupport(ctx, be, call, wire)
+	caps := e.effectiveFactsWithCaps(ctx, call, candidate, support.Caps).EffectiveCaps
+	if legacyCapsOnly {
+		support.Dialect = execbackend.EffectiveDialectSupport(ctx, be, call, wire)
+	}
+	if autoPresent && !aipapi.SupportsAutomaticCacheControl(caps, support.Dialect) {
+		return target, false
+	}
+	if orderedPresent && (!aipapi.SupportsOrderedCacheBreakpoints(caps, support.Dialect) || aipapi.ResolveOrderedCacheBreakpoints(call) != nil) {
+		return target, false
+	}
+	return wire.Primary, true
 }
 
 func (e *Executor) runPreflight(ctx context.Context, traceID string, call aipapi.Call, c routing.AttemptCandidate, facts modelcatalog.ModelFacts) (accountingpreflight.Decision, bool) {

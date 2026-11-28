@@ -35,10 +35,14 @@ import (
 type countingPluginServer struct {
 	*backendplugin.GRPCServer
 	resolveProfileCalls atomic.Int64
+	resolveProfile      func(context.Context, *backendpluginv1.ResolveProfileRequest) (*backendpluginv1.ResolveProfileResponse, error)
 }
 
 func (s *countingPluginServer) ResolveProfile(ctx context.Context, req *backendpluginv1.ResolveProfileRequest) (*backendpluginv1.ResolveProfileResponse, error) {
 	s.resolveProfileCalls.Add(1)
+	if s.resolveProfile != nil {
+		return s.resolveProfile(ctx, req)
+	}
 	return s.GRPCServer.ResolveProfile(ctx, req)
 }
 
@@ -61,9 +65,14 @@ type connectorSessionFixture struct {
 // session.Resolve path.
 func newConnectorSessionFixture(t *testing.T, instanceID string) *connectorSessionFixture {
 	t.Helper()
+	return newConnectorSessionFixtureWithProfile(t, instanceID, nil)
+}
+
+func newConnectorSessionFixtureWithProfile(t *testing.T, instanceID string, resolve func(context.Context, *backendpluginv1.ResolveProfileRequest) (*backendpluginv1.ResolveProfileResponse, error)) *connectorSessionFixture {
+	t.Helper()
 	lis := bufconn.Listen(1 << 20)
 	offer := backendplugin.ProtocolOffer{Major: 1, Minor: 0, DisableTransportRetries: true}
-	server := &countingPluginServer{GRPCServer: backendplugin.NewGRPCServer(offer, &connectorfake.FakeService{Mode: connectorfake.ModeValid})}
+	server := &countingPluginServer{GRPCServer: backendplugin.NewGRPCServer(offer, &connectorfake.FakeService{Mode: connectorfake.ModeValid}), resolveProfile: resolve}
 	gs := grpc.NewServer()
 	backendpluginv1.RegisterBackendPluginServer(gs, server)
 	go func() { _ = gs.Serve(lis) }()
@@ -189,11 +198,13 @@ func TestProxyMemoryTargetCapabilityPathCountStages(t *testing.T) {
 
 	exec := runtime.TestExecutor()
 	exec.Backends = map[string]execbackend.Backend{fixture.instance: fixture.backend}
-	exec.CapsResolver = capabilities.MapResolver{
-		fixture.instance: func(ctx context.Context, cand routing.AttemptCandidate, call aipapi.Call) aipapi.BackendCaps {
-			return execbackend.EffectiveCaps(ctx, fixture.backend, call, cand)
-		},
+	exec.CapsResolver = nil
+	backend := exec.Backends[fixture.instance]
+	backend.ResolveSupport = func(context.Context, aipapi.Call, routing.AttemptCandidate) execbackend.SupportObservation {
+		t.Fatal("capability preflight must not query compound support")
+		return execbackend.SupportObservation{}
 	}
+	exec.Backends[fixture.instance] = backend
 	compiler := newProxyMemoryTargetCompiler().bind(exec)
 
 	call := aipapi.Call{

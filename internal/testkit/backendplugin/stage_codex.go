@@ -12,9 +12,8 @@ import (
 // manifest exporting both openai-codex and openai-codex-app-server (per_instance).
 func StageCodex(tb testing.TB) (pluginRoot string) {
 	tb.Helper()
-	cb, binName := getCachedConnectorBinary(tb, "connectors/codex", "./cmd/aip-backend-codex", "aip-backend-codex")
-	root := tb.TempDir()
-	rel, digest := stageCachedBinary(tb, cb, root, binName)
+	root := ConnectorTempDir(tb)
+	rel, digest := StageConnectorBinary(tb, root, "connectors/codex", "./cmd/aip-backend-codex", "aip-backend-codex")
 	body := fmt.Sprintf(`{
   "schema":"aiproxer.backendplugin.manifest/v1",
   "plugin_id":"com.aiproxer.backend.codex",

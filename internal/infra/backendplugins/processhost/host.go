@@ -8,9 +8,11 @@ import (
 	"maps"
 	"net"
 	"os"
+	"os/exec"
 	"slices"
 	"sync"
 
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 	"github.com/aiproxer/aiproxer/internal/infra/backendplugins/trust"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin"
 )
@@ -93,13 +95,14 @@ type generationSlot struct {
 	model      ProcessModel
 	generation uint64
 	proc       Process
+	pid        int
 	lis        Listener
 	conn       net.Conn
 	peer       PeerIdentity
 	drain      *pipeDrain
 	failed     bool
-	reaped     bool
-	reapDone   chan struct{}
+	reapDone   chan struct{} // first bounded teardown result, not proof of retirement
+	reapErr    error
 	release    func()
 	// terminalCause is why this generation ended abnormally. It is bound to
 	// the slot that produced it: a replacement generation under the same
@@ -242,14 +245,14 @@ func (h *Host) Activate(ctx context.Context, req ActivateRequest) (ActivateResul
 		switch inst.state {
 		case instanceConfigured:
 			res := inst.result
-			breached := inst.breached()
+			drainErr := inst.drain.terminalError()
 			key, generation := inst.slotKey, inst.generation
 			h.mu.Unlock()
-			if breached {
+			if drainErr != nil {
 				// The connector outran its diagnostic budget: the generation
 				// is terminated and must not be served.
-				_ = h.invalidateGeneration(key, generation, ReasonConnectorOutputLimitExceeded)
-				return ActivateResult{}, ReasonConnectorOutputLimitExceeded
+				_ = h.invalidateGeneration(key, generation, drainErr)
+				return ActivateResult{}, drainErr
 			}
 			return res, nil
 		case instanceFailed:
@@ -269,13 +272,13 @@ func (h *Host) Activate(ctx context.Context, req ActivateRequest) (ActivateResul
 			}
 			h.mu.Lock()
 			state, err, res := inst.state, inst.err, inst.result
-			breached := inst.breached()
+			drainErr := inst.drain.terminalError()
 			key, generation := inst.slotKey, inst.generation
 			h.mu.Unlock()
 			if state == instanceConfigured {
-				if breached {
-					_ = h.invalidateGeneration(key, generation, ReasonConnectorOutputLimitExceeded)
-					return ActivateResult{}, ReasonConnectorOutputLimitExceeded
+				if drainErr != nil {
+					_ = h.invalidateGeneration(key, generation, drainErr)
+					return ActivateResult{}, drainErr
 				}
 				return res, nil
 			}
@@ -300,10 +303,13 @@ func (h *Host) Activate(ctx context.Context, req ActivateRequest) (ActivateResul
 		h.flights[key] = flight
 		f := flight
 		h.flightWorkers.Go(func() {
-			slot, err := h.ensureGeneration(flightCtx, key, req, f)
-			if err == nil {
-				h.settleUnownedSlot(key, slot)
-			}
+			slot, err := safety.CallValue(safety.BoundaryWorker, "launch_connector", func() (*generationSlot, error) {
+				slot, err := h.ensureGeneration(flightCtx, key, req, f)
+				if err == nil {
+					h.settleUnownedSlot(key, slot)
+				}
+				return slot, err
+			})
 			h.mu.Lock()
 			f.finished = true
 			f.slot, f.err = slot, err
@@ -398,16 +404,18 @@ func (h *Host) activatePending(ctx context.Context, key string, req ActivateRequ
 	// process: admitting a new configuration callback after the breach would
 	// deliver credentials and run connector-side effects for a generation that
 	// is already terminated.
-	breached := slot.drain != nil && slot.drain.exceeded()
+	drainErr := slot.drain.terminalError()
 	h.mu.Unlock()
 
-	if breached {
+	if drainErr != nil {
 		// Invalidate outside the host lock, so the reap keeps its ordering.
-		_ = h.invalidateGeneration(key, slot.generation, ReasonConnectorOutputLimitExceeded)
-		return ActivateResult{}, ReasonConnectorOutputLimitExceeded
+		_ = h.invalidateGeneration(key, slot.generation, drainErr)
+		return ActivateResult{}, drainErr
 	}
 
-	if err := req.DialAndConfigure(ctx, slot.conn, slot.peer, slot.generation, req.Secrets, req.ConfigYAML); err != nil {
+	if err := safety.Call(safety.BoundaryBackend, "configure_connector", func() error {
+		return req.DialAndConfigure(ctx, slot.conn, slot.peer, slot.generation, req.Secrets, req.ConfigYAML)
+	}); err != nil {
 		_ = h.invalidateGeneration(key, slot.generation, ReasonGenerationInvalidated)
 		h.mu.Lock()
 		cause := recordBudgetCause(slot, ReasonGenerationInvalidated)
@@ -417,16 +425,15 @@ func (h *Host) activatePending(ctx context.Context, key string, req ActivateRequ
 			// configured: the budget, not the handshake, ended the generation.
 			return ActivateResult{}, cause
 		}
+		if panicErr, ok := err.(*safety.PanicError); ok {
+			return ActivateResult{}, fmt.Errorf("%w: %w", ReasonHandshakeFailed, panicErr)
+		}
 		return ActivateResult{}, fmt.Errorf("%w: %v", ReasonHandshakeFailed, err)
 	}
 
-	pid := 0
-	if slot.proc != nil {
-		pid = slot.proc.PID()
-	}
 	res := ActivateResult{
 		Generation: slot.generation,
-		PID:        pid,
+		PID:        slot.pid,
 		Peer:       slot.peer,
 		Conn:       slot.conn,
 		Cleanup: func() error {
@@ -444,7 +451,7 @@ func (h *Host) activatePending(ctx context.Context, key string, req ActivateRequ
 		}
 		return ActivateResult{}, ReasonGenerationInvalidated
 	}
-	if slot.drain != nil && slot.drain.exceeded() {
+	if drainErr := slot.drain.terminalError(); drainErr != nil {
 		// The connector outran its diagnostic budget while it was being
 		// configured. The breach decides the outcome even though the
 		// configuration itself succeeded and the asynchronous invalidation
@@ -452,8 +459,8 @@ func (h *Host) activatePending(ctx context.Context, key string, req ActivateRequ
 		// fails with the budget reason. The invalidation runs outside the
 		// host lock, so the reap keeps its established ordering.
 		h.mu.Unlock()
-		_ = h.invalidateGeneration(key, slot.generation, ReasonConnectorOutputLimitExceeded)
-		return ActivateResult{}, ReasonConnectorOutputLimitExceeded
+		_ = h.invalidateGeneration(key, slot.generation, drainErr)
+		return ActivateResult{}, drainErr
 	}
 	inst.state = instanceConfigured
 	inst.result = res
@@ -515,7 +522,7 @@ func (h *Host) withdrawFlightLocked(inst *instanceRec) {
 	}
 }
 
-func (h *Host) ensureGeneration(ctx context.Context, key string, req ActivateRequest, flight *launchFlight) (*generationSlot, error) {
+func (h *Host) ensureGeneration(ctx context.Context, key string, req ActivateRequest, flight *launchFlight) (_ *generationSlot, err error) {
 	h.mu.Lock()
 	if h.closing {
 		h.mu.Unlock()
@@ -543,17 +550,32 @@ func (h *Host) ensureGeneration(ctx context.Context, key string, req ActivateReq
 		cancel()
 		h.generations.Done()
 	}
+	var lis Listener
+	var inherited []*os.File
+	var proc Process
+	var conn net.Conn
+	var drain *pipeDrain
 	published := false
 	defer func() {
-		if !published {
-			release()
+		if published {
+			return
 		}
+		closeFiles(inherited)
+		// An abandoned generation still owns its process until physical
+		// teardown completes, so it retires through the same single reaper a
+		// published generation uses and reports an unconfirmed teardown
+		// instead of releasing resources that may still be live.
+		abandoned := &generationSlot{
+			key: key, generation: gen, proc: proc, lis: lis, conn: conn, drain: drain,
+			release: release,
+		}
+		err = errors.Join(err, h.reapSlot(abandoned))
 	}()
 	if note != nil {
 		note()
 	}
 
-	lis, inherited, err := h.cfg.Channel.Listen(ctx, gen)
+	lis, inherited, err = h.cfg.Channel.Listen(ctx, gen)
 	if err != nil {
 		return nil, err
 	}
@@ -570,8 +592,6 @@ func (h *Host) ensureGeneration(ctx context.Context, key string, req ActivateReq
 		env, err = appendActivationEnv(env, req.LaunchEnv)
 	}
 	if err != nil {
-		_ = lis.Close()
-		closeFiles(inherited)
 		return nil, err
 	}
 	spec := LaunchSpec{
@@ -581,10 +601,10 @@ func (h *Host) ensureGeneration(ctx context.Context, key string, req ActivateReq
 		Generation: gen,
 		ExtraFiles: inherited,
 	}
-	proc, err := h.cfg.Launcher.Launch(ctx, spec)
+	proc, err = h.cfg.Launcher.Launch(ctx, spec)
 	closeFiles(inherited)
+	inherited = nil
 	if err != nil {
-		_ = lis.Close()
 		return nil, err
 	}
 	acceptCtx, cancelAccept := context.WithCancel(ctx)
@@ -595,21 +615,21 @@ func (h *Host) ensureGeneration(ctx context.Context, key string, req ActivateReq
 	// drain also bounds the diagnostics the connector may emit: a connector
 	// that outruns the budget is terminated and its generation dropped, so
 	// the host never serves a connector that floods it.
-	drain := startPipeDrain(proc, h.cfg.OutputBudget, func() {
-		// The breach is observed. The invalidation below is asynchronous, so
-		// the probe runs first: a caller that must see the breach before the
-		// generation is torn down can hold the invalidation here.
-		h.mu.Lock()
-		note := h.breachNote
-		h.mu.Unlock()
-		if note != nil {
-			note()
+	drain = startPipeDrain(proc, h.cfg.OutputBudget, func(drainErr error) {
+		if drainErr == ReasonConnectorOutputLimitExceeded {
+			h.mu.Lock()
+			note := h.breachNote
+			h.mu.Unlock()
+			if note != nil {
+				_ = safety.Call(safety.BoundaryWorker, "connector_budget_probe", func() error { note(); return nil })
+			}
 		}
 		cancelAccept()
-		_ = h.invalidateGeneration(key, gen, ReasonConnectorOutputLimitExceeded)
+		_ = h.invalidateGeneration(key, gen, drainErr)
 	})
+	pid := proc.PID()
 	if ul, ok := lis.(interface{ SetExpectedPID(int) }); ok {
-		ul.SetExpectedPID(proc.PID())
+		ul.SetExpectedPID(pid)
 	}
 	if req.ExpectedUID != nil {
 		if ul, ok := lis.(interface{ SetExpectedUID(int) }); ok {
@@ -624,32 +644,25 @@ func (h *Host) ensureGeneration(ctx context.Context, key string, req ActivateReq
 	if ul, ok := lis.(interface{ SetJobFromProcess(Process) }); ok {
 		ul.SetJobFromProcess(proc)
 	}
-	conn, peer, err := lis.Accept(acceptCtx)
+	var peer PeerIdentity
+	conn, peer, err = lis.Accept(acceptCtx)
 	if err != nil {
-		stopLaunch(proc, drain)
-		_ = lis.Close()
-		if drain.exceeded() {
-			return nil, ReasonConnectorOutputLimitExceeded
+		if drainErr := drain.terminalError(); drainErr != nil {
+			return nil, drainErr
 		}
 		return nil, err
 	}
 	if err := h.authorizePeer(proc, gen, peer, req.ExpectedUID, req.ExpectedSID); err != nil {
-		_ = conn.Close()
-		stopLaunch(proc, drain)
-		_ = lis.Close()
 		return nil, err
 	}
-	if drain.exceeded() {
+	if drainErr := drain.terminalError(); drainErr != nil {
 		// The connector outran its diagnostic budget before it was
 		// configured: do not serve this generation.
-		_ = conn.Close()
-		stopLaunch(proc, drain)
-		_ = lis.Close()
-		return nil, ReasonConnectorOutputLimitExceeded
+		return nil, drainErr
 	}
 
 	slot := &generationSlot{
-		key: key, model: req.Model, generation: gen, proc: proc, lis: lis, conn: conn, peer: peer,
+		key: key, model: req.Model, generation: gen, proc: proc, pid: pid, lis: lis, conn: conn, peer: peer,
 		drain:   drain,
 		release: release,
 	}
@@ -660,37 +673,86 @@ func (h *Host) ensureGeneration(ctx context.Context, key string, req ActivateReq
 	// critical section and fail closed once shutdown starts.
 	if h.closing || flight.abandoned || h.flights[key] != flight {
 		h.mu.Unlock()
-		_ = conn.Close()
-		_ = lis.Close()
-		stopLaunch(proc, drain)
 		return nil, ReasonGenerationInvalidated
 	}
 	h.slots[key] = slot
 	flight.finished = true
 	published = true // physical cleanup now owns the generation admission
 	h.mu.Unlock()
-	if drain.exceeded() {
+	if drainErr := drain.terminalError(); drainErr != nil {
 		// The connector outran its budget before the slot was published:
 		// drop the generation instead of serving it.
-		_ = h.invalidateGeneration(key, gen, ReasonConnectorOutputLimitExceeded)
-		return nil, ReasonConnectorOutputLimitExceeded
+		_ = h.invalidateGeneration(key, gen, drainErr)
+		return nil, drainErr
 	}
 	return slot, nil
 }
 
-// stopLaunch tears down a launch that never became a published slot. The child
-// is terminated first, then the drain workers are stopped and joined, then the
-// child is reaped: os/exec closes the parent's pipe descriptors inside
-// Cmd.Wait, so the drain must finish before the wait to keep the documented
-// read-before-wait ordering.
-func stopLaunch(proc Process, drain *pipeDrain) {
-	if proc != nil {
-		_ = proc.SignalKill()
+// teardownGeneration performs the one physical teardown attempt for a
+// generation and reports whether physical retirement was confirmed. complete
+// runs only after both the process reap and the diagnostic drain finished.
+func teardownGeneration(slot *generationSlot, complete func()) error {
+	conn, lis, proc, drain := slot.conn, slot.lis, slot.proc, slot.drain
+	var err error
+	if conn != nil {
+		err = teardownCall("connector_conn_close", conn.Close)
 	}
-	drain.stop()
-	if proc != nil {
-		_ = proc.Close()
+	if lis != nil {
+		err = joinCause(err, teardownCall("connector_listener_close", lis.Close))
 	}
+	if proc != nil {
+		err = joinCause(err, teardownCall("connector_kill", proc.SignalKill))
+	}
+	closeErr := drain.closePipes()
+	// Cmd.Wait closes the parent pipe descriptors, so readers are normally joined
+	// before the process is reaped. A failed pipe Close may leave a blocked
+	// reader, so the reaper releases the native descriptors first.
+	return joinCause(joinCause(err, closeErr), drain.retire(proc, closeErr == nil, complete))
+}
+
+// reapProcess collects the connector process and reports whether collection
+// was confirmed. A reported exit status is a normal connector outcome, not an
+// unconfirmed reap.
+func reapProcess(proc Process) error {
+	if proc == nil {
+		return nil
+	}
+	closeErr := safety.Call(safety.BoundaryWorker, "connector_reap", func() error {
+		err := proc.Close()
+		if err == nil || collected(err) {
+			return nil
+		}
+		return err
+	})
+	if closeErr == nil {
+		return nil
+	}
+	// Only a successful Close confirms that the native handles were released.
+	// A failed or panicking Close still makes one bounded collection attempt so
+	// the child is not abandoned, but its outcome cannot confirm retirement:
+	// reporting it as complete would hide a degradation the caller must see.
+	_ = safety.Call(safety.BoundaryWorker, "connector_reap_wait", proc.Wait)
+	if panicErr, ok := closeErr.(*safety.PanicError); ok {
+		return joinCause(errConnectorReapIncomplete, panicErr)
+	}
+	return errConnectorReapIncomplete
+}
+
+// collected reports whether the error proves the child was collected.
+func collected(err error) bool {
+	if _, ok := errors.AsType[*exec.ExitError](err); ok {
+		return true
+	}
+	var status processExitStatus
+	return errors.As(err, &status)
+}
+
+func teardownCall(operation string, fn func() error) error {
+	return safety.Call(safety.BoundaryWorker, operation, func() error {
+		// Process-exit and already-closed pipe errors are normal during reap.
+		_ = fn()
+		return nil
+	})
 }
 
 func closeFiles(files []*os.File) {
@@ -795,8 +857,8 @@ func (h *Host) invalidateGeneration(key string, generation uint64, reason error)
 
 // recordBudgetCause retains the terminal cause of a generation and reports it.
 //
-// Only the diagnostic budget produces a terminal cause: an administrative
-// invalidation is a requested lifecycle event, not a failure to report.
+// Administrative invalidation is not a failure. Budget breaches and drain
+// panics are terminal for the specific connector generation.
 //
 // The budget is recognised two ways: the invalidation names it, or the
 // generation's drain has already recorded the breach. The drain's record is
@@ -819,46 +881,26 @@ func recordBudgetCause(slot *generationSlot, reason error) error {
 	if slot.failed {
 		return slot.terminalCause
 	}
-	if slot.terminalCause == nil &&
-		(errors.Is(reason, ReasonConnectorOutputLimitExceeded) ||
-			(slot.drain != nil && slot.drain.exceeded())) {
-		slot.terminalCause = ReasonConnectorOutputLimitExceeded
+	if slot.terminalCause == nil {
+		slot.terminalCause = slot.drain.terminalError()
+		if slot.terminalCause == nil && errors.Is(reason, ReasonConnectorOutputLimitExceeded) {
+			slot.terminalCause = ReasonConnectorOutputLimitExceeded
+		}
 	}
 	return slot.terminalCause
 }
 
-// instanceTerminalCause returns the terminal cause of the generation an
-// activation owns.
-//
-// The drain's breach record is the linearization point of the budget
-// outcome: the drain sets it before it notifies the host, and that
-// notification is asynchronous. A breach the drain has already recorded is
-// reported here even when the invalidation has not run yet, so a cleanup
-// cannot report success for a generation the connector outran.
-//
-// The cause stays bound to the generation that produced it: a replacement
-// generation under the same ownership key never inherits or overwrites it.
-//
+// instanceTerminalCause reports the drain failure recorded before detachment.
+// A subsequently reported failure cannot rewrite a detached outcome.
 // The caller must hold h.mu.
 func (h *Host) instanceTerminalCause(inst *instanceRec) error {
 	if inst == nil {
 		return nil
 	}
-	if inst.terminalCause == nil && inst.breached() {
-		inst.terminalCause = ReasonConnectorOutputLimitExceeded
+	if inst.terminalCause == nil {
+		inst.terminalCause = inst.drain.terminalError()
 	}
 	return inst.terminalCause
-}
-
-// breached reports whether the generation an activation owns has already
-// recorded a diagnostic-budget breach. The drain's record is the
-// linearization point of the budget outcome: the drain sets it before it
-// notifies the host, and that notification is asynchronous, so a breach it
-// has already recorded is reportable before the invalidation runs.
-//
-// The caller must hold h.mu.
-func (i *instanceRec) breached() bool {
-	return i != nil && i.drain != nil && i.drain.exceeded()
 }
 
 // joinCause combines a terminal cause with a teardown error. The cause stays
@@ -909,9 +951,17 @@ func (h *Host) closeInstance(id string, expected *instanceRec) error {
 	inst, ok := h.instances[id]
 	if !ok || (expected != nil && inst != expected) {
 		// The instance incarnation is gone. Its generation may still have
-		// ended for a reason the caller must learn.
+		// ended for a reason the caller must learn, and its physical teardown
+		// may still be outstanding: report both instead of confirming retirement.
 		cause := h.instanceTerminalCause(expected)
+		var retiring *generationSlot
+		if expected != nil {
+			retiring = h.retiring[expected.generation]
+		}
 		h.mu.Unlock()
+		if retiring != nil {
+			return joinCause(cause, h.reapSlot(retiring))
+		}
 		return cause
 	}
 	if inst.closing {
@@ -984,7 +1034,16 @@ func (h *Host) Close() error {
 			first = err
 		}
 	}
+	// A failed launch may enter retirement while the shutdown is joining
+	// flights. Include it and any previously detached generation before
+	// reporting whether physical cleanup was confirmed.
 	h.flightWorkers.Wait()
+	h.mu.Lock()
+	retiring := slices.Collect(maps.Values(h.retiring))
+	h.mu.Unlock()
+	for _, slot := range retiring {
+		first = joinCause(first, h.reapSlot(slot))
+	}
 	h.generations.Wait()
 	return first
 }
@@ -1037,43 +1096,47 @@ func (h *Host) reapUnownedSlot(slot *generationSlot) {
 	_ = h.reapSlot(slot)
 }
 
+// reapSlot retires a generation with exactly one teardown attempt. The returned
+// error is the bounded caller result: it reports whether physical retirement was
+// confirmed, and a retained generation keeps reporting that until it is. A
+// duplicate caller observes the recorded result instead of starting a second
+// reaper, because a second reaper would reap the same process twice or signal a
+// process whose handles the first attempt still owns.
 func (h *Host) reapSlot(slot *generationSlot) error {
 	h.mu.Lock()
-	if slot.reaped {
+	if slot.reapDone != nil {
 		done := slot.reapDone
 		h.mu.Unlock()
 		<-done
-		return nil
+		// The recorded result is read after the wait: reading it before would
+		// return a stale success to a caller that arrived while the reaper was
+		// still running, and confirm a retirement that never happened.
+		h.mu.Lock()
+		err := slot.reapErr
+		h.mu.Unlock()
+		return err
 	}
-	slot.reaped = true
 	slot.reapDone = make(chan struct{})
 	// Capture the pre-detachment outcome before the decision is frozen.
 	_ = recordBudgetCause(slot, ReasonGenerationInvalidated)
 	h.detachSlotLocked(slot)
 	h.mu.Unlock()
-	defer func() {
+	// Ownership leaves h.retiring only when physical retirement is confirmed.
+	// Until then a replacement generation may serve under the same key while
+	// the old process stays owned by this slot.
+	err := teardownGeneration(slot, func() {
 		h.mu.Lock()
 		delete(h.retiring, slot.generation)
-		close(slot.reapDone)
 		h.mu.Unlock()
-		if slot.release != nil {
-			slot.release()
-		}
-	}()
-	if slot.conn != nil {
-		_ = slot.conn.Close()
+	})
+	// Launch admission accounting is independent of physical retirement: a
+	// stuck teardown must not make Host.Close wait forever.
+	if slot.release != nil {
+		slot.release()
 	}
-	if slot.lis != nil {
-		_ = slot.lis.Close()
-	}
-	if slot.proc != nil {
-		_ = slot.proc.SignalKill()
-	}
-	if slot.drain != nil {
-		slot.drain.stop()
-	}
-	if slot.proc != nil {
-		_ = slot.proc.Close()
-	}
-	return nil
+	h.mu.Lock()
+	slot.reapErr = err
+	close(slot.reapDone)
+	h.mu.Unlock()
+	return err
 }

@@ -74,9 +74,11 @@ func New(cfg Config) execbackend.Backend {
 		// Native Anthropic accepts the request-level `output_config.effort`.
 		// Compatible upstreams are not guaranteed to, so they keep the field
 		// off and let capability negotiation strip the canonical effort.
-		ForwardEffort:   !cfg.CompatibleModeAuth,
-		CacheEnrollment: string(cfg.CacheEnrollment),
-		CacheTTL:        cfg.CacheTTL,
+		ForwardEffort:                         !cfg.CompatibleModeAuth,
+		CacheEnrollment:                       string(cfg.CacheEnrollment),
+		CacheTTL:                              cfg.CacheTTL,
+		SupportsClientAutomaticCacheControl:   supportsClientAutomaticCacheControl(cfg),
+		SupportsClientOrderedCacheBreakpoints: supportsClientOrderedCacheBreakpoints(cfg),
 		ModelInventory: modeldiscover.AnthropicModelsProvider{
 			BaseURL:              cfg.BaseURL,
 			ModelsEndpoint:       cfg.ModelsEndpoint,
@@ -89,6 +91,24 @@ func New(cfg Config) execbackend.Backend {
 			CompatibleModeAuth:   cfg.CompatibleModeAuth,
 		},
 	})
+}
+
+// supportsClientAutomaticCacheControl is an explicit stock-origin fact. A
+// custom base URL or compatible-auth instance is not certified to accept the
+// client's top-level directive, even when it speaks the Messages protocol.
+func supportsClientAutomaticCacheControl(cfg Config) bool {
+	if cfg.CompatibleModeAuth {
+		return false
+	}
+	base := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
+	return base == "" || base == DefaultBaseURL
+}
+
+// supportsClientOrderedCacheBreakpoints is a separate stock-origin fact.
+// Automatic top-level support, including another backend's mapping, never
+// implies ordered block preservation.
+func supportsClientOrderedCacheBreakpoints(cfg Config) bool {
+	return supportsClientAutomaticCacheControl(cfg)
 }
 
 // credentialSecrets projects structured credentials onto ordered secret

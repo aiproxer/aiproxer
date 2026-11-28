@@ -771,8 +771,9 @@ func TestProxyMemoryModelPolicyServesTheRecoverableSecondArm(t *testing.T) {
 	require.Equal(t, int64(proxyMemoryExtractionUsageTotal), servedLeg.Evidence.TotalTokens.Value)
 	require.True(t, servedLeg.Evidence.TotalTokens.Present)
 
-	// The failed first arm is recorded in the same call as never started,
-	// with no usage: it can never satisfy the served arm's evidence.
+	// The invoked failed first arm is recorded in the same call as failed:
+	// recoverability and absent reported usage do not prove the provider did
+	// no payable work, and its row can never satisfy the served arm's evidence.
 	var failedLeg *usageevidence.CallLegUsageRecord
 	for i := range legs {
 		if legs[i].ALegID == servedOpen.aleg && legs[i].BLegID != servedOpen.bleg {
@@ -784,10 +785,10 @@ func TestProxyMemoryModelPolicyServesTheRecoverableSecondArm(t *testing.T) {
 	require.Equal(t, servedLeg.CallID, failedLeg.CallID,
 		"both arms belong to the same call")
 	require.Equal(t, 1, failedLeg.AttemptSeq)
-	require.Equal(t, usageevidence.LegOutcomeNeverStarted, failedLeg.Outcome,
-		"the failed first arm must be recorded as never started")
+	require.Equal(t, usageevidence.LegOutcomeFailed, failedLeg.Outcome,
+		"the invoked failed first arm must be recorded as failed, not never started")
 	require.False(t, failedLeg.Evidence.InputTokens.Present,
-		"the failed first arm must record no usage")
+		"the failed first arm must report no usage; absent usage is not proof of unpaid work")
 
 	// The consolidation phase is another call with another usage: no other
 	// row can satisfy the served arm's evidence.

@@ -2,8 +2,7 @@ package openairesponses
 
 import (
 	"context"
-	"encoding/base64"
-	"encoding/json"
+	"crypto/rand"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -11,21 +10,22 @@ import (
 	"sync"
 	"time"
 
+	"github.com/aiproxer/aiproxer/internal/core/affinity"
 	"github.com/aiproxer/aiproxer/internal/core/diag"
-	"github.com/aiproxer/aiproxer/internal/core/securesession/domain"
+	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
+	"github.com/aiproxer/aiproxer/internal/plugins/frontends/execerr"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/frontendpipe"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/openaiwire"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/routeselect"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/sessionwire"
+	"github.com/aiproxer/aiproxer/internal/plugins/protocols/openaicontrols"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
+	aipcont "github.com/aiproxer/aiproxer/pkg/aipsdk/continuation"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/traffic"
 )
 
-const (
-	HeaderRouteSelector  = routeselect.HeaderRouteSelector
-	responseIDALegPrefix = "resp_aip_"
-)
+const HeaderRouteSelector = routeselect.HeaderRouteSelector
 
 // Handler wires HTTP POST /v1/responses to decode → executor → encode.
 type Handler struct {
@@ -41,6 +41,7 @@ type Handler struct {
 	DecodeAdmission         aipsdk.DecodeAdmission
 	PreRequestKeepalive     aipsdk.FrontendKeepaliveConfig
 	Config                  Config
+	ContinuationStore       aipcont.Store
 	HTTPHeaders             aipsdk.HTTPHeaders
 	StreamKeepaliveInterval time.Duration
 	// Profile optionally overrides the large-payload fast-path profile (defaults to NewProfile()).
@@ -54,15 +55,7 @@ type Handler struct {
 	// namespaceWarnOnce bounds the operator-visible projection notice to one
 	// line per handler generation, not one line per request.
 	namespaceWarnOnce sync.Once
-}
-
-type aLegCanceler interface {
-	CancelALeg(ctx context.Context, req aipapi.ALegCancelRequest) error
-}
-
-type responseIDCancelCarrier struct {
-	ALegID    string `json:"a"`
-	SessionID string `json:"s,omitempty"`
+	localActiveTurns  leglifecycle.ActiveTurns
 }
 
 func (h *Handler) spec() *frontendpipe.Spec[EncodeOptions] {
@@ -77,10 +70,39 @@ func (h *Handler) Spec() *frontendpipe.Spec[EncodeOptions] {
 	return h.spec()
 }
 
+type responsesWire struct{ frontendpipe.OpenAIWire }
+
+func (w responsesWire) WriteDecodeError(out http.ResponseWriter, err error) error {
+	if controlErr, ok := errors.AsType[unsupportedControlError](err); ok {
+		return openaiwire.WriteErrorJSON(out, http.StatusBadRequest, controlErr.Error(), "invalid_request_error", "")
+	}
+	return w.WriteInvalidJSON(out)
+}
+
+func (w responsesWire) WriteExecuteError(out http.ResponseWriter, outcome execerr.Outcome) error {
+	if req, ok := errors.AsType[*aipapi.RequirementsRejectError](outcome.Err); ok {
+		for _, ext := range req.MissingExtensions {
+			if ext.Namespace != "call" {
+				continue
+			}
+			switch ext.Type {
+			case openaicontrols.ResponsesStore:
+				return openaiwire.WriteParamErrorJSON(out, http.StatusBadRequest, "No configured backend on this route can honor store=false", "invalid_request_error", "unsupported_parameter", "store")
+			case openaicontrols.RequiredResponsesTruncation:
+				return openaiwire.WriteParamErrorJSON(out, http.StatusBadRequest, "No configured backend on this route can honor automatic truncation", "invalid_request_error", "unsupported_parameter", "truncation")
+			}
+		}
+	}
+	return w.OpenAIWire.WriteExecuteError(out, outcome)
+}
+
 func (h *Handler) buildPipe() {
 	prof := h.Profile
 	if prof == nil {
 		prof = NewProfile()
+	}
+	if h.ContinuationStore != nil {
+		prof = continuationProfile{prof}
 	}
 	h.pipe = frontendpipe.Spec[EncodeOptions]{
 		Config: frontendpipe.Config{
@@ -97,7 +119,7 @@ func (h *Handler) buildPipe() {
 			StreamKeepaliveInterval: h.StreamKeepaliveInterval,
 			LargePayload:            h.LargePayload,
 		},
-		Wire:               frontendpipe.OpenAIWire{},
+		Wire:               responsesWire{},
 		Profile:            prof,
 		RouteFromBodyModel: true,
 		MatchPath: func(path string) (frontendpipe.PathMatch, bool) {
@@ -107,68 +129,76 @@ func (h *Handler) buildPipe() {
 			return frontendpipe.PathMatch{}, false
 		},
 		AltServe: func(ctx context.Context, w http.ResponseWriter, r *http.Request) bool {
-			if isCancelPath(r.URL.Path) {
-				h.serveCancel(ctx, w, r)
-				return true
+			id := responseIDFromCancelPath(r.URL.Path)
+			if id == "" {
+				return false
 			}
-			return false
+			h.serveCancel(ctx, w, id)
+			return true
 		},
 		Decode: func(dctx frontendpipe.DecodeContext) (*frontendpipe.Decoded, error) {
-			decoded, err := DecodeCreateRequest(dctx.Body, DecodeOptions{RouteSelector: dctx.RouteSelector, Headers: dctx.Headers, HTTPHeaders: h.HTTPHeaders, NamespaceTools: h.Config.NamespaceTools})
+			decoded, err := DecodeCreateRequest(dctx.Body, DecodeOptions{
+				RouteSelector:            dctx.RouteSelector,
+				Headers:                  dctx.Headers,
+				HTTPHeaders:              h.HTTPHeaders,
+				NamespaceTools:           h.Config.NamespaceTools,
+				StrictTruncation:         h.Config.StrictTruncation,
+				AllowContinuation:        h.ContinuationStore != nil,
+				AllowBodySessionMetadata: h.Config.AllowBodySessionMetadata,
+			})
 			if err != nil {
 				return nil, err
 			}
 			h.warnNamespaceProjection(decoded.namespaceTools)
-			return &frontendpipe.Decoded{Call: decoded.Call, Stream: decoded.Stream, RouteSelector: dctx.RouteSelector, Extra: decoded}, nil
+			out := &frontendpipe.Decoded{Call: decoded.Call, Stream: decoded.Stream, RouteSelector: dctx.RouteSelector, Extra: decoded}
+			if h.Config.NativeSessionHints {
+				out.NativeSessionHint = sessionwire.PromptCacheKeyHint(dctx.Ctx, dctx.Body)
+			}
+			return out, nil
+		},
+		AfterDecode: func(ctx context.Context, decoded *frontendpipe.Decoded) error {
+			if h.ContinuationStore == nil {
+				return nil
+			}
+			dec, ok := decoded.Extra.(*DecodedCreate)
+			if !ok {
+				return errors.New("openairesponses: missing decoded continuation metadata")
+			}
+			return h.prepareContinuation(ctx, dec)
+		},
+		ReleaseDecoded: func(ctx context.Context, decoded *frontendpipe.Decoded) {
+			if dec, ok := decoded.Extra.(*DecodedCreate); ok {
+				h.discardContinuation(ctx, dec.continuation)
+			}
 		},
 		BuildEncodeOpts: func(decoded *frontendpipe.Decoded) EncodeOptions {
 			call := decoded.Call
-			// One canonical sum feeds both wire IDs: StableCallToken and
-			// StableUnix each re-marshal the whole call, the A-leg carrier
-			// path needs no hash at all, and the executor clock (when
-			// present) discards the deterministic timestamp, so the sum is
-			// computed lazily and at most once.
-			var sum [32]byte
-			summed := false
-			getSum := func() [32]byte {
-				if !summed {
-					sum = diag.StableCallSum(call)
-					summed = true
-				}
-				return sum
-			}
-			opts := EncodeOptions{
-				ResponseID:               responseIDForCallFromSum(call, getSum),
-				ExposeAipUsageExtensions: h.Config.ExposeAipUsageExtensions,
-			}
+			opts := h.newEncodeOptions()
 			if dec, ok := decoded.Extra.(*DecodedCreate); ok {
 				opts.namespaceTools = dec.namespaceTools
+				opts.previousResponseID = dec.previousResponseID
+				opts.store = dec.store
+				opts.continuation = dec.continuation
+				opts.storageLog = h.logger()
+				if dec.continuation != nil {
+					opts.ResponseID = storedWireResponseID(dec.continuation.record.ID)
+				}
 			}
 			opts.MessageID = "msg_" + opts.ResponseID
 			if clk := h.Exec.WallClock(); clk != nil {
 				opts.CreatedAt = clk().Unix()
 			} else {
-				opts.CreatedAt = diag.StableUnixFromSum(getSum())
+				opts.CreatedAt = diag.StableUnix(call)
 			}
 			return opts
 		},
 		WriteStream:    WriteStreamSSE,
 		WriteNonStream: WriteNonStreamJSON,
 		WireWriteStream: func(ctx context.Context, w http.ResponseWriter, rc frontendpipe.ResponseContext, es aipapi.EventStream) error {
-			return wireWriteStreamSSEWithOptions(ctx, w, rc, es, EncodeOptions{
-				ResponseID:               rc.OpenAIResponseID(),
-				MessageID:                rc.OpenAIMessageID(),
-				CreatedAt:                h.selectWireCreatedAt(rc),
-				ExposeAipUsageExtensions: h.Config.ExposeAipUsageExtensions,
-			})
+			return wireWriteStreamSSEWithOptions(ctx, w, rc, es, h.wireEncodeOptions(rc))
 		},
 		WireWriteNonStream: func(ctx context.Context, w http.ResponseWriter, rc frontendpipe.ResponseContext, es aipapi.EventStream) error {
-			return wireWriteNonStreamJSONWithOptions(ctx, w, rc, es, EncodeOptions{
-				ResponseID:               rc.OpenAIResponseID(),
-				MessageID:                rc.OpenAIMessageID(),
-				CreatedAt:                h.selectWireCreatedAt(rc),
-				ExposeAipUsageExtensions: h.Config.ExposeAipUsageExtensions,
-			})
+			return wireWriteNonStreamJSONWithOptions(ctx, w, rc, es, h.wireEncodeOptions(rc))
 		},
 	}
 }
@@ -192,12 +222,31 @@ func (h *Handler) selectWireCreatedAt(rc frontendpipe.ResponseContext) int64 {
 
 // ServeHTTP implements OpenAI Responses create on POST …/responses.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if h.Config.NativeSessionHints {
+		if hint := sessionwire.CodexSessionHint(r.Header, h.HTTPHeaders); hint.Valid() {
+			r = r.WithContext(affinity.WithNativeHint(r.Context(), hint))
+		}
+	}
+	if r.Method == http.MethodPost && responseIDFromCancelPath(r.URL.Path) == "" {
+		r = r.WithContext(leglifecycle.WithTurnCancellation(r.Context(), new(leglifecycle.TurnCancellation)))
+	}
 	frontendpipe.ServeHTTP(h.spec(), w, r)
 }
 
-func isCancelPath(path string) bool {
-	path = strings.TrimSpace(path)
-	return strings.HasSuffix(path, "/cancel") && responseIDFromCancelPath(path) != ""
+func (h *Handler) newEncodeOptions() EncodeOptions {
+	id := transientResponsePrefix + rand.Text()
+	return EncodeOptions{
+		ResponseID:               id,
+		MessageID:                "msg_" + id,
+		ExposeAipUsageExtensions: h.Config.ExposeAipUsageExtensions,
+		trackResponse:            h.trackResponse,
+	}
+}
+
+func (h *Handler) wireEncodeOptions(rc frontendpipe.ResponseContext) EncodeOptions {
+	opts := h.newEncodeOptions()
+	opts.CreatedAt = h.selectWireCreatedAt(rc)
+	return opts
 }
 
 func (h *Handler) logWriteJSONErr(ctx context.Context, msg string, werr error) {
@@ -229,163 +278,4 @@ func (h *Handler) warnNamespaceProjection(m *namespaceToolMapping) {
 // failures.
 func (h *Handler) logger() *slog.Logger {
 	return diag.LoggerOrDefault(h.Log)
-}
-
-func (h *Handler) serveCancel(ctx context.Context, w http.ResponseWriter, r *http.Request) {
-	if h.Exec == nil {
-		h.logWriteJSONErr(ctx, "write error json failed", openaiwire.WriteErrorJSON(
-			w,
-			http.StatusInternalServerError,
-			"executor not configured",
-			"api_error",
-			"",
-		))
-		return
-	}
-	canceler, ok := h.Exec.(aLegCanceler)
-	if !ok {
-		h.logWriteJSONErr(ctx, "write error json failed", openaiwire.WriteErrorJSON(
-			w,
-			http.StatusNotImplemented,
-			"response cancellation is not configured",
-			"api_error",
-			"",
-		))
-		return
-	}
-	aLegID := strings.TrimSpace(r.Header.Get(sessionwire.HeaderALegID))
-	responseID := responseIDFromCancelPath(r.URL.Path)
-	sessionID := strings.TrimSpace(r.Header.Get(sessionwire.HeaderAuthoritativeSessionID))
-	if aLegID == "" {
-		decodedALegID, decodedSessionID, ok := cancelCarrierFromResponseID(responseID)
-		if !ok {
-			h.logWriteJSONErr(ctx, "write error json failed", openaiwire.WriteErrorJSON(
-				w,
-				http.StatusBadRequest,
-				"missing A-leg cancellation carrier",
-				"invalid_request_error",
-				"",
-			))
-			return
-		}
-		aLegID = decodedALegID
-		if sessionID == "" {
-			sessionID = decodedSessionID
-		}
-		if sessionID == "" {
-			h.logWriteJSONErr(ctx, "write error json failed", openaiwire.WriteErrorJSON(
-				w,
-				http.StatusBadRequest,
-				"missing session cancellation carrier",
-				"invalid_request_error",
-				"",
-			))
-			return
-		}
-	}
-	if err := canceler.CancelALeg(ctx, aipapi.ALegCancelRequest{
-		ALegID:      aLegID,
-		SessionID:   sessionID,
-		ResumeToken: r.Header.Get(sessionwire.HeaderResumeToken),
-		FrontendID:  ID,
-		Reason:      "openai_responses_cancel",
-	}); err != nil {
-		diag.LogError(ctx, h.logger(), "cancel a-leg failed", diag.AttrOpts{}, err)
-		status, msg, typ := cancelErrorWire(err)
-		h.logWriteJSONErr(ctx, "write error json failed", openaiwire.WriteErrorJSON(w, status, msg, typ, ""))
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(struct {
-		ID     string `json:"id"`
-		Object string `json:"object"`
-		Status string `json:"status"`
-	}{
-		ID:     responseID,
-		Object: "response",
-		Status: "cancelled",
-	})
-}
-
-func responseIDForCall(call *aipapi.Call) string {
-	if id, ok := responseCarrierID(call); ok {
-		return id
-	}
-	return "resp_" + diag.StableCallToken(call)
-}
-
-// responseCarrierID returns the A-leg cancellation carrier response ID when the
-// call carries session A-leg authority, without hashing the call.
-func responseCarrierID(call *aipapi.Call) (string, bool) {
-	if call == nil {
-		return "", false
-	}
-	if aLegID := strings.TrimSpace(call.Session.ALegID); aLegID != "" {
-		carrier := responseIDCancelCarrier{
-			ALegID:    aLegID,
-			SessionID: strings.TrimSpace(call.Session.AuthoritativeSessionID),
-		}
-		if raw, err := json.Marshal(carrier); err == nil {
-			return responseIDALegPrefix + base64.RawURLEncoding.EncodeToString(raw), true
-		}
-	}
-	return "", false
-}
-
-// responseIDForCallFromSum is responseIDForCall with the canonical sum supplied
-// lazily by the caller, so BuildEncodeOpts hashes the call at most once for
-// all wire IDs. The result is identical to responseIDForCall for the same call.
-func responseIDForCallFromSum(call *aipapi.Call, getSum func() [32]byte) string {
-	if id, ok := responseCarrierID(call); ok {
-		return id
-	}
-	return "resp_" + diag.StableCallTokenFromSum(getSum())
-}
-
-func cancelCarrierFromResponseID(responseID string) (string, string, bool) {
-	encoded, ok := strings.CutPrefix(strings.TrimSpace(responseID), responseIDALegPrefix)
-	if !ok || encoded == "" {
-		return "", "", false
-	}
-	raw, err := base64.RawURLEncoding.DecodeString(encoded)
-	if err != nil {
-		return "", "", false
-	}
-	var carrier responseIDCancelCarrier
-	if err := json.Unmarshal(raw, &carrier); err == nil {
-		aLegID := strings.TrimSpace(carrier.ALegID)
-		if aLegID == "" {
-			return "", "", false
-		}
-		return aLegID, strings.TrimSpace(carrier.SessionID), true
-	}
-	aLegID := strings.TrimSpace(string(raw))
-	if aLegID == "" {
-		return "", "", false
-	}
-	return aLegID, "", true
-}
-
-func responseIDFromCancelPath(path string) string {
-	path = strings.Trim(strings.TrimSpace(path), "/")
-	parts := strings.Split(path, "/")
-	for i := len(parts) - 3; i >= 0; i-- {
-		if parts[i] == "responses" && parts[i+2] == "cancel" {
-			return parts[i+1]
-		}
-	}
-	return ""
-}
-
-func cancelErrorWire(err error) (int, string, string) {
-	switch {
-	case errors.Is(err, domain.ErrMissingPrincipal):
-		return http.StatusUnauthorized, "missing cancellation identity", "authentication_error"
-	case errors.Is(err, domain.ErrOwnerMismatch):
-		return http.StatusForbidden, "cancellation forbidden", "invalid_request_error"
-	case errors.Is(err, domain.ErrSessionNotFound):
-		return http.StatusNotFound, "cancellation target not found", "invalid_request_error"
-	default:
-		return http.StatusInternalServerError, "internal error", "api_error"
-	}
 }

@@ -38,6 +38,7 @@ type preparedRequest struct {
 	call               *aipapi.Call
 	guard              *preStreamGuard
 	aScope             *leglifecycle.ALeg
+	turnCancellation   *leglifecycle.TurnCancellation
 	billingCallID      usageevidence.BillingCallID
 	billingCallState   *billingCallState
 	submission         submission.BindingResult
@@ -110,7 +111,7 @@ func (prep *preparedRequest) ensureRecvTurnFacts(ctx context.Context) {
 	}
 }
 
-func (e *Executor) prepareRequest(ctx context.Context, call *aipapi.Call) (*preparedRequest, context.Context, func(), error) {
+func (e *Executor) prepareRequest(ctx context.Context, call *aipapi.Call) (_ *preparedRequest, _ context.Context, _ func(), err error) {
 	noop := func() {}
 	if e == nil || e.Store == nil || call == nil {
 		return nil, nil, noop, fmt.Errorf("executor: invalid arguments")
@@ -125,6 +126,8 @@ func (e *Executor) prepareRequest(ctx context.Context, call *aipapi.Call) (*prep
 	if ctx == nil {
 		return nil, nil, noop, aipapi.ErrNilContext
 	}
+	ctx, turnCancellation := leglifecycle.TakeTurnCancellation(ctx)
+	ctx = e.captureClientSystemPrompt(ctx, call)
 	if e.RuntimeSnapshot != nil {
 		ctx = extensions.WithRequestRuntimeSnapshot(ctx, e.RuntimeSnapshot)
 	}
@@ -155,22 +158,30 @@ func (e *Executor) prepareRequest(ctx context.Context, call *aipapi.Call) (*prep
 	}
 	prepCtx, execSpan := otel.Tracer(otelScopeExecutor).Start(ctx, "aip.executor.execute")
 	pr.execSpan = execSpan
-	ibt, workingCall, prepCtx, err := e.prepareIdentity(prepCtx, bus, call)
+	guard := &preStreamGuard{executor: e}
+	pr.guard = guard
+	prepared := false
+	defer func() {
+		if !prepared {
+			defer pr.finalize(err)
+			guard.Close()
+		}
+	}()
+	ibt, workingCall, prepCtx, err := e.prepareIdentity(prepCtx, bus, call, &guard.releaseSecureTurn)
 	if err != nil {
-		pr.finalize(err)
 		return nil, nil, noop, fmt.Errorf("executor: prepare submit: %w", err)
 	}
+	guard.ctx = prepCtx
+	guard.requestAuthorityAdmitted = true
 	prepCtx = ibt.projectContext(prepCtx)
 	pr.identity = ibt
 	pr.call = workingCall
 	pr.submission, err = bindSubmissionAuthority(prepCtx, ibt, workingCall)
 	if err != nil {
-		pr.finalize(err)
 		return nil, nil, noop, fmt.Errorf("executor: bind submission identity: %w", err)
 	}
 	terminalDecisionPolicy, terminalDecisionEnabled, err := e.snapshotTerminalDecisionPolicy(prepCtx, ibt)
 	if err != nil {
-		pr.finalize(err)
 		return nil, nil, noop, fmt.Errorf("executor: terminal decision policy admission: %w", err)
 	}
 	// Task 3.2: carry frozen snapshot+evidence from 3.1 seam; exactly once
@@ -211,14 +222,10 @@ func (e *Executor) prepareRequest(ctx context.Context, call *aipapi.Call) (*prep
 		if pr.identity.localSelection.handler != nil {
 			tagger := e.conversationViewTagger()
 			if tagger == nil {
-				err := fmt.Errorf("executor: conversation view tagger not available for localturn")
-				pr.finalize(err)
-				return nil, nil, noop, err
+				return nil, nil, noop, fmt.Errorf("executor: conversation view tagger not available for localturn")
 			}
 			out, err := e.runLocalTurnStage(prepCtx, *pr.identity.ingressCall, pr.conversationSnapshot, pr.identity.localSelection, tagger, pr.identity.aLeg.ALegID)
 			if err != nil {
-				_ = e.releaseRequestAuthority(prepCtx)
-				pr.finalize(err)
 				return nil, nil, noop, err
 			}
 			if out.claimed {
@@ -230,21 +237,12 @@ func (e *Executor) prepareRequest(ctx context.Context, call *aipapi.Call) (*prep
 				pr.localHandlerID = out.handlerID
 				pr.submission = localSubmissionResult(ibt.scope, ibt.aLeg.ALegID, workingCall.ID)
 				// Release prior concurrency authority deterministically; no billing/route/B-leg.
-				guardLocal := &preStreamGuard{executor: e, ctx: prepCtx, requestAuthorityAdmitted: true}
-				pr.guard = guardLocal
-				_ = e.releaseRequestAuthority(prepCtx)
-				guardLocal.requestAuthorityAdmitted = false
-				return pr, prepCtx, guardLocal.Close, nil
+				guard.Close()
+				prepared = true
+				return pr, prepCtx, guard.Close, nil
 			}
 		}
 	}
-
-	guard := &preStreamGuard{
-		executor:                 e,
-		ctx:                      prepCtx,
-		requestAuthorityAdmitted: true,
-	}
-	pr.guard = guard
 
 	if ctx.Value(testInjectBillingErrorKey{}) != nil {
 		pr.billingCallID = "invalid"
@@ -254,8 +252,6 @@ func (e *Executor) prepareRequest(ctx context.Context, call *aipapi.Call) (*prep
 		e.PromptCacheMaintenance.BeginRealTurn(pr.identity.aLeg.ALegID)
 	}
 	if err := stampBillingCallID(pr); err != nil {
-		guard.Close()
-		pr.finalize(err)
 		return nil, nil, noop, fmt.Errorf("executor: allocate billing call id: %w", err)
 	}
 	// Freeze trusted store lineage at the same request identity boundary as the
@@ -263,20 +259,21 @@ func (e *Executor) prepareRequest(ctx context.Context, call *aipapi.Call) (*prep
 	// B-leg or terminal callback. A panicking resolver fails closed here with
 	// the guard-owned cleanup instead of leaking request authority.
 	if err := e.stampBillingStoreID(prepCtx, pr); err != nil {
-		guard.Close()
-		pr.finalize(err)
 		return nil, nil, noop, fmt.Errorf("%w: trusted billing store identity: %w", ErrBillingAdmissionDenied, err)
 	}
 	if err := completeSubmissionAuthority(pr, ibt); err != nil {
-		guard.Close()
-		pr.finalize(err)
 		return nil, nil, noop, fmt.Errorf("executor: complete submission identity: %w", err)
 	}
 	if pr.submission.Trusted() {
 		prepCtx = submission.WithAuthority(prepCtx, pr.submission.Authority)
 	}
 	lifecycle := e.lifecycleCoordinator()
-	pr.aScope = lifecycle.StartALeg(pr.identity.aLeg.ALegID)
+	if turnCancellation != nil && ibt.secureTurnOK {
+		pr.aScope = lifecycle.StartTurnALeg(pr.identity.aLeg.ALegID)
+		pr.turnCancellation = turnCancellation
+	} else {
+		pr.aScope = lifecycle.StartALeg(pr.identity.aLeg.ALegID)
+	}
 	guard.aScope = pr.aScope
 
 	var recvViews execctx.Views
@@ -295,13 +292,6 @@ func (e *Executor) prepareRequest(ctx context.Context, call *aipapi.Call) (*prep
 		boundRegOK = true
 	}
 	boundCat, boundCatOK := modelcatalog.BoundViewFromContext(prepCtx)
-	nativeResolver, _ := routing.NativeModelResolverFromContext(prepCtx)
-	// The request-bound registry is authoritative for every route. Only a
-	// request whose route origin is the generation's derived default route
-	// keeps the generation's frozen model bindings, so an explicit client route
-	// always uses the current registry (including its wrong-backend
-	// rejection).
-	nativeResolver = routing.DefaultRouteModelResolver(prepCtx, nativeResolver)
 	modelViewID, modelViewIDOK := modelview.FromContext(prepCtx)
 	var prov []conversationprojection.OverlayProvenance
 	if pr.conversationEvidence != nil {
@@ -336,7 +326,6 @@ func (e *Executor) prepareRequest(ctx context.Context, call *aipapi.Call) (*prep
 		boundRegistryOK:              boundRegOK,
 		boundCatalog:                 boundCat,
 		boundCatalogOK:               boundCatOK,
-		nativeResolver:               nativeResolver,
 		modelViewID:                  modelViewID,
 		modelViewIDOK:                modelViewIDOK,
 		metering:                     meteringHolderFrom(prepCtx),
@@ -350,9 +339,11 @@ func (e *Executor) prepareRequest(ctx context.Context, call *aipapi.Call) (*prep
 		submissionID:                 submissionIDForBilling(pr.submission),
 		conversationSnapshot:         cloneSnapshot(pr.conversationSnapshot),
 		conversationProvenance:       slices.Clone(prov),
-		conversationFilteredBaseline: aipapi.CloneCall(filtered),
+		conversationFilteredBaseline: filtered,
 		ingressCall:                  ingress,
 	}, pr.billingStoreID, pr.billingStoreIDStamped))
+	pr.nativeResolver = routing.DefaultRouteModelResolver(prepCtx, pr.nativeResolver)
+	prepared = true
 	return pr, prepCtx, guard.Close, nil
 }
 
@@ -446,15 +437,19 @@ type preStreamGuard struct {
 	executor                 *Executor
 	ctx                      context.Context
 	aScope                   *leglifecycle.ALeg
+	releaseSecureTurn        func()
 	requestAuthorityAdmitted bool
 	handedOver               bool
 	closed                   bool
 }
 
-func (g *preStreamGuard) Handoff() {
+func (g *preStreamGuard) Handoff() func() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.handedOver = true
+	release := g.releaseSecureTurn
+	g.releaseSecureTurn = nil
+	return release
 }
 
 func (g *preStreamGuard) Close() {
@@ -467,7 +462,13 @@ func (g *preStreamGuard) Close() {
 		return
 	}
 	g.closed = true
+	release := g.releaseSecureTurn
+	g.releaseSecureTurn = nil
 	g.mu.Unlock()
+
+	if release != nil {
+		defer release()
+	}
 
 	if g.requestAuthorityAdmitted {
 		_ = g.executor.releaseRequestAuthority(g.ctx)

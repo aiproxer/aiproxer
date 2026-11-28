@@ -137,14 +137,18 @@ func OrderedItemProjectionTargetFromCaps(caps BackendCaps) OrderedItemProjection
 // ProjectItemsToLegacyView projects an item-authority call into a legacy message-authority view.
 // It returns a complete representation or a stable ProjectionError; partial results are forbidden.
 func ProjectItemsToLegacyView(call Call, target LegacyProjectionTarget) (LegacyProjectionResult, error) {
+	return projectItemsToLegacyView(call, target, false)
+}
+
+func projectItemsToLegacyView(call Call, target LegacyProjectionTarget, retainsSidecar bool) (LegacyProjectionResult, error) {
 	if !call.HasItemAuthority() {
 		return LegacyProjectionResult{}, projectionErr(ProjectionReasonConflictingAuthority, "Items", "item authority required")
 	}
 	if err := call.Validate(); err != nil {
 		return LegacyProjectionResult{}, err
 	}
-	if len(call.SemanticExtensions) > 0 {
-		return LegacyProjectionResult{}, projectionErr(ProjectionReasonOpaqueExtension, "SemanticExtensions", "semantic residual has no legacy projection authority")
+	if err := validateProjectionSemanticExtensions(call, target.SupportedExtensions, retainsSidecar); err != nil {
+		return LegacyProjectionResult{}, err
 	}
 	var instructions, messages []Message
 	inLeadingInstructions := true
@@ -173,10 +177,12 @@ func ProjectItemsToLegacyView(call Call, target LegacyProjectionTarget) (LegacyP
 				return LegacyProjectionResult{}, projectionErr(ProjectionReasonUnsupportedItemKind, field, "missing tool call payload")
 			}
 			part := Part{
-				Kind:       PartJSON,
-				ToolCallID: item.ToolCall.CallID,
-				ToolName:   item.ToolCall.Name,
-				Content:    append(json.RawMessage(nil), item.ToolCall.Arguments...),
+				Kind:               PartJSON,
+				ToolCallID:         item.ToolCall.CallID,
+				ToolName:           item.ToolCall.Name,
+				Content:            append(json.RawMessage(nil), item.ToolCall.Arguments...),
+				CustomTool:         item.ToolCall.CustomTool,
+				ProviderToolItemID: item.ToolCall.ProviderItemID,
 			}
 			messages = append(messages, Message{Role: RoleAssistant, Parts: []Part{part}})
 		case ItemKindToolResult:
@@ -212,11 +218,15 @@ func ProjectItemsToLegacyView(call Call, target LegacyProjectionTarget) (LegacyP
 
 // ProjectLegacyToOrderedItems constructs ordered items from a legacy message-authority call.
 func ProjectLegacyToOrderedItems(call Call, target OrderedItemProjectionTarget) ([]Item, ProtocolRequirements, error) {
+	return projectLegacyToOrderedItems(call, target, false)
+}
+
+func projectLegacyToOrderedItems(call Call, target OrderedItemProjectionTarget, retainsSidecar bool) ([]Item, ProtocolRequirements, error) {
 	if call.HasItemAuthority() {
 		return nil, ProtocolRequirements{}, projectionErr(ProjectionReasonConflictingAuthority, "Items", "legacy authority required")
 	}
-	if len(call.SemanticExtensions) > 0 {
-		return nil, ProtocolRequirements{}, projectionErr(ProjectionReasonOpaqueExtension, "SemanticExtensions", "semantic residual has no ordered-item projection authority")
+	if err := validateProjectionSemanticExtensions(call, target.SupportedExtensions, retainsSidecar); err != nil {
+		return nil, ProtocolRequirements{}, err
 	}
 	if len(call.Messages) == 0 && len(call.Instructions) == 0 {
 		return nil, ProtocolRequirements{}, &ValidationError{Field: "Messages", Message: "at least one message is required"}
@@ -262,15 +272,18 @@ func ProjectLegacyToOrderedItems(call Call, target OrderedItemProjectionTarget) 
 				if p.Kind != PartToolResult {
 					return nil, ProtocolRequirements{}, projectionErr(ProjectionReasonUnsupportedContent, field, "tool role requires tool_result parts")
 				}
+				result := &ToolResultItem{CallID: p.ToolCallID, Name: p.ToolName}
+				if p.CustomTool {
+					result.CustomOutput = append(json.RawMessage(nil), p.Content...)
+					result.ProviderItemID = p.ProviderToolItemID
+				} else {
+					result.Output = toolResultOutput(p)
+				}
 				items = append(items, Item{
-					Kind:   ItemKindToolResult,
-					ID:     nextID("tool-result"),
-					Status: ItemStatusCompleted,
-					ToolResult: &ToolResultItem{
-						CallID: p.ToolCallID,
-						Name:   p.ToolName,
-						Output: toolResultOutput(p),
-					},
+					Kind:       ItemKindToolResult,
+					ID:         nextID("tool-result"),
+					Status:     ItemStatusCompleted,
+					ToolResult: result,
 				})
 			}
 		case RoleAssistant:
@@ -278,6 +291,11 @@ func ProjectLegacyToOrderedItems(call Call, target OrderedItemProjectionTarget) 
 			for pi, p := range msg.Parts {
 				pf := fmt.Sprintf("%s.Parts[%d]", field, pi)
 				switch p.Kind {
+				case PartRefusal:
+					if p.ChatRefusalContent != "" {
+						return nil, ProtocolRequirements{}, projectionErr(ProjectionReasonRefusal, pf, "top-level assistant refusal requires Chat wire support")
+					}
+					msgParts = append(msgParts, p)
 				case PartJSON:
 					if p.ToolCallID == "" || p.ToolName == "" {
 						return nil, ProtocolRequirements{}, projectionErr(ProjectionReasonUnsupportedContent, pf, "tool call part requires id and name")
@@ -291,9 +309,11 @@ func ProjectLegacyToOrderedItems(call Call, target OrderedItemProjectionTarget) 
 						ID:     nextID("tool-call"),
 						Status: ItemStatusCompleted,
 						ToolCall: &ToolCallItem{
-							CallID:    p.ToolCallID,
-							Name:      p.ToolName,
-							Arguments: append(json.RawMessage(nil), p.Content...),
+							CallID:         p.ToolCallID,
+							Name:           p.ToolName,
+							Arguments:      append(json.RawMessage(nil), p.Content...),
+							CustomTool:     p.CustomTool,
+							ProviderItemID: p.ProviderToolItemID,
 						},
 					})
 				default:
@@ -369,7 +389,9 @@ func checkItemLegacyRepresentable(item Item, field string, target LegacyProjecti
 				return projectionErr(ProjectionReasonAssistantMediaRef, cf, "assistant media refs not supported")
 			}
 		case ContentPartRefusal:
-			return projectionErr(ProjectionReasonRefusal, cf, "refusal has no legacy carrier")
+			if !capsHas(target.Caps, CapabilityAssistantRefusal) || item.Role != RoleAssistant || len(item.Content) != 1 {
+				return projectionErr(ProjectionReasonRefusal, cf, "target cannot preserve assistant refusal content")
+			}
 		case ContentPartSummary:
 			return projectionErr(ProjectionReasonSummary, cf, "summary has no legacy carrier")
 		case ContentPartReasoning:
@@ -421,6 +443,31 @@ func extensionFromItem(ext *OpaqueExtension) ExtensionRequirement {
 	}
 }
 
+// validateProjectionSemanticExtensions permits the two request-side cache
+// sidecars only when the target declares each exact identity. The adapted call
+// retains semantic extensions through CloneCall; every other semantic residual
+// still makes the projection all-or-nothing.
+func validateProjectionSemanticExtensions(call Call, supported []ExtensionRequirement, retainsSidecar bool) error {
+	for _, ext := range call.SemanticExtensions {
+		var requirement ExtensionRequirement
+		switch {
+		case isAutomaticCacheControlExtension(ext):
+			requirement = AutomaticCacheControlRequirement()
+		case isOrderedCacheBreakpointsExtension(ext):
+			requirement = OrderedCacheBreakpointRequirement()
+		default:
+			return projectionErr(ProjectionReasonOpaqueExtension, "SemanticExtensions", "semantic residual has no projection authority")
+		}
+		if !retainsSidecar {
+			return projectionErr(ProjectionReasonOpaqueExtension, "SemanticExtensions", "semantic residual has no projection authority")
+		}
+		if err := matchExtensionRequirement(requirement, supported); err != nil {
+			return projectionErr(ProjectionReasonOpaqueExtension, "SemanticExtensions", err.Error())
+		}
+	}
+	return nil
+}
+
 func matchExtensionRequirement(req ExtensionRequirement, supported []ExtensionRequirement) error {
 	norm := normalizeExtensionRequirements([]ExtensionRequirement{req})
 	if len(norm) == 0 {
@@ -454,7 +501,7 @@ func contentPartsToLegacyParts(parts []ContentPart) ([]Part, error) {
 			}
 			out = append(out, FilePart(cp.FileRef, cp.FileMIME, cp.FileName))
 		case ContentPartRefusal:
-			return nil, fmt.Errorf("%s: refusal has no legacy carrier", field)
+			out = append(out, Part{Kind: PartRefusal, Text: cp.Refusal})
 		case ContentPartReasoning:
 			out = append(out, Part{Kind: PartReasoning, Reasoning: cloneReasoningPart(cp.Reasoning)})
 		case ContentPartJSON:
@@ -473,6 +520,13 @@ func contentPartsToLegacyParts(parts []ContentPart) ([]Part, error) {
 }
 
 func toolResultToLegacyParts(tr ToolResultItem) ([]Part, error) {
+	if len(tr.CustomOutput) > 0 {
+		return []Part{{
+			Kind: PartToolResult, ToolCallID: tr.CallID, ToolName: tr.Name,
+			CustomTool: true, ProviderToolItemID: tr.ProviderItemID,
+			Content: append(json.RawMessage(nil), tr.CustomOutput...),
+		}}, nil
+	}
 	if tr.Output != "" {
 		return []Part{{Kind: PartToolResult, ToolCallID: tr.CallID, ToolName: tr.Name, Text: tr.Output}}, nil
 	}
@@ -498,11 +552,15 @@ func RequiresProjectionAdaptation(call Call, caps BackendCaps) bool {
 
 // AdaptCallForCandidate projects the call into the candidate's authority/view when required.
 func AdaptCallForCandidate(call Call, target LegacyProjectionTarget) (Call, error) {
-	if !RequiresProjectionAdaptation(call, target.Caps) {
+	return adaptCallForCandidate(call, target.Caps, target)
+}
+
+func adaptCallForCandidate(call Call, caps BackendCaps, target LegacyProjectionTarget) (Call, error) {
+	if !RequiresProjectionAdaptation(call, caps) {
 		return call, nil
 	}
 	if call.HasItemAuthority() {
-		proj, err := ProjectItemsToLegacyView(call, target)
+		proj, err := projectItemsToLegacyView(call, target, true)
 		if err != nil {
 			return Call{}, err
 		}
@@ -512,10 +570,10 @@ func AdaptCallForCandidate(call Call, target LegacyProjectionTarget) (Call, erro
 		out.Messages = append([]Message(nil), proj.Messages...)
 		return out, nil
 	}
-	orderedTarget := OrderedItemProjectionTargetFromCaps(target.Caps)
+	orderedTarget := OrderedItemProjectionTargetFromCaps(caps)
 	orderedTarget.SupportedExtensions = append([]ExtensionRequirement(nil), target.SupportedExtensions...)
 	orderedTarget.SupportsCallExtensions = target.SupportsOpaqueExtensions
-	items, _, err := ProjectLegacyToOrderedItems(call, orderedTarget)
+	items, _, err := projectLegacyToOrderedItems(call, orderedTarget, true)
 	if err != nil {
 		return Call{}, err
 	}
@@ -532,13 +590,13 @@ func CheckProjectionFeasibility(call Call, target LegacyProjectionTarget) error 
 		return nil
 	}
 	if call.HasItemAuthority() {
-		_, err := ProjectItemsToLegacyView(call, target)
+		_, err := projectItemsToLegacyView(call, target, true)
 		return err
 	}
 	orderedTarget := OrderedItemProjectionTargetFromCaps(target.Caps)
 	orderedTarget.SupportedExtensions = append([]ExtensionRequirement(nil), target.SupportedExtensions...)
 	orderedTarget.SupportsCallExtensions = target.SupportsOpaqueExtensions
-	_, _, err := ProjectLegacyToOrderedItems(call, orderedTarget)
+	_, _, err := projectLegacyToOrderedItems(call, orderedTarget, true)
 	return err
 }
 

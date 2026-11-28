@@ -36,14 +36,14 @@ func (f RefresherFunc) Refresh(ctx context.Context, refreshToken string) (string
 	return f(ctx, refreshToken)
 }
 
-// HTTPError wraps an HTTP error status and body.
+// HTTPError carries a refresh response's status and optional classification data.
 type HTTPError struct {
 	StatusCode int
 	Body       string
 }
 
 func (e *HTTPError) Error() string {
-	return fmt.Sprintf("oauthcred: refresh HTTP %d: %s", e.StatusCode, Redact(e.Body))
+	return fmt.Sprintf("oauthcred: refresh HTTP %d", e.StatusCode)
 }
 
 func (e *HTTPError) HTTPStatusCode() int {

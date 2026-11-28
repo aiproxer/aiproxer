@@ -23,7 +23,10 @@ by default. The run logs where its roster came from.
    `## Implementation Notes`. Reuse earlier evidence to avoid repeating unrelated
    checks; a prior approval or deferral does not shield a reachable counterexample
    from review within the current scope.
-2. **Launch** from the checkout under review, as a background command with no
+2. **External protocol review.** For a task diff under
+   `internal/plugins/frontends/` or `internal/plugins/backends/`, run the
+   [external-protocol reviewer](#external-protocol-review) before acceptance.
+3. **Launch** from the checkout under review, as a background command with no
    tool timeout, then end the turn and wait for its completion notification:
 
    ```sh
@@ -32,7 +35,7 @@ by default. The run logs where its roster came from.
 
    A run takes 20–60 minutes. Progress lives in `<RUN_DIR>/run.log`; read it
    only when asked for status.
-3. **Read the outcome.** Stdout ends with `RUN_DIR=`, `VERDICT=`, `REPORT=` and,
+4. **Read the outcome.** Stdout ends with `RUN_DIR=`, `VERDICT=`, `REPORT=` and,
    when written, `RESULT=` lines. Exit 0 is `APPROVED`, 3 is `REJECTED`, 1 is a
    failed run, 2 a usage error. Read the judge report at `REPORT` in full.
    `RESULT` is the reviewer JSON artifact: validate it per
@@ -40,7 +43,8 @@ by default. The run logs where its roster came from.
 
 Done when you hold the judge's verdict, have read its report, and can state its
 findings with severities and required remediation, or have recorded why the
-panel produced no verdict.
+panel produced no verdict. Accept an adapter diff only after its external
+protocol review is also approved.
 
 ## Blocking Scope
 
@@ -62,3 +66,29 @@ When the cause is an unavailable model, it is a roster problem, not a code
 problem: swap the model in the roster file the run names in its
 `roster source:` line — the container's `.env` by default — and relaunch. That
 needs no change to the repository.
+
+## External Protocol Review
+
+Use the actual delivery base and checkout under review. Identify the affected
+client surface and exact backend from the diff. Put the primary vendor API
+reference URLs and relevant sections for each affected wire behavior in a
+scratch file. Include real-client corpus fixture paths where they supply the
+oracle, and issue links for intentional deviations. Give the reviewer the
+sources even when the spec already states the expected behavior.
+
+```sh
+scripts/kiro-review.sh --protocol-only --base <base-ref> --protocol-references /abs/scratch/protocol-references.md
+```
+
+The runner checks the frontend and backend directories against the merge base,
+including uncommitted and untracked adapter changes. It launches a fresh,
+read-only reviewer whose question is “would a stock client sending this get the
+same result as against the vendor?” Read the report at `REPORT` and retain it
+with the reviewed revision, reference sections, and verdict. Exit 0 with
+`VERDICT=SKIPPED` means the diff has no adapter paths. For an in-scope diff,
+resolve blocking findings and obtain `VERDICT=APPROVED` on the revised input.
+
+If the runner is unavailable, give a fresh independent reviewer the same diff,
+references, stock-client question, and report requirements. Keep acceptance or
+merge pending until there is a source-bound report covering the external
+contract.

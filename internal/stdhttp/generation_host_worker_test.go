@@ -3,11 +3,14 @@ package stdhttp
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 )
 
 // Task 5.1 C4: the retained generation host worker keeps the http.Server, its
@@ -596,5 +599,55 @@ func TestStartGenerationHostWorker_InputFailureKeepsRetryableCleanupWorker(t *te
 	}
 	if got := host.closes.Load(); got != 2 {
 		t.Fatalf("Host.Close calls=%d want 2 (idempotent)", got)
+	}
+}
+
+type blockedListenerDiagnostic struct {
+	slog.Handler
+	seen    chan struct{}
+	release chan struct{}
+}
+
+func (blockedListenerDiagnostic) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h blockedListenerDiagnostic) Handle(ctx context.Context, record slog.Record) error {
+	if record.Level == slog.LevelError {
+		close(h.seen)
+		<-h.release
+		panic("diagnostic sink fault")
+	}
+	return h.Handler.Handle(ctx, record)
+}
+
+//nolint:paralleltest // replaces the listener seam
+func TestGenerationHostWorker_PublishesPanicBeforeDiagnostic(t *testing.T) {
+	origListen := listenAndServe
+	t.Cleanup(func() { listenAndServe = origListen })
+	listenAndServe = func(*http.Server) error { panic("listener fault") }
+
+	sink := blockedListenerDiagnostic{Handler: slog.DiscardHandler, seen: make(chan struct{}), release: make(chan struct{})}
+	defer close(sink.release)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	worker, err := StartGenerationHostWorker(ctx, GenerationHostInput{
+		Config: serveTestConfig(),
+		Log:    slog.New(sink),
+		Host:   newServeHostStub(&serveOrderLog{}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-sink.seen:
+	case <-ctx.Done():
+		t.Fatal("listener diagnostic was not attempted")
+	}
+	select {
+	case <-worker.Exited():
+	default:
+		t.Fatal("blocked diagnostic prevented listener result publication")
+	}
+	if pe, ok := errors.AsType[*safety.PanicError](worker.serveError()); !ok || pe.Operation() != "listen_and_serve" {
+		t.Fatalf("listener result lost the classified panic: %v", worker.serveError())
 	}
 }

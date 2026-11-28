@@ -116,6 +116,8 @@ func TestBoundModel_LogicalCatalogSeesCanonicalBackendGetsNative(t *testing.T) {
 
 	var openedModel atomic.Value
 	var resolveCapsModel atomic.Value
+	var replayCalls, dialectCalls atomic.Int32
+	var wrongSupportModel atomic.Bool
 	st, err := b2bua.NewMemoryStore(b2bua.MemoryStoreOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -129,6 +131,20 @@ func TestBoundModel_LogicalCatalogSeesCanonicalBackendGetsNative(t *testing.T) {
 			ResolveCaps: func(_ context.Context, _ aipapi.Call, cand routing.AttemptCandidate) aipapi.BackendCaps {
 				resolveCapsModel.Store(cand.Primary.Model)
 				return aipapi.NewBackendCaps(aipapi.CapabilityTools, aipapi.CapabilityStreaming)
+			},
+			ResolveReplaySupport: func(_ context.Context, _ aipapi.Call, cand routing.AttemptCandidate) aipapi.ReasoningReplaySupport {
+				replayCalls.Add(1)
+				if cand.Primary.Model != "wire-native-xyz" {
+					wrongSupportModel.Store(true)
+				}
+				return aipapi.ReasoningReplaySupport{}
+			},
+			ResolveDialectSupport: func(_ context.Context, _ aipapi.Call, cand routing.AttemptCandidate) aipapi.DialectSupport {
+				dialectCalls.Add(1)
+				if cand.Primary.Model != "wire-native-xyz" {
+					wrongSupportModel.Store(true)
+				}
+				return aipapi.DialectSupport{}
 			},
 			Open: func(_ context.Context, _ aipapi.Call, cand routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
 				openedModel.Store(cand.Primary.Model)
@@ -167,6 +183,10 @@ func TestBoundModel_LogicalCatalogSeesCanonicalBackendGetsNative(t *testing.T) {
 	}
 	if got, _ := resolveCapsModel.Load().(string); got != "wire-native-xyz" {
 		t.Fatalf("ResolveCaps model = %q, want native", got)
+	}
+	if replayCalls.Load() == 0 || dialectCalls.Load() == 0 || wrongSupportModel.Load() {
+		t.Fatalf("support lookups must use the bound native model: replay=%d dialect=%d wrong model=%v",
+			replayCalls.Load(), dialectCalls.Load(), wrongSupportModel.Load())
 	}
 	facts := ex.CatalogResolver.Resolve(ctx, routing.AttemptCandidate{
 		Primary: routing.Primary{Backend: "backend-a", Model: "openai/gpt-canonical", NativeModel: "wire-native-xyz"},

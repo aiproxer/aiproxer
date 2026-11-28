@@ -2,11 +2,14 @@ package bedrock
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
+	"github.com/aiproxer/aiproxer/internal/infra/diagredact"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/codexclientcompat"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -52,6 +55,9 @@ func NewWithContext(ctx context.Context, cfg Config) execbackend.Backend {
 	loadCtx, cancel := ensureLoadConfigDeadline(ctx)
 	defer cancel()
 	cli, err := newRuntimeClient(loadCtx, cfg)
+	if err == nil {
+		err = ValidateCacheSystemPrefixTTL(cfg.CacheSystemPrefixTTL)
+	}
 	if err != nil {
 		// Surface construction errors at Open time via a backend that always fails.
 		return execbackend.Backend{
@@ -67,6 +73,18 @@ func NewWithContext(ctx context.Context, cfg Config) execbackend.Backend {
 		}
 	}
 	client := cli
+	cacheTTL := systemPrefixCacheTTL(cfg)
+	var attemptIdentity execbackend.AttemptIdentity
+	options := client.Options()
+	// The AWS SDK can prefer a bearer token even when static SigV4 keys
+	// were configured. Never infer identity for that or the default chain.
+	if cfg.AccessKeyID != "" && cfg.SecretAccessKey != "" &&
+		options.BearerAuthTokenProvider == nil && options.BaseEndpoint == nil {
+		attemptIdentity = execbackend.AttemptIdentity{
+			Cache:      options.Region,
+			Credential: fmt.Sprintf("%x", sha256.Sum256([]byte("bedrock:static-access-key\x00"+cfg.AccessKeyID))),
+		}
+	}
 	return execbackend.Backend{
 		Caps:                                 defaultBackendCaps(),
 		BackendPrefixes:                      []string{ID},
@@ -74,7 +92,25 @@ func NewWithContext(ctx context.Context, cfg Config) execbackend.Backend {
 		IgnoresAuthorityMaxOutputTokensClamp: codexclientcompat.IgnoresClampViaCodexUnsupportedGenParams,
 		ModelInventory:                       newFoundationModelsProvider(loadCtx, cfg),
 		ResolveCaps: func(_ context.Context, call aipapi.Call, cand routing.AttemptCandidate) aipapi.BackendCaps {
-			return ModelCapabilities(resolveModelID(cand, call))
+			caps := ModelCapabilities(resolveModelID(cand, call))
+			if automaticCacheSupported(call, resolveModelID(cand, call)) {
+				caps[aipapi.CapabilityAutomaticCacheControl] = struct{}{}
+			}
+			return caps
+		},
+		ResolveGenerationControlSupport: func(_ context.Context, call aipapi.Call, _ routing.AttemptCandidate) execbackend.GenerationControlSupport {
+			// Converse permits up to 2500 nonempty stop sequences.
+			// https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_InferenceConfiguration.html
+			stop := call.Options.StopSequences
+			return execbackend.GenerationControlSupport{StopSequences: len(stop) <= 2500 && !slices.Contains(stop, "")}
+		},
+		ResolveDialectSupport: func(_ context.Context, call aipapi.Call, cand routing.AttemptCandidate) aipapi.DialectSupport {
+			if !automaticCacheSupported(call, resolveModelID(cand, call)) {
+				return aipapi.DialectSupport{}
+			}
+			return aipapi.DialectSupport{
+				ExtensionTypes: []aipapi.ExtensionRequirement{aipapi.AutomaticCacheControlRequirement()},
+			}
 		},
 		Open: func(ctx context.Context, call aipapi.Call, cand routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
 			if ctx == nil {
@@ -84,9 +120,16 @@ func NewWithContext(ctx context.Context, cfg Config) execbackend.Backend {
 			if err != nil {
 				return nil, err
 			}
+			if automaticCacheSupported(call, resolveModelID(cand, call)) {
+				applyClientAutomaticCache(in, call)
+			}
+			enrollSystemPrefix(in, call.Messages, cacheTTL)
 			out, err := client.ConverseStream(ctx, in)
 			if err != nil {
 				return nil, converseStreamOpenError(err)
+			}
+			if attemptIdentity.Credential != "" {
+				execbackend.ReportAttemptIdentity(ctx, attemptIdentity)
 			}
 			return newConverseStream(out.GetStream(), call.MaxPendingWireEvents), nil
 		},
@@ -98,7 +141,7 @@ func NewWithContext(ctx context.Context, cfg Config) execbackend.Backend {
 // so classified transient/auth classes are marked recoverable for core failover; stream
 // recv failures after open stay non-recoverable (see converseStream.Recv).
 func converseStreamOpenError(err error) error {
-	werr := fmt.Errorf("bedrock: ConverseStream: %w", err)
+	werr := diagredact.WithSafeMessage(err, "bedrock: ConverseStream: upstream request failed")
 	if classifyBedrockError(err) != failureNone {
 		return aipapi.RecoverablePreOutputError(werr)
 	}

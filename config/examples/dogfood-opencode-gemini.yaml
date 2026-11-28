@@ -1,0 +1,38 @@
+# OpenCode Chat Completions to Gemini generateContent. Point OpenCode at http://127.0.0.1:18143/v1.
+# Provider credential: GEMINI_API_KEY in the proxy process.
+server:
+  address: "127.0.0.1:18143"
+access:
+  mode: single_user
+auth:
+  handler: local_noop
+  required_level: none
+  event_delivery: disabled
+routing:
+  default_route: "gemini:gemini-3.6-flash"
+model_aliases:
+  - pattern: '^gemini-3\.6-flash$'
+    replacement: 'gemini:gemini-3.6-flash'
+  - pattern: '^gemini-3\.8-flash$'
+    replacement: 'gemini:gemini-3.8-flash'
+continuity:
+  store: memory
+diagnostics:
+  enabled: true
+  health_path: "/healthz"
+  attempts_path: "/admin/attempts"
+plugins:
+  frontends:
+    - id: openai-legacy
+      enabled: true
+  backends:
+    - id: gemini
+      enabled: true
+      config:
+        models:
+          source: inline
+          items:
+            - canonical_id: google/gemini-3.6-flash
+              native_id: gemini-3.6-flash
+            - canonical_id: google/gemini-3.8-flash
+              native_id: gemini-3.8-flash

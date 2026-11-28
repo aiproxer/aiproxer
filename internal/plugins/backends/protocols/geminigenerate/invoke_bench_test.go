@@ -22,7 +22,7 @@ func BenchmarkBuildContents(b *testing.B) {
 
 	b.ReportAllocs()
 	for b.Loop() {
-		_, _ = buildContents(call)
+		_, _ = buildContents(call.Messages)
 	}
 }
 
@@ -34,7 +34,7 @@ func BenchmarkUserPartsToGenaiParts(b *testing.B) {
 
 	b.ReportAllocs()
 	for b.Loop() {
-		_, _ = userPartsToGenaiParts(parts)
+		_, _ = userPartsToGenaiParts(parts, nil)
 	}
 }
 
@@ -46,7 +46,7 @@ func BenchmarkAssistantPartsToGenaiParts(b *testing.B) {
 
 	b.ReportAllocs()
 	for b.Loop() {
-		_, _ = assistantPartsToGenaiParts(parts)
+		_, _ = assistantPartsToGenaiParts(parts, nil)
 	}
 }
 

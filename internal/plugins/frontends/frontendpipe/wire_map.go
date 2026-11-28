@@ -6,6 +6,13 @@ import (
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/execerr"
 )
 
+func classifyExecute[Opts any](spec *Spec[Opts], err error) execerr.Outcome {
+	if spec.ClassifyExecute != nil {
+		return spec.ClassifyExecute(err)
+	}
+	return execerr.ClassifyExecute(err)
+}
+
 // MapAnthropicExecuteError maps executor outcomes to Anthropic wire error.type strings.
 func MapAnthropicExecuteError(out execerr.Outcome) (status int, message, errType string) {
 	status = out.Status
@@ -14,15 +21,22 @@ func MapAnthropicExecuteError(out execerr.Outcome) (status int, message, errType
 		message = execerr.InternalWireMessage
 	}
 	switch out.Kind {
+	case execerr.KindModelNotFound:
+		errType = "not_found_error"
 	case execerr.KindSessionDenial:
 		errType = execerr.OpenAIWireErrorType(out.Status)
 	case execerr.KindClientReject:
 		errType = "invalid_request_error"
+	case execerr.KindBackendRateLimited:
+		errType = "rate_limit_error"
 	case execerr.KindBillingDenied:
+		errType = "invalid_request_error"
+	case execerr.KindSpendLimitDenied:
 		errType = "invalid_request_error"
 	case execerr.KindPolicyDenied:
 		errType = "permission_error"
-	case execerr.KindPolicyFailure, execerr.KindPolicyMalformed, execerr.KindBillingUnavailable:
+	case execerr.KindPolicyFailure, execerr.KindPolicyMalformed, execerr.KindBillingUnavailable,
+		execerr.KindIngressCountUnavailable:
 		errType = "api_error"
 	default:
 		errType = "api_error"
@@ -37,6 +51,11 @@ func MapGeminiExecuteError(out execerr.Outcome) (status int, message, gstatus st
 	if out.Kind == execerr.KindInternalError {
 		message = execerr.InternalWireMessage
 	}
+	// Gemini's status vocabulary has no payment-required status; a 402 would
+	// degrade to UNKNOWN. Keep the existing insufficient-credit category.
+	if out.Kind == execerr.KindSpendLimitDenied {
+		status = http.StatusTooManyRequests
+	}
 	gstatus = MapGeminiWireStatus(out)
 	return status, message, gstatus
 }
@@ -44,11 +63,15 @@ func MapGeminiExecuteError(out execerr.Outcome) (status int, message, gstatus st
 // MapGeminiWireStatus returns the Google RPC status string for a classified executor outcome.
 func MapGeminiWireStatus(out execerr.Outcome) string {
 	switch out.Kind {
+	case execerr.KindModelNotFound:
+		return "NOT_FOUND"
 	case execerr.KindPolicyDenied:
 		return "PERMISSION_DENIED"
-	case execerr.KindPolicyFailure, execerr.KindBillingUnavailable:
+	case execerr.KindPolicyFailure, execerr.KindBillingUnavailable, execerr.KindIngressCountUnavailable:
 		return "UNAVAILABLE"
 	case execerr.KindBillingDenied:
+		return "RESOURCE_EXHAUSTED"
+	case execerr.KindSpendLimitDenied:
 		return "RESOURCE_EXHAUSTED"
 	case execerr.KindPolicyMalformed, execerr.KindInternalError:
 		return "INTERNAL"

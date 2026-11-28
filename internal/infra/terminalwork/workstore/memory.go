@@ -342,6 +342,9 @@ func (s *MemoryStore) Quarantine(ctx context.Context, cmd QuarantineCommand) err
 	if !ok {
 		return ErrNotFound
 	}
+	if cmd.ExpectedOwnerID != "" && (rec.State != sdk.WorkStateClaimed || rec.Lease.OwnerID != cmd.ExpectedOwnerID) {
+		return ErrConflict
+	}
 	item := rec.ToWorkItem()
 	if err := item.Quarantine(cmd.Err); err != nil {
 		return err

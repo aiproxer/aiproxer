@@ -56,7 +56,7 @@ type BuildOptions struct {
 	// ReplaceCandidateSurface, when true, replaces process FeatureLifecycles with
 	// this overlay's values even when nil/empty. Used by [CompileGeneration] so a
 	// candidate that removes the last feature does not reuse startup-merged
-	// lifecycles. Legacy [CompileCandidate] callers leave this false (nil overlay
+	// lifecycles. Candidate assembly tests may leave this false (nil overlay
 	// lifecycle fields mean "no override").
 	// CorePorts carries minimal fixed consumer-owned core interfaces compiled by featurehost.
 	CorePorts               runtime.CorePorts

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -42,6 +41,8 @@ func (a *attemptSession) receive(ctx context.Context, committed bool) (aipapi.Ev
 	if inner == nil {
 		return aipapi.Event{}, io.EOF
 	}
+	a.recvMu.Lock()
+	defer a.recvMu.Unlock()
 	ev, err := safety.CallValue(safety.BoundaryBackend, "backend_recv", func() (aipapi.Event, error) {
 		return inner.Recv(ctx)
 	})
@@ -59,12 +60,12 @@ func backendReceivePanic(err error) bool {
 }
 
 func runGuarded(name string, errorsList *[]error, fn func()) {
-	defer func() {
-		if r := recover(); r != nil {
-			*errorsList = append(*errorsList, fmt.Errorf("runtime: %s panicked: %v", name, r))
-		}
-	}()
-	fn()
+	if err := safety.Call(safety.BoundaryWorker, name, func() error {
+		fn()
+		return nil
+	}); err != nil {
+		*errorsList = append(*errorsList, err)
+	}
 }
 
 // attemptSession is the owner of one opened B-leg. Every field in this type
@@ -79,10 +80,16 @@ type attemptSession struct {
 	terminalizing      atomic.Bool
 	forceCloseOnce     sync.Once
 	forceClose         chan struct{}
-	usageMu            sync.Mutex
-	billingMu          sync.Mutex
-	accountingMu       sync.Mutex
-	sidebandMu         sync.Mutex
+	// recvMu serializes provider reads. ManagedEventStream has one consumer by
+	// contract, so the cancellation evidence drain only reads when TryLock
+	// proves no receive is in flight; otherwise it skips the read instead of
+	// racing the live consumer.
+	recvMu sync.Mutex
+
+	usageMu      sync.Mutex
+	billingMu    sync.Mutex
+	accountingMu sync.Mutex
+	sidebandMu   sync.Mutex
 	// controlMu guards the private control-call state only: the capture, the
 	// pending outcome, the handoff bookkeeping, and the released marker. It is held
 	// for bounded field work and never across Provider.Handle, backend
@@ -119,7 +126,8 @@ type attemptSession struct {
 	billingLegRecorded                    bool
 	boundaryDrained                       bool
 
-	cancelResult aipapi.CancelResult
+	cancelResult       aipapi.CancelResult
+	callerGoneDrainErr error
 
 	bleg            b2bua.BLegRecord
 	cand            routing.AttemptCandidate
@@ -150,6 +158,13 @@ type attemptSession struct {
 	submissionID      string
 	billingStoreID    string
 	billingCallState  *billingCallState
+	// financial is the explicit FS1 prepared-send owner for this attempt. It is
+	// nil outside FS1; when present it is released exactly once by the terminal
+	// owner, retaining every grant it issued.
+	financial *financialAttempt
+	// transport owns the canonical billed provider transport context. Nil keeps
+	// unbilled and wire/parallel behavior unchanged.
+	transport *attemptTransport
 
 	accounting  attemptAccountingTracker
 	boundary    *coremetering.BoundaryAccumulator
@@ -596,7 +611,8 @@ type promptCacheObservations struct {
 	// with the identity so the diagnostic can order the healthy reference
 	// against the triggering leg. It is request-scoped, not attempt-scoped:
 	// every leg of the request carries the same value.
-	systemPromptLaunchSeq uint64
+	systemPromptLaunchSeq  uint64
+	firstSequentialAttempt bool
 }
 
 // attemptSessionInput carries one attempt's construction inputs.
@@ -760,6 +776,53 @@ func (a *attemptSession) hasInner() bool {
 	return a.inner != nil
 }
 
+// drainCallerGoneInner runs the caller-gone evidence-only read on the stream
+// the attempt still owns. Raw inner access stays inside the session owner.
+func (a *attemptSession) drainCallerGoneInner(ctx context.Context) {
+	if a == nil {
+		return
+	}
+	// The transport owns the one caller-gone read when the attempt has one:
+	// the receive-loop fallback joins that same window instead of starting a
+	// second read on the same provider stream.
+	if a.transport != nil {
+		if a.transport.evidenceHandled() || a.transport.stopPreemptsEvidence() {
+			return
+		}
+		if a.transport.joinCallerGoneEvidenceOwned() {
+			return
+		}
+	}
+	if inner := a.loadInner(); inner != nil {
+		err := safety.Call(safety.BoundaryWorker, "caller_gone_evidence_read", func() error {
+			return a.drainProviderEvidence(ctx, inner)
+		})
+		if err != nil {
+			a.innerMu.Lock()
+			if a.callerGoneDrainErr == nil {
+				a.callerGoneDrainErr = err
+			}
+			a.innerMu.Unlock()
+		}
+	}
+}
+
+// readCallerGoneInner claims the single receive slot and performs the
+// caller-gone evidence read bounded by the observer's 1 s window. It reports
+// whether it owned the provider read and how many usage frames it captured.
+func (a *attemptSession) readCallerGoneInner(ctx context.Context, deadline time.Time) (bool, int, error) {
+	if a == nil || !a.recvMu.TryLock() {
+		return false, 0, nil
+	}
+	defer a.recvMu.Unlock()
+	inner := a.loadInner()
+	if inner == nil {
+		return false, 0, nil
+	}
+	captured, err := a.drainProviderEvidenceLocked(ctx, deadline, inner)
+	return true, captured, err
+}
+
 type attemptLifecycleHandle struct {
 	session *attemptSession
 }
@@ -817,9 +880,9 @@ func (a *attemptSession) cancelViaLifecycle(ctx context.Context, cause aipapi.Ca
 	return a.terminalizeForCancel(ctx, cause, a.defaultCommand, a.releaseKind, a.defaultLegOutcome).Cancellation
 }
 
-func (a *attemptSession) terminalizeForClose(cmd sdkterminal.Command, relKind usagelimit.ReleaseKind, legOutcome usageevidence.LegOutcome) {
+func (a *attemptSession) terminalizeForClose(cmd sdkterminal.Command, relKind usagelimit.ReleaseKind, legOutcome usageevidence.LegOutcome) error {
 	if a == nil {
-		return
+		return nil
 	}
 	if cmd == "" {
 		cmd = a.defaultCommand
@@ -836,7 +899,7 @@ func (a *attemptSession) terminalizeForClose(cmd sdkterminal.Command, relKind us
 			legOutcome = usageevidence.LegOutcomeCanceled
 		}
 	}
-	a.TerminalizeAttempt(context.Background(), IntentCancellation, attemptEvidence{
+	return a.TerminalizeAttempt(context.Background(), IntentCancellation, attemptEvidence{
 		Command:       cmd,
 		ReleaseKind:   relKind,
 		LegOutcome:    legOutcome,
@@ -847,7 +910,7 @@ func (a *attemptSession) terminalizeForClose(cmd sdkterminal.Command, relKind us
 		TraceID:       a.traceID,
 		ALegID:        a.bleg.ALegID,
 		StartedAt:     a.accountingStartedAt(),
-	})
+	}).Cancellation.Err
 }
 
 func (a *attemptSession) closeViaLifecycle() error {
@@ -855,8 +918,7 @@ func (a *attemptSession) closeViaLifecycle() error {
 		a.forceCloseOnce.Do(func() { close(a.forceClose) })
 		return nil
 	}
-	a.terminalizeForClose(a.defaultCommand, a.releaseKind, a.defaultLegOutcome)
-	return nil
+	return a.terminalizeForClose(a.defaultCommand, a.releaseKind, a.defaultLegOutcome)
 }
 
 func (h *attemptLifecycleHandle) Cancel(ctx context.Context, cause aipapi.CancelCause) aipapi.CancelResult {
@@ -1041,6 +1103,11 @@ type readyAttempt struct {
 	defaultReleaseKind  usagelimit.ReleaseKind
 	defaultCommand      sdkterminal.Command
 	defaultLegOutcome   usageevidence.LegOutcome
+	// observedUsage is provider usage this attempt already read before
+	// publication. Abort cleanup carries it as terminal evidence; a published
+	// attempt replays its buffered events through the normal receive path and
+	// ignores the field.
+	observedUsage aipapi.Event
 }
 
 func newReadyAttempt(session *attemptSession, pending pendingSelectionEffects) *readyAttempt {
@@ -1198,6 +1265,16 @@ func (r *readyAttempt) Prepare(ctx context.Context, facts recvTurnFacts, p *resp
 	r.state = readyStatePreparing
 	r.mu.Unlock()
 
+	completed := false
+	defer func() {
+		if !completed {
+			r.mu.Lock()
+			r.opInFlight = false
+			cond.Broadcast()
+			r.mu.Unlock()
+		}
+	}()
+
 	// 1. Immediate sideband evidence consumption outside mutex
 	sess.drainSidebandEvidence(ctx, facts, p)
 
@@ -1205,6 +1282,7 @@ func (r *readyAttempt) Prepare(ctx context.Context, facts recvTurnFacts, p *resp
 	pCtx := facts.projectContext(ctx, p.log)
 	views, viewsOK := facts.viewsFor(pCtx)
 	err := p.openFinalStreamObservation(pCtx, facts, sess, views, viewsOK, committed)
+	completed = true
 
 	r.mu.Lock()
 	r.opInFlight = false
@@ -1324,6 +1402,18 @@ func (r *readyAttempt) lifecycleHandle() leglifecycle.BLegAttempt {
 		return nil
 	}
 	return &readyLifecycleHandle{ready: r}
+}
+
+// setObservedUsage records provider usage this attempt already read before
+// publication, so an abort that never replays the buffered events still
+// terminalizes with the money the provider charged.
+func (r *readyAttempt) setObservedUsage(usage aipapi.Event) {
+	if r == nil || usage.Kind == "" {
+		return
+	}
+	r.mu.Lock()
+	r.observedUsage = usage
+	r.mu.Unlock()
 }
 
 func (r *readyAttempt) setDefaultEvidence(releaseKind usagelimit.ReleaseKind, cmd sdkterminal.Command, legOutcome usageevidence.LegOutcome) {
@@ -1491,7 +1581,7 @@ func (r *readyAttempt) closeViaLifecycle() error {
 			r.mu.Unlock()
 
 			if sess != nil {
-				r.terminalizeSessionForClose(sess, cmd, relKind, legOutcome)
+				return sess.terminalizeForClose(cmd, relKind, legOutcome)
 			}
 			return nil
 		}
@@ -1513,18 +1603,9 @@ func (r *readyAttempt) closeViaLifecycle() error {
 	r.mu.Unlock()
 
 	if sess != nil {
-		r.terminalizeSessionForClose(sess, cmd, relKind, legOutcome)
+		return sess.terminalizeForClose(cmd, relKind, legOutcome)
 	}
 	return nil
-}
-
-func (r *readyAttempt) terminalizeSessionForClose(
-	sess *attemptSession,
-	cmd sdkterminal.Command,
-	relKind usagelimit.ReleaseKind,
-	legOutcome usageevidence.LegOutcome,
-) {
-	sess.terminalizeForClose(cmd, relKind, legOutcome)
 }
 
 func (r *readyAttempt) DisposeWithEvidence(ctx context.Context, intent attemptTerminalIntent, evidence attemptEvidence) {
@@ -1610,6 +1691,13 @@ func (r *readyAttempt) Dispose(ctx context.Context, err error) {
 		ctx = context.Background()
 	}
 	r.mu.Lock()
+	// A raced attempt may have read provider usage before it was published.
+	// Abort cleanup must carry that money; the legal "nothing observed" carrier
+	// is the empty shell, never an invented amount.
+	usage := r.observedUsage
+	if usage.Kind == "" {
+		usage = emptyOperatorUsageShell()
+	}
 	if r.state == readyStateConsumed || r.state == readyStateDisposed {
 		cond := r.getCond()
 		for r.opInFlight {
@@ -1661,7 +1749,7 @@ func (r *readyAttempt) Dispose(ctx context.Context, err error) {
 					ReleaseKind:   rel,
 					ObsOutcome:    obsOutcome,
 					RecordOutcome: recOutcome,
-					Usage:         emptyOperatorUsageShell(),
+					Usage:         usage,
 					Err:           err,
 					RecordReason:  err.Error(),
 					TraceID:       sess.traceID,
@@ -1717,7 +1805,7 @@ func (r *readyAttempt) Dispose(ctx context.Context, err error) {
 			ReleaseKind:   rel,
 			ObsOutcome:    obsOutcome,
 			RecordOutcome: recOutcome,
-			Usage:         emptyOperatorUsageShell(),
+			Usage:         usage,
 			Err:           err,
 			RecordReason:  err.Error(),
 			TraceID:       sess.traceID,
@@ -1794,6 +1882,7 @@ type attemptEvidence struct {
 	// the abandoning caller otherwise.
 	DeferFinalStreamObservation bool
 	AuthorityPrepare            func(context.Context) (usageEv aipapi.Event, authorityEv aipapi.Event, ok bool, err error)
+	ProviderAnswerClass         usageevidence.ProviderAnswerClass
 	CancelCause                 *aipapi.CancelCause
 }
 
@@ -1854,21 +1943,88 @@ func (a *attemptSession) terminalizeEarlyCancellation(ctx context.Context, facts
 	a.TerminalizeAttempt(ctx, IntentCancellation, ev)
 }
 
-func (a *attemptSession) TerminalizeAttempt(ctx context.Context, intent attemptTerminalIntent, evidence attemptEvidence) attemptTerminalResult {
+func (a *attemptSession) cleanupAttemptStream(ctx context.Context, intent attemptTerminalIntent, cmd sdkterminal.Command, evidence attemptEvidence, cause aipapi.CancelCause, requested bool) (aipapi.CancelResult, error) {
+	evidenceErr := safety.Call(safety.BoundaryWorker, "caller_gone_evidence_join", func() error {
+		return a.joinCancellationEvidenceBeforeClose(intent)
+	})
+	a.innerMu.Lock()
+	evidenceErr = joinAttemptCleanupError(evidenceErr, a.callerGoneDrainErr)
+	a.innerMu.Unlock()
+
+	inner := a.takeInner()
+	result := aipapi.CancelResult{Mode: aipapi.CancelModeNone}
+	if inner == nil || a.streamDisposed {
+		if requested {
+			evidenceErr = joinAttemptCleanupError(evidenceErr, a.observeAttemptCancellation(ctx, evidence, cause, result, nil, true))
+		}
+		evidenceErr = joinAttemptCleanupError(evidenceErr, a.drainStreamUsageEvidence(inner))
+		result.Err = evidenceErr
+		return result, a.logAttemptEvidenceDrainFailure(ctx, evidenceErr)
+	}
+
+	evidenceErr = joinAttemptCleanupError(evidenceErr, a.drainStreamUsageEvidence(inner))
+	closeInner := func() error {
+		return safety.Call(safety.BoundaryBackend, "backend_stream_close", inner.Close)
+	}
+	shouldCancel := intent != IntentSuccess || cause.Kind != ""
+	var closeErr, telemetryErr error
+	if shouldCancel {
+		if cause.Kind == "" {
+			cause = aipapi.CancelCause{Kind: aipapi.CancelContextDone}
+		}
+		result, closeErr = leglifecycle.BoundedCancelAndClose(ctx, defaultAuthorityCleanupTimeout,
+			func(cancelCtx context.Context) aipapi.CancelResult {
+				return a.cancelAttemptStream(cancelCtx, cmd, cause, inner)
+			}, closeInner, a.forceClose)
+		telemetryErr = a.observeAttemptCancellation(ctx, evidence, cause, result, inner, requested)
+		evidenceErr = joinAttemptCleanupError(evidenceErr, a.drainStreamUsageEvidence(inner))
+	} else {
+		closeErr = closeInner()
+	}
+	evidenceErr = joinAttemptCleanupError(evidenceErr, a.drainStreamUsageEvidence(inner))
+
+	// Sideband capture is best effort for the terminal transition but its
+	// failure must still be observable and reach the cancellation caller.
+	terminalErr := joinAttemptCleanupError(telemetryErr, a.logAttemptEvidenceDrainFailure(ctx, evidenceErr))
+	if result.Err != nil && (!errors.Is(result.Err, context.Canceled) || backendReceivePanic(result.Err)) {
+		terminalErr = joinAttemptCleanupError(result.Err, terminalErr)
+	}
+	result.Err = joinAttemptCleanupError(result.Err, joinAttemptCleanupError(evidenceErr, telemetryErr))
+	if closeErr != nil && !errors.Is(closeErr, context.Canceled) {
+		result.Err = joinAttemptCleanupError(result.Err, closeErr)
+		if pe, ok := errors.AsType[*safety.PanicError](closeErr); ok {
+			logErr := safety.Call(safety.BoundaryWorker, "backend_stream_close_diagnostic", func() error {
+				a.logAttemptClosePanic(ctx, evidence, pe)
+				return nil
+			})
+			terminalErr = joinAttemptCleanupError(terminalErr, logErr)
+			// A successful response has already completed at the provider.
+			// Report cleanup failure without retracting that response.
+			if !shouldCancel {
+				return result, terminalErr
+			}
+		}
+		terminalErr = joinAttemptCleanupError(terminalErr, fmt.Errorf("runtime: failed to close inner stream: %w", closeErr))
+	}
+	return result, terminalErr
+}
+
+func (a *attemptSession) TerminalizeAttempt(ctx context.Context, intent attemptTerminalIntent, evidence attemptEvidence) (result attemptTerminalResult) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if a == nil {
 		return attemptTerminalResult{Result: coreterm.Result{Err: sdkterminal.ErrInvalid}}
 	}
-	// Every terminal exit, including a competing claim or an invalid owner,
-	// must release the attempt-owned evidence; otherwise a construction/close
-	// failure can leave it available to a replacement invocation.
+	effectsRan := false
 	defer func() {
-		_, _ = a.billingEvidenceDrain()
-		_, _ = a.economicEvidenceDrain()
-		_ = a.drainLocalBoundaryObservations(time.Now().UTC())
-		_ = a.flushEconomicCheckpointsAtTerminal(ctx)
+		// An invalid or competing claim can still own attempt-local evidence.
+		if !effectsRan {
+			if err := a.finishAttemptCleanup(ctx); err != nil {
+				result.Result.Err = joinAttemptCleanupError(result.Result.Err, err)
+				result.Cancellation.Err = joinAttemptCleanupError(result.Cancellation.Err, err)
+			}
+		}
 	}()
 	if a.terminal == nil {
 		return attemptTerminalResult{Result: coreterm.Result{Err: sdkterminal.ErrInvalid}}
@@ -1886,89 +2042,26 @@ func (a *attemptSession) TerminalizeAttempt(ctx context.Context, intent attemptT
 			return *evidence.Snapshot
 		}
 		return coreterm.NewAccumulatorSnapshot(nil, false)
-	}, func(cctx context.Context, out coreterm.Outcome) error {
-		// Every terminal callback owns the attempt accumulator. The normal leg
-		// append path drains it below; this defer also covers legacy callbacks,
-		// missing call identities, and a duplicate terminal callback that cannot
-		// claim a second leg record.
-		defer func() {
-			_, _ = a.billingEvidenceDrain()
-			_, _ = a.economicEvidenceDrain()
-		}()
-		var errorsList []error
-		innerStream := a.takeInner()
+	}, func(cctx context.Context, out coreterm.Outcome) (effectErr error) {
+		effectsRan = true
 		var cancelRes aipapi.CancelResult
+		defer func() {
+			cleanupErr := a.finishAttemptCleanup(cctx)
+			cancelRes.Err = joinAttemptCleanupError(cancelRes.Err, cleanupErr)
+			effectErr = joinAttemptCleanupError(effectErr, cleanupErr)
+			a.innerMu.Lock()
+			a.cancelResult = cancelRes
+			a.innerMu.Unlock()
+		}()
+
 		contextsCanceled := errors.Is(evidence.Err, context.Canceled) || errors.Is(cctx.Err(), context.Canceled) || errors.Is(ctx.Err(), context.Canceled)
 		isCancel, cause := deriveAttemptCancellation(intent, evidence, a.pendingCancelCause.Load(), contextsCanceled)
-
-		// 2. Cancel/close when intent requires.
-		if innerStream != nil && !a.streamDisposed {
-			a.drainStreamUsageEvidence(innerStream)
-			closeInner := func() error {
-				return safety.Call(safety.BoundaryBackend, "backend_stream_close", func() error { return innerStream.Close() })
-			}
-			shouldCancel := (intent != IntentSuccess) || cause.Kind != ""
-			var closeErr error
-			if shouldCancel {
-				if cause.Kind == "" {
-					cause = aipapi.CancelCause{Kind: aipapi.CancelContextDone}
-				}
-				cancelRes, closeErr = leglifecycle.BoundedCancelAndClose(cctx, defaultAuthorityCleanupTimeout,
-					func(cancelCtx context.Context) aipapi.CancelResult {
-						var result aipapi.CancelResult
-						_ = safety.Call(safety.BoundaryBackend, "backend_stream_cancel", func() error {
-							result = innerStream.Cancel(cancelCtx, cause)
-							return nil
-						})
-						return result
-					},
-					closeInner,
-					a.forceClose,
-				)
-				if cancelRes.Err != nil && !errors.Is(cancelRes.Err, context.Canceled) {
-					errorsList = append(errorsList, cancelRes.Err)
-				}
-				termObs := a.recordCancellationTelemetry(cause, cancelRes, innerStream, isCancel)
-				a.logAttemptCanceled(cctx, evidence, termObs)
-				a.drainStreamUsageEvidence(innerStream)
-			} else {
-				closeErr = closeInner()
-			}
-			if closeErr != nil {
-				if pe, ok := errors.AsType[*safety.PanicError](closeErr); ok {
-					// Isolate close panic, log at debug, do not fail terminal effect
-					if a.finalStreamObs != nil && a.finalStreamObs.Log != nil {
-						traceID := strings.TrimSpace(evidence.TraceID)
-						if traceID == "" {
-							traceID = strings.TrimSpace(a.traceID)
-						}
-						aLegID := strings.TrimSpace(evidence.ALegID)
-						if aLegID == "" {
-							aLegID = strings.TrimSpace(a.bleg.ALegID)
-						}
-						logCtx := diag.EnsureCallDiag(cctx, traceID, aLegID)
-						attrs := diag.IsolatedCrashAttrs(logCtx, pe, diag.CrashAttrOpts{
-							AttrOpts:   diag.AttrOpts{CallID: traceID, BLegID: a.bleg.BLegID},
-							AttemptSeq: int(a.bleg.Seq),
-						})
-						attrs = diag.AppendIsolatedCrashStack(attrs, pe)
-						a.finalStreamObs.Log.LogAttrs(logCtx, slog.LevelError, "isolated_panic_backend_stream_close", attrs...)
-					}
-				} else if !errors.Is(closeErr, context.Canceled) {
-					errorsList = append(errorsList, fmt.Errorf("runtime: failed to close inner stream: %w", closeErr))
-				}
-			}
-			a.drainStreamUsageEvidence(innerStream)
-		} else if isCancel {
-			termObs := a.recordCancellationTelemetry(cause, cancelRes, nil, isCancel)
-			a.logAttemptCanceled(cctx, evidence, termObs)
-		} else if innerStream != nil {
-			a.drainStreamUsageEvidence(innerStream)
+		var cleanupErr error
+		cancelRes, cleanupErr = a.cleanupAttemptStream(cctx, intent, cmd, evidence, cause, isCancel)
+		var errorsList []error
+		if cleanupErr != nil {
+			errorsList = append(errorsList, cleanupErr)
 		}
-
-		a.innerMu.Lock()
-		a.cancelResult = cancelRes
-		a.innerMu.Unlock()
 
 		// 3. Pre-terminal preparation (AuthorityPrepare / token accounting).
 		var preparedUsageEv aipapi.Event
@@ -2165,10 +2258,7 @@ func (a *attemptSession) TerminalizeAttempt(ctx context.Context, intent attemptT
 					}
 					billingState.noteLegTimes(started, finished)
 				}
-				surfaced := usageevidence.SurfacedNo
-				if cmd == sdkterminal.CommandNormalFinish || evidence.Committed {
-					surfaced = usageevidence.SurfacedYes
-				}
+				surfaced := billingLegSurfacedState(cmd, evidence.Committed, a.cand)
 				recordRequired := a.billingLegRecordRequired()
 				var localObservations []metering.Observation
 				if recordRequired {
@@ -2244,6 +2334,11 @@ func (a *attemptSession) TerminalizeAttempt(ctx context.Context, intent attemptT
 					operatorRateRef:           opRef,
 					workload:                  workload,
 				})
+				// The provider-answer fact is only durable for a pre-output
+				// failure. An open failure carries it explicitly (its rollback
+				// evidence has no raw error); a stream failure derives it from
+				// the adapter error.
+				legRecord.ProviderAnswerClass = terminalProviderAnswerClass(evidence, legRecord)
 				if a.observeBillingLeg != nil {
 					a.observeBillingLeg(cctx, legRecord)
 				}

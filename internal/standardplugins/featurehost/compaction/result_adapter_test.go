@@ -29,7 +29,8 @@ func TestCompactionContinuityResultAdapterUsesCapturedParentForValidateAndCommit
 	if parentBinding == "" || parentBinding == child.Binding() {
 		t.Fatal("parent and private child must have distinct bindings")
 	}
-	if _, err := coordinator.Capture(context.Background(), parent); err != nil {
+	captured, err := coordinator.CaptureBranch(t.Context(), parent)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := coordinator.CommitCapsule(context.Background(), parent, 0, []byte(`{"schema_version":1}`), [32]byte{1}, "source-1"); err != nil {
@@ -40,7 +41,7 @@ func TestCompactionContinuityResultAdapterUsesCapturedParentForValidateAndCommit
 		t.Fatal(err)
 	}
 
-	adapter, err := NewCompactionContinuityResultAdapter(coordinator, parent)
+	adapter, err := NewCompactionContinuityResultAdapter(coordinator, captured)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,14 +95,10 @@ func TestCompactionContinuityResultAdapterUsesCapturedParentForValidateAndCommit
 func TestCompactionContinuityResultAdapterRejectsInvalidCapturedParent(t *testing.T) {
 	t.Parallel()
 
-	key, err := state.NewBranchKey("session-result-invalid", "a-parent", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := NewCompactionContinuityResultAdapter(nil, key); err == nil {
+	if _, err := NewCompactionContinuityResultAdapter(nil, state.CapturedBranch{}); err == nil {
 		t.Fatal("nil coordinator must be rejected")
 	}
-	if _, err := NewCompactionContinuityResultAdapter(&state.BranchCoordinator{}, state.BranchKey{}); err == nil {
+	if _, err := NewCompactionContinuityResultAdapter(&state.BranchCoordinator{}, state.CapturedBranch{}); err == nil {
 		t.Fatal("invalid parent key must be rejected")
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/snapshotgen"
@@ -310,6 +311,86 @@ type intentStoreAdapter struct{ *controllableAmbiguousStore }
 func (a intentStoreAdapter) AppendIntent(ctx context.Context, rec terminalwork.WorkRecord) error {
 	_, err := a.AppendIntentOutcome(ctx, rec)
 	return err
+}
+
+func TestAmbiguousAppend_AppendAndLookupPanicsPreservePin(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		backing, err := workstore.NewMemoryStore(workstore.MemoryConfig{StoreID: "panic-handoff"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		store := &controllableAmbiguousStore{inner: backing}
+		finishAppend := make(chan struct{})
+		resumeAppend := sync.OnceFunc(func() { close(finishAppend) })
+		defer resumeAppend()
+		store.setAppend(func(ctx context.Context, rec terminalwork.WorkRecord) (terminalwork.AppendIntentOutcome, error) {
+			if store.appendCalls.Load() == 1 {
+				if _, err := backing.AppendIntentOutcome(ctx, rec); err != nil {
+					return terminalwork.AppendIntentOutcome{}, err
+				}
+				<-finishAppend
+			}
+			if store.appendCalls.Load() <= 2 {
+				panic("append interrupted")
+			}
+			return backing.AppendIntentOutcome(ctx, rec)
+		})
+		store.setLookup(func(ctx context.Context, workID string) (terminalwork.WorkRecord, bool, error) {
+			if store.lookupCalls.Load() <= 2 {
+				panic("lookup interrupted")
+			}
+			return backing.LookupIntent(ctx, workID)
+		})
+		promoted := make(chan error, 1)
+		store.setPromote(func(ctx context.Context, cmd terminalwork.PromotePendingCommand) error {
+			err := backing.PromotePending(ctx, cmd)
+			promoted <- err
+			return err
+		})
+
+		pins := app.NewGenerationPinTracker()
+		reconciler := newTestReconciler(t, store, pins, app.AmbiguousAppendReconcilerConfig{Capacity: 1})
+		pin := &countingPin{}
+		ctx := genpin.WithRetainer(t.Context(), &staticRetainer{inst: "inst-a", id: "7", pin: pin})
+		svc := app.NewIntentService(intentStoreAdapter{store}, app.IntentServiceConfig{Pins: pins, AmbiguousHandoff: reconciler})
+		accepted := make(chan error, 1)
+		go func() {
+			_, err := svc.TryAcceptLeaseSetReleaseWithOwnership(ctx, app.LeaseSetReleaseInput{RequestID: "req-panic-handoff", LeaseSetID: "set-1"})
+			accepted <- err
+		}()
+		synctest.Wait()
+		shutdown := make(chan error, 1)
+		go func() { shutdown <- reconciler.Shutdown(t.Context()) }()
+		synctest.Wait()
+		select {
+		case err := <-shutdown:
+			t.Fatalf("shutdown missed the in-flight reserved append: %v", err)
+		default:
+		}
+		resumeAppend()
+		if err := <-accepted; !errors.Is(err, app.ErrDurablePending) {
+			t.Fatalf("ambiguous append did not transfer ownership during shutdown: %v", err)
+		}
+
+		synctest.Wait()
+		if pending, releases := reconciler.Pending(), pin.releases.Load(); pending != 1 || releases != 0 {
+			t.Fatalf("worker lost pin after retry panic: pending=%d releases=%d", pending, releases)
+		}
+		select {
+		case err := <-promoted:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("reconciler did not retry and promote the intent")
+		}
+		if err := <-shutdown; err != nil {
+			t.Fatal(err)
+		}
+		if pins.Len() != 1 || reconciler.Pending() != 0 || pin.releases.Load() != 0 {
+			t.Fatalf("reconciled pin ownership is inconsistent: tracked=%d pending=%d releases=%d", pins.Len(), reconciler.Pending(), pin.releases.Load())
+		}
+	})
 }
 
 func TestAmbiguousAppend_RequestCancelAfterHandoffContinues(t *testing.T) {

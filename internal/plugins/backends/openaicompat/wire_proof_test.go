@@ -644,6 +644,43 @@ func TestOpenWire_NoAuthCompatibleBackendSucceedsWithoutAuthorizationHeader(t *t
 	}
 }
 
+func TestCompoundSupportRequiresIndependentWireCapabilityProof(t *testing.T) {
+	t.Parallel()
+	spec := openaicompat.BackendSpec{ID: "compat", Flavor: openaicompat.FlavorResponses}
+	be := execbackend.Backend{
+		Caps: openaicompat.HostedCaps(),
+		ResolveSupport: func(context.Context, aipapi.Call, routing.AttemptCandidate) execbackend.SupportObservation {
+			t.Fatal("wire proof cannot call the compound resolver")
+			return execbackend.SupportObservation{}
+		},
+	}
+	cand := routing.AttemptCandidate{Primary: routing.Primary{Backend: "compat", Model: "gpt-4o"}}
+	req := makeValidResponsesWireRequestFacts("gpt-4o", "gpt-4o", largebody.NewNoRewrite())
+	dom := makeValidResponsesWireDomainFacts(false, []string{"gpt-4o"})
+	guarded := openaicompat.AttachWireProofForTest(be, spec, nil, nil)
+	if got := execbackend.EffectiveWireRequestSupport(t.Context(), guarded, req, cand); !got.Compatible {
+		t.Fatalf("without required capabilities the declaration must not blanket-refuse wire: %+v", got)
+	}
+	req.RequiredCapabilities = []aipapi.Capability{aipapi.CapabilityStreaming}
+	dom.RequiredCapabilities = req.RequiredCapabilities
+	if got := execbackend.EffectiveWireRequestSupport(t.Context(), guarded, req, cand); got.Compatible || got.Reason != largebody.WireSupportReasonCapabilityUnsupported {
+		t.Errorf("request without pure proof = %+v, want capability refusal", got)
+	}
+	if got := execbackend.EffectiveWireDomainSupport(t.Context(), guarded, dom); got.Compatible || got.Reason != largebody.WireSupportReasonCapabilityUnsupported {
+		t.Errorf("domain without pure proof = %+v, want capability refusal", got)
+	}
+	be.ResolveWireCaps = func(context.Context, routing.AttemptCandidate) aipapi.BackendCaps {
+		return aipapi.NewBackendCaps(aipapi.CapabilityStreaming)
+	}
+	proven := openaicompat.AttachWireProofForTest(be, spec, nil, nil)
+	if got := execbackend.EffectiveWireRequestSupport(t.Context(), proven, req, cand); !got.Compatible {
+		t.Errorf("independently proven request declined: %+v", got)
+	}
+	if got := execbackend.EffectiveWireDomainSupport(t.Context(), proven, dom); !got.Compatible {
+		t.Errorf("independently proven domain declined: %+v", got)
+	}
+}
+
 func TestCallDependentResolverDeclinesWireExecution(t *testing.T) {
 	t.Parallel()
 

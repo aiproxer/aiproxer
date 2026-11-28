@@ -34,6 +34,13 @@ func BuildWithBilling(ctx context.Context, opts Options, binding sdkbilling.Bind
 		prod.BillingExposureAdmission = admission
 		prod.BillingTerminalUsageSink = sink
 		prod.BillingIdentity = identity
+		// The binding's optional FS1 attempt-control attachment reaches the
+		// executor through the existing production port unchanged (same type
+		// identity, no conversion). A binding without the attachment leaves the
+		// port at its stock nil value: no prepared send, no error.
+		if control := adapter.AttemptControl(); control != nil {
+			prod.BillingAttemptControl = control
+		}
 		// The binding's optional maintenance attachment feeds the existing
 		// production maintenance port unchanged (same type identity, no
 		// conversion). A binding without the attachment leaves the port at its
@@ -41,6 +48,12 @@ func BuildWithBilling(ctx context.Context, opts Options, binding sdkbilling.Bind
 		if maintenance := adapter.MaintenanceObserver(); maintenance != nil {
 			prod.MaintenanceAccounting = maintenance
 		}
+		// The binding's optional prepared-send economic profile reaches exactly
+		// the backend instance it names, so that instance's factory can publish
+		// the prepared-send accounting contract. A binding without the
+		// attachment leaves the port nil: every backend keeps its legacy
+		// constructor and the ordinary Build path never sets it at all.
+		prod.BillingPreparedSendProfile = binding.PreparedSendProfile.Clone()
 		return nil
 	})
 }
@@ -69,6 +82,9 @@ func buildCommon(ctx context.Context, opts Options, implyBilling bool, apply fun
 		logOut = io.Discard
 	}
 	prod := stockProduction(opts, norm)
+	if err := attachNativeRoutes(&prod, opts.NativeRoutes, opts.NativeEnrollment, norm.EnterpriseCapabilities); err != nil {
+		return nil, err
+	}
 	if apply != nil {
 		if err := apply(&prod); err != nil {
 			return nil, err

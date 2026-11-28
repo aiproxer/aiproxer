@@ -20,6 +20,7 @@ func RouteDescriptors(ownerID string) ([]RouteDescriptor, error) {
 		{MountPattern: "/v1beta1/", Claim: httpcontract.RouteClaim{OwnerID: ownerID, Method: http.MethodPost, Path: "/v1beta1/", Kind: "gemini_generate"}},
 	}
 	for i := range descriptors {
+		descriptors[i].Claim.ServePattern = descriptors[i].MountPattern
 		normalized, err := descriptors[i].Claim.NormalizedClaim()
 		if err != nil {
 			return nil, err

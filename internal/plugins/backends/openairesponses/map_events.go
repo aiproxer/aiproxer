@@ -10,6 +10,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/stream"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/openaiusage"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols/openairesponsestream"
+	"github.com/aiproxer/aiproxer/internal/plugins/backends/provideranswer"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/openai/openai-go/v3/packages/ssestream"
 	"github.com/openai/openai-go/v3/responses"
@@ -27,18 +28,24 @@ type sdkStream struct {
 
 	sdk *ssestream.Stream[responses.ResponseStreamEventUnion]
 
-	pending stream.PendingEventQueue
-	mapper  *openairesponsestream.Mapper
-	closed  bool
+	pending           stream.PendingEventQueue
+	mapper            *openairesponsestream.Mapper
+	closed            bool
+	observeCompletion bool
 	*coremetering.ProviderEvidenceBuffer
 }
 
 func NewSDKStream(s *ssestream.Stream[responses.ResponseStreamEventUnion], maxPending int) aipapi.ManagedEventStream {
+	return newSDKStream(s, maxPending, false)
+}
+
+func newSDKStream(s *ssestream.Stream[responses.ResponseStreamEventUnion], maxPending int, observeCompletion bool) aipapi.ManagedEventStream {
 	if s == nil {
 		return aipapi.NewFixedEventStream(nil)
 	}
 	st := &sdkStream{
 		sdk:                    s,
+		observeCompletion:      observeCompletion,
 		pending:                stream.NewPendingEventQueue(maxPending),
 		ProviderEvidenceBuffer: coremetering.NewProviderEvidenceBuffer(),
 	}
@@ -61,11 +68,16 @@ func (s *sdkStream) Recv(ctx context.Context) (aipapi.Event, error) {
 		Read: func() (responses.ResponseStreamEventUnion, bool, error) {
 			if !s.sdk.Next() {
 				if err := s.sdk.Err(); err != nil {
-					return responses.ResponseStreamEventUnion{}, false, fmt.Errorf("openai-responses: recv stream: %w", err)
+					return responses.ResponseStreamEventUnion{}, false, fmt.Errorf("openai-responses: recv stream: %w", provideranswer.FromOpenAISDK(err))
 				}
 				return responses.ResponseStreamEventUnion{}, false, nil
 			}
-			return s.sdk.Current(), true, nil
+			current := s.sdk.Current()
+			if s.observeCompletion && (current.Type == "response.completed" || current.Type == "response.incomplete") {
+				s.observeCompletion = false
+				observeInputTransformations(ctx, current.Response)
+			}
+			return current, true, nil
 		},
 		Handle: s.handleUnion,
 		OnEOF: func() (bool, error) {
@@ -137,6 +149,8 @@ func (s *sdkStream) handleUnion(cur responses.ResponseStreamEventUnion) error {
 		addEv := cur.AsResponseOutputItemAdded()
 		item := addEv.Item
 		switch item.Type {
+		case "custom_tool_call":
+			return m.CustomToolItemAdded(item.AsCustomToolCall(), addEv.OutputIndex)
 		case "function_call":
 			fc := item.AsFunctionCall()
 			return m.ToolCallAdded(openairesponsestream.ToolCallID(fc.ID, fc.CallID), fc.Name)
@@ -163,6 +177,15 @@ func (s *sdkStream) handleUnion(cur responses.ResponseStreamEventUnion) error {
 	case "response.reasoning_text.done":
 		ev := cur.AsResponseReasoningTextDone()
 		return m.ReasoningTextDone(ev.ItemID, ev.OutputIndex, ev.ContentIndex, ev.Text)
+	case "response.custom_tool_call_input.delta":
+		d := cur.AsResponseCustomToolCallInputDelta()
+		return m.CustomToolInputDelta(d.ItemID, d.OutputIndex, d.Delta)
+	case "response.custom_tool_call_input.done":
+		d := cur.AsResponseCustomToolCallInputDone()
+		if !d.JSON.Input.Valid() {
+			return fmt.Errorf("openai-responses: custom tool input done requires string input")
+		}
+		return m.CustomToolInputDone(d.ItemID, d.OutputIndex, d.Input)
 	case "response.function_call_arguments.delta":
 		d := cur.AsResponseFunctionCallArgumentsDelta()
 		id := openairesponsestream.ToolCallIDFromRaw(d.ItemID, d.RawJSON())
@@ -176,6 +199,8 @@ func (s *sdkStream) handleUnion(cur responses.ResponseStreamEventUnion) error {
 		doneEv := cur.AsResponseOutputItemDone()
 		item := doneEv.Item
 		switch item.Type {
+		case "custom_tool_call":
+			return m.CustomToolItemDone(item.AsCustomToolCall(), doneEv.OutputIndex)
 		case "function_call":
 			fc := item.AsFunctionCall()
 			return m.FinishToolCallArguments(openairesponsestream.ToolCallID(fc.ID, fc.CallID), fc.Name, fc.Arguments)

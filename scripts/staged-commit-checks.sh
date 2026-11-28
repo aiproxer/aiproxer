@@ -8,4 +8,5 @@ bash "$repo_root/scripts/check-change-size.sh" --staged
 bash "$repo_root/scripts/check-staged-secrets.sh"
 bash "$repo_root/scripts/check-local-specifics.sh" --staged
 bash "$repo_root/scripts/check-release-clean.sh" --staged
+bash "$repo_root/scripts/comment-advisory.sh" || echo 'Comment advisory unavailable; commit checks continue.' >&2
 bash "$repo_root/scripts/quality-gate.sh"

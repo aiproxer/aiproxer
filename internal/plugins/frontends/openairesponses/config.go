@@ -9,5 +9,5 @@ import (
 type Config = frontendconfig.Config
 
 func DecodeConfig(n yaml.Node) (Config, error) {
-	return frontendconfig.DecodeWithToolNamespacePolicy(n, ID)
+	return frontendconfig.DecodeOpenAIResponses(n, ID)
 }

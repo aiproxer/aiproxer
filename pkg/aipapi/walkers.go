@@ -72,6 +72,8 @@ func partsToContentParts(parts []Part) []ContentPart {
 		switch p.Kind {
 		case PartText:
 			out = append(out, ContentPart{Kind: ContentPartText, Text: p.Text})
+		case PartRefusal:
+			out = append(out, ContentPart{Kind: ContentPartRefusal, Refusal: p.Text})
 		case PartImageRef:
 			var ann *AnnotationPart
 			if len(p.Content) > 0 {

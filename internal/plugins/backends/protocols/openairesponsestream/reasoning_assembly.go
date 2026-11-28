@@ -90,6 +90,9 @@ func (m *Mapper) AbortReasoningAssembly() {
 // without response.completed. Streams with no reasoning drafts return nil. After a
 // successful completed reconcile, this is a no-op.
 func (m *Mapper) FinalizeOnEOF() error {
+	if err := m.finishCustomTools(); err != nil {
+		return err
+	}
 	if m.reasoningCompletedFinal {
 		return nil
 	}
@@ -395,6 +398,13 @@ func (m *Mapper) EmitCompletedOutputByIndex(resp responses.Response) error {
 			if err := emitOutputMediaFromMessage(m, item); err != nil {
 				return err
 			}
+		case "custom_tool_call":
+			if err := m.flushReasoningReady(); err != nil {
+				return err
+			}
+			if err := m.CustomToolItemDone(item.AsCustomToolCall(), int64(i)); err != nil {
+				return err
+			}
 		case "function_call":
 			if err := m.flushReasoningReady(); err != nil {
 				return err
@@ -404,6 +414,9 @@ func (m *Mapper) EmitCompletedOutputByIndex(resp responses.Response) error {
 				return err
 			}
 		}
+	}
+	if err := m.finishCustomTools(); err != nil {
+		return err
 	}
 	return m.finalizeCompletedReasoning()
 }

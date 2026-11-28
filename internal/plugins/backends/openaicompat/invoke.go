@@ -8,6 +8,7 @@ import (
 	legacybackend "github.com/aiproxer/aiproxer/internal/plugins/backends/openailegacy"
 	responsesbackend "github.com/aiproxer/aiproxer/internal/plugins/backends/openairesponses"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/openaiusage"
+	"github.com/aiproxer/aiproxer/internal/plugins/backends/provideranswer"
 	"github.com/aiproxer/aiproxer/internal/providerprofiles"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/openai/openai-go/v3"
@@ -41,13 +42,20 @@ func OpenChat(ctx context.Context, cli openai.Client, req InvokeRequest) (aipapi
 		opts = append(opts, option.WithJSONDel("stream_options"))
 		comp, err := cli.Chat.Completions.New(ctx, p, opts...)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", req.ProviderID, err)
+			return nil, wrapOpenError(req.ProviderID, err)
 		}
 		return openaiusage.NewProviderEvidenceStream(ChatCompletionEvents(*comp), "openai.chat.v2"), nil
 	}
 	// Empty TransportMode is the legacy default and maps to streaming.
 	raw := cli.Chat.Completions.NewStreaming(ctx, p, req.SDKOptions...)
 	return legacybackend.NewChatStream(raw, req.Call.MaxPendingWireEvents), nil
+}
+
+// wrapOpenError keeps the adapter/provider error chain intact while attaching
+// the neutral provider-answer fact when the provider returned an HTTP error
+// response instead of a completion.
+func wrapOpenError(providerID string, err error) error {
+	return fmt.Errorf("%s: %w", providerID, provideranswer.FromOpenAISDK(err))
 }
 
 func OpenResponses(ctx context.Context, cli openai.Client, req InvokeRequest) (aipapi.ManagedEventStream, error) {
@@ -72,11 +80,11 @@ func OpenResponses(ctx context.Context, cli openai.Client, req InvokeRequest) (a
 	if req.Call.Invocation.TransportMode == aipapi.TransportModeNonStreaming {
 		resp, err := cli.Responses.New(ctx, p, req.SDKOptions...)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", req.ProviderID, err)
+			return nil, wrapOpenError(req.ProviderID, err)
 		}
 		events, err := responsesbackend.CompletionEvents(*resp)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", req.ProviderID, err)
+			return nil, wrapOpenError(req.ProviderID, err)
 		}
 		return openaiusage.NewProviderEvidenceStream(events, "openai.responses.v2"), nil
 	}

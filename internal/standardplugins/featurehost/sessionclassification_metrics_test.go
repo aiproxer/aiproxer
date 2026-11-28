@@ -3,6 +3,7 @@ package featurehost
 import (
 	"context"
 	"log/slog"
+	"strings"
 	"testing"
 
 	featureclassification "github.com/aiproxer/aiproxer/internal/plugins/features/sessionclassification"
@@ -155,6 +156,9 @@ func TestSessionClassificationMetrics_EnabledGenerationPublishesOneBoundedObserv
 		t.Fatalf("store labels = %v, want the bounded load/miss observation recorded through the process observer", storeLabels)
 	}
 	for _, family := range families {
+		if !strings.HasPrefix(family.GetName(), "aip_session_classification_") {
+			continue
+		}
 		switch family.GetName() {
 		case "aip_session_classification_store_ready",
 			"aip_session_classification_evaluations_total",

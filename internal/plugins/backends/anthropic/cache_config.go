@@ -53,10 +53,10 @@ func invalidConfigBackend(err error) execbackend.Backend {
 }
 
 // cacheObservationHook adapts a provider-neutral stream observation into the
-// bounded controller target store. It is supplied only for automatic
-// enrollment; disabled enrollment leaves the hook nil so no observation is
-// issued.
-func cacheObservationHook(c *CacheController, ttl string) func(context.Context, anthropicmessages.CacheObservation) (promptcache.Observation, error) {
+// bounded controller target store using the directive actually sent on the
+// foreground attempt. It is supplied only for automatic enrollment; disabled
+// enrollment leaves the hook nil so no observation is issued.
+func cacheObservationHook(c *CacheController) func(context.Context, anthropicmessages.CacheObservation) (promptcache.Observation, error) {
 	if c == nil {
 		return nil
 	}
@@ -67,7 +67,7 @@ func cacheObservationHook(c *CacheController, ttl string) func(context.Context, 
 			BackendInstanceID: in.Lineage.BackendInstanceID,
 			Model:             in.Model,
 			Renewal:           in.Renewal,
-			TTL:               ttl,
+			TTL:               in.TTL,
 			Evidence:          in.Evidence,
 		}, in.ObservedAt)
 	}

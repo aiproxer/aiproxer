@@ -68,13 +68,13 @@ var closerAcquisitionOwnership = []ownershipEntry{
 		Notes:  "Connector plugin composition-owned cleanup handle captured before ledger/closer registration.",
 	},
 	{
-		Symbol: "build_model.go:buildBackends:acq#1:assign:wrapped.Close=inst.Close#0",
+		Symbol: "build_model.go:buildBackends:acq#2:assign:wrapped.Close=inst.Close#0",
 		Class:  ownershipGeneration,
 		Source: "build_model.go → buildBackends",
 		Notes:  "Canonical BackendInstance.Close when no ledger; ledger path registers AddClose and clears wrapped.Close.",
 	},
 	{
-		Symbol: "build_model.go:buildBackends:acq#2:append(nilLedgerRollback, inst.Close)#0",
+		Symbol: "build_model.go:buildBackends:acq#1:append(nilLedgerRollback, inst.Close)#0",
 		Class:  ownershipGeneration,
 		Source: "build_model.go → buildBackends nilLedgerRollback",
 		Notes:  "Nil-ledger partial-build rollback bag for BackendInstance.Close; ledger path uses AddClose instead.",
@@ -90,18 +90,6 @@ var closerAcquisitionOwnership = []ownershipEntry{
 		Class:  ownershipProcess,
 		Source: "control_plane.go → buildControlPlaneStore",
 		Notes:  "Direct Close method-value acquisition for control-plane store.",
-	},
-	{
-		Symbol: "modelcatalog_attach.go:startModelCatalog:acq#0:literal(closers,#0,func:cat.Close|closeCatalogHTTP)#0",
-		Class:  ownershipGeneration,
-		Source: "modelcatalog_attach.go → startModelCatalog",
-		Notes:  "Candidate catalog Close + HTTP idle cleanup via slice literal acquisition.",
-	},
-	{
-		Symbol: "modelcatalog_attach.go:startModelCatalog:acq#1:append(out.quiesceClosers, func:refreshCleanup)#0",
-		Class:  ownershipGeneration,
-		Source: "modelcatalog_attach.go → startModelCatalog",
-		Notes:  "Candidate catalog refresh cancel/wait registered distinctly for PhaseQuiesce.",
 	},
 }
 

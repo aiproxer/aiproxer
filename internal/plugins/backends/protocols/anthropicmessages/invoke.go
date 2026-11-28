@@ -10,6 +10,9 @@ import (
 	"github.com/anthropics/anthropic-sdk-go/packages/param"
 
 	"github.com/aiproxer/aiproxer/internal/core/routing"
+	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols"
+	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols/mediaurl"
+	"github.com/aiproxer/aiproxer/internal/plugins/protocols/appmetadata"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
@@ -53,19 +56,19 @@ func resolveModel(cand routing.AttemptCandidate, call aipapi.Call) string {
 	return ""
 }
 
-// ParamsForCall builds an Anthropic message create payload from a canonical call
-// using the default Anthropic behavior (no role normalization, no model
-// normalization). It is retained for callers and tests that exercise the shared
-// protocol directly; the runtime path uses paramsForCall.
+// ParamsForCall builds a canonical call into a native Anthropic Messages payload.
 func ParamsForCall(call *aipapi.Call, cand routing.AttemptCandidate) (anthropic.MessageNewParams, error) {
 	return paramsForCall(call, cand, false, nil)
 }
 
-// paramsForCall builds the wire payload, applying optional connector-specific
-// behavior: normalizeModel rewrites the resolved model (e.g. stripping a
-// provider namespace) and normalizeRoles coerces non-system/non-tool messages to
-// user for strict endpoints such as Alibaba Token Plan.
-func paramsForCall(call *aipapi.Call, cand routing.AttemptCandidate, normalizeRoles bool, normalizeModel func(string) string) (anthropic.MessageNewParams, error) {
+func paramsForCall(call *aipapi.Call, cand routing.AttemptCandidate, compatibleSystemPlacement bool, normalizeModel func(string) string) (anthropic.MessageNewParams, error) {
+	return paramsForCallWithOrdered(call, cand, compatibleSystemPlacement, normalizeModel, false)
+}
+
+// paramsForCallWithOrdered is the native-ordered path. The support flag is the
+// adapter fact rechecked at serialization; a carrier on an unsupported adapter
+// is a local error, never a silent strip.
+func paramsForCallWithOrdered(call *aipapi.Call, cand routing.AttemptCandidate, compatibleSystemPlacement bool, normalizeModel func(string) string, orderedSupport bool) (anthropic.MessageNewParams, error) {
 	if call == nil {
 		return anthropic.MessageNewParams{}, fmt.Errorf("anthropic: nil call")
 	}
@@ -77,28 +80,49 @@ func paramsForCall(call *aipapi.Call, cand routing.AttemptCandidate, normalizeRo
 		return anthropic.MessageNewParams{}, fmt.Errorf("anthropic: model is required (route candidate or %s extension)", extModelJSONKey)
 	}
 
-	maxTok := defaultMaxTokens
-	if call.Options.MaxOutputTokens != nil {
-		maxTok = int64(*call.Options.MaxOutputTokens)
+	marks, orderedPresent, err := resolveOrderedCacheMarks(call, orderedSupport)
+	if err != nil {
+		return anthropic.MessageNewParams{}, err
 	}
 
-	msgs, err := buildAnthropicMessagesWithRolePolicy(call, normalizeRoles)
+	messages := call.Messages
+	var leadingInstructions []string
+	if !orderedPresent {
+		if compatibleSystemPlacement {
+			messages, leadingInstructions, err = protocols.SplitLeadingSystemInstructions(call.Messages)
+		} else {
+			messages, leadingInstructions, err = protocols.SplitOpenAILeadingInstructions(call)
+		}
+		if err != nil {
+			return anthropic.MessageNewParams{}, err
+		}
+	}
+
+	msgs, err := buildAnthropicMessagesWithCache(messages, marks.messages, !compatibleSystemPlacement)
 	if err != nil {
 		return anthropic.MessageNewParams{}, fmt.Errorf("anthropic: build messages: %w", err)
 	}
 
 	p := anthropic.MessageNewParams{
 		Model:     anthropic.Model(model),
-		MaxTokens: maxTok,
+		MaxTokens: maxTokensForCall(call.Options),
 		Messages:  msgs,
 	}
 
-	if sys := buildSystemBlocks(call, normalizeRoles); len(sys) > 0 {
-		p.System = sys
+	if metadata := appmetadata.Read(call.Extensions, appmetadata.Anthropic); len(metadata) > 0 {
+		p.SetExtraFields(map[string]any{"metadata": metadata})
+	}
+
+	system := buildSystemBlocksWithCache(call, marks.system, orderedPresent)
+	for _, text := range leadingInstructions {
+		system = append(system, anthropic.TextBlockParam{Text: text})
+	}
+	if len(system) > 0 {
+		p.System = system
 	}
 
 	if len(call.Tools) > 0 {
-		tools, err := buildTools(call.Tools)
+		tools, err := buildToolsWithCache(call.Tools, marks.tools)
 		if err != nil {
 			return anthropic.MessageNewParams{}, fmt.Errorf("anthropic: build tools: %w", err)
 		}
@@ -107,6 +131,13 @@ func paramsForCall(call *aipapi.Call, cand routing.AttemptCandidate, normalizeRo
 	}
 
 	o := call.Options
+	p.StopSequences = o.StopSequences
+	if o.TopK != nil {
+		p.TopK = param.NewOpt(*o.TopK)
+	}
+	if o.Thinking != nil {
+		p.Thinking = thinkingParams(*o.Thinking)
+	}
 	if o.Temperature != nil {
 		p.Temperature = param.NewOpt(*o.Temperature)
 	}
@@ -115,6 +146,31 @@ func paramsForCall(call *aipapi.Call, cand routing.AttemptCandidate, normalizeRo
 	}
 
 	return p, nil
+}
+
+func maxTokensForCall(o aipapi.GenerationOptions) int64 {
+	if o.MaxOutputTokens != nil {
+		return int64(*o.MaxOutputTokens)
+	}
+	return defaultMaxTokens
+}
+
+func thinkingParams(t aipapi.ThinkingControl) anthropic.ThinkingConfigParamUnion {
+	switch t.Mode {
+	case aipapi.ThinkingEnabled:
+		return anthropic.ThinkingConfigParamUnion{OfEnabled: &anthropic.ThinkingConfigEnabledParam{
+			BudgetTokens: t.BudgetTokens,
+			Display:      anthropic.ThinkingConfigEnabledDisplay(t.Display),
+		}}
+	case aipapi.ThinkingAdaptive:
+		return anthropic.ThinkingConfigParamUnion{OfAdaptive: &anthropic.ThinkingConfigAdaptiveParam{
+			Display: anthropic.ThinkingConfigAdaptiveDisplay(t.Display),
+		}}
+	case aipapi.ThinkingBetweenTools:
+		return anthropic.ThinkingConfigParamUnion{OfBetweenTools: &anthropic.ThinkingConfigBetweenToolsParam{}}
+	default:
+		return anthropic.ThinkingConfigParamUnion{OfDisabled: &anthropic.ThinkingConfigDisabledParam{}}
+	}
 }
 
 // thinkingRequestOptions maps a reasoning-effort hint onto Alibaba Token Plan's
@@ -138,40 +194,24 @@ func reasoningEffortEnablesThinking(effort string) bool {
 	return effort != "" && !strings.EqualFold(effort, "none")
 }
 
-func buildSystemBlocks(call *aipapi.Call, normalizeRoles bool) []anthropic.TextBlockParam {
-	// Only top-level Instructions map to System for normal provider semantics.
-	// When NormalizeRoles is true (compatible-mode such as Alibaba Token Plan Intl),
-	// legacy lifting of RoleSystem Messages into System blocks is preserved explicitly
-	// without reintroducing silent relocation for normal semantics.
-	if normalizeRoles {
-		capBlocks := 0
-		if len(call.Instructions) > 0 {
-			capBlocks++
-		}
-		for _, m := range call.Messages {
-			if m.Role == aipapi.RoleSystem {
-				capBlocks += len(m.Parts)
-			}
-		}
-		var out []anthropic.TextBlockParam
-		if capBlocks > 0 {
-			out = make([]anthropic.TextBlockParam, 0, capBlocks)
-		}
-		if t := aipapi.JoinInstructionText(call.Instructions); t != "" {
-			out = append(out, anthropic.TextBlockParam{Text: t})
-		}
-		for _, m := range call.Messages {
-			if m.Role != aipapi.RoleSystem {
-				continue
-			}
-			for _, p := range m.Parts {
-				if p.Kind != aipapi.PartText || strings.TrimSpace(p.Text) == "" {
+func buildSystemBlocksWithCache(call *aipapi.Call, marks map[cachePartKey]anthropic.CacheControlEphemeralParam, orderedPresent bool) []anthropic.TextBlockParam {
+	if orderedPresent {
+		// A carrier binds markers to the client's part boundaries, so keep
+		// one text block per part instead of joining them.
+		var marked []anthropic.TextBlockParam
+		for i, msg := range call.Instructions {
+			for j, part := range msg.Parts {
+				if part.Kind != aipapi.PartText || strings.TrimSpace(part.Text) == "" {
 					continue
 				}
-				out = append(out, anthropic.TextBlockParam{Text: p.Text})
+				block := anthropic.TextBlockParam{Text: part.Text}
+				if cc, ok := marks[cachePartKey{index: i, part: j}]; ok {
+					block.CacheControl = cc
+				}
+				marked = append(marked, block)
 			}
 		}
-		return out
+		return marked
 	}
 	if len(call.Instructions) == 0 {
 		return nil
@@ -183,50 +223,24 @@ func buildSystemBlocks(call *aipapi.Call, normalizeRoles bool) []anthropic.TextB
 	return []anthropic.TextBlockParam{{Text: t}}
 }
 
-// buildAnthropicMessages builds message params with default role handling.
 func buildAnthropicMessages(call *aipapi.Call) ([]anthropic.MessageParam, error) {
-	return buildAnthropicMessagesWithRolePolicy(call, false)
+	return buildAnthropicMessagesWithCache(call.Messages, nil, true)
 }
 
-// buildAnthropicMessagesWithRolePolicy builds message params, optionally
-// coercing messages whose role is neither system nor a structured tool exchange
-// (assistant tool_use / tool tool_result) to user, for providers that reject
-// other roles.
-// Top-level Instructions are already mapped to System blocks. For normal
-// provider semantics a RoleSystem in call.Messages stays in its original
-// history position as an Anthropic `role: "system"` message, which the
-// Messages API accepts from the point it appears onward; see
-// validateSystemMessagePlacement for the documented placement constraints.
-// This is a lossless in-place projection: the instruction text, its ordering
-// and its authority are unchanged, and the adapter never lifts it into
-// top-level System blocks or rewrites neighbouring turns. The vendor accepts
-// the shape on Claude Opus 4.8 and the Claude 5 family; a model that does not
-// support it answers 400, and the known emitter (Claude Code) retries once
-// without system turns. For compatible-mode (NormalizeRoles=true, e.g. Alibaba
-// Token Plan Intl) the legacy lifting of RoleSystem Messages into System
-// blocks is preserved explicitly.
-func buildAnthropicMessagesWithRolePolicy(call *aipapi.Call, normalizeRoles bool) ([]anthropic.MessageParam, error) {
-	out := make([]anthropic.MessageParam, 0, len(call.Messages))
-	for _, m := range call.Messages {
-		if m.Role == aipapi.RoleSystem && normalizeRoles {
-			continue
-		}
-		if normalizeRoles && m.Role != aipapi.RoleUser {
-			structuredToolMessage := (m.Role == aipapi.RoleAssistant && messageHasPartKind(m, aipapi.PartJSON)) ||
-				(m.Role == aipapi.RoleTool && messageHasPartKind(m, aipapi.PartToolResult))
-			if !structuredToolMessage {
-				m.Role = aipapi.RoleUser
-			}
-		}
-		u, err := messageToParam(m)
+func buildAnthropicMessagesWithCache(messages []aipapi.Message, marks map[cachePartKey]anthropic.CacheControlEphemeralParam, nativeSystemPlacement bool) ([]anthropic.MessageParam, error) {
+	out := make([]anthropic.MessageParam, 0, len(messages))
+	for i, message := range messages {
+		wire, err := messageToParamWithCache(message, marksForMessage(marks, i))
 		if err != nil {
 			return nil, fmt.Errorf("anthropic: message param: %w", err)
 		}
-		out = append(out, u)
+		out = append(out, wire)
 	}
 	merged := mergeConsecutiveAnthropicMessages(out)
-	if err := validateSystemMessagePlacement(merged); err != nil {
-		return nil, err
+	if nativeSystemPlacement {
+		if err := validateSystemMessagePlacement(merged); err != nil {
+			return nil, err
+		}
 	}
 	return merged, nil
 }
@@ -280,17 +294,11 @@ func mergeConsecutiveAnthropicMessages(msgs []anthropic.MessageParam) []anthropi
 	return merged
 }
 
-// messageHasPartKind reports whether any part of m has the given kind.
-func messageHasPartKind(m aipapi.Message, kind aipapi.PartKind) bool {
-	for _, part := range m.Parts {
-		if part.Kind == kind {
-			return true
-		}
-	}
-	return false
+func messageToParam(m aipapi.Message) (anthropic.MessageParam, error) {
+	return messageToParamWithCache(m, nil)
 }
 
-func messageToParam(m aipapi.Message) (anthropic.MessageParam, error) {
+func messageToParamWithCache(m aipapi.Message, marks map[int]anthropic.CacheControlEphemeralParam) (anthropic.MessageParam, error) {
 	switch m.Role {
 	case aipapi.RoleUser, aipapi.RoleDeveloper:
 		// aipapi.RoleDeveloper carries proxy-owned continuation steering text
@@ -302,12 +310,10 @@ func messageToParam(m aipapi.Message) (anthropic.MessageParam, error) {
 		// on the provider wire. This is the lossy-but-modeled downgrade; it is not
 		// lifted into System, because a mid-conversation system block is
 		// model-gated, placement-constrained, and would destroy the trajectory
-		// ordering the generic runtime depends on. The NormalizeRoles
-		// compatible-provider shim is intentionally not reused here: it also
-		// rewrites assistant turns, which Anthropic's own wire accepts.
-		return userMessageParam(m)
+		// ordering the generic runtime depends on.
+		return userMessageParamWithCache(m, marks)
 	case aipapi.RoleAssistant:
-		return assistantMessageParam(m)
+		return assistantMessageParamWithCache(m, marks)
 	case aipapi.RoleTool:
 		if len(m.Parts) != 1 || m.Parts[0].Kind != aipapi.PartToolResult {
 			return anthropic.MessageParam{}, fmt.Errorf("anthropic: tool message must have one tool_result part")
@@ -321,7 +327,7 @@ func messageToParam(m aipapi.Message) (anthropic.MessageParam, error) {
 		// A mid-conversation instruction stays a system message in place. The
 		// vendor wire vocabulary only accepts text blocks here, so anything
 		// else is refused instead of being coerced to a user utterance.
-		return systemMessageParam(m)
+		return systemMessageParamWithCache(m, marks)
 	default:
 		return anthropic.MessageParam{}, fmt.Errorf("anthropic: unsupported message role %q", m.Role)
 	}
@@ -330,15 +336,23 @@ func messageToParam(m aipapi.Message) (anthropic.MessageParam, error) {
 // systemMessageParam renders one canonical system message as a system-role wire
 // message with text blocks only.
 func systemMessageParam(m aipapi.Message) (anthropic.MessageParam, error) {
+	return systemMessageParamWithCache(m, nil)
+}
+
+func systemMessageParamWithCache(m aipapi.Message, marks map[int]anthropic.CacheControlEphemeralParam) (anthropic.MessageParam, error) {
 	blocks := make([]anthropic.ContentBlockParamUnion, 0, len(m.Parts))
-	for _, p := range m.Parts {
+	for i, p := range m.Parts {
 		if p.Kind != aipapi.PartText {
 			return anthropic.MessageParam{}, &aipapi.RejectError{Reason: "system message supports text parts only"}
 		}
 		if strings.TrimSpace(p.Text) == "" {
 			continue
 		}
-		blocks = append(blocks, anthropic.NewTextBlock(p.Text))
+		block := anthropic.NewTextBlock(p.Text)
+		if cc, ok := marks[i]; ok && block.OfText != nil {
+			block.OfText.CacheControl = cc
+		}
+		blocks = append(blocks, block)
 	}
 	if len(blocks) == 0 {
 		return anthropic.MessageParam{}, &aipapi.RejectError{Reason: "system message is empty after trimming"}
@@ -350,10 +364,18 @@ func systemMessageParam(m aipapi.Message) (anthropic.MessageParam, error) {
 }
 
 func userMessageParam(m aipapi.Message) (anthropic.MessageParam, error) {
+	return userMessageParamWithCache(m, nil)
+}
+
+func userMessageParamWithCache(m aipapi.Message, marks map[int]anthropic.CacheControlEphemeralParam) (anthropic.MessageParam, error) {
 	if len(m.Parts) == 1 && m.Parts[0].Kind == aipapi.PartText && strings.TrimSpace(m.Parts[0].Text) != "" {
-		return anthropic.NewUserMessage(anthropic.NewTextBlock(m.Parts[0].Text)), nil
+		block := anthropic.NewTextBlock(m.Parts[0].Text)
+		if cc, ok := marks[0]; ok && block.OfText != nil {
+			block.OfText.CacheControl = cc
+		}
+		return anthropic.NewUserMessage(block), nil
 	}
-	blocks, err := userPartsToBlocks(m.Parts)
+	blocks, err := userPartsToBlocksWithCache(m.Parts, marks)
 	if err != nil {
 		return anthropic.MessageParam{}, fmt.Errorf("anthropic: user parts: %w", err)
 	}
@@ -361,14 +383,22 @@ func userMessageParam(m aipapi.Message) (anthropic.MessageParam, error) {
 }
 
 func assistantMessageParam(m aipapi.Message) (anthropic.MessageParam, error) {
+	return assistantMessageParamWithCache(m, nil)
+}
+
+func assistantMessageParamWithCache(m aipapi.Message, marks map[int]anthropic.CacheControlEphemeralParam) (anthropic.MessageParam, error) {
 	blocks := make([]anthropic.ContentBlockParamUnion, 0, len(m.Parts))
-	for _, p := range m.Parts {
+	for i, p := range m.Parts {
 		switch p.Kind {
 		case aipapi.PartText:
 			if strings.TrimSpace(p.Text) == "" {
 				continue
 			}
-			blocks = append(blocks, anthropic.NewTextBlock(p.Text))
+			block := anthropic.NewTextBlock(p.Text)
+			if cc, ok := marks[i]; ok && block.OfText != nil {
+				block.OfText.CacheControl = cc
+			}
+			blocks = append(blocks, block)
 		case aipapi.PartReasoning:
 			blk, err := reasoningPartToAnthropicBlock(p)
 			if err != nil {
@@ -426,14 +456,22 @@ func reasoningPartToAnthropicBlock(p aipapi.Part) (anthropic.ContentBlockParamUn
 }
 
 func userPartsToBlocks(parts []aipapi.Part) ([]anthropic.ContentBlockParamUnion, error) {
+	return userPartsToBlocksWithCache(parts, nil)
+}
+
+func userPartsToBlocksWithCache(parts []aipapi.Part, marks map[int]anthropic.CacheControlEphemeralParam) ([]anthropic.ContentBlockParamUnion, error) {
 	out := make([]anthropic.ContentBlockParamUnion, 0, len(parts))
-	for _, p := range parts {
+	for i, p := range parts {
 		switch p.Kind {
 		case aipapi.PartText:
 			if strings.TrimSpace(p.Text) == "" {
 				continue
 			}
-			out = append(out, anthropic.NewTextBlock(p.Text))
+			block := anthropic.NewTextBlock(p.Text)
+			if cc, ok := marks[i]; ok && block.OfText != nil {
+				block.OfText.CacheControl = cc
+			}
+			out = append(out, block)
 		case aipapi.PartToolResult:
 			blk, err := toolResultBlockFromPart(p)
 			if err != nil {
@@ -469,8 +507,16 @@ func toolResultBlockFromPart(p aipapi.Part) (anthropic.ContentBlockParamUnion, e
 	content := p.Text
 	if content == "" && len(p.Content) > 0 {
 		content = string(p.Content)
+		var text *string
+		if err := json.Unmarshal(p.Content, &text); err == nil && text != nil {
+			content = *text
+		}
 	}
-	return anthropic.NewToolResultBlock(p.ToolCallID, content, false), nil
+	result := anthropic.NewToolResultBlock(p.ToolCallID, content, false)
+	if content == "" {
+		result.OfToolResult.Content = nil
+	}
+	return result, nil
 }
 
 func imageBlockFromPart(p aipapi.Part) (anthropic.ContentBlockParamUnion, error) {
@@ -486,10 +532,10 @@ func imageBlockFromPart(p aipapi.Part) (anthropic.ContentBlockParamUnion, error)
 			MediaType: anthropic.Base64ImageSourceMediaType(pickImageMediaType(mime, p.ImageMIME)),
 		}), nil
 	}
-	if strings.HasPrefix(ref, "http://") || strings.HasPrefix(ref, "https://") {
+	if mediaurl.IsHTTP(ref) {
 		return anthropic.NewImageBlock(anthropic.URLImageSourceParam{URL: ref}), nil
 	}
-	return anthropic.ContentBlockParamUnion{}, fmt.Errorf("anthropic: imageRef must be a data URL or http(s) URL, got %q", ref)
+	return anthropic.ContentBlockParamUnion{}, &aipapi.RejectError{Reason: "anthropic: imageRef must be a data URL or an HTTP or HTTPS URL"}
 }
 
 func pickImageMediaType(fromDataURL, fromPart string) string {
@@ -501,8 +547,11 @@ func pickImageMediaType(fromDataURL, fromPart string) string {
 
 func documentBlockFromPart(p aipapi.Part) (anthropic.ContentBlockParamUnion, error) {
 	ref := p.FileRef
+	if mediaurl.IsHTTP(ref) {
+		return anthropic.NewDocumentBlock(anthropic.URLPDFSourceParam{URL: ref}), nil
+	}
 	if !strings.HasPrefix(ref, "data:") {
-		return anthropic.ContentBlockParamUnion{}, fmt.Errorf("anthropic: file part requires a data URL, got %q", ref)
+		return anthropic.ContentBlockParamUnion{}, &aipapi.RejectError{Reason: "anthropic: file part requires a data URL or an HTTP or HTTPS URL"}
 	}
 	mime, b64, ok := aipapi.StripDataURLBase64(ref)
 	if !ok {
@@ -516,8 +565,12 @@ func documentBlockFromPart(p aipapi.Part) (anthropic.ContentBlockParamUnion, err
 }
 
 func buildTools(tools []aipapi.ToolDef) ([]anthropic.ToolUnionParam, error) {
+	return buildToolsWithCache(tools, nil)
+}
+
+func buildToolsWithCache(tools []aipapi.ToolDef, marks map[int]anthropic.CacheControlEphemeralParam) ([]anthropic.ToolUnionParam, error) {
 	out := make([]anthropic.ToolUnionParam, 0, len(tools))
-	for _, t := range tools {
+	for i, t := range tools {
 		schema, err := toolInputSchema(t)
 		if err != nil {
 			return nil, err
@@ -530,6 +583,9 @@ func buildTools(tools []aipapi.ToolDef) ([]anthropic.ToolUnionParam, error) {
 			tool.Description = param.NewOpt(t.Description)
 		}
 		tool.Strict = anthropic.Bool(true)
+		if cc, ok := marks[i]; ok {
+			tool.CacheControl = cc
+		}
 		out = append(out, anthropic.ToolUnionParam{OfTool: &tool})
 	}
 	return out, nil

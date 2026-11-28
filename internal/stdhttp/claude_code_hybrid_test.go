@@ -112,7 +112,7 @@ func TestClaudeCodeHybrid_RealStackExternalToolRoundtrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	reg := testRegistryWithStdBundle(t)
-	_, cand := compileTestCandidate(t, cfg, reg)
+	in := compileTestCandidate(t, cfg, reg)
 	logPath := t.TempDir() + "/hybrid.log"
 	logFile, err := os.Create(logPath)
 	if err != nil {
@@ -120,7 +120,6 @@ func TestClaudeCodeHybrid_RealStackExternalToolRoundtrip(t *testing.T) {
 	}
 	defer func() { _ = logFile.Close() }()
 	log := slog.New(slog.NewJSONHandler(logFile, nil))
-	in := candidateHTTPInput(cfg, cand, nil)
 	in.Frontends.Log = log
 	h, err := ComposeStandardHTTP(t.Context(), cfg, log, in)
 	if err != nil {

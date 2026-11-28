@@ -45,7 +45,8 @@ type Request struct {
 	// it (for example a test binary that panics before t.Cleanup runs).
 	// Default false keeps existing callers unchanged. On Windows the job object
 	// already kills surviving members when its handle closes; see
-	// windowsProcess.killGroup.
+	// windowsProcess.killGroup. On other unsupported platforms the fallback
+	// cannot kill a group after its leader is reaped.
 	KillGroupOnExit bool
 }
 
@@ -158,11 +159,6 @@ func Run(ctx context.Context, req Request) (result Result) {
 		_ = adapter.close()
 		return fail(result, StartFailure, err)
 	}
-	if startupErr := adapter.startupCleanupError(); startupErr != nil {
-		result.Cleanup.Attempted = true
-		result.Cleanup.Err = startupErr
-	}
-
 	result = waitForProcess(childCtx, cmd, adapter, result, started, req.Timeout, req.KillGroupOnExit)
 	if req.Output == Capture {
 		result.Stdout, result.StdoutTruncated = outBuf.Bytes(), outBuf.Truncated()
@@ -287,6 +283,10 @@ func fail(result Result, kind Kind, err error) Result {
 // adapter's process group is killed after cmd.Wait has reaped the leader, so
 // descendants cannot survive a leader that exited on its own.
 func waitForProcess(ctx context.Context, cmd *exec.Cmd, adapter processAdapter, result Result, started time.Time, timeout time.Duration, killGroupOnExit bool) Result {
+	if startupErr := adapter.startupCleanupError(); startupErr != nil {
+		result.Cleanup.Attempted = true
+		result.Cleanup.Err = startupErr
+	}
 	waitDone := make(chan error, 1)
 	go func() { waitDone <- cmd.Wait() }()
 	var waitErr error
@@ -298,7 +298,7 @@ func waitForProcess(ctx context.Context, cmd *exec.Cmd, adapter processAdapter, 
 		result.Err = ctx.Err()
 		result.Cleanup.Attempted = true
 		killedAt = time.Now()
-		result.Cleanup.Err = adapter.kill()
+		result.Cleanup.Err = errors.Join(result.Cleanup.Err, adapter.kill())
 		waitErr = <-waitDone
 	}
 	if killGroupOnExit {
@@ -323,9 +323,6 @@ func waitForProcess(ctx context.Context, cmd *exec.Cmd, adapter processAdapter, 
 		case waitErr == nil:
 			result.Kind = Success
 		case errors.Is(waitErr, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.Success():
-			// The command exited successfully; Wait failed only because its
-			// output pipes stayed open past WaitDelay. Keep the successful exit
-			// status and let the recorded cleanup error classify the run.
 			result.Kind = Success
 		default:
 			result.Kind = ChildFailure

@@ -1,11 +1,14 @@
 package anthropic_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
 	"testing"
 
+	"github.com/aiproxer/aiproxer/internal/core/routing"
+	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols/anthropicmessages"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/anthropic"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -293,13 +296,13 @@ func TestDecodeMessage_systemBlockArray(t *testing.T) {
 	}
 }
 
-func TestDecodeMessage_metadataAndTopKIgnored(t *testing.T) {
+func TestDecodeMessage_forwardsApplicationMetadata(t *testing.T) {
 	t.Parallel()
 	body := []byte(`{
   "model": "claude-3-5-haiku-20241022",
   "max_tokens": 64,
   "top_k": 40,
-  "metadata": {"session":"abc"},
+  "metadata": {"user_id":"app-user","aip_session_id":"private"},
   "messages": [{"role":"user","content":"hi"}]
 }`)
 	d, err := anthropic.DecodeMessageRequest(body, anthropic.DecodeOptions{
@@ -313,6 +316,26 @@ func TestDecodeMessage_metadataAndTopKIgnored(t *testing.T) {
 	}
 	if d.Call.Options.TopP != nil || d.Call.Options.Temperature != nil {
 		t.Fatalf("unexpected sampling from top_k passthrough: %+v", d.Call.Options)
+	}
+	if d.Call.Session.AuthoritativeSessionID != "" {
+		t.Fatal("application metadata changed the proxy session")
+	}
+	params, err := anthropicmessages.ParamsForCall(d.Call, routing.AttemptCandidate{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire, err := json.Marshal(params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var outbound struct {
+		Metadata map[string]string `json:"metadata"`
+	}
+	if err := json.Unmarshal(wire, &outbound); err != nil {
+		t.Fatal(err)
+	}
+	if len(outbound.Metadata) != 1 || outbound.Metadata["user_id"] != "app-user" {
+		t.Fatalf("outbound metadata = %v", outbound.Metadata)
 	}
 	if err := d.Call.Validate(); err != nil {
 		t.Fatal(err)
@@ -538,42 +561,48 @@ func TestDecodeMessage_toolChoiceObject(t *testing.T) {
 	}
 }
 
-func TestDecodeMessage_imageNonBase64SourceRejected(t *testing.T) {
+func TestDecodeMessage_imageFileIDSourceRejected(t *testing.T) {
 	t.Parallel()
+	// Claude Messages, ImageBlockParam source union.
+	// https://platform.claude.com/docs/en/api/messages
+	// Intentional AIProxer gap: https://github.com/aiproxer/aiproxer-enterprise/issues/2221.
 	body := []byte(`{
   "model": "claude-3-5-haiku-20241022",
   "max_tokens": 64,
   "messages": [{
     "role": "user",
-    "content": [{"type":"image","source":{"type":"url","url":"https://example.com/x.png"}}]
+    "content": [{"type":"image","source":{"type":"file","file_id":"file_fixture"}}]
   }]
 }`)
 	_, err := anthropic.DecodeMessageRequest(body, anthropic.DecodeOptions{
 		RouteSelector: "stub:claude-3-5-haiku-20241022",
 	})
 	if err == nil {
-		t.Fatal("expected error for non-base64 image source")
+		t.Fatal("expected error for image file ID source")
 	}
 	if !strings.Contains(err.Error(), "not supported") {
 		t.Fatalf("unexpected err: %v", err)
 	}
 }
 
-func TestDecodeMessage_documentNonBase64SourceRejected(t *testing.T) {
+func TestDecodeMessage_documentContentSourceRejected(t *testing.T) {
 	t.Parallel()
+	// Claude Messages, DocumentBlockParam source union.
+	// https://platform.claude.com/docs/en/api/messages
+	// Intentional AIProxer gap: https://github.com/aiproxer/aiproxer-enterprise/issues/2221.
 	body := []byte(`{
   "model": "claude-3-5-haiku-20241022",
   "max_tokens": 64,
   "messages": [{
     "role": "user",
-    "content": [{"type":"document","source":{"type":"url","url":"https://example.com/doc.pdf"}}]
+    "content": [{"type":"document","source":{"type":"content","content":[{"type":"text","text":"fixture"}]}}]
   }]
 }`)
 	_, err := anthropic.DecodeMessageRequest(body, anthropic.DecodeOptions{
 		RouteSelector: "stub:claude-3-5-haiku-20241022",
 	})
 	if err == nil {
-		t.Fatal("expected error for non-base64 document source")
+		t.Fatal("expected error for inline document content source")
 	}
 	if !strings.Contains(err.Error(), "not supported") {
 		t.Fatalf("unexpected err: %v", err)

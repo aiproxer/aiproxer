@@ -3,7 +3,6 @@ package bedrock
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"strings"
 	"sync"
@@ -15,6 +14,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
 	coremetering "github.com/aiproxer/aiproxer/internal/core/metering"
 	"github.com/aiproxer/aiproxer/internal/core/stream"
+	"github.com/aiproxer/aiproxer/internal/infra/diagredact"
 	"github.com/aiproxer/aiproxer/internal/safecast"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -103,7 +103,7 @@ func (s *converseStream) Close() error {
 	s.mu.Unlock()
 	var err error
 	s.closeOnce.Do(func() {
-		err = s.sdk.Close()
+		err = diagredact.WithSafeMessage(s.sdk.Close(), "bedrock: close upstream stream failed")
 	})
 	return err
 }
@@ -152,7 +152,7 @@ func (s *converseStream) Recv(ctx context.Context) (aipapi.Event, error) {
 				}
 				if err := s.sdk.Err(); err != nil {
 					s.mu.Unlock()
-					return aipapi.Event{}, fmt.Errorf("bedrock: recv stream: %w", err)
+					return aipapi.Event{}, diagredact.WithSafeMessage(err, "bedrock: recv stream failed")
 				}
 				if !s.sawResponse {
 					s.sawResponse = true
@@ -238,6 +238,9 @@ func (s *converseStream) handleOutput(out types.ConverseStreamOutput) error {
 						Source:    aipapi.UsageSourceProviderReported,
 						Authority: aipapi.UsageAuthorityAuthoritative,
 						DedupeKey: "bedrock.converse:stream",
+						// Converse reports uncached input independently from cache reads and writes.
+						InputTokensExcludeCacheRead:  true,
+						InputTokensExcludeCacheWrite: true,
 					},
 				}
 				if err := s.pending.Push(ev); err != nil {

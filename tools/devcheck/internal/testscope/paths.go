@@ -30,10 +30,8 @@ func isCompilerInput(name string) bool {
 // fixtures even when their names look like documentation.
 func isDocumentation(name string) bool {
 	segments := strings.Split(name, "/")
-	for _, segment := range segments {
-		if segment == "testdata" {
-			return false
-		}
+	if slices.Contains(segments, "testdata") {
+		return false
 	}
 	base := path.Base(name)
 	if base == "AGENTS.md" || base == "LICENSE" || base == "README" || base == "CHANGELOG" {
@@ -49,12 +47,7 @@ func isDocumentation(name string) bool {
 }
 
 func hasPathSegment(segments []string, want string) bool {
-	for _, segment := range segments {
-		if segment == want {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(segments, want)
 }
 
 func isDocExtension(name string) bool {

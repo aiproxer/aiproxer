@@ -93,6 +93,29 @@ type executorBuildInput struct {
 	BackgroundScheduler *auxreq.BackgroundScheduler
 	GenerationRunner    *infraaux.GenerationExecutorRunner
 	ConversationStore   conversationview.Store
+
+	IndividualLeaseRecovery *runtime.IndividualLeaseRecovery
+	ObserverPanicReports    *runtime.ObserverPanicReports
+}
+
+type backendSupportResolver map[string]execbackend.Backend
+
+var _ capabilities.Resolver = backendSupportResolver(nil)
+
+func (r backendSupportResolver) DescribeCandidate(ctx context.Context, cand routing.AttemptCandidate, call aipapi.Call) aipapi.BackendCaps {
+	be, ok := r[cand.Primary.Backend]
+	if !ok {
+		return aipapi.BackendCaps{}
+	}
+	return execbackend.EffectiveCaps(ctx, be, call, cand)
+}
+
+func (r backendSupportResolver) DescribeSupport(ctx context.Context, cand routing.AttemptCandidate, call aipapi.Call) execbackend.SupportObservation {
+	be, ok := r[cand.Primary.Backend]
+	if !ok {
+		return execbackend.SupportObservation{Caps: aipapi.BackendCaps{}}
+	}
+	return execbackend.EffectiveSupport(ctx, be, call, cand)
 }
 
 // buildExecutorRuntime runs the executor-assembly sequence: routing resolution,
@@ -140,12 +163,6 @@ func buildExecutorRuntime(in executorBuildInput) (*executorRuntime, error) {
 	if bctx.ExplicitCandidate {
 		if err := validateRouteSelectorsAgainstBackends(cfg, effectiveRoute, cfg.ModelAliases, cfg.Plugins.Backends, execResolver, execPolicy); err != nil {
 			return nil, err
-		}
-	}
-	capMap := make(capabilities.MapResolver, len(in.Model.Backends))
-	for id, be := range in.Model.Backends {
-		capMap[id] = func(ctx context.Context, cand routing.AttemptCandidate, call aipapi.Call) aipapi.BackendCaps {
-			return execbackend.EffectiveCaps(ctx, be, call, cand)
 		}
 	}
 	var seed int64
@@ -218,6 +235,7 @@ func buildExecutorRuntime(in executorBuildInput) (*executorRuntime, error) {
 			return nil, err
 		}
 	}
+	accountingRT.IndividualLeaseRecovery = in.IndividualLeaseRecovery
 	accountingRT.SnapshotGeneration = in.SnapshotGeneration
 	if in.TerminalWork != nil {
 		accountingRT.TerminalWork = in.TerminalWork.Intents
@@ -282,11 +300,13 @@ func buildExecutorRuntime(in executorBuildInput) (*executorRuntime, error) {
 	}
 	// Build routing runtime; model catalog resolvers are attached before construction.
 	var affStore affinity.Store
+	var nativeHintKey affinity.NativeHintKey
 	var candHealth policy.CandidateHealth
 	aLeg := (*leglifecycle.Coordinator)(nil)
 	if in.SharedMutable != nil {
 		affStore, candHealth = in.SharedMutable.candidateRoutingViews(in.BackendIdentities, cfg, in.NowFn)
 		aLeg = in.SharedMutable.ALegLifecycle
+		nativeHintKey = in.SharedMutable.nativeHintKey
 	}
 	var overrideReader routeoverride.Reader
 	if in.Persistence != nil && in.Persistence.OverrideStore != nil {
@@ -296,18 +316,20 @@ func buildExecutorRuntime(in executorBuildInput) (*executorRuntime, error) {
 		MaxAttempts:                cfg.Routing.MaxAttempts,
 		DefaultBackend:             defBE,
 		SelectorAliases:            aliasResolver,
-		CapsResolver:               capMap,
+		CapsResolver:               backendSupportResolver(in.Model.Backends),
 		CandidateHealth:            candHealth,
 		RouteObserver:              routeObserverFor(log),
 		AffinityStore:              affStore,
+		NativeHintKey:              nativeHintKey,
 		AffinityMissingIdentity:    affinity.MissingIdentityPolicy(strings.TrimSpace(cfg.Routing.Affinity.MissingIdentity)),
 		TransportFallbackPolicy:    config.EffectiveTransportFallbackPolicy(cfg),
 		RouteOverrideReader:        overrideReader,
 		ExecutionCompositionPolicy: execPolicy,
 		BackendExecutionResolver:   execResolver,
 		AttemptPolicy:              cfg.Routing.EffectiveAttemptPolicy(),
+		ProtocolCompatibility:      cfg.Routing.EffectiveProtocolCompatibility(),
 	}
-	routingRT, catalogRuntime := attachModelCatalog(routingRT, in.Model.StartedCatalog, cfg)
+	routingRT = routingRuntimeFromModelCatalog(routingRT, in.Model.Catalog, cfg)
 	genRunner := in.GenerationRunner
 	if genRunner == nil {
 		genRunner = infraaux.NewGenerationExecutorRunner()
@@ -334,7 +356,7 @@ func buildExecutorRuntime(in executorBuildInput) (*executorRuntime, error) {
 		ExecResolver:                  execResolver,
 		ExecPolicy:                    execPolicy,
 		OverrideReader:                overrideReader,
-		CapsResolverWireProofSubsumed: capMap != nil,
+		CapsResolverWireProofSubsumed: true,
 		DefaultRouteBindings:          defaultRouteBindings(defaultBinding),
 	})
 	if err != nil {
@@ -374,6 +396,7 @@ func buildExecutorRuntime(in executorBuildInput) (*executorRuntime, error) {
 			BillingExposureAdmission: prod.BillingExposureAdmission,
 			TerminalUsageSink:        prod.BillingTerminalUsageSink,
 			BillingIdentity:          prod.BillingIdentity,
+			AttemptControl:           prod.BillingAttemptControl,
 		},
 		Routing:       routingRT,
 		Security:      securityRT,
@@ -384,7 +407,10 @@ func buildExecutorRuntime(in executorBuildInput) (*executorRuntime, error) {
 			RuntimeSnapshot:                  in.Ext.Snap,
 			ToolCallFinalizationMaxArgsBytes: maxArgsBytes,
 		},
-		Compaction: runtime.CompactionRuntime{BackgroundAux: compactionBackground},
+		Compaction: runtime.CompactionRuntime{
+			BackgroundAux:        compactionBackground,
+			ObserverPanicReports: in.ObserverPanicReports,
+		},
 	})
 	genRunner.Bind(exec)
 	secureSessionStore := in.Persistence.SecureSession.appStore
@@ -415,7 +441,7 @@ func buildExecutorRuntime(in executorBuildInput) (*executorRuntime, error) {
 		DefaultRoute:         resolution.RawSelector,
 		DefaultModelBinding:  defaultBinding,
 		SecureSessionStore:   secureSessionStore,
-		CatalogRuntime:       catalogRuntime,
+		CatalogRuntime:       in.Model.Catalog,
 		TokenAccountingAdmin: tokenAccountingAdminSvc,
 		ReadinessReport:      readiness,
 		Production:           prod,

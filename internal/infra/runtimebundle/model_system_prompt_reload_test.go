@@ -124,9 +124,9 @@ plugins:
 		ConfigPath: path, Mandatory: aipsdk.StandardDistributionRequirements(),
 		LogWriter: &normalLogs, HandlerComposer: stdhttp.ComposeStandardHTTP,
 		RegistrySetup: func(reg *pluginreg.Registry) error {
-			return reg.WrapLifecycleBackend("custom-openai-legacy-compatible", func(orig pluginreg.LifecycleBackendFactory) pluginreg.LifecycleBackendFactory {
-				return func(id string, node yaml.Node, client *http.Client, deps pluginreg.BackendFactoryDeps) (pluginreg.BackendBuildResult, error) {
-					res, err := orig(id, node, client, deps)
+			return reg.WrapLifecycleBackend("custom-openai-legacy-compatible", func(orig pluginreg.ContextLifecycleBackendFactory) pluginreg.ContextLifecycleBackendFactory {
+				return func(ctx context.Context, id string, node yaml.Node, client *http.Client, deps pluginreg.BackendFactoryDeps) (pluginreg.BackendBuildResult, error) {
+					res, err := orig(ctx, id, node, client, deps)
 					if err != nil {
 						return res, err
 					}

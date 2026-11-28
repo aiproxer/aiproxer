@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin"
 )
@@ -42,6 +43,73 @@ func TestParseConfig_PermissionPolicyDefaultsToBypass(t *testing.T) {
 		if err != nil || cfg.PermissionPolicy != tc.want {
 			t.Fatalf("%q: %+v %v", tc.yaml, cfg, err)
 		}
+	}
+}
+
+// TestParseConfig_ResolvesTimersThroughTheSingleBoundary pins that accepted
+// operator timers resolve to exact durations at the configuration boundary.
+func TestParseConfig_ResolvesTimersThroughTheSingleBoundary(t *testing.T) {
+	t.Parallel()
+	cfg, err := ParseConfigYAML([]byte("idle_timeout_seconds: 1.5\nturn_wait_seconds: 0.2\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.idleTimeout != 1500*time.Millisecond || cfg.claimWait != 200*time.Millisecond {
+		t.Fatalf("timers = %v, %v", cfg.idleTimeout, cfg.claimWait)
+	}
+}
+
+// TestParseConfig_AcceptsOneNanosecondTimers pins the smallest accepted timer:
+// one nanosecond is representable, while a positive value below it must be
+// rejected at the configuration boundary.
+func TestParseConfig_AcceptsOneNanosecondTimers(t *testing.T) {
+	t.Parallel()
+	cfg, err := ParseConfigYAML([]byte("idle_timeout_seconds: 1e-9\nturn_wait_seconds: 1e-9\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.idleTimeout != time.Nanosecond || cfg.claimWait != time.Nanosecond {
+		t.Fatalf("timers = %v, %v; want 1ns each", cfg.idleTimeout, cfg.claimWait)
+	}
+}
+
+// TestParseConfig_ZeroTimersKeepTheirMeaning pins the documented unset states:
+// an omitted idle timeout stays disabled and an omitted turn wait keeps its
+// default.
+func TestParseConfig_ZeroTimersKeepTheirMeaning(t *testing.T) {
+	t.Parallel()
+	cfg, err := ParseConfigYAML(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.idleTimeout != 0 || cfg.claimWait != DefaultTurnWaitSeconds*time.Second {
+		t.Fatalf("timers = %v, %v; want 0, %v", cfg.idleTimeout, cfg.claimWait, DefaultTurnWaitSeconds*time.Second)
+	}
+}
+
+// TestParseConfig_RejectsTimersADurationCannotCarry pins that every value the
+// shared conversion boundary rejects fails the configuration, including a
+// negative timer that must not silently become the unset state.
+func TestParseConfig_RejectsTimersADurationCannotCarry(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, yaml string }{
+		{"idle inf", "idle_timeout_seconds: .inf"},
+		{"idle nan", "idle_timeout_seconds: .nan"},
+		{"idle unrepresentable", "idle_timeout_seconds: 1e10"},
+		{"idle sub-nanosecond", "idle_timeout_seconds: 1e-10"},
+		{"idle negative", "idle_timeout_seconds: -1"},
+		{"turn inf", "turn_wait_seconds: .inf"},
+		{"turn nan", "turn_wait_seconds: .nan"},
+		{"turn unrepresentable", "turn_wait_seconds: 1e10"},
+		{"turn sub-nanosecond", "turn_wait_seconds: 1e-10"},
+		{"turn negative", "turn_wait_seconds: -1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if _, err := ParseConfigYAML([]byte(tc.yaml)); err == nil {
+				t.Fatalf("accepted %q", tc.yaml)
+			}
+		})
 	}
 }
 

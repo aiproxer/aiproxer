@@ -493,3 +493,41 @@ func TestTask4_WireAdmittedViewsFrozenIndependentOfPrincipal(t *testing.T) {
 		t.Fatalf("projection mutated frozen facts: %q", frozen.recvViews.Session.Labels["wire-task4-label"])
 	}
 }
+
+func TestWireNativeSessionAffinityUsesAdmittedScope(t *testing.T) {
+	ex, opens, store := task4AffinityExecutor(t, affinity.MissingIdentityFailClosed, "{session_sticky}wire-a:m|wire-b:m")
+	ex.NativeHintKey = affinity.NewNativeHintKey()
+	assessor := task4EligibleAssessor(t, "gen-1")
+	trustedScope := scope.PrincipalScopeView{
+		Origin: scope.OriginClient, PrincipalID: scope.Known("owner"), TenantID: scope.Known("tenant"),
+		AuthMethod: scope.Known("api_key"), SafeClaims: map[string]string{"issuer": "test-issuer"},
+	}
+	ctx := scope.WithScope(t.Context(), trustedScope)
+	hint := affinity.NewNativeHint("codex_session_id", "wire-client")
+	ctx = affinity.WithNativeHint(ctx, hint)
+	var firstSession string
+	for turn := range 2 {
+		src := newTestSource(`{"model":"gpt-4o","messages":[{"role":"user","content":"native-affinity"}]}`)
+		accepted := task4Accept(t, assessor, ctx, task4FreshProof(src))
+		res, err := ex.ExecuteLargeBody(ctx, accepted, src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		task4Collect(t, res)
+		id := res.Session.AuthoritativeSessionID
+		if id == "" || id == firstSession {
+			t.Fatal("retained turn did not allocate a new secure session")
+		}
+		if turn == 0 {
+			firstSession = id
+		}
+	}
+	want := affinity.Key{
+		Scope: affinity.ScopeNativeSession,
+		ID:    ex.NativeHintKey.Group(hint, "tenant", "test-issuer", "owner", true),
+	}
+	binding, ok, err := store.Get(t.Context(), want)
+	if err != nil || !ok || opens[binding.BackendID] != 2 {
+		t.Fatalf("retained native affinity lookup ok=%v opens=%+v err=%v", ok, opens, err)
+	}
+}

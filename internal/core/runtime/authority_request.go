@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/authoritycoord"
@@ -31,31 +32,122 @@ type requestAuthorityState struct {
 	// may be candidate-local when a generation-scoped provider (such as the
 	// nonfinancial quota gate) is configured; ExecutableGen still pins the
 	// process snapshot used for existing providers and version evidence.
-	Coordinator              *authoritycoord.RequestCoordinator
-	RequestID                string
-	AttemptID                string
-	TraceID                  string
-	Settled                  bool
-	Released                 bool
-	LeaseID                  string // primary lease (backward compat / aux parent)
-	LeaseSetID               string
-	LeaseIDs                 []string
-	LeaseTargets             []leaseRenewTarget
-	LeaseGeneration          int64
-	LeaseExpiresAt           time.Time
-	RenewBefore              time.Duration
-	LeaseTTL                 time.Duration
-	FailureBehavior          authority.FailureBehavior
-	heartbeat                *leaseHeartbeat
-	ExecutableGen            *snapshotgen.ExecutableGeneration
-	cancelRequest            context.CancelFunc
-	LeaseSetReleaseAcceptErr error
-	LeaseSetUncertainErr     error
+	Coordinator *authoritycoord.RequestCoordinator
+	RequestID   string
+	AttemptID   string
+	TraceID     string
+	Settled     bool
+	Released    bool
+	LeaseID     string // primary lease (backward compat / aux parent)
+	LeaseSetID  string
+	LeaseIDs    []string
+	// leaseMu guards the renewal publication below, the heartbeat handle
+	// shared with terminal cleanup, and the terminal errors both paths record.
+	leaseMu         sync.RWMutex
+	LeaseTargets    []leaseRenewTarget
+	LeaseGeneration int64
+	LeaseExpiresAt  time.Time
+	RenewBefore     time.Duration
+	LeaseTTL        time.Duration
+	FailureBehavior authority.FailureBehavior
+	heartbeat       *leaseHeartbeat
+	ExecutableGen   *snapshotgen.ExecutableGeneration
+	// The terminal owner seals registration before callbacks may drop the live pin.
+	executableReleaseReady    atomic.Bool
+	executableReconciliations atomic.Int64
+	executableReleaseOnce     sync.Once
+	settleHandoffAccepted     bool
+	leaseSetReleaseAccepted   bool
+	leaseSetReleaseReason     string
+	cancelRequest             context.CancelFunc
+	LeaseSetReleaseAcceptErr  error
+	LeaseSetUncertainErr      error
+
+	individualLeaseCleanupOwned bool
 	// Workload is trusted content-free billing classification captured before
 	// terminal paths may receive a bare caller context.
 	Workload         usageevidence.WorkloadIdentity
 	workloadMu       sync.RWMutex
 	workloadByALegID map[string]usageevidence.WorkloadIdentity
+}
+
+// leaseRenewalSnapshot returns the last successfully published renewal state.
+func (st *requestAuthorityState) leaseRenewalSnapshot() (targets []leaseRenewTarget, generation int64, expiresAt time.Time) {
+	if st == nil {
+		return nil, 0, time.Time{}
+	}
+	st.leaseMu.RLock()
+	defer st.leaseMu.RUnlock()
+	return append([]leaseRenewTarget(nil), st.LeaseTargets...), st.LeaseGeneration, st.LeaseExpiresAt
+}
+
+// publishLeaseRenewal records a successful renewal. A zero generation or
+// expiry means the provider did not publish that part, so the last known value
+// stays authoritative; the lease set itself is replaced atomically.
+func (st *requestAuthorityState) publishLeaseRenewal(targets []leaseRenewTarget, generation int64, expiresAt time.Time) {
+	if st == nil {
+		return
+	}
+	st.leaseMu.Lock()
+	defer st.leaseMu.Unlock()
+	if generation > 0 {
+		st.LeaseGeneration = generation
+	}
+	if !expiresAt.IsZero() {
+		st.LeaseExpiresAt = expiresAt
+	}
+	st.LeaseTargets = append([]leaseRenewTarget(nil), targets...)
+}
+
+// attachLeaseHeartbeat publishes the request-scoped heartbeat for terminal cleanup.
+func (st *requestAuthorityState) attachLeaseHeartbeat(hb *leaseHeartbeat) {
+	if st == nil {
+		return
+	}
+	st.leaseMu.Lock()
+	st.heartbeat = hb
+	st.leaseMu.Unlock()
+}
+
+// leaseHeartbeatHandle returns the request-scoped heartbeat, if any.
+func (st *requestAuthorityState) leaseHeartbeatHandle() *leaseHeartbeat {
+	if st == nil {
+		return nil
+	}
+	st.leaseMu.RLock()
+	defer st.leaseMu.RUnlock()
+	return st.heartbeat
+}
+
+// clearLeaseHeartbeat releases the handle only when it still names hb, so
+// concurrent terminal cleanups never detach a replacement.
+func (st *requestAuthorityState) clearLeaseHeartbeat(hb *leaseHeartbeat) {
+	if st == nil {
+		return
+	}
+	st.leaseMu.Lock()
+	if st.heartbeat == hb {
+		st.heartbeat = nil
+	}
+	st.leaseMu.Unlock()
+}
+
+func (st *requestAuthorityState) recordLeaseSetUncertainErr(err error) {
+	if st == nil {
+		return
+	}
+	st.leaseMu.Lock()
+	st.LeaseSetUncertainErr = err
+	st.leaseMu.Unlock()
+}
+
+func (st *requestAuthorityState) recordLeaseSetReleaseAcceptErr(err error) {
+	if st == nil {
+		return
+	}
+	st.leaseMu.Lock()
+	st.LeaseSetReleaseAcceptErr = err
+	st.leaseMu.Unlock()
 }
 
 // leaseRenewTarget is one occupancy the heartbeat renews until settle/release.
@@ -129,6 +221,11 @@ func (e *Executor) admitRequestAuthorityOnce(ctx context.Context, requestID, aLe
 		return ctx, fmt.Errorf("executor: billing workload identity: %w", err)
 	}
 	if err := e.enrichFrontendIngressQuantities(ctx); err != nil {
+		if IsIngressCountUnavailable(err) {
+			// Strict posture: keep the typed, bounded class intact so the
+			// frontend can answer with an honest retryable status.
+			return ctx, err
+		}
 		return ctx, fmt.Errorf("executor: frontend ingress counting: %w", err)
 	}
 	holder := meteringHolderFrom(ctx)
@@ -204,10 +301,7 @@ func (e *Executor) admitRequestAuthorityOnce(ctx context.Context, requestID, aLe
 	}
 	var boundGen *snapshotgen.ExecutableGeneration
 	if e.SnapshotGeneration != nil {
-		if exec := e.SnapshotGeneration.CurrentExecutable(); exec != nil {
-			exec.Retain()
-			boundGen = exec
-		}
+		boundGen = e.SnapshotGeneration.AcquireCurrentExecutable()
 	}
 	coord := e.RequestCoordinator
 	if boundGen != nil && boundGen.RequestCoord != nil {
@@ -327,56 +421,82 @@ func leaseTargetsFromDecision(ld authority.LeaseDecision) []leaseRenewTarget {
 	return nil
 }
 
+// releaseBoundExecutable releases the request-bound executable generation's
+// live reference exactly once. Terminal paths call it as soon as the request
+// stops needing the bound generation, whether completion landed directly or the
+// remaining work safely moved to durable recovery. A generation kept only for
+// pending terminal work is retired by the publisher once that work drains.
+func (st *requestAuthorityState) releaseBoundExecutable() {
+	if st == nil || st.executableReleaseReady.Swap(true) {
+		return
+	}
+	st.releaseReconciledExecutable()
+}
+
+func (st *requestAuthorityState) releaseReconciledExecutable() {
+	if st.ExecutableGen != nil && st.executableReleaseReady.Load() && st.executableReconciliations.Load() == 0 {
+		st.executableReleaseOnce.Do(st.ExecutableGen.Release)
+	}
+}
+
+func (st *requestAuthorityState) withExecutableResolution(ctx context.Context) context.Context {
+	if st.ExecutableGen == nil {
+		return ctx
+	}
+	return terminalworkapp.WithExecutableResolution(ctx, st.holdExecutableResolution)
+}
+
+func (st *requestAuthorityState) holdExecutableResolution() func() {
+	st.executableReconciliations.Add(1)
+	return func() {
+		st.executableReconciliations.Add(-1)
+		st.releaseReconciledExecutable()
+	}
+}
+
 func (e *Executor) settleRequestAuthority(ctx context.Context, facts []metering.Fact) error {
 	if e == nil {
 		return nil
 	}
 	st := requestAuthorityFrom(ctx)
-	if st == nil || st.Settled || st.Released {
+	if st == nil || st.Settled || st.Released || st.executableReleaseReady.Load() {
 		return nil
 	}
 	coord := e.requestCoordinatorFor(st)
 	if coord == nil {
 		return nil
 	}
-	err := coord.Settle(ctx, st.Decision.Stack, authority.RequestSettlement{
+	var settleErr error
+	if st.settleHandoffAccepted {
+		settleErr = terminalworkapp.ErrDurablePending
+	} else if err := coord.Settle(ctx, st.Decision.Stack, authority.RequestSettlement{
 		RequestID:     st.RequestID,
 		Handles:       st.Decision.Stack.Handles(),
 		Facts:         facts,
 		BoundVersions: st.Decision.BoundVersions,
-	})
-	if err != nil {
-		// Post-output settlement failure must retain reservation evidence and stay
-		// retryable; do not mark settled/released or release the lease (15.5).
-		// Accept durable intents for each unfinished provider (Phase 4.5 / D9).
-		return e.acceptSettleDurableIntents(ctx, st)
+	}); err != nil {
+		st.settleHandoffAccepted, settleErr = e.acceptSettleDurableIntents(st.withExecutableResolution(ctx), st)
 	}
-	// RequestCoordinator.Settle does not release concurrency occupancy (10.5).
 	e.stopLeaseHeartbeat(st)
-	if setID := strings.TrimSpace(st.LeaseSetID); setID != "" {
-		if err := coord.ReleaseLeaseSet(ctx, setID, st.LeaseID, st.RequestID, "settled"); err != nil {
-			acceptErr := e.acceptLeaseSetReleaseIntent(ctx, st, "settle_release_failure")
-			if acceptErr != nil {
-				return errors.Join(err, acceptErr)
-			}
-			return errors.Join(err, terminalworkapp.ErrDurablePending)
-		}
+	if settleErr != nil && !st.settleHandoffAccepted {
+		return settleErr
+	}
+
+	// Settle does not release concurrency occupancy. Finish that obligation
+	// after provider settlement has completed or has an independent owner.
+	var leaseDone bool
+	var leaseErr error
+	if strings.TrimSpace(st.LeaseSetID) != "" {
+		leaseDone, leaseErr = e.finishLeaseSetRelease(ctx, st, coord, "settled", "settle_release_failure")
 	} else {
-		ids := st.LeaseIDs
-		if len(ids) == 0 && st.LeaseID != "" {
-			ids = []string{st.LeaseID}
-		}
-		if err := coord.ReleaseLeases(ctx, ids, st.RequestID, "settled"); err != nil {
-			return err
-		}
+		leaseDone, leaseErr = e.settleIndividualLeases(ctx, st, coord)
 	}
-	st.Settled = true
-	st.Released = true
-	if st.ExecutableGen != nil {
-		st.ExecutableGen.Release()
-		st.ExecutableGen = nil
+	if leaseDone {
+		st.Settled = settleErr == nil && leaseErr == nil
+		st.Released = st.Settled
+		st.releaseBoundExecutable()
 	}
-	return nil
+	return errors.Join(settleErr, leaseErr)
 }
 
 func (e *Executor) releaseRequestAuthority(ctx context.Context) error {
@@ -384,34 +504,92 @@ func (e *Executor) releaseRequestAuthority(ctx context.Context) error {
 		return nil
 	}
 	st := requestAuthorityFrom(ctx)
-	if st == nil || st.Settled || st.Released {
+	if st == nil || st.Settled || st.Released || st.executableReleaseReady.Load() {
 		return nil
+	}
+	if st.settleHandoffAccepted {
+		// A duplicate release may retry occupancy cleanup, but the providers
+		// already belong to settlement recovery.
+		return e.settleRequestAuthority(ctx, nil)
 	}
 	coord := e.requestCoordinatorFor(st)
 	if coord == nil {
 		return nil
 	}
 	e.stopLeaseHeartbeat(st)
-	if setID := strings.TrimSpace(st.LeaseSetID); setID != "" {
-		if err := coord.ReleaseLeaseSet(ctx, setID, st.LeaseID, st.RequestID, "released"); err != nil {
-			acceptErr := e.acceptLeaseSetReleaseIntent(ctx, st, "release_failure")
-			if acceptErr != nil {
-				return errors.Join(err, acceptErr)
+	leaseDone := true
+	var leaseErr error
+	stack := st.Decision.Stack
+	hasLeaseSet := strings.TrimSpace(st.LeaseSetID) != ""
+	if hasLeaseSet {
+		leaseDone, leaseErr = e.finishLeaseSetRelease(ctx, st, coord, "released", "release_failure")
+	}
+	if hasLeaseSet || st.individualLeaseCleanupOwned {
+		// Compensate independent provider reservations without repeating any
+		// lease cleanup owned by the set or the individual-lease worker.
+		stack = authoritycoord.CompensationStack{}
+		for _, entry := range st.Decision.Stack.Entries() {
+			if !entry.IsLease {
+				stack.Push(entry)
 			}
-			return errors.Join(err, terminalworkapp.ErrDurablePending)
 		}
 	}
-	fails := coord.Release(ctx, st.Decision.Stack)
+	fails := coord.Release(ctx, stack)
+	if !hasLeaseSet && !st.individualLeaseCleanupOwned {
+		var releases []authority.LeaseRelease
+		providerFails := fails[:0]
+		for _, fail := range fails {
+			if fail.IsLease {
+				releases = append(releases, authority.LeaseRelease{LeaseID: fail.Handle, RequestID: st.RequestID})
+				leaseErr = errors.Join(leaseErr, fail.Err)
+			} else {
+				providerFails = append(providerFails, fail)
+			}
+		}
+		fails = providerFails
+		leaseDone = e.finishIndividualLeaseRelease(st, coord, releases)
+	}
+	providersDone := true
+	var providerErr error
 	if len(fails) > 0 {
-		// Live release incomplete: keep Released=false and accept durable intents.
-		return e.acceptReleaseDurableIntents(ctx, st, fails)
+		providersDone, providerErr = e.acceptReleaseDurableIntents(st.withExecutableResolution(ctx), st, fails)
 	}
-	st.Released = true
-	if st.ExecutableGen != nil {
-		st.ExecutableGen.Release()
-		st.ExecutableGen = nil
+	if leaseDone && providersDone {
+		st.Released = leaseErr == nil && providerErr == nil
+		st.releaseBoundExecutable()
 	}
-	return nil
+	return errors.Join(leaseErr, providerErr)
+}
+
+func (e *Executor) settleIndividualLeases(ctx context.Context, st *requestAuthorityState, coord *authoritycoord.RequestCoordinator) (bool, error) {
+	if st.individualLeaseCleanupOwned {
+		return true, nil
+	}
+	ids := st.LeaseIDs
+	if len(ids) == 0 && st.LeaseID != "" {
+		ids = []string{st.LeaseID}
+	}
+	releases, err := coord.ReleaseLeases(ctx, ids, st.RequestID, "settled")
+	return e.finishIndividualLeaseRelease(st, coord, releases), err
+}
+
+func (e *Executor) finishIndividualLeaseRelease(st *requestAuthorityState, coord *authoritycoord.RequestCoordinator, releases []authority.LeaseRelease) bool {
+	st.individualLeaseCleanupOwned = len(releases) == 0 || e.IndividualLeaseRecovery.take(st, coord, releases)
+	return st.individualLeaseCleanupOwned
+}
+
+func (e *Executor) finishLeaseSetRelease(ctx context.Context, st *requestAuthorityState, coord *authoritycoord.RequestCoordinator, reason, intentReason string) (bool, error) {
+	if st.leaseSetReleaseAccepted {
+		return true, terminalworkapp.ErrDurablePending
+	}
+	err := coord.ReleaseLeaseSet(ctx, st.LeaseSetID, st.LeaseID, st.RequestID, reason)
+	if err == nil {
+		return true, nil
+	}
+	if acceptErr := e.acceptLeaseSetReleaseIntent(ctx, st, intentReason); acceptErr != nil {
+		return false, errors.Join(err, acceptErr, terminalworkapp.ErrDurableIntentRejected)
+	}
+	return true, errors.Join(err, terminalworkapp.ErrDurablePending)
 }
 
 func (e *Executor) requestCoordinatorFor(st *requestAuthorityState) *authoritycoord.RequestCoordinator {
@@ -441,12 +619,12 @@ func (e *Executor) leaseCleanupTimeout(st *requestAuthorityState) time.Duration 
 	return defaultAuthorityCleanupTimeout
 }
 
-func (e *Executor) acceptSettleDurableIntents(ctx context.Context, st *requestAuthorityState) error {
+func (e *Executor) acceptSettleDurableIntents(ctx context.Context, st *requestAuthorityState) (bool, error) {
 	if st == nil {
-		return fmt.Errorf("%w: missing request authority state", terminalworkapp.ErrDurableIntentRejected)
+		return false, fmt.Errorf("%w: missing request authority state", terminalworkapp.ErrDurableIntentRejected)
 	}
 	if e == nil || e.TerminalWork == nil {
-		return fmt.Errorf("%w: terminal work not configured", terminalworkapp.ErrDurableIntentRejected)
+		return false, fmt.Errorf("%w: terminal work not configured", terminalworkapp.ErrDurableIntentRejected)
 	}
 	handlesByProvider := handlesByProviderFromStack(st.Decision.Stack)
 	providers := st.Decision.Stack.UnfinishedSettleProviders()
@@ -457,38 +635,27 @@ func (e *Executor) acceptSettleDurableIntents(ctx context.Context, st *requestAu
 		}
 	}
 	if len(providers) == 0 {
-		return fmt.Errorf("%w: no unfinished settle providers", terminalworkapp.ErrDurableIntentRejected)
+		return false, fmt.Errorf("%w: no unfinished settle providers", terminalworkapp.ErrDurableIntentRejected)
 	}
-	var acceptErrs []error
 	accepted := 0
 	for _, providerID := range providers {
 		providerID = strings.TrimSpace(providerID)
 		if providerID == "" {
 			continue
 		}
-		if err := e.TerminalWork.AcceptSettleFailure(ctx, terminalworkapp.SettleFailureInput{
+		outcome, err := e.TerminalWork.AcceptSettleFailureWithOwnership(ctx, terminalworkapp.SettleFailureInput{
 			RequestID:  st.RequestID,
 			AttemptID:  st.AttemptID,
 			TraceID:    st.TraceID,
 			ProviderID: providerID,
 			Handles:    handlesByProvider[providerID],
 			Versions:   boundVersionsForProvider(st, providerID),
-		}); err != nil {
-			acceptErrs = append(acceptErrs, err)
-			continue
+		})
+		if st.acceptsIntentOwnership(outcome, err) {
+			accepted++
 		}
-		accepted++
 	}
-	if accepted == 0 {
-		return terminalworkapp.ErrDurableIntentRejected
-	}
-	if len(acceptErrs) > 0 {
-		return errors.Join(
-			terminalworkapp.ErrDurablePending,
-			fmt.Errorf("%w: partial durable intent acceptance", terminalworkapp.ErrDurableIntentRejected),
-		)
-	}
-	return terminalworkapp.ErrDurablePending
+	return requestDurableAcceptance(accepted, len(providers))
 }
 
 func (e *Executor) acceptLeaseSetReleaseIntent(ctx context.Context, st *requestAuthorityState, reason string) error {
@@ -499,9 +666,12 @@ func (e *Executor) acceptLeaseSetReleaseIntent(ctx context.Context, st *requestA
 	if setID == "" {
 		return fmt.Errorf("%w: missing lease set id", terminalworkapp.ErrDurableIntentRejected)
 	}
+	if st.leaseSetReleaseAccepted {
+		return nil
+	}
 	if e == nil || e.TerminalWork == nil {
 		err := fmt.Errorf("%w: terminal work not configured", terminalworkapp.ErrDurableIntentRejected)
-		st.LeaseSetReleaseAcceptErr = err
+		st.recordLeaseSetReleaseAcceptErr(err)
 		return err
 	}
 	timeout := e.leaseCleanupTimeout(st)
@@ -511,17 +681,31 @@ func (e *Executor) acceptLeaseSetReleaseIntent(ctx context.Context, st *requestA
 	}
 	actx, cancel := context.WithTimeout(context.WithoutCancel(base), timeout)
 	defer cancel()
-	err := e.TerminalWork.AcceptLeaseSetRelease(actx, terminalworkapp.LeaseSetReleaseInput{
+	if st.leaseSetReleaseReason == "" {
+		st.leaseSetReleaseReason = reason
+	}
+	accept := e.TerminalWork.AcceptLeaseSetReleaseWithOwnership
+	if reason == leaseRenewFailClosedReason {
+		accept = e.TerminalWork.TryAcceptLeaseSetReleaseWithOwnership
+	}
+	outcome, err := accept(st.withExecutableResolution(actx), terminalworkapp.LeaseSetReleaseInput{
 		RequestID:  st.RequestID,
 		AttemptID:  st.AttemptID,
 		TraceID:    st.TraceID,
 		LeaseSetID: setID,
-		Reason:     reason,
+		Reason:     st.leaseSetReleaseReason,
 		Versions:   boundVersionsForProvider(st, "concurrency"),
 	})
-	if err != nil {
-		st.LeaseSetReleaseAcceptErr = err
+	if st.acceptsIntentOwnership(outcome, err) {
+		if reason == leaseRenewFailClosedReason {
+			e.reportLeaseHeartbeatFailure(ctx, st, err)
+		}
+		err = nil
+	} else if err == nil {
+		err = fmt.Errorf("%w: lease set release did not acquire executable ownership", terminalworkapp.ErrDurableIntentRejected)
 	}
+	st.recordLeaseSetReleaseAcceptErr(err)
+	st.leaseSetReleaseAccepted = err == nil
 	return err
 }
 
@@ -553,43 +737,50 @@ func (e *Executor) markLeaseSetUncertain(ctx context.Context, st *requestAuthori
 	return nil
 }
 
-func (e *Executor) acceptReleaseDurableIntents(ctx context.Context, st *requestAuthorityState, fails []authoritycoord.CompensateFailed) error {
+func (e *Executor) acceptReleaseDurableIntents(ctx context.Context, st *requestAuthorityState, fails []authoritycoord.CompensateFailed) (bool, error) {
 	if st == nil {
-		return fmt.Errorf("%w: missing request authority state", terminalworkapp.ErrDurableIntentRejected)
+		return false, fmt.Errorf("%w: missing request authority state", terminalworkapp.ErrDurableIntentRejected)
 	}
 	if e == nil || e.TerminalWork == nil {
-		return fmt.Errorf("%w: terminal work not configured", terminalworkapp.ErrDurableIntentRejected)
+		return false, fmt.Errorf("%w: terminal work not configured", terminalworkapp.ErrDurableIntentRejected)
 	}
-	var acceptErrs []error
 	accepted := 0
 	for _, fail := range fails {
 		providerID := strings.TrimSpace(fail.ProviderID)
-		if providerID == "" || providerID == "concurrency" {
+		if providerID == "" || fail.IsLease {
 			continue
 		}
-		if err := e.TerminalWork.AcceptReleaseFailure(ctx, terminalworkapp.ReleaseFailureInput{
+		outcome, err := e.TerminalWork.AcceptReleaseFailureWithOwnership(ctx, terminalworkapp.ReleaseFailureInput{
 			RequestID:  st.RequestID,
 			AttemptID:  st.AttemptID,
 			TraceID:    st.TraceID,
 			ProviderID: providerID,
 			Handle:     fail.Handle,
 			Versions:   boundVersionsForProvider(st, providerID),
-		}); err != nil {
-			acceptErrs = append(acceptErrs, err)
-			continue
+		})
+		if st.acceptsIntentOwnership(outcome, err) {
+			accepted++
 		}
-		accepted++
 	}
+	return requestDurableAcceptance(accepted, len(fails))
+}
+
+func (st *requestAuthorityState) acceptsIntentOwnership(outcome terminalworkapp.IntentOwnership, err error) bool {
+	return outcome == terminalworkapp.IntentQueued ||
+		err == nil && (st.ExecutableGen == nil || outcome == terminalworkapp.IntentPending || outcome == terminalworkapp.IntentTerminal)
+}
+
+func requestDurableAcceptance(accepted, total int) (bool, error) {
 	if accepted == 0 {
-		return terminalworkapp.ErrDurableIntentRejected
+		return false, terminalworkapp.ErrDurableIntentRejected
 	}
-	if len(acceptErrs) > 0 {
-		return errors.Join(
+	if accepted < total {
+		return false, errors.Join(
 			terminalworkapp.ErrDurablePending,
 			fmt.Errorf("%w: partial durable intent acceptance", terminalworkapp.ErrDurableIntentRejected),
 		)
 	}
-	return terminalworkapp.ErrDurablePending
+	return true, terminalworkapp.ErrDurablePending
 }
 
 func handlesByProviderFromStack(stack authoritycoord.CompensationStack) map[string][]string {
@@ -597,7 +788,7 @@ func handlesByProviderFromStack(stack authoritycoord.CompensationStack) map[stri
 	for _, e := range stack.Entries() {
 		id := strings.TrimSpace(e.ProviderID)
 		h := strings.TrimSpace(e.Handle)
-		if id == "" || h == "" || id == "concurrency" {
+		if id == "" || h == "" || e.IsLease {
 			continue
 		}
 		out[id] = append(out[id], h)

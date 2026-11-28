@@ -94,6 +94,17 @@ fetch_required_contexts() {
 	jq -r '[(.required_status_checks.contexts // [])[], ((.required_status_checks.checks // [])[] | .context)] | unique | .[]' <<<"$protection"
 }
 
+private_main_actions_disabled() {
+	local base_ref=$1 repo branch actions
+	[[ "$base_ref" == main ]] || return 1
+	repo=$(gh api 'repos/{owner}/{repo}' 2>/dev/null) || return 1
+	jq -e '.full_name == "aiproxer/aiproxer-enterprise" and .private == true' <<<"$repo" >/dev/null || return 1
+	branch=$(gh api 'repos/{owner}/{repo}/branches/main' 2>/dev/null) || return 1
+	jq -e '.protected == false and .protection.enabled == false' <<<"$branch" >/dev/null || return 1
+	actions=$(gh api 'repos/{owner}/{repo}/actions/permissions' 2>/dev/null) || return 1
+	jq -e '.enabled == false' <<<"$actions" >/dev/null
+}
+
 # fetch_checks reads evidence bound to the observed head commit only. Checks
 # attached to an older head never answer for this one, so the sources are the
 # commit's own check runs and legacy statuses, filtered to the required
@@ -341,6 +352,9 @@ report_once() {
 	else
 		checks='[]'
 		inventory_note="required-check inventory unavailable for base $base_ref; refusing to assume readiness"
+		if [[ "$state" == OPEN ]] && private_main_actions_disabled "$base_ref"; then
+			inventory_note+=". GitHub Actions is disabled for this repository"
+		fi
 	fi
 
 	base_pr=$(find_base_pr "$base_ref")
@@ -607,9 +621,30 @@ case "$*" in
 	fi
 	;;
 *"pr view 7"*) echo '{"state":"OPEN"}' ;;
-*"api repos/{owner}/{repo}/branches/"*)
-	if [[ "$scenario" == "no-inventory" ]]; then exit 1; fi
+*"api repos/{owner}/{repo}/branches/"*"/protection")
+	case "$scenario" in no-inventory|actions-*) exit 1 ;; esac
 	echo '{"required_status_checks":{"contexts":["Go suite","Lint"]}}'
+	;;
+"api repos/{owner}/{repo}")
+	case "$scenario" in
+	actions-public) echo '{"full_name":"aiproxer/aiproxer","private":false}' ;;
+	actions-*) echo '{"full_name":"aiproxer/aiproxer-enterprise","private":true}' ;;
+	*) exit 1 ;;
+	esac
+	;;
+*"api repos/{owner}/{repo}/branches/"*)
+	case "$scenario" in
+	actions-protected) echo '{"protected":true,"protection":{"enabled":true}}' ;;
+	actions-*) echo '{"protected":false,"protection":{"enabled":false}}' ;;
+	*) exit 1 ;;
+	esac
+	;;
+"api repos/{owner}/{repo}/actions/permissions")
+	case "$scenario" in
+	actions-enabled) echo '{"enabled":true}' ;;
+	actions-disabled|actions-protected|actions-public) echo '{"enabled":false}' ;;
+	*) exit 1 ;;
+	esac
 	;;
 *"api repos/{owner}/{repo}/compare/"*)
 	case "$scenario" in
@@ -716,6 +751,19 @@ STUB
 	fi
 	[[ $rc -eq $EXIT_BLOCKED ]] || { echo "FAIL: unreadable inventory expected blocked($EXIT_BLOCKED), got $rc" >&2; return 1; }
 	grep -q 'required-check inventory unavailable for base main' <<<"$out" || { echo "FAIL: unreadable inventory not explained" >&2; echo "$out" >&2; return 1; }
+	local scenario
+	for scenario in actions-disabled actions-enabled actions-unknown actions-protected actions-public; do
+		out=$(FAKE_PR_SCENARIO="$scenario" bash "$script" status 5) && rc=0 || rc=$?
+		[[ $rc -eq $EXIT_BLOCKED ]] || { echo "FAIL: $scenario expected blocked, got $rc" >&2; return 1; }
+		if [[ "$scenario" == actions-disabled ]]; then
+			grep -q 'GitHub Actions is disabled for this repository' <<<"$out" || { echo "FAIL: Actions outage diagnostic missing" >&2; echo "$out" >&2; return 1; }
+		else
+			if grep -q 'GitHub Actions is disabled for this repository' <<<"$out"; then
+				echo "FAIL: $scenario reported Actions disabled without verified prerequisites" >&2
+				return 1
+			fi
+		fi
+	done
 	[[ $(classify OPEN false MERGEABLE BEHIND '[{"bucket":"pass"}]' '' false) == "$EXIT_BLOCKED" ]] || { echo "FAIL: behind branch reported ready" >&2; return 1; }
 	[[ $(classify CLOSED false MERGEABLE CLEAN '[{"bucket":"pass"}]' '' false) == "$EXIT_BLOCKED" ]] || { echo "FAIL: closed PR reported ready" >&2; return 1; }
 	local snapshot

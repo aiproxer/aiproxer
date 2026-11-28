@@ -21,15 +21,20 @@ func openMMDB(path string) (Reader, error) {
 	if err != nil {
 		return nil, fmt.Errorf("geoip: open MMDB: %w", err)
 	}
+	validated := false
+	defer func() {
+		if !validated {
+			_ = reader.Close()
+		}
+	}()
 	if err := reader.Verify(); err != nil {
-		_ = reader.Close()
 		return nil, fmt.Errorf("geoip: verify MMDB: %w", err)
 	}
 	databaseType := strings.ToLower(reader.Metadata.DatabaseType)
 	if !strings.Contains(databaseType, "country") && !strings.Contains(databaseType, "city") {
-		_ = reader.Close()
 		return nil, fmt.Errorf("geoip: MMDB is not a Country-compatible database (type %q)", reader.Metadata.DatabaseType)
 	}
+	validated = true
 	return &mmdbReader{reader: reader}, nil
 }
 

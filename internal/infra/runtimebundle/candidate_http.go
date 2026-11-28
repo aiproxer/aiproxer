@@ -25,7 +25,6 @@ import (
 	"github.com/aiproxer/aiproxer/internal/infra/metrics"
 	"github.com/aiproxer/aiproxer/internal/pluginreg"
 	"github.com/aiproxer/aiproxer/internal/standardplugins/featurehost"
-	httpcontract "github.com/aiproxer/aiproxer/internal/stdhttp/contract"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/transport/httpauth"
@@ -60,6 +59,8 @@ type candidateModelGroup struct {
 	catalog         *modelcatalog.CatalogRuntime
 	registry        *modelregistry.Registry
 	registryRuntime *modelregistry.Runtime
+	backendKinds    map[string]string
+	nativeBindings  map[string]nativeBinding
 }
 type candidateOperationsGroup struct {
 	tokenAccountingAdmin *accountingapp.Service
@@ -100,133 +101,3 @@ var _ interface {
 	Quiesce(context.Context) error
 	Close() error
 } = (*candidateAssembly)(nil)
-
-type CandidateHTTPCompile struct{ assem *candidateAssembly }
-
-// CompileCandidate runs the same candidate compile as [CompileGeneration]
-// (feature surface, feature host, candidate assembly) without composing the
-// HTTP request plane, so callers can inspect the assembled generation.
-//
-// When the process or candidate options carry a prebuilt feature surface
-// (FeaturePlanes or FeatureLifecycles), that surface is assembled as given and
-// the feature host is not compiled: a test seam for injected planes and
-// lifecycles that production composition never sets.
-func CompileCandidate(ctx context.Context, in GenerationCompileInput) (*CandidateHTTPCompile, error) {
-	var processOpts *BuildOptions
-	if in.Process != nil {
-		processOpts = in.Process.opts
-	}
-	if hasPrebuiltFeatureSurface(processOpts) || hasPrebuiltFeatureSurface(in.CandidateOpts) {
-		if in.Process != nil && !in.Process.Closed() {
-			candidate := in.Candidate
-			if candidate == nil {
-				candidate = in.Process.cfg
-			}
-			if err := validateRequiredAuthorityEvidenceWiring(candidate, in.Process.UsageAuthority); err != nil {
-				return nil, err
-			}
-		}
-		assem, err := compileCandidate(ctx, in)
-		if err != nil {
-			return nil, err
-		}
-		return &CandidateHTTPCompile{assem: assem}, nil
-	}
-	gc, err := compileGenerationCandidate(ctx, in, false)
-	if err != nil {
-		return nil, err
-	}
-	return &CandidateHTTPCompile{assem: gc.cand}, nil
-}
-
-func hasPrebuiltFeatureSurface(opts *BuildOptions) bool {
-	return opts != nil && (!opts.FeaturePlanes.IsZero() || opts.FeatureLifecycles != nil)
-}
-
-func (c *CandidateHTTPCompile) a() *candidateAssembly {
-	if c == nil {
-		return nil
-	}
-	return c.assem
-}
-
-func (c *CandidateHTTPCompile) Close() error {
-	if a := c.a(); a != nil {
-		return a.Close()
-	}
-	return nil
-}
-
-func (c *CandidateHTTPCompile) RollbackUnpublished() error {
-	if a := c.a(); a != nil {
-		return a.RollbackUnpublished()
-	}
-	return nil
-}
-
-func (c *CandidateHTTPCompile) Executor() *runtime.Executor {
-	if a := c.a(); a != nil {
-		return a.execution.executor
-	}
-	return nil
-}
-
-func (c *CandidateHTTPCompile) DecodeAdmission() aipsdk.DecodeAdmission {
-	if a := c.a(); a != nil {
-		return a.execution.decodeAdmission
-	}
-	return nil
-}
-
-// DefaultRouteSelector returns the configured default route the frontends fall
-// back to when a client sends no route prefix. The executor applies the model
-// aliases to it, exactly as it does to a client selector, so the route the
-// executor runs is the effective default route.
-func (c *CandidateHTTPCompile) DefaultRouteSelector() string {
-	if a := c.a(); a != nil {
-		return a.execution.defaultRoute
-	}
-	return ""
-}
-
-func (c *CandidateHTTPCompile) RoutePrefixes() []string {
-	if a := c.a(); a != nil {
-		return append([]string(nil), a.execution.routePrefixes...)
-	}
-	return nil
-}
-
-func (c *CandidateHTTPCompile) PluginRegistry() *pluginreg.Registry {
-	if a := c.a(); a != nil {
-		return a.process.pluginRegistry
-	}
-	return nil
-}
-
-func (c *CandidateHTTPCompile) RuntimeSnapshot() *extensions.RequestRuntimeSnapshot {
-	if a := c.a(); a != nil {
-		return a.security.runtimeSnapshot
-	}
-	return nil
-}
-
-func (c *CandidateHTTPCompile) Metrics() *metrics.Bundle {
-	if a := c.a(); a != nil {
-		return a.process.metrics
-	}
-	return nil
-}
-
-func (c *CandidateHTTPCompile) Store() b2bua.Store {
-	if a := c.a(); a != nil {
-		return a.process.store
-	}
-	return nil
-}
-
-func (c *CandidateHTTPCompile) StandardHTTPInput(frozen *config.Config, regs []aipsdk.Registration, route string) httpcontract.StandardHTTPInput {
-	if a := c.a(); a != nil {
-		return buildStandardHTTPInput(context.TODO(), a, frozen, regs, route)
-	}
-	return httpcontract.StandardHTTPInput{}
-}

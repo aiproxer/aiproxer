@@ -54,7 +54,7 @@ func driveSeamCollapse(t *testing.T, d *PromptCacheCollapse, session string, hea
 	warm := seamColdLeg(session, "healthy")
 	warm.CacheReadTokens = 8000
 	warm.SeamDigests = healthy
-	if err := d.OnUsage(t.Context(), warm); err != nil {
+	if err := d.OnUsage(t.Context(), reportedCacheUsage(warm)); err != nil {
 		t.Fatal(err)
 	}
 	for i := range 5 {
@@ -62,7 +62,7 @@ func driveSeamCollapse(t *testing.T, d *PromptCacheCollapse, session string, hea
 		if vec, ok := digests[leg]; ok {
 			d.ObserveSeamDigests(session, "backend", "model", leg, vec)
 		}
-		if err := d.OnUsage(t.Context(), seamColdLeg(session, leg)); err != nil {
+		if err := d.OnUsage(t.Context(), reportedCacheUsage(seamColdLeg(session, leg))); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -138,13 +138,13 @@ func TestPromptCacheCollapse_SeamDuplicateIgnored(t *testing.T) {
 	warm.CacheReadTokens = 8000
 	base := seamVector("a", "b", "c")
 	warm.SeamDigests = base
-	if err := d.OnUsage(ctx, warm); err != nil {
+	if err := d.OnUsage(ctx, reportedCacheUsage(warm)); err != nil {
 		t.Fatal(err)
 	}
 	for i := range 4 {
 		leg := fmt.Sprint("cold-", i)
 		d.ObserveSeamDigests("seam-session", "backend", "model", leg, base)
-		if err := d.OnUsage(ctx, seamColdLeg("seam-session", leg)); err != nil {
+		if err := d.OnUsage(ctx, reportedCacheUsage(seamColdLeg("seam-session", leg))); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -152,7 +152,7 @@ func TestPromptCacheCollapse_SeamDuplicateIgnored(t *testing.T) {
 	// (a shift would move the reported seam from index 0 to index 1).
 	d.ObserveSeamDigests("seam-session", "backend", "model", "cold-4", seamVector("X", "b", "c"))
 	d.ObserveSeamDigests("seam-session", "backend", "model", "cold-4", seamVector("X", "Y", "c"))
-	if err := d.OnUsage(ctx, seamColdLeg("seam-session", "cold-4")); err != nil {
+	if err := d.OnUsage(ctx, reportedCacheUsage(seamColdLeg("seam-session", "cold-4"))); err != nil {
 		t.Fatal(err)
 	}
 	if got := collapseCount(t, reg); got != 1 {
@@ -241,7 +241,7 @@ func TestPromptCacheCollapse_SeamEvictedWithKey(t *testing.T) {
 				now = now.Add(collapseIdle)
 			case "history rotation":
 				for i := range collapseLegHistory {
-					if err := d.OnUsage(t.Context(), seamColdLeg("seam-session", fmt.Sprint("fill-", i))); err != nil {
+					if err := d.OnUsage(t.Context(), reportedCacheUsage(seamColdLeg("seam-session", fmt.Sprint("fill-", i)))); err != nil {
 						t.Fatal(err)
 					}
 				}

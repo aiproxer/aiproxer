@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,11 +26,8 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/execview"
 )
 
-func jsonBodyRestart(model string, input string, stream bool, meta map[string]string) string {
+func jsonBodyRestart(model string, input string, stream bool) string {
 	m := map[string]any{"model": model, "input": input, "stream": stream}
-	if len(meta) > 0 {
-		m["metadata"] = meta
-	}
 	b, err := json.Marshal(m)
 	if err != nil {
 		panic(err)
@@ -86,10 +84,13 @@ func TestSecureSessionE2E_sqliteRestart_resumeSurvivesProcessClose(t *testing.T)
 
 	ch.t = ch.t.Add(2 * time.Minute)
 	_, b3 := mustProcessAndCandidate(t, cfg, buildOpts())
-	injectStubBackend(t, b3)
+	dispatched := injectStubBackend(t, b3)
 	s3 := runWrongOwnerPhase(t, b3, sid, tok)
 	s3.Close()
 	closeBuilt(t, b3)
+	if dispatched.Load() {
+		t.Fatal("wrong-owner resume reached the backend")
+	}
 }
 
 func runCreatePhase(t *testing.T, b *runtimebundle.CandidateHTTPCompile) (*httptest.Server, string, string, string) {
@@ -99,7 +100,7 @@ func runCreatePhase(t *testing.T, b *runtimebundle.CandidateHTTPCompile) (*httpt
 	mux.Handle("/v1/responses", withPrincipalRestart(h, "restart-owner"))
 	srv := httptest.NewServer(mux)
 
-	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/responses", strings.NewReader(jsonBodyRestart("gpt-4o-mini", "boot", false, nil)))
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/responses", strings.NewReader(jsonBodyRestart("gpt-4o-mini", "boot", false)))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -128,6 +129,10 @@ func runCreatePhase(t *testing.T, b *runtimebundle.CandidateHTTPCompile) (*httpt
 		srv.Close()
 		t.Fatalf("owner: want restart-owner got %q", rec.Owner.ID)
 	}
+	if got := resp.Header.Get(sessionwire.HeaderALegID); got == "" || got != rec.ALegID {
+		srv.Close()
+		t.Fatalf("created A-leg header: want nonempty %q got %q", rec.ALegID, got)
+	}
 	return srv, sid, tok, rec.ALegID
 }
 
@@ -137,12 +142,10 @@ func runResumePhase(t *testing.T, b *runtimebundle.CandidateHTTPCompile, sid, to
 	mux := http.NewServeMux()
 	mux.Handle("/v1/responses", withPrincipalRestart(h, "restart-owner"))
 	srv := httptest.NewServer(mux)
-	meta := map[string]string{
-		sessionwire.MetaKeyAuthoritativeSessionID: sid,
-		sessionwire.MetaKeyResumeToken:            tok,
-	}
-	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/responses", strings.NewReader(jsonBodyRestart("gpt-4o-mini", "resume", false, meta)))
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/responses", strings.NewReader(jsonBodyRestart("gpt-4o-mini", "resume", false)))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(sessionwire.HeaderAuthoritativeSessionID, sid)
+	req.Header.Set(sessionwire.HeaderResumeToken, tok)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		srv.Close()
@@ -155,6 +158,14 @@ func runResumePhase(t *testing.T, b *runtimebundle.CandidateHTTPCompile, sid, to
 		t.Fatalf("resume status %d body=%s", resp.StatusCode, bb)
 	}
 	_, _ = io.ReadAll(resp.Body)
+	if got := resp.Header.Get(sessionwire.HeaderAuthoritativeSessionID); got != sid {
+		srv.Close()
+		t.Fatalf("resumed session header: want %q got %q", sid, got)
+	}
+	if got := resp.Header.Get(sessionwire.HeaderALegID); got != wantALeg {
+		srv.Close()
+		t.Fatalf("resumed A-leg header: want %q got %q", wantALeg, got)
+	}
 	rec, err := runtimebundle.CandidateSecureSessionStore(b).LoadByID(context.Background(), domain.SessionID(sid))
 	if err != nil {
 		srv.Close()
@@ -173,12 +184,10 @@ func runWrongOwnerPhase(t *testing.T, b *runtimebundle.CandidateHTTPCompile, sid
 	mux := http.NewServeMux()
 	mux.Handle("/v1/responses", withPrincipalRestart(h, "other-owner"))
 	srv := httptest.NewServer(mux)
-	meta := map[string]string{
-		sessionwire.MetaKeyAuthoritativeSessionID: sid,
-		sessionwire.MetaKeyResumeToken:            tok,
-	}
-	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/responses", strings.NewReader(jsonBodyRestart("gpt-4o-mini", "bad", false, meta)))
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/responses", strings.NewReader(jsonBodyRestart("gpt-4o-mini", "bad", false)))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(sessionwire.HeaderAuthoritativeSessionID, sid)
+	req.Header.Set(sessionwire.HeaderResumeToken, tok)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		srv.Close()
@@ -204,17 +213,16 @@ func closeBuilt(t *testing.T, b *runtimebundle.CandidateHTTPCompile) {
 	}
 }
 
-func injectStubBackend(t *testing.T, b *runtimebundle.CandidateHTTPCompile) {
+func injectStubBackend(t *testing.T, b *runtimebundle.CandidateHTTPCompile) *atomic.Bool {
 	t.Helper()
+	var dispatched atomic.Bool
 	if b.Executor().Backends == nil {
 		b.Executor().Backends = map[string]execbackend.Backend{}
 	}
 	b.Executor().Backends["stub"] = execbackend.Backend{
 		Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming),
 		Open: func(ctx context.Context, call aipapi.Call, cand routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
-			_ = ctx
-			_ = call
-			_ = cand
+			dispatched.Store(true)
 			return aipapi.NewFixedEventStream([]aipapi.Event{
 				{Kind: aipapi.EventResponseStarted},
 				{Kind: aipapi.EventMessageStarted},
@@ -223,6 +231,7 @@ func injectStubBackend(t *testing.T, b *runtimebundle.CandidateHTTPCompile) {
 			}), nil
 		},
 	}
+	return &dispatched
 }
 
 func withPrincipalRestart(h http.Handler, pid string) http.Handler {

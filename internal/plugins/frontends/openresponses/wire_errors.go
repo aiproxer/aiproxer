@@ -72,6 +72,8 @@ func (WireErrors) WriteExecuteError(w http.ResponseWriter, out execerr.Outcome) 
 func mapExecuteOutcome(out execerr.Outcome) (status int, typ, code, message string) {
 	status, message = out.Status, out.Message
 	switch out.Kind {
+	case execerr.KindModelNotFound:
+		typ, code = "invalid_request_error", "model_not_found"
 	case execerr.KindSessionDenial:
 		// The denial's stable public code is the client-visible code; the type
 		// tracks the HTTP class (401 missing principal, 503 self-service
@@ -96,8 +98,12 @@ func mapExecuteOutcome(out execerr.Outcome) (status int, typ, code, message stri
 		typ, code = "server_error", "policy_malformed"
 	case execerr.KindBillingDenied:
 		typ, code = "rate_limit_error", "insufficient_credit"
+	case execerr.KindSpendLimitDenied:
+		typ, code = "invalid_request_error", "insufficient_quota"
 	case execerr.KindBillingUnavailable:
 		typ, code = "server_error", "billing_unavailable"
+	case execerr.KindIngressCountUnavailable:
+		typ, code = "server_error", "token_accounting_unavailable"
 	case execerr.KindBackendUnavailable:
 		typ, code = "server_error", "backend_unavailable"
 	case execerr.KindClientReject:

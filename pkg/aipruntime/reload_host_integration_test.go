@@ -17,7 +17,7 @@ import (
 func TestBuild_BindsCoordinatorAndStableExecutorView(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	rt, err := aipruntime.Build(ctx, aipruntime.Options{ConfigPath: repoConfigPath(t)})
+	rt, err := aipruntime.Build(ctx, aipruntime.Options{ConfigPath: repoConfigCopyPath(t)})
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}

@@ -1,6 +1,7 @@
 package aipapi
 
 import (
+	"bytes"
 	"slices"
 	"strings"
 )
@@ -320,13 +321,27 @@ func DeriveProtocolRequirements(c Call) ProtocolRequirements {
 		if len(raw) == 0 {
 			continue
 		}
-		req.Capabilities = append(req.Capabilities, CapabilityOpaqueExtensions)
+		// An explicit Responses API storage opt-out has exact candidate support.
+		if c.Invocation.Operation != OperationOpenAIResponses || key != "openairesponses.store" ||
+			!bytes.Equal(bytes.Trim(raw, " \t\r\n"), []byte("false")) {
+			req.Capabilities = append(req.Capabilities, CapabilityOpaqueExtensions)
+		}
 		req.ExtensionTypes = append(req.ExtensionTypes, ExtensionRequirement{
 			Namespace: "call",
 			Type:      key,
 		})
 	}
 	for _, ext := range c.SemanticExtensions {
+		if isAutomaticCacheControlExtension(ext) {
+			req.Capabilities = append(req.Capabilities, CapabilityAutomaticCacheControl)
+			req.ExtensionTypes = append(req.ExtensionTypes, AutomaticCacheControlRequirement())
+			continue
+		}
+		if isOrderedCacheBreakpointsExtension(ext) {
+			req.Capabilities = append(req.Capabilities, CapabilityOrderedCacheBreakpoints)
+			req.ExtensionTypes = append(req.ExtensionTypes, OrderedCacheBreakpointRequirement())
+			continue
+		}
 		req.Capabilities = append(req.Capabilities, CapabilityOpaqueExtensions)
 		req.ExtensionTypes = append(req.ExtensionTypes, ExtensionRequirement{
 			Namespace: ext.Namespace, Type: ext.Type, Implementor: ext.Implementor,
@@ -338,31 +353,10 @@ func DeriveProtocolRequirements(c Call) ProtocolRequirements {
 // DeriveCandidateRequirements derives admission requirements against the candidate target view.
 // When projection applies, semantic obligations are computed from the adapted call shape.
 func DeriveCandidateRequirements(call Call, caps BackendCaps, target LegacyProjectionTarget) (ProtocolRequirements, error) {
-	if !RequiresProjectionAdaptation(call, caps) {
-		return DeriveProtocolRequirements(call), nil
-	}
-	if call.HasItemAuthority() {
-		proj, err := ProjectItemsToLegacyView(call, target)
-		if err != nil {
-			return ProtocolRequirements{}, err
-		}
-		adapted := CloneCall(call)
-		adapted.Items = nil
-		adapted.Instructions = append([]Message(nil), proj.Instructions...)
-		adapted.Messages = append([]Message(nil), proj.Messages...)
-		return DeriveProtocolRequirements(adapted), nil
-	}
-	orderedTarget := OrderedItemProjectionTargetFromCaps(caps)
-	orderedTarget.SupportedExtensions = append([]ExtensionRequirement(nil), target.SupportedExtensions...)
-	orderedTarget.SupportsCallExtensions = target.SupportsOpaqueExtensions
-	items, _, err := ProjectLegacyToOrderedItems(call, orderedTarget)
+	adapted, err := adaptCallForCandidate(call, caps, target)
 	if err != nil {
 		return ProtocolRequirements{}, err
 	}
-	adapted := CloneCall(call)
-	adapted.Messages = nil
-	adapted.Instructions = nil
-	adapted.Items = append([]Item(nil), items...)
 	return DeriveProtocolRequirements(adapted), nil
 }
 

@@ -192,7 +192,7 @@ func TestPoolManagedStream_CancelledAdmissionTurnWithdrawsRuntime(t *testing.T) 
 		context.Background(), io.NopCloser(strings.NewReader(body)), &client{t: &unarySpyTransport{}},
 		"sid", 9, "mid", SessionUpdateMapperOptions{}, nil, CancelProfile{}, 0,
 	)
-	stream := &poolManagedStream{inner: inner, pool: pool, key: key, admission: true}
+	stream := &poolManagedStream{inner: inner, pool: pool, key: key, strictTerminal: true}
 	if res := stream.Cancel(context.Background(), aipapi.CancelCause{Kind: aipapi.CancelExplicit}); res.Mode != aipapi.CancelModeProvider {
 		t.Fatalf("cancel mode = %s", res.Mode)
 	}

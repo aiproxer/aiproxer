@@ -316,3 +316,65 @@ native_context:
 		}
 	})
 }
+
+// TestServiceConfig_RejectsUnrepresentableTimers pins that every seconds-based
+// runtime control fails the configuration when its duration does not fit.
+// Converting such a value narrows it to a non-positive duration, and both the
+// runtime pool and the transport cool-down read that as "unset", so a
+// misconfigured control would silently fall back to a default instead of failing.
+func TestServiceConfig_RejectsUnrepresentableTimers(t *testing.T) {
+	t.Parallel()
+
+	httpKnobs := []string{"websocket_fallback_cooldown_seconds"}
+	appServerKnobs := []string{"idle_timeout_seconds", "stale_kill_delay_seconds"}
+	for _, value := range []string{"1e10", "1e-10", ".inf", "-.inf", ".nan"} {
+		for _, knob := range httpKnobs {
+			cfg, err := ParseConfigYAML(FactoryKindHTTP, []byte(knob+": "+value+"\n"))
+			if err != nil {
+				continue
+			}
+			if _, err := cfg.toCodexHTTP(nil, ""); err == nil {
+				t.Fatalf("HTTP %s: %s must fail closed", knob, value)
+			}
+		}
+		for _, knob := range appServerKnobs {
+			cfg, err := ParseConfigYAML(FactoryKindAppServer, []byte(knob+": "+value+"\n"))
+			if err != nil {
+				continue
+			}
+			if _, err := cfg.toAppServer(nil, catalog.SourceShippedFallback, nil); err == nil {
+				t.Fatalf("app-server %s: %s must fail closed", knob, value)
+			}
+		}
+	}
+}
+
+// TestServiceConfig_KeepsRepresentableTimers pins the accepted boundary: a
+// representable control still reaches the runtime configuration unchanged.
+func TestServiceConfig_KeepsRepresentableTimers(t *testing.T) {
+	t.Parallel()
+
+	cfg, err := ParseConfigYAML(FactoryKindAppServer, []byte("idle_timeout_seconds: 1.5\nstale_kill_delay_seconds: 0.2\n"))
+	if err != nil {
+		t.Fatalf("representable app-server timers rejected: %v", err)
+	}
+	converted, err := cfg.toAppServer(nil, catalog.SourceShippedFallback, nil)
+	if err != nil {
+		t.Fatalf("toAppServer: %v", err)
+	}
+	if converted.IdleTimeout != 1500*time.Millisecond || converted.StaleKillDelay != 200*time.Millisecond {
+		t.Fatalf("timers = %v/%v, want 1.5s/0.2s", converted.IdleTimeout, converted.StaleKillDelay)
+	}
+
+	httpCfg, err := ParseConfigYAML(FactoryKindHTTP, []byte("websocket_fallback_cooldown_seconds: 45.5\n"))
+	if err != nil {
+		t.Fatalf("representable HTTP cool-down rejected: %v", err)
+	}
+	httpConverted, err := httpCfg.toCodexHTTP(nil, "")
+	if err != nil {
+		t.Fatalf("toCodexHTTP: %v", err)
+	}
+	if httpConverted.WebSocketFallbackCooldown != 45500*time.Millisecond {
+		t.Fatalf("cool-down = %v, want 45.5s", httpConverted.WebSocketFallbackCooldown)
+	}
+}

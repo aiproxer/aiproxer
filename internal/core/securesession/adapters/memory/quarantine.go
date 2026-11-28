@@ -2,6 +2,9 @@ package memory
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
+	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/core/securesession/domain"
 )
@@ -14,6 +17,9 @@ func (s *Store) Quarantine(ctx context.Context, in domain.QuarantineInput) error
 	if err := in.Validate(); err != nil {
 		return err
 	}
+	in.TurnID = domain.TurnID(quarantineField(string(in.TurnID)))
+	in.ReasonCode = quarantineField(in.ReasonCode)
+	in.EventID = quarantineField(in.EventID)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	row, ok := s.byID[in.SessionID]
@@ -32,13 +38,25 @@ func (s *Store) Quarantine(ctx context.Context, in domain.QuarantineInput) error
 	row.rec.QuarantinedAt = plan.QuarantinedAt
 	row.rec.QuarantineReasonCode = plan.ReasonCode
 	row.rec.QuarantineEventID = plan.EventID
+	seq := nextAuditSeqLocked(row)
 	row.audit = append(row.audit, domain.AuditItem{
-		SessionID: in.SessionID,
+		SessionID: row.rec.SessionID,
 		TurnID:    in.TurnID,
-		Seq:       nextAuditSeqLocked(row),
+		Seq:       seq,
 		Action:    plan.AuditAction,
 		Result:    plan.AuditResult,
 		CreatedAt: plan.QuarantinedAt.UTC(),
 	})
+	row.auditMaxSeq = max(row.auditMaxSeq, seq)
 	return nil
+}
+
+// The dedicated quarantine slot has a fixed payload allowance. A digest
+// preserves correlation for larger fields while quarantine still commits.
+func quarantineField(value string) string {
+	const maxBytes = 256
+	if len(value) <= maxBytes {
+		return strings.Clone(value)
+	}
+	return fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(value)))
 }

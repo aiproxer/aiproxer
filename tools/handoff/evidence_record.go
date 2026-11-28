@@ -14,6 +14,8 @@ import (
 	"slices"
 )
 
+var errMissingGoTestAssertion = errors.New("go test RED requires a failing test, not only a build or infrastructure failure")
+
 func logDigest(name string) (string, error) {
 	file, err := os.Open(name)
 	if err != nil {
@@ -129,7 +131,7 @@ func checkCommandRecord(name string, command Command, source SourceState) error 
 			return err
 		}
 		if !failed {
-			return errors.New("go test RED requires a failing test, not only a build or infrastructure failure")
+			return errMissingGoTestAssertion
 		}
 	}
 	return nil

@@ -18,7 +18,10 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-const wsHandshakeTimeout = 30 * time.Second
+const (
+	wsHandshakeTimeout           = 30 * time.Second
+	previousResponseNotFoundCode = "previous_response_not_found"
+)
 
 // wsFirstEventTimeout bounds the wait for the first canonical event after the
 // WebSocket handshake. Without it, a server that upgrades but never sends would
@@ -285,7 +288,7 @@ func openManagedUntilCommitted(ctx context.Context, es aipapi.ManagedEventStream
 		first = append(first, ev)
 		if ev.Kind == aipapi.EventError {
 			_ = managed.Close()
-			if ev.ErrorCode == "previous_response_not_found" {
+			if ev.ErrorCode == previousResponseNotFoundCode {
 				return nil, errWSPreviousResponseNotFound
 			}
 			return nil, fmt.Errorf("%s: upstream websocket error before output: %s", ID, ev.ErrorMessage)

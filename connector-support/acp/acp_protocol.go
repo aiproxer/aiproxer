@@ -6,7 +6,6 @@ import (
 	"io"
 	"log/slog"
 	"strings"
-	"time"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -45,7 +44,7 @@ func selectToolSink(spec SubprocessConnectorSpec) ToolUpdateSink {
 	if s, ok := spec.(StructuredToolProvenanceSpec); ok && s.StructuredToolProvenance() {
 		return NewToolProvenanceSink()
 	}
-	return &toolSummarySink{tools: make(map[string]*toolAccum), now: time.Now}
+	return NewToolSummarySink(nil)
 }
 
 func (p *acpProtocol) Label() string { return "acp subprocess" }
@@ -96,13 +95,13 @@ func (p *acpProtocol) handshakeWithSystemPrompt(ctx context.Context, transport T
 	if sysPrompt != "" {
 		hp.SessionNewMeta = mergeSessionSystemPrompt(hp.SessionNewMeta, sysPrompt)
 	}
+	if workspace != "" {
+		hp.SessionNewCwd = workspace
+	}
+	if hp.SessionNewCwd == "" {
+		hp.SessionNewCwd = "/"
+	}
 	if spec, ok := p.spec.(SessionOptionsSpec); ok {
-		if workspace != "" {
-			hp.SessionNewCwd = workspace
-		}
-		if hp.SessionNewCwd == "" {
-			hp.SessionNewCwd = "/"
-		}
 		return handshakeSessionOptionsWithProfile(ctx, cli, hp, spec, model)
 	}
 	if err := runHandshake(ctx, cli, hp); err != nil {
@@ -223,10 +222,25 @@ func (s *acpProtocolSession) BuildStream(parent context.Context, body io.ReadClo
 	_, mapper.RetainRPCError = s.proto.spec.(interface {
 		ClassifyError(error, aipapi.OutputPhase) error
 	})
+	if spec, ok := s.proto.spec.(UsageSemanticsSpec); ok && spec.SuppressContextOccupancyUsage() {
+		mapper.SuppressContextOccupancyUsage = true
+		mapper.SuppressTerminalUsage = true
+	}
+	if spec, ok := s.proto.spec.(TerminalResultSpec); ok {
+		mapper.TerminalResultError = spec.TerminalResultError
+		mapper.TerminalRPCError = spec.TerminalRPCError
+	}
 	cancelProf := s.proto.spec.CancelProfile()
 	srv := s.proto.spec.ServerRequestHandler()
-	stream := newPromptNDJSONStream(parent, body, s.cli, s.sessionID, rpcID, s.msgID, mapper, srv, cancelProf, maxPending)
+	// Prompt admission implies strict terminal completion; a connector can also
+	// opt in on its own through StrictTerminalSpec.
 	_, admission := s.proto.spec.(PromptAdmissionSpec)
-	stream.requireTerminalResponse = admission
-	return &poolManagedStream{inner: stream, pool: pool, key: key, toolSink: toolSink, admission: admission}, nil
+	strictTerminal := admission
+	if spec, ok := s.proto.spec.(StrictTerminalSpec); ok && spec.RequireTerminalPromptResponse() {
+		strictTerminal = true
+		mapper.MapStopReason = true
+	}
+	stream := newPromptNDJSONStream(parent, body, s.cli, s.sessionID, rpcID, s.msgID, mapper, srv, cancelProf, maxPending)
+	stream.requireTerminalResponse = strictTerminal
+	return &poolManagedStream{inner: stream, pool: pool, key: key, toolSink: toolSink, strictTerminal: strictTerminal}, nil
 }

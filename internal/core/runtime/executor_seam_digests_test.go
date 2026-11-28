@@ -364,7 +364,7 @@ func TestExecutor_SeamDigestsEndToEndCollapse(t *testing.T) {
 						cacheRead = 10
 					}
 					return aipapi.NewFixedEventStream([]aipapi.Event{
-						{Kind: aipapi.EventUsageDelta, InputTokens: 10, CacheReadTokens: cacheRead},
+						reportedCacheReadEvent(10, cacheRead),
 						{Kind: aipapi.EventResponseFinished},
 					}), nil
 				},
@@ -556,7 +556,7 @@ func TestExecutor_SeamDigestsDoNotLeakKey(t *testing.T) {
 					cacheRead = 10
 				}
 				return aipapi.NewFixedEventStream([]aipapi.Event{
-					{Kind: aipapi.EventUsageDelta, InputTokens: 10, CacheReadTokens: cacheRead},
+					reportedCacheReadEvent(10, cacheRead),
 					{Kind: aipapi.EventResponseFinished},
 				}), nil
 			},

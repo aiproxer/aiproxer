@@ -12,6 +12,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/aiproxer/aiproxer/internal/core/routing"
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/modelinventory"
 	"golang.org/x/sync/errgroup"
 )
@@ -91,6 +93,7 @@ type BuildResult struct {
 
 type Registry struct {
 	byCanonical map[string][]BackendModel
+	byNative    map[string]routing.NamedModelMatch
 	all         []BackendModel // immutable after Build / newRegistry*
 }
 
@@ -142,95 +145,16 @@ func Build(ctx context.Context, inventories []BackendInventory, log *slog.Logger
 	g.SetLimit(limit)
 
 	var mu sync.Mutex
+	warn := func(msg string, args ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		warnInventory(ctx, log, msg, args...)
+	}
 	for i, inv := range inventories {
 		g.Go(func() error {
-			if err := gctx.Err(); err != nil {
-				return err
-			}
-			backendID := strings.TrimSpace(inv.BackendID)
-			kind := strings.TrimSpace(inv.Kind)
-			loadCtx := gctx
-			var cancel context.CancelFunc
-			if inv.FetchTimeout > 0 {
-				loadCtx, cancel = context.WithTimeout(gctx, inv.FetchTimeout)
-			}
-			snap, err := inv.Provider.LoadModels(loadCtx)
-			if cancel != nil {
-				cancel()
-			}
-			if err != nil {
-				// Parent cancel/deadline aborts aggregation; per-backend timeouts stay fail-soft.
-				if ctx.Err() != nil {
-					return ctx.Err()
-				}
-				if gctx.Err() != nil && !errors.Is(err, context.DeadlineExceeded) {
-					// Another worker hit parent cancel; surface it.
-					if errors.Is(gctx.Err(), context.Canceled) || errors.Is(gctx.Err(), context.DeadlineExceeded) {
-						return gctx.Err()
-					}
-				}
-				disc := modelinventory.DiscoveryFromLoadError(err)
-				mu.Lock()
-				warnInventory(
-					ctx, log, "modelregistry: inventory load failed",
-					"backend_id", backendID,
-					"kind", kind,
-					"error_code", disc.ErrorCode,
-					"error", err,
-				)
-				mu.Unlock()
-				results[i] = inventoryLoadResult{disc: newBackendDiscovery(backendID, kind, disc)}
-				return nil
-			}
-			disc := modelinventory.DiscoveryFromSnapshot(snap)
-			if disc.Status == modelinventory.DiscoveryStatusEmpty {
-				results[i] = inventoryLoadResult{disc: newBackendDiscovery(backendID, kind, disc)}
-				return nil
-			}
-			backendRows := make([]BackendModel, 0, len(snap.Models))
-			var invalid *invalidInventoryModelError
-			for j, m := range snap.Models {
-				canonical := strings.TrimSpace(m.CanonicalID)
-				native := strings.TrimSpace(m.NativeID)
-				if bad := checkInventoryModel(j, canonical, native, registeredPrefixes); bad != nil {
-					invalid = bad
-					break
-				}
-				backendRows = append(backendRows, BackendModel{
-					CanonicalID: canonical,
-					NativeID:    native,
-					DisplayName: strings.TrimSpace(m.DisplayName),
-					BackendID:   backendID,
-					Kind:        kind,
-					Source:      snap.Source,
-					LoadedAt:    snap.LoadedAt,
-					IsDefault:   m.IsDefault,
-				})
-			}
-			if invalid != nil {
-				mu.Lock()
-				warnInventory(
-					ctx, log, "modelregistry: invalid inventory omitted",
-					"backend_id", backendID,
-					"kind", kind,
-					"error_code", modelinventory.ErrorCodeInvalidInventory,
-					"reason", invalid.reason,
-					"model_index", invalid.index,
-					"canonical_id", invalid.canonicalID,
-				)
-				mu.Unlock()
-				results[i] = inventoryLoadResult{disc: newBackendDiscovery(backendID, kind, modelinventory.Discovery{
-					Status:    modelinventory.DiscoveryStatusUnavailable,
-					Source:    snap.Source,
-					ErrorCode: modelinventory.ErrorCodeInvalidInventory,
-				})}
-				return nil
-			}
-			results[i] = inventoryLoadResult{
-				disc: newBackendDiscovery(backendID, kind, disc),
-				rows: enrichBackendModels(backendRows, inv),
-			}
-			return nil
+			return safety.Call(safety.BoundaryWorker, "model_inventory_worker", func() error {
+				return discoverBackendInventory(ctx, gctx, inv, registeredPrefixes, warn, &results[i])
+			})
 		})
 	}
 	if err := g.Wait(); err != nil {
@@ -258,6 +182,101 @@ func Build(ctx context.Context, inventories []BackendInventory, log *slog.Logger
 		return BuildResult{}, err
 	}
 	return BuildResult{Registry: reg, Discoveries: discoveries}, nil
+}
+
+func loadBackendInventory(ctx context.Context, inv BackendInventory) (modelinventory.Snapshot, error) {
+	if inv.FetchTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, inv.FetchTimeout)
+		defer cancel()
+	}
+	return safety.CallValue(safety.BoundaryBackend, "load_model_inventory", func() (modelinventory.Snapshot, error) {
+		return inv.Provider.LoadModels(ctx)
+	})
+}
+
+func discoverBackendInventory(
+	ctx, gctx context.Context,
+	inv BackendInventory,
+	registeredPrefixes map[string]struct{},
+	warn func(string, ...any),
+	result *inventoryLoadResult,
+) error {
+	if err := gctx.Err(); err != nil {
+		return err
+	}
+	backendID := strings.TrimSpace(inv.BackendID)
+	kind := strings.TrimSpace(inv.Kind)
+	snap, err := loadBackendInventory(gctx, inv)
+	if err != nil {
+		// Parent cancel/deadline aborts aggregation; per-backend timeouts stay fail-soft.
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if gctx.Err() != nil && !errors.Is(err, context.DeadlineExceeded) {
+			// Another worker hit parent cancel; surface it.
+			if errors.Is(gctx.Err(), context.Canceled) || errors.Is(gctx.Err(), context.DeadlineExceeded) {
+				return gctx.Err()
+			}
+		}
+		disc := modelinventory.DiscoveryFromLoadError(err)
+		warn(
+			"modelregistry: inventory load failed",
+			"backend_id", backendID,
+			"kind", kind,
+			"error_code", disc.ErrorCode,
+			"error", err,
+		)
+		*result = inventoryLoadResult{disc: newBackendDiscovery(backendID, kind, disc)}
+		return nil
+	}
+	disc := modelinventory.DiscoveryFromSnapshot(snap)
+	if disc.Status == modelinventory.DiscoveryStatusEmpty {
+		*result = inventoryLoadResult{disc: newBackendDiscovery(backendID, kind, disc)}
+		return nil
+	}
+	backendRows := make([]BackendModel, 0, len(snap.Models))
+	var invalid *invalidInventoryModelError
+	for j, m := range snap.Models {
+		canonical := strings.TrimSpace(m.CanonicalID)
+		native := strings.TrimSpace(m.NativeID)
+		if bad := checkInventoryModel(j, canonical, native, registeredPrefixes); bad != nil {
+			invalid = bad
+			break
+		}
+		backendRows = append(backendRows, BackendModel{
+			CanonicalID: canonical,
+			NativeID:    native,
+			DisplayName: strings.TrimSpace(m.DisplayName),
+			BackendID:   backendID,
+			Kind:        kind,
+			Source:      snap.Source,
+			LoadedAt:    snap.LoadedAt,
+			IsDefault:   m.IsDefault,
+		})
+	}
+	if invalid != nil {
+		warn(
+			"modelregistry: invalid inventory omitted",
+			"backend_id", backendID,
+			"kind", kind,
+			"error_code", modelinventory.ErrorCodeInvalidInventory,
+			"reason", invalid.reason,
+			"model_index", invalid.index,
+			"canonical_id", invalid.canonicalID,
+		)
+		*result = inventoryLoadResult{disc: newBackendDiscovery(backendID, kind, modelinventory.Discovery{
+			Status:    modelinventory.DiscoveryStatusUnavailable,
+			Source:    snap.Source,
+			ErrorCode: modelinventory.ErrorCodeInvalidInventory,
+		})}
+		return nil
+	}
+	*result = inventoryLoadResult{
+		disc: newBackendDiscovery(backendID, kind, disc),
+		rows: enrichBackendModels(backendRows, inv),
+	}
+	return nil
 }
 
 func (r *Registry) Lookup(canonicalID string) ([]BackendModel, bool) {
@@ -525,16 +544,19 @@ func newRegistryFromValidatedBackendModels(models []BackendModel) (*Registry, er
 		return nil, err
 	}
 	byCanonical := make(map[string][]BackendModel, len(models))
-	all := make([]BackendModel, len(models))
-	copy(all, models)
-	for _, row := range all {
+	byNative := make(map[string]routing.NamedModelMatch, len(models))
+	for _, row := range models {
 		byCanonical[row.CanonicalID] = append(byCanonical[row.CanonicalID], row)
+		if _, ok := byNative[row.NativeID]; ok {
+			byNative[row.NativeID] = routing.NamedModelMatch{Ambiguous: true}
+		} else {
+			byNative[row.NativeID] = namedModelDestination(row)
+		}
 	}
-	return &Registry{byCanonical: byCanonical, all: all}, nil
+	return &Registry{byCanonical: byCanonical, byNative: byNative, all: models}, nil
 }
 
 func newRegistryFromBackendModels(models []BackendModel, registeredPrefixes map[string]struct{}) (*Registry, error) {
-	byCanonical := make(map[string][]BackendModel)
 	all := make([]BackendModel, 0, len(models))
 	for i, m := range models {
 		canonical := strings.TrimSpace(m.CanonicalID)
@@ -569,18 +591,5 @@ func newRegistryFromBackendModels(models []BackendModel, registeredPrefixes map[
 		}
 		all = append(all, row)
 	}
-	all, err := dedupeExactMappings(all)
-	if err != nil {
-		return nil, err
-	}
-	for _, row := range all {
-		byCanonical[row.CanonicalID] = append(byCanonical[row.CanonicalID], row)
-	}
-	if len(all) == 0 {
-		return nil, fmt.Errorf("%w: no models", ErrInvalidModel)
-	}
-	return &Registry{
-		byCanonical: byCanonical,
-		all:         all,
-	}, nil
+	return newRegistryFromValidatedBackendModels(all)
 }

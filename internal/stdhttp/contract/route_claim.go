@@ -19,6 +19,11 @@ type RouteClaim struct {
 	Method  string
 	Path    string
 	Kind    RouteKind
+	// ServePattern is the exact ServeMux pattern this claim registers, or empty
+	// for an ownership-only claim that never reaches a mux. It is metadata for
+	// preflight, not part of the normalized ownership key: owners keep the
+	// Method/Path authority and trailing slashes stay as mounted.
+	ServePattern string
 }
 
 func (k RouteKind) Validate() error {
@@ -164,6 +169,7 @@ func (c RouteClaim) NormalizedClaim() (RouteClaim, error) {
 	out.Method = method
 	out.Path = path
 	out.OwnerID = strings.TrimSpace(c.OwnerID)
+	out.ServePattern = strings.TrimSpace(c.ServePattern)
 	return out, nil
 }
 

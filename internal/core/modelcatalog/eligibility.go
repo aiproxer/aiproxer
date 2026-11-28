@@ -30,6 +30,22 @@ func NewEligibilityResolver(est sizeEstimator) *EligibilityResolverImpl {
 	return &EligibilityResolverImpl{est: est}
 }
 
+// UsesLocalEstimator reports whether the resolver uses the built-in estimator,
+// not an injected callback. Native planning requires this no-I/O authority.
+func (e *EligibilityResolverImpl) UsesLocalEstimator() bool {
+	if e == nil {
+		return false
+	}
+	switch est := e.est.(type) {
+	case DefaultSizeEstimator:
+		return true
+	case *DefaultSizeEstimator:
+		return est != nil
+	default:
+		return false
+	}
+}
+
 // Check implements the executor eligibility contract.
 func (e *EligibilityResolverImpl) Check(
 	ctx context.Context,

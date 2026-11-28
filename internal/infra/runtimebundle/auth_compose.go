@@ -93,7 +93,7 @@ func composeHTTPAuthProviders(cfg *config.Config, log *slog.Logger, opts *BuildO
 		if osIdent == nil {
 			osIdent = &osidentity.Provider{}
 		}
-		noop := coreauth.LocalNoOpAuthenticator{OS: osIdent}
+		noop := coreauth.LocalNoOpAuthenticator{OS: osIdent, Attribution: cfg.Auth.LocalAttribution.ToCore()}
 		if log != nil {
 			noop.OnOSIdentityFallback = func(ctx context.Context, err error, hadProvider bool) {
 				if !hadProvider {
@@ -138,6 +138,7 @@ func composeHTTPAuthProviders(cfg *config.Config, log *slog.Logger, opts *BuildO
 	}
 	prov := stdhttpauth.NewPolicyProvider(&pa, authEvents, pol, opts.Auth.AuthErrorRenderer)
 	prov.HTTPHeaders = cfg.HTTPHeaders.Effective()
+	prov.ClaimAttribution = cfg.Auth.ClaimAttribution.ToCore()
 	if byFe := mergeAuthErrorRenderersByFrontend(opts.PluginRegistry, opts); len(byFe) > 0 {
 		prov.RendererByFrontend = byFe
 	}

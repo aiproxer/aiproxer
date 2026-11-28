@@ -43,7 +43,7 @@ func TestDecodeMessage_limits(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			_, err := anthropic.DecodeMessageRequest([]byte(tt.body), anthropic.DecodeOptions{RouteSelector: "stub:m"})
+			_, err := anthropic.DecodeMessageRequest([]byte(tt.body), anthropic.DecodeOptions{RouteSelector: "stub:m", AllowBodySessionMetadata: true})
 			if err == nil {
 				t.Fatal("expected limit error")
 			}
@@ -57,7 +57,7 @@ func TestDecodeMessage_headersOverrideMetadata(t *testing.T) {
 	h := http.Header{}
 	h.Set(sessionwire.HeaderAuthoritativeSessionID, "hdr-sid")
 	h.Set(sessionwire.HeaderResumeToken, "hdr-tok")
-	d, err := anthropic.DecodeMessageRequest([]byte(body), anthropic.DecodeOptions{RouteSelector: "stub:m", Headers: h})
+	d, err := anthropic.DecodeMessageRequest([]byte(body), anthropic.DecodeOptions{RouteSelector: "stub:m", Headers: h, AllowBodySessionMetadata: true})
 	if err != nil {
 		t.Fatal(err)
 	}

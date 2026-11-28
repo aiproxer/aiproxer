@@ -45,11 +45,17 @@ func (OpenAIWire) WriteEncodeFailed(w http.ResponseWriter) error {
 
 func (OpenAIWire) WriteExecuteError(w http.ResponseWriter, out execerr.Outcome) error {
 	switch out.Kind {
+	case execerr.KindModelNotFound:
+		return openaiwire.WriteParamErrorJSON(w, out.Status, out.Message, "invalid_request_error", "model_not_found", "model")
 	case execerr.KindSessionDenial, execerr.KindPolicyDenied, execerr.KindPolicyFailure, execerr.KindPolicyMalformed:
 		return openaiwire.WriteErrorJSON(w, out.Status, out.Message, execerr.OpenAIWireErrorType(out.Status), "")
+	case execerr.KindBackendRateLimited:
+		return openaiwire.WriteErrorJSON(w, out.Status, out.Message, "rate_limit_error", "rate_limit_exceeded")
 	case execerr.KindBillingDenied:
 		return openaiwire.WriteErrorJSON(w, out.Status, out.Message, "insufficient_quota", "insufficient_quota")
-	case execerr.KindBillingUnavailable, execerr.KindBackendUnavailable:
+	case execerr.KindSpendLimitDenied:
+		return openaiwire.WriteErrorJSON(w, out.Status, out.Message, "insufficient_quota", "insufficient_quota")
+	case execerr.KindBillingUnavailable, execerr.KindBackendUnavailable, execerr.KindIngressCountUnavailable:
 		return openaiwire.WriteErrorJSON(w, out.Status, out.Message, "api_error", "")
 	case execerr.KindClientReject:
 		code := "unsupported_parameter"
@@ -67,12 +73,19 @@ func MapOpenAIExecuteError(out execerr.Outcome) (status int, message, errType, c
 	status = out.Status
 	message = out.Message
 	switch out.Kind {
+	case execerr.KindModelNotFound:
+		errType, code = "invalid_request_error", "model_not_found"
 	case execerr.KindSessionDenial, execerr.KindPolicyDenied, execerr.KindPolicyFailure, execerr.KindPolicyMalformed:
 		errType = execerr.OpenAIWireErrorType(out.Status)
+	case execerr.KindBackendRateLimited:
+		errType, code = "rate_limit_error", "rate_limit_exceeded"
 	case execerr.KindBillingDenied:
 		errType = "insufficient_quota"
 		code = "insufficient_quota"
-	case execerr.KindBillingUnavailable, execerr.KindBackendUnavailable:
+	case execerr.KindSpendLimitDenied:
+		errType = "insufficient_quota"
+		code = "insufficient_quota"
+	case execerr.KindBillingUnavailable, execerr.KindBackendUnavailable, execerr.KindIngressCountUnavailable:
 		errType = "api_error"
 	case execerr.KindClientReject:
 		errType = "invalid_request_error"

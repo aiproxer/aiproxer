@@ -337,9 +337,24 @@
       "count": 1
     },
     {
+      "path": "internal/core/runtime/financial_attempt.go",
+      "measure": "non_test_context_field",
+      "count": 1
+    },
+    {
+      "path": "internal/core/runtime/generation_handoff_lifecycle_test.go",
+      "measure": "test_time_sleep",
+      "count": 2
+    },
+    {
       "path": "internal/core/runtime/generation_pin_heartbeat_join_test.go",
       "measure": "test_time_sleep",
       "count": 2
+    },
+    {
+      "path": "internal/core/runtime/individual_lease_recovery.go",
+      "measure": "non_test_context_field",
+      "count": 1
     },
     {
       "path": "internal/core/runtime/lease_heartbeat_renewal_validation_test.go",
@@ -417,14 +432,29 @@
       "count": 2
     },
     {
+      "path": "internal/core/runtime/task13_2_attempt_execution_test.go",
+      "measure": "test_time_sleep",
+      "count": 1
+    },
+    {
       "path": "internal/core/runtime/task13_3_recovery_matrix_test.go",
       "measure": "test_time_sleep",
       "count": 3
     },
     {
+      "path": "internal/core/runtime/transport_handoff.go",
+      "measure": "non_test_context_field",
+      "count": 2
+    },
+    {
       "path": "internal/core/runtime/ttft_budget.go",
       "measure": "non_test_context_field",
       "count": 1
+    },
+    {
+      "path": "internal/core/runtime/ttft_lifetime_test.go",
+      "measure": "test_time_sleep",
+      "count": 4
     },
     {
       "path": "internal/core/securesession/adapters/bunstore/dbparity_test.go",

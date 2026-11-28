@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -108,5 +109,32 @@ func TestReleaseLosers_DeadlineExceededSurfacesOnParallelBridgeClose(t *testing.
 	err := bridge.Close()
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("parallelBridgeStream.Close err = %v, want context.DeadlineExceeded from loser cleanup", err)
+	}
+}
+
+func TestReleaseLosers_AbandonedCleanupDoesNotFailWinner(t *testing.T) {
+	t.Parallel()
+
+	legs := []*parallelLeg{{
+		cand:   routing.AttemptCandidate{Key: "loser-abandoned"},
+		stream: &errCancelCloseStream{cancelErr: leglifecycle.ErrCleanupAbandoned},
+	}}
+	ex := &Executor{}
+	if err := ex.releaseLosers(context.Background(), nil, legs); err != nil {
+		t.Fatalf("releaseLosers err = %v, want nil for an abandoned loser cleanup", err)
+	}
+}
+
+func TestParallelBridgeStream_LoserCleanupTimeoutDoesNotFailWinner(t *testing.T) {
+	t.Parallel()
+
+	never := make(chan error, 1) // never receives and never closes
+	bridge := &parallelBridgeStream{
+		winner:           &parallelLeg{stream: &errCancelCloseStream{}},
+		losersDone:       never,
+		loserCleanupWait: 20 * time.Millisecond,
+	}
+	if err := bridge.Close(); err != nil {
+		t.Fatalf("parallelBridgeStream.Close err = %v, want nil when a loser will not finish cleanup", err)
 	}
 }

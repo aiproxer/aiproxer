@@ -49,25 +49,30 @@ func (p AttemptPolicy) allowsSkip() bool {
 
 const (
 	// CapabilityDecisions requires faithful typed decision evaluation.
-	CapabilityDecisions         Capability = "decisions"
-	CapabilityStreaming         Capability = "streaming"
-	CapabilityTools             Capability = "tools"
-	CapabilityVision            Capability = "vision"
-	CapabilityDocuments         Capability = "documents"
-	CapabilityStructuredOutputs Capability = "structured_outputs"
-	CapabilityReasoning         Capability = "reasoning"
-	CapabilityReasoningReplay   Capability = "reasoning_replay" // hard; required when historical reasoning parts are present
-	CapabilityParallelToolCalls Capability = "parallel_tool_calls"
+	CapabilityDecisions            Capability = "decisions"
+	CapabilityStreaming            Capability = "streaming"
+	CapabilityTools                Capability = "tools"
+	CapabilityCustomTools          Capability = "custom_tools"
+	CapabilityCustomToolProjection Capability = "custom_tool_projection"
+	CapabilityAssistantRefusal     Capability = "assistant_refusal"
+	CapabilityVision               Capability = "vision"
+	CapabilityDocuments            Capability = "documents"
+	CapabilityStructuredOutputs    Capability = "structured_outputs"
+	CapabilityReasoning            Capability = "reasoning"
+	CapabilityReasoningReplay      Capability = "reasoning_replay" // hard; required when historical reasoning parts are present
+	CapabilityParallelToolCalls    Capability = "parallel_tool_calls"
 
 	// OpenResponses ordered-item semantic capabilities (Task 1.4).
-	CapabilityOrderedItems       Capability = "ordered_items"
-	CapabilityAssistantPhase     Capability = "assistant_phase"
-	CapabilityVideoInput         Capability = "video_input"
-	CapabilityItemReferences     Capability = "item_references"
-	CapabilityCompaction         Capability = "compaction"
-	CapabilityOpaqueExtensions   Capability = "opaque_extensions"
-	CapabilityAnnotations        Capability = "annotations"
-	CapabilityAssistantMediaRefs Capability = "assistant_media_refs"
+	CapabilityOrderedItems            Capability = "ordered_items"
+	CapabilityAssistantPhase          Capability = "assistant_phase"
+	CapabilityVideoInput              Capability = "video_input"
+	CapabilityItemReferences          Capability = "item_references"
+	CapabilityCompaction              Capability = "compaction"
+	CapabilityOpaqueExtensions        Capability = "opaque_extensions"
+	CapabilityAutomaticCacheControl   Capability = "automatic_cache_control"
+	CapabilityOrderedCacheBreakpoints Capability = "ordered_cache_breakpoints"
+	CapabilityAnnotations             Capability = "annotations"
+	CapabilityAssistantMediaRefs      Capability = "assistant_media_refs"
 )
 
 // BackendCaps is a set of capabilities supported by a backend adapter instance.
@@ -119,6 +124,12 @@ func RequiredCapabilities(c Call) []Capability {
 	scanMessageParts := func(msgs []Message) {
 		for _, m := range msgs {
 			for _, p := range m.Parts {
+				if p.Kind == PartRefusal {
+					add(CapabilityAssistantRefusal)
+				}
+				if p.CustomTool {
+					add(CapabilityCustomTools)
+				}
 				if p.Kind == PartImageRef {
 					add(CapabilityVision)
 				}
@@ -156,6 +167,9 @@ func RequiredCapabilities(c Call) []Capability {
 			if item.ToolResult != nil {
 				scanParts(item.ToolResult.Parts)
 			}
+			if item.ToolCall != nil && item.ToolCall.CustomTool || item.ToolResult != nil && len(item.ToolResult.CustomOutput) > 0 {
+				add(CapabilityCustomTools)
+			}
 			if item.Kind == ItemKindToolCall || item.Kind == ItemKindToolResult {
 				add(CapabilityTools)
 			}
@@ -183,6 +197,12 @@ func RequiredCapabilities(c Call) []Capability {
 	}
 	if len(c.Tools) > 0 {
 		add(CapabilityTools)
+		for _, tool := range c.Tools {
+			if tool.Custom != nil {
+				add(CapabilityCustomTools)
+				break
+			}
+		}
 	}
 	if c.Options.ResponseMIMEType != "" {
 		add(CapabilityStructuredOutputs)
@@ -378,6 +398,10 @@ func ApplyNegotiatedDowngrades(c *Call, down NegotiationResult) {
 			c.Options.ReasoningEffort = ""
 		case CapabilityParallelToolCalls:
 			c.Options.ParallelToolCalls = nil
+		case CapabilityAutomaticCacheControl:
+			StripAutomaticCacheControl(c)
+		case CapabilityOrderedCacheBreakpoints:
+			StripOrderedCacheBreakpoints(c)
 		}
 	}
 }

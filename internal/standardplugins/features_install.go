@@ -6,6 +6,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/plugins/features/codexclientcompat"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/compactioncontinuity"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/downstreamcacheaffinity"
+	"github.com/aiproxer/aiproxer/internal/plugins/features/editprecision"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/interleavedthinking"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/keepwarm"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/modelsystemprompt"
@@ -30,6 +31,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/plugins/features/toolcallrepair"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/toolnamecorrection"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/toolreactornoop"
+	httpcontract "github.com/aiproxer/aiproxer/internal/stdhttp/contract"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/completion"
 	aipfeature "github.com/aiproxer/aiproxer/pkg/aipsdk/feature"
 	sdk "github.com/aiproxer/aiproxer/pkg/aipsdk/hooks"
@@ -96,6 +98,22 @@ func featureDownstreamCacheAffinity(n yaml.Node) (aipfeature.FeatureBundle, erro
 		return aipfeature.FeatureBundle{}, fmt.Errorf("%s: %w", downstreamcacheaffinity.ID, err)
 	}
 	return aipfeature.BundleFromPlanes(cs.Freeze(), nil), nil
+}
+
+// featureEditPrecision builds the opt-in edit-precision bundle: exactly one
+// fail-open attempt transform on PlaneAttemptTransforms and nothing else.
+//
+// The outer plugins.features[].enabled row is the activation switch: an absent
+// or disabled row never reaches this factory, so a stock deployment contributes
+// nothing. An enabled row is decoded and validated here, so an unknown key, an
+// invalid pattern, or a supported Codex rule fails generation compilation under
+// the feature's name instead of surfacing later as an inert feature.
+func featureEditPrecision(n yaml.Node) (aipfeature.FeatureBundle, error) {
+	cfg, err := editprecision.DecodeConfig(n)
+	if err != nil {
+		return aipfeature.FeatureBundle{}, err
+	}
+	return editprecision.FeatureBundle(cfg)
 }
 
 func featureToolReactorNoop(n yaml.Node) (aipfeature.FeatureBundle, error) {
@@ -214,7 +232,7 @@ func featureRefTrafficTranscript(n yaml.Node) (aipfeature.FeatureBundle, error) 
 	if err := aipfeature.Contribute(cs, aipfeature.PlaneUsageObservers, reftraffictranscript.ID, []usage.Observer{reftraffictranscript.NewUsageLedger()}); err != nil {
 		return aipfeature.FeatureBundle{}, fmt.Errorf("%s: %w", reftraffictranscript.ID, err)
 	}
-	if err := aipfeature.Contribute(cs, aipfeature.PlaneRawCaptureSinks, reftraffictranscript.ID, []sdktraffic.RawCaptureSink{reftraffictranscript.NewRawLog()}); err != nil {
+	if err := aipfeature.Contribute(cs, aipfeature.PlaneRawCaptureSinks, reftraffictranscript.ID, []sdktraffic.RawCaptureSink{httpcontract.CopyingRawCapture(reftraffictranscript.NewRawLog())}); err != nil {
 		return aipfeature.FeatureBundle{}, fmt.Errorf("%s: %w", reftraffictranscript.ID, err)
 	}
 	if err := aipfeature.Contribute(cs, aipfeature.PlaneTrafficRedactors, reftraffictranscript.ID, []sdktraffic.Redactor{reftraffictranscript.NewPatternRedactor(cfg)}); err != nil {

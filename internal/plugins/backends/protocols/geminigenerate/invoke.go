@@ -5,9 +5,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/core/routing"
+	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols"
+	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols/mediaurl"
 	"github.com/aiproxer/aiproxer/internal/safecast"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"google.golang.org/genai"
@@ -24,7 +27,14 @@ type StreamParams struct {
 }
 
 func newGenaiClient(ctx context.Context, cfg Config, apiKey string) (*genai.Client, error) {
-	cc := genai.ClientConfig{APIKey: apiKey}
+	// This backend serves the Gemini Developer API on v1beta. Pin both the
+	// backend and the version: genai 1.79 changed the default to v1, and an
+	// unspecified backend lets SDK env switches select Vertex paths.
+	cc := genai.ClientConfig{
+		APIKey:      apiKey,
+		Backend:     genai.BackendGeminiAPI,
+		HTTPOptions: genai.HTTPOptions{APIVersion: "v1beta"},
+	}
 	if cfg.HTTPClient != nil {
 		cc.HTTPClient = cfg.HTTPClient
 	}
@@ -65,17 +75,40 @@ func StreamParamsForCall(call *aipapi.Call, cand routing.AttemptCandidate) (Stre
 		return StreamParams{}, fmt.Errorf("gemini: model is required (route candidate or %s extension)", extModelJSONKey)
 	}
 
-	contents, err := buildContents(call)
+	messages, leadingInstructions, err := protocols.SplitOpenAILeadingInstructions(call)
+	if err != nil {
+		return StreamParams{}, err
+	}
+	if err := checkExternalMediaForModel(model, messages); err != nil {
+		return StreamParams{}, err
+	}
+	contents, err := buildContents(messages)
 	if err != nil {
 		return StreamParams{}, fmt.Errorf("gemini: build contents: %w", err)
 	}
 
-	cfg := &genai.GenerateContentConfig{}
-	if sys := buildSystemInstruction(call); sys != nil {
-		cfg.SystemInstruction = sys
+	cfg := &genai.GenerateContentConfig{
+		SystemInstruction: buildSystemInstruction(call.Instructions, leadingInstructions),
 	}
 
 	o := call.Options
+	cfg.StopSequences = o.StopSequences
+	if o.StopSequences != nil && len(o.StopSequences) == 0 {
+		// The SDK omits an empty stopSequences array from its generated payload.
+		cfg.HTTPOptions = &genai.HTTPOptions{ExtraBody: map[string]any{
+			"generationConfig": map[string]any{"stopSequences": o.StopSequences},
+		}}
+	}
+	cfg.Seed = generationSeed(o.Seed)
+	if o.PresencePenalty != nil {
+		cfg.PresencePenalty = new(float32(*o.PresencePenalty))
+	}
+	if o.FrequencyPenalty != nil {
+		cfg.FrequencyPenalty = new(float32(*o.FrequencyPenalty))
+	}
+	if budget, ok := thinkingBudget(model, o.Thinking); ok {
+		cfg.ThinkingConfig = &genai.ThinkingConfig{ThinkingBudget: &budget, IncludeThoughts: o.Thinking.Mode != aipapi.ThinkingDisabled}
+	}
 	if o.Temperature != nil {
 		t := float32(*o.Temperature)
 		cfg.Temperature = &t
@@ -100,24 +133,65 @@ func StreamParamsForCall(call *aipapi.Call, cand routing.AttemptCandidate) (Stre
 	return StreamParams{Model: model, Contents: contents, Config: cfg}, nil
 }
 
-func buildSystemInstruction(call *aipapi.Call) *genai.Content {
-	// Only top-level Instructions map to Gemini system instruction.
-	// Mid-conversation system messages in call.Messages are not silently lifted;
-	// they flow to buildContents and explicitly return unsupported role error.
-	if len(call.Instructions) == 0 {
+func checkExternalMediaForModel(model string, messages []aipapi.Message) error {
+	if !strings.HasPrefix(strings.TrimPrefix(model, "models/"), "gemini-2.0-") {
 		return nil
 	}
-	t := aipapi.JoinInstructionText(call.Instructions)
-	if t == "" {
-		return nil
+	for _, message := range messages {
+		for _, part := range message.Parts {
+			var capability string
+			switch {
+			case part.Kind == aipapi.PartImageRef && isExternalMediaURL(part.ImageRef):
+				capability = "image_url"
+			case part.Kind == aipapi.PartFileRef && isExternalMediaURL(part.FileRef):
+				capability = "document_url"
+			default:
+				continue
+			}
+			return aipapi.RecoverablePreOutputError(&aipapi.RejectError{
+				Reason: "gemini: " + capability + " is not supported on Gemini 2.0; use inline media",
+			})
+		}
 	}
-	return &genai.Content{Parts: []*genai.Part{genai.NewPartFromText(t)}}
+	return nil
 }
 
-func buildContents(call *aipapi.Call) ([]*genai.Content, error) {
-	out := make([]*genai.Content, 0, len(call.Messages))
-	for _, m := range call.Messages {
-		c, err := messageToContent(m)
+func isExternalMediaURL(ref string) bool {
+	if !mediaurl.IsHTTP(ref) {
+		return false
+	}
+	// Gemini owns uploaded File.uri values separately from external URL fetching.
+	u, err := url.Parse(ref)
+	if err != nil || u.Scheme != "https" ||
+		!strings.EqualFold(u.Host, "generativelanguage.googleapis.com") || u.User != nil ||
+		u.ForceQuery || u.RawQuery != "" || u.Fragment != "" {
+		return true
+	}
+	id, ok := strings.CutPrefix(u.EscapedPath(), "/v1beta/files/")
+	return !ok || id == "" || strings.ContainsFunc(id, func(r rune) bool {
+		return r != '-' && (r < 'a' || r > 'z') && (r < '0' || r > '9')
+	})
+}
+
+func buildSystemInstruction(instructions []aipapi.Message, leadingInstructions []string) *genai.Content {
+	var parts []*genai.Part
+	if text := aipapi.JoinInstructionText(instructions); text != "" {
+		parts = append(parts, genai.NewPartFromText(text))
+	}
+	for _, text := range leadingInstructions {
+		parts = append(parts, genai.NewPartFromText(text))
+	}
+	if len(parts) == 0 {
+		return nil
+	}
+	return &genai.Content{Parts: parts}
+}
+
+func buildContents(messages []aipapi.Message) ([]*genai.Content, error) {
+	out := make([]*genai.Content, 0, len(messages))
+	toolNames := make(map[string]string)
+	for _, m := range messages {
+		c, err := messageToContent(m, toolNames)
 		if err != nil {
 			return nil, fmt.Errorf("gemini: message content: %w", err)
 		}
@@ -129,7 +203,7 @@ func buildContents(call *aipapi.Call) ([]*genai.Content, error) {
 	return out, nil
 }
 
-func messageToContent(m aipapi.Message) (*genai.Content, error) {
+func messageToContent(m aipapi.Message, toolNames map[string]string) (*genai.Content, error) {
 	switch m.Role {
 	case aipapi.RoleUser, aipapi.RoleDeveloper:
 		// aipapi.RoleDeveloper carries proxy-owned continuation steering text
@@ -143,13 +217,13 @@ func messageToContent(m aipapi.Message) (*genai.Content, error) {
 		// the top-level instruction slot and hoisting a mid-conversation message
 		// there would destroy the trajectory ordering the generic runtime depends
 		// on.
-		parts, err := userPartsToGenaiParts(m.Parts)
+		parts, err := userPartsToGenaiParts(m.Parts, toolNames)
 		if err != nil {
 			return nil, fmt.Errorf("gemini: user parts: %w", err)
 		}
 		return genai.NewContentFromParts(parts, genai.RoleUser), nil
 	case aipapi.RoleAssistant:
-		parts, err := assistantPartsToGenaiParts(m.Parts)
+		parts, err := assistantPartsToGenaiParts(m.Parts, toolNames)
 		if err != nil {
 			return nil, fmt.Errorf("gemini: assistant parts: %w", err)
 		}
@@ -158,22 +232,19 @@ func messageToContent(m aipapi.Message) (*genai.Content, error) {
 		if len(m.Parts) != 1 || m.Parts[0].Kind != aipapi.PartToolResult {
 			return nil, fmt.Errorf("gemini: tool message must have one tool_result part")
 		}
-		p := m.Parts[0]
-		resp := map[string]any{}
-		if len(p.Content) > 0 {
-			if err := json.Unmarshal(p.Content, &resp); err != nil {
-				return nil, fmt.Errorf("gemini: tool result JSON: %w", err)
-			}
+		part, err := toolResponsePart(m.Parts[0], toolNames)
+		if err != nil {
+			return nil, err
 		}
-		part := genai.NewPartFromFunctionResponse(p.ToolName, resp)
-		part.FunctionResponse.ID = p.ToolCallID
 		return genai.NewContentFromParts([]*genai.Part{part}, genai.RoleUser), nil
+	case aipapi.RoleSystem:
+		return nil, &aipapi.RejectError{Reason: `gemini: unsupported message role "system"`}
 	default:
 		return nil, fmt.Errorf("gemini: unsupported message role %q", m.Role)
 	}
 }
 
-func userPartsToGenaiParts(parts []aipapi.Part) ([]*genai.Part, error) {
+func userPartsToGenaiParts(parts []aipapi.Part, toolNames map[string]string) ([]*genai.Part, error) {
 	out := make([]*genai.Part, 0, len(parts))
 	for _, p := range parts {
 		switch p.Kind {
@@ -194,6 +265,12 @@ func userPartsToGenaiParts(parts []aipapi.Part) ([]*genai.Part, error) {
 				return nil, fmt.Errorf("gemini: file part: %w", err)
 			}
 			out = append(out, pt)
+		case aipapi.PartToolResult:
+			part, err := toolResponsePart(p, toolNames)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, part)
 		default:
 			return nil, fmt.Errorf("gemini: unsupported part kind %q in user message", p.Kind)
 		}
@@ -204,19 +281,25 @@ func userPartsToGenaiParts(parts []aipapi.Part) ([]*genai.Part, error) {
 	return out, nil
 }
 
-func assistantPartsToGenaiParts(parts []aipapi.Part) ([]*genai.Part, error) {
+func assistantPartsToGenaiParts(parts []aipapi.Part, toolNames map[string]string) ([]*genai.Part, error) {
 	out := make([]*genai.Part, 0, len(parts))
 	for _, p := range parts {
-		if p.Kind == aipapi.PartReasoning {
+		switch p.Kind {
+		case aipapi.PartText:
+			if strings.TrimSpace(p.Text) != "" {
+				out = append(out, genai.NewPartFromText(p.Text))
+			}
+		case aipapi.PartJSON:
+			part, err := toolCallPart(p, toolNames)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, part)
+		case aipapi.PartReasoning:
 			return nil, fmt.Errorf("gemini: reasoning replay unsupported (capability reasoning_replay)")
+		default:
+			return nil, fmt.Errorf("gemini: unsupported part kind %q in assistant message", p.Kind)
 		}
-		if p.Kind != aipapi.PartText {
-			return nil, fmt.Errorf("gemini: assistant message may only contain text parts in this adapter")
-		}
-		if strings.TrimSpace(p.Text) == "" {
-			continue
-		}
-		out = append(out, genai.NewPartFromText(p.Text))
 	}
 	if len(out) == 0 {
 		return nil, fmt.Errorf("gemini: assistant message is empty after trimming")
@@ -238,18 +321,17 @@ func imagePartFromCanonical(p aipapi.Part) (*genai.Part, error) {
 		mt := pickImageMediaType(mime, p.ImageMIME)
 		return genai.NewPartFromBytes(raw, mt), nil
 	}
-	if strings.HasPrefix(ref, "http://") || strings.HasPrefix(ref, "https://") {
-		mt := pickImageMediaType("", p.ImageMIME)
-		if mt == "" {
-			mt = "image/png"
-		}
-		return genai.NewPartFromURI(ref, mt), nil
+	if mediaurl.IsHTTP(ref) {
+		return genai.NewPartFromURI(ref, pickImageMediaType("", p.ImageMIME)), nil
 	}
-	return nil, fmt.Errorf("gemini: imageRef must be a data URL or http(s) URL, got %q", ref)
+	return nil, &aipapi.RejectError{Reason: "gemini: imageRef must be a data URL or an HTTP or HTTPS URL"}
 }
 
 func filePartFromCanonical(p aipapi.Part) (*genai.Part, error) {
 	ref := p.FileRef
+	if mediaurl.IsHTTP(ref) {
+		return genai.NewPartFromURI(ref, p.FileMIME), nil
+	}
 	if !strings.HasPrefix(ref, "data:") {
 		return nil, fmt.Errorf("gemini: file part requires a data URL, got %q", ref)
 	}

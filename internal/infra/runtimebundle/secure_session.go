@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/b2bua"
@@ -134,7 +135,12 @@ func buildSecureSessionRuntime(in secureSessionBuildInput) (*secureSessionRuntim
 					slog.String("component", "secure_session"), slog.String("store", "memory"), slog.String("notice", "non_durable_store"))
 			}
 		}
-		mem := memory.New(memory.Options{})
+		mem := memory.New(memory.Options{
+			MaxSessions:        ss.MemoryMaxSessions,
+			MaxItemsPerSession: ss.MemoryMaxItemsPerSession,
+			MaxEvidenceBytes:   ss.MemoryMaxEvidenceBytes,
+			OnRetentionEvent:   secureSessionRetentionObserver(log, bundle),
+		})
 		return assembleSecureSession(mem, mem, false, nil, common)
 	case "sqlite":
 		p := strings.TrimSpace(ss.SQLitePath)
@@ -215,6 +221,29 @@ type ssAssembleInput struct {
 	touchCB        func(float64)
 	ss             *config.SecureSessionConfig
 	failClosedWS   bool
+}
+
+func secureSessionRetentionObserver(log *slog.Logger, bundle *metrics.Bundle) func(string) {
+	var evictions, rejections atomic.Uint64
+	return func(kind string) {
+		bundle.RecordSecureSessionMemoryRetention(kind)
+		if log == nil {
+			return
+		}
+		var count *atomic.Uint64
+		switch kind {
+		case memory.RetentionSessionEvicted:
+			count = &evictions
+		case memory.RetentionItemRejected:
+			count = &rejections
+		default:
+			return
+		}
+		total := count.Add(1)
+		if total != 0 && total&(total-1) == 0 {
+			log.Warn("secure_session: memory retention limit", "event", kind, "total", total)
+		}
+	}
 }
 
 func assembleSecureSession(appStore, delegate app.Store, durable bool, closer func() error, in ssAssembleInput) (*secureSessionRuntime, error) {

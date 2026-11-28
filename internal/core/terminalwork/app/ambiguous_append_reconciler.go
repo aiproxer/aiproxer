@@ -2,14 +2,18 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 	"github.com/aiproxer/aiproxer/internal/core/terminalwork"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/genpin"
 	sdk "github.com/aiproxer/aiproxer/pkg/aipsdk/terminal"
+	"golang.org/x/sync/errgroup"
 )
 
 const (
@@ -77,6 +81,7 @@ type AmbiguousAppendReconciler struct {
 	exec ExecutablePendingBinder
 
 	items     map[string]*ambiguousItem
+	reserved  int
 	accepting bool
 	started   bool
 	stopping  bool // graceful drain requested; empty => stop worker
@@ -86,12 +91,15 @@ type AmbiguousAppendReconciler struct {
 }
 
 type ambiguousItem struct {
-	workID    string
-	record    terminalwork.WorkRecord
-	pin       genpin.Pin
-	published bool
-	attempt   int
-	nextAt    time.Time
+	workID              string
+	record              terminalwork.WorkRecord
+	pin                 genpin.Pin
+	persisted           bool
+	published           bool
+	attempt             int
+	nextAt              time.Time
+	executableResolved  []func()
+	confirmedExecutable bool
 }
 
 // NewAmbiguousAppendReconciler constructs a reconciler. Start must be called
@@ -126,22 +134,6 @@ func NewAmbiguousAppendReconciler(store AmbiguousAppendStore, cfg AmbiguousAppen
 	if clock == nil {
 		clock = func() time.Time { return time.Now().UTC() }
 	}
-	after := cfg.After
-	if after == nil {
-		after = func(ctx context.Context, d time.Duration) error {
-			if d <= 0 {
-				return ctx.Err()
-			}
-			t := time.NewTimer(d)
-			defer t.Stop()
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-t.C:
-				return nil
-			}
-		}
-	}
 	r := &AmbiguousAppendReconciler{
 		store:     store,
 		capacity:  capacity,
@@ -149,7 +141,7 @@ func NewAmbiguousAppendReconciler(store AmbiguousAppendStore, cfg AmbiguousAppen
 		retryMin:  retryMin,
 		retryMax:  retryMax,
 		clock:     clock,
-		after:     after,
+		after:     cfg.After,
 		pins:      cfg.Pins,
 		exec:      cfg.ExecutablePending,
 		items:     make(map[string]*ambiguousItem),
@@ -188,13 +180,61 @@ func (r *AmbiguousAppendReconciler) Start() error {
 	return nil
 }
 
+// ErrAppendRecoveryFull means a bounded caller could not reserve recovery
+// capacity and did not attempt the append.
+var ErrAppendRecoveryFull = errors.New("terminalwork: append recovery queue full")
+
+type appendSlotKey struct{}
+
+type appendSlot struct {
+	reconciler *AmbiguousAppendReconciler
+	released   bool // guarded by reconciler.mu
+}
+
+// tryReserve admits a bounded caller before it can create an ambiguous write.
+// Shutdown drains reserved slots as well as queued items.
+func (r *AmbiguousAppendReconciler) tryReserve() (*appendSlot, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.accepting {
+		return nil, ErrNotRunning
+	}
+	if len(r.items)+r.reserved >= r.capacity {
+		return nil, ErrAppendRecoveryFull
+	}
+	r.reserved++
+	return &appendSlot{reconciler: r}, nil
+}
+
+func (s *appendSlot) release() {
+	r := s.reconciler
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	s.releaseLocked()
+}
+
+func (s *appendSlot) releaseLocked() {
+	if s.released {
+		return
+	}
+	r := s.reconciler
+	s.released = true
+	r.reserved--
+	r.space.Broadcast()
+	r.signalWakeLocked()
+}
+
+func (r *AmbiguousAppendReconciler) idleLocked() bool {
+	return len(r.items) == 0 && r.reserved == 0
+}
+
 // Take transfers candidate ownership into the reconciler queue.
 //
 // Same-WorkID duplicate detection runs before capacity wait and releases the
 // loser only when an existing reconciler item already owns that WorkID.
 // Conflict likewise releases the loser. Queue-full waits ignore request
-// cancellation: ctx is retained for AmbiguousAppendHandoff compatibility and
-// is not consulted during capacity backpressure.
+// cancellation. A caller with a pre-append reservation can hand off during
+// shutdown and never waits for queue capacity.
 //
 // On ErrNotRunning / validation errors the still-caller-owned pin is released
 // exactly once. After success the reconciler owns the pin until a definitive
@@ -206,10 +246,6 @@ func (r *AmbiguousAppendReconciler) Take(ctx context.Context, amb AmbiguousAppen
 		}
 		return ErrNotRunning
 	}
-	// Request ctx must not drive capacity wait or pin release. Kept for the
-	// AmbiguousAppendHandoff signature used by IntentService.handoffAmbiguous.
-	_ = ctx
-
 	workID := strings.TrimSpace(amb.WorkID)
 	if workID == "" {
 		workID = strings.TrimSpace(amb.Record.WorkID)
@@ -223,11 +259,17 @@ func (r *AmbiguousAppendReconciler) Take(ctx context.Context, amb AmbiguousAppen
 	amb.WorkID = workID
 	amb.Record.WorkID = workID
 
+	var slot *appendSlot
+	if ctx != nil {
+		slot, _ = ctx.Value(appendSlotKey{}).(*appendSlot)
+	}
+	now := r.now()
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	reserved := slot != nil && slot.reconciler == r && !slot.released
 
 	for {
-		if !r.started || r.done == nil || !r.accepting {
+		if !reserved && !r.accepting {
 			// Not started / not accepting: production ordering makes this
 			// unreachable for capacity-blocked ambiguous handoffs. Release
 			// here is the documented misconfiguration contract so the caller
@@ -243,16 +285,27 @@ func (r *AmbiguousAppendReconciler) Take(ctx context.Context, amb AmbiguousAppen
 				amb.Pin.Release()
 			}
 			if same {
+				if amb.executableResolved != nil {
+					existing.executableResolved = append(existing.executableResolved, amb.executableResolved)
+				}
 				return nil
 			}
 			return ErrIntentReplayConflict
 		}
-		if len(r.items) < r.capacity {
-			r.items[workID] = &ambiguousItem{
-				workID: workID,
-				record: amb.Record,
-				pin:    amb.Pin,
-				nextAt: r.clock().UTC(),
+		if reserved || len(r.items)+r.reserved < r.capacity {
+			item := &ambiguousItem{
+				workID:    workID,
+				record:    amb.Record,
+				pin:       amb.Pin,
+				persisted: amb.persisted,
+				nextAt:    now,
+			}
+			if amb.executableResolved != nil {
+				item.executableResolved = []func(){amb.executableResolved}
+			}
+			r.items[workID] = item
+			if reserved {
+				slot.releaseLocked()
 			}
 			r.signalWakeLocked()
 			return nil
@@ -283,62 +336,26 @@ func (r *AmbiguousAppendReconciler) Shutdown(ctx context.Context) error {
 	r.accepting = false
 	r.stopping = true
 	done := r.done
-	pending := len(r.items)
 	r.signalWakeLocked()
 	r.space.Broadcast()
 	r.mu.Unlock()
 
-	if pending == 0 {
-		select {
-		case <-done:
-			return nil
-		case <-ctx.Done():
-			// Worker should exit immediately when empty; still respect ctx.
-			select {
-			case <-done:
-				return nil
-			default:
-				return ctx.Err()
-			}
-		}
-	}
-
-	ticker := time.NewTicker(5 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-done:
-			return nil
-		case <-ctx.Done():
-			r.mu.Lock()
-			still := len(r.items)
-			if still == 0 {
-				r.mu.Unlock()
-				<-done
-				return nil
-			}
-			// Leave worker live with queue intact for recovery.
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		r.mu.Lock()
+		if !r.idleLocked() {
+			// Leave worker live with the ownership it already holds.
 			r.stopping = false
 			r.accepting = true
-			r.mu.Unlock()
+		}
+		r.mu.Unlock()
+		select {
+		case <-done:
+			return nil
+		default:
 			return ctx.Err()
-		case <-ticker.C:
-			r.mu.Lock()
-			n := len(r.items)
-			r.mu.Unlock()
-			if n == 0 {
-				select {
-				case <-done:
-					return nil
-				case <-ctx.Done():
-					select {
-					case <-done:
-						return nil
-					default:
-						return ctx.Err()
-					}
-				}
-			}
 		}
 	}
 }
@@ -370,31 +387,23 @@ func (r *AmbiguousAppendReconciler) worker(done chan struct{}) {
 		close(done)
 	}()
 	for {
-		item, wait, stop := r.nextWork()
+		item, wait, stop := r.nextWork(r.now())
 		if stop {
 			return
 		}
 		if item == nil {
 			if wait > 0 {
-				waitCtx, cancel := context.WithCancel(context.Background())
-				waitDone := make(chan struct{})
-				go func() {
-					_ = r.after(waitCtx, wait)
-					close(waitDone)
-				}()
-				select {
-				case <-waitDone:
-				case <-r.wake:
-					cancel()
-					<-waitDone
-				}
-				cancel()
-				continue
+				r.waitForRetry(wait)
+			} else {
+				<-r.wake
 			}
-			<-r.wake
 			continue
 		}
 		remove := r.reconcileOnce(item)
+		var retryAt time.Time
+		if !remove {
+			retryAt = r.now().Add(r.backoff(item.attempt + 1))
+		}
 		r.mu.Lock()
 		cur, ok := r.items[item.workID]
 		if !ok || cur != item {
@@ -405,27 +414,74 @@ func (r *AmbiguousAppendReconciler) worker(done chan struct{}) {
 			r.removeLocked(item.workID, item, false)
 		} else {
 			item.attempt++
-			item.nextAt = r.clock().UTC().Add(r.backoff(item.attempt))
-			r.signalWakeLocked()
+			item.nextAt = retryAt
 		}
-		stoppingEmpty := r.stopping && len(r.items) == 0
+		stoppingEmpty := r.stopping && r.idleLocked()
 		r.mu.Unlock()
+		if remove && item.confirmedExecutable {
+			for _, resolved := range item.executableResolved {
+				err := safety.Call(safety.BoundaryWorker, "terminal_intent_executable_resolved", func() error {
+					resolved()
+					return nil
+				})
+				if pe, ok := err.(*safety.PanicError); ok {
+					safety.LogPanic(context.Background(), slog.Default(), "terminal intent executable resolution callback panicked", pe)
+				}
+			}
+		}
 		if stoppingEmpty {
 			return
 		}
 	}
 }
 
-func (r *AmbiguousAppendReconciler) nextWork() (item *ambiguousItem, wait time.Duration, stop bool) {
+func (r *AmbiguousAppendReconciler) waitForRetry(delay time.Duration) {
+	if r.after != nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		done := make(chan struct{})
+		var waiter errgroup.Group
+		waiter.Go(func() error {
+			return safety.Call(safety.BoundaryWorker, "terminal_intent_retry_wait", func() error {
+				defer close(done)
+				return r.after(ctx, delay)
+			})
+		})
+		select {
+		case <-done:
+		case <-r.wake:
+			cancel()
+		}
+		err := waiter.Wait()
+		if pe, ok := err.(*safety.PanicError); ok {
+			safety.LogPanic(ctx, slog.Default(), "terminal intent retry wait panicked", pe)
+		} else if err != nil && ctx.Err() == nil {
+			_ = safety.Call(safety.BoundaryWorker, "terminal_intent_retry_wait_log", func() error {
+				slog.WarnContext(ctx, "terminal intent retry wait failed")
+				return nil
+			})
+		}
+		if err == nil || ctx.Err() != nil {
+			return
+		}
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-r.wake:
+	}
+}
+
+func (r *AmbiguousAppendReconciler) nextWork(now time.Time) (item *ambiguousItem, wait time.Duration, stop bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.stopping && len(r.items) == 0 {
+	if r.stopping && r.idleLocked() {
 		return nil, 0, true
 	}
 	if len(r.items) == 0 {
 		return nil, 0, false
 	}
-	now := r.clock().UTC()
 	var earliest *ambiguousItem
 	var earliestAt time.Time
 	for _, it := range r.items {
@@ -441,6 +497,25 @@ func (r *AmbiguousAppendReconciler) nextWork() (item *ambiguousItem, wait time.D
 		return nil, 0, false
 	}
 	return nil, earliestAt.Sub(now), false
+}
+
+func (r *AmbiguousAppendReconciler) now() time.Time {
+	now, err := safety.CallValue(safety.BoundaryWorker, "terminal_intent_clock", func() (time.Time, error) {
+		return r.clock().UTC(), nil
+	})
+	if pe, ok := err.(*safety.PanicError); ok {
+		safety.LogPanic(context.Background(), slog.Default(), "terminal intent clock panicked", pe)
+		return time.Now().UTC()
+	}
+	return now
+}
+
+func (r *AmbiguousAppendReconciler) lookup(ctx context.Context, workID string) (terminalwork.WorkRecord, bool, error) {
+	record, found, err := lookupIntent(ctx, r.store, workID)
+	if pe, ok := err.(*safety.PanicError); ok {
+		safety.LogPanic(ctx, slog.Default(), "terminal intent lookup panicked", pe)
+	}
+	return record, found, err
 }
 
 func (r *AmbiguousAppendReconciler) backoff(attempt int) time.Duration {
@@ -470,7 +545,7 @@ func (r *AmbiguousAppendReconciler) removeLocked(workID string, item *ambiguousI
 	r.signalWakeLocked()
 }
 
-func (r *AmbiguousAppendReconciler) reconcileOnce(item *ambiguousItem) (remove bool) {
+func (r *AmbiguousAppendReconciler) reconcileOnce(item *ambiguousItem) bool {
 	if item == nil {
 		return true
 	}
@@ -481,27 +556,23 @@ func (r *AmbiguousAppendReconciler) reconcileOnce(item *ambiguousItem) (remove b
 	defer cancel()
 
 	if item.published {
-		return r.classifyAfterPromote(opCtx, item)
+		return r.classifyAfterPromote(opCtx, item, token)
+	}
+	if item.persisted {
+		return r.classifyLookup(opCtx, item, token)
 	}
 
-	outcome, err := r.store.AppendIntentOutcome(opCtx, item.record)
+	outcome, err := appendIntentOutcome(opCtx, r.store, item.record)
 	if err == nil && outcome.Inserted {
 		return r.adoptAndPromote(opCtx, item, token)
 	}
-	if err == nil && outcome.Replay {
-		return r.classifyLookup(opCtx, item, token, true)
-	}
-	// Zero outcome / error: opportunistic lookup; not-found stays ambiguous.
-	return r.classifyLookup(opCtx, item, token, false)
+	// Replay or uncertain append: only an exact lookup can resolve ownership.
+	return r.classifyLookup(opCtx, item, token)
 }
 
-func (r *AmbiguousAppendReconciler) classifyLookup(ctx context.Context, item *ambiguousItem, token *AdoptionToken, requireFound bool) bool {
-	existing, found, lerr := r.store.LookupIntent(ctx, item.workID)
+func (r *AmbiguousAppendReconciler) classifyLookup(ctx context.Context, item *ambiguousItem, token *AdoptionToken) bool {
+	existing, found, lerr := r.lookup(ctx, item.workID)
 	if lerr != nil || !found {
-		if requireFound {
-			// Replay claimed a row but lookup missed: retain and retry.
-			return false
-		}
 		return false
 	}
 	if !terminalwork.SameIntentReplay(existing, item.record) {
@@ -509,7 +580,8 @@ func (r *AmbiguousAppendReconciler) classifyLookup(ctx context.Context, item *am
 		return true
 	}
 	if existing.State.IsTerminal() {
-		r.pins.MarkTerminal(item.workID)
+		token.observeTerminal()
+		item.confirmedExecutable = true
 		r.releaseCandidate(item)
 		return true
 	}
@@ -522,25 +594,30 @@ func (r *AmbiguousAppendReconciler) adoptAndPromote(ctx context.Context, item *a
 	pin := item.pin
 	r.mu.Unlock()
 
-	published := token.PublishBound(pin, func() (func(), bool) {
+	published, err := token.publishBound(pin, func() (func(), bool) {
 		if exec == nil {
 			return nil, false
 		}
 		return exec.Bind(item.workID, item.record.Versions)
 	})
+	if err != nil {
+		if pe, ok := err.(*safety.PanicError); ok {
+			safety.LogPanic(ctx, slog.Default(), "terminal intent binding panicked", pe)
+		}
+		return false
+	}
 	r.mu.Lock()
 	item.pin = nil
 	r.mu.Unlock()
 	if published {
-		r.mu.Lock()
 		item.published = true
-		r.mu.Unlock()
-		return r.classifyAfterPromote(ctx, item)
+		return r.classifyAfterPromote(ctx, item, token)
 	}
-	// PublishBound unwound the candidate pin (if any). Authoritative ownership
-	// or a terminal tombstone means reconciliation is done.
+	// A duplicate can reuse the existing owner, but must still confirm that
+	// the durable row is ready for processing.
 	if r.pins.OwnershipSafe(item.workID) {
-		return true
+		item.published = true
+		return r.classifyAfterPromote(ctx, item, token)
 	}
 	// Eligible but nothing to hold (no runtime pin / no executable gen): still
 	// promote so processor-visible Intent rows progress (legacy path).
@@ -548,34 +625,49 @@ func (r *AmbiguousAppendReconciler) adoptAndPromote(ctx context.Context, item *a
 		r.mu.Lock()
 		item.published = true
 		r.mu.Unlock()
-		return r.classifyAfterPromote(ctx, item)
+		return r.classifyAfterPromote(ctx, item, token)
 	}
 	return false
 }
 
-func (r *AmbiguousAppendReconciler) classifyAfterPromote(ctx context.Context, item *ambiguousItem) bool {
-	now := r.clock().UTC()
-	err := r.store.PromotePending(ctx, terminalwork.PromotePendingCommand{
+func (r *AmbiguousAppendReconciler) classifyAfterPromote(ctx context.Context, item *ambiguousItem, token *AdoptionToken) bool {
+	cmd := terminalwork.PromotePendingCommand{
 		WorkID: item.workID,
-		Now:    now,
+		Now:    r.now(),
+	}
+	err := safety.Call(safety.BoundaryWorker, "terminal_intent_promote", func() error {
+		return r.store.PromotePending(ctx, cmd)
 	})
 	if err == nil {
 		// Row is processor-visible; tracker owns combined resources.
+		item.confirmedExecutable = confirmsExecutable(token.executableOwnership())
 		return true
 	}
-	existing, found, lerr := r.store.LookupIntent(ctx, item.workID)
+	if pe, ok := err.(*safety.PanicError); ok {
+		safety.LogPanic(ctx, slog.Default(), "terminal intent promotion panicked", pe)
+	}
+	existing, found, lerr := r.lookup(ctx, item.workID)
 	if lerr != nil || !found {
 		return false
 	}
+	if !terminalwork.SameIntentReplay(existing, item.record) {
+		return true
+	}
 	if existing.State.IsTerminal() {
-		r.pins.MarkTerminal(item.workID)
+		token.observeTerminal()
+		item.confirmedExecutable = true
 		return true
 	}
 	if isProcessorVisible(existing.State) {
+		item.confirmedExecutable = confirmsExecutable(token.executableOwnership())
 		return true
 	}
 	// Still Intent (or unknown nonterminal): retain tracker ownership and retry.
 	return false
+}
+
+func confirmsExecutable(ownership IntentOwnership) bool {
+	return ownership == IntentPending || ownership == IntentTerminal
 }
 
 func (r *AmbiguousAppendReconciler) releaseCandidate(item *ambiguousItem) {

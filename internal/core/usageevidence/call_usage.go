@@ -30,6 +30,47 @@ type CallUsageRecord struct {
 	ChargePolicyRef    VersionRef
 	ExpectedBLegIDs    []string
 	Workload           WorkloadIdentity
+	// DispatchAttestation is the additive, call-scoped no-dispatch proof the
+	// runtime's sole closure writer seals from the frozen call state. Absent
+	// (zero value) for every closure produced before this carrier existed and for
+	// every path that cannot attest, and an absent attestation proves nothing.
+	//
+	// Mixed-version rollout: this field changes the record bytes, and the
+	// version-2 terminal envelope hashes those bytes. A durable spool row must
+	// therefore be drained by a binary of the generation that wrote it; an older
+	// binary sees a replay conflict instead of silently discarding the proof.
+	DispatchAttestation *DispatchAttestation `json:"dispatch_attestation,omitempty"`
+}
+
+// DispatchAttestationVersionV1 is the only attestation encoding this build
+// understands. An unknown version is never treated as a proof.
+const DispatchAttestationVersionV1 = 1
+
+// DispatchAttestation is the narrow, call-scoped claim "no attempt belonging to
+// this call reached its provider send".
+//
+// It is deliberately not a provider certification: it says what this proxy did,
+// never what an upstream billed. Attempts counts the attempts that entered an
+// adapter; Dispatches counts those that did not end with an adapter-issued
+// positive pre-send refusal (see billing.ErrPreparedSendNotDispatched). A
+// caller may release funds only when Dispatches == 0, and an absent attestation
+// is never zero dispatches.
+//
+// It is sealed by the closure writer from the frozen call state in the same
+// append as the closure, and it participates in the record's SemanticFingerprint
+// when present, so a replayed-but-altered attestation is a replay conflict
+// rather than silently re-licensing a release.
+type DispatchAttestation struct {
+	Version int `json:"version"`
+	// Attempts is the number of adapter entries observed for this call.
+	Attempts int `json:"attempts"`
+	// Dispatches is the number of those attempts that were not proven to have
+	// stopped before the provider send. Zero is the only releasable value.
+	Dispatches int `json:"dispatches"`
+	// ProofID domain-separates and binds the claim to the frozen call identity
+	// and the two counters. It is not a signature: authenticity comes from the
+	// durable terminal path that delivered the closure, never from this digest.
+	ProofID string `json:"proof_id"`
 }
 type CallLegUsageRecord struct {
 	Key         string
@@ -49,6 +90,11 @@ type CallLegUsageRecord struct {
 	Outcome      LegOutcome
 	Surfaced     SurfacedState
 	Evidence     FinalBillingEvidence
+	// ProviderAnswerClass is the durable fact that the provider answered this
+	// attempt with an HTTP error status before producing output. It is empty
+	// when no such answer was received (including timeouts, transport errors
+	// and any output-producing failure). Only the status class is retained.
+	ProviderAnswerClass ProviderAnswerClass `json:"provider_answer_class,omitempty"`
 	// EvidenceVersion is zero for legacy V1 rows. Version 2 carries the
 	// source-separated immutable observations captured for this concrete
 	// B-leg; Evidence remains the explicitly labelled V1 projection.
@@ -137,7 +183,78 @@ func (r CallUsageRecord) SemanticFingerprint() (string, error) {
 	for _, id := range ids {
 		c.string(id)
 	}
+	// A1: the attestation is folded into the immutable closure fingerprint so an
+	// altered attestation under the same call identity is a replay CONFLICT
+	// rather than a silently inert re-licensing. An absent attestation appends
+	// nothing, so every pre-carrier closure keeps its stored fingerprint
+	// byte-for-byte and still replays inertly.
+	if r.DispatchAttestation != nil {
+		c.string("dispatch-attestation")
+		c.u64(uint64(r.DispatchAttestation.Version))
+		c.u64(uint64(r.DispatchAttestation.Attempts))
+		c.u64(uint64(r.DispatchAttestation.Dispatches))
+		c.string(r.DispatchAttestation.ProofID)
+	}
 	return digest(c.bytes()), nil
+}
+
+// DispatchAttestationProofID is the domain-separated digest binding one
+// attestation claim to the frozen call identity and its two counters. It is
+// computed from the sealed record identity (call, account, A-leg, session), so a
+// proof can never be transplanted onto another call.
+func DispatchAttestationProofID(r CallUsageRecord, attempts, dispatches int) string {
+	var c canonicalWriter
+	c.string("dispatch-attestation:v1")
+	c.string(r.CallID.String())
+	c.string(r.AccountID)
+	c.string(r.ALegID)
+	c.string(r.SessionID)
+	c.u64(uint64(attempts))
+	c.u64(uint64(dispatches))
+	return digest(c.bytes())
+}
+
+// SealDispatchAttestation builds the attestation for this record's frozen
+// identity. Zero attempts and zero dispatches is a legitimate, honest claim:
+// nothing entered an adapter for this call.
+func (r CallUsageRecord) SealDispatchAttestation(attempts, dispatches int) DispatchAttestation {
+	att := DispatchAttestation{
+		Version:    DispatchAttestationVersionV1,
+		Attempts:   attempts,
+		Dispatches: dispatches,
+	}
+	att.ProofID = DispatchAttestationProofID(r, attempts, dispatches)
+	return att
+}
+
+// validateDispatchAttestation fails closed on a malformed or inconsistent
+// attestation. It never *promotes* a non-zero claim into a release; the release
+// predicate requires Dispatches == 0 explicitly.
+func validateDispatchAttestation(att *DispatchAttestation) error {
+	if att == nil {
+		return nil
+	}
+	if att.Version != DispatchAttestationVersionV1 {
+		return fmt.Errorf("%w: unsupported dispatch attestation version %d", ErrInvalidRecord, att.Version)
+	}
+	if att.Attempts < 0 || att.Dispatches < 0 {
+		return fmt.Errorf("%w: dispatch attestation counters cannot be negative", ErrInvalidRecord)
+	}
+	if att.Dispatches > att.Attempts {
+		return fmt.Errorf("%w: dispatch attestation dispatches exceed attempts", ErrInvalidRecord)
+	}
+	if strings.TrimSpace(att.ProofID) == "" || strings.TrimSpace(att.ProofID) != att.ProofID {
+		return fmt.Errorf("%w: dispatch attestation proof identity is required", ErrInvalidRecord)
+	}
+	if len(att.ProofID) != 64 {
+		return fmt.Errorf("%w: dispatch attestation proof identity must be a SHA-256 digest", ErrInvalidRecord)
+	}
+	for _, r := range att.ProofID {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+			return fmt.Errorf("%w: dispatch attestation proof identity must be lowercase hex", ErrInvalidRecord)
+		}
+	}
+	return nil
 }
 
 func canonicalExpectedBLegIDs(ids []string) []string {
@@ -232,6 +349,12 @@ func (l CallLegUsageRecord) SemanticFingerprint() (string, error) {
 	c.time(l.FinishedAt)
 	c.string(string(l.Outcome))
 	c.string(string(l.Surfaced))
+	if l.ProviderAnswerClass != ProviderAnswerNone {
+		// Additive: an empty class leaves the pre-image byte-for-byte identical
+		// so legacy records keep their stored fingerprints.
+		c.string("provider-answer")
+		c.string(string(l.ProviderAnswerClass))
+	}
 	writeQuantity(&c, l.Evidence.InputTokens)
 	writeQuantity(&c, l.Evidence.OutputTokens)
 	writeQuantity(&c, l.Evidence.CacheReadTokens)
@@ -392,6 +515,9 @@ func (r CallUsageRecord) validate() error {
 	if _, err := normalizeWorkloadIdentity(r.Workload); err != nil {
 		return err
 	}
+	if err := validateDispatchAttestation(r.DispatchAttestation); err != nil {
+		return err
+	}
 	seen := make(map[string]struct{}, len(r.ExpectedBLegIDs))
 	for _, id := range r.ExpectedBLegIDs {
 		if strings.TrimSpace(id) == "" || strings.TrimSpace(id) != id {
@@ -429,6 +555,15 @@ func (l CallLegUsageRecord) validate() error {
 	}
 	if !validLegOutcome(l.Outcome) || !validSurfacedState(l.Surfaced) {
 		return fmt.Errorf("%w: invalid call-leg outcome/surfaced state", ErrInvalidRecord)
+	}
+	// A provider error answer is only a pre-output fact about a failed attempt.
+	// Refusing any other shape keeps a forged or stale class from turning a
+	// served (or output-producing) leg into a known-zero one.
+	if !validProviderAnswerClass(l.ProviderAnswerClass) {
+		return fmt.Errorf("%w: unsupported provider answer class %q", ErrInvalidRecord, l.ProviderAnswerClass)
+	}
+	if l.ProviderAnswerClass != ProviderAnswerNone && (l.Outcome != LegOutcomeFailed || l.Surfaced != SurfacedNo) {
+		return fmt.Errorf("%w: provider error answer requires a failed, unsurfaced leg", ErrInvalidRecord)
 	}
 	if _, err := normalizeWorkloadIdentity(l.Workload); err != nil {
 		return err

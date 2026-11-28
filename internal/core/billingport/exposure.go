@@ -34,6 +34,12 @@ type RouteTariffBinding struct {
 type CallExposure struct {
 	AccountID string
 	CallID    string
+	// AttemptExposure is the actual admitted root exposure handle returned by
+	// the admission binding. Request-transient carriage to the canonical
+	// attempt owner: never persisted, never serialized, never synthesized.
+	// The zero value means no handle was carried and a consumer must fail
+	// closed instead of deriving one.
+	AttemptExposure AttemptExposureHandle `json:"-"`
 	// Max is an inert amount projection, with no monetary methods. The unnamed
 	// struct preserves assignment compatibility with implementation-owned money.
 	Max struct {

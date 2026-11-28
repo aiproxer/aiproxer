@@ -10,20 +10,37 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/submission"
 )
 
+// continuationStartsOwnBillingCall reports whether a trusted continuation kind
+// is a new provider request. A tool continuation carries the client's tool
+// result and asks the backend for new work, so it is a new invocation and must
+// start its own billing call: the parent invocation is already closed, and its
+// call-leg and call-closure records are immutable and unique per call. Every
+// other continuation kind re-delivers the invocation its authority names, so it
+// keeps that invocation's call and a repeated delivery is never charged twice.
+func continuationStartsOwnBillingCall(kind submission.Kind) bool {
+	return kind == submission.KindToolContinuation
+}
+
 func stampBillingCallID(prep *preparedRequest) error {
 	if prep == nil {
 		return fmt.Errorf("%w: prepared request is required", usageevidence.ErrBillingCallIDInvalid)
 	}
+	trusted := prep.submission.Trusted()
+	kind := prep.submission.Authority.Kind
+	claimed := ""
+	if trusted {
+		claimed = strings.TrimSpace(prep.submission.Authority.BillingCallID)
+	}
+	continuation := trusted && isSubmissionContinuation(kind)
+	startsOwnCall := continuation && continuationStartsOwnBillingCall(kind)
 	if prep.billingCallID != "" {
-		if prep.submission.Trusted() &&
-			(prep.submission.Authority.Kind == submission.KindToolContinuation || prep.submission.Authority.Kind == submission.KindHistoricalReplay || prep.submission.Authority.Kind == submission.KindTransportRetry) &&
-			strings.TrimSpace(prep.submission.Authority.BillingCallID) != "" &&
-			strings.TrimSpace(prep.submission.Authority.BillingCallID) != prep.billingCallID.String() {
+		// This invocation already owns its billing call; the trusted authority
+		// may only restate that fact.
+		switch {
+		case continuation && !startsOwnCall && claimed != "" && claimed != prep.billingCallID.String():
 			return fmt.Errorf("%w: continuation cannot change billing call identity", submission.ErrScopeMismatch)
-		}
-		if prep.submission.Trusted() &&
-			(prep.submission.Authority.Kind == submission.KindNewSubmission || prep.submission.Authority.Kind == submission.KindFollowUp) &&
-			strings.TrimSpace(prep.submission.Authority.BillingCallID) != prep.billingCallID.String() {
+		case trusted && (kind == submission.KindNewSubmission || kind == submission.KindFollowUp) &&
+			claimed != prep.billingCallID.String():
 			return fmt.Errorf("%w: new submission cannot reuse billing call identity", submission.ErrLifecycleConflict)
 		}
 		if err := prep.billingCallID.Validate(); err != nil {
@@ -37,21 +54,31 @@ func stampBillingCallID(prep *preparedRequest) error {
 				return err
 			}
 		}
+		// The parent claim is judged after the submission identity: a
+		// continuation that changed submission is a scope conflict first.
+		if startsOwnCall && claimed == prep.billingCallID.String() {
+			return fmt.Errorf("%w: tool continuation cannot reuse the parent billing call", submission.ErrLifecycleConflict)
+		}
 		return nil
 	}
-	if prep.submission.Trusted() && strings.TrimSpace(prep.submission.Authority.BillingCallID) != "" {
-		id := usageevidence.BillingCallID(strings.TrimSpace(prep.submission.Authority.BillingCallID))
+	if claimed != "" {
+		id := usageevidence.BillingCallID(claimed)
 		if err := id.Validate(); err != nil {
 			return fmt.Errorf("%w: trusted continuation billing call id: %v", usageevidence.ErrBillingCallIDInvalid, err)
 		}
-		prep.billingCallID = id
-		prep.billingCallState = newBillingCallState(id)
-		if prep.submission.Billable() {
-			if err := prep.billingCallState.ensureSubmissionID(prep.submission.Authority.SubmissionID); err != nil {
-				return err
+		if !startsOwnCall {
+			prep.billingCallID = id
+			prep.billingCallState = newBillingCallState(id)
+			if prep.submission.Billable() {
+				if err := prep.billingCallState.ensureSubmissionID(prep.submission.Authority.SubmissionID); err != nil {
+					return err
+				}
 			}
+			return nil
 		}
-		return nil
+		// A tool continuation's claim names the parent invocation it continues.
+		// It is lineage, never this request's billing grouping: the provider
+		// billed a new request, and the parent call's closure is already sealed.
 	}
 	id, err := usageevidence.NewBillingCallID()
 	if err == nil {

@@ -14,9 +14,21 @@ import (
 
 var (
 	aipstdBinOnce sync.Once
+	aipstdBinDir  string
 	aipstdBinPath string
 	aipstdBinErr  error
 )
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if aipstdBinDir != "" {
+		if err := os.RemoveAll(aipstdBinDir); err != nil {
+			fmt.Fprintln(os.Stderr, "remove QA binary directory:", err)
+			code = 1
+		}
+	}
+	os.Exit(code)
+}
 
 func getAipstdBinary(tb testing.TB, root string) string {
 	tb.Helper()
@@ -29,11 +41,12 @@ func getAipstdBinary(tb testing.TB, root string) string {
 			aipstdBinPath = prebuilt
 			return
 		}
-		dir, err := os.MkdirTemp("", "aipstd-qa-bin-")
+		dir, err := os.MkdirTemp(os.Getenv("AIP_TEST_BUILD_TMPDIR"), "aipstd-qa-bin-")
 		if err != nil {
 			aipstdBinErr = err
 			return
 		}
+		aipstdBinDir = dir
 		name := "aipstd"
 		if runtime.GOOS == "windows" {
 			name += ".exe"

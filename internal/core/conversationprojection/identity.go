@@ -140,7 +140,8 @@ type NormalizedContent struct {
 	VideoRef  string `json:"video_ref,omitempty"`
 	VideoMIME string `json:"video_mime,omitempty"`
 
-	Refusal string `json:"refusal,omitempty"`
+	Refusal            string                    `json:"refusal,omitempty"`
+	ChatRefusalContent aipapi.ChatRefusalContent `json:"chat_refusal_content,omitempty"`
 
 	Reasoning *NormalizedReasoning `json:"reasoning,omitempty"`
 
@@ -370,6 +371,10 @@ func partToNormalized(p aipapi.Part) (NormalizedContent, error) {
 		return NormalizedContent{
 			Kind: ContentKindText,
 			Text: normalizeLineEndings(p.Text),
+		}, nil
+	case aipapi.PartRefusal:
+		return NormalizedContent{
+			Kind: ContentKindRefusal, Refusal: normalizeLineEndings(p.Text), ChatRefusalContent: p.ChatRefusalContent,
 		}, nil
 	case aipapi.PartImageRef:
 		var ann *NormalizedAnnotation

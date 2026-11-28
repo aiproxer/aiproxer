@@ -143,6 +143,9 @@ func TestHandleOutput_metadataUsageDetails(t *testing.T) {
 	if ev.InputTokens != 11 || ev.OutputTokens != 8 {
 		t.Fatalf("usage tokens: in=%d out=%d", ev.InputTokens, ev.OutputTokens)
 	}
+	if !ev.Accounting.InputTokensExcludeCacheRead || !ev.Accounting.InputTokensExcludeCacheWrite {
+		t.Fatalf("Converse usage must declare both exclusive cache counters: %+v", ev.Accounting)
+	}
 	assertUsageIntField(t, ev, "CacheReadTokens", 3)
 	assertUsageIntField(t, ev, "CacheWriteTokens", 4)
 	assertUsageIntField(t, ev, "TotalTokens", 19)

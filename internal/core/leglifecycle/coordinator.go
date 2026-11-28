@@ -9,10 +9,27 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
-var ErrALegCanceled = errors.New("leglifecycle: a-leg canceled")
+var (
+	ErrALegCanceled = errors.New("leglifecycle: a-leg canceled")
+	ErrTurnInactive = errors.New("leglifecycle: turn inactive")
+)
+
+// ErrCleanupAbandoned reports that a bounded cancel-and-close gave up waiting
+// for Cancel or Close. The close was still started and owns the transport until
+// it returns; callers that must not fail a served request on a stuck loser can
+// treat this sentinel as an explicit, logged degradation.
+var ErrCleanupAbandoned = errors.New("leglifecycle: cleanup abandoned")
+
+// cleanupAbandonGrace is the short bounded allowance for Close to return after
+// Cancel's budget expired (and for Cancel to report after Close starts). It is
+// deliberately much shorter than DefaultCancelTimeout: both operations are
+// required to be prompt, and the grace only covers scheduling and a close that
+// is already unblocking a cooperative cancel.
+const cleanupAbandonGrace = 250 * time.Millisecond
 
 type CancelKind = aipapi.CancelKind
 
@@ -127,13 +144,19 @@ type CoordinatorConfig struct {
 const DefaultCancelTimeout = 2 * time.Second
 
 type Coordinator struct {
-	mu    sync.Mutex
-	cfg   CoordinatorConfig
-	alegs map[string]*ALeg
+	mu          sync.Mutex
+	cfg         CoordinatorConfig
+	alegs       map[string]*ALeg
+	turns       map[string]map[*ALeg]struct{}
+	activeTurns ActiveTurns
 }
 
 func NewCoordinator(cfg CoordinatorConfig) *Coordinator {
 	return &Coordinator{cfg: cfg, alegs: map[string]*ALeg{}}
+}
+
+func (c *Coordinator) ActiveTurns() *ActiveTurns {
+	return &c.activeTurns
 }
 
 func (c *Coordinator) ensureALegsLocked() {
@@ -152,8 +175,28 @@ func (c *Coordinator) StartALeg(id string) *ALeg {
 	if a := c.alegs[id]; a != nil {
 		return a
 	}
-	a := &ALeg{id: id, coordinator: c, launches: map[string]*launchEntry{}, blegs: map[string]BLegAttempt{}}
+	a := c.newALeg(id)
 	c.alegs[id] = a
+	return a
+}
+
+// StartTurnALeg gives an interactive turn its own launch and B-leg lifetime
+// while retaining its lineage for explicit lineage-wide cancellation.
+func (c *Coordinator) StartTurnALeg(id string) *ALeg {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if reserved := c.alegs[id]; reserved != nil && reserved.reservedCancel {
+		return reserved
+	}
+	a := c.newALeg(id)
+	a.turnScoped = true
+	if c.turns == nil {
+		c.turns = make(map[string]map[*ALeg]struct{})
+	}
+	if c.turns[id] == nil {
+		c.turns[id] = make(map[*ALeg]struct{})
+	}
+	c.turns[id][a] = struct{}{}
 	return a
 }
 
@@ -164,12 +207,32 @@ func (c *Coordinator) CancelALeg(ctx context.Context, id string, cause CancelCau
 	c.mu.Lock()
 	c.ensureALegsLocked()
 	a := c.alegs[id]
-	if a == nil {
-		a = &ALeg{id: id, coordinator: c, launches: map[string]*launchEntry{}, blegs: map[string]BLegAttempt{}}
+	turns := make([]*ALeg, 0, len(c.turns[id]))
+	for turn := range c.turns[id] {
+		turns = append(turns, turn)
+	}
+	if a == nil && len(turns) == 0 {
+		if cause.Kind == "" {
+			cause.Kind = CancelContextDone
+		}
+		a = c.newALeg(id)
+		a.reservedCancel = true
+		a.canceled = true
+		a.cause = cause
+		a.cancelDone = make(chan struct{})
+		close(a.cancelDone)
 		c.alegs[id] = a
+		c.mu.Unlock()
+		return nil
 	}
 	c.mu.Unlock()
-	return a.Cancel(ctx, cause)
+	err := a.Cancel(ctx, cause)
+	for _, turn := range turns {
+		if turnErr := turn.CancelActiveTurn(ctx, cause); !errors.Is(turnErr, ErrTurnInactive) {
+			err = errors.Join(err, turnErr)
+		}
+	}
+	return err
 }
 
 func (c *Coordinator) EndALeg(id string) {
@@ -181,15 +244,24 @@ func (c *Coordinator) EndALeg(id string) {
 	c.mu.Unlock()
 }
 
-type ALeg struct {
-	id          string
-	coordinator *Coordinator
+func (c *Coordinator) newALeg(id string) *ALeg {
+	return &ALeg{id: id, coordinator: c, launches: map[string]*launchEntry{}, blegs: map[string]BLegAttempt{}}
+}
 
-	mu       sync.Mutex
-	canceled bool
-	cause    CancelCause
-	launches map[string]*launchEntry
-	blegs    map[string]BLegAttempt
+type ALeg struct {
+	id             string
+	coordinator    *Coordinator
+	turnScoped     bool
+	reservedCancel bool
+
+	mu         sync.Mutex
+	canceled   bool
+	ended      bool
+	cause      CancelCause
+	cancelDone chan struct{}
+	cancelErr  error
+	launches   map[string]*launchEntry
+	blegs      map[string]BLegAttempt
 }
 
 func (a *ALeg) BeginBLegLaunch(parent context.Context, bLegID string) (context.Context, *LaunchPermit, error) {
@@ -264,20 +336,50 @@ func (a *ALeg) RegisterBLeg(ctx context.Context, h BLegHandle) error {
 	return nil
 }
 
-func (a *ALeg) Cancel(ctx context.Context, cause CancelCause) error {
+func (a *ALeg) CancelActiveTurn(ctx context.Context, cause CancelCause) error {
+	if a == nil || !a.turnScoped {
+		return ErrTurnInactive
+	}
+	return a.Cancel(ctx, cause)
+}
+
+func (a *ALeg) Cancel(ctx context.Context, cause CancelCause) (err error) {
 	if a == nil {
 		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	if cause.Kind == "" {
 		cause.Kind = CancelContextDone
 	}
 	a.mu.Lock()
-	if a.canceled {
+	if a.turnScoped && a.ended {
 		a.mu.Unlock()
-		return nil
+		return ErrTurnInactive
+	}
+	if a.canceled {
+		done := a.cancelDone
+		a.mu.Unlock()
+		select {
+		case <-done:
+			return a.cancelErr
+		default:
+		}
+		select {
+		case <-done:
+			return a.cancelErr
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 	a.canceled = true
 	a.cause = cause
+	a.cancelDone = make(chan struct{})
+	defer func() {
+		a.cancelErr = err
+		close(a.cancelDone)
+	}()
 	launches := make([]context.CancelFunc, 0, len(a.launches))
 	for _, l := range a.launches {
 		if l != nil && l.cancel != nil {
@@ -312,10 +414,10 @@ func (a *ALeg) Cancel(ctx context.Context, cause CancelCause) error {
 	var wg sync.WaitGroup
 	wg.Add(len(blegs))
 	for i, b := range blegs {
-		go func(i int, b BLegAttempt) {
+		go func() {
 			defer wg.Done()
 			errs[i] = cancelAndClose(ctx, timeout, b, cause)
-		}(i, b)
+		}()
 	}
 	wg.Wait()
 
@@ -345,7 +447,20 @@ func (a *ALeg) End() {
 	if a == nil || a.coordinator == nil {
 		return
 	}
-	a.coordinator.EndALeg(a.id)
+	c := a.coordinator
+	if !a.turnScoped {
+		c.EndALeg(a.id)
+		return
+	}
+	a.mu.Lock()
+	a.ended = true
+	a.mu.Unlock()
+	c.mu.Lock()
+	delete(c.turns[a.id], a)
+	if len(c.turns[a.id]) == 0 {
+		delete(c.turns, a.id)
+	}
+	c.mu.Unlock()
 }
 
 func (a *ALeg) ReleaseBLeg(id string) {
@@ -371,6 +486,12 @@ func (a *ALeg) cancelTimeout() time.Duration {
 }
 
 func cancelAndClose(parent context.Context, timeout time.Duration, b BLegAttempt, cause CancelCause) error {
+	return safety.Call(safety.BoundaryWorker, "b_leg_cleanup", func() error {
+		return runCancelAndClose(parent, timeout, b, cause)
+	})
+}
+
+func runCancelAndClose(parent context.Context, timeout time.Duration, b BLegAttempt, cause CancelCause) error {
 	if b == nil {
 		return nil
 	}
@@ -403,7 +524,13 @@ func cancelAndClose(parent context.Context, timeout time.Duration, b BLegAttempt
 	return cleanupErr
 }
 
-// BoundedCancelAndClose requires Close to promptly return and unblock Cancel.
+// BoundedCancelAndClose bounds the whole cancel-and-close operation. Cancel
+// runs until it returns or the timeout expires; Close then starts and is
+// awaited only for a short grace. A provider that never returns from Cancel or
+// Close is abandoned instead of blocking the caller: the close still runs to
+// completion in the background and releases the transport when it eventually
+// returns, while the result reports ErrCleanupAbandoned so the degradation is
+// explicit.
 func BoundedCancelAndClose(
 	parent context.Context,
 	timeout time.Duration,
@@ -411,22 +538,89 @@ func BoundedCancelAndClose(
 	closeFn func() error,
 	force <-chan struct{},
 ) (CancelResult, error) {
+	if timeout <= 0 {
+		// A non-positive budget means the caller is already out of time; keep
+		// the immediate deadline instead of silently extending it to the
+		// package default.
+		timeout = time.Nanosecond
+	}
 	cancelCtx, cancelCancel := context.WithTimeout(context.WithoutCancel(parent), timeout)
 	defer cancelCancel()
 	cancelDone := make(chan CancelResult, 1)
-	go func() { cancelDone <- cancelFn(cancelCtx) }()
-	select {
-	case cancelResult := <-cancelDone:
-		return cancelResult, closeFn()
-	case <-force:
-	case <-cancelCtx.Done():
+	go func() {
+		result := CancelResult{Mode: CancelModeNone}
+		if err := safety.Call(safety.BoundaryBackend, "b_leg_cancel", func() error {
+			result = cancelFn(cancelCtx)
+			return nil
+		}); err != nil {
+			result.Err = err
+		}
+		cancelDone <- result
+	}()
+
+	grace := cleanupAbandonGrace
+	if deadline, ok := parent.Deadline(); ok {
+		grace = min(grace, max(0, time.Until(deadline)))
 	}
-	closeErr := closeFn()
-	cancelResult := <-cancelDone
-	if cancelResult.Err == nil {
-		cancelResult.Err = context.DeadlineExceeded
-	} else if !errors.Is(cancelResult.Err, context.DeadlineExceeded) {
+
+	cancelResult := CancelResult{Mode: CancelModeNone}
+	cancelSettled := false
+	// force or the cancel budget expiring means the caller has already decided
+	// the cleanup is overdue; the result records that deadline explicitly even
+	// when a cooperative Cancel reports its own result inside the grace.
+	forcedDeadline := false
+	select {
+	case cancelResult = <-cancelDone:
+		cancelSettled = true
+		forcedDeadline = cancelCtx.Err() != nil
+		select {
+		case <-force:
+			forcedDeadline = true
+		default:
+		}
+	case <-force:
+		forcedDeadline = true
+	case <-cancelCtx.Done():
+		forcedDeadline = true
+	}
+
+	closeDone := make(chan error, 1)
+	go func() {
+		closeDone <- safety.Call(safety.BoundaryBackend, "b_leg_close", closeFn)
+	}()
+
+	closeSettled := false
+	var closeErr error
+	closeTimer := time.NewTimer(grace)
+	defer closeTimer.Stop()
+	select {
+	case closeErr = <-closeDone:
+		closeSettled = true
+	case <-closeTimer.C:
+	}
+
+	if !cancelSettled {
+		// Close may unblock a cancel that is waiting on the transport. Give it
+		// one bounded grace to report its own result before abandoning it.
+		cancelTimer := time.NewTimer(grace)
+		defer cancelTimer.Stop()
+		select {
+		case cancelResult = <-cancelDone:
+			cancelSettled = true
+		case <-cancelTimer.C:
+		}
+	}
+
+	if forcedDeadline || !cancelSettled || !closeSettled {
 		cancelResult.Err = errors.Join(cancelResult.Err, context.DeadlineExceeded)
+	}
+	if !cancelSettled || !closeSettled {
+		cancelResult.Err = errors.Join(cancelResult.Err, ErrCleanupAbandoned)
+	}
+	if !closeSettled {
+		// The close is still owned by its worker; its eventual error has no
+		// caller left to report to.
+		closeErr = nil
 	}
 	return cancelResult, closeErr
 }

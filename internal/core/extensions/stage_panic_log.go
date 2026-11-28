@@ -17,14 +17,10 @@ func logFailOpenExtensionPanic(ctx context.Context, log *slog.Logger, stage, plu
 		return
 	}
 	attrs := make([]slog.Attr, 0, 12)
-	if t := lineage.TraceID(ctx); t != "" {
-		attrs = append(attrs, slog.String("trace_id", t))
-	}
 	if a := lineage.ALegID(ctx); a != "" {
 		attrs = append(attrs, slog.String("a_leg_id", a))
 	}
-	attrs = append(attrs, safety.PanicSlogFieldAttrs(pe)...)
 	attrs = safety.AppendPanicStackAttr(attrs, pe)
 	attrs = append(attrs, slog.String("extension_stage", stage), slog.String("plugin_id", pluginID))
-	log.LogAttrs(ctx, slog.LevelError, "extensions: isolated panic in fail-open extension stage", attrs...)
+	safety.LogPanic(ctx, log, "extensions: isolated panic in fail-open extension stage", pe, attrs...)
 }

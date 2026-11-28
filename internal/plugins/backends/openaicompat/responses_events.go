@@ -11,6 +11,7 @@ import (
 	responsesbackend "github.com/aiproxer/aiproxer/internal/plugins/backends/openairesponses"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/openaiusage"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols/openairesponsestream"
+	"github.com/aiproxer/aiproxer/internal/plugins/backends/provideranswer"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/openai/openai-go/v3/packages/ssestream"
 	"github.com/openai/openai-go/v3/responses"
@@ -65,7 +66,7 @@ func (s *responsesStream) Recv(ctx context.Context) (aipapi.Event, error) {
 		Read: func() (responses.ResponseStreamEventUnion, bool, error) {
 			if !s.sdk.Next() {
 				if err := s.sdk.Err(); err != nil {
-					return responses.ResponseStreamEventUnion{}, false, fmt.Errorf("%s: recv responses stream: %w", s.provider, err)
+					return responses.ResponseStreamEventUnion{}, false, fmt.Errorf("%s: recv responses stream: %w", s.provider, provideranswer.FromOpenAISDK(err))
 				}
 				return responses.ResponseStreamEventUnion{}, false, nil
 			}

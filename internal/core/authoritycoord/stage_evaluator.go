@@ -45,7 +45,6 @@ type stageAdmitConfig[AdmitIn any, P any] struct {
 type stageSettleConfig[SettleIn any, P any] struct {
 	observability  StageSettleObservability
 	providerNil    func(P) bool
-	skipProvider   func(string) bool
 	settle         func(context.Context, P, SettleIn) (authority.Settlement, error)
 	validate       func(authority.Settlement, []string) error
 	withHandles    func(SettleIn, []string) SettleIn
@@ -253,10 +252,7 @@ func runStageSettle[SettleIn any, P any](
 	for _, e := range stack.Entries() {
 		id := strings.TrimSpace(e.ProviderID)
 		h := strings.TrimSpace(e.Handle)
-		if id == "" || h == "" {
-			continue
-		}
-		if cfg.skipProvider != nil && cfg.skipProvider(id) {
+		if id == "" || h == "" || e.IsLease {
 			continue
 		}
 		handlesByProvider[id] = append(handlesByProvider[id], h)
@@ -269,9 +265,6 @@ func runStageSettle[SettleIn any, P any](
 			continue
 		}
 		id := strings.TrimSpace(slot.id)
-		if cfg.skipProvider != nil && cfg.skipProvider(id) {
-			continue
-		}
 		handles := handlesByProvider[id]
 		if len(handles) == 0 {
 			continue

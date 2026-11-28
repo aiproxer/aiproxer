@@ -11,6 +11,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/gemini"
 	"github.com/aiproxer/aiproxer/internal/testkit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/stretchr/testify/require"
 )
 
 func TestWriteNonStreamJSON_textFromStream(t *testing.T) {
@@ -272,7 +273,7 @@ func TestWriteStreamSSE_functionCallChunk(t *testing.T) {
 		t.Fatal(err)
 	}
 	frames := testkit.ParseRecorderSSE(rec)
-	var fcSeen bool
+	var order []string
 	for _, fr := range frames {
 		if fr.Data == "" || fr.Data == "[DONE]" {
 			continue
@@ -290,8 +291,12 @@ func TestWriteStreamSSE_functionCallChunk(t *testing.T) {
 		parts := testkit.MustSliceAny(t, content["parts"])
 		for _, p := range parts {
 			pm := testkit.MustMapStringAny(t, p)
+			if value, ok := pm["text"].(string); ok {
+				order = append(order, value)
+			}
 			if fc, ok := pm["functionCall"].(map[string]any); ok {
-				fcSeen = true
+				require.Equal(t, "fc_1", fc["id"])
+				order = append(order, "fc_1")
 				if fc["name"] != "compute" {
 					t.Fatalf("functionCall name: %v", fc["name"])
 				}
@@ -302,9 +307,7 @@ func TestWriteStreamSSE_functionCallChunk(t *testing.T) {
 			}
 		}
 	}
-	if !fcSeen {
-		t.Fatal("expected functionCall in stream chunks")
-	}
+	require.Equal(t, []string{"pre", "fc_1", "post"}, order)
 }
 
 func TestWriteNonStreamJSON_functionCallOutput(t *testing.T) {
@@ -344,6 +347,7 @@ func TestWriteNonStreamJSON_functionCallOutput(t *testing.T) {
 		pm := testkit.MustMapStringAny(t, p)
 		if fc, ok := pm["functionCall"].(map[string]any); ok {
 			fcSeen = true
+			require.Equal(t, "fc_2", fc["id"])
 			if fc["name"] != "search" {
 				t.Fatalf("name: %v", fc["name"])
 			}

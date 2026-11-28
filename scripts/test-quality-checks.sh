@@ -74,8 +74,20 @@ case "${GO_FAIL:-}:$*" in
 	tidy:mod\ tidy\ *) exit 43 ;;
 esac
 if [[ " $* " == *' -list '* ]]; then
-	printf '%s\n' TestConnectorSubtree_CannotImportHostSecurityAuthority
+	if [[ "$*" == *TestCrashSafetyPolicy* ]]; then
+		if [[ "${FAKE_GO_NO_CRASH_POLICY:-}" != 1 ]]; then
+			printf '%s\n' TestCrashSafetyPolicy
+		fi
+	else
+		printf '%s\n' TestConnectorSubtree_CannotImportHostSecurityAuthority
+	fi
 	exit 0
+fi
+if [[ "$*" == *TestCrashSafetyPolicy* && "${FAKE_GO_CRASH_CANDIDATE:-}" == 1 ]]; then
+	if grep -q 'staged unguarded callback' internal/rootpkg/another.go; then
+		echo 'candidate index contained unguarded callback' >&2
+		exit 62
+	fi
 fi
 if [[ " $* " == *" ./tools/localscope "* ]]; then
 	shift 3
@@ -101,6 +113,19 @@ fi
 exit 0
 FAKE_GO
 chmod +x "$BIN/go"
+
+# Missing dependencies and a failed rg invocation must stop the legacy guard.
+if PATH= "$BASH" "$SCRIPT_DIR/check-adhoc-goroutines.sh" >"$TMP/missing-rg" 2>&1; then
+	fail "missing rg should fail the goroutine guard"
+fi
+assert_contains "$TMP/missing-rg" 'ripgrep (rg) is required'
+mkdir "$TMP/failing-rg-bin"
+printf '#!/bin/sh\nexit 2\n' >"$TMP/failing-rg-bin/rg"
+chmod +x "$TMP/failing-rg-bin/rg"
+if PATH="$TMP/failing-rg-bin" "$BASH" "$SCRIPT_DIR/check-adhoc-goroutines.sh" >"$TMP/failing-rg" 2>&1; then
+	fail "failed rg should fail the goroutine guard"
+fi
+assert_contains "$TMP/failing-rg" 'source scan failed'
 
 cat >"$BIN/gofmt" <<'FAKE_GOFMT'
 #!/usr/bin/env bash
@@ -153,6 +178,8 @@ new_repo() {
 		"$repo/pkg/aipsdk/feature" "$repo/api" "$repo/.github/workflows"
 	cp "$QUALITY_CHECKS_SOURCE" "$repo/scripts/quality-checks.sh"
 	cp "$QUALITY_GATE_SOURCE" "$repo/scripts/quality-gate.sh"
+	cp "$SCRIPT_DIR/run-named-go-tests.sh" "$repo/scripts/run-named-go-tests.sh"
+	cp "$SCRIPT_DIR/check-crash-safety.sh" "$repo/scripts/check-crash-safety.sh"
 	cp "$SCRIPT_DIR/dev-cpu-defaults.sh" "$repo/scripts/dev-cpu-defaults.sh"
 	cp "$SCRIPT_DIR/dev-host-policy.sh" "$repo/scripts/dev-host-policy.sh"
 	cat >"$repo/go.mod" <<'EOF'
@@ -254,7 +281,7 @@ run_gate() {
 			FAKE_BUF_LOG="$TMP/buf.log" FAKE_GUARD_LOG="$TMP/guards.log" \
 			FAKE_GO_LIST_EMPTY="${FAKE_GO_LIST_EMPTY:-}" \
 			GO_FAIL="$go_fail" GOFMT_FAIL="$fmt_fail" GOFMT_UNFORMATTED="$fmt_unformatted" \
-			FAKE_GIT_FAIL_DIFF="$git_fail" AIP_SKIP_LINT=1 AIP_SKIP_ARCHTEST=1 \
+			FAKE_GIT_FAIL_DIFF="$git_fail" AIP_SKIP_LINT=1 AIP_SKIP_ARCHTEST="${FAKE_GO_SKIP_ARCHTEST:-1}" \
 			AIP_TEST_PARALLEL=1 AIP_VERIFY_MODULE_CACHE=0 AIP_LOCAL_ARCH_TRIMPATH="$arch_trimpath" CI=0 \
 			bash "$script_path" "${args[@]}"
 	) >"$TMP/output" 2>&1
@@ -367,6 +394,30 @@ run_lint_fixture() {
 
 # A mixed root and nested-module change checks direct package grouping, NUL-safe
 # path handling, and isolation from an unstaged root file.
+new_repo missing-crash-safety-test
+FAKE_GO_NO_CRASH_POLICY=1 expect_fail "$REPO" --staged
+assert_contains "$TMP/output" 'named test gate matched zero tests'
+FAKE_GO_NO_CRASH_POLICY=1 FAKE_GO_SKIP_ARCHTEST=0 expect_fail "$REPO" ""
+assert_contains "$TMP/output" 'named test gate matched zero tests'
+
+new_repo crash-safety-candidate
+printf '// staged unguarded callback\n' >>"$REPO/internal/rootpkg/another.go"
+git -C "$REPO" add internal/rootpkg/another.go
+printf 'package rootpkg\n' >"$REPO/internal/rootpkg/another.go"
+FAKE_GO_CRASH_CANDIDATE=1 expect_fail "$REPO" --staged
+assert_contains "$TMP/output" 'candidate index contained unguarded callback'
+FAKE_GO_CRASH_CANDIDATE=1 expect_pass "$REPO" ""
+
+new_repo crash-safety-policy-only
+policy_path=internal/archtest/testdata/architecture/crash_safety_pending.tsv
+mkdir -p "$REPO/$(dirname "$policy_path")"
+printf '# changed policy\n' >"$REPO/$policy_path"
+git -C "$REPO" add "$policy_path"
+if FAKE_GO_NO_CRASH_POLICY=1 run_quality_gate "$REPO" 0; then
+	fail "a policy-only commit skipped the mandatory named test"
+fi
+assert_contains "$TMP/gate-output" 'named test gate matched zero tests'
+
 new_repo mixed-scope
 printf 'package rootpkg\n' >"$REPO/internal/rootpkg/unstaged.go"
 printf '// staged\n' >>"$REPO/internal/rootpkg/another.go"
@@ -819,4 +870,5 @@ printf 'package main\nfunc main() {}\n' >"$PROBE/single-main/main.go"
 	test ! -e single-main
 )
 
+bash "$SCRIPT_DIR/test-comment-advisory.sh"
 echo 'OK: staged quality-check behavior and standalone compatibility'

@@ -2,6 +2,7 @@ package anthropic
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -27,9 +28,13 @@ func TestHybrid_NativeProviderErrorAndRedirect(t *testing.T) {
 				if r.Header.Get("x-api-key") != "synthetic" || r.Header.Get("Authorization") != "" {
 					t.Error("wrong credential")
 				}
+				var sent struct{ Metadata map[string]string }
+				if err := json.NewDecoder(r.Body).Decode(&sent); err != nil || len(sent.Metadata) != 1 || sent.Metadata["user_id"] != "app-user" {
+					t.Errorf("unexpected native metadata: %v (%v)", sent.Metadata, err)
+				}
 				return &http.Response{StatusCode: status, Header: http.Header{"Location": []string{"https://evil.example"}, "Retry-After": []string{"3"}}, Body: io.NopCloser(strings.NewReader(`{"error":{"message":"provider error"}}`))}, nil
 			})
-			r := httptest.NewRequest("POST", "/v1/messages", strings.NewReader(`{"model":"claude-test"}`))
+			r := httptest.NewRequest("POST", "/v1/messages", strings.NewReader(`{"model":"claude-test","metadata":{"user_id":"app-user","aip_resume_token":"body-token","aip_empty":""}}`))
 			r.RemoteAddr = "127.0.0.1:1"
 			r.Host = "127.0.0.1:8080"
 			r.Header.Set("User-Agent", "claude-cli/2.1.310")

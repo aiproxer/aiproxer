@@ -73,7 +73,22 @@ order. It is not added to the declared tool list and cannot be selected by
 restores the original namespace and bare name. The warning's `history_members`
 count makes that projection visible to the operator.
 
-`additional_tools` input items, custom tool declarations/history, and hosted
-tool history remain rejected; this slice does not carry them. The wire
-large-payload fast path always declines namespace declarations and namespaced
-history so the raw client shape is never forwarded unprojected.
+The retained large-payload path uses canonical decoding for namespace
+declarations, namespaced history, and custom tools. `additional_tools` input
+items and hosted tool history are refused.
+
+## Top-level custom tools
+
+Top-level `custom` declarations and their call and output history work with
+native OpenAI Responses backends. The native path preserves freeform input,
+text or grammar format, and separate item and call IDs.
+
+When routing to OpenAI Chat, AIProxer projects a custom tool to a function
+with one string input and restores the custom call on return. The projection
+is logged, including any loss of grammar enforcement. Set
+`routing.protocol_compatibility: reject` to refuse projection before sending
+a request. On Chat, tool outputs can be strings or ordered text parts.
+
+Custom tools inside namespaces are refused. The custom tool parser also
+refuses optional invocation modifiers such as `allowed_callers`, `async`,
+`defer_loading`, caller, and namespace metadata.

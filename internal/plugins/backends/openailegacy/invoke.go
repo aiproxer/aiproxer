@@ -3,10 +3,16 @@ package openailegacy
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/core/jsonpresence"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
+	"github.com/aiproxer/aiproxer/internal/plugins/backends/openaicaps"
+	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols"
+	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols/mediaurl"
+	"github.com/aiproxer/aiproxer/internal/plugins/protocols/appmetadata"
+	"github.com/aiproxer/aiproxer/internal/plugins/protocols/openaicontrols"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/packages/param"
@@ -41,6 +47,36 @@ func resolveIncludeUsage(call aipapi.Call) bool {
 	return true
 }
 
+func paramsForEndpoint(call *aipapi.Call, cand routing.AttemptCandidate, official bool, profile *FinancialProfile) (openai.ChatCompletionNewParams, error) {
+	if _, optOut := call.Extensions[openaicontrols.ResponsesStore]; optOut && !official {
+		return openai.ChatCompletionNewParams{}, aipapi.RecoverablePreOutputError(&aipapi.RejectError{Reason: "openailegacy: storage opt-out requires the official OpenAI endpoint"})
+	}
+	if !official || !openaicaps.IsGPT62(resolveModel(cand, *call)) {
+		return ParamsForCall(call, cand)
+	}
+	controls, err := openaicaps.ResolveGPT62Controls(*call, openaicaps.FlavorChat)
+	if err != nil {
+		return openai.ChatCompletionNewParams{}, err
+	}
+	work := *call
+	work.Options.ReasoningEffort = controls.Effort
+	p, err := ParamsForCall(&work, cand)
+	if err != nil {
+		return openai.ChatCompletionNewParams{}, err
+	}
+	p.ServiceTier = openai.ChatCompletionNewParamsServiceTier(controls.ServiceTier)
+	if p.MaxTokens.Valid() && profile != nil && !profile.OutputIncludesReasoning {
+		return openai.ChatCompletionNewParams{}, aipapi.RecoverablePreOutputError(&aipapi.RejectError{
+			Reason: "official OpenAI GPT-6.2 requires max_completion_tokens, incompatible with the configured output cap profile",
+		})
+	}
+	p.MaxCompletionTokens, p.MaxTokens = p.MaxTokens, param.Opt[int64]{}
+	if call.Invocation.TransportMode == aipapi.TransportModeNonStreaming {
+		p.StreamOptions = openai.ChatCompletionStreamOptionsParam{}
+	}
+	return p, nil
+}
+
 // ParamsForCall builds an OpenAI Chat Completions create payload from a canonical call.
 func ParamsForCall(call *aipapi.Call, cand routing.AttemptCandidate) (openai.ChatCompletionNewParams, error) {
 	if call == nil {
@@ -58,7 +94,19 @@ func ParamsForCall(call *aipapi.Call, cand routing.AttemptCandidate) (openai.Cha
 
 	p := openai.ChatCompletionNewParams{
 		Model:    shared.ChatModel(model),
+		Metadata: appmetadata.Read(call.Extensions, appmetadata.ChatCompletions),
 		Messages: msgs,
+	}
+	if len(call.Options.StopSequences) == 1 && string(call.Extensions[openaicontrols.ChatScalarStop]) == "true" {
+		p.Stop.OfString = openai.String(call.Options.StopSequences[0])
+	} else {
+		p.Stop.OfStringArray = call.Options.StopSequences
+	}
+	if raw, ok := call.Extensions[openaicontrols.ResponsesStore]; ok {
+		if string(raw) != "false" {
+			return openai.ChatCompletionNewParams{}, fmt.Errorf("openailegacy: storage opt-out must be false")
+		}
+		p.Store = openai.Bool(false)
 	}
 	pck, err := call.PromptCacheKeyValue()
 	if err != nil {
@@ -84,6 +132,18 @@ func ParamsForCall(call *aipapi.Call, cand routing.AttemptCandidate) (openai.Cha
 	}
 
 	o := call.Options
+	if o.Seed != nil {
+		p.Seed = openai.Int(*o.Seed)
+	}
+	if o.PresencePenalty != nil {
+		p.PresencePenalty = openai.Float(*o.PresencePenalty)
+	}
+	if o.FrequencyPenalty != nil {
+		p.FrequencyPenalty = openai.Float(*o.FrequencyPenalty)
+	}
+	if o.LogitBias != nil {
+		p.LogitBias = *o.LogitBias
+	}
 	if o.Temperature != nil {
 		p.Temperature = openai.Float(*o.Temperature)
 	}
@@ -103,6 +163,32 @@ func ParamsForCall(call *aipapi.Call, cand routing.AttemptCandidate) (openai.Cha
 		p.Verbosity = openai.ChatCompletionNewParamsVerbosity(o.Verbosity)
 	}
 
+	return p, nil
+}
+
+// paramsForFinancialProfile applies the declared profile's output-cap field
+// semantics to the legacy ParamsForCall result. A reasoning-inclusive cap uses
+// max_completion_tokens; a proven non-reasoning cap keeps max_tokens. The two
+// incompatible fields are never serialized together, and ParamsForCall's
+// legacy behavior is unchanged for every caller without a profile.
+func paramsForFinancialProfile(p openai.ChatCompletionNewParams, profile *FinancialProfile) (openai.ChatCompletionNewParams, error) {
+	if profile == nil {
+		return p, nil
+	}
+	if p.MaxTokens.Valid() && p.MaxCompletionTokens.Valid() {
+		return p, fmt.Errorf("openailegacy: final payload carries both output cap fields")
+	}
+	if profile.OutputIncludesReasoning {
+		if p.MaxTokens.Valid() {
+			p.MaxCompletionTokens = p.MaxTokens
+			p.MaxTokens = param.Opt[int64]{}
+		}
+		return p, nil
+	}
+	if p.MaxCompletionTokens.Valid() {
+		p.MaxTokens = p.MaxCompletionTokens
+		p.MaxCompletionTokens = param.Opt[int64]{}
+	}
 	return p, nil
 }
 
@@ -128,11 +214,19 @@ func joinInstructionText(insts []aipapi.Message) string {
 func buildChatMessages(call *aipapi.Call) ([]openai.ChatCompletionMessageParamUnion, error) {
 	out := make([]openai.ChatCompletionMessageParamUnion, 0, len(call.Messages)+1)
 
-	if inst := joinInstructionText(call.Instructions); inst != "" {
+	if slices.ContainsFunc(call.Instructions, func(m aipapi.Message) bool { return m.Name != nil }) {
+		for _, m := range call.Instructions {
+			u, err := messageToChatParam(m)
+			if err != nil {
+				return nil, fmt.Errorf("openailegacy: instruction: %w", err)
+			}
+			out = append(out, u)
+		}
+	} else if inst := joinInstructionText(call.Instructions); inst != "" {
 		out = append(out, openai.SystemMessage(inst))
 	}
 
-	for _, m := range call.Messages {
+	for _, m := range protocols.SeparateLeadingUserToolResults(call.Messages) {
 		u, err := messageToChatParam(m)
 		if err != nil {
 			return nil, fmt.Errorf("openailegacy: chat message: %w", err)
@@ -149,16 +243,19 @@ func messageToChatParam(m aipapi.Message) (openai.ChatCompletionMessageParamUnio
 			return openai.ChatCompletionMessageParamUnion{}, fmt.Errorf("openailegacy: tool message must contain one tool_result part")
 		}
 		p := m.Parts[0]
+		if p.CustomTool {
+			return customToolResultMessage(p)
+		}
 		return openai.ToolMessage(toolResultString(p), p.ToolCallID), nil
 
 	case aipapi.RoleAssistant:
 		return assistantChatMessage(m)
 
-	case aipapi.RoleUser, aipapi.RoleSystem:
-		return userOrSystemChatMessage(m)
+	case aipapi.RoleUser:
+		return userChatMessage(m)
 
-	case aipapi.RoleDeveloper:
-		return developerChatMessage(m)
+	case aipapi.RoleSystem, aipapi.RoleDeveloper:
+		return instructionChatMessage(m)
 
 	default:
 		return openai.ChatCompletionMessageParamUnion{}, fmt.Errorf("openailegacy: unsupported message role %q", m.Role)
@@ -170,13 +267,24 @@ func assistantChatMessage(m aipapi.Message) (openai.ChatCompletionMessageParamUn
 	var reasoningText string
 	var toolCalls []openai.ChatCompletionMessageToolCallUnionParam
 	var legacyCall *legacyFunctionCallText
-	for _, p := range m.Parts {
+	var refusal, contentRefusal *aipapi.Part
+	hasRefusal := slices.ContainsFunc(m.Parts, func(p aipapi.Part) bool { return p.Kind == aipapi.PartRefusal })
+	for i := range m.Parts {
+		p := m.Parts[i]
 		switch p.Kind {
 		case aipapi.PartText:
-			if strings.TrimSpace(p.Text) == "" {
+			if !hasRefusal && strings.TrimSpace(p.Text) == "" {
 				continue
 			}
 			textParts = append(textParts, p.Text)
+		case aipapi.PartRefusal:
+			if p.ChatRefusalContent != "" && refusal == nil {
+				refusal = &m.Parts[i]
+			} else if p.ChatRefusalContent == "" && contentRefusal == nil {
+				contentRefusal = &m.Parts[i]
+			} else {
+				return openai.ChatCompletionMessageParamUnion{}, errUnsupportedRefusalHistory
+			}
 		case aipapi.PartReasoning:
 			if p.Reasoning == nil {
 				return openai.ChatCompletionMessageParamUnion{}, fmt.Errorf("openailegacy: reasoning part missing payload")
@@ -213,12 +321,15 @@ func assistantChatMessage(m aipapi.Message) (openai.ChatCompletionMessageParamUn
 			return openai.ChatCompletionMessageParamUnion{}, fmt.Errorf("openailegacy: assistant message part kind %q not supported", p.Kind)
 		}
 	}
-	if len(textParts) == 0 && reasoningText == "" && len(toolCalls) == 0 && legacyCall == nil {
+	if !hasRefusal && len(textParts) == 0 && reasoningText == "" && len(toolCalls) == 0 && legacyCall == nil {
 		return openai.ChatCompletionMessageParamUnion{}, fmt.Errorf("openailegacy: assistant message is empty after trimming")
 	}
 	u := openai.AssistantMessage(strings.Join(textParts, ""))
 	if u.OfAssistant == nil {
 		return openai.ChatCompletionMessageParamUnion{}, fmt.Errorf("openailegacy: assistant message param missing")
+	}
+	if m.Name != nil {
+		u.OfAssistant.Name = openai.String(*m.Name)
 	}
 	if len(toolCalls) > 0 {
 		u.OfAssistant.ToolCalls = toolCalls
@@ -238,6 +349,9 @@ func assistantChatMessage(m aipapi.Message) (openai.ChatCompletionMessageParamUn
 		//nolint:staticcheck // the legacy function_call field is the only wire slot that replays a client's deprecated function_call history; no call id is invented for it
 		u.OfAssistant.FunctionCall = openai.ChatCompletionAssistantMessageParamFunctionCall{Name: legacyCall.name, Arguments: legacyCall.arguments}
 	}
+	if err := applyAssistantRefusal(u.OfAssistant, textParts, refusal, contentRefusal); err != nil {
+		return openai.ChatCompletionMessageParamUnion{}, err
+	}
 	if reasoningText != "" {
 		u.OfAssistant.SetExtraFields(map[string]any{
 			"reasoning_content": reasoningText,
@@ -250,7 +364,18 @@ func assistantPartJSONToToolCall(p aipapi.Part) (openai.ChatCompletionMessageToo
 	id := strings.TrimSpace(p.ToolCallID)
 	name := strings.TrimSpace(p.ToolName)
 	args := "{}"
-	if len(p.Content) > 0 {
+	if p.CustomTool {
+		id, name = p.ToolCallID, p.ToolName
+		var input *string
+		if err := json.Unmarshal(p.Content, &input); err != nil || input == nil {
+			return openai.ChatCompletionMessageToolCallUnionParam{}, fmt.Errorf("openailegacy: custom tool requires string input")
+		}
+		wrapped, err := json.Marshal(customToolInput{Input: *input})
+		if err != nil {
+			return openai.ChatCompletionMessageToolCallUnionParam{}, err
+		}
+		args = string(wrapped)
+	} else if len(p.Content) > 0 {
 		var wire struct {
 			ID       string `json:"id"`
 			Type     string `json:"type"`
@@ -363,37 +488,56 @@ func assistantPartLegacyFunctionCall(p aipapi.Part) (legacyFunctionCallText, err
 	return legacyFunctionCallText{name: name, arguments: args}, nil
 }
 
-// developerChatMessage encodes a canonical developer-role message.
-//
-// Chat Completions carries OpenAI's own "developer" wire role, so the canonical
-// role maps literally instead of being rejected or re-labelled as a user turn.
-// The generic continuation steering transaction writes its instruction as a
-// developer-role message, so this is what makes a bounded protocol-repair leg
-// encodable on this adapter. The wire role accepts text content only, so a
-// non-text developer message fails explicitly instead of losing parts.
-func developerChatMessage(m aipapi.Message) (openai.ChatCompletionMessageParamUnion, error) {
-	if len(m.Parts) == 1 && m.Parts[0].Kind == aipapi.PartText {
-		return openai.DeveloperMessage(m.Parts[0].Text), nil
+func instructionChatMessage(m aipapi.Message) (openai.ChatCompletionMessageParamUnion, error) {
+	if len(m.Parts) == 0 {
+		return openai.ChatCompletionMessageParamUnion{}, fmt.Errorf("openailegacy: %s message must be plain text for this adapter", m.Role)
 	}
-	return openai.ChatCompletionMessageParamUnion{}, fmt.Errorf("openailegacy: developer message must be plain text for this adapter")
+	var name, text param.Opt[string]
+	if m.Name != nil {
+		name = openai.String(*m.Name)
+	}
+	var parts []openai.ChatCompletionContentPartTextParam
+	for _, part := range m.Parts {
+		if part.Kind != aipapi.PartText {
+			return openai.ChatCompletionMessageParamUnion{}, fmt.Errorf("openailegacy: %s message must be plain text for this adapter", m.Role)
+		}
+		if len(m.Parts) == 1 {
+			text = openai.String(part.Text)
+		} else {
+			parts = append(parts, openai.ChatCompletionContentPartTextParam{Text: part.Text})
+		}
+	}
+	if m.Role == aipapi.RoleDeveloper {
+		return openai.ChatCompletionMessageParamUnion{OfDeveloper: &openai.ChatCompletionDeveloperMessageParam{
+			Name: name,
+			Content: openai.ChatCompletionDeveloperMessageParamContentUnion{
+				OfString: text, OfArrayOfContentParts: parts,
+			},
+		}}, nil
+	}
+	return openai.ChatCompletionMessageParamUnion{OfSystem: &openai.ChatCompletionSystemMessageParam{
+		Name: name,
+		Content: openai.ChatCompletionSystemMessageParamContentUnion{
+			OfString: text, OfArrayOfContentParts: parts,
+		},
+	}}, nil
 }
 
-func userOrSystemChatMessage(m aipapi.Message) (openai.ChatCompletionMessageParamUnion, error) {
-	if m.Role == aipapi.RoleSystem {
-		if len(m.Parts) == 1 && m.Parts[0].Kind == aipapi.PartText {
-			return openai.SystemMessage(m.Parts[0].Text), nil
-		}
-		return openai.ChatCompletionMessageParamUnion{}, fmt.Errorf("openailegacy: system message must be plain text for this adapter")
-	}
-
+func userChatMessage(m aipapi.Message) (openai.ChatCompletionMessageParamUnion, error) {
+	var u openai.ChatCompletionMessageParamUnion
 	if len(m.Parts) == 1 && m.Parts[0].Kind == aipapi.PartText {
-		return openai.UserMessage(m.Parts[0].Text), nil
+		u = openai.UserMessage(m.Parts[0].Text)
+	} else {
+		parts, err := userPartsToContentUnion(m.Parts)
+		if err != nil {
+			return openai.ChatCompletionMessageParamUnion{}, err
+		}
+		u = openai.UserMessage(parts)
 	}
-	parts, err := userPartsToContentUnion(m.Parts)
-	if err != nil {
-		return openai.ChatCompletionMessageParamUnion{}, err
+	if m.Name != nil {
+		u.OfUser.Name = openai.String(*m.Name)
 	}
-	return openai.UserMessage(parts), nil
+	return u, nil
 }
 
 func userPartsToContentUnion(parts []aipapi.Part) ([]openai.ChatCompletionContentPartUnionParam, error) {
@@ -427,7 +571,7 @@ func userPartsToContentUnion(parts []aipapi.Part) ([]openai.ChatCompletionConten
 
 func toolResultString(p aipapi.Part) string {
 	if len(p.Content) == 0 {
-		return ""
+		return p.Text
 	}
 	var s string
 	if err := json.Unmarshal(p.Content, &s); err == nil {
@@ -445,6 +589,9 @@ func fileDataFromPart(p aipapi.Part) (dataB64, filename string, err error) {
 			return "", "", fmt.Errorf("openailegacy: invalid data URL in file part")
 		}
 		return b64, filename, nil
+	}
+	if mediaurl.IsHTTP(ref) {
+		return "", "", aipapi.RecoverablePreOutputError(&aipapi.RejectError{Reason: "openailegacy: document_url is not supported; use an inline document"})
 	}
 	return ref, filename, nil
 }
@@ -470,7 +617,9 @@ func buildChatTools(tools []aipapi.ToolDef) ([]openai.ChatCompletionToolUnionPar
 	out := make([]openai.ChatCompletionToolUnionParam, 0, len(tools))
 	for _, t := range tools {
 		var schema map[string]any
-		if len(t.Parameters) > 0 {
+		if t.Custom != nil {
+			schema = customToolInputSchema()
+		} else if len(t.Parameters) > 0 {
 			if err := json.Unmarshal(t.Parameters, &schema); err != nil {
 				return nil, fmt.Errorf("openailegacy: tool %q parameters: %w", t.Name, err)
 			}

@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -37,7 +38,8 @@ func TestConverseStreamInputForCall_validateRejectsInvalidCall(t *testing.T) {
 func TestConverseStreamInputForCall_textOnly(t *testing.T) {
 	t.Parallel()
 	call := aipapi.Call{
-		ID: "t1",
+		ID:      "t1",
+		Options: aipapi.GenerationOptions{StopSequences: []string{"END", "done"}},
 		Messages: []aipapi.Message{{
 			Role:  aipapi.RoleUser,
 			Parts: []aipapi.Part{aipapi.TextPart("hello")},
@@ -52,6 +54,9 @@ func TestConverseStreamInputForCall_textOnly(t *testing.T) {
 	}
 	if aws.ToString(in.ModelId) != "anthropic.claude-3-haiku-20240307-v1:0" {
 		t.Fatalf("model: %v", in.ModelId)
+	}
+	if in.InferenceConfig == nil || !slices.Equal(in.InferenceConfig.StopSequences, []string{"END", "done"}) {
+		t.Fatalf("stop sequences: %+v", in.InferenceConfig)
 	}
 	if len(in.Messages) != 1 || in.Messages[0].Role != "user" {
 		t.Fatalf("messages: %+v", in.Messages)
@@ -99,6 +104,41 @@ func TestConverseStreamInputForCall_systemInstructions(t *testing.T) {
 	}
 	if len(in.System) != 1 {
 		t.Fatalf("system len: %d", len(in.System))
+	}
+}
+
+// The Converse Message role allows system in the ordered messages array.
+// https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Message.html
+func TestConverseStreamInputForCall_preservesInlineSystemHistory(t *testing.T) {
+	t.Parallel()
+	call := aipapi.Call{Messages: []aipapi.Message{
+		{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("leading instruction")}},
+		{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("question")}},
+		{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("answer")}},
+		{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("next question")}},
+		{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("inline instruction")}},
+	}}
+	in, err := backend.ConverseStreamInputForCall(&call, routing.AttemptCandidate{Primary: routing.Primary{Model: "m"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(in.System) != 1 || len(in.Messages) != 4 {
+		t.Fatalf("want one leading system block and four conversation turns, got %d and %d", len(in.System), len(in.Messages))
+	}
+	leading, ok := in.System[0].(*types.SystemContentBlockMemberText)
+	if !ok || leading.Value != "leading instruction" {
+		t.Fatalf("leading system block = %+v", in.System[0])
+	}
+	wantRoles := []types.ConversationRole{"user", "assistant", "user", "system"}
+	wantText := []string{"question", "answer", "next question", "inline instruction"}
+	for i, message := range in.Messages {
+		if message.Role != wantRoles[i] || len(message.Content) != 1 {
+			t.Fatalf("message %d: %+v", i, message)
+		}
+		block, ok := message.Content[0].(*types.ContentBlockMemberText)
+		if !ok || block.Value != wantText[i] {
+			t.Fatalf("message %d content = %+v, want %q", i, message.Content, wantText[i])
+		}
 	}
 }
 

@@ -16,7 +16,8 @@ import (
 )
 
 type bedrockBackendYAML struct {
-	Region string `yaml:"region"`
+	Region               string `yaml:"region"`
+	CacheSystemPrefixTTL string `yaml:"cache_system_prefix_ttl"`
 	// AccessKeyID/SecretAccessKey/SessionToken are the explicitly classified
 	// cloud-workload identity mode for this backend (requirement 2.4): AWS
 	// SigV4 workload signing, not an interchangeable static bearer-key pool.
@@ -37,6 +38,9 @@ func backendBedrock(n yaml.Node, upstream *http.Client, idCfg identity.Config) (
 	if err := config.DecodeYAMLNode(n, &y); err != nil {
 		return execbackend.Backend{}, fmt.Errorf("bedrock backend config: %w", err)
 	}
+	if err := bedrock.ValidateCacheSystemPrefixTTL(y.CacheSystemPrefixTTL); err != nil {
+		return execbackend.Backend{}, err
+	}
 	if err := validateBedrockEndpointPolicy(y); err != nil {
 		return execbackend.Backend{}, fmt.Errorf("bedrock backend config: %w", err)
 	}
@@ -47,13 +51,14 @@ func backendBedrock(n yaml.Node, upstream *http.Client, idCfg identity.Config) (
 	ctx, cancel := context.WithTimeout(context.Background(), bedrock.DefaultLoadConfigTimeout)
 	defer cancel()
 	return applyConfiguredModelInventory(bedrock.NewWithContext(ctx, bedrock.Config{
-		Region:          y.Region,
-		AccessKeyID:     y.AccessKeyID,
-		SecretAccessKey: y.SecretAccessKey,
-		SessionToken:    y.SessionToken,
-		BaseEndpoint:    y.BaseEndpoint,
-		DisableHTTPS:    y.DisableHTTPS,
-		HTTPClient:      httpClient,
+		Region:               y.Region,
+		CacheSystemPrefixTTL: y.CacheSystemPrefixTTL,
+		AccessKeyID:          y.AccessKeyID,
+		SecretAccessKey:      y.SecretAccessKey,
+		SessionToken:         y.SessionToken,
+		BaseEndpoint:         y.BaseEndpoint,
+		DisableHTTPS:         y.DisableHTTPS,
+		HTTPClient:           httpClient,
 	}), y.Models)
 }
 

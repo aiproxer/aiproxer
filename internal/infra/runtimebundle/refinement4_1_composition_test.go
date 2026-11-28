@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aiproxer/aiproxer/internal/core/capabilities"
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/infra/metering/journalstore"
@@ -75,21 +74,7 @@ func TestBuildHost_MeteringJournalInjectsAtomicObservationSinkBeforeTerminal(t *
 			}, nil
 		},
 	}
-	if executor.Backends == nil {
-		executor.Backends = map[string]execbackend.Backend{}
-	}
 	executor.Backends["backend"] = backend
-	capFn := func(ctx context.Context, cand routing.AttemptCandidate, call aipapi.Call) aipapi.BackendCaps {
-		return execbackend.EffectiveCaps(ctx, backend, call, cand)
-	}
-	switch capMap := executor.CapsResolver.(type) {
-	case capabilities.MapResolver:
-		capMap["backend"] = capFn
-	case nil:
-		executor.CapsResolver = capabilities.MapResolver{"backend": capFn}
-	default:
-		t.Fatalf("CapsResolver type %T cannot accept test backend", executor.CapsResolver)
-	}
 
 	stream, err := executor.Execute(t.Context(), &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "backend:model"},

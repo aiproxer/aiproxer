@@ -24,7 +24,7 @@ func Mount(mux *http.ServeMux, opts aipsdk.FrontendMountOptions) error {
 		lpCfg = c
 	}
 	for _, claim := range claims {
-		mux.Handle(claim.Path, &Handler{
+		mux.Handle(claim.ServePattern, &Handler{
 			Exec:                    opts.Exec,
 			DefaultRouteSelector:    opts.DefaultRoute,
 			RoutePrefixes:           routeselect.NewPrefixSet(opts.RoutePrefixes),

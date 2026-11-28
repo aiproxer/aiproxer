@@ -7,13 +7,16 @@ import (
 	"sync"
 
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 	"github.com/aiproxer/aiproxer/internal/pluginreg"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/modelinventory"
 )
 
 var (
 	errBackendResourcePoolClosed  = errors.New("runtimebundle: backend resource pool is closed")
 	errBackendResourceBuilderNil  = errors.New("runtimebundle: backend resource builder is nil")
 	errBackendResourceUnavailable = errors.New("runtimebundle: backend resource is unavailable")
+	errBackendResourceExclusive   = errors.New("runtimebundle: connector inventory requires a separate instance")
 	errBackendResourceLifecycle   = errors.New("runtimebundle: backend resource lifecycle callback is incompatible with pooling")
 )
 
@@ -50,6 +53,7 @@ type backendResourceEntry struct {
 	state       backendResourceState
 	claims      int
 	ready       chan struct{}
+	cancelBuild context.CancelFunc
 
 	backend  execbackend.Backend
 	cleanup  func() error
@@ -78,9 +82,7 @@ func newBackendResourcePool() *backendResourcePool {
 	}
 }
 
-// Acquire reserves a claim before waiting for a building entry. The first
-// claimant starts one builder outside the mutex; every other claimant joins
-// that entry and reserves its own claim before waiting on ready.
+// Acquire reserves a claim before waiting for the pool-owned builder.
 func (p *backendResourcePool) Acquire(
 	ctx context.Context,
 	identity backendResourceIdentity,
@@ -107,7 +109,7 @@ func (p *backendResourcePool) Acquire(
 	defer p.handoffWG.Done()
 
 	entry := p.current[identity]
-	startBuild := false
+	var buildCtx context.Context
 	if entry == nil {
 		p.nextInc++
 		entry = &backendResourceEntry{
@@ -118,22 +120,18 @@ func (p *backendResourcePool) Acquire(
 			ready:       make(chan struct{}),
 		}
 		p.current[identity] = entry
-		// Add is under mu so Close cannot miss a builder that has been
-		// admitted but whose goroutine has not started yet.
+		buildCtx, entry.cancelBuild = context.WithCancel(p.buildCtx)
 		p.buildWG.Add(1)
-		startBuild = true
 	} else {
-		// current only contains live or building entries. Reserve every
-		// claimant before waiting so an early release cannot clean the entry
-		// before a scheduled waiter completes its handoff.
 		entry.claims++
 	}
 	p.mu.Unlock()
 
-	if startBuild {
+	if buildCtx != nil {
 		go func() {
 			defer p.buildWG.Done()
-			p.build(p.buildCtx, entry, builder)
+			defer entry.cancelBuild()
+			p.build(buildCtx, entry, builder)
 		}()
 	}
 	return p.await(ctx, entry)
@@ -144,27 +142,26 @@ func (p *backendResourcePool) build(
 	entry *backendResourceEntry,
 	builder func(context.Context, uint64) (execbackend.Backend, func() error, error),
 ) {
-	backend, cleanup, err := builder(buildCtx, entry.incarnation)
-	p.mu.Lock()
-	entry.cleanup = cleanup
-	p.mu.Unlock()
-	if err == nil {
-		err = pooledBackendLifecycleError(backend)
-	}
-	if err != nil {
-		// A builder may return a cleanup capability for a partially constructed
-		// resource alongside its failure.  Route it through the entry-level
-		// cleanup-once authority before publishing the failure, and keep both
-		// failures visible to Acquire.  Physical cleanup must remain outside the
-		// pool mutex so callbacks can safely use pool state.
-		cleanupErr := entry.cleanupPhysical(p)
-		buildErr := err
-		if cleanupErr != nil {
-			buildErr = errors.Join(err, cleanupErr)
+	backend, err := safety.CallValue(safety.BoundaryWorker, "build_backend_resource", func() (execbackend.Backend, error) {
+		backend, cleanup, err := builder(buildCtx, entry.incarnation)
+		if err == nil {
+			err = pooledBackendLifecycleError(backend)
 		}
-
+		if err != nil {
+			cleanup = rejectedBackendCleanup(backend, cleanup)
+		}
 		p.mu.Lock()
-		entry.buildErr = buildErr
+		entry.cleanup = cleanup
+		p.mu.Unlock()
+		return backend, err
+	})
+	if err != nil {
+		// Settle any returned partial resource before waking waiters.
+		if cleanupErr := entry.cleanupPhysical(p); cleanupErr != nil {
+			err = errors.Join(err, cleanupErr)
+		}
+		p.mu.Lock()
+		entry.buildErr = err
 		entry.state = backendResourceFailed
 		if p.current[entry.identity] == entry {
 			delete(p.current, entry.identity)
@@ -174,9 +171,8 @@ func (p *backendResourcePool) build(
 		return
 	}
 
-	backend = stripPooledBackendLifecycle(backend)
 	p.mu.Lock()
-	entry.backend = backend
+	entry.backend = stripPooledBackendLifecycle(backend)
 	p.owned[entry] = struct{}{}
 	if p.closing || p.current[entry.identity] != entry || entry.claims == 0 {
 		closing := p.closing
@@ -187,9 +183,7 @@ func (p *backendResourcePool) build(
 		}
 		close(entry.ready)
 		p.mu.Unlock()
-		// During terminal Close, defer cleanup until Close has joined all
-		// handoffs. This prevents a late result from tearing down the physical
-		// resource before the waiting Acquire calls have returned.
+		// Terminal Close joins admitted handoffs before freeing the resource.
 		if !closing {
 			_ = entry.cleanupPhysical(p)
 		}
@@ -219,6 +213,11 @@ func (p *backendResourcePool) await(
 	p.mu.Lock()
 	if entry.state == backendResourceLive && !p.closing && p.current[entry.identity] == entry {
 		backend := entry.backend
+		// Only the SDK's fixed snapshot has a read-only inventory contract.
+		if _, static := backend.ModelInventory.(modelinventory.StaticProvider); backend.ModelInventory != nil && !static {
+			delete(p.current, entry.identity)
+			entry.state, entry.buildErr = backendResourceDetached, errBackendResourceExclusive
+		}
 		p.mu.Unlock()
 		lease := &backendResourceLease{pool: p, entry: entry}
 		return pluginreg.BackendBuildResult{Backend: backend, Cleanup: lease.release}, nil
@@ -250,10 +249,7 @@ func (p *backendResourcePool) Invalidate(identity backendResourceIdentity, incar
 	p.mu.Unlock()
 }
 
-// Close is the terminal pool boundary. It linearizes closing under mu, then
-// cancels and joins admitted builders and Acquire handoffs before snapshotting
-// residual ownership. Concurrent callers wait for the same completion and see
-// the stored cleanup result.
+// Close cancels builders and joins handoffs before draining ownership.
 func (p *backendResourcePool) Close() error {
 	p.mu.Lock()
 	if p.closing {
@@ -309,6 +305,13 @@ func (p *backendResourcePool) releaseClaim(entry *backendResourceEntry) error {
 	if entry.claims > 0 {
 		entry.claims--
 	}
+	if entry.claims == 0 && entry.state == backendResourceBuilding {
+		// Evict before canceling; only the builder may dispose its partial result.
+		if p.current[entry.identity] == entry {
+			delete(p.current, entry.identity)
+		}
+		entry.cancelBuild()
+	}
 	shouldCleanup := entry.claims == 0 &&
 		(entry.state == backendResourceLive || entry.state == backendResourceDetached) &&
 		!entry.cleanupScheduled
@@ -340,7 +343,7 @@ func (l *backendResourceLease) release() error {
 func (entry *backendResourceEntry) cleanupPhysical(pool *backendResourcePool) error {
 	entry.cleanupOnce.Do(func() {
 		if entry.cleanup != nil {
-			entry.cleanupErr = entry.cleanup()
+			entry.cleanupErr = safety.Call(safety.BoundaryWorker, "cleanup_backend_resource", func() error { return entry.cleanup() })
 		}
 		pool.mu.Lock()
 		delete(pool.owned, entry)

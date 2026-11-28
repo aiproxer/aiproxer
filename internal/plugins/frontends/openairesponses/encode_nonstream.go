@@ -18,6 +18,7 @@ func WriteNonStreamJSON(ctx context.Context, w http.ResponseWriter, call *aipapi
 	if err != nil {
 		return err
 	}
+	opts.finishContinuation(ctx, &resp)
 	sessionwire.WriteResponseCarriers(w, call)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
@@ -85,14 +86,6 @@ func buildWireResponseInternal(ctx context.Context, es aipapi.EventStream, model
 	if err != nil {
 		return wireResponse{}, err
 	}
-	text := col.Text.String()
-	msgOut := map[string]any{
-		"type":    "message",
-		"id":      mid,
-		"status":  "completed",
-		"role":    "assistant",
-		"content": wireMessageContentParts(text, col.AssistantMedia),
-	}
 	responsesExact := make([]aipapi.ReasoningPart, 0, len(col.ReasoningParts))
 	for i := range col.ReasoningParts {
 		if aipapi.NormalizeReasoningDialect(col.ReasoningParts[i].Dialect) == aipapi.ReasoningDialectOpenAIResponsesItemV1 {
@@ -103,45 +96,46 @@ func buildWireResponseInternal(ctx context.Context, es aipapi.EventStream, model
 	for _, tc := range col.OrderedToolCalls() {
 		toolsByID[tc.ID] = tc
 	}
-	out := make([]any, 0, len(order.markers)+1)
-	if order.exactCount > 0 {
-		for _, m := range order.markers {
-			switch m.kind {
-			case nonstreamOrderMessage:
-				if text != "" || len(col.AssistantMedia) > 0 {
-					out = append(out, msgOut)
-				}
-			case nonstreamOrderExactReasoning:
-				if m.exactOrdinal < 0 || m.exactOrdinal >= len(responsesExact) {
-					return wireResponse{}, fmt.Errorf("openairesponses: invalid reasoning item")
-				}
-				item, err := exactReasoningWireObject(&responsesExact[m.exactOrdinal])
-				if err != nil {
-					return wireResponse{}, err
-				}
-				out = append(out, item)
-			case nonstreamOrderTool:
-				tc, ok := toolsByID[m.toolCallID]
-				if !ok {
-					continue
-				}
-				out = append(out, functionCallWireObject(tc, namespaceTools))
+	out := make([]any, 0, len(order.markers))
+	var messageCount, reasoningCount int
+	for _, m := range order.markers {
+		switch m.kind {
+		case nonstreamOrderMessage:
+			text := m.text.String()
+			if text == "" && len(m.media) == 0 {
+				continue
 			}
-		}
-	} else {
-		if reasoning := col.Reasoning.String(); reasoning != "" {
 			out = append(out, map[string]any{
-				"type":    "reasoning",
-				"id":      "rs_" + rid,
-				"status":  "completed",
-				"summary": []any{map[string]any{"type": "summary_text", "text": reasoning}},
+				"type": "message", "id": outputRunID(mid, messageCount), "status": "completed",
+				"role": "assistant", "content": wireMessageContentParts(text, m.media),
 			})
-		}
-		if text != "" || len(col.AssistantMedia) > 0 {
-			out = append(out, msgOut)
-		}
-		for _, tc := range col.OrderedToolCalls() {
-			out = append(out, functionCallWireObject(tc, namespaceTools))
+			messageCount++
+		case nonstreamOrderReasoning:
+			if m.text.Len() == 0 || order.exactCount > 0 {
+				continue
+			}
+			out = append(out, streamReasoningItem{
+				Type: "reasoning", ID: outputRunID("rs_"+rid, reasoningCount), Status: "completed",
+				Summary: []streamReasoningSummary{{Type: "summary_text", Text: m.text.String()}},
+			})
+			reasoningCount++
+		case nonstreamOrderExactReasoning:
+			if m.exactOrdinal >= len(responsesExact) {
+				return wireResponse{}, fmt.Errorf("openairesponses: invalid reasoning item")
+			}
+			item, err := exactReasoningWireObject(&responsesExact[m.exactOrdinal])
+			if err != nil {
+				return wireResponse{}, err
+			}
+			out = append(out, item)
+		case nonstreamOrderTool:
+			if tc, ok := toolsByID[m.toolCallID]; ok {
+				if m.customItemID != "" {
+					out = append(out, customToolCallWireObject(m.customItemID, tc.ID, tc.Name, tc.Arguments, "completed"))
+				} else {
+					out = append(out, functionCallWireObject(tc, namespaceTools))
+				}
+			}
 		}
 	}
 	resp := wireResponse{

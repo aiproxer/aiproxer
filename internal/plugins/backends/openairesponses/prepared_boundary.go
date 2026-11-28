@@ -33,6 +33,9 @@ func observePreparedInput(ctx context.Context, params responses.ResponseNewParam
 		if description := tool.GetDescription(); description != nil {
 			builder.AddText(*description)
 		}
+		if tool.OfCustom != nil && tool.OfCustom.Format.OfGrammar != nil {
+			builder.AddText(tool.OfCustom.Format.OfGrammar.Definition)
+		}
 	}
 	coremetering.ObservePreparedInput(ctx, builder.Build())
 }
@@ -73,6 +76,9 @@ func observeResponseInputItem(builder *coremetering.PreparedInputSummaryBuilder,
 		builder.AddText(call.Input)
 	}
 	if output := item.OfFunctionCallOutput; output != nil && output.Output.OfString.Valid() {
+		builder.AddText(output.Output.OfString.Value)
+	}
+	if output := item.OfCustomToolCallOutput; output != nil && output.Output.OfString.Valid() {
 		builder.AddText(output.Output.OfString.Value)
 	}
 	// Reasoning items intentionally contribute no text here. Hidden reasoning

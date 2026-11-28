@@ -39,10 +39,7 @@
 
 GitHub Actions is disabled in `aiproxer/aiproxer-enterprise` because the organization's Actions billing is blocked: remote checks there never run and carry no signal. The public `aiproxer/aiproxer` repository's CI is unaffected. Delete this section when private remote CI runs again.
 
-Until then, local evidence stands in for remote CI:
-- **Run the local CI equivalents** on the PR head: the checks of every workflow that covers the changed paths (`.github/workflows/`, `scripts/ci-scope.sh`), starting with `make dev-test-changed` ([development iteration](docs/development-iteration.md#when-remote-ci-cannot-run)). Race lanes are excluded: never run them locally.
-- **Post the evidence** in the PR description or a PR comment: the tested head SHA, each command with its result, and every required job that has no local equivalent (race lanes need no mention).
-- **Merge on that evidence.** The maintainer approved treating it as the CI gate for `aip-pr-delivery`: remote checks that never started do not block. A failing local equivalent, or a remote job that ran and failed, still blocks.
+Use the focused non-race checks needed to verify the change and record their results in the PR. For a full `make local-ci` run, follow [delivery steering](.kiro/steering/delivery.md#local-ci-runs). If a base update is needed to merge, review the resulting diff and rerun the focused checks affected by the update. Report hosted CI as unavailable and follow the actual GitHub merge requirements. Remote jobs that ran and failed still block merge.
 
 ## Source Of Truth
 
@@ -66,6 +63,7 @@ Until then, local evidence stands in for remote CI:
 - Ask only when intent materially changes the result and repo context cannot resolve it.
 - Never claim success without direct verification evidence.
 - Preserve user-authored changes; never use destructive git commands unless explicitly requested.
+- For staged comment advisories, assess each hint and fix genuine issues when practical; retain justified comments and ignore false positives.
 
 ## Respect git workflow: No work on main
 
@@ -93,6 +91,7 @@ Keep `main` clean: it only receives PR merges and never donates them.
 - Streaming is primary; non-streaming collects the canonical stream.
 - No transparent retry/failover after first downstream content event.
 - Capability mismatches are negotiated per candidate before upstream I/O. The default policy is interoperability: when a backend cannot represent a request exactly, apply an explicit, logged, operator-configurable degradation instead of refusing; operators may select a strict policy that refuses. Never silently drop semantics, fabricate history, or reorder model-authored content. Existing reject-by-default paths move to this policy in their own slices.
+- Match the exact vendor's documented protocol strictness and apply the [interop and pre-validation rules](.kiro/steering/api-standards.md#capability-and-dialect-policy).
 - Request/response mutation belongs behind hooks/extensions, not core branching.
 - Terminal decisions flow through one core chokepoint with a single exclusive provider slot; core never imports or branches on concrete providers (e.g., Agent Loop Guard); removal restores generic no-provider behavior.
 - Use explicit construction/registration; no DI containers, reflection registries, globals, or Go native `plugin` in v1.

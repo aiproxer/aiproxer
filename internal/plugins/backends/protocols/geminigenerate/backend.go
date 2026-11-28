@@ -52,6 +52,17 @@ func NewBackend(cfg Config) execbackend.Backend {
 		ResolveCaps: func(_ context.Context, call aipapi.Call, cand routing.AttemptCandidate) aipapi.BackendCaps {
 			return ModelCapabilities(resolveModel(cand, call))
 		},
+		ResolveGenerationControlSupport: func(_ context.Context, call aipapi.Call, cand routing.AttemptCandidate) execbackend.GenerationControlSupport {
+			model := resolveModel(cand, call)
+			_, thinking := thinkingBudget(model, call.Options.Thinking)
+			return execbackend.GenerationControlSupport{
+				StopSequences:    len(call.Options.StopSequences) <= 5,
+				Thinking:         thinking,
+				Seed:             generationSeed(call.Options.Seed) != nil,
+				PresencePenalty:  true,
+				FrequencyPenalty: true,
+			}
+		},
 		Open: func(ctx context.Context, call aipapi.Call, cand routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
 			if ctx == nil {
 				return nil, fmt.Errorf("%s: %w", id, aipapi.ErrNilContext)

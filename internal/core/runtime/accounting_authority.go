@@ -345,6 +345,9 @@ func attemptAuthorityDimensions(ctx context.Context, call aipapi.Call, c routing
 }
 
 func attemptAuthorityRequestAmount(decision accountingpreflight.Decision) usagelimit.Amount {
+	if decision.CountUnavailable {
+		return usagelimit.Amount{}
+	}
 	return usagelimit.Amount{Unit: usagelimit.AmountUnitInputTokens, Value: int64(decision.Count.InputTokens)}
 }
 
@@ -352,13 +355,14 @@ func attemptAuthorityPreflightUsage(decision accountingpreflight.Decision) usage
 	count := decision.Count
 	output := max(int64(count.OutputTokens), 0)
 	return usagelimit.PreflightUsage{
-		InputTokens:        int64(count.InputTokens),
-		OutputTokens:       output,
-		CacheReadTokens:    int64(count.CacheReadTokens),
-		CacheWriteTokens:   int64(count.CacheWriteTokens),
-		ReasoningTokens:    int64(count.ReasoningTokens),
-		TotalTokens:        int64(count.TotalTokens),
-		TotalTokensPresent: count.TotalTokensPresent,
+		InputTokens:            int64(count.InputTokens),
+		InputTokensUnavailable: decision.CountUnavailable,
+		OutputTokens:           output,
+		CacheReadTokens:        int64(count.CacheReadTokens),
+		CacheWriteTokens:       int64(count.CacheWriteTokens),
+		ReasoningTokens:        int64(count.ReasoningTokens),
+		TotalTokens:            int64(count.TotalTokens),
+		TotalTokensPresent:     count.TotalTokensPresent,
 	}
 }
 

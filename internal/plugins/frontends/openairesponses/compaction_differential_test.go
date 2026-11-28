@@ -192,6 +192,43 @@ func TestCompaction_Differential_LargeChunkedStream_ExactFacts(t *testing.T) {
 	assert.Equal(t, exactFacts.StartRuleID, proof.CompactionFacts.StartRuleID)
 }
 
+func TestCompaction_Differential_LargeArrayPaddedAssistantWhitespace(t *testing.T) {
+	t.Parallel()
+
+	// Assistant text keeps leading/trailing whitespace and decoded newlines in
+	// canonical decoding. A large multi-message array must carry the same bytes
+	// into the bounded compaction facts: item hashes, prefix hash, token estimate
+	// and completeness all agree with canonical extraction.
+	userChunk := strings.Repeat("user payload with spaces ", 24*1024)
+
+	var sb strings.Builder
+	sb.WriteString(`{"model":"gpt-4o","instructions":"  context checkpoint compaction: system prompt  ","input":[`)
+	sb.WriteString(`{"role":"system","content":"  \\nSystem guidance.\\t  "}`)
+	sb.WriteString(`,{"role":"user","content":"` + userChunk + `"}`)
+	sb.WriteString(`,{"role":"assistant","content":"  \\n\\tAssistant reply with escaped newlines.\\r\\n  "}`)
+	sb.WriteString(`,{"role":"user","content":"final turn"}`)
+	sb.WriteString(`]}`)
+	body := sb.String()
+	require.Greater(t, len(body), 512*1024, "fixture must exceed the large-array bounded threshold")
+
+	decoded, err := openairesponses.DecodeCreateRequest([]byte(body), openairesponses.DecodeOptions{RouteSelector: "stub:gpt-4o"})
+	require.NoError(t, err)
+	exactFacts := compactionfacts.ExtractFactsFromCall(*decoded.Call)
+
+	out, err := runResponsesCompileProof(t, body)
+	require.NoError(t, err)
+
+	proof := out.State.Proof
+	require.True(t, proof.CompactionComplete, "bounded proof must complete for the large array")
+	assert.Equal(t, exactFacts.ItemCount, proof.CompactionFacts.ItemCount)
+	assert.Equal(t, exactFacts.ItemHashes, proof.CompactionFacts.ItemHashes, "assistant whitespace must hash byte-for-byte like canonical extraction")
+	assert.Equal(t, exactFacts.TailHashes, proof.CompactionFacts.TailHashes)
+	assert.Equal(t, exactFacts.PrefixHash, proof.CompactionFacts.PrefixHash)
+	assert.Equal(t, exactFacts.EstimatedTokens, proof.CompactionFacts.EstimatedTokens)
+	assert.Equal(t, exactFacts.ToolCount, proof.CompactionFacts.ToolCount)
+	assert.Equal(t, exactFacts.StartRuleMatched, proof.CompactionFacts.StartRuleMatched)
+}
+
 func TestCompaction_Differential_UTF8SplitAt32KiB_LargeStream(t *testing.T) {
 	t.Parallel()
 

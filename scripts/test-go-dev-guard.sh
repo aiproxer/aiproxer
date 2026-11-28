@@ -6,7 +6,7 @@ set -euo pipefail
 # holds the real slot and cache locks (the guard would then skip the fixture
 # locks), and `go run` exports GOTOOLCHAIN to its children (the test asserts the
 # guard leaves it unset); the pre-commit hook runs this script under both.
-unset AIP_GO_CACHE_HELD AIP_GO_SLOT_HELD GOTOOLCHAIN
+unset AIP_GO_CACHE_HELD AIP_GO_SLOT_HELD GOTOOLCHAIN GOTMPDIR AIP_TEST_BUILD_TMPDIR XDG_RUNTIME_DIR
 script_dir=$(cd "$(dirname "$0")" && pwd)
 fixture=$(mktemp -d)
 trap 'rm -rf "$fixture"' EXIT
@@ -22,6 +22,8 @@ resource_nice=
 if [[ $(uname -s) == Linux ]]; then resource_nice=$(ps -o ni= -p "$$" | tr -d ' '); fi
 printf '%s\n' "${GOMAXPROCS:-}" "${GOFLAGS:-}" "$resource_nice" > "$GUARD_TEST_RESOURCES"
 printf '%s\n' "${TMPDIR:-}" > "$GUARD_TEST_TMPDIR"
+printf '%s\n' "${GOTMPDIR:-}" > "$GUARD_TEST_GOTMPDIR"
+printf '%s\n' "${AIP_TEST_BUILD_TMPDIR:-}" > "$GUARD_TEST_BUILD_TMPDIR"
 printf '%s\n' "${AIP_GO_SLOT_HELD:-}" > "$GUARD_TEST_SLOT"
 printf '%s\n' "${GOTOOLCHAIN:-}" > "$GUARD_TEST_TOOLCHAIN"
 if [[ ${GUARD_TEST_PROBE_CACHE:-} == 1 ]]; then
@@ -33,14 +35,24 @@ STUB
 # Filesystem type is faked so the result does not depend on the runner's /tmp.
 cat > "$fixture/bin/stat" <<'STUB'
 #!/usr/bin/env bash
+if [[ $1 != -f ]]; then exec "$(command -v -p stat)" "$@"; fi
 case "${!#}" in "$GUARD_TEST_EXT4"*) printf 'ext2/ext3\n' ;; *) printf 'tmpfs\n' ;; esac
 STUB
-chmod +x "$fixture/bin/hostname" "$fixture/bin/real-go" "$fixture/bin/stat"
+cat > "$fixture/bin/findmnt" <<'STUB'
+#!/usr/bin/env bash
+case "${!#}" in
+  "${XDG_RUNTIME_DIR:-}") printf '%s\n' "${GUARD_TEST_MOUNT_OPTIONS:-rw,nosuid,nodev}" ;;
+  *) printf 'rw,noexec\n' ;;
+esac
+STUB
+chmod +x "$fixture/bin/findmnt" "$fixture/bin/hostname" "$fixture/bin/real-go" "$fixture/bin/stat"
 export PATH="$fixture/bin:$PATH"
 export GO_DEV_GUARD_REAL_GO="$fixture/bin/real-go"
 export GUARD_TEST_CALLS="$fixture/calls"
 export GUARD_TEST_RESOURCES="$fixture/resources"
 export GUARD_TEST_TMPDIR="$fixture/tmpdir"
+export GUARD_TEST_GOTMPDIR="$fixture/gotmpdir"
+export GUARD_TEST_BUILD_TMPDIR="$fixture/test-build-tmpdir"
 export GUARD_TEST_SLOT="$fixture/slot"
 export GUARD_TEST_TOOLCHAIN="$fixture/toolchain"
 export AIP_GO_SLOT_DIR="$fixture/slots"
@@ -319,4 +331,28 @@ printf 'module example\n\ngo 1.26.6\n' > "$fixture/checkout/go.mod"
 printf 'module example\n\ngo 1.26.6\n\ntoolchain go1.26.10\n' > "$fixture/checkout/go.mod"
 (cd "$fixture/checkout" && GOTOOLCHAIN=local bash "$script_dir/go-dev-guard.sh" version > /dev/null 2>&1)
 [[ $(cat "$GUARD_TEST_TOOLCHAIN") == local ]]
+if [[ $(uname -s) == Linux ]]; then
+	export XDG_RUNTIME_DIR="$fixture/runtime"
+	mkdir -p "$XDG_RUNTIME_DIR"
+	ram="$XDG_RUNTIME_DIR/aiproxer-go-$UID"
+	(cd "$fixture/checkout" && bash "$script_dir/go-dev-guard.sh" test ./... >/dev/null)
+	[[ $(cat "$GUARD_TEST_BUILD_TMPDIR") == "$ram" && -d $ram ]]
+	[[ -z $(cat "$GUARD_TEST_GOTMPDIR") && $(cat "$GUARD_TEST_TMPDIR") == "$AIP_DEV_TMPDIR" ]]
+	(cd "$fixture/checkout" && bash "$script_dir/go-dev-guard.sh" build ./... >/dev/null)
+	[[ $(cat "$GUARD_TEST_GOTMPDIR") == "$ram" && -z $(cat "$GUARD_TEST_BUILD_TMPDIR") ]]
+	(cd "$fixture/checkout" && bash "$script_dir/go-dev-guard.sh" run . >/dev/null)
+	[[ -z $(cat "$GUARD_TEST_GOTMPDIR") && -z $(cat "$GUARD_TEST_BUILD_TMPDIR") ]]
+	(cd "$fixture/checkout" && GOTMPDIR="$fixture/explicit" bash "$script_dir/go-dev-guard.sh" test ./... >/dev/null)
+	[[ $(cat "$GUARD_TEST_GOTMPDIR") == "$fixture/explicit" ]]
+	printf 'GOTMPDIR=%s\n' "$fixture/persisted" > "$fixture/config/go/env"
+	(cd "$fixture/checkout" && bash "$script_dir/go-dev-guard.sh" test ./... >/dev/null)
+	[[ -z $(cat "$GUARD_TEST_GOTMPDIR") && -z $(cat "$GUARD_TEST_BUILD_TMPDIR") ]]
+	rm "$fixture/config/go/env"
+	(cd "$fixture/checkout" && GUARD_TEST_MOUNT_OPTIONS=rw,noexec bash "$script_dir/go-dev-guard.sh" test ./... >/dev/null)
+	[[ -z $(cat "$GUARD_TEST_GOTMPDIR") && -z $(cat "$GUARD_TEST_BUILD_TMPDIR") ]]
+	(cd "$fixture/checkout" && CI=true bash "$script_dir/go-dev-guard.sh" test ./... >/dev/null)
+	[[ -z $(cat "$GUARD_TEST_GOTMPDIR") && -z $(cat "$GUARD_TEST_BUILD_TMPDIR") ]]
+	(cd "$fixture/other" && bash "$script_dir/go-dev-guard.sh" test ./... >/dev/null)
+	[[ -z $(cat "$GUARD_TEST_GOTMPDIR") && -z $(cat "$GUARD_TEST_BUILD_TMPDIR") ]]
+fi
 echo 'PASS: Go development race guard blocks before toolchain execution; normal/CI delegation preserved; agent-dev TMPDIR stays on ext4; heavy commands share host-wide slots; the repository toolchain is pinned inside a checkout only.'

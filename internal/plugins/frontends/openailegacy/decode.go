@@ -8,11 +8,15 @@ import (
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/core/jsonpresence"
+	"github.com/aiproxer/aiproxer/internal/plugins/frontends/frontendpipe"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/identitywire"
 	frontendlimits "github.com/aiproxer/aiproxer/internal/plugins/frontends/limits"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/openaiwire"
+	"github.com/aiproxer/aiproxer/internal/plugins/frontends/routeselect"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/sessionwire"
 	"github.com/aiproxer/aiproxer/internal/plugins/openrouterwire"
+	"github.com/aiproxer/aiproxer/internal/plugins/protocols/appmetadata"
+	"github.com/aiproxer/aiproxer/internal/plugins/protocols/openaicontrols"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
 )
@@ -29,7 +33,10 @@ type DecodeOptions struct {
 	RouteSelector string
 	Headers       http.Header
 	// HTTPHeaders carries configured header aliases; zero value uses defaults.
-	HTTPHeaders aipsdk.HTTPHeaders
+	HTTPHeaders              aipsdk.HTTPHeaders
+	AllowBodySessionMetadata bool
+	// Native Batch uses this decoder to extract facts for an original provider body.
+	singleChoiceOnly bool
 }
 
 // DecodedChat is the result of decoding POST /v1/chat/completions JSON.
@@ -40,20 +47,20 @@ type DecodedChat struct {
 }
 
 type wireCreate struct {
-	Model             string            `json:"model"`
-	Stream            bool              `json:"stream"`
-	Messages          []json.RawMessage `json:"messages"`
-	Tools             json.RawMessage   `json:"tools"`
-	ToolChoice        json.RawMessage   `json:"tool_choice"`
-	Temperature       *float64          `json:"temperature"`
-	TopP              *float64          `json:"top_p"`
-	MaxTokens         *int              `json:"max_tokens"`
-	ParallelToolCalls *bool             `json:"parallel_tool_calls"`
-	ReasoningEffort   string            `json:"reasoning_effort"`
-	Verbosity         string            `json:"verbosity"`
-	StreamOptions     json.RawMessage   `json:"stream_options"`
-	Metadata          map[string]string `json:"metadata,omitempty"`
-	PromptCacheKey    string            `json:"prompt_cache_key"`
+	Stream              bool              `json:"stream"`
+	Messages            []json.RawMessage `json:"messages"`
+	Tools               json.RawMessage   `json:"tools"`
+	ToolChoice          json.RawMessage   `json:"tool_choice"`
+	Temperature         *float64          `json:"temperature"`
+	TopP                *float64          `json:"top_p"`
+	MaxTokens           *int              `json:"max_tokens"`
+	MaxCompletionTokens *int              `json:"max_completion_tokens"`
+	ParallelToolCalls   *bool             `json:"parallel_tool_calls"`
+	ReasoningEffort     string            `json:"reasoning_effort"`
+	Verbosity           string            `json:"verbosity"`
+	StreamOptions       json.RawMessage   `json:"stream_options"`
+	Metadata            map[string]string `json:"metadata,omitempty"`
+	PromptCacheKey      string            `json:"prompt_cache_key"`
 }
 
 var legacyKnownBodyKeys = map[string]bool{
@@ -67,6 +74,9 @@ var legacyKnownBodyKeys = map[string]bool{
 }
 
 var (
+	errConflictingOutputCaps = errors.New("max_tokens and max_completion_tokens cannot both be set")
+	errMultipleChoices       = errors.New("n > 1 is unsupported, so set n to 1 or omit it")
+	errInvalidChoiceCount    = errors.New("invalid value for n, which must be 1, null, or omitted")
 	errEmptyAssistantMessage = errors.New("empty assistant message")
 	errEmptyChatContent      = errors.New("message content string is empty")
 	// errSkipMalformedHistory marks replayed garbage that clients sometimes
@@ -85,7 +95,36 @@ func DecodeChatRequest(body []byte, opts DecodeOptions) (*DecodedChat, error) {
 	if err := json.Unmarshal(body, &w); err != nil {
 		return nil, fmt.Errorf("openailegacy: invalid json: %w", err)
 	}
-	model := strings.TrimSpace(w.Model)
+	var rawBody map[string]json.RawMessage
+	rawBodyErr := json.Unmarshal(body, &rawBody)
+	if rawN := rawBody["n"]; opts.singleChoiceOnly && jsonpresence.IsPresentNonNullJSON(rawN) {
+		var count int64
+		if err := json.Unmarshal(rawN, &count); err != nil || count < 1 {
+			return nil, errInvalidChoiceCount
+		}
+		if count > 1 {
+			return nil, errMultipleChoices
+		}
+	}
+	maxOutputTokens := w.MaxTokens
+	if w.MaxCompletionTokens != nil {
+		if maxOutputTokens != nil {
+			return nil, errConflictingOutputCaps
+		}
+		maxOutputTokens = w.MaxCompletionTokens
+	}
+	stop, scalarStop, err := decodeStop(rawBody["stop"])
+	if err != nil {
+		return nil, err
+	}
+	var control chatRequestControls
+	if err := control.decode(rawBody); err != nil {
+		return nil, err
+	}
+	model, err := routeselect.ModelFromFields(rawBody)
+	if err != nil {
+		return nil, fmt.Errorf("openailegacy: invalid json: %w", err)
+	}
 	if model == "" {
 		return nil, errors.New("openailegacy: model is required")
 	}
@@ -96,9 +135,6 @@ func DecodeChatRequest(body []byte, opts DecodeOptions) (*DecodedChat, error) {
 		return nil, fmt.Errorf("openailegacy: %w", err)
 	}
 	if err := frontendlimits.Count("metadata", len(w.Metadata), frontendlimits.MaxMetadata); err != nil {
-		return nil, fmt.Errorf("openailegacy: %w", err)
-	}
-	if err := sessionwire.ValidateMetadata(w.Metadata); err != nil {
 		return nil, fmt.Errorf("openailegacy: %w", err)
 	}
 
@@ -124,6 +160,9 @@ func DecodeChatRequest(body []byte, opts DecodeOptions) (*DecodedChat, error) {
 		return nil, fmt.Errorf("openailegacy: marshal model extension: %w", err)
 	}
 	ext := map[string]json.RawMessage{extModelJSONKey: modelRaw}
+	if scalarStop {
+		ext[openaicontrols.ChatScalarStop] = json.RawMessage("true")
+	}
 	if b, err := json.Marshal(openrouterwire.FlavorChat); err == nil {
 		ext[openrouterwire.ExtUpstreamFlavor] = b
 	}
@@ -131,9 +170,9 @@ func DecodeChatRequest(body []byte, opts DecodeOptions) (*DecodedChat, error) {
 		ext[extStreamOptsJSONKey] = w.StreamOptions
 	}
 
-	var rawBody map[string]json.RawMessage
-	if json.Unmarshal(body, &rawBody) == nil {
+	if rawBodyErr == nil {
 		openrouterwire.CaptureBodyFields(rawBody, ext)
+		openaicontrols.CaptureLogprobs(rawBody, ext, true)
 		openrouterwire.CaptureExtraBodyFields(rawBody, ext, legacyKnownBodyKeys)
 	}
 	if opts.Headers != nil {
@@ -154,17 +193,23 @@ func DecodeChatRequest(body []byte, opts DecodeOptions) (*DecodedChat, error) {
 		Options: aipapi.GenerationOptions{
 			Temperature:       w.Temperature,
 			TopP:              w.TopP,
-			MaxOutputTokens:   w.MaxTokens,
+			StopSequences:     stop,
+			Seed:              control.seed,
+			PresencePenalty:   control.presencePenalty,
+			FrequencyPenalty:  control.frequencyPenalty,
+			LogitBias:         control.logitBias,
+			Suffix:            control.suffix,
+			MaxOutputTokens:   maxOutputTokens,
 			ParallelToolCalls: w.ParallelToolCalls,
 			ReasoningEffort:   strings.TrimSpace(w.ReasoningEffort),
 			Verbosity:         verbosity,
 		},
 	}
-	if len(w.Metadata) > 0 {
-		sessionwire.ApplyMetadata(&call.Session, w.Metadata)
+	appmetadata.Capture(ext, appmetadata.ChatCompletions, w.Metadata)
+	if err := sessionwire.ApplyRequestSession(&call.Session, opts.Headers, opts.HTTPHeaders, w.Metadata, opts.AllowBodySessionMetadata); err != nil {
+		return nil, fmt.Errorf("openailegacy: %w", err)
 	}
 	if opts.Headers != nil {
-		sessionwire.ApplyAuthoritativeHeaders(&call.Session, opts.Headers)
 		identitywire.CaptureClientUserAgent(&call.Invocation, opts.Headers)
 	}
 	if err := sessionwire.ApplyWorkspaceHint(call, opts.Headers, opts.HTTPHeaders); err != nil {
@@ -191,7 +236,9 @@ func parseMessages(raw []json.RawMessage) ([]aipapi.Message, error) {
 func parseMessage(raw json.RawMessage) (aipapi.Message, error) {
 	var probe struct {
 		Role             string          `json:"role"`
+		Name             json.RawMessage `json:"name"`
 		Content          json.RawMessage `json:"content"`
+		Refusal          json.RawMessage `json:"refusal"`
 		ToolCallID       string          `json:"tool_call_id"`
 		ToolCalls        json.RawMessage `json:"tool_calls"`
 		FunctionCall     json.RawMessage `json:"function_call"`
@@ -206,6 +253,16 @@ func parseMessage(raw json.RawMessage) (aipapi.Message, error) {
 		return aipapi.Message{}, fmt.Errorf("openailegacy: role: %w", err)
 	}
 
+	name, err := decodeParticipantName(raw, probe.Name)
+	if err != nil {
+		return aipapi.Message{}, err
+	}
+	if name != nil && strings.EqualFold(strings.TrimSpace(probe.Role), "developer") {
+		role = aipapi.RoleDeveloper
+	}
+	if role != aipapi.RoleAssistant && jsonpresence.IsPresentNonNullJSON(probe.Refusal) {
+		return aipapi.Message{}, frontendpipe.DecodeFieldError("refusal is only supported on assistant messages")
+	}
 	switch role {
 	case aipapi.RoleTool:
 		if strings.TrimSpace(probe.ToolCallID) == "" {
@@ -223,6 +280,7 @@ func parseMessage(raw json.RawMessage) (aipapi.Message, error) {
 		}
 		return aipapi.Message{
 			Role: aipapi.RoleTool,
+			Name: name,
 			Parts: []aipapi.Part{{
 				Kind:       aipapi.PartToolResult,
 				ToolCallID: strings.TrimSpace(probe.ToolCallID),
@@ -230,27 +288,34 @@ func parseMessage(raw json.RawMessage) (aipapi.Message, error) {
 			}},
 		}, nil
 	case aipapi.RoleAssistant:
-		parts, err := parseAssistantParts(probe.Content, probe.ToolCalls, probe.FunctionCall, probe.ReasoningContent, probe.Reasoning)
+		refusal, err := topLevelAssistantRefusal(probe.Refusal, probe.Content)
+		if err != nil {
+			return aipapi.Message{}, err
+		}
+		parts, err := parseAssistantParts(probe.Content, probe.ToolCalls, probe.FunctionCall, probe.ReasoningContent, probe.Reasoning, refusal)
 		if err != nil {
 			return aipapi.Message{}, fmt.Errorf("openailegacy: assistant message: %w", err)
 		}
-		return aipapi.Message{Role: aipapi.RoleAssistant, Parts: parts}, nil
+		return aipapi.Message{Role: aipapi.RoleAssistant, Name: name, Parts: parts}, nil
 	}
 
 	parts, err := parseChatContent(probe.Content)
 	if err != nil {
 		return aipapi.Message{}, fmt.Errorf("openailegacy: message content: %w", err)
 	}
-	return aipapi.Message{Role: role, Parts: parts}, nil
+	if hasRefusal(parts) {
+		return aipapi.Message{}, frontendpipe.DecodeFieldError("content.refusal is only supported on assistant messages")
+	}
+	return aipapi.Message{Role: role, Name: name, Parts: parts}, nil
 }
 
-func parseAssistantParts(content, toolCalls, functionCall json.RawMessage, reasoningContent, reasoningAlias *string) ([]aipapi.Part, error) {
+func parseAssistantParts(content, toolCalls, functionCall json.RawMessage, reasoningContent, reasoningAlias *string, topRefusal *aipapi.Part) ([]aipapi.Part, error) {
 	contentParts := []aipapi.Part{}
 	toolCallParts := []json.RawMessage{}
 	functionCallPart := json.RawMessage(nil)
 
 	if jsonpresence.IsPresentNonNullJSON(content) {
-		cp, err := parseChatContent(content)
+		cp, err := parseAssistantContent(content, topRefusal)
 		switch {
 		case err == nil:
 			contentParts = cp
@@ -303,6 +368,9 @@ func parseAssistantParts(content, toolCalls, functionCall json.RawMessage, reaso
 		})
 	}
 	parts = append(parts, contentParts...)
+	if topRefusal != nil {
+		parts = append(parts, *topRefusal)
+	}
 	for _, rc := range toolCallParts {
 		if !json.Valid(rc) {
 			return nil, errors.New("openailegacy: invalid tool_calls entry")
@@ -441,6 +509,8 @@ func mapRole(r string) (aipapi.Role, error) {
 		return aipapi.RoleSystem, nil
 	case "tool":
 		return aipapi.RoleTool, nil
+	case "function":
+		return "", frontendpipe.DecodeFieldError(`message role "function" is not supported; use role "tool"`)
 	case "":
 		return "", errors.New("message role is required")
 	default:
@@ -466,6 +536,10 @@ func parseChatContent(raw json.RawMessage) ([]aipapi.Part, error) {
 	if raw[0] != '[' {
 		return nil, errors.New("message content must be a string or array")
 	}
+	return parseChatContentArray(raw, false)
+}
+
+func parseChatContentArray(raw json.RawMessage, preserveWhitespace bool) ([]aipapi.Part, error) {
 	var blocks []map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &blocks); err != nil {
 		return nil, fmt.Errorf("openailegacy: message content array: %w", err)
@@ -475,7 +549,7 @@ func parseChatContent(raw json.RawMessage) ([]aipapi.Part, error) {
 	}
 	parts := make([]aipapi.Part, 0, len(blocks))
 	for i, blk := range blocks {
-		p, err := parseChatContentBlock(blk)
+		p, err := parseChatContentBlock(blk, preserveWhitespace)
 		if err != nil {
 			return nil, fmt.Errorf("content[%d]: %w", i, err)
 		}
@@ -484,10 +558,10 @@ func parseChatContent(raw json.RawMessage) ([]aipapi.Part, error) {
 	return parts, nil
 }
 
-func parseChatContentBlock(blk map[string]json.RawMessage) (aipapi.Part, error) {
+func parseChatContentBlock(blk map[string]json.RawMessage, preserveWhitespace bool) (aipapi.Part, error) {
 	tRaw, ok := blk["type"]
 	if !ok {
-		return aipapi.Part{}, errors.New("content block missing type")
+		return aipapi.Part{}, frontendpipe.DecodeFieldError("content.type is required")
 	}
 	var typ string
 	if err := json.Unmarshal(tRaw, &typ); err != nil {
@@ -505,10 +579,12 @@ func parseChatContentBlock(blk map[string]json.RawMessage) (aipapi.Part, error) 
 		if err := json.Unmarshal(raw, &s); err != nil {
 			return aipapi.Part{}, fmt.Errorf("openailegacy: text block json: %w", err)
 		}
-		if strings.TrimSpace(s.Text) == "" {
+		if s.Text == "" || (!preserveWhitespace && strings.TrimSpace(s.Text) == "") {
 			return aipapi.Part{}, errors.New("text part requires text")
 		}
 		return aipapi.TextPart(s.Text), nil
+	case "refusal":
+		return refusalPart(blk["refusal"], "content.refusal")
 	case "image_url":
 		var s struct {
 			ImageURL struct {
@@ -524,12 +600,13 @@ func parseChatContentBlock(blk map[string]json.RawMessage) (aipapi.Part, error) 
 		}
 		u := strings.TrimSpace(s.ImageURL.URL)
 		if u == "" {
-			return aipapi.Part{}, errors.New("image_url requires url")
+			return aipapi.Part{}, frontendpipe.DecodeFieldError("image_url.url is required")
 		}
 		return openaiwire.ImagePartFromURL(u)
 	case "file":
 		var s struct {
 			File struct {
+				FileID   string `json:"file_id"`
 				FileData string `json:"file_data"`
 				Filename string `json:"filename"`
 			} `json:"file"`
@@ -543,14 +620,19 @@ func parseChatContentBlock(blk map[string]json.RawMessage) (aipapi.Part, error) 
 		}
 		fd := strings.TrimSpace(s.File.FileData)
 		if fd == "" {
-			return aipapi.Part{}, errors.New("file part requires file_data")
+			if s.File.FileID != "" {
+				return aipapi.Part{}, frontendpipe.DecodeFieldError("file.file_id is not supported; provide file.file_data")
+			}
+			return aipapi.Part{}, frontendpipe.DecodeFieldError("file.file_data is required")
 		}
 		if err := frontendlimits.StringBytes("file.file_data", fd, frontendlimits.MaxBase64Data); err != nil {
 			return aipapi.Part{}, err
 		}
 		return openaiwire.FilePartFromBase64(s.File.Filename, fd), nil
+	case "input_audio":
+		return aipapi.Part{}, frontendpipe.DecodeFieldError(fmt.Sprintf("unsupported content block type %q", strings.TrimSpace(typ)))
 	default:
-		return aipapi.Part{}, fmt.Errorf("openailegacy: unsupported content block type %q", typ)
+		return aipapi.Part{}, frontendpipe.DecodeFieldError("unsupported content block type")
 	}
 }
 

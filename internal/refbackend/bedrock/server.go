@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/aiproxer/aiproxer/internal/refbackend"
 	"github.com/aiproxer/aiproxer/internal/refbackend/jsonprobe"
 	"github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream"
 	"github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream/eventstreamapi"
@@ -72,11 +73,11 @@ func NewHandler(cfg Config) http.Handler {
 		if cfg.OnRequestBody != nil {
 			cfg.OnRequestBody(body)
 		}
-		if jsonprobe.HasJSONNumber(body, "temperature", 0.11) {
+		switch r.Header.Get(refbackend.ScenarioHeader) {
+		case refbackend.ScenarioRecoverableError:
 			http.Error(w, `{"message":"rate limit exceeded"}`, http.StatusTooManyRequests)
 			return
-		}
-		if jsonprobe.HasJSONNumber(body, "temperature", 0.22) {
+		case refbackend.ScenarioTerminalError:
 			http.Error(w, `{"message":"bad request"}`, http.StatusBadRequest)
 			return
 		}
@@ -85,7 +86,7 @@ func NewHandler(cfg Config) http.Handler {
 		case "converse":
 			writeConverse(w, cfg, body)
 		case "converse-stream":
-			writeConverseStream(w, cfg, body)
+			writeConverseStream(w, cfg, body, r.Header.Get(refbackend.ScenarioHeader))
 		}
 	})
 }
@@ -105,14 +106,14 @@ func writeConverse(w http.ResponseWriter, cfg Config, requestBody []byte) {
 	}
 }
 
-func writeConverseStream(w http.ResponseWriter, cfg Config, requestBody []byte) {
+func writeConverseStream(w http.ResponseWriter, cfg Config, requestBody []byte, scenario string) {
 	body := cfg.StreamEvents
 	if len(body) == 0 {
 		body = streamWithUsageEvents()
 		if jsonprobe.HasJSONKey(requestBody, "toolConfig") {
 			body = streamWithToolCallEvents()
 		}
-		if jsonprobe.HasJSONNumber(requestBody, "maxTokens", 0) || jsonprobe.HasJSONNumber(requestBody, "maxTokens", 1) {
+		if scenario == refbackend.ScenarioZeroUsage {
 			body = streamWithZeroUsageEvents()
 		}
 	}

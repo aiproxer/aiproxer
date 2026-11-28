@@ -9,8 +9,14 @@ import (
 )
 
 type Config struct {
+	AllowBodySessionMetadata bool         `yaml:"allow_body_session_metadata"`
+	NativeSessionHints       bool         `yaml:"native_session_hints"`
 	ExposeAipUsageExtensions bool         `yaml:"expose_aip_usage_extensions"`
 	ClaudeCodeHybrid         hybridConfig `yaml:"claude_code_hybrid"`
+	// CacheControlPolicy selects whether cache controls this frontend cannot
+	// represent are reported and served or refused before routing. Empty means
+	// CacheControlPolicyServe.
+	CacheControlPolicy string `yaml:"cache_control_policy"`
 	// EmptySystemMessages selects the operator policy for an inline `role: system`
 	// message whose `content` is an empty array. Native Claude Code 2.1.322
 	// `--bare` emits that shape, and the vendor SDK documents the message's
@@ -26,6 +32,23 @@ type Config struct {
 	// routing. A contentless carrier without controls stays governed by
 	// EmptySystemMessages.
 	PerMessageControls string `yaml:"per_message_controls"`
+}
+
+// Operator policies for cache controls this frontend cannot represent.
+const (
+	CacheControlPolicyServe  = "serve"
+	CacheControlPolicyReject = "reject"
+)
+
+func normalizeCacheControlPolicy(raw string) (string, error) {
+	switch policy := strings.TrimSpace(raw); policy {
+	case "", CacheControlPolicyServe:
+		return CacheControlPolicyServe, nil
+	case CacheControlPolicyReject:
+		return CacheControlPolicyReject, nil
+	default:
+		return "", fmt.Errorf("anthropic: cache_control_policy must be %q or %q, got %q", CacheControlPolicyServe, CacheControlPolicyReject, raw)
+	}
 }
 
 // Operator policies for an inline system message with an empty content array.
@@ -109,6 +132,8 @@ type EmptySystemCarrierReduction struct {
 	// MessageFields is the number of removed carriers that carried any other
 	// field this frontend does not model (for example `clear_at`).
 	MessageFields int
+
+	perTurnEffortDropped bool
 }
 
 // Applied reports whether any reduction happened at all.
@@ -165,6 +190,8 @@ type RequestControlReduction struct {
 	// FieldsNotForwarded counts `output_config` values this frontend does not
 	// model: `format`, unknown siblings, or a value that is not an object.
 	FieldsNotForwarded int
+
+	formatDropped bool
 }
 
 // Applied reports whether any request-level control was not forwarded.
@@ -208,6 +235,9 @@ type ContentSystemControlReduction struct {
 	// declared any other field this frontend does not model (for example
 	// `clear_at` or an unknown `output_config` sibling).
 	MessageFields int
+
+	perTurnEffortDropped bool
+	clearAtDropped       bool
 }
 
 // Applied reports whether any content-bearing message declared a control this
@@ -245,8 +275,10 @@ func (r ContentSystemControlReduction) ClassCounts() []ReductionClassCount {
 // its content. Only presence is retained: no effort value or field value can
 // reach a notice.
 type inlineSystemControlFacts struct {
-	perTurnEffort bool
-	otherFields   bool
+	perTurnEffort      bool
+	otherFields        bool
+	knownPerTurnEffort bool
+	clearAtEligible    bool
 }
 
 // declaresAny reports whether the message declared a control this frontend
@@ -311,6 +343,9 @@ func DecodeConfig(n yaml.Node) (Config, error) {
 		return Config{}, err
 	}
 	if cfg.PerMessageControls, err = normalizePerMessageControlsPolicy(cfg.PerMessageControls); err != nil {
+		return Config{}, err
+	}
+	if cfg.CacheControlPolicy, err = normalizeCacheControlPolicy(cfg.CacheControlPolicy); err != nil {
 		return Config{}, err
 	}
 	seen := map[string]bool{}

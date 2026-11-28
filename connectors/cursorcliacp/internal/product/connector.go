@@ -29,7 +29,7 @@ var ansiEscapeRe = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]`)
 // connector; Cursor-specific fields stay directly on Config.
 type Config struct {
 	acp.ConnectorConfig
-	// AutoAccept controls permission responses (true = allow-always, false = reject-once).
+	// AutoAccept selects offered one-time approvals instead of declines.
 	AutoAccept bool
 	// TrustWorkspace adds --trust to the command.
 	TrustWorkspace bool
@@ -138,19 +138,13 @@ type cursorServerRequestHandler struct {
 	autoAccept bool
 }
 
-func (h *cursorServerRequestHandler) HandleServerRequest(_ context.Context, method string, _ json.RawMessage, _ json.RawMessage) (any, error) {
+func (h *cursorServerRequestHandler) HandleServerRequest(_ context.Context, method string, _ json.RawMessage, params json.RawMessage) (any, error) {
 	switch method {
 	case "session/request_permission":
-		optionID := "reject-once"
 		if h.autoAccept {
-			optionID = "allow-always"
+			return acp.AutoApprovePermissionRequest(params), nil
 		}
-		return map[string]any{
-			"outcome": map[string]any{
-				"outcome":  "selected",
-				"optionId": optionID,
-			},
-		}, nil
+		return acp.SelectPermissionRequest(params, "reject_once"), nil
 
 	case "cursor/ask_question":
 		return map[string]any{

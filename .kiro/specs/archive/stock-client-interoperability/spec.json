@@ -1,0 +1,24 @@
+{
+  "feature_name": "stock-client-interoperability",
+  "created_at": "2026-11-28T17:30:43+01:00",
+  "updated_at": "2026-11-28T19:41:16+01:00",
+  "language": "en",
+  "phase": "completed",
+  "approvals": {
+    "requirements": {
+      "generated": true,
+      "approved": true
+    },
+    "design": {
+      "generated": true,
+      "approved": true
+    },
+    "tasks": {
+      "generated": true,
+      "approved": true
+    }
+  },
+  "ready_for_implementation": false,
+  "project_description": "Stock clients need predictable routing and faithfully translated request fields on a bundled AIProxer instance. The remaining work orders in #2226 repair bare model selection, custom tools, request controls, session hints, refusal history, and interactive Responses identity.",
+  "completed": true
+}

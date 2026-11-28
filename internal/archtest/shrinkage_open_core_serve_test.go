@@ -16,7 +16,7 @@ import (
 // allowlisted file is claimed by another overlay.
 func TestShrinkage_OpenCoreServeBaselinesArePinnedAndDisjoint(t *testing.T) {
 	t.Parallel()
-	if OpenCoreServeGrowthBaselineSHA != "92cba5a2203e681903db52e5dfd760dedb2ce2b1" || OpenCoreServeGrowthOverlayMax != 390 {
+	if OpenCoreServeGrowthBaselineSHA != "92cba5a2203e681903db52e5dfd760dedb2ce2b1" || OpenCoreServeGrowthOverlayMax != 386 {
 		t.Fatal("open-core serve growth baseline SHA/cap drift")
 	}
 	want := []openCoreServeGrowthFile{

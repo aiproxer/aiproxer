@@ -9,6 +9,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/securesession/domain"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/execview"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/scope"
 )
 
 // CancelALeg explicitly cancels an active A-leg and all registered B-legs.
@@ -26,6 +27,26 @@ func (e *Executor) CancelALeg(ctx context.Context, req aipapi.ALegCancelRequest)
 	}
 	lifecycle := e.lifecycleCoordinator()
 	return lifecycle.CancelALeg(ctx, id, leglifecycle.CancelCause{Kind: leglifecycle.CancelExplicit, Detail: req.Reason})
+}
+
+func (e *Executor) ActiveTurns() *leglifecycle.ActiveTurns {
+	if e == nil {
+		return nil
+	}
+	return e.lifecycleCoordinator().ActiveTurns()
+}
+
+func (e *Executor) bindTurnCancellation(capture *leglifecycle.TurnCancellation, turn *leglifecycle.ALeg, owner domain.PrincipalRef, origin scope.Origin) {
+	if capture == nil || turn == nil || origin != scope.OriginClient || !domain.PrincipalIDPresent(owner) {
+		return
+	}
+	capture.Bind(func(ctx context.Context) error {
+		callerScope, principal, ok := e.resolveRequestScope(ctx)
+		if !ok || callerScope.Origin != scope.OriginClient || !cancelOwnersMatch(owner, principalRefFromScope(principal, callerScope)) {
+			return domain.ErrSessionNotFound
+		}
+		return turn.CancelActiveTurn(ctx, leglifecycle.CancelCause{Kind: leglifecycle.CancelExplicit, Detail: "interactive_response_cancel"})
+	})
 }
 
 func (e *Executor) lifecycleCoordinator() *leglifecycle.Coordinator {

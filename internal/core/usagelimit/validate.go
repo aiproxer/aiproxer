@@ -8,7 +8,7 @@ import (
 
 var (
 	ErrInvalidAmount            = errors.New("invalid amount")
-	ErrRetiredMonetaryAuthority = errors.New("retired monetary usage authority rule; migration required")
+	ErrRetiredMonetaryAuthority = errors.New("retired monetary usage authority rule; migration required: migrate it to scoped spend limits in billing admission")
 )
 
 func (a Amount) Validate() error {

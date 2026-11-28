@@ -2,6 +2,7 @@ package safety
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -47,6 +48,11 @@ func TestPanicError_Error_IsStableAndDoesNotLeakPanicOrStack(t *testing.T) {
 
 func TestCapture_ValueType(t *testing.T) {
 	t.Parallel()
+	dynamicType := reflect.StructOf([]reflect.StructField{{
+		Name: "Field",
+		Type: reflect.TypeFor[int](),
+		Tag:  `private:"dynamic-panic-metadata"`,
+	}})
 	tests := []struct {
 		name     string
 		boundary Boundary
@@ -56,6 +62,7 @@ func TestCapture_ValueType(t *testing.T) {
 	}{
 		{name: "int", boundary: BoundaryStream, value: 42, want: "int"},
 		{name: "struct", boundary: BoundaryHTTP, value: struct{ n int }{n: 1}, want: "struct", prefix: true},
+		{name: "dynamic_struct", boundary: BoundaryWorker, value: reflect.New(dynamicType).Elem().Interface(), want: "struct"},
 		{name: "nil", boundary: BoundaryHTTP, value: nil, want: "nil"},
 	}
 	for _, tc := range tests {

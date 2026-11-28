@@ -497,6 +497,22 @@ func TestRuntimePool_StaleKillAfterRelease(t *testing.T) {
 	}
 }
 
+func TestRuntimePool_BoundedStaleKillRemovesIdleEntries(t *testing.T) {
+	t.Parallel()
+	pool := NewRuntimePool(RuntimePoolConfig{MaxRuntimes: 4, StaleKillDelay: 50 * time.Millisecond})
+	t.Cleanup(func() { _ = pool.Close() })
+	for _, session := range []string{"one", "two", "three", "four"} {
+		key := RuntimeKey{Workspace: "/tmp/proj", Model: "agent", ClientSession: session}
+		pool.SetProcess(key, newFakeProcess(t), nil, "upstream", "", "agent")
+		pool.Release(key)
+	}
+	waitFor(t, 0, 0, "all idle slots and their retirements are removed", func() bool {
+		pool.mu.Lock()
+		defer pool.mu.Unlock()
+		return len(pool.pools) == 0 && len(pool.retirements) == 0
+	})
+}
+
 func TestRuntimePool_StaleKillCancelledByAcquire(t *testing.T) {
 	t.Parallel()
 	pool := NewRuntimePool(RuntimePoolConfig{

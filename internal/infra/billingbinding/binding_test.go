@@ -375,6 +375,23 @@ func admitInput() runtimecore.BillingExposureAdmissionInput {
 	}
 }
 
+// Quote failures must preserve the binding's public category and private cause.
+func TestFinancialSafetyBF204(t *testing.T) {
+	t.Run("identity", func(t *testing.T) {
+		parts := newParts()
+		cause := errors.New("fake-token private.invalid foreign-account")
+		parts.quoter.err = &sdkbilling.FinancialDenial{Code: sdkbilling.FinancialUnsupportedEconomics, Cause: cause}
+		a := newAdapter(t, parts)
+		_, err := a.Admit(scopedCtx(validScope()), admitInput())
+		if !errors.Is(err, sdkbilling.ErrUnsupportedEconomics) || !errors.Is(err, cause) || !errors.Is(err, billingbinding.ErrAdmission) {
+			t.Fatalf("lost quote cause: %v", err)
+		}
+		if parts.admitter.calls != 0 {
+			t.Fatal("quote denial reached admission")
+		}
+	})
+}
+
 // TestAdmitRetainsPortAdmissionClass pins the D1 binding-admission wrapper:
 // the class returned by Binding.Admission.Admit survives the adapter wrap, so
 // the executor -> frontend classifier can still see the port sentinel, while

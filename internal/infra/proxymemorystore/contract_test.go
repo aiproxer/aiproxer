@@ -4061,14 +4061,22 @@ type bankClaimGapBarrier struct {
 	selected bool
 }
 
-// BeforeQuery implements bun.QueryHook.
-func (b *bankClaimGapBarrier) BeforeQuery(ctx context.Context, event *bun.QueryEvent) context.Context {
-	if raceMarkerOf(ctx) != b.marker {
-		return ctx
+// BeforeQuery implements bun.QueryHook. The barrier does not park here: the
+// claim's transaction owns its connection from the moment it starts, so a
+// parked BEGIN would hold the single SQLite writer and starve the competing
+// failure the case exists to interleave.
+func (*bankClaimGapBarrier) BeforeQuery(ctx context.Context, _ *bun.QueryEvent) context.Context {
+	return ctx
+}
+
+// AfterQuery parks the claim right after its candidate SELECT and records that
+// selection actually happened, which is the real candidate/UPDATE gap of both
+// engines. The test fails if the barrier is moved before selection.
+func (b *bankClaimGapBarrier) AfterQuery(ctx context.Context, event *bun.QueryEvent) {
+	if raceMarkerOf(ctx) != b.marker || !strings.Contains(event.Query, "SELECT tenant_id, principal_id, project_key FROM proxy_memory_banks") {
+		return
 	}
-	if strings.TrimSpace(event.Query) != "BEGIN" {
-		return ctx
-	}
+	b.selected = true
 	b.once.Do(func() {
 		close(b.reached)
 		select {
@@ -4076,15 +4084,6 @@ func (b *bankClaimGapBarrier) BeforeQuery(ctx context.Context, event *bun.QueryE
 		case <-ctx.Done():
 		}
 	})
-	return ctx
-}
-
-// AfterQuery records that the candidate SELECT actually executed before the
-// BEGIN barrier. The test fails if the barrier is moved before selection.
-func (b *bankClaimGapBarrier) AfterQuery(ctx context.Context, event *bun.QueryEvent) {
-	if raceMarkerOf(ctx) == b.marker && strings.Contains(event.Query, "SELECT tenant_id, principal_id, project_key FROM proxy_memory_banks") {
-		b.selected = true
-	}
 }
 
 // bankClaimGapDeadline bounds the bank claim's parked UPDATE and the claim

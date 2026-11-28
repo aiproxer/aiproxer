@@ -7,15 +7,16 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/b2bua"
 	"github.com/aiproxer/aiproxer/internal/core/billingport"
 	"github.com/aiproxer/aiproxer/internal/core/config"
-	"github.com/aiproxer/aiproxer/internal/core/configreload"
 	"github.com/aiproxer/aiproxer/internal/core/diag"
 	"github.com/aiproxer/aiproxer/internal/core/hooks"
 	"github.com/aiproxer/aiproxer/internal/core/runtime"
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 	terminalworkapp "github.com/aiproxer/aiproxer/internal/core/terminalwork/app"
 	"github.com/aiproxer/aiproxer/internal/featurebundle"
 	"github.com/aiproxer/aiproxer/internal/infra/conversationview"
@@ -123,7 +124,10 @@ func CompileGeneration(ctx context.Context, in GenerationCompileInput) (Generati
 		models:              cand.models.registryRuntime,
 		catalog:             cand.models.catalog,
 		defaultModelBinding: cand.execution.defaultModelBinding,
+		rejectUnknownModel:  strings.EqualFold(strings.TrimSpace(frozen.Routing.UnknownModel), "reject"),
 		backendIDs:          backendIDsOf(cand.execution.executor),
+		backendKinds:        cand.models.backendKinds,
+		nativeBindings:      cand.models.nativeBindings,
 		ledger:              ledger,
 		terminalProviders:   terminalworkapp.SnapshotTerminalProviders(cand.operations.terminalRegistry),
 		// Publish the facade-composed planes as the generation's canonical
@@ -139,7 +143,7 @@ func composeStandardHTTPIsolated(ctx context.Context, compose HandlerComposer, c
 	defer func() {
 		if p := recover(); p != nil {
 			handler = nil
-			err = fmt.Errorf("runtimebundle: compose panic: %s", configreload.SanitizePanicValue(p))
+			err = fmt.Errorf("runtimebundle: compose panic: %w", safety.Capture(safety.BoundaryExtension, "compose_http", p))
 		}
 	}()
 	return compose(ctx, cfg, log, in)
@@ -256,6 +260,7 @@ func buildStandardHTTPInput(genCtx context.Context, cand *candidateAssembly, fro
 			GenerationContext:         genCtx,
 			ContinuationWiringFactory: standardplugins.StandardContinuationWiringFactory(frozen),
 			FrontendRouteClaims:       standardplugins.StandardFrontendRouteClaims(),
+			NativeRoutes:              nativeRoutesForGeneration(cand),
 			LargePayload:              buildStandardLargePayloadConfig(cand, frozen),
 			Log:                       processLog,
 		},
@@ -310,6 +315,9 @@ func compileGenerationCandidate(ctx context.Context, in GenerationCompileInput, 
 			return generationCandidate{}, fmt.Errorf("runtimebundle: nil candidate config")
 		}
 		src = ps.cfg
+	}
+	if err := src.ControlPlane.ValidateAsyncOptionalUsage(); err != nil {
+		return generationCandidate{}, err
 	}
 	// Structural guard for every compile path: a candidate that requires
 	// accounting-authority evidence needs the captured port to receive it.

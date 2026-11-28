@@ -37,7 +37,7 @@ func TestBeforeResponseRelease_capsuleObservationRetainsConsumedPendingJobID(t *
 	plugin, _, background := pendingResponseFixture(t)
 	recorder := observability.NewRecorder(64)
 	plugin.obs = recorder
-	background.awaitResult = semanticResult()
+	background.awaitResult.Text.WriteString(semanticResult)
 
 	if err := plugin.BeforeResponseRelease(context.Background(), &aipapi.Event{Kind: aipapi.EventResponseFinished}, completionPreview(), openMeta(), compaction.Services{BackgroundAux: background}); err != nil {
 		t.Fatalf("BeforeResponseRelease: %v", err)

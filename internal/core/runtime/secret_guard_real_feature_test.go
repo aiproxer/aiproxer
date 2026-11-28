@@ -2,20 +2,19 @@ package runtime_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
+	"net/http"
 	"reflect"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/config"
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
-	"github.com/aiproxer/aiproxer/internal/core/hooks"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/core/runtime"
 	"github.com/aiproxer/aiproxer/internal/core/securesession/adapters/aipapidenial"
@@ -23,12 +22,12 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/securesession/adapters/memory"
 	"github.com/aiproxer/aiproxer/internal/core/securesession/app"
 	"github.com/aiproxer/aiproxer/internal/core/securesession/domain"
-	"github.com/aiproxer/aiproxer/internal/featurebundle"
 	"github.com/aiproxer/aiproxer/internal/infra/metrics"
 	"github.com/aiproxer/aiproxer/internal/infra/runtimebundle"
 	"github.com/aiproxer/aiproxer/internal/pluginreg"
 	"github.com/aiproxer/aiproxer/internal/standardplugins"
 	"github.com/aiproxer/aiproxer/internal/standardplugins/featurehost"
+	httpcontract "github.com/aiproxer/aiproxer/internal/stdhttp/contract"
 	"github.com/aiproxer/aiproxer/internal/testkit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/execview"
@@ -48,9 +47,7 @@ type realSecretGuardHarness struct {
 	before       aipapi.Call
 	backendOpens atomic.Int32
 	trafficCalls atomic.Int32
-	auditCalls   atomic.Int32
-	auditMu      sync.Mutex
-	auditEvents  []sdk.DecisionEvent
+	auditLog     safeLogBuffer
 	ownerID      string
 }
 
@@ -96,10 +93,7 @@ func TestExecutor_realSecretGuardScanLimitBlockAndRedactQuarantine(t *testing.T)
 			if h.trafficCalls.Load() != 0 {
 				t.Fatalf("traffic observer called %d times want 0", h.trafficCalls.Load())
 			}
-			if h.auditCalls.Load() != 1 {
-				t.Fatalf("audit calls=%d want 1", h.auditCalls.Load())
-			}
-			assertAuditEvent(t, h.singleAuditEvent(), expectedAction, sdk.OutcomeBlock, sdk.QuarantineResultCommitted, false)
+			assertAuditEvent(t, h.singleAuditEvent(t), expectedAction, sdk.OutcomeBlock, sdk.QuarantineResultCommitted, false)
 			if !strings.Contains(execErr.Error(), "start a new session") {
 				t.Fatalf("client-safe denial missing session guidance: %v", execErr)
 			}
@@ -136,10 +130,7 @@ func TestExecutor_realSecretGuardLogScanLimitContinues(t *testing.T) {
 	if h.trafficCalls.Load() == 0 {
 		t.Fatal("traffic observer must run on log scan-limit")
 	}
-	if h.auditCalls.Load() != 1 {
-		t.Fatalf("audit calls=%d want 1", h.auditCalls.Load())
-	}
-	assertAuditEvent(t, h.singleAuditEvent(), "log", sdk.OutcomeLog, sdk.QuarantineResultNA, false)
+	assertAuditEvent(t, h.singleAuditEvent(t), "log", sdk.OutcomeLog, sdk.QuarantineResultNA, false)
 	if !reflect.DeepEqual(h.call.Messages, h.before.Messages) {
 		t.Fatal("log scan-limit must not mutate the message payload")
 	}
@@ -193,20 +184,12 @@ func newRealSecretGuardHarness(t *testing.T, action, ownerID string) *realSecret
 		t.Fatal(err)
 	}
 
-	bus := hooks.New(hooks.Config{})
-	decisionObs := sdk.ObserverFunc(func(_ context.Context, ev sdk.DecisionEvent) error {
-		h.auditCalls.Add(1)
-		h.auditMu.Lock()
-		h.auditEvents = append(h.auditEvents, ev)
-		h.auditMu.Unlock()
-		return nil
-	})
 	secretEnv := secretGuardEnv{
 		"OPENAI_API_KEY": secret,
 	}
 	ps, err := runtimebundle.NewProcessServices(context.Background(), runtimebundle.ProcessServicesInput{
 		Cfg: cfg,
-		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Log: slog.New(slog.NewJSONHandler(&h.auditLog, nil)),
 		// Env-only credential provisioning (tasks 3/6): the openai-responses
 		// backend YAML carries no secret material; the per-candidate
 		// snapshot resolves OPENAI_API_KEY from this host environment.
@@ -229,50 +212,25 @@ func newRealSecretGuardHarness(t *testing.T, action, ownerID string) *realSecret
 	}
 	t.Cleanup(func() { _ = ps.Close() })
 
-	candOpts := &runtimebundle.BuildOptions{PluginRegistry: reg}
-	if ps.StandardFeatures != nil && cfg != nil {
-		accessMode, _ := cfg.EffectiveAccessMode()
-		host := featurebundle.HostContributions{
-			TrafficObservers: []sdktraffic.Observer{&countingTrafficObs{n: &h.trafficCalls}},
-		}
-		genMerged, err := featurebundle.MergeFeatureSurfacesWithHost(reg, config.RegistrationsFromConfig(cfg), host)
-		if err != nil {
-			t.Fatal(err)
-		}
-		featOut, err := ps.StandardFeatures.CompileGeneration(context.Background(), featurehost.GenerationInput{
-			Registrations:     config.RegistrationsFromConfig(cfg),
-			HostRegistrations: []featurehost.Registration{(&secretguardhost.Binding{Environment: secretEnv}).Registration()},
-			MergeSurface:      genMerged,
-			Planes:            genMerged.Frozen,
-			Lifecycles:        genMerged.Lifecycles,
-			AccessMode:        accessMode,
-			DecisionObserver:  decisionObs,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		candOpts.FeaturePlanes = featOut.Planes
-		candOpts.FeatureLifecycles = featOut.Lifecycles
-		candOpts.ReplaceCandidateSurface = true
-	}
-
-	cand, err := runtimebundle.CompileCandidate(context.Background(), runtimebundle.GenerationCompileInput{
-		Process:       ps,
-		Bus:           bus,
-		Candidate:     cfg,
-		CandidateOpts: candOpts,
+	generation, err := runtimebundle.CompileGeneration(t.Context(), runtimebundle.GenerationCompileInput{
+		Process:   ps,
+		Candidate: cfg,
+		Compose: func(context.Context, *config.Config, *slog.Logger, httpcontract.StandardHTTPInput) (http.Handler, error) {
+			return http.NotFoundHandler(), nil
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = cand.Close() })
-	if cand.RuntimeSnapshot() == nil || cand.Metrics() == nil {
-		t.Fatal("CompileCandidate must return runtime snapshot and metrics")
+	t.Cleanup(func() { _ = generation.Close() })
+	compiled, ok := generation.ExecutorView().(*runtime.Executor)
+	if !ok || compiled == nil || compiled.RuntimeSnapshot == nil || ps.Metrics == nil {
+		t.Fatal("CompileGeneration must return runtime snapshot and metrics")
 	}
 
 	fingerprintKey := secretGuardFingerprintKey(t)
 	memSS := memory.New(memory.Options{SimulateDurable: true})
-	mgr, err := app.NewManager(memSS, app.NewRandGenerator(fingerprintKey), b2bualineage.New(cand.Store()), app.ManagerConfig{
+	mgr, err := app.NewManager(memSS, app.NewRandGenerator(fingerprintKey), b2bualineage.New(compiled.Store), app.ManagerConfig{
 		FingerprintKey: fingerprintKey,
 		StoreDurable:   true,
 	})
@@ -294,19 +252,19 @@ func newRealSecretGuardHarness(t *testing.T, action, ownerID string) *realSecret
 		},
 	}
 
-	h.metrics = cand.Metrics()
+	h.metrics = ps.Metrics
 	h.memSS = memSS
 	h.mgr = mgr
 	h.exec = runtime.TestExecutor()
 	h.exec.SessionDenialMapper = aipapidenial.MapToSessionDenial
-	h.exec.Store = cand.Store()
-	h.exec.Bus = bus
+	h.exec.Store = compiled.Store
+	h.exec.Bus = compiled.Bus
 	h.exec.SecureSession = mgr
-	h.exec.SecretGuardDecisionMetrics = cand.Metrics().SecretGuardDecisionSink()
-	h.exec.ExtensionMetrics = cand.Metrics().ExtensionStageSink()
+	h.exec.SecretGuardDecisionMetrics = compiled.SecretGuardDecisionMetrics
+	h.exec.ExtensionMetrics = compiled.ExtensionMetrics
 	h.exec.Now = func() time.Time { return time.Unix(2500, 0).UTC() }
 	h.exec.Rand = routing.NewSeededRng(1)
-	h.exec.RuntimeSnapshot = cand.RuntimeSnapshot()
+	h.exec.RuntimeSnapshot = compiled.RuntimeSnapshot
 	h.exec.Backends = map[string]execbackend.Backend{
 		"openai-only": {
 			Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming),
@@ -324,13 +282,31 @@ func newRealSecretGuardHarness(t *testing.T, action, ownerID string) *realSecret
 	return h
 }
 
-func (h *realSecretGuardHarness) singleAuditEvent() sdk.DecisionEvent {
-	h.auditMu.Lock()
-	defer h.auditMu.Unlock()
-	if len(h.auditEvents) != 1 {
-		return sdk.DecisionEvent{}
+type secretGuardAuditRecord struct {
+	Message           string      `json:"msg"`
+	Action            string      `json:"action"`
+	Outcome           sdk.Outcome `json:"outcome"`
+	ScanLimitHit      bool        `json:"scan_limit_hit"`
+	QuarantineResult  string      `json:"quarantine_result"`
+	BackendDispatched *bool       `json:"backend_dispatched"`
+}
+
+func (h *realSecretGuardHarness) singleAuditEvent(t *testing.T) secretGuardAuditRecord {
+	t.Helper()
+	var decisions []secretGuardAuditRecord
+	for line := range strings.Lines(h.auditLog.String()) {
+		var record secretGuardAuditRecord
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatalf("decode structured audit log: %v", err)
+		}
+		if record.Message == "aip.secret_guard.decision" {
+			decisions = append(decisions, record)
+		}
 	}
-	return h.auditEvents[0]
+	if len(decisions) != 1 {
+		t.Fatalf("audit decisions=%d want 1", len(decisions))
+	}
+	return decisions[0]
 }
 
 func assertRealSecretGuardMetrics(t *testing.T, metricsBundle *metrics.Bundle, action string) {
@@ -371,7 +347,7 @@ func assertRealSecretGuardMetrics(t *testing.T, metricsBundle *metrics.Bundle, a
 	}, 1)
 }
 
-func assertAuditEvent(t *testing.T, ev sdk.DecisionEvent, action string, outcome sdk.Outcome, quarantineResult string, backendDispatched bool) {
+func assertAuditEvent(t *testing.T, ev secretGuardAuditRecord, action string, outcome sdk.Outcome, quarantineResult string, backendDispatched bool) {
 	t.Helper()
 	if ev.Action != action {
 		t.Fatalf("Action=%q want %q", ev.Action, action)
@@ -385,8 +361,11 @@ func assertAuditEvent(t *testing.T, ev sdk.DecisionEvent, action string, outcome
 	if ev.QuarantineResult != quarantineResult {
 		t.Fatalf("QuarantineResult=%q want %q", ev.QuarantineResult, quarantineResult)
 	}
-	if ev.BackendDispatched != backendDispatched {
-		t.Fatalf("BackendDispatched=%v want %v", ev.BackendDispatched, backendDispatched)
+	if ev.BackendDispatched == nil {
+		t.Fatal("audit decision missing backend_dispatched")
+	}
+	if *ev.BackendDispatched != backendDispatched {
+		t.Fatalf("BackendDispatched=%v want %v", *ev.BackendDispatched, backendDispatched)
 	}
 }
 

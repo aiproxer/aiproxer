@@ -38,6 +38,19 @@ func httpResponseError(status int, inner error) error {
 	}
 }
 
+func TestConverseStreamOpenErrorKeepsProviderMessagePrivate(t *testing.T) {
+	t.Parallel()
+	privateText := "synthetic-private-provider-text"
+	cause := &types.ValidationException{Message: &privateText}
+	err := converseStreamOpenError(httpResponseError(http.StatusBadRequest, cause))
+	if strings.Contains(err.Error(), privateText) {
+		t.Error("Open error included private provider text")
+	}
+	if aipapi.IsRecoverablePreOutput(err) || !errors.Is(err, cause) {
+		t.Fatal("expected the original typed, non-recoverable validation failure")
+	}
+}
+
 func TestClassifyBedrockError(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

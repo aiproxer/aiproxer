@@ -20,7 +20,7 @@ func BenchmarkBuildSystemBlocks(b *testing.B) {
 	}
 
 	for b.Loop() {
-		_ = buildSystemBlocks(call, false)
+		_ = buildSystemBlocksWithCache(call, nil, false)
 	}
 }
 

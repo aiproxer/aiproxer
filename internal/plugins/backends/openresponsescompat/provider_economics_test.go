@@ -4,6 +4,7 @@ import (
 	"math"
 	"testing"
 
+	"github.com/aiproxer/aiproxer/internal/core/accounting"
 	coremetering "github.com/aiproxer/aiproxer/internal/core/metering"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	sdkmetering "github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
@@ -94,6 +95,144 @@ func TestStreamMapper_NativeMediaOnlyUsageIsEmitted(t *testing.T) {
 	}
 	if usage.Accounting.ProviderRequestID != "resp_media_only" || usage.RawUsageJSON == "" {
 		t.Fatalf("streaming native usage context = %+v", usage)
+	}
+}
+
+// usageEventOf returns the single usage event of a mapped turn. The Responses
+// family reports usage once per turn, so a row that sees none or several is
+// itself a defect.
+func usageEventOf(t *testing.T, events []aipapi.Event) aipapi.Event {
+	t.Helper()
+	var found []aipapi.Event
+	for _, event := range events {
+		if event.Kind == aipapi.EventUsageDelta {
+			found = append(found, event)
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("usage events = %d, want 1: %+v", len(found), events)
+	}
+	return found[0]
+}
+
+// TestParseResource_ProviderReportedCostBecomesOperatorMoney is the cost
+// regression for the Responses family: a served response that reports
+// `usage.cost` must surface the provider's authoritative charge, exactly like
+// the Chat family. Losing it leaves the operator unable to reconcile what the
+// provider billed us for a turn we served.
+func TestParseResource_ProviderReportedCostBecomesOperatorMoney(t *testing.T) {
+	t.Parallel()
+	const raw = `{
+  "id": "resp_cost",
+  "object": "response",
+  "created_at": 1719900000,
+  "status": "completed",
+  "model": "cost-model",
+  "output": [],
+  "usage": {
+    "input_tokens": 1000000,
+    "output_tokens": 1000000,
+    "total_tokens": 2000000,
+    "cost": 0.000000125
+  }
+}`
+
+	events, _, err := parseResource("compatible", []byte(raw), defaultResponseTestLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	usage := usageEventOf(t, events)
+	if !usage.CostPresent || usage.CostNanoUnits != 125 || usage.Currency != "USD" || usage.CostSource != accounting.CostSourceProviderReported {
+		t.Fatalf("provider cost = present=%v nano=%d currency=%q source=%q, want present 125 USD %q",
+			usage.CostPresent, usage.CostNanoUnits, usage.Currency, usage.CostSource, accounting.CostSourceProviderReported)
+	}
+
+	draft := providerEvidenceDraft(usage, "openresponses.compat.v2", "compatible:cost")
+	if len(draft.Charges) != 1 {
+		t.Fatalf("provider charges = %d, want 1: %+v", len(draft.Charges), draft.Charges)
+	}
+	charge := draft.Charges[0]
+	if charge.Kind != sdkmetering.ChargeKindAggregate || charge.Currency != "USD" {
+		t.Fatalf("provider charge = %+v, want one aggregate USD charge", charge)
+	}
+	if charge.Amount == nil || charge.Amount.CanonicalString() != "125/9" {
+		t.Fatalf("provider charge amount = %v, want the reported 125 nano", charge.Amount)
+	}
+	evidence := map[string]string{}
+	for _, field := range draft.Evidence {
+		evidence[field.Path] = field.Lexeme
+	}
+	if evidence["$.cost.amount"] != "0.000000125" || evidence["$.cost.currency"] != "USD" {
+		t.Fatalf("provider cost evidence = %+v, want the provider's own amount lexeme", evidence)
+	}
+}
+
+// TestStreamMapper_ProviderReportedCostBecomesOperatorMoney is the streaming
+// half of the same regression: the terminal response event carries the same
+// usage object, so the mapped event must carry the same authoritative money.
+func TestStreamMapper_ProviderReportedCostBecomesOperatorMoney(t *testing.T) {
+	t.Parallel()
+	events, _ := mustMap(t,
+		created(`{"type":"response.created","sequence_number":0}`),
+		rec("response.completed", `{"type":"response.completed","sequence_number":1,"response":{"id":"resp_cost_stream","status":"completed","model":"cost-model","output":[],"usage":{"input_tokens":1000000,"output_tokens":1000000,"total_tokens":2000000,"cost":0.000000125}}}`),
+	)
+	usage := usageEventOf(t, events)
+	if !usage.CostPresent || usage.CostNanoUnits != 125 || usage.Currency != "USD" || usage.CostSource != accounting.CostSourceProviderReported {
+		t.Fatalf("streamed provider cost = present=%v nano=%d currency=%q source=%q, want present 125 USD %q",
+			usage.CostPresent, usage.CostNanoUnits, usage.Currency, usage.CostSource, accounting.CostSourceProviderReported)
+	}
+}
+
+// TestParseResource_AbsentProviderCostInventedNothing keeps the mapping honest
+// in the other direction: a provider that reports only tokens must not be
+// given a cost, and must not produce a synthetic zero charge.
+func TestParseResource_AbsentProviderCostInventedNothing(t *testing.T) {
+	t.Parallel()
+	const raw = `{
+  "id": "resp_no_cost",
+  "object": "response",
+  "created_at": 1719900000,
+  "status": "completed",
+  "model": "cost-model",
+  "output": [],
+  "usage": {"input_tokens": 4, "output_tokens": 2, "total_tokens": 6}
+}`
+
+	events, _, err := parseResource("compatible", []byte(raw), defaultResponseTestLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	usage := usageEventOf(t, events)
+	if usage.CostPresent || usage.CostNanoUnits != 0 || usage.Currency != "" || usage.CostSource != "" {
+		t.Fatalf("absent provider cost became money: %+v", usage)
+	}
+	if draft := providerEvidenceDraft(usage, "openresponses.compat.v2", "compatible:no-cost"); len(draft.Charges) != 0 {
+		t.Fatalf("absent provider cost invented a charge: %+v", draft.Charges)
+	}
+}
+
+// TestParseResource_ProviderCostOnlyUsageIsEmitted keeps the emission gate
+// honest: a provider that reports money without any token quantity still
+// billed us for the served turn, so the cost must reach the canonical stream.
+func TestParseResource_ProviderCostOnlyUsageIsEmitted(t *testing.T) {
+	t.Parallel()
+	const raw = `{
+  "id": "resp_cost_only",
+  "object": "response",
+  "created_at": 1719900000,
+  "status": "completed",
+  "model": "cost-model",
+  "output": [],
+  "usage": {"cost": 0.000000125}
+}`
+
+	events, _, err := parseResource("compatible", []byte(raw), defaultResponseTestLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	usage := usageEventOf(t, events)
+	if !usage.CostPresent || usage.CostNanoUnits != 125 {
+		t.Fatalf("cost-only usage = present=%v nano=%d, want the reported 125 nano", usage.CostPresent, usage.CostNanoUnits)
 	}
 }
 

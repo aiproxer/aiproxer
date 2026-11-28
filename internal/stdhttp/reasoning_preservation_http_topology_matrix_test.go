@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 
 	refchat "github.com/aiproxer/aiproxer/internal/refbackend/openaichat"
@@ -652,6 +653,8 @@ func runResponsesRestartLoss(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	cleanup := sync.OnceFunc(stack1.cleanup)
+	t.Cleanup(cleanup)
 	sid, tok := "", ""
 	cli := refclientresp.New(refclientresp.Config{
 		BaseURL: stack1.proxyURL + "/v1", APIKey: rpE2EFakeKey,
@@ -661,15 +664,13 @@ func runResponsesRestartLoss(t *testing.T) {
 	ctx := context.Background()
 	res1, err := createResponsesTurn(ctx, cli, hist, rpE2EModel, "u1", false)
 	if err != nil {
-		stack1.cleanup()
 		t.Fatal(err)
 	}
 	if err := hist.ObserveResponse(res1); err != nil {
-		stack1.cleanup()
 		t.Fatal(err)
 	}
 	requireLedgerOK(t, stack1)
-	stack1.cleanup()
+	cleanup()
 
 	turns2 := []refresponses.ScriptedTurn{{ResponseID: "resp_r2", VisibleText: "after-restart"}}
 	stack2 := startReasoningPreservationResponsesStack(t, "restore", turns2, refresponses.ExpectNoReasoningInput())

@@ -42,9 +42,10 @@ type ScheduleRetryCommand struct {
 
 // QuarantineCommand permanently parks malformed or non-retryable work.
 type QuarantineCommand struct {
-	WorkID string
-	Err    BoundedError
-	Now    time.Time
+	WorkID          string
+	ExpectedOwnerID string // nonempty requires a claimed row owned by this worker
+	Err             BoundedError
+	Now             time.Time
 }
 
 // PromotePendingCommand moves intent rows to pending claim eligibility.

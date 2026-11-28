@@ -31,7 +31,7 @@ func (s *Store) RecordPhaseFailure(ctx context.Context, f proxymemory.FailureEvi
 		return "", err
 	}
 	var outcome proxymemory.FailureOutcome
-	err := s.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+	err := runInTx(ctx, s.db, nil, "proxy_memory_record_phase_failure", func(ctx context.Context, tx bun.Conn) error {
 		epoch, err := lockErasureEpochTx(ctx, tx, f.Owner.TenantID, f.Owner.PrincipalID, f.Owner.ProjectKey)
 		if err != nil {
 			return err
@@ -105,7 +105,7 @@ type failureRow struct {
 	ExpiresAtMS   int64  `bun:"expires_at_ms"`
 }
 
-func loadFailureTx(ctx context.Context, tx bun.Tx, storeID, callID, phase string) (failureRow, error) {
+func loadFailureTx(ctx context.Context, tx bun.Conn, storeID, callID, phase string) (failureRow, error) {
 	var row failureRow
 	err := tx.NewRaw(`
 		SELECT tenant_id, principal_id, project_key, claim_id, claim_revision, claim_seq,
@@ -142,7 +142,7 @@ func sameFailureEvidence(row failureRow, f proxymemory.FailureEvidence) bool {
 // the revision-aware retry rule: a newer revision under the same valid lease is
 // released without inheriting the old revision's backoff. Phase 2 additionally
 // fences the claimed bank version and dirty sequence.
-func releaseFailedClaimTx(ctx context.Context, tx bun.Tx, f proxymemory.FailureEvidence) (bool, error) {
+func releaseFailedClaimTx(ctx context.Context, tx bun.Conn, f proxymemory.FailureEvidence) (bool, error) {
 	var res sql.Result
 	var err error
 	switch f.Phase {

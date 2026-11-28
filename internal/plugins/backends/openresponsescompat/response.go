@@ -8,6 +8,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/aiproxer/aiproxer/internal/plugins/backends/usagecost"
 	proto "github.com/aiproxer/aiproxer/internal/plugins/protocols/openresponses"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -310,6 +311,10 @@ func usageEventWithContext(u proto.WireUsage, requestID, serviceTier string) aip
 		ReasoningTokens: u.OutputTokensDetails.ReasoningTokensPresent || u.OutputTokensDetails.ReasoningTokens != 0,
 		TotalTokens:     u.TotalTokensPresent || u.TotalTokens != 0,
 	}
+	// The compatible family reports provider cost as an optional usage member.
+	// Map it exactly like the Chat family so a served turn keeps the money the
+	// provider charged us; an absent member stays absent.
+	usagecost.Apply(&ev, usagecost.Raw(ev.RawUsageJSON))
 	return ev
 }
 
@@ -324,7 +329,10 @@ func usagePresent(u proto.WireUsage) bool {
 		u.InputTokensDetails.AudioTokensPresent || u.InputTokensDetails.ImagesPresent ||
 		u.OutputTokensDetails.ReasoningTokensPresent || u.OutputTokensDetails.TextTokensPresent ||
 		u.OutputTokensDetails.AudioTokensPresent || u.OutputTokensDetails.ImagesPresent ||
-		len(nativeUsageMeasures(string(u.RawJSON))) > 0
+		len(nativeUsageMeasures(string(u.RawJSON))) > 0 ||
+		// A provider that reports money without a token quantity still billed us
+		// for the served turn, so cost alone makes the usage object observable.
+		usagecost.Raw(string(u.RawJSON)) != ""
 }
 
 func errorFromResource(resource *proto.WireResponseResource) (code, message string) {

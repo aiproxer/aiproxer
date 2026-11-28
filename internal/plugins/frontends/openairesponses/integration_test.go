@@ -353,13 +353,13 @@ func TestIntegration_toolStubRoundTrip_nonStreaming(t *testing.T) {
 	if len(v.Output) < 2 {
 		t.Fatalf("output len %d", len(v.Output))
 	}
-	if typ, _ := v.Output[1]["type"].(string); typ != "function_call" {
-		t.Fatalf("output[1] type %v", v.Output[1])
+	if v.Output[0]["type"] != "function_call" || v.Output[1]["type"] != "message" {
+		t.Fatalf("tool must precede assistant text: %+v", v.Output)
 	}
-	if v.Output[1]["name"] != "plan_fn" {
-		t.Fatalf("name: %v", v.Output[1]["name"])
+	if v.Output[0]["name"] != "plan_fn" {
+		t.Fatalf("name: %v", v.Output[0]["name"])
 	}
-	args, _ := v.Output[1]["arguments"].(string)
+	args, _ := v.Output[0]["arguments"].(string)
 	if !strings.Contains(args, `"q"`) {
 		t.Fatalf("arguments %q", args)
 	}

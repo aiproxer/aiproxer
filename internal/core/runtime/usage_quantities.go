@@ -10,13 +10,18 @@ import (
 
 // attemptRatingQuantities builds token quantities for usage-authority quota
 // admission. It intentionally carries no monetary estimate or price reference.
+// A failed or disabled preflight count leaves input_token absent: a present zero
+// would let a rule select 0 tokens as evidence.
 func attemptRatingQuantities(decision accountingpreflight.Decision) []metering.Quantity {
-	qs := []metering.Quantity{{
-		Component: metering.ComponentInputToken,
-		Unit:      metering.UnitToken,
-		Value:     int64(decision.Count.InputTokens),
-		Present:   true,
-	}}
+	qs := make([]metering.Quantity, 0, 5)
+	if !decision.CountUnavailable {
+		qs = append(qs, metering.Quantity{
+			Component: metering.ComponentInputToken,
+			Unit:      metering.UnitToken,
+			Value:     int64(decision.Count.InputTokens),
+			Present:   true,
+		})
+	}
 	if out, ok := explicitOutputQuantity(decision); ok {
 		qs = append(qs, out)
 	}

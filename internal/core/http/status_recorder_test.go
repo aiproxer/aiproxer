@@ -1,8 +1,10 @@
 package http_test
 
 import (
+	"bufio"
 	"bytes"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -89,6 +91,39 @@ func TestResponseStatusRecorder_Write_setsImplicitOKWithoutWriteHeader(t *testin
 	}
 	if rr.Status != http.StatusOK {
 		t.Fatalf("Status = %d want %d", rr.Status, http.StatusOK)
+	}
+}
+
+type hijackSpy struct {
+	*httptest.ResponseRecorder
+	conn net.Conn
+}
+
+func (h *hijackSpy) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	return h.conn, bufio.NewReadWriter(bufio.NewReader(h.conn), bufio.NewWriter(h.conn)), nil
+}
+
+func TestResponseStatusRecorder_Hijack_marksOwnerWithoutInventingStatus(t *testing.T) {
+	t.Parallel()
+	client, server := net.Pipe()
+	defer func() { _ = client.Close() }()
+	defer func() { _ = server.Close() }()
+	rr := &corehttp.ResponseStatusRecorder{ResponseWriter: &hijackSpy{ResponseRecorder: httptest.NewRecorder(), conn: server}}
+	if rr.Hijacked {
+		t.Fatal("Hijacked=true before Hijack")
+	}
+	conn, _, err := rr.Hijack()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if conn != server {
+		t.Fatal("Hijack returned a different connection")
+	}
+	if !rr.Hijacked {
+		t.Fatal("Hijacked=false after a successful Hijack; recovery could write HTTP bytes to the owned socket")
+	}
+	if rr.Status != 0 {
+		t.Fatalf("Status=%d want 0 (a hijack does not invent an HTTP final status)", rr.Status)
 	}
 }
 

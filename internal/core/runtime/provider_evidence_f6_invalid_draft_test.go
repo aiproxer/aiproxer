@@ -119,7 +119,9 @@ func TestProviderEvidenceF6InvalidDraftReachesTerminalRecord(t *testing.T) {
 
 	attempt := newAttemptSession(attemptSessionInput{})
 	stream := &phase7EconomicRuntimeStream{observations: buffer.DrainEconomicObservations()}
-	attempt.drainStreamUsageEvidence(stream)
+	if err := attempt.drainStreamUsageEvidence(stream); err != nil {
+		t.Fatal(err)
+	}
 	economic, conflicts := attempt.economicEvidenceDrain()
 
 	record := f6TerminalRecord(t, callID, identity.StoreID, bLegID, "submission-f6-terminal", identity.ALegID, now, economic, conflicts)
@@ -152,10 +154,14 @@ func TestProviderEvidenceF6InvalidDraftReachesLiveSidebandDrain(t *testing.T) {
 	attempt := newAttemptSession(attemptSessionInput{})
 
 	buffer.Add(r5bProviderMediaMoneyDraft(prefixKey, 2))
-	attempt.drainStreamUsageEvidence(source)
+	if err := attempt.drainStreamUsageEvidence(source); err != nil {
+		t.Fatal(err)
+	}
 
 	buffer.Add(f6RuntimeInvalidDraft(invalidKey, 5))
-	attempt.drainStreamUsageEvidence(source)
+	if err := attempt.drainStreamUsageEvidence(source); err != nil {
+		t.Fatal(err)
+	}
 
 	economic, conflicts := attempt.economicEvidenceDrain()
 	record := f6TerminalRecord(t, callID, identity.StoreID, bLegID, "submission-f6-live", identity.ALegID, now, economic, conflicts)

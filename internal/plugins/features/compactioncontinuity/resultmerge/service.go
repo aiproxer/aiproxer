@@ -61,12 +61,12 @@ func (s *Service) Consume(ctx context.Context, job Job) (Outcome, error) {
 		}
 		// The scheduler has reached a terminal failure; no useful raw result
 		// remains to retain. Forget is safe even if the registry already removed it.
-		s.background.Forget(job.ID)
+		s.forgetCurrent(ctx, job)
 		return Outcome{Status: StatusRejected, State: state}, fmt.Errorf("%w: await: %v", ErrRejected, err)
 	}
 	// Every successful Await is terminal from this service's perspective. The
 	// raw collected stream is never retained after validation/merge.
-	defer s.background.Forget(job.ID)
+	defer s.forgetCurrent(ctx, job)
 
 	previous, err := validateParentCapsule(state, job.ParentBranchBinding)
 	if err != nil {
@@ -113,6 +113,10 @@ func (s *Service) Consume(ctx context.Context, job Job) (Outcome, error) {
 		return Outcome{Status: StatusRejected, State: state}, err
 	}
 	return Outcome{Status: StatusMerged, State: committed}, nil
+}
+
+func (s *Service) forgetCurrent(ctx context.Context, job Job) {
+	s.parent.ForgetIfCurrent(ctx, job.ParentBranchBinding, func() { s.background.Forget(job.ID) })
 }
 
 func validatePendingState(state ParentState, job Job) error {

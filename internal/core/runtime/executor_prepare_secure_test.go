@@ -75,6 +75,18 @@ func (m *countingMetricsSink) ObserveRecorderClientTurnFailed(bool) {}
 
 func (m *countingMetricsSink) ObserveRecorderStreamEventFailed(bool, bool) {}
 
+type panickingBeginMetrics struct{ countingMetricsSink }
+
+func (m *panickingBeginMetrics) ObserveBeginTurnNew() {
+	m.countingMetricsSink.ObserveBeginTurnNew()
+	panic("new turn metric")
+}
+
+func (m *panickingBeginMetrics) ObserveBeginTurnResume() {
+	m.countingMetricsSink.ObserveBeginTurnResume()
+	panic("resumed turn metric")
+}
+
 // TestPrepareSecureSession_NoEarlyBeginTurn proves that PrepareSecureSession resolves
 // principal, scope, session openers, and workspace into a bounded BeginInput without
 // calling BeginTurn, creating lineage, or touching store activity (Req 6.2, 14.1, 19).
@@ -323,7 +335,7 @@ func TestPrepareSecureSession_ResumeAndDenialLifecycle(t *testing.T) {
 	}
 	memSS := memory.New(memory.Options{SimulateDurable: true})
 	mgr := testSecureManager(t, memSS, b2)
-	metrics := &countingMetricsSink{}
+	metrics := &panickingBeginMetrics{}
 
 	ex := setSecureSessionDenialMapper(TestExecutor())
 	ex.Store = b2

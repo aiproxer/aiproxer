@@ -205,3 +205,41 @@ func TestGenerationReload_OldGenQuiesceClosesOldSessionsNewGenUnaffected(t *test
 	wsGenAssertAlive(t, connNew)
 	_ = connNew.Close()
 }
+
+func TestOpenResponsesStrictNamedModelWire(t *testing.T) {
+	cfg := openResponsesWSConfig(t)
+	cfg.Routing.UnknownModel = "reject"
+	gen := compileWSGeneration(t, wsGenProcess(t, cfg, wsGenRegistry(t)), cfg)
+	h := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		gen.Handler().ServeHTTP(w, req.WithContext(gen.BindModelViews(req.Context())))
+	})
+	const body = `{"model":"missing-route-review","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}]}`
+	for _, path := range []string{"/openresponses/v1/responses", "/openresponses/v1/responses/compact"} {
+		payload := body
+		if !strings.HasSuffix(path, "/compact") {
+			payload = strings.TrimSuffix(body, "}") + `,"store":false}`
+		}
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), `"code":"model_not_found"`) {
+			t.Errorf("%s returned %d %s, want model_not_found", path, rec.Code, rec.Body.String())
+		}
+	}
+	conn := wsGenDial(t, h)
+	defer conn.Close()
+	if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create",`+body[1:])); err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	_, frame, err := conn.ReadMessage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(frame), `"status":404`) ||
+		!strings.Contains(string(frame), `"code":"model_not_found"`) ||
+		!strings.Contains(string(frame), `"param":"model"`) {
+		t.Errorf("expected model_not_found frame, got %s", frame)
+	}
+}

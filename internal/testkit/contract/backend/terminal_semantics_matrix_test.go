@@ -18,6 +18,7 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/pluginreg"
+	"github.com/aiproxer/aiproxer/internal/refbackend"
 	"github.com/aiproxer/aiproxer/internal/refbackend/anthropicmessages"
 	"github.com/aiproxer/aiproxer/internal/refbackend/bedrock"
 	"github.com/aiproxer/aiproxer/internal/refbackend/gemini"
@@ -344,9 +345,8 @@ func resolveBackendCellOrFail(t *testing.T, subject string, c backendTerminalCon
 }
 
 // backendUpstreamErrorCell returns the covering test for one protocol
-// family's upstream_error concern: a terminal upstream failure (scripted via
-// the refbackend temperature-0.22 marker, the same trigger the backend TCK
-// uses) must surface as an upstream failure with no successful
+// family's upstream_error concern. The explicit terminal-error scenario
+// must surface as an upstream failure with no successful
 // ResponseFinished, exactly one upstream call proving the error came from
 // upstream rather than admission. Error cells run over streaming transport,
 // matching the TCK terminal-error scenarios: several emulators only script
@@ -354,14 +354,12 @@ func resolveBackendCellOrFail(t *testing.T, subject string, c backendTerminalCon
 func backendUpstreamErrorCell(familyID string) func(t *testing.T) {
 	return func(t *testing.T) {
 		t.Helper()
-		probe := &standardProbe{}
+		probe := &standardProbe{scenario: refbackend.ScenarioTerminalError}
 		srv := backendTerminalHostedServer(probe)
 		t.Cleanup(srv.Close)
-		temp := 0.22
 		call := aipapi.Call{
 			ID:       "terminal-upstream-error",
 			Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
-			Options:  aipapi.GenerationOptions{Temperature: &temp},
 			Invocation: aipapi.Invocation{
 				Operation:     operationForFamily(familyID),
 				TransportMode: aipapi.TransportModeStreaming,

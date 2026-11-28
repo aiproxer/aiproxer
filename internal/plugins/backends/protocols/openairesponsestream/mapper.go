@@ -23,6 +23,8 @@ type Mapper struct {
 	toolCallArgDeltas map[string]bool
 	toolCallFinished  map[string]bool
 	pendingToolArgs   map[string][]string
+	customTools       map[string]*customToolDraft
+	customInputBytes  int
 
 	reasoningByID           map[string]*reasoningDraft
 	reasoningByIndex        map[int64]*reasoningDraft

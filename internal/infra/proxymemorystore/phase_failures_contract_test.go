@@ -772,10 +772,18 @@ type sessionClaimForgetBarrier struct {
 	selected bool
 }
 
-func (b *sessionClaimForgetBarrier) BeforeQuery(ctx context.Context, event *bun.QueryEvent) context.Context {
-	if ctx.Value(remediationClaimKey{}) != true || strings.TrimSpace(event.Query) != "BEGIN" {
-		return ctx
+func (*sessionClaimForgetBarrier) BeforeQuery(ctx context.Context, _ *bun.QueryEvent) context.Context {
+	return ctx
+}
+
+// AfterQuery parks the claimant right after its candidate SELECT, before the
+// claim transaction acquires its connection, so the competing Forget can commit
+// on the single SQLite writer. The selected flag proves the order.
+func (b *sessionClaimForgetBarrier) AfterQuery(ctx context.Context, event *bun.QueryEvent) {
+	if ctx.Value(remediationClaimKey{}) != true || !strings.Contains(event.Query, "SELECT a_leg_id FROM proxy_memory_sessions") {
+		return
 	}
+	b.selected = true
 	b.once.Do(func() {
 		close(b.reached)
 		select {
@@ -783,13 +791,6 @@ func (b *sessionClaimForgetBarrier) BeforeQuery(ctx context.Context, event *bun.
 		case <-ctx.Done():
 		}
 	})
-	return ctx
-}
-
-func (b *sessionClaimForgetBarrier) AfterQuery(ctx context.Context, event *bun.QueryEvent) {
-	if ctx.Value(remediationClaimKey{}) == true && strings.Contains(event.Query, "SELECT a_leg_id FROM proxy_memory_sessions") {
-		b.selected = true
-	}
 }
 
 // claimEpochWaitBarrier signals that the claimant reached the epoch lock

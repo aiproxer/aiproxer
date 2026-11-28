@@ -68,6 +68,19 @@ func firstHeader(h http.Header, names []string) string {
 	return aipsdk.FirstHeader(h, names)
 }
 
+// ApplyRequestSession applies the mount's body-carrier policy before named headers.
+func ApplyRequestSession(ref *aipapi.SessionRef, headers http.Header, names aipsdk.HTTPHeaders, metadata map[string]string, allowBodyMetadata bool) error {
+	if allowBodyMetadata {
+		if err := ValidateMetadata(metadata); err != nil {
+			return err
+		}
+		ApplyMetadata(ref, metadata)
+	}
+	names = names.OrDefault()
+	ApplyAuthoritativeHeadersNamed(ref, headers, names.SessionID, names.ResumeToken)
+	return nil
+}
+
 // ApplyMetadata merges string metadata entries into ref when keys are present (trimmed).
 // Headers should be applied after metadata if headers must win on conflict.
 func ApplyMetadata(ref *aipapi.SessionRef, meta map[string]string) {

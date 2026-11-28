@@ -4,20 +4,22 @@
 package openaichat
 
 import (
-	"bytes"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
 	"sync/atomic"
 
+	"github.com/aiproxer/aiproxer/internal/refbackend"
 	"github.com/aiproxer/aiproxer/internal/refbackend/jsonprobe"
+	"github.com/aiproxer/aiproxer/internal/refbackend/wire"
 )
 
 const maxBodyBytes = 10 << 20
 
 // Config tunes the emulator handler.
 //
-// Response precedence after route/auth succeed:
+// Response precedence after route, authentication, and request validation succeed:
 //  1. ForcedHTTPStatus (when non-zero) — Responder is not invoked
 //  2. StrictReasoningContent violation — 400 DeepSeek thinking-mode error
 //  3. Responder (when non-nil) — overrides NonStreamJSON / StreamSSE / defaults
@@ -53,79 +55,87 @@ type Config struct {
 	StrictReasoningContent bool
 }
 
+// Server emulates the provider API and records its received requests.
+type Server struct {
+	cfg      Config
+	recorder refbackend.Recorder
+	seq      atomic.Int64
+}
+
+// Requests returns the captured request bodies and redacted headers.
+func (s *Server) Requests() []refbackend.Request { return s.recorder.Requests() }
+
 // NewHandler returns an http.Handler that emulates POST …/chat/completions for the official SDK.
-func NewHandler(cfg Config) http.Handler {
-	var seq atomic.Int64
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/chat/completions") {
-			http.NotFound(w, r)
-			return
-		}
-		if !cfg.AllowMissingBearer {
-			if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
-				http.Error(w, "missing bearer", http.StatusUnauthorized)
-				return
-			}
-		}
-		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
-		if err != nil {
-			http.Error(w, "read body", http.StatusBadRequest)
-			return
-		}
-		// Oracle/validate on a clone of the post-transform body before any response path.
-		// Responder receives an independent clone so validators cannot mutate scripted input.
-		if cfg.OnRequestBody != nil {
-			cfg.OnRequestBody(append([]byte(nil), body...))
-		}
+func NewHandler(cfg Config) *Server {
+	return &Server{cfg: cfg}
+}
 
-		secret := strings.TrimPrefix(strings.TrimSpace(r.Header.Get("Authorization")), "Bearer ")
-		secret = strings.TrimSpace(secret)
-		if cfg.OnAuthorizedCredential != nil {
-			cfg.OnAuthorizedCredential(secret)
-		}
-		if jsonprobe.TryWriteForcedHTTPError(w, cfg.ForcedHTTPStatus, cfg.ForcedRetryAfter, cfg.ForcedErrorJSON, defaultForcedErrorJSON) {
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	cfg := s.cfg
+	if r.Method != http.MethodPost || !strings.HasSuffix(r.URL.Path, "/chat/completions") {
+		http.NotFound(w, r)
+		return
+	}
+	if !cfg.AllowMissingBearer {
+		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+			http.Error(w, "missing bearer", http.StatusUnauthorized)
 			return
 		}
-		if cfg.StrictReasoningContent && strictReasoningContentViolation(body) {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(strictReasoningContentError))
-			return
-		}
-		if jsonprobe.HasJSONNumber(body, "temperature", 0.11) {
-			_ = jsonprobe.TryWriteForcedHTTPError(w, http.StatusTooManyRequests, "60", "", defaultForcedErrorJSON)
-			return
-		}
-		if jsonprobe.HasJSONNumber(body, "temperature", 0.22) {
-			_ = jsonprobe.TryWriteForcedHTTPError(w, http.StatusBadRequest, "", "", defaultForcedErrorJSON)
-			return
-		}
-		if jsonprobe.HasJSONNumber(body, "temperature", 0.33) {
-			_ = jsonprobe.TryWriteForcedHTTPError(w, http.StatusTooManyRequests, "60", "", defaultForcedErrorJSON)
-			return
-		}
-		if jsonprobe.HasJSONNumber(body, "temperature", 0.44) {
-			_ = jsonprobe.TryWriteForcedHTTPError(w, http.StatusTooManyRequests, "60", "", defaultForcedErrorJSON)
-			return
-		}
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	if err != nil {
+		wire.WriteOpenAIError(w, errors.New("read body"))
+		return
+	}
+	s.recorder.Record(r.Header, body)
+	if cfg.OnRequestBody != nil {
+		cfg.OnRequestBody(append([]byte(nil), body...))
+	}
 
-		stream := bytes.Contains(body, []byte(`"stream":true`))
-		if cfg.Responder != nil {
-			cloned := append([]byte(nil), body...)
-			req := Request{
-				Sequence: seq.Add(1),
-				Body:     cloned,
-				Stream:   stream,
-			}
-			writeResponder(w, req, cfg.Responder(req))
-			return
+	secret := strings.TrimPrefix(strings.TrimSpace(r.Header.Get("Authorization")), "Bearer ")
+	secret = strings.TrimSpace(secret)
+	if cfg.OnAuthorizedCredential != nil {
+		cfg.OnAuthorizedCredential(secret)
+	}
+	object, err := wire.ValidateChat(body)
+	if err != nil {
+		wire.WriteOpenAIError(w, err)
+		return
+	}
+	if jsonprobe.TryWriteForcedHTTPError(w, cfg.ForcedHTTPStatus, cfg.ForcedRetryAfter, cfg.ForcedErrorJSON, defaultForcedErrorJSON) {
+		return
+	}
+	if cfg.StrictReasoningContent && strictReasoningContentViolation(body) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(strictReasoningContentError))
+		return
+	}
+	switch r.Header.Get(refbackend.ScenarioHeader) {
+	case refbackend.ScenarioRecoverableError, refbackend.ScenarioCancellation:
+		_ = jsonprobe.TryWriteForcedHTTPError(w, http.StatusTooManyRequests, "60", "", defaultForcedErrorJSON)
+		return
+	case refbackend.ScenarioTerminalError:
+		_ = jsonprobe.TryWriteForcedHTTPError(w, http.StatusBadRequest, "", "", defaultForcedErrorJSON)
+		return
+	}
+
+	stream, _ := object["stream"].(bool)
+	if cfg.Responder != nil {
+		cloned := append([]byte(nil), body...)
+		req := Request{
+			Sequence: s.seq.Add(1),
+			Body:     cloned,
+			Stream:   stream,
 		}
-		if stream {
-			writeStream(w, cfg, body)
-			return
-		}
-		writeJSON(w, cfg, body)
-	})
+		writeResponder(w, req, cfg.Responder(req))
+		return
+	}
+	if stream {
+		writeStream(w, cfg, wire.HasTools(object), r.Header.Get(refbackend.ScenarioHeader))
+		return
+	}
+	writeJSON(w, cfg, wire.HasTools(object))
 }
 
 func writeResponder(w http.ResponseWriter, req Request, resp Response) {
@@ -166,11 +176,11 @@ func defaultForcedErrorJSON(status int) string {
 	}
 }
 
-func writeJSON(w http.ResponseWriter, cfg Config, requestBody []byte) {
+func writeJSON(w http.ResponseWriter, cfg Config, hasTools bool) {
 	body := cfg.NonStreamJSON
 	if body == "" {
 		body = nonStreamWithUsageJSON
-		if jsonprobe.HasJSONKey(requestBody, "tools") {
+		if hasTools {
 			body = nonStreamWithToolCallJSON
 		}
 	}
@@ -179,7 +189,7 @@ func writeJSON(w http.ResponseWriter, cfg Config, requestBody []byte) {
 	_, _ = w.Write([]byte(body))
 }
 
-func writeStream(w http.ResponseWriter, cfg Config, requestBody []byte) {
+func writeStream(w http.ResponseWriter, cfg Config, hasTools bool, scenario string) {
 	if cfg.StreamSSE != "" {
 		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 		w.WriteHeader(http.StatusOK)
@@ -187,37 +197,11 @@ func writeStream(w http.ResponseWriter, cfg Config, requestBody []byte) {
 		return
 	}
 	body := streamWithUsageSSE
-	if jsonprobe.HasJSONKey(requestBody, "tools") {
+	if hasTools {
 		body = streamWithToolCallSSE
 	}
-	if !jsonprobe.HasJSONKey(requestBody, "stream_options") && jsonprobe.HasJSONKey(requestBody, "tools") {
-		body = streamWithToolCallSSE
-	}
-	if jsonprobe.HasJSONNumber(requestBody, "temperature", 0.11) {
-		body = `data: {"id":"err","object":"chat.completion.chunk","choices":[],"finish_reason":null,"error":{"message":"rate limit exceeded"}}
-
-data: [DONE]
-
-`
-	}
-	if jsonprobe.HasJSONNumber(requestBody, "temperature", 0.22) {
-		body = `data: {"id":"err","object":"chat.completion.chunk","choices":[],"finish_reason":null,"error":{"message":"bad request"}}
-
-data: [DONE]
-
-`
-	}
-	if jsonprobe.HasJSONNumber(requestBody, "max_tokens", 0) || jsonprobe.HasJSONNumber(requestBody, "max_tokens", 1) || jsonprobe.HasJSONNumber(requestBody, "max_output_tokens", 0) || jsonprobe.HasJSONNumber(requestBody, "max_output_tokens", 1) {
+	if scenario == refbackend.ScenarioZeroUsage {
 		body = streamWithZeroUsageSSE
-	}
-	if jsonprobe.HasJSONNumber(requestBody, "temperature", 0.11) {
-		body = streamWithErrorSSE
-	}
-	if jsonprobe.HasJSONNumber(requestBody, "temperature", 0.22) {
-		body = streamWithErrorSSE
-	}
-	if jsonprobe.HasJSONBool(requestBody, "include_usage", true) && !jsonprobe.HasJSONNumber(requestBody, "max_tokens", 1) && !jsonprobe.HasJSONKey(requestBody, "tools") {
-		body = streamWithUsageSSE
 	}
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
@@ -271,8 +255,6 @@ const streamWithToolCallSSE = "data: {\"id\":\"chatcmpl_refbackend_stream\",\"ob
 	"data: {\"id\":\"chatcmpl_refbackend_stream\",\"object\":\"chat.completion.chunk\",\"created\":1715620000,\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n" +
 	"data: {\"id\":\"chatcmpl_refbackend_stream\",\"object\":\"chat.completion.chunk\",\"created\":1715620000,\"model\":\"gpt-4o-mini\",\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5,\"total_tokens\":15}}\n\n" +
 	"data: [DONE]\n\n"
-
-const streamWithErrorSSE = "data: {\"id\":\"err\",\"object\":\"chat.completion.chunk\",\"choices\":[],\"finish_reason\":null,\"error\":{\"message\":\"provider error\"}}\n\ndata: [DONE]\n\n"
 
 // streamWithUsageSSE is returned when the client sets stream_options.include_usage,
 // matching OpenAI's final usage chunk before [DONE].

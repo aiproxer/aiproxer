@@ -10,9 +10,7 @@ package openairesponses_test
 //     diag.StableUnix, model echo with "gpt-4o-mini" default
 //     (encode.go defaultEncodeOptions, encode_nonstream.go, encode_stream.go).
 //   - BuildEncodeOpts WallClock override: a configured executor clock replaces
-//     StableUnix while the response ID stays deterministic.
-//   - Stream/non-stream response-ID parity for the same logical body (both go
-//     through BuildEncodeOpts -> responseIDForCall), per requirement 18.7.
+//     StableUnix while the response keeps a single opaque ID across frames.
 //   - Session carriers: AuthoritativeSessionID/ResumeToken round-trip as
 //     response headers; full A-leg/session/resume carriers are emitted by both
 //     writers; the resume sentinel never appears in JSON/SSE bodies.
@@ -21,8 +19,7 @@ package openairesponses_test
 //     no-op when disabled).
 //
 // Reused, not duplicated here:
-//   - A-leg cancellation carrier encode/decode + cancel endpoint ownership
-//     (handler_internal_test.go, session_wire_test.go, cancel_e2e_test.go).
+//   - Cancel endpoint ownership (cancel_e2e_test.go).
 //   - Outer/method/path/body/admission ordering (ordering_characterization_test.go).
 //   - Golden usage/encoding shapes (encode_test.go).
 //
@@ -300,7 +297,7 @@ func TestResponseFreeze_WallClockOverridesStableTimestampEndToEnd(t *testing.T) 
 	}
 }
 
-func TestResponseFreeze_StreamNonStreamIDParityEndToEnd(t *testing.T) {
+func TestHandler_ResponseIDStableWithinStreamAndUniqueAcrossRequests(t *testing.T) {
 	t.Parallel()
 	serve := func(body string) *httptest.ResponseRecorder {
 		h := &openairesponses.Handler{Exec: &orderingRouteExec{}, DefaultRouteSelector: "stub:gpt-4o-mini"}
@@ -318,18 +315,9 @@ func TestResponseFreeze_StreamNonStreamIDParityEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	streamRec := serve(`{"model":"gpt-4o-mini","input":"hi","stream":true}`)
-	var completedID string
-	for _, p := range sseDataPayloads(t, streamRec.Body.String()) {
-		if p["type"] == "response.completed" {
-			resp, _ := p["response"].(map[string]any)
-			completedID, _ = resp["id"].(string)
-		}
-	}
-	if completedID == "" {
-		t.Fatal("stream missing response.completed")
-	}
-	if completedID != ns.ID {
-		t.Fatalf("stream id=%q non-stream id=%q: same logical body must share deterministic response ID", completedID, ns.ID)
+	ids := streamResponseIDs(t, streamRec.Body.String())
+	if ids["response.completed"] == ns.ID {
+		t.Fatalf("separate requests reused response ID %q", ns.ID)
 	}
 }
 

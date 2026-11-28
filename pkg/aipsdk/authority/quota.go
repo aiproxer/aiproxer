@@ -229,7 +229,7 @@ func normalizeQuotaField(field QuotaField) (QuotaField, error) {
 	}
 	normalized, err := field.Normalize()
 	if err != nil {
-		return QuotaField{}, fmt.Errorf("%w: quota field: %v", ErrInvalidQuotaPolicy, err)
+		return QuotaField{}, wrapValidationError(ErrInvalidQuotaPolicy, "quota field", err)
 	}
 	return normalized, nil
 }
@@ -288,11 +288,11 @@ func (t QuotaThreshold) normalize() (QuotaThreshold, error) {
 	}
 	value, err := t.Value.Normalize()
 	if err != nil {
-		return QuotaThreshold{}, fmt.Errorf("%w: threshold value: %v", ErrInvalidQuotaPolicy, err)
+		return QuotaThreshold{}, wrapValidationError(ErrInvalidQuotaPolicy, "threshold value", err)
 	}
 	rational, err := value.ToRat()
 	if err != nil {
-		return QuotaThreshold{}, fmt.Errorf("%w: threshold value: %v", ErrInvalidQuotaPolicy, err)
+		return QuotaThreshold{}, wrapValidationError(ErrInvalidQuotaPolicy, "threshold value", err)
 	}
 	if rational.Sign() < 0 {
 		return QuotaThreshold{}, fmt.Errorf("%w: threshold value must be non-negative", ErrInvalidQuotaPolicy)
@@ -427,7 +427,7 @@ func CompileQuotaPolicy(config QuotaPolicyConfig) (*QuotaPolicy, error) {
 	for i, field := range config.Required {
 		normalized, err := normalizeQuotaField(field)
 		if err != nil {
-			return nil, fmt.Errorf("%w: required[%d]: %v", ErrInvalidQuotaPolicy, i, err)
+			return nil, wrapValidationError(ErrInvalidQuotaPolicy, fmt.Sprintf("required[%d]", i), err)
 		}
 		key := normalized.CanonicalKey()
 		if _, exists := requiredByKey[key]; exists {
@@ -440,7 +440,7 @@ func CompileQuotaPolicy(config QuotaPolicyConfig) (*QuotaPolicy, error) {
 	for i, threshold := range config.Thresholds {
 		normalized, err := threshold.normalize()
 		if err != nil {
-			return nil, fmt.Errorf("%w: thresholds[%d]: %v", ErrInvalidQuotaPolicy, i, err)
+			return nil, wrapValidationError(ErrInvalidQuotaPolicy, fmt.Sprintf("thresholds[%d]", i), err)
 		}
 		key := quotaThresholdKey(normalized)
 		if _, exists := seenThresholds[key]; exists {
@@ -627,7 +627,7 @@ func (d QuotaDecision) Validate() error {
 		return fmt.Errorf("%w: policy reference required", ErrInvalidQuotaEvaluation)
 	}
 	if err := d.Policy.Validate(); err != nil {
-		return fmt.Errorf("%w: policy reference: %v", ErrInvalidQuotaEvaluation, err)
+		return wrapValidationError(ErrInvalidQuotaEvaluation, "policy reference", err)
 	}
 	if !d.Reason.IsKnown() {
 		return fmt.Errorf("%w: unknown decision reason %q", ErrInvalidQuotaEvaluation, d.Reason)
@@ -643,12 +643,12 @@ func (d QuotaDecision) Validate() error {
 	}
 	for i, ref := range d.EvidenceRefs {
 		if err := ref.Validate(); err != nil {
-			return fmt.Errorf("%w: evidence_refs[%d]: %v", ErrInvalidQuotaEvaluation, i, err)
+			return wrapValidationError(ErrInvalidQuotaEvaluation, fmt.Sprintf("evidence_refs[%d]", i), err)
 		}
 	}
 	for i, measure := range d.Measures {
 		if err := measure.Validate(); err != nil {
-			return fmt.Errorf("%w: measures[%d]: %v", ErrInvalidQuotaEvaluation, i, err)
+			return wrapValidationError(ErrInvalidQuotaEvaluation, fmt.Sprintf("measures[%d]", i), err)
 		}
 	}
 	return nil
@@ -748,11 +748,11 @@ func (p *QuotaPolicy) Evaluate(input QuotaEvaluationInput) (QuotaDecision, error
 		measure := state[threshold.Field.CanonicalKey()]
 		actual, err := measure.Value.ToRat()
 		if err != nil {
-			return decisionBase, fmt.Errorf("%w: measure %q value: %v", ErrInvalidQuotaEvidence, threshold.Field.CanonicalKey(), err)
+			return decisionBase, wrapValidationError(ErrInvalidQuotaEvidence, fmt.Sprintf("measure %q value", threshold.Field.CanonicalKey()), err)
 		}
 		limit, err := threshold.Value.ToRat()
 		if err != nil {
-			return decisionBase, fmt.Errorf("%w: threshold value: %v", ErrInvalidQuotaPolicy, err)
+			return decisionBase, wrapValidationError(ErrInvalidQuotaPolicy, "threshold value", err)
 		}
 		switch threshold.Kind {
 		case QuotaThresholdMaxUtilization:

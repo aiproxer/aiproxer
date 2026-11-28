@@ -36,23 +36,38 @@ select_shard() {
   case "$want" in heavy|rest|rest-2) ;; *) echo "unknown shard: $want" >&2; return 2 ;; esac
   while IFS= read -r pkg; do
     [[ -n "$pkg" ]] || continue
-    [[ "$(shard_of "$pkg")" == "$want" ]] && printf '%s\n' "$pkg"
+    if [[ "$(shard_of "$pkg")" == "$want" ]]; then
+      printf '%s\n' "$pkg" || return
+    fi
   done
 }
 
 self_test() {
-  local list shard count total=0 seen
+  local list shard count total=0 seen selected pkg
+  if ! selected=$(select_shard heavy </dev/null) || [[ -n "$selected" ]]; then
+    echo "empty input must succeed with no packages" >&2
+    return 1
+  fi
+  if ! selected=$(select_shard heavy <<<"m/internal/stdhttp") || [[ -n "$selected" ]]; then
+    echo "nonmatching input must succeed with no packages" >&2
+    return 1
+  fi
   list=$(printf '%s\n' \
     m/internal/infra/runtimebundle m/internal/core/runtime m/internal/core/runtime/sub \
     m/enterprise/internal/infra/billingstore m/internal/qa m/enterprise/internal/core/billing m/internal/core/billingx \
     m/pkg/a m/pkg/b m/pkg/c m/pkg/d m/pkg/e m/pkg/f m/cmd/aipstd)
   seen=$(mktemp)
   for shard in heavy rest rest-2; do
+    if ! selected=$(select_shard "$shard" <<<"$list"); then
+      echo "selection must succeed for $shard" >&2
+      rm -f "$seen"
+      return 1
+    fi
     count=0
     while IFS= read -r pkg; do
       printf '%s\n' "$pkg" >> "$seen"
       count=$((count + 1))
-    done < <(select_shard "$shard" <<<"$list")
+    done <<<"$selected"
     total=$((total + count))
   done
   [[ "$total" == "$(wc -l <<<"$list")" ]] || { echo "shards do not cover the list exactly: $total" >&2; rm -f "$seen"; return 1; }

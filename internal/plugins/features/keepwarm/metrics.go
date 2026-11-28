@@ -20,15 +20,25 @@ type PrometheusCollector struct {
 	manager *Manager
 	swaps   int
 
-	activeEpochs  *prometheus.Desc
-	activeTargets *prometheus.Desc
-	events        *prometheus.Desc
+	reconciliation     *AccountingReconciliation
+	accountingPending  *prometheus.Desc
+	accountingCapacity *prometheus.Desc
+	activeEpochs       *prometheus.Desc
+	activeTargets      *prometheus.Desc
+	events             *prometheus.Desc
 }
 
 // NewPrometheusCollector constructs an unregistered collector. Registration
 // is the metrics bundle owner's responsibility.
-func NewPrometheusCollector() *PrometheusCollector {
+func NewPrometheusCollector(reconciliation *AccountingReconciliation) *PrometheusCollector {
 	return &PrometheusCollector{
+		reconciliation: reconciliation,
+		accountingPending: prometheus.NewDesc(
+			"aip_prompt_cache_keepwarm_accounting_pending", "Process-wide unacknowledged keep-warm accounting obligations.", nil, nil,
+		),
+		accountingCapacity: prometheus.NewDesc(
+			"aip_prompt_cache_keepwarm_accounting_capacity_utilization", "Fraction of process-wide keep-warm accounting slots reserved by active renewals or unacknowledged deliveries.", nil, nil,
+		),
 		activeEpochs: prometheus.NewDesc(
 			"aip_prompt_cache_keepwarm_active_epochs", "Active keep-warm idle epochs.", nil, nil,
 		),
@@ -79,11 +89,18 @@ func (p *PrometheusCollector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- p.activeEpochs
 	ch <- p.activeTargets
 	ch <- p.events
+	ch <- p.accountingPending
+	ch <- p.accountingCapacity
 }
 
 func (p *PrometheusCollector) Collect(ch chan<- prometheus.Metric) {
 	if p == nil {
 		return
+	}
+	if p.reconciliation != nil {
+		pending, used := p.reconciliation.occupancy()
+		ch <- prometheus.MustNewConstMetric(p.accountingPending, prometheus.GaugeValue, float64(pending))
+		ch <- prometheus.MustNewConstMetric(p.accountingCapacity, prometheus.GaugeValue, float64(used)/maxAccountingSlots)
 	}
 	p.mu.RLock()
 	manager := p.manager
@@ -107,9 +124,12 @@ func metricEventAllowed(event string) bool {
 	case "armed", "disabled_global", "disabled_session", "uncommitted", "no_os_command",
 		"invalid_lineage", "revision_exhausted", "no_eligible_target", "generation_quiescing",
 		"expired", "unsafe_window", "no_schedule", "budget_unknown", "budget_exhausted",
-		"capacity", "cancel_foreground", "cancel_session_end", "cancel_disabled",
+		"capacity", "handle_releasing", "cancel_foreground", "cancel_session_end", "cancel_disabled",
 		"cancel_arm_replacement", "cancel_quiesce", "cancel_exhausted",
-		"stale_result", "control_error", "accounting_error", "renewed",
+		"stale_result", "control_error", "accounting_error", "accounting_capacity",
+		"accounting_pending", "accounting_usage_unknown", "renewed",
+		"renewal_job_panic", "renew_panic", "completion_panic", "accounting_panic",
+		"scheduler_panic", "release_panic", "metric_observer_panic",
 		"still_resident", "cold_recreated", "stale", "unsupported", "control_failed",
 		"release_dropped":
 		return true

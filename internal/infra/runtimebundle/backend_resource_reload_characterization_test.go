@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"sync/atomic"
 	"testing"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/testkit/localstubreg"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/modelinventory"
 	"gopkg.in/yaml.v3"
 )
 
@@ -84,6 +86,11 @@ func newBackendResourceFixture(tb testing.TB) *backendResourceFixture {
 
 func newBackendResourceFixtureWithMode(tb testing.TB, mode bpkit.Mode) *backendResourceFixture {
 	tb.Helper()
+	return newBackendResourceFixtureWithInventory(tb, mode, nil)
+}
+
+func newBackendResourceFixtureWithInventory(tb testing.TB, mode bpkit.Mode, decorate func(backendplugin.ConfiguredInstance) backendplugin.ConfiguredInstance) *backendResourceFixture {
+	tb.Helper()
 	reg := pluginreg.NewRegistry()
 	if err := standardplugins.InstallStandardBundleOn(reg, standardplugins.UpstreamAPIKeys{}); err != nil {
 		tb.Fatalf("install standard bundle: %v", err)
@@ -124,6 +131,11 @@ func newBackendResourceFixtureWithMode(tb testing.TB, mode bpkit.Mode) *backendR
 		if err != nil {
 			return nil, backendplugin.ResolvedProfile{}, err
 		}
+		if decorate != nil {
+			inst = decorate(inst)
+		} else {
+			profile.SupportsDynamicInventory = false
+		}
 		return &backendResourceTrackingSession{ConfiguredInstance: inst, counters: counters}, profile, nil
 	}
 	resourcePool := newBackendResourcePool()
@@ -136,6 +148,24 @@ func newBackendResourceFixtureWithMode(tb testing.TB, mode bpkit.Mode) *backendR
 		Model: processhost.ProcessModelPerInstance,
 	}}, DiscoveredInstallOptions{DialSession: dial}, resourcePool); err != nil {
 		tb.Fatalf("install synthetic discovered export: %v", err)
+	}
+
+	if decorate == nil {
+		err := reg.WrapLifecycleBackend(backendResourceSyntheticKind, func(build pluginreg.ContextLifecycleBackendFactory) pluginreg.ContextLifecycleBackendFactory {
+			return func(ctx context.Context, id string, node yaml.Node, client *http.Client, deps pluginreg.BackendFactoryDeps) (pluginreg.BackendBuildResult, error) {
+				result, err := build(ctx, id, node, client, deps)
+				if err == nil {
+					result.Backend.ModelInventory = modelinventory.StaticProvider{
+						Source: modelinventory.SourceStaticBuiltin,
+						Models: []modelinventory.Model{{CanonicalID: "fixture/fake-model", NativeID: "fake-model"}},
+					}
+				}
+				return result, err
+			}
+		})
+		if err != nil {
+			tb.Fatalf("install fixture's static inventory: %v", err)
+		}
 	}
 
 	processCfg := backendResourceProcessBaseConfig()

@@ -75,27 +75,37 @@ func newConversationProjectionSummary(snap conversationprojection.Snapshot, ev *
 // Fail-closed on lookup or projection errors; evidence is bounded
 // content-free (counts/revisions/placement only).
 func (e *Executor) snapshotAndProject(ctx context.Context, aLegID string, call aipapi.Call) (conversationprojection.Snapshot, *conversationprojection.ProjectionEvidence, aipapi.Call, error) {
-	reader := e.conversationViewReader()
-	if reader == nil {
-		// No capability: fast path preserves identity to avoid false mutate
-		// detection in policy evidence (empty projection is a no-op).
-		empty := conversationprojection.Snapshot{}
-		return empty, &conversationprojection.ProjectionEvidence{}, call, nil
-	}
-	snap, err := reader.Snapshot(ctx, aLegID)
-	if err != nil {
-		if obs := e.conversationViewObserver(); obs != nil {
-			safeObserver{obs: obs}.OnProjectionFailure(conversationprojection.StageEarly)
+	return e.snapshotAndProjectViews(ctx, aLegID, call, nil)
+}
+
+func (e *Executor) snapshotAndProjectViews(ctx context.Context, aLegID string, call aipapi.Call, baseline *aipapi.Call) (conversationprojection.Snapshot, *conversationprojection.ProjectionEvidence, aipapi.Call, error) {
+	var snap conversationprojection.Snapshot
+	var err error
+	if reader := e.conversationViewReader(); reader != nil {
+		snap, err = reader.Snapshot(ctx, aLegID)
+		if err != nil {
+			if obs := e.conversationViewObserver(); obs != nil {
+				safeObserver{obs: obs}.OnProjectionFailure(conversationprojection.StageEarly)
+			}
+			return conversationprojection.Snapshot{}, nil, aipapi.Call{}, fmt.Errorf("executor: conversation view snapshot: %w", err)
 		}
-		return conversationprojection.Snapshot{}, nil, aipapi.Call{}, fmt.Errorf("executor: conversation view snapshot: %w", err)
 	}
 
-	// Fast path: empty snapshot must remain identity-preserving (no clone)
-	// to keep no-op evidence EffectNone and avoid spurious canonical diff.
+	// Empty projection stays identity-preserving, even when a baseline is requested.
 	if len(snap.NeverBackend) == 0 && len(snap.Steering) == 0 {
-		return snap, &conversationprojection.ProjectionEvidence{}, call, nil
+		if baseline != nil {
+			*baseline, err = conversationprojection.FilterNeverBackend(call, snap)
+		}
+		return snap, &conversationprojection.ProjectionEvidence{}, call, err
 	}
-	out, ev, err := conversationprojection.Project(call, snap)
+	var out aipapi.Call
+	var ev *conversationprojection.ProjectionEvidence
+	var baselineErr error
+	if baseline == nil {
+		out, ev, err = conversationprojection.Project(call, snap)
+	} else {
+		out, ev, *baseline, baselineErr, err = conversationprojection.ProjectWithFilteredBaseline(call, snap)
+	}
 	if err != nil {
 		if obs := e.conversationViewObserver(); obs != nil {
 			safe := safeObserver{obs: obs}
@@ -116,7 +126,7 @@ func (e *Executor) snapshotAndProject(ctx context.Context, aLegID string, call a
 		}
 	}
 	// Evidence already bounded: counts, revisions, placement classes, no plaintext
-	return snap, ev, out, nil
+	return snap, ev, out, baselineErr
 }
 
 // conversationViewObserver returns the optional narrow observer (nil is no-op).

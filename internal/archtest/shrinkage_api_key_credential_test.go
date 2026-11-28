@@ -89,14 +89,10 @@ func TestShrinkage_APIKeyCredentialBaselinesArePinnedAndDisjoint(t *testing.T) {
 	if m.APIKeyCredential.Name != "API-key credential composition" || m.APIKeyCredential.Max != 75 {
 		t.Fatalf("credential overlay identity drift: %+v", m.APIKeyCredential)
 	}
-	// Task 2's authorized-candidate-snapshot composition adds 18 lines across
-	// the three allowlisted files, and the discovered-inventory default route
-	// slice adds one more to candidate_compile.go. The 5.4-C cutover shrinks
-	// candidate_compile.go below its baseline, so only the build_context.go and
-	// build_model.go growth (17) is credited. The overlay must credit only
-	// positive growth, never baseline code.
-	if m.APIKeyCredential.Lines != 17 {
-		t.Fatalf("credential overlay lines = %d, want 17 (task-2 growth outside the shrunk candidate_compile.go)", m.APIKeyCredential.Lines)
+	// Only build_context.go remains above its pinned baseline. Removing the
+	// catalog cleanup handoff took build_model.go below its baseline as well.
+	if m.APIKeyCredential.Lines != 5 {
+		t.Fatalf("credential overlay lines = %d, want 5 (growth in build_context.go only)", m.APIKeyCredential.Lines)
 	}
 	t.Logf("api-key credential actual=%d cap=%d; raw=%+d convergence=%+d required=%+d", m.APIKeyCredential.Lines, m.APIKeyCredential.Max, m.Delta, m.ConvergenceDelta, m.RequiredMax)
 }

@@ -46,6 +46,56 @@ func (e *UpstreamFailureError) Unwrap() error {
 	return nil
 }
 
+// ProviderAnswerError is implemented by adapter errors that prove the provider
+// received the request and answered with an HTTP error response. It is a
+// neutral fact for orchestration and billing: the status class, never the
+// provider's response body or credentials.
+//
+// A transport failure, a timeout, a missing response or a caller cancellation
+// is not a provider answer and must not implement this contract.
+type ProviderAnswerError interface {
+	error
+	// ProviderAnswerStatusCode reports the HTTP status the provider returned.
+	// Implementations must report an error status (>= 400).
+	ProviderAnswerStatusCode() int
+}
+
+// ProviderAnswerStatus returns the provider's HTTP error status carried by err
+// (including a wrapped [ProviderAnswerError]) and whether err is a provider
+// answer at all.
+func ProviderAnswerStatus(err error) (int, bool) {
+	var answer ProviderAnswerError
+	if err == nil || !errors.As(err, &answer) || answer == nil {
+		return 0, false
+	}
+	status := answer.ProviderAnswerStatusCode()
+	if status < 400 || status > 599 {
+		return 0, false
+	}
+	return status, true
+}
+
+// WithProviderAnswerStatus wraps err so the provider's HTTP error status rides
+// the error chain as a [ProviderAnswerError]. It rejects status codes that
+// cannot be a provider error answer, returning err unchanged.
+func WithProviderAnswerStatus(err error, status int) error {
+	if err == nil || status < 400 || status > 599 {
+		return err
+	}
+	return &providerAnswerStatusError{cause: err, status: status}
+}
+
+type providerAnswerStatusError struct {
+	cause  error
+	status int
+}
+
+func (e *providerAnswerStatusError) Error() string { return e.cause.Error() }
+
+func (e *providerAnswerStatusError) Unwrap() error { return e.cause }
+
+func (e *providerAnswerStatusError) ProviderAnswerStatusCode() int { return e.status }
+
 type recoverablePreOutputError struct {
 	cause error
 }

@@ -139,7 +139,8 @@ file_matches() {
         *.go|go.mod|go.sum|*/go.mod|*/go.sum|go.work|go.work.sum|Makefile|\
         .golangci.yml|.golangci.yaml|.goreleaser.yml|.goreleaser.yaml|\
         .github/workflows/*|\
-        scripts/quality-checks.*|scripts/test-*|scripts/windows-task.*|\
+        scripts/quality-checks.*|scripts/check-crash-safety.sh|scripts/test-*|scripts/windows-task.*|\
+        internal/archtest/testdata/architecture/crash_safety_*|enterprise/internal/archtest/testdata/crash_safety_*|\
         scripts/race-check.*|scripts/tidy-all-modules.*|scripts/check-all-modules.*)
         return 0
         ;;
@@ -149,7 +150,7 @@ file_matches() {
     openresponses_coverage)
       case "$file" in
         internal/**|pkg/**|tools/coverage-gate/**|testdata/**|\
-        .github/workflows/openresponses-coverage.yml|.github/actions/go-cache/**|scripts/ci-go-cache.py|scripts/ci-scope.sh|scripts/openresponses-coverage-scope.sh|Makefile|\
+        .github/workflows/openresponses-coverage.yml|.github/actions/go-cache/**|scripts/ci-go-cache.py|scripts/ci-scope.sh|scripts/openresponses-coverage-scope.sh|scripts/ci-openresponses-coverage.sh|Makefile|\
         go.mod|go.sum|*/go.mod|*/go.sum)
         return 0
         ;;
@@ -293,6 +294,9 @@ self_test() {
     go.mod \
     connectors/example/go.mod \
     .github/workflows/ci.yml \
+    scripts/check-crash-safety.sh \
+    internal/archtest/testdata/architecture/crash_safety_reviewed.tsv \
+    enterprise/internal/archtest/testdata/crash_safety_pending.tsv \
     scripts/quality-checks.sh; do
     file_matches code "$relevant" || { echo "code scope missed $relevant" >&2; return 1; }
     file_matches go "$relevant" || { echo "go scope missed $relevant" >&2; return 1; }
@@ -387,6 +391,7 @@ self_test() {
     internal/refclient/openresponses/client.go \
     pkg/aipapi/request.go \
     internal/core/runtime.go \
+    scripts/ci-openresponses-coverage.sh \
     tools/coverage-gate/main.go; do
     file_matches openresponses_coverage "$relevant" || {
       echo "coverage scope missed $relevant" >&2

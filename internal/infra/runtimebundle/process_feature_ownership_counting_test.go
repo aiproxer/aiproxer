@@ -797,6 +797,10 @@ func TestProcessFeatureResources_CompactionContinuityOverlappingGenerations(t *t
 
 	snapAfterGen2 := CaptureProcessFeatureSnapshot(ps)
 	initialSnap.AssertIdentical(t, snapAfterGen2, "after overlapping candidate #2 with compaction-continuity")
+	reporter := ps.observerPanicReports
+	if reporter == nil || c1.Executor().ObserverPanicReports != reporter || c2.Executor().ObserverPanicReports != reporter {
+		t.Error("overlapping candidates must share the host's compaction panic reporting slot")
+	}
 
 	// 3. Close Candidate Generation 1
 	if err := c1.Close(); err != nil {

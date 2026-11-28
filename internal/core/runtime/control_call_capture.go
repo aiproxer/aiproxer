@@ -174,7 +174,7 @@ func newControlCallCapture(a *controlToolActivation) *controlCallCapture {
 // observation immediately: nothing is buffered, nothing is delayed, and the
 // event is not rewritten.
 func (c *controlCallCapture) observe(ev aipapi.Event) controlCallObservation {
-	if c == nil {
+	if c == nil || ev.CustomTool {
 		return controlCallObservation{}
 	}
 	switch ev.Kind {

@@ -118,6 +118,10 @@ type Event struct {
 	Item       *Item
 	ToolCallID string
 	ToolName   string
+	// CustomTool marks a freeform lifecycle whose deltas carry input text.
+	CustomTool bool `json:",omitempty"`
+	// ProviderToolItemID preserves the upstream item ID separately from ToolCallID.
+	ProviderToolItemID string `json:",omitempty"`
 
 	// Usage fields apply to EventUsageDelta. InputTokens and OutputTokens are
 	// retained as the compatibility totals used by existing frontends.
@@ -198,7 +202,7 @@ var (
 // fails until it is).
 func (e Event) PayloadBytes() int {
 	n := len(e.Kind) + len(e.Delta) + len(e.Signature) + len(e.Opaque) +
-		len(e.ToolCallID) + len(e.ToolName) + len(e.Currency) + len(e.CostSource) +
+		len(e.ToolCallID) + len(e.ToolName) + len(e.ProviderToolItemID) + len(e.Currency) + len(e.CostSource) +
 		len(e.RawUsageJSON) + len(e.WarningCode) + len(e.WarningMessage) +
 		len(e.ErrorCode) + len(e.ErrorMessage) + len(e.FinishReason) +
 		len(e.ResponseStatus) + len(e.AssistantRef) + len(e.AssistantMIME) +
@@ -260,6 +264,9 @@ func ValidateEventEnvelope(ev *Event) error {
 	}
 	if len(ev.ToolCallID) > MaxRefStringBytes {
 		return &ValidationError{Field: "ToolCallID", Message: fmt.Sprintf("exceeds %d bytes", MaxRefStringBytes)}
+	}
+	if err := validateCustomToolEvent(ev); err != nil {
+		return err
 	}
 	if len(ev.ToolName) > MaxRefStringBytes {
 		return &ValidationError{Field: "ToolName", Message: fmt.Sprintf("exceeds %d bytes", MaxRefStringBytes)}

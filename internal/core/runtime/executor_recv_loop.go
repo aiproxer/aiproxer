@@ -647,6 +647,7 @@ func (s *retryRecvStream) Recv(ctx context.Context) (ev aipapi.Event, err error)
 			return aipapi.Event{}, err
 		}
 		if attempt.hasInner() {
+			attempt.drainCallerGoneProviderUsageOnCancel(ctx, err, terminal)
 			attempt.drainSidebandEvidence(ctx, facts, p)
 			ev, _, herr := handleError(ctx, err, idleContextDeadline{}, ttftContextDeadline{})
 			if herr != nil {

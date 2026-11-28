@@ -1,6 +1,9 @@
 package domain
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+)
 
 // Domain errors for secure-session policy and storage.
 // The composition root sets runtime.Executor.SessionDenialMapper (e.g. aipapidenial.MapToSessionDenial) to
@@ -18,6 +21,8 @@ var (
 	ErrMandatoryAuditFailure = errors.New("securesession: mandatory audit failure")
 	ErrMissingPrincipal      = errors.New("securesession: missing principal")
 	ErrTranscriptDisabled    = errors.New("securesession: transcript capture disabled for session")
+	// ErrEvidenceRetentionLimit identifies evidence declined by the bounded memory store.
+	ErrEvidenceRetentionLimit = fmt.Errorf("%w: memory evidence retention limit reached", ErrStorageUnavailable)
 	// ErrWorkspaceUnresolved is returned when workspace resolution failed under fail-closed policy
 	// (Req 11.6: do not fail open into an ambiguous empty workspace for secure-session turns).
 	ErrWorkspaceUnresolved = errors.New("securesession: workspace could not be resolved")

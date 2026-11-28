@@ -18,7 +18,13 @@ const DefaultMaxBytes int64 = 8 << 20
 //
 // When the request advertises Content-Encoding: gzip, the body is transparently decompressed
 // and the byte limit is applied to the decompressed size (mitigating decompression bombs).
-func ReadAll(w http.ResponseWriter, r *http.Request, maxBytes int64) (data []byte, err error) {
+func ReadAll(w http.ResponseWriter, r *http.Request, maxBytes int64) ([]byte, error) {
+	return ReadAllWith(w, r, maxBytes, io.ReadAll)
+}
+
+// ReadAllWith leaves decompression, the body ceiling, and closing here while
+// letting the caller own the retained storage.
+func ReadAllWith(w http.ResponseWriter, r *http.Request, maxBytes int64, read func(io.Reader) ([]byte, error)) (data []byte, err error) {
 	if maxBytes <= 0 {
 		maxBytes = DefaultMaxBytes
 	}
@@ -58,7 +64,7 @@ func ReadAll(w http.ResponseWriter, r *http.Request, maxBytes int64) (data []byt
 			}
 		}
 	}()
-	data, err = io.ReadAll(lr)
+	data, err = read(lr)
 	return data, err
 }
 

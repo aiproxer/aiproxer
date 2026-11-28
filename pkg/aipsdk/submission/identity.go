@@ -96,9 +96,15 @@ func (s Scope) Equal(other Scope) bool {
 // harness adapter. It contains no raw credential or request payload data.
 type Authority struct {
 	SubmissionID string
-	// BillingCallID is optional for a trusted continuation. When omitted, the
-	// runtime may allocate a fresh call grouping while retaining SubmissionID;
-	// when present, it must be reused rather than replaced.
+	// BillingCallID is optional for a trusted continuation. It names the
+	// invocation the continuation relates to. A transport retry or historical
+	// replay re-delivers that same invocation, so the runtime reuses the value
+	// and a repeated delivery is never charged as a second call. A tool
+	// continuation asks the backend for new work and is a new invocation: the
+	// runtime keeps the value as the parent it continues and gives the new
+	// request its own call, because the parent invocation is already closed and
+	// sealed. When omitted, the runtime may allocate a fresh call grouping while
+	// retaining SubmissionID.
 	BillingCallID string
 	Kind          Kind
 	Source        Source

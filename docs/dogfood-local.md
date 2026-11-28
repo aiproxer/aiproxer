@@ -1,6 +1,6 @@
-# Local dogfood workflow (no provider keys)
+# Local dogfood workflow
 
-This is the canonical **alpha maintainer** path: validate configuration and inspect routes/extensions **without** API keys, using the **`local-stub`** backend and YAML under [`config/examples/`](../config/examples/).
+Use the cross-protocol rotation for day-to-day maintainer dogfooding. Use `local-stub` for no-key CI and its local reproduction. The example YAML files live under [`config/examples/`](../config/examples/).
 
 Executable guarantees:
 
@@ -9,7 +9,112 @@ Executable guarantees:
 
 For stage IDs and SDK surfaces, see [`docs/extension-points.md`](extension-points.md). For explicit runtime config reload (SIGHUP / management API, atomic rename, `check-config` dry-run), see [`docs/runtime-config-reload.md`](runtime-config-reload.md).
 
-## Primary example
+## Cross-protocol rotation
+
+Run one pair per day and repeat the three-day sequence for seven days. Start a fresh session for each of the two bare model names. Drive a normal task with streaming and a follow-up turn. Include a tool call and its result when the client supports caller-executed tools. Record the client version, proxy commit, selected bare name, and effective upstream model. File failures using the [dogfood issue template](../.github/ISSUE_TEMPLATE/dogfood.md) with a synthetic request shape.
+
+| Days | Client → upstream | Proxy config | Bare model names | Credential in the proxy process |
+| --- | --- | --- | --- | --- |
+| 1, 4, 7 | Codex Responses → Anthropic Messages | [dogfood-codex-anthropic.yaml](../config/examples/dogfood-codex-anthropic.yaml) | `claude-haiku-5-5`, `claude-sonnet-5-5` | `ANTHROPIC_API_KEY` |
+| 2, 5 | Claude Code Messages → OpenAI Chat Completions | [dogfood-claude-code-chat.yaml](../config/examples/dogfood-claude-code-chat.yaml) | `gpt-5.4-mini`, `gpt-5.4` | `OPENAI_API_KEY` |
+| 3, 6 | OpenCode Chat Completions → Gemini generateContent | [dogfood-opencode-gemini.yaml](../config/examples/dogfood-opencode-gemini.yaml) | `gemini-3.6-flash`, `gemini-3.8-flash` | `GEMINI_API_KEY` |
+
+Each example declares its two native IDs inline. The corresponding provider account needs API access to both models. Keep provider keys in the proxy process. The examples use single-user loopback listeners. For clients that expect an auth token, export a separate disposable local value as `AIP_DOGFOOD_CLIENT_TOKEN`.
+
+- **Bare model switching depends on #2214.** The current request path resolves both names to the configured default. To isolate translation before that fix, send a fully qualified `X-AIP-Route` header such as `gemini:gemini-3.8-flash` on a synthetic request. An explicit override checks the backend path. Count a bare-model slot only when each bare name reaches its corresponding upstream model without a route header.
+- **Stock Codex is blocked on both Responses mounts for the captured 0.172.0 request.** The `openresponses` frontend at `/openresponses/v1` handles `store:false` locally for minimal requests, but rejects the stock request's `client_metadata` during decoding. The legacy `openai-responses` frontend accepts the request shape, then refuses the required opaque extensions on Anthropic. Both return HTTP 400 before upstream dispatch. Record a blocked slot and repeat it after the compatibility fix. A successful synthetic request is only a backend probe.
+
+Check the effective upstream model using the `X-AIP-A-Leg-Id` response header or the matching A-leg ID from the proxy log. The example diagnostics expose the attempt on loopback. Substitute the port for the active example.
+
+```bash
+curl --fail --silent --show-error --get \
+  --data-urlencode "a_leg_id=${AIP_DOGFOOD_A_LEG_ID:?set the A-leg ID}" \
+  http://127.0.0.1:18141/admin/attempts |
+  jq -r '.[] | [.BackendID, .EffectiveModel, .Outcome] | @tsv'
+```
+
+### Codex to Anthropic
+
+Start the proxy from the repository root when reproducing the current refusal or retesting the fix.
+
+```bash
+: "${ANTHROPIC_API_KEY:?load the provider key into the proxy shell}"
+go run ./cmd/aipstd check-config --config config/examples/dogfood-codex-anthropic.yaml
+go run ./cmd/aipstd serve --config config/examples/dogfood-codex-anthropic.yaml
+```
+
+In the client shell, select the custom Responses provider for this invocation. Repeat with `claude-sonnet-5-5` after checking the first model. The function-only profile disables optional client features that advertise server-native tools. Record the launch flags with the finding. [Codex configuration reference](https://developers.openai.com/codex/config-reference) · [Anthropic model IDs](https://platform.claude.com/docs/en/models/overview)
+
+```bash
+: "${AIP_DOGFOOD_CLIENT_TOKEN:?export the local client token}"
+codex --model claude-haiku-5-5 \
+  -c 'model_provider="aip-dogfood"' \
+  -c 'model_providers.aip-dogfood.name="AIProxer dogfood"' \
+  -c 'model_providers.aip-dogfood.base_url="http://127.0.0.1:18141/openresponses/v1"' \
+  -c 'model_providers.aip-dogfood.wire_api="responses"' \
+  -c 'model_providers.aip-dogfood.env_key="AIP_DOGFOOD_CLIENT_TOKEN"' \
+  -c 'web_search="disabled"' \
+  --disable multi_agent --disable goals --disable view_image \
+  --disable browser_use --disable in_app_browser --disable apps
+```
+
+### Claude Code to Chat Completions
+
+```bash
+: "${OPENAI_API_KEY:?load the provider key into the proxy shell}"
+go run ./cmd/aipstd check-config --config config/examples/dogfood-claude-code-chat.yaml
+go run ./cmd/aipstd serve --config config/examples/dogfood-claude-code-chat.yaml
+```
+
+In the client shell, use the loopback Messages endpoint. The Read-only tool profile gives a small caller-executed tool loop. Repeat with `--model gpt-5.4`. [Claude Code gateway setup](https://code.claude.com/docs/en/llm-gateway-connect) · [GPT-5.4 mini](https://developers.openai.com/api/docs/models/gpt-5.4-mini) · [GPT-5.4](https://developers.openai.com/api/docs/models/gpt-5.4)
+
+```bash
+env -u ANTHROPIC_API_KEY \
+  ANTHROPIC_BASE_URL=http://127.0.0.1:18142 \
+  ANTHROPIC_AUTH_TOKEN="${AIP_DOGFOOD_CLIENT_TOKEN:?set the local client token}" \
+  ANTHROPIC_DEFAULT_HAIKU_MODEL=gpt-5.4-mini \
+  ANTHROPIC_DEFAULT_SONNET_MODEL=gpt-5.4-mini \
+  ANTHROPIC_DEFAULT_OPUS_MODEL=gpt-5.4 \
+  claude --model gpt-5.4-mini --tools Read
+```
+
+### OpenCode to Gemini
+
+```bash
+: "${GEMINI_API_KEY:?load the provider key into the proxy shell}"
+go run ./cmd/aipstd check-config --config config/examples/dogfood-opencode-gemini.yaml
+go run ./cmd/aipstd serve --config config/examples/dogfood-opencode-gemini.yaml
+```
+
+Save this OpenCode v2 provider configuration as `opencode.json` in a dogfood project. Start OpenCode there with `opencode --standalone` and choose the two entries under `/models` in separate sessions. The provider prefix selects the local client configuration. The explicit `modelID` values are the bare names sent to the proxy. [OpenCode custom providers](https://opencode.ai/docs/providers) · [Gemini 3.6 Flash](https://aistudio.google.com/docs/models/gemini-3.6-flash) · [Gemini 3.8 Flash](https://aistudio.google.com/docs/models/gemini-3.8-flash)
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "aip-dogfood": {
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "http://127.0.0.1:18143/v1",
+        "apiKey": "{env:AIP_DOGFOOD_CLIENT_TOKEN}"
+      },
+      "models": {
+        "gemini-3.6-flash": { "modelID": "gemini-3.6-flash" },
+        "gemini-3.8-flash": { "modelID": "gemini-3.8-flash" }
+      }
+    }
+  }
+}
+```
+
+```bash
+: "${AIP_DOGFOOD_CLIENT_TOKEN:?export the local client token}"
+opencode run --standalone --model aip-dogfood/gemini-3.6-flash "Reply with OK."
+opencode run --standalone --model aip-dogfood/gemini-3.8-flash "Reply with OK."
+```
+
+
+## No-key CI and local validation
 
 Use [`config/examples/dogfood-local-stub.yaml`](../config/examples/dogfood-local-stub.yaml) as the default **no-key** configuration (deterministic external `local-stub` connector, all standard frontends enabled for validation). Stage the connector first with `make package-full PACKAGE_DEST=.aip-plugins` (see [`docs/backend-plugins/authoring.md`](backend-plugins/authoring.md) and the operator guide [`docs/backend-plugins/operator.md`](backend-plugins/operator.md)).
 
@@ -100,7 +205,7 @@ Stub examples keep diagnostics disabled or loopback-safe where possible. If you 
 
 ## Optional live-provider workflows
 
-Hosted provider setups belong in [`config/config.yaml`](../config/config.yaml) and env-driven keys (`OPENAI_API_KEY`, etc.). Treat any live smoke as **optional** and **environment-gated**; do not assume CI or maintainers have credentials.
+For additional hosted-provider setups, see [`config/config.yaml`](../config/config.yaml). Run live smoke only in an environment with the provider access it needs.
 
 ### vLLM CPU smoke (WSL, no GPU keys)
 

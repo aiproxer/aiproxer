@@ -85,8 +85,8 @@ func decodeSessionOptions(raw json.RawMessage) (map[string]sessionOption, error)
 		Options []struct {
 			ID      string            `json:"id"`
 			Type    string            `json:"type"`
-			Current *string           `json:"currentValue"`
-			Default *string           `json:"defaultValue"`
+			Current *json.RawMessage  `json:"currentValue"`
+			Default *json.RawMessage  `json:"defaultValue"`
 			Values  []json.RawMessage `json:"options"`
 		} `json:"configOptions"`
 	}
@@ -98,15 +98,31 @@ func decodeSessionOptions(raw json.RawMessage) (map[string]sessionOption, error)
 	}
 	options := make(map[string]sessionOption, len(result.Options))
 	for _, wire := range result.Options {
-		if wire.ID == "" || wire.Type != "select" || wire.Current == nil {
+		if wire.ID == "" {
+			return nil, fmt.Errorf("invalid config option with empty id")
+		}
+		// ACP configOptions may carry non-select controls (for example a
+		// boolean); this contract negotiates select options only.
+		if wire.Type != "select" {
+			continue
+		}
+		if wire.Current == nil {
 			return nil, fmt.Errorf("invalid select option %q", wire.ID)
+		}
+		var current string
+		if err := json.Unmarshal(*wire.Current, &current); err != nil || current == "" {
+			return nil, fmt.Errorf("invalid select option %q current value", wire.ID)
 		}
 		if _, exists := options[wire.ID]; exists {
 			return nil, fmt.Errorf("duplicate config option %q", wire.ID)
 		}
-		option := sessionOption{current: *wire.Current, defaultValue: *wire.Current, values: make(map[string]bool)}
+		option := sessionOption{current: current, defaultValue: current, values: make(map[string]bool)}
 		if wire.Default != nil {
-			option.defaultValue = *wire.Default
+			var def string
+			if err := json.Unmarshal(*wire.Default, &def); err != nil || def == "" {
+				return nil, fmt.Errorf("invalid select option %q default value", wire.ID)
+			}
+			option.defaultValue = def
 		}
 		if err := decodeOptionValues(wire.Values, option.values, true); err != nil {
 			return nil, fmt.Errorf("option %q: %w", wire.ID, err)

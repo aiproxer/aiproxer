@@ -1,4 +1,4 @@
-// Package mediaurl extracts media URLs from protocol JSON payloads.
+// Package mediaurl handles media URLs in protocol adapters.
 package mediaurl
 
 import (
@@ -7,6 +7,12 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/core/jsonpresence"
 )
+
+// IsHTTP recognizes the HTTP or HTTPS carrier of a media reference.
+func IsHTTP(ref string) bool {
+	scheme, _, ok := strings.Cut(ref, "://")
+	return ok && (strings.EqualFold(scheme, "http") || strings.EqualFold(scheme, "https"))
+}
 
 func ExtractImageURL(raw json.RawMessage) string {
 	if jsonpresence.IsAbsentOrJSONNull(raw) {

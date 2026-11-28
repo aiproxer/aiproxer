@@ -1,0 +1,23 @@
+# Disabled local single-user example. See docs/codebuddy-cli-acp-backend.md.
+server:
+  address: "127.0.0.1:18081"
+access:
+  mode: single_user
+plugins:
+  frontends:
+    - {id: openai-legacy, enabled: true}
+    - {id: anthropic, enabled: true}
+  backend_discovery:
+    enabled: true
+    paths: [/opt/AIProxer/plugins/codebuddycliacp]
+    instances:
+      codebuddy-local:
+        kind: codebuddycliacp
+        execution_env: [HOME, PATH, TMPDIR]
+  backends:
+    - id: codebuddy-local
+      kind: codebuddycliacp
+      enabled: false
+      config:
+        executable: /usr/local/bin/codebuddy
+        idle_timeout_seconds: 300

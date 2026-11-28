@@ -5,19 +5,25 @@
 set -euo pipefail
 
 if ! command -v rg >/dev/null 2>&1; then
-	echo "check-adhoc-goroutines: ripgrep (rg) not found; install rg or skip in CI where guaranteed."
-	exit 0
+	echo "check-adhoc-goroutines: ripgrep (rg) is required" >&2
+	exit 1
 fi
 
-mapfile -t hits < <(
-	rg --files-with-matches --glob '!*_test.go' '^\s+go\s' internal pkg cmd connector-support connectors 2>/dev/null | sed 's#\\#/#g' | sort -u || true
-)
+hits=()
+if matches=$(rg --files-with-matches --glob '!*_test.go' '^\s+go\s' internal pkg cmd connector-support connectors); then
+	mapfile -t hits <<< "$matches"
+elif [[ $? -ne 1 ]]; then
+	echo "check-adhoc-goroutines: source scan failed" >&2
+	exit 1
+fi
 
 # Exact-path allowlist for intentional owned workers / stream pumps only.
 # internal/core/terminalwork/app/processor.go: Start/Run/Shutdown owner, ProcessDue
 # claim fan-out, per-claim renew loop, and tick/renew ticker pumps (Phase 4.4).
 # internal/core/terminalwork/app/ambiguous_append_reconciler.go: one process-owned
 # worker draining WorkID-keyed ambiguous append ownership (task 3.6 remediation B).
+# internal/core/runtime/individual_lease_recovery.go: process-owned polling
+# loop with bounded provider calls. Close cancels calls and joins the loop.
 # internal/infra/runtimehost/shutdown.go: bounded fan-out retiring retained
 # generations concurrently so one pinned generation cannot stall unrelated drains.
 # internal/infra/runtimehost/manager.go: one-goroutine-per-replaced-generation
@@ -32,6 +38,10 @@ mapfile -t hits < <(
 # bounded context-join watcher, both stopped/joined by Service.Close.
 # internal/core/auxreq/background.go: process-owned bounded auxiliary worker
 # pool; every worker is joined by Shutdown and no per-request fallback exists.
+# internal/infra/controlplane/observers/optional_usage_queue.go: one bounded
+# append worker per queue, joined by drain; no request-owned worker.
+# internal/infra/controlplane/observers/optional_usage_loss.go:
+# One owned optional-usage loss reporter per queue, joined by the final drain fence.
 # enterprise/internal/core/billing/economic_revision_worker.go: one process-owned polling
 # worker; Start arms cancel/done and Stop cancels then joins.
 # internal/infra/runtimebundle/observation_economic_bridge.go: one
@@ -64,9 +74,14 @@ mapfile -t hits < <(
 # listener, started and closed with one SIWC authorization attempt.
 bad=()
 for f in "${hits[@]}"; do
+	f=${f//\\//}
 	case "$f" in
+	# One host-owned best-effort diagnostic in flight across reloads, with no queue.
+	internal/core/runtime/compaction_observer.go) ;;
 	internal/plugins/features/proxymemory/capture.go | internal/plugins/features/proxymemory/worker.go) ;;
-	internal/stdhttp/server.go | internal/stdhttp/generation_host.go | internal/stdhttp/admin/configreload/server.go | internal/infra/runtimehost/shutdown.go | internal/infra/runtimehost/manager.go | internal/core/stream/keepalive.go | internal/core/runtime/parallel_race.go | internal/core/runtime/executor_execute_large_body.go | internal/core/leglifecycle/coordinator.go | internal/core/runtime/lease_heartbeat.go | enterprise/internal/core/billing/handoff_retry_worker.go | internal/core/auxreq/background.go | internal/core/extensions/decision_timeout.go | internal/plugins/frontends/holdalive/wait.go | internal/infra/runtimebundle/modelcatalog_refresh_loop.go | internal/infra/runtimebundle/backend_resource_pool.go | internal/infra/geoip/service.go | connector-support/acp/transport_stdio.go | connector-support/acp/runtime_pool.go | connector-support/acp/scripted_stdio.go | connectors/codex/cmd/fake-codex-cli/main.go | internal/core/terminalwork/app/processor.go | internal/core/terminalwork/app/ambiguous_append_reconciler.go | internal/plugins/features/keepwarm/manager.go | internal/plugins/features/keepwarm/scheduler.go | internal/plugins/features/keepwarm/lifecycle.go | enterprise/internal/core/billing/post_turn_worker.go | enterprise/internal/core/billing/call_post_usage_worker.go | enterprise/internal/core/billing/call_provider_cost_worker.go | enterprise/internal/infra/billingspool/spool.go | enterprise/internal/core/billing/append_outbox.go | enterprise/internal/core/billing/economic_revision_worker.go | internal/infra/runtimebundle/observation_economic_bridge.go | cmd/aipstd/reload_signal_adapter_unix.go | pkg/aipsdk/backendplugin/host/session.go | internal/infra/backendplugins/adapter/stream.go | internal/infra/backendplugins/processhost/drain.go | internal/infra/backendplugins/processhost/launch_linux.go | internal/infra/backendplugins/processhost/launch_windows.go | pkg/aipsdk/backendplugin/server.go | pkg/aipsdk/backendplugin/forward_execute.go | pkg/aipsdk/backendplugin/forward_execute_active.go | internal/plugins/frontends/openresponses/websocket_upgrade.go | internal/plugins/frontends/openresponses/websocket_session.go | internal/plugins/frontends/openresponses/websocket_turn.go | internal/testkit/conformance/acp_connector.go | internal/testkit/conformance/connector_host.go | internal/testkit/contract/frontend/harness.go | connectors/openaichatgptplan/internal/siwc/callback.go) ;;
+	internal/infra/controlplane/observers/optional_usage_queue.go) ;;
+	internal/infra/controlplane/observers/optional_usage_loss.go) ;;
+	internal/stdhttp/server.go | internal/stdhttp/generation_host.go | internal/stdhttp/admin/configreload/server.go | internal/infra/runtimehost/shutdown.go | internal/infra/runtimehost/manager.go | internal/core/stream/keepalive.go | internal/core/runtime/parallel_race.go | internal/core/runtime/executor_execute_large_body.go | internal/core/leglifecycle/coordinator.go | internal/core/runtime/lease_heartbeat.go | enterprise/internal/core/billing/handoff_retry_worker.go | internal/core/auxreq/background.go | internal/core/extensions/decision_timeout.go | internal/plugins/frontends/holdalive/wait.go | internal/infra/runtimebundle/modelcatalog_refresh_loop.go | internal/infra/runtimebundle/backend_resource_pool.go | internal/infra/geoip/service.go | connector-support/acp/transport_stdio.go | connector-support/acp/runtime_pool.go | connector-support/acp/scripted_stdio.go | connectors/codex/cmd/fake-codex-cli/main.go | internal/core/terminalwork/app/processor.go | internal/core/terminalwork/app/ambiguous_append_reconciler.go | internal/core/runtime/individual_lease_recovery.go | internal/plugins/features/keepwarm/manager.go | internal/plugins/features/keepwarm/scheduler.go | internal/plugins/features/keepwarm/lifecycle.go | enterprise/internal/core/billing/post_turn_worker.go | enterprise/internal/core/billing/call_post_usage_worker.go | enterprise/internal/core/billing/call_provider_cost_worker.go | enterprise/internal/infra/billingspool/spool.go | enterprise/internal/core/billing/append_outbox.go | enterprise/internal/core/billing/economic_revision_worker.go | internal/infra/runtimebundle/observation_economic_bridge.go | cmd/aipstd/reload_signal_adapter_unix.go | pkg/aipsdk/backendplugin/host/session.go | internal/infra/backendplugins/adapter/stream.go | internal/infra/backendplugins/processhost/drain.go | internal/infra/backendplugins/processhost/launch_linux.go | internal/infra/backendplugins/processhost/launch_windows.go | pkg/aipsdk/backendplugin/server.go | pkg/aipsdk/backendplugin/forward_execute.go | pkg/aipsdk/backendplugin/forward_execute_active.go | internal/plugins/frontends/openresponses/websocket_upgrade.go | internal/plugins/frontends/openresponses/websocket_session.go | internal/plugins/frontends/openresponses/websocket_turn.go | internal/testkit/conformance/acp_connector.go | internal/testkit/conformance/connector_host.go | internal/testkit/contract/frontend/harness.go | connectors/openaichatgptplan/internal/siwc/callback.go) ;;
 	*) bad+=("$f") ;;
 	esac
 done

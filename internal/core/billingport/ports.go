@@ -36,6 +36,16 @@ var (
 	// existing error identity and wire classification stay valid after the
 	// carve; the message text is byte-identical to the billing definition.
 	ErrBillingStoreUnavailable = errors.New("billing: store unavailable")
+	// ErrTerminalEvidenceUnresolved classifies terminal evidence that no
+	// durable target acknowledged. It is a neutral signal so the core runtime
+	// can keep the unresolved state at warning level without importing the
+	// Enterprise terminal owner. It is not a permanent semantic conflict and a
+	// caller must not discard the evidence on it.
+	ErrTerminalEvidenceUnresolved = errors.New("billing: terminal evidence is unresolved")
+	// ErrTerminalEvidenceConflict classifies a permanent terminal-evidence
+	// identity conflict. First committed evidence must never be overwritten;
+	// the conflicting envelope is reported and never retained for retry.
+	ErrTerminalEvidenceConflict = errors.New("billing: terminal evidence conflict")
 )
 
 // TerminalUsageSink is the single runtime terminal handoff. Implementations
@@ -53,6 +63,22 @@ var (
 type TerminalUsageSink interface {
 	AppendLeg(context.Context, usageevidence.CallLegUsageRecord) error
 	AppendCall(context.Context, usageevidence.CallUsageRecord) error
+}
+
+// SendNoDispatchRecorder is the optional runtime-only carrier writer a terminal
+// sink may publish.
+//
+// It is a structural capability, exactly like DurableTerminalHandoff: a sink that
+// does not implement it keeps today's behaviour and the runtime simply writes no
+// provenance. The record it accepts is the positive runtime claim "this B-leg was
+// refused before its provider send" (usageevidence.SendNoDispatchRecord), and the
+// only in-tree caller is the runtime refusal path in
+// internal/core/runtime/billing_leg.go.
+//
+// No operator, admin or repair port exposes this method, so an operator-authored
+// synthetic never_started leg cannot mint it.
+type SendNoDispatchRecorder interface {
+	RecordSendNoDispatch(context.Context, usageevidence.SendNoDispatchRecord) (usageevidence.SendNoDispatchRecord, error)
 }
 
 // DurableTerminalHandoff is implemented by a terminal usage sink that holds

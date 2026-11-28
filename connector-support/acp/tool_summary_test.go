@@ -141,6 +141,9 @@ func TestToolSummarySink_FlushIncomplete(t *testing.T) {
 	if !strings.Contains(evs[0].Delta, "Arguments: null") {
 		t.Fatalf("flushed summary missing explicit null input: %s", evs[0].Delta)
 	}
+	if !strings.Contains(evs[0].Delta, "Status: completion not reported") || strings.Contains(evs[0].Delta, "Ended:") {
+		t.Fatalf("flushed summary implies the agent reported completion: %s", evs[0].Delta)
+	}
 
 	// Second flush should emit nothing (already flushed).
 	evs = concreteSink.FlushIncomplete()

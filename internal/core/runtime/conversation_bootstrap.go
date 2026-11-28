@@ -27,8 +27,11 @@ type InitialModelIntent struct {
 // does not know.
 type ConversationBootstrap func(context.Context, string, *aipapi.Call, func() (InitialModelIntent, error)) (string, error)
 
-func (e *Executor) initialModelIntent(raw string) (InitialModelIntent, error) {
-	sel, err := routing.CompileSelector(raw, e.SelectorAliases, e.DefaultBackend)
+func (e *Executor) initialModelIntent(ctx context.Context, raw string) (InitialModelIntent, error) {
+	if model := routing.RegistryModelIntent(ctx, raw); model != "" {
+		return InitialModelIntent{Model: model}, nil
+	}
+	sel, err := routing.CompileSelector(raw, e.routeAliases(ctx), e.DefaultBackend)
 	if err != nil {
 		return InitialModelIntent{}, err
 	}
@@ -72,7 +75,7 @@ func (e *Executor) initialModelIntent(raw string) (InitialModelIntent, error) {
 	return InitialModelIntent{Model: model}, nil
 }
 
-func (e *Executor) selectLocalAndBootstrap(ctx context.Context, ibt *identityBoundTurn, accepted *aipapi.Call) error {
+func (e *Executor) selectLocalAndBootstrap(ctx context.Context, ibt *identityBoundTurn, accepted *aipapi.Call, frontendSelector string) error {
 	ctx = ibt.projectContext(ctx)
 	selection, err := e.selectLocalTurn(ctx, *ibt.ingressCall, ibt.aLeg.ALegID, ibt.traceID)
 	if err != nil {
@@ -83,11 +86,14 @@ func (e *Executor) selectLocalAndBootstrap(ctx context.Context, ibt *identityBou
 		return nil
 	}
 	selector := accepted.Route.Selector
-	if ibt.routeAuth.active() {
+	overridden := ibt.routeAuth.active()
+	if overridden {
 		selector = ibt.routeAuth.State.Selector
 	}
+	origin := finalRouteOrigin(routing.RouteOriginFromContext(ctx), frontendSelector, selector, overridden)
+	ctx = routing.WithRouteOrigin(ctx, origin)
 	cause, err := e.ConversationBootstrap(ctx, ibt.aLeg.ALegID, accepted, func() (InitialModelIntent, error) {
-		return e.initialModelIntent(selector)
+		return e.initialModelIntent(ctx, selector)
 	})
 	if err != nil {
 		return err

@@ -597,7 +597,7 @@ func (s *anthropicManagedSSEStream) handlePayload(p anthropicSSEPayload) error {
 		s.emitFinishIfStarted("")
 	case "error":
 		s.flushUsage()
-		return fmt.Errorf("anthropic stream error: %s (%s)", p.Error.Message, p.Error.Type)
+		return errors.New("anthropic upstream stream failed")
 	}
 	return nil
 }

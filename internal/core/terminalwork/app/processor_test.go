@@ -230,11 +230,9 @@ func TestProcessor_PanicRecoversToRetry(t *testing.T) {
 	_ = reg.Register(prov)
 	seedPending(t, store, clock, sampleRec("w-panic", "sk-panic", "prov-a", sdk.WorkKindSettleRequestProvider))
 	p := newProc(t, store, reg, clock, app.Config{})
-	if err := p.ProcessDue(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	mustProcessorPanic(t, p.ProcessDue(t.Context()))
 	got, _ := store.GetByWorkID(context.Background(), "w-panic")
-	if got.State != sdk.WorkStateRetry || got.Error.Code != "outage" {
+	if got.State != sdk.WorkStateRetry || got.Error.Code != "ambiguous_commit" {
 		t.Fatalf("got %+v", got)
 	}
 }
@@ -648,8 +646,10 @@ func (s *renewFailStore) RenewClaim(ctx context.Context, cmd terminalwork.RenewC
 	return s.WorkStore.RenewClaim(ctx, cmd)
 }
 
-func TestProcessor_RenewFailureCancelsAndRetries(t *testing.T) {
+func TestProcessor_RenewFailureCancelsAndRecoversAfterTTL(t *testing.T) {
 	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
 	clock := &manualClock{t: time.Date(2026, 7, 18, 12, 0, 0, 0, time.UTC)}
 	base := openStore(t, clock)
 	store := &renewFailStore{WorkStore: base}
@@ -660,7 +660,9 @@ func TestProcessor_RenewFailureCancelsAndRetries(t *testing.T) {
 		id: "prov-a", kinds: []sdk.WorkKind{sdk.WorkKindSettleRequestProvider}, ver: "1",
 		enteredCh: entered,
 		fn: func(ctx context.Context, _ terminalwork.WorkRecord, _ string) error {
-			calls.Add(1)
+			if calls.Add(1) > 1 {
+				return nil
+			}
 			<-ctx.Done()
 			return ctx.Err()
 		},
@@ -671,27 +673,32 @@ func TestProcessor_RenewFailureCancelsAndRetries(t *testing.T) {
 	pulse := make(chan struct{})
 	p := newProc(t, store, reg, clock, app.Config{RenewPulse: pulse, ClaimLimit: 1})
 	done := make(chan error, 1)
-	go func() { done <- p.ProcessDue(context.Background()) }()
-	select {
-	case <-entered:
-	case <-time.After(2 * time.Second):
-		t.Fatal("invoke did not start")
-	}
-	pulse <- struct{}{}
+	go func() { done <- p.ProcessDue(ctx) }()
+	awaitProcessorSignal(ctx, t, entered)
+	sendProcessorPulse(ctx, t, pulse)
 	select {
 	case err := <-done:
-		if err != nil {
-			t.Fatal(err)
+		if !errors.Is(err, app.ErrClaimRenewFailed) {
+			t.Fatalf("expected classified renewal failure, got %v", err)
 		}
-	case <-time.After(2 * time.Second):
+	case <-ctx.Done():
 		t.Fatal("ProcessDue hung after renew fail")
 	}
-	got, _ := base.GetByWorkID(context.Background(), "w-rf")
-	if got.State != sdk.WorkStateRetry || got.Error.Code != "claim_renew_failed" {
-		t.Fatalf("got %+v", got)
+	assertProcessorRow(t, base, "w-rf", sdk.WorkStateClaimed, "")
+	if err := p.ProcessDue(ctx); err != nil {
+		t.Fatal(err)
 	}
 	if calls.Load() != 1 || store.renewed.Load() < 1 {
 		t.Fatalf("calls=%d renewed=%d", calls.Load(), store.renewed.Load())
+	}
+	clock.set(clock.Now().Add(time.Minute))
+	if err := p.ProcessDue(ctx); err != nil {
+		t.Fatal(err)
+	}
+	assertProcessorRow(t, base, "w-rf", sdk.WorkStateCompleted, "")
+	keys := prov.callKeys()
+	if len(keys) != 2 || keys[0] != "v1:sk-rf" || keys[0] != keys[1] {
+		t.Fatalf("TTL recovery changed idempotency key: %v", keys)
 	}
 }
 

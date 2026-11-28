@@ -234,6 +234,56 @@ func TestStagedAcceptance_FrontendToolLoop(t *testing.T) {
 	t.Run("gemini stream json", func(t *testing.T) {
 		assertGeminiLoop(t, client, base, true, "gemini stream json", `{"ok":true,"error":null}`)
 	})
+
+	t.Run("gemini opaque ID continuation", func(t *testing.T) {
+		const prompt = "gemini opaque tool ID"
+		const result = `{"result":"contents"}`
+		endpoint := base + "/v1beta/models/gemini-2.0-flash:generateContent"
+		first := postJSON(t, client, endpoint, geminiInitialWire(prompt), nil)
+		var parsed geminiBody
+		if err := json.Unmarshal([]byte(first), &parsed); err != nil {
+			t.Fatalf("%v: %s", err, first)
+		}
+		var id string
+		for _, candidate := range parsed.Candidates {
+			for _, part := range candidate.Content.Parts {
+				if part.FunctionCall.Name == "Read" {
+					id = part.FunctionCall.ID
+				}
+			}
+		}
+		if id == "" {
+			t.Fatalf("missing emitted functionCall ID: %s", first)
+		}
+		resumed := postJSON(t, client, endpoint, geminiContinuationWire(prompt, result, id), nil)
+		if text := geminiText(resumed); !strings.Contains(text, "got:"+result) {
+			t.Fatalf("explicit continuation lost the result: %s", resumed)
+		}
+	})
+
+	t.Run("gemini explicit IDs cannot use the name-only proof", func(t *testing.T) {
+		const prompt = "gemini explicit tool ID"
+		const result = `{"result":"contents"}`
+		endpoint := base + "/v1beta/models/gemini-2.0-flash:generateContent"
+		postJSON(t, client, endpoint, geminiInitialWire(prompt), nil)
+		for _, id := range []string{"gemini-call-1", "Read"} {
+			body := geminiContinuationWire(prompt, result, id)
+			body = strings.Replace(body, "{", `{"aip.internal.gemini.synthetic_tool_id_prefix.v1":"gemini-call-",`, 1)
+			status, response := doPostJSON(t, client, endpoint, body, nil)
+			if status != http.StatusBadRequest || !strings.Contains(response, "capability rejected") {
+				t.Fatalf("explicit ID %q: status=%d body=%s", id, status, response)
+			}
+		}
+		wrongRole := strings.Replace(geminiContinuationWire(prompt, result, "Read"), `"role":"model"`, `"role":"user"`, 1)
+		status, body := doPostJSON(t, client, endpoint, wrongRole, nil)
+		if status != http.StatusBadRequest || !strings.Contains(body, "capability rejected") {
+			t.Errorf("wrong-role explicit ID: status=%d body=%s", status, body)
+		}
+		response := postJSON(t, client, endpoint, geminiContinuationWire(prompt, result, ""), nil)
+		if text := geminiText(response); !strings.Contains(text, "got:"+result) {
+			t.Fatalf("explicit ID rejection consumed the parked turn: %s", response)
+		}
+	})
 }
 
 type chatCompletion struct {
@@ -346,6 +396,15 @@ func anthropicWire(stream bool, tools, messages string) string {
 
 func postJSON(t *testing.T, client *http.Client, url, body string, headers map[string]string) string {
 	t.Helper()
+	status, payload := doPostJSON(t, client, url, body, headers)
+	if status != http.StatusOK {
+		t.Fatalf("status=%d body=%s", status, payload)
+	}
+	return payload
+}
+
+func doPostJSON(t *testing.T, client *http.Client, url, body string, headers map[string]string) (int, string) {
+	t.Helper()
 	request, err := http.NewRequest(http.MethodPost, url, strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
@@ -363,10 +422,7 @@ func postJSON(t *testing.T, client *http.Client, url, body string, headers map[s
 	if err != nil {
 		t.Fatal(err)
 	}
-	if response.StatusCode != http.StatusOK {
-		t.Fatalf("status=%d body=%s", response.StatusCode, payload)
-	}
-	return string(payload)
+	return response.StatusCode, string(payload)
 }
 
 func sseEvents(t *testing.T, body string) []map[string]any {
@@ -755,9 +811,14 @@ func geminiInitialWire(prompt string) string {
 	}})
 }
 
-func geminiContinuationWire(prompt, result string) string {
+func geminiContinuationWire(prompt, result, id string) string {
 	if !json.Valid([]byte(result)) {
 		panic("result must be valid JSON")
+	}
+	call := map[string]any{"name": "Read", "args": map[string]any{"file_path": "x"}}
+	response := map[string]any{"name": "Read", "response": json.RawMessage(result)}
+	if id != "" {
+		call["id"], response["id"] = id, id
 	}
 	return geminiWire([]any{
 		map[string]any{
@@ -768,18 +829,12 @@ func geminiContinuationWire(prompt, result string) string {
 			"role": "model",
 			"parts": []any{
 				map[string]any{"text": "let me look"},
-				map[string]any{"functionCall": map[string]any{
-					"name": "Read",
-					"args": map[string]any{"file_path": "x"},
-				}},
+				map[string]any{"functionCall": call},
 			},
 		},
 		map[string]any{
-			"role": "user",
-			"parts": []any{map[string]any{"functionResponse": map[string]any{
-				"name":     "Read",
-				"response": json.RawMessage(result),
-			}}},
+			"role":  "user",
+			"parts": []any{map[string]any{"functionResponse": response}},
 		},
 	})
 }
@@ -790,6 +845,7 @@ type geminiBody struct {
 			Parts []struct {
 				Text         string `json:"text"`
 				FunctionCall struct {
+					ID   string          `json:"id"`
 					Name string          `json:"name"`
 					Args json.RawMessage `json:"args"`
 				} `json:"functionCall"`
@@ -894,7 +950,7 @@ func assertGeminiLoop(t *testing.T, client *http.Client, base string, stream boo
 		}
 	}
 
-	resumed := postJSON(t, client, base+path, geminiContinuationWire(prompt, result), nil)
+	resumed := postJSON(t, client, base+path, geminiContinuationWire(prompt, result, ""), nil)
 	want := "got:" + result
 	if stream {
 		if text := geminiStreamText(sseEvents(t, resumed)); !strings.Contains(text, want) {

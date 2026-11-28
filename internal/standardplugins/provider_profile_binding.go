@@ -1,6 +1,7 @@
 package standardplugins
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"slices"
@@ -34,6 +35,11 @@ type PreparedProviderProfiles struct {
 // applies the candidate's immutable profile binding for expanded profile rows.
 // A nil receiver means no profile rows were prepared.
 func (p *PreparedProviderProfiles) BuildBackendWithLifecycle(reg *pluginreg.Registry, factoryID, instanceID string, node yaml.Node, upstream *http.Client, deps pluginreg.BackendFactoryDeps) (pluginreg.BackendBuildResult, error) {
+	return p.BuildBackendWithLifecycleContext(context.Background(), reg, factoryID, instanceID, node, upstream, deps)
+}
+
+// BuildBackendWithLifecycleContext passes construction cancellation to discovered backends.
+func (p *PreparedProviderProfiles) BuildBackendWithLifecycleContext(ctx context.Context, reg *pluginreg.Registry, factoryID, instanceID string, node yaml.Node, upstream *http.Client, deps pluginreg.BackendFactoryDeps) (pluginreg.BackendBuildResult, error) {
 	if p != nil {
 		if profile, ok := p.bindings[instanceID]; ok {
 			if factoryID != profile.Binding.FactoryKind {
@@ -43,7 +49,7 @@ func (p *PreparedProviderProfiles) BuildBackendWithLifecycle(reg *pluginreg.Regi
 			return pluginreg.BackendBuildResult{Backend: be}, err
 		}
 	}
-	return reg.BuildBackendWithLifecycle(factoryID, instanceID, node, upstream, deps)
+	return reg.BuildBackendWithLifecycleContext(ctx, factoryID, instanceID, node, upstream, deps)
 }
 
 // Old generated markers are rejected, never interpreted as profile authority.

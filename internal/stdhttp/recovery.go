@@ -1,8 +1,6 @@
-// Package stdhttp provides HTTP server wiring; recovery middleware isolates request panics.
 package stdhttp
 
 import (
-	"context"
 	"log/slog"
 	"net/http"
 
@@ -11,22 +9,20 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/safety"
 )
 
-// internalErrorMessage is the client-safe body for pre-commit panic recovery (match frontend
-// "internal error" wire copy; do not import protocol packages from stdhttp).
 const internalErrorMessage = "internal error"
 
-// RecoveryMiddleware recovers panics from inner handlers, maps them to [safety.PanicError],
-// and returns a safe 500 when the response is not yet committed. After [http.ResponseWriter]
-// headers are committed, it logs only and does not write a second error body.
+// RecoveryMiddleware returns a safe 500 before commitment and uses [http.ErrAbortHandler]
+// after it. Client-visible errors depend on framing and how much was transmitted.
+// Hijacked connections remain handler-owned; deliberate aborts are not logged as crashes.
 func RecoveryMiddleware(log *slog.Logger, next http.Handler) http.Handler {
-	return recoveryMiddleware(log, "http_handler", "stdhttp: isolated panic in request handler", next)
+	return recoveryMiddleware(log, "http_handler", "stdhttp: isolated panic in request handler", next, false)
 }
 
-func outerRecoveryMiddleware(log *slog.Logger, next http.Handler) http.Handler {
-	return recoveryMiddleware(log, "http_outer_handler", "stdhttp: isolated panic in outer HTTP handler", next)
+func outerRecoveryMiddleware(log *slog.Logger, next http.Handler, observe bool) http.Handler {
+	return recoveryMiddleware(log, "http_outer_handler", "stdhttp: isolated panic in outer HTTP handler", next, observe)
 }
 
-func recoveryMiddleware(log *slog.Logger, operation string, isolatedLogMsg string, next http.Handler) http.Handler {
+func recoveryMiddleware(log *slog.Logger, operation string, isolatedLogMsg string, next http.Handler, observe bool) http.Handler {
 	if next == nil {
 		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			http.Error(w, internalErrorMessage, http.StatusInternalServerError)
@@ -34,25 +30,34 @@ func recoveryMiddleware(log *slog.Logger, operation string, isolatedLogMsg strin
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rr := &corehttp.ResponseStatusRecorder{ResponseWriter: w}
+		var observation *corehttp.ResponseObservation
+		if observe {
+			observation = new(corehttp.ResponseObservation)
+			r = observation.Attach(r)
+		}
 		defer func() {
 			p := recover()
-			if p == nil {
-				return
+			aborted := p == http.ErrAbortHandler
+			if p != nil && !aborted {
+				aborted = rr.Hijacked || rr.Status != 0
+				if !aborted {
+					http.Error(rr, internalErrorMessage, http.StatusInternalServerError)
+				}
+				if log != nil {
+					_ = safety.Call(safety.BoundaryHTTP, "http_recovery_diagnostics", func() error {
+						pe := safety.Capture(safety.BoundaryHTTP, operation, p)
+						attrs := diag.IsolatedCrashAttrs(r.Context(), pe, diag.CrashAttrOpts{})
+						log.LogAttrs(r.Context(), slog.LevelError, isolatedLogMsg, diag.AppendIsolatedCrashStack(attrs, pe)...)
+						return nil
+					})
+				}
 			}
-			pe := safety.Capture(safety.BoundaryHTTP, operation, p)
-			ctx := context.Background()
-			if r != nil {
-				ctx = r.Context()
+			if observation != nil {
+				observation.Finish(r.Context(), rr, aborted, log)
 			}
-			if log != nil {
-				attrs := diag.IsolatedCrashAttrs(ctx, pe, diag.CrashAttrOpts{})
-				attrs = diag.AppendIsolatedCrashStack(attrs, pe)
-				log.LogAttrs(ctx, slog.LevelError, isolatedLogMsg, attrs...)
+			if aborted {
+				panic(http.ErrAbortHandler)
 			}
-			if rr.Status != 0 {
-				return
-			}
-			http.Error(rr, internalErrorMessage, http.StatusInternalServerError)
 		}()
 		next.ServeHTTP(rr, r)
 	})

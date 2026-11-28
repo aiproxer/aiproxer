@@ -7,9 +7,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
 	"github.com/aiproxer/aiproxer/internal/core/stream"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/execerr"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/frontendpipe"
@@ -24,7 +27,7 @@ func WriteStreamSSE(ctx context.Context, w http.ResponseWriter, call *aipapi.Cal
 		model = "gpt-4o-mini"
 	}
 	opts = defaultEncodeOptions(call, opts)
-	return writeStreamSSECore(ctx, w, model, opts.ResponseID, opts.MessageID, opts.CreatedAt, opts.ExposeAipUsageExtensions, opts.namespaceTools, func(w http.ResponseWriter) {
+	return writeStreamSSECore(ctx, w, model, opts.ResponseID, opts.MessageID, opts.CreatedAt, opts.ExposeAipUsageExtensions, opts, func(w http.ResponseWriter) {
 		sessionwire.WriteResponseCarriers(w, call)
 	}, es, true)
 }
@@ -64,12 +67,13 @@ func wireWriteStreamSSEWithOptions(ctx context.Context, w http.ResponseWriter, r
 	if ts == 0 {
 		ts = time.Now().Unix()
 	}
-	return writeStreamSSECore(ctx, w, model, rid, mid, ts, opts.ExposeAipUsageExtensions, opts.namespaceTools, func(w http.ResponseWriter) {
+	return writeStreamSSECore(ctx, w, model, rid, mid, ts, opts.ExposeAipUsageExtensions, opts, func(w http.ResponseWriter) {
 		rc.WriteSessionHeaders(w)
 	}, es, false)
 }
 
-func writeStreamSSECore(ctx context.Context, w http.ResponseWriter, model, rid, mid string, ts int64, exposeExt bool, namespaceTools *namespaceToolMapping, writeCarriers func(w http.ResponseWriter), es aipapi.EventStream, closeBeforePump bool) error {
+func writeStreamSSECore(ctx context.Context, w http.ResponseWriter, model, rid, mid string, ts int64, exposeExt bool, opts EncodeOptions, writeCarriers func(w http.ResponseWriter), es aipapi.EventStream, closeBeforePump bool) error {
+	namespaceTools := opts.namespaceTools
 	// Canonical encoding owns pre-pump cleanup; wire replay retains its caller's
 	// raw-stream fallback close. Neither path adds a close after PumpSSE takes over.
 	defer func() {
@@ -102,6 +106,7 @@ func writeStreamSSECore(ctx context.Context, w http.ResponseWriter, model, rid, 
 		OutputIndex int64
 		Name        string
 		Namespace   string
+		Custom      bool
 		Args        strings.Builder
 	}
 	toolByCallID := make(map[string]*toolStream)
@@ -140,6 +145,28 @@ func writeStreamSSECore(ctx context.Context, w http.ResponseWriter, model, rid, 
 		return st, nil
 	}
 
+	closedItems := make(map[int64]any)
+	var outputMu sync.Mutex
+	recordClosedItem := func(idx int64, item any) {
+		outputMu.Lock()
+		defer outputMu.Unlock()
+		closedItems[idx] = item
+	}
+	closedOutput := func() []any {
+		outputMu.Lock()
+		defer outputMu.Unlock()
+		indices := make([]int64, 0, len(closedItems))
+		for idx := range closedItems {
+			indices = append(indices, idx)
+		}
+		slices.Sort(indices)
+		out := make([]any, 0, len(indices))
+		for _, idx := range indices {
+			out = append(out, closedItems[idx])
+		}
+		return out
+	}
+
 	createdResponse := wireResponse{
 		ID:        rid,
 		Object:    "response",
@@ -147,6 +174,12 @@ func writeStreamSSECore(ctx context.Context, w http.ResponseWriter, model, rid, 
 		Status:    "in_progress",
 		Model:     model,
 		Output:    []any{},
+	}
+	createdResponse.PreviousResponseID = opts.previousResponseID
+	releaseResponse := func() {}
+	if opts.trackResponse != nil {
+		releaseResponse = opts.trackResponse(ctx, createdResponse, closedOutput)
+		defer releaseResponse()
 	}
 	if err := stream.FlushSSEEventJSON(w, fl, "response.created", wireStreamEnvelope{
 		Type:           "response.created",
@@ -162,20 +195,9 @@ func writeStreamSSECore(ctx context.Context, w http.ResponseWriter, model, rid, 
 	}); err != nil {
 		return err
 	}
-	reasoningItemID := "rs_" + rid
-	var reasoningOutputIndex int64 = -1
-	reasoningStarted := false
-	reasoningClosed := false
-	type exactReasoningSlot struct {
-		outputIndex int64
-		item        map[string]any
-	}
-	var exactReasoningSlots []exactReasoningSlot
-	messageItemID := mid
-	var messageOutputIndex int64 = -1
-	messageStarted := false
-	messageClosed := false
-	var messageParts []streamMsgContent
+	var reasoningItemID, messageItemID string
+	var reasoningCount, messageCount int
+	var reasoningOutputIndex, messageOutputIndex int64 = -1, -1
 
 	emitExactReasoningPart := func(part *aipapi.ReasoningPart) error {
 		canon, err := canonExactResponsesReasoning(part)
@@ -243,6 +265,7 @@ func writeStreamSSECore(ctx context.Context, w http.ResponseWriter, model, rid, 
 				return err
 			}
 		}
+		recordClosedItem(idx, doneObj)
 		if err := stream.FlushSSEEventJSON(w, fl, "response.output_item.done", streamOutputItemExactReasoning{
 			Type:           "response.output_item.done",
 			SequenceNumber: nextSeq(),
@@ -251,15 +274,15 @@ func writeStreamSSECore(ctx context.Context, w http.ResponseWriter, model, rid, 
 		}); err != nil {
 			return err
 		}
-		exactReasoningSlots = append(exactReasoningSlots, exactReasoningSlot{outputIndex: idx, item: doneObj})
 		return nil
 	}
 
 	openReasoningItem := func() error {
-		if reasoningStarted {
+		if reasoningOutputIndex >= 0 {
 			return nil
 		}
-		reasoningStarted = true
+		reasoningItemID = outputRunID("rs_"+rid, reasoningCount)
+		reasoningCount++
 		reasoningOutputIndex = nextOutIdx
 		nextOutIdx++
 		if err := stream.FlushSSEEventJSON(w, fl, "response.output_item.added", streamOutputItemAddedReasoning{
@@ -291,10 +314,9 @@ func writeStreamSSECore(ctx context.Context, w http.ResponseWriter, model, rid, 
 	// handler calls this at its top; the guard makes it idempotent, so adding a
 	// new content event kind only requires calling this once at its entry.
 	closeReasoningItem := func() error {
-		if !reasoningStarted || reasoningClosed {
+		if reasoningOutputIndex < 0 {
 			return nil
 		}
-		reasoningClosed = true
 		text := fullReasoning.String()
 		if err := stream.FlushSSEEventJSON(w, fl, "response.reasoning_summary_text.done", streamReasoningSummaryTextDone{
 			Type:           "response.reasoning_summary_text.done",
@@ -316,23 +338,24 @@ func writeStreamSSECore(ctx context.Context, w http.ResponseWriter, model, rid, 
 		}); err != nil {
 			return err
 		}
+		item := streamReasoningItem{
+			Type: "reasoning", ID: reasoningItemID, Status: "completed",
+			Summary: []streamReasoningSummary{{Type: "summary_text", Text: text}},
+		}
+		idx := reasoningOutputIndex
+		recordClosedItem(idx, item)
+		reasoningOutputIndex = -1
+		fullReasoning.Reset()
 		return stream.FlushSSEEventJSON(w, fl, "response.output_item.done", streamOutputItemDoneReasoning{
-			Type:           "response.output_item.done",
-			SequenceNumber: nextSeq(),
-			OutputIndex:    reasoningOutputIndex,
-			Item: streamReasoningItem{
-				Type:    "reasoning",
-				ID:      reasoningItemID,
-				Status:  "completed",
-				Summary: []streamReasoningSummary{{Type: "summary_text", Text: text}},
-			},
+			Type: "response.output_item.done", SequenceNumber: nextSeq(), OutputIndex: idx, Item: item,
 		})
 	}
 	openMessageItem := func() error {
-		if messageStarted {
+		if messageOutputIndex >= 0 {
 			return nil
 		}
-		messageStarted = true
+		messageItemID = outputRunID(mid, messageCount)
+		messageCount++
 		messageOutputIndex = nextOutIdx
 		nextOutIdx++
 		if err := stream.FlushSSEEventJSON(w, fl, "response.output_item.added", streamOutputItemAddedMsg{
@@ -359,10 +382,9 @@ func writeStreamSSECore(ctx context.Context, w http.ResponseWriter, model, rid, 
 		return stream.FlushSSEEventJSON(w, fl, "response.content_part.added", partAdded)
 	}
 	closeMessageItem := func() error {
-		if !messageStarted || messageClosed {
+		if messageOutputIndex < 0 {
 			return nil
 		}
-		messageClosed = true
 		text := fullText.String()
 		if err := stream.FlushSSEEventJSON(w, fl, "response.output_text.done", streamOutputTextDone{
 			Type:           "response.output_text.done",
@@ -373,7 +395,7 @@ func writeStreamSSECore(ctx context.Context, w http.ResponseWriter, model, rid, 
 		}); err != nil {
 			return err
 		}
-		messageParts = []streamMsgContent{{Type: "output_text", Text: text}}
+		messageParts := []streamMsgContent{{Type: "output_text", Text: text}}
 		for _, p := range assistantMedia {
 			switch p.Kind {
 			case aipapi.PartImageRef:
@@ -391,17 +413,17 @@ func writeStreamSSECore(ctx context.Context, w http.ResponseWriter, model, rid, 
 		}); err != nil {
 			return err
 		}
+		item := streamMessageItem{
+			Type: "message", ID: messageItemID, Status: "completed",
+			Role: "assistant", Content: messageParts,
+		}
+		idx := messageOutputIndex
+		recordClosedItem(idx, item)
+		messageOutputIndex = -1
+		fullText.Reset()
+		assistantMedia = assistantMedia[:0]
 		return stream.FlushSSEEventJSON(w, fl, "response.output_item.done", streamOutputItemDoneMessage{
-			Type:           "response.output_item.done",
-			SequenceNumber: nextSeq(),
-			OutputIndex:    messageOutputIndex,
-			Item: streamMessageItem{
-				Type:    "message",
-				ID:      messageItemID,
-				Status:  "completed",
-				Role:    "assistant",
-				Content: messageParts,
-			},
+			Type: "response.output_item.done", SequenceNumber: nextSeq(), OutputIndex: idx, Item: item,
 		})
 	}
 
@@ -440,16 +462,30 @@ func writeStreamSSECore(ctx context.Context, w http.ResponseWriter, model, rid, 
 				}
 				break
 			}
+			if err := closeMessageItem(); err != nil {
+				return false, err
+			}
 			st := &toolStream{
 				CallID:      ev.ToolCallID,
 				ItemID:      fcItemID(ev.ToolCallID),
 				OutputIndex: nextOutIdx,
 				Name:        name,
 				Namespace:   namespace,
+				Custom:      ev.CustomTool,
+			}
+			if st.Custom {
+				st.ItemID = ev.ProviderToolItemID
 			}
 			nextOutIdx++
 			toolByCallID[ev.ToolCallID] = st
 			toolOrder = append(toolOrder, st)
+			if st.Custom {
+				const event = "response.output_item.added"
+				return false, stream.FlushSSEEventJSON(w, fl, event, map[string]any{
+					"type": event, "sequence_number": nextSeq(), "output_index": st.OutputIndex,
+					"item": customToolCallWireObject(st.ItemID, st.CallID, st.Name, "", "in_progress"),
+				})
+			}
 			if err := stream.FlushSSEEventJSON(w, fl, "response.output_item.added", streamOutputItemAddedFunc{
 				Type:           "response.output_item.added",
 				SequenceNumber: nextSeq(),
@@ -467,13 +503,25 @@ func writeStreamSSECore(ctx context.Context, w http.ResponseWriter, model, rid, 
 				return false, err
 			}
 		case aipapi.EventToolCallArgsDelta:
+			if toolByCallID[ev.ToolCallID] == nil {
+				if err := closeReasoningItem(); err != nil {
+					return false, err
+				}
+				if err := closeMessageItem(); err != nil {
+					return false, err
+				}
+			}
 			st, err := ensureToolStream(ev.ToolCallID)
 			if err != nil {
 				return false, err
 			}
 			st.Args.WriteString(ev.Delta)
-			if err := stream.FlushSSEEventJSON(w, fl, "response.function_call_arguments.delta", streamFuncArgsDelta{
-				Type:           "response.function_call_arguments.delta",
+			event := "response.function_call_arguments.delta"
+			if st.Custom {
+				event = "response.custom_tool_call_input.delta"
+			}
+			if err := stream.FlushSSEEventJSON(w, fl, event, streamFuncArgsDelta{
+				Type:           event,
 				SequenceNumber: nextSeq(),
 				ItemID:         st.ItemID,
 				OutputIndex:    st.OutputIndex,
@@ -507,6 +555,22 @@ func writeStreamSSECore(ctx context.Context, w http.ResponseWriter, model, rid, 
 				return false, nil
 			}
 			args := st.Args.String()
+			if st.Custom {
+				const event = "response.custom_tool_call_input.done"
+				if err := stream.FlushSSEEventJSON(w, fl, event, map[string]any{
+					"type": event, "sequence_number": nextSeq(), "item_id": st.ItemID,
+					"output_index": st.OutputIndex, "input": args,
+				}); err != nil {
+					return false, err
+				}
+				const done = "response.output_item.done"
+				item := customToolCallWireObject(st.ItemID, st.CallID, st.Name, args, "completed")
+				recordClosedItem(st.OutputIndex, item)
+				return false, stream.FlushSSEEventJSON(w, fl, done, map[string]any{
+					"type": done, "sequence_number": nextSeq(), "output_index": st.OutputIndex,
+					"item": item,
+				})
+			}
 			if err := stream.FlushSSEEventJSON(w, fl, "response.function_call_arguments.done", streamFuncArgsDone{
 				Type:           "response.function_call_arguments.done",
 				SequenceNumber: nextSeq(),
@@ -518,58 +582,41 @@ func writeStreamSSECore(ctx context.Context, w http.ResponseWriter, model, rid, 
 			}); err != nil {
 				return false, err
 			}
+			item := streamFuncItemDone{
+				Type:      "function_call",
+				ID:        st.ItemID,
+				CallID:    st.CallID,
+				Name:      st.Name,
+				Namespace: st.Namespace,
+				Arguments: args,
+				Status:    "completed",
+			}
+			recordClosedItem(st.OutputIndex, item)
 			if err := stream.FlushSSEEventJSON(w, fl, "response.output_item.done", streamOutputItemDone{
 				Type:           "response.output_item.done",
 				SequenceNumber: nextSeq(),
 				OutputIndex:    st.OutputIndex,
-				Item: streamFuncItemDone{
-					Type:      "function_call",
-					ID:        st.ItemID,
-					CallID:    st.CallID,
-					Name:      st.Name,
-					Namespace: st.Namespace,
-					Arguments: args,
-					Status:    "completed",
-				},
+				Item:           item,
 			}); err != nil {
 				return false, err
 			}
 		case aipapi.EventResponseFinished:
+			releaseResponse()
 			if err := closeReasoningItem(); err != nil {
 				return false, err
 			}
 			if err := closeMessageItem(); err != nil {
 				return false, err
 			}
-			// Build completed.output in output_index (announcement) order. The
-			// invariant is that every slot in [0, nextOutIdx) is populated exactly
-			// once: each open* closure increments nextOutIdx exactly once when it
-			// first opens an item, and every opened item (reasoning, message, tool)
-			// is placed here at its assigned index. A future code path that
-			// increments nextOutIdx without a matching assignment here would emit a
-			// zero-value {"type":""} entry on the wire, so guard any such addition.
 			out := make([]any, nextOutIdx)
-			if reasoningStarted {
-				out[reasoningOutputIndex] = streamCompletedOut{
-					Type:    "reasoning",
-					ID:      reasoningItemID,
-					Status:  "completed",
-					Summary: []streamReasoningSummary{{Type: "summary_text", Text: fullReasoning.String()}},
-				}
-			}
-			for _, slot := range exactReasoningSlots {
-				out[slot.outputIndex] = slot.item
-			}
-			if messageStarted {
-				out[messageOutputIndex] = streamCompletedOut{
-					Type:    "message",
-					ID:      messageItemID,
-					Status:  "completed",
-					Role:    "assistant",
-					Content: messageParts,
-				}
+			for idx, item := range closedItems {
+				out[idx] = item
 			}
 			for _, st := range toolOrder {
+				if st.Custom {
+					out[st.OutputIndex] = customToolCallWireObject(st.ItemID, st.CallID, st.Name, st.Args.String(), "completed")
+					continue
+				}
 				out[st.OutputIndex] = streamCompletedOut{
 					Type:      "function_call",
 					ID:        st.ItemID,
@@ -603,6 +650,7 @@ func writeStreamSSECore(ctx context.Context, w http.ResponseWriter, model, rid, 
 				completed.Response.Status = "incomplete"
 				completed.Response.IncompleteDetails = &wireIncomplete{Reason: "content_filter"}
 			}
+			opts.finishContinuation(ctx, &completed.Response)
 			if err := stream.FlushSSEEventJSON(w, fl, completed.Type, completed); err != nil {
 				return false, err
 			}
@@ -612,6 +660,9 @@ func writeStreamSSECore(ctx context.Context, w http.ResponseWriter, model, rid, 
 			fl.Flush()
 			return true, nil
 		case aipapi.EventReasoningDelta:
+			if err := closeMessageItem(); err != nil {
+				return false, err
+			}
 			if err := openReasoningItem(); err != nil {
 				return false, err
 			}
@@ -627,6 +678,9 @@ func writeStreamSSECore(ctx context.Context, w http.ResponseWriter, model, rid, 
 				return false, err
 			}
 		case aipapi.EventReasoningPart:
+			if err := closeMessageItem(); err != nil {
+				return false, err
+			}
 			if err := closeReasoningItem(); err != nil {
 				return false, err
 			}
@@ -637,6 +691,10 @@ func writeStreamSSECore(ctx context.Context, w http.ResponseWriter, model, rid, 
 		}
 		return false, nil
 	}, func(err error) error {
+		releaseResponse()
+		if errors.Is(err, leglifecycle.ErrALegCanceled) {
+			return nil
+		}
 		failure := responseStreamFailure(execerr.ClassifyExecute(err))
 		failed := createdResponse
 		failed.Status = "failed"

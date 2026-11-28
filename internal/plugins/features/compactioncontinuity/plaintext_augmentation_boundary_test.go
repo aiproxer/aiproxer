@@ -142,13 +142,15 @@ func TestPlaintextAugmentationBoundary_reusesSameRevisionAtDistinctBoundaries(t 
 	plugin, parent, background := openFixture(t)
 	seedPlaintextBoundaryState(t, parent)
 	for i, boundary := range []string{"boundary-1", "boundary-2"} {
+		meta := openMeta()
+		meta.TraceID += "-" + boundary
 		event := aipapi.Event{Kind: aipapi.EventItem, Item: &aipapi.Item{
 			Kind:       aipapi.ItemKindCompaction,
 			Compaction: &aipapi.CompactionItem{EncryptedContent: "ciphertext", Opaque: json.RawMessage(`{"native":true}`)},
 		}}
 		if err := plugin.BeforeResponseRelease(context.Background(), &event,
 			compaction.ResponsePreview{Kind: compaction.PreviewCompletionCandidate, TransactionID: boundary},
-			openMeta(), compaction.Services{BackgroundAux: background}); err != nil {
+			meta, compaction.Services{BackgroundAux: background}); err != nil {
 			t.Fatal(err)
 		}
 		if parent.state.PendingInjection == nil || parent.state.PendingInjection.BoundaryKey != boundary || parent.state.PendingInjection.CapsuleRevision != 1 {
@@ -158,10 +160,9 @@ func TestPlaintextAugmentationBoundary_reusesSameRevisionAtDistinctBoundaries(t 
 		call := openCall()
 		if err := plugin.BeforeRequest(context.Background(), &call,
 			compaction.RequestPreview{Kind: compaction.PreviewCompletionCandidate, BoundaryFingerprint: boundary},
-			openMeta(), compaction.Services{}); err != nil {
+			meta, compaction.Services{}); err != nil {
 			t.Fatal(err)
 		}
-		meta := openMeta()
 		meta.TransactionID = boundary
 		if err := plugin.AfterResponseRelease(context.Background(), aipapi.Event{Kind: aipapi.EventResponseFinished}, meta, compaction.Services{}); err != nil {
 			t.Fatal(err)

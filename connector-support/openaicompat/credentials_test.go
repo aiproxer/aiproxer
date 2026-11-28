@@ -20,6 +20,20 @@ func slotBundle(values map[string]string) backendplugin.SecretBundle {
 	return bundle
 }
 
+func TestHTTPErrorDoesNotRenderProviderFields(t *testing.T) {
+	t.Parallel()
+	err := &openaicompat.HTTPError{
+		Status: 429, RetryAfter: "90",
+		Code: "synthetic-private-code", Message: "synthetic-private-provider-text",
+	}
+	if got := err.Error(); got != "openaicompat: http 429" {
+		t.Fatal("expected an HTTP status summary without provider fields")
+	}
+	if got, retryAfter := openaicompat.ClassifyKeyError(err); got != credpool.FailureRateLimited || retryAfter != "90" {
+		t.Fatal("expected typed rate-limit classification with Retry-After")
+	}
+}
+
 func TestDecodeAPIKeySlots_OrderedSecrets(t *testing.T) {
 	t.Parallel()
 	keys, err := openaicompat.DecodeAPIKeySlots(slotBundle(map[string]string{

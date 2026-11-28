@@ -56,6 +56,7 @@ func TestSpecBundle_standardBundleIDInventory(t *testing.T) {
 		"codex-client-compat",
 		"compaction-continuity",
 		"downstream-cache-affinity",
+		"edit-precision",
 		"interleaved-thinking",
 		"keepwarm",
 		"model-system-prompt",

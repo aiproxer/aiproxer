@@ -39,7 +39,7 @@ func settingsContextUp(ctx context.Context, db *bun.DB) error {
 	// transaction, so the statements are wrapped here: a failure part-way
 	// leaves the table and the migration history unchanged and retryable
 	// instead of a half-added column set.
-	return db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+	return runInTx(ctx, db, nil, "proxy_memory_settings_context_migration", func(ctx context.Context, tx bun.Conn) error {
 		for _, stmt := range settingsContextDDL() {
 			if _, err := tx.ExecContext(ctx, stmt); err != nil {
 				return fmt.Errorf("proxy memory settings context migration: %w", err)

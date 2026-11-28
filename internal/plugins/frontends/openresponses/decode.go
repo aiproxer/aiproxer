@@ -15,6 +15,7 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/routeselect"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/sessionwire"
+	"github.com/aiproxer/aiproxer/internal/plugins/protocols/appmetadata"
 	proto "github.com/aiproxer/aiproxer/internal/plugins/protocols/openresponses"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
@@ -45,9 +46,10 @@ type DecodedCompact struct {
 	RouteSelector string
 	// RouteOrigin names why the route was chosen: the client named it, or the
 	// proxy chose its default route.
-	RouteOrigin  routing.RouteOrigin
-	Model        string
-	AuthDecision sdkauth.Decision
+	RouteOrigin   routing.RouteOrigin
+	ModelFallback routing.ModelFallback
+	Model         string
+	AuthDecision  sdkauth.Decision
 }
 
 // DecodeCreateOptions supplies context and dependencies for authenticating and decoding a create request.
@@ -75,6 +77,8 @@ type DecodedCreate struct {
 	// proxy chose its default route, or the route stays absent for a
 	// continuation to restore from its parent lineage.
 	RouteOrigin        routing.RouteOrigin
+	ModelFallback      routing.ModelFallback
+	registryModelRoute routing.ResolvedRoute
 	Model              string
 	PreviousResponseID string
 	Store              bool
@@ -117,7 +121,7 @@ func AuthenticateAndDecodeCreate(ctx context.Context, body []byte, opts DecodeCr
 		return nil, err
 	}
 
-	decoded, err := decodeCreateBody(decodeBody, opts, createDecodeHTTP, stream)
+	decoded, err := decodeCreateBody(ctx, decodeBody, opts, createDecodeHTTP, stream)
 	if err != nil {
 		return nil, err
 	}
@@ -153,7 +157,7 @@ func authenticateDecode(ctx context.Context, auth Authorizer, method, path, remo
 
 // decodeCreateBody maps a create payload (stream control already stripped for HTTP,
 // envelope type already stripped for WebSocket) onto the shared canonical create call.
-func decodeCreateBody(body []byte, opts DecodeCreateOptions, kind createDecodeKind, stream bool) (*DecodedCreate, error) {
+func decodeCreateBody(ctx context.Context, body []byte, opts DecodeCreateOptions, kind createDecodeKind, stream bool) (*DecodedCreate, error) {
 	limits := opts.Limits
 	if limits == (proto.Limits{}) {
 		limits = proto.DefaultLimits()
@@ -179,7 +183,7 @@ func decodeCreateBody(body []byte, opts DecodeCreateOptions, kind createDecodeKi
 		return nil, fmt.Errorf("%w: model is required when previous_response_id is absent", proto.ErrDecodeFailed)
 	}
 	clientModel := modelStr
-	route, routeErr := resolveRouteSelector(modelStr, opts.RouteSelector, opts.RoutePrefixes, opts.DefaultRouteSelector)
+	route, routeErr := resolveRouteSelector(ctx, modelStr, opts.RouteSelector, opts.RoutePrefixes, opts.DefaultRouteSelector)
 	if routeErr != nil {
 		return nil, fmt.Errorf("%w: %w", proto.ErrDecodeFailed, routeErr)
 	}
@@ -218,10 +222,11 @@ func decodeCreateBody(body []byte, opts DecodeCreateOptions, kind createDecodeKi
 	if err != nil {
 		return nil, fmt.Errorf("%w: metadata: %w", proto.ErrDecodeFailed, err)
 	}
-	canonicalCall.Session.Metadata = metadata
+	canonicalCall.Session.Metadata = appmetadata.Filter(metadata)
 	if opts.Headers != nil {
 		canonicalCall.Invocation.ClientUserAgent = strings.TrimSpace(opts.Headers.Get("User-Agent"))
-		sessionwire.ApplyAuthoritativeHeaders(&canonicalCall.Session, opts.Headers)
+		names := opts.HTTPHeaders.OrDefault()
+		sessionwire.ApplyAuthoritativeHeadersNamed(&canonicalCall.Session, opts.Headers, names.SessionID, names.ResumeToken)
 	}
 	if err := sessionwire.ApplyWorkspaceHint(&canonicalCall, opts.Headers, opts.HTTPHeaders); err != nil {
 		return nil, fmt.Errorf("%w: %w", proto.ErrDecodeFailed, err)
@@ -237,6 +242,8 @@ func decodeCreateBody(body []byte, opts DecodeCreateOptions, kind createDecodeKi
 		Stream:             stream || kind == createDecodeWebSocket,
 		RouteSelector:      modelStr,
 		RouteOrigin:        route.Origin,
+		ModelFallback:      route.ModelFallback,
+		registryModelRoute: route,
 		Model:              clientModel,
 		PreviousResponseID: prevID,
 		Store:              store,
@@ -379,9 +386,6 @@ func decodeMetadata(raw json.RawMessage) (map[string]string, error) {
 	if err := json.Unmarshal(raw, &metadata); err != nil {
 		return nil, err
 	}
-	if err := sessionwire.ValidateMetadata(metadata); err != nil {
-		return nil, err
-	}
 	return metadata, nil
 }
 
@@ -400,13 +404,13 @@ type unsupportedControl struct {
 // item, so it forwards instead of being rejected. Metadata is deliberately
 // excluded: it maps to Call.Session.Metadata end-to-end.
 var createUnsupportedControls = []unsupportedControl{
-	{"include", func(p *proto.WireResponseParam) bool { return p.Include != nil }},
+	{"include", func(p *proto.WireResponseParam) bool { return len(p.Include) > 0 }},
 	{"presence_penalty", func(p *proto.WireResponseParam) bool { return p.PresencePenalty != nil }},
 	{"frequency_penalty", func(p *proto.WireResponseParam) bool { return p.FrequencyPenalty != nil }},
 	{"stream_options", func(p *proto.WireResponseParam) bool { return isPresentNonNullJSON(p.StreamOptions) }},
 	{"top_logprobs", func(p *proto.WireResponseParam) bool { return p.TopLogprobs != nil }},
 	{"text", func(p *proto.WireResponseParam) bool { return !supportedTextFormat(p.Text) }},
-	{"truncation", func(p *proto.WireResponseParam) bool { return p.Truncation != nil }},
+	{"truncation", func(p *proto.WireResponseParam) bool { return p.Truncation != nil && *p.Truncation != "disabled" }},
 	{"service_tier", func(p *proto.WireResponseParam) bool { return p.ServiceTier != nil }},
 	{"safety_identifier", func(p *proto.WireResponseParam) bool { return p.SafetyIdentifier != nil }},
 	{"prompt_cache_key", func(p *proto.WireResponseParam) bool { return p.PromptCacheKey != nil }},
@@ -485,20 +489,20 @@ func rejectUnsupportedControls(wire *proto.WireResponseParam, controls []unsuppo
 // resolveRouteSelector resolves the route of one request and the origin that
 // produced it: the client named it, the proxy chose its default route, or the
 // route stays absent for a continuation to restore from its parent lineage.
-func resolveRouteSelector(model, explicit string, prefixes []string, defaultRoute string) (routing.ResolvedRoute, error) {
+func resolveRouteSelector(ctx context.Context, model, explicit string, prefixes []string, defaultRoute string) (routing.ResolvedRoute, error) {
 	if selector := strings.TrimSpace(explicit); selector != "" {
 		if len(prefixes) > 0 && routeselect.NewPrefixSet(prefixes).InlineOrDefault(selector, "") == "" {
 			return routing.ResolvedRoute{}, fmt.Errorf("route selector %q is not allowed by configured route prefixes", selector)
 		}
 		return routing.ExplicitRoute(selector), nil
 	}
-	if len(prefixes) == 0 {
+	if len(prefixes) == 0 && !routing.HasNamedModelPolicy(ctx) {
 		return routing.ExplicitRoute(model), nil
 	}
 	if strings.TrimSpace(model) == "" {
 		return routing.ResolvedRoute{}, nil
 	}
-	return routeselect.NewPrefixSet(prefixes).ResolveInlineOrDefault(model, defaultRoute), nil
+	return routeselect.NewPrefixSet(prefixes).ResolveNamedModel(ctx, model, defaultRoute), nil
 }
 
 func isCompactPath(path string) bool {
@@ -574,7 +578,7 @@ func AuthenticateAndDecodeCompact(ctx context.Context, body []byte, opts DecodeC
 	// 5. Resolve route selector, validating explicit transport overrides against
 	// the same prefix allowlist as body model selectors.
 	var routeErr error
-	route, routeErr := resolveRouteSelector(modelStr, opts.RouteSelector, opts.RoutePrefixes, opts.DefaultRouteSelector)
+	route, routeErr := resolveRouteSelector(ctx, modelStr, opts.RouteSelector, opts.RoutePrefixes, opts.DefaultRouteSelector)
 	if routeErr != nil {
 		return nil, fmt.Errorf("%w: %w", proto.ErrDecodeFailed, routeErr)
 	}
@@ -602,7 +606,8 @@ func AuthenticateAndDecodeCompact(ctx context.Context, body []byte, opts DecodeC
 	}
 	if opts.Headers != nil {
 		canonicalCall.Invocation.ClientUserAgent = strings.TrimSpace(opts.Headers.Get("User-Agent"))
-		sessionwire.ApplyAuthoritativeHeaders(&canonicalCall.Session, opts.Headers)
+		names := opts.HTTPHeaders.OrDefault()
+		sessionwire.ApplyAuthoritativeHeadersNamed(&canonicalCall.Session, opts.Headers, names.SessionID, names.ResumeToken)
 	}
 	if err := sessionwire.ApplyWorkspaceHint(&canonicalCall, opts.Headers, opts.HTTPHeaders); err != nil {
 		return nil, fmt.Errorf("%w: %w", proto.ErrDecodeFailed, err)
@@ -624,6 +629,7 @@ func AuthenticateAndDecodeCompact(ctx context.Context, body []byte, opts DecodeC
 		Requirements:  requirements,
 		RouteSelector: modelStr,
 		RouteOrigin:   route.Origin,
+		ModelFallback: route.ModelFallback,
 		Model:         clientModel,
 		AuthDecision:  decision,
 	}, nil

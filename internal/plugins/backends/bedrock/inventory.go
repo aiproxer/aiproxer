@@ -11,6 +11,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	bedrockapi "github.com/aws/aws-sdk-go-v2/service/bedrock"
 
+	"github.com/aiproxer/aiproxer/internal/infra/diagredact"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/modelinventory"
 )
 
@@ -66,7 +67,7 @@ func (p foundationModelsProvider) LoadModels(ctx context.Context) (modelinventor
 	}
 	out, err := p.client.ListFoundationModels(ctx, &bedrockapi.ListFoundationModelsInput{})
 	if err != nil {
-		return modelinventory.Snapshot{}, fmt.Errorf("bedrock model inventory: ListFoundationModels: %w", err)
+		return modelinventory.Snapshot{}, diagredact.WithSafeMessage(err, "bedrock: list foundation models failed")
 	}
 	models := make([]modelinventory.Model, 0, len(out.ModelSummaries))
 	for _, row := range out.ModelSummaries {

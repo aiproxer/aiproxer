@@ -264,7 +264,7 @@ func (s *GRPCServer) ListModels(ctx context.Context, req *backendpluginv1.ListMo
 	defer release()
 	out, err := inst.ListModels(ctx, req.GetMaxModels())
 	if err != nil {
-		return nil, err
+		return nil, connectorRPCError(err, "connector list models failed")
 	}
 	return ListModelsResponseToProto(out), nil
 }
@@ -398,7 +398,20 @@ func (s *GRPCServer) Execute(stream backendpluginv1.BackendPlugin_ExecuteServer)
 		return status.Error(codes.FailedPrecondition, err.Error())
 	}
 	adapter := &grpcExecuteStream{ctx: stream.Context(), stream: stream, pending: &frame, negotiation: neg}
-	return inst.Execute(adapter)
+	return connectorRPCError(inst.Execute(adapter), "connector execution failed")
+}
+
+// connectorRPCError preserves gRPC's status classification without sending the
+// connector's original message or arbitrary status details.
+func connectorRPCError(err error, message string) error {
+	if err == nil {
+		return nil
+	}
+	st, ok := status.FromError(err)
+	if !ok {
+		st = status.FromContextError(err)
+	}
+	return status.Error(st.Code(), message)
 }
 
 // Health returns serving status.

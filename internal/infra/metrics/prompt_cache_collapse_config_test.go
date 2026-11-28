@@ -45,12 +45,12 @@ func TestPromptCacheCollapse_SettingsHonored(t *testing.T) {
 	t.Run("custom ratios reshape bands", func(t *testing.T) {
 		d, reg := newDetector(PromptCacheCollapseSettings{HealthyRatio: 0.9, ColdRatio: 0.5, ConsecutiveCold: 1})
 		// 0.6 hit is neither healthy (>=0.9) nor cold (<=0.5): must not arm or trip.
-		observeCache(t, d, ev("s", "mid", 4000, 6000))
+		observeCache(t, d, ev("s", "mid", 10000, 6000))
 		observeCache(t, d, ev("s", "c0", 8000, 0))
 		if got := collapseCount(t, reg); got != 0 {
 			t.Fatalf("trips=%v want 0 without prior healthy", got)
 		}
-		observeCache(t, d, ev("s", "warm", 1000, 9000))
+		observeCache(t, d, ev("s", "warm", 10000, 9000))
 		observeCache(t, d, ev("s", "c1", 8000, 0))
 		if got := collapseCount(t, reg); got != 1 {
 			t.Fatalf("trips=%v want 1", got)

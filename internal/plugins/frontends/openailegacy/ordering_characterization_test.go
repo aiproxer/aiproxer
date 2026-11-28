@@ -47,6 +47,18 @@ func (e *orderingRouteExec) CancelALeg(context.Context, aipapi.ALegCancelRequest
 
 func (e *orderingRouteExec) WallClock() func() time.Time { return nil }
 
+func TestOpenAILegacy_ConflictingOutputCapsNeverExecute(t *testing.T) {
+	exec := &orderingRouteExec{}
+	h := &openailegacy.Handler{Exec: exec, DefaultRouteSelector: "openai:gpt-6.2-astra"}
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"gpt-6.2-astra","messages":[{"role":"user","content":"hi"}],"max_tokens":64,"max_completion_tokens":32}`))
+	req.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if exec.called || rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "max_tokens and max_completion_tokens") {
+		t.Fatalf("executed=%t, status=%d, response=%s", exec.called, rr.Code, rr.Body.String())
+	}
+}
+
 func TestOpenAILegacy_OrderingMethodPathBodyAdmissionPreflightPrecedence(t *testing.T) {
 	t.Parallel()
 

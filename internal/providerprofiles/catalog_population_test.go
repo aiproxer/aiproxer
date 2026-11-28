@@ -2105,6 +2105,7 @@ var dedicatedBackendAndConnectorIDs = map[string]bool{
 	"commandcode-openai":      true,
 	"cursorcliacp":            true,
 	"geminicliacp":            true,
+	"codebuddycliacp":         true,
 	"huggingface":             true,
 	"llamacpp":                true,
 	"lmstudio":                true,

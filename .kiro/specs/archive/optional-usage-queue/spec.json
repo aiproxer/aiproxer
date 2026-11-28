@@ -1,0 +1,23 @@
+{
+  "feature_name": "optional-usage-queue",
+  "created_at": "2026-11-26T17:50:23Z",
+  "updated_at": "2026-11-28T14:29:29Z",
+  "language": "en",
+  "phase": "completed",
+  "approvals": {
+    "requirements": {
+      "generated": true,
+      "approved": true
+    },
+    "design": {
+      "generated": true,
+      "approved": true
+    },
+    "tasks": {
+      "generated": true,
+      "approved": true
+    }
+  },
+  "ready_for_implementation": false,
+  "completed": true
+}

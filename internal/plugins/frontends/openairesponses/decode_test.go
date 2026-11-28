@@ -2,6 +2,7 @@ package openairesponses_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -71,6 +72,35 @@ func TestDecodeCreate_textNonStream(t *testing.T) {
 	}
 }
 
+func TestDecodeCreate_ContinuationControls(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, fields, wantError string
+	}{
+		{"omitted", "", ""},
+		{"null", `,"previous_response_id":null,"store":null,"truncation":null`, ""},
+		{"stateless", `,"store":false,"truncation":"disabled"`, ""},
+		{"continuation", `,"previous_response_id":"resp_prev"`, "previous_response_id"},
+		{"empty response ID", `,"previous_response_id":""`, "previous_response_id"},
+		{"storage", `,"store":true`, "store"},
+		{"automatic truncation", `,"truncation":"auto"`, ""},
+		{"invalid truncation", `,"truncation":"unknown"`, "truncation"},
+		{"invalid store type", `,"store":"false"`, "store"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := []byte(`{"model":"m","input":"hi"` + tc.fields + `}`)
+			d, err := openairesponses.DecodeCreateRequest(body, openairesponses.DecodeOptions{RouteSelector: "stub:m"})
+			if tc.wantError == "" {
+				if err != nil || d == nil {
+					t.Fatalf("expected successful decode, got %v", err)
+				}
+			} else if d != nil || err == nil || !strings.Contains(err.Error(), tc.wantError) {
+				t.Fatalf("expected decode to reject %s, got decoded=%t, err=%v", tc.wantError, d != nil, err)
+			}
+		})
+	}
+}
+
 func TestDecodeCreate_PromptCacheKey(t *testing.T) {
 	for _, tc := range []struct {
 		raw, want string
@@ -119,6 +149,46 @@ func TestDecodeCreate_nestedTextVerbosityBecomesCanonicalAndPreservesSiblings(t 
 	bad := []byte(`{"model":"gpt-4o-mini","input":"hi","text":{"verbosity":"extreme"}}`)
 	if _, err := openairesponses.DecodeCreateRequest(bad, openairesponses.DecodeOptions{RouteSelector: "stub:gpt-4o-mini"}); err == nil {
 		t.Fatal("expected invalid verbosity error")
+	}
+}
+
+func TestDecodeCreate_ReasoningEffortPreservesOpaqueConfig(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, config, effort string
+	}{
+		{name: "absent"},
+		{name: "null config", config: "null"},
+		{name: "null effort", config: `{"effort":null,"summary":"auto"}`},
+		{name: "summary alone", config: `{"summary":"detailed"}`},
+		{name: "documented effort", config: `{"effort":"low","summary":"auto"}`, effort: "low"},
+		{name: "provider-specific effort stays opaque", config: `{"effort":"provider-specific"}`},
+		{name: "padded effort stays opaque", config: `{"effort":" low "}`},
+		{name: "newest documented effort", config: `{"effort":"max"}`, effort: "max"},
+		{name: "non-string effort stays opaque", config: `{"effort":3}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			reasoning := ""
+			if tc.config != "" {
+				reasoning = `,"reasoning":` + tc.config
+			}
+			body := fmt.Appendf(nil, `{"model":"model","input":"test"%s}`, reasoning)
+			decoded, err := openairesponses.DecodeCreateRequest(body, openairesponses.DecodeOptions{RouteSelector: "stub:model"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := decoded.Call.Options.ReasoningEffort; got != tc.effort {
+				t.Errorf("effort = %q, want %q", got, tc.effort)
+			}
+			wantOpaque := tc.config
+			if wantOpaque == "null" {
+				wantOpaque = ""
+			}
+			if got := string(decoded.Call.Extensions[openrouterwire.ExtReasoning]); got != wantOpaque {
+				t.Errorf("opaque reasoning = %q, want %q", got, wantOpaque)
+			}
+		})
 	}
 }
 

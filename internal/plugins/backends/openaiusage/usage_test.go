@@ -127,17 +127,6 @@ func TestChatUsageEvent_explicitZeroProviderCost(t *testing.T) {
 	}
 }
 
-func TestProviderCostNanoUnits_roundsRationalExactly(t *testing.T) {
-	t.Parallel()
-	nano, ok := providerCostNanoUnits("0.0000000015")
-	if !ok {
-		t.Fatal("providerCostNanoUnits returned !ok")
-	}
-	if nano != 2 {
-		t.Fatalf("nano = %d, want 2", nano)
-	}
-}
-
 func TestChatUsageEvent_ignoresMalformedCacheWriteExtension(t *testing.T) {
 	t.Parallel()
 	for _, raw := range []string{
@@ -209,12 +198,5 @@ func TestUsageEvent_RejectsNegativeProviderCounters(t *testing.T) {
 	ev = ResponsesUsageEvent(responsesUsage)
 	if ev.UsagePresence.OutputTokens || ev.UsagePresence.TotalTokens || ev.OutputTokens != 0 || ev.TotalTokens != 0 {
 		t.Fatalf("negative response counts became present: %+v", ev)
-	}
-}
-
-func TestProviderCostNanoUnits_RejectsOverflow(t *testing.T) {
-	t.Parallel()
-	if _, ok := providerCostNanoUnits("1e100"); ok {
-		t.Fatal("overflow provider cost accepted")
 	}
 }

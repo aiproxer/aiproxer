@@ -304,11 +304,7 @@ func TestClassifyExecuteError_PermissionDeniedTerminalKeepsClass(t *testing.T) {
 	}
 }
 
-// TestClassifiedError_PermissionDeniedKeepsCurrentWhenRetryableOrCommitted pins
-// the two shapes the 403 bridge must not touch: a retryable pre-output failure
-// keeps its recoverable class, and a post-output failure keeps the internal
-// error shape.
-func TestClassifiedError_PermissionDeniedKeepsCurrentWhenRetryableOrCommitted(t *testing.T) {
+func TestClassifiedError_PermissionDeniedDoesNotRewriteAttemptAfterOutput(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		name      string
@@ -335,7 +331,11 @@ func TestClassifiedError_PermissionDeniedKeepsCurrentWhenRetryableOrCommitted(t 
 				t.Fatalf("IsRecoverablePreOutput=%v want %v", got, tc.retryable)
 			}
 			out := execerr.ClassifyExecute(tc.err)
-			if out.Kind != execerr.KindInternalError || out.Status != http.StatusInternalServerError || out.Message != execerr.InternalWireMessage {
+			if tc.err.OutputCommitted {
+				if out.Kind != execerr.KindClientReject || out.Status != http.StatusForbidden || out.Message != "backend permission denied" {
+					t.Fatalf("outcome=%+v, want a sanitized permission denial", out)
+				}
+			} else if out.Kind != execerr.KindInternalError || out.Status != http.StatusInternalServerError || out.Message != execerr.InternalWireMessage {
 				t.Fatalf("outcome=%+v, want the unchanged internal error shape", out)
 			}
 		})

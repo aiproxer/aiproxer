@@ -318,7 +318,12 @@ func cleanup(ctx context.Context, path, branch string, pr int, apply, discardInd
 		return errors.New("no unique delivered paths found; explicit review required")
 	}
 	if _, err := query(ctx, repo, args...); err != nil {
-		return errors.New("unique changed paths do not match the delivered merge")
+		// Main may have changed a different hunk in a task-owned path.
+		expected, mergeErr := query(ctx, repo, "git", "merge-tree", "--write-tree", state.Merge+"^", state.Head)
+		delivered, treeErr := query(ctx, repo, "git", "rev-parse", state.Merge+"^{tree}")
+		if mergeErr != nil || treeErr != nil || strings.TrimSpace(expected) != strings.TrimSpace(delivered) {
+			return errors.New("unique changed paths do not match the delivered merge")
+		}
 	}
 	if err := json.NewEncoder(os.Stdout).Encode(state); err != nil {
 		return err

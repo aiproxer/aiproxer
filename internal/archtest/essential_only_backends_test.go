@@ -63,7 +63,7 @@ func TestDynamic_NoOptionalKindNamesInGenericPluginreg(t *testing.T) {
 		`"openrouter"`, `"opencode"`, `"opencode-go"`, `"opencode-zen"`,
 		`"openai-codex"`, `"openai-codex-app-server"`, `"ollama"`, `"cursorcliacp"`,
 		`"huggingface"`, `"llamacpp"`, `"lmstudio"`, `"nvidia"`, `"vllm"`,
-		`"geminicliacp"`, `"agycliacp"`, `"acp"`,
+		`"geminicliacp"`, `"agycliacp"`, `"acp"`, `"codebuddycliacp"`,
 	}
 	for _, ent := range ents {
 		if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".go") || strings.HasSuffix(ent.Name(), "_test.go") {

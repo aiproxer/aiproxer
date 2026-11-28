@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 
 	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
 	coremetering "github.com/aiproxer/aiproxer/internal/core/metering"
 	"github.com/aiproxer/aiproxer/internal/core/stream"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/openaiusage"
+	"github.com/aiproxer/aiproxer/internal/plugins/backends/provideranswer"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/packages/ssestream"
@@ -35,6 +37,7 @@ type chatStream struct {
 	closed          bool
 	activeTools     map[int64]string
 	activeToolOrder []int64
+	customTools     customToolProjection
 	// outputLimit records that the upstream ended the turn on the OpenAI
 	// output-token-limit lexeme; it is applied to the terminal event.
 	outputLimit bool
@@ -64,14 +67,23 @@ func (s *chatStream) terminalEvent() aipapi.Event {
 }
 
 func NewChatStream(s *ssestream.Stream[openai.ChatCompletionChunk], maxPending int) aipapi.ManagedEventStream {
+	return newChatStream(s, maxPending, nil)
+}
+
+func newChatStream(s *ssestream.Stream[openai.ChatCompletionChunk], maxPending int, customTools map[string]struct{}) aipapi.ManagedEventStream {
 	if s == nil {
 		return aipapi.NewFixedEventStream(nil)
 	}
 	return &chatStream{
 		sdk:                    s,
 		pending:                stream.NewPendingEventQueue(maxPending),
+		customTools:            newCustomToolProjection(customTools, maxPending),
 		ProviderEvidenceBuffer: coremetering.NewProviderEvidenceBuffer(),
 	}
+}
+
+func (s *chatStream) push(ev aipapi.Event) error {
+	return s.customTools.push(ev, s.pending.Push)
 }
 
 func (s *chatStream) Recv(ctx context.Context) (aipapi.Event, error) {
@@ -101,7 +113,7 @@ func (s *chatStream) Recv(ctx context.Context) (aipapi.Event, error) {
 			}
 			if err := s.sdk.Err(); err != nil {
 				s.mu.Unlock()
-				return aipapi.Event{}, fmt.Errorf("openai-legacy: recv stream: %w", err)
+				return aipapi.Event{}, fmt.Errorf("openai-legacy: recv stream: %w", provideranswer.FromOpenAISDK(err))
 			}
 			if s.terminalEmitted {
 				s.mu.Unlock()
@@ -112,7 +124,7 @@ func (s *chatStream) Recv(ctx context.Context) (aipapi.Event, error) {
 				return aipapi.Event{}, io.EOF
 			}
 			s.terminalEmitted = true
-			if err := s.pending.Push(s.terminalEvent()); err != nil {
+			if err := s.push(s.terminalEvent()); err != nil {
 				s.mu.Unlock()
 				return aipapi.Event{}, err
 			}
@@ -136,7 +148,7 @@ func (s *chatStream) Recv(ctx context.Context) (aipapi.Event, error) {
 func (s *chatStream) handleChunk(ch openai.ChatCompletionChunk) error {
 	if !s.sawResp {
 		s.sawResp = true
-		if err := s.pending.Push(aipapi.Event{Kind: aipapi.EventResponseStarted}); err != nil {
+		if err := s.push(aipapi.Event{Kind: aipapi.EventResponseStarted}); err != nil {
 			return err
 		}
 	}
@@ -145,7 +157,7 @@ func (s *chatStream) handleChunk(ch openai.ChatCompletionChunk) error {
 		d := choice.Delta
 		if d.Role != "" && !s.sawMsg {
 			s.sawMsg = true
-			if err := s.pending.Push(aipapi.Event{Kind: aipapi.EventMessageStarted}); err != nil {
+			if err := s.push(aipapi.Event{Kind: aipapi.EventMessageStarted}); err != nil {
 				return err
 			}
 		}
@@ -153,7 +165,7 @@ func (s *chatStream) handleChunk(ch openai.ChatCompletionChunk) error {
 		if len(d.ToolCalls) > 0 {
 			if !s.sawMsg {
 				s.sawMsg = true
-				if err := s.pending.Push(aipapi.Event{Kind: aipapi.EventMessageStarted}); err != nil {
+				if err := s.push(aipapi.Event{Kind: aipapi.EventMessageStarted}); err != nil {
 					return err
 				}
 			}
@@ -166,7 +178,7 @@ func (s *chatStream) handleChunk(ch openai.ChatCompletionChunk) error {
 						s.activeToolOrder = append(s.activeToolOrder, tc.Index)
 					}
 					s.activeTools[tc.Index] = tc.ID
-					if err := s.pending.Push(aipapi.Event{
+					if err := s.push(aipapi.Event{
 						Kind:       aipapi.EventToolCallStarted,
 						ToolCallID: tc.ID,
 						ToolName:   tc.Function.Name,
@@ -176,7 +188,7 @@ func (s *chatStream) handleChunk(ch openai.ChatCompletionChunk) error {
 				}
 				if tc.Function.Arguments != "" {
 					id := s.activeTools[tc.Index]
-					if err := s.pending.Push(aipapi.Event{
+					if err := s.push(aipapi.Event{
 						Kind:       aipapi.EventToolCallArgsDelta,
 						ToolCallID: id,
 						Delta:      tc.Function.Arguments,
@@ -190,11 +202,11 @@ func (s *chatStream) handleChunk(ch openai.ChatCompletionChunk) error {
 		if reason := chatDeltaReasoningContent(d); reason != "" {
 			if !s.sawMsg {
 				s.sawMsg = true
-				if err := s.pending.Push(aipapi.Event{Kind: aipapi.EventMessageStarted}); err != nil {
+				if err := s.push(aipapi.Event{Kind: aipapi.EventMessageStarted}); err != nil {
 					return err
 				}
 			}
-			if err := s.pending.Push(aipapi.Event{Kind: aipapi.EventReasoningDelta, Delta: reason}); err != nil {
+			if err := s.push(aipapi.Event{Kind: aipapi.EventReasoningDelta, Delta: reason}); err != nil {
 				return err
 			}
 		}
@@ -202,11 +214,11 @@ func (s *chatStream) handleChunk(ch openai.ChatCompletionChunk) error {
 		if d.Content != "" {
 			if !s.sawMsg {
 				s.sawMsg = true
-				if err := s.pending.Push(aipapi.Event{Kind: aipapi.EventMessageStarted}); err != nil {
+				if err := s.push(aipapi.Event{Kind: aipapi.EventMessageStarted}); err != nil {
 					return err
 				}
 			}
-			if err := s.pending.Push(aipapi.Event{Kind: aipapi.EventTextDelta, Delta: d.Content}); err != nil {
+			if err := s.push(aipapi.Event{Kind: aipapi.EventTextDelta, Delta: d.Content}); err != nil {
 				return err
 			}
 		}
@@ -224,7 +236,7 @@ func (s *chatStream) handleChunk(ch openai.ChatCompletionChunk) error {
 		if choice.FinishReason == "tool_calls" {
 			for _, idx := range s.activeToolOrder {
 				if id := s.activeTools[idx]; id != "" {
-					if err := s.pending.Push(aipapi.Event{
+					if err := s.push(aipapi.Event{
 						Kind:       aipapi.EventToolCallFinished,
 						ToolCallID: id,
 					}); err != nil {
@@ -240,13 +252,23 @@ func (s *chatStream) handleChunk(ch openai.ChatCompletionChunk) error {
 	if ch.JSON.Usage.Valid() {
 		usage := openaiusage.ChatUsageEvent(ch.Usage)
 		openaiusage.AnnotateProviderContext(&usage, ch.ID, string(ch.ServiceTier))
-		if err := s.pending.Push(usage); err != nil {
+		if err := s.push(usage); err != nil {
 			return err
 		}
 		if s.ProviderEvidenceBuffer != nil {
-			sourceKey := "openai.chat.usage:stream"
-			if ch.ID != "" {
-				sourceKey = "openai.chat.usage:" + ch.ID
+			// The canonical accounting event pushed above and this host-only V2
+			// draft are one provider report, so they must share one source
+			// identity. Keying the draft by the upstream response id made the
+			// runtime treat it as a second, independent provider observation and
+			// rate the same usage twice. The non-streaming family already keys
+			// its draft off the event's own dedupe key; the response id remains
+			// only as a fallback for an event that carried none.
+			sourceKey := strings.TrimSpace(usage.Accounting.DedupeKey)
+			if sourceKey == "" {
+				sourceKey = "openai.chat.usage:stream"
+				if ch.ID != "" {
+					sourceKey = "openai.chat.usage:" + ch.ID
+				}
 			}
 			s.Add(openaiusage.ProviderEvidenceDraft(usage, "openai.chat.v2", sourceKey))
 		}

@@ -96,7 +96,7 @@ func (in RatingInput) Validate() error {
 		return fmt.Errorf("%w: basis: %v", ErrInvalidRating, err)
 	}
 	if err := in.Subject.Validate(); err != nil {
-		return fmt.Errorf("%w: subject: %v", ErrInvalidRating, err)
+		return fmt.Errorf("%w: subject: %w", ErrInvalidRating, err)
 	}
 	if err := in.Payer.Validate(); err != nil {
 		return fmt.Errorf("%w: payer: %v", ErrInvalidRating, err)
@@ -132,7 +132,7 @@ func (in RatingInput) Validate() error {
 	}
 	for i, observation := range in.Observations {
 		if err := observation.Validate(); err != nil {
-			return fmt.Errorf("%w: observation %d: %v", ErrInvalidRating, i, err)
+			return fmt.Errorf("%w: observation %d: %w", ErrInvalidRating, i, err)
 		}
 		if observation.Subject.StoreID != in.Subject.StoreID {
 			return fmt.Errorf("%w: observation %d store mismatch", ErrInvalidRating, i)
@@ -146,7 +146,7 @@ func (in RatingInput) Validate() error {
 	}
 	for i, ref := range in.AllocationCoverageRefs {
 		if err := ref.Validate(); err != nil {
-			return fmt.Errorf("%w: allocation coverage ref %d: %v", ErrInvalidRating, i, err)
+			return fmt.Errorf("%w: allocation coverage ref %d: %w", ErrInvalidRating, i, err)
 		}
 		if ref.StoreID != in.Subject.StoreID {
 			return fmt.Errorf("%w: allocation coverage ref %d store mismatch", ErrInvalidRating, i)
@@ -194,7 +194,7 @@ func validateVersionRefForInput(name string, ref VersionRef) error {
 
 func validateInputObservationRefs(refs []metering.ObservationRef, store string) error {
 	if err := validateObservationRefCollection(refs, store, "observation"); err != nil {
-		return fmt.Errorf("%w: %v", ErrInvalidRating, err)
+		return fmt.Errorf("%w: %w", ErrInvalidRating, err)
 	}
 	return nil
 }
@@ -206,7 +206,7 @@ func validateDimensions(dimensions []metering.Dimension, target error) error {
 	seen := make(map[string]struct{}, len(dimensions))
 	for i, dimension := range dimensions {
 		if err := dimension.Validate(); err != nil {
-			return fmt.Errorf("%w: qualifier %d: %v", target, i, err)
+			return fmt.Errorf("%w: qualifier %d: %w", target, i, err)
 		}
 		if _, ok := seen[dimension.Name]; ok {
 			return fmt.Errorf("%w: duplicate qualifier %q", target, dimension.Name)
@@ -297,7 +297,7 @@ func (in QuoteInput) Validate() error {
 		}
 	}
 	if err := in.Subject.Validate(); err != nil {
-		return fmt.Errorf("%w: subject: %v", ErrInvalidQuote, err)
+		return fmt.Errorf("%w: subject: %w", ErrInvalidQuote, err)
 	}
 	if in.Scope != "" {
 		if err := validatePublicRef("quote scope", in.Scope); err != nil {
@@ -374,7 +374,7 @@ func validateVersionRefForQuote(name string, ref VersionRef) error {
 
 func validateInputObservationRefsForQuote(refs []metering.ObservationRef, store string) error {
 	if err := validateObservationRefCollection(refs, store, "observation"); err != nil {
-		return fmt.Errorf("%w: %v", ErrInvalidQuote, err)
+		return fmt.Errorf("%w: %w", ErrInvalidQuote, err)
 	}
 	return nil
 }
@@ -465,7 +465,7 @@ func (b UnitBound) Validate() error {
 	}
 	n, err := b.Amount.Normalize()
 	if err != nil {
-		return fmt.Errorf("%w: unit bound amount: %v", ErrInvalidQuote, err)
+		return fmt.Errorf("%w: unit bound amount: %w", ErrInvalidQuote, err)
 	}
 	if strings.HasPrefix(n.Coefficient, "-") {
 		return fmt.Errorf("%w: negative unit bound", ErrInvalidQuote)
@@ -541,7 +541,7 @@ func (q ExposureQuote) Validate() error {
 		}
 	}
 	if err := q.Subject.Validate(); err != nil {
-		return fmt.Errorf("%w: subject: %v", ErrInvalidQuote, err)
+		return fmt.Errorf("%w: subject: %w", ErrInvalidQuote, err)
 	}
 	if err := validateInputSetIdentity("quote input set hash", q.InputSetHash, false, ErrInvalidQuote); err != nil {
 		return err
@@ -636,7 +636,7 @@ func validateUnitBounds(bounds []UnitBound) error {
 	seen := make(map[string]struct{}, len(bounds))
 	for i, bound := range bounds {
 		if err := bound.Validate(); err != nil {
-			return fmt.Errorf("%w: unit bound %d: %v", ErrInvalidQuote, i, err)
+			return fmt.Errorf("%w: unit bound %d: %w", ErrInvalidQuote, i, err)
 		}
 		if _, ok := seen[bound.Unit]; ok {
 			return fmt.Errorf("%w: duplicate unit bound %q", ErrInvalidQuote, bound.Unit)
@@ -677,7 +677,7 @@ func (l StatementLine) Validate(store string) error {
 		return errors.New("economics: statement line revision required")
 	}
 	if err := l.Subject.Validate(); err != nil {
-		return fmt.Errorf("economics: statement line subject: %v", err)
+		return fmt.Errorf("economics: statement line subject: %w", err)
 	}
 	if l.Subject.Kind != metering.SubjectStatementLine {
 		return errors.New("economics: statement line subject must be statement_line")
@@ -701,7 +701,7 @@ func (l StatementLine) Validate(store string) error {
 		return errors.New("economics: matched statement line cannot carry unmatched reason")
 	}
 	if err := l.Observation.Validate(); err != nil {
-		return fmt.Errorf("economics: statement line observation: %v", err)
+		return fmt.Errorf("economics: statement line observation: %w", err)
 	}
 	if l.Observation.StoreID != store {
 		return errors.New("economics: statement line observation store mismatch")
@@ -735,14 +735,14 @@ func (b StatementBatch) Validate() error {
 		return errors.New("economics: statement batch revision required")
 	}
 	if err := b.Subject.Validate(); err != nil {
-		return fmt.Errorf("economics: statement subject: %v", err)
+		return fmt.Errorf("economics: statement subject: %w", err)
 	}
 	if len(b.Observations) > MaxRatingObservations || len(b.Lines) > MaxStatementLines {
 		return errors.New("economics: statement batch bound exceeded")
 	}
 	for i, observation := range b.Observations {
 		if err := observation.Validate(); err != nil {
-			return fmt.Errorf("economics: statement observation %d: %v", i, err)
+			return fmt.Errorf("economics: statement observation %d: %w", i, err)
 		}
 		if observation.Origin != metering.OriginStatement {
 			return fmt.Errorf("economics: statement observation %d must use statement origin", i)
@@ -754,7 +754,7 @@ func (b StatementBatch) Validate() error {
 	seen := make(map[string]struct{}, len(b.Lines))
 	for i, line := range b.Lines {
 		if err := line.Validate(b.Subject.StoreID); err != nil {
-			return fmt.Errorf("economics: statement line %d: %v", i, err)
+			return fmt.Errorf("economics: statement line %d: %w", i, err)
 		}
 		if _, ok := seen[line.ID]; ok {
 			return fmt.Errorf("economics: duplicate statement line %q", line.ID)
@@ -815,7 +815,7 @@ func (q ReconciliationQuery) Validate() error {
 	}
 	if q.Subject != nil {
 		if err := q.Subject.Validate(); err != nil {
-			return fmt.Errorf("economics: reconciliation subject: %v", err)
+			return fmt.Errorf("economics: reconciliation subject: %w", err)
 		}
 		if q.Subject.StoreID != q.StoreID {
 			return errors.New("economics: reconciliation subject store mismatch")
@@ -857,7 +857,7 @@ func (p ReconciliationPage) Validate() error {
 	seen := make(map[string]struct{}, len(p.Valuations))
 	for i, valuation := range p.Valuations {
 		if err := valuation.Validate(); err != nil {
-			return fmt.Errorf("economics: reconciliation valuation %d: %v", i, err)
+			return fmt.Errorf("economics: reconciliation valuation %d: %w", i, err)
 		}
 		if _, ok := seen[valuation.ID]; ok {
 			return fmt.Errorf("economics: duplicate reconciliation valuation %q", valuation.ID)

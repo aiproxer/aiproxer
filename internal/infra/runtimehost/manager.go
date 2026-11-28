@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -118,7 +119,7 @@ func (m *Manager) HasOpenGenerations() bool {
 		return true
 	}
 	for _, g := range m.retained {
-		if g != nil && g.Lifecycle() != GenClosed {
+		if g != nil && !g.cleanupComplete() {
 			return true
 		}
 	}
@@ -211,6 +212,11 @@ func (m *Manager) Acquire() (*Lease, bool) {
 func (m *Manager) Publish(candidate *Generation) error {
 	postSwap, err := m.commitPublish(candidate, nil)
 	if err != nil {
+		if err == ErrHostShuttingDown || err == ErrRetentionBlocked {
+			if cleanupErr := m.discardCandidate(candidate); cleanupErr != nil {
+				return errors.Join(err, cleanupErr)
+			}
+		}
 		return err
 	}
 	postSwap.run()
@@ -278,11 +284,42 @@ func (m *Manager) commitPublish(candidate *Generation, committed *bool) (*publis
 	}
 	m.mu.Unlock()
 
-	cleanupErr := candidate.Discard()
-	if cleanupErr != nil && !errors.Is(cleanupErr, ErrAlreadyClosed) {
-		return nil, errors.Join(reject, cleanupErr)
-	}
 	return nil, reject
+}
+
+func (m *Manager) discardCandidate(g *Generation) error {
+	err := g.Discard()
+	if err == nil || err == ErrAlreadyClosed {
+		return nil
+	}
+	m.mu.Lock()
+	if g.Lifecycle() == GenFailed && !slices.Contains(m.retained, g) {
+		m.retained = append(m.retained, g)
+	}
+	m.mu.Unlock()
+	_, observer := m.retirementDeps()
+	if observer != nil {
+		observer.ObserveLifecycle(context.Background(), "cleanup", string(LifecycleOutcomeCleanupFailed), 0)
+	}
+	return err
+}
+
+func (m *Manager) retryDiscardedCandidates(ctx context.Context) error {
+	var out error
+	retried := false
+	for _, g := range m.SnapshotRetained() {
+		if g.Lifecycle() == GenFailed {
+			retried = true
+			_, err := m.RetireGeneration(ctx, g)
+			if err != ErrAlreadyClosed {
+				out = errors.Join(out, err)
+			}
+		}
+	}
+	if retried {
+		m.SweepClosed()
+	}
+	return out
 }
 
 type publishPostSwap struct {
@@ -334,13 +371,7 @@ func startPublishedWork(candidate *Generation, observer *ReloadObserver) {
 func (m *Manager) SweepClosed() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	dst := m.retained[:0]
-	for _, g := range m.retained {
-		if g.Lifecycle() != GenClosed {
-			dst = append(dst, g)
-		}
-	}
-	m.retained = dst
+	m.retained = slices.DeleteFunc(m.retained, (*Generation).cleanupComplete)
 }
 
 // SetCleanupPolicy installs the post-drain cleanup retry budget used by both

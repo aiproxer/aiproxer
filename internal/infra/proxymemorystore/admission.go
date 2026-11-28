@@ -54,7 +54,7 @@ func (s *Store) ReadAdmission(ctx context.Context, q proxymemory.AdmissionQuery)
 	}
 	var out proxymemory.AdmissionSnapshot
 	out.NextBSeq = state.NextBSeq
-	err = s.db.RunInTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}, func(ctx context.Context, tx bun.Tx) error {
+	err = runInTx(ctx, s.db, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}, "proxy_memory_read_admission", func(ctx context.Context, tx bun.Conn) error {
 		return s.readAdmissionTx(ctx, tx, q, &out)
 	})
 	if err != nil {
@@ -63,7 +63,7 @@ func (s *Store) ReadAdmission(ctx context.Context, q proxymemory.AdmissionQuery)
 	return out, nil
 }
 
-func (s *Store) readAdmissionTx(ctx context.Context, tx bun.Tx, q proxymemory.AdmissionQuery, out *proxymemory.AdmissionSnapshot) error {
+func (s *Store) readAdmissionTx(ctx context.Context, tx bun.Conn, q proxymemory.AdmissionQuery, out *proxymemory.AdmissionSnapshot) error {
 	if q.ALegID == "" {
 		return proxymemory.ErrNotFound
 	}
@@ -159,7 +159,7 @@ func (s *Store) CommitFirstTurn(ctx context.Context, job proxymemory.FirstTurnJo
 		return false, nil
 	}
 	committed := false
-	err = s.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+	err = runInTx(ctx, s.db, nil, "proxy_memory_commit_first_turn", func(ctx context.Context, tx bun.Conn) error {
 		// The epoch is the outer fence: a decision queued before a Forget fails here.
 		currentEpoch, err := lockErasureEpochTx(ctx, tx, job.Principal.TenantID, job.Principal.PrincipalID, job.Project.Key)
 		if err != nil {
@@ -259,7 +259,7 @@ func sameDecision(row admissionBindingRow, job proxymemory.FirstTurnJob) bool {
 		row.SummaryVersion == job.Decision.SummaryVersion
 }
 
-func loadAdmissionBindingTx(ctx context.Context, tx bun.Tx, name dialect.Name, aLegID string, row *admissionBindingRow) (bool, error) {
+func loadAdmissionBindingTx(ctx context.Context, tx bun.Conn, name dialect.Name, aLegID string, row *admissionBindingRow) (bool, error) {
 	query := admissionBindingSelect
 	if name == dialect.PG {
 		query += ` FOR UPDATE`
@@ -289,7 +289,7 @@ func validDecision(decision proxymemory.FirstTurnDecision) bool {
 
 // readErasureEpochTx reads the owner-scoped erasure epoch inside the memory
 // transaction. A missing row is epoch zero.
-func readErasureEpochTx(ctx context.Context, tx bun.Tx, tenantID, principalID, projectKey string) (int64, error) {
+func readErasureEpochTx(ctx context.Context, tx bun.Conn, tenantID, principalID, projectKey string) (int64, error) {
 	var epoch int64
 	err := tx.NewRaw(admissionEpochSelect, tenantID, principalID, projectKey).Scan(ctx, &epoch)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -305,7 +305,7 @@ func readErasureEpochTx(ctx context.Context, tx bun.Tx, tenantID, principalID, p
 // locks it. The lock serializes every memory writer of one owner against
 // Forget, and it is the first statement of a writing transaction, so the
 // transaction owns its write lock before it reads.
-func lockErasureEpochTx(ctx context.Context, tx bun.Tx, tenantID, principalID, projectKey string) (int64, error) {
+func lockErasureEpochTx(ctx context.Context, tx bun.Conn, tenantID, principalID, projectKey string) (int64, error) {
 	if _, err := tx.NewRaw(admissionEpochInsert, tenantID, principalID, projectKey).Exec(ctx); err != nil {
 		return 0, opErr("create erasure epoch", err)
 	}
@@ -323,7 +323,7 @@ func lockErasureEpochTx(ctx context.Context, tx bun.Tx, tenantID, principalID, p
 // bumpErasureEpochTx advances the owner-scoped erasure epoch. Forget calls it
 // before it erases anything, so queued work carrying the previous epoch fails
 // its check even without a binding to fence.
-func bumpErasureEpochTx(ctx context.Context, tx bun.Tx, owner proxymemory.Owner) error {
+func bumpErasureEpochTx(ctx context.Context, tx bun.Conn, owner proxymemory.Owner) error {
 	_, err := tx.NewRaw(`INSERT INTO proxy_memory_erasure_epochs (tenant_id, principal_id, project_key, epoch)
 		VALUES (?, ?, ?, 1) ON CONFLICT (tenant_id, principal_id, project_key)
 		DO UPDATE SET epoch = proxy_memory_erasure_epochs.epoch + 1`,

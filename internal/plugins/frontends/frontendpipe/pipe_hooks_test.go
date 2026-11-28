@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiproxer/aiproxer/internal/core/execbackend"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/decodeqos"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/execerr"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/frontendpipe"
@@ -506,6 +507,25 @@ func TestServeHTTP_NonStreamCollectRejectMapsToClientError(t *testing.T) {
 	}
 	if onExecuteErrorCalled {
 		t.Fatal("OnExecuteError ran for a Collect failure (no new post-output side effects)")
+	}
+}
+
+func TestServeHTTP_NonStreamCollectRateLimit(t *testing.T) {
+	t.Parallel()
+	es := &rejectFirstRecvStream{err: fmt.Errorf("private error detail: %w", execbackend.ErrResourceExhausted)}
+	exec := &countingStreamExec{stream: es}
+	spec := nonStreamRejectSpec(exec, frontendpipe.OpenAIWire{})
+	req := httptest.NewRequest(http.MethodPost, "/v1/x", strings.NewReader(`{}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	frontendpipe.ServeHTTP(&spec, rec, req)
+
+	if rec.Code != http.StatusTooManyRequests || !strings.Contains(rec.Body.String(), "rate_limit_exceeded") ||
+		strings.Contains(rec.Body.String(), "private error detail") {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if exec.calls != 1 || es.closes != 1 {
+		t.Fatalf("execute calls=%d stream closes=%d", exec.calls, es.closes)
 	}
 }
 

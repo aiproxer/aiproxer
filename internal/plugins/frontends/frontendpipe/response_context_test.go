@@ -655,7 +655,7 @@ func TestResponseContext_DeterministicIDsAndTimestamps_ParityWithCanonical(t *te
 }
 
 type mockALegCanceler struct {
-	canceled aipapi.ALegCancelRequest
+	cancels int
 }
 
 func (m *mockALegCanceler) Execute(context.Context, *aipapi.Call) (aipapi.EventStream, error) {
@@ -664,15 +664,12 @@ func (m *mockALegCanceler) Execute(context.Context, *aipapi.Call) (aipapi.EventS
 
 func (m *mockALegCanceler) WallClock() func() time.Time { return nil }
 
-func (m *mockALegCanceler) CancelALeg(_ context.Context, req aipapi.ALegCancelRequest) error {
-	m.canceled = req
+func (m *mockALegCanceler) CancelALeg(context.Context, aipapi.ALegCancelRequest) error {
+	m.cancels++
 	return nil
 }
 
-// TestResponseContext_OpenAICancellationCarrier_BoundToAuthoritativeALegAndSession tests Requirements 16 and 18.6:
-// OpenAI Responses cancellation IDs remain bound to authoritative A-leg and session semantics.
-// Wire requests must remain cancellable by the returned ID through openairesponses.Handler.
-func TestResponseContext_OpenAICancellationCarrier_BoundToAuthoritativeALegAndSession(t *testing.T) {
+func TestResponseContext_LegacyOpenAICarriersDoNotAuthorizeCancellation(t *testing.T) {
 	t.Parallel()
 
 	prof := minimalValidProofProfile()
@@ -684,7 +681,7 @@ func TestResponseContext_OpenAICancellationCarrier_BoundToAuthoritativeALegAndSe
 		t.Fatalf("CompileProof failed: %v", err)
 	}
 
-	// Case 1: Authoritative A-leg and session carrier present from wire execution result
+	// The generic response context still carries authoritative session data.
 	facts := largebody.ResponseFacts{
 		RequestID:       proofOut.Seeds().DeterministicCallID,
 		TraceID:         "trace_001",
@@ -698,10 +695,11 @@ func TestResponseContext_OpenAICancellationCarrier_BoundToAuthoritativeALegAndSe
 		RewrittenLength: 1024,
 	}
 
+	const resumeToken = "secret_tok"
 	carrier := largebody.SessionResponseCarrier{
 		AuthoritativeSessionID: "sess-wire-auth-99",
 		ALegID:                 "a-leg-wire-auth-99",
-		ResumeToken:            largebody.NewSensitiveString("secret_tok"),
+		ResumeToken:            largebody.NewSensitiveString(resumeToken),
 	}
 
 	rc := frontendpipe.NewResponseContext(proofOut.State, largebody.ExecutionResult{
@@ -727,25 +725,7 @@ func TestResponseContext_OpenAICancellationCarrier_BoundToAuthoritativeALegAndSe
 		t.Fatalf("parsed carrier = (%q, %q), want (a-leg-wire-auth-99, sess-wire-auth-99)", aLegID, sessionID)
 	}
 
-	// End-to-end cancellation proof: Send cancel request to openairesponses.Handler using returned ID
-	canceler := &mockALegCanceler{}
-	handler := &openairesponses.Handler{Exec: canceler}
-	cancelReq := httptest.NewRequest(http.MethodPost, "/v1/responses/"+respID+"/cancel", nil)
-	rec := httptest.NewRecorder()
-
-	handler.ServeHTTP(rec, cancelReq)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("cancel HTTP status = %d, body = %s", rec.Code, rec.Body.String())
-	}
-	if canceler.canceled.ALegID != "a-leg-wire-auth-99" {
-		t.Errorf("CancelALeg ALegID: got %q, want a-leg-wire-auth-99", canceler.canceled.ALegID)
-	}
-	if canceler.canceled.SessionID != "sess-wire-auth-99" {
-		t.Errorf("CancelALeg SessionID: got %q, want sess-wire-auth-99", canceler.canceled.SessionID)
-	}
-
-	// Case 2: No A-leg ID (e.g. no session carrier)
+	// Without an A-leg, the generic ID comes from the deterministic token.
 	stateNoALeg := proofOut.State
 	stateNoALeg.Seeds.ALegID = ""
 	stateNoALeg.Seeds.SessionID = ""
@@ -768,19 +748,45 @@ func TestResponseContext_OpenAICancellationCarrier_BoundToAuthoritativeALegAndSe
 		t.Errorf("ParseOpenAICancellationCarrier should reject fallback ID %q", noALegRespID)
 	}
 
-	// Cancel endpoint rejects cancel request with unbound response ID
-	canceler2 := &mockALegCanceler{}
-	handler2 := &openairesponses.Handler{Exec: canceler2}
-	cancelReq2 := httptest.NewRequest(http.MethodPost, "/v1/responses/"+noALegRespID+"/cancel", nil)
-	rec2 := httptest.NewRecorder()
+	// Interactive cancellation requires a registered opaque turn ID.
+	for _, tc := range []struct{ name, id string }{
+		{"legacy carrier", respID},
+		{"unregistered fallback", noALegRespID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			canceler := &mockALegCanceler{}
+			handler := &openairesponses.Handler{Exec: canceler}
+			req := httptest.NewRequest(http.MethodPost, "/v1/responses/"+tc.id+"/cancel", nil)
+			req.Header.Set(sessionwire.HeaderALegID, carrier.ALegID)
+			req.Header.Set(sessionwire.HeaderAuthoritativeSessionID, carrier.AuthoritativeSessionID)
+			req.Header.Set(sessionwire.HeaderResumeToken, resumeToken)
+			rec := httptest.NewRecorder()
 
-	handler2.ServeHTTP(rec2, cancelReq2)
+			handler.ServeHTTP(rec, req)
 
-	if rec2.Code != http.StatusBadRequest {
-		t.Fatalf("expected HTTP 400 for cancel on unbound ID, got %d", rec2.Code)
-	}
-	if canceler2.canceled.ALegID != "" {
-		t.Errorf("canceler should not be called for unbound ID")
+			if rec.Code != http.StatusNotFound {
+				t.Fatalf("cancel status = %d, body = %s", rec.Code, rec.Body.String())
+			}
+			var payload struct {
+				Error struct {
+					Type string `json:"type"`
+				} `json:"error"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+				t.Fatalf("decode cancel error: %v", err)
+			}
+			if payload.Error.Type != "invalid_request_error" {
+				t.Errorf("cancel error type = %q", payload.Error.Type)
+			}
+			for _, sensitive := range []string{carrier.ALegID, carrier.AuthoritativeSessionID, resumeToken, tc.id} {
+				if strings.Contains(rec.Body.String(), sensitive) {
+					t.Error("cancel error echoed a session carrier")
+				}
+			}
+			if canceler.cancels != 0 {
+				t.Errorf("cancel reached A-leg authority %d times", canceler.cancels)
+			}
+		})
 	}
 }
 

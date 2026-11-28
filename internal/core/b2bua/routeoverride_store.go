@@ -38,7 +38,7 @@ func (s *MemoryStore) readOverride(ctx context.Context, aLegID string) (routeove
 	if err != nil {
 		return routeoverride.State{}, err
 	}
-	st.record.LastSeenAt = now
+	s.touchLegLocked(st, now)
 	return out, nil
 }
 
@@ -66,7 +66,7 @@ func (s *MemoryStore) Replace(ctx context.Context, aLegID, selector string, now 
 		return routeoverride.State{}, err
 	}
 	if current.Active && current.Selector == normalized {
-		st.record.LastSeenAt = seen
+		s.touchLegLocked(st, seen)
 		return current, nil
 	}
 	nextRev, err := nextOverrideRevision(current.Revision)
@@ -84,7 +84,7 @@ func (s *MemoryStore) Replace(ctx context.Context, aLegID, selector string, now 
 		return routeoverride.State{}, fmt.Errorf("%w: %v", routeoverride.ErrInvalidSelector, err)
 	}
 	st.override = next
-	st.record.LastSeenAt = seen
+	s.touchLegLocked(st, seen)
 	return next.Clone(), nil
 }
 
@@ -108,7 +108,7 @@ func (s *MemoryStore) Clear(ctx context.Context, aLegID string, now time.Time) (
 		return routeoverride.State{}, err
 	}
 	if !current.Active {
-		st.record.LastSeenAt = seen
+		s.touchLegLocked(st, seen)
 		return current, nil
 	}
 	nextRev, err := nextOverrideRevision(current.Revision)
@@ -124,7 +124,7 @@ func (s *MemoryStore) Clear(ctx context.Context, aLegID string, now time.Time) (
 		return routeoverride.State{}, err
 	}
 	st.override = next
-	st.record.LastSeenAt = seen
+	s.touchLegLocked(st, seen)
 	return next.Clone(), nil
 }
 

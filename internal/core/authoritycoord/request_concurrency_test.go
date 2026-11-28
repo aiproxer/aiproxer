@@ -216,7 +216,7 @@ func TestRequestCoordinator_MultiLeaseStackHandlesAll(t *testing.T) {
 	if len(handles) != 2 {
 		t.Fatalf("handles=%v want 2", handles)
 	}
-	if err := coord.ReleaseLeases(context.Background(), []string{"lease-a", "lease-b"}, "req-1", "settled"); err != nil {
+	if _, err := coord.ReleaseLeases(context.Background(), []string{"lease-a", "lease-b"}, "req-1", "settled"); err != nil {
 		t.Fatal(err)
 	}
 	if conc.released.Load() != 2 {

@@ -327,7 +327,7 @@ func markdownAnchors(path string) (map[string]bool, error) {
 	counts := make(map[string]int)
 	used := make(map[string]int)
 	fenced := false
-	for _, line := range strings.Split(string(data), "\n") {
+	for line := range strings.SplitSeq(string(data), "\n") {
 		trimmed := strings.TrimSpace(line)
 		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
 			fenced = !fenced
@@ -430,12 +430,12 @@ func makeTargets(path string) (map[string]bool, error) {
 		return nil, fmt.Errorf("read Makefile: %w", err)
 	}
 	targets := make(map[string]bool)
-	for _, line := range strings.Split(string(data), "\n") {
+	for line := range strings.SplitSeq(string(data), "\n") {
 		m := makeRule.FindStringSubmatch(line)
 		if m == nil || strings.HasPrefix(m[1], ".") {
 			continue
 		}
-		for _, name := range strings.Fields(m[1]) {
+		for name := range strings.FieldsSeq(m[1]) {
 			targets[name] = true
 		}
 	}

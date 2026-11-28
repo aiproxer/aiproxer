@@ -12,6 +12,8 @@ type Lineage struct {
 	ProfileID     string
 	Model         string
 	RouteSelector string
+	// ResolvedModelRoute marks a selector that already consumed model alias resolution.
+	ResolvedModelRoute bool `json:",omitempty"`
 	// ProviderBound prevents a record containing provider-specific semantics from
 	// silently moving to a different candidate.
 	ProviderBound bool

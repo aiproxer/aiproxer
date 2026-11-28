@@ -1,0 +1,17 @@
+{
+  "client": "Anthropic Python SDK",
+  "version": "0.86.0",
+  "path": "/v1/messages",
+  "body": {
+    "max_tokens": 2048,
+    "messages": [
+      {
+        "role": "user",
+        "content": "Reply with the word ready."
+      }
+    ],
+    "model": "claude-sonnet-4-5",
+    "stream": true,
+    "system": "Answer briefly."
+  }
+}

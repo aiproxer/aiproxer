@@ -24,10 +24,11 @@ func TestOfficialBackendsHaveLifecycleContractTests(t *testing.T) {
 		"huggingface":          "openaicompat",
 		"vllm":                 "openaicompat",
 		// ACP CLI connectors delegate streaming to the shared acp.promptStream.
-		"cursorcliacp":   "acp",
-		"geminicliacp":   "acp",
-		"agycliacp":      "acp",
-		"claudeagentacp": "acp",
+		"cursorcliacp":    "acp",
+		"geminicliacp":    "acp",
+		"codebuddycliacp": "acp",
+		"agycliacp":       "acp",
+		"claudeagentacp":  "acp",
 	}
 	// Independent ACP modules use the exported managed-stream contract rather
 	// than importing the root's internal leg lifecycle. Check their actual owner.
@@ -55,6 +56,10 @@ func TestOfficialBackendsHaveLifecycleContractTests(t *testing.T) {
 		"httpidentity": {},
 		// Shared transport-error classification helper (not a B-leg itself).
 		"transporterr": {},
+		// Shared provider-reported usage-cost lexeme mapping (not a B-leg itself).
+		"usagecost": {},
+		// Shared provider-answer error fact helper (not a B-leg itself).
+		"provideranswer": {},
 	}
 	entries, err := os.ReadDir(backendsDir)
 	if err != nil {

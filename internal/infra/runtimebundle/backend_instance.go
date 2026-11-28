@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 )
 
 // Sentinel errors for backend instance lifecycle and preflight (req 8.9, 8.11).
@@ -81,25 +82,31 @@ func (b *BackendInstance) Close() error {
 		return nil
 	}
 	b.closeOnce.Do(func() {
-		var out error
-		if b.hooks.CleanupIdleTransports != nil {
-			if err := b.hooks.CleanupIdleTransports(context.Background()); err != nil {
-				out = errors.Join(out, err)
-			}
-		}
+		ctx := context.Background()
+		idleErr := safety.Call(safety.BoundaryBackend, "cleanup_backend_idle_transports", func() error {
+			return b.CleanupIdleTransports(ctx)
+		})
+		var stopErr, closeErr error
 		if b.hooks.Stop != nil && (b.hooks.Start == nil || b.startAttempted.Load()) {
-			if err := b.hooks.Stop(context.Background()); err != nil {
-				out = errors.Join(out, err)
-			}
+			stopErr = safety.Call(safety.BoundaryBackend, "stop_backend", func() error { return b.hooks.Stop(ctx) })
 		}
 		if b.Backend.Close != nil {
-			if err := b.Backend.Close(); err != nil {
-				out = errors.Join(out, err)
-			}
+			closeErr = safety.Call(safety.BoundaryBackend, "close_backend", b.Backend.Close)
 		}
-		b.closeErr = out
+		b.closeErr = errors.Join(idleErr, stopErr, closeErr)
 	})
 	return b.closeErr
+}
+
+func rejectedBackendCleanup(be execbackend.Backend, cleanup func() error) func() error {
+	partial := WrapBackendInstance(be, optionalBackendHooksFromBackend(be))
+	return func() error {
+		err := partial.Close()
+		if cleanup != nil {
+			err = errors.Join(err, safety.Call(safety.BoundaryWorker, "cleanup_rejected_backend_resource", cleanup))
+		}
+		return err
+	}
 }
 
 // CleanupIdleTransports runs the optional idle-transport cleanup hook.

@@ -304,7 +304,7 @@ func validateExactStringFieldPath(path callElementPath, s string, maxLen int) er
 
 func validatePartSizes(path callElementPath, p Part) error {
 	switch p.Kind {
-	case PartText:
+	case PartText, PartRefusal:
 		if len(p.Text) > MaxPartTextBytes {
 			return &ValidationError{Field: path.withSuffix(".Text").String(), Message: fmt.Sprintf("text exceeds %d bytes", MaxPartTextBytes)}
 		}

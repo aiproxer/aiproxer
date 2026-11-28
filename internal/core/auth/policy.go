@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	sdkauth "github.com/aiproxer/aiproxer/pkg/aipsdk/auth"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/scope"
 )
 
 // PolicyAuthenticator routes inbound metadata to the configured local handler or
@@ -114,6 +115,30 @@ func (a PolicyAuthenticator) mergeRemoteAfterLocalAllow(
 		}
 		if out.Device.KeyID == "" && out.Device.Fingerprint == "" && out.Device.ID == "" {
 			out.Device = local.Device
+		}
+		// The local API key is an operator-configured, trusted credential: its scope
+		// attribution survives the SSO leg. A remote scope stays authoritative for
+		// every dimension it knows; the key fills the dimensions it left unknown.
+		remoteScope := d.Scope
+		if remoteScope != nil && remoteScope.PrincipalID.IsUnknown() && strings.TrimSpace(d.Principal.ID) != "" {
+			// A trusted scope without a principal identity takes the decision principal.
+			// The local key principal must never stand in for the SSO identity.
+			frozen := remoteScope.Clone()
+			frozen.PrincipalID = scope.Known(strings.TrimSpace(d.Principal.ID))
+			remoteScope = &frozen
+		}
+		if remoteScope == nil && strings.TrimSpace(d.Principal.ID) != "" {
+			// A legacy principal-only remote decision still carries verified roles and
+			// claims. Freeze them so the merge cannot drop the SSO identity evidence.
+			frozen := ScopeFromLegacyPrincipal(d.Principal)
+			remoteScope = &frozen
+		}
+		out.Scope = mergeAPIKeySSOScope(local.Scope, remoteScope)
+		// When the remote scope names no method, report the satisfied composite level
+		// (the same value the principal-only fallback produced). A remote-named method
+		// always wins.
+		if out.Scope != nil && (d.Scope == nil || d.Scope.AuthMethod.IsUnknown()) {
+			out.Scope.AuthMethod = authMethodFromLevel(sdkauth.LevelAPIKeySSO)
 		}
 		return out, nil
 	default:

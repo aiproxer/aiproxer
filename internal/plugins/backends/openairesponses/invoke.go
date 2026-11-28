@@ -7,6 +7,11 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/core/jsonpresence"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
+	"github.com/aiproxer/aiproxer/internal/plugins/backends/openaicaps"
+	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols"
+	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols/mediaurl"
+	"github.com/aiproxer/aiproxer/internal/plugins/protocols/appmetadata"
+	"github.com/aiproxer/aiproxer/internal/plugins/protocols/openaicontrols"
 	"github.com/aiproxer/aiproxer/internal/plugins/protocols/openairesponsesitem"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/openai/openai-go/v3"
@@ -35,6 +40,24 @@ func resolveModel(cand routing.AttemptCandidate, call aipapi.Call) string {
 	return ""
 }
 
+func paramsForEndpoint(call *aipapi.Call, cand routing.AttemptCandidate, official bool) (responses.ResponseNewParams, error) {
+	if !official || !openaicaps.IsGPT62(resolveModel(cand, *call)) {
+		return ParamsForCall(call, cand)
+	}
+	controls, err := openaicaps.ResolveGPT62Controls(*call, openaicaps.FlavorResponses)
+	if err != nil {
+		return responses.ResponseNewParams{}, err
+	}
+	work := *call
+	work.Options.ReasoningEffort = controls.Effort
+	p, err := ParamsForCall(&work, cand)
+	if err != nil {
+		return responses.ResponseNewParams{}, err
+	}
+	p.ServiceTier = responses.ResponseNewParamsServiceTier(controls.ServiceTier)
+	return p, nil
+}
+
 // ParamsForCall builds an OpenAI Responses create payload from a canonical call.
 func ParamsForCall(call *aipapi.Call, cand routing.AttemptCandidate) (responses.ResponseNewParams, error) {
 	if call == nil {
@@ -46,7 +69,24 @@ func ParamsForCall(call *aipapi.Call, cand routing.AttemptCandidate) (responses.
 	}
 
 	p := responses.ResponseNewParams{
-		Model: shared.ResponsesModel(model),
+		Model:    shared.ResponsesModel(model),
+		Metadata: appmetadata.Read(call.Extensions, appmetadata.Responses),
+	}
+	if raw, ok := call.Extensions[openaicontrols.ResponsesStore]; ok {
+		if string(raw) != "false" {
+			return responses.ResponseNewParams{}, fmt.Errorf("openairesponses: storage opt-out must be false")
+		}
+		p.Store = openai.Bool(false)
+	}
+	raw := call.Extensions[openaicontrols.RequiredResponsesTruncation]
+	if raw == nil {
+		raw = call.Extensions[openaicontrols.ResponsesTruncation]
+	}
+	switch string(raw) {
+	case `"auto"`:
+		p.Truncation = responses.ResponseNewParamsTruncationAuto
+	case `"disabled"`:
+		p.Truncation = responses.ResponseNewParamsTruncationDisabled
 	}
 	pck, err := call.PromptCacheKeyValue()
 	if err != nil {
@@ -123,11 +163,15 @@ func joinInstructionText(insts []aipapi.Message) string {
 
 func buildInputItems(call *aipapi.Call) ([]responses.ResponseInputItemUnionParam, error) {
 	var items []responses.ResponseInputItemUnionParam
-	for _, m := range call.Messages {
+	for _, m := range protocols.SeparateLeadingUserToolResults(call.Messages) {
 		if m.Role == aipapi.RoleTool {
 			for _, p := range m.Parts {
 				if p.Kind != aipapi.PartToolResult {
 					return nil, fmt.Errorf("openairesponses: tool message part kind %q not supported", p.Kind)
+				}
+				if p.CustomTool {
+					items = append(items, customToolResultParam(p))
+					continue
 				}
 				out := toolResultString(p)
 				items = append(items, responses.ResponseInputItemUnionParam{
@@ -142,7 +186,7 @@ func buildInputItems(call *aipapi.Call) ([]responses.ResponseInputItemUnionParam
 			continue
 		}
 		if m.Role == aipapi.RoleAssistant && len(m.Parts) > 0 {
-			fcs, ok := assistantWireFunctionCalls(m.Parts)
+			fcs, ok := assistantWireToolCalls(m.Parts)
 			if ok {
 				items = append(items, fcs...)
 				continue
@@ -165,17 +209,17 @@ func buildInputItems(call *aipapi.Call) ([]responses.ResponseInputItemUnionParam
 	return items, nil
 }
 
-// assistantPartsToInputItems expands assistant parts that include reasoning replay items.
-// Returns nil,nil when the message has no PartReasoning (caller uses messageToInputItem).
+// assistantPartsToInputItems expands custom calls and reasoning into separate items.
+// A nil result leaves ordinary assistant messages to messageToInputItem.
 func assistantPartsToInputItems(parts []aipapi.Part) ([]responses.ResponseInputItemUnionParam, error) {
-	hasReasoning := false
+	hasStandaloneParts := false
 	for _, p := range parts {
-		if p.Kind == aipapi.PartReasoning {
-			hasReasoning = true
+		if p.Kind == aipapi.PartReasoning || p.CustomTool {
+			hasStandaloneParts = true
 			break
 		}
 	}
-	if !hasReasoning {
+	if !hasStandaloneParts {
 		return nil, nil
 	}
 
@@ -208,7 +252,7 @@ func assistantPartsToInputItems(parts []aipapi.Part) ([]responses.ResponseInputI
 			if err := flushContent(); err != nil {
 				return nil, err
 			}
-			it, ok := partToFunctionCallInputItem(p)
+			it, ok := partToToolCallInputItem(p)
 			if !ok {
 				return nil, fmt.Errorf("openairesponses: unsupported json part in assistant message with reasoning replay")
 			}
@@ -310,12 +354,12 @@ func exactReasoningInputFromCanon(canon json.RawMessage) (responses.ResponseInpu
 	return item, nil
 }
 
-// assistantWireFunctionCalls maps assistant-only PartJSON items produced by the
+// assistantWireToolCalls maps assistant-only PartJSON items produced by the
 // Responses frontend decoder for wire type "function_call" into SDK input items.
-func assistantWireFunctionCalls(parts []aipapi.Part) ([]responses.ResponseInputItemUnionParam, bool) {
+func assistantWireToolCalls(parts []aipapi.Part) ([]responses.ResponseInputItemUnionParam, bool) {
 	out := make([]responses.ResponseInputItemUnionParam, 0, len(parts))
 	for _, p := range parts {
-		it, ok := partToFunctionCallInputItem(p)
+		it, ok := partToToolCallInputItem(p)
 		if !ok {
 			return nil, false
 		}
@@ -327,9 +371,20 @@ func assistantWireFunctionCalls(parts []aipapi.Part) ([]responses.ResponseInputI
 	return out, true
 }
 
-func partToFunctionCallInputItem(p aipapi.Part) (responses.ResponseInputItemUnionParam, bool) {
+func partToToolCallInputItem(p aipapi.Part) (responses.ResponseInputItemUnionParam, bool) {
 	if p.Kind != aipapi.PartJSON {
 		return responses.ResponseInputItemUnionParam{}, false
+	}
+	if p.CustomTool {
+		var input string
+		if err := json.Unmarshal(p.Content, &input); err != nil {
+			return responses.ResponseInputItemUnionParam{}, false
+		}
+		item := responses.ResponseInputItemParamOfCustomToolCall(p.ToolCallID, input, p.ToolName)
+		if p.ProviderToolItemID != "" {
+			item.OfCustomToolCall.ID = param.NewOpt(p.ProviderToolItemID)
+		}
+		return item, true
 	}
 	// Canonical parts carry the tool identity at the top level and Content is
 	// the argument document. This is the shape every decoder now produces.
@@ -408,7 +463,7 @@ func envelopeArgumentsText(raw json.RawMessage) (string, bool) {
 
 func toolResultString(p aipapi.Part) string {
 	if len(p.Content) == 0 {
-		return ""
+		return p.Text
 	}
 	if len(p.Content) >= 2 && p.Content[0] == '"' {
 		var s string
@@ -480,6 +535,12 @@ func partsToContentList(parts []aipapi.Part) (responses.ResponseInputMessageCont
 			img.OfInputImage.ImageURL = openai.String(p.ImageRef)
 			out = append(out, img)
 		case aipapi.PartFileRef:
+			if mediaurl.IsHTTP(p.FileRef) {
+				out = append(out, responses.ResponseInputContentUnionParam{
+					OfInputFile: &responses.ResponseInputFileParam{FileURL: openai.String(p.FileRef)},
+				})
+				continue
+			}
 			b64, fname, err := fileDataFromPart(p)
 			if err != nil {
 				return nil, err
@@ -530,6 +591,10 @@ func stripDataURLBase64(dataURL string) (mime, b64 string, ok bool) {
 func buildTools(tools []aipapi.ToolDef) ([]responses.ToolUnionParam, error) {
 	out := make([]responses.ToolUnionParam, 0, len(tools))
 	for _, t := range tools {
+		if t.Custom != nil {
+			out = append(out, customToolParam(t))
+			continue
+		}
 		var schema map[string]any
 		if len(t.Parameters) > 0 {
 			if err := json.Unmarshal(t.Parameters, &schema); err != nil {
@@ -563,6 +628,9 @@ func toolChoiceUnion(tc aipapi.ToolChoice, nTools int) responses.ResponseNewPara
 		return responses.ResponseNewParamsToolChoiceUnion{OfToolChoiceMode: param.NewOpt(responses.ToolChoiceOptionsRequired)}
 	case aipapi.ToolChoiceRequired:
 		if tc.Name != "" && nTools > 0 {
+			if tc.Custom {
+				return responses.ResponseNewParamsToolChoiceUnion{OfCustomTool: &responses.ToolChoiceCustomParam{Name: tc.Name}}
+			}
 			return responses.ResponseNewParamsToolChoiceUnion{
 				OfFunctionTool: &responses.ToolChoiceFunctionParam{Name: tc.Name},
 			}

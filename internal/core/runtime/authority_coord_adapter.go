@@ -138,6 +138,12 @@ func attemptAdmissionInput(in authority.AttemptAdmission, estimateOnly bool) usa
 		Perspective:    in.Perspective,
 		Exposure:       in.Exposure,
 		EstimateOnly:   estimateOnly,
+		// The public AttemptAdmission carries no preflight count. Unavailable is
+		// the honest default: a zero PreflightUsage would present an unmeasured
+		// input as a measured zero. The runtime binds its own counted input for
+		// the built-in slot, so this fallback only affects a provider reached
+		// without that binding.
+		PreflightUsage: usagelimit.PreflightUsage{InputTokensUnavailable: true},
 	}
 	if be := strings.TrimSpace(in.BackendID); be != "" {
 		input.Dimensions.Backend = scope.Known(be)
@@ -270,7 +276,6 @@ func attemptSettleInput(in authority.AttemptSettlement) usagelimit.SettleInput {
 		ReservationKey:   key,
 	}
 	if len(in.Facts) > 0 {
-		settleIn.FinalUsagePresent = true
 		settleIn.Authority = authorityFromFacts(in.Facts)
 	}
 	if len(in.BoundVersions) > 0 {
@@ -282,7 +287,11 @@ func attemptSettleInput(in authority.AttemptSettlement) usagelimit.SettleInput {
 			reserved := authorityAmountFromReservation(r)
 			resKey := key
 			resKey.RuleID = strings.TrimSpace(r.RuleID)
-			finalUsage := finalUsageFromFacts(in.Facts, reserved)
+			finalUsage, present := finalUsageFromFacts(in.Facts, reserved)
+			if present {
+				settleIn.FinalUsagePresent = true
+				settleIn.FinalUsage = finalUsage
+			}
 			settleIn.Reservations = append(settleIn.Reservations, usagelimit.SettlementDescriptor{
 				Reservation: usagelimit.ReservationDescriptor{
 					RuleID:         strings.TrimSpace(r.RuleID),
@@ -308,13 +317,18 @@ func attemptSettleInput(in authority.AttemptSettlement) usagelimit.SettleInput {
 		if settleIn.ReservationID == "" {
 			settleIn.ReservationID = h
 		}
+		finalUsage, present := finalUsageFromFacts(in.Facts, usagelimit.Amount{})
+		if present {
+			settleIn.FinalUsagePresent = true
+			settleIn.FinalUsage = finalUsage
+		}
 		settleIn.Reservations = append(settleIn.Reservations, usagelimit.SettlementDescriptor{
 			Reservation: usagelimit.ReservationDescriptor{
 				ReservationID:  h,
 				ReservationKey: settleIn.ReservationKey,
 				Dimensions:     dims,
 			},
-			FinalUsage: finalUsageFromFacts(in.Facts, usagelimit.Amount{}),
+			FinalUsage: finalUsage,
 			Authority:  authorityFromFacts(in.Facts),
 		})
 	}
@@ -342,7 +356,11 @@ func settlementKindFromOutcome(outcome metering.AttemptOutcome, outputCommitted,
 	}
 }
 
-func finalUsageFromFacts(facts []metering.Fact, reserved usagelimit.Amount) usagelimit.Amount {
+// finalUsageFromFacts selects the measured final usage for one reserved unit.
+// It reports false when no fact carries that unit: a unit-only zero amount is
+// absence of evidence, and marking it present would settle a fabricated zero
+// consumption instead of letting the store keep its conservative fallback.
+func finalUsageFromFacts(facts []metering.Fact, reserved usagelimit.Amount) (usagelimit.Amount, bool) {
 	unit := reserved.Unit
 	for _, fact := range facts {
 		for _, q := range fact.Quantities {
@@ -351,14 +369,11 @@ func finalUsageFromFacts(facts []metering.Fact, reserved usagelimit.Amount) usag
 			}
 			got := amountFromMeteringQuantity(q)
 			if unit == "" || got.Unit == unit {
-				return got
+				return got, true
 			}
 		}
 	}
-	if reserved.Unit != "" {
-		return usagelimit.Amount{Unit: reserved.Unit}
-	}
-	return usagelimit.Amount{}
+	return usagelimit.Amount{}, false
 }
 
 func authorityFromFacts(facts []metering.Fact) usagelimit.AuthorityLevel {
@@ -526,7 +541,10 @@ func exposureInputTokens(exp economics.ExposureBasis) usagelimit.Amount {
 			return usagelimit.Amount{Unit: usagelimit.AmountUnitInputTokens, Value: q.Value}
 		}
 	}
-	return usagelimit.Amount{Unit: usagelimit.AmountUnitInputTokens, Value: 0}
+	// No measured input quantity is not a measured zero: a unit-bearing zero
+	// would be selected as real evidence by rule evaluation and reserve 0
+	// tokens instead of resolving the rule's unavailable path.
+	return usagelimit.Amount{}
 }
 
 // BuildAuthorityCoordinators wires thin adapters into request/attempt coordinators

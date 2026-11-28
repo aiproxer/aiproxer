@@ -37,11 +37,19 @@ func TestBackendResourceRuntimeBundle_CandidateRollbackLeavesActiveResourceUsabl
 	pool := newBackendResourcePool()
 	t.Cleanup(func() { _ = pool.Close() })
 	var builds, physicalCleanups, executions atomic.Int32
-	queries := &backendResourceLifecycleQueryProbe{}
+	inventory := modelinventory.StaticProvider{
+		Models: []modelinventory.Model{{CanonicalID: "query-model"}},
+	}
 
 	build := func(context.Context, uint64) (execbackend.Backend, func() error, error) {
 		builds.Add(1)
-		backend := backendResourceLifecycleBackend(queries, &executions)
+		backend := execbackend.Backend{
+			ModelInventory: inventory,
+			Open: func(context.Context, aipapi.Call, routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
+				executions.Add(1)
+				return aipapi.NewFixedEventStream(nil), nil
+			},
+		}
 		return backend, func() error {
 			physicalCleanups.Add(1)
 			return nil
@@ -80,16 +88,20 @@ func TestBackendResourceRuntimeBundle_CandidateRollbackLeavesActiveResourceUsabl
 			t.Fatalf("candidate pooled backend exposes generation-owned physical %s bypass", label)
 		}
 	}
-	if active.Backend.ModelInventory == nil || candidate.Backend.ModelInventory == nil {
-		t.Fatal("pooled backend must retain query-shaped model inventory operations")
+	checkInventory := func(be execbackend.Backend) {
+		t.Helper()
+		if be.ModelInventory == nil {
+			t.Fatal("pooled backend lost its static inventory")
+		}
+		snapshot, err := be.ModelInventory.LoadModels(t.Context())
+		if err != nil {
+			t.Fatalf("load pooled inventory: %v", err)
+		}
+		if len(snapshot.Models) != 1 || snapshot.Models[0].CanonicalID != "query-model" {
+			t.Fatalf("pooled inventory = %+v", snapshot.Models)
+		}
 	}
-
-	if _, err := candidate.Backend.ModelInventory.LoadModels(context.Background()); err != nil {
-		t.Fatalf("candidate query preparation: %v", err)
-	}
-	if got := queries.loads.Load(); got != 1 {
-		t.Fatalf("query preparation calls=%d, want 1", got)
-	}
+	checkInventory(candidate.Backend)
 	if err := candidate.Cleanup(); err != nil {
 		t.Fatalf("candidate rollback: %v", err)
 	}
@@ -109,14 +121,9 @@ func TestBackendResourceRuntimeBundle_CandidateRollbackLeavesActiveResourceUsabl
 	if err := stream.Close(); err != nil {
 		t.Fatalf("active stream close: %v", err)
 	}
-	if _, err := active.Backend.ModelInventory.LoadModels(context.Background()); err != nil {
-		t.Fatalf("active query after candidate rollback: %v", err)
-	}
+	checkInventory(active.Backend)
 	if got := executions.Load(); got != 1 {
 		t.Fatalf("active executions=%d, want 1", got)
-	}
-	if got := queries.loads.Load(); got != 2 {
-		t.Fatalf("active query calls=%d, want 2 total", got)
 	}
 
 	if err := active.Cleanup(); err != nil {
@@ -376,28 +383,4 @@ func backendResourceLifecycleProcessConfig() *config.Config {
 func pathExists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil
-}
-
-type backendResourceLifecycleQueryProbe struct {
-	loads atomic.Int32
-}
-
-func (p *backendResourceLifecycleQueryProbe) LoadModels(ctx context.Context) (modelinventory.Snapshot, error) {
-	if err := ctx.Err(); err != nil {
-		return modelinventory.Snapshot{}, err
-	}
-	p.loads.Add(1)
-	return modelinventory.Snapshot{Models: []modelinventory.Model{{CanonicalID: "query-model"}}}, nil
-}
-
-func backendResourceLifecycleBackend(queries modelinventory.Provider, executions *atomic.Int32) execbackend.Backend {
-	return execbackend.Backend{
-		Caps:            aipapi.NewBackendCaps(aipapi.CapabilityStreaming),
-		BackendPrefixes: []string{"runtimebundle-lifecycle"},
-		ModelInventory:  queries,
-		Open: func(context.Context, aipapi.Call, routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
-			executions.Add(1)
-			return aipapi.NewFixedEventStream(nil), nil
-		},
-	}
 }

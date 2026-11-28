@@ -18,7 +18,7 @@ func TestMessageToContent_RejectsInlineSystemRole(t *testing.T) {
 	got, err := messageToContent(aipapi.Message{
 		Role:  aipapi.RoleSystem,
 		Parts: []aipapi.Part{aipapi.TextPart("mid-system")},
-	})
+	}, nil)
 	if err == nil {
 		t.Fatalf("messageToContent accepted an inline system message: %+v", got)
 	}

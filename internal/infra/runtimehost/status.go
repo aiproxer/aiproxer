@@ -1,7 +1,5 @@
 package runtimehost
 
-import "fmt"
-
 // RetentionCategoryBudget is the safe retention-pressure category when the
 // retained-generation budget would be exceeded (req 10.8-10.10).
 const RetentionCategoryBudget = "retained_generation_budget"
@@ -66,8 +64,4 @@ func (p CleanupPolicy) maxAttempts() int {
 		return DefaultCleanupMaxAttempts
 	}
 	return p.MaxAttempts
-}
-
-func panicError(stage string, recovered any) error {
-	return fmt.Errorf("runtimehost: %s panic: %v", stage, recovered)
 }

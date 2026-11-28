@@ -1,6 +1,8 @@
 package openairesponses
 
 import (
+	"context"
+	"log/slog"
 	"net/http"
 
 	"github.com/aiproxer/aiproxer/internal/core/diag"
@@ -17,7 +19,24 @@ type EncodeOptions struct {
 	// namespaceTools restores client namespace/bare-member identities for
 	// model-emitted projected tool names. It is per-request state, never a
 	// wire field.
-	namespaceTools *namespaceToolMapping
+	namespaceTools     *namespaceToolMapping
+	previousResponseID string
+	store              *bool
+	continuation       *continuationTurn
+	storageLog         *slog.Logger
+	trackResponse      func(context.Context, wireResponse, func() []any) func()
+}
+
+func (opts EncodeOptions) finishContinuation(ctx context.Context, response *wireResponse) {
+	response.PreviousResponseID = opts.previousResponseID
+	response.Store = opts.store
+	if opts.continuation == nil {
+		return
+	}
+	if err := opts.continuation.finish(ctx, opts, response.Output, response.Status); err != nil {
+		opts.storageLog.WarnContext(ctx, "openairesponses: response could not be retained for continuation")
+	}
+	response.Store = &opts.continuation.saved
 }
 
 func defaultEncodeOptions(call *aipapi.Call, opts EncodeOptions) EncodeOptions {

@@ -1,5 +1,11 @@
 package runtimehost
 
+import (
+	"errors"
+
+	"github.com/aiproxer/aiproxer/internal/core/safety"
+)
+
 func (g *Generation) Close() error {
 	if g == nil {
 		return nil
@@ -77,7 +83,6 @@ func (g *Generation) Discard() error {
 
 	owned := g.owned
 	plane := g.requestPlane
-	g.owned = nil
 	g.requestPlane = nil
 	g.payloadMu.Unlock()
 
@@ -86,17 +91,35 @@ func (g *Generation) Discard() error {
 	}
 
 	g.closeCount.Add(1)
-	if owned == nil {
-		return nil
+	var err error
+	if owned != nil {
+		err = safety.Call(safety.BoundaryWorker, "generation_discard", func() error {
+			closeErr := owned.Close()
+			if errors.Is(closeErr, ErrAlreadyClosed) {
+				return nil
+			}
+			return closeErr
+		})
 	}
-	if err := owned.Close(); err != nil {
-		g.payloadMu.Lock()
-		if g.owned == nil && g.requestPlane == nil {
-			g.owned = owned
-			g.requestPlane = plane
-		}
-		g.payloadMu.Unlock()
+	g.payloadMu.Lock()
+	defer g.payloadMu.Unlock()
+	if err != nil {
+		g.requestPlane = plane
 		return err
 	}
+	g.owned = nil
 	return nil
+}
+
+func (g *Generation) cleanupComplete() bool {
+	switch g.Lifecycle() {
+	case GenClosed:
+		return true
+	case GenFailed:
+		g.payloadMu.Lock()
+		defer g.payloadMu.Unlock()
+		return g.owned == nil && g.requestPlane == nil
+	default:
+		return false
+	}
 }

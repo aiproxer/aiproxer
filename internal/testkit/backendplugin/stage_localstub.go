@@ -12,9 +12,8 @@ import (
 // closed manifest suitable for BuildBootstrap discover→trust→install.
 func StageLocalStub(tb testing.TB) (pluginRoot string) {
 	tb.Helper()
-	cb, binName := getCachedConnectorBinary(tb, "connectors/localstub", "./cmd/aip-backend-localstub", "aip-backend-localstub")
-	root := tb.TempDir()
-	rel, digest := stageCachedBinary(tb, cb, root, binName)
+	root := ConnectorTempDir(tb)
+	rel, digest := StageConnectorBinary(tb, root, "connectors/localstub", "./cmd/aip-backend-localstub", "aip-backend-localstub")
 	body := fmt.Sprintf(`{
   "schema":"aiproxer.backendplugin.manifest/v1",
   "plugin_id":"com.aiproxer.backend.localstub",

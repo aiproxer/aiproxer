@@ -304,14 +304,23 @@ func (l *authorityLifecycle) advisorySourceKey() string {
 // reconstructed usage event so the store can select the right amount per
 // matched advisory rule unit (input/output/cache/reasoning/total tokens).
 func advisoryUsageBreakdown(ev aipapi.Event) usagelimit.PreflightUsage {
-	totalPresent := attemptAuthorityEventHasUsageForUnit(ev, usagelimit.AmountUnitTotalTokens)
+	presence := &aipapi.UsagePresence{
+		InputTokens:      attemptAuthorityEventHasUsageForUnit(ev, usagelimit.AmountUnitInputTokens),
+		OutputTokens:     attemptAuthorityEventHasUsageForUnit(ev, usagelimit.AmountUnitOutputTokens),
+		CacheReadTokens:  attemptAuthorityEventHasUsageForUnit(ev, usagelimit.AmountUnitCacheReadTokens),
+		CacheWriteTokens: attemptAuthorityEventHasUsageForUnit(ev, usagelimit.AmountUnitCacheWriteTokens),
+		ReasoningTokens:  attemptAuthorityEventHasUsageForUnit(ev, usagelimit.AmountUnitReasoningTokens),
+		TotalTokens:      attemptAuthorityEventHasUsageForUnit(ev, usagelimit.AmountUnitTotalTokens),
+	}
 	return usagelimit.PreflightUsage{
-		InputTokens:        int64(ev.InputTokens),
-		OutputTokens:       int64(ev.OutputTokens),
-		CacheReadTokens:    int64(ev.CacheReadTokens),
-		CacheWriteTokens:   int64(ev.CacheWriteTokens),
-		ReasoningTokens:    int64(ev.ReasoningTokens),
-		TotalTokens:        int64(ev.TotalTokens),
-		TotalTokensPresent: totalPresent,
+		InputTokens:            int64(ev.InputTokens),
+		OutputTokens:           int64(ev.OutputTokens),
+		CacheReadTokens:        int64(ev.CacheReadTokens),
+		CacheWriteTokens:       int64(ev.CacheWriteTokens),
+		ReasoningTokens:        int64(ev.ReasoningTokens),
+		TotalTokens:            int64(ev.TotalTokens),
+		TotalTokensPresent:     presence.TotalTokens,
+		InputTokensUnavailable: !presence.InputTokens,
+		ObservedUnits:          presence,
 	}
 }

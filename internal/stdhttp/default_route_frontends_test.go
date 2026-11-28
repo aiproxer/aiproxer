@@ -8,9 +8,11 @@ import (
 	"testing"
 
 	"github.com/aiproxer/aiproxer/internal/core/config"
+	"github.com/aiproxer/aiproxer/internal/core/runtime"
 	"github.com/aiproxer/aiproxer/internal/pluginreg"
 	"github.com/aiproxer/aiproxer/internal/standardplugins"
 	"github.com/aiproxer/aiproxer/internal/testkit"
+	"github.com/aiproxer/aiproxer/internal/testkit/localstubreg"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
@@ -196,13 +198,21 @@ func TestOmittedRoute_anthropic_usesEffectiveDefaultRoute(t *testing.T) {
 	}
 }
 
-func TestCompileCandidate_defaultBackendFromEffectiveRoute(t *testing.T) {
+func TestGeneration_defaultBackendFromEffectiveRoute(t *testing.T) {
 	t.Parallel()
 	reg := testRegistryWithStdBundle(t)
+	if err := localstubreg.RegisterInProcess(reg); err != nil {
+		t.Fatal(err)
+	}
 	cfg := policyConfig()
+	cfg.Plugins.Backends = []config.PluginConfig{{ID: "stub", Kind: "local-stub", Enabled: true}}
 	cfg.Continuity = config.ContinuityConfig{InMemory: true}
-	_, cand := compileTestCandidate(t, cfg, reg)
-	if cand.Executor().DefaultBackend != "stub" {
-		t.Fatalf("DefaultBackend %q want stub", cand.Executor().DefaultBackend)
+	in := compileTestCandidate(t, cfg, reg)
+	executor, ok := in.Core.Executor.(*runtime.Executor)
+	if !ok || executor == nil {
+		t.Fatalf("generation executor = %T", in.Core.Executor)
+	}
+	if executor.DefaultBackend != "stub" {
+		t.Fatalf("DefaultBackend %q want stub", executor.DefaultBackend)
 	}
 }

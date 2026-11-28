@@ -155,9 +155,9 @@ plugins:
 		ConfigPath: path, Mandatory: aipsdk.StandardDistributionRequirements(), LogWriter: logs,
 		HandlerComposer: stdhttp.ComposeStandardHTTP,
 		RegistrySetup: func(reg *pluginreg.Registry) error {
-			return reg.WrapLifecycleBackend("custom-systemone-compatible", func(original pluginreg.LifecycleBackendFactory) pluginreg.LifecycleBackendFactory {
-				return func(id string, node yaml.Node, client *http.Client, deps pluginreg.BackendFactoryDeps) (pluginreg.BackendBuildResult, error) {
-					result, err := original(id, node, client, deps)
+			return reg.WrapLifecycleBackend("custom-systemone-compatible", func(original pluginreg.ContextLifecycleBackendFactory) pluginreg.ContextLifecycleBackendFactory {
+				return func(ctx context.Context, id string, node yaml.Node, client *http.Client, deps pluginreg.BackendFactoryDeps) (pluginreg.BackendBuildResult, error) {
+					result, err := original(ctx, id, node, client, deps)
 					if err != nil {
 						return result, err
 					}

@@ -123,9 +123,8 @@ func (r CandidateAdmissionResult) Err() error {
 // maybeDowngradeUnrepresentableReasoning converts a hard reject caused solely
 // by unrepresentable client-sent reasoning into a single downgrade under the
 // log_skip attempt policy. It replays admission on a scratch stripped clone
-// (never the caller's call) with the frozen baseline re-derived from the
-// stripped shape, so the failover union cannot reintroduce the waived
-// reasoning obligations while every non-reasoning obligation stays exact.
+// (never the caller's call), waiving only the reasoning obligations removed
+// by the strip, so unrelated frozen requirements remain exact.
 // Anything the strip cannot fix stays rejected. Under reject (or unset) the
 // input is returned unchanged: the legacy hard path is untouched.
 func maybeDowngradeUnrepresentableReasoning(in CandidateAdmissionInput, rejected CandidateAdmissionResult) CandidateAdmissionResult {
@@ -139,7 +138,25 @@ func maybeDowngradeUnrepresentableReasoning(in CandidateAdmissionInput, rejected
 	if !StripReasoningForAttempt(&scratch) {
 		return rejected
 	}
-	strippedFrozen := DeriveProtocolRequirements(scratch)
+	remaining := DeriveProtocolRequirements(scratch)
+	if in.FrozenRequirements != nil {
+		before := DeriveProtocolRequirements(in.Call)
+		frozen := NormalizeProtocolRequirements(*in.FrozenRequirements)
+		frozen.Capabilities = slices.DeleteFunc(frozen.Capabilities, func(c Capability) bool {
+			return c == CapabilityReasoningReplay && !slices.Contains(remaining.Capabilities, c)
+		})
+		removed := func(d DialectRequirement) bool {
+			return slices.Contains(before.ReasoningDialects, d) && !slices.Contains(remaining.ReasoningDialects, d)
+		}
+		frozen.ReasoningDialects = slices.DeleteFunc(frozen.ReasoningDialects, removed)
+		frozen.ItemDialects = slices.DeleteFunc(frozen.ItemDialects, func(d DialectRequirement) bool {
+			if !slices.Contains(before.ItemDialects, d) || slices.Contains(remaining.ItemDialects, d) {
+				return false
+			}
+			return removed(DialectRequirement{Kind: "reasoning", Dialect: d.Dialect})
+		})
+		remaining = UnionProtocolRequirements(frozen, remaining)
+	}
 	recheck := AdmitCandidate(CandidateAdmissionInput{
 		Call:               scratch,
 		Invocation:         in.Invocation,
@@ -150,7 +167,7 @@ func maybeDowngradeUnrepresentableReasoning(in CandidateAdmissionInput, rejected
 		DialectSupport:     in.DialectSupport,
 		ProjectionTarget:   in.ProjectionTarget,
 		RequireProjection:  in.RequireProjection,
-		FrozenRequirements: &strippedFrozen,
+		FrozenRequirements: &remaining,
 	})
 	if recheck.Kind == NegotiationReject || recheck.ProjectionError != nil {
 		return rejected

@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 	sdkauth "github.com/aiproxer/aiproxer/pkg/aipsdk/auth"
 	aipcont "github.com/aiproxer/aiproxer/pkg/aipsdk/continuation"
 	"github.com/gorilla/websocket"
@@ -29,6 +30,9 @@ const (
 var (
 	errWSAgeLimit  = errors.New("openresponses: websocket connection age limit reached")
 	errWSIdleClose = errors.New("openresponses: websocket peer idle")
+	// errWSTransportNotReleased reports a transport teardown that attempted to
+	// close the socket but could not confirm that ownership was released.
+	errWSTransportNotReleased = errors.New("openresponses: websocket transport not released")
 )
 
 const (
@@ -89,6 +93,12 @@ type WSSession struct {
 
 	closeOnce sync.Once
 	closeErr  error
+
+	// transportOnce guards the single transport-release decision, and
+	// transportCloseErr records its outcome: nil only when the socket is closed,
+	// so an interrupted or failed release can never look like a completed one.
+	transportOnce     sync.Once
+	transportCloseErr error
 }
 
 func newWSSession(conn *websocket.Conn, b wsBounds, counters *WSCounters, auth sdkauth.Decision, origin string, wrap func(func([]byte) error) func([]byte) error) *WSSession {
@@ -195,80 +205,154 @@ type sessionPumpResult struct {
 // pings so a silent-but-live peer is kept alive and a dead peer is detected
 // within the idle window.
 func (s *WSSession) Run(ctx context.Context, runner WSSessionRunner) error {
+	return s.run(ctx, nil, runner, nil)
+}
+
+func (s *WSSession) run(ctx, shutdown context.Context, runner WSSessionRunner, beforeWorker func(string)) (result error) {
+	var cancelRun context.CancelFunc
+	if shutdown != nil {
+		ctx, cancelRun = context.WithCancel(ctx)
+		defer cancelRun()
+	}
 	queueCap := max(s.bounds.maxQueuedTurns, 1)
 	messageCh := make(chan []byte, queueCap)
+	// Each of the two pumps publishes at most one normal result. Panic
+	// publication is independent, even if both slots are already used.
 	doneCh := make(chan sessionPumpResult, 2)
 	stop := make(chan struct{})
 	budget := s.byteBudget
 
-	wg := &sync.WaitGroup{}
-	wg.Add(2)
-	go s.readPump(ctx, messageCh, doneCh, stop, budget, wg)
-	go s.pinger(ctx, doneCh, stop, wg)
-
-	// The connection-age deadline must also cancel an in-flight turn: Run is
-	// blocked inside HandleMessage while the turn executes, so the age case
-	// alone cannot terminate a session whose downstream turn is blocked and
-	// whose peer stays connected. The AfterFunc callback is the sole owner of
-	// the age result; its completion channel lets cleanup join it without
-	// concurrently draining a timer channel.
-	ageDur := time.Until(s.startedAt.Add(s.bounds.maxAge))
 	turnCtx, cancelTurn := context.WithCancel(ctx)
-	ageExpired := make(chan struct{})
-	ageTimerDone := make(chan struct{})
-	ageTimer := time.AfterFunc(ageDur, func() {
-		close(ageExpired)
-		cancelTurn()
-		close(ageTimerDone)
+	failed := make(chan struct{})
+	var failure atomic.Pointer[safety.PanicError]
+	isolate := func(pe *safety.PanicError) {
+		if failure.CompareAndSwap(nil, pe) {
+			close(failed)
+			s.markPeerClosed()
+			cancelTurn()
+			// A pump may have panicked inside the transport. Abort without
+			// trying to write another frame or waiting for the turn writer.
+			_ = s.closeTransport()
+		}
+	}
+	runWorker := func(operation string, fn func()) {
+		defer func() {
+			if value := recover(); value != nil {
+				isolate(safety.Capture(safety.BoundaryWorker, operation, value))
+			}
+		}()
+		if beforeWorker != nil {
+			beforeWorker(operation)
+		}
+		fn()
+	}
+
+	var pumps sync.WaitGroup
+	pumps.Go(func() {
+		runWorker("websocket_read_pump", func() { s.readPump(ctx, messageCh, doneCh, stop, budget) })
+	})
+	pumps.Go(func() {
+		runWorker("websocket_ping_pump", func() { s.pinger(ctx, doneCh, stop) })
 	})
 
-	peerWatcherDone := make(chan struct{})
-	go func() {
-		defer close(peerWatcherDone)
-		select {
-		case <-s.PeerClosed():
+	// The age callback cancels an in-flight turn while Run is in HandleMessage.
+	ageExpired := make(chan struct{})
+	ageTimerDone := make(chan struct{})
+	ageTimer := time.AfterFunc(time.Until(s.startedAt.Add(s.bounds.maxAge)), func() {
+		defer close(ageTimerDone)
+		runWorker("websocket_age_timer", func() {
+			close(ageExpired)
 			cancelTurn()
-		case <-turnCtx.Done():
-		}
-	}()
-	shutdownWatcherStop := make(chan struct{})
-	shutdownWatcherDone := make(chan struct{})
-	go func() {
-		defer close(shutdownWatcherDone)
-		select {
-		case <-ctx.Done():
-			s.claimShutdown()
-		case <-shutdownWatcherStop:
-		}
-	}()
+		})
+	})
+
+	var watchers sync.WaitGroup
+	watchers.Go(func() {
+		runWorker("websocket_peer_watcher", func() {
+			select {
+			case <-s.PeerClosed():
+				cancelTurn()
+			case <-turnCtx.Done():
+			}
+		})
+	})
+	watchers.Go(func() {
+		runWorker("websocket_shutdown_watcher", func() {
+			var shutdownDone <-chan struct{}
+			if shutdown != nil {
+				shutdownDone = shutdown.Done()
+			}
+			select {
+			case <-ctx.Done():
+				s.claimShutdown()
+			case <-shutdownDone:
+				cancelRun()
+				s.claimShutdown()
+			case <-stop:
+			}
+		})
+	})
 	defer func() {
 		cancelTurn()
+		close(stop)
+		budget.close()
 		if !ageTimer.Stop() {
 			<-ageTimerDone
 		}
-		close(shutdownWatcherStop)
-		<-peerWatcherDone
-		<-shutdownWatcherDone
-	}()
-	// Run owns pump teardown, including panic paths from the turn runner. The
-	// HTTP handler's Close defer is a second idempotent safety net, not the owner
-	// of joining these goroutines.
-	defer func() {
-		budget.close()
-		_ = s.close()
-		close(stop)
-		wg.Wait()
+		watchers.Wait()
+		closeErr := s.close(failure.Load() != nil)
+		pumps.Wait()
+		for len(messageCh) != 0 {
+			budget.release(int64(len(<-messageCh)))
+		}
+		if pe := failure.Load(); pe != nil {
+			result = pe
+			if closeErr != nil {
+				result = errors.Join(pe, closeErr)
+			}
+		} else if _, teardownPanicked := teardownPanic(closeErr); teardownPanicked ||
+			errors.Is(closeErr, errWSTransportNotReleased) || result == nil {
+			result = closeErr
+		}
 	}()
 
-	var result error
+	dispatch := func(msg []byte) error {
+		defer budget.release(int64(len(msg)))
+		if runner == nil || failure.Load() != nil {
+			return nil
+		}
+		err := safety.Call(safety.BoundaryStream, "websocket_turn", func() error {
+			return runner.HandleMessage(turnCtx, s, msg)
+		})
+		if pe, ok := err.(*safety.PanicError); ok {
+			isolate(pe)
+		}
+		return err
+	}
+	finishAge := func() error {
+		if s.counters != nil {
+			s.counters.ageExpired.Add(1)
+		}
+		err := safety.Call(safety.BoundaryStream, "websocket_age_error", s.sendLimitReachedError)
+		if pe, ok := err.(*safety.PanicError); ok {
+			isolate(pe)
+		}
+		return errWSAgeLimit
+	}
+
 loop:
 	for {
 		select {
+		case <-failed:
+			break loop
 		case <-ctx.Done():
 			s.claimShutdown()
 			result = ctx.Err()
 			break loop
 		case <-ageExpired:
+			if failure.Load() != nil {
+				break loop
+			}
 			// Shutdown wins over age. Otherwise age must claim the terminal
 			// classification atomically; a peer that claimed it first wins,
 			// without a timing-based check-then-poll window.
@@ -290,23 +374,19 @@ loop:
 				}
 				break loop
 			}
-			if s.counters != nil {
-				s.counters.ageExpired.Add(1)
-			}
-			_ = s.sendLimitReachedError()
-			result = errWSAgeLimit
+			result = finishAge()
 			break loop
 		case r := <-doneCh:
 			for {
+				if failure.Load() != nil {
+					break loop
+				}
 				select {
 				case msg := <-messageCh:
-					if runner != nil {
-						if err := runner.HandleMessage(turnCtx, s, msg); err != nil {
-							result = err
-							break loop
-						}
+					if err := dispatch(msg); err != nil {
+						result = err
+						break loop
 					}
-					budget.release(int64(len(msg)))
 				default:
 					goto donePump
 				}
@@ -320,55 +400,51 @@ loop:
 			result = r.err
 			break loop
 		case msg := <-messageCh:
-			if runner != nil {
-				if err := runner.HandleMessage(turnCtx, s, msg); err != nil {
-					// A peer-idle read timeout may have fired while the turn was
-					// in flight; it takes precedence so the session classifies
-					// the closure as an idle close (finding 5).
-					if term, ok := pollReadTermination(doneCh, s.PeerClosed()); ok {
-						if term.fromRead && isReadTimeout(term.err) {
-							if s.counters != nil {
-								s.counters.idleClosed.Add(1)
-							}
-						}
-						result = term.err
-						break loop
-					}
-					ageExpiredWhileTurn := false
-					select {
-					case <-ageExpired:
-						ageExpiredWhileTurn = true
-					default:
-					}
-					if ageExpiredWhileTurn && ctx.Err() == nil {
-						if !s.claimAgeTermination() {
-							if s.termination.Load() == wsTerminationShutdown {
-								result = ctx.Err()
-							} else if term, ok := s.peerTermination(doneCh); ok {
-								if term.fromRead && isReadTimeout(term.err) && s.counters != nil {
-									s.counters.idleClosed.Add(1)
-								}
-								result = term.err
-							} else {
-								result = errWSIdleClose
-							}
-						} else {
-							// The connection age limit expired while a turn was in
-							// flight; classify it as the bounded age termination and
-							// emit the limit-reached envelope before the close.
-							if s.counters != nil {
-								s.counters.ageExpired.Add(1)
-							}
-							_ = s.sendLimitReachedError()
-							result = errWSAgeLimit
-						}
-					} else {
-						result = err
-					}
+			if err := dispatch(msg); err != nil {
+				if failure.Load() != nil {
 					break loop
 				}
+				// A peer-idle read timeout may have fired while the turn was
+				// in flight; it takes precedence so the session classifies
+				// the closure as an idle close (finding 5).
+				if term, ok := pollReadTermination(doneCh, s.PeerClosed()); ok {
+					if term.fromRead && isReadTimeout(term.err) {
+						if s.counters != nil {
+							s.counters.idleClosed.Add(1)
+						}
+					}
+					result = term.err
+					break loop
+				}
+				ageExpiredWhileTurn := false
+				select {
+				case <-ageExpired:
+					ageExpiredWhileTurn = true
+				default:
+				}
+				if ageExpiredWhileTurn && ctx.Err() == nil {
+					if !s.claimAgeTermination() {
+						if s.termination.Load() == wsTerminationShutdown {
+							result = ctx.Err()
+						} else if term, ok := s.peerTermination(doneCh); ok {
+							if term.fromRead && isReadTimeout(term.err) && s.counters != nil {
+								s.counters.idleClosed.Add(1)
+							}
+							result = term.err
+						} else {
+							result = errWSIdleClose
+						}
+					} else {
+						// The connection age limit expired while a turn was in
+						// flight; classify it as the bounded age termination and
+						// emit the limit-reached envelope before the close.
+						result = finishAge()
+					}
+				} else {
+					result = err
+				}
+				break loop
 			}
-			budget.release(int64(len(msg)))
 		}
 	}
 
@@ -428,25 +504,39 @@ func pollReadTermination(doneCh <-chan sessionPumpResult, peerClosed <-chan stru
 // text messages to the bounded queue. Each forwarded message first reserves its
 // byte size in the session's byte budget, so a burst of large turns cannot make
 // the session buffer more than maxQueuedBytes of queued payload (finding 4).
-func (s *WSSession) readPump(ctx context.Context, messageCh chan<- []byte, doneCh chan<- sessionPumpResult, stop <-chan struct{}, budget *wsByteBudget, wg *sync.WaitGroup) {
-	defer wg.Done()
+func (s *WSSession) readPump(ctx context.Context, messageCh chan<- []byte, doneCh chan<- sessionPumpResult, stop <-chan struct{}, budget *wsByteBudget) {
+	var reserved int64
+	defer func() {
+		if reserved != 0 {
+			budget.release(reserved)
+		}
+	}()
 	conn := s.conn
 	readLimit := s.bounds.maxMessageBytes
 	if readLimit <= (1<<63-1)-wsTransportReadLimitPadding {
 		readLimit += wsTransportReadLimitPadding
 	}
 	conn.SetReadLimit(readLimit)
-	conn.SetPongHandler(func(string) error {
-		_ = conn.SetReadDeadline(time.Now().Add(s.bounds.idleTimeout))
-		return nil
-	})
+	// If close and abort both fail, the existing read deadline must still
+	// expire. No further frames may extend it once teardown has begun.
+	refreshReadDeadline := func() error {
+		select {
+		case <-stop:
+			return net.ErrClosed
+		default:
+			return conn.SetReadDeadline(time.Now().Add(s.bounds.idleTimeout))
+		}
+	}
+	conn.SetPongHandler(func(string) error { return refreshReadDeadline() })
 	conn.SetPingHandler(func(appData string) error {
-		_ = conn.SetReadDeadline(time.Now().Add(s.bounds.idleTimeout))
+		if err := refreshReadDeadline(); err != nil {
+			return err
+		}
 		return conn.WriteControl(websocket.PongMessage, []byte(appData), time.Now().Add(wsWriteWait))
 	})
 
 	for {
-		if err := conn.SetReadDeadline(time.Now().Add(s.bounds.idleTimeout)); err != nil {
+		if err := refreshReadDeadline(); err != nil {
 			s.markPeerClosed()
 			doneCh <- sessionPumpResult{err: err, fromRead: true}
 			return
@@ -464,22 +554,21 @@ func (s *WSSession) readPump(ctx context.Context, messageCh chan<- []byte, doneC
 		if !budget.reserve(size) {
 			return
 		}
+		reserved = size
 		select {
 		case messageCh <- data:
+			reserved = 0
 		case <-ctx.Done():
-			budget.release(size)
 			doneCh <- sessionPumpResult{err: ctx.Err(), fromRead: true}
 			return
 		case <-stop:
-			budget.release(size)
 			return
 		}
 	}
 }
 
 // pinger emits periodic pings so liveness is observable while the reader is idle.
-func (s *WSSession) pinger(ctx context.Context, doneCh chan<- sessionPumpResult, stop <-chan struct{}, wg *sync.WaitGroup) {
-	defer wg.Done()
+func (s *WSSession) pinger(ctx context.Context, doneCh chan<- sessionPumpResult, stop <-chan struct{}) {
 	period := max(s.bounds.idleTimeout*9/10, time.Millisecond)
 	ticker := time.NewTicker(period)
 	defer ticker.Stop()
@@ -502,20 +591,101 @@ func (s *WSSession) pinger(ctx context.Context, doneCh chan<- sessionPumpResult,
 
 // Close closes the socket exactly once, sending a normal close frame first.
 func (s *WSSession) Close() error {
-	return s.close()
+	return s.close(false)
 }
 
-func (s *WSSession) close() error {
+func (s *WSSession) close(aborted bool) error {
 	s.closeOnce.Do(func() {
-		_ = s.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(wsWriteWait))
-		s.closeErr = s.conn.Close()
-		if s.localStore != nil {
-			if closer, ok := s.localStore.(interface{ Close() error }); ok {
-				_ = closer.Close()
+		var panicErr *safety.PanicError
+		if closer, ok := s.localStore.(interface{ Close() error }); ok {
+			// An optional store Close has no documented idempotency contract, so a
+			// panic is reported and this session stops claiming the store released;
+			// there is no retry and no fabricated completion.
+			err := safety.Call(safety.BoundaryWorker, "websocket_continuation_close", closer.Close)
+			panicErr, _ = err.(*safety.PanicError)
+		}
+		if !aborted {
+			code, wait := websocket.CloseNormalClosure, wsWriteWait
+			if panicErr != nil {
+				code, wait = websocket.CloseInternalServerErr, 250*time.Millisecond
 			}
+			err := safety.Call(safety.BoundaryWorker, "websocket_close_frame", func() error {
+				return s.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, ""), time.Now().Add(wait))
+			})
+			if panicErr == nil {
+				panicErr, _ = err.(*safety.PanicError)
+			}
+		}
+		transportErr := s.closeTransport()
+		switch {
+		case panicErr == nil:
+			s.closeErr = transportErr
+		case transportErr == nil:
+			s.closeErr = panicErr
+		case errors.Is(transportErr, panicErr):
+			// The transport panic is already this one: keep its release marker.
+			s.closeErr = transportErr
+		default:
+			s.closeErr = errors.Join(panicErr, transportErr)
 		}
 	})
 	return s.closeErr
+}
+
+// closeTransport makes the single transport-release decision and reports
+// whether that decision ended with a closed socket. A panic in the delegated
+// Close escapes no caller and never counts as a completed release: the decision
+// records the attempt, aborts pending I/O, and then makes one bounded fallback
+// attempt on the same connection. Close is the terminal ownership-release
+// operation for a net.Conn (it unblocks pending I/O and releases the socket) and
+// a second call is idempotent for standard-library connections, reporting
+// net.ErrClosed. The fallback is never a loop, never repeats a continuation-store
+// or event-stream cleanup callback, and its result is recorded and reported
+// instead of assumed from an invocation count.
+func (s *WSSession) closeTransport() error {
+	s.transportOnce.Do(func() {
+		err := safety.Call(safety.BoundaryWorker, "websocket_transport_close", s.conn.Close)
+		if transportClosed(err) {
+			s.transportCloseErr = err
+			return
+		}
+		// Interrupt pending I/O independently of releasing the transport.
+		abortErr := safety.Call(safety.BoundaryWorker, "websocket_abort_deadline", func() error {
+			return s.conn.NetConn().SetDeadline(time.Now())
+		})
+		releaseErr := safety.Call(safety.BoundaryWorker, "websocket_transport_release", func() error {
+			return s.conn.NetConn().Close()
+		})
+		if transportClosed(releaseErr) {
+			s.transportCloseErr = errors.Join(err, abortErr)
+			return
+		}
+		s.transportCloseErr = errors.Join(err, abortErr, releaseErr, errWSTransportNotReleased)
+	})
+	return s.transportCloseErr
+}
+
+// teardownPanic reports a classified panic inside a teardown error, including one
+// joined with later fallback failures.
+func teardownPanic(err error) (*safety.PanicError, bool) {
+	var pe *safety.PanicError
+	if err != nil && errors.As(err, &pe) {
+		return pe, true
+	}
+	return nil, false
+}
+
+// transportClosed reports whether a Close attempt left the connection closed: a
+// nil error means it closed the socket, and net.ErrClosed means it already was.
+// An isolated panic is never evidence of a completed release.
+func transportClosed(err error) bool {
+	if err == nil {
+		return true
+	}
+	if _, ok := errors.AsType[*safety.PanicError](err); ok {
+		return false
+	}
+	return errors.Is(err, net.ErrClosed)
 }
 
 func (s *WSSession) sendLimitReachedError() error {

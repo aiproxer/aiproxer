@@ -147,6 +147,39 @@ const (
 	SurfacedUnknown SurfacedState = "unknown"
 )
 
+// ProviderAnswerClass is the durable, neutral fact that the provider answered
+// an attempt with an HTTP error response before producing any output. It
+// records only the status class, never the provider's response body, headers or
+// any other provider text.
+//
+// The empty class means no such answer was received. A transport failure, a
+// timeout, a caller cancellation or a missing response is never an error
+// answer: those attempts stay evidence-pending exactly as before.
+type ProviderAnswerClass string
+
+const (
+	ProviderAnswerNone        ProviderAnswerClass = ""
+	ProviderAnswerClientError ProviderAnswerClass = "http_client_error" // 4xx
+	ProviderAnswerServerError ProviderAnswerClass = "http_server_error" // 5xx
+)
+
+func validProviderAnswerClass(v ProviderAnswerClass) bool {
+	return v == ProviderAnswerNone || v == ProviderAnswerClientError || v == ProviderAnswerServerError
+}
+
+// ProviderAnswerClassForStatus maps one provider HTTP error status onto its
+// durable class. Non-error statuses have no class.
+func ProviderAnswerClassForStatus(status int) ProviderAnswerClass {
+	switch {
+	case status >= 400 && status < 500:
+		return ProviderAnswerClientError
+	case status >= 500 && status < 600:
+		return ProviderAnswerServerError
+	default:
+		return ProviderAnswerNone
+	}
+}
+
 func validateEvidence(e FinalBillingEvidence) error {
 	for name, q := range map[string]Quantity{
 		"input": e.InputTokens, "output": e.OutputTokens, "cache_read": e.CacheReadTokens,

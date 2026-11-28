@@ -86,6 +86,7 @@ func (p *responsePipeline) prepareRecvEvent(ctx context.Context, facts recvTurnF
 		return prepared
 	}
 	attempt.observeAccountingUsage(ev)
+	attempt.noteCallerGoneLiveEvidence(ctx, ev)
 	prepared.partMeta = facts.partMeta(attempt.bleg, attempt.cand)
 	p.emitTraffic(ctx, attempt, sdktraffic.LegBTP, ev, prepared.partMeta)
 	p.emitUsage(ctx, facts, attempt, ev)
@@ -115,8 +116,10 @@ func (p *responsePipeline) prepareRecvEvent(ctx context.Context, facts recvTurnF
 		// finalizer already observed for such a request. Failing the request here
 		// would also diverge from the sibling population sites elsewhere in this
 		// file, which guard viewsFor the same way.
-		if views, ok := facts.viewsFor(ctx); ok {
-			meta.Scope, meta.Session, meta.Workspace = views.Scope, views.Session, views.Workspace
+		if ev.Kind == aipapi.EventToolCallFinished {
+			if views, ok := facts.viewsFor(ctx); ok {
+				meta.Scope, meta.Session, meta.Workspace = views.Scope, views.Session, views.Workspace
+			}
 		}
 		held, err := toolFinal.ingest(ctx, ev, meta, steerGate)
 		if err != nil {
@@ -479,18 +482,23 @@ func (p *responsePipeline) emitUsageEvidence(ctx context.Context, evidence respo
 		BLegID: strings.TrimSpace(attempt.bleg.BLegID), PrincipalID: principalID,
 		SessionID: strings.TrimSpace(sessionID), AttemptSeq: int(attempt.bleg.Seq),
 		BackendID: strings.TrimSpace(attempt.cand.Primary.Backend), Model: strings.TrimSpace(attempt.cand.Primary.Model),
-		StructuralCause:          strings.TrimSpace(attempt.structuralCause),
-		SeamDigests:              seamDigests,
-		SystemPromptDigest:       attempt.promptCache.systemPromptDigest,
-		PromptCacheLaunchSeq:     attempt.promptCache.systemPromptLaunchSeq,
-		CacheIdentityDigest:      attempt.switchIdentity.core,
-		CacheTargetDigest:        attempt.switchIdentity.cacheTarget,
-		CredentialIdentityDigest: attempt.switchIdentity.openCredential,
-		ProviderAccountDigest:    providerAccountSwitchDigest(attempt.switchDigestKey, ev.Accounting.ProviderAccountKey),
-		Scope:                    scopeView.Clone(), InputTokens: ev.InputTokens, OutputTokens: ev.OutputTokens,
+		StructuralCause:                   strings.TrimSpace(attempt.structuralCause),
+		SeamDigests:                       seamDigests,
+		SystemPromptDigest:                attempt.promptCache.systemPromptDigest,
+		PromptCacheLaunchSeq:              attempt.promptCache.systemPromptLaunchSeq,
+		PromptCacheFirstSequentialAttempt: attempt.promptCache.firstSequentialAttempt,
+		CacheIdentityDigest:               attempt.switchIdentity.core,
+		CacheTargetDigest:                 attempt.switchIdentity.cacheTarget,
+		CredentialIdentityDigest:          attempt.switchIdentity.openCredential,
+		ProviderAccountDigest:             providerAccountSwitchDigest(attempt.switchDigestKey, ev.Accounting.ProviderAccountKey),
+		Scope:                             scopeView.Clone(), InputTokens: ev.InputTokens, OutputTokens: ev.OutputTokens,
 		CacheReadTokens: ev.CacheReadTokens, CacheWriteTokens: ev.CacheWriteTokens,
 		ReasoningTokens: ev.ReasoningTokens, TotalTokens: ev.TotalTokens,
-		CostNanoUnits: ev.CostNanoUnits, Currency: strings.TrimSpace(ev.Currency),
+		Presence: ev.UsagePresence, Plane: ev.Accounting.Plane,
+		Source: ev.Accounting.Source, Authority: ev.Accounting.Authority,
+		InputTokensExcludeCacheRead:  ev.Accounting.InputTokensExcludeCacheRead,
+		InputTokensExcludeCacheWrite: ev.Accounting.InputTokensExcludeCacheWrite,
+		CostNanoUnits:                ev.CostNanoUnits, Currency: strings.TrimSpace(ev.Currency),
 		CostSource: strings.TrimSpace(ev.CostSource), RawUsageJSON: strings.TrimSpace(ev.RawUsageJSON),
 		RecordedAt: p.nowTime(),
 	}); err != nil && p.log != nil {

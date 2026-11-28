@@ -20,7 +20,7 @@ func driveSeamCollapseViaUsage(t *testing.T, d *PromptCacheCollapse, session str
 	warm := seamColdLeg(session, "healthy")
 	warm.CacheReadTokens = 8000
 	warm.SeamDigests = healthy
-	if err := d.OnUsage(t.Context(), warm); err != nil {
+	if err := d.OnUsage(t.Context(), reportedCacheUsage(warm)); err != nil {
 		t.Fatal(err)
 	}
 	for i := range 5 {
@@ -29,7 +29,7 @@ func driveSeamCollapseViaUsage(t *testing.T, d *PromptCacheCollapse, session str
 		if vec, ok := digests[leg]; ok {
 			ev.SeamDigests = vec
 		}
-		if err := d.OnUsage(t.Context(), ev); err != nil {
+		if err := d.OnUsage(t.Context(), reportedCacheUsage(ev)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -130,14 +130,14 @@ func TestPromptCacheCollapse_SeamDirectOnlyHealthyFeedPromotes(t *testing.T) {
 	d.ObserveSeamDigests("seam-session", "backend", "model", "healthy", healthy)
 	warm := seamColdLeg("seam-session", "healthy")
 	warm.CacheReadTokens = 8000
-	if err := d.OnUsage(ctx, warm); err != nil {
+	if err := d.OnUsage(ctx, reportedCacheUsage(warm)); err != nil {
 		t.Fatal(err)
 	}
 	mutated := seamVector("sys", "EDITED", "user")
 	for i := range 5 {
 		ev := seamColdLeg("seam-session", fmt.Sprint("cold-", i))
 		ev.SeamDigests = mutated
-		if err := d.OnUsage(ctx, ev); err != nil {
+		if err := d.OnUsage(ctx, reportedCacheUsage(ev)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -161,14 +161,14 @@ func TestPromptCacheCollapse_SeamViaUsageHealthyInvalidatedWithoutDigests(t *tes
 	warm := seamColdLeg("seam-session", "healthy")
 	warm.CacheReadTokens = 8000
 	warm.SeamDigests = seamVector("a", "b")
-	if err := d.OnUsage(ctx, warm); err != nil {
+	if err := d.OnUsage(ctx, reportedCacheUsage(warm)); err != nil {
 		t.Fatal(err)
 	}
 	// A second healthy epoch without digests (for example a wire-path leg)
 	// invalidates the earlier reference.
 	second := seamColdLeg("seam-session", "healthy-2")
 	second.CacheReadTokens = 8000
-	if err := d.OnUsage(ctx, second); err != nil {
+	if err := d.OnUsage(ctx, reportedCacheUsage(second)); err != nil {
 		t.Fatal(err)
 	}
 	feeds := map[string][][32]byte{}
@@ -176,7 +176,7 @@ func TestPromptCacheCollapse_SeamViaUsageHealthyInvalidatedWithoutDigests(t *tes
 		ev := seamColdLeg("seam-session", fmt.Sprint("cold-", i))
 		ev.SeamDigests = seamVector("a", "MUTATED")
 		feeds[ev.BLegID] = ev.SeamDigests
-		if err := d.OnUsage(ctx, ev); err != nil {
+		if err := d.OnUsage(ctx, reportedCacheUsage(ev)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -198,7 +198,7 @@ func TestPromptCacheCollapse_SeamViaUsageDuplicateIgnored(t *testing.T) {
 	warm := seamColdLeg("seam-session", "healthy")
 	warm.CacheReadTokens = 8000
 	warm.SeamDigests = seamVector("a", "b", "c")
-	if err := d.OnUsage(ctx, warm); err != nil {
+	if err := d.OnUsage(ctx, reportedCacheUsage(warm)); err != nil {
 		t.Fatal(err)
 	}
 	base := seamVector("a", "b", "c")
@@ -206,19 +206,19 @@ func TestPromptCacheCollapse_SeamViaUsageDuplicateIgnored(t *testing.T) {
 		leg := fmt.Sprint("cold-", i)
 		ev := seamColdLeg("seam-session", leg)
 		ev.SeamDigests = base
-		if err := d.OnUsage(ctx, ev); err != nil {
+		if err := d.OnUsage(ctx, reportedCacheUsage(ev)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	// First delivery for cold-4 wins; the late duplicate must not shift the pair.
 	first := seamColdLeg("seam-session", "cold-4")
 	first.SeamDigests = seamVector("X", "b", "c")
-	if err := d.OnUsage(ctx, first); err != nil {
+	if err := d.OnUsage(ctx, reportedCacheUsage(first)); err != nil {
 		t.Fatal(err)
 	}
 	dup := seamColdLeg("seam-session", "cold-4")
 	dup.SeamDigests = seamVector("X", "Y", "c")
-	if err := d.OnUsage(ctx, dup); err != nil {
+	if err := d.OnUsage(ctx, reportedCacheUsage(dup)); err != nil {
 		t.Fatal(err)
 	}
 	if got := collapseCount(t, reg); got != 1 {
@@ -243,14 +243,14 @@ func TestPromptCacheCollapse_SeamViaUsageFirstWinsAcrossPaths(t *testing.T) {
 	warm := seamColdLeg("seam-session", "healthy")
 	warm.CacheReadTokens = 8000
 	warm.SeamDigests = seamVector("a", "b", "c")
-	if err := d.OnUsage(ctx, warm); err != nil {
+	if err := d.OnUsage(ctx, reportedCacheUsage(warm)); err != nil {
 		t.Fatal(err)
 	}
 	base := seamVector("a", "b", "c")
 	for i := range 4 {
 		leg := fmt.Sprint("cold-", i)
 		d.ObserveSeamDigests("seam-session", "backend", "model", leg, base)
-		if err := d.OnUsage(ctx, seamColdLeg("seam-session", leg)); err != nil {
+		if err := d.OnUsage(ctx, reportedCacheUsage(seamColdLeg("seam-session", leg))); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -259,7 +259,7 @@ func TestPromptCacheCollapse_SeamViaUsageFirstWinsAcrossPaths(t *testing.T) {
 	d.ObserveSeamDigests("seam-session", "backend", "model", "cold-4", seamVector("X", "b", "c"))
 	ev := seamColdLeg("seam-session", "cold-4")
 	ev.SeamDigests = seamVector("X", "Y", "c")
-	if err := d.OnUsage(ctx, ev); err != nil {
+	if err := d.OnUsage(ctx, reportedCacheUsage(ev)); err != nil {
 		t.Fatal(err)
 	}
 	if got := collapseCount(t, reg); got != 1 {
@@ -377,20 +377,20 @@ func TestPromptCacheCollapse_SeamMutatingObserverIsolated(t *testing.T) {
 	warm.CacheReadTokens = 8000
 	warm.SeamDigests = base
 	ctx := t.Context()
-	if err := chain.OnUsage(ctx, warm); err != nil {
+	if err := chain.OnUsage(ctx, reportedCacheUsage(warm)); err != nil {
 		t.Fatal(err)
 	}
 	for i := range 4 {
 		leg := fmt.Sprint("cold-", i)
 		ev := seamColdLeg("seam-session", leg)
 		ev.SeamDigests = base
-		if err := chain.OnUsage(ctx, ev); err != nil {
+		if err := chain.OnUsage(ctx, reportedCacheUsage(ev)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	ev := seamColdLeg("seam-session", "cold-4")
 	ev.SeamDigests = mutated
-	if err := chain.OnUsage(ctx, ev); err != nil {
+	if err := chain.OnUsage(ctx, reportedCacheUsage(ev)); err != nil {
 		t.Fatal(err)
 	}
 	if got := collapseCount(t, reg); got != 1 {
@@ -430,7 +430,7 @@ func TestPromptCacheCollapse_SeamDirectBeforeHealthyUsagePromotes(t *testing.T) 
 				warm := seamColdLeg("seam-session", "healthy")
 				warm.CacheReadTokens = 8000
 				warm.SeamDigests = tc.priorHig
-				if err := d.OnUsage(ctx, warm); err != nil {
+				if err := d.OnUsage(ctx, reportedCacheUsage(warm)); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -440,13 +440,13 @@ func TestPromptCacheCollapse_SeamDirectBeforeHealthyUsagePromotes(t *testing.T) 
 			healthy := seamColdLeg("seam-session", "healthy-2")
 			healthy.CacheReadTokens = 8000
 			healthy.SeamDigests = seamVector("X", "B")
-			if err := d.OnUsage(ctx, healthy); err != nil {
+			if err := d.OnUsage(ctx, reportedCacheUsage(healthy)); err != nil {
 				t.Fatal(err)
 			}
 			for i := range 5 {
 				ev := seamColdLeg("seam-session", fmt.Sprint("cold-", i))
 				ev.SeamDigests = seamVector("X", "Y")
-				if err := d.OnUsage(ctx, ev); err != nil {
+				if err := d.OnUsage(ctx, reportedCacheUsage(ev)); err != nil {
 					t.Fatal(err)
 				}
 			}

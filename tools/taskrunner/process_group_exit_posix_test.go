@@ -15,10 +15,6 @@ import (
 	"time"
 )
 
-// TestProcessGroupKillOnExit_StopsGrandchildAfterNormalExit proves the opt-in
-// group kill reaches a grandchild that survives a leader which exits normally.
-// Without it, an inner `go test -timeout` panic kills the test binary before its
-// t.Cleanup can stop the real proxy it started.
 func TestProcessGroupKillOnExit_StopsGrandchildAfterNormalExit(t *testing.T) {
 	helper := buildHelper(t)
 	pidFile := filepath.Join(t.TempDir(), "grandchild.pid")
@@ -41,8 +37,6 @@ func TestProcessGroupKillOnExit_StopsGrandchildAfterNormalExit(t *testing.T) {
 	waitProcessGone(t, pid)
 }
 
-// TestProcessGroupKillOnExit_DefaultKeepsGrandchild pins the default: without
-// the option, a leader that exits normally does not stop its group descendants.
 func TestProcessGroupKillOnExit_DefaultKeepsGrandchild(t *testing.T) {
 	helper := buildHelper(t)
 	pidFile := filepath.Join(t.TempDir(), "grandchild.pid")
@@ -67,9 +61,6 @@ func TestProcessGroupKillOnExit_DefaultKeepsGrandchild(t *testing.T) {
 	}
 }
 
-// TestProcessGroupKillOnExit_EmptyGroupIsNotACleanupFailure proves a leader
-// whose group is already empty after Wait is not reported as a cleanup failure,
-// on both the success and child-failure outcomes.
 func TestProcessGroupKillOnExit_EmptyGroupIsNotACleanupFailure(t *testing.T) {
 	helper := buildHelper(t)
 	for _, tc := range []struct {
@@ -101,11 +92,6 @@ func TestProcessGroupKillOnExit_EmptyGroupIsNotACleanupFailure(t *testing.T) {
 	}
 }
 
-// TestProcessGroupKillOnExit_CaptureLeaderExitWithPipeHolder proves the opt-in
-// group cleanup also runs when capture mode's leader exits successfully but a
-// descendant keeps both output pipes open. Draining before cmd.Wait would never
-// observe the leader's exit, so the request would consume its whole timeout and
-// be classified DeadlineExceeded even though the leader succeeded.
 func TestProcessGroupKillOnExit_CaptureLeaderExitWithPipeHolder(t *testing.T) {
 	helper := buildHelper(t)
 	pidFile := filepath.Join(t.TempDir(), "grandchild.pid")
@@ -163,8 +149,6 @@ func TestProcessGroupKillOnExit_PropagatesCleanupFailure(t *testing.T) {
 	}
 }
 
-// failingKillGroup lets the test prove cleanup failures reach Result without
-// needing an unkillable process.
 type failingKillGroup struct {
 	processAdapter
 	err error

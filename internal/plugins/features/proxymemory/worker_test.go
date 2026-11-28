@@ -190,6 +190,23 @@ type workerStoreStub struct {
 	windowNames []string
 	notes       []Note
 
+	// sessionPool, when set, models a real session candidate set instead of the
+	// canned one-shot list: every eligible idle session is offered until the
+	// query excludes its A-leg, which is what a session that a poisoned claim
+	// leaves immediately re-claimable does. It takes precedence over sessions.
+	// With ignoreSessionExclusions it returns the first pool candidate even when
+	// the query excluded it: the store contract violation the worker must
+	// survive without a second paid dispatch.
+	sessionPool             []ClaimedSession
+	ignoreSessionExclusions bool
+	// sessionClaimIsolations and bankClaimIsolations, when non-empty, are returned
+	// once per ClaimSessions or ClaimBanks call respectively, ahead of the
+	// candidate data, so a case can drive the store's partial-success report
+	// without a real database. The two queues stay separate: a session case must
+	// never consume the bank case's report.
+	sessionClaimIsolations []*ClaimIsolation
+	bankClaimIsolations    []*ClaimIsolation
+
 	// bankPool, when set, models a real candidate set instead of the canned
 	// one-shot list: every eligible dirty bank is offered until the query
 	// excludes its complete owner identity, which is what a bank that a lost
@@ -275,12 +292,66 @@ func (s *workerStoreStub) ClaimSessions(_ context.Context, q ClaimQuery) ([]Clai
 	if s.claimSessionErr != nil {
 		return nil, s.claimSessionErr
 	}
+	if isolation := s.nextSessionClaimIsolation(); isolation != nil {
+		// The store's partial-success report: the isolated candidates are
+		// excluded from the rest of the call by its own candidate filter, so a
+		// case must drive the exclusions exactly as the real store does.
+		s.poolExcluded(isolation.IsolatedALegs())
+		return nil, isolation
+	}
+	if s.sessionPool != nil {
+		for i, session := range s.sessionPool {
+			if s.ignoreSessionExclusions || !slices.Contains(q.ExcludeSessionALegs, session.ALegID) {
+				// A claimed session holds its lease, so the store never offers it
+				// again inside the same call; removing it models that fence.
+				s.sessionPool = append(s.sessionPool[:i], s.sessionPool[i+1:]...)
+				return []ClaimedSession{session}, nil
+			}
+		}
+		return nil, nil
+	}
 	if len(s.sessions) == 0 {
 		return nil, nil
 	}
 	claimed := s.sessions[0]
 	s.sessions = s.sessions[1:]
 	return []ClaimedSession{claimed}, nil
+}
+
+// poolExcluded drops the named A-legs from the session pool, modeling the
+// store's own candidate filter for the rest of one claim call.
+func (s *workerStoreStub) poolExcluded(aLegIDs []string) {
+	if len(aLegIDs) == 0 || s.sessionPool == nil {
+		return
+	}
+	kept := s.sessionPool[:0]
+	for _, session := range s.sessionPool {
+		if slices.Contains(aLegIDs, session.ALegID) {
+			continue
+		}
+		kept = append(kept, session)
+	}
+	s.sessionPool = kept
+}
+
+// nextSessionClaimIsolation pops one armed session partial-success report.
+func (s *workerStoreStub) nextSessionClaimIsolation() *ClaimIsolation {
+	if len(s.sessionClaimIsolations) == 0 {
+		return nil
+	}
+	isolation := s.sessionClaimIsolations[0]
+	s.sessionClaimIsolations = s.sessionClaimIsolations[1:]
+	return isolation
+}
+
+// nextBankClaimIsolation pops one armed bank partial-success report.
+func (s *workerStoreStub) nextBankClaimIsolation() *ClaimIsolation {
+	if len(s.bankClaimIsolations) == 0 {
+		return nil
+	}
+	isolation := s.bankClaimIsolations[0]
+	s.bankClaimIsolations = s.bankClaimIsolations[1:]
+	return isolation
 }
 
 func (s *workerStoreStub) CompleteSession(_ context.Context, session ClaimedSession, e Extraction) error {
@@ -325,8 +396,18 @@ func (s *workerStoreStub) ClaimBanks(_ context.Context, q ClaimQuery) ([]Claimed
 	if s.claimBankErr != nil {
 		return nil, s.claimBankErr
 	}
+	if isolation := s.nextBankClaimIsolation(); isolation != nil {
+		// The store's own candidate filter excludes an isolated bank for the
+		// rest of its call, so the case must drop it from the pool exactly as
+		// the real store does.
+		s.bankPoolExcluded(isolation.IsolatedBankOwners())
+		return nil, isolation
+	}
 	if s.bankPool != nil {
 		for _, bank := range s.bankPool {
+			if q.RecoveryAfter != nil && compareClaimTestOwners(bank.Owner, q.RecoveryAfter.Owner) <= 0 {
+				continue
+			}
 			if s.ignoreBankExclusions || !bankOwnerExcluded(q.ExcludeBankOwners, bank.Owner) {
 				return []ClaimedBank{bank}, nil
 			}
@@ -339,6 +420,26 @@ func (s *workerStoreStub) ClaimBanks(_ context.Context, q ClaimQuery) ([]Claimed
 	claimed := s.banks[0]
 	s.banks = s.banks[1:]
 	return []ClaimedBank{claimed}, nil
+}
+
+// bankPoolExcluded drops the named owners from the bank pool, modeling the
+// store's own candidate filter for the rest of one claim call.
+func (s *workerStoreStub) bankPoolExcluded(owners []Owner) {
+	if len(owners) == 0 || s.bankPool == nil {
+		return
+	}
+	kept := s.bankPool[:0]
+	for _, bank := range s.bankPool {
+		if slices.Contains(owners, bank.Owner) {
+			continue
+		}
+		kept = append(kept, bank)
+	}
+	s.bankPool = kept
+}
+
+func compareClaimTestOwners(a, b Owner) int {
+	return slices.Compare([]string{a.TenantID, a.PrincipalID, a.ProjectKey}, []string{b.TenantID, b.PrincipalID, b.ProjectKey})
 }
 
 // bankOwnerExcluded reports whether the query excluded the complete owner

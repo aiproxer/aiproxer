@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -631,10 +632,11 @@ func TestLane2E2E_ErrorMapping(t *testing.T) {
 
 	t.Run("Upstream401Unauthorized", func(t *testing.T) {
 		t.Parallel()
+		const privateText = "synthetic-private-provider-text"
 		srv, _ := startLane2CaptureServer(t, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusUnauthorized)
-			_, _ = io.WriteString(w, `{"error":{"message":"Invalid API key","type":"invalid_request_error","code":"invalid_api_key"}}`)
+			_, _ = io.WriteString(w, `{"error":{"message":"`+privateText+`","type":"invalid_request_error","code":"invalid_api_key"}}`)
 		})
 
 		pool, _ := credpool.New([]credpool.Credential{{ID: "k1", Secret: "sk-bad-key"}})
@@ -658,6 +660,8 @@ func TestLane2E2E_ErrorMapping(t *testing.T) {
 			},
 		}
 		spec := newLane2TestSpec(t, exec, 20)
+		var logs bytes.Buffer
+		spec.Log = slog.New(slog.NewJSONHandler(&logs, nil))
 
 		payload := buildLane2WireReq("test-backend:gpt-4o", "error test", true)
 		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(payload))
@@ -668,6 +672,12 @@ func TestLane2E2E_ErrorMapping(t *testing.T) {
 
 		if rec.Code != http.StatusInternalServerError {
 			t.Fatalf("expected HTTP 500 on upstream auth failure to frontend client, got %d: %s", rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(logs.String(), "lane2-prov: upstream HTTP 401") {
+			t.Error("operator log is missing the provider and status")
+		}
+		if strings.Contains(logs.String(), privateText) || strings.Contains(rec.Body.String(), privateText) {
+			t.Error("upstream error body reached the operator log or client response")
 		}
 		if !aipapi.IsRecoverablePreOutput(capturedErr) {
 			t.Fatalf("expected OpenWire to return RecoverablePreOutputError, got %v", capturedErr)

@@ -63,12 +63,16 @@ type AffectedSurfaceBaseline struct {
 // The runtimebundle count also includes the discovered-inventory default route
 // slice (+209): a backend kind that discovers its models at runtime takes the
 // default model its instance designated as the default route, so a deployment
-// needs no model id in the configuration. The count moves by exactly that
-// slice's own growth, so the convergence floor below is unchanged.
+// needs no model id in the configuration.
+//
+// Also account for native ACP routing and ingress policy wiring in #2093
+// (+26 runtimebundle) and the per-response write deadline file in #2091
+// (+58 stdhttp). The GeoIP overlay already credits the middleware changes in
+// #2091. The convergence floor stays unchanged.
 var RuntimeConvergenceAffectedSurfaces = []AffectedSurfaceBaseline{
-	{Tree: "internal/infra/runtimebundle", BaselineLines: 10133},
+	{Tree: "internal/infra/runtimebundle", BaselineLines: 10159},
 	{Tree: "internal/infra/runtimehost", BaselineLines: 3056},
-	{Tree: "internal/stdhttp", BaselineLines: 4670},
+	{Tree: "internal/stdhttp", BaselineLines: 4728},
 	{Tree: "cmd/aipstd", BaselineLines: 998},
 	{Tree: "pkg/aipruntime", BaselineLines: 1037},
 }

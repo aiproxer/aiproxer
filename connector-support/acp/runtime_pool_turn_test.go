@@ -153,7 +153,7 @@ func TestPoolManagedStream_CloseReleasesTheClaimWhileRetirementBlocks(t *testing
 			CancelProfile{},
 			0,
 		)
-		stream := &poolManagedStream{inner: inner, pool: pool, key: key, admission: true}
+		stream := &poolManagedStream{inner: inner, pool: pool, key: key, strictTerminal: true}
 
 		closed := make(chan struct{})
 		go func() {
@@ -228,11 +228,8 @@ func TestRuntimePool_MaxRuntimesRetiresTheOldestIdleRuntime(t *testing.T) {
 	// The eviction retires the victim in a pool-owned goroutine: the bound is
 	// never enforced by blocking the request on a process-tree cleanup.
 	waitFor(t, 0, 0, "the oldest idle runtime is retired", func() bool {
-		return oldestTransport.closeCount() == 1
+		return oldestTransport.closeCount() == 1 && pool.Get(oldest) == nil
 	})
-	if pool.Get(oldest) != nil {
-		t.Fatal("the evicted runtime is still owned by the pool")
-	}
 	if pool.Get(middle) == nil || pool.Get(newest) == nil {
 		t.Fatal("the bound retired a runtime that was not the oldest idle one")
 	}

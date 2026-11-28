@@ -1,8 +1,6 @@
 package aipruntime
 
-import (
-	"github.com/aiproxer/aiproxer/internal/infra/runtimebundle"
-)
+import "github.com/aiproxer/aiproxer/internal/infra/runtimebundle"
 
 // EnterpriseCapability names a capability that only an Enterprise composition
 // provides: billing admits accounting.pricing and accounting.billing

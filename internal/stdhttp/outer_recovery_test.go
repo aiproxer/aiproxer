@@ -16,7 +16,7 @@ import (
 
 func TestOuterRecoveryMiddleware_nilNext_returns500SafeBody(t *testing.T) {
 	t.Parallel()
-	h := outerRecoveryMiddleware(testkit.DiscardLogger(), nil)
+	h := outerRecoveryMiddleware(testkit.DiscardLogger(), nil, false)
 	if h == nil {
 		t.Fatal("outerRecoveryMiddleware(nil next) must not return nil")
 	}
@@ -37,7 +37,7 @@ func TestOuterRecoveryMiddleware_panicBeforeCommit_returns500SafeBodyAndOperatio
 	log := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelError}))
 	h := outerRecoveryMiddleware(log, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		panic("do not leak outer")
-	}))
+	}), false)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 	if rec.Code != http.StatusInternalServerError {
@@ -65,27 +65,33 @@ func TestOuterRecoveryMiddleware_panicBeforeCommit_returns500SafeBodyAndOperatio
 	}
 }
 
-func TestOuterRecoveryMiddleware_panicAfterWriteHeader_doesNotWriteSecondError(t *testing.T) {
+func TestOuterRecoveryMiddleware_panicAfterWriteHeader_abortsWithoutSecondError(t *testing.T) {
 	t.Parallel()
 	hc := &headerCountWriter{ResponseWriter: httptest.NewRecorder()}
 	h := outerRecoveryMiddleware(testkit.DiscardLogger(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		panic("after commit")
-	}))
-	h.ServeHTTP(hc, httptest.NewRequest(http.MethodGet, "/", nil))
+	}), false)
+	p := recoverServeHTTP(h, hc, httptest.NewRequest(http.MethodGet, "/", nil))
+	if p != http.ErrAbortHandler {
+		t.Fatalf("panic=%v want http.ErrAbortHandler", p)
+	}
 	if hc.n != 1 {
 		t.Fatalf("WriteHeader calls=%d want 1 (no second error response after commit)", hc.n)
 	}
 }
 
-func TestOuterRecoveryMiddleware_panicAfterWrite_doesNotAppendInternalError(t *testing.T) {
+func TestOuterRecoveryMiddleware_panicAfterWrite_abortsWithoutAppendingInternalError(t *testing.T) {
 	t.Parallel()
 	rec := httptest.NewRecorder()
 	h := outerRecoveryMiddleware(testkit.DiscardLogger(), http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("ok"))
 		panic("after first body bytes")
-	}))
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	}), false)
+	p := recoverServeHTTP(h, rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if p != http.ErrAbortHandler {
+		t.Fatalf("panic=%v want http.ErrAbortHandler", p)
+	}
 	if rec.Code != http.StatusOK {
 		t.Fatalf("code=%d want 200", rec.Code)
 	}
@@ -183,6 +189,7 @@ func TestStackHTTPHandler_testOuterWrap_panicAfterInnerCommit_noSecondBodyOrStat
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ok", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("inner"))
+		flushNow(w)
 	})
 	cfg := &coreconfig.Config{
 		Logging:       coreconfig.LoggingConfig{AccessLog: false},
@@ -208,9 +215,9 @@ func TestStackHTTPHandler_testOuterWrap_panicAfterInnerCommit_noSecondBodyOrStat
 	if err != nil {
 		t.Fatal(err)
 	}
-	body, err := io.ReadAll(res.Body)
-	if err != nil {
-		t.Fatal(err)
+	body, readErr := io.ReadAll(res.Body)
+	if readErr == nil {
+		t.Fatal("client read the aborted response to a clean EOF; want premature termination")
 	}
 	if err := res.Body.Close(); err != nil {
 		t.Fatal(err)
@@ -219,7 +226,7 @@ func TestStackHTTPHandler_testOuterWrap_panicAfterInnerCommit_noSecondBodyOrStat
 		t.Fatalf("status=%d want 200 (outer must not rewrite after commit)", res.StatusCode)
 	}
 	if string(body) != "inner" {
-		t.Fatalf("body=%q want inner only", body)
+		t.Fatalf("body=%q want the committed inner bytes only", body)
 	}
 	if strings.Contains(string(body), "internal error") {
 		t.Fatalf("must not append internal error body, got %q", body)

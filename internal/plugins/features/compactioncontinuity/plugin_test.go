@@ -124,6 +124,10 @@ func (f *openParentFake) CommitCapsuleForJob(_ context.Context, _ ParentBranch, 
 	return cloneOpenState(f.state), nil
 }
 
+func (f *openParentFake) ForgetIfCurrent(_ context.Context, _ ParentBranch, forget func()) {
+	forget()
+}
+
 func (f *openParentFake) ValidatePendingJob(context.Context, ParentBranch, auxiliary.JobID) (ParentState, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -490,16 +494,12 @@ func completionPreview() compaction.ResponsePreview {
 	return compaction.ResponsePreview{Kind: compaction.PreviewCompletionCandidate, TransactionID: "tx-committed", RuleID: "protocol.context_compaction.v1"}
 }
 
-func semanticResult() aipapi.Collected {
-	var result aipapi.Collected
-	result.Text.WriteString(`{"schema_version":1,"base_revision":1,"facts":[],"plan_updates":[],"decision_updates":[{"id":"decision-ready","conflict_key":"runtime.mode","supersedes":[],"statement":"Use the bounded mode.","status":"active","rationale":"explicit","source_ref":"msg-1"}],"remove_or_supersede":[]}`)
-	return result
-}
+const semanticResult = `{"schema_version":1,"base_revision":1,"facts":[],"plan_updates":[],"decision_updates":[{"id":"decision-ready","conflict_key":"runtime.mode","supersedes":[],"statement":"Use the bounded mode.","status":"active","rationale":"explicit","source_ref":"msg-1"}],"remove_or_supersede":[]}`
 
 func TestBeforeResponseRelease_readyResultMergesAtBoundedBarrierWithoutSubmitOrEventMutation(t *testing.T) {
 	t.Parallel()
 	plugin, parent, background := pendingResponseFixture(t)
-	background.awaitResult = semanticResult()
+	background.awaitResult.Text.WriteString(semanticResult)
 	ev := aipapi.Event{Kind: aipapi.EventItem, Opaque: []byte(`{"opaque":"exact"}`)}
 	before := ev
 	_ = plugin.BeforeResponseRelease(context.Background(), &ev, completionPreview(), openMeta(), compaction.Services{BackgroundAux: background})
@@ -652,7 +652,7 @@ func TestAfterResponseRelease_commitsOnlyTerminalMatchingPreparedInjection(t *te
 	parent.state.PendingInjection = &InjectionTarget{BoundaryKey: "tx-committed", CapsuleRevision: parent.state.Revision}
 	meta := openMeta()
 	meta.TransactionID = "tx-committed"
-	plugin.recordPreparedMarker(meta, *parent.state.PendingInjection)
+	plugin.recordPreparedMarker(plugin.turns[turnIdentity(context.Background(), meta)], *parent.state.PendingInjection)
 	_ = plugin.AfterResponseRelease(context.Background(), aipapi.Event{Kind: aipapi.EventTextDelta, Delta: "partial"}, meta, compaction.Services{BackgroundAux: background})
 	if parent.state.PendingInjection == nil {
 		t.Fatal("non-terminal event committed release watermark")
@@ -713,6 +713,8 @@ func TestAfterResponseRelease_distinguishesSnapshotErrorFromNoPendingInjection(t
 	parent.snapshotErr = errors.New("state unavailable")
 	meta := openMeta()
 	meta.TransactionID = "watermark-snapshot-error"
+	parent.state.PendingInjection = &InjectionTarget{BoundaryKey: meta.TransactionID, CapsuleRevision: parent.state.Revision}
+	plugin.recordPreparedMarker(plugin.turns[turnIdentity(context.Background(), meta)], *parent.state.PendingInjection)
 	_ = plugin.AfterResponseRelease(context.Background(), aipapi.Event{Kind: aipapi.EventResponseFinished}, meta, compaction.Services{})
 	if !hasObservation(recorder.Snapshot(), observability.StageWatermark, observability.OutcomeFailed) {
 		t.Fatalf("snapshot error was not recorded as failure: %#v", recorder.Snapshot())
@@ -757,7 +759,7 @@ func TestRequestOpenFailed_clearsEphemeralMarkerButRetainsPendingInjection(t *te
 	parent.state.PendingInjection = &InjectionTarget{BoundaryKey: "tx-failed", CapsuleRevision: parent.state.Revision}
 	meta := openMeta()
 	meta.TransactionID = "tx-failed"
-	plugin.recordPreparedMarker(meta, *parent.state.PendingInjection)
+	plugin.recordPreparedMarker(plugin.turns[turnIdentity(context.Background(), meta)], *parent.state.PendingInjection)
 	if err := plugin.RequestOpenFailed(context.Background(), meta, compaction.Services{BackgroundAux: background}); err != nil {
 		t.Fatal(err)
 	}

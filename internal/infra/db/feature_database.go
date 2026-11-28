@@ -112,7 +112,7 @@ func (o *featureDatabaseOpener) OpenFeatureDatabase(ctx context.Context, spec fe
 		if err != nil {
 			return featuredb.Database{}, err
 		}
-		bunDB, err := OpenSQLiteBun(ctx, path)
+		bunDB, err := openSQLiteBun(ctx, path, true, "")
 		if err != nil {
 			return featuredb.Database{}, fmt.Errorf("db: open feature sqlite database: %w", err)
 		}
@@ -126,7 +126,7 @@ func (o *featureDatabaseOpener) OpenFeatureDatabase(ctx context.Context, spec fe
 		if pool.MaxOpenConns <= 0 {
 			pool.MaxOpenConns = defaultFeatureDatabasePoolConns
 		}
-		bunDB, err := OpenPostgresBun(ctx, dsn, pool)
+		bunDB, err := openPostgresBun(ctx, dsn, pool, true)
 		if err != nil {
 			return featuredb.Database{}, fmt.Errorf("db: open feature postgres database: %w", err)
 		}

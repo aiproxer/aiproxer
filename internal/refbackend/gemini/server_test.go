@@ -221,7 +221,10 @@ func TestHandler_wrongPath_404(t *testing.T) {
 	}
 }
 
-const geminiGenerateMinimalPath = "/v1beta/models/gemini-2.0-flash:generateContent"
+const (
+	geminiGenerateMinimalPath = "/v1beta/models/gemini-2.0-flash:generateContent"
+	geminiMinimalBody         = `{"contents":[{"parts":[{"text":"hello"}]}]}`
+)
 
 func TestHandler_forced401_jsonError(t *testing.T) {
 	t.Parallel()
@@ -230,7 +233,7 @@ func TestHandler_forced401_jsonError(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	req, err := http.NewRequest(http.MethodPost, srv.URL+geminiGenerateMinimalPath, strings.NewReader(`{}`))
+	req, err := http.NewRequest(http.MethodPost, srv.URL+geminiGenerateMinimalPath, strings.NewReader(geminiMinimalBody))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -258,7 +261,7 @@ func TestHandler_forced429_retryAfter(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	req, err := http.NewRequest(http.MethodPost, srv.URL+geminiGenerateMinimalPath, strings.NewReader(`{}`))
+	req, err := http.NewRequest(http.MethodPost, srv.URL+geminiGenerateMinimalPath, strings.NewReader(geminiMinimalBody))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -290,7 +293,7 @@ func TestHandler_onAuthorizedCredential_seesAPIKey(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	key := "gemini-probe-key"
-	req, err := http.NewRequest(http.MethodPost, srv.URL+geminiGenerateMinimalPath, strings.NewReader(`{}`))
+	req, err := http.NewRequest(http.MethodPost, srv.URL+geminiGenerateMinimalPath, strings.NewReader(geminiMinimalBody))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,7 +321,7 @@ func TestHandler_forced429_streamPath_returnsJSONError(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	req, err := http.NewRequest(http.MethodPost, srv.URL+streamPath, strings.NewReader(`{}`))
+	req, err := http.NewRequest(http.MethodPost, srv.URL+streamPath, strings.NewReader(geminiMinimalBody))
 	if err != nil {
 		t.Fatal(err)
 	}

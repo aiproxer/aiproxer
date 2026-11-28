@@ -39,7 +39,7 @@ func RequiredTopLevelPaths() []string {
 		"http_client", "http_headers", "database", "routing", "continuity", "secure_session",
 		"stream_recovery", "empty_visible_turn_retry", "hooks", "accounting", "interleaved", "plugins",
 		"model_aliases", "model_catalog", "model_inventory",
-		"control_plane", "metering", "identity", "upstream_credentials",
+		"control_plane", "metering", "identity", "upstream_credentials", "native_apis",
 	}
 }
 
@@ -109,9 +109,10 @@ var inventoryTable = []FieldClass{
 	{Path: "model_aliases", Disposition: DispositionReloadable, Notes: "routing alias rows"},
 	{Path: "model_catalog", Disposition: DispositionConditional, Notes: "cache/worker restart; overrides reloadable"},
 	{Path: "model_inventory", Disposition: DispositionConditional, Notes: "cache/refresh worker restart; diagnostics reloadable"},
-	{Path: "control_plane", Disposition: DispositionMixed, SecretBearing: true, Notes: "store topology startup-only; query policy reloadable"},
+	{Path: "control_plane", Disposition: DispositionMixed, SecretBearing: true, Notes: "store topology and async_optional_usage startup-only; enabled requires restart when async is configured; query policy reloadable"},
 	{Path: "metering", Disposition: DispositionMixed, SecretBearing: true, Notes: "journal topology startup-only; enablement reloadable"},
 	{Path: "identity", Disposition: DispositionReloadable, Notes: "generation identity projection"},
+	{Path: "native_apis", Disposition: DispositionReloadable, SecretBearing: true, Notes: "native bindings reverified during candidate preparation"},
 	{Path: "upstream_credentials", Disposition: DispositionReloadable, Notes: "numbered-env scan bound and quota-switch threshold; re-resolved per candidate"},
 
 	{Path: "override.cli.config", Disposition: DispositionStartupOnly, Notes: "fixed source path"},

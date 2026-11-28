@@ -333,8 +333,11 @@ func TestOpenAIResponses_CandidateGatesOrderingPrecedence(t *testing.T) {
 		rr := httptest.NewRecorder()
 		h.ServeHTTP(rr, req)
 		// Cancel route is claimed by AltServe before candidate gates or normal body/route processing.
-		if rr.Code != http.StatusOK {
-			t.Fatalf("status=%d want 200 OK from cancel AltServe (body: %s)", rr.Code, rr.Body.String())
+		if rr.Code != http.StatusNotFound || !strings.Contains(rr.Body.String(), "cancellation target not found") {
+			t.Fatalf("status=%d want 404 OpenAI error from cancel AltServe (body: %s)", rr.Code, rr.Body.String())
+		}
+		if exec.called {
+			t.Fatal("executor ran after unknown cancellation target")
 		}
 	})
 

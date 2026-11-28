@@ -12,6 +12,7 @@ func TestContractSelection_SurfaceCoverageAndNarrowEdits(t *testing.T) {
 	}{
 		{"internal/standardplugins/featurehost/inputs.go", "TestGenerationFacadeShape"},
 		{"internal/infra/runtimebundle/build.go", "TestRuntimeBundleFeatureIdentifierBoundary"},
+		{"internal/infra/runtimebundle/build_executor.go", "TestHexagonalMigrationBaselineMatchesGoList"},
 		{"internal/core/runtime/attempt.go", "TestClosedPlaneArchitectureRatchets_ProductionClean"},
 		{"internal/core/execctx/views.go", "TestClosedPlaneArchitectureRatchets_ProductionClean"},
 		{"internal/infra/conversationview/store.go", "TestDatabaseParity_StoreContractsCompileTimeAssertions"},

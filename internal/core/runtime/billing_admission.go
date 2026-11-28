@@ -62,6 +62,9 @@ type BillingRoutePlanInput struct {
 type BillingRouteOutputCap struct {
 	Tokens  int64
 	Present bool
+	// CatalogMaxOutputTokens is independent of the effective dispatch cap.
+	// Nil preserves legacy callers that do not carry catalog facts.
+	CatalogMaxOutputTokens *modelcatalog.LimitFact
 }
 
 type (
@@ -105,6 +108,9 @@ type WireExposureAbortArgs struct {
 	SessionID       string
 	ExpectedBLegIDs []string
 	Now             time.Time
+	// state is the call-scoped observation the abort closure attests from. Nil
+	// yields no attestation, and no attestation is ever a release proof.
+	state *billingCallState
 }
 
 // WireBillingAssessmentArgs carries facts needed to assess billing compatibility under held permit (Req 15.6, 19).
@@ -301,6 +307,8 @@ func resolveExposureIdentity(exposure billingport.CallExposure, fallbackAccountI
 		AccountID:       accountID,
 		PricingRef:      pricing,
 		ChargePolicyRef: policy,
+		// Preserve the admitted handle exactly; this projection never invents it.
+		AttemptExposure: exposure.AttemptExposure,
 	}, true
 }
 
@@ -325,6 +333,9 @@ func (e *Executor) stampExposureIdentity(ctx context.Context, prep *preparedRequ
 	if sc, ok := scope.ScopeFromContext(ctx); ok {
 		prep.billingCallState.freezeScope(sc)
 	}
+	// Freeze the admitted root exposure handle on the same request-scoped state;
+	// replacement attempts reuse it and never re-derive or substitute it.
+	prep.billingCallState.freezeAttemptExposure(resolved.AttemptExposure)
 }
 
 // AuthorizeWireBilling admits operational exposure from bounded wire facts post-quote
@@ -507,15 +518,16 @@ func (e *Executor) effectiveRouteOutputCap(ctx context.Context, prep *preparedRe
 		Backend: leaf.Backend, Model: leaf.Model, Params: leaf.Params,
 	}}
 	requested := prep.call.Options.MaxOutputTokens
+	var facts modelcatalog.ModelFacts
+	if backend, ok := e.Backends[strings.TrimSpace(leaf.Backend)]; ok {
+		facts = e.effectiveFactsForAttempt(ctx, backend, *prep.call, candidate).Facts
+	} else if e.CatalogResolver != nil {
+		facts = e.CatalogResolver.Resolve(ctx, candidate, *prep.call, aipapi.BackendCaps{}).Facts
+	}
+	cap := BillingRouteOutputCap{CatalogMaxOutputTokens: &facts.OutputLimit}
 	preflightEnabled := e.Preflight != nil && e.Preflight.Enabled()
 	var decision accountingpreflight.Decision
 	if preflightEnabled {
-		var facts modelcatalog.ModelFacts
-		if backend, ok := e.Backends[strings.TrimSpace(leaf.Backend)]; ok {
-			facts = e.effectiveFactsForAttempt(ctx, backend, *prep.call, candidate).Facts
-		} else if e.CatalogResolver != nil {
-			facts = e.CatalogResolver.Resolve(ctx, candidate, *prep.call, aipapi.BackendCaps{}).Facts
-		}
 		decision = e.Preflight.Check(ctx, accountingpreflight.Input{
 			Backend:                  leaf.Backend,
 			Model:                    leaf.Model,
@@ -536,7 +548,7 @@ func (e *Executor) effectiveRouteOutputCap(ctx context.Context, prep *preparedRe
 	}
 	merged, err := backendCallWithRouteParams(attempt, candidate)
 	if err != nil {
-		return BillingRouteOutputCap{}
+		return cap
 	}
 	if merged.Options.MaxOutputTokens != nil {
 		// An explicit merged value is the authoritative wire limit. Zero (an
@@ -544,14 +556,14 @@ func (e *Executor) effectiveRouteOutputCap(ctx context.Context, prep *preparedRe
 		// request has no positive finite output cap: it is resolved unbounded
 		// and must never borrow the superseded pre-merge count.
 		if value := *merged.Options.MaxOutputTokens; value > 0 {
-			return BillingRouteOutputCap{Tokens: int64(value), Present: true}
+			cap.Tokens, cap.Present = int64(value), true
 		}
-		return BillingRouteOutputCap{}
+		return cap
 	}
 	if preflightEnabled && decision.Count.OutputTokens > 0 {
-		return BillingRouteOutputCap{Tokens: int64(decision.Count.OutputTokens), Present: true}
+		cap.Tokens, cap.Present = int64(decision.Count.OutputTokens), true
 	}
-	return BillingRouteOutputCap{}
+	return cap
 }
 
 func (e *Executor) billingRequestSize(ctx context.Context, prep *preparedRequest, plan *routePlanState) routing.RequestSizeEstimate {
@@ -590,6 +602,7 @@ func (a *exposureAbort) Abort(ctx context.Context) {
 		args.ExpectedBLegIDs = a.state.freezeAllocatedBLegs()
 	}
 	args.Now = a.e.now()
+	args.state = a.state
 	if a.scope != nil {
 		ctx = withTerminalScope(ctx, *a.scope)
 	}
@@ -671,6 +684,10 @@ func (e *Executor) appendAbortClosureRecord(ctx context.Context, args WireExposu
 		ExpectedBLegIDs:    args.ExpectedBLegIDs,
 		Workload:           e.billingWorkloadIdentityForALeg(ctx, args.ALegID),
 	}
+	// The abort closure carries the same no-dispatch attestation the handoff
+	// writer seals: an attempt that never reached the handoff still produced a
+	// durable closure, and a release must be able to read this path's proof too.
+	record.DispatchAttestation = sealDispatchAttestation(args.state, record)
 	sealed, err := record.Seal()
 	if err != nil {
 		if e.Log != nil {

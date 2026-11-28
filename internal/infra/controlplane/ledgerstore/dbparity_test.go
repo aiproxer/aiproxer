@@ -21,6 +21,12 @@ func TestDBParity_SQLite(t *testing.T) {
 		contract.RunSuite(t, sqliteFactory{})
 	})
 
+	t.Run("OptionalUsage", func(t *testing.T) {
+		verifyOptionalUsageDurableParity(t, func(t *testing.T) *DurableStore {
+			return newSQLiteStoreForTest(t, nil)
+		})
+	})
+
 	t.Run("MigrationAndSchemaParity", func(t *testing.T) {
 		t.Parallel()
 		st := newSQLiteStoreForTest(t, nil)

@@ -1,0 +1,127 @@
+package openairesponses_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+
+	backend "github.com/aiproxer/aiproxer/internal/plugins/backends/openairesponses"
+	front "github.com/aiproxer/aiproxer/internal/plugins/frontends/openairesponses"
+	refbackend "github.com/aiproxer/aiproxer/internal/refbackend/openairesponses"
+	"github.com/aiproxer/aiproxer/internal/testkit"
+	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"gopkg.in/yaml.v3"
+)
+
+func TestHandler_StorageOptOut(t *testing.T) {
+	t.Parallel()
+	t.Run("supporting backend", func(t *testing.T) {
+		var outgoing sync.Map
+		upstream := httptest.NewServer(refbackend.NewHandler(refbackend.Config{
+			OnRequestBody: func(body []byte) { outgoing.Store("body", string(body)) },
+		}))
+		t.Cleanup(upstream.Close)
+		ex := testkit.NewStubExecutor(t, aipapi.NewBackendCaps(aipapi.CapabilityStreaming), "unused", nil)
+		ex.Backends["stub"] = backend.New(backend.Config{BaseURL: upstream.URL + "/v1", APIKey: "sk-test"})
+		for _, tc := range []struct {
+			field, want, truncation string
+			strict                  bool
+		}{
+			{`,"store":false`, "false", "", false},
+			{`,"truncation":"auto"`, "", `"auto"`, false},
+			{`,"truncation":"auto"`, "", `"auto"`, true},
+			{`,"truncation":"disabled"`, "", `"disabled"`, false},
+			{`,"store":null`, "", "", false},
+			{"", "", "", false},
+		} {
+			h := &front.Handler{Exec: ex, DefaultRouteSelector: "stub:gpt-4o-mini", Config: front.Config{StrictTruncation: tc.strict}}
+			req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"gpt-4o-mini","input":"hi"`+tc.field+`}`))
+			rr := httptest.NewRecorder()
+			h.ServeHTTP(rr, req)
+			if rr.Code != http.StatusOK {
+				t.Fatalf("status = %d, body = %s", rr.Code, rr.Body)
+			}
+			captured, _ := outgoing.LoadAndDelete("body")
+			raw, ok := captured.(string)
+			if !ok {
+				t.Fatal("no upstream request")
+			}
+			var body map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(raw), &body); err != nil {
+				t.Fatal(err)
+			}
+			if got := string(body["truncation"]); got != tc.truncation {
+				t.Fatalf("upstream truncation = %q, want %q for %q", got, tc.truncation, tc.field)
+			}
+			if got := string(body["store"]); got != tc.want {
+				t.Fatalf("upstream store = %q, want %q for %q", got, tc.want, tc.field)
+			}
+		}
+	})
+	t.Run("unsupported backend", func(t *testing.T) {
+		var outgoing sync.Map
+		ex := testkit.NewStubExecutor(t, aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityOpaqueExtensions), "unused", &outgoing)
+		h := &front.Handler{Exec: ex, DefaultRouteSelector: "stub:gpt-4o-mini"}
+		req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"gpt-4o-mini","input":"hi","store":false}`))
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, req)
+		if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), `"param":"store"`) {
+			t.Fatalf("status = %d, body = %s", rr.Code, rr.Body)
+		}
+		if _, opened := outgoing.Load("last"); opened {
+			t.Fatal("unsupported backend was opened")
+		}
+	})
+}
+
+func TestHandler_AutomaticTruncation(t *testing.T) {
+	t.Parallel()
+	const body = `{"model":"gpt-4o-mini","input":[{"role":"user","content":"first"},{"role":"assistant","content":"reply"},{"role":"user","content":"hi"}],"truncation":"auto"}`
+	for _, tc := range []struct {
+		name, config string
+		wantStatus   int
+	}{
+		{"full input", "{}", http.StatusOK},
+		{"strict", "strict_truncation: true", http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var node yaml.Node
+			if err := yaml.Unmarshal([]byte(tc.config), &node); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := front.DecodeConfig(node)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var outgoing sync.Map
+			var logs bytes.Buffer
+			ex := testkit.NewStubExecutor(t, aipapi.NewBackendCaps(aipapi.CapabilityStreaming), "ok", &outgoing)
+			ex.Log = slog.New(slog.NewTextHandler(&logs, nil))
+			h := &front.Handler{Exec: ex, DefaultRouteSelector: "stub:gpt-4o-mini", Config: cfg}
+			rr := httptest.NewRecorder()
+			h.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body)))
+			if rr.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d, body = %s", rr.Code, tc.wantStatus, rr.Body)
+			}
+			last, opened := outgoing.Load("last")
+			if tc.wantStatus == http.StatusBadRequest {
+				if opened {
+					t.Fatalf("opened = %t, body = %s", opened, rr.Body)
+				}
+				return
+			}
+			call, ok := last.(aipapi.Call)
+			if !ok || len(call.Messages) != 3 {
+				t.Fatalf("expected complete history, got %+v", last)
+			}
+			if !strings.Contains(logs.String(), "protocol_field_degraded") || !strings.Contains(logs.String(), "field=truncation") {
+				t.Fatalf("missing truncation warning in logs: %s", &logs)
+			}
+		})
+	}
+}

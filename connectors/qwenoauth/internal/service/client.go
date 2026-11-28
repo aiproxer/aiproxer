@@ -77,7 +77,7 @@ func ListModels(ctx context.Context, cfg Config, tp TokenProvider, hc *http.Clie
 	}
 
 	if resp.StatusCode == http.StatusForbidden {
-		return backendplugin.ListModelsResponse{}, fmt.Errorf("qwen-oauth: entitlement access forbidden (403): %s", string(body))
+		return backendplugin.ListModelsResponse{}, fmt.Errorf("qwen-oauth: entitlement access forbidden (403)")
 	}
 
 	if resp.StatusCode == http.StatusUnauthorized {
@@ -90,12 +90,12 @@ func ListModels(ctx context.Context, cfg Config, tp TokenProvider, hc *http.Clie
 			return backendplugin.ListModelsResponse{}, err
 		}
 		if resp.StatusCode == http.StatusForbidden {
-			return backendplugin.ListModelsResponse{}, fmt.Errorf("qwen-oauth: entitlement access forbidden (403): %s", string(body))
+			return backendplugin.ListModelsResponse{}, fmt.Errorf("qwen-oauth: entitlement access forbidden (403)")
 		}
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return backendplugin.ListModelsResponse{}, fmt.Errorf("qwen-oauth: list models failed (status %d): %s", resp.StatusCode, string(body))
+		return backendplugin.ListModelsResponse{}, fmt.Errorf("qwen-oauth: list models failed (status %d)", resp.StatusCode)
 	}
 
 	type modelsPayload struct {

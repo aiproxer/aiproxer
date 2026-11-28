@@ -11,12 +11,55 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
 	"github.com/aiproxer/aiproxer/internal/pluginreg"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/modelinventory"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/goleak"
 )
 
 // These tests intentionally exercise only the private connector-specific pool
 // seam.  They are RED until backendResourcePool, backendResourceEntry, and
 // backendResourceLease are implemented.
+
+type mutableStaticInventory struct {
+	modelinventory.StaticProvider
+	accepted []modelinventory.Model
+}
+
+func (p *mutableStaticInventory) AcceptInventory(models []modelinventory.Model) {
+	p.accepted = models
+}
+
+func TestBackendResourcePoolUnknownInventoryGetsExclusiveLease(t *testing.T) {
+	pool := newBackendResourcePool()
+	t.Cleanup(func() { require.NoError(t, pool.Close()) })
+	id := backendResourcePoolTestIdentity(t, "unproven-inventory")
+	var cleanups atomic.Int32
+	build := func(context.Context, uint64) (execbackend.Backend, func() error, error) {
+		return execbackend.Backend{ModelInventory: &mutableStaticInventory{}}, func() error {
+			cleanups.Add(1)
+			return nil
+		}, nil
+	}
+
+	live, err := pool.Acquire(t.Context(), id, build)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, live.Cleanup()) })
+	admission, ok := live.Backend.ModelInventory.(*mutableStaticInventory)
+	require.True(t, ok)
+	admission.AcceptInventory([]modelinventory.Model{{NativeID: "a"}})
+
+	candidate, err := pool.Acquire(t.Context(), id, build)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, candidate.Cleanup()) })
+	candidateAdmission, ok := candidate.Backend.ModelInventory.(modelinventory.AcceptedInventory)
+	require.True(t, ok)
+	candidateAdmission.AcceptInventory([]modelinventory.Model{{NativeID: "b"}})
+	require.Equal(t, []modelinventory.Model{{NativeID: "a"}}, admission.accepted)
+	require.NoError(t, candidate.Cleanup())
+	require.EqualValues(t, 1, cleanups.Load())
+	require.NoError(t, live.Cleanup())
+	require.EqualValues(t, 2, cleanups.Load())
+}
 
 func TestBackendResourcePoolAcquireFirstAndLiveReuse(t *testing.T) {
 	id := backendResourcePoolTestIdentity(t, "pool-first-live")

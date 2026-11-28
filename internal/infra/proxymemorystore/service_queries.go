@@ -151,7 +151,7 @@ func rolloutSummaryDocument(label string, row extractionRow) string {
 // zero-row match returns ErrNotFound, which rolls the note INSERT back, so a
 // note can never outlive the erasure of its bank (Requirements 8.3, 8.5).
 func (s *Store) AddNote(ctx context.Context, o proxymemory.Owner, n proxymemory.Note) error {
-	return s.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+	return runInTx(ctx, s.db, nil, "proxy_memory_add_note", func(ctx context.Context, tx bun.Conn) error {
 		exists, err := s.lockOwnerBankTx(ctx, tx, o)
 		if err != nil {
 			return err
@@ -208,7 +208,7 @@ func (s *Store) AddNote(ctx context.Context, o proxymemory.Owner, n proxymemory.
 // The returned bool reports whether the row exists: AddNote maps false to
 // ErrNotFound, while Forget proceeds without it so an owner whose bank is
 // already gone still has leftover rows cleaned up.
-func (s *Store) lockOwnerBankTx(ctx context.Context, tx bun.Tx, o proxymemory.Owner) (bool, error) {
+func (s *Store) lockOwnerBankTx(ctx context.Context, tx bun.Conn, o proxymemory.Owner) (bool, error) {
 	query := `
 		SELECT 1 FROM proxy_memory_banks
 		WHERE tenant_id = ? AND principal_id = ? AND project_key = ?`

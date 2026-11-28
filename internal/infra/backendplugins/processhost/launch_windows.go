@@ -339,7 +339,7 @@ func (p *windowsProc) Wait() error {
 			return
 		}
 		if code != 0 {
-			p.waitErr = fmt.Errorf("exit %d", code)
+			p.waitErr = processExitStatus(code)
 		}
 	})
 	return p.waitErr

@@ -677,68 +677,46 @@ func (a *attemptSession) aggregatedUsageEvidence() aipapi.Event {
 	return authorityUsageEvent(events)
 }
 
-func (a *attemptSession) drainStreamUsageEvidence(inner aipapi.ManagedEventStream) {
+func (a *attemptSession) drainStreamUsageEvidence(inner aipapi.ManagedEventStream) error {
 	if a == nil || inner == nil {
-		return
+		return nil
 	}
-	source, ok := inner.(aipapi.UsageEvidenceSource)
-	economicSource, economicOK := inner.(execbackend.EconomicEvidenceSource)
-	if economicOK {
-		// The drain owns no request context, so the log context is built the
-		// way the runtime builds it elsewhere: from the attempt-owned trace id
-		// and A-leg.
+	var drainErr error
+	if source, ok := inner.(execbackend.EconomicEvidenceSource); ok {
 		logCtx := diag.EnsureCallDiag(context.Background(), strings.TrimSpace(a.traceID), strings.TrimSpace(a.bleg.ALegID))
-		_ = safety.Call(safety.BoundaryBackend, "backend_stream_drain_economic", func() error {
-			for _, evidence := range economicSource.DrainEconomicEvidenceRecords() {
-				if reason := strings.TrimSpace(evidence.RejectionReason); reason != "" {
-					// The terminal drain records the capture loss and emits the
-					// same bounded structured event as the intermediate drain.
-					// The event carries only the closed reason token, the
-					// rejection count, the canonical host-evidence byte total
-					// and the host lineage the runtime already holds.
-					a.rememberEconomicEvidenceOnce(evidence)
-					logConnectorEvidenceRejection(logCtx, a.authority.log, a, reason)
-					continue
-				}
+		drainErr = safety.Call(safety.BoundaryBackend, "backend_stream_drain_economic", func() error {
+			for _, evidence := range source.DrainEconomicEvidenceRecords() {
 				a.rememberEconomicEvidenceOnce(evidence)
+				if reason := strings.TrimSpace(evidence.RejectionReason); reason != "" {
+					logConnectorEvidenceRejection(logCtx, a.authority.log, a, reason)
+				}
 			}
 			return nil
 		})
 	}
-	if !ok {
-		if !economicOK {
-			if observationSource, observationOK := inner.(metering.ObservationSource); observationOK {
-				_ = safety.Call(safety.BoundaryBackend, "backend_stream_drain_economic", func() error {
-					for _, observation := range observationSource.DrainEconomicObservations() {
-						a.rememberEconomicObservationOnce(observation)
-					}
-					return nil
-				})
+	if source, ok := inner.(aipapi.UsageEvidenceSource); ok {
+		err := safety.Call(safety.BoundaryBackend, "backend_stream_drain_usage", func() error {
+			for _, ev := range source.DrainUsageEvidence() {
+				if ev.Kind == aipapi.EventUsageDelta && a.rememberUsageEvidenceOnceAs(ev, billingEvidenceRoleSideband) {
+					a.observeAccountingUsage(ev)
+				}
 			}
-		}
-		return
+			return nil
+		})
+		drainErr = joinAttemptCleanupError(drainErr, err)
 	}
-	_ = safety.Call(safety.BoundaryBackend, "backend_stream_drain_usage", func() error {
-		for _, ev := range source.DrainUsageEvidence() {
-			if ev.Kind != aipapi.EventUsageDelta {
-				continue
-			}
-			if a.rememberUsageEvidenceOnceAs(ev, billingEvidenceRoleSideband) {
-				a.observeAccountingUsage(ev)
-			}
-		}
-		return nil
-	})
-	if !economicOK {
-		if observationSource, observationOK := inner.(metering.ObservationSource); observationOK {
-			_ = safety.Call(safety.BoundaryBackend, "backend_stream_drain_economic", func() error {
-				for _, observation := range observationSource.DrainEconomicObservations() {
+	if _, ok := inner.(execbackend.EconomicEvidenceSource); !ok {
+		if source, ok := inner.(metering.ObservationSource); ok {
+			err := safety.Call(safety.BoundaryBackend, "backend_stream_drain_economic", func() error {
+				for _, observation := range source.DrainEconomicObservations() {
 					a.rememberEconomicObservationOnce(observation)
 				}
 				return nil
 			})
+			drainErr = joinAttemptCleanupError(drainErr, err)
 		}
 	}
+	return drainErr
 }
 
 // usageOrAccumulated returns primary when it carries token or cost presence,

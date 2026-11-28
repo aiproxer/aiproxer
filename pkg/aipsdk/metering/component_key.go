@@ -206,7 +206,7 @@ func (k ComponentKey) Validate() error {
 	seen := make(map[string]struct{}, len(k.Dimensions))
 	for i, dimension := range k.Dimensions {
 		if err := dimension.Validate(); err != nil {
-			return fmt.Errorf("%w: dimensions[%d]: %v", ErrInvalidComponentKey, i, err)
+			return fmt.Errorf("%w: dimensions[%d]: %w", ErrInvalidComponentKey, i, err)
 		}
 		if _, ok := seen[dimension.Name]; ok {
 			return fmt.Errorf("%w: duplicate dimension name %q", ErrInvalidComponentKey, dimension.Name)
@@ -421,10 +421,10 @@ func (r ComponentRelationship) Validate() error {
 		return err
 	}
 	if err := r.Parent.Validate(); err != nil {
-		return fmt.Errorf("%w: parent: %v", ErrInvalidComponentSchema, err)
+		return fmt.Errorf("%w: parent: %w", ErrInvalidComponentSchema, err)
 	}
 	if err := r.Child.Validate(); err != nil {
-		return fmt.Errorf("%w: child: %v", ErrInvalidComponentSchema, err)
+		return fmt.Errorf("%w: child: %w", ErrInvalidComponentSchema, err)
 	}
 	if r.Parent.Equal(r.Child) {
 		return fmt.Errorf("%w: relationship cannot reference itself", ErrInvalidComponentSchema)
@@ -458,7 +458,7 @@ func (s ComponentSchema) Validate() error {
 	seen := make(map[string]struct{}, len(s.Relationships))
 	for i, r := range s.Relationships {
 		if err := r.Validate(); err != nil {
-			return fmt.Errorf("%w: relationships[%d]: %v", ErrInvalidComponentSchema, i, err)
+			return fmt.Errorf("%w: relationships[%d]: %w", ErrInvalidComponentSchema, i, err)
 		}
 		key := r.Kind.String() + "\x00" + r.Parent.CanonicalKey() + "\x00" + r.Child.CanonicalKey()
 		if _, ok := seen[key]; ok {
@@ -536,7 +536,7 @@ func validateComponentSchemaStructure(schemas []ComponentSchema) error {
 	edges := make(map[string]map[string]struct{})
 	for i, schema := range schemas {
 		if err := schema.Validate(); err != nil {
-			return fmt.Errorf("%w: schemas[%d]: %v", ErrInvalidComponentSchema, i, err)
+			return fmt.Errorf("%w: schemas[%d]: %w", ErrInvalidComponentSchema, i, err)
 		}
 		if _, exists := ids[schema.ID]; exists {
 			return fmt.Errorf("%w: duplicate schema id %q", ErrInvalidComponentSchema, schema.ID)

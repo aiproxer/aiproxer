@@ -83,17 +83,30 @@ func (p *windowsProcess) start() error {
 	}
 	p.process = handle
 	if err := windows.AssignProcessToJobObject(p.job, handle); err != nil {
-		var code uint32
-		if exitErr := windows.GetExitCodeProcess(handle, &code); exitErr == nil && code == stillActive {
-			p.startErr = fmt.Errorf("assign process to job object: %w", err)
-			p.startErr = errors.Join(p.startErr, p.killDirect())
-			return nil
-		}
-		// A process that exited before assignment needs only the normal Wait.
+		p.startErr = p.classifyAssignmentFailure(err)
 		return nil
 	}
 	p.assigned = true
 	return nil
+}
+
+// classifyAssignmentFailure classifies a failed job-object assignment. A child
+// that exited before assignment needs only the normal Wait, so that case
+// reports no error. Every other outcome leaves the child possibly running
+// outside the job: it is killed directly, and the assignment error plus, when
+// the exit code could not be queried, the query error are reported through
+// startupCleanupError. A failed query is never evidence that the child exited.
+func (p *windowsProcess) classifyAssignmentFailure(assignErr error) error {
+	var code uint32
+	queryErr := windows.GetExitCodeProcess(p.process, &code)
+	if queryErr == nil && code != stillActive {
+		return nil
+	}
+	err := fmt.Errorf("assign process to job object: %w", assignErr)
+	if queryErr != nil {
+		err = errors.Join(err, fmt.Errorf("query child exit code: %w", queryErr))
+	}
+	return errors.Join(err, p.killDirect())
 }
 
 func (p *windowsProcess) startupCleanupError() error { return p.startErr }

@@ -9,8 +9,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 	"github.com/aiproxer/aiproxer/internal/infra/runtimehost"
 )
 
@@ -229,7 +231,7 @@ func TestManagerRetire_CleanupPanicIsolatedThenRetrySucceeds(t *testing.T) {
 	m.DetachActive()
 
 	status, err := m.RetireGeneration(context.Background(), g1)
-	if err == nil || !strings.Contains(err.Error(), "cleanup boom") {
+	if pe, ok := errors.AsType[*safety.PanicError](err); !ok || pe.Operation() != "generation_close" || strings.Contains(err.Error(), "cleanup boom") {
 		t.Fatalf("want isolated panic error, got %v", err)
 	}
 	if g1.Lifecycle() != runtimehost.GenClosing {
@@ -557,4 +559,32 @@ func TestManagerRetire_LastLeaseReleasedAsRetirementStartsStillCloses(t *testing
 			t.Fatalf("iteration %d: g1 never closed (lifecycle=%v refs=%d quiesces=%d)", i, g1.Lifecycle(), g1.Refs(), owned.quiesces.Load())
 		}
 	}
+}
+
+type uninspectableCloseError struct{}
+
+func (uninspectableCloseError) Error() string { return "unconfirmed close" }
+func (uninspectableCloseError) Is(error) bool { panic("close error matcher fault") }
+
+func TestManagerRetire_ContainsCloseErrorMatchingPanic(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		m := runtimehost.NewManager(3, nil)
+		m.SetCleanupPolicy(runtimehost.CleanupPolicy{MaxAttempts: 1})
+		prior := m.PrepareOwned("retiring", &ledgerOwned{closeFn: func() error { return uninspectableCloseError{} }})
+		mustPublish(t, m, prior)
+		healthy := m.PrepareOwned("healthy", &countingCloser{})
+		mustPublish(t, m, healthy)
+		synctest.Wait()
+		if m.Active() != healthy || prior.Lifecycle() != runtimehost.GenClosing {
+			t.Fatal("automatic retirement lost the active or failed generation")
+		}
+		err := m.ShutdownDetached(t.Context())
+		if pe, ok := errors.AsType[*safety.PanicError](err); !ok || pe.Operation() != "generation_close_error" {
+			t.Fatalf("shutdown lost the classified close error: %v", err)
+		}
+		if healthy.Lifecycle() != runtimehost.GenClosed || prior.Lifecycle() != runtimehost.GenClosing || m.RetainedCount() != 1 {
+			t.Fatal("shutdown failed to close the healthy generation or retain the failed owner")
+		}
+	})
 }

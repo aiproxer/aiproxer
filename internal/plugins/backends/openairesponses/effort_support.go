@@ -3,10 +3,10 @@ package openairesponses
 import (
 	"context"
 	"slices"
-	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
+	"github.com/aiproxer/aiproxer/internal/plugins/backends/openaicaps"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
@@ -27,18 +27,10 @@ var officialEffortValues = map[string]struct {
 	"gpt-6-astra": {supported: []string{"low", "medium", "high", "xhigh", "max"}, exhaustive: true},
 }
 
-// isOfficialEndpoint reports whether the configured BaseURL is exactly the
-// official OpenAI API. Trailing slashes are tolerated; any other host, path,
-// or scheme change is not official evidence.
-func isOfficialEndpoint(baseURL string) bool {
-	trimmed := strings.TrimSuffix(strings.TrimSpace(baseURL), "/")
-	return trimmed == DefaultBaseURL
-}
-
 // resolveEffortSupport answers one reasoning-effort value for one candidate's
 // native model. It is metadata only: no network, no credentials.
 func resolveEffortSupport(cfg Config) func(context.Context, aipapi.Call, routing.AttemptCandidate, string) execbackend.EffortSupportState {
-	official := isOfficialEndpoint(cfg.BaseURL)
+	official := openaicaps.IsOfficialEndpoint(cfg.BaseURL)
 	return func(_ context.Context, call aipapi.Call, cand routing.AttemptCandidate, effort string) execbackend.EffortSupportState {
 		if !official || effort == "" {
 			return execbackend.EffortSupportUnknown
@@ -46,6 +38,9 @@ func resolveEffortSupport(cfg Config) func(context.Context, aipapi.Call, routing
 		model := resolveModel(cand, call)
 		if model == "" {
 			return execbackend.EffortSupportUnknown
+		}
+		if openaicaps.IsGPT62(model) && openaicaps.GPT62UnsupportedEffort(effort) {
+			return execbackend.EffortSupportUnsupported
 		}
 		facts, ok := officialEffortValues[model]
 		if !ok {

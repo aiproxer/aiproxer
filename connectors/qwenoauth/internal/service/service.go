@@ -205,7 +205,7 @@ func (i *instance) Execute(stream backendplugin.ExecuteStream) error {
 		if err != nil {
 			if httpErr, ok := errors.AsType[*openaicompat.HTTPError](err); ok {
 				if httpErr.Status == http.StatusForbidden {
-					return nil, fmt.Errorf("qwen-oauth: entitlement access forbidden (403): %s", httpErr.Message)
+					return nil, fmt.Errorf("qwen-oauth: entitlement access forbidden (403)")
 				}
 				if httpErr.Status == http.StatusUnauthorized {
 					newToken, refErr := i.tp.ForceRefresh(ctx)
@@ -217,7 +217,7 @@ func (i *instance) Execute(stream backendplugin.ExecuteStream) error {
 					if retryErr != nil {
 						var retryHTTPErr *openaicompat.HTTPError
 						if errors.As(retryErr, &retryHTTPErr) && retryHTTPErr.Status == http.StatusForbidden {
-							return nil, fmt.Errorf("qwen-oauth: entitlement access forbidden (403): %s", retryHTTPErr.Message)
+							return nil, fmt.Errorf("qwen-oauth: entitlement access forbidden (403)")
 						}
 						return nil, retryErr
 					}

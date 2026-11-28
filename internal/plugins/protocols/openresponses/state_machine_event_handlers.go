@@ -60,13 +60,16 @@ func (sm *StateMachine) handleTextDelta(ev aipapi.Event, events *[]StreamEvent) 
 		return err
 	}
 	builder := sm.textBuilders[sm.activeItemIdx]
-
+	builderPresent := builder != nil
 	if builder == nil {
 		builder = &deltaBuffer{}
 		builder.WriteString(sm.activeContentPart.Text)
 		sm.textBuilders[sm.activeItemIdx] = builder
+		savedIndex, existed := sm.textPartIndexes[sm.activeItemIdx]
+		sm.journalTextPartIndex(sm.activeItemIdx, savedIndex, existed)
 		sm.textPartIndexes[sm.activeItemIdx] = sm.activeContentIdx
 	}
+	sm.journalTextBuffer(sm.activeItemIdx, builder, builderPresent)
 	builder.WriteString(ev.Delta)
 	*events = append(*events, StreamEvent{
 		Type:           "response.output_text.delta",
@@ -163,11 +166,13 @@ func (sm *StateMachine) handleReasoning(ev aipapi.Event, events *[]StreamEvent) 
 			return err
 		}
 		builder := sm.reasoningBuilders[sm.activeItemIdx]
+		builderPresent := builder != nil
 		if builder == nil {
 			builder = &deltaBuffer{}
 			builder.WriteString(part.Text)
 			sm.reasoningBuilders[sm.activeItemIdx] = builder
 		}
+		sm.journalReasoningBuffer(sm.activeItemIdx, builder, builderPresent)
 		builder.WriteString(ev.Delta)
 		*events = append(*events, StreamEvent{
 			Type:           "response.reasoning.delta",
@@ -280,11 +285,13 @@ func (sm *StateMachine) handleToolCallArgsDelta(ev aipapi.Event, events *[]Strea
 	}
 	item := &sm.trajectory[idx]
 	builder := sm.toolArgBuilders[idx]
+	builderPresent := builder != nil
 	if builder == nil {
 		builder = &deltaBuffer{}
 		builder.Write(item.ToolCall.Arguments)
 		sm.toolArgBuilders[idx] = builder
 	}
+	sm.journalToolArgBuffer(idx, builder, builderPresent)
 	builder.WriteString(ev.Delta)
 	*events = append(*events, StreamEvent{Type: "response.function_call_arguments.delta", SequenceNumber: sm.nextSeq(), ItemID: item.ID, OutputIndex: new(idx), CallID: item.ToolCall.CallID, Delta: ev.Delta})
 

@@ -71,14 +71,18 @@ func ValidateLocalAPIKeyRecords(records []LocalAPIKeyRecord) error {
 			return fmt.Errorf("%w: key material reused for a different key_id is not allowed", ErrDuplicateLocalAPIKeyMaterial)
 		}
 		seenSecrets[key] = struct{}{}
-		if err := validateLocalAttribution(r.Attribution); err != nil {
+		if err := ValidateLocalAttribution(r.Attribution); err != nil {
 			return fmt.Errorf("auth.local_api_keys[%d] key_id %q: %w", i, kid, err)
 		}
 	}
 	return nil
 }
 
-func validateLocalAttribution(a LocalAttribution) error {
+// ValidateLocalAttribution checks operator-controlled safe attribution: non-empty
+// role, claim, and label keys, and no credential-like values. It is exported so the
+// typed config layer can validate the local no-op attribution block through the same
+// authority as API-key records instead of duplicating the safety rules.
+func ValidateLocalAttribution(a LocalAttribution) error {
 	stringFields := []struct {
 		name, v string
 	}{

@@ -96,7 +96,7 @@ func (s *Store) ReadSettings(ctx context.Context, p proxymemory.Principal) (prox
 // own values only; the effective values are recomputed on read and are never
 // stored.
 func (s *Store) WriteSettings(ctx context.Context, p proxymemory.Principal, value proxymemory.StoredOwnerSettings) error {
-	return s.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+	return runInTx(ctx, s.db, nil, "proxy_memory_write_settings", func(ctx context.Context, tx bun.Conn) error {
 		for _, phase := range []proxymemory.Phase{proxymemory.PhaseExtraction, proxymemory.PhaseConsolidation} {
 			row := value.For(phase)
 			if _, err := tx.NewRaw(`

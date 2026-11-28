@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"reflect"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/core/routing"
@@ -128,6 +129,55 @@ func AsWireBackend(v any) (WireBackend, bool) {
 	return nil, false
 }
 
+// WirePreparedSendAccountingVersionV1 is the neutral wire prepared-send
+// contract version (P04). A wire capability that publishes it obtains one
+// funded permission for its exact final serialized request immediately before
+// each physical send. The declaration is independent of the canonical
+// prepared-send version: opaque wire bytes do not imply a financial bound.
+const WirePreparedSendAccountingVersionV1 uint32 = 1
+
+// WirePreparedSendDeclarer is implemented by a wire capability that honors the
+// funded prepared-send boundary over its exact serialized request. Absence or a
+// version other than WirePreparedSendAccountingVersionV1 means the wire path
+// cannot guarantee one funded permission per physical send.
+type WirePreparedSendDeclarer interface {
+	WirePreparedSendAccountingVersion() uint32
+}
+
+// WirePreparedSendVersion reports the wire prepared-send contract version a
+// capability declares. Zero means the capability does not provide the funded
+// boundary. A typed-nil declarer reports zero rather than panicking.
+func WirePreparedSendVersion(capability any) uint32 {
+	if capability == nil {
+		return 0
+	}
+	declarer, ok := capability.(WirePreparedSendDeclarer)
+	if !ok {
+		return 0
+	}
+	value := reflect.ValueOf(declarer)
+	switch value.Kind() {
+	case reflect.Pointer, reflect.Interface, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan:
+		if value.IsNil() {
+			return 0
+		}
+	}
+	return declarer.WirePreparedSendAccountingVersion()
+}
+
+// WirePreparedSendFacts carries the runtime-fixed trusted identity for the
+// funded prepared-send callback. The wire adapter echoes these values into its
+// billing.PreparedSendInput and supplies the exact final request digest,
+// quantity/cap facts, economic profile and provider-account reference from the
+// serialized request it is about to send. It cannot replace the trusted
+// attempt identity or select another frozen offer.
+type WirePreparedSendFacts struct {
+	// Backend is the trusted attempt backend identity.
+	Backend string
+	// Model is the exact provider-facing model this wire attempt serializes.
+	Model string
+}
+
 // WireOpenRequest carries bounded facts and a fresh offset-zero source reader
 // required by a backend to open an attempt without constructing a aipapi.Call (Requirement 8, 9, 10, 12).
 //
@@ -147,6 +197,12 @@ type WireOpenRequest struct {
 	BLegID        string
 	Header        http.Header
 	Replay        WireReplayFactory
+	// PreparedSend, when non-nil, declares that the runtime installed the
+	// request-scoped funded owner for this attempt and fixed the trusted
+	// identity below. The adapter must call billing.BeforePreparedSend with
+	// its exact final facts before any provider I/O; a refusal or a missing
+	// receipt means zero provider calls. Nil is the legacy/no-FS1 value.
+	PreparedSend *WirePreparedSendFacts
 }
 
 // Validate checks internal consistency of the wire open request.
@@ -168,6 +224,11 @@ func (r WireOpenRequest) Validate() error {
 	}
 	if strings.TrimSpace(r.BLegID) == "" {
 		return fmt.Errorf("largebody: wire open b-leg id must not be empty")
+	}
+	if r.PreparedSend != nil {
+		if strings.TrimSpace(r.PreparedSend.Backend) == "" || strings.TrimSpace(r.PreparedSend.Model) == "" {
+			return fmt.Errorf("largebody: wire prepared-send facts require trusted backend and model identity")
+		}
 	}
 	return nil
 }

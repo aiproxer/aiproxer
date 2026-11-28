@@ -288,3 +288,50 @@ func TestIntegration_refbackendToolUseStream(t *testing.T) {
 		t.Fatalf("args: %q", tcs[0].Arguments)
 	}
 }
+
+func TestIntegration_ClientAutomaticCacheControlUsesAdditionalModelRequestFields(t *testing.T) {
+	t.Parallel()
+	var body []byte
+	srv := httptest.NewServer(refbackend.NewHandler(refbackend.Config{
+		OnRequestBody: func(b []byte) { body = append([]byte(nil), b...) },
+	}))
+	t.Cleanup(srv.Close)
+	be := newTestBedrock(t, backend.Config{
+		Region:          "us-east-1",
+		AccessKeyID:     "AKID",
+		SecretAccessKey: "SECRET",
+		BaseEndpoint:    srv.URL,
+		DisableHTTPS:    true,
+		HTTPClient:      srv.Client(),
+	})
+	ext, err := aipapi.NewAutomaticCacheControl(aipapi.AutomaticCacheTTLDefault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := aipapi.Call{
+		Messages:           []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		SemanticExtensions: []aipapi.SemanticExtension{ext},
+	}
+	cand := routing.AttemptCandidate{Primary: routing.Primary{Backend: backend.ID, Model: "us.anthropic.claude-sonnet-4-6"}}
+	es, err := be.Open(context.Background(), call, cand)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := aipapi.Collect(context.Background(), es); err != nil {
+		t.Fatal(err)
+	}
+	var wire struct {
+		AdditionalModelRequestFields struct {
+			CacheControl struct {
+				Type string `json:"type"`
+				TTL  string `json:"ttl"`
+			} `json:"cache_control"`
+		} `json:"additionalModelRequestFields"`
+	}
+	if err := json.Unmarshal(body, &wire); err != nil {
+		t.Fatal(err)
+	}
+	if wire.AdditionalModelRequestFields.CacheControl.Type != "ephemeral" || wire.AdditionalModelRequestFields.CacheControl.TTL != "" {
+		t.Fatalf("additionalModelRequestFields = %s", body)
+	}
+}

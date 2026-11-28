@@ -150,11 +150,12 @@ func TestBuild_multiUserAllowsCentrallyApprovedFactory(t *testing.T) {
 func TestBuild_multiUserDiscoveredConnectorNeverDialsOrConfigures(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		kind    string
-		profile pluginreg.BackendSecurityProfile
-		exec    pluginreg.BackendExecutionProfile
-		wantErr error
+		name                      string
+		kind                      string
+		profile                   pluginreg.BackendSecurityProfile
+		exec                      pluginreg.BackendExecutionProfile
+		ignoreOptionalClientTools bool
+		wantErr                   error
 	}{
 		{
 			name:    "local_only discovered export",
@@ -162,6 +163,14 @@ func TestBuild_multiUserDiscoveredConnectorNeverDialsOrConfigures(t *testing.T) 
 			profile: pluginreg.BackendSecurityProfile{CredentialMode: pluginreg.CredentialStatic, AccessScope: pluginreg.BackendAccessLocalOnly},
 			exec:    pluginreg.BackendExecutionProfile{Class: pluginreg.BackendExecutionAgentRuntime},
 			wantErr: runtimebundle.ErrLocalOnlyBackendDisallowedMultiUser,
+		},
+		{
+			name:                      "CodeBuddy with optional client tools ignored",
+			kind:                      "codebuddycliacp",
+			profile:                   pluginreg.BackendSecurityProfile{CredentialMode: pluginreg.CredentialNone, AccessScope: pluginreg.BackendAccessLocalOnly},
+			exec:                      pluginreg.BackendExecutionProfile{Class: pluginreg.BackendExecutionAgentRuntime},
+			ignoreOptionalClientTools: true,
+			wantErr:                   runtimebundle.ErrLocalOnlyBackendDisallowedMultiUser,
 		},
 		{
 			name:    "unapproved any/static discovered export",
@@ -197,7 +206,11 @@ func TestBuild_multiUserDiscoveredConnectorNeverDialsOrConfigures(t *testing.T) 
 				t.Fatal(err)
 			}
 
-			_, _, buildErr := processAndCandidateErr(t, multiUserConfig(tc.kind, "be"), multiUserBuildOptions(reg))
+			cfg := multiUserConfig(tc.kind, "be")
+			if tc.ignoreOptionalClientTools {
+				cfg.Plugins.Backends[0].IgnoreOptionalClientTools = &tc.ignoreOptionalClientTools
+			}
+			_, _, buildErr := processAndCandidateErr(t, cfg, multiUserBuildOptions(reg))
 			if !errors.Is(buildErr, tc.wantErr) {
 				t.Fatalf("want %v, got %v", tc.wantErr, buildErr)
 			}

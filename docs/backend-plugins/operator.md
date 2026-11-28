@@ -209,6 +209,79 @@ session admission) keep their classified modes but obey the same rule: no
 literal provider secret ever appears in AIProxer YAML, and rotation across
 identities is never assumed unless the contract declares it.
 
+## ACP native-agent defaults
+
+ACP routes run the native agent's tools, not the client harness's tools. In
+single-user mode, ordinary requests need no workspace header or separate client
+flags. The proxy reuses the working directory reported in supported harness
+context (including Pi, Claude Code, and Codex), validates it on the local host,
+and passes it as the ACP workspace before discarding client system instructions.
+An explicit workspace, if present, takes precedence. Local CLI connectors without
+a detected workspace use a private workspace or an operator-configured fallback,
+never the proxy process's working directory. Generic ACP HTTP ultimately depends
+on the remote agent's workspace and access policy.
+
+Optional client tool declarations are ignored by default and logged. A request
+that requires a client tool or depends on client tool history is not equivalent
+and still rejects.
+
+CodeBuddy, Cursor CLI, and generic ACP HTTP default to accepting one unambiguous
+offered `allow_once` (`auto_accept: false` to decline). Gemini CLI and Agy
+default to their unattended CLI permission mode (`auto_accept: false` and
+`skip_permissions: false`, respectively, to opt out). Claude Agent ACP keeps
+its existing `permission_policy: bypass` default. These are not filesystem
+sandboxes: enable these connectors only in trusted, single-user deployments.
+
+## Responses storage policy
+
+The `openai-responses` frontend at `POST /v1/responses` supports
+`previous_response_id` continuation for authenticated proxy principals. The
+dated `openresponses` frontend at `POST /openresponses/v1/responses` supports
+continuation for its own response IDs.
+
+Without an authenticated principal, the `openai-responses` frontend serves
+`store: true` by requesting `store: false` from the backend and logs a warning
+with `reason=store_not_retained`. The route must support the Responses storage
+opt-out. If it cannot honor the opt-out, the request returns HTTP 400 before
+upstream I/O. This setting controls Responses API storage. Provider data
+retention and proxy logging policies apply independently.
+
+The following configuration returns HTTP 400 for unauthenticated
+`store: true` requests.
+
+```yaml
+plugins:
+  frontends:
+    - id: openai-responses
+      enabled: true
+      config:
+        strict_store: true
+```
+
+## ACP transcript order
+
+For clients that support both OpenAI protocols, prefer `/v1/responses` for ACP
+agent activity. Responses keeps intervening thoughts, native tool summaries, and
+agent messages in arrival order. Native tool summaries are informational, not
+requests for the API client to run tools.
+
+Chat Completions sends reasoning and text as separate channels in a single
+assistant message, and clients show all reasoning above all text. Reasoning
+that arrives after visible output, such as an agent thinking between tool
+runs, would appear above output the user has already seen. By default the
+`openai-legacy` frontend omits it and logs `late_reasoning_omitted` with
+counts, not content. Reasoning before the first visible output is kept. To send
+all reasoning on `reasoning_content` and accept the grouped view, set:
+
+```yaml
+plugins:
+  frontends:
+    - id: openai-legacy
+      enabled: true
+      config:
+        late_reasoning: keep
+```
+
 ## Multi-user eligibility: connector posture **and** a host-owned approval
 
 `access.mode: multi_user` is a shared-service deployment: unrelated downstream principals multiplex through one proxy. Two independent things must both hold before any backend may run in that mode, and the **most restrictive** source wins.

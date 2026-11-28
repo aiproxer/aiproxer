@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	"github.com/uptrace/bun"
-	_ "modernc.org/sqlite" // register "sqlite" driver for OpenSQLiteBun
+	"modernc.org/sqlite"
 )
 
 // SQLiteFileDSN builds a modernc.org/sqlite driver URI with pragma query parameters.
@@ -23,6 +23,15 @@ func SQLiteFileDSN(path string) (string, error) {
 // OpenSQLiteBun opens (creating if needed) a SQLite file as an owned *bun.DB.
 // ctx bounds ping; Close on the returned *bun.DB closes the underlying sql.DB.
 func OpenSQLiteBun(ctx context.Context, path string) (*bun.DB, error) {
+	return openSQLiteBun(ctx, path, false, "")
+}
+
+// OpenExistingSQLiteBun opens an existing SQLite file for reading and writing.
+func OpenExistingSQLiteBun(ctx context.Context, path string) (*bun.DB, error) {
+	return openSQLiteBun(ctx, path, false, "rw")
+}
+
+func openSQLiteBun(ctx context.Context, path string, isolateDriver bool, mode string) (*bun.DB, error) {
 	if ctx == nil {
 		return nil, ErrNilContext
 	}
@@ -34,10 +43,17 @@ func OpenSQLiteBun(ctx context.Context, path string) (*bun.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	sqldb, err := sql.Open("sqlite", dsn)
+	if mode != "" {
+		dsn += "&mode=" + mode
+	}
+	connector, err := sqlite.NewConnector(dsn)
 	if err != nil {
 		return nil, fmt.Errorf("db: open sqlite: %w", err)
 	}
+	if isolateDriver {
+		connector = featureDriverConnector{Connector: connector, prepareQueries: true}
+	}
+	sqldb := sql.OpenDB(connector)
 	sqldb.SetMaxOpenConns(1)
 	if err := sqldb.PingContext(ctx); err != nil {
 		pingErr := fmt.Errorf("db: sqlite ping: %w", err)

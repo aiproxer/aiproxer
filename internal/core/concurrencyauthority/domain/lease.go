@@ -100,18 +100,24 @@ func StableLeaseID(namespace, ruleID, ruleVersion, logicalRequestID string, dims
 
 // IsLive reports whether the lease still occupies capacity at now.
 func (l Lease) IsLive(now time.Time) bool {
+	deadline, occupies := l.OccupancyDeadline()
+	return occupies && (deadline.IsZero() || now.Before(deadline))
+}
+
+// OccupancyDeadline reports whether the lease can occupy capacity and when
+// that occupancy ends. A zero deadline means a state transition ends occupancy.
+func (l Lease) OccupancyDeadline() (time.Time, bool) {
+	if l.State == LeaseStateReleased || l.State == LeaseStateExpired {
+		return time.Time{}, false
+	}
+	if l.SetState == LeaseSetStateUncertain {
+		return time.Time{}, true
+	}
 	switch l.State {
-	case LeaseStateReleased, LeaseStateExpired:
-		return false
+	case "", LeaseStateActive, LeaseStateExpiring:
+		return l.ExpiresAt, true
 	default:
-		// Uncertain set members remain occupied until reconciliation (10.7).
-		if l.SetState == LeaseSetStateUncertain {
-			return true
-		}
-		if !l.ExpiresAt.IsZero() && !now.Before(l.ExpiresAt) {
-			return false
-		}
-		return l.State == LeaseStateActive || l.State == LeaseStateExpiring || l.State == ""
+		return time.Time{}, false
 	}
 }
 

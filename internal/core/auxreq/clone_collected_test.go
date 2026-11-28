@@ -24,11 +24,12 @@ func TestBackgroundScheduler_RegistersIDBeforePublication(t *testing.T) {
 		cancel: cancel,
 		cfg: SchedulerConfig{
 			MaxResults:     1,
+			QueueCapacity:  1,
 			ResultTTL:      time.Minute,
 			JobTimeout:     time.Minute,
 			MaxResultBytes: 1 << 20,
 		},
-		queue: make(chan *backgroundJob, 1),
+		ready: make(chan struct{}, 1),
 		jobs:  make(map[auxiliary.JobID]*backgroundJob),
 		byKey: make(map[string]auxiliary.JobID),
 	}
@@ -65,8 +66,9 @@ func TestBackgroundScheduler_RegistersIDBeforePublication(t *testing.T) {
 func TestBackgroundScheduler_PublishRegistersIDBeforeQueueSend(t *testing.T) {
 	t.Parallel()
 	s := &BackgroundScheduler{
-		cfg:   SchedulerConfig{MaxResults: 1, ResultTTL: time.Minute},
-		queue: make(chan *backgroundJob, 1),
+		root:  context.Background(),
+		cfg:   SchedulerConfig{QueueCapacity: 1, MaxResults: 1, ResultTTL: time.Minute},
+		ready: make(chan struct{}, 1),
 		jobs:  make(map[auxiliary.JobID]*backgroundJob),
 		byKey: make(map[string]auxiliary.JobID),
 	}
@@ -81,7 +83,7 @@ func TestBackgroundScheduler_PublishRegistersIDBeforeQueueSend(t *testing.T) {
 	if s.jobs[id] != job || s.byKey[job.key] != id {
 		t.Fatal("job was queued without being registered first")
 	}
-	if got := <-s.queue; got != job {
+	if got := s.dequeue(); got != job {
 		t.Fatal("published queue item differs from registered job")
 	}
 }

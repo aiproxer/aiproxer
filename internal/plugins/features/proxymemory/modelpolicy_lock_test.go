@@ -2,6 +2,7 @@ package proxymemory
 
 import (
 	"context"
+	"reflect"
 	"testing"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
@@ -255,7 +256,7 @@ func TestCompiledTargetCompilesTheReferenceIndependently(t *testing.T) {
 	}
 	// The reference compile is content-free: it carries the reference
 	// selector and no options.
-	if got := compiler.identityCalls[0].Options; got != (aipapi.GenerationOptions{}) {
+	if got := compiler.identityCalls[0].Options; !reflect.DeepEqual(got, aipapi.GenerationOptions{}) {
 		t.Fatalf("reference compile options = %+v, want none", got)
 	}
 }

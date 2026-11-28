@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/config"
 	corestate "github.com/aiproxer/aiproxer/internal/core/state"
@@ -23,6 +24,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/standardplugins/featurehost/compaction"
 	"github.com/aiproxer/aiproxer/internal/standardplugins/featurehost/sessionpolicy"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
+	aipstate "github.com/aiproxer/aiproxer/pkg/aipsdk/state"
 	"gopkg.in/yaml.v3"
 )
 
@@ -209,7 +211,7 @@ func TestProcess_TerminalPolicyConstructionCounted(t *testing.T) { //nolint:para
 }
 
 func TestProcess_CompactionConstructionCounted(t *testing.T) { //nolint:paralleltest // swaps package-level constructor seams; sequential tests complete before parallel siblings resume so the swap cannot race.
-	var detCount, coordCount, portCount atomic.Int32
+	var detCount, coordCount, portCount, selectorReads atomic.Int32
 	origDet, origCoord, origPort := newCompactionDetector, newBranchCoordinator, newCompactionParentPort
 	t.Cleanup(func() {
 		newCompactionDetector, newBranchCoordinator, newCompactionParentPort = origDet, origCoord, origPort
@@ -218,9 +220,12 @@ func TestProcess_CompactionConstructionCounted(t *testing.T) { //nolint:parallel
 		detCount.Add(1)
 		return origDet(c)
 	}
-	newBranchCoordinator = func(ctx context.Context, cfg state.Config) (*state.BranchCoordinator, error) {
+	newBranchCoordinator = func(ctx context.Context, cfg state.Config, lookup state.ExactStateLookup) (*state.BranchCoordinator, error) {
 		coordCount.Add(1)
-		return origCoord(ctx, cfg)
+		return origCoord(ctx, cfg, func(ctx context.Context, scope aipstate.Scope, namespace, key string, out any) (bool, time.Time, error) {
+			selectorReads.Add(1)
+			return lookup(ctx, scope, namespace, key, out)
+		})
 	}
 	newCompactionParentPort = func(coord *state.BranchCoordinator) (*compaction.ParentPort, error) {
 		portCount.Add(1)
@@ -248,6 +253,10 @@ func TestProcess_CompactionConstructionCounted(t *testing.T) { //nolint:parallel
 	}
 	if got := portCount.Load(); got != 1 {
 		t.Fatalf("parent-port constructions = %d, want 1", got)
+	}
+
+	if got := selectorReads.Load(); got != 1 {
+		t.Fatalf("selector reads after startup = %d, want 1", got)
 	}
 
 	// Presence: each owned resource is instantiated.
@@ -284,6 +293,10 @@ func TestProcess_CompactionConstructionCounted(t *testing.T) { //nolint:parallel
 	if got := portCount.Load(); got != 2 {
 		t.Fatalf("parent-port constructions after 2 processes = %d, want 2", got)
 	}
+	if got := selectorReads.Load(); got != 2 {
+		t.Fatalf("selector reads after two process boots = %d, want 2", got)
+	}
+
 	if r1.branchCoordinator == r2.branchCoordinator {
 		t.Fatalf("branchCoordinator identical across processes: %p", r1.branchCoordinator)
 	}
@@ -306,6 +319,9 @@ func TestProcess_CompactionConstructionCounted(t *testing.T) { //nolint:parallel
 	}
 	if got := portCount.Load(); got != 2 {
 		t.Fatalf("parent-port constructions after overlapping generations = %d, want 2", got)
+	}
+	if got := selectorReads.Load(); got != 2 {
+		t.Fatalf("selector reads after overlapping generations = %d, want 2", got)
 	}
 }
 
@@ -383,7 +399,9 @@ func TestProcess_BranchCoordinatorBehaviorAndGenerationStability(t *testing.T) {
 	// previously covered through the public accessor from runtimebundle and
 	// now kept inside package featurehost with the unexported fields.
 	ctx := context.Background()
-	r, err := NewProcess(ctx, ProcessInput{Logger: slog.Default(), ExtensionState: corestate.NewMem(nil)})
+	clock := func() time.Time { return time.Unix(1_700_000_000, 0).UTC() }
+	store := corestate.NewMem(clock)
+	r, err := NewProcess(ctx, ProcessInput{Logger: slog.Default(), ExtensionState: store, Now: clock})
 	if err != nil {
 		t.Fatalf("NewProcess: %v", err)
 	}
@@ -393,10 +411,11 @@ func TestProcess_BranchCoordinatorBehaviorAndGenerationStability(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewBranchKey: %v", err)
 	}
-	if _, err := r.branchCoordinator.Capture(ctx, key); err != nil {
+	captured, err := r.branchCoordinator.CaptureBranch(ctx, key)
+	if err != nil {
 		t.Fatalf("Capture: %v", err)
 	}
-	if _, err := r.branchCoordinator.CommitCapsule(ctx, key, 0, []byte(`{"parent":true}`), [32]byte{1}, "source-1"); err != nil {
+	if _, err := r.branchCoordinator.CommitCapsule(ctx, captured, 0, []byte(`{"parent":true}`), [32]byte{1}, "source-1"); err != nil {
 		t.Fatalf("CommitCapsule: %v", err)
 	}
 
@@ -415,6 +434,21 @@ func TestProcess_BranchCoordinatorBehaviorAndGenerationStability(t *testing.T) {
 	got, ok, err := r.branchCoordinator.Snapshot(ctx, key)
 	if err != nil || !ok || got.Revision != 1 || string(got.CapsuleJSON) != `{"parent":true}` {
 		t.Fatalf("coordinator state = %#v, found=%v, err=%v", got, ok, err)
+	}
+	if !got.UpdatedAt.Equal(clock()) {
+		t.Fatalf("branch clock = %s, want %s", got.UpdatedAt, clock())
+	}
+
+	fresh, err := NewProcess(ctx, ProcessInput{Logger: slog.Default(), ExtensionState: corestate.NewMem(clock), Now: clock})
+	if err != nil {
+		t.Fatalf("new process: %v", err)
+	}
+	t.Cleanup(func() { _ = fresh.Close() })
+	if fresh.branchCoordinator == first || fresh.compactionParentPort == r.compactionParentPort {
+		t.Fatal("fresh process borrowed the prior coordinator or parent port")
+	}
+	if _, exists, err := fresh.branchCoordinator.Snapshot(ctx, key); err != nil || exists {
+		t.Fatalf("fresh process inherited old branch: found=%v err=%v", exists, err)
 	}
 }
 

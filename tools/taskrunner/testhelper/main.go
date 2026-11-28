@@ -102,7 +102,7 @@ func main() {
 			panic(err)
 		}
 		if *pidFile != "" {
-			if err := writePIDFile(*pidFile, child.Process.Pid); err != nil {
+			if err := writePIDFileViaRename(*pidFile, child.Process.Pid); err != nil {
 				panic(err)
 			}
 		}
@@ -138,11 +138,7 @@ func main() {
 	}
 }
 
-// writePIDFile publishes pid atomically: it writes a sibling temporary file and
-// renames it into place, so a reader polling the path never observes an empty
-// or partially written pid. The new fixture still retries incomplete reads; the
-// atomic rename removes the ordinary cause of them.
-func writePIDFile(path string, pid int) error {
+func writePIDFileViaRename(path string, pid int) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
 	if err != nil {
 		return err

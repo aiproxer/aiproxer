@@ -11,8 +11,7 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 
-	"github.com/aiproxer/aiproxer/internal/core/conversationprojection"
-
+	"github.com/aiproxer/aiproxer/internal/core/affinity"
 	coreauth "github.com/aiproxer/aiproxer/internal/core/auth"
 	"github.com/aiproxer/aiproxer/internal/core/b2bua"
 	"github.com/aiproxer/aiproxer/internal/core/diag"
@@ -21,6 +20,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/hooks"
 	"github.com/aiproxer/aiproxer/internal/core/largebody"
 	"github.com/aiproxer/aiproxer/internal/core/metering/checkpoint"
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 	"github.com/aiproxer/aiproxer/internal/core/securesession/app"
 	"github.com/aiproxer/aiproxer/internal/core/securesession/domain"
 	coretraffic "github.com/aiproxer/aiproxer/internal/core/traffic"
@@ -57,16 +57,17 @@ type SecureSessionPrepInput struct {
 // and workspace resolution, but strictly DOES NOT invoke BeginTurn or mutate session/store state
 // (Requirements 6.2, 14.1, 19).
 type PreparedSecureSession struct {
-	executor     *Executor
-	outCtx       context.Context
-	traceID      string
-	sessionInput largebody.SessionInput
-	principal    execview.PrincipalView
-	hasPrincipal bool
-	scope        scope.PrincipalScopeView
-	wsView       aipworkspace.WorkspaceView
-	preSession   session.SessionView
-	beginIn      app.BeginInput
+	executor           *Executor
+	outCtx             context.Context
+	traceID            string
+	sessionInput       largebody.SessionInput
+	principal          execview.PrincipalView
+	hasPrincipal       bool
+	scope              scope.PrincipalScopeView
+	wsView             aipworkspace.WorkspaceView
+	preSession         session.SessionView
+	beginIn            app.BeginInput
+	nativeSessionGroup string
 }
 
 func (p *PreparedSecureSession) Context() context.Context              { return p.outCtx }
@@ -79,7 +80,18 @@ func (p *PreparedSecureSession) Workspace() aipworkspace.WorkspaceView { return 
 func (p *PreparedSecureSession) PreSession() session.SessionView       { return p.preSession }
 func (p *PreparedSecureSession) BeginInput() app.BeginInput            { return p.beginIn }
 
+func (p *PreparedSecureSession) groupForTurn(br app.BeginResult) string {
+	if !br.IsNew {
+		return ""
+	}
+	return p.nativeSessionGroup
+}
+
 func (p *PreparedSecureSession) ExecuteBeginTurn(ctx context.Context) (app.BeginResult, error) {
+	return p.executeBeginTurn(ctx, false)
+}
+
+func (p *PreparedSecureSession) executeBeginTurn(ctx context.Context, retain bool) (app.BeginResult, error) {
 	if p == nil || p.executor == nil || p.executor.SecureSession == nil {
 		return app.BeginResult{}, fmt.Errorf("executor: secure session manager is required")
 	}
@@ -88,7 +100,13 @@ func (p *PreparedSecureSession) ExecuteBeginTurn(ctx context.Context) (app.Begin
 	if ctx != nil {
 		execCtx = ctx
 	}
-	br, err := e.SecureSession.BeginTurn(execCtx, p.beginIn)
+	var br app.BeginResult
+	var err error
+	if retain {
+		br, err = e.SecureSession.BeginRetainedTurn(execCtx, p.beginIn)
+	} else {
+		br, err = e.SecureSession.BeginTurn(execCtx, p.beginIn)
+	}
 	if err != nil {
 		mapped := err
 		if e != nil && e.SessionDenialMapper != nil {
@@ -113,11 +131,19 @@ func (p *PreparedSecureSession) ExecuteBeginTurn(ctx context.Context) (app.Begin
 		}
 		return app.BeginResult{}, fmt.Errorf("executor: secure session: %w", mapped)
 	}
-	if e != nil && e.SecureSessionMetrics != nil {
+	if metrics := e.SecureSessionMetrics; metrics != nil {
+		observe := metrics.ObserveBeginTurnResume
 		if br.IsNew {
-			e.SecureSessionMetrics.ObserveBeginTurnNew()
-		} else {
-			e.SecureSessionMetrics.ObserveBeginTurnResume()
+			observe = metrics.ObserveBeginTurnNew
+		}
+		if err := safety.Call(safety.BoundaryWorker, "secure_session_begin_metric", func() error {
+			observe()
+			return nil
+		}); err != nil && e.Log != nil {
+			_ = safety.Call(safety.BoundaryWorker, "secure_session_begin_metric_diagnostic", func() error {
+				e.Log.ErrorContext(execCtx, "secure-session begin metric failed", "error", err)
+				return nil
+			})
 		}
 	}
 	return br, nil
@@ -205,6 +231,7 @@ func (p *PreparedSecureSession) RecordClientTurnWithShape(
 	if p.executor.SecureSessionRecorder == nil {
 		return nil
 	}
+	in.NativeSessionGroup = p.groupForTurn(br)
 	execCtx := p.outCtx
 	if ctx != nil {
 		execCtx = ctx
@@ -306,6 +333,7 @@ func (e *Executor) PrepareSecureSession(ctx context.Context, in SecureSessionPre
 		return nil, fmt.Errorf("executor: secure session manager is required")
 	}
 
+	ctx, nativeHint := affinity.TakeNativeHint(ctx)
 	traceID := strings.TrimSpace(in.TraceID)
 	outCtx := ctx
 	var principal execview.PrincipalView
@@ -409,17 +437,24 @@ func (e *Executor) PrepareSecureSession(ctx context.Context, in SecureSessionPre
 		WorkspaceMatchRequired: e != nil && e.SecureSessionRequireWorkspaceID,
 	}
 
+	var nativeSessionGroup string
+	if reqScope.Origin == scope.OriginClient && reqScope.AuthMethod.String() != "local_noop" {
+		owner := beginIn.Principal
+		nativeSessionGroup = e.NativeHintKey.Group(nativeHint, owner.Tenant, owner.Issuer, owner.ID, reqScope.TenantID.IsKnown())
+	}
+
 	return &PreparedSecureSession{
-		executor:     e,
-		outCtx:       outCtx,
-		traceID:      traceID,
-		sessionInput: in.Session,
-		principal:    principal,
-		hasPrincipal: hasPrincipal,
-		scope:        reqScope,
-		wsView:       wsView,
-		preSession:   preSession,
-		beginIn:      beginIn,
+		nativeSessionGroup: nativeSessionGroup,
+		executor:           e,
+		outCtx:             outCtx,
+		traceID:            traceID,
+		sessionInput:       in.Session,
+		principal:          principal,
+		hasPrincipal:       hasPrincipal,
+		scope:              reqScope,
+		wsView:             wsView,
+		preSession:         preSession,
+		beginIn:            beginIn,
 	}, nil
 }
 
@@ -427,6 +462,7 @@ func (e *Executor) prepareSubmitAndALegSecure(
 	ctx context.Context,
 	bus *hooks.Bus,
 	call *aipapi.Call,
+	releaseTurn *func(),
 ) (
 	ibt *identityBoundTurn,
 	workingCall *aipapi.Call,
@@ -456,9 +492,12 @@ func (e *Executor) prepareSubmitAndALegSecure(
 	}
 	outCtx = prep.Context()
 
-	br, err := prep.ExecuteBeginTurn(outCtx)
+	br, err := prep.executeBeginTurn(outCtx, releaseTurn != nil)
 	if err != nil {
 		return nil, nil, outCtx, err
+	}
+	if releaseTurn != nil {
+		*releaseTurn = br.RetentionRelease()
 	}
 
 	work.Session.AuthoritativeSessionID = string(br.Record.SessionID)
@@ -503,6 +542,7 @@ func (e *Executor) prepareSubmitAndALegSecure(
 		session.WithSessionView(outCtx, session.SessionView{
 			AuthoritativeSessionID: work.Session.AuthoritativeSessionID,
 			ALegID:                 aLeg.ALegID,
+			TurnID:                 string(br.TurnID),
 			Labels:                 prep.PreSession().Labels,
 		}),
 		traceID, aLeg.ALegID, &work,
@@ -567,8 +607,13 @@ func (e *Executor) prepareSubmitAndALegSecure(
 	if err != nil {
 		return nil, nil, outCtx, err
 	}
+	authorityHandedOff := false
+	defer func() {
+		if !authorityHandedOff {
+			_ = e.releaseRequestAuthority(outCtx)
+		}
+	}()
 	failAfterRequestAdmit := func(err error) (*identityBoundTurn, *aipapi.Call, context.Context, error) {
-		_ = e.releaseRequestAuthority(outCtx)
 		return nil, nil, outCtx, err
 	}
 	submitMeta := &sdk.SubmitMeta{TraceID: ibt.traceID, Annotations: map[string]string{}}
@@ -621,7 +666,7 @@ func (e *Executor) prepareSubmitAndALegSecure(
 	}
 	ingressClone := aipapi.CloneCall(unaugmentedForIngress)
 	ibt.ingressCall = &ingressClone
-	if err := e.selectLocalAndBootstrap(outCtx, ibt, workingCall); err != nil {
+	if err := e.selectLocalAndBootstrap(outCtx, ibt, workingCall, frontendSelector); err != nil {
 		return failAfterRequestAdmit(err)
 	}
 	if snap != nil {
@@ -633,8 +678,8 @@ func (e *Executor) prepareSubmitAndALegSecure(
 		// P2: ingress is customer perspective (unaugmented); backend is the
 		// augmented workingCall that already carries the continuity block.
 		backendClone := aipapi.CloneCall(*workingCall)
-		// Snapshot coherent view and derive backend-effective call.
-		snapView, projEv, projected, perr := e.snapshotAndProject(outCtx, ibt.aLeg.ALegID, backendClone)
+		var filtered aipapi.Call
+		snapView, projEv, projected, perr := e.snapshotAndProjectViews(outCtx, ibt.aLeg.ALegID, backendClone, &filtered)
 		if perr != nil {
 			return failAfterRequestAdmit(perr)
 		}
@@ -642,14 +687,7 @@ func (e *Executor) prepareSubmitAndALegSecure(
 		ibt.conversationEvidence = projEv
 		ibt.conversationSummary = newConversationProjectionSummary(snapView, projEv)
 		ibt.convSnapshotSet = true
-		// Projection reads its input and returns a fresh call, so backendClone
-		// still carries the unfiltered original for this second pass.
-		if filtered, ferr := conversationprojection.FilterNeverBackend(backendClone, snapView); ferr == nil {
-			ibt.conversationFilteredBaseline = &filtered
-		} else {
-			// Filter should not fail if Project succeeded; treat as fail-closed
-			return failAfterRequestAdmit(ferr)
-		}
+		ibt.conversationFilteredBaseline = &filtered
 		backendClone = projected
 		workingCall = &backendClone
 		ann := maps.Clone(submitMeta.Annotations)
@@ -763,6 +801,8 @@ func (e *Executor) prepareSubmitAndALegSecure(
 		// call without another full-history clone.
 		*workingCall = effective
 	}
+	// The pre-hook ingress view owns this client directive, not a request-wide transform.
+	restoreAutomaticCacheControlFromBaseline(unaugmentedForIngress, workingCall)
 	call.Session = workingCall.Session
 	if br.IsNew && len(br.Response.ResumeToken) > 0 {
 		call.Session.ResumeToken = string(br.Response.ResumeToken)
@@ -791,6 +831,7 @@ func (e *Executor) prepareSubmitAndALegSecure(
 		views.Scope = ibt.scope
 	}
 	views.Workspace = ibt.workspace
+	views.NativeSessionGroup = prep.groupForTurn(br)
 	views.Session.WorkspaceID = strings.TrimSpace(ibt.workspace.ID)
 	if len(ibt.preSession.Labels) > 0 {
 		if views.Session.Labels == nil {
@@ -802,6 +843,7 @@ func (e *Executor) prepareSubmitAndALegSecure(
 	if e.SecureSessionRecorder != nil {
 		// Structural client records describe ingress, not backend-only projection.
 		in := buildClientTurnRecordInput(e.now(), ibt.traceID, br, ibt.ingressCall)
+		in.NativeSessionGroup = views.NativeSessionGroup
 		if err := e.SecureSessionRecorder.RecordClientTurnAfterGate(outCtx, in); err != nil {
 			if e.SecureSessionMetrics != nil {
 				e.SecureSessionMetrics.ObserveRecorderClientTurnFailed(e.SecureSessionRecordingMandatory)
@@ -834,6 +876,7 @@ func (e *Executor) prepareSubmitAndALegSecure(
 		workingCall.Route.Selector,
 		routeAuth.active(),
 	))
+	authorityHandedOff = true
 	return ibt, workingCall, outCtx, nil
 }
 

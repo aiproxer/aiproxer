@@ -88,6 +88,9 @@ func TestGeminiZeroUsageMetadataRetainsPresenceWithoutInventingPrice(t *testing.
 	if ev == nil || !ev.UsagePresence.InputTokens || !ev.UsagePresence.OutputTokens || !ev.UsagePresence.TotalTokens {
 		t.Fatalf("zero provider usage must remain an explicit observation: %+v", ev)
 	}
+	if ev.UsagePresence.CacheReadTokens {
+		t.Fatalf("SDK zero must not become an explicit cache-read measurement: %+v", ev)
+	}
 	if ev.CostPresent || ev.Accounting.Source != aipapi.UsageSourceProviderReported {
 		t.Fatalf("Gemini usage must not invent monetary evidence: %+v", ev)
 	}

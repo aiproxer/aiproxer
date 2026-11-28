@@ -51,6 +51,10 @@ type RouteCandidate struct {
 	// MaxOutputTokens is the runtime-permitted finite output bound for this
 	// occurrence; nil keeps the version-1 request mapping.
 	MaxOutputTokens *RouteOutputBound `json:"max_output_tokens,omitempty"`
+	// CatalogMaxOutputTokens is the independently resolved model-catalog
+	// ceiling, not the negotiated/transmitted cap. Nil means legacy carriage;
+	// a non-nil absent fact explicitly reports a missing catalog ceiling.
+	CatalogMaxOutputTokens *RouteOutputBound `json:"catalog_max_output_tokens,omitempty"`
 }
 
 // Validate checks the bounded, trimmed route identity. Backend is optional;
@@ -69,6 +73,11 @@ func (c RouteCandidate) Validate() error {
 			return err
 		}
 	}
+	if c.CatalogMaxOutputTokens != nil {
+		if err := c.CatalogMaxOutputTokens.Validate(); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -78,6 +87,10 @@ func (c RouteCandidate) Clone() RouteCandidate {
 	if c.MaxOutputTokens != nil {
 		bound := c.MaxOutputTokens.Clone()
 		out.MaxOutputTokens = &bound
+	}
+	if c.CatalogMaxOutputTokens != nil {
+		bound := c.CatalogMaxOutputTokens.Clone()
+		out.CatalogMaxOutputTokens = &bound
 	}
 	return out
 }

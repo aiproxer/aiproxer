@@ -214,16 +214,7 @@ type streamCompletedOut struct {
 }
 
 type streamCompletedEvent struct {
-	Type           string `json:"type"`
-	SequenceNumber int    `json:"sequence_number"`
-	Response       struct {
-		ID                string          `json:"id"`
-		Object            string          `json:"object"`
-		CreatedAt         int64           `json:"created_at"`
-		Status            string          `json:"status"`
-		Model             string          `json:"model"`
-		Output            []any           `json:"output"`
-		Usage             *wireUsage      `json:"usage,omitempty"`
-		IncompleteDetails *wireIncomplete `json:"incomplete_details,omitempty"`
-	} `json:"response"`
+	Type           string       `json:"type"`
+	SequenceNumber int          `json:"sequence_number"`
+	Response       wireResponse `json:"response"`
 }

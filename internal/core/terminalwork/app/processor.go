@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 	"github.com/aiproxer/aiproxer/internal/core/terminalwork"
 	sdk "github.com/aiproxer/aiproxer/pkg/aipsdk/terminal"
 )
@@ -26,7 +27,7 @@ type Config struct {
 	RenewPulse     <-chan struct{}
 	NewTicker      func(time.Duration) Ticker
 	Metrics        ProcessMetrics
-	// OnTerminalDone is invoked after successful Complete or Quarantine so
+	// OnTerminalDone is invoked after completion or quarantine is confirmed so
 	// generation pending-provider refs can be cleared (requirement 9.8).
 	// Prefer composing callbacks before Processor.Start; post-start registration
 	// uses AddOnTerminalDone (synchronized, multi-subscriber).
@@ -52,9 +53,10 @@ type Processor struct {
 	unresolvedMu sync.Mutex
 	unresolved   map[string]struct{}
 
+	terminalChecks terminalCheckQueue
+
 	mu      sync.Mutex
-	cancel  context.CancelFunc
-	done    chan struct{}
+	active  *processorRun
 	started bool
 
 	terminalDoneMu sync.RWMutex
@@ -129,17 +131,31 @@ func (p *Processor) ProcessDue(ctx context.Context) error {
 		ctx = context.Background()
 	}
 	defer p.refreshMetrics(ctx)
-	now := p.cfg.Clock.Now().UTC()
-	claimed, err := p.store.ClaimDue(ctx, terminalwork.ClaimDueCommand{
-		OwnerID: p.cfg.OwnerID,
-		TTL:     p.cfg.ClaimTTL,
-		Limit:   p.cfg.ClaimLimit,
-		Now:     now,
+	var now time.Time
+	claimed, err := safety.CallValue(safety.BoundaryWorker, "terminal_work_claim", func() ([]terminalwork.WorkRecord, error) {
+		now = p.cfg.Clock.Now().UTC()
+		return p.store.ClaimDue(ctx, terminalwork.ClaimDueCommand{
+			OwnerID: p.cfg.OwnerID,
+			TTL:     p.cfg.ClaimTTL,
+			Limit:   p.cfg.ClaimLimit,
+			Now:     now,
+		})
 	})
 	if err != nil {
-		p.observeTransition(TransitionClaimFailed, "unknown", "")
-		return err
+		p.observeTransition(ctx, TransitionClaimFailed, "unknown", "")
+		if processorPanic(err) != nil {
+			// The claim may have committed without returning its WorkIDs.
+			for _, id := range p.cfg.GenerationPins.ownedWorkIDs() {
+				p.trackTerminalCheck(id)
+			}
+		}
+	} else {
+		err = p.processClaimed(ctx, claimed)
 	}
+	return joinProcessorErrors(err, p.reconcileTerminalChecks(ctx, now))
+}
+
+func (p *Processor) processClaimed(ctx context.Context, claimed []terminalwork.WorkRecord) error {
 	if len(claimed) == 0 {
 		return nil
 	}
@@ -148,8 +164,11 @@ func (p *Processor) ProcessDue(ctx context.Context) error {
 	errCh := make(chan error, len(claimed))
 	for _, rec := range claimed {
 		wg.Go(func() {
-			if err := p.processOne(ctx, rec); err != nil {
-				errCh <- err
+			err := safety.Call(safety.BoundaryWorker, "terminal_work_item", func() error {
+				return p.processOne(ctx, rec)
+			})
+			if err != nil {
+				errCh <- &workItemError{error: err, workID: rec.WorkID}
 			}
 		})
 	}
@@ -157,181 +176,178 @@ func (p *Processor) ProcessDue(ctx context.Context) error {
 	close(errCh)
 	var joined error
 	for err := range errCh {
-		joined = errors.Join(joined, err)
+		joined = joinProcessorErrors(joined, err)
 	}
 	return joined
 }
 
-func (p *Processor) observeTransition(state, kind, providerID string) {
-	if p == nil || p.cfg.Metrics == nil {
+func (p *Processor) observeTransition(ctx context.Context, state, kind, providerID string) {
+	if p.cfg.Metrics == nil {
 		return
 	}
-	p.cfg.Metrics.ObserveTransition(state, kind, providerID)
+	err := safety.Call(safety.BoundaryWorker, "terminal_work_transition_metric", func() error {
+		p.cfg.Metrics.ObserveTransition(state, kind, providerID)
+		return nil
+	})
+	reportProcessorFailure(ctx, "terminal work transition metric failed", err)
 }
 
 func (p *Processor) refreshMetrics(ctx context.Context) {
-	if p == nil || p.cfg.Metrics == nil {
+	if p.cfg.Metrics == nil {
 		return
 	}
-	p.cfg.Metrics.RefreshAfterBatch(ctx)
+	err := safety.Call(safety.BoundaryWorker, "terminal_work_batch_metrics", func() error {
+		p.cfg.Metrics.RefreshAfterBatch(ctx)
+		return nil
+	})
+	reportProcessorFailure(ctx, "terminal work batch metrics failed", err)
 }
 
-func (p *Processor) processOne(ctx context.Context, rec terminalwork.WorkRecord) error {
+func (p *Processor) processOne(ctx context.Context, rec terminalwork.WorkRecord) (result error) {
 	kind := string(rec.Kind)
 	providerID := strings.TrimSpace(rec.ProviderID)
-	if err := p.acquire(ctx, rec.ProviderID); err != nil {
-		p.observeTransition(TransitionAcquireFailed, kind, providerID)
+	release, err := p.acquire(ctx, rec.ProviderID)
+	if err != nil {
+		p.observeTransition(ctx, TransitionAcquireFailed, kind, providerID)
 		return err
 	}
-	defer p.release(rec.ProviderID)
+	defer release()
 
-	invokeCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
-	renewErrCh := make(chan error, 1)
-	var renewWG sync.WaitGroup
-	renewSrc, stopRenew := p.renewSource(invokeCtx)
-	if stopRenew != nil {
-		defer stopRenew()
+	ticks, err := p.openTicks(p.cfg.RenewPulse, p.cfg.RenewInterval, "terminal_work_renew_ticker")
+	if err != nil {
+		// The provider never ran. Keep the claim for TTL-based recovery.
+		p.trackTerminalCheck(rec.WorkID)
+		return err
 	}
-	if renewSrc != nil {
-		renewWG.Go(func() {
-			if err := p.renewLoop(invokeCtx, rec.WorkID, renewSrc); err != nil {
-				select {
-				case renewErrCh <- err:
-				default:
-				}
-				cancel()
-			}
-		})
-	}
-
-	invokeErr := p.invokeSafe(invokeCtx, rec)
-	cancel()
-	renewWG.Wait()
-
-	var renewErr error
-	select {
-	case renewErr = <-renewErrCh:
-	default:
-	}
-	if renewErr != nil && invokeErr == nil {
-		invokeErr = renewErr
-	} else if renewErr != nil && invokeErr != nil && errors.Is(invokeErr, context.Canceled) {
-		invokeErr = renewErr
+	renewal, invokeErr := p.invokeWithRenewal(ctx, rec, ticks)
+	defer func() { result = joinProcessorErrors(result, renewal.stopErr) }()
+	panicErr := joinProcessorErrors(processorPanic(invokeErr), processorPanic(renewal.err))
+	if renewal.err != nil {
+		// A peer may already hold a newer claim with the same owner ID.
+		p.trackTerminalCheck(rec.WorkID)
+		return joinProcessorErrors(ErrClaimRenewFailed, panicErr)
 	}
 
 	storeCtx := context.WithoutCancel(ctx)
 	now := p.cfg.Clock.Now().UTC()
-	if invokeErr == nil {
-		if err := p.store.Complete(storeCtx, terminalwork.CompleteCommand{
-			WorkID:          rec.WorkID,
-			ExpectedOwnerID: p.cfg.OwnerID,
-			Now:             now,
-		}); err != nil {
-			p.observeTransition(TransitionValidationFailed, kind, providerID)
-			return err
+	switch {
+	case invokeErr == nil:
+		err := safety.Call(safety.BoundaryWorker, "terminal_work_complete", func() error {
+			return p.store.Complete(storeCtx, terminalwork.CompleteCommand{
+				WorkID:          rec.WorkID,
+				ExpectedOwnerID: p.cfg.OwnerID,
+				Now:             now,
+			})
+		})
+		return p.finishTerminal(storeCtx, rec, sdk.WorkStateCompleted, err)
+	case IsPermanent(invokeErr):
+		err := safety.Call(safety.BoundaryWorker, "terminal_work_quarantine", func() error {
+			return p.store.Quarantine(storeCtx, terminalwork.QuarantineCommand{
+				WorkID:          rec.WorkID,
+				ExpectedOwnerID: p.cfg.OwnerID,
+				Err:             boundedInvokeError(invokeErr, true),
+				Now:             now,
+			})
+		})
+		return p.finishTerminal(storeCtx, rec, sdk.WorkStateQuarantined, err)
+	default:
+		err := safety.Call(safety.BoundaryWorker, "terminal_work_retry", func() error {
+			return p.store.ScheduleRetry(storeCtx, terminalwork.ScheduleRetryCommand{
+				WorkID:          rec.WorkID,
+				ExpectedOwnerID: p.cfg.OwnerID,
+				Schedule:        p.cfg.RetrySchedule,
+				Err:             boundedInvokeError(invokeErr, false),
+				Now:             now,
+			})
+		})
+		if err != nil {
+			p.observeTransition(ctx, TransitionValidationFailed, kind, providerID)
+			if processorPanic(err) != nil {
+				p.trackTerminalCheck(rec.WorkID)
+			}
+			return joinProcessorErrors(err, panicErr)
 		}
-		p.observeTransition(string(sdk.WorkStateCompleted), kind, providerID)
-		p.notifyTerminalDone(rec)
-		return nil
+		p.observeTransition(ctx, string(sdk.WorkStateRetry), kind, providerID)
+		return panicErr
 	}
-	if IsPermanent(invokeErr) {
-		if err := p.store.Quarantine(storeCtx, terminalwork.QuarantineCommand{
-			WorkID: rec.WorkID,
-			Err: terminalwork.BoundedError{
-				Code:      errorCode(invokeErr),
-				Permanent: true,
-				Message:   safeErrorMessage(invokeErr),
-			},
-			Now: now,
-		}); err != nil {
-			p.observeTransition(TransitionValidationFailed, kind, providerID)
-			return err
+}
+
+func boundedInvokeError(err error, permanent bool) terminalwork.BoundedError {
+	return terminalwork.BoundedError{Code: errorCode(err), Permanent: permanent, Message: safeErrorMessage(err)}
+}
+
+type renewalOutcome struct {
+	err     error
+	stopErr error
+}
+
+func (p *Processor) invokeWithRenewal(ctx context.Context, rec terminalwork.WorkRecord, ticks processorTicks) (outcome renewalOutcome, invokeErr error) {
+	if !ticks.enabled() {
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		return renewalOutcome{}, p.invoke(ctx, rec)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	var renewWG sync.WaitGroup
+	var renewal renewalOutcome
+	defer func() {
+		cancel()
+		renewWG.Wait()
+		outcome = renewal
+	}()
+	renewWG.Go(func() {
+		renewal.err = safety.Call(safety.BoundaryWorker, "terminal_work_renew", func() error {
+			return p.renewLoop(ctx, rec.WorkID, ticks)
+		})
+		if renewal.err != nil {
+			cancel()
 		}
-		p.observeTransition(TransitionValidationFailed, kind, providerID)
-		p.observeTransition(string(sdk.WorkStateQuarantined), kind, providerID)
-		p.notifyTerminalDone(rec)
-		return nil
-	}
-	if err := p.store.ScheduleRetry(storeCtx, terminalwork.ScheduleRetryCommand{
-		WorkID:          rec.WorkID,
-		ExpectedOwnerID: p.cfg.OwnerID,
-		Schedule:        p.cfg.RetrySchedule,
-		Err: terminalwork.BoundedError{
-			Code:      errorCode(invokeErr),
-			Permanent: false,
-			Message:   safeErrorMessage(invokeErr),
-		},
-		Now: now,
-	}); err != nil {
-		p.observeTransition(TransitionValidationFailed, kind, providerID)
+		renewal.stopErr = ticks.stop()
+	})
+	return renewalOutcome{}, p.invoke(ctx, rec)
+}
+
+func (p *Processor) invoke(ctx context.Context, rec terminalwork.WorkRecord) error {
+	prov, err := safety.CallValue(safety.BoundaryWorker, "terminal_work_resolve", func() (EffectProvider, error) {
+		return p.providerFor(rec)
+	})
+	if err != nil {
+		if processorPanic(err) != nil {
+			return fmt.Errorf("%w: %w", ErrProviderOutage, err)
+		}
 		return err
 	}
-	p.observeTransition(string(sdk.WorkStateRetry), kind, providerID)
-	return nil
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	key := rec.SourceKey.String()
+	err = safety.Call(safety.BoundaryWorker, "terminal_work_invoke", func() error {
+		return prov.Invoke(ctx, rec, key)
+	})
+	if processorPanic(err) != nil {
+		return fmt.Errorf("%w: %w", ErrAmbiguousCommit, err)
+	}
+	return err
 }
 
-func (p *Processor) renewSource(ctx context.Context) (<-chan struct{}, func()) {
-	if p.cfg.RenewPulse != nil {
-		return p.cfg.RenewPulse, nil
-	}
-	if p.cfg.RenewInterval <= 0 {
-		return nil, nil
-	}
-	ticker := p.cfg.NewTicker(p.cfg.RenewInterval)
-	ch := make(chan struct{})
-	done := make(chan struct{})
-	go func() {
-		defer close(ch)
-		for {
-			select {
-			case <-ctx.Done():
-				ticker.Stop()
-				return
-			case <-done:
-				ticker.Stop()
-				return
-			case <-ticker.C():
-				select {
-				case ch <- struct{}{}:
-				case <-ctx.Done():
-					ticker.Stop()
-					return
-				case <-done:
-					ticker.Stop()
-					return
-				}
-			}
-		}
-	}()
-	return ch, func() { close(done) }
-}
-
-func (p *Processor) invokeSafe(ctx context.Context, rec terminalwork.WorkRecord) (err error) {
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			err = fmt.Errorf("%w: panic: %v", ErrProviderOutage, recovered)
-		}
-	}()
-
+func (p *Processor) providerFor(rec terminalwork.WorkRecord) (EffectProvider, error) {
 	providerID := strings.TrimSpace(rec.ProviderID)
 	if providerID == "" {
 		if rec.Kind.RequiresProvider() {
 			p.noteUnresolved("")
-			return fmt.Errorf("%w: empty provider", ErrMissingProvider)
+			return nil, fmt.Errorf("%w: empty provider", ErrMissingProvider)
 		}
 		providerID = string(rec.Kind)
 	}
-	prov, rerr := p.resolveProvider(rec, providerID)
-	if rerr != nil {
-		if errors.Is(rerr, ErrMissingProvider) {
+	prov, err := p.resolveProvider(rec, providerID)
+	if err != nil {
+		if errors.Is(err, ErrMissingProvider) {
 			p.noteUnresolved(providerID)
 		}
-		return rerr
+		return nil, err
 	}
 	p.clearUnresolved(providerID)
-	return prov.Invoke(ctx, rec, rec.SourceKey.String())
+	return prov, nil
 }
 
 func (p *Processor) resolveProvider(rec terminalwork.WorkRecord, providerID string) (EffectProvider, error) {
@@ -359,66 +375,58 @@ func (p *Processor) resolveProvider(rec terminalwork.WorkRecord, providerID stri
 	}
 }
 
-func (p *Processor) renewLoop(ctx context.Context, workID string, pulse <-chan struct{}) error {
-	for {
-		select {
-		case <-ctx.Done():
+func (p *Processor) renewLoop(ctx context.Context, workID string, ticks processorTicks) error {
+	for ticks.next(ctx) {
+		if ctx.Err() != nil {
 			return nil
-		case _, ok := <-pulse:
-			if !ok {
+		}
+		if err := p.store.RenewClaim(ctx, terminalwork.RenewClaimCommand{
+			WorkID:  workID,
+			OwnerID: p.cfg.OwnerID,
+			TTL:     p.cfg.ClaimTTL,
+			Now:     p.cfg.Clock.Now().UTC(),
+		}); err != nil {
+			if canceled := ctx.Err(); canceled != nil && errors.Is(err, canceled) {
 				return nil
 			}
-			now := p.cfg.Clock.Now().UTC()
-			if err := p.store.RenewClaim(ctx, terminalwork.RenewClaimCommand{
-				WorkID:  workID,
-				OwnerID: p.cfg.OwnerID,
-				TTL:     p.cfg.ClaimTTL,
-				Now:     now,
-			}); err != nil {
-				if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-					return nil
-				}
-				return fmt.Errorf("%w: %v", ErrClaimRenewFailed, err)
-			}
+			return err
 		}
-	}
-}
-
-func (p *Processor) acquire(ctx context.Context, providerID string) error {
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case p.globalSem <- struct{}{}:
-	}
-	if err := ctx.Err(); err != nil {
-		<-p.globalSem
-		return err
-	}
-	sem := p.providerSemaphore(providerID)
-	select {
-	case <-ctx.Done():
-		<-p.globalSem
-		return ctx.Err()
-	case sem <- struct{}{}:
-	}
-	if err := ctx.Err(); err != nil {
-		<-sem
-		<-p.globalSem
-		return err
 	}
 	return nil
 }
 
-func (p *Processor) release(providerID string) {
+func (p *Processor) acquire(ctx context.Context, providerID string) (func(), error) {
 	sem := p.providerSemaphore(providerID)
+	done := ctx.Done()
 	select {
-	case <-sem:
-	default:
+	case <-done:
+		return nil, ctx.Err()
+	case p.globalSem <- struct{}{}:
 	}
+	transferred := false
+	defer func() {
+		if !transferred {
+			<-p.globalSem
+		}
+	}()
 	select {
-	case <-p.globalSem:
-	default:
+	case <-done:
+		return nil, ctx.Err()
+	case sem <- struct{}{}:
 	}
+	defer func() {
+		if !transferred {
+			<-sem
+		}
+	}()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	transferred = true
+	return func() {
+		<-sem
+		<-p.globalSem
+	}, nil
 }
 
 func (p *Processor) providerSemaphore(providerID string) chan struct{} {
@@ -450,62 +458,32 @@ func (p *Processor) Run(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	tickC, stopTick := p.tickSource(ctx)
-	if stopTick != nil {
-		defer stopTick()
-	}
-	if tickC == nil {
-		return p.ProcessDue(ctx)
-	}
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case _, ok := <-tickC:
-			if !ok {
-				return nil
+	return safety.Call(safety.BoundaryWorker, "terminal_work_run", func() (err error) {
+		ticks, err := p.openTicks(p.cfg.TickC, p.cfg.TickInterval, "terminal_work_poll_ticker")
+		if err != nil {
+			return err
+		}
+		defer func() { err = joinProcessorErrors(err, ticks.stop()) }()
+		if !ticks.enabled() {
+			return p.ProcessDue(ctx)
+		}
+		for ticks.next(ctx) {
+			if ctx.Err() != nil {
+				break
 			}
-			if err := p.ProcessDue(ctx); err != nil && !errors.Is(err, context.Canceled) {
-				_ = err
+			err := p.ProcessDue(ctx)
+			if err != nil && !cancellationOnly(err, ctx.Err()) {
+				reportProcessorFailure(ctx, "terminal work batch failed", err)
 			}
 		}
-	}
+		return ctx.Err()
+	})
 }
 
-func (p *Processor) tickSource(ctx context.Context) (<-chan struct{}, func()) {
-	if p.cfg.TickC != nil {
-		return p.cfg.TickC, nil
-	}
-	if p.cfg.TickInterval <= 0 {
-		return nil, nil
-	}
-	ticker := p.cfg.NewTicker(p.cfg.TickInterval)
-	ch := make(chan struct{})
-	done := make(chan struct{})
-	go func() {
-		defer close(ch)
-		for {
-			select {
-			case <-ctx.Done():
-				ticker.Stop()
-				return
-			case <-done:
-				ticker.Stop()
-				return
-			case <-ticker.C():
-				select {
-				case ch <- struct{}{}:
-				case <-ctx.Done():
-					ticker.Stop()
-					return
-				case <-done:
-					ticker.Stop()
-					return
-				}
-			}
-		}
-	}()
-	return ch, func() { close(done) }
+type processorRun struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+	err    error // published by closing done
 }
 
 // Start owns one Run goroutine until Shutdown. Waits out a prior run that is still exiting.
@@ -520,28 +498,15 @@ func (p *Processor) Start(parent context.Context) error {
 		p.mu.Lock()
 		if !p.started {
 			ctx, cancel := context.WithCancel(parent)
-			p.cancel = cancel
-			p.done = make(chan struct{})
+			run := &processorRun{cancel: cancel, done: make(chan struct{})}
+			p.active = run
 			p.started = true
-			done := p.done
 			p.mu.Unlock()
-			go func() {
-				defer func() {
-					p.mu.Lock()
-					p.started = false
-					p.cancel = nil
-					close(done)
-					p.mu.Unlock()
-				}()
-				_ = p.Run(ctx)
-			}()
+			go p.runOwned(ctx, run)
 			return nil
 		}
-		done := p.done
+		done := p.active.done
 		p.mu.Unlock()
-		if done == nil {
-			return ErrAlreadyStarted
-		}
 		select {
 		case <-done:
 		case <-parent.Done():
@@ -550,62 +515,62 @@ func (p *Processor) Start(parent context.Context) error {
 	}
 }
 
-// Shutdown cancels Run and waits for the owned goroutine.
+func (p *Processor) runOwned(ctx context.Context, run *processorRun) {
+	defer func() {
+		p.mu.Lock()
+		p.started = false
+		close(run.done)
+		p.mu.Unlock()
+	}()
+	defer run.cancel()
+	err := p.Run(ctx)
+	if err != nil && !cancellationOnly(err, ctx.Err()) {
+		run.err = err
+		reportProcessorFailure(ctx, "terminal work processor stopped", err)
+	}
+}
+
+// Shutdown cancels Run and waits for the owned goroutine, returning any run failure.
 // On wait timeout, cancel remains in effect; started resets when Run exits.
 func (p *Processor) Shutdown(ctx context.Context) error {
 	if p == nil {
 		return nil
 	}
 	p.mu.Lock()
-	cancel := p.cancel
-	done := p.done
-	started := p.started
+	run := p.active
 	p.mu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
-	if !started && done == nil {
+	if run == nil {
 		return nil
 	}
-	if done == nil {
-		return nil
-	}
+	run.cancel()
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	select {
-	case <-done:
-		return nil
+	case <-run.done:
+		return run.err
 	case <-ctx.Done():
 		return ctx.Err()
 	}
 }
 
-func (p *Processor) notifyTerminalDone(rec terminalwork.WorkRecord) {
-	if p == nil {
-		return
-	}
-	// Snapshot callbacks under lock, then invoke outside so panic in one
-	// subscriber cannot skip pin release or other subscribers.
+func (p *Processor) notifyTerminalDone(rec terminalwork.WorkRecord) error {
+	p.terminalChecks.remove(rec.WorkID)
 	p.terminalDoneMu.RLock()
 	cbs := append([]func(terminalwork.WorkRecord){}, p.terminalDone...)
 	p.terminalDoneMu.RUnlock()
 
-	if p.cfg.GenerationPins != nil {
-		func() {
-			defer func() { _ = recover() }()
-			p.cfg.GenerationPins.MarkTerminal(rec.WorkID)
-		}()
-	}
+	err := safety.Call(safety.BoundaryWorker, "terminal_work_pin_cleanup", func() error {
+		return p.cfg.GenerationPins.markTerminal(rec.WorkID)
+	})
 	for _, fn := range cbs {
-		if fn == nil {
-			continue
-		}
-		func(cb func(terminalwork.WorkRecord)) {
-			defer func() { _ = recover() }()
-			cb(rec)
-		}(fn)
+		callbackErr := safety.Call(safety.BoundaryWorker, "terminal_work_terminal_callback", func() error {
+			fn(rec)
+			return nil
+		})
+		err = joinProcessorErrors(err, callbackErr)
 	}
+	return err
 }
 
 // AddOnTerminalDone registers an additional terminal-done subscriber.

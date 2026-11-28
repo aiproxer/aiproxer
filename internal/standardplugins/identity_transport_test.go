@@ -567,7 +567,7 @@ func TestIdentityTransport_acpFamilyAbsentFromStaticRegistry(t *testing.T) {
 	if err := standardplugins.InstallStandardBackendsOn(reg, identityTransportTestKeys()); err != nil {
 		t.Fatal(err)
 	}
-	for _, id := range []string{"acp", "cursorcliacp", "geminicliacp", "agycliacp"} {
+	for _, id := range []string{"acp", "cursorcliacp", "geminicliacp", "agycliacp", "codebuddycliacp"} {
 		if reg.HasBackend(id) {
 			t.Fatalf("%s must not remain a static backend factory after Phase 6 cutover", id)
 		}

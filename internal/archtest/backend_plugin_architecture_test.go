@@ -204,6 +204,10 @@ func TestDynamic_BackendFactoryDepsIsGenericAlias(t *testing.T) {
 	allow := map[string]struct{}{
 		"Identity":    {},
 		"Credentials": {},
+		// PreparedSendProfile is the typed economic-profile attachment for one
+		// native backend instance (BF403P). It names no connector: the field
+		// carries the public billing value the assembly scoped to the row.
+		"PreparedSendProfile": {},
 	}
 	path := filepath.Join(repoRoot(t), "internal", "pluginreg", "generic_host_deps.go")
 	fset := token.NewFileSet()

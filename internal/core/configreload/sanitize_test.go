@@ -35,8 +35,6 @@ func TestSanitize_SecretCorpusNeverLeaks(t *testing.T) {
 		configreload.SanitizeOpaqueYAML(&opaque),
 		configreload.SanitizeFailure(errors.New("validate: DSN postgres://reload:S3cretPassw0rd@db.internal:5432/aip rejected")),
 		configreload.SanitizeFailure(fmt.Errorf("source read failed: %s", "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.secretpayload")),
-		configreload.SanitizePanicValue("panic: password=super-secret-dsn-value"),
-		configreload.SanitizePanicValue(map[string]string{"OPENAI_API_KEY": "sk-opaque-plugin-config-value"}),
 	}
 	for i, sample := range samples {
 		low := strings.ToLower(sample)

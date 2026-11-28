@@ -286,13 +286,13 @@ func startMidHistorySystemStackWithUpstream(t *testing.T, wrap func(http.Handler
 func startMidHistorySystemStackWithConfig(t *testing.T, wrap func(http.Handler) http.Handler, editConfig func(string) string) (*rpHTTPStack, *recordingEmulator) {
 	t.Helper()
 	rec := &recordingEmulator{}
-	upstream := refanth.NewHandler(refanth.Config{AllowMissingAPIKey: false, OnRequestBody: rec.observe})
+	var upstream http.Handler = refanth.NewHandler(refanth.Config{AllowMissingAPIKey: false, OnRequestBody: rec.observe})
 	if wrap != nil {
 		upstream = wrap(upstream)
 	}
 	emu := httptest.NewServer(upstream)
 	t.Cleanup(emu.Close)
-	cfgPath, err := writeReasoningPreservationConfigOptsErr(rpChatStackOpts{FeatureRow: rpFeatureRowOmit}, "anthropic", emu.URL, rpE2EAnthKey, rpE2EAnthModel)
+	cfgPath, err := writeReasoningPreservationConfigOptsTo(t.TempDir(), rpChatStackOpts{FeatureRow: rpFeatureRowOmit}, "anthropic", emu.URL, rpE2EAnthKey, rpE2EAnthModel)
 	if err != nil {
 		t.Fatal(err)
 	}

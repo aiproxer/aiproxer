@@ -9,24 +9,36 @@ import (
 
 type Config struct {
 	ExposeAipUsageExtensions bool `yaml:"expose_aip_usage_extensions"`
+	AllowBodySessionMetadata bool `yaml:"allow_body_session_metadata"`
+	NativeSessionHints       bool `yaml:"native_session_hints"`
 	// NamespaceTools is the operator policy for OpenAI Responses namespace tool
 	// declarations ("project" or "reject"). Only frontends that implement
 	// namespace tool projection accept it.
-	NamespaceTools string `yaml:"namespace_tools"`
+	NamespaceTools   string `yaml:"namespace_tools"`
+	StrictTruncation bool   `yaml:"strict_truncation"`
+	StrictStore      bool   `yaml:"strict_store"`
+	// LateReasoning is the Chat Completions policy for reasoning that arrives
+	// after visible output ("omit", the default, or "keep"). Only the Chat
+	// Completions frontend accepts it.
+	LateReasoning string `yaml:"late_reasoning"`
 }
 
 func Decode(n yaml.Node, id string) (Config, error) {
-	return decode(n, id, false)
+	return decode(n, id, false, false)
 }
 
-// DecodeWithToolNamespacePolicy allows the namespace_tools key for a frontend
-// that implements namespace tool projection. Other frontends keep rejecting it
-// rather than accepting an operator knob that does nothing.
-func DecodeWithToolNamespacePolicy(n yaml.Node, id string) (Config, error) {
-	return decode(n, id, true)
+// DecodeWithLateReasoningPolicy allows the late_reasoning key for the Chat
+// Completions frontend, whose one-message wire shape needs it.
+func DecodeWithLateReasoningPolicy(n yaml.Node, id string) (Config, error) {
+	return decode(n, id, false, true)
 }
 
-func decode(n yaml.Node, id string, allowNamespaceTools bool) (Config, error) {
+// DecodeOpenAIResponses allows OpenAI Responses-specific policies.
+func DecodeOpenAIResponses(n yaml.Node, id string) (Config, error) {
+	return decode(n, id, true, false)
+}
+
+func decode(n yaml.Node, id string, allowResponsesPolicies, allowLateReasoning bool) (Config, error) {
 	root := n
 	if root.Kind == yaml.DocumentNode {
 		if len(root.Content) == 0 {
@@ -45,7 +57,13 @@ func decode(n yaml.Node, id string, allowNamespaceTools bool) (Config, error) {
 		if key == "expose_aip_usage_extensions" {
 			continue
 		}
-		if allowNamespaceTools && key == "namespace_tools" {
+		if (allowResponsesPolicies || allowLateReasoning) && (key == "allow_body_session_metadata" || key == "native_session_hints") {
+			continue
+		}
+		if allowResponsesPolicies && (key == "namespace_tools" || key == "strict_truncation" || key == "strict_store") {
+			continue
+		}
+		if allowLateReasoning && key == "late_reasoning" {
 			continue
 		}
 		return Config{}, fmt.Errorf("%s: unknown config key %q", id, key)
@@ -54,8 +72,13 @@ func decode(n yaml.Node, id string, allowNamespaceTools bool) (Config, error) {
 	if err := root.Decode(&cfg); err != nil {
 		return Config{}, fmt.Errorf("%s: %w", id, err)
 	}
-	if !allowNamespaceTools && cfg.NamespaceTools != "" {
+	if !allowResponsesPolicies && cfg.NamespaceTools != "" {
 		return Config{}, fmt.Errorf("%s: unknown config key %q", id, "namespace_tools")
+	}
+	switch cfg.LateReasoning {
+	case "", "omit", "keep":
+	default:
+		return Config{}, fmt.Errorf("%s: late_reasoning must be %q or %q, got %q", id, "omit", "keep", cfg.LateReasoning)
 	}
 	switch cfg.NamespaceTools {
 	case "", "project", "reject":

@@ -55,7 +55,7 @@ func TestACP_supportSourceHasNoInternalCoreImports(t *testing.T) {
 				t.Fatalf("%s contains forbidden %q", e.Name(), f)
 			}
 		}
-		for _, product := range []string{"cursorcliacp", "geminicliacp", "agycliacp", "CURSOR_AGENT"} {
+		for _, product := range []string{"cursorcliacp", "geminicliacp", "agycliacp", "codebuddycliacp", "CURSOR_AGENT"} {
 			if strings.Contains(text, `"`+product+`"`) && strings.Contains(e.Name(), "doc.go") {
 				continue
 			}
@@ -83,7 +83,7 @@ func TestACP_productPackagesRemovedFromRoot(t *testing.T) {
 func TestACP_externalConnectorModulesPresent(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
-	for _, name := range []string{"acp", "cursorcliacp", "geminicliacp", "agycliacp", "claudeagentacp"} {
+	for _, name := range []string{"acp", "cursorcliacp", "geminicliacp", "agycliacp", "claudeagentacp", "codebuddycliacp"} {
 		mod := filepath.Join(root, "connectors", name, "go.mod")
 		if _, err := os.Stat(mod); err != nil {
 			t.Fatalf("missing %s: %v", mod, err)

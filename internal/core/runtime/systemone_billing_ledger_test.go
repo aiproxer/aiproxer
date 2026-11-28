@@ -94,7 +94,9 @@ func admitSysoneStreamThroughAttemptPipeline(t *testing.T, attempt *attemptSessi
 			attempt.rememberUsageEvidenceOnceAs(ev, billingEvidenceRoleStream)
 		}
 	}
-	attempt.drainStreamUsageEvidence(stream)
+	if err := attempt.drainStreamUsageEvidence(stream); err != nil {
+		t.Fatal(err)
+	}
 	events, _ := attempt.billingEvidenceDrain()
 	return events
 }

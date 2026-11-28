@@ -70,7 +70,40 @@ On received events, the stream path applies response-part hooks, tool reactors, 
 
 ### 9. Client-side cancellation
 
-Frontend adapters translate protocol-specific cancel operations into `aipapi.ALegCancelRequest`; core cancellation remains A-leg based. OpenAI Responses cancel accepts the proxy response id from `/v1/responses/{response_id}/cancel` as the primary correlation carrier for normal clients; proxy-issued response ids carry the A-leg and authoritative session binding needed for core authorization. `X-AIP-A-Leg-Id` remains an AIProxer-private fallback for internal/test clients and older responses. Frontends must not require a private AIProxer header when the public protocol already carries an opaque response id issued by this proxy.
+OpenAI Responses returns an opaque ID per interactive turn. The owner can use that ID at `POST /v1/responses/{response_id}/cancel` while the turn is streaming. The endpoint resolves the live response through the process-owned A-leg lifecycle, checks the admitted owner and cancels the exact turn. An active stream keeps its cancellation binding across configuration reloads. The returned Response includes the original creation metadata and the output items completed before cancellation. Stored responses keep their existing authenticated continuation lookup. Internal A-leg control is available through the separate AIProxer lifecycle endpoint.
+
+### Session carriers in application metadata
+
+OpenAI Chat Completions, OpenAI Responses, and Anthropic Messages use the
+configured session headers for proxy session control by default. Legacy clients
+can set `allow_body_session_metadata: true` in the corresponding frontend
+plugin’s `config` to use `metadata.aip_session_id` and
+`metadata.aip_resume_token`. Header values take precedence, and the same
+secure-session ownership and resume-token checks apply.
+
+Same-protocol backend requests carry application metadata after filtering
+`aip_*` keys. Requests containing reserved keys use canonical decoding when
+the retained-body path would otherwise forward those keys directly.
+
+### Native session affinity hints
+
+Set `native_session_hints: true` in the frontend plugin's `config` to
+enable best-effort affinity and transcript correlation for authenticated
+clients without a proxy resume token. Chat and Responses use
+`prompt_cache_key`. Responses also accepts the Codex `session_id` header
+when there is no usable cache key. Anthropic Messages extracts the
+session UUID from Claude Code's `metadata.user_id`, which may use a
+JSON-encoded object or the older `_session_<uuid>` suffix.
+
+On a session-affinity route, fresh proxy sessions with the same hint and
+authenticated scope can choose the same backend. Their secure-session
+IDs remain distinct. The optional `native_session_group` field in
+authorized transcript rows is an opaque correlation value, scoped to the
+authenticated issuer, principal, tenant, and hint source. It is stable for
+the current proxy process, including configuration reloads. Resume still
+requires the existing proxy-issued token and uses the admitted proxy
+session's affinity. Without a usable hint, a fresh session has no native
+stickiness and the route log reports the degradation.
 
 ## Failure model
 

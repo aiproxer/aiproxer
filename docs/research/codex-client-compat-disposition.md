@@ -19,6 +19,12 @@ Dispositions:
 
 ## Hazard: the target is a configured instance id, not a connector kind
 
+Standard startup and reload reject an enabled Sign in with ChatGPT backend
+(`kind: openai-chatgpt-plan`) named `openai-codex` while
+`codex-client-compat` is enabled. Disable the feature or rename the SIWC
+instance and update its routes. This guard prevents the collision described
+below without changing the SIWC request contract or removing legacy Codex.
+
 `requestPartHook.HandleRequestParts` compares `sdk.PartMeta.BackendID` with the
 literal `"openai-codex"` (`plugin.go`). Core populates that field from
 `c.Primary.Backend` (`internal/core/runtime/executor_open_attempt.go`), which is

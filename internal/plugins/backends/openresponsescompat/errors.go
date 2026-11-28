@@ -71,6 +71,12 @@ func (e *httpFailureError) Error() string {
 	return fmt.Sprintf("openresponsescompat: upstream HTTP %d", e.Status)
 }
 
+// ProviderAnswerStatusCode reports the provider's HTTP error status as the
+// neutral provider-answer fact. Body text never leaves the adapter.
+func (e *httpFailureError) ProviderAnswerStatusCode() int {
+	return e.Status
+}
+
 // classifyHTTPStatus maps an upstream HTTP status onto a failure kind and
 // wraps retryable/rate-limited failures so core may fail over pre-output.
 // The response header supplies the raw Retry-After hint for 429 selection

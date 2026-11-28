@@ -49,7 +49,7 @@ func (s *Store) UpsertSession(ctx context.Context, c proxymemory.SessionCapture)
 		return proxymemory.UpsertStale, nil
 	}
 	outcome := proxymemory.UpsertStored
-	err = s.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+	err = runInTx(ctx, s.db, nil, "proxy_memory_upsert_session", func(ctx context.Context, tx bun.Conn) error {
 		// Acquire the writer snapshot before any reads: a deferred
 		// read-then-write transaction can become SQLITE_BUSY_SNAPSHOT when a
 		// foreground continuity write commits between the fence probe and the
@@ -236,7 +236,7 @@ func (s *Store) UpsertSession(ctx context.Context, c proxymemory.SessionCapture)
 // cannot make the session idle-eligible earlier than its newest release. The
 // ledger's exact extracted source metadata (source_activity_ms) is untouched:
 // the watermark is a separate column, never a repurpose of the source.
-func touchCaptureActivityTx(ctx context.Context, tx bun.Tx, c proxymemory.SessionCapture) error {
+func touchCaptureActivityTx(ctx context.Context, tx bun.Conn, c proxymemory.SessionCapture) error {
 	_, err := tx.NewRaw(`UPDATE proxy_memory_sessions
 		SET last_activity_ms = ?, revision = revision + 1, attempts = 0, next_attempt_ms = 0
 		WHERE a_leg_id = ? AND tenant_id = ? AND principal_id = ? AND project_key = ?
@@ -271,20 +271,43 @@ func (s *Store) ClaimSessions(ctx context.Context, q proxymemory.ClaimQuery) ([]
 		return nil, nil
 	}
 	var claimed []proxymemory.ClaimedSession
-	skipped := make([]string, 0, 1)
-	for range q.Limit {
+	skipped := append(make([]string, 0, 1+len(q.ExcludeSessionALegs)), q.ExcludeSessionALegs...)
+	var isolated []proxymemory.ClaimCandidate
+	var isolatedDeferrals []isolatedDeferral
+	for range claimCandidateLimit(q) {
 		candidate, found, err := s.sessionCandidate(ctx, q, skipped)
 		if err != nil {
-			return nil, err
+			return claimed, claimIsolationError(proxymemory.ClaimOperationSession, isolated, err)
 		}
 		if !found {
 			break
 		}
-		candidate, ownerFound, err := s.sessionCandidateOwner(ctx, candidate.aLegID)
+		candidate, ownerFound, err := s.sessionCandidateOwnerUnderBoundary(ctx, candidate.aLegID)
 		if err != nil {
-			return nil, err
+			// The owner lookup is part of one candidate's claim, so a panic in it
+			// is isolated like the claim transaction: the candidate is excluded for
+			// the rest of this call instead of ending it.
+			if isIsolatedClaim(err) {
+				// The owner lookup belongs to this candidate's claim, so its panic
+				// isolates only that candidate. The exclusion is recorded before its
+				// durable deferral, so a deferral that fails or panics can never
+				// leave the poisoned candidate first in the next candidate query.
+				skipped = append(skipped, candidate.aLegID)
+				isolated = append(isolated, proxymemory.ClaimCandidate{ALegID: candidate.aLegID})
+				isolatedDeferrals = append(isolatedDeferrals, isolatedDeferral{
+					operation: claimIsolationOpSessionOwner,
+					deferral: func(ctx context.Context) error {
+						return deferIsolatedALeg(ctx, s.db, candidate.aLegID, q.DeferIsolatedUntilMS)
+					},
+				})
+				continue
+			}
+			return claimed, claimIsolationError(proxymemory.ClaimOperationSession, isolated, err)
 		}
 		if !ownerFound {
+			if q.RecoveryAfter != nil {
+				return nil, &proxymemory.ClaimSweepAdvance{After: proxymemory.ClaimCandidate{ALegID: candidate.aLegID}}
+			}
 			// The candidate vanished between the SELECT and the owner lookup.
 			skipped = append(skipped, candidate.aLegID)
 			continue
@@ -294,19 +317,50 @@ func (s *Store) ClaimSessions(ctx context.Context, q proxymemory.ClaimQuery) ([]
 			LeaseOwner:   q.LeaseOwner,
 			LeaseUntilMS: q.LeaseUntilMS,
 		}
-		err = s.claimSessionTx(ctx, candidate, q, &cs)
+		err = isolateClaimCandidate(ctx, claimIsolationOpSession, func(ctx context.Context) error {
+			return s.claimSessionTx(ctx, candidate, q, &cs)
+		})
 		if errors.Is(err, sql.ErrNoRows) {
+			if q.RecoveryAfter != nil {
+				return nil, &proxymemory.ClaimSweepAdvance{After: proxymemory.ClaimCandidate{ALegID: candidate.aLegID}}
+			}
 			// Another instance won the row between the SELECT and the UPDATE,
 			// or the row left the candidate window in that gap.
 			skipped = append(skipped, candidate.aLegID)
 			continue
 		}
+		if isIsolatedClaim(err) {
+			// One candidate's claim panicked. Its own claim transaction
+			// rolled back (or committed ambiguously and its lease expires by
+			// itself), so the row keeps its truthful lease and retry state and
+			// no claim snapshot exists to complete or fail. The candidate is
+			// excluded from the rest of this call before its durable deferral is
+			// even attempted, so a deferral failure or panic can never leave the
+			// poisoned candidate first in the next candidate query.
+			skipped = append(skipped, candidate.aLegID)
+			isolated = append(isolated, proxymemory.ClaimCandidate{
+				Owner: proxymemory.Owner{
+					TenantID:    candidate.tenantID,
+					PrincipalID: candidate.principalID,
+					ProjectKey:  candidate.projectKey,
+				},
+				ALegID: candidate.aLegID,
+			})
+			isolatedDeferrals = append(isolatedDeferrals, isolatedDeferral{
+				operation: claimIsolationOpSession,
+				deferral: func(ctx context.Context) error {
+					return deferIsolatedSession(ctx, s.db, candidate, q.DeferIsolatedUntilMS)
+				},
+			})
+			continue
+		}
 		if err != nil {
-			return nil, opErr("claim session snapshot", err)
+			return claimed, claimIsolationError(proxymemory.ClaimOperationSession, isolated, opErr("claim session snapshot", err))
 		}
 		claimed = append(claimed, cs)
 	}
-	return claimed, nil
+	applyIsolatedDeferrals(ctx, isolatedDeferrals)
+	return claimed, claimIsolationError(proxymemory.ClaimOperationSession, isolated, nil)
 }
 
 // claimSessionTx runs the approved epoch-first claim transaction: the owner
@@ -317,7 +371,7 @@ func (s *Store) ClaimSessions(ctx context.Context, q proxymemory.ClaimQuery) ([]
 // transaction boundary makes the epoch lock wait or the eligibility update
 // match no row; no epoch is observed only after dispatch.
 func (s *Store) claimSessionTx(ctx context.Context, candidate sessionClaimCandidate, q proxymemory.ClaimQuery, cs *proxymemory.ClaimedSession) error {
-	return s.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+	return runInTx(ctx, s.db, nil, "proxy_memory_claim_session", func(ctx context.Context, tx bun.Conn) error {
 		epoch, err := lockErasureEpochTx(ctx, tx, candidate.tenantID, candidate.principalID, candidate.projectKey)
 		if err != nil {
 			return err
@@ -369,7 +423,15 @@ WHERE last_activity_ms <= ? AND last_activity_ms >= ? AND next_attempt_ms <= ?
 			args = append(args, aLegID)
 		}
 	}
-	query += ` ORDER BY last_activity_ms ASC, a_leg_id ASC LIMIT 1`
+	if q.RecoveryAfter != nil {
+		if q.RecoveryAfter.ALegID != "" {
+			query += ` AND a_leg_id > ?`
+			args = append(args, q.RecoveryAfter.ALegID)
+		}
+		query += ` ORDER BY a_leg_id ASC LIMIT 1`
+	} else {
+		query += ` ORDER BY last_activity_ms ASC, a_leg_id ASC LIMIT 1`
+	}
 
 	var aLegID string
 	err := s.db.NewRaw(query, args...).Scan(ctx, &aLegID)
@@ -380,6 +442,25 @@ WHERE last_activity_ms <= ? AND last_activity_ms >= ? AND next_attempt_ms <= ?
 		return sessionClaimCandidate{}, false, opErr("select claimable session", err)
 	}
 	return sessionClaimCandidate{aLegID: aLegID}, true, nil
+}
+
+// sessionCandidateOwnerUnderBoundary runs [Store.sessionCandidateOwner] under the
+// per-candidate claim boundary. The lookup is part of one candidate's claim, so a
+// panic in it must be isolated the same way the claim transaction is — otherwise
+// a repeatable panic there would end the whole claim call and keep the poisoned
+// candidate first in the order forever.
+func (s *Store) sessionCandidateOwnerUnderBoundary(ctx context.Context, aLegID string) (sessionClaimCandidate, bool, error) {
+	var candidate sessionClaimCandidate
+	var ownerFound bool
+	err := isolateClaimCandidate(ctx, claimIsolationOpSessionOwner, func(ctx context.Context) error {
+		var err error
+		candidate, ownerFound, err = s.sessionCandidateOwner(ctx, aLegID)
+		return err
+	})
+	if err != nil {
+		return sessionClaimCandidate{aLegID: aLegID}, false, err
+	}
+	return candidate, ownerFound, nil
 }
 
 // sessionCandidateOwner resolves the owner columns of a candidate row. It is a
@@ -418,7 +499,7 @@ func (s *Store) CompleteSession(ctx context.Context, cs proxymemory.ClaimedSessi
 		return proxymemory.ErrLeaseLost
 	}
 	fenced := false
-	err := s.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+	err := runInTx(ctx, s.db, nil, "proxy_memory_complete_session", func(ctx context.Context, tx bun.Conn) error {
 		if err := s.lockSessionLeaseTx(ctx, tx, cs); err != nil {
 			return err
 		}
@@ -458,7 +539,7 @@ func (s *Store) CompleteSession(ctx context.Context, cs proxymemory.ClaimedSessi
 // forget — and on PostgreSQL it is locked for the rest of the transaction so a
 // concurrent CompleteSession or FailSession for the same lease cannot
 // interleave.
-func (s *Store) lockSessionLeaseTx(ctx context.Context, tx bun.Tx, cs proxymemory.ClaimedSession) error {
+func (s *Store) lockSessionLeaseTx(ctx context.Context, tx bun.Conn, cs proxymemory.ClaimedSession) error {
 	query := `
 		SELECT revision FROM proxy_memory_sessions
 		WHERE a_leg_id = ? AND lease_owner = ? AND tenant_id = ? AND principal_id = ? AND project_key = ?`
@@ -488,7 +569,7 @@ func (s *Store) lockSessionLeaseTx(ctx context.Context, tx bun.Tx, cs proxymemor
 // source sequence for stale-capture checks (Requirements 3.1, 4.3). The ledger
 // owner is immutable; the owner predicate above already proved it is this
 // owner's.
-func extractionUpsertTx(ctx context.Context, tx bun.Tx, cs proxymemory.ClaimedSession, e proxymemory.Extraction) error {
+func extractionUpsertTx(ctx context.Context, tx bun.Conn, cs proxymemory.ClaimedSession, e proxymemory.Extraction) error {
 	res, err := tx.NewRaw(`
 		INSERT INTO proxy_memory_extractions
 			(a_leg_id, tenant_id, principal_id, project_key, session_ref, raw_memory, rollout_summary, rollout_slug, source_updated_ms, generated_at_ms, source_seq)
@@ -551,7 +632,7 @@ func extractionUpsertTx(ctx context.Context, tx bun.Tx, cs proxymemory.ClaimedSe
 // bankDirtyTx runs design §12.4 step 4: the owner's bank is created on the
 // first extraction (dirty_seq 1) or marked dirty again, which is what makes the
 // next consolidation pick it up.
-func bankDirtyTx(ctx context.Context, tx bun.Tx, cs proxymemory.ClaimedSession) error {
+func bankDirtyTx(ctx context.Context, tx bun.Conn, cs proxymemory.ClaimedSession) error {
 	_, err := tx.NewRaw(`
 		INSERT INTO proxy_memory_banks (tenant_id, principal_id, project_key, project_label, dirty_seq)
 		VALUES (?, ?, ?, ?, 1)
@@ -568,7 +649,7 @@ func bankDirtyTx(ctx context.Context, tx bun.Tx, cs proxymemory.ClaimedSession) 
 // while the extraction ran, the claimed revision no longer matches: the row is
 // kept and its lease cleared so it can be claimed again once idle again
 // (Requirement 4.4).
-func deleteClaimedSessionTx(ctx context.Context, tx bun.Tx, cs proxymemory.ClaimedSession) error {
+func deleteClaimedSessionTx(ctx context.Context, tx bun.Conn, cs proxymemory.ClaimedSession) error {
 	res, err := tx.NewRaw(`DELETE FROM proxy_memory_sessions WHERE a_leg_id = ? AND revision = ?`, cs.ALegID, cs.Revision).Exec(ctx)
 	if err != nil {
 		return opErr("delete extracted session", err)
@@ -620,7 +701,7 @@ func placeholders(n int) string {
 }
 
 // fenceExistsTx reports whether a Forget fenced aLegID (design §12.2 step 1).
-func fenceExistsTx(ctx context.Context, tx bun.Tx, aLegID string) (bool, error) {
+func fenceExistsTx(ctx context.Context, tx bun.Conn, aLegID string) (bool, error) {
 	var one int
 	err := tx.NewRaw(`SELECT 1 FROM proxy_memory_fence WHERE a_leg_id = ?`, aLegID).Scan(ctx, &one)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -635,7 +716,7 @@ func fenceExistsTx(ctx context.Context, tx bun.Tx, aLegID string) (bool, error) 
 // extractionOwnerTx returns the owner recorded by aLegID's stored extraction,
 // if one exists (design §12.2 step 2: it keeps an A-leg in its first bank even
 // after a successful extraction deleted the session row).
-func extractionOwnerTx(ctx context.Context, tx bun.Tx, aLegID string) (proxymemory.Owner, bool, error) {
+func extractionOwnerTx(ctx context.Context, tx bun.Conn, aLegID string) (proxymemory.Owner, bool, error) {
 	var owner proxymemory.Owner
 	err := tx.NewRaw(`
 		SELECT tenant_id, principal_id, project_key FROM proxy_memory_extractions WHERE a_leg_id = ?
@@ -668,7 +749,7 @@ func (w ledgerWatermark) owner() proxymemory.Owner {
 // ledgerWatermarkTx reads the durable extraction owner, the exact extracted
 // source activity and the monotone activity watermark, if one exists. Unlike
 // the extraction row, this survives retention purge.
-func ledgerWatermarkTx(ctx context.Context, tx bun.Tx, aLegID string) (ledgerWatermark, bool, error) {
+func ledgerWatermarkTx(ctx context.Context, tx bun.Conn, aLegID string) (ledgerWatermark, bool, error) {
 	var watermark ledgerWatermark
 	err := tx.NewRaw(`
 		SELECT tenant_id, principal_id, project_key, source_activity_ms, last_activity_ms, source_seq
@@ -688,7 +769,7 @@ func ledgerWatermarkTx(ctx context.Context, tx bun.Tx, aLegID string) (ledgerWat
 // deleteCaptureIfMatchesTx removes only the row written by the current capture
 // when a post-write watermark check discovers that an extraction already
 // covers it. A later activity cannot be deleted by this compensation.
-func deleteCaptureIfMatchesTx(ctx context.Context, tx bun.Tx, c proxymemory.SessionCapture) error {
+func deleteCaptureIfMatchesTx(ctx context.Context, tx bun.Conn, c proxymemory.SessionCapture) error {
 	if _, err := tx.NewRaw(`
 		DELETE FROM proxy_memory_sessions
 		WHERE a_leg_id = ? AND tenant_id = ? AND principal_id = ? AND project_key = ? AND source_seq = ?
@@ -714,7 +795,7 @@ func (s sessionActivity) owner() proxymemory.Owner {
 }
 
 // sessionActivityTx reads aLegID's stored session row, if one exists.
-func sessionActivityTx(ctx context.Context, tx bun.Tx, aLegID string) (sessionActivity, bool, error) {
+func sessionActivityTx(ctx context.Context, tx bun.Conn, aLegID string) (sessionActivity, bool, error) {
 	var stored sessionActivity
 	err := tx.NewRaw(`
 		SELECT tenant_id, principal_id, project_key, last_activity_ms, source_seq

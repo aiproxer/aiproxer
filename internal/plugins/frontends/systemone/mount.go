@@ -19,7 +19,7 @@ func Mount(mux *http.ServeMux, opts aipsdk.FrontendMountOptions) error {
 	}
 	spec := handlerSpec(opts, cfg)
 	for _, claim := range claims {
-		mux.Handle(claim.Path, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mux.Handle(claim.ServePattern, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			frontendpipe.ServeHTTP(spec, w, r)
 		}))
 	}

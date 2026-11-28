@@ -10,6 +10,25 @@
 - **Concurrency owners prove cleanup**: packages that own goroutines, streams, processes, or async workers need cancellation/cleanup tests and leak evidence appropriate to the change; race coverage comes from scheduled remote scans, never local runs.
 - **Real canonical types over mock graphs**: do not mock internal implementation chains merely to satisfy coverage.
 
+## Protocol Test Oracles
+
+Derive every wire expectation from the relevant vendor API documentation or a
+corpus fixture captured from a real client. Cite the documentation URL and
+section or the fixture alongside the assertion or test cases. Internal specs and
+existing implementation behavior do not establish external protocol behavior.
+
+Name or label a test that pins an intentional deviation and link its tracking
+issue. Keep the label until the asserted behavior matches the protocol.
+
+The [default-route end-to-end tests](../../internal/infra/runtimebundle/default_route_e2e_test.go)
+assert an existing deviation when a request for `plain-model` runs a different
+model. The deviation applies to these four tests. [#2214](https://github.com/aiproxer/aiproxer-enterprise/issues/2214)
+
+- `TestDefaultRoute_ExecutorRunsTheAdvertisedRoute`
+- `TestDefaultRoute_DiscoveredInventoryIsTheAdvertisedRoute`
+- `TestDefaultRoute_InventoryRefreshKeepsTheDefaultModelBinding`
+- `TestDefaultRoute_CompositeAliasKeepsEveryLeafBinding`
+
 For protocol terminal changes, reviewers require an observed terminal before
 comparing its value; an expected-value default is not evidence of emission.
 Demonstrate that removing the terminal or its discriminator breaks the focused
@@ -18,7 +37,7 @@ for preserved content and usage as well as the terminal metadata.
 
 ## Test Architecture
 
-Use layered evidence instead of a Cartesian product:
+Use layered evidence:
 
 1. **Unit/domain tests** prove local policy and pure transformations.
 2. **Adapter/family contracts** prove each frontend/backend/connector family against canonical semantics.
@@ -27,7 +46,7 @@ Use layered evidence instead of a Cartesian product:
 5. **Bounded real-stack sentinels** prove a small number of representative end-to-end paths.
 6. **Environment/topology tests** prove database, process, or external-service behavior only when that topology matters.
 
-Do not grow frontend×backend matrices simply because another provider/profile was added. A new implementation that passes the relevant family contract should not multiply unrelated test cells.
+Cover each supported frontend protocol × backend protocol pair in a bounded default test lane. Drive the real stack with stock SDKs and assert both the recorded upstream request and the client-visible outcome. Keep provider and profile coverage data-driven through family contracts. Adding a provider or profile adds no protocol-pair cells.
 
 ## Cognitive Complexity Ratchet
 
@@ -98,7 +117,7 @@ Select evidence from the semantics changed, not from habit:
 | Test/QA infrastructure | affected tests + `make test-cost` when cost could change |
 | Wide/release-grade change | `make qa` plus domain-specific gates |
 
-Run the smallest complete evidence set that proves the changed invariant. Add wider gates when the blast radius is genuinely wider.
+Run the smallest complete evidence set that proves the changed invariant. Add wider gates when the blast radius is genuinely wider. For full `make local-ci` runs, follow the [authorization policy](delivery.md#local-ci-runs).
 
 ## High-Value Semantic Targets
 

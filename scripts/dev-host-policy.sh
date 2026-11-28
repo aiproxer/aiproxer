@@ -46,9 +46,36 @@ aip_dev_tmpdir() {
     mkdir -p "$TMPDIR"
     export TMPDIR
   fi
-  local stamp=$TMPDIR/.go-build-pruned
+  aip_prune_go_builds "$TMPDIR"
+}
+
+aip_prune_go_builds() {
+  local dir=$1 stamp=$1/.go-build-pruned
   if [[ ! -e $stamp || -n $(find "$stamp" -mmin +60 2>/dev/null) ]]; then
     touch "$stamp"
-    find "$TMPDIR" -mindepth 1 -maxdepth 1 -type d -name 'go-build*' -mmin +360 -exec rm -rf {} + 2>/dev/null || true
+    find "$dir" -mindepth 1 -maxdepth 1 -type d -name 'go-build*' -mmin +360 -exec rm -rf {} + 2>/dev/null || true
   fi
+}
+
+# Go's compiler and linker scratch does not need the filesystem semantics of TMPDIR.
+aip_dev_go_tmpdir() {
+  local scratch_env=$1
+  [[ -z ${!scratch_env:-} && -z ${GOTMPDIR:-} ]] || return 0
+  local go_env=${GOENV:-${XDG_CONFIG_HOME:-$HOME/.config}/go/env}
+  if [[ $go_env != off && -f $go_env ]] && grep -q '^GOTMPDIR=.' "$go_env"; then
+    return 0
+  fi
+  local parent dir options
+  for parent in "${XDG_RUNTIME_DIR:-/tmp}" /tmp; do
+    [[ $parent = /* && $(stat -f -c %T -- "$parent" 2>/dev/null) == tmpfs ]] || continue
+    options=$(findmnt -n -o OPTIONS -T "$parent" 2>/dev/null) || continue
+    [[ ,$options, != *,noexec,* ]] || continue
+    dir=$parent/aiproxer-go-$UID
+    (umask 077; mkdir -p -- "$dir") 2>/dev/null || continue
+    [[ ! -L $dir && -O $dir && -w $dir && -x $dir && $(stat -c %a -- "$dir") == 700 ]] || continue
+    export "$scratch_env=$dir"
+    aip_prune_go_builds "$dir"
+    return 0
+  done
+  return 0
 }

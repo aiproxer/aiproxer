@@ -122,7 +122,7 @@ func (s CompensationStack) SettleWaitingCount(providerID string) int {
 }
 
 // UnfinishedSettleProviders returns stack provider IDs that still need settle
-// (never successfully completed). Concurrency entries are omitted. Order follows
+// (never successfully completed). Lease holds are omitted. Order follows
 // first appearance on the stack (requirements 7.7, 8.6; Phase 4.5).
 func (s CompensationStack) UnfinishedSettleProviders() []string {
 	seen := make(map[string]struct{})
@@ -130,7 +130,7 @@ func (s CompensationStack) UnfinishedSettleProviders() []string {
 	for _, e := range s.Entries() {
 		id := strings.TrimSpace(e.ProviderID)
 		h := strings.TrimSpace(e.Handle)
-		if id == "" || h == "" || id == "concurrency" {
+		if id == "" || h == "" || e.IsLease {
 			continue
 		}
 		if _, ok := seen[id]; ok {

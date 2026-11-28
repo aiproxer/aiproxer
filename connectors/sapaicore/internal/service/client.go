@@ -84,7 +84,7 @@ func ListModels(ctx context.Context, cfg Config, sk ServiceKey, tp TokenProvider
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return backendplugin.ListModelsResponse{}, fmt.Errorf("sapaicore: list models failed with status %d: %s", resp.StatusCode, string(body))
+		return backendplugin.ListModelsResponse{}, fmt.Errorf("sapaicore: list models failed with status %d", resp.StatusCode)
 	}
 
 	var parsed lmDeploymentsResponse

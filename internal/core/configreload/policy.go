@@ -8,6 +8,7 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/core/config"
 	"github.com/aiproxer/aiproxer/internal/core/identity"
+	"github.com/aiproxer/aiproxer/internal/core/securesession/domain"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
 	"gopkg.in/yaml.v3"
 )
@@ -56,6 +57,9 @@ func Classify(active, candidate *config.Config) ([]SafeChange, error) {
 	if active == nil || candidate == nil {
 		return nil, fmt.Errorf("configreload: active and candidate configs are required")
 	}
+	if err := candidate.ControlPlane.ValidateAsyncOptionalUsage(); err != nil {
+		return nil, err
+	}
 	var reloadable []SafeChange
 	var blocked []string
 	reload := func(path string) {
@@ -76,6 +80,9 @@ func Classify(active, candidate *config.Config) ([]SafeChange, error) {
 	classifyHooks(active, candidate, reload)
 	classifyInterleaved(active, candidate, reload)
 	classifyUpstreamCredentials(active, candidate, reload)
+	if !opaqueNodeEqual(&active.NativeAPIs, &candidate.NativeAPIs) {
+		reload("native_apis")
+	}
 	classifyModelAliases(active, candidate, reload)
 	classifyIdentity(active, candidate, reload)
 	classifyServer(active, candidate, reload, restart)
@@ -245,6 +252,9 @@ func classifyObservability(active, candidate *config.Config, restart noteFn) {
 		restart("observability")
 	}
 	classifyPromptCacheCollapse(active, candidate, restart)
+	if !slices.Equal(a.Metrics.LongContext.Rules, c.Metrics.LongContext.Rules) {
+		restart("observability.metrics.long_context")
+	}
 }
 
 // classifyPromptCacheCollapse keeps collapse thresholds startup-fixed: the
@@ -447,6 +457,17 @@ func classifySecureSession(active, candidate *config.Config, reload, restart not
 		restart("secure_session.enabled")
 	}
 	diffStr(restart, "secure_session.store", a.Store, c.Store)
+	aSessions, aItems := domain.EffectiveMemoryRetentionLimits(a.MemoryMaxSessions, a.MemoryMaxItemsPerSession)
+	cSessions, cItems := domain.EffectiveMemoryRetentionLimits(c.MemoryMaxSessions, c.MemoryMaxItemsPerSession)
+	if aSessions != cSessions {
+		restart("secure_session.memory_max_sessions")
+	}
+	if aItems != cItems {
+		restart("secure_session.memory_max_items_per_session")
+	}
+	if domain.EffectiveMemoryEvidenceLimit(a.MemoryMaxEvidenceBytes) != domain.EffectiveMemoryEvidenceLimit(c.MemoryMaxEvidenceBytes) {
+		restart("secure_session.memory_max_evidence_bytes")
+	}
 	diffStr(restart, "secure_session.sqlite_path", a.SQLitePath, c.SQLitePath)
 	diffStr(restart, "secure_session.postgres_dsn", a.PostgresDSN, c.PostgresDSN)
 	diffStr(restart, "secure_session.token_fingerprint_key", a.TokenFingerprintKey, c.TokenFingerprintKey)
@@ -517,8 +538,15 @@ func classifyControlPlane(active, candidate *config.Config, reload, restart note
 	if a.Store != c.Store || a.SQLitePath != c.SQLitePath || a.PostgresDSN != c.PostgresDSN {
 		restart("control_plane.store")
 	}
+	if a.AsyncOptionalUsage != c.AsyncOptionalUsage {
+		restart("control_plane.async_optional_usage")
+	}
 	if a.Enabled != c.Enabled {
-		reload("control_plane.enabled")
+		if a.AsyncOptionalUsage || c.AsyncOptionalUsage {
+			restart("control_plane.enabled")
+		} else {
+			reload("control_plane.enabled")
+		}
 	}
 	diffStr(reload, "control_plane.recording_policy", a.RecordingPolicy, c.RecordingPolicy)
 	if !slices.Equal(a.RequiredCategories, c.RequiredCategories) {

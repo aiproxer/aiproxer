@@ -3,8 +3,11 @@ package modelcatalog
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"sync"
 	"sync/atomic"
+
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 )
 
 // RefreshFailureCategory classifies the last catalog refresh failure for diagnostics.
@@ -25,6 +28,7 @@ const (
 type RuntimeConfig struct {
 	Source SnapshotSource
 	Cache  SnapshotCache
+	Log    *slog.Logger
 }
 
 // CatalogRuntime coordinates local cache loading and publication of the active immutable snapshot
@@ -74,6 +78,15 @@ func (r *CatalogRuntime) RunRefresh(ctx context.Context) {
 	if r.cfg.Source == nil {
 		return
 	}
+	category := RefreshFailureFetch
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			r.setFailure(category)
+			panicErr := safety.Capture(safety.BoundaryWorker, "refresh_model_catalog", recovered)
+			safety.LogPanic(ctx, r.cfg.Log, "model catalog refresh failed", panicErr, slog.String("category", string(category)))
+		}
+	}()
+
 	snap, err := r.cfg.Source.Fetch(ctx)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -87,6 +100,7 @@ func (r *CatalogRuntime) RunRefresh(ctx context.Context) {
 		return
 	}
 	if r.cfg.Cache != nil {
+		category = RefreshFailureCache
 		if err := r.cfg.Cache.Save(ctx, snap); err != nil {
 			r.setFailure(RefreshFailureCache)
 			return

@@ -1031,7 +1031,9 @@ func (s *interleavedContinuationStream) Cancel(ctx context.Context, cause aipapi
 	return res
 }
 
-func (s *interleavedContinuationStream) Close() error {
+func (s *interleavedContinuationStream) Close() error { return closeInterleavedStream(s, nil) }
+
+func closeInterleavedStream(s *interleavedContinuationStream, cause error) error {
 	if s == nil {
 		return nil
 	}
@@ -1064,6 +1066,7 @@ func (s *interleavedContinuationStream) Close() error {
 	phase := s.phase
 	s.mu.Unlock()
 
+	defer s.markFinished()
 	var err error
 	if phase == interleavedPhaseThinker {
 		parent := context.Background()
@@ -1074,11 +1077,10 @@ func (s *interleavedContinuationStream) Close() error {
 			err = errors.Join(err, joinErr)
 		}
 		if s.thinker != nil {
-			err = errors.Join(err, s.thinker.Close())
+			err = errors.Join(err, closeRetryRecvStream(s.thinker, cause))
 		}
 	} else if phase == interleavedPhaseExecutor && s.executor != nil {
-		err = s.executor.Close()
+		err = closeRetryRecvStream(s.executor, cause)
 	}
-	s.markFinished()
 	return err
 }

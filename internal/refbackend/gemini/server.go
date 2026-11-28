@@ -4,11 +4,14 @@
 package gemini
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"strings"
 
+	"github.com/aiproxer/aiproxer/internal/refbackend"
 	"github.com/aiproxer/aiproxer/internal/refbackend/jsonprobe"
+	"github.com/aiproxer/aiproxer/internal/refbackend/wire"
 )
 
 const maxBodyBytes = 10 << 20
@@ -37,65 +40,72 @@ type Config struct {
 	StreamSSE string
 }
 
-// NewHandler returns an http.Handler that emulates generateContent / streamGenerateContent
-// for the official genai SDK (API key backend).
-func NewHandler(cfg Config) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			http.NotFound(w, r)
-			return
-		}
-		path := r.URL.Path
-		switch {
-		case strings.Contains(path, "streamGenerateContent"):
-			body, ok := routeAuthAndBody(w, r, cfg)
-			if !ok {
-				return
-			}
-			writeStream(w, cfg, body)
-		case strings.Contains(path, ":generateContent"):
-			body, ok := routeAuthAndBody(w, r, cfg)
-			if !ok {
-				return
-			}
-			writeJSON(w, cfg, body)
-		default:
-			http.NotFound(w, r)
-		}
-	})
+// Server emulates the provider API and records its received requests.
+type Server struct {
+	cfg      Config
+	recorder refbackend.Recorder
 }
 
-func routeAuthAndBody(w http.ResponseWriter, r *http.Request, cfg Config) ([]byte, bool) {
-	if !cfg.AllowMissingAPIKey {
-		if r.Header.Get("x-goog-api-key") == "" {
-			http.Error(w, "missing api key", http.StatusUnauthorized)
-			return nil, false
-		}
+// Requests returns the captured request bodies and redacted headers.
+func (s *Server) Requests() []refbackend.Request { return s.recorder.Requests() }
+
+// NewHandler returns an http.Handler that emulates generateContent / streamGenerateContent
+// for the official genai SDK (API key backend).
+func NewHandler(cfg Config) *Server {
+	return &Server{cfg: cfg}
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	model, operation, ok := strings.Cut(r.URL.Path, ":")
+	if r.Method != http.MethodPost || !ok || (operation != "generateContent" && operation != "streamGenerateContent") {
+		http.NotFound(w, r)
+		return
+	}
+	cfg := s.cfg
+	key := strings.TrimSpace(r.Header.Get("x-goog-api-key"))
+	if !cfg.AllowMissingAPIKey && key == "" {
+		http.Error(w, "missing api key", http.StatusUnauthorized)
+		return
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
 	if err != nil {
-		http.Error(w, "read body", http.StatusBadRequest)
-		return nil, false
+		wire.WriteGeminiError(w, errors.New("read body"))
+		return
 	}
+	s.recorder.Record(r.Header, body)
 	if cfg.OnRequestBody != nil {
-		cfg.OnRequestBody(body)
+		cfg.OnRequestBody(append([]byte(nil), body...))
 	}
-	if jsonprobe.HasJSONNumber(body, "temperature", 0.11) {
-		http.Error(w, `{"error":{"code":429,"message":"rate limit exceeded"}}`, http.StatusTooManyRequests)
-		return nil, false
-	}
-	if jsonprobe.HasJSONNumber(body, "temperature", 0.22) {
-		http.Error(w, `{"error":{"code":400,"message":"bad request"}}`, http.StatusBadRequest)
-		return nil, false
-	}
-	key := strings.TrimSpace(r.Header.Get("x-goog-api-key"))
 	if cfg.OnAuthorizedCredential != nil {
 		cfg.OnAuthorizedCredential(key)
 	}
-	if jsonprobe.TryWriteForcedHTTPError(w, cfg.ForcedHTTPStatus, cfg.ForcedRetryAfter, cfg.ForcedErrorJSON, defaultForcedErrorJSON) {
-		return nil, false
+	_, modelID, ok := strings.Cut(model, "/models/")
+	if !ok || modelID == "" {
+		wire.WriteGeminiError(w, errors.New("model path parameter is required"))
+		return
 	}
-	return body, true
+	object, err := wire.ValidateGenerateContent(body)
+	if err != nil {
+		wire.WriteGeminiError(w, err)
+		return
+	}
+	if jsonprobe.TryWriteForcedHTTPError(w, cfg.ForcedHTTPStatus, cfg.ForcedRetryAfter, cfg.ForcedErrorJSON, defaultForcedErrorJSON) {
+		return
+	}
+	scenario := r.Header.Get(refbackend.ScenarioHeader)
+	switch scenario {
+	case refbackend.ScenarioRecoverableError:
+		_ = jsonprobe.TryWriteForcedHTTPError(w, http.StatusTooManyRequests, "", "", defaultForcedErrorJSON)
+		return
+	case refbackend.ScenarioTerminalError:
+		_ = jsonprobe.TryWriteForcedHTTPError(w, http.StatusBadRequest, "", "", defaultForcedErrorJSON)
+		return
+	}
+	if operation == "streamGenerateContent" {
+		writeStream(w, cfg, wire.HasTools(object), scenario)
+		return
+	}
+	writeJSON(w, cfg, wire.HasTools(object))
 }
 
 func defaultForcedErrorJSON(status int) string {
@@ -109,11 +119,11 @@ func defaultForcedErrorJSON(status int) string {
 	}
 }
 
-func writeJSON(w http.ResponseWriter, cfg Config, requestBody []byte) {
+func writeJSON(w http.ResponseWriter, cfg Config, hasTools bool) {
 	body := cfg.NonStreamJSON
 	if body == "" {
 		body = nonStreamWithUsageJSON
-		if jsonprobe.HasJSONKey(requestBody, "tools") {
+		if hasTools {
 			body = nonStreamWithToolCallJSON
 		}
 	}
@@ -122,20 +132,15 @@ func writeJSON(w http.ResponseWriter, cfg Config, requestBody []byte) {
 	_, _ = w.Write([]byte(body))
 }
 
-func writeStream(w http.ResponseWriter, cfg Config, requestBody []byte) {
+func writeStream(w http.ResponseWriter, cfg Config, hasTools bool, scenario string) {
 	body := cfg.StreamSSE
 	if body == "" {
 		body = streamWithUsageSSE
-		if jsonprobe.HasJSONKey(requestBody, "tools") {
+		if hasTools {
 			body = streamWithToolCallSSE
 		}
-		if jsonprobe.HasJSONNumber(requestBody, "maxOutputTokens", 0) || jsonprobe.HasJSONNumber(requestBody, "maxOutputTokens", 1) {
+		if scenario == refbackend.ScenarioZeroUsage {
 			body = streamWithZeroUsageSSE
-		}
-		if jsonprobe.HasJSONNumber(requestBody, "temperature", 0.11) || jsonprobe.HasJSONNumber(requestBody, "temperature", 0.22) {
-			body = `data: {"error":{"code":429,"message":"provider error"}}
-
-`
 		}
 	}
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")

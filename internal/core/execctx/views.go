@@ -20,12 +20,13 @@ const keyViews ctxKey = iota + 6200 // offset avoids collision with diag keys
 // projection derived from it. Annotations carry lifecycle-only notes kept separate from
 // trusted attribution (requirements 4.2, 4.3, 4.6, 5.1).
 type Views struct {
-	Principal   execview.PrincipalView
-	Scope       scope.PrincipalScopeView
-	Session     session.SessionView
-	Attempt     execview.AttemptView
-	Workspace   workspace.WorkspaceView
-	Annotations map[string]string
+	Principal          execview.PrincipalView
+	Scope              scope.PrincipalScopeView
+	Session            session.SessionView
+	Attempt            execview.AttemptView
+	Workspace          workspace.WorkspaceView
+	Annotations        map[string]string
+	NativeSessionGroup string
 }
 
 // WithViews returns a child context carrying v. String maps are copied so later mutation

@@ -12,11 +12,23 @@ type PartKind string
 
 const (
 	PartText       PartKind = "text"
+	PartRefusal    PartKind = "refusal"
 	PartImageRef   PartKind = "image_ref"
 	PartFileRef    PartKind = "file_ref"
 	PartToolResult PartKind = "tool_result"
 	PartJSON       PartKind = "json"
 	PartReasoning  PartKind = "reasoning"
+)
+
+// ChatRefusalContent records the surrounding content of a top-level Chat
+// assistant refusal. The zero value denotes a refusal content part instead.
+type ChatRefusalContent string
+
+const (
+	ChatRefusalContentOmitted ChatRefusalContent = "omitted"
+	ChatRefusalContentNull    ChatRefusalContent = "null"
+	ChatRefusalContentText    ChatRefusalContent = "text"
+	ChatRefusalContentArray   ChatRefusalContent = "array"
 )
 
 // TextPart constructs a canonical text part for tests and adapters.
@@ -33,7 +45,8 @@ func FilePart(ref, mime, name string) Part {
 type Part struct {
 	Kind PartKind
 
-	Text string
+	Text               string
+	ChatRefusalContent ChatRefusalContent `json:",omitempty"`
 
 	ImageRef  string
 	ImageMIME string
@@ -48,16 +61,33 @@ type Part struct {
 
 	// Reasoning carries historical assistant reasoning when Kind is PartReasoning.
 	Reasoning *ReasoningPart
+
+	// CustomTool distinguishes freeform calls and their results from function tools.
+	CustomTool bool `json:",omitempty"`
+	// ProviderToolItemID is distinct from the tool call correlation ID.
+	ProviderToolItemID string `json:",omitempty"`
 }
 
 func (p Part) validate() error {
+	if p.ChatRefusalContent != "" && p.Kind != PartRefusal {
+		return errors.New("refusal content form requires a refusal part")
+	}
 	if p.Reasoning != nil && p.Kind != PartReasoning {
 		return errors.New("reasoning is only allowed when Kind is reasoning")
+	}
+	if err := validateCustomToolPart(p); err != nil {
+		return err
 	}
 	switch p.Kind {
 	case PartText:
 		if p.Text == "" {
 			return errors.New("text part requires non-empty Text")
+		}
+	case PartRefusal:
+		switch p.ChatRefusalContent {
+		case "", ChatRefusalContentOmitted, ChatRefusalContentNull, ChatRefusalContentText, ChatRefusalContentArray:
+		default:
+			return errors.New("invalid assistant refusal content form")
 		}
 	case PartImageRef:
 		if p.ImageRef == "" {
@@ -148,6 +178,8 @@ type ToolDef struct {
 	Name        string
 	Description string
 	Parameters  json.RawMessage
+	// Custom selects freeform input instead of JSON-schema arguments.
+	Custom *CustomToolFormat `json:",omitempty"`
 }
 
 // ToolChoiceMode selects how tool calls are admitted for this request.
@@ -165,6 +197,8 @@ type ToolChoice struct {
 	Mode ToolChoiceMode
 	// Name is used when Mode requires a specific tool.
 	Name string
+	// Custom selects the named freeform declaration.
+	Custom bool `json:",omitempty"`
 	// AllowedTools is the OpenResponses allowed_tools subset: when non-empty,
 	// only tools named here may be invoked, while the full Tools list stays
 	// visible to the model (cache-preserving control surface). Mode still
@@ -182,6 +216,21 @@ func (tc ToolChoice) validate(toolCount int, tools []ToolDef) error {
 	mode := tc.Mode
 	if mode == "" {
 		mode = ToolChoiceAuto
+	}
+	if tc.Custom {
+		if mode != ToolChoiceRequired || tc.Name == "" || len(tc.AllowedTools) > 0 {
+			return &ValidationError{Field: "ToolChoice.Custom", Message: "requires a single named custom tool"}
+		}
+		found := false
+		for _, tool := range tools {
+			if tool.Name == tc.Name && tool.Custom != nil {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return &ValidationError{Field: "ToolChoice.Custom", Message: "requires a matching custom declaration"}
+		}
 	}
 	if len(tc.AllowedTools) > 0 {
 		return tc.validateAllowedTools(tools, mode)
@@ -263,9 +312,19 @@ func ValidateToolChoice(tc ToolChoice, tools []ToolDef) error {
 // Pointer fields mean "unset" (no override). Non-pointer strings use "" as unset;
 // validation applies only when a field participates in an invariant (see validateOptionStrings).
 type GenerationOptions struct {
-	Temperature       *float64
-	MaxOutputTokens   *int
-	TopP              *float64
+	Temperature      *float64
+	MaxOutputTokens  *int
+	TopP             *float64
+	TopK             *int64   `json:",omitzero"`
+	StopSequences    []string `json:",omitzero"`
+	Seed             *int64   `json:",omitempty"`
+	PresencePenalty  *float64 `json:",omitempty"`
+	FrequencyPenalty *float64 `json:",omitempty"`
+	// LogitBias uses the target tokenizer's token IDs. A non-nil empty map
+	// records an explicit empty object.
+	LogitBias         *map[string]int64 `json:",omitempty"`
+	Suffix            *string           `json:",omitempty"`
+	Thinking          *ThinkingControl  `json:",omitzero"`
 	ReasoningEffort   string
 	Verbosity         VerbosityLevel
 	ResponseMIMEType  string
@@ -294,6 +353,14 @@ func (o GenerationOptions) validate() error {
 		}
 		if v > math.MaxInt32 {
 			return &ValidationError{Field: "Options.MaxOutputTokens", Message: fmt.Sprintf("max_output_tokens must be at most %d", math.MaxInt32)}
+		}
+	}
+	if o.TopK != nil && *o.TopK < 0 {
+		return &ValidationError{Field: "Options.TopK", Message: "top_k must be non-negative"}
+	}
+	if o.Thinking != nil {
+		if err := o.Thinking.Validate(); err != nil {
+			return err
 		}
 	}
 	return validateOptionStrings(o)

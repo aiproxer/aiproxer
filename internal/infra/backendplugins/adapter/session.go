@@ -20,6 +20,20 @@ type ExecuteSession interface {
 	Close(ctx context.Context) error
 }
 
+// CloseOwnedSession attempts remote close and always disposes the local gRPC
+// transport. Use it only when the owner is releasing the session permanently.
+func CloseOwnedSession(ctx context.Context, session ExecuteSession) error {
+	if grpcSession, ok := session.(*GRPCSession); ok {
+		defer func() {
+			// A canceled Close takes the local-only path even after a failed RPC.
+			local, cancel := context.WithCancel(context.Background())
+			cancel()
+			_ = grpcSession.Close(local)
+		}()
+	}
+	return session.Close(ctx)
+}
+
 // NegotiatedSession exposes the protocol negotiation outcome bound at dial time.
 type NegotiatedSession interface {
 	ExecuteSession

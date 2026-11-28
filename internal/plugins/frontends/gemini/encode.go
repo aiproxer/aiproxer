@@ -70,7 +70,8 @@ func (s *gemStreamWireScratch) flushThoughtDelta(w io.Writer, fl http.Flusher, d
 	return stream.FlushSSEDataJSON(w, fl, s.frame)
 }
 
-func (s *gemStreamWireScratch) flushToolCall(w io.Writer, fl http.Flusher, name, argsStr string) error {
+func (s *gemStreamWireScratch) flushToolCall(w io.Writer, fl http.Flusher, id, name, argsStr string) error {
+	s.fc.ID = id
 	s.fc.Name = name
 	s.fc.Args = openaiwire.ToolArgsRawJSON(argsStr)
 	s.toolParts[0].Text = ""
@@ -128,6 +129,7 @@ type gemCandPart struct {
 }
 
 type gemFuncCallWire struct {
+	ID   string          `json:"id,omitempty"`
 	Name string          `json:"name"`
 	Args json.RawMessage `json:"args"`
 }
@@ -203,7 +205,7 @@ func buildGenerateContentWire(col aipapi.Collected) (gemCandStreamWire, error) {
 	}
 	for _, tc := range tools {
 		parts = append(parts, gemCandPart{
-			FunctionCall: &gemFuncCallWire{Name: tc.Name, Args: openaiwire.ToolArgsRawJSON(tc.Arguments)},
+			FunctionCall: &gemFuncCallWire{ID: tc.ID, Name: tc.Name, Args: openaiwire.ToolArgsRawJSON(tc.Arguments)},
 		})
 	}
 	for _, p := range col.AssistantMedia {
@@ -322,7 +324,7 @@ func WriteStreamSSE(ctx context.Context, w http.ResponseWriter, call *aipapi.Cal
 			if b := toolArgs[ev.ToolCallID]; b != nil {
 				argsStr = b.String()
 			}
-			if err := scratch.flushToolCall(w, fl, name, argsStr); err != nil {
+			if err := scratch.flushToolCall(w, fl, ev.ToolCallID, name, argsStr); err != nil {
 				return false, err
 			}
 		case aipapi.EventUsageDelta:

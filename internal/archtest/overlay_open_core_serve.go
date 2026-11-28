@@ -21,7 +21,7 @@ const OpenCoreServeGrowthBaselineSHA = "92cba5a2203e681903db52e5dfd760dedb2ce2b1
 // closed to these files, so the growth was uncredited. The owner authorized
 // this bounded accounting repair ("Ignore the line limits/budgets as long as
 // code stays in reasonable shape. Human override"), applied narrowly as
-// exactly the measured 390 net uncredited lines with no extra reserve: the
+// exactly the measured net uncredited lines with no extra reserve: the
 // -795 floor, every existing overlay cap, the surface baselines and every
 // other allowlist are unchanged, no file moves into or out of the historical
 // scan, and the credited seams carry no pricing, rating or other money logic.
@@ -31,7 +31,7 @@ const OpenCoreServeGrowthBaselineSHA = "92cba5a2203e681903db52e5dfd760dedb2ce2b1
 // clamped at zero, so later in-seam deletions offset growth instead of being
 // ignored. Every allowlisted file carries a positive delta for this additive
 // slice, so the net sum equals the positive-only sum exactly.
-const OpenCoreServeGrowthOverlayMax = 390
+const OpenCoreServeGrowthOverlayMax = 386
 
 // openCoreServeGrowthFile is one allowlisted production file with its line
 // count locked at the frozen pre-C4 tree. The overlay credits the signed delta

@@ -248,9 +248,9 @@ func lplcServeBuildHost(t *testing.T, cfgPath string, sentinel *lplcServeSentine
 		LogWriter:       io.Discard,
 		HandlerComposer: stdhttp.ComposeStandardHTTP,
 		RegistrySetup: func(reg *pluginreg.Registry) error {
-			return reg.WrapLifecycleBackend("custom-openai-responses-compatible", func(orig pluginreg.LifecycleBackendFactory) pluginreg.LifecycleBackendFactory {
-				return func(instanceID string, n yaml.Node, upstreamHTTP *http.Client, deps pluginreg.BackendFactoryDeps) (pluginreg.BackendBuildResult, error) {
-					res, err := orig(instanceID, n, upstreamHTTP, deps)
+			return reg.WrapLifecycleBackend("custom-openai-responses-compatible", func(orig pluginreg.ContextLifecycleBackendFactory) pluginreg.ContextLifecycleBackendFactory {
+				return func(ctx context.Context, instanceID string, n yaml.Node, upstreamHTTP *http.Client, deps pluginreg.BackendFactoryDeps) (pluginreg.BackendBuildResult, error) {
+					res, err := orig(ctx, instanceID, n, upstreamHTTP, deps)
 					if err != nil {
 						return pluginreg.BackendBuildResult{}, err
 					}

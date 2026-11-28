@@ -287,6 +287,10 @@ func CaptureCandidateBody[Opts any](
 	r *http.Request,
 	maxBytes int64,
 ) (CandidateCaptureResult, []byte, error) {
+	return captureCandidateBody(ctx, spec, w, r, maxBytes, &retainedBody{})
+}
+
+func captureCandidateBody[Opts any](ctx context.Context, spec *Spec[Opts], w http.ResponseWriter, r *http.Request, maxBytes int64, raw *retainedBody) (CandidateCaptureResult, []byte, error) {
 	if maxBytes <= 0 {
 		maxBytes = reqbody.DefaultMaxBytes
 	}
@@ -306,21 +310,21 @@ func CaptureCandidateBody[Opts any](
 					if cerr != nil {
 						return CandidateCaptureResult{Outcome: largebody.CaptureOutcomeTerminalError, Err: cerr}, nil, cerr
 					}
-					body, berr := drainContinuation(cont)
+					body, berr := raw.drainContinuation(ctx, cont, maxBytes, r.ContentLength)
 					return CandidateCaptureResult{
 						Outcome:      largebody.CaptureOutcomeDeclined,
 						Continuation: cont,
 						Err:          err,
 					}, body, berr
 				}
-				body, rerr := reqbody.ReadAll(w, r, maxBytes)
+				body, rerr := raw.readRequest(w, r, maxBytes)
 				return CandidateCaptureResult{Outcome: largebody.CaptureOutcomeDeclined, Err: err}, body, rerr
 			}
 			reservation = res
 		} else {
 			res, err := spec.LargePayload.SpoolLedger.BeginReservation()
 			if err != nil {
-				body, rerr := reqbody.ReadAll(w, r, maxBytes)
+				body, rerr := raw.readRequest(w, r, maxBytes)
 				return CandidateCaptureResult{Outcome: largebody.CaptureOutcomeDeclined, Err: err}, body, rerr
 			}
 			reservation = res
@@ -348,13 +352,14 @@ func CaptureCandidateBody[Opts any](
 		if cerr != nil {
 			return CandidateCaptureResult{Outcome: largebody.CaptureOutcomeTerminalError, Err: cerr}, nil, cerr
 		}
-		body, berr := drainContinuation(cont)
+		body, berr := raw.drainContinuation(ctx, cont, maxBytes, r.ContentLength)
 		return CandidateCaptureResult{Outcome: largebody.CaptureOutcomeDeclined, Continuation: cont, Err: err}, body, berr
 	}
 
 	// 3. Shared streaming JSON scanner (Task 5.1, Requirement 3)
 	scannerLimits := jsonshape.Limits{MaxBytes: maxBytes}
 	scanner := jsonshape.NewScanner(ctx, scannerLimits)
+	var chunkErr error
 
 	// 4. Capture request body with concurrent chunk feeding to scanner
 	captureCfg := largebody.CaptureConfig{
@@ -362,7 +367,8 @@ func CaptureCandidateBody[Opts any](
 		ResponseWriter: w,
 		CopyBufferSize: spec.LargePayload.EffectiveCopyBufferSize(),
 		OnChunk: func(chunk []byte) error {
-			return scanner.Feed(chunk)
+			chunkErr = scanner.Feed(chunk)
+			return chunkErr
 		},
 	}
 	captureRes := largebody.CaptureRequestBody(r.Body, spill, captureCfg)
@@ -399,13 +405,20 @@ func CaptureCandidateBody[Opts any](
 				Err:       captureRes.Err,
 			}, nil, captureRes.Err
 		}
-		body, berr := drainContinuation(cont)
-		return CandidateCaptureResult{
+		res := CandidateCaptureResult{
 			Outcome:      largebody.CaptureOutcomeDeclined,
 			Continuation: cont,
 			BytesRead:    captureRes.BytesRead,
 			Err:          captureRes.Err,
-		}, body, berr
+		}
+		if raw.limiter != nil && chunkErr != nil {
+			res.ScannerErr = chunkErr
+			defer func() { _ = cont.Close() }()
+			_, err := io.Copy(io.Discard, cont)
+			return res, nil, err
+		}
+		body, err := raw.drainContinuation(ctx, cont, maxBytes, r.ContentLength)
+		return res, body, err
 
 	case largebody.CaptureOutcomeCompleted:
 		compSrc, _ := captureRes.Source.(*largebody.CompletedSource)
@@ -420,30 +433,33 @@ func CaptureCandidateBody[Opts any](
 			ScannerErr:    scanErr,
 		}
 		if scanErr != nil {
+			if raw.limiter != nil {
+				return res, nil, nil
+			}
 			body, berr := readCompletedSource(compSrc)
 			return res, body, berr
 		}
 		threshold := spec.LargePayload.EffectiveThresholdBytes()
 		if compSrc == nil || compSrc.Size() < threshold {
-			body, berr := readCompletedSource(compSrc)
+			body, berr := raw.readCompleted(ctx, compSrc)
 			return res, body, berr
 		}
 		return res, nil, nil
 
 	default:
-		body, berr := reqbody.ReadAll(w, r, maxBytes)
+		body, berr := raw.readRequest(w, r, maxBytes)
 		return CandidateCaptureResult{Outcome: largebody.CaptureOutcomeDeclined}, body, berr
 	}
 }
 
-func drainContinuation(cont *largebody.CaptureReader) ([]byte, error) {
+func (b *retainedBody) drainContinuation(ctx context.Context, cont *largebody.CaptureReader, maxBytes, hint int64) ([]byte, error) {
 	if cont == nil {
 		return nil, errors.New("frontendpipe: continuation reader is nil")
 	}
 	defer func() {
 		_ = cont.Close()
 	}()
-	return io.ReadAll(cont)
+	return b.read(ctx, cont, maxBytes, hint)
 }
 
 func readCompletedSource(src *largebody.CompletedSource) ([]byte, error) {
@@ -471,6 +487,7 @@ func replayCandidate[Opts any](
 	r *http.Request,
 	pm PathMatch,
 	capRes CandidateCaptureResult,
+	raw *retainedBody,
 ) (*Decoded, []byte, bool, error) {
 	if capRes.ScannerErr != nil {
 		_ = capRes.Completed.Close()
@@ -493,7 +510,18 @@ func replayCandidate[Opts any](
 
 	// Task 7.5: Acquire exactly one decode-admission permit after EOF — weight = exact final decoded bytes
 	weight := capRes.Completed.Size()
-	releaseDecode, ok, aerr := decodeqos.TryAdmit(ctx, spec.DecodeAdmission, weight)
+	var releaseDecode func()
+	var permit *decodeqos.ReplayPermit
+	var ok bool
+	var aerr error
+	if raw.limiter != nil {
+		permit, ok, aerr = raw.limiter.TryAcquireReplay(ctx, weight)
+		if permit != nil {
+			releaseDecode = permit.Release
+		}
+	} else {
+		releaseDecode, ok, aerr = decodeqos.TryAdmit(ctx, spec.DecodeAdmission, weight)
+	}
 	if d := decodeqos.Decide(ok, aerr); d.Status != 0 {
 		_ = capRes.Completed.Close()
 		if d.RetryAfter {
@@ -527,6 +555,7 @@ func replayCandidate[Opts any](
 	proofIn := ProofInput{
 		Ctx:                  scanCtx,
 		Headers:              r.Header,
+		HTTPHeaders:          spec.HTTPHeaders,
 		URLPath:              r.URL.Path,
 		Path:                 pm,
 		RouteSelector:        sel,
@@ -548,6 +577,18 @@ func replayCandidate[Opts any](
 		}
 	} else {
 		proofErr = errors.New("frontendpipe: profile not configured")
+	}
+	var modelFallback routing.ModelFallback
+	if proofErr == nil && sel == "" && spec.RouteFromBodyModel && routing.HasNamedModelPolicy(ctx) {
+		proof := proofOut.Proof()
+		if proof.ClientModel != "" && proof.RouteOrigin != routing.RouteOriginExplicit {
+			resolved := spec.RoutePrefixes.ResolveNamedModel(ctx, proof.ClientModel, spec.DefaultRouteSelector)
+			if resolved.ModelFallback.Reject || resolved.Selector != proof.RouteSelector || resolved.Origin != proof.RouteOrigin {
+				proofErr = errors.New("frontendpipe: retained route is not equivalent to generation-bound model resolution")
+			} else {
+				modelFallback = resolved.ModelFallback
+			}
+		}
 	}
 	spec.diagnostics().OnStageDuration("proof", time.Since(proofStart))
 
@@ -641,6 +682,7 @@ func replayCandidate[Opts any](
 			// binding, and every other route keeps the identity the lane
 			// resolved on its own.
 			wireCtx := routing.WithRouteOrigin(ctx, proofOut.Proof().RouteOrigin)
+			wireCtx = routing.WithModelFallback(wireCtx, modelFallback)
 			wireCtx = largebody.ContextWithWireProof(wireCtx, proofOut.Proof(), proofOut.Seeds().ExplicitRequestID)
 			execRes, execErr = spec.executeLargeBody(wireCtx, w, wireExec, assessment, capRes.Completed, isStream)
 			// Usable success transfers source ownership to the returned
@@ -750,21 +792,29 @@ func replayCandidate[Opts any](
 	// canonical Spec.Decode from replay under the original permit still held,
 	// with no release/reacquire and no second TryAdmit/429/503 decision.
 	spec.diagnostics().OnPipelineStage(largebody.StageCanonical)
-	body, berr := readCompletedSource(capRes.Completed)
+	readBody := readCompletedSource
+	if permit != nil {
+		readBody = readExactCanonical
+		raw.release = permit.Release
+		releaseDecode = permit.ReleaseCount
+	}
+	body, berr := readBody(capRes.Completed)
 	if berr != nil {
 		return nil, nil, false, berr
 	}
-	routeOrigin := routing.RouteOriginUnset
+	var resolved routing.ResolvedRoute
 	if sel == "" && spec.RouteFromBodyModel {
-		if proofErr == nil && proofOut.Proof().RouteSelector != "" {
+		if proofErr == nil && proofOut.Proof().RouteSelector != "" && proofOut.Proof().RouteOrigin != routing.RouteOriginNamedModel {
 			// The proof resolved the route, and it knows why: the origin
 			// travels with the proof.
-			sel = proofOut.Proof().RouteSelector
-			routeOrigin = proofOut.Proof().RouteOrigin
+			proof := proofOut.Proof()
+			resolved = routing.ResolvedRoute{Selector: proof.RouteSelector, Origin: proof.RouteOrigin, ModelFallback: modelFallback}
 		} else {
-			resolved := spec.RoutePrefixes.ResolveFromModelOrDefault(body, spec.DefaultRouteSelector)
-			sel, routeOrigin = resolved.Selector, resolved.Origin
+			resolved = spec.RoutePrefixes.ResolveNamedModelFromBody(ctx, body, spec.DefaultRouteSelector)
 		}
+		sel = resolved.Selector
+	} else if sel != "" {
+		resolved = routing.ExplicitRoute(sel)
 	}
 	dctx := DecodeContext{
 		Ctx:              ctx,
@@ -780,8 +830,6 @@ func replayCandidate[Opts any](
 	if derr != nil {
 		return nil, body, false, derr
 	}
-	if decoded != nil && decoded.RouteOrigin == routing.RouteOriginUnset {
-		decoded.RouteOrigin = routeOrigin
-	}
+	applyRetainedRoute(decoded, resolved)
 	return decoded, body, true, nil
 }

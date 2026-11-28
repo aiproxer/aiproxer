@@ -131,22 +131,24 @@ func TestParamsForCall_emptyTextPartSkipped(t *testing.T) {
 	}
 }
 
-func TestParamsForCall_fileRefNonDataURL_rejected(t *testing.T) {
+func TestParamsForCall_fileRefUnsupportedScheme_rejected(t *testing.T) {
 	t.Parallel()
+	// OpenAI File inputs, File URLs describes external URLs.
+	// https://developers.openai.com/api/docs/guides/file-inputs#file-urls
 	call := aipapi.Call{
 		ID: "bad-file-ref",
 		Messages: []aipapi.Message{{
 			Role: aipapi.RoleUser,
 			Parts: []aipapi.Part{
 				aipapi.TextPart("x"),
-				aipapi.FilePart("https://example.com/file.pdf", "application/pdf", "file.pdf"),
+				aipapi.FilePart("file:///fixture.pdf", "application/pdf", "file.pdf"),
 			},
 		}},
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "gpt-4o-mini"}}
 	_, err := backend.ParamsForCall(&call, cand)
 	if err == nil {
-		t.Fatal("expected error for non-data URL file ref")
+		t.Fatal("expected error for unsupported file ref scheme")
 	}
 	if !strings.Contains(err.Error(), "data URL") {
 		t.Fatalf("unexpected error: %v", err)

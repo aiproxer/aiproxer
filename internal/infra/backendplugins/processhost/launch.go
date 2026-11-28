@@ -2,6 +2,7 @@ package processhost
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"time"
@@ -32,6 +33,11 @@ type Process interface {
 	Stdout() io.ReadCloser
 	Stderr() io.ReadCloser
 }
+
+// processExitStatus is a collected Windows exit code, not a failure to reap.
+type processExitStatus uint32
+
+func (e processExitStatus) Error() string { return fmt.Sprintf("exit %d", uint32(e)) }
 
 // Launcher starts an exact verified artifact identity.
 type Launcher interface {

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/aiproxer/aiproxer/internal/core/execbackend"
 	"github.com/aiproxer/aiproxer/internal/infra/diagredact"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin"
@@ -220,11 +221,17 @@ func (e *ClassifiedError) ClassificationCode() string {
 // (for example a subscription plan refusing third-party extra usage), so it
 // bridges to the existing *prerequest.RejectError 403 branch. Its reason is a
 // constant: the plugin's own message never crosses the client boundary. A
-// retryable or post-output permission failure keeps its current classification,
-// so a committed attempt is never rewritten.
+// post-output permission denial remains a terminal backend failure but retains
+// a wire-safe identity, as do non-retryable quota and authentication failures.
 func (e *ClassifiedError) Unwrap() error {
 	if e == nil {
 		return nil
+	}
+	if e.Code == string(backendplugin.ErrorCodeResourceExhausted) && !e.Retryable {
+		return execbackend.ErrResourceExhausted
+	}
+	if e.Code == string(backendplugin.ErrorCodeUnauthenticated) && !e.Retryable {
+		return execbackend.ErrUpstreamAuthentication
 	}
 	if e.Retryable && !e.OutputCommitted {
 		return aipapi.ErrRecoverablePreOutput
@@ -232,8 +239,11 @@ func (e *ClassifiedError) Unwrap() error {
 	if e.Code == string(backendplugin.ErrorCodeFailedPrecondition) && !e.Retryable && !e.OutputCommitted {
 		return &aipapi.RejectError{Reason: capabilityRejectedReason}
 	}
-	if e.Code == string(backendplugin.ErrorCodePermissionDenied) && !e.Retryable && !e.OutputCommitted {
-		return &prerequest.RejectError{Message: backendPermissionDeniedReason}
+	if e.Code == string(backendplugin.ErrorCodePermissionDenied) && !e.Retryable {
+		if e.OutputCommitted {
+			return execbackend.ErrUpstreamPermissionDenied
+		}
+		return &prerequest.RejectError{Message: execbackend.ErrUpstreamPermissionDenied.Error()}
 	}
 	return nil
 }
@@ -241,11 +251,6 @@ func (e *ClassifiedError) Unwrap() error {
 // capabilityRejectedReason is the bounded wire-safe reason for projected capability
 // rejections: a constant, never plugin text, so nothing operator-controlled crosses.
 const capabilityRejectedReason = "capability rejected"
-
-// backendPermissionDeniedReason is the bounded wire-safe reason for a backend
-// entitlement refusal: a constant, never plugin text, so nothing
-// operator-controlled crosses the client boundary.
-const backendPermissionDeniedReason = "backend permission denied"
 
 func sanitizePluginError(e *backendplugin.PluginError) *ClassifiedError {
 	if e == nil {

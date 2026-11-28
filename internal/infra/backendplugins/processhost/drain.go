@@ -1,10 +1,13 @@
 package processhost
 
 import (
+	"errors"
 	"io"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 )
 
 // Connector diagnostic budget defaults.
@@ -116,28 +119,32 @@ type pipeDrain struct {
 	stdout io.ReadCloser
 	stderr io.ReadCloser
 
-	budget   *outputBudget
-	breached atomic.Bool
-	breach   sync.Once
-	onBreach func()
+	budget    *outputBudget
+	failure   atomic.Pointer[error]
+	onFailure func(error)
 
-	wg   sync.WaitGroup
-	once sync.Once
+	wg        sync.WaitGroup
+	remaining atomic.Int32
+	done      chan struct{}
+	once      sync.Once
+	stopErr   error
 }
 
 // startPipeDrain begins draining the process pipes under the diagnostic
-// budget. onBreach, when set, runs once if the connector outruns the budget.
-func startPipeDrain(proc Process, budget OutputBudget, onBreach func()) *pipeDrain {
+// budget. onFailure runs once for the first terminal drain failure.
+func startPipeDrain(proc Process, budget OutputBudget, onFailure func(error)) *pipeDrain {
 	if proc == nil {
 		return nil
 	}
 	d := &pipeDrain{
-		stdout:   proc.Stdout(),
-		stderr:   proc.Stderr(),
-		budget:   newOutputBudget(budget, nil),
-		onBreach: onBreach,
+		stdout:    proc.Stdout(),
+		stderr:    proc.Stderr(),
+		budget:    newOutputBudget(budget, nil),
+		onFailure: onFailure,
+		done:      make(chan struct{}),
 	}
 	d.wg.Add(2)
+	d.remaining.Store(2)
 	go d.consume(&d.stdout)
 	go d.consume(&d.stderr)
 	return d
@@ -148,7 +155,19 @@ func startPipeDrain(proc Process, budget OutputBudget, onBreach func()) *pipeDra
 // owner terminates the connector, and stopping the read here would recreate
 // the blocked write this drain exists to prevent.
 func (d *pipeDrain) consume(pipe *io.ReadCloser) {
+	defer func() {
+		// done closes once both readers returned, which is the drain's own
+		// completion signal; teardown never joins a single reader.
+		if d.remaining.Add(-1) == 0 {
+			close(d.done)
+		}
+	}()
 	defer d.wg.Done()
+	defer func() {
+		if r := recover(); r != nil {
+			d.reportFailure(safety.Capture(safety.BoundaryWorker, "read_connector_pipe", r))
+		}
+	}()
 	if *pipe == nil {
 		return
 	}
@@ -156,7 +175,7 @@ func (d *pipeDrain) consume(pipe *io.ReadCloser) {
 	for {
 		n, err := (*pipe).Read(buf)
 		if n > 0 && d.budget.charge(int64(n)) {
-			d.reportBreach()
+			d.reportFailure(ReasonConnectorOutputLimitExceeded)
 		}
 		if err != nil {
 			return
@@ -164,39 +183,112 @@ func (d *pipeDrain) consume(pipe *io.ReadCloser) {
 	}
 }
 
-// reportBreach records the budget breach and notifies the owner once.
-//
-// The notification terminates the connector, and the termination joins the
-// drain. It therefore cannot run on the worker that reports the breach: it
-// runs on its own worker instead.
-func (d *pipeDrain) reportBreach() {
-	d.breach.Do(func() {
-		d.breached.Store(true)
-		if d.onBreach == nil {
-			return
+// reportFailure records the cause before notifying the owner. Notification
+// runs separately because teardown joins the worker that detected the failure.
+func (d *pipeDrain) reportFailure(err error) {
+	if d.failure.CompareAndSwap(nil, &err) && d.onFailure != nil {
+		go d.onFailure(err)
+	}
+}
+
+func (d *pipeDrain) terminalError() error {
+	if d != nil {
+		if failure := d.failure.Load(); failure != nil {
+			return *failure
 		}
-		go d.onBreach()
-	})
+	}
+	return nil
 }
 
-// exceeded reports whether the connector outran its diagnostic budget.
-func (d *pipeDrain) exceeded() bool {
-	return d != nil && d.breached.Load()
-}
-
-// stop releases the pipes and waits for the drain goroutines to finish. It is
-// safe to call more than once.
-func (d *pipeDrain) stop() {
+func (d *pipeDrain) closePipes() error {
 	if d == nil {
-		return
+		return nil
 	}
 	d.once.Do(func() {
+		// A panicking Close must not leave the other pipe unclosed.
 		if d.stdout != nil {
-			_ = d.stdout.Close()
+			d.stopErr = closeConnectorPipe("close_connector_stdout", d.stdout)
 		}
 		if d.stderr != nil {
-			_ = d.stderr.Close()
+			d.stopErr = errors.Join(d.stopErr, closeConnectorPipe("close_connector_stderr", d.stderr))
 		}
 	})
-	d.wg.Wait()
+	return d.stopErr
+}
+
+var (
+	// errPipeDrainIncomplete reports a bounded teardown that could not confirm
+	// the diagnostic readers had finished.
+	errPipeDrainIncomplete = errors.New("connector teardown incomplete: diagnostic drain still active")
+	// errConnectorReapIncomplete reports a bounded teardown that could not
+	// confirm the connector process was collected.
+	errConnectorReapIncomplete = errors.New("connector teardown incomplete: process reap unconfirmed")
+)
+
+// connectorTeardownBound is how long a teardown caller waits for one physical
+// retirement step before reporting it as unconfirmed. It bounds the caller, not
+// the teardown: the generation keeps ownership until the step really finishes.
+const connectorTeardownBound = time.Second
+
+// retire performs the single physical retirement attempt for a generation's
+// process and diagnostic drain, and reports a bounded result.
+//
+// The attempt always runs in one goroutine so a non-cooperative process cannot
+// block the caller, a duplicate caller, or Host.Close. complete runs only after
+// the process reap and the drain both finished, so a partial result never
+// releases the generation's ownership. reaping happens before or after joining
+// the readers depending on whether the pipe Close succeeded: a failed Close may
+// leave a reader blocked on a handle only the process owner can release.
+func (d *pipeDrain) retire(proc Process, reapAfterJoin bool, complete func()) error {
+	timeout := time.NewTimer(connectorTeardownBound)
+	defer timeout.Stop()
+	reaped := make(chan error, 1)
+	retired := make(chan struct{})
+	go func() {
+		if reapAfterJoin && d != nil {
+			join := time.NewTimer(connectorTeardownBound)
+			defer join.Stop()
+			select {
+			case <-d.done:
+			case <-join.C:
+				// Readers ignored a successful Close. Reap anyway: the
+				// process owns the descriptors they may be blocked on.
+			}
+		}
+		err := reapProcess(proc)
+		reaped <- err
+		if err != nil {
+			return
+		}
+		if d != nil {
+			<-d.done
+		}
+		complete()
+		close(retired)
+	}()
+	var reapErr error
+	select {
+	case reapErr = <-reaped:
+	case <-timeout.C:
+		return errConnectorReapIncomplete
+	}
+	if reapErr != nil {
+		return reapErr
+	}
+	select {
+	case <-retired:
+		return nil
+	case <-timeout.C:
+		return errPipeDrainIncomplete
+	}
+}
+
+func closeConnectorPipe(operation string, pipe io.ReadCloser) error {
+	if pipe == nil {
+		return nil
+	}
+	return safety.Call(safety.BoundaryWorker, operation, func() error {
+		_ = pipe.Close()
+		return nil
+	})
 }

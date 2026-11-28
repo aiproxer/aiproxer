@@ -13,25 +13,25 @@ import (
 var ErrInvalidCompactionContinuityResultAdapter = errors.New("featurehost/compaction: invalid compaction-continuity result adapter")
 
 // CompactionContinuityResultAdapter binds one process-owned coordinator and
-// authoritative parent key without decoding a branch binding into a BranchKey.
+// captured parent incarnation.
 type CompactionContinuityResultAdapter struct {
 	coordinator *state.BranchCoordinator
-	parentKey   state.BranchKey
+	captured    state.CapturedBranch
 	binding     string
 }
 
-// NewCompactionContinuityResultAdapter binds result consumption to the process-owned coordinator and authoritative parentKey.
-func NewCompactionContinuityResultAdapter(coordinator *state.BranchCoordinator, parentKey state.BranchKey) (*CompactionContinuityResultAdapter, error) {
+// NewCompactionContinuityResultAdapter binds result consumption to the process-owned coordinator and captured parent.
+func NewCompactionContinuityResultAdapter(coordinator *state.BranchCoordinator, captured state.CapturedBranch) (*CompactionContinuityResultAdapter, error) {
 	if coordinator == nil {
 		return nil, fmt.Errorf("%w: nil branch coordinator", ErrInvalidCompactionContinuityResultAdapter)
 	}
-	binding, err := state.BranchBinding(parentKey)
-	if err != nil {
-		return nil, fmt.Errorf("%w: parent key: %w", ErrInvalidCompactionContinuityResultAdapter, err)
+	binding := captured.Binding()
+	if binding == "" {
+		return nil, fmt.Errorf("%w: empty parent capture", ErrInvalidCompactionContinuityResultAdapter)
 	}
 	return &CompactionContinuityResultAdapter{
 		coordinator: coordinator,
-		parentKey:   parentKey,
+		captured:    captured,
 		binding:     binding,
 	}, nil
 }
@@ -41,7 +41,7 @@ func (a *CompactionContinuityResultAdapter) ValidatePendingJob(ctx context.Conte
 	if err := a.validateBinding(branchBinding); err != nil {
 		return resultmerge.ParentState{}, err
 	}
-	state, err := a.coordinator.ValidatePendingJob(ctx, a.parentKey, jobID)
+	state, err := a.coordinator.ValidatePendingJob(ctx, a.captured, jobID)
 	if err != nil {
 		return resultmerge.ParentState{}, err
 	}
@@ -57,11 +57,17 @@ func (a *CompactionContinuityResultAdapter) CommitCapsuleForJob(ctx context.Cont
 	if err := a.validateBinding(resultBranchBinding); err != nil {
 		return resultmerge.ParentState{}, err
 	}
-	state, err := a.coordinator.CommitCapsuleForJob(ctx, a.parentKey, jobID, resultBranchBinding, expectedRevision, capsule, digest, sourceHighWatermark)
+	state, err := a.coordinator.CommitCapsuleForJob(ctx, a.captured, jobID, resultBranchBinding, expectedRevision, capsule, digest, sourceHighWatermark)
 	if err != nil {
 		return resultmerge.ParentState{}, err
 	}
 	return a.parentState(state)
+}
+
+func (a *CompactionContinuityResultAdapter) ForgetIfCurrent(_ context.Context, binding string, forget func()) {
+	if a.validateBinding(binding) == nil {
+		_ = a.coordinator.WithCurrentCapture(a.captured, forget)
+	}
 }
 
 func (a *CompactionContinuityResultAdapter) validateBinding(binding string) error {
