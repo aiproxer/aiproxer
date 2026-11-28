@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -75,7 +76,9 @@ func TestCatalogRefreshPanicsPreserveSnapshotAndRetry(t *testing.T) {
 			got, ok := cat.Active()
 			require.True(t, ok)
 			require.Equal(t, step.snapshot, got)
-			require.Equal(t, step.snapshot, cache.snapshot)
+			persisted, err := cache.Load(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, step.snapshot, persisted)
 			require.Equal(t, step.failure, cat.LastRefreshFailure())
 		}
 
@@ -107,15 +110,20 @@ type catalogSourceFunc func(context.Context) (modelcatalog.Snapshot, error)
 func (f catalogSourceFunc) Fetch(ctx context.Context) (modelcatalog.Snapshot, error) { return f(ctx) }
 
 type panicCatalogCache struct {
+	mu       sync.Mutex
 	snapshot modelcatalog.Snapshot
 	saves    int
 }
 
 func (c *panicCatalogCache) Load(context.Context) (modelcatalog.Snapshot, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	return c.snapshot, nil
 }
 
 func (c *panicCatalogCache) Save(_ context.Context, snapshot modelcatalog.Snapshot) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.saves++
 	if c.saves == 1 {
 		panic(catalogPanicPayload)

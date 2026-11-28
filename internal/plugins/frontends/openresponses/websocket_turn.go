@@ -90,8 +90,7 @@ func (t *wsTurnError) envelope() wsWireErrorEnvelope {
 // turns (including classified turn errors) and returns an error only for fatal
 // conditions that must terminate the session: a dead peer or a canceled session.
 func (r *SessionRunner) HandleMessage(ctx context.Context, s *WSSession, data []byte) error {
-	decoded, terr := decodeWSCreateEnvelope(data, wsTurnDecodeOptions{
-		ctx:                  ctx,
+	decoded, terr := decodeWSCreateEnvelope(ctx, data, wsTurnDecodeOptions{
 		DefaultRouteSelector: r.cfg.DefaultRouteSelector,
 		RoutePrefixes:        r.cfg.RoutePrefixes,
 		MaxMessageBytes:      r.cfg.MaxMessageBytes,
@@ -467,7 +466,6 @@ func (r *SessionRunner) writeTurnClassifiedError(s *WSSession, terr *wsTurnError
 
 // wsTurnDecodeOptions is the auth-free decode configuration for a WebSocket turn.
 type wsTurnDecodeOptions struct {
-	ctx                  context.Context
 	DefaultRouteSelector string
 	RoutePrefixes        []string
 	MaxMessageBytes      int64
@@ -498,7 +496,7 @@ type decodedWSTurn struct {
 //   - store:true is rejected (unsupported_parameter) because WebSocket turns are
 //     connection-local only; store:false and an omitted store are accepted;
 //   - the remaining body decodes through the protocol codec shared with HTTP.
-func decodeWSCreateEnvelope(data []byte, opts wsTurnDecodeOptions) (decoded *decodedWSTurn, terr *wsTurnError) {
+func decodeWSCreateEnvelope(ctx context.Context, data []byte, opts wsTurnDecodeOptions) (decoded *decodedWSTurn, terr *wsTurnError) {
 	var previousResponseID string
 	defer func() {
 		if terr != nil && decoded == nil && previousResponseID != "" {
@@ -596,7 +594,7 @@ func decodeWSCreateEnvelope(data []byte, opts wsTurnDecodeOptions) (decoded *dec
 		}
 	}
 
-	decodedCreate, err := decodeCreateBody(opts.ctx, body, DecodeCreateOptions{
+	decodedCreate, err := decodeCreateBody(ctx, body, DecodeCreateOptions{
 		DefaultRouteSelector: opts.DefaultRouteSelector,
 		RoutePrefixes:        opts.RoutePrefixes,
 		Limits:               opts.Limits,

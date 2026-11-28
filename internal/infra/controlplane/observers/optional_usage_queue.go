@@ -43,7 +43,8 @@ type optionalUsageQueue struct {
 	counts        optionalUsageQueueStats
 	appendCancel  context.CancelFunc
 	closed        bool
-	drainCtx      context.Context
+	drainCutoff   <-chan struct{}
+	drainDeadline time.Time
 	drainCancel   context.CancelFunc
 	stopCutoff    func() bool
 	loss          *optionalUsageLossReporter
@@ -113,14 +114,18 @@ func (q *optionalUsageQueue) stats() optionalUsageQueueStats {
 func (q *optionalUsageQueue) run() {
 	for {
 		q.mu.Lock()
-		for q.pending == 0 && q.drainCtx == nil {
+		for q.pending == 0 && q.drainCutoff == nil {
 			q.ready.Wait()
 		}
 		deadline := time.Now().Add(optionalUsageAppendTimeout)
-		if q.drainCtx != nil {
-			cutoff, _ := q.drainCtx.Deadline()
-			if q.drainCtx.Err() != nil || !time.Now().Before(cutoff) {
+		if q.drainCutoff != nil {
+			select {
+			case <-q.drainCutoff:
 				q.cutoffLocked()
+			default:
+				if !time.Now().Before(q.drainDeadline) {
+					q.cutoffLocked()
+				}
 			}
 			if q.pending == 0 {
 				if q.loss == nil {
@@ -133,8 +138,8 @@ func (q *optionalUsageQueue) run() {
 				q.mu.Unlock()
 				return
 			}
-			if cutoff.Before(deadline) {
-				deadline = cutoff
+			if q.drainDeadline.Before(deadline) {
+				deadline = q.drainDeadline
 			}
 		}
 		entry := q.popLocked()
@@ -189,7 +194,8 @@ func (q *optionalUsageQueue) cutoffLocked() {
 func (q *optionalUsageQueue) clearOptionalUsageDrainLocked() {
 	q.stopCutoff()
 	q.drainCancel()
-	q.drainCtx, q.drainCancel, q.stopCutoff = nil, nil, nil
+	q.drainCutoff, q.drainCancel, q.stopCutoff = nil, nil, nil
+	q.drainDeadline = time.Time{}
 }
 
 func (q *optionalUsageQueue) beginDrain(ctx context.Context) bool {
@@ -199,8 +205,11 @@ func (q *optionalUsageQueue) beginDrain(ctx context.Context) bool {
 		return false
 	}
 	q.closed = true
-	q.drainCtx, q.drainCancel = context.WithTimeout(ctx, optionalUsageDrainTimeout)
-	q.stopCutoff = context.AfterFunc(q.drainCtx, q.applyDrainCutoff)
+	drain, cancel := context.WithTimeout(ctx, optionalUsageDrainTimeout)
+	q.drainCutoff = drain.Done()
+	q.drainDeadline, _ = drain.Deadline()
+	q.drainCancel = cancel
+	q.stopCutoff = context.AfterFunc(drain, q.applyDrainCutoff)
 	q.ready.Signal()
 	return true
 }
@@ -208,7 +217,7 @@ func (q *optionalUsageQueue) beginDrain(ctx context.Context) bool {
 func (q *optionalUsageQueue) applyDrainCutoff() {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if q.drainCtx != nil {
+	if q.drainCutoff != nil {
 		q.cutoffLocked()
 	}
 }
@@ -226,7 +235,7 @@ func (q *optionalUsageQueue) joinAppends(ctx context.Context, first bool) error 
 		return nil
 	default:
 	}
-	cutoff := q.drainCtx.Done()
+	cutoff := q.drainCutoff
 	q.mu.Unlock()
 
 	var wait <-chan struct{}

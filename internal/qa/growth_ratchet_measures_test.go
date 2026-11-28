@@ -87,6 +87,24 @@ func TestGrowthRatchet_MeasuresCountSyntacticConstructs(t *testing.T) {
 			want:    1,
 		},
 		{
+			name:    "absolute file backed dsn literal",
+			measure: measureSQLiteFileDSN,
+			src:     "package fixture\nvar dsn = \"file:///tmp/test.db\"",
+			want:    1,
+		},
+		{
+			name:    "file attachment URI",
+			measure: measureSQLiteFileDSN,
+			src:     "package fixture\nimport api \"github.com/aiproxer/aiproxer/pkg/aipapi\"\nvar part = api.FilePart(\"file:///fixture.pdf\", \"application/pdf\", \"file.pdf\")",
+			want:    0,
+		},
+		{
+			name:    "file scheme on an unrelated FilePart call",
+			measure: measureSQLiteFileDSN,
+			src:     "package fixture\nfunc f(db handle) { db.FilePart(\"file:test.db\") }",
+			want:    1,
+		},
+		{
 			name:    "shared cache in-memory dsn literal",
 			measure: measureSQLiteFileDSN,
 			src:     "package fixture\nvar dsn = \"file:shared?mode=memory&cache=shared\"",

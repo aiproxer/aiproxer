@@ -39,8 +39,8 @@ func TestOpenResponsesNamedModelUsesBoundLookup(t *testing.T) {
 	if compact.Call.Route.Selector != needed || compact.RouteOrigin != routing.RouteOriginNamedModel {
 		t.Fatalf("compact route = %s, %s", compact.Call.Route.Selector, compact.RouteOrigin)
 	}
-	turn, errTurn := decodeWSCreateEnvelope([]byte(`{"type":"response.create","model":"native","input":"hi"}`), wsTurnDecodeOptions{
-		ctx: ctx, RoutePrefixes: prefixes, DefaultRouteSelector: "primary:default",
+	turn, errTurn := decodeWSCreateEnvelope(ctx, []byte(`{"type":"response.create","model":"native","input":"hi"}`), wsTurnDecodeOptions{
+		RoutePrefixes: prefixes, DefaultRouteSelector: "primary:default",
 	})
 	if errTurn != nil {
 		t.Fatal(errTurn)

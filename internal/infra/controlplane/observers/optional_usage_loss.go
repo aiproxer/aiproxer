@@ -157,7 +157,7 @@ func (q *optionalUsageQueue) finishOptionalUsageDrain(ctx context.Context, retry
 		return nil
 	default:
 	}
-	cutoff := q.drainCtx.Done()
+	cutoff := q.drainCutoff
 	first := !r.finishing
 	if first {
 		r.finishing = true

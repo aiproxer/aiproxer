@@ -128,7 +128,7 @@ func TestOptionalUsageProcess42_HostCloseCutoffAndRetry(t *testing.T) {
 			t.Fatal("fixture did not reach process pre-close with exactly one live append")
 		}
 		assertOpen()
-		time.Sleep(short)
+		<-ctx.Done()
 		synctest.Wait()
 		if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			t.Fatal("fixture host deadline did not elapse")
@@ -364,7 +364,11 @@ func TestOptionalUsageProcess42_DirectCloseCutsOffDuringBorrowedFence(t *testing
 		if r.optionalUsage.Offer(task42UsageEvent(t, r, 3), nil) {
 			t.Fatal("optional admission remained open while the borrowed producer fence held close")
 		}
-		time.Sleep(6 * time.Second)
+		select {
+		case <-warning.entered:
+		case <-time.After(7 * time.Second):
+			t.Fatal("optional cutoff warning did not reach the reporter while the borrowed fence held")
+		}
 		synctest.Wait()
 		if first.ctx.Err() == nil || warning.cutoff.Load() != 1 || store.attempts.Load() != 1 || store.closes.Load() != 0 {
 			t.Fatal("optional cutoff did not abandon only pending work while borrowed fence held")

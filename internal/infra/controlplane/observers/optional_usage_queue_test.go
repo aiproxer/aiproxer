@@ -334,9 +334,9 @@ func TestOptionalUsageQueue_AppendDeadlineDoesNotRetry(t *testing.T) {
 		}
 		first := f.calls[0]
 		if dl, ok := first.ctx.Deadline(); !ok || dl.Sub(first.started) != 5*time.Second {
-			t.Errorf("first append has wrong deadline: %v present=%t", dl, ok)
+			t.Fatalf("first append has wrong deadline: %v present=%t", dl, ok)
 		}
-		time.Sleep(5 * time.Second)
+		<-first.ctx.Done()
 		synctest.Wait()
 		if len(f.calls) != 2 || f.calls[1].ev.SourceEventKey != b.SourceEventKey || !errors.Is(first.ctx.Err(), context.DeadlineExceeded) {
 			t.Fatalf("timed out append retried, did not expire, or blocked next event; attempts=%d err=%v", len(f.calls), first.ctx.Err())
@@ -380,39 +380,34 @@ func TestOptionalUsageQueue_DrainCutoffAndRetry(t *testing.T) {
 				case "host_cancel":
 					ctx, cancel = context.WithCancel(ctx)
 					defer cancel()
+					timer := time.AfterFunc(tc.limit, cancel)
+					defer timer.Stop()
 				}
 				result := make(chan error, 1)
+				started := time.Now()
 				go func() { result <- f.q.drain(ctx) }()
 				synctest.Wait()
-				select {
-				case err := <-result:
-					t.Fatalf("first drain returned before cutoff with admitted work: %v", err)
-				default:
-				}
 				task2Offer(t, f.q, task2Normalize(t, f.normalizer, task2Event(3)), nil, false)
-				time.Sleep(tc.limit - time.Nanosecond)
-				synctest.Wait()
 				select {
 				case err := <-result:
 					t.Fatalf("first drain ended before its fixed cutoff: %v", err)
-				default:
+				case <-time.After(tc.limit - time.Nanosecond):
 				}
 				if got := f.q.stats(); got.abandoned != 0 {
 					t.Errorf("premature abandoned count: %+v", got)
 				}
-				time.Sleep(time.Nanosecond)
-				if tc.name == "host_cancel" {
-					cancel()
-				}
-				synctest.Wait()
 				select {
 				case err := <-result:
-					if err == nil {
-						t.Error("drain reported success while append still owns the store")
+					if !errors.Is(err, errOptionalUsageWorkerUnjoined) {
+						t.Errorf("drain while append still owns the store: %v", err)
 					}
-				default:
-					t.Error("cutoff did not return while store remained latched")
+					if elapsed := time.Since(started); elapsed != tc.limit {
+						t.Errorf("drain returned after %s; want %s", elapsed, tc.limit)
+					}
+				case <-time.After(time.Second):
+					t.Fatal("cutoff did not return while store remained latched")
 				}
+				synctest.Wait()
 				if len(f.calls) != 1 || f.calls[0].ctx.Err() == nil {
 					t.Errorf("cutoff did not cancel exactly one attempted append: attempts=%d", len(f.calls))
 				}

@@ -201,14 +201,16 @@ func countContextFields(facts goFileFacts) int {
 
 // countSQLiteFileDSNs counts hand-built file-backed SQLite DSNs: string
 // literals that begin with the file: scheme and do not state an in-memory
-// database, plus calls to SQLiteFileDSN. The sanctioned helper
-// (sqlitefixture.FileDSN) is outside the measure.
+// database, plus calls to SQLiteFileDSN. Direct attachment URI arguments to
+// aipapi.FilePart and the sqlitefixture.FileDSN helper are outside the measure.
 func countSQLiteFileDSNs(facts goFileFacts) int {
+	const aipapiImport = "github.com/aiproxer/aiproxer/pkg/aipapi"
 	count := 0
+	attachmentURIs := make(map[ast.Expr]bool)
 	ast.Inspect(facts.file, func(node ast.Node) bool {
 		switch typed := node.(type) {
 		case *ast.BasicLit:
-			if typed.Kind != token.STRING {
+			if typed.Kind != token.STRING || attachmentURIs[typed] {
 				return true
 			}
 			value, err := strconv.Unquote(typed.Value)
@@ -219,15 +221,21 @@ func countSQLiteFileDSNs(facts goFileFacts) int {
 				count++
 			}
 		case *ast.CallExpr:
+			var isFilePart bool
 			switch fun := typed.Fun.(type) {
 			case *ast.SelectorExpr:
 				if fun.Sel.Name == "SQLiteFileDSN" {
 					count++
 				}
+				isFilePart = facts.selectorRefersTo(fun, aipapiImport, "FilePart")
 			case *ast.Ident:
 				if fun.Name == "SQLiteFileDSN" {
 					count++
 				}
+				isFilePart = fun.Name == "FilePart" && facts.dotImported(aipapiImport)
+			}
+			if isFilePart && len(typed.Args) > 0 {
+				attachmentURIs[ast.Unparen(typed.Args[0])] = true
 			}
 		}
 		return true

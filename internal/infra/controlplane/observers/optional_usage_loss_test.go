@@ -19,9 +19,10 @@ import (
 
 type task3Sink struct {
 	slog.Handler
-	mu      sync.Mutex
-	records []slog.Record
-	gate    <-chan struct{}
+	mu       sync.Mutex
+	records  []slog.Record
+	gate     <-chan struct{}
+	warnings chan struct{}
 }
 
 func (*task3Sink) Enabled(_ context.Context, level slog.Level) bool {
@@ -32,6 +33,12 @@ func (s *task3Sink) Handle(_ context.Context, r slog.Record) error {
 	s.mu.Lock()
 	s.records = append(s.records, r.Clone())
 	s.mu.Unlock()
+	if r.Message == "optional_usage_unattempted_loss" {
+		select {
+		case s.warnings <- struct{}{}:
+		default:
+		}
+	}
 	if s.gate != nil {
 		<-s.gate
 	}
@@ -104,7 +111,7 @@ func TestOptionalUsageLoss_MetricsOffReportsWhileAppendBlocked(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		f := task2Setup(t, false)
-		sink := &task3Sink{Handler: slog.DiscardHandler}
+		sink := &task3Sink{Handler: slog.DiscardHandler, warnings: make(chan struct{}, 1)}
 		f.q.enableOptionalUsageLossReporting(f.status, slog.New(sink), nil)
 		defer func() {
 			f.release()
@@ -116,12 +123,16 @@ func TestOptionalUsageLoss_MetricsOffReportsWhileAppendBlocked(t *testing.T) {
 			t.Fatal("fixture did not start the blocked append")
 		}
 		task3Invalid(t, f)
+		select {
+		case <-sink.warnings:
+		default:
+			t.Fatal("first metrics-off warning did not arrive while the append was blocked")
+		}
 		got := sink.snapshot()
 		if len(got) != 1 {
-			t.Errorf("first metrics-off warning while append blocked: got %d, want 1", len(got))
-		} else {
-			task3Warning(t, got[0], map[string]uint64{"invalid_evidence": 1})
+			t.Fatalf("first metrics-off warning while append blocked: got %d, want 1", len(got))
 		}
+		task3Warning(t, got[0], map[string]uint64{"invalid_evidence": 1})
 		if s := f.status.Snapshot(); s.State != cp.CapabilityDegraded || s.Reason == cp.ReasonNone {
 			t.Error("loss did not degrade the existing capability status")
 		}
@@ -134,13 +145,16 @@ func TestOptionalUsageLoss_MetricsOffReportsWhileAppendBlocked(t *testing.T) {
 		}
 		task3Offer(t, f, 92, false)
 		task3Offer(t, f, 93, false)
-		time.Sleep(time.Second - time.Nanosecond)
-		synctest.Wait()
-		if n := len(sink.snapshot()); n > 1 {
-			t.Errorf("burst bypassed one-second warning coalescing: got %d warnings", n)
+		select {
+		case <-sink.warnings:
+			t.Fatal("burst bypassed one-second warning coalescing")
+		case <-time.After(time.Second - time.Nanosecond):
 		}
-		time.Sleep(time.Second + time.Nanosecond)
-		synctest.Wait()
+		select {
+		case <-sink.warnings:
+		case <-time.After(time.Second):
+			t.Fatal("coalesced warning did not arrive while the append was blocked")
+		}
 		got = sink.snapshot()
 		if len(got) != 2 {
 			t.Errorf("coalesced cumulative warning while append blocked: got %d total warnings, want 2", len(got))
@@ -210,7 +224,7 @@ func TestOptionalUsageLoss_BlockedWarningFencesJoinAndFlushesOnRetry(t *testing.
 		go func() { cutoff <- f.q.drain(ctx) }()
 		synctest.Wait()
 		task3Offer(t, f, 4, false)
-		time.Sleep(100 * time.Millisecond)
+		<-ctx.Done()
 		synctest.Wait()
 		select {
 		case err := <-cutoff:
@@ -340,7 +354,9 @@ func TestOptionalUsageLoss_CallbackPanicsDoNotStopReporting(t *testing.T) {
 		t.Run(callback, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				f := task2Setup(t, false)
-				sink := &optionalUsagePanicSink{task3Sink: &task3Sink{Handler: slog.DiscardHandler}}
+				sink := &optionalUsagePanicSink{
+					task3Sink: &task3Sink{Handler: slog.DiscardHandler, warnings: make(chan struct{}, 1)},
+				}
 				if callback == "warning" {
 					sink.panicOn = "optional_usage_unattempted_loss"
 				}
@@ -352,8 +368,16 @@ func TestOptionalUsageLoss_CallbackPanicsDoNotStopReporting(t *testing.T) {
 					}
 				})
 				task3Invalid(t, f)
-				time.Sleep(time.Second)
+				select {
+				case <-sink.warnings:
+				default:
+				}
 				task3Invalid(t, f)
+				select {
+				case <-sink.warnings:
+				case <-time.After(2 * time.Second):
+					t.Error("reporter did not deliver a warning after a callback panic")
+				}
 				task3Offer(t, f, 1, true)
 				f.release()
 				task3Finish(t, f)
