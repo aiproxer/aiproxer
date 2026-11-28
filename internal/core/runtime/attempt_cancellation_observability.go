@@ -61,7 +61,7 @@ func (a *attemptSession) recordCancellationTelemetry(cause aipapi.CancelCause, r
 	termObs := newCancellationObservation(cause.Kind, actualMode, string(CancellationPhaseTerminal), fallback)
 	if requested {
 		a.recordCancellation(newCancellationObservation(cause.Kind, aipapi.CancelModeNone, string(CancellationPhaseRequested), string(CancellationFallbackNone)))
-		if outcomeSeen || actualMode == aipapi.CancelModeProvider {
+		if outcomeSeen || (actualMode == aipapi.CancelModeProvider && res.Err == nil) {
 			a.recordCancellation(newCancellationObservation(cause.Kind, actualMode, string(CancellationPhaseOutcome), fallback))
 		}
 		if forcedAbort || errors.Is(res.Err, context.DeadlineExceeded) {

@@ -5,6 +5,10 @@
 # their reports as unverified suggestions.
 #
 #   scripts/kiro-review.sh <spec> "<scope>" [--context FILE] [--repo DIR] [--out DIR] [--timeout SECONDS]
+#   scripts/kiro-review.sh --protocol-only --base REF [--protocol-references FILE] [--repo DIR] [--out DIR]
+#
+#   --protocol-only        review the adapter paths in the diff from the merge base of REF and HEAD
+#   --protocol-references  scratch file with the vendor API reference URLs and sections for the diff
 #
 #   <spec>     directory name under .kiro/specs/ (e.g. tool-result-elision)
 #   <scope>    what to review, as you would pass it to /kiro-review: task IDs,
@@ -45,10 +49,10 @@
 # and appending the same object as one line to <telemetry>/runs.jsonl.
 #
 # Exit codes:
-#   0 judge verdict APPROVED
-#   1 the run failed (judge failed, or produced no verdict)
+#   0 verdict APPROVED (or SKIPPED when protocol-only has no adapter paths)
+#   1 the run failed or produced no verdict
 #   2 usage error
-#   3 judge verdict REJECTED
+#   3 verdict REJECTED
 set -euo pipefail
 
 # ---- configuration: one value per role --------------------------------------
@@ -66,12 +70,15 @@ TIMEOUT="${KIRO_REVIEW_TIMEOUT:-3600}"
 OUT_PARENT="${KIRO_REVIEW_OUT:-}"
 REPO=""
 CONTEXT_FILE=""
+PROTOCOL_ONLY=0
+REVIEW_BASE=""
+PROTOCOL_REFERENCES=""
 # Reports larger than this are truncated in the judge prompt; the judge is
 # pointed at the full file instead.
 readonly INLINE_REPORT_LIMIT=60000
 
 usage() {
-	sed -n '2,44p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+	sed -n '2,/^set -euo pipefail/{ /^set -euo pipefail/!p; }' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 die() {
@@ -83,6 +90,9 @@ positional=()
 while (($#)); do
 	case "$1" in
 	-h | --help) usage; exit 0 ;;
+	--protocol-only) PROTOCOL_ONLY=1; shift ;;
+	--base) REVIEW_BASE="${2:?--base needs a value}"; shift 2 ;;
+	--protocol-references) PROTOCOL_REFERENCES="${2:?--protocol-references needs a value}"; shift 2 ;;
 	--context) CONTEXT_FILE="${2:?--context needs a value}"; shift 2 ;;
 	--repo) REPO="${2:?--repo needs a value}"; shift 2 ;;
 	--out) OUT_PARENT="${2:?--out needs a value}"; shift 2 ;;
@@ -91,9 +101,18 @@ while (($#)); do
 	*) positional+=("$1"); shift ;;
 	esac
 done
-((${#positional[@]} == 2)) || { usage >&2; exit 2; }
-SPEC="${positional[0]}"
-SCOPE="${positional[1]}"
+if ((PROTOCOL_ONLY)); then
+	if ((${#positional[@]} != 0)) || [[ -z "$REVIEW_BASE" ]]; then
+		die "--protocol-only requires --base and no positional arguments"
+	fi
+	SPEC="external-protocol"
+	SCOPE="adapter diff"
+else
+	[[ -z "$REVIEW_BASE" && -z "$PROTOCOL_REFERENCES" ]] || die "--base and --protocol-references require --protocol-only"
+	((${#positional[@]} == 2)) || { usage >&2; exit 2; }
+	SPEC="${positional[0]}"
+	SCOPE="${positional[1]}"
+fi
 
 # Panel agents are marked so a stray recursive launch is refused, not nested.
 [[ -z "${KIRO_REVIEW_PANEL:-}" ]] ||
@@ -101,14 +120,27 @@ SCOPE="${positional[1]}"
 [[ -z "$CONTEXT_FILE" || -r "$CONTEXT_FILE" ]] || die "--context file not readable: $CONTEXT_FILE"
 [[ "$TIMEOUT" =~ ^[0-9]+$ ]] || die "--timeout must be whole seconds: $TIMEOUT"
 [[ "$HEARTBEAT" =~ ^[0-9]+$ && "$HEARTBEAT" -gt 0 ]] || die "KIRO_REVIEW_HEARTBEAT must be positive seconds"
-for tool in jq timeout git "$OPENCODE_BIN"; do
+REPO="$(git -C "${REPO:-.}" rev-parse --show-toplevel 2>/dev/null)" || die "not a git checkout: ${REPO:-.}"
+if ((PROTOCOL_ONLY)); then
+	REVIEW_BASE="$(git -C "$REPO" merge-base -- "$REVIEW_BASE" HEAD)" || die "cannot resolve review merge base"
+	adapter_paths=(internal/plugins/frontends/ internal/plugins/backends/)
+	tracked="$(git -C "$REPO" diff --name-only --no-renames "$REVIEW_BASE" -- "${adapter_paths[@]}")" || die "cannot inspect adapter diff"
+	untracked="$(git -C "$REPO" ls-files --others --exclude-standard -- "${adapter_paths[@]}")" || die "cannot inspect untracked adapter files"
+	if [[ -z "$tracked$untracked" ]]; then
+		echo "VERDICT=SKIPPED"
+		exit 0
+	fi
+	[[ -f "$PROTOCOL_REFERENCES" && -r "$PROTOCOL_REFERENCES" && -s "$PROTOCOL_REFERENCES" ]] ||
+		die "adapter changes need --protocol-references with the relevant vendor API reference pages"
+	PROTOCOL_PAGES="$(cat -- "$PROTOCOL_REFERENCES")" || die "cannot read protocol references"
+else
+	SPEC_DIR="$REPO/.kiro/specs/$SPEC"
+	[[ -d "$SPEC_DIR" ]] || die "spec not found: $SPEC_DIR"
+	[[ -f "$REPO/.agents/skills/kiro-review/SKILL.md" ]] || die "kiro-review skill missing in $REPO"
+fi
+for tool in jq timeout "$OPENCODE_BIN"; do
 	command -v "$tool" >/dev/null || die "required tool not found: $tool"
 done
-
-REPO="$(git -C "${REPO:-.}" rev-parse --show-toplevel 2>/dev/null)" || die "not a git checkout: ${REPO:-.}"
-SPEC_DIR="$REPO/.kiro/specs/$SPEC"
-[[ -d "$SPEC_DIR" ]] || die "spec not found: $SPEC_DIR"
-[[ -f "$REPO/.agents/skills/kiro-review/SKILL.md" ]] || die "kiro-review skill missing in $REPO"
 
 # container_root prints the container directory that holds the checkouts, when
 # the repository uses the container layout (<container>/branches/<name>/.git is
@@ -357,6 +389,7 @@ write_summary() {
 	for i in "${!REVIEWERS[@]}"; do
 		[[ -d "$RUN_DIR/r$((i + 1))" ]] && agents+="$(agent_summary "r$((i + 1))" reviewer "${REVIEWERS[$i]}")"$'\n'
 	done
+	[[ -d "$RUN_DIR/external-protocol" ]] && agents+="$(agent_summary external-protocol external-protocol "$JUDGE")"$'\n'
 	[[ -d "$RUN_DIR/judge" ]] && agents+="$(agent_summary judge judge "$JUDGE")"$'\n'
 	jq -s -c \
 		--arg run_id "$(basename "$RUN_DIR")" --arg spec "$SPEC" --arg scope "$SCOPE" \
@@ -371,7 +404,7 @@ write_summary() {
 		def num: tonumber? // null;
 		def opt: if . == "" then null else . end;
 		. as $agents
-		| ($agents | map(select(.role == "reviewer"))) as $rev
+		| ($agents | map(select(.role != "judge"))) as $rev
 		| ($agents | map(select(.role == "judge")) | first) as $judge
 		| {schema: 1, run_id: $run_id, spec: $spec, scope: $scope,
 		   started_at: ($started | todate), finished_at: ($finished | todate), duration_s: ($finished - $started),
@@ -601,6 +634,68 @@ The repository is read-only for you as well: do not modify, stage or commit anyt
 If you cannot write report.md, output the complete report as your final message instead.
 EOF
 }
+
+protocol_prompt() {
+	cat <<EOF
+You are the independent external-protocol reviewer. Review the adapter diff
+from merge base $REVIEW_BASE, including working-tree changes and untracked files.
+The tested head is $(git -C "$REPO" rev-parse HEAD), source fingerprint $FP_START.
+
+Paths in scope:
+$tracked
+$untracked
+
+Vendor reference pages and sections supplied by the controller:
+<protocol-references>
+$PROTOCOL_PAGES
+</protocol-references>
+
+Inspect the actual diff and read the vendor references. For each affected wire
+behavior, ask: would a stock client sending this get the same result as against the vendor?
+Compare request acceptance, including any local validation, with the exact
+target implementation's documented behavior. Compare client-visible status,
+stream events and payload fields where affected. Check each changed wire test
+expectation against its cited vendor section or real-client corpus fixture.
+Mark deviations with their tracking issues and check the explicit degradation
+and strict opt-in policy in $REPO/.kiro/steering/api-standards.md.
+Use the external evidence to establish the expected result. Treat any claim
+that the available evidence cannot establish as unverified.
+
+Keep $REPO read-only. Put scratch output in $RUN_DIR/external-protocol/scratch.
+Write $RUN_DIR/external-protocol/report.md with the reviewed revision,
+client/request and observed behavior, cited sources, deviations, and findings
+with file and line references. Explain any missing evidence. End with the exact
+line VERDICT: APPROVED or VERDICT: REJECTED. Approve only if the in-scope
+compatibility claims and intentional deviations are substantiated.
+EOF
+}
+
+run_protocol_review() {
+	local id=external-protocol report
+	FP_START="$(fingerprint)"
+	mkdir -p "$RUN_DIR/$id/scratch"
+	protocol_prompt >"$RUN_DIR/$id/prompt.md"
+	log "external-protocol review from $REVIEW_BASE on source fingerprint $FP_START; roster source: $ROSTER_SOURCE"
+	run_agent "$id" "$JUDGE" &
+	wait_agents "$id:$!"
+	FP_MID="$(fingerprint)"
+	report="$(collect_report "$id")"
+	if [[ "$FP_START" != "$FP_MID" ]]; then
+		log "external-protocol review source changed during the run"
+	elif [[ "$(cat "$RUN_DIR/$id/exit_code")" == 0 && -n "$report" ]]; then
+		verdict="$(verdict_of "$report")" || verdict=""
+	fi
+	printf 'RUN_DIR=%s\nVERDICT=%s\nREPORT=%s\n' "$RUN_DIR" "${verdict:-NONE}" "$report"
+	case "$verdict" in
+	APPROVED) exit 0 ;;
+	REJECTED) exit 3 ;;
+	*) log "no valid external-protocol verdict"; exit 1 ;;
+	esac
+}
+
+if ((PROTOCOL_ONLY)); then
+	run_protocol_review
+fi
 
 # ---- run ---------------------------------------------------------------------
 log "run dir: $RUN_DIR"

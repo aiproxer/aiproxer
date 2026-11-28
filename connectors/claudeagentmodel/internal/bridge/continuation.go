@@ -156,8 +156,9 @@ func VisiblePrefixDigest(call aipapi.Call) ([32]byte, error) {
 		}
 		out = next
 	}
+	syntheticPrefix := geminiSyntheticToolIDPrefix(call)
 	for _, message := range call.Messages {
-		next, err := chainMessage(out, message)
+		next, err := chainMessage(out, message, syntheticPrefix)
 		if err != nil {
 			return [32]byte{}, err
 		}
@@ -192,8 +193,9 @@ func VisiblePrefixThroughCall(call aipapi.Call, callID string) ([32]byte, bool, 
 		}
 		out = next
 	}
+	syntheticPrefix := geminiSyntheticToolIDPrefix(call)
 	for _, message := range call.Messages[:messageIndex] {
-		next, err := chainMessage(out, message)
+		next, err := chainMessage(out, message, syntheticPrefix)
 		if err != nil {
 			return [32]byte{}, false, err
 		}
@@ -361,7 +363,7 @@ func MatchPendingContinuation(call aipapi.Call, pending *PendingCall, result Too
 	if pending.ItemAuthority {
 		return matchItemPending(call, pending, result)
 	}
-	if IsNameOnlyResult(result) {
+	if IsNameOnlyResult(call, result) {
 		name := strings.TrimSpace(result.Name)
 		if name == "" {
 			name = strings.TrimSpace(result.CallID)
@@ -388,14 +390,29 @@ func MatchPendingContinuation(call aipapi.Call, pending *PendingCall, result Too
 	return matchExactPending(call, pending, result)
 }
 
-// IsNameOnlyResult reports the Gemini wire form: the frontend has no distinct
-// call id, so it sets both the result id and name to the tool name. A missing id
-// with a name is the same form. The connector never treats that name as an
-// opaque native id.
-func IsNameOnlyResult(result ToolResult) bool {
+const syntheticToolIDPrefixExtension = "aip.internal.gemini.synthetic_tool_id_prefix.v1"
+
+func geminiSyntheticToolIDPrefix(call aipapi.Call) string {
+	if call.HasItemAuthority() || call.Invocation.Operation != aipapi.OperationGeminiGenerateContent {
+		return ""
+	}
+	var prefix string
+	if json.Unmarshal(call.Extensions[syntheticToolIDPrefixExtension], &prefix) != nil {
+		return ""
+	}
+	return prefix
+}
+
+// IsNameOnlyResult reports whether the result lacks a provider-issued call ID.
+// The frontend's reserved namespace distinguishes generated IDs from explicit
+// Gemini IDs. Older message producers used the tool name as the result ID.
+func IsNameOnlyResult(call aipapi.Call, result ToolResult) bool {
 	name := strings.TrimSpace(result.Name)
 	if name == "" {
 		return false
+	}
+	if prefix := geminiSyntheticToolIDPrefix(call); prefix != "" {
+		return strings.HasPrefix(result.CallID, prefix)
 	}
 	callID := strings.TrimSpace(result.CallID)
 	return callID == "" || callID == name
@@ -500,12 +517,20 @@ func NameContinuation(call aipapi.Call, name string) (NameProof, ContinuationSha
 		return proof, ContinuationNoCall, nil
 	}
 	last := len(call.Messages) - 1
+	syntheticPrefix := geminiSyntheticToolIDPrefix(call)
+	resultID := ""
 	hasResult := false
 	for _, part := range call.Messages[last].Parts {
 		if part.Kind != aipapi.PartToolResult {
 			continue
 		}
-		if !nameResultMatches(part, name) {
+		if syntheticPrefix != "" && !hasResult {
+			if !strings.HasPrefix(part.ToolCallID, syntheticPrefix) {
+				return proof, ContinuationMixed, nil
+			}
+			resultID = part.ToolCallID
+		}
+		if !nameResultMatches(part, name, resultID) {
 			return proof, ContinuationMixed, nil
 		}
 		hasResult = true
@@ -518,7 +543,7 @@ func NameContinuation(call aipapi.Call, name string) (NameProof, ContinuationSha
 	sawAssistant, sawWrongRole := false, false
 	for mi, message := range call.Messages {
 		for pi, part := range message.Parts {
-			if part.Kind != aipapi.PartJSON || part.ToolCallID != "" || part.ToolName != name {
+			if part.Kind != aipapi.PartJSON || part.ToolCallID != resultID || part.ToolName != name {
 				continue
 			}
 			if message.Role != aipapi.RoleAssistant {
@@ -526,10 +551,10 @@ func NameContinuation(call aipapi.Call, name string) (NameProof, ContinuationSha
 				continue
 			}
 			sawAssistant = true
-			if !cleanNameSuffix(call, mi, pi, name) {
+			if !cleanNameSuffix(call, mi, pi, name, resultID) {
 				continue
 			}
-			candidate, err := nameCallCandidateAt(call, mi, pi, name)
+			candidate, err := nameCallCandidateAt(call, mi, pi, name, syntheticPrefix)
 			if err != nil {
 				return proof, ContinuationMixed, err
 			}
@@ -555,7 +580,7 @@ func NameContinuation(call aipapi.Call, name string) (NameProof, ContinuationSha
 // cleanNameSuffix reports whether the only non-empty content after the selected
 // occurrence is the trailing name result group in the final message. A second
 // call, added user text or any other part makes the occurrence ineligible.
-func cleanNameSuffix(call aipapi.Call, messageIndex, partIndex int, name string) bool {
+func cleanNameSuffix(call aipapi.Call, messageIndex, partIndex int, name, resultID string) bool {
 	last := len(call.Messages) - 1
 	found := false
 	for i := messageIndex; i < len(call.Messages); i++ {
@@ -570,7 +595,7 @@ func cleanNameSuffix(call aipapi.Call, messageIndex, partIndex int, name string)
 					return false
 				}
 			case aipapi.PartToolResult:
-				if i != last || !nameResultMatches(part, name) {
+				if i != last || !nameResultMatches(part, name, resultID) {
 					return false
 				}
 				found = true
@@ -582,7 +607,7 @@ func cleanNameSuffix(call aipapi.Call, messageIndex, partIndex int, name string)
 	return found
 }
 
-func nameCallCandidateAt(call aipapi.Call, messageIndex, partIndex int, name string) (NameProof, error) {
+func nameCallCandidateAt(call aipapi.Call, messageIndex, partIndex int, name, syntheticPrefix string) (NameProof, error) {
 	message := call.Messages[messageIndex]
 	var text strings.Builder
 	for _, before := range message.Parts[:partIndex] {
@@ -600,7 +625,7 @@ func nameCallCandidateAt(call aipapi.Call, messageIndex, partIndex int, name str
 		base = next
 	}
 	for _, previous := range call.Messages[:messageIndex] {
-		next, err := chainMessage(base, previous)
+		next, err := chainMessage(base, previous, syntheticPrefix)
 		if err != nil {
 			return NameProof{}, err
 		}
@@ -642,7 +667,7 @@ func extendPrefixWithSeparateText(prefix [32]byte, text, callID, name string, ar
 	out := prefix
 	if text != "" {
 		var err error
-		out, err = chainMessage(out, aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart(text)}})
+		out, err = chainMessage(out, aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart(text)}}, "")
 		if err != nil {
 			return [32]byte{}, err
 		}
@@ -655,10 +680,10 @@ func PrefixesEqual(a, b [32]byte) bool {
 	return subtle.ConstantTimeCompare(a[:], b[:]) == 1
 }
 
-func writeWholeMessage(h hash.Hash, message aipapi.Message) error {
+func writeWholeMessage(h hash.Hash, message aipapi.Message, syntheticPrefix string) error {
 	writeDigestField(h, "message")
 	writeDigestField(h, string(message.Role))
-	return writeParts(h, message.Parts)
+	return writeParts(h, message.Parts, syntheticPrefix)
 }
 
 // writeItemFields writes one item's canonical fields. It is shared by the flat
@@ -711,7 +736,7 @@ func chainInstruction(prefix [32]byte, message aipapi.Message) ([32]byte, error)
 	h.Write(prefix[:])
 	writeDigestField(h, "instruction")
 	writeDigestField(h, string(message.Role))
-	if err := writeParts(h, message.Parts); err != nil {
+	if err := writeParts(h, message.Parts, ""); err != nil {
 		return [32]byte{}, err
 	}
 	var out [32]byte
@@ -719,10 +744,10 @@ func chainInstruction(prefix [32]byte, message aipapi.Message) ([32]byte, error)
 	return out, nil
 }
 
-func chainMessage(prefix [32]byte, message aipapi.Message) ([32]byte, error) {
+func chainMessage(prefix [32]byte, message aipapi.Message, syntheticPrefix string) ([32]byte, error) {
 	h := sha256.New()
 	h.Write(prefix[:])
-	if err := writeWholeMessage(h, message); err != nil {
+	if err := writeWholeMessage(h, message, syntheticPrefix); err != nil {
 		return [32]byte{}, err
 	}
 	var out [32]byte
@@ -765,7 +790,7 @@ func chainToolCall(prefix [32]byte, callID, name string, args []byte) ([32]byte,
 // writeParts canonicalizes one message's content: consecutive text parts are one
 // visible text run (so Chat's single string and Anthropic's text blocks hash
 // equally), and every tool call or result keeps its exact ordered position.
-func writeParts(h hash.Hash, parts []aipapi.Part) error {
+func writeParts(h hash.Hash, parts []aipapi.Part, syntheticPrefix string) error {
 	var text strings.Builder
 	flush := func() {
 		if text.Len() == 0 {
@@ -782,12 +807,12 @@ func writeParts(h hash.Hash, parts []aipapi.Part) error {
 		case aipapi.PartJSON:
 			flush()
 			callID, name, args := ToolCallFields(part)
-			if err := writeToolCall(h, callID, name, args); err != nil {
+			if err := writeToolCall(h, digestToolID(h, callID, syntheticPrefix), name, args); err != nil {
 				return err
 			}
 		case aipapi.PartToolResult:
 			flush()
-			if err := writeResult(h, part.ToolCallID, part.Text, part.Content); err != nil {
+			if err := writeResult(h, digestToolID(h, part.ToolCallID, syntheticPrefix), part.Text, part.Content); err != nil {
 				return err
 			}
 		default:
@@ -798,6 +823,15 @@ func writeParts(h hash.Hash, parts []aipapi.Part) error {
 	}
 	flush()
 	return nil
+}
+
+// Hash the same synthesized pairing if later explicit IDs force a new namespace.
+func digestToolID(h hash.Hash, id, syntheticPrefix string) string {
+	if ordinal, ok := strings.CutPrefix(id, syntheticPrefix); syntheticPrefix != "" && ok {
+		writeDigestField(h, "gemini synthetic tool identity")
+		return ordinal
+	}
+	return id
 }
 
 // writeResult hashes one tool result's identity and exact content. A Chat JSON
@@ -1008,8 +1042,9 @@ func VisiblePrefixCallThenText(call aipapi.Call, callID string) ([32]byte, bool,
 		}
 		out = next
 	}
+	syntheticPrefix := geminiSyntheticToolIDPrefix(call)
 	for _, message := range call.Messages[:messageIndex] {
-		next, err := chainMessage(out, message)
+		next, err := chainMessage(out, message, syntheticPrefix)
 		if err != nil {
 			return [32]byte{}, false, err
 		}
@@ -1269,7 +1304,10 @@ func ToolCallFields(part aipapi.Part) (callID, name string, args json.RawMessage
 	return callID, wire.Name, wire.Arguments
 }
 
-func nameResultMatches(part aipapi.Part, name string) bool {
+func nameResultMatches(part aipapi.Part, name, resultID string) bool {
+	if resultID != "" {
+		return part.ToolCallID == resultID && part.ToolName == name
+	}
 	if part.ToolCallID == name {
 		return part.ToolName == "" || part.ToolName == name
 	}

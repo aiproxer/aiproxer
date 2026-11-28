@@ -130,11 +130,18 @@ $guardJobs = @(
 if ($env:AIP_SKIP_LINT -ne "1") {
     $guardJobs += @{ Label = "lint"; Command = @("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "$PSScriptRoot/lint-all-modules.ps1", "-Changed") }
 }
+$policy = '^TestCrashSafetyPolicy$'
+$tests = & go -C $RepositoryRoot test @testPackageFlags -list $policy ./internal/archtest
+if ($LASTEXITCODE -ne 0 -or $tests -notcontains 'TestCrashSafetyPolicy') {
+    throw "Crash safety policy test is required"
+}
 if ($env:AIP_SKIP_ARCHTEST -ne "1") {
     # Match the test-unit flags (make GO_TEST_FLAGS) so the standalone
     # quality-checks archtest run shares Go's build/test cache with
     # subsequent `make test`/`make qa` executions (see #291).
     $guardJobs += @{ Label = "archtest"; Command = @("go", "test", "-parallel=$script:TestParallel", "-timeout=10m") + $testPackageFlags + @("./internal/archtest/...") }
+} else {
+    $guardJobs += @{ Label = "crash-safety"; Command = @("go", "test", "-run", $policy) + $testPackageFlags + @("./internal/archtest") }
 }
 $runnerBinary = Get-TaskRunnerBinary
 $sessionState = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault()

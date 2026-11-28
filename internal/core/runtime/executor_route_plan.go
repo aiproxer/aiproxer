@@ -87,12 +87,26 @@ type routePlanState struct {
 
 // prepareRouteSelector applies this Executor's routing configuration.
 // Callers keep model-resolver selection and error wrapping.
-func (e *Executor) prepareRouteSelector(selector string, resolver routing.NativeModelResolver) (*routing.Selector, error) {
-	return routing.PrepareSelector(selector, e.SelectorAliases, e.DefaultBackend,
+func (e *Executor) prepareRouteSelector(ctx context.Context, selector string, resolver routing.NativeModelResolver) (*routing.Selector, error) {
+	return routing.PrepareSelector(selector, e.routeAliases(ctx), e.DefaultBackend,
 		e.BackendExecutionResolver, e.ExecutionCompositionPolicy, resolver)
 }
 
+func (e *Executor) routeAliases(ctx context.Context) *routing.AliasResolver {
+	if routing.RouteOriginFromContext(ctx) == routing.RouteOriginNamedModel {
+		return nil
+	}
+	return e.SelectorAliases
+}
+
 func (e *Executor) buildRoutePlan(ctx context.Context, prep *preparedRequest) (*routePlanState, error) {
+	var fallback routing.ModelFallback
+	if routing.RouteOriginFromContext(ctx).IsDefaultRoute() {
+		fallback, _ = routing.ModelFallbackFromContext(ctx)
+	}
+	if fallback.Reject {
+		return nil, &routing.ModelNotFoundError{Model: fallback.Requested, Reason: fallback.Reason}
+	}
 	var sel *routing.Selector
 	var requestSize routing.RequestSizeEstimate
 	var failoverReq capabilities.FailoverRequirementSet
@@ -115,7 +129,7 @@ func (e *Executor) buildRoutePlan(ctx context.Context, prep *preparedRequest) (*
 				selModel = wp.turnFacts.Route.ClientModel
 			}
 			sel, err = e.prepareRouteSelector(
-				selModel,
+				ctx, selModel,
 				wireRouteModelResolver(ctx),
 			)
 			if err != nil {
@@ -131,7 +145,7 @@ func (e *Executor) buildRoutePlan(ctx context.Context, prep *preparedRequest) (*
 		e.noteSelectorAuthority(ctx, prep.identity.traceID, prep.identity.routeAuth)
 		var err error
 		sel, err = e.prepareRouteSelector(
-			prep.call.Route.Selector,
+			ctx, prep.call.Route.Selector,
 			prep.nativeResolver,
 		)
 		if err != nil {
@@ -148,9 +162,12 @@ func (e *Executor) buildRoutePlan(ctx context.Context, prep *preparedRequest) (*
 		recvViewsOK = prep.recvViewsOK
 	}
 
-	affinityKey, affinityKeyOK, err := e.resolveAffinityKey(sel, recvViews, recvViewsOK)
+	affinityKey, resumeAffinityKey, affinityKeyOK, err := e.planAffinity(sel, recvViews, recvViewsOK)
 	if err != nil {
 		return nil, fmt.Errorf("executor: affinity identity: %w", err)
+	}
+	if sel != nil && sel.Affinity == routing.AffinitySession && !affinityKeyOK {
+		e.noteRouteDecision(ctx, prep.traceID, "affinity_degraded", "no_usable_session_hint")
 	}
 	interleaved, err := e.loadInterleavedState(ctx, aLegID)
 	if err != nil {
@@ -167,22 +184,24 @@ func (e *Executor) buildRoutePlan(ctx context.Context, prep *preparedRequest) (*
 	excluded := map[string]struct{}{}
 	rng := e.rng()
 	progress := newRecoveryController(recoveryControllerInput{
-		e:              e,
-		affinityStore:  e.AffinityStore,
-		log:            e.Log,
-		streamRecovery: e.StreamRecovery,
-		opener:         newReplacementOpener(e, prep.bus, prep.aScope),
-		budget:         budget,
-		ttft:           ttft,
-		sel:            sel,
-		requestSize:    requestSize,
-		session:        sessionState,
-		excluded:       excluded,
-		rng:            rng,
-		affinityKey:    affinityKey,
-		affinitySet:    affinityKeyOK,
-		interleaved:    interleaved,
+		e:                 e,
+		affinityStore:     e.AffinityStore,
+		log:               e.Log,
+		streamRecovery:    e.StreamRecovery,
+		opener:            newReplacementOpener(e, prep.bus, prep.aScope),
+		budget:            budget,
+		ttft:              ttft,
+		sel:               sel,
+		requestSize:       requestSize,
+		session:           sessionState,
+		excluded:          excluded,
+		rng:               rng,
+		affinityKey:       affinityKey,
+		resumeAffinityKey: resumeAffinityKey,
+		affinitySet:       affinityKeyOK,
+		interleaved:       interleaved,
 	})
+	progress.modelFallback = fallback
 	rf := routeFacts{
 		sel:         sel,
 		requestSize: requestSize,

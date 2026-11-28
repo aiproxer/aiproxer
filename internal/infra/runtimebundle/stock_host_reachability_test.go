@@ -296,9 +296,9 @@ plugins:
 			LogWriter:       io.Discard,
 			HandlerComposer: stdhttp.ComposeStandardHTTP,
 			RegistrySetup: func(reg *pluginreg.Registry) error {
-				return reg.WrapLifecycleBackend("custom-openai-legacy-compatible", func(orig pluginreg.LifecycleBackendFactory) pluginreg.LifecycleBackendFactory {
-					return func(instanceID string, n yaml.Node, upstreamHTTP *http.Client, deps pluginreg.BackendFactoryDeps) (pluginreg.BackendBuildResult, error) {
-						res, err := orig(instanceID, n, upstreamHTTP, deps)
+				return reg.WrapLifecycleBackend("custom-openai-legacy-compatible", func(orig pluginreg.ContextLifecycleBackendFactory) pluginreg.ContextLifecycleBackendFactory {
+					return func(ctx context.Context, instanceID string, n yaml.Node, upstreamHTTP *http.Client, deps pluginreg.BackendFactoryDeps) (pluginreg.BackendBuildResult, error) {
+						res, err := orig(ctx, instanceID, n, upstreamHTTP, deps)
 						if err != nil {
 							return pluginreg.BackendBuildResult{}, err
 						}
@@ -578,9 +578,9 @@ plugins:
 		LogWriter:       io.Discard,
 		HandlerComposer: stdhttp.ComposeStandardHTTP,
 		RegistrySetup: func(reg *pluginreg.Registry) error {
-			return reg.WrapLifecycleBackend("custom-openai-legacy-compatible", func(orig pluginreg.LifecycleBackendFactory) pluginreg.LifecycleBackendFactory {
-				return func(instanceID string, n yaml.Node, upstreamHTTP *http.Client, deps pluginreg.BackendFactoryDeps) (pluginreg.BackendBuildResult, error) {
-					res, err := orig(instanceID, n, upstreamHTTP, deps)
+			return reg.WrapLifecycleBackend("custom-openai-legacy-compatible", func(orig pluginreg.ContextLifecycleBackendFactory) pluginreg.ContextLifecycleBackendFactory {
+				return func(ctx context.Context, instanceID string, n yaml.Node, upstreamHTTP *http.Client, deps pluginreg.BackendFactoryDeps) (pluginreg.BackendBuildResult, error) {
+					res, err := orig(ctx, instanceID, n, upstreamHTTP, deps)
 					if err != nil {
 						return pluginreg.BackendBuildResult{}, err
 					}
@@ -720,9 +720,9 @@ plugins:
 		LogWriter:       io.Discard,
 		HandlerComposer: stdhttp.ComposeStandardHTTP,
 		RegistrySetup: func(reg *pluginreg.Registry) error {
-			return reg.WrapLifecycleBackend("custom-openai-legacy-compatible", func(orig pluginreg.LifecycleBackendFactory) pluginreg.LifecycleBackendFactory {
-				return func(instanceID string, n yaml.Node, upstreamHTTP *http.Client, deps pluginreg.BackendFactoryDeps) (pluginreg.BackendBuildResult, error) {
-					res, err := orig(instanceID, n, upstreamHTTP, deps)
+			return reg.WrapLifecycleBackend("custom-openai-legacy-compatible", func(orig pluginreg.ContextLifecycleBackendFactory) pluginreg.ContextLifecycleBackendFactory {
+				return func(ctx context.Context, instanceID string, n yaml.Node, upstreamHTTP *http.Client, deps pluginreg.BackendFactoryDeps) (pluginreg.BackendBuildResult, error) {
+					res, err := orig(ctx, instanceID, n, upstreamHTTP, deps)
 					if err != nil {
 						return pluginreg.BackendBuildResult{}, err
 					}
@@ -858,9 +858,9 @@ plugins:
 		LogWriter:       io.Discard,
 		HandlerComposer: stdhttp.ComposeStandardHTTP,
 		RegistrySetup: func(reg *pluginreg.Registry) error {
-			return reg.WrapLifecycleBackend("custom-openai-legacy-compatible", func(orig pluginreg.LifecycleBackendFactory) pluginreg.LifecycleBackendFactory {
-				return func(instanceID string, n yaml.Node, upstreamHTTP *http.Client, deps pluginreg.BackendFactoryDeps) (pluginreg.BackendBuildResult, error) {
-					res, err := orig(instanceID, n, upstreamHTTP, deps)
+			return reg.WrapLifecycleBackend("custom-openai-legacy-compatible", func(orig pluginreg.ContextLifecycleBackendFactory) pluginreg.ContextLifecycleBackendFactory {
+				return func(ctx context.Context, instanceID string, n yaml.Node, upstreamHTTP *http.Client, deps pluginreg.BackendFactoryDeps) (pluginreg.BackendBuildResult, error) {
+					res, err := orig(ctx, instanceID, n, upstreamHTTP, deps)
 					if err != nil {
 						return pluginreg.BackendBuildResult{}, err
 					}
@@ -1017,9 +1017,9 @@ plugins:
 		LogWriter:       io.Discard,
 		HandlerComposer: stdhttp.ComposeStandardHTTP,
 		RegistrySetup: func(reg *pluginreg.Registry) error {
-			return reg.WrapLifecycleBackend("custom-openai-legacy-compatible", func(orig pluginreg.LifecycleBackendFactory) pluginreg.LifecycleBackendFactory {
-				return func(instanceID string, n yaml.Node, upstreamHTTP *http.Client, deps pluginreg.BackendFactoryDeps) (pluginreg.BackendBuildResult, error) {
-					res, err := orig(instanceID, n, upstreamHTTP, deps)
+			return reg.WrapLifecycleBackend("custom-openai-legacy-compatible", func(orig pluginreg.ContextLifecycleBackendFactory) pluginreg.ContextLifecycleBackendFactory {
+				return func(ctx context.Context, instanceID string, n yaml.Node, upstreamHTTP *http.Client, deps pluginreg.BackendFactoryDeps) (pluginreg.BackendBuildResult, error) {
+					res, err := orig(ctx, instanceID, n, upstreamHTTP, deps)
 					if err != nil {
 						return pluginreg.BackendBuildResult{}, err
 					}
@@ -1363,9 +1363,9 @@ plugins:
 		LogWriter:       io.Discard,
 		HandlerComposer: stdhttp.ComposeStandardHTTP,
 		RegistrySetup: func(reg *pluginreg.Registry) error {
-			return reg.WrapLifecycleBackend("custom-openai-legacy-compatible", func(orig pluginreg.LifecycleBackendFactory) pluginreg.LifecycleBackendFactory {
-				return func(instanceID string, n yaml.Node, upstreamHTTP *http.Client, deps pluginreg.BackendFactoryDeps) (pluginreg.BackendBuildResult, error) {
-					res, err := orig(instanceID, n, upstreamHTTP, deps)
+			return reg.WrapLifecycleBackend("custom-openai-legacy-compatible", func(orig pluginreg.ContextLifecycleBackendFactory) pluginreg.ContextLifecycleBackendFactory {
+				return func(ctx context.Context, instanceID string, n yaml.Node, upstreamHTTP *http.Client, deps pluginreg.BackendFactoryDeps) (pluginreg.BackendBuildResult, error) {
+					res, err := orig(ctx, instanceID, n, upstreamHTTP, deps)
 					if err != nil {
 						return pluginreg.BackendBuildResult{}, err
 					}
@@ -1630,9 +1630,9 @@ plugins:
 				return err
 			}
 
-			return reg.WrapLifecycleBackend("custom-openai-legacy-compatible", func(orig pluginreg.LifecycleBackendFactory) pluginreg.LifecycleBackendFactory {
-				return func(instanceID string, n yaml.Node, upstreamHTTP *http.Client, deps pluginreg.BackendFactoryDeps) (pluginreg.BackendBuildResult, error) {
-					res, err := orig(instanceID, n, upstreamHTTP, deps)
+			return reg.WrapLifecycleBackend("custom-openai-legacy-compatible", func(orig pluginreg.ContextLifecycleBackendFactory) pluginreg.ContextLifecycleBackendFactory {
+				return func(ctx context.Context, instanceID string, n yaml.Node, upstreamHTTP *http.Client, deps pluginreg.BackendFactoryDeps) (pluginreg.BackendBuildResult, error) {
+					res, err := orig(ctx, instanceID, n, upstreamHTTP, deps)
 					if err != nil {
 						return pluginreg.BackendBuildResult{}, err
 					}
@@ -1901,9 +1901,9 @@ plugins:
 		LogWriter:       io.Discard,
 		HandlerComposer: stdhttp.ComposeStandardHTTP,
 		RegistrySetup: func(reg *pluginreg.Registry) error {
-			return reg.WrapLifecycleBackend("custom-openai-legacy-compatible", func(orig pluginreg.LifecycleBackendFactory) pluginreg.LifecycleBackendFactory {
-				return func(instanceID string, n yaml.Node, upstreamHTTP *http.Client, deps pluginreg.BackendFactoryDeps) (pluginreg.BackendBuildResult, error) {
-					res, err := orig(instanceID, n, upstreamHTTP, deps)
+			return reg.WrapLifecycleBackend("custom-openai-legacy-compatible", func(orig pluginreg.ContextLifecycleBackendFactory) pluginreg.ContextLifecycleBackendFactory {
+				return func(ctx context.Context, instanceID string, n yaml.Node, upstreamHTTP *http.Client, deps pluginreg.BackendFactoryDeps) (pluginreg.BackendBuildResult, error) {
+					res, err := orig(ctx, instanceID, n, upstreamHTTP, deps)
 					if err != nil {
 						return pluginreg.BackendBuildResult{}, err
 					}
@@ -2186,9 +2186,9 @@ plugins:
 			LogWriter:       io.Discard,
 			HandlerComposer: stdhttp.ComposeStandardHTTP,
 			RegistrySetup: func(reg *pluginreg.Registry) error {
-				return reg.WrapLifecycleBackend("custom-openai-responses-compatible", func(orig pluginreg.LifecycleBackendFactory) pluginreg.LifecycleBackendFactory {
-					return func(instanceID string, n yaml.Node, upstreamHTTP *http.Client, deps pluginreg.BackendFactoryDeps) (pluginreg.BackendBuildResult, error) {
-						res, err := orig(instanceID, n, upstreamHTTP, deps)
+				return reg.WrapLifecycleBackend("custom-openai-responses-compatible", func(orig pluginreg.ContextLifecycleBackendFactory) pluginreg.ContextLifecycleBackendFactory {
+					return func(ctx context.Context, instanceID string, n yaml.Node, upstreamHTTP *http.Client, deps pluginreg.BackendFactoryDeps) (pluginreg.BackendBuildResult, error) {
+						res, err := orig(ctx, instanceID, n, upstreamHTTP, deps)
 						if err != nil {
 							return pluginreg.BackendBuildResult{}, err
 						}
@@ -2385,12 +2385,9 @@ plugins:
 	testDeclineParity("content part assistant_ref", fmt.Sprintf(`{"model":"gpt-4o","stream":true,"store":false,"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"hello %s","assistant_ref":"msg_123"}]}]}`, padding))
 }
 
-// TestStockHost_OpenAIResponses_WireReachability_AndDeclineParity verifies that with a normal
-// BuildHost configured with the actual openai-responses frontend and actual compatible responses backend,
-// a fresh streaming request above threshold executes over the wire fast-path (OpenWire=1, Open=0)
-// delivering real downstream SSE without {"status":"ok"}, and a resumed session declines precommit
-// to canonical execution with exact parity against a feature-off canonical oracle host.
-func TestStockHost_OpenAIResponses_WireReachability_AndDeclineParity(t *testing.T) {
+// TestStockHost_OpenAIResponses_StoredCreateUsesCanonicalPath proves that the standard local principal can retain
+// responses even when large-payload wire execution is enabled.
+func TestStockHost_OpenAIResponses_StoredCreateUsesCanonicalPath(t *testing.T) {
 	t.Parallel()
 
 	var (
@@ -2485,9 +2482,9 @@ plugins:
 			LogWriter:       io.Discard,
 			HandlerComposer: stdhttp.ComposeStandardHTTP,
 			RegistrySetup: func(reg *pluginreg.Registry) error {
-				return reg.WrapLifecycleBackend("custom-openai-responses-compatible", func(orig pluginreg.LifecycleBackendFactory) pluginreg.LifecycleBackendFactory {
-					return func(instanceID string, n yaml.Node, upstreamHTTP *http.Client, deps pluginreg.BackendFactoryDeps) (pluginreg.BackendBuildResult, error) {
-						res, err := orig(instanceID, n, upstreamHTTP, deps)
+				return reg.WrapLifecycleBackend("custom-openai-responses-compatible", func(orig pluginreg.ContextLifecycleBackendFactory) pluginreg.ContextLifecycleBackendFactory {
+					return func(ctx context.Context, instanceID string, n yaml.Node, upstreamHTTP *http.Client, deps pluginreg.BackendFactoryDeps) (pluginreg.BackendBuildResult, error) {
+						res, err := orig(ctx, instanceID, n, upstreamHTTP, deps)
 						if err != nil {
 							return pluginreg.BackendBuildResult{}, err
 						}
@@ -2535,7 +2532,7 @@ plugins:
 		return s
 	}
 
-	// 1. Positive: Fresh stream plain text above threshold -> OpenWire=1, Open=0
+	// A fresh request above the wire threshold still needs canonical storage.
 	{
 		wireBefore := openWireCalls.Load()
 		canonBefore := openCanonicalCalls.Load()
@@ -2550,11 +2547,12 @@ plugins:
 		if recOn.Code != http.StatusOK {
 			t.Fatalf("request failed with HTTP %d: %s", recOn.Code, recOn.Body.String())
 		}
-		require.Equal(t, wireBefore+1, openWireCalls.Load(), "wire fast-path must be invoked for valid plain text openai-responses create")
-		require.Equal(t, canonBefore, openCanonicalCalls.Load(), "canonical Open must not be called")
-		require.Nil(t, capturedCanonicalCall.Load(), "no canonical call materialization for wire fast-path")
+		require.Equal(t, wireBefore, openWireCalls.Load(), "stored response requires canonical execution")
+		require.Equal(t, canonBefore+1, openCanonicalCalls.Load(), "canonical execution must send the request")
+		require.NotNil(t, capturedCanonicalCall.Load())
 		require.Contains(t, recOn.Body.String(), "response.created")
 		require.Contains(t, recOn.Body.String(), "hello-openai-responses-upstream")
+		require.Contains(t, recOn.Body.String(), `"store":true`)
 		require.Contains(t, recOn.Body.String(), "response.completed")
 		require.Contains(t, recOn.Body.String(), "data: [DONE]")
 		require.NotContains(t, recOn.Body.String(), `{"status":"ok"}`)
@@ -2566,14 +2564,14 @@ plugins:
 		recOff := httptest.NewRecorder()
 		hostOff.HTTPHandler().ServeHTTP(recOff, reqOff)
 
-		require.Equal(t, wireBefore+1, openWireCalls.Load(), "hostOff must not call wire fast-path")
-		require.Equal(t, canonBefore+1, openCanonicalCalls.Load(), "hostOff must call canonical Open")
+		require.Equal(t, wireBefore, openWireCalls.Load(), "hostOff must not call wire fast-path")
+		require.Equal(t, canonBefore+2, openCanonicalCalls.Load(), "hostOff must call canonical Open")
 		require.Contains(t, recOff.Body.String(), "response.completed")
 		require.Contains(t, recOff.Body.String(), "data: [DONE]")
 		require.Equal(t, normalizeBody(recOff.Body.String()), normalizeBody(recOn.Body.String()), "plain response must match canonical oracle")
 	}
 
-	// 1b. Positive with options: temperature, top_p, max_output_tokens -> must match canonical oracle
+	// Sampling options preserve canonical response parity.
 	{
 		wireBefore := openWireCalls.Load()
 		canonBefore := openCanonicalCalls.Load()
@@ -2585,8 +2583,8 @@ plugins:
 		recOn := httptest.NewRecorder()
 		host.HTTPHandler().ServeHTTP(recOn, reqOn)
 
-		require.Equal(t, wireBefore+1, openWireCalls.Load(), "wire fast-path must be invoked for options-carrying request")
-		require.Equal(t, canonBefore, openCanonicalCalls.Load(), "canonical Open must not be called")
+		require.Equal(t, wireBefore, openWireCalls.Load(), "the wire path cannot retain a response")
+		require.Equal(t, canonBefore+1, openCanonicalCalls.Load(), "canonical execution must send the request")
 		require.Contains(t, recOn.Body.String(), "response.completed")
 		require.Contains(t, recOn.Body.String(), "data: [DONE]")
 
@@ -2596,14 +2594,14 @@ plugins:
 		recOff := httptest.NewRecorder()
 		hostOff.HTTPHandler().ServeHTTP(recOff, reqOff)
 
-		require.Equal(t, wireBefore+1, openWireCalls.Load(), "hostOff must not call wire fast-path")
-		require.Equal(t, canonBefore+1, openCanonicalCalls.Load(), "hostOff must call canonical Open")
+		require.Equal(t, wireBefore, openWireCalls.Load(), "hostOff must not call wire fast-path")
+		require.Equal(t, canonBefore+2, openCanonicalCalls.Load(), "hostOff must call canonical Open")
 		require.Contains(t, recOff.Body.String(), "response.completed")
 		require.Contains(t, recOff.Body.String(), "data: [DONE]")
 		require.Equal(t, normalizeBody(recOff.Body.String()), normalizeBody(recOn.Body.String()), "options response must match canonical oracle")
 	}
 
-	// 1c. Positive with model alias / rewrite: client selector != backend native
+	// The client model and upstream model stay distinct.
 	{
 		wireBefore := openWireCalls.Load()
 		canonBefore := openCanonicalCalls.Load()
@@ -2616,10 +2614,10 @@ plugins:
 		host.HTTPHandler().ServeHTTP(recOn, reqOn)
 
 		if recOn.Code != http.StatusOK {
-			t.Fatalf("alias wire request failed with HTTP %d: %s", recOn.Code, recOn.Body.String())
+			t.Fatalf("alias request failed with HTTP %d: %s", recOn.Code, recOn.Body.String())
 		}
-		require.Equal(t, wireBefore+1, openWireCalls.Load(), "alias request must invoke wire fast-path")
-		require.Equal(t, canonBefore, openCanonicalCalls.Load(), "alias wire request must not invoke canonical Open")
+		require.Equal(t, wireBefore, openWireCalls.Load(), "the aliased response still needs canonical storage")
+		require.Equal(t, canonBefore+1, openCanonicalCalls.Load(), "canonical execution must send the aliased request")
 		require.NotNil(t, lastUpstreamBody.Load(), "upstream must receive request body")
 		require.Contains(t, *lastUpstreamBody.Load(), `"model":"gpt-4o"`, "backend body model must be rewritten to candidate model")
 		require.NotContains(t, *lastUpstreamBody.Load(), clientModel, "backend body must not contain original client alias")
@@ -2634,8 +2632,8 @@ plugins:
 		recOff := httptest.NewRecorder()
 		hostOff.HTTPHandler().ServeHTTP(recOff, reqOff)
 
-		require.Equal(t, wireBefore+1, openWireCalls.Load(), "hostOff must not increment OpenWire")
-		require.Equal(t, canonBefore+1, openCanonicalCalls.Load(), "hostOff must increment canonical Open")
+		require.Equal(t, wireBefore, openWireCalls.Load(), "hostOff must not increment OpenWire")
+		require.Equal(t, canonBefore+2, openCanonicalCalls.Load(), "hostOff must increment canonical Open")
 		require.NotNil(t, lastUpstreamBody.Load(), "upstream must receive request body on hostOff")
 		require.Contains(t, *lastUpstreamBody.Load(), `"model":"gpt-4o"`, "canonical backend body model must be rewritten to candidate model")
 		require.NotContains(t, *lastUpstreamBody.Load(), clientModel, "canonical backend body must not contain original client alias")
@@ -2852,9 +2850,9 @@ plugins:
 		LogWriter:       io.Discard,
 		HandlerComposer: stdhttp.ComposeStandardHTTP,
 		RegistrySetup: func(reg *pluginreg.Registry) error {
-			return reg.WrapLifecycleBackend("custom-openai-responses-compatible", func(orig pluginreg.LifecycleBackendFactory) pluginreg.LifecycleBackendFactory {
-				return func(instanceID string, n yaml.Node, upstreamHTTP *http.Client, deps pluginreg.BackendFactoryDeps) (pluginreg.BackendBuildResult, error) {
-					res, err := orig(instanceID, n, upstreamHTTP, deps)
+			return reg.WrapLifecycleBackend("custom-openai-responses-compatible", func(orig pluginreg.ContextLifecycleBackendFactory) pluginreg.ContextLifecycleBackendFactory {
+				return func(ctx context.Context, instanceID string, n yaml.Node, upstreamHTTP *http.Client, deps pluginreg.BackendFactoryDeps) (pluginreg.BackendBuildResult, error) {
+					res, err := orig(ctx, instanceID, n, upstreamHTTP, deps)
 					if err != nil {
 						return pluginreg.BackendBuildResult{}, err
 					}

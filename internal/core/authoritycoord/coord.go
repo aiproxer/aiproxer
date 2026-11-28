@@ -29,8 +29,9 @@ const (
 // Compensator releases a prior successful admit hold.
 type Compensator func(ctx context.Context) error
 
-// StackEntry records one successful reservation for reverse compensation.
+// StackEntry records one successful hold for reverse compensation.
 type StackEntry struct {
+	IsLease     bool
 	ProviderID  string
 	Handle      string
 	Reservation authority.Reservation
@@ -93,6 +94,7 @@ func (s *CompensationStack) Handles() []string {
 
 // CompensateFailed is recorded when reverse compensation fails (do not pretend released).
 type CompensateFailed struct {
+	IsLease    bool
 	ProviderID string
 	Handle     string
 	Err        error
@@ -118,6 +120,7 @@ func (s *CompensationStack) ReverseCompensate(parent context.Context, timeout ti
 		cancel()
 		if err != nil {
 			failed = append(failed, CompensateFailed{
+				IsLease:    e.IsLease,
 				ProviderID: e.ProviderID,
 				Handle:     e.Handle,
 				Err:        err,

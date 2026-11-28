@@ -15,18 +15,12 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
-// churnInclusive is an OpenAI/Bedrock-style inclusive-input rewrite leg: the
-// input total already contains the rewritten prefix, so the write fraction is
-// write/(input+read).
 func churnInclusive() usage.Event {
-	return usage.Event{InputTokens: 10000, CacheReadTokens: 0, CacheWriteTokens: 8000}
+	return usage.Event{InputTokens: 10000, CacheWriteTokens: 8000}
 }
 
-// churnExclusive is an Anthropic-style exclusive-input rewrite leg: input
-// excludes cache quantities, so the same rewrite presents a write fraction
-// above one. Both conventions must trip the detector identically.
 func churnExclusive() usage.Event {
-	return usage.Event{InputTokens: 2000, CacheReadTokens: 0, CacheWriteTokens: 8000}
+	return usage.Event{InputTokens: 2000, CacheWriteTokens: 8000, InputTokensExcludeCacheRead: true, InputTokensExcludeCacheWrite: true}
 }
 
 func healthyLeg() usage.Event { return usage.Event{InputTokens: 8000, CacheReadTokens: 8000} }
@@ -51,7 +45,7 @@ func TestPromptCacheWriteChurn_StateMachine(t *testing.T) {
 		{"no-cache cold silent", []usage.Event{coldNoCache, coldNoCache, coldNoCache, coldNoCache}, 0},
 		{"healthy resets", []usage.Event{inclusive, inclusive, healthy, inclusive, inclusive}, 0},
 		{"middle resets", []usage.Event{inclusive, inclusive, middle, inclusive, inclusive}, 0},
-		{"heavy write with warm cache reads resets", []usage.Event{inclusive, inclusive, {InputTokens: 10000, CacheReadTokens: 3000, CacheWriteTokens: 8000}, inclusive, inclusive}, 0},
+		{"heavy write with warm cache reads resets", []usage.Event{inclusive, inclusive, {InputTokens: 10000, CacheReadTokens: 3000, CacheWriteTokens: 7000}, inclusive, inclusive}, 0},
 		{"latched churn does not re-fire without recovery", []usage.Event{inclusive, inclusive, inclusive, middle, inclusive, inclusive, inclusive}, 1},
 		{"cold without write resets", []usage.Event{inclusive, inclusive, coldNoCache, inclusive, inclusive}, 0},
 		{"small ignored", []usage.Event{small, small, small}, 0},
@@ -168,7 +162,7 @@ func TestPromptCacheWriteChurn_Concurrent(t *testing.T) {
 	for key := range 8 {
 		wg.Go(func() {
 			ev := usage.Event{SessionID: fmt.Sprint(key), BackendID: "backend", Model: "model", BLegID: "first", AttemptSeq: 1, InputTokens: 10000, CacheWriteTokens: 8000}
-			if d.OnUsage(context.Background(), ev) != nil {
+			if d.OnUsage(context.Background(), reportedCacheUsage(ev)) != nil {
 				errors.Add(1)
 			}
 			for i := range 2 {
@@ -176,7 +170,7 @@ func TestPromptCacheWriteChurn_Concurrent(t *testing.T) {
 				var same sync.WaitGroup
 				for range 8 {
 					same.Go(func() {
-						if d.OnUsage(context.Background(), ev) != nil {
+						if d.OnUsage(context.Background(), reportedCacheUsage(ev)) != nil {
 							errors.Add(1)
 						}
 					})
@@ -260,7 +254,7 @@ func TestPromptCacheWriteChurn_ModelLabelBoundedCardinality(t *testing.T) {
 
 func observeChurn(t *testing.T, d *PromptCacheWriteChurn, ev usage.Event) {
 	t.Helper()
-	if err := d.OnUsage(t.Context(), ev); err != nil {
+	if err := d.OnUsage(t.Context(), reportedCacheUsage(ev)); err != nil {
 		t.Fatal(err)
 	}
 }

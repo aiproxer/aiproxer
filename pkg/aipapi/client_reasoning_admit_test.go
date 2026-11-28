@@ -111,6 +111,18 @@ func TestAdmitCandidate_AttemptPolicy(t *testing.T) {
 		}
 	})
 
+	t.Run("unrelated frozen extension survives reasoning waive", func(t *testing.T) {
+		t.Parallel()
+		req := aipapi.DeriveProtocolRequirements(call)
+		req.ExtensionTypes = append(req.ExtensionTypes, aipapi.AutomaticCacheControlRequirement())
+		result := aipapi.AdmitCandidate(aipapi.CandidateAdmissionInput{
+			Call: call, BackendCaps: profileCandidateCaps(), FrozenRequirements: &req, AttemptPolicy: aipapi.AttemptLogSkip,
+		})
+		if result.Kind != aipapi.NegotiationReject {
+			t.Fatalf("reasoning downgrade waived frozen cache obligation: %+v", result)
+		}
+	})
+
 	t.Run("other gaps stay hard", func(t *testing.T) {
 		t.Parallel()
 		withVision := codexStyleCall()

@@ -29,17 +29,21 @@ func (s lifecycleState) String() string {
 	}
 }
 
-func (m *Manager) releaseObservationsLocked(observations []promptcache.Observation, controller promptcache.Controller) {
-	for _, o := range observations {
-		m.enqueueReleaseLocked(controller, o.Handle)
+func (m *Manager) releaseObservationsLocked(input ArmInput) {
+	for _, o := range input.Observations {
+		m.enqueueReleaseLocked(input.Controller, input.BackendInstanceID, o.Handle)
 	}
 }
 
-func (m *Manager) enqueueReleaseLocked(controller promptcache.Controller, handle promptcache.Handle) {
+func (m *Manager) enqueueReleaseLocked(controller promptcache.Controller, backend string, handle promptcache.Handle) {
 	if controller == nil || len(handle) == 0 {
 		return
 	}
-	job := releaseJob{controller: controller, handle: append(promptcache.Handle(nil), handle...)}
+	key := handleKey{backend, string(handle)}
+	if m.releasing == key {
+		return
+	}
+	job := releaseJob{key: key, controller: controller}
 	if m.releaseClosed {
 		// Late observations still release their local handles asynchronously
 		// (pinned by TestManagerQuiesceRejectsLateArmAndWaitsForRelease). The
@@ -68,8 +72,18 @@ func (m *Manager) releaseLoop() {
 			job := m.releaseQueue[0]
 			m.releaseQueue[0] = releaseJob{}
 			m.releaseQueue = m.releaseQueue[1:]
+			if m.handleOwnedLocked(job.key) {
+				m.mu.Unlock()
+				continue
+			}
+			// Admission under the same lock cannot adopt this handle until the
+			// provider call returns. Queued jobs yield to a newer live owner.
+			m.releasing = job.key
 			m.mu.Unlock()
 			m.releaseOne(job)
+			m.mu.Lock()
+			m.releasing = handleKey{}
+			m.mu.Unlock()
 			continue
 		}
 		if m.releaseClosed {
@@ -82,10 +96,35 @@ func (m *Manager) releaseLoop() {
 	}
 }
 
+func (m *Manager) handleOwnedLocked(key handleKey) bool {
+	for _, epoch := range m.epochs {
+		for _, target := range epoch.targets {
+			if key.matches(target.backend, target.observation.Handle) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (m *Manager) releaseOne(job releaseJob) {
 	ctx, cancel := context.WithTimeout(context.Background(), m.cfg.RenewTimeout)
 	defer cancel()
-	_ = job.controller.Release(ctx, promptcache.ReleaseRequest{Handle: job.handle})
+	// The release queue owns the only retry-free cleanup path a handle has,
+	// and it runs in its own goroutine where an unrecovered panic would end
+	// the process. Contain the provider callback so the queue keeps draining
+	// and Quiesce can still join it. A stale renewal can return a handle
+	// already retired by another epoch; controllers must tolerate repeated
+	// Release calls for that handle. This worker does not retry a release.
+	err := guardedCall(operationRelease, func() error {
+		return job.controller.Release(ctx, promptcache.ReleaseRequest{Handle: promptcache.Handle(job.key.handle)})
+	})
+	if isPanicFailure(err) {
+		// The bounded event is the operator's only signal for a cleanup that
+		// never reached the provider; the handle is already detached, so there
+		// is nothing to retry.
+		m.metric(metricReleasePanic)
+	}
 }
 
 func (m *Manager) metric(name string) {
@@ -96,8 +135,14 @@ func (m *Manager) metric(name string) {
 
 func (m *Manager) metricLocked(name string) {
 	m.metrics[name]++
-	if m.hooks.Metric != nil {
-		m.hooks.Metric(name)
+	if m.hooks.Metric == nil {
+		return
+	}
+	// The observer is an operator-supplied sink that runs while m.mu is held.
+	// Its panic is contained in place: re-entering metricLocked to report it
+	// would deadlock, so the bounded event is counted directly.
+	if guardedCall(operationMetricObserver, func() error { m.hooks.Metric(name); return nil }) != nil {
+		m.metrics[metricObserverPanic]++
 	}
 }
 
@@ -164,6 +209,10 @@ func (m *Manager) finishQuiesce(done chan struct{}) {
 	m.renewWG.Wait()
 
 	m.mu.Lock()
+	// Cancellation can leave admitted but unexecuted jobs in the queue.
+	// Epoch invalidation has already disposed of their targets.
+	m.running -= len(m.jobCh)
+	m.jobCh = nil
 	if !m.releaseClosed {
 		m.releaseClosed = true
 		select {

@@ -46,7 +46,14 @@ func (s *Service) Configure(_ context.Context, req backendplugin.ConfigureReques
 	if err != nil {
 		return nil, err
 	}
-	pc := cfg.toProduct()
+	cfg.DefaultWorkspace, err = acp.LocalWorkspace(cfg.DefaultWorkspace, FactoryKind, req.InstanceID)
+	if err != nil {
+		return nil, err
+	}
+	pc, err := cfg.toProduct()
+	if err != nil {
+		return nil, err
+	}
 	var eng *product.Engine
 	if s != nil && s.Starter != nil {
 		eng = product.NewWithStarter(pc, s.Starter)

@@ -209,23 +209,43 @@ tmpfs does not provide those semantics, so a tmpfs `TMPDIR` makes them fail with
 packages. Those failures are environmental: they appear whether or not the staged
 change touches config sources, and they read convincingly like a regression.
 
-This host mounts `/tmp` as tmpfs, which is the default when `TMPDIR` is unset.
-tmpfs is also RAM charged to the container's memory limit, and interrupted Go
-runs leave multi-GB `go-build*` work directories behind in it.
+On configured Linux development hosts, the Go guard and
+`scripts/dev-cpu-defaults.sh` move an unset or tmpfs `TMPDIR` to
+`$HOME/.cache/aip-tmp` on ext4. Set `AIP_DEV_TMPDIR` to use a different ext4
+directory. Filesystem-sensitive test fixtures continue using `TMPDIR`.
 
-On configured development hosts this is handled automatically: the installed `go` guard and
-`scripts/dev-cpu-defaults.sh` (sourced by the hooks and quality scripts) move a
-tmpfs or unset `TMPDIR` to `$HOME/.cache/aip-tmp` on ext4 (override with
-`AIP_DEV_TMPDIR`), and at most hourly prune `go-build*` directories older than six
-hours there. Re-install the guard and its policy after either changes:
-`make dev-setup SETUP_APPLY=1`. Other hosts with a
-tmpfs `/tmp` still need `export TMPDIR=/path/on/ext4`.
+For build, vet and install commands in an AIProxer checkout, the Go guard
+defaults `GOTMPDIR` to a private directory on executable tmpfs when one is
+available. It checks `XDG_RUNTIME_DIR` and then `/tmp`. For `go test` the guard
+leaves `GOTMPDIR` alone because Go's `testing.T.TempDir` also reads it. The test
+driver and ordinary fixtures continue to use the ext4 `TMPDIR` by default.
+The guard also leaves `go run` alone so automation launched that way can invoke
+tests without inheriting a tmpfs `GOTMPDIR`.
+The guard uses `AIP_TEST_BUILD_TMPDIR` for shared connector executables and the
+QA smoke binary, so those artifacts still use tmpfs. Set the applicable
+variable to an existing executable directory to use a different location.
+Explicit Go scratch settings take precedence over the guard's defaults.
+The guard checks its managed scratch and ext4 `TMPDIR` at most hourly for
+orphaned Go work directories older than six hours. tmpfs consumes memory and
+can use swap, so a memory-limited host can choose disk-backed scratch.
+Product smoke evidence and the persistent Go cache keep their existing locations.
+
+Reinstall the guard and its policy after either changes with
+`make dev-setup SETUP_APPLY=1`. CI keeps its own scratch settings.
 
 `scripts/require-ext4-tmpdir.sh` is the single source of truth for the check. The
 pre-commit quality gate runs it before the expensive suites, so a wrong `TMPDIR`
 is reported once with the remedy instead of surfacing later as scattered test
 failures. `scripts/configsource-certify.sh` delegates to the same script rather
 than repeating the logic.
+
+An ext4 `TMPDIR` is not sufficient on its own: a test that reloads a fixed config
+path inherits that path's storage. Linux accepts a reload only when the open
+handle carries ext4 lease evidence, so a checkout on tmpfs fails with
+`source-integrity-failed`, `reason="read"`, in every package that reloads a
+repository config file in place. Keep the checkout on ext4, or point the
+reloading assertion at a copy written into `t.TempDir()` as the `pkg/aipruntime`
+reload tests do.
 
 ### Commit runs an affected-scope gate; CI runs the full suite
 
@@ -605,8 +625,6 @@ make dev-test-changed
 make dev-test-changed DEV_PLAN=1
 ```
 
-#### When remote CI cannot run
-
 Race checks never run locally, even while the GitHub Actions account is
 billing-blocked. Local race runs take too long and stall development. Scheduled remote scans own race
 coverage, and a dedicated monitoring agent triages their findings outside
@@ -622,17 +640,30 @@ back:
 printf 'development\n' >"${XDG_CONFIG_HOME:-$HOME/.config}/aip/dev-host-policy"
 ```
 
-While remote CI cannot run, `make verify-product` is stand-in evidence
-for changes to `cmd/aipstd`, `internal/core`, frontends, backends or the product
-smoke itself. Run it on the PR head and post the tested head SHA, the wall time
-and the per-journey verdicts with the other evidence. It builds the stock binary
-once and drives every required journey through the real process; a
-non-quarantined failure blocks, a quarantined journey is reported as quarantined
-rather than passing, and a run over its 600-second budget is a setup-cost defect,
-not a reason to drop journeys. It supplements, never replaces, the unit,
-contract, parity and platform evidence. The command, verdicts,
-evidence layout and journey recipe are in
-[product smoke](testing/product-smoke.md).
+### Optional local CI diagnostics
+
+During the private repository's Actions outage, follow the [outage policy](../AGENTS.md#temporary-remote-ci-unavailable-in-the-private-repository).
+
+To reproduce a specific hosted failure, use the workflow's package and tag
+selection for the affected job. For a broader Linux CI check, follow the
+[authorization policy](../.kiro/steering/delivery.md#local-ci-runs) before running
+`make local-ci LOCAL_CI_BASE=origin/main` on a clean, committed revision.
+Use `LOCAL_CI_PLAN=1` to preview the checks and omissions without running them.
+The runner
+uses CI's root package and build-tag selection and stops at the first failure
+or resource block. It stores the tested revision, scope, commands, results,
+and logs under the local cache. Set `LOCAL_CI_EVIDENCE_PARENT` to use another
+directory outside the checkout. Test-relevant runs need a test PostgreSQL
+instance for parity. Local results leave hosted check status as reported by GitHub.
+
+Workflow lint uses actionlint v1.7.7 on PATH. If it is absent, the plan and
+evidence mark workflow lint omitted. The hosted manifest check also selects
+historical refs for push events. The local command checks the committed head.
+
+Coordinate broad suites across sessions to avoid overlapping runs of the
+same tests. The local runner uses hard Go-slot admission and reports resource
+blocks distinctly from test failures. Share `AIP_GO_SLOT_DIR` across worktrees
+to enforce the configured compute budget and coordinate cache maintenance.
 
 ### Automatic local test selection
 

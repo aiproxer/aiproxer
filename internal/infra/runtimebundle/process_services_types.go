@@ -26,6 +26,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/infra/db"
 	"github.com/aiproxer/aiproxer/internal/infra/geoip"
 	"github.com/aiproxer/aiproxer/internal/infra/metrics"
+	modelregistryfile "github.com/aiproxer/aiproxer/internal/infra/modelregistry/filestore"
 	"github.com/aiproxer/aiproxer/internal/pluginreg"
 	"github.com/aiproxer/aiproxer/internal/standardplugins/featurehost"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
@@ -88,15 +89,19 @@ type ProcessServices struct {
 	StandardFeatures *featurehost.Runtime
 
 	// Internal handles required by candidate compilation (non-API).
-	persistence       *persistenceRuntime
-	controlPlane      *controlPlaneRuntime
-	concurrencyRT     *concurrencyAuthorityRuntime
-	terminalWorkRT    *terminalWorkRuntime
-	dualPlaneMigrator *dualPlaneMigrator
-	policyObs         policydecision.Observer
-	sharedMutable     *sharedMutableRuntime
-	accountingStores  *processAccountingStores
-	meteringRT        *meteringRuntime
+	modelInventoryCache modelregistryfile.WriteAuthority
+	persistence         *persistenceRuntime
+	controlPlane        *controlPlaneRuntime
+	concurrencyRT       *concurrencyAuthorityRuntime
+	terminalWorkRT      *terminalWorkRuntime
+	dualPlaneMigrator   *dualPlaneMigrator
+	policyObs           policydecision.Observer
+	sharedMutable       *sharedMutableRuntime
+	accountingStores    *processAccountingStores
+	meteringRT          *meteringRuntime
+
+	individualLeaseRecovery *runtime.IndividualLeaseRecovery
+	observerPanicReports    *runtime.ObserverPanicReports
 	// observationFence is the process-owned accepted-producer fence over the
 	// borrowed observation sink. It is the only observation sink a host-owned
 	// producer ever sees, and it is drained before any process closer runs.

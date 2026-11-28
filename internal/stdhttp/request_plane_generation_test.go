@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -73,15 +74,22 @@ func TestComposeStandardHTTP_NilInputsRejected(t *testing.T) {
 	cfg := stubPlaneConfig(t, "nil", "ok", "nil:stub-default", []config.PluginConfig{
 		{ID: "openai-responses", Enabled: true},
 	})
-	cand, err := runtimebundle.CompileCandidate(context.Background(), runtimebundle.GenerationCompileInput{Process: ps, Candidate: cfg})
+	var in stdhttp.StandardHTTPInput
+	generation, err := runtimebundle.CompileGeneration(t.Context(), runtimebundle.GenerationCompileInput{
+		Process:   ps,
+		Candidate: cfg,
+		Compose: func(_ context.Context, _ *config.Config, _ *slog.Logger, input stdhttp.StandardHTTPInput) (http.Handler, error) {
+			in = stdhttp.StandardHTTPInput{
+				Core:      input.Core,
+				Frontends: stdhttp.HTTPFrontendInput{Registry: input.Frontends.Registry, Executor: input.Frontends.Executor},
+			}
+			return http.NotFoundHandler(), nil
+		},
+	})
 	if err != nil {
-		t.Fatalf("CompileCandidate: %v", err)
+		t.Fatalf("CompileGeneration: %v", err)
 	}
-	t.Cleanup(func() { _ = cand.Close() })
-	in := stdhttp.StandardHTTPInput{
-		Core:      stdhttp.HTTPCoreInput{Executor: cand.Executor()},
-		Frontends: stdhttp.HTTPFrontendInput{Registry: cand.PluginRegistry(), Executor: cand.Executor()},
-	}
+	t.Cleanup(func() { _ = generation.Close() })
 	log := testkit.DiscardLogger()
 	cases := []struct {
 		name string

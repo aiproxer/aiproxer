@@ -1,6 +1,8 @@
 package metrics
 
 import (
+	"github.com/aiproxer/aiproxer/internal/core/diag"
+	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/core/runtime"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/prometheus/client_golang/prometheus"
@@ -32,6 +34,8 @@ type ExecutorProm struct {
 	// before any provider dispatch. The label set is bounded: the reason is
 	// a closed enum that never names a principal, an account or a sponsor.
 	backgroundSponsorshipRefused *prometheus.CounterVec
+	protocolFieldDegradations    *prometheus.CounterVec
+	modelRouteFallbacks          *prometheus.CounterVec
 }
 
 var openAttemptBuckets = []float64{
@@ -98,6 +102,22 @@ func RegisterExecutorProm(reg prometheus.Registerer) *ExecutorProm {
 			},
 			[]string{"backend", "outcome"},
 		),
+		modelRouteFallbacks: prometheus.NewCounterVec(
+			prometheus.CounterOpts{
+				Namespace: namespace,
+				Name:      "model_route_fallbacks_total",
+				Help:      "Bare model requests served by the default route (bounded reason label).",
+			},
+			[]string{"reason"},
+		),
+		protocolFieldDegradations: prometheus.NewCounterVec(
+			prometheus.CounterOpts{
+				Namespace: namespace,
+				Name:      "protocol_field_degradations_total",
+				Help:      "Protocol request fields lost during adaptation (bounded field, protocol, reason, and policy).",
+			},
+			[]string{"field", "protocol", "reason", "policy"},
+		),
 		backgroundSponsorshipRefused: prometheus.NewCounterVec(
 			prometheus.CounterOpts{
 				Namespace: namespace,
@@ -107,7 +127,7 @@ func RegisterExecutorProm(reg prometheus.Registerer) *ExecutorProm {
 			[]string{"reason"},
 		),
 	}
-	reg.MustRegister(m.attempts, m.openDur, m.transportDecisions, m.cancellations, m.reasoningReplaySkipped, m.emptyVisibleTurn, m.emptyVisibleTurnRetry, m.backgroundSponsorshipRefused)
+	reg.MustRegister(m.attempts, m.openDur, m.transportDecisions, m.cancellations, m.reasoningReplaySkipped, m.emptyVisibleTurn, m.emptyVisibleTurnRetry, m.backgroundSponsorshipRefused, m.protocolFieldDegradations, m.modelRouteFallbacks)
 	return m
 }
 
@@ -253,4 +273,23 @@ func (s *executorPromSink) OnBackgroundSponsorshipRefused(reason string) {
 		return
 	}
 	s.p.backgroundSponsorshipRefused.WithLabelValues(labelOrUnknown(reason)).Inc()
+}
+
+func (s *executorPromSink) ObserveProtocolDegradation(degradation diag.ProtocolDegradation) {
+	if s == nil || s.p == nil {
+		return
+	}
+	if field, protocol, reason, policy, ok := degradation.Labels(); ok {
+		s.p.protocolFieldDegradations.WithLabelValues(field, protocol, reason, policy).Inc()
+	}
+}
+
+func (s *executorPromSink) OnModelFallback(reason routing.ModelFallbackReason) {
+	if s == nil || s.p == nil {
+		return
+	}
+	switch reason {
+	case routing.ModelFallbackUnknown, routing.ModelFallbackAmbiguous, routing.ModelFallbackUnroutable:
+		s.p.modelRouteFallbacks.WithLabelValues(string(reason)).Inc()
+	}
 }

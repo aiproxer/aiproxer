@@ -474,7 +474,7 @@ type Measure struct {
 
 func (m Measure) Validate() error {
 	if err := m.Key.Validate(); err != nil {
-		return fmt.Errorf("%w: measure key: %v", ErrInvalidObservation, err)
+		return fmt.Errorf("%w: measure key: %w", ErrInvalidObservation, err)
 	}
 	if !isKnownQuality(m.Quality) {
 		return fmt.Errorf("%w: unknown measure quality %q", ErrInvalidObservation, m.Quality)
@@ -485,7 +485,7 @@ func (m Measure) Validate() error {
 	if m.Value != nil {
 		n, err := m.Value.Normalize()
 		if err != nil {
-			return fmt.Errorf("%w: measure value: %v", ErrInvalidObservation, err)
+			return fmt.Errorf("%w: measure value: %w", ErrInvalidObservation, err)
 		}
 		// Token and count meters are discrete by contract. Native media
 		// quantities such as seconds, bytes and products may remain fractional
@@ -630,13 +630,13 @@ func (c ReportedCharge) Validate(allowNegative bool) error {
 	}
 	if c.Component != nil {
 		if err := c.Component.Validate(); err != nil {
-			return fmt.Errorf("%w: charge component: %v", ErrInvalidObservation, err)
+			return fmt.Errorf("%w: charge component: %w", ErrInvalidObservation, err)
 		}
 	}
 	if c.Amount != nil {
 		n, err := c.Amount.Normalize()
 		if err != nil {
-			return fmt.Errorf("%w: charge amount: %v", ErrInvalidObservation, err)
+			return fmt.Errorf("%w: charge amount: %w", ErrInvalidObservation, err)
 		}
 		if !allowNegative && strings.HasPrefix(n.Coefficient, "-") {
 			return fmt.Errorf("%w: negative charge requires correction/credit semantics", ErrInvalidObservation)
@@ -653,7 +653,7 @@ func (c ReportedCharge) Validate(allowNegative bool) error {
 	seen := make(map[string]CoverageRelation, len(c.Covers))
 	for i, edge := range c.Covers {
 		if err := edge.Validate(); err != nil {
-			return fmt.Errorf("%w: covers[%d]: %v", ErrInvalidObservation, i, err)
+			return fmt.Errorf("%w: covers[%d]: %w", ErrInvalidObservation, i, err)
 		}
 		key := edge.Ref.key()
 		if prior, ok := seen[key]; ok {
@@ -810,7 +810,7 @@ func (o Observation) validate(allowLegacyProviderRequest bool) error {
 	seenMeasures := make(map[string]struct{}, len(o.Measures))
 	for i, measure := range o.Measures {
 		if err := measure.Validate(); err != nil {
-			return fmt.Errorf("%w: measures[%d]: %v", ErrInvalidObservation, i, err)
+			return fmt.Errorf("%w: measures[%d]: %w", ErrInvalidObservation, i, err)
 		}
 		if measure.Value != nil {
 			n, _ := measure.Value.Normalize()
@@ -828,7 +828,7 @@ func (o Observation) validate(allowLegacyProviderRequest bool) error {
 	seenCharges := make(map[string]struct{}, len(o.Charges))
 	for i, charge := range o.Charges {
 		if err := charge.Validate(allowNegative || charge.Kind == ChargeKindCredit || charge.Kind == ChargeKindAdjustment); err != nil {
-			return fmt.Errorf("%w: charges[%d]: %v", ErrInvalidObservation, i, err)
+			return fmt.Errorf("%w: charges[%d]: %w", ErrInvalidObservation, i, err)
 		}
 		if _, ok := seenCharges[charge.ChargeItemID]; ok {
 			return fmt.Errorf("%w: duplicate charge item id %q", ErrInvalidObservation, charge.ChargeItemID)
@@ -845,7 +845,7 @@ func (o Observation) validate(allowLegacyProviderRequest bool) error {
 	}
 	for i, ref := range o.Supersedes {
 		if err := ref.Validate(); err != nil {
-			return fmt.Errorf("%w: supersedes[%d]: %v", ErrInvalidObservation, i, err)
+			return fmt.Errorf("%w: supersedes[%d]: %w", ErrInvalidObservation, i, err)
 		}
 		if ref.StoreID != o.Subject.StoreID {
 			return fmt.Errorf("%w: cross-store supersession reference", ErrInvalidObservation)
@@ -874,7 +874,7 @@ func (o Observation) validate(allowLegacyProviderRequest bool) error {
 	seenEvidence := make(map[string]struct{}, len(o.Evidence))
 	for i, field := range o.Evidence {
 		if err := field.Validate(); err != nil {
-			return fmt.Errorf("%w: evidence[%d]: %v", ErrInvalidObservation, i, err)
+			return fmt.Errorf("%w: evidence[%d]: %w", ErrInvalidObservation, i, err)
 		}
 		key := safeEvidenceLocationKey(field) + "\x00" + field.Acquisition
 		if _, exists := seenEvidence[key]; exists {

@@ -225,9 +225,15 @@ func (c Config) toCodexHTTP(cat *catalog.Catalog, accessToken string) (codex.Con
 	}
 	// A zero/omitted YAML value leaves the runtime field at zero so codex.New
 	// keeps owning the 300-second default; the service layer never defaults it.
-	if c.WebSocketFallbackCooldownSeconds > 0 {
-		cfg.WebSocketFallbackCooldown = time.Duration(c.WebSocketFallbackCooldownSeconds * float64(time.Second))
+	// A value a time.Duration cannot carry is rejected here: the narrowed
+	// duration would be non-positive, which the transport cool-down reads as
+	// "use the default", so an unrepresentable control would silently change
+	// the transport policy instead of failing the configuration.
+	cooldown, err := acp.TimerDuration("websocket_fallback_cooldown_seconds", c.WebSocketFallbackCooldownSeconds)
+	if err != nil {
+		return codex.Config{}, fmt.Errorf("codex connector: %w", err)
 	}
+	cfg.WebSocketFallbackCooldown = cooldown
 	return cfg, nil
 }
 
@@ -258,12 +264,20 @@ func (c Config) toAppServer(cat *catalog.Catalog, src catalog.Source, cache *acp
 		DefaultVerbosity:   verbosity,
 		ExeCache:           cache,
 	}
-	if c.IdleTimeoutS > 0 {
-		cfg.IdleTimeout = time.Duration(c.IdleTimeoutS * float64(time.Second))
+	// The pool timers go through the same converting boundary as the HTTP
+	// transport: the runtime pool reads a non-positive timer as disabled, so an
+	// unrepresentable operator bound must fail the configuration rather than
+	// silently become no bound at all.
+	idleTimeout, err := acp.TimerDuration("idle_timeout_seconds", c.IdleTimeoutS)
+	if err != nil {
+		return appserver.Config{}, fmt.Errorf("codex connector: %w", err)
 	}
-	if c.StaleKillDelayS > 0 {
-		cfg.StaleKillDelay = time.Duration(c.StaleKillDelayS * float64(time.Second))
+	staleKillDelay, err := acp.TimerDuration("stale_kill_delay_seconds", c.StaleKillDelayS)
+	if err != nil {
+		return appserver.Config{}, fmt.Errorf("codex connector: %w", err)
 	}
+	cfg.IdleTimeout = idleTimeout
+	cfg.StaleKillDelay = staleKillDelay
 	return cfg, nil
 }
 

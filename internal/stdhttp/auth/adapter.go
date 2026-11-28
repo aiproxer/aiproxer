@@ -38,6 +38,9 @@ type PolicyProvider struct {
 	RendererByFrontend map[string]httpauth.AuthErrorRenderer
 	FrontendID         func(*http.Request) string
 	HTTPHeaders        aipsdk.HTTPHeaders
+	// ClaimAttribution maps already-vetted safe claim names to frozen scope
+	// dimensions. It is operator configuration, never derived from the request.
+	ClaimAttribution coreauth.ClaimAttribution
 }
 
 // authSuccessContextAttacher captures an immutable credential matcher while the
@@ -104,7 +107,7 @@ func (p *PolicyProvider) Authenticate(ctx context.Context, w http.ResponseWriter
 		traceID = meta.TraceID
 	}
 
-	bridged := bridgeScope(d)
+	bridged := bridgeScope(d, p.ClaimAttribution)
 	if bridged.err != nil {
 		d.Outcome = auth.OutcomeDeny
 		d.ReasonCode = "unsafe_scope"
@@ -157,9 +160,9 @@ type scopeBridgeResult struct {
 	err       error
 }
 
-func bridgeScope(d auth.Decision) scopeBridgeResult {
+func bridgeScope(d auth.Decision, claimAttribution coreauth.ClaimAttribution) scopeBridgeResult {
 	if d.Outcome == auth.OutcomeAllow {
-		res, bErr := coreauth.BuildScope(coreauth.ScopeBuildInput{Decision: d})
+		res, bErr := coreauth.BuildScope(coreauth.ScopeBuildInput{Decision: d, ClaimAttribution: claimAttribution})
 		if bErr != nil {
 			if errors.Is(bErr, coreauth.ErrNoIdentity) {
 				return scopeBridgeResult{}

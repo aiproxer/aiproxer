@@ -243,12 +243,12 @@ func (c *Client) openChat(ctx context.Context, call aipapi.Call, modelID, deploy
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		respBody, _ := io.ReadAll(resp.Body)
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		_ = resp.Body.Close()
 		return nil, &HTTPError{
 			StatusCode: resp.StatusCode,
 			RetryAfter: resp.Header.Get("Retry-After"),
-			Message:    fmt.Sprintf("watsonx: chat request failed (status %d): %s", resp.StatusCode, string(respBody)),
+			Message:    fmt.Sprintf("watsonx: chat request failed (status %d)", resp.StatusCode),
 		}
 	}
 
@@ -376,12 +376,12 @@ func (c *Client) openGeneration(ctx context.Context, call aipapi.Call, modelID, 
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		respBody, _ := io.ReadAll(resp.Body)
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		_ = resp.Body.Close()
 		return nil, &HTTPError{
 			StatusCode: resp.StatusCode,
 			RetryAfter: resp.Header.Get("Retry-After"),
-			Message:    fmt.Sprintf("watsonx: generation request failed (status %d): %s", resp.StatusCode, string(respBody)),
+			Message:    fmt.Sprintf("watsonx: generation request failed (status %d)", resp.StatusCode),
 		}
 	}
 
@@ -481,11 +481,11 @@ func (c *Client) ListModels(ctx context.Context, limit uint32) (backendplugin.Li
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		return backendplugin.ListModelsResponse{}, &HTTPError{
 			StatusCode: resp.StatusCode,
 			RetryAfter: resp.Header.Get("Retry-After"),
-			Message:    fmt.Sprintf("watsonx: list foundation models failed (status %d): %s", resp.StatusCode, string(body)),
+			Message:    fmt.Sprintf("watsonx: list foundation models failed (status %d)", resp.StatusCode),
 		}
 	}
 
@@ -574,11 +574,11 @@ func (c *Client) ListModels(ctx context.Context, limit uint32) (backendplugin.Li
 	defer func() { _ = dResp.Body.Close() }()
 
 	if dResp.StatusCode != http.StatusOK {
-		dBody, _ := io.ReadAll(dResp.Body)
+		_, _ = io.Copy(io.Discard, io.LimitReader(dResp.Body, 4096))
 		return backendplugin.ListModelsResponse{}, &HTTPError{
 			StatusCode: dResp.StatusCode,
 			RetryAfter: dResp.Header.Get("Retry-After"),
-			Message:    fmt.Sprintf("watsonx: list deployments failed (status %d): %s", dResp.StatusCode, string(dBody)),
+			Message:    fmt.Sprintf("watsonx: list deployments failed (status %d)", dResp.StatusCode),
 		}
 	}
 

@@ -1,0 +1,11 @@
+{
+  "client": "OpenAI Python SDK",
+  "version": "2.30.0",
+  "path": "/v1/responses",
+  "body": {
+    "input": "Reply with the word ready.",
+    "instructions": "Answer briefly.",
+    "model": "gpt-4o",
+    "stream": true
+  }
+}

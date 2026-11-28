@@ -31,7 +31,10 @@ func TestMain(m *testing.M) {
 	// A wider retry window than the production default absorbs a lagging
 	// connector-process teardown that can briefly hold a cache binary open on
 	// Windows after the last test returns.
-	_ = removeAllRetry(dir, 20, 50*time.Millisecond)
+	if err := removeAllRetry(dir, 20, 50*time.Millisecond); err != nil {
+		fmt.Fprintln(os.Stderr, "remove runtimebundle staging cache:", err)
+		code = 1
+	}
 	os.Exit(code)
 }
 

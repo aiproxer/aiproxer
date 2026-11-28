@@ -94,7 +94,7 @@ func TestExternalFacade_CapabilityAccessorsAndClosedVocabulary(t *testing.T) {
 func TestExternalFacade_ReloadStatusImportable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	rt, err := aipruntime.Build(ctx, aipruntime.Options{ConfigPath: repoConfigPath(t), LogWriter: io.Discard})
+	rt, err := aipruntime.Build(ctx, aipruntime.Options{ConfigPath: repoConfigCopyPath(t), LogWriter: io.Discard})
 	if err != nil {
 		t.Fatalf("Build: %v", err)
 	}

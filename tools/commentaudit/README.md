@@ -2,6 +2,15 @@
 
 Run from the repository root:
 
+The pre-commit hook also runs `go run ./tools/commentaudit -staged` as a
+non-blocking advisory. It inspects only staged Go files and reports comment
+groups intersecting added or changed lines in the index, not unstaged edits or
+old comments elsewhere. Generated and vendor files are excluded. Hints need
+judgment; they are not deletion requirements. Output is capped at 50 groups.
+Set `AIP_COMMENT_ADVISORY=0` to disable the hook advisory. Failures are reported
+but do not fail the commit; where `timeout` is available, the hook limits it to
+20 seconds. The command itself returns errors for direct callers.
+
 ```sh
 go run ./tools/commentaudit
 go run ./tools/commentaudit -files=0 internal/core
@@ -54,3 +63,20 @@ Pagination and fingerprints are stable only while inputs stay fixed; the SHA-256
 fingerprint includes path, byte offset and exact group text. Exclusions are
 repeated on each page. The tool never edits files. Inspect source and relevant
 constraints before taking any action.
+
+## Batch workflow
+
+1. Choose one bounded package or directory group and run the full queue with
+   `-files=0`, then read every file and every `-detail` page. Load the
+   `no-comments` skill for the keep and repair rules; stop if it is unavailable.
+2. Decide each group from the source, not its hint: delete it whole, keep it
+   with a concrete exception, or identify the exact code that must change. Audit
+   suppressions separately, including those mixed with prose.
+3. Fix an in-scope problem required to remove a comment at its root. Separate a
+   merely suspected or unrelated defect from the cleanup decision: record its
+   evidence and scope rather than investigating indefinitely. Preserve a
+   safety-critical invariant if removing its explanation would obscure it.
+4. Rerun the inventory, focused tests, lint and any touched contract or parity
+   checks. Report removed and retained groups, keep reasons, suppressions, root
+   fixes, unenforced constraints and unresolved work. Do not describe a partially
+   reviewed queue as complete. Follow the applicable work order for delivery.

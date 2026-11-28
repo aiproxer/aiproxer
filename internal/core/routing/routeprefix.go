@@ -28,3 +28,25 @@ func FilterRoutePrefixes(prefixes []string) []string {
 	slices.Sort(out)
 	return out
 }
+
+// PrefixSet resolves inline model selectors against a frozen set of route prefixes.
+type PrefixSet map[string]struct{}
+
+func NewPrefixSet(prefixes []string) PrefixSet {
+	filtered := FilterRoutePrefixes(prefixes)
+	out := make(PrefixSet, len(filtered))
+	for _, prefix := range filtered {
+		out[prefix] = struct{}{}
+	}
+	return out
+}
+
+func (p PrefixSet) ResolveInlineOrDefault(model, defaultRoute string) ResolvedRoute {
+	model = strings.TrimSpace(model)
+	if prefix, _, ok := strings.Cut(model, ":"); ok {
+		if _, known := p[strings.TrimSpace(prefix)]; known {
+			return ExplicitRoute(model)
+		}
+	}
+	return DefaultRoute(defaultRoute)
+}

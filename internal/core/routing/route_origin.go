@@ -25,6 +25,8 @@ const (
 	RouteOriginUnset RouteOrigin = ""
 	// RouteOriginExplicit is the origin of a route the client named.
 	RouteOriginExplicit RouteOrigin = "explicit"
+	// RouteOriginNamedModel identifies a registry or alias result already resolved at ingress.
+	RouteOriginNamedModel RouteOrigin = "named_model"
 	// RouteOriginDefault is the origin of the route the proxy chose because
 	// the client named none.
 	RouteOriginDefault RouteOrigin = "default"
@@ -48,7 +50,10 @@ type ResolvedRoute struct {
 	// Selector is the resolved route selector.
 	Selector string
 	// Origin names why the selector was chosen.
-	Origin RouteOrigin
+	Origin        RouteOrigin
+	ModelFallback ModelFallback
+	// RegistryModel is the client model that matched this bound selector.
+	RegistryModel string
 }
 
 // ExplicitRoute returns the resolved route as an explicit one: the client (or

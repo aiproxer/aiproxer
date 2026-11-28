@@ -40,8 +40,8 @@ func openAnthropic(ctx context.Context, hc *http.Client, baseURL, apiKey string,
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		defer func() { _ = resp.Body.Close() }()
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, fmt.Errorf("opencode anthropic HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return nil, fmt.Errorf("opencode anthropic HTTP %d", resp.StatusCode)
 	}
 	if streaming(call) {
 		return aipapi.CloseOnlyManagedStream{Stream: newAnthropicSSEStream(resp)}, nil

@@ -323,7 +323,7 @@ func pointer[T any](v T) *T { return new(v) }
 
 func renewalBody(snapshot RenewalSnapshot) ([]byte, error) {
 	if len(snapshot.RawRequest) > 0 {
-		var raw map[string]any
+		var raw map[string]json.RawMessage
 		if err := json.Unmarshal(snapshot.RawRequest, &raw); err != nil {
 			return nil, fmt.Errorf("anthropic: invalid raw renewal snapshot: %w", err)
 		}
@@ -332,8 +332,8 @@ func renewalBody(snapshot RenewalSnapshot) ([]byte, error) {
 			// must be an object to carry the sanitized controls.
 			return nil, errors.New("anthropic: invalid raw renewal snapshot: not a JSON object")
 		}
-		raw["max_tokens"] = minimumRenewalOutputTokens
-		raw["stream"] = false
+		raw["max_tokens"] = fmt.Appendf(nil, "%d", minimumRenewalOutputTokens)
+		raw["stream"] = json.RawMessage("false")
 		delete(raw, "thinking")
 		delete(raw, "response_format")
 		delete(raw, "temperature")

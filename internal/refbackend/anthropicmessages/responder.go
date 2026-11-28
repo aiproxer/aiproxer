@@ -1,7 +1,6 @@
 package anthropicmessages
 
 import (
-	"bytes"
 	"net/http"
 )
 
@@ -48,8 +47,4 @@ func writeResponder(w http.ResponseWriter, req Request, resp Response) {
 	}
 	w.WriteHeader(status)
 	_, _ = w.Write([]byte(resp.JSON))
-}
-
-func streamFlag(body []byte) bool {
-	return bytes.Contains(body, []byte(`"stream":true`))
 }

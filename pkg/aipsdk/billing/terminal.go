@@ -163,13 +163,13 @@ func (e TerminalEnvelope) Validate() error {
 		return fmt.Errorf("%w: %v", ErrInvalidTerminal, err)
 	}
 	if err := e.Subject.Validate(); err != nil {
-		return fmt.Errorf("%w: subject: %v", ErrInvalidTerminal, err)
+		return wrapValidationError(ErrInvalidTerminal, "subject", err)
 	}
 	if e.Subject.StoreID != e.StoreID {
 		return fmt.Errorf("%w: subject store %q differs from envelope store %q", ErrInvalidTerminal, e.Subject.StoreID, e.StoreID)
 	}
 	if err := e.Correlation.Validate(); err != nil {
-		return fmt.Errorf("%w: correlation: %v", ErrInvalidTerminal, err)
+		return wrapValidationError(ErrInvalidTerminal, "correlation", err)
 	}
 	if e.Correlation.StoreID != e.StoreID {
 		return fmt.Errorf("%w: correlation store %q differs from envelope store %q", ErrInvalidTerminal, e.Correlation.StoreID, e.StoreID)
@@ -242,7 +242,7 @@ func (e TerminalEnvelope) Validate() error {
 	}
 	for i, observation := range e.Observations {
 		if err := observation.Validate(); err != nil {
-			return fmt.Errorf("%w: observation %d: %v", ErrInvalidTerminal, i, err)
+			return wrapValidationError(ErrInvalidTerminal, fmt.Sprintf("observation %d", i), err)
 		}
 		if observation.Subject.StoreID != e.StoreID {
 			return fmt.Errorf("%w: observation %d store %q differs from envelope store %q", ErrInvalidTerminal, i, observation.Subject.StoreID, e.StoreID)

@@ -64,7 +64,7 @@ func ObservationFromFact(f Fact) (Observation, error) {
 		subject.TenantID = tenantID
 	}
 	if err := subject.Validate(); err != nil {
-		return Observation{}, fmt.Errorf("%w: legacy subject: %v", ErrUnrepresentableV1, err)
+		return Observation{}, fmt.Errorf("%w: legacy subject: %w", ErrUnrepresentableV1, err)
 	}
 	correlation := CorrelationV2{
 		StoreID: store, RequestID: f.Correlation.RequestID, ALegID: f.Correlation.ALegID,
@@ -108,7 +108,7 @@ func ObservationFromFact(f Fact) (Observation, error) {
 		}
 		key, err := componentKeyFromV1(quantity)
 		if err != nil {
-			return Observation{}, fmt.Errorf("%w: quantity[%d]: %v", ErrUnrepresentableV1, i, err)
+			return Observation{}, fmt.Errorf("%w: quantity[%d]: %w", ErrUnrepresentableV1, i, err)
 		}
 		var value *Decimal
 		quality := QualityUnavailable
@@ -307,7 +307,7 @@ func ProjectObservationToFact(o Observation) (Fact, error) {
 		if charge.Amount != nil {
 			nanos, err := charge.Amount.ToNanoUnits()
 			if err != nil {
-				return Fact{}, fmt.Errorf("%w: charge amount: %v", ErrUnrepresentableV1, err)
+				return Fact{}, fmt.Errorf("%w: charge amount: %w", ErrUnrepresentableV1, err)
 			}
 			f.Money = &MoneyObservation{NanoUnits: nanos, Currency: charge.Currency, Present: true, Source: source}
 		}

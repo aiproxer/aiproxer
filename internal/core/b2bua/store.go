@@ -2,6 +2,7 @@ package b2bua
 
 import (
 	"cmp"
+	"container/heap"
 	"context"
 	"errors"
 	"fmt"
@@ -124,12 +125,14 @@ const DefaultMemoryStoreMaxLegsWithoutTTL = 100_000
 
 // MemoryStore is a mutex-protected in-memory Store with lazy TTL eviction.
 type MemoryStore struct {
-	_       noCopy
-	ttl     time.Duration
-	maxLegs int
-	now     func() time.Time
-	mu      sync.RWMutex
-	legs    map[string]*legState // aLegID -> state
+	_             noCopy
+	ttl           time.Duration
+	maxLegs       int
+	now           func() time.Time
+	mu            sync.RWMutex
+	legs          map[string]*legState // aLegID -> state
+	activity      legActivityHeap
+	activityClock activityClock
 	// continuityKey (non-empty) -> current aLegID for Resolve
 	byKey     map[string]string
 	onRetired func(string)
@@ -146,12 +149,13 @@ var (
 )
 
 type legState struct {
-	record       ALegRecord
-	nextSeq      int
-	seqToBLeg    map[int]string
-	attemptBySeq map[int]aipapi.AttemptRecord
-	interleaved  interleavedstate.State
-	override     routeoverride.State
+	record        ALegRecord
+	activityIndex int
+	nextSeq       int
+	seqToBLeg     map[int]string
+	attemptBySeq  map[int]aipapi.AttemptRecord
+	interleaved   interleavedstate.State
+	override      routeoverride.State
 }
 
 // NewMemoryStore returns an empty store. opts may be zero-valued defaults.
@@ -178,7 +182,24 @@ func NewMemoryStore(opts MemoryStoreOptions) (*MemoryStore, error) {
 	}, nil
 }
 
-func (s *MemoryStore) nowTime() time.Time { return s.now() }
+func (s *MemoryStore) nowTime() time.Time {
+	now := s.now()
+	if s.activityClock == activityClockMixed {
+		return now
+	}
+	kind := activityClockWall
+	if hasMonotonicReading(now) {
+		kind = activityClockMonotonic
+	}
+	if s.activityClock == activityClockUnset {
+		s.activityClock = kind
+	} else if s.activityClock != kind {
+		// Mixed readings do not provide a single order for expiry and capacity.
+		s.activityClock = activityClockMixed
+		s.activity = nil
+	}
+	return now
+}
 
 func (s *MemoryStore) lockForOperation() []string {
 	s.mu.Lock()
@@ -234,7 +255,7 @@ func (s *MemoryStore) ResolveALeg(ctx context.Context, continuityKey string) (AL
 		retired = append(retired, st.record.ALegID)
 		return ALegRecord{}, ErrALegNotFound
 	}
-	st.record.LastSeenAt = now
+	s.touchLegLocked(st, now)
 	return st.record, nil
 }
 
@@ -262,7 +283,7 @@ func (s *MemoryStore) CreateALeg(ctx context.Context, continuityKey string) (ALe
 		seqToBLeg:    make(map[int]string),
 		attemptBySeq: make(map[int]aipapi.AttemptRecord),
 	}
-	s.legs[aID] = st
+	s.addLegLocked(st)
 	if continuityKey != "" {
 		if oldID, ok := s.byKey[continuityKey]; ok && oldID != aID {
 			if retiredID := s.removeLegLocked(oldID); retiredID != "" {
@@ -293,7 +314,7 @@ func (s *MemoryStore) FetchALeg(ctx context.Context, aLegID string) (ALegRecord,
 		retired = append(retired, st.record.ALegID)
 		return ALegRecord{}, ErrALegNotFound
 	}
-	st.record.LastSeenAt = s.nowTime()
+	s.touchLegLocked(st, s.nowTime())
 	return st.record, nil
 }
 
@@ -313,7 +334,7 @@ func (s *MemoryStore) SetWeightedFirstConsumed(ctx context.Context, aLegID strin
 		return ErrALegNotFound
 	}
 	st.record.WeightedFirstConsumed = consumed
-	st.record.LastSeenAt = s.nowTime()
+	s.touchLegLocked(st, s.nowTime())
 	return nil
 }
 
@@ -339,7 +360,7 @@ func (s *MemoryStore) SetInterleavedState(ctx context.Context, aLegID string, st
 		return ErrALegNotFound
 	}
 	st.interleaved = state
-	st.record.LastSeenAt = s.nowTime()
+	s.touchLegLocked(st, s.nowTime())
 	return nil
 }
 
@@ -360,7 +381,7 @@ func (s *MemoryStore) FetchInterleavedState(ctx context.Context, aLegID string) 
 		retired = append(retired, st.record.ALegID)
 		return interleavedstate.State{}, ErrALegNotFound
 	}
-	st.record.LastSeenAt = s.nowTime()
+	s.touchLegLocked(st, s.nowTime())
 	return st.interleaved, nil
 }
 
@@ -387,7 +408,7 @@ func (s *MemoryStore) NextBLeg(ctx context.Context, aLegID string) (BLegRecord, 
 		return BLegRecord{}, fmt.Errorf("b2bua: allocate b-leg id: %w", err)
 	}
 	st.seqToBLeg[seq] = bid
-	st.record.LastSeenAt = now
+	s.touchLegLocked(st, now)
 	return BLegRecord{BLegID: bid, ALegID: aLegID, Seq: seq}, nil
 }
 
@@ -418,7 +439,7 @@ func (s *MemoryStore) RecordAttempt(ctx context.Context, rec aipapi.AttemptRecor
 		return fmt.Errorf("%w: b-leg mismatch for seq %d", ErrInvalidAttempt, rec.Seq)
 	}
 	st.attemptBySeq[rec.Seq] = rec
-	st.record.LastSeenAt = now
+	s.touchLegLocked(st, now)
 	return nil
 }
 
@@ -437,7 +458,7 @@ func (s *MemoryStore) LoadAttempts(ctx context.Context, aLegID string) ([]aipapi
 		retired = append(retired, st.record.ALegID)
 		return nil, ErrALegNotFound
 	}
-	st.record.LastSeenAt = s.nowTime()
+	s.touchLegLocked(st, s.nowTime())
 	out := make([]aipapi.AttemptRecord, 0, len(st.attemptBySeq))
 	for _, r := range st.attemptBySeq {
 		out = append(out, r)
@@ -487,17 +508,28 @@ func (s *MemoryStore) sweepExpiredLegsLocked(now time.Time) []string {
 	if s.ttl <= 0 {
 		return nil
 	}
-	stale := make([]string, 0, len(s.legs))
-	for id, st := range s.legs {
-		if now.Sub(st.record.LastSeenAt) >= s.ttl {
-			stale = append(stale, id)
+	if s.activityClock == activityClockMixed {
+		stale := make([]string, 0, len(s.legs))
+		for id, st := range s.legs {
+			if now.Sub(st.record.LastSeenAt) >= s.ttl {
+				stale = append(stale, id)
+			}
 		}
+		retired := make([]string, 0, len(stale))
+		for _, id := range stale {
+			if retiredID := s.removeLegLocked(id); retiredID != "" {
+				retired = append(retired, retiredID)
+			}
+		}
+		return retired
 	}
-	retired := make([]string, 0, len(stale))
-	for _, id := range stale {
-		if retiredID := s.removeLegLocked(id); retiredID != "" {
-			retired = append(retired, retiredID)
+	var retired []string
+	for len(s.activity) != 0 {
+		oldest := s.activity[0]
+		if !s.evictIfStaleLocked(oldest, now) {
+			break
 		}
+		retired = append(retired, oldest.record.ALegID)
 	}
 	return retired
 }
@@ -506,6 +538,9 @@ func (s *MemoryStore) removeLegLocked(aLegID string) string {
 	st, ok := s.legs[aLegID]
 	if !ok {
 		return ""
+	}
+	if s.activityClock != activityClockMixed {
+		heap.Remove(&s.activity, st.activityIndex)
 	}
 	delete(s.legs, aLegID)
 	continuityKey := st.record.ContinuityKey
@@ -518,25 +553,9 @@ func (s *MemoryStore) removeLegLocked(aLegID string) string {
 }
 
 func (s *MemoryStore) enforceMaxLegsLocked() []string {
-	retired := make([]string, 0)
+	var retired []string
 	for s.maxLegs > 0 && len(s.legs) > s.maxLegs {
-		victim := ""
-		var oldest time.Time
-		first := true
-		for id, st := range s.legs {
-			if first {
-				victim = id
-				oldest = st.record.LastSeenAt
-				first = false
-				continue
-			}
-			if st.record.LastSeenAt.Before(oldest) {
-				victim = id
-				oldest = st.record.LastSeenAt
-			} else if st.record.LastSeenAt.Equal(oldest) && id < victim {
-				victim = id
-			}
-		}
+		victim := s.oldestLegIDLocked()
 		if victim == "" {
 			break
 		}
@@ -545,4 +564,21 @@ func (s *MemoryStore) enforceMaxLegsLocked() []string {
 		}
 	}
 	return retired
+}
+
+func (s *MemoryStore) oldestLegIDLocked() string {
+	if s.activityClock != activityClockMixed {
+		return s.activity[0].record.ALegID
+	}
+	var victim string
+	var oldest time.Time
+	first := true
+	for id, st := range s.legs {
+		if first || st.record.LastSeenAt.Before(oldest) || (st.record.LastSeenAt.Equal(oldest) && id < victim) {
+			victim = id
+			oldest = st.record.LastSeenAt
+			first = false
+		}
+	}
+	return victim
 }

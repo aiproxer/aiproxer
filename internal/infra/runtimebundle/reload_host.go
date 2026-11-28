@@ -11,6 +11,7 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/core/config"
 	"github.com/aiproxer/aiproxer/internal/core/configreload"
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 	"github.com/aiproxer/aiproxer/internal/infra/configsource"
 	"github.com/aiproxer/aiproxer/internal/infra/runtimehost"
 	"github.com/aiproxer/aiproxer/internal/standardplugins/legacyfeatureconfig"
@@ -202,7 +203,9 @@ func (h *Host) Close(ctx context.Context) error {
 	h.closeAttempt = attempt
 	h.closeMu.Unlock()
 
-	err := h.runCloseAttempt(ctx)
+	err := safety.Call(safety.BoundaryWorker, "generation_host_close_attempt", func() error {
+		return h.runCloseAttempt(ctx)
+	})
 
 	h.closeMu.Lock()
 	attempt.err = err
@@ -257,29 +260,20 @@ func (h *Host) runCloseAttempt(ctx context.Context) error {
 			return errors.Join(cleanupErr, h.shutdownTracingOnce(ctx))
 		}
 	}
-	// The accepted-producer fence is observed after the accepted requests and
-	// generations are finished and before any process closer runs, so no
-	// producer can still append into a store that is about to close. A drain
-	// failure leaves every dependency open and the close retryable.
-	if h.process != nil {
-		if err := h.process.DrainObservationProducers(ctx); err != nil {
-			return errors.Join(cleanupErr, fmt.Errorf("runtimebundle: drain observation producers: %w", err))
-		}
-	}
-	if err := h.closeProcessOnce(); err != nil {
+	if err := h.closeProcessOnce(ctx); err != nil {
 		return errors.Join(cleanupErr, err)
 	}
 	return errors.Join(cleanupErr, h.shutdownTracingOnce(ctx))
 }
 
-func (h *Host) runCloseOnce(done *bool, skip bool, closeFn func() error, after func()) error {
+func (h *Host) runCloseOnce(operation string, done *bool, skip bool, closeFn func() error, after func()) error {
 	h.closeMu.Lock()
 	already := *done
 	h.closeMu.Unlock()
 	if already || skip {
 		return nil
 	}
-	if err := closeFn(); err != nil {
+	if err := safety.Call(safety.BoundaryWorker, operation, closeFn); err != nil {
 		return err
 	}
 	h.closeMu.Lock()
@@ -291,15 +285,15 @@ func (h *Host) runCloseOnce(done *bool, skip bool, closeFn func() error, after f
 	return nil
 }
 
-func (h *Host) closeProcessOnce() error {
-	return h.runCloseOnce(&h.processClosed, h.process == nil, func() error { return h.process.Close() }, nil)
+func (h *Host) closeProcessOnce(ctx context.Context) error {
+	return h.runCloseOnce("generation_process_close", &h.processClosed, h.process == nil, func() error { return h.process.close(ctx) }, nil)
 }
 
 func (h *Host) shutdownTracingOnce(ctx context.Context) error {
 	h.closeMu.Lock()
 	fn := h.shutdownTracing
 	h.closeMu.Unlock()
-	return h.runCloseOnce(&h.tracingClosed, fn == nil, func() error { return fn(ctx) }, func() { h.shutdownTracing = nil })
+	return h.runCloseOnce("generation_tracing_shutdown", &h.tracingClosed, fn == nil, func() error { return fn(ctx) }, func() { h.shutdownTracing = nil })
 }
 
 func (h *Host) BeginShutdown() {

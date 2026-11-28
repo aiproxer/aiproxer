@@ -7,9 +7,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/aiproxer/aiproxer/internal/core/capabilities"
 	"github.com/aiproxer/aiproxer/internal/core/diag"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/frontendpipe"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/routeselect"
+	"github.com/aiproxer/aiproxer/internal/plugins/frontends/sessionwire"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/traffic"
@@ -60,13 +62,15 @@ func (h *Handler) spec() *frontendpipe.Spec[EncodeOptions] {
 }
 
 func (h *Handler) buildPipe() {
+	logger := diag.LoggerOrDefault(h.Log)
+	observer, _ := h.Exec.(diag.ProtocolDegradationObserver)
 	h.pipe = frontendpipe.Spec[EncodeOptions]{
 		Config: frontendpipe.Config{
 			Exec:                    h.Exec,
 			DefaultRouteSelector:    h.DefaultRouteSelector,
 			RoutePrefixes:           h.RoutePrefixes,
 			MaxRequestBodyBytes:     h.MaxRequestBodyBytes,
-			Log:                     diag.LoggerOrDefault(h.Log),
+			Log:                     logger,
 			TrafficPorts:            h.TrafficPorts,
 			DecodeAdmission:         h.DecodeAdmission,
 			PreRequestKeepalive:     h.PreRequestKeepalive,
@@ -84,15 +88,29 @@ func (h *Handler) buildPipe() {
 		},
 		Decode: func(dctx frontendpipe.DecodeContext) (*frontendpipe.Decoded, error) {
 			decoded, err := DecodeMessageRequest(dctx.Body, DecodeOptions{
-				RouteSelector:       dctx.RouteSelector,
-				AnthropicVersion:    dctx.AnthropicVersion,
-				Headers:             dctx.Headers,
-				HTTPHeaders:         h.HTTPHeaders,
-				EmptySystemMessages: h.Config.EmptySystemMessages,
-				PerMessageControls:  h.Config.PerMessageControls,
+				RouteSelector:            dctx.RouteSelector,
+				AnthropicVersion:         dctx.AnthropicVersion,
+				Headers:                  dctx.Headers,
+				HTTPHeaders:              h.HTTPHeaders,
+				AllowBodySessionMetadata: h.Config.AllowBodySessionMetadata,
+				EmptySystemMessages:      h.Config.EmptySystemMessages,
+				PerMessageControls:       h.Config.PerMessageControls,
+				CacheControlPolicy:       h.Config.CacheControlPolicy,
 			})
 			if err != nil {
 				return nil, err
+			}
+			if decoded.RequestControls.formatDropped {
+				diag.ReportProtocolDegradation(dctx.Ctx, logger, observer, diag.DegradedAnthropicOutputFormat)
+			}
+			if decoded.EmptySystemCarrier.perTurnEffortDropped || decoded.ContentSystemControls.perTurnEffortDropped {
+				diag.ReportProtocolDegradation(dctx.Ctx, logger, observer, diag.DegradedAnthropicPerMessageEffort)
+			}
+			if decoded.ContentSystemControls.clearAtDropped {
+				diag.ReportProtocolDegradation(dctx.Ctx, logger, observer, diag.DegradedAnthropicSystemClearAt)
+			}
+			if decoded.CacheControlBlocks.messageBreakpointDropped {
+				diag.ReportProtocolDegradation(dctx.Ctx, logger, observer, diag.DegradedAnthropicCacheBreakpointPlacement)
 			}
 			h.warnReductionClasses("empty_carrier",
 				"anthropic: empty inline system carrier reduced (not loss-free); set empty_system_messages=reject to refuse",
@@ -103,6 +121,9 @@ func (h *Handler) buildPipe() {
 			h.warnReductionClasses("content_system_controls",
 				"anthropic: inline system message controls not forwarded (not loss-free); set per_message_controls=reject to refuse",
 				decoded.ContentSystemControls.ClassCounts())
+			h.warnReductionClasses("cache_control_blocks",
+				"anthropic: cache_control breakpoint not forwarded (not loss-free); set cache_control_policy=reject to refuse",
+				decoded.CacheControlBlocks.ClassCounts())
 			if h.hybridExternal {
 				decoded.Call.Messages = hybridToolResultMessages(decoded.Call.Messages)
 				// Stock CLI carries the full worker history. Do not accept proxy
@@ -110,7 +131,11 @@ func (h *Handler) buildPipe() {
 				// cannot inherit an override retained by an older generation.
 				decoded.Call.Session = aipapi.SessionRef{}
 			}
-			return &frontendpipe.Decoded{Call: decoded.Call, Stream: decoded.Stream, RouteSelector: dctx.RouteSelector}, nil
+			out := &frontendpipe.Decoded{Call: decoded.Call, Stream: decoded.Stream, RouteSelector: dctx.RouteSelector}
+			if h.Config.NativeSessionHints {
+				out.NativeSessionHint = sessionwire.ClaudeSessionHint(dctx.Ctx, dctx.Body)
+			}
+			return out, nil
 		},
 		BuildEncodeOpts: func(decoded *frontendpipe.Decoded) EncodeOptions {
 			call := decoded.Call
@@ -126,6 +151,13 @@ func (h *Handler) buildPipe() {
 
 // ServeHTTP implements Messages create on POST …/messages.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// The policy is operator configuration, never a client wire option. Bind it
+	// to this request so candidate admission can use the same immutable value as
+	// canonical decode without storing a second policy on the canonical call.
+	policy, err := normalizeCacheControlPolicy(h.Config.CacheControlPolicy)
+	if err == nil && policy == CacheControlPolicyReject {
+		r = r.WithContext(capabilities.WithStrictCacheControl(r.Context()))
+	}
 	frontendpipe.ServeHTTP(h.spec(), w, r)
 }
 

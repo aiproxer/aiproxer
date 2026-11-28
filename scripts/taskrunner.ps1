@@ -20,7 +20,14 @@ function Get-TaskRunnerBinary {
         return $script:TaskRunnerBinary
     }
 
-    $cacheDir = Join-Path ([System.IO.Path]::GetTempPath()) "aip-taskrunner"
+    if ($env:OS -eq "Windows_NT") {
+        $cacheRoot = [Environment]::GetFolderPath("LocalApplicationData")
+    } elseif ($env:XDG_CACHE_HOME) {
+        $cacheRoot = $env:XDG_CACHE_HOME
+    } else {
+        $cacheRoot = Join-Path $HOME ".cache"
+    }
+    $cacheDir = Join-Path $cacheRoot "aip-taskrunner"
     if (-not (Test-Path $cacheDir)) {
         New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null
     }

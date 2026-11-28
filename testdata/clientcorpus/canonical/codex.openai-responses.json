@@ -1,0 +1,237 @@
+{
+  "wire_body_sha256": "d7bc944e938813779aba09b4c4536b00e24eaf5cf51b2fbaefed658146341191",
+  "call": {
+    "ID": "",
+    "Session": {
+      "ClientSessionID": "",
+      "ContinuityKey": "",
+      "ALegID": "",
+      "ResumeToken": ""
+    },
+    "Route": {
+      "Selector": "stub"
+    },
+    "Instructions": [],
+    "Messages": [
+      {
+        "Role": "system",
+        "Parts": [
+          {
+            "Kind": "text",
+            "Text": "Fixture developer message 1.",
+            "ImageRef": "",
+            "ImageMIME": "",
+            "FileRef": "",
+            "FileMIME": "",
+            "FileName": "",
+            "ToolCallID": "",
+            "ToolName": "",
+            "Content": null,
+            "Reasoning": null
+          }
+        ]
+      },
+      {
+        "Role": "system",
+        "Parts": [
+          {
+            "Kind": "text",
+            "Text": "Fixture developer message 2.",
+            "ImageRef": "",
+            "ImageMIME": "",
+            "FileRef": "",
+            "FileMIME": "",
+            "FileName": "",
+            "ToolCallID": "",
+            "ToolName": "",
+            "Content": null,
+            "Reasoning": null
+          },
+          {
+            "Kind": "text",
+            "Text": "Fixture developer message 2.",
+            "ImageRef": "",
+            "ImageMIME": "",
+            "FileRef": "",
+            "FileMIME": "",
+            "FileName": "",
+            "ToolCallID": "",
+            "ToolName": "",
+            "Content": null,
+            "Reasoning": null
+          },
+          {
+            "Kind": "text",
+            "Text": "Fixture developer message 2.",
+            "ImageRef": "",
+            "ImageMIME": "",
+            "FileRef": "",
+            "FileMIME": "",
+            "FileName": "",
+            "ToolCallID": "",
+            "ToolName": "",
+            "Content": null,
+            "Reasoning": null
+          }
+        ]
+      },
+      {
+        "Role": "user",
+        "Parts": [
+          {
+            "Kind": "text",
+            "Text": "Fixture user message 3.",
+            "ImageRef": "",
+            "ImageMIME": "",
+            "FileRef": "",
+            "FileMIME": "",
+            "FileName": "",
+            "ToolCallID": "",
+            "ToolName": "",
+            "Content": null,
+            "Reasoning": null
+          },
+          {
+            "Kind": "text",
+            "Text": "Fixture user message 3.",
+            "ImageRef": "",
+            "ImageMIME": "",
+            "FileRef": "",
+            "FileMIME": "",
+            "FileName": "",
+            "ToolCallID": "",
+            "ToolName": "",
+            "Content": null,
+            "Reasoning": null
+          }
+        ]
+      },
+      {
+        "Role": "user",
+        "Parts": [
+          {
+            "Kind": "text",
+            "Text": "Fixture user message 4.",
+            "ImageRef": "",
+            "ImageMIME": "",
+            "FileRef": "",
+            "FileMIME": "",
+            "FileName": "",
+            "ToolCallID": "",
+            "ToolName": "",
+            "Content": null,
+            "Reasoning": null
+          }
+        ]
+      }
+    ],
+    "Items": null,
+    "PreviousResponseID": "",
+    "PromptCacheKey": "fixture-cache-key",
+    "SemanticExtensions": null,
+    "Tools": [
+      {
+        "Name": "exec_command",
+        "Description": "Fixture tool field.",
+        "Parameters": {
+          "type": "object",
+          "properties": {
+            "cmd": {
+              "type": "string",
+              "description": "Fixture tool field."
+            },
+            "justification": {
+              "type": "string",
+              "description": "Fixture tool field."
+            },
+            "login": {
+              "type": "boolean",
+              "description": "Fixture tool field."
+            },
+            "max_output_tokens": {
+              "type": "number",
+              "description": "Fixture tool field."
+            },
+            "prefix_rule": {
+              "type": "array",
+              "description": "Fixture tool field.",
+              "items": {
+                "type": "string"
+              }
+            },
+            "sandbox_permissions": {
+              "type": "string",
+              "description": "Fixture tool field.",
+              "enum": [
+                "use_default",
+                "require_escalated"
+              ]
+            },
+            "shell": {
+              "type": "string",
+              "description": "Fixture tool field."
+            },
+            "tty": {
+              "type": "boolean",
+              "description": "Fixture tool field."
+            },
+            "workdir": {
+              "type": "string",
+              "description": "Fixture tool field."
+            },
+            "yield_time_ms": {
+              "type": "number",
+              "description": "Fixture tool field."
+            }
+          },
+          "required": [
+            "cmd"
+          ],
+          "additionalProperties": false
+        }
+      }
+    ],
+    "ToolChoice": {
+      "Mode": "auto",
+      "Name": "",
+      "AllowedTools": null
+    },
+    "Options": {
+      "Temperature": null,
+      "MaxOutputTokens": null,
+      "TopP": null,
+      "ReasoningEffort": "",
+      "Verbosity": "",
+      "ResponseMIMEType": "",
+      "ParallelToolCalls": true
+    },
+    "Extensions": {
+      "nvidia.extra_body.client_metadata": {
+        "x-codex-turn-metadata": "fixture",
+        "x-codex-installation-id": "fixture",
+        "session_id": "fixture",
+        "turn_id": "fixture",
+        "thread_id": "fixture",
+        "x-codex-window-id": "fixture",
+        "root_turn_id": "fixture"
+      },
+      "openairesponses.model": "gpt-5.3-codex",
+      "openairesponses.store": false,
+      "openairesponses.web_search_declarations": [
+        "web_search"
+      ],
+      "openrouter.include": [
+        "reasoning.encrypted_content"
+      ],
+      "openrouter.reasoning": {
+        "summary": "auto"
+      },
+      "openrouter.upstream_flavor": "responses"
+    }
+  },
+  "invocation": {
+    "Operation": "openai.responses",
+    "DeliveryMode": "streaming",
+    "TransportMode": ""
+  }
+}

@@ -3,6 +3,7 @@ package openairesponses
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/openaiusage"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/streampeek"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/codexclientcompat"
+	"github.com/aiproxer/aiproxer/internal/plugins/protocols/openaicontrols"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/modelinventory"
 )
@@ -44,7 +46,7 @@ type Config struct {
 	DefaultVerbosity     aipapi.VerbosityLevel
 }
 
-const DefaultBaseURL = "https://api.openai.com/v1"
+const DefaultBaseURL = openaicaps.OfficialBaseURL
 
 // New returns a runtime backend that invokes the OpenAI Responses API using openai-go.
 func New(cfg Config) execbackend.Backend {
@@ -59,8 +61,22 @@ func New(cfg Config) execbackend.Backend {
 		return newConfigErrorBackend(fmt.Errorf("%s: credentials: %w", ID, err))
 	}
 	prefixes := []string{ID}
+	official := openaicaps.IsOfficialEndpoint(cfg.BaseURL)
+	nativeProtocol, nativeEndpoint, nativeOrigin := "", "", ""
+	if official {
+		nativeProtocol, nativeEndpoint, nativeOrigin = "openai", "/v1/responses", DefaultBaseURL
+	}
 	return execbackend.Backend{
-		Caps:                                 openaicaps.HostedFull,
+		NativePlanEndpoint: nativeEndpoint,
+		NativePlanOrigin:   nativeOrigin,
+		NativePlanProtocol: nativeProtocol,
+		Caps:               responsesCaps(openaicaps.HostedFull),
+		DialectSupport: aipapi.DialectSupport{
+			ExtensionTypes: []aipapi.ExtensionRequirement{
+				{Namespace: "call", Type: openaicontrols.ResponsesStore},
+				{Namespace: "call", Type: openaicontrols.RequiredResponsesTruncation},
+			},
+		},
 		ReplaySupport:                        aipapi.ReasoningReplaySupport{},
 		BackendPrefixes:                      prefixes,
 		EnforcesMaxOutputTokens:              true,
@@ -75,12 +91,15 @@ func New(cfg Config) execbackend.Backend {
 			CanonicalPrefix:      "openai",
 		},
 		ResolveCaps: func(_ context.Context, call aipapi.Call, cand routing.AttemptCandidate) aipapi.BackendCaps {
-			return openaicaps.ForHostedModelCompatibleReplay(resolveModel(cand, call), prefixes)
+			return responsesCaps(openaicaps.ForHostedModelCompatibleReplay(resolveModel(cand, call), prefixes))
 		},
 		ResolveReplaySupport: func(_ context.Context, call aipapi.Call, cand routing.AttemptCandidate) aipapi.ReasoningReplaySupport {
 			return openaicaps.ResolveCompatibleReplaySupport(openaicaps.FlavorResponses, resolveModel(cand, call), prefixes)
 		},
 		ResolveEffortSupport: resolveEffortSupport(cfg),
+		ResolveGenerationControlSupport: func(_ context.Context, call aipapi.Call, cand routing.AttemptCandidate) execbackend.GenerationControlSupport {
+			return openaicaps.ResponsesGenerationControlSupport(resolveModel(cand, call), call.Options)
+		},
 		Open: func(ctx context.Context, call aipapi.Call, cand routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
 			if ctx == nil {
 				return nil, fmt.Errorf("%s: %w", ID, aipapi.ErrNilContext)
@@ -88,7 +107,7 @@ func New(cfg Config) execbackend.Backend {
 			if call.Options.Verbosity == "" {
 				call.Options.Verbosity = cfg.DefaultVerbosity
 			}
-			p, err := ParamsForCall(&call, cand)
+			p, err := paramsForEndpoint(&call, cand, official)
 			if err != nil {
 				return nil, err
 			}
@@ -100,6 +119,9 @@ func New(cfg Config) execbackend.Backend {
 					if nerr != nil {
 						return nil, nerr
 					}
+					if official && (resp.Status == "completed" || resp.Status == "incomplete") {
+						observeInputTransformations(ctx, *resp)
+					}
 					events, evErr := CompletionEvents(*resp)
 					if evErr != nil {
 						return nil, evErr
@@ -108,11 +130,20 @@ func New(cfg Config) execbackend.Backend {
 				}
 				observePreparedInput(ctx, p)
 				raw := cli.Responses.NewStreaming(ctx, p)
-				es := NewSDKStream(raw, call.MaxPendingWireEvents)
+				es := newSDKStream(raw, call.MaxPendingWireEvents, official)
 				return streampeek.PeekFirst(ctx, es)
 			})
 		},
 	}
+}
+
+func responsesCaps(base aipapi.BackendCaps) aipapi.BackendCaps {
+	caps := maps.Clone(base)
+	caps[aipapi.CapabilityOpaqueExtensions] = struct{}{}
+	if _, supportsTools := caps[aipapi.CapabilityTools]; supportsTools {
+		caps[aipapi.CapabilityCustomTools] = struct{}{}
+	}
+	return caps
 }
 
 func normalizeDefaultVerbosity(value *aipapi.VerbosityLevel) error {

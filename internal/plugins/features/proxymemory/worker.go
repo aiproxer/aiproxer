@@ -36,6 +36,14 @@ const (
 	// shortened inside the store: the store is always told every identity this
 	// tick already spent.
 	workerPhase2MaxDistinctBanksPerTick = 256
+	// workerIsolatedCandidateRoundsPerTick bounds one tick's claim rounds spent
+	// on isolated candidates. A round that isolates a candidate takes no
+	// attempt, so it must not consume the batch budget — otherwise a one-row
+	// batch would spend its whole tick on a poisoned first candidate and starve
+	// the healthy work behind it. Each isolating round excludes at least one
+	// candidate for the rest of the tick. The recovery sweep advances across
+	// ticks even if its durable deferrals fail.
+	workerIsolatedCandidateRoundsPerTick = 8
 )
 
 // workerPhase1CoalesceKey is the scheduler identity of one phase 1 collection
@@ -90,6 +98,10 @@ type Worker struct {
 	// coalesce keys. Start publishes it under mu before the loop starts, and
 	// only the loop reads it afterwards.
 	leaseOwner string
+
+	// The loop alone owns the recovery cursors. Their identity order is
+	// stable even as a candidate's activity, dirtiness or retry time changes.
+	sessionSweep, bankSweep claimSweep
 
 	done chan struct{}
 }
@@ -245,6 +257,15 @@ func (w *Worker) Stop(ctx context.Context) error {
 // loop context (design §10).
 func (w *Worker) run(ctx context.Context) {
 	defer close(w.done)
+	// The loop's own plumbing — the tick source, the clock and the timer
+	// arming — sits outside every tick step, so it gets the last boundary:
+	// an owned worker that dies silently would leave Stop waiting on a
+	// generation nobody can observe.
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			w.countWorkerPanic(panicOpWorkerLoop)
+		}
+	}()
 	ticker := w.newTicker(w.cfg.PollInterval)
 	defer ticker.stop()
 	for {
@@ -259,23 +280,25 @@ func (w *Worker) run(ctx context.Context) {
 
 // Tick runs one worker iteration in design §10's order: purge, then up to
 // Phase1Batch phase 1 claims, then up to Phase2Batch phase 2 claims. It never
-// panics outward: a panic from any step is recovered, counted as worker_panic
-// and logged without content. Tick is exported for tests.
+// panics outward: every step, claim and attempt has its own boundary, so one
+// panicking dependency ends only the affected item and the rest of the tick
+// still runs; each recovery is counted as worker_panic and logged without
+// content. Tick is exported for tests.
 func (w *Worker) Tick(ctx context.Context) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	// The steps below own their item-level boundaries. This one is the last
+	// resort for the tick's own scaffolding, so a recovered panic can never
+	// escape into the loop.
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			// The recovered value can embed store or model content, so it is
-			// classified, never logged.
-			w.metrics.Inc(EventWorkerPanic)
-			w.log.Warn("proxy-memory worker recovered from panic", "event", EventWorkerPanic)
+			w.countWorkerPanic(panicOpWorkerTick)
 		}
 	}()
-	w.purge(ctx)
-	w.phase1(ctx)
-	w.phase2(ctx)
+	w.isolateStep(panicOpWorkerPurge, func() { w.purge(ctx) })
+	w.isolateStep(panicOpWorkerPhase1, func() { w.phase1(ctx) })
+	w.isolateStep(panicOpWorkerPhase2, func() { w.phase2(ctx) })
 }
 
 // purge runs the tick's maintenance step (design §10 step 1): aged sessions,
@@ -285,12 +308,14 @@ func (w *Worker) Tick(ctx context.Context) {
 // leaves the rest of the tick intact.
 func (w *Worker) purge(ctx context.Context) {
 	now := w.now()
-	deleted, err := w.store.Purge(ctx, now.UnixMilli(),
-		now.Add(-w.cfg.MaxSessionAge).UnixMilli(),
-		now.Add(-w.cfg.MaxUnusedAge).UnixMilli(),
-		workerPurgeLimit)
+	deleted, err := isolateWorkerValue(w, panicOpWorkerPurge, func() (int, error) {
+		return w.store.Purge(ctx, now.UnixMilli(),
+			now.Add(-w.cfg.MaxSessionAge).UnixMilli(),
+			now.Add(-w.cfg.MaxUnusedAge).UnixMilli(),
+			workerPurgeLimit)
+	})
 	if err != nil {
-		w.log.Warn("proxy-memory purge failed", "error_kind", workerErrorKind(err))
+		w.warn("proxy-memory purge failed", "error_kind", workerErrorKind(err))
 		return
 	}
 	w.countPurged(deleted)
@@ -337,19 +362,86 @@ func (w *Worker) bankClaimQuery(now time.Time) ClaimQuery {
 // time and processing it before the next claim (design §10 step 2). A claim
 // failure is logged and counted as phase1_failed, the only bounded phase 1
 // failure event, and ends the phase for this tick.
+//
+// An isolated candidate is different from a failed claim: no claim was taken, so
+// it consumes no attempt. It is counted on worker_panic, excluded for the rest
+// of the tick, deferred durably, and skipped so the remaining sessions
+// (including other owners') are still claimed and extracted. The round budget
+// bounds that skipping, so a poisoned first candidate can never spend the tick's
+// whole batch — including a batch of one.
 func (w *Worker) phase1(ctx context.Context) {
-	for range w.cfg.Phase1Batch {
+	// excluded carries the A-legs this tick already isolated or spent, so the
+	// same poisoned or already-attempted candidate is never offered twice in one
+	// tick. It starts empty, so the first claim is exactly the historical query.
+	excluded := make([]string, 0, w.cfg.Phase1Batch)
+	scanning := w.sessionSweep.after != nil
+	attempts, isolatingRounds := 0, 0
+	for attempts < w.cfg.Phase1Batch && isolatingRounds < workerIsolatedCandidateRoundsPerTick {
 		now := w.now()
-		claimed, err := w.store.ClaimSessions(ctx, w.claimQuery(now))
+		query := w.claimQuery(now)
+		query.ExcludeSessionALegs = excluded
+		if scanning {
+			query.RecoveryAfter = w.sessionSweep.after
+		}
+		// Deferral is best effort; the cursor does not depend on this write.
+		query.DeferIsolatedUntilMS = now.Add(w.cfg.RetryBackoff).UnixMilli()
+		claimed, err := isolateWorkerValue(w, panicOpWorkerClaimSessions, func() ([]ClaimedSession, error) {
+			return w.store.ClaimSessions(ctx, query)
+		})
+		if w.sessionSweep.advanceChanged(err) {
+			isolatingRounds++
+			continue
+		}
+		isolated := false
+		if isolation, ok := IsClaimIsolation(err); ok {
+			isolated = true
+			isolatingRounds++
+			excluded = append(excluded, isolation.IsolatedALegs()...)
+			w.sessionSweep.isolate(scanning, isolation)
+			// One recovered claim panic is reported on the bounded panic event,
+			// never as a failed attempt: no claim was taken, so no phase 1
+			// attempt exists to count as failed.
+			for range isolation.Count() {
+				w.countWorkerPanic(panicOpWorkerClaimSessions)
+			}
+			err = isolation.Unwrap()
+		}
 		if err != nil {
 			w.metrics.Inc(EventPhase1Failed)
-			w.log.Warn("proxy-memory phase 1 claim failed", "event", EventPhase1Failed, "error_kind", workerErrorKind(err))
+			w.warn("proxy-memory phase 1 claim failed", "event", EventPhase1Failed, "error_kind", workerErrorKind(err))
 			return
 		}
 		if len(claimed) == 0 {
+			if isolated {
+				// Only candidates were isolated: keep claiming the healthy ones
+				// behind the poisoned candidate instead of ending the phase.
+				continue
+			}
+			if scanning {
+				w.sessionSweep = claimSweep{}
+			}
 			return
 		}
-		w.processSession(ctx, claimed[0], w.claimDeadline(now))
+		attempts++
+		if scanning {
+			w.sessionSweep.advance(ClaimCandidate{ALegID: claimed[0].ALegID})
+		}
+		w.processSessionClaim(ctx, claimed[0], w.claimDeadline(now))
+	}
+}
+
+// processSessionClaim runs one claimed session under the attempt boundary: a
+// panic anywhere in the attempt — the settings read, the target compilation,
+// the auxiliary client, the parser or the store completion — is classified,
+// counted as worker_panic and then released through the attempt's own failure
+// path, so the claim is never left silently stranded and the next claim of the
+// same tick still runs.
+func (w *Worker) processSessionClaim(ctx context.Context, s ClaimedSession, deadline time.Time) {
+	if err := w.isolated(panicOpWorkerExtraction, func() error {
+		w.processSession(ctx, s, deadline)
+		return nil
+	}); err != nil {
+		w.failSession(ctx, s, err)
 	}
 }
 
@@ -446,15 +538,25 @@ func (w *Worker) countModelPolicyRefusal(err error) {
 // expiry. A lease lost while recording the failure is counted as
 // phase1_lease_lost and is not a failure.
 func (w *Worker) failSession(ctx context.Context, s ClaimedSession, cause error) {
-	if err := w.store.FailSession(ctx, s, w.now().Add(w.cfg.RetryBackoff).UnixMilli()); err != nil {
+	w.noteAttemptPanic(&w.sessionSweep, panicOpWorkerExtraction, cause)
+	// The release write has its own boundary: a panicking FailSession is
+	// classified like a failed release, so the claim falls to its lease expiry
+	// and the attempt is still counted exactly once below.
+	err := w.isolated(panicOpWorkerExtractionRelease, func() error {
+		return w.store.FailSession(ctx, s, w.now().Add(w.cfg.RetryBackoff).UnixMilli())
+	})
+	if err != nil {
 		if errors.Is(err, ErrLeaseLost) {
 			w.metrics.Inc(EventPhase1LeaseLost)
 			return
 		}
-		w.log.Warn("proxy-memory phase 1 failure could not be recorded", "event", EventPhase1Failed, "error_kind", workerErrorKind(err))
+		if isIsolatedPanic(err) {
+			w.sessionSweep.arm()
+		}
+		w.warn("proxy-memory phase 1 failure could not be recorded", "event", EventPhase1Failed, "error_kind", workerErrorKind(err))
 	}
 	w.metrics.Inc(EventPhase1Failed)
-	w.log.Warn("proxy-memory phase 1 failed", "event", EventPhase1Failed, "error_kind", workerErrorKind(cause))
+	w.warn("proxy-memory phase 1 failed", "event", EventPhase1Failed, "error_kind", workerErrorKind(cause))
 }
 
 // failSessionInvalidResult records the phase 1 memory-processing outcome for a
@@ -474,7 +576,7 @@ func (w *Worker) failSessionInvalidResult(ctx context.Context, s ClaimedSession,
 		// degradation. Nothing is fabricated and no billing requirement is
 		// imposed on a usage-only host.
 		w.metrics.Inc(EventPhase1InvalidResultUnlinked)
-		w.log.Warn("proxy-memory phase 1 invalid result has no host receipt",
+		w.warn("proxy-memory phase 1 invalid result has no host receipt",
 			"event", EventPhase1InvalidResultUnlinked, "error_kind", "unlinked")
 		w.failSession(ctx, s, cause)
 		return
@@ -501,27 +603,30 @@ func (w *Worker) failSessionInvalidResult(ctx context.Context, s ClaimedSession,
 		RecordedAtMS:  now.UnixMilli(),
 	})
 	if err != nil {
+		if isIsolatedPanic(err) {
+			w.sessionSweep.arm()
+		}
 		w.metrics.Inc(EventPhase1Failed)
-		w.log.Warn("proxy-memory phase 1 invalid-result evidence could not be committed",
+		w.warn("proxy-memory phase 1 invalid-result evidence could not be committed",
 			"event", EventPhase1Failed, "error_kind", workerErrorKind(err))
 		return
 	}
 	switch outcome {
 	case FailureRecorded, FailureDuplicate:
 		w.metrics.Inc(EventPhase1Failed)
-		w.log.Warn("proxy-memory phase 1 invalid result",
+		w.warn("proxy-memory phase 1 invalid result",
 			"event", EventPhase1Failed, "error_kind", "invalid_result")
 	case FailureRecordedStale, FailureErased:
 		w.metrics.Inc(EventPhase1LeaseLost)
-		w.log.Warn("proxy-memory phase 1 invalid-result evidence is fenced",
+		w.warn("proxy-memory phase 1 invalid-result evidence is fenced",
 			"event", EventPhase1LeaseLost, "error_kind", "invalid_result_stale")
 	case FailureExpired:
 		w.metrics.Inc(EventPhase1Failed)
-		w.log.Warn("proxy-memory phase 1 invalid-result receipt expired",
+		w.warn("proxy-memory phase 1 invalid-result receipt expired",
 			"event", EventPhase1Failed, "error_kind", "invalid_result_expired")
 	default:
 		w.metrics.Inc(EventPhase1Failed)
-		w.log.Warn("proxy-memory phase 1 invalid-result evidence outcome is unknown",
+		w.warn("proxy-memory phase 1 invalid-result evidence outcome is unknown",
 			"event", EventPhase1Failed, "error_kind", "invalid_result_outcome")
 	}
 }
@@ -532,7 +637,7 @@ func (w *Worker) failSessionInvalidResult(ctx context.Context, s ClaimedSession,
 func (w *Worker) failBankInvalidResult(ctx context.Context, b ClaimedBank, receipt CollectionReceipt, cause error) {
 	if !receipt.Linked() {
 		w.metrics.Inc(EventPhase2InvalidResultUnlinked)
-		w.log.Warn("proxy-memory phase 2 invalid result has no host receipt",
+		w.warn("proxy-memory phase 2 invalid result has no host receipt",
 			"event", EventPhase2InvalidResultUnlinked, "error_kind", "unlinked")
 		w.failBank(ctx, b, cause)
 		return
@@ -560,27 +665,30 @@ func (w *Worker) failBankInvalidResult(ctx context.Context, b ClaimedBank, recei
 		RecordedAtMS:  now.UnixMilli(),
 	})
 	if err != nil {
+		if isIsolatedPanic(err) {
+			w.bankSweep.arm()
+		}
 		w.metrics.Inc(EventPhase2Failed)
-		w.log.Warn("proxy-memory phase 2 invalid-result evidence could not be committed",
+		w.warn("proxy-memory phase 2 invalid-result evidence could not be committed",
 			"event", EventPhase2Failed, "error_kind", workerErrorKind(err))
 		return
 	}
 	switch outcome {
 	case FailureRecorded, FailureDuplicate:
 		w.metrics.Inc(EventPhase2Failed)
-		w.log.Warn("proxy-memory phase 2 invalid result",
+		w.warn("proxy-memory phase 2 invalid result",
 			"event", EventPhase2Failed, "error_kind", "invalid_result")
 	case FailureRecordedStale, FailureErased:
 		w.metrics.Inc(EventPhase2LeaseLost)
-		w.log.Warn("proxy-memory phase 2 invalid-result evidence is fenced",
+		w.warn("proxy-memory phase 2 invalid-result evidence is fenced",
 			"event", EventPhase2LeaseLost, "error_kind", "invalid_result_stale")
 	case FailureExpired:
 		w.metrics.Inc(EventPhase2Failed)
-		w.log.Warn("proxy-memory phase 2 invalid-result receipt expired",
+		w.warn("proxy-memory phase 2 invalid-result receipt expired",
 			"event", EventPhase2Failed, "error_kind", "invalid_result_expired")
 	default:
 		w.metrics.Inc(EventPhase2Failed)
-		w.log.Warn("proxy-memory phase 2 invalid-result evidence outcome is unknown",
+		w.warn("proxy-memory phase 2 invalid-result evidence outcome is unknown",
 			"event", EventPhase2Failed, "error_kind", "invalid_result_outcome")
 	}
 }
@@ -600,7 +708,9 @@ func (w *Worker) recordFailure(ctx context.Context, evidence FailureEvidence) (F
 	}
 	settleCtx, cancel := context.WithTimeout(ctx, reserve)
 	defer cancel()
-	return w.store.RecordPhaseFailure(settleCtx, evidence)
+	return isolateWorkerValue(w, panicOpWorkerFailureEvidence, func() (FailureOutcome, error) {
+		return w.store.RecordPhaseFailure(settleCtx, evidence)
+	})
 }
 
 // phase2 runs up to Phase2Batch consolidation attempts, claiming one bank at a
@@ -608,12 +718,18 @@ func (w *Worker) recordFailure(ctx context.Context, evidence FailureEvidence) (F
 // failure is logged and counted as phase2_failed, the only bounded phase 2
 // failure event, and ends the phase for this tick.
 //
+// An isolated bank is different from a failed claim: no lease was taken, so it
+// consumes no attempt. It is counted on worker_panic, excluded for the rest of
+// the tick, deferred durably, and skipped so the remaining banks (including
+// other owners') are still claimed and published. The round budget bounds that
+// skipping, so a poisoned first bank can never spend the tick's whole batch —
+// including a batch of one.
+//
 // Each full bank identity gets at most one claim/process attempt per tick, so a
 // bank that a lost publication CAS leaves immediately re-claimable cannot buy
 // another paid consolidation in the same tick. The visited set is local to this
-// invocation: nothing survives a tick or a worker generation, so a later
-// eligible tick can still retry the bank. Every claim except the first carries
-// the identities already spent, and the store's candidate query honors them.
+// invocation, so a later eligible tick can retry the bank. Only the recovery
+// cursor survives a tick; it is not an exclusion or a retry schedule.
 func (w *Worker) phase2(ctx context.Context) {
 	// seen holds the identities this tick already spent; excluded is the same
 	// set in the order they were spent, which is the store's candidate filter.
@@ -621,23 +737,66 @@ func (w *Worker) phase2(ctx context.Context) {
 	// candidate query.
 	seen := make(map[Owner]struct{})
 	excluded := make([]Owner, 0)
+	scanning := w.bankSweep.after != nil
 
 	// workerPhase2MaxDistinctBanksPerTick keeps one tick's candidate query
 	// within the conservative SQLite bind-parameter budget. A larger configured
 	// batch is capped, never silently shortened: the store still receives every
 	// identity this tick already spent.
-	for range min(w.cfg.Phase2Batch, workerPhase2MaxDistinctBanksPerTick) {
+	attempts, isolatingRounds := 0, 0
+	for attempts < min(w.cfg.Phase2Batch, workerPhase2MaxDistinctBanksPerTick) &&
+		isolatingRounds < workerIsolatedCandidateRoundsPerTick {
 		now := w.now()
 		query := w.bankClaimQuery(now)
 		query.ExcludeBankOwners = excluded
+		if scanning {
+			query.RecoveryAfter = w.bankSweep.after
+		}
+		// Deferral is best effort; the cursor does not depend on this write.
+		query.DeferIsolatedUntilMS = now.Add(w.cfg.RetryBackoff).UnixMilli()
 
-		claimed, err := w.store.ClaimBanks(ctx, query)
+		claimed, err := isolateWorkerValue(w, panicOpWorkerClaimBanks, func() ([]ClaimedBank, error) {
+			return w.store.ClaimBanks(ctx, query)
+		})
+		if w.bankSweep.advanceChanged(err) {
+			isolatingRounds++
+			continue
+		}
+		isolated := false
+		if isolation, ok := IsClaimIsolation(err); ok {
+			isolated = true
+			isolatingRounds++
+			isolatedOwners := isolation.IsolatedBankOwners()
+			excluded = append(excluded, isolatedOwners...)
+			w.bankSweep.isolate(scanning, isolation)
+			// One recovered claim panic is reported on the bounded panic event,
+			// never as a failed consolidation: no bank lease was taken, so no
+			// phase 2 attempt exists to count as failed.
+			for range isolation.Count() {
+				w.countWorkerPanic(panicOpWorkerClaimBanks)
+			}
+			for _, owner := range isolatedOwners {
+				// Mark the poisoned bank as spent for this tick, so the
+				// duplicate-claim guard below never treats a later excluded
+				// claim of it as a store contract violation.
+				seen[owner] = struct{}{}
+			}
+			err = isolation.Unwrap()
+		}
 		if err != nil {
 			w.metrics.Inc(EventPhase2Failed)
-			w.log.Warn("proxy-memory phase 2 claim failed", "event", EventPhase2Failed, "error_kind", workerErrorKind(err))
+			w.warn("proxy-memory phase 2 claim failed", "event", EventPhase2Failed, "error_kind", workerErrorKind(err))
 			return
 		}
 		if len(claimed) == 0 {
+			if isolated {
+				// Only banks were isolated: keep claiming the healthy ones
+				// behind the poisoned bank instead of ending the phase.
+				continue
+			}
+			if scanning {
+				w.bankSweep = claimSweep{}
+			}
 			return
 		}
 
@@ -658,7 +817,11 @@ func (w *Worker) phase2(ctx context.Context) {
 		seen[bank.Owner] = struct{}{}
 		excluded = append(excluded, bank.Owner)
 
-		w.processBank(ctx, bank, w.claimDeadline(now))
+		attempts++
+		if scanning {
+			w.bankSweep.advance(ClaimCandidate{Owner: bank.Owner})
+		}
+		w.processBankClaim(ctx, bank, w.claimDeadline(now))
 	}
 }
 
@@ -728,6 +891,21 @@ func phase2ProgressFailure(b ClaimedBank, batch ConsolidationBatch, included Pha
 	return errPhase2ExtractionBudget
 }
 
+// processBankClaim runs one claimed bank under the attempt boundary: a panic
+// anywhere in the attempt — the settings read, the target compilation, the
+// consolidation read, the auxiliary client, the parser or the publication —
+// is classified, counted as worker_panic and released through the attempt's
+// own failure path, so a panicking dependency never strands the claim and the
+// remaining bank of the same tick still runs.
+func (w *Worker) processBankClaim(ctx context.Context, b ClaimedBank, deadline time.Time) {
+	if err := w.isolated(panicOpWorkerConsolidation, func() error {
+		w.processBank(ctx, b, deadline)
+		return nil
+	}); err != nil {
+		w.failBank(ctx, b, err)
+	}
+}
+
 // processBank runs one phase 2 attempt (design §10 step 3): read the
 // consolidation window, publish an empty memory when nothing is left, or build
 // and collect a consolidation and publish the parsed result.
@@ -794,7 +972,7 @@ func (w *Worker) processBank(ctx context.Context, b ClaimedBank, deadline time.T
 		// counts it exactly once (Requirement 5.9; no hidden degradation).
 		// The record is content-free: bounded counts only.
 		w.metrics.Inc(EventPhase2Truncated)
-		w.log.Warn("proxy-memory phase 2 input truncated",
+		w.warn("proxy-memory phase 2 input truncated",
 			"event", EventPhase2Truncated,
 			"included_notes", len(included.NoteIDs),
 			"included_extractions", len(included.SummaryNames))
@@ -900,15 +1078,25 @@ func retainedConsolidationNames(b ClaimedBank, windowNames []string, included Ph
 // left to its lease expiry. A lease lost while recording the failure is
 // counted as phase2_lease_lost and is not a failure.
 func (w *Worker) failBank(ctx context.Context, b ClaimedBank, cause error) {
-	if err := w.store.FailBank(ctx, b, w.now().Add(w.cfg.RetryBackoff).UnixMilli()); err != nil {
+	w.noteAttemptPanic(&w.bankSweep, panicOpWorkerConsolidation, cause)
+	// The release write has its own boundary: a panicking FailBank is
+	// classified like a failed release, so the bank falls to its lease expiry
+	// and the attempt is still counted exactly once below.
+	err := w.isolated(panicOpWorkerConsolidationReset, func() error {
+		return w.store.FailBank(ctx, b, w.now().Add(w.cfg.RetryBackoff).UnixMilli())
+	})
+	if err != nil {
 		if errors.Is(err, ErrLeaseLost) {
 			w.metrics.Inc(EventPhase2LeaseLost)
 			return
 		}
-		w.log.Warn("proxy-memory phase 2 failure could not be recorded", "event", EventPhase2Failed, "error_kind", workerErrorKind(err))
+		if isIsolatedPanic(err) {
+			w.bankSweep.arm()
+		}
+		w.warn("proxy-memory phase 2 failure could not be recorded", "event", EventPhase2Failed, "error_kind", workerErrorKind(err))
 	}
 	w.metrics.Inc(EventPhase2Failed)
-	w.log.Warn("proxy-memory phase 2 failed", "event", EventPhase2Failed, "error_kind", workerErrorKind(cause))
+	w.warn("proxy-memory phase 2 failed", "event", EventPhase2Failed, "error_kind", workerErrorKind(cause))
 }
 
 // failPublish routes a failed PublishBank into the tick's phase 2 failure path
@@ -973,7 +1161,10 @@ func (w *Worker) collect(ctx context.Context, o Owner, req auxiliary.Request, co
 	if err != nil {
 		return out, fmt.Errorf("submit auxiliary collection: %w", err)
 	}
-	defer w.aux.Forget(id)
+	// The job is always forgotten after a successful submission, so a
+	// panicking Forget stays inside its own boundary and never fails an
+	// otherwise complete attempt.
+	defer w.forgetCollection(id)
 	var collected aipapi.Collected
 	if receiptClient, ok := w.aux.(ReceiptCollector); ok {
 		collected, out.Receipt, err = receiptClient.AwaitCollection(submitCtx, id)
@@ -1015,6 +1206,16 @@ func ownerScope(o Owner) scope.PrincipalScopeView {
 // never reaches a log record: store and auxiliary errors can embed content.
 func workerErrorKind(err error) string {
 	switch {
+	case isIsolatedPanic(err):
+		// A recovered panic is its own bounded classification: the payload is
+		// never inspected, so it can neither leak content nor hide behind the
+		// generic store-error label.
+		return "panic"
+	case isClaimIsolationError(err):
+		// A claim call that isolated one candidate is still a recovered panic
+		// for classification purposes, whether or not it also hit a genuine
+		// failure of its own.
+		return "panic"
 	case errors.Is(err, errPhase2NoteBudget):
 		return "note_input_budget"
 	case errors.Is(err, errPhase2ExtractionBudget):

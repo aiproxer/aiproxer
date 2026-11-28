@@ -3,6 +3,8 @@ package runtimehost
 import (
 	"context"
 	"errors"
+
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 )
 
 // BeginShutdown prevents new lease acquisitions and candidate publication.
@@ -91,12 +93,13 @@ func (m *Manager) ShutdownDetached(ctx context.Context) error {
 			continue
 		}
 		go func(g *Generation) {
-			_, err := m.RetireGeneration(ctx, g)
-			if err != nil && !errors.Is(err, ErrAlreadyClosed) {
-				errCh <- err
-				return
-			}
-			errCh <- nil
+			errCh <- safety.Call(safety.BoundaryWorker, "shutdown_retire_generation", func() error {
+				_, err := m.RetireGeneration(ctx, g)
+				if errors.Is(err, ErrAlreadyClosed) {
+					return nil
+				}
+				return err
+			})
 		}(g)
 	}
 	var out error

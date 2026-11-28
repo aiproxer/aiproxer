@@ -35,11 +35,15 @@ type Config struct {
 	EmptyVisibleTurnRetry EmptyVisibleTurnRetryConfig `yaml:"empty_visible_turn_retry"`
 	Hooks                 HooksConfig                 `yaml:"hooks"`
 	Accounting            AccountingConfig            `yaml:"accounting"`
-	Interleaved           InterleavedConfig           `yaml:"interleaved"`
-	Plugins               PluginsConfig               `yaml:"plugins"`
-	ModelAliases          []ModelAliasConfig          `yaml:"model_aliases"`
-	ModelCatalog          ModelCatalogConfig          `yaml:"model_catalog"`
-	ModelInventory        ModelInventoryConfig        `yaml:"model_inventory"`
+	// NativeAPIs is the raw operator subtree for Enterprise native API surfaces.
+	// Core keeps it opaque; only a composition declaring CapabilityNativeBatch
+	// may supply it.
+	NativeAPIs     yaml.Node            `yaml:"native_apis"`
+	Interleaved    InterleavedConfig    `yaml:"interleaved"`
+	Plugins        PluginsConfig        `yaml:"plugins"`
+	ModelAliases   []ModelAliasConfig   `yaml:"model_aliases"`
+	ModelCatalog   ModelCatalogConfig   `yaml:"model_catalog"`
+	ModelInventory ModelInventoryConfig `yaml:"model_inventory"`
 	// ControlPlane is the optional control-plane persistence/query/event-ledger
 	// capability. Disabled by default; enabled requires explicit startup
 	// validation (see validateControlPlane).
@@ -222,6 +226,7 @@ type MetricsConfig struct {
 	// tuning. Omitted fields select documented defaults; the block is
 	// startup-fixed and is validated even when metrics are disabled.
 	PromptCacheCollapse PromptCacheCollapseConfig `yaml:"prompt_cache_collapse"`
+	LongContext         LongContextConfig         `yaml:"long_context"`
 }
 
 // TracingConfig enables OpenTelemetry traces (incoming otelhttp + OTLP export via standard OTEL_* env vars).
@@ -313,7 +318,9 @@ type ServerConfig struct {
 	// ReadTimeout is [http.Server.ReadTimeout] (full request body read + per-connection read deadlines).
 	// Empty defaults to 30s.
 	ReadTimeout string `yaml:"read_timeout"`
-	// WriteTimeout is [http.Server.WriteTimeout]. Empty defaults to 120s.
+	// WriteTimeout bounds each response write, not the whole response: the
+	// deadline is extended before every write, so a long stream stays open
+	// while it is still delivering output. Empty defaults to 120s.
 	WriteTimeout string `yaml:"write_timeout"`
 	// IdleTimeout is [http.Server.IdleTimeout]. Empty defaults to 120s.
 	IdleTimeout string `yaml:"idle_timeout"`
@@ -383,7 +390,7 @@ func (s ServerConfig) EffectiveReadTimeout() time.Duration {
 	return parseServerDurationOrDefault(s.ReadTimeout, defaultServerReadTimeout)
 }
 
-// EffectiveWriteTimeout returns WriteTimeout or the default (120s).
+// EffectiveWriteTimeout returns WriteTimeout or the default (120s), applied per response write.
 func (s ServerConfig) EffectiveWriteTimeout() time.Duration {
 	return parseServerDurationOrDefault(s.WriteTimeout, defaultServerWriteTimeout)
 }
@@ -488,7 +495,10 @@ type RoutingConfig struct {
 	// It reuses the reject | log_skip vocabulary and is distinct from the
 	// reasoning-output-preservation feature's on_unrepresentable, which
 	// keeps its existing scope (proxy-restored reasoning only).
-	AttemptPolicy string `yaml:"attempt_policy"`
+	AttemptPolicy         string                `yaml:"attempt_policy"`
+	ProtocolCompatibility ProtocolCompatibility `yaml:"protocol_compatibility"`
+	// UnknownModel chooses default-route fallback or rejection for unknown bare models.
+	UnknownModel string `yaml:"unknown_model"`
 }
 
 // ExecutionCompositionPolicy controls whether composite routing expressions can include agent runtimes.
@@ -559,6 +569,16 @@ type SecureSessionConfig struct {
 	// Store is "memory" (non-durable), "sqlite" (local durable), or "postgres" (managed durable).
 	// Empty is normalized to "memory" in [LoadFile] when Enabled.
 	Store string `yaml:"store"`
+	// MemoryMaxSessions caps retained sessions in the non-durable memory store. Zero uses
+	// the store default. At capacity the least recently used idle session is evicted.
+	MemoryMaxSessions int `yaml:"memory_max_sessions"`
+	// MemoryMaxItemsPerSession caps combined transcript, audit and attempt rows per session
+	// in the non-durable memory store. Zero uses the store default. A quarantine audit
+	// row has a dedicated extra slot.
+	MemoryMaxItemsPerSession int `yaml:"memory_max_items_per_session"`
+	// MemoryMaxEvidenceBytes caps ordinary evidence across all memory-store sessions.
+	// Zero uses the store default.
+	MemoryMaxEvidenceBytes int64 `yaml:"memory_max_evidence_bytes"`
 	// SQLitePath is the database file path when store is "sqlite".
 	SQLitePath string `yaml:"sqlite_path"`
 	// PostgresDSN is the connection string when store is "postgres".
@@ -659,9 +679,11 @@ type PluginConfig struct {
 	// When empty, ID is treated as both factory kind and instance id (legacy single-field configs).
 	Kind string `yaml:"kind,omitempty"`
 	// ID is the runtime instance id: routing keys, executor backend map keys, and duplicate detection.
-	ID      string    `yaml:"id"`
-	Enabled bool      `yaml:"enabled"`
-	Config  yaml.Node `yaml:"config"`
+	ID                        string    `yaml:"id"`
+	Enabled                   bool      `yaml:"enabled"`
+	Config                    yaml.Node `yaml:"config"`
+	IgnoreOptionalClientTools *bool     `yaml:"ignore_optional_client_tools,omitempty"`
+	OmitClientSystemPrompt    *bool     `yaml:"omit_client_system_prompt,omitempty"`
 }
 
 // FactoryID returns the registry/factory identifier for this plugin row.

@@ -60,8 +60,10 @@ type RenewalRecord struct {
 	ModelID     string
 	Status      promptcache.RenewStatus
 	Accounting  *promptcache.AccountingEvidence
-	Err         error
-	Stale       bool
+	// UsageUnknown means Renew panicked without usage evidence or returned invalid evidence.
+	UsageUnknown bool
+	Err          error
+	Stale        bool
 }
 
 type Hooks struct {
@@ -101,9 +103,18 @@ type idleEpoch struct {
 	targets          map[string]*targetState
 }
 
+type handleKey struct {
+	backend string
+	handle  string
+}
+
+func (k handleKey) matches(backend string, handle promptcache.Handle) bool {
+	return k.backend == backend && k.handle == string(handle)
+}
+
 type releaseJob struct {
+	key        handleKey
 	controller promptcache.Controller
-	handle     promptcache.Handle
 }
 
 type scheduleEntry struct {
@@ -168,15 +179,17 @@ type Manager struct {
 	autoStart bool
 
 	releaseQueue   []releaseJob
+	releasing      handleKey
 	releaseWake    chan struct{}
 	releaseStarted bool
 	releaseClosed  bool
 	releaseWG      sync.WaitGroup
 	quiesceDone    chan struct{}
 
-	operationSeq atomic.Uint64
-	metrics      map[string]uint64
-	dueHeap      scheduleHeap
+	operationSeq   atomic.Uint64
+	reconciliation atomic.Pointer[AccountingReconciliation]
+	metrics        map[string]uint64
+	dueHeap        scheduleHeap
 }
 
 func NewManager(cfg Config, clock Clock, hooks Hooks) (*Manager, error) {
@@ -247,7 +260,7 @@ func (m *Manager) invalidateLocked(aLegID, cause string) {
 		if target.cancel != nil {
 			target.cancel()
 		}
-		m.enqueueReleaseLocked(target.controller, target.observation.Handle)
+		m.enqueueReleaseLocked(target.controller, target.backend, target.observation.Handle)
 	}
 	if cause != "" {
 		m.metricLocked("cancel_" + cause)
@@ -258,32 +271,32 @@ func (m *Manager) ArmFromCommittedTurn(input ArmInput) ArmResult {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.state != lifecycleRunning {
-		m.releaseObservationsLocked(input.Observations, input.Controller)
+		m.releaseObservationsLocked(input)
 		m.metricLocked("generation_quiescing")
 		return ArmResult{Reason: "generation_quiescing"}
 	}
 	if !m.cfg.Enabled {
-		m.releaseObservationsLocked(input.Observations, input.Controller)
+		m.releaseObservationsLocked(input)
 		m.metricLocked("disabled_global")
 		return ArmResult{Reason: "disabled_global"}
 	}
 	if m.disabled[input.ALegID] {
-		m.releaseObservationsLocked(input.Observations, input.Controller)
+		m.releaseObservationsLocked(input)
 		m.metricLocked("disabled_session")
 		return ArmResult{Reason: "disabled_session"}
 	}
 	if !input.CommittedSuccessful {
-		m.releaseObservationsLocked(input.Observations, input.Controller)
+		m.releaseObservationsLocked(input)
 		m.metricLocked("uncommitted")
 		return ArmResult{Reason: "uncommitted"}
 	}
 	if !hasFinishedOSCommand(input.ToolEvents) {
-		m.releaseObservationsLocked(input.Observations, input.Controller)
+		m.releaseObservationsLocked(input)
 		m.metricLocked("no_os_command")
 		return ArmResult{Reason: "no_os_command"}
 	}
 	if input.ALegID == "" || input.BLegID == "" || input.Controller == nil {
-		m.releaseObservationsLocked(input.Observations, input.Controller)
+		m.releaseObservationsLocked(input)
 		m.metricLocked("invalid_lineage")
 		return ArmResult{Reason: "invalid_lineage"}
 	}
@@ -294,7 +307,7 @@ func (m *Manager) ArmFromCommittedTurn(input ArmInput) ArmResult {
 	now := m.clock.Now()
 	rev, ok := m.nextRevisionLocked()
 	if !ok {
-		m.releaseObservationsLocked(input.Observations, input.Controller)
+		m.releaseObservationsLocked(input)
 		m.metricLocked("revision_exhausted")
 		return ArmResult{Reason: "revision_exhausted"}
 	}
@@ -305,26 +318,30 @@ func (m *Manager) ArmFromCommittedTurn(input ArmInput) ArmResult {
 			// the controller that issued it; the committed controller must not
 			// release foreign handles. Same-lineage skips still release.
 			if observation.BackendInstanceID == input.BackendInstanceID {
-				m.enqueueReleaseLocked(input.Controller, observation.Handle)
+				m.enqueueReleaseLocked(input.Controller, input.BackendInstanceID, observation.Handle)
 			}
+			continue
+		}
+		if m.releasing.matches(input.BackendInstanceID, observation.Handle) {
+			m.metricLocked("handle_releasing")
 			continue
 		}
 		due, ok, reason := m.scheduleLocked(observation, input.BackendInstanceID, input.CanonicalModelID, now, rev)
 		if !ok {
-			m.enqueueReleaseLocked(input.Controller, observation.Handle)
+			m.enqueueReleaseLocked(input.Controller, input.BackendInstanceID, observation.Handle)
 			m.metricLocked(reason)
 			continue
 		}
 		estimate := int64(0)
 		if m.cfg.MaxProviderTokensPerIdleEpoch != nil {
 			if observation.Evidence.TotalTokens == nil {
-				m.enqueueReleaseLocked(input.Controller, observation.Handle)
+				m.enqueueReleaseLocked(input.Controller, input.BackendInstanceID, observation.Handle)
 				m.metricLocked("budget_unknown")
 				continue
 			}
 			estimate = *observation.Evidence.TotalTokens
 			if estimate < 0 || !m.epochsWithinBudgetLocked(epoch, estimate) {
-				m.enqueueReleaseLocked(input.Controller, observation.Handle)
+				m.enqueueReleaseLocked(input.Controller, input.BackendInstanceID, observation.Handle)
 				m.metricLocked("budget_exhausted")
 				continue
 			}
@@ -332,19 +349,19 @@ func (m *Manager) ArmFromCommittedTurn(input ArmInput) ArmResult {
 		key := string(observation.TargetID) + "\x00" + string(observation.GenerationID)
 		if existing, exists := epoch.targets[key]; exists {
 			if string(existing.observation.Handle) != string(observation.Handle) {
-				m.enqueueReleaseLocked(input.Controller, observation.Handle)
+				m.enqueueReleaseLocked(input.Controller, input.BackendInstanceID, observation.Handle)
 			}
 			continue
 		}
 		if m.activeTargetCountLocked(epoch) >= m.cfg.MaxActiveTargets {
 			oldEpoch, oldKey, old := m.latestDueTargetLocked(epoch)
 			if old == nil || !due.Before(old.dueAt) {
-				m.enqueueReleaseLocked(input.Controller, observation.Handle)
+				m.enqueueReleaseLocked(input.Controller, input.BackendInstanceID, observation.Handle)
 				m.metricLocked("capacity")
 				continue
 			}
 			m.removeTargetLocked(oldEpoch, oldKey)
-			m.enqueueReleaseLocked(old.controller, old.observation.Handle)
+			m.enqueueReleaseLocked(old.controller, old.backend, old.observation.Handle)
 			m.deleteEmptyEpochLocked(oldEpoch.aLegID, oldEpoch)
 			m.metricLocked("capacity")
 		}

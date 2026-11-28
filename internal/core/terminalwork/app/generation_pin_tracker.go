@@ -1,10 +1,12 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"sync"
 
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 	sdk "github.com/aiproxer/aiproxer/pkg/aipsdk/terminal"
 )
 
@@ -48,9 +50,10 @@ func NewGenerationPinTracker() *GenerationPinTracker {
 // run only via PublishBound so winner selection and pending hold are atomic
 // with MarkTerminal.
 type AdoptionToken struct {
-	tracker *GenerationPinTracker
-	workID  string
-	ended   bool
+	tracker          *GenerationPinTracker
+	workID           string
+	ended            bool
+	observedTerminal bool
 }
 
 // OwnershipBinder creates optional executable-generation pending ownership for
@@ -89,9 +92,19 @@ func (t *GenerationPinTracker) BeginAdoption(workID string) *AdoptionToken {
 // bind. Runtime-pin-only (bind creates nothing) and executable-only (pin=nil)
 // ownership remain valid; reject only when both resulting resources are nil.
 func (tok *AdoptionToken) PublishBound(pin PinRelease, bind OwnershipBinder) bool {
+	published, err := tok.publishBound(pin, bind)
+	if err != nil {
+		unwindCandidate(pin, nil)
+	}
+	return published
+}
+
+// On a bind fault the candidate remains caller-owned so durable reconciliation
+// can retry without releasing a pin for work whose ownership is uncertain.
+func (tok *AdoptionToken) publishBound(pin PinRelease, bind OwnershipBinder) (bool, error) {
 	if tok == nil || tok.tracker == nil || tok.workID == "" || tok.ended {
 		unwindCandidate(pin, nil)
-		return false
+		return false, nil
 	}
 	t := tok.tracker
 	t.mu.Lock()
@@ -99,40 +112,31 @@ func (tok *AdoptionToken) PublishBound(pin PinRelease, bind OwnershipBinder) boo
 	if e == nil || e.terminal || e.ownership != nil {
 		t.mu.Unlock()
 		unwindCandidate(pin, nil)
-		return false
+		return false, nil
 	}
 
 	var clearExec func()
 	var created bool
-	var panicked bool
 	if bind != nil {
-		func() {
-			defer func() {
-				if r := recover(); r != nil {
-					panicked = true
-				}
-			}()
+		err := safety.Call(safety.BoundaryWorker, "terminal_intent_bind", func() error {
 			clearExec, created = bind()
-		}()
-	}
-	if panicked {
-		t.mu.Unlock()
-		if !created {
-			clearExec = nil
+			return nil
+		})
+		if err != nil {
+			t.mu.Unlock()
+			return false, err
 		}
-		unwindCandidate(pin, clearExec)
-		return false
 	}
 	if !created {
 		clearExec = nil
 	}
 	if pin == nil && clearExec == nil {
 		t.mu.Unlock()
-		return false
+		return false, nil
 	}
 	e.ownership = &ownershipEntry{pin: pin, clearExec: clearExec}
 	t.mu.Unlock()
-	return true
+	return true, nil
 }
 
 // Publish installs pre-built combined ownership under the reservation. Prefer
@@ -182,13 +186,45 @@ func (tok *AdoptionToken) End() {
 	t.maybeDeleteLocked(tok.workID, e)
 }
 
+func (tok *AdoptionToken) executableOwnership() IntentOwnership {
+	if tok.observedTerminal {
+		return IntentTerminal
+	}
+	if tok.tracker == nil {
+		return IntentUnconfirmed
+	}
+	t := tok.tracker
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	slot := t.byID[tok.workID]
+	switch {
+	case slot == nil:
+		return IntentUnconfirmed
+	case slot.terminal:
+		return IntentTerminal
+	case slot.ownership != nil && slot.ownership.clearExec != nil:
+		return IntentPending
+	default:
+		return IntentUnconfirmed
+	}
+}
+
+func (tok *AdoptionToken) observeTerminal() {
+	tok.observedTerminal = true
+	tok.tracker.MarkTerminal(tok.workID)
+}
+
 // MarkTerminal records a definitive terminal transition before removing
 // ownership. In-flight tokens cannot Publish afterward. Ownership is released
 // outside the mutex with panic isolation. Tombstones without remaining
 // reservations are dropped immediately.
 func (t *GenerationPinTracker) MarkTerminal(workID string) {
+	reportProcessorFailure(context.Background(), "terminal work ownership cleanup failed", t.markTerminal(workID))
+}
+
+func (t *GenerationPinTracker) markTerminal(workID string) error {
 	if t == nil || workID == "" {
-		return
+		return nil
 	}
 	t.mu.Lock()
 	if t.byID == nil {
@@ -197,7 +233,7 @@ func (t *GenerationPinTracker) MarkTerminal(workID string) {
 	e := t.byID[workID]
 	if e == nil {
 		t.mu.Unlock()
-		return
+		return nil
 	}
 	e.terminal = true
 	var toRelease *ownershipEntry
@@ -209,7 +245,7 @@ func (t *GenerationPinTracker) MarkTerminal(workID string) {
 		delete(t.byID, workID)
 	}
 	t.mu.Unlock()
-	releaseOwnership(toRelease)
+	return releaseOwnership(toRelease)
 }
 
 // Hold atomically registers combined ownership for workID exactly once when no
@@ -256,7 +292,7 @@ func (t *GenerationPinTracker) Release(workID string) {
 		t.maybeDeleteLocked(workID, e)
 	}
 	t.mu.Unlock()
-	releaseOwnership(toRelease)
+	reportProcessorFailure(context.Background(), "terminal work ownership cleanup failed", releaseOwnership(toRelease))
 }
 
 // AbortOwnership is the nonterminal abort seam: remove candidate ownership when
@@ -279,6 +315,21 @@ func (t *GenerationPinTracker) OwnershipSafe(workID string) bool {
 		return false
 	}
 	return e.terminal || e.ownership != nil
+}
+
+func (t *GenerationPinTracker) ownedWorkIDs() []string {
+	if t == nil {
+		return nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var ids []string
+	for id, slot := range t.byID {
+		if slot.ownership != nil {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 // Len reports outstanding held ownership entries (test/diagnostics).
@@ -346,22 +397,25 @@ func unwindCandidate(pin PinRelease, clearExec func()) {
 	}
 }
 
-func releaseOwnership(entry *ownershipEntry) {
+func releaseOwnership(entry *ownershipEntry) error {
 	if entry == nil {
-		return
+		return nil
 	}
+	var err error
 	if entry.pin != nil {
-		func() {
-			defer func() { _ = recover() }()
+		err = safety.Call(safety.BoundaryWorker, "terminal_work_pin_release", func() error {
 			entry.pin.Release()
-		}()
+			return nil
+		})
 	}
 	if entry.clearExec != nil {
-		func() {
-			defer func() { _ = recover() }()
+		clearErr := safety.Call(safety.BoundaryWorker, "terminal_work_clear_pending", func() error {
 			entry.clearExec()
-		}()
+			return nil
+		})
+		err = joinProcessorErrors(err, clearErr)
 	}
+	return err
 }
 
 // GenerationBoundResolver resolves effect providers from a retained runtime

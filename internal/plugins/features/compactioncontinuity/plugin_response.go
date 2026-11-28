@@ -50,7 +50,9 @@ func (p *Plugin) BeforeResponseRelease(ctx context.Context, ev *aipapi.Event, pr
 		p.observeFailure(observability.StagePreview, observability.OutcomeSkipped, preview.TransactionID, "")
 		return nil
 	}
-	parent, err := p.parent.CaptureMeta(ctx, meta)
+	parent, _, err := p.captureTurn(ctx, meta, func() (ParentBranch, error) {
+		return p.parent.CaptureMeta(ctx, meta)
+	})
 	if err != nil || !validParentBranch(parent) {
 		p.observeError(observability.StageCallback, err, boundary)
 		return nil
@@ -87,14 +89,14 @@ func (p *Plugin) BeforeResponseRelease(ctx context.Context, ev *aipapi.Event, pr
 
 // RequestOpenFailed lets the coordinator's bounded TTL cleanup expire the
 // non-billable preview intent while preserving any pending injection target.
-func (p *Plugin) RequestOpenFailed(_ context.Context, meta compaction.PreservationMeta, _ compaction.Services) (err error) {
+func (p *Plugin) RequestOpenFailed(ctx context.Context, meta compaction.PreservationMeta, _ compaction.Services) (err error) {
 	defer func() {
 		if recover() != nil {
 			p.observeFailure(observability.StageCallback, observability.OutcomePanic, meta.TransactionID, "")
 			err = nil
 		}
 	}()
-	p.clearPreparedMarker(meta)
+	p.closeTurn(ctx, meta)
 	p.observe(observability.Observation{Stage: observability.StagePreviewIntent, Outcome: observability.OutcomeExpired, CorrelationHash: observability.HashID(meta.TransactionID)})
 	return nil
 }
@@ -116,34 +118,26 @@ func (p *Plugin) AfterResponseRelease(ctx context.Context, ev aipapi.Event, meta
 		p.observeFailure(observability.StageWatermark, observability.OutcomeSkipped, meta.TransactionID, "")
 		return nil
 	}
-	parent, err := p.parent.CaptureMeta(ctx, meta)
-	if err != nil {
-		p.observeError(observability.StageWatermark, err, meta.TransactionID)
-		return nil
-	}
-	if !validParentBranch(parent) {
-		p.observeFailure(observability.StageWatermark, observability.OutcomeSkipped, meta.TransactionID, "")
+	parent, prepared := p.closeTurn(ctx, meta)
+	boundary := strings.TrimSpace(meta.TransactionID)
+	if boundary == "" || prepared.BoundaryKey != boundary || !validParentBranch(parent) {
+		p.observeFailure(observability.StageWatermark, observability.OutcomeSkipped, boundary, "")
 		return nil
 	}
 	state, err := p.parent.Snapshot(ctx, parent)
 	if err != nil {
-		p.observeError(observability.StageWatermark, err, meta.TransactionID)
-		return nil
-	}
-	if state.PendingInjection == nil {
-		p.observeFailure(observability.StageWatermark, observability.OutcomeSkipped, meta.TransactionID, "")
-		return nil
-	}
-	boundary := strings.TrimSpace(meta.TransactionID)
-	if boundary == "" || state.PendingInjection.BoundaryKey != boundary || !p.takePreparedMarker(meta, *state.PendingInjection) {
-		p.observeFailure(observability.StageWatermark, observability.OutcomeSkipped, boundary, "")
-		return nil
-	}
-	if _, err = p.parent.CommitReleasedInjection(ctx, parent, InjectionWatermark{BranchBinding: parent.Binding, BoundaryKey: boundary, CapsuleRevision: state.PendingInjection.CapsuleRevision}); err != nil {
 		p.observeError(observability.StageWatermark, err, boundary)
 		return nil
 	}
-	p.observe(observability.Observation{Stage: observability.StageWatermark, Outcome: observability.OutcomeReleased, CorrelationHash: observability.HashID(boundary), Revision: state.PendingInjection.CapsuleRevision})
+	if state.PendingInjection == nil || *state.PendingInjection != prepared {
+		p.observeFailure(observability.StageWatermark, observability.OutcomeSkipped, boundary, "")
+		return nil
+	}
+	if _, err = p.parent.CommitReleasedInjection(ctx, parent, InjectionWatermark{BranchBinding: parent.Binding, BoundaryKey: boundary, CapsuleRevision: prepared.CapsuleRevision}); err != nil {
+		p.observeError(observability.StageWatermark, err, boundary)
+		return nil
+	}
+	p.observe(observability.Observation{Stage: observability.StageWatermark, Outcome: observability.OutcomeReleased, CorrelationHash: observability.HashID(boundary), Revision: prepared.CapsuleRevision})
 	return nil
 }
 

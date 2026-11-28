@@ -25,6 +25,8 @@ type mountDiagnosticsInput struct {
 	Reg        *pluginreg.Registry
 }
 
+const defaultHealthPath = "/healthz"
+
 // mountDiagnostics mounts health, attempts, inventory, route-trace, and pprof endpoints when
 // diagnostics is enabled. Errors are returned with the same wrapping the inline block previously
 // used so ComposeStandardHTTP's error chain (and tests asserting on it) stay identical.
@@ -35,7 +37,7 @@ func mountDiagnostics(in mountDiagnosticsInput) error {
 	}
 	hp := cfg.Diagnostics.HealthPath
 	if hp == "" {
-		hp = "/healthz"
+		hp = defaultHealthPath
 	}
 	mux.Handle(hp, diag.HealthHandler())
 	if ap := cfg.Diagnostics.AttemptsPath; ap != "" {

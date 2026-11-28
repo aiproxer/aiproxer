@@ -141,7 +141,10 @@ func TestRenewalBodyPreservesGeneratedToolWireShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	body, err := renewalBody(renewalSnapshotFromParams(params, "5m"))
+	if err := prepareCacheControl(&params, Config{CacheEnrollment: "automatic", CacheTTL: "5m", SupportsClientAutomaticCacheControl: true}, call); err != nil {
+		t.Fatal(err)
+	}
+	body, err := renewalBody(renewalSnapshotFromParams(params))
 	if err != nil {
 		t.Fatal(err)
 	}

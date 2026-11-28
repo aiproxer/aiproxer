@@ -17,19 +17,10 @@ import (
 	"time"
 )
 
-// waitDelayTestSlack absorbs process teardown and scheduling noise in the
-// bounded-wait assertions. The behavior under test is a missing bound, so a
-// generous slack still separates a bounded return from an unbounded one.
 const waitDelayTestSlack = 3 * time.Second
 
-// waitDelayStartupBudget is far larger than any teardown bound so fixture
-// startup cannot race the request deadline: the tests arm the deadline
-// explicitly once the escaped descendant is known.
 const waitDelayStartupBudget = 30 * time.Second
 
-// escapedDescendant tracks the detached pipe-holding grandchild. The pid is
-// recorded as soon as it parses, so teardown can be registered before any
-// fallible readiness step runs.
 type escapedDescendant struct {
 	mu  sync.Mutex
 	pid int
@@ -47,10 +38,6 @@ func (d *escapedDescendant) recordedPID() int {
 	return d.pid
 }
 
-// startPipeHolderRun starts Run against the helper that spawns a pipe-holding
-// descendant. Cancellation, the run join and descendant teardown are registered
-// before any fallible readiness step, so a startup failure cannot leave the run
-// goroutine or an escaped process behind.
 func startPipeHolderRun(t *testing.T, argv []string) (<-chan Result, *escapedDescendant, context.CancelFunc) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -81,11 +68,6 @@ func startPipeHolderRun(t *testing.T, argv []string) (<-chan Result, *escapedDes
 	return done, descendant, cancel
 }
 
-// TestRunner_WaitDelayEscapedPipeHolder proves that a descendant that left the
-// runner's process group and inherited the streamed output pipe cannot make Run
-// block past the deadline plus the process wait delay. The descendant survives
-// the group kill, so only the runner's own wait bound ends the run.
-//
 //nolint:paralleltest // serial: spawns and observes real descendants holding stream pipes
 func TestRunner_WaitDelayEscapedPipeHolder(t *testing.T) {
 	helper := buildHelper(t)
@@ -114,9 +96,6 @@ func TestRunner_WaitDelayEscapedPipeHolder(t *testing.T) {
 			t.Fatalf("Run returned %s after the deadline was armed, want at most %s (wait delay %s + slack %s)",
 				elapsed, bound, processWaitDelay, waitDelayTestSlack)
 		}
-		// The descendant escaped the process group, so the group kill cannot
-		// reach it and it still holds the pipe while Run returns. That leak is
-		// exactly what the wait bound has to contain.
 		if err := syscall.Kill(pid, 0); err != nil {
 			t.Fatalf("descendant %d is not alive after Run returned: %v", pid, err)
 		}
@@ -126,10 +105,6 @@ func TestRunner_WaitDelayEscapedPipeHolder(t *testing.T) {
 	}
 }
 
-// TestRunner_WaitDelayCleanExitWithLeakedPipe proves that a command that exits
-// successfully while a same-process descendant keeps the streamed output pipe
-// open is reported as CleanupFailure with exec.ErrWaitDelay instead of hanging.
-//
 //nolint:paralleltest // serial: spawns and observes real descendants holding stream pipes
 func TestRunner_WaitDelayCleanExitWithLeakedPipe(t *testing.T) {
 	helper := buildHelper(t)
@@ -160,10 +135,6 @@ func TestRunner_WaitDelayCleanExitWithLeakedPipe(t *testing.T) {
 	}
 }
 
-// awaitGrandchildPID waits for the helper's pid publication and records the pid
-// for teardown. An empty or partial file is retried rather than treated as
-// fatal: a transiently incomplete publication is re-readable, and failing on it
-// would abort before the escaped descendant is known.
 func awaitGrandchildPID(t *testing.T, path string, descendant *escapedDescendant) int {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)

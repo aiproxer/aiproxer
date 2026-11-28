@@ -25,6 +25,43 @@ func readGolden(t *testing.T, name string) []byte {
 	return b
 }
 
+func TestDecodeChatOutputCap(t *testing.T) {
+	for _, tc := range []struct {
+		name, fields     string
+		hasCap, conflict bool
+	}{
+		{name: "legacy", fields: `,"max_tokens":64`, hasCap: true},
+		{name: "native", fields: `,"max_completion_tokens":64`, hasCap: true},
+		{name: "legacy with null native", fields: `,"max_tokens":64,"max_completion_tokens":null`, hasCap: true},
+		{name: "native with null legacy", fields: `,"max_tokens":null,"max_completion_tokens":64`, hasCap: true},
+		{name: "omitted"},
+		{name: "both null", fields: `,"max_tokens":null,"max_completion_tokens":null`},
+		{name: "both explicit", fields: `,"max_tokens":64,"max_completion_tokens":64`, conflict: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := []byte(`{"model":"gpt-6.2-astra","messages":[{"role":"user","content":"hi"}]` + tc.fields + `}`)
+			decoded, err := openailegacy.DecodeChatRequest(body, openailegacy.DecodeOptions{RouteSelector: "openai:gpt-6.2-astra"})
+			if tc.conflict {
+				if err == nil || !strings.Contains(err.Error(), "max_tokens and max_completion_tokens") {
+					t.Fatalf("expected cap conflict, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			cap := decoded.Call.Options.MaxOutputTokens
+			if tc.hasCap {
+				if cap == nil || *cap != 64 {
+					t.Fatalf("max output: got %v, want 64", cap)
+				}
+			} else if cap != nil {
+				t.Fatalf("expected no explicit max output, got %d", *cap)
+			}
+		})
+	}
+}
+
 func TestDecodeChat_textNonStream(t *testing.T) {
 	t.Parallel()
 	body := readGolden(t, "create_text_nonstream.json")

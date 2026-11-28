@@ -444,17 +444,15 @@ func TestDecodeCreate_NamespaceDoesNotAdmitUnapprovedShapes(t *testing.T) {
 	t.Parallel()
 	t.Run("custom declaration", func(t *testing.T) {
 		t.Parallel()
-		_, err := decodeNamespaceRequest(t, `{"model":"gpt-4o-mini","input":"hi","tools":[{"type":"custom","name":"x"}]}`, openairesponses.DecodeOptions{})
-		if err == nil || !strings.Contains(err.Error(), `unsupported type "custom"`) {
-			t.Fatalf("custom declarations must stay rejected: %v", err)
+		_, err := decodeNamespaceRequest(t, `{"model":"gpt-4o-mini","input":"hi","tools":[{"type":"namespace","name":"n","tools":[{"type":"custom","name":"x"}]}]}`, openairesponses.DecodeOptions{})
+		if err == nil || !strings.Contains(err.Error(), `custom`) {
+			t.Fatalf("custom namespace members must stay rejected: %v", err)
 		}
 	})
 	history := []struct {
 		name string
 		item string
 	}{
-		{name: "custom call", item: `{"type":"custom_tool_call","call_id":"c1","name":"x","input":"{}"}`},
-		{name: "custom call output", item: `{"type":"custom_tool_call_output","call_id":"c1","output":"x"}`},
 		{name: "additional tools", item: `{"type":"additional_tools","tools":[]}`},
 		{name: "hosted web search call", item: `{"type":"web_search_call","id":"ws_1","status":"completed","action":{"type":"search","query":"x"}}`},
 		{name: "hosted web search call output", item: `{"type":"web_search_call_output","call_id":"ws_1","output":"x"}`},

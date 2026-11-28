@@ -3,11 +3,14 @@ package alibabatokenplanintl_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/anthropics/anthropic-sdk-go"
 
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	backend "github.com/aiproxer/aiproxer/internal/plugins/backends/alibabatokenplanintl"
@@ -213,7 +216,9 @@ func TestNewPreservesStructuredToolHistoryAndOmitsToolChoice(t *testing.T) {
 	}
 }
 
-func TestNewNormalizesNonSystemRolesToUser(t *testing.T) {
+// The Alibaba Messages reference allows user, assistant and system roles.
+// https://www.alibabacloud.com/help/en/model-studio/anthropic-api-messages
+func TestNewPreservesInlineSystemAndAssistantHistory(t *testing.T) {
 	t.Parallel()
 	var body string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -235,9 +240,10 @@ func TestNewNormalizesNonSystemRolesToUser(t *testing.T) {
 	be := backend.New(backend.Config{BaseURL: srv.URL, APIKey: "env-key", HTTPClient: srv.Client(), SDKMaxRetries: &zero})
 	call := aipapi.Call{Messages: []aipapi.Message{
 		{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("rules")}},
+		{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("first question")}},
 		{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("history")}},
-		{Role: aipapi.Role("developer"), Parts: []aipapi.Part{aipapi.TextPart("extra")}},
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("question")}},
+		{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("next question")}},
+		{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("inline instruction")}},
 	}}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Backend: backend.ID, Model: "qwen3.7-plus"}}
 	stream, err := be.Open(context.Background(), call, cand)
@@ -247,11 +253,53 @@ func TestNewNormalizesNonSystemRolesToUser(t *testing.T) {
 	if _, err := aipapi.Collect(context.Background(), stream); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Count(body, `"role":"user"`) != 1 || strings.Contains(body, `"role":"assistant"`) || strings.Contains(body, `"role":"developer"`) {
-		t.Fatalf("roles not normalized: %s", body)
+	var request struct {
+		System   []struct{ Text string }
+		Messages []struct {
+			Role    string
+			Content []struct{ Text string }
+		}
 	}
-	if !strings.Contains(body, `"system":[{"text":"rules"`) {
-		t.Fatalf("system missing: %s", body)
+	if err := json.Unmarshal([]byte(body), &request); err != nil {
+		t.Fatal(err)
+	}
+	if len(request.System) != 1 || request.System[0].Text != "rules" {
+		t.Fatalf("want only the leading system directive in system: %s", body)
+	}
+	wantRoles := []string{"user", "assistant", "user", "system"}
+	wantText := []string{"first question", "history", "next question", "inline instruction"}
+	if len(request.Messages) != len(wantRoles) {
+		t.Fatalf("want four conversation turns: %s", body)
+	}
+	for i, message := range request.Messages {
+		if message.Role != wantRoles[i] || len(message.Content) != 1 || message.Content[0].Text != wantText[i] {
+			t.Fatalf("message %d did not preserve role and text: %s", i, body)
+		}
+	}
+}
+
+func TestNewPreservesUnrelatedBadRequestWithInlineSystem(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"type":"error","error":{"type":"invalid_request_error","message":"max_tokens exceeds the supported limit"}}`)
+	}))
+	t.Cleanup(srv.Close)
+
+	zero := 0
+	be := backend.New(backend.Config{BaseURL: srv.URL, APIKey: "fixture-key", HTTPClient: srv.Client(), SDKMaxRetries: &zero})
+	call := aipapi.Call{Messages: []aipapi.Message{
+		{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("question")}},
+		{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("inline instruction")}},
+	}}
+	cand := routing.AttemptCandidate{Primary: routing.Primary{Backend: backend.ID, Model: "qwen3.7-plus"}}
+	_, err := be.Open(t.Context(), call, cand)
+	if reject, ok := errors.AsType[*aipapi.RejectError](err); ok {
+		t.Fatalf("unrelated provider error was classified as an inline system rejection: %v", reject)
+	}
+	if apiErr, ok := errors.AsType[*anthropic.Error](err); !ok || apiErr.StatusCode != http.StatusBadRequest {
+		t.Fatalf("want original vendor 400, got %v", err)
 	}
 }
 

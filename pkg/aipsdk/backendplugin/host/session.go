@@ -145,11 +145,22 @@ func DialConfiguredSession(ctx context.Context, conn net.Conn, instanceID, facto
 		}
 		return out, nil
 	}
-	gc, err := grpc.NewClient("passthrough:///backendplugin", grpc.WithContextDialer(dialer), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	// gRPC's idle timeout would close the only authenticated connection.
+	// The one-shot dialer cannot reconnect; the host owns its lifetime.
+	gc, err := grpc.NewClient("passthrough:///backendplugin",
+		grpc.WithContextDialer(dialer),
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithIdleTimeout(0),
+	)
 	if err != nil {
 		return nil, backendplugin.ResolvedProfile{}, fmt.Errorf("host: grpc dial: %w", err)
 	}
-	cleanup := func() { _ = gc.Close() }
+	transferred := false
+	defer func() {
+		if !transferred {
+			_ = gc.Close()
+		}
+	}()
 	client := backendpluginv1.NewBackendPluginClient(gc)
 	offer := backendplugin.ProtocolOffer{
 		Major: 1, Minor: backendplugin.ProtocolMinorReasoningEffortValues,
@@ -194,20 +205,16 @@ func DialConfiguredSession(ctx context.Context, conn net.Conn, instanceID, facto
 		DisableTransportRetries: true,
 	})
 	if err != nil {
-		cleanup()
 		return nil, backendplugin.ResolvedProfile{}, fmt.Errorf("host: negotiate: %w", err)
 	}
 	if !neg.GetCompatible() {
-		cleanup()
 		return nil, backendplugin.ResolvedProfile{}, fmt.Errorf("host: negotiate incompatible: %s", neg.GetRejectReason())
 	}
 	negotiated, err := backendplugin.NegotiationFromNegotiateResponse(neg)
 	if err != nil {
-		cleanup()
 		return nil, backendplugin.ResolvedProfile{}, fmt.Errorf("host: negotiate response: %w", err)
 	}
 	if err := backendplugin.ValidateNegotiationResult(offer, negotiated); err != nil {
-		cleanup()
 		return nil, backendplugin.ResolvedProfile{}, fmt.Errorf("host: negotiate response validation: %w", err)
 	}
 	_, err = client.Configure(ctx, backendplugin.ConfigureRequestToProto(backendplugin.ConfigureRequest{
@@ -215,7 +222,6 @@ func DialConfiguredSession(ctx context.Context, conn net.Conn, instanceID, facto
 		Secrets: secrets, RuntimePolicy: policy, NegotiationToken: neg.GetNegotiationToken(),
 	}))
 	if err != nil {
-		cleanup()
 		return nil, backendplugin.ResolvedProfile{}, fmt.Errorf("host: configure: %w", err)
 	}
 	negotiatedEnabled := append([]string(nil), negotiated.EnabledFeatures...)
@@ -228,9 +234,9 @@ func DialConfiguredSession(ctx context.Context, conn net.Conn, instanceID, facto
 	profile, err := s.Resolve(ctx, nil)
 	if err != nil {
 		_ = s.Close(ctx)
-		cleanup()
 		return nil, backendplugin.ResolvedProfile{}, fmt.Errorf("host: resolve: %w", err)
 	}
+	transferred = true
 	return s, profile, nil
 }
 
@@ -298,7 +304,8 @@ func (s *Session) ListModels(ctx context.Context, maxModels uint32) (backendplug
 // deadline-bound Close can trigger. The lifecycle mutex is only held for
 // registration, never across the RPC; the execMu serialization below is what
 // Close deliberately does not take.
-func (s *Session) Execute(stream backendplugin.ExecuteStream) error {
+func (s *Session) Execute(stream backendplugin.ExecuteStream) (err error) {
+	defer recoverExecutePanic("execute_receive", &err)
 	s.closeMu.Lock()
 	closed := s.closed
 	s.closeMu.Unlock()
@@ -310,7 +317,8 @@ func (s *Session) Execute(stream backendplugin.ExecuteStream) error {
 	defer s.execMu.Unlock()
 
 	s.ensureLifecycle()
-	ctx, cancel := context.WithCancel(stream.Context())
+	callerCtx := stream.Context()
+	ctx, cancel := context.WithCancel(callerCtx)
 	s.lifecycleMu.Lock()
 	if s.lifecycle.cancelled {
 		s.lifecycleMu.Unlock()
@@ -331,21 +339,23 @@ func (s *Session) Execute(stream backendplugin.ExecuteStream) error {
 		close(notify)
 	}()
 
-	var (
-		streamCloseOnce sync.Once
-		closer          backendplugin.OptionalExecuteStreamCloser
-	)
-	if c, ok := stream.(backendplugin.OptionalExecuteStreamCloser); ok {
-		closer = c
-	}
-	closeStream := func() {
-		streamCloseOnce.Do(func() {
-			if closer != nil {
-				_ = closer.Close()
+	closer, _ := stream.(backendplugin.OptionalExecuteStreamCloser)
+	closeStream := sync.OnceValue(func() (closeErr error) {
+		defer recoverExecutePanic("execute_stream_close", &closeErr)
+		if closer != nil {
+			_ = closer.Close()
+		}
+		return nil
+	})
+	defer func() {
+		if closeErr := closeStream(); closeErr != nil {
+			if err == nil {
+				err = closeErr
+			} else {
+				err = executeCleanupPanic{primary: err}
 			}
-		})
-	}
-	defer closeStream()
+		}
+	}()
 
 	gs, err := s.client.Execute(ctx)
 	if err != nil {
@@ -357,64 +367,41 @@ func (s *Session) Execute(stream backendplugin.ExecuteStream) error {
 	// Once additionally collapses the pump-deferred and terminal CloseSend
 	// into a single call with no change to cancellation or retry semantics.
 	var sendMu sync.Mutex
-	var closeSendOnce sync.Once
-	closeSend := func() {
-		closeSendOnce.Do(func() {
-			sendMu.Lock()
-			defer sendMu.Unlock()
-			_ = gs.CloseSend()
-		})
+	send := func(msg *backendpluginv1.ExecuteClientFrame) error {
+		sendMu.Lock()
+		defer sendMu.Unlock()
+		return gs.Send(msg)
 	}
-	errCh := make(chan error, 1)
-	var reportOnce sync.Once
+	closeSend := sync.OnceValue(func() (closeErr error) {
+		defer recoverExecutePanic("execute_transport_close_send", &closeErr)
+		sendMu.Lock()
+		defer sendMu.Unlock()
+		_ = gs.CloseSend()
+		return nil
+	})
+	// One report from the input loop and one from its half-close. Publish each
+	// before cancelling the RPC so Recv can distinguish a fault from cancellation.
+	errCh := make(chan error, 2)
 	report := func(e error) {
-		if e != nil && !errors.Is(e, io.EOF) && ctx.Err() == nil {
-			reportOnce.Do(func() { errCh <- e })
+		if e != nil {
+			errCh <- e
+			cancel()
 		}
 	}
 	pumpDone := make(chan struct{})
 	go func() {
 		defer close(pumpDone)
-		defer closeSend()
-		for {
-			frame, recvErr := stream.Recv()
-			if recvErr != nil {
-				report(recvErr)
-				return
-			}
-			if recvErr = backendplugin.ValidateClientFrameBounds(frame); recvErr != nil {
-				report(recvErr)
-				return
-			}
-			msg, convErr := backendplugin.ClientFrameToProto(frame)
-			if convErr != nil {
-				report(convErr)
-				return
-			}
-			sendMu.Lock()
-			sendErr := gs.Send(msg)
-			sendMu.Unlock()
-			if sendErr != nil {
-				report(sendErr)
-				return
-			}
-		}
+		report(pumpExecuteInput(ctx, stream, send))
+		report(closeSend())
 	}()
-	var closeOnce sync.Once
-	closePump := func() {
-		closeOnce.Do(func() {
-			cancel()
-			closeStream()
-			// Legacy ExecuteStream implementations must observe their own
-			// Context, but the host cannot cancel that caller-owned context.
-			// Only wait when the optional closer gives us a reliable unblock
-			// seam; otherwise return without turning a non-cooperative stream
-			// into a host deadlock.
-			if closer != nil {
-				<-pumpDone
-			}
-		})
-	}
+	closePump := sync.OnceFunc(func() {
+		cancel()
+		// Only a successful optional close gives us an unblock seam for
+		// the caller-owned Recv. A panicking Close must not strand Execute.
+		if closeStream() == nil && closer != nil {
+			<-pumpDone
+		}
+	})
 	defer closePump()
 
 	terminal := false
@@ -422,10 +409,14 @@ func (s *Session) Execute(stream backendplugin.ExecuteStream) error {
 		msg, recvErr := gs.Recv()
 		if recvErr != nil {
 			closePump()
-			if ctxErr := stream.Context().Err(); ctxErr != nil {
+			peer := executeInputError(errCh)
+			if _, panicked := peer.(executeHostPanic); panicked {
+				return peer
+			}
+			if ctxErr := callerCtx.Err(); ctxErr != nil {
 				return ctxErr
 			}
-			if peer := firstSessionError(errCh); peer != nil {
+			if peer != nil {
 				return mapSessionError(peer, terminal)
 			}
 			return mapSessionError(recvErr, terminal)
@@ -451,7 +442,9 @@ func (s *Session) Execute(stream backendplugin.ExecuteStream) error {
 			return sendErr
 		}
 		if terminal {
-			closeSend()
+			if closeErr := closeSend(); closeErr != nil {
+				return closeErr
+			}
 		}
 	}
 }
@@ -566,12 +559,67 @@ func (s *Session) FinalizeBilling(ctx context.Context, req backendplugin.Finaliz
 	return out, nil
 }
 
-func firstSessionError(ch <-chan error) error {
-	select {
-	case err := <-ch:
-		return err
-	default:
-		return nil
+// executeHostPanic is deliberately private: it crosses the SDK boundary as a
+// safe Execute error, not a wire error or a new plugin ABI type.
+type executeHostPanic string
+
+func (p executeHostPanic) Error() string { return "host: isolated panic in " + string(p) }
+
+// ConnectorHostPanic distinguishes a local fault from caller cancellation.
+func (executeHostPanic) ConnectorHostPanic() {}
+
+// executeCleanupPanic keeps the primary error authoritative while allowing
+// the host to invalidate the generation independently of its classification.
+type executeCleanupPanic struct{ primary error }
+
+func (p executeCleanupPanic) Error() string     { return p.primary.Error() }
+func (p executeCleanupPanic) Unwrap() error     { return p.primary }
+func (executeCleanupPanic) ConnectorHostPanic() {}
+
+func recoverExecutePanic(operation string, err *error) {
+	if recover() != nil {
+		*err = executeHostPanic(operation)
+	}
+}
+
+func pumpExecuteInput(ctx context.Context, stream backendplugin.ExecuteStream, send func(*backendpluginv1.ExecuteClientFrame) error) (err error) {
+	defer recoverExecutePanic("execute_input", &err)
+	for ctx.Err() == nil {
+		frame, err := stream.Recv()
+		if err == nil {
+			err = backendplugin.ValidateClientFrameBounds(frame)
+		}
+		if err == nil {
+			var msg *backendpluginv1.ExecuteClientFrame
+			msg, err = backendplugin.ClientFrameToProto(frame)
+			if err == nil {
+				err = send(msg)
+			}
+		}
+		if err != nil {
+			if ctx.Err() != nil || errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+func executeInputError(ch <-chan error) error {
+	var first error
+	for {
+		select {
+		case err := <-ch:
+			if _, panicked := err.(executeHostPanic); panicked {
+				return err
+			}
+			if first == nil {
+				first = err
+			}
+		default:
+			return first
+		}
 	}
 }
 

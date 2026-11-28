@@ -7,12 +7,17 @@ import (
 	"net/http"
 	"sync"
 	"time"
+
+	"github.com/aiproxer/aiproxer/internal/core/safety"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/genpin"
 )
 
 type Config struct {
 	Enabled  bool
 	Interval time.Duration
 }
+
+var errProducerPinUnavailable = errors.New("holdalive: producer generation pin unavailable")
 
 type result[T any] struct {
 	value T
@@ -25,15 +30,15 @@ type result[T any] struct {
 const holdaliveProducerDiscardPanicReason = "holdalive_producer_discard_panic"
 
 // producerDiscardPanicKind maps a recovered disposer panic to a bounded safe
-// token. Only error identity is inspected; the raw value is never rendered.
+// token without invoking methods on the recovered value.
 func producerDiscardPanicKind(recovered any) string {
-	if err, ok := recovered.(error); ok && err != nil {
-		if errors.Is(err, context.Canceled) {
-			return "context_canceled"
-		}
-		if errors.Is(err, context.DeadlineExceeded) {
-			return "context_deadline"
-		}
+	switch recovered {
+	case context.Canceled:
+		return "context_canceled"
+	case context.DeadlineExceeded:
+		return "context_deadline"
+	}
+	if _, ok := recovered.(error); ok {
 		return "disposal_error_panic"
 	}
 	return "disposal_panic"
@@ -54,9 +59,8 @@ func reportProducerDiscardPanic(recovered any) {
 // discardAbandoned disposes an untransferred result with panic containment. A
 // panicking disposer runs in this independently spawned producer goroutine,
 // where an unrecovered panic would terminate the entire process beyond the
-// reach of per-handler recovery. The panic is reported through the sanitized
-// path and never propagates; producer-done publication is unaffected because
-// the producer's own defer runs on both return and unwinding.
+// reach of per-handler recovery. Report a sanitized diagnostic; the worker's
+// outer boundary also contains panics raised by the diagnostic handler.
 func discardAbandoned[T any](value T, discard func(T)) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -76,7 +80,8 @@ var cancelDrainGrace = 5 * time.Second
 //
 // Ownership is transfer-or-dispose: every value fn produces is either handed to the
 // caller (including a value returned alongside an error) or passed to discard exactly
-// once. discard may be nil when T carries no owned resource.
+// once. A producer panic returns a zero value and a typed error, with nothing
+// to discard. discard may be nil when T carries no owned resource.
 //
 // Enabled mode keeps the existing producer, an unbuffered result rendezvous, an
 // abandonment channel, and a producer-done channel. A successful receive transfers
@@ -114,15 +119,51 @@ func Wait[T any](ctx context.Context, w http.ResponseWriter, cfg Config, fn func
 	// Installed before any writer/timer callback: covers every wait exit,
 	// including a WriteHeader/Flush panic during unwinding.
 	defer signalAbandon()
+
+	// Cancellation grace may expire before the producer and its disposer finish.
+	// The handler's request lease cannot protect work that outlives the handler.
+	var pin genpin.Pin
+	if retainer, ok := genpin.FromContext(ctx); ok {
+		var retained bool
+		pin, retained = retainer.Retain(genpin.KindAsync)
+		if !retained {
+			var zero T
+			return zero, errProducerPinUnavailable
+		}
+	}
+
 	go func() {
 		defer close(producerDone)
-		v, err := fn(ctx)
+		defer func() {
+			if r := recover(); r != nil {
+				err := safety.Capture(safety.BoundaryWorker, "holdalive_producer_teardown", r)
+				// A diagnostic handler can itself panic. Never let reporting
+				// escape the worker or interfere with completion signaling.
+				_ = safety.Call(safety.BoundaryWorker, "holdalive_producer_diagnostic", func() error {
+					slog.ErrorContext(ctx, "holdalive producer teardown panicked", "error", err)
+					return nil
+				})
+			}
+		}()
+		if pin != nil {
+			defer pin.Release()
+		}
+		r, panicErr := safety.CallValue(safety.BoundaryWorker, "holdalive_producer", func() (result[T], error) {
+			v, err := fn(ctx)
+			return result[T]{value: v, err: err}, nil
+		})
+		if panicErr != nil {
+			r.err = panicErr
+		}
 		select {
-		case resultCh <- result[T]{value: v, err: err}:
-			// Transferred: the caller owns v (and err) now.
+		case resultCh <- r:
+			// Transferred: the caller owns the result now.
 		case <-abandoned:
-			if discard != nil {
-				discardAbandoned(v, discard)
+			switch {
+			case panicErr != nil:
+				slog.ErrorContext(ctx, "abandoned holdalive producer panicked", "error", panicErr)
+			case discard != nil:
+				discardAbandoned(r.value, discard)
 			}
 		}
 	}()

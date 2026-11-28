@@ -42,6 +42,7 @@ type MetricsRegistry interface {
 type ProcessInput struct {
 	Logger            *slog.Logger
 	ExtensionState    aipstate.Store
+	Now               func() time.Time
 	BackgroundAux     *auxreq.BackgroundScheduler
 	ContinuityStore   b2bua.Store
 	BunDB             *bun.DB

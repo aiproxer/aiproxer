@@ -37,9 +37,8 @@ const (
 // activation instead of passing silently.
 func StageOpenAIChatGPTPlan(tb testing.TB) (pluginRoot string) {
 	tb.Helper()
-	cb, binName := getCachedConnectorBinary(tb, "connectors/openaichatgptplan", "./cmd/aip-backend-openaichatgptplan", "aip-backend-openaichatgptplan")
-	root := tb.TempDir()
-	rel, digest := stageCachedBinary(tb, cb, root, binName)
+	root := ConnectorTempDir(tb)
+	rel, digest := StageConnectorBinary(tb, root, "connectors/openaichatgptplan", "./cmd/aip-backend-openaichatgptplan", "aip-backend-openaichatgptplan")
 	stageOpenAIChatGPTPlanManifest(tb, root, rel, digest)
 	return root
 }
@@ -69,9 +68,8 @@ func StageOpenAIChatGPTPlanReference(tb testing.TB, referenceBaseURL string) (pl
 	if reference == "" {
 		tb.Fatal("StageOpenAIChatGPTPlanReference: the reference base URL is empty")
 	}
-	cb, binName := getCachedConnectorBinary(tb, "connectors/openaichatgptplan", "./internal/testcmd", "aip-backend-openaichatgptplan")
-	root := tb.TempDir()
-	rel, digest := stageCachedBinary(tb, cb, root, binName)
+	root := ConnectorTempDir(tb)
+	rel, digest := StageConnectorBinary(tb, root, "connectors/openaichatgptplan", "./internal/testcmd", "aip-backend-openaichatgptplan")
 	if err := os.WriteFile(
 		filepath.Join(root, "bin", openAIChatGPTPlanReferenceFileName),
 		[]byte(reference),
@@ -122,7 +120,7 @@ func stageOpenAIChatGPTPlanManifest(tb testing.TB, root, rel, digest string) {
 // both manifests have to live in the same root.
 func StageCodexAndOpenAIChatGPTPlan(tb testing.TB) (pluginRoot string) {
 	tb.Helper()
-	root := tb.TempDir()
+	root := ConnectorTempDir(tb)
 	stageConnectorInto(tb, root, StageCodex(tb), codexManifestFileName)
 	stageConnectorInto(tb, root, StageOpenAIChatGPTPlan(tb), openAIChatGPTPlanManifestFileName)
 	return root

@@ -4,8 +4,7 @@
 $ErrorActionPreference = "Stop"
 
 if (-not (Get-Command rg -ErrorAction SilentlyContinue)) {
-    Write-Host "check-adhoc-goroutines: ripgrep (rg) not found; skipping." -ForegroundColor DarkGray
-    exit 0
+    throw "check-adhoc-goroutines: ripgrep (rg) is required"
 }
 
 # Exact-path allowlist for intentional owned workers / stream pumps only.
@@ -52,6 +51,10 @@ $allowed = @(
     "internal/core/runtime/lease_heartbeat.go"
     "enterprise/internal/core/billing/handoff_retry_worker.go"
     "internal/core/auxreq/background.go"
+    # One bounded optional-usage append worker per queue, joined by drain.
+    "internal/infra/controlplane/observers/optional_usage_queue.go"
+    # One owned optional-usage loss reporter per queue, joined by the final drain fence.
+    "internal/infra/controlplane/observers/optional_usage_loss.go"
     "internal/core/extensions/decision_timeout.go"
     "internal/plugins/frontends/holdalive/wait.go"
     "internal/infra/runtimebundle/modelcatalog_refresh_loop.go"
@@ -65,6 +68,9 @@ $allowed = @(
     "connectors/codex/cmd/fake-codex-cli/main.go"
     "internal/core/terminalwork/app/processor.go"
     "internal/core/terminalwork/app/ambiguous_append_reconciler.go"
+    "internal/core/runtime/individual_lease_recovery.go"
+    # One host-owned best-effort diagnostic in flight across reloads, with no queue.
+    "internal/core/runtime/compaction_observer.go"
     "internal/plugins/features/keepwarm/manager.go"
     "internal/plugins/features/keepwarm/scheduler.go"
     "internal/plugins/features/keepwarm/lifecycle.go"
@@ -126,7 +132,11 @@ $allowed = @(
     "connectors/openaichatgptplan/internal/siwc/callback.go"
 )
 
-$raw = @(rg --files-with-matches --glob "!*_test.go" "^\s+go\s" internal pkg cmd connector-support connectors 2>$null)
+$PSNativeCommandUseErrorActionPreference = $false
+$raw = @(rg --files-with-matches --glob "!*_test.go" "^\s+go\s" internal pkg cmd connector-support connectors)
+if ($LASTEXITCODE -notin 0, 1) {
+    throw "check-adhoc-goroutines: source scan failed (rg exit $LASTEXITCODE)"
+}
 $hits = @()
 foreach ($line in $raw) {
     if ([string]::IsNullOrWhiteSpace($line)) { continue }

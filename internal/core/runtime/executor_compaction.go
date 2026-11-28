@@ -114,7 +114,7 @@ func (e *Executor) observeCompactionOpened(ctx context.Context, prep *preparedRe
 		meta,
 		e.compactionServices(),
 	)
-	compaction.Dispatch(ctx, e.compactionObservers(), events)
+	dispatchCompactionObservers(ctx, e.Log, e.ObserverPanicReports, e.compactionObservers(), events)
 	return meta
 }
 
@@ -128,7 +128,7 @@ func (e *Executor) observeCompactionOpenedWire(
 		return safeCompactionRequestOpenedFacts(ctx, e.Log, e.ExtensionMetrics, e.CompactionDetector, m, facts)
 	})
 	if ok {
-		compaction.Dispatch(ctx, e.compactionObservers(), events)
+		dispatchCompactionObservers(ctx, e.Log, e.ObserverPanicReports, e.compactionObservers(), events)
 	}
 	return meta
 }
@@ -260,7 +260,7 @@ func (p *responsePipeline) observeCompactionReleaseFinalEvidence(ctx context.Con
 	if len(events) == 0 {
 		return dispatch, ev
 	}
-	compaction.Dispatch(ctx, observers, events)
+	dispatchCompactionObservers(ctx, p.log, p.observerPanicReports, observers, events)
 	return dispatch, ev
 }
 

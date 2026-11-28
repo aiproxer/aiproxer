@@ -32,11 +32,17 @@ import (
 
 const cancelLosersTimeout = 5 * time.Second
 
+// logParallelRacePanic reports a recovered race panic. It is called from
+// recovery blocks, so the report itself must not be able to panic: a handler
+// that panics here would turn an isolated failure into an unrecovered one.
 func (e *Executor) logParallelRacePanic(ctx context.Context, pe *safety.PanicError, msg string, o diag.AttrOpts) {
-	if e != nil && e.Log != nil && pe != nil {
-		attrs := diag.IsolatedCrashAttrs(ctx, pe, diag.CrashAttrOpts{AttrOpts: o})
-		e.Log.LogAttrs(ctx, slog.LevelError, msg, diag.AppendIsolatedCrashStack(attrs, pe)...)
+	if e == nil || e.Log == nil || pe == nil {
+		return
 	}
+	attrs, _ := safety.CallValue(safety.BoundaryBackend, "parallel_race_panic_attrs", func() ([]slog.Attr, error) {
+		return diag.AppendIsolatedCrashStack(diag.Attrs(ctx, o), pe), nil
+	})
+	safety.LogPanic(ctx, e.Log, msg, pe, attrs...)
 }
 
 type parallelLeg struct {
@@ -54,63 +60,446 @@ type parallelLeg struct {
 	startedAt        time.Time
 	recvErr          error
 	observedUsage    atomic.Value // aipapi.Event
-	interleaved      interleavedstate.State
-	turn             InterleavedTurn
-	tx               *attemptTx
-	ready            *readyAttempt
-	managedByMain    bool
-	mainDone         bool
+	// winner records that this arm already read a winning frame and therefore
+	// owns its own report path. The race cancellation owner must not dispose it
+	// as a loser: that would label a canceled winner a race loser and
+	// terminalize it before its own report can hand the attempt off, dropping
+	// the provider money its pre-acceptance lease is holding. It is stored
+	// before readDone closes, so the owner observes it once that signal is
+	// closed.
+	winner        atomic.Bool
+	interleaved   interleavedstate.State
+	turn          InterleavedTurn
+	tx            *attemptTx
+	ready         *readyAttempt
+	managedByMain bool
+	mainDone      bool
 }
 
+// parallelLoserEvidence is the terminal evidence of a losing parallel arm. It
+// carries whatever provider usage the arm already observed, so the operator's
+// provider-cost plane records the money the provider charged for that arm while
+// the customer still pays only for the served winner.
+func parallelLoserEvidence(usage aipapi.Event, recvErr error) attemptEvidence {
+	recordOutcome := aipapi.AttemptCancelled
+	recordReason := "parallel race loser"
+	detailErr := error(context.Canceled)
+	if recvErr != nil && !errors.Is(recvErr, context.Canceled) && !errors.Is(recvErr, context.DeadlineExceeded) {
+		recordOutcome = aipapi.AttemptSwallowedFailure
+		recordReason = attemptReasonDetail(recvErr)
+		detailErr = recvErr
+	}
+	return attemptEvidence{
+		Command:       sdkterminal.CommandParallelLoser,
+		ReleaseKind:   usagelimit.ReleaseKindLosing,
+		LegOutcome:    usageevidence.LegOutcomeFailed,
+		Usage:         usage,
+		Err:           detailErr,
+		RecordOutcome: recordOutcome,
+		RecordReason:  recordReason,
+		CancelCause: &aipapi.CancelCause{
+			Kind:   aipapi.CancelRaceLoser,
+			Detail: "parallel race loser",
+		},
+	}
+}
+
+// classifyLoserCleanupErr separates a loser-owned cleanup failure from the
+// winner's terminal path. An abandoned cleanup is an explicit, logged
+// degradation: the loser's close is still owned and running, and the served
+// winner must be billed even when that loser never confirms it stopped.
+func (e *Executor) classifyLoserCleanupErr(ctx context.Context, leg *parallelLeg, err error) error {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return nil
+	}
+	if errors.Is(err, leglifecycle.ErrCleanupAbandoned) {
+		if e != nil && e.Log != nil {
+			e.Log.WarnContext(ctx, "executor: parallel race loser cleanup abandoned",
+				slog.String("call_id", leg.requestID),
+				slog.String("b_leg_id", leg.bleg.BLegID),
+				slog.String("error", err.Error()),
+			)
+		}
+		return nil
+	}
+	return err
+}
+
+// watchParallelLoserArm arms the race cancellation owner. When the race
+// decides (publishDecision cancels raceCtx), the arm is terminalized as a loser
+// before its blocking wire receive returns; that terminalization cancels and
+// closes the stream, which is the only thing that can end a provider receive
+// that ignores its context. A per-arm TTFT deadline or the arm's own deferred
+// cancel does not trigger it: only the race decision does. stop must be called
+// before the arm hands its readyAttempt to the coordinator.
+//
+// A billed arm's transport outlives the arm context once its open succeeds (the
+// arm watcher stops at that point), so its provider can report the usage it
+// charged after the decision. That late frame belongs to the arm's own receive,
+// the stream's single consumer: the owner grants it the existing bounded
+// evidence window and terminalizes once the read has returned (or the window
+// expired), instead of tearing the transport down with the frame unread.
+func (e *Executor) watchParallelLoserArm(raceCtx, parentCtx context.Context, ready *readyAttempt, armLeg *parallelLeg, readDone <-chan struct{}) (func() bool, <-chan struct{}) {
+	done := make(chan struct{})
+	stop := context.AfterFunc(raceCtx, func() {
+		dispose := func() error {
+			e.disposeLosingArm(parentCtx, ready, armLeg, readDone)
+			return nil
+		}
+		panicErr := safety.Call(safety.BoundaryBackend, "parallel_race_loser_watch", dispose)
+		var retryErr error
+		if panicErr != nil {
+			retryErr = safety.Call(safety.BoundaryBackend, "parallel_race_loser_watch_dispose", dispose)
+		}
+		close(done)
+
+		for _, err := range []error{panicErr, retryErr} {
+			if pe, ok := err.(*safety.PanicError); ok {
+				e.logParallelRacePanic(parentCtx, pe, "executor: isolated panic in parallel race loser watch", diag.AttrOpts{CallID: armLeg.requestID})
+			}
+		}
+	})
+	return stop, done
+}
+
+// disposeLosingArm is one losing arm's terminal disposition: it decides whether
+// this arm still belongs to the race, waits the existing bounded window for the
+// provider's late accounting frame, and disposes the attempt once.
+func (e *Executor) disposeLosingArm(parentCtx context.Context, ready *readyAttempt, armLeg *parallelLeg, readDone <-chan struct{}) {
+	// An arm whose receive already ended (a winning frame, or a read this
+	// arm itself finished) has closed the signal, so the wait below
+	// resolves immediately and its own observation stands.
+	observed, _ := armLeg.observedUsage.Load().(aipapi.Event)
+	// A locally winning arm owns its own report path: it hands the ready
+	// attempt to the coordinator or self-cleans after a rejection. This
+	// owner must not dispose it as a loser, which would label a canceled
+	// winner a race loser and terminalize it before its own report runs.
+	if armLeg.winner.Load() {
+		return
+	}
+	// The bounded read exists only to capture money the arm has not seen
+	// yet. Once the arm already holds the provider's billable evidence the
+	// terminal keeps its immediate teardown: delaying it would let a
+	// concurrent request/A-leg cancel claim the leg without that money.
+	if armLeg.keepsLateProviderEvidence() && !observed.CostPresent {
+		timer := time.NewTimer(cancelProviderEvidenceBudget)
+		select {
+		case <-readDone:
+			timer.Stop()
+		case <-timer.C:
+		}
+		observed, _ = armLeg.observedUsage.Load().(aipapi.Event)
+	}
+	if observed.Kind == "" {
+		observed = emptyOperatorUsageShell()
+	}
+	cleanupCtx, cleanupCancel := detachedCleanupContext(parentCtx, cancelLosersTimeout)
+	defer cleanupCancel()
+	parallelCrashPanic(cleanupCtx, parallelCrashLoserWatchDispose)
+	ready.DisposeWithEvidence(cleanupCtx, IntentParallelLoser, parallelLoserEvidence(observed, context.Canceled))
+}
+
+// waitForParallelLoserCleanup joins an abandoned arm's cancellation owner when
+// it is already running. A stopped owner never runs, so there is nothing to
+// wait for.
+func waitForParallelLoserCleanup(stop func() bool, done <-chan struct{}) {
+	if !stop() {
+		<-done
+	}
+}
+
+// keepsLateProviderEvidence reports whether this arm's provider may still report
+// usage after the race decision. Only a billed attempt owns a provider transport
+// whose release settles provider usage; without that owner there is nothing to
+// preserve, so the arm keeps its immediate teardown.
+func (l *parallelLeg) keepsLateProviderEvidence() bool {
+	return l != nil && l.tx != nil && l.tx.transport != nil
+}
+
+// noteObservedUsage keeps the arm's provider-usage evidence current while the
+// receive is still in progress, so the cancellation owner can terminalize the
+// arm with the money the provider already reported. It reports whether this
+// update stored provider cost.
+func (l *parallelLeg) noteObservedUsage(ev aipapi.Event, buf []aipapi.Event) bool {
+	if ev.Kind != aipapi.EventUsageDelta || (!ev.UsagePresence.Any() && !ev.CostPresent) {
+		return false
+	}
+	observed := parallelObservedUsage(buf)
+	l.observedUsage.Store(observed)
+	return observed.CostPresent
+}
+
+// drainRaceLoserProviderUsage reads a losing arm's provider tail for usage
+// evidence after the race decided. The arm's own receive is the provider
+// stream's single consumer, so the read stays on this goroutine: it never
+// publishes, never retries and never makes a loser win.
+//
+// The read drops the arm's cancellation (WithoutCancel) but keeps its own copy
+// of the existing evidence budget. An adapter checks its context at the start of
+// every receive, so the arm's live read can return the cancellation before the
+// provider's accounting frame arrives; that frame is still on the wire and
+// reading it under the canceled arm context would drop it. The timeout ends a
+// provider read that ignores the context, so the read never outlives the
+// existing budget.
+func (e *Executor) drainRaceLoserProviderUsage(armCtx context.Context, armLeg *parallelLeg, buf []aipapi.Event) []aipapi.Event {
+	if !armLeg.keepsLateProviderEvidence() || armLeg.tx.stream == nil {
+		// No billing owner settles this attempt's provider usage: there is
+		// nothing to preserve, so the arm keeps its immediate teardown.
+		return buf
+	}
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(armCtx), cancelProviderEvidenceBudget)
+	defer cancel()
+	for range cancelProviderEvidenceMaxEvents {
+		ev, err := armLeg.tx.stream.Recv(readCtx)
+		if err != nil {
+			return buf
+		}
+		buf = append(buf, ev)
+		armLeg.noteObservedUsage(ev, buf)
+	}
+	return buf
+}
+
+// abandonRaceArmRead ends a raced arm's live read and returns the provider
+// evidence it captured. When the race decision ended the read before the
+// provider's money frame, the frame the provider still writes for the charged
+// generation is read on the arm's single consumer inside the owner's bounded
+// window; a frame the live read already captured needs no second read. The arm
+// stores its evidence before it reports the read as finished, so the owner can
+// never terminalize with a stale observation, and only then joins the owner.
+func (e *Executor) abandonRaceArmRead(armCtx, raceCtx context.Context, armLeg *parallelLeg, preBuf []aipapi.Event, stop func() bool, done <-chan struct{}, finishRead func()) aipapi.Event {
+	observed := parallelObservedUsage(preBuf)
+	if raceCtx != nil && raceCtx.Err() != nil && !observed.CostPresent {
+		// A locally winning arm leased its transport at its winning frame; the
+		// transport then owns the one caller-cancellation evidence window.
+		// Racing it with this receive would start a second consumer, so this
+		// read is skipped and the lease performs it.
+		if armLeg == nil || !armLeg.winner.Load() {
+			preBuf = e.drainRaceLoserProviderUsage(armCtx, armLeg, preBuf)
+			observed = parallelObservedUsage(preBuf)
+		}
+	}
+	armLeg.observedUsage.Store(observed)
+	finishRead()
+	waitForParallelLoserCleanup(stop, done)
+	return observed
+}
+
+// parallelWinnerUsage is the terminal usage evidence of a race winner that
+// already read provider frames before its attempt was published. It revalidates
+// the observed projection against the same acceptance conditions the live path
+// applies; the empty shell is the legal "nothing observed" carrier, and no
+// amount is ever invented.
+func parallelWinnerUsage(observed aipapi.Event) aipapi.Event {
+	if observed.Kind == "" {
+		return emptyOperatorUsageShell()
+	}
+	return parallelObservedUsage([]aipapi.Event{observed})
+}
+
+// parallelObservedUsage derives the terminal usage evidence of a raced arm from
+// the raw frames it read. The live publication path accepts a usage frame only
+// when it is a usage delta with presence, and it never mixes the provider
+// billable plane with a client-visible or proxy-policy one; authoritative
+// provider snapshots under one source key coalesce, so a later cumulative frame
+// supersedes the earlier partial. A frame the live path would reject never
+// becomes operator cost here.
+func parallelObservedUsage(events []aipapi.Event) aipapi.Event {
+	accepted := make([]aipapi.Event, 0, len(events))
+	for _, ev := range events {
+		if ev.Kind != aipapi.EventUsageDelta {
+			continue
+		}
+		if !ev.UsagePresence.Any() && !ev.CostPresent {
+			continue
+		}
+		if !parallelProviderUsagePlane(ev.Accounting.Plane) {
+			continue
+		}
+		owned := projectBillingEvidenceEvent(ev)
+		if len(ev.UsageScopes) > 0 {
+			scopes := make([]aipapi.ScopedUsageDelta, 0, len(ev.UsageScopes))
+			for _, scope := range ev.UsageScopes {
+				if !parallelProviderUsagePlane(scope.Accounting.Plane) {
+					continue
+				}
+				scopes = append(scopes, scope)
+			}
+			if len(scopes) == 0 {
+				continue
+			}
+			owned.UsageScopes = scopes
+		}
+		accepted = append(accepted, owned)
+	}
+	return operatorUsageOrShell(accepted)
+}
+
+// parallelProviderUsagePlane reports whether a usage scope describes provider
+// cost. Client-visible usage and proxy policy usage are never operator COGS.
+func parallelProviderUsagePlane(plane aipapi.UsagePlane) bool {
+	return plane != aipapi.UsagePlaneClientVisible && plane != aipapi.UsagePlaneProxyBillable
+}
+
+// handoffParallelWinnerTransport transfers an accepted winner's transport to
+// the owned caller-cancel evidence lease before the race decision cancels the
+// sibling arms. Losers are never handed off: their terminalization still
+// cancels them immediately.
+func (e *Executor) handoffParallelWinnerTransport(ctx context.Context, o *parallelArmOutcome) {
+	if o == nil || o.armLeg == nil || o.armLeg.tx == nil {
+		return
+	}
+	o.armLeg.tx.handoffTransport(ctx)
+}
+
+// parallelWinningEvent carries the per-arm state of an arm that produced its
+// first output. Contexts travel as explicit parameters, not as retained fields.
+type parallelWinningEvent struct {
+	outcomeCh       chan<- outcomeHandoff
+	coordinatorDone <-chan struct{}
+	entry           legEntry
+	tx              *attemptTx
+	ready           *readyAttempt
+	armLeg          *parallelLeg
+	ttft            ttftContextDeadline
+	preBuf          []aipapi.Event
+	localHist       candidateFailureHistory
+	interleaved     interleavedstate.State
+	turn            InterleavedTurn
+	stopCleanup     func() bool
+	cleanupDone     <-chan struct{}
+	// markOffered transfers ownership of the ready attempt to the coordinator.
+	// It runs immediately before the offer is sent, never earlier: everything
+	// this function does before the offer can panic, and until the offer exists
+	// the arm still owns the attempt and must dispose it in its recovery.
+	markOffered func()
+}
+
+// reportParallelWinningEvent terminalizes an arm that produced its first output.
+// A first output at or after the arm's pre-commit TTFT bound must not win: it
+// is reported as the same pre-output timeout as a blocked receive, carrying the
+// usage the arm observed. Otherwise the ready arm is handed to the coordinator.
+// The arm's receive loop returns after this call.
+func (e *Executor) reportParallelWinningEvent(parentCtx, raceCtx, armCtx context.Context, ev parallelWinningEvent) {
+	waitForParallelLoserCleanup(ev.stopCleanup, ev.cleanupDone)
+	observed := parallelObservedUsage(ev.preBuf)
+	ev.armLeg.observedUsage.Store(observed)
+
+	if ev.ttft.reached(armCtx) {
+		var localErr error
+		if ev.ttft.scope == ttftTimeoutGlobal {
+			localErr = aipapi.ErrTTFTTimeout
+		} else {
+			localErr = ttftFailure(ev.ttft.scope, ev.entry.cand.Key)
+		}
+		e.reportParallelArmOutcome(parentCtx, raceCtx, ev.coordinatorDone, ev.outcomeCh, parallelArmOutcome{
+			cand:     ev.entry.cand,
+			failErr:  localErr,
+			bleg:     ev.tx.bleg,
+			observed: observed,
+			armLeg:   ev.armLeg,
+			delta:    parallelFailureDeltaFromHistory(ev.localHist),
+		}, ev.tx, ev.ready)
+		return
+	}
+
+	// The winning frame is read but the coordinator has not accepted the attempt
+	// yet. Lease the transport now so a caller cancellation in that window starts
+	// the owned bounded evidence read instead of tearing the provider body down
+	// with its usage frame still unread. The coordinator's own handoff for an
+	// accepted winner is idempotent; a not-accepted winner releases the lease
+	// through the same terminal that disposes it.
+	ev.tx.handoffTransport(parentCtx)
+	waitParallelPreAcceptanceGate(parentCtx)
+	parallelCrashPanic(armCtx, parallelCrashArmBeforeOffer)
+
+	if ev.markOffered != nil {
+		ev.markOffered()
+	}
+	e.reportParallelArmOutcome(parentCtx, raceCtx, ev.coordinatorDone, ev.outcomeCh, parallelArmOutcome{
+		cand:  ev.entry.cand,
+		ready: ev.ready,
+		pending: pendingSelectionEffects{
+			interleaved: ev.interleaved,
+		},
+		bleg:      ev.tx.bleg,
+		observed:  observed,
+		winnerBuf: ev.preBuf,
+		armLeg:    ev.armLeg,
+		turn:      ev.turn,
+		delta:     parallelFailureDeltaFromHistory(ev.localHist),
+	}, ev.tx, ev.ready)
+}
+
+// releaseLosers terminalizes every losing candidate exactly once. Each
+// candidate is its own containment boundary: a panic while disposing one
+// candidate must not strand the rest, which would leave their pins, leases and
+// provider cost unrecorded, and must not escape into a caller that has no
+// recovering owner (the reducer's winner path, the all-failed path and the
+// terminal-decision path all call this directly). The recovered panic keeps its
+// typed safety.PanicError identity for the caller's classification.
 func (e *Executor) releaseLosers(ctx context.Context, aScope *leglifecycle.ALeg, legs []*parallelLeg) error {
 	var cleanupErr error
 	for _, leg := range legs {
-		usage, _ := leg.observedUsage.Load().(aipapi.Event)
-		_outcome := aipapi.AttemptCancelled
-		_reason := "parallel race loser"
-		_detailErr := error(context.Canceled)
-		if leg.recvErr != nil && !errors.Is(leg.recvErr, context.Canceled) && !errors.Is(leg.recvErr, context.DeadlineExceeded) {
-			_outcome = aipapi.AttemptSwallowedFailure
-			_reason = attemptReasonDetail(leg.recvErr)
-			_detailErr = leg.recvErr
-		}
-
-		evidence := attemptEvidence{
-			Command:       sdkterminal.CommandParallelLoser,
-			ReleaseKind:   usagelimit.ReleaseKindLosing,
-			LegOutcome:    usageevidence.LegOutcomeFailed,
-			Usage:         usage,
-			Err:           _detailErr,
-			RecordOutcome: _outcome,
-			RecordReason:  _reason,
-			CancelCause: &aipapi.CancelCause{
-				Kind:   aipapi.CancelRaceLoser,
-				Detail: "parallel race loser",
-			},
-		}
-
-		if leg.ready != nil {
-			leg.ready.DisposeWithEvidence(ctx, IntentParallelLoser, evidence)
-		} else if leg.tx != nil {
-			tx := leg.tx
-			if !tx.completed {
-				evidence.TraceID = tx.reqFacts.traceID
-				evidence.ALegID = tx.reqFacts.aLegID
-				evidence.StartedAt = tx.openStartedAt
-				res := tx.rollback(ctx, sdkterminal.CommandParallelLoser, evidence)
-				if res.Result.Err != nil && !errors.Is(res.Result.Err, context.Canceled) {
-					cleanupErr = errors.Join(cleanupErr, res.Result.Err)
-				}
-			}
-		} else if leg.stream != nil || leg.authority.control != nil || leg.boundary != nil {
-			sess := e.createSessionForParallelLeg(leg, aScope)
-			res := sess.TerminalizeAttempt(ctx, IntentParallelLoser, evidence)
-			if res.Result.Err != nil && !errors.Is(res.Result.Err, context.Canceled) {
-				cleanupErr = errors.Join(cleanupErr, res.Result.Err)
-			}
-		}
+		cleanupErr = errors.Join(cleanupErr, e.releaseLoserContained(ctx, aScope, leg))
 	}
 	return cleanupErr
+}
+
+// releaseLoserContained retries an interrupted disposition only when its
+// terminal can be reused. A completed disposition may itself report a panic error.
+func (e *Executor) releaseLoserContained(ctx context.Context, aScope *leglifecycle.ALeg, leg *parallelLeg) error {
+	cleanupErr, panicErr := safety.CallValue(safety.BoundaryBackend, "parallel_race_loser_dispose", func() (error, error) {
+		return e.releaseLoser(ctx, aScope, leg), nil
+	})
+	if panicErr == nil {
+		return cleanupErr
+	}
+	if loserDispositionIsReplayable(leg) {
+		cleanupErr = safety.Call(safety.BoundaryBackend, "parallel_race_loser_dispose_retry", func() error {
+			return e.releaseLoser(ctx, aScope, leg)
+		})
+	}
+	if pe, ok := panicErr.(*safety.PanicError); ok {
+		e.logParallelRacePanic(ctx, pe, "executor: isolated panic in parallel race loser dispose", diag.AttrOpts{CallID: leg.requestID})
+	}
+	return errors.Join(panicErr, cleanupErr)
+}
+
+// loserDispositionIsReplayable reports whether this candidate's terminal
+// disposition can be run a second time without producing a second record. A
+// ready attempt and a transaction both carry a single-shot terminal; the
+// fresh-session branch reconstructs its session per call and therefore cannot.
+func loserDispositionIsReplayable(leg *parallelLeg) bool {
+	return leg != nil && (leg.ready != nil || leg.tx != nil)
+}
+
+// releaseLoser is one candidate's terminal disposition.
+func (e *Executor) releaseLoser(ctx context.Context, aScope *leglifecycle.ALeg, leg *parallelLeg) error {
+	usage, _ := leg.observedUsage.Load().(aipapi.Event)
+	evidence := parallelLoserEvidence(usage, leg.recvErr)
+	parallelCrashPanic(ctx, parallelCrashLoserDispose)
+
+	switch {
+	case leg.ready != nil:
+		leg.ready.DisposeWithEvidence(ctx, IntentParallelLoser, evidence)
+		return nil
+	case leg.tx != nil:
+		tx := leg.tx
+		if tx.completed {
+			return nil
+		}
+		evidence.TraceID = tx.reqFacts.traceID
+		evidence.ALegID = tx.reqFacts.aLegID
+		evidence.StartedAt = tx.openStartedAt
+		res := tx.rollback(ctx, sdkterminal.CommandParallelLoser, evidence)
+		return e.classifyLoserCleanupErr(ctx, leg, res.Result.Err)
+	case leg.stream != nil || leg.authority.control != nil || leg.boundary != nil:
+		sess := e.createSessionForParallelLeg(leg, aScope)
+		res := sess.TerminalizeAttempt(ctx, IntentParallelLoser, evidence)
+		return e.classifyLoserCleanupErr(ctx, leg, res.Result.Err)
+	}
+	return nil
 }
 
 type outcomeHandoff struct {
@@ -118,15 +507,27 @@ type outcomeHandoff struct {
 	ack     chan bool
 }
 
+// errParallelRaceCoordinatorLost is the terminal error for a race whose decision
+// owner exited without publishing one. It is bounded and payload-free: a
+// recovered panic carries its own typed safety.PanicError, and this sentinel
+// only covers a secondary recovery failure.
+var errParallelRaceCoordinatorLost = errors.New("executor: parallel race coordinator stopped without a decision")
+
 type parallelDecisionSnapshot struct {
 	outcomes []parallelArmOutcome
 	fatalErr error
 	canceled bool
+	// terminalErr is set when the decision owner recovered an unexpected
+	// panic on the coordinator or waiter. The race must not publish a winner
+	// after that failure: the reducer disposes every owned attempt and returns
+	// this error instead.
+	terminalErr error
 }
 
 func (e *Executor) reportParallelArmOutcome(
 	parentCtx context.Context,
 	raceCtx context.Context,
+	coordinatorDone <-chan struct{},
 	outcomeCh chan<- outcomeHandoff,
 	outcome parallelArmOutcome,
 	tx *attemptTx,
@@ -134,7 +535,20 @@ func (e *Executor) reportParallelArmOutcome(
 ) {
 	ackCh := make(chan bool, 1)
 	outcomeCh <- outcomeHandoff{outcome: outcome, ack: ackCh}
-	accepted := <-ackCh
+	accepted := false
+	select {
+	case accepted = <-ackCh:
+	case <-coordinatorDone:
+		// The decision owner is gone and can no longer accept this offer. If
+		// it already answered, the answer is buffered before coordinatorDone
+		// closes, so prefer it; otherwise this offer was never accepted and
+		// self-cleans through the existing rejected path. The arm never waits
+		// forever on an answer nobody owns.
+		select {
+		case accepted = <-ackCh:
+		default:
+		}
+	}
 	if accepted {
 		return
 	}
@@ -146,29 +560,22 @@ func (e *Executor) reportParallelArmOutcome(
 	cleanupCtx, cleanupCancel := detachedCleanupContext(parentCtx, cancelLosersTimeout)
 	defer cleanupCancel()
 
-	usage := outcome.observed
-	_outcome := aipapi.AttemptCancelled
-	_reason := "parallel race loser"
-	_detailErr := error(context.Canceled)
-	if outcome.failErr != nil && !errors.Is(outcome.failErr, context.Canceled) && !errors.Is(outcome.failErr, context.DeadlineExceeded) {
-		_outcome = aipapi.AttemptSwallowedFailure
-		_reason = attemptReasonDetail(outcome.failErr)
-		_detailErr = outcome.failErr
-	}
-	evidence := attemptEvidence{
-		Command:       sdkterminal.CommandParallelLoser,
-		ReleaseKind:   usagelimit.ReleaseKindLosing,
-		LegOutcome:    usageevidence.LegOutcomeFailed,
-		Usage:         usage,
-		Err:           _detailErr,
-		RecordOutcome: _outcome,
-		RecordReason:  _reason,
-		CancelCause: &aipapi.CancelCause{
-			Kind:   aipapi.CancelRaceLoser,
-			Detail: "parallel race loser",
-		},
+	// The coordinator rejected this offer. The pre-acceptance lease owns the
+	// attempt's single provider consumer, so the disposition joins that one
+	// bounded read before it disposes the arm: the provider charge the attempt
+	// already incurred is then carried by whichever path owns the rejection,
+	// instead of being dropped with the frame unread. A stop that takes
+	// precedence refuses the window first and keeps its immediate close.
+	if tx != nil && tx.transport != nil {
+		tx.transport.joinCallerGoneEvidence()
+		if outcome.armLeg != nil {
+			if leased, _ := outcome.armLeg.observedUsage.Load().(aipapi.Event); leased.CostPresent || leased.UsagePresence.Any() {
+				outcome.observed = parallelWinnerUsage(leased)
+			}
+		}
 	}
 
+	evidence := parallelLoserEvidence(outcome.observed, outcome.failErr)
 	if ready != nil {
 		ready.DisposeWithEvidence(cleanupCtx, IntentParallelLoser, evidence)
 	} else if tx != nil && !tx.completed {
@@ -218,6 +625,7 @@ func (e *Executor) tryOpenParallelGroup(
 	}
 
 	raceCtx, raceCancel := context.WithCancel(ctx)
+	var evidenceReaders parallelEvidenceReaders
 	defer raceCancel()
 	fastForwardCh := make(chan struct{})
 	var fastForwardOnce sync.Once
@@ -229,6 +637,10 @@ func (e *Executor) tryOpenParallelGroup(
 	frozenReqFacts := req.reqFacts
 	frozenRouteFacts := req.routeFacts
 	frozenInterleaved := req.interleaved
+	// requestTTFT is the shared request budget that commits the first output.
+	// Raced arms register their transport's pre-commit TTFT link on it so the
+	// commit disarms every arm exactly once.
+	requestTTFT := req.progress.ttft
 
 	var frozenTTFT *ttftBudget
 	if req.progress.ttft != nil {
@@ -243,6 +655,10 @@ func (e *Executor) tryOpenParallelGroup(
 	}
 
 	outcomeCh := make(chan outcomeHandoff, len(entries))
+	// coordinatorDone closes after the owner has answered any in-flight handoff
+	// and stopped handling offers. Arms without an answer self-clean. A healthy
+	// owner keeps rejecting late offers after publishing a decision.
+	coordinatorDone := make(chan struct{})
 	var wg sync.WaitGroup
 
 	for _, entry := range entries {
@@ -259,12 +675,43 @@ func (e *Executor) tryOpenParallelGroup(
 			// startAttemptTx owns nothing to roll back; one that panics after
 			// it is terminalized exactly like an open failure.
 			var tx *attemptTx
+			var ready *readyAttempt
+			var armLeg *parallelLeg
+			offered := false
 			defer func() {
 				if r := recover(); r != nil {
 					pe := safety.Capture(safety.BoundaryBackend, "parallel_race_leg", r)
-					e.logParallelRacePanic(ctx, pe, "executor: isolated panic in parallel race leg", diag.AttrOpts{CallID: frozenReqFacts.traceID})
-					if tx != nil && !tx.completed {
-						rollbackAttemptTxOpenFailure(ctx, tx, usagelimit.ReleaseKindAdmissionFailure, usageevidence.LegOutcomeNeverStarted)
+					// Reporting and rollback are themselves boundaries: a panic in
+					// either must not escape this recovery and kill the process.
+					_ = safety.Call(safety.BoundaryWorker, "parallel_race_leg_diagnostic", func() error {
+						e.logParallelRacePanic(ctx, pe, "executor: isolated panic in parallel race leg", diag.AttrOpts{CallID: frozenReqFacts.traceID})
+						return nil
+					})
+					_ = safety.Call(safety.BoundaryWorker, "parallel_race_leg_rollback", func() error {
+						if tx != nil && !tx.completed {
+							rollbackAttemptTxOpenFailure(ctx, tx, usagelimit.ReleaseKindAdmissionFailure, usageevidence.LegOutcomeNeverStarted)
+						}
+						return nil
+					})
+					// HandoffReady transfers the session from the transaction to
+					// this ready capability. A panic anywhere between that handoff
+					// and the offer would otherwise leave the ready attempt with no
+					// owner. Dispose it through the same bounded cleanup the
+					// rejection path uses, but only while this arm still owns it:
+					// once the offer is sent, the coordinator answers it or the
+					// rejected path self-cleans.
+					if ready != nil && !offered {
+						_ = safety.Call(safety.BoundaryWorker, "parallel_race_leg_ready_dispose", func() error {
+							if armLeg != nil {
+								if usage, _ := armLeg.observedUsage.Load().(aipapi.Event); usage.CostPresent || usage.UsagePresence.Any() {
+									ready.setObservedUsage(parallelWinnerUsage(usage))
+								}
+							}
+							cleanupCtx, cleanupCancel := detachedCleanupContext(ctx, cancelLosersTimeout)
+							defer cleanupCancel()
+							ready.Dispose(cleanupCtx, pe)
+							return nil
+						})
 					}
 				}
 			}()
@@ -283,13 +730,21 @@ func (e *Executor) tryOpenParallelGroup(
 			defer armCancel()
 
 			localHist := candidateFailureHistory{TransformExcludes: &transformExcludeTracker{}}
+			reportOutcome := func(outcome parallelArmOutcome, tx *attemptTx, ready *readyAttempt) {
+				// The offer is the ownership boundary: the coordinator answers it,
+				// or the rejected path self-cleans. Nothing between this mark and
+				// the send can panic, so the recovery never disposes an attempt
+				// whose offer already exists.
+				offered = true
+				e.reportParallelArmOutcome(ctx, raceCtx, coordinatorDone, outcomeCh, outcome, tx, ready)
+			}
 			if entry.delay > 0 {
 				timer := time.NewTimer(entry.delay)
 				select {
 				case <-timer.C:
 				case <-armCtx.Done():
 					timer.Stop()
-					e.reportParallelArmOutcome(ctx, raceCtx, outcomeCh, parallelArmOutcome{
+					reportOutcome(parallelArmOutcome{
 						cand:    entry.cand,
 						failErr: armCtx.Err(),
 						delta:   parallelFailureDeltaFromHistory(localHist),
@@ -301,7 +756,7 @@ func (e *Executor) tryOpenParallelGroup(
 			}
 
 			if err := armCtx.Err(); err != nil {
-				e.reportParallelArmOutcome(ctx, raceCtx, outcomeCh, parallelArmOutcome{
+				reportOutcome(parallelArmOutcome{
 					cand:    entry.cand,
 					failErr: err,
 					delta:   parallelFailureDeltaFromHistory(localHist),
@@ -318,11 +773,13 @@ func (e *Executor) tryOpenParallelGroup(
 				stickyBinding:   stickyBinding,
 				parallel:        true,
 				parentCtx:       ctx,
+				ttftBudget:      requestTTFT,
+				ttftDeadline:    ttftDeadline,
 			}
 
 			evalOutcome, err := e.evaluateCandidate(armCtx, workerReqFacts, frozenRouteFacts, plan, frozenInterleaved)
 			if err != nil {
-				e.reportParallelArmOutcome(ctx, raceCtx, outcomeCh, parallelArmOutcome{
+				reportOutcome(parallelArmOutcome{
 					cand:    entry.cand,
 					failErr: err,
 					delta:   parallelFailureDeltaFromHistory(localHist),
@@ -335,7 +792,7 @@ func (e *Executor) tryOpenParallelGroup(
 						localHist.AffinityReset = "admission_reject"
 					}
 				}
-				e.reportParallelArmOutcome(ctx, raceCtx, outcomeCh, parallelArmOutcome{
+				reportOutcome(parallelArmOutcome{
 					cand:      entry.cand,
 					rejected:  true,
 					rejection: cloneCandidateRejection(evalOutcome.rejection),
@@ -346,7 +803,7 @@ func (e *Executor) tryOpenParallelGroup(
 
 			tx, err = e.startAttemptTx(armCtx, workerReqFacts, frozenRouteFacts, entry.cand, nil, &localHist)
 			if err != nil {
-				e.reportParallelArmOutcome(ctx, raceCtx, outcomeCh, parallelArmOutcome{
+				reportOutcome(parallelArmOutcome{
 					cand:    entry.cand,
 					failErr: err,
 					delta:   parallelFailureDeltaFromHistory(localHist),
@@ -356,7 +813,7 @@ func (e *Executor) tryOpenParallelGroup(
 
 			err = e.openAttemptTx(armCtx, tx, evalOutcome, plan)
 			if tx.completed {
-				e.reportParallelArmOutcome(ctx, raceCtx, outcomeCh, parallelArmOutcome{
+				reportOutcome(parallelArmOutcome{
 					cand:      entry.cand,
 					completed: true,
 					bleg:      tx.bleg,
@@ -366,7 +823,7 @@ func (e *Executor) tryOpenParallelGroup(
 			}
 			if err != nil {
 				rollbackAttemptTxOpenFailure(ctx, tx, usagelimit.ReleaseKindAdmissionFailure, usageevidence.LegOutcomeNeverStarted)
-				e.reportParallelArmOutcome(ctx, raceCtx, outcomeCh, parallelArmOutcome{
+				reportOutcome(parallelArmOutcome{
 					cand:    entry.cand,
 					failErr: err,
 					bleg:    tx.bleg,
@@ -374,12 +831,12 @@ func (e *Executor) tryOpenParallelGroup(
 				}, nil, nil)
 				return
 			}
-			ready := tx.HandoffReady(pendingSelectionEffects{
+			ready = tx.HandoffReady(pendingSelectionEffects{
 				interleaved: frozenInterleaved,
 			})
 			ready.setDefaultEvidence(usagelimit.ReleaseKindLosing, sdkterminal.CommandParallelLoser, usageevidence.LegOutcomeFailed)
-			if err := tx.commitLaunchOrRegister(armCtx, ready, workerReqFacts.aScope); err != nil {
-				e.reportParallelArmOutcome(ctx, raceCtx, outcomeCh, parallelArmOutcome{
+			if err := tx.commitLaunchOrRegister(armCtx, ready, workerReqFacts.aScope, false); err != nil {
+				reportOutcome(parallelArmOutcome{
 					cand:    entry.cand,
 					failErr: err,
 					bleg:    tx.bleg,
@@ -387,8 +844,9 @@ func (e *Executor) tryOpenParallelGroup(
 				}, nil, nil)
 				return
 			}
+			parallelCrashPanic(armCtx, parallelCrashArmOpened)
 
-			armLeg := &parallelLeg{
+			armLeg = &parallelLeg{
 				billingCallState: frozenReqFacts.billingCallState,
 				storeID:          frozenReqFacts.billingStoreID,
 				requestID:        attemptRequestID(frozenReqFacts),
@@ -407,10 +865,13 @@ func (e *Executor) tryOpenParallelGroup(
 				startedAt:        e.now(),
 			}
 
-			if err := armCtx.Err(); err != nil {
+			finishEvidence, err := evidenceReaders.admit(armCtx, armLeg.keepsLateProviderEvidence())
+			if err != nil {
+				// An unadmitted arm never reads. Its existing outcome handoff
+				// leaves disposition with the reducer or the rejected worker.
 				observed := emptyOperatorUsageShell()
 				armLeg.observedUsage.Store(observed)
-				e.reportParallelArmOutcome(ctx, raceCtx, outcomeCh, parallelArmOutcome{
+				reportOutcome(parallelArmOutcome{
 					cand:     entry.cand,
 					failErr:  err,
 					bleg:     tx.bleg,
@@ -421,12 +882,25 @@ func (e *Executor) tryOpenParallelGroup(
 				return
 			}
 
+			// A winning sibling cancels raceCtx, and the wire receive may not
+			// observe that cancellation: providers (and the OpenAI SDK) block in
+			// read until the body is closed. Terminalize this arm from the
+			// cancellation owner so its cleanup cancels/closes the stream and
+			// unblocks Recv, instead of making the winner's close wait for a
+			// receive that can only end after someone else closes it. A billed
+			// arm's owner lets the arm read its late provider usage first.
+			defer finishEvidence()
+			readDone := make(chan struct{})
+			var readOnce sync.Once
+			finishRead := func() { readOnce.Do(func() { close(readDone) }) }
+			stopLoserCleanup, loserCleanupDone := e.watchParallelLoserArm(raceCtx, ctx, ready, armLeg, readDone)
+			defer stopLoserCleanup()
+
 			var preBuf []aipapi.Event
 			for {
 				ev, err := tx.stream.Recv(armCtx)
 				if err != nil {
-					observed := operatorUsageOrShell(preBuf)
-					armLeg.observedUsage.Store(observed)
+					observed := e.abandonRaceArmRead(armCtx, raceCtx, armLeg, preBuf, stopLoserCleanup, loserCleanupDone, finishRead)
 					var localErr error
 					if ttftDeadline.expired(armCtx, err) {
 						if ttftDeadline.scope == ttftTimeoutGlobal {
@@ -438,7 +912,7 @@ func (e *Executor) tryOpenParallelGroup(
 						localErr = err
 					}
 
-					e.reportParallelArmOutcome(ctx, raceCtx, outcomeCh, parallelArmOutcome{
+					reportOutcome(parallelArmOutcome{
 						cand:     entry.cand,
 						failErr:  localErr,
 						bleg:     tx.bleg,
@@ -449,23 +923,46 @@ func (e *Executor) tryOpenParallelGroup(
 					return
 				}
 				preBuf = append(preBuf, ev)
+				costStored := armLeg.noteObservedUsage(ev, preBuf)
+				signalParallelUsageStored(ctx, entry.cand.Key, costStored)
+				if costStored {
+					parallelCrashPanic(armCtx, parallelCrashArmAfterUsage)
+				}
 				if isWinningEvent(ev) {
-					observed := operatorUsageOrShell(preBuf)
-					armLeg.observedUsage.Store(observed)
-
-					e.reportParallelArmOutcome(ctx, raceCtx, outcomeCh, parallelArmOutcome{
-						cand:  entry.cand,
-						ready: ready,
-						pending: pendingSelectionEffects{
-							interleaved: frozenInterleaved,
-						},
-						bleg:      tx.bleg,
-						observed:  observed,
-						winnerBuf: preBuf,
-						armLeg:    armLeg,
-						turn:      evalOutcome.turn,
-						delta:     parallelFailureDeltaFromHistory(localHist),
-					}, tx, ready)
+					// Store the winning fact before readDone closes so the race
+					// cancellation owner can never dispose this arm as a loser.
+					armLeg.winner.Store(true)
+					// Lease the winning arm's transport before the cancellation
+					// owner can dispose this arm: a caller cancellation from this
+					// frame until the coordinator answers must run the owned
+					// bounded evidence read instead of closing the provider body
+					// with the usage frame still unread. The coordinator's own
+					// handoff for an accepted winner is idempotent; a winner the
+					// coordinator never accepts releases the lease through the
+					// same terminal that disposes it.
+					tx.handoffTransport(ctx)
+					// This arm's own receive ends at this frame, so there is no
+					// live read left for its cancellation owner to wait on.
+					// Closing the signal keeps a winning arm's disposition
+					// identical to the existing path: the bounded wait belongs
+					// to an arm that can still deliver unread provider money.
+					finishRead()
+					e.reportParallelWinningEvent(ctx, raceCtx, armCtx, parallelWinningEvent{
+						outcomeCh:       outcomeCh,
+						coordinatorDone: coordinatorDone,
+						entry:           entry,
+						tx:              tx,
+						ready:           ready,
+						armLeg:          armLeg,
+						ttft:            ttftDeadline,
+						preBuf:          preBuf,
+						localHist:       localHist,
+						interleaved:     frozenInterleaved,
+						turn:            evalOutcome.turn,
+						stopCleanup:     stopLoserCleanup,
+						cleanupDone:     loserCleanupDone,
+						markOffered:     func() { offered = true },
+					})
 					return
 				}
 			}
@@ -473,158 +970,140 @@ func (e *Executor) tryOpenParallelGroup(
 	}
 
 	allDoneCh := make(chan struct{})
+	joinArms := func() {
+		wg.Wait()
+		close(allDoneCh)
+	}
+	waiterFailed := make(chan struct{})
+	var waiterPanic atomic.Pointer[safety.PanicError]
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
-				e.logParallelRacePanic(ctx, safety.Capture(safety.BoundaryWorker, "parallel_race_waiter", r), "executor: isolated panic in parallel race waiter", diag.AttrOpts{CallID: req.reqFacts.traceID})
+				pe := safety.Capture(safety.BoundaryWorker, "parallel_race_waiter", r)
+				waiterPanic.Store(pe)
+				close(waiterFailed)
+				// Keep the arm join independent of a potentially blocked diagnostic.
+				go joinArms()
+				_ = safety.Call(safety.BoundaryWorker, "parallel_race_waiter_diagnostic", func() error {
+					e.logParallelRacePanic(ctx, pe, "executor: isolated panic in parallel race waiter", diag.AttrOpts{CallID: req.reqFacts.traceID})
+					return nil
+				})
 			}
 		}()
-		wg.Wait()
-		close(allDoneCh)
+		parallelCrashPanic(ctx, parallelCrashWaiter)
+		joinArms()
 	}()
 
 	decisionCh := make(chan parallelDecisionSnapshot, 1)
-
-	go func() {
-		defer func() {
-			if r := recover(); r != nil {
-				e.logParallelRacePanic(ctx, safety.Capture(safety.BoundaryWorker, "parallel_race_coordinator", r), "executor: isolated panic in parallel race coordinator", diag.AttrOpts{CallID: req.reqFacts.traceID})
-			}
-		}()
-
-		var (
-			arrivalSeq       uint64
-			accepting        = true
-			published        = false
-			acceptedOutcomes []parallelArmOutcome
-			fatalErr         error
-		)
-
-		publishDecision := func(canceled bool) {
-			if published {
-				return
-			}
-			published = true
-			accepting = false
-			raceCancel()
-
-			snapshotOutcomes := make([]parallelArmOutcome, len(acceptedOutcomes))
-			copy(snapshotOutcomes, acceptedOutcomes)
-
-			select {
-			case decisionCh <- parallelDecisionSnapshot{
-				outcomes: snapshotOutcomes,
-				fatalErr: fatalErr,
-				canceled: canceled,
-			}:
-			default:
-			}
-		}
-
-		for {
-			select {
-			case handoff := <-outcomeCh:
-				arrivalSeq++
-				o := handoff.outcome
-				o.arrival = arrivalSeq
-
-				if accepting {
-					if o.rejected || o.failErr != nil || o.completed {
-						if o.cand.Handicap > 0 {
-							broadcastFastForward()
-						}
-					}
-					if isRoundAbortingFatalErr(o.failErr) {
-						fatalErr = errors.Join(fatalErr, o.failErr)
-						if handoff.ack != nil {
-							handoff.ack <- true
-						}
-						acceptedOutcomes = append(acceptedOutcomes, o)
-						publishDecision(false)
-						continue
-					}
-					if isParallelFatalErr(o.failErr) {
-						fatalErr = errors.Join(fatalErr, o.failErr)
-					}
-
-					if o.ready != nil && ctx.Err() == nil {
-						// Atomically accept winner, append to outcomes, and publish decision snapshot
-						if handoff.ack != nil {
-							handoff.ack <- true
-						}
-						acceptedOutcomes = append(acceptedOutcomes, o)
-						publishDecision(false)
-						continue
-					}
-
-					// Pre-winner non-fatal failure / rejection / completed: accept ownership so reducer owns cleanup/deltas
-					if handoff.ack != nil {
-						handoff.ack <- true
-					}
-					acceptedOutcomes = append(acceptedOutcomes, o)
-
-				} else {
-					// Post-decision or post-cancellation outcome: reject ownership so worker self-cleans
-					if handoff.ack != nil {
-						handoff.ack <- false
-					}
-				}
-
-			case <-ctx.Done():
-				// Parent context canceled: publish abandoned snapshot immediately
-				publishDecision(true)
-
-			case <-allDoneCh:
-				// All workers finished. Drain any remaining handoffs in outcomeCh.
-				for {
-					select {
-					case handoff := <-outcomeCh:
-						arrivalSeq++
-						o := handoff.outcome
-						o.arrival = arrivalSeq
-						if accepting {
-							if isParallelFatalErr(o.failErr) {
-								fatalErr = errors.Join(fatalErr, o.failErr)
-							}
-							if o.ready != nil && ctx.Err() == nil {
-								if handoff.ack != nil {
-									handoff.ack <- true
-								}
-								acceptedOutcomes = append(acceptedOutcomes, o)
-								publishDecision(false)
-								continue
-							}
-							if handoff.ack != nil {
-								handoff.ack <- true
-							}
-							acceptedOutcomes = append(acceptedOutcomes, o)
-						} else {
-							if handoff.ack != nil {
-								handoff.ack <- false
-							}
-						}
-					default:
-						if !published {
-							publishDecision(ctx.Err() != nil)
-						}
-						return
-					}
-				}
-			}
-		}
-	}()
+	owner := &parallelDecisionOwner{
+		e:                    e,
+		traceID:              req.reqFacts.traceID,
+		raceCancel:           raceCancel,
+		outcomeCh:            outcomeCh,
+		allDoneCh:            allDoneCh,
+		done:                 coordinatorDone,
+		waiterFailed:         waiterFailed,
+		waiterPanic:          &waiterPanic,
+		decisionCh:           decisionCh,
+		broadcastFastForward: broadcastFastForward,
+	}
+	go owner.run(ctx)
 
 	var snapshot parallelDecisionSnapshot
 	select {
 	case snapshot = <-decisionCh:
 	case <-ctx.Done():
 		raceCancel()
-		snapshot = <-decisionCh
+		snapshot = awaitParallelDecision(ctx, decisionCh, coordinatorDone)
+	case <-coordinatorDone:
+		snapshot = awaitParallelDecision(ctx, decisionCh, coordinatorDone)
 	}
 
+	evidenceReaders.joinAbandoned(ctx, snapshot.canceled)
 	reducer := newParallelRoundReducer(e, req, entries, candidates, cycleAdvance)
 	reducer.losersDone = allDoneCh
+	reducer.terminalErr = snapshot.terminalErr
 	return reducer.Reduce(ctx, snapshot.outcomes)
+}
+
+// awaitParallelDecision waits for publication or for the owner to finish making
+// decisions. The decision channel is buffered and has a single writer, so a
+// publication that raced shutdown is still readable. If the owner shut down
+// without publishing, return a terminal error.
+func awaitParallelDecision(
+	ctx context.Context,
+	decisionCh <-chan parallelDecisionSnapshot,
+	coordinatorDone <-chan struct{},
+) parallelDecisionSnapshot {
+	select {
+	case snapshot := <-decisionCh:
+		return snapshot
+	case <-coordinatorDone:
+		select {
+		case snapshot := <-decisionCh:
+			return snapshot
+		default:
+			return parallelDecisionSnapshot{
+				canceled:    ctx.Err() != nil,
+				terminalErr: errParallelRaceCoordinatorLost,
+			}
+		}
+	}
+}
+
+// parallelEvidenceReaders tracks only billed arms that reached their receive
+// loop. An outstanding provider Open must not delay caller cancellation.
+type parallelEvidenceReaders struct {
+	mu     sync.Mutex
+	sealed bool
+	done   []<-chan struct{}
+}
+
+func (r *parallelEvidenceReaders) admit(ctx context.Context, billed bool) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	finish := r.track(billed)
+	if finish == nil {
+		return nil, context.Canceled
+	}
+	return finish, nil
+}
+
+func (r *parallelEvidenceReaders) track(billed bool) func() {
+	if !billed {
+		return func() {}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.sealed {
+		return nil
+	}
+	done := make(chan struct{})
+	r.done = append(r.done, done)
+	return func() { close(done) }
+}
+
+// joinAbandoned gives the existing arm readers one shared bounded window before
+// Execute's rollback can cancel the registered B-legs. The arms, not this join,
+// read the streams and terminalize them. Deadline and explicit stops bypass it.
+func (r *parallelEvidenceReaders) joinAbandoned(ctx context.Context, abandoned bool) {
+	r.mu.Lock()
+	r.sealed = true
+	readers := r.done
+	r.mu.Unlock()
+	if !abandoned || context.Cause(ctx) != context.Canceled || len(readers) == 0 {
+		return
+	}
+	timer := time.NewTimer(cancelProviderEvidenceBudget)
+	defer timer.Stop()
+	for _, done := range readers {
+		select {
+		case <-done:
+		case <-timer.C:
+			return
+		}
+	}
 }
 
 func (e *Executor) reduceParallelOutcomes(
@@ -653,6 +1132,10 @@ type parallelRoundReducer struct {
 	candidates   []routing.AttemptCandidate
 	cycleAdvance *interleavedstate.CycleState
 	losersDone   <-chan struct{}
+	// terminalErr records a recovered panic on the decision owner. When set,
+	// no winner may be published: Reduce disposes every owned attempt and leg,
+	// returns this error, and lets the caller stop waiting.
+	terminalErr error
 }
 
 func newParallelRoundReducer(
@@ -702,13 +1185,23 @@ func (r *parallelRoundReducer) Reduce(
 
 	if winnerOut != nil {
 		winnerBuf = winnerOut.winnerBuf
+		if winnerOut.ready != nil {
+			// The winner read these provider frames before publication. Its
+			// abort cleanup must carry the money the provider already charged,
+			// whichever post-decision path terminalizes it.
+			winnerOut.ready.setObservedUsage(parallelWinnerUsage(winnerOut.observed))
+		}
 	}
 
-	// Terminalize all loser / late ready arm attempts exactly once.
+	// Terminalize all loser / late ready arm attempts exactly once. The
+	// disposal carries whatever provider usage the arm already observed: the
+	// loser's leg is the only record of the money the provider charged for it,
+	// so disposing it without evidence would understate COGS and leave that
+	// provider cost unreconciled.
 	for i := range collectedOutcomes {
 		o := &collectedOutcomes[i]
 		if o.ready != nil && o != winnerOut {
-			o.ready.Dispose(cleanupCtx, errors.New("parallel race loser"))
+			o.ready.DisposeWithEvidence(cleanupCtx, IntentParallelLoser, parallelLoserEvidence(o.observed, o.failErr))
 		}
 	}
 
@@ -748,22 +1241,52 @@ func (r *parallelRoundReducer) Reduce(
 		}
 	}
 
-	// 3. Handle Context Cancellation.
+	// 3. Handle a terminal decision-owner failure before any winner or caller
+	// cancellation path can hide it. The owner is gone, so an arm that already
+	// produced a ready attempt must not be published: dispose it with its
+	// observed provider usage and release every other opened leg through the
+	// same cleanup path used by the existing abort paths.
+	if r.terminalErr != nil {
+		abortErr := safety.Call(safety.BoundaryWorker, "parallel_race_terminal_winner_dispose", func() error {
+			if winnerOut != nil && winnerOut.ready != nil {
+				winnerOut.ready.Dispose(cleanupCtx, r.terminalErr)
+			}
+			return nil
+		})
+		abortErr = errors.Join(abortErr, safety.Call(safety.BoundaryWorker, "parallel_race_terminal_release", func() error {
+			return r.releaseOpenedLegs(cleanupCtx, legs)
+		}))
+		if r.losersDone != nil {
+			select {
+			case <-r.losersDone:
+			case <-cleanupCtx.Done():
+				abortErr = errors.Join(abortErr, leglifecycle.ErrCleanupAbandoned)
+			}
+		}
+		return zero, fmt.Errorf("executor: parallel race aborted: %w", errors.Join(r.terminalErr, fatalErr, abortErr, ctx.Err()))
+	}
+
+	// 4. Handle Context Cancellation.
 	if ctx.Err() != nil {
 		if winnerOut != nil && winnerOut.ready != nil {
+			// The winner carries the provider usage it read before the race
+			// decided: the canceled request disposes an unserved attempt, but
+			// the provider money it observed was still charged to us.
 			winnerOut.ready.Dispose(cleanupCtx, ctx.Err())
 		}
-		r.releaseOpenedLegs(cleanupCtx, legs)
+		if cleanupErr := r.releaseOpenedLegs(cleanupCtx, legs); cleanupErr != nil {
+			return zero, errors.Join(ctx.Err(), cleanupErr)
+		}
 		return zero, ctx.Err()
 	}
 
-	// 4. Handle Fatal Errors (only when no ready winner exists).
+	// 5. Handle Fatal Errors (only when no ready winner exists).
 	if fatalErr != nil && winnerOut == nil {
-		r.releaseOpenedLegs(cleanupCtx, legs)
-		return zero, fmt.Errorf("executor: parallel race aborted: %w", fatalErr)
+		cleanupErr := r.releaseOpenedLegs(cleanupCtx, legs)
+		return zero, fmt.Errorf("executor: parallel race aborted: %w", errors.Join(fatalErr, cleanupErr))
 	}
 
-	// 5. Merge Exclusions and Candidate Failures in Stable Entries Order.
+	// 6. Merge Exclusions and Candidate Failures in Stable Entries Order.
 	if r.req.progress.excluded == nil {
 		r.req.progress.excluded = make(map[string]struct{})
 	}
@@ -793,7 +1316,7 @@ func (r *parallelRoundReducer) Reduce(
 		}
 	}
 
-	// 6. Winner Outcome: Commit effects, terminalize losers, install bridge stream, return openedAttempt.
+	// 7. Winner Outcome: Commit effects, terminalize losers, install bridge stream, return openedAttempt.
 	if winnerOut != nil && winnerOut.ready != nil && winnerOut.failErr == nil {
 		winnerIdx := -1
 		for i := range legs {
@@ -835,26 +1358,23 @@ func (r *parallelRoundReducer) Reduce(
 			done := make(chan error, 1)
 			losersDone = done
 			go func() {
-				var cleanupErr error
+				var cleanupErr, panicErr error
 				if len(losers) > 0 {
-					func() {
-						defer func() {
-							if rcv := recover(); rcv != nil {
-								pe := safety.Capture(safety.BoundaryBackend, "parallel_cancel_losers", rcv)
-								r.e.logParallelRacePanic(ctx, pe, "executor: isolated panic in parallel race loser cleanup", diag.AttrOpts{CallID: r.req.reqFacts.traceID})
-								cleanupErr = errors.Join(cleanupErr, fmt.Errorf("parallel race loser cleanup panic"))
-							}
-						}()
+					cleanupErr, panicErr = safety.CallValue(safety.BoundaryBackend, "parallel_cancel_losers", func() (error, error) {
+						parallelCrashPanic(ctx, parallelCrashLoserDispatcher)
 						cancelCtx, cancel := detachedCleanupContext(ctx, cancelLosersTimeout)
 						defer cancel()
-						cleanupErr = r.e.releaseLosers(cancelCtx, r.req.reqFacts.aScope, losers)
-					}()
+						return r.e.releaseLosers(cancelCtx, r.req.reqFacts.aScope, losers), nil
+					})
 				}
 				if r.losersDone != nil {
 					<-r.losersDone
 				}
-				done <- cleanupErr
+				done <- errors.Join(cleanupErr, panicErr)
 				close(done)
+				if pe, ok := panicErr.(*safety.PanicError); ok {
+					r.e.logParallelRacePanic(ctx, pe, "executor: isolated panic in parallel race loser cleanup", diag.AttrOpts{CallID: r.req.reqFacts.traceID})
+				}
 			}()
 		}
 
@@ -886,6 +1406,8 @@ func (r *parallelRoundReducer) Reduce(
 			buf:              winnerBuf,
 			losersDone:       losersDone,
 			loserCleanupWait: cancelLosersTimeout,
+			log:              r.e.Log,
+			traceID:          r.req.reqFacts.traceID,
 		}); err != nil {
 			return zero, r.e.cleanUpParallelFailure(ctx, r.req, legs, winnerIdx, winnerOut, r.losersDone, err)
 		}
@@ -896,7 +1418,7 @@ func (r *parallelRoundReducer) Reduce(
 		}, nil
 	}
 
-	// 7. No Winner (All Arms Failed): Terminalize failed legs, record ParallelFailure in stable order.
+	// 8. No Winner (All Arms Failed): Terminalize failed legs, record ParallelFailure in stable order.
 	var parallelFailure error
 	var failedLegs []*parallelLeg
 	for i := range legs {
@@ -977,7 +1499,7 @@ func detachedCleanupContext(parent context.Context, timeout time.Duration) (cont
 	return context.WithTimeout(parent, timeout)
 }
 
-func (r *parallelRoundReducer) releaseOpenedLegs(ctx context.Context, legs []parallelLeg) {
+func (r *parallelRoundReducer) releaseOpenedLegs(ctx context.Context, legs []parallelLeg) error {
 	var opened []*parallelLeg
 	for i := range legs {
 		if (legs[i].stream != nil || legs[i].boundary != nil || legs[i].authority.control != nil) && (legs[i].ready != nil || legs[i].tx == nil || !legs[i].tx.completed) {
@@ -985,9 +1507,7 @@ func (r *parallelRoundReducer) releaseOpenedLegs(ctx context.Context, legs []par
 			opened = append(opened, &legs[i])
 		}
 	}
-	if len(opened) > 0 {
-		_ = r.e.releaseLosers(ctx, r.req.reqFacts.aScope, opened)
-	}
+	return r.e.releaseLosers(ctx, r.req.reqFacts.aScope, opened)
 }
 
 func rollbackAttemptTxOpenFailure(ctx context.Context, tx *attemptTx, rel usagelimit.ReleaseKind, outcome usageevidence.LegOutcome) {
@@ -1028,6 +1548,8 @@ type parallelBridgeStream struct {
 	closed           atomic.Bool
 	losersDone       <-chan error
 	loserCleanupWait time.Duration
+	log              *slog.Logger
+	traceID          string
 }
 
 func (s *parallelBridgeStream) Recv(ctx context.Context) (aipapi.Event, error) {
@@ -1082,7 +1604,18 @@ func (s *parallelBridgeStream) Close() error {
 				closeErr = errors.Join(closeErr, err)
 			}
 		case <-timer.C:
-			closeErr = errors.Join(closeErr, fmt.Errorf("parallel race loser cleanup timed out after %s", wait))
+			// A loser that will not finish its cleanup must not fail the served
+			// winner's terminal path: that would neither stop the loser nor bill
+			// the winner the provider already charged for. The loser's own
+			// cancellation owner keeps the bounded close running and records its
+			// observed evidence; the abandonment is explicit here.
+			loserErr := fmt.Errorf("parallel race loser cleanup timed out after %s", wait)
+			if s.log != nil {
+				s.log.WarnContext(context.Background(), "executor: parallel race loser cleanup abandoned",
+					slog.String("call_id", s.traceID),
+					slog.String("error", loserErr.Error()),
+				)
+			}
 		}
 	}
 	if s.winner != nil && s.winner.stream != nil {

@@ -4,7 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -212,7 +212,7 @@ func (s *managedSSEStream) handlePayload(p ssePayload) error {
 		s.emitFinishIfStarted("")
 	case "error":
 		s.flushUsage()
-		return fmt.Errorf("anthropic stream error: %s (%s)", p.Error.Message, p.Error.Type)
+		return errors.New("anthropic upstream stream failed")
 	}
 	return nil
 }

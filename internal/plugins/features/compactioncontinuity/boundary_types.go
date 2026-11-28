@@ -1,6 +1,9 @@
 package compactioncontinuity
 
-import "time"
+import (
+	"container/list"
+	"time"
+)
 
 // PreviewIntent is a non-billable completion-only boundary prepared before
 // the primary request opens.
@@ -23,7 +26,12 @@ type InjectionWatermark struct {
 	CapsuleRevision uint64
 }
 
-type preparedInjectionMarker struct {
-	Target    InjectionTarget
-	ExpiresAt time.Time
+type turnRecord struct {
+	key       turnKey
+	order     *list.Element
+	expiresAt time.Time
+	claimed   bool
+	closed    bool
+	parent    ParentBranch
+	prepared  InjectionTarget
 }

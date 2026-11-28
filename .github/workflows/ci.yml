@@ -166,7 +166,7 @@ jobs:
 
       - name: Set up Go
         if: needs.changes.result == 'success' && needs.changes.outputs.code == 'true' && github.event_name == 'pull_request'
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
           cache: false
@@ -240,6 +240,11 @@ jobs:
         if: needs.changes.result == 'success' && needs.changes.outputs.code == 'true' && github.event_name == 'pull_request'
         shell: bash
         run: bash scripts/pr-status.sh self-test
+
+      - name: Validate local CI substitute
+        if: needs.changes.result == 'success' && needs.changes.outputs.code == 'true' && github.event_name == 'pull_request'
+        shell: bash
+        run: bash scripts/test-local-ci.sh
 
       - name: Validate test quarantine
         if: needs.changes.result == 'success' && needs.changes.outputs.code == 'true' && github.event_name == 'pull_request'
@@ -376,7 +381,7 @@ jobs:
 
       - name: Set up Go
         if: needs.changes.result == 'success' && env.RUN_LEG == 'true'
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
           # The shared setup-go cache is a first-write-wins partial snapshot;
@@ -517,7 +522,7 @@ jobs:
 
       - name: Set up Go
         if: needs.changes.result == 'success' && needs.changes.outputs.test == 'true'
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
           cache: false
@@ -549,38 +554,7 @@ jobs:
         shell: bash
         env:
           SHARD: ${{ matrix.shard }}
-        run: |
-          set -euo pipefail
-          mapfile -t all < <(go list -tags=precommit ./... | grep -vE '/internal/archtest(/|$)')
-          mapfile -t packages < <(printf '%s\n' "${all[@]}" | bash scripts/ci-suite-shard.sh "$SHARD")
-          echo "shard $SHARD: ${#packages[@]} of ${#all[@]} packages"
-          [[ ${#packages[@]} -gt 0 ]] || { echo "shard $SHARD selected no packages" >&2; exit 1; }
-          # go keeps only the last -skip, and the cache action may have put the
-          # quarantine list in GOFLAGS; merge so neither is lost.
-          skip='TestRuntimebundle_NoCompleteOwnerCallbackEscapes'
-          if [[ "${GOFLAGS:-}" =~ -skip=\^\(([^\)]*)\)\$ ]]; then
-            skip="${BASH_REMATCH[1]}|${skip}"
-          fi
-          # -w drops DWARF from the ~400 test binaries (~30% faster links); stack traces
-          # and test behaviour are unchanged.
-          # Run runtimebundle once with its slow real-stack sentinels enabled.
-          # Keep integration tags off the other packages so unrelated exhaustive
-          # and external-topology tests do not add work to this required suite.
-          unit_packages=()
-          integration_packages=()
-          for pkg in "${packages[@]}"; do
-            if [[ "$pkg" == */internal/infra/runtimebundle ]]; then
-              integration_packages+=("$pkg")
-            else
-              unit_packages+=("$pkg")
-            fi
-          done
-          if [[ ${#unit_packages[@]} -gt 0 ]]; then
-            go test -tags=precommit -ldflags=-w -timeout=25m -skip "^(${skip})\$" "${unit_packages[@]}"
-          fi
-          if [[ ${#integration_packages[@]} -gt 0 ]]; then
-            go test -tags=precommit,integration -ldflags=-w -timeout=25m -skip "^(${skip})\$" "${integration_packages[@]}"
-          fi
+        run: bash scripts/ci-root-suite.sh "$SHARD"
 
       - name: Save bounded ci-suite Go cache
         if: success() && needs.changes.result == 'success' && needs.changes.outputs.test == 'true' && matrix.shard == 'rest'
@@ -629,7 +603,7 @@ jobs:
 
       - name: Set up Go
         if: needs.changes.result == 'success' && needs.changes.outputs.test == 'true'
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
           cache: false
@@ -697,7 +671,7 @@ jobs:
 
       - name: Set up Go
         if: needs.changes.result == 'success' && needs.changes.outputs.test == 'true'
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
           cache: false
@@ -846,7 +820,7 @@ jobs:
 
       - name: Set up Go
         if: needs.changes.result == 'success' && needs.changes.outputs.test == 'true'
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
           cache: false
@@ -930,7 +904,7 @@ jobs:
 
       - name: Setup Go
         if: needs.changes.result == 'success' && needs.changes.outputs.billing_schema == 'true'
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
           cache: false

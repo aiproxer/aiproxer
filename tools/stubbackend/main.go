@@ -1,13 +1,3 @@
-// Command stubbackend serves scripted SSE responses over real HTTP for
-// spawned-distribution feature smokes (see scripts/feature-stub-smoke.sh).
-//
-// It serves a sequence of scripted responses loaded from a directory (one
-// response per file, sorted by name) or a single file (responses separated by
-// a line containing exactly %STUBBACKEND_NEXT%), one per incoming POST request
-// in order; once exhausted, the final response repeats. Every POST request
-// body is appended to the log file as one `REQ<n> <body>` line. Non-POST
-// requests answer 200 without consuming the sequence, so readiness probes
-// never shift it.
 package main
 
 import (
@@ -28,13 +18,9 @@ import (
 )
 
 const (
-	maxBodyBytes = 10 << 20
-	// responseSeparator splits one response file into a sequence: a line
-	// containing exactly this token separates two scripted responses.
+	maxBodyBytes      = 10 << 20
 	responseSeparator = "%STUBBACKEND_NEXT%"
-	// sseContentType is the only response content type: scripted bodies are
-	// raw SSE payloads for streaming backends.
-	sseContentType = "text/event-stream; charset=utf-8"
+	sseContentType    = "text/event-stream; charset=utf-8"
 )
 
 func main() {
@@ -66,9 +52,6 @@ func main() {
 	}
 }
 
-// stubServer answers POSTs from the scripted sequence and appends every POST
-// body to the log. The mutex serializes sequence selection and log order, so
-// the log line order always matches the served order.
 type stubServer struct {
 	mu        sync.Mutex
 	responses [][]byte
@@ -97,18 +80,18 @@ func (s *stubServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		index = len(s.responses) - 1
 	}
 	payload := s.responses[index]
-	// A short log write has no request-scoped error channel; the smoke
-	// assertions fail closed on a missing log line instead.
-	_, _ = fmt.Fprintf(s.log, "REQ%d %s\n", s.requests, body)
+	_, err = fmt.Fprintf(s.log, "REQ%d %s\n", s.requests, body)
 	s.mu.Unlock()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "stubbackend: write request log: %v\n", err)
+		http.Error(w, "write request log failed", http.StatusInternalServerError)
+		return
+	}
 	w.Header().Set("Content-Type", sseContentType)
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(payload)
 }
 
-// loadResponses reads the scripted sequence from a directory (one response per
-// regular file, sorted by name) or a single file (responses separated by a
-// responseSeparator line, or one response when absent).
 func loadResponses(path string) ([][]byte, error) {
 	info, err := os.Stat(path)
 	if err != nil {
@@ -142,9 +125,6 @@ func loadResponses(path string) ([][]byte, error) {
 	return out, nil
 }
 
-// splitFileResponses splits one file into a response sequence on
-// responseSeparator lines. Without the separator the file is one response,
-// served for every request.
 func splitFileResponses(data []byte) [][]byte {
 	var out [][]byte
 	var current []string

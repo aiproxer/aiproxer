@@ -26,6 +26,7 @@ import (
 	frontsystemone "github.com/aiproxer/aiproxer/internal/plugins/frontends/systemone"
 	"github.com/aiproxer/aiproxer/internal/providerprofiles"
 	"github.com/aiproxer/aiproxer/internal/standardplugins/contrib"
+	sdkbilling "github.com/aiproxer/aiproxer/pkg/aipsdk/billing"
 	"gopkg.in/yaml.v3"
 )
 
@@ -127,7 +128,7 @@ func inferenceProfile() pluginreg.BackendExecutionProfile {
 func standardBackendContributions(keys UpstreamAPIKeys) []standardBackendContribution {
 	contributions := []standardBackendContribution{
 		{id: openairesponses.ID, factory: backendFactory(keys, backendOpenAIResponses), metadataSource: contrib.SourceBuiltin, source: pluginreg.BackendSourceBuiltin, profile: staticProfile(), execProfile: inferenceProfile(), essentialOrder: 1, contract: contrib.ContractSubject{ID: openairesponses.ID, Kind: "backend"}},
-		{id: openailegacy.ID, factory: backendFactory(keys, backendOpenAILegacy), metadataSource: contrib.SourceBuiltin, source: pluginreg.BackendSourceBuiltin, profile: staticProfile(), execProfile: inferenceProfile(), essentialOrder: 2, contract: contrib.ContractSubject{ID: openailegacy.ID, Kind: "backend"}},
+		{id: openailegacy.ID, factory: preparedSendBackendFactory(keys, backendOpenAILegacyWithProfile), metadataSource: contrib.SourceBuiltin, source: pluginreg.BackendSourceBuiltin, profile: staticProfile(), execProfile: inferenceProfile(), essentialOrder: 2, contract: contrib.ContractSubject{ID: openailegacy.ID, Kind: "backend"}},
 		{id: anthropic.ID, factory: backendFactory(keys, backendAnthropic), metadataSource: contrib.SourceBuiltin, source: pluginreg.BackendSourceBuiltin, profile: staticProfile(), execProfile: inferenceProfile(), essentialOrder: 3, contract: contrib.ContractSubject{ID: anthropic.ID, Kind: "backend"}},
 		{id: alibabatokenplanintl.ID, factory: backendFactory(keys, backendAlibabaTokenPlanIntl), metadataSource: contrib.SourceBuiltin, source: pluginreg.BackendSourceBuiltin, profile: staticProfile(), execProfile: inferenceProfile(), essentialOrder: 4, contract: contrib.ContractSubject{ID: alibabatokenplanintl.ID, Kind: "backend"}},
 		{id: gemini.ID, factory: backendFactory(keys, backendGemini), metadataSource: contrib.SourceBuiltin, source: pluginreg.BackendSourceBuiltin, profile: staticProfile(), execProfile: inferenceProfile(), essentialOrder: 5, contract: contrib.ContractSubject{ID: gemini.ID, Kind: "backend"}},
@@ -162,6 +163,24 @@ func backendFactory(keys UpstreamAPIKeys, f hostedBackendFactory) pluginreg.Back
 			keys = upstreamKeysFromSnapshot(snap)
 		}
 		return f(n, upstream, keys, deps.Identity)
+	}
+}
+
+// hostedPreparedSendFactory is a hosted factory that can also translate the
+// typed prepared-send economic profile. Only a family that implements the
+// contract has such a variant; every other family keeps the plain hosted shape
+// and therefore stays inert under the same attachment.
+type hostedPreparedSendFactory func(yaml.Node, *http.Client, UpstreamAPIKeys, identity.Config, *sdkbilling.PreparedSendProfile) (execbackend.Backend, error)
+
+// preparedSendBackendFactory is backendFactory plus the typed attachment. The
+// dependency value was already scoped to this configured instance, so an absent
+// attachment keeps the family's legacy constructor.
+func preparedSendBackendFactory(keys UpstreamAPIKeys, f hostedPreparedSendFactory) pluginreg.BackendFactory {
+	return func(n yaml.Node, upstream *http.Client, deps pluginreg.BackendFactoryDeps) (execbackend.Backend, error) {
+		if snap := deps.Credentials; snap.Resolved() {
+			keys = upstreamKeysFromSnapshot(snap)
+		}
+		return f(n, upstream, keys, deps.Identity, deps.PreparedSendProfile.Clone())
 	}
 }
 

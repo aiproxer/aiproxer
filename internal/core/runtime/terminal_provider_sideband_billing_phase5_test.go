@@ -11,6 +11,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/b2bua"
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 	"github.com/aiproxer/aiproxer/internal/core/usageevidence"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	sdkterminal "github.com/aiproxer/aiproxer/pkg/aipsdk/terminal"
@@ -462,6 +463,10 @@ func TestPhase5_DrainFailureBestEffort(t *testing.T) {
 
 	if res.Result.Err != nil {
 		t.Fatalf("unexpected terminalize error: %v", res.Result.Err)
+	}
+	var drainPanic *safety.PanicError
+	if !errors.As(res.Cancellation.Err, &drainPanic) || drainPanic.Operation() != "backend_stream_drain_usage" {
+		t.Fatalf("cancellation did not report the isolated drain failure: %v", res.Cancellation.Err)
 	}
 	if panicStream.cancelCount.Load() != 1 {
 		t.Fatalf("cancelCount = %d, want 1", panicStream.cancelCount.Load())

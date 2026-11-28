@@ -83,6 +83,34 @@ type TransportOptionsSpec interface {
 	TransportOptions() TransportOptions
 }
 
+// StrictTerminalSpec opts a connector into correlated terminal completion: a
+// turn is complete only when the response to its own session/prompt request
+// arrives, and a runtime that ends without that response (EOF, decode failure,
+// cancellation) is withdrawn before another turn can reuse it. Prompt
+// admission implies the same guarantee; this interface lets connectors that do
+// not need admission opt in independently.
+type StrictTerminalSpec interface {
+	RequireTerminalPromptResponse() bool
+}
+
+// UsageSemanticsSpec opts a connector out of reporting ACP usage_update
+// context occupancy as provider-billable usage. ACP defines used/size as the
+// current session context occupancy, not the inference tokens consumed by the
+// current turn; connectors that cannot prove request-level counters report
+// usage as unknown instead of inheriting that accounting assumption.
+type UsageSemanticsSpec interface {
+	SuppressContextOccupancyUsage() bool
+}
+
+// TerminalResultSpec opts a connector into vendor-specific interpretation of
+// the correlated terminal session/prompt result. It runs on the stream reader,
+// so it must be pure: no I/O, tool execution or connector callbacks. Returning
+// nil keeps the default terminal mapping.
+type TerminalResultSpec interface {
+	TerminalResultError(result map[string]any) error
+	TerminalRPCError(*RPCError) error
+}
+
 // RuntimeIdentitySpec opts a connector into conversation-scoped runtime
 // identity: the runtime pool keeps one live subprocess per conversation
 // instead of one per workspace and model, so two unrelated conversations never
@@ -493,36 +521,36 @@ func (b *subprocessBackend) runTurn(ctx context.Context, call *aipapi.Call, key 
 // poolManagedStream wraps a promptStream to release the runtime pool on Close
 // and flush pending tool summaries when the stream ends (EOF).
 type poolManagedStream struct {
-	inner           *promptStream
-	pool            *RuntimePool
-	key             RuntimeKey
-	toolSink        ToolUpdateSink
-	closed          bool
-	flushed         bool
-	admission       bool
-	completed       bool
-	cancelled       bool
-	admissionFailed bool
-	mu              sync.Mutex
+	inner          *promptStream
+	pool           *RuntimePool
+	key            RuntimeKey
+	toolSink       ToolUpdateSink
+	closed         bool
+	flushed        bool
+	strictTerminal bool
+	completed      bool
+	cancelled      bool
+	terminalFailed bool
+	mu             sync.Mutex
 }
 
 var _ aipapi.ManagedEventStream = (*poolManagedStream)(nil)
 
 func (s *poolManagedStream) Recv(ctx context.Context) (aipapi.Event, error) {
 	ev, err := s.inner.Recv(ctx)
-	if s.admission {
+	if s.strictTerminal {
 		s.mu.Lock()
 		if ev.Kind == aipapi.EventError || (err != nil && !errors.Is(err, io.EOF)) {
-			s.admissionFailed = true
+			s.terminalFailed = true
 		}
 		if ev.Kind == aipapi.EventResponseFinished {
-			s.completed = !s.admissionFailed && !s.cancelled && ev.FinishReason != "cancelled"
+			s.completed = !s.terminalFailed && !s.cancelled && ev.FinishReason != "cancelled"
 		}
 		s.mu.Unlock()
 	}
 	// When the inner stream returns EOF, flush incomplete tool summaries
 	// as text deltas BEFORE returning EOF so the consumer sees them.
-	if err != nil && !s.flushed {
+	if err != nil && (errors.Is(err, io.EOF) || !s.strictTerminal) && !s.flushed {
 		s.mu.Lock()
 		if !s.flushed && s.toolSink != nil {
 			s.flushed = true
@@ -551,7 +579,7 @@ func (s *poolManagedStream) Close() error {
 		return nil
 	}
 	s.closed = true
-	withdraw := s.admission && !s.completed
+	withdraw := s.strictTerminal && !s.completed
 	s.mu.Unlock()
 
 	// The runtime is detached before the claim is released: the detachment is
@@ -582,7 +610,7 @@ func (s *poolManagedStream) Close() error {
 }
 
 func (s *poolManagedStream) Cancel(ctx context.Context, cause aipapi.CancelCause) aipapi.CancelResult {
-	if s.admission {
+	if s.strictTerminal {
 		s.mu.Lock()
 		s.cancelled, s.completed = true, false
 		s.mu.Unlock()

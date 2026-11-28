@@ -7,7 +7,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
+	"github.com/aiproxer/aiproxer/internal/core/billingport"
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
 	"github.com/aiproxer/aiproxer/internal/core/safety"
 	"github.com/aiproxer/aiproxer/internal/core/usageevidence"
@@ -18,6 +20,15 @@ import (
 
 func (e *Executor) billingEnabled() bool {
 	return e != nil && (e.BillingLegObserver != nil || e.hasTerminalSink())
+}
+
+// billingOwnerAttached reports whether this executor has an owner that settles
+// provider usage: the legacy terminal/leg-observer pipeline or the FS1
+// attempt-control attachment. Only a billed attempt may keep its provider
+// transport alive past a caller cancellation for the bounded evidence window;
+// without an owner the cancellation keeps its immediate transport teardown.
+func (e *Executor) billingOwnerAttached() bool {
+	return e != nil && (e.billingEnabled() || e.attemptControl() != nil)
 }
 
 func (e *Executor) observeBillingLeg(ctx context.Context, record usageevidence.CallLegUsageRecord) {
@@ -90,10 +101,24 @@ type billingCallState struct {
 	// durable identity must tell that case apart from an absent scope.
 	scopeFrozen bool
 
+	// attemptExposure is the actual admitted root exposure handle frozen at
+	// exposure admission; every later replacement presents exactly this handle.
+	attemptExposure        billingport.AttemptExposureHandle
+	attemptExposurePresent bool
+
 	allocated map[string]int // BLegID -> actual AttemptSeq
 	frozen    []string
 	hasFrozen bool
 	legTimes  []billingLegTiming
+
+	// dispatchAttempts counts the attempts of this call that entered an adapter.
+	// dispatchNonDispatches counts those that a conforming adapter proved stopped
+	// before its provider send (billing.ErrPreparedSendNotDispatched). Both are
+	// call-scoped, shared by every attempt, parallel arm, retry and B2BUA
+	// failover of the same BillingCallID, and frozen with the closure so the
+	// attestation and the closure describe one observation.
+	dispatchAttempts      int
+	dispatchNonDispatches int
 
 	finalizeMu sync.Mutex
 	finalize   map[string]*finalizeCacheEntry
@@ -185,6 +210,40 @@ func billingSubmissionID(s *billingCallState) string {
 	return s.submissionIdentity()
 }
 
+func (s *billingCallState) freezeAttemptExposure(handle billingport.AttemptExposureHandle) {
+	if s == nil || !completeAttemptExposure(handle) {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.attemptExposurePresent {
+		return
+	}
+	s.attemptExposure = handle
+	s.attemptExposurePresent = true
+}
+
+func (s *billingCallState) attemptExposureHandle() (billingport.AttemptExposureHandle, bool) {
+	if s == nil {
+		return billingport.AttemptExposureHandle{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.attemptExposure, s.attemptExposurePresent
+}
+
+// completeAttemptExposure mirrors the public handle reference rules: every part
+// must be present, trimmed, and valid UTF-8. A malformed handle never sets
+// presence, so it cannot poison the first real admitted handle.
+func completeAttemptExposure(handle billingport.AttemptExposureHandle) bool {
+	for _, ref := range [...]string{handle.StoreID, handle.BillingCallID, handle.ExposureID, handle.QuoteID} {
+		if ref == "" || strings.TrimSpace(ref) != ref || !utf8.ValidString(ref) {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *billingCallState) noteAllocatedBLeg(bLegID string, seq int) {
 	if s == nil {
 		return
@@ -233,6 +292,57 @@ func (s *billingCallState) noteLegTimes(started, finished time.Time) {
 		return
 	}
 	s.legTimes = append(s.legTimes, billingLegTiming{startedAt: started, finishedAt: finished})
+}
+
+// noteDispatchAttempt records one attempt that entered an adapter for this call.
+// Default-dispatched: the attempt counts as a possible provider send unless the
+// same attempt later reports an adapter-issued pre-send refusal through
+// noteNonDispatch. Recording the entry and the proof separately is deliberate —
+// an entry that never resolves a proof stays counted.
+func (s *billingCallState) noteDispatchAttempt() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.hasFrozen {
+		return
+	}
+	s.dispatchAttempts++
+}
+
+// noteNonDispatch records that one already-counted attempt was proven stopped
+// before its provider send. It never decreases the attempt count, so a proof can
+// only ever account for an entry that was really recorded, and the pair can never
+// produce a negative or fabricated "zero of zero".
+func (s *billingCallState) noteNonDispatch() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.hasFrozen {
+		return
+	}
+	if s.dispatchNonDispatches < s.dispatchAttempts {
+		s.dispatchNonDispatches++
+	}
+}
+
+// freezeDispatchCounts returns the frozen (attempts, dispatches) observation for
+// this call. Dispatches is attempts minus the proven pre-send refusals, so an
+// attempt whose proof never arrives stays counted as a dispatch.
+func (s *billingCallState) freezeDispatchCounts() (attempts, dispatches int) {
+	if s == nil {
+		return 0, 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	attempts = s.dispatchAttempts
+	// Unreachable: noteNonDispatch is bounded by the attempt count. Kept as a
+	// fail-closed floor so a future edit cannot attest a negative dispatch.
+	dispatches = max(s.dispatchAttempts-s.dispatchNonDispatches, 0)
+	return attempts, dispatches
 }
 
 func (s *billingCallState) timingBounds(now time.Time) (time.Time, time.Time) {

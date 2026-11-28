@@ -272,10 +272,12 @@ func TestCheck_contextCancellationRejectsInStrictAndAdvisory(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
 			counter := &fakeCounter{err: context.Canceled}
 			checker := preflight.NewChecker(counter, preflight.Config{Enabled: true, Mode: tt.mode})
 
-			decision := checker.Check(context.Background(), preflight.Input{
+			decision := checker.Check(ctx, preflight.Input{
 				Backend: "openai",
 				Model:   "gpt-test",
 				CallID:  "call-1",

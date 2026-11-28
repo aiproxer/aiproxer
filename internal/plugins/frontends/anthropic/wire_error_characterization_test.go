@@ -148,3 +148,57 @@ func TestWireErrorCharacterization_malformedRequestJSON(t *testing.T) {
 		t.Fatalf("envelope type: %q", envelope.Type)
 	}
 }
+
+func TestWireErrorCharacterization_mediaSourceErrors(t *testing.T) {
+	t.Parallel()
+	// Claude Messages defines the source unions and Claude API errors defines the envelope.
+	// https://platform.claude.com/docs/en/api/messages
+	// https://platform.claude.com/docs/en/api/errors
+	// AIProxer file ID and text/content source gaps are tracked in
+	// https://github.com/aiproxer/aiproxer-enterprise/issues/2221.
+	for name, tc := range map[string]struct {
+		block string
+		want  string
+	}{
+		"file": {
+			block: `{"type":"image","source":{"type":"file","file_id":"private-value"}}`,
+			want:  `image source.type "file" is not supported`,
+		},
+		"text": {
+			block: `{"type":"document","source":{"type":"text","data":"private-value"}}`,
+			want:  `document source.type "text" is not supported`,
+		},
+		"unsupported value": {
+			block: `{"type":"image","source":{"type":"private-value"}}`,
+			want:  "image source.type must be base64 or url",
+		},
+		"non-HTTP URL": {
+			block: `{"type":"document","source":{"type":"url","url":"file:///private-value"}}`,
+			want:  "document source.url must be an absolute HTTP or HTTPS URL",
+		},
+		"structural type": {
+			block: `{"type":"image","source":{"type":"url","url":{"private-value":1}}}`,
+			want:  "invalid request JSON",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := &anthropic.Handler{
+				Exec:                 &charErrExecutor{err: errors.New("unexpected execution")},
+				DefaultRouteSelector: "stub:fixture",
+			}
+			body := []byte(`{"model":"fixture","max_tokens":64,"messages":[{"role":"user","content":[` + tc.block + `]}]}`)
+			req := httptest.NewRequest(http.MethodPost, "/v1/messages", bytes.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			rr := httptest.NewRecorder()
+			h.ServeHTTP(rr, req)
+			if rr.Code != http.StatusBadRequest {
+				t.Fatalf("status: %d body=%s", rr.Code, rr.Body.String())
+			}
+			msg, typ := decodeAnthropicAPIError(t, rr.Body.Bytes())
+			if msg != tc.want || typ != "invalid_request_error" {
+				t.Fatalf("got msg=%q type=%q, want msg=%q type=invalid_request_error", msg, typ, tc.want)
+			}
+		})
+	}
+}

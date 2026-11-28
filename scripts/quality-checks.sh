@@ -453,6 +453,11 @@ fi
 if [ "${AIP_SKIP_LINT:-}" != "1" ]; then
 	run_guard lint bash "$script_dir/lint-all-modules.sh" --changed
 fi
+crash_safety_args=()
+if [[ "$QUALITY_MODE" == "staged" ]]; then
+	crash_safety_args=(--staged)
+fi
+run_guard crash-safety bash "$script_dir/check-crash-safety.sh" "${crash_safety_args[@]}" "${test_package_flags[@]}"
 if [ "${AIP_SKIP_ARCHTEST:-}" != "1" ]; then
 	# Match the test-unit flags (make GO_TEST_FLAGS) so the standalone
 	# quality-checks archtest run shares Go's build/test cache with

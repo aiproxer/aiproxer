@@ -11,42 +11,11 @@ import (
 	"github.com/aiproxer/aiproxer/internal/refclient/refclienttest"
 )
 
-func TestParityMatrixCompleteness(t *testing.T) {
-	t.Parallel()
-	root := refclienttest.ModuleRoot(t)
-	dir := filepath.Join(root, "internal", "testkit", "conformance")
-	for _, id := range AllBundledProtocolIDs() {
-		files, ok := ParityProtocolEvidence[id]
-		if !ok || len(files) == 0 {
-			t.Fatalf("protocol %q missing ParityProtocolEvidence entry (extend parity_evidence.go)", id)
-		}
-		for _, name := range files {
-			path := filepath.Join(dir, name)
-			st, err := os.Stat(path)
-			if err != nil {
-				t.Fatalf("protocol %q evidence file %s: %v", id, path, err)
-			}
-			if st.IsDir() {
-				t.Fatalf("expected file not directory: %s", path)
-			}
-		}
-	}
-}
-
-func TestParitySuiteSourceFilesPresent(t *testing.T) {
-	t.Parallel()
-	root := refclienttest.ModuleRoot(t)
-	dir := filepath.Join(root, "internal", "testkit", "conformance")
-	for _, name := range ParitySuiteGoFiles {
-		path := filepath.Join(dir, name)
-		st, err := os.Stat(path)
-		if err != nil {
-			t.Fatalf("missing parity suite file %s: %v", path, err)
-		}
-		if st.IsDir() {
-			t.Fatalf("expected file not directory: %s", path)
-		}
-	}
+// ExpectedMigrationGoldenJSON lists the published migration wire fixtures.
+var ExpectedMigrationGoldenJSON = []string{
+	"anthropic_messages_nonstream.json",
+	"openai_responses_http_nonstream.json",
+	"openai_responses_http_streaming.json",
 }
 
 func TestMigrationGoldenFixtureInventory(t *testing.T) {

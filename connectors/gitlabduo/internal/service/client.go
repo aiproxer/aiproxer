@@ -167,8 +167,8 @@ func (c *Client) resolveRootNamespaceID(ctx context.Context, token string) (stri
 		}
 		defer func() { _ = resp.Body.Close() }()
 		if resp.StatusCode != http.StatusOK {
-			body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-			return "", false, fmt.Errorf("gitlab-duo: project lookup failed with status %d: %s", resp.StatusCode, string(body))
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1024))
+			return "", false, fmt.Errorf("gitlab-duo: project lookup failed with status %d", resp.StatusCode)
 		}
 		var proj struct {
 			Namespace struct {
@@ -236,8 +236,8 @@ func (c *Client) discoverModels(ctx context.Context) ([]backendplugin.ModelDescr
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		return nil, fmt.Errorf("gitlab-duo: discovery failed with status %d: %s", resp.StatusCode, string(body))
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+		return nil, fmt.Errorf("gitlab-duo: discovery failed with status %d", resp.StatusCode)
 	}
 
 	var gqlResp graphQLResponse
@@ -246,7 +246,7 @@ func (c *Client) discoverModels(ctx context.Context) ([]backendplugin.ModelDescr
 	}
 
 	if len(gqlResp.Errors) > 0 {
-		return nil, fmt.Errorf("gitlab-duo: discovery graphql error: %s", gqlResp.Errors[0].Message)
+		return nil, errors.New("gitlab-duo: discovery returned a GraphQL error")
 	}
 
 	if gqlResp.Data == nil || gqlResp.Data.AiChatAvailableModels == nil {
@@ -511,8 +511,8 @@ func (c *Client) executeAnthropic(ctx context.Context, da DirectAccessToken, bac
 
 	if resp.StatusCode != http.StatusOK {
 		defer func() { _ = resp.Body.Close() }()
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		return nil, fmt.Errorf("gitlab-duo: messages error (status %d): %s", resp.StatusCode, string(body))
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+		return nil, fmt.Errorf("gitlab-duo: messages error (status %d)", resp.StatusCode)
 	}
 
 	if isStreaming {
@@ -598,8 +598,8 @@ func (c *Client) executeOpenAI(ctx context.Context, da DirectAccessToken, backen
 
 	if resp.StatusCode != http.StatusOK {
 		defer func() { _ = resp.Body.Close() }()
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		return nil, fmt.Errorf("gitlab-duo: openai proxy error (status %d): %s", resp.StatusCode, string(body))
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+		return nil, fmt.Errorf("gitlab-duo: openai proxy error (status %d)", resp.StatusCode)
 	}
 
 	if isStreaming {
@@ -840,7 +840,7 @@ func (s *anthropicManagedSSEStream) handlePayload(p anthropicSSEPayload) error {
 		s.emitFinishIfStarted("")
 	case "error":
 		s.flushUsage()
-		return fmt.Errorf("anthropic stream error: %s (%s)", p.Error.Message, p.Error.Type)
+		return errors.New("anthropic upstream stream failed")
 	}
 	return nil
 }

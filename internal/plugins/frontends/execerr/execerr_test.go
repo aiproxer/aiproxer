@@ -13,6 +13,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/execerr"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
+	sdkbilling "github.com/aiproxer/aiproxer/pkg/aipsdk/billing"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/prerequest"
 )
 
@@ -295,5 +296,32 @@ func TestClassifyExecute_sessionDenial_matrix(t *testing.T) {
 				t.Fatalf("message must not leak internal reason: %q", out.Message)
 			}
 		})
+	}
+}
+
+// TestClassifyExecute_spendLimitDenied proves a scoped spend-limit refusal has
+// its own neutral category and maps to protocol-legal payment-required (402)
+// rather than the generic insufficient-credit category (429).
+func TestClassifyExecute_spendLimitDenied(t *testing.T) {
+	t.Parallel()
+	cases := []error{
+		&sdkbilling.FinancialDenial{Code: sdkbilling.FinancialSpendLimitExceeded},
+		sdkbilling.ErrSpendLimitExceeded,
+		fmt.Errorf("%w: scope tenant", sdkbilling.ErrSpendLimitExceeded),
+	}
+	for _, err := range cases {
+		out := execerr.ClassifyExecute(fmt.Errorf("%w: %w", runtime.ErrBillingAdmissionDenied, err))
+		if out.Kind != execerr.KindSpendLimitDenied {
+			t.Fatalf("kind = %v, want KindSpendLimitDenied for %v", out.Kind, err)
+		}
+		if out.Status != http.StatusPaymentRequired {
+			t.Fatalf("status = %d, want 402 for %v", out.Status, err)
+		}
+		if out.Message != execerr.SpendLimitExceededWireMessage {
+			t.Fatalf("message = %q, want %q", out.Message, execerr.SpendLimitExceededWireMessage)
+		}
+		if !errors.Is(out.Err, err) {
+			t.Fatalf("outcome lost the original cause")
+		}
 	}
 }

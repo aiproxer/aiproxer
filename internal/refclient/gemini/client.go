@@ -31,8 +31,13 @@ type Client struct {
 
 // New builds a Gemini API reference client (BackendGeminiAPI).
 func New(ctx context.Context, cfg Config) (*Client, error) {
+	// The reference client emulates the Gemini Developer API v1beta contract.
+	// Pin the backend and version so neither an SDK default change nor an SDK
+	// env switch moves these generateContent RPCs to v1 or Vertex paths.
 	cc := genai.ClientConfig{
-		APIKey: cfg.APIKey,
+		APIKey:      cfg.APIKey,
+		Backend:     genai.BackendGeminiAPI,
+		HTTPOptions: genai.HTTPOptions{APIVersion: "v1beta"},
 	}
 	if cfg.HTTPClient != nil {
 		cc.HTTPClient = cfg.HTTPClient

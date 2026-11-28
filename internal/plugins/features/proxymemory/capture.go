@@ -77,8 +77,9 @@ type Capture struct {
 	now       func() time.Time
 	log       *slog.Logger
 
-	mu      sync.Mutex
-	pending map[string]pendingTurn
+	mu           sync.Mutex
+	pending      map[string]pendingTurn
+	pendingOrder pendingOrder
 
 	queue      chan writerJob
 	done       chan struct{}
@@ -292,7 +293,7 @@ func (c *Capture) Handle(ctx context.Context, call *aipapi.Call, meta request.Re
 	}
 	if snapshot.NextBSeq < 0 || snapshot.NextBSeq >= 1<<63-1 {
 		c.metrics.Inc(EventCaptureError)
-		c.log.Warn("proxy-memory capture admission failed", "event", EventCaptureError, "error_kind", "invalid_sequence")
+		c.warn("proxy-memory capture admission failed", "event", EventCaptureError, "error_kind", "invalid_sequence")
 		return nil
 	}
 	seq := max(int64(1), snapshot.NextBSeq+1)
@@ -390,12 +391,12 @@ func (c *Capture) unavailableDecision(err error) {
 	c.metrics.Inc(EventInjectDecisionUnavailable)
 	c.metrics.Inc(EventInjectError)
 	c.metrics.Inc(EventStoreUnavailable)
-	c.log.Warn("proxy-memory admission unavailable", "event", EventInjectError, "error_kind", captureErrorKind(err))
+	c.warn("proxy-memory admission unavailable", "event", EventInjectError, "error_kind", captureErrorKind(err))
 }
 
 func (c *Capture) recordDroppedDecision() {
 	c.metrics.Inc(EventInjectDroppedQueue)
-	c.log.Warn("proxy-memory first-turn decision dropped", "event", EventInjectDroppedQueue)
+	c.warn("proxy-memory first-turn decision dropped", "event", EventInjectDroppedQueue)
 }
 
 // publish enqueues one writer job without blocking. The publication is
@@ -423,28 +424,57 @@ func (c *Capture) publish(job writerJob) bool {
 func (c *Capture) storePending(key string, turn pendingTurn) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.evictExpiredLocked(turn.at)
+	cutoff := turn.at.Add(-capturePendingTTL)
+	c.pendingOrder.prepare(turn.at, cutoff)
+	c.evictExpiredLocked(cutoff)
 	if _, exists := c.pending[key]; !exists {
 		for len(c.pending) >= capturePendingCap {
 			c.evictOldestLocked()
 		}
 	}
-	c.pending[key] = turn
+	c.putPendingLocked(key, turn)
 }
 
-// evictExpiredLocked drops every turn older than capturePendingTTL.
-func (c *Capture) evictExpiredLocked(now time.Time) {
-	cutoff := now.Add(-capturePendingTTL)
+func (c *Capture) putPendingLocked(key string, turn pendingTurn) {
+	c.pending[key] = turn
+	c.pendingOrder.put(key, turn.at)
+}
+
+func (c *Capture) deletePendingLocked(key string) {
+	delete(c.pending, key)
+	c.pendingOrder.remove(key)
+}
+
+func (c *Capture) dropPendingLocked(key string) {
+	c.deletePendingLocked(key)
+	c.metrics.Inc(EventCaptureDroppedPending)
+}
+
+func (c *Capture) evictExpiredLocked(cutoff time.Time) {
+	if !c.pendingOrder.scanOnly {
+		for len(c.pendingOrder.items) != 0 {
+			oldest := c.pendingOrder.items[0]
+			if !oldest.at.Before(cutoff) {
+				return
+			}
+			c.dropPendingLocked(oldest.key)
+		}
+		return
+	}
 	for key, turn := range c.pending {
 		if turn.at.Before(cutoff) {
-			delete(c.pending, key)
-			c.metrics.Inc(EventCaptureDroppedPending)
+			c.dropPendingLocked(key)
 		}
 	}
 }
 
-// evictOldestLocked drops the pending turn with the earliest activity time.
 func (c *Capture) evictOldestLocked() {
+	if !c.pendingOrder.scanOnly {
+		if len(c.pendingOrder.items) != 0 {
+			c.dropPendingLocked(c.pendingOrder.items[0].key)
+		}
+		return
+	}
 	var (
 		oldestKey string
 		oldestAt  time.Time
@@ -458,8 +488,7 @@ func (c *Capture) evictOldestLocked() {
 	if first {
 		return
 	}
-	delete(c.pending, oldestKey)
-	c.metrics.Inc(EventCaptureDroppedPending)
+	c.dropPendingLocked(oldestKey)
 }
 
 // Open returns one observer per B-leg of a pending turn (design §9). The
@@ -552,6 +581,15 @@ func (c *Capture) cancelWriter() {
 // normal path.
 func (c *Capture) run(ctx context.Context) {
 	defer close(c.writerDone)
+	// The writer's own plumbing — the context root and the queue plumbing —
+	// sits outside the per-job boundaries, so it gets the last one: a writer
+	// that died silently would leave every later capture queued and never
+	// written, indefinitely, which no operator could observe.
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			c.countCapturePanic(panicOpCaptureWriterLoop)
+		}
+	}()
 	writeRoot, cancelWrites := context.WithCancel(ctx)
 	defer cancelWrites()
 	c.stopMu.Lock()
@@ -647,12 +685,12 @@ func (c *Capture) write(ctx context.Context, budget context.Context, job capture
 	transcript, truncated, err := EncodeTranscript(job.entries, c.cfg.MaxTranscriptBytes)
 	if err != nil {
 		c.metrics.Inc(EventCaptureError)
-		c.log.Warn("proxy-memory capture failed", "event", EventCaptureError, "error_kind", captureErrorKind(err))
+		c.warn("proxy-memory capture failed", "event", EventCaptureError, "error_kind", captureErrorKind(err))
 		return
 	}
 	if truncated {
 		c.metrics.Inc(EventCaptureTruncated)
-		c.log.Warn("proxy-memory capture truncated",
+		c.warn("proxy-memory capture truncated",
 			"event", EventCaptureTruncated,
 			"limit_bytes", c.cfg.MaxTranscriptBytes,
 			"encoded_bytes", len(transcript))
@@ -676,7 +714,7 @@ func (c *Capture) write(ctx context.Context, budget context.Context, job capture
 	})
 	if err != nil {
 		c.metrics.Inc(EventCaptureError)
-		c.log.Warn("proxy-memory capture failed", "event", EventCaptureError, "error_kind", captureErrorKind(err))
+		c.warn("proxy-memory capture failed", "event", EventCaptureError, "error_kind", captureErrorKind(err))
 		return
 	}
 	switch outcome {
@@ -691,20 +729,48 @@ func (c *Capture) write(ctx context.Context, budget context.Context, job capture
 		// capture has no binding to learn from. The capture is dropped, never
 		// repaired: a missing binding cannot be reconstructed from a capture.
 		c.metrics.Inc(EventCaptureUnbound)
-		c.log.Debug("proxy-memory capture refused without a durable first-turn binding",
+		c.debug("proxy-memory capture refused without a durable first-turn binding",
 			"event", EventCaptureUnbound)
 	case UpsertStale:
 		c.metrics.Inc(EventCaptureStale)
-		c.log.Debug("proxy-memory capture refused as stale", "event", EventCaptureStale)
+		c.debug("proxy-memory capture refused as stale", "event", EventCaptureStale)
 	}
 }
 
+// writeJob runs one queued job under its own boundary, so a panicking store
+// ends only that job and the writer keeps draining the jobs behind it.
+//
+// Isolation never reports success. A panicking capture write is counted and
+// logged as a failed capture, exactly like a returned store error, and nothing is
+// recorded. A panicking first-turn write has an unknown durable outcome, so the
+// frozen decision moves to the cache's terminal failed state: it authorizes
+// neither an injection nor a capture afterwards, and it is never read as
+// committed.
 func (c *Capture) writeJob(ctx context.Context, budget context.Context, job writerJob) {
 	switch {
 	case job.firstTurn != nil:
-		c.writeFirstTurn(ctx, budget, *job.firstTurn)
+		err := isolate(panicOpCaptureFirstTurn, func() error {
+			c.writeFirstTurn(ctx, budget, *job.firstTurn)
+			return nil
+		})
+		if isIsolatedPanic(err) {
+			c.decisions.MarkWriteFailed(*job.firstTurn)
+			c.metrics.Inc(EventInjectError)
+			c.warn("proxy-memory first-turn decision write failed",
+				"event", EventInjectError, "error_kind", "panic", "operation", string(panicOpCaptureFirstTurn))
+		}
 	case job.capture != nil:
-		c.write(ctx, budget, *job.capture)
+		err := isolate(panicOpCaptureWrite, func() error {
+			c.write(ctx, budget, *job.capture)
+			return nil
+		})
+		if isIsolatedPanic(err) {
+			// The event and its classification mirror the returned store error
+			// path, so one failed capture is counted once under one name.
+			c.metrics.Inc(EventCaptureError)
+			c.warn("proxy-memory capture failed",
+				"event", EventCaptureError, "error_kind", "panic", "operation", string(panicOpCaptureWrite))
+		}
 	}
 }
 
@@ -719,14 +785,14 @@ func (c *Capture) writeFirstTurn(ctx context.Context, budget context.Context, jo
 	if err != nil {
 		c.decisions.MarkWriteFailed(job)
 		c.metrics.Inc(EventInjectError)
-		c.log.Warn("proxy-memory first-turn decision write failed",
+		c.warn("proxy-memory first-turn decision write failed",
 			"event", EventInjectError, "error_kind", captureErrorKind(err))
 		return
 	}
 	if !committed {
 		c.decisions.MarkWriteFailed(job)
 		c.metrics.Inc(EventInjectDecisionDropped)
-		c.log.Debug("proxy-memory first-turn decision dropped", "event", EventInjectDecisionDropped)
+		c.debug("proxy-memory first-turn decision dropped", "event", EventInjectDecisionDropped)
 	}
 }
 
@@ -734,6 +800,11 @@ func (c *Capture) writeFirstTurn(ctx context.Context, budget context.Context, jo
 // raw error never reaches a log record because it can embed store content.
 func captureErrorKind(err error) string {
 	switch {
+	case isIsolatedPanic(err):
+		// A recovered panic is its own bounded classification: the payload is
+		// never inspected, so it can neither leak content nor hide behind the
+		// generic store-error label.
+		return "panic"
 	case errors.Is(err, context.DeadlineExceeded):
 		return "timeout"
 	case errors.Is(err, context.Canceled):
@@ -785,13 +856,13 @@ func (c *Capture) record(key string, turn pendingTurn, assistant []Entry) {
 		erasureEpoch: turn.erasureEpoch,
 	}
 	c.mu.Lock()
-	delete(c.pending, key)
+	c.deletePendingLocked(key)
 	c.mu.Unlock()
 	if !c.publish(writerJob{capture: &job}) {
 		// A stopped writer or a full queue drops the capture without failing
 		// anything (Requirements 3.4, 3.5).
 		c.metrics.Inc(EventCaptureDroppedQueue)
-		c.log.Warn("proxy-memory capture dropped", "event", EventCaptureDroppedQueue)
+		c.warn("proxy-memory capture dropped", "event", EventCaptureDroppedQueue)
 	}
 }
 

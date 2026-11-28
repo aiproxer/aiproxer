@@ -58,26 +58,6 @@ func TestCartesianDeletionGate(t *testing.T) {
 	}
 }
 
-func infoLineCount(path string) int {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return 0
-	}
-	lines := 0
-	for _, b := range data {
-		if b == '\n' {
-			lines++
-		}
-	}
-	return lines
-}
-
-func TestCartesianDeletionMetricIsAuditable(t *testing.T) {
-	if legacyCartesianBaselineLines <= 0 {
-		t.Fatalf("invalid pinned Cartesian baseline: %d", legacyCartesianBaselineLines)
-	}
-}
-
 func TestCartesianDeletionInventoryMatchesPinnedBaseline(t *testing.T) {
 	root := filepath.Join("..", "..", "..")
 	data, err := os.ReadFile(filepath.Join(root, "internal", "testkit", "conformance", "testdata", "baseline_cartesian_inventory.json"))

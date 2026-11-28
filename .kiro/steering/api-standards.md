@@ -6,7 +6,7 @@
 2. **No pairwise translators** — protocol A must never be translated directly to protocol B as a product architecture.
 3. **Streaming is primary** — non-streaming responses are collected from the same canonical event path.
 4. **Wire legality is adapter-owned** — framing, status codes, headers, terminal errors, and transport-specific lifecycle rules remain legal for the active frontend/backend protocol.
-5. **Capabilities are explicit** — required semantics are negotiated before upstream execution where possible; unsupported semantics fail rather than disappearing silently.
+5. **Capabilities are explicit** — required semantics are negotiated before upstream execution where possible; unsupported semantics follow the explicit downgrade or refusal rules below.
 6. **Canonical contracts are provider-neutral** — a type belongs in `pkg/aipapi` only when it represents cross-protocol product semantics, not because one provider exposes a convenient field.
 7. **Opaque semantics stay opaque** — provider-specific signed/structured/continuation artifacts may be carried canonically when preservation is required, but the proxy must not silently reinterpret one provider dialect as another.
 8. **Errors cross boundaries deliberately** — internal/provider details are classified and mapped to protocol-legal client errors; stack traces, local paths, secrets, and raw sensitive payloads do not cross the A-leg boundary.
@@ -44,11 +44,13 @@ Canonical and core packages may define only semantics required to coordinate pro
 ## Capability and Dialect Policy
 
 - Required client semantics must be represented in capability negotiation.
+- Match the target vendor's documented protocol strictness. Add local pre-validation only for a documented rule of the exact backend. Test the rule with inputs from other frontends that can reach that backend.
+- Reserve fail-closed defaults for security, credentials, tenant isolation, and financial decisions. Apply the interoperability policy below to protocol mismatches.
 - Interoperability first ([`VISION.md`](../../VISION.md)): when a candidate cannot represent a semantic exactly, the default is an attempt-local downgrade whose lossiness is modeled, logged, and observable. An operator-selected strict policy refuses instead. Refuse by default only when no honest projection exists.
 - A downgrade never fabricates or reorders conversation history, and never leaks into sibling attempts.
 - Provider-specific structured artifacts that must survive failover/continuation should use bounded, versionable opaque dialect carriers rather than polluting generic structs with provider fields.
 - Cross-provider conversion of opaque dialects is forbidden unless an explicit, tested semantic conversion contract exists.
-- Derived metadata used by policy must be conservative. Unknown inputs should bias toward safety rather than falsely claiming precision or permission.
+- Derived metadata for security, credentials, tenant isolation, and financial decisions must represent uncertainty conservatively.
 
 ## Usage Semantics
 
@@ -79,7 +81,7 @@ When adding or changing a protocol surface:
    or changed behavior. Resolve conflicting acceptance criteria explicitly;
    distinguish a required semantic correction from byte compatibility.
 4. **Preserve the streaming path**; do not add a separate non-streaming executor.
-5. **Add contract/conformance coverage** at the family boundary. Avoid frontend×backend Cartesian tests unless a unique cross-boundary invariant truly requires one.
+5. **Add contract/conformance coverage** at the family boundary. Cite the vendor reference section or real-client corpus fixture behind wire expectations. Label intentional deviations and link their tracking issues. See [protocol test oracles](testing.md#protocol-test-oracles). Avoid frontend×backend Cartesian tests unless a unique cross-boundary invariant truly requires one.
 6. **Verify error and cancellation legality** for the affected wire protocol.
 7. **Keep provider-specific dependencies at the edge** and run architecture guards.
 

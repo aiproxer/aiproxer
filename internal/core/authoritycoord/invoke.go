@@ -96,25 +96,6 @@ func invokeAdmitLease(ctx context.Context, p authority.ConcurrencyProvider, in a
 	return d, nil
 }
 
-func invokeRenewLease(ctx context.Context, p authority.ConcurrencyProvider, in authority.LeaseRenew, now time.Time, reg authority.ProviderDescriptor) (d authority.LeaseDecision, err error) {
-	if p == nil {
-		return authority.LeaseDecision{}, fmt.Errorf("authoritycoord: nil concurrency provider")
-	}
-	defer func() {
-		if recover() != nil {
-			d, err = authority.LeaseDecision{}, errConcurrencyPanic
-		}
-	}()
-	d, err = p.RenewLease(ctx, in)
-	if err != nil {
-		return d, err
-	}
-	if vErr := validateCoordinatorLeaseRenewal(d, in, reg, now); vErr != nil {
-		return d, vErr
-	}
-	return d, nil
-}
-
 func invokeCompensate(ctx context.Context, fn Compensator) (err error) {
 	if fn == nil {
 		return nil

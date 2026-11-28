@@ -2,12 +2,14 @@ package gemini_test
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
 
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/gemini"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/stretchr/testify/require"
 )
 
 func TestDecodeGenerateContent_minimalUserText(t *testing.T) {
@@ -470,6 +472,9 @@ func TestDecodeGenerateContent_functionResponse(t *testing.T) {
 	if len(msgs) != 3 {
 		t.Fatalf("messages: %d", len(msgs))
 	}
+	require.Len(t, msgs[1].Parts, 1)
+	callID := msgs[1].Parts[0].ToolCallID
+	require.NotEmpty(t, callID)
 	lastMsg := msgs[2]
 	if lastMsg.Role != aipapi.RoleUser {
 		t.Fatalf("role: %q", lastMsg.Role)
@@ -481,12 +486,89 @@ func TestDecodeGenerateContent_functionResponse(t *testing.T) {
 	if p.Kind != aipapi.PartToolResult {
 		t.Fatalf("kind: %q", p.Kind)
 	}
-	if p.ToolCallID != "get_weather" {
-		t.Fatalf("tool_call_id: %q", p.ToolCallID)
-	}
+	require.Equal(t, callID, p.ToolCallID)
 	if !strings.Contains(p.Text, "temperature") {
 		t.Fatalf("response text: %q", p.Text)
 	}
+}
+
+func TestDecodeGenerateContent_functionResponseID(t *testing.T) {
+	t.Parallel()
+	const history = `{
+	  "contents": [
+	    {"role":"model","parts":[
+	      {"text":"before"},
+	      {"functionCall":{"id":"call_1","name":"lookup","args":{"q":"go"}}},
+	      {"text":"after"}
+	    ]},
+	    {"role":"user","parts":[
+	      {"functionResponse":{"id":"call_1","name":"lookup","response":{"result":"ok"}}},
+	      {"text":"continue"}
+	    ]}
+	  ]
+	}`
+	opts := gemini.DecodeOptions{RouteSelector: "stub:gemini-2.0-flash", Model: "gemini-2.0-flash"}
+	decoded, err := gemini.DecodeGenerateContentRequest([]byte(history), opts)
+	require.NoError(t, err)
+	require.Equal(t, []aipapi.Message{
+		{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
+			aipapi.TextPart("before"),
+			{Kind: aipapi.PartJSON, ToolCallID: "call_1", ToolName: "lookup", Content: json.RawMessage(`{"q":"go"}`)},
+			aipapi.TextPart("after"),
+		}},
+		{Role: aipapi.RoleUser, Parts: []aipapi.Part{
+			{Kind: aipapi.PartToolResult, ToolCallID: "call_1", ToolName: "lookup", Text: `{"result":"ok"}`},
+			aipapi.TextPart("continue"),
+		}},
+	}, decoded.Call.Messages)
+
+	wrongName := strings.Replace(history, `"functionResponse":{"id":"call_1","name":"lookup"`, `"functionResponse":{"id":"call_1","name":"different"`, 1)
+	_, err = gemini.DecodeGenerateContentRequest([]byte(wrongName), opts)
+	require.ErrorAs(t, err, new(*aipapi.RejectError))
+	require.ErrorContains(t, err, "function call and response names must match for the same ID")
+}
+
+func TestDecodeGenerateContent_syntheticToolNamespaceAvoidsLaterExplicitIDs(t *testing.T) {
+	t.Parallel()
+	const contents = `{"role":"model","parts":[{"functionCall":{"name":"lookup","args":{}}}]},
+	  {"role":"user","parts":[{"functionResponse":{"name":"lookup","response":{}}}]}`
+	const later = `{"role":"model","parts":[
+	  {"functionCall":{"id":"gemini-call-1","name":"lookup","args":{}}},
+	  {"functionCall":{"id":"gemini-call-1-1","name":"lookup","args":{}}},
+	  {"functionCall":{"id":"gemini-call-2-1","name":"lookup","args":{}}}
+	]}`
+	opts := gemini.DecodeOptions{RouteSelector: "stub:gemini-2.0-flash", Model: "gemini-2.0-flash"}
+	base, err := gemini.DecodeGenerateContentRequest([]byte(`{"contents":[`+contents+`]}`), opts)
+	require.NoError(t, err)
+	extended, err := gemini.DecodeGenerateContentRequest([]byte(`{"contents":[`+contents+`,`+later+`]}`), opts)
+	require.NoError(t, err)
+	const marker = "aip.internal.gemini.synthetic_tool_id_prefix.v1"
+	var basePrefix, extendedPrefix string
+	require.NoError(t, json.Unmarshal(base.Call.Extensions[marker], &basePrefix))
+	require.NoError(t, json.Unmarshal(extended.Call.Extensions[marker], &extendedPrefix))
+	require.NotEqual(t, basePrefix, extendedPrefix)
+	baseOrdinal, ok := strings.CutPrefix(base.Call.Messages[0].Parts[0].ToolCallID, basePrefix)
+	require.True(t, ok)
+	extendedID := extended.Call.Messages[0].Parts[0].ToolCallID
+	extendedOrdinal, ok := strings.CutPrefix(extendedID, extendedPrefix)
+	require.True(t, ok)
+	require.Equal(t, baseOrdinal, extendedOrdinal)
+	require.Equal(t, extendedID, extended.Call.Messages[1].Parts[0].ToolCallID)
+	for i, exact := range []string{"gemini-call-1", "gemini-call-1-1", "gemini-call-2-1"} {
+		require.Equal(t, exact, extended.Call.Messages[2].Parts[i].ToolCallID)
+		require.False(t, strings.HasPrefix(exact, extendedPrefix))
+	}
+}
+
+func TestDecodeGenerateContent_functionDeclarationSchemaForms(t *testing.T) {
+	t.Parallel()
+	body := []byte(`{
+	  "contents": [{"role":"user","parts":[{"text":"call lookup"}]}],
+	  "tools": [{"functionDeclarations":[{"name":"lookup","parameters":{},"parametersJsonSchema":{"type":"object"}}]}]
+	}`)
+	opts := gemini.DecodeOptions{RouteSelector: "stub:gemini-2.0-flash", Model: "gemini-2.0-flash"}
+	_, err := gemini.DecodeGenerateContentRequest(body, opts)
+	require.ErrorContains(t, err, "parameters and parametersJsonSchema are mutually exclusive")
 }
 
 func TestDecodeGenerateContent_functionResponse_snakeCase(t *testing.T) {

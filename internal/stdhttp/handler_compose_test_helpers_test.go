@@ -2,7 +2,8 @@ package stdhttp
 
 import (
 	"context"
-	"strings"
+	"log/slog"
+	"net/http"
 	"testing"
 	"time"
 
@@ -58,27 +59,19 @@ func frontendInputForTest(cfg *config.Config, ex *runtime.Executor, reg *pluginr
 	}
 }
 
-// candidateHTTPInput projects a real CandidateRuntime into focused StandardHTTPInput
-// groups without an intermediate Built-mirroring struct.
-func candidateHTTPInput(cfg *config.Config, cand *runtimebundle.CandidateHTTPCompile, regs []aipsdk.Registration) StandardHTTPInput {
-	if cand == nil {
-		return StandardHTTPInput{}
-	}
-	route := strings.TrimSpace(cand.DefaultRouteSelector())
-	if route == "" && cfg != nil {
-		route = DefaultRouteSelector(cfg)
-	}
-	return cand.StandardHTTPInput(cfg, regs, route)
+func compileTestCandidate(t *testing.T, cfg *config.Config, reg *pluginreg.Registry) StandardHTTPInput {
+	t.Helper()
+	return compileTestCandidateWithLogger(t, cfg, reg, testkit.DiscardLogger())
 }
 
-func compileTestCandidate(t *testing.T, cfg *config.Config, reg *pluginreg.Registry) (*runtimebundle.ProcessServices, *runtimebundle.CandidateHTTPCompile) {
+func compileTestCandidateWithLogger(t *testing.T, cfg *config.Config, reg *pluginreg.Registry, logger *slog.Logger) StandardHTTPInput {
 	t.Helper()
 	if reg == nil {
 		reg = pluginreg.NewRegistry()
 	}
 	ps, err := runtimebundle.NewProcessServices(context.Background(), runtimebundle.ProcessServicesInput{
 		Cfg:  cfg,
-		Log:  testkit.DiscardLogger(),
+		Log:  logger,
 		Opts: &runtimebundle.BuildOptions{PluginRegistry: reg},
 		Tracing: runtimebundle.ProcessTracing{
 			Shutdown: func(context.Context) error { return nil },
@@ -87,16 +80,21 @@ func compileTestCandidate(t *testing.T, cfg *config.Config, reg *pluginreg.Regis
 	if err != nil {
 		t.Fatal(err)
 	}
-	cand, err := runtimebundle.CompileCandidate(context.Background(), runtimebundle.GenerationCompileInput{
+	var input StandardHTTPInput
+	generation, err := runtimebundle.CompileGeneration(t.Context(), runtimebundle.GenerationCompileInput{
 		Process: ps,
+		Compose: func(_ context.Context, _ *config.Config, _ *slog.Logger, in StandardHTTPInput) (http.Handler, error) {
+			input = in
+			return http.NotFoundHandler(), nil
+		},
 	})
 	if err != nil {
 		_ = ps.Close()
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		_ = cand.Close()
+		_ = generation.Close()
 		_ = ps.Close()
 	})
-	return ps, cand
+	return input
 }

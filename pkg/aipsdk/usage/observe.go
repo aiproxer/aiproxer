@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/scope"
 )
 
@@ -92,6 +93,12 @@ type Event struct {
 	// prompt-cache diagnostic identity feeds.
 	PromptCacheLaunchSeq uint64
 
+	// PromptCacheFirstSequentialAttempt marks the first canonical sequential
+	// attempt of this request. AttemptSeq instead counts legs across turns
+	// on the same A-leg. Alternate attempts, raced arms, wire-only paths
+	// and producers without this evidence leave the field false.
+	PromptCacheFirstSequentialAttempt bool
+
 	// CacheIdentityDigest is the proxy-owned, keyed, content-free identity of
 	// the core-visible downstream provider choice for the request this leg
 	// belongs to: the configured backend and the resolved native model. It is
@@ -163,6 +170,18 @@ type Event struct {
 	CacheWriteTokens int
 	ReasoningTokens  int
 	TotalTokens      int
+
+	// Presence and the source metadata qualify the original reported counters.
+	// Unset evidence is unknown; in particular, an absent counter is not zero.
+	Presence  aipapi.UsagePresence
+	Plane     aipapi.UsagePlane
+	Source    aipapi.UsageSource
+	Authority aipapi.UsageAuthority
+
+	// The cache exclusions are independent. A false flag includes that
+	// cache component in InputTokens, matching the canonical convention.
+	InputTokensExcludeCacheRead  bool
+	InputTokensExcludeCacheWrite bool
 
 	CostNanoUnits int64
 	Currency      string

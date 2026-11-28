@@ -116,3 +116,29 @@ func TestFileSnapshotStoreSurfacesDirectoryFlushFailure(t *testing.T) {
 		t.Fatalf("published snapshot must stay loadable: %v", err)
 	}
 }
+
+func TestFileSnapshotStoreReleasesTempFileAfterSyncPanic(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	var temp *os.File
+	store := seamedFileSnapshotStore(filepath.Join(dir, "catalog.json"), func(f *os.File) error {
+		temp = f
+		panic("sync fault")
+	}, nil)
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("expected the sync panic to reach the refresh owner")
+			}
+		}()
+		_ = store.Save(t.Context(), wireSnapshot())
+	}()
+	if _, err := temp.Stat(); !errors.Is(err, os.ErrClosed) {
+		t.Errorf("temporary file stat error = %v, want os.ErrClosed", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 0 {
+		t.Errorf("cache directory after panic = %v, %v; want empty", entries, err)
+	}
+}

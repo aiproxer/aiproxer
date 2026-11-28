@@ -15,8 +15,16 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/aiproxer/aiproxer/internal/core/routing"
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/modelinventory"
+	"golang.org/x/sync/semaphore"
 )
+
+// A queued update takes all permits, preventing new opens from overtaking it.
+const inventoryAdmissionPermits = 1 << 32
+
+var ErrBackendInventorySuspended = errors.New("backend unavailable: inventory admission suspended")
 
 var ErrSnapshotUnavailable = errors.New("modelregistry: snapshot unavailable")
 
@@ -41,8 +49,11 @@ type Cache interface {
 
 type RuntimeConfig struct {
 	Inventories []BackendInventory
-	Cache       Cache
-	Now         func() time.Time
+	// NamedModelPrefixes enables bare model listings with the same prefix set
+	// as request routing. Nil preserves pinned-only discovery.
+	NamedModelPrefixes routing.PrefixSet
+	Cache              Cache
+	Now                func() time.Time
 	// Log receives fail-soft inventory warnings from Build. Nil disables logging.
 	Log *slog.Logger
 }
@@ -52,12 +63,19 @@ type RuntimeConfig struct {
 // the same generation. fingerprint skips allowlist rebuilds when catalog content
 // is unchanged. Live last-refresh failures stay on Runtime.mu separately.
 type published struct {
+	revision           uint64
+	accepted           map[string]map[string]modelinventory.Model
 	reg                *Registry
 	snap               Snapshot
 	modelsJSON         []byte
 	fingerprint        uint64
 	backendModelCounts map[string]int
 	discoveries        []BackendDiscovery
+}
+
+type stagedAllowlist struct {
+	revision   uint64 // zero for resync without a new registry publication
+	safeModels map[string]struct{}
 }
 
 type Runtime struct {
@@ -73,6 +91,9 @@ type Runtime struct {
 	// acceptedUnion retains every accepted native row for this Runtime/config
 	// generation so provider gates stay monotonic across refreshes (req 9.5/9.9).
 	acceptedUnion map[string]map[string]modelinventory.Model // backendID -> nativeID -> model
+	admission     map[string]*semaphore.Weighted
+	staged        sync.Map // backendID -> stagedAllowlist
+	quarantined   sync.Map // backendID -> struct{}; failed allowlist restore
 }
 
 type Diagnostics struct {
@@ -91,9 +112,17 @@ func NewRuntime(cfg RuntimeConfig) *Runtime {
 		cfg.Now = time.Now
 	}
 	cfg.Inventories = slices.Clone(cfg.Inventories)
-	return &Runtime{cfg: cfg}
+	cfg.NamedModelPrefixes = maps.Clone(cfg.NamedModelPrefixes)
+	r := &Runtime{cfg: cfg, admission: make(map[string]*semaphore.Weighted)}
+	for _, inv := range cfg.Inventories {
+		if _, ok := inv.Provider.(modelinventory.AcceptedInventory); ok {
+			r.admission[strings.TrimSpace(inv.BackendID)] = semaphore.NewWeighted(inventoryAdmissionPermits)
+		}
+	}
+	return r
 }
 
+// Start publishes a usable registry before returning nil.
 func (r *Runtime) Start(ctx context.Context) error {
 	if ctx == nil {
 		return ErrNilContext
@@ -111,14 +140,24 @@ func (r *Runtime) Start(ctx context.Context) error {
 	// provider allowlist callbacks.
 	cached, cacheOK := r.loadValidCache(ctx)
 	if cacheOK {
-		_ = r.publishSnapshot(cached, discoveriesFromCache(r.cfg.Inventories, cached))
+		if err := r.publishSnapshot(ctx, cached, discoveriesFromCache(r.cfg.Inventories, cached)); err != nil {
+			return err
+		}
 	}
 	// Discovery first: live enumeration is authoritative. The cache published
 	// above (if any) is the fallback when enumeration cannot produce a usable
 	// registry.
 	if err := r.refresh(ctx); err != nil {
+		// A worker invariant failure is not a discovery outage. The cache cannot
+		// make a candidate whose discovery worker panicked safe to publish.
+		if _, ok := errors.AsType[*safety.PanicError](err); ok {
+			return err
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if cacheOK {
-			if perr := r.publishSnapshot(cached, discoveriesFromCache(r.cfg.Inventories, cached)); perr == nil {
+			if perr := r.publishSnapshot(ctx, cached, discoveriesFromCache(r.cfg.Inventories, cached)); perr == nil {
 				r.setCacheOK()
 				return nil
 			}
@@ -178,7 +217,8 @@ func (r *Runtime) RunRefresh(ctx context.Context) {
 	}
 	defer r.refreshing.Store(false)
 
-	if err := r.refresh(ctx); err != nil {
+	err := safety.Call(safety.BoundaryWorker, "refresh_model_registry", func() error { return r.refresh(ctx) })
+	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return
 		}
@@ -283,6 +323,62 @@ func (r *Runtime) ActiveRegistry() *Registry {
 	return pub.reg
 }
 
+// BackendQuarantined reports whether new attempts must avoid a backend
+// whose provider could not restore its last committed allowlist.
+func (r *Runtime) BackendQuarantined(backendID string) bool {
+	if r == nil {
+		return false
+	}
+	_, blocked := r.quarantined.Load(backendID)
+	return blocked
+}
+
+// AcquireBackendAdmission protects an adapter open, not its resulting stream.
+// Committed models can wait for a pending update within the request deadline;
+// uncommitted models cannot queue behind an update.
+func (r *Runtime) AcquireBackendAdmission(ctx context.Context, backendID, wireModel string) (release func(), err error) {
+	if r == nil || r.admission[backendID] == nil {
+		return func() {}, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	gate := r.admission[backendID]
+	if !gate.TryAcquire(1) {
+		pub := r.published.Load()
+		if pub == nil || pub.accepted[backendID][strings.TrimSpace(wireModel)].NativeID == "" || r.BackendQuarantined(backendID) {
+			return nil, ErrBackendInventorySuspended
+		}
+		if err := gate.Acquire(ctx, 1); err != nil {
+			return nil, err
+		}
+	}
+	if r.BackendQuarantined(backendID) || !r.stagedModelAllowed(backendID, wireModel) {
+		gate.Release(1)
+		return nil, ErrBackendInventorySuspended
+	}
+	return func() { gate.Release(1) }, nil
+}
+
+func (r *Runtime) stagedModelAllowed(backendID, wireModel string) bool {
+	staged, pending := r.pendingAllowlist(backendID)
+	if !pending {
+		return true
+	}
+	_, allowed := staged.safeModels[strings.TrimSpace(wireModel)]
+	return allowed
+}
+
+func (r *Runtime) pendingAllowlist(id string) (stagedAllowlist, bool) {
+	value, _ := r.staged.Load(id)
+	staged, ok := value.(stagedAllowlist)
+	if !ok {
+		return stagedAllowlist{}, false
+	}
+	pub := r.published.Load()
+	return staged, staged.revision == 0 || pub == nil || pub.revision < staged.revision
+}
+
 func (r *Runtime) LastRefreshFailure() RefreshFailureCategory {
 	if r == nil {
 		return RefreshFailureNone
@@ -307,13 +403,18 @@ func (r *Runtime) refresh(ctx context.Context) error {
 		return refreshFailureError{category: RefreshFailureFetch, err: err}
 	}
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	merged, fresh, transientFailed, failedAny := r.mergeWithRetained(built)
 	merged = enrichMergedModels(merged, r.cfg.Inventories)
 	if len(merged) == 0 {
 		if allDiscoveriesEmpty(built) {
 			// Authoritative empty: every backend reported empty inventory.
 			// Publish the empty registry instead of resurrecting stale rows.
-			r.publishEmpty(built.Discoveries)
+			if err := r.publishEmpty(ctx, built.Discoveries); err != nil {
+				return err
+			}
 			r.setOK()
 			r.setCacheOK()
 			return nil
@@ -322,13 +423,17 @@ func (r *Runtime) refresh(ctx context.Context) error {
 			// Retain last-good registry. Publish discovery status for the failed
 			// attempt, then re-sync allowlists to the retained snapshot.
 			r.setDiscoveries(built.Discoveries)
-			r.syncAllowlistsUnion(prev.snap.Models)
+			if err := r.syncAllowlistsUnion(ctx, prev.snap.Models, built.Discoveries, nil); err != nil {
+				return err
+			}
 			return refreshFailureError{category: RefreshFailureFetch, err: ErrNoUsableInventory}
 		}
 		// Cold with nothing usable: publish the empty registry so startup can
 		// boot degraded (Start falls back to cache when available, and swallows
 		// the error whenever a usable registry is active).
-		r.publishEmpty(built.Discoveries)
+		if err := r.publishEmpty(ctx, built.Discoveries); err != nil {
+			return err
+		}
 		if failedAny {
 			return refreshFailureError{category: RefreshFailureFetch, err: ErrNoUsableInventory}
 		}
@@ -350,11 +455,13 @@ func (r *Runtime) refresh(ctx context.Context) error {
 		// previous snapshot. Record the failure via the returned error (the
 		// RunRefresh wrapper applies it); Start boots degraded when a usable
 		// registry is active.
-		r.publish(reg, Snapshot{
+		if err := r.publish(ctx, reg, Snapshot{
 			Generation:  strconv.FormatInt(r.cfg.Now().UnixNano(), 10),
 			RefreshedAt: r.cfg.Now().UTC(),
 			Models:      slices.Clone(reg.all),
-		}, built.Discoveries)
+		}, built.Discoveries); err != nil {
+			return err
+		}
 		return refreshFailureError{category: RefreshFailureFetch, err: ErrNoUsableInventory}
 	}
 
@@ -368,18 +475,18 @@ func (r *Runtime) refresh(ctx context.Context) error {
 		RefreshedAt: r.cfg.Now().UTC(),
 		Models:      modelsCopy,
 	}
+	// Provider acceptance must succeed before the candidate replaces the cache.
+	if err := r.publish(ctx, reg, snap, built.Discoveries); err != nil {
+		return err
+	}
+	r.setOK()
 	if r.cfg.Cache != nil && !transientFailed {
-		// Persist only fully fresh snapshots: rows retained from a failed
-		// backend must not overwrite the cache as if freshly observed.
+		// Rows retained from a failed backend are not fresh observations.
 		if err := r.cfg.Cache.Save(ctx, snap); err != nil {
-			r.publish(reg, snap, built.Discoveries)
-			r.setOK()
 			r.setCacheFailure(RefreshFailureCache)
 			return nil
 		}
 	}
-	r.publish(reg, snap, built.Discoveries)
-	r.setOK()
 	r.setCacheOK()
 	return nil
 }
@@ -484,15 +591,15 @@ func isTransientDiscovery(disc BackendDiscovery) bool {
 
 // publishEmpty publishes an empty snapshot without touching the cache. Used
 // for authoritative-empty and cold-unusable refreshes.
-func (r *Runtime) publishEmpty(discoveries []BackendDiscovery) {
-	r.publish(&Registry{byCanonical: map[string][]BackendModel{}, all: []BackendModel{}}, Snapshot{
+func (r *Runtime) publishEmpty(ctx context.Context, discoveries []BackendDiscovery) error {
+	return r.publish(ctx, &Registry{byCanonical: map[string][]BackendModel{}, all: []BackendModel{}}, Snapshot{
 		Generation:  strconv.FormatInt(r.cfg.Now().UnixNano(), 10),
 		RefreshedAt: r.cfg.Now().UTC(),
 		Models:      []BackendModel{},
 	}, discoveries)
 }
 
-func (r *Runtime) publishSnapshot(snap Snapshot, discoveries []BackendDiscovery) error {
+func (r *Runtime) publishSnapshot(ctx context.Context, snap Snapshot, discoveries []BackendDiscovery) error {
 	if err := r.validateSnapshotBackends(snap); err != nil {
 		return err
 	}
@@ -504,8 +611,7 @@ func (r *Runtime) publishSnapshot(snap Snapshot, discoveries []BackendDiscovery)
 	if err != nil {
 		return err
 	}
-	r.publish(reg, snap, discoveries)
-	return nil
+	return r.publish(ctx, reg, snap, discoveries)
 }
 
 func (r *Runtime) validateSnapshotBackends(snap Snapshot) error {
@@ -532,7 +638,7 @@ func (r *Runtime) validateSnapshotBackends(snap Snapshot) error {
 //  1. prepare published object (registry + discoveries + models JSON)
 //  2. syncAllowlistsUnion — provider gates receive union(A∪new) first
 //  3. published Store — /v1/models and Lookup advertise the new generation
-func (r *Runtime) publish(reg *Registry, snap Snapshot, discoveries []BackendDiscovery) {
+func (r *Runtime) publish(ctx context.Context, reg *Registry, snap Snapshot, discoveries []BackendDiscovery) error {
 	fp := fingerprintModels(snap.Models)
 	prev := r.published.Load()
 	contentChanged := prev == nil || prev.fingerprint != fp
@@ -553,7 +659,7 @@ func (r *Runtime) publish(reg *Registry, snap Snapshot, discoveries []BackendDis
 		RefreshedAt: snap.RefreshedAt,
 		Models:      models,
 	}
-	modelsJSON, err := MarshalOpenAIModelsListJSON(models)
+	modelsJSON, err := reg.marshalModelsList(models, r.cfg.NamedModelPrefixes)
 	if err != nil {
 		// Defensive: BuildOpenAIModelsList only uses strings; marshal should not fail.
 		modelsJSON = []byte(`{"object":"list","data":[]}`)
@@ -567,6 +673,8 @@ func (r *Runtime) publish(reg *Registry, snap Snapshot, discoveries []BackendDis
 		discCopy = []BackendDiscovery{}
 	}
 	next := &published{
+		revision:           1,
+		accepted:           r.acceptedUnion,
 		reg:                reg,
 		snap:               cp,
 		modelsJSON:         modelsJSON,
@@ -574,24 +682,43 @@ func (r *Runtime) publish(reg *Registry, snap Snapshot, discoveries []BackendDis
 		backendModelCounts: counts,
 		discoveries:        discCopy,
 	}
-	// Provider acceptance before advertisement (and always on first publish).
-	if contentChanged || prev == nil {
-		r.syncAllowlistsUnion(cp.Models)
+	if prev != nil {
+		next.revision = prev.revision + 1
 	}
-	r.published.Store(next)
+	// Provider acceptance before advertisement (and always on first publish).
+	if contentChanged || r.hasUnsettledAllowlists() {
+		if err := r.syncAllowlistsUnion(ctx, cp.Models, nil, next); err != nil {
+			return err
+		}
+	} else {
+		r.published.Store(next)
+	}
 	r.setDiscoveries(discCopy)
+	return nil
 }
 
-// syncAllowlistsUnion merges models into the generation-lifetime accepted union
-// and pushes the full union to each AcceptedInventory provider. Previously
-// accepted native IDs are never removed during a refresh in this Runtime.
-func (r *Runtime) syncAllowlistsUnion(models []BackendModel) {
-	if r == nil {
-		return
+func (r *Runtime) hasUnsettledAllowlists() bool {
+	for id := range r.admission {
+		if r.allowlistNeedsRepair(id) {
+			return true
+		}
 	}
-	r.mu.Lock()
-	if r.acceptedUnion == nil {
-		r.acceptedUnion = make(map[string]map[string]modelinventory.Model, len(r.cfg.Inventories))
+	return false
+}
+
+func (r *Runtime) allowlistNeedsRepair(id string) bool {
+	_, pending := r.pendingAllowlist(id)
+	return pending || r.BackendQuarantined(id)
+}
+
+// syncAllowlistsUnion updates only providers with a changed union or a need
+// to resync. Previously accepted native IDs remain available within the generation.
+func (r *Runtime) syncAllowlistsUnion(ctx context.Context, models []BackendModel, resync []BackendDiscovery, publication *published) error {
+	// Start and RunRefresh serialize writers. Stage the union separately so a
+	// callback panic cannot turn rejected rows into generation-lifetime state.
+	next := make(map[string]map[string]modelinventory.Model, len(r.cfg.Inventories))
+	for id, rows := range r.acceptedUnion {
+		next[id] = maps.Clone(rows)
 	}
 	for _, m := range models {
 		backendID := strings.TrimSpace(m.BackendID)
@@ -599,10 +726,10 @@ func (r *Runtime) syncAllowlistsUnion(models []BackendModel) {
 		if backendID == "" || nativeID == "" {
 			continue
 		}
-		byNative := r.acceptedUnion[backendID]
+		byNative := next[backendID]
 		if byNative == nil {
 			byNative = make(map[string]modelinventory.Model)
-			r.acceptedUnion[backendID] = byNative
+			next[backendID] = byNative
 		}
 		byNative[nativeID] = modelinventory.Model{
 			CanonicalID: m.CanonicalID,
@@ -610,33 +737,136 @@ func (r *Runtime) syncAllowlistsUnion(models []BackendModel) {
 			DisplayName: m.DisplayName,
 		}
 	}
-	// Snapshot unions under lock, then release before provider callbacks.
-	unionByBackend := make(map[string][]modelinventory.Model, len(r.cfg.Inventories))
-	for _, inv := range r.cfg.Inventories {
-		id := strings.TrimSpace(inv.BackendID)
-		byNative := r.acceptedUnion[id]
-		rows := make([]modelinventory.Model, 0, len(byNative))
-		for _, m := range byNative {
-			rows = append(rows, m)
-		}
-		slices.SortFunc(rows, func(a, b modelinventory.Model) int {
-			if c := strings.Compare(a.CanonicalID, b.CanonicalID); c != 0 {
-				return c
-			}
-			return strings.Compare(a.NativeID, b.NativeID)
-		})
-		unionByBackend[id] = rows
+	updates := r.allowlistUpdates(next, resync)
+	var revision uint64
+	if publication != nil {
+		revision = publication.revision
 	}
-	r.mu.Unlock()
+	for i, inv := range updates {
+		id := strings.TrimSpace(inv.BackendID)
+		gate := r.admission[id]
+		if err := gate.Acquire(ctx, inventoryAdmissionPermits); err != nil {
+			return errors.Join(err, r.restoreAllowlists(ctx, updates[:i]))
+		}
+		err := callAcceptInventory(inv.Provider, next[id])
+		if err != nil {
+			// Keep this backend closed to new opens until its own rollback.
+			restoreErr := r.restoreAllowlists(ctx, updates[:i])
+			err = errors.Join(err, restoreErr, r.restoreAllowlist(inv))
+			gate.Release(inventoryAdmissionPermits)
+			return err
+		}
+		r.staged.Store(id, stagedAllowlist{revision: revision, safeModels: committedWireModels(r.acceptedUnion[id], next[id])})
+		r.quarantined.Delete(id)
+		gate.Release(inventoryAdmissionPermits)
+	}
+	if err := ctx.Err(); err != nil {
+		return errors.Join(err, r.restoreAllowlists(ctx, updates))
+	}
+	r.acceptedUnion = next
+	if publication != nil {
+		publication.accepted = next
+		// This store makes the inventory visible and supersedes its fences.
+		r.published.Store(publication)
+	}
+	for _, inv := range updates {
+		r.staged.Delete(strings.TrimSpace(inv.BackendID))
+	}
+	return nil
+}
 
-	for _, inv := range r.cfg.Inventories {
-		a, ok := inv.Provider.(modelinventory.AcceptedInventory)
-		if !ok {
-			continue
+func (r *Runtime) allowlistUpdates(next map[string]map[string]modelinventory.Model, resync []BackendDiscovery) []BackendInventory {
+	failed := make(map[string]bool, len(resync))
+	for _, d := range resync {
+		if d.Status == modelinventory.DiscoveryStatusUnavailable {
+			failed[strings.TrimSpace(d.BackendID)] = true
 		}
-		id := strings.TrimSpace(inv.BackendID)
-		a.AcceptInventory(unionByBackend[id])
 	}
+	first := r.published.Load() == nil
+	var updates []BackendInventory
+	for _, inv := range r.cfg.Inventories {
+		id := strings.TrimSpace(inv.BackendID)
+		if r.admission[id] != nil && (first || failed[id] || r.allowlistNeedsRepair(id) || !maps.Equal(r.acceptedUnion[id], next[id])) {
+			updates = append(updates, inv)
+		}
+	}
+	return updates
+}
+
+// Restrict staged providers to committed native IDs. An identity that is also
+// a staged alias for a different native is ambiguous, so don't pass it through.
+func committedWireModels(committed, next map[string]modelinventory.Model) map[string]struct{} {
+	safe := make(map[string]struct{}, len(committed))
+	for native := range committed {
+		safe[native] = struct{}{}
+	}
+	for native, row := range next {
+		if alias := strings.TrimSpace(row.CanonicalID); alias != native {
+			delete(safe, alias)
+		}
+	}
+	return safe
+}
+
+func (r *Runtime) restoreAllowlists(ctx context.Context, touched []BackendInventory) error {
+	var out error
+	for _, inv := range touched {
+		id := strings.TrimSpace(inv.BackendID)
+		gate := r.admission[id]
+		if !gate.TryAcquire(inventoryAdmissionPermits) {
+			if err := gate.Acquire(ctx, inventoryAdmissionPermits); err != nil {
+				// No provider callback ran. Keep serving committed models through
+				// the staged fence; the next refresh will reconcile the provider.
+				out = errors.Join(out, err)
+				continue
+			}
+		}
+		out = errors.Join(out, r.restoreAllowlist(inv))
+		gate.Release(inventoryAdmissionPermits)
+	}
+	return out
+}
+
+func (r *Runtime) restoreAllowlist(inv BackendInventory) error {
+	id := strings.TrimSpace(inv.BackendID)
+	if err := callAcceptInventory(inv.Provider, r.acceptedUnion[id]); err != nil {
+		r.quarantineBackend(id, err)
+		return err
+	}
+	r.staged.Delete(id)
+	r.quarantined.Delete(id)
+	return nil
+}
+
+func (r *Runtime) quarantineBackend(id string, err error) {
+	r.quarantined.Store(id, struct{}{})
+	if r.cfg.Log != nil {
+		_ = safety.Call(safety.BoundaryWorker, "log_inventory_quarantine", func() error {
+			r.cfg.Log.Warn("modelregistry: backend quarantined after failed inventory rollback", "backend_id", id, "error", err)
+			return nil
+		})
+	}
+}
+
+func callAcceptInventory(provider modelinventory.Provider, byNative map[string]modelinventory.Model) error {
+	acceptor, ok := provider.(modelinventory.AcceptedInventory)
+	if !ok {
+		return errors.New("modelregistry: missing inventory acceptor")
+	}
+	rows := make([]modelinventory.Model, 0, len(byNative))
+	for _, m := range byNative {
+		rows = append(rows, m)
+	}
+	slices.SortFunc(rows, func(a, b modelinventory.Model) int {
+		if c := strings.Compare(a.CanonicalID, b.CanonicalID); c != 0 {
+			return c
+		}
+		return strings.Compare(a.NativeID, b.NativeID)
+	})
+	return safety.Call(safety.BoundaryBackend, "accept_model_inventory", func() error {
+		acceptor.AcceptInventory(rows)
+		return nil
+	})
 }
 
 func (r *Runtime) setFailure(cat RefreshFailureCategory) {
@@ -653,6 +883,14 @@ func (r *Runtime) setCacheFailure(cat RefreshFailureCategory) {
 	r.mu.Lock()
 	r.cacheFail = cat
 	r.mu.Unlock()
+}
+
+// ReportCacheWriteFailure records a deferred cache write that failed after publication.
+func (r *Runtime) ReportCacheWriteFailure() {
+	r.setCacheFailure(RefreshFailureCache)
+	if r.cfg.Log != nil {
+		r.cfg.Log.Warn("modelregistry: cache write failed after publication")
+	}
 }
 
 func (r *Runtime) setCacheOK() {

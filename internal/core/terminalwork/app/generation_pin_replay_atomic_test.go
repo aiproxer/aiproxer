@@ -84,6 +84,33 @@ func listOneWorkID(t *testing.T, store *workstore.MemoryStore) string {
 	return page.Records[0].WorkID
 }
 
+func TestGenerationPin_Replay_ClaimedWorkConfirmsExecutableOwnership(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	store, err := workstore.NewMemoryStore(workstore.MemoryConfig{StoreID: "replay-claimed"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gen := &snapshotgen.ExecutableGeneration{ID: 11, Version: "v1"}
+	pins := app.NewGenerationPinTracker()
+	svc := app.NewIntentService(store, app.IntentServiceConfig{Pins: pins, ExecutablePending: executableBinder{gen: gen}})
+	in := settleInput("req-claimed", "a")
+	if err := svc.AcceptSettleFailure(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := store.ClaimDue(ctx, terminalwork.ClaimDueCommand{OwnerID: "worker", TTL: time.Minute, Limit: 1})
+	if err != nil || len(claimed) != 1 {
+		t.Fatalf("claim = %v, %v", claimed, err)
+	}
+	outcome, err := svc.AcceptSettleFailureWithOwnership(ctx, in)
+	if err != nil || outcome != app.IntentPending {
+		t.Fatalf("claimed replay must confirm the existing owner: outcome=%v err=%v", outcome, err)
+	}
+	if gen.PendingWorkCount() != 1 {
+		t.Fatalf("exactly one WorkID must remain pending, got %d", gen.PendingWorkCount())
+	}
+}
+
 func TestGenerationPin_Replay_CompletedReleasesCandidate(t *testing.T) {
 	t.Parallel()
 	store, err := workstore.NewMemoryStore(workstore.MemoryConfig{StoreID: "replay-completed"})

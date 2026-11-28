@@ -272,7 +272,7 @@ func (a *toolCallAssembler) completionError() error {
 // gate declines, so an ActionSteer with no gate releases the call exactly as an
 // ActionPass does.
 func (a *toolCallAssembler) ingest(ctx context.Context, ev aipapi.Event, meta toolcall.Meta, steerGate func(name, triggerReason string, req toolcall.SteerRequest) bool) (held bool, err error) {
-	if !a.enabled() {
+	if !a.enabled() || ev.CustomTool {
 		return false, nil
 	}
 	if ev.Kind == aipapi.EventResponseFinished {
@@ -695,6 +695,10 @@ func cloneToolCatalog(catalog []aipapi.ToolDef) []aipapi.ToolDef {
 		out[i] = t
 		if t.Parameters != nil {
 			out[i].Parameters = append([]byte(nil), t.Parameters...)
+		}
+		if t.Custom != nil {
+			format := *t.Custom
+			out[i].Custom = &format
 		}
 	}
 	return out

@@ -11,6 +11,8 @@ import (
 	"github.com/aiproxer/aiproxer/internal/infra/metrics"
 )
 
+const defaultMetricsPath = "/metrics"
+
 // mountMetricsInput carries inputs for [mountMetrics].
 type mountMetricsInput struct {
 	LogCtx     context.Context
@@ -34,7 +36,7 @@ func mountMetrics(in mountMetricsInput) (*metrics.HTTPMetrics, error) {
 	}
 	mp := strings.TrimSpace(cfg.Observability.Metrics.Path)
 	if mp == "" {
-		mp = "/metrics"
+		mp = defaultMetricsPath
 	}
 	om := cfg.Observability.Metrics.ExemplarsEnabled
 	mux.Handle(mp, wrapDiagnostics(cfg, metrics.MetricsHandler(ops.Metrics.Registry, om)))

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/holdalive"
@@ -194,61 +195,52 @@ func TestLargePayloadLifecycle_HoldaliveSimultaneousReadinessExactlyOnce(t *test
 
 func TestLargePayloadLifecycle_HoldaliveDisposerFailurePreservesCallerError(t *testing.T) {
 	t.Parallel()
-	cleanupErr := errors.New("owned close failed")
-	cleanupSeen := make(chan error, 1)
-	res := &ownableResult{closeErr: cleanupErr}
-	ctx, cancel := context.WithCancel(context.Background())
-	release := make(chan struct{})
-	started := make(chan struct{})
-	returned := make(chan error, 1)
-	go func() {
-		_, err := holdalive.Wait(ctx, &quietOwnershipWriter{}, holdalive.Config{
-			Enabled:  true,
-			Interval: time.Hour,
-		}, func(ctx context.Context) (*ownableResult, error) {
-			close(started)
-			<-ctx.Done()
-			<-release
-			return res, nil
-		}, func(v *ownableResult) {
-			if v == nil {
-				return
-			}
-			// Cleanup failure is reported separately; it must not replace the
-			// caller's cancellation error or panic.
-			if cerr := v.Close(); cerr != nil {
-				cleanupSeen <- cerr
-			}
-		})
-		returned <- err
-	}()
+	synctest.Test(t, func(t *testing.T) {
+		cleanupErr := errors.New("owned close failed")
+		cleanupSeen := make(chan error, 1)
+		res := &ownableResult{closeErr: cleanupErr}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		release := make(chan struct{})
+		started := make(chan struct{})
+		returned := make(chan error, 1)
+		go func() {
+			_, err := holdalive.Wait(ctx, &quietOwnershipWriter{}, holdalive.Config{
+				Enabled:  true,
+				Interval: time.Hour,
+			}, func(ctx context.Context) (*ownableResult, error) {
+				close(started)
+				<-ctx.Done()
+				<-release
+				return res, nil
+			}, func(v *ownableResult) {
+				if v != nil {
+					cleanupSeen <- v.Close()
+				}
+			})
+			returned <- err
+		}()
 
-	select {
-	case <-started:
-	case <-time.After(5 * time.Second):
-		t.Fatal("producer did not start")
-	}
-	cancel()
-	close(release)
-	select {
-	case err := <-returned:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("err=%v want context.Canceled", err)
+		<-started
+		cancel()
+		synctest.Wait()
+		close(release)
+		if err := <-returned; !errors.Is(err, context.Canceled) {
+			t.Errorf("err=%v want context.Canceled", err)
 		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("Wait did not return after cancellation and producer completion")
-	}
-	select {
-	case cerr := <-cleanupSeen:
-		if !errors.Is(cerr, cleanupErr) {
-			t.Fatalf("cleanup err=%v want %v", cerr, cleanupErr)
+		synctest.Wait()
+		select {
+		case err := <-cleanupSeen:
+			if !errors.Is(err, cleanupErr) {
+				t.Errorf("cleanup err=%v want %v", err, cleanupErr)
+			}
+		default:
+			t.Error("cleanup failure was not reported separately")
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("cleanup failure was not reported separately")
-	}
-	if got := res.closeCount(); got != 1 {
-		t.Fatalf("abandoned result closes=%d want exactly 1", got)
-	}
+		if got := res.closeCount(); got != 1 {
+			t.Errorf("abandoned result closes=%d want exactly 1", got)
+		}
+	})
 }
 
 // panicOwnershipWriter panics on the first informational write.

@@ -4,12 +4,12 @@ import (
 	"bytes"
 	"errors"
 	"io"
-	"math"
 	"path/filepath"
 	"time"
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/aiproxer/aiproxer/connector-support/acp"
 	"github.com/aiproxer/aiproxer/connectors/claudeagentacp/internal/product"
 )
 
@@ -38,6 +38,13 @@ type Config struct {
 	TurnWaitSeconds    float64               `yaml:"turn_wait_seconds"`
 	MaxRuntimes        int                   `yaml:"max_runtimes"`
 	Gateway            product.GatewayConfig `yaml:"gateway"`
+
+	// idleTimeout and claimWait are resolved by ParseConfigYAML through
+	// acp.TimerDuration, the single boundary that converts operator seconds
+	// into durations and rejects a value a time.Duration cannot carry. They are
+	// derived state, not YAML fields.
+	idleTimeout time.Duration
+	claimWait   time.Duration
 }
 
 // ParseConfigYAML parses the operator configuration. The defaults are the
@@ -61,12 +68,21 @@ func ParseConfigYAML(raw []byte) (Config, error) {
 			return Config{}, invalid
 		}
 	}
-	if math.IsNaN(cfg.IdleTimeoutSeconds) || math.IsInf(cfg.IdleTimeoutSeconds, 0) || cfg.IdleTimeoutSeconds < 0 || cfg.IdleTimeoutSeconds >= float64(math.MaxInt64)/float64(time.Second) {
+	// A negative timer is a configuration error here, not the unset state:
+	// zero stays the documented "disabled" value. TimerDuration owns the
+	// representability bound and rejects non-finite or unrepresentable values.
+	if cfg.IdleTimeoutSeconds < 0 || cfg.TurnWaitSeconds < 0 {
 		return Config{}, invalid
 	}
-	if math.IsNaN(cfg.TurnWaitSeconds) || math.IsInf(cfg.TurnWaitSeconds, 0) || cfg.TurnWaitSeconds < 0 || cfg.TurnWaitSeconds >= float64(math.MaxInt64)/float64(time.Second) {
+	idleTimeout, err := acp.TimerDuration("idle_timeout_seconds", cfg.IdleTimeoutSeconds)
+	if err != nil {
 		return Config{}, invalid
 	}
+	claimWait, err := acp.TimerDuration("turn_wait_seconds", cfg.TurnWaitSeconds)
+	if err != nil {
+		return Config{}, invalid
+	}
+	cfg.idleTimeout, cfg.claimWait = idleTimeout, claimWait
 	if cfg.MaxRuntimes < 0 || cfg.MaxRuntimes > MaxRuntimesLimit {
 		return Config{}, invalid
 	}

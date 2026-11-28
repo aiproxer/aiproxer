@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 
@@ -94,8 +95,9 @@ func (i *instance) Execute(stream backendplugin.ExecuteStream) error {
 			return nil, fmt.Errorf("acp: instance not configured")
 		}
 		stream, err := acpsupport.OpenHTTPPrompt(ctx, acpsupport.Config{
-			BaseURL:    i.cfg.BaseURL,
-			HTTPClient: i.hc,
+			BaseURL:       i.cfg.BaseURL,
+			HTTPClient:    i.hc,
+			ServerRequest: permissionHandler{autoAccept: i.cfg.AutoAccept},
 		}, call)
 		if err != nil {
 			return nil, err
@@ -108,6 +110,18 @@ func (i *instance) Execute(stream backendplugin.ExecuteStream) error {
 		}
 		return declareExclusiveInputUsage(stream), nil
 	})
+}
+
+type permissionHandler struct{ autoAccept bool }
+
+func (h permissionHandler) HandleServerRequest(_ context.Context, method string, _, params json.RawMessage) (any, error) {
+	if method != "session/request_permission" {
+		return nil, fmt.Errorf("acp: unsupported server request %q", method)
+	}
+	if h.autoAccept {
+		return acpsupport.AutoApprovePermissionRequest(params), nil
+	}
+	return acpsupport.SelectPermissionRequest(params, "reject_once"), nil
 }
 
 var (

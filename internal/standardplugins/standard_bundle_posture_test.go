@@ -30,7 +30,7 @@ func TestInstallStandardBackendsOn_declaresExplicitNonUnknownPosture(t *testing.
 func TestEssentialOnly_acpFamilyAbsentFromBuiltinBundles(t *testing.T) {
 	t.Parallel()
 	forbidden := map[string]struct{}{
-		"acp": {}, "cursorcliacp": {}, "geminicliacp": {}, "agycliacp": {},
+		"acp": {}, "cursorcliacp": {}, "geminicliacp": {}, "agycliacp": {}, "codebuddycliacp": {},
 		"openai-codex": {}, "openai-codex-app-server": {},
 		"openrouter": {}, "nvidia": {}, "huggingface": {},
 		"opencode-go": {}, "opencode-zen": {}, "local-stub": {},

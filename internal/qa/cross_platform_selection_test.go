@@ -59,7 +59,7 @@ func TestCrossPlatformSelection(t *testing.T) {
 		want string
 	}{
 		{name: "connector", path: "connectors/foo/source.go", want: "foo"},
-		{name: "support", path: "connector-support/acp/client.go", want: "acp,agycliacp,claudeagentacp,codex,cursorcliacp,geminicliacp"},
+		{name: "support", path: "connector-support/acp/client.go", want: "acp,agycliacp,claudeagentacp,codebuddycliacp,codex,cursorcliacp,geminicliacp"},
 		{name: "module metadata", path: "connectors/foo/go.mod", want: ""},
 		{name: "docs only", path: "docs.md", want: ""},
 		{name: "unknown connector", path: "connectors/new/source.go", want: ""},

@@ -18,13 +18,13 @@ func TestBuildMount_sharedDecodeAdmissionIdentity(t *testing.T) {
 		Continuity: config.ContinuityConfig{InMemory: true},
 	}
 	reg := pluginreg.NewRegistry()
-	_, cand := compileTestCandidate(t, cfg, reg)
-	if cand.DecodeAdmission() == nil {
-		t.Fatal("CompileCandidate DecodeAdmission is nil; want finite limiter")
+	in := compileTestCandidate(t, cfg, reg)
+	if in.Frontends.DecodeAdmission == nil {
+		t.Fatal("Compiled generation DecodeAdmission is nil; want finite limiter")
 	}
-	shared, ok := cand.DecodeAdmission().(*decodeqos.Limiter)
+	shared, ok := in.Frontends.DecodeAdmission.(*decodeqos.Limiter)
 	if !ok || shared == nil {
-		t.Fatalf("DecodeAdmission type = %T, want *decodeqos.Limiter", cand.DecodeAdmission())
+		t.Fatalf("DecodeAdmission type = %T, want *decodeqos.Limiter", in.Frontends.DecodeAdmission)
 	}
 
 	var seen []aipsdk.DecodeAdmission
@@ -40,7 +40,7 @@ func TestBuildMount_sharedDecodeAdmissionIdentity(t *testing.T) {
 	if err := MountBundledFrontends(MountBundledFrontendsInput{
 		Mux: http.NewServeMux(),
 		Frontends: HTTPFrontendInput{
-			Executor:             cand.Executor(),
+			Executor:             in.Frontends.Executor,
 			DefaultRouteSelector: "stub:gpt-4o-mini",
 			Plugins: []config.PluginConfig{
 				{ID: "openai-legacy", Enabled: true},
@@ -48,7 +48,7 @@ func TestBuildMount_sharedDecodeAdmissionIdentity(t *testing.T) {
 				{ID: "openai-responses", Enabled: true},
 				{ID: "gemini", Enabled: true},
 			},
-			DecodeAdmission: cand.DecodeAdmission(),
+			DecodeAdmission: in.Frontends.DecodeAdmission,
 			Registry:        recReg,
 		},
 	}); err != nil {

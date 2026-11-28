@@ -424,3 +424,46 @@ func (e *erroringBLeg) Cancel(context.Context, CancelCause) CancelResult {
 func (e *erroringBLeg) Close() error {
 	return e.closeErr
 }
+
+func TestCoordinator_TurnCancellationIsolation(t *testing.T) {
+	t.Parallel()
+	c := NewCoordinator(CoordinatorConfig{})
+	const id = "retained-lineage"
+	cause := CancelCause{Kind: CancelExplicit}
+
+	first := c.StartTurnALeg(id)
+	first.End()
+	second := c.StartTurnALeg(id)
+	secondLeg := &recordingBLeg{}
+	if err := second.RegisterBLeg(t.Context(), BLegHandle{ID: "second", Attempt: secondLeg}); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.CancelActiveTurn(t.Context(), cause); !errors.Is(err, ErrTurnInactive) {
+		t.Fatalf("retired turn cancellation: %v", err)
+	}
+	if got := secondLeg.calls(); len(got) != 0 {
+		t.Fatalf("retired turn touched next B-leg: %v", got)
+	}
+	if err := c.CancelALeg(t.Context(), id, cause); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := secondLeg.calls(), []string{"cancel:explicit", "close"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("lineage cancellation = %v, want %v", got, want)
+	}
+	second.End()
+
+	if err := c.CancelALeg(t.Context(), id, cause); err != nil {
+		t.Fatal(err)
+	}
+	waiting := c.StartTurnALeg(id)
+	if err := waiting.Err(); !errors.Is(err, ErrALegCanceled) {
+		t.Fatalf("lineage cancellation before a turn failed to fence its launch: %v", err)
+	}
+	waiting.End()
+
+	later := c.StartTurnALeg(id)
+	defer later.End()
+	if err := later.Err(); err != nil {
+		t.Fatalf("retired lineage cancellation reached next turn: %v", err)
+	}
+}

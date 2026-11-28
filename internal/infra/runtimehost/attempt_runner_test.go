@@ -952,6 +952,32 @@ func TestAttemptRunner_CleanupErrorDoesNotAlterCanonicalOutcome(t *testing.T) {
 	}
 }
 
+func TestAttemptRunner_RetriesFailedDiscardBeforeCompilingAgain(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var failed *runnerFakePlane
+	compiler := &runnerControllableCompiler{onPlane: func(p *runnerFakePlane) {
+		if failed == nil {
+			failed = p
+			p.closePanic = "discard fault"
+			cancel()
+		}
+	}}
+	r := newTestRunner(t, nil, nil, nil, compiler, nil)
+	r.mgr.SetCleanupPolicy(CleanupPolicy{MaxAttempts: 1})
+	if out := r.Run(ctx, attemptInput{AttemptID: 1}); out.Result.Category != sdkreload.ResultCanceled || r.mgr.RetainedCount() != 1 {
+		t.Fatalf("canceled attempt should retain the failed candidate: result=%+v retained=%d", out.Result, r.mgr.RetainedCount())
+	}
+	if out := r.Run(t.Context(), attemptInput{AttemptID: 2}); out.Result.Category != sdkreload.ResultRetentionBlocked || compiler.calls.Load() != 1 {
+		t.Fatalf("still-failing discard must prevent another compile: result=%+v compiles=%d", out.Result, compiler.calls.Load())
+	}
+	failed.closePanic = nil
+	if out := r.Run(t.Context(), attemptInput{AttemptID: 3}); out.Result.Category != sdkreload.ResultPublished || failed.closeCalls.Load() != 3 {
+		t.Fatalf("cleanup retry must let publication resume: result=%+v cleanup calls=%d", out.Result, failed.closeCalls.Load())
+	}
+}
+
 func TestAttemptRunner_NoPlaneCloseAfterTransferOrPublication(t *testing.T) {
 	t.Parallel()
 	mgr := NewManager(8, nil)

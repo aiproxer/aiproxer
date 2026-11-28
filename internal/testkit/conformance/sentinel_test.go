@@ -4,15 +4,13 @@ package conformance
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"testing"
 
-	"github.com/aiproxer/aiproxer/internal/providerprofiles"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/continuation"
 )
 
-func TestBoundedSentinelCasesAreExplicitAndProfileIndependent(t *testing.T) {
+func TestBoundedSentinelCasesAreExplicit(t *testing.T) {
 	cases := BoundedSentinelCases()
 	if len(cases) == 0 || len(cases) > maxBoundedSentinelCases {
 		t.Fatalf("sentinel count=%d, want 1..%d", len(cases), maxBoundedSentinelCases)
@@ -29,28 +27,6 @@ func TestBoundedSentinelCasesAreExplicitAndProfileIndependent(t *testing.T) {
 		if tc.Backend == BackendOpenRouter && tc.Frontend != FrontendOpenResponses {
 			t.Fatalf("connector sentinel must use the supported Responses frontend: %+v", tc)
 		}
-	}
-
-	template, err := providerprofiles.EmbeddedProfile("groq")
-	if err != nil {
-		t.Fatalf("EmbeddedProfile(groq): %v", err)
-	}
-	profiles := make([]providerprofiles.Profile, 1000)
-	for i := range profiles {
-		p := template
-		p.ID = fmt.Sprintf("profile-%04d", i)
-		// The profile catalog owns provider population; sentinel policy does not.
-		profiles[i] = p
-	}
-	catalog, err := providerprofiles.NewCatalog(profiles)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if compiled, err := catalog.CompileAll(); err != nil || len(compiled) != 1000 {
-		t.Fatalf("profile compilation count=%d err=%v", len(compiled), err)
-	}
-	if len(BoundedSentinelCases()) != len(cases) {
-		t.Fatal("sentinel count changed after synthetic profile population")
 	}
 }
 

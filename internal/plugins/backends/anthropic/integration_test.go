@@ -258,14 +258,14 @@ func TestIntegration_refbackendToolUseStream(t *testing.T) {
 
 func TestIntegration_refbackend429_singleUpstreamHTTPAttemptWhenSDKMaxRetriesZero(t *testing.T) {
 	t.Parallel()
+	const privateText = "synthetic-private-provider-text"
 	var reqs atomic.Int32
-	rb := refbackend.NewHandler(refbackend.Config{
-		ForcedHTTPStatus: http.StatusTooManyRequests,
-		ForcedRetryAfter: "1",
-	})
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		reqs.Add(1)
-		rb.ServeHTTP(w, r)
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Retry-After", "1")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"type":"error","error":{"type":"rate_limit_error","message":"` + privateText + `"}}`))
 	}))
 	t.Cleanup(srv.Close)
 
@@ -287,7 +287,10 @@ func TestIntegration_refbackend429_singleUpstreamHTTPAttemptWhenSDKMaxRetriesZer
 	}
 	_, err := be.Open(context.Background(), call, cand)
 	if err == nil {
-		t.Fatal("expected Open error from 429 refbackend (single credential exhausted)")
+		t.Fatal("expected Open error from 429 upstream")
+	}
+	if strings.Contains(err.Error(), privateText) {
+		t.Error("Open error included private provider text")
 	}
 	if !aipapi.IsRecoverablePreOutput(err) {
 		t.Fatalf("expected recoverable pre-output, got: %v", err)

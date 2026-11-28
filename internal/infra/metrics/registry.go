@@ -49,9 +49,17 @@ func RegisterHTTPMetrics(reg prometheus.Registerer, exemplars bool) *HTTPMetrics
 			},
 			[]string{"method", "status_class", "route_group"},
 		),
+		abortedTotal: prometheus.NewCounterVec(
+			prometheus.CounterOpts{
+				Namespace: namespace,
+				Name:      "http_aborted_requests_total",
+				Help:      "Inbound HTTP requests aborted at the HTTP handler boundary (labels: method + route_group).",
+			},
+			[]string{"method", "route_group"},
+		),
 		exemplars: exemplars,
 	}
-	reg.MustRegister(m.requestDuration, m.requestsTotal)
+	reg.MustRegister(m.requestDuration, m.requestsTotal, m.abortedTotal)
 	return m
 }
 
@@ -59,6 +67,7 @@ func RegisterHTTPMetrics(reg prometheus.Registerer, exemplars bool) *HTTPMetrics
 type HTTPMetrics struct {
 	requestDuration *prometheus.HistogramVec
 	requestsTotal   *prometheus.CounterVec
+	abortedTotal    *prometheus.CounterVec
 	exemplars       bool
 }
 
@@ -93,31 +102,30 @@ func (m *HTTPMetrics) Middleware(next http.Handler) http.Handler {
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
-		rr := &corehttp.ResponseStatusRecorder{ResponseWriter: w}
-		next.ServeHTTP(rr, r)
-		code := rr.Status
-		if code == 0 {
-			code = http.StatusOK
-		}
-		sc := StatusClass(code)
 		method := r.Method
 		if method == "" {
 			method = "UNKNOWN"
 		}
-		d := time.Since(start).Seconds()
 		rg := corehttp.CoarsePathGroup(r.URL.Path)
-		if m.exemplars {
-			h := m.requestDuration.WithLabelValues(method, sc, rg)
-			if obs, ok := h.(prometheus.ExemplarObserver); ok {
+		corehttp.ObserveResponse(w, r, next, func(code int, aborted bool) {
+			sc := StatusClass(code)
+			d := time.Since(start).Seconds()
+			var exemplar prometheus.Labels
+			if m.exemplars {
 				if span := oteltrace.SpanFromContext(r.Context()); span.SpanContext().IsValid() {
-					traceID := span.SpanContext().TraceID().String()
-					obs.ObserveWithExemplar(d, prometheus.Labels{"trace_id": traceID})
-					m.requestsTotal.WithLabelValues(method, sc, rg).Inc()
-					return
+					exemplar = prometheus.Labels{"trace_id": span.SpanContext().TraceID().String()}
 				}
 			}
-		}
-		m.requestDuration.WithLabelValues(method, sc, rg).Observe(d)
-		m.requestsTotal.WithLabelValues(method, sc, rg).Inc()
+			h := m.requestDuration.WithLabelValues(method, sc, rg)
+			if obs, ok := h.(prometheus.ExemplarObserver); ok && exemplar != nil {
+				obs.ObserveWithExemplar(d, exemplar)
+			} else {
+				h.Observe(d)
+			}
+			m.requestsTotal.WithLabelValues(method, sc, rg).Inc()
+			if aborted {
+				m.abortedTotal.WithLabelValues(method, rg).Inc()
+			}
+		})
 	})
 }

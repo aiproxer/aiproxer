@@ -54,6 +54,13 @@ type Store interface {
 	Quarantine(ctx context.Context, in domain.QuarantineInput) error
 }
 
+// TurnRetentionStore keeps the authoritative row usable for the lifetime of an admitted turn.
+// A returned release must be safe to call more than once.
+type TurnRetentionStore interface {
+	CreateForTurn(context.Context, domain.CreateRecord) (domain.Record, func(), error)
+	RetainTurn(context.Context, domain.SessionID) (func(), error)
+}
+
 // GateRecording is the secure-session recorder port used by the runtime after gate success and
 // for post-hook canonical stream events (transcript, usage, activity, audit).
 type GateRecording interface {

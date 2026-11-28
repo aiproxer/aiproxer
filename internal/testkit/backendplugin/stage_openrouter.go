@@ -12,9 +12,8 @@ import (
 // closed manifest suitable for BuildBootstrap discover→trust→install.
 func StageOpenRouter(tb testing.TB) (pluginRoot string) {
 	tb.Helper()
-	cb, binName := getCachedConnectorBinary(tb, "connectors/openrouter", "./cmd/aip-backend-openrouter", "aip-backend-openrouter")
-	root := tb.TempDir()
-	rel, digest := stageCachedBinary(tb, cb, root, binName)
+	root := ConnectorTempDir(tb)
+	rel, digest := StageConnectorBinary(tb, root, "connectors/openrouter", "./cmd/aip-backend-openrouter", "aip-backend-openrouter")
 	body := fmt.Sprintf(`{
   "schema":"aiproxer.backendplugin.manifest/v1",
   "plugin_id":"com.aiproxer.backend.openrouter",

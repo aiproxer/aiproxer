@@ -128,15 +128,20 @@ func (f *FileSnapshotStore) Save(ctx context.Context, snapshot modelcatalog.Snap
 		return fmt.Errorf("modelsdev cache temp: %w", err)
 	}
 	tmpPath := tmp.Name()
-	defer func() { _ = os.Remove(tmpPath) }()
+	tempOpen := true
+	defer func() {
+		if tempOpen {
+			_ = tmp.Close()
+		}
+		_ = os.Remove(tmpPath)
+	}()
 	if _, err := tmp.Write(out); err != nil {
-		_ = tmp.Close()
 		return fmt.Errorf("modelsdev cache write: %w", err)
 	}
 	if err := f.fileSync(tmp); err != nil {
-		_ = tmp.Close()
 		return fmt.Errorf("modelsdev cache sync: %w", err)
 	}
+	tempOpen = false
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("modelsdev cache close temp: %w", err)
 	}

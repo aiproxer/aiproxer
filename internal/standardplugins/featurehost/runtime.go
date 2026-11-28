@@ -45,6 +45,7 @@ type Runtime struct {
 	bootstrapAuthority     bool
 	keepwarmPolicy         *keepwarm.PolicyStore
 	keepwarmRegistry       *keepwarm.ManagerRegistry
+	keepwarmAccounting     keepwarm.AccountingReconciliation
 	keepwarmMetrics        *keepwarm.PrometheusCollector
 	proxyMemoryMetrics     *proxymemory.Metrics
 	proxyMemoryDecisions   *proxymemory.DecisionCache
@@ -160,9 +161,10 @@ func (r *Runtime) KeepwarmAdminProjection() (adminkeepwarm.Options, bool) {
 		return adminkeepwarm.Options{}, false
 	}
 	return adminkeepwarm.Options{
-		Enabled:       true,
-		Service:       svc,
-		ResolveALegID: adminkeepwarm.PathALegID,
+		Enabled:        true,
+		Service:        svc,
+		Reconciliation: &r.keepwarmAccounting,
+		ResolveALegID:  adminkeepwarm.PathALegID,
 	}, true
 }
 

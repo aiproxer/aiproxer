@@ -14,6 +14,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/securesession/adapters/memory"
 	"github.com/aiproxer/aiproxer/internal/core/securesession/domain"
 	"github.com/aiproxer/aiproxer/internal/infra/metrics"
+	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/usage"
 	"github.com/prometheus/client_golang/prometheus"
 )
@@ -31,6 +32,8 @@ func collapseUsage(session, leg string, input, cacheRead int) usage.Event {
 		SessionID: session, ALegID: "a-leg", BLegID: leg,
 		BackendID: "backend", Model: "model",
 		InputTokens: input, CacheReadTokens: cacheRead,
+		Presence: aipapi.UsagePresence{InputTokens: true, CacheReadTokens: true},
+		Plane:    aipapi.UsagePlaneProviderBillable, Source: aipapi.UsageSourceProviderReported, Authority: aipapi.UsageAuthorityAuthoritative,
 	}
 }
 

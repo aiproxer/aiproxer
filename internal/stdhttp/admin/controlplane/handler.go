@@ -319,17 +319,9 @@ func writeQueryError(w http.ResponseWriter, err error) {
 	switch code {
 	case cp.ErrCodeDisabled:
 		writeControlPlaneError(w, http.StatusNotFound, code)
-	case cp.ErrCodeUnavailable:
+	case cp.ErrCodeUnavailable, cp.ErrCodeDegraded:
 		writeControlPlaneError(w, http.StatusServiceUnavailable, code)
-	case cp.ErrCodeDegraded:
-		writeControlPlaneError(w, http.StatusServiceUnavailable, code)
-	case cp.ErrCodeInvalidQuery:
-		writeControlPlaneError(w, http.StatusBadRequest, code)
-	case cp.ErrCodeTooBroad:
-		writeControlPlaneError(w, http.StatusBadRequest, code)
-	case cp.ErrCodeUnsupportedFilter:
-		writeControlPlaneError(w, http.StatusBadRequest, code)
-	case cp.ErrCodeUnsafeEvidence:
+	case cp.ErrCodeInvalidQuery, cp.ErrCodeTooBroad, cp.ErrCodeUnsupportedFilter, cp.ErrCodeUnsafeEvidence:
 		writeControlPlaneError(w, http.StatusBadRequest, code)
 	default:
 		writeControlPlaneError(w, http.StatusServiceUnavailable, cp.ErrCodeControlPlaneUnavailable)

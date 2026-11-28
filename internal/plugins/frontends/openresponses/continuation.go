@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	aipcont "github.com/aiproxer/aiproxer/pkg/aipsdk/continuation"
 )
@@ -77,20 +78,25 @@ func continuationResolverFor(resolver ContinuationResolver, store aipcont.Store,
 	return nil
 }
 
-func applyParentLineage(model *string, call *aipapi.Call, previousID *string, parent aipcont.ContinuationRecord) {
+func applyParentLineage(model *string, call *aipapi.Call, previousID *string, parent aipcont.ContinuationRecord) routing.RouteOrigin {
 	if parent.ID != "" && previousID != nil {
 		*previousID = parent.ID.String()
 	}
 	if model != nil && *model == "" {
 		*model = parent.Lineage.Model
 	}
-	if call == nil {
-		return
+	if call == nil || call.Route.Selector != "" {
+		return routing.RouteOriginUnset
+	}
+	call.Route.Selector = parent.Lineage.RouteSelector
+	if call.Route.Selector != "" && parent.Lineage.ResolvedModelRoute {
+		return routing.RouteOriginNamedModel
 	}
 	if call.Route.Selector == "" {
-		call.Route.Selector = parent.Lineage.RouteSelector
-		if call.Route.Selector == "" {
-			call.Route.Selector = parent.Lineage.Model
-		}
+		call.Route.Selector = parent.Lineage.Model
 	}
+	if call.Route.Selector == "" {
+		return routing.RouteOriginUnset
+	}
+	return routing.RouteOriginLineage
 }

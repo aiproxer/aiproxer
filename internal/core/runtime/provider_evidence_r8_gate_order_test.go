@@ -47,7 +47,9 @@ func TestProviderEvidenceR8GateOrderMarkerReachesTerminalRecord(t *testing.T) {
 
 	attempt := newAttemptSession(attemptSessionInput{})
 	stream := &phase7EconomicRuntimeStream{observations: buffer.DrainEconomicObservations()}
-	attempt.drainStreamUsageEvidence(stream)
+	if err := attempt.drainStreamUsageEvidence(stream); err != nil {
+		t.Fatal(err)
+	}
 	economic, conflicts := attempt.economicEvidenceDrain()
 
 	record := billingLegRecord(billingLegDraft{

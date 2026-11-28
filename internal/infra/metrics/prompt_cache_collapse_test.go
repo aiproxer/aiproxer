@@ -17,6 +17,7 @@ import (
 
 func TestPromptCacheCollapse_StateMachine(t *testing.T) {
 	warm := usage.Event{InputTokens: 8000, CacheReadTokens: 8000}
+	exclusiveWarm := usage.Event{InputTokens: 2000, CacheReadTokens: 8000, InputTokensExcludeCacheRead: true, InputTokensExcludeCacheWrite: true}
 	cold := usage.Event{InputTokens: 8000}
 	middle := usage.Event{InputTokens: 8000, CacheReadTokens: 2000}
 	small := usage.Event{InputTokens: 7999}
@@ -35,7 +36,7 @@ func TestPromptCacheCollapse_StateMachine(t *testing.T) {
 		{"recovery rearms", []usage.Event{warm, cold, cold, cold, cold, cold, warm, cold, cold, cold, cold, cold}, 2},
 		{"latched episode does not re-fire after a mid-band reset", []usage.Event{warm, cold, cold, cold, cold, cold, middle, cold, cold, cold, cold, cold}, 1},
 		{"inclusive warm", []usage.Event{warm, {InputTokens: 10000, CacheReadTokens: 8000}, {InputTokens: 10000, CacheReadTokens: 8000}, {InputTokens: 10000, CacheReadTokens: 8000}, {InputTokens: 10000, CacheReadTokens: 8000}, {InputTokens: 10000, CacheReadTokens: 8000}}, 0},
-		{"exclusive warm", []usage.Event{warm, {InputTokens: 2000, CacheReadTokens: 8000}, {InputTokens: 2000, CacheReadTokens: 8000}, {InputTokens: 2000, CacheReadTokens: 8000}, {InputTokens: 2000, CacheReadTokens: 8000}, {InputTokens: 2000, CacheReadTokens: 8000}}, 0},
+		{"exclusive warm", []usage.Event{warm, exclusiveWarm, exclusiveWarm, exclusiveWarm, exclusiveWarm, exclusiveWarm}, 0},
 		{"zero then input", []usage.Event{warm, {}, cold, cold, cold, cold, cold}, 1},
 		{"negative rejected", []usage.Event{warm, {InputTokens: -1, CacheReadTokens: 8001}, cold, cold, cold, cold}, 0},
 		{"overflow safe", []usage.Event{{InputTokens: maxInt, CacheReadTokens: maxInt}, cold, cold, cold, cold, cold}, 1},
@@ -130,7 +131,7 @@ func TestPromptCacheCollapse_Concurrent(t *testing.T) {
 	for key := range 8 {
 		wg.Go(func() {
 			ev := usage.Event{SessionID: fmt.Sprint(key), BackendID: "backend", Model: "model", BLegID: "warm", AttemptSeq: 1, InputTokens: 8000, CacheReadTokens: 8000}
-			if d.OnUsage(context.Background(), ev) != nil {
+			if d.OnUsage(context.Background(), reportedCacheUsage(ev)) != nil {
 				errors.Add(1)
 			}
 			for i := range 5 {
@@ -138,7 +139,7 @@ func TestPromptCacheCollapse_Concurrent(t *testing.T) {
 				var same sync.WaitGroup
 				for range 8 {
 					same.Go(func() {
-						if d.OnUsage(context.Background(), ev) != nil {
+						if d.OnUsage(context.Background(), reportedCacheUsage(ev)) != nil {
 							errors.Add(1)
 						}
 					})
@@ -175,7 +176,7 @@ func TestPromptCacheCollapse_PrivateWarning(t *testing.T) {
 			t.Fatalf("warning leaks %s", secret)
 		}
 	}
-	for _, field := range []string{`"level":"WARN"`, `"msg":"prompt-cache collapse"`, `"consecutive_cold":5`, `"input_tokens":8000`, `"cache_read_tokens":0`, `"prior_healthy_ratio":0.5`, `"session_hash":`} {
+	for _, field := range []string{`"level":"WARN"`, `"msg":"prompt-cache collapse"`, `"consecutive_cold":5`, `"input_tokens":8000`, `"cache_read_tokens":0`, `"prior_healthy_ratio":1`, `"session_hash":`} {
 		if !strings.Contains(text, field) {
 			t.Fatalf("missing %s in %s", field, text)
 		}
@@ -187,7 +188,7 @@ func TestPromptCacheCollapse_PrivateWarning(t *testing.T) {
 
 func observeCache(t *testing.T, d *PromptCacheCollapse, ev usage.Event) {
 	t.Helper()
-	if err := d.OnUsage(t.Context(), ev); err != nil {
+	if err := d.OnUsage(t.Context(), reportedCacheUsage(ev)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -405,7 +406,7 @@ func BenchmarkPromptCacheCollapse_UsageChain(b *testing.B) {
 			for b.Loop() {
 				ev.AttemptSeq++
 				ev.BLegID = legs[ev.AttemptSeq%len(legs)]
-				if err := observer.OnUsage(b.Context(), ev); err != nil {
+				if err := observer.OnUsage(b.Context(), reportedCacheUsage(ev)); err != nil {
 					b.Fatal(err)
 				}
 			}

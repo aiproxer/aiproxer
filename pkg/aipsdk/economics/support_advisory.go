@@ -130,10 +130,10 @@ func (v Valuation) validateSupportAdvisory() error {
 			return err
 		}
 		if err := p.Left.Validate(); err != nil {
-			return fmt.Errorf("%w: support advisory left component: %v", ErrInvalidValuation, err)
+			return fmt.Errorf("%w: support advisory left component: %w", ErrInvalidValuation, err)
 		}
 		if err := p.Right.Validate(); err != nil {
-			return fmt.Errorf("%w: support advisory right component: %v", ErrInvalidValuation, err)
+			return fmt.Errorf("%w: support advisory right component: %w", ErrInvalidValuation, err)
 		}
 		if string(p.Left.CanonicalBytes()) == string(p.Right.CanonicalBytes()) {
 			return fmt.Errorf("%w: support advisory self-pair", ErrInvalidValuation)

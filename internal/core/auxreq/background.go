@@ -4,16 +4,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/execctx"
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/auxiliary"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/genpin"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/scope"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/submission"
 )
 
 var (
@@ -30,6 +33,15 @@ var (
 	ErrJobNotFound = errors.New("auxreq: job result not found")
 	// ErrResultTooLarge means collection exceeded the scheduler's result byte bound.
 	ErrResultTooLarge = errors.New("auxreq: collected result exceeds configured bound")
+)
+
+// Panic boundaries use static operation names so a recovered panic is
+// classified without carrying the raw panic payload into a job result.
+const (
+	auxBackgroundExecutionOperation  = "aux_background_execution"
+	auxBackgroundSubmitOperation     = "aux_background_submit"
+	auxBackgroundPinReleaseOperation = "aux_background_pin_release"
+	auxBackgroundFinishOperation     = "aux_background_finish"
 )
 
 const (
@@ -50,8 +62,8 @@ type SchedulerConfig struct {
 	ResultTTL      time.Duration
 	JobTimeout     time.Duration
 	MaxResultBytes int
-	// Now supplies scheduler bookkeeping time. Production uses time.Now; tests
-	// may provide a deterministic clock without sleeping.
+	// Now supplies result-retention bookkeeping time. Absolute deadlines use
+	// the same clock as context.WithDeadline.
 	Now func() time.Time
 }
 
@@ -70,6 +82,7 @@ type backgroundJob struct {
 	maxOutputBytes int
 	done           chan struct{}
 	release        sync.Once
+	notifyOnce     sync.Once
 	// expiry ends the job when its absolute deadline passes while it still
 	// waits in the queue. It is armed under the scheduler mutex when the job
 	// is published and stopped when the job reaches a terminal state, so a
@@ -77,6 +90,11 @@ type backgroundJob struct {
 	expiry *time.Timer
 
 	// The fields below are protected by BackgroundScheduler.mu.
+	queuePrev, queueNext *backgroundJob
+
+	// terminal marks the single owner allowed to publish this job's terminal
+	// state; finished marks the published snapshot observed by Await and Poll.
+	terminal       bool
 	finished       bool
 	forgotten      bool
 	result         *aipapi.Collected
@@ -85,6 +103,9 @@ type backgroundJob struct {
 	completedOrder uint64
 	scope          scope.PrincipalScopeView
 	hasScope       bool
+
+	resultPosition, resultMirrorPosition int
+
 	// receipt is the immutable host operation receipt the runtime executor
 	// published for this job, retained with the result under the same
 	// scheduler lock and bounded lifetime.
@@ -96,6 +117,12 @@ type backgroundJob struct {
 	// submitting context.
 	sponsorship    execctx.Sponsorship
 	hasSponsorship bool
+
+	// submission is a trusted, scope-reduced child identity captured at enqueue
+	// time. It carries no parent BillingCallID, session, A-leg, store, or call.
+	// The process-owned worker context cannot inherit request-local authority.
+	submission    submission.Authority
+	hasSubmission bool
 }
 
 // BackgroundScheduler owns a fixed worker pool and a bounded result registry
@@ -107,15 +134,20 @@ type BackgroundScheduler struct {
 	cancel context.CancelFunc
 	runner func() ExecutorRunner
 	cfg    SchedulerConfig
-	queue  chan *backgroundJob
+	ready  chan struct{}
 
 	mu        sync.Mutex
+	queue     backgroundQueue
 	closed    bool
 	jobs      map[auxiliary.JobID]*backgroundJob
 	byKey     map[string]auxiliary.JobID
+	retained  retainedResultIndex
 	sequence  atomic.Uint64
 	completed atomic.Uint64
 	wg        sync.WaitGroup
+	// expiryWG tracks queue-expiry callbacks that already took ownership of a
+	// job, so Close joins them before draining the remaining queue.
+	expiryWG  sync.WaitGroup
 	closeOnce sync.Once
 	closeErr  error
 }
@@ -165,7 +197,7 @@ func NewBackgroundScheduler(root context.Context, runner func() ExecutorRunner, 
 		cancel: cancel,
 		runner: runner,
 		cfg:    cfg,
-		queue:  make(chan *backgroundJob, cfg.QueueCapacity),
+		ready:  make(chan struct{}, 1),
 		jobs:   make(map[auxiliary.JobID]*backgroundJob),
 		byKey:  make(map[string]auxiliary.JobID),
 	}
@@ -239,8 +271,8 @@ func (s *BackgroundScheduler) worker() {
 		case <-s.root.Done():
 			s.drainCanceled()
 			return
-		case job := <-s.queue:
-			if job != nil {
+		case <-s.ready:
+			if job := s.dequeue(); job != nil {
 				s.run(job)
 			}
 		}
@@ -248,24 +280,66 @@ func (s *BackgroundScheduler) worker() {
 }
 
 // drainCanceled releases jobs that were still buffered when an externally
-// canceled process root stopped admission. Multiple workers may race here;
-// each queue item is received once and finish is idempotent.
+// canceled process root stopped admission.
 func (s *BackgroundScheduler) drainCanceled() {
-	for {
-		select {
-		case job := <-s.queue:
-			if job != nil {
-				s.finish(job, nil, execctx.ExecutionReceipt{}, fmt.Errorf("%w: %w", ErrSchedulerClosed, s.root.Err()))
-			}
-		default:
-			return
-		}
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
+	s.drainQueue(fmt.Errorf("%w: %w", ErrSchedulerClosed, s.root.Err()))
+}
+
+func (s *BackgroundScheduler) drainQueue(err error) {
+	for job := s.dequeue(); job != nil; job = s.dequeue() {
+		s.terminalize(job, nil, execctx.ExecutionReceipt{}, err)
 	}
 }
 
+func (s *BackgroundScheduler) dequeue() *backgroundJob {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	job := s.queue.head
+	if job == nil {
+		return nil
+	}
+	s.queue.remove(job)
+	if s.queue.head != nil && !s.closed {
+		s.wakeWorkerLocked()
+	}
+	return job
+}
+
+// A wake is a hint, since a timer may remove the last job before a worker
+// takes it. Dequeue relays the wake when more work remains.
+func (s *BackgroundScheduler) wakeWorkerLocked() {
+	select {
+	case s.ready <- struct{}{}:
+	default:
+	}
+}
+
+// run executes one job. The recovery covers the whole execution boundary, not
+// only the runner call: context setup, attribution and collection are also
+// scheduler-owned work whose panic must still produce exactly one terminal
+// result. The deferred terminalization always runs, so no path can strand an
+// Await waiter.
 func (s *BackgroundScheduler) run(job *backgroundJob) {
+	if s.jobFinished(job) {
+		job.signalDone()
+		return
+	}
+	var collected *aipapi.Collected
+	var receipt execctx.ExecutionReceipt
+	var runErr error
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			collected = nil
+			runErr = fmt.Errorf("auxreq: background execution failed: %w",
+				safety.Capture(safety.BoundaryWorker, auxBackgroundExecutionOperation, recovered))
+		}
+		s.terminalize(job, collected, receipt, runErr)
+	}()
 	if err := s.root.Err(); err != nil {
-		s.finish(job, nil, execctx.ExecutionReceipt{}, fmt.Errorf("%w: %w", ErrSchedulerClosed, err))
+		runErr = fmt.Errorf("%w: %w", ErrSchedulerClosed, err)
 		return
 	}
 	ctx, cancel := context.WithTimeout(s.root, job.timeout)
@@ -276,22 +350,16 @@ func (s *BackgroundScheduler) run(job *backgroundJob) {
 		defer cancelDeadline()
 	}
 	if err := ctx.Err(); err != nil {
-		s.finish(job, nil, execctx.ExecutionReceipt{}, err)
+		runErr = err
 		return
 	}
 	ctx = workerAttributionContext(ctx, job.req, job.scope, job.hasScope)
 	if job.hasSponsorship {
 		ctx = execctx.WithSponsorship(ctx, job.sponsorship)
 	}
-	var collected *aipapi.Collected
-	var receipt execctx.ExecutionReceipt
-	var runErr error
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			runErr = fmt.Errorf("auxreq: background runner panic: %v", recovered)
-		}
-		s.finish(job, collected, receipt, runErr)
-	}()
+	if job.hasSubmission {
+		ctx = submission.WithAuthority(ctx, job.submission)
+	}
 	stream, receipt, err := (Client{}).streamWithRunnerReceipt(ctx, job.req, job.runner, false)
 	if err == nil {
 		var collectedValue aipapi.Collected
@@ -316,12 +384,18 @@ func (s *BackgroundScheduler) run(job *backgroundJob) {
 		if runErr == nil && estimateCollectedBytes(collected) > effective {
 			runErr = fmt.Errorf("%w: %w", ErrResultTooLarge, auxiliary.ErrResultTooLarge)
 		}
-	} else if stream != nil {
-		_ = stream.Close()
-		runErr = err
 	} else {
+		if stream != nil {
+			_ = stream.Close()
+		}
 		runErr = err
 	}
+}
+
+func (s *BackgroundScheduler) jobFinished(job *backgroundJob) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return job.finished
 }
 
 func workerAttributionContext(ctx context.Context, req auxiliary.Request, parent scope.PrincipalScopeView, hasScope bool) context.Context {
@@ -348,7 +422,28 @@ func (s *BackgroundScheduler) SubmitCollect(ctx context.Context, req auxiliary.R
 // submitCollect performs common admission and ownership transfer for direct
 // and generation-bound clients. A bound client supplies the runner already;
 // direct clients resolve their provider only after the coalescing fast path.
-func (s *BackgroundScheduler) submitCollect(ctx context.Context, req auxiliary.Request, opts auxiliary.SubmitOptions, boundRunner ExecutorRunner, bound bool) (auxiliary.JobID, error) {
+func (s *BackgroundScheduler) submitCollect(ctx context.Context, req auxiliary.Request, opts auxiliary.SubmitOptions, boundRunner ExecutorRunner, bound bool) (id auxiliary.JobID, err error) {
+	var pin genpin.Pin
+	var admitted bool
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			id = ""
+			err = fmt.Errorf("%w: %w", auxiliary.ErrSubmitFailed,
+				safety.Capture(safety.BoundaryWorker, auxBackgroundSubmitOperation, recovered))
+		}
+		if !admitted && pin != nil {
+			if releaseErr := releaseBackgroundPin(pin); releaseErr != nil {
+				id = ""
+				if err == nil {
+					err = auxiliary.ErrSubmitFailed
+				}
+				err = terminalJobError(err, releaseErr)
+			}
+		}
+		if err == nil && id != "" {
+			safeInvokeOnCoalesced(opts.OnCoalesced, !admitted)
+		}
+	}()
 	if bound && boundRunner == nil {
 		return "", auxiliary.ErrNotConfigured
 	}
@@ -361,7 +456,7 @@ func (s *BackgroundScheduler) submitCollect(ctx context.Context, req auxiliary.R
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	if s.deadlinePassed(opts.Deadline) {
+	if deadlinePassed(opts.Deadline) {
 		return "", context.DeadlineExceeded
 	}
 	if req.Call == nil {
@@ -371,31 +466,11 @@ func (s *BackgroundScheduler) submitCollect(ctx context.Context, req auxiliary.R
 	if key == "" {
 		return "", ErrInvalidCoalesceKey
 	}
-	// Resolve an existing committed job before touching the runner provider or
-	// generation retainer. The second lookup below remains necessary because a
-	// concurrent submit may reserve this key after this fast-path unlocks.
-	s.mu.Lock()
-	s.cleanupLocked(s.now())
-	if s.closed {
-		s.mu.Unlock()
-		return "", ErrSchedulerClosed
+	if existing, err := s.findCoalesced(ctx, key, opts.Deadline); err != nil {
+		return "", err
+	} else if existing != "" {
+		return existing, nil
 	}
-	if id, ok := s.byKey[key]; ok {
-		// The coalescing path is a publication boundary of its own: the
-		// caller's context and the absolute deadline are revalidated here,
-		// because the preflight check above already ran before the lock.
-		err := ctx.Err()
-		if err == nil && s.deadlinePassed(opts.Deadline) {
-			err = context.DeadlineExceeded
-		}
-		s.mu.Unlock()
-		if err != nil {
-			return "", err
-		}
-		safeInvokeOnCoalesced(opts.OnCoalesced, true)
-		return id, nil
-	}
-	s.mu.Unlock()
 	run := boundRunner
 	if !bound {
 		if s.runner == nil {
@@ -407,7 +482,6 @@ func (s *BackgroundScheduler) submitCollect(ctx context.Context, req auxiliary.R
 		}
 	}
 
-	var pin genpin.Pin
 	if ret, ok := genpin.FromContext(ctx); ok && ret != nil {
 		var retained bool
 		pin, retained = ret.Retain(genpin.KindAsync)
@@ -415,13 +489,6 @@ func (s *BackgroundScheduler) submitCollect(ctx context.Context, req auxiliary.R
 			return "", fmt.Errorf("auxreq: runtime generation pin retain failed: %w", aipapi.ErrInvalidCall)
 		}
 	}
-	releaseOnFailure := true
-	defer func() {
-		if releaseOnFailure && pin != nil {
-			pin.Release()
-		}
-	}()
-
 	request := cloneRequest(req)
 	timeout := opts.Timeout
 	if timeout <= 0 {
@@ -448,14 +515,17 @@ func (s *BackgroundScheduler) submitCollect(ctx context.Context, req auxiliary.R
 		job.sponsorship = decl
 		job.hasSponsorship = true
 	}
-
-	id, admitted, err := s.publishJob(ctx, job)
-	if admitted {
-		releaseOnFailure = false
-		safeInvokeOnCoalesced(opts.OnCoalesced, false)
-	} else if err == nil && id != "" {
-		safeInvokeOnCoalesced(opts.OnCoalesced, true)
+	// Reuse BF405's trusted auxiliary derivation at the enqueue boundary.
+	// Capture the child submission and tenant/principal, never the parent's
+	// billing call or session identity. It is context-only, not call metadata.
+	if parent, ok := submission.AuthorityFromContext(ctx); ok {
+		if child, derived := trustedChildLineage(parent); derived {
+			job.submission = child
+			job.hasSubmission = true
+		}
 	}
+
+	id, admitted, err = s.publishJob(ctx, job)
 	if errors.Is(err, ErrQueueFull) {
 		err = fmt.Errorf("%w: %w", auxiliary.ErrQueueSaturated, err)
 	} else if err != nil && !errors.Is(err, auxiliary.ErrQueueSaturated) && !errors.Is(err, ErrSchedulerClosed) && !errors.Is(err, auxiliary.ErrNotConfigured) && !errors.Is(err, ErrInvalidCoalesceKey) && !errors.Is(err, aipapi.ErrInvalidCall) && !errors.Is(err, aipapi.ErrNilContext) && !callerBoundError(err) {
@@ -472,14 +542,47 @@ func callerBoundError(err error) bool {
 	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
 }
 
-// deadlinePassed reports whether the absolute deadline has passed on the
-// scheduler's clock. A zero deadline never passes: it preserves the detached
-// job lifetime.
-func (s *BackgroundScheduler) deadlinePassed(deadline time.Time) bool {
-	if deadline.IsZero() {
-		return false
+// findCoalesced checks the existing job before resolving a runner or retaining a pin.
+func (s *BackgroundScheduler) findCoalesced(ctx context.Context, key string, deadline time.Time) (auxiliary.JobID, error) {
+	if err := s.lockAdmission(ctx); err != nil {
+		return "", err
 	}
-	return !s.now().Before(deadline)
+	defer s.mu.Unlock()
+	id := s.byKey[key]
+	if id != "" && deadlinePassed(deadline) {
+		return "", context.DeadlineExceeded
+	}
+	return id, nil
+}
+
+// lockAdmission returns with mu held only on success. Check the captured
+// cancellation channel under the lock, never a caller-supplied context method.
+func (s *BackgroundScheduler) lockAdmission(ctx context.Context) error {
+	now := s.now()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	done := ctx.Done()
+	s.mu.Lock()
+	s.cleanupLocked(now)
+	if s.closed || s.root.Err() != nil {
+		s.mu.Unlock()
+		return ErrSchedulerClosed
+	}
+	select {
+	case <-done:
+		s.mu.Unlock()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return context.Canceled
+	default:
+		return nil
+	}
+}
+
+func deadlinePassed(deadline time.Time) bool {
+	return !deadline.IsZero() && time.Until(deadline) <= 0
 }
 
 // safeInvokeOnCoalesced invokes the optional coalescing observer outside any lock
@@ -502,47 +605,36 @@ func safeInvokeOnCoalesced(fn func(bool), coalesced bool) {
 // deadline that passes while the job waits for a worker ends the job without a
 // worker.
 func (s *BackgroundScheduler) publishJob(ctx context.Context, job *backgroundJob) (auxiliary.JobID, bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.cleanupLocked(s.now())
-	if s.closed {
-		return "", false, ErrSchedulerClosed
-	}
-	if err := ctx.Err(); err != nil {
+	if err := s.lockAdmission(ctx); err != nil {
 		return "", false, err
 	}
-	if s.deadlinePassed(job.deadline) {
+	defer s.mu.Unlock()
+	if deadlinePassed(job.deadline) {
 		return "", false, context.DeadlineExceeded
 	}
 	if id, ok := s.byKey[job.key]; ok {
 		return id, false, nil
 	}
 	job.id = s.nextID()
-	s.jobs[job.id], s.byKey[job.key] = job, job.id
-	select {
-	case s.queue <- job:
-		s.armExpiryLocked(job)
-		return job.id, true, nil
-	default:
-		delete(s.jobs, job.id)
-		if s.byKey[job.key] == job.id {
-			delete(s.byKey, job.key)
-		}
+	if s.queue.size == s.cfg.QueueCapacity {
 		return "", false, fmt.Errorf("%w: %w", auxiliary.ErrQueueSaturated, ErrQueueFull)
 	}
+	s.jobs[job.id], s.byKey[job.key] = job, job.id
+	s.queue.push(job)
+	s.armExpiryLocked(job)
+	s.wakeWorkerLocked()
+	return job.id, true, nil
 }
 
 // armExpiryLocked starts the timer that ends a queued job when its absolute
 // deadline passes. The timer is the only mechanism that can end a job that no
 // worker has picked up: a worker may be busy for longer than the deadline, and
-// the deadline bounds the queue residence as much as the execution. The
-// remaining duration is measured on the scheduler's clock, which is the clock
-// the deadline is compared against.
+// the deadline bounds the queue residence as much as the execution.
 func (s *BackgroundScheduler) armExpiryLocked(job *backgroundJob) {
 	if job.deadline.IsZero() {
 		return
 	}
-	remaining := max(job.deadline.Sub(s.now()), 0)
+	remaining := time.Until(job.deadline)
 	job.expiry = time.AfterFunc(remaining, func() { s.expire(job) })
 }
 
@@ -556,50 +648,28 @@ func (s *BackgroundScheduler) expire(job *backgroundJob) {
 	if job == nil {
 		return
 	}
+	if !s.claimQueuedExpiry(job) {
+		return
+	}
+	defer s.expiryWG.Done()
+	s.terminalize(job, nil, execctx.ExecutionReceipt{}, context.DeadlineExceeded)
+}
+
+// claimQueuedExpiry takes the terminal ownership of a job that is still queued
+// and registers the in-flight expiry with Close. It returns false when shutdown
+// or a worker already owns the job.
+func (s *BackgroundScheduler) claimQueuedExpiry(job *backgroundJob) bool {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.closed {
 		// The shutdown drain owns the queued jobs.
-		s.mu.Unlock()
-		return
+		return false
 	}
-	queued := s.removeQueuedLocked(job)
-	s.mu.Unlock()
-	if !queued {
-		return
+	if !s.queue.remove(job) {
+		return false
 	}
-	s.finish(job, nil, execctx.ExecutionReceipt{}, context.DeadlineExceeded)
-}
-
-// removeQueuedLocked takes one job out of the queue so its capacity becomes
-// reusable and reports whether the job was still queued. A channel cannot drop
-// an element, so the queue is drained and refilled with the entries that are
-// still live; a worker that takes an entry during the scan keeps it, and an
-// entry the scan does not find is already running. The caller must hold the
-// scheduler mutex: it keeps publishers from sending while the queue is
-// refilled.
-func (s *BackgroundScheduler) removeQueuedLocked(target *backgroundJob) bool {
-	var live []*backgroundJob
-	for {
-		select {
-		case job := <-s.queue:
-			if job == target {
-				s.refillQueueLocked(live)
-				return true
-			}
-			live = append(live, job)
-		default:
-			s.refillQueueLocked(live)
-			return false
-		}
-	}
-}
-
-// refillQueueLocked puts the drained live entries back. The queue held at
-// most its capacity entries, so the refill always fits.
-func (s *BackgroundScheduler) refillQueueLocked(live []*backgroundJob) {
-	for _, job := range live {
-		s.queue <- job
-	}
+	s.expiryWG.Add(1)
+	return true
 }
 
 func (s *BackgroundScheduler) nextID() auxiliary.JobID {
@@ -618,18 +688,62 @@ func cloneRequest(req auxiliary.Request) auxiliary.Request {
 	return out
 }
 
-func (s *BackgroundScheduler) finish(job *backgroundJob, result *aipapi.Collected, receipt execctx.ExecutionReceipt, err error) {
-	if job == nil {
+// terminalize is the single terminal publication entry point. Every owner that
+// can end a job (worker completion, queue expiry, shutdown drain) goes through
+// it, so a panic on any one boundary still publishes one truthful terminal
+// state and wakes Await exactly once.
+func (s *BackgroundScheduler) terminalize(job *backgroundJob, result *aipapi.Collected, receipt execctx.ExecutionReceipt, err error) {
+	if job == nil || !s.claimTerminal(job) {
 		return
 	}
+	defer job.signalDone()
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			s.publishTerminalPanic(job, receipt, err, safety.Capture(safety.BoundaryWorker, auxBackgroundFinishOperation, recovered))
+		}
+	}()
+	s.finish(job, result, receipt, err)
+}
+
+func (s *BackgroundScheduler) finish(job *backgroundJob, result *aipapi.Collected, receipt execctx.ExecutionReceipt, err error) {
+	// Read the clock outside the scheduler lock: it is a caller-supplied
+	// callback and must never be able to strand the mutex.
+	completedAt := s.now()
+	// Cleanup is a callback boundary of its own. It runs outside the lock and
+	// its panic is classified, so the terminal snapshot can still be published.
+	releaseErr := job.releasePinSafely()
+	finalErr := terminalJobError(err, releaseErr)
+	var finalResult *aipapi.Collected
+	if finalErr == nil {
+		finalResult = aipapi.CloneCollected(result)
+	}
+	s.storeTerminal(job, finalResult, receipt, completedAt, finalErr)
+}
+
+// claimTerminal marks the single owner allowed to publish this job's terminal
+// state. Worker completion, expiry and shutdown can race; the claim makes the
+// winner unique without holding the lock across cleanup callbacks.
+func (s *BackgroundScheduler) claimTerminal(job *backgroundJob) bool {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if job.terminal {
+		return false
+	}
+	job.terminal = true
+	return true
+}
+
+// storeTerminal publishes the terminal snapshot. No cleanup callback runs
+// under the lock, and a repeated publication is a no-op.
+func (s *BackgroundScheduler) storeTerminal(job *backgroundJob, result *aipapi.Collected, receipt execctx.ExecutionReceipt, completedAt time.Time, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if job.finished {
-		s.mu.Unlock()
 		return
 	}
 	job.finished = true
 	job.err = err
-	job.completedAt = s.now()
+	job.completedAt = completedAt
 	job.completedOrder = s.completed.Add(1)
 	if job.expiry != nil {
 		// The job is terminal: its expiry timer has nothing left to end.
@@ -637,27 +751,72 @@ func (s *BackgroundScheduler) finish(job *backgroundJob, result *aipapi.Collecte
 		job.expiry = nil
 	}
 	job.receipt = receipt
-	if err == nil && result != nil {
-		job.result = aipapi.CloneCollected(result)
-	}
+	job.result = result
 	if !job.forgotten {
 		s.jobs[job.id] = job
-		if err == nil || job.err != nil {
-			s.byKey[job.key] = job.id
-		}
+		s.byKey[job.key] = job.id
+		s.retained.add(job)
 		s.cleanupLocked(job.completedAt)
 	}
-	s.mu.Unlock()
-	job.releasePin()
-	close(job.done)
 }
 
-func (j *backgroundJob) releasePin() {
-	j.release.Do(func() {
-		if j.pin != nil {
-			j.pin.Release()
-		}
+// publishTerminalPanic is the last-resort publication after a panic in the
+// finish path. It still attempts the one-shot pin release, withholds any result
+// and reports a classified failure.
+func (s *BackgroundScheduler) publishTerminalPanic(job *backgroundJob, receipt execctx.ExecutionReceipt, prior error, pe *safety.PanicError) {
+	if job == nil {
+		return
+	}
+	releaseErr := job.releasePinSafely()
+	finishErr := fmt.Errorf("auxreq: background terminalization failed: %w", pe)
+	if prior != nil {
+		finishErr = errors.Join(prior, finishErr)
+	}
+	s.storeTerminal(job, nil, receipt, time.Now(), terminalJobError(finishErr, releaseErr))
+}
+
+// releasePinSafely releases the submit-time generation pin at most once. A
+// panicking release is classified instead of escaping the scheduler; the
+// ownership outcome is then visible as a terminal job failure rather than a
+// false success.
+func (j *backgroundJob) releasePinSafely() error {
+	var releaseErr error
+	j.release.Do(func() { releaseErr = releaseBackgroundPin(j.pin) })
+	return releaseErr
+}
+
+func releaseBackgroundPin(pin genpin.Pin) error {
+	if pin == nil {
+		return nil
+	}
+	err := safety.Call(safety.BoundaryWorker, auxBackgroundPinReleaseOperation, func() error {
+		pin.Release()
+		return nil
 	})
+	if pe, ok := err.(*safety.PanicError); ok {
+		_ = safety.Call(safety.BoundaryWorker, "aux_background_pin_diagnostic", func() error {
+			slog.LogAttrs(context.Background(), slog.LevelError, "auxreq: generation pin ownership uncertain", safety.PanicSlogFieldAttrs(pe)...)
+			return nil
+		})
+	}
+	return err
+}
+
+// terminalJobError keeps execution and cleanup failures distinguishable while
+// preserving error identity. A failed cleanup can never be reported as success.
+func terminalJobError(runErr, releaseErr error) error {
+	if releaseErr == nil {
+		return runErr
+	}
+	releaseFailure := fmt.Errorf("auxreq: background pin release failed: %w", releaseErr)
+	if runErr == nil {
+		return releaseFailure
+	}
+	return errors.Join(runErr, releaseFailure)
+}
+
+func (j *backgroundJob) signalDone() {
+	j.notifyOnce.Do(func() { close(j.done) })
 }
 
 // Await waits for a bounded result without inheriting the worker's lifetime.
@@ -683,8 +842,9 @@ func (s *BackgroundScheduler) await(ctx context.Context, id auxiliary.JobID) (ou
 	if strings.TrimSpace(string(id)) == "" {
 		return out, receipt, ErrInvalidJobID
 	}
+	now := s.now()
 	s.mu.Lock()
-	s.cleanupLocked(s.now())
+	s.cleanupLocked(now)
 	job, ok := s.jobs[id]
 	if !ok {
 		s.mu.Unlock()
@@ -698,22 +858,28 @@ func (s *BackgroundScheduler) await(ctx context.Context, id auxiliary.JobID) (ou
 	case <-done:
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	job, ok = s.jobs[id]
 	if !ok || job.forgotten {
+		s.mu.Unlock()
 		return out, receipt, ErrJobNotFound
 	}
 	if !job.finished {
+		s.mu.Unlock()
 		return out, receipt, errors.New("auxreq: job completion state unavailable")
 	}
 	receipt = ExecutionReceipt{Execution: job.receipt, CompletedAt: job.completedAt}
-	if job.err != nil {
-		return out, receipt, job.err
+	jobErr := job.err
+	// The published result is immutable. Forget removes the registry entry,
+	// not the snapshot already held by this reader.
+	result := job.result
+	s.mu.Unlock()
+	if jobErr != nil {
+		return out, receipt, jobErr
 	}
-	if job.result == nil {
+	if result == nil {
 		return out, receipt, errors.New("auxreq: completed job has no result")
 	}
-	aipapi.CloneCollectedInto(&out, job.result)
+	aipapi.CloneCollectedInto(&out, result)
 	return out, receipt, nil
 }
 
@@ -733,8 +899,9 @@ func (s *BackgroundScheduler) Poll(ctx context.Context, id auxiliary.JobID) (aux
 	if strings.TrimSpace(string(id)) == "" {
 		return auxiliary.PollResult{}, ErrInvalidJobID
 	}
+	now := s.now()
 	s.mu.Lock()
-	s.cleanupLocked(s.now())
+	s.cleanupLocked(now)
 	job, ok := s.jobs[id]
 	if !ok {
 		s.mu.Unlock()
@@ -766,15 +933,21 @@ func (s *BackgroundScheduler) Forget(id auxiliary.JobID) {
 		return
 	}
 	s.mu.Lock()
-	job, ok := s.jobs[id]
-	if ok {
-		job.forgotten = true
-		delete(s.jobs, id)
-		if s.byKey[job.key] == id {
-			delete(s.byKey, job.key)
-		}
+	if job := s.jobs[id]; job != nil {
+		s.forgetLocked(job)
 	}
 	s.mu.Unlock()
+}
+
+func (s *BackgroundScheduler) forgetLocked(job *backgroundJob) {
+	job.forgotten = true
+	delete(s.jobs, job.id)
+	if s.byKey[job.key] == job.id {
+		delete(s.byKey, job.key)
+	}
+	if job.finished {
+		s.retained.remove(job)
+	}
 }
 
 // Close stops admission, cancels worker contexts, joins all workers, and
@@ -786,64 +959,29 @@ func (s *BackgroundScheduler) Close() error {
 	s.closeOnce.Do(func() {
 		s.mu.Lock()
 		s.closed = true
-		s.cancel()
 		s.mu.Unlock()
+		s.cancel()
 		s.wg.Wait()
-		for {
-			select {
-			case job := <-s.queue:
-				if job != nil {
-					s.finish(job, nil, execctx.ExecutionReceipt{}, ErrSchedulerClosed)
-				}
-			default:
-				s.closeErr = nil
-				return
-			}
-		}
+		// Queue expiry that already took ownership of a job keeps that ownership;
+		// join it before the drain claims whatever is still buffered.
+		s.expiryWG.Wait()
+		s.drainQueue(ErrSchedulerClosed)
+		s.closeErr = nil
 	})
 	return s.closeErr
 }
 
 func (s *BackgroundScheduler) cleanupLocked(now time.Time) {
-	for id, job := range s.jobs {
-		if !job.finished || job.completedAt.IsZero() || now.Sub(job.completedAt) < s.cfg.ResultTTL {
-			continue
-		}
-		job.forgotten = true
-		delete(s.jobs, id)
-		if s.byKey[job.key] == id {
-			delete(s.byKey, job.key)
+	for _, view := range s.retained.expiryViews(now) {
+		for job := view.first(); job != nil; job = view.first() {
+			if now.Sub(job.completedAt) < s.cfg.ResultTTL {
+				break
+			}
+			s.forgetLocked(job)
 		}
 	}
-	completed := 0
-	for _, job := range s.jobs {
-		if job.finished {
-			completed++
-		}
-	}
-	for completed > s.cfg.MaxResults {
-		var oldestID auxiliary.JobID
-		var oldest time.Time
-		var oldestOrder uint64
-		for id, job := range s.jobs {
-			if !job.finished || job.forgotten {
-				continue
-			}
-			if oldestID == "" || job.completedAt.Before(oldest) || (job.completedAt.Equal(oldest) && job.completedOrder < oldestOrder) {
-				oldestID, oldest = id, job.completedAt
-				oldestOrder = job.completedOrder
-			}
-		}
-		if oldestID == "" {
-			return
-		}
-		job := s.jobs[oldestID]
-		job.forgotten = true
-		delete(s.jobs, oldestID)
-		if s.byKey[job.key] == oldestID {
-			delete(s.byKey, job.key)
-		}
-		completed--
+	for s.retained.len() > s.cfg.MaxResults {
+		s.forgetLocked(s.oldestRetainedLocked())
 	}
 }
 

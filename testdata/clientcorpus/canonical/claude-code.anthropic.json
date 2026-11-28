@@ -1,0 +1,181 @@
+{
+  "wire_body_sha256": "4d0f23b0b16db92482947ab6ad88ff78d9789b09a1a44c2e012256ba52818861",
+  "call": {
+    "ID": "",
+    "Session": {
+      "ClientSessionID": "",
+      "ContinuityKey": "",
+      "ALegID": "",
+      "ResumeToken": ""
+    },
+    "Route": {
+      "Selector": "stub"
+    },
+    "Instructions": [
+      {
+        "Role": "system",
+        "Parts": [
+          {
+            "Kind": "text",
+            "Text": "Fixture system instruction.",
+            "ImageRef": "",
+            "ImageMIME": "",
+            "FileRef": "",
+            "FileMIME": "",
+            "FileName": "",
+            "ToolCallID": "",
+            "ToolName": "",
+            "Content": null,
+            "Reasoning": null
+          },
+          {
+            "Kind": "text",
+            "Text": "Fixture system instruction.",
+            "ImageRef": "",
+            "ImageMIME": "",
+            "FileRef": "",
+            "FileMIME": "",
+            "FileName": "",
+            "ToolCallID": "",
+            "ToolName": "",
+            "Content": null,
+            "Reasoning": null
+          },
+          {
+            "Kind": "text",
+            "Text": "Fixture system instruction.",
+            "ImageRef": "",
+            "ImageMIME": "",
+            "FileRef": "",
+            "FileMIME": "",
+            "FileName": "",
+            "ToolCallID": "",
+            "ToolName": "",
+            "Content": null,
+            "Reasoning": null
+          }
+        ]
+      }
+    ],
+    "Messages": [
+      {
+        "Role": "user",
+        "Parts": [
+          {
+            "Kind": "text",
+            "Text": "Fixture user message 1.",
+            "ImageRef": "",
+            "ImageMIME": "",
+            "FileRef": "",
+            "FileMIME": "",
+            "FileName": "",
+            "ToolCallID": "",
+            "ToolName": "",
+            "Content": null,
+            "Reasoning": null
+          }
+        ]
+      }
+    ],
+    "Items": null,
+    "PreviousResponseID": "",
+    "PromptCacheKey": "",
+    "SemanticExtensions": [
+      {
+        "Namespace": "aip",
+        "Type": "ordered_cache_breakpoints",
+        "Implementor": "anthropic",
+        "Direction": "request",
+        "Presence": "value",
+        "Data": {
+          "version": 1,
+          "anchors": [
+            {
+              "scope": "system",
+              "index": 0,
+              "part": 1,
+              "ttl": "default",
+              "digest": "271f15e5ea9e3f32"
+            },
+            {
+              "scope": "system",
+              "index": 0,
+              "part": 2,
+              "ttl": "default",
+              "digest": "271f15e5ea9e3f32"
+            },
+            {
+              "scope": "message",
+              "index": 0,
+              "part": 0,
+              "ttl": "default",
+              "digest": "fb6c82d237fcb514"
+            }
+          ]
+        }
+      }
+    ],
+    "Tools": [
+      {
+        "Name": "Bash",
+        "Description": "Fixture tool field.",
+        "Parameters": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "type": "object",
+          "properties": {
+            "command": {
+              "description": "Fixture tool field.",
+              "type": "string"
+            },
+            "timeout": {
+              "description": "Fixture tool field.",
+              "type": "number"
+            },
+            "description": {
+              "description": "Fixture tool field.",
+              "type": "string"
+            },
+            "dangerouslyDisableSandbox": {
+              "description": "Fixture tool field.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "command"
+          ],
+          "additionalProperties": false
+        }
+      }
+    ],
+    "ToolChoice": {
+      "Mode": "auto",
+      "Name": "",
+      "AllowedTools": null
+    },
+    "Options": {
+      "Temperature": null,
+      "MaxOutputTokens": 32000,
+      "TopP": null,
+      "Thinking": {
+        "Mode": "enabled",
+        "BudgetTokens": 31999,
+        "Display": "omitted"
+      },
+      "ReasoningEffort": "",
+      "Verbosity": "",
+      "ResponseMIMEType": "",
+      "ParallelToolCalls": null
+    },
+    "Extensions": {
+      "aip.wire.anthropic_metadata": {
+        "user_id": "fixture-user"
+      },
+      "anthropic.model": "claude-sonnet-4-5"
+    }
+  },
+  "invocation": {
+    "Operation": "anthropic.messages",
+    "DeliveryMode": "streaming",
+    "TransportMode": ""
+  }
+}

@@ -49,6 +49,9 @@ func compileCandidate(ctx context.Context, in GenerationCompileInput) (*candidat
 	if cfg == nil || opts == nil || opts.PluginRegistry == nil {
 		return nil, fmt.Errorf("runtimebundle: ProcessServices missing config or PluginRegistry")
 	}
+	if err := cfg.ControlPlane.ValidateAsyncOptionalUsage(); err != nil {
+		return nil, err
+	}
 	rawCandidate := cfg
 	prepared, err := standardplugins.PrepareProviderProfiles(cfg)
 	if err != nil {
@@ -143,7 +146,7 @@ func compileCandidate(ctx context.Context, in GenerationCompileInput) (*candidat
 		sgInventory = &diag.InventoryExtras{FeatureMetadata: featureMetadata}
 	}
 	obs := buildGenerationObservability(bctx, ps.Metrics)
-	model, err := buildModelRuntime(bctx, obs.Upstream, prepared)
+	model, err := buildModelRuntime(cmp.Or(ctx, parent), bctx, obs.Upstream, prepared, &ps.modelInventoryCache)
 	if err != nil {
 		return nil, fail(err)
 	}
@@ -161,9 +164,7 @@ func compileCandidate(ctx context.Context, in GenerationCompileInput) (*candidat
 	}
 	var cacheDiagnostic usage.Observer
 	if ps.Metrics != nil {
-		// Both cache-economics diagnostics are advisory observers on the
-		// same usage seam; the chain preserves order and skips nils.
-		cacheDiagnostic = usage.ChainObservers(ps.Metrics.PromptCacheCollapse, ps.Metrics.PromptCacheWriteChurn)
+		cacheDiagnostic = usage.ChainObservers(ps.Metrics.PromptCacheCollapse.GenerationObserver(), ps.Metrics.PromptCacheWriteChurn, ps.Metrics.LongContext)
 	}
 	ext := buildExtensionRuntime(bctx, nowFn, func() auxreq.ExecutorRunner { return exec }, ps.controlPlane, ps.policyObs, sgPlane, extState, cacheDiagnostic)
 	backendIDs, err := BackendStateIdentitiesFromConfig(cfg)
@@ -195,6 +196,9 @@ func compileCandidate(ctx context.Context, in GenerationCompileInput) (*candidat
 		BackgroundScheduler: ps.BackgroundAux,
 		GenerationRunner:    in.GenerationRunner,
 		ConversationStore:   ps.StandardFeatures.ConversationStore(),
+
+		IndividualLeaseRecovery: ps.individualLeaseRecovery,
+		ObserverPanicReports:    ps.observerPanicReports,
 	})
 	if err != nil {
 		return nil, fail(err)
@@ -242,6 +246,8 @@ func compileCandidate(ctx context.Context, in GenerationCompileInput) (*candidat
 			catalog:         execRun.CatalogRuntime,
 			registry:        model.Registry,
 			registryRuntime: model.RegistryRuntime,
+			backendKinds:    model.BackendKinds,
+			nativeBindings:  model.NativeBindings,
 		},
 		operations: candidateOperationsGroup{
 			tokenAccountingAdmin: execRun.TokenAccountingAdmin,

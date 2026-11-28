@@ -337,11 +337,18 @@ func TestCompositionIsolation_ForeignAcceptedProofTerminal(t *testing.T) {
 		_ = mgr.ShutdownDetached(shutdownCtx)
 	})
 	genA := publishTestGeneration(t, mgr, bundleA, "composition-foreign-A")
+	// A serving request pins its generation; without the retain, publishing B
+	// legitimately retires and closes A (its plane is cleared on close), and
+	// the retirement goroutine races this test's read of A's plane.
+	leaseA, ok := mgr.Acquire()
+	require.True(t, ok, "must acquire admitted lease on serving composition")
+	require.Same(t, genA, leaseA.Generation(), "lease must bind the published composition")
+	t.Cleanup(func() { leaseA.Release() })
 	genB := publishTestGeneration(t, mgr, bundleB, "composition-foreign-B")
 	require.Equal(t, int64(1), genA.ID())
 	require.Equal(t, int64(2), genB.ID())
 
-	execA := compositionExecutorFrom(t, genA)
+	execA := compositionExecutorFrom(t, leaseA.Generation())
 	execB := compositionExecutorFrom(t, genB)
 	paA, ok := execA.LargeBodyAssessor.(*coreruntime.ProductionLargeBodyAssessor)
 	require.True(t, ok, "expected ProductionLargeBodyAssessor, got %T", execA.LargeBodyAssessor)

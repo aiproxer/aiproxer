@@ -119,6 +119,33 @@ func TestClassifyReviewSignals(t *testing.T) {
 	}
 }
 
+func TestDirectiveHintsDistinguishProseFromGoDirectives(t *testing.T) {
+	for _, tc := range []struct {
+		text string
+		want bool
+	}{
+		{"//line generated.go:42", true},
+		{"/*line generated.go:42*/", true},
+		{"//go:build linux", true},
+		{"// +build linux", true},
+		{"//+build linux", true},
+		{"//  +build linux", true},
+		{"//\t+build linux", true},
+		{"// line and exits, so scripts can pick ports", false},
+		{"// go: this is explanatory prose", false},
+	} {
+		t.Run(tc.text, func(t *testing.T) {
+			found := false
+			for _, f := range classify(tc.text, "", false) {
+				found = found || f.Category == "directive"
+			}
+			if found != tc.want {
+				t.Fatalf("directive hint = %t, want %t", found, tc.want)
+			}
+		})
+	}
+}
+
 func TestInvalidOptions(t *testing.T) {
 	for _, args := range [][]string{{"-limit=0"}, {"-offset=-1"}, {"-format=xml"}, {"-files=-1"}, {"../outside"}} {
 		if err := run(args, &bytes.Buffer{}); err == nil {

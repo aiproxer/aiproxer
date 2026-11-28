@@ -3,10 +3,10 @@ package runtimehost
 import (
 	"context"
 	"errors"
-	"fmt"
 
 	"github.com/aiproxer/aiproxer/internal/core/config"
 	"github.com/aiproxer/aiproxer/internal/core/configreload"
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 	"github.com/aiproxer/aiproxer/internal/infra/configsource"
 	sdkreload "github.com/aiproxer/aiproxer/pkg/aipsdk/configreload"
 )
@@ -127,7 +127,6 @@ func (r *attemptRunner) Run(ctx context.Context, in attemptInput) (out attemptOu
 		ctx, endAttempt = r.observer.BeginAttempt(ctx, in.Trigger, in.AttemptID, in.ActiveGeneration)
 	}
 
-	var plane PublishedRequestPlane
 	var gen *Generation
 	var candidateSnapshot *configsource.SourceSnapshot
 	var pendingSourceOwner *configsource.SourceOwnerSlot
@@ -140,7 +139,7 @@ func (r *attemptRunner) Run(ctx context.Context, in attemptInput) (out attemptOu
 	var publishedResult sdkreload.Result
 	var postPublish *publishPostSwap
 	defer func() {
-		if recovered := recover(); recovered != nil {
+		if recover() != nil {
 			if committed {
 				if publishedResult.ActiveGeneration == 0 {
 					publishedResult.ActiveGeneration = r.activeGenerationID()
@@ -154,14 +153,14 @@ func (r *attemptRunner) Run(ctx context.Context, in attemptInput) (out attemptOu
 				postPublish.run()
 				out = attemptOutcome{Result: publishedResult, EffectiveUpdate: pendingEffective, SourceUpdate: pendingSourceUpdate, AdoptionReceipt: adoptionReceipt}
 			} else {
-				closeOwnedPlane(&plane)
-				discardOwnedGeneration(&gen)
 				out = attemptOutcome{Result: sdkreload.Result{
 					Category: sdkreload.ResultInternalFailed, AttemptID: in.AttemptID,
 					ActiveGeneration: r.activeGenerationID(), ReasonCategory: configreload.StagePanic,
 				}}
-				_ = configreload.SanitizePanicValue(recovered)
 			}
+		}
+		if !committed && gen != nil {
+			_ = r.mgr.discardCandidate(gen)
 		}
 		if sourceBorrow != nil {
 			sourceBorrow.Release()
@@ -282,9 +281,23 @@ func (r *attemptRunner) Run(ctx context.Context, in attemptInput) (out attemptOu
 		return out
 	}
 
+	if err := r.mgr.retryDiscardedCandidates(ctx); err != nil {
+		if r.isShuttingDown() || ctx.Err() != nil {
+			return cancelOut()
+		}
+		return failOutcome(&res, sdkreload.ResultRetentionBlocked, configreload.StageRetention)
+	}
+
 	liveKinds := r.collectLiveFactoryKinds()
 	stageCtx, endStage = r.beginStage(ctx, configreload.StageCompile)
 	plane, compileErr := r.compileIsolated(stageCtx, eff.Config, liveKinds)
+	if plane != nil {
+		label := string(in.Trigger.Kind)
+		if label == "" {
+			label = "reload"
+		}
+		gen = r.mgr.PrepareRequestPlane(label, plane)
+	}
 	if compileErr != nil {
 		if rr, ok := errors.AsType[*configreload.RestartRequiredError](compileErr); ok {
 			out = restartRequiredOutcome(&res, configreload.StageCompile, rr)
@@ -309,18 +322,11 @@ func (r *attemptRunner) Run(ctx context.Context, in attemptInput) (out attemptOu
 	}
 
 	if r.isShuttingDown() || ctx.Err() != nil {
-		closeOwnedPlane(&plane)
 		out = cancelOut()
 		return out
 	}
 
 	_, endStage = r.beginStage(ctx, configreload.StagePrepare)
-	label := string(in.Trigger.Kind)
-	if label == "" {
-		label = "reload"
-	}
-	gen = r.mgr.PrepareRequestPlane(label, plane)
-	plane = nil // ownership transferred to gen
 	gen.SetMetaHints(MetaHints{
 		PublicFingerprint: eff.Identity.PublicFingerprint,
 		TriggerKind:       string(in.Trigger.Kind),
@@ -329,7 +335,6 @@ func (r *attemptRunner) Run(ctx context.Context, in attemptInput) (out attemptOu
 	endStage("ok")
 
 	if r.isShuttingDown() {
-		discardOwnedGeneration(&gen)
 		out = cancelOut()
 		return out
 	}
@@ -353,7 +358,6 @@ func (r *attemptRunner) Run(ctx context.Context, in attemptInput) (out attemptOu
 		pendingSourceOwner = nil
 		postPublish.run()
 	}
-	gen = nil // Manager owns cleanup either way
 	if publishErr != nil {
 		switch {
 		case errors.Is(publishErr, ErrRetentionBlocked):
@@ -405,38 +409,6 @@ func (r *attemptRunner) observeSourceCleanupFailure() {
 	r.observer.ObserveLifecycle(context.Background(), "cleanup", string(LifecycleOutcomeCleanupFailed), 0)
 }
 
-func closeOwnedPlane(owned *PublishedRequestPlane) {
-	if owned == nil {
-		return
-	}
-	p := *owned
-	*owned = nil
-	if p == nil {
-		return
-	}
-	defer recoverPanic("plane close")
-	_ = p.Close()
-}
-
-func discardOwnedGeneration(owned **Generation) {
-	if owned == nil {
-		return
-	}
-	g := *owned
-	*owned = nil
-	if g == nil {
-		return
-	}
-	defer recoverPanic("generation discard")
-	_ = g.Discard()
-}
-
-func recoverPanic(_ string) {
-	if recovered := recover(); recovered != nil {
-		_ = configreload.SanitizePanicValue(recovered)
-	}
-}
-
 func (r *attemptRunner) collectLiveFactoryKinds() map[string]int {
 	if r == nil || r.mgr == nil {
 		return nil
@@ -473,8 +445,7 @@ var errCompilePanic = errors.New("runtimehost: candidate compile panic")
 func (r *attemptRunner) compileIsolated(ctx context.Context, cfg *config.Config, liveKinds map[string]int) (plane PublishedRequestPlane, err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			plane = nil
-			err = fmt.Errorf("%w: %s", errCompilePanic, configreload.SanitizePanicValue(recovered))
+			err = errors.Join(errCompilePanic, safety.Capture(safety.BoundaryWorker, "compile_candidate", recovered))
 		}
 	}()
 	return r.compile.Compile(ctx, cfg, liveKinds)

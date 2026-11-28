@@ -123,7 +123,7 @@ func (s *Service) PublishVersionWithCommit(ctx context.Context, next Reader, ver
 	return s.publish(ctx, next, version, true, commit)
 }
 
-func (s *Service) publish(ctx context.Context, next Reader, version string, recordVersion bool, commit func() error) error {
+func (s *Service) publish(ctx context.Context, next Reader, version string, recordVersion bool, commit func() error) (err error) {
 	if s == nil || next == nil {
 		return fmt.Errorf("geoip: nil service or reader")
 	}
@@ -147,12 +147,19 @@ func (s *Service) publish(ctx context.Context, next Reader, version string, reco
 	// this lease before touching readers. Add is therefore ordered against Wait.
 	s.publicationWG.Add(1)
 	defer s.publicationWG.Done()
-	// Keep lifecycleMu held across the durable commit and the short swap. Close
-	// cannot establish closed state between the admission check and publication.
+	// Keep the lifecycle fence through commit and swap. Release an unpublished
+	// candidate or retire the previous reader outside the lock, within the lease.
+	var old Reader
+	defer func() {
+		s.lifecycleMu.Unlock()
+		if next != nil {
+			_ = next.Close()
+		} else if old != nil {
+			err = old.Close()
+		}
+	}()
 	if commit != nil {
 		if err := commit(); err != nil {
-			_ = next.Close()
-			s.lifecycleMu.Unlock()
 			return err
 		}
 	}
@@ -160,17 +167,13 @@ func (s *Service) publish(ctx context.Context, next Reader, version string, reco
 	// Only the reader lock protects active-reader lookup/retirement. No I/O is
 	// performed in this critical section.
 	s.readerMu.Lock()
-	old := s.active
-	s.active = next
+	old, s.active = s.active, next
+	next = nil
 	if recordVersion {
 		s.version = strings.TrimSpace(version)
 		s.updatedAt = time.Now().UTC()
 	}
 	s.readerMu.Unlock()
-	s.lifecycleMu.Unlock()
-	if old != nil {
-		return old.Close()
-	}
 	return nil
 }
 

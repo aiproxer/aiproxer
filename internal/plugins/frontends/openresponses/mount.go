@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/core/diag"
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/frontendpipe"
 	proto "github.com/aiproxer/aiproxer/internal/plugins/protocols/openresponses"
 	httpcontract "github.com/aiproxer/aiproxer/internal/stdhttp/contract"
@@ -53,6 +54,9 @@ func RouteClaimsForOwner(cfg Config, ownerID string) ([]httpcontract.RouteClaim,
 		claims = filtered
 	}
 
+	for i := range claims {
+		claims[i].ServePattern = claims[i].Method + " " + claims[i].Path
+	}
 	return claims, nil
 }
 
@@ -174,11 +178,18 @@ func Mount(mux *http.ServeMux, opts aipsdk.FrontendMountOptions) error {
 		activeClose = opts.ContinuationWiring.Close
 	}
 	if activeClose != nil {
+		log := diag.LoggerOrDefault(opts.Log)
+		closeWiring := func() {
+			err := safety.Call(safety.BoundaryWorker, "openresponses_continuation_close", activeClose)
+			if pe, ok := err.(*safety.PanicError); ok {
+				safety.LogPanic(context.Background(), log, "continuation wiring close panicked", pe)
+			}
+		}
 		if opts.GenerationContext == nil {
-			_ = activeClose()
+			closeWiring()
 			return fmt.Errorf("openresponses: continuation wiring requires generation context for lifecycle ownership")
 		}
-		_ = context.AfterFunc(opts.GenerationContext, func() { _ = activeClose() })
+		_ = context.AfterFunc(opts.GenerationContext, closeWiring)
 	}
 	var lpCfg frontendpipe.LargePayloadConfig
 	if c, ok := opts.LargePayload.(frontendpipe.LargePayloadConfig); ok {
@@ -207,36 +218,36 @@ func Mount(mux *http.ServeMux, opts aipsdk.FrontendMountOptions) error {
 	})
 
 	if mux != nil {
-		createPath := cfg.BasePath + "/responses"
-		compactPath := cfg.BasePath + "/responses/compact"
-
-		mux.Handle("POST "+createPath, handler)
-		mux.Handle("POST "+compactPath, handler)
-		if cfg.WebSocket.IsEnabled() {
-			wsPath := cfg.BasePath + "/responses"
-			wsHandler := NewWebSocketHandler(WebSocketHandlerConfig{
-				Config: cfg,
-				Runner: NewSessionRunner(SessionRunnerConfig{
-					Executor:             opts.Exec,
-					DefaultRouteSelector: opts.DefaultRoute,
-					RoutePrefixes:        opts.RoutePrefixes,
-					MaxMessageBytes:      opts.MaxRequestBodyBytes,
-					ProtocolLimits:       proto.DefaultLimits(),
-				}),
-				// The generation context is the runtime-owned shutdown signal:
-				// every session of this handler observes it and closes exactly once
-				// when the generation quiesces during reload or server shutdown.
-				ShutdownCtx:           opts.GenerationContext,
-				MaxMessageBytes:       opts.MaxRequestBodyBytes,
-				Authorizer:            opts.Authorizer,
-				RequireAuthentication: !opts.AllowUnauthenticated,
-				AllowUnauthenticated:  opts.AllowUnauthenticated,
-			})
-			mux.Handle("GET "+wsPath, wsHandler)
+		var wsHandler http.Handler
+		for _, claim := range claims {
+			if claim.Kind == RouteOperationWebSocket {
+				if wsHandler == nil {
+					wsHandler = NewWebSocketHandler(WebSocketHandlerConfig{
+						Config: cfg,
+						Runner: NewSessionRunner(SessionRunnerConfig{
+							Executor:             opts.Exec,
+							DefaultRouteSelector: opts.DefaultRoute,
+							RoutePrefixes:        opts.RoutePrefixes,
+							MaxMessageBytes:      opts.MaxRequestBodyBytes,
+							ProtocolLimits:       proto.DefaultLimits(),
+						}),
+						// The generation context is the runtime-owned shutdown signal:
+						// every session of this handler observes it and closes exactly once
+						// when the generation quiesces during reload or server shutdown.
+						ShutdownCtx:           opts.GenerationContext,
+						MaxMessageBytes:       opts.MaxRequestBodyBytes,
+						Authorizer:            opts.Authorizer,
+						RequireAuthentication: !opts.AllowUnauthenticated,
+						AllowUnauthenticated:  opts.AllowUnauthenticated,
+					})
+				}
+				mux.Handle(claim.ServePattern, wsHandler)
+				continue
+			}
+			mux.Handle(claim.ServePattern, handler)
 		}
 	}
 
-	_ = claims
 	return nil
 }
 

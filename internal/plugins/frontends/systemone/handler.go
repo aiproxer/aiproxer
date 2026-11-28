@@ -25,6 +25,7 @@ func handlerSpec(opts aipsdk.FrontendMountOptions, cfg Config) *frontendpipe.Spe
 		MatchPath: func(path string) (frontendpipe.PathMatch, bool) {
 			return frontendpipe.PathMatch{}, path == "/v1/systemone"
 		},
+		RouteFromBodyModel: true,
 		ResolveBodyRoute: func(body []byte, _ frontendpipe.PathMatch) routing.ResolvedRoute {
 			// Route only from the body model/operator default, not client headers.
 			// Runs under decode admission; authoritative even when empty.

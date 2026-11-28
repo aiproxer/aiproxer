@@ -18,6 +18,7 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/core/diag"
 	"github.com/aiproxer/aiproxer/internal/core/largebody"
+	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/infra/httpclient"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/credpool"
@@ -62,11 +63,9 @@ type lane1TestAssessorExecutor struct {
 	mu                sync.Mutex
 	assessCalls       atomic.Int64
 	executeLargeCalls atomic.Int64
-	canceledALegs     []string
 	assessFunc        func(ctx context.Context, proof largebody.Proof) (largebody.Assessment, error)
 	executeLargeFunc  func(ctx context.Context, accepted largebody.Assessment, src largebody.Source) (largebody.ExecutionResult, error)
 	canonicalExecFunc func(ctx context.Context, call *aipapi.Call) (aipapi.EventStream, error)
-	cancelALegFunc    func(ctx context.Context, req aipapi.ALegCancelRequest) error
 	wallClock         func() time.Time
 }
 
@@ -118,14 +117,7 @@ func (e *lane1TestAssessorExecutor) Execute(ctx context.Context, call *aipapi.Ca
 	}), nil
 }
 
-func (e *lane1TestAssessorExecutor) CancelALeg(ctx context.Context, req aipapi.ALegCancelRequest) error {
-	e.mu.Lock()
-	e.canceledALegs = append(e.canceledALegs, req.ALegID)
-	fn := e.cancelALegFunc
-	e.mu.Unlock()
-	if fn != nil {
-		return fn(ctx, req)
-	}
+func (e *lane1TestAssessorExecutor) CancelALeg(context.Context, aipapi.ALegCancelRequest) error {
 	return nil
 }
 
@@ -886,24 +878,28 @@ func TestLane1E2E_StableRequestAndResponseIdentity(t *testing.T) {
 func TestLane1E2E_CancellationByReturnedID(t *testing.T) {
 	t.Parallel()
 
-	targetALegID := "aleg_lane1_cancel_007"
+	const targetALegID = "aleg_lane1_cancel_007"
+	const sessionID = "sess_cancel_1"
+	backend := newHTTPBlockingBLeg()
+	cancelRequests := make(chan struct{}, 1)
 	exec := &lane1TestAssessorExecutor{
-		executeLargeFunc: func(ctx context.Context, accepted largebody.Assessment, src largebody.Source) (largebody.ExecutionResult, error) {
+		executeLargeFunc: func(ctx context.Context, _ largebody.Assessment, _ largebody.Source) (largebody.ExecutionResult, error) {
+			_, capture := leglifecycle.TakeTurnCancellation(ctx)
+			capture.Bind(func(context.Context) error {
+				cancelRequests <- struct{}{}
+				return backend.Close()
+			})
 			return largebody.ExecutionResult{
-				Stream: aipapi.NewFixedEventStream([]aipapi.Event{
-					{Kind: aipapi.EventResponseStarted},
-					{Kind: aipapi.EventMessageStarted},
-					{Kind: aipapi.EventTextDelta, Delta: "cancel test"},
-					{Kind: aipapi.EventResponseFinished},
-				}),
+				Stream: backend,
 				Session: largebody.SessionResponseCarrier{
-					AuthoritativeSessionID: "sess_cancel_1",
+					AuthoritativeSessionID: sessionID,
 					ALegID:                 targetALegID,
 				},
 				Facts: largebody.ResponseFacts{
 					ALegID:         targetALegID,
-					SessionID:      "sess_cancel_1",
+					SessionID:      sessionID,
 					EffectiveModel: "gpt-4o",
+					Delivery:       aipapi.DeliveryModeStreaming,
 				},
 			}, nil
 		},
@@ -911,67 +907,31 @@ func TestLane1E2E_CancellationByReturnedID(t *testing.T) {
 	h := &openairesponses.Handler{
 		Exec:                 exec,
 		DefaultRouteSelector: testDefaultRouteSelector,
-		RoutePrefixes:        routeselect.NewPrefixSet([]string{"test-backend"}),
+		LargePayload:         frontendpipe.LargePayloadConfig{Enabled: true, ThresholdBytes: 20},
 	}
-	spec := h.Spec()
-	spec.LargePayload = frontendpipe.LargePayloadConfig{
-		Enabled:        true,
-		ThresholdBytes: 20,
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	client := &http.Client{Timeout: 10 * time.Second}
+	created, stream, _ := openCancelTestResponse(t, client, srv.URL, "cancel a retained-wire streaming response", nil)
+	id := created.ID
+	if got := exec.executeLargeCalls.Load(); got != 1 {
+		t.Fatalf("retained wire executions = %d, want 1", got)
 	}
-	spec.WireWriteNonStream = func(ctx context.Context, w http.ResponseWriter, rc frontendpipe.ResponseContext, es aipapi.EventStream) error {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		return json.NewEncoder(w).Encode(map[string]any{
-			"id":     rc.OpenAIResponseID(),
-			"status": "completed",
-		})
+	assertOpaqueInteractiveID(t, id, targetALegID, sessionID)
+	body, status := cancelTestResponse(t, client, srv.URL, id, "owner", nil)
+	if status != http.StatusOK || !bytes.Contains(body, []byte(`"status":"cancelled"`)) {
+		t.Fatalf("cancel status=%d body=%s", status, body)
 	}
-
-	// 1. Send create request to obtain carrier-bound response ID
-	payload := buildLane1WireReq("test-backend:gpt-4o", "cancel test message", false)
-	req := httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(payload))
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-
-	h.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("create request failed: %d: %s", rec.Code, rec.Body.String())
+	select {
+	case <-cancelRequests:
+	default:
+		t.Fatal("no cancellation reached the retained execution")
 	}
-	var createdResp map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &createdResp); err != nil {
-		t.Fatalf("unmarshal create response: %v", err)
+	if _, err := io.Copy(io.Discard, stream); err != nil {
+		t.Fatal(err)
 	}
-	rid, _ := createdResp["id"].(string)
-	if !strings.HasPrefix(rid, "resp_aip_") {
-		t.Fatalf("expected carrier-bound response ID starting with resp_aip_, got %q", rid)
-	}
-
-	// 2. Cancel using the returned carrier-bound response ID
-	cancelReq := httptest.NewRequest(http.MethodPost, "/v1/responses/"+rid+"/cancel", nil)
-	cancelRec := httptest.NewRecorder()
-
-	h.ServeHTTP(cancelRec, cancelReq)
-
-	if cancelRec.Code != http.StatusOK {
-		t.Fatalf("cancel request failed: %d: %s", cancelRec.Code, cancelRec.Body.String())
-	}
-
-	exec.mu.Lock()
-	canceled := exec.canceledALegs
-	exec.mu.Unlock()
-	if len(canceled) != 1 || canceled[0] != targetALegID {
-		t.Fatalf("expected CancelALeg called with %q, got %v", targetALegID, canceled)
-	}
-
-	// 3. Invalid/unbound response ID returns 400
-	badCancelReq := httptest.NewRequest(http.MethodPost, "/v1/responses/invalid_carrier/cancel", nil)
-	badCancelRec := httptest.NewRecorder()
-
-	h.ServeHTTP(badCancelRec, badCancelReq)
-
-	if badCancelRec.Code != http.StatusBadRequest {
-		t.Fatalf("expected HTTP 400 on invalid cancel carrier, got %d: %s", badCancelRec.Code, badCancelRec.Body.String())
+	if body, status := cancelTestResponse(t, client, srv.URL, id, "owner", nil); status != http.StatusNotFound {
+		t.Fatalf("retired response cancel status=%d body=%s", status, body)
 	}
 }
 

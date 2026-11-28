@@ -201,7 +201,7 @@ function Run-Parity {
             Run-NestedGoTest "parity-cursorcliacp-plugin:connectors/cursorcliacp:test" "connectors/cursorcliacp" (@($goTestFlags) + @("-run", "TestParity_|TestDescribe_"))
         }
         "parity-cli-acp-plugins" {
-            foreach ($module in @("connectors/geminicliacp", "connectors/agycliacp", "connectors/cursorcliacp", "connectors/claudeagentacp")) {
+            foreach ($module in @("connectors/geminicliacp", "connectors/codebuddycliacp", "connectors/agycliacp", "connectors/cursorcliacp", "connectors/claudeagentacp")) {
                 Run-NestedGoTest "parity-cli-acp-plugins:$module:test" $module (@($goTestFlags) + @("-run", "TestParity_|TestDescribe_"))
             }
         }

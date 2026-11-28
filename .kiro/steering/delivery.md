@@ -47,6 +47,19 @@ and consider reducing redundant proof or splitting the slice; preserve needed co
 
 Test policy lives in `testing.md` (Test Proportionality). In short: tests prove the shipped behaviour; testing is never a requirement or a standalone task; new architecture checks extend existing generic rules.
 
+## Local CI Runs
+
+Use focused verification by default. A full `make local-ci` run can take about
+20 minutes on the shared development host. Reserve it for a concrete question
+that focused checks cannot answer, such as a suspected regression across
+multiple CI workflows.
+
+Ask the maintainer for explicit authorization before starting the run. Include
+the revision, what the run would resolve, why focused checks are insufficient,
+and the estimated runtime. Start only when existing or new authorization covers
+that run. Apply the same criteria before rerunning after a base or head update.
+An Actions outage or movement on `main` alone does not justify a full run.
+
 ## Completion And Evidence Ownership
 
 Completion accounts for every objective in the approved scope, including older

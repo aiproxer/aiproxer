@@ -65,7 +65,7 @@ func TestBackendProvisioning_CaptureAggregateBoundsAndMissingExecution(t *testin
 
 func TestBackendProvisioning_FactoryConstructionCannotMisdeliverFrozenInputs(t *testing.T) {
 	_, _, exports := provisioningFixture(t)
-	_, err := buildDiscoveredBackend(nil, exports[0], "otherkind", "agent", yaml.Node{}, nil, backendplugin.RuntimePolicy{}, execbackend.ConnectorEconomicEvidenceDegrade, new(atomic.Uint64), backendProvisioningInput{FactoryKind: "agentkind"}, nil)
+	_, err := buildDiscoveredBackend(t.Context(), nil, exports[0], "otherkind", "agent", yaml.Node{}, nil, backendplugin.RuntimePolicy{}, execbackend.ConnectorEconomicEvidenceDegrade, new(atomic.Uint64), backendProvisioningInput{FactoryKind: "agentkind"}, nil)
 	if err == nil || !strings.Contains(err.Error(), "factory binding mismatch") {
 		t.Fatalf("wrong factory reached activation: %v", err)
 	}

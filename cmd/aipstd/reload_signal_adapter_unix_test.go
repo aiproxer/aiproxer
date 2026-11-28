@@ -463,3 +463,39 @@ func newAdapterTestCoordinator(t *testing.T, src runtimehost.StableConfigSource,
 	}
 	return c
 }
+
+type reloadSinkFunc func(context.Context, sdkreload.Trigger) sdkreload.Result
+
+func (f reloadSinkFunc) Reload(ctx context.Context, trigger sdkreload.Trigger) sdkreload.Result {
+	return f(ctx, trigger)
+}
+
+func TestSignalReload_PanickingSinkKeepsWorkerAlive(t *testing.T) {
+	withExclusiveSIGHUP(t)
+	first := make(chan struct{})
+	second := make(chan struct{})
+	adapter := NewSIGHUPAdapter(reloadSinkFunc(func(context.Context, sdkreload.Trigger) sdkreload.Result {
+		select {
+		case <-first:
+			close(second)
+			return sdkreload.Result{}
+		default:
+			close(first)
+			panic("reload sink fault")
+		}
+	}))
+	if err := adapter.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(adapter.Stop)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	for _, delivered := range []<-chan struct{}{first, second} {
+		adapter.sigCh <- syscall.SIGHUP
+		select {
+		case <-delivered:
+		case <-ctx.Done():
+			t.Fatal("SIGHUP worker did not deliver the trigger")
+		}
+	}
+}

@@ -25,15 +25,17 @@ func Prepare(ctx context.Context, in Input) (Prepared, error) {
 	}
 
 	start := 0
-	existing := cloneEntries(in.Existing.Entries)
-	if previous.ItemCount > 0 && previous.ItemCount <= len(items) && previous.Digest != "" && digestItems(items[:previous.ItemCount]) == previous.Digest && len(in.Existing.Entries) > 0 {
-		start = previous.ItemCount
-	} else if previous.ItemCount == len(items) && previous.Digest != "" && digestItems(items) == previous.Digest && len(in.Existing.Entries) > 0 {
-		start = len(items)
-	} else if previous.ItemCount > 0 || len(in.Existing.Entries) > 0 {
-		// A missing or changed source prefix cannot safely be merged with the
-		// existing window; rebuild from the canonical call.
-		existing = nil
+	var existing []Entry
+	var digest string
+	prefixLen := previous.ItemCount
+	canVerifyPrefix := prefixLen == len(items) || (prefixLen > 0 && prefixLen < len(items))
+	if len(in.Existing.Entries) > 0 && canVerifyPrefix && previous.Digest != "" &&
+		digestItems(items[:prefixLen]) == previous.Digest {
+		start = prefixLen
+		existing = cloneEntries(in.Existing.Entries)
+		if start == len(items) {
+			digest = previous.Digest
+		}
 	}
 
 	newEntries := make([]Entry, 0)
@@ -46,7 +48,11 @@ func Prepare(ctx context.Context, in Input) (Prepared, error) {
 	all := append(existing, newEntries...)
 	all = boundEntries(all, cfg)
 
-	w := HighWatermark{ItemCount: len(items), Digest: digestItems(items)}
+	if digest == "" {
+		// Suffix callbacks can change item data through aliases.
+		digest = digestItems(items)
+	}
+	w := HighWatermark{ItemCount: len(items), Digest: digest}
 	for i := range all {
 		all[i].New = all[i].New && all[i].ItemIndex >= start
 	}

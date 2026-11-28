@@ -12,7 +12,14 @@ func (sm *StateMachine) ProcessCanonicalEvent(ev aipapi.Event) (events []StreamE
 		if err != nil {
 			sm.restoreSnapshot(snap)
 		}
-		sm.tx = nil
+		sm.txActive = false
+		if sm.state == StateTerminal {
+			// The response is settled: drop the journal so its checkpoint
+			// capacity does not outlive the turn.
+			sm.tx = nil
+		} else {
+			snap.reset()
+		}
 	}()
 
 	if sm.state == StateTerminal {

@@ -2,10 +2,17 @@ package runtime
 
 import (
 	"context"
+	"errors"
+	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/aiproxer/aiproxer/internal/core/authoritycoord"
+	"github.com/aiproxer/aiproxer/internal/core/diag"
+	"github.com/aiproxer/aiproxer/internal/core/safety"
+	terminalworkapp "github.com/aiproxer/aiproxer/internal/core/terminalwork/app"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/authority"
 )
 
@@ -129,152 +136,349 @@ func (e *Executor) startLeaseHeartbeat(parent context.Context, st *requestAuthor
 	}
 
 	hb := newLeaseHeartbeat()
-	st.heartbeat = hb
-	reqID := st.RequestID
-	setID := st.LeaseSetID
-	cleanupTimeout := e.leaseCleanupTimeout(st)
+	cfg := leaseHeartbeatRenewConfig{
+		coord:           coord,
+		requestID:       st.RequestID,
+		setID:           st.LeaseSetID,
+		cleanupTimeout:  e.leaseCleanupTimeout(st),
+		defaultTTL:      defaultTTL,
+		defaultRenew:    defaultRenewBefore,
+		defaultBehavior: defaultFB,
+	}
+	// Attach only after every fallible setup step, so a setup panic cannot leave
+	// a heartbeat handle whose worker was never started (Stop would block forever).
+	st.attachLeaseHeartbeat(hb)
+	go e.runLeaseHeartbeat(parent, st, hb, cfg, targets, st.LeaseGeneration)
+}
 
-	go func() {
-		defer close(hb.doneCh)
-		live := append([]leaseRenewTarget(nil), targets...)
-		setGen := st.LeaseGeneration
+type leaseHeartbeatRenewConfig struct {
+	coord           *authoritycoord.RequestCoordinator
+	requestID       string
+	setID           string
+	cleanupTimeout  time.Duration
+	defaultTTL      time.Duration
+	defaultRenew    time.Duration
+	defaultBehavior authority.FailureBehavior
+}
+
+// runLeaseHeartbeat keeps the last published renewal state across retries of
+// the worker loop, including failures outside the guarded renewal tick.
+func (e *Executor) runLeaseHeartbeat(parent context.Context, st *requestAuthorityState, hb *leaseHeartbeat, cfg leaseHeartbeatRenewConfig, targets []leaseRenewTarget, setGen int64) {
+	defer close(hb.doneCh)
+	live := append([]leaseRenewTarget(nil), targets...)
+	noProgress := false
+	var parentDone <-chan struct{}
+	run := func() error {
+		parentDone = parent.Done()
 		for {
-			wait := nextRenewWait(live)
-			timer := time.NewTimer(wait)
-			select {
-			case <-hb.stopCh:
-				timer.Stop()
-				return
-			case <-parent.Done():
-				timer.Stop()
-				return
-			case <-timer.C:
+			deadline := nextRenewDeadline(live)
+			wait := max(time.Until(deadline), 0)
+			if noProgress && wait == 0 {
+				wait = noProgressRenewWait(live)
 			}
-			select {
-			case <-hb.stopCh:
-				return
-			default:
+			if !waitLeaseHeartbeat(hb.stopCh, parentDone, wait) {
+				return nil
 			}
 
-			failClosed := false
-			anyFailOpenRetry := false
-			rctx, cancel := context.WithTimeout(context.WithoutCancel(parent), cleanupTimeout)
-			if setID != "" {
-				primary := live[0]
-				ttl := primary.TTL
-				if ttl <= 0 {
-					ttl = defaultTTL
-				}
-				rb := primary.RenewBefore
-				if rb <= 0 {
-					rb = defaultRenewBefore
-				}
-				dec, err := coord.RenewLease(rctx, authority.LeaseRenew{
-					SetID:              setID,
-					LeaseID:            st.LeaseID,
-					RequestID:          reqID,
-					ExpectedGeneration: setGen,
-					TTL:                ttl,
-					RenewBefore:        rb,
-				})
-				cancel()
-				behavior := primary.FailureBehavior
-				if behavior == "" {
-					behavior = defaultFB
-				}
-				if err != nil || dec.Kind != authority.LeaseAllow {
-					hb.degraded.Store(true)
-					if behavior == authority.FailureFailClosed {
-						failClosed = true
-					} else {
-						anyFailOpenRetry = true
-					}
-				} else {
-					if dec.Generation > 0 {
-						setGen = dec.Generation
-						st.LeaseGeneration = dec.Generation
-					}
-					if !dec.ExpiresAt.IsZero() {
-						st.LeaseExpiresAt = dec.ExpiresAt
-						for i := range live {
-							live[i].ExpiresAt = dec.ExpiresAt
-							live[i].Generation = setGen
-						}
-					}
-					st.LeaseTargets = append([]leaseRenewTarget(nil), live...)
-				}
-			} else {
-				tickOK := true
-				pending := append([]leaseRenewTarget(nil), live...)
-				for i := range pending {
-					src := live[i]
-					t := &pending[i]
-					dec, err := coord.RenewLease(rctx, authority.LeaseRenew{
-						LeaseID:            src.LeaseID,
-						RequestID:          reqID,
-						ExpectedGeneration: src.Generation,
-						TTL:                src.TTL,
-						RuleID:             src.RuleID,
-					})
-					behavior := src.FailureBehavior
-					if behavior == "" {
-						behavior = defaultFB
-					}
-					if err != nil || dec.Kind != authority.LeaseAllow {
-						tickOK = false
-						hb.degraded.Store(true)
-						if behavior == authority.FailureFailClosed {
-							failClosed = true
-						} else {
-							anyFailOpenRetry = true
-						}
-						continue
-					}
-					if dec.Generation > 0 {
-						t.Generation = dec.Generation
-					}
-					if !dec.ExpiresAt.IsZero() {
-						t.ExpiresAt = dec.ExpiresAt
-					}
-				}
-				cancel()
-				if tickOK {
-					live = pending
-					if primary := findTarget(live, st.LeaseID); primary != nil {
-						st.LeaseGeneration = primary.Generation
-						st.LeaseExpiresAt = primary.ExpiresAt
-					} else if len(live) > 0 {
-						st.LeaseGeneration = live[0].Generation
-						st.LeaseExpiresAt = live[0].ExpiresAt
-					}
-					st.LeaseTargets = append([]leaseRenewTarget(nil), live...)
-				}
+			tick := renewLeaseHeartbeatTick(parent, leaseHeartbeatTickInput{
+				coord:           cfg.coord,
+				st:              st,
+				requestID:       cfg.requestID,
+				setID:           cfg.setID,
+				cleanupTimeout:  cfg.cleanupTimeout,
+				defaultTTL:      cfg.defaultTTL,
+				defaultRenew:    cfg.defaultRenew,
+				defaultBehavior: cfg.defaultBehavior,
+				live:            live,
+				setGen:          setGen,
+			})
+			if tick.degraded {
+				hb.degraded.Store(true)
 			}
-			if failClosed {
-				if err := e.markLeaseSetUncertain(parent, st); err != nil {
-					st.LeaseSetUncertainErr = err
-				}
-				_ = e.acceptLeaseSetReleaseIntent(parent, st, "renew_fail_closed")
-				if st.cancelRequest != nil {
-					st.cancelRequest()
-				}
-				return
+			if tick.panicErr != nil {
+				e.reportLeaseHeartbeatFailure(parent, st, tick.panicErr)
 			}
-			if anyFailOpenRetry {
-				retryWait := minFailOpenRetry(live, defaultRenewBefore)
-				retry := time.NewTimer(retryWait)
-				select {
-				case <-hb.stopCh:
-					retry.Stop()
-					return
-				case <-parent.Done():
-					retry.Stop()
-					return
-				case <-retry.C:
-				}
+			if tick.failClosed {
+				e.failClosedRetireLeaseSet(parent, st)
+				return nil
+			}
+			live = tick.live
+			setGen = tick.setGen
+			noProgress = !tick.failOpen && !nextRenewDeadline(live).After(deadline)
+			if tick.failOpen && !waitLeaseHeartbeat(hb.stopCh, parentDone, minFailOpenRetry(live, cfg.defaultRenew)) {
+				return nil
+			}
+		}
+	}
+
+	for {
+		select {
+		case <-hb.stopCh:
+			return
+		default:
+		}
+		err := safety.Call(safety.BoundaryWorker, "lease_heartbeat_worker", run)
+		if err == nil {
+			return
+		}
+		hb.degraded.Store(true)
+		e.reportLeaseHeartbeatFailure(parent, st, err)
+		if leaseRenewTargetsRequireFailClosed(live, cfg.setID, cfg.defaultBehavior) {
+			e.failClosedRetireLeaseSet(parent, st)
+			return
+		}
+		// If Done itself panicked, a nil parentDone lets Stop interrupt
+		// backoff. The next guarded run resolves Done again before renewal.
+		if !waitLeaseHeartbeat(hb.stopCh, parentDone, minFailOpenRetry(live, cfg.defaultRenew)) {
+			return
+		}
+	}
+}
+
+// waitLeaseHeartbeat checks shutdown again after a timer fires, since select
+// may pick the timer when stop or cancellation is also ready.
+func waitLeaseHeartbeat(stop, done <-chan struct{}, wait time.Duration) bool {
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-stop:
+		return false
+	case <-done:
+		return false
+	case <-timer.C:
+	}
+	select {
+	case <-stop:
+		return false
+	case <-done:
+		return false
+	default:
+		return true
+	}
+}
+
+const leaseRenewFailClosedReason = "renew_fail_closed"
+
+// failClosedRetireLeaseSet terminalizes a heartbeat whose renewal state is
+// unknown. Every step is its own panic boundary so one failure cannot skip
+// cancellation. It never releases the lease: release stays owned by the
+// existing terminal path, which sees the durable intent instead.
+func (e *Executor) failClosedRetireLeaseSet(parent context.Context, st *requestAuthorityState) {
+	if st == nil {
+		return
+	}
+	if err := safety.Call(safety.BoundaryWorker, "lease_heartbeat_mark_uncertain", func() error {
+		return e.markLeaseSetUncertain(parent, st)
+	}); err != nil {
+		st.recordLeaseSetUncertainErr(err)
+		e.reportLeaseHeartbeatFailure(parent, st, err)
+	}
+	if err := safety.Call(safety.BoundaryWorker, "lease_heartbeat_accept_release_intent", func() error {
+		return e.acceptLeaseSetReleaseIntent(parent, st, leaseRenewFailClosedReason)
+	}); err != nil {
+		st.recordLeaseSetReleaseAcceptErr(err)
+		e.reportLeaseHeartbeatFailure(parent, st, err)
+	}
+	err := safety.Call(safety.BoundaryWorker, "lease_heartbeat_cancel_request", func() error {
+		if st.cancelRequest != nil {
+			st.cancelRequest()
+		}
+		return nil
+	})
+	e.reportLeaseHeartbeatFailure(parent, st, err)
+}
+
+func (e *Executor) reportLeaseHeartbeatFailure(ctx context.Context, st *requestAuthorityState, err error) {
+	if e == nil || e.Log == nil || err == nil {
+		return
+	}
+	callID := ""
+	if st != nil {
+		callID = strings.TrimSpace(st.TraceID)
+		if callID == "" {
+			callID = strings.TrimSpace(st.RequestID)
+		}
+	}
+	_ = safety.Call(safety.BoundaryWorker, "lease_heartbeat_panic_log", func() error {
+		opts := diag.AttrOpts{CallID: callID}
+		if pe, ok := errors.AsType[*safety.PanicError](err); ok {
+			attrs := diag.IsolatedCrashAttrs(ctx, pe, diag.CrashAttrOpts{AttrOpts: opts})
+			e.Log.LogAttrs(ctx, slog.LevelError, "executor: isolated panic in request lease heartbeat", diag.AppendIsolatedCrashStack(attrs, pe)...)
+		} else if errors.Is(err, terminalworkapp.ErrAppendRecoveryFull) {
+			e.Log.LogAttrs(ctx, slog.LevelWarn, "executor: lease heartbeat release intent skipped because recovery queue is full", diag.Attrs(ctx, opts)...)
+		}
+		return nil
+	})
+}
+
+// leaseRenewTargetsRequireFailClosed applies the configured renewal policy to
+// an unknown outcome: a lease set uses its primary target's policy, a
+// multi-lease tick is fail-closed when any member requires it.
+func leaseRenewTargetsRequireFailClosed(targets []leaseRenewTarget, setID string, defaultBehavior authority.FailureBehavior) bool {
+	if setID != "" && len(targets) > 0 {
+		behavior := targets[0].FailureBehavior
+		if behavior == "" {
+			behavior = defaultBehavior
+		}
+		return behavior == authority.FailureFailClosed
+	}
+	for _, target := range targets {
+		behavior := target.FailureBehavior
+		if behavior == "" {
+			behavior = defaultBehavior
+		}
+		if behavior == authority.FailureFailClosed {
+			return true
+		}
+	}
+	return defaultBehavior == authority.FailureFailClosed
+}
+
+type leaseHeartbeatTickInput struct {
+	coord           *authoritycoord.RequestCoordinator
+	st              *requestAuthorityState
+	requestID       string
+	setID           string
+	cleanupTimeout  time.Duration
+	defaultTTL      time.Duration
+	defaultRenew    time.Duration
+	defaultBehavior authority.FailureBehavior
+	live            []leaseRenewTarget
+	setGen          int64
+}
+
+type leaseHeartbeatTick struct {
+	live       []leaseRenewTarget
+	setGen     int64
+	degraded   bool
+	failClosed bool
+	failOpen   bool
+	panicErr   *safety.PanicError
+}
+
+// renewLeaseHeartbeatTick is one guarded renewal unit. An unexpected panic is
+// classified by the configured renewal policy and leaves the last known-good
+// targets and generation untouched, so a successful renewal is never
+// published speculatively and nothing is released.
+func renewLeaseHeartbeatTick(parent context.Context, input leaseHeartbeatTickInput) (result leaseHeartbeatTick) {
+	result.live = input.live
+	result.setGen = input.setGen
+	defer func() {
+		if value := recover(); value != nil {
+			required := leaseRenewTargetsRequireFailClosed(input.live, input.setID, input.defaultBehavior)
+			result = leaseHeartbeatTick{
+				live:       input.live,
+				setGen:     input.setGen,
+				degraded:   true,
+				failClosed: required,
+				failOpen:   !required,
+				panicErr:   safety.Capture(safety.BoundaryWorker, "lease_heartbeat_renew", value),
 			}
 		}
 	}()
+
+	// The cleanup context is detached from the caller's cancellation so a
+	// terminal stop cannot abort a renewal whose outcome is already durable,
+	// and it is always cancelled on every return and panic path.
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(parent), input.cleanupTimeout)
+	defer cancel()
+
+	live := append([]leaseRenewTarget(nil), input.live...)
+	setGen := input.setGen
+	if input.setID != "" {
+		primary := live[0]
+		ttl := primary.TTL
+		if ttl <= 0 {
+			ttl = input.defaultTTL
+		}
+		renewBefore := primary.RenewBefore
+		if renewBefore <= 0 {
+			renewBefore = input.defaultRenew
+		}
+		dec, err := input.coord.RenewLease(rctx, authority.LeaseRenew{
+			SetID:              input.setID,
+			LeaseID:            input.st.LeaseID,
+			RequestID:          input.requestID,
+			ExpectedGeneration: setGen,
+			TTL:                ttl,
+			RenewBefore:        renewBefore,
+		})
+		behavior := primary.FailureBehavior
+		if behavior == "" {
+			behavior = input.defaultBehavior
+		}
+		if err != nil || dec.Kind != authority.LeaseAllow {
+			result.panicErr, _ = errors.AsType[*safety.PanicError](err)
+			result.degraded = true
+			result.failClosed = behavior == authority.FailureFailClosed
+			result.failOpen = !result.failClosed
+			return result
+		}
+		if dec.Generation > 0 {
+			setGen = dec.Generation
+			for i := range live {
+				live[i].Generation = setGen
+			}
+		}
+		if !dec.ExpiresAt.IsZero() {
+			for i := range live {
+				live[i].ExpiresAt = dec.ExpiresAt
+			}
+		}
+		input.st.publishLeaseRenewal(live, dec.Generation, dec.ExpiresAt)
+		result.live = live
+		result.setGen = setGen
+		return result
+	}
+
+	tickOK := true
+	pending := append([]leaseRenewTarget(nil), live...)
+	for i := range pending {
+		src := live[i]
+		target := &pending[i]
+		dec, err := input.coord.RenewLease(rctx, authority.LeaseRenew{
+			LeaseID:            src.LeaseID,
+			RequestID:          input.requestID,
+			ExpectedGeneration: src.Generation,
+			TTL:                src.TTL,
+			RuleID:             src.RuleID,
+		})
+		behavior := src.FailureBehavior
+		if behavior == "" {
+			behavior = input.defaultBehavior
+		}
+		if err != nil || dec.Kind != authority.LeaseAllow {
+			if result.panicErr == nil {
+				result.panicErr, _ = errors.AsType[*safety.PanicError](err)
+			}
+			tickOK = false
+			result.degraded = true
+			if behavior == authority.FailureFailClosed {
+				result.failClosed = true
+			} else {
+				result.failOpen = true
+			}
+			continue
+		}
+		if dec.Generation > 0 {
+			target.Generation = dec.Generation
+		}
+		if !dec.ExpiresAt.IsZero() {
+			target.ExpiresAt = dec.ExpiresAt
+		}
+	}
+	if !tickOK {
+		return result
+	}
+	live = pending
+	primary := live[0]
+	if target := findTarget(live, input.st.LeaseID); target != nil {
+		primary = *target
+	}
+	input.st.publishLeaseRenewal(live, primary.Generation, primary.ExpiresAt)
+	result.live = live
+	result.setGen = input.setGen
+	return result
 }
 
 func findTarget(targets []leaseRenewTarget, leaseID string) *leaseRenewTarget {
@@ -307,28 +511,38 @@ func minFailOpenRetry(targets []leaseRenewTarget, renewBefore time.Duration) tim
 	return retryWait
 }
 
-func nextRenewWait(targets []leaseRenewTarget) time.Duration {
-	var best time.Duration = -1
+func nextRenewDeadline(targets []leaseRenewTarget) time.Time {
+	var earliest time.Time
 	for _, t := range targets {
-		rb := t.RenewBefore
-		if rb <= 0 {
-			rb = 15 * time.Second
-		}
-		wait := max(time.Until(t.ExpiresAt.Add(-rb)), 0)
-		if best < 0 || wait < best {
-			best = wait
+		due := t.ExpiresAt.Add(-t.RenewBefore)
+		if earliest.IsZero() || due.Before(earliest) {
+			earliest = due
 		}
 	}
-	if best < 0 {
-		return 0
+	return earliest
+}
+
+// After a successful renewal that leaves the deadline overdue, retry halfway
+// to expiry, at most once per second. In the final second, wake at expiry so
+// the existing renewal-failure policy can observe an expired lease.
+func noProgressRenewWait(targets []leaseRenewTarget) time.Duration {
+	remaining := time.Until(targets[0].ExpiresAt)
+	for _, t := range targets[1:] {
+		remaining = min(remaining, time.Until(t.ExpiresAt))
 	}
-	return best
+	return max(0, min(remaining, max(remaining/2, time.Second)))
 }
 
 func (e *Executor) stopLeaseHeartbeat(st *requestAuthorityState) {
-	if st == nil || st.heartbeat == nil {
+	if st == nil {
 		return
 	}
-	st.heartbeat.Stop()
-	st.heartbeat = nil
+	hb := st.leaseHeartbeatHandle()
+	if hb == nil {
+		return
+	}
+	// Every concurrent stopper joins the same worker before clearing the
+	// handle, so terminal cleanup cannot release while renewal is still live.
+	hb.Stop()
+	st.clearLeaseHeartbeat(hb)
 }

@@ -191,6 +191,12 @@ func (p parentCoordinator) CommitCapsuleForJob(ctx context.Context, binding stri
 	return resultParentState(state, p.parent), nil
 }
 
+func (p parentCoordinator) ForgetIfCurrent(ctx context.Context, binding string, forget func()) {
+	if binding == p.parent.Binding {
+		p.port.ForgetIfCurrent(ctx, p.parent, forget)
+	}
+}
+
 func resultParentState(state ParentState, parent ParentBranch) resultmerge.ParentState {
 	return resultmerge.ParentState{
 		BranchBinding:            parent.Binding,

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiproxer/aiproxer/internal/core/billingport"
 	"github.com/aiproxer/aiproxer/internal/core/usageevidence"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	sdkterminal "github.com/aiproxer/aiproxer/pkg/aipsdk/terminal"
@@ -55,6 +56,8 @@ func TestTask51BillingClosureAppendFailurePreservesDiagnosticLevels(t *testing.T
 		level string
 	}{
 		{name: "replay conflict", err: usageevidence.ErrReplayConflict, level: "DEBUG"},
+		{name: "terminal unresolved wrapping replay", err: errors.Join(billingport.ErrTerminalEvidenceUnresolved, usageevidence.ErrReplayConflict), level: "WARN"},
+		{name: "terminal conflict wrapping replay", err: errors.Join(billingport.ErrTerminalEvidenceConflict, usageevidence.ErrReplayConflict), level: "WARN"},
 		{name: "ordinary failure", err: errors.New("spool unavailable"), level: "WARN"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

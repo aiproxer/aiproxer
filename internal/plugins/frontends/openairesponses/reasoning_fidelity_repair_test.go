@@ -301,7 +301,7 @@ func TestWriteNonStreamJSON_preservesCanonicalEmissionOrder(t *testing.T) {
 	}
 }
 
-func TestWriteNonStreamJSON_textReasoningText_oneMessageSlot(t *testing.T) {
+func TestWriteNonStreamJSON_textReasoningText_distinctMessageSlots(t *testing.T) {
 	t.Parallel()
 	es := aipapi.NewFixedEventStream([]aipapi.Event{
 		{Kind: aipapi.EventResponseStarted},
@@ -335,15 +335,19 @@ func TestWriteNonStreamJSON_textReasoningText_oneMessageSlot(t *testing.T) {
 		}
 		types = append(types, typ)
 	}
-	// First message event anchors one message slot; later text joins it.
-	want := []string{"message", "reasoning"}
+	want := []string{"message", "reasoning", "message"}
 	if strings.Join(types, ",") != strings.Join(want, ",") {
 		t.Fatalf("got %v want %v body=%s", types, want, rec.Body.String())
 	}
-	msg, _ := out[0].(map[string]any)
-	content, _ := json.Marshal(msg["content"])
-	if !strings.Contains(string(content), "hello world") {
-		t.Fatalf("message text must aggregate both deltas: %s", content)
+	for i, text := range []string{"hello ", "world"} {
+		msg, ok := out[2*i].(map[string]any)
+		if !ok {
+			t.Fatalf("message %d has type %T", i, out[2*i])
+		}
+		content, _ := json.Marshal(msg["content"])
+		if !strings.Contains(string(content), `"text":"`+text+`"`) {
+			t.Fatalf("message %d content: %s; want %q", i, content, text)
+		}
 	}
 }
 

@@ -26,7 +26,7 @@ type memKey struct {
 }
 
 type entry struct {
-	value    any
+	value    any       // store-owned and immutable after Put
 	deadline time.Time // zero means no TTL
 }
 
@@ -38,25 +38,45 @@ type memStore struct {
 
 var _ aipstate.Store = (*memStore)(nil)
 
+// GetMemWithDeadline reads a value and its exact backing deadline from a store
+// created by NewMem. The deadline is zero on a miss, error, or nonexpiring entry.
+func GetMemWithDeadline(ctx context.Context, store aipstate.Store, scope aipstate.Scope, ns, key string, out any) (bool, time.Time, error) {
+	m, ok := store.(*memStore)
+	if !ok || m == nil {
+		return false, time.Time{}, fmt.Errorf("core/state: exact deadline read requires the stock memory store")
+	}
+	return m.getWithDeadline(ctx, scope, ns, key, out)
+}
+
 func (m *memStore) Get(ctx context.Context, scope aipstate.Scope, ns, key string, out any) (bool, error) {
+	found, _, err := m.getWithDeadline(ctx, scope, ns, key, out)
+	return found, err
+}
+
+func (m *memStore) getWithDeadline(ctx context.Context, scope aipstate.Scope, ns, key string, out any) (bool, time.Time, error) {
 	part, err := partitionForScope(ctx, scope)
 	if err != nil {
-		return false, err
+		return false, time.Time{}, err
 	}
+	ent, ok := m.lookup(memKey{scope: scope, part: part, ns: ns, key: key})
+	if !ok {
+		return false, time.Time{}, nil
+	}
+	if err := decodeValue(ent.value, out); err != nil {
+		return true, time.Time{}, err
+	}
+	return true, ent.deadline, nil
+}
+
+func (m *memStore) lookup(key memKey) (entry, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	ent, ok := m.data[memKey{scope: scope, part: part, ns: ns, key: key}]
-	if !ok {
-		return false, nil
+	ent, ok := m.data[key]
+	if ok && !ent.deadline.IsZero() && !m.now().Before(ent.deadline) {
+		delete(m.data, key)
+		return entry{}, false
 	}
-	if !ent.deadline.IsZero() && !m.now().Before(ent.deadline) {
-		delete(m.data, memKey{scope: scope, part: part, ns: ns, key: key})
-		return false, nil
-	}
-	if out == nil {
-		return true, nil
-	}
-	return true, decodeValue(ent.value, out)
+	return ent, ok
 }
 
 func (m *memStore) Put(ctx context.Context, scope aipstate.Scope, ns, key string, value any, ttl time.Duration) error {

@@ -3,7 +3,9 @@ package backend
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,6 +15,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/pluginreg"
+	"github.com/aiproxer/aiproxer/internal/refbackend"
 	"github.com/aiproxer/aiproxer/internal/refbackend/anthropicmessages"
 	"github.com/aiproxer/aiproxer/internal/refbackend/bedrock"
 	"github.com/aiproxer/aiproxer/internal/refbackend/gemini"
@@ -25,9 +28,10 @@ import (
 )
 
 type standardProbe struct {
-	mu    sync.Mutex
-	count int
-	last  CapturedRequest
+	mu       sync.Mutex
+	count    int
+	last     CapturedRequest
+	scenario string
 }
 
 func (p *standardProbe) RequestCount() int { p.mu.Lock(); defer p.mu.Unlock(); return p.count }
@@ -37,7 +41,19 @@ func (p *standardProbe) LastRequest() CapturedRequest {
 	return p.last
 }
 
-func (p *standardProbe) Reset() { p.mu.Lock(); p.count = 0; p.last = CapturedRequest{}; p.mu.Unlock() }
+func (p *standardProbe) Reset() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.count = 0
+	p.last = CapturedRequest{}
+	p.scenario = ""
+}
+
+func (p *standardProbe) selectScenario(scenario string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.scenario = scenario
+}
 
 // TestStandardComposition_FalseCapabilityMutationIsCaught proves the
 // certification validates a subject's declared capabilities against the
@@ -72,7 +88,12 @@ func TestStandardComposition_FalseCapabilityMutationIsCaught(t *testing.T) {
 			t.Helper()
 			fresh, freshModel := buildStandardFamily(t, reg, "openai-responses", srv.URL, srv.Client())
 			if dropStreaming {
-				delete(fresh.Caps, aipapi.CapabilityStreaming)
+				resolveCaps := fresh.ResolveCaps
+				fresh.ResolveCaps = func(ctx context.Context, call aipapi.Call, cand routing.AttemptCandidate) aipapi.BackendCaps {
+					caps := maps.Clone(resolveCaps(ctx, call, cand))
+					delete(caps, aipapi.CapabilityStreaming)
+					return caps
+				}
 			}
 			return ExecBackendView{Backend: fresh, Candidate: routing.AttemptCandidate{Primary: routing.Primary{Backend: "openai-responses", Model: freshModel}}, Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIResponses, TransportMode: aipapi.TransportModeStreaming}}
 		}
@@ -100,6 +121,9 @@ func TestStandardComposition_CertifiesEveryInProcessFamily(t *testing.T) {
 	})))
 	mux.Handle("/v1/chat/completions", countingHandler(probe, openaichat.NewHandler(openaichat.Config{AllowMissingBearer: true})))
 	mux.Handle("/v1/messages", countingHandler(probe, anthropicmessages.NewHandler(anthropicmessages.Config{AllowMissingAPIKey: true})))
+	mux.Handle("/alibaba/v1/messages", countingHandler(probe, anthropicmessages.NewHandler(anthropicmessages.Config{
+		AllowMissingAPIKey: true, OptionalThinkingBudget: true,
+	})))
 	mux.Handle("/v1beta/models/m:generateContent", countingHandler(probe, gemini.NewHandler(gemini.Config{AllowMissingAPIKey: true})))
 	mux.Handle("/v1beta/models/m:streamGenerateContent", countingHandler(probe, gemini.NewHandler(gemini.Config{AllowMissingAPIKey: true})))
 	mux.Handle("/model/m/converse", countingHandler(probe, bedrock.NewHandler(bedrock.Config{AllowMissingAuthorization: true})))
@@ -116,7 +140,11 @@ func TestStandardComposition_CertifiesEveryInProcessFamily(t *testing.T) {
 	}
 	for _, id := range standardplugins.EssentialBackendKinds() {
 		t.Run(id, func(t *testing.T) {
-			be, model := buildStandardFamily(t, reg, id, srv.URL, tckClient)
+			baseURL := srv.URL
+			if id == "alibaba-token-plan-intl" {
+				baseURL += "/alibaba"
+			}
+			be, model := buildStandardFamily(t, reg, id, baseURL, tckClient)
 			if id == standardplugins.CustomSystemOneCompatibleID {
 				// Decision-only families do not claim the legacy chat scenario corpus.
 				// Execute their typed positive and hard-negative boundary contract.
@@ -141,7 +169,7 @@ func TestStandardComposition_CertifiesEveryInProcessFamily(t *testing.T) {
 			dialects := be.DialectSupport
 			build := func(t *testing.T) ExecBackendView {
 				t.Helper()
-				fresh, freshModel := buildStandardFamily(t, reg, id, srv.URL, tckClient)
+				fresh, freshModel := buildStandardFamily(t, reg, id, baseURL, tckClient)
 				if id == standardplugins.CustomOpenResponsesCompatibleID {
 					delete(fresh.Caps, aipapi.CapabilityStreaming)
 				}
@@ -172,7 +200,7 @@ func (h realExecHarness) Reset(context.Context) error                  { h.probe
 
 // isolatedFamilyView rebuilds the backend family for every boundary call so
 // each TCK scenario certifies from a clean slate. Intentional error
-// injection in one scenario (emulator temperature triggers) cools the
+// injection in one scenario cools the
 // single test credential, and without isolation every later scenario would
 // inherit the cooldown instead of proving its own terminal semantics.
 // Upstream accounting stays exact because the shared probe counts every
@@ -191,6 +219,12 @@ func (v isolatedFamilyView) EffectiveCapabilities(ctx context.Context, call *aip
 }
 
 func (v isolatedFamilyView) Probe(ctx context.Context, scenario semantic.ScenarioDescriptor, probe UpstreamProbe) (semantic.ExecutionEvidence, error) {
+	p, ok := probe.(*standardProbe)
+	if !ok {
+		return semantic.ExecutionEvidence{}, errors.New("standard composition TCK requires a standard probe")
+	}
+	p.selectScenario(string(scenario.ID))
+	defer p.selectScenario("")
 	return v.build(v.t).Probe(ctx, scenario, probe)
 }
 
@@ -213,7 +247,11 @@ func countingHandler(probe *standardProbe, next http.Handler) http.Handler {
 		probe.mu.Lock()
 		probe.count++
 		probe.last = CapturedRequest{Method: r.Method, Path: r.URL.Path, Body: append([]byte(nil), body...)}
+		scenario := probe.scenario
 		probe.mu.Unlock()
+		if scenario != "" {
+			r.Header.Set(refbackend.ScenarioHeader, scenario)
+		}
 		next.ServeHTTP(w, r)
 	})
 }
@@ -237,7 +275,7 @@ func openResponsesCompatHandler() http.Handler {
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		usage := `{"input_tokens":10,"output_tokens":5,"total_tokens":15}`
-		if strings.Contains(string(body), `"max_output_tokens":1`) {
+		if r.Header.Get(refbackend.ScenarioHeader) == refbackend.ScenarioZeroUsage {
 			usage = `{"input_tokens":0,"output_tokens":0,"total_tokens":0}`
 		}
 		stream := `event: response.created

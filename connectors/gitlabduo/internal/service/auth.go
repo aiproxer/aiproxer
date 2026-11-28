@@ -233,14 +233,14 @@ func (m *HTTPDirectAccessManager) GetDirectAccessToken(ctx context.Context, forc
 
 		if resp.StatusCode == http.StatusForbidden {
 			// Entitlement fail-closed: do not retry 403
-			return DirectAccessToken{}, fmt.Errorf("gitlab-duo: access denied (403): GitLab Duo requires GitLab Ultimate with Duo Enterprise add-on / AI access: %s", string(body))
+			return DirectAccessToken{}, fmt.Errorf("gitlab-duo: access denied (403): GitLab Duo requires GitLab Ultimate with Duo Enterprise add-on / AI access")
 		}
 		if resp.StatusCode == http.StatusUnauthorized && attempt == 0 {
 			// Retry once for 401
 			continue
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return DirectAccessToken{}, fmt.Errorf("gitlab-duo: direct_access failed (status %d): %s", resp.StatusCode, string(body))
+			return DirectAccessToken{}, fmt.Errorf("gitlab-duo: direct_access failed (status %d)", resp.StatusCode)
 		}
 
 		var parsedResp directAccessResponse

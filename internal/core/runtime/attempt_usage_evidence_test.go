@@ -646,7 +646,9 @@ func TestAttemptUsageEvidence_DrainAndDedupe(t *testing.T) {
 		},
 	}
 
-	sess.drainStreamUsageEvidence(mock)
+	if err := sess.drainStreamUsageEvidence(mock); err != nil {
+		t.Fatal(err)
+	}
 
 	agg := sess.aggregatedUsageEvidence()
 	if agg.Kind == "" {

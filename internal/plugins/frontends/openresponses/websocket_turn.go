@@ -12,7 +12,7 @@ import (
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/core/routing"
-
+	"github.com/aiproxer/aiproxer/internal/plugins/frontends/execerr"
 	proto "github.com/aiproxer/aiproxer/internal/plugins/protocols/openresponses"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	aipcont "github.com/aiproxer/aiproxer/pkg/aipsdk/continuation"
@@ -90,7 +90,7 @@ func (t *wsTurnError) envelope() wsWireErrorEnvelope {
 // turns (including classified turn errors) and returns an error only for fatal
 // conditions that must terminate the session: a dead peer or a canceled session.
 func (r *SessionRunner) HandleMessage(ctx context.Context, s *WSSession, data []byte) error {
-	decoded, terr := decodeWSCreateEnvelope(data, wsTurnDecodeOptions{
+	decoded, terr := decodeWSCreateEnvelope(ctx, data, wsTurnDecodeOptions{
 		DefaultRouteSelector: r.cfg.DefaultRouteSelector,
 		RoutePrefixes:        r.cfg.RoutePrefixes,
 		MaxMessageBytes:      r.cfg.MaxMessageBytes,
@@ -159,30 +159,6 @@ func isNilExecutor(e ExecutorView) bool {
 	return false
 }
 
-// watchPeerClosed cancels the derived context when the session observes a fatal
-// transport error (peer close or failed control write). The watcher goroutine
-// is owned: it exits when either the peer closes or the derived context is
-// canceled, so stopPeerClosed (or the deferred cancel) always joins it.
-func watchPeerClosed(ctx context.Context, peerClosed <-chan struct{}, cancel context.CancelFunc) func() {
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		select {
-		case <-peerClosed:
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
-	return func() {
-		select {
-		case <-done:
-		default:
-			cancel()
-			<-done
-		}
-	}
-}
-
 // executeTurn runs one accepted turn to its terminal event and writes the same
 // protocol StreamEvent JSON objects the SSE transport writes, without SSE
 // framing and without [DONE]. Cancellation propagates to the executor when the
@@ -195,11 +171,7 @@ func watchPeerClosed(ctx context.Context, peerClosed <-chan struct{}, cancel con
 // failures never evict a parent.
 func (r *SessionRunner) executeTurn(ctx context.Context, s *WSSession, decoded *decodedWSTurn) error {
 	turnCtx, cancel := context.WithCancel(ctx)
-	stopPeerWatch := watchPeerClosed(turnCtx, s.PeerClosed(), cancel)
-	defer func() {
-		stopPeerWatch()
-		cancel()
-	}()
+	defer cancel()
 	// The authenticated handshake is the authority source for every turn on
 	// this connection. Carry only its trusted submission projection into the
 	// executor; request metadata and continuation payloads never become
@@ -249,19 +221,19 @@ func (r *SessionRunner) executeTurn(ctx context.Context, s *WSSession, decoded *
 		}
 		execCall = materialized
 		parentRec = rec
-		routeBeforeLineage := execCall.Route.Selector
-		applyParentLineage(&decoded.model, &execCall, nil, rec)
-		if routeBeforeLineage == "" && execCall.Route.Selector != "" {
-			// The parent lineage restored the route: this turn's route is not
-			// the route the proxy chose, and the request uses the current
-			// request-bound registry.
-			origin = routing.RouteOriginLineage
+		if restored := applyParentLineage(&decoded.model, &execCall, nil, rec); restored != routing.RouteOriginUnset {
+			origin = restored
 		}
 	}
 	// The turn's route origin travels with the turn: the executor consults the
 	// generation's frozen model binding only for a turn whose route the proxy
 	// chose itself.
 	turnCtx = routing.WithRouteOrigin(turnCtx, origin)
+	turnCtx = decoded.registryModelRoute.BindRegistryModel(turnCtx)
+	decoded.routeOrigin = origin
+	if origin.IsDefaultRoute() {
+		turnCtx = routing.WithModelFallback(turnCtx, decoded.modelFallback)
+	}
 
 	responseID := ""
 	if r.cfg.ResponseIDSource != nil {
@@ -286,6 +258,13 @@ func (r *SessionRunner) executeTurn(ctx context.Context, s *WSSession, decoded *
 	if err != nil {
 		if turnCtx.Err() != nil {
 			return turnCtx.Err()
+		}
+		outcome := execerr.ClassifyExecute(err)
+		if outcome.Kind == execerr.KindModelNotFound {
+			status, _, code, message := mapExecuteOutcome(outcome)
+			return r.failClassified(s, localStore, scope, parentID, &wsTurnError{
+				status: status, code: code, message: message, param: "model",
+			})
 		}
 		return r.failClassified(s, localStore, scope, parentID, backendErrorTurn())
 	}
@@ -365,11 +344,14 @@ func (r *SessionRunner) newLocalRecorder(store aipcont.Store, scope aipcont.Scop
 		recorderFactory = r.cfg.RecorderFactory
 	}
 	return recorderFactory.NewRecorder(store, aipcont.ContinuationRecord{
-		ID:           responseID,
-		Scope:        scope,
-		PreviousID:   parentID,
-		ProfileID:    DefaultProfile,
-		Lineage:      aipcont.Lineage{ProfileID: DefaultProfile, Model: decoded.model, RouteSelector: execCall.Route.Selector},
+		ID:         responseID,
+		Scope:      scope,
+		PreviousID: parentID,
+		ProfileID:  DefaultProfile,
+		Lineage: aipcont.Lineage{
+			ProfileID: DefaultProfile, Model: decoded.model, RouteSelector: execCall.Route.Selector,
+			ResolvedModelRoute: decoded.routeOrigin == routing.RouteOriginNamedModel,
+		},
 		InputItems:   aipcont.CloneItems(decoded.call.Items),
 		Requirements: aipapi.DeriveProtocolRequirements(*execCall),
 		Policy:       aipcont.StoragePolicy{Mode: aipcont.PersistenceConnection, Limits: aipcont.DefaultStorageLimits()},
@@ -499,6 +481,8 @@ type decodedWSTurn struct {
 	// connection: consecutive turns may name a route, use the default route, or
 	// continue a chain.
 	routeOrigin        routing.RouteOrigin
+	modelFallback      routing.ModelFallback
+	registryModelRoute routing.ResolvedRoute
 	model              string
 	previousResponseID string
 }
@@ -512,7 +496,7 @@ type decodedWSTurn struct {
 //   - store:true is rejected (unsupported_parameter) because WebSocket turns are
 //     connection-local only; store:false and an omitted store are accepted;
 //   - the remaining body decodes through the protocol codec shared with HTTP.
-func decodeWSCreateEnvelope(data []byte, opts wsTurnDecodeOptions) (decoded *decodedWSTurn, terr *wsTurnError) {
+func decodeWSCreateEnvelope(ctx context.Context, data []byte, opts wsTurnDecodeOptions) (decoded *decodedWSTurn, terr *wsTurnError) {
 	var previousResponseID string
 	defer func() {
 		if terr != nil && decoded == nil && previousResponseID != "" {
@@ -610,7 +594,7 @@ func decodeWSCreateEnvelope(data []byte, opts wsTurnDecodeOptions) (decoded *dec
 		}
 	}
 
-	decodedCreate, err := decodeCreateBody(body, DecodeCreateOptions{
+	decodedCreate, err := decodeCreateBody(ctx, body, DecodeCreateOptions{
 		DefaultRouteSelector: opts.DefaultRouteSelector,
 		RoutePrefixes:        opts.RoutePrefixes,
 		Limits:               opts.Limits,
@@ -622,6 +606,8 @@ func decodeWSCreateEnvelope(data []byte, opts wsTurnDecodeOptions) (decoded *dec
 	return &decodedWSTurn{
 		call:               decodedCreate.Call,
 		routeOrigin:        decodedCreate.RouteOrigin,
+		modelFallback:      decodedCreate.ModelFallback,
+		registryModelRoute: decodedCreate.registryModelRoute,
 		model:              decodedCreate.Model,
 		previousResponseID: decodedCreate.PreviousResponseID,
 	}, nil

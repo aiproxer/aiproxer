@@ -46,6 +46,10 @@ type fakeParent struct {
 	commitDeadline    time.Time
 }
 
+func (f *fakeParent) ForgetIfCurrent(_ context.Context, _ string, forget func()) {
+	forget()
+}
+
 func (f *fakeParent) ValidatePendingJob(context.Context, string, auxiliary.JobID) (ParentState, error) {
 	f.validates++
 	if f.validateErr != nil {

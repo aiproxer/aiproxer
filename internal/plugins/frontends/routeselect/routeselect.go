@@ -3,21 +3,17 @@
 package routeselect
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 )
 
-type PrefixSet map[string]struct{}
+type PrefixSet routing.PrefixSet
 
 func NewPrefixSet(prefixes []string) PrefixSet {
-	filtered := routing.FilterRoutePrefixes(prefixes)
-	out := make(PrefixSet, len(filtered))
-	for _, prefix := range filtered {
-		out[prefix] = struct{}{}
-	}
-	return out
+	return PrefixSet(routing.NewPrefixSet(prefixes))
 }
 
 // InlineOrDefault returns model when it has a known backend prefix before the colon delimiter.
@@ -33,14 +29,7 @@ func (p PrefixSet) InlineOrDefault(model, defaultRoute string) string {
 // client named no route, so the proxy chose its default route. A client that
 // named a route keeps it, even when it names the route the default would have.
 func (p PrefixSet) ResolveInlineOrDefault(model, defaultRoute string) routing.ResolvedRoute {
-	model = strings.TrimSpace(model)
-	prefix, _, ok := strings.Cut(model, ":")
-	if ok {
-		if _, known := p[strings.TrimSpace(prefix)]; known {
-			return routing.ExplicitRoute(model)
-		}
-	}
-	return routing.DefaultRoute(defaultRoute)
+	return routing.PrefixSet(p).ResolveInlineOrDefault(model, defaultRoute)
 }
 
 // FromModelOrDefault parses body for a model field and returns it when it carries a known inline route prefix.
@@ -53,11 +42,37 @@ func (p PrefixSet) FromModelOrDefault(body []byte, defaultRoute string) string {
 // selector with the origin that produced it. See
 // [PrefixSet.ResolveInlineOrDefault] for the provenance.
 func (p PrefixSet) ResolveFromModelOrDefault(body []byte, defaultRoute string) routing.ResolvedRoute {
-	var req struct {
-		Model string `json:"model"`
+	model, _ := ModelFromBody(body)
+	return p.ResolveInlineOrDefault(model, defaultRoute)
+}
+
+func (p PrefixSet) ResolveNamedModel(ctx context.Context, model, defaultRoute string) routing.ResolvedRoute {
+	return routing.PrefixSet(p).ResolveNamedModel(ctx, model, defaultRoute)
+}
+
+func (p PrefixSet) ResolveNamedModelFromBody(ctx context.Context, body []byte, defaultRoute string) routing.ResolvedRoute {
+	model, _ := ModelFromBody(body)
+	return p.ResolveNamedModel(ctx, model, defaultRoute)
+}
+
+// ModelFromBody reads the exact top-level model member.
+func ModelFromBody(body []byte) (string, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(body, &fields); err != nil {
+		return "", err
 	}
-	if err := json.Unmarshal(body, &req); err == nil {
-		return p.ResolveInlineOrDefault(req.Model, defaultRoute)
+	return ModelFromFields(fields)
+}
+
+// ModelFromFields reads the model from an already decoded request object.
+func ModelFromFields(fields map[string]json.RawMessage) (string, error) {
+	raw, present := fields["model"]
+	if !present {
+		return "", nil
 	}
-	return routing.DefaultRoute(defaultRoute)
+	var model string
+	if err := json.Unmarshal(raw, &model); err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(model), nil
 }

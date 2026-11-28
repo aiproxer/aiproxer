@@ -50,9 +50,8 @@ agent-loop guard, tool repair, reasoning, transcripts, and so on),
 SQLite/PostgreSQL parity, race safety, or another operating system. It
 complements those gates; it does not replace them.
 
-Run it for changes to `cmd/aipstd`, `internal/core`, frontends, backends, or the
-smoke itself. Under the temporary remote-CI block it is listed as stand-in
-PR evidence in [development iteration](../development-iteration.md#when-remote-ci-cannot-run).
+Use it when a change to `cmd/aipstd`, `internal/core`, frontends, backends, or
+the smoke itself needs full-path verification of a covered journey.
 
 ## Command
 

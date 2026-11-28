@@ -7,4 +7,3 @@ process.stdout.write(
   }) + '\n',
 )
 process.stdout.write('x'.repeat(9 * 1024 * 1024) + '\n')
-setTimeout(() => process.exit(0), 200)

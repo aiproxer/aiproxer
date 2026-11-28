@@ -1,6 +1,14 @@
 # Release gates (Go core)
 
-Normative criteria for merge-to-main and local pre-push checks. Commands assume repo root.
+Normative criteria for OSS releases, merge-to-main, and local pre-push checks. Commands assume repo root.
+
+## OSS release candidate checklist
+
+Verify real-client interoperability before releasing the OSS export.
+
+- [ ] All P0/P1 stock-client interoperability work orders are closed. [#2226](https://github.com/aiproxer/aiproxer-enterprise/issues/2226)
+- [ ] The protocol-pair test lane passes on `main`. [#2237](https://github.com/aiproxer/aiproxer-enterprise/issues/2237)
+- [ ] The real-client corpus producer/consumer contract passes on `main`. [#2238](https://github.com/aiproxer/aiproxer-enterprise/issues/2238)
 
 ## Summary
 

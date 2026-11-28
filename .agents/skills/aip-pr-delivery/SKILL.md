@@ -53,8 +53,22 @@ Triage is complete when the verdict is supported by current-source evidence and 
 
 - Recheck the resulting diff and affected tests. If history was rewritten, push with `--force-with-lease` and obtain checks for the new head SHA.
 
+### External protocol review
+
+- Before merging a PR that touches `internal/plugins/frontends/` or
+  `internal/plugins/backends/`, run the independent
+  [external-protocol reviewer](../kiro-review-panel/SKILL.md#external-protocol-review)
+  for the intended base and exact PR head. Supply the relevant vendor API
+  reference sections in its prompt. This step applies to direct PRs as well
+  as spec-driven work.
+- Retain the report and record the reviewed head, sources, and verdict with
+  delivery evidence. Resolve blocking findings before merge. Review the final
+  diff again if its head or base moves, and obtain a fresh external-protocol
+  verdict for the revision being merged.
+
 ### CI and merge gate
 
+- During the private repository's Actions outage, use the [outage policy](../../../AGENTS.md#temporary-remote-ci-unavailable-in-the-private-repository). The reporter may show an unavailable required-check inventory. Confirm the actual GitHub merge requirements before merging and report hosted CI as unavailable.
 - Inspect checks for the latest head SHA and newest applicable workflow runs. A push can briefly show no checks; absence is not success.
 - Inspect failing job logs and reproduce where supported. Read the retained `detail` JSON from `pr-status` first: remote `gh run view` logs can lag behind the terminal verdict. Failures also present on main belong in separate repair PRs under delivery steering, not in the feature slice.
 - For skipped or bypassed jobs, inspect workflow scope detection. Accept a bypass only when that workflow intentionally permits it for these paths; failed scope detection is a blocker.
@@ -71,6 +85,10 @@ Triage is complete when the verdict is supported by current-source evidence and 
 
 - Immediately before merge, refresh the head SHA, mergeability, required checks, approvals, and unresolved review findings. Satisfy the actual branch-protection/ruleset requirements without bypasses; `mergeStateStatus` alone is not a merge gate. Pending, stale, missing required checks or unknown requirements block merging.
 - Merge in the approved order using the repository's established method and bind the operation to the inspected head SHA (`gh pr merge --match-head-commit <sha>`). If the head changes, revalidate before merging. Confirm the merged state and merge commit before proceeding to the successor.
+
+### Ambiguous GitHub writes
+
+After a timeout, server error, or lost response, **read back before retrying**. For PR creation, find the PR by repository, base, and head branch, then confirm the published head SHA. For an edit or comment, check that the intended content is present. For a merge, check the PR state, inspected head SHA, and merge commit. Stop if the write already landed. Retry only when a successful read confirms it did not land; if the state is unreadable or has changed unexpectedly, report it as unverified. Keep the head-SHA guard on merge retries and API fallbacks.
 
 ### Merged-main verification
 

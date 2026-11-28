@@ -2,6 +2,7 @@ package runtimebundle
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"sort"
 
@@ -31,8 +32,10 @@ type GenerationRuntime interface {
 }
 
 type generationExecution struct {
-	executor   *runtime.Executor
-	backendIDs []string
+	executor       *runtime.Executor
+	backendIDs     []string
+	backendKinds   map[string]string
+	nativeBindings map[string]nativeBinding
 }
 
 type generationHTTPPublication struct {
@@ -51,6 +54,7 @@ type generationModelViews struct {
 	// it so a later inventory refresh cannot destroy the binding its default
 	// route needs. It is nil for every other default route.
 	defaultModelBinding *defaultModelBinding
+	rejectUnknownModel  bool
 }
 
 type generationOperations struct {
@@ -101,6 +105,12 @@ func (b *GenerationBundle) BindModelViews(ctx context.Context) context.Context {
 	// consults them only for a request whose route provenance is the
 	// generation's derived default route.
 	ctx = routing.WithNativeModelResolver(ctx, regView)
+	if exec := b.execution.executor; exec != nil {
+		ctx = routing.WithNamedModelPolicy(ctx, routing.NamedModelPolicy{
+			Lookup: regView.ResolveNamedModel, Aliases: exec.SelectorAliases,
+			RejectUnknown: b.models.rejectUnknownModel,
+		})
+	}
 	ctx = routing.WithDefaultRouteBindings(ctx, b.defaultRouteBindings())
 	ctx = modelview.WithIdentity(ctx, id)
 	return ctx
@@ -271,8 +281,10 @@ func backendIDsOf(exec *runtime.Executor) []string {
 func newGenerationBundle(in generationBundleInput) *GenerationBundle {
 	return &GenerationBundle{
 		execution: generationExecution{
-			executor:   in.executor,
-			backendIDs: append([]string(nil), in.backendIDs...),
+			executor:       in.executor,
+			backendIDs:     append([]string(nil), in.backendIDs...),
+			backendKinds:   maps.Clone(in.backendKinds),
+			nativeBindings: maps.Clone(in.nativeBindings),
 		},
 		publication: generationHTTPPublication{
 			handler:       in.handler,
@@ -285,6 +297,7 @@ func newGenerationBundle(in generationBundleInput) *GenerationBundle {
 			models:              in.models,
 			catalog:             in.catalog,
 			defaultModelBinding: in.defaultModelBinding,
+			rejectUnknownModel:  in.rejectUnknownModel,
 		},
 		operations: generationOperations{
 			terminalProviders: in.terminalProviders,
@@ -305,7 +318,10 @@ type generationBundleInput struct {
 	models              *modelregistry.Runtime
 	catalog             *modelcatalog.CatalogRuntime
 	defaultModelBinding *defaultModelBinding
+	rejectUnknownModel  bool
 	backendIDs          []string
+	backendKinds        map[string]string
+	nativeBindings      map[string]nativeBinding
 	ledger              *ResourceLedger
 	terminalProviders   *terminalworkapp.FrozenTerminalProviders
 	frozen              aipfeature.FrozenPlaneSet

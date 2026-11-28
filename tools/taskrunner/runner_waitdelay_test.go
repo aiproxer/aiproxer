@@ -8,11 +8,6 @@ import (
 	"time"
 )
 
-// TestWaitDelayCause_DistinguishesObservedFromSuspected pins the cleanup
-// classification contract: both branches wrap exec.ErrWaitDelay, but only the
-// signal os/exec actually reports is asserted as an observed pipe timeout. A
-// wait that merely consumed the whole bound after the kill is reported as
-// suspected, because a stalled scheduler or a slow exit produces the same time.
 func TestWaitDelayCause_DistinguishesObservedFromSuspected(t *testing.T) {
 	t.Parallel()
 

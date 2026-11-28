@@ -220,7 +220,7 @@ func (c *Client) Open(ctx context.Context, call aipapi.Call, targetModel string)
 		return nil, &HTTPError{
 			StatusCode: resp.StatusCode,
 			RetryAfter: resp.Header.Get("Retry-After"),
-			Message:    fmt.Sprintf("replicate: create prediction failed (status %d): %s", resp.StatusCode, sanitizeSecret(string(respBody), tok)),
+			Message:    fmt.Sprintf("replicate: create prediction failed (status %d)", resp.StatusCode),
 		}
 	}
 
@@ -258,13 +258,13 @@ func (c *Client) Open(ctx context.Context, call aipapi.Call, targetModel string)
 			return nil, fmt.Errorf("replicate: open stream: %s", sanitizeSecret(err.Error(), tok))
 		}
 		if sResp.StatusCode != http.StatusOK {
-			sBody, _ := io.ReadAll(sResp.Body)
+			_, _ = io.Copy(io.Discard, io.LimitReader(sResp.Body, 4096))
 			_ = sResp.Body.Close()
 			cancelPrediction(httpClient, cancelURL, tok)
 			return nil, &HTTPError{
 				StatusCode: sResp.StatusCode,
 				RetryAfter: sResp.Header.Get("Retry-After"),
-				Message:    fmt.Sprintf("replicate: stream request failed (status %d): %s", sResp.StatusCode, sanitizeSecret(string(sBody), tok)),
+				Message:    fmt.Sprintf("replicate: stream request failed (status %d)", sResp.StatusCode),
 			}
 		}
 
@@ -313,7 +313,7 @@ func (c *Client) Open(ctx context.Context, call aipapi.Call, targetModel string)
 			return nil, &HTTPError{
 				StatusCode: pResp.StatusCode,
 				RetryAfter: pResp.Header.Get("Retry-After"),
-				Message:    fmt.Sprintf("replicate: poll prediction failed (status %d): %s", pResp.StatusCode, sanitizeSecret(string(pBody), tok)),
+				Message:    fmt.Sprintf("replicate: poll prediction failed (status %d)", pResp.StatusCode),
 			}
 		}
 
@@ -562,8 +562,7 @@ func (c *Client) ListModels(ctx context.Context, limit uint32) (backendplugin.Li
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	bodyBytes, err := io.ReadAll(resp.Body)
-	if err != nil {
+	if _, err := io.Copy(io.Discard, io.LimitReader(resp.Body, 4096)); err != nil {
 		return backendplugin.ListModelsResponse{}, fmt.Errorf("replicate: read get model response: %w", err)
 	}
 
@@ -571,7 +570,7 @@ func (c *Client) ListModels(ctx context.Context, limit uint32) (backendplugin.Li
 		return backendplugin.ListModelsResponse{}, &HTTPError{
 			StatusCode: resp.StatusCode,
 			RetryAfter: resp.Header.Get("Retry-After"),
-			Message:    fmt.Sprintf("replicate: get model failed (status %d): %s", resp.StatusCode, sanitizeSecret(string(bodyBytes), tok)),
+			Message:    fmt.Sprintf("replicate: get model failed (status %d)", resp.StatusCode),
 		}
 	}
 

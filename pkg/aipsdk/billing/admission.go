@@ -96,7 +96,7 @@ type ExposureAdmissionInput struct {
 // exactly the requested subject, and at least one finite execution limit.
 func (in ExposureAdmissionInput) Validate() error {
 	if err := in.Subject.Validate(); err != nil {
-		return fmt.Errorf("%w: subject: %v", ErrInvalidAdmission, err)
+		return wrapValidationError(ErrInvalidAdmission, "subject", err)
 	}
 	if !in.Scope.PrincipalID.IsKnown() {
 		return fmt.Errorf("%w: trusted customer scope with known principal required", ErrInvalidAdmission)
@@ -105,7 +105,7 @@ func (in ExposureAdmissionInput) Validate() error {
 		return fmt.Errorf("%w: %v", ErrInvalidAdmission, err)
 	}
 	if err := in.Quote.Validate(); err != nil {
-		return fmt.Errorf("%w: quote: %v", ErrInvalidAdmission, err)
+		return wrapValidationError(ErrInvalidAdmission, "quote", err)
 	}
 	if !quoteSubjectMatches(in.Quote.Subject, in.Subject) {
 		return fmt.Errorf("%w: quote subject %q/%q/%q differs from requested %q/%q/%q: %w",
@@ -123,7 +123,7 @@ func (in ExposureAdmissionInput) Validate() error {
 	seen := make(map[string]struct{}, len(in.ExecutionLimits))
 	for i, limit := range in.ExecutionLimits {
 		if err := limit.Validate(); err != nil {
-			return fmt.Errorf("%w: execution limit %d: %v", ErrInvalidAdmission, i, err)
+			return wrapValidationError(ErrInvalidAdmission, fmt.Sprintf("execution limit %d", i), err)
 		}
 		key := limit.Name + "\x00" + limit.Unit
 		if _, ok := seen[key]; ok {
@@ -145,7 +145,7 @@ func (in ExposureAdmissionInput) Validate() error {
 	seenUnits := make(map[string]struct{}, len(in.UnitReservations))
 	for i, bound := range in.UnitReservations {
 		if err := bound.Validate(); err != nil {
-			return fmt.Errorf("%w: unit reservation %d: %v", ErrInvalidAdmission, i, err)
+			return wrapValidationError(ErrInvalidAdmission, fmt.Sprintf("unit reservation %d", i), err)
 		}
 		if _, ok := seenUnits[bound.Unit]; ok {
 			return fmt.Errorf("%w: duplicate unit reservation %q", ErrInvalidAdmission, bound.Unit)

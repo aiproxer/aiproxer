@@ -99,6 +99,7 @@ func pushLeaseDecisionHolds(
 	for _, id := range leaseIDsFromDecision(ld) {
 		leaseID := id
 		stack.Push(StackEntry{
+			IsLease:    true,
 			ProviderID: "concurrency",
 			Handle:     leaseID,
 			Compensate: func(cctx context.Context) error {

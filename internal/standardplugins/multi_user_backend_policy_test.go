@@ -93,7 +93,7 @@ func TestHostMultiUserBackendPolicy_neverApprovesLocalOrPersonalAuth(t *testing.
 			t.Fatalf("personal/subscription-auth factory %q must never be approved for multi_user", a.FactoryKind)
 		}
 	}
-	for _, kind := range []string{"acp", "agycliacp", "cursorcliacp", "geminicliacp", "claudeagentacp"} {
+	for _, kind := range []string{"acp", "agycliacp", "cursorcliacp", "geminicliacp", "claudeagentacp", "codebuddycliacp"} {
 		if policy.IsApproved(kind) {
 			t.Fatalf("agent-runtime factory %q must not be approved", kind)
 		}

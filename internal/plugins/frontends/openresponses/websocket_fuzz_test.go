@@ -86,7 +86,7 @@ func FuzzWebSocketDecodeTurn(f *testing.F) {
 			DefaultRouteSelector: "gpt-4o",
 			RoutePrefixes:        []string{"gpt-", "claude-"},
 		}
-		decoded, terr := decodeWSCreateEnvelope(data, opts)
+		decoded, terr := decodeWSCreateEnvelope(t.Context(), data, opts)
 		if terr != nil {
 			if terr.status < 400 || terr.status > 599 {
 				t.Fatalf("classified turn error with invalid status %d", terr.status)
@@ -105,7 +105,7 @@ func FuzzWebSocketDecodeTurn(f *testing.F) {
 		// Raw previous_response_id extraction must never panic on the same bytes.
 		_ = extractWSPreviousResponseID(data)
 		// The no-prefix route resolution path must never panic either.
-		if _, err := decodeWSCreateEnvelope(data, wsTurnDecodeOptions{DefaultRouteSelector: "gpt-4o"}); err != nil && (err.status < 400 || err.status > 599) {
+		if _, err := decodeWSCreateEnvelope(t.Context(), data, wsTurnDecodeOptions{DefaultRouteSelector: "gpt-4o"}); err != nil && (err.status < 400 || err.status > 599) {
 			t.Fatalf("no-prefix decode classified error with invalid status %d", err.status)
 		}
 	})

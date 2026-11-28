@@ -145,28 +145,28 @@ func PeekFirstEvent(ctx context.Context, es aipapi.ManagedEventStream) (aipapi.M
 	return streampeek.PeekFirst(ctx, es)
 }
 
-// HTTPError captures an upstream HTTP response failure (>= 400).
-// It implements openaicred.HTTPStatusError so error classification works uniformly.
+// HTTPError carries status and headers for upstream failure classification.
+// Its diagnostic summary excludes the upstream body and reason phrase.
 type HTTPError struct {
 	StatusCode int
-	Status     string
 	Header     http.Header
-	Body       []byte
 	ProviderID string
 }
 
 func (e *HTTPError) Error() string {
-	msg := strings.TrimSpace(string(e.Body))
-	if msg == "" {
-		msg = e.Status
-	}
 	if e.ProviderID != "" {
-		return fmt.Sprintf("%s: upstream HTTP %d: %s", e.ProviderID, e.StatusCode, msg)
+		return fmt.Sprintf("%s: upstream HTTP %d", e.ProviderID, e.StatusCode)
 	}
-	return fmt.Sprintf("upstream HTTP %d: %s", e.StatusCode, msg)
+	return fmt.Sprintf("upstream HTTP %d", e.StatusCode)
 }
 
 func (e *HTTPError) HTTPStatusCode() int {
+	return e.StatusCode
+}
+
+// ProviderAnswerStatusCode reports the provider's HTTP error status as the
+// neutral provider-answer fact.
+func (e *HTTPError) ProviderAnswerStatusCode() int {
 	return e.StatusCode
 }
 
@@ -177,19 +177,17 @@ func (e *HTTPError) HTTPHeader() http.Header {
 var _ openaicred.HTTPStatusError = (*HTTPError)(nil)
 
 // ParseStreamResponse parses an HTTP response into a managed event stream.
-// On status >= 400, it reads a bounded error body and returns an [*HTTPError].
+// On status >= 400, it discards the error body and returns an [*HTTPError].
 func ParseStreamResponse(providerID string, resp *http.Response, flavor Flavor, maxPending int) (aipapi.ManagedEventStream, error) {
 	if resp == nil {
 		return nil, errors.New("openaicompat: nil http response")
 	}
 	if resp.StatusCode >= 400 {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		_ = resp.Body.Close()
 		return nil, &HTTPError{
 			StatusCode: resp.StatusCode,
-			Status:     resp.Status,
 			Header:     resp.Header,
-			Body:       body,
 			ProviderID: providerID,
 		}
 	}

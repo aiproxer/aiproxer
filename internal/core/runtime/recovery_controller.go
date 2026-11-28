@@ -47,11 +47,13 @@ type recoveryController struct {
 	budget              *attemptBudget
 	ttft                *ttftBudget
 	sel                 *routing.Selector
+	modelFallback       routing.ModelFallback
 	requestSize         routing.RequestSizeEstimate
 	session             *routing.SessionRoutingState
 	excluded            map[string]struct{}
 	rng                 routing.Rng
 	affinityKey         affinity.Key
+	resumeAffinityKey   affinity.Key
 	affinitySet         bool
 	affinityCommitOnce  *sync.Once
 	recoverPolicy       *streamrecovery.Policy
@@ -67,22 +69,23 @@ type recoveryController struct {
 	structuralCause *structuralCauseClaims
 }
 type recoveryControllerInput struct {
-	e              recoveryEnvironment
-	affinityStore  affinity.Store
-	log            *slog.Logger
-	streamRecovery streamrecovery.Config
-	opener         replacementOpener
-	budget         *attemptBudget
-	ttft           *ttftBudget
-	sel            *routing.Selector
-	requestSize    routing.RequestSizeEstimate
-	session        *routing.SessionRoutingState
-	excluded       map[string]struct{}
-	rng            routing.Rng
-	affinityKey    affinity.Key
-	affinitySet    bool
-	interleaved    interleavedstate.State
-	recoverPolicy  *streamrecovery.Policy
+	e                 recoveryEnvironment
+	affinityStore     affinity.Store
+	log               *slog.Logger
+	streamRecovery    streamrecovery.Config
+	opener            replacementOpener
+	budget            *attemptBudget
+	ttft              *ttftBudget
+	sel               *routing.Selector
+	requestSize       routing.RequestSizeEstimate
+	session           *routing.SessionRoutingState
+	excluded          map[string]struct{}
+	rng               routing.Rng
+	affinityKey       affinity.Key
+	resumeAffinityKey affinity.Key
+	affinitySet       bool
+	interleaved       interleavedstate.State
+	recoverPolicy     *streamrecovery.Policy
 }
 
 func newRecoveryController(in recoveryControllerInput) *recoveryController {
@@ -125,6 +128,7 @@ func newRecoveryController(in recoveryControllerInput) *recoveryController {
 		excluded:           in.excluded,
 		rng:                in.rng,
 		affinityKey:        in.affinityKey,
+		resumeAffinityKey:  in.resumeAffinityKey,
 		affinitySet:        in.affinitySet,
 		affinityCommitOnce: &sync.Once{},
 		recoverPolicy:      policy,
@@ -485,7 +489,8 @@ func (r *recoveryController) exclude(key string) {
 }
 
 func (r *recoveryController) commitAffinity(ctx context.Context, traceID string, attempt *attemptSession, now time.Time, reason string) {
-	if r == nil || r.e == nil || !r.affinitySet || !r.affinityKey.Valid() || attempt == nil || r.affinityStore == nil {
+	if r == nil || r.e == nil || attempt == nil || r.affinityStore == nil ||
+		(!r.affinitySet && !r.resumeAffinityKey.Valid()) {
 		return
 	}
 	if r.affinityCommitOnce == nil {
@@ -497,14 +502,28 @@ func (r *recoveryController) commitAffinity(ctx context.Context, traceID string,
 			return
 		}
 		persistCtx := context.WithoutCancel(ctx)
-		if err := r.affinityStore.Set(persistCtx, binding); err != nil {
-			if r.log != nil {
-				r.log.DebugContext(persistCtx, "affinity binding set failed", "error", err)
-			}
-			return
+		bound := r.affinitySet && r.persistAffinity(persistCtx, binding)
+		if r.resumeAffinityKey.Valid() {
+			binding.Key = r.resumeAffinityKey
+			bound = r.persistAffinity(persistCtx, binding) || bound
 		}
-		r.e.noteRouteDecision(persistCtx, traceID, "affinity_bind", binding.BackendID)
+		if bound {
+			r.e.noteRouteDecision(persistCtx, traceID, "affinity_bind", binding.BackendID)
+		}
 	})
+}
+
+func (r *recoveryController) persistAffinity(ctx context.Context, binding affinity.Binding) bool {
+	if !binding.Key.Valid() {
+		return false
+	}
+	if err := r.affinityStore.Set(ctx, binding); err != nil {
+		if r.log != nil {
+			r.log.DebugContext(ctx, "affinity binding set failed", "error", err)
+		}
+		return false
+	}
+	return true
 }
 
 func (r *recoveryController) tryReplacementIteration(ctx context.Context, request requestTerminalFacts, prior *attemptSession, committed bool) (replacementIterationResult, error) {

@@ -9,6 +9,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/runtime"
 	accountingobs "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/observability"
 	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/usage"
 	"github.com/prometheus/client_golang/prometheus"
 )
 
@@ -39,6 +40,7 @@ type Bundle struct {
 	PromptCacheWriteChurnProm *PromptCacheWriteChurnProm
 	// PromptCacheWriteChurn is initialized by the process owner before publication.
 	PromptCacheWriteChurn *PromptCacheWriteChurn
+	LongContext           usage.Observer
 	// SystemPromptLaunchSeq is the process-owned request launch ordinal source
 	// shared by every generation executor. NewBundle creates it once, so a
 	// reload or an overlapping retired generation never restarts the chronology
@@ -166,6 +168,20 @@ func (b *Bundle) SecureSessionMetricsSink() runtime.SecureSessionMetrics {
 		return nil
 	}
 	return SecureSessionMetricsSink(b.SecureSession)
+}
+
+// RecordSecureSessionMemoryRetention routes bounded non-durable store events to
+// their Prometheus counters. Unknown events are ignored; nil bundles are safe.
+func (b *Bundle) RecordSecureSessionMemoryRetention(kind string) {
+	if b == nil || b.SecureSession == nil {
+		return
+	}
+	switch kind {
+	case "session_evicted":
+		b.SecureSession.RecordMemorySessionEvicted()
+	case "item_rejected":
+		b.SecureSession.RecordMemoryItemRejected()
+	}
 }
 
 // TokenAccountingObservabilitySink returns a Prometheus sink for bounded token-accounting observations.

@@ -2,6 +2,7 @@ package openailegacy
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/frontendpipe"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/openaiwire"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/routeselect"
+	"github.com/aiproxer/aiproxer/internal/plugins/frontends/sessionwire"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/traffic"
@@ -56,6 +58,25 @@ func (h *Handler) Spec() *frontendpipe.Spec[EncodeOptions] {
 	return h.spec()
 }
 
+type chatWire struct{ frontendpipe.OpenAIWire }
+
+func (w chatWire) WriteDecodeError(out http.ResponseWriter, err error) error {
+	if errors.Is(err, errConflictingOutputCaps) {
+		return openaiwire.WriteErrorJSON(out, http.StatusBadRequest, errConflictingOutputCaps.Error(), "invalid_request_error", "")
+	}
+	if errors.Is(err, errMultipleChoices) {
+		return openaiwire.WriteParamErrorJSON(out, http.StatusBadRequest, errMultipleChoices.Error(), "invalid_request_error", "unsupported_parameter", "n")
+	}
+	if errors.Is(err, errInvalidChoiceCount) {
+		return openaiwire.WriteParamErrorJSON(out, http.StatusBadRequest, errInvalidChoiceCount.Error(), "invalid_request_error", "invalid_value", "n")
+	}
+	var fieldErr frontendpipe.DecodeFieldError
+	if errors.As(err, &fieldErr) {
+		return openaiwire.WriteErrorJSON(out, http.StatusBadRequest, fieldErr.Error(), "invalid_request_error", "")
+	}
+	return w.WriteInvalidJSON(out)
+}
+
 func (h *Handler) buildPipe() {
 	prof := h.Profile
 	if prof == nil {
@@ -76,7 +97,7 @@ func (h *Handler) buildPipe() {
 			StreamKeepaliveInterval: h.StreamKeepaliveInterval,
 			LargePayload:            h.LargePayload,
 		},
-		Wire:               frontendpipe.OpenAIWire{},
+		Wire:               chatWire{},
 		Profile:            prof,
 		RouteFromBodyModel: true,
 		MatchPath: func(path string) (frontendpipe.PathMatch, bool) {
@@ -86,11 +107,21 @@ func (h *Handler) buildPipe() {
 			return frontendpipe.PathMatch{}, false
 		},
 		Decode: func(dctx frontendpipe.DecodeContext) (*frontendpipe.Decoded, error) {
-			decoded, err := DecodeChatRequest(dctx.Body, DecodeOptions{RouteSelector: dctx.RouteSelector, Headers: dctx.Headers, HTTPHeaders: h.HTTPHeaders})
+			decoded, err := DecodeChatRequest(dctx.Body, DecodeOptions{
+				RouteSelector:            dctx.RouteSelector,
+				Headers:                  dctx.Headers,
+				HTTPHeaders:              h.HTTPHeaders,
+				AllowBodySessionMetadata: h.Config.AllowBodySessionMetadata,
+				singleChoiceOnly:         true,
+			})
 			if err != nil {
 				return nil, err
 			}
-			return &frontendpipe.Decoded{Call: decoded.Call, Stream: decoded.Stream, RouteSelector: dctx.RouteSelector}, nil
+			out := &frontendpipe.Decoded{Call: decoded.Call, Stream: decoded.Stream, RouteSelector: dctx.RouteSelector}
+			if h.Config.NativeSessionHints {
+				out.NativeSessionHint = sessionwire.PromptCacheKeyHint(dctx.Ctx, dctx.Body)
+			}
+			return out, nil
 		},
 		BuildEncodeOpts: func(decoded *frontendpipe.Decoded) EncodeOptions {
 			call := decoded.Call
@@ -107,10 +138,10 @@ func (h *Handler) buildPipe() {
 				}
 				return sum
 			}
-			opts := EncodeOptions{
+			opts := h.reasoningOrderOpts(EncodeOptions{
 				CompletionID:             "chatcmpl_" + diag.StableCallTokenFromSum(getSum()),
 				ExposeAipUsageExtensions: h.Config.ExposeAipUsageExtensions,
-			}
+			})
 			if clk := h.Exec.WallClock(); clk != nil {
 				opts.CreatedAt = clk().Unix()
 			} else {
@@ -121,20 +152,33 @@ func (h *Handler) buildPipe() {
 		WriteStream:    WriteStreamSSE,
 		WriteNonStream: WriteNonStreamJSON,
 		WireWriteStream: func(ctx context.Context, w http.ResponseWriter, rc frontendpipe.ResponseContext, es aipapi.EventStream) error {
-			return wireWriteStreamSSEWithOptions(ctx, w, rc, es, EncodeOptions{
+			return wireWriteStreamSSEWithOptions(ctx, w, rc, es, h.reasoningOrderOpts(EncodeOptions{
 				CompletionID:             rc.OpenAIChatCompletionID(),
 				CreatedAt:                h.selectWireCreatedAt(rc),
 				ExposeAipUsageExtensions: h.Config.ExposeAipUsageExtensions,
-			})
+			}))
 		},
 		WireWriteNonStream: func(ctx context.Context, w http.ResponseWriter, rc frontendpipe.ResponseContext, es aipapi.EventStream) error {
-			return wireWriteNonStreamJSONWithOptions(ctx, w, rc, es, EncodeOptions{
+			return wireWriteNonStreamJSONWithOptions(ctx, w, rc, es, h.reasoningOrderOpts(EncodeOptions{
 				CompletionID:             rc.OpenAIChatCompletionID(),
 				CreatedAt:                h.selectWireCreatedAt(rc),
 				ExposeAipUsageExtensions: h.Config.ExposeAipUsageExtensions,
-			})
+			}))
 		},
 	}
+}
+
+// reasoningOrderOpts applies the late_reasoning policy and logs each omission
+// without reasoning content.
+func (h *Handler) reasoningOrderOpts(opts EncodeOptions) EncodeOptions {
+	opts.KeepLateReasoning = h.Config.LateReasoning == "keep"
+	log := h.Log
+	opts.OnLateReasoningOmitted = func(ctx context.Context, deltas, bytes int) {
+		if log != nil {
+			log.InfoContext(ctx, "late_reasoning_omitted", "frontend", ID, "deltas", deltas, "bytes", bytes)
+		}
+	}
+	return opts
 }
 
 // selectWireCreatedAt samples one creation timestamp for a wire response,

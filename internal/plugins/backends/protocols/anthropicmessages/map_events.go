@@ -16,6 +16,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
 	coremetering "github.com/aiproxer/aiproxer/internal/core/metering"
 	"github.com/aiproxer/aiproxer/internal/core/stream"
+	"github.com/aiproxer/aiproxer/internal/infra/diagredact"
 	"github.com/aiproxer/aiproxer/internal/safecast"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	aipsdkmetering "github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
@@ -136,7 +137,7 @@ func (s *msgStream) Recv(ctx context.Context) (aipapi.Event, error) {
 			}
 			if err := s.sdk.Err(); err != nil {
 				s.mu.Unlock()
-				return aipapi.Event{}, fmt.Errorf("%s: recv stream: %w", s.backendID, err)
+				return aipapi.Event{}, diagredact.WithSafeMessage(err, s.backendID+": recv stream failed")
 			}
 			if s.terminal {
 				s.mu.Unlock()

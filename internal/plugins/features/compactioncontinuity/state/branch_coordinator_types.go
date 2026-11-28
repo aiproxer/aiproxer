@@ -31,6 +31,7 @@ var (
 	ErrInvalidBranchKey         = errors.New("compactioncontinuity: invalid branch key")
 	ErrBranchNotFound           = errors.New("compactioncontinuity: branch not found")
 	ErrBranchMismatch           = errors.New("compactioncontinuity: branch binding mismatch")
+	ErrStaleBranchCapture       = fmt.Errorf("%w: stale branch capture", ErrBranchMismatch)
 	ErrRevisionConflict         = errors.New("compactioncontinuity: revision conflict")
 	ErrPendingJobMismatch       = errors.New("compactioncontinuity: pending job mismatch")
 	ErrPreviewIntentMismatch    = errors.New("compactioncontinuity: preview intent mismatch")
@@ -108,6 +109,25 @@ func BranchBinding(k BranchKey) (string, error) {
 	return k.Binding(), nil
 }
 
+// BranchSelector identifies a branch by key or by exact in-process capture.
+type BranchSelector interface {
+	branchCapture() CapturedBranch
+}
+
+// CapturedBranch is the authority for one coordinator and branch incarnation.
+type CapturedBranch struct {
+	key         BranchKey
+	owner       *BranchCoordinator
+	incarnation uint64
+	target      branchCapture
+}
+
+func (k BranchKey) branchCapture() CapturedBranch      { return CapturedBranch{key: k} }
+func (b CapturedBranch) branchCapture() CapturedBranch { return b }
+
+// Binding identifies the branch for persisted state and scheduler metadata.
+func (b CapturedBranch) Binding() string { return b.key.Binding() }
+
 func writeBindingPart(h interface{ Write([]byte) (int, error) }, value string) {
 	// Length-delimited fields prevent concatenation ambiguities.
 	f := fmt.Sprintf("%d:", len(value))
@@ -164,6 +184,7 @@ type Config struct {
 }
 
 type BranchCoordinator struct {
+	registry          *branchRegistry
 	mu                sync.Mutex
 	store             aipstate.Store
 	now               func() time.Time
@@ -173,12 +194,14 @@ type BranchCoordinator struct {
 	maxCapsuleBytes   int
 	maxSourceBytes    int
 	entries           map[string]branchEntry
+	lastIncarnation   uint64
 }
 
 type branchEntry struct {
-	Key       BranchKey   `json:"key"`
-	State     BranchState `json:"state"`
-	ExpiresAt time.Time   `json:"expires_at"`
+	incarnation uint64
+	Key         BranchKey   `json:"key"`
+	State       BranchState `json:"state"`
+	ExpiresAt   time.Time   `json:"expires_at"`
 }
 
 type persistedState struct {

@@ -7,12 +7,34 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/aiproxer/aiproxer/internal/core/modelregistry"
 )
 
+// WriteAuthority fences cache commits by the currently published generation.
+type WriteAuthority struct {
+	mu     sync.Mutex
+	active *Store
+}
+
+// Candidate makes a reader whose writes are not authorized until Publish.
+func (a *WriteAuthority) Candidate(path string) *Store {
+	s := New(path)
+	s.authority = a
+	return s
+}
+
+// Publish transfers write authority to the newly published generation's store.
+func (a *WriteAuthority) Publish(store *Store) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.active = store
+}
+
 type Store struct {
-	path string
+	path      string
+	authority *WriteAuthority
 	// fileSync and dirSync are the durability primitives Save relies on:
 	// snapshot bytes are flushed before the rename publishes them, and the
 	// directory entry is flushed after. They are struct fields so tests can
@@ -91,11 +113,29 @@ func (s *Store) Save(ctx context.Context, snap modelregistry.Snapshot) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("modelregistry cache close: %w", err)
 	}
-	if err := os.Rename(tmpPath, s.path); err != nil {
-		return fmt.Errorf("modelregistry cache replace: %w", err)
+	committed, err := s.replace(ctx, tmpPath)
+	if err != nil || !committed {
+		return err
 	}
 	if err := s.dirSync(dir); err != nil {
 		return fmt.Errorf("modelregistry cache directory sync: %w", err)
 	}
 	return nil
+}
+
+func (s *Store) replace(ctx context.Context, tmpPath string) (bool, error) {
+	if a := s.authority; a != nil {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.active != s {
+			return false, nil
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if err := os.Rename(tmpPath, s.path); err != nil {
+		return false, fmt.Errorf("modelregistry cache replace: %w", err)
+	}
+	return true, nil
 }

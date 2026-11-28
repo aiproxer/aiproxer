@@ -31,7 +31,7 @@ jobs:
         run: bash scripts/ci-scope.sh --self-test
 
       - name: Set up Go for dependency scope
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
           cache: false
@@ -82,7 +82,7 @@ jobs:
 
       - name: Set up Go
         if: needs.changes.result == 'success' && needs.changes.outputs.run_suite == 'true'
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
           cache: false
@@ -93,49 +93,12 @@ jobs:
         with:
           lane: coverage
 
-      - name: Generate profiles and summaries
+      - name: Generate profiles and enforce measured thresholds
         if: needs.changes.result == 'success' && needs.changes.outputs.run_suite == 'true'
         shell: bash
         env:
           TESTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: |
-          set -euo pipefail
-          mkdir -p artifacts/openresponses-coverage
-          declare -A packages=(
-            [protocols-openresponses]=./internal/plugins/protocols/openresponses
-            [refclient-openresponses]=./internal/refclient/openresponses
-            [refbackend-openresponses]=./internal/refbackend/openresponses
-            [frontends-openresponses]=./internal/plugins/frontends/openresponses
-            [backends-openresponsescompat]=./internal/plugins/backends/openresponsescompat
-          )
-          for name in "${!packages[@]}"; do
-            profile="artifacts/openresponses-coverage/${name}.coverprofile"
-            summary="artifacts/openresponses-coverage/${name}.summary.txt"
-            if [[ "$name" == "frontends-openresponses" ]]; then
-              # This package contains timing-sensitive websocket/goroutine tests.
-              # Aggregate three uncached serialized runs to make evidence stable;
-              # the normal unit/QA test behavior is unchanged.
-              go test -p=1 -parallel=1 -count=3 -covermode=atomic -coverprofile="$profile" "${packages[$name]}"
-            else
-              go test -covermode=atomic -coverprofile="$profile" "${packages[$name]}"
-            fi
-            go tool cover -func="$profile" > "$summary"
-            printf 'tested_sha=%s\npackage=%s\n' "$TESTED_SHA" "${packages[$name]}" >> "$summary"
-          done
-
-      - name: Enforce measured thresholds
-        if: needs.changes.result == 'success' && needs.changes.outputs.run_suite == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          gate='./coverage-gate'
-          trap 'rm -f "$gate" "$gate.exe"' EXIT
-          go build -o "$gate" ./tools/coverage-gate
-          "$gate" -func artifacts/openresponses-coverage/refclient-openresponses.summary.txt -threshold 90 -name refclient/openresponses
-          "$gate" -func artifacts/openresponses-coverage/refbackend-openresponses.summary.txt -threshold 90 -name refbackend/openresponses
-          "$gate" -func artifacts/openresponses-coverage/protocols-openresponses.summary.txt -threshold 84.2 -name protocols/openresponses
-          "$gate" -func artifacts/openresponses-coverage/frontends-openresponses.summary.txt -threshold 79.7 -name frontends/openresponses
-          "$gate" -func artifacts/openresponses-coverage/backends-openresponsescompat.summary.txt -threshold 83.0 -name backends/openresponsescompat
+        run: bash scripts/ci-openresponses-coverage.sh artifacts/openresponses-coverage "$TESTED_SHA"
 
       - name: Upload profiles and summaries for exact SHA
         if: needs.changes.result == 'success' && needs.changes.outputs.run_suite == 'true'

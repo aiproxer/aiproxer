@@ -24,9 +24,7 @@ const (
 	// below it count as low-read candidates for a rewrite pattern.
 	churnColdRead = 0.1
 	// churnWriteFraction is the share of the prompt rewritten in one leg
-	// that counts as a heavy write. A full prefix rewrite approaches 1 on
-	// inclusive-input families and exceeds 1 on exclusive-input families,
-	// so one threshold catches both conventions.
+	// that counts as a heavy write.
 	churnWriteFraction = 0.5
 	// churnRun is the consecutive heavy-write/low-read run that trips one
 	// episode. A single cold-enrollment write never trips; only a repeated
@@ -73,30 +71,16 @@ func NewPromptCacheWriteChurn(prom *PromptCacheWriteChurnProm, log *slog.Logger,
 	return &PromptCacheWriteChurn{keys: make(map[cacheChurnKey]*cacheChurnState, churnMaxKeys), now: now, log: log, prom: prom}
 }
 
-// OnUsage always returns nil. Only the first positive input/cache sample per
-// B-leg is considered. Missing session/leg identity and malformed counters
-// are ignored.
-//
-// Essential-backend accounting reconciliation: Anthropic reports input
-// excluding cache reads and cache writes (exclusive, annotated with
-// InputTokensExcludeCacheRead since #1087), while the OpenAI, Gemini and
-// Bedrock families report input totals that already contain the cached and
-// rewritten subsets (inclusive). The usage seam carries no inclusion flag,
-// so the denominator deliberately uses input plus cache reads, exactly like
-// the collapse diagnostic: inclusive usage slightly underestimates both
-// fractions (conservative), exclusive usage reports the write fraction above
-// one on a full rewrite. Either convention trips on a repeated rewrite and
-// stays silent on a single cold-enrollment write.
+// OnUsage considers the first complete provider-reported input/read/write sample per B-leg.
 func (d *PromptCacheWriteChurn) OnUsage(ctx context.Context, ev usage.Event) error {
-	if d == nil || ev.SessionID == "" || ev.BLegID == "" || ev.InputTokens < 0 || ev.CacheReadTokens < 0 || ev.CacheWriteTokens < 0 {
+	if d == nil || ev.SessionID == "" || ev.BLegID == "" || !ev.Presence.CacheReadTokens || !ev.Presence.CacheWriteTokens {
 		return nil
 	}
-	// Convert before addition to avoid overflow in provider-supplied int counts.
-	prompt := float64(ev.InputTokens) + float64(ev.CacheReadTokens)
-	if prompt == 0 {
+	prompt, ok := normalizedPromptTokens(ev)
+	if !ok {
 		return nil
 	}
-	if d.observe(ev, prompt) {
+	if d.observe(ev, float64(prompt)) {
 		d.prom.Observe(ev.BackendID, ev.Model)
 		if d.log != nil {
 			// Hash only on a trip; never retain/log raw payloads or B-leg IDs.
@@ -161,12 +145,7 @@ func (d *PromptCacheWriteChurn) observe(ev usage.Event, prompt float64) bool {
 	s.legs[s.legCount] = ev.BLegID
 	s.legCount++
 	s.lastBLeg = ev.BLegID
-	// Size gate: a leg matters when its reconciled prompt reaches the
-	// threshold or its rewrite volume alone does. On inclusive-input
-	// families the write term is a subset of input, so the gate coincides
-	// with the collapse gate exactly; on exclusive-input families (where a
-	// full rewrite dwarfs the uncached input) the write term admits the leg.
-	if prompt < churnMinPrompt && ev.CacheWriteTokens < churnMinPrompt {
+	if prompt < churnMinPrompt {
 		return false
 	}
 	read := float64(ev.CacheReadTokens) / prompt

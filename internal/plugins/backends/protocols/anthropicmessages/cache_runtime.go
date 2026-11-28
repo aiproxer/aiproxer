@@ -17,7 +17,6 @@ import (
 type cacheRuntime struct {
 	hook               CacheObservationHook
 	controller         *CacheController
-	ttl                string
 	thinkingFromEffort bool
 }
 
@@ -25,7 +24,7 @@ func newCacheRuntime(cfg Config, pool *credpool.Pool, noAuth bool) (*cacheRuntim
 	if strings.TrimSpace(cfg.CacheEnrollment) != "automatic" || noAuth {
 		return nil, nil
 	}
-	runtime := &cacheRuntime{ttl: strings.TrimSpace(cfg.CacheTTL), thinkingFromEffort: cfg.ThinkingFromEffort}
+	runtime := &cacheRuntime{thinkingFromEffort: cfg.ThinkingFromEffort}
 	if cfg.CacheObservation != nil {
 		runtime.hook = cfg.CacheObservation
 		return runtime, nil
@@ -70,7 +69,7 @@ func newCacheRuntime(cfg Config, pool *credpool.Pool, noAuth bool) (*cacheRuntim
 			GenerationID:      generationID,
 			Model:             in.Model,
 			Renewal:           in.Renewal,
-			TTL:               runtime.ttl,
+			TTL:               in.TTL,
 			Evidence:          in.Evidence,
 			AccountID:         in.CredentialID,
 		}, in.ObservedAt)
@@ -104,6 +103,14 @@ func (r *cacheRuntime) state(ctx context.Context, call aipapi.Call, params anthr
 	if r == nil || r.hook == nil || !r.eligible(call, params) {
 		return nil
 	}
+	effective, ok := cacheTTLFromParam(params.CacheControl)
+	if !ok {
+		return nil
+	}
+	snapshot := renewalSnapshotFromParams(params)
+	if len(snapshot.RawRequest) == 0 {
+		return nil
+	}
 	lineage, _ := promptcache.ObservationLineageFromContext(ctx)
 	if lineage.BackendInstanceID == "" {
 		lineage.BackendInstanceID = backendID
@@ -114,8 +121,8 @@ func (r *cacheRuntime) state(ctx context.Context, call aipapi.Call, params anthr
 	state := &cacheStreamState{
 		hook:       r.hook,
 		lineage:    lineage,
-		renewal:    renewalSnapshotFromParams(params, r.ttl),
-		ttl:        r.ttl,
+		renewal:    snapshot,
+		ttl:        cacheTTLDuration(effective),
 		observedAt: time.Now().UTC(),
 	}
 	if model := strings.TrimSpace(candidate.Primary.Model); model != "" {

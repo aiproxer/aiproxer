@@ -1,0 +1,154 @@
+{
+  "client": "Codex CLI",
+  "version": "0.172.0",
+  "path": "/v1/responses",
+  "body": {
+    "model": "gpt-5.3-codex",
+    "stream": true,
+    "input": [
+      {
+        "type": "message",
+        "id": "msg_fixture_1",
+        "role": "developer",
+        "content": [
+          {
+            "type": "input_text",
+            "text": "Fixture developer message 1."
+          }
+        ]
+      },
+      {
+        "type": "message",
+        "id": "msg_fixture_2",
+        "role": "developer",
+        "content": [
+          {
+            "type": "input_text",
+            "text": "Fixture developer message 2."
+          },
+          {
+            "type": "input_text",
+            "text": "Fixture developer message 2."
+          },
+          {
+            "type": "input_text",
+            "text": "Fixture developer message 2."
+          }
+        ]
+      },
+      {
+        "type": "message",
+        "id": "msg_fixture_3",
+        "role": "user",
+        "content": [
+          {
+            "type": "input_text",
+            "text": "Fixture user message 3."
+          },
+          {
+            "type": "input_text",
+            "text": "Fixture user message 3."
+          }
+        ]
+      },
+      {
+        "type": "message",
+        "id": "msg_fixture_4",
+        "role": "user",
+        "content": [
+          {
+            "type": "input_text",
+            "text": "Fixture user message 4."
+          }
+        ]
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "name": "exec_command",
+        "description": "Fixture tool field.",
+        "strict": false,
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "cmd": {
+              "type": "string",
+              "description": "Fixture tool field."
+            },
+            "justification": {
+              "type": "string",
+              "description": "Fixture tool field."
+            },
+            "login": {
+              "type": "boolean",
+              "description": "Fixture tool field."
+            },
+            "max_output_tokens": {
+              "type": "number",
+              "description": "Fixture tool field."
+            },
+            "prefix_rule": {
+              "type": "array",
+              "description": "Fixture tool field.",
+              "items": {
+                "type": "string"
+              }
+            },
+            "sandbox_permissions": {
+              "type": "string",
+              "description": "Fixture tool field.",
+              "enum": [
+                "use_default",
+                "require_escalated"
+              ]
+            },
+            "shell": {
+              "type": "string",
+              "description": "Fixture tool field."
+            },
+            "tty": {
+              "type": "boolean",
+              "description": "Fixture tool field."
+            },
+            "workdir": {
+              "type": "string",
+              "description": "Fixture tool field."
+            },
+            "yield_time_ms": {
+              "type": "number",
+              "description": "Fixture tool field."
+            }
+          },
+          "required": [
+            "cmd"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "type": "web_search",
+        "external_web_access": false
+      }
+    ],
+    "tool_choice": "auto",
+    "parallel_tool_calls": true,
+    "reasoning": {
+      "summary": "auto"
+    },
+    "store": false,
+    "include": [
+      "reasoning.encrypted_content"
+    ],
+    "prompt_cache_key": "fixture-cache-key",
+    "client_metadata": {
+      "x-codex-turn-metadata": "fixture",
+      "x-codex-installation-id": "fixture",
+      "session_id": "fixture",
+      "turn_id": "fixture",
+      "thread_id": "fixture",
+      "x-codex-window-id": "fixture",
+      "root_turn_id": "fixture"
+    }
+  }
+}

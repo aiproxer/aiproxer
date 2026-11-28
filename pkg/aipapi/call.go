@@ -55,6 +55,8 @@ type RouteIntent struct {
 type Message struct {
 	Role  Role
 	Parts []Part
+	// Name is the optional participant name on protocols that carry one.
+	Name *string `json:",omitempty"`
 	// Metadata carries proxy-owned message-level traceability (for example
 	// interleaved-thinking injection markers). It is never serialized to wire
 	// payloads and never treated as client input.
@@ -63,9 +65,15 @@ type Message struct {
 
 // Call is the canonical request envelope shared across frontends.
 type Call struct {
-	ID           string
-	Session      SessionRef
-	Route        RouteIntent
+	ID      string
+	Session SessionRef
+	Route   RouteIntent
+	// Instructions carries directives that precede the conversation. In
+	// message-authoritative normal form, this is the ordered prefix of
+	// leading system and developer directives. Later directives stay at
+	// their original positions in Messages. Existing producers may emit
+	// leading directives in Messages. Ordered-item calls carry directives
+	// and conversation together in Items.
 	Instructions []Message
 	Messages     []Message
 	Items        []Item
@@ -224,6 +232,9 @@ func (c Call) Validate() error {
 				if err := p.validate(); err != nil {
 					return &ValidationError{Field: fmt.Sprintf("Messages[%d].Parts[%d]", i, j), Message: err.Error()}
 				}
+				if p.Kind == PartRefusal && m.Role != RoleAssistant {
+					return &ValidationError{Field: fmt.Sprintf("Messages[%d].Parts[%d]", i, j), Message: "refusal requires an assistant message"}
+				}
 				if p.Kind == PartReasoning {
 					if m.Role != RoleAssistant {
 						return &ValidationError{
@@ -252,6 +263,9 @@ func (c Call) Validate() error {
 				if err := p.validate(); err != nil {
 					return &ValidationError{Field: fmt.Sprintf("Instructions[%d].Parts[%d]", i, j), Message: err.Error()}
 				}
+				if p.Kind == PartRefusal {
+					return &ValidationError{Field: fmt.Sprintf("Instructions[%d].Parts[%d]", i, j), Message: "refusal requires an assistant message"}
+				}
 				if p.Kind == PartReasoning {
 					if m.Role != RoleAssistant {
 						return &ValidationError{
@@ -274,6 +288,16 @@ func (c Call) Validate() error {
 		if t.Name == "" {
 			return &ValidationError{Field: fmt.Sprintf("Tools[%d].Name", i), Message: "tool name is required"}
 		}
+		if err := t.validateCustom(); err != nil {
+			return &ValidationError{Field: fmt.Sprintf("Tools[%d].Custom", i), Message: err.Error()}
+		}
+		if t.Custom != nil {
+			for j, other := range c.Tools {
+				if i != j && other.Name == t.Name {
+					return &ValidationError{Field: fmt.Sprintf("Tools[%d].Name", i), Message: "custom tool name must be unique"}
+				}
+			}
+		}
 		if len(t.Parameters) > 0 && !json.Valid(t.Parameters) {
 			return &ValidationError{Field: fmt.Sprintf("Tools[%d].Parameters", i), Message: "parameters must be valid JSON when set"}
 		}
@@ -285,6 +309,12 @@ func (c Call) Validate() error {
 		return err
 	}
 	if _, err := c.PromptCacheKeyValue(); err != nil {
+		return err
+	}
+	if err := validateAutomaticCacheControl(c); err != nil {
+		return err
+	}
+	if _, _, err := c.OrderedCacheBreakpoints(); err != nil {
 		return err
 	}
 	return nil

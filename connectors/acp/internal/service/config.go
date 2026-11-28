@@ -15,7 +15,8 @@ const (
 )
 
 type Config struct {
-	BaseURL string `yaml:"base_url"`
+	BaseURL    string `yaml:"base_url"`
+	AutoAccept bool   `yaml:"auto_accept"`
 	// HTTPTimeout is optional; when set, Configure builds a caller-owned client.
 	HTTPTimeout string `yaml:"http_timeout"`
 	// UsageInputExcludesCache declares that the upstream ACP agent reports its
@@ -33,7 +34,7 @@ type Config struct {
 }
 
 func ParseConfigYAML(raw []byte) (Config, error) {
-	var cfg Config
+	cfg := Config{AutoAccept: true}
 	if len(raw) == 0 {
 		return Config{}, fmt.Errorf("acp: base_url is required")
 	}

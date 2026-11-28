@@ -8,6 +8,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/config"
 	"github.com/aiproxer/aiproxer/internal/pluginreg"
 	"github.com/aiproxer/aiproxer/internal/standardplugins"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk"
 )
 
 func validateBackendSecurityProfiles(cfg *config.Config, reg *pluginreg.Registry) error {
@@ -36,6 +37,12 @@ func validateBackendSecurityProfiles(cfg *config.Config, reg *pluginreg.Registry
 		if err := validateBackendAccessScope(profile.AccessScope, p.InstanceID(), factoryID, multiUser); err != nil {
 			return err
 		}
+		if acpBackendDefault(p.IgnoreOptionalClientTools, factoryID) || acpBackendDefault(p.OmitClientSystemPrompt, factoryID) {
+			execution, ok := reg.BackendExecutionProfile(factoryID)
+			if accessMode != accessmode.ModeSingleUser || profile.AccessScope != pluginreg.BackendAccessLocalOnly || !ok || execution.EffectiveClass() != aipsdk.BackendExecutionAgentRuntime {
+				return fmt.Errorf("runtimebundle: backend instance %q: native-agent prompt and tool options require a local_only agent_runtime in single_user mode", p.InstanceID())
+			}
+		}
 		if err := validateBackendCredentialMode(profile.CredentialMode, p.InstanceID(), factoryID, multiUser); err != nil {
 			return err
 		}
@@ -44,6 +51,22 @@ func validateBackendSecurityProfiles(cfg *config.Config, reg *pluginreg.Registry
 		}
 	}
 	return nil
+}
+
+func acpBackendDefault(override *bool, factoryID string) bool {
+	if override != nil {
+		return *override
+	}
+	return isACPBackend(factoryID)
+}
+
+func isACPBackend(factoryID string) bool {
+	switch factoryID {
+	case "acp", "agycliacp", "claudeagentacp", "codebuddycliacp", "cursorcliacp", "geminicliacp":
+		return true
+	default:
+		return false
+	}
 }
 
 func validateBackendMultiUserApproval(

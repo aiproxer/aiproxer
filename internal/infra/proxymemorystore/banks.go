@@ -29,17 +29,34 @@ func (s *Store) ClaimBanks(ctx context.Context, q proxymemory.ClaimQuery) ([]pro
 		return nil, nil
 	}
 	var claimed []proxymemory.ClaimedBank
+	var isolated []proxymemory.ClaimCandidate
+	var isolatedDeferrals []isolatedDeferral
+	// excluded carries this call's own isolation exclusions on top of the
+	// caller's, so an isolated bank is skipped by identity instead of by the
+	// lost-race OFFSET: advancing the offset would also skip the healthy
+	// candidate behind it whenever the isolated row left the candidate window
+	// (an ambiguous commit holds its lease, so it is not a candidate any more).
+	excluded := q.ExcludeBankOwners
 	lost := 0
-	for range q.Limit {
-		key, found, err := s.bankCandidate(ctx, q, lost)
+	for range claimCandidateLimit(q) {
+		query := q
+		query.ExcludeBankOwners = excluded
+		key, found, err := s.bankCandidate(ctx, query, lost)
 		if err != nil {
-			return nil, err
+			return claimed, claimIsolationError(proxymemory.ClaimOperationBanks, isolated, err)
 		}
 		if !found {
 			break
 		}
 		var bank proxymemory.ClaimedBank
-		err = s.claimBankTx(ctx, key, q, &bank)
+		err = isolateClaimCandidate(ctx, claimIsolationOpBank, func(ctx context.Context) error {
+			return s.claimBankTx(ctx, key, q, &bank)
+		})
+		if q.RecoveryAfter != nil && (errors.Is(err, errClaimCandidateLost) || errors.Is(err, sql.ErrNoRows)) {
+			return nil, &proxymemory.ClaimSweepAdvance{After: proxymemory.ClaimCandidate{
+				Owner: proxymemory.Owner{TenantID: key.tenantID, PrincipalID: key.principalID, ProjectKey: key.projectKey},
+			}}
+		}
 		if errors.Is(err, errClaimCandidateLost) {
 			// Another instance won the row between the SELECT and the UPDATE,
 			// or the row left the candidate window in that gap.
@@ -50,12 +67,32 @@ func (s *Store) ClaimBanks(ctx context.Context, q proxymemory.ClaimQuery) ([]pro
 			// The bank was removed or published concurrently: nothing to claim.
 			continue
 		}
+		if isIsolatedClaim(err) {
+			// One bank's claim panicked. Its claim transaction rolled back (or
+			// committed ambiguously and its lease expires by itself), so the row
+			// keeps its truthful scheduling state and no claim snapshot exists to
+			// publish or release. The dirtiest poisoned bank is excluded from the
+			// rest of this call before its durable deferral is even attempted, so a
+			// deferral failure or panic can never leave the poisoned bank first in
+			// the next candidate query.
+			owner := proxymemory.Owner{TenantID: key.tenantID, PrincipalID: key.principalID, ProjectKey: key.projectKey}
+			excluded = append(excluded, owner)
+			isolated = append(isolated, proxymemory.ClaimCandidate{Owner: owner})
+			isolatedDeferrals = append(isolatedDeferrals, isolatedDeferral{
+				operation: claimIsolationOpBank,
+				deferral: func(ctx context.Context) error {
+					return deferIsolatedBank(ctx, s.db, key, q.DeferIsolatedUntilMS)
+				},
+			})
+			continue
+		}
 		if err != nil {
-			return nil, opErr("claim bank lease", err)
+			return claimed, claimIsolationError(proxymemory.ClaimOperationBanks, isolated, opErr("claim bank lease", err))
 		}
 		claimed = append(claimed, bank)
 	}
-	return claimed, nil
+	applyIsolatedDeferrals(ctx, isolatedDeferrals)
+	return claimed, claimIsolationError(proxymemory.ClaimOperationBanks, isolated, nil)
 }
 
 // claimBankTx runs the same approved epoch-first transaction for a bank: the
@@ -64,7 +101,7 @@ func (s *Store) ClaimBanks(ctx context.Context, q proxymemory.ClaimQuery) ([]pro
 // the same transaction. The observed epoch and lease deadline belong to that
 // transaction, not to a read after dispatch.
 func (s *Store) claimBankTx(ctx context.Context, key bankKey, q proxymemory.ClaimQuery, bank *proxymemory.ClaimedBank) error {
-	return s.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+	return runInTx(ctx, s.db, nil, "proxy_memory_claim_bank", func(ctx context.Context, tx bun.Conn) error {
 		epoch, err := lockErasureEpochTx(ctx, tx, key.tenantID, key.principalID, key.projectKey)
 		if err != nil {
 			return err
@@ -128,10 +165,18 @@ func (s *Store) bankCandidate(ctx context.Context, q proxymemory.ClaimQuery, off
 			AND NOT (tenant_id = ? AND principal_id = ? AND project_key = ?)`)
 		args = append(args, excluded.TenantID, excluded.PrincipalID, excluded.ProjectKey)
 	}
-	query.WriteString(`
-		ORDER BY (dirty_seq - consolidated_seq) DESC, tenant_id, principal_id, project_key
-		LIMIT 1 OFFSET ?`)
-	args = append(args, offset)
+	if q.RecoveryAfter != nil {
+		if owner := q.RecoveryAfter.Owner; owner != (proxymemory.Owner{}) {
+			query.WriteString(` AND (tenant_id, principal_id, project_key) > (?, ?, ?)`)
+			args = append(args, owner.TenantID, owner.PrincipalID, owner.ProjectKey)
+		}
+		query.WriteString(` ORDER BY tenant_id, principal_id, project_key LIMIT 1`)
+	} else {
+		query.WriteString(`
+			ORDER BY (dirty_seq - consolidated_seq) DESC, tenant_id, principal_id, project_key
+			LIMIT 1 OFFSET ?`)
+		args = append(args, offset)
+	}
 
 	var key bankKey
 	err := s.db.NewRaw(query.String(), args...).Scan(ctx, &key.tenantID, &key.principalID, &key.projectKey)
@@ -147,7 +192,7 @@ func (s *Store) bankCandidate(ctx context.Context, q proxymemory.ClaimQuery, off
 // loadClaimedBankTx loads the bank row the conditionally updated lease owns,
 // including the last published consolidation names, inside the claim
 // transaction.
-func loadClaimedBankTx(ctx context.Context, tx bun.Tx, key bankKey, leaseOwner string) (proxymemory.ClaimedBank, error) {
+func loadClaimedBankTx(ctx context.Context, tx bun.Conn, key bankKey, leaseOwner string) (proxymemory.ClaimedBank, error) {
 	var (
 		b     proxymemory.ClaimedBank
 		names string
@@ -314,7 +359,7 @@ func (s *Store) PublishBank(ctx context.Context, b proxymemory.ClaimedBank, p pr
 	if err != nil {
 		return opErr("encode consolidated names", err)
 	}
-	return s.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+	return runInTx(ctx, s.db, nil, "proxy_memory_publish_bank", func(ctx context.Context, tx bun.Conn) error {
 		res, err := tx.NewRaw(`
 			UPDATE proxy_memory_banks
 			SET version = version + 1, memory_md = ?, memory_summary = ?, published_at_ms = ?,

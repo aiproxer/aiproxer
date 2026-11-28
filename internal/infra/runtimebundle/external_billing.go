@@ -3,6 +3,8 @@ package runtimebundle
 import (
 	"context"
 	"fmt"
+
+	httpcontract "github.com/aiproxer/aiproxer/internal/stdhttp/contract"
 )
 
 // externalBillingBindingConfigured reports whether production carries a
@@ -37,8 +39,9 @@ func configureExternalBillingLifecycle(owner *processResourceOwner, opts *BuildO
 	if opts == nil {
 		return fmt.Errorf("runtimebundle: external billing lifecycle requires build options")
 	}
-	// Snapshot caller-owned admin registrations once at the process boundary.
+	// Snapshot caller-owned registrations once at the process boundary.
 	opts.Production.AdminMounts = append([]AdminMount(nil), opts.Production.AdminMounts...)
+	opts.Production.NativeRoutes = httpcontract.CloneNativeRoutes(opts.Production.NativeRoutes)
 	if !externalBillingBindingConfigured(opts.Production) {
 		return nil
 	}

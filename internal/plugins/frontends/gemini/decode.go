@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/core/jsonpresence"
@@ -16,7 +17,10 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
 )
 
-const extModelJSONKey = "gemini.model"
+const (
+	extModelJSONKey                = "gemini.model"
+	syntheticToolIDPrefixExtension = "aip.internal.gemini.synthetic_tool_id_prefix.v1"
+)
 
 // DecodeOptions configures decoding of a generateContent request body.
 type DecodeOptions struct {
@@ -87,6 +91,10 @@ func DecodeGenerateContentRequest(body []byte, opts DecodeOptions) (*DecodedGene
 	if err != nil {
 		return nil, fmt.Errorf("gemini: contents: %w", err)
 	}
+	idPrefix, err := resolveFunctionIDs(msgs)
+	if err != nil {
+		return nil, fmt.Errorf("gemini: contents: %w", err)
+	}
 	genOpts, err := parseGenerationConfig(w.GenerationConfig)
 	if err != nil {
 		return nil, fmt.Errorf("gemini: generation config: %w", err)
@@ -104,7 +112,10 @@ func DecodeGenerateContentRequest(body []byte, opts DecodeOptions) (*DecodedGene
 	if err != nil {
 		return nil, fmt.Errorf("gemini: marshal model extension: %w", err)
 	}
-	ext := map[string]json.RawMessage{extModelJSONKey: modelRaw}
+	ext := map[string]json.RawMessage{
+		extModelJSONKey:                modelRaw,
+		syntheticToolIDPrefixExtension: json.RawMessage(strconv.Quote(idPrefix)),
+	}
 
 	call := &aipapi.Call{
 		Route:        aipapi.RouteIntent{Selector: sel},
@@ -147,7 +158,9 @@ func parseSystemInstruction(raw json.RawMessage) ([]aipapi.Message, error) {
 	if err != nil {
 		return nil, fmt.Errorf("gemini: systemInstruction: %w", err)
 	}
-	return []aipapi.Message{{Role: aipapi.RoleSystem, Parts: parts}}, nil
+	instructions := []aipapi.Message{{Role: aipapi.RoleSystem, Parts: parts}}
+	_, err = resolveFunctionIDs(instructions)
+	return instructions, err
 }
 
 func parseContents(items []json.RawMessage) ([]aipapi.Message, error) {
@@ -174,6 +187,112 @@ func parseContents(items []json.RawMessage) ([]aipapi.Message, error) {
 		out = append(out, aipapi.Message{Role: role, Parts: parts})
 	}
 	return out, nil
+}
+
+func resolveFunctionIDs(messages []aipapi.Message) (string, error) {
+	usedIDs := make(map[string]struct{})
+	explicitMatches, err := matchExplicitFunctionIDs(messages, usedIDs)
+	if err != nil {
+		return "", err
+	}
+	idPrefix := availableSyntheticToolIDPrefix(messages)
+	nextID := 0
+	freshID := func(preferred string) string {
+		id := preferred
+		for {
+			if _, used := usedIDs[id]; id != "" && !used {
+				usedIDs[id] = struct{}{}
+				return id
+			}
+			nextID++
+			id = idPrefix + strconv.Itoa(nextID)
+		}
+	}
+	pending := make(map[string][]string)
+	for _, message := range messages {
+		for i := range message.Parts {
+			part := &message.Parts[i]
+			switch {
+			case part.Kind == aipapi.PartJSON && part.ToolName != "":
+				if part.ToolCallID == "" {
+					part.ToolCallID = freshID("")
+				}
+				if message.Role == aipapi.RoleAssistant && !explicitMatches[part] {
+					pending[part.ToolName] = append(pending[part.ToolName], part.ToolCallID)
+				}
+			case part.Kind == aipapi.PartToolResult && part.ToolCallID == "":
+				ids := pending[part.ToolName]
+				if len(ids) == 0 {
+					part.ToolCallID = freshID(part.ToolName)
+					continue
+				}
+				part.ToolCallID = ids[0]
+				pending[part.ToolName] = ids[1:]
+			}
+		}
+	}
+	return idPrefix, nil
+}
+
+// A single bounded namespace identifies synthesized IDs across the connector
+// boundary. Reserve explicit IDs and names used by standalone result parts.
+func availableSyntheticToolIDPrefix(messages []aipapi.Message) string {
+	const base = "gemini-call-"
+	var occupied map[string]bool
+	reserve := func(value string) {
+		suffix, ok := strings.CutPrefix(strings.TrimSpace(value), base)
+		if !ok {
+			return
+		}
+		if occupied == nil {
+			occupied = make(map[string]bool)
+		}
+		if token, _, ok := strings.Cut(suffix, "-"); ok {
+			occupied[token] = true
+		}
+	}
+	for _, message := range messages {
+		for _, part := range message.Parts {
+			reserve(part.ToolCallID)
+			reserve(part.ToolName)
+		}
+	}
+	if occupied == nil {
+		return base
+	}
+	for i := 1; ; i++ {
+		token := strconv.Itoa(i)
+		if !occupied[token] {
+			return base + token + "-"
+		}
+	}
+}
+
+// Match explicit results first so an earlier ID-less result cannot consume their calls.
+func matchExplicitFunctionIDs(messages []aipapi.Message, usedIDs map[string]struct{}) (map[*aipapi.Part]bool, error) {
+	calls := make(map[string]*aipapi.Part)
+	matched := make(map[*aipapi.Part]bool)
+	for i, message := range messages {
+		for j := range message.Parts {
+			part := &message.Parts[j]
+			if part.ToolCallID == "" {
+				continue
+			}
+			usedIDs[part.ToolCallID] = struct{}{}
+			switch {
+			case message.Role == aipapi.RoleAssistant && part.Kind == aipapi.PartJSON:
+				calls[part.ToolCallID] = part
+			case part.Kind == aipapi.PartToolResult:
+				if call := calls[part.ToolCallID]; call != nil {
+					if call.ToolName != part.ToolName {
+						return nil, &aipapi.RejectError{Reason: fmt.Sprintf("gemini: contents[%d]: function call and response names must match for the same ID", i)}
+					}
+					matched[call] = true
+				}
+			}
+		}
+	}
+	return matched, nil
 }
 
 func mapGeminiRole(r string) (aipapi.Role, error) {
@@ -245,6 +364,7 @@ func parsePart(raw json.RawMessage) (aipapi.Part, error) {
 
 func parseFunctionCallPart(raw json.RawMessage) (aipapi.Part, error) {
 	var w struct {
+		ID   string          `json:"id"`
 		Name string          `json:"name"`
 		Args json.RawMessage `json:"args"`
 	}
@@ -262,14 +382,16 @@ func parseFunctionCallPart(raw json.RawMessage) (aipapi.Part, error) {
 		return aipapi.Part{}, err
 	}
 	return aipapi.Part{
-		Kind:     aipapi.PartJSON,
-		ToolName: w.Name,
-		Content:  args,
+		Kind:       aipapi.PartJSON,
+		ToolCallID: w.ID,
+		ToolName:   w.Name,
+		Content:    args,
 	}, nil
 }
 
 func parseFunctionResponsePart(raw json.RawMessage) (aipapi.Part, error) {
 	var w struct {
+		ID       string          `json:"id"`
 		Name     string          `json:"name"`
 		Response json.RawMessage `json:"response"`
 	}
@@ -290,7 +412,7 @@ func parseFunctionResponsePart(raw json.RawMessage) (aipapi.Part, error) {
 	// Store the raw JSON as text so downstream can use it.
 	return aipapi.Part{
 		Kind:       aipapi.PartToolResult,
-		ToolCallID: w.Name, // Gemini uses name as the correlation key
+		ToolCallID: w.ID,
 		ToolName:   w.Name,
 		Text:       string(resp),
 	}, nil
@@ -332,9 +454,10 @@ func parseGenerationConfig(raw json.RawMessage) (aipapi.GenerationOptions, error
 		return o, nil
 	}
 	var w struct {
-		Temperature     *float64 `json:"temperature"`
-		TopP            *float64 `json:"topP"`
-		MaxOutputTokens *int     `json:"maxOutputTokens"`
+		Temperature     *float64  `json:"temperature"`
+		TopP            *float64  `json:"topP"`
+		MaxOutputTokens *int      `json:"maxOutputTokens"`
+		StopSequences   []*string `json:"stopSequences"`
 	}
 	if err := json.Unmarshal(raw, &w); err != nil {
 		return o, fmt.Errorf("generationConfig: %w", err)
@@ -342,6 +465,18 @@ func parseGenerationConfig(raw json.RawMessage) (aipapi.GenerationOptions, error
 	o.Temperature = w.Temperature
 	o.TopP = w.TopP
 	o.MaxOutputTokens = w.MaxOutputTokens
+	if err := frontendlimits.Count("stopSequences", len(w.StopSequences), 5); err != nil {
+		return o, err
+	}
+	if w.StopSequences != nil {
+		o.StopSequences = make([]string, len(w.StopSequences))
+		for i, stop := range w.StopSequences {
+			if stop == nil {
+				return o, fmt.Errorf("stopSequences[%d] must be a string", i)
+			}
+			o.StopSequences[i] = *stop
+		}
+	}
 	return o, nil
 }
 
@@ -370,32 +505,46 @@ func parseTools(raw json.RawMessage) ([]aipapi.ToolDef, error) {
 			return nil, err
 		}
 		for j, fd := range w.FunctionDeclarations {
-			var fn struct {
-				Name        string          `json:"name"`
-				Description string          `json:"description"`
-				Parameters  json.RawMessage `json:"parameters"`
-			}
-			if err := json.Unmarshal(fd, &fn); err != nil {
+			tool, err := parseFunctionDeclaration(fd)
+			if err != nil {
 				return nil, fmt.Errorf("tools[%d].functionDeclarations[%d]: %w", i, j, err)
 			}
-			if strings.TrimSpace(fn.Name) == "" {
-				return nil, fmt.Errorf("tools[%d].functionDeclarations[%d]: name is required", i, j)
-			}
-			params := fn.Parameters
-			if len(params) == 0 {
-				params = json.RawMessage(`{}`)
-			}
-			if err := frontendlimits.Bytes("functionDeclaration.parameters", len(params), frontendlimits.MaxToolSchema); err != nil {
-				return nil, fmt.Errorf("tools[%d].functionDeclarations[%d]: %w", i, j, err)
-			}
-			out = append(out, aipapi.ToolDef{
-				Name:        fn.Name,
-				Description: fn.Description,
-				Parameters:  params,
-			})
+			out = append(out, tool)
 		}
 	}
 	return out, nil
+}
+
+func parseFunctionDeclaration(raw json.RawMessage) (aipapi.ToolDef, error) {
+	var fn struct {
+		Name                 string          `json:"name"`
+		Description          string          `json:"description"`
+		Parameters           json.RawMessage `json:"parameters"`
+		ParametersJSONSchema json.RawMessage `json:"parametersJsonSchema"`
+	}
+	if err := json.Unmarshal(raw, &fn); err != nil {
+		return aipapi.ToolDef{}, err
+	}
+	if strings.TrimSpace(fn.Name) == "" {
+		return aipapi.ToolDef{}, errors.New("name is required")
+	}
+	params := fn.Parameters
+	switch {
+	case jsonpresence.IsPresentNonNullJSON(fn.ParametersJSONSchema) && jsonpresence.IsPresentNonNullJSON(params):
+		return aipapi.ToolDef{}, errors.New("parameters and parametersJsonSchema are mutually exclusive")
+	case jsonpresence.IsPresentNonNullJSON(fn.ParametersJSONSchema):
+		params = fn.ParametersJSONSchema
+	case len(params) == 0:
+		params = json.RawMessage(`{}`)
+	}
+	if err := frontendlimits.Bytes("functionDeclaration.parameters", len(params), frontendlimits.MaxToolSchema); err != nil {
+		return aipapi.ToolDef{}, err
+	}
+	return aipapi.ToolDef{
+		Name:        fn.Name,
+		Description: fn.Description,
+		Parameters:  params,
+	}, nil
 }
 
 func parseToolConfig(raw json.RawMessage, toolCount int) (aipapi.ToolChoice, error) {

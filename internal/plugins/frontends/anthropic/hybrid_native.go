@@ -3,6 +3,7 @@ package anthropic
 import (
 	"bytes"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -28,6 +29,11 @@ func newHybridNativeClient() *http.Client {
 }
 
 func (h *hybridHandler) serveNative(w http.ResponseWriter, r *http.Request, body []byte) {
+	body, err := stripNativeSessionMetadata(body)
+	if err != nil {
+		hybridError(w, http.StatusBadRequest, "invalid request metadata")
+		return
+	}
 	endpoint := "https://api.anthropic.com/v1/messages"
 	if r.URL.RawQuery == "beta=true" {
 		endpoint += "?beta=true"
@@ -88,4 +94,35 @@ func (h *hybridHandler) serveNative(w http.ResponseWriter, r *http.Request, body
 			return
 		}
 	}
+}
+
+func stripNativeSessionMetadata(body []byte) ([]byte, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(body, &fields); err != nil {
+		return nil, err
+	}
+	changed := false
+	for name, raw := range fields {
+		if !strings.EqualFold(name, "metadata") {
+			continue
+		}
+		var metadata map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &metadata); err != nil {
+			continue
+		}
+		count := len(metadata)
+		for key := range metadata {
+			if strings.HasPrefix(key, "aip_") {
+				delete(metadata, key)
+			}
+		}
+		if len(metadata) != count {
+			fields[name], _ = json.Marshal(metadata)
+			changed = true
+		}
+	}
+	if changed {
+		return json.Marshal(fields)
+	}
+	return body, nil
 }

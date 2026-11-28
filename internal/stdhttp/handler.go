@@ -93,8 +93,9 @@ func prepareStandardHandler(
 	})
 
 	if err := MountBundledFrontends(MountBundledFrontendsInput{
-		Mux:       mux,
-		Frontends: in.Frontends,
+		Mux:          mux,
+		Frontends:    in.Frontends,
+		hostPatterns: nativeHostPatterns(cfg, in.Operations),
 	}); err != nil {
 		return nil, fmt.Errorf("stdhttp: mount frontends: %w", err)
 	}

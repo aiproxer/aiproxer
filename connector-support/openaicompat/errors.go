@@ -20,14 +20,7 @@ func (e *HTTPError) Error() string {
 	if e == nil {
 		return "openaicompat: http error"
 	}
-	msg := strings.TrimSpace(e.Message)
-	if msg == "" {
-		msg = http.StatusText(e.Status)
-	}
-	if e.Code != "" {
-		return fmt.Sprintf("openaicompat: http %d (%s): %s", e.Status, e.Code, msg)
-	}
-	return fmt.Sprintf("openaicompat: http %d: %s", e.Status, msg)
+	return fmt.Sprintf("openaicompat: http %d", e.Status)
 }
 
 func readHTTPError(resp *http.Response, maxBody int64) error {

@@ -577,8 +577,8 @@ func TestWriteNonStreamJSON_functionCallOutput(t *testing.T) {
 	if len(v.Output) < 2 {
 		t.Fatalf("output: %+v", v.Output)
 	}
-	if v.Output[1]["type"] != "function_call" || v.Output[1]["name"] != "fn1" {
-		t.Fatalf("fc: %+v", v.Output[1])
+	if v.Output[0]["type"] != "function_call" || v.Output[0]["name"] != "fn1" || v.Output[1]["type"] != "message" {
+		t.Fatalf("tool must precede assistant text: %+v", v.Output)
 	}
 }
 
@@ -670,6 +670,111 @@ func TestWriteStreamSSE_reasoningDeltaDoesNotBreakCompletion(t *testing.T) {
 	if o1, _ := completedOutput[1].(map[string]any); o1 == nil || o1["type"] != "message" {
 		t.Fatalf("completed output[1] must be message: %+v", completedOutput[1])
 	}
+}
+
+func TestResponses_preservesInterleavedAgentActivity(t *testing.T) {
+	t.Parallel()
+	events := []aipapi.Event{
+		{Kind: aipapi.EventResponseStarted},
+		{Kind: aipapi.EventMessageStarted},
+		{Kind: aipapi.EventReasoningDelta, Delta: "decide"},
+		{Kind: aipapi.EventTextDelta, Delta: "tool starts"},
+		{Kind: aipapi.EventReasoningDelta, Delta: "observe"},
+		{Kind: aipapi.EventTextDelta, Delta: "tool finishes"},
+		{Kind: aipapi.EventReasoningDelta, Delta: "conclude"},
+		{Kind: aipapi.EventTextDelta, Delta: "answer"},
+		{Kind: aipapi.EventResponseFinished},
+	}
+	type part struct {
+		Text string
+	}
+	type item struct {
+		ID, Type         string
+		Content, Summary []part
+	}
+	type response struct {
+		Output []item
+	}
+	check := func(t *testing.T, output []item) {
+		t.Helper()
+		want := []string{"decide", "tool starts", "observe", "tool finishes", "conclude", "answer"}
+		if len(output) != len(want) {
+			t.Fatalf("output = %+v; want %d distinct items", output, len(want))
+		}
+		ids := map[string]bool{}
+		for i, got := range output {
+			if got.ID == "" || ids[got.ID] {
+				t.Fatalf("item %d has missing or reused ID: %+v", i, got)
+			}
+			ids[got.ID] = true
+			kind, parts := "message", got.Content
+			if i%2 == 0 {
+				kind, parts = "reasoning", got.Summary
+			}
+			if got.Type != kind || len(parts) != 1 || parts[0].Text != want[i] {
+				t.Errorf("item %d = %+v; want %s %q", i, got, kind, want[i])
+			}
+		}
+	}
+	call := &aipapi.Call{Extensions: mustModelExt(t, "gpt-4o-mini")}
+	opts := openairesponses.EncodeOptions{ResponseID: "resp_interleave", MessageID: "msg_interleave", CreatedAt: 1715620000}
+	t.Run("stream", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		if err := openairesponses.WriteStreamSSE(t.Context(), rec, call, aipapi.NewFixedEventStream(events), opts); err != nil {
+			t.Fatal(err)
+		}
+		var output []item
+		var final response
+		var activeID string
+		for line := range strings.SplitSeq(rec.Body.String(), "\n") {
+			payload, ok := strings.CutPrefix(line, "data: ")
+			if !ok || payload == "[DONE]" {
+				continue
+			}
+			var ev struct {
+				Type     string
+				Index    int    `json:"output_index"`
+				ItemID   string `json:"item_id"`
+				Item     item
+				Response response
+			}
+			if err := json.Unmarshal([]byte(payload), &ev); err != nil {
+				t.Fatal(err)
+			}
+			switch ev.Type {
+			case "response.output_item.added":
+				if activeID != "" || ev.Index != len(output) {
+					t.Fatalf("item %d (%s) started while %q was still open", ev.Index, ev.Item.ID, activeID)
+				}
+				activeID = ev.Item.ID
+			case "response.reasoning_summary_text.delta", "response.output_text.delta":
+				if ev.ItemID != activeID || ev.Index != len(output) {
+					t.Fatalf("delta targeted an earlier item: %+v", ev)
+				}
+			case "response.output_item.done":
+				if ev.Item.ID != activeID || ev.Index != len(output) {
+					t.Fatalf("item closed out of order: %d, want %d", ev.Index, len(output))
+				}
+				output = append(output, ev.Item)
+				activeID = ""
+			case "response.completed":
+				final = ev.Response
+			}
+		}
+		check(t, output)
+		check(t, final.Output)
+	})
+	t.Run("collected", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		if err := openairesponses.WriteNonStreamJSON(t.Context(), rec, call, aipapi.NewFixedEventStream(events), opts); err != nil {
+			t.Fatal(err)
+		}
+		var final response
+		if err := json.Unmarshal(rec.Body.Bytes(), &final); err != nil {
+			t.Fatal(err)
+		}
+		check(t, final.Output)
+	})
 }
 
 func TestWriteNonStreamJSON_reasoningOutputItem(t *testing.T) {

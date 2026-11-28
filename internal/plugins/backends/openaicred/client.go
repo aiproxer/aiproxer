@@ -43,3 +43,11 @@ func DefaultSDKMaxRetries(v *int) *int {
 	}
 	return new(int)
 }
+
+// ZeroSDKMaxRetries returns a pointer to 0. A supported prepared-send attempt
+// uses it to force exactly one physical HTTP request even when legacy
+// configuration requested SDK retries: a hidden SDK replay would be a second
+// paid send with no new funding permission.
+func ZeroSDKMaxRetries() *int {
+	return new(int)
+}

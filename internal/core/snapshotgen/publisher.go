@@ -25,13 +25,18 @@ type RuntimeGeneration struct {
 type Publisher struct {
 	active     atomic.Pointer[RuntimeGeneration]
 	executable atomic.Pointer[ExecutableGeneration]
-	retained   sync.Map // int64 -> *ExecutableGeneration
+	// retainedMu guards the publish/claim handshake over retained: publication
+	// stores the active generation and prunes drained entries under the write
+	// lock, while request binding and pending-work claims hold the read lock.
+	// It does not cover request execution.
+	retainedMu sync.RWMutex
+	retained   map[int64]*ExecutableGeneration
 	seq        atomic.Int64
 }
 
 // NewPublisher returns an empty publisher (Current is nil until Publish).
 func NewPublisher() *Publisher {
-	return &Publisher{}
+	return &Publisher{retained: make(map[int64]*ExecutableGeneration)}
 }
 
 // Current returns the active generation pointer, or nil when none published.

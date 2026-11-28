@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"go/ast"
+	"go/build/constraint"
 	"go/parser"
 	"go/token"
 	"io"
@@ -16,6 +17,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -70,6 +72,7 @@ func main() {
 
 func run(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("commentaudit", flag.ContinueOnError)
+	staged := fs.Bool("staged", false, "advise on changed comments in staged Go files")
 	format := fs.String("format", "markdown", "output: markdown or json")
 	detail := fs.Bool("detail", false, "full Markdown inventory instead of the compact queue")
 	offset := fs.Int("offset", 0, "zero-based comment-group offset")
@@ -80,6 +83,16 @@ func run(args []string, out io.Writer) error {
 	}
 	explicit := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
+	if *staged {
+		if len(explicit) != 1 || len(fs.Args()) != 0 {
+			return errors.New("-staged cannot be combined with other options or scopes")
+		}
+		root, err := exec.Command("git", "rev-parse", "--show-toplevel").Output()
+		if err != nil {
+			return fmt.Errorf("find git root: %w", err)
+		}
+		return stagedAdvisory(strings.TrimSuffix(string(root), "\n"), out)
+	}
 	if *offset < 0 || *limit < 1 || *limit > 1000 {
 		return errors.New("offset must be nonnegative and limit must be between 1 and 1000")
 	}
@@ -116,7 +129,7 @@ func run(args []string, out io.Writer) error {
 	var paths []string
 	seen := map[string]bool{}
 	matched := make([]bool, len(scopes))
-	for _, p := range strings.Split(string(data), "\x00") {
+	for p := range strings.SplitSeq(string(data), "\x00") {
 		if p == "" {
 			continue
 		}
@@ -147,7 +160,7 @@ func run(args []string, out io.Writer) error {
 			continue
 		}
 		current := root
-		for _, part := range strings.Split(p, "/") {
+		for part := range strings.SplitSeq(p, "/") {
 			current = filepath.Join(current, part)
 			info, err := os.Lstat(current)
 			if err != nil {
@@ -269,12 +282,7 @@ func inScope(p string, scopes []string) bool {
 }
 
 func vendorPath(p string) bool {
-	for _, part := range strings.Split(p, "/") {
-		if part == "vendor" {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(strings.Split(p, "/"), "vendor")
 }
 
 func classify(text, doc string, inTest bool) []finding {
@@ -287,10 +295,11 @@ func classify(text, doc string, inTest bool) []finding {
 		}
 		result = append(result, finding{category, evidence})
 	}
-	for _, line := range strings.Split(text, "\n") {
-		s := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "//"))
+	for line := range strings.SplitSeq(text, "\n") {
+		raw := strings.TrimSpace(line)
+		s := strings.TrimSpace(strings.TrimPrefix(raw, "//"))
 		lower := strings.ToLower(s)
-		if strings.HasPrefix(s, "/*line ") || strings.HasPrefix(s, "go:") || strings.HasPrefix(s, "+build ") || strings.HasPrefix(s, "line ") || strings.HasPrefix(s, "//go:") {
+		if strings.HasPrefix(raw, "/*line ") || strings.HasPrefix(raw, "//line ") || strings.HasPrefix(raw, "//go:") || constraint.IsPlusBuild(raw) {
 			add("directive", strings.TrimSpace(line))
 		}
 		if strings.Contains(lower, "nolint") || strings.Contains(lower, "lint:ignore") || strings.Contains(lower, "nosec") {
@@ -379,7 +388,7 @@ func markdown(w io.Writer, r report) error {
 		if _, err := fmt.Fprintln(w); err != nil {
 			return err
 		}
-		for _, line := range strings.Split(g.Text, "\n") {
+		for line := range strings.SplitSeq(g.Text, "\n") {
 			if _, err := fmt.Fprintf(w, "    %s\n", strings.ReplaceAll(line, "\r", `\r`)); err != nil {
 				return err
 			}

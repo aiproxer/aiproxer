@@ -391,7 +391,7 @@ func TestOpenAIChatProfile_DeclinesToCanonical(t *testing.T) {
 			wantErrSub: "unsupported or unknown body key",
 		},
 		{
-			name:       "unsupported control max_completion_tokens",
+			name:       "native cap requires canonical decode",
 			body:       `{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"max_completion_tokens":100}`,
 			urlPath:    "/v1/chat/completions",
 			wantErrSub: "unsupported or unknown body key",
@@ -1074,5 +1074,35 @@ func TestOpenAIChatProfile_RawEnvelopeBudgetBoundary(t *testing.T) {
 	}
 	if err := compileBigWithBudget(bigWant); err != nil {
 		t.Fatalf("chunk-spanning raw envelope at limit: unexpected error: %v", err)
+	}
+}
+
+// https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create
+// Both wire placements must reach canonical admission before selecting a target.
+func TestOpenAIChatProfile_AssistantRefusalRequiresCanonical(t *testing.T) {
+	t.Parallel()
+	for _, message := range []string{
+		`{"role":"assistant","content":null,"refusal":"declined"}`,
+		`{"role":"assistant","content":[{"type":"refusal","refusal":"declined"}]}`,
+	} {
+		for _, userText := range []string{"question", strings.Repeat("x", 600<<10)} {
+			raw := []byte(`{"model":"gpt-4o-mini","messages":[{"role":"user","content":"` + userText + `"},` + message + `]}`)
+			_, err := openailegacy.NewProfile().CompileProof(t.Context(), defaultChatProofInput(raw, "stub:gpt-4o-mini", nil))
+			if err == nil {
+				t.Fatalf("retained proof accepted refusal, body bytes %d", len(raw))
+			}
+		}
+	}
+}
+
+func TestOpenAIChatProfile_NamesUseCanonicalDecode(t *testing.T) {
+	t.Parallel()
+	for _, size := range []int{8, 1 << 20} {
+		body := []byte(`{"model":"stub:gpt-4o","messages":[{"role":"user","name":"participant","content":"` +
+			strings.Repeat("x", size) + `"}],"stream":true}`)
+		_, err := openailegacy.NewProfile().CompileProof(t.Context(), defaultChatProofInput(body, "", nil))
+		if err == nil || !strings.Contains(err.Error(), "name") {
+			t.Errorf("expected name to decline proof at %d bytes, got %v", size, err)
+		}
 	}
 }

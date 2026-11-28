@@ -144,6 +144,45 @@ func TestGenerationExecutor_PreReloadFacadeRoutesNewCallsAfterPublish(t *testing
 	}
 }
 
+type panickingGenerationExecutor struct{ recordingExec }
+
+func (*panickingGenerationExecutor) Execute(context.Context, *aipapi.Call) (aipapi.EventStream, error) {
+	panic("generation execute")
+}
+
+type panickingPinnedStream struct{ holdStream }
+
+func (*panickingPinnedStream) Close() error { panic("stream close") }
+
+func TestGenerationExecutor_ReleasesReferencesOnPanic(t *testing.T) {
+	t.Parallel()
+	for _, closePanic := range []bool{false, true} {
+		func() {
+			m := runtimehost.NewManager(4, nil)
+			var execView aipsdk.ExecutorView = &panickingGenerationExecutor{}
+			if closePanic {
+				execView = &recordingExec{stream: &panickingPinnedStream{}}
+			}
+			gen := publishExecGen(t, m, "g1", execView)
+			facade := runtimehost.NewGenerationExecutor(m)
+			defer func() {
+				if recover() == nil {
+					t.Error("expected panic to propagate to caller")
+				}
+				if refs := gen.Refs(); refs != 0 {
+					t.Errorf("closePanic=%v: generation refs=%d, want 0", closePanic, refs)
+				}
+			}()
+			stream, err := facade.Execute(t.Context(), &aipapi.Call{})
+			if err != nil {
+				t.Errorf("Execute: %v", err)
+				return
+			}
+			_ = stream.Close()
+		}()
+	}
+}
+
 func TestGenerationExecutor_OldStreamSurvivesPublication(t *testing.T) {
 	t.Parallel()
 	m := runtimehost.NewManager(4, nil)

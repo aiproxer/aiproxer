@@ -9,6 +9,7 @@ import (
 	"time"
 
 	coregeoip "github.com/aiproxer/aiproxer/internal/core/geoip"
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 )
 
 const dbIPEdition = "dbip-country-lite"
@@ -77,8 +78,35 @@ func (u *ManagedUpdater) Update(ctx context.Context) (UpdateResult, error) {
 	var result UpdateResult
 	err := u.service.RunOwnedUpdate(ctx, func(operation context.Context) error {
 		var err error
-		result, err = u.update(operation)
+		result, err = safety.CallValue(safety.BoundaryWorker, "update_managed_geoip", func() (UpdateResult, error) {
+			return u.update(operation)
+		})
+		u.reportUpdate(operation, result, err)
 		return err
 	})
 	return result, err
+}
+
+func (u *ManagedUpdater) reportUpdate(ctx context.Context, result UpdateResult, err error) {
+	outcome := string(result)
+	if err != nil {
+		outcome = "failed"
+	}
+	if panicErr, ok := err.(*safety.PanicError); ok {
+		safety.LogPanic(ctx, u.config.Logger, "geoip database update", panicErr, slog.String("result", outcome))
+	} else if u.config.Logger != nil {
+		_ = safety.Call(safety.BoundaryWorker, "log_geoip_update", func() error {
+			u.config.Logger.InfoContext(ctx, "geoip database update", "result", outcome)
+			return nil
+		})
+	}
+	if u.config.Observe != nil {
+		err := safety.Call(safety.BoundaryWorker, "observe_geoip_update", func() error {
+			u.config.Observe(outcome)
+			return nil
+		})
+		if panicErr, ok := err.(*safety.PanicError); ok {
+			safety.LogPanic(ctx, u.config.Logger, "geoip database update observer failed", panicErr)
+		}
+	}
 }

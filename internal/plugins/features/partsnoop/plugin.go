@@ -24,6 +24,8 @@ func NewRequestPartHook() sdk.RequestPartHook { return requestPartHook{} }
 // NewResponsePartHook returns the registered response-part hook entrypoint for parts-noop.
 func NewResponsePartHook() sdk.ResponsePartHook { return responsePartHook{} }
 
+func (requestPartHook) NativeRequestNoop() {}
+
 func (requestPartHook) ID() string                   { return ID }
 func (requestPartHook) Order() int                   { return hookOrder }
 func (requestPartHook) FailureMode() sdk.FailureMode { return sdk.FailOpen }

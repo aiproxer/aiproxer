@@ -21,8 +21,8 @@ import (
 	frontendlimits "github.com/aiproxer/aiproxer/internal/plugins/frontends/limits"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/sessionwire"
 	"github.com/aiproxer/aiproxer/internal/plugins/openrouterwire"
+	"github.com/aiproxer/aiproxer/internal/plugins/protocols/appmetadata"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk"
 )
 
 // ProfileID is the static identifier for the certified OpenAI Chat fast-path profile (Requirements 4, 17).
@@ -583,11 +583,8 @@ func (p *Profile) CompileProof(ctx context.Context, in frontendpipe.ProofInput) 
 		if err := frontendlimits.Count("metadata", len(metadata), frontendlimits.MaxMetadata); err != nil {
 			return frontendpipe.ProofOutput{}, fmt.Errorf("openailegacy: %w", err)
 		}
-		if err := sessionwire.ValidateMetadata(metadata); err != nil {
-			return frontendpipe.ProofOutput{}, fmt.Errorf("openailegacy: %w", err)
-		}
-		// Requirement 14.2, 17.5: Reject body-carried AIProxer session metadata
-		if sessionwire.HasSessionMetadata(metadata) {
+		// The retained source is forwarded as-is. Canonical replay strips reserved keys.
+		if appmetadata.HasReserved(metadata) {
 			return frontendpipe.ProofOutput{}, largebody.ErrBodySessionMetadataRejected
 		}
 	}
@@ -595,7 +592,7 @@ func (p *Profile) CompileProof(ctx context.Context, in frontendpipe.ProofInput) 
 	// 5. Resolve route selector precedence (Requirement 4.8, 17.6)
 	route := routing.ExplicitRoute(in.RouteSelector)
 	if route.Selector == "" && in.RouteFromBodyModel {
-		route = in.RoutePrefixes.ResolveInlineOrDefault(model, in.DefaultRouteSelector)
+		route = in.RoutePrefixes.ResolveNamedModel(in.Ctx, model, in.DefaultRouteSelector)
 	}
 	sel := route.Selector
 	if sel == "" {
@@ -646,6 +643,7 @@ func (p *Profile) CompileProof(ctx context.Context, in frontendpipe.ProofInput) 
 		return frontendpipe.ProofOutput{}, fmt.Errorf("openailegacy: marshal model: %w", err)
 	}
 	ext := map[string]json.RawMessage{extModelJSONKey: modelRaw}
+	appmetadata.Capture(ext, appmetadata.ChatCompletions, metadata)
 	if b, err := json.Marshal(openrouterwire.FlavorChat); err == nil {
 		ext[openrouterwire.ExtUpstreamFlavor] = b
 	}
@@ -663,15 +661,15 @@ func (p *Profile) CompileProof(ctx context.Context, in frontendpipe.ProofInput) 
 	// bounded path as well; invalid values decline to canonical decode,
 	// which returns the existing protocol 400 (Requirements 1.1, 1.3).
 	workspaceCall := &aipapi.Call{Extensions: ext}
-	if err := sessionwire.ApplyWorkspaceHint(workspaceCall, in.Headers, aipsdk.HTTPHeaders{}); err != nil {
+	if err := sessionwire.ApplyWorkspaceHint(workspaceCall, in.Headers, in.HTTPHeaders); err != nil {
 		return frontendpipe.ProofOutput{}, fmt.Errorf("openailegacy: %w", err)
 	}
 
 	// 8. Extract session input
 	// Semantic-fact budget enforcement point 2: sessionwire enforces MaxFactBytes
 	sessIn, err := sessionwire.BuildSessionInput(in.Headers, metadata, sessionwire.SessionInputOptions{
-		RejectBodyMetadata: true,
-		MaxFactBytes:       factBudget,
+		HeaderAliases: in.HTTPHeaders,
+		MaxFactBytes:  factBudget,
 	})
 	if err != nil {
 		return frontendpipe.ProofOutput{}, fmt.Errorf("openailegacy: session input: %w", err)
@@ -972,7 +970,9 @@ func (p *Profile) CompileProof(ctx context.Context, in frontendpipe.ProofInput) 
 func parseProfileMessage(raw json.RawMessage) (aipapi.Message, error) {
 	var probe struct {
 		Role             string          `json:"role"`
+		Name             json.RawMessage `json:"name"`
 		Content          json.RawMessage `json:"content"`
+		Refusal          json.RawMessage `json:"refusal"`
 		ToolCallID       string          `json:"tool_call_id"`
 		ToolCalls        json.RawMessage `json:"tool_calls"`
 		FunctionCall     json.RawMessage `json:"function_call"`
@@ -981,6 +981,13 @@ func parseProfileMessage(raw json.RawMessage) (aipapi.Message, error) {
 	}
 	if err := json.Unmarshal(raw, &probe); err != nil {
 		return aipapi.Message{}, fmt.Errorf("message json: %w", err)
+	}
+
+	if jsonpresence.IsPresentNonNullJSON(probe.Refusal) {
+		return aipapi.Message{}, errRefusalRequiresCanonicalDecode
+	}
+	if len(probe.Name) != 0 {
+		return aipapi.Message{}, errors.New("message name requires canonical admission")
 	}
 
 	roleStr := strings.TrimSpace(strings.ToLower(probe.Role))
@@ -1061,7 +1068,10 @@ func parseProfileMessage(raw json.RawMessage) (aipapi.Message, error) {
 				}
 			}
 		}
-		parts, err := parseAssistantParts(probe.Content, probe.ToolCalls, probe.FunctionCall, probe.ReasoningContent, probe.Reasoning)
+		parts, err := parseAssistantParts(probe.Content, probe.ToolCalls, probe.FunctionCall, probe.ReasoningContent, probe.Reasoning, nil)
+		if hasRefusal(parts) {
+			return aipapi.Message{}, errRefusalRequiresCanonicalDecode
+		}
 		if err != nil {
 			if errors.Is(err, errEmptyAssistantMessage) {
 				return aipapi.Message{}, fmt.Errorf("empty assistant message requires canonical drop: %w", err)
@@ -1077,6 +1087,9 @@ func parseProfileMessage(raw json.RawMessage) (aipapi.Message, error) {
 		parts, err := parseChatContent(probe.Content)
 		if err != nil {
 			return aipapi.Message{}, fmt.Errorf("message content: %w", err)
+		}
+		if hasRefusal(parts) {
+			return aipapi.Message{}, errRefusalRequiresCanonicalDecode
 		}
 		return aipapi.Message{Role: role, Parts: parts}, nil
 	}

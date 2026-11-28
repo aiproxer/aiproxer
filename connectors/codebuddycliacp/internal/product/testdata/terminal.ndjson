@@ -1,0 +1,4 @@
+{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn","_meta":{"codebuddy.ai/outcome":"SUCCESS"}}}
+{"jsonrpc":"2.0","id":3,"result":{"stopReason":"cancelled","_meta":{"codebuddy.ai/outcome":"CANCELLED"}}}
+{"jsonrpc":"2.0","id":3,"result":{"stopReason":"cancelled","_meta":{"codebuddy.ai/outcome":"PERMISSION_DENIED"}}}
+{"jsonrpc":"2.0","id":3,"result":{"stopReason":"refusal","_meta":{"codebuddy.ai/outcome":"FAILED_MODEL_REQUEST"}}}

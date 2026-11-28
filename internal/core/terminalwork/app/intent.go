@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 	"github.com/aiproxer/aiproxer/internal/core/terminalwork"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/genpin"
 	sdk "github.com/aiproxer/aiproxer/pkg/aipsdk/terminal"
@@ -38,13 +39,24 @@ type AppendIntentOutcomeStore interface {
 	AppendIntentOutcome(ctx context.Context, rec terminalwork.WorkRecord) (terminalwork.AppendIntentOutcome, error)
 }
 
-// AmbiguousAppend describes an append whose durable outcome is not known and
-// must not be parked in GenerationPinTracker without a reconciliation owner.
+// AmbiguousAppend carries an intent whose durable append or promotion still
+// needs reconciliation.
 type AmbiguousAppend struct {
-	WorkID string
-	Record terminalwork.WorkRecord
-	Pin    genpin.Pin
-	Cause  error
+	WorkID             string
+	Record             terminalwork.WorkRecord
+	Pin                genpin.Pin
+	Cause              error
+	executableResolved func()
+	persisted          bool
+}
+
+type executableResolutionKey struct{}
+
+// WithExecutableResolution registers an obligation before enqueue. The returned
+// callback balances it when enqueue fails, or after the reconciler confirms
+// executable ownership or terminal state for the exact queued intent.
+func WithExecutableResolution(ctx context.Context, register func() func()) context.Context {
+	return context.WithValue(ctx, executableResolutionKey{}, register)
 }
 
 // AmbiguousAppendHandoff is the subtask-B seam that takes candidate ownership
@@ -148,13 +160,19 @@ type ReleaseFailureInput struct {
 // and include AttemptID so repeated request actions do not collide. Payload
 // handles are sorted identically to the identity material for SameIntentReplay.
 func (s *IntentService) AcceptSettleFailure(ctx context.Context, in SettleFailureInput) error {
+	_, err := s.AcceptSettleFailureWithOwnership(ctx, in)
+	return err
+}
+
+// AcceptSettleFailureWithOwnership also reports ownership of the exact intent.
+func (s *IntentService) AcceptSettleFailureWithOwnership(ctx context.Context, in SettleFailureInput) (IntentOwnership, error) {
 	if s == nil || s.store == nil {
-		return ErrNilIntentStore
+		return IntentRejected, ErrNilIntentStore
 	}
 	providerID := strings.TrimSpace(in.ProviderID)
 	requestID := strings.TrimSpace(in.RequestID)
 	if providerID == "" || requestID == "" {
-		return fmt.Errorf("%w: settle intent identity", sdk.ErrInvalid)
+		return IntentRejected, fmt.Errorf("%w: settle intent identity", sdk.ErrInvalid)
 	}
 	handles := cleanHandles(in.Handles)
 	attemptID := strings.TrimSpace(in.AttemptID)
@@ -162,7 +180,7 @@ func (s *IntentService) AcceptSettleFailure(ctx context.Context, in SettleFailur
 	workID, sourceKey := durableWorkIdentity(sdk.WorkKindSettleRequestProvider, requestID, attemptID, providerID, handles)
 	payload, err := safeHandlesPayload(handles)
 	if err != nil {
-		return err
+		return IntentRejected, err
 	}
 	versions := in.Versions
 	if strings.TrimSpace(versions.ProviderID) == "" {
@@ -202,13 +220,30 @@ type LeaseSetReleaseInput struct {
 
 // AcceptLeaseSetRelease appends and promotes a release-lease-set intent.
 func (s *IntentService) AcceptLeaseSetRelease(ctx context.Context, in LeaseSetReleaseInput) error {
+	_, err := s.AcceptLeaseSetReleaseWithOwnership(ctx, in)
+	return err
+}
+
+// AcceptLeaseSetReleaseWithOwnership also reports ownership of the exact intent.
+func (s *IntentService) AcceptLeaseSetReleaseWithOwnership(ctx context.Context, in LeaseSetReleaseInput) (IntentOwnership, error) {
+	return s.acceptLeaseSetRelease(ctx, in, false)
+}
+
+// TryAcceptLeaseSetReleaseWithOwnership reserves space for ambiguous recovery
+// before appending. If the recovery queue is full, the caller keeps the lease
+// cleanup obligation and no durable write is attempted.
+func (s *IntentService) TryAcceptLeaseSetReleaseWithOwnership(ctx context.Context, in LeaseSetReleaseInput) (IntentOwnership, error) {
+	return s.acceptLeaseSetRelease(ctx, in, true)
+}
+
+func (s *IntentService) acceptLeaseSetRelease(ctx context.Context, in LeaseSetReleaseInput, bounded bool) (IntentOwnership, error) {
 	if s == nil || s.store == nil {
-		return ErrNilIntentStore
+		return IntentRejected, ErrNilIntentStore
 	}
 	requestID := strings.TrimSpace(in.RequestID)
 	setID := strings.TrimSpace(in.LeaseSetID)
 	if requestID == "" || setID == "" {
-		return fmt.Errorf("%w: lease set release identity", sdk.ErrInvalid)
+		return IntentRejected, fmt.Errorf("%w: lease set release identity", sdk.ErrInvalid)
 	}
 	attemptID := strings.TrimSpace(in.AttemptID)
 	traceID := strings.TrimSpace(in.TraceID)
@@ -218,7 +253,7 @@ func (s *IntentService) AcceptLeaseSetRelease(ctx context.Context, in LeaseSetRe
 		Reason string `json:"reason,omitempty"`
 	}{SetID: setID, Reason: strings.TrimSpace(in.Reason)})
 	if err != nil {
-		return err
+		return IntentRejected, err
 	}
 	versions := in.Versions
 	if strings.TrimSpace(versions.ProviderID) == "" {
@@ -244,18 +279,35 @@ func (s *IntentService) AcceptLeaseSetRelease(ctx context.Context, in LeaseSetRe
 			Message: "lease set release required",
 		},
 	}
+	if r, ok := s.handoff.(*AmbiguousAppendReconciler); bounded && ok && r != nil {
+		slot, err := r.tryReserve()
+		if err != nil {
+			return IntentRejected, err
+		}
+		defer slot.release()
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		ctx = context.WithValue(ctx, appendSlotKey{}, slot)
+	}
 	return s.accept(ctx, rec)
 }
 
 // AcceptReleaseFailure appends and promotes a release-request-provider intent.
 func (s *IntentService) AcceptReleaseFailure(ctx context.Context, in ReleaseFailureInput) error {
+	_, err := s.AcceptReleaseFailureWithOwnership(ctx, in)
+	return err
+}
+
+// AcceptReleaseFailureWithOwnership also reports ownership of the exact intent.
+func (s *IntentService) AcceptReleaseFailureWithOwnership(ctx context.Context, in ReleaseFailureInput) (IntentOwnership, error) {
 	if s == nil || s.store == nil {
-		return ErrNilIntentStore
+		return IntentRejected, ErrNilIntentStore
 	}
 	providerID := strings.TrimSpace(in.ProviderID)
 	requestID := strings.TrimSpace(in.RequestID)
 	if providerID == "" || requestID == "" {
-		return fmt.Errorf("%w: release intent identity", sdk.ErrInvalid)
+		return IntentRejected, fmt.Errorf("%w: release intent identity", sdk.ErrInvalid)
 	}
 	handles := cleanHandles([]string{in.Handle})
 	attemptID := strings.TrimSpace(in.AttemptID)
@@ -263,7 +315,7 @@ func (s *IntentService) AcceptReleaseFailure(ctx context.Context, in ReleaseFail
 	workID, sourceKey := durableWorkIdentity(sdk.WorkKindReleaseRequestProvider, requestID, attemptID, providerID, handles)
 	payload, err := safeHandlesPayload(handles)
 	if err != nil {
-		return err
+		return IntentRejected, err
 	}
 	versions := in.Versions
 	if strings.TrimSpace(versions.ProviderID) == "" {
@@ -291,7 +343,25 @@ func (s *IntentService) AcceptReleaseFailure(ctx context.Context, in ReleaseFail
 	return s.accept(ctx, rec)
 }
 
-func (s *IntentService) accept(ctx context.Context, rec terminalwork.WorkRecord) error {
+// IntentOwnership describes whether the exact WorkID can take over from a
+// live request binding. Only pending executable ownership or durable terminal
+// resolution permits that handoff.
+type IntentOwnership uint8
+
+const (
+	IntentUnconfirmed IntentOwnership = iota
+	IntentRejected
+	IntentAmbiguous
+	IntentPending
+	IntentTerminal
+	// IntentQueued means the process reconciler owns resolution, while the
+	// caller must keep its executable binding until the callback runs.
+	IntentQueued
+)
+
+var errExecutableResolutionQueued = errors.New("terminalwork: executable resolution queued")
+
+func (s *IntentService) accept(ctx context.Context, rec terminalwork.WorkRecord) (IntentOwnership, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -303,14 +373,32 @@ func (s *IntentService) accept(ctx context.Context, rec terminalwork.WorkRecord)
 
 	pin, err := retainProviderPin(ctx, &rec.Versions)
 	if err != nil {
-		return err
+		return IntentRejected, err
 	}
 
 	token := s.beginAdoption(rec.WorkID)
 	defer token.End()
 
+	if err := s.persist(ctx, rec, pin, token, now); err != nil {
+		switch {
+		case errors.Is(err, ErrIntentReplayConflict):
+			return IntentRejected, err
+		case errors.Is(err, errExecutableResolutionQueued):
+			return IntentQueued, err
+		case errors.Is(err, ErrAppendReconcileAmbiguous):
+			return IntentAmbiguous, err
+		default:
+			return IntentUnconfirmed, err
+		}
+	}
+	return token.executableOwnership(), nil
+}
+
+func (s *IntentService) persist(ctx context.Context, rec terminalwork.WorkRecord, pin genpin.Pin, token *AdoptionToken, now time.Time) error {
+	// An append can panic after the commit. Reconcile while the candidate pin
+	// still belongs to this accept call, just as for an ambiguous store error.
 	if outcomeStore, ok := s.store.(AppendIntentOutcomeStore); ok {
-		outcome, aerr := outcomeStore.AppendIntentOutcome(ctx, rec)
+		outcome, aerr := appendIntentOutcome(ctx, outcomeStore, rec)
 		if aerr != nil {
 			return s.afterAppendOutcomeError(ctx, rec, pin, token, aerr)
 		}
@@ -330,10 +418,28 @@ func (s *IntentService) accept(ctx context.Context, rec terminalwork.WorkRecord)
 	}
 
 	// Compatibility fakes without AppendIntentOutcomeStore.
-	if err := s.store.AppendIntent(ctx, rec); err != nil {
+	if err := safety.Call(safety.BoundaryWorker, "terminal_intent_append", func() error {
+		return s.store.AppendIntent(ctx, rec)
+	}); err != nil {
 		return s.reconcileAfterAppendError(ctx, rec, pin, token, err)
 	}
 	return s.promoteAfterCompatPersist(ctx, rec, pin, token, now)
+}
+
+func appendIntentOutcome(ctx context.Context, store AppendIntentOutcomeStore, rec terminalwork.WorkRecord) (terminalwork.AppendIntentOutcome, error) {
+	return safety.CallValue(safety.BoundaryWorker, "terminal_intent_append", func() (terminalwork.AppendIntentOutcome, error) {
+		return store.AppendIntentOutcome(ctx, rec)
+	})
+}
+
+func lookupIntent(ctx context.Context, store IntentLookup, workID string) (terminalwork.WorkRecord, bool, error) {
+	var found bool
+	rec, err := safety.CallValue(safety.BoundaryWorker, "terminal_intent_lookup", func() (terminalwork.WorkRecord, error) {
+		row, exists, err := store.LookupIntent(ctx, workID)
+		found = exists
+		return row, err
+	})
+	return rec, err == nil && found, err
 }
 
 func (s *IntentService) beginAdoption(workID string) *AdoptionToken {
@@ -350,7 +456,7 @@ func isDefinitiveTerminal(state sdk.WorkState) bool {
 // promoteInserted adopts under reservation for a definitively new Intent row.
 func (s *IntentService) promoteInserted(ctx context.Context, rec terminalwork.WorkRecord, pin genpin.Pin, token *AdoptionToken, now time.Time) error {
 	s.publishOwnership(rec, pin, token)
-	return s.promoteAndReconcile(ctx, rec, now)
+	return s.promoteAndReconcile(ctx, rec, token, now)
 }
 
 // promoteReplay classifies durable state before publishing replacement ownership.
@@ -364,48 +470,36 @@ func (s *IntentService) promoteReplay(ctx context.Context, rec terminalwork.Work
 			Cause:  ErrAppendReconcileAmbiguous,
 		})
 	}
-	existing, found, lerr := lookup.LookupIntent(ctx, rec.WorkID)
+	existing, found, lerr := lookupIntent(ctx, lookup, rec.WorkID)
 	if lerr != nil || !found {
 		return s.replayLookupAmbiguous(ctx, rec, pin, lerr)
 	}
 	if isDefinitiveTerminal(existing.State) {
+		token.observeTerminal()
 		if pin != nil {
 			pin.Release()
 		}
 		return nil
 	}
 	s.publishOwnership(rec, pin, token)
-	return s.promoteAndReconcile(ctx, rec, now)
+	return s.promoteAndReconcile(ctx, rec, token, now)
 }
 
 // promoteAfterCompatPersist handles AppendIntent nil (insert or replay unknown).
 func (s *IntentService) promoteAfterCompatPersist(ctx context.Context, rec terminalwork.WorkRecord, pin genpin.Pin, token *AdoptionToken, now time.Time) error {
-	lookup, ok := s.store.(IntentLookup)
-	if !ok {
-		// No lookup: treat as inserted-like under reservation (legacy fakes).
-		s.publishOwnership(rec, pin, token)
-		return s.promoteAndReconcile(ctx, rec, now)
+	if _, ok := s.store.(IntentLookup); ok {
+		return s.promoteReplay(ctx, rec, pin, token, now)
 	}
-	existing, found, lerr := lookup.LookupIntent(ctx, rec.WorkID)
-	if lerr != nil || !found {
-		return s.replayLookupAmbiguous(ctx, rec, pin, lerr)
-	}
-	if isDefinitiveTerminal(existing.State) {
-		if pin != nil {
-			pin.Release()
-		}
-		return nil
-	}
-	s.publishOwnership(rec, pin, token)
-	return s.promoteAndReconcile(ctx, rec, now)
+	// No lookup: treat as inserted-like under reservation (legacy fakes).
+	return s.promoteInserted(ctx, rec, pin, token, now)
 }
 
-func (s *IntentService) promoteAndReconcile(ctx context.Context, rec terminalwork.WorkRecord, now time.Time) error {
+func (s *IntentService) promoteAndReconcile(ctx context.Context, rec terminalwork.WorkRecord, token *AdoptionToken, now time.Time) error {
 	if err := s.store.PromotePending(ctx, terminalwork.PromotePendingCommand{
 		WorkID: rec.WorkID,
 		Now:    now,
 	}); err != nil {
-		return s.reconcilePromoteFailure(ctx, rec, err)
+		return s.reconcilePromoteFailure(ctx, rec, token, err)
 	}
 	return nil
 }
@@ -425,25 +519,39 @@ func (s *IntentService) publishOwnership(rec terminalwork.WorkRecord, pin genpin
 	})
 }
 
-// reconcilePromoteFailure releases tracker ownership only when the durable row
-// is already terminal (replay/callback race). Nonterminal or ambiguous rows
-// retain ownership under the durable Intent.
-func (s *IntentService) reconcilePromoteFailure(ctx context.Context, rec terminalwork.WorkRecord, promoteErr error) error {
+// reconcilePromoteFailure accepts rows that already reached recovery. Only
+// terminal rows drop the WorkID's tracked ownership.
+func (s *IntentService) reconcilePromoteFailure(ctx context.Context, rec terminalwork.WorkRecord, token *AdoptionToken, promoteErr error) error {
 	lookup, ok := s.store.(IntentLookup)
 	if !ok {
-		return promoteErr
+		return s.handoffPersisted(ctx, rec, promoteErr)
 	}
-	existing, found, lerr := lookup.LookupIntent(ctx, rec.WorkID)
+	existing, found, lerr := lookupIntent(ctx, lookup, rec.WorkID)
 	if lerr != nil || !found {
-		return promoteErr
+		return s.handoffPersisted(ctx, rec, errors.Join(promoteErr, lerr))
 	}
-	if !isDefinitiveTerminal(existing.State) {
-		return promoteErr
+	if !terminalwork.SameIntentReplay(existing, rec) {
+		return errors.Join(promoteErr, ErrIntentReplayConflict)
 	}
-	if s.pins != nil {
-		s.pins.MarkTerminal(rec.WorkID)
+	switch existing.State {
+	case sdk.WorkStateCompleted, sdk.WorkStateQuarantined:
+		token.observeTerminal()
+	case sdk.WorkStatePending, sdk.WorkStateClaimed, sdk.WorkStateRetry:
+		// Recovery can already claim the row, or has a claim on it.
+	default:
+		return s.handoffPersisted(ctx, rec, promoteErr)
 	}
 	return nil
+}
+
+func (s *IntentService) handoffPersisted(ctx context.Context, rec terminalwork.WorkRecord, cause error) error {
+	if s.handoff == nil {
+		return cause
+	}
+	// The original candidate already published or yielded to the WorkID owner.
+	return s.handoffAmbiguous(ctx, AmbiguousAppend{
+		WorkID: rec.WorkID, Record: rec, Cause: cause, persisted: true,
+	})
 }
 
 func (s *IntentService) afterAppendOutcomeError(ctx context.Context, rec terminalwork.WorkRecord, pin genpin.Pin, token *AdoptionToken, appendErr error) error {
@@ -452,7 +560,7 @@ func (s *IntentService) afterAppendOutcomeError(ctx context.Context, rec termina
 	// off unless lookup definitively classifies same-intent or conflict.
 	lookup, ok := s.store.(IntentLookup)
 	if ok {
-		existing, found, lerr := lookup.LookupIntent(ctx, rec.WorkID)
+		existing, found, lerr := lookupIntent(ctx, lookup, rec.WorkID)
 		if lerr == nil && found {
 			if !terminalwork.SameIntentReplay(existing, rec) {
 				if pin != nil {
@@ -479,7 +587,7 @@ func (s *IntentService) reconcileAfterAppendError(ctx context.Context, rec termi
 	// never release on one immediate not-found after an ambiguous append error.
 	lookup, ok := s.store.(IntentLookup)
 	if ok {
-		existing, found, lerr := lookup.LookupIntent(ctx, rec.WorkID)
+		existing, found, lerr := lookupIntent(ctx, lookup, rec.WorkID)
 		if lerr == nil && found {
 			if !terminalwork.SameIntentReplay(existing, rec) {
 				if pin != nil {
@@ -509,18 +617,12 @@ func (s *IntentService) reconcileAfterAppendError(ctx context.Context, rec termi
 }
 
 func (s *IntentService) replayLookupAmbiguous(ctx context.Context, rec terminalwork.WorkRecord, pin genpin.Pin, lookupErr error) error {
+	cause := errors.Join(lookupErr, ErrAppendReconcileAmbiguous)
 	if s.pins != nil && s.pins.OwnershipSafe(rec.WorkID) {
 		if pin != nil {
 			pin.Release()
 		}
-		if lookupErr != nil {
-			return errors.Join(lookupErr, ErrAppendReconcileAmbiguous)
-		}
-		return ErrAppendReconcileAmbiguous
-	}
-	cause := ErrAppendReconcileAmbiguous
-	if lookupErr != nil {
-		cause = errors.Join(lookupErr, ErrAppendReconcileAmbiguous)
+		return s.handoffPersisted(ctx, rec, cause)
 	}
 	return s.handoffAmbiguous(ctx, AmbiguousAppend{
 		WorkID: rec.WorkID,
@@ -537,22 +639,27 @@ func (s *IntentService) handoffAmbiguous(ctx context.Context, amb AmbiguousAppen
 		// On error (not-running / validation / conflict) Take releases the
 		// candidate because ownership was not transferred. Success means the
 		// reconciler owns the pin; return ErrDurablePending as today.
+		if _, ok := s.handoff.(*AmbiguousAppendReconciler); ok {
+			if register, ok := ctx.Value(executableResolutionKey{}).(func() func()); ok {
+				amb.executableResolved = register()
+			}
+		}
 		if err := s.handoff.Take(ctx, amb); err != nil {
-			return err
+			if amb.executableResolved != nil {
+				amb.executableResolved()
+			}
+			return errors.Join(amb.Cause, err, ErrAppendReconcileAmbiguous)
+		}
+		if amb.executableResolved != nil {
+			return errors.Join(amb.Cause, ErrDurablePending, ErrAppendReconcileAmbiguous, errExecutableResolutionQueued)
 		}
 		// Ownership transferred: durable acceptance / reconciliation pending.
-		if amb.Cause != nil {
-			return errors.Join(amb.Cause, ErrDurablePending)
-		}
-		return ErrDurablePending
+		return errors.Join(amb.Cause, ErrDurablePending, ErrAppendReconcileAmbiguous)
 	}
 	if amb.Pin != nil {
 		amb.Pin.Release()
 	}
-	if amb.Cause != nil {
-		return errors.Join(amb.Cause, ErrAmbiguousAppendReconcilerNotConfigured)
-	}
-	return ErrAmbiguousAppendReconcilerNotConfigured
+	return errors.Join(amb.Cause, ErrAmbiguousAppendReconcilerNotConfigured, ErrAppendReconcileAmbiguous)
 }
 
 func durableWorkIdentity(kind sdk.WorkKind, requestID, attemptID, providerID string, handles []string) (string, terminalwork.SourceKey) {

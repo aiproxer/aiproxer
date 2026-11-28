@@ -140,3 +140,53 @@ func TestWireErrorCharacterization_malformedRequestJSON(t *testing.T) {
 		t.Fatalf("param must be null")
 	}
 }
+
+func TestWireErrorCharacterization_unsupportedContentFields(t *testing.T) {
+	t.Parallel()
+	// OpenAI Create chat completion, messages and content part variants.
+	// https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create
+	// AIProxer content and role gaps are tracked in
+	// https://github.com/aiproxer/aiproxer-enterprise/issues/2221.
+	for name, tc := range map[string]struct {
+		message string
+		want    string
+	}{
+		"input audio": {
+			message: `{"role":"user","content":[{"type":"input_audio","input_audio":{"data":"private-value","format":"wav"}}]}`,
+			want:    `unsupported content block type "input_audio"`,
+		},
+		"file ID": {
+			message: `{"role":"user","content":[{"type":"file","file":{"file_id":"private-value"}}]}`,
+			want:    "file.file_id is not supported; provide file.file_data",
+		},
+		"refusal outside assistant history": {
+			message: `{"role":"user","content":[{"type":"refusal","refusal":"private-value"}]}`,
+			want:    "content.refusal is only supported on assistant messages",
+		},
+		"function role": {
+			message: `{"role":"function","name":"private-value","content":"result"}`,
+			want:    `message role "function" is not supported; use role "tool"`,
+		},
+		"unknown type": {
+			message: `{"role":"user","content":[{"type":"private-value"}]}`,
+			want:    "unsupported content block type",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := &openailegacy.Handler{Exec: &charErrExecutor{err: errors.New("unexpected execution")}, DefaultRouteSelector: "stub:fixture"}
+			body := []byte(`{"model":"fixture","messages":[` + tc.message + `]}`)
+			req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			rr := httptest.NewRecorder()
+			h.ServeHTTP(rr, req)
+			if rr.Code != http.StatusBadRequest {
+				t.Fatalf("status: %d body=%s", rr.Code, rr.Body.String())
+			}
+			msg, typ := decodeOpenAIAPIError(t, rr.Body.Bytes())
+			if msg != tc.want || typ != "invalid_request_error" {
+				t.Fatalf("got msg=%q type=%q, want msg=%q type=invalid_request_error", msg, typ, tc.want)
+			}
+		})
+	}
+}

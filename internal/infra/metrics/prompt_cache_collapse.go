@@ -36,12 +36,13 @@ const (
 // by the process constructor. The zero value selects the historical defaults
 // via resolveCollapseSettings, so existing call sites keep default behavior.
 type PromptCacheCollapseSettings struct {
-	MinPromptTokens int
-	HealthyRatio    float64
-	ColdRatio       float64
-	ConsecutiveCold int
-	MaxTrackedKeys  int
-	IdleExpiry      time.Duration
+	MinPromptTokens  int
+	HealthyRatio     float64
+	ColdRatio        float64
+	ConsecutiveCold  int
+	MaxTrackedKeys   int
+	IdleExpiry       time.Duration
+	EconomicsEnabled bool
 }
 
 // DefaultPromptCacheCollapseSettings returns the historical thresholds.
@@ -145,6 +146,7 @@ func (e switchIdentityEvidence) equal(other switchIdentityEvidence) bool {
 
 type cacheCollapseState struct {
 	key                cacheCollapseKey
+	economics          *cacheEconomicsState
 	sawHealthy, warned bool
 	lowRun             int
 	lastBLeg           string
@@ -307,20 +309,27 @@ func (d *PromptCacheCollapse) NoteConfigGeneration() {
 	d.gen++
 }
 
-// OnUsage always returns nil. Only the first positive input/cache-read sample
-// per B-leg is considered. Missing session/leg identity and malformed counters
-// are ignored. Input may include or exclude cache reads, so the denominator
-// deliberately includes both: inclusive usage underestimates the hit ratio.
+// OnUsage considers the first complete provider-reported input/read sample per B-leg.
 func (d *PromptCacheCollapse) OnUsage(ctx context.Context, ev usage.Event) error {
-	if d == nil || ev.SessionID == "" || ev.BLegID == "" || ev.InputTokens < 0 || ev.CacheReadTokens < 0 {
+	return d.onUsage(ctx, ev, nil)
+}
+
+func (d *PromptCacheCollapse) onUsage(ctx context.Context, ev usage.Event, generation *cacheEconomicsObserver) error {
+	if d == nil || ev.SessionID == "" || ev.BLegID == "" {
 		return nil
 	}
-	// Convert before addition to avoid overflow in provider-supplied int counts.
-	prompt := float64(ev.InputTokens) + float64(ev.CacheReadTokens)
-	if prompt == 0 {
+	prompt, ok := normalizedPromptTokens(ev)
+	if !ok || !ev.Presence.CacheReadTokens {
+		if d.cfg.EconomicsEnabled && (ev.Presence.InputTokens || ev.InputTokens > 0) {
+			d.prom.countEconomics("incomplete_or_invalid_usage")
+		}
 		return nil
 	}
-	trip, prior, seam, cause := d.observe(ev, prompt)
+	var signals cacheEconomicsSignals
+	trip, prior, seam, cause := d.observe(ev, prompt, generation, &signals)
+	if signals.eligible {
+		d.reportEconomics(ctx, ev, signals)
+	}
 	if trip {
 		d.prom.Observe(ev.BackendID, ev.Model)
 		if d.log != nil {
@@ -528,7 +537,7 @@ func seamTripIndex(s *cacheCollapseState, triggerBLegID string) int {
 	return seamDivergence(s.seamHealthy, s.seamLast, s.seamHealthyTruncated, s.seamLastTruncated)
 }
 
-func (d *PromptCacheCollapse) observe(ev usage.Event, prompt float64) (bool, float64, int, CollapseCause) {
+func (d *PromptCacheCollapse) observe(ev usage.Event, prompt int, generation *cacheEconomicsObserver, signals *cacheEconomicsSignals) (bool, float64, int, CollapseCause) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	now := d.now()
@@ -567,10 +576,13 @@ func (d *PromptCacheCollapse) observe(ev usage.Event, prompt float64) (bool, flo
 	// healthy sample already proved stale. Digest vectors are handled below,
 	// after prompt eligibility and health are known.
 	d.applyStructuralCause(s, ev)
-	if prompt < float64(d.cfg.MinPromptTokens) {
+	if d.cfg.EconomicsEnabled {
+		*signals = s.observeEconomics(ev, prompt, now, generation, d.cfg.ColdRatio)
+	}
+	if prompt < d.cfg.MinPromptTokens {
 		return false, 0, -1, CollapseCauseUnexplained
 	}
-	hit := float64(ev.CacheReadTokens) / prompt
+	hit := float64(ev.CacheReadTokens) / float64(prompt)
 	// Digest evidence rides eligibility: only prompts that can advance an
 	// episode may become the healthy reference or the triggering vector, so
 	// sub-threshold samples can neither arm a reference nor shift the pair.
@@ -907,15 +919,24 @@ func (d *PromptCacheCollapse) remove(s *cacheCollapseState) {
 
 // PromptCacheCollapseProm counts diagnostic episodes with configured backend
 // instance IDs and the existing two-valued model label, never session IDs.
-type PromptCacheCollapseProm struct{ trips *prometheus.CounterVec }
+type PromptCacheCollapseProm struct {
+	trips     *prometheus.CounterVec
+	economics *prometheus.CounterVec
+}
 
 // RegisterPromptCacheCollapseProm registers the process-owned collapse counter.
 func RegisterPromptCacheCollapseProm(reg prometheus.Registerer) *PromptCacheCollapseProm {
-	m := &PromptCacheCollapseProm{trips: prometheus.NewCounterVec(prometheus.CounterOpts{
-		Namespace: namespace, Name: "prompt_cache_collapse_total",
-		Help: "Prompt-cache collapse episodes after healthy usage (configured backend and bounded model labels).",
-	}, []string{"backend", "model"})}
-	reg.MustRegister(m.trips)
+	m := &PromptCacheCollapseProm{
+		trips: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: namespace, Name: "prompt_cache_collapse_total",
+			Help: "Prompt-cache collapse episodes after healthy usage (configured backend and bounded model labels).",
+		}, []string{"backend", "model"}),
+		economics: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: namespace, Name: "prompt_cache_economics_total",
+			Help: "Opt-in advisory prompt-cache evidence and diagnostic events by bounded outcome.",
+		}, []string{"outcome"}),
+	}
+	reg.MustRegister(m.trips, m.economics)
 	return m
 }
 

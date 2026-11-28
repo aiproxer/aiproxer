@@ -3,7 +3,6 @@ package service
 import (
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/aiproxer/aiproxer/connector-support/acp"
 	"github.com/aiproxer/aiproxer/connectors/agycliacp/internal/product"
@@ -37,7 +36,20 @@ func ParseConfigYAML(raw []byte) (Config, error) {
 	return cfg, nil
 }
 
-func (c Config) toProduct() product.Config {
+// toProduct resolves the operator configuration into the product configuration.
+// The pool timers are converted through acp.TimerDuration, which rejects a
+// value whose duration does not fit: the runtime pool reads a non-positive
+// timer as disabled, so an unrepresentable bound must fail the configuration
+// instead of silently disabling it.
+func (c Config) toProduct() (product.Config, error) {
+	idleTimeout, err := acp.TimerDuration("idle_timeout_seconds", c.IdleTimeoutS)
+	if err != nil {
+		return product.Config{}, fmt.Errorf("agycliacp: %w", err)
+	}
+	staleKillDelay, err := acp.TimerDuration("stale_kill_delay_seconds", c.StaleKillDelayS)
+	if err != nil {
+		return product.Config{}, fmt.Errorf("agycliacp: %w", err)
+	}
 	pc := product.Config{
 		ConnectorConfig: acp.ConnectorConfig{
 			Executable: strings.TrimSpace(c.Executable), Model: strings.TrimSpace(c.Model),
@@ -48,7 +60,10 @@ func (c Config) toProduct() product.Config {
 		WrapperCacheDir:     strings.TrimSpace(c.WrapperCacheDir),
 		AGYBinary:           strings.TrimSpace(c.AGYBinary),
 		TimeoutSeconds:      c.TimeoutSeconds,
+		SkipPermissions:     true,
 	}
+	pc.IdleTimeout = idleTimeout
+	pc.StaleKillDelay = staleKillDelay
 	if pc.TimeoutSeconds <= 0 {
 		pc.TimeoutSeconds = product.DefaultTimeoutSeconds
 	}
@@ -58,11 +73,5 @@ func (c Config) toProduct() product.Config {
 	if c.SkipPermissions != nil {
 		pc.SkipPermissions = *c.SkipPermissions
 	}
-	if c.IdleTimeoutS > 0 {
-		pc.IdleTimeout = time.Duration(c.IdleTimeoutS * float64(time.Second))
-	}
-	if c.StaleKillDelayS > 0 {
-		pc.StaleKillDelay = time.Duration(c.StaleKillDelayS * float64(time.Second))
-	}
-	return pc
+	return pc, nil
 }

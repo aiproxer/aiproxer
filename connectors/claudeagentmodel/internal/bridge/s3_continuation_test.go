@@ -293,6 +293,77 @@ func s3NameOnlyContinuationFor(prompt, assistantText, name, args, result string)
 	}}
 }
 
+func TestGeminiNameOnlyModeRequiresGeneratedIDProvenance(t *testing.T) {
+	t.Parallel()
+	call := aipapi.Call{
+		Invocation: aipapi.Invocation{Operation: aipapi.OperationGeminiGenerateContent},
+		Extensions: map[string]json.RawMessage{
+			"aip.internal.gemini.synthetic_tool_id_prefix.v1": json.RawMessage(`"gemini-call-2-"`),
+		},
+	}
+	for _, tt := range []struct {
+		id       string
+		nameOnly bool
+	}{
+		{id: "gemini-call-2-1", nameOnly: true},
+		{id: "gemini-call-1"},
+		{id: "Read"},
+	} {
+		if got := IsNameOnlyResult(call, ToolResult{CallID: tt.id, Name: "Read"}); got != tt.nameOnly {
+			t.Errorf("ID %q: name-only mode = %t, want %t", tt.id, got, tt.nameOnly)
+		}
+	}
+}
+
+func TestGeminiNameProofUsesCorrelatedOccurrence(t *testing.T) {
+	t.Parallel()
+	call := s3NameOnlyContinuation("Read", `{"file_path":"x"}`, `{"contents":"x"}`)
+	call.Invocation.Operation = aipapi.OperationGeminiGenerateContent
+	call.Extensions = map[string]json.RawMessage{
+		"aip.internal.gemini.synthetic_tool_id_prefix.v1": json.RawMessage(`"gemini-call-"`),
+	}
+	call.Messages[1].Parts[1].ToolCallID = "gemini-call-1"
+	call.Messages[2].Parts[0].ToolCallID = "gemini-call-1"
+	_, shape, err := NameContinuation(call, "Read")
+	if err != nil || shape != ContinuationReady {
+		t.Fatalf("one correlated call and result: shape=%v err=%v", shape, err)
+	}
+
+	call.Messages[1].Parts = append(call.Messages[1].Parts,
+		aipapi.Part{Kind: aipapi.PartJSON, ToolName: "Read", ToolCallID: "gemini-call-2", Content: json.RawMessage(`{"file_path":"y"}`)})
+	_, shape, err = NameContinuation(call, "Read")
+	if err != nil || shape != ContinuationMixed {
+		t.Fatalf("result for the earlier call cannot release the later same-name call: shape=%v err=%v", shape, err)
+	}
+}
+
+func TestGeminiVisiblePrefixKeepsCorrelationAcrossSyntheticNamespaces(t *testing.T) {
+	t.Parallel()
+	call := s3NameOnlyContinuation("Read", `{"file_path":"x"}`, `{"contents":"x"}`)
+	call.Invocation.Operation = aipapi.OperationGeminiGenerateContent
+	call.Extensions = map[string]json.RawMessage{
+		"aip.internal.gemini.synthetic_tool_id_prefix.v1": json.RawMessage(`"gemini-call-"`),
+	}
+	call.Messages[1].Parts[1].ToolCallID = "gemini-call-1"
+	call.Messages[2].Parts[0].ToolCallID = "gemini-call-1"
+	initial, err := VisiblePrefixDigest(call)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call.Extensions["aip.internal.gemini.synthetic_tool_id_prefix.v1"] = json.RawMessage(`"gemini-call-4-"`)
+	call.Messages[1].Parts[1].ToolCallID = "gemini-call-4-1"
+	call.Messages[2].Parts[0].ToolCallID = "gemini-call-4-1"
+	renamed, err := VisiblePrefixDigest(call)
+	if err != nil || initial != renamed {
+		t.Fatalf("synthetic namespace change lost ordered prefix: %v", err)
+	}
+	call.Messages[2].Parts[0].ToolCallID = "gemini-call-4-2"
+	changed, err := VisiblePrefixDigest(call)
+	if err != nil || changed == renamed {
+		t.Fatalf("different synthetic correlation matched the same prefix: %v", err)
+	}
+}
+
 func TestS3_MatchPendingNameOnly(t *testing.T) {
 	t.Parallel()
 	args := json.RawMessage(`{"file_path":"x"}`)

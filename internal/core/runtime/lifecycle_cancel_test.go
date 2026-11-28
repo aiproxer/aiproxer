@@ -15,6 +15,10 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/core/runtime"
+	"github.com/aiproxer/aiproxer/internal/core/securesession/adapters/b2bualineage"
+	"github.com/aiproxer/aiproxer/internal/core/securesession/adapters/memory"
+	"github.com/aiproxer/aiproxer/internal/core/securesession/app"
+	"github.com/aiproxer/aiproxer/internal/core/securesession/domain"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
@@ -167,4 +171,66 @@ func (s *explicitCancelBlockingStream) calls() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]string(nil), s.log...)
+}
+
+func TestExecutor_SecureSessionRetainedUntilStreamClose(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	legs, err := b2bua.NewMemoryStore(b2bua.MemoryStoreOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ex := runtime.TestExecutor()
+	ex.Store = legs
+	ex.Bus = hooks.New(hooks.Config{})
+	ex.Rand = routing.NewSeededRng(1)
+	ex.SyntheticLocalPrincipal = true
+	store := memory.New(memory.Options{MaxSessions: 1})
+	key := secretGuardFingerprintKey(t)
+	ex.SecureSession, err = app.NewManager(store, app.NewRandGenerator(key), b2bualineage.New(legs), app.ManagerConfig{FingerprintKey: key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ex.Backends = map[string]execbackend.Backend{
+		"managed": {
+			Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming),
+			Open: func(context.Context, aipapi.Call, routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
+				return newExplicitCancelBlockingStream(), nil
+			},
+		},
+	}
+	call := &aipapi.Call{
+		Route:    aipapi.RouteIntent{Selector: "managed:m"},
+		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+	}
+	stream, err := ex.Execute(ctx, call)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = stream.Close() })
+	incoming := domain.CreateRecord{SessionID: "next", CreatedAt: time.Now()}
+	if _, err := store.Create(ctx, incoming); !errors.Is(err, domain.ErrStorageUnavailable) {
+		t.Fatalf("creation while the only session is in flight = %v", err)
+	}
+	if err := ex.CancelALeg(ctx, aipapi.ALegCancelRequest{ALegID: call.Session.ALegID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Create(ctx, incoming); err != nil {
+		t.Fatalf("creation after release: %v", err)
+	}
+
+	rejected := aipapi.Call{
+		Route:    aipapi.RouteIntent{Selector: "absent:m"},
+		Messages: call.Messages,
+	}
+	if unexpected, err := ex.Execute(ctx, &rejected); err == nil {
+		_ = unexpected.Close()
+		t.Fatal("unconfigured route unexpectedly opened")
+	}
+	if _, err := store.Create(ctx, incoming); err != nil {
+		t.Fatalf("creation after failed execution: %v", err)
+	}
 }

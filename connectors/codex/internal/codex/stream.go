@@ -391,8 +391,12 @@ func (m *codexEventMapper) handleStreamError(data string) error {
 	if debugTurnsEnabled() {
 		slog.Debug("codex.debug.upstream_error", "code_bytes", len(code), "message_bytes", len(msg))
 	}
+	safeCode := "upstream_error"
+	if code == previousResponseNotFoundCode {
+		safeCode = previousResponseNotFoundCode
+	}
 	m.reasoningSummarySanitizer.Reset()
-	return m.mapper.StreamError(code, msg, "upstream error")
+	return m.mapper.StreamError(safeCode, "", "upstream error")
 }
 
 func (m *codexEventMapper) handleOutputItemAdded(data string) error {

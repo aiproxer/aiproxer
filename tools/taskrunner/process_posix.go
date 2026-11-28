@@ -60,8 +60,6 @@ func (p *posixProcess) killGroup() error {
 		}
 		return fmt.Errorf("kill process group %d: %w", pid, killErr)
 	}
-	// Confirm the delivery took effect so a member that survives SIGKILL is
-	// reported instead of silently outliving the command.
 	deadline := time.Now().Add(killGroupConfirmTimeout)
 	var probeErr error
 	for {

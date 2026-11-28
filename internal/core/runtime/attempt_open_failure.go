@@ -121,6 +121,9 @@ type openFailure struct {
 	openErr error
 	// wire selects the large-body payload rules documented in classify.
 	wire bool
+	// openInvoked records entry into the adapter, independently of successful
+	// acquisition and backend health. An error after entry cannot prove no send.
+	openInvoked bool
 	// postOpen is the raw acquisition fact: the backend Open call returned
 	// without an error. The backend was contacted, so the provider may have
 	// processed the request and the leg failed rather than never started -
@@ -169,10 +172,8 @@ func (tx *attemptTx) failOpen(ctx context.Context, c routing.AttemptCandidate, p
 	if f.ttftExpired {
 		tf := ttftFailure(f.ttftScope, c.Key)
 		legOutcome := usageevidence.LegOutcomeNeverStarted
-		if f.postOpen {
-			// The Open call returned without an error, so the backend was
-			// contacted and the provider may have processed the request: the
-			// leg failed rather than never started.
+		if f.openInvoked || f.postOpen {
+			// Invocation may have dispatched work, even without a response.
 			legOutcome = usageevidence.LegOutcomeFailed
 		}
 		if f.ttftScope == ttftTimeoutLeaf {
@@ -217,10 +218,8 @@ func (tx *attemptTx) failOpen(ctx context.Context, c routing.AttemptCandidate, p
 			slog.String("phase", "open"),
 		)
 		swallowedLeg := usageevidence.LegOutcomeNeverStarted
-		if f.postOpen {
-			// The Open call returned without an error, so the backend was
-			// contacted and the provider may have processed the request: the
-			// leg failed rather than never starting, on both payload paths.
+		if f.openInvoked || f.postOpen {
+			// Recoverability says nothing about whether the provider did work.
 			swallowedLeg = usageevidence.LegOutcomeFailed
 		}
 		tx.rollbackSimple(ctx, sdkterminal.CommandBackendOpenFailure, usagelimit.ReleaseKindSwallowed, swallowedLeg, f.err, reason)
@@ -234,7 +233,15 @@ func (tx *attemptTx) failOpen(ctx context.Context, c routing.AttemptCandidate, p
 		}
 	}
 	tx.recordOpenFailure(ctx, f.bindFailed, v.recordOutcome, v.recordReason, f.err)
-	tx.rollbackSimple(ctx, sdkterminal.CommandBackendOpenFailure, v.releaseKind, v.legOutcome, nil, "")
+	if class := providerAnswerClassFromError(f.err); class != usageevidence.ProviderAnswerNone && v.legOutcome == usageevidence.LegOutcomeFailed {
+		// The provider answered with an error status before any output, so the
+		// attempt carries the durable known-zero fact. Nothing else about the
+		// rollback changes: the raw error was already recorded on the attempt
+		// above and the terminal evidence keeps its existing shape.
+		tx.rollbackOpenFailureWithProviderAnswer(ctx, v.releaseKind, v.legOutcome, class)
+	} else {
+		tx.rollbackSimple(ctx, sdkterminal.CommandBackendOpenFailure, v.releaseKind, v.legOutcome, nil, "")
+	}
 	return fmt.Errorf("executor: backend open %q: %w", c.Primary.Backend, f.err)
 }
 
@@ -242,9 +249,11 @@ func (tx *attemptTx) failOpen(ctx context.Context, c routing.AttemptCandidate, p
 // record and rollback. The payload paths differ, and the differences are
 // stated here rather than in two copies:
 //   - ordinary: a parallel leg is a race loser when the error or its open
-//     context is canceled; its billing leg never started.
+//     context is canceled.
 //   - wire: a parallel leg is a race loser only when the error is canceled;
 //     its billing leg is canceled, and any other parallel failure is failed.
+//
+// Invocation preserves possible liability independently of these health rules.
 func (f openFailure) classify(plan candidatePlan) openFailureVerdict {
 	v := openFailureVerdict{
 		recordOutcome: aipapi.AttemptSurfacedFailure,
@@ -252,12 +261,8 @@ func (f openFailure) classify(plan candidatePlan) openFailureVerdict {
 		releaseKind:   usagelimit.ReleaseKindLosing,
 		legOutcome:    usageevidence.LegOutcomeNeverStarted,
 	}
-	if f.postOpen {
-		// The Open call returned without an error, so the backend was
-		// contacted and the provider may have processed the request. The leg
-		// failed rather than never started: never-started is an authoritative
-		// known-zero verdict on the customer and the provider side, and the
-		// core cannot support it for an open the backend answered.
+	if f.openInvoked || f.postOpen {
+		// NeverStarted is a known-zero verdict, not an Open error category.
 		v.legOutcome = usageevidence.LegOutcomeFailed
 	}
 	canceled := errors.Is(f.err, context.Canceled)
@@ -271,7 +276,7 @@ func (f openFailure) classify(plan candidatePlan) openFailureVerdict {
 	}
 	if canceled && !callerCanceled {
 		// The adapter returned a cancellation the caller did not cause: the
-		// leg never started, but the backend stays accountable for it.
+		// backend stays accountable, without proving that no work was sent.
 		v.releaseKind = usagelimit.ReleaseKindAdmissionFailure
 		return v
 	}

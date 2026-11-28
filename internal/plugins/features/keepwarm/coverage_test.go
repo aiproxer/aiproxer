@@ -267,6 +267,7 @@ func TestManagerQuiesceRejectsConcurrentArmWhileShutdownIsInProgress(t *testing.
 	cancel()
 
 	lateObservation := testObservation(now, promptcache.LifecycleSlidingExpiry, time.Minute)
+	lateObservation.Handle = promptcache.Handle("late-observation")
 	late := m.ArmFromCommittedTurn(ArmInput{
 		ALegID: "a", BLegID: "b", CommittedSuccessful: true, ToolEvents: []aipapi.ToolEvent{{Kind: aipapi.ToolEventFinished, Category: aipapi.ToolCategoryOSCommand}},
 		Observations: []promptcache.Observation{lateObservation}, BackendInstanceID: "backend", Controller: ctl,
@@ -279,8 +280,8 @@ func TestManagerQuiesceRejectsConcurrentArmWhileShutdownIsInProgress(t *testing.
 	if err := m.Quiesce(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if got := ctl.releases.Load(); got != 2 {
-		t.Fatalf("released handles = %d, want original and rejected late observation", got)
+	if got := ctl.releases.Load(); got != 3 {
+		t.Fatalf("released handles = %d, want original, stale renewal replacement and rejected late observation", got)
 	}
 }
 

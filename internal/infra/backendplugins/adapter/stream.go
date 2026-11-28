@@ -13,6 +13,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
 	coremetering "github.com/aiproxer/aiproxer/internal/core/metering"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
@@ -56,6 +57,9 @@ func openStream(
 	inv, err := InvocationFromCall(call, cand, opt.Negotiation)
 	if err != nil {
 		return nil, err
+	}
+	if key := localAgentSessionKey(ctx, opt); key != "" {
+		inv.ProxyOwnedSessionID = key
 	}
 	// The host allocates a fresh B-leg for every actual attempt. The request id
 	// alone repeats across retries and parallel attempts, so it is not a
@@ -126,45 +130,102 @@ func openStream(
 		// bounds the finish gate even when a connector ends without a terminal:
 		// a withheld response_finished must still reach the consumer.
 		defer s.closePromptCacheOutcome()
-		err := session.Execute(execStream)
-		// The Execute session returned: no further connector frame can arrive,
-		// so the connector evidence window is closed.
-		s.executeFinished.Store(true)
-		if err != nil || !s.terminalSeen.Load() {
-			s.promptCacheMu.Lock()
-			s.promptCacheBuffer.Discard()
-			s.promptCacheMu.Unlock()
-		}
-		if err != nil {
-			wasCanceled := s.cancelState.interrupted() || s.closed.Load() || (s.ctx != nil && s.ctx.Err() != nil)
-
-			var fe *ExecuteFailureError
-			if wasCanceled && !isProtocolSentinel(err) {
-				fe = &ExecuteFailureError{
-					Kind:            ExecuteFailureCanceled,
-					Err:             err,
-					OutputCommitted: s.outputCommitted(),
-				}
-			} else {
-				fe = ClassifyExecuteError(err, s.outputCommitted())
-			}
-			if fe.InvalidatesGeneration() && opt.InvalidateGeneration != nil {
-				s.invalidateOnce.Do(opt.InvalidateGeneration)
-			}
-			select {
-			case s.errCh <- fe.ToClassifiedError():
-			default:
-			}
-		}
+		defer func() { _ = execStream.Close() }()
+		err := safety.Call(safety.BoundaryBackend, "connector_execute", func() error {
+			return session.Execute(execStream)
+		})
+		s.finishExecute(err)
 	})
 
 	if opt.Stderr != nil {
 		s.wg.Go(func() {
+			defer func() {
+				if r := recover(); r != nil {
+					s.failStderr(safety.Capture(safety.BoundaryWorker, "connector_stderr", r))
+				}
+			}()
 			s.drainStderr(opt.Stderr)
 		})
 	}
 
 	return s, nil
+}
+
+func (s *managedStream) finishExecute(err error) {
+	// Serialize the end of Execute with a concurrently failing optional
+	// stderr drain. A late diagnostic failure cannot rewrite a finished result.
+	var stderrErr *safety.PanicError
+	if s.opt.Stderr != nil {
+		s.mu.Lock()
+		stderrErr = s.stderrFailure.Load()
+		s.executeFinished.Store(true)
+		s.mu.Unlock()
+	} else {
+		s.executeFinished.Store(true)
+	}
+	if stderrErr != nil {
+		err = stderrErr
+	}
+	if err != nil || !s.terminalSeen.Load() {
+		s.promptCacheMu.Lock()
+		s.promptCacheBuffer.Discard()
+		s.promptCacheMu.Unlock()
+	}
+	if err == nil {
+		return
+	}
+	committed := s.outputCommitted()
+	invalidate := false
+	classified, panicErr := safety.CallValue(safety.BoundaryBackend, "connector_classify_failure", func() (*ClassifiedError, error) {
+		failure := ClassifyExecuteError(err, committed)
+		hostPanic := isExecuteHostPanic(err)
+		wasCanceled := s.cancelState.interrupted() || s.closed.Load() || s.ctx.Err() != nil
+		if wasCanceled && !hostPanic && !isProtocolSentinel(err) {
+			failure.Kind = ExecuteFailureCanceled
+		}
+		invalidate = hostPanic || failure.InvalidatesGeneration()
+		return failure.ToClassifiedError(), nil
+	})
+	if panicErr != nil {
+		invalidate = true
+		classified = ClassifyExecuteError(panicErr, committed).ToClassifiedError()
+	}
+	if invalidate && s.opt.InvalidateGeneration != nil {
+		if invalidateErr := safety.Call(safety.BoundaryBackend, "connector_invalidate_generation", func() error {
+			s.invalidateOnce.Do(s.opt.InvalidateGeneration)
+			return nil
+		}); invalidateErr != nil {
+			// Keep the attempt's committed/protocol disposition without letting
+			// the invalidation callback suppress the stream failure.
+			classified.Message = invalidateErr.Error()
+		}
+	}
+	s.errCh <- classified
+}
+
+func isExecuteHostPanic(err error) bool {
+	if _, ok := errors.AsType[*safety.PanicError](err); ok {
+		return true
+	}
+	// The public SDK cannot import core safety. Its private panic error
+	// exposes only this structural marker across the host boundary.
+	_, ok := errors.AsType[interface {
+		error
+		ConnectorHostPanic()
+	}](err)
+	return ok
+}
+
+func (s *managedStream) failStderr(err *safety.PanicError) {
+	s.mu.Lock()
+	active := !s.executeFinished.Load()
+	if active {
+		s.stderrFailure.Store(err)
+	}
+	s.mu.Unlock()
+	if active {
+		s.cancel()
+	}
 }
 
 type CancellationProgress struct {
@@ -200,6 +261,7 @@ type managedStream struct {
 	mu                sync.Mutex
 	recvErr           error
 	stderrBytes       int
+	stderrFailure     atomic.Pointer[safety.PanicError]
 	usageMu           sync.Mutex
 	usageEvidence     []aipapi.Event
 	economicMu        sync.Mutex
@@ -446,6 +508,16 @@ func (s *managedStream) recvAfterStreamCanceled(ctx context.Context) (aipapi.Eve
 			return s.releaseEvent(ctx, ev)
 		}
 	default:
+	}
+	if s.stderrFailure.Load() != nil {
+		// The stderr worker must cancel the transport to wake Execute. Let
+		// Execute settle the evidence and publish its classification first.
+		select {
+		case <-s.done:
+			return s.recvAfterEventsClosed()
+		case <-ctx.Done():
+			return aipapi.Event{}, ctx.Err()
+		}
 	}
 	if _, err := s.recvAfterEventsClosed(); err != nil && !errors.Is(err, io.EOF) {
 		return aipapi.Event{}, err

@@ -1,11 +1,13 @@
 package runtime
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -260,6 +262,8 @@ func TestTask13_2_SequentialFailover_ReplayAtOffsetZero(t *testing.T) {
 // Each attempt applies only approved candidate model splice to a fresh reader.
 func TestTask13_2_ModelSplice_PerAttempt(t *testing.T) {
 	ex, _, _ := setupTestExecutor(t)
+	var logs bytes.Buffer
+	ex.Log = slog.New(slog.NewJSONHandler(&logs, nil))
 	rawJSON := `{"model":"gpt-4o","messages":[{"role":"user","content":"splice test"}]}`
 	src := newTestSource(rawJSON)
 
@@ -309,7 +313,7 @@ func TestTask13_2_ModelSplice_PerAttempt(t *testing.T) {
 
 	be1 := &stubWireBackend{
 		openFunc: func(ctx context.Context, req largebody.WireOpenRequest) (aipapi.ManagedEventStream, error) {
-			return nil, aipapi.RecoverablePreOutputError(errors.New("upstream HTTP 503: overloaded"))
+			return nil, aipapi.RecoverablePreOutputError(aipapi.WithProviderAnswerStatus(errors.New("upstream HTTP 503: overloaded"), 503))
 		},
 	}
 	be2 := &stubWireBackend{
@@ -327,10 +331,22 @@ func TestTask13_2_ModelSplice_PerAttempt(t *testing.T) {
 
 	ctx := execview.WithPrincipal(context.Background(), execview.PrincipalView{ID: "usr-splice"})
 	ctx = largebody.WithWireIdentity(ctx, "req-splice", "trace-splice")
+	ctx = routing.WithRouteOrigin(ctx, routing.RouteOriginDefault)
+	ctx = routing.WithModelFallback(ctx, routing.ModelFallback{
+		Requested: "gpt-4o", Reason: routing.ModelFallbackUnknown,
+	})
 
 	res, err := ex.ExecuteLargeBody(ctx, acc, src)
 	if err != nil {
 		t.Fatalf("ExecuteLargeBody failed: %v", err)
+	}
+	for _, fields := range []string{
+		`"requested_model":"gpt-4o","effective_model":"model-v1","backend":"b1","reason":"unknown"`,
+		`"requested_model":"gpt-4o","effective_model":"model-v2","backend":"b2","reason":"unknown"`,
+	} {
+		if strings.Count(logs.String(), fields) != 1 {
+			t.Errorf("expected one fallback report for %s in %s", fields, logs.String())
+		}
 	}
 
 	// Verify Attempt 1 got model spliced with "model-v1"
@@ -608,21 +624,21 @@ func TestTask13_2_Finding1_WinnerStreamTransportAlive_ParallelRace(t *testing.T)
 }
 
 // TestTask13_2_Finding1_WinnerStreamTransportAlive_SequentialTTFTDeadline proves that in
-// sequential execution with TTFT deadline, winner's context is not canceled at handoff.
+// sequential execution with a real one-second TTFT deadline, the winner's context
+// is not canceled at handoff and still serves output after the budget expired.
 func TestTask13_2_Finding1_WinnerStreamTransportAlive_SequentialTTFTDeadline(t *testing.T) {
 	ex, _, _ := setupTestExecutor(t)
 	ex.Now = time.Now
-	cands, sel, rerr := routing.ComposeInitialCandidates("{ttft_timeout=10}b1:m1", nil, "default", nil, ex.ExecutionCompositionPolicy, nil)
-	groups, gerr := routing.ExpandFailoverGroups(sel, routing.PlanOptions{})
-	t.Logf("cands=%#v, rerr=%v, groups=%#v, gerr=%v", cands, rerr, groups, gerr)
 
 	src := newTestSource(`{"model":"gpt-4o","messages":[{"role":"user","content":"ttft"}]}`)
 	acc := makeTestAcceptedAssessment(t, "gen-1", "openai-chat", src, true)
-	acc.WireRequest.CandidateModel = "{ttft_timeout=10}b1:m1"
+	acc.WireRequest.CandidateModel = "[ttft_timeout=1]b1:m1"
 
+	var openCtx context.Context
 	ex.Backends = map[string]execbackend.Backend{
 		"b1": {
 			OpenWire: func(ctx context.Context, req largebody.WireOpenRequest) (aipapi.ManagedEventStream, error) {
+				openCtx = ctx
 				return &ctxBoundStream{
 					openCtx: ctx,
 					events: []aipapi.Event{
@@ -650,6 +666,15 @@ func TestTask13_2_Finding1_WinnerStreamTransportAlive_SequentialTTFTDeadline(t *
 	}
 	if ev1.Delta != "token-1" {
 		t.Errorf("ev1.Delta = %q, want 'token-1'", ev1.Delta)
+	}
+
+	// The candidate's one-second TTFT deadline passes while the stream is committed.
+	time.Sleep(1500 * time.Millisecond)
+	if openCtx == nil {
+		t.Fatal("backend Open was never reached")
+	}
+	if ctxErr := openCtx.Err(); ctxErr != nil {
+		t.Fatalf("winner transport ended after the TTFT budget: %v", ctxErr)
 	}
 
 	// Recv subsequent event - MUST NOT fail with openCtx killed!

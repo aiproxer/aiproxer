@@ -439,3 +439,22 @@ func FuzzDecodeSessionOptions(f *testing.F) {
 		}
 	})
 }
+
+func TestDecodeSessionOptions_ignoresNonSelectControls(t *testing.T) {
+	t.Parallel()
+	raw := json.RawMessage(`{"configOptions":[
+		{"type":"select","id":"model","currentValue":"m","options":[{"value":"m"}]},
+		{"type":"select","id":"effort","currentValue":"low","options":[{"value":"low"}]},
+		{"type":"boolean","id":"multitask","currentValue":false}
+	]}`)
+	options, err := decodeSessionOptions(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(options) != 2 {
+		t.Fatalf("options = %#v", options)
+	}
+	if _, ok := options["multitask"]; ok {
+		t.Fatal("non-select control was negotiated")
+	}
+}

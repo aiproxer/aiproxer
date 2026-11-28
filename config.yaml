@@ -6,7 +6,7 @@ server:
   # Optional [http.Server] timeouts (Go duration strings). Omitted fields use stdhttp defaults:
   # read_header_timeout: 10s
   # read_timeout: 30s
-  # write_timeout: 120s
+  # write_timeout: 120s  # per response write; long streams stay open while output continues
   # idle_timeout: 120s
   # Decode admission (shared across all mounted frontends). Zero selects finite defaults during Validate
   # (not unlimited). Body is fully resident after ReadAll; admission weights Decode only (not body read):
@@ -172,7 +172,7 @@ continuity:
   # postgres_dsn: "postgres://user:pass@host:5432/continuity?sslmode=disable"
 
 # Secure sessions (proxy-owned session id + resume proofs) are always on; omit secure_session to use defaults
-# (memory store, loopback-friendly). Memory store session evidence is non-durable (lost on restart) unless you use
+# (memory store, loopback-friendly). Memory store session evidence is non-durable (lost on restart or LRU eviction) unless you use
 # store: sqlite with sqlite_path below. token_fingerprint_key may be omitted for memory (ephemeral process-local key);
 # sqlite requires token_fingerprint_key (>=32 chars). Continuity keys and provider conversation ids are not proof of
 # session ownership; only proxy-issued resume material authorizes a turn.
@@ -181,6 +181,15 @@ continuity:
 # Durable audit (audit_durability: durable) requires a durable store (sqlite or postgres), not memory.
 # secure_session:
 #   store: memory
+#   # Memory-only retention bounds. Zero/omitted uses 10,000 for each. Changes require restart.
+#   # At the session cap the least recently used idle session is evicted. If every session
+#   # has an in-flight turn, new sessions receive storage unavailable.
+#   # At the item or aggregate byte cap new local evidence is declined. The byte
+#   # estimate includes rows and payloads. Each session has a separate Secret Guard
+#   # quarantine audit slot.
+#   memory_max_sessions: 10000
+#   memory_max_items_per_session: 10000
+#   memory_max_evidence_bytes: 67108864
 #   # sqlite_path: ./data/secure_session.db
 #   # postgres_dsn: "postgres://user:pass@host:5432/secure_session?sslmode=disable"  # when store: postgres
 #   resume_window: 168h

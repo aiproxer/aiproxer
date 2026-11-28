@@ -1,17 +1,22 @@
 package anthropic
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/core/jsonpresence"
+	"github.com/aiproxer/aiproxer/internal/plugins/frontends/frontendpipe"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/identitywire"
 	frontendlimits "github.com/aiproxer/aiproxer/internal/plugins/frontends/limits"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/openaiwire"
+	"github.com/aiproxer/aiproxer/internal/plugins/frontends/routeselect"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/sessionwire"
+	"github.com/aiproxer/aiproxer/internal/plugins/protocols/appmetadata"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
 )
@@ -27,6 +32,15 @@ const (
 	// maps onto canonical generation options, and its other fields are reported
 	// rather than silently dropped.
 	messageOutputConfigKey = "output_config"
+
+	cacheControlWireKey       = "cache_control"
+	cacheControlTypeField     = "type"
+	cacheControlTTLField      = "ttl"
+	cacheControlTypeEphemeral = "ephemeral"
+
+	cacheControlClassTool           = "tool"
+	cacheControlClassSystem         = "system"
+	cacheControlClassMessageContent = "message_content"
 )
 
 var (
@@ -39,6 +53,9 @@ var (
 	// errPerMessageControls refuses an inline system message that declares a
 	// per-message control this frontend cannot forward, under the reject policy.
 	errPerMessageControls = errors.New("anthropic: inline system message declares controls this frontend cannot forward")
+	// errCacheControlBlock refuses a breakpoint declared in a structural
+	// location this frontend cannot represent, under the reject policy.
+	errCacheControlBlock = errors.New("anthropic: cache_control is not supported in this location")
 )
 
 // DecodeOptions configures decoding of a Messages API request.
@@ -49,7 +66,8 @@ type DecodeOptions struct {
 	AnthropicVersion string
 	Headers          http.Header
 	// HTTPHeaders carries configured header aliases; zero value uses defaults.
-	HTTPHeaders aipsdk.HTTPHeaders
+	HTTPHeaders              aipsdk.HTTPHeaders
+	AllowBodySessionMetadata bool
 	// EmptySystemMessages is the operator policy for an inline `role: system`
 	// message whose content array is empty. Empty means [EmptySystemMessagesServe].
 	EmptySystemMessages string
@@ -57,6 +75,9 @@ type DecodeOptions struct {
 	// message that declares a per-message control this frontend cannot forward.
 	// Empty means [PerMessageControlsServe].
 	PerMessageControls string
+	// CacheControlPolicy is the operator policy for cache controls this frontend
+	// cannot represent. Empty means [CacheControlPolicyServe].
+	CacheControlPolicy string
 }
 
 // DecodedMessage is the result of decoding POST /v1/messages JSON.
@@ -72,26 +93,61 @@ type DecodedMessage struct {
 	// ContentSystemControls records per-message controls dropped from served
 	// content-bearing inline system messages.
 	ContentSystemControls ContentSystemControlReduction
+	// CacheControlBlocks records breakpoints found in structural locations.
+	// Their content is never carried onto the canonical call.
+	CacheControlBlocks CacheControlBlockReduction
+}
+
+// CacheControlBlockReduction counts unsupported cache_control breakpoints by
+// the structural location that declared them. Only presence is retained.
+type CacheControlBlockReduction struct {
+	Tool           int
+	System         int
+	MessageContent int
+
+	messageBreakpointDropped bool
+}
+
+// Applied reports whether any structural breakpoint was found.
+func (r CacheControlBlockReduction) Applied() bool {
+	return r.Tool > 0 || r.System > 0 || r.MessageContent > 0
+}
+
+// ClassCounts returns the bounded location classes in a fixed order.
+func (r CacheControlBlockReduction) ClassCounts() []ReductionClassCount {
+	out := make([]ReductionClassCount, 0, 3)
+	if r.Tool > 0 {
+		out = append(out, ReductionClassCount{Class: cacheControlClassTool, Count: r.Tool})
+	}
+	if r.System > 0 {
+		out = append(out, ReductionClassCount{Class: cacheControlClassSystem, Count: r.System})
+	}
+	if r.MessageContent > 0 {
+		out = append(out, ReductionClassCount{Class: cacheControlClassMessageContent, Count: r.MessageContent})
+	}
+	return out
 }
 
 type wireCreate struct {
-	Model        string            `json:"model"`
-	MaxTokens    int               `json:"max_tokens"`
-	Messages     []json.RawMessage `json:"messages"`
-	Stream       bool              `json:"stream"`
-	System       json.RawMessage   `json:"system"`
-	Metadata     json.RawMessage   `json:"metadata"`
-	Temperature  *float64          `json:"temperature"`
-	TopP         *float64          `json:"top_p"`
-	TopK         *int              `json:"top_k"`
-	Tools        json.RawMessage   `json:"tools"`
-	ToolChoice   json.RawMessage   `json:"tool_choice"`
-	OutputConfig json.RawMessage   `json:"output_config"`
+	Model         json.RawMessage   `json:"model"`
+	MaxTokens     int               `json:"max_tokens"`
+	Messages      []json.RawMessage `json:"messages"`
+	Stream        bool              `json:"stream"`
+	System        json.RawMessage   `json:"system"`
+	Metadata      json.RawMessage   `json:"metadata"`
+	Temperature   *float64          `json:"temperature"`
+	TopP          *float64          `json:"top_p"`
+	TopK          json.RawMessage   `json:"top_k"`
+	StopSequences []string          `json:"stop_sequences"`
+	Thinking      *wireThinking     `json:"thinking"`
+	Tools         json.RawMessage   `json:"tools"`
+	ToolChoice    json.RawMessage   `json:"tool_choice"`
+	OutputConfig  json.RawMessage   `json:"output_config"`
+	CacheControl  wireCacheControl  `json:"cache_control"`
 }
 
 // DecodeMessageRequest maps Anthropic Messages JSON into a canonical call.
 func DecodeMessageRequest(body []byte, opts DecodeOptions) (*DecodedMessage, error) {
-	_ = opts.AnthropicVersion // optional header; wire compatibility (see package doc).
 	sel := strings.TrimSpace(opts.RouteSelector)
 	if sel == "" {
 		return nil, errors.New("anthropic: route selector is required: send a model with a route prefix (for example \"backend:model\")")
@@ -100,7 +156,14 @@ func DecodeMessageRequest(body []byte, opts DecodeOptions) (*DecodedMessage, err
 	if err := json.Unmarshal(body, &w); err != nil {
 		return nil, fmt.Errorf("anthropic: invalid json: %w", err)
 	}
-	model := strings.TrimSpace(w.Model)
+	topK, thinking, err := parseGenerationControls(w, opts.AnthropicVersion)
+	if err != nil {
+		return nil, err
+	}
+	model, err := routeselect.ModelFromBody(body)
+	if err != nil {
+		return nil, fmt.Errorf("anthropic: invalid json: %w", err)
+	}
 	if model == "" {
 		return nil, errors.New("anthropic: model is required")
 	}
@@ -112,6 +175,10 @@ func DecodeMessageRequest(body []byte, opts DecodeOptions) (*DecodedMessage, err
 	}
 	if err := frontendlimits.Count("messages", len(w.Messages), frontendlimits.MaxMessages); err != nil {
 		return nil, fmt.Errorf("anthropic: %w", err)
+	}
+	cachePolicy, err := normalizeCacheControlPolicy(opts.CacheControlPolicy)
+	if err != nil {
+		return nil, err
 	}
 
 	instructions, err := parseSystem(w.System)
@@ -126,7 +193,7 @@ func DecodeMessageRequest(body []byte, opts DecodeOptions) (*DecodedMessage, err
 	if err != nil {
 		return nil, err
 	}
-	msgs, reduction, contentControls, err := parseAnthropicMessages(w.Messages, emptyPolicy == EmptySystemMessagesServe, perMessagePolicy == PerMessageControlsReject)
+	msgs, messageIndex, reduction, contentControls, err := parseAnthropicMessages(w.Messages, emptyPolicy == EmptySystemMessagesServe, perMessagePolicy == PerMessageControlsReject)
 	if err != nil {
 		return nil, fmt.Errorf("anthropic: messages: %w", err)
 	}
@@ -137,6 +204,13 @@ func DecodeMessageRequest(body []byte, opts DecodeOptions) (*DecodedMessage, err
 	toolChoice, err := parseToolChoice(w.ToolChoice)
 	if err != nil {
 		return nil, fmt.Errorf("anthropic: tool_choice: %w", err)
+	}
+	anchors, blocks, err := extractOrderedCacheBreakpoints(w, instructions, msgs, tools, messageIndex)
+	if err != nil {
+		return nil, err
+	}
+	if cachePolicy == CacheControlPolicyReject && blocks.Applied() {
+		return nil, errCacheControlBlock
 	}
 
 	modelRaw, err := json.Marshal(model)
@@ -160,30 +234,49 @@ func DecodeMessageRequest(body []byte, opts DecodeOptions) (*DecodedMessage, err
 		Options: aipapi.GenerationOptions{
 			Temperature:     w.Temperature,
 			TopP:            w.TopP,
+			TopK:            topK,
+			StopSequences:   w.StopSequences,
+			Thinking:        thinking,
 			MaxOutputTokens: &maxOut,
 		},
 	}
 	requestControls := applyRequestOutputConfig(w.OutputConfig, &call.Options)
+	var metadata map[string]string
 	if jsonpresence.IsPresentNonNullJSON(w.Metadata) {
-		var meta map[string]string
-		if jerr := json.Unmarshal(w.Metadata, &meta); jerr == nil && len(meta) > 0 {
-			if err := frontendlimits.Count("metadata", len(meta), frontendlimits.MaxMetadata); err != nil {
-				return nil, fmt.Errorf("anthropic: %w", err)
-			}
-			if err := sessionwire.ValidateMetadata(meta); err != nil {
-				return nil, fmt.Errorf("anthropic: %w", err)
-			}
-			sessionwire.ApplyMetadata(&call.Session, meta)
+		if err := json.Unmarshal(w.Metadata, &metadata); err != nil {
+			metadata = nil
 		}
 	}
+	if err := frontendlimits.Count("metadata", len(metadata), frontendlimits.MaxMetadata); err != nil {
+		return nil, fmt.Errorf("anthropic: %w", err)
+	}
+	appmetadata.Capture(ext, appmetadata.Anthropic, metadata)
+	if err := sessionwire.ApplyRequestSession(&call.Session, opts.Headers, opts.HTTPHeaders, metadata, opts.AllowBodySessionMetadata); err != nil {
+		return nil, fmt.Errorf("anthropic: %w", err)
+	}
 	if opts.Headers != nil {
-		sessionwire.ApplyAuthoritativeHeaders(&call.Session, opts.Headers)
 		identitywire.CaptureClientUserAgent(&call.Invocation, opts.Headers)
 	}
 	if err := sessionwire.ApplyWorkspaceHint(call, opts.Headers, opts.HTTPHeaders); err != nil {
 		return nil, fmt.Errorf("anthropic: %w", err)
 	}
-	_ = w.TopK
+	if w.CacheControl.ttl != "" {
+		ext, err := aipapi.NewAutomaticCacheControl(w.CacheControl.ttl)
+		if err != nil {
+			return nil, fmt.Errorf("anthropic: cache_control: %w", err)
+		}
+		call.SemanticExtensions = append(call.SemanticExtensions, ext)
+	}
+	if len(anchors) > 0 {
+		ext, err := aipapi.NewOrderedCacheBreakpoints(anchors)
+		if err != nil {
+			return nil, fmt.Errorf("anthropic: cache_control: %w", err)
+		}
+		call.SemanticExtensions = append(call.SemanticExtensions, ext)
+		if err := aipapi.ValidateOrderedCacheBreakpoints(*call); err != nil {
+			return nil, errOrderedCacheLayout
+		}
+	}
 	return &DecodedMessage{
 		Call:                  call,
 		Stream:                w.Stream,
@@ -191,7 +284,89 @@ func DecodeMessageRequest(body []byte, opts DecodeOptions) (*DecodedMessage, err
 		EmptySystemCarrier:    reduction,
 		RequestControls:       requestControls,
 		ContentSystemControls: contentControls,
+		CacheControlBlocks:    blocks,
 	}, nil
+}
+
+type wireCacheControl struct {
+	ttl  aipapi.AutomaticCacheTTL
+	seen bool
+}
+
+func (w *wireCacheControl) UnmarshalJSON(raw []byte) error {
+	if w.seen {
+		return errors.New("anthropic: cache_control is duplicated")
+	}
+	w.seen = true
+	ttl, err := parseAutomaticCacheControl(raw)
+	if err == nil {
+		w.ttl = ttl
+	}
+	return err
+}
+
+func parseAutomaticCacheControl(raw json.RawMessage) (aipapi.AutomaticCacheTTL, error) {
+	if jsonpresence.IsAbsentOrJSONNull(raw) {
+		return "", nil
+	}
+	if err := frontendlimits.Bytes("cache_control", len(raw), frontendlimits.MaxRawJSONPayload); err != nil {
+		return "", fmt.Errorf("anthropic: %w", err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	token, err := dec.Token()
+	if err != nil {
+		return "", errors.New("anthropic: cache_control must be an object")
+	}
+	if delim, ok := token.(json.Delim); !ok || delim != '{' {
+		return "", errors.New("anthropic: cache_control must be an object")
+	}
+	fields := make(map[string]json.RawMessage, 2)
+	for dec.More() {
+		token, err = dec.Token()
+		if err != nil {
+			return "", errors.New("anthropic: cache_control has an invalid field")
+		}
+		key, ok := token.(string)
+		if !ok {
+			return "", errors.New("anthropic: cache_control has an invalid field")
+		}
+		if key != cacheControlTypeField && key != cacheControlTTLField {
+			return "", errors.New("anthropic: cache_control has an unknown field")
+		}
+		if _, duplicate := fields[key]; duplicate {
+			return "", fmt.Errorf("anthropic: cache_control.%s is duplicated", key)
+		}
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return "", errors.New("anthropic: cache_control has an invalid field")
+		}
+		fields[key] = value
+	}
+	typeRaw, ok := fields[cacheControlTypeField]
+	if !ok {
+		return "", errors.New("anthropic: cache_control.type is required")
+	}
+	var directiveType string
+	if json.Unmarshal(typeRaw, &directiveType) != nil || directiveType != cacheControlTypeEphemeral {
+		return "", errors.New("anthropic: cache_control.type must be ephemeral")
+	}
+	ttlRaw, ok := fields[cacheControlTTLField]
+	if !ok {
+		return aipapi.AutomaticCacheTTLDefault, nil
+	}
+	if jsonpresence.IsAbsentOrJSONNull(ttlRaw) {
+		return "", errors.New("anthropic: cache_control.ttl is invalid")
+	}
+	var ttl string
+	if json.Unmarshal(ttlRaw, &ttl) != nil {
+		return "", errors.New("anthropic: cache_control.ttl is invalid")
+	}
+	switch aipapi.AutomaticCacheTTL(ttl) {
+	case aipapi.AutomaticCacheTTL5m, aipapi.AutomaticCacheTTL1h:
+		return aipapi.AutomaticCacheTTL(ttl), nil
+	default:
+		return "", errors.New("anthropic: cache_control.ttl is invalid")
+	}
 }
 
 func parseSystem(raw json.RawMessage) ([]aipapi.Message, error) {
@@ -228,8 +403,15 @@ func parseSystem(raw json.RawMessage) ([]aipapi.Message, error) {
 	return []aipapi.Message{{Role: aipapi.RoleSystem, Parts: parts}}, nil
 }
 
-func parseAnthropicMessages(raw []json.RawMessage, serveEmptySystem, rejectControls bool) ([]aipapi.Message, EmptySystemCarrierReduction, ContentSystemControlReduction, error) {
+func parseAnthropicMessages(raw []json.RawMessage, serveEmptySystem, rejectControls bool) ([]aipapi.Message, []int, EmptySystemCarrierReduction, ContentSystemControlReduction, error) {
 	out := make([]aipapi.Message, 0, len(raw))
+	// Served empty system carriers are removed from out; a raw wire index is
+	// not a canonical message index. Keep the mapping so block breakpoints
+	// bind to the canonical content they were authored on.
+	messageIndex := make([]int, len(raw))
+	for i := range messageIndex {
+		messageIndex[i] = -1
+	}
 	var reduction EmptySystemCarrierReduction
 	var contentControls ContentSystemControlReduction
 	firstCarrier := 0
@@ -242,7 +424,7 @@ func parseAnthropicMessages(raw []json.RawMessage, serveEmptySystem, rejectContr
 				// is real semantics this frontend does not forward, so each class
 				// is counted instead of being called loss-free.
 				if rejectControls && facts.declaresAny() {
-					return nil, EmptySystemCarrierReduction{}, ContentSystemControlReduction{}, fmt.Errorf("anthropic: messages[%d]: %w", i, errPerMessageControls)
+					return nil, nil, EmptySystemCarrierReduction{}, ContentSystemControlReduction{}, fmt.Errorf("anthropic: messages[%d]: %w", i, errPerMessageControls)
 				}
 				if reduction.EmptyContent == 0 {
 					firstCarrier = i
@@ -250,34 +432,38 @@ func parseAnthropicMessages(raw []json.RawMessage, serveEmptySystem, rejectContr
 				reduction.EmptyContent++
 				if facts.perTurnEffort {
 					reduction.PerTurnEffort++
+					reduction.perTurnEffortDropped = reduction.perTurnEffortDropped || facts.knownPerTurnEffort
 				}
 				if facts.otherFields {
 					reduction.MessageFields++
 				}
 				continue
 			}
-			return nil, EmptySystemCarrierReduction{}, ContentSystemControlReduction{}, fmt.Errorf("anthropic: messages[%d]: %w", i, err)
+			return nil, nil, EmptySystemCarrierReduction{}, ContentSystemControlReduction{}, fmt.Errorf("anthropic: messages[%d]: %w", i, err)
 		}
 		if m.Role == aipapi.RoleSystem && facts.declaresAny() {
 			if rejectControls {
-				return nil, EmptySystemCarrierReduction{}, ContentSystemControlReduction{}, fmt.Errorf("anthropic: messages[%d]: %w", i, errPerMessageControls)
+				return nil, nil, EmptySystemCarrierReduction{}, ContentSystemControlReduction{}, fmt.Errorf("anthropic: messages[%d]: %w", i, errPerMessageControls)
 			}
 			if facts.perTurnEffort {
 				contentControls.PerTurnEffort++
+				contentControls.perTurnEffortDropped = contentControls.perTurnEffortDropped || facts.knownPerTurnEffort
 			}
 			if facts.otherFields {
 				contentControls.MessageFields++
+				contentControls.clearAtDropped = contentControls.clearAtDropped || facts.clearAtEligible
 			}
 		}
+		messageIndex[i] = len(out)
 		out = append(out, m)
 	}
 	if len(out) == 0 {
 		// Removing contentless carriers cannot leave a request with no
 		// content-bearing turn; keep the historical refusal for that
 		// pathological body instead of inventing a turn.
-		return nil, EmptySystemCarrierReduction{}, ContentSystemControlReduction{}, fmt.Errorf("anthropic: messages[%d]: %w", firstCarrier, errEmptyContentBlocks)
+		return nil, nil, EmptySystemCarrierReduction{}, ContentSystemControlReduction{}, fmt.Errorf("anthropic: messages[%d]: %w", firstCarrier, errEmptyContentBlocks)
 	}
-	return out, reduction, contentControls, nil
+	return out, messageIndex, reduction, contentControls, nil
 }
 
 func parseAnthropicMessage(raw json.RawMessage) (aipapi.Message, inlineSystemControlFacts, error) {
@@ -342,6 +528,10 @@ func declaredInlineSystemControls(raw json.RawMessage) inlineSystemControlFacts 
 		return inlineSystemControlFacts{otherFields: true}
 	}
 	var facts inlineSystemControlFacts
+	var clearAt string
+	turnScoped := json.Unmarshal(probe["clear_at"], &clearAt) == nil && clearAt == "next_user_message"
+	rawOutputConfig, hasOutputConfig := probe[messageOutputConfigKey]
+	facts.clearAtEligible = turnScoped && !hasOutputConfig && isTurnScopedSystemContent(probe[fieldContent])
 	for key := range probe {
 		switch key {
 		case fieldRole, fieldContent, messageOutputConfigKey:
@@ -351,8 +541,7 @@ func declaredInlineSystemControls(raw json.RawMessage) inlineSystemControlFacts 
 			facts.otherFields = true
 		}
 	}
-	rawOutputConfig, ok := probe[messageOutputConfigKey]
-	if !ok || jsonpresence.IsAbsentOrJSONNull(rawOutputConfig) {
+	if jsonpresence.IsAbsentOrJSONNull(rawOutputConfig) {
 		return facts
 	}
 	var fields map[string]json.RawMessage
@@ -370,16 +559,42 @@ func declaredInlineSystemControls(raw json.RawMessage) inlineSystemControlFacts 
 		}
 	}
 	if raw, ok := fields[perTurnEffortFieldKey]; ok && !jsonpresence.IsAbsentOrJSONNull(raw) {
-		// Presence is all that is kept, and a malformed value is reported as an
-		// unforwarded field rather than parsed. Reading the value would add a
-		// refusal the baseline did not have for a field this frontend drops.
-		if !jsonValidString(raw) {
+		var effort string
+		if json.Unmarshal(raw, &effort) != nil {
 			facts.otherFields = true
 			return facts
 		}
 		facts.perTurnEffort = true
+		if !turnScoped {
+			switch effort {
+			case "low", "medium", "high", "xhigh", "max":
+				facts.knownPerTurnEffort = true
+			}
+		}
 	}
 	return facts
+}
+
+func isTurnScopedSystemContent(raw json.RawMessage) bool {
+	if isNonemptyText(raw) {
+		return true
+	}
+	blocks := rawObjectArray(raw)
+	for _, rawBlock := range blocks {
+		fields, err := decodeObjectFields(rawBlock)
+		if err != nil || blockType(fields) != "text" || !isNonemptyText(fields["text"]) {
+			return false
+		}
+		if _, hasCacheControl := fields[cacheControlWireKey]; hasCacheControl {
+			return false
+		}
+	}
+	return len(blocks) > 0
+}
+
+func isNonemptyText(raw json.RawMessage) bool {
+	var text string
+	return json.Unmarshal(raw, &text) == nil && strings.TrimSpace(text) != ""
 }
 
 // applyRequestOutputConfig carries `output_config.effort` onto the canonical
@@ -397,6 +612,13 @@ func applyRequestOutputConfig(raw json.RawMessage, opts *aipapi.GenerationOption
 	var reduction RequestControlReduction
 	for key, value := range fields {
 		if key != perTurnEffortFieldKey {
+			if key == "format" {
+				format, err := decodeObjectFields(value)
+				var formatType string
+				reduction.formatDropped = err == nil && json.Unmarshal(format["type"], &formatType) == nil &&
+					formatType == "json_schema" &&
+					bytes.HasPrefix(bytes.TrimSpace(format["schema"]), []byte("{"))
+			}
 			reduction.FieldsNotForwarded++
 			continue
 		}
@@ -411,12 +633,6 @@ func applyRequestOutputConfig(raw json.RawMessage, opts *aipapi.GenerationOption
 		opts.ReasoningEffort = strings.TrimSpace(effort)
 	}
 	return reduction
-}
-
-// jsonValidString reports whether raw is a JSON string literal.
-func jsonValidString(raw json.RawMessage) bool {
-	var value string
-	return json.Unmarshal(raw, &value) == nil
 }
 
 func mapAnthropicRole(r string) (aipapi.Role, error) {
@@ -542,66 +758,58 @@ func parseToolUseBlock(blk json.RawMessage) (aipapi.Part, error) {
 	}, nil
 }
 
-func parseDocumentBlock(blk json.RawMessage) (aipapi.Part, error) {
-	var w struct {
+func parseMediaBlock(blk json.RawMessage, kind string) (aipapi.Part, error) {
+	var wire struct {
 		Source struct {
 			Type      string `json:"type"`
 			MediaType string `json:"media_type"`
 			Data      string `json:"data"`
+			URL       string `json:"url"`
 		} `json:"source"`
 	}
-	if err := json.Unmarshal(blk, &w); err != nil {
+	if err := json.Unmarshal(blk, &wire); err != nil {
 		return aipapi.Part{}, err
 	}
-	if w.Source.Type != "base64" {
-		return aipapi.Part{}, fmt.Errorf("anthropic: document source type %q not supported", w.Source.Type)
+	source := wire.Source
+	switch source.Type {
+	case "url":
+		u, err := url.Parse(source.URL)
+		if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
+			return aipapi.Part{}, frontendpipe.DecodeFieldError(kind + " source.url must be an absolute HTTP or HTTPS URL")
+		}
+		if kind == "image" {
+			return aipapi.Part{Kind: aipapi.PartImageRef, ImageRef: source.URL}, nil
+		}
+		return aipapi.FilePart(source.URL, "application/pdf", "document.pdf"), nil
+	case "base64":
+		data := strings.TrimSpace(source.Data)
+		if data == "" {
+			return aipapi.Part{}, frontendpipe.DecodeFieldError(kind + " source.data is required for a base64 source")
+		}
+		if err := frontendlimits.StringBytes(kind+" source.data", data, frontendlimits.MaxBase64Data); err != nil {
+			return aipapi.Part{}, err
+		}
+		mime := strings.TrimSpace(source.MediaType)
+		if kind == "image" {
+			if mime == "" {
+				mime = "image/png"
+			}
+			ref := "data:" + mime + ";base64," + data
+			return aipapi.Part{Kind: aipapi.PartImageRef, ImageRef: ref, ImageMIME: mime}, nil
+		}
+		if mime == "" {
+			mime = "application/pdf"
+		}
+		name := "document"
+		if mime == "application/pdf" {
+			name = "document.pdf"
+		}
+		return aipapi.FilePart("data:"+mime+";base64,"+data, mime, name), nil
+	case "file", "text", "content":
+		return aipapi.Part{}, frontendpipe.DecodeFieldError(fmt.Sprintf("%s source.type %q is not supported", kind, source.Type))
+	default:
+		return aipapi.Part{}, frontendpipe.DecodeFieldError(kind + " source.type must be base64 or url")
 	}
-	data := strings.TrimSpace(w.Source.Data)
-	if data == "" {
-		return aipapi.Part{}, errors.New("anthropic: document requires base64 data")
-	}
-	if err := frontendlimits.StringBytes("document source.data", data, frontendlimits.MaxBase64Data); err != nil {
-		return aipapi.Part{}, err
-	}
-	mime := strings.TrimSpace(w.Source.MediaType)
-	if mime == "" {
-		mime = "application/pdf"
-	}
-	name := "document"
-	if mime == "application/pdf" {
-		name = "document.pdf"
-	}
-	ref := "data:" + mime + ";base64," + data
-	return aipapi.FilePart(ref, mime, name), nil
-}
-
-func parseImageBlock(blk json.RawMessage) (aipapi.Part, error) {
-	var w struct {
-		Source struct {
-			Type      string `json:"type"`
-			MediaType string `json:"media_type"`
-			Data      string `json:"data"`
-		} `json:"source"`
-	}
-	if err := json.Unmarshal(blk, &w); err != nil {
-		return aipapi.Part{}, err
-	}
-	if w.Source.Type != "base64" {
-		return aipapi.Part{}, fmt.Errorf("anthropic: image source type %q not supported", w.Source.Type)
-	}
-	data := strings.TrimSpace(w.Source.Data)
-	if data == "" {
-		return aipapi.Part{}, errors.New("anthropic: image requires base64 data")
-	}
-	if err := frontendlimits.StringBytes("image source.data", data, frontendlimits.MaxBase64Data); err != nil {
-		return aipapi.Part{}, err
-	}
-	mime := strings.TrimSpace(w.Source.MediaType)
-	if mime == "" {
-		mime = "image/png"
-	}
-	ref := "data:" + mime + ";base64," + data
-	return aipapi.Part{Kind: aipapi.PartImageRef, ImageRef: ref, ImageMIME: mime}, nil
 }
 
 func parseTextBlock(blk json.RawMessage) (aipapi.Part, error) {
@@ -629,9 +837,9 @@ func parseContentBlock(blk json.RawMessage) (aipapi.Part, error) {
 	case "text":
 		return parseTextBlock(blk)
 	case "image":
-		return parseImageBlock(blk)
+		return parseMediaBlock(blk, "image")
 	case "document":
-		return parseDocumentBlock(blk)
+		return parseMediaBlock(blk, "document")
 	case "tool_use":
 		return parseToolUseBlock(blk)
 	case "tool_result":
@@ -641,7 +849,7 @@ func parseContentBlock(blk json.RawMessage) (aipapi.Part, error) {
 	case "redacted_thinking":
 		return parseRedactedThinkingBlock(blk)
 	default:
-		return aipapi.Part{}, fmt.Errorf("anthropic: unsupported content block type %q", probe.Type)
+		return aipapi.Part{}, frontendpipe.DecodeFieldError("unsupported content block type")
 	}
 }
 

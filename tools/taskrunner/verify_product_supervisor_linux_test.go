@@ -13,12 +13,6 @@ import (
 	"time"
 )
 
-// TestVerifyProductSupervisorKillsIsolatedProcessGroup exercises the POSIX
-// session supervisor, not the controller: the supervised command spawns a
-// descendant in its own process group and then hangs. GNU timeout would signal
-// only the supervisor's group and leave that descendant alive. The supervisor
-// must exit 124 at the shortened deadline, invalidate the reused evidence
-// summary before starting, and kill the isolated descendant.
 func TestVerifyProductSupervisorKillsIsolatedProcessGroup(t *testing.T) {
 	helper := buildHelper(t)
 	script, err := filepath.Abs("../../scripts/verify-product.sh")
@@ -69,10 +63,6 @@ func TestVerifyProductSupervisorKillsIsolatedProcessGroup(t *testing.T) {
 	waitProcessGone(t, pid)
 }
 
-// TestVerifyProductSupervisorFailsClosedWithoutSessionIdentity proves the
-// handshake is mandatory: a slow inner Bash delays publishing the session id,
-// and a separate-process-group descendant is already running. The supervisor
-// must not proceed with an empty session id; it must terminate the whole tree.
 func TestVerifyProductSupervisorFailsClosedWithoutSessionIdentity(t *testing.T) {
 	helper := buildHelper(t)
 	script, err := filepath.Abs("../../scripts/verify-product.sh")
@@ -131,10 +121,6 @@ exec /bin/bash "$@"
 	waitProcessGone(t, pid)
 }
 
-// TestVerifyProductSupervisorDoesNotDeleteInRepositorySummary proves the
-// supervisor validates the evidence destination before invalidating a previous
-// verdict. An in-repository path is the controller's error to report; deleting
-// a repository file first would be a side effect on an invalid input.
 func TestVerifyProductSupervisorDoesNotDeleteInRepositorySummary(t *testing.T) {
 	repo := t.TempDir()
 	scriptsDir := filepath.Join(repo, "scripts")

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
@@ -16,6 +17,9 @@ import (
 func InvocationFromCall(call aipapi.Call, cand routing.AttemptCandidate, neg backendplugin.Negotiation) (backendplugin.Invocation, error) {
 	if call.Decision != nil {
 		return backendplugin.Invocation{}, &aipapi.RejectError{Missing: []aipapi.Capability{aipapi.CapabilityDecisions}, Reason: "executable connectors do not support decision requests"}
+	}
+	if slices.Contains(aipapi.RequiredCapabilities(call), aipapi.CapabilityCustomTools) {
+		return backendplugin.Invocation{}, &aipapi.RejectError{Missing: []aipapi.Capability{aipapi.CapabilityCustomTools}, Reason: "executable connector ABI does not carry custom tools"}
 	}
 	if strings.TrimSpace(call.Session.AuthoritativeSessionID) != "" && !backendplugin.ProxyOwnedSessionIDSupported(neg) {
 		return backendplugin.Invocation{}, fmt.Errorf("%w: negotiated proxy-owned session authority is required", backendplugin.ErrProxyOwnedSessionUnsupported)

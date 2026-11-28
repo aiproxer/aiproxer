@@ -49,22 +49,23 @@ func TestCleanup_DryRunPreservesThenApplyRemovesOnlySelectedFixture(t *testing.T
 		return strings.TrimSpace(string(data))
 	}
 	git(repo, "init", "-q", "-b", "main")
-	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("base\n"), 0o600); err != nil {
-		t.Fatal(err)
+	commitReadme := func(dir, message, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		git(dir, "add", "README.md")
+		git(dir, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", message)
 	}
-	git(repo, "add", ".")
-	git(repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "base")
+	const middle = "\nkeep 1\nkeep 2\nkeep 3\nkeep 4\nkeep 5\nkeep 6\n"
+	commitReadme(repo, "base", "base"+middle+"old tail\n")
 	git(repo, "worktree", "add", "-b", "fix/task", path, "main")
-	if err := os.WriteFile(filepath.Join(path, "README.md"), []byte("delivered\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	git(path, "add", ".")
-	git(path, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "task")
+	commitReadme(path, "task", "delivered"+middle+"old tail\n")
 	head := git(path, "rev-parse", "HEAD")
-	git(repo, "merge", "--squash", "fix/task")
+	commitReadme(repo, "base advanced on same path", "base"+middle+"new tail\n")
+	git(repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "merge", "--squash", "fix/task")
 	git(repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "merge")
 	merge := git(repo, "rev-parse", "HEAD")
-	git(repo, "update-ref", "refs/remotes/origin/main", merge)
 	git(repo, "update-ref", "refs/remotes/origin/fix/task", head)
 	git(repo, "config", "branch.fix/task.remote", "origin")
 	git(repo, "config", "branch.fix/task.merge", "refs/heads/fix/task")
@@ -72,12 +73,23 @@ func TestCleanup_DryRunPreservesThenApplyRemovesOnlySelectedFixture(t *testing.T
 	if err := os.Mkdir(bin, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	script := "#!/bin/sh\nprintf '%s\\n' '{\"state\":\"MERGED\",\"headRefName\":\"fix/task\",\"headRefOid\":\"" + head + "\",\"mergeCommit\":{\"oid\":\"" + merge + "\"}}'\n"
-	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
+	reportMerge := func(oid string) {
+		t.Helper()
+		git(repo, "update-ref", "refs/remotes/origin/main", oid)
+		script := "#!/bin/sh\nprintf '%s\\n' '{\"state\":\"MERGED\",\"headRefName\":\"fix/task\",\"headRefOid\":\"" + head + "\",\"mergeCommit\":{\"oid\":\"" + oid + "\"}}'\n"
+		if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Chdir(repo)
+	undelivered := git(repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+		"commit-tree", merge+"^^{tree}", "-p", merge+"^", "-m", "squash missing task change")
+	reportMerge(undelivered)
+	if err := cleanup(t.Context(), path, "fix/task", 42, true, false, allowUncertainFixture); err == nil {
+		t.Fatal("removed work despite a squash that omitted the task change")
+	}
+	reportMerge(merge)
 	if err := os.WriteFile(filepath.Join(path, "untracked.txt"), []byte("preserve me"), 0o600); err != nil {
 		t.Fatal(err)
 	}

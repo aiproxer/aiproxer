@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -46,21 +47,22 @@ func certifyDeployment(ctx context.Context, r product.AdapterResolver, cfg Confi
 }
 
 type engine struct {
-	backend    acp.SubprocessEngine
-	spec       *product.ClaudeSpec
-	stateDir   string
-	mu         sync.RWMutex
-	lifeMu     sync.RWMutex
-	disclosure product.Disclosure
-	profileID  string
-	closed     bool
-	closeErr   error
-	cleanupErr error // discovery cleanup is outside the shared runtime pool; guarded by mu
-	starter    acp.ProcessStarter
-	executable string
-	workspace  acp.WorkspacePolicy
-	discovery  chan struct{} // one caller-owned discovery, cancellable admission
-	log        *slog.Logger
+	backend       acp.SubprocessEngine
+	spec          *product.ClaudeSpec
+	stateDir      string
+	mu            sync.RWMutex
+	lifeMu        sync.RWMutex
+	disclosure    product.Disclosure
+	profileID     string
+	closed        bool
+	closeErr      error
+	cleanupErr    error // discovery cleanup is outside the shared runtime pool; guarded by mu
+	starter       acp.ProcessStarter
+	executable    string
+	workspace     acp.WorkspacePolicy
+	turnWorkspace acp.WorkspacePolicy
+	discovery     chan struct{} // one caller-owned discovery, cancellable admission
+	log           *slog.Logger
 }
 
 func newEngine(ctx context.Context, cfg Config, secrets map[string]string, deps engineDeps) (_ *engine, err error) {
@@ -139,12 +141,19 @@ func newEngine(ctx context.Context, cfg Config, secrets map[string]string, deps 
 	})
 	e.starter = start
 	e.executable = profile.Executable
-	e.workspace = acp.WorkspacePolicy{DefaultDir: cfg.DefaultWorkspace, RequireExplicit: cfg.DefaultWorkspace == ""}
+	e.workspace = acp.WorkspacePolicy{DefaultDir: cfg.DefaultWorkspace}
+	e.turnWorkspace = e.workspace
+	if e.turnWorkspace.DefaultDir == "" {
+		e.turnWorkspace.DefaultDir = filepath.Join(state, "workspace")
+		if err := os.Mkdir(e.turnWorkspace.DefaultDir, 0o700); err != nil {
+			return nil, errors.New("claudeagentacp: create default turn workspace failed")
+		}
+	}
 	e.discovery = make(chan struct{}, 1)
 	e.backend = acp.NewSubprocessBackend(acp.SubprocessBackendConfig{
 		Protocol:       acp.NewACPProtocol(spec, deps.log),
-		Workspace:      acp.WorkspacePolicy{DefaultDir: cfg.DefaultWorkspace, RequireExplicit: cfg.DefaultWorkspace == ""},
-		Pool:           acp.RuntimePoolConfig{IdleTimeout: time.Duration(cfg.IdleTimeoutSeconds * float64(time.Second)), ClaimWait: time.Duration(cfg.TurnWaitSeconds * float64(time.Second)), MaxRuntimes: cfg.MaxRuntimes},
+		Workspace:      e.turnWorkspace,
+		Pool:           acp.RuntimePoolConfig{IdleTimeout: cfg.idleTimeout, ClaimWait: cfg.claimWait, MaxRuntimes: cfg.MaxRuntimes},
 		ProcessStarter: start, Log: deps.log,
 	})
 	return e, nil
@@ -362,7 +371,7 @@ func (e *engine) Open(ctx context.Context, call *aipapi.Call) (aipapi.ManagedEve
 		// The validator already owns a safe, workspace-specific capability reason.
 		return nil, err
 	}
-	if _, err := e.workspace.ResolveWorkspace(acp.WorkspaceHintsFromCall(call)); err != nil {
+	if _, err := e.turnWorkspace.ResolveWorkspace(acp.WorkspaceHintsFromCall(call)); err != nil {
 		return nil, e.spec.ClassifyError(err, aipapi.PhasePreOutput)
 	}
 	if _, err := e.loadModels(ctx, false); err != nil {

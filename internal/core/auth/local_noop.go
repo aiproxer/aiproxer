@@ -14,6 +14,12 @@ import (
 // validation permits local no-op.
 type LocalNoOpAuthenticator struct {
 	OS OSIdentityProvider
+	// Attribution is optional operator-controlled safe scope attribution for the
+	// local single-user principal (tenant, organization, workspace, project,
+	// department, cost centre, roles, safe claims, policy labels). Zero values
+	// leave the corresponding dimension unknown; nothing is inferred from the
+	// request. Raw secrets and transport headers must never be placed here.
+	Attribution LocalAttribution
 	// OnOSIdentityFallback, if set, is called when the OS provider is nil or [OSIdentityProvider.Current] fails,
 	// before a fallback principal ([LocalUnknownOSPrincipalID]) is used. err is non-nil only when
 	// Current was invoked; hadProvider is false when OS is nil.
@@ -49,18 +55,22 @@ func (a LocalNoOpAuthenticator) Authenticate(ctx context.Context, req sdkauth.In
 		Outcome:        sdkauth.OutcomeAllow,
 		Principal:      principal,
 		SatisfiedLevel: sdkauth.LevelNone,
-		Scope:          scopeFromLocalNoOp(id, displayName),
+		Scope:          scopeFromLocalNoOp(id, displayName, a.Attribution),
 	}, nil
 }
 
-// scopeFromLocalNoOp marks allowed local no-auth requests as local single-user scope without
-// inventing tenant, project, department, or cost-center values (requirements 1.4, 2.4, 3.5).
-func scopeFromLocalNoOp(principalID, displayName string) *scope.PrincipalScopeView {
-	return &scope.PrincipalScopeView{
+// scopeFromLocalNoOp marks allowed local no-auth requests as local single-user scope.
+// Operator attribution, when configured, supplies the remaining dimensions; the
+// function never infers tenant, project, department, or cost-center values from the
+// request (requirements 1.4, 2.4, 3.5).
+func scopeFromLocalNoOp(principalID, displayName string, attribution LocalAttribution) *scope.PrincipalScopeView {
+	base := scope.PrincipalScopeView{
 		SubjectKind: scope.SubjectLocal,
 		Origin:      scope.OriginClient,
 		PrincipalID: scope.Known(principalID),
 		AuthMethod:  scope.Known("local_noop"),
 		DisplayName: knownOrUnknown(displayName),
 	}
+	s := applyLocalAttribution(base, attribution)
+	return &s
 }

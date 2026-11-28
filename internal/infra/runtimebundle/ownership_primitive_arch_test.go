@@ -107,17 +107,18 @@ func TestMigratedBuildersDropCloserSlices(t *testing.T) {
 // to the structured loop helper instead of manual cancel/join wiring (req 4.1).
 func TestGenerationLoopOwnershipCentralized(t *testing.T) {
 	t.Parallel()
-	src, err := os.ReadFile("build_model.go")
+	const file = "modelregistry_refresh_loop.go"
+	src, err := os.ReadFile(file)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// The migrated path must use the structured helper and must no longer
 	// construct a manual refreshCancel/refreshWG pair for the registry loop.
 	if !strings.Contains(string(src), "startOwnedLoop") {
-		t.Fatal("build_model.go must centralize model-registry refresh ownership via startOwnedLoop (req 4.1)")
+		t.Fatalf("%s must centralize model-registry refresh ownership via startOwnedLoop (req 4.1)", file)
 	}
 	if strings.Contains(string(src), "model-registry-refresh") && strings.Contains(string(src), "refreshCancel") {
-		t.Fatal("build_model.go must not retain manual cancel wiring for the registry refresh loop (req 4.1)")
+		t.Fatalf("%s must not retain manual cancel wiring for the registry refresh loop (req 4.1)", file)
 	}
 }
 

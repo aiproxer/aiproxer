@@ -43,21 +43,28 @@ type toolAccum struct {
 //	Output size: <N> bytes
 //	```
 type toolSummarySink struct {
-	mu       sync.Mutex
-	tools    map[string]*toolAccum // keyed by tool call id or anonymous key
-	now      func() time.Time
-	nextAnon int64 // counter for anonymous keys
+	mu           sync.Mutex
+	tools        map[string]*toolAccum // keyed by tool call id or anonymous key
+	now          func() time.Time
+	nextAnon     int64 // counter for anonymous keys
+	order        []string
+	metadataOnly bool
 }
 
 // NewToolSummarySink creates a ToolUpdateSink that coalesces tool updates and
 // emits compact completion summaries. If now is nil, time.Now is used.
 func NewToolSummarySink(now func() time.Time) ToolUpdateSink {
+	return newToolSummarySink(now, false)
+}
+
+func newToolSummarySink(now func() time.Time, metadataOnly bool) *toolSummarySink {
 	if now == nil {
 		now = time.Now
 	}
 	return &toolSummarySink{
-		tools: make(map[string]*toolAccum),
-		now:   now,
+		tools:        make(map[string]*toolAccum),
+		now:          now,
+		metadataOnly: metadataOnly,
 	}
 }
 
@@ -77,6 +84,7 @@ func (s *toolSummarySink) HandleToolUpdate(_ context.Context, kind string, updat
 	if accum == nil {
 		accum = &toolAccum{startedAt: s.now()}
 		s.tools[key] = accum
+		s.order = append(s.order, key)
 	}
 
 	// Merge fields from the update.
@@ -84,7 +92,15 @@ func (s *toolSummarySink) HandleToolUpdate(_ context.Context, kind string, updat
 	// Only update the name when a real (non-default) name is found, so a
 	// tool_call_update without a name field doesn't overwrite the name set
 	// by the initial tool_call. Fall back to "tool" if no name was ever set.
-	if name := extractToolName(merged); name != "tool" && name != "" {
+	name := extractToolName(merged)
+	if s.metadataOnly {
+		name = "tool"
+		switch kind, _ := merged["kind"].(string); kind {
+		case "read", "edit", "delete", "move", "search", "execute", "think", "fetch", "switch_mode":
+			name = kind
+		}
+	}
+	if name != "tool" && name != "" {
 		accum.name = name
 	}
 	if accum.name == "" {
@@ -95,7 +111,9 @@ func (s *toolSummarySink) HandleToolUpdate(_ context.Context, kind string, updat
 	if !accum.inputSet {
 		if input, ok := extractToolInput(merged); ok {
 			ib := estimateJSONSize(input)
-			accum.input = input
+			if !s.metadataOnly {
+				accum.input = input
+			}
 			accum.inputBytes = ib
 			accum.inputSet = true
 		}
@@ -116,7 +134,7 @@ func (s *toolSummarySink) HandleToolUpdate(_ context.Context, kind string, updat
 		accum.summarySent = true
 		accum.startSent = true
 		accum.endedAt = s.now()
-		summary := formatToolCompletionSummaryWithInput(accum.name, accum.input, accum.inputSet, accum.inputBytes, accum.outputBytes, accum.startedAt, accum.endedAt)
+		summary := formatToolCompletionSummaryWithInput(accum.name, accum.input, accum.inputSet && !s.metadataOnly, accum.inputBytes, accum.outputBytes, accum.startedAt, accum.endedAt)
 		// Keep the entry in the map (with summarySent=true) so duplicate
 		// completion updates are silently ignored rather than producing a
 		// second summary.
@@ -127,7 +145,7 @@ func (s *toolSummarySink) HandleToolUpdate(_ context.Context, kind string, updat
 		return nil, nil
 	}
 	accum.startSent = true
-	return []aipapi.Event{{Kind: aipapi.EventTextDelta, Delta: formatToolStartedSummary(accum.name, accum.input, accum.inputSet, accum.inputBytes, accum.startedAt)}}, nil
+	return []aipapi.Event{{Kind: aipapi.EventTextDelta, Delta: formatToolStartedSummary(accum.name, accum.input, accum.inputSet && !s.metadataOnly, accum.inputBytes, accum.startedAt)}}, nil
 }
 
 // FlushIncomplete emits summaries for any tools that haven't received a completion
@@ -137,22 +155,20 @@ func (s *toolSummarySink) FlushIncomplete() []aipapi.Event {
 	defer s.mu.Unlock()
 
 	var events []aipapi.Event
-	for key, accum := range s.tools {
+	for _, key := range s.order {
+		accum := s.tools[key]
 		if accum.summarySent {
 			continue
 		}
-		accum.summarySent = true
-		accum.endedAt = s.now()
-		summary := formatToolCompletionSummaryWithInput(accum.name, accum.input, accum.inputSet, accum.inputBytes, accum.outputBytes, accum.startedAt, accum.endedAt)
-		events = append(events, aipapi.Event{Kind: aipapi.EventTextDelta, Delta: summary})
-		delete(s.tools, key)
-	}
-	// Also clean up entries that were already summarized (kept for dedup).
-	for key, accum := range s.tools {
-		if accum.summarySent {
-			delete(s.tools, key)
+		lines := []string{"---", "```text", "Tool: " + accum.name, "Status: completion not reported"}
+		if accum.inputSet && !s.metadataOnly {
+			lines = append(lines, "Arguments: "+formatToolArguments(accum.input))
 		}
+		lines = append(lines, "```", "")
+		events = append(events, aipapi.Event{Kind: aipapi.EventTextDelta, Delta: strings.Join(lines, "\n")})
 	}
+	clear(s.tools)
+	s.order = nil
 	return events
 }
 

@@ -45,7 +45,7 @@ func Mount(mux *http.ServeMux, opts aipsdk.FrontendMountOptions) error {
 			hybrid.external = external
 			handler = hybrid
 		}
-		mux.Handle(claim.Path, handler)
+		mux.Handle(claim.ServePattern, handler)
 	}
 	return nil
 }

@@ -350,28 +350,16 @@ func readLimitedClose(resp *http.Response) []byte {
 	return b
 }
 
-const upstreamErrorBodyMax = 256
-
-// truncateErrorMessage bounds upstream/OAuth response text embedded in errors
-// so provider error bodies cannot dump multi-KiB of (possibly echoed) content
-// into logs.
-func truncateErrorMessage(s string, maxLen int) string {
-	s = strings.TrimSpace(s)
-	if len(s) <= maxLen {
-		return s
-	}
-	return s[:maxLen] + fmt.Sprintf("…(truncated %d bytes)", len(s)-maxLen)
-}
-
-func upstreamHTTPError(status int, body []byte) error {
-	return fmt.Errorf("%s: upstream HTTP %d: %s", ID, status, truncateErrorMessage(string(body), upstreamErrorBodyMax))
+func upstreamHTTPError(status int) error {
+	return fmt.Errorf("%s: upstream HTTP %d", ID, status)
 }
 
 func non2xxOrNil(resp *http.Response) error {
 	if resp.StatusCode >= 200 && resp.StatusCode <= 299 {
 		return nil
 	}
-	return upstreamHTTPError(resp.StatusCode, readLimitedClose(resp))
+	readLimitedClose(resp)
+	return upstreamHTTPError(resp.StatusCode)
 }
 
 func (a *codexOpenAttempt) doRequest(callCfg *Config) (*http.Response, error) {
@@ -388,7 +376,7 @@ func (a *codexOpenAttempt) maybeRetryGPT55Downgrade(resp *http.Response, callCfg
 		return nil, rerr
 	}
 	if !ok {
-		return nil, upstreamHTTPError(resp.StatusCode, b)
+		return nil, upstreamHTTPError(resp.StatusCode)
 	}
 	a.body = retryBody
 	a.downgradeRetried = true

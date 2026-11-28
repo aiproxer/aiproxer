@@ -14,6 +14,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/runtime"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/modelinventory"
 )
 
 // proxyMemoryCatalogStub is the model-catalog resolver of the target
@@ -348,11 +349,18 @@ func TestProxyMemoryTargetCompilerFailsClosedOnATypedNilReceiver(t *testing.T) {
 // a matched catalog entry, and mirrors the backend's own capability set as the
 // intersection the resolver would otherwise apply.
 type proxyMemoryReasoningCatalog struct {
-	reasoning modelcatalog.CapabilityTriState
-	matched   bool
+	reasoning       modelcatalog.CapabilityTriState
+	matched         bool
+	omitEffective   bool
+	reportedBackend aipapi.BackendCaps
 }
 
 func (c proxyMemoryReasoningCatalog) Resolve(_ context.Context, _ routing.AttemptCandidate, _ aipapi.Call, backend aipapi.BackendCaps) modelcatalog.EffectiveFacts {
+	effective := backend
+	if c.omitEffective {
+		effective = nil
+		backend = c.reportedBackend
+	}
 	return modelcatalog.EffectiveFacts{
 		Facts: modelcatalog.ModelFacts{
 			Source:    modelcatalog.FactSourceCatalog,
@@ -360,7 +368,7 @@ func (c proxyMemoryReasoningCatalog) Resolve(_ context.Context, _ routing.Attemp
 			Reasoning: c.reasoning,
 		},
 		BackendCaps:   backend,
-		EffectiveCaps: modelcatalog.CloneBackendCaps(backend),
+		EffectiveCaps: effective,
 		Matched:       c.matched,
 	}
 }
@@ -376,30 +384,38 @@ func TestProxyMemoryTargetCompilerDoesNotProjectAnUnprovenReasoningCapability(t 
 	t.Parallel()
 
 	cases := []struct {
-		name       string
-		reasoning  modelcatalog.CapabilityTriState
-		matched    bool
-		noCatalog  bool
-		wantReason bool
+		name            string
+		reasoning       modelcatalog.CapabilityTriState
+		matched         bool
+		noCatalog       bool
+		wantReason      bool
+		omitEffective   bool
+		reportedBackend aipapi.BackendCaps
 	}{
 		{name: "the catalog proves the capability", reasoning: modelcatalog.CapabilitySupported, matched: true, wantReason: true},
 		{name: "the catalog denies the capability", reasoning: modelcatalog.CapabilityUnsupported, matched: true},
 		{name: "the catalog does not establish the capability", reasoning: modelcatalog.CapabilityUnknown, matched: true},
 		{name: "no catalog fact applies to the target", reasoning: modelcatalog.CapabilityUnknown, matched: false, wantReason: true},
 		{name: "the generation carries no catalog resolver", noCatalog: true, wantReason: true},
+		{name: "nil effective and omitted backend caps", reasoning: modelcatalog.CapabilitySupported, matched: true, omitEffective: true, wantReason: true},
+		{name: "nil effective and replaced backend caps", reasoning: modelcatalog.CapabilityUnknown, matched: true, omitEffective: true, reportedBackend: aipapi.NewBackendCaps(aipapi.CapabilityTools)},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			exec := proxyMemoryTestExecutor(t, nil)
+			base := aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityReasoning)
 			exec.CapsResolver = capabilities.MapResolver{"openai": func(context.Context, routing.AttemptCandidate, aipapi.Call) aipapi.BackendCaps {
-				return aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityReasoning)
+				return base
 			}}
 			if tc.noCatalog {
 				exec.CatalogResolver = nil
 			} else {
-				exec.CatalogResolver = proxyMemoryReasoningCatalog{reasoning: tc.reasoning, matched: tc.matched}
+				exec.CatalogResolver = proxyMemoryReasoningCatalog{
+					reasoning: tc.reasoning, matched: tc.matched,
+					omitEffective: tc.omitEffective, reportedBackend: tc.reportedBackend,
+				}
 			}
 			compiler := newProxyMemoryTargetCompiler()
 			compiler.bind(exec)
@@ -409,6 +425,57 @@ func TestProxyMemoryTargetCompilerDoesNotProjectAnUnprovenReasoningCapability(t 
 			if hasReasoning != tc.wantReason {
 				t.Fatalf("compiled reasoning capability = %v, want %v", hasReasoning, tc.wantReason)
 			}
+			if _, ok := primary.capabilities[aipapi.CapabilityStreaming]; !ok {
+				t.Fatal("compiled target lost the original streaming capability")
+			}
+			if _, ok := base[aipapi.CapabilityReasoning]; !ok {
+				t.Fatal("proxy-memory mutated the resolver's capabilities")
+			}
 		})
+	}
+}
+
+func TestProxyMemoryTargetCompilerUsesNativeCapsAndBoundLogicalCatalog(t *testing.T) {
+	t.Parallel()
+
+	const logical, native = "openai/gpt-5", "deployment-5"
+	exec := proxyMemoryTestExecutor(t, nil)
+	exec.BoundRegistry = factsRegistry(t, modelinventory.Model{CanonicalID: logical, NativeID: native})
+	exec.CapsResolver = capabilities.MapResolver{"openai": func(_ context.Context, c routing.AttemptCandidate, _ aipapi.Call) aipapi.BackendCaps {
+		if c.Primary.Model != native {
+			t.Fatalf("caps resolver got model %q, want %q", c.Primary.Model, native)
+		}
+		return aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityReasoning)
+	}}
+	catalog := modelcatalog.NewCatalogRuntime(modelcatalog.RuntimeConfig{})
+	catalog.PublishSnapshot(modelcatalog.Snapshot{
+		Generation: "bound",
+		Index: modelcatalog.NewSnapshotIndex(map[string]modelcatalog.ModelFacts{
+			logical: {Reasoning: modelcatalog.CapabilityUnknown},
+		}),
+	})
+	ctx := modelcatalog.WithBoundView(t.Context(), catalog.BoundView())
+	catalog.PublishSnapshot(modelcatalog.Snapshot{
+		Generation: "live",
+		Index: modelcatalog.NewSnapshotIndex(map[string]modelcatalog.ModelFacts{
+			logical: {Reasoning: modelcatalog.CapabilitySupported},
+		}),
+	})
+	exec.CatalogResolver = modelcatalog.NewCatalogResolver(nil, nil, true, catalog)
+	compiler := newProxyMemoryTargetCompiler().bind(exec)
+	var visited bool
+	if err := compiler.CompileTarget(ctx, proxyMemoryTestCall("openai:"+logical, "low"), func(_, _, model string, _ aipapi.GenerationOptions, caps aipapi.BackendCaps) {
+		visited = true
+		if model != logical {
+			t.Fatalf("compiled model = %q, want %q", model, logical)
+		}
+		if _, ok := caps[aipapi.CapabilityReasoning]; ok {
+			t.Fatal("bound logical catalog did not narrow reasoning")
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !visited {
+		t.Fatal("compiler did not visit a candidate")
 	}
 }

@@ -11,7 +11,8 @@ import (
 )
 
 // TestFrontendServeHTTPPreflightBeforeDecode locks shared create-pipeline call order by
-// source position (not CFG dominance): reqbody.ReadAll -> jsonguard.PreflightWithContext ->
+// source position (not CFG dominance): request-body read (reqbody.ReadAll or
+// raw.readRequest) -> jsonguard.PreflightWithContext ->
 // decodeqos.TryAdmit -> decode (via spec.Decode inside decodeqos.Guard).
 //
 // A body-dependent route extraction is a full-body JSON parse, so it is decode-admission
@@ -40,9 +41,9 @@ func TestFrontendServeHTTPPreflightBeforeDecode(t *testing.T) {
 	if serve == nil {
 		t.Fatalf("frontendpipe: ServeHTTP not found")
 	}
-	var readAllPos, preflightPos, tryAdmitPos, decodeGuardPos token.Pos
+	var bodyReadPos, preflightPos, tryAdmitPos, decodeGuardPos token.Pos
 	var preAdmissionRouteCalls []token.Pos
-	var bodyModelRouteCalls []token.Pos
+	var bodyRouteCalls []token.Pos
 	var bodyHookCalls []token.Pos
 	var bodyHookRefs []token.Pos
 	var guardClosure *ast.FuncLit
@@ -56,10 +57,8 @@ func TestFrontendServeHTTPPreflightBeforeDecode(t *testing.T) {
 		}
 		pkg, cname := qualifiedCall(call.Fun)
 		switch {
-		case pkg == "reqbody" && cname == "ReadAll":
-			if readAllPos == 0 {
-				readAllPos = call.Pos()
-			}
+		case pkg == "reqbody" && cname == "ReadAll", pkg == "raw" && cname == "readRequest":
+			bodyReadPos = max(bodyReadPos, call.Pos())
 		case pkg == "jsonguard" && cname == "PreflightWithContext":
 			if preflightPos == 0 {
 				preflightPos = call.Pos()
@@ -70,8 +69,8 @@ func TestFrontendServeHTTPPreflightBeforeDecode(t *testing.T) {
 			}
 		case cname == "resolvePreAdmissionRoute":
 			preAdmissionRouteCalls = append(preAdmissionRouteCalls, call.Pos())
-		case cname == "resolveBodyModelRoute":
-			bodyModelRouteCalls = append(bodyModelRouteCalls, call.Pos())
+		case cname == "resolveDecodeRoute", cname == "resolveBodyModelRoute", cname == "ResolveNamedModelFromBody":
+			bodyRouteCalls = append(bodyRouteCalls, call.Pos())
 		case cname == "ResolveBodyRoute":
 			bodyHookCalls = append(bodyHookCalls, call.Pos())
 		case pkg == "decodeqos" && cname == "Guard":
@@ -86,13 +85,13 @@ func TestFrontendServeHTTPPreflightBeforeDecode(t *testing.T) {
 		}
 		return true
 	})
-	if readAllPos == 0 || preflightPos == 0 || tryAdmitPos == 0 || decodeGuardPos == 0 {
-		t.Fatalf("frontendpipe ServeHTTP: missing ReadAll(%v) PreflightWithContext(%v) TryAdmit(%v) decodeqos.Guard(%v)",
-			readAllPos != 0, preflightPos != 0, tryAdmitPos != 0, decodeGuardPos != 0)
+	if bodyReadPos == 0 || preflightPos == 0 || tryAdmitPos == 0 || decodeGuardPos == 0 {
+		t.Fatalf("frontendpipe ServeHTTP: missing body read (%v) PreflightWithContext(%v) TryAdmit(%v) decodeqos.Guard(%v)",
+			bodyReadPos != 0, preflightPos != 0, tryAdmitPos != 0, decodeGuardPos != 0)
 	}
-	if readAllPos >= preflightPos || preflightPos >= tryAdmitPos || tryAdmitPos >= decodeGuardPos {
-		t.Fatalf("frontendpipe ServeHTTP: want ReadAll < PreflightWithContext < TryAdmit < decodeqos.Guard; positions %d %d %d %d",
-			readAllPos, preflightPos, tryAdmitPos, decodeGuardPos)
+	if bodyReadPos >= preflightPos || preflightPos >= tryAdmitPos || tryAdmitPos >= decodeGuardPos {
+		t.Fatalf("frontendpipe ServeHTTP: want body read < PreflightWithContext < TryAdmit < decodeqos.Guard; positions %d %d %d %d",
+			bodyReadPos, preflightPos, tryAdmitPos, decodeGuardPos)
 	}
 	if len(preAdmissionRouteCalls) == 0 {
 		t.Fatal("frontendpipe ServeHTTP: pre-admission route resolution is missing")
@@ -107,15 +106,15 @@ func TestFrontendServeHTTPPreflightBeforeDecode(t *testing.T) {
 				pos, guardClosure.Pos(), guardClosure.End())
 		}
 	}
-	if len(bodyModelRouteCalls) == 0 && len(bodyHookCalls) == 0 {
+	if len(bodyRouteCalls) == 0 && len(bodyHookCalls) == 0 {
 		t.Fatal("frontendpipe ServeHTTP: body route resolution is missing")
 	}
 	if guardClosure == nil {
 		t.Fatal("frontendpipe ServeHTTP: decode guard has no closure to bound the body route")
 	}
-	for _, pos := range bodyModelRouteCalls {
+	for _, pos := range bodyRouteCalls {
 		if pos < guardClosure.Pos() || pos > guardClosure.End() {
-			t.Fatalf("frontendpipe ServeHTTP: body-model route resolution must run inside the decode guard; guard=[%d,%d] call=%d",
+			t.Fatalf("frontendpipe ServeHTTP: body route resolution must run inside the decode guard; guard=[%d,%d] call=%d",
 				guardClosure.Pos(), guardClosure.End(), pos)
 		}
 	}

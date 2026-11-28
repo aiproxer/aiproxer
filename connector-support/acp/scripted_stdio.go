@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"io"
+	"maps"
 	"sync"
 	"sync/atomic"
 )
@@ -28,6 +29,10 @@ type ScriptedStdioAgent struct {
 	SessionModels []ModelInfo
 	// SessionCurrentModel is reported as models.currentModelId.
 	SessionCurrentModel string
+	// SessionConfigOptions, when non-empty, is advertised as configOptions in
+	// session/new responses and echoed by session/set_config_option so
+	// negotiated-options connectors can be exercised deterministically.
+	SessionConfigOptions []map[string]any
 
 	mu       sync.Mutex
 	killed   bool
@@ -96,7 +101,9 @@ type ScriptedStarter struct {
 	SessionModels []ModelInfo
 	// SessionCurrentModel is reported as models.currentModelId.
 	SessionCurrentModel string
-	used                atomic.Bool
+	// SessionConfigOptions is copied onto every agent Start allocates.
+	SessionConfigOptions []map[string]any
+	used                 atomic.Bool
 }
 
 func (s *ScriptedStarter) Start([]string, string, []string) (Process, error) {
@@ -109,6 +116,9 @@ func (s *ScriptedStarter) Start([]string, string, []string) (Process, error) {
 		}
 		if s.SessionCurrentModel != "" {
 			a.SessionCurrentModel = s.SessionCurrentModel
+		}
+		if len(s.SessionConfigOptions) > 0 {
+			a.SessionConfigOptions = cloneConfigOptions(s.SessionConfigOptions)
 		}
 		return a
 	}
@@ -148,19 +158,34 @@ func (a *ScriptedStdioAgent) loop() {
 		case "session/new":
 			available := make([]any, 0, len(a.SessionModels))
 			for _, m := range a.SessionModels {
-				available = append(available, map[string]any{
+				entry := map[string]any{
 					"modelId":     m.ModelID,
 					"name":        m.Name,
 					"description": m.Description,
-				})
+				}
+				if len(m.Meta) > 0 {
+					entry["_meta"] = json.RawMessage(m.Meta)
+				}
+				available = append(available, entry)
 			}
-			a.writeResult(req.ID, map[string]any{
+			result := map[string]any{
 				"sessionId": sessionID,
 				"models": map[string]any{
 					"availableModels": available,
 					"currentModelId":  a.SessionCurrentModel,
 				},
-			})
+			}
+			if len(a.SessionConfigOptions) > 0 {
+				result["configOptions"] = a.configOptions("", nil)
+			}
+			a.writeResult(req.ID, result)
+		case "session/set_config_option":
+			var params struct {
+				ConfigID string `json:"configId"`
+				Value    any    `json:"value"`
+			}
+			_ = json.Unmarshal(req.Params, &params)
+			a.writeResult(req.ID, map[string]any{"configOptions": a.configOptions(params.ConfigID, params.Value)})
 		case "session/prompt":
 			a.PromptSeen.Store(true)
 			a.writeNotify("session/update", map[string]any{
@@ -210,4 +235,29 @@ func (a *ScriptedStdioAgent) writeNotify(method string, params any) {
 		"params":  params,
 	})
 	_, _ = a.stdoutW.Write(append(payload, '\n'))
+}
+
+// configOptions returns the advertised options, replacing the current value of
+// the option named by configID. An empty configID returns them unchanged.
+func (a *ScriptedStdioAgent) configOptions(configID string, value any) []any {
+	out := make([]any, 0, len(a.SessionConfigOptions))
+	for _, opt := range a.SessionConfigOptions {
+		cp := make(map[string]any, len(opt))
+		maps.Copy(cp, opt)
+		if configID != "" && cp["id"] == configID {
+			cp["currentValue"] = value
+		}
+		out = append(out, cp)
+	}
+	return out
+}
+
+func cloneConfigOptions(in []map[string]any) []map[string]any {
+	out := make([]map[string]any, 0, len(in))
+	for _, opt := range in {
+		cp := make(map[string]any, len(opt))
+		maps.Copy(cp, opt)
+		out = append(out, cp)
+	}
+	return out
 }

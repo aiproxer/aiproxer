@@ -32,6 +32,7 @@ import (
 type UsageObserverAdapter struct {
 	normalizer *controlplane.Normalizer
 	recorder   *controlplane.RecorderService
+	queue      *optionalUsageQueue
 }
 
 // UsageObserverAdapterConfig configures a [UsageObserverAdapter].
@@ -50,10 +51,14 @@ func NewUsageObserverAdapter(cfg UsageObserverAdapterConfig) *UsageObserverAdapt
 // OnUsage implements [usage.Observer] by recording a normalized usage event. It
 // is always fail-open and never returns an error.
 func (a *UsageObserverAdapter) OnUsage(ctx context.Context, ev usage.Event) error {
-	if a.recorder == nil || a.normalizer == nil {
+	if a.normalizer == nil || (a.recorder == nil && a.queue == nil) {
 		return nil
 	}
 	normEv, err := a.normalizer.FromUsage(ev)
+	if a.queue != nil {
+		a.queue.offer(normEv, err)
+		return nil
+	}
 	if err != nil {
 		return nil
 	}

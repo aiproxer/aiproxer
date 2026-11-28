@@ -14,6 +14,9 @@ type SecureSessionProm struct {
 	touchDur    prometheus.Histogram
 	recTurnFail *prometheus.CounterVec
 	recStream   *prometheus.CounterVec
+
+	memorySessionEvicted prometheus.Counter
+	memoryItemRejected   prometheus.Counter
 }
 
 var touchActivityBuckets = []float64{
@@ -70,9 +73,20 @@ func RegisterSecureSessionProm(reg prometheus.Registerer) *SecureSessionProm {
 			},
 			[]string{"committed", "mandatory"},
 		),
+		memorySessionEvicted: prometheus.NewCounter(prometheus.CounterOpts{
+			Namespace: namespace,
+			Name:      "secure_session_memory_sessions_evicted_total",
+			Help:      "Least-recently-used sessions evicted from the bounded non-durable secure-session store.",
+		}),
+		memoryItemRejected: prometheus.NewCounter(prometheus.CounterOpts{
+			Namespace: namespace,
+			Name:      "secure_session_memory_items_rejected_total",
+			Help:      "Evidence writes rejected by the non-durable secure-session row or aggregate byte cap.",
+		}),
 	}
 	reg.MustRegister(
 		m.beginNew, m.beginResume, m.denied, m.storageFail, m.touchDur, m.recTurnFail, m.recStream,
+		m.memorySessionEvicted, m.memoryItemRejected,
 	)
 	return m
 }
@@ -83,6 +97,22 @@ func (m *SecureSessionProm) RecordActivityTouchSeconds(seconds float64) {
 		return
 	}
 	m.touchDur.Observe(seconds)
+}
+
+// RecordMemorySessionEvicted counts an LRU eviction from the non-durable store.
+func (m *SecureSessionProm) RecordMemorySessionEvicted() {
+	if m == nil {
+		return
+	}
+	m.memorySessionEvicted.Inc()
+}
+
+// RecordMemoryItemRejected counts an append refused by the non-durable per-session cap.
+func (m *SecureSessionProm) RecordMemoryItemRejected() {
+	if m == nil {
+		return
+	}
+	m.memoryItemRejected.Inc()
 }
 
 type secureSessionPromSink struct{ p *SecureSessionProm }

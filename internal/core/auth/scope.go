@@ -14,6 +14,10 @@ import (
 // ScopeBuildInput is the input to [BuildScope]: a trusted auth decision.
 type ScopeBuildInput struct {
 	Decision sdkauth.Decision
+	// ClaimAttribution optionally maps already-vetted safe claim names to scope
+	// dimensions. It fills unknown dimensions only; explicit decision scope values
+	// always win.
+	ClaimAttribution ClaimAttribution
 }
 
 // ScopeBuildResult is the output of [BuildScope]: one authoritative scope snapshot and the
@@ -42,7 +46,7 @@ func BuildScope(input ScopeBuildInput) (ScopeBuildResult, error) {
 		return ScopeBuildResult{}, ErrDeniedNoScope
 	}
 	if d.Scope != nil {
-		s := d.Scope.Clone()
+		s := input.ClaimAttribution.Apply(*d.Scope)
 		if err := SanitizeScope(s); err != nil {
 			return ScopeBuildResult{}, err
 		}
@@ -57,6 +61,7 @@ func BuildScope(input ScopeBuildInput) (ScopeBuildResult, error) {
 		if kid := strings.TrimSpace(d.Device.KeyID); kid != "" {
 			s.CredentialID = scope.Known(kid)
 		}
+		s = input.ClaimAttribution.Apply(s)
 		if err := SanitizeScope(s); err != nil {
 			return ScopeBuildResult{}, err
 		}

@@ -33,7 +33,7 @@ func (e *Executor) candidateAttemptMeta(ctx context.Context, rf requestFacts, at
 		BackendID:       strings.TrimSpace(c.Primary.Backend),
 		BackendPrefixes: execbackend.CloneBackendPrefixes(be),
 		Model:           strings.TrimSpace(c.Primary.Model),
-		ReplaySupport:   execbackend.EffectiveReplaySupport(ctx, be, attempt, c),
+		ReplaySupport:   execbackend.EffectiveReplaySupport(ctx, be, attempt, routing.BackendFacingCandidate(c)),
 		// The attempt policy unifies restored and client-sent reasoning:
 		// under log_skip, transforms withhold unrepresentable restores
 		// instead of excluding the candidate.
@@ -85,10 +85,13 @@ func pinCandidateRouteIdentity(attempt *aipapi.Call, baseline aipapi.Call) {
 }
 
 type postHookRederiveResult struct {
-	excluded    bool
-	facts       modelcatalog.EffectiveFacts
-	preflight   accountingpreflight.Decision
-	preflightOK bool
+	excluded           bool
+	fieldLoss          candidateFieldLoss
+	generationControls generationControlProjection
+	facts              modelcatalog.EffectiveFacts
+	preflight          accountingpreflight.Decision
+	preflightOK        bool
+	preflightDeferred  bool
 }
 
 func (e *Executor) rederiveAfterRequestHooks(
@@ -101,6 +104,7 @@ func (e *Executor) rederiveAfterRequestHooks(
 	stickyBackendID string,
 	stickyBinding bool,
 	failures *candidateFailureHistory,
+	automaticCacheReported bool,
 	parallel bool,
 ) (postHookRederiveResult, error) {
 	var out postHookRederiveResult
@@ -108,6 +112,9 @@ func (e *Executor) rederiveAfterRequestHooks(
 		return out, fmt.Errorf("executor: nil attempt after hooks")
 	}
 	pinCandidateRouteIdentity(attempt, rf.baseline)
+	restoreAutomaticCacheControlFromBaseline(rf.baseline, attempt)
+	restoreOrderedCacheBreakpointsFromBaseline(rf.baseline, attempt)
+	orderedUnresolved := stripUnresolvableOrderedCache(attempt)
 	if vErr := attempt.Validate(); vErr != nil {
 		return out, fmt.Errorf("executor: post-hook validate: %w", vErr)
 	}
@@ -115,7 +122,7 @@ func (e *Executor) rederiveAfterRequestHooks(
 		safety.BoundaryBackend,
 		"backend_candidate_admission",
 		func() (candidateAdmissionOutcome, error) {
-			return e.evaluateCandidateAdmission(ctx, rf.traceID, *attempt, c, be, capabilities.NewFailoverRequirementSet(*attempt)), nil
+			return e.evaluateCandidateAdmission(ctx, rf.traceID, *attempt, c, be, capabilities.NewFailoverRequirementSet(*attempt), orderedUnresolved), nil
 		},
 	)
 	if admitPanicErr != nil {
@@ -175,6 +182,8 @@ func (e *Executor) rederiveAfterRequestHooks(
 		out.excluded = true
 		return out, nil
 	}
+	admitOut.generationControls.applyToCall(attempt)
+	var fieldLoss candidateFieldLoss
 	if admitOut.admitRes.Capability.Kind == aipapi.NegotiationDowngrade {
 		// A bound feature guard may refuse the strip before it is applied,
 		// so a governed call is never served with the effort negotiated
@@ -182,14 +191,16 @@ func (e *Executor) rederiveAfterRequestHooks(
 		if derr := e.checkAttemptDowngradeGuard(ctx, rf.baseline, rf.auxiliaryRole, c, attempt.Options.ReasoningEffort, admitOut.admitRes.Capability); derr != nil {
 			return out, derr
 		}
-		aipapi.ApplyNegotiatedDowngrades(attempt, admitOut.admitRes.Capability)
+		fieldLoss = applyCandidateDowngrades(attempt, admitOut.admitRes.Capability, orderedUnresolved)
+		if hasAutomaticCacheDowngrade(admitOut.admitRes.Capability) && !automaticCacheReported {
+			e.noteCandidateProtocolDegradation(ctx, rf.traceID, c, "post_request_hooks", diag.DegradedAnthropicAutomaticCacheControl)
+		}
 		e.stripDowngradedReasoningReplay(ctx, rf.traceID, attempt, c, admitOut.admitRes.Capability)
 	}
 	attempt.Invocation.TransportMode = admitOut.admitRes.Transport.Selected
 	facts := admitOut.facts
 	if e != nil && e.EligibilityResolver != nil {
 		facts = e.effectiveFactsForAttempt(ctx, be, *attempt, c)
-		out.facts = facts
 		d := e.EligibilityResolver.Check(ctx, c, *attempt, facts)
 		if !d.IsEligible {
 			if stickyBinding && c.Primary.Backend == stickyBackendID {
@@ -212,17 +223,35 @@ func (e *Executor) rederiveAfterRequestHooks(
 			return out, nil
 		}
 	}
-	if decision, ok := e.runPreflight(ctx, rf.traceID, *attempt, c, facts.Facts); ok {
-		out.preflight, out.preflightOK = decision, true
-		if !decision.Allowed {
-			return out, fmt.Errorf("executor: token accounting preflight: %w", decision.Err)
-		}
-		if decision.AdjustedMaxOutputTokens != nil {
-			adjusted := *decision.AdjustedMaxOutputTokens
-			attempt.Options.MaxOutputTokens = &adjusted
+	var decision accountingpreflight.Decision
+	var preflightOK bool
+	preflightDeferred := e.deferThinkingPreflight(attempt.Options, facts.Facts)
+	if !preflightDeferred {
+		decision, preflightOK = e.runPreflight(ctx, rf.traceID, *attempt, c, facts.Facts)
+		if preflightOK {
+			if !decision.Allowed {
+				if err := ctx.Err(); err != nil {
+					return out, err
+				}
+				if decision.CountUnavailable {
+					return out, &ingressCountUnavailableError{reasonClass: classifyIngressCountReason(decision.Err)}
+				}
+				return out, fmt.Errorf("executor: token accounting preflight: %w", decision.Err)
+			}
+			if decision.AdjustedMaxOutputTokens != nil {
+				adjusted := *decision.AdjustedMaxOutputTokens
+				attempt.Options.MaxOutputTokens = &adjusted
+			}
 		}
 	}
-	return out, nil
+	return postHookRederiveResult{
+		fieldLoss:          fieldLoss,
+		generationControls: admitOut.generationControls,
+		facts:              facts,
+		preflight:          decision,
+		preflightOK:        preflightOK,
+		preflightDeferred:  preflightDeferred,
+	}, nil
 }
 
 // controlToolActivation is the trusted, attempt-local owner of one projected

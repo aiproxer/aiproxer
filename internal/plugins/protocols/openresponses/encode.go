@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/aiproxer/aiproxer/internal/plugins/protocols/appmetadata"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
@@ -496,6 +497,10 @@ func EncodeOutboundRequest(call aipapi.Call, opts OutboundEncodeOptions) ([]byte
 	rawMap, err := encodeRequestParam(call, true)
 	if err != nil {
 		return nil, err
+	}
+
+	if metadata := appmetadata.Filter(call.Session.Metadata); len(metadata) > 0 {
+		rawMap["metadata"], _ = json.Marshal(metadata)
 	}
 
 	// Model key

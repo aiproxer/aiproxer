@@ -18,6 +18,8 @@ type HandshakeProfile struct {
 	// Initialize body fields (merged with defaults).
 	ClientCapabilities json.RawMessage // JSON object; nil means {}
 	ClientInfo         json.RawMessage // JSON object; nil means {"name":"AIProxer","version":"1"}
+	// ValidateInitializeResult checks connector-required capabilities before any session is created.
+	ValidateInitializeResult func(json.RawMessage) error
 
 	// SkipAuthenticate, when true, omits the authenticate RPC (Gemini-style minimal handshake).
 	SkipAuthenticate bool
@@ -67,6 +69,9 @@ func mergeHandshakeProfile(cfg Config, call *aipapi.Call) HandshakeProfile {
 	cwdFromExt := jsonStringExt(ext, extCwdJSONKey)
 	if cwdFromExt == "" {
 		cwdFromExt = jsonStringExt(ext, extWorkspaceJSONKey)
+	}
+	if cwdFromExt == "" {
+		cwdFromExt = firstWorkspaceHintStr([]map[string]string{WorkspaceHintsFromCall(call)})
 	}
 	if cwdFromExt == "" {
 		cwdFromExt = strings.TrimSpace(p.SessionNewCwd)
@@ -134,6 +139,9 @@ func (c *client) initialize(ctx context.Context, hp HandshakeProfile) error {
 	}
 	if err := rpcErrFromBody("initialize", res.Error); err != nil {
 		return err
+	}
+	if hp.ValidateInitializeResult != nil {
+		return hp.ValidateInitializeResult(res.Result)
 	}
 	return nil
 }

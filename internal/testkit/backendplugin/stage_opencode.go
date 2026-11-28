@@ -12,9 +12,8 @@ import (
 // manifest exporting both opencode-go and opencode-zen (per_instance).
 func StageOpenCode(tb testing.TB) (pluginRoot string) {
 	tb.Helper()
-	cb, binName := getCachedConnectorBinary(tb, "connectors/opencode", "./cmd/aip-backend-opencode", "aip-backend-opencode")
-	root := tb.TempDir()
-	rel, digest := stageCachedBinary(tb, cb, root, binName)
+	root := ConnectorTempDir(tb)
+	rel, digest := StageConnectorBinary(tb, root, "connectors/opencode", "./cmd/aip-backend-opencode", "aip-backend-opencode")
 	body := fmt.Sprintf(`{
   "schema":"aiproxer.backendplugin.manifest/v1",
   "plugin_id":"com.aiproxer.backend.opencode",

@@ -3,6 +3,7 @@ package runtime_test
 import (
 	"context"
 	"io"
+	"slices"
 	"sync"
 	"testing"
 
@@ -13,6 +14,7 @@ import (
 	compactiondetect "github.com/aiproxer/aiproxer/internal/infra/compactiondetect"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/compaction"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/session"
 )
 
 type completionFallbackPreserver struct {
@@ -24,20 +26,32 @@ type completionFallbackPreserver struct {
 	pending         bool
 	finishTx        []string
 	opened          int
+	beforeTurns     []string
+	openedTurns     []string
+	responseTurns   []string
+	finishTurns     []string
+	badAttempt      bool
 }
 
 func (*completionFallbackPreserver) ID() string { return "completion-fallback" }
 
-func (*completionFallbackPreserver) BeforeRequest(context.Context, *aipapi.Call, compaction.RequestPreview, compaction.PreservationMeta, compaction.Services) error {
+func (p *completionFallbackPreserver) BeforeRequest(ctx context.Context, _ *aipapi.Call, _ compaction.RequestPreview, _ compaction.PreservationMeta, _ compaction.Services) error {
+	view, _ := session.SessionViewFromContext(ctx)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.beforeTurns = append(p.beforeTurns, view.TurnID)
 	return nil
 }
 
-func (p *completionFallbackPreserver) RequestOpened(_ context.Context, _ aipapi.Call, events []compaction.Event, _ compaction.PreservationMeta, _ compaction.Services) error {
+func (p *completionFallbackPreserver) RequestOpened(ctx context.Context, _ aipapi.Call, events []compaction.Event, meta compaction.PreservationMeta, _ compaction.Services) error {
+	view, _ := session.SessionViewFromContext(ctx)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for _, event := range events {
 		if event.TransactionID != "" {
 			p.opened++
+			p.openedTurns = append(p.openedTurns, view.TurnID)
+			p.badAttempt = p.badAttempt || meta.AttemptSeq <= 0
 			p.requestTx = event.TransactionID
 			p.requestPhase = event.Phase
 			p.requestEvidence = event.Evidence
@@ -47,17 +61,27 @@ func (p *completionFallbackPreserver) RequestOpened(_ context.Context, _ aipapi.
 	return nil
 }
 
-func (*completionFallbackPreserver) BeforeResponseRelease(context.Context, *aipapi.Event, compaction.ResponsePreview, compaction.PreservationMeta, compaction.Services) error {
+func (p *completionFallbackPreserver) BeforeResponseRelease(ctx context.Context, event *aipapi.Event, _ compaction.ResponsePreview, meta compaction.PreservationMeta, _ compaction.Services) error {
+	if event.Kind == aipapi.EventResponseFinished {
+		view, _ := session.SessionViewFromContext(ctx)
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.responseTurns = append(p.responseTurns, view.TurnID)
+		p.badAttempt = p.badAttempt || meta.AttemptSeq <= 0
+	}
 	return nil
 }
 
-func (p *completionFallbackPreserver) AfterResponseRelease(_ context.Context, event aipapi.Event, meta compaction.PreservationMeta, _ compaction.Services) error {
+func (p *completionFallbackPreserver) AfterResponseRelease(ctx context.Context, event aipapi.Event, meta compaction.PreservationMeta, _ compaction.Services) error {
 	if event.Kind != aipapi.EventResponseFinished {
 		return nil
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	view, _ := session.SessionViewFromContext(ctx)
 	p.finishTx = append(p.finishTx, meta.TransactionID)
+	p.finishTurns = append(p.finishTurns, view.TurnID)
+	p.badAttempt = p.badAttempt || meta.AttemptSeq <= 0
 	if meta.TransactionID == p.requestTx {
 		p.pending = false
 	}
@@ -111,6 +135,14 @@ func TestCompactionPreserver_completionOnlyReleaseUsesCommittedRequestTransactio
 	}
 	if len(finishTx) < 2 || finishTx[len(finishTx)-1] != requestTx {
 		t.Fatalf("completion release did not use committed request transaction: request=%q finishes=%v", requestTx, finishTx)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.beforeTurns) != 2 || p.beforeTurns[0] == "" || p.beforeTurns[1] == "" || p.beforeTurns[0] == p.beforeTurns[1] ||
+		len(p.openedTurns) == 0 || p.openedTurns[len(p.openedTurns)-1] != p.beforeTurns[1] ||
+		!slices.Equal(p.beforeTurns, p.responseTurns) || !slices.Equal(p.beforeTurns, p.finishTurns) || p.badAttempt {
+		t.Fatalf("secure turn identity did not reach all callbacks: before=%v open=%v response=%v finish=%v invalid attempt=%v",
+			p.beforeTurns, p.openedTurns, p.responseTurns, p.finishTurns, p.badAttempt)
 	}
 }
 

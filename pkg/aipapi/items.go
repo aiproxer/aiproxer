@@ -369,9 +369,11 @@ type ItemReference struct {
 
 // ToolCallItem represents a function/tool invocation request in an item trajectory.
 type ToolCallItem struct {
-	CallID    string          `json:"call_id"`
-	Name      string          `json:"name"`
-	Arguments json.RawMessage `json:"arguments,omitempty"`
+	CallID         string          `json:"call_id"`
+	Name           string          `json:"name"`
+	Arguments      json.RawMessage `json:"arguments,omitempty"`
+	CustomTool     bool            `json:"custom_tool,omitempty"`
+	ProviderItemID string          `json:"provider_item_id,omitempty"`
 }
 
 // ToolResultItem represents function output in an item trajectory.
@@ -380,6 +382,9 @@ type ToolResultItem struct {
 	Name   string        `json:"name"`
 	Output string        `json:"output,omitempty"`
 	Parts  []ContentPart `json:"parts,omitempty"`
+	// CustomOutput carries a string or structured freeform tool result.
+	CustomOutput   json.RawMessage `json:"custom_output,omitempty"`
+	ProviderItemID string          `json:"provider_item_id,omitempty"`
 }
 
 // ReasoningItem encapsulates reasoning payload within an item.
@@ -495,11 +500,11 @@ func (item *Item) PayloadBytes() int {
 		n += itemReferenceSize + len(item.Reference.ID)
 	}
 	if item.ToolCall != nil {
-		n += toolCallItemSize + len(item.ToolCall.CallID) + len(item.ToolCall.Name) + len(item.ToolCall.Arguments)
+		n += toolCallItemSize + len(item.ToolCall.CallID) + len(item.ToolCall.Name) + len(item.ToolCall.Arguments) + len(item.ToolCall.ProviderItemID)
 	}
 	if item.ToolResult != nil {
 		n += toolResultItemSize + len(item.ToolResult.CallID) + len(item.ToolResult.Name) + len(item.ToolResult.Output) +
-			len(item.ToolResult.Parts)*contentPartSize
+			len(item.ToolResult.Parts)*contentPartSize + len(item.ToolResult.CustomOutput) + len(item.ToolResult.ProviderItemID)
 		for i := range item.ToolResult.Parts {
 			n += item.ToolResult.Parts[i].payloadBytes()
 		}
@@ -612,6 +617,14 @@ func (item Item) validate(path itemFieldPath) error {
 		if err := validateExactStringFieldAt(path, ".ToolCall.Name", item.ToolCall.Name, MaxToolNameBytes); err != nil {
 			return err
 		}
+		if item.ToolCall.CustomTool || item.ToolCall.ProviderItemID != "" {
+			if err := validateCustomToolPart(Part{
+				Kind: PartJSON, CustomTool: item.ToolCall.CustomTool, ProviderToolItemID: item.ToolCall.ProviderItemID,
+				ToolCallID: item.ToolCall.CallID, ToolName: item.ToolCall.Name, Content: item.ToolCall.Arguments,
+			}); err != nil {
+				return &ValidationError{Field: path.withSuffix(".ToolCall").String(), Message: err.Error()}
+			}
+		}
 		if len(item.ToolCall.Arguments) > MaxToolParametersBytes {
 			return &ValidationError{Field: path.withSuffix(".ToolCall.Arguments").String(), Message: fmt.Sprintf("exceeds %d bytes", MaxToolParametersBytes)}
 		}
@@ -638,6 +651,18 @@ func (item Item) validate(path itemFieldPath) error {
 		}
 		if err := validateExactStringFieldAt(path, ".ToolResult.Name", item.ToolResult.Name, MaxToolNameBytes); err != nil {
 			return err
+		}
+		if len(item.ToolResult.CustomOutput) > 0 || item.ToolResult.ProviderItemID != "" {
+			if item.ToolResult.Output != "" || len(item.ToolResult.Parts) > 0 {
+				return &ValidationError{Field: path.withSuffix(".ToolResult").String(), Message: "custom tool result conflicts with function result"}
+			}
+			if err := validateCustomToolPart(Part{
+				Kind: PartToolResult, CustomTool: true, ProviderToolItemID: item.ToolResult.ProviderItemID,
+				ToolCallID: item.ToolResult.CallID, Content: item.ToolResult.CustomOutput,
+			}); err != nil {
+				return &ValidationError{Field: path.withSuffix(".ToolResult").String(), Message: err.Error()}
+			}
+			break
 		}
 		hasOutput := item.ToolResult.Output != ""
 		hasParts := len(item.ToolResult.Parts) > 0

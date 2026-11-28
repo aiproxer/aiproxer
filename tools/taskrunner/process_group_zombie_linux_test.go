@@ -12,11 +12,6 @@ import (
 	"time"
 )
 
-// TestKillGroupIgnoresKilledZombie proves the group confirmation distinguishes a
-// live survivor from a killed member that is only waiting to be reaped. A
-// process-group existence probe alone sees the zombie and previously reported a
-// false cleanup failure after the two-second confirmation window.
-//
 //nolint:paralleltest // serial: owns a process group and its unreaped child
 func TestKillGroupIgnoresKilledZombie(t *testing.T) {
 	helper := buildHelper(t)
@@ -44,15 +39,11 @@ func TestKillGroupIgnoresKilledZombie(t *testing.T) {
 		_, _ = member.Process.Wait()
 	})
 
-	// Kill the member and leave it unreaped: it stays in the leader's process
-	// group as a zombie until this test waits for it.
 	if err := member.Process.Kill(); err != nil {
 		t.Fatalf("kill member: %v", err)
 	}
 	waitForZombie(t, member.Process.Pid)
 
-	// Reap the leader, matching the state in which killGroup is called after
-	// cmd.Wait. The zombie member keeps the group id addressable.
 	if err := leader.Process.Kill(); err != nil {
 		t.Fatalf("kill leader: %v", err)
 	}

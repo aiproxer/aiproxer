@@ -15,12 +15,13 @@ type ClientInputLine struct {
 
 // ClientTurnRecordInput captures accepted client input for one gated turn.
 type ClientTurnRecordInput struct {
-	Now       time.Time
-	TraceID   string
-	SessionID domain.SessionID
-	TurnID    domain.TurnID
-	Policy    domain.PolicyMetadata
-	Lines     []ClientInputLine
+	Now                time.Time
+	TraceID            string
+	SessionID          domain.SessionID
+	TurnID             domain.TurnID
+	Policy             domain.PolicyMetadata
+	Lines              []ClientInputLine
+	NativeSessionGroup string
 }
 
 // StreamEventRecordInput is a post-hook canonical stream slice for recording.

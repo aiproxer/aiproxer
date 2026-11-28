@@ -58,6 +58,20 @@ func (b *Bus) HookChainLengths() (submit, requestParts, responseParts, tools int
 	return len(b.submit), len(b.requestParts), len(b.responseParts), len(b.tools)
 }
 
+// NativeRequestSafe reports whether skipped request hooks certify that they do nothing.
+func (b *Bus) NativeRequestSafe() bool {
+	return b == nil || (nativeNoops(b.submit) && nativeNoops(b.requestParts))
+}
+
+func nativeNoops[T any](chain []T) bool {
+	for _, hook := range chain {
+		if _, ok := any(hook).(interface{ NativeRequestNoop() }); !ok {
+			return false
+		}
+	}
+	return true
+}
+
 type chainParticipant interface {
 	ID() string
 	Order() int

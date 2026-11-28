@@ -1,0 +1,82 @@
+{
+  "wire_body_sha256": "3f5867c637ef4fb33738c45725ceac67f70ff0dcbfeceb7d15952f8b62aba5c1",
+  "call": {
+    "ID": "",
+    "Session": {
+      "ClientSessionID": "",
+      "ContinuityKey": "",
+      "ALegID": "",
+      "ResumeToken": ""
+    },
+    "Route": {
+      "Selector": "stub"
+    },
+    "Instructions": null,
+    "Messages": [
+      {
+        "Role": "system",
+        "Parts": [
+          {
+            "Kind": "text",
+            "Text": "Answer briefly.",
+            "ImageRef": "",
+            "ImageMIME": "",
+            "FileRef": "",
+            "FileMIME": "",
+            "FileName": "",
+            "ToolCallID": "",
+            "ToolName": "",
+            "Content": null,
+            "Reasoning": null
+          }
+        ]
+      },
+      {
+        "Role": "user",
+        "Parts": [
+          {
+            "Kind": "text",
+            "Text": "Reply with the word ready.",
+            "ImageRef": "",
+            "ImageMIME": "",
+            "FileRef": "",
+            "FileMIME": "",
+            "FileName": "",
+            "ToolCallID": "",
+            "ToolName": "",
+            "Content": null,
+            "Reasoning": null
+          }
+        ]
+      }
+    ],
+    "Items": null,
+    "PreviousResponseID": "",
+    "PromptCacheKey": "",
+    "SemanticExtensions": null,
+    "Tools": [],
+    "ToolChoice": {
+      "Mode": "auto",
+      "Name": "",
+      "AllowedTools": null
+    },
+    "Options": {
+      "Temperature": null,
+      "MaxOutputTokens": null,
+      "TopP": null,
+      "ReasoningEffort": "",
+      "Verbosity": "",
+      "ResponseMIMEType": "",
+      "ParallelToolCalls": null
+    },
+    "Extensions": {
+      "openailegacy.model": "gpt-4o",
+      "openrouter.upstream_flavor": "chat"
+    }
+  },
+  "invocation": {
+    "Operation": "openai.chat_completions",
+    "DeliveryMode": "streaming",
+    "TransportMode": ""
+  }
+}

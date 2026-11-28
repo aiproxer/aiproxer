@@ -45,6 +45,12 @@ func RunRequestTransformStage(ctx context.Context, log *slog.Logger, obs StageMe
 
 	sorted := request.MaterializeSorted(transforms)
 	ev := DecisionEvidenceFromContext(ctx)
+	// The mutation probe exists only to tell the evidence emitter whether this
+	// transform changed the call; emitRequestTransformEvidence is a no-op without
+	// a seam. Deployments without a policy observer would otherwise deep-clone the
+	// whole canonical trajectory (one allocation per message) per transform, on
+	// every request, to compute a flag nobody can observe.
+	probeMutation := ev != nil && ev.Emitter != nil
 	for _, tr := range sorted {
 		if tr == nil {
 			continue
@@ -56,7 +62,10 @@ func RunRequestTransformStage(ctx context.Context, log *slog.Logger, obs StageMe
 		if mode == sdkhooks.FailureModeUnspecified {
 			mode = sdkhooks.FailOpen
 		}
-		before := aipapi.CloneCall(*call)
+		var before aipapi.Call
+		if probeMutation {
+			before = aipapi.CloneCall(*call)
+		}
 		r := runBoundedCall(ctx, ev, feature.StageIDRequestWide, tr.ID(), call, func(c context.Context, target *aipapi.Call) (struct{}, error) {
 			return struct{}{}, safety.Call(safety.BoundaryExtension, "request_transform", func() error {
 				return tr.Handle(c, target, meta, svc)
@@ -85,7 +94,9 @@ func RunRequestTransformStage(ctx context.Context, log *slog.Logger, obs StageMe
 			outcome = "error"
 			return ferr
 		}
-		mutated := !reflect.DeepEqual(before, *call)
+		// mutated is false when the probe was skipped: without a seam there is no
+		// evidence record to carry it.
+		mutated := probeMutation && !reflect.DeepEqual(before, *call)
 		emitRequestTransformEvidence(iterCtx, ev, tr.ID(), mutated, nil, sdkhooks.FailureModeUnspecified, deadline)
 	}
 	if vErr := call.Validate(); vErr != nil {

@@ -203,7 +203,9 @@ func TestR5CTerminalCaptureLossSurvivesAppend(t *testing.T) {
 	for revision := uint64(1); revision <= r5CheckpointCapacity; revision++ {
 		buffer.Add(r5cProviderDraft("provider.r5c.loss", revision))
 	}
-	attempt.drainStreamUsageEvidence(&r5cProviderStream{buffer: buffer})
+	if err := attempt.drainStreamUsageEvidence(&r5cProviderStream{buffer: buffer}); err != nil {
+		t.Fatal(err)
+	}
 
 	attempt.checkpointMu.Lock()
 	admitted := len(attempt.checkpointPending) + len(attempt.checkpointDeferred)
@@ -235,7 +237,9 @@ func TestR5CTerminalCaptureLossSurvivesAppend(t *testing.T) {
 	for revision := uint64(r5CheckpointCapacity + 1); revision <= feed; revision++ {
 		overflow.Add(r5cProviderDraft("provider.r5c.loss.overflow", revision))
 	}
-	attempt.drainStreamUsageEvidence(&r5cProviderStream{buffer: overflow})
+	if err := attempt.drainStreamUsageEvidence(&r5cProviderStream{buffer: overflow}); err != nil {
+		t.Fatal(err)
+	}
 
 	loss := attempt.evidenceCaptureLossSnapshot()
 	if !loss.present || loss.count != feed-r5CheckpointCapacity {

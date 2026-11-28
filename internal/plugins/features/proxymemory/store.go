@@ -244,6 +244,22 @@ type Documents struct {
 // The filter is the complete Owner identity (tenant, principal and opaque
 // project key), because two owners can carry the same project key and only the
 // triple names one bank.
+//
+// ExcludeSessionALegs is the session-claim-only counterpart: the session
+// candidate query must not offer any A-leg listed here. It carries the A-legs a
+// caller already isolated or spent for this tick, so the same poisoned or
+// already-attempted candidate is never offered twice in one tick. Empty means
+// exactly the previous candidate behavior. Like ExcludeBankOwners it is a query
+// filter only: it is never persisted and grants no authority.
+//
+// DeferIsolatedUntilMS makes an isolated candidate's exclusion durable. When it
+// is positive, the store schedules the isolated session or bank's next attempt
+// at that time (never earlier than the gate it already carries), so the poisoned
+// candidate falls behind the healthy ones on the following ticks too. Without it
+// the exclusion would end with the claim call, and a candidate whose claim panics
+// every time would win the candidate order again on every tick — the exact
+// starvation a per-tick exclusion cannot prevent under a one-row batch. Zero
+// leaves the isolated row's scheduling untouched.
 type ClaimQuery struct {
 	NowMS        int64
 	IdleBeforeMS int64
@@ -252,7 +268,15 @@ type ClaimQuery struct {
 	LeaseOwner   string
 	Limit        int
 
-	ExcludeBankOwners []Owner
+	ExcludeBankOwners    []Owner
+	ExcludeSessionALegs  []string
+	DeferIsolatedUntilMS int64
+
+	// A non-nil RecoveryAfter requests a one-candidate sweep step in
+	// identity order. A zero cursor starts at the beginning. If the
+	// selected row changes before it can be claimed, the store reports
+	// ClaimSweepAdvance rather than an empty scan.
+	RecoveryAfter *ClaimCandidate
 }
 
 // OwnerOverrides holds one owner's stored, unprojected per-phase overrides

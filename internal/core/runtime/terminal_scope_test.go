@@ -174,7 +174,9 @@ func TestSessionCloseTerminalizationPreservesFrozenScope(t *testing.T) {
 		gotCall = id
 		return nil
 	}
-	sess.terminalizeForClose("", "", "")
+	if err := sess.terminalizeForClose("", "", ""); err != nil {
+		t.Fatal(err)
+	}
 	if gotCtx == nil {
 		t.Fatal("close terminalization must reach the leg sink")
 	}

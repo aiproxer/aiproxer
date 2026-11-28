@@ -232,16 +232,53 @@ func TestIdentityTransport_approvedFactoriesCallResolveIdentityHTTP(t *testing.T
 	}
 
 	// Essential factories project identity through BackendFactoryDeps.Identity.
-	wantDeps := []string{
-		"return backendOpenAIResponses(n, upstream, keys, deps.Identity)",
-		"return backendOpenAILegacy(n, upstream, keys, deps.Identity)",
-		"return backendAnthropic(n, upstream, keys, deps.Identity)",
-		"return backendGemini(n, upstream, keys, deps.Identity)",
-		"return backendBedrock(n, upstream, deps.Identity)",
+	//
+	// This asserts the ACTUAL registration in the contribution table, not a
+	// free-floating literal: an earlier version of this gate matched
+	// "return backendOpenAILegacy(n, upstream, keys, deps.Identity)" anywhere in
+	// the package sources, which was satisfied by an explanatory comment in
+	// standard_table.go while the registered factory had already changed to a
+	// different (profile-carrying) wrapper. A comment must never satisfy an
+	// architecture gate.
+	wantDeps := []struct {
+		id string
+		// idExpr is the Go expression the contribution row uses for its id field.
+		idExpr string
+		// registered is the factory expression that must appear on that row.
+		registered string
+	}{
+		{id: "openai-responses", idExpr: "openairesponses.ID", registered: "backendFactory(keys, backendOpenAIResponses)"},
+		{id: "openai-legacy", idExpr: "openailegacy.ID", registered: "preparedSendBackendFactory(keys, backendOpenAILegacyWithProfile)"},
+		{id: "anthropic", idExpr: "anthropic.ID", registered: "backendFactory(keys, backendAnthropic)"},
+		{id: "gemini", idExpr: "gemini.ID", registered: "backendFactory(keys, backendGemini)"},
+		{id: "bedrock", idExpr: "bedrock.ID", registered: "func(n yaml.Node, _ *http.Client, deps pluginreg.BackendFactoryDeps) (execbackend.Backend, error) {"},
 	}
-	for _, lit := range wantDeps {
-		if !strings.Contains(src, lit) {
-			t.Fatalf("standard_table missing approved identity wiring: %q", lit)
+	table := factoryFuncBody(src, "standardBackendContributions")
+	if table == "" {
+		t.Fatal("standardBackendContributions not found in standardplugins production sources")
+	}
+	for _, row := range wantDeps {
+		line := contributionRowBody(table, row.idExpr)
+		if line == "" {
+			t.Fatalf("no contribution row registered for %q", row.id)
+		}
+		if !strings.Contains(line, row.registered) {
+			t.Fatalf("%s: registered factory does not match the approved identity wiring %q; row=%q",
+				row.id, row.registered, strings.TrimSpace(line))
+		}
+	}
+
+	// Each registered essential factory must actually project deps.Identity (or
+	// resolve identity HTTP) in its own body. This is what makes the row above
+	// more than a name check: a wrapper that drops the dependency value would
+	// pass the registration assertion but fail here.
+	for _, fn := range []string{"backendOpenAIResponses", "backendOpenAILegacyWithProfile", "backendAnthropic", "backendGemini", "backendBedrock"} {
+		body := factoryFuncBody(src, fn)
+		if body == "" {
+			t.Fatalf("%s: factory body not found", fn)
+		}
+		if !strings.Contains(body, "deps.Identity") && !strings.Contains(body, "idCfg") {
+			t.Fatalf("%s: factory does not project the host identity dependency", fn)
 		}
 	}
 
@@ -309,6 +346,25 @@ func factoryFuncBody(src, fn string) string {
 	rest := src[idx:]
 	if end := strings.Index(rest, "\nfunc "); end > 0 {
 		return rest[:end]
+	}
+	return rest
+}
+
+// contributionRowBody returns the single contribution-table row identified by
+// idExpr, the Go expression used as the row's `id:` field (for example
+// "openailegacy.ID"), or "" when no such row exists. It is deliberately
+// anchored on the row literal — `{id: <idExpr>, ...}` — so a gate can assert
+// what factory the table actually registers instead of matching an unrelated
+// string elsewhere in the package (for example an explanatory comment).
+func contributionRowBody(table, idExpr string) string {
+	needle := "{id: " + idExpr + ","
+	idx := strings.Index(table, needle)
+	if idx < 0 {
+		return ""
+	}
+	rest := table[idx:]
+	if end := strings.Index(rest, "},\n"); end > 0 {
+		return rest[:end+2]
 	}
 	return rest
 }

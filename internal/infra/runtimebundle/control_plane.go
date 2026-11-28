@@ -17,6 +17,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/infra/controlplane/ledgerstore"
 	"github.com/aiproxer/aiproxer/internal/infra/controlplane/observers"
 	"github.com/aiproxer/aiproxer/internal/infra/db"
+	"github.com/aiproxer/aiproxer/internal/infra/metrics"
 	cp "github.com/aiproxer/aiproxer/pkg/aipsdk/controlplane"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/usage"
@@ -35,6 +36,7 @@ type controlPlaneRuntime struct {
 	retention                             *controlplane.RetentionController
 	normalizer                            *controlplane.Normalizer
 	closer                                func() error
+	optionalUsage                         *observers.OptionalUsageService
 }
 
 type controlPlaneBuildInput struct {
@@ -295,9 +297,29 @@ func (r *controlPlaneRuntime) policyObserver() policydecision.Observer {
 	})
 }
 
+func (ps *ProcessServices) startOptionalUsage(ctx context.Context) error {
+	r := ps.controlPlane
+	if !ps.cfg.ControlPlane.AsyncOptionalUsage || !r.observerReady() {
+		return nil
+	}
+	var addLoss func(string, uint64)
+	if ps.Metrics != nil && ps.Metrics.Registry != nil {
+		var err error
+		addLoss, err = metrics.RegisterOptionalUsageLossProm(ps.Metrics.Registry)
+		if err != nil {
+			return fmt.Errorf("runtimebundle: register optional usage loss metric: %w", err)
+		}
+	}
+	r.optionalUsage = observers.StartOptionalUsageService(ctx, r.recorder, r.status, ps.Logger, addLoss)
+	return nil
+}
+
 func (r *controlPlaneRuntime) usageObserver() usage.Observer {
 	if !r.observerReady() {
 		return nil
+	}
+	if r.optionalUsage != nil {
+		return r.optionalUsage.Observer(r.normalizer)
 	}
 	return observers.NewUsageObserverAdapter(observers.UsageObserverAdapterConfig{
 		Normalizer: r.normalizer, Recorder: r.recorder,

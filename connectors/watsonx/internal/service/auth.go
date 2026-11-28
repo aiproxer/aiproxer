@@ -108,7 +108,7 @@ func (p *IAMTokenProvider) exchange(ctx context.Context) (string, time.Time, err
 		return "", time.Time{}, &IAMError{
 			StatusCode: resp.StatusCode,
 			RetryAfter: resp.Header.Get("Retry-After"),
-			Message:    fmt.Sprintf("watsonx: iam token exchange failed (status %d): %s", resp.StatusCode, string(body)),
+			Message:    fmt.Sprintf("watsonx: iam token exchange failed (status %d)", resp.StatusCode),
 		}
 	}
 

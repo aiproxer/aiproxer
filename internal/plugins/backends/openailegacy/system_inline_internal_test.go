@@ -6,14 +6,14 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
-// TestUserOrSystemChatMessage_InlineSystemKeepsRoleAndText pins the mapping for
+// TestMessageToChatParam_InlineSystemKeepsRoleAndText pins the mapping for
 // a system message carried inside canonical history: Chat Completions has a
 // native system role, so the text reaches the wire as a system message rather
 // than being coerced to user or hoisted into the leading instructions turn.
-func TestUserOrSystemChatMessage_InlineSystemKeepsRoleAndText(t *testing.T) {
+func TestMessageToChatParam_InlineSystemKeepsRoleAndText(t *testing.T) {
 	t.Parallel()
 
-	u, err := userOrSystemChatMessage(aipapi.Message{
+	u, err := messageToChatParam(aipapi.Message{
 		Role:  aipapi.RoleSystem,
 		Parts: []aipapi.Part{aipapi.TextPart("mid-system")},
 	})

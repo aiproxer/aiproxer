@@ -46,14 +46,24 @@ func completeSubmissionAuthority(prep *preparedRequest, ibt *identityBoundTurn) 
 	}
 	authority := prep.submission.Authority.Clone()
 	if isSubmissionContinuation(authority.Kind) {
-		if existing := strings.TrimSpace(authority.BillingCallID); existing != "" && existing != prep.billingCallID.String() {
-			return fmt.Errorf("%w: billing call identity changed", submission.ErrScopeMismatch)
+		claimed := strings.TrimSpace(authority.BillingCallID)
+		if continuationStartsOwnBillingCall(authority.Kind) {
+			// A tool continuation asks the backend for new work, so it starts its
+			// own billing call. Its supplied identity names the parent invocation
+			// it continues and is never this request's call.
+			if claimed == prep.billingCallID.String() {
+				return fmt.Errorf("%w: tool continuation reused the parent billing call", submission.ErrLifecycleConflict)
+			}
+			// An absent parent claim stays absent: the runtime never fabricates the
+			// invocation a continuation came from.
+		} else {
+			if claimed != "" && claimed != prep.billingCallID.String() {
+				return fmt.Errorf("%w: billing call identity changed", submission.ErrScopeMismatch)
+			}
+			// A re-delivered invocation keeps the call it names; a claimless one
+			// is described by the call this request was stamped with.
+			authority.BillingCallID = prep.billingCallID.String()
 		}
-		// Continuations reuse the already-open invocation. New submissions and
-		// follow-ups intentionally keep this field empty: their fresh runtime
-		// BillingCallID is not an authority claim and must not look like a
-		// continuation to the binding contract.
-		authority.BillingCallID = prep.billingCallID.String()
 	}
 	result, err := submission.Bind(submission.BindingInput{Scope: submission.Scope{
 		TenantID:    ibt.scope.TenantID.String(),

@@ -6,8 +6,6 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
-	"maps"
-	"slices"
 	"strings"
 
 	sdkauth "github.com/aiproxer/aiproxer/pkg/aipsdk/auth"
@@ -94,23 +92,16 @@ func (a *LocalAPIKeyAuthenticator) Authenticate(ctx context.Context, req sdkauth
 // attribution. AuthMethod defaults to "local_api_key" (the authenticator knows its method).
 // Missing optional fields remain unknown (requirement 3.5). Raw key material never enters.
 func scopeFromLocalAPIKey(r localAPIKeyEntry) *scope.PrincipalScopeView {
-	return &scope.PrincipalScopeView{
-		SubjectKind:    scope.SubjectService,
-		Origin:         scope.OriginClient,
-		PrincipalID:    scope.Known(r.principalID),
-		CredentialID:   scope.Known(r.keyID),
-		AuthMethod:     knownOrDefault(r.attribution.AuthMethod, "local_api_key"),
-		DisplayName:    knownOrUnknown(r.attribution.DisplayName),
-		TenantID:       knownOrUnknown(r.attribution.TenantID),
-		OrganizationID: knownOrUnknown(r.attribution.OrganizationID),
-		WorkspaceID:    knownOrUnknown(r.attribution.WorkspaceID),
-		ProjectID:      knownOrUnknown(r.attribution.ProjectID),
-		DepartmentID:   knownOrUnknown(r.attribution.DepartmentID),
-		CostCenterID:   knownOrUnknown(r.attribution.CostCenterID),
-		Roles:          slices.Clone(r.attribution.Roles),
-		SafeClaims:     maps.Clone(r.attribution.SafeClaims),
-		PolicyLabels:   maps.Clone(r.attribution.PolicyLabels),
+	base := scope.PrincipalScopeView{
+		SubjectKind:  scope.SubjectService,
+		Origin:       scope.OriginClient,
+		PrincipalID:  scope.Known(r.principalID),
+		CredentialID: scope.Known(r.keyID),
+		AuthMethod:   knownOrDefault(r.attribution.AuthMethod, "local_api_key"),
+		DisplayName:  knownOrUnknown(r.attribution.DisplayName),
 	}
+	s := applyLocalAttribution(base, r.attribution)
+	return &s
 }
 
 func knownOrUnknown(configured string) scope.Value {

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/aiproxer/aiproxer/internal/core/config"
 	"github.com/aiproxer/aiproxer/internal/core/conversationprojection"
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
 	"github.com/aiproxer/aiproxer/internal/core/execctx"
@@ -23,6 +24,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/usageevidence"
 	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	sdkbilling "github.com/aiproxer/aiproxer/pkg/aipsdk/billing"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/session"
 	sdkterminal "github.com/aiproxer/aiproxer/pkg/aipsdk/terminal"
@@ -323,7 +325,61 @@ func (e *Executor) AssessLargeBody(ctx context.Context, proof largebody.Proof) (
 		dec, _ := largebody.NewDeclinedAssessment(largebody.DeclineReasonAuthorityBlocker)
 		return dec, nil
 	}
+	if e.wirePreparedSendFallbackRequired() {
+		// FS1 cannot spend through a wire capability that does not declare the
+		// funded prepared-send boundary. A request the existing canonical path
+		// can still represent takes that full fallback BEFORE the wire commit
+		// barrier; an unrepresentable request stays on the wire lane so the
+		// executor refuses it with unsupported economics before provider I/O.
+		if proof.BodyBytes <= canonicalFallbackBodyBytes() {
+			dec, _ := largebody.NewDeclinedAssessment(largebody.DeclineReasonBackendIncompatible)
+			return dec, nil
+		}
+	}
 	return e.LargeBodyAssessor.AssessLargeBody(ctx, proof)
+}
+
+// wirePreparedSendFallbackRequired reports whether an attached FS1 control
+// faces a wire-capable backend that does not publish its own prepared-send
+// declaration. A canonical declaration never satisfies this: opaque wire bytes
+// do not imply a financial bound. The check is deliberately conservative for
+// the whole executor: any undeclared wire capability selects the pre-commit
+// canonical fallback, so no route can silently spend without the contract.
+func (e *Executor) wirePreparedSendFallbackRequired() bool {
+	if e == nil || e.attemptControl() == nil {
+		return false
+	}
+	for _, be := range e.Backends {
+		if be.OpenWire == nil && be.WireBackend == nil {
+			continue
+		}
+		if wirePreparedSendVersion(be) != largebody.WirePreparedSendAccountingVersionV1 {
+			return true
+		}
+	}
+	return false
+}
+
+// canonicalFallbackBodyBytes is the existing documented canonical request-body
+// ceiling. The frontend capture already enforces the configured ceiling; this
+// conservative bound only decides whether the pre-commit canonical fallback can
+// still represent the request. It never authorizes a spend.
+func canonicalFallbackBodyBytes() int64 {
+	return config.ServerConfig{}.EffectiveMaxRequestBodyBytesForBudget()
+}
+
+// wireTTFTExpired is the wire lane's TTFT provenance predicate. The wire lane
+// also cancels the leg context from a watcher when the TTFT child expires, so
+// the deadline's parent can already be done by the time a failure is
+// classified. The child's own DeadlineExceeded plus a live request parent is
+// the same fallback the post-open branch uses, and it matches the canonical
+// lane's classification of the TTFT-scoped context.
+func wireTTFTExpired(openCtx context.Context, deadline ttftContextDeadline, err error, parentErr error) bool {
+	if deadline.scope == ttftTimeoutNone {
+		return false
+	}
+	return deadline.expired(openCtx, err) ||
+		(openCtx.Err() == context.DeadlineExceeded && parentErr == nil)
 }
 
 // LargeBodyStaticDisposition returns an O(1) static wire disposition for a profile (Phase 4).
@@ -538,6 +594,9 @@ func wireAdmittedViews(bound session.SessionView, secured *PreparedSecureSession
 		admitted.Principal = secured.Principal()
 		admitted.Scope = secured.Scope()
 		admitted.Workspace = secured.Workspace()
+		if bound.AuthoritativeFirstTurn {
+			admitted.NativeSessionGroup = secured.nativeSessionGroup
+		}
 	}
 	return admitted
 }
@@ -562,6 +621,10 @@ func (e *Executor) ExecuteLargeBody(
 
 	if ctx != nil && ctx.Err() != nil {
 		return largebody.ExecutionResult{}, ctx.Err()
+	}
+	var turnCancellation *leglifecycle.TurnCancellation
+	if ctx != nil {
+		ctx, turnCancellation = leglifecycle.TakeTurnCancellation(ctx)
 	}
 
 	// 1. Validate assessment stamp and source ownership (Requirements 6.6, 6.7, 8.5)
@@ -630,14 +693,21 @@ func (e *Executor) ExecuteLargeBody(
 	outCtx := prep.Context()
 
 	// 4. One-way commit barrier: ExecuteBeginTurn (Requirements 6.5, 6.6, 14.1)
-	br, err := prep.ExecuteBeginTurn(outCtx)
+	br, err := prep.executeBeginTurn(outCtx, true)
 	if err != nil {
 		return largebody.ExecutionResult{}, err
 	}
+	releaseSecureTurn := br.RetentionRelease()
 	outCtx = execctx.WithSecureSessionTurn(outCtx, prep.SecureTurn(br))
 
 	defer func() {
-		if !turnFinished && e.SecureSession != nil {
+		if turnFinished {
+			return
+		}
+		if releaseSecureTurn != nil {
+			defer releaseSecureTurn()
+		}
+		if e.SecureSession != nil {
 			auditCtx, auditCancel := cleanupContext(outCtx, defaultAuthorityCleanupTimeout)
 			defer auditCancel()
 			_ = e.SecureSession.FinishTurn(auditCtx, br.Record.SessionID, br.TurnID, app.TurnOutcome{
@@ -786,7 +856,7 @@ func (e *Executor) ExecuteLargeBody(
 	}
 
 	sel, err := e.prepareRouteSelector(
-		effectiveModel,
+		outCtx, effectiveModel,
 		wireRouteModelResolver(outCtx),
 	)
 	if err != nil {
@@ -816,10 +886,32 @@ func (e *Executor) ExecuteLargeBody(
 	}
 
 	billingState := newBillingCallState(billingCallID)
+	// Carry the admitted root exposure handle and the trusted scope onto the
+	// wire call state exactly as the canonical admission does. The prepared-send
+	// owner consumes this request-transient handle; it is never re-derived or
+	// synthesized from store/call identity.
+	billingState.freezeScope(prep.Scope())
+	billingState.freezeAttemptExposure(callExposure.AttemptExposure)
 	exposure := e.wireExposureAbort(callExposure, billingCallID, aLeg.ALegID, string(br.Record.SessionID), billingState)
 
 	// 10. Attempt execution under canonical attempt and stream assembly (Requirements 8, 9, 10, 12, 15)
-	aScope := e.lifecycleCoordinator().StartALeg(aLeg.ALegID)
+	defer func() {
+		if !committed {
+			exposure.Abort(outCtx)
+		}
+	}()
+	lifecycle := e.lifecycleCoordinator()
+	var aScope *leglifecycle.ALeg
+	if turnCancellation != nil {
+		aScope = lifecycle.StartTurnALeg(aLeg.ALegID)
+	} else {
+		aScope = lifecycle.StartALeg(aLeg.ALegID)
+	}
+	defer func() {
+		if !committed && aScope != nil {
+			aScope.End()
+		}
+	}()
 
 	wp := &wireAttemptPayload{
 		src:                   src,
@@ -884,21 +976,18 @@ func (e *Executor) ExecuteLargeBody(
 
 	plan, err := e.buildRoutePlan(outCtx, preparedReq)
 	if err != nil {
-		if aScope != nil {
-			aScope.End()
-		}
-		exposure.Abort(outCtx)
 		return largebody.ExecutionResult{}, err
 	}
 
 	out, err := attemptOpenOwner{e}.openInitial(outCtx, preparedReq, plan)
 	if err != nil {
-		if aScope != nil {
-			aScope.End()
-		}
-		exposure.Abort(outCtx)
 		return largebody.ExecutionResult{}, err
 	}
+	defer func() {
+		if !committed {
+			out.ready.Dispose(outCtx, err)
+		}
+	}()
 
 	if e.CompactionDetector != nil && accepted.CompactionComplete {
 		preparedReq.compactionOpenMeta = e.observeCompactionOpenedWire(outCtx, preparedReq, out, accepted.CompactionFacts)
@@ -907,10 +996,6 @@ func (e *Executor) ExecuteLargeBody(
 	stream, err := streamAssembler{e}.assemble(outCtx, preparedReq, plan, out)
 	if err != nil {
 		e.appendPostOpenFallback(outCtx, billingState, aLeg.ALegID, out)
-		if aScope != nil {
-			aScope.End()
-		}
-		exposure.Abort(outCtx)
 		return largebody.ExecutionResult{}, err
 	}
 
@@ -947,6 +1032,9 @@ func (e *Executor) ExecuteLargeBody(
 	// when no Recv failed); the audit verdict comes from the bound stream's
 	// logical outcome evidence read here.
 	cleanupStream.cleanup = func(_ error) {
+		if releaseSecureTurn != nil {
+			defer releaseSecureTurn()
+		}
 		// Ordered teardown: every path that reaches this cleanup
 		// (wireLifecycleEventStream.teardownSharedReceiveLifetime for
 		// receive termination, Close, Cancel) stops the inner receive
@@ -978,6 +1066,7 @@ func (e *Executor) ExecuteLargeBody(
 		}
 	}
 
+	e.bindTurnCancellation(turnCancellation, aScope, br.Record.Owner, boundViews.Scope.Origin)
 	committed = true
 	turnFinished = true
 	return largebody.ExecutionResult{
@@ -1388,11 +1477,34 @@ func (e *Executor) openWireAttemptTx(
 		}
 	}()
 
+	// The wire lane deliberately creates the launch permit first and the TTFT
+	// child second. Canonical builds the TTFT child first and the permit second
+	// (executor_open_attempt.go); the wire order is intentional: the permit must
+	// be the parent of the TTFT child so registration and pre-send checks
+	// inherit the A-leg cancellation authority, while the adapter span/permit
+	// context stays a sibling of the TTFT child so cancelOpen cannot cancel a
+	// successfully handed-off stream.
+	baseOpenCtx := legCtx
+	if tx.reqFacts.aScope != nil {
+		permitCtx, permit, perr := tx.reqFacts.aScope.BeginBLegLaunch(legCtx, tx.bleg.BLegID)
+		if perr != nil {
+			legCancel()
+			if errors.Is(perr, leglifecycle.ErrALegCanceled) {
+				tx.recordFailure(ctx, aipapi.AttemptCancelled, "a-leg canceled before launch", perr)
+				tx.rollbackSimple(ctx, sdkterminal.CommandBackendOpenFailure, usagelimit.ReleaseKindAdmissionFailure, usageevidence.LegOutcomeNeverStarted, perr, "a-leg canceled before launch")
+				return nil
+			}
+			return perr
+		}
+		tx.launchPermit = permit
+		baseOpenCtx = permitCtx
+	}
+
 	var cancelOpen context.CancelFunc = func() {}
 	ttftDeadline := ttftContextDeadline{}
-	openCtx := legCtx
+	openCtx := baseOpenCtx
 	if tx.failures != nil && tx.failures.progress != nil && tx.failures.progress.ttft != nil {
-		openCtx, cancelOpen, ttftDeadline = tx.failures.progress.ttft.scopedContext(legCtx, e.now(), c.Key, c.Primary.TTFTTimeout)
+		openCtx, cancelOpen, ttftDeadline = tx.failures.progress.ttft.scopedContext(baseOpenCtx, e.now(), c.Key, c.Primary.TTFTTimeout)
 	}
 	defer cancelOpen()
 
@@ -1404,28 +1516,6 @@ func (e *Executor) openWireAttemptTx(
 	var stopArmWatcher func() bool
 	if cPlan.parallel {
 		stopArmWatcher = context.AfterFunc(ctx, legCancel)
-	}
-
-	baseOpenCtx := legCtx
-	if tx.reqFacts.aScope != nil {
-		permitCtx, permit, perr := tx.reqFacts.aScope.BeginBLegLaunch(legCtx, tx.bleg.BLegID)
-		if perr != nil {
-			if stopWatcher != nil {
-				stopWatcher()
-			}
-			if stopArmWatcher != nil {
-				stopArmWatcher()
-			}
-			legCancel()
-			if errors.Is(perr, leglifecycle.ErrALegCanceled) {
-				tx.recordFailure(ctx, aipapi.AttemptCancelled, "a-leg canceled before launch", perr)
-				tx.rollbackSimple(ctx, sdkterminal.CommandBackendOpenFailure, usagelimit.ReleaseKindAdmissionFailure, usageevidence.LegOutcomeNeverStarted, perr, "a-leg canceled before launch")
-				return nil
-			}
-			return perr
-		}
-		tx.launchPermit = permit
-		baseOpenCtx = permitCtx
 	}
 
 	wp := tx.reqFacts.wirePayload
@@ -1466,6 +1556,16 @@ func (e *Executor) openWireAttemptTx(
 		tx.rollbackSimple(ctx, sdkterminal.CommandBackendOpenFailure, usagelimit.ReleaseKindSwallowed, usageevidence.LegOutcomeNeverStarted, openErr, "")
 		return nil
 	}
+	readerOwned := true
+	closeBody := func() {
+		readerOwned = false
+		_ = bodyReader.Close()
+	}
+	defer func() {
+		if readerOwned {
+			closeBody()
+		}
+	}()
 	if tx.boundary != nil {
 		// Wire mode has no canonical Call. Retain only a bounded payload-byte
 		// estimate until an optional wire adapter reports final text/media
@@ -1517,7 +1617,53 @@ func (e *Executor) openWireAttemptTx(
 	)
 	defer openSpan.End()
 
-	tx.openInvoked = true
+	// Explicit FS1 wire prepared-send control. The nil attachment is the
+	// legacy/no-FS1 path and changes nothing. A declaring attachment refuses a
+	// wire capability that does not publish its own independent prepared-send
+	// contract before any provider I/O, then installs the same request-scoped
+	// send-once owner the canonical path uses. The adapter invokes the same SDK
+	// callback with its exact final serialized wire facts; the runtime supplies
+	// the trusted attempt identity and never synthesizes a canonical Call.
+	wireFS1 := false
+	if control := e.attemptControl(); control != nil {
+		if verr := requireWirePreparedSendAccounting(be, c.Primary.Backend); verr != nil {
+			closeBody()
+			tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, usagelimit.ReleaseKindAdmissionFailure, usageevidence.LegOutcomeNeverStarted, verr, "wire prepared-send accounting unsupported")
+			return verr
+		}
+		// The owner is parented on the TTFT child of the permit context, so its
+		// f.ctx carries the TTFT deadline and the A-leg cancellation authority.
+		// The adapter/stream context is a cancellable child of the
+		// span/permit context: it carries the backend-open span and the launch
+		// permit, but never descends from the TTFT child. The registration
+		// callback cancels it with the financial cause, so a registered freeze
+		// reaches a blocked OpenWire and the handed-off stream without making
+		// cancelOpen an ancestor of either. The control value is installed on
+		// that transport context; the owner's own f.ctx remains the
+		// authoritative pre-send timing/cancellation source (PrepareSend reads
+		// f.ctx first).
+		adapterCtx, adapterCancel := context.WithCancelCause(openSpanCtx)
+		fa, _, ferr := e.newFinancialAttemptWithTransport(openCtx, adapterCancel, tx, control)
+		if ferr != nil {
+			closeBody()
+			if errors.Is(ferr, errFinancialPreAuthorizationContext) {
+				return tx.failOpen(ctx, c, cPlan, openFailure{
+					err:         ferr,
+					ttftExpired: wireTTFTExpired(openCtx, ttftDeadline, ferr, contextErr(parentCtx)),
+					ttftScope:   ttftDeadline.scope,
+					openErr:     openCtx.Err(),
+					openInvoked: false,
+				}, openSpan)
+			}
+			tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, usagelimit.ReleaseKindAdmissionFailure, usageevidence.LegOutcomeNeverStarted, ferr, "prepared-send ownership unavailable")
+			return ferr
+		}
+		tx.financial = fa
+		openSpanCtx = sdkbilling.WithPreparedSendControl(adapterCtx, fa)
+		wireReq.PreparedSend = wirePreparedSendFacts(c)
+		wireFS1 = true
+	}
+
 	tx.backendAttempted = true
 	if tx.boundary != nil {
 		tx.boundary.MarkAttempted()
@@ -1529,7 +1675,22 @@ func (e *Executor) openWireAttemptTx(
 		Seq: tx.bleg.Seq,
 	})
 	stream, err := safety.CallValue(safety.BoundaryBackend, "backend_open", func() (aipapi.ManagedEventStream, error) {
-		return execbackend.EffectiveWireOpen(openSpanCtx, be, wireReq)
+		// Preserve EffectiveWireOpen's pre-invocation refusals. Only adapter
+		// entry is potentially dispatched; helper entry is not evidence of a send.
+		if err := openSpanCtx.Err(); err != nil {
+			return nil, err
+		}
+		opener := be.AsWireOpener()
+		if opener == nil {
+			return execbackend.EffectiveWireOpen(openSpanCtx, be, wireReq)
+		}
+		tx.openInvoked = true
+		// Call-scoped dispatch accounting for the single wire attempt. It is
+		// counted ONCE here, at the point that actually invokes the opener — not
+		// also at tx.backendAttempted above, which marks every wire attempt
+		// including the ones this closure refuses before resolution.
+		tx.noteDispatchAttempt()
+		return opener.OpenWire(openSpanCtx, wireReq)
 	})
 	// openReturned is the raw acquisition fact: the Open call completed
 	// without an error. It is kept apart from the classified error because a
@@ -1561,6 +1722,21 @@ func (e *Executor) openWireAttemptTx(
 	// own budget ended it, not the adapter.
 	openCtxErr := openSpanCtx.Err()
 	openDur := time.Since(openStart).Seconds()
+	if err == nil {
+		if tx.boundary != nil {
+			stream = &wireBoundaryEventStream{ManagedEventStream: stream, boundary: tx.boundary}
+		}
+		tx.stream = &wireBodyClosingStream{
+			ManagedEventStream: stream,
+			closer:             bodyReader,
+			cancel:             legCancel,
+		}
+		readerOwned = false
+	}
+	if wireFS1 && isPreparedSendNotDispatched(err) {
+		tx.noteNonDispatch()
+	}
+	tx.observeModelFallbackDispatch(openSpanCtx, c.Primary, err)
 	if e.Metrics != nil {
 		e.Metrics.OnBackendOpenDuration(c.Primary.Backend, openDur)
 	}
@@ -1573,14 +1749,38 @@ func (e *Executor) openWireAttemptTx(
 			stopArmWatcher()
 		}
 		legCancel()
-		_ = bodyReader.Close()
+		closeBody()
 		tx.abortLaunchPermit()
 		if pe, ok := errors.AsType[*safety.PanicError](err); ok {
 			err = mapBackendPanic(pe, false, c.Key)
 		}
-		isTTFT := (ttftDeadline.scope != ttftTimeoutNone) &&
-			(ttftDeadline.expired(openCtx, err) || (openCtx.Err() == context.DeadlineExceeded && (parentCtx == nil || parentCtx.Err() == nil)))
+		isTTFT := wireTTFTExpired(openCtx, ttftDeadline, err, contextErr(parentCtx))
 		tx.persistOpenTrace(openSpanCtx, c, aipapi.Call{}, openStart, true)
+		// A prepared-send refusal is terminal even when the adapter's error also
+		// carries a recoverable cause: one funded permission cannot become a
+		// second send or a hidden failover. A registered financial or independent
+		// authority failure retains its identity. Any other accepted error keeps
+		// the ordinary wire classification and the committed grant as unknown
+		// liability; it is never treated as proven unpaid.
+		if wireFS1 {
+			registered := tx.financial.registeredCause()
+			if registered != nil && (!isPreparedSendFailure(err) || !errors.Is(err, registered)) {
+				err = fmt.Errorf("%w: %w: %w", sdkbilling.ErrPreparedSendRefused, err, registered)
+			}
+			// Canonical normalization: a pure pre-authorization context end with
+			// no registered cause and no authorization entered is not a financial
+			// refusal. Restore its raw cause so the established leaf/global/caller
+			// classification applies, using the identical predicate as the
+			// canonical lane.
+			var pureContext *preAuthorizationContextEnd
+			contextOnly := errors.As(err, &pureContext) && err == error(pureContext)
+			if contextOnly && registered == nil && !tx.financial.authorizationEntered() {
+				err = pureContext.error
+			}
+			if isPreparedSendFailure(err) {
+				return tx.terminalPreparedSendFailure(ctx, c, err, false, openSpan)
+			}
+		}
 		return tx.failOpen(ctx, c, cPlan, openFailure{
 			err:          err,
 			ttftExpired:  isTTFT,
@@ -1588,6 +1788,7 @@ func (e *Executor) openWireAttemptTx(
 			openErr:      openCtxErr,
 			wire:         true,
 			postOpen:     openReturned,
+			openInvoked:  tx.openInvoked,
 			nilStreamErr: nilStreamErr,
 		}, openSpan)
 	}
@@ -1599,14 +1800,6 @@ func (e *Executor) openWireAttemptTx(
 		stopArmWatcher()
 	}
 
-	if tx.boundary != nil {
-		stream = &wireBoundaryEventStream{ManagedEventStream: stream, boundary: tx.boundary}
-	}
-	tx.stream = &wireBodyClosingStream{
-		ManagedEventStream: stream,
-		closer:             bodyReader,
-		cancel:             legCancel,
-	}
 	tx.accounting = newAttemptAccountingTracker(openStart)
 	tx.recordAttemptLoggedFn = e.recordAttemptLogged
 

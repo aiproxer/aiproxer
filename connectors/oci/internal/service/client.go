@@ -183,9 +183,9 @@ func (c *Client) Open(ctx context.Context, call aipapi.Call, model string) (aipa
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		_ = resp.Body.Close()
-		return nil, fmt.Errorf("oci-generative-ai: chat request status %d: %s", resp.StatusCode, string(body))
+		return nil, fmt.Errorf("oci-generative-ai: chat request status %d", resp.StatusCode)
 	}
 
 	if isStreaming {
@@ -237,8 +237,8 @@ func (c *Client) ListModels(ctx context.Context, limit uint32) (backendplugin.Li
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return backendplugin.ListModelsResponse{}, fmt.Errorf("oci-generative-ai: list models status %d: %s", resp.StatusCode, string(body))
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return backendplugin.ListModelsResponse{}, fmt.Errorf("oci-generative-ai: list models status %d", resp.StatusCode)
 	}
 
 	body, err := io.ReadAll(resp.Body)

@@ -2,13 +2,16 @@ package runtimebundle
 
 import (
 	"context"
+	"log/slog"
 	"sync"
+
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 )
 
 // startOwnedLoop starts a generation-owned loop and registers its cancel+join
 // release with the ledger before application work begins (req 4.2). A nil
 // ledger means there is no ownership context, so no loop is started.
-func startOwnedLoop(parent context.Context, ledger *ResourceLedger, name string, phase ClosePhase, loop func(ctx context.Context)) {
+func startOwnedLoop(parent context.Context, ledger *ResourceLedger, name string, phase ClosePhase, log *slog.Logger, loop func(ctx context.Context)) {
 	if ledger == nil {
 		return
 	}
@@ -29,6 +32,12 @@ func startOwnedLoop(parent context.Context, ledger *ResourceLedger, name string,
 		if ctx.Err() != nil {
 			return
 		}
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				panicErr := safety.Capture(safety.BoundaryWorker, name, recovered)
+				safety.LogPanic(ctx, log, "generation worker stopped", panicErr)
+			}
+		}()
 		loop(ctx)
 	})
 	ledger.AddClose(name, phase, func() error {

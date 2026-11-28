@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
 	"gopkg.in/yaml.v3"
@@ -195,4 +196,44 @@ func TestHybrid_ConfigStrictAndDisabled(t *testing.T) {
 	if err != nil || !c.ExposeAipUsageExtensions || c.ClaudeCodeHybrid.Enabled {
 		t.Fatalf("disabled regression: %+v %v", c, err)
 	}
+}
+
+type unblockingPanicBody struct {
+	reading chan struct{}
+	closed  chan struct{}
+}
+
+func (b unblockingPanicBody) Read([]byte) (int, error) {
+	close(b.reading)
+	<-b.closed
+	return 0, io.EOF
+}
+
+func (b unblockingPanicBody) Close() error {
+	close(b.closed)
+	panic("hybrid cancellation body fault")
+}
+
+func TestHybrid_CancelBodyClosePanicStaysInRequest(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		h := newHybridHandler(nil, hybridConfig{Enabled: true}, aipsdk.FrontendMountOptions{})
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		body := unblockingPanicBody{reading: make(chan struct{}), closed: make(chan struct{})}
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/messages", body)
+		req.RemoteAddr = "127.0.0.1:1234"
+		req.Host = "127.0.0.1"
+		req.Header.Set("User-Agent", "claude-cli/test")
+		req.Header.Set("x-app", "cli")
+		req.Header.Set("Authorization", "Bearer test")
+		rec := httptest.NewRecorder()
+		go h.ServeHTTP(rec, req)
+		<-body.reading
+		cancel()
+		synctest.Wait()
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("canceled hybrid request: status %d, want 503", rec.Code)
+		}
+	})
 }

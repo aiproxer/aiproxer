@@ -17,6 +17,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime/types"
 
 	"github.com/aiproxer/aiproxer/internal/core/routing"
+	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols"
+	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols/mediaurl"
 	"github.com/aiproxer/aiproxer/internal/safecast"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -112,11 +114,11 @@ func ConverseStreamInputForCall(call *aipapi.Call, cand routing.AttemptCandidate
 		return nil, fmt.Errorf("bedrock: model id is required (route candidate or %s extension)", extModelJSONKey)
 	}
 
-	sys, err := buildSystemBlocks(call)
+	messages, leadingInstructions, err := protocols.SplitLeadingSystemInstructions(call.Messages)
 	if err != nil {
 		return nil, fmt.Errorf("bedrock: build system: %w", err)
 	}
-	msgs, err := buildMessages(call)
+	msgs, err := buildMessages(messages)
 	if err != nil {
 		return nil, fmt.Errorf("bedrock: build messages: %w", err)
 	}
@@ -125,12 +127,15 @@ func ConverseStreamInputForCall(call *aipapi.Call, cand routing.AttemptCandidate
 		ModelId:  aws.String(modelID),
 		Messages: msgs,
 	}
-	if len(sys) > 0 {
-		in.System = sys
+	if text := aipapi.JoinInstructionText(call.Instructions); text != "" {
+		in.System = append(in.System, &types.SystemContentBlockMemberText{Value: text})
+	}
+	for _, text := range leadingInstructions {
+		in.System = append(in.System, &types.SystemContentBlockMemberText{Value: text})
 	}
 
-	if o := call.Options; o.Temperature != nil || o.TopP != nil || o.MaxOutputTokens != nil {
-		ic := &types.InferenceConfiguration{}
+	if o := call.Options; o.Temperature != nil || o.TopP != nil || o.MaxOutputTokens != nil || o.StopSequences != nil {
+		ic := &types.InferenceConfiguration{StopSequences: o.StopSequences}
 		if o.MaxOutputTokens != nil {
 			ic.MaxTokens = aws.Int32(safecast.Int32FromIntClamp(*o.MaxOutputTokens))
 		}
@@ -154,45 +159,22 @@ func ConverseStreamInputForCall(call *aipapi.Call, cand routing.AttemptCandidate
 	return in, nil
 }
 
-func buildSystemBlocks(call *aipapi.Call) ([]types.SystemContentBlock, error) {
-	out := make([]types.SystemContentBlock, 0, len(call.Messages)+1)
-	if t := aipapi.JoinInstructionText(call.Instructions); t != "" {
-		out = append(out, &types.SystemContentBlockMemberText{Value: t})
-	}
-	for _, m := range call.Messages {
-		if m.Role != aipapi.RoleSystem {
-			continue
-		}
-		for _, p := range m.Parts {
-			if p.Kind != aipapi.PartText || strings.TrimSpace(p.Text) == "" {
-				continue
-			}
-			out = append(out, &types.SystemContentBlockMemberText{Value: p.Text})
-		}
-	}
-	return out, nil
-}
-
-func buildMessages(call *aipapi.Call) ([]types.Message, error) {
-	out := make([]types.Message, 0, len(call.Messages))
-	for _, m := range call.Messages {
-		if m.Role == aipapi.RoleSystem {
-			continue
-		}
-		msg, err := aipMessageToBedrock(m)
+func buildMessages(messages []aipapi.Message) ([]types.Message, error) {
+	out := make([]types.Message, 0, len(messages))
+	for _, message := range messages {
+		msg, err := aipMessageToBedrock(message)
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, msg)
-	}
-	if len(out) == 0 {
-		return nil, fmt.Errorf("bedrock: no non-system messages")
 	}
 	return out, nil
 }
 
 func aipMessageToBedrock(m aipapi.Message) (types.Message, error) {
 	switch m.Role {
+	case aipapi.RoleSystem:
+		return bedrockSystemMessage(m.Parts)
 	case aipapi.RoleUser:
 		blocks, err := userPartsToContentBlocks(m.Parts)
 		if err != nil {
@@ -232,6 +214,17 @@ func aipMessageToBedrock(m aipapi.Message) (types.Message, error) {
 	default:
 		return types.Message{}, fmt.Errorf("bedrock: unsupported message role %q", m.Role)
 	}
+}
+
+func bedrockSystemMessage(parts []aipapi.Part) (types.Message, error) {
+	blocks := make([]types.ContentBlock, 0, len(parts))
+	for _, part := range parts {
+		if part.Kind != aipapi.PartText {
+			return types.Message{}, &aipapi.RejectError{Reason: "bedrock: inline system messages support text only"}
+		}
+		blocks = append(blocks, &types.ContentBlockMemberText{Value: part.Text})
+	}
+	return types.Message{Role: types.ConversationRoleSystem, Content: blocks}, nil
 }
 
 func assistantPartsToContentBlocks(parts []aipapi.Part) ([]types.ContentBlock, error) {
@@ -324,14 +317,17 @@ func imageBlockFromPart(p aipapi.Part) (types.ContentBlock, error) {
 			},
 		}, nil
 	}
-	if strings.HasPrefix(ref, "http://") || strings.HasPrefix(ref, "https://") {
-		return nil, fmt.Errorf("bedrock: image URL sources are not supported for Converse in this adapter; use a data URL")
+	if mediaurl.IsHTTP(ref) {
+		return nil, aipapi.RecoverablePreOutputError(&aipapi.RejectError{Reason: "bedrock: image_url is not supported; use an inline image"})
 	}
 	return nil, fmt.Errorf("bedrock: imageRef must be a data URL, got %q", ref)
 }
 
 func documentBlockFromPart(p aipapi.Part) (types.ContentBlock, error) {
 	ref := p.FileRef
+	if mediaurl.IsHTTP(ref) {
+		return nil, aipapi.RecoverablePreOutputError(&aipapi.RejectError{Reason: "bedrock: document_url is not supported; use an inline document"})
+	}
 	if !strings.HasPrefix(ref, "data:") {
 		return nil, fmt.Errorf("bedrock: file part requires a data URL, got %q", ref)
 	}
@@ -427,10 +423,13 @@ func buildToolConfig(call *aipapi.Call) (*types.ToolConfiguration, error) {
 
 // Config configures the Bedrock Runtime ConverseStream connector (AWS SDK v2).
 type Config struct {
-	Region          string
-	AccessKeyID     string
-	SecretAccessKey string
-	SessionToken    string
+	Region string
+	// CacheSystemPrefixTTL is empty (disabled), 5m, or 1h. Enrollment is
+	// limited to the documented US Claude Sonnet 4.6 profile in us-east-1.
+	CacheSystemPrefixTTL string
+	AccessKeyID          string
+	SecretAccessKey      string
+	SessionToken         string
 	// BaseEndpoint is optional (e.g. httptest server URL for integration tests).
 	BaseEndpoint string
 	// DisableHTTPS must be true when BaseEndpoint is http:// (emulator).

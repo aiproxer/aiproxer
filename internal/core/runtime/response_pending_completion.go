@@ -1355,9 +1355,10 @@ func (p *responsePipeline) abandonOwnedPendingPublication(ctx context.Context, o
 
 // errPendingPublicationWithdrawn reports that a private pending completion was
 // withdrawn while its external preflight was running: a Close, a client
-// cancellation, an authoritative A-leg cause, or a replaced attempt won, so no
-// batch is staged, no customer authority is settled, and no billing call is handed
-// off for a publication that will never be released.
+// cancellation, an authoritative A-leg cause, or a replaced attempt won, so the
+// batch is never released. The separate financial call closure is still attempted,
+// as a failed closure, for work the provider already performed; the withdrawal
+// suppresses output, not the incurred liability.
 var errPendingPublicationWithdrawn = errors.New("runtime: pending completion publication withdrawn before staging")
 
 // pendingPublication is the narrow private value the accepted request-terminal

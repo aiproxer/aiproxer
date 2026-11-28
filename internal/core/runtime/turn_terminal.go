@@ -44,9 +44,10 @@ const (
 // terminal state stays separate; only A-leg lifecycle and end-once truth is
 // shared across those views.
 type aLegEndAuthority struct {
-	scope *leglifecycle.ALeg
-	mode  aLegEndMode
-	once  sync.Once
+	scope             *leglifecycle.ALeg
+	mode              aLegEndMode
+	once              sync.Once
+	releaseSecureTurn func()
 }
 
 // turnTerminal owns the logical request terminal, request-lifetime
@@ -402,6 +403,10 @@ func (t *turnTerminal) endALeg(mode aLegEndMode) bool {
 	}
 	ended := false
 	t.aLegEndAuthority.once.Do(func() {
+		if release := t.aLegEndAuthority.releaseSecureTurn; release != nil {
+			t.aLegEndAuthority.releaseSecureTurn = nil
+			defer release()
+		}
 		t.aLegEndAuthority.scope.End()
 		ended = true
 	})
@@ -995,6 +1000,21 @@ func (t *turnTerminal) terminalizeSurfacedFailure(ctx context.Context, request r
 		cmd = sdkterminal.CommandPanic
 	}
 	return t.terminalizePartialFailure(ctx, p, request, attempt, cmd, attemptReasonDetail(surfErr), surfErr)
+}
+
+func (t *turnTerminal) terminalizeUnreturnedPanic(ctx context.Context, request requestTerminalFacts, attempt *attemptSession, p *responsePipeline, cause error) {
+	snapshot := p.accumulatorSnapshot()
+	ev := t.makeBaseEvidence(request, attempt, p, &snapshot)
+	ev.Command = sdkterminal.CommandPanic
+	ev.LegOutcome = usageevidence.LegOutcomeFailed
+	ev.ObsOutcome = response.OutcomeFailed
+	ev.RecordOutcome = aipapi.AttemptSurfacedFailure
+	ev.RecordReason = attemptReasonDetail(cause)
+	ev.Err = cause
+	// Execute is unwinding with no stream to return. A continuation cannot
+	// replace this result and must not start another provider attempt.
+	decision := terminalDecisionOutcome{Decision: allowStopDecision("execute_finalization_panic")}
+	t.terminalizeTurnAfterDecision(ctx, decision, ev.Command, IntentSurfacedFailure, request, attempt, p, ev, snapshot)
 }
 
 func (t *turnTerminal) terminalizeReplacementFailure(ctx context.Context, request requestTerminalFacts, attempt *attemptSession, p *responsePipeline, cause error) bool {

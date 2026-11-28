@@ -52,12 +52,20 @@ func (t *turnTerminal) handoffBillingTurn(ctx context.Context, facts requestTerm
 		ExpectedBLegIDs:    ids,
 		Workload:           t.billingWorkload(workloadCtx, facts.aLegID),
 	}
+	// Seal the no-dispatch attestation from the same frozen call state, at the
+	// same instant, in the same append as the closure: both describe one
+	// observation, and a release can never read a closure whose attestation
+	// describes a different moment.
+	record.DispatchAttestation = sealDispatchAttestation(facts.billingState, record)
 	sealed, err := record.Seal()
 	if err != nil {
 		if t.log != nil {
 			t.log.DebugContext(ctx, "billing call-closure seal failed", "error", err)
 		}
-		return nil
+		// A seal failure is a terminal failure, never a silent success: the
+		// pre-send obligation stays pending and the closure remains retryable
+		// because billingClosureSuccess is set only after a durable append.
+		return fmt.Errorf("billing call-closure seal: %w", err)
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -77,6 +85,18 @@ func (t *turnTerminal) handoffBillingTurn(ctx context.Context, facts requestTerm
 	}
 	t.billingClosureSuccess = true
 	return nil
+}
+
+// sealDispatchAttestation builds the attestation for one closure from the
+// frozen call state. Nil state (a call that never carried a billing call state)
+// yields no attestation, and no attestation is ever a release proof.
+func sealDispatchAttestation(state *billingCallState, record usageevidence.CallUsageRecord) *usageevidence.DispatchAttestation {
+	if state == nil {
+		return nil
+	}
+	attempts, dispatches := state.freezeDispatchCounts()
+	att := record.SealDispatchAttestation(attempts, dispatches)
+	return &att
 }
 
 func callClosureTimes(legs []usageevidence.CallLegUsageRecord, now time.Time) (time.Time, time.Time) {

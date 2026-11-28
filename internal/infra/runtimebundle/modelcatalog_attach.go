@@ -3,10 +3,10 @@ package runtimebundle
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/config"
@@ -15,21 +15,18 @@ import (
 	"github.com/aiproxer/aiproxer/internal/infra/modelcatalog/modelsdev"
 )
 
-type startedModelCatalog struct {
-	Runtime        *modelcatalog.CatalogRuntime
-	closers        []func() error // PhaseClose: runtime/client disposal
-	quiesceClosers []func() error // PhaseQuiesce: refresh cancel/wait
-}
-
 const (
 	defaultModelCatalogCachePath = "data/model_catalog.json"
 	defaultModelCatalogSourceURL = "https://models.dev/api.json"
 	defaultModelCatalogInterval  = time.Hour
 )
 
-func startModelCatalog(parent context.Context, cfg *config.Config, upstream *http.Client) (*startedModelCatalog, error) {
+func startModelCatalog(parent context.Context, cfg *config.Config, upstream *http.Client, log *slog.Logger, ledger *ResourceLedger) (*modelcatalog.CatalogRuntime, error) {
 	if !modelCatalogStartupNeeded(cfg) {
-		return &startedModelCatalog{}, nil
+		return nil, nil
+	}
+	if ledger == nil {
+		return nil, fmt.Errorf("runtimebundle: model catalog requires a resource ledger")
 	}
 	catalogHTTP, closeCatalogHTTP := cloneCatalogHTTPClient(upstream)
 	mc := cfg.ModelCatalog
@@ -53,41 +50,24 @@ func startModelCatalog(parent context.Context, cfg *config.Config, upstream *htt
 	cat := modelcatalog.NewCatalogRuntime(modelcatalog.RuntimeConfig{
 		Source: src,
 		Cache:  store,
+		Log:    log,
+	})
+	// Rollback unwinds in reverse registration order, joining refresh before disposal.
+	ledger.AddClose("catalog", PhaseClose, func() error {
+		err := cat.Close()
+		closeCatalogHTTP()
+		return err
 	})
 	if err := cat.Start(parent); err != nil {
-		closeCatalogHTTP()
-		_ = cat.Close()
 		return nil, fmt.Errorf("runtimebundle: model catalog runtime start: %w", err)
 	}
 	if mc.ExternalUpdatesEnabled {
 		cat.RunRefresh(parent)
-	}
-
-	out := &startedModelCatalog{
-		Runtime: cat,
-		closers: []func() error{func() error {
-			err := cat.Close()
-			closeCatalogHTTP()
-			return err
-		}},
-	}
-
-	var refreshWG sync.WaitGroup
-	var refreshCleanup func()
-	if mc.ExternalUpdatesEnabled && interval > 0 {
-		refreshCtx, cancel := context.WithCancel(parent)
-		runModelCatalogRefreshLoop(refreshCtx, cat, interval, &refreshWG)
-		refreshCleanup = func() {
-			cancel()
-			refreshWG.Wait()
-		}
-		out.quiesceClosers = append(out.quiesceClosers, func() error {
-			refreshCleanup()
-			return nil
+		startOwnedLoop(parent, ledger, "catalog-refresh", PhaseQuiesce, log, func(ctx context.Context) {
+			runModelCatalogRefreshLoop(ctx, cat, interval)
 		})
 	}
-
-	return out, nil
+	return cat, nil
 }
 
 func modelCatalogStartupNeeded(cfg *config.Config) bool {
@@ -124,17 +104,4 @@ func routingRuntimeFromModelCatalog(rr runtime.RoutingRuntime, cat *modelcatalog
 	rr.EligibilityResolver = modelcatalog.NewEligibilityResolver(sizeEstimator)
 	rr.RequestTokenEstimator = sizeEstimator
 	return rr
-}
-
-// attachModelCatalog returns the catalog runtime and enriched routing runtime when model_catalog.enabled requests it.
-// Catalog I/O must already be started via [startModelCatalog].
-func attachModelCatalog(
-	rr runtime.RoutingRuntime,
-	started *startedModelCatalog,
-	cfg *config.Config,
-) (runtime.RoutingRuntime, *modelcatalog.CatalogRuntime) {
-	if started == nil {
-		return rr, nil
-	}
-	return routingRuntimeFromModelCatalog(rr, started.Runtime, cfg), started.Runtime
 }

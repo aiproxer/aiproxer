@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"github.com/aiproxer/aiproxer/internal/core/billingport"
+	"github.com/aiproxer/aiproxer/internal/core/modelcatalog"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	runtimecore "github.com/aiproxer/aiproxer/internal/core/runtime"
 	"github.com/aiproxer/aiproxer/internal/core/usageevidence"
@@ -105,7 +106,7 @@ var (
 // the optional carrier declarations are probed once.
 func NewAdapter(binding sdkbilling.Binding) (*Adapter, error) {
 	if err := binding.Validate(); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidBinding, err)
+		return nil, fmt.Errorf("%w: %w", ErrInvalidBinding, err)
 	}
 	adapter := &Adapter{
 		binding:   binding,
@@ -333,7 +334,7 @@ func (a *Adapter) Admit(ctx context.Context, in runtimecore.BillingExposureAdmis
 	}
 	quote, err := a.binding.Quoter.Quote(ctx, quoteIn)
 	if err != nil {
-		return billingport.CallExposure{}, fmt.Errorf("%w: binding quote: %v", ErrAdmission, err)
+		return billingport.CallExposure{}, fmt.Errorf("%w: binding quote: %w", ErrAdmission, err)
 	}
 	if err := quote.Validate(); err != nil {
 		// A declaring carrier's frozen mode with an entirely missing binding
@@ -400,6 +401,14 @@ func (a *Adapter) Admit(ctx context.Context, in runtimecore.BillingExposureAdmis
 		PricingRef:      pricingRef,
 		ChargePolicyRef: policyRef,
 		RouteTariffs:    routeTariffs,
+		// The exact already-validated, already-matched admission handle is
+		// carried unchanged; the runtime never synthesizes or substitutes it.
+		AttemptExposure: billingport.AttemptExposureHandle{
+			StoreID:       handle.StoreID,
+			BillingCallID: handle.BillingCallID,
+			ExposureID:    handle.ExposureID,
+			QuoteID:       handle.QuoteID,
+		},
 	}
 	// The inert money-free maximum projection: trim and require a non-empty
 	// currency, copy the exact nano amount, no money arithmetic or
@@ -535,6 +544,13 @@ func plannedRouteCandidates(sel *routing.Selector, caps []runtimecore.BillingRou
 				candidate.MaxOutputTokens = &economics.RouteOutputBound{Tokens: caps[i].Tokens, Present: true}
 			} else {
 				candidate.MaxOutputTokens = &economics.RouteOutputBound{Present: false}
+			}
+			if catalog := caps[i].CatalogMaxOutputTokens; catalog != nil {
+				candidate.CatalogMaxOutputTokens = &economics.RouteOutputBound{}
+				if catalog.State == modelcatalog.LimitPresent && catalog.Tokens > 0 {
+					candidate.CatalogMaxOutputTokens.Tokens = catalog.Tokens
+					candidate.CatalogMaxOutputTokens.Present = true
+				}
 			}
 		}
 		out = append(out, candidate)

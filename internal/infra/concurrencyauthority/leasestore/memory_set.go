@@ -3,6 +3,8 @@ package leasestore
 import (
 	"context"
 	"fmt"
+	"iter"
+	"maps"
 	"sort"
 	"strings"
 	"time"
@@ -44,6 +46,7 @@ func (s *MemoryStore) AcquireSet(ctx context.Context, cmd app.AcquireSetCommand)
 		if minRemain < 0 {
 			minRemain = 0
 		}
+		detachSetLabels(existing)
 		return app.AcquireSetResult{Set: *existing, Replayed: true, RemainingSlots: minRemain, LockOrder: lockOrder}, nil
 	}
 
@@ -100,7 +103,7 @@ func (s *MemoryStore) AcquireSet(ctx context.Context, cmd app.AcquireSetCommand)
 		if lease.RuleID == "" {
 			lease.RuleID = member.RuleID
 		}
-		s.state.leases[s.key(lease.LeaseID)] = lease
+		s.replaceLeaseLocked(s.key(lease.LeaseID), cloneLeaseLabels(lease))
 		members = append(members, lease)
 	}
 
@@ -157,7 +160,7 @@ func (s *MemoryStore) RenewSet(ctx context.Context, cmd app.RenewSetCommand) (ap
 		m.SetGeneration = nextGen
 		m.SetState = domain.LeaseSetStateActive
 		m.State = domain.LeaseStateActive
-		s.state.leases[s.key(m.LeaseID)] = m
+		s.replaceLeaseLocked(s.key(m.LeaseID), m)
 		set.Members[i] = m
 	}
 	set.Generation = nextGen
@@ -166,6 +169,7 @@ func (s *MemoryStore) RenewSet(ctx context.Context, cmd app.RenewSetCommand) (ap
 	set.State = domain.LeaseSetStateActive
 	set.TTL = cmd.TTL
 	set.RenewBefore = cmd.RenewBefore
+	detachSetLabels(set)
 	return app.RenewSetResult{Set: *set}, nil
 }
 
@@ -181,17 +185,19 @@ func (s *MemoryStore) ReleaseSet(ctx context.Context, cmd app.ReleaseSetCommand)
 		return app.ReleaseSetResult{Applied: false}, nil
 	}
 	if set.State == domain.LeaseSetStateReleased {
+		detachSetLabels(set)
 		return app.ReleaseSetResult{Applied: false, Set: *set}, nil
 	}
 	for i := range set.Members {
 		m := set.Members[i]
 		m.Release(cmd.Now)
 		m.SetState = domain.LeaseSetStateReleased
-		s.state.leases[s.key(m.LeaseID)] = m
+		s.replaceLeaseLocked(s.key(m.LeaseID), m)
 		set.Members[i] = m
 	}
 	set.State = domain.LeaseSetStateReleased
 	set.ReleasedAt = cmd.Now
+	detachSetLabels(set)
 	return app.ReleaseSetResult{Applied: true, Set: *set}, nil
 }
 
@@ -243,6 +249,7 @@ func (s *MemoryStore) QuerySets(ctx context.Context, q app.QuerySetsCommand) (ap
 		if q.State != "" && set.State != q.State {
 			continue
 		}
+		detachSetLabels(&set)
 		out = append(out, set)
 		if len(out) >= limit {
 			break
@@ -251,11 +258,30 @@ func (s *MemoryStore) QuerySets(ctx context.Context, q app.QuerySetsCommand) (ap
 	return app.QuerySetsResult{Sets: out}, nil
 }
 
-func (s *MemoryStore) loadSetLocked(setID string, now time.Time) *domain.LeaseSet {
-	_ = now
+func detachSetLabels(set *domain.LeaseSet) {
+	for i := range set.Members {
+		if set.Members[i].Dimensions.PolicyLabels != nil {
+			set.Members[i] = cloneLeaseLabels(set.Members[i])
+		}
+	}
+}
+
+func (s *MemoryStore) loadSetLocked(setID string, _ time.Time) *domain.LeaseSet {
+	if s.state.legacy || setID == "" {
+		return s.loadSetRowsLocked(setID, maps.All(s.state.leases))
+	}
+	keys := s.state.sets[leaseSetBucket{store: s.cfg.StoreID, id: setID}]
+	set := s.loadSetRowsLocked(setID, s.rowsForKeysLocked(keys))
+	if set != nil && ambiguousSet(set) {
+		return s.loadSetRowsLocked(setID, maps.All(s.state.leases))
+	}
+	return set
+}
+
+func (s *MemoryStore) loadSetRowsLocked(setID string, rows iter.Seq2[string, domain.Lease]) *domain.LeaseSet {
 	prefix := s.cfg.StoreID + "\x00"
 	var set *domain.LeaseSet
-	for k, lease := range s.state.leases {
+	for k, lease := range rows {
 		if !strings.HasPrefix(k, prefix) || lease.SetID != setID {
 			continue
 		}
@@ -294,7 +320,7 @@ func (s *MemoryStore) MarkSetUncertain(ctx context.Context, setID string, now ti
 	for _, m := range set.Members {
 		m.SetState = domain.LeaseSetStateUncertain
 		m.State = domain.LeaseStateExpiring
-		s.state.leases[s.key(m.LeaseID)] = m
+		s.replaceLeaseLocked(s.key(m.LeaseID), m)
 	}
 	return nil
 }

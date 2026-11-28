@@ -3,8 +3,10 @@ package stdhttp_test
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -14,10 +16,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/aiproxer/aiproxer/internal/core/config"
 	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
 	"github.com/aiproxer/aiproxer/internal/infra/runtimebundle"
 	"github.com/aiproxer/aiproxer/internal/infra/runtimehost"
@@ -449,5 +453,137 @@ func TestRuntimeConfigReload_NoDrop_FullHost_ValidInvalidCancelALeg(t *testing.T
 	body3 := postNonStreamingResponses(t, client, srv.URL)
 	if !strings.Contains(body3, "generation-three") {
 		t.Fatalf("gen3 body=%s", body3)
+	}
+}
+
+type pauseCancelReloadWriter struct {
+	http.ResponseWriter
+	paused  chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (w *pauseCancelReloadWriter) Flush() {
+	if flusher, ok := w.ResponseWriter.(http.Flusher); ok {
+		flusher.Flush()
+	}
+	w.once.Do(func() {
+		close(w.paused)
+		<-w.release
+	})
+}
+
+func TestRuntimeConfigReload_NoDrop_FullHost_InteractiveResponseCancel(t *testing.T) {
+	base := dogfoodLocalStubBody(t)
+	path := filepath.Join(t.TempDir(), "reload-cancel.yaml")
+	atomicWriteCertConfig(t, path, localStubVersionBody(t, base, "generation-one"))
+	paused, release := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	releaseStream := func() { releaseOnce.Do(func() { close(release) }) }
+	var mountedTurns atomic.Pointer[leglifecycle.ActiveTurns]
+	host, err := runtimebundle.BuildHost(t.Context(), runtimebundle.BuildHostInput{
+		ConfigPath: path,
+		Mandatory:  aipsdk.StandardDistributionRequirements(),
+		LogWriter:  io.Discard,
+		HandlerComposer: func(ctx context.Context, cfg *config.Config, logger *slog.Logger, in stdhttp.StandardHTTPInput) (http.Handler, error) {
+			exec, ok := in.Frontends.Executor.(interface {
+				ActiveTurns() *leglifecycle.ActiveTurns
+			})
+			if !ok {
+				return nil, fmt.Errorf("standard executor has no process-owned turn index")
+			}
+			mountedTurns.Store(exec.ActiveTurns())
+			handler, err := stdhttp.ComposeStandardHTTP(ctx, cfg, logger, in)
+			if err != nil {
+				return nil, err
+			}
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("X-Test-Pause-Stream") == "1" {
+					w = &pauseCancelReloadWriter{ResponseWriter: w, paused: paused, release: release}
+				}
+				handler.ServeHTTP(w, r)
+			}), nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = host.Close(context.Background()) })
+	srv := httptest.NewServer(host.HTTPHandler())
+	t.Cleanup(srv.Close)
+	defer releaseStream()
+	client := &http.Client{Timeout: 10 * time.Second}
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+"/v1/responses", strings.NewReader(`{"model":"stub-default","input":"old stream","stream":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer sk-test")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Test-Pause-Stream", "1")
+	stream, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = stream.Body.Close() })
+	if stream.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(stream.Body)
+		t.Fatalf("create status=%d body=%s", stream.StatusCode, b)
+	}
+	select {
+	case <-paused:
+	case <-time.After(5 * time.Second):
+		t.Fatal("create never reached first SSE flush")
+	}
+	reader := bufio.NewReader(stream.Body)
+	first, err := reader.ReadString('\n')
+	if err != nil || !strings.Contains(first, "response.created") {
+		t.Fatalf("first frame line=%q err=%v", first, err)
+	}
+	data, err := reader.ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	var created struct {
+		Response struct {
+			ID string `json:"id"`
+		} `json:"response"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(strings.TrimPrefix(data, "data:"))), &created); err != nil || created.Response.ID == "" {
+		t.Fatalf("first data line=%q err=%v", data, err)
+	}
+
+	firstTurns := mountedTurns.Load()
+	if firstTurns.Lookup(created.Response.ID) == nil {
+		t.Fatal("first generation did not publish the live turn")
+	}
+	atomicWriteCertConfig(t, path, localStubVersionBody(t, base, "generation-two"))
+	pub := host.Reload(t.Context(), sdkreload.Trigger{Kind: sdkreload.TriggerAPI, SafeActor: "test-cancel"})
+	if pub.Category != sdkreload.ResultPublished || pub.ActiveGeneration != 2 {
+		t.Fatalf("reload: %+v", pub)
+	}
+	if mountedTurns.Load() != firstTurns {
+		t.Fatal("replacement generation did not borrow the live turn index")
+	}
+	cancel, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+"/v1/responses/"+created.Response.ID+"/cancel", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancel.Header.Set("Authorization", "Bearer sk-test")
+	canceled, err := client.Do(cancel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = canceled.Body.Close() }()
+	result, err := io.ReadAll(canceled.Body)
+	if err != nil || canceled.StatusCode != http.StatusOK || !strings.Contains(string(result), `"status":"cancelled"`) {
+		t.Fatalf("cancel after publication on still-live old turn: HTTP %d %s %v", canceled.StatusCode, result, err)
+	}
+	releaseStream()
+	if _, err := io.Copy(io.Discard, stream.Body); err != nil {
+		t.Fatal(err)
+	}
+	if firstTurns.Lookup(created.Response.ID) != nil {
+		t.Fatal("retired handler retained its completed turn")
 	}
 }

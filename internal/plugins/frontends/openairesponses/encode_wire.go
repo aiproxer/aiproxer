@@ -7,15 +7,17 @@ import (
 )
 
 type wireResponse struct {
-	ID                string             `json:"id"`
-	Object            string             `json:"object"`
-	CreatedAt         int64              `json:"created_at"`
-	Status            string             `json:"status"`
-	Model             string             `json:"model"`
-	Output            []any              `json:"output"`
-	Usage             *wireUsage         `json:"usage,omitempty"`
-	IncompleteDetails *wireIncomplete    `json:"incomplete_details,omitempty"`
-	Error             *wireResponseError `json:"error,omitempty"`
+	ID                 string             `json:"id"`
+	Object             string             `json:"object"`
+	CreatedAt          int64              `json:"created_at"`
+	Status             string             `json:"status"`
+	Model              string             `json:"model"`
+	Output             []any              `json:"output"`
+	Usage              *wireUsage         `json:"usage,omitempty"`
+	IncompleteDetails  *wireIncomplete    `json:"incomplete_details,omitempty"`
+	Store              *bool              `json:"store,omitempty"`
+	PreviousResponseID string             `json:"previous_response_id,omitempty"`
+	Error              *wireResponseError `json:"error,omitempty"`
 }
 
 // Response resource errors have a different code enum from API error envelopes.

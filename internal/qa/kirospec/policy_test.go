@@ -1,6 +1,7 @@
 package kirospec
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,9 +24,7 @@ func writePolicyFixture(t *testing.T, files map[string]string) string {
 	for _, rel := range policyDocuments {
 		base[rel] = ""
 	}
-	for rel, content := range files {
-		base[rel] = content
-	}
+	maps.Copy(base, files)
 	for rel, content := range base {
 		path := filepath.Join(root, filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

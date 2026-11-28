@@ -94,6 +94,51 @@ func TestVerificationLedger_PassingRetryCannotEraseFailure(t *testing.T) {
 	}
 }
 
+func TestVerificationLedger_BlockedREDRequiresDisposition(t *testing.T) {
+	dir := t.TempDir()
+	log := filepath.Join(dir, "blocked.log")
+	receipt := log + ".record.json"
+	if err := os.WriteFile(log, []byte("resource blocked; toolchain not started\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	digest, err := logDigest(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked := 75
+	command := Command{Purpose: "red", Argv: []string{"go", "test", "./example"}, ExitCode: &blocked, Evidence: log, Record: receipt}
+	source := SourceState{Head: strings.Repeat("a", 40), Fingerprint: strings.Repeat("b", 64)}
+	if err := writeJSONAtomic(receipt, commandRecord{Source: source, Command: command, LogSHA256: digest}); err != nil {
+		t.Fatal(err)
+	}
+	session := Session{
+		Version:              1,
+		ID:                   "checks",
+		Objectives:           []Objective{{ID: "scope", Delivery: "merged", SpecDelivery: "none", Issue: 1}},
+		VerificationAttempts: []VerificationAttempt{{Record: receipt}},
+	}
+	query := func(context.Context, ...string) ([]byte, error) { return []byte(`{"state":"CLOSED"}`), nil }
+	report, err := checkSession(t.Context(), dir, session, "complete", query)
+	if err != nil || report.Complete || len(report.Pending) != 1 || !strings.HasPrefix(report.Pending[0], "failed verification needs explicit disposition") {
+		t.Fatalf("blocked RED should require disposition: %+v %v", report, err)
+	}
+	session.VerificationAttempts[0].Disposition = "Resource admission refused; no behavioral evidence from this attempt."
+	report, err = checkSession(t.Context(), dir, session, "complete", query)
+	if err != nil || !report.Complete {
+		t.Fatalf("explicit disposition rejected: %+v %v", report, err)
+	}
+	if err := checkCommandRecord(log, command, source); err == nil {
+		t.Fatal("disposition made a resource refusal eligible as behavioral RED")
+	}
+	if err := os.WriteFile(log, []byte("tampered\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	report, err = checkSession(t.Context(), dir, session, "complete", query)
+	if err != nil || report.Complete {
+		t.Fatalf("disposition waived receipt integrity: %+v %v", report, err)
+	}
+}
+
 func TestSpecDelivery_NoSpecMustBeExplicit(t *testing.T) {
 	for _, intent := range []string{"", "partial", "complete", "none"} {
 		s := Session{Version: 1, ID: "explicit", Objectives: []Objective{{ID: "scope", Delivery: "submitted", Issue: 1, SpecDelivery: intent}}}

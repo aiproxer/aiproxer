@@ -642,20 +642,28 @@ func (s *DurableStore) Quarantine(ctx context.Context, cmd QuarantineCommand) er
 	if err != nil {
 		return err
 	}
+	if cmd.ExpectedOwnerID != "" && (rec.State != sdk.WorkStateClaimed || rec.Lease.OwnerID != cmd.ExpectedOwnerID) {
+		return ErrConflict
+	}
 	item := rec.ToWorkItem()
 	if err := item.Quarantine(cmd.Err); err != nil {
 		return err
 	}
 	rec.ApplyWorkItem(item, now)
 	row := recordToRow(s.cfg.StoreID, rec)
-	res, err := s.db.NewRaw(
-		`
+	query := `
 UPDATE economic_terminal_work
 SET state = ?, claim_owner_id = ?, claim_expires_at_unix = ?, error_code = ?, error_permanent = ?, error_message = ?, updated_at_unix = ?
-WHERE store_id = ? AND work_id = ? AND state IN (?, ?, ?)`,
-		row.State, row.ClaimOwnerID, row.ClaimExpiresAtUnix, row.ErrorCode, row.ErrorPermanent, row.ErrorMessage, row.UpdatedAtUnix,
-		s.cfg.StoreID, cmd.WorkID, string(sdk.WorkStatePending), string(sdk.WorkStateClaimed), string(sdk.WorkStateRetry),
-	).Exec(ctx)
+WHERE store_id = ? AND work_id = ?`
+	args := []any{row.State, row.ClaimOwnerID, row.ClaimExpiresAtUnix, row.ErrorCode, row.ErrorPermanent, row.ErrorMessage, row.UpdatedAtUnix, s.cfg.StoreID, cmd.WorkID}
+	if cmd.ExpectedOwnerID != "" {
+		query += " AND state = ? AND claim_owner_id = ?"
+		args = append(args, string(sdk.WorkStateClaimed), cmd.ExpectedOwnerID)
+	} else {
+		query += " AND state IN (?, ?, ?)"
+		args = append(args, string(sdk.WorkStatePending), string(sdk.WorkStateClaimed), string(sdk.WorkStateRetry))
+	}
+	res, err := s.db.NewRaw(query, args...).Exec(ctx)
 	if err != nil {
 		return fmt.Errorf("terminalwork/workstore: quarantine: %w", err)
 	}

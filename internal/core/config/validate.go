@@ -107,6 +107,9 @@ func ValidateWithCapabilities(cfg *Config, capabilities CapabilitySet) error {
 	if err := validateEnterpriseOnlyAccountingKeys(cfg, capabilities); err != nil {
 		return err
 	}
+	if err := validateNativeAPIs(cfg, capabilities); err != nil {
+		return err
+	}
 	if err := validateAccounting(cfg); err != nil {
 		return err
 	}
@@ -127,6 +130,14 @@ func ValidateWithCapabilities(cfg *Config, capabilities CapabilitySet) error {
 	}
 	if err := validateRoutingExecutionComposition(cfg); err != nil {
 		return err
+	}
+	if err := validateProtocolCompatibility(cfg.Routing.ProtocolCompatibility); err != nil {
+		return err
+	}
+	switch strings.ToLower(strings.TrimSpace(cfg.Routing.UnknownModel)) {
+	case "", "default", "reject":
+	default:
+		return fmt.Errorf("routing.unknown_model: expected default or reject, got %q", cfg.Routing.UnknownModel)
 	}
 	if err := validateRoutingAttemptPolicy(cfg); err != nil {
 		return err
@@ -156,6 +167,26 @@ func validateSecureSession(cfg *Config) error {
 		return err
 	}
 	store := ss.Store
+	if ss.MemoryMaxSessions < 0 {
+		return fmt.Errorf("secure_session.memory_max_sessions: must be >= 0 (zero uses the memory-store default)")
+	}
+	if ss.MemoryMaxItemsPerSession < 0 {
+		return fmt.Errorf("secure_session.memory_max_items_per_session: must be >= 0 (zero uses the memory-store default)")
+	}
+	if ss.MemoryMaxEvidenceBytes < 0 {
+		return fmt.Errorf("secure_session.memory_max_evidence_bytes: must be >= 0 (zero uses the memory-store default)")
+	}
+	if store != "memory" {
+		if ss.MemoryMaxSessions != 0 {
+			return fmt.Errorf("secure_session.memory_max_sessions: may only be set when store is \"memory\" (got %q)", store)
+		}
+		if ss.MemoryMaxItemsPerSession != 0 {
+			return fmt.Errorf("secure_session.memory_max_items_per_session: may only be set when store is \"memory\" (got %q)", store)
+		}
+		if ss.MemoryMaxEvidenceBytes != 0 {
+			return fmt.Errorf("secure_session.memory_max_evidence_bytes: may only be set when store is \"memory\" (got %q)", store)
+		}
+	}
 	key := strings.TrimSpace(ss.TokenFingerprintKey)
 	if store == "sqlite" || store == "postgres" {
 		if len(key) < 32 {
@@ -562,7 +593,7 @@ func validateObservability(cfg *Config) error {
 	if _, err := CompilePromptCacheCollapse(cfg.Observability.Metrics.PromptCacheCollapse); err != nil {
 		return err
 	}
-	return nil
+	return cfg.Observability.Metrics.LongContext.Validate()
 }
 
 func normalizeLogging(cfg *Config) {

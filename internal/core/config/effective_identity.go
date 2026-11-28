@@ -41,6 +41,11 @@ func ComputeEffectiveIdentity(cfg *Config) (EffectiveIdentity, error) {
 
 func redactSecretsForFingerprint(cfg *Config) *Config {
 	cp := *cfg
+	// Native settings can contain signed enrollment records with private scope
+	// and credential digests. Only the private identity includes their values.
+	if cp.NativeAPIs.Kind != 0 {
+		cp.NativeAPIs = yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "[redacted]"}
+	}
 	if len(cfg.Auth.LocalAPIKeys) == 0 {
 		return &cp
 	}

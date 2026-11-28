@@ -1,6 +1,7 @@
 package compactioncontinuity
 
 import (
+	"container/list"
 	"context"
 	"errors"
 	"fmt"
@@ -20,15 +21,18 @@ import (
 	aipfeature "github.com/aiproxer/aiproxer/pkg/aipsdk/feature"
 )
 
-// ParentBranch is the bounded authority captured before any detached child is
-// created. Binding is the only value used as a continuity lookup key. The
-// remaining fields are correlation metadata for the detached request and are
-// never included in its prompt.
+// ParentAuthority is the port's in-process token for a captured branch.
+type ParentAuthority interface {
+	Binding() string
+}
+
+// ParentBranch carries captured authority and correlation for a detached request.
 type ParentBranch struct {
-	Binding string
-	TraceID string
-	ALegID  string
-	BLegID  string
+	Binding   string
+	TraceID   string
+	ALegID    string
+	BLegID    string
+	Authority ParentAuthority `json:"-"`
 }
 
 // ParentState is an opaque defensive snapshot of one authoritative parent.
@@ -62,6 +66,7 @@ type ParentPort interface {
 	CommitCapsule(context.Context, ParentBranch, uint64, []byte, [32]byte, string) (ParentState, error)
 	RecordPendingJob(context.Context, ParentBranch, auxiliary.JobID, uint64) (ParentState, error)
 	ValidatePendingJob(context.Context, ParentBranch, auxiliary.JobID) (ParentState, error)
+	ForgetIfCurrent(context.Context, ParentBranch, func())
 	CommitCapsuleForJob(context.Context, ParentBranch, auxiliary.JobID, string, uint64, []byte, [32]byte, string) (ParentState, error)
 	RecordPreviewIntent(context.Context, ParentBranch, PreviewIntent) (ParentState, error)
 	BindPreviewIntent(context.Context, ParentBranch, string, string) (ParentState, error)
@@ -73,11 +78,12 @@ type ParentPort interface {
 // Plugin is the feature-owned successful-Open preserver. It has no global
 // state; config is normalized once and the parent port is explicitly bound.
 type Plugin struct {
-	cfg      Config
-	parent   ParentPort
-	obs      observability.Sink
-	markerMu sync.Mutex
-	markers  map[string]preparedInjectionMarker
+	cfg       Config
+	parent    ParentPort
+	obs       observability.Sink
+	markerMu  sync.Mutex
+	turns     map[turnKey]*turnRecord
+	turnOrder list.List
 }
 
 // New constructs one immutable-generation feature instance.
@@ -97,7 +103,7 @@ func NewWithObservability(cfg Config, parent ParentPort, sink observability.Sink
 	if err != nil {
 		return nil, err
 	}
-	return &Plugin{cfg: normalized.Snapshot(), parent: parent, obs: sink, markers: make(map[string]preparedInjectionMarker)}, nil
+	return &Plugin{cfg: normalized.Snapshot(), parent: parent, obs: sink, turns: make(map[turnKey]*turnRecord)}, nil
 }
 
 // FeatureBundleWithPort contributes the feature callback after runtime
@@ -260,7 +266,9 @@ func (p *Plugin) RequestOpened(ctx context.Context, call aipapi.Call, events []c
 		return nil
 	}
 
-	parent, err := p.parent.Capture(ctx, call, meta)
+	parent, turn, err := p.captureTurn(ctx, meta, func() (ParentBranch, error) {
+		return p.parent.Capture(ctx, call, meta)
+	})
 	if err != nil || strings.TrimSpace(parent.Binding) == "" {
 		p.observeError(observability.StageCallback, err, meta.TransactionID)
 		return nil
@@ -387,8 +395,9 @@ func (p *Plugin) RequestOpened(ctx context.Context, call aipapi.Call, events []c
 		p.observeCapsule(observability.OutcomeCommitted, previous, len(serialized), event.TransactionID)
 	}
 	if previewBound && state.PendingInjection != nil && state.PendingInjection.BoundaryKey != event.TransactionID && injectionContainsProjection(call, previous, parent.Binding, cfg) {
-		_, _ = p.parent.SetPendingInjection(ctx, parent, InjectionTarget{BoundaryKey: event.TransactionID, CapsuleRevision: state.PendingInjection.CapsuleRevision})
-		p.rebindPreparedMarker(meta, event.TransactionID, state.PendingInjection.CapsuleRevision)
+		if _, err := p.parent.SetPendingInjection(ctx, parent, InjectionTarget{BoundaryKey: event.TransactionID, CapsuleRevision: state.PendingInjection.CapsuleRevision}); err == nil {
+			p.rebindPreparedMarker(turn, event.TransactionID, state.PendingInjection.CapsuleRevision)
+		}
 	}
 
 	// A plan carrier is sufficient only when the operator requested plan-only

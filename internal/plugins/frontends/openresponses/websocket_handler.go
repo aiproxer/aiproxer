@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 	proto "github.com/aiproxer/aiproxer/internal/plugins/protocols/openresponses"
 	sdkauth "github.com/aiproxer/aiproxer/pkg/aipsdk/auth"
 	aipcont "github.com/aiproxer/aiproxer/pkg/aipsdk/continuation"
@@ -253,30 +255,38 @@ func (h *WebSocketHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Authentication, origin policy, and handshake validation all passed: only now
 	// allocate the bounded session shell and its connection-local continuation state.
 	h.counters.sessionsOpened.Add(1)
-	session := newWSSession(conn, h.bounds, h.counters, authDecision, normalizedOrigin, h.writeText)
+	var session *WSSession
+	var result error
+	defer func() {
+		var closeErr error
+		if session == nil {
+			closeErr = safety.Call(safety.BoundaryWorker, "websocket_transport_close", conn.Close)
+		} else {
+			closeErr = session.Close()
+		}
+		h.counters.sessionsClosed.Add(1)
+
+		pe, _ := teardownPanic(result)
+		cleanupPanic, _ := teardownPanic(closeErr)
+		if pe != nil {
+			slog.LogAttrs(ctx, slog.LevelError, "OpenResponses WebSocket session failed", safety.PanicSlogFieldAttrs(pe)...)
+		}
+		if cleanupPanic != nil && cleanupPanic != pe {
+			slog.LogAttrs(ctx, slog.LevelError, "OpenResponses WebSocket teardown panicked", safety.PanicSlogFieldAttrs(cleanupPanic)...)
+		}
+		if errors.Is(closeErr, errWSTransportNotReleased) {
+			slog.LogAttrs(ctx, slog.LevelError, "OpenResponses WebSocket transport release unconfirmed",
+				slog.Bool("transport_release_confirmed", false))
+		}
+	}()
+	session = newWSSession(conn, h.bounds, h.counters, authDecision, normalizedOrigin, h.writeText)
 	if h.localCont.Enabled {
 		connectionID := newWSConnectionID()
 		scope := wsContinuationScope(authDecision, connectionID)
 		session.SetLocalContinuation(h.buildLocalStore(scope), scope)
 	}
 
-	runCtx := ctx
-	if h.shutdown != nil {
-		var cancel context.CancelFunc
-		runCtx, cancel = context.WithCancel(ctx)
-		defer cancel()
-		stop := context.AfterFunc(h.shutdown, cancel)
-		defer stop()
-	}
-
-	// Teardown must run even when a downstream runner/executor panics. Let the
-	// enclosing HTTP server recover the panic after the socket and telemetry have
-	// been handled exactly once.
-	defer func() {
-		_ = session.Close()
-		h.counters.sessionsClosed.Add(1)
-	}()
-	_ = session.Run(runCtx, h.runner)
+	result = session.run(ctx, h.shutdown, h.runner, nil)
 }
 
 // validateUpgradeRequest checks the WebSocket handshake fields before any upgrade.

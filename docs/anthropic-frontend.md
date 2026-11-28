@@ -2,9 +2,8 @@
 
 The `anthropic` frontend serves `POST /v1/messages` for clients that speak the
 Anthropic Messages API, translating them into canonical calls. This page covers
-the operator-visible behaviour of generation controls the canonical call can and
-cannot carry: the request-level `output_config`, and the per-message controls on
-an inline `role: system` message.
+the operator-visible behaviour of cache controls, request-level `output_config`,
+and per-message controls on inline `role: system` messages.
 
 ## `empty_system_messages`
 
@@ -19,7 +18,7 @@ plugins:
 
 | Value | Behaviour |
 | --- | --- |
-| `serve` (default) | Serve the turn after the reductions below. Each reduction **class** is logged once per handler generation, on the first request that produced it; later requests that only repeat an already reported class add no line. |
+| `serve` (default) | Serve the turn after the reductions below. The first request that produces each reduction class emits its generation-scoped notice. |
 | `reject` | Refuse any request that carries a contentless inline system carrier, before routing. |
 
 An unknown value fails plugin configuration decoding, and a generation whose
@@ -38,10 +37,62 @@ plugins:
 
 | Value | Behaviour |
 | --- | --- |
-| `serve` (default) | Serve the message after the reductions below. Each reduction **class** is logged once per handler generation, on the first request that produced it. |
+| `serve` (default) | Serve the message after the reductions below. The first request that produces each reduction class emits its generation-scoped notice. |
 | `reject` | Refuse any inline `role: system` message that declares a control this frontend cannot forward (`output_config` or `clear_at`), before routing. A contentless carrier without controls stays governed by `empty_system_messages`. |
 
+## `cache_control_policy`
+
+```yaml
+plugins:
+  frontends:
+    - id: anthropic
+      enabled: true
+      config:
+        cache_control_policy: serve   # default
+```
+
+| Value | Behaviour |
+| --- | --- |
+| `serve` (default) | Preserve supported block breakpoints on a capable direct Anthropic candidate. Report unsupported positions and omit only that semantic for incapable candidates, with one content-free downgrade record per attempt. |
+| `reject` | Refuse unsupported breakpoint positions before routing. Exclude candidates that cannot represent the client's automatic directive or ordered breakpoints before contacting them; a capable fallback can still serve the request. |
+
+A top-level `cache_control: null` is equivalent to omission and allows configured
+operator enrollment. Null controls on blocks are not breakpoints. The frontend
+rejects malformed or duplicate directives in either mode. It does not turn block
+breakpoints into automatic caching, reorder them, or change the position of content.
+It also refuses layouts Anthropic would reject: more than four explicit breakpoints,
+more than three when a top-level directive is present, a one-hour marker after a
+shorter one, or a conflicting marker on the last eligible block. A top-level
+directive occupies that last block, so its TTL also follows block TTL order; an
+unmarked eligible block after the last marker leaves no conflict there. This policy also
+applies to the Claude Code hybrid external arm; hybrid native forwarding keeps the
+original wire body. See [prompt caching](prompt-cache.md) for client TTL precedence,
+operator fallback enrollment, and provider support.
+
 ## What the frontend can carry
+
+Interactive Messages requests carry `stop_sequences`, `thinking` and legacy
+`top_k` through routing. Anthropic Messages backends receive them on the legacy
+`2023-06-01` upstream contract when the chosen model accepts them. Application
+`metadata.user_id` stays scoped to the Anthropic protocol. A client using
+`anthropic-version: 2026-10-21` receives a field-specific error for `top_k`.
+
+`routing.protocol_compatibility` controls candidate selection when the target
+cannot preserve these generation controls. The default, `degrade`, reports each
+unsupported field once per dispatched attempt in `protocol_field_degraded`
+and `aip_protocol_field_degradations_total`. The report carries field names
+and reasons, with no field values. Set the policy to `reject` to exclude those
+candidates before sending an upstream request.
+
+OpenAI Chat can take up to four stop sequences when the model supports
+`stop`. Gemini can take up to five, and Gemini 2.5 models accept numeric
+thinking budgets within model-specific limits. Gemini models with fixed
+top-k cannot carry a different sampling threshold. Responses has no stop
+sequence parameter. For supported OpenAI models, AIProxer maps enabled
+thinking to low effort and adaptive thinking to medium effort, reporting the
+loss of exact thinking behavior. An explicit request to disable thinking
+uses `none` only where the model supports it. The separate
+`routing.attempt_policy` continues to govern replay of prior reasoning.
 
 The request-level `output_config.effort` is carried onto the canonical
 generation options (`Options.ReasoningEffort`). A native Anthropic backend
@@ -122,8 +173,8 @@ loss-free:
 
 ## Operator notice
 
-`serve` emits one warning line per reduction class, so a class that first appears
-on a later request is still reported:
+The generation-scoped notices emit one warning per reduction class. A class that
+first appears on a later request still gets its own notice.
 
 ```text
 anthropic: empty inline system carrier reduced (not loss-free); set empty_system_messages=reject to refuse
@@ -141,6 +192,18 @@ fields, or messages in that request that declared the class. The notice never
 contains client text, a path, an effort value, or another message-field value;
 its `scope` says it describes the first request in this handler generation that
 produced that class, so it is not a request or total counter.
+
+The frontend also emits `protocol_field_degraded` and increments
+`aip_protocol_field_degradations_total` once per affected field on each request
+it decodes under the serve policy. The reports cover a dropped request-level
+`output_config.format` JSON schema, per-message `messages.output_config.effort`,
+`messages.clear_at: "next_user_message"` on a text-only system message without
+`output_config` or block cache controls, and a valid `cache_control` directive
+on an unsupported message block. Repeated
+occurrences of the same field in one request produce one report. Malformed or
+unknown values and a contentless carrier with no control can still produce a
+generation-scoped notice. Strict frontend refusals do not produce a served-loss
+report.
 
 ## Always refused
 

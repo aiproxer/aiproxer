@@ -153,6 +153,7 @@ func runPhase43WorkStoreContracts(t *testing.T, a phase43Adapter) {
 	run("renew_claim_error_taxonomy", phase43RenewClaimErrorTaxonomy)
 	run("promote_pending_replay_idempotent", phase43PromotePendingReplayIdempotent)
 	run("quarantine_permanent", phase43QuarantinePermanent)
+	run("quarantine_rejects_stale_claim", phase43QuarantineRejectsStaleClaim)
 	run("bounded_query_rejects_broad_scan", phase43BoundedQueryRejectsBroad)
 	run("bounded_query_by_state_and_request", phase43BoundedQueryByStateAndRequest)
 }
@@ -698,6 +699,47 @@ func phase43QuarantinePermanent(t *testing.T, a phase43Adapter) {
 	}
 	if len(page.Records) != 1 || page.Records[0].Error.Code != "malformed" {
 		t.Fatalf("page=%+v", page)
+	}
+}
+
+func phase43QuarantineRejectsStaleClaim(t *testing.T, a phase43Adapter) {
+	t.Helper()
+	ctx := t.Context()
+	store := a.open(t, "store-quarantine-fence")
+	now := time.Date(2026, 7, 18, 12, 0, 0, 0, time.UTC)
+	rec := sampleRecord("w-fence", "sk-fence", "prov-a", sdk.WorkKindSettleRequestProvider)
+	if err := store.AppendIntent(ctx, rec); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PromotePending(ctx, workstore.PromotePendingCommand{WorkID: rec.WorkID, Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	claim := workstore.ClaimDueCommand{OwnerID: "old", TTL: time.Minute, Limit: 1, Now: now}
+	if rows, err := store.ClaimDue(ctx, claim); err != nil || len(rows) != 1 {
+		t.Fatalf("initial claim: rows=%d err=%v", len(rows), err)
+	}
+	claim.OwnerID, claim.Now = "new", now.Add(time.Minute)
+	if rows, err := store.ClaimDue(ctx, claim); err != nil || len(rows) != 1 {
+		t.Fatalf("peer reclaim: rows=%d err=%v", len(rows), err)
+	}
+	cmd := workstore.QuarantineCommand{
+		WorkID: rec.WorkID, ExpectedOwnerID: "old", Now: claim.Now,
+		Err: terminalwork.BoundedError{Code: "malformed", Permanent: true, Message: "bad payload"},
+	}
+	if err := store.Quarantine(ctx, cmd); !errors.Is(err, workstore.ErrConflict) {
+		t.Fatalf("stale worker could overwrite peer claim: %v", err)
+	}
+	got, err := store.GetByWorkID(ctx, rec.WorkID)
+	if err != nil || got.State != sdk.WorkStateClaimed || got.Lease.OwnerID != "new" {
+		t.Fatalf("peer claim not preserved: state=%s lease=%+v err=%v", got.State, got.Lease, err)
+	}
+	cmd.ExpectedOwnerID = "new"
+	if err := store.Quarantine(ctx, cmd); err != nil {
+		t.Fatal(err)
+	}
+	got, err = store.GetByWorkID(ctx, rec.WorkID)
+	if err != nil || got.State != sdk.WorkStateQuarantined || got.Lease.OwnerID != "" || got.Error.Code != "malformed" {
+		t.Fatalf("current owner did not quarantine: state=%s lease=%+v code=%s err=%v", got.State, got.Lease, got.Error.Code, err)
 	}
 }
 

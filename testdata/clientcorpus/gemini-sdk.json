@@ -1,0 +1,26 @@
+{
+  "client": "Google GenAI Python SDK",
+  "version": "3.6.1",
+  "path": "/v1/models/gemini-2.5-flash:generateContent",
+  "body": {
+    "contents": [
+      {
+        "parts": [
+          {
+            "text": "Reply with the word ready."
+          }
+        ],
+        "role": "user"
+      }
+    ],
+    "systemInstruction": {
+      "parts": [
+        {
+          "text": "Answer briefly."
+        }
+      ],
+      "role": "user"
+    },
+    "generationConfig": {}
+  }
+}

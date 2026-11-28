@@ -65,6 +65,17 @@ func validateAccessAuth(cfg *Config) error {
 	if h == "local_api_key" && len(cfg.Auth.LocalAPIKeys) == 0 {
 		return fmt.Errorf("%w when auth.handler is local_api_key", ErrAuthLocalAPIKeysRequired)
 	}
+	if !cfg.Auth.LocalAttribution.IsZero() {
+		if h != "local_noop" {
+			return fmt.Errorf("%w: auth.handler is %q", ErrAuthLocalAttributionRequiresLocalNoop, eff.Handler)
+		}
+		if err := coreauth.ValidateLocalAttribution(cfg.Auth.LocalAttribution.ToCore()); err != nil {
+			return fmt.Errorf("%w: auth.local_attribution: %v", ErrInvalidAuthLocalAttribution, err)
+		}
+	}
+	if err := validateAuthClaimAttribution(cfg.Auth.ClaimAttribution); err != nil {
+		return err
+	}
 	auditH, auditRL := cfg.EffectiveAuthForAudit()
 	if strings.EqualFold(auditH, "remote") && strings.EqualFold(auditRL, "api_key_sso") && len(cfg.Auth.LocalAPIKeys) == 0 {
 		return fmt.Errorf("%w when auth policy is remote with required_level api_key_sso", ErrAuthLocalAPIKeysRequiredForRemoteSSO)
@@ -115,6 +126,50 @@ func (a AuthLocalAttribution) ToCore() coreauth.LocalAttribution {
 		SafeClaims:     maps.Clone(a.SafeClaims),
 		PolicyLabels:   maps.Clone(a.PolicyLabels),
 	}
+}
+
+// ToCore converts the claim mapping into the core auth mapping.
+func (a AuthClaimAttribution) ToCore() coreauth.ClaimAttribution {
+	return coreauth.ClaimAttribution{
+		CredentialID:   a.CredentialID,
+		TenantID:       a.TenantID,
+		OrganizationID: a.OrganizationID,
+		WorkspaceID:    a.WorkspaceID,
+		ProjectID:      a.ProjectID,
+		DepartmentID:   a.DepartmentID,
+		CostCenterID:   a.CostCenterID,
+		Roles:          a.Roles,
+	}
+}
+
+// validateAuthClaimAttribution rejects half-configured mappings: a blank claim
+// name would silently leave a dimension unattributed.
+func validateAuthClaimAttribution(a AuthClaimAttribution) error {
+	if a.IsZero() {
+		return nil
+	}
+	for _, field := range []struct {
+		name  string
+		claim string
+	}{
+		{"credential_id", a.CredentialID},
+		{"tenant_id", a.TenantID},
+		{"organization_id", a.OrganizationID},
+		{"workspace_id", a.WorkspaceID},
+		{"project_id", a.ProjectID},
+		{"department_id", a.DepartmentID},
+		{"cost_center_id", a.CostCenterID},
+		{"roles", a.Roles},
+	} {
+		if field.claim == "" {
+			continue
+		}
+		claim := strings.TrimSpace(field.claim)
+		if claim == "" || strings.ContainsAny(claim, " \t\r\n") {
+			return fmt.Errorf("%w: %s names an empty or invalid claim", ErrInvalidAuthClaimAttribution, field.name)
+		}
+	}
+	return nil
 }
 
 // effectiveAuthPolicy maps legacy server.auth_mode and new auth.* into a single view for posture checks.

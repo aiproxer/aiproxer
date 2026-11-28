@@ -13,6 +13,8 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
 	"github.com/aiproxer/aiproxer/internal/core/largebody"
+	"github.com/aiproxer/aiproxer/internal/core/securesession/adapters/memory"
+	"github.com/aiproxer/aiproxer/internal/core/securesession/domain"
 	"github.com/aiproxer/aiproxer/internal/core/usageevidence"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/execview"
@@ -75,7 +77,9 @@ var _ aipapi.ManagedEventStream = (*blockingTrackingStream)(nil)
 // 3. Asserts the backend stream's Cancel/Close is invoked promptly (compute not leaked).
 // 4. Asserts exactly one terminal outcome is produced with LegOutcomeCanceled (no stale loser defaults, no duplicate legs).
 func TestBlocker1_WireOwnershipTransfer_CancelALegPromptlyCancelsBackendStreamAndSingleTerminalOutcome(t *testing.T) {
-	ex, _, _ := setupTestExecutor(t)
+	ex, _, legs := setupTestExecutor(t)
+	sessions := memory.New(memory.Options{MaxSessions: 1})
+	ex.SecureSession = testSecureManager(t, sessions, legs)
 
 	var recordedLegs []usageevidence.CallLegUsageRecord
 	var legsMu sync.Mutex
@@ -109,6 +113,10 @@ func TestBlocker1_WireOwnershipTransfer_CancelALegPromptlyCancelsBackendStreamAn
 	res, err := ex.ExecuteLargeBody(ctx, acc, src)
 	require.NoError(t, err)
 	require.NotNil(t, res.Stream)
+	t.Cleanup(func() { _ = res.Stream.Close() })
+	incoming := domain.CreateRecord{SessionID: "next"}
+	_, err = sessions.Create(ctx, incoming)
+	require.ErrorIs(t, err, domain.ErrStorageUnavailable)
 
 	// Concurrently read the stream to verify it's active
 	recvErrCh := make(chan error, 1)
@@ -149,6 +157,12 @@ func TestBlocker1_WireOwnershipTransfer_CancelALegPromptlyCancelsBackendStreamAn
 
 	// Close the wire stream (simulating wire frontend completion / teardown)
 	_ = res.Stream.Close()
+	audit, err := sessions.Audit(ctx, domain.SessionID(res.Facts.SessionID), domain.ReadOptions{})
+	require.NoError(t, err)
+	require.NotEmpty(t, audit)
+	require.Equal(t, "turn_outcome", audit[len(audit)-1].Action)
+	_, err = sessions.Create(ctx, incoming)
+	require.NoError(t, err)
 
 	// 4. Assert exactly one terminal outcome is produced
 	legsMu.Lock()

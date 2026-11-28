@@ -36,6 +36,16 @@ func NewManager(store Store, gen Generator, lineage LineageStore, cfg ManagerCon
 
 // BeginTurn authorizes a new or resumed session turn and returns validated proxy-owned state.
 func (m *Manager) BeginTurn(ctx context.Context, in BeginInput) (BeginResult, error) {
+	return m.beginTurn(ctx, in, nil)
+}
+
+// BeginRetainedTurn authorizes a turn and retains its row until the returned cleanup runs.
+func (m *Manager) BeginRetainedTurn(ctx context.Context, in BeginInput) (BeginResult, error) {
+	retention, _ := m.store.(TurnRetentionStore)
+	return m.beginTurn(ctx, in, retention)
+}
+
+func (m *Manager) beginTurn(ctx context.Context, in BeginInput, retention TurnRetentionStore) (BeginResult, error) {
 	var zero BeginResult
 	if err := ctx.Err(); err != nil {
 		return zero, err
@@ -45,9 +55,9 @@ func (m *Manager) BeginTurn(ctx context.Context, in BeginInput) (BeginResult, er
 	}
 
 	if m.isResume(in.Session) {
-		return m.beginResume(ctx, in)
+		return m.beginResume(ctx, in, retention)
 	}
-	return m.beginNew(ctx, in)
+	return m.beginNew(ctx, in, retention)
 }
 
 func (m *Manager) isResume(s SessionWire) bool {
@@ -204,7 +214,7 @@ func stricterAuditModeString(a, b string) string {
 	return b
 }
 
-func (m *Manager) beginNew(ctx context.Context, in BeginInput) (BeginResult, error) {
+func (m *Manager) beginNew(ctx context.Context, in BeginInput, retention TurnRetentionStore) (result BeginResult, err error) {
 	var zero BeginResult
 	if in.WorkspaceMatchRequired && strings.TrimSpace(in.Workspace.ID) == "" {
 		return zero, domain.ErrPolicyUnavailable
@@ -241,10 +251,21 @@ func (m *Manager) beginNew(ctx context.Context, in BeginInput) (BeginResult, err
 		ResumeEligible:    true,
 		CreatedAt:         in.Now,
 	}
-	rec, err := m.store.Create(ctx, cr)
+	var rec domain.Record
+	var release func()
+	if retention == nil {
+		rec, err = m.store.Create(ctx, cr)
+	} else {
+		rec, release, err = retention.CreateForTurn(ctx, cr)
+	}
 	if err != nil {
 		return zero, err
 	}
+	defer func() {
+		if result.release == nil && release != nil {
+			release()
+		}
+	}()
 
 	t0 := time.Now()
 	if err := m.store.TouchActivity(ctx, sid, in.Now, domain.ActivityClientRequest); err != nil {
@@ -265,6 +286,7 @@ func (m *Manager) beginNew(ctx context.Context, in BeginInput) (BeginResult, err
 		TurnID:          tid,
 		IsNew:           true,
 		EffectivePolicy: effective,
+		release:         release,
 		Response: ResponseMetadata{
 			SessionID:   string(sid),
 			ResumeToken: tok,
@@ -272,7 +294,7 @@ func (m *Manager) beginNew(ctx context.Context, in BeginInput) (BeginResult, err
 	}, nil
 }
 
-func (m *Manager) beginResume(ctx context.Context, in BeginInput) (BeginResult, error) {
+func (m *Manager) beginResume(ctx context.Context, in BeginInput, retention TurnRetentionStore) (result BeginResult, err error) {
 	var zero BeginResult
 	fp := FingerprintResumeToken(m.cfg.FingerprintKey, domain.ResumeToken(strings.TrimSpace(in.Session.ResumeToken)), m.materialForResumeFingerprint(in))
 
@@ -316,6 +338,19 @@ func (m *Manager) beginResume(ctx context.Context, in BeginInput) (BeginResult, 
 		return zero, err
 	}
 
+	var release func()
+	if retention != nil {
+		release, err = retention.RetainTurn(ctx, rec.SessionID)
+		if err != nil {
+			return zero, err
+		}
+		defer func() {
+			if result.release == nil && release != nil {
+				release()
+			}
+		}()
+	}
+
 	t1 := time.Now()
 	if err := m.store.TouchActivity(ctx, rec.SessionID, in.Now, domain.ActivityClientRequest); err != nil {
 		return zero, err
@@ -335,6 +370,7 @@ func (m *Manager) beginResume(ctx context.Context, in BeginInput) (BeginResult, 
 		TurnID:          tid,
 		IsNew:           false,
 		EffectivePolicy: effective,
+		release:         release,
 		Response:        ResponseMetadata{},
 	}, nil
 }

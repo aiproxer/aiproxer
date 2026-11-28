@@ -16,9 +16,21 @@ import (
 
 var (
 	helperOnce sync.Once
+	helperDir  string
 	helperPath string
 	helperErr  error
 )
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if helperDir != "" {
+		if err := os.RemoveAll(helperDir); err != nil {
+			fmt.Fprintln(os.Stderr, "remove taskrunner test helper directory:", err)
+			code = 1
+		}
+	}
+	os.Exit(code)
+}
 
 func buildHelper(t *testing.T) string {
 	t.Helper()
@@ -28,6 +40,7 @@ func buildHelper(t *testing.T) string {
 			helperErr = err
 			return
 		}
+		helperDir = dir
 		path := filepath.Join(dir, "taskrunner-testhelper"+exeSuffix())
 		cmd := exec.Command("go", "build", "-o", path, "./testhelper")
 		cmd.Dir = "."
@@ -107,11 +120,8 @@ func TestRunner_WorkingDirectory(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	result := Run(context.Background(), Request{
-		Argv: []string{buildHelper(t), "-mode=print-cwd"},
-		Dir:  dir,
-		// Generous guard budget: the child is started from a race-instrumented
-		// test binary and this assertion needs its output; a 1s budget can be
-		// blown by startup alone under -race on a loaded runner.
+		Argv:    []string{buildHelper(t), "-mode=print-cwd"},
+		Dir:     dir,
 		Timeout: 30 * time.Second,
 		Output:  Capture,
 	})
@@ -150,8 +160,6 @@ func TestRunner_RelativeWorkingDirectory(t *testing.T) {
 
 //nolint:paralleltest // mutates process-wide current working directory
 func TestRunner_WorkingDirectoryAbsError(t *testing.T) {
-	// This test changes the process-wide cwd to exercise filepath.Abs failure;
-	// it must not run concurrently with tests that build or launch helpers.
 	helper := buildHelper(t)
 	dir := t.TempDir()
 	previous, err := os.Getwd()
@@ -235,12 +243,7 @@ func TestRunner_StreamDoesNotCapture(t *testing.T) {
 func TestRunner_CaptureHeadTailAndAggregateBounds(t *testing.T) {
 	t.Parallel()
 	result := Run(context.Background(), Request{
-		Argv: []string{buildHelper(t), "-mode=output", "-size=100000"},
-		// Guard budget, not an assertion: the child emits 200 KiB total. At the
-		// 1s edge under -race on a loaded runner, the guard can expire while
-		// stderr capture is still in flight (observed StderrTruncated=false with
-		// a clean child exit). Deadline propagation stays covered by
-		// TestRunner_DeadlineExceeded and TestRunner_Cancellation.
+		Argv:           []string{buildHelper(t), "-mode=output", "-size=100000"},
 		Timeout:        30 * time.Second,
 		Output:         Capture,
 		StdoutLimit:    65536,

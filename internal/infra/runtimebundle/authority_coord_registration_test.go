@@ -5,9 +5,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aiproxer/aiproxer/internal/core/terminalwork"
 	"github.com/aiproxer/aiproxer/internal/infra/runtimebundle"
+	"github.com/aiproxer/aiproxer/internal/infra/terminalwork/workstore"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/authority"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/controlplane"
+	sdk "github.com/aiproxer/aiproxer/pkg/aipsdk/terminal"
 )
 
 func TestBuild_RequestRegistration_NoIndexGeneratedIDs(t *testing.T) {
@@ -122,7 +125,26 @@ func TestBuild_AttemptAndConcurrencyRegistrations(t *testing.T) {
 	t.Parallel()
 	cfg := baseAuthorityConfig(false, "fail_closed")
 	opts := baseAuthorityOptions(t)
+	store, err := workstore.NewMemoryStore(workstore.MemoryConfig{StoreID: "shared-provider-id"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	opts.Production = runtimebundle.ProductionOptions{
+		TerminalWorkStore:   store,
+		TerminalWorkOwnerID: "shared-provider-id-recovery",
+		RequestRegistrations: []authority.RequestRegistration{{
+			Descriptor: authority.ProviderDescriptor{
+				ID:   "concurrency",
+				Kind: authority.ProviderKindAuthority,
+				Postures: []authority.StagePosture{{
+					Stage:           authority.StageRequestAdmit,
+					Strength:        authority.StrengthRequired,
+					FailureBehavior: authority.FailureFailClosed,
+				}},
+			},
+			Priority: authority.RequestPriorityQuotaBudgetRate,
+			Provider: prodAllowRequest{},
+		}},
 		AttemptRegistrations: []authority.AttemptRegistration{{
 			Descriptor: authority.ProviderDescriptor{
 				ID:   "prod-hard",
@@ -150,6 +172,21 @@ func TestBuild_AttemptAndConcurrencyRegistrations(t *testing.T) {
 		},
 	}
 	_, built := mustProcessAndCandidate(t, cfg, opts)
+	reg := runtimebundle.CandidateTerminalWorkRegistry(built)
+	for _, rec := range []terminalwork.WorkRecord{
+		{Kind: sdk.WorkKindReleaseRequestProvider, Payload: []byte(`{"handles":["reservation"]}`)},
+		{Kind: sdk.WorkKindReleaseLeaseSet, LeaseSetID: "lease-set"},
+	} {
+		rec.Lifecycle.RequestID = "request"
+		effect, err := reg.Resolve("concurrency", rec.Kind)
+		if err != nil {
+			t.Fatalf("resolve %s: %v", rec.Kind, err)
+		}
+		if err := effect.Invoke(t.Context(), rec, "work-key"); err != nil {
+			t.Fatalf("invoke %s: %v", rec.Kind, err)
+		}
+	}
+
 	if built.Executor().ConcurrencyProvider == nil {
 		t.Fatal("concurrency registration must wire ConcurrencyProvider")
 	}

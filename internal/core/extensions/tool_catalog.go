@@ -44,6 +44,12 @@ func RunToolCatalogFilterStage(ctx context.Context, log *slog.Logger, obs StageM
 
 	sorted := toolcatalog.MaterializeSorted(filters)
 	ev := DecisionEvidenceFromContext(ctx)
+	// The mutation probe exists only to tell the evidence emitter whether this
+	// filter changed the call; emitToolCatalogEvidence is a no-op without a seam.
+	// Deployments without a policy observer would otherwise deep-clone the whole
+	// canonical trajectory (one allocation per message) per filter, on every
+	// request, to compute a flag nobody can observe.
+	probeMutation := ev != nil && ev.Emitter != nil
 	for _, f := range sorted {
 		if f == nil {
 			continue
@@ -55,7 +61,10 @@ func RunToolCatalogFilterStage(ctx context.Context, log *slog.Logger, obs StageM
 		if mode == sdkhooks.FailureModeUnspecified {
 			mode = sdkhooks.FailOpen
 		}
-		before := aipapi.CloneCall(*call)
+		var before aipapi.Call
+		if probeMutation {
+			before = aipapi.CloneCall(*call)
+		}
 		r := runBoundedCall(ctx, ev, feature.StageIDToolCatalog, f.ID(), call, func(c context.Context, target *aipapi.Call) (struct{}, error) {
 			return struct{}{}, safety.Call(safety.BoundaryExtension, "tool_catalog_filter", func() error {
 				return f.Handle(c, target, meta, svc)
@@ -84,7 +93,9 @@ func RunToolCatalogFilterStage(ctx context.Context, log *slog.Logger, obs StageM
 			outcome = "error"
 			return ferr
 		}
-		mutated := !reflect.DeepEqual(before, *call)
+		// mutated is false when the probe was skipped: without a seam there is no
+		// evidence record to carry it.
+		mutated := probeMutation && !reflect.DeepEqual(before, *call)
 		emitToolCatalogEvidence(iterCtx, ev, f.ID(), mutated, nil, sdkhooks.FailureModeUnspecified, deadline)
 	}
 	aipapi.ReconcileToolChoiceAfterToolListChange(call)

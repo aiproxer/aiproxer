@@ -98,8 +98,10 @@ func TestCompileGeneration_ModelsAndRoutingAgreeWithCandidateBackendSet(t *testi
 		t.Fatalf("compile A: %v", err)
 	}
 	t.Cleanup(func() { _ = a.Close() })
+	beta := inventoryCandidateConfig(t, "beta")
+	beta.ModelInventory.PinnedModelsOnly = true
 	b, err := runtimebundle.CompileGeneration(context.Background(), runtimebundle.GenerationCompileInput{
-		Process: ps, Candidate: inventoryCandidateConfig(t, "beta"), Compose: stdhttp.ComposeStandardHTTP,
+		Process: ps, Candidate: beta, Compose: stdhttp.ComposeStandardHTTP,
 	})
 	if err != nil {
 		t.Fatalf("compile B: %v", err)
@@ -125,6 +127,11 @@ func TestCompileGeneration_ModelsAndRoutingAgreeWithCandidateBackendSet(t *testi
 	}
 	if !containsModelID(idsB, "beta:local-stub/stub-default") || containsModelID(idsB, "alpha:local-stub/stub-default") {
 		t.Fatalf("generation B models must be beta-only, got %v", idsB)
+	}
+	for _, id := range []string{"local-stub/stub-default", "stub-default"} {
+		if !containsModelID(idsA, id) || containsModelID(idsB, id) {
+			t.Fatalf("bare model %q listing disagrees with generation policy: A=%v B=%v", id, idsA, idsB)
+		}
 	}
 	if ga.Routing().DefaultRoute != "alpha:stub-default" || gb.Routing().DefaultRoute != "beta:stub-default" {
 		t.Fatalf("routing disagreement: A=%q B=%q", ga.Routing().DefaultRoute, gb.Routing().DefaultRoute)

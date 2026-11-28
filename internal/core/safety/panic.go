@@ -39,6 +39,9 @@ func (e *PanicError) Error() string {
 	return fmt.Sprintf("isolated panic: boundary=%s operation=%s", e.boundary, e.operation)
 }
 
+// RecoveredPanic lets callers recognize a recovered panic without importing safety.
+func (*PanicError) RecoveredPanic() {}
+
 // Boundary returns the failure class for diagnostics.
 func (e *PanicError) Boundary() Boundary {
 	if e == nil {
@@ -55,7 +58,7 @@ func (e *PanicError) Operation() string {
 	return e.operation
 }
 
-// ValueType returns a short type name of the panic value (e.g. "string", "int") for server logs.
+// ValueType returns a type name or kind of the panic value for server logs.
 func (e *PanicError) ValueType() string {
 	if e == nil {
 		return ""
@@ -82,16 +85,16 @@ func Capture(boundary Boundary, operation string, value any) *PanicError {
 	}
 }
 
-// safeValueTypeName uses reflect because panic payloads are untyped interface{} values.
 func safeValueTypeName(value any) string {
-	if value == nil {
-		return "nil"
-	}
 	t := reflect.TypeOf(value)
 	if t == nil {
-		return "any"
+		return "nil"
 	}
-	return t.String()
+	if t.Name() != "" || (t.Kind() == reflect.Pointer && t.Elem().Name() != "") {
+		return t.String()
+	}
+	// Runtime-built unnamed types can carry input in their names and tags.
+	return t.Kind().String()
 }
 
 // Call runs fn and turns a panic into a [PanicError]; otherwise returns the error from fn.

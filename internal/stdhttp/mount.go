@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/core/config"
 	httpcontract "github.com/aiproxer/aiproxer/internal/stdhttp/contract"
@@ -19,8 +20,9 @@ const geminiFrontendID = "gemini"
 
 // MountBundledFrontendsInput carries the generic frontend composition inputs.
 type MountBundledFrontendsInput struct {
-	Mux       *http.ServeMux
-	Frontends HTTPFrontendInput
+	Mux          *http.ServeMux
+	Frontends    HTTPFrontendInput
+	hostPatterns []string
 }
 
 // MountBundledFrontends registers enabled frontend protocol handlers from config on mux.
@@ -38,11 +40,12 @@ func MountBundledFrontends(in MountBundledFrontendsInput) error {
 	if fe.Registry == nil {
 		return fmt.Errorf("stdhttp: nil plugin registry")
 	}
-	// Owner-aware route claims are validated before any handler is mounted:
-	// a canonical collision (for example base_path=/v1 taking over an existing
-	// /v1 route) fails the candidate atomically with both-owner diagnostics.
-	// The seam is generic — frontends with a registered claims provider opt in.
-	if err := validateFrontendRouteClaims(fe); err != nil {
+	nativeRoutes, err := validatedNativeRoutes(fe)
+	if err != nil {
+		return err
+	}
+	nativeRoutes, err = validateRouteClaims(fe, nativeRoutes, in.hostPatterns)
+	if err != nil {
 		return err
 	}
 	mountALegCancel(in.Mux, fe)
@@ -59,7 +62,7 @@ func MountBundledFrontends(in MountBundledFrontendsInput) error {
 		specific = append(specific, p)
 	}
 	ordered := append(specific, geminiLast...)
-	return callMount(func() error {
+	if err := callMount(func() error {
 		for _, p := range ordered {
 			if err := fe.Registry.MountFrontend(
 				p.FactoryID(),
@@ -84,43 +87,76 @@ func MountBundledFrontends(in MountBundledFrontendsInput) error {
 			}
 		}
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+	return mountNativeRoutes(in.Mux, nativeRoutes, fe)
 }
 
-// validateFrontendRouteClaims registers each enabled frontend's owner-aware
-// route claims into one generation-scoped RouteRegistry and validates
-// canonical path takeover before any ServeMux handler is mounted. A conflict
-// returns a [httpcontract.RouteConflictError] naming both owners; no handler
-// is registered, so the candidate fails atomically. Frontends without a
-// claims provider in [httpcontract.HTTPFrontendInput.FrontendRouteClaims]
-// participate in no ownership validation.
-func validateFrontendRouteClaims(fe HTTPFrontendInput) error {
-	if len(fe.FrontendRouteClaims) == 0 {
-		return nil
-	}
+// validateRouteClaims checks ownership before mounting frontends or native routes.
+// An overlapping contribution fails the candidate; a stub yields to existing routes.
+func validateRouteClaims(fe HTTPFrontendInput, nativeRoutes []httpcontract.ValidatedNativeRoute, hostPatterns []string) ([]httpcontract.ValidatedNativeRoute, error) {
 	reg := httpcontract.NewRouteRegistry()
+	unknownFrontend := ""
+	patterns := append([]string{aLegCancelPrefix, "/admin", "/admin/"}, hostPatterns...)
 	for _, p := range fe.Plugins {
 		if !p.Enabled {
 			continue
 		}
 		provider := fe.FrontendRouteClaims[p.FactoryID()]
 		if provider == nil {
+			unknownFrontend = p.InstanceID()
 			continue
 		}
 		claims, err := provider(p.InstanceID(), p.Config)
 		if err != nil {
-			return fmt.Errorf("stdhttp: route claims for %q: %w", p.FactoryID(), err)
+			return nil, fmt.Errorf("stdhttp: route claims for %q: %w", p.FactoryID(), err)
 		}
-		// Canonical takeover validation rejects base_path=/v1 collisions with
-		// already-owned method/path pairs before registering the proposal.
 		if err := reg.ValidateCanonicalPathTakeover(httpcontract.CanonicalLegacyBasePath, claims); err != nil {
-			return wrapRouteConflict(err)
+			return nil, wrapRouteConflict(err)
 		}
 		if err := reg.RegisterAll(claims); err != nil {
-			return wrapRouteConflict(err)
+			return nil, wrapRouteConflict(err)
+		}
+		for _, claim := range claims {
+			if pattern := strings.TrimSpace(claim.ServePattern); pattern != "" {
+				patterns = append(patterns, pattern)
+			}
 		}
 	}
-	return nil
+	if unknownFrontend != "" {
+		if len(fe.NativeRoutes) > 0 {
+			return nil, fmt.Errorf("stdhttp: native contributions require a route inventory for frontend %q", unknownFrontend)
+		}
+		if fe.Log != nil {
+			fe.Log.Debug("native stubs skipped for frontend without a route inventory", "frontend", unknownFrontend)
+		}
+		return nil, nil
+	}
+	mounted := nativeRoutes[:0]
+	for _, route := range nativeRoutes {
+		err := nativeMountConflict(reg, route, patterns)
+		if err != nil {
+			if len(fe.NativeRoutes) == 0 {
+				if fe.Log != nil {
+					fe.Log.Debug("native stub skipped for existing route", "conflict", err)
+				}
+				continue
+			}
+			return nil, err
+		}
+		mounted = append(mounted, route)
+	}
+	return mounted, nil
+}
+
+func nativeMountConflict(reg *httpcontract.RouteRegistry, route httpcontract.ValidatedNativeRoute, patterns []string) error {
+	for _, pattern := range patterns {
+		if route.OverlapsMount(pattern) {
+			return fmt.Errorf("%w: native route %q (%s) overlaps existing mount %q", ErrRouteConflict, route.ServePattern(), route.Claim.OwnerID, pattern)
+		}
+	}
+	return wrapRouteConflict(reg.Register(route.Claim))
 }
 
 // wrapRouteConflict preserves both the sentinel ErrRouteConflict (so existing

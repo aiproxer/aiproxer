@@ -9,12 +9,17 @@ import (
 )
 
 // ResponseStatusRecorder wraps [net/http.ResponseWriter] and records the final
-// status. Informational responses (except switching protocols) do not commit it.
-// It forwards optional [net/http.ResponseWriter] behaviors (Flusher, Hijacker, Pusher, [io.ReaderFrom])
+// status and whether the connection was hijacked. Informational responses
+// (except switching protocols) do not commit the status. It forwards optional
+// [net/http.ResponseWriter] behaviors (Flusher, Hijacker, Pusher, [io.ReaderFrom])
 // so streaming middleware preserves flush and HTTP/2 push support.
 type ResponseStatusRecorder struct {
 	nethttp.ResponseWriter
 	Status int
+	// Hijacked reports that Hijack succeeded. A hijacked connection is owned by
+	// the handler, so recovery must not write HTTP bytes to it or assume the
+	// HTTP response has a final status.
+	Hijacked bool
 }
 
 func (rr *ResponseStatusRecorder) WriteHeader(code int) {
@@ -51,7 +56,11 @@ func (rr *ResponseStatusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) 
 	if !ok {
 		return nil, nil, errors.New("http: Hijacker not supported by underlying ResponseWriter")
 	}
-	return h.Hijack()
+	conn, rw, err := h.Hijack()
+	if err == nil {
+		rr.Hijacked = true
+	}
+	return conn, rw, err
 }
 
 // Push forwards to the underlying [net/http.Pusher] when supported.

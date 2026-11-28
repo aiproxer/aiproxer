@@ -16,6 +16,11 @@ if grep -qE '^(Makefile$|scripts/|\.github/workflows/|\.githooks/)' <<< "$staged
 	echo "Checking known automation self-tests and consumer contracts..."
 	go run ./tools/devcheck -task=contracts -scope=changed -base=HEAD -automation-only
 fi
+if [[ "${AIP_PRECOMMIT_FULL:-}" == 1 ]] ||
+	{ ! grep -qE '\.go$|(^|/)go\.(mod|sum)$' <<< "$staged_files" &&
+	  grep -qE '^((enterprise/)?internal/archtest/testdata/(architecture/)?crash_safety_(pending\.tsv|reviewed\.tsv|enterprise)|\.gitattributes)$' <<< "$staged_files"; }; then
+	bash "$(dirname "${BASH_SOURCE[0]}")/check-crash-safety.sh" --staged
+fi
 if ! grep -qE '\.go$' <<< "$staged_files"; then
 	if grep -qE '(^|/)(go\.mod|go\.sum)$' <<< "$staged_files"; then
 		echo "No staged Go source files detected; checking module metadata."

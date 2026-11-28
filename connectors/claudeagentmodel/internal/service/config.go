@@ -3,12 +3,14 @@ package service
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/aiproxer/aiproxer/connector-support/acp"
 	"gopkg.in/yaml.v3"
 )
 
@@ -92,6 +94,13 @@ func ParseConfigYAML(raw []byte) (Config, error) {
 	if err := boundedSeconds("idle_timeout_seconds", &cfg.IdleTimeoutSeconds, DefaultIdleTimeoutSeconds, 86400); err != nil {
 		return Config{}, err
 	}
+	// boundedSeconds accepts any positive value up to each field's maximum,
+	// including one that narrows to zero nanoseconds. Validate through the
+	// shared conversion boundary here so a sub-nanosecond timer fails before any
+	// process, filesystem or network side effect.
+	if _, _, _, err := cfg.durations(); err != nil {
+		return Config{}, err
+	}
 	if cfg.Executable == "" || !filepath.IsAbs(cfg.Executable) || strings.ContainsRune(cfg.Executable, 0) {
 		return Config{}, errors.New("claudeagentmodel: executable must be an absolute path to the Claude Code CLI")
 	}
@@ -110,13 +119,24 @@ func ParseConfigYAML(raw []byte) (Config, error) {
 	return cfg, nil
 }
 
-// durations resolves the bounded conversation timers. The pending TTL and the
-// post-completion idle timeout are distinct: one bounds a committed tool call,
-// the other bounds a released continuation that never terminates.
-func (c Config) durations() (turnWait, pendingTTL, idleTimeout time.Duration) {
-	return time.Duration(c.TurnWaitSeconds * float64(time.Second)),
-		time.Duration(c.PendingTTLSeconds * float64(time.Second)),
-		time.Duration(c.IdleTimeoutSeconds * float64(time.Second))
+// durations resolves the bounded conversation timers through acp.TimerDuration,
+// the single boundary that converts operator seconds into durations.
+// ParseConfigYAML calls it after bounding each value, and every engine caller
+// fails closed: a Config can also be constructed programmatically, and an
+// unrepresentable value must never narrow into a disabled timer. The pending
+// TTL and the post-completion idle timeout are distinct: one bounds a committed
+// tool call, the other bounds a released continuation that never terminates.
+func (c Config) durations() (turnWait, pendingTTL, idleTimeout time.Duration, err error) {
+	if turnWait, err = acp.TimerDuration("turn_wait_seconds", c.TurnWaitSeconds); err != nil {
+		return 0, 0, 0, fmt.Errorf("claudeagentmodel: %w", err)
+	}
+	if pendingTTL, err = acp.TimerDuration("pending_ttl_seconds", c.PendingTTLSeconds); err != nil {
+		return 0, 0, 0, fmt.Errorf("claudeagentmodel: %w", err)
+	}
+	if idleTimeout, err = acp.TimerDuration("idle_timeout_seconds", c.IdleTimeoutSeconds); err != nil {
+		return 0, 0, 0, fmt.Errorf("claudeagentmodel: %w", err)
+	}
+	return turnWait, pendingTTL, idleTimeout, nil
 }
 
 func boundedSeconds(name string, value *float64, fallback, max float64) error {

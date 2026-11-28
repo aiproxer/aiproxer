@@ -445,7 +445,9 @@ func TestTask6WireChainReachesLiveConsumerOnce(t *testing.T) {
 	chain := task6WrapChain(&r5cProviderStream{buffer: buffer})
 
 	attempt := newAttemptSession(attemptSessionInput{})
-	attempt.drainStreamUsageEvidence(chain)
+	if err := attempt.drainStreamUsageEvidence(chain); err != nil {
+		t.Fatal(err)
+	}
 	economic, _ := attempt.economicEvidenceDrain()
 	if len(economic) != 1 {
 		t.Fatalf("attempt-owned economic evidence through chain = %d, want 1", len(economic))
@@ -454,7 +456,9 @@ func TestTask6WireChainReachesLiveConsumerOnce(t *testing.T) {
 		t.Fatalf("attempt-owned observation source = %q, want task6-live-native", economic[0].Observation.SourceEventKey)
 	}
 	// A second consumer drain finds nothing: the batch forwarded once.
-	attempt.drainStreamUsageEvidence(chain)
+	if err := attempt.drainStreamUsageEvidence(chain); err != nil {
+		t.Fatal(err)
+	}
 	economic, _ = attempt.economicEvidenceDrain()
 	if len(economic) != 0 {
 		t.Fatalf("second consumer drain through chain = %d observations, want 0 (forward once)", len(economic))

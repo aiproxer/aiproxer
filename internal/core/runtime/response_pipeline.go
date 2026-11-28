@@ -46,6 +46,7 @@ type responsePipeline struct {
 	backends                 map[string]execbackend.Backend
 	detector                 CompactionDetector
 	compactionObservers      []compaction.Observer
+	observerPanicReports     *ObserverPanicReports
 	compactionPreservers     []compaction.Preserver
 	compactionServices       compaction.Services
 	promptCacheMaintenance   PromptCacheMaintenance
@@ -190,10 +191,10 @@ func newResponsePipelineForExecutor(executor *Executor, openMeta ...compaction.P
 	p.secureRecordingMandatory = executor.SecureSessionRecordingMandatory
 	p.backends = executor.Backends
 	p.detector = executor.CompactionDetector
+	p.observerPanicReports = executor.ObserverPanicReports
 	if executor.RuntimeSnapshot != nil {
 		p.compactionObservers = executor.RuntimeSnapshot.CompactionObservers()
 		p.compactionPreservers = executor.RuntimeSnapshot.CompactionPreservers()
-		p.runtimeSnapshot = executor.RuntimeSnapshot
 		p.compactionServices.State = executor.RuntimeSnapshot.State()
 	}
 	p.compactionServices.BackgroundAux = executor.BackgroundAux

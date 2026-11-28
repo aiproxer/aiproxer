@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"strings"
@@ -18,6 +19,10 @@ import (
 // before the connector is built so operators can paste managed-provider DSNs
 // directly into config.
 func OpenPostgres(ctx context.Context, dsn string) (*sql.DB, error) {
+	return openPostgres(ctx, dsn, false)
+}
+
+func openPostgres(ctx context.Context, dsn string, isolateDriver bool) (*sql.DB, error) {
 	if ctx == nil {
 		return nil, ErrNilContext
 	}
@@ -29,7 +34,10 @@ func OpenPostgres(ctx context.Context, dsn string) (*sql.DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("db: open postgres: sanitize dsn: %w", err)
 	}
-	connector := pgdriver.NewConnector(pgdriver.WithDSN(sanitized))
+	var connector driver.Connector = pgdriver.NewConnector(pgdriver.WithDSN(sanitized))
+	if isolateDriver {
+		connector = featureDriverConnector{Connector: connector}
+	}
 	sqldb := sql.OpenDB(connector)
 	if err := sqldb.PingContext(ctx); err != nil {
 		openErr := redactOpenError(trimmed, "open postgres: ping", err)
@@ -44,7 +52,11 @@ func OpenPostgres(ctx context.Context, dsn string) (*sql.DB, error) {
 // OpenPostgresBun opens PostgreSQL, applies pool settings, and returns an owned *bun.DB
 // (Close closes the underlying sql.DB). dsn must be non-empty after trim.
 func OpenPostgresBun(ctx context.Context, dsn string, pool PoolSettings) (*bun.DB, error) {
-	sqldb, err := OpenPostgres(ctx, dsn)
+	return openPostgresBun(ctx, dsn, pool, false)
+}
+
+func openPostgresBun(ctx context.Context, dsn string, pool PoolSettings, isolateDriver bool) (*bun.DB, error) {
+	sqldb, err := openPostgres(ctx, dsn, isolateDriver)
 	if err != nil {
 		return nil, err
 	}

@@ -15,7 +15,7 @@ Repository `AGENTS.md`, `.kiro/AGENTS.md`, steering, and the target spec's own n
 
 A spec may be archived only when all of the following are true:
 
-1. Every implementation task in `tasks.md` is checked `[x]`.
+1. Every implementation task in `tasks.md` is checked `[x]`. Checkboxes under a `## Feature completion gate` heading are closeout obligations, not implementation tasks: each is satisfied by the skill that owns it (feature validation by `kiro-validate-impl`, merged-main confirmation by this archive), not by implementation work.
 2. The task completion gate is satisfied, including required regression tests and successor-baseline evidence.
 3. The implementation is verified on `main` or its merge commit is directly confirmed through GitHub.
 4. Required focused tests and repository documentation/spec checks pass.

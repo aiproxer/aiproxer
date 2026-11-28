@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 
 	"github.com/aiproxer/aiproxer/internal/core/execctx"
 	featurecontinuity "github.com/aiproxer/aiproxer/internal/plugins/features/compactioncontinuity"
@@ -19,9 +18,8 @@ import (
 var ErrInvalidCompactionContinuityParentPort = errors.New("featurehost/compaction: invalid compaction-continuity parent port")
 
 // ParentPort is the featurehost-owned adapter for the process coordinator.
-// The coordinator remains the only state/CAS authority; this adapter retains a
-// bounded-in-purpose binding-to-key map because the feature deliberately
-// exposes only opaque branch bindings after Capture.
+// The coordinator remains the only state/CAS authority. A capture carries an
+// opaque token for the current incarnation and this process-owned port.
 //
 // Parent identity is taken from trusted execution context and detector
 // metadata. The canonical Call is intentionally not consulted for identity:
@@ -29,22 +27,23 @@ var ErrInvalidCompactionContinuityParentPort = errors.New("featurehost/compactio
 // authoritative parent A-leg.
 type ParentPort struct {
 	coordinator *state.BranchCoordinator
-
-	mu      sync.RWMutex
-	keys    map[string]state.BranchKey
-	maxKeys int
 }
+
+type parentAuthority struct {
+	port      *ParentPort
+	key       state.BranchKey
+	captured  state.CapturedBranch
+	principal string
+}
+
+func (a parentAuthority) Binding() string { return a.captured.Binding() }
 
 // NewParentPort constructs an authoritative ParentPort adapter backed by the coordinator.
 func NewParentPort(coordinator *state.BranchCoordinator) (*ParentPort, error) {
 	if coordinator == nil {
 		return nil, fmt.Errorf("%w: nil branch coordinator", ErrInvalidCompactionContinuityParentPort)
 	}
-	return &ParentPort{
-		coordinator: coordinator,
-		keys:        make(map[string]state.BranchKey),
-		maxKeys:     state.DefaultMaxEntries,
-	}, nil
+	return &ParentPort{coordinator: coordinator}, nil
 }
 
 // Capture derives and records the authoritative parent before any detached
@@ -69,35 +68,21 @@ func (p *ParentPort) capture(ctx context.Context, meta compaction.PreservationMe
 	if err != nil {
 		return featurecontinuity.ParentBranch{}, err
 	}
-	binding, err := p.coordinator.Capture(ctx, key)
+	captured, err := p.coordinator.CaptureBranch(ctx, key)
 	if err != nil {
 		return featurecontinuity.ParentBranch{}, err
 	}
-	p.remember(binding, key)
 	return featurecontinuity.ParentBranch{
-		Binding: binding,
-		TraceID: traceID,
-		ALegID:  aLegID,
-		BLegID:  strings.TrimSpace(meta.BLegID),
+		Binding:   captured.Binding(),
+		TraceID:   traceID,
+		ALegID:    aLegID,
+		BLegID:    strings.TrimSpace(meta.BLegID),
+		Authority: parentAuthority{port: p, key: key, captured: captured, principal: parentPrincipal(ctx)},
 	}, nil
 }
 
-func (p *ParentPort) remember(binding string, key state.BranchKey) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if _, exists := p.keys[binding]; !exists && p.maxKeys > 0 && len(p.keys) >= p.maxKeys {
-		// BranchCoordinator owns expiry and cardinality. This defensive cap keeps
-		// the opaque reverse map bounded even when old branches have expired.
-		for stale := range p.keys {
-			delete(p.keys, stale)
-			break
-		}
-	}
-	p.keys[binding] = key
-}
-
 func (p *ParentPort) Snapshot(ctx context.Context, parent featurecontinuity.ParentBranch) (featurecontinuity.ParentState, error) {
-	key, err := p.key(parent)
+	key, err := p.captured(ctx, parent)
 	if err != nil {
 		return featurecontinuity.ParentState{}, err
 	}
@@ -112,7 +97,7 @@ func (p *ParentPort) Snapshot(ctx context.Context, parent featurecontinuity.Pare
 }
 
 func (p *ParentPort) CommitSource(ctx context.Context, parent featurecontinuity.ParentBranch, revision uint64, src []byte, watermark string) (featurecontinuity.ParentState, error) {
-	key, err := p.key(parent)
+	key, err := p.captured(ctx, parent)
 	if err != nil {
 		return featurecontinuity.ParentState{}, err
 	}
@@ -124,7 +109,7 @@ func (p *ParentPort) CommitSource(ctx context.Context, parent featurecontinuity.
 }
 
 func (p *ParentPort) CommitCapsule(ctx context.Context, parent featurecontinuity.ParentBranch, revision uint64, capsule []byte, digest [32]byte, watermark string) (featurecontinuity.ParentState, error) {
-	key, err := p.key(parent)
+	key, err := p.captured(ctx, parent)
 	if err != nil {
 		return featurecontinuity.ParentState{}, err
 	}
@@ -136,7 +121,7 @@ func (p *ParentPort) CommitCapsule(ctx context.Context, parent featurecontinuity
 }
 
 func (p *ParentPort) RecordPendingJob(ctx context.Context, parent featurecontinuity.ParentBranch, jobID auxiliary.JobID, revision uint64) (featurecontinuity.ParentState, error) {
-	key, err := p.key(parent)
+	key, err := p.captured(ctx, parent)
 	if err != nil {
 		return featurecontinuity.ParentState{}, err
 	}
@@ -148,7 +133,7 @@ func (p *ParentPort) RecordPendingJob(ctx context.Context, parent featurecontinu
 }
 
 func (p *ParentPort) ValidatePendingJob(ctx context.Context, parent featurecontinuity.ParentBranch, jobID auxiliary.JobID) (featurecontinuity.ParentState, error) {
-	key, err := p.key(parent)
+	key, err := p.captured(ctx, parent)
 	if err != nil {
 		return featurecontinuity.ParentState{}, err
 	}
@@ -160,7 +145,7 @@ func (p *ParentPort) ValidatePendingJob(ctx context.Context, parent featureconti
 }
 
 func (p *ParentPort) CommitCapsuleForJob(ctx context.Context, parent featurecontinuity.ParentBranch, jobID auxiliary.JobID, resultBinding string, revision uint64, capsule []byte, digest [32]byte, watermark string) (featurecontinuity.ParentState, error) {
-	key, err := p.key(parent)
+	key, err := p.captured(ctx, parent)
 	if err != nil {
 		return featurecontinuity.ParentState{}, err
 	}
@@ -175,7 +160,7 @@ func (p *ParentPort) CommitCapsuleForJob(ctx context.Context, parent featurecont
 }
 
 func (p *ParentPort) RecordPreviewIntent(ctx context.Context, parent featurecontinuity.ParentBranch, intent featurecontinuity.PreviewIntent) (featurecontinuity.ParentState, error) {
-	key, err := p.key(parent)
+	key, err := p.captured(ctx, parent)
 	if err != nil {
 		return featurecontinuity.ParentState{}, err
 	}
@@ -187,7 +172,7 @@ func (p *ParentPort) RecordPreviewIntent(ctx context.Context, parent featurecont
 }
 
 func (p *ParentPort) BindPreviewIntent(ctx context.Context, parent featurecontinuity.ParentBranch, intentKey, transactionID string) (featurecontinuity.ParentState, error) {
-	key, err := p.key(parent)
+	key, err := p.captured(ctx, parent)
 	if err != nil {
 		return featurecontinuity.ParentState{}, err
 	}
@@ -199,7 +184,7 @@ func (p *ParentPort) BindPreviewIntent(ctx context.Context, parent featurecontin
 }
 
 func (p *ParentPort) SetPendingInjection(ctx context.Context, parent featurecontinuity.ParentBranch, target featurecontinuity.InjectionTarget) (featurecontinuity.ParentState, error) {
-	key, err := p.key(parent)
+	key, err := p.captured(ctx, parent)
 	if err != nil {
 		return featurecontinuity.ParentState{}, err
 	}
@@ -211,7 +196,7 @@ func (p *ParentPort) SetPendingInjection(ctx context.Context, parent featurecont
 }
 
 func (p *ParentPort) ValidateInjection(ctx context.Context, parent featurecontinuity.ParentBranch, target featurecontinuity.InjectionTarget) (featurecontinuity.ParentState, error) {
-	key, err := p.key(parent)
+	key, err := p.captured(ctx, parent)
 	if err != nil {
 		return featurecontinuity.ParentState{}, err
 	}
@@ -223,7 +208,7 @@ func (p *ParentPort) ValidateInjection(ctx context.Context, parent featurecontin
 }
 
 func (p *ParentPort) CommitReleasedInjection(ctx context.Context, parent featurecontinuity.ParentBranch, watermark featurecontinuity.InjectionWatermark) (featurecontinuity.ParentState, error) {
-	key, err := p.key(parent)
+	key, err := p.captured(ctx, parent)
 	if err != nil {
 		return featurecontinuity.ParentState{}, err
 	}
@@ -234,21 +219,40 @@ func (p *ParentPort) CommitReleasedInjection(ctx context.Context, parent feature
 	return featureParentState(st), nil
 }
 
-func (p *ParentPort) key(parent featurecontinuity.ParentBranch) (state.BranchKey, error) {
+// ForgetIfCurrent executes the scheduler's bounded removal only for this capture.
+func (p *ParentPort) ForgetIfCurrent(ctx context.Context, parent featurecontinuity.ParentBranch, forget func()) {
+	captured, err := p.captured(ctx, parent)
+	if err == nil {
+		_ = p.coordinator.WithCurrentCapture(captured, forget)
+	}
+}
+
+func (p *ParentPort) captured(ctx context.Context, parent featurecontinuity.ParentBranch) (state.CapturedBranch, error) {
 	if p == nil || p.coordinator == nil {
-		return state.BranchKey{}, ErrInvalidCompactionContinuityParentPort
+		return state.CapturedBranch{}, ErrInvalidCompactionContinuityParentPort
 	}
-	binding := strings.TrimSpace(parent.Binding)
-	if binding == "" {
-		return state.BranchKey{}, state.ErrBranchMismatch
+	auth, ok := parent.Authority.(parentAuthority)
+	if !ok || auth.port != p || parent.Binding != auth.Binding() || parent.ALegID != auth.key.ALegID ||
+		auth.principal != parentPrincipal(ctx) {
+		return state.CapturedBranch{}, state.ErrStaleBranchCapture
 	}
-	p.mu.RLock()
-	key, ok := p.keys[binding]
-	p.mu.RUnlock()
-	if !ok || key.Binding() != binding {
-		return state.BranchKey{}, state.ErrBranchMismatch
+	key, _, _, err := trustedParentKey(ctx, compaction.PreservationMeta{
+		SessionID: auth.key.AuthoritativeSessionID, ALegID: auth.key.ALegID,
+	})
+	if err != nil || key.Binding() != auth.Binding() {
+		return state.CapturedBranch{}, state.ErrStaleBranchCapture
 	}
-	return key, nil
+	return auth.captured, nil
+}
+
+func parentPrincipal(ctx context.Context) string {
+	if views, ok := execctx.FromContext(ctx); ok {
+		return trustedPrincipalPartition(views.Scope, views.Principal.ID)
+	}
+	if trustedScope, ok := scope.ScopeFromContext(ctx); ok {
+		return trustedPrincipalPartition(trustedScope, "")
+	}
+	return ""
 }
 
 func featureParentState(st state.BranchState) featurecontinuity.ParentState {

@@ -161,7 +161,7 @@ func selectContracts(paths []string) ([]string, []string) {
 			add("request state/ownership", "TestRequestAttemptStateRatchetsPassOnCurrentCode")
 		}
 		if strings.HasPrefix(name, "internal/standardplugins/") || strings.HasPrefix(name, "internal/pluginreg/") || strings.HasPrefix(name, "internal/infra/runtime") || strings.HasPrefix(name, "internal/stdhttp/") || strings.HasPrefix(name, "cmd/aipstd/") || strings.HasPrefix(name, "pkg/aipruntime/") {
-			add("composition facade", "TestGenerationFacadeShape", "TestFacadeNamedTypesStable", "TestRuntimeBundleFeatureIdentifierBoundary", "TestRecvFacadeRatchet", "TestShrinkage_NetReductionMeetsRequirement115")
+			add("composition facade", "TestGenerationFacadeShape", "TestFacadeNamedTypesStable", "TestRuntimeBundleFeatureIdentifierBoundary", "TestRecvFacadeRatchet", "TestShrinkage_NetReductionMeetsRequirement115", "TestHexagonalMigrationBaselineMatchesGoList")
 		}
 		// Persistence implementations live throughout core and infra; select the
 		// existing catalog scanner conservatively instead of guessing store names.

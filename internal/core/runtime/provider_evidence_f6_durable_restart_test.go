@@ -276,7 +276,9 @@ func TestProviderEvidenceF6DurableRestartTerminalDrain(t *testing.T) {
 
 	stream := &f6CaptureDrainStream{r5cProviderStream: &r5cProviderStream{buffer: buffer}}
 	attempt := newAttemptSession(attemptSessionInput{observationSink: journalstore.NewObservationSink(journal.store)})
-	attempt.drainStreamUsageEvidence(stream)
+	if err := attempt.drainStreamUsageEvidence(stream); err != nil {
+		t.Fatal(err)
+	}
 	expectedPrefix := f6ExpectedPrefix(t, stream.captured, prefixKey)
 	if err := attempt.flushEconomicCheckpoints(ctx, true); err != nil {
 		t.Fatalf("durable checkpoint flush: %v", err)
@@ -326,10 +328,14 @@ func TestProviderEvidenceF6DurableRestartLiveDrain(t *testing.T) {
 	attempt := newAttemptSession(attemptSessionInput{observationSink: journalstore.NewObservationSink(journal.store)})
 
 	buffer.Add(r5bProviderMediaMoneyDraft(prefixKey, 2))
-	attempt.drainStreamUsageEvidence(stream)
+	if err := attempt.drainStreamUsageEvidence(stream); err != nil {
+		t.Fatal(err)
+	}
 
 	buffer.Add(f6RuntimeInvalidDraft(invalidKey, 5))
-	attempt.drainStreamUsageEvidence(stream)
+	if err := attempt.drainStreamUsageEvidence(stream); err != nil {
+		t.Fatal(err)
+	}
 	expectedPrefix := f6ExpectedPrefix(t, stream.captured, prefixKey)
 
 	if err := attempt.flushEconomicCheckpoints(ctx, true); err != nil {

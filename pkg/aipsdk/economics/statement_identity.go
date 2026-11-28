@@ -153,7 +153,7 @@ func (l StatementLine) Identity(statement StatementIdentity) (StatementLineIdent
 		return StatementLineIdentity{}, err
 	}
 	if err := l.Subject.Validate(); err != nil {
-		return StatementLineIdentity{}, fmt.Errorf("%w: line subject: %v", ErrInvalidStatementIdentity, err)
+		return StatementLineIdentity{}, fmt.Errorf("%w: line subject: %w", ErrInvalidStatementIdentity, err)
 	}
 	for name, pair := range map[string][2]string{
 		"store":            {l.Subject.StoreID, statement.StoreID},

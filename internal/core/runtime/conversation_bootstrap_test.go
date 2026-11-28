@@ -9,12 +9,14 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/conversationprojection"
 	"github.com/aiproxer/aiproxer/internal/core/execctx"
 	"github.com/aiproxer/aiproxer/internal/core/extensions"
+	"github.com/aiproxer/aiproxer/internal/core/hooks"
 	"github.com/aiproxer/aiproxer/internal/core/routeoverride"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/infra/conversationview"
 	"github.com/aiproxer/aiproxer/internal/testkit/execviewfixture"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/execview"
+	sdkhooks "github.com/aiproxer/aiproxer/pkg/aipsdk/hooks"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/localturn"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/session"
 	sdktraffic "github.com/aiproxer/aiproxer/pkg/aipsdk/traffic"
@@ -50,13 +52,51 @@ func TestConversationBootstrap_LogicalIntentAllLeaves(t *testing.T) {
 		{"[thinker]be:logical^(other:logical!third:different)", "", true},
 	} {
 		t.Run(tc.selector, func(t *testing.T) {
-			intent, err := e.initialModelIntent(tc.selector)
+			intent, err := e.initialModelIntent(t.Context(), tc.selector)
 			require.NoError(t, err)
 			require.Equal(t, InitialModelIntent{Model: tc.model, Ambiguous: tc.ambiguous}, intent)
 		})
 	}
-	_, err = e.initialModelIntent("bad:")
+	_, err = e.initialModelIntent(t.Context(), "bad:")
 	require.Error(t, err)
+}
+
+func TestConversationBootstrap_ResolvedModelIntentHonorsAuthority(t *testing.T) {
+	t.Parallel()
+	aliases, err := routing.NewAliasResolver([]routing.ModelAliasRule{
+		{Pattern: "^friendly$", Replacement: "be:family/model"},
+		{Pattern: "^be:family/model$", Replacement: "be:replacement"},
+	})
+	require.NoError(t, err)
+	ex := TestExecutor()
+	ex.SelectorAliases = aliases
+	ctx := routing.WithNamedModelPolicy(t.Context(), routing.NamedModelPolicy{
+		Lookup: func(name string) routing.NamedModelMatch {
+			if name == "model" {
+				return routing.NamedModelMatch{BackendID: "be", CanonicalID: "family/model"}
+			}
+			return routing.NamedModelMatch{}
+		},
+		Aliases: aliases,
+	})
+	prefixes := routing.NewPrefixSet([]string{"be"})
+
+	registryRoute := prefixes.ResolveNamedModel(ctx, "model", "")
+	namedCtx := registryRoute.BindRegistryModel(routing.WithRouteOrigin(ctx, registryRoute.Origin))
+	intent, err := ex.initialModelIntent(namedCtx, registryRoute.Selector)
+	require.NoError(t, err)
+	require.Equal(t, InitialModelIntent{Model: "model"}, intent)
+
+	aliasRoute := prefixes.ResolveNamedModel(ctx, "friendly", "")
+	aliasCtx := aliasRoute.BindRegistryModel(routing.WithRouteOrigin(ctx, aliasRoute.Origin))
+	intent, err = ex.initialModelIntent(aliasCtx, aliasRoute.Selector)
+	require.NoError(t, err)
+	require.Equal(t, InitialModelIntent{Model: "family/model"}, intent)
+
+	overrideCtx := routing.WithRouteOrigin(namedCtx, routing.RouteOriginOverride)
+	intent, err = ex.initialModelIntent(overrideCtx, registryRoute.Selector)
+	require.NoError(t, err)
+	require.Equal(t, InitialModelIntent{Model: "replacement"}, intent)
 }
 
 func TestConversationBootstrap_FirstSnapshotAndLazyReuse(t *testing.T) {
@@ -234,7 +274,7 @@ func TestConversationBootstrap_StructuralCauseBoundaries(t *testing.T) {
 			call := recordingCall("be:logical", nil)
 			call.StructuralCause = tc.existing
 			ibt := &identityBoundTurn{aLeg: parent, ingressCall: recordingCall("be:client", nil)}
-			require.NoError(t, ex.selectLocalAndBootstrap(t.Context(), ibt, call))
+			require.NoError(t, ex.selectLocalAndBootstrap(t.Context(), ibt, call, call.Route.Selector))
 			require.Equal(t, tc.want, call.StructuralCause)
 			require.Empty(t, ibt.ingressCall.StructuralCause)
 		})
@@ -253,7 +293,7 @@ func TestConversationBootstrap_StructuralCauseFailurePropagates(t *testing.T) {
 	}
 	call := recordingCall("be:logical", nil)
 	ibt := &identityBoundTurn{aLeg: parent, ingressCall: recordingCall("be:client", nil)}
-	err = ex.selectLocalAndBootstrap(t.Context(), ibt, call)
+	err = ex.selectLocalAndBootstrap(t.Context(), ibt, call, call.Route.Selector)
 	require.ErrorContains(t, err, "storage refused")
 	require.Empty(t, call.StructuralCause)
 }
@@ -286,7 +326,7 @@ func TestConversationBootstrap_FrozenOverrideAndDetachedPrivateOwner(t *testing.
 		require.Equal(t, "override", intent.Model)
 		return "", nil
 	}
-	require.NoError(t, ex.selectLocalAndBootstrap(t.Context(), ibt, ibt.ingressCall))
+	require.NoError(t, ex.selectLocalAndBootstrap(t.Context(), ibt, ibt.ingressCall, ibt.ingressCall.Route.Selector))
 }
 
 func TestConversationBootstrap_FailureBeforeSnapshot(t *testing.T) {
@@ -385,4 +425,48 @@ func TestConversationBootstrap_DetachedMatchAndHandleUsePrivateChildViews(t *tes
 	unchanged, ok := execctx.FromContext(parentCtx)
 	require.True(t, ok)
 	require.Equal(t, parentViews, unchanged)
+}
+
+type modelIntentSubmitHook struct{}
+
+func (modelIntentSubmitHook) ID() string                        { return "model-intent" }
+func (modelIntentSubmitHook) Order() int                        { return 0 }
+func (modelIntentSubmitHook) FailureMode() sdkhooks.FailureMode { return sdkhooks.FailClosed }
+func (modelIntentSubmitHook) Handle(_ context.Context, call *aipapi.Call, _ *sdkhooks.SubmitMeta) (sdkhooks.SubmitDecision, error) {
+	call.Route.Selector = "be:rewrite"
+	return sdkhooks.SubmitDecision{}, nil
+}
+
+func TestConversationBootstrap_SubmitAliasRoute(t *testing.T) {
+	t.Parallel()
+	for _, secure := range []bool{false, true} {
+		t.Run(map[bool]string{false: "detached", true: "secure"}[secure], func(t *testing.T) {
+			t.Parallel()
+			ex, _ := newSecureExecutorForCV(t, &countingReader{}, extensions.SnapshotOptions{})
+			ex.Bus = hooks.New(hooks.Config{SubmitHooks: []sdkhooks.SubmitHook{modelIntentSubmitHook{}}})
+			aliases, err := routing.NewAliasResolver([]routing.ModelAliasRule{
+				{Pattern: "^be:rewrite$", Replacement: "be:effective"},
+			})
+			require.NoError(t, err)
+			ex.SelectorAliases = aliases
+			var got InitialModelIntent
+			ex.ConversationBootstrap = func(_ context.Context, _ string, _ *aipapi.Call, resolve func() (InitialModelIntent, error)) (string, error) {
+				var err error
+				got, err = resolve()
+				return "", err
+			}
+			ctx := withTestPrincipal(t.Context(), "bootstrap-owner")
+			if !secure {
+				ctx = execDetachedCtx(ctx)
+			}
+			route := routing.ResolvedRoute{Selector: "be:family/model", Origin: routing.RouteOriginNamedModel, RegistryModel: "model"}
+			ctx = route.BindRegistryModel(routing.WithRouteOrigin(ctx, route.Origin))
+			call := recordingCall(route.Selector, nil)
+			_, preparedCtx, cleanup, err := ex.prepareRequest(ctx, call)
+			require.NoError(t, err)
+			defer cleanup()
+			require.Equal(t, routing.RouteOriginOverride, routing.RouteOriginFromContext(preparedCtx))
+			require.Equal(t, InitialModelIntent{Model: "effective"}, got)
+		})
+	}
 }

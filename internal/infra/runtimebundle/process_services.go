@@ -49,6 +49,9 @@ func NewProcessServices(ctx context.Context, in ProcessServicesInput) (*ProcessS
 	if in.Cfg == nil {
 		return reject(fmt.Errorf("runtimebundle: nil config"))
 	}
+	if err := in.Cfg.ControlPlane.ValidateAsyncOptionalUsage(); err != nil {
+		return reject(err)
+	}
 	if in.Log == nil {
 		return reject(fmt.Errorf("runtimebundle: nil logger"))
 	}
@@ -59,6 +62,11 @@ func NewProcessServices(ctx context.Context, in ProcessServicesInput) (*ProcessS
 		return reject(fmt.Errorf("runtimebundle: Production.UsageLimits is typed-nil"))
 	}
 	if err := validateRequiredAuthorityEvidenceWiring(in.Cfg, in.Opts.Production.UsageLimits); err != nil {
+		return reject(err)
+	}
+
+	longContext := in.Cfg.Observability.Metrics.LongContext
+	if err := longContext.Validate(); err != nil {
 		return reject(err)
 	}
 
@@ -76,6 +84,8 @@ func NewProcessServices(ctx context.Context, in ProcessServicesInput) (*ProcessS
 		cfg:            in.Cfg,
 		opts:           in.Opts,
 		hostEnv:        in.HostEnv,
+
+		observerPanicReports: new(runtime.ObserverPanicReports),
 	}
 
 	register := func(c func() error) {
@@ -187,6 +197,9 @@ func NewProcessServices(ctx context.Context, in ProcessServicesInput) (*ProcessS
 	}
 
 	ps.Metrics = buildProcessMetricsBundle(in.Cfg, postgresPools.Stats, ps.IngressDefense)
+	if ps.Metrics != nil {
+		ps.Metrics.LongContext = metrics.NewLongContextObserver(ps.Metrics.Registry, longContext.Rules)
+	}
 	// Startup-only registration runs once before publication; a failure
 	// discards this process and reloads reuse ps.Metrics without re-running it.
 	if err := registerStartupMetricsCollectors(in.Opts.Production.RegisterStartupMetrics, ps.Metrics); err != nil {
@@ -205,12 +218,13 @@ func NewProcessServices(ctx context.Context, in ProcessServicesInput) (*ProcessS
 			return fail(err)
 		}
 		ps.Metrics.PromptCacheCollapse = metrics.NewPromptCacheCollapseWithSettings(ps.Metrics.PromptCacheCollapseProm, in.Log, in.Opts.Testing.Clock, metrics.PromptCacheCollapseSettings{
-			MinPromptTokens: compiled.MinPromptTokens(),
-			HealthyRatio:    compiled.HealthyRatio(),
-			ColdRatio:       compiled.ColdRatio(),
-			ConsecutiveCold: compiled.ConsecutiveCold(),
-			MaxTrackedKeys:  compiled.MaxTrackedKeys(),
-			IdleExpiry:      compiled.IdleExpiry(),
+			MinPromptTokens:  compiled.MinPromptTokens(),
+			HealthyRatio:     compiled.HealthyRatio(),
+			ColdRatio:        compiled.ColdRatio(),
+			ConsecutiveCold:  compiled.ConsecutiveCold(),
+			MaxTrackedKeys:   compiled.MaxTrackedKeys(),
+			IdleExpiry:       compiled.IdleExpiry(),
+			EconomicsEnabled: compiled.EconomicsEnabled(),
 		})
 		ps.Metrics.PromptCacheWriteChurn = metrics.NewPromptCacheWriteChurn(ps.Metrics.PromptCacheWriteChurnProm, in.Log, in.Opts.Testing.Clock)
 	}
@@ -314,6 +328,7 @@ func NewProcessServices(ctx context.Context, in ProcessServicesInput) (*ProcessS
 	if ps.StandardFeatures, err = featurehost.NewProcess(parent, featurehost.ProcessInput{
 		Logger:            in.Log,
 		ExtensionState:    ps.ExtensionState,
+		Now:               nowFn,
 		BackgroundAux:     ps.BackgroundAux,
 		ContinuityStore:   ps.Continuity,
 		BunDB:             borrowContinuityDB(ps.Continuity),
@@ -346,6 +361,9 @@ func NewProcessServices(ctx context.Context, in ProcessServicesInput) (*ProcessS
 		ps.TerminalWorkMetrics = twRT.Metrics
 	}
 
+	ps.individualLeaseRecovery = runtime.StartIndividualLeaseRecovery(in.Log)
+	owner.Own(ps.individualLeaseRecovery.Close)
+
 	ps.DecodeAdmission = decodeqos.New(in.Cfg.Server.EffectiveMaxConcurrentDecodes(), in.Cfg.Server.EffectiveMaxInflightDecodeBytes())
 	ps.MeteringQuerier = in.Opts.Production.MeteringQuerier
 
@@ -357,6 +375,12 @@ func NewProcessServices(ctx context.Context, in ProcessServicesInput) (*ProcessS
 	// compilation must remain read-only with respect to the process pool registry.
 	if err := postgresPools.PruneUnclaimed(); err != nil {
 		return fail(fmt.Errorf("runtimebundle: prune unclaimed postgres pools: %w", err))
+	}
+
+	// Start workers only after every other fallible process acquisition. Host
+	// startup rollback reaches the same inverse through ProcessServices.Close.
+	if err := ps.startOptionalUsage(parent); err != nil {
+		return fail(err)
 	}
 
 	// ProcessServices owns the pool registry on every successful return. Close
@@ -429,15 +453,30 @@ func (ps *ProcessServices) DrainObservationProducers(ctx context.Context) error 
 // Close disposes process-owned resources in reverse acquisition order.
 // It is idempotent.
 func (ps *ProcessServices) Close() error {
+	return ps.close(context.Background())
+}
+
+func (ps *ProcessServices) close(ctx context.Context) error {
 	if ps == nil {
 		return nil
 	}
-	// The accepted-producer fence is observed before any closer runs: a
-	// producer that is still appending must not have its store closed
-	// underneath it. A failed drain leaves every closer untouched, so a later
-	// Close retries the same drain.
-	if err := ps.DrainObservationProducers(context.Background()); err != nil {
+	var joinOptionalUsage func() error
+	if r := ps.controlPlane; r != nil && r.optionalUsage != nil {
+		joinOptionalUsage = r.optionalUsage.BeginDrain(ctx)
+	}
+	// A failed drain leaves each dependency open for the next close attempt.
+	if err := ps.DrainObservationProducers(ctx); err != nil {
 		return fmt.Errorf("runtimebundle: drain observation producers: %w", err)
+	}
+	if ps.individualLeaseRecovery != nil {
+		if err := ps.individualLeaseRecovery.Shutdown(ctx); err != nil {
+			return fmt.Errorf("runtimebundle: drain individual lease recovery: %w", err)
+		}
+	}
+	if joinOptionalUsage != nil {
+		if err := joinOptionalUsage(); err != nil {
+			return fmt.Errorf("runtimebundle: drain optional usage: %w", err)
+		}
 	}
 	ps.closeOnce.Do(func() {
 		ps.closeErr = disposeClosers(ps.closers)

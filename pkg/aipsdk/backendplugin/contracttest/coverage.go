@@ -17,6 +17,7 @@ var CurrentConnectorFamilyCoverage = []ConnectorFamilyCoverage{
 	{ModulePath: "connectors/claudeagentacp", Family: "acp-derivative", Subject: "claudeagentacp"},
 	{ModulePath: "connectors/cursorcliacp", Family: "acp-derivative", Subject: "cursorcliacp"},
 	{ModulePath: "connectors/geminicliacp", Family: "acp-derivative", Subject: "geminicliacp"},
+	{ModulePath: "connectors/codebuddycliacp", Family: "acp-derivative", Subject: "codebuddycliacp"},
 	{ModulePath: "connectors/codex", Family: "codex", Subject: "codex"},
 	{ModulePath: "connectors/opencode", Family: "opencode", Subject: "opencode"},
 	{ModulePath: "connectors/ollama", Family: "ollama", Subject: "ollama"},

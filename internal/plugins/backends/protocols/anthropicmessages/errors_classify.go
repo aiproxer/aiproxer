@@ -17,12 +17,13 @@ import (
 const inlineSystemRejectReason = "upstream rejected the mid-history system message"
 
 // classifyInlineSystemReject turns a provider HTTP 400 into a typed client
-// reject when the request projection carried a mid-history system message: the
+// reject for native Anthropic requests carrying a mid-history system message: the
 // model may not accept inline system placement, and the proxy must report that
 // as a client error rather than an opaque 500. Every other error, and every 400
-// for a request without an inline system message, is returned unchanged.
-func classifyInlineSystemReject(err error, p asdk.MessageNewParams) error {
-	if err == nil || !hasInlineSystemMessage(p) {
+// from a compatible endpoint or a request without an inline system message,
+// is returned unchanged.
+func classifyInlineSystemReject(err error, p asdk.MessageNewParams, compatibleSystemPlacement bool) error {
+	if err == nil || compatibleSystemPlacement || !hasInlineSystemMessage(p) {
 		return err
 	}
 	var apiErr *asdk.Error

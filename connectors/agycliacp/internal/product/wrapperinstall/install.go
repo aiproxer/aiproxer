@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -287,8 +288,7 @@ func mkdirAllDurable(path string) error {
 	}
 	// missing is deepest first; walk back up so each parent is flushed after
 	// its own entry has been made durable.
-	for i := len(missing) - 1; i >= 0; i-- {
-		dir := missing[i]
+	for _, dir := range slices.Backward(missing) {
 		if err := dirSync(dir); err != nil {
 			return fmt.Errorf("wrapper install: flush new directory %s: %w", dir, err)
 		}

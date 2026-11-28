@@ -107,5 +107,5 @@ func extraBootstrapValidate(cfg *config.Config) error {
 	if err := standardplugins.ValidateCompatibleManifestOwnership(cfg.Plugins.Backends, nil); err != nil {
 		return fmt.Errorf("runtimebundle: %w", err)
 	}
-	return nil
+	return standardplugins.ValidateCodexCompatDeployment(cfg)
 }

@@ -140,7 +140,7 @@ func (d ProviderDebit) Validate() error {
 		return fmt.Errorf("%w: observed_at and received_at required", ErrInvalidProviderDebit)
 	}
 	if err := d.Component.Validate(); err != nil {
-		return fmt.Errorf("%w: component: %v", ErrInvalidProviderDebit, err)
+		return fmt.Errorf("%w: component: %w", ErrInvalidProviderDebit, err)
 	}
 	if d.Component.Direction != DirectionNone {
 		return fmt.Errorf("%w: component must be nondirectional", ErrInvalidProviderDebit)
@@ -156,7 +156,7 @@ func (d ProviderDebit) Validate() error {
 	}
 	quantity, err := d.Quantity.Normalize()
 	if err != nil {
-		return fmt.Errorf("%w: quantity: %v", ErrInvalidProviderDebit, err)
+		return fmt.Errorf("%w: quantity: %w", ErrInvalidProviderDebit, err)
 	}
 	if strings.HasPrefix(quantity.Coefficient, "-") && d.Semantics != SemanticsCorrection && d.Semantics != SemanticsReplacement {
 		return fmt.Errorf("%w: negative quantity requires correction/replacement semantics", ErrInvalidProviderDebit)
@@ -191,7 +191,7 @@ func (d ProviderDebit) Validate() error {
 	seenRefs := make(map[string]struct{}, len(d.Supersedes))
 	for i, ref := range d.Supersedes {
 		if err := ref.Validate(); err != nil {
-			return fmt.Errorf("%w: supersedes[%d]: %v", ErrInvalidProviderDebit, i, err)
+			return fmt.Errorf("%w: supersedes[%d]: %w", ErrInvalidProviderDebit, i, err)
 		}
 		if ref.StoreID != d.StoreID {
 			return fmt.Errorf("%w: supersession store mismatch", ErrInvalidProviderDebit)
@@ -207,7 +207,7 @@ func (d ProviderDebit) Validate() error {
 	}
 	for i, field := range d.Evidence {
 		if err := field.Validate(); err != nil {
-			return fmt.Errorf("%w: evidence[%d]: %v", ErrInvalidProviderDebit, i, err)
+			return fmt.Errorf("%w: evidence[%d]: %w", ErrInvalidProviderDebit, i, err)
 		}
 	}
 	if payload, err := json.Marshal(providerDebitWire(d)); err != nil {
@@ -255,12 +255,12 @@ func (d ProviderDebit) Canonical() (ProviderDebit, error) {
 	out := d.Clone()
 	component, err := out.Component.Normalize()
 	if err != nil {
-		return ProviderDebit{}, fmt.Errorf("%w: component: %v", ErrInvalidProviderDebit, err)
+		return ProviderDebit{}, fmt.Errorf("%w: component: %w", ErrInvalidProviderDebit, err)
 	}
 	out.Component = component
 	quantity, err := out.Quantity.Normalize()
 	if err != nil {
-		return ProviderDebit{}, fmt.Errorf("%w: quantity: %v", ErrInvalidProviderDebit, err)
+		return ProviderDebit{}, fmt.Errorf("%w: quantity: %w", ErrInvalidProviderDebit, err)
 	}
 	out.Quantity = &quantity
 	out.ResetAt = out.ResetAt.UTC()

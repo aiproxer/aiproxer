@@ -25,6 +25,7 @@ type sharedMutableRuntime struct {
 	ALegLifecycle    *leglifecycle.Coordinator
 	ExtensionState   aipstate.Store
 	affinity         *affinityRegistry
+	nativeHintKey    affinity.NativeHintKey
 	healthState      *policy.CircuitBreakerState
 	underlyingHealth policy.CandidateHealth
 }
@@ -38,6 +39,7 @@ func buildSharedMutableRuntime(cfg *config.Config, nowFn func() time.Time) *shar
 		ALegLifecycle:  leglifecycle.NewCoordinator(leglifecycle.CoordinatorConfig{CancelTimeout: leglifecycle.DefaultCancelTimeout}),
 		ExtensionState: corestate.NewMem(nowFn), affinity: newAffinityRegistry(), healthState: healthState,
 		underlyingHealth: routinghealth.CandidateHealthPolicyFromState(cfg, healthState, nowFn),
+		nativeHintKey:    affinity.NewNativeHintKey(),
 	}
 }
 

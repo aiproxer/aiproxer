@@ -198,26 +198,6 @@ func backendScenarioCall(s semantic.ScenarioDescriptor, inv aipapi.Invocation) a
 	case semantic.FeatureExtensions:
 		call.Extensions = map[string]json.RawMessage{"com.example.custom": json.RawMessage(`{"value":true}`)}
 	}
-	if s.ID == "usage-zero" {
-		zero := 1
-		call.Options.MaxOutputTokens = &zero
-	}
-	if s.ID == "recoverable-error" {
-		call.Options.Temperature = new(float64)
-		*call.Options.Temperature = 0.11
-	}
-	if s.ID == "terminal-error" {
-		call.Options.Temperature = new(float64)
-		*call.Options.Temperature = 0.22
-	}
-	if s.ID == "cancellation" {
-		call.Options.Temperature = new(float64)
-		*call.Options.Temperature = 0.33
-	}
-	if s.ID == "lifecycle-close" || s.ID == "close-idempotent" {
-		call.Options.Temperature = new(float64)
-		*call.Options.Temperature = 0.44
-	}
 	if s.Transport == semantic.TransportStreaming {
 		call.Invocation.TransportMode = aipapi.TransportModeStreaming
 	}

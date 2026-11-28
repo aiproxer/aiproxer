@@ -20,9 +20,7 @@ type Admission interface {
 	Acquire(ctx context.Context, weight int64) (release func(), err error)
 }
 
-// Limiter bounds concurrent frontend protocol decode/materialization and weighted
-// in-flight decode bytes while decode is active. Body ReadAll and JSON preflight
-// run before admission.
+// Limiter bounds concurrent decode work and its shared in-flight byte budget.
 type Limiter struct {
 	maxConcurrent    int
 	maxInflightBytes int64
@@ -115,6 +113,83 @@ func (l *Limiter) Acquire(ctx context.Context, weight int64) (func(), error) {
 	return l.releaseFunc(weight), nil
 }
 
+// ByteLimit is the shared capacity for decode and retained backing.
+func (l *Limiter) ByteLimit() int64 { return l.maxInflightBytes }
+
+// TryRetain reserves backing storage without consuming a decode count.
+func (l *Limiter) TryRetain(ctx context.Context, weight int64) (func(), bool, error) {
+	_, release, ok, err := l.TryRetainUpTo(ctx, weight, weight)
+	return release, ok, err
+}
+
+// TryRetainUpTo reserves available backing capacity up to preferred when at least minimum fits.
+func (l *Limiter) TryRetainUpTo(ctx context.Context, minimum, preferred int64) (int64, func(), bool, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return 0, nil, false, err
+	}
+	if minimum < 0 {
+		return 0, nil, false, ErrInvalidWeight
+	}
+	if minimum > l.maxInflightBytes {
+		return 0, nil, false, ErrOverweight
+	}
+	available := l.maxInflightBytes - l.inflightBytes
+	if available < minimum {
+		return 0, nil, false, nil
+	}
+	weight := min(max(minimum, preferred), available)
+	l.inflightBytes += weight
+	return weight, l.release(weight, 0), true, nil
+}
+
+// ReplayPermit can retire the decode count before the EOF byte reservation.
+// Both charges are still released together when canonical replay is not used.
+type ReplayPermit struct {
+	limiter   *Limiter
+	weight    int64
+	countHeld bool
+}
+
+func (p *ReplayPermit) ReleaseCount() { p.release(false) }
+func (p *ReplayPermit) Release()      { p.release(true) }
+
+func (p *ReplayPermit) release(bytes bool) {
+	l := p.limiter
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if p.countHeld {
+		l.inflightCount--
+		p.countHeld = false
+	}
+	if bytes {
+		l.inflightBytes -= p.weight
+		p.weight = 0
+	}
+	l.cond.Broadcast()
+}
+
+// TryAcquireReplay atomically admits EOF bytes and the decode count.
+func (l *Limiter) TryAcquireReplay(ctx context.Context, weight int64) (*ReplayPermit, bool, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
+	if weight < 0 {
+		return nil, false, ErrInvalidWeight
+	}
+	if weight > l.maxInflightBytes {
+		return nil, false, ErrOverweight
+	}
+	if !l.canAdmitLocked(weight) {
+		return nil, false, nil
+	}
+	l.admitLocked(weight)
+	return &ReplayPermit{limiter: l, weight: weight, countHeld: true}, true, nil
+}
+
 func (l *Limiter) canAdmitLocked(weight int64) bool {
 	if l.inflightCount >= l.maxConcurrent {
 		return false
@@ -135,9 +210,13 @@ func (l *Limiter) admitLocked(weight int64) {
 }
 
 func (l *Limiter) releaseFunc(weight int64) func() {
+	return l.release(weight, 1)
+}
+
+func (l *Limiter) release(weight int64, count int) func() {
 	return sync.OnceFunc(func() {
 		l.mu.Lock()
-		l.inflightCount--
+		l.inflightCount -= count
 		l.inflightBytes -= weight
 		l.cond.Broadcast()
 		l.mu.Unlock()

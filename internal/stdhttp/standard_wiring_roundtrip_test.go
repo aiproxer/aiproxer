@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/aiproxer/aiproxer/internal/core/config"
+	"github.com/aiproxer/aiproxer/internal/core/runtime"
 	refbackend "github.com/aiproxer/aiproxer/internal/refbackend/openairesponses"
 	"github.com/aiproxer/aiproxer/internal/standardplugins"
 	"gopkg.in/yaml.v3"
@@ -56,11 +57,15 @@ models:
 		t.Fatalf("validate: %v", err)
 	}
 
-	_, cand := compileTestCandidate(t, cfg, reg)
-	if len(cand.Executor().Backends) != 1 {
-		t.Fatalf("backends: got %d want 1", len(cand.Executor().Backends))
+	in := compileTestCandidate(t, cfg, reg)
+	executor, ok := in.Core.Executor.(*runtime.Executor)
+	if !ok || executor == nil {
+		t.Fatalf("generation executor = %T", in.Core.Executor)
 	}
-	if _, ok := cand.Executor().Backends["oai-upstream-int"]; !ok {
+	if len(executor.Backends) != 1 {
+		t.Fatalf("backends: got %d want 1", len(executor.Backends))
+	}
+	if _, ok := executor.Backends["oai-upstream-int"]; !ok {
 		t.Fatal("expected backend instance oai-upstream-int")
 	}
 
@@ -73,10 +78,10 @@ models:
 	if err := MountBundledFrontends(MountBundledFrontendsInput{
 		Mux: mux,
 		Frontends: HTTPFrontendInput{
-			Executor:             cand.Executor(),
+			Executor:             executor,
 			DefaultRouteSelector: route,
 			Plugins:              []config.PluginConfig{{ID: "openai-responses", Enabled: true}},
-			RoutePrefixes:        cand.RoutePrefixes(),
+			RoutePrefixes:        in.Frontends.RoutePrefixes,
 			MaxRequestBodyBytes:  0,
 			Registry:             reg,
 		},

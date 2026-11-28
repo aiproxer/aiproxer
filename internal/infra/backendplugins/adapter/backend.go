@@ -32,10 +32,24 @@ type Options struct {
 	Stderr               io.Reader
 	InvalidateGeneration func()
 	Negotiation          backendplugin.Negotiation
+	LocalAgentSession    bool
 	// ConnectorEconomicEvidencePolicy selects the host's reaction to connector
 	// economic evidence it cannot admit. The default preserves the client
 	// session with an explicit, durable degradation.
 	ConnectorEconomicEvidencePolicy execbackend.ConnectorEconomicEvidencePolicy
+}
+
+func supportsReplay(p backendplugin.ResolvedProfile) bool {
+	return p.ReasoningReplaySupported || p.Capabilities.ReasoningReplay
+}
+
+func replaySupportFromProfile(p backendplugin.ResolvedProfile) aipapi.ReasoningReplaySupport {
+	if !supportsReplay(p) {
+		return aipapi.ReasoningReplaySupport{}
+	}
+	return aipapi.ReasoningReplaySupport{
+		Dialects: []aipapi.ReasoningDialect{aipapi.ReasoningDialectOpenAIResponsesItemV1},
+	}
 }
 
 // Build constructs a composition-owned backend from a configured plugin session.
@@ -72,15 +86,32 @@ func Build(session ExecuteSession, profile backendplugin.ResolvedProfile, opt Op
 		be.IgnoresAuthorityMaxOutputTokensClamp = codexclientcompat.IgnoresClampViaCodexUnsupportedGenParams
 	}
 
-	be.ResolveCaps = func(ctx context.Context, call aipapi.Call, cand routing.AttemptCandidate) aipapi.BackendCaps {
-		model := cand.Primary.Model
+	resolveProfile := func(ctx context.Context, cand routing.AttemptCandidate) (backendplugin.ResolvedProfile, error) {
 		var mid *string
-		if model != "" {
+		if model := cand.Primary.Model; model != "" {
 			mid = &model
 		}
-		p, err := session.Resolve(ctx, mid)
+		return session.Resolve(ctx, mid)
+	}
+	replayEnabled := supportsReplay(profile)
+	configuredCaps, configuredDialect := be.Caps, be.DialectSupport
+	be.ResolveSupport = func(ctx context.Context, _ aipapi.Call, cand routing.AttemptCandidate) execbackend.SupportObservation {
+		p, err := resolveProfile(ctx, cand)
 		if err != nil {
-			return be.Caps
+			return execbackend.SupportObservation{Caps: configuredCaps, Dialect: configuredDialect}
+		}
+		support := execbackend.SupportObservation{
+			Caps: capsToAipapi(p.Capabilities), Dialect: backendplugin.DialectSupportToAipapi(p.DialectSupport),
+		}
+		if replayEnabled {
+			support.Replay = replaySupportFromProfile(p)
+		}
+		return support
+	}
+	be.ResolveCaps = func(ctx context.Context, _ aipapi.Call, cand routing.AttemptCandidate) aipapi.BackendCaps {
+		p, err := resolveProfile(ctx, cand)
+		if err != nil {
+			return configuredCaps
 		}
 		return capsToAipapi(p.Capabilities)
 	}
@@ -96,15 +127,10 @@ func Build(session ExecuteSession, profile backendplugin.ResolvedProfile, opt Op
 		}
 		return p.PromptCacheProfile
 	}
-	be.ResolveDialectSupport = func(ctx context.Context, call aipapi.Call, cand routing.AttemptCandidate) aipapi.DialectSupport {
-		model := cand.Primary.Model
-		var mid *string
-		if model != "" {
-			mid = &model
-		}
-		p, err := session.Resolve(ctx, mid)
+	be.ResolveDialectSupport = func(ctx context.Context, _ aipapi.Call, cand routing.AttemptCandidate) aipapi.DialectSupport {
+		p, err := resolveProfile(ctx, cand)
 		if err != nil {
-			return be.DialectSupport
+			return configuredDialect
 		}
 		return backendplugin.DialectSupportToAipapi(p.DialectSupport)
 	}
@@ -122,23 +148,13 @@ func Build(session ExecuteSession, profile backendplugin.ResolvedProfile, opt Op
 	}
 	be.TransportCaps = transportCapsFromProfile(profile, "")
 
-	if profile.ReasoningReplaySupported || profile.Capabilities.ReasoningReplay {
-		be.ResolveReplaySupport = func(ctx context.Context, call aipapi.Call, cand routing.AttemptCandidate) aipapi.ReasoningReplaySupport {
-			model := cand.Primary.Model
-			var mid *string
-			if model != "" {
-				mid = &model
-			}
-			p, err := session.Resolve(ctx, mid)
+	if replayEnabled {
+		be.ResolveReplaySupport = func(ctx context.Context, _ aipapi.Call, cand routing.AttemptCandidate) aipapi.ReasoningReplaySupport {
+			p, err := resolveProfile(ctx, cand)
 			if err != nil {
 				return aipapi.ReasoningReplaySupport{}
 			}
-			if !p.ReasoningReplaySupported && !p.Capabilities.ReasoningReplay {
-				return aipapi.ReasoningReplaySupport{}
-			}
-			return aipapi.ReasoningReplaySupport{
-				Dialects: []aipapi.ReasoningDialect{aipapi.ReasoningDialectOpenAIResponsesItemV1},
-			}
+			return replaySupportFromProfile(p)
 		}
 	}
 
@@ -198,7 +214,9 @@ func Build(session ExecuteSession, profile backendplugin.ResolvedProfile, opt Op
 		return openStream(ctx, session, opt, call, cand)
 	}
 	return processhost.NewBuildResult(be, func() error {
-		return session.Close(context.Background())
+		ctx, cancel := context.WithTimeout(context.Background(), opt.MetadataTimeout)
+		defer cancel()
+		return CloseOwnedSession(ctx, session)
 	})
 }
 

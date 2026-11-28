@@ -15,6 +15,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/conversationprojection"
 	"github.com/aiproxer/aiproxer/internal/core/diag"
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
+	"github.com/aiproxer/aiproxer/internal/core/extensions"
 	"github.com/aiproxer/aiproxer/internal/core/hooks"
 	"github.com/aiproxer/aiproxer/internal/core/largebody"
 	"github.com/aiproxer/aiproxer/internal/core/modelcatalog"
@@ -27,11 +28,13 @@ import (
 	terminalworkapp "github.com/aiproxer/aiproxer/internal/core/terminalwork/app"
 	accountingapp "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/app"
 	"github.com/aiproxer/aiproxer/internal/infra/db"
+	"github.com/aiproxer/aiproxer/internal/infra/metrics"
 	"github.com/aiproxer/aiproxer/internal/infra/runtimehost"
 	"github.com/aiproxer/aiproxer/internal/pluginreg"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/proxymemory"
 	"github.com/aiproxer/aiproxer/internal/standardplugins"
 	"github.com/aiproxer/aiproxer/internal/standardplugins/featurehost"
+	httpcontract "github.com/aiproxer/aiproxer/internal/stdhttp/contract"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
 	aipfeature "github.com/aiproxer/aiproxer/pkg/aipsdk/feature"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
@@ -132,36 +135,76 @@ func NewGenerationBundleWithPublicationForTest(auth []httpauth.Provider, regs []
 	})
 }
 
-func TransferLedgerOwnershipForTest(c *CandidateHTTPCompile) *ResourceLedger {
-	if c == nil || c.assem == nil {
-		return nil
+// CandidateHTTPCompile exposes the assembly for white-box candidate tests.
+type CandidateHTTPCompile = candidateAssembly
+
+func CompileCandidate(ctx context.Context, in GenerationCompileInput) (*CandidateHTTPCompile, error) {
+	ps := in.Process
+	prebuilt := func(opts *BuildOptions) bool {
+		return opts != nil && (!opts.FeaturePlanes.IsZero() || opts.FeatureLifecycles != nil)
 	}
-	return c.assem.transferLedgerOwnership()
+	if prebuilt(in.CandidateOpts) || (ps != nil && prebuilt(ps.opts)) {
+		if ps != nil && !ps.Closed() {
+			candidate := in.Candidate
+			if candidate == nil {
+				candidate = ps.cfg
+			}
+			if err := validateRequiredAuthorityEvidenceWiring(candidate, ps.UsageAuthority); err != nil {
+				return nil, err
+			}
+		}
+		return compileCandidate(ctx, in)
+	}
+	compiled, err := compileGenerationCandidate(ctx, in, false)
+	return compiled.cand, err
+}
+
+func (c *CandidateHTTPCompile) Executor() *runtime.Executor { return c.execution.executor }
+
+func (c *CandidateHTTPCompile) DecodeAdmission() aipsdk.DecodeAdmission {
+	return c.execution.decodeAdmission
+}
+
+func (c *CandidateHTTPCompile) DefaultRouteSelector() string { return c.execution.defaultRoute }
+
+func (c *CandidateHTTPCompile) RoutePrefixes() []string {
+	return append([]string(nil), c.execution.routePrefixes...)
+}
+
+func (c *CandidateHTTPCompile) PluginRegistry() *pluginreg.Registry { return c.process.pluginRegistry }
+
+func (c *CandidateHTTPCompile) RuntimeSnapshot() *extensions.RequestRuntimeSnapshot {
+	return c.security.runtimeSnapshot
+}
+
+func (c *CandidateHTTPCompile) Metrics() *metrics.Bundle { return c.process.metrics }
+
+func (c *CandidateHTTPCompile) Store() b2bua.Store { return c.process.store }
+
+func (c *CandidateHTTPCompile) StandardHTTPInput(cfg *config.Config, regs []aipsdk.Registration, route string) httpcontract.StandardHTTPInput {
+	return buildStandardHTTPInput(context.TODO(), c, cfg, regs, route)
+}
+
+func TransferLedgerOwnershipForTest(c *CandidateHTTPCompile) *ResourceLedger {
+	return c.transferLedgerOwnership()
 }
 
 func NewCandidateAssemblyForTest(ledger *ResourceLedger) *candidateAssembly {
 	return &candidateAssembly{ledger: ledger}
 }
 
-// NewCandidateRuntimeForTest constructs an opaque candidate handle around a ledger.
 func NewCandidateRuntimeForTest(ledger *ResourceLedger) *CandidateHTTPCompile {
-	return &CandidateHTTPCompile{assem: &candidateAssembly{ledger: ledger}}
+	return NewCandidateAssemblyForTest(ledger)
 }
 
-// Ledger exposes the candidate ledger only in test builds.
 func (c *CandidateHTTPCompile) Ledger() *ResourceLedger {
-	if a := c.a(); a != nil {
-		return a.ledger
-	}
-	return nil
-}
-
-func CandidateAssemblyOf(c *CandidateHTTPCompile) *candidateAssembly {
 	if c == nil {
 		return nil
 	}
-	return c.assem
+	return c.ledger
 }
+
+func CandidateAssemblyOf(c *CandidateHTTPCompile) *candidateAssembly { return c }
 
 // CompileCandidateAssembly exposes compileCandidate to runtimebundle_test.
 func CompileCandidateAssembly(ctx context.Context, in GenerationCompileInput) (*candidateAssembly, error) {
@@ -180,6 +223,10 @@ func HostProcess(h *Host) *ProcessServices {
 		return nil
 	}
 	return h.process
+}
+
+func SetHostStartupContextForTest(ctx context.Context, h *Host) {
+	h.process.opts.Startup.StartupContext = ctx
 }
 
 func HostCoordinator(h *Host) *runtimehost.Coordinator {
@@ -555,16 +602,9 @@ func ResolveCandidateConvReaderForTest(ports featurehost.CorePorts, sf *featureh
 	return resolveCandidateConvReader(ports, sf)
 }
 
-func (c *CandidateHTTPCompile) Quiesce(ctx context.Context) error {
-	if a := c.a(); a != nil {
-		return a.Quiesce(ctx)
-	}
-	return nil
-}
-
 func (c *CandidateHTTPCompile) ModelRegistry() *modelregistry.Registry {
-	if a := c.a(); a != nil {
-		return a.models.registry
+	if c != nil {
+		return c.models.registry
 	}
 	return nil
 }

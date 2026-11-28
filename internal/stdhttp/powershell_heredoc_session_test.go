@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -152,15 +154,13 @@ func TestPowerShellHeredocSteering_multiTurnAgentSession(t *testing.T) {
 	}
 	mu.Lock()
 	reqs := make(map[int64][]byte, len(upstream))
-	for n, raw := range upstream {
-		reqs[n] = raw
-	}
+	maps.Copy(reqs, upstream)
 	mu.Unlock()
 	seqs := make([]int64, 0, len(reqs))
 	for n := range reqs {
 		seqs = append(seqs, n)
 	}
-	sort.Slice(seqs, func(i, j int) bool { return seqs[i] < seqs[j] })
+	slices.Sort(seqs)
 	wantSeqs := make([]int64, 0, psUpstreamRequests)
 	for n := int64(1); n <= psUpstreamRequests; n++ {
 		wantSeqs = append(wantSeqs, n)
@@ -376,7 +376,7 @@ func TestPowerShellHeredocSteering_multiTurnAgentSession(t *testing.T) {
 
 	// Proxy log.
 	var tncRecords []map[string]string
-	for _, line := range strings.Split(logs.String(), "\n") {
+	for line := range strings.SplitSeq(logs.String(), "\n") {
 		if strings.Contains(line, "msg=tool_name_correction") {
 			tncRecords = append(tncRecords, psKV(line))
 		}
@@ -842,9 +842,7 @@ func psNormalize(msgs []map[string]any, dropOverlay bool) []map[string]any {
 			continue
 		}
 		copied := make(map[string]any, len(m))
-		for k, v := range m {
-			copied[k] = v
-		}
+		maps.Copy(copied, m)
 		if copied["content"] == nil {
 			copied["content"] = ""
 		}

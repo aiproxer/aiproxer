@@ -460,6 +460,18 @@ func TestCandidateOpenOrdering_transformHooksPostHookCapsPTBThenOpen(t *testing.
 				algLogCallMeta(call)))
 			return caps
 		},
+		ResolveTransportCaps: func(_ context.Context, call aipapi.Call, _ routing.AttemptCandidate) aipapi.BackendTransportCaps {
+			log.add("resolve_transport:" + algLogCallMeta(call))
+			return algStreamingTransport()
+		},
+		ResolveReplaySupport: func(_ context.Context, call aipapi.Call, _ routing.AttemptCandidate) aipapi.ReasoningReplaySupport {
+			log.add("resolve_replay:" + algLogCallMeta(call))
+			return aipapi.ReasoningReplaySupport{}
+		},
+		ResolveDialectSupport: func(_ context.Context, call aipapi.Call, _ routing.AttemptCandidate) aipapi.DialectSupport {
+			log.add("resolve_dialect:" + algLogCallMeta(call))
+			return aipapi.DialectSupport{}
+		},
 		Open: func(_ context.Context, call aipapi.Call, cand routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
 			cloned := aipapi.CloneCall(call)
 			openCall.Store(&cloned)
@@ -526,6 +538,21 @@ func TestCandidateOpenOrdering_transformHooksPostHookCapsPTBThenOpen(t *testing.
 	assert.Less(t, hookedIdx, stageFinalIdx, "StageFinal/Reassert must run after post-hook ResolveCaps; steps=%v", steps)
 	assert.Less(t, stageFinalIdx, clampIdx, "clamp preview must run after StageFinal/Reassert; steps=%v", steps)
 	assert.Less(t, clampIdx, ptbIdx, "clamp preview must run before PTB; steps=%v", steps)
+	var finalReplay, finalDialect int
+	for _, step := range steps[clampIdx+1 : ptbIdx] {
+		switch {
+		case strings.HasPrefix(step, "resolve_replay:"):
+			finalReplay++
+			assert.Contains(t, step, fmt.Sprintf("max_out=%d", algClampTokens))
+		case strings.HasPrefix(step, "resolve_dialect:"):
+			finalDialect++
+			assert.Contains(t, step, fmt.Sprintf("max_out=%d", algClampTokens))
+		case strings.HasPrefix(step, "resolve_caps:"), strings.HasPrefix(step, "resolve_transport:"):
+			t.Errorf("final projection made an extra %q observation", step)
+		}
+	}
+	assert.Equal(t, 1, finalReplay)
+	assert.Equal(t, 1, finalDialect)
 	require.Contains(t, steps[unhookedIdx], "transformed=true", "evaluateCandidate admission must see attempt-transform mutation")
 	require.Contains(t, steps[unhookedIdx], "shape=messages", "pre-adapt ResolveCaps must see legacy message authority")
 	require.Contains(t, steps[hookedIdx], "shape=messages", "post-hook ResolveCaps must still be pre-adapt")

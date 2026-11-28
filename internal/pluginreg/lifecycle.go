@@ -1,6 +1,7 @@
 package pluginreg
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
@@ -10,7 +11,7 @@ import (
 )
 
 // BackendBuildResult is a composition-owned backend construction outcome.
-// Cleanup is optional and owned by runtimebundle assembly, not by core Backend.
+// Assembly owns returned release callbacks even when construction fails.
 type BackendBuildResult struct {
 	Backend execbackend.Backend
 	Cleanup func() error
@@ -20,6 +21,9 @@ type BackendBuildResult struct {
 // instanceID is the configured backend row id (routing/executor key); discovered
 // host-backed factories use it for Activate/Configure. Static factories may ignore it.
 type LifecycleBackendFactory func(instanceID string, n yaml.Node, upstreamHTTP *http.Client, deps BackendFactoryDeps) (BackendBuildResult, error)
+
+// ContextLifecycleBackendFactory receives the lifetime of a single construction.
+type ContextLifecycleBackendFactory func(ctx context.Context, instanceID string, n yaml.Node, upstreamHTTP *http.Client, deps BackendFactoryDeps) (BackendBuildResult, error)
 
 // RegisterLifecycleBackend records a lifecycle-aware builtin backend factory.
 func (r *Registry) RegisterLifecycleBackend(id string, fn LifecycleBackendFactory) error {
@@ -58,7 +62,22 @@ func (r *Registry) RegisterDiscoveredLifecycleBackendWithProfiles(id string, fn 
 	return r.registerLifecycleBackendWithSource(id, fn, profile, execProfile, BackendSourceDiscovered)
 }
 
+// RegisterDiscoveredLifecycleBackendContext records a discovered factory that needs cancellation during activation.
+func (r *Registry) RegisterDiscoveredLifecycleBackendContext(id string, fn ContextLifecycleBackendFactory, profile BackendSecurityProfile, execProfile BackendExecutionProfile) error {
+	return r.registerContextLifecycleBackend(id, fn, profile, execProfile, BackendSourceDiscovered)
+}
+
 func (r *Registry) registerLifecycleBackendWithSource(id string, fn LifecycleBackendFactory, profile BackendSecurityProfile, execProfile BackendExecutionProfile, source BackendRegistrationSource) error {
+	var build ContextLifecycleBackendFactory
+	if fn != nil {
+		build = func(_ context.Context, instanceID string, n yaml.Node, upstream *http.Client, deps BackendFactoryDeps) (BackendBuildResult, error) {
+			return fn(instanceID, n, upstream, deps)
+		}
+	}
+	return r.registerContextLifecycleBackend(id, build, profile, execProfile, source)
+}
+
+func (r *Registry) registerContextLifecycleBackend(id string, fn ContextLifecycleBackendFactory, profile BackendSecurityProfile, execProfile BackendExecutionProfile, source BackendRegistrationSource) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.ensureMaps()
@@ -124,7 +143,7 @@ func (r *Registry) SetBackendReloadPolicy(factoryID string, policy BackendReload
 }
 
 // WrapLifecycleBackend decorates an already-registered lifecycle backend factory before construction.
-func (r *Registry) WrapLifecycleBackend(factoryID string, wrap func(orig LifecycleBackendFactory) LifecycleBackendFactory) error {
+func (r *Registry) WrapLifecycleBackend(factoryID string, wrap func(orig ContextLifecycleBackendFactory) ContextLifecycleBackendFactory) error {
 	if r == nil {
 		return fmt.Errorf("pluginreg: nil registry")
 	}
@@ -159,6 +178,11 @@ func (r *Registry) BuildBackendWithLifecycle(
 	upstreamHTTP *http.Client,
 	deps BackendFactoryDeps,
 ) (BackendBuildResult, error) {
+	return r.BuildBackendWithLifecycleContext(context.Background(), factoryID, instanceID, n, upstreamHTTP, deps)
+}
+
+// BuildBackendWithLifecycleContext bounds construction to the caller's context.
+func (r *Registry) BuildBackendWithLifecycleContext(ctx context.Context, factoryID, instanceID string, n yaml.Node, upstreamHTTP *http.Client, deps BackendFactoryDeps) (BackendBuildResult, error) {
 	factoryID = strings.TrimSpace(factoryID)
 	instanceID = strings.TrimSpace(instanceID)
 	r.mu.RLock()
@@ -169,11 +193,8 @@ func (r *Registry) BuildBackendWithLifecycle(
 		return BackendBuildResult{}, fmt.Errorf("pluginreg: unknown backend plugin %q", factoryID)
 	}
 	if hasLife {
-		return lf(instanceID, n, upstreamHTTP, deps)
+		return lf(ctx, instanceID, n, upstreamHTTP, deps)
 	}
 	be, err := fn(n, upstreamHTTP, deps)
-	if err != nil {
-		return BackendBuildResult{}, err
-	}
-	return BackendBuildResult{Backend: be}, nil
+	return BackendBuildResult{Backend: be}, err
 }

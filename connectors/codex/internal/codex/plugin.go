@@ -302,8 +302,8 @@ func openManaged(ctx context.Context, cfg *Config, store *accountStore, native *
 		}
 		switch resp.StatusCode {
 		case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests:
-			b := readLimitedClose(resp)
-			return nil, resp, upstreamHTTPError(resp.StatusCode, b)
+			readLimitedClose(resp)
+			return nil, resp, upstreamHTTPError(resp.StatusCode)
 		}
 		es, response, err := completeCodexOpenAttempt(attempt, resp, callCfg)
 		return env.wrapNativeUsage(es, err), response, err
@@ -339,10 +339,10 @@ func openHTTP(ctx context.Context, cfg *Config, rt *backendRuntime, native *Nati
 		return nil, err
 	}
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		b := readLimitedClose(resp)
+		readLimitedClose(resp)
 		if strings.TrimSpace(cfg.RefreshToken) == "" {
 			env.releaseVerbosityTurn()
-			return nil, upstreamHTTPError(resp.StatusCode, b)
+			return nil, upstreamHTTPError(resp.StatusCode)
 		}
 		refreshedCfg, refreshErr := refreshOAuthAccessToken(ctx, *cfg, env.client)
 		if refreshErr != nil {

@@ -36,7 +36,7 @@ for file in "${FILES[@]}"; do
       fi
       ;;
     connector-support/acp/**)
-      for connector in acp agycliacp claudeagentacp codex cursorcliacp geminicliacp; do
+      for connector in acp agycliacp claudeagentacp codebuddycliacp codex cursorcliacp geminicliacp; do
         SELECTED["$connector"]=1
       done
       ;;

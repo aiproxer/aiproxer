@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -383,6 +384,35 @@ func (t *turnTerminal) finalizeResponseFinishedAuthority(ctx context.Context, ev
 	}
 	if resOuter.Result.Err != nil {
 		t.abandonDeferredFinalObservation(p, attempt)
+		// The attempt terminal winner failed on a non-money effect after paying
+		// the provider. The attempt failure must not strand the request terminal:
+		// the request owner records an attributable failed closure under its own
+		// bounded terminal effects. It never stages or activates the withheld
+		// publication, never performs customer monetary settlement, and never
+		// claims the outer request for an interleaved thinker (whose request
+		// stays with the executor) or after losing the attempt terminal race
+		// (handled above).
+		if t.isInterleavedThinker() {
+			return preparedUsageEv, preparedOK, resOuter.Result.Err
+		}
+		r := t.claimRequestTerminal(ctx, sdkterminal.CommandPartialError, snapshot, func(cctx context.Context, _ terminal.Outcome) error {
+			// A non-durable-pending attempt failure still owns the admitted
+			// request authority. Reuse the established request-terminal cleanup
+			// seam (settle after output commitment, release otherwise) before the
+			// independent financial handoff. A durable-pending error remains
+			// unresolved for its existing retry owner and is never released here.
+			if !errors.Is(resOuter.Result.Err, terminalworkapp.ErrDurablePending) {
+				t.settleOrReleaseRequestAuthority(cctx, p, request)
+			}
+			handoffErr := t.handoffBillingTurn(cctx, request, sdkterminal.CommandPartialError)
+			return errors.Join(resOuter.Result.Err, handoffErr)
+		})
+		if !r.Won {
+			return preparedUsageEv, preparedOK, errors.Join(resOuter.Result.Err, terminalLossError(r))
+		}
+		if r.Err != nil {
+			return preparedUsageEv, preparedOK, r.Err
+		}
 		return preparedUsageEv, preparedOK, resOuter.Result.Err
 	}
 	// Use the prepared authorityEv for request settlement; if Prepare didn't run (loser), use evidence.Usage
@@ -422,47 +452,70 @@ func (t *turnTerminal) finalizeResponseFinishedAuthority(ctx context.Context, ev
 		}
 	} else {
 		r = t.claimRequestTerminal(ctx, terminalCommand, snapshot, func(cctx context.Context, _ terminal.Outcome) error {
-			var stageErr error
+			var effectErr error
+			// A publication preflight failure or withdrawal stops the release and
+			// customer settlement of that batch, but it must not suppress the
+			// SEPARATE financial seal/handoff of work the provider already
+			// performed. The handoff below runs regardless, and each independent
+			// failure is joined so none is silently discarded.
+			settlementBlocked := false
 			if publishPending {
 				// The winning request owner supplies its OWN existing bounded cleanup
 				// context, so recorder, observer, and PTC publication inherit exactly
 				// the request terminal's budget.
-				stageErr = t.stagePendingAcceptedNormal(cctx, hooks, attempt, p, preparedUsageEv, preparedOK)
-				if stageErr != nil {
-					// A rejected publication preflight stops settlement and handoff: no
-					// customer authority is settled and no billing call is handed off
-					// for a batch that will never be released.
-					return stageErr
-				}
-				// The SAME full expected-publication fence that gated staging and will
-				// gate activation is consulted BEFORE the first not-yet-admitted success
-				// effect. A client cancellation, an authoritative A-leg cause, a closed
-				// publication window, or a replaced origin that wins after the batch was
-				// staged must stop settlement here instead of charging a customer for a
-				// publication that can never be released.
-				if !hooks.pendingPublicationFenceOpen(t) {
+				if stageErr := t.stagePendingAcceptedNormal(cctx, hooks, attempt, p, preparedUsageEv, preparedOK); stageErr != nil {
+					// A rejected publication preflight stops settlement for a batch
+					// that will never be released, never the financial handoff.
+					effectErr = errors.Join(effectErr, stageErr)
+					settlementBlocked = true
+				} else if !hooks.pendingPublicationFenceOpen(t) {
+					// The SAME full expected-publication fence that gated staging and
+					// will gate activation is consulted BEFORE the first
+					// not-yet-admitted success effect. A client cancellation, an
+					// authoritative A-leg cause, a closed publication window, or a
+					// replaced origin that wins after the batch was staged must stop
+					// settlement here instead of charging a customer for a publication
+					// that can never be released.
 					p.abandonOwnedPendingPublication(cctx, hooks.expectedOrigin)
-					return errPendingPublicationWithdrawn
+					effectErr = errors.Join(effectErr, errPendingPublicationWithdrawn)
+					settlementBlocked = true
 				}
 			}
-			customer, _ := p.stagedCustomerUsage()
-			if err := t.settleRequestAuthorityWithCustomerOverride(cctx, authorityEv, customer, request, p); err != nil {
-				return err
-			}
-			if publishPending {
-				// Settlement above is an ALREADY-ADMITTED private effect: it may complete
-				// and is never rejected for existing, because nothing here can undo it.
-				// The next not-yet-admitted effect is the normal-success billing handoff,
-				// so the SAME fence is consulted again immediately before it. A withdrawal
-				// that landed during settlement must therefore be observed here, and only
-				// the owned captured state is disposed, conservatively and exactly once,
-				// through the existing withdrawal cleanup.
-				if !hooks.pendingPublicationFenceOpen(t) {
+			if !settlementBlocked {
+				customer, _ := p.stagedCustomerUsage()
+				if err := t.settleRequestAuthorityWithCustomerOverride(cctx, authorityEv, customer, request, p); err != nil {
+					effectErr = errors.Join(effectErr, err)
+				} else if publishPending && !hooks.pendingPublicationFenceOpen(t) {
+					// Settlement above is an ALREADY-ADMITTED private effect: it may
+					// complete and is never rejected for existing, because nothing here
+					// can undo it. A withdrawal that landed during settlement is still
+					// observed before the publication could ever be released, and only
+					// the owned captured state is disposed, conservatively and exactly
+					// once, through the existing withdrawal cleanup.
 					p.abandonOwnedPendingPublication(cctx, hooks.expectedOrigin)
-					return errPendingPublicationWithdrawn
+					effectErr = errors.Join(effectErr, errPendingPublicationWithdrawn)
 				}
 			}
-			return t.handoffBillingTurn(cctx, request, terminalCommand)
+			// A blocked publication never started the normal customer settlement,
+			// so its admitted non-money request authority still needs the same
+			// established cleanup. Durable-pending work remains unresolved for its
+			// retry owner and is never released here.
+			if settlementBlocked && !errors.Is(effectErr, terminalworkapp.ErrDurablePending) {
+				t.settleOrReleaseRequestAuthority(cctx, p, request)
+			}
+			// The call closure is the separate financial attempt. When a pending
+			// publication was never released, the closure must not claim a completed
+			// turn; the normal command remains for output the client already
+			// received. A handoff failure is joined after every earlier effect so
+			// the pre-send obligation and this retryable closure stay visible.
+			handoffCommand := terminalCommand
+			if publishPending && effectErr != nil {
+				handoffCommand = sdkterminal.CommandPartialError
+			}
+			if handoffErr := t.handoffBillingTurn(cctx, request, handoffCommand); handoffErr != nil {
+				effectErr = errors.Join(effectErr, handoffErr)
+			}
+			return effectErr
 		})
 		if r.Won && r.Err == nil && publishPending {
 			// The private drain becomes deliverable only after the owning effects
@@ -518,9 +571,10 @@ func attemptCleanupTimeout(attempt *attemptSession) time.Duration {
 // request command, and the generic losing GateReplacement effect exception can
 // never publish it twice. The claim must return the EXACT expected candidate: a
 // lost or replaced claim is a real withdrawal and is returned as one, so the caller
-// stops settlement, handoff, and activation instead of failing the terminal
-// truthfully on a publication that will never be released. A foreign candidate is
-// neither staged nor discarded.
+// stops settlement and activation instead of failing the terminal truthfully on a
+// publication that will never be released. The separate financial handoff still
+// runs and reports its own failure. A foreign candidate is neither staged nor
+// discarded.
 func (t *turnTerminal) stagePendingAcceptedNormal(
 	ctx context.Context,
 	hooks finishAuthorityInput,
@@ -539,8 +593,8 @@ func (t *turnTerminal) stagePendingAcceptedNormal(
 	prepared, claimed := p.takePendingPublication()
 	if !claimed || prepared == nil {
 		// The expected publication lost its claim, so the caller must stop
-		// settlement and billing handoff rather than continue for a batch that will
-		// never be released.
+		// settlement for a batch that will never be released. The separate
+		// financial handoff still runs and reports its own failure.
 		return errPendingPublicationWithdrawn
 	}
 	if prepared != expected {
@@ -728,14 +782,47 @@ func applyFrontendIngressInput(holder *checkpoint.RequestHolder, ev aipapi.Event
 	if !ok {
 		return ev
 	}
+	// A layer that already declares explicit presence must also declare the
+	// known ingress input, or downstream egress projection drops the injected
+	// value as absent. A layer without any presence bits stays unmarked: adding
+	// one bit there would convert the whole legacy event into explicit-presence
+	// mode and silently hide every counter the provider reported without a bit
+	// (including the derived total).
 	ev.InputTokens = int(in)
+	if ev.UsagePresence.Any() {
+		ev.UsagePresence.InputTokens = true
+	}
 	if len(ev.UsageScopes) > 0 {
 		scopes := append([]aipapi.ScopedUsageDelta(nil), ev.UsageScopes...)
+		// The ingress count describes the logical request, and the customer-plane
+		// projection adds every retained scope. Exactly one retained scope owns
+		// the count so a multi-scope event reports it once instead of once per
+		// additive scope; the others contribute no input.
+		owner := -1
+		explicit := false
 		for i := range scopes {
-			if scopes[i].Accounting.Plane == aipapi.UsagePlaneClientVisible || scopes[i].Accounting.Plane == "" {
-				scopes[i].InputTokens = int(in)
-				scopes[i].TotalTokens = scopes[i].InputTokens + scopes[i].OutputTokens
+			if scopes[i].Accounting.Plane != aipapi.UsagePlaneClientVisible && scopes[i].Accounting.Plane != "" {
+				continue
 			}
+			if owner < 0 {
+				owner = i
+			}
+			if scopes[i].UsagePresence.Any() {
+				explicit = true
+			}
+		}
+		for i := range scopes {
+			if scopes[i].Accounting.Plane != aipapi.UsagePlaneClientVisible && scopes[i].Accounting.Plane != "" {
+				continue
+			}
+			scopes[i].InputTokens = 0
+			if i == owner {
+				scopes[i].InputTokens = int(in)
+				if explicit {
+					scopes[i].UsagePresence.InputTokens = true
+				}
+			}
+			scopes[i].TotalTokens = scopes[i].InputTokens + scopes[i].OutputTokens
 		}
 		ev.UsageScopes = scopes
 	}

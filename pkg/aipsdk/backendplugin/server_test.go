@@ -24,6 +24,7 @@ type stubService struct {
 	configureDelay time.Duration
 	executeHold    time.Duration
 	closeFails     int
+	providerError  error
 	executeStarted chan struct{}
 	releaseHold    chan struct{}
 }
@@ -56,7 +57,7 @@ func (s *stubService) Configure(ctx context.Context, req backendplugin.Configure
 	}
 	inst := &closeCountingInstance{
 		stubInstance: stubInstance{
-			hold: s.executeHold, id: req.InstanceID,
+			hold: s.executeHold, id: req.InstanceID, providerError: s.providerError,
 			executeStarted: s.executeStarted, releaseHold: s.releaseHold,
 		},
 		remainingFails: &s.closeFails,
@@ -65,6 +66,7 @@ func (s *stubService) Configure(ctx context.Context, req backendplugin.Configure
 }
 
 type stubInstance struct {
+	providerError  error
 	hold           time.Duration
 	id             string
 	executeStarted chan struct{}
@@ -76,7 +78,7 @@ func (i *stubInstance) Resolve(context.Context, *string) (backendplugin.Resolved
 }
 
 func (i *stubInstance) ListModels(context.Context, uint32) (backendplugin.ListModelsResponse, error) {
-	return backendplugin.ListModelsResponse{}, nil
+	return backendplugin.ListModelsResponse{}, i.providerError
 }
 
 func (i *stubInstance) Execute(stream backendplugin.ExecuteStream) error {
@@ -85,6 +87,9 @@ func (i *stubInstance) Execute(stream backendplugin.ExecuteStream) error {
 	}
 	if err := stream.Send(backendplugin.ServerFrame{Kind: backendplugin.ServerFrameAccepted}); err != nil {
 		return err
+	}
+	if i.providerError != nil {
+		return i.providerError
 	}
 	if i.executeStarted != nil {
 		select {
@@ -213,6 +218,56 @@ func TestGRPCServer_NegotiateConfigureExecuteClose(t *testing.T) {
 	if _, err := client.CloseInstance(context.Background(), &backendpluginv1.CloseInstanceRequest{InstanceId: "i1"}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestGRPCServer_ProviderFailuresDoNotTransmitPrivateText(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	client, stop := startBufServer(t, &stubService{
+		providerError: status.Error(codes.ResourceExhausted, "synthetic-private-provider-text"),
+	})
+	t.Cleanup(stop)
+	token := negotiateOK(t, client)
+	_, err := client.Configure(ctx, &backendpluginv1.ConfigureRequest{
+		InstanceId: "i1", FactoryKind: "stub", ConfigYaml: []byte("k: v\n"),
+		NegotiationToken: token,
+		RuntimePolicy:    &backendpluginv1.RuntimePolicy{DisableTransportRetries: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(err error, message string) {
+		t.Helper()
+		got := status.Convert(err)
+		if got.Code() != codes.ResourceExhausted || got.Message() != message {
+			t.Errorf("want ResourceExhausted with the fixed %q message; received code %v and a matching message: %v", message, got.Code(), got.Message() == message)
+		}
+	}
+	_, err = client.ListModels(ctx, &backendpluginv1.ListModelsRequest{InstanceId: "i1"})
+	check(err, "connector list models failed")
+
+	stream, err := client.Execute(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	userText := "hi"
+	if err := stream.Send(&backendpluginv1.ExecuteClientFrame{
+		Kind: backendpluginv1.ClientFrameKind_CLIENT_FRAME_KIND_START, InstanceId: "i1",
+		Invocation: &backendpluginv1.Invocation{
+			RequestId: "r", AttemptId: "a", ALegId: "a", BLegId: "b", CanonicalModelId: "m",
+			Messages: []*backendpluginv1.Message{{Role: backendpluginv1.Role_ROLE_USER, Parts: []*backendpluginv1.Part{
+				{Kind: backendpluginv1.PartKind_PART_KIND_TEXT, Text: &userText},
+			}}},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	frame, err := stream.Recv()
+	if err != nil || frame.GetKind() != backendpluginv1.ServerFrameKind_SERVER_FRAME_KIND_ACCEPTED {
+		t.Fatalf("expected acceptance before failure, got kind %v", frame.GetKind())
+	}
+	_, err = stream.Recv()
+	check(err, "connector execution failed")
 }
 
 func TestGRPCServer_ConfigureRequiresNegotiationToken(t *testing.T) {

@@ -284,8 +284,16 @@ func ResolveAfterIngressTailAnchor(call aipapi.Call, snap Snapshot) (MessageAnch
 // ---------------------------------------------------------------------------
 
 func projectItems(call aipapi.Call, in itemTrajectory, snap Snapshot, carried carriedAnchors) (aipapi.Call, *ProjectionEvidence, error) {
-	exclusion := make(map[MessageIdentity]struct{}, len(snap.NeverBackend))
-	for _, t := range snap.NeverBackend {
+	filtered, count, err := excludeItems(in, snap.NeverBackend)
+	if err != nil {
+		return aipapi.Call{}, nil, err
+	}
+	return renderItems(call, filtered, count, snap, carried, false)
+}
+
+func excludeItems(in itemTrajectory, tags []Tag) (itemTrajectory, int, error) {
+	exclusion := make(map[MessageIdentity]struct{}, len(tags))
+	for _, t := range tags {
 		exclusion[t.Identity] = struct{}{}
 	}
 	// Phase 1: exclusion of complete messages. Identities come from the
@@ -302,7 +310,7 @@ func projectItems(call aipapi.Call, in itemTrajectory, snap Snapshot, carried ca
 		}
 		id, err := in.identity(i)
 		if err != nil {
-			return aipapi.Call{}, nil, fmt.Errorf("%w: invalid message item: %w", ErrProjectionFailed, err)
+			return itemTrajectory{}, 0, fmt.Errorf("%w: invalid message item: %w", ErrProjectionFailed, err)
 		}
 		if _, excluded := exclusion[id]; excluded {
 			filteredCount++
@@ -325,8 +333,10 @@ func projectItems(call aipapi.Call, in itemTrajectory, snap Snapshot, carried ca
 			}
 		}
 	}
-	filtered = filtered.retained(keptRef)
+	return filtered.retained(keptRef), filteredCount, nil
+}
 
+func renderItems(call aipapi.Call, filtered itemTrajectory, filteredCount int, snap Snapshot, carried carriedAnchors, ownTrajectory bool) (aipapi.Call, *ProjectionEvidence, error) {
 	// Phase 3: placements
 	var stable []Overlay
 	var after []Overlay
@@ -463,8 +473,17 @@ func projectItems(call aipapi.Call, in itemTrajectory, snap Snapshot, carried ca
 		}
 	}
 
-	out := aipapi.CloneCall(call)
-	out.Items = final
+	var out aipapi.Call
+	if ownTrajectory {
+		call.Items = final
+		out = cloneProjectionView(call)
+		if len(final) == 0 {
+			out.Items = []aipapi.Item{}
+		}
+	} else {
+		out = aipapi.CloneCall(call)
+		out.Items = final
+	}
 
 	if err := out.Validate(); err != nil {
 		return aipapi.Call{}, nil, fmt.Errorf("%w: %w", ErrProjectionFailed, err)
@@ -526,8 +545,16 @@ func projectItems(call aipapi.Call, in itemTrajectory, snap Snapshot, carried ca
 // ---------------------------------------------------------------------------
 
 func projectLegacy(call aipapi.Call, in legacyTrajectory, snap Snapshot, carried carriedAnchors) (aipapi.Call, *ProjectionEvidence, error) {
-	exclusion := make(map[MessageIdentity]struct{}, len(snap.NeverBackend))
-	for _, t := range snap.NeverBackend {
+	filtered, count, err := excludeLegacy(in, snap.NeverBackend)
+	if err != nil {
+		return aipapi.Call{}, nil, err
+	}
+	return renderLegacy(call, filtered, count, snap, carried, false)
+}
+
+func excludeLegacy(in legacyTrajectory, tags []Tag) (legacyTrajectory, int, error) {
+	exclusion := make(map[MessageIdentity]struct{}, len(tags))
+	for _, t := range tags {
 		exclusion[t.Identity] = struct{}{}
 	}
 	// Exclusion reads the identities derived once by the caller, so the anchor
@@ -537,7 +564,7 @@ func projectLegacy(call aipapi.Call, in legacyTrajectory, snap Snapshot, carried
 	for i := range in.instr.elems {
 		id, err := in.instr.identity(i)
 		if err != nil {
-			return aipapi.Call{}, nil, fmt.Errorf("%w: invalid instruction message: %w", ErrProjectionFailed, err)
+			return legacyTrajectory{}, 0, fmt.Errorf("%w: invalid instruction message: %w", ErrProjectionFailed, err)
 		}
 		if _, excluded := exclusion[id]; excluded {
 			filteredCount++
@@ -549,7 +576,7 @@ func projectLegacy(call aipapi.Call, in legacyTrajectory, snap Snapshot, carried
 	for i := range in.msgs.elems {
 		id, err := in.msgs.identity(i)
 		if err != nil {
-			return aipapi.Call{}, nil, fmt.Errorf("%w: invalid message: %w", ErrProjectionFailed, err)
+			return legacyTrajectory{}, 0, fmt.Errorf("%w: invalid message: %w", ErrProjectionFailed, err)
 		}
 		if _, excluded := exclusion[id]; excluded {
 			filteredCount++
@@ -557,9 +584,11 @@ func projectLegacy(call aipapi.Call, in legacyTrajectory, snap Snapshot, carried
 		}
 		keptMsgs[i] = true
 	}
-	filteredInstr := in.instr.retained(keptInstr)
-	filteredMsgs := in.msgs.retained(keptMsgs)
+	return legacyTrajectory{instr: in.instr.retained(keptInstr), msgs: in.msgs.retained(keptMsgs)}, filteredCount, nil
+}
 
+func renderLegacy(call aipapi.Call, filtered legacyTrajectory, filteredCount int, snap Snapshot, carried carriedAnchors, ownTrajectory bool) (aipapi.Call, *ProjectionEvidence, error) {
+	filteredInstr, filteredMsgs := filtered.instr, filtered.msgs
 	var stable []Overlay
 	var after []Overlay
 	for _, ov := range snap.Steering {
@@ -770,9 +799,17 @@ func projectLegacy(call aipapi.Call, in legacyTrajectory, snap Snapshot, carried
 		}
 	}
 
-	out := aipapi.CloneCall(call)
-	out.Instructions = finalInstr
-	out.Messages = finalMsgs
+	var out aipapi.Call
+	if ownTrajectory {
+		call.Instructions, call.Messages = finalInstr, finalMsgs
+		out = cloneProjectionView(call)
+		out.Instructions = preserveMessagePresence(finalInstr, out.Instructions)
+		out.Messages = preserveMessagePresence(finalMsgs, out.Messages)
+	} else {
+		out = aipapi.CloneCall(call)
+		out.Instructions = finalInstr
+		out.Messages = finalMsgs
+	}
 
 	if err := out.Validate(); err != nil {
 		return aipapi.Call{}, nil, fmt.Errorf("%w: %w", ErrProjectionFailed, err)

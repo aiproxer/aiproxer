@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/authorityattribution"
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/authority"
 )
 
@@ -116,7 +117,6 @@ func (c *RequestCoordinator) Settle(parent context.Context, stack CompensationSt
 	return runStageSettle(parent, requestStageSlotsUnsorted(c.Slots), stack, in, timeout, stageSettleConfig[authority.RequestSettlement, authority.RequestProvider]{
 		observability: StageSettleRecordAllFailures,
 		providerNil:   func(p authority.RequestProvider) bool { return p == nil },
-		skipProvider:  func(id string) bool { return id == "concurrency" },
 		settle:        invokeSettleRequest,
 		validate:      validateSettlement,
 		withHandles: func(in authority.RequestSettlement, handles []string) authority.RequestSettlement {
@@ -128,15 +128,24 @@ func (c *RequestCoordinator) Settle(parent context.Context, stack CompensationSt
 	})
 }
 
+// RenewLease guards descriptor and clock resolution, the provider call, and
+// validation. A recovered panic carries safe diagnostics for the heartbeat.
 func (c *RequestCoordinator) RenewLease(ctx context.Context, in authority.LeaseRenew) (authority.LeaseDecision, error) {
 	if c == nil || c.Concurrency == nil {
 		return authority.LeaseDecision{}, fmt.Errorf("authoritycoord: concurrency provider not configured")
 	}
-	reg, err := c.concurrencyRegistration()
-	if err != nil {
-		return authority.LeaseDecision{}, err
-	}
-	return invokeRenewLease(ctx, c.Concurrency, in, c.nowUTC(), reg)
+	return safety.CallValue(safety.BoundaryWorker, "concurrency_lease_renew", func() (authority.LeaseDecision, error) {
+		reg, err := c.concurrencyRegistration()
+		if err != nil {
+			return authority.LeaseDecision{}, err
+		}
+		now := c.nowUTC()
+		dec, err := c.Concurrency.RenewLease(ctx, in)
+		if err != nil {
+			return dec, err
+		}
+		return dec, validateCoordinatorLeaseRenewal(dec, in, reg, now)
+	})
 }
 
 func (c *RequestCoordinator) concurrencyRegistration() (authority.ProviderDescriptor, error) {
@@ -179,7 +188,52 @@ func (c *RequestCoordinator) ReleaseLease(parent context.Context, leaseID, reque
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), timeout)
 	defer cancel()
-	return c.Concurrency.ReleaseLease(ctx, authority.LeaseRelease{LeaseID: leaseID, RequestID: requestID, Reason: reason})
+	return invokeCompensate(ctx, func(ctx context.Context) error {
+		return c.Concurrency.ReleaseLease(ctx, authority.LeaseRelease{LeaseID: leaseID, RequestID: requestID, Reason: reason})
+	})
+}
+
+// RecoverIndividualLease retries the exact release, or confirms its terminal
+// state with the provider. An absent row or a locally elapsed TTL is not proof.
+func (c *RequestCoordinator) RecoverIndividualLease(parent context.Context, in authority.LeaseRelease) bool {
+	if c == nil || c.Concurrency == nil || in.SetID != "" || in.LeaseID == "" || in.RequestID == "" {
+		return false
+	}
+	timeout := c.CleanupTimeout
+	if timeout <= 0 {
+		timeout = defaultCleanupTimeout
+	}
+	ctx, cancel := context.WithTimeout(parent, timeout)
+	err := invokeCompensate(ctx, func(ctx context.Context) error {
+		return c.Concurrency.ReleaseLease(ctx, in)
+	})
+	cancel()
+	if err == nil {
+		return true
+	}
+	if parent.Err() != nil {
+		return false
+	}
+	ctx, cancel = context.WithTimeout(parent, timeout)
+	defer cancel()
+	var page authority.LeasePage
+	err = invokeCompensate(ctx, func(ctx context.Context) error {
+		var queryErr error
+		page, queryErr = c.Concurrency.QueryLeases(ctx, authority.LeaseQuery{
+			LeaseID: in.LeaseID, RequestID: in.RequestID, Limit: 1,
+		})
+		return queryErr
+	})
+	if err != nil {
+		return false
+	}
+	for _, lease := range page.Leases {
+		if lease.LeaseID == in.LeaseID && lease.RequestID == in.RequestID &&
+			(lease.State == authority.LeaseStateReleased || lease.State == authority.LeaseStateExpired) {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *RequestCoordinator) ReleaseLeaseSet(parent context.Context, setID, leaseID, requestID, reason string) error {
@@ -195,14 +249,18 @@ func (c *RequestCoordinator) ReleaseLeaseSet(parent context.Context, setID, leas
 	return c.Concurrency.ReleaseLease(ctx, authority.LeaseRelease{SetID: setID, LeaseID: leaseID, RequestID: requestID, Reason: reason})
 }
 
-func (c *RequestCoordinator) ReleaseLeases(parent context.Context, leaseIDs []string, requestID, reason string) error {
+func (c *RequestCoordinator) ReleaseLeases(parent context.Context, leaseIDs []string, requestID, reason string) ([]authority.LeaseRelease, error) {
+	var failed []authority.LeaseRelease
 	var first error
 	for _, id := range leaseIDs {
-		if err := c.ReleaseLease(parent, id, requestID, reason); err != nil && first == nil {
-			first = err
+		if err := c.ReleaseLease(parent, id, requestID, reason); err != nil {
+			failed = append(failed, authority.LeaseRelease{LeaseID: id, RequestID: requestID, Reason: reason})
+			if first == nil {
+				first = err
+			}
 		}
 	}
-	return first
+	return failed, first
 }
 
 func (c *RequestCoordinator) Release(ctx context.Context, stack CompensationStack) []CompensateFailed {

@@ -242,6 +242,27 @@ func (g *ExecutableGeneration) PendingProviderIDs() []string {
 	return out
 }
 
+// HasPendingOwnership reports whether WorkID-keyed or provider-level pending
+// terminal work is attached. Such ownership keeps the generation resolvable
+// after its live request bindings drain.
+func (g *ExecutableGeneration) HasPendingOwnership() bool {
+	if g == nil {
+		return false
+	}
+	g.pendingMu.Lock()
+	defer g.pendingMu.Unlock()
+	return len(g.pendingWork) > 0 || len(g.pendingRef) > 0
+}
+
+// needsRetention reports whether outstanding live or pending ownership requires
+// the publisher to keep this generation resolvable by ID.
+func (g *ExecutableGeneration) needsRetention() bool {
+	if g == nil {
+		return false
+	}
+	return g.LiveRefs() > 0 || g.HasPendingOwnership()
+}
+
 // CanRemoveProvider reports whether providerID may be removed from configuration.
 func (g *ExecutableGeneration) CanRemoveProvider(providerID string) bool {
 	if g == nil {

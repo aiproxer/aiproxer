@@ -1,6 +1,9 @@
 package runtime
 
-import "github.com/aiproxer/aiproxer/pkg/aipapi"
+import (
+	"github.com/aiproxer/aiproxer/internal/core/diag"
+	"github.com/aiproxer/aiproxer/pkg/aipapi"
+)
 
 // MetricsSink receives coarse executor-level observations (Prometheus, etc.) when non-nil.
 type MetricsSink interface {
@@ -112,5 +115,16 @@ func (e *Executor) recordBackgroundSponsorshipRefused(reason string) {
 	}
 	if o, ok := e.Metrics.(BackgroundSponsorshipObserver); ok && o != nil {
 		o.OnBackgroundSponsorshipRefused(reason)
+	}
+}
+
+// ObserveProtocolDegradation relays adapter reports to the optional metrics
+// extension when the executor is mounted as an SDK ExecutorView.
+func (e *Executor) ObserveProtocolDegradation(degradation diag.ProtocolDegradation) {
+	if e == nil {
+		return
+	}
+	if observer, ok := e.Metrics.(diag.ProtocolDegradationObserver); ok {
+		observer.ObserveProtocolDegradation(degradation)
 	}
 }

@@ -132,8 +132,11 @@ func TestBuild_modelRegistryFallsBackToCacheWhenEnumerationFails(t *testing.T) {
 }
 
 func TestBuild_modelRegistryColdStartSavesCache(t *testing.T) {
-	t.Parallel()
+	t.Run("success", func(t *testing.T) { testModelRegistryStartupCache(t, false) })
+	t.Run("write-failure", func(t *testing.T) { testModelRegistryStartupCache(t, true) })
+}
 
+func testModelRegistryStartupCache(t *testing.T, failWrite bool) {
 	cachePath := filepath.Join(t.TempDir(), "backend-models.json")
 	provider := &runtimeBundleCountingInventory{models: []modelinventory.Model{{
 		CanonicalID: "openai/gpt-remote",
@@ -162,6 +165,28 @@ func TestBuild_modelRegistryColdStartSavesCache(t *testing.T) {
 
 	if provider.Calls() != 1 {
 		t.Fatalf("provider calls = %d, want 1", provider.Calls())
+	}
+	if _, err := os.Stat(cachePath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unpublished candidate wrote cache: %v", err)
+	}
+	if failWrite {
+		// Replacing an existing directory fails even when running as root.
+		if err := os.Mkdir(cachePath, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := b.Ledger().Publish(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if failWrite {
+		rt := b.ModelRegistryRuntime()
+		if got := rt.Diagnostics().LastCacheErrorCategory; got != modelregistry.RefreshFailureCache {
+			t.Fatalf("cache failure after publication = %q, want cache", got)
+		}
+		if _, ok := rt.Lookup("openai/gpt-remote"); !ok {
+			t.Fatal("cache write failure hid live inventory")
+		}
+		return
 	}
 	saved := readModelRegistryCache(t, cachePath)
 	if len(saved.Models) != 1 || saved.Models[0].CanonicalID != "openai/gpt-remote" {
@@ -338,8 +363,8 @@ func TestBuild_modelRegistryErrorProviderWithCacheDoesNotStartRefreshCloser(t *t
 	_, b := mustProcessAndCandidate(t, cfg, &runtimebundle.BuildOptions{
 		PluginRegistry: reg,
 	})
-	if b.Ledger().Len() != 3 {
-		t.Fatalf("closers = %d, want 1 upstream-idle closer plus ledger-owned keep-warm lifecycle prepare and quiesce entries for disabled model catalog with cached model registry", b.Ledger().Len())
+	if b.Ledger().Len() != 4 {
+		t.Fatalf("ledger entries = %d, want upstream idle cleanup, keep-warm prepare/quiesce, and cache publication only", b.Ledger().Len())
 	}
 	defer closeRuntimeBuilt(t, b)
 	if runtimebundle.CandidateModelRegistryRuntime(b) == nil {

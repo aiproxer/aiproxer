@@ -31,6 +31,11 @@ type EncodeOptions struct {
 	CompletionID             string
 	CreatedAt                int64
 	ExposeAipUsageExtensions bool
+	// KeepLateReasoning sends reasoning that follows visible output on
+	// reasoning_content, where clients group it above that output.
+	KeepLateReasoning bool
+	// OnLateReasoningOmitted reports omitted reasoning once per response.
+	OnLateReasoningOmitted func(ctx context.Context, deltas, bytes int)
 }
 
 type wireChatCompletion struct {
@@ -186,7 +191,7 @@ func WriteNonStreamJSON(ctx context.Context, w http.ResponseWriter, call *aipapi
 	opts = defaultEncodeOptions(call, opts)
 	return writeNonStreamJSONCore(ctx, w, model, opts.CompletionID, opts.CreatedAt, opts.ExposeAipUsageExtensions, func(w http.ResponseWriter) {
 		sessionwire.WriteResponseCarriers(w, call)
-	}, es)
+	}, opts.orderReasoning(es))
 }
 
 // WireWriteNonStreamJSON encodes a completed canonical stream as chat.completion JSON for wire fast-path execution.
@@ -222,7 +227,7 @@ func wireWriteNonStreamJSONWithOptions(ctx context.Context, w http.ResponseWrite
 	}
 	return writeNonStreamJSONCore(ctx, w, model, cid, ts, opts.ExposeAipUsageExtensions, func(w http.ResponseWriter) {
 		rc.WriteSessionHeaders(w)
-	}, es)
+	}, opts.orderReasoning(es))
 }
 
 func writeNonStreamJSONCore(ctx context.Context, w http.ResponseWriter, model string, cid string, ts int64, exposeExt bool, writeCarriers func(w http.ResponseWriter), es aipapi.EventStream) error {
@@ -290,7 +295,7 @@ func WriteStreamSSE(ctx context.Context, w http.ResponseWriter, call *aipapi.Cal
 	opts = defaultEncodeOptions(call, opts)
 	return writeStreamSSECore(ctx, w, model, opts.CompletionID, opts.CreatedAt, opts.ExposeAipUsageExtensions, func(w http.ResponseWriter) {
 		sessionwire.WriteResponseCarriers(w, call)
-	}, es, true)
+	}, opts.orderReasoning(es), true)
 }
 
 // WireWriteStreamSSE emits chat.completion.chunk SSE events incrementally from the canonical stream for wire fast-path execution.
@@ -326,7 +331,7 @@ func wireWriteStreamSSEWithOptions(ctx context.Context, w http.ResponseWriter, r
 	}
 	return writeStreamSSECore(ctx, w, model, cid, ts, opts.ExposeAipUsageExtensions, func(w http.ResponseWriter) {
 		rc.WriteSessionHeaders(w)
-	}, es, false)
+	}, opts.orderReasoning(es), false)
 }
 
 func writeStreamSSECore(ctx context.Context, w http.ResponseWriter, model string, cid string, ts int64, exposeExt bool, writeCarriers func(w http.ResponseWriter), es aipapi.EventStream, closeBeforePump bool) error {

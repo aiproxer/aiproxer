@@ -3,7 +3,6 @@ package preflight
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -80,6 +79,11 @@ type Decision struct {
 	Err                     error
 	Count                   app.CountResult
 	AdjustedMaxOutputTokens *int
+	// CountUnavailable reports that the preflight count itself did not
+	// produce a measured input quantity (unsupported part, wall-clock budget,
+	// disabled checker). Count stays zero, and callers must carry it as
+	// unknown rather than as a measured zero.
+	CountUnavailable bool
 	// RequireMaxOutputEnforcement is set when preflight applied a max-output
 	// clamp that must be enforceable on the selected backend before Open.
 	RequireMaxOutputEnforcement bool
@@ -94,7 +98,7 @@ func NewChecker(counter Counter, cfg Config) *Checker {
 
 func (c *Checker) Check(ctx context.Context, in Input) Decision {
 	if c == nil || !c.cfg.Enabled {
-		return Decision{Allowed: true, Reason: ReasonDisabled}
+		return Decision{Allowed: true, Reason: ReasonDisabled, CountUnavailable: true}
 	}
 	if c.counter == nil {
 		return c.failOrWarn(ReasonCountUnavailable, "token count unavailable: nil counter", nil)
@@ -109,11 +113,11 @@ func (c *Checker) Check(ctx context.Context, in Input) Decision {
 		CallID:  in.CallID,
 		Call:    in.Call,
 	})
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return Decision{Allowed: false, Reason: ReasonCountUnavailable, Err: ctxErr, CountUnavailable: true}
+	}
 	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return Decision{Allowed: false, Reason: ReasonCountUnavailable, Err: err}
-		}
-		return c.failOrWarn(ReasonCountUnavailable, fmt.Sprintf("token count unavailable: %v", err), err)
+		return c.failOrWarn(ReasonCountUnavailable, "token count unavailable", err)
 	}
 	if count.InputTokens < 0 {
 		return c.failOrWarn(ReasonCountUnavailable, fmt.Sprintf("token count invalid: input tokens %d", count.InputTokens), nil)
@@ -157,6 +161,25 @@ func (c *Checker) Check(ctx context.Context, in Input) Decision {
 // Enabled reports whether this preflight checker is non-nil and enabled.
 func (c *Checker) Enabled() bool {
 	return c != nil && c.cfg.Enabled
+}
+
+// MayAdjustOutput reports whether a successful count can apply an output bound.
+func (c *Checker) MayAdjustOutput(requested *int, facts modelcatalog.ModelFacts) bool {
+	if !c.Enabled() {
+		return false
+	}
+	limit := effectiveLimitFact(facts.OutputLimit, c.cfg.MaxOutputTokens)
+	_, decision, _ := c.evaluateOutputLimit(requested, facts.OutputLimit, limit, app.CountResult{})
+	return decision.AdjustedMaxOutputTokens != nil
+}
+
+// Mode reports the configured admission posture: strict refuses when the count
+// cannot be produced, advisory serves with an explicit unknown count.
+func (c *Checker) Mode() Mode {
+	if c == nil {
+		return ModeAdvisory
+	}
+	return c.cfg.Mode
 }
 
 // WireInput supplies bounded wire facts and replay source to CheckWire (Task 10.4).
@@ -370,9 +393,9 @@ func (c *Checker) effectiveUnknownOutputPolicy(modelLimit modelcatalog.LimitFact
 
 func (c *Checker) failOrWarn(reason Reason, warning string, err error) Decision {
 	if c.cfg.Mode == ModeStrict {
-		return Decision{Allowed: false, Reason: reason, Err: err}
+		return Decision{Allowed: false, Reason: reason, Err: err, CountUnavailable: true}
 	}
-	return Decision{Allowed: true, Reason: ReasonAllowed, Warnings: []string{warning}, Err: err}
+	return Decision{Allowed: true, Reason: ReasonAllowed, Warnings: []string{warning}, Err: err, CountUnavailable: true}
 }
 
 func requestedOutputTokens(tokens *int) int {

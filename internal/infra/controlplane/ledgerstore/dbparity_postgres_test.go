@@ -24,6 +24,12 @@ func TestDBParity_PostgresDirect(t *testing.T) {
 		contract.RunSuite(t, pgFactory{dsn: dsn})
 	})
 
+	t.Run("OptionalUsage", func(t *testing.T) {
+		verifyOptionalUsageDurableParity(t, func(t *testing.T) *DurableStore {
+			return newPostgresStoreForTest(t, dsn)
+		})
+	})
+
 	t.Run("MigrationAndSchemaParity", func(t *testing.T) {
 		st := newPostgresStoreForTest(t, dsn)
 		require.NoError(t, dbparity.VerifySchema(ctx, st.db, ControlPlaneLedgerLogicalSchemaSpec()))

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/openresponses"
@@ -115,4 +116,29 @@ func TestMount_PerConfigContinuationStoreIndependentInstances(t *testing.T) {
 	if !strings.Contains(second.Body.String(), "previous_response_not_found") {
 		t.Fatalf("instance B continuation body=%s, want previous_response_not_found", second.Body.String())
 	}
+}
+
+func TestMount_ContinuationClosePanicStaysInGeneration(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		genCtx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		calls := 0
+		err := openresponses.Mount(http.NewServeMux(), aipsdk.FrontendMountOptions{
+			PluginCfg:         mountContinuationNode(t),
+			GenerationContext: genCtx,
+			ContinuationWiring: &aipsdk.ContinuationMountWiring{Close: func() error {
+				calls++
+				panic("continuation close fault")
+			}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cancel()
+		synctest.Wait()
+		if calls != 1 {
+			t.Fatalf("continuation close called %d times, want 1", calls)
+		}
+	})
 }

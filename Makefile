@@ -52,8 +52,15 @@ DOCTOR_POSTGRES ?= 0
 ifeq ($(OS),Windows_NT)
 DEVCHECK := $(GO) run -buildvcs=false ./tools/devcheck
 else
-DEVCHECK := AIP_DEVCHECK_GO="$(GO)" bash scripts/devcheck-run.sh
+DEVCHECK := env AIP_DEVCHECK_GO="$(GO)" bash scripts/devcheck-run.sh
 endif
+
+.PHONY: local-ci
+LOCAL_CI_BASE ?= origin/main
+LOCAL_CI_PLAN ?= 0
+LOCAL_CI_EVIDENCE_PARENT ?=
+local-ci:
+	@bash scripts/local-ci.sh $(if $(filter 1,$(LOCAL_CI_PLAN)),--plan,--run) "$(LOCAL_CI_BASE)" $(if $(filter 1,$(LOCAL_CI_PLAN)),,"$(LOCAL_CI_EVIDENCE_PARENT)")
 dev-setup:
 	bash scripts/dev-setup.sh $(if $(filter 1,$(SETUP_APPLY)),--apply,)
 dev-setup-check:
@@ -179,6 +186,7 @@ help:
 	@echo "  make dev-test-changed [DEV_BASE=origin/main] [DEV_PLAN=1] [DEV_FULL=1] [DEV_FRESH=1] - local affected-package tests; CI remains comprehensive"
 	@echo "  make dev-contract-check [DEV_BASE=<ref>] [DEV_PLAN=1] - selected existing contracts and direct-package lint"
 	@echo "  make dev-delivery-plan [DEV_BASE=<ref>] [DEV_HEAD=<commit>] [DEV_CONSUMER='<consumer>'] - JSON slice metrics, not certification"
+	@echo "  make local-ci [LOCAL_CI_BASE=origin/main] [LOCAL_CI_PLAN=1] - Linux CI diagnostics (maintainer approval required to run)"
 	@echo "  make dev-setup [SETUP_APPLY=1] - plan/apply canonical hooks, host policy, Go guard and ext4 scratch (POSIX)"
 	@echo "  make dev-doctor [MODULE=.] [DOCTOR_POSTGRES=1] - prerequisites, instrumentation, storage, optional SQL readiness and Go/cache diagnostics"
 	@echo "  make dev-test/dev-build/dev-lint [DEV_EVIDENCE=<path>] - additionally record revision, scope, results and per-step logs as a verification manifest"
@@ -227,6 +235,7 @@ help:
 	@echo "  make node-independence - Linux: host build/unit/quality/package/CLI/smoke with every Node entry point masked out"
 	@echo "  make installed-plugin-smoke - one aipstd binary; install release artifacts; same-binary inspect/doctor/invoke"
 	@echo "  make feature-stub-smoke [SCENARIO=tool-name-correction] - spawned-distribution feature smoke against a scripted stub backend"
+	@echo "  make test-stock-sdk-matrix - stock Python and TypeScript SDKs against loopback backends"
 	@echo "  make verify-product  - bounded product smoke: build aipstd once, run every required client journey, print per-journey verdicts"
 	@echo "  make docs-check      - backend-plugin and extension-authoring documentation tests"
 	@echo "  make knowledge-check - steering/ADR hybrid consistency"
@@ -504,6 +513,7 @@ ifeq ($(OS),Windows_NT)
 	@$(WINDOWS_TASK) parity-cli-acp-plugins
 else
 	cd connectors/geminicliacp && GOWORK=off $(GO) test $(GO_TEST_FLAGS) -run 'TestParity_|TestDescribe_' ./...
+	cd connectors/codebuddycliacp && GOWORK=off $(GO) test $(GO_TEST_FLAGS) -run 'TestParity_|TestDescribe_' ./...
 	cd connectors/claudeagentacp && GOWORK=off $(GO) test $(GO_TEST_FLAGS) -run 'TestParity_|TestDescribe_' ./...
 	cd connectors/agycliacp && GOWORK=off $(GO) test $(GO_TEST_FLAGS) -run 'TestParity_|TestDescribe_' ./...
 	cd connectors/cursorcliacp && GOWORK=off $(GO) test $(GO_TEST_FLAGS) -run 'TestParity_|TestDescribe_' ./...
@@ -873,6 +883,11 @@ ifeq ($(OS),Windows_NT)
 else
 	@bash scripts/feature-stub-smoke.sh --config-template "testdata/feature-stub-smoke/$(SCENARIO)/config.yaml.tmpl" --responses "testdata/feature-stub-smoke/$(SCENARIO)/responses" --request "testdata/feature-stub-smoke/$(SCENARIO)/request.json" --frontend-path /v1/chat/completions --backend-requests 2 --assert-file "testdata/feature-stub-smoke/$(SCENARIO)/assertions.txt"
 endif
+
+.PHONY: test-stock-sdk-matrix
+SDK_MATRIX_PYTHON ?= python3
+test-stock-sdk-matrix:
+	@"$(SDK_MATRIX_PYTHON)" -B tools/stock-sdk-matrix/matrix.py
 
 # OpenResponses full-path compliance suite (spec Phase 8, Task 8.5): independent
 # client -> frontend -> core -> OpenResponses backend -> independent provider,

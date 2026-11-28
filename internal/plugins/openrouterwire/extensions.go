@@ -150,7 +150,7 @@ func CaptureExtraBodyFields(body map[string]json.RawMessage, ext map[string]json
 		if captured >= MaxExtraBodyFields {
 			return
 		}
-		if knownKeys[key] {
+		if knownKeys[key] || (knownKeys["metadata"] && strings.EqualFold(key, "metadata")) {
 			continue
 		}
 		if isPassthroughField(key) {

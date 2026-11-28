@@ -290,42 +290,10 @@ func proxyMemoryEffortSupportState(state execbackend.EffortSupportState) int {
 	return 0
 }
 
-// proxyMemoryTargetCapabilities resolves the capabilities the compiled target
-// can serve: the backend's static capabilities with their dynamic resolution,
-// intersected with the model catalog's per-model facts.
-//
-// The resolution mirrors the runtime's own admission path — the same
-// backend-facing candidate, the same call, the same resolvers and the same
-// fallback — so the policy's capability check agrees with the runtime about
-// the target it compiled. The runtime may still change the attempt after the
-// dispatch, so the feature re-asserts the frozen target and the frozen
-// reasoning effort at the provider-open chokepoint, where the runtime's own
-// negotiated downgrade and any request transform are already applied.
-//
-// The reasoning capability is a tri-state fact, and the policy never treats an
-// unproven fact as support (Requirement 1.4; design §2): when the model
-// catalog matched the candidate but its per-model fact does not prove the
-// capability, the policy's projection leaves the capability out, exactly as an
-// explicit denial would. The catalog's own tri-state is unchanged and the
-// runtime's negotiation for ordinary traffic is untouched; only the
-// proxy-memory policy's compiled target is narrowed. A compilation without a
-// matching catalog fact keeps the backend's own boolean capability, which is
-// the only fact the deployment publishes for that target.
+// proxyMemoryTargetCapabilities projects the runtime's capability facts for
+// proxy-memory: a catalog match must positively establish reasoning support.
 func proxyMemoryTargetCapabilities(ctx context.Context, exec *runtime.Executor, candidate routing.AttemptCandidate, call aipapi.Call) aipapi.BackendCaps {
-	wire := routing.BackendFacingCandidate(candidate)
-	base := aipapi.BackendCaps{}
-	switch {
-	case exec.CapsResolver != nil:
-		base = exec.CapsResolver.DescribeCandidate(ctx, wire, call)
-	default:
-		if be, ok := exec.Backends[candidate.Primary.Backend]; ok {
-			base = execbackend.EffectiveCaps(ctx, be, call, wire)
-		}
-	}
-	if exec.CatalogResolver == nil {
-		return base
-	}
-	facts := exec.CatalogResolver.Resolve(ctx, candidate, call, base)
+	facts, base := exec.ResolveCandidateCapabilityFacts(ctx, candidate, call)
 	effective := facts.EffectiveCaps
 	if effective == nil {
 		effective = base

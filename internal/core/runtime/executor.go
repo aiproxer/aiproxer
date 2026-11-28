@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"log/slog"
 	"sync"
 	"sync/atomic"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/execctx"
 	"github.com/aiproxer/aiproxer/internal/core/extensions"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
@@ -141,16 +143,36 @@ func (e *Executor) ExecuteWithReceipt(ctx context.Context, call *aipapi.Call) (_
 	return e.execute(ctx, call)
 }
 
-func (e *Executor) execute(ctx context.Context, call *aipapi.Call) (_ aipapi.EventStream, receipt execctx.ExecutionReceipt, err error) {
+func (e *Executor) execute(ctx context.Context, call *aipapi.Call) (stream aipapi.EventStream, receipt execctx.ExecutionReceipt, err error) {
 	ctx = e.stampSystemPromptLaunchSeq(ctx)
 	prep, prepCtx, cleanup, perr := e.prepareRequest(ctx, call)
 	if perr != nil {
 		return nil, receipt, perr
 	}
+	// Assembly transfers ownership to the stream, not yet to the caller.
 	defer func() {
-		prep.finalize(err)
-		cleanup()
+		if stream == nil {
+			return
+		}
+		if r := recover(); r != nil {
+			defer func() { panic(r) }()
+			cause := safety.Capture(safety.BoundaryWorker, "execute_finalization", r)
+			if closeErr := safety.Call(safety.BoundaryStream, "unreturned_stream_close", func() error {
+				switch owned := stream.(type) {
+				case *retryRecvStream:
+					return closeRetryRecvStream(owned, cause)
+				case *interleavedContinuationStream:
+					return closeInterleavedStream(owned, cause)
+				default:
+					return stream.Close()
+				}
+			}); closeErr != nil {
+				slog.ErrorContext(prepCtx, "unreturned canonical stream close failed", "error", closeErr)
+			}
+		}
 	}()
+	defer cleanup()
+	defer func() { prep.finalize(err) }()
 	// Task 3.3: local-turn success has no B-leg/provider/inference billing.
 	if prep.isLocal && prep.localStream != nil {
 		return prep.localStream, receipt, nil
@@ -166,6 +188,12 @@ func (e *Executor) execute(ctx context.Context, call *aipapi.Call) (_ aipapi.Eve
 		return nil, receipt, err
 	}
 	exposure := e.canonicalExposureAbort(prepCtx, prep)
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			exposure.Abort(prepCtx)
+		}
+	}()
 	// The operation is admitted and the exposure owner is installed: this is
 	// the one pre-open point where the host identity is complete enough to
 	// publish. Pre-admission failures above return an unavailable receipt.
@@ -178,12 +206,19 @@ func (e *Executor) execute(ctx context.Context, call *aipapi.Call) (_ aipapi.Eve
 		}
 		return nil, receipt, err
 	}
+	defer func() {
+		if !handedOff {
+			out.ready.Dispose(prepCtx, err)
+		}
+	}()
 	prep.compactionOpenMeta = e.observeCompactionOpened(prepCtx, prep, out)
-	stream, err := streamAssembler{e}.assemble(prepCtx, prep, plan, out)
+	stream, err = streamAssembler{e}.assemble(prepCtx, prep, plan, out)
 	if err != nil {
 		e.appendPostOpenFallback(prepCtx, prep.billingCallState, prep.identity.aLeg.ALegID, out)
 		exposure.Abort(prepCtx)
 		return nil, receipt, err
 	}
+	e.bindTurnCancellation(prep.turnCancellation, prep.aScope, principalRefFromScope(prep.identity.principal, prep.identity.scope), prep.identity.scope.Origin)
+	handedOff = true
 	return stream, receipt, nil
 }

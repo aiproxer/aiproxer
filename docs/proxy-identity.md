@@ -72,7 +72,7 @@ applicable):
 OpenRouter attribution injection):
 
 - OAuth / Codex: `openai-codex`, `openai-codex-app-server`
-- ACP family: `acp`, `cursorcliacp`, `geminicliacp`, `agycliacp`
+- ACP family: `acp`, `cursorcliacp`, `geminicliacp`, `agycliacp`, `codebuddycliacp`
 - OpenCode: `opencode-go`, `opencode-zen`
 - Local: `ollama`, `ollama-cloud`, `llamacpp`, `lmstudio`, `vllm`, `local-stub`
 - Custom compatible rows: `custom-openai-legacy-compatible`,

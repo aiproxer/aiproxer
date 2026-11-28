@@ -1,9 +1,9 @@
 package keepwarm
 
 import (
+	"bytes"
 	"container/heap"
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
@@ -18,14 +18,13 @@ func (m *Manager) RunDue(ctx context.Context) {
 		ctx = context.Background()
 	}
 	for {
-		job := m.claimDue(ctx, true)
-		if job == nil {
+		var job *renewJob
+		if m.contain(metricSchedulerPanic, operationRunDue, func() { job = m.claimDue(ctx, true) }) != nil || job == nil {
 			return
 		}
 		go func(j *renewJob) {
 			defer m.renewWG.Done()
-			defer m.finishJob()
-			m.execute(ctx, j)
+			m.runRenewalJob(ctx, j)
 		}(job)
 	}
 }
@@ -74,37 +73,98 @@ func (m *Manager) signalWakeLocked() {
 	}
 }
 
+// schedulerLoop owns the generation's dispatch cycle. Each cycle runs inside
+// one panic boundary: the loop's state stays known-clean because every
+// mutation releases m.mu with defer before any user-owned callback runs, so a
+// contained failure only needs a bounded backoff before the next attempt.
+// Without the retry the optional feature would stop renewing silently; without
+// the bound a poison cycle would spin.
 func (m *Manager) schedulerLoop() {
 	defer m.runWG.Done()
+	var backoff time.Duration
 	for {
-		m.dispatchToWorkers()
-		m.mu.Lock()
-		ctx := m.runCtx
-		wake := m.wakeCh
-		due, ok := m.nextWakeLocked()
-		m.mu.Unlock()
+		ctx, wake, delay, hasDue, failure := m.schedulerCycle()
+		if failure != nil {
+			backoff = nextSchedulerBackoff(backoff)
+			if !m.waitBeforeSchedulerRetry(backoff) {
+				return
+			}
+			continue
+		}
+		backoff = 0
 		if ctx == nil {
 			return
 		}
-		var timer *time.Timer
-		var timerC <-chan time.Time
-		if ok {
-			d := max(due.Sub(m.clock.Now()), 0)
-			timer = time.NewTimer(d)
-			timerC = timer.C
-		}
-		select {
-		case <-ctx.Done():
-			if timer != nil {
-				timer.Stop()
-			}
+		if !waitForSchedulerWake(ctx, wake, delay, hasDue) {
 			return
-		case <-wake:
-			if timer != nil {
-				timer.Stop()
-			}
-		case <-timerC:
 		}
+	}
+}
+
+// waitForSchedulerWake waits for the next wake, due time or generation
+// cancellation. The due delay is computed inside the contained cycle, so the
+// injected clock is never read outside a recovery boundary.
+func waitForSchedulerWake(ctx context.Context, wake <-chan struct{}, delay time.Duration, hasDue bool) bool {
+	var timer *time.Timer
+	var timerC <-chan time.Time
+	if hasDue {
+		timer = time.NewTimer(delay)
+		defer timer.Stop()
+		timerC = timer.C
+	}
+	select {
+	case <-ctx.Done():
+	case <-wake:
+	case <-timerC:
+	}
+	return ctx.Err() == nil
+}
+
+// schedulerCycle runs one dispatch-and-plan step inside a single panic
+// boundary and reports what the loop should wait for. claimDue reads the
+// operator clock before it mutates any claim, so the section after admission
+// holds no user-supplied code: a contained panic cannot leave an admitted slot
+// without a job to complete it.
+func (m *Manager) schedulerCycle() (ctx context.Context, wake <-chan struct{}, delay time.Duration, hasDue bool, failure *panicFailure) {
+	failure = m.contain(metricSchedulerPanic, operationSchedulerLoop, func() {
+		m.dispatchToWorkers()
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		ctx = m.runCtx
+		wake = m.wakeCh
+		due, ok := m.nextWakeLocked()
+		if !ok {
+			return
+		}
+		hasDue = true
+		delay = max(due.Sub(m.clock.Now()), 0)
+	})
+	return ctx, wake, delay, hasDue, failure
+}
+
+func nextSchedulerBackoff(current time.Duration) time.Duration {
+	if current <= 0 {
+		return schedulerBackoffFloor
+	}
+	return min(current*2, schedulerBackoffCeiling)
+}
+
+// waitBeforeSchedulerRetry waits out the bounded backoff or the generation's
+// cancellation, whichever comes first.
+func (m *Manager) waitBeforeSchedulerRetry(d time.Duration) bool {
+	m.mu.Lock()
+	ctx := m.runCtx
+	m.mu.Unlock()
+	if ctx == nil {
+		return false
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
 	}
 }
 
@@ -147,11 +207,18 @@ func (m *Manager) workerLoop() {
 			if job == nil {
 				return
 			}
-			m.execute(ctx, job)
-			m.finishJob()
+			m.runRenewalJob(ctx, job)
 		}
 	}
 }
+
+// schedulerBackoffFloor and schedulerBackoffCeiling bound the scheduler's
+// retry after a contained cycle failure. The floor keeps a poison cycle from
+// spinning; the ceiling keeps the optional feature from stalling indefinitely.
+const (
+	schedulerBackoffFloor   = 500 * time.Millisecond
+	schedulerBackoffCeiling = 30 * time.Second
+)
 
 func (m *Manager) finishJob() {
 	m.mu.Lock()
@@ -183,7 +250,7 @@ func (m *Manager) discardStaleHeapEntriesLocked() {
 		epoch := m.epochs[entry.aLegID]
 		if epoch != nil && epoch.revision == entry.epoch {
 			target := epoch.targets[entry.targetKey]
-			if target != nil && target.revision == entry.targetRev && target.dueAt.Equal(entry.due) {
+			if target != nil && target.revision == entry.targetRev && !target.inFlight && target.dueAt.Equal(entry.due) {
 				return
 			}
 		}
@@ -197,6 +264,7 @@ type renewJob struct {
 	key       string
 	targetRev TargetRevision
 	target    *targetState
+	handle    promptcache.Handle
 	operation string
 	ctx       context.Context
 }
@@ -213,6 +281,9 @@ func (m *Manager) claimDue(ctx context.Context, trackRenewWait bool) *renewJob {
 	if m.state != lifecycleRunning {
 		return nil
 	}
+	// The operator clock is read before any claim mutation: a contained panic
+	// in this function therefore cannot leave an admitted slot or an in-flight
+	// target without a job to compensate.
 	now := m.clock.Now()
 	for aLeg, epoch := range m.epochs {
 		// A refresh-cap hit only retires the epoch once no refresh is in flight:
@@ -229,44 +300,34 @@ func (m *Manager) claimDue(ctx context.Context, trackRenewWait bool) *renewJob {
 		if len(m.dueHeap) == 0 || now.Before(m.dueHeap[0].due) {
 			return nil
 		}
-		entry, ok := heap.Pop(&m.dueHeap).(scheduleEntry)
-		if !ok {
-			continue
-		}
+		entry := m.dueHeap[0]
 		epoch := m.epochs[entry.aLegID]
-		if epoch == nil || epoch.revision != entry.epoch {
-			continue
-		}
 		target := epoch.targets[entry.targetKey]
-		if target == nil || target.revision != entry.targetRev || target.inFlight {
-			continue
-		}
 		// Recheck hard and soft budgets immediately before each dispatch, not
 		// only at claimDue entry: a burst of due targets must not exceed the
 		// refresh cap, and the provider-token budget must fit the next call.
-		if epoch.refreshes >= m.cfg.MaxRefreshesPerIdleEpoch {
-			// The popped target is not in flight (checked above); retire just this
-			// target. Any in-flight sibling keeps its context until it finishes.
-			m.removeTargetLocked(epoch, entry.targetKey)
-			m.enqueueReleaseLocked(target.controller, target.observation.Handle)
-			m.deleteEmptyEpochLocked(entry.aLegID, epoch)
-			continue
-		}
-		if m.cfg.MaxProviderTokensPerIdleEpoch != nil && !m.epochsWithinBudgetLocked(epoch, target.estimatedTokens) {
-			m.removeTargetLocked(epoch, entry.targetKey)
-			m.enqueueReleaseLocked(target.controller, target.observation.Handle)
+		var skip bool
+		switch {
+		case epoch.refreshes >= m.cfg.MaxRefreshesPerIdleEpoch:
+			skip = true
+		case !m.epochsWithinBudgetLocked(epoch, target.estimatedTokens):
 			m.metricLocked("budget_exhausted")
-			m.deleteEmptyEpochLocked(entry.aLegID, epoch)
-			continue
-		}
-		if target.observation.Timing.ExpiresAt != nil && !now.Before(*target.observation.Timing.ExpiresAt) {
-			m.removeTargetLocked(epoch, entry.targetKey)
-			m.enqueueReleaseLocked(target.controller, target.observation.Handle)
+			skip = true
+		case target.observation.Timing.ExpiresAt != nil && !now.Before(*target.observation.Timing.ExpiresAt):
 			m.metricLocked("expired")
+			skip = true
+		}
+		if skip {
+			heap.Pop(&m.dueHeap)
+			m.removeTargetLocked(epoch, entry.targetKey)
+			m.enqueueReleaseLocked(target.controller, target.backend, target.observation.Handle)
 			m.deleteEmptyEpochLocked(entry.aLegID, epoch)
 			continue
 		}
+		// A custom parent may panic during cancellation setup. Leave this entry
+		// in the heap until the claim can be committed.
 		ctx2, cancel := context.WithCancel(ctx)
+		heap.Pop(&m.dueHeap)
 		target.cancel = cancel
 		target.inFlight = true
 		m.running++
@@ -284,7 +345,10 @@ func (m *Manager) claimDue(ctx context.Context, trackRenewWait bool) *renewJob {
 		}
 		op := m.nextOperationLocked(epoch.revision, target.sequence)
 		target.operationID = op
-		return &renewJob{aLeg: entry.aLegID, epoch: epoch.revision, key: entry.targetKey, targetRev: target.revision, target: target, operation: op, ctx: ctx2}
+		return &renewJob{
+			aLeg: entry.aLegID, epoch: epoch.revision, key: entry.targetKey, targetRev: target.revision,
+			target: target, handle: target.observation.Handle, operation: op, ctx: ctx2,
+		}
 	}
 }
 
@@ -312,40 +376,133 @@ func (m *Manager) nextOperationLocked(epoch EpochRevision, seq uint64) string {
 	return fmt.Sprintf("keepwarm:%s:%d:%d:%d", m.namespace, epoch, seq, n)
 }
 
-func (m *Manager) execute(parent context.Context, job *renewJob) {
+// runRenewalJob is the one renewal-job chokepoint shared by RunDue and the
+// worker pool. It owns the admission slot, and it contains a panic that escapes
+// the per-callback boundaries: one poison job may therefore neither terminate
+// the process nor leave its claim admitted forever.
+func (m *Manager) runRenewalJob(parent context.Context, job *renewJob) {
+	defer m.finishJob()
+	if failure := m.contain(metricRenewalJobPanic, operationRenewalJob, func() { m.execute(parent, job) }); failure != nil {
+		m.abandonRenewalJob(job)
+	}
+}
+
+// abandonRenewalJob compensates a claim whose completion never ran. It retires
+// the target and releases its in-flight slot and reserved budget exactly once:
+// removeTargetLocked deletes the entry and zeroes the reservation, so a late
+// completion of the same job finds no live target and is classified stale.
+// Committed spend is never refunded, and no provider call is retried.
+//
+// A claim owns a target only while the epoch and the target identity are the
+// ones it was admitted for: a re-armed epoch, a retired target or a completion
+// that already published a newer revision is never disturbed by the abandoning
+// job, so its live handle is not released twice.
+func (m *Manager) abandonRenewalJob(job *renewJob) {
+	if job == nil {
+		return
+	}
 	m.mu.Lock()
+	defer m.mu.Unlock()
+	epoch := m.epochs[job.aLeg]
+	if epoch == nil || epoch.revision != job.epoch {
+		// A foreground turn, session end or quiesce already withdrew the epoch
+		// and released every handle it retained.
+		return
+	}
+	target := epoch.targets[job.key]
+	if target == nil || target != job.target || target.revision != job.targetRev {
+		// The completion already retired the target or published a newer
+		// revision from its response; nothing of this job is outstanding.
+		return
+	}
+	if target.cancel != nil {
+		target.cancel()
+		target.cancel = nil
+	}
+	handle := target.observation.Handle
+	m.removeTargetLocked(epoch, job.key)
+	m.enqueueReleaseLocked(target.controller, target.backend, handle)
+	m.metricLocked("control_error")
+	m.deleteEmptyEpochLocked(job.aLeg, epoch)
+}
+
+func (m *Manager) execute(parent context.Context, job *renewJob) {
 	timeout := m.cfg.RenewTimeout
 	target := job.target
 	callContext := job.ctx
-	m.mu.Unlock()
 	if callContext == nil {
 		callContext = parent
 	}
 	ctx, cancel := context.WithTimeout(callContext, timeout)
 	defer cancel()
-	resp, err := target.controller.Renew(ctx, promptcache.RenewRequest{Handle: append(promptcache.Handle(nil), target.observation.Handle...), OperationID: job.operation})
-	if err == nil {
-		err = resp.Validate()
-	}
-	record := &RenewalRecord{OperationID: job.operation, ALegID: job.aLeg, TargetID: target.observation.TargetID, BackendID: target.backend, ModelID: target.model, Status: resp.Result.Status, Accounting: resp.Accounting, Err: err}
-	m.apply(job, resp, err, record)
+	request := promptcache.RenewRequest{Handle: bytes.Clone(job.handle), OperationID: job.operation}
+	record := RenewalRecord{OperationID: job.operation, ALegID: job.aLeg, TargetID: target.observation.TargetID, BackendID: target.backend, ModelID: target.model}
 	if m.hooks.Accounting != nil {
-		if accountingErr := m.deliverAccounting(parent, timeout, *record); accountingErr != nil {
-			record.Err = errors.Join(record.Err, accountingErr)
-			m.metric("accounting_error")
+		reconciliation := m.reconciliation.Load()
+		if reconciliation != nil && !reconciliation.reserve() {
+			m.abandonRenewalJob(job)
+			m.metric("accounting_capacity")
+			return
 		}
+		defer func() { m.accountRenewal(parent, timeout, record, reconciliation) }()
+	}
+	// Keep the response even if validation panics: it may already own a
+	// replacement handle and carry incurred usage.
+	var resp promptcache.RenewResponse
+	err := guardedCall(operationRenew, func() error {
+		var err error
+		resp, err = target.controller.Renew(ctx, request)
+		if err != nil {
+			return err
+		}
+		return resp.Result.Validate()
+	})
+	record.Status, record.Accounting = resp.Result.Status, resp.Accounting
+	if evidence := record.Accounting; evidence != nil {
+		if invalid := evidence.Validate(); invalid != nil {
+			record.Accounting = nil
+			record.UsageUnknown = true
+			if err == nil {
+				err = invalid
+			}
+		}
+	}
+	record.Err = err
+	if isPanicFailure(err) {
+		record.UsageUnknown = record.Accounting == nil
+		m.metric(metricRenewPanic)
+	}
+	if record.UsageUnknown {
+		m.metric("accounting_usage_unknown")
+	}
+	if failure := m.contain(metricCompletionPanic, operationRenewalCompletion, func() { m.apply(job, resp, err, &record) }); failure != nil {
+		m.abandonRenewalJob(job)
 	}
 }
 
 func (m *Manager) apply(job *renewJob, response promptcache.RenewResponse, err error, record *RenewalRecord) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
+	// The renewal owns a distinct, returned handle until it publishes the
+	// replacement. The original remains owned by the claim (or was already
+	// withdrawn). Dispose of an unadopted replacement while still fenced.
+	var replacement promptcache.Handle
+	if next := response.Result.Observation; next != nil && next.BackendInstanceID == job.target.backend &&
+		next.Handle.Validate(true) == nil && !bytes.Equal(next.Handle, job.handle) {
+		replacement = next.Handle
+		defer func() {
+			if replacement != nil && !m.handleOwnedLocked(handleKey{job.target.backend, string(replacement)}) {
+				m.enqueueReleaseLocked(job.target.controller, job.target.backend, replacement)
+			}
+		}()
+	}
 	epoch := m.epochs[job.aLeg]
 	target := (*targetState)(nil)
 	if epoch != nil {
 		target = epoch.targets[job.key]
 	}
-	if epoch == nil || epoch.revision != job.epoch || target == nil || target.revision != job.targetRev || !target.inFlight {
+	if epoch == nil || epoch.revision != job.epoch || target == nil || target != job.target || target.revision != job.targetRev || !target.inFlight {
 		record.Stale = true
 		m.metricLocked("stale_result")
 		return
@@ -360,8 +517,8 @@ func (m *Manager) apply(job *renewJob, response promptcache.RenewResponse, err e
 			}
 		}
 		actual := target.estimatedTokens
-		if response.Accounting != nil && response.Accounting.TotalTokens != nil && *response.Accounting.TotalTokens >= 0 {
-			actual = *response.Accounting.TotalTokens
+		if record.Accounting != nil && record.Accounting.TotalTokens != nil {
+			actual = *record.Accounting.TotalTokens
 		}
 		epoch.providerSpent += actual
 		target.estimatedTokens = actual
@@ -369,23 +526,23 @@ func (m *Manager) apply(job *renewJob, response promptcache.RenewResponse, err e
 	}
 	if err != nil {
 		m.removeTargetLocked(epoch, job.key)
-		m.enqueueReleaseLocked(target.controller, target.observation.Handle)
+		m.enqueueReleaseLocked(target.controller, target.backend, target.observation.Handle)
 		m.metricLocked("control_error")
 		m.deleteEmptyEpochLocked(job.aLeg, epoch)
 		return
 	}
 	switch response.Result.Status {
-	case promptcache.Renewed, promptcache.StillResident:
-		m.rescheduleRenewedLocked(job, epoch, target, response)
-	case promptcache.ColdRecreated:
-		m.rescheduleColdRecreatedLocked(job, epoch, target, response)
+	case promptcache.Renewed, promptcache.StillResident, promptcache.ColdRecreated:
+		if m.rescheduleLocked(job, epoch, target, response.Result) {
+			replacement = nil
+		}
 	case promptcache.Stale, promptcache.Unsupported, promptcache.ControlFailed:
 		m.removeTargetLocked(epoch, job.key)
-		m.enqueueReleaseLocked(target.controller, target.observation.Handle)
+		m.enqueueReleaseLocked(target.controller, target.backend, target.observation.Handle)
 		m.metricLocked(string(response.Result.Status))
 	default:
 		m.removeTargetLocked(epoch, job.key)
-		m.enqueueReleaseLocked(target.controller, target.observation.Handle)
+		m.enqueueReleaseLocked(target.controller, target.backend, target.observation.Handle)
 		m.metricLocked("control_error")
 	}
 	// A refresh-cap hit retires the epoch only once every already-admitted
@@ -396,56 +553,43 @@ func (m *Manager) apply(job *renewJob, response promptcache.RenewResponse, err e
 	}
 }
 
-func (m *Manager) rescheduleRenewedLocked(job *renewJob, epoch *idleEpoch, target *targetState, response promptcache.RenewResponse) {
-	if response.Result.Observation == nil {
-		m.removeTargetLocked(epoch, job.key)
-		m.enqueueReleaseLocked(target.controller, target.observation.Handle)
-		m.metricLocked("no_schedule")
-		m.deleteEmptyEpochLocked(job.aLeg, epoch)
-		return
+func (m *Manager) rescheduleLocked(job *renewJob, epoch *idleEpoch, target *targetState, result promptcache.RenewResult) bool {
+	cold := result.Status == promptcache.ColdRecreated
+	if cold {
+		epoch.coldRecreates++
 	}
-	next := *response.Result.Observation
-	due, ok, reason := m.scheduleLocked(next, target.backend, target.model, m.clock.Now(), epoch.revision)
-	if !ok {
-		m.removeTargetLocked(epoch, job.key)
-		m.enqueueReleaseLocked(target.controller, target.observation.Handle)
-		m.metricLocked(reason)
-		m.deleteEmptyEpochLocked(job.aLeg, epoch)
-		return
+	next := result.Observation
+	var reason string
+	switch {
+	case cold && (!m.cfg.ContinueAfterColdRecreate || epoch.coldRecreates > m.cfg.MaxColdRecreatesPerIdleEpoch || next == nil):
+		reason = "cold_recreated"
+	case next == nil || next.BackendInstanceID != target.backend:
+		reason = "no_schedule"
+	case m.releasing.matches(target.backend, next.Handle):
+		reason = "handle_releasing"
+	default:
+		due, ok, skip := m.scheduleLocked(*next, target.backend, target.model, m.clock.Now(), epoch.revision)
+		if ok {
+			oldHandle := target.observation.Handle
+			target.observation = *next
+			target.revision++
+			target.dueAt = due
+			heap.Push(&m.dueHeap, scheduleEntry{due: due, sequence: target.sequence, aLegID: job.aLeg, epoch: epoch.revision, targetKey: job.key, targetRev: target.revision})
+			if !bytes.Equal(oldHandle, next.Handle) {
+				m.enqueueReleaseLocked(target.controller, target.backend, oldHandle)
+			}
+			if !cold {
+				m.metricLocked(string(result.Status))
+			}
+			return true
+		}
+		reason = skip
 	}
-	oldHandle := target.observation.Handle
-	target.observation = next
-	target.revision++
-	target.dueAt = due
-	heap.Push(&m.dueHeap, scheduleEntry{due: due, sequence: target.sequence, aLegID: job.aLeg, epoch: epoch.revision, targetKey: job.key, targetRev: target.revision})
-	if string(oldHandle) != string(next.Handle) {
-		m.enqueueReleaseLocked(target.controller, oldHandle)
-	}
-	m.metricLocked(string(response.Result.Status))
-}
-
-func (m *Manager) rescheduleColdRecreatedLocked(job *renewJob, epoch *idleEpoch, target *targetState, response promptcache.RenewResponse) {
-	epoch.coldRecreates++
-	if !m.cfg.ContinueAfterColdRecreate || epoch.coldRecreates > m.cfg.MaxColdRecreatesPerIdleEpoch || response.Result.Observation == nil {
-		m.removeTargetLocked(epoch, job.key)
-		m.enqueueReleaseLocked(target.controller, target.observation.Handle)
-		m.metricLocked("cold_recreated")
-		m.deleteEmptyEpochLocked(job.aLeg, epoch)
-		return
-	}
-	next := *response.Result.Observation
-	due, ok, reason := m.scheduleLocked(next, target.backend, target.model, m.clock.Now(), epoch.revision)
-	if !ok {
-		m.removeTargetLocked(epoch, job.key)
-		m.enqueueReleaseLocked(target.controller, target.observation.Handle)
-		m.metricLocked(reason)
-		m.deleteEmptyEpochLocked(job.aLeg, epoch)
-		return
-	}
-	target.observation = next
-	target.revision++
-	target.dueAt = due
-	heap.Push(&m.dueHeap, scheduleEntry{due: due, sequence: target.sequence, aLegID: job.aLeg, epoch: epoch.revision, targetKey: job.key, targetRev: target.revision})
+	m.removeTargetLocked(epoch, job.key)
+	m.enqueueReleaseLocked(target.controller, target.backend, target.observation.Handle)
+	m.metricLocked(reason)
+	m.deleteEmptyEpochLocked(job.aLeg, epoch)
+	return false
 }
 
 func (m *Manager) deleteEmptyEpochLocked(aLegID string, epoch *idleEpoch) {

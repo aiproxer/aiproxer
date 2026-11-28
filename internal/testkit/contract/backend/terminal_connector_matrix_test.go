@@ -1388,8 +1388,9 @@ var connectorTerminalMatrix = map[string]map[backendTerminalConcern]connectorTer
 		backendConcernUpstreamError: {run: stagedDatabricksUpstreamError},
 		backendConcernUsageReported: {run: stagedDatabricksUsageReported},
 	},
-	"geminicliacp": connectorDeferredRow(),
-	"gitlab-duo":   connectorDeferredRow(),
+	"geminicliacp":    connectorDeferredRow(),
+	"codebuddycliacp": connectorDeferredRow(),
+	"gitlab-duo":      connectorDeferredRow(),
 	"huggingface": {
 		// Staged dual-flavor proof through the real binary against scripted
 		// chat + responses origins (issue #1155 sweep).

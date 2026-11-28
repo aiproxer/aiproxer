@@ -338,6 +338,78 @@ func TestValidate_secureSession_sqliteEmptyTokenKeyRejected(t *testing.T) {
 	}
 }
 
+func TestValidate_secureSession_memoryRetentionLimits(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		mutate  func(*config.SecureSessionConfig)
+		wantErr string
+	}{
+		{
+			name:    "negative session cap",
+			mutate:  func(ss *config.SecureSessionConfig) { ss.MemoryMaxSessions = -1 },
+			wantErr: "memory_max_sessions",
+		},
+		{
+			name:    "negative item cap",
+			mutate:  func(ss *config.SecureSessionConfig) { ss.MemoryMaxItemsPerSession = -1 },
+			wantErr: "memory_max_items_per_session",
+		},
+		{
+			name:    "negative evidence byte cap",
+			mutate:  func(ss *config.SecureSessionConfig) { ss.MemoryMaxEvidenceBytes = -1 },
+			wantErr: "memory_max_evidence_bytes",
+		},
+		{
+			name: "memory limits rejected for sqlite",
+			mutate: func(ss *config.SecureSessionConfig) {
+				ss.Store = "sqlite"
+				ss.SQLitePath = "secure.db"
+				ss.MemoryMaxSessions = 1
+			},
+			wantErr: "memory_max_sessions",
+		},
+		{
+			name: "evidence byte cap rejected for sqlite",
+			mutate: func(ss *config.SecureSessionConfig) {
+				ss.Store = "sqlite"
+				ss.SQLitePath = "secure.db"
+				ss.MemoryMaxEvidenceBytes = 1
+			},
+			wantErr: "memory_max_evidence_bytes",
+		},
+		{
+			name:    "positive memory caps",
+			mutate:  func(ss *config.SecureSessionConfig) { ss.MemoryMaxSessions, ss.MemoryMaxItemsPerSession = 2, 3 },
+			wantErr: "",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := &config.Config{
+				Plugins: secureSessionBaselinePlugins(),
+				SecureSession: config.SecureSessionConfig{
+					Enabled:             config.BoolPtr(true),
+					Store:               "memory",
+					TokenFingerprintKey: strings.Repeat("k", 32),
+				},
+			}
+			tc.mutate(&cfg.SecureSession)
+			err := config.Validate(cfg)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("got %v want error containing %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
 func TestLoadFile_normalizesSecureSessionStoreWhenEnabled(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

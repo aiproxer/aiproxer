@@ -27,26 +27,23 @@ func accessLogMiddleware(cfg *config.Config, log *slog.Logger, next http.Handler
 			}
 		}
 		start := time.Now()
-		rr := &corehttp.ResponseStatusRecorder{ResponseWriter: w}
-		next.ServeHTTP(rr, r)
-		dur := time.Since(start)
-		status := rr.Status
-		if status == 0 {
-			status = http.StatusOK
-		}
-		rg := corehttp.CoarsePathGroup(path)
-		attrs := []slog.Attr{
-			slog.String("method", r.Method),
-			slog.String("route_group", rg),
-			slog.Int("status", status),
-			slog.Int64("duration_ms", dur.Milliseconds()),
-		}
-		if cfg.Logging.AccessLogIncludeRawPath {
-			attrs = append(attrs, slog.String("path", path))
-		}
-		if tid := diag.TraceID(r.Context()); tid != "" {
-			attrs = append(attrs, slog.String("trace_id", tid))
-		}
-		log.LogAttrs(r.Context(), slog.LevelInfo, "http.access", attrs...)
+		corehttp.ObserveResponse(w, r, next, func(status int, aborted bool) {
+			attrs := []slog.Attr{
+				slog.String("method", r.Method),
+				slog.String("route_group", corehttp.CoarsePathGroup(path)),
+				slog.Int("status", status),
+				slog.Int64("duration_ms", time.Since(start).Milliseconds()),
+			}
+			if aborted {
+				attrs = append(attrs, slog.Bool("aborted", true))
+			}
+			if cfg.Logging.AccessLogIncludeRawPath {
+				attrs = append(attrs, slog.String("path", path))
+			}
+			if tid := diag.TraceID(r.Context()); tid != "" {
+				attrs = append(attrs, slog.String("trace_id", tid))
+			}
+			log.LogAttrs(r.Context(), slog.LevelInfo, "http.access", attrs...)
+		})
 	})
 }

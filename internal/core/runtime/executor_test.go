@@ -466,6 +466,60 @@ func TestExecutor_applyNegotiatedDowngradesReasoning(t *testing.T) {
 	}
 }
 
+func TestExecutor_nativeAgentDoesNotReceiveClientToolsOrSystemPrompt(t *testing.T) {
+	st, err := b2bua.NewMemoryStore(b2bua.MemoryStoreOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ex := runtime.TestExecutor()
+	ex.Store = st
+	ex.Bus = hooks.New(hooks.Config{})
+	ex.Rand = routing.NewSeededRng(1)
+	var opened bool
+	workspace := t.TempDir()
+	ex.Backends = map[string]execbackend.Backend{
+		"agent": {
+			Caps:                      aipapi.NewBackendCaps(aipapi.CapabilityStreaming),
+			IgnoreOptionalClientTools: true,
+			OmitClientSystemPrompt:    true,
+			UseContextWorkspace:       true,
+			Open: func(_ context.Context, call aipapi.Call, _ routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
+				opened = true
+				var gotWorkspace string
+				if err := json.Unmarshal(call.Extensions["workspace_path"], &gotWorkspace); err != nil || gotWorkspace != workspace {
+					t.Errorf("backend workspace = %q, %v; want %q", gotWorkspace, err, workspace)
+				}
+				if len(call.Tools) != 0 || call.ToolChoice.Mode != "" || len(call.Instructions) != 0 || len(call.Messages) != 1 || call.Messages[0].Parts[0].Text != "edit the file" {
+					t.Errorf("unexpected native agent call: %+v", call)
+				}
+				return aipapi.NewFixedEventStream([]aipapi.Event{
+					{Kind: aipapi.EventResponseStarted},
+					{Kind: aipapi.EventMessageStarted},
+					{Kind: aipapi.EventTextDelta, Delta: "done"},
+					{Kind: aipapi.EventResponseFinished},
+				}), nil
+			},
+		},
+	}
+	call := &aipapi.Call{
+		Route:        aipapi.RouteIntent{Selector: "agent:m"},
+		Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("client harness prompt\n<cwd>\n" + workspace + "\n</cwd>")}}},
+		Messages:     []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("edit the file")}}},
+		Tools:        []aipapi.ToolDef{{Name: "edit"}},
+		ToolChoice:   aipapi.ToolChoice{Mode: aipapi.ToolChoiceAuto},
+	}
+	stream, err := ex.Execute(t.Context(), call)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := aipapi.Collect(t.Context(), stream); err != nil {
+		t.Fatal(err)
+	}
+	if !opened || len(call.Tools) != 1 || len(call.Instructions) != 1 || call.ToolChoice.Mode != aipapi.ToolChoiceAuto {
+		t.Fatal("only the backend attempt should omit client tools and the client system prompt")
+	}
+}
+
 func TestExecutor_backendOpen_contextCarriesTraceAndALeg(t *testing.T) {
 	t.Parallel()
 	st, err := b2bua.NewMemoryStore(b2bua.MemoryStoreOptions{})

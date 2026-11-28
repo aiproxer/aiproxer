@@ -101,6 +101,7 @@
         "github.com/aiproxer/aiproxer/internal/core/routeoverride",
         "github.com/aiproxer/aiproxer/internal/core/routing",
         "github.com/aiproxer/aiproxer/internal/core/runtime",
+        "github.com/aiproxer/aiproxer/internal/core/safety",
         "github.com/aiproxer/aiproxer/internal/core/securesession/adapters/b2bualineage",
         "github.com/aiproxer/aiproxer/internal/core/securesession/adapters/bunstore",
         "github.com/aiproxer/aiproxer/internal/core/securesession/adapters/aipapidenial",

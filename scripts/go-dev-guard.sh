@@ -227,6 +227,13 @@ fi
 if aip_local_development_host; then
 		index=0
 		case "${1:-}" in -C|--C) index=2 ;; -C=*|--C=*) index=1 ;; esac
+		if [[ $resource_mode == go && -n $declared_toolchain ]]; then
+			case ${resource_args[index]:-} in
+			# testing.T.TempDir also reads GOTMPDIR. Keep ordinary test fixtures on ext4.
+			test) aip_dev_go_tmpdir AIP_TEST_BUILD_TMPDIR ;;
+			build|vet|install) aip_dev_go_tmpdir GOTMPDIR ;;
+			esac
+		fi
 		if [[ $resource_mode == analyzer || ${resource_args[index]:-} =~ ^(build|test|vet|install)$ ]]; then
 			aip_go_cache_run
 		fi

@@ -224,15 +224,14 @@ func runCodexHandshake(ctx context.Context, cli *codexClient, transport acp.Tran
 func checkRPCError(raw []byte, method string) error {
 	var resp struct {
 		Error *struct {
-			Code    int    `json:"code"`
-			Message string `json:"message"`
+			Code int `json:"code"`
 		} `json:"error"`
 	}
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		return fmt.Errorf("%s: decode response: %w", method, err)
 	}
 	if resp.Error != nil {
-		return fmt.Errorf("%s: json-rpc error %d: %s", method, resp.Error.Code, resp.Error.Message)
+		return fmt.Errorf("%s: json-rpc error %d", method, resp.Error.Code)
 	}
 	return nil
 }

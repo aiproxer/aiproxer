@@ -9,8 +9,10 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 	"github.com/aiproxer/aiproxer/internal/infra/backendplugins/adapter"
 	"github.com/aiproxer/aiproxer/internal/infra/backendplugins/catalog"
 	"github.com/aiproxer/aiproxer/internal/infra/backendplugins/discovery"
@@ -147,20 +149,20 @@ func installDiscoveredExportsWithPool(
 
 		export := exp
 		factoryKind := kind
-		var fn pluginreg.LifecycleBackendFactory
+		var fn pluginreg.ContextLifecycleBackendFactory
 		if export.Model == processhost.ProcessModelPerInstance {
 			// Only overlap-safe per-instance factories capture the private pool;
 			// shared-artifact factories retain their existing isolated path.
 			pool := resourcePool
-			fn = func(instanceID string, n yaml.Node, _ *http.Client, _ pluginreg.BackendFactoryDeps) (pluginreg.BackendBuildResult, error) {
-				return buildDiscoveredBackend(host, export, factoryKind, instanceID, n, dial, policy, opt.ConnectorEvidencePolicy, activationSeq, opt.provisioning[instanceID].clone(), pool)
+			fn = func(ctx context.Context, instanceID string, n yaml.Node, _ *http.Client, _ pluginreg.BackendFactoryDeps) (pluginreg.BackendBuildResult, error) {
+				return buildDiscoveredBackend(ctx, host, export, factoryKind, instanceID, n, dial, policy, opt.ConnectorEvidencePolicy, activationSeq, opt.provisioning[instanceID].clone(), pool)
 			}
 		} else {
-			fn = func(instanceID string, n yaml.Node, _ *http.Client, _ pluginreg.BackendFactoryDeps) (pluginreg.BackendBuildResult, error) {
-				return buildDiscoveredBackend(host, export, factoryKind, instanceID, n, dial, policy, opt.ConnectorEvidencePolicy, activationSeq, opt.provisioning[instanceID].clone(), nil)
+			fn = func(ctx context.Context, instanceID string, n yaml.Node, _ *http.Client, _ pluginreg.BackendFactoryDeps) (pluginreg.BackendBuildResult, error) {
+				return buildDiscoveredBackend(ctx, host, export, factoryKind, instanceID, n, dial, policy, opt.ConnectorEvidencePolicy, activationSeq, opt.provisioning[instanceID].clone(), nil)
 			}
 		}
-		if err := reg.RegisterDiscoveredLifecycleBackendWithProfiles(kind, fn, export.Profile, export.ExecProfile); err != nil {
+		if err := reg.RegisterDiscoveredLifecycleBackendContext(kind, fn, export.Profile, export.ExecProfile); err != nil {
 			return err
 		}
 		// Shared-process exclusive kinds cannot overlap candidate/active handles.
@@ -175,6 +177,7 @@ func installDiscoveredExportsWithPool(
 }
 
 func buildDiscoveredBackend(
+	ctx context.Context,
 	host *processhost.Host,
 	export ValidatedExport,
 	factoryKind, instanceID string,
@@ -196,36 +199,25 @@ func buildDiscoveredBackend(
 	}
 	input.Secrets, input.LaunchEnv = frozen.Secrets, frozen.LaunchEnv
 	applyProvisionedCredentialIdentity(&input, export, frozen)
-	if resourcePool == nil {
-		backend, cleanup, err := buildDiscoveredPhysical(context.Background(), host, export, input, dial, activationSeq, func(generation uint64) {
-			_ = host.InvalidateProcessGeneration(generation)
-		})
-		if err != nil {
-			return pluginreg.BackendBuildResult{}, err
+	if resourcePool != nil {
+		identity, shareable, err := physicalIdentity(input)
+		if err == nil && shareable {
+			result, err := resourcePool.Acquire(ctx, identity, func(buildCtx context.Context, incarnation uint64) (execbackend.Backend, func() error, error) {
+				return buildDiscoveredPhysical(buildCtx, host, export, input, dial, activationSeq, func(generation uint64) {
+					resourcePool.Invalidate(identity, incarnation)
+					_ = host.InvalidateProcessGeneration(generation)
+				})
+			})
+			if !errors.Is(err, errBackendResourceExclusive) {
+				return result, err
+			}
 		}
-		return pluginreg.BackendBuildResult{Backend: backend, Cleanup: cleanup}, nil
 	}
 
-	identity, shareable, identityErr := physicalIdentity(input)
-	if identityErr != nil || !shareable {
-		// An incomplete identity is deliberately non-shareable. Preserve the
-		// existing generation-local construction path rather than turning an
-		// optimization eligibility failure into a new runtime error.
-		backend, cleanup, err := buildDiscoveredPhysical(context.Background(), host, export, input, dial, activationSeq, func(generation uint64) {
-			_ = host.InvalidateProcessGeneration(generation)
-		})
-		if err != nil {
-			return pluginreg.BackendBuildResult{}, err
-		}
-		return pluginreg.BackendBuildResult{Backend: backend, Cleanup: cleanup}, nil
-	}
-
-	return resourcePool.Acquire(context.Background(), identity, func(buildCtx context.Context, incarnation uint64) (execbackend.Backend, func() error, error) {
-		return buildDiscoveredPhysical(buildCtx, host, export, input, dial, activationSeq, func(generation uint64) {
-			resourcePool.Invalidate(identity, incarnation)
-			_ = host.InvalidateProcessGeneration(generation)
-		})
+	backend, cleanup, err := buildDiscoveredPhysical(ctx, host, export, input, dial, activationSeq, func(generation uint64) {
+		_ = host.InvalidateProcessGeneration(generation)
 	})
+	return pluginreg.BackendBuildResult{Backend: backend, Cleanup: cleanup}, err
 }
 
 // applyProvisionedCredentialIdentity binds the admitted credential
@@ -279,8 +271,7 @@ func prepareDiscoveredPhysicalInput(
 }
 
 // buildDiscoveredPhysical performs one new host activation and adapter build.
-// The caller supplies the context so pooled construction is owned by the pool,
-// while the public isolated path retains its existing background lifetime.
+// The pool owns a pooled physical build; otherwise the candidate owns it.
 func buildDiscoveredPhysical(
 	ctx context.Context,
 	host *processhost.Host,
@@ -289,7 +280,7 @@ func buildDiscoveredPhysical(
 	dial DialSessionFunc,
 	activationSeq *atomic.Uint64,
 	invalidateGeneration func(uint64),
-) (execbackend.Backend, func() error, error) {
+) (_ execbackend.Backend, _ func() error, err error) {
 	// Per-instance overlap across generations must not collide on Host's
 	// InstanceID map: mint a unique activation handle while dialing with the
 	// logical configured instance id.
@@ -334,19 +325,42 @@ func buildDiscoveredPhysical(
 		},
 	})
 	if err != nil {
-		disposeRejectedSession(session)
-		return execbackend.Backend{}, nil, fmt.Errorf("runtimebundle: discovered backend %q instance %q: activate: %w", input.FactoryKind, input.InstanceID, err)
+		return execbackend.Backend{}, nil, fmt.Errorf("runtimebundle: discovered backend %q instance %q: activate: %w",
+			input.FactoryKind, input.InstanceID, errors.Join(err, disposeRejectedSession(session)))
 	}
+
+	var br *processhost.BuildResult
+	cleanup := func() error {
+		var err error
+		if br != nil {
+			err = safety.Call(safety.BoundaryBackend, "close_discovered_adapter", br.Cleanup)
+		} else if session != nil {
+			err = safety.Call(safety.BoundaryBackend, "close_partial_discovered_session", func() error {
+				closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				return adapter.CloseOwnedSession(closeCtx, session)
+			})
+		}
+		if act.Cleanup != nil {
+			err = errors.Join(err, safety.Call(safety.BoundaryBackend, "release_discovered_activation", act.Cleanup))
+		}
+		return err
+	}
+	// The factory owns the activation and session until it returns the composite cleanup.
+	defer func() {
+		if r := recover(); r != nil {
+			err = safety.Capture(safety.BoundaryBackend, "build_discovered_adapter", r)
+		}
+		if err != nil {
+			err = activationCleanupError(cleanup(), err)
+		}
+	}()
+
 	if session == nil {
-		return execbackend.Backend{}, nil, activationFailureError(
-			fmt.Sprintf("runtimebundle: discovered backend %q instance %q: nil session after configure", input.FactoryKind, input.InstanceID),
-			act.Cleanup())
+		return execbackend.Backend{}, nil, fmt.Errorf("runtimebundle: discovered backend %q instance %q: nil session after configure", input.FactoryKind, input.InstanceID)
 	}
 	if err := verifyActivationDescriptor(ctx, export, session); err != nil {
-		_ = session.Close(context.Background())
-		return execbackend.Backend{}, nil, activationFailureError(
-			fmt.Sprintf("runtimebundle: discovered backend %q instance %q: activation descriptor rejected", input.FactoryKind, input.InstanceID),
-			activationCleanupError(act.Cleanup(), err))
+		return execbackend.Backend{}, nil, fmt.Errorf("runtimebundle: discovered backend %q instance %q: activation descriptor rejected: %w", input.FactoryKind, input.InstanceID, err)
 	}
 
 	generation := act.Generation
@@ -366,10 +380,11 @@ func buildDiscoveredPhysical(
 	if ns, ok := session.(adapter.NegotiatedSession); ok {
 		neg = ns.Negotiation()
 	}
-	br := adapter.Build(session, profile, adapter.Options{
+	br = adapter.Build(session, profile, adapter.Options{
 		InstanceID:                      input.InstanceID,
 		RoutePrefixes:                   prefixes,
 		Negotiation:                     neg,
+		LocalAgentSession:               export.Profile.AccessScope == pluginreg.BackendAccessLocalOnly && export.ExecProfile.Class == aipsdk.BackendExecutionAgentRuntime,
 		ConnectorEconomicEvidencePolicy: input.ConnectorEvidencePolicy,
 		InvalidateGeneration: func() {
 			if invalidateGeneration != nil {
@@ -379,34 +394,26 @@ func buildDiscoveredPhysical(
 			_ = host.InvalidateProcessGeneration(generation)
 		},
 	})
-	cleanup := func() error {
-		var out error
-		if br != nil {
-			out = errors.Join(out, br.Cleanup())
-		}
-		if act.Cleanup != nil {
-			out = errors.Join(out, act.Cleanup())
-		}
-		return out
-	}
 	if br == nil {
-		return execbackend.Backend{}, nil, activationFailureError(
-			fmt.Sprintf("runtimebundle: discovered backend %q instance %q: nil adapter build", input.FactoryKind, input.InstanceID),
-			cleanup())
+		return execbackend.Backend{}, nil, fmt.Errorf("runtimebundle: discovered backend %q instance %q: nil adapter build", input.FactoryKind, input.InstanceID)
 	}
 	return br.Backend, cleanup, nil
 }
 
-// A rejected activation owns no reusable session. Close with an already
-// canceled context takes the host session's transport-only cancellation path;
-// it must not depend on a successful RPC to the invalidated child.
-func disposeRejectedSession(session ExecuteSession) {
+// A rejected activation must not depend on an RPC to the invalidated child.
+func disposeRejectedSession(session ExecuteSession) error {
 	if session == nil {
-		return
+		return nil
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_ = session.Close(ctx)
+	return safety.Call(safety.BoundaryBackend, "close_rejected_session", func() error {
+		err := session.Close(ctx)
+		if errors.Is(err, context.Canceled) {
+			return nil
+		}
+		return normalizePluginCleanupErr(err)
+	})
 }
 
 // activationCleanupError reports the failure of a failed activation.
@@ -427,15 +434,6 @@ func activationCleanupError(cleanupErr, secondary error) error {
 	default:
 		return fmt.Errorf("%w: %w", secondary, cleanupErr)
 	}
-}
-
-// activationFailureError reports a failed activation. The cause is appended
-// only when there is one, so a nil cause never produces a malformed message.
-func activationFailureError(msg string, cause error) error {
-	if cause == nil {
-		return errors.New(msg)
-	}
-	return fmt.Errorf("%s: %w", msg, cause)
 }
 
 func defaultDialSession(ctx context.Context, req DialSessionRequest) (ExecuteSession, backendplugin.ResolvedProfile, error) {

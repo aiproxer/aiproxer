@@ -68,6 +68,12 @@ echo '{"type":"step_finish","part":{"reason":"stop","tokens":{"input":10,"output
 # The deliverable path comes last; the judge prompt also quotes reviewer paths.
 report=$(grep -oE '/[^ "]*/report\.md' <<<"$prompt" | tail -n 1)
 verdict=APPROVED
+if [[ "$id" == external-protocol ]]; then
+	case "${FAKE_PROTOCOL_VERDICT:-APPROVED}" in
+	MISSING) exit 0 ;;
+	*) verdict="${FAKE_PROTOCOL_VERDICT:-APPROVED}" ;;
+	esac
+fi
 [[ "$id" == judge ]] && verdict=$FAKE_JUDGE_VERDICT
 printf 'finding from %s\nVERDICT: %s\n' "$id" "$verdict" >"$report"
 echo '{"type":"text","part":{"text":"done"}}'
@@ -311,6 +317,51 @@ else
 	echo "ok: refuses output inside the repository"
 fi
 rm -rf "$repo/out"
+
+# Exercise the protocol-only route with normal PR inputs and no Kiro spec.
+protocol_base=$(git -C "$repo" rev-parse HEAD)
+paths="$repo/internal/plugins"
+mkdir -p "$paths/frontends-old"
+touch "$paths/frontends-old/ignored.go"
+printf '%s\n' 'Chat Completions body / model: https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create' >"$fixture/vendor.md"
+
+run_protocol() {
+	local state="$fixture/protocol-$1" want=$2 actual
+	mkdir -p "$state"
+	if FAKE_STATE="$state" FAKE_PROTOCOL_VERDICT="$1" PATH="$bin:$PATH" \
+		KIRO_REVIEW_CONFIG="$fixture/roster.env" KIRO_REVIEW_OUT="$state/out" \
+		bash "$script_dir/kiro-review.sh" --repo "$repo" --protocol-only --base "$protocol_base" "${@:3}" \
+		>"$state/stdout" 2>"$state/stderr"; then actual=0; else actual=$?; fi
+	[[ "$actual" == "$want" ]] || { fail "protocol $1: exit $actual, want $want"; cat "$state/stderr" >&2; }
+}
+
+run_protocol skip 0
+grep -qx 'VERDICT=SKIPPED' "$fixture/protocol-skip/stdout" || fail 'similar directory should not dispatch a review'
+mkdir -p "$paths/frontends" "$paths/backends"
+touch "$paths/frontends/chat.go"
+run_protocol refs-required 2
+grep -q 'need --protocol-references' "$fixture/protocol-refs-required/stderr" || fail 'untracked frontend did not require references'
+touch "$paths/backends/messages.go"
+git -C "$repo" add internal/plugins/backends
+git -C "$repo" commit --quiet -m 'change backend adapter'
+run_protocol APPROVED 0 --protocol-references "$fixture/vendor.md"
+prompt="$fixture/protocol-APPROVED/prompt-external-protocol"
+if [[ ! -s "$prompt" ]]; then
+	fail 'protocol reviewer did not run'
+else
+	grep -Fq 'would a stock client sending this get the same result as against the vendor?' "$prompt" || fail 'stock client question missing'
+	grep -Fq 'https://developers.openai.com/api/reference/' "$prompt" || fail 'vendor reference missing'
+	grep -Fxq 'internal/plugins/backends/messages.go' "$prompt" || fail 'committed backend path missing'
+	grep -Fxq 'internal/plugins/frontends/chat.go' "$prompt" || fail 'untracked frontend path missing'
+	[[ ! -e "$fixture/protocol-APPROVED/prompt-judge" ]] || fail 'protocol-only run required a judge'
+fi
+summary=$(sed -n 's/^RUN_DIR=//p' "$fixture/protocol-APPROVED/stdout")/summary.json
+jq -e '.verdict == "APPROVED" and .reviewers_delivered == 1 and .agents[0].role == "external-protocol"' "$summary" >/dev/null ||
+	fail 'protocol approval evidence was not retained'
+rm "$paths/frontends/chat.go"
+run_protocol REJECTED 3 --protocol-references "$fixture/vendor.md"
+run_protocol MISSING 1 --protocol-references "$fixture/vendor.md"
+((fails)) || echo 'ok: adapter-only dispatch requires references and returns the external reviewer verdict'
 
 ((fails == 0)) || { echo "$fails failure(s)" >&2; exit 1; }
 echo "all kiro-review checks passed"

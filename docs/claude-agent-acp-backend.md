@@ -170,6 +170,25 @@ can issue model-validation inference when selecting a model; discovery/selection
 is not a guarantee of zero upstream requests or zero cost. Model validation
 failures reject rather than silently select another model.
 
+## Adapter fallback policy
+
+The connector depends on the pinned upstream adapter. Forking it or writing a
+replacement Agent SDK bridge is a contingency, not planned work. Start it only
+after one of these triggers is demonstrated against the currently pinned
+adapter and SDK:
+
+- a gap in a scheduled feature that neither recertifying a newer upstream
+  release nor an upstream fix can close;
+- a security, maintenance or release problem that recertification cannot
+  contain;
+- loss of acceptable terms for using or redistributing the adapter.
+
+Before any prototype, document the trigger and the smallest alternative and get
+them reviewed. Revalidate historical pinned-profile evidence rather than
+reusing it. A replacement keeps the plugin ABI and the versioned
+connector-local protocol, and it separately proves profile compatibility and
+licensing before anyone claims it is supported.
+
 ## Conversation-scoped agent runtimes
 
 The Claude agent process carries the conversation, so the runtime pool keeps

@@ -57,24 +57,21 @@ func (e *GenerationExecutor) Execute(ctx context.Context, call *aipapi.Call) (ai
 	if !ok {
 		return nil, ErrNoActiveExecutor
 	}
+	defer lease.Release()
 	view, err := executorFromLease(lease)
 	if err != nil {
-		lease.Release()
 		return nil, err
 	}
 	stream, execErr := view.Execute(ctx, call)
 	if execErr != nil {
-		lease.Release()
 		return nil, execErr
 	}
 	if stream == nil {
-		lease.Release()
 		return nil, nil
 	}
 	pin, ok := lease.TransferPin(PinProvider)
 	if !ok {
 		_ = stream.Close()
-		lease.Release()
 		return nil, fmt.Errorf("%w: pin transfer failed", ErrNoActiveExecutor)
 	}
 	return &pinnedEventStream{inner: stream, pin: pin}, nil
@@ -142,12 +139,11 @@ func (s *pinnedEventStream) Recv(ctx context.Context) (aipapi.Event, error) {
 }
 
 func (s *pinnedEventStream) Close() error {
-	var err error
+	defer s.release()
 	if s != nil && s.inner != nil {
-		err = s.inner.Close()
+		return s.inner.Close()
 	}
-	s.release()
-	return err
+	return nil
 }
 
 func (s *pinnedEventStream) release() {

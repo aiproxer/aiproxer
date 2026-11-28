@@ -202,7 +202,7 @@ func TestExecutor_SystemPromptDigestEndToEndCollapse(t *testing.T) {
 					cacheRead = 10
 				}
 				return aipapi.NewFixedEventStream([]aipapi.Event{
-					{Kind: aipapi.EventUsageDelta, InputTokens: 10, CacheReadTokens: cacheRead},
+					reportedCacheReadEvent(10, cacheRead),
 					{Kind: aipapi.EventResponseFinished},
 				}), nil
 			},

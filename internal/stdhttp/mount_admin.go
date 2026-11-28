@@ -173,9 +173,13 @@ func mountKeepwarmAdmin(in mountAccountingAdminInput) {
 		return
 	}
 	path := "/admin/keepwarm"
-	h := adminkeepwarm.NewHandler(in.Operations.KeepwarmAdmin)
+	opts := in.Operations.KeepwarmAdmin
+	h := adminkeepwarm.NewHandler(opts)
 	in.Mux.Handle(path, wrapDiagnostics(in.Cfg, http.StripPrefix(path, h)))
 	in.Mux.Handle(path+"/", wrapDiagnostics(in.Cfg, http.StripPrefix(path, h)))
+	if opts.ReconciliationMounted != nil && opts.Enabled && opts.Reconciliation != nil && opts.ResolveALegID != nil {
+		opts.ReconciliationMounted()
+	}
 	if in.Log != nil {
 		in.Log.InfoContext(in.LogCtx, "keep-warm admin mounted", "path", path)
 	}

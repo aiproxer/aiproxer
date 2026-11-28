@@ -82,6 +82,11 @@ var mountContractInventory = []mountInventoryRow{
 		Lifecycle: "none", BehaviorTests: []string{"TestMountBundledFrontends_geminiDoesNotRegisterRoot"},
 	},
 	{
+		Helper: "mountNativeRoutes", File: "mount_native.go", Input: "",
+		BuiltFields: []string{"NativeRoutes"}, DesiredGroups: []string{"Frontends"},
+		Lifecycle: "none", BehaviorTests: []string{"TestComposeStandardHTTP_NativeStubsRED", "TestComposeStandardHTTP_NativeRoutesReachContributedHandler", "TestMountBundledFrontends_NativeClaimConflictBeforeMount"},
+	},
+	{
 		Helper: "stackHTTPHandler", File: "middleware.go", Input: "stackHTTPInput",
 		BuiltFields: []string{"HTTPAuthProviders"}, DesiredGroups: []string{"Security"},
 		Lifecycle: "none", BehaviorTests: []string{"TestStandardMiddlewareMountParity_StackOrderObservables", "TestMountContract_StackAuthBeforeInnerHandler"},
@@ -141,6 +146,7 @@ var expectedProductionMountHelpers = map[string]bool{
 	"mountRouteOverrideAdmin":        true,
 	"MountBundledFrontends":          true,
 	"mountALegCancel":                true,
+	"mountNativeRoutes":              true,
 	"stackHTTPHandler":               true,
 	"mountProxyMemory":               true,
 }

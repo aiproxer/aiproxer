@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -59,7 +60,7 @@ func (r *Recorder) RecordClientTurnAfterGate(ctx context.Context, in ClientTurnR
 		if err != nil {
 			return err
 		}
-		payload, err := json.Marshal(map[string]any{
+		fields := map[string]any{
 			"aip_transcript_v":   transcriptPayloadSchemaVersion,
 			"trace_id":           strings.TrimSpace(in.TraceID),
 			"role":               strings.TrimSpace(ln.Role),
@@ -67,7 +68,11 @@ func (r *Recorder) RecordClientTurnAfterGate(ctx context.Context, in ClientTurnR
 			"parts":              ln.Parts,
 			"transcript_enabled": true,
 			"redaction_profile":  strings.TrimSpace(pol.RedactionProfile),
-		})
+		}
+		if in.NativeSessionGroup != "" {
+			fields["native_session_group"] = in.NativeSessionGroup
+		}
+		payload, err := json.Marshal(fields)
 		if err != nil {
 			return err
 		}
@@ -148,6 +153,7 @@ func (r *Recorder) RecordPostHookStreamEvent(ctx context.Context, in StreamEvent
 		}
 	}
 
+	var retentionErr error
 	if in.IsUsageEvent {
 		delta := domain.UsageDelta{
 			SessionID:                in.SessionID,
@@ -178,7 +184,10 @@ func (r *Recorder) RecordPostHookStreamEvent(ctx context.Context, in StreamEvent
 			CompletionTPSMilli:       in.CompletionTPSMilli,
 		}
 		if err := r.store.AddUsage(ctx, delta); err != nil {
-			return err
+			if !errors.Is(err, domain.ErrEvidenceRetentionLimit) {
+				return err
+			}
+			retentionErr = err
 		}
 	}
 
@@ -214,7 +223,10 @@ func (r *Recorder) RecordPostHookStreamEvent(ctx context.Context, in StreamEvent
 			PayloadRef: string(b),
 			CreatedAt:  now,
 		}); err != nil {
-			return err
+			if !errors.Is(err, domain.ErrEvidenceRetentionLimit) {
+				return err
+			}
+			retentionErr = err
 		}
 	}
 
@@ -222,7 +234,7 @@ func (r *Recorder) RecordPostHookStreamEvent(ctx context.Context, in StreamEvent
 	if err := r.appendStreamAudit(ctx, in, now, pol); err != nil {
 		return err
 	}
-	return nil
+	return retentionErr
 }
 
 func (r *Recorder) appendStreamAudit(ctx context.Context, in StreamEventRecordInput, now time.Time, pol domain.PolicyMetadata) error {

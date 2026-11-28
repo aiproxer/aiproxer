@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -36,8 +37,14 @@ func TestShrinkage_BaselineInventoryLocked(t *testing.T) {
 	if AtomicOwnedResourceLifecycleOverlayMax > 92 {
 		t.Fatalf("atomic owned resource lifecycle overlay cap %d exceeds recorded ceiling 92", AtomicOwnedResourceLifecycleOverlayMax)
 	}
-	if len(pathMarkerOverlaySpecs) > 11 {
-		t.Fatalf("path-marker overlay table: got %d specs, want at most 11", len(pathMarkerOverlaySpecs))
+	markerOverlays := 0
+	for _, spec := range pathMarkerOverlaySpecs {
+		if len(spec.markers) > 0 {
+			markerOverlays++
+		}
+	}
+	if markerOverlays > 11 || len(pathMarkerOverlaySpecs) > 12 {
+		t.Fatalf("overlay table: got %d substring overlays and %d total, want at most 11 and 12 respectively", markerOverlays, len(pathMarkerOverlaySpecs))
 	}
 	if UsageEconomicsOverlayMax > 1588 {
 		t.Fatalf("usage economics overlay cap %d exceeds recorded ceiling 1588", UsageEconomicsOverlayMax)
@@ -83,9 +90,9 @@ func TestShrinkage_BaselineInventoryLocked(t *testing.T) {
 		t.Fatalf("api-key credential composition overlay cap %d exceeds recorded ceiling 75", APIKeyCredentialCompositionOverlayMax)
 	}
 	want := []AffectedSurfaceBaseline{
-		{Tree: "internal/infra/runtimebundle", BaselineLines: 10133}, // +1 client-reasoning-unrepresentable-policy wiring, +7 frontend logger wiring, +18 connector output-budget terminal cause wiring, +209 discovered-inventory default route slice
+		{Tree: "internal/infra/runtimebundle", BaselineLines: 10159}, // also includes +26 for native ACP (#2093)
 		{Tree: "internal/infra/runtimehost", BaselineLines: 3056},
-		{Tree: "internal/stdhttp", BaselineLines: 4670}, // +4 frontend logger wiring
+		{Tree: "internal/stdhttp", BaselineLines: 4728}, // includes +58 for write deadlines (#2091)
 		{Tree: "cmd/aipstd", BaselineLines: 998},        // +13 frontend logger wiring
 		{Tree: "pkg/aipruntime", BaselineLines: 1037},
 	}
@@ -102,8 +109,8 @@ func TestShrinkage_BaselineInventoryLocked(t *testing.T) {
 		}
 		sum += got.BaselineLines
 	}
-	if sum > 19894 {
-		t.Fatalf("baseline total: got %d want at most 19894", sum)
+	if sum > 19978 {
+		t.Fatalf("baseline total: got %d want at most 19978", sum)
 	}
 }
 
@@ -217,6 +224,36 @@ func TestShrinkage_LargePayloadHostCompositionOverlaySelectsAssessor(t *testing.
 	}
 }
 
+func TestShrinkage_NativePlanningOverlayOwnsOnlyItsNewFiles(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	want := []string{
+		"internal/infra/runtimebundle/native_enrollment.go",
+		"internal/infra/runtimebundle/native_plan.go",
+		"internal/infra/runtimebundle/native_requester.go",
+	}
+	for _, path := range append(slices.Clone(want), "internal/infra/runtimebundle/native_plan_extra.go",
+		"tools/fixture/internal/infra/runtimebundle/native_plan.go", "internal/infra/runtimebundle/native_plan_test.go") {
+		file := filepath.Join(root, path)
+		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte("package p\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	overlay := pathOverlayByName(t, root, "Native planning and credential binding")
+	if overlay.Max != 377 || !overlay.Pass || overlay.Lines != len(want) || !slices.Equal(overlay.Files, want) {
+		t.Fatalf("native overlay = %+v; want only %v, at most 377 lines", overlay, want)
+	}
+	if err := os.WriteFile(filepath.Join(root, want[0]), []byte("package p\n"+strings.Repeat("\n", 377)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if grown := pathOverlayByName(t, root, overlay.Name); grown.Pass {
+		t.Fatalf("native overlay accepted growth outside its cap: %+v", grown)
+	}
+}
+
 func pathOverlayByName(t *testing.T, root, name string) OverlayMeasurement {
 	t.Helper()
 	overlays, err := measurePathMarkerOverlays(root, nil)
@@ -269,8 +306,8 @@ func TestShrinkage_MeasureDeterministicTotals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m.BaselineTotal > 19894 {
-		t.Fatalf("baseline total: got %d want at most 19894", m.BaselineTotal)
+	if m.BaselineTotal > 19978 {
+		t.Fatalf("baseline total: got %d want at most 19978", m.BaselineTotal)
 	}
 	if m.RequiredMax > -791 {
 		t.Fatalf("required max delta: got %d want at most -791", m.RequiredMax)

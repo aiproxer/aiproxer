@@ -3,9 +3,11 @@ package memory
 import (
 	"context"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 	"github.com/aiproxer/aiproxer/internal/core/securesession/app"
 	"github.com/aiproxer/aiproxer/internal/core/securesession/domain"
 )
@@ -13,17 +15,46 @@ import (
 var (
 	_ app.Store              = (*Store)(nil)
 	_ app.SessionUsageRollup = (*Store)(nil)
+	_ app.TurnRetentionStore = (*Store)(nil)
+)
+
+const (
+	// DefaultMaxSessions bounds retained non-durable sessions. The least recently
+	// used idle session is evicted when a new session would exceed the limit.
+	DefaultMaxSessions = domain.DefaultMemoryMaxSessions
+	// DefaultMaxItemsPerSession bounds retained transcript, audit and attempt rows
+	// across one session. Quarantine has a dedicated extra audit slot.
+	DefaultMaxItemsPerSession = domain.DefaultMemoryMaxItemsPerSession
+	// DefaultMaxEvidenceBytes bounds ordinary evidence across all sessions.
+	DefaultMaxEvidenceBytes = domain.DefaultMemoryMaxEvidenceBytes
+	// RetentionSessionEvicted identifies an LRU session eviction observation.
+	RetentionSessionEvicted = "session_evicted"
+	// RetentionItemRejected identifies an evidence write rejected by a retention cap.
+	RetentionItemRejected = "item_rejected"
 )
 
 // Store is a race-safe in-memory implementation of [app.Store].
 type Store struct {
 	mu sync.RWMutex
 
+	// Pending creates reserve their keys and one slot each during approval.
+	pendingIDs          map[domain.SessionID]struct{}
+	pendingFingerprints map[string]struct{}
+	pendingALegs        map[string]struct{}
+	admissionChanged    chan struct{}
+
 	byID            map[domain.SessionID]*sessionRow
 	byFingerprint   map[string]domain.SessionID
 	byALeg          map[string]domain.SessionID
 	readinessError  error
 	simulateDurable bool
+
+	idleSessions          idleSessionIndex
+	maxSessions           int
+	maxItemsPerSession    int
+	maxEvidenceBytes      int64
+	retainedEvidenceBytes int64
+	onRetentionEvent      func(kind string)
 }
 
 type attemptPair struct {
@@ -34,9 +65,19 @@ type attemptPair struct {
 }
 
 type sessionRow struct {
-	rec        domain.Record
-	transcript []domain.TranscriptItem
-	audit      []domain.AuditItem
+	rec           domain.Record
+	activeTurns   int
+	idleIndex     int
+	evidenceBytes int64
+	transcript    []domain.TranscriptItem
+	audit         []domain.AuditItem
+	// transcriptMaxSeq and auditMaxSeq hold the largest seq ever appended to
+	// transcript and audit. Both sequences are append-only, so the running
+	// maximum is the same value a full scan would find, and the per-append
+	// sequence read stays O(1) instead of rescanning the whole session
+	// (one audit row is appended per client-facing stream event).
+	transcriptMaxSeq int64
+	auditMaxSeq      int64
 
 	usageIn  int64
 	usageOut int64
@@ -51,16 +92,39 @@ type Options struct {
 	ReadinessError error
 	// SimulateDurable treats the store as durable-ready for mandatory audit/durable policy gates.
 	SimulateDurable bool
+	// MaxSessions caps retained sessions. Zero uses [DefaultMaxSessions]; negative
+	// values also use the default. At capacity, creates evict the least recently used
+	// idle session or fail if every session has a retained turn.
+	MaxSessions int
+	// MaxItemsPerSession caps the combined transcript, audit and attempt rows retained
+	// for one session. Zero uses [DefaultMaxItemsPerSession]; negative values also use
+	// the default. Quarantine has a dedicated extra audit slot.
+	MaxItemsPerSession int
+	// MaxEvidenceBytes caps ordinary retained evidence across all sessions.
+	// Nonpositive values use [DefaultMaxEvidenceBytes].
+	MaxEvidenceBytes int64
+	// OnRetentionEvent, when non-nil, observes LRU session eviction and evidence
+	// rejection using the bounded RetentionSessionEvicted and RetentionItemRejected
+	// values. It may run concurrently with other notifications.
+	OnRetentionEvent func(kind string)
 }
 
-// New returns an empty in-memory secure-session store.
+// New returns an empty, bounded in-memory secure-session store.
 func New(opts Options) *Store {
+	maxSessions, maxItems := domain.EffectiveMemoryRetentionLimits(opts.MaxSessions, opts.MaxItemsPerSession)
 	return &Store{
-		byID:            make(map[domain.SessionID]*sessionRow),
-		byFingerprint:   make(map[string]domain.SessionID),
-		byALeg:          make(map[string]domain.SessionID),
-		readinessError:  opts.ReadinessError,
-		simulateDurable: opts.SimulateDurable,
+		pendingIDs:          make(map[domain.SessionID]struct{}),
+		pendingFingerprints: make(map[string]struct{}),
+		pendingALegs:        make(map[string]struct{}),
+		byID:                make(map[domain.SessionID]*sessionRow),
+		byFingerprint:       make(map[string]domain.SessionID),
+		byALeg:              make(map[string]domain.SessionID),
+		readinessError:      opts.ReadinessError,
+		simulateDurable:     opts.SimulateDurable,
+		maxSessions:         maxSessions,
+		maxItemsPerSession:  maxItems,
+		maxEvidenceBytes:    domain.EffectiveMemoryEvidenceLimit(opts.MaxEvidenceBytes),
+		onRetentionEvent:    opts.OnRetentionEvent,
 	}
 }
 
@@ -68,23 +132,76 @@ func fpKey(fp domain.TokenFingerprint) string {
 	return string(fp[:])
 }
 
-// Create implements [github.com/aiproxer/aiproxer/internal/core/securesession/app.Store].
-func (s *Store) Create(ctx context.Context, rec domain.CreateRecord) (domain.Record, error) {
-	_ = ctx
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, dup := s.byID[rec.SessionID]; dup {
-		return domain.Record{}, domain.ErrDuplicateSessionID
+func (s *Store) evictLeastRecentlyUsedLocked() {
+	oldest := s.oldestIdleSessionLocked()
+	oldestID := oldest.rec.SessionID
+	s.idleSessions.remove(oldest)
+	s.retainedEvidenceBytes -= oldest.evidenceBytes
+	delete(s.byID, oldestID)
+	key := fpKey(oldest.rec.ResumeFingerprint)
+	if current, ok := s.byFingerprint[key]; ok && current == oldestID {
+		delete(s.byFingerprint, key)
 	}
-	key := fpKey(rec.ResumeFingerprint)
-	if _, dup := s.byFingerprint[key]; dup {
-		return domain.Record{}, domain.ErrDuplicateFingerprint
-	}
-	if rec.ALegID != "" {
-		if _, dup := s.byALeg[rec.ALegID]; dup {
-			return domain.Record{}, domain.ErrDuplicateSessionID
+	if oldest.rec.ALegID != "" {
+		if current, ok := s.byALeg[oldest.rec.ALegID]; ok && current == oldestID {
+			delete(s.byALeg, oldest.rec.ALegID)
 		}
 	}
+}
+
+func (s *Store) itemCapReachedLocked(row *sessionRow) bool {
+	items := len(row.transcript) + len(row.audit) + len(row.attempts)
+	if row.rec.Status.IsQuarantined() {
+		items-- // The one atomic quarantine audit row uses its dedicated slot.
+	}
+	return items >= s.maxItemsPerSession
+}
+
+func (s *Store) observeRetention(kind string) {
+	if s.onRetentionEvent != nil {
+		// The observer owns only telemetry and may itself be the diagnostic sink.
+		_ = safety.Call(safety.BoundaryWorker, "secure_session_memory_retention_observer", func() error {
+			s.onRetentionEvent(kind)
+			return nil
+		})
+	}
+}
+
+func (s *Store) finishEvidenceAppend(err *error) {
+	s.mu.Unlock()
+	if *err == domain.ErrEvidenceRetentionLimit {
+		s.observeRetention(RetentionItemRejected)
+	}
+}
+
+// Create implements [app.Store].
+func (s *Store) Create(ctx context.Context, rec domain.CreateRecord) (domain.Record, error) {
+	created, _, err := s.CreateWithApproval(ctx, rec, false, nil)
+	return created, err
+}
+
+func (s *Store) CreateForTurn(ctx context.Context, rec domain.CreateRecord) (domain.Record, func(), error) {
+	return s.CreateWithApproval(ctx, rec, true, nil)
+}
+
+// CreateWithApproval validates admission before invoking approve. The row and
+// any eviction become visible together only after approval succeeds.
+func (s *Store) CreateWithApproval(ctx context.Context, rec domain.CreateRecord, retain bool, approve func(domain.Record) error) (domain.Record, func(), error) {
+	key := fpKey(rec.ResumeFingerprint)
+	if err := s.reserveCreate(ctx, rec, key); err != nil {
+		return domain.Record{}, nil, err
+	}
+	published, evicted := false, false
+	defer func() {
+		if !published {
+			s.mu.Lock()
+			s.releaseCreateLocked(rec, key)
+			s.mu.Unlock()
+		}
+		if evicted {
+			s.observeRetention(RetentionSessionEvicted)
+		}
+	}()
 	row := &sessionRow{
 		rec: domain.Record{
 			SessionID:          rec.SessionID,
@@ -104,12 +221,158 @@ func (s *Store) Create(ctx context.Context, rec domain.CreateRecord) (domain.Rec
 		audit:      []domain.AuditItem{},
 		turnIDs:    make(map[domain.TurnID]struct{}),
 	}
+	if approve != nil {
+		if err := approve(row.rec); err != nil {
+			return domain.Record{}, nil, err
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.byID) == s.maxSessions {
+		s.evictLeastRecentlyUsedLocked()
+		evicted = true
+	}
 	s.byID[rec.SessionID] = row
 	s.byFingerprint[key] = rec.SessionID
 	if rec.ALegID != "" {
 		s.byALeg[rec.ALegID] = rec.SessionID
 	}
-	return row.rec, nil
+	var release func()
+	if retain {
+		release = s.retainLocked(row)
+	} else {
+		s.idleSessions.add(row)
+	}
+	s.releaseCreateLocked(rec, key)
+	published = true
+	return row.rec, release, nil
+}
+
+func (s *Store) reserveCreate(ctx context.Context, rec domain.CreateRecord, key string) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		s.mu.Lock()
+		reserved, err := s.tryReserveCreateLocked(rec, key)
+		if reserved || err != nil {
+			s.mu.Unlock()
+			return err
+		}
+		changed := s.admissionChangeLocked()
+		s.mu.Unlock()
+		if err := waitForAdmissionChange(ctx, changed); err != nil {
+			return err
+		}
+	}
+}
+
+func (s *Store) tryReserveCreateLocked(rec domain.CreateRecord, key string) (bool, error) {
+	if _, dup := s.byID[rec.SessionID]; dup {
+		return false, domain.ErrDuplicateSessionID
+	}
+	if _, dup := s.byFingerprint[key]; dup {
+		return false, domain.ErrDuplicateFingerprint
+	}
+	if _, dup := s.byALeg[rec.ALegID]; dup {
+		return false, domain.ErrDuplicateSessionID
+	}
+	_, pendingID := s.pendingIDs[rec.SessionID]
+	_, pendingFingerprint := s.pendingFingerprints[key]
+	_, pendingALeg := s.pendingALegs[rec.ALegID]
+	if pendingID || pendingFingerprint || pendingALeg {
+		return false, nil
+	}
+	if !s.hasUnreservedSessionSlotLocked() {
+		if len(s.pendingIDs) == 0 {
+			return false, domain.ErrStorageUnavailable
+		}
+		return false, nil
+	}
+	s.pendingIDs[rec.SessionID] = struct{}{}
+	s.pendingFingerprints[key] = struct{}{}
+	if rec.ALegID != "" {
+		s.pendingALegs[rec.ALegID] = struct{}{}
+	}
+	return true, nil
+}
+
+func (s *Store) hasUnreservedSessionSlotLocked() bool {
+	pinned := len(s.byID) - s.idleSessions.len()
+	return pinned+len(s.pendingIDs) < s.maxSessions
+}
+
+func (s *Store) releaseCreateLocked(rec domain.CreateRecord, key string) {
+	delete(s.pendingIDs, rec.SessionID)
+	delete(s.pendingFingerprints, key)
+	delete(s.pendingALegs, rec.ALegID)
+	s.signalAdmissionChangeLocked()
+}
+
+func (s *Store) admissionChangeLocked() <-chan struct{} {
+	if s.admissionChanged == nil {
+		s.admissionChanged = make(chan struct{})
+	}
+	return s.admissionChanged
+}
+
+func (s *Store) signalAdmissionChangeLocked() {
+	if s.admissionChanged != nil {
+		close(s.admissionChanged)
+		s.admissionChanged = nil
+	}
+}
+
+func waitForAdmissionChange(ctx context.Context, changed <-chan struct{}) error {
+	select {
+	case <-changed:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// RetainTurn pins an existing row for one turn, independently of concurrent resumes.
+func (s *Store) RetainTurn(ctx context.Context, id domain.SessionID) (func(), error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		s.mu.Lock()
+		row, ok := s.byID[id]
+		if !ok {
+			s.mu.Unlock()
+			return nil, domain.ErrSessionNotFound
+		}
+		// Pending creates can use free slots or evict idle sessions. A first
+		// pin must leave enough capacity for every approved create to commit.
+		if row.activeTurns > 0 || s.hasUnreservedSessionSlotLocked() {
+			if row.activeTurns == 0 {
+				s.idleSessions.remove(row)
+			}
+			release := s.retainLocked(row)
+			s.mu.Unlock()
+			return release, nil
+		}
+		changed := s.admissionChangeLocked()
+		s.mu.Unlock()
+		if err := waitForAdmissionChange(ctx, changed); err != nil {
+			return nil, err
+		}
+	}
+}
+
+func (s *Store) retainLocked(row *sessionRow) func() {
+	row.activeTurns++
+	return sync.OnceFunc(func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		row.activeTurns--
+		if row.activeTurns == 0 {
+			s.idleSessions.add(row)
+			s.signalAdmissionChangeLocked()
+		}
+	})
 }
 
 func (s *Store) LoadByID(ctx context.Context, id domain.SessionID) (domain.Record, error) {
@@ -120,7 +383,7 @@ func (s *Store) LoadByID(ctx context.Context, id domain.SessionID) (domain.Recor
 	if !ok {
 		return domain.Record{}, domain.ErrSessionNotFound
 	}
-	return row.rec, nil
+	return copyRecord(row.rec), nil
 }
 
 func (s *Store) LoadByResumeFingerprint(ctx context.Context, fp domain.TokenFingerprint) (domain.Record, error) {
@@ -131,7 +394,7 @@ func (s *Store) LoadByResumeFingerprint(ctx context.Context, fp domain.TokenFing
 	if !ok {
 		return domain.Record{}, domain.ErrSessionNotFound
 	}
-	return s.byID[id].rec, nil
+	return copyRecord(s.byID[id].rec), nil
 }
 
 func (s *Store) LoadByALegID(ctx context.Context, aLegID string) (domain.Record, error) {
@@ -142,7 +405,7 @@ func (s *Store) LoadByALegID(ctx context.Context, aLegID string) (domain.Record,
 	if !ok {
 		return domain.Record{}, domain.ErrSessionNotFound
 	}
-	return s.byID[id].rec, nil
+	return copyRecord(s.byID[id].rec), nil
 }
 
 func (s *Store) TouchActivity(ctx context.Context, id domain.SessionID, at time.Time, source domain.ActivitySource) error {
@@ -157,18 +420,31 @@ func (s *Store) TouchActivity(ctx context.Context, id domain.SessionID, at time.
 	if at.Before(row.rec.LastActivityAt) {
 		return nil
 	}
-	row.rec.LastActivityAt = at
+	if row.activeTurns == 0 {
+		s.idleSessions.touch(row, at)
+	} else {
+		row.rec.LastActivityAt = at
+	}
 	row.rec.LastActivitySource = source
 	return nil
 }
 
-func (s *Store) AppendAttemptTrace(ctx context.Context, trace domain.AttemptTrace) error {
+func (s *Store) AppendAttemptTrace(ctx context.Context, trace domain.AttemptTrace) (err error) {
 	_ = ctx
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.finishEvidenceAppend(&err)
 	row, ok := s.byID[trace.SessionID]
 	if !ok {
 		return domain.ErrSessionNotFound
+	}
+	fields := traceStrings(&trace)
+	if s.itemCapReachedLocked(row) || !s.chargeEvidenceLocked(row, attemptRowBytes+fields.bytes()+settingsBytes(trace.Settings)) {
+		return domain.ErrEvidenceRetentionLimit
+	}
+	fields.clone()
+	trace.Settings = copyAttemptSettings(trace.Settings)
+	for i, tool := range trace.Settings.ToolSummary {
+		trace.Settings.ToolSummary[i] = strings.Clone(tool)
 	}
 	row.attemptN++
 	row.rec.LatestAttemptTrace = trace
@@ -176,39 +452,44 @@ func (s *Store) AppendAttemptTrace(ctx context.Context, trace domain.AttemptTrac
 	return nil
 }
 
-func (s *Store) UpdateAttemptOutcome(ctx context.Context, outcome domain.AttemptOutcome) error {
+func (s *Store) UpdateAttemptOutcome(ctx context.Context, outcome domain.AttemptOutcome) (err error) {
 	_ = ctx
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.finishEvidenceAppend(&err)
 	row, ok := s.byID[outcome.SessionID]
 	if !ok {
 		return domain.ErrSessionNotFound
 	}
-	found := false
+	matched := false
 	for i := range slices.Backward(row.attempts) {
 		ap := &row.attempts[i]
 		if ap.trace.TurnID != outcome.TurnID || ap.trace.BLegID != outcome.BLegID {
 			continue
 		}
+		matched = true
 		if ap.hasOutcome {
 			continue
 		}
+		fields := outcomeStrings(&outcome)
+		if !s.chargeEvidenceLocked(row, fields.bytes()) {
+			return domain.ErrEvidenceRetentionLimit
+		}
+		fields.clone()
 		ap.outcome = outcome
 		ap.hasOutcome = true
-		found = true
-		break
+		row.rec.LatestAttemptOutcome = outcome
+		return nil
 	}
-	if !found {
-		return domain.ErrSessionNotFound
+	if !matched && s.itemCapReachedLocked(row) {
+		return domain.ErrEvidenceRetentionLimit
 	}
-	row.rec.LatestAttemptOutcome = outcome
-	return nil
+	return domain.ErrSessionNotFound
 }
 
-func (s *Store) AppendTranscript(ctx context.Context, item domain.TranscriptItem) error {
+func (s *Store) AppendTranscript(ctx context.Context, item domain.TranscriptItem) (err error) {
 	_ = ctx
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.finishEvidenceAppend(&err)
 	row, ok := s.byID[item.SessionID]
 	if !ok {
 		return domain.ErrSessionNotFound
@@ -216,7 +497,13 @@ func (s *Store) AppendTranscript(ctx context.Context, item domain.TranscriptItem
 	if !row.rec.Policy.TranscriptEnabled {
 		return domain.ErrTranscriptDisabled
 	}
+	fields := evidenceStrings{(*string)(&item.SessionID), (*string)(&item.TurnID), &item.EventKind, &item.PayloadRef}
+	if s.itemCapReachedLocked(row) || !s.chargeEvidenceLocked(row, transcriptRowBytes+fields.bytes()) {
+		return domain.ErrEvidenceRetentionLimit
+	}
+	fields.clone()
 	row.transcript = append(row.transcript, item)
+	row.transcriptMaxSeq = max(row.transcriptMaxSeq, item.Seq)
 	row.turnIDs[item.TurnID] = struct{}{}
 	return nil
 }
@@ -229,25 +516,17 @@ func (s *Store) NextTranscriptSeq(ctx context.Context, id domain.SessionID) (int
 	if !ok {
 		return 0, domain.ErrSessionNotFound
 	}
-	var maxSeq int64
-	for _, t := range row.transcript {
-		if t.Seq > maxSeq {
-			maxSeq = t.Seq
-		}
-	}
-	return maxSeq + 1, nil
+	return row.transcriptMaxSeq + 1, nil
 }
 
-func (s *Store) AddUsage(ctx context.Context, delta domain.UsageDelta) error {
+func (s *Store) AddUsage(ctx context.Context, delta domain.UsageDelta) (err error) {
 	_ = ctx
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.finishEvidenceAppend(&err)
 	row, ok := s.byID[delta.SessionID]
 	if !ok {
 		return domain.ErrSessionNotFound
 	}
-	row.usageIn += delta.InputTokens
-	row.usageOut += delta.OutputTokens
 	if delta.BLegID != "" {
 		deltaAccounting := domain.AttemptAccounting{
 			BLegID:                   delta.BLegID,
@@ -275,15 +554,20 @@ func (s *Store) AddUsage(ctx context.Context, delta domain.UsageDelta) error {
 			CompletionDurationMillis: delta.CompletionDurationMillis,
 			CompletionTPSMilli:       delta.CompletionTPSMilli,
 		}
+		var attempt *attemptPair
 		for i := range slices.Backward(row.attempts) {
 			ap := &row.attempts[i]
 			if ap.trace.TurnID == delta.TurnID && ap.trace.BLegID == delta.BLegID {
-				ap.accounting = domain.MergeAttemptAccounting(ap.accounting, deltaAccounting)
+				attempt = ap
 				break
 			}
 		}
-		row.rec.LatestAttemptAccounting = domain.MergeAttemptAccounting(row.rec.LatestAttemptAccounting, deltaAccounting)
+		if !s.mergeAccountingLocked(row, attempt, deltaAccounting) {
+			return domain.ErrEvidenceRetentionLimit
+		}
 	}
+	row.usageIn += delta.InputTokens
+	row.usageOut += delta.OutputTokens
 	return nil
 }
 
@@ -301,24 +585,24 @@ func (s *Store) NextAuditSeq(ctx context.Context, id domain.SessionID) (int64, e
 // nextAuditSeqLocked returns the next audit sequence number for row.
 // Caller must hold s.mu.
 func nextAuditSeqLocked(row *sessionRow) int64 {
-	var n int64
-	for _, a := range row.audit {
-		if a.Seq > n {
-			n = a.Seq
-		}
-	}
-	return n + 1
+	return row.auditMaxSeq + 1
 }
 
-func (s *Store) AppendAudit(ctx context.Context, item domain.AuditItem) error {
+func (s *Store) AppendAudit(ctx context.Context, item domain.AuditItem) (err error) {
 	_ = ctx
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	defer s.finishEvidenceAppend(&err)
 	row, ok := s.byID[item.SessionID]
 	if !ok {
 		return domain.ErrSessionNotFound
 	}
+	fields := evidenceStrings{(*string)(&item.SessionID), (*string)(&item.TurnID), &item.Action, &item.Result}
+	if s.itemCapReachedLocked(row) || !s.chargeEvidenceLocked(row, auditRowBytes+fields.bytes()) {
+		return domain.ErrEvidenceRetentionLimit
+	}
+	fields.clone()
 	row.audit = append(row.audit, item)
+	row.auditMaxSeq = max(row.auditMaxSeq, item.Seq)
 	return nil
 }
 
@@ -374,6 +658,7 @@ func (s *Store) ListAttemptEvidence(ctx context.Context, id domain.SessionID, op
 	out := make([]domain.AttemptEvidence, 0, len(src))
 	for _, ap := range src {
 		ev := domain.AttemptEvidence{Trace: ap.trace, Accounting: ap.accounting}
+		ev.Trace.Settings = copyAttemptSettings(ev.Trace.Settings)
 		if ap.hasOutcome {
 			ev.Outcome = ap.outcome
 		}

@@ -74,7 +74,7 @@ const (
 // have recreated (Requirement 8.6).
 func (s *Store) Forget(ctx context.Context, o proxymemory.Owner, nowMS int64) error {
 	deleted := int64(0)
-	err := s.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+	err := runInTx(ctx, s.db, nil, "proxy_memory_forget", func(ctx context.Context, tx bun.Conn) error {
 		deleted = 0
 		// Advance the durable fence before observing contributors or deleting
 		// artifacts. A queued unbound first-turn job then fails its epoch check
@@ -240,7 +240,7 @@ func (s *Store) Purge(ctx context.Context, nowMS, sessionsBeforeMS, extractionsB
 			return 0, opErr("select expired extraction owners", err)
 		}
 		for _, key := range keys {
-			err := s.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+			err := runInTx(ctx, s.db, nil, "proxy_memory_purge_extractions", func(ctx context.Context, tx bun.Conn) error {
 				res, err := tx.NewRaw(`
 					DELETE FROM proxy_memory_extractions
 					WHERE tenant_id = ? AND principal_id = ? AND project_key = ? AND generated_at_ms < ?

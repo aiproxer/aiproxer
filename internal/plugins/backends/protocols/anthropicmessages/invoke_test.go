@@ -131,22 +131,24 @@ func TestParamsForCall_emptyTextPartSkipped(t *testing.T) {
 	}
 }
 
-func TestParamsForCall_fileRefNonDataURL_rejected(t *testing.T) {
+func TestParamsForCall_fileRefUnsupportedScheme_rejected(t *testing.T) {
 	t.Parallel()
+	// Claude PDF support, URL-based PDF document describes an online reference.
+	// https://platform.claude.com/docs/en/build-with-claude/pdf-support#process-pdfs-with-claude
 	call := aipapi.Call{
 		ID: "bad-file-ref",
 		Messages: []aipapi.Message{{
 			Role: aipapi.RoleUser,
 			Parts: []aipapi.Part{
 				aipapi.TextPart("x"),
-				aipapi.FilePart("https://example.com/file.pdf", "application/pdf", "file.pdf"),
+				aipapi.FilePart("file:///fixture.pdf", "application/pdf", "file.pdf"),
 			},
 		}},
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "claude-3-5-haiku-20241022"}}
 	_, err := anthropicmessages.ParamsForCall(&call, cand)
 	if err == nil {
-		t.Fatal("expected error for non-data URL file ref")
+		t.Fatal("expected error for unsupported file ref scheme")
 	}
 	if !strings.Contains(err.Error(), "data URL") {
 		t.Fatalf("unexpected error: %v", err)
@@ -450,5 +452,120 @@ func TestParamsForCall_mergesMultipleToolResults(t *testing.T) {
 	s := string(raw)
 	if !strings.Contains(s, `"tool_use_id":"call_1"`) || !strings.Contains(s, `"tool_use_id":"call_2"`) {
 		t.Fatalf("marshaled params missing tool_use_ids: %s", s)
+	}
+}
+
+func TestParamsForCall_toolResultText(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		part aipapi.Part
+		want string
+	}{
+		{
+			name: "encoded text",
+			part: aipapi.Part{Content: json.RawMessage(`"{\"available\":true}"`)},
+			want: `{"available":true}`,
+		},
+		{
+			name: "structured result",
+			part: aipapi.Part{Content: json.RawMessage(`{"available": true}`)},
+			want: `{"available": true}`,
+		},
+		{
+			name: "native text",
+			part: aipapi.Part{Text: "in stock"},
+			want: "in stock",
+		},
+		{
+			name: "empty encoded text",
+			part: aipapi.Part{Content: json.RawMessage(`""`)},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			toolResult := tc.part
+			toolResult.Kind = aipapi.PartToolResult
+			toolResult.ToolCallID = "toolu_inventory"
+			call := &aipapi.Call{Messages: []aipapi.Message{
+				{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("Check the inventory.")}},
+				{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
+					{Kind: aipapi.PartJSON, ToolCallID: "toolu_inventory", ToolName: "lookup", Content: json.RawMessage(`{}`)},
+				}},
+				{Role: aipapi.RoleTool, Parts: []aipapi.Part{toolResult}},
+			}}
+			candidate := routing.AttemptCandidate{Primary: routing.Primary{Model: "claude-3-5-haiku-20241022"}}
+			params, err := anthropicmessages.ParamsForCall(call, candidate)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(params.Messages) != 3 || len(params.Messages[2].Content) != 1 {
+				t.Fatalf("expected one tool-result block in the third message, got %+v", params.Messages)
+			}
+			block := params.Messages[2].Content[0].OfToolResult
+			if block == nil || block.ToolUseID != toolResult.ToolCallID {
+				t.Fatalf("unexpected tool-result block: %+v", block)
+			}
+			if tc.want == "" {
+				if len(block.Content) != 0 {
+					t.Fatalf("expected no content for an empty result, got %+v", block.Content)
+				}
+				return
+			}
+			if len(block.Content) != 1 || block.Content[0].OfText == nil {
+				t.Fatalf("unexpected tool-result content: %+v", block.Content)
+			}
+			if got := block.Content[0].OfText.Text; got != tc.want {
+				t.Fatalf("tool-result text = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAnthropicKnownThinkingConstraints(t *testing.T) {
+	limit := 2048
+	temperature := 1.0
+	enabled := &aipapi.ThinkingControl{Mode: aipapi.ThinkingEnabled, BudgetTokens: 1024}
+	adaptive := &aipapi.ThinkingControl{Mode: aipapi.ThinkingAdaptive}
+	for _, tc := range []struct {
+		name, model, base string
+		opts              aipapi.GenerationOptions
+		choice            aipapi.ToolChoice
+		want              bool
+	}{
+		{"official manual and forced tool", "claude-sonnet-4-6", "https://api.anthropic.com", aipapi.GenerationOptions{Thinking: enabled, MaxOutputTokens: &limit}, aipapi.ToolChoice{Mode: aipapi.ToolChoiceAny}, false},
+		{"official adaptive and explicit legacy default temperature", "claude-opus-4-7", "https://api.anthropic.com", aipapi.GenerationOptions{Thinking: adaptive, MaxOutputTokens: &limit, Temperature: &temperature}, aipapi.ToolChoice{}, true},
+		{"Anthropic-compatible manual budget at cap", "claude-sonnet-4-6", "https://fixture.invalid", aipapi.GenerationOptions{Thinking: enabled, MaxOutputTokens: new(1024)}, aipapi.ToolChoice{}, false},
+		{"official manual and named tool", "claude-sonnet-4-6", "https://api.anthropic.com", aipapi.GenerationOptions{Thinking: enabled, MaxOutputTokens: &limit}, aipapi.ToolChoice{Mode: aipapi.ToolChoiceRequired, Name: "read"}, false},
+		{"official manual and auto", "claude-sonnet-4-6", "https://api.anthropic.com", aipapi.GenerationOptions{Thinking: enabled, MaxOutputTokens: &limit}, aipapi.ToolChoice{Mode: aipapi.ToolChoiceAuto}, true},
+		{"official manual and none", "claude-sonnet-4-6", "https://api.anthropic.com", aipapi.GenerationOptions{Thinking: enabled, MaxOutputTokens: &limit}, aipapi.ToolChoice{Mode: aipapi.ToolChoiceNone}, true},
+		{"compatible manual within cap", "claude-sonnet-4-6", "https://fixture.invalid", aipapi.GenerationOptions{Thinking: enabled, MaxOutputTokens: &limit}, aipapi.ToolChoice{}, true},
+		{"compatible manual at default cap", "claude-sonnet-4-6", "https://fixture.invalid", aipapi.GenerationOptions{Thinking: &aipapi.ThinkingControl{Mode: aipapi.ThinkingEnabled, BudgetTokens: 4096}}, aipapi.ToolChoice{}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			call := aipapi.Call{
+				Messages:   []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("fixture")}}},
+				ToolChoice: tc.choice, Options: tc.opts,
+			}
+			if tc.choice.Mode != "" {
+				call.Tools = []aipapi.ToolDef{{Name: "read", Parameters: json.RawMessage(`{"type":"object"}`)}}
+			}
+			candidate := routing.AttemptCandidate{Primary: routing.Primary{Backend: "anthropic", Model: tc.model}}
+			backend := anthropicmessages.NewBackend(anthropicmessages.Config{BaseURL: tc.base, APIKey: "fixture"})
+			support := backend.ResolveGenerationControlSupport(t.Context(), call, candidate)
+			params, err := anthropicmessages.ParamsForCall(&call, candidate)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := json.Marshal(params)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if support.Thinking != tc.want {
+				t.Fatalf("native candidate says thinking supported=%v, want %v. Unprojected wire=%s", support.Thinking, tc.want, raw)
+			}
+		})
 	}
 }

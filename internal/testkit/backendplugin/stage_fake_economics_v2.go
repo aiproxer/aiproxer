@@ -24,9 +24,8 @@ import (
 // by the test that owns the instance configuration.
 func StageFakeEconomicsV2(tb testing.TB) (pluginRoot string) {
 	tb.Helper()
-	cb, binName := getCachedConnectorBinary(tb, ".", "./internal/testkit/backendplugin/cmd/aip-backendplugin-fake-economics-v2", "aip-backendplugin-fake-economics-v2")
-	root := tb.TempDir()
-	rel, digest := stageCachedBinary(tb, cb, root, binName)
+	root := ConnectorTempDir(tb)
+	rel, digest := StageConnectorBinary(tb, root, ".", "./internal/testkit/backendplugin/cmd/aip-backendplugin-fake-economics-v2", "aip-backendplugin-fake-economics-v2")
 	body := fmt.Sprintf(`{
   "schema":"aiproxer.backendplugin.manifest/v1",
   "plugin_id":"com.aiproxer.backend.fake-economics-v2",

@@ -38,9 +38,11 @@ type Config struct {
 	QuotaSwitchThreshold time.Duration
 	ModelInventory       modelinventory.Provider
 	ProviderCounter      accountingapp.ProviderCounter
-	NormalizeRoles       bool
-	NormalizeModel       func(string) string
-	ThinkingFromEffort   bool
+	// UseCompatibleSystemPlacement lets the compatible endpoint apply its
+	// own inline system placement rules.
+	UseCompatibleSystemPlacement bool
+	NormalizeModel               func(string) string
+	ThinkingFromEffort           bool
 	// ForwardEffort maps canonical ReasoningEffort onto the request-level
 	// `output_config.effort`. Native Anthropic leaves it true; compatible
 	// upstreams leave it false because they are not guaranteed to accept the
@@ -52,6 +54,12 @@ type Config struct {
 	CompatibleModeAuth bool
 	CacheEnrollment    string
 	CacheTTL           string
+	// SupportsClientAutomaticCacheControl is an explicit adapter fact: only a
+	// verified native Anthropic origin may accept a client top-level directive.
+	SupportsClientAutomaticCacheControl bool
+	// SupportsClientOrderedCacheBreakpoints is a separate explicit fact: only
+	// the verified native Anthropic origin preserves ordered block markers.
+	SupportsClientOrderedCacheBreakpoints bool
 	// CacheObservation, when non-nil, issues a renewable target from committed
 	// foreground cache evidence on successful terminals. It is supplied by the
 	// owning plugin only for automatic enrollment; nil keeps emission off.
@@ -81,10 +89,31 @@ func NewBackend(cfg Config) execbackend.Backend {
 	if cfg.ThinkingFromEffort || cfg.ForwardEffort {
 		backendCaps[aipapi.CapabilityReasoning] = struct{}{}
 	}
+	if cfg.SupportsClientAutomaticCacheControl {
+		backendCaps[aipapi.CapabilityAutomaticCacheControl] = struct{}{}
+	}
+	if cfg.SupportsClientOrderedCacheBreakpoints {
+		backendCaps[aipapi.CapabilityOrderedCacheBreakpoints] = struct{}{}
+	}
+	var dialectSupport aipapi.DialectSupport
+	if cfg.SupportsClientAutomaticCacheControl {
+		dialectSupport.ExtensionTypes = append(dialectSupport.ExtensionTypes, aipapi.AutomaticCacheControlRequirement())
+	}
+	if cfg.SupportsClientOrderedCacheBreakpoints {
+		dialectSupport.ExtensionTypes = append(dialectSupport.ExtensionTypes, aipapi.OrderedCacheBreakpointRequirement())
+	}
 
 	be := execbackend.Backend{
-		Caps:                                 backendCaps,
-		ReplaySupport:                        ReplaySupport(),
+		Caps:           backendCaps,
+		DialectSupport: dialectSupport,
+		ReplaySupport:  ReplaySupport(),
+		ResolveGenerationControlSupport: func(_ context.Context, call aipapi.Call, cand routing.AttemptCandidate) execbackend.GenerationControlSupport {
+			model := resolveModel(cand, call)
+			if cfg.NormalizeModel != nil {
+				model = cfg.NormalizeModel(model)
+			}
+			return generationControlSupport(cfg, model, call)
+		},
 		BackendPrefixes:                      []string{id},
 		EnforcesMaxOutputTokens:              true,
 		IgnoresAuthorityMaxOutputTokensClamp: codexclientcompat.IgnoresClampViaCodexUnsupportedGenParams,
@@ -95,17 +124,26 @@ func NewBackend(cfg Config) execbackend.Backend {
 			if cfg.ThinkingFromEffort || cfg.ForwardEffort {
 				caps[aipapi.CapabilityReasoning] = struct{}{}
 			}
+			if cfg.SupportsClientAutomaticCacheControl {
+				caps[aipapi.CapabilityAutomaticCacheControl] = struct{}{}
+			}
+			if cfg.SupportsClientOrderedCacheBreakpoints {
+				caps[aipapi.CapabilityOrderedCacheBreakpoints] = struct{}{}
+			}
 			return caps
 		},
 		Open: func(ctx context.Context, call aipapi.Call, cand routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
 			if ctx == nil {
 				return nil, fmt.Errorf("%s: %w", id, aipapi.ErrNilContext)
 			}
-			p, err := paramsForCall(&call, cand, cfg.NormalizeRoles, cfg.NormalizeModel)
+			p, err := paramsForCallWithOrdered(&call, cand, cfg.UseCompatibleSystemPlacement, cfg.NormalizeModel, cfg.SupportsClientOrderedCacheBreakpoints)
 			if cfg.OmitToolChoice {
 				p.ToolChoice = anthropic.ToolChoiceUnionParam{}
 			}
 			if err != nil {
+				return nil, err
+			}
+			if err := prepareCacheControl(&p, cfg, call); err != nil {
 				return nil, err
 			}
 			if cfg.ForwardEffort {
@@ -117,14 +155,14 @@ func NewBackend(cfg Config) execbackend.Backend {
 			if noAuth {
 				cli := newSDKClientForSecret(cfg, "")
 				observePreparedInput(ctx, p)
-				stream := cli.Messages.NewStreaming(ctx, p, cacheEnrollmentOptions(cfg)...)
+				stream := cli.Messages.NewStreaming(ctx, p)
 				es := newMessageStreamWithCache(stream, id, call.MaxPendingWireEvents, cacheState)
 				ev, rerr := es.Recv(ctx)
 				if rerr == nil {
 					return streampeek.NewManagedPrependFirst(ev, es), nil
 				}
 				_ = es.Close()
-				return nil, classifyInlineSystemReject(rerr, p)
+				return nil, classifyInlineSystemReject(rerr, p, cfg.UseCompatibleSystemPlacement)
 			}
 			// Ordered quota-aware attempts before any output: the first usable
 			// key stays preferred; only auth-invalid or a 429 with a
@@ -157,16 +195,26 @@ func NewBackend(cfg Config) execbackend.Backend {
 					}
 				}
 				cli := newSDKClientForSecret(cfg, cred.Secret)
-				requestOpts := append([]option.RequestOption(nil), cacheEnrollmentOptions(cfg)...)
-				requestOpts = append(requestOpts, thinkingRequestOptions(call.Options.ReasoningEffort, cfg.ThinkingFromEffort)...)
-				if cfg.ThinkingFromEffort && reasoningEffortEnablesThinking(call.Options.ReasoningEffort) {
+				inferThinking := cfg.ThinkingFromEffort && call.Options.Thinking == nil
+				requestOpts := thinkingRequestOptions(call.Options.ReasoningEffort, inferThinking)
+				if inferThinking && reasoningEffortEnablesThinking(call.Options.ReasoningEffort) {
 					requestOpts = append(requestOpts, option.WithHeader("anthropic-beta", "interleaved-thinking-2025-05-14"))
+				}
+				var authProof *directAnthropicAuthProof
+				if !cfg.CompatibleModeAuth && strings.TrimSpace(cred.Secret) != "" {
+					authProof = &directAnthropicAuthProof{expectedAPIKey: cred.Secret}
+					requestOpts = append(requestOpts, option.WithMiddleware(authProof.observe))
 				}
 				observePreparedInput(ctx, p)
 				stream := cli.Messages.NewStreaming(ctx, p, requestOpts...)
 				es := newMessageStreamWithCache(stream, id, call.MaxPendingWireEvents, cacheState)
 				ev, rerr := es.Recv(ctx)
 				if rerr == nil {
+					if authProof != nil && authProof.verified.Load() {
+						execbackend.ReportAttemptIdentity(ctx, execbackend.AttemptIdentity{
+							Credential: "anthropic:verified-api-key:" + cred.ID,
+						})
+					}
 					return streampeek.NewManagedPrependFirst(ev, es), nil
 				}
 				_ = es.Close()
@@ -181,11 +229,18 @@ func NewBackend(cfg Config) execbackend.Backend {
 				errors.Is(runErr, credpool.ErrNoUsableCredential) {
 				return nil, aipapi.RecoverablePreOutputError(runErr)
 			}
-			return nil, classifyInlineSystemReject(runErr, p)
+			return nil, classifyInlineSystemReject(runErr, p, cfg.UseCompatibleSystemPlacement)
 		},
 	}
 	cacheRuntime.configureBackend(&be, func(call *aipapi.Call, cand routing.AttemptCandidate) (anthropic.MessageNewParams, error) {
-		return paramsForCall(call, cand, cfg.NormalizeRoles, cfg.NormalizeModel)
+		params, err := paramsForCallWithOrdered(call, cand, cfg.UseCompatibleSystemPlacement, cfg.NormalizeModel, cfg.SupportsClientOrderedCacheBreakpoints)
+		if err != nil {
+			return params, err
+		}
+		if err := prepareCacheControl(&params, cfg, *call); err != nil {
+			return params, err
+		}
+		return params, nil
 	})
 	return be
 }

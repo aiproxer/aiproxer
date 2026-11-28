@@ -20,7 +20,7 @@ func TestDecode_NamespaceToolsKeyIsFrontendSpecific(t *testing.T) {
 	if _, err := Decode(n, "openai-legacy"); err == nil || !strings.Contains(err.Error(), `unknown config key "namespace_tools"`) {
 		t.Fatalf("a non-Responses frontend must reject namespace_tools, got %v", err)
 	}
-	cfg, err := DecodeWithToolNamespacePolicy(n, "openai-responses")
+	cfg, err := DecodeOpenAIResponses(n, "openai-responses")
 	if err != nil {
 		t.Fatalf("the Responses frontend must accept namespace_tools: %v", err)
 	}
@@ -29,13 +29,13 @@ func TestDecode_NamespaceToolsKeyIsFrontendSpecific(t *testing.T) {
 	}
 }
 
-func TestDecodeWithToolNamespacePolicy_UnknownValueRejected(t *testing.T) {
+func TestDecodeOpenAIResponses_UnknownValueRejected(t *testing.T) {
 	t.Parallel()
 	var n yaml.Node
 	if err := yaml.Unmarshal([]byte(`namespace_tools: sometimes`), &n); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := DecodeWithToolNamespacePolicy(n, "openai-responses"); err == nil {
+	if _, err := DecodeOpenAIResponses(n, "openai-responses"); err == nil {
 		t.Fatal("an unknown namespace_tools value must fail decoding")
 	}
 }

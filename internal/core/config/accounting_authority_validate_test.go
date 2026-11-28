@@ -258,6 +258,37 @@ func TestValidateAccountingAuthorityRequiredEvidenceNeedsAuthorityAndControlPlan
 	}
 }
 
+// TestValidateAccountingAuthorityRetiredRuleNamesScopedSpendLimits pins the
+// operator-facing startup diagnostic to the replacement authority. The rule
+// stays rejected; only the migration pointer changes.
+func TestValidateAccountingAuthorityRetiredRuleNamesScopedSpendLimits(t *testing.T) {
+	t.Parallel()
+	cfg := &config.Config{
+		Accounting: config.AccountingConfig{
+			Authority: config.AccountingAuthorityConfig{
+				Enabled:        true,
+				Mode:           "advisory",
+				Store:          "memory",
+				StartupPosture: "fail_open",
+				Rules: []config.AccountingAuthorityRuleConfig{{
+					ID: "tenant.budget", Kind: "budget", Mode: "advisory", Unit: "money_nano", Limit: 100,
+					Basis: "legacy_provider_preferred_attempt",
+				}},
+			},
+		},
+	}
+	err := config.ValidateWithCapabilities(cfg, usageLimitsCapability())
+	if err == nil {
+		t.Fatal("expected a retired monetary rule to fail startup validation")
+	}
+	if !strings.Contains(err.Error(), "accounting.authority.rules[0]") || !strings.Contains(err.Error(), "migration-required") {
+		t.Fatalf("error = %v, want the indexed migration-required diagnostic", err)
+	}
+	if !strings.Contains(err.Error(), "scoped spend limits") {
+		t.Fatalf("error = %q, want it to point at scoped spend limits", err)
+	}
+}
+
 func TestValidateAccountingAuthorityRejectsMonetaryRules(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct {

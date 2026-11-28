@@ -42,16 +42,25 @@ func (p *Plugin) BeforeRequest(ctx context.Context, call *aipapi.Call, preview c
 		previewOutcome = observability.OutcomeCandidate
 	}
 	p.observe(observability.Observation{Stage: observability.StagePreview, Outcome: previewOutcome, Evidence: observability.BoundedID(string(preview.Evidence)), RuleID: observability.BoundedID(preview.RuleID), CorrelationHash: observability.HashID(previewBoundary(preview))})
-	if p == nil || p.parent == nil || ctx == nil || call == nil || preview.Kind != compaction.PreviewCompletionCandidate {
+	if p == nil || p.parent == nil || ctx == nil || call == nil {
 		p.observeFailure(observability.StagePreview, observability.OutcomeSkipped, preview.TransactionID, "")
 		return nil
 	}
 	cfg, enabled := p.effectiveConfig(ctx)
+	if enabled {
+		p.observeTurn(ctx, meta)
+	}
+	if preview.Kind != compaction.PreviewCompletionCandidate {
+		p.observeFailure(observability.StagePreview, observability.OutcomeSkipped, preview.TransactionID, "")
+		return nil
+	}
 	if !enabled {
 		p.observeFailure(observability.StageEligibility, observability.OutcomeSkipped, preview.TransactionID, "")
 		return nil
 	}
-	parent, err := p.parent.Capture(ctx, *call, meta)
+	parent, turn, err := p.captureTurn(ctx, meta, func() (ParentBranch, error) {
+		return p.parent.Capture(ctx, *call, meta)
+	})
 	if err != nil || !validParentBranch(parent) {
 		p.observeError(observability.StageCallback, err, preview.TransactionID)
 		return nil
@@ -131,7 +140,7 @@ func (p *Plugin) BeforeRequest(ctx context.Context, call *aipapi.Call, preview c
 	injected, err := injection.Inject(injection.Input{
 		Call: *call, Capsule: previous, ExpectedBranchBinding: parent.Binding,
 		BoundaryKey: boundary, Limits: injection.ProjectionLimits{MaxBytes: cfg.Capsule.MaxBytes, MaxTokens: cfg.Capsule.MaxTokens},
-		Marker: p.preparedMarker(meta, parent.Binding, InjectionTarget{BoundaryKey: boundary, CapsuleRevision: previous.Revision}),
+		Marker: p.preparedMarker(turn, target),
 	})
 	if err != nil {
 		p.observeFailure(observability.StageAugmentation, observability.OutcomeRollback, boundary, "")
@@ -143,7 +152,7 @@ func (p *Plugin) BeforeRequest(ctx context.Context, call *aipapi.Call, preview c
 	}
 	p.observe(observability.Observation{Stage: observability.StageAugmentation, Outcome: observability.OutcomeCompleted, CorrelationHash: observability.HashID(boundary), Revision: previous.Revision})
 	p.observe(observability.Observation{Stage: observability.StageReinjection, Outcome: observability.OutcomeCreated, CorrelationHash: observability.HashID(boundary), Revision: previous.Revision})
-	p.recordPreparedMarker(meta, target)
+	p.recordPreparedMarker(turn, target)
 	// The continuity projection is a change to the cached prefix, so the
 	// request records the bounded structural cause exactly when the projection
 	// is committed. A no-op re-application, a discarded pass and a failed pass

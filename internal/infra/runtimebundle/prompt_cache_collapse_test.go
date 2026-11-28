@@ -11,6 +11,7 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/core/config"
 	"github.com/aiproxer/aiproxer/internal/pluginreg"
+	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	aipfeature "github.com/aiproxer/aiproxer/pkg/aipsdk/feature"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/usage"
 )
@@ -74,7 +75,7 @@ func TestPromptCacheCollapse_ProcessAndGeneration(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = first.Close() })
 			observer := first.security.runtimeSnapshot.UsageObserver()
-			ev := usage.Event{SessionID: "session", BackendID: "backend", Model: "model", BLegID: "warm", AttemptSeq: 1, InputTokens: 8000, CacheReadTokens: 8000}
+			ev := usage.Event{SessionID: "session", BackendID: "backend", Model: "model", BLegID: "warm", AttemptSeq: 1, InputTokens: 8000, CacheReadTokens: 8000, Presence: aipapi.UsagePresence{InputTokens: true, CacheReadTokens: true}, Plane: aipapi.UsagePlaneProviderBillable, Source: aipapi.UsageSourceProviderReported, Authority: aipapi.UsageAuthorityAuthoritative}
 			if err := observer.OnUsage(t.Context(), ev); err != nil {
 				t.Fatal(err)
 			}
@@ -173,7 +174,7 @@ func TestPromptCacheCollapse_CustomThresholdsReachDetector(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = first.Close() })
 	observer := first.security.runtimeSnapshot.UsageObserver()
-	ev := usage.Event{SessionID: "session", BackendID: "backend", Model: "model", BLegID: "warm", AttemptSeq: 1, InputTokens: 100, CacheReadTokens: 100}
+	ev := usage.Event{SessionID: "session", BackendID: "backend", Model: "model", BLegID: "warm", AttemptSeq: 1, InputTokens: 100, CacheReadTokens: 100, Presence: aipapi.UsagePresence{InputTokens: true, CacheReadTokens: true}, Plane: aipapi.UsagePlaneProviderBillable, Source: aipapi.UsageSourceProviderReported, Authority: aipapi.UsageAuthorityAuthoritative}
 	if err := observer.OnUsage(t.Context(), ev); err != nil {
 		t.Fatal(err)
 	}

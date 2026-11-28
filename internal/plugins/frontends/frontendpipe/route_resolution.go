@@ -1,6 +1,7 @@
 package frontendpipe
 
 import (
+	"context"
 	"net/http"
 	"strings"
 
@@ -31,12 +32,63 @@ func resolvePreAdmissionRoute[Opts any](spec *Spec[Opts], headers http.Header, p
 	return routing.ExplicitRoute(header)
 }
 
+// resolveDecodeRoute runs under the admission permit. Frontend hooks own plan
+// selection when configured. A bare model may resolve against the bound inventory
+// once the frontend has allowed it to supply the route.
+func resolveDecodeRoute[Opts any](ctx context.Context, spec *Spec[Opts], current routing.ResolvedRoute, pm PathMatch, body []byte) routing.ResolvedRoute {
+	switch {
+	case spec.ResolveBodyRoute != nil:
+		resolved := spec.ResolveBodyRoute(body, pm)
+		if spec.RouteFromBodyModel && resolved.Origin != routing.RouteOriginExplicit {
+			return spec.RoutePrefixes.ResolveNamedModelFromBody(ctx, body, spec.DefaultRouteSelector)
+		}
+		return resolved
+	case current.Origin != routing.RouteOriginExplicit && pm.Model != "":
+		return spec.RoutePrefixes.ResolveNamedModel(ctx, pm.Model, spec.DefaultRouteSelector)
+	default:
+		return resolveBodyModelRoute(ctx, spec, current, body)
+	}
+}
+
 // resolveBodyModelRoute resolves the route from the body model when the request
 // does not already name one. It must run under the decode-admission permit,
 // together with the protocol decode it prepares.
-func resolveBodyModelRoute[Opts any](spec *Spec[Opts], current routing.ResolvedRoute, body []byte) routing.ResolvedRoute {
+func resolveBodyModelRoute[Opts any](ctx context.Context, spec *Spec[Opts], current routing.ResolvedRoute, body []byte) routing.ResolvedRoute {
 	if current.Selector != "" || !spec.RouteFromBodyModel {
 		return current
 	}
-	return spec.RoutePrefixes.ResolveFromModelOrDefault(body, spec.DefaultRouteSelector)
+	return spec.RoutePrefixes.ResolveNamedModelFromBody(ctx, body, spec.DefaultRouteSelector)
+}
+
+// bindDecodedRoute installs the final route after frontend decode and continuation hooks.
+func bindDecodedRoute(ctx context.Context, decoded *Decoded, resolved routing.ResolvedRoute) context.Context {
+	origin := resolved.Origin
+	if decoded != nil && decoded.RouteOrigin != routing.RouteOriginUnset {
+		origin = decoded.RouteOrigin
+	}
+	ctx = routing.WithRouteOrigin(ctx, origin)
+	if origin.IsDefaultRoute() {
+		fallback := decoded.ModelFallback
+		if fallback.Reason == "" {
+			fallback = resolved.ModelFallback
+		}
+		ctx = routing.WithModelFallback(ctx, fallback)
+	} else if origin == routing.RouteOriginNamedModel {
+		if decoded != nil && decoded.registryModelRoute.RegistryModel != "" {
+			resolved = decoded.registryModelRoute
+		}
+		ctx = resolved.BindRegistryModel(ctx)
+	}
+	return ctx
+}
+
+func applyRetainedRoute(decoded *Decoded, resolved routing.ResolvedRoute) {
+	if decoded == nil {
+		return
+	}
+	if decoded.RouteOrigin == routing.RouteOriginUnset {
+		decoded.RouteOrigin = resolved.Origin
+		decoded.ModelFallback = resolved.ModelFallback
+	}
+	decoded.registryModelRoute = resolved
 }

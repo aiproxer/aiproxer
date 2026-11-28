@@ -263,6 +263,10 @@ func validateCanonicalCall(s semantic.ScenarioDescriptor, call *aipapi.Call) err
 		if call.Options.ReasoningEffort == "" {
 			return fmt.Errorf("frontend TCK: %s captured no reasoning requirement", s.ID)
 		}
+	case semantic.FeatureReasoningReplay:
+		if len(aipapi.DeriveProtocolRequirements(*call).ReasoningDialects) == 0 {
+			return fmt.Errorf("frontend TCK: %s captured no reasoning history requiring replay", s.ID)
+		}
 	case semantic.FeatureOrderedItems:
 		if len(call.Items) == 0 {
 			return fmt.Errorf("frontend TCK: %s captured no ordered items", s.ID)

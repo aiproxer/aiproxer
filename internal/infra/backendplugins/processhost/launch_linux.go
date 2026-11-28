@@ -4,6 +4,7 @@ package processhost
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -125,9 +126,28 @@ func (p *linuxProc) GracefulStop(timeout time.Duration) error {
 // same result, matching windowsProc.
 func (p *linuxProc) Wait() error {
 	p.waitOnce.Do(func() {
-		p.waitErr = p.cmd.Wait()
+		p.waitErr = collectedWaitResult(p.cmd.ProcessState, p.cmd.Wait())
 	})
 	return p.waitErr
+}
+
+// collectedWaitResult classifies a returned Cmd.Wait result. Wait returning at
+// all proves the child was collected, so a launch-context cancellation reported
+// in place of the exit disposition must not be mistaken for an unconfirmed reap:
+// os/exec injects the context error when its own kill lands on a child that had
+// already exited. The collected disposition is reconstructed from the state, so
+// a nonzero exit still reports *exec.ExitError to every caller.
+func collectedWaitResult(state *os.ProcessState, err error) error {
+	if state == nil {
+		return err
+	}
+	if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	if state.Success() {
+		return nil
+	}
+	return &exec.ExitError{ProcessState: state}
 }
 
 // Close is idempotent and safe against concurrent Wait callers: the reap is

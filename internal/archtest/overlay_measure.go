@@ -3,6 +3,7 @@ package archtest
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -164,13 +165,6 @@ var genericCompatibleBackendOverlayPathMarkers = []string{
 	"/validate_structural.go",
 	"/inventory_live.go",
 	"/compatible_admission_limits.go",
-}
-
-// billingHostCompositionOverlayPathMarkers selects the new production files the
-// billing-host-composition feature adds to the convergence surfaces.
-var billingHostCompositionOverlayPathMarkers = []string{
-	"/billing_compose.go",
-	"/admin/billing/commands.go",
 }
 
 // atomicOwnedResourceLifecycleOverlayPathMarkers selects the new private
@@ -364,20 +358,29 @@ func measureAPIKeyCredentialCompositionOverlay(root string, exclude map[string]s
 	return m, nil
 }
 
-// pathMarkerOverlaySpec is one path-marker overlay allowance: a feature's new
-// production files are selected by path and ratcheted separately from the legacy
-// Req 11.5 convergence delta.
+// NativePlanningOverlayMax ratchets the three new native planning and binding
+// files at their measured phase 1 PR A size. Changes to existing host wiring
+// remain charged to the legacy convergence budget.
+const NativePlanningOverlayMax = 377
+
 type pathMarkerOverlaySpec struct {
-	name    string
-	max     int
-	markers []string
+	name       string
+	max        int
+	markers    []string
+	exactPaths []string
 }
 
 // pathMarkerOverlaySpecs is the single table of path-marker overlays. Adding a
 // feature here requires no changes to the measurement, formatting, or pass logic.
 var pathMarkerOverlaySpecs = []pathMarkerOverlaySpec{
 	{name: "Generic compatible", max: GenericCompatibleBackendOverlayMax, markers: genericCompatibleBackendOverlayPathMarkers},
-	{name: "Billing host composition", max: BillingHostCompositionOverlayMax, markers: billingHostCompositionOverlayPathMarkers},
+	{
+		name: "Billing host composition", max: BillingHostCompositionOverlayMax,
+		exactPaths: []string{
+			"internal/infra/runtimebundle/billing_compose.go",
+			"internal/stdhttp/admin/billing/commands.go",
+		},
+	},
 	{name: "Atomic owned resource lifecycle", max: AtomicOwnedResourceLifecycleOverlayMax, markers: atomicOwnedResourceLifecycleOverlayPathMarkers},
 	{name: "Keep-warm orchestration", max: KeepwarmOrchestrationOverlayMax, markers: keepwarmOrchestrationOverlayPathMarkers},
 	{name: "Backend resource pool", max: BackendResourcePoolOverlayMax, markers: backendResourcePoolOverlayPathMarkers},
@@ -387,6 +390,14 @@ var pathMarkerOverlaySpecs = []pathMarkerOverlaySpec{
 	{name: "Large payload host composition", max: LargePayloadHostCompositionOverlayMax, markers: largePayloadHostCompositionOverlayPathMarkers},
 	{name: "Ingress self-defense", max: IngressSelfDefenseOverlayMax, markers: ingressSelfDefenseOverlayPathMarkers},
 	{name: "Proxy memory", max: ProxyMemoryOverlayMax, markers: proxyMemoryOverlayPathMarkers},
+	{
+		name: "Native planning and credential binding", max: NativePlanningOverlayMax,
+		exactPaths: []string{
+			"internal/infra/runtimebundle/native_enrollment.go",
+			"internal/infra/runtimebundle/native_plan.go",
+			"internal/infra/runtimebundle/native_requester.go",
+		},
+	},
 }
 
 // measurePathMarkerOverlays measures every path-marker overlay in table order.
@@ -426,7 +437,7 @@ func measurePathMarkerOverlays(root string, priorFiles []string) ([]OverlayMeasu
 		}
 		// Match in table order; first matching overlay claims the file.
 		for i, spec := range pathMarkerOverlaySpecs {
-			hit := false
+			hit := slices.Contains(spec.exactPaths, rel)
 			for _, marker := range spec.markers {
 				if strings.Contains(rel, marker) {
 					hit = true

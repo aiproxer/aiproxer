@@ -22,6 +22,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/sessionwire"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
+	"github.com/stretchr/testify/require"
 )
 
 // memSource wraps a byte slice as largebody.Source for testing.
@@ -564,6 +565,77 @@ func TestOpenAIResponsesProfile_HostedWebSearchFallsBackToCanonicalNotWire(t *te
 	}
 }
 
+func TestOpenAIResponsesProfile_ReasoningEffortFallsBackToCanonical(t *testing.T) {
+	t.Parallel()
+
+	var executedCall *aipapi.Call
+	exec := &testExecView{
+		onExecute: func(_ context.Context, call *aipapi.Call) (aipapi.EventStream, error) {
+			executedCall = call
+			return aipapi.NewFixedEventStream([]aipapi.Event{
+				{Kind: aipapi.EventResponseStarted},
+				{Kind: aipapi.EventMessageStarted},
+				{Kind: aipapi.EventResponseFinished},
+			}), nil
+		},
+	}
+	h := &openairesponses.Handler{
+		Exec:                 exec,
+		DefaultRouteSelector: "stub:gpt-4o",
+		LargePayload:         frontendpipe.LargePayloadConfig{Enabled: true, ThresholdBytes: 20},
+	}
+	var proofErr error
+	h.Spec().OnCandidateProof = func(_ *http.Request, result frontendpipe.CandidateProofResult) {
+		proofErr = result.Err
+	}
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/responses", strings.NewReader(
+		`{"model":"gpt-4o","input":"hello","reasoning":{"effort":"low"}}`,
+	))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.ErrorContains(t, proofErr, "reasoning")
+	require.Zero(t, exec.assessCalls.Load())
+	require.Zero(t, exec.executeLargeCalls.Load())
+	require.NotNil(t, executedCall)
+	require.Equal(t, "low", executedCall.Options.ReasoningEffort)
+}
+
+func TestOpenAIResponsesProfile_ContinuationRejectedAfterProofDecline(t *testing.T) {
+	t.Parallel()
+	exec := &testExecView{
+		onExecute: func(context.Context, *aipapi.Call) (aipapi.EventStream, error) {
+			t.Fatal("continuation request reached canonical execution")
+			return nil, nil
+		},
+	}
+	h := &openairesponses.Handler{
+		Exec:                 exec,
+		DefaultRouteSelector: "stub:gpt-4o",
+		LargePayload:         frontendpipe.LargePayloadConfig{Enabled: true, ThresholdBytes: 20},
+	}
+	var proofDeclined bool
+	h.Spec().OnCandidateProof = func(_ *http.Request, res frontendpipe.CandidateProofResult) {
+		proofDeclined = res.Err != nil
+	}
+	req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(
+		`{"model":"gpt-4o","input":"hello","previous_response_id":"resp_prev"}`,
+	))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if !proofDeclined || exec.assessCalls.Load() != 0 || exec.executeLargeCalls.Load() != 0 {
+		t.Fatal("expected proof to decline before wire admission or execution")
+	}
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "previous_response_id") ||
+		!strings.Contains(rec.Body.String(), "openresponses") {
+		t.Fatalf("expected actionable HTTP 400, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
 // Requirement 16.3, 17.1: Exact canonical identity differential corpus across all 9 canonical test cases.
 func TestOpenAIResponsesProfile_CompileProof_ExactIdentityDifferentialCorpus(t *testing.T) {
 	t.Parallel()
@@ -758,11 +830,15 @@ func TestOpenAIResponsesProfile_DeclineToCanonical(t *testing.T) {
 			body: `{"model":"gpt-4o","input":"hello","store":true}`,
 		},
 		{
+			name: "storage opt-out requires canonical decode",
+			body: `{"model":"gpt-4o","input":"hello","store":false}`,
+		},
+		{
 			name: "prompt cache key requires canonical decode",
 			body: `{"model":"gpt-4o","input":"hello","prompt_cache_key":"client-owned-key"}`,
 		},
 		{
-			name: "unsupported truncation control",
+			name: "automatic truncation requires canonical decode",
 			body: `{"model":"gpt-4o","input":"hello","truncation":"auto"}`,
 		},
 		{
@@ -1150,7 +1226,8 @@ func TestOpenAIResponsesProfile_CompileProof_EnvelopeFactBudget(t *testing.T) {
 
 // MF-1: Padded array content differential.
 // Large array payload (> 512 KiB) where content strings have leading and trailing whitespace.
-// Canonical decode trims whitespace via strings.TrimSpace; streaming proof must match byte-for-byte.
+// Canonical decode trims whitespace for user/system text and preserves it for assistant text;
+// the streaming proof must match byte-for-byte.
 func TestOpenAIResponsesProfile_CompileProof_PaddedLargeArrayDifferential(t *testing.T) {
 	t.Parallel()
 
@@ -1188,7 +1265,7 @@ func TestOpenAIResponsesProfile_CompileProof_PaddedLargeArrayDifferential(t *tes
 		t.Fatalf("Identity mismatch for padded large array:\ngot:  %x\nwant: %x", proof.Identity.Sum(), wantDigest.Sum())
 	}
 
-	// Also verify that turn content bytes count trimmed bytes
+	// Turn content byte counts follow each role's canonical text handling.
 	wantTurnShape, err := largebody.ClientTurnShapeFromCall(canonDecoded.Call, frontendpipe.DefaultMaxSemanticFactBytes)
 	if err != nil {
 		t.Fatalf("canonical ClientTurnShapeFromCall failed: %v", err)
@@ -1596,5 +1673,26 @@ func TestOpenAIResponsesProfile_BudgetDeclineFallsBackToCanonical(t *testing.T) 
 	// Exactly one canonical execution carries the fallback.
 	if canonicalCalls != 1 {
 		t.Fatalf("canonical executions = %d, want exactly 1", canonicalCalls)
+	}
+}
+
+// https://developers.openai.com/api/reference/resources/responses/methods/create
+// Custom declarations and CustomToolCall/CustomToolCallOutput history require
+// canonical admission on both small and retained-large input arrays.
+func TestOpenAIResponsesProfile_CustomToolRequiresCanonicalAdmission(t *testing.T) {
+	t.Parallel()
+	const history = `{"type":"custom_tool_call","id":"ctc_1","call_id":"c1","name":"apply_patch","input":""},{"type":"custom_tool_call_output","call_id":"c1","output":"done"}`
+	plain := `{"role":"user","content":"hello"}`
+	large := `{"role":"user","content":"` + strings.Repeat("x", 600<<10) + `"}`
+	for _, tc := range []struct{ name, body string }{
+		{"declaration", `{"model":"m","input":"hello","tools":[{"type":"custom","name":"apply_patch"}]}`},
+		{"history", `{"model":"m","input":[` + plain + "," + history + `]}`},
+		{"large history", `{"model":"m","input":[` + large + "," + history + `]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			profile := openairesponses.NewProfile()
+			_, err := profile.CompileProof(t.Context(), defaultProofInput([]byte(tc.body), "stub:m", nil))
+			require.ErrorContains(t, err, "custom tool requires canonical decode")
+		})
 	}
 }

@@ -21,7 +21,7 @@ func TestPrometheusCollectorAllowsAccountingErrors(t *testing.T) {
 func TestPrometheusCollectorExportsBoundedManagerState(t *testing.T) {
 	t.Parallel()
 	registry := prometheus.NewRegistry()
-	prom := NewPrometheusCollector()
+	prom := NewPrometheusCollector(nil)
 	if err := registry.Register(prom); err != nil {
 		t.Fatalf("Register: %v", err)
 	}
@@ -78,7 +78,7 @@ func assertMetricGauge(t *testing.T, families []*dto.MetricFamily, name string, 
 
 func TestPrometheusCollectorManagerAndSwapCount(t *testing.T) {
 	t.Parallel()
-	prom := NewPrometheusCollector()
+	prom := NewPrometheusCollector(nil)
 	if got := prom.Manager(); got != nil {
 		t.Fatalf("initial Manager=%v want nil", got)
 	}

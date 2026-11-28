@@ -135,7 +135,9 @@ func recvPendingPublishable(s *retryRecvStream) bool {
 	return !s.attempt.publicationIsClosed()
 }
 
-func (s *retryRecvStream) Close() error {
+func (s *retryRecvStream) Close() error { return closeRetryRecvStream(s, nil) }
+
+func closeRetryRecvStream(s *retryRecvStream, cause error) error {
 	if s == nil {
 		return nil
 	}
@@ -148,9 +150,13 @@ func (s *retryRecvStream) Close() error {
 	// aipapi.EventStream.Close has no caller context. Project a detached
 	// request context from immutable facts; no mutable context cache belongs on
 	// the EventStream facade.
+	defer s.terminal.endALeg(aLegEndBase)
 	ctx := s.responsePipeline.withDecisionEvidence(s.facts.projectContext(context.Background(), s.responsePipeline.log), s.terminal)
-	s.terminal.closeClose(ctx, s.facts.terminalFacts(), current, s.responsePipeline)
-	s.terminal.endALeg(aLegEndBase)
+	if cause != nil {
+		s.terminal.terminalizeUnreturnedPanic(ctx, s.facts.terminalFacts(), current, s.responsePipeline, cause)
+	} else {
+		s.terminal.closeClose(ctx, s.facts.terminalFacts(), current, s.responsePipeline)
+	}
 	return nil
 }
 

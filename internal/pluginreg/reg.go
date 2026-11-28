@@ -79,7 +79,7 @@ const (
 type Registry struct {
 	mu                       sync.RWMutex
 	backends                 map[string]BackendFactory
-	lifecycleBackends        map[string]LifecycleBackendFactory
+	lifecycleBackends        map[string]ContextLifecycleBackendFactory
 	backendProfiles          map[string]BackendSecurityProfile
 	backendExecutionProfiles map[string]BackendExecutionProfile
 	backendSources           map[string]BackendRegistrationSource
@@ -95,7 +95,7 @@ type Registry struct {
 func NewRegistry() *Registry {
 	return &Registry{
 		backends:                 map[string]BackendFactory{},
-		lifecycleBackends:        map[string]LifecycleBackendFactory{},
+		lifecycleBackends:        map[string]ContextLifecycleBackendFactory{},
 		backendProfiles:          map[string]BackendSecurityProfile{},
 		backendExecutionProfiles: map[string]BackendExecutionProfile{},
 		backendSources:           map[string]BackendRegistrationSource{},
@@ -112,7 +112,7 @@ func (r *Registry) ensureMaps() {
 		r.backends = map[string]BackendFactory{}
 	}
 	if r.lifecycleBackends == nil {
-		r.lifecycleBackends = map[string]LifecycleBackendFactory{}
+		r.lifecycleBackends = map[string]ContextLifecycleBackendFactory{}
 	}
 	if r.backendProfiles == nil {
 		r.backendProfiles = map[string]BackendSecurityProfile{}

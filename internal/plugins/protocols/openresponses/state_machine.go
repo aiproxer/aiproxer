@@ -2,8 +2,8 @@ package openresponses
 
 import (
 	"encoding/json"
-	"maps"
 	"strconv"
+	"unicode/utf8"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -56,20 +56,41 @@ type StateMachine struct {
 	reasoningBuilders map[int]*deltaBuffer
 	toolArgBuilders   map[int]*deltaBuffer
 
-	// tx is set only while ProcessCanonicalEvent is executing. It records lazy
-	// item/map mutations so failed events can roll back without cloning the full
-	// trajectory on every delta.
-	tx *smSnapshot
+	// tx is reused between events. txActive is set only while
+	// ProcessCanonicalEvent is executing; tx records the event's lazy rollback
+	// checkpoints so a rejected event restores only what it touched instead of
+	// cloning every accumulator on every delta.
+	tx       *smSnapshot
+	txActive bool
 }
 
 type toolCallChange struct {
+	id      string
 	value   int
 	present bool
 }
 
+type itemCheckpoint struct {
+	index int
+	item  aipapi.Item
+}
+
+// bufferCheckpoint records one accumulator entry before the current event
+// mutates it. present distinguishes "entry existed and must be restored" from
+// "entry was created by this event and must be dropped".
 type bufferCheckpoint struct {
-	buffer *deltaBuffer
-	length int
+	index   int
+	buffer  *deltaBuffer
+	length  int
+	present bool
+}
+
+// indexCheckpoint records one accumulator index mapping before the current
+// event mutates it.
+type indexCheckpoint struct {
+	index   int
+	value   int
+	present bool
 }
 
 type deltaBuffer struct {
@@ -98,6 +119,12 @@ func (b *deltaBuffer) Truncate(length int) {
 	b.data = b.data[:length]
 }
 
+// smSnapshot is the per-event rollback journal. It records scalar state that
+// ProcessCanonicalEvent always overwrites plus only the lazy and materialized
+// mutations the current event actually performs, so a delta that appends to one
+// accumulator journals one entry instead of cloning every accumulator. The
+// journal is reused between events: a long stream stops allocating here as soon
+// as its checkpoint slices reach capacity.
 type smSnapshot struct {
 	state                  StateMachineState
 	status                 string
@@ -106,98 +133,121 @@ type smSnapshot struct {
 	resourceBytes          int
 	trajectoryLen          int
 	trajectoryWasNil       bool
-	itemCopies             map[int]aipapi.Item
-	toolChanges            map[string]toolCallChange
+	itemCopies             []itemCheckpoint
+	toolChanges            []toolCallChange
 	usage                  UsageStats
 	streamErr              *aipapi.StreamError
 	activeItemIdx          int
 	activeContentIdx       int
 	responseCreatedEmitted bool
-	textBuffers            map[int]bufferCheckpoint
-	textPartIndexes        map[int]int
-	reasoningBuffers       map[int]bufferCheckpoint
-	toolArgBuffers         map[int]bufferCheckpoint
+	textBuffers            []bufferCheckpoint
+	textPartIndexes        []indexCheckpoint
+	reasoningBuffers       []bufferCheckpoint
+	toolArgBuffers         []bufferCheckpoint
 }
 
-func (sm *StateMachine) takeSnapshot() smSnapshot {
-	var errCp *aipapi.StreamError
+// reset empties the journal for the next event while keeping slice capacity.
+func (snap *smSnapshot) reset() {
+	clear(snap.itemCopies)
+	clear(snap.toolChanges)
+	clear(snap.textBuffers)
+	clear(snap.reasoningBuffers)
+	clear(snap.toolArgBuffers)
+	snap.streamErr = nil
+	snap.itemCopies = snap.itemCopies[:0]
+	snap.toolChanges = snap.toolChanges[:0]
+	snap.textBuffers = snap.textBuffers[:0]
+	snap.textPartIndexes = snap.textPartIndexes[:0]
+	snap.reasoningBuffers = snap.reasoningBuffers[:0]
+	snap.toolArgBuffers = snap.toolArgBuffers[:0]
+}
+
+// takeSnapshot begins the rollback journal for one ProcessCanonicalEvent call.
+func (sm *StateMachine) takeSnapshot() *smSnapshot {
+	if sm.tx == nil {
+		sm.tx = &smSnapshot{}
+	}
+	snap := sm.tx
+	snap.state = sm.state
+	snap.status = sm.status
+	snap.sequenceNum = sm.sequenceNum
+	snap.eventCount = sm.eventCount
+	snap.resourceBytes = sm.resourceBytes
+	snap.trajectoryLen = len(sm.trajectory)
+	snap.trajectoryWasNil = sm.trajectory == nil
+	snap.usage = sm.usage
+	// Keep the pre-event error value: it is nil on every streaming hot path, so
+	// the copy costs nothing there and still restores a rejected event exactly.
 	if sm.streamErr != nil {
-		e := *sm.streamErr
-		errCp = &e
+		copied := *sm.streamErr
+		snap.streamErr = &copied
 	}
-	snap := smSnapshot{
-		state:            sm.state,
-		status:           sm.status,
-		sequenceNum:      sm.sequenceNum,
-		eventCount:       sm.eventCount,
-		resourceBytes:    sm.resourceBytes,
-		trajectoryLen:    len(sm.trajectory),
-		trajectoryWasNil: sm.trajectory == nil,
-		itemCopies:       make(map[int]aipapi.Item),
-		toolChanges:      make(map[string]toolCallChange),
-		usage:            sm.usage,
-		streamErr:        errCp, activeItemIdx: sm.activeItemIdx,
-		activeContentIdx:       sm.activeContentIdx,
-		responseCreatedEmitted: sm.responseCreatedEmitted,
-		textBuffers:            snapshotBuffers(sm.textBuilders),
-		textPartIndexes:        cloneIntMap(sm.textPartIndexes),
-		reasoningBuffers:       snapshotBuffers(sm.reasoningBuilders),
-		toolArgBuffers:         snapshotBuffers(sm.toolArgBuilders),
-	}
-	sm.tx = &snap
+	snap.activeItemIdx = sm.activeItemIdx
+	snap.activeContentIdx = sm.activeContentIdx
+	snap.responseCreatedEmitted = sm.responseCreatedEmitted
+	sm.txActive = true
 	return snap
 }
 
-func snapshotBuffers(buffers map[int]*deltaBuffer) map[int]bufferCheckpoint {
-	out := make(map[int]bufferCheckpoint, len(buffers))
-	for index, buffer := range buffers {
-		out[index] = bufferCheckpoint{buffer: buffer, length: len(buffer.data)}
-	}
-	return out
+// Handlers checkpoint each accumulator entry and text-part index at most once
+// per event, before mutating it. present=false means the event creates the entry.
+func (sm *StateMachine) journalTextBuffer(index int, buffer *deltaBuffer, present bool) {
+	sm.journalBuffer(&sm.tx.textBuffers, index, buffer, present)
 }
 
-func cloneIntMap(values map[int]int) map[int]int {
-	out := make(map[int]int, len(values))
-	maps.Copy(out, values)
-	return out
+func (sm *StateMachine) journalReasoningBuffer(index int, buffer *deltaBuffer, present bool) {
+	sm.journalBuffer(&sm.tx.reasoningBuffers, index, buffer, present)
 }
 
-func restoreBuffers(current map[int]*deltaBuffer, checkpoints map[int]bufferCheckpoint) {
-	for index, buffer := range current {
-		checkpoint, ok := checkpoints[index]
-		if !ok || checkpoint.buffer != buffer {
-			delete(current, index)
-			continue
-		}
-		buffer.Truncate(checkpoint.length)
+func (sm *StateMachine) journalToolArgBuffer(index int, buffer *deltaBuffer, present bool) {
+	sm.journalBuffer(&sm.tx.toolArgBuffers, index, buffer, present)
+}
+
+func (sm *StateMachine) journalBuffer(checkpoints *[]bufferCheckpoint, index int, buffer *deltaBuffer, present bool) {
+	if !sm.txActive {
+		return
 	}
-	for index, checkpoint := range checkpoints {
-		current[index] = checkpoint.buffer
-		checkpoint.buffer.Truncate(checkpoint.length)
+	checkpoint := bufferCheckpoint{index: index, buffer: buffer, present: present}
+	if present && buffer != nil {
+		checkpoint.length = len(buffer.data)
 	}
+	*checkpoints = append(*checkpoints, checkpoint)
+}
+
+// journalTextPartIndex records the text-part index mapping before mutation.
+func (sm *StateMachine) journalTextPartIndex(index, value int, present bool) {
+	if !sm.txActive {
+		return
+	}
+	sm.tx.textPartIndexes = append(sm.tx.textPartIndexes, indexCheckpoint{index: index, value: value, present: present})
 }
 
 func (sm *StateMachine) touchItem(index int) {
-	if sm.tx == nil || index < 0 || index >= len(sm.trajectory) {
+	if !sm.txActive || index < 0 || index >= len(sm.trajectory) {
 		return
 	}
-	if _, exists := sm.tx.itemCopies[index]; !exists {
-		sm.tx.itemCopies[index] = cloneItem(sm.trajectory[index])
+	for i := range sm.tx.itemCopies {
+		if sm.tx.itemCopies[i].index == index {
+			return
+		}
 	}
+	sm.tx.itemCopies = append(sm.tx.itemCopies, itemCheckpoint{index: index, item: cloneItem(sm.trajectory[index])})
 }
 
 func (sm *StateMachine) touchToolCall(id string) {
-	if sm.tx == nil {
+	if !sm.txActive {
 		return
 	}
-	if _, exists := sm.tx.toolChanges[id]; exists {
-		return
+	for i := range sm.tx.toolChanges {
+		if sm.tx.toolChanges[i].id == id {
+			return
+		}
 	}
 	value, present := sm.activeToolCalls[id]
-	sm.tx.toolChanges[id] = toolCallChange{value: value, present: present}
+	sm.tx.toolChanges = append(sm.tx.toolChanges, toolCallChange{id: id, value: value, present: present})
 }
 
-func (sm *StateMachine) restoreSnapshot(snap smSnapshot) {
+func (sm *StateMachine) restoreSnapshot(snap *smSnapshot) {
 	sm.state = snap.state
 	sm.status = snap.status
 	sm.sequenceNum = snap.sequenceNum
@@ -208,28 +258,52 @@ func (sm *StateMachine) restoreSnapshot(snap smSnapshot) {
 	} else {
 		sm.trajectory = sm.trajectory[:snap.trajectoryLen]
 	}
-	for index, item := range snap.itemCopies {
-		if index < len(sm.trajectory) {
-			sm.trajectory[index] = item
+	for _, checkpoint := range snap.itemCopies {
+		if checkpoint.index < len(sm.trajectory) {
+			sm.trajectory[checkpoint.index] = checkpoint.item
 		}
 	}
 	sm.usage = snap.usage
 	sm.streamErr = snap.streamErr
-	for id, change := range snap.toolChanges {
+	for _, change := range snap.toolChanges {
 		if change.present {
-			sm.activeToolCalls[id] = change.value
+			sm.activeToolCalls[change.id] = change.value
 		} else {
-			delete(sm.activeToolCalls, id)
+			delete(sm.activeToolCalls, change.id)
 		}
 	}
 	restoreBuffers(sm.textBuilders, snap.textBuffers)
 	restoreBuffers(sm.reasoningBuilders, snap.reasoningBuffers)
 	restoreBuffers(sm.toolArgBuilders, snap.toolArgBuffers)
-	sm.textPartIndexes = cloneIntMap(snap.textPartIndexes)
+	for _, checkpoint := range snap.textPartIndexes {
+		if checkpoint.present {
+			sm.textPartIndexes[checkpoint.index] = checkpoint.value
+		} else {
+			delete(sm.textPartIndexes, checkpoint.index)
+		}
+	}
 	sm.activeItemIdx = snap.activeItemIdx
 	sm.activeContentIdx = snap.activeContentIdx
 	sm.responseCreatedEmitted = snap.responseCreatedEmitted
 	sm.rebindActivePointers()
+}
+
+// restoreBuffers rolls one accumulator back to its journaled entries: entries
+// that existed before the event keep their earlier length, entries the event
+// created are removed.
+func restoreBuffers(current map[int]*deltaBuffer, checkpoints []bufferCheckpoint) {
+	for _, checkpoint := range checkpoints {
+		if !checkpoint.present {
+			if entry, ok := current[checkpoint.index]; ok && entry == checkpoint.buffer {
+				delete(current, checkpoint.index)
+			}
+			continue
+		}
+		if checkpoint.buffer != nil {
+			checkpoint.buffer.Truncate(checkpoint.length)
+		}
+		current[checkpoint.index] = checkpoint.buffer
+	}
 }
 
 func (sm *StateMachine) rebindActivePointers() {
@@ -330,11 +404,50 @@ func (sm *StateMachine) reserveEncodedDelta(delta string) error {
 	if delta == "" {
 		return nil
 	}
-	encoded, err := json.Marshal(delta)
-	if err != nil {
-		return err
+	// Charge the JSON-encoded length of the delta without building the encoded
+	// string: every streamed text, reasoning, and tool-argument delta pays this
+	// on the hot path. The accounting matches encoding/json for the ASCII range
+	// exactly, and the non-ASCII walk reproduces appendString's escaping for
+	// invalid UTF-8, U+2028, and U+2029 while counting the remaining bytes as
+	// themselves.
+	return sm.setResourceBytes(sm.resourceBytes + jsonStringEncodedLen(delta))
+}
+
+// jsonStringEncodedLen returns the length of the JSON string encoding of s
+// without its two surrounding quotes, matching encoding/json's escaping for
+// control bytes, the double quote, the backslash, invalid UTF-8, U+2028, and
+// U+2029.
+func jsonStringEncodedLen(s string) int {
+	size := len(s)
+	for i := 0; i < len(s); {
+		if b := s[i]; b < utf8.RuneSelf {
+			switch {
+			case b == '\\' || b == '"':
+				size++ // escaped as a two-byte sequence
+			case b == '<' || b == '>' || b == '&':
+				size += 5 // Marshal escapes these as \u003c, \u003e, \u0026
+			case b < 0x20:
+				switch b {
+				case '\b', '\f', '\n', '\r', '\t':
+					size++ // short escape
+				default:
+					size += 5 // \u00XX
+				}
+			}
+			i++
+			continue
+		}
+		n := min(len(s)-i, utf8.UTFMax)
+		c, runeSize := utf8.DecodeRuneInString(s[i : i+n])
+		switch {
+		case c == utf8.RuneError && runeSize == 1:
+			size += 5 // invalid byte becomes \ufffd
+		case c == '\u2028' || c == '\u2029':
+			size += 3 // three UTF-8 bytes always become a six-byte \uXXXX escape
+		}
+		i += runeSize
 	}
-	return sm.setResourceBytes(sm.resourceBytes + len(encoded) - 2) // exclude JSON string quotes
+	return size
 }
 
 func (sm *StateMachine) reserveItemBytes(item aipapi.Item) error {
@@ -559,12 +672,6 @@ func (sm *StateMachine) activeToolCallIndexes() []int {
 		}
 	}
 	return indexes
-}
-
-func cloneToolCallIndexes(in map[string]int) map[string]int {
-	out := make(map[string]int, len(in))
-	maps.Copy(out, in)
-	return out
 }
 
 func (sm *StateMachine) snapshotResource(status string) (*WireResponseResource, []byte, error) {

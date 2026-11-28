@@ -239,7 +239,26 @@ type connectorBuild struct {
 	log  string
 }
 
-var connectorHostBuilds sync.Map // backendID -> *connectorBuild
+var (
+	connectorHostBuilds    sync.Map // backendID -> *connectorBuild
+	connectorHostBuildRoot string
+)
+
+// RunWithConnectorBuildCleanup owns the executable cache for a consumer's TestMain.
+func RunWithConnectorBuildCleanup(m *testing.M) int {
+	dir, err := os.MkdirTemp("", "aip-connector-build-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "create conformance connector build directory:", err)
+		return 1
+	}
+	connectorHostBuildRoot = dir
+	code := m.Run()
+	if err := os.RemoveAll(dir); err != nil {
+		fmt.Fprintln(os.Stderr, "remove conformance connector build directory:", err)
+		return 1
+	}
+	return code
+}
 
 // connectorHostBackend launches a dedicated connector process for backendID
 // configured against originURL and returns the host-built execbackend.Backend.
@@ -371,18 +390,14 @@ func buildConnectorBinary(spec connectorHostSpec) (bin string, log string, err e
 	if buildErr != nil {
 		return "", "", buildErr
 	}
-	// Use the repo's allowlisted connector-build prefix so the leaked OS temp
-	// dir (one per test binary, reclaimable by `make tmp-clean`) matches
-	// scripts/tmp-clean.ps1 ownership.
-	dir, buildErr := os.MkdirTemp("", "aip-connector-build-*")
-	if buildErr != nil {
-		return "", "", buildErr
+	if connectorHostBuildRoot == "" {
+		return "", "", fmt.Errorf("connector cache requires RunWithConnectorBuildCleanup in TestMain")
 	}
 	name := spec.bin
 	if runtime.GOOS == "windows" {
 		name += ".exe"
 	}
-	bin = filepath.Join(dir, name)
+	bin = filepath.Join(connectorHostBuildRoot, name)
 	cmd := exec.Command("go", "build", "-o", bin, spec.cmd)
 	cmd.Dir = filepath.Join(root, spec.module)
 	cmd.Env = append(os.Environ(), "GOWORK=off")

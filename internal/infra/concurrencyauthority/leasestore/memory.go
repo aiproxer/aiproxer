@@ -3,6 +3,7 @@ package leasestore
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strings"
 	"sync"
 	"time"
@@ -23,11 +24,21 @@ type MemoryConfig struct {
 type MemoryState struct {
 	mu     sync.Mutex
 	leases map[string]domain.Lease // key: storeID + "\x00" + leaseID
+
+	buckets  map[leaseBucket]leaseKeys
+	sets     map[leaseSetBucket]leaseKeys
+	expiry   map[leaseBucket]*expiryBucket
+	capacity map[leaseBucket]*leaseCapacityBucket
+	legacy   bool
 }
 
 // NewMemoryState returns an empty shared memory backend.
 func NewMemoryState() *MemoryState {
-	return &MemoryState{leases: make(map[string]domain.Lease)}
+	return &MemoryState{
+		leases:  make(map[string]domain.Lease),
+		buckets: make(map[leaseBucket]leaseKeys),
+		sets:    make(map[leaseSetBucket]leaseKeys),
+	}
 }
 
 // MemoryStore is a single-process LeaseStore. It is never reported as distributed
@@ -97,7 +108,7 @@ func (s *MemoryStore) Acquire(ctx context.Context, cmd app.AcquireCommand) (app.
 	if existing, ok := s.state.leases[s.key(cmd.Lease.LeaseID)]; ok {
 		if existing.IsLive(cmd.Now) {
 			return app.AcquireResult{
-				Lease:          existing,
+				Lease:          cloneLeaseLabels(existing),
 				Replayed:       true,
 				RemainingSlots: remainingLocked(s, cmd.RuleID, dimKey, cmd.Limit, cmd.Now),
 			}, nil
@@ -113,7 +124,7 @@ func (s *MemoryStore) Acquire(ctx context.Context, cmd app.AcquireCommand) (app.
 	if lease.State == "" {
 		lease.State = domain.LeaseStateActive
 	}
-	s.state.leases[s.key(lease.LeaseID)] = lease
+	s.replaceLeaseLocked(s.key(lease.LeaseID), cloneLeaseLabels(lease))
 	return app.AcquireResult{
 		Lease:          lease,
 		RemainingSlots: cmd.Limit - live - 1,
@@ -121,8 +132,12 @@ func (s *MemoryStore) Acquire(ctx context.Context, cmd app.AcquireCommand) (app.
 }
 
 func (s *MemoryStore) reclaimLocked(ruleID, dimKey string, now time.Time) {
+	if !s.state.legacy {
+		s.reclaimDueLocked(leaseBucket{store: s.cfg.StoreID, rule: ruleID, dimension: dimKey}, now)
+		return
+	}
 	prefix := s.cfg.StoreID + "\x00"
-	for k, lease := range s.state.leases {
+	for k, lease := range s.capacityRowsLocked(ruleID, dimKey) {
 		if !strings.HasPrefix(k, prefix) {
 			continue
 		}
@@ -132,15 +147,9 @@ func (s *MemoryStore) reclaimLocked(ruleID, dimKey string, now time.Time) {
 		if string(lease.Dimensions.Key()) != dimKey {
 			continue
 		}
-		if lease.State == domain.LeaseStateReleased || lease.State == domain.LeaseStateExpired {
-			continue
-		}
-		if lease.SetState == domain.LeaseSetStateUncertain {
-			continue
-		}
-		if !lease.ExpiresAt.IsZero() && !now.Before(lease.ExpiresAt) {
+		if expiryEligible(lease) && !now.Before(lease.ExpiresAt) {
 			lease.Expire(now)
-			s.state.leases[k] = lease
+			s.replaceLeaseLocked(k, lease)
 		}
 	}
 }
@@ -150,9 +159,12 @@ func countLiveLocked(s *MemoryStore, ruleID, dimKey string, now time.Time) int {
 }
 
 func countLiveExcludingLocked(s *MemoryStore, ruleID, dimKey string, now time.Time, exclude map[string]struct{}) int {
+	if !s.state.legacy {
+		return s.state.countCapacityLocked(leaseBucket{store: s.cfg.StoreID, rule: ruleID, dimension: dimKey}, now, exclude)
+	}
 	prefix := s.cfg.StoreID + "\x00"
 	n := 0
-	for k, lease := range s.state.leases {
+	for k, lease := range s.capacityRowsLocked(ruleID, dimKey) {
 		if !strings.HasPrefix(k, prefix) {
 			continue
 		}
@@ -196,8 +208,8 @@ func (s *MemoryStore) Renew(ctx context.Context, cmd app.RenewCommand) (app.Rene
 	if err := lease.Renew(cmd.Now, cmd.ExpectedGeneration, cmd.TTL); err != nil {
 		return app.RenewResult{}, err
 	}
-	s.state.leases[s.key(cmd.LeaseID)] = lease
-	return app.RenewResult{Lease: lease}, nil
+	s.replaceLeaseLocked(s.key(cmd.LeaseID), lease)
+	return app.RenewResult{Lease: cloneLeaseLabels(lease)}, nil
 }
 
 // Release marks a lease released idempotently.
@@ -212,8 +224,8 @@ func (s *MemoryStore) Release(ctx context.Context, cmd app.ReleaseCommand) (app.
 		return app.ReleaseResult{Applied: false}, nil
 	}
 	lease.Release(cmd.Now)
-	s.state.leases[s.key(cmd.LeaseID)] = lease
-	return app.ReleaseResult{Applied: true, Lease: lease}, nil
+	s.replaceLeaseLocked(s.key(cmd.LeaseID), lease)
+	return app.ReleaseResult{Applied: true, Lease: cloneLeaseLabels(lease)}, nil
 }
 
 // Query returns a bounded page of leases.
@@ -252,7 +264,7 @@ func (s *MemoryStore) Query(ctx context.Context, q app.QueryCommand) (app.QueryR
 		if q.State != "" && state != q.State {
 			continue
 		}
-		cp := lease
+		cp := cloneLeaseLabels(lease)
 		cp.State = state
 		out = append(out, cp)
 		if len(out) >= limit {
@@ -267,6 +279,13 @@ func leaseNearExpiry(lease domain.Lease, now time.Time, window time.Duration) bo
 		return false
 	}
 	return !now.Before(lease.ExpiresAt.Add(-window))
+}
+
+func cloneLeaseLabels(lease domain.Lease) domain.Lease {
+	if lease.Dimensions.PolicyLabels != nil {
+		lease.Dimensions.PolicyLabels = maps.Clone(lease.Dimensions.PolicyLabels)
+	}
+	return lease
 }
 
 var _ app.LeaseStore = (*MemoryStore)(nil)

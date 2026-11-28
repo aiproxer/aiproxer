@@ -11,6 +11,7 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/core/auxreq"
 	"github.com/aiproxer/aiproxer/internal/core/execctx"
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/auxiliary"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/genpin"
@@ -372,8 +373,19 @@ func TestBackgroundScheduler_RunnerPanicReleasesPinOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Await(context.Background(), id); err == nil || !strings.Contains(err.Error(), "runner panic") {
-		t.Fatalf("panic result error=%v want runner panic", err)
+	if _, err := s.Await(context.Background(), id); err == nil {
+		t.Fatal("expected a terminal failure for the panicking runner")
+	} else {
+		var pe *safety.PanicError
+		if !errors.As(err, &pe) {
+			t.Fatalf("panic result error=%v want a typed PanicError", err)
+		}
+		if pe.Boundary() != safety.BoundaryWorker || pe.Operation() != "aux_background_execution" {
+			t.Fatalf("panic classification boundary=%q operation=%q", pe.Boundary(), pe.Operation())
+		}
+		if strings.Contains(err.Error(), "runner panic") {
+			t.Fatal("raw panic payload leaked into the terminal error")
+		}
 	}
 	if got := ret.pin.releases.Load(); got != 1 {
 		t.Fatalf("panic pin releases=%d want exactly 1", got)

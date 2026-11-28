@@ -13,10 +13,6 @@ import (
 	"testing"
 )
 
-// Claim: POSTs receive the scripted responses in order over real HTTP, the
-// final response repeats once exhausted, every POST body is logged in order,
-// and readiness probes (GET) consume nothing. Mutants: always serve the first
-// response, skip logging, or count every method -> FAIL.
 func TestStubBackend_ServesSequenceAndLogsBodies(t *testing.T) {
 	t.Parallel()
 	log, err := os.CreateTemp(t.TempDir(), "requests-*.log")
@@ -30,7 +26,7 @@ func TestStubBackend_ServesSequenceAndLogsBodies(t *testing.T) {
 	srv := httptest.NewServer(newStubServer(responses, log))
 	t.Cleanup(srv.Close)
 
-	if code := getStatus(t, srv.URL); code != http.StatusOK {
+	if code := getStatus(t, srv); code != http.StatusOK {
 		t.Fatalf("readiness GET status = %d, want 200", code)
 	}
 	bodies := []string{`{"n":1}`, `{"n":2}`, `{"n":3}`}
@@ -39,7 +35,7 @@ func TestStubBackend_ServesSequenceAndLogsBodies(t *testing.T) {
 		if i > 0 {
 			want = responses[1]
 		}
-		got, contentType := postBody(t, srv.URL, body)
+		got, contentType := postBody(t, srv, body)
 		if string(got) != string(want) {
 			t.Fatalf("POST %d body = %q, want %q", i+1, got, want)
 		}
@@ -63,9 +59,6 @@ func TestStubBackend_ServesSequenceAndLogsBodies(t *testing.T) {
 	}
 }
 
-// Claim: a response directory loads one response per file in filename order,
-// and an empty directory is an error, not an empty sequence. Mutants: reverse
-// order, or no error on empty -> FAIL.
 func TestStubBackend_LoadsDirectoryInNameOrder(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -90,9 +83,6 @@ func TestStubBackend_LoadsDirectoryInNameOrder(t *testing.T) {
 	}
 }
 
-// Claim: a single response file splits on separator lines, and a file without
-// the separator serves one response for every request. Mutant: no split ->
-// FAIL.
 func TestStubBackend_SplitsResponseFile(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -123,9 +113,6 @@ func TestStubBackend_SplitsResponseFile(t *testing.T) {
 	}
 }
 
-// Claim: -print-free-ports N prints N distinct free loopback ports on one
-// line and exits, so scripts can pick per-run ports without Python.
-// Mutants: unknown flag, missing output line, repeated port -> FAIL.
 func TestStubBackend_PrintFreePorts(t *testing.T) {
 	t.Parallel()
 	cmd := exec.Command("go", "run", ".", "-print-free-ports", "2")
@@ -155,9 +142,35 @@ func TestStubBackend_PrintFreePorts(t *testing.T) {
 	}
 }
 
-func getStatus(t *testing.T, url string) int {
+func TestStubBackend_LogFailureReturnsError(t *testing.T) {
+	t.Parallel()
+	log, err := os.CreateTemp(t.TempDir(), "requests-*.log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := log.Close(); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(newStubServer([][]byte{[]byte("scripted response")}, log))
+	t.Cleanup(server.Close)
+
+	resp, err := server.Client().Post(server.URL, "application/json", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusInternalServerError || string(body) != "write request log failed\n" {
+		t.Fatalf("log failure: status = %d, body = %q", resp.StatusCode, body)
+	}
+}
+
+func getStatus(t *testing.T, server *httptest.Server) int {
 	t.Helper()
-	resp, err := http.Get(url) //nolint:gosec // test-only local stub server
+	resp, err := server.Client().Get(server.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,9 +179,9 @@ func getStatus(t *testing.T, url string) int {
 	return resp.StatusCode
 }
 
-func postBody(t *testing.T, url, body string) ([]byte, string) {
+func postBody(t *testing.T, server *httptest.Server, body string) ([]byte, string) {
 	t.Helper()
-	resp, err := http.Post(url, "application/json", strings.NewReader(body)) //nolint:gosec // test-only local stub server
+	resp, err := server.Client().Post(server.URL, "application/json", strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -106,8 +106,7 @@ func selectChanges(ctx context.Context, root string, plan Plan, modules []string
 		}
 		selected, err := selectModule(root, module, names, graph)
 		if err != nil {
-			var unresolved unresolvedInputError
-			if errors.As(err, &unresolved) {
+			if unresolved, ok := errors.AsType[unresolvedInputError](err); ok {
 				plan.Modules = append(plan.Modules, Module{
 					Directory: module,
 					Packages:  []string{"./..."},

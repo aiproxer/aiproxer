@@ -106,11 +106,6 @@ func TestRunner_StreamMode(t *testing.T) {
 	}
 }
 
-// TestRunner_CaptureReturnsCompleteOutput proves capture mode does not return
-// before os/exec's output copies finish for an ordinary command. Wait now runs
-// immediately (so a leader that exits while a descendant holds the pipes is
-// observed), and completeness comes from Wait waiting for its own copy
-// goroutines rather than from a caller-side drain barrier.
 func TestRunner_CaptureReturnsCompleteOutput(t *testing.T) {
 	t.Parallel()
 	helper := buildHelper(t)

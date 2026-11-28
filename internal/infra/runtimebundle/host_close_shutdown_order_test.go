@@ -15,6 +15,7 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/core/config"
 	"github.com/aiproxer/aiproxer/internal/core/configreload"
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 	"github.com/aiproxer/aiproxer/internal/infra/configsource"
 	"github.com/aiproxer/aiproxer/internal/infra/runtimehost"
 	sdkreload "github.com/aiproxer/aiproxer/pkg/aipsdk/configreload"
@@ -412,6 +413,62 @@ func TestHostClose_TracingFailureRetrySucceedsWithoutRepeatingProcessClose(t *te
 	if got := log.count("tracing"); got != 2 {
 		t.Fatalf("tracing must not run again after success; got %d", got)
 	}
+}
+
+func TestHostClose_TracingPanicPublishesFailureAndAllowsRetry(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const payload = "private tracing shutdown value"
+		log := &hostCloseLog{}
+		var attempts atomic.Int32
+		release := make(chan struct{})
+		host := newCloseTestHost(t, log, closeHostOptions{
+			tracing: recordingTracing(log, func() error {
+				if attempts.Add(1) == 1 {
+					<-release
+					panic(errors.New(payload))
+				}
+				return nil
+			}),
+		})
+
+		owner := make(chan error, 1)
+		go func() {
+			// The HTTP worker also recovers an escaped host panic at its boundary.
+			owner <- safety.Call(safety.BoundaryWorker, "test_outer_shutdown", func() error {
+				return host.Close(t.Context())
+			})
+		}()
+		synctest.Wait()
+
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		waiter := make(chan error, 1)
+		go func() { waiter <- host.Close(ctx) }()
+		synctest.Wait()
+		close(release)
+
+		err := <-owner
+		joined := <-waiter
+		var failure *safety.PanicError
+		if !errors.As(err, &failure) || failure.Boundary() != safety.BoundaryWorker || strings.Contains(err.Error(), payload) {
+			t.Errorf("Close returned %v, want a sanitized worker panic", err)
+		}
+		if joined != err {
+			t.Errorf("joined Close returned %v, want shared failure %v", joined, err)
+		}
+
+		retryCtx, cancelRetry := context.WithTimeout(t.Context(), time.Second)
+		defer cancelRetry()
+		for range 2 {
+			if err := host.Close(retryCtx); err != nil {
+				t.Fatalf("Close after tracing panic: %v", err)
+			}
+		}
+		if got := log.snapshot(); !slices.Equal(got, []string{"generation", "process", "tracing", "tracing"}) {
+			t.Fatalf("close calls = %v, want only tracing retried", got)
+		}
+	})
 }
 
 // --- concurrency ---

@@ -16,7 +16,7 @@ import (
 // request body caps in spirit).
 const maxUnaryHTTPResponseBytes = 8 << 20
 
-// Error and non-OK response bodies only need a short snippet for diagnostics.
+// Limit how much of a non-OK response is buffered before discarding it.
 const maxErrorSnippetBytes = 8192
 
 func readHTTPBodyLimited(r io.ReadCloser, max int) (b []byte, err error) {
@@ -104,14 +104,13 @@ func (t *httpTransport) CallUnary(ctx context.Context, body []byte, expectStatus
 		return nil, fmt.Errorf("acp: unary http do: %w", err)
 	}
 	if resp.StatusCode != expectStatus {
-		snippet, err := readHTTPBodyLimited(resp.Body, maxErrorSnippetBytes)
+		_, err := readHTTPBodyLimited(resp.Body, maxErrorSnippetBytes)
 		if err != nil {
 			return nil, fmt.Errorf("acp: unary http error body: %w", err)
 		}
 		return nil, &httpStatusError{
 			Op:     "unary",
 			Status: resp.StatusCode,
-			Detail: strings.TrimSpace(string(snippet)),
 		}
 	}
 	return readHTTPBodyLimited(resp.Body, maxUnaryHTTPResponseBytes)
@@ -128,14 +127,13 @@ func (t *httpTransport) CallPromptStream(ctx context.Context, body []byte) (io.R
 		return nil, fmt.Errorf("acp: prompt stream http do: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		b, err := readHTTPBodyLimited(resp.Body, maxErrorSnippetBytes)
+		_, err := readHTTPBodyLimited(resp.Body, maxErrorSnippetBytes)
 		if err != nil {
 			return nil, fmt.Errorf("acp: prompt stream http error body: %w", err)
 		}
 		return nil, &httpStatusError{
 			Op:     "session/prompt",
 			Status: resp.StatusCode,
-			Detail: strings.TrimSpace(string(b)),
 		}
 	}
 	return resp.Body, nil
@@ -154,14 +152,13 @@ func (t *httpTransport) SendJSONRPC(ctx context.Context, body []byte) (err error
 		return fmt.Errorf("acp: send jsonrpc http do: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		b, err := readHTTPBodyLimited(resp.Body, maxErrorSnippetBytes)
+		_, err := readHTTPBodyLimited(resp.Body, maxErrorSnippetBytes)
 		if err != nil {
 			return fmt.Errorf("acp: send jsonrpc http error body: %w", err)
 		}
 		return &httpStatusError{
 			Op:     "SendJSONRPC",
 			Status: resp.StatusCode,
-			Detail: strings.TrimSpace(string(b)),
 		}
 	}
 	defer func() {

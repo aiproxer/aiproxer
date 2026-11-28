@@ -14,13 +14,9 @@ import (
 type httpStatusError struct {
 	Op     string
 	Status int
-	Detail string
 }
 
 func (e *httpStatusError) Error() string {
-	if e.Detail != "" {
-		return fmt.Sprintf("acp: %s: HTTP %d: %s", e.Op, e.Status, e.Detail)
-	}
 	return fmt.Sprintf("acp: %s: HTTP %d", e.Op, e.Status)
 }
 

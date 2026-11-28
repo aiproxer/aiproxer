@@ -91,6 +91,7 @@ func TestPolicyServiceClearRestoresLiveManagerInheritance(t *testing.T) {
 	}
 	// Clear must restore inheritance on the live generation so a subsequent
 	// eligible committed turn can arm again.
+	input.Observations[0].Handle = promptcache.Handle("next-observation")
 	if r := m.ArmFromCommittedTurn(input); !r.Armed {
 		t.Fatalf("Clear did not restore live manager inheritance: %+v", r)
 	}
@@ -219,18 +220,20 @@ func TestManagerCancelMetricScopedToForeground(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	arm := func() {
-		r := m.ArmFromCommittedTurn(ArmInput{ALegID: "a", BLegID: "b", CommittedSuccessful: true, ToolEvents: osTool(), Observations: []promptcache.Observation{regressionObservation(now, "t1", time.Minute)}, BackendInstanceID: "backend", Controller: ctl})
+	arm := func(handle string) {
+		observation := regressionObservation(now, "t1", time.Minute)
+		observation.Handle = promptcache.Handle(handle)
+		r := armTestTarget(t, m, ctl, observation)
 		if !r.Armed {
 			t.Fatalf("arm=%+v", r)
 		}
 	}
-	arm()
+	arm("before-foreground")
 	m.BeginForegroundTurn("a")
 	if m.Metrics().Events["cancel_foreground"] == 0 {
 		t.Fatal("foreground cancel not recorded")
 	}
-	arm()
+	arm("before-session-end")
 	m.EndSession("a")
 	events := m.Metrics().Events
 	if events["cancel_foreground"] != 1 {
@@ -286,6 +289,7 @@ func TestManagerMaxActiveTargetsIsGenerationWide(t *testing.T) {
 		t.Fatalf("first arm=%+v", got)
 	}
 	second := regressionObservation(now, "second", time.Minute)
+	second.Handle = promptcache.Handle("second-handle")
 	second.ALegID = "c"
 	second.BLegID = "b-c"
 	if got := m.ArmFromCommittedTurn(ArmInput{ALegID: "c", BLegID: "b-c", CommittedSuccessful: true, ToolEvents: osTool(), Observations: []promptcache.Observation{second}, BackendInstanceID: "backend", Controller: ctl}); !got.Armed {
@@ -337,6 +341,7 @@ func TestManagerCapacityDoesNotEvictInFlightTarget(t *testing.T) {
 	}
 
 	second := regressionObservation(clock.Now(), "second", time.Second)
+	second.Handle = promptcache.Handle("second-handle")
 	second.ALegID = "c"
 	second.BLegID = "b-c"
 	result := m.ArmFromCommittedTurn(ArmInput{ALegID: "c", BLegID: "b-c", CommittedSuccessful: true, ToolEvents: osTool(), Observations: []promptcache.Observation{second}, BackendInstanceID: "backend", Controller: secondController})

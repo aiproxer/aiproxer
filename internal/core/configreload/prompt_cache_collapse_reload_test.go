@@ -97,6 +97,17 @@ func TestReloadabilityClassify_CollapseSeamFlagChange_RestartRequired(t *testing
 	assertSortedBoundedPaths(t, rr)
 }
 
+func TestReloadabilityClassify_CollapseEconomicsToggleRequiresRestart(t *testing.T) {
+	t.Parallel()
+	active, candidate := collapseBase(), collapseBase()
+	candidate.Observability.Metrics.PromptCacheCollapse.EconomicsEnabled = true
+	_, err := configreload.Classify(active, candidate)
+	var rr *configreload.RestartRequiredError
+	if !errors.As(err, &rr) || !containsPath(rr.RestartRequiredFields, "observability.metrics.prompt_cache_collapse") {
+		t.Fatalf("economics detector has process lifetime; expected restart required, got %v", err)
+	}
+}
+
 func TestReloadabilityClassify_CollapseExplicitDefaults_NoopWithSeamFlag(t *testing.T) {
 	t.Parallel()
 	active := collapseBase()

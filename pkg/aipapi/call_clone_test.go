@@ -12,15 +12,22 @@ func TestCloneCall_deepCopiesSlicesAndOptionPointers(t *testing.T) {
 	t.Parallel()
 	temp := 0.5
 	parallel := true
+	var topK int64
 	orig := aipapi.Call{
 		Session: aipapi.SessionRef{Metadata: map[string]string{"tenant": "private"}},
 		Messages: []aipapi.Message{{
 			Role:  aipapi.RoleUser,
+			Name:  new("participant"),
 			Parts: []aipapi.Part{aipapi.TextPart("hi")},
 		}},
 		Tools: []aipapi.ToolDef{{Name: "x", Parameters: []byte(`{}`)}},
 		Options: aipapi.GenerationOptions{
 			Temperature:       &temp,
+			TopK:              &topK,
+			Seed:              new(int64(0)),
+			LogitBias:         new(map[string]int64{"42": 0}),
+			StopSequences:     []string{"END"},
+			Thinking:          &aipapi.ThinkingControl{Mode: aipapi.ThinkingEnabled, BudgetTokens: 1024},
 			ParallelToolCalls: &parallel,
 			ReasoningEffort:   "high",
 			Verbosity:         aipapi.VerbosityHigh,
@@ -29,6 +36,12 @@ func TestCloneCall_deepCopiesSlicesAndOptionPointers(t *testing.T) {
 	cl := aipapi.CloneCall(orig)
 	cl.Messages[0].Parts[0].Text = "mutated"
 	*cl.Options.Temperature = 0.1
+	*cl.Options.TopK = 1
+	*cl.Options.Seed = 9
+	(*cl.Options.LogitBias)["42"] = 7
+	*cl.Messages[0].Name = "mutated"
+	cl.Options.StopSequences[0] = "mutated"
+	cl.Options.Thinking.BudgetTokens = 2048
 	*cl.Options.ParallelToolCalls = false
 	cl.Tools[0].Name = "y"
 	cl.Session.Metadata["tenant"] = "mutated"
@@ -38,6 +51,12 @@ func TestCloneCall_deepCopiesSlicesAndOptionPointers(t *testing.T) {
 	}
 	if *orig.Options.Temperature != 0.5 {
 		t.Fatalf("temperature pointer shared")
+	}
+	if *orig.Options.TopK != 0 || orig.Options.StopSequences[0] != "END" || orig.Options.Thinking.BudgetTokens != 1024 {
+		t.Fatalf("generation controls shared: %+v", orig.Options)
+	}
+	if *orig.Options.Seed != 0 || (*orig.Options.LogitBias)["42"] != 0 || *orig.Messages[0].Name != "participant" {
+		t.Fatalf("Chat fields shared between requests")
 	}
 	if !*orig.Options.ParallelToolCalls {
 		t.Fatalf("parallel pointer shared")
@@ -50,6 +69,17 @@ func TestCloneCall_deepCopiesSlicesAndOptionPointers(t *testing.T) {
 	}
 	if orig.Options.Verbosity != aipapi.VerbosityHigh {
 		t.Fatalf("verbosity should be copied")
+	}
+}
+
+func TestCloneGenerationOptionsPreservesStopSequencePresence(t *testing.T) {
+	t.Parallel()
+	if aipapi.CloneGenerationOptions(aipapi.GenerationOptions{}).StopSequences != nil {
+		t.Fatal("omitted stop sequences must stay absent")
+	}
+	cloned := aipapi.CloneGenerationOptions(aipapi.GenerationOptions{StopSequences: []string{}})
+	if cloned.StopSequences == nil || len(cloned.StopSequences) != 0 {
+		t.Fatal("explicit empty stop sequences must stay present and empty")
 	}
 }
 

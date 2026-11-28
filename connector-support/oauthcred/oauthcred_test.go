@@ -86,10 +86,15 @@ func TestFileStore_Permissions_0600(t *testing.T) {
 		t.Fatalf("expected 0600 permissions, got %o", perm)
 	}
 
-	// Create a file with group/other readable mode
+	// Create a file with group/other readable mode. WriteFile applies the
+	// process umask, so force the mode the store must reject; otherwise a
+	// runner with umask 077 creates a 0600 file and Load legitimately accepts it.
 	badPath := filepath.Join(dir, "bad_perm.json")
 	if err := os.WriteFile(badPath, []byte(`{"access_token":"bad"}`), 0o644); err != nil {
 		t.Fatalf("write bad file: %v", err)
+	}
+	if err := os.Chmod(badPath, 0o644); err != nil {
+		t.Fatalf("chmod bad file: %v", err)
 	}
 	badStore := oauthcred.NewFileStore(badPath)
 	_, err = badStore.Load()

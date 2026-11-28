@@ -389,7 +389,7 @@ func validateAccountingAuthority(cfg *Config) error {
 	for i := range auth.Rules {
 		rule := &auth.Rules[i]
 		if retiredMonetaryAuthorityRule(*rule) {
-			return fmt.Errorf("accounting.authority.rules[%d]: migration-required: monetary UsageAuthority rules are retired; use billing admission", i)
+			return fmt.Errorf("accounting.authority.rules[%d]: migration-required: monetary UsageAuthority rules are retired; migrate them to scoped spend limits in billing admission", i)
 		}
 		if mode == "advisory" && strings.ToLower(strings.TrimSpace(rule.Mode)) == "strict" {
 			return fmt.Errorf("accounting.authority.rules[%d].mode: strict rules require accounting.authority.mode=strict", i)

@@ -20,8 +20,7 @@ import (
 // Response-clock parity (spec large-payload-proof-and-parity 5.1-5.4):
 // wire Responses writers must honor the configured executor wall clock exactly
 // like canonical BuildEncodeOpts, sampling once per response, while the direct
-// WireWrite* helpers stay deterministic-only and identity/carriers/framing stay
-// unchanged.
+// WireWrite* helpers continue to use deterministic timestamps.
 
 const (
 	clockParityFixedCreatedAt int64 = 1700000000
@@ -256,7 +255,7 @@ func TestResponseClockParity_DeterministicHelpersUnchanged(t *testing.T) {
 	}
 }
 
-func TestResponseClockParity_IdentityCarriersFramingUnchanged(t *testing.T) {
+func TestResponseClockParity_OpaqueIdentityAndPreservedCarriers(t *testing.T) {
 	t.Parallel()
 	h := &openairesponses.Handler{Exec: clockParityFixedExec()}
 	rc := clockParityRC(true)
@@ -269,16 +268,12 @@ func TestResponseClockParity_IdentityCarriersFramingUnchanged(t *testing.T) {
 	if err := h.Spec().WireWriteStream(t.Context(), rec, rc, clockParityStream()); err != nil {
 		t.Fatal(err)
 	}
-	wantID := rc.OpenAIResponseID()
-	if !strings.HasPrefix(wantID, "resp_aip_") {
-		t.Fatalf("response id %q is not carrier-bound", wantID)
-	}
 	body := rec.Body.String()
-	if !strings.Contains(body, `"id":"`+wantID+`"`) {
-		t.Fatalf("wire stream lost carrier-bound response id %q", wantID)
-	}
-	if !strings.Contains(body, `"id":"`+rc.OpenAIMessageID()+`"`) {
-		t.Fatalf("wire stream lost deterministic message id %q", rc.OpenAIMessageID())
+	ids := streamResponseIDs(t, body)
+	wantID := ids["response.created"]
+	assertOpaqueInteractiveID(t, wantID, rc.ALegID(), rc.SessionID())
+	if !strings.Contains(body, `"id":"msg_`+wantID+`"`) {
+		t.Fatalf("wire stream lost message ID for response %q", wantID)
 	}
 	if got := rec.Header().Get(sessionwire.HeaderAuthoritativeSessionID); got != "sess-clock-1" {
 		t.Fatalf("session header = %q, want sess-clock-1", got)

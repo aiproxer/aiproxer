@@ -7,8 +7,10 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/b2bua"
 	"github.com/aiproxer/aiproxer/internal/core/interleavedstate"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
+	"github.com/aiproxer/aiproxer/internal/core/usageevidence"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/steering"
+	sdkterminal "github.com/aiproxer/aiproxer/pkg/aipsdk/terminal"
 )
 
 // InterleavedTurnInput carries per-turn facts required by interleaved thinking.
@@ -170,6 +172,21 @@ func (e *Executor) shouldWrapHiddenInterleavedThinker(c routing.AttemptCandidate
 
 func (e *Executor) shouldWrapVisibleInterleavedThinker(c routing.AttemptCandidate, turn InterleavedTurn) bool {
 	return e.shouldWrapInterleavedThinker(c, turn)
+}
+
+// billingLegSurfacedState classifies one attempt for the surfaced-turn charge.
+// A thinker leg produces planning context: hidden mode withholds its output
+// from the client, and visible mode streams it as reasoning before the executor
+// answer. Either way the thinker never becomes the surfaced turn, so a
+// surfaced-turn charge still selects exactly one eligible B-leg per call.
+func billingLegSurfacedState(cmd sdkterminal.Command, committed bool, c routing.AttemptCandidate) usageevidence.SurfacedState {
+	if c.InterleavedRole == interleavedstate.RoleThinker {
+		return usageevidence.SurfacedNo
+	}
+	if cmd == sdkterminal.CommandNormalFinish || committed {
+		return usageevidence.SurfacedYes
+	}
+	return usageevidence.SurfacedNo
 }
 
 func (e *Executor) openInterleavedExecutorContinuation(ctx context.Context, from *retryRecvStream, state interleavedstate.State) (*retryRecvStream, error) {

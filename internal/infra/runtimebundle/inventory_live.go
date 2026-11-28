@@ -67,7 +67,7 @@ func loadInventoryLiveSnapshot(ctx context.Context, cfg *config.Config, reg *plu
 		},
 		Ledger: ledger,
 	}
-	model, err := buildModelRuntime(bctx, bctx.Opts.Infra.HTTPClient, profiles)
+	model, err := buildModelRuntime(ctx, bctx, bctx.Opts.Infra.HTTPClient, profiles, nil)
 	if err != nil {
 		return nil, joinRollbackFailure(ctx, err, ledger)
 	}

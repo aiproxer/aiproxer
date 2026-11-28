@@ -10,9 +10,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aiproxer/aiproxer/internal/core/affinity"
 	"github.com/aiproxer/aiproxer/internal/core/diag"
 	"github.com/aiproxer/aiproxer/internal/core/largebody"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 	"github.com/aiproxer/aiproxer/internal/core/stream"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/decodeqos"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/execerr"
@@ -22,6 +24,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/routeselect"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/sessionwire"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/streamdebug"
+	httpcontract "github.com/aiproxer/aiproxer/internal/stdhttp/contract"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/traffic"
@@ -46,7 +49,10 @@ type Decoded struct {
 	// its own. The distinction matters downstream: only the derived default
 	// route may keep the generation's frozen model binding, while an explicit
 	// client route always uses the current request-bound registry.
-	RouteOrigin routing.RouteOrigin
+	RouteOrigin        routing.RouteOrigin
+	NativeSessionHint  affinity.NativeHint
+	ModelFallback      routing.ModelFallback
+	registryModelRoute routing.ResolvedRoute
 	// Extra holds per-request protocol state (continuation, response IDs).
 	Extra any
 }
@@ -134,12 +140,14 @@ type Spec[Opts any] struct {
 	ResolveBodyRoute func(body []byte, pm PathMatch) routing.ResolvedRoute
 	Decode           func(DecodeContext) (*Decoded, error)
 	AfterDecode      func(ctx context.Context, decoded *Decoded) error
-	WrapStream       func(ctx context.Context, decoded *Decoded, inner aipapi.EventStream) (aipapi.EventStream, error)
-	OnExecuteError   func(ctx context.Context, decoded *Decoded, err error)
-	ClassifyExecute  func(err error) execerr.Outcome
-	BuildEncodeOpts  func(decoded *Decoded) Opts
-	WriteStream      func(ctx context.Context, w http.ResponseWriter, call *aipapi.Call, es aipapi.EventStream, opts Opts) error
-	WriteNonStream   func(ctx context.Context, w http.ResponseWriter, call *aipapi.Call, es aipapi.EventStream, opts Opts) error
+	// ReleaseDecoded releases request-owned state at exit, including when AfterDecode fails or panics.
+	ReleaseDecoded  func(ctx context.Context, decoded *Decoded)
+	WrapStream      func(ctx context.Context, decoded *Decoded, inner aipapi.EventStream) (aipapi.EventStream, error)
+	OnExecuteError  func(ctx context.Context, decoded *Decoded, err error)
+	ClassifyExecute func(err error) execerr.Outcome
+	BuildEncodeOpts func(decoded *Decoded) Opts
+	WriteStream     func(ctx context.Context, w http.ResponseWriter, call *aipapi.Call, es aipapi.EventStream, opts Opts) error
+	WriteNonStream  func(ctx context.Context, w http.ResponseWriter, call *aipapi.Call, es aipapi.EventStream, opts Opts) error
 	// WireWrapStream optionally wraps the canonical event stream on wire execution using bounded ResponseContext (Requirement 18.4).
 	WireWrapStream func(ctx context.Context, rc ResponseContext, inner aipapi.EventStream) (aipapi.EventStream, error)
 	// WireWriteStream writes streaming responses on wire execution using bounded ResponseContext (Requirement 18.4).
@@ -200,13 +208,6 @@ func rejectInvalidCall[Opts any](ctx context.Context, spec *Spec[Opts], w http.R
 		return true
 	}
 	return false
-}
-
-func classifyExecute[Opts any](spec *Spec[Opts], err error) execerr.Outcome {
-	if spec.ClassifyExecute != nil {
-		return spec.ClassifyExecute(err)
-	}
-	return execerr.ClassifyExecute(err)
 }
 
 // Fixed reasons for owned-stream disposal diagnostics. The operator-visible
@@ -290,12 +291,20 @@ func (c Config) disposeOwnedStream(ctx context.Context, failMsg, panicMsg string
 	reported := func() (closeErr error) {
 		defer func() {
 			if r := recover(); r != nil {
-				c.logStreamCleanupPanic(ctx, panicMsg, r)
+				_ = safety.Call(safety.BoundaryStream, "stream_cleanup_diagnostics", func() error {
+					c.logStreamCleanupPanic(ctx, panicMsg, r)
+					return nil
+				})
 			}
 		}()
 		return closeFn()
 	}()
-	c.logStreamCleanup(ctx, failMsg, reported)
+	if reported != nil {
+		_ = safety.Call(safety.BoundaryStream, "stream_cleanup_diagnostics", func() error {
+			c.logStreamCleanup(ctx, failMsg, reported)
+			return nil
+		})
+	}
 }
 
 // discardCanonicalStream disposes an abandoned canonical stream without touching
@@ -433,6 +442,26 @@ func ServeHTTP[Opts any](spec *Spec[Opts], w http.ResponseWriter, r *http.Reques
 	}
 
 	limits := jsonguard.Limits{MaxBytes: spec.maxBodyLimit()}
+	if r.ContentLength > limits.MaxBytes && !isRequestCompressed(r) {
+		if gateRes.Candidate {
+			dobs.OnDecline(largebody.DeclineReasonLimitExceeded)
+		}
+		spec.logWriteJSONErr(ctx, "write error json failed", spec.Wire.WriteBodyTooLarge(w))
+		return
+	}
+	var raw retainedBody
+	if httpcontract.RawCaptureEndsAtReturn(spec.TrafficPorts.Raw) {
+		raw.limiter, _ = spec.DecodeAdmission.(*decodeqos.Limiter)
+	}
+	defer raw.close()
+	var ownedSource *largebody.CompletedSource
+	closeSource := func() {
+		if ownedSource != nil {
+			_ = ownedSource.Close()
+			ownedSource = nil
+		}
+	}
+	defer closeSource()
 	var body []byte
 	var err error
 	var capRes CandidateCaptureResult
@@ -442,10 +471,11 @@ func ServeHTTP[Opts any](spec *Spec[Opts], w http.ResponseWriter, r *http.Reques
 			declineReason := largebody.ResolveStaticDeclineReason(spec.LargePayload.WireEligibility, gateRes.Reason)
 			dobs.OnDecline(declineReason)
 		}
-		body, err = reqbody.ReadAll(w, r, limits.MaxBytes)
+		body, err = raw.readRequest(w, r, limits.MaxBytes)
 	} else {
 		captureStart := time.Now()
-		capRes, body, err = CaptureCandidateBody(ctx, spec, w, r, limits.MaxBytes)
+		capRes, body, err = captureCandidateBody(ctx, spec, w, r, limits.MaxBytes, &raw)
+		ownedSource = capRes.Completed
 		dobs.OnStageDuration("capture", time.Since(captureStart))
 		if spec.OnCandidateCapture != nil {
 			spec.OnCandidateCapture(r, capRes)
@@ -483,11 +513,16 @@ func ServeHTTP[Opts any](spec *Spec[Opts], w http.ResponseWriter, r *http.Reques
 		}
 	}
 	if err != nil {
-		if capRes.Completed != nil {
-			_ = capRes.Completed.Close()
-		}
+		closeSource()
 		if reqbody.TooLarge(err) {
 			spec.logWriteJSONErr(ctx, "write error json failed", spec.Wire.WriteBodyTooLarge(w))
+			return
+		}
+		if denied, ok := errors.AsType[retainedAdmissionError](err); ok {
+			if denied.decision.RetryAfter {
+				w.Header().Set("Retry-After", decodeqos.RetryAfterSeconds)
+			}
+			spec.logWriteJSONErr(ctx, "write error json failed", spec.Wire.WriteAdmissionReject(w, denied.decision))
 			return
 		}
 		if capRes.Outcome == largebody.CaptureOutcomeTerminalError {
@@ -516,10 +551,11 @@ func ServeHTTP[Opts any](spec *Spec[Opts], w http.ResponseWriter, r *http.Reques
 		capRes.Completed.Size() >= threshold
 
 	var decoded *Decoded
-	routeOrigin := routing.RouteOriginUnset
+	var resolved routing.ResolvedRoute
 	if isCandidateReplay {
 		var ok bool
-		decoded, body, ok, err = replayCandidate(ctx, spec, w, r, pm, capRes)
+		ownedSource = nil
+		decoded, body, ok, err = replayCandidate(ctx, spec, w, r, pm, capRes, &raw)
 		if !ok && err == nil {
 			return
 		}
@@ -527,23 +563,31 @@ func ServeHTTP[Opts any](spec *Spec[Opts], w http.ResponseWriter, r *http.Reques
 		if spec.LargePayload.Enabled {
 			dobs.OnPipelineStage(largebody.StageCanonical)
 		}
-		if capRes.Completed != nil {
-			_ = capRes.Completed.Close()
-		}
+		closeSource()
 		if spec.Exec == nil {
 			spec.logWriteJSONErr(ctx, "write error json failed", spec.Wire.WriteExecutorNotConfigured(w))
 			return
 		}
-		resolved := resolvePreAdmissionRoute(spec, r.Header, pm)
-		if _, err := jsonguard.PreflightWithContext(ctx, body, limits); err != nil {
-			if jsonguard.Classify(err) == jsonguard.KindCanceled {
+		resolved = resolvePreAdmissionRoute(spec, r.Header, pm)
+		var preflightErr error
+		if raw.limiter != nil && capRes.ScannerErr != nil {
+			preflightErr = capRes.ScannerErr
+		} else {
+			_, preflightErr = jsonguard.PreflightWithContext(ctx, body, limits)
+		}
+		if preflightErr != nil {
+			if jsonguard.Classify(preflightErr) == jsonguard.KindCanceled {
 				spec.logWriteJSONErr(ctx, "write error json failed", spec.Wire.WritePreflightCanceled(w))
 				return
 			}
 			spec.logWriteJSONErr(ctx, "write error json failed", spec.Wire.WriteInvalidJSON(w))
 			return
 		}
-		releaseDecode, ok, aerr := decodeqos.TryAdmit(ctx, spec.DecodeAdmission, int64(len(body)))
+		weight := int64(len(body))
+		if raw.limiter != nil {
+			weight = 0
+		}
+		releaseDecode, ok, aerr := decodeqos.TryAdmit(ctx, spec.DecodeAdmission, weight)
 		if d := decodeqos.Decide(ok, aerr); d.Status != 0 {
 			if d.RetryAfter {
 				w.Header().Set("Retry-After", decodeqos.RetryAfterSeconds)
@@ -552,17 +596,7 @@ func ServeHTTP[Opts any](spec *Spec[Opts], w http.ResponseWriter, r *http.Reques
 			return
 		}
 		err = decodeqos.Guard(releaseDecode, func() error {
-			// Body-dependent routes resolve under the permit: a full-body
-			// JSON parse is the work decode admission bounds, so it must not
-			// run before the permit is granted. A custom body hook is
-			// authoritative, including an empty selector; otherwise the
-			// shared body-model extraction applies only when no route was
-			// already named. The two paths are mutually exclusive.
-			if spec.ResolveBodyRoute != nil {
-				resolved = spec.ResolveBodyRoute(body, pm)
-			} else {
-				resolved = resolveBodyModelRoute(spec, resolved, body)
-			}
+			resolved = resolveDecodeRoute(ctx, spec, resolved, pm, body)
 			dctx := DecodeContext{
 				Ctx:              ctx,
 				Body:             body,
@@ -576,7 +610,6 @@ func ServeHTTP[Opts any](spec *Spec[Opts], w http.ResponseWriter, r *http.Reques
 			decoded, derr = spec.Decode(dctx)
 			return derr
 		})
-		routeOrigin = resolved.Origin
 	}
 	if err != nil {
 		log := spec.Logger()
@@ -597,6 +630,9 @@ func ServeHTTP[Opts any](spec *Spec[Opts], w http.ResponseWriter, r *http.Reques
 	if rejectInvalidCall(ctx, spec, w, call) {
 		return
 	}
+	if spec.ReleaseDecoded != nil {
+		defer spec.ReleaseDecoded(ctx, decoded)
+	}
 	if spec.AfterDecode != nil {
 		if err := spec.AfterDecode(ctx, decoded); err != nil {
 			writeHookError(ctx, spec, w, err)
@@ -607,15 +643,10 @@ func ServeHTTP[Opts any](spec *Spec[Opts], w http.ResponseWriter, r *http.Reques
 			return
 		}
 	}
-	// The route origin is the route's provenance, and it is final here: the
-	// decode and the post-decode hook had every chance to resolve the route
-	// themselves, and a frontend that restored it from a continuation parent's
-	// lineage reports that origin.
-	origin := routeOrigin
-	if decoded != nil && decoded.RouteOrigin != routing.RouteOriginUnset {
-		origin = decoded.RouteOrigin
+	ctx = bindDecodedRoute(ctx, decoded, resolved)
+	if decoded.NativeSessionHint.Valid() {
+		ctx = affinity.WithNativeHint(ctx, decoded.NativeSessionHint)
 	}
-	ctx = routing.WithRouteOrigin(ctx, origin)
 
 	traceID := diag.StableCallID(call)
 	ctx = diag.EnsureCallDiag(ctx, traceID, strings.TrimSpace(call.Session.ALegID))
@@ -623,6 +654,9 @@ func ServeHTTP[Opts any](spec *Spec[Opts], w http.ResponseWriter, r *http.Reques
 		TraceID:   traceID,
 		SessionID: call.Session.CorrelationID(),
 	}, "http", ct, body)
+	bodyBytes := len(body)
+	body = nil
+	raw.close()
 
 	stream := decoded.Stream
 	if pm.Model != "" {
@@ -630,7 +664,7 @@ func ServeHTTP[Opts any](spec *Spec[Opts], w http.ResponseWriter, r *http.Reques
 		decoded.Stream = stream
 	}
 
-	streamdebug.LogCall(ctx, spec.Log, spec.FrontendID, call, stream, len(body), decoded.RouteSelector)
+	streamdebug.LogCall(ctx, spec.Log, spec.FrontendID, call, stream, bodyBytes, decoded.RouteSelector)
 	executeStart := time.Now()
 	es, err := spec.execute(ctx, w, call, stream)
 	if err != nil {
@@ -644,13 +678,19 @@ func ServeHTTP[Opts any](spec *Spec[Opts], w http.ResponseWriter, r *http.Reques
 		spec.logWriteJSONErr(ctx, "write error json failed", spec.Wire.WriteExecuteError(w, out))
 		return
 	}
+	owned := es
+	releaseStream := func() {
+		if owned != nil {
+			closing := owned
+			owned = nil
+			spec.disposeOwnedStream(ctx, "pre-encode stream close failed", "pre-encode stream close panicked", closing.Close)
+		}
+	}
+	defer releaseStream()
 	if spec.WrapStream != nil {
-		inner := es
 		es, err = spec.WrapStream(ctx, decoded, es)
 		if err != nil {
-			if inner != nil {
-				_ = inner.Close()
-			}
+			releaseStream()
 			if spec.OnExecuteError != nil {
 				spec.OnExecuteError(ctx, decoded, err)
 			}
@@ -659,12 +699,15 @@ func ServeHTTP[Opts any](spec *Spec[Opts], w http.ResponseWriter, r *http.Reques
 			return
 		}
 	}
+	owned = es
 	streamdebug.LogExecuteOpened(ctx, spec.Log, spec.FrontendID, call, executeStart)
 
 	ctx = diag.EnsureCallDiag(ctx, traceID, call.Session.ALegID)
 	es = streamdebug.Wrap(ctx, spec.Log, spec.FrontendID, call, es, executeStart)
 
+	owned = es
 	opts := spec.BuildEncodeOpts(decoded)
+	owned = nil
 	if stream {
 		if err := spec.WriteStream(ctx, w, call, es, opts); err != nil {
 			diag.LogError(ctx, spec.Logger(), "stream encode failed", diag.AttrOpts{CallID: call.ID}, err)
@@ -674,15 +717,12 @@ func ServeHTTP[Opts any](spec *Spec[Opts], w http.ResponseWriter, r *http.Reques
 	}
 	if err := spec.WriteNonStream(ctx, w, call, es, opts); err != nil {
 		// Non-streaming encoders Collect the canonical stream before writing
-		// headers, so a capability rejection surfacing through Recv arrives
-		// here rather than through Execute. Classify it like an execution
-		// error: client rejects keep their 4xx wire shape and backend-
-		// unavailable rejects keep their 502 wire shape (frontend-owned
-		// ClassifyExecute still applies), while genuine encode/infrastructure
-		// failures retain the static 500.
-		if out := classifyExecute(spec, err); out.Kind == execerr.KindClientReject || out.Kind == execerr.KindBackendUnavailable {
+		// headers, so classified execution failures from Recv can still use
+		// their HTTP error shape. Unclassified encode failures retain the static 500.
+		switch out := classifyExecute(spec, err); out.Kind {
+		case execerr.KindClientReject, execerr.KindBackendUnavailable, execerr.KindBackendRateLimited:
 			spec.logWriteJSONErr(ctx, "write error json failed", spec.Wire.WriteExecuteError(w, out))
-		} else {
+		default:
 			diag.LogError(ctx, spec.Logger(), "non-stream encode failed", diag.AttrOpts{CallID: call.ID}, err)
 			spec.logWriteJSONErr(ctx, "write error json failed", spec.Wire.WriteEncodeFailed(w))
 		}

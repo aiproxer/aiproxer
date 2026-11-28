@@ -48,8 +48,8 @@ const (
 // process-owned prompt-cache collapse diagnostic
 // (observability.metrics.prompt_cache_collapse).
 type PromptCacheCollapseConfig struct {
-	// MinPromptTokens floors the prompt size (input + cache-read tokens) a
-	// sample must reach before it can advance an episode. Unset selects the default.
+	// MinPromptTokens floors the total input size, including cache reads and
+	// writes once, that can advance an episode. Unset selects the default.
 	MinPromptTokens *int `yaml:"min_prompt_tokens"`
 	// HealthyRatio is the cache-hit ratio at or above which a sample arms (or
 	// re-arms) an episode. Unset selects the default.
@@ -77,6 +77,8 @@ type PromptCacheCollapseConfig struct {
 	// observability.metrics.enabled, so the flag alone never pays hashing
 	// when no detector runs.
 	SeamDigestsEnabled bool `yaml:"seam_digests_enabled"`
+	// EconomicsEnabled opts into advisory partial-read and large-write signals.
+	EconomicsEnabled bool `yaml:"economics_enabled"`
 }
 
 // CompiledPromptCacheCollapse is the validated, default-resolved projection of
@@ -89,6 +91,7 @@ type CompiledPromptCacheCollapse struct {
 	maxTrackedKeys     int
 	idleExpiry         time.Duration
 	seamDigestsEnabled bool
+	economicsEnabled   bool
 }
 
 // CompilePromptCacheCollapse resolves defaults and validates bounds and ratio
@@ -154,6 +157,7 @@ func CompilePromptCacheCollapse(in PromptCacheCollapseConfig) (*CompiledPromptCa
 		maxTrackedKeys:     maxKeys,
 		idleExpiry:         idle,
 		seamDigestsEnabled: in.SeamDigestsEnabled,
+		economicsEnabled:   in.EconomicsEnabled,
 	}, nil
 }
 
@@ -213,6 +217,11 @@ func (c *CompiledPromptCacheCollapse) SeamDigestsEnabled() bool {
 		return false
 	}
 	return c.seamDigestsEnabled
+}
+
+// EconomicsEnabled reports whether the optional cache-economics signals run.
+func (c *CompiledPromptCacheCollapse) EconomicsEnabled() bool {
+	return c != nil && c.economicsEnabled
 }
 
 // EffectiveSeamDigestsEnabled reports whether the executor should hash the

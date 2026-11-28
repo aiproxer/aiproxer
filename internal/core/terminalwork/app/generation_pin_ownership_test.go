@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 	"github.com/aiproxer/aiproxer/internal/core/snapshotgen"
 	"github.com/aiproxer/aiproxer/internal/core/terminalwork"
 	"github.com/aiproxer/aiproxer/internal/core/terminalwork/app"
@@ -197,6 +198,55 @@ func TestGenerationPin_Append_DefiniteAbsenceReleases(t *testing.T) {
 	}
 	if pin.releases.Load() != 1 || pins.Len() != 0 {
 		t.Fatalf("releases=%d pins=%d", pin.releases.Load(), pins.Len())
+	}
+}
+
+func TestGenerationPin_AppendPanicReconcilesOwnership(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		outcome bool
+		commit  bool
+	}{
+		{name: "legacy_unconfirmed"},
+		{name: "legacy_committed", commit: true},
+		{name: "outcome_unconfirmed", outcome: true},
+		{name: "outcome_committed", outcome: true, commit: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			backing, err := workstore.NewMemoryStore(workstore.MemoryConfig{StoreID: tc.name})
+			if err != nil {
+				t.Fatal(err)
+			}
+			panicking := appendPanicStore{inner: backing, commit: tc.commit}
+			var store app.IntentStore = panicking
+			if tc.outcome {
+				store = appendOutcomePanicStore{panicking}
+			}
+
+			pins := app.NewGenerationPinTracker()
+			pin := &countingPin{}
+			ctx := genpin.WithRetainer(t.Context(), &staticRetainer{inst: "inst-a", id: "7", pin: pin})
+			svc := app.NewIntentService(store, app.IntentServiceConfig{Pins: pins})
+			ownership, err := svc.AcceptLeaseSetReleaseWithOwnership(ctx, app.LeaseSetReleaseInput{
+				RequestID: "req-append-panic", LeaseSetID: "set-1", Reason: "renew_fail_closed",
+			})
+			if tc.commit {
+				if err != nil {
+					t.Fatalf("committed append must be accepted: ownership=%v err=%v", ownership, err)
+				}
+				if pins.Len() != 1 || pin.releases.Load() != 0 {
+					t.Fatalf("committed intent lost its pin: tracked=%d releases=%d", pins.Len(), pin.releases.Load())
+				}
+				return
+			}
+			if _, ok := errors.AsType[*safety.PanicError](err); !ok || !errors.Is(err, app.ErrAmbiguousAppendReconcilerNotConfigured) {
+				t.Fatalf("unconfirmed append must surface the safe ambiguous error: %v", err)
+			}
+			if ownership != app.IntentAmbiguous || pins.Len() != 0 || pin.releases.Load() != 1 {
+				t.Fatalf("unconfirmed intent left its pin behind: ownership=%v tracked=%d releases=%d", ownership, pins.Len(), pin.releases.Load())
+			}
+		})
 	}
 }
 
@@ -476,14 +526,12 @@ func TestProcessor_OnTerminalDone_RaceAndPanicIsolation(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	if err := proc.ProcessDue(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	mustProcessorPanic(t, proc.ProcessDue(t.Context()))
 	if pins.Len() != 0 || pin.releases.Load() != 1 {
 		t.Fatalf("panic must not skip pin release; pins=%d releases=%d", pins.Len(), pin.releases.Load())
 	}
-	if goodCalls.Load() == 0 {
-		t.Fatal("other subscribers must still run")
+	if got := goodCalls.Load(); got != 8 {
+		t.Fatalf("other subscriber calls=%d, want 8", got)
 	}
 }
 
@@ -518,6 +566,34 @@ func (s *commitThenErrorStore) PromotePending(ctx context.Context, cmd terminalw
 
 func (s *commitThenErrorStore) LookupIntent(ctx context.Context, workID string) (terminalwork.WorkRecord, bool, error) {
 	return s.inner.LookupIntent(ctx, workID)
+}
+
+type appendPanicStore struct {
+	inner  *workstore.MemoryStore
+	commit bool
+}
+
+func (s appendPanicStore) AppendIntent(ctx context.Context, rec terminalwork.WorkRecord) error {
+	if s.commit {
+		if err := s.inner.AppendIntent(ctx, rec); err != nil {
+			return err
+		}
+	}
+	panic("interrupted append")
+}
+
+func (s appendPanicStore) PromotePending(ctx context.Context, cmd terminalwork.PromotePendingCommand) error {
+	return s.inner.PromotePending(ctx, cmd)
+}
+
+func (s appendPanicStore) LookupIntent(ctx context.Context, workID string) (terminalwork.WorkRecord, bool, error) {
+	return s.inner.LookupIntent(ctx, workID)
+}
+
+type appendOutcomePanicStore struct{ appendPanicStore }
+
+func (s appendOutcomePanicStore) AppendIntentOutcome(ctx context.Context, rec terminalwork.WorkRecord) (terminalwork.AppendIntentOutcome, error) {
+	return terminalwork.AppendIntentOutcome{}, s.AppendIntent(ctx, rec)
 }
 
 type lookupErrorStore struct{}

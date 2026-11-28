@@ -74,6 +74,12 @@ Use SDK packages, not core internals:
 - `pkg/aipsdk/auxiliary` for controlled sub-calls;
 - `pkg/aipsdk/secretguard` for opaque ingress secret-guard contracts (`Guard`, `Matcher`, `DecisionEvent`).
 
+### Session opener lifetime
+
+Register `feature.PlaneSessionOpeners` for request-time session metadata, such as a label needed later in the request. The secure-session prepare path can invoke an opener on both new and resumed requests, before `BeginTurn` determines whether the session is new. Keep this stage cheap and free of one-time side effects.
+
+First-turn request shaping belongs in a post-bind request transform using the authoritative `RequestMeta.Session.IsNew`. For example, `ref-autoappend-file` resolves its label in the opener and appends content only in the transform for a new session. A client-supplied session hint does not establish whether a session is new.
+
 ## Standard feature: secrets-guard
 
 `secrets-guard` is a bundled standard feature (factory kind and plugin id `secrets-guard`) registered in `internal/standardplugins/`. It contributes one or more `secretguard.Guard` values to `feature.PlaneSecretGuards` within its `FeatureBundle.PlaneSet`, executed at stage id **`secret_guard`** immediately after `securesession.BeginTurn` and before frontend ingress checkpoint, traffic capture, submit hooks, and routing. Only one enabled `secrets-guard` feature instance is supported in v1; multiple enabled registrations must fail startup.

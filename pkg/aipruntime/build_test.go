@@ -28,6 +28,16 @@ func repoConfigPath(t *testing.T) string {
 	return filepath.Join(filepath.Dir(file), "..", "..", "config", "config.yaml")
 }
 
+// repoConfigCopyPath returns the repository config placed inside t.TempDir().
+// A fixed-path reload inherits the storage of that path: Linux only accepts the
+// reload when the open handle carries ext4 lease evidence, so a checkout on
+// tmpfs rejects every reload as source-integrity-failed even when TMPDIR is on
+// ext4. Assertions that reload must therefore read a copy, not the checkout.
+func repoConfigCopyPath(t *testing.T) string {
+	t.Helper()
+	return writeAtomicConfig(t, t.TempDir(), "config.yaml", mustReadFile(t, repoConfigPath(t)))
+}
+
 type recordingMeter struct {
 	n atomic.Int64
 }

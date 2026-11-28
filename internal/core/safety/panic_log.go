@@ -1,8 +1,19 @@
 package safety
 
 import (
+	"context"
 	"log/slog"
 )
+
+// LogPanic reports a recovered panic with caller-supplied, safe diagnostic fields.
+// If the sink panics, discard that diagnostic without invoking the sink again.
+func LogPanic(ctx context.Context, log *slog.Logger, message string, pe *PanicError, attrs ...slog.Attr) {
+	if log == nil || pe == nil {
+		return
+	}
+	defer func() { _ = recover() }()
+	log.LogAttrs(ctx, slog.LevelError, message, append(attrs, PanicSlogFieldAttrs(pe)...)...)
+}
 
 // PanicSlogFieldAttrs returns boundary, operation, and panic_value_type attributes for a
 // non-nil [PanicError]. It returns an empty slice when pe is nil.

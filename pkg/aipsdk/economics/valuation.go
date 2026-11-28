@@ -85,7 +85,7 @@ func validateObservationRefCollection(refs []metering.ObservationRef, expectedSt
 	seen := make(map[observationRevisionIdentity]string, len(refs))
 	for i, ref := range refs {
 		if err := ref.Validate(); err != nil {
-			return fmt.Errorf("economics: %s ref %d: %v", label, i, err)
+			return fmt.Errorf("economics: %s ref %d: %w", label, i, err)
 		}
 		if expectedStore != "" && ref.StoreID != expectedStore {
 			return fmt.Errorf("economics: %s ref store mismatch", label)
@@ -117,7 +117,7 @@ func validateCoverageRefCollection(refs []metering.ChargeCoverageRef, expectedSt
 	seen := make(map[coverageEdgeIdentity]metering.CoverageRelation, len(refs))
 	for i, ref := range refs {
 		if err := ref.Validate(); err != nil {
-			return fmt.Errorf("economics: %s %d: %v", label, i, err)
+			return fmt.Errorf("economics: %s %d: %w", label, i, err)
 		}
 		if expectedStore != "" && ref.Ref.StoreID != expectedStore {
 			return fmt.Errorf("economics: %s store mismatch", label)
@@ -150,7 +150,7 @@ func validateAdjustmentRefCollection(refs []AdjustmentRef, label string) error {
 	seen := make(map[adjustmentIdentity]struct{}, len(refs))
 	for i, ref := range refs {
 		if err := ref.Validate(); err != nil {
-			return fmt.Errorf("economics: %s ref %d: %v", label, i, err)
+			return fmt.Errorf("economics: %s ref %d: %w", label, i, err)
 		}
 		key := adjustmentIdentity{store: ref.StoreID, valuation: ref.ValuationID, revision: ref.Revision, operation: ref.OperationID}
 		if _, ok := seen[key]; ok {
@@ -395,7 +395,7 @@ func (r CurrencyConversionRef) Validate() error {
 	}
 	n, err := r.Rate.Normalize()
 	if err != nil {
-		return fmt.Errorf("%w: conversion rate: %v", ErrInvalidValuation, err)
+		return fmt.Errorf("%w: conversion rate: %w", ErrInvalidValuation, err)
 	}
 	if n.Coefficient == "0" || strings.HasPrefix(n.Coefficient, "-") {
 		return fmt.Errorf("%w: conversion rate must be positive", ErrInvalidValuation)
@@ -464,7 +464,7 @@ func (l LineItem) Validate() error {
 	}
 	if l.Component != nil {
 		if err := l.Component.Validate(); err != nil {
-			return fmt.Errorf("%w: line component: %v", ErrInvalidValuation, err)
+			return fmt.Errorf("%w: line component: %w", ErrInvalidValuation, err)
 		}
 		if l.Unit != l.Component.Unit {
 			return fmt.Errorf("%w: line unit %q differs from component unit %q", ErrInvalidValuation, l.Unit, l.Component.Unit)
@@ -478,7 +478,7 @@ func (l LineItem) Validate() error {
 	if l.Quantity != nil {
 		normalized, err := l.Quantity.Normalize()
 		if err != nil {
-			return fmt.Errorf("%w: line quantity: %v", ErrInvalidValuation, err)
+			return fmt.Errorf("%w: line quantity: %w", ErrInvalidValuation, err)
 		}
 		if (l.Unit == metering.UnitToken || l.Unit == metering.UnitCount) && normalized.Scale != 0 {
 			return fmt.Errorf("%w: line quantity for %s must be an exact integer", ErrInvalidValuation, l.Unit)
@@ -489,7 +489,7 @@ func (l LineItem) Validate() error {
 	} {
 		if value != nil {
 			if _, err := value.Normalize(); err != nil {
-				return fmt.Errorf("%w: line %s: %v", ErrInvalidValuation, name, err)
+				return fmt.Errorf("%w: line %s: %w", ErrInvalidValuation, name, err)
 			}
 		}
 	}
@@ -513,7 +513,7 @@ func (l LineItem) Validate() error {
 	if l.RateDenominator != nil {
 		zero, err := l.RateDenominator.Normalize()
 		if err != nil {
-			return fmt.Errorf("%w: rate denominator: %v", ErrInvalidValuation, err)
+			return fmt.Errorf("%w: rate denominator: %w", ErrInvalidValuation, err)
 		}
 		if zero.Coefficient == "0" || strings.HasPrefix(zero.Coefficient, "-") {
 			return fmt.Errorf("%w: rate denominator must be positive", ErrInvalidValuation)
@@ -546,10 +546,10 @@ func (l LineItem) Validate() error {
 		return fmt.Errorf("%w: line reference bound exceeded", ErrInvalidValuation)
 	}
 	if err := validateObservationRefCollection(l.SourceObservationRefs, "", "source observation"); err != nil {
-		return fmt.Errorf("%w: %v", ErrInvalidValuation, err)
+		return fmt.Errorf("%w: %w", ErrInvalidValuation, err)
 	}
 	if err := validateAdjustmentRefCollection(l.AdjustmentRefs, "adjustment"); err != nil {
-		return fmt.Errorf("%w: %v", ErrInvalidValuation, err)
+		return fmt.Errorf("%w: %w", ErrInvalidValuation, err)
 	}
 	return nil
 }
@@ -654,7 +654,7 @@ func (t CurrencyTotal) Validate() error {
 	}
 	if t.Amount != nil {
 		if _, err := t.Amount.Normalize(); err != nil {
-			return fmt.Errorf("%w: total amount: %v", ErrInvalidValuation, err)
+			return fmt.Errorf("%w: total amount: %w", ErrInvalidValuation, err)
 		}
 	}
 	if (t.AmountNumerator == "") != (t.AmountDenominator == "") {
@@ -726,7 +726,7 @@ func (t CurrencyTotal) ConvertReporting(policy RoundingPolicy) (Money, error) {
 	}
 	rate, err := t.Conversion.Rate.ToRat()
 	if err != nil {
-		return Money{}, fmt.Errorf("%w: conversion rate: %v", ErrInvalidValuation, err)
+		return Money{}, fmt.Errorf("%w: conversion rate: %w", ErrInvalidValuation, err)
 	}
 	nanos := new(big.Rat).Mul(native, rate)
 	nanos.Mul(nanos, new(big.Rat).SetInt64(1_000_000_000))
@@ -744,7 +744,7 @@ func (t CurrencyTotal) nativeAmountRat() (*big.Rat, error) {
 	if t.Amount != nil {
 		value, err := t.Amount.ToRat()
 		if err != nil {
-			return nil, fmt.Errorf("%w: total amount: %v", ErrInvalidValuation, err)
+			return nil, fmt.Errorf("%w: total amount: %w", ErrInvalidValuation, err)
 		}
 		return value, nil
 	}
@@ -829,10 +829,10 @@ func (v Valuation) Validate() error {
 		return err
 	}
 	if err := v.Subject.Validate(); err != nil {
-		return fmt.Errorf("%w: subject: %v", ErrInvalidValuation, err)
+		return fmt.Errorf("%w: subject: %w", ErrInvalidValuation, err)
 	}
 	if err := v.Payer.Validate(); err != nil {
-		return fmt.Errorf("%w: payer: %v", ErrInvalidValuation, err)
+		return fmt.Errorf("%w: payer: %w", ErrInvalidValuation, err)
 	}
 	if v.Scope != "" {
 		if err := validatePublicRef("valuation scope", v.Scope); err != nil {
@@ -896,7 +896,7 @@ func (v Valuation) Validate() error {
 	seenAllocationCoverage := make(map[string]struct{}, len(v.AllocationCoverageRefs))
 	for i, ref := range v.AllocationCoverageRefs {
 		if err := ref.Validate(); err != nil {
-			return fmt.Errorf("%w: allocation coverage ref %d: %v", ErrInvalidValuation, i, err)
+			return fmt.Errorf("%w: allocation coverage ref %d: %w", ErrInvalidValuation, i, err)
 		}
 		if ref.StoreID != v.Subject.StoreID {
 			return fmt.Errorf("%w: allocation coverage ref store mismatch", ErrInvalidValuation)
@@ -911,13 +911,13 @@ func (v Valuation) Validate() error {
 		return fmt.Errorf("%w: at least one input observation reference required", ErrInvalidValuation)
 	}
 	if err := validateObservationRefCollection(v.InputObservations, v.Subject.StoreID, "input observation"); err != nil {
-		return fmt.Errorf("%w: %v", ErrInvalidValuation, err)
+		return fmt.Errorf("%w: %w", ErrInvalidValuation, err)
 	}
 	if err := validateObservationRefCollection(v.MissingObservations, v.Subject.StoreID, "missing observation"); err != nil {
-		return fmt.Errorf("%w: %v", ErrInvalidValuation, err)
+		return fmt.Errorf("%w: %w", ErrInvalidValuation, err)
 	}
 	if err := validateCoverageRefCollection(v.CoverageRefs, v.Subject.StoreID, "coverage"); err != nil {
-		return fmt.Errorf("%w: %v", ErrInvalidValuation, err)
+		return fmt.Errorf("%w: %w", ErrInvalidValuation, err)
 	}
 	if len(v.Lines) > MaxValuationLines {
 		return fmt.Errorf("%w: line bound exceeded", ErrInvalidValuation)
@@ -925,7 +925,7 @@ func (v Valuation) Validate() error {
 	seenLines := make(map[string]struct{}, len(v.Lines))
 	for i, line := range v.Lines {
 		if err := line.Validate(); err != nil {
-			return fmt.Errorf("%w: line %d: %v", ErrInvalidValuation, i, err)
+			return fmt.Errorf("%w: line %d: %w", ErrInvalidValuation, i, err)
 		}
 		if v.Completeness == CompletenessComplete && (line.Amount == nil && line.AmountNumerator == "") {
 			return fmt.Errorf("%w: complete valuation line %d lacks exact amount", ErrInvalidValuation, i)
@@ -939,7 +939,7 @@ func (v Valuation) Validate() error {
 		}
 		seenLines[line.ID] = struct{}{}
 		if err := validateObservationRefCollection(line.SourceObservationRefs, v.Subject.StoreID, "line source observation"); err != nil {
-			return fmt.Errorf("%w: %v", ErrInvalidValuation, err)
+			return fmt.Errorf("%w: %w", ErrInvalidValuation, err)
 		}
 		for _, ref := range line.AdjustmentRefs {
 			if ref.StoreID != v.Subject.StoreID {
@@ -953,7 +953,7 @@ func (v Valuation) Validate() error {
 	seenCurrencies := make(map[string]struct{}, len(v.Totals))
 	for i, total := range v.Totals {
 		if err := total.Validate(); err != nil {
-			return fmt.Errorf("%w: total %d: %v", ErrInvalidValuation, i, err)
+			return fmt.Errorf("%w: total %d: %w", ErrInvalidValuation, i, err)
 		}
 		if v.Completeness == CompletenessComplete && ((total.Amount == nil && total.AmountNumerator == "") || !total.RoundedAmount.Present) {
 			return fmt.Errorf("%w: complete valuation total %d lacks exact and rounded amounts", ErrInvalidValuation, i)

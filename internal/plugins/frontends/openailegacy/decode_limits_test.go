@@ -42,7 +42,7 @@ func TestDecodeChat_limits(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			_, err := openailegacy.DecodeChatRequest([]byte(tt.body), openailegacy.DecodeOptions{RouteSelector: "stub:m"})
+			_, err := openailegacy.DecodeChatRequest([]byte(tt.body), openailegacy.DecodeOptions{RouteSelector: "stub:m", AllowBodySessionMetadata: true})
 			if err == nil {
 				t.Fatal("expected limit error")
 			}
@@ -56,7 +56,7 @@ func TestDecodeChat_headersOverrideMetadata(t *testing.T) {
 	h := http.Header{}
 	h.Set(sessionwire.HeaderAuthoritativeSessionID, "hdr-sid")
 	h.Set(sessionwire.HeaderResumeToken, "hdr-tok")
-	d, err := openailegacy.DecodeChatRequest([]byte(body), openailegacy.DecodeOptions{RouteSelector: "stub:m", Headers: h})
+	d, err := openailegacy.DecodeChatRequest([]byte(body), openailegacy.DecodeOptions{RouteSelector: "stub:m", Headers: h, AllowBodySessionMetadata: true})
 	if err != nil {
 		t.Fatal(err)
 	}

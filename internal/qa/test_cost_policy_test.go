@@ -245,7 +245,7 @@ func TestQAFastPreflight_TestCost_BackendPluginStageCacheOwnsConnectorBuild(t *t
 	if err != nil {
 		t.Fatalf("read stage_cache.go: %v", err)
 	}
-	for _, marker := range []string{"connectorCache", "getCachedConnectorBinary", "stageCachedBinary"} {
+	for _, marker := range []string{"connectorCache", "StageConnectorBinary"} {
 		if !strings.Contains(string(cacheSource), marker) {
 			t.Fatalf("stage_cache.go is missing cache owner marker %q", marker)
 		}
@@ -295,7 +295,7 @@ func TestQAFastPreflight_TestCost_BackendPluginStageCacheOwnsConnectorBuild(t *t
 		if readErr != nil {
 			t.Fatalf("read %s: %v", entry.Name(), readErr)
 		}
-		if !strings.Contains(string(src), "getCachedConnectorBinary") {
+		if !strings.Contains(string(src), "StageConnectorBinary") {
 			t.Errorf("ordinary stage %s must use stage_cache.go", entry.Name())
 		}
 	}

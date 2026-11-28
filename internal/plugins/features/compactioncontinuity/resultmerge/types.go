@@ -40,6 +40,7 @@ type BackgroundClient interface {
 // never a lookup key. CommitCapsuleForJob must perform its own job-bound CAS.
 type ParentCoordinator interface {
 	ValidatePendingJob(context.Context, string, auxiliary.JobID) (ParentState, error)
+	ForgetIfCurrent(context.Context, string, func())
 	CommitCapsuleForJob(context.Context, string, auxiliary.JobID, string, uint64, []byte, [32]byte, string) (ParentState, error)
 }
 

@@ -17,9 +17,21 @@ import (
 
 var (
 	cliHelperOnce sync.Once
+	cliHelperDir  string
 	cliHelperPath string
 	cliHelperErr  error
 )
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if cliHelperDir != "" {
+		if err := os.RemoveAll(cliHelperDir); err != nil {
+			fmt.Fprintln(os.Stderr, "remove taskrunner CLI test helper directory:", err)
+			code = 1
+		}
+	}
+	os.Exit(code)
+}
 
 func buildCLIHelper(t *testing.T) string {
 	t.Helper()
@@ -29,6 +41,7 @@ func buildCLIHelper(t *testing.T) string {
 			cliHelperErr = err
 			return
 		}
+		cliHelperDir = dir
 		path := filepath.Join(dir, "taskrunner-testhelper")
 		if runtime.GOOS == "windows" {
 			path += ".exe"

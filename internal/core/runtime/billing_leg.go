@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/b2bua"
+	"github.com/aiproxer/aiproxer/internal/core/billingport"
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/core/usageevidence"
@@ -712,6 +713,12 @@ func (e *Executor) appendIndependentCallLegStrict(ctx context.Context, callID us
 
 func (e *Executor) logBillingUsageAppendFailure(ctx context.Context, criticalMsg, warnMsg string, err error) {
 	if e == nil || e.Log == nil || err == nil {
+		return
+	}
+	// The unresolved/conflict terminal states are paid-evidence conditions, not
+	// benign replays: never let a wrapped replay conflict hide them at debug.
+	if errors.Is(err, billingport.ErrTerminalEvidenceUnresolved) || errors.Is(err, billingport.ErrTerminalEvidenceConflict) {
+		e.Log.WarnContext(ctx, warnMsg, "error", err)
 		return
 	}
 	if errors.Is(err, usageevidence.ErrReplayConflict) {

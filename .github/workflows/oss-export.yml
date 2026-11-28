@@ -43,7 +43,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
           cache: false
@@ -65,43 +65,7 @@ jobs:
             -extract-dir "$RUNNER_TEMP/oss-export"
 
       - name: Unit tests of the exported tree
-        run: |
-          set -euo pipefail
-          cd "$RUNNER_TEMP/oss-export"
-          # Every package of the exported tree runs. Only the individual tests
-          # that need the private repository state are skipped, and each one is
-          # named with the reason it cannot run in a published checkout:
-          #   git archive of a recorded commit, git rev-parse HEAD, git diff,
-          #   or git status
-          #     TestConversationViewChangedGoFileCountUnderGate
-          #     TestLoadGitCommitFSContext_CancellationAndCacheRecovery
-          #     TestLoadGitCommitFSContext_CancelledLoadDoesNotPoisonCache
-          #     TestResidualOwnershipInventoryContract_Live
-          #     TestResidualOwnershipInventoryContract_ValidatesSHAIdentity
-          #     TestRootHygiene_DirtyGoFiles
-          #     TestRun_BaseFlagUsesSelectedRevision
-          #     TestShrinkage_APIKeyCredentialBaselinesArePinnedAndDisjoint
-          #     TestShrinkage_OpenCoreAdminBaselinesArePinnedAndDisjoint
-          #     TestShrinkage_OpenCoreSeamBaselinesArePinnedAndDisjoint
-          #     TestShrinkage_OpenCoreServeBaselinesArePinnedAndDisjoint
-          #     TestShrinkage_SourceOwnershipBaselinesArePinnedAndDisjoint
-          #   a Kiro specification, its budget ceilings, its export omissions
-          #   (git check-attr needs the repository worktree), or its evidence
-          #   table
-          #     TestExportOmissions_Repository
-          #     TestGrandfatheredCeilingsMatchRepository
-          #     TestKiroSpec
-          #     TestPhase1ProducerConsumerCensusIsExactAndDispositioned
-          # The source-boundary rules of the architecture package and the
-          # repository-policy checks of the quality package keep running: the
-          # export tool covers the Enterprise import boundary, not the other
-          # architecture rules.
-          skip='TestConversationViewChangedGoFileCountUnderGate|TestLoadGitCommitFSContext_CancellationAndCacheRecovery|TestLoadGitCommitFSContext_CancelledLoadDoesNotPoisonCache|TestResidualOwnershipInventoryContract_Live|TestResidualOwnershipInventoryContract_ValidatesSHAIdentity|TestRootHygiene_DirtyGoFiles|TestRun_BaseFlagUsesSelectedRevision|TestShrinkage_APIKeyCredentialBaselinesArePinnedAndDisjoint|TestShrinkage_OpenCoreAdminBaselinesArePinnedAndDisjoint|TestShrinkage_OpenCoreSeamBaselinesArePinnedAndDisjoint|TestShrinkage_OpenCoreServeBaselinesArePinnedAndDisjoint|TestShrinkage_SourceOwnershipBaselinesArePinnedAndDisjoint|TestExportOmissions_Repository|TestGrandfatheredCeilingsMatchRepository|TestKiroSpec|TestPhase1ProducerConsumerCensusIsExactAndDispositioned'
-          mapfile -t all < <(go list ./...)
-          mapfile -t packages < <(printf '%s\n' "${all[@]}" | bash "$GITHUB_WORKSPACE/scripts/ci-suite-shard.sh" "${{ matrix.shard }}")
-          echo "shard ${{ matrix.shard }}: ${#packages[@]} of ${#all[@]} packages"
-          [[ ${#packages[@]} -gt 0 ]] || { echo "shard ${{ matrix.shard }} selected no packages" >&2; exit 1; }
-          go test -ldflags=-w -timeout=25m -skip "^(${skip})\$" "${packages[@]}"
+        run: bash scripts/ci-oss-suite.sh "${{ matrix.shard }}" "$RUNNER_TEMP/oss-export"
 
       - name: Report the export digest
         if: always()

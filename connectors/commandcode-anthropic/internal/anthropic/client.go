@@ -28,10 +28,7 @@ type HTTPError struct {
 }
 
 func (e *HTTPError) Error() string {
-	if e.Message != "" {
-		return fmt.Sprintf("commandcode anthropic HTTP %d (%s): %s", e.StatusCode, e.Type, e.Message)
-	}
-	return fmt.Sprintf("commandcode anthropic HTTP %d: %s", e.StatusCode, e.Body)
+	return fmt.Sprintf("commandcode anthropic HTTP %d", e.StatusCode)
 }
 
 type Client struct {

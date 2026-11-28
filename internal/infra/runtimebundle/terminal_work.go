@@ -15,6 +15,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/infra/runtimehost"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/authority"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/controlplane"
+	sdk "github.com/aiproxer/aiproxer/pkg/aipsdk/terminal"
 )
 
 // TerminalWorkReadiness is composition-root status for terminal-work recovery (task 4.4/4.5).
@@ -166,7 +167,12 @@ func composeTerminalWorkProviders(prod ProductionOptions) ([]terminalworkapp.Eff
 		if err != nil {
 			return nil, fmt.Errorf("runtimebundle: derive lease-set terminal work provider: %w", err)
 		}
-		add(effect.ProviderID(), effect)
+		id := effect.ProviderID()
+		if request := byID[id]; request != nil {
+			add(id, requestAndLeaseSetEffects{EffectProvider: request, leaseSet: effect})
+		} else {
+			add(id, effect)
+		}
 	}
 	for _, p := range prod.TerminalWorkProviders {
 		if p == nil {
@@ -183,6 +189,22 @@ func composeTerminalWorkProviders(prod ProductionOptions) ([]terminalworkapp.Eff
 		out = append(out, byID[id])
 	}
 	return out, nil
+}
+
+type requestAndLeaseSetEffects struct {
+	terminalworkapp.EffectProvider
+	leaseSet *terminalworkapp.LeaseSetEffectProvider
+}
+
+func (p requestAndLeaseSetEffects) SupportedKinds() []sdk.WorkKind {
+	return append(p.EffectProvider.SupportedKinds(), sdk.WorkKindReleaseLeaseSet)
+}
+
+func (p requestAndLeaseSetEffects) Invoke(ctx context.Context, rec terminalwork.WorkRecord, key string) error {
+	if rec.Kind == sdk.WorkKindReleaseLeaseSet {
+		return p.leaseSet.Invoke(ctx, rec, key)
+	}
+	return p.EffectProvider.Invoke(ctx, rec, key)
 }
 
 func concurrencyProviderFromProd(prod ProductionOptions) authority.ConcurrencyProvider {

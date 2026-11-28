@@ -61,7 +61,7 @@ jobs:
       # Go merely to classify Markdown/spec-only pull requests.
       - name: Setup Go for architecture change-surface classification
         if: github.event_name == 'pull_request' && steps.filter.outputs.code == 'true'
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
           # The heavy QA job owns the dedicated complete cache below. Avoid
@@ -114,7 +114,7 @@ jobs:
 
       - name: Setup Go
         if: needs.changes.result == 'success' && (needs.changes.outputs.test == 'true' || needs.changes.outputs.kiro == 'true' || needs.changes.outputs.profile == 'true')
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
           # The shared composite owns the advancing main QA baseline.
@@ -188,7 +188,9 @@ jobs:
       - name: Architecture guardrails
         id: archtest
         if: needs.changes.result == 'success' && needs.changes.outputs.test == 'true'
-        run: go test -timeout=8m ./internal/archtest
+        run: |
+          bash scripts/check-crash-safety.sh
+          go test -timeout=8m ./internal/archtest
 
       # CI owns the portable cmd/aipstd test/build matrix. QA retains the
       # distinct architecture and vet evidence instead of recompiling this

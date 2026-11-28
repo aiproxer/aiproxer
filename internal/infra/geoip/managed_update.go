@@ -23,15 +23,6 @@ func (u *ManagedUpdater) update(ctx context.Context) (UpdateResult, error) {
 	}
 	operationCtx, cancel := context.WithTimeout(ctx, coregeoip.DatabaseOperationTimeout)
 	defer cancel()
-	outcome := "failed"
-	defer func() {
-		if u.config.Observe != nil {
-			u.config.Observe(outcome)
-		}
-		if u.config.Logger != nil {
-			u.config.Logger.Info("geoip database update", "result", outcome)
-		}
-	}()
 	if err := os.MkdirAll(u.config.Directory, 0o755); err != nil {
 		return "", fmt.Errorf("geoip: create managed directory: %w", err)
 	}
@@ -64,7 +55,6 @@ func (u *ManagedUpdater) update(ctx context.Context) (UpdateResult, error) {
 		}
 	}()
 	if resp.StatusCode == http.StatusNotModified {
-		outcome = string(UpdateUnchanged)
 		return UpdateUnchanged, nil
 	}
 	if resp.StatusCode != http.StatusOK {
@@ -77,40 +67,38 @@ func (u *ManagedUpdater) update(ctx context.Context) (UpdateResult, error) {
 		return "", fmt.Errorf("geoip: create candidate: %w", err)
 	}
 	tmpName := tmp.Name()
-	removeTemp := true
+	tempOpen, removeTemp := true, true
 	defer func() {
+		if tempOpen {
+			_ = tmp.Close()
+		}
 		if removeTemp {
 			_ = os.Remove(tmpName)
 		}
 	}()
 	gz, err := gzip.NewReader(resp.Body)
 	if err != nil {
-		_ = tmp.Close()
 		return "", fmt.Errorf("geoip: decode managed gzip: %w", err)
 	}
 	written, copyErr := io.Copy(tmp, io.LimitReader(gz, coregeoip.MaxDatabaseDownloadBytes+1))
 	gzErr := gz.Close()
 	if copyErr != nil {
-		_ = tmp.Close()
 		return "", fmt.Errorf("geoip: write managed candidate: %w", copyErr)
 	}
 	if gzErr != nil {
-		_ = tmp.Close()
 		return "", fmt.Errorf("geoip: close managed gzip: %w", gzErr)
 	}
+	bodyClosed = true
 	if err := resp.Body.Close(); err != nil {
-		_ = tmp.Close()
 		return "", fmt.Errorf("geoip: close managed response: %w", err)
 	}
-	bodyClosed = true
 	if written > coregeoip.MaxDatabaseDownloadBytes {
-		_ = tmp.Close()
 		return "", fmt.Errorf("geoip: managed database exceeds %d bytes", coregeoip.MaxDatabaseDownloadBytes)
 	}
 	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
 		return "", fmt.Errorf("geoip: sync managed candidate: %w", err)
 	}
+	tempOpen = false
 	if err := tmp.Close(); err != nil {
 		return "", fmt.Errorf("geoip: close managed candidate: %w", err)
 	}
@@ -122,7 +110,6 @@ func (u *ManagedUpdater) update(ctx context.Context) (UpdateResult, error) {
 	finalName := filepath.Join(u.config.Directory, fmt.Sprintf("%s.%s.mmdb", u.config.Edition, checksum))
 	if old, err := readManifest(u.config.Directory); err == nil && old.Checksum == checksum && old.Edition == u.config.Edition &&
 		verifyFileChecksum(filepath.Join(u.config.Directory, old.Path), old.Checksum) == nil {
-		outcome = string(UpdateUnchanged)
 		return UpdateUnchanged, nil
 	}
 	// Verify the closed temporary file before it becomes a retained version.
@@ -156,7 +143,6 @@ func (u *ManagedUpdater) update(ctx context.Context) (UpdateResult, error) {
 	// active version plus one prior verified LKG for deterministic restart
 	// recovery; cleanup failures do not invalidate the active reader.
 	_ = cleanupVersions(u.config.Directory, u.config.Edition, filepath.Base(finalName))
-	outcome = string(UpdateUpdated)
 	return UpdateUpdated, nil
 }
 

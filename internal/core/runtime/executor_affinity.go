@@ -28,3 +28,15 @@ func (e *Executor) resolveAffinityKey(sel *routing.Selector, views execctx.Views
 		MissingIdentityPolicy: e.AffinityMissingIdentity,
 	})
 }
+
+func (e *Executor) planAffinity(sel *routing.Selector, views execctx.Views, viewsOK bool) (key, resumeKey affinity.Key, ok bool, err error) {
+	key, ok, err = e.resolveAffinityKey(sel, views, viewsOK)
+	if err != nil || !ok || sel.Affinity != routing.AffinitySession || !views.Session.AuthoritativeFirstTurn {
+		return key, affinity.Key{}, ok, err
+	}
+	resumeKey = key
+	if views.NativeSessionGroup == "" {
+		return affinity.Key{}, resumeKey, false, nil
+	}
+	return affinity.Key{Scope: affinity.ScopeNativeSession, ID: views.NativeSessionGroup}, resumeKey, true, nil
+}

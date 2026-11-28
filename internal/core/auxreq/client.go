@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 
 	"github.com/aiproxer/aiproxer/internal/core/execctx"
@@ -14,6 +15,7 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/auxiliary"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/genpin"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/scope"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/submission"
 )
 
 // ExecutorRunner is satisfied by [*runtime.Executor] for auxiliary delegation.
@@ -103,6 +105,17 @@ func (c Client) streamWithRunnerReceipt(ctx context.Context, req auxiliary.Reque
 			derived.ParentTraceID = scope.Known(req.ParentTraceID)
 		}
 		childCtx = scope.WithScope(childCtx, derived)
+	}
+	// The child never inherits the parent's billing-call-bearing submission
+	// authority. Only trusted parent lineage is carried: the same submission and
+	// tenant/principal attribution, but a child request identity with no parent
+	// call grouping or call/session/A-leg scope. A separately billed auxiliary
+	// child therefore obtains its own BillingCallID and its own root admission
+	// instead of borrowing the parent's reservation.
+	if parent, ok := submission.AuthorityFromContext(ctx); ok {
+		if child, derived := trustedChildLineage(parent); derived {
+			childCtx = submission.WithAuthority(childCtx, child)
+		}
 	}
 	work := aipapi.CloneCall(*req.Call)
 	work.ID = childAuxTraceID(req.ParentTraceID)
@@ -199,6 +212,27 @@ func (s *pinnedEventStream) Close() error {
 	}
 	s.release()
 	return err
+}
+
+// trustedChildLineage derives the child's own trusted request identity from the
+// parent's trusted submission authority. The child keeps the parent's submission
+// and tenant/principal attribution but never the parent's billing-call grouping
+// or call/session/A-leg scope. The internal auxiliary adapter is the trusted
+// producer of this child classification, so request metadata cannot supply it.
+func trustedChildLineage(parent submission.Authority) (submission.Authority, bool) {
+	submissionID := strings.TrimSpace(parent.SubmissionID)
+	if submissionID == "" || parent.Kind == submission.KindLocalCommand {
+		return submission.Authority{}, false
+	}
+	return submission.Authority{
+		SubmissionID: submissionID,
+		Kind:         submission.KindFollowUp,
+		Source:       submission.SourceHarnessAdapter,
+		Scope: submission.Scope{
+			TenantID:    parent.Scope.TenantID,
+			PrincipalID: parent.Scope.PrincipalID,
+		},
+	}, true
 }
 
 func childAuxTraceID(parent string) string {

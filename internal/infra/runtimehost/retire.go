@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/aiproxer/aiproxer/internal/core/configreload"
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 )
 
 type QuiesceCloser interface {
@@ -69,8 +69,12 @@ func retireGeneration(ctx context.Context, g *Generation, policy CleanupPolicy, 
 
 	status := RetirementStatus{GenerationID: g.ID()}
 	st := g.Lifecycle()
-	if st == GenClosed {
+	if g.cleanupComplete() {
 		return status, ErrAlreadyClosed
+	}
+	if st == GenFailed {
+		err := runCleanup(ctx, g, policy, observer, &status, g.Discard)
+		return status, err
 	}
 
 	owned := generationQuiesceCloser(g)
@@ -152,7 +156,7 @@ func finishRetireClose(ctx context.Context, g *Generation, policy CleanupPolicy,
 		}
 	}
 	if g.Lifecycle() == GenClosing {
-		out = errors.Join(out, runCleanup(ctx, g, policy, observer, &status))
+		out = errors.Join(out, runCleanup(ctx, g, policy, observer, &status, func() error { return safeClose(g) }))
 	}
 	return status, out
 }
@@ -189,18 +193,17 @@ func runQuiesce(ctx context.Context, owned QuiesceCloser, observer *ReloadObserv
 	return nil
 }
 
-func runCleanup(ctx context.Context, g *Generation, policy CleanupPolicy, observer *ReloadObserver, status *RetirementStatus) error {
+func runCleanup(ctx context.Context, g *Generation, policy CleanupPolicy, observer *ReloadObserver, status *RetirementStatus, closeOwned func() error) error {
 	maxAttempts := policy.maxAttempts()
 	var closeErr error
 	start := time.Now()
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		status.Attempts = attempt
-		closeErr = safeClose(g)
-		if closeErr == nil || errors.Is(closeErr, ErrAlreadyClosed) {
-			closeErr = nil
+		closeErr = closeOwned()
+		if closeErr == nil {
 			break
 		}
-		if g.Lifecycle() == GenClosed {
+		if g.cleanupComplete() {
 			closeErr = nil
 			break
 		}
@@ -222,20 +225,18 @@ func runCleanup(ctx context.Context, g *Generation, policy CleanupPolicy, observ
 	return nil
 }
 
-func safeQuiesce(ctx context.Context, owned QuiesceCloser) (err error) {
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			err = panicError("quiesce", configreload.SanitizePanicValue(recovered))
-		}
-	}()
-	return owned.Quiesce(ctx)
+func safeQuiesce(ctx context.Context, owned QuiesceCloser) error {
+	return safety.Call(safety.BoundaryWorker, "generation_quiesce", func() error {
+		return owned.Quiesce(ctx)
+	})
 }
 
-func safeClose(g *Generation) (err error) {
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			err = panicError("cleanup", configreload.SanitizePanicValue(recovered))
+func safeClose(g *Generation) error {
+	closeErr := safety.Call(safety.BoundaryWorker, "generation_close", g.Close)
+	return safety.Call(safety.BoundaryWorker, "generation_close_error", func() error {
+		if errors.Is(closeErr, ErrAlreadyClosed) {
+			return nil
 		}
-	}()
-	return g.Close()
+		return closeErr
+	})
 }

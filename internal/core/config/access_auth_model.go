@@ -107,6 +107,34 @@ type AuthLocalAttribution struct {
 	PolicyLabels   map[string]string `yaml:"policy_labels"`
 }
 
+// IsZero reports whether no attribution field is configured.
+func (a AuthLocalAttribution) IsZero() bool {
+	return a.DisplayName == "" && a.AuthMethod == "" && a.TenantID == "" &&
+		a.OrganizationID == "" && a.WorkspaceID == "" && a.ProjectID == "" &&
+		a.DepartmentID == "" && a.CostCenterID == "" && len(a.Roles) == 0 &&
+		len(a.SafeClaims) == 0 && len(a.PolicyLabels) == 0
+}
+
+// AuthClaimAttribution maps already-vetted safe claim names to frozen scope
+// dimensions. It is operator configuration for delegated (token-based) auth and
+// never reads request headers or bodies.
+type AuthClaimAttribution struct {
+	CredentialID   string `yaml:"credential_id"`
+	TenantID       string `yaml:"tenant_id"`
+	OrganizationID string `yaml:"organization_id"`
+	WorkspaceID    string `yaml:"workspace_id"`
+	ProjectID      string `yaml:"project_id"`
+	DepartmentID   string `yaml:"department_id"`
+	CostCenterID   string `yaml:"cost_center_id"`
+	// Roles names a claim whose value is a comma-separated role list.
+	Roles string `yaml:"roles"`
+}
+
+// IsZero reports whether no claim is mapped.
+func (a AuthClaimAttribution) IsZero() bool {
+	return a == AuthClaimAttribution{}
+}
+
 // AuthRemoteConfig holds opaque placeholders for future remote auth wiring.
 // No network clients are constructed from these fields in the OSS core.
 type AuthRemoteConfig struct {
@@ -126,4 +154,10 @@ type AuthConfig struct {
 	EventDelivery string                  `yaml:"event_delivery"`
 	LocalAPIKeys  []AuthLocalAPIKeyRecord `yaml:"local_api_keys"`
 	Remote        AuthRemoteConfig        `yaml:"remote"`
+	// LocalAttribution supplies operator-controlled safe scope dimensions for the
+	// credential-free local_noop principal. It is rejected for every other handler.
+	LocalAttribution AuthLocalAttribution `yaml:"local_attribution"`
+	// ClaimAttribution maps already-vetted safe claim names to scope dimensions for
+	// token-based (delegated) authentication.
+	ClaimAttribution AuthClaimAttribution `yaml:"claim_attribution"`
 }

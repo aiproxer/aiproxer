@@ -31,6 +31,8 @@ func NewSubmitHookWithConfig(cfg HookConfig) sdk.SubmitHook {
 	return submitHook{order: o}
 }
 
+func (submitHook) NativeRequestNoop() {}
+
 func (submitHook) ID() string                   { return ID }
 func (h submitHook) Order() int                 { return h.order }
 func (submitHook) FailureMode() sdk.FailureMode { return sdk.FailOpen }

@@ -125,7 +125,7 @@ func (e *Executor) prepareSubmitAndALegDetached(
 	// fail closed on snapshot/projection errors.
 	ingressClone := aipapi.CloneCall(*workingCall)
 	ibt.ingressCall = &ingressClone
-	if err := e.selectLocalAndBootstrap(outCtx, ibt, workingCall); err != nil {
+	if err := e.selectLocalAndBootstrap(outCtx, ibt, workingCall, frontendSelector); err != nil {
 		return nil, nil, outCtx, err
 	}
 	backendClone := aipapi.CloneCall(*workingCall)
