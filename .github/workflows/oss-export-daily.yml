@@ -24,21 +24,20 @@ jobs:
         id: source
         env:
           GH_TOKEN: ${{ github.token }}
-          ENTERPRISE_READ_KEY: ${{ secrets.OSS_EXPORT_ENTERPRISE_READ_KEY }}
+          ENTERPRISE_READ_TOKEN: ${{ secrets.OSS_EXPORT_ENTERPRISE_READ_TOKEN }}
         run: |
           set -euo pipefail
-          : "${ENTERPRISE_READ_KEY:?Configure the read-only Enterprise deploy key}"
-          umask 077
-          ssh_dir=$(mktemp -d "$RUNNER_TEMP/export-ssh.XXXXXX")
-          trap 'rm -rf -- "$ssh_dir"' EXIT
-          printf '%s\n' "$ENTERPRISE_READ_KEY" > "$ssh_dir/key"
-          unset ENTERPRISE_READ_KEY
-          printf '%s\n' 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$ssh_dir/known_hosts"
-
-          export GIT_SSH_COMMAND="ssh -F /dev/null -i $ssh_dir/key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$ssh_dir/known_hosts"
-          upstream=git@github.com:aiproxer/aiproxer-enterprise.git
-          if ! ref=$(git ls-remote --exit-code "$upstream" refs/heads/main 2>"$ssh_dir/git.log"); then
-            echo '::error::Could not read Enterprise main. Check the export deploy key and GitHub SSH access.'
+          : "${ENTERPRISE_READ_TOKEN:?Configure the repository-scoped Enterprise read token}"
+          upstream=https://github.com/aiproxer/aiproxer-enterprise.git
+          git_auth=$(printf 'x-access-token:%s' "$ENTERPRISE_READ_TOKEN" | base64 -w0)
+          unset ENTERPRISE_READ_TOKEN
+          enterprise_git() {
+            GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=1 \
+              GIT_CONFIG_KEY_0="http.$upstream.extraheader" \
+              GIT_CONFIG_VALUE_0="Authorization: Basic $git_auth" git "$@"
+          }
+          if ! ref=$(enterprise_git ls-remote --exit-code "$upstream" refs/heads/main 2>/dev/null); then
+            echo '::error::Could not read Enterprise main. Check the repository-scoped export read token.'
             exit 1
           fi
           read -r revision branch <<< "$ref"
@@ -54,7 +53,7 @@ jobs:
 
           source="$RUNNER_TEMP/export-source"
           git init --quiet "$source"
-          if ! git -C "$source" fetch --quiet --depth=1 "$upstream" "$revision" 2>"$ssh_dir/git.log"; then
+          if ! enterprise_git -C "$source" fetch --quiet --depth=1 "$upstream" "$revision" 2>/dev/null; then
             echo '::error::Could not fetch the selected Enterprise revision.'
             exit 1
           fi
