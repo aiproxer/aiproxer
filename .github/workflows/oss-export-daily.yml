@@ -1,0 +1,98 @@
+name: Daily OSS export
+
+on:
+  schedule:
+    - cron: '23 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: daily-oss-export
+
+jobs:
+  export:
+    name: Verify export of Enterprise main
+    if: github.repository == 'aiproxer/aiproxer' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: oss-export-source
+    steps:
+      - name: Check for a new merged Enterprise revision
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ENTERPRISE_READ_TOKEN: ${{ secrets.OSS_EXPORT_ENTERPRISE_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          : "${ENTERPRISE_READ_TOKEN:?Configure the repository-scoped Enterprise read token}"
+          upstream=https://github.com/aiproxer/aiproxer-enterprise.git
+          git_auth=$(printf 'x-access-token:%s' "$ENTERPRISE_READ_TOKEN" | base64 -w0)
+          unset ENTERPRISE_READ_TOKEN
+          enterprise_git() {
+            GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=1 \
+              GIT_CONFIG_KEY_0="http.$upstream.extraheader" \
+              GIT_CONFIG_VALUE_0="Authorization: Basic $git_auth" git "$@"
+          }
+          if ! ref=$(enterprise_git ls-remote --exit-code "$upstream" refs/heads/main 2>/dev/null); then
+            echo '::error::Could not read Enterprise main. Check the repository-scoped export read token.'
+            exit 1
+          fi
+          read -r revision branch <<< "$ref"
+          [[ "$revision" =~ ^[0-9a-f]{40}$ && "$branch" == refs/heads/main ]]
+
+          digest=$(printf '%s' "$revision" | sha256sum | cut -d ' ' -f 1)
+          key="daily-oss-export-v1-$digest"
+          caches=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/caches" -f key="$key" -f ref="$GITHUB_REF")
+          if jq -e --arg key "$key" 'any(.actions_caches[]; .key == $key)' <<< "$caches" > /dev/null; then
+            echo 'Enterprise main already has a successful export.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          source="$RUNNER_TEMP/export-source"
+          git init --quiet "$source"
+          if ! enterprise_git -C "$source" fetch --quiet --depth=1 "$upstream" "$revision" 2>/dev/null; then
+            echo '::error::Could not fetch the selected Enterprise revision.'
+            exit 1
+          fi
+          [[ "$(git -C "$source" rev-parse FETCH_HEAD)" == "$revision" ]]
+          printf 'cache_key=%s\n' "$key" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the public exporter
+        if: steps.source.outputs.cache_key != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        if: steps.source.outputs.cache_key != ''
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Build and vet the deterministic export
+        if: steps.source.outputs.cache_key != ''
+        run: |
+          set -euo pipefail
+          umask 077
+          scratch=$(mktemp -d "$RUNNER_TEMP/export-build.XXXXXX")
+          trap 'rm -rf -- "$scratch" "$RUNNER_TEMP/export-source"' EXIT
+          if ! go run ./tools/ossexport \
+            -repo "$RUNNER_TEMP/export-source" \
+            -rev FETCH_HEAD \
+            -out "$scratch/aiproxer.tar" >"$scratch/export.log" 2>&1; then
+            echo '::error::OSS export failed. Reproduce on the selected Enterprise revision in a private workspace.'
+            exit 1
+          fi
+          printf 'passed\n' > "$RUNNER_TEMP/oss-export-passed"
+          echo 'Built and vetted the OSS export of Enterprise main.' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Record the successful revision
+        if: steps.source.outputs.cache_key != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/oss-export-passed
+          key: ${{ steps.source.outputs.cache_key }}
