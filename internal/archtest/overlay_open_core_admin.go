@@ -36,7 +36,14 @@ const OpenCoreAdminGrowthBaselineSHA = "cbd1762ddabccfef071d60924cb98c0539228e15
 // exactly the measured 233. These net semantics are scoped to this mixed
 // growth/shrink seam and do not generalize the task-4.1 feature's positive-only
 // behavior.
-const OpenCoreAdminGrowthOverlayMax = 233
+//
+// The phase 2 native Responses lifecycle seam extends this seam by exactly the
+// measured growth it adds to two allowlisted files: the mount-options field in
+// internal/stdhttp/contract/http_input.go (5 lines) and its generation
+// projection in internal/infra/runtimebundle/compile_generation.go (1 line).
+// The cap is re-pinned at the measured 234 with no extra reserve; the -791
+// floor is unchanged.
+const OpenCoreAdminGrowthOverlayMax = 234
 
 // openCoreAdminGrowthFile is one allowlisted production file with its line
 // count locked at the frozen pre-task-4.2 tree. The overlay credits the signed

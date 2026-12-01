@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -59,6 +60,11 @@ type HandlerConfig struct {
 	Profile frontendpipe.FrontendProfile
 	// LargePayload configures the large-payload fast-path candidate limits (Task 17).
 	LargePayload frontendpipe.LargePayloadConfig
+	// NativeResponsesSeam is the optional Enterprise Responses lifecycle
+	// delegate. When set, a provider-owned background create is served through
+	// it after authentication and the JSON check, before canonical decode; a nil
+	// value leaves every request on the ordinary path.
+	NativeResponsesSeam aipsdk.NativeResponsesSeamCarrier
 	// Log is the logger the frontend reports its internal failures through.
 	// A nil value leaves the frontend on the standard library default logger.
 	Log *slog.Logger
@@ -111,7 +117,32 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	r = r.WithContext(contextWithAuthDecision(r.Context(), dec))
+	defer frontendpipe.ReleaseNativeResponsesProbe(r)
+	if h.serveNativeBackground(w, r) {
+		return
+	}
 	frontendpipe.ServeHTTP(h.spec(), w, r)
+}
+
+// serveNativeBackground hands a provider-owned background create to the
+// Enterprise delegate. It runs after authentication and the JSON check and
+// before canonical decode; a nil seam, an unclassified body, or an ordinary
+// create returns false so the owner proceeds exactly as it would without the
+// seam. This frontend declares no OpenAI-specific cancel route, so cancellation
+// of a background response reaches the Enterprise native route instead.
+func (h *Handler) serveNativeBackground(w http.ResponseWriter, r *http.Request) bool {
+	seam := h.cfg.NativeResponsesSeam
+	if seam == nil || !isCreatePath(r.URL.Path) {
+		return false
+	}
+	return h.spec().ServeNativeResponsesCreate(w, r, func(probed *http.Request) bool {
+		return seam.ServeNativeResponses(probed.Context(), w, probed, aipsdk.NativeResponsesSeamRequest{
+			Operation:            aipsdk.NativeResponsesSeamOperationCreate,
+			DefaultRouteSelector: h.cfg.DefaultRouteSelector,
+			RoutePrefixes:        slices.Clone(h.cfg.RoutePrefixes),
+			MaxBodyBytes:         frontendpipe.MaxBodyLimit(h.cfg.MaxRequestBodyBytes),
+		})
+	})
 }
 
 func (h *Handler) authorizeCreate(w http.ResponseWriter, r *http.Request) (sdkauth.Decision, bool) {

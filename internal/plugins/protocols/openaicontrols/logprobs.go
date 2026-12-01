@@ -3,19 +3,24 @@ package openaicontrols
 import (
 	"bytes"
 	"encoding/json"
+
+	"github.com/aiproxer/aiproxer/internal/capabilityfacts"
 )
 
 const (
-	Logprobs    = "aip.openai.controls.logprobs"
-	TopLogprobs = "aip.openai.controls.top_logprobs"
+	Logprobs    = capabilityfacts.ChatLogprobs
+	TopLogprobs = capabilityfacts.ChatTopLogprobs
 )
 
 func CaptureLogprobs(body, extensions map[string]json.RawMessage, chat bool) {
-	if present(body["top_logprobs"]) {
-		extensions[TopLogprobs] = json.RawMessage("true")
+	if raw := body["top_logprobs"]; present(raw) {
+		if !chat {
+			raw = json.RawMessage("true")
+		}
+		extensions[TopLogprobs] = raw
 	}
-	if chat && present(body["logprobs"]) {
-		extensions[Logprobs] = json.RawMessage("true")
+	if raw := body["logprobs"]; chat && present(raw) {
+		extensions[Logprobs] = raw
 	}
 }
 

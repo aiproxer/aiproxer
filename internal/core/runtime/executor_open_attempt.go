@@ -2,7 +2,6 @@ package runtime
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -1173,7 +1172,7 @@ func (e *Executor) openAttemptTx(
 	if e.RuntimeSnapshot != nil {
 		bundle := coretraffic.PortBundleFromSnapshot(e.RuntimeSnapshot)
 		if !bundle.EmitIsNoop() {
-			if rawPayload, jerr := json.Marshal(wireCall); jerr == nil {
+			if rawPayload, jerr := aipapi.MarshalCallJSON(&wireCall); jerr == nil {
 				sc := tx.reqFacts.recvViews.Scope
 				meta := sdktraffic.CaptureMeta{
 					TraceID:     tx.reqFacts.traceID,
@@ -1420,6 +1419,14 @@ func (e *Executor) openAttemptTx(
 	if be.UseContextWorkspace && applyContextWorkspace(&wireCall, &tx.reqFacts.ingressCall) {
 		diag.LogDecision(openCtx, e.Log, "workspace_inferred_from_client_context", diag.AttrOpts{CallID: tx.reqFacts.traceID},
 			slog.String("candidate_key", c.Key), slog.String("backend", c.Primary.Backend))
+	}
+	if postHook.generationControls.chatToolStrictnessLoss {
+		e.noteCandidateProtocolDegradation(openCtx, tx.reqFacts.traceID, c, "post_request_hooks", diag.DegradedAnthropicToolStrictness)
+	}
+	for _, loss := range postHook.generationControls.extensionLosses {
+		if len(wireCall.Extensions[loss.key]) == 0 {
+			e.noteCandidateProtocolDegradation(openCtx, tx.reqFacts.traceID, c, "post_request_hooks", loss.diagnostic)
+		}
 	}
 	stream, err := safety.CallValue(safety.BoundaryBackend, "backend_open", func() (aipapi.ManagedEventStream, error) {
 		tx.openInvoked = true

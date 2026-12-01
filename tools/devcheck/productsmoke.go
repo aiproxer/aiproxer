@@ -45,8 +45,9 @@ const (
 	productJourneyQuarantined = "quarantined"
 	productJourneyUnfinished  = "unfinished"
 
-	productSmokeBinaryEnv   = "AIP_PRODUCT_SMOKE_BIN"
-	productSmokeEvidenceEnv = "AIP_PRODUCT_SMOKE_EVIDENCE"
+	productSmokeBinaryEnv      = "AIP_PRODUCT_SMOKE_BIN"
+	productSmokeEvidenceEnv    = "AIP_PRODUCT_SMOKE_EVIDENCE"
+	productSmokeBuildParentEnv = "AIP_PRODUCT_SMOKE_BUILD_PARENT"
 
 	productSmokePackage     = "./internal/testkit/productsmoke"
 	productSmokeBuildTag    = "productsmoke"
@@ -184,7 +185,7 @@ type productSmokeSummary struct {
 // one bounded deadline, then reconciles the result against the required
 // journeys. It always reports what it observed and never turns an unobserved
 // journey into a pass.
-func runProductSmoke(ctx context.Context, root, evidencePath string, stdout, stderr io.Writer) error {
+func runProductSmoke(ctx context.Context, root, evidencePath string, stdout, stderr io.Writer) (runErr error) {
 	started := time.Now()
 	workDeadline, wallStarted, absoluteBudget, deadlineErr := productSmokeDeadlines(started)
 	ctx, cancel := context.WithDeadline(ctx, workDeadline)
@@ -267,7 +268,16 @@ func runProductSmoke(ctx context.Context, root, evidencePath string, stdout, std
 		return abort(err)
 	}
 
-	binary := filepath.Join(dir, "aipstd"+productSmokeExecutableSuffix())
+	buildDir, err := os.MkdirTemp(os.Getenv(productSmokeBuildParentEnv), "aip-build-product-")
+	if err != nil {
+		return abort(fmt.Errorf("product smoke: create build directory: %w", err))
+	}
+	defer func() {
+		if err := os.RemoveAll(buildDir); err != nil {
+			runErr = errors.Join(runErr, fmt.Errorf("product smoke: remove build directory: %w", err))
+		}
+	}()
+	binary := filepath.Join(buildDir, "aipstd"+productSmokeExecutableSuffix())
 	buildLogPath := filepath.Join(dir, productSmokeBuildLog)
 	buildLog, err := os.Create(buildLogPath)
 	if err != nil {

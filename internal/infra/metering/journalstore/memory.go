@@ -35,7 +35,13 @@ type MemoryStore struct {
 	// byIdentity maps a fact's trimmed (stream, fact) identity to the first
 	// stored index for it, so a collision check does not rescan the journal.
 	byIdentity map[factIdentity]int
-	facts      []storedFact
+	// byFactID maps a fact's trimmed FactID to the first stored index for it,
+	// and supersessionEdges holds the correction/replacement edges those rows
+	// contribute. Both are maintained on insert, so supersession validation
+	// reads the graph instead of rescanning and rebuilding it per correction.
+	byFactID          map[string]int
+	supersessionEdges map[string][]string
+	facts             []storedFact
 }
 
 // factIdentity is the (stream, fact) pair the collision check compares.
@@ -71,12 +77,14 @@ func NewMemoryStore(cfg MemoryConfig) (*MemoryStore, error) {
 		now = time.Now
 	}
 	return &MemoryStore{
-		cfg:             cfg,
-		defaultPageSize: def,
-		maxPageSize:     maxPageSize,
-		now:             now,
-		bySource:        make(map[string]int),
-		byIdentity:      make(map[factIdentity]int),
+		cfg:               cfg,
+		defaultPageSize:   def,
+		maxPageSize:       maxPageSize,
+		now:               now,
+		bySource:          make(map[string]int),
+		byIdentity:        make(map[factIdentity]int),
+		byFactID:          make(map[string]int),
+		supersessionEdges: make(map[string][]string),
 	}, nil
 }
 
@@ -118,17 +126,19 @@ func (s *MemoryStore) Append(ctx context.Context, fact metering.Fact) error {
 	// (DurableStore.validateDurableSupersession). Validating every append used to
 	// copy the whole journal into a fact slice and rebuild the full supersession
 	// graph per write, so a growing memory journal paid O(n) bytes on facts that
-	// cannot extend a supersession graph.
+	// cannot extend a supersession graph. The target lookup and the edge graph
+	// are now insert-maintained indexes (appendStored), seeded rows included, so
+	// a correction validates against exactly the graph a full rebuild would
+	// produce.
 	if cloned.Kind.RequiresSupersedes() {
 		lookup := func(factID string) (metering.Fact, bool) {
-			for _, row := range s.facts {
-				if strings.TrimSpace(row.fact.FactID) == factID {
-					return row.fact, true
-				}
+			idx, ok := s.byFactID[factID]
+			if !ok {
+				return metering.Fact{}, false
 			}
-			return metering.Fact{}, false
+			return s.facts[idx].fact, true
 		}
-		if err := validateSupersessionGraph(cloned, lookup, supersessionEdgesFromFacts(s.facts)); err != nil {
+		if err := validateSupersessionGraph(cloned, lookup, s.supersessionEdges); err != nil {
 			return err
 		}
 	}
@@ -166,8 +176,10 @@ func (s *MemoryStore) replayOrCollision(idx int, cloned metering.Fact) error {
 		ErrIdentityCollision, cloned.StreamID, cloned.FactID, existing.Sequence, cloned.Sequence)
 }
 
-// appendStored records one owned fact and indexes it by source key and by
-// trimmed identity. Both indexes keep the first row stored for a key.
+// appendStored records one owned fact and maintains the indexes it feeds:
+// source key, trimmed identity, trimmed FactID, and the supersession edges the
+// row contributes. Every index keeps the first row stored for a key, which is
+// the row a journal-wide scan would have returned first.
 func (s *MemoryStore) appendStored(source string, fact metering.Fact) {
 	s.seq++
 	idx := len(s.facts)
@@ -175,6 +187,19 @@ func (s *MemoryStore) appendStored(source string, fact metering.Fact) {
 	identity := identityOf(fact)
 	if _, ok := s.byIdentity[identity]; !ok {
 		s.byIdentity[identity] = idx
+	}
+	factID := strings.TrimSpace(fact.FactID)
+	if _, ok := s.byFactID[factID]; !ok {
+		s.byFactID[factID] = idx
+	}
+	if fact.Kind.RequiresSupersedes() {
+		for _, raw := range fact.Supersedes {
+			id := strings.TrimSpace(raw)
+			if id == "" {
+				continue
+			}
+			s.supersessionEdges[factID] = append(s.supersessionEdges[factID], id)
+		}
 	}
 	s.facts = append(s.facts, storedFact{seq: s.seq, source: source, fact: fact})
 }

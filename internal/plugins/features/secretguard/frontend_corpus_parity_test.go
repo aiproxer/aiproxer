@@ -64,6 +64,7 @@ func TestSyntheticSecretGuardCorpus_FrontendParityMatrix(t *testing.T) {
 		{name: "openai", value: testkit.SyntheticOpenAIDetectorKey, wantRule: "openai-api-key", material: textMaterial},
 		{name: "anthropic", value: testkit.SyntheticAnthropicDetectorKey, wantRule: "anthropic-api-key", material: textMaterial},
 		{name: "github", value: testkit.SyntheticGitHubPAT, wantRule: "github-pat", material: textMaterial},
+		{name: "github-fine-grained", value: testkit.SyntheticGitHubFineGrainedPAT, wantRule: "github-fine-grained-pat", material: textMaterial},
 		{name: "slack", value: testkit.SyntheticSlackBotToken, wantRule: "slack-bot-token", material: textMaterial},
 		{name: "stripe", value: testkit.SyntheticStripeTestKey, wantRule: "stripe-access-token", material: textMaterial},
 		{name: "aws-multipart", value: testkit.SyntheticAWSAccessKeyID, wantRule: "aws-access-token", material: func(value string) string {

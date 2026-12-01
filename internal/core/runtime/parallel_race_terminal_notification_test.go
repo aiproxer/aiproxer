@@ -652,22 +652,103 @@ func TestParallelRace_ArmPanicAfterUsageKeepsObservedCost(t *testing.T) {
 // the transaction (HandoffReady consumed it) but the coordinator does not own it
 // yet, so an arm panic there must dispose it: no other path can.
 func TestParallelRace_ArmPanicBeforeOfferDisposesReadyAttempt(t *testing.T) {
-	legs := newTerminalNotificationLegs()
-	ex, aLegID := bfpa1LiveExecutor(t, aipapi.NewFixedEventStream(terminalNotificationEvents("won")), legs.observe)
-	ctx := withParallelCrashPanic(context.Background(), panicOnceAt(parallelCrashArmBeforeOffer, "cs04 arm panic before offer"))
+	synctest.Test(t, func(t *testing.T) {
+		legs := newTerminalNotificationLegs()
+		ex, aLegID := bfpa1LiveExecutor(t, aipapi.NewFixedEventStream(terminalNotificationEvents("won")), legs.observe)
+		entered := blockParallelPanicLog(t, ex, "executor: isolated panic in parallel race leg")
+		ctx := withParallelCrashPanic(t.Context(), panicOnceAt(parallelCrashArmBeforeOffer, "cs04 arm panic before offer"))
 
-	opened, err := runTerminalNotificationRace(t, terminalNotificationTimeout, func() (openedAttempt, error) {
-		return ex.tryOpenParallelGroup(ctx, terminalNotificationOpenRequest(t, aLegID),
-			[]routing.AttemptCandidate{terminalNotificationCandidate("bfpa1-winner", "m")}, nil, "", false)
+		req := terminalNotificationOpenRequest(t, aLegID)
+		done := make(chan terminalNotificationResult, 1)
+		go func() {
+			opened, err := ex.tryOpenParallelGroup(ctx, req,
+				[]routing.AttemptCandidate{terminalNotificationCandidate("bfpa1-winner", "m")}, nil, "", false)
+			done <- terminalNotificationResult{opened, err}
+		}()
+		synctest.Wait()
+
+		requireClosedParallelSignal(t, entered, "the arm did not report its recovered panic")
+		select {
+		case result := <-done:
+			require.NoError(t, result.err, "a single arm that never offers is an ordinary no-winner round")
+			require.Nil(t, result.opened.ready, "an unowned ready attempt must never be published")
+		default:
+			t.Fatal("the diagnostic sink blocked arm cleanup and race completion")
+		}
+
+		// The terminal path joins every arm before returning, so the record set is
+		// complete here: an orphaned attempt would leave zero records.
+		recorded := legs.snapshot()
+		require.Len(t, recorded, 1, "the pre-offer ready attempt must be terminalized exactly once, not orphaned")
+		require.Equal(t, "bfpa1-winner", recorded[0].BackendID)
+		require.NotEqual(t, usageevidence.LegOutcomeWinner, recorded[0].Outcome,
+			"an attempt that never offered must not be recorded as a winner")
 	})
-	require.NoError(t, err, "a single arm that never offers is an ordinary no-winner round, not a race abort")
-	require.Nil(t, opened.ready, "an unowned ready attempt must never be published")
+}
 
-	// The terminal path joins every arm before returning, so the record set is
-	// complete here: an orphaned attempt would leave zero records.
-	recorded := legs.wait(t, 1)
-	require.Len(t, recorded, 1, "the pre-offer ready attempt must be terminalized exactly once, not orphaned")
-	require.Equal(t, "bfpa1-winner", recorded[0].BackendID)
-	require.NotEqual(t, usageevidence.LegOutcomeWinner, recorded[0].Outcome,
-		"an attempt that never offered must not be recorded as a winner")
+func blockParallelPanicLog(t *testing.T, ex *Executor, message string) <-chan struct{} {
+	t.Helper()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	ex.Log = slog.New(terminalNotificationLogHandler{
+		Handler: slog.NewTextHandler(io.Discard, nil),
+		onLog: func(got string) {
+			if got == message {
+				close(entered)
+				<-release
+				panic("log sink panic")
+			}
+		},
+	})
+	return entered
+}
+
+func requireClosedParallelSignal(t *testing.T, signal <-chan struct{}, message string) {
+	t.Helper()
+	select {
+	case <-signal:
+	default:
+		t.Fatal(message)
+	}
+}
+
+type parallelClassificationPanicError struct{}
+
+func (parallelClassificationPanicError) Error() string { return "backend receive failed" }
+func (parallelClassificationPanicError) Is(error) bool { panic("backend error classification panic") }
+
+type parallelClassificationPanicStream struct {
+	terminalNotificationBlockingStream
+	closes int
+}
+
+func (*parallelClassificationPanicStream) Recv(context.Context) (aipapi.Event, error) {
+	return aipapi.Event{}, parallelClassificationPanicError{}
+}
+
+func (s *parallelClassificationPanicStream) Close() error {
+	s.closes++
+	return nil
+}
+
+func TestParallelRace_RejectedArmPanickingErrorStillTerminalizes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		legs := newTerminalNotificationLegs()
+		stream := &parallelClassificationPanicStream{}
+		ex, aLegID := bfpa1LiveExecutor(t, stream, legs.observe)
+		req := terminalNotificationOpenRequest(t, aLegID)
+		opened, err := ex.tryOpenParallelGroup(t.Context(), req,
+			[]routing.AttemptCandidate{terminalNotificationCandidate("bfpa1-winner", "m")}, nil, "", false)
+		synctest.Wait()
+
+		require.Nil(t, opened.ready)
+		var pe *safety.PanicError
+		require.ErrorAs(t, err, &pe)
+		require.Equal(t, "parallel_race_coordinator", pe.Operation())
+		require.Equal(t, 1, stream.closes)
+		recorded := legs.snapshot()
+		require.Len(t, recorded, 1)
+		require.Equal(t, "bfpa1-winner", recorded[0].BackendID)
+	})
 }

@@ -81,6 +81,7 @@ type NativeRequester interface {
 type nativeHost interface {
 	PlanNative(context.Context, runtimebundle.NativePlanRequest) (runtimebundle.NativePlan, error)
 	CheckNativeBinding(context.Context, string, string) error
+	WithNativeAdmission(context.Context, string, string, func() error) error
 	DoNativeOperation(context.Context, string, string, runtimebundle.NativeHTTPRequest) (*http.Response, error)
 }
 
@@ -108,6 +109,21 @@ func (r *Runtime) PlanNative(ctx context.Context, in NativePlanRequest) (NativeP
 		Model: plan.Model, UpstreamModel: plan.UpstreamModel, Protocol: in.Protocol,
 		Admission: plan.Admission, EconomicRoute: plan.EconomicRoute,
 	}, nil
+}
+
+// WithNativeAdmission checks an already-planned binding against the active
+// generation and excludes publication until the durable intent write returns.
+// NativeBindingRequirements must be configured. The callback must only write
+// the durable intent, with no upstream or billing I/O.
+func (r *Runtime) WithNativeAdmission(ctx context.Context, backendID, credentialRef string, writeIntent func() error) error {
+	if r == nil {
+		return ErrNativeBindingGone
+	}
+	h, ok := r.serveHost.(nativeHost)
+	if !ok {
+		return ErrNativeBindingGone
+	}
+	return h.WithNativeAdmission(ctx, backendID, credentialRef, writeIntent)
 }
 
 // NativeTransport resolves a verified binding without opening a connection.
@@ -140,6 +156,10 @@ func (r boundNativeRequester) Do(ctx context.Context, in NativeHTTPRequest) (*ht
 // Implementations must not retain, modify, or disclose the candidate secrets.
 type NativeEnrollmentVerifier func(settings yaml.Node, backendID, protocol string, candidates []string, now time.Time) (NativeEnrollment, error)
 
+// NativeBindingRequirements validates stored binding pairs without seeing
+// credentials. Implementations must use available only within this call.
+type NativeBindingRequirements func(context.Context, func(backendID, credentialRef string) bool) error
+
 // NativeEnrollment selects a verified credential by candidate index. Only
 // Reference is durable; it must change when the upstream scope changes.
 type NativeEnrollment struct {
@@ -151,42 +171,31 @@ type NativeEnrollment struct {
 	ScopeHeaders []string
 }
 
-// normalizeNativeRoutes snapshots the public contribution into the internal
-// contract, validating malformed handlers and patterns before host build.
-// Claim conflicts with frontend routes are checked later in stdhttp, still
-// before the first mux mutation.
-func normalizeNativeRoutes(routes []NativeRoute, allow bool) ([]httpcontract.NativeRoute, error) {
-	if len(routes) == 0 {
-		return nil, nil
-	}
-	if !allow {
-		return nil, fmt.Errorf("aipruntime: Options.NativeRoutes requires AIProxer Enterprise (capability %q)", config.CapabilityNativeBatch)
-	}
-	out := make([]httpcontract.NativeRoute, len(routes))
-	for i, route := range routes {
-		out[i] = httpcontract.NativeRoute{
-			Method: route.Method, Pattern: route.Pattern, OwnerID: route.OwnerID,
-			MaxBody: route.MaxBody, Handler: route.Handler,
+// attachNativeRoutes admits and snapshots the public contribution before host
+// construction, ahead of the mux's frontend conflict checks.
+func attachNativeRoutes(prod *runtimebundle.ProductionOptions, opts Options, caps config.CapabilitySet) error {
+	if !caps.Has(config.CapabilityNativeBatch) {
+		switch {
+		case opts.NativeEnrollment != nil:
+			return fmt.Errorf("aipruntime: Options.NativeEnrollment requires AIProxer Enterprise (capability %q)", config.CapabilityNativeBatch)
+		case opts.NativeBindingRequirements != nil:
+			return fmt.Errorf("aipruntime: Options.NativeBindingRequirements requires AIProxer Enterprise (capability %q)", config.CapabilityNativeBatch)
+		case len(opts.NativeRoutes) != 0:
+			return fmt.Errorf("aipruntime: Options.NativeRoutes requires AIProxer Enterprise (capability %q)", config.CapabilityNativeBatch)
 		}
 	}
-	if _, err := httpcontract.ValidateNativeRoutes(out); err != nil {
-		return nil, fmt.Errorf("aipruntime: %w", err)
+	if len(opts.NativeRoutes) != 0 {
+		mounted := make([]httpcontract.NativeRoute, len(opts.NativeRoutes))
+		for i, route := range opts.NativeRoutes {
+			mounted[i] = httpcontract.NativeRoute(route)
+		}
+		if _, err := httpcontract.ValidateNativeRoutes(mounted); err != nil {
+			return fmt.Errorf("aipruntime: %w", err)
+		}
+		prod.NativeRoutes = mounted
 	}
-	return out, nil
-}
-
-// attachNativeRoutes admits and snapshots the public contribution before host
-// construction; the mounted routes stay owned by the production options.
-func attachNativeRoutes(prod *runtimebundle.ProductionOptions, routes []NativeRoute, verify NativeEnrollmentVerifier, caps config.CapabilitySet) error {
-	if verify != nil && !caps.Has(config.CapabilityNativeBatch) {
-		return fmt.Errorf("aipruntime: Options.NativeEnrollment requires AIProxer Enterprise (capability %q)", config.CapabilityNativeBatch)
-	}
-	mounted, err := normalizeNativeRoutes(routes, caps.Has(config.CapabilityNativeBatch))
-	if err != nil {
-		return err
-	}
-	prod.NativeRoutes = mounted
-	if verify != nil {
+	prod.NativeBindingRequirements = runtimebundle.NativeBindingRequirements(opts.NativeBindingRequirements)
+	if verify := opts.NativeEnrollment; verify != nil {
 		prod.NativeEnrollment = func(settings yaml.Node, backendID, protocol string, candidates []string, now time.Time) (runtimebundle.NativeEnrollment, error) {
 			value, err := verify(settings, backendID, protocol, candidates, now)
 			return runtimebundle.NativeEnrollment(value), err

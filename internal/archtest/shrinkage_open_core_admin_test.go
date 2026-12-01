@@ -16,7 +16,7 @@ import (
 // no allowlisted file is claimed by another overlay.
 func TestShrinkage_OpenCoreAdminBaselinesArePinnedAndDisjoint(t *testing.T) {
 	t.Parallel()
-	if OpenCoreAdminGrowthBaselineSHA != "cbd1762ddabccfef071d60924cb98c0539228e15" || OpenCoreAdminGrowthOverlayMax != 233 {
+	if OpenCoreAdminGrowthBaselineSHA != "cbd1762ddabccfef071d60924cb98c0539228e15" || OpenCoreAdminGrowthOverlayMax != 234 {
 		t.Fatal("open-core admin seam growth baseline SHA/cap drift")
 	}
 	want := []openCoreAdminGrowthFile{
@@ -151,8 +151,8 @@ func TestShrinkage_OpenCoreAdminGrowthBoundaries(t *testing.T) {
 		{name: "in-seam shrinkage reduces the net", newLines: 150, compileLines: 339, want: 50, pass: true},
 		{name: "growth only", newLines: 17, compileLines: 439, want: 17, pass: true},
 		{name: "claimed elsewhere", newLines: 17, compileLines: 439, claimed: true, pass: true},
-		{name: "exact cap", newLines: 233, compileLines: 439, want: 233, pass: true},
-		{name: "over cap", newLines: 234, compileLines: 439, want: 234},
+		{name: "exact cap", newLines: OpenCoreAdminGrowthOverlayMax, compileLines: 439, want: OpenCoreAdminGrowthOverlayMax, pass: true},
+		{name: "over cap", newLines: OpenCoreAdminGrowthOverlayMax + 1, compileLines: 439, want: OpenCoreAdminGrowthOverlayMax + 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -203,7 +203,7 @@ func TestShrinkage_OpenCoreAdminGrowthBoundaries(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if m.Name != "Open-core admin seam growth" || m.Max != 233 || m.Lines != tc.want || m.Pass != tc.pass {
+			if m.Name != "Open-core admin seam growth" || m.Max != OpenCoreAdminGrowthOverlayMax || m.Lines != tc.want || m.Pass != tc.pass {
 				t.Fatalf("measurement=%+v want lines=%d pass=%v", m, tc.want, tc.pass)
 			}
 			if !tc.claimed {

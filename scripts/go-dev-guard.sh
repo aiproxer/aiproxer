@@ -33,17 +33,27 @@ source "$policy_script"
 # script, so the pin follows the checkout the command runs in and leaves other
 # projects on the host untouched: this guard is a host-wide shim. An explicit
 # GOTOOLCHAIN in the environment wins, so a developer can opt out per command.
-aip_declared_toolchain() {
+aip_checkout() {
+	if [[ $resource_mode == go ]]; then
+		case "${1:-}" in
+		-C|--C) cd -- "${2:-.}" 2>/dev/null || return 0 ;;
+		-C=*|--C=*) cd -- "${1#*=}" 2>/dev/null || return 0 ;;
+		esac
+	fi
 	local dir="$PWD"
 	while [[ -n $dir && $dir != / ]]; do
 		if [[ -f $dir/go.mod && -f $dir/scripts/go-dev-guard.sh ]]; then
-			awk '$1 == "toolchain" { print $2; exit }' "$dir/go.mod" 2>/dev/null
-			return 0
+			printf '%s\n' "$dir"
+			return
 		fi
 		dir=${dir%/*}
 	done
 }
-declared_toolchain=$(aip_declared_toolchain || true)
+checkout=$(aip_checkout "$@")
+declared_toolchain=
+if [[ -n $checkout ]]; then
+	declared_toolchain=$(awk '$1 == "toolchain" { print $2; exit }' "$checkout/go.mod")
+fi
 if [[ -n ${declared_toolchain:-} && -z ${GOTOOLCHAIN:-} ]]; then
 	export GOTOOLCHAIN="$declared_toolchain"
 fi
@@ -161,6 +171,8 @@ aip_go_slot_run() {
 	[[ $slots =~ ^[1-9][0-9]*$ ]] || slots=2
 	[[ $wait =~ ^[0-9]+$ ]] || wait=900
 	local dir=${AIP_GO_SLOT_DIR:-$HOME/.cache/aip-go-slots} slot status announced=false
+	local invocation=("${delegate[@]}" "$@")
+	if [[ $scope_test_scratch == true ]]; then invocation=(bash "$0" "$@"); fi
 	local deadline=$((SECONDS + wait))
 	mkdir -p "$dir"
 	while :; do
@@ -168,7 +180,7 @@ aip_go_slot_run() {
 			# flock -o keeps the lock in flock itself, so a leaked test
 			# subprocess cannot hold the slot after go exits.
 			status=0
-			AIP_GO_SLOT_HELD=$slot flock -n -o -E 211 "$dir/slot$slot" "${delegate[@]}" "$@" || status=$?
+			AIP_GO_SLOT_HELD=$slot flock -n -o -E 211 "$dir/slot$slot" "${invocation[@]}" || status=$?
 			((status == 211)) || exit "$status"
 		done
 		((SECONDS < deadline)) || break
@@ -186,6 +198,23 @@ aip_go_slot_run() {
 	fi
 	echo "go guard: no Go slot freed within ${wait}s; running without one (AIP_GO_SLOT_MODE=advisory)." >&2
 	export AIP_GO_SLOT_HELD=none
+}
+
+aip_maybe_trim_caches() {
+	[[ -n $checkout && -z ${AIP_GO_CACHE_HELD:-} && -z ${AIP_GO_SLOT_HELD:-} ]] || return 0
+	[[ ${AIP_GO_CACHE_MIB:-} != 0 || ${AIP_LINT_CACHE_MIB:-} != 0 ]] || return 0
+	local script="${policy_script%/*}/dev-cache-budget.py"
+	[[ -f $script ]] || return 0
+	local dir=${AIP_GO_SLOT_DIR:-$HOME/.cache/aip-go-slots}
+	local stamp=$dir/cache-budget.stamp
+	[[ -z $(find "$stamp" -mmin -5 -print 2>/dev/null) ]] || return 0
+	mkdir -p "$dir" || return 0
+	# Other invocations may have passed the same stamp check while we ran.
+	flock -n -x -o -E 211 "$dir/cache" bash -c '
+		[[ -z $(find "$1" -mmin -5 -print 2>/dev/null) ]] || exit 0
+		touch "$1"
+		AIP_GO_CACHE_HELD=exclusive python3 "$2"
+	' _ "$stamp" "$script" || true
 }
 
 # Cache exclusion never fails open: advisory slot overflow still holds a shared
@@ -211,7 +240,60 @@ aip_go_cache_run() {
 		echo "go guard: resource-blocked: cache lock unavailable within ${wait}s; command not started." >&2
 		exit 75
 	fi
+	if [[ $resource_mode != maintenance ]]; then aip_maybe_trim_caches; fi
 	exit "$status"
+}
+
+aip_keep_scratch() {
+	local flag
+	local -a flags=()
+	read -r -a flags <<< "${go_flags//[\"\']/}"
+	for flag in "${flags[@]}" "$@"; do
+		case "$flag" in
+		-args|--) break ;;
+		-work|--work|-work=true|--work=true|-work=1|--work=1|-work=[tT]|--work=[tT]|-work=True|--work=True|-work=TRUE|--work=TRUE) return 0 ;;
+		esac
+	done
+	return 1
+}
+
+aip_cleanup_scratch() {
+	local status=$?
+	if ! rm -rf -- "${scratch_dirs[@]}"; then
+		echo 'go guard: could not remove command scratch.' >&2
+		if ((status == 0)); then status=1; fi
+	fi
+	exit "$status"
+}
+
+aip_new_scratch() {
+	local parent=$1 slot=$2
+	# A stable path on the same slot preserves Go's test-result cache.
+	# An existing directory may belong to a previous interrupted run.
+	if [[ $slot =~ ^[0-9]+$ ]] && mkdir -m 700 -- "$parent/aip-build-run.$slot" 2>/dev/null; then
+		printf '%s\n' "$parent/aip-build-run.$slot"
+	else
+		mktemp -d -- "$parent/aip-build-run.XXXXXX"
+	fi
+}
+
+aip_scope_scratch() {
+	scratch_dirs=()
+	trap aip_cleanup_scratch EXIT
+	trap 'exit 130' INT
+	trap 'exit 143' TERM
+	local scratch variable=$1 slot=${2:-} parent
+	scratch=$(aip_new_scratch "$TMPDIR" "$slot")
+	scratch_dirs+=("$scratch")
+	export TMPDIR="$scratch"
+	if [[ -n $variable ]]; then
+		parent=$(aip_dev_go_tmpdir "$variable")
+		if [[ -n $parent ]]; then
+			scratch=$(aip_new_scratch "$parent" "$slot")
+			scratch_dirs+=("$scratch")
+			export "$variable=$scratch"
+		fi
+	fi
 }
 
 if [[ $resource_mode == maintenance ]]; then aip_go_cache_run; fi
@@ -227,15 +309,19 @@ fi
 if aip_local_development_host; then
 		index=0
 		case "${1:-}" in -C|--C) index=2 ;; -C=*|--C=*) index=1 ;; esac
-		if [[ $resource_mode == go && -n $declared_toolchain ]]; then
-			case ${resource_args[index]:-} in
-			# testing.T.TempDir also reads GOTMPDIR. Keep ordinary test fixtures on ext4.
-			test) aip_dev_go_tmpdir AIP_TEST_BUILD_TMPDIR ;;
-			build|vet|install) aip_dev_go_tmpdir GOTMPDIR ;;
-			esac
-		fi
-		if [[ $resource_mode == analyzer || ${resource_args[index]:-} =~ ^(build|test|vet|install)$ ]]; then
+		command_name=${resource_args[index]:-}
+		scope_test_scratch=false
+		if [[ $resource_mode == analyzer || $command_name =~ ^(build|test|vet|install)$ ]]; then
 			aip_go_cache_run
+			if [[ -n $checkout ]] && ! aip_keep_scratch "${resource_args[@]:index+1}"; then
+				if [[ $resource_mode == analyzer ]]; then
+					aip_scope_scratch ''
+				elif [[ $command_name == test ]]; then
+					scope_test_scratch=true
+				else
+					aip_scope_scratch GOTMPDIR
+				fi
+			fi
 		fi
 		: "${GOMAXPROCS:=2}"
 		export GOMAXPROCS
@@ -251,5 +337,18 @@ if aip_local_development_host; then
 			renice --priority 10 --pid "$$" >/dev/null
 		fi
 		aip_go_slot_run "$@"
+		if [[ $scope_test_scratch == true ]]; then
+			# Keep t.TempDir on ext4 and use tmpfs for staged executables.
+			aip_scope_scratch AIP_TEST_BUILD_TMPDIR "${AIP_GO_SLOT_HELD:-}"
+		fi
 fi
-exec "${delegate[@]}" "$@"
+if aip_local_development_host && [[ -n $checkout && $resource_mode == go && $command_name == run ]]; then
+	status=0
+	"${delegate[@]}" "$@" || status=$?
+	aip_maybe_trim_caches
+	exit "$status"
+elif [[ -n ${scratch_dirs[*]:-} ]]; then
+	"${delegate[@]}" "$@"
+else
+	exec "${delegate[@]}" "$@"
+fi

@@ -8,6 +8,11 @@ The inventory is data, not permission to merge, close an issue or delete anythin
 
 ## Inventory and evidence
 
+Assign one controller to each delivery batch. Give each worker a scoped
+deliverable and one result artifact. The controller gathers those artifacts
+and reconciles the requested phase in the existing inventory. Assign required
+waits to that controller and use one existing watcher per pending PR or run.
+
 Use version 1 with a session `id`, nonempty `objectives`, and exact `worktrees`
 and local `branches` arrays. Each objective names its ID, requested `delivery`
 (`submitted` or `merged`), PR numbers and **actual published head SHAs**, and any

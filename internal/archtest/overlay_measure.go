@@ -358,10 +358,14 @@ func measureAPIKeyCredentialCompositionOverlay(root string, exclude map[string]s
 	return m, nil
 }
 
-// NativePlanningOverlayMax ratchets the three new native planning and binding
-// files at their measured phase 1 PR A size. Changes to existing host wiring
-// remain charged to the legacy convergence budget.
-const NativePlanningOverlayMax = 377
+// NativePlanningOverlayMax ratchets the native planning and binding files at
+// their measured phase 1 PR A size, extended by the phase 2 Responses
+// lifecycle seam: the public delegate contract in pkg/aipruntime and its
+// generation projection in runtimebundle. Phase 1 measures 376; the seam adds
+// 104 (84 + 20), so the cap re-pins at the measured 480 with the usual 25
+// lines of headroom. The growth both seam files cause in existing host wiring
+// stays charged to the growth overlays that already credit those files.
+const NativePlanningOverlayMax = 505
 
 type pathMarkerOverlaySpec struct {
 	name       string
@@ -396,6 +400,8 @@ var pathMarkerOverlaySpecs = []pathMarkerOverlaySpec{
 			"internal/infra/runtimebundle/native_enrollment.go",
 			"internal/infra/runtimebundle/native_plan.go",
 			"internal/infra/runtimebundle/native_requester.go",
+			"internal/infra/runtimebundle/native_responses_seam.go",
+			"pkg/aipruntime/native_responses.go",
 		},
 	},
 }

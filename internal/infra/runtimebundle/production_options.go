@@ -9,6 +9,7 @@ import (
 	terminalworkapp "github.com/aiproxer/aiproxer/internal/core/terminalwork/app"
 	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	httpcontract "github.com/aiproxer/aiproxer/internal/stdhttp/contract"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/authority"
 	sdkbilling "github.com/aiproxer/aiproxer/pkg/aipsdk/billing"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/economics"
@@ -95,8 +96,14 @@ type ProductionOptions struct {
 	AdminMounts []AdminMount
 	// NativeRoutes are process-owned data-plane route contributions. Reloads
 	// reuse the same snapshot; stdhttp validates claims before each mux build.
-	NativeRoutes     []httpcontract.NativeRoute
-	NativeEnrollment NativeEnrollmentVerifier
+	NativeRoutes              []httpcontract.NativeRoute
+	NativeEnrollment          NativeEnrollmentVerifier
+	NativeBindingRequirements NativeBindingRequirements
+	// NativeResponsesSeam is the optional Responses lifecycle delegate an
+	// Enterprise composition attaches with CapabilityNativeBatch. It reaches
+	// each Responses frontend through the mount options before decode; nil
+	// leaves ordinary Responses behaviour untouched.
+	NativeResponsesSeam aipsdk.NativeResponsesSeamCarrier
 	// RegisterStartupMetrics optionally registers Enterprise collectors on the
 	// process registry once during construction; nil/disabled metrics skip it,
 	// an error aborts startup, and reload never re-runs it.

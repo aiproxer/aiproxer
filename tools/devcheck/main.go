@@ -303,10 +303,7 @@ func commandFor(task, scope string, jobs, parallel int, fresh bool) ([]string, e
 			command = append(command, "-count=1")
 		}
 	case "build":
-		// Local development binaries do not need a new link solely because
-		// another commit changed the embedded VCS revision. Release gates keep
-		// their existing stamping and trimpath flags.
-		command = []string{"go", "build", "-mod=readonly", "-p=" + strconv.Itoa(jobs), "-buildvcs=false"}
+		command = []string{"go", "build", "-mod=readonly", "-p=" + strconv.Itoa(jobs), "-buildvcs=false", "-o", os.DevNull}
 	case "lint":
 		command = []string{"golangci-lint", "run", "--allow-parallel-runners", "--concurrency=" + strconv.Itoa(jobs), "--disable=modernize,paralleltest,thelper,gocognit"}
 	default:

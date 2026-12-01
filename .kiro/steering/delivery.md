@@ -49,16 +49,42 @@ Test policy lives in `testing.md` (Test Proportionality). In short: tests prove 
 
 ## Local CI Runs
 
-Use focused verification by default. A full `make local-ci` run can take about
-20 minutes on the shared development host. Reserve it for a concrete question
-that focused checks cannot answer, such as a suspected regression across
-multiple CI workflows.
+Start with checks for the affected packages and contract consumers. Add a wider
+lane when the change calls for its coverage. Reuse recorded evidence while the
+tested source, check scope, and relevant inputs still match the claim. Follow
+the [handoff evidence rules](../../docs/agent-handoffs.md#record-delivery-checks)
+when a claim requires a specific revision.
 
-Ask the maintainer for explicit authorization before starting the run. Include
-the revision, what the run would resolve, why focused checks are insufficient,
-and the estimated runtime. Start only when existing or new authorization covers
-that run. Apply the same criteria before rerunning after a base or head update.
-An Actions outage or movement on `main` alone does not justify a full run.
+Reserve full local CI for a concrete question that scoped checks cannot answer.
+Assess the combined verification scope for the change before dispatch. The same
+rule covers `make local-ci` and plans that recreate broad CI across targets,
+scripts, or workers, such as a whole-module test pass combined with all-module
+lint and repository-wide parity.
+
+Ask the maintainer for explicit authorization before starting that plan. Include
+the revision, the question, why scoped checks are insufficient, and the estimated
+runtime. Reassess the affected checks after a base or head update and apply the
+same rule to any proposed full rerun. During an Actions outage, follow the
+focused verification and actual merge requirements in the
+[outage policy](../../AGENTS.md#temporary-remote-ci-unavailable-in-the-private-repository).
+
+## OSS Export Verification
+
+Public CI builds and vets the export of Enterprise `main` on a daily schedule
+when its revision has no successful export checkpoint. The public sync PR runs
+the exported-tree tests. Task agents use scoped package, contract, and
+architecture checks during development. Reserve local export builds for
+snapshot publication, changes to the exporter or export rules, and diagnosis
+of a specific export failure. The full local CI diagnostic still includes the
+export build and suite.
+
+The daily job uses the public repository's `oss-export-source` environment,
+restricted to `main`. Set `OSS_EXPORT_ENTERPRISE_READ_TOKEN` in that environment
+to a fine-grained token scoped to the private repository with Contents read
+access. GitHub may evict the success
+checkpoint, in which case the next run rebuilds. Archive bytes, the private
+checkout, and raw diagnostics stay on the ephemeral runner. Use the existing
+public sync PR process to publish a reviewed export.
 
 ## Completion And Evidence Ownership
 

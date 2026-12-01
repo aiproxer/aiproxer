@@ -45,7 +45,9 @@ func FilePart(ref, mime, name string) Part {
 type Part struct {
 	Kind PartKind
 
-	Text               string
+	Text string
+	// TextBlob replaces Text on text, refusal, and tool-result parts.
+	TextBlob           *ContentBlob       `json:"-blob-text,omitempty"`
 	ChatRefusalContent ChatRefusalContent `json:",omitempty"`
 
 	ImageRef  string
@@ -58,6 +60,8 @@ type Part struct {
 	ToolCallID string
 	ToolName   string
 	Content    json.RawMessage
+	// ContentBlob replaces Content on tool-result parts only.
+	ContentBlob *ContentBlob `json:"-blob-content,omitempty"`
 
 	// Reasoning carries historical assistant reasoning when Kind is PartReasoning.
 	Reasoning *ReasoningPart
@@ -69,6 +73,9 @@ type Part struct {
 }
 
 func (p Part) validate() error {
+	if field, err := p.checkBlobs(); err != nil {
+		return fmt.Errorf("%s: %w", field[1:], err)
+	}
 	if p.ChatRefusalContent != "" && p.Kind != PartRefusal {
 		return errors.New("refusal content form requires a refusal part")
 	}
@@ -80,7 +87,7 @@ func (p Part) validate() error {
 	}
 	switch p.Kind {
 	case PartText:
-		if p.Text == "" {
+		if p.TextLen() == 0 {
 			return errors.New("text part requires non-empty Text")
 		}
 	case PartRefusal:

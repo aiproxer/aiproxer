@@ -305,7 +305,7 @@ func validateExactStringFieldPath(path callElementPath, s string, maxLen int) er
 func validatePartSizes(path callElementPath, p Part) error {
 	switch p.Kind {
 	case PartText, PartRefusal:
-		if len(p.Text) > MaxPartTextBytes {
+		if p.TextLen() > MaxPartTextBytes {
 			return &ValidationError{Field: path.withSuffix(".Text").String(), Message: fmt.Sprintf("text exceeds %d bytes", MaxPartTextBytes)}
 		}
 	case PartImageRef:
@@ -332,10 +332,10 @@ func validatePartSizes(path callElementPath, p Part) error {
 		if err := validateExactStringFieldPath(path.withSuffix(".ToolName"), p.ToolName, MaxToolNameBytes); err != nil {
 			return err
 		}
-		if len(p.Text) > MaxPartTextBytes {
+		if p.TextLen() > MaxPartTextBytes {
 			return &ValidationError{Field: path.withSuffix(".Text").String(), Message: fmt.Sprintf("text exceeds %d bytes", MaxPartTextBytes)}
 		}
-		if len(p.Content) > MaxPartJSONBytes {
+		if p.ContentLen() > MaxPartJSONBytes {
 			return &ValidationError{Field: path.withSuffix(".Content").String(), Message: fmt.Sprintf("content exceeds %d bytes", MaxPartJSONBytes)}
 		}
 	case PartJSON:

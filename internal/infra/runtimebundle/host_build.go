@@ -312,6 +312,44 @@ func compileInitialGenerationOp(ctx context.Context, ps *ProcessServices, cfg *c
 	return CompileGeneration(ctx, GenerationCompileInput{Process: ps, Candidate: cfg, Compose: compose})
 }
 
+// NativeBindingRequirements checks that the candidate retains all durable native bindings.
+type NativeBindingRequirements func(ctx context.Context, available func(backendID, credentialRef string) bool) error
+
+func nativeBindingPublicationCheck(check NativeBindingRequirements, log *slog.Logger) func(context.Context, runtimehost.PublishedRequestPlane) error {
+	return func(ctx context.Context, plane runtimehost.PublishedRequestPlane) error {
+		bundle, _ := plane.(*GenerationBundle)
+		if err := check(ctx, bundle.hasNativeBinding); err != nil {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if log != nil {
+				log.WarnContext(ctx, "generation publication refused: native Batch work requires an existing verified binding")
+			}
+			return ErrNativeBindingGone
+		}
+		return nil
+	}
+}
+
+func (b *GenerationBundle) hasNativeBinding(backendID, ref string) bool {
+	return b != nil && b.execution.nativeBindings[backendID].valid(ref, time.Now())
+}
+
+// WithNativeAdmission keeps the active binding available through the write of
+// a new durable native intent. Planning may have used an older generation.
+func (h *Host) WithNativeAdmission(ctx context.Context, backendID, ref string, writeIntent func() error) error {
+	if h == nil || h.manager == nil || ctx == nil || writeIntent == nil {
+		return ErrNativeBindingGone
+	}
+	return h.manager.WithActivePublication(ctx, func(plane runtimehost.PublishedRequestPlane) error {
+		bundle, _ := plane.(*GenerationBundle)
+		if !bundle.hasNativeBinding(backendID, ref) {
+			return ErrNativeBindingGone
+		}
+		return writeIntent()
+	})
+}
+
 func publishStartupGenerationOp(ctx context.Context, in initialPublishInput) (*runtimehost.Manager, *runtimehost.Generation, error) {
 	if in.Process == nil {
 		return nil, nil, fmt.Errorf("runtimebundle: nil ProcessServices")
@@ -320,6 +358,11 @@ func publishStartupGenerationOp(ctx context.Context, in initialPublishInput) (*r
 		return nil, nil, fmt.Errorf("runtimebundle: nil generation bundle")
 	}
 	mgr := runtimehost.NewManager(DefaultMaxRetainedGenerations, nil)
+	if in.Process.opts != nil {
+		if check := in.Process.opts.Production.NativeBindingRequirements; check != nil {
+			mgr = runtimehost.NewGuardedManager(DefaultMaxRetainedGenerations, nativeBindingPublicationCheck(check, in.Process.Logger))
+		}
+	}
 	gen := mgr.PrepareRequestPlane("startup", in.Bundle)
 	hints := runtimehost.MetaHints{TriggerKind: "startup", LoadedAt: time.Now().UTC()}
 	if in.Effective != nil {
@@ -329,7 +372,7 @@ func publishStartupGenerationOp(ctx context.Context, in initialPublishInput) (*r
 		}
 	}
 	gen.SetMetaHints(hints)
-	if err := mgr.Publish(gen); err != nil {
+	if err := mgr.PublishContext(ctx, gen); err != nil {
 		_ = gen.Discard()
 		return nil, nil, fmt.Errorf("runtimebundle: publish initial generation: %w", err)
 	}

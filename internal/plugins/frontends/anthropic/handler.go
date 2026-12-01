@@ -100,9 +100,6 @@ func (h *Handler) buildPipe() {
 			if err != nil {
 				return nil, err
 			}
-			if decoded.RequestControls.formatDropped {
-				diag.ReportProtocolDegradation(dctx.Ctx, logger, observer, diag.DegradedAnthropicOutputFormat)
-			}
 			if decoded.EmptySystemCarrier.perTurnEffortDropped || decoded.ContentSystemControls.perTurnEffortDropped {
 				diag.ReportProtocolDegradation(dctx.Ctx, logger, observer, diag.DegradedAnthropicPerMessageEffort)
 			}

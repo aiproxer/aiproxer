@@ -5,6 +5,7 @@ package routeselect
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/core/routing"
@@ -30,6 +31,17 @@ func (p PrefixSet) InlineOrDefault(model, defaultRoute string) string {
 // named a route keeps it, even when it names the route the default would have.
 func (p PrefixSet) ResolveInlineOrDefault(model, defaultRoute string) routing.ResolvedRoute {
 	return routing.PrefixSet(p).ResolveInlineOrDefault(model, defaultRoute)
+}
+
+// Prefixes returns the configured prefixes in sorted order, for consumers that
+// must publish them as a slice (never as a mutable view of p).
+func (p PrefixSet) Prefixes() []string {
+	out := make([]string, 0, len(p))
+	for prefix := range p {
+		out = append(out, prefix)
+	}
+	slices.Sort(out)
+	return out
 }
 
 // FromModelOrDefault parses body for a model field and returns it when it carries a known inline route prefix.

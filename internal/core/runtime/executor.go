@@ -50,7 +50,8 @@ type Executor struct {
 	// secret-guard quarantine write (or SessionID invariant) failure. While latched,
 	// AssertActive-before-open denies further backend dispatch on this executor until
 	// process restart/reconcile. See docs/secrets-guard.md incident response.
-	quarantinePersistenceFault atomic.Bool
+	quarantinePersistenceFault   atomic.Bool
+	parallelCleanupPanicInFlight atomic.Bool
 }
 
 func (e *Executor) capsForAttempt(

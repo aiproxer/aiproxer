@@ -198,7 +198,7 @@ func (b *GenerationBundle) planNativeCandidate(ctx context.Context, in NativePla
 	return NativePlan{
 		BackendID:     candidate.Primary.Backend,
 		Model:         candidate.Primary.Model,
-		UpstreamModel: candidate.Primary.NativeModel,
+		UpstreamModel: candidate.Primary.WireModel(),
 		Admission:     admission,
 		EconomicRoute: sdkbilling.AdmissionRouteFact{BackendInstanceID: candidate.Primary.Backend, BackendKind: backendKind},
 	}, nil

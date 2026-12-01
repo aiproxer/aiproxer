@@ -2,7 +2,6 @@ package runtime
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -643,7 +642,7 @@ func (e *Executor) prepareSubmitAndALegSecure(
 			ctpSess := workingCall.Session
 			ctpSess.ResumeToken = ""
 			ctpCall.Session = ctpSess
-			if rawPayload, jerr := json.Marshal(&ctpCall); jerr == nil {
+			if rawPayload, jerr := aipapi.MarshalCallJSON(&ctpCall); jerr == nil {
 				meta := sdktraffic.CaptureMeta{
 					TraceID:     ibt.traceID,
 					ALegID:      strings.TrimSpace(ibt.aLeg.ALegID),

@@ -67,7 +67,9 @@ if [ -n "$evidence" ]; then
 	fi
 fi
 
-sidfile=$(mktemp "${TMPDIR:-/tmp}/product-smoke-sid.XXXXXX")
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/aip-build-product.XXXXXX")
+sidfile=$scratch/sid
+export AIP_PRODUCT_SMOKE_BUILD_PARENT="$scratch"
 supervisor_pid=
 sid=
 own_sid=
@@ -98,7 +100,7 @@ cleanup() {
 	if [ -n "${supervisor_pid:-}" ]; then
 		kill_supervised_tree "$supervisor_pid"
 	fi
-	rm -f "$sidfile"
+	rm -rf -- "$scratch"
 }
 trap cleanup EXIT
 trap 'cleanup; exit 130' INT

@@ -15,7 +15,7 @@ make dev-doctor                  # readiness, then Go/cache diagnostics
 ```
 
 The POSIX setup command installs canonical pre-commit/pre-push hooks, the user's
-Go guard and shared policy library, creates ext4 scratch, and opts this machine
+Go guard, shared policy and Python 3 cache helper, creates ext4 scratch, and opts this machine
 into development policy. It preserves unrelated Go shims/symlinks and existing
 policy choices; changed recognized guards are backed up. Reapplying is safe.
 Shared Go-slot waits are normal queueing, not hangs. Retry a resource-exhaustion
@@ -91,24 +91,27 @@ setup/policy; fake tools isolate the checks from databases and the race detector
 | Scope | Existing command |
 | --- | --- |
 | Focused regression | `go test -run TestName ./path/to/pkg` |
+| Affected packages | `make dev-test PKGS='./path/to/pkg'` or `make dev-test-changed` |
+| Affected contract consumers | `make dev-contract-check` |
 | Named acceptance gate (refuse empty selection) | `bash scripts/run-named-go-tests.sh ./path/to/pkg '^TestName$' -count=1` |
 | Exact-profile offline Claude gateway certification | `AIP_GATEWAY_CERT_RUNTIME=/absolute/pinned/install make claude-gateway-certify` |
 | Optional live provider probes (external topology, integration tag) | `COMMANDCODE_API_KEY=... make test-live-connectors` |
-| One default root-module pass | `make test-quick` (one `go test ./...`); default unit target `make test-unit` |
+| Whole root-module test pass | `make test-quick` or `make test-unit` (one `go test ./...` on Linux) |
 | Quality gate | `make quality-checks` |
 | Product smoke (real binary, required client journeys) | `make verify-product` |
-| Full default delivery | `make test` |
+| Combined quality, unit, and conformance parity | `make test` |
+| All-module lint | `make lint` |
 | SQLite/PostgreSQL parity | `make test-db-parity`; dialect lanes `make test-db-parity-sqlite` / `make test-db-parity-postgres-direct` |
 | Cross-protocol/backend matrix | `make parity-checks` |
 | Wide/release-grade change | `make qa` |
 | Explicit Windows cost ratchet | `make test-cost` (opt-in, not part of `make test`) |
 | Parser/decoder fuzz | `make test-fuzz` or targeted `go test -fuzz=FuzzName$ -fuzztime=30s -run=^$ ./path` |
 
-Run focused checks during edits and applicable comprehensive gates after a
-coherent change. Include affected consumers when contracts change. A fresh final
-regression invocation may use `-count=1`; ordinary iterations preserve native
-caches and avoid forced rebuilds. Race execution remains remote-only under root
-`AGENTS.md`; this table grants no alternate local race path.
+Use affected-scope checks during edits and delivery. Select a wider lane when
+its coverage answers a question raised by the change. Apply the
+[local CI scope rule](../.kiro/steering/delivery.md#local-ci-runs) to the combined
+check plan. Use `-count=1` for deliberate fresh evidence and preserve native
+caches during ordinary iterations. Race execution remains remote-only.
 
 When release evidence covers an exact artifact, record its hashes, build inputs
 and relevant embedded metadata, and compare the installed artifact to the
@@ -214,23 +217,23 @@ On configured Linux development hosts, the Go guard and
 `$HOME/.cache/aip-tmp` on ext4. Set `AIP_DEV_TMPDIR` to use a different ext4
 directory. Filesystem-sensitive test fixtures continue using `TMPDIR`.
 
-For build, vet and install commands in an AIProxer checkout, the Go guard
-defaults `GOTMPDIR` to a private directory on executable tmpfs when one is
-available. It checks `XDG_RUNTIME_DIR` and then `/tmp`. For `go test` the guard
-leaves `GOTMPDIR` alone because Go's `testing.T.TempDir` also reads it. The test
-driver and ordinary fixtures continue to use the ext4 `TMPDIR` by default.
-The guard also leaves `go run` alone so automation launched that way can invoke
-tests without inheriting a tmpfs `GOTMPDIR`.
-The guard uses `AIP_TEST_BUILD_TMPDIR` for shared connector executables and the
-QA smoke binary, so those artifacts still use tmpfs. Set the applicable
-variable to an existing executable directory to use a different location.
-Explicit Go scratch settings take precedence over the guard's defaults.
-The guard checks its managed scratch and ext4 `TMPDIR` at most hourly for
-orphaned Go work directories older than six hours. tmpfs consumes memory and
-can use swap, so a memory-limited host can choose disk-backed scratch.
-Product smoke evidence and the persistent Go cache keep their existing locations.
+On Linux development hosts, guarded builds, tests, vet, installs and lint
+commands in an AIProxer checkout get a private scratch directory under the
+effective ext4 `TMPDIR`. The guard removes it when the command exits, including
+on failure. Slotted tests reuse the same empty path on that slot, allowing Go
+to cache results for tests that read `TMPDIR`. An advisory overflow or occupied
+scratch path uses a fresh directory. Compiler and analyzer caches remain
+shared across runs.
 
-Reinstall the guard and its policy after either changes with
+Builds, vet and installs place Go compiler and linker scratch on executable
+tmpfs when available, checking `XDG_RUNTIME_DIR` then `/tmp`. For tests, Go and
+ordinary fixtures use ext4 and `AIP_TEST_BUILD_TMPDIR` puts staged connectors
+and the QA smoke binary on tmpfs. Set `GOTMPDIR` or `AIP_TEST_BUILD_TMPDIR` to an
+existing directory to manage that scratch yourself. `go test -work` and
+`go build -work` keep their work directories for inspection. Hard kills can
+leave scratch for the host's fallback cleanup.
+
+Reinstall the guard, policy and cache helper with
 `make dev-setup SETUP_APPLY=1`. CI keeps its own scratch settings.
 
 `scripts/require-ext4-tmpdir.sh` is the single source of truth for the check. The
@@ -652,7 +655,10 @@ Use `LOCAL_CI_PLAN=1` to preview the checks and omissions without running them.
 The runner
 uses CI's root package and build-tag selection and stops at the first failure
 or resource block. It stores the tested revision, scope, commands, results,
-and logs under the local cache. Set `LOCAL_CI_EVIDENCE_PARENT` to use another
+and logs under the local cache. The OSS archive, extracted source and temporary
+build and test files are deleted on exit, including when a lane fails. Changed
+tests keep one full log per step and a summary in the top-level log. Set
+`LOCAL_CI_EVIDENCE_PARENT` to use another
 directory outside the checkout. Test-relevant runs need a test PostgreSQL
 instance for parity. Local results leave hosted check status as reported by GitHub.
 
@@ -732,9 +738,8 @@ packages without tests. Windows Job Object accounting measured 12.66 versus
 690.55 CPU seconds, including descendant processes. Selection itself took
 about 3.1 seconds. This is one matched comparison of a CLI-only edit, not a
 guaranteed speedup for shared/core changes or a comparison against all nested
-module suites. Invoking through `make` builds the runner into a per-worktree cache
-(`AIP_DEVCHECK_CACHE`, default under the user cache) and executes that binary;
-repeated invocations reuse it instead of paying the `go run` link cost.
+module suites. Invoking through `make` uses `go run` and its shared executable cache across
+worktrees.
 
 The selector's deterministic policy, ownership and dependency tests run in the
 default suite. Its real Git/Go process-boundary fixtures use `//go:build integration`;
@@ -844,14 +849,17 @@ regardless of advisory slot policy. Maintenance invoked within a resource-owning
 parent is rejected instead of upgrading its lock and deadlocking. Its child Go
 commands inherit the exclusive owner and do not reacquire locks.
 
-The lock protocol is cooperative: reinstall the updated standalone guard before
-relying on it, and use the maintenance command instead of uncoordinated cron
-cleanup. This repository change does not install the guard, alter cron, delete
-module caches, or clear any caches by default. Existing unwrapped processes and
-older guard installations do not participate. A pending exclusive lock has no
-fairness guarantee; bounded timeout makes that a resource blocker, not permission
-to clean concurrently. Tests exercise the protocol with real flock contention
-and fake tools; they never clean host caches.
+After a guarded AIProxer build, test, lint, vet, install or `go run`, the guard
+checks the default Go and golangci-lint caches at most every five minutes. It
+tries the existing exclusive cache lock without waiting. Above 27 GiB for Go
+or 1.125 GiB for lint, it evicts the oldest entries by recorded use time toward
+24 GiB or 1 GiB respectively. Set `AIP_GO_CACHE_MIB` and `AIP_LINT_CACHE_MIB` to
+choose the targets, or set an individual target to zero to disable its trimming.
+The trigger is 12.5% above the target. An individual run can exceed the targets,
+and trimming waits for a check that can acquire the lock and sees no active Go
+or lint tools. The lock coordinates participating commands and explicit
+maintenance. Custom cache locations, downloaded modules and retained evidence
+have their own lifecycle.
 Make and Bash
 gates pass explicit package flags, which take precedence over `GOFLAGS`; use
 `AIP_TEST_PACKAGES`, `AIP_TEST_PARALLEL`, and `DEV_JOBS` for their budget overrides,
@@ -864,8 +872,10 @@ outside disposable worktrees. Do not clear them as routine troubleshooting. Do
 not routinely add `-a`, `-count=1`, race, coverage, or alternating build tags.
 For final regression proof, intentionally run focused fresh tests, for example
 `go test -count=1 ./path/to/package`. Build cache reuse still applies to that run.
-Local `dev-build` omits VCS stamping to avoid linking again solely after a commit;
-release commands retain their existing VCS/trimpath policy.
+Local `dev-build` verifies compilation and linking without writing an output
+binary to the checkout. Use `go build -o /path/to/binary` to produce an executable.
+The verification build omits VCS stamping so a commit alone need not trigger a
+rebuild.
 
 For unexplained misses, compare identical scoped runs first. `make dev-doctor`
 prints the effective Go version, flags, cache paths, CPU budget, linter version,
@@ -1054,9 +1064,8 @@ a slow job with that warning is a cold lane, not a regression.
 - Retention prevents the source-refresh fix from accumulating unbounded obsolete
   snapshots. GitHub's capacity and cache eviction still need to be considered
   when active parallel workloads exceed the minimum retained footprint.
-- Agent instructions specify focused checks during edits and comprehensive
-  evidence after coherent changes. Avoid duplicating equivalent gates after each
-  edit or treating a cached successful check as evidence after a new mutation.
+- Use focused checks throughout a slice. Reuse verified evidence for matching
+  inputs and rerun checks affected by a source or scope change.
 
 The existing cost anchor predates #665's speedup and contains permissive legacy
 store-package allowances. Recalibrating it against a clean Windows measurement is

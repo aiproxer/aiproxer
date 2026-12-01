@@ -33,11 +33,29 @@ const (
 	DegradedChatSuffix
 	DegradedChatMessageName
 	DegradedResponsesTruncation
+	DegradedResponsesClientMetadata
+	DegradedResponsesEncryptedReasoning
+	DegradedResponsesReasoningSummary
+	DegradedResponsesPromptCacheKey
+	DegradedResponsesReasoningReplay
+	DegradedChatLogprobs
+	DegradedChatTopLogprobs
+	DegradedAnthropicToolStrictness
 )
 
 // Labels returns the bounded label tuple for this degradation.
 func (d ProtocolDegradation) Labels() (field, protocol, reason, policy string, ok bool) {
 	switch d {
+	case DegradedResponsesClientMetadata:
+		return "client_metadata", "openai-responses", "unsupported_field", "serve", true
+	case DegradedResponsesEncryptedReasoning:
+		return "include", "openai-responses", "unsupported_field", "serve", true
+	case DegradedResponsesReasoningSummary:
+		return "reasoning.summary", "openai-responses", "unsupported_field", "serve", true
+	case DegradedResponsesReasoningReplay:
+		return "output.reasoning", "openai-responses", "unreplayable_reasoning", "serve", true
+	case DegradedResponsesPromptCacheKey:
+		return "prompt_cache_key", "openai-responses", "unsupported_field", "serve", true
 	case DegradedResponsesTruncation:
 		return "truncation", "openai-responses", "unsupported_field", "serve", true
 	case DegradedResponsesStoreWithoutPrincipal:
@@ -62,6 +80,8 @@ func (d ProtocolDegradation) Labels() (field, protocol, reason, policy string, o
 		return "tools", "openai-responses", "custom_tool_grammar_unenforced", "serve", true
 	case DegradedOptionalClientTools:
 		return "tools", "canonical", "optional_client_tools_ignored", "serve", true
+	case DegradedAnthropicToolStrictness:
+		return "tools.strict", "anthropic", "unsupported_tool_schema", "serve", true
 	case DegradedAnthropicOutputFormat:
 		return "output_config.format", "anthropic", "unsupported_field", "serve", true
 	case DegradedAnthropicPerMessageEffort:
@@ -70,6 +90,10 @@ func (d ProtocolDegradation) Labels() (field, protocol, reason, policy string, o
 		return "messages.clear_at", "anthropic", "unsupported_field", "serve", true
 	case DegradedAnthropicCacheBreakpointPlacement:
 		return "cache_control", "anthropic", "cache_breakpoint_unsupported_placement", "serve", true
+	case DegradedChatLogprobs:
+		return "logprobs", "openai-legacy", "unsupported_field", "serve", true
+	case DegradedChatTopLogprobs:
+		return "top_logprobs", "openai-legacy", "unsupported_field", "serve", true
 	case DegradedChatStop:
 		return "stop", "openai-legacy", "unsupported_field", "serve", true
 	case DegradedChatSeed:

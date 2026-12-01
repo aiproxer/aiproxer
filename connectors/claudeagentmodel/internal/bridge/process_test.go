@@ -369,6 +369,33 @@ func assertProcessGone(t *testing.T, pid int) {
 	t.Fatalf("descendant %d survived sidecar cleanup", pid)
 }
 
+// TestRedact_MasksGitHubTokenFamilies pins the GitHub credential families on the
+// connector's client-visible diagnostic path. Fixtures are assembled from
+// fragments so this source never carries a credential literal.
+func TestRedact_MasksGitHubTokenFamilies(t *testing.T) {
+	t.Parallel()
+	fineGrained := "github_pat_" + "mQvmaTor2lLXuf8VV7GjwR_JU8Bs9jVwTQpJTJ2cXsrrKHdfBPc56U4wJyOR5AnTgLsFO1g9PJ5QPtwhiM"
+	classicTail := "oQ3u8V5t2R7s4P1n6M9k6J3d5S4u3T2v1R0p9O8n7M6k5J4i3H2g1F0e"
+	tokens := []string{fineGrained, "ghs_" + "123456_eyJhbGciOiJSUzI1NiJ9.eyJpc3MiOiJleGFtcGxlIn0.c2lnbmF0dXJlLXRlc3RfZGF0YQ"}
+	for _, prefix := range []string{"ghp_", "gho_", "ghu_", "ghs_", "ghr_"} {
+		tokens = append(tokens, prefix+classicTail[len(classicTail)-36:])
+	}
+	for _, token := range tokens {
+		prefix, _, _ := strings.Cut(token, "_")
+		if prefix == "github" {
+			prefix = "github_pat"
+		}
+		intro := "sidecar warning: " + prefix + "_ rejected "
+		text := redact(intro + token + " for push")
+		if strings.Contains(text, token) {
+			t.Fatalf("connector redaction left a GitHub token family in place (len=%d)", len(token))
+		}
+		if text != intro+"[redacted] for push" {
+			t.Fatalf("connector redaction did not emit its marker (len=%d)", len(token))
+		}
+	}
+}
+
 func TestRedact_RemovesSecretsAndBearerShapes(t *testing.T) {
 	t.Parallel()
 	text := redact("token=super-secret Authorization: Bearer abc.def sk-ant-xyz", "super-secret")

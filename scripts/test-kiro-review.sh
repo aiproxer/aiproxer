@@ -74,7 +74,10 @@ if [[ "$id" == external-protocol ]]; then
 	*) verdict="${FAKE_PROTOCOL_VERDICT:-APPROVED}" ;;
 	esac
 fi
-[[ "$id" == judge ]] && verdict=$FAKE_JUDGE_VERDICT
+if [[ "$id" == judge ]]; then
+	[[ "$FAKE_JUDGE_VERDICT" != MISSING ]] || exit 1
+	verdict=$FAKE_JUDGE_VERDICT
+fi
 printf 'finding from %s\nVERDICT: %s\n' "$id" "$verdict" >"$report"
 echo '{"type":"text","part":{"text":"done"}}'
 EOF
@@ -141,13 +144,14 @@ run_case() {
 	grep -q "impl-$verdict.json" "$state/prompt-r1" || fail "$verdict: reviewer prompt lacks --context"
 	grep -q "impl-$verdict.json" "$state/prompt-judge" || fail "$verdict: judge prompt lacks --context"
 	grep -qx "VERDICT=$verdict" "$state/stdout" || fail "$verdict: stdout lacks VERDICT=$verdict"
+	grep -qx 'REVIEW_COVERAGE=full' "$state/stdout" || fail "$verdict: stdout lacks full reviewer coverage"
 	report=$(sed -n 's/^REPORT=//p' "$state/stdout")
 	[[ "$report" == */judge/report.md && -s "$report" ]] || fail "$verdict: stdout REPORT does not name the judge report"
 	grep -q '\[r1\] tool shell \[completed\]' "$state/stderr" || fail "$verdict: tool events not narrated"
 	grep -q 'heartbeat\|phase 1 finished' "$state/stderr" || fail "$verdict: no progress logging"
 	[[ -z "$(git -C "$repo" status --porcelain)" ]] || fail "$verdict: run wrote into the repository"
 	summary=$(sed -n 's/^RUN_DIR=//p' "$state/stdout")/summary.json
-	jq -e --arg v "$verdict" '.verdict == $v and .reviewers_delivered == 2 and (.judge_agrees_with == ["r1", "r2"]) == ($v == "APPROVED")
+	jq -e --arg v "$verdict" '.verdict == $v and .review_coverage == "full" and .reviewers_expected == 2 and .reviewers_delivered == 2 and (.judge_agrees_with == ["r1", "r2"]) == ($v == "APPROVED")
 		and (.agents | length) == 3 and all(.agents[]; .duration_s != null and .tool_calls == 1)' "$summary" >/dev/null ||
 		fail "$verdict: summary.json missing or wrong"
 	[[ "$(wc -l <"$fixture/out-$verdict/runs.jsonl")" == 1 ]] || fail "$verdict: run not indexed in runs.jsonl"
@@ -156,6 +160,18 @@ run_case() {
 
 run_case APPROVED 0
 run_case REJECTED 3
+
+state="$fixture/state-missing-judge"
+mkdir -p "$state"
+FAKE_STATE="$state" FAKE_JUDGE_VERDICT=MISSING PATH="$bin:$PATH" \
+	KIRO_REVIEW_CONFIG="$fixture/roster.env" KIRO_REVIEW_OUT="$state/out" \
+	bash "$script_dir/kiro-review.sh" --repo "$repo" demo "1.1" 	>"$state/stdout" 2>"$state/stderr" && status=0 || status=$?
+if [[ "$status" == 1 ]] && grep -qx 'REVIEW_COVERAGE=degraded' "$state/stdout" &&
+	jq -e '.reviewers_delivered == 2 and .review_coverage == "degraded"' "$state"/out/*/summary.json >/dev/null; then
+	echo 'ok: missing judge degrades review coverage even with both side verdicts'
+else
+	fail 'missing judge: expected failed verdict and degraded coverage'
+fi
 
 # hang_env <state-dir> runs kiro-review with reviewer r2 hanging.
 hang_run() {
@@ -178,7 +194,7 @@ elif ! grep -q 'r2.*exit=124 (timed out)' "$state/stderr"; then
 	fail "timeout: not logged"
 elif pgrep -f "fake-hang-$state" >/dev/null; then
 	fail "timeout: hung agent survived"
-elif ! jq -e '.reviewers_delivered == 1 and (.agents[] | select(.id == "r2") | .timed_out and (.delivered | not))' \
+elif ! jq -e '.review_coverage == "degraded" and .reviewers_expected == 2 and .reviewers_delivered == 1 and (.agents[] | select(.id == "r2") | .timed_out and (.delivered | not))' \
 	"$state"/out/*/summary.json >/dev/null; then
 	fail "timeout: summary does not record the timed-out reviewer"
 else
@@ -203,7 +219,7 @@ if [[ "$status" != 143 ]]; then
 elif pgrep -f "fake-hang-$state" >/dev/null; then
 	pkill -f "fake-hang-$state" || true
 	fail "term: agent survived the script"
-elif ! jq -e '.outcome == "terminated"' "$state"/out/*/summary.json >/dev/null; then
+elif ! jq -e '.outcome == "terminated" and .review_coverage == "degraded" and .reviewers_expected == 2' "$state"/out/*/summary.json >/dev/null; then
 	fail "term: interrupted run left no summary"
 else
 	echo "ok: terminating the script kills its agents"
@@ -356,7 +372,7 @@ else
 	[[ ! -e "$fixture/protocol-APPROVED/prompt-judge" ]] || fail 'protocol-only run required a judge'
 fi
 summary=$(sed -n 's/^RUN_DIR=//p' "$fixture/protocol-APPROVED/stdout")/summary.json
-jq -e '.verdict == "APPROVED" and .reviewers_delivered == 1 and .agents[0].role == "external-protocol"' "$summary" >/dev/null ||
+jq -e '.verdict == "APPROVED" and .review_coverage == "full" and .reviewers_delivered == 1 and .agents[0].role == "external-protocol"' "$summary" >/dev/null ||
 	fail 'protocol approval evidence was not retained'
 rm "$paths/frontends/chat.go"
 run_protocol REJECTED 3 --protocol-references "$fixture/vendor.md"

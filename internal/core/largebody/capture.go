@@ -302,7 +302,7 @@ type CaptureConfig struct {
 	CopyBufferSize int
 
 	// OnChunk is an optional callback invoked for each chunk read from the client body
-	// before writing to storage (e.g. for streaming JSON scanner in Task 5).
+	// before writing to storage. It receives any already-retained prefix first.
 	OnChunk func(chunk []byte) error
 }
 
@@ -405,7 +405,35 @@ func CaptureRequestBody(body io.ReadCloser, spill *SpillBuffer, cfg CaptureConfi
 	}
 	buf := make([]byte, copySize)
 
-	var totalRead int64
+	totalRead := spill.BytesWritten()
+	if cfg.MaxBytes > 0 && totalRead > cfg.MaxBytes {
+		_ = body.Close()
+		_ = spill.Close()
+		return CaptureResult{
+			Outcome:   CaptureOutcomeLimitExceeded,
+			BytesRead: totalRead,
+			Err:       &http.MaxBytesError{Limit: cfg.MaxBytes},
+		}
+	}
+	if totalRead > 0 && cfg.OnChunk != nil {
+		decline, err := inspectCapturePrefix(spill, buf, cfg.OnChunk)
+		if err != nil {
+			_ = body.Close()
+			_ = spill.Close()
+			return CaptureResult{Outcome: CaptureOutcomeTerminalError, BytesRead: totalRead, Err: err}
+		}
+		if decline != nil {
+			cont, err := NewCaptureReader(CaptureReaderConfig{
+				Spill: spill, Remaining: body, MaxBytes: cfg.MaxBytes, ResponseWriter: cfg.ResponseWriter,
+			})
+			if err != nil {
+				_ = body.Close()
+				_ = spill.Close()
+				return CaptureResult{Outcome: CaptureOutcomeTerminalError, BytesRead: totalRead, Err: errors.Join(decline, err)}
+			}
+			return CaptureResult{Outcome: CaptureOutcomeDeclined, Continuation: cont, BytesRead: totalRead, Err: decline}
+		}
+	}
 
 	// Consume any existing unwritten suffix before retrying new writes (Task 4.2 review suggestion).
 	if spill.HasUnwrittenSuffix() {
@@ -559,6 +587,29 @@ func CaptureRequestBody(body io.ReadCloser, spill *SpillBuffer, cfg CaptureConfi
 				BytesRead: totalRead,
 				Err:       rErr,
 			}
+		}
+	}
+}
+
+// inspectCapturePrefix keeps a scanner decline distinct from a replay read failure.
+func inspectCapturePrefix(spill *SpillBuffer, buf []byte, onChunk func([]byte) error) (decline, err error) {
+	prefix, err := spill.Open()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, prefix.Close()) }()
+	for {
+		n, readErr := prefix.Read(buf)
+		if readErr != nil && readErr != io.EOF {
+			return nil, readErr
+		}
+		if n > 0 {
+			if err := onChunk(buf[:n]); err != nil {
+				return err, nil
+			}
+		}
+		if readErr == io.EOF {
+			return nil, nil
 		}
 	}
 }

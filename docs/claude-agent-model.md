@@ -49,6 +49,8 @@ Packaging does not ship `node_modules`. The operator installs the locked closure
 
 `npm ci` is the only supported install command: it consumes the checked-in lock instead of resolving new ranges. Re-run certification after any lock, SDK, CLI or Node upgrade. The root `aipstd` module never depends on Node, the connector or the Claude SDK.
 
+The sidecar `package.json` carries an `overrides` block for transitive libraries whose pinned upstream range still selects a version with a published advisory. Overrides change the closure, so the committed approved identity has to be re-recorded with the new lock; an override never substitutes for that re-record.
+
 ## Configuration
 
 Use the disabled example in [`config/examples/claude-agent-model.yaml`](../config/examples/claude-agent-model.yaml). The connector accepts only this typed subtree:

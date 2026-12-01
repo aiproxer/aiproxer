@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/aiproxer/aiproxer/internal/credentialshape"
 	sdkauth "github.com/aiproxer/aiproxer/pkg/aipsdk/auth"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/execview"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/scope"
@@ -171,5 +172,5 @@ func looksCredentialLike(s string) bool {
 			return true
 		}
 	}
-	return false
+	return credentialshape.ContainsGitHub(s)
 }

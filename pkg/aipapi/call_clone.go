@@ -20,6 +20,7 @@ func cloneSlice[S ~[]E, E any](s S) S {
 }
 
 // CloneCall returns a deep copy of c suitable as an immutable baseline for per-attempt derivation.
+// Immutable ContentBlob handles are shared, not opened or copied.
 func CloneCall(c Call) Call {
 	out := c
 	out.Instructions = cloneMessages(c.Instructions)

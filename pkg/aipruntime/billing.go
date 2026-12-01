@@ -82,7 +82,10 @@ func buildCommon(ctx context.Context, opts Options, implyBilling bool, apply fun
 		logOut = io.Discard
 	}
 	prod := stockProduction(opts, norm)
-	if err := attachNativeRoutes(&prod, opts.NativeRoutes, opts.NativeEnrollment, norm.EnterpriseCapabilities); err != nil {
+	if err := attachNativeRoutes(&prod, opts, norm.EnterpriseCapabilities); err != nil {
+		return nil, err
+	}
+	if err := attachNativeResponsesDelegate(&prod, opts, norm.EnterpriseCapabilities); err != nil {
 		return nil, err
 	}
 	if apply != nil {

@@ -11,7 +11,9 @@ import (
 
 	"github.com/anthropics/anthropic-sdk-go"
 	"github.com/anthropics/anthropic-sdk-go/option"
+	"github.com/anthropics/anthropic-sdk-go/packages/param"
 
+	"github.com/aiproxer/aiproxer/internal/capabilityfacts"
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	accountingapp "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/app"
@@ -19,6 +21,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/credpool"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/streampeek"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/codexclientcompat"
+	"github.com/aiproxer/aiproxer/internal/plugins/protocols/openaicontrols"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/modelinventory"
 )
@@ -47,13 +50,15 @@ type Config struct {
 	// `output_config.effort`. Native Anthropic leaves it true; compatible
 	// upstreams leave it false because they are not guaranteed to accept the
 	// field. When false the canonical effort is stripped by negotiation.
-	ForwardEffort  bool
-	OmitToolChoice bool
+	ForwardEffort       bool
+	ForwardOutputFormat bool
+	OmitToolChoice      bool
 	// CompatibleModeAuth enables optional credentials for built-in compatible
 	// modes: empty resolved keys omit x-api-key. Native Anthropic must leave false.
-	CompatibleModeAuth bool
-	CacheEnrollment    string
-	CacheTTL           string
+	CompatibleModeAuth           bool
+	SupportsResponsesStoreOptOut bool
+	CacheEnrollment              string
+	CacheTTL                     string
 	// SupportsClientAutomaticCacheControl is an explicit adapter fact: only a
 	// verified native Anthropic origin may accept a client top-level directive.
 	SupportsClientAutomaticCacheControl bool
@@ -96,6 +101,10 @@ func NewBackend(cfg Config) execbackend.Backend {
 		backendCaps[aipapi.CapabilityOrderedCacheBreakpoints] = struct{}{}
 	}
 	var dialectSupport aipapi.DialectSupport
+	if cfg.SupportsResponsesStoreOptOut {
+		dialectSupport.ExtensionTypes = append(dialectSupport.ExtensionTypes,
+			aipapi.ExtensionRequirement{Namespace: "call", Type: openaicontrols.ResponsesStore})
+	}
 	if cfg.SupportsClientAutomaticCacheControl {
 		dialectSupport.ExtensionTypes = append(dialectSupport.ExtensionTypes, aipapi.AutomaticCacheControlRequirement())
 	}
@@ -150,6 +159,9 @@ func NewBackend(cfg Config) execbackend.Backend {
 				if effort := strings.TrimSpace(call.Options.ReasoningEffort); effort != "" {
 					p.OutputConfig.Effort = anthropic.OutputConfigEffort(effort)
 				}
+			}
+			if raw := call.Extensions[capabilityfacts.AnthropicOutputFormat]; cfg.ForwardOutputFormat && len(raw) != 0 {
+				p.OutputConfig.Format = param.Override[anthropic.JSONOutputFormatParam](raw)
 			}
 			cacheState := cacheRuntime.state(ctx, call, p, cand, id)
 			if noAuth {

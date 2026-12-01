@@ -100,6 +100,7 @@ type ProcessServices struct {
 	accountingStores    *processAccountingStores
 	meteringRT          *meteringRuntime
 
+	nativeGzipReplayLedger  *largebody.SpoolLedger
 	individualLeaseRecovery *runtime.IndividualLeaseRecovery
 	observerPanicReports    *runtime.ObserverPanicReports
 	// observationFence is the process-owned accepted-producer fence over the

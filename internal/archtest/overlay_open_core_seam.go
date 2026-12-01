@@ -28,7 +28,13 @@ const OpenCoreSeamGrowthBaselineSHA = "413c4a9a7516f07dccece56c3110510cace140b9"
 // surface baselines and every other allowlist are unchanged, no file moves
 // into or out of the historical scan, and the credited seams carry no
 // pricing, rating or other money logic.
-const OpenCoreSeamGrowthOverlayMax = 130
+//
+// The phase 2 native Responses lifecycle seam extends this seam by exactly the
+// measured growth it adds to the allowlist: the public delegate field in
+// pkg/aipruntime/options.go (5 lines). The cap is re-pinned at the measured 135
+// with no extra reserve; the seam's own new files are credited by the native
+// planning overlay instead, and the -791 floor is unchanged.
+const OpenCoreSeamGrowthOverlayMax = 135
 
 // openCoreSeamGrowthFile is one allowlisted production file with its line
 // count locked at the frozen pre-task-4.1 tree. Only lines above the baseline

@@ -6,6 +6,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/aiproxer/aiproxer/internal/infra/diagredact"
+	"github.com/aiproxer/aiproxer/internal/testkit/credentialfixture"
 )
 
 func TestSanitize_RedactsRecognizedCredentialsBeforeTruncate(t *testing.T) {
@@ -18,8 +19,6 @@ func TestSanitize_RedactsRecognizedCredentialsBeforeTruncate(t *testing.T) {
 		{name: "sk-or", in: "upstream rejected sk-or-v1-abcDEF1234567890xyz", bad: []string{"sk-or-v1-abcDEF1234567890xyz"}},
 		{name: "sk-ant", in: "err sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUV", bad: []string{"sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUV"}},
 		{name: "sk-live", in: "key sk-live-secret-value-here-123456", bad: []string{"sk-live-secret-value-here-123456"}},
-		{name: "ghp", in: "token ghp_abcdefghijklmnopqrstuvwxyz012345", bad: []string{"ghp_abcdefghijklmnopqrstuvwxyz012345"}},
-		{name: "github_pat", in: "pat github_pat_11AAAAAAA_abcdefghijklmnopqrstuvwxyz0123456789ABCDEF", bad: []string{"github_pat_11AAAAAAA_abcdefghijklmnopqrstuvwxyz0123456789ABCDEF"}},
 		{name: "akia", in: "aws AKIAIOSFODNN7EXAMPLE", bad: []string{"AKIAIOSFODNN7EXAMPLE"}},
 		{name: "asia", in: "tmp ASIAY34FZKBOKMUT86SW", bad: []string{"ASIAY34FZKBOKMUT86SW"}},
 		{name: "bearer", in: "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc", bad: []string{"Bearer eyJhbGciOiJIUzI1NiJ9", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc"}},
@@ -41,6 +40,40 @@ func TestSanitize_RedactsRecognizedCredentialsBeforeTruncate(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSanitize_RedactsGitHubTokensAcrossTruncationBoundary(t *testing.T) {
+	t.Parallel()
+	for _, tc := range credentialfixture.GitHub() {
+		t.Run(tc.Name, func(t *testing.T) {
+			const prefix = "denied "
+			want := prefix + diagredact.Marker
+			if got := diagredact.Sanitize(prefix+tc.Value+" more detail", len(want)); got != want {
+				t.Fatal("diagnostic did not redact before truncation")
+			}
+		})
+	}
+}
+
+func TestSanitize_RedactsWholeBearerContainingBareKey(t *testing.T) {
+	t.Parallel()
+
+	in := "denied Bearer opaquesk-" + "abcdefghijklmnopqrstuvwx" + ".opaque-tail== from upstream"
+	if got, want := diagredact.Sanitize(in, 256), "denied "+diagredact.Marker+" from upstream"; got != want {
+		t.Fatal("diagnostic failed to replace the entire Bearer value and preserve surrounding text")
+	}
+}
+
+func TestSanitize_KeepsOrdinaryGitHubText(t *testing.T) {
+	t.Parallel()
+	for _, in := range []string{
+		"ghostwriter repo https://github.com/example/repo",
+		"token family ghp_ prefix only",
+	} {
+		if out := diagredact.Sanitize(in, 256); out != in {
+			t.Fatalf("ordinary GitHub text changed: %q -> %q", in, out)
+		}
 	}
 }
 

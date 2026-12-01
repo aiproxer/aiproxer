@@ -27,19 +27,19 @@ by default. The run logs where its roster came from.
    `internal/plugins/frontends/` or `internal/plugins/backends/`, run the
    [external-protocol reviewer](#external-protocol-review) before acceptance.
 3. **Launch** from the checkout under review, as a background command with no
-   tool timeout, then end the turn and wait for its completion notification:
+   tool timeout. Use the runner's completion notification or one blocking wait.
 
    ```sh
    scripts/kiro-review.sh <spec> "<scope>" [--context /abs/scratch/context.md]
    ```
 
-   A run takes 20–60 minutes. Progress lives in `<RUN_DIR>/run.log`; read it
-   only when asked for status.
-4. **Read the outcome.** Stdout ends with `RUN_DIR=`, `VERDICT=`, `REPORT=` and,
-   when written, `RESULT=` lines. Exit 0 is `APPROVED`, 3 is `REJECTED`, 1 is a
+   Progress lives in `<RUN_DIR>/run.log`.
+4. **Read the outcome.** Use `RUN_DIR=`, `VERDICT=`, `REPORT=` and, when written,
+   `RESULT=` from stdout. Exit 0 is `APPROVED`, 3 is `REJECTED`, 1 is a
    failed run, 2 a usage error. Read the judge report at `REPORT` in full.
-   `RESULT` is the reviewer JSON artifact: validate it per
-   `docs/agent-handoffs.md` before it authorizes anything.
+   Validate `RESULT` using `docs/agent-handoffs.md`. Record
+   `REVIEWERS_DELIVERED` with the verdict and report degraded coverage when
+   `REVIEW_COVERAGE=degraded`.
 
 Done when you hold the judge's verdict, have read its report, and can state its
 findings with severities and required remediation, or have recorded why the
@@ -62,10 +62,10 @@ then obtain review from a fresh reviewer subagent briefed with
 pending for a human. Review performed in your own context is self-review, never
 independent approval.
 
-When the cause is an unavailable model, it is a roster problem, not a code
-problem: swap the model in the roster file the run names in its
-`roster source:` line — the container's `.env` by default — and relaunch. That
-needs no change to the repository.
+For quota or model availability failures, use qualified routes on available
+quota pools in the host-local roster named by `roster source:`. Keep the judge
+role and check `REVIEWERS_DELIVERED` on the next required review. If the judge
+produced a verdict, record the degraded panel coverage with it.
 
 ## External Protocol Review
 

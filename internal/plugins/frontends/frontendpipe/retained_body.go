@@ -27,78 +27,103 @@ type retainedAdmissionError struct{ decision decodeqos.Decision }
 
 func (e retainedAdmissionError) Error() string { return e.decision.Message }
 
+const retainedBodyChunk = 4096
+
 func (b *retainedBody) readRequest(w http.ResponseWriter, r *http.Request, maxBytes int64) ([]byte, error) {
 	if b.limiter == nil {
 		return reqbody.ReadAll(w, r, maxBytes)
 	}
 	var hint int64
+	var prefix []byte
 	if !isRequestCompressed(r) {
 		hint = r.ContentLength
+		if replay, ok := r.Body.(*nativeProbeReplay); ok && replay.memory != nil && replay.memory.limiter == b.limiter {
+			r = r.WithContext(r.Context())
+			prefix, r.Body = replay.takeRetained(b)
+		}
 	}
 	return reqbody.ReadAllWith(w, r, maxBytes, func(reader io.Reader) ([]byte, error) {
-		return b.read(r.Context(), reader, maxBytes, hint)
+		return b.readPrefixed(r.Context(), reader, maxBytes, hint, prefix)
 	})
 }
 
-func (b *retainedBody) read(ctx context.Context, r io.Reader, maxBytes, hint int64) (body []byte, err error) {
+func (b *retainedBody) read(ctx context.Context, r io.Reader, maxBytes, hint int64) ([]byte, error) {
 	if b.limiter == nil {
 		return io.ReadAll(r)
 	}
+	return b.readPrefixed(ctx, r, maxBytes, hint, nil)
+}
+
+func retainedByteLimit(maxBytes int64) int {
+	const maxInt = int(^uint(0) >> 1)
+	return int(min(maxBytes, int64(maxInt)))
+}
+
+func (b *retainedBody) readPrefixed(ctx context.Context, r io.Reader, maxBytes, hint int64, data []byte) (body []byte, err error) {
 	defer func() {
 		if body == nil {
 			b.close()
 		}
 	}()
-	const maxInt = int(^uint(0) >> 1)
-	limit := int(min(maxBytes, int64(maxInt)))
-	byteBudget := b.limiter.ByteLimit()
-	maxCapacity := int(min(int64(limit), byteBudget))
-	growthHeadroom := byteBudget - int64(maxCapacity)
-	var chunk [4096]byte
-	var data []byte
+	limit := retainedByteLimit(maxBytes)
+	if len(data) > limit {
+		return nil, &http.MaxBytesError{Limit: maxBytes}
+	}
+	var chunk [retainedBodyChunk]byte
+	fillInitial := hint <= 0 && b.limiter.ByteLimit()-int64(limit) < int64(len(chunk))
 	for {
 		var n int
-		var err error
-		if len(data) == 0 && hint <= 0 && growthHeadroom < int64(len(chunk)) {
-			n, err = readInitialChunk(r, chunk[:])
+		var readErr error
+		if len(data) == 0 && fillInitial {
+			n, readErr = readInitialChunk(r, chunk[:])
 		} else {
-			n, err = r.Read(chunk[:])
+			n, readErr = r.Read(chunk[:])
 		}
-		if err != nil && err != io.EOF {
+		if readErr != nil && readErr != io.EOF {
+			return nil, readErr
+		}
+		data, err = b.appendChunk(ctx, data, chunk[:n], maxBytes, hint, readErr == io.EOF)
+		if err != nil {
 			return nil, err
 		}
-		if n > limit-len(data) {
-			return nil, &http.MaxBytesError{Limit: maxBytes}
-		}
-		want := len(data) + n
-		if want > cap(data) {
-			need := want
-			capacity := cap(data)
-			if capacity == 0 {
-				need = max(need, int(min(max(hint, 0), int64(limit))))
-			}
-			preferred := max(need, capacity+min(capacity, limit-capacity))
-			if hint <= 0 && err != io.EOF {
-				if int64(need) <= growthHeadroom {
-					preferred = int(min(int64(preferred), growthHeadroom))
-				} else {
-					// Further growth could fail even on an idle limiter once the old
-					// buffer exceeds the headroom needed for a full-size replacement.
-					preferred = max(need, maxCapacity)
-				}
-			}
-			var growErr error
-			data, growErr = b.grow(ctx, data, need, preferred)
-			if growErr != nil {
-				return nil, growErr
-			}
-		}
-		copy(data[len(data):want], chunk[:n])
-		data = data[:want]
-		if err == io.EOF {
+		if readErr == io.EOF {
 			return data, nil
 		}
 	}
+}
+
+func (b *retainedBody) appendChunk(ctx context.Context, data, chunk []byte, maxBytes, hint int64, last bool) ([]byte, error) {
+	limit := retainedByteLimit(maxBytes)
+	if len(chunk) > limit-len(data) {
+		return nil, &http.MaxBytesError{Limit: maxBytes}
+	}
+	want := len(data) + len(chunk)
+	if b.limiter != nil && want > cap(data) {
+		need := want
+		capacity := cap(data)
+		if capacity == 0 {
+			need = max(need, int(min(max(hint, 0), int64(limit))))
+		}
+		preferred := max(need, capacity+min(capacity, limit-capacity))
+		if hint <= 0 && !last {
+			byteBudget := b.limiter.ByteLimit()
+			maxCapacity := int(min(int64(limit), byteBudget))
+			growthHeadroom := byteBudget - int64(maxCapacity)
+			if int64(need) <= growthHeadroom {
+				preferred = int(min(int64(preferred), growthHeadroom))
+			} else {
+				// Further growth could fail even on an idle limiter once the old
+				// buffer exceeds the headroom needed for a full-size replacement.
+				preferred = max(need, maxCapacity)
+			}
+		}
+		var err error
+		data, err = b.grow(ctx, data, need, preferred)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return append(data, chunk...), nil
 }
 
 // readInitialChunk lets short unknown-length bodies reach EOF in the existing scratch buffer.

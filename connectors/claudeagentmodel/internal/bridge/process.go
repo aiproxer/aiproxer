@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -475,7 +476,11 @@ func (b *stderrBuffer) String() string {
 	return fmt.Sprintf("sidecar stderr: %d bytes received; raw content withheld", b.total)
 }
 
-var bearerPrefixes = []string{"Bearer ", "bearer ", "sk-ant-", "sk-", "CLAUDE_CODE_OAUTH_TOKEN=", "ANTHROPIC_API_KEY="}
+var githubTokenPattern = regexp.MustCompile(`(?i)(?:ghs_[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|github_pat_[A-Za-z0-9_]{20,}|gh[pousr]_[A-Za-z0-9]{20,})`)
+
+var bearerPrefixes = []string{
+	"Bearer ", "bearer ", "sk-ant-", "sk-", "CLAUDE_CODE_OAUTH_TOKEN=", "ANTHROPIC_API_KEY=",
+}
 
 // redact removes explicit secret values and common bearer shapes from
 // diagnostics. It is deliberately conservative: a false positive costs a
@@ -487,6 +492,7 @@ func redact(text string, secrets ...string) string {
 		}
 		text = strings.ReplaceAll(text, secret, "[redacted]")
 	}
+	text = githubTokenPattern.ReplaceAllLiteralString(text, "[redacted]")
 	for _, prefix := range bearerPrefixes {
 		for {
 			index := strings.Index(text, prefix)

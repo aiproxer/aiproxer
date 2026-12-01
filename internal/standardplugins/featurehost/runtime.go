@@ -11,6 +11,7 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/core/auxreq"
 	"github.com/aiproxer/aiproxer/internal/core/runtime"
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 	"github.com/aiproxer/aiproxer/internal/infra/conversationview"
 	"github.com/aiproxer/aiproxer/internal/infra/featuredb"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/compactioncontinuity/state"
@@ -194,7 +195,10 @@ func (r *Runtime) Close() error {
 		// refused instead of receiving a handle that is about to close.
 		r.proxyMemoryDatabases.beginClose()
 		for _, closer := range slices.Backward(r.closers) {
-			if err := closer(); err != nil {
+			// A panicking release must not unwind the process-close caller
+			// (runtimebundle reaches it from its own shutdown path) nor strand
+			// the releases and memory databases that run after it.
+			if err := safety.Call(safety.BoundaryWorker, "featurehost_dispose_closer", closer); err != nil {
 				out = errors.Join(out, fmt.Errorf("featurehost: dispose closer: %w", err))
 			}
 		}

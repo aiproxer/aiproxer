@@ -39,7 +39,7 @@
 
 GitHub Actions is disabled in `aiproxer/aiproxer-enterprise` because the organization's Actions billing is blocked: remote checks there never run and carry no signal. The public `aiproxer/aiproxer` repository's CI is unaffected. Delete this section when private remote CI runs again.
 
-Use the focused non-race checks needed to verify the change and record their results in the PR. For a full `make local-ci` run, follow [delivery steering](.kiro/steering/delivery.md#local-ci-runs). If a base update is needed to merge, review the resulting diff and rerun the focused checks affected by the update. Report hosted CI as unavailable and follow the actual GitHub merge requirements. Remote jobs that ran and failed still block merge.
+Use the focused non-race checks needed to verify the change and record their results in the PR. For a plan that reconstructs CI locally, follow [delivery steering](.kiro/steering/delivery.md#local-ci-runs). If a base update is needed to merge, review the resulting diff and rerun the focused checks affected by the update. Report hosted CI as unavailable and follow the actual GitHub merge requirements. Remote jobs that ran and failed still block merge.
 
 ## Source Of Truth
 
@@ -111,6 +111,7 @@ Before choosing a package or changing dependency direction, read `.kiro/steering
 
 ## Verification
 
+- OSS export verification belongs to public CI. Task agents use focused checks and reserve local export builds for snapshot publication or a specific export failure. See [delivery steering](.kiro/steering/delivery.md#oss-export-verification).
 - Before running checks or commits, use [verification workflow](docs/agent-workflow.md#verification) and `docs/development-iteration.md`. Run commits in background with no timeout; wait for their notification. Keep hooks enabled and scratch outside the repository.
 - **Never run race checks locally**: no `make test-race`, `scripts/race-check.sh`, or `-race` flag, even when remote CI cannot run. Run focused non-race checks. Preserve the development-host guard without bypasses.
 - Race checks are not part of coding, fixing, review, or delivery workflows. Scheduled remote scans run them, and a dedicated monitoring agent triages their findings. Missing race evidence never blocks a PR merge, task acceptance, spec completion, or closeout; do not request it, wait for it, or list it as a gap.

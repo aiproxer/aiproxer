@@ -14,6 +14,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/credpool"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/openaicaps"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/openaicred"
+	"github.com/aiproxer/aiproxer/internal/plugins/backends/openailegacy"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/codexclientcompat"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/modelinventory"
@@ -72,11 +73,13 @@ func NewBackend(spec BackendSpec) execbackend.Backend {
 	be := execbackend.Backend{
 		Caps:          openaicaps.HostedFull,
 		ReplaySupport: aipapi.ReasoningReplaySupport{},
-		ResolveGenerationControlSupport: func(_ context.Context, call aipapi.Call, _ routing.AttemptCandidate) execbackend.GenerationControlSupport {
+		ResolveGenerationControlSupport: func(_ context.Context, call aipapi.Call, cand routing.AttemptCandidate) execbackend.GenerationControlSupport {
 			if resolveFlavor(spec, call) == FlavorResponses {
 				return execbackend.GenerationControlSupport{}
 			}
-			return openaicaps.ChatGenerationControlSupport("", call.Options)
+			support := openaicaps.ChatGenerationControlSupport("", call.Options)
+			support.ChatToolStrictnessLoss = openailegacy.MessagesToolStrictnessLoss(call, resolveModel(spec, cand, call))
+			return support
 		},
 		ResolveReplaySupport: func(_ context.Context, call aipapi.Call, cand routing.AttemptCandidate) aipapi.ReasoningReplaySupport {
 			model := resolveModel(spec, cand, call)

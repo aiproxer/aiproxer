@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/config"
+	"github.com/aiproxer/aiproxer/internal/core/largebody"
 	coremetering "github.com/aiproxer/aiproxer/internal/core/metering"
 	"github.com/aiproxer/aiproxer/internal/core/runtime"
 	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
@@ -364,7 +365,16 @@ func NewProcessServices(ctx context.Context, in ProcessServicesInput) (*ProcessS
 	ps.individualLeaseRecovery = runtime.StartIndividualLeaseRecovery(in.Log)
 	owner.Own(ps.individualLeaseRecovery.Close)
 
-	ps.DecodeAdmission = decodeqos.New(in.Cfg.Server.EffectiveMaxConcurrentDecodes(), in.Cfg.Server.EffectiveMaxInflightDecodeBytes())
+	decodeBytes := in.Cfg.Server.EffectiveMaxInflightDecodeBytes()
+	ps.DecodeAdmission = decodeqos.New(in.Cfg.Server.EffectiveMaxConcurrentDecodes(), decodeBytes)
+	if in.Opts.Production.NativeResponsesSeam != nil {
+		ps.nativeGzipReplayLedger, err = largebody.NewSpoolLedger(largebody.SpoolBudgetConfig{
+			MemorySpoolBytes: decodeBytes, MaxInflightSpoolBytes: decodeBytes,
+		})
+		if err != nil {
+			return fail(fmt.Errorf("runtimebundle: native Responses gzip replay budget: %w", err))
+		}
+	}
 	ps.MeteringQuerier = in.Opts.Production.MeteringQuerier
 
 	if ps.SpoolLedger, err = buildProcessSpoolLedger(in.Cfg, ps.Metrics); err != nil {

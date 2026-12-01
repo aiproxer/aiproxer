@@ -43,6 +43,28 @@ func TestNativeAPIs_EmptySubtreesNeedNoCapability(t *testing.T) {
 	}
 }
 
+// TestNativeAPIs_BackgroundKeyRefusedInOSS proves the phase 2 background
+// subtree is admitted exactly like every other native_apis key: refused in an
+// OSS composition with the same Enterprise diagnostic, and admitted when the
+// native-batch capability is declared. The Enterprise parser owns the shape of
+// the key itself.
+func TestNativeAPIs_BackgroundKeyRefusedInOSS(t *testing.T) {
+	t.Parallel()
+	const raw = "native_apis:\n  openai_background:\n    enabled: false\n"
+	_, err := config.LoadEffective(context.Background(), []byte(raw), config.LoadEffectiveOptions{})
+	if err == nil || !strings.Contains(err.Error(), "native_apis requires AIProxer Enterprise") {
+		t.Fatalf("OSS load error = %v, want the native_apis Enterprise diagnostic", err)
+	}
+	if !strings.Contains(err.Error(), `capability "`+config.CapabilityNativeBatch+`"`) {
+		t.Fatalf("error = %v, want the named native-batch capability", err)
+	}
+	if _, err := config.LoadEffective(context.Background(), []byte(raw), config.LoadEffectiveOptions{
+		Capabilities: config.CapabilitySet{config.CapabilityNativeBatch: true},
+	}); err != nil {
+		t.Fatalf("declared capability must admit the background subtree: %v", err)
+	}
+}
+
 func TestNativeAPIs_EnrollmentDoesNotAffectPublicFingerprint(t *testing.T) {
 	t.Parallel()
 	load := func(record string) config.EffectiveIdentity {

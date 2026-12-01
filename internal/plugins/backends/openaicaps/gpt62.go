@@ -74,11 +74,9 @@ func unsupportedGPT62Field(call aipapi.Call, flavor string) string {
 		return "temperature"
 	case call.Options.TopP != nil:
 		return "top_p"
-	case len(call.Extensions[openaicontrols.TopLogprobs]) != 0,
-		len(call.Extensions[openrouterwire.ExtraBodyExtPrefix+"top_logprobs"]) != 0:
-		return "top_logprobs"
-	case len(call.Extensions[openaicontrols.Logprobs]) != 0:
-		return "logprobs"
+	}
+	if field := gpt62UnsupportedLogprobsField(call); field != "" {
+		return field
 	}
 	if flavor == FlavorChat {
 		if field := unsupportedGPT62ChatField(call); field != "" {
@@ -95,6 +93,25 @@ func unsupportedGPT62Field(call aipapi.Call, flavor string) string {
 		}
 	}
 	return ""
+}
+
+func GPT62LogprobsRejection(call aipapi.Call) error {
+	if field := gpt62UnsupportedLogprobsField(call); field != "" {
+		return rejectGPT62(field)
+	}
+	return nil
+}
+
+func gpt62UnsupportedLogprobsField(call aipapi.Call) string {
+	switch {
+	case len(call.Extensions[openaicontrols.TopLogprobs]) != 0,
+		len(call.Extensions[openrouterwire.ExtraBodyExtPrefix+"top_logprobs"]) != 0:
+		return "top_logprobs"
+	case len(call.Extensions[openaicontrols.Logprobs]) != 0:
+		return "logprobs"
+	default:
+		return ""
+	}
 }
 
 func unsupportedGPT62ChatField(call aipapi.Call) string {

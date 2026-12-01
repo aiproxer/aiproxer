@@ -148,6 +148,9 @@ func buildLargeBodyAssessor(in largeBodyAssessorInput) (*runtime.ProductionLarge
 // from the frozen server config and candidate process references.
 func buildStandardLargePayloadConfig(cand *candidateAssembly, frozen *config.Config) httpcontract.LargePayloadInput {
 	if frozen == nil || !frozen.Server.LargePayloadFastPath.Enabled {
+		if cand != nil && cand.process.ps != nil {
+			return httpcontract.LargePayloadInput{NativeGzipReplayLedger: cand.process.ps.nativeGzipReplayLedger}
+		}
 		return httpcontract.LargePayloadInput{}
 	}
 	out := httpcontract.LargePayloadInput{

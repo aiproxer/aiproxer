@@ -77,7 +77,7 @@ func TestKnownRequestFields(t *testing.T) {
 		"stream_options":        {Got: string(call.Extensions[extStreamOptsJSONKey]), Want: `{"include_usage":true}`},
 		"prompt_cache_key":      {Got: call.PromptCacheKey, Want: "chat-field-guard"},
 		"logprobs":              {Got: string(call.Extensions[openaicontrols.Logprobs]), Want: "true"},
-		"top_logprobs":          {Got: string(call.Extensions[openaicontrols.TopLogprobs]), Want: "true"},
+		"top_logprobs":          {Got: string(call.Extensions[openaicontrols.TopLogprobs]), Want: "7"},
 		"metadata":              {Got: string(call.Extensions[appmetadata.ChatCompletions]), Want: `{"application":"chat-field-guard"}`},
 		"n":                     {Got: errors.Is(multipleChoiceErr, errMultipleChoices), Want: true},
 		"stop":                  {Got: call.Options.StopSequences, Want: []string{"END"}},

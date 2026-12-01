@@ -153,6 +153,11 @@ type HTTPFrontendInput struct {
 	// mounted inside the standard ingress stack. An empty slice mounts inert
 	// OpenAI Files/Batch error stubs only where ownership is known and free.
 	NativeRoutes []NativeRoute
+	// NativeResponsesSeam is the optional Responses lifecycle delegate an
+	// Enterprise composition attaches with CapabilityNativeBatch. It reaches
+	// every Responses owner through the mount options before decode; nil leaves
+	// ordinary Responses behaviour untouched.
+	NativeResponsesSeam aipsdk.NativeResponsesSeamCarrier
 	// FrontendRouteClaims optionally maps a frontend factory id to a provider
 	// that computes the normalized owner-aware route claims for one frontend
 	// instance. When set, [stdhttp.MountBundledFrontends] validates route

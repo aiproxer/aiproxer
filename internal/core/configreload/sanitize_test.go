@@ -93,3 +93,50 @@ func TestSanitizeFailure_GenericCredentialForms(t *testing.T) {
 		t.Fatalf("expected redaction marker, got %q", got)
 	}
 }
+
+// githubTokenCorpus is one synthetic value per GitHub credential family. They
+// are inert fixtures shaped like the documented token formats, never real
+// credentials, and the reload surface must never echo them.
+var githubTokenCorpus = []string{
+	"ghs_" + "123456_eyJhbGciOiJSUzI1NiJ9.eyJpc3MiOiJleGFtcGxlIn0.c2lnbmF0dXJlLXRlc3RfZGF0YQ",
+	"github_pat_" + "mQvmaTor2lLXuf8VV7GjwR_JU8Bs9jVwTQpJTJ2cXsrrKHdfBPc56U4wJyOR5AnTgLsFO1g9PJ5QPtwhiM",
+	"ghp_" + "aB3dE5fG7hI9jK1mN3pQ5rS7tU9vW1xY3zA5",
+	"gho_oQ3u8V5t2R7s4P1n6M9k",
+	"ghu_uH7t4S1p8O5n2M9k6J3d",
+	"ghs_sK9d6J3n8M5p2O7r4T1v",
+	"ghr_rW8v5T2n9M6k3J0d7S4u",
+}
+
+func TestSanitize_GitHubTokenFamiliesNeverLeak(t *testing.T) {
+	t.Parallel()
+	for _, token := range githubTokenCorpus {
+		if got := configreload.SanitizeFailure(errors.New("reload failed for " + token)); got != "failure:reload failed for "+configreload.RedactedPlaceholder {
+			t.Fatal("reload diagnostic did not replace the entire token")
+		}
+		samples := []string{
+			configreload.SanitizeFailure(errors.New("reload failed for " + token)),
+			configreload.SanitizeConfigKey("plugins.features[0].config=" + token),
+			configreload.SanitizeConfigKey(token),
+			configreload.SanitizeURL("https://api.example.com/v1/models?token=" + token),
+			configreload.SanitizeDSN("postgres://reload:" + token + "@db.internal:5432/aip"),
+			configreload.SanitizeDSN("host=db.internal password=" + token),
+		}
+		for i, sample := range samples {
+			if strings.Contains(sample, token) {
+				t.Fatalf("sample[%d] still contains a GitHub token", i)
+			}
+			if sample == "" {
+				t.Fatalf("sample[%d] empty; sanitizer must return a bounded safe token", i)
+			}
+		}
+	}
+}
+
+func TestSanitizeConfigKey_PreservesOrdinaryGitHubWords(t *testing.T) {
+	t.Parallel()
+	for _, key := range []string{"plugins.backends[0].config.github_token_env", "github.owner", "ghostwriter"} {
+		if got := configreload.SanitizeConfigKey(key); got != key {
+			t.Fatalf("ordinary key %q was sanitized to %q", key, got)
+		}
+	}
+}

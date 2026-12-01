@@ -135,7 +135,7 @@ func OrderedItemProjectionTargetFromCaps(caps BackendCaps) OrderedItemProjection
 }
 
 // ProjectItemsToLegacyView projects an item-authority call into a legacy message-authority view.
-// It returns a complete representation or a stable ProjectionError; partial results are forbidden.
+// It returns a complete representation or an error; partial results are forbidden.
 func ProjectItemsToLegacyView(call Call, target LegacyProjectionTarget) (LegacyProjectionResult, error) {
 	return projectItemsToLegacyView(call, target, false)
 }
@@ -161,6 +161,9 @@ func projectItemsToLegacyView(call Call, target LegacyProjectionTarget, retainsS
 		case ItemKindMessage:
 			msg := Message{Role: item.Role}
 			parts, err := contentPartsToLegacyParts(item.Content)
+			if errors.Is(err, ErrContentBlobRead) {
+				return LegacyProjectionResult{}, fmt.Errorf("%s: %w", field, err)
+			}
 			if err != nil {
 				return LegacyProjectionResult{}, projectionErr(ProjectionReasonUnsupportedContent, field, err.Error())
 			}
@@ -252,7 +255,12 @@ func projectLegacyToOrderedItems(call Call, target OrderedItemProjectionTarget, 
 		seq++
 		return id
 	}
-	appendMessageItem := func(role Role, parts []Part) {
+	appendMessageItem := func(role Role, parts []Part, field string) error {
+		for i, p := range parts {
+			if p.ContentBlob != nil {
+				return projectionErr(ProjectionReasonUnsupportedContent, fmt.Sprintf("%s.Parts[%d]", field, i), "raw tool-result blobs require a tool message for ordered projection")
+			}
+		}
 		items = append(items, Item{
 			Kind:    ItemKindMessage,
 			ID:      nextID("msg"),
@@ -260,24 +268,33 @@ func projectLegacyToOrderedItems(call Call, target OrderedItemProjectionTarget, 
 			Role:    role,
 			Content: partsToContentParts(parts),
 		})
+		return nil
 	}
-	for _, msg := range call.Instructions {
-		appendMessageItem(msg.Role, msg.Parts)
+	for i, msg := range call.Instructions {
+		if err := appendMessageItem(msg.Role, msg.Parts, fmt.Sprintf("Instructions[%d]", i)); err != nil {
+			return nil, ProtocolRequirements{}, err
+		}
 	}
 	for mi, msg := range call.Messages {
 		field := fmt.Sprintf("Messages[%d]", mi)
 		switch msg.Role {
 		case RoleTool:
-			for _, p := range msg.Parts {
+			for pi, p := range msg.Parts {
 				if p.Kind != PartToolResult {
 					return nil, ProtocolRequirements{}, projectionErr(ProjectionReasonUnsupportedContent, field, "tool role requires tool_result parts")
 				}
 				result := &ToolResultItem{CallID: p.ToolCallID, Name: p.ToolName}
 				if p.CustomTool {
 					result.CustomOutput = append(json.RawMessage(nil), p.Content...)
+					result.CustomOutputBlob = p.ContentBlob
 					result.ProviderItemID = p.ProviderToolItemID
+				} else if p.TextLen() > 0 {
+					result.Output, result.OutputBlob = p.Text, p.TextBlob
 				} else {
-					result.Output = toolResultOutput(p)
+					if err := loadBlob(&p.Content, &p.ContentBlob, "Part.Content"); err != nil {
+						return nil, ProtocolRequirements{}, fmt.Errorf("%s.Parts[%d]: %w", field, pi, err)
+					}
+					result.Output = toolResultOutput(p.Content)
 				}
 				items = append(items, Item{
 					Kind:       ItemKindToolResult,
@@ -301,7 +318,9 @@ func projectLegacyToOrderedItems(call Call, target OrderedItemProjectionTarget, 
 						return nil, ProtocolRequirements{}, projectionErr(ProjectionReasonUnsupportedContent, pf, "tool call part requires id and name")
 					}
 					if len(msgParts) > 0 {
-						appendMessageItem(RoleAssistant, msgParts)
+						if err := appendMessageItem(RoleAssistant, msgParts, field); err != nil {
+							return nil, ProtocolRequirements{}, err
+						}
 						msgParts = nil
 					}
 					items = append(items, Item{
@@ -321,10 +340,14 @@ func projectLegacyToOrderedItems(call Call, target OrderedItemProjectionTarget, 
 				}
 			}
 			if len(msgParts) > 0 {
-				appendMessageItem(RoleAssistant, msgParts)
+				if err := appendMessageItem(RoleAssistant, msgParts, field); err != nil {
+					return nil, ProtocolRequirements{}, err
+				}
 			}
 		default:
-			appendMessageItem(msg.Role, msg.Parts)
+			if err := appendMessageItem(msg.Role, msg.Parts, field); err != nil {
+				return nil, ProtocolRequirements{}, err
+			}
 		}
 	}
 	req := DeriveProtocolRequirements(call)
@@ -332,22 +355,20 @@ func projectLegacyToOrderedItems(call Call, target OrderedItemProjectionTarget, 
 }
 
 // toolResultOutput returns the caller-visible text of a legacy tool result.
-// Chat decoders carry a JSON result in Content and leave Text empty; the
+// The caller must pass inline raw JSON, using MaterializeBlobs at a fallible
+// boundary if necessary. Chat decoders leave Text empty and carry JSON; the
 // item carrier has one string output, so a JSON string keeps its decoded text
 // and any other JSON document keeps its exact bytes. Dropping Content here
 // would hand the model an empty result.
-func toolResultOutput(p Part) string {
-	if p.Text != "" {
-		return p.Text
-	}
-	if len(p.Content) == 0 {
+func toolResultOutput(content json.RawMessage) string {
+	if len(content) == 0 {
 		return ""
 	}
 	var text string
-	if err := json.Unmarshal(p.Content, &text); err == nil {
+	if err := json.Unmarshal(content, &text); err == nil {
 		return text
 	}
-	return string(p.Content)
+	return string(content)
 }
 
 func checkItemLegacyRepresentable(item Item, field string, target LegacyProjectionTarget) error {
@@ -488,7 +509,7 @@ func contentPartsToLegacyParts(parts []ContentPart) ([]Part, error) {
 		field := fmt.Sprintf("Content[%d]", i)
 		switch cp.Kind {
 		case ContentPartText:
-			out = append(out, TextPart(cp.Text))
+			out = append(out, Part{Kind: PartText, Text: cp.Text, TextBlob: cp.TextBlob})
 		case ContentPartImageRef:
 			p := Part{Kind: PartImageRef, ImageRef: cp.ImageRef, ImageMIME: cp.ImageMIME}
 			if cp.Annotation != nil && len(cp.Annotation.Data) > 0 {
@@ -501,15 +522,19 @@ func contentPartsToLegacyParts(parts []ContentPart) ([]Part, error) {
 			}
 			out = append(out, FilePart(cp.FileRef, cp.FileMIME, cp.FileName))
 		case ContentPartRefusal:
-			out = append(out, Part{Kind: PartRefusal, Text: cp.Refusal})
+			out = append(out, Part{Kind: PartRefusal, Text: cp.Refusal, TextBlob: cp.RefusalBlob})
 		case ContentPartReasoning:
 			out = append(out, Part{Kind: PartReasoning, Reasoning: cloneReasoningPart(cp.Reasoning)})
 		case ContentPartJSON:
-			out = append(out, Part{Kind: PartJSON, Content: json.RawMessage(cp.Text)})
+			raw := json.RawMessage(cp.Text)
+			if err := loadBlob(&raw, &cp.TextBlob, "ContentPart.Text"); err != nil {
+				return nil, err
+			}
+			out = append(out, Part{Kind: PartJSON, Content: raw})
 		case ContentPartSummary:
 			return nil, fmt.Errorf("%s: summary has no legacy carrier", field)
 		case ContentPartToolResult:
-			out = append(out, Part{Kind: PartToolResult, Text: cp.Text})
+			out = append(out, Part{Kind: PartToolResult, Text: cp.Text, TextBlob: cp.TextBlob})
 		case ContentPartExtension:
 			return nil, fmt.Errorf("%s: opaque extension content part has no legacy carrier", field)
 		default:
@@ -520,21 +545,21 @@ func contentPartsToLegacyParts(parts []ContentPart) ([]Part, error) {
 }
 
 func toolResultToLegacyParts(tr ToolResultItem) ([]Part, error) {
-	if len(tr.CustomOutput) > 0 {
+	if tr.CustomOutputLen() > 0 {
 		return []Part{{
 			Kind: PartToolResult, ToolCallID: tr.CallID, ToolName: tr.Name,
 			CustomTool: true, ProviderToolItemID: tr.ProviderItemID,
-			Content: append(json.RawMessage(nil), tr.CustomOutput...),
+			Content: append(json.RawMessage(nil), tr.CustomOutput...), ContentBlob: tr.CustomOutputBlob,
 		}}, nil
 	}
-	if tr.Output != "" {
-		return []Part{{Kind: PartToolResult, ToolCallID: tr.CallID, ToolName: tr.Name, Text: tr.Output}}, nil
+	if tr.OutputLen() > 0 {
+		return []Part{{Kind: PartToolResult, ToolCallID: tr.CallID, ToolName: tr.Name, Text: tr.Output, TextBlob: tr.OutputBlob}}, nil
 	}
 	var out []Part
 	for i, cp := range tr.Parts {
 		switch cp.Kind {
 		case ContentPartText:
-			out = append(out, Part{Kind: PartToolResult, ToolCallID: tr.CallID, ToolName: tr.Name, Text: cp.Text})
+			out = append(out, Part{Kind: PartToolResult, ToolCallID: tr.CallID, ToolName: tr.Name, Text: cp.Text, TextBlob: cp.TextBlob})
 		default:
 			return nil, fmt.Errorf("toolresult.parts[%d]: unsupported structured tool output kind %q", i, cp.Kind)
 		}

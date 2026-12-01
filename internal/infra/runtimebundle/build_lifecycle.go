@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/aiproxer/aiproxer/internal/core/config"
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -62,16 +63,15 @@ func validateRequiredAuthorityEvidenceWiring(cfg *config.Config, port usagelimit
 func disposeClosers(closers []func() error) error {
 	var out error
 	for _, closer := range slices.Backward(closers) {
-		if err := closer(); err != nil {
+		if err := safety.Call(safety.BoundaryWorker, "dispose_closer", closer); err != nil {
 			out = errors.Join(out, fmt.Errorf("runtimebundle: dispose closer: %w", err))
 		}
 	}
 	return out
 }
 
-// withDisposedClosers disposes closers and returns err unchanged on successful
-// disposal, or errors.Join(err, derr) when disposal fails. It treats a nil err
-// defensively so callers can pass build errors without a separate nil check.
+// withDisposedClosers disposes closers and joins their failure onto err. A nil
+// err is treated defensively so callers can pass build errors without a check.
 func withDisposedClosers(err error, closers []func() error) error {
 	if derr := disposeClosers(closers); derr != nil {
 		return errors.Join(err, derr)
@@ -90,7 +90,7 @@ func RegisterPluginBuildCleanup(closers []func() error, cleanup func() error) []
 	var err error
 	return append(closers, func() error {
 		once.Do(func() {
-			err = normalizePluginCleanupErr(cleanup())
+			err = normalizePluginCleanupErr(safety.Call(safety.BoundaryWorker, "plugin_build_cleanup", cleanup))
 		})
 		return err
 	})

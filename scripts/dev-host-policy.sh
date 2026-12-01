@@ -73,8 +73,8 @@ aip_dev_go_tmpdir() {
     dir=$parent/aiproxer-go-$UID
     (umask 077; mkdir -p -- "$dir") 2>/dev/null || continue
     [[ ! -L $dir && -O $dir && -w $dir && -x $dir && $(stat -c %a -- "$dir") == 700 ]] || continue
-    export "$scratch_env=$dir"
     aip_prune_go_builds "$dir"
+    printf '%s\n' "$dir"
     return 0
   done
   return 0

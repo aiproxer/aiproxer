@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aiproxer/aiproxer/internal/credentialshape"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/auxiliary"
 )
@@ -107,15 +108,8 @@ func SessionRef(aLegID string) string {
 // checks against the served target belong to task 2.2. An operator that names
 // no default effort keeps today's low effort.
 //
-// The transcript is sanitized before and after the truncation, so the rendered
-// user message stays a Redact fixpoint (Requirement 3.3; design §5 and §7.2).
-// TruncateTokens is lossy in the redaction sense: removing bytes can create the
-// word boundary the patterns need and the inserted marker can supply one, so a
-// before-transform pass alone leaves shapes the cut creates, and a final pass
-// alone cannot recover fragments of a value the original already matched.
-// cleanTranscriptString puts NUL removal before each Redact call, and Redact
-// stays the last byte-changing operation on the value. The session reference
-// and the project label are trusted metadata and are inserted as they come in.
+// The transcript is sanitized per field before truncation, and inline tokens
+// are checked again at the cut (Requirement 3.3; design §5 and §7.2).
 func BuildPhase1Request(cfg Config, in Phase1Input) (auxiliary.Request, error) {
 	route, effort, err := phaseCallTarget(cfg, PhaseExtraction)
 	if err != nil {
@@ -129,10 +123,14 @@ func BuildPhase1Request(cfg Config, in Phase1Input) (auxiliary.Request, error) {
 	if err != nil {
 		return auxiliary.Request{}, err
 	}
+	transcript, err := phase1Transcript(in.Transcript, cfg.Phase1InputTokens)
+	if err != nil {
+		return auxiliary.Request{}, err
+	}
 	user = renderTemplate(user,
 		templateVar{name: "rollout_path", value: in.SessionRef},
 		templateVar{name: "rollout_cwd", value: in.ProjectLabel},
-		templateVar{name: "rollout_contents", value: cleanTranscriptString(TruncateTokens(cleanTranscriptString(in.Transcript), cfg.Phase1InputTokens))},
+		templateVar{name: "rollout_contents", value: transcript},
 	)
 	call := &aipapi.Call{
 		Messages: []aipapi.Message{
@@ -156,6 +154,32 @@ func BuildPhase1Request(cfg Config, in Phase1Input) (auxiliary.Request, error) {
 		DisablePlugins: []string{ID, CaptureHandlerID},
 		Call:           call,
 	}, nil
+}
+
+func phase1Transcript(transcript string, limit int) (string, error) {
+	transcript = strings.ReplaceAll(transcript, "\x00", "")
+	var entries []Entry
+	if err := json.Unmarshal([]byte(transcript), &entries); err != nil {
+		transcript = Redact(transcript)
+	} else {
+		changed := false
+		for i, entry := range entries {
+			entries[i] = sanitizeEntry(entry)
+			changed = changed || entries[i] != entry
+		}
+		if changed {
+			data, err := json.Marshal(entries)
+			if err != nil {
+				return "", fmt.Errorf("%s: encode phase 1 transcript: %w", ID, err)
+			}
+			transcript = string(data)
+		}
+	}
+	if cut := TruncateTokens(transcript, limit); cut != transcript {
+		// The cut can expose a bare token boundary and remove JSON field separators.
+		return redact(cut, credentialshape.RedactInline), nil
+	}
+	return transcript, nil
 }
 
 // phase1Envelope is the strict wire shape of a phase 1 result (design §7.2):
@@ -248,9 +272,8 @@ func stripMarkdownFence(text string) string {
 // (lowercasing, mapping non-[a-z0-9] runs to "-") destroys the shapes the
 // patterns match, so redacting only after normalization would store
 // recognized secrets verbatim; normalization can also create shapes the
-// original did not have (an upper-case "SK-…" run becomes the exact
-// case-sensitive key shape), which the final pass covers while keeping Redact
-// last.
+// original did not have (a space-separated "sk …" can become "sk-…"),
+// which the final pass covers while keeping Redact last.
 func cleanRolloutSlug(slug string) string {
 	return cleanTranscriptString(normalizeRolloutSlug(cleanTranscriptString(slug)))
 }

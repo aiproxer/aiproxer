@@ -166,6 +166,39 @@ func TestValidateEventRejectsUnsafeEvidence(t *testing.T) {
 	}
 }
 
+// TestValidateEventRejectsGitHubTokenSummaries proves every GitHub credential
+// family is rejected as event summary text before it can be persisted or
+// returned on the operator surface.
+func TestValidateEventRejectsGitHubTokenSummaries(t *testing.T) {
+	t.Parallel()
+	tokens := []string{
+		"github_pat_" + "mQvmaTor2lLXuf8VV7GjwR_JU8Bs9jVwTQpJTJ2cXsrrKHdfBPc56U4wJyOR5AnTgLsFO1g9PJ5QPtwhiM",
+		"ghp_" + "aB3dE5fG7hI9jK1mN3pQ5rS7tU9vW1xY3zA5",
+		"gho_" + "oQ3u8V5t2R7s4P1n6M9k",
+		"ghu_" + "uH7t4S1p8O5n2M9k6J3d",
+		"ghs_" + "sK9d6J3n8M5p2O7r4T1v",
+		"ghr_" + "rW8v5T2n9M6k3J0d7S4u",
+	}
+	for _, token := range tokens {
+		ev := validBaseEvent()
+		ev.Summary = "backend rejected " + token
+		if err := controlplane.ValidateEvent(ev); err == nil {
+			t.Fatalf("summary carrying a GitHub token family was accepted (len=%d)", len(token))
+		}
+	}
+}
+
+// TestValidateEventAcceptsOrdinaryGitHubSummary proves the screening does not
+// reject ordinary operator summary text.
+func TestValidateEventAcceptsOrdinaryGitHubSummary(t *testing.T) {
+	t.Parallel()
+	ev := validBaseEvent()
+	ev.Summary = "github login refused while the ghostwriter job ran"
+	if err := controlplane.ValidateEvent(ev); err != nil {
+		t.Fatalf("ordinary GitHub summary was rejected: %v", err)
+	}
+}
+
 func itoa(n int) string {
 	if n == 0 {
 		return "0"

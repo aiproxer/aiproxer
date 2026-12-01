@@ -48,7 +48,7 @@ func TestScopedCommands(t *testing.T) {
 		want []string
 	}{
 		{"test", []string{"go", "test", "-mod=readonly", "-p=2", "-parallel=2", "-timeout=10m", "-json", "./pkg/one", "./pkg/two/..."}},
-		{"build", []string{"go", "build", "-mod=readonly", "-p=2", "-buildvcs=false", "./pkg/one", "./pkg/two/..."}},
+		{"build", []string{"go", "build", "-mod=readonly", "-p=2", "-buildvcs=false", "-o", os.DevNull, "./pkg/one", "./pkg/two/..."}},
 		{"lint", []string{"golangci-lint", "run", "--allow-parallel-runners", "--concurrency=2", "--disable=modernize,paralleltest,thelper,gocognit", "./pkg/one", "./pkg/two/..."}},
 	} {
 		t.Run(tc.task, func(t *testing.T) {

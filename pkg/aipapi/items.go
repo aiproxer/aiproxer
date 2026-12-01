@@ -143,19 +143,25 @@ type ContentPart struct {
 	Kind ContentPartKind `json:"kind"`
 
 	Text string `json:"text,omitempty"`
+	// TextBlob replaces Text on text, tool-result, and JSON-text parts.
+	TextBlob *ContentBlob `json:"-blob-text,omitempty"`
 
 	ImageRef  string `json:"image_ref,omitempty"`
 	ImageMIME string `json:"image_mime,omitempty"`
 
 	FileRef  string `json:"file_ref,omitempty"`
 	FileData string `json:"file_data,omitempty"`
-	FileMIME string `json:"file_mime,omitempty"`
-	FileName string `json:"file_name,omitempty"`
+	// FileDataBlob replaces FileData independently of FileRef.
+	FileDataBlob *ContentBlob `json:"-blob-file_data,omitempty"`
+	FileMIME     string       `json:"file_mime,omitempty"`
+	FileName     string       `json:"file_name,omitempty"`
 
 	VideoRef  string `json:"video_ref,omitempty"`
 	VideoMIME string `json:"video_mime,omitempty"`
 
 	Refusal string `json:"refusal,omitempty"`
+	// RefusalBlob replaces Refusal on refusal parts only.
+	RefusalBlob *ContentBlob `json:"-blob-refusal,omitempty"`
 
 	Reasoning *ReasoningPart `json:"reasoning,omitempty"`
 
@@ -240,12 +246,15 @@ func validateExactStringFieldAt(path itemFieldPath, suffix, s string, maxLen int
 }
 
 func (cp ContentPart) validate(path itemFieldPath) error {
+	if field, err := cp.checkBlobs(); err != nil {
+		return &ValidationError{Field: path.withSuffix(field).String(), Message: err.Error()}
+	}
 	switch cp.Kind {
 	case ContentPartText:
-		if cp.Text == "" {
+		if cp.TextLen() == 0 {
 			return &ValidationError{Field: path.withSuffix(".Text").String(), Message: "text part requires non-empty Text"}
 		}
-		if len(cp.Text) > MaxPartTextBytes {
+		if cp.TextLen() > MaxPartTextBytes {
 			return &ValidationError{Field: path.withSuffix(".Text").String(), Message: fmt.Sprintf("text exceeds %d bytes", MaxPartTextBytes)}
 		}
 	case ContentPartImageRef:
@@ -259,13 +268,13 @@ func (cp ContentPart) validate(path itemFieldPath) error {
 			return err
 		}
 	case ContentPartFileRef:
-		if cp.FileRef == "" && cp.FileData == "" {
+		if cp.FileRef == "" && cp.FileDataLen() == 0 {
 			return &ValidationError{Field: path.withSuffix(".FileRef").String(), Message: "file_ref part requires FileRef or FileData"}
 		}
 		if err := validateStringFieldAt(path, ".FileRef", cp.FileRef, MaxRefStringBytes); err != nil {
 			return err
 		}
-		if len(cp.FileData) > MaxFileDataBytes {
+		if cp.FileDataLen() > MaxFileDataBytes {
 			return &ValidationError{Field: path.withSuffix(".FileData").String(), Message: fmt.Sprintf("file_data exceeds %d bytes", MaxFileDataBytes)}
 		}
 		if err := validateStringFieldAt(path, ".FileMIME", cp.FileMIME, MaxRefStringBytes); err != nil {
@@ -285,10 +294,10 @@ func (cp ContentPart) validate(path itemFieldPath) error {
 			return err
 		}
 	case ContentPartRefusal:
-		if cp.Refusal == "" {
+		if cp.RefusalLen() == 0 {
 			return &ValidationError{Field: path.withSuffix(".Refusal").String(), Message: "refusal part requires non-empty Refusal"}
 		}
-		if len(cp.Refusal) > MaxPartTextBytes {
+		if cp.RefusalLen() > MaxPartTextBytes {
 			return &ValidationError{Field: path.withSuffix(".Refusal").String(), Message: fmt.Sprintf("refusal exceeds %d bytes", MaxPartTextBytes)}
 		}
 	case ContentPartReasoning:
@@ -331,20 +340,30 @@ func (cp ContentPart) validate(path itemFieldPath) error {
 			return err
 		}
 	case ContentPartJSON:
-		if cp.Text == "" {
+		if cp.TextLen() == 0 {
 			return &ValidationError{Field: path.withSuffix(".Text").String(), Message: "json part requires non-empty Text"}
 		}
-		if len(cp.Text) > MaxPartJSONBytes {
+		if cp.TextLen() > MaxPartJSONBytes {
 			return &ValidationError{Field: path.withSuffix(".Text").String(), Message: fmt.Sprintf("json exceeds %d bytes", MaxPartJSONBytes)}
 		}
-		if !json.Valid([]byte(cp.Text)) {
+		valid := false
+		if cp.TextBlob == nil {
+			valid = json.Valid([]byte(cp.Text))
+		} else {
+			var err error
+			valid, err = cp.TextBlob.validJSON("")
+			if err != nil {
+				return &ValidationError{Field: path.withSuffix(".Text").String(), Message: err.Error()}
+			}
+		}
+		if !valid {
 			return &ValidationError{Field: path.withSuffix(".Text").String(), Message: "json part must contain valid JSON text"}
 		}
 	case ContentPartToolResult:
-		if cp.Text == "" {
+		if cp.TextLen() == 0 {
 			return &ValidationError{Field: path.withSuffix(".Text").String(), Message: "tool_result part requires non-empty Text"}
 		}
-		if len(cp.Text) > MaxPartTextBytes {
+		if cp.TextLen() > MaxPartTextBytes {
 			return &ValidationError{Field: path.withSuffix(".Text").String(), Message: fmt.Sprintf("tool_result exceeds %d bytes", MaxPartTextBytes)}
 		}
 	case ContentPartExtension:
@@ -378,13 +397,17 @@ type ToolCallItem struct {
 
 // ToolResultItem represents function output in an item trajectory.
 type ToolResultItem struct {
-	CallID string        `json:"call_id"`
-	Name   string        `json:"name"`
-	Output string        `json:"output,omitempty"`
-	Parts  []ContentPart `json:"parts,omitempty"`
+	CallID string `json:"call_id"`
+	Name   string `json:"name"`
+	Output string `json:"output,omitempty"`
+	// OutputBlob replaces Output on ordinary tool results.
+	OutputBlob *ContentBlob  `json:"-blob-output,omitempty"`
+	Parts      []ContentPart `json:"parts,omitempty"`
 	// CustomOutput carries a string or structured freeform tool result.
-	CustomOutput   json.RawMessage `json:"custom_output,omitempty"`
-	ProviderItemID string          `json:"provider_item_id,omitempty"`
+	CustomOutput json.RawMessage `json:"custom_output,omitempty"`
+	// CustomOutputBlob replaces CustomOutput and stores raw JSON, not decoded text.
+	CustomOutputBlob *ContentBlob `json:"-blob-custom_output,omitempty"`
+	ProviderItemID   string       `json:"provider_item_id,omitempty"`
 }
 
 // ReasoningItem encapsulates reasoning payload within an item.
@@ -484,18 +507,14 @@ var (
 	extensionContentPartSize = int(reflect.TypeFor[ExtensionContentPart]().Size())
 )
 
-// PayloadBytes is a bounded conservative estimate of this item's retained
-// string and byte fields, without JSON marshaling. The estimate includes
-// element backing storage for Content and ToolResult parts and pointed-to
-// struct storage for each non-nil nested pointer.
+// PayloadBytes estimates this item's payload and structural storage without
+// JSON marshaling. Blob-backed fields count their logical bytes once, just as
+// inline fields do. The result saturates at the largest int.
 func (item *Item) PayloadBytes() int {
 	if item == nil {
 		return 0
 	}
 	n := len(item.ID) + len(item.Content)*contentPartSize
-	for i := range item.Content {
-		n += item.Content[i].payloadBytes()
-	}
 	if item.Reference != nil {
 		n += itemReferenceSize + len(item.Reference.ID)
 	}
@@ -503,11 +522,8 @@ func (item *Item) PayloadBytes() int {
 		n += toolCallItemSize + len(item.ToolCall.CallID) + len(item.ToolCall.Name) + len(item.ToolCall.Arguments) + len(item.ToolCall.ProviderItemID)
 	}
 	if item.ToolResult != nil {
-		n += toolResultItemSize + len(item.ToolResult.CallID) + len(item.ToolResult.Name) + len(item.ToolResult.Output) +
-			len(item.ToolResult.Parts)*contentPartSize + len(item.ToolResult.CustomOutput) + len(item.ToolResult.ProviderItemID)
-		for i := range item.ToolResult.Parts {
-			n += item.ToolResult.Parts[i].payloadBytes()
-		}
+		n += toolResultItemSize + len(item.ToolResult.CallID) + len(item.ToolResult.Name) +
+			len(item.ToolResult.Parts)*contentPartSize + len(item.ToolResult.ProviderItemID)
 	}
 	if item.Reasoning != nil {
 		n += reasoningItemSize
@@ -523,12 +539,22 @@ func (item *Item) PayloadBytes() int {
 		n += opaqueExtensionSize + len(item.Extension.Namespace) + len(item.Extension.Type) + len(item.Extension.Implementor) +
 			len(item.Extension.Direction) + len(item.Extension.Data)
 	}
+	for _, cp := range item.Content {
+		n = addPayloadBytes(n, int64(cp.payloadBytes()))
+	}
+	if tr := item.ToolResult; tr != nil {
+		n = addPayloadBytes(n, tr.OutputLen())
+		n = addPayloadBytes(n, tr.CustomOutputLen())
+		for _, cp := range tr.Parts {
+			n = addPayloadBytes(n, int64(cp.payloadBytes()))
+		}
+	}
 	return n
 }
 
 func (cp ContentPart) payloadBytes() int {
-	n := len(cp.Text) + len(cp.ImageRef) + len(cp.ImageMIME) + len(cp.FileRef) + len(cp.FileData) +
-		len(cp.FileMIME) + len(cp.FileName) + len(cp.VideoRef) + len(cp.VideoMIME) + len(cp.Refusal) +
+	n := len(cp.ImageRef) + len(cp.ImageMIME) + len(cp.FileRef) +
+		len(cp.FileMIME) + len(cp.FileName) + len(cp.VideoRef) + len(cp.VideoMIME) +
 		len(cp.Summary) + len(cp.AssistantRef)
 	if cp.Reasoning != nil {
 		n += reasoningPartSize + len(cp.Reasoning.Dialect) + ReasoningPayloadBytes(cp.Reasoning)
@@ -539,7 +565,9 @@ func (cp ContentPart) payloadBytes() int {
 	if cp.Extension != nil {
 		n += extensionContentPartSize + len(cp.Extension.Namespace) + len(cp.Extension.Type) + len(cp.Extension.Implementor) + len(cp.Extension.Data)
 	}
-	return n
+	n = addPayloadBytes(n, cp.TextLen())
+	n = addPayloadBytes(n, cp.FileDataLen())
+	return addPayloadBytes(n, cp.RefusalLen())
 }
 
 func (item Item) validate(path itemFieldPath) error {
@@ -652,19 +680,22 @@ func (item Item) validate(path itemFieldPath) error {
 		if err := validateExactStringFieldAt(path, ".ToolResult.Name", item.ToolResult.Name, MaxToolNameBytes); err != nil {
 			return err
 		}
-		if len(item.ToolResult.CustomOutput) > 0 || item.ToolResult.ProviderItemID != "" {
-			if item.ToolResult.Output != "" || len(item.ToolResult.Parts) > 0 {
+		if field, err := item.ToolResult.checkBlobs(); err != nil {
+			return &ValidationError{Field: path.withSuffix(".ToolResult" + field).String(), Message: err.Error()}
+		}
+		if item.ToolResult.CustomOutputLen() > 0 || item.ToolResult.ProviderItemID != "" {
+			if item.ToolResult.OutputLen() > 0 || len(item.ToolResult.Parts) > 0 {
 				return &ValidationError{Field: path.withSuffix(".ToolResult").String(), Message: "custom tool result conflicts with function result"}
 			}
 			if err := validateCustomToolPart(Part{
 				Kind: PartToolResult, CustomTool: true, ProviderToolItemID: item.ToolResult.ProviderItemID,
-				ToolCallID: item.ToolResult.CallID, Content: item.ToolResult.CustomOutput,
+				ToolCallID: item.ToolResult.CallID, Content: item.ToolResult.CustomOutput, ContentBlob: item.ToolResult.CustomOutputBlob,
 			}); err != nil {
 				return &ValidationError{Field: path.withSuffix(".ToolResult").String(), Message: err.Error()}
 			}
 			break
 		}
-		hasOutput := item.ToolResult.Output != ""
+		hasOutput := item.ToolResult.OutputLen() > 0
 		hasParts := len(item.ToolResult.Parts) > 0
 		if hasOutput && hasParts {
 			return &ValidationError{Field: path.withSuffix(".ToolResult").String(), Message: "tool result must specify output or parts, not both"}
@@ -672,7 +703,7 @@ func (item Item) validate(path itemFieldPath) error {
 		if !hasOutput && !hasParts {
 			return &ValidationError{Field: path.withSuffix(".ToolResult").String(), Message: "tool result must specify output or parts"}
 		}
-		if len(item.ToolResult.Output) > MaxPartTextBytes {
+		if item.ToolResult.OutputLen() > MaxPartTextBytes {
 			return &ValidationError{Field: path.withSuffix(".ToolResult.Output").String(), Message: fmt.Sprintf("output exceeds %d bytes", MaxPartTextBytes)}
 		}
 		if len(item.ToolResult.Parts) > MaxContentPartsPerItem {

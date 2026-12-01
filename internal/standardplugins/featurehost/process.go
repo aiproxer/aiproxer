@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/b2bua"
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 	corestate "github.com/aiproxer/aiproxer/internal/core/state"
 	compactiondetect "github.com/aiproxer/aiproxer/internal/infra/compactiondetect"
 	"github.com/aiproxer/aiproxer/internal/infra/conversationview"
@@ -67,7 +68,7 @@ func NewProcess(ctx context.Context, in ProcessInput) (*Runtime, error) {
 	rollback := func(err error) (*Runtime, error) {
 		var unwindErr error
 		for _, closer := range slices.Backward(r.closers) {
-			if cErr := closer(); cErr != nil {
+			if cErr := safety.Call(safety.BoundaryWorker, "featurehost_rollback_closer", closer); cErr != nil {
 				unwindErr = errors.Join(unwindErr, fmt.Errorf("featurehost: rollback closer: %w", cErr))
 			}
 		}

@@ -52,21 +52,35 @@ func validateCustomToolPart(p Part) error {
 	if strings.TrimSpace(p.ToolCallID) == "" || len(p.ProviderToolItemID) > MaxRefStringBytes {
 		return errors.New("custom tool requires a call ID and a bounded provider item ID")
 	}
-	content := bytes.TrimSpace(p.Content)
 	switch p.Kind {
 	case PartJSON:
 		if strings.TrimSpace(p.ToolName) == "" || len(p.ToolName) > MaxToolNameBytes ||
-			len(content) == 0 || content[0] != '"' || !json.Valid(content) {
+			!validCustomToolJSON(p.Content, `"`) {
 			return errors.New("custom tool invocation requires a name and string input")
 		}
 	case PartToolResult:
-		if len(content) == 0 || (content[0] != '"' && content[0] != '[') || !json.Valid(content) {
+		valid := false
+		if p.ContentBlob == nil {
+			valid = validCustomToolJSON(p.Content, `"[`)
+		} else {
+			var err error
+			valid, err = p.ContentBlob.validJSON(`"[`)
+			if err != nil {
+				return fmt.Errorf("tool result content: %w", err)
+			}
+		}
+		if !valid {
 			return errors.New("custom tool result requires a string or content array")
 		}
 	default:
 		return errors.New("custom tool metadata requires a call or result part")
 	}
 	return nil
+}
+
+func validCustomToolJSON(raw []byte, allowedStarts string) bool {
+	content := bytes.TrimSpace(raw)
+	return len(content) > 0 && strings.IndexByte(allowedStarts, content[0]) >= 0 && json.Valid(content)
 }
 
 func validateCustomToolEvent(ev *Event) error {

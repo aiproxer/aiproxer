@@ -98,7 +98,12 @@ func New(cfg Config) execbackend.Backend {
 		},
 		ResolveEffortSupport: resolveEffortSupport(cfg),
 		ResolveGenerationControlSupport: func(_ context.Context, call aipapi.Call, cand routing.AttemptCandidate) execbackend.GenerationControlSupport {
-			return openaicaps.ResponsesGenerationControlSupport(resolveModel(cand, call), call.Options)
+			model := resolveModel(cand, call)
+			support := openaicaps.ResponsesGenerationControlSupport(model, call.Options)
+			if official && openaicaps.IsGPT62(model) {
+				support.Rejection = openaicaps.GPT62LogprobsRejection(call)
+			}
+			return support
 		},
 		Open: func(ctx context.Context, call aipapi.Call, cand routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
 			if ctx == nil {

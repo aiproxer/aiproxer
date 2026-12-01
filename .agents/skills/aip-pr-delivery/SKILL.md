@@ -37,7 +37,7 @@ Triage is complete when the verdict is supported by current-source evidence and 
 - Start/link the explicit inventory from `docs/agent-closeout.md` before delivery. Include related issue/spec obligations and owned resources then; extend the same inventory as scope grows. Link it with `handoff -task=record -inventory=... -index=...` rather than creating a replacement success file at the end.
 - Include only the smallest blocking repairs needed to deliver those targets, linked to the target and failing gate. Existing fixes on current main take precedence over new repair work.
 - Before materially expanding a repair plan, adding further slices, or continuing repeated remediation that is not converging, explain the blocker and smallest next action and obtain the user's decision. Ordinary waiting for applicable CI is not scope expansion.
-- Finish the authorized delivery phase when its targets and blocking repairs are merged and merged-main verification is complete. Full closeout additionally requires the inventory checker below; report new arrivals without adopting them and clean up only within authorized scope.
+- Finish at the requested delivery phase. For submission, verify publication and any declared run obligations. For merge, verify the merged revision. Full closeout requires the inventory checker below. Report new arrivals and clean up within the authorized scope.
 
 ### Sequence and history
 

@@ -296,12 +296,71 @@ func TestReloadabilityClassify_SecretBearingKeysOnly_ReloadableNoValues(t *testi
 
 func TestReloadabilityClassify_NativeEnrollmentChanges(t *testing.T) {
 	t.Parallel()
+	parse := func(body string) yaml.Node {
+		t.Helper()
+		var doc yaml.Node
+		if err := yaml.Unmarshal([]byte(body), &doc); err != nil {
+			t.Fatal(err)
+		}
+		return *doc.Content[0]
+	}
 	active, candidate := baseConfig(), baseConfig()
-	active.NativeAPIs = yaml.Node{Kind: yaml.ScalarNode, Value: "old"}
-	candidate.NativeAPIs = yaml.Node{Kind: yaml.ScalarNode, Value: "new"}
+	active.NativeAPIs = parse("openai_batch: {enabled: true, data_dir: first, enrollments: {backend: old}}")
+	candidate.NativeAPIs = parse("openai_batch: {enrollments: {backend: new}, data_dir: first, enabled: true}")
 	changes, err := configreload.Classify(active, candidate)
 	if err != nil || len(changes) != 1 || !containsChange(changes, "native_apis", configreload.ChangeReloadable) {
 		t.Fatalf("changes = %v, err = %v; want only native_apis reloadable", changes, err)
+	}
+
+	for _, pair := range [][2]string{
+		{"{}", "openai_batch: {enabled: false, enrollments: {backend: new}}"},
+		{"openai_batch: {enabled: false, enrollments: {backend: old}}", "{}"},
+		{"openai_batch: {}", "openai_batch: {enabled: false, enrollments: {backend: new}}"},
+		{"openai_batch: {poll: {workers: 1, initial: 30s}}", "openai_batch: {poll: {initial: 30s, workers: 1}, enrollments: {backend: new}}"},
+	} {
+		a, c := baseConfig(), baseConfig()
+		a.NativeAPIs, c.NativeAPIs = parse(pair[0]), parse(pair[1])
+		changes, err := configreload.Classify(a, c)
+		if err != nil || len(changes) != 1 || !containsChange(changes, "native_apis", configreload.ChangeReloadable) {
+			t.Fatalf("changes = %v, err = %v; want enrollment reload", changes, err)
+		}
+	}
+	for _, settings := range []string{
+		"openai_batch: {enabled: false, data_dir: first, enrollments: {backend: new}}",
+		"openai_batch: {enabled: true, data_dir: second, enrollments: {backend: new}}",
+		"openai_batch: {enabled: true, data_dir: first, max_items: 10}",
+		"openai_batch: {enabled: true, data_dir: first, max_file_bytes: 10}",
+		"openai_batch: {enabled: true, data_dir: first, max_line_bytes: 10}",
+		"openai_batch: {enabled: true, data_dir: first, poll: {workers: 1}}",
+		"openai_batch: {enabled: true, data_dir: first, unapplied_feature_policy: strict}",
+		"openai_batch: {<<: &batch {enabled: true, data_dir: first}, data_dir: second}",
+		"{}",
+	} {
+		candidate.NativeAPIs = parse(settings)
+		changes, err := configreload.Classify(active, candidate)
+		var restart *configreload.RestartRequiredError
+		if !errors.As(err, &restart) || len(changes) != 0 ||
+			!slices.Equal(restart.RestartRequiredFields, []string{"native_apis.openai_batch"}) {
+			t.Fatalf("changes = %v, err = %v; want bounded process restart field", changes, err)
+		}
+	}
+}
+
+func TestReloadabilityClassify_NativeDrainConfigurationRequiresRestart(t *testing.T) {
+	t.Parallel()
+	for _, raw := range []string{"openai_batch: {}", "openai_batch: {enabled: false}", "openai_batch: null", "future_surface: {private-value: true}"} {
+		var doc yaml.Node
+		if err := yaml.Unmarshal([]byte(raw), &doc); err != nil {
+			t.Fatal(err)
+		}
+		active, candidate := baseConfig(), baseConfig()
+		candidate.NativeAPIs = *doc.Content[0]
+		changes, err := configreload.Classify(active, candidate)
+		var restart *configreload.RestartRequiredError
+		if !errors.As(err, &restart) || len(changes) != 0 ||
+			!slices.Equal(restart.RestartRequiredFields, []string{"native_apis.openai_batch"}) {
+			t.Fatalf("changes = %v, err = %v; want content-free restart field", changes, err)
+		}
 	}
 }
 

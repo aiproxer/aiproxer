@@ -85,7 +85,7 @@ scoped() {
 without_db=(env -u AIP_TEST_POSTGRES_DSN -u AIP_TEST_POSTGRES_ADMIN_DSN -u AIP_REQUIRE_POSTGRES)
 report OMIT hosted 'Hosted orchestration and non-Linux jobs are not reproduced by this command.'
 report OMIT additional-workflows 'Check applicable connector, dependency, node-independence and other specialized workflows separately.'
-run changed "${without_db[@]}" make dev-test-changed "DEV_BASE=$base" DEV_PLAN=0 DEV_OUTPUT=stream "DEV_EVIDENCE=$out/changed.json"
+run changed "${without_db[@]}" make dev-test-changed "DEV_BASE=$base" DEV_PLAN=0 DEV_OUTPUT=summary "DEV_EVIDENCE=$out/changed.json"
 run contracts make dev-contract-check "DEV_BASE=$base" DEV_PLAN=0
 run scope-self-test bash scripts/ci-scope.sh --self-test
 run local-ci-self-test bash scripts/test-local-ci.sh
@@ -125,7 +125,7 @@ if scoped test; then
   fi
   run architecture bash -c 'bash scripts/check-crash-safety.sh && go test -timeout=8m ./internal/archtest'
   run linux-portable go test -timeout=8m ./cmd/aipstd ./pkg/credpool ./pkg/aipapi ./pkg/aipsdk/... ./pkg/streampump
-  run linux-build go build -o "$out/aipstd" ./cmd/aipstd
+  run linux-build go build -o /dev/null ./cmd/aipstd
   run root-suite "${without_db[@]}" bash scripts/ci-root-suite.sh all
   run owner go test -count=1 -tags=precommit -timeout=25m -run '^TestRuntimebundle_NoCompleteOwnerCallbackEscapes$' ./internal/infra/runtimebundle/
   run product make verify-product "PRODUCT_SMOKE_EVIDENCE=$out/product"
@@ -140,8 +140,8 @@ if scoped proto; then run proto bash scripts/proto-check.sh; fi
 if scoped os_sensitive; then report OMIT platform-certification 'Native platform and pinned-source certification require separate evidence.'; fi
 if scoped test_cost; then report OMIT test-cost 'Run the dedicated test-cost workflow checks separately.'; fi
 
-run oss-build go run ./tools/ossexport -rev "$head" -out "$out/aiproxer.tar" -extract-dir "$out/oss-export"
-run oss-suite "${without_db[@]}" bash scripts/ci-oss-suite.sh all "$out/oss-export"
+run oss-build go run ./tools/ossexport -rev "$head" -out "$out/tmp/aiproxer.tar" -extract-dir "$out/tmp/oss-export"
+run oss-suite "${without_db[@]}" bash scripts/ci-oss-suite.sh all "$out/tmp/oss-export"
 case "$compliance" in
   true) run openresponses-official make test-openresponses-compliance ;;
   false) report SKIP openresponses-official 'Outside compliance scope.' ;;
