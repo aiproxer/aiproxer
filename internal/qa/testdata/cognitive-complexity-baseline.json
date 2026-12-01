@@ -9,7 +9,7 @@
     {
       "path": "internal/core/jsonshape/scanner.go",
       "function": "(*Scanner).Feed",
-      "cognitive_complexity": 771
+      "cognitive_complexity": 671
     },
     {
       "path": "internal/core/routeoverride/storecontract/contract.go",
@@ -19,17 +19,17 @@
     {
       "path": "internal/core/runtime/attempt_session.go",
       "function": "(*attemptSession).TerminalizeAttempt",
-      "cognitive_complexity": 312
+      "cognitive_complexity": 269
+    },
+    {
+      "path": "internal/core/runtime/executor_open_attempt.go",
+      "function": "(*Executor).openAttemptTx",
+      "cognitive_complexity": 202
     },
     {
       "path": "internal/core/runtime/executor_recv_loop.go",
       "function": "(*retryRecvStream).Recv",
       "cognitive_complexity": 667
-    },
-    {
-      "path": "internal/core/runtime/parallel_race.go",
-      "function": "(*Executor).tryOpenParallelGroup",
-      "cognitive_complexity": 223
     },
     {
       "path": "internal/featureplanegen/plane_extractor.go",
@@ -44,17 +44,17 @@
     {
       "path": "internal/plugins/frontends/openailegacy/profile.go",
       "function": "(*Profile).CompileProof",
-      "cognitive_complexity": 466
+      "cognitive_complexity": 464
     },
     {
       "path": "internal/plugins/frontends/openairesponses/profile.go",
       "function": "(*Profile).CompileProof",
-      "cognitive_complexity": 451
+      "cognitive_complexity": 435
     },
     {
       "path": "internal/plugins/frontends/openresponses/profile.go",
       "function": "(*Profile).CompileProof",
-      "cognitive_complexity": 542
+      "cognitive_complexity": 535
     }
   ]
 }
