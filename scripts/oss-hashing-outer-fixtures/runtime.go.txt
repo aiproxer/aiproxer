@@ -1,0 +1,83 @@
+package runtime
+
+import (
+ "context"
+ "fmt"
+ "testing"
+ "github.com/aiproxer/aiproxer/internal/core/routing"
+ "github.com/aiproxer/aiproxer/internal/core/metering/checkpoint"
+ accountingapp "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/app"
+ accountingpreflight "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/preflight"
+ "github.com/aiproxer/aiproxer/pkg/aipapi"
+)
+
+var outerAttemptCases = []string{"LegacyInline1MiB", "LegacyVerifiedSpill1MiB", "LegacyFallback1MiB", "LegacySchemaAggregate1MiB"}
+
+func outerAttemptFixture(t testing.TB, name string) aipapi.Call {
+ if name!="LegacySchemaAggregate1MiB" {return outerFixture(t,name)}
+ // One MiB aggregate, sixteen individually valid 64KiB schemas.
+ c:=outerFixture(t,"LegacySchema64KiB")
+ template:=c.Tools[0]; c.Tools=nil
+ if len(template.Parameters)!=64<<10 {t.Fatalf("schema fixture size=%d, want 65536",len(template.Parameters))}
+ for i:=range 16 {
+  tool:=template
+  tool.Name=fmt.Sprintf("sample_tool_%02d",i)
+  tool.Parameters=append([]byte(nil),template.Parameters...)
+  tool.Parameters[len(tool.Parameters)/2]='A'+byte(i)
+  c.Tools=append(c.Tools,tool)
+ }
+ total:=0
+ for _,tool:=range c.Tools {total+=len(tool.Parameters)}
+ if total!=1<<20 {t.Fatalf("aggregate schema size=%d, want 1048576",total)}
+ return c
+}
+
+// One independent in-memory attempt, including fixture executor/store construction
+// and ready disposal. Exposed uses the actual preflight callback and recheck.
+func outerAttempt(t testing.TB, call aipapi.Call, exposed bool) {
+ e,_,backend,leg:=newAuthorityRuntimeTestExecutorWithStore(t,nil)
+ req:=authorityOpenRequest(t,leg,&attemptBudget{max:1})
+ req.reqFacts.metering=&checkpoint.RequestHolder{}
+ req.reqFacts.baseline.Messages=call.Messages
+ req.reqFacts.baseline.Tools=call.Tools
+ req.reqFacts.baseline.Options.MaxOutputTokens=new(100)
+ be:=e.Backends["backend-1"]
+ be.Caps=aipapi.NewBackendCaps(aipapi.CapabilityStreaming,aipapi.CapabilityTools)
+ e.Backends["backend-1"]=be
+ if len(call.Tools)>0 {
+  backend.openFn=func(_ context.Context, got aipapi.Call, _ routing.AttemptCandidate)(aipapi.ManagedEventStream,error){
+   if len(got.Tools)!=len(call.Tools) {return nil,fmt.Errorf("synthetic tool count changed before open")}
+   for i,tool:=range got.Tools {
+    if tool.Name!=call.Tools[i].Name || string(tool.Parameters)!=string(call.Tools[i].Parameters) {return nil,fmt.Errorf("synthetic schema changed before open")}
+   }
+   return aipapi.NewFixedEventStream([]aipapi.Event{{Kind:aipapi.EventResponseFinished}}),nil
+  }
+ }
+ var counted int
+ if exposed {
+  e.Preflight=accountingpreflight.NewChecker(authorityAdmissionCountFunc(func(_ context.Context,_ accountingapp.CountCallInput)(accountingapp.CountResult,error){counted++;return accountingapp.CountResult{InputTokens:10},nil}),accountingpreflight.Config{Enabled:true, Mode:accountingpreflight.ModeAdvisory})
+ }
+ out,err:=e.evaluateAndOpenCandidate(t.Context(),req,candidatePlan{cand:authorityCandidate()})
+ if err!=nil || backend.openCalls.Load()!=1 || out.ready==nil { t.Fatalf("attempt open=%d err=%v",backend.openCalls.Load(),err) }
+ out.ready.Dispose(t.Context(),nil)
+ if exposed && counted==0 {t.Fatal("preflight callback not exercised")}
+}
+func BenchmarkOuterAttempt(b *testing.B) {
+ for _,name:=range outerAttemptCases {
+  for _,exposed:=range []bool{false,true} {
+   prefix:="Owned/"; if exposed {prefix="Exposed/"}
+   b.Run(prefix+name,func(b *testing.B){
+    call:=outerAttemptFixture(b,name)
+    b.ReportAllocs()
+    for b.Loop(){outerAttempt(b,call,exposed)}
+   })
+  }
+ }
+}
+func TestOuterAttemptMeasurementContracts(t *testing.T) {
+ for _,name:=range outerAttemptCases {t.Run(name,func(t *testing.T){
+  call:=outerAttemptFixture(t,name)
+  outerAttempt(t,call,false)
+  outerAttempt(t,call,true)
+ })}
+}

@@ -1,0 +1,12 @@
+{
+  "internal/core/metering/checkpoint/widening.go": "f1ad7463cdb2c87775b3dc7720b3382a6174aae94b38968a9d8785c19cfcd356",
+  "internal/canonicaljson/stable_json.go": "5c1e53c0c760f940ab93da5999e13bc562b23b73a316db81861cadbb164f1068",
+  "internal/blobread/digest.go": "8b7fa3db57988f5288f54eb5abce71bb87f07526f5ff066cc65caecd54394961",
+  "internal/core/runtime/authority_test_helpers_test.go": "5eec5a54a88781b4b78aff3421b9b77c0e2d5ceda77754653d03f694310ce637",
+  "internal/core/diag/stable.go": "2233441301b6a864f3b33c069826994dd0002d379eddec1fe2d488966fd59913",
+  "internal/canonicaljson/stable_shape.go": "22a559f366733592157e631266fec65de5d412346b4aefc5757f2500f0b50866",
+  "internal/blobread/read.go": "cf46ff4293dbfd9721cc0caefd20cbb049cbcab3d3918673256973b3f5ceaa66",
+  "internal/core/runtime/executor_open_attempt.go": "d9a139f4a282c38e837125b156a8efa64d06c0fdf5d83c33f8e66bb8bc24e135",
+  "internal/core/metering/checkpoint/widening_v2_test.go": "eabe346b36859e11afcdde444d5f5964da59e2d03f7cb101e8e6aa4c1211d378",
+  "internal/core/metering/checkpoint/widening_stream_test.go": "65da331ea56cddfee087b0f59e7fa5b3fd76cad6da5caeec2930b8f58a87f6ea"
+}

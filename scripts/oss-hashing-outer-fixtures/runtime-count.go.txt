@@ -1,0 +1,20 @@
+package runtime
+import (
+ "encoding/json"
+ "fmt"
+ "testing"
+ "github.com/aiproxer/aiproxer/internal/blobread"
+)
+func TestOuterMeasurementCounts(t *testing.T){
+ for _,name:=range outerAttemptCases {t.Run(name,func(t *testing.T){
+  call:=outerAttemptFixture(t,name)
+  for _, exposed:=range []bool{false,true} {
+   blobread.OuterMeasureReset(); outerAttempt(t,call,exposed)
+   m:=blobread.OuterMeasureSnapshot(); p,err:=json.Marshal(m); if err!=nil {t.Fatal(err)}
+   prefix:="Owned"; want:=int64(1); if exposed {prefix="Exposed";want=2}
+   if m.BillableNew!=want || m.BillableSum!=want {t.Fatalf("unexpected attempt outer count %d want %d",m.BillableNew,want)}
+   if name=="LegacySchemaAggregate1MiB" && m.BillableBytes<want*(1<<20) {t.Fatalf("aggregate schema absent from outer preimage: %d",m.BillableBytes)}
+   fmt.Printf("OUTERCOUNT BenchmarkOuterAttempt/%s/%s %s\n",prefix,name,p)
+  }
+ })}
+}

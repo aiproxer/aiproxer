@@ -1,0 +1,82 @@
+package PACKAGE
+
+import (
+  "crypto/sha256"
+  "encoding/json"
+  "errors"
+  "io"
+  "strings"
+  "testing"
+
+  "github.com/aiproxer/aiproxer/internal/core/spill"
+  "github.com/aiproxer/aiproxer/pkg/aipapi"
+)
+
+var outerCases = []string{
+ "LegacyInline1MiB", "OrderedInline1MiB", "LegacyVerifiedSpill1MiB", "OrderedVerifiedSpill1MiB",
+ "LegacyFallback1MiB", "OrderedFallback1MiB",
+ "OrderedStructured4KiB", "OrderedStructured64KiB", "OrderedStructured1MiB",
+ "LegacySchema4KiB", "LegacySchema64KiB", "LegacySchema1MiB",
+}
+
+func outerPayload(n int) string {
+ const unit = "Synthetic content: alpha beta gamma delta.\n"
+ return strings.Repeat(unit, (n+len(unit)-1)/len(unit))[:n]
+}
+
+type outerSource struct { text string; fail bool }
+func (s outerSource) Len() int64 { return int64(len(s.text)) }
+func (s outerSource) SHA256() [32]byte { return sha256.Sum256([]byte("untrusted metadata")) }
+func (s outerSource) Open() (io.ReadCloser, error) {
+ if s.fail { return io.NopCloser(outerErrorReader{}), nil }
+ return io.NopCloser(strings.NewReader(s.text)), nil
+}
+type outerErrorReader struct{}
+func (outerErrorReader) Read([]byte) (int,error) { return 0, errors.New("synthetic read failure") }
+
+func outerBlob(t testing.TB, s aipapi.BlobSource) *aipapi.ContentBlob {
+ t.Helper()
+ b, err := aipapi.NewContentBlob(s)
+ if err != nil { t.Fatal(err) }
+ return b
+}
+func outerSpill(t testing.TB, text string) *aipapi.ContentBlob {
+ t.Helper()
+ s := spill.NewSession(spill.NewLedger(), nil)
+ t.Cleanup(func(){ s.Close() })
+ src, err := s.Store(strings.NewReader(text), int64(len(text)))
+ if err != nil || src == nil { t.Fatalf("store failed: %v", err) }
+ return outerBlob(t, src)
+}
+func outerText(ordered bool, text string, blob *aipapi.ContentBlob) aipapi.Call {
+ if ordered { return aipapi.Call{Items: []aipapi.Item{{Kind:aipapi.ItemKindMessage, Role:aipapi.RoleUser, Content:[]aipapi.ContentPart{{Kind:aipapi.ContentPartText, Text:text, TextBlob:blob}}}}} }
+ return aipapi.Call{Messages:[]aipapi.Message{{Role:aipapi.RoleUser, Parts:[]aipapi.Part{{Kind:aipapi.PartText, Text:text, TextBlob:blob}}}}}
+}
+func outerFixture(t testing.TB, name string) aipapi.Call {
+ t.Helper()
+ size := 1<<20
+ switch name {
+ case "OrderedStructured4KiB", "LegacySchema4KiB": size=4<<10
+ case "OrderedStructured64KiB", "LegacySchema64KiB": size=64<<10
+ }
+ switch {
+ case strings.Contains(name,"Structured"):
+  // JSON array, exact logical raw length; no whitespace padding, ASCII token.
+  raw := `["` + strings.Repeat("a",size-4) + `"]`
+  return aipapi.Call{Items:[]aipapi.Item{{Kind:aipapi.ItemKindToolResult, ToolResult:&aipapi.ToolResultItem{CustomOutput:json.RawMessage(raw)}}}}
+ case strings.Contains(name,"Schema"):
+  // Valid schema with a single synthetic description of the requested raw length.
+  const prefix=`{"type":"object","properties":{"x":{"type":"string","description":"`
+  const suffix=`"}}}`
+  raw:=prefix+strings.Repeat("a",size-len(prefix)-len(suffix))+suffix
+  c:=outerText(false,"sample",nil)
+  c.Tools=[]aipapi.ToolDef{{Name:"sample_tool", Parameters:json.RawMessage(raw)}}
+  return c
+ default:
+  text:=outerPayload(size)
+  ordered:=strings.HasPrefix(name,"Ordered")
+  if strings.Contains(name,"VerifiedSpill") { return outerText(ordered,"",outerSpill(t,text)) }
+  if strings.Contains(name,"Fallback") { return outerText(ordered,"",outerBlob(t,outerSource{text:text})) }
+  return outerText(ordered,text,nil)
+ }
+}
