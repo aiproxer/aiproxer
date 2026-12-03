@@ -57,9 +57,10 @@ class MeasurementError(Exception):
 def require_sha_ni(cpuinfo):
     flags = [line.partition(":")[2].split() for line in cpuinfo.splitlines()
              if line.partition(":")[0].strip() == "flags"]
+    required = {"sha_ni", "avx", "sse4_1", "ssse3"}
     if (platform.system() != "Linux" or platform.machine() != "x86_64" or
-            not flags or any("sha_ni" not in cpu for cpu in flags)):
-        raise MeasurementError("Linux amd64 SHA-NI is required.")
+            not flags or any(not required.issubset(cpu) for cpu in flags)):
+        raise MeasurementError("Linux amd64 SHA-NI and Go SIMD prerequisites are required.")
 
 
 def sanitize(alias, cases, raw):

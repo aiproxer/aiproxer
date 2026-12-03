@@ -22,8 +22,13 @@ class MeasurementTests(unittest.TestCase):
     def test_cpu_gate(self):
         with patch.object(measure.platform, "system", return_value="Linux"), \
              patch.object(measure.platform, "machine", return_value="x86_64"):
-            measure.require_sha_ni("flags : sse2 sha_ni avx\nflags : sha_ni\n")
-            for cpuinfo in ("flags : sha_ni_fake\n", "", "flags : sha_ni\nflags : sse2\n"):
+            features = ("sha_ni", "avx", "sse4_1", "ssse3")
+            complete = "flags : " + " ".join(features) + "\n"
+            measure.require_sha_ni(complete + complete)
+            missing_features = tuple("flags : " + " ".join(f for f in features if f != missing) + "\n"
+                                     for missing in features)
+            for cpuinfo in ("flags : sha_ni_fake\n", "", complete + "flags : sse2\n",
+                            *missing_features):
                 with self.assertRaises(measure.MeasurementError):
                     measure.require_sha_ni(cpuinfo)
         with patch.object(measure.platform, "machine", return_value="aarch64"):
