@@ -1,0 +1,76 @@
+package canonicaljson_test
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"hash/maphash"
+	"testing"
+
+	"github.com/aiproxer/aiproxer/internal/canonicaljson"
+	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/cespare/xxhash/v2"
+	"golang.org/x/crypto/blake2b"
+)
+
+func benchCall2410(total int) aipapi.Call {
+	const n = 200
+	per := total / n
+	unit := []byte("The quick brown fox jumps over the lazy dog; func main() { fmt.Println(42) }\n")
+	buf := make([]byte, 0, per)
+	for len(buf) < per {
+		buf = append(buf, unit...)
+	}
+	text := string(buf[:per])
+	msgs := make([]aipapi.Message, 0, n)
+	for i := range n {
+		role := aipapi.RoleUser
+		if i%2 == 1 {
+			role = aipapi.RoleAssistant
+		}
+		msgs = append(msgs, aipapi.Message{Role: role, Parts: []aipapi.Part{aipapi.TextPart(text)}})
+	}
+	return aipapi.Call{
+		Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("You are a coding agent.")}}},
+		Messages:     msgs,
+	}
+}
+
+var sizes2410 = []struct {
+	name string
+	n    int
+}{{"64KiB", 64 << 10}, {"1MiB", 1 << 20}}
+
+func BenchmarkBaseline2410_SumCall(b *testing.B) {
+	for _, s := range sizes2410 {
+		call := benchCall2410(s.n)
+		b.Run(s.name, func(b *testing.B) {
+			b.SetBytes(int64(s.n))
+			for b.Loop() {
+				if _, ok := canonicaljson.SumCall(&call, false); !ok { b.Fatal("cannot sum canonical call") }
+			}
+		})
+	}
+}
+
+func BenchmarkBaseline2410_Algo(b *testing.B) {
+	key := make([]byte, 32)
+	seed := maphash.MakeSeed()
+	for _, n := range []int{256, 4 << 10, 1 << 20} {
+		data := make([]byte, n)
+		name := map[int]string{256: "256B", 4 << 10: "4KiB", 1 << 20: "1MiB"}[n]
+		run := func(alg string, f func()) {
+			b.Run(alg+"/"+name, func(b *testing.B) {
+				b.SetBytes(int64(n))
+				for b.Loop() {
+					f()
+				}
+			})
+		}
+		run("sha256", func() { sha256.Sum256(data) })
+		run("hmac-sha256", func() { m := hmac.New(sha256.New, key); m.Write(data); m.Sum(nil) })
+		run("blake2b256", func() { blake2b.Sum256(data) })
+		run("blake2b256-keyed", func() { h, _ := blake2b.New256(key); h.Write(data); h.Sum(nil) })
+		run("xxhash64", func() { xxhash.Sum64(data) })
+		run("maphash", func() { maphash.Bytes(seed, data) })
+	}
+}

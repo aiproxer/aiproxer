@@ -1,0 +1,48 @@
+package compactionfacts_test
+
+import (
+	"testing"
+
+	"github.com/aiproxer/aiproxer/internal/compactionfacts"
+	"github.com/aiproxer/aiproxer/pkg/aipapi"
+)
+
+func benchCall2410(total int) aipapi.Call {
+	const n = 200
+	per := total / n
+	unit := []byte("The quick brown fox jumps over the lazy dog; func main() { fmt.Println(42) }\n")
+	buf := make([]byte, 0, per)
+	for len(buf) < per {
+		buf = append(buf, unit...)
+	}
+	text := string(buf[:per])
+	msgs := make([]aipapi.Message, 0, n)
+	for i := range n {
+		role := aipapi.RoleUser
+		if i%2 == 1 {
+			role = aipapi.RoleAssistant
+		}
+		msgs = append(msgs, aipapi.Message{Role: role, Parts: []aipapi.Part{aipapi.TextPart(text)}})
+	}
+	return aipapi.Call{
+		Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("You are a coding agent.")}}},
+		Messages:     msgs,
+	}
+}
+
+var sizes2410 = []struct {
+	name string
+	n    int
+}{{"64KiB", 64 << 10}, {"1MiB", 1 << 20}}
+
+func BenchmarkBaseline2410_ReadFactsFromCall(b *testing.B) {
+	for _, s := range sizes2410 {
+		call := benchCall2410(s.n)
+		b.Run(s.name, func(b *testing.B) {
+			b.SetBytes(int64(s.n))
+			for b.Loop() {
+				_, _ = compactionfacts.ReadFactsFromCall(call)
+			}
+		})
+	}
+}
