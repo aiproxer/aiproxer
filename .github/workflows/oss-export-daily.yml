@@ -4,6 +4,15 @@ on:
   schedule:
     - cron: '23 3 * * *'
   workflow_dispatch:
+    inputs:
+      measure_hashing:
+        description: Measure the hashing suite on a SHA-NI runner
+        type: boolean
+        default: false
+      source_revision:
+        description: Optional full revision pin (must match Enterprise main)
+        type: string
+        required: false
 
 permissions:
   actions: read
@@ -17,7 +26,7 @@ jobs:
     name: Verify export of Enterprise main
     if: github.repository == 'aiproxer/aiproxer' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: ${{ inputs.measure_hashing && 60 || 30 }}
     environment: oss-export-source
     steps:
       - name: Check for a new merged Enterprise revision
@@ -25,6 +34,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           ENTERPRISE_READ_TOKEN: ${{ secrets.OSS_EXPORT_ENTERPRISE_READ_TOKEN }}
+          MEASURE_HASHING: ${{ inputs.measure_hashing }}
+          SOURCE_REVISION: ${{ inputs.source_revision }}
         run: |
           set -euo pipefail
           : "${ENTERPRISE_READ_TOKEN:?Configure the repository-scoped Enterprise read token}"
@@ -43,12 +54,19 @@ jobs:
           read -r revision branch <<< "$ref"
           [[ "$revision" =~ ^[0-9a-f]{40}$ && "$branch" == refs/heads/main ]]
 
+          if [[ -n "$SOURCE_REVISION" ]] &&
+            [[ ! "$SOURCE_REVISION" =~ ^[0-9a-fA-F]{40}$ || "${SOURCE_REVISION,,}" != "$revision" ]]; then
+            echo '::error::Source revision pin does not match Enterprise main.'
+            exit 1
+          fi
           digest=$(printf '%s' "$revision" | sha256sum | cut -d ' ' -f 1)
           key="daily-oss-export-v1-$digest"
-          caches=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/caches" -f key="$key" -f ref="$GITHUB_REF")
-          if jq -e --arg key "$key" 'any(.actions_caches[]; .key == $key)' <<< "$caches" > /dev/null; then
-            echo 'Enterprise main already has a successful export.' >> "$GITHUB_STEP_SUMMARY"
-            exit 0
+          if [[ "$MEASURE_HASHING" != true ]]; then
+            caches=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/caches" -f key="$key" -f ref="$GITHUB_REF")
+            if jq -e --arg key "$key" 'any(.actions_caches[]; .key == $key)' <<< "$caches" > /dev/null; then
+              echo 'Enterprise main already has a successful export.' >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
           fi
 
           source="$RUNNER_TEMP/export-source"
@@ -58,7 +76,7 @@ jobs:
             exit 1
           fi
           [[ "$(git -C "$source" rev-parse FETCH_HEAD)" == "$revision" ]]
-          printf 'cache_key=%s\n' "$key" >> "$GITHUB_OUTPUT"
+          printf 'cache_key=%s\nsource_digest=%s\n' "$key" "$digest" >> "$GITHUB_OUTPUT"
 
       - name: Check out the public exporter
         if: steps.source.outputs.cache_key != ''
@@ -67,31 +85,67 @@ jobs:
           persist-credentials: false
 
       - name: Set up Go
-        if: steps.source.outputs.cache_key != ''
+        if: steps.source.outputs.cache_key != '' && !inputs.measure_hashing
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
           cache: false
 
+      - name: Set up measurement Go
+        if: steps.source.outputs.cache_key != '' && inputs.measure_hashing
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: '1.26.11'
+          cache: false
+
       - name: Build and vet the deterministic export
         if: steps.source.outputs.cache_key != ''
+        env:
+          MEASURE_HASHING: ${{ inputs.measure_hashing }}
+          SOURCE_DIGEST: ${{ steps.source.outputs.source_digest }}
         run: |
           set -euo pipefail
           umask 077
           scratch=$(mktemp -d "$RUNNER_TEMP/export-build.XXXXXX")
           trap 'rm -rf -- "$scratch" "$RUNNER_TEMP/export-source"' EXIT
+          export_args=()
+          if [[ "$MEASURE_HASHING" == true ]]; then
+            export_args=(-extract-dir "$scratch/tree")
+          fi
           if ! go run ./tools/ossexport \
             -repo "$RUNNER_TEMP/export-source" \
             -rev FETCH_HEAD \
-            -out "$scratch/aiproxer.tar" >"$scratch/export.log" 2>&1; then
+            -out "$scratch/aiproxer.tar" "${export_args[@]}" >"$scratch/export.log" 2>&1; then
             echo '::error::OSS export failed. Reproduce on the selected Enterprise revision in a private workspace.'
             exit 1
           fi
-          printf 'passed\n' > "$RUNNER_TEMP/oss-export-passed"
+          rm -rf -- "$RUNNER_TEMP/export-source"
           echo 'Built and vetted the OSS export of Enterprise main.' >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$MEASURE_HASHING" == true ]]; then
+            python3 scripts/oss_hashing_measurement.py \
+              --tree "$scratch/tree" --archive "$scratch/aiproxer.tar" \
+              --scratch "$scratch" --source-digest "$SOURCE_DIGEST" \
+              --output "$RUNNER_TEMP/oss-hashing-measurement.json"
+            echo 'Collected all SHA-NI benchmark samples.' >> "$GITHUB_STEP_SUMMARY"
+          else
+            printf 'passed\n' > "$RUNNER_TEMP/oss-export-passed"
+          fi
+
+      - name: Remove private source and scratch
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/export-source" "$RUNNER_TEMP"/export-build.*
+
+      - name: Upload sanitized hashing measurements
+        if: steps.source.outputs.cache_key != '' && inputs.measure_hashing
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: oss-hashing-measurement
+          path: ${{ runner.temp }}/oss-hashing-measurement.json
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Record the successful revision
-        if: steps.source.outputs.cache_key != ''
+        if: steps.source.outputs.cache_key != '' && !inputs.measure_hashing
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/oss-export-passed
