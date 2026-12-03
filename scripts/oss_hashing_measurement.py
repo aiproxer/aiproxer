@@ -95,8 +95,13 @@ def run(args, cwd, env, log):
         raise MeasurementError("Measurement command failed.")
 
 
-def measure(tree, archive, scratch, source_digest, output):
-    require_sha_ni(Path("/proc/cpuinfo").read_text())
+def measure(tree, archive, scratch, source_digest, output, suite="request-path", hardware="sha-ni", prepare_only=False):
+    if suite not in ("request-path", "outer-sha2"):
+        raise MeasurementError("Unknown hashing suite.")
+    if suite == "request-path":
+        if hardware != "sha-ni" or prepare_only:
+            raise MeasurementError("Unsupported request-path controls.")
+        require_sha_ni(Path("/proc/cpuinfo").read_text())
     if not re.fullmatch(r"[0-9a-f]{64}", source_digest):
         raise MeasurementError("Invalid source identity.")
     env = os.environ.copy()
@@ -105,10 +110,17 @@ def measure(tree, archive, scratch, source_digest, output):
     env.update(CGO_ENABLED="0", GOOS="linux", GOARCH="amd64", GOAMD64="v1",
                GOMAXPROCS="2", GOGC="100", GOMEMLIMIT="off", GOTOOLCHAIN="local",
                GOENV="off", GOFLAGS="", GOWORK="off")
+    if suite == "outer-sha2":
+        env.pop("GOFIPS140", None)
     version = scratch / "version.log"
     run(["go", "version"], tree, env, version)
     if version.read_text().strip() != "go version go1.26.11 linux/amd64":
         raise MeasurementError("Go 1.26.11 linux/amd64 is required.")
+    if suite == "outer-sha2":
+        from oss_hashing_outer_measurement import measure_outer
+        measure_outer(tree, archive, scratch, source_digest, output, env, run,
+                      lane=hardware, prepare_only=prepare_only)
+        return
     replacements = {}
     for alias, package, extra, _ in SUITE:
         if extra:
@@ -152,12 +164,22 @@ def main():
     parser.add_argument("--scratch", required=True, type=Path)
     parser.add_argument("--source-digest", required=True)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--suite", choices=("request-path", "outer-sha2"), default="request-path")
+    parser.add_argument("--hardware", choices=("sha-ni", "non-sha-ni"), default="sha-ni")
+    parser.add_argument("--prepare-only", action="store_true", help="Run outer gates without paired timings or artifact.")
     args = parser.parse_args()
     try:
         measure(args.tree.resolve(), args.archive.resolve(), args.scratch.resolve(),
-                args.source_digest, args.output.resolve())
-    except (MeasurementError, OSError, ValueError):
+                args.source_digest, args.output.resolve(), suite=args.suite,
+                hardware=args.hardware, prepare_only=args.prepare_only)
+    except Exception:
         # Raw subprocess output and paths stay in scratch, never in the public log.
+        if args.suite == "outer-sha2":
+            import traceback
+            try:
+                (args.scratch / "outer-error.log").write_text(traceback.format_exc())
+            except OSError:
+                pass
         parser.exit(1, "Hashing measurement failed. Check SHA-NI, toolchain and suite in a private workspace.\n")
 
 

@@ -1,0 +1,36 @@
+
+// Counter-only instrumentation, never linked into timing binaries.
+type OuterMeasureCounts struct {
+ BillableNew, BillableWrite, BillableBytes, BillableSum int64
+ OrderedNew, OrderedWrite, OrderedBytes, OrderedSum int64
+ LeafHashes, LeafBytes, LeafBlobOpens, LeafBlobReads, LeafBlobReadBytes, VerifiedReuses int64
+}
+var outerMeasureMu sync.Mutex
+var outerMeasureCounts OuterMeasureCounts
+func OuterMeasureReset() { outerMeasureMu.Lock(); defer outerMeasureMu.Unlock(); outerMeasureCounts=OuterMeasureCounts{} }
+func OuterMeasureSnapshot() OuterMeasureCounts {outerMeasureMu.Lock(); defer outerMeasureMu.Unlock(); return outerMeasureCounts}
+func outerMeasureAdd(fn func(*OuterMeasureCounts)) {outerMeasureMu.Lock(); defer outerMeasureMu.Unlock(); fn(&outerMeasureCounts)}
+type outerMeasureHash struct { hash.Hash; ordered bool }
+func OuterMeasureHash(h hash.Hash, ordered bool) hash.Hash {
+ outerMeasureAdd(func(c *OuterMeasureCounts){if ordered {c.OrderedNew++} else {c.BillableNew++}})
+ return outerMeasureHash{Hash:h,ordered:ordered}
+}
+func (h outerMeasureHash) Write(p []byte)(int,error){
+ n,err:=h.Hash.Write(p)
+ outerMeasureAdd(func(c *OuterMeasureCounts){if h.ordered {c.OrderedWrite++; c.OrderedBytes+=int64(n)}else{c.BillableWrite++; c.BillableBytes+=int64(n)}})
+ return n,err
+}
+func (h outerMeasureHash) Sum(p []byte) []byte {
+ outerMeasureAdd(func(c *OuterMeasureCounts){if h.ordered{c.OrderedSum++}else{c.BillableSum++}})
+ return h.Hash.Sum(p)
+}
+func OuterMeasureLeaf(p []byte) [32]byte {
+ outerMeasureAdd(func(c *OuterMeasureCounts){c.LeafHashes++;c.LeafBytes+=int64(len(p))})
+ return sha256.Sum256(p)
+}
+type outerMeasureReader struct { io.Reader }
+func (r outerMeasureReader) Read(p []byte)(int,error){
+ n,err:=r.Reader.Read(p)
+ outerMeasureAdd(func(c *OuterMeasureCounts){c.LeafBlobReads++;c.LeafBlobReadBytes+=int64(n)})
+ return n,err
+}

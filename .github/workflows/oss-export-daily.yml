@@ -9,6 +9,13 @@ on:
         description: Measure the hashing suite on a SHA-NI runner
         type: boolean
         default: false
+      hashing_suite:
+        description: Optional suite when measure_hashing is enabled
+        type: choice
+        options:
+          - request-path
+          - outer-sha2
+        default: request-path
       source_revision:
         description: Optional full revision pin (must match Enterprise main)
         type: string
@@ -102,6 +109,7 @@ jobs:
         if: steps.source.outputs.cache_key != ''
         env:
           MEASURE_HASHING: ${{ inputs.measure_hashing }}
+          HASHING_SUITE: ${{ inputs.hashing_suite || 'request-path' }}
           SOURCE_DIGEST: ${{ steps.source.outputs.source_digest }}
         run: |
           set -euo pipefail
@@ -125,7 +133,7 @@ jobs:
             python3 scripts/oss_hashing_measurement.py \
               --tree "$scratch/tree" --archive "$scratch/aiproxer.tar" \
               --scratch "$scratch" --source-digest "$SOURCE_DIGEST" \
-              --output "$RUNNER_TEMP/oss-hashing-measurement.json"
+              --suite "$HASHING_SUITE" --hardware sha-ni --output "$RUNNER_TEMP/oss-hashing-measurement.json"
             echo 'Collected all SHA-NI benchmark samples.' >> "$GITHUB_STEP_SUMMARY"
           else
             printf 'passed\n' > "$RUNNER_TEMP/oss-export-passed"
