@@ -53,7 +53,13 @@ func TestProtocolPairTools(t *testing.T) {
 						}
 						require.Equal(t, expectedID, callID)
 					}
-					assertPairToolRequest(t, backend.name, pairRequestBody(t, requests[0]), pairRequestBody(t, requests[1]), callID)
+					initial := pairRequestBody(t, requests[0])
+					fromMessages := frontend.name == "anthropic"
+					if fromMessages && backend.name == "chat" {
+						declaration := pairObject(t, pairOnlyObject(t, initial["tools"])["function"])
+						require.Equal(t, false, declaration["strict"])
+					}
+					assertPairToolRequest(t, backend.name, initial, pairRequestBody(t, requests[1]), callID, fromMessages)
 				})
 			}
 		})
@@ -157,6 +163,12 @@ func pairToolProperties() map[string]any {
 	return map[string]any{"city": map[string]any{"type": "string"}}
 }
 
+func pairAnthropicToolProperties() map[string]any {
+	properties := pairToolProperties()
+	properties["allow_large"] = map[string]any{"type": "boolean"}
+	return properties
+}
+
 func pairToolSchema() map[string]any {
 	return map[string]any{"type": "object", "properties": pairToolProperties(), "required": []string{"city"}}
 }
@@ -224,7 +236,7 @@ func pairAnthropicToolRoundTrip(t *testing.T, stack dogfoodHarness) string {
 	params := pairAnthropicParams(pairOptions{})
 	params.Messages = []anthropic.MessageParam{anthropic.NewUserMessage(anthropic.NewTextBlock(pairToolPrompt))}
 	params.Tools = []anthropic.ToolUnionParam{{OfTool: &anthropic.ToolParam{
-		Name: pairToolName, InputSchema: anthropic.ToolInputSchemaParam{Properties: pairToolProperties(), Required: []string{"city"}},
+		Name: pairToolName, InputSchema: anthropic.ToolInputSchemaParam{Properties: pairAnthropicToolProperties(), Required: []string{"city"}},
 	}}}
 	first, err := cli.CreateMessage(t.Context(), params)
 	require.NoError(t, err)
@@ -273,7 +285,7 @@ func pairGeminiToolRoundTrip(t *testing.T, stack dogfoodHarness) string {
 	return call.ID
 }
 
-func assertPairToolRequest(t *testing.T, backend string, initial, followup map[string]any, callID string) {
+func assertPairToolRequest(t *testing.T, backend string, initial, followup map[string]any, callID string, fromMessages bool) {
 	t.Helper()
 	tools := pairObjects(t, initial["tools"])
 	require.Len(t, tools, 1)
@@ -281,7 +293,7 @@ func assertPairToolRequest(t *testing.T, backend string, initial, followup map[s
 	case "chat":
 		declaration := pairObject(t, tools[0]["function"])
 		require.Equal(t, pairToolName, declaration["name"])
-		assertPairToolSchema(t, declaration["parameters"])
+		assertPairToolSchema(t, declaration["parameters"], fromMessages)
 		items := pairObjects(t, followup["messages"])
 		require.Len(t, items, 3)
 		require.Equal(t, pairToolPrompt, pairContentText(t, items[0]["content"]))
@@ -296,7 +308,7 @@ func assertPairToolRequest(t *testing.T, backend string, initial, followup map[s
 		require.JSONEq(t, pairToolResult, pairContentText(t, items[2]["content"]))
 	case "responses":
 		require.Equal(t, pairToolName, tools[0]["name"])
-		assertPairToolSchema(t, tools[0]["parameters"])
+		assertPairToolSchema(t, tools[0]["parameters"], fromMessages)
 		items := pairObjects(t, followup["input"])
 		require.Len(t, items, 3)
 		require.Equal(t, pairToolPrompt, pairContentText(t, items[0]["content"]))
@@ -309,7 +321,7 @@ func assertPairToolRequest(t *testing.T, backend string, initial, followup map[s
 		require.JSONEq(t, pairToolResult, pairContentText(t, items[2]["output"]))
 	case "anthropic":
 		require.Equal(t, pairToolName, tools[0]["name"])
-		assertPairToolSchema(t, tools[0]["input_schema"])
+		assertPairToolSchema(t, tools[0]["input_schema"], fromMessages)
 		items := pairObjects(t, followup["messages"])
 		require.Len(t, items, 3)
 		require.Equal(t, pairToolPrompt, pairContentText(t, items[0]["content"]))
@@ -325,7 +337,7 @@ func assertPairToolRequest(t *testing.T, backend string, initial, followup map[s
 	case "gemini":
 		declaration := pairOnlyObject(t, tools[0]["functionDeclarations"])
 		require.Equal(t, pairToolName, declaration["name"])
-		assertPairToolSchema(t, declaration["parametersJsonSchema"])
+		assertPairToolSchema(t, declaration["parametersJsonSchema"], fromMessages)
 		items := pairObjects(t, followup["contents"])
 		require.Len(t, items, 3)
 		require.Equal(t, pairToolPrompt, pairContentText(t, items[0]["parts"]))
@@ -340,11 +352,15 @@ func assertPairToolRequest(t *testing.T, backend string, initial, followup map[s
 	}
 }
 
-func assertPairToolSchema(t *testing.T, value any) {
+func assertPairToolSchema(t *testing.T, value any, fromMessages bool) {
 	t.Helper()
 	schema := pairObject(t, value)
 	require.Equal(t, "object", schema["type"])
-	require.Equal(t, pairToolProperties(), schema["properties"])
+	properties := pairToolProperties()
+	if fromMessages {
+		properties = pairAnthropicToolProperties()
+	}
+	require.Equal(t, properties, schema["properties"])
 	require.Equal(t, []any{"city"}, schema["required"])
 }
 

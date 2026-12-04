@@ -16,6 +16,9 @@ type LargePayloadInput struct {
 	WireEligibility largebody.WireEligibilitySummary
 	// SpoolLedger optionally supplies the shared in-flight logical spool ledger.
 	SpoolLedger *largebody.SpoolLedger
+	// NativeGzipReplayLedger bounds compressed native Responses replay in memory
+	// when the fast path is off, independently of decoded bytes and disk spooling.
+	NativeGzipReplayLedger *largebody.SpoolLedger
 	// MemorySpoolBytes bounds retained bytes in Go heap per capture before spilling.
 	MemorySpoolBytes int64
 	// SpoolDir is the directory where temporary spill files are created.

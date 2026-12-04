@@ -5,6 +5,10 @@ import "fmt"
 // NormalizedItems returns the item trajectory for c.
 // If c has item authority (len(c.Items) > 0), it returns c.Items.
 // Otherwise, it projects legacy c.Instructions and c.Messages into a normalized slice of Item.
+// This text view shares string blob handles without opening them. Call
+// MaterializeBlobs first at a fallible boundary before using an inline-only
+// projection of blob fields. This text view does not convert raw tool-result
+// content; use ProjectLegacyToOrderedItems for that conversion.
 func NormalizedItems(c Call) []Item {
 	return normalizedItems(c, 0)
 }
@@ -17,7 +21,7 @@ func NormalizedItems(c Call) []Item {
 // once max entries are produced. Callers that hash or compare a bounded
 // prefix (for example content-free digest feeds) must use this instead of
 // slicing NormalizedItems, so huge trajectories pay only for the retained
-// prefix.
+// prefix. The same payload restrictions as NormalizedItems apply.
 func NormalizedItemsCapped(c Call, max int) []Item {
 	return normalizedItems(c, max)
 }
@@ -71,9 +75,9 @@ func partsToContentParts(parts []Part) []ContentPart {
 	for _, p := range parts {
 		switch p.Kind {
 		case PartText:
-			out = append(out, ContentPart{Kind: ContentPartText, Text: p.Text})
+			out = append(out, ContentPart{Kind: ContentPartText, Text: p.Text, TextBlob: p.TextBlob})
 		case PartRefusal:
-			out = append(out, ContentPart{Kind: ContentPartRefusal, Refusal: p.Text})
+			out = append(out, ContentPart{Kind: ContentPartRefusal, Refusal: p.Text, RefusalBlob: p.TextBlob})
 		case PartImageRef:
 			var ann *AnnotationPart
 			if len(p.Content) > 0 {
@@ -86,8 +90,9 @@ func partsToContentParts(parts []Part) []ContentPart {
 			out = append(out, ContentPart{Kind: ContentPartReasoning, Reasoning: p.Reasoning})
 		case PartToolResult:
 			out = append(out, ContentPart{
-				Kind: ContentPartToolResult,
-				Text: p.Text,
+				Kind:     ContentPartToolResult,
+				Text:     p.Text,
+				TextBlob: p.TextBlob,
 			})
 		case PartJSON:
 			var ann *AnnotationPart
@@ -139,7 +144,8 @@ func WalkCallContentParts(c Call, fn func(item Item, part ContentPart) error) er
 }
 
 // WalkCallTexts visits every text payload in c's trajectory (legacy or item authority).
-// Uses NormalizedItems as the single unified traversal path for audit, redaction, and secrets scanning.
+// MaterializeBlobs first for spill-backed calls. The restrictions of
+// NormalizedItems on legacy raw tool results also apply.
 func WalkCallTexts(c Call, fn func(field string, text string) error) error {
 	items := NormalizedItems(c)
 	for i, item := range items {

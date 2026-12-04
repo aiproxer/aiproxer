@@ -261,6 +261,7 @@ func buildStandardHTTPInput(genCtx context.Context, cand *candidateAssembly, fro
 			ContinuationWiringFactory: standardplugins.StandardContinuationWiringFactory(frozen),
 			FrontendRouteClaims:       standardplugins.StandardFrontendRouteClaims(),
 			NativeRoutes:              nativeRoutesForGeneration(cand),
+			NativeResponsesSeam:       nativeResponsesSeamForGeneration(cand),
 			LargePayload:              buildStandardLargePayloadConfig(cand, frozen),
 			Log:                       processLog,
 		},

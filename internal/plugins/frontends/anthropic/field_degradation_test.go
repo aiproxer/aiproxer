@@ -89,7 +89,6 @@ func TestMount_ReportsServedFrontendFieldDegradations(t *testing.T) {
 			name: "serve controls", input: controls, wantStatus: http.StatusOK,
 			wantEffort: "high",
 			wantFields: map[string]string{
-				"output_config.format":          "unsupported_field",
 				"messages.output_config.effort": "unsupported_field",
 				"messages.clear_at":             "unsupported_field",
 			},
@@ -150,7 +149,7 @@ func TestMount_ReportsServedFrontendFieldDegradations(t *testing.T) {
 			name:       "partial siblings keep valid format and effort",
 			input:      `{"model":"claude-opus-5-5","max_tokens":64,"output_config":{"effort":7,"format":{"type":"json_schema","schema":{"type":"object"}},"unknown":false},"messages":[{"role":"user","content":"a"},{"role":"system","content":"text","output_config":{"effort":"medium","format":{"type":"json_schema","schema":{"type":"object"}}}}]}`,
 			wantStatus: http.StatusOK, wantHistory: []aipapi.Role{aipapi.RoleUser, aipapi.RoleSystem},
-			wantFields: map[string]string{"output_config.format": "unsupported_field", "messages.output_config.effort": "unsupported_field"},
+			wantFields: map[string]string{"messages.output_config.effort": "unsupported_field"},
 		},
 		{
 			name:       "wrong format member case",
@@ -210,7 +209,6 @@ func TestMount_ReportsServedFrontendFieldDegradations(t *testing.T) {
 				}
 				wireProjection, err := json.Marshal(exec.call)
 				require.NoError(t, err)
-				require.NotContains(t, string(wireProjection), "private_schema_key")
 				require.NotContains(t, string(wireProjection), "next_user_message")
 			}
 

@@ -206,7 +206,7 @@ func lookupEventLeaf(t *testing.T, ev aipapi.Event, path []string) reflect.Value
 // checkEventPayloadBytes proves PayloadBytes grows with every memory-bearing
 // leaf: N bytes of string or byte content grow by at least N against the same
 // path with that leaf empty, N zero slice elements grow by at least N element
-// sizes, and a non-nil pointer grows by at least its pointee size.
+// sizes, and a non-nil pointer grows by its pointee size or logical blob length.
 func checkEventPayloadBytes(t *testing.T, leaves []eventLeaf) {
 	t.Helper()
 	const big = 4096
@@ -243,6 +243,14 @@ func checkEventPayloadBytes(t *testing.T, leaves []eventLeaf) {
 				t.Errorf("%s: PayloadBytes grew by %d, want at least %d for %d zero elements",
 					lf.name, filledEv.PayloadBytes()-baseEv.PayloadBytes(), want, structuralN)
 			}
+		case lf.typ == reflect.TypeFor[*aipapi.ContentBlob]():
+			baseEv := makeEventWithLeaf(t, lf.path, func(v reflect.Value) {})
+			filledEv := makeEventWithLeaf(t, lf.path, func(v reflect.Value) {
+				v.Set(reflect.ValueOf(contentBlob(t, blobString(strings.Repeat("x", big)))))
+			})
+			if got := filledEv.PayloadBytes() - baseEv.PayloadBytes(); got != big {
+				t.Errorf("%s: PayloadBytes grew by %d, want the logical %d bytes", lf.name, got, big)
+			}
 		case lf.typ.Kind() == reflect.Pointer:
 			baseEv := makeEventWithLeaf(t, lf.path, func(v reflect.Value) {})
 			filledEv := makeEventWithLeaf(t, lf.path, func(v reflect.Value) {
@@ -276,7 +284,7 @@ func checkEventPayloadBytes(t *testing.T, leaves []eventLeaf) {
 // checkEventClone proves Event.Clone detaches every slice and pointer leaf:
 // a non-empty slice and an empty slice with spare capacity must not share
 // the original backing pointer (a nil clone is acceptable for the empty
-// case only), and every pointer must hold a different address.
+// case only), and only immutable blob handles can share a pointer.
 func checkEventClone(t *testing.T, leaves []eventLeaf) {
 	t.Helper()
 	for _, lf := range leaves {
@@ -319,8 +327,10 @@ func checkEventClone(t *testing.T, leaves []eventLeaf) {
 				t.Errorf("%s: clone lost pointer (nil)", lf.name)
 				continue
 			}
-			if origLeaf.Pointer() == cloneLeaf.Pointer() {
-				t.Errorf("%s: clone shares the original pointer", lf.name)
+			shared := origLeaf.Pointer() == cloneLeaf.Pointer()
+			wantShared := lf.typ == reflect.TypeFor[*aipapi.ContentBlob]()
+			if shared != wantShared {
+				t.Errorf("%s: clone shares pointer = %t, want %t", lf.name, shared, wantShared)
 			}
 		case reflect.String:
 			// Strings are immutable; no aliasing to prove.

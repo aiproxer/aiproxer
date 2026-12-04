@@ -14,6 +14,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/frontendpipe"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/openaiwire"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/sessionwire"
+	"github.com/aiproxer/aiproxer/internal/plugins/protocols/openaicontrols"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
@@ -48,15 +49,17 @@ type wireChatCompletion struct {
 }
 
 type wireChatChoice struct {
-	Index        int            `json:"index"`
-	Message      *wireAssistant `json:"message,omitempty"`
-	Delta        *wireDelta     `json:"delta,omitempty"`
-	FinishReason *string        `json:"finish_reason"`
+	Index        int             `json:"index"`
+	Message      *wireAssistant  `json:"message,omitempty"`
+	Delta        *wireDelta      `json:"delta,omitempty"`
+	FinishReason *string         `json:"finish_reason"`
+	Logprobs     json.RawMessage `json:"logprobs,omitempty"`
 }
 
 type wireAssistant struct {
 	Role             string           `json:"role"`
 	Content          json.RawMessage  `json:"content,omitempty"` // JSON string or multimodal part array
+	Refusal          string           `json:"refusal,omitempty"`
 	ReasoningContent string           `json:"reasoning_content,omitempty"`
 	Reasoning        string           `json:"reasoning,omitempty"`
 	ToolCalls        []wireToolCallNS `json:"tool_calls,omitempty"`
@@ -74,6 +77,7 @@ type wireToolCallNS struct {
 type wireDelta struct {
 	Role             string                `json:"role,omitempty"`
 	Content          string                `json:"content,omitempty"`
+	Refusal          string                `json:"refusal,omitempty"`
 	ReasoningContent string                `json:"reasoning_content,omitempty"`
 	Reasoning        string                `json:"reasoning,omitempty"`
 	ToolCalls        []wireLegacyToolDelta `json:"tool_calls,omitempty"`
@@ -232,7 +236,8 @@ func wireWriteNonStreamJSONWithOptions(ctx context.Context, w http.ResponseWrite
 
 func writeNonStreamJSONCore(ctx context.Context, w http.ResponseWriter, model string, cid string, ts int64, exposeExt bool, writeCarriers func(w http.ResponseWriter), es aipapi.EventStream) error {
 	tee := openaiwire.TeeTerminal(es)
-	col, err := aipapi.Collect(ctx, tee)
+	output := chatOutputStream{EventStream: tee}
+	col, err := aipapi.Collect(ctx, &output)
 	if err != nil {
 		return err
 	}
@@ -253,7 +258,7 @@ func writeNonStreamJSONCore(ctx context.Context, w http.ResponseWriter, model st
 	if err != nil {
 		return err
 	}
-	msg := &wireAssistant{Role: "assistant", Content: contentJSON}
+	msg := &wireAssistant{Role: "assistant", Content: contentJSON, Refusal: output.refusal.String()}
 	if reasoning := col.Reasoning.String(); reasoning != "" {
 		msg.ReasoningContent = reasoning
 		msg.Reasoning = reasoning
@@ -266,6 +271,10 @@ func writeNonStreamJSONCore(ctx context.Context, w http.ResponseWriter, model st
 		wtc.Function.Arguments = tc.Arguments
 		msg.ToolCalls = append(msg.ToolCalls, wtc)
 	}
+	logprobs, err := output.result()
+	if err != nil {
+		return err
+	}
 	out := wireChatCompletion{
 		ID:      cid,
 		Object:  "chat.completion",
@@ -275,6 +284,7 @@ func writeNonStreamJSONCore(ctx context.Context, w http.ResponseWriter, model st
 			Index:        0,
 			Message:      msg,
 			FinishReason: &stop,
+			Logprobs:     logprobs,
 		}},
 	}
 	out.Usage = wireLegacyUsage(col, exposeExt)
@@ -385,6 +395,23 @@ func writeStreamSSECore(ctx context.Context, w http.ResponseWriter, model string
 			st.choices[0].Delta = &st.delta
 			if err := stream.FlushSSEDataJSON(w, fl, st.chunk); err != nil {
 				return false, err
+			}
+		case aipapi.EventItem:
+			raw := openaicontrols.ChatLogprobsFromEvent(ev)
+			refusal, err := openaicontrols.ChatRefusalFromEvent(ev)
+			if err != nil {
+				return false, err
+			}
+			if len(raw) != 0 || refusal != "" {
+				st.choices[0].FinishReason = nil
+				st.delta = wireDelta{Refusal: refusal}
+				st.choices[0].Delta = &st.delta
+				st.choices[0].Logprobs = raw
+				err := stream.FlushSSEDataJSON(w, fl, st.chunk)
+				st.choices[0].Logprobs = nil
+				if err != nil {
+					return false, err
+				}
 			}
 		case aipapi.EventToolCallStarted:
 			sawTool = true

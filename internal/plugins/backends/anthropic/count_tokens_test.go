@@ -6,9 +6,11 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/aiproxer/aiproxer/internal/capabilityfacts"
 	"github.com/aiproxer/aiproxer/internal/core/identity"
 	"github.com/aiproxer/aiproxer/internal/core/tokenaccounting/app"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/httpidentity"
@@ -79,11 +81,14 @@ func TestTokenCounterCountCallMapsResponse(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	counter := NewTokenCounter(Config{BaseURL: srv.URL, APIKey: "secret", HTTPClient: srv.Client()})
+	const format = `{"type":"json_schema","schema":{"type":"object","properties":{"answer":{"type":"string"}},"required":["answer"],"additionalProperties":false}}`
+	call := textCall("hello")
+	call.Extensions = map[string]json.RawMessage{capabilityfacts.AnthropicOutputFormat: json.RawMessage(format)}
 	result, err := counter.CountCall(context.Background(), app.CountCallInput{
 		Backend: ID,
 		Model:   "claude-3-5-sonnet-latest",
 		CallID:  "call-1",
-		Call:    textCall("hello"),
+		Call:    call,
 	})
 	if err != nil {
 		t.Fatalf("CountCall() error = %v", err)
@@ -102,6 +107,13 @@ func TestTokenCounterCountCallMapsResponse(t *testing.T) {
 	}
 	if _, ok := gotBody["max_tokens"]; ok {
 		t.Fatalf("count_tokens request includes generation-only max_tokens: %#v", gotBody)
+	}
+	var wantOutputConfig map[string]any
+	if err := json.Unmarshal([]byte(`{"format":`+format+`}`), &wantOutputConfig); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(wantOutputConfig, gotBody["output_config"]) {
+		t.Fatal("count_tokens did not receive the requested output format")
 	}
 	if result.InputTokens != 42 || result.TotalTokens != 42 || result.OutputTokens != 0 {
 		t.Fatalf("tokens = input %d output %d total %d, want 42/0/42", result.InputTokens, result.OutputTokens, result.TotalTokens)

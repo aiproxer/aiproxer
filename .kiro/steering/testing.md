@@ -117,7 +117,7 @@ Select evidence from the semantics changed, not from habit:
 | Test/QA infrastructure | affected tests + `make test-cost` when cost could change |
 | Wide/release-grade change | `make qa` plus domain-specific gates |
 
-Run the smallest complete evidence set that proves the changed invariant. Add wider gates when the blast radius is genuinely wider. For full `make local-ci` runs, follow the [authorization policy](delivery.md#local-ci-runs).
+Run the smallest complete evidence set that proves the changed invariant. Add wider gates when the blast radius is genuinely wider. For local CI scope across the complete plan, follow the [authorization policy](delivery.md#local-ci-runs).
 
 ## High-Value Semantic Targets
 

@@ -59,7 +59,7 @@ Do not add such a model to the review roster or as a pre-filter. Exploring the c
 
 - Policy prose is checked deterministically. `go run ./tools/kiro/kirocheck` validates the delivery budget table, Makefile targets, skill names, repository paths, links and their Markdown heading anchors, history hygiene, and Dependabot ignore comments. An extension-bearing path must exist even when its first component is unknown. CI runs it for code and policy changes; the pre-commit hook runs it for a policy-only commit, and `go run ./tools/kiro/kirospec-check` for the spec-only subset.
 - `git commit` gates staged packages (build, vet, tests, lint); PR CI checks the complete suite and consumers. Run commits in background with no timeout so the gate survives long checks. Keep hooks enabled; a failed gate requires diagnosis, not `--no-verify`.
-- Background commands notify completion. End the turn when waiting; do not poll with sleeps or repeated output reads.
+- Use the runner's completion result for a background command. Use one blocking wait where the runner requires it. For delivery batches, follow [closeout ownership](agent-closeout.md#inventory-and-evidence).
 - Setup, missing tools, Go guard installation, resource queues, scratch or database readiness: use [development setup](development-iteration.md#development-setup-and-readiness) and `make dev-doctor`.
 - Keep scratch outside the repository. Root `.gitignore` can hide new files from `git status`; the root Markdown hygiene check accepts only `AGENTS.md` and `README.md`.
 - Use [development iteration](development-iteration.md) for scoped feedback, comprehensive gates, contract/lint selection, delivery-slice reports and command lookup. Scoped feedback is not delivery certification.

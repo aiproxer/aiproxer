@@ -240,6 +240,39 @@ func TestPhase1BuildRequestTranscriptBudget(t *testing.T) {
 	}
 }
 
+func TestPhase1BuildRequestScopesPEMRedactionToTranscriptFields(t *testing.T) {
+	t.Parallel()
+
+	const begin = "-----BEGIN PRIVATE KEY-----"
+	const end = "-----END PRIVATE KEY-----"
+	entries := []Entry{
+		{Type: "message", Role: "user", Text: "Quote the start marker " + begin},
+		{Type: "message", Role: "assistant", Text: "Also keep this unrelated turn."},
+		{Type: "message", Role: "user", Text: "Quote the end marker " + end},
+		{Type: "message", Role: "assistant", Text: "Example embedded key " + begin + "\nsynthetic-pem-body\n" + end + " with trailing prose"},
+	}
+	// A transcript persisted before capture started masking PEM blocks.
+	transcript, err := json.Marshal(entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries[3].Text = "Example embedded key [REDACTED_SECRET] with trailing prose"
+	want, err := json.Marshal(entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req, err := BuildPhase1Request(Config{ExtractRoute: "route-extract", Phase1InputTokens: 10000}, Phase1Input{
+		Transcript: string(transcript),
+	})
+	if err != nil {
+		t.Fatalf("BuildPhase1Request: %v", err)
+	}
+	if user := req.Call.Messages[1].Parts[0].Text; !strings.Contains(user, string(want)) {
+		t.Fatal("Phase 1 did not preserve the transcript structure and mask the complete PEM block")
+	}
+}
+
 func TestPhase1BuildRequestRequiresRoute(t *testing.T) {
 	t.Parallel()
 
@@ -403,7 +436,7 @@ func TestPhase1ParseSanitizes(t *testing.T) {
 		},
 		{
 			name: "a secret in the slug is redacted after normalization",
-			in:   `{"raw_memory":"raw","rollout_summary":"summary","rollout_slug":"SK-ABCDEFGHIJKLMNOPQRSTUVWX"}`,
+			in:   `{"raw_memory":"raw","rollout_summary":"summary","rollout_slug":"sk ABCDEFGHIJKLMNOPQRSTUVWX"}`,
 			want: Phase1Output{RawMemory: "raw", RolloutSummary: "summary", RolloutSlug: "[REDACTED_SECRET]"},
 		},
 		{

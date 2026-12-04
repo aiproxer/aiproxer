@@ -56,10 +56,10 @@ var closerAcquisitionOwnership = []ownershipEntry{
 	},
 
 	{
-		Symbol: "build_lifecycle.go:RegisterPluginBuildCleanup:acq#0:append(closers, func:once.Do|normalizePluginCleanupErr|cleanup)#0",
+		Symbol: "build_lifecycle.go:RegisterPluginBuildCleanup:acq#0:append(closers, func:once.Do|normalizePluginCleanupErr|safety.Call)#0",
 		Class:  ownershipGeneration,
 		Source: "build_lifecycle.go → RegisterPluginBuildCleanup",
-		Notes:  "Idempotent once-wrapped connector BuildResult cleanup for nil-ledger rollback bags.",
+		Notes:  "Idempotent once-wrapped connector BuildResult cleanup for nil-ledger rollback bags; the panic containment runs inside the once so a panic cannot cache success.",
 	},
 	{
 		Symbol: "build_model.go:buildBackends:acq#0:assign:cleanup=res.Cleanup#0",

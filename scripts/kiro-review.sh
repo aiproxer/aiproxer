@@ -39,7 +39,8 @@
 # server log, <run>/<id>/opencode.log (default info).
 #
 # On completion stdout carries KEY=value lines for a calling agent: RUN_DIR,
-# VERDICT, REPORT (judge Markdown) and RESULT (judge handoff JSON, when written).
+# VERDICT, REPORT (judge Markdown), RESULT (judge JSON, when written),
+# REVIEW_COVERAGE (full or degraded) and REVIEWERS_DELIVERED (delivered/expected).
 #
 # Every agent event is narrated to stderr and to <run>/run.log, prefixed with a
 # timestamp and the agent id. Each run keeps its transcripts: per agent the
@@ -338,7 +339,11 @@ on_exit() {
 		[[ -f "$pgid_file" && ! -f "${pgid_file%/*}/exit_code" ]] || continue
 		kill -TERM -- "-$(cat "$pgid_file")" 2>/dev/null || true
 	done
-	write_summary "$status" || log "telemetry: failed to write summary.json"
+	if write_summary "$status"; then
+		jq -r '"REVIEW_COVERAGE=\(.review_coverage)", "REVIEWERS_DELIVERED=\(.reviewers_delivered)/\(.reviewers_expected)"' "$RUN_DIR/summary.json" || log "telemetry: failed to print review coverage"
+	else
+		log "telemetry: failed to write summary.json"
+	fi
 	exit "$status"
 }
 
@@ -369,7 +374,7 @@ agent_summary() {
 		 started_at: ($started | num), finished_at: ($finished | num),
 		 duration_s: (if ($started | num) and ($finished | num) then ($finished | num) - ($started | num) else null end),
 		 session_id: ([$e[].sessionID // empty] | first),
-		 delivered: ($verdict != ""), report_source: $source, report_bytes: $report_bytes,
+		 delivered: ($exit == "0" and $verdict != ""), report_source: $source, report_bytes: $report_bytes,
 		 verdict: (if $verdict == "" then null else $verdict end),
 		 steps: ($steps | length),
 		 tokens: {input: total(.tokens.input), output: total(.tokens.output),
@@ -386,6 +391,7 @@ agent_summary() {
 # shellcheck disable=SC2317 # reached through on_exit
 write_summary() {
 	local status=$1 i agents="" result="$RUN_DIR/judge/result.json"
+	local reviewers_expected=$((PROTOCOL_ONLY ? 1 : ${#REVIEWERS[@]}))
 	for i in "${!REVIEWERS[@]}"; do
 		[[ -d "$RUN_DIR/r$((i + 1))" ]] && agents+="$(agent_summary "r$((i + 1))" reviewer "${REVIEWERS[$i]}")"$'\n'
 	done
@@ -396,7 +402,7 @@ write_summary() {
 		--argjson started "$RUN_STARTED" --argjson finished "$(date +%s)" --argjson exit "$status" \
 		--arg head "$(git -C "$REPO" rev-parse HEAD)" --arg branch "$(git -C "$REPO" branch --show-current)" \
 		--arg opencode "$("$OPENCODE_BIN" --version 2>/dev/null)" --arg judge_model "$JUDGE" \
-		--argjson timeout "$TIMEOUT" --argjson context "$([[ -n "$CONTEXT_FILE" ]] && echo true || echo false)" \
+		--argjson reviewers_expected "$reviewers_expected" --argjson protocol_only "$PROTOCOL_ONLY" --argjson timeout "$TIMEOUT" --argjson context "$([[ -n "$CONTEXT_FILE" ]] && echo true || echo false)" \
 		--arg fp_start "$FP_START" --arg fp_mid "$FP_MID" --arg fp_end "$FP_END" \
 		--arg phase1 "$PHASE1_S" --arg phase2 "$PHASE2_S" --arg verdict "$verdict" \
 		--arg roster_source "$ROSTER_SOURCE" --arg roster_file "$ROSTER_FILE" \
@@ -405,6 +411,7 @@ write_summary() {
 		def opt: if . == "" then null else . end;
 		. as $agents
 		| ($agents | map(select(.role != "judge"))) as $rev
+		| ($rev | map(select(.delivered)) | length) as $delivered
 		| ($agents | map(select(.role == "judge")) | first) as $judge
 		| {schema: 1, run_id: $run_id, spec: $spec, scope: $scope,
 		   started_at: ($started | todate), finished_at: ($finished | todate), duration_s: ($finished - $started),
@@ -418,9 +425,12 @@ write_summary() {
 		            roster_source: $roster_source, roster_file: ($roster_file | opt)},
 		   phases_s: {reviewers: ($phase1 | num), judge: ($phase2 | num)},
 		   reviewers_total: ($rev | length),
-		   reviewers_delivered: ($rev | map(select(.delivered)) | length),
+		   reviewers_expected: $reviewers_expected,
+		   reviewers_delivered: $delivered,
+		   review_coverage: (if $delivered == $reviewers_expected and ($protocol_only == 1 or $judge.delivered)
+		                     then "full" else "degraded" end),
 		   reviewer_verdicts: ($rev | map({(.id): .verdict}) | add),
-		   judge_agrees_with: ($rev | map(select(.verdict != null and .verdict == $judge.verdict) | .id)),
+		   judge_agrees_with: ($rev | map(select(.delivered and $judge.delivered and .verdict == $judge.verdict) | .id)),
 		   judge_result: (if ($result | length) > 0
 		     then {present: true, status: $result[0].status,
 		           findings_by_severity: ($result[0].findings // [] | group_by(.severity) | map({key: (.[0].severity // "?"), value: length}) | from_entries)}

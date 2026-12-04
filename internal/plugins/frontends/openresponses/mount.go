@@ -215,6 +215,7 @@ func Mount(mux *http.ServeMux, opts aipsdk.FrontendMountOptions) error {
 		Log:                     diag.LoggerOrDefault(opts.Log),
 		LargePayload:            lpCfg,
 		Profile:                 NewProfile(),
+		NativeResponsesSeam:     opts.NativeResponsesSeam,
 	})
 
 	if mux != nil {

@@ -239,6 +239,9 @@ type Scanner struct {
 	handler EventHandler
 	tracker *TopLevelSpanTracker
 
+	preflight  bool
+	rawStrings bool
+
 	state      scanState
 	frames     []scanFrame
 	rootValues int
@@ -253,6 +256,7 @@ type Scanner struct {
 	// String state
 	strDecodedBytes   int
 	strIsKey          bool
+	keepKey           bool
 	keyBuf            []byte
 	strInEscape       bool
 	escapeBuf         [12]byte
@@ -295,6 +299,18 @@ func NewScanner(ctx context.Context, limits Limits, opts ...Option) *Scanner {
 	return s
 }
 
+// NewRawValueScanner validates a streamed json.RawMessage like encoding/json:
+// quoted bytes need not be valid UTF-8, and only JSON's nesting limit applies.
+func NewRawValueScanner() *Scanner {
+	s := NewScanner(context.Background(), Limits{
+		MaxBytes: math.MaxInt64, MaxDepth: 10_000, MaxTokens: math.MaxInt,
+		MaxArrayElems: math.MaxInt, MaxObjectKeys: math.MaxInt,
+		MaxStringBytes: math.MaxInt, MaxKeyBytes: math.MaxInt, MaxNumberBytes: math.MaxInt,
+	})
+	s.rawStrings = true
+	return s
+}
+
 // SetEventHandler sets or updates the event handler.
 func (s *Scanner) SetEventHandler(h EventHandler) {
 	s.handler = h
@@ -327,6 +343,9 @@ func (s *Scanner) currentPath() []string {
 }
 
 func (s *Scanner) valueContext() (key string, path []string, topLevel bool) {
+	if !s.needsPath() {
+		return "", nil, false
+	}
 	if len(s.frames) == 0 {
 		return "", nil, false
 	}
@@ -376,6 +395,37 @@ func (s *Scanner) checkTokenLimit() error {
 	return nil
 }
 
+func (s *Scanner) needsPath() bool {
+	return !s.preflight && !s.rawStrings
+}
+
+// Buffered preflight counts a complete, grammatically valid token before its
+// shape limits, as Decoder.Token did. Wire scanning can refuse earlier.
+func (s *Scanner) acceptValueToken() error {
+	if err := s.checkTokenLimit(); err != nil {
+		return err
+	}
+	if !s.preflight {
+		return nil
+	}
+	return s.countValue()
+}
+
+func (s *Scanner) countValue() error {
+	if len(s.frames) == 0 {
+		s.rootValues++
+		if s.rootValues > 1 {
+			return &Error{Kind: KindMalformed, Reason: MalformedMultipleValues, Msg: "multiple JSON values"}
+		}
+	} else if frame := &s.frames[len(s.frames)-1]; !frame.object {
+		frame.count++
+		if frame.count > s.limits.MaxArrayElems {
+			return &Error{Kind: KindTooManyItems, Limit: s.limits.MaxArrayElems, Value: frame.count}
+		}
+	}
+	return nil
+}
+
 func (s *Scanner) valueFinished() {
 	if len(s.frames) == 0 {
 		s.state = stateRootDone
@@ -416,9 +466,11 @@ func (s *Scanner) Feed(chunk []byte) error {
 	i := 0
 	n := len(data)
 	for i < n {
-		if err := s.ctx.Err(); err != nil {
-			s.err = canceledError(err)
-			return s.err
+		if !s.preflight && !s.rawStrings {
+			if err := s.ctx.Err(); err != nil {
+				s.err = canceledError(err)
+				return s.err
+			}
 		}
 
 		b := data[i]
@@ -436,9 +488,9 @@ func (s *Scanner) Feed(chunk []byte) error {
 					case '"', '\\', '/':
 						s.strDecodedBytes++
 						if s.strIsKey {
-							s.keyBuf = append(s.keyBuf, esc)
+							s.captureKeyBytes(esc)
 						} else {
-							if err := s.writeActiveStr([]byte{esc}); err != nil {
+							if err := s.writeActiveByte(esc); err != nil {
 								return s.err
 							}
 						}
@@ -447,9 +499,9 @@ func (s *Scanner) Feed(chunk []byte) error {
 					case 'b':
 						s.strDecodedBytes++
 						if s.strIsKey {
-							s.keyBuf = append(s.keyBuf, '\b')
+							s.captureKeyBytes('\b')
 						} else {
-							if err := s.writeActiveStr([]byte{'\b'}); err != nil {
+							if err := s.writeActiveByte('\b'); err != nil {
 								return s.err
 							}
 						}
@@ -458,9 +510,9 @@ func (s *Scanner) Feed(chunk []byte) error {
 					case 'f':
 						s.strDecodedBytes++
 						if s.strIsKey {
-							s.keyBuf = append(s.keyBuf, '\f')
+							s.captureKeyBytes('\f')
 						} else {
-							if err := s.writeActiveStr([]byte{'\f'}); err != nil {
+							if err := s.writeActiveByte('\f'); err != nil {
 								return s.err
 							}
 						}
@@ -469,9 +521,9 @@ func (s *Scanner) Feed(chunk []byte) error {
 					case 'n':
 						s.strDecodedBytes++
 						if s.strIsKey {
-							s.keyBuf = append(s.keyBuf, '\n')
+							s.captureKeyBytes('\n')
 						} else {
-							if err := s.writeActiveStr([]byte{'\n'}); err != nil {
+							if err := s.writeActiveByte('\n'); err != nil {
 								return s.err
 							}
 						}
@@ -480,9 +532,9 @@ func (s *Scanner) Feed(chunk []byte) error {
 					case 'r':
 						s.strDecodedBytes++
 						if s.strIsKey {
-							s.keyBuf = append(s.keyBuf, '\r')
+							s.captureKeyBytes('\r')
 						} else {
-							if err := s.writeActiveStr([]byte{'\r'}); err != nil {
+							if err := s.writeActiveByte('\r'); err != nil {
 								return s.err
 							}
 						}
@@ -491,9 +543,9 @@ func (s *Scanner) Feed(chunk []byte) error {
 					case 't':
 						s.strDecodedBytes++
 						if s.strIsKey {
-							s.keyBuf = append(s.keyBuf, '\t')
+							s.captureKeyBytes('\t')
 						} else {
-							if err := s.writeActiveStr([]byte{'\t'}); err != nil {
+							if err := s.writeActiveByte('\t'); err != nil {
 								return s.err
 							}
 						}
@@ -520,7 +572,7 @@ func (s *Scanner) Feed(chunk []byte) error {
 								// isolated low surrogate
 								s.strDecodedBytes += 3
 								if s.strIsKey {
-									s.keyBuf = utf8.AppendRune(s.keyBuf, utf8.RuneError)
+									s.captureKeyRune(utf8.RuneError)
 								} else {
 									if err := s.writeActiveRune(utf8.RuneError); err != nil {
 										return s.err
@@ -533,7 +585,7 @@ func (s *Scanner) Feed(chunk []byte) error {
 							rlen := utf8.RuneLen(r)
 							s.strDecodedBytes += rlen
 							if s.strIsKey {
-								s.keyBuf = utf8.AppendRune(s.keyBuf, r)
+								s.captureKeyRune(r)
 							} else {
 								if err := s.writeActiveRune(r); err != nil {
 									return s.err
@@ -547,7 +599,7 @@ func (s *Scanner) Feed(chunk []byte) error {
 							// not followed by escape: previous was isolated high surrogate
 							s.strDecodedBytes += 3
 							if s.strIsKey {
-								s.keyBuf = utf8.AppendRune(s.keyBuf, utf8.RuneError)
+								s.captureKeyRune(utf8.RuneError)
 							} else {
 								if err := s.writeActiveRune(utf8.RuneError); err != nil {
 									return s.err
@@ -561,7 +613,7 @@ func (s *Scanner) Feed(chunk []byte) error {
 						if b != 'u' {
 							s.strDecodedBytes += 3
 							if s.strIsKey {
-								s.keyBuf = utf8.AppendRune(s.keyBuf, utf8.RuneError)
+								s.captureKeyRune(utf8.RuneError)
 							} else {
 								if err := s.writeActiveRune(utf8.RuneError); err != nil {
 									return s.err
@@ -575,9 +627,9 @@ func (s *Scanner) Feed(chunk []byte) error {
 							case '"', '\\', '/':
 								s.strDecodedBytes++
 								if s.strIsKey {
-									s.keyBuf = append(s.keyBuf, b)
+									s.captureKeyBytes(b)
 								} else {
-									if err := s.writeActiveStr([]byte{b}); err != nil {
+									if err := s.writeActiveByte(b); err != nil {
 										return s.err
 									}
 								}
@@ -586,9 +638,9 @@ func (s *Scanner) Feed(chunk []byte) error {
 							case 'b':
 								s.strDecodedBytes++
 								if s.strIsKey {
-									s.keyBuf = append(s.keyBuf, '\b')
+									s.captureKeyBytes('\b')
 								} else {
-									if err := s.writeActiveStr([]byte{'\b'}); err != nil {
+									if err := s.writeActiveByte('\b'); err != nil {
 										return s.err
 									}
 								}
@@ -597,9 +649,9 @@ func (s *Scanner) Feed(chunk []byte) error {
 							case 'f':
 								s.strDecodedBytes++
 								if s.strIsKey {
-									s.keyBuf = append(s.keyBuf, '\f')
+									s.captureKeyBytes('\f')
 								} else {
-									if err := s.writeActiveStr([]byte{'\f'}); err != nil {
+									if err := s.writeActiveByte('\f'); err != nil {
 										return s.err
 									}
 								}
@@ -608,9 +660,9 @@ func (s *Scanner) Feed(chunk []byte) error {
 							case 'n':
 								s.strDecodedBytes++
 								if s.strIsKey {
-									s.keyBuf = append(s.keyBuf, '\n')
+									s.captureKeyBytes('\n')
 								} else {
-									if err := s.writeActiveStr([]byte{'\n'}); err != nil {
+									if err := s.writeActiveByte('\n'); err != nil {
 										return s.err
 									}
 								}
@@ -619,9 +671,9 @@ func (s *Scanner) Feed(chunk []byte) error {
 							case 'r':
 								s.strDecodedBytes++
 								if s.strIsKey {
-									s.keyBuf = append(s.keyBuf, '\r')
+									s.captureKeyBytes('\r')
 								} else {
-									if err := s.writeActiveStr([]byte{'\r'}); err != nil {
+									if err := s.writeActiveByte('\r'); err != nil {
 										return s.err
 									}
 								}
@@ -630,9 +682,9 @@ func (s *Scanner) Feed(chunk []byte) error {
 							case 't':
 								s.strDecodedBytes++
 								if s.strIsKey {
-									s.keyBuf = append(s.keyBuf, '\t')
+									s.captureKeyBytes('\t')
 								} else {
-									if err := s.writeActiveStr([]byte{'\t'}); err != nil {
+									if err := s.writeActiveByte('\t'); err != nil {
 										return s.err
 									}
 								}
@@ -654,7 +706,7 @@ func (s *Scanner) Feed(chunk []byte) error {
 							combined := utf16.DecodeRune(r1, r2)
 							s.strDecodedBytes += 4
 							if s.strIsKey {
-								s.keyBuf = utf8.AppendRune(s.keyBuf, combined)
+								s.captureKeyRune(combined)
 							} else {
 								if err := s.writeActiveRune(combined); err != nil {
 									return s.err
@@ -666,7 +718,7 @@ func (s *Scanner) Feed(chunk []byte) error {
 							// r1 was isolated surrogate, evaluate r2 anew
 							s.strDecodedBytes += 3
 							if s.strIsKey {
-								s.keyBuf = utf8.AppendRune(s.keyBuf, utf8.RuneError)
+								s.captureKeyRune(utf8.RuneError)
 							} else {
 								if err := s.writeActiveRune(utf8.RuneError); err != nil {
 									return s.err
@@ -681,7 +733,7 @@ func (s *Scanner) Feed(chunk []byte) error {
 								} else {
 									s.strDecodedBytes += 3
 									if s.strIsKey {
-										s.keyBuf = utf8.AppendRune(s.keyBuf, utf8.RuneError)
+										s.captureKeyRune(utf8.RuneError)
 									} else {
 										if err := s.writeActiveRune(utf8.RuneError); err != nil {
 											return s.err
@@ -694,7 +746,7 @@ func (s *Scanner) Feed(chunk []byte) error {
 								rlen := utf8.RuneLen(r2)
 								s.strDecodedBytes += rlen
 								if s.strIsKey {
-									s.keyBuf = utf8.AppendRune(s.keyBuf, r2)
+									s.captureKeyRune(r2)
 								} else {
 									if err := s.writeActiveRune(r2); err != nil {
 										return s.err
@@ -707,17 +759,8 @@ func (s *Scanner) Feed(chunk []byte) error {
 					}
 				}
 
-				// Check length limits during string accumulation
-				if s.strIsKey {
-					if len(s.keyBuf) > s.limits.MaxKeyBytes {
-						s.err = &Error{Kind: KindKeyTooLong, Limit: s.limits.MaxKeyBytes, Value: len(s.keyBuf)}
-						return s.err
-					}
-				} else {
-					if s.strDecodedBytes > s.limits.MaxStringBytes {
-						s.err = &Error{Kind: KindStringTooLong, Limit: s.limits.MaxStringBytes, Value: s.strDecodedBytes}
-						return s.err
-					}
+				if err := s.checkPartialString(); err != nil {
+					return err
 				}
 				continue
 			}
@@ -731,60 +774,9 @@ func (s *Scanner) Feed(chunk []byte) error {
 
 			if b == '"' {
 				i++
-				if err := s.checkTokenLimit(); err != nil {
+				if err := s.finishString(s.bytes - int64(n-i) - s.tokStartOffset); err != nil {
 					s.err = err
-					return s.err
-				}
-
-				curOffset := s.bytes - int64(n-i)
-				length := curOffset - s.tokStartOffset
-
-				if s.strIsKey {
-					if len(s.keyBuf) > s.limits.MaxKeyBytes {
-						s.err = &Error{Kind: KindKeyTooLong, Limit: s.limits.MaxKeyBytes, Value: len(s.keyBuf)}
-						return s.err
-					}
-					frame := &s.frames[len(s.frames)-1]
-					keyStr := string(s.keyBuf)
-					if s.limits.RejectDuplicateNames {
-						if _, dup := frame.seen[keyStr]; dup {
-							s.err = &Error{Kind: KindDuplicateName, Msg: "duplicate object member name"}
-							return s.err
-						}
-						frame.seen[keyStr] = struct{}{}
-					}
-					frame.count++
-					if frame.count > s.limits.MaxObjectKeys {
-						s.err = &Error{Kind: KindTooManyItems, Limit: s.limits.MaxObjectKeys, Value: frame.count}
-						return s.err
-					}
-					topLevel := len(s.frames) == 1 && s.frames[0].object
-					path := append(s.currentPath(), keyStr)
-					if err := s.emitEvent(EventKey, s.tokStartOffset, length, keyStr, path, topLevel); err != nil {
-						s.err = err
-						return s.err
-					}
-					frame.currentKey = keyStr
-					s.state = stateExpectColon
-				} else {
-					if s.activeStrCloser != nil {
-						if err := s.activeStrCloser.Close(); err != nil {
-							s.err = err
-							return s.err
-						}
-					}
-					s.activeStrWriter = nil
-					s.activeStrCloser = nil
-					if s.strDecodedBytes > s.limits.MaxStringBytes {
-						s.err = &Error{Kind: KindStringTooLong, Limit: s.limits.MaxStringBytes, Value: s.strDecodedBytes}
-						return s.err
-					}
-					key, path, topLevel := s.valueContext()
-					if err := s.emitEvent(EventString, s.tokStartOffset, length, key, path, topLevel); err != nil {
-						s.err = err
-						return s.err
-					}
-					s.valueFinished()
+					return err
 				}
 				continue
 			}
@@ -794,33 +786,14 @@ func (s *Scanner) Feed(chunk []byte) error {
 				return s.err
 			}
 
-			if b < 0x80 {
-				k := 0
-				for i+k < n && data[i+k] >= 0x20 && data[i+k] < 0x80 && data[i+k] != '\\' && data[i+k] != '"' {
-					k++
+			if b < 0x80 || s.rawStrings {
+				start := i
+				for i < n && data[i] >= 0x20 && data[i] != '\\' && data[i] != '"' && (data[i] < 0x80 || s.rawStrings) {
+					i++
 				}
-				if k == 0 {
-					s.err = &Error{Kind: KindMalformed, Reason: MalformedSyntax, Msg: "malformed JSON"}
-					return s.err
+				if err := s.scanStringBytes(data[start:i]); err != nil {
+					return err
 				}
-				run := data[i : i+k]
-				s.strDecodedBytes += k
-				if s.strIsKey {
-					s.keyBuf = append(s.keyBuf, run...)
-					if len(s.keyBuf) > s.limits.MaxKeyBytes {
-						s.err = &Error{Kind: KindKeyTooLong, Limit: s.limits.MaxKeyBytes, Value: len(s.keyBuf)}
-						return s.err
-					}
-				} else {
-					if err := s.writeActiveStr(run); err != nil {
-						return s.err
-					}
-					if s.strDecodedBytes > s.limits.MaxStringBytes {
-						s.err = &Error{Kind: KindStringTooLong, Limit: s.limits.MaxStringBytes, Value: s.strDecodedBytes}
-						return s.err
-					}
-				}
-				i += k
 				continue
 			}
 
@@ -835,21 +808,8 @@ func (s *Scanner) Feed(chunk []byte) error {
 				s.err = &Error{Kind: KindInvalidUTF8, Msg: "invalid UTF-8"}
 				return s.err
 			}
-			s.strDecodedBytes += sz
-			if s.strIsKey {
-				s.keyBuf = append(s.keyBuf, data[i:i+sz]...)
-				if len(s.keyBuf) > s.limits.MaxKeyBytes {
-					s.err = &Error{Kind: KindKeyTooLong, Limit: s.limits.MaxKeyBytes, Value: len(s.keyBuf)}
-					return s.err
-				}
-			} else {
-				if err := s.writeActiveStr(data[i : i+sz]); err != nil {
-					return s.err
-				}
-				if s.strDecodedBytes > s.limits.MaxStringBytes {
-					s.err = &Error{Kind: KindStringTooLong, Limit: s.limits.MaxStringBytes, Value: s.strDecodedBytes}
-					return s.err
-				}
+			if err := s.scanStringBytes(data[i : i+sz]); err != nil {
+				return err
 			}
 			i += sz
 			continue
@@ -874,7 +834,7 @@ func (s *Scanner) Feed(chunk []byte) error {
 				} else if b == 'e' || b == 'E' {
 					s.numState = numStateExp
 					canContinue = true
-				} else if '0' <= b && b <= '9' {
+				} else if !s.preflight && '0' <= b && b <= '9' {
 					s.err = &Error{Kind: KindMalformed, Reason: MalformedSyntax, Msg: "malformed JSON"}
 					return s.err
 				}
@@ -921,7 +881,7 @@ func (s *Scanner) Feed(chunk []byte) error {
 
 			if canContinue {
 				s.numLen++
-				if s.numLen > s.limits.MaxNumberBytes {
+				if !s.preflight && s.numLen > s.limits.MaxNumberBytes {
 					s.err = &Error{Kind: KindNumberTooLong, Limit: s.limits.MaxNumberBytes, Value: s.numLen}
 					return s.err
 				}
@@ -935,21 +895,14 @@ func (s *Scanner) Feed(chunk []byte) error {
 				return s.err
 			}
 
-			if !isDelimiterOrWhitespace(b) {
+			if !s.preflight && !isDelimiterOrWhitespace(b) {
 				s.err = &Error{Kind: KindMalformed, Reason: MalformedSyntax, Msg: "malformed JSON"}
 				return s.err
 			}
-
-			if err := s.checkTokenLimit(); err != nil {
+			if err := s.finishScalar(EventNumber, s.numLen); err != nil {
 				s.err = err
-				return s.err
+				return err
 			}
-			key, path, topLevel := s.valueContext()
-			if err := s.emitEvent(EventNumber, s.tokStartOffset, int64(s.numLen), key, path, topLevel); err != nil {
-				s.err = err
-				return s.err
-			}
-			s.valueFinished()
 			// Do not increment i; re-process delimiter/whitespace
 			continue
 		}
@@ -967,21 +920,14 @@ func (s *Scanner) Feed(chunk []byte) error {
 			}
 
 			// Matched full literal name
-			if !isDelimiterOrWhitespace(b) {
+			if !s.preflight && !isDelimiterOrWhitespace(b) {
 				s.err = &Error{Kind: KindMalformed, Reason: MalformedSyntax, Msg: "malformed JSON"}
 				return s.err
 			}
-
-			if err := s.checkTokenLimit(); err != nil {
+			if err := s.finishScalar(s.literalType, len(s.literalExpected)); err != nil {
 				s.err = err
-				return s.err
+				return err
 			}
-			key, path, topLevel := s.valueContext()
-			if err := s.emitEvent(s.literalType, s.tokStartOffset, int64(len(s.literalExpected)), key, path, topLevel); err != nil {
-				s.err = err
-				return s.err
-			}
-			s.valueFinished()
 			// Do not increment i; re-process delimiter/whitespace
 			continue
 		}
@@ -1008,17 +954,11 @@ func (s *Scanner) Feed(chunk []byte) error {
 			continue
 		}
 
-		// Check unexpected closing delimiter
-		switch b {
-		case '}':
-			if len(s.frames) == 0 || !s.frames[len(s.frames)-1].object {
-				s.err = &Error{Kind: KindMalformed, Reason: MalformedUnexpectedClosing, Msg: "unexpected closing delimiter"}
-				return s.err
-			}
-		case ']':
-			if len(s.frames) == 0 || s.frames[len(s.frames)-1].object {
-				s.err = &Error{Kind: KindMalformed, Reason: MalformedUnexpectedClosing, Msg: "unexpected closing delimiter"}
-				return s.err
+		// Buffered preflight classifies unexpected delimiters as syntax errors.
+		if !s.preflight {
+			if err := s.checkClosing(b); err != nil {
+				s.err = err
+				return err
 			}
 		}
 
@@ -1044,19 +984,10 @@ func (s *Scanner) Feed(chunk []byte) error {
 				continue
 			}
 
-			switch s.state {
-			case stateExpectValue:
-				s.rootValues++
-				if s.rootValues > 1 {
-					s.err = &Error{Kind: KindMalformed, Reason: MalformedMultipleValues, Msg: "multiple JSON values"}
-					return s.err
-				}
-			case stateExpectArrayValueOrEnd, stateExpectArrayValue:
-				frame := &s.frames[len(s.frames)-1]
-				frame.count++
-				if frame.count > s.limits.MaxArrayElems {
-					s.err = &Error{Kind: KindTooManyItems, Limit: s.limits.MaxArrayElems, Value: frame.count}
-					return s.err
+			if !s.preflight {
+				if err := s.countValue(); err != nil {
+					s.err = err
+					return err
 				}
 			}
 
@@ -1165,6 +1096,10 @@ func (s *Scanner) Feed(chunk []byte) error {
 			return s.err
 
 		case stateRootDone:
+			if s.preflight {
+				s.state = stateExpectValue
+				continue
+			}
 			if b == '{' || b == '[' || b == '"' || b == '-' || ('0' <= b && b <= '9') {
 				s.err = &Error{Kind: KindMalformed, Reason: MalformedMultipleValues, Msg: "multiple JSON values"}
 				return s.err
@@ -1185,45 +1120,32 @@ func (s *Scanner) Feed(chunk []byte) error {
 	return nil
 }
 
+func (s *Scanner) checkClosing(b byte) error {
+	switch b {
+	case '}':
+		if len(s.frames) > 0 && s.frames[len(s.frames)-1].object {
+			return nil
+		}
+	case ']':
+		if len(s.frames) > 0 && !s.frames[len(s.frames)-1].object {
+			return nil
+		}
+	default:
+		return nil
+	}
+	return &Error{Kind: KindMalformed, Reason: MalformedUnexpectedClosing, Msg: "unexpected closing delimiter"}
+}
+
 func (s *Scanner) startValue(b byte, remainingBytes int64) error {
 	s.tokStartOffset = s.bytes - remainingBytes
 	s.tokDepth = len(s.frames) + 1
 
 	switch b {
-	case '{':
-		if err := checkDepth(len(s.frames)+1, s.limits.MaxDepth); err != nil {
+	case '{', '[':
+		if err := s.startContainer(b); err != nil {
 			s.err = err
-			return s.err
+			return err
 		}
-		if err := s.checkTokenLimit(); err != nil {
-			s.err = err
-			return s.err
-		}
-		key, path, topLevel := s.valueContext()
-		if err := s.emitEvent(EventObjectStart, s.tokStartOffset, 1, key, path, topLevel); err != nil {
-			s.err = err
-			return s.err
-		}
-		s.frames = append(s.frames, newScanObjectFrame(s.tokStartOffset, s.limits.RejectDuplicateNames))
-		s.maxDepth = max(s.maxDepth, len(s.frames))
-		s.state = stateExpectObjectKeyOrEnd
-	case '[':
-		if err := checkDepth(len(s.frames)+1, s.limits.MaxDepth); err != nil {
-			s.err = err
-			return s.err
-		}
-		if err := s.checkTokenLimit(); err != nil {
-			s.err = err
-			return s.err
-		}
-		key, path, topLevel := s.valueContext()
-		if err := s.emitEvent(EventArrayStart, s.tokStartOffset, 1, key, path, topLevel); err != nil {
-			s.err = err
-			return s.err
-		}
-		s.frames = append(s.frames, scanFrame{object: false, startOffset: s.tokStartOffset})
-		s.maxDepth = max(s.maxDepth, len(s.frames))
-		s.state = stateExpectArrayValueOrEnd
 	case '"':
 		s.startString(false, remainingBytes)
 	case '-':
@@ -1260,6 +1182,146 @@ func (s *Scanner) startValue(b byte, remainingBytes int64) error {
 	return nil
 }
 
+func (s *Scanner) startContainer(b byte) error {
+	depthErr := checkDepth(len(s.frames)+1, s.limits.MaxDepth)
+	if !s.preflight && depthErr != nil {
+		return depthErr
+	}
+	if err := s.acceptValueToken(); err != nil {
+		return err
+	}
+	if depthErr != nil {
+		return depthErr
+	}
+
+	key, path, topLevel := s.valueContext()
+	typ, next := EventArrayStart, stateExpectArrayValueOrEnd
+	if b == '{' {
+		typ, next = EventObjectStart, stateExpectObjectKeyOrEnd
+	}
+	if err := s.emitEvent(typ, s.tokStartOffset, 1, key, path, topLevel); err != nil {
+		return err
+	}
+	frame := scanFrame{startOffset: s.tokStartOffset}
+	if b == '{' {
+		frame = newScanObjectFrame(s.tokStartOffset, s.limits.RejectDuplicateNames)
+	}
+	s.frames = append(s.frames, frame)
+	s.maxDepth = max(s.maxDepth, len(s.frames))
+	s.state = next
+	return nil
+}
+
+func (s *Scanner) finishScalar(typ EventType, length int) error {
+	if err := s.acceptValueToken(); err != nil {
+		return err
+	}
+	if typ == EventNumber && length > s.limits.MaxNumberBytes {
+		return &Error{Kind: KindNumberTooLong, Limit: s.limits.MaxNumberBytes, Value: length}
+	}
+	return s.emitValueEnd(typ, int64(length))
+}
+
+func (s *Scanner) emitValueEnd(typ EventType, length int64) error {
+	key, path, topLevel := s.valueContext()
+	if err := s.emitEvent(typ, s.tokStartOffset, length, key, path, topLevel); err != nil {
+		return err
+	}
+	s.valueFinished()
+	return nil
+}
+
+func (s *Scanner) finishString(length int64) error {
+	if s.strIsKey {
+		return s.finishKey(length)
+	}
+	if err := s.acceptValueToken(); err != nil {
+		return err
+	}
+	if s.activeStrCloser != nil {
+		if err := s.activeStrCloser.Close(); err != nil {
+			return err
+		}
+	}
+	s.activeStrWriter = nil
+	s.activeStrCloser = nil
+	if err := s.stringLimit(); err != nil {
+		return err
+	}
+	return s.emitValueEnd(EventString, length)
+}
+
+func (s *Scanner) finishKey(length int64) error {
+	if err := s.checkTokenLimit(); err != nil {
+		return err
+	}
+	frame := &s.frames[len(s.frames)-1]
+	key := string(s.keyBuf)
+	// An oversized key can't duplicate any previously admitted key.
+	if frame.seen != nil && s.strDecodedBytes <= s.limits.MaxKeyBytes {
+		if _, duplicate := frame.seen[key]; duplicate {
+			return &Error{Kind: KindDuplicateName, Msg: "duplicate object member name"}
+		}
+		frame.seen[key] = struct{}{}
+	}
+	frame.count++
+	if frame.count > s.limits.MaxObjectKeys {
+		return &Error{Kind: KindTooManyItems, Limit: s.limits.MaxObjectKeys, Value: frame.count}
+	}
+	if err := s.stringLimit(); err != nil {
+		return err
+	}
+	if s.needsPath() {
+		topLevel := len(s.frames) == 1 && s.frames[0].object
+		if err := s.emitEvent(EventKey, s.tokStartOffset, length, key, append(s.currentPath(), key), topLevel); err != nil {
+			return err
+		}
+		frame.currentKey = key
+	}
+	s.state = stateExpectColon
+	return nil
+}
+
+func (s *Scanner) scanStringBytes(p []byte) error {
+	s.strDecodedBytes += len(p)
+	if s.strIsKey {
+		s.captureKeyBytes(p...)
+	} else if err := s.writeActiveStr(p); err != nil {
+		return err
+	}
+	return s.checkPartialString()
+}
+
+func (s *Scanner) checkPartialString() error {
+	if !s.preflight {
+		s.err = s.stringLimit()
+	}
+	return s.err
+}
+
+func (s *Scanner) stringLimit() error {
+	kind, limit := KindStringTooLong, s.limits.MaxStringBytes
+	if s.strIsKey {
+		kind, limit = KindKeyTooLong, s.limits.MaxKeyBytes
+	}
+	if s.strDecodedBytes > limit {
+		return &Error{Kind: kind, Limit: limit, Value: s.strDecodedBytes}
+	}
+	return nil
+}
+
+func (s *Scanner) captureKeyBytes(p ...byte) {
+	if s.keepKey && s.strDecodedBytes <= s.limits.MaxKeyBytes {
+		s.keyBuf = append(s.keyBuf, p...)
+	}
+}
+
+func (s *Scanner) captureKeyRune(r rune) {
+	if s.keepKey && s.strDecodedBytes <= s.limits.MaxKeyBytes {
+		s.keyBuf = utf8.AppendRune(s.keyBuf, r)
+	}
+}
+
 func (s *Scanner) startString(isKey bool, remainingBytes int64) {
 	s.tokStartOffset = s.bytes - remainingBytes
 	s.tokDepth = len(s.frames)
@@ -1267,6 +1329,7 @@ func (s *Scanner) startString(isKey bool, remainingBytes int64) {
 		s.tokDepth = len(s.frames) + 1
 	}
 	s.strIsKey = isKey
+	s.keepKey = isKey && (s.limits.RejectDuplicateNames || s.needsPath())
 	s.strDecodedBytes = 0
 	s.strInEscape = false
 	s.escapeLen = 0
@@ -1306,6 +1369,13 @@ func (s *Scanner) writeActiveStr(p []byte) error {
 	return nil
 }
 
+func (s *Scanner) writeActiveByte(b byte) error {
+	if s.activeStrWriter == nil {
+		return nil
+	}
+	return s.writeActiveStr([]byte{b})
+}
+
 func (s *Scanner) writeActiveRune(r rune) error {
 	if s.activeStrWriter != nil {
 		var buf [4]byte
@@ -1342,38 +1412,26 @@ func (s *Scanner) Finish() (Result, error) {
 	case stateInNumber:
 		switch s.numState {
 		case numStateMinus, numStateDot, numStateExp, numStateExpSign:
-			s.err = &Error{Kind: KindMalformed, Reason: MalformedIncomplete, Msg: "incomplete JSON body"}
+			s.err = s.incompleteTokenError()
 			return Result{}, s.err
 		}
-		if err := s.checkTokenLimit(); err != nil {
+		if err := s.finishScalar(EventNumber, s.numLen); err != nil {
 			s.err = err
-			return Result{}, s.err
+			return Result{}, err
 		}
-		key, path, topLevel := s.valueContext()
-		if err := s.emitEvent(EventNumber, s.tokStartOffset, int64(s.numLen), key, path, topLevel); err != nil {
-			s.err = err
-			return Result{}, s.err
-		}
-		s.valueFinished()
 	case stateInLiteral:
 		if s.literalIdx < len(s.literalExpected) {
-			s.err = &Error{Kind: KindMalformed, Reason: MalformedIncomplete, Msg: "incomplete JSON body"}
+			s.err = s.incompleteTokenError()
 			return Result{}, s.err
 		}
-		if err := s.checkTokenLimit(); err != nil {
+		if err := s.finishScalar(s.literalType, len(s.literalExpected)); err != nil {
 			s.err = err
-			return Result{}, s.err
+			return Result{}, err
 		}
-		key, path, topLevel := s.valueContext()
-		if err := s.emitEvent(s.literalType, s.tokStartOffset, int64(len(s.literalExpected)), key, path, topLevel); err != nil {
-			s.err = err
-			return Result{}, s.err
-		}
-		s.valueFinished()
 	}
 
 	if s.state == stateInString {
-		s.err = &Error{Kind: KindMalformed, Reason: MalformedIncomplete, Msg: "incomplete JSON body"}
+		s.err = s.incompleteTokenError()
 		return Result{}, s.err
 	}
 
@@ -1393,6 +1451,13 @@ func (s *Scanner) Finish() (Result, error) {
 	}
 
 	return s.Result(), nil
+}
+
+func (s *Scanner) incompleteTokenError() error {
+	if s.preflight {
+		return &Error{Kind: KindMalformed, Reason: MalformedSyntax, Msg: "malformed JSON"}
+	}
+	return &Error{Kind: KindMalformed, Reason: MalformedIncomplete, Msg: "incomplete JSON body"}
 }
 
 // End is an alias for Finish.

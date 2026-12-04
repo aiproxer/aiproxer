@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
@@ -46,6 +47,7 @@ type Config struct {
 	// upstream_credentials.quota_switch_retry_after at registration.
 	QuotaSwitchThreshold time.Duration
 	DefaultVerbosity     aipapi.VerbosityLevel
+	LogprobsModels       []string
 	// FinancialProfile declares the operator-attested FS1 economic facts for
 	// this backend instance. Nil keeps the legacy constructor behavior and
 	// does not advertise prepared-send accounting. A non-nil profile publishes
@@ -75,6 +77,7 @@ func New(cfg Config) execbackend.Backend {
 	}
 	prefixes := []string{ID}
 	official := openaicaps.IsOfficialEndpoint(cfg.BaseURL)
+	logprobsModels := slices.Clone(cfg.LogprobsModels)
 	nativeProtocol, nativeEndpoint, nativeOrigin := "", "", ""
 	var dialectSupport aipapi.DialectSupport
 	if official {
@@ -114,7 +117,18 @@ func New(cfg Config) execbackend.Backend {
 			return chatCaps(caps, official)
 		},
 		ResolveGenerationControlSupport: func(_ context.Context, call aipapi.Call, cand routing.AttemptCandidate) execbackend.GenerationControlSupport {
-			return openaicaps.ChatGenerationControlSupport(resolveModel(cand, call), call.Options)
+			model := resolveModel(cand, call)
+			support := openaicaps.ChatGenerationControlSupport(model, call.Options)
+			support.ChatToolStrictnessLoss = MessagesToolStrictnessLoss(call, model)
+			if official {
+				support.ChatLogprobs = openaicaps.SupportsChatLogprobs(model, call.Options.ReasoningEffort)
+				if openaicaps.IsGPT62(model) {
+					support.Rejection = openaicaps.GPT62LogprobsRejection(call)
+				}
+			} else {
+				support.ChatLogprobs = slices.Contains(logprobsModels, model)
+			}
+			return support
 		},
 		ResolveReplaySupport: func(_ context.Context, call aipapi.Call, cand routing.AttemptCandidate) aipapi.ReasoningReplaySupport {
 			return openaicaps.ResolveCompatibleReplaySupport(openaicaps.FlavorChat, resolveModel(cand, call), prefixes)
@@ -183,7 +197,7 @@ func New(cfg Config) execbackend.Backend {
 					if nerr != nil {
 						return openaicred.PreparedSendAttempt{Receipt: receipt}, nerr
 					}
-					events, mapErr := restoreCustomCompletions(CompletionEvents(*comp), customTools)
+					events, mapErr := restoreCustomCompletions(completionEvents(*comp, p.Logprobs.Value), customTools)
 					if mapErr != nil {
 						return openaicred.PreparedSendAttempt{Receipt: receipt}, mapErr
 					}
@@ -194,7 +208,7 @@ func New(cfg Config) execbackend.Backend {
 				}
 				observePreparedInput(ctx, p)
 				raw := cli.Chat.Completions.NewStreaming(ctx, p)
-				es := newChatStream(raw, call.MaxPendingWireEvents, customTools)
+				es := newChatStream(raw, call.MaxPendingWireEvents, customTools, p.Logprobs.Value)
 				stream, serr := streampeek.PeekFirst(ctx, es)
 				if serr != nil {
 					return openaicred.PreparedSendAttempt{Receipt: receipt}, serr

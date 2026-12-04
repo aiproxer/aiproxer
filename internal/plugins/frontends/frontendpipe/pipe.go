@@ -166,8 +166,15 @@ func (s *Spec[Opts]) diagnostics() largebody.DiagnosticsObserver {
 }
 
 func (c Config) maxBodyLimit() int64 {
-	if c.MaxRequestBodyBytes > 0 {
-		return c.MaxRequestBodyBytes
+	return MaxBodyLimit(c.MaxRequestBodyBytes)
+}
+
+// MaxBodyLimit resolves a configured inbound request-body cap: a positive value
+// is authoritative and zero or negative uses [reqbody.DefaultMaxBytes]. Frontends
+// publish this effective cap to seams that must bound their own work.
+func MaxBodyLimit(maxRequestBodyBytes int64) int64 {
+	if maxRequestBodyBytes > 0 {
+		return maxRequestBodyBytes
 	}
 	return reqbody.DefaultMaxBytes
 }
@@ -419,8 +426,11 @@ func ServeHTTP[Opts any](spec *Spec[Opts], w http.ResponseWriter, r *http.Reques
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if spec.AltServe != nil && spec.AltServe(ctx, w, r) {
-		return
+	if spec.AltServe != nil {
+		defer ReleaseNativeResponsesProbe(r)
+		if spec.AltServe(ctx, w, r) {
+			return
+		}
 	}
 	pm, ok := spec.MatchPath(r.URL.Path)
 	if !ok {
@@ -649,6 +659,9 @@ func ServeHTTP[Opts any](spec *Spec[Opts], w http.ResponseWriter, r *http.Reques
 	}
 
 	traceID := diag.StableCallID(call)
+	if strings.TrimSpace(call.ID) == "" {
+		call.ID = traceID
+	}
 	ctx = diag.EnsureCallDiag(ctx, traceID, strings.TrimSpace(call.Session.ALegID))
 	spec.TrafficPorts.Emit(ctx, traffic.LegCTP, traffic.CaptureMeta{
 		TraceID:   traceID,

@@ -104,30 +104,37 @@ $startInfo.FileName = $Go
 $startInfo.Arguments = ($arguments -join " ")
 $startInfo.UseShellExecute = $false
 $startInfo.CreateNoWindow = $false
-$process = [System.Diagnostics.Process]::Start($startInfo)
-if ($null -eq $process) {
-    [Console]::Error.WriteLine("product smoke: the supervised command could not be started")
-    exit 126
-}
-if (-not $process.WaitForExit(600000)) {
-    $killOutput = & taskkill.exe /F /T /PID $process.Id 2>&1
-    if ($LASTEXITCODE -ne 0) {
-        [Console]::Error.WriteLine("product smoke: the 600-second deadline expired and the process tree could not be stopped: $killOutput")
-        exit 125
-    }
-    exit 124
-}
-$exitCode = $null
+$scratch = Join-Path ([System.IO.Path]::GetTempPath()) ("aip-build-product." + [Guid]::NewGuid().ToString("N"))
+$null = [System.IO.Directory]::CreateDirectory($scratch)
+$startInfo.EnvironmentVariables["AIP_PRODUCT_SMOKE_BUILD_PARENT"] = $scratch
 try {
-    if ($process.HasExited) {
-        $exitCode = $process.ExitCode
+    $process = [System.Diagnostics.Process]::Start($startInfo)
+    if ($null -eq $process) {
+        [Console]::Error.WriteLine("product smoke: the supervised command could not be started")
+        exit 126
     }
-} catch {
-    [Console]::Error.WriteLine("product smoke: the supervised command exited but its exit code is unreadable: $($_.Exception.Message)")
-    exit 126
+    if (-not $process.WaitForExit(600000)) {
+        $killOutput = & taskkill.exe /F /T /PID $process.Id 2>&1
+        if ($LASTEXITCODE -ne 0) {
+            [Console]::Error.WriteLine("product smoke: the 600-second deadline expired and the process tree could not be stopped: $killOutput")
+            exit 125
+        }
+        exit 124
+    }
+    $exitCode = $null
+    try {
+        if ($process.HasExited) {
+            $exitCode = $process.ExitCode
+        }
+    } catch {
+        [Console]::Error.WriteLine("product smoke: the supervised command exited but its exit code is unreadable: $($_.Exception.Message)")
+        exit 126
+    }
+    if ($null -eq $exitCode) {
+        [Console]::Error.WriteLine("product smoke: the supervised command exited without an exit code; failing closed")
+        exit 126
+    }
+    exit $exitCode
+} finally {
+    Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction Continue
 }
-if ($null -eq $exitCode) {
-    [Console]::Error.WriteLine("product smoke: the supervised command exited without an exit code; failing closed")
-    exit 126
-}
-exit $exitCode

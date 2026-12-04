@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -56,6 +57,8 @@ func replaceProblemRunes(s string) string {
 	return b.String()
 }
 
+var githubTokenPattern = regexp.MustCompile(`(?i)(?:ghs_[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|github_pat_[A-Za-z0-9_]{20,}|gh[pousr]_[A-Za-z0-9]{20,})`)
+
 func containsCredentialLikePatterns(s string) bool {
 	lower := strings.ToLower(s)
 	patterns := []string{
@@ -74,7 +77,7 @@ func containsCredentialLikePatterns(s string) bool {
 			return true
 		}
 	}
-	return false
+	return githubTokenPattern.MatchString(s)
 }
 
 func truncateUTF8Runes(s string, maxLen int) string {

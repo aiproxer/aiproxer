@@ -4,7 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
-	"encoding/json"
+	"reflect"
 	"strings"
 	"time"
 
@@ -77,11 +77,12 @@ func StableCallSum(call *aipapi.Call) [32]byte {
 	if call == nil {
 		return zero
 	}
-	cp := *call
-	cp.ID = ""
-	b, err := json.Marshal(cp)
-	if err != nil {
+	h := sha256.New()
+	w := identityJSON{out: h}
+	if !writeCallIdentity(&w, reflect.ValueOf(call).Elem()) {
 		return zero
 	}
-	return sha256.Sum256(b)
+	w.flush()
+	h.Sum(zero[:0])
+	return zero
 }

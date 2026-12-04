@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/config"
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 	corestate "github.com/aiproxer/aiproxer/internal/core/state"
 	compactiondetect "github.com/aiproxer/aiproxer/internal/infra/compactiondetect"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/compactioncontinuity/state"
@@ -64,14 +65,15 @@ func TestProcess_PartialConstructionRollback(t *testing.T) {
 
 	ctx := context.Background()
 	var order []string
+	cleanupErr := errors.New("step1 close error")
 
 	step1Close := func() error {
 		order = append(order, "step1")
-		return nil
+		return cleanupErr
 	}
 	step2Close := func() error {
 		order = append(order, "step2")
-		return errors.New("step2 close error")
+		panic("step2 close panic")
 	}
 
 	expectedErr := errors.New("construction step 3 failed")
@@ -106,8 +108,12 @@ func TestProcess_PartialConstructionRollback(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected construction error")
 	}
-	if !errors.Is(err, expectedErr) {
-		t.Fatalf("expected error containing %v, got %v", expectedErr, err)
+	if !errors.Is(err, expectedErr) || !errors.Is(err, cleanupErr) {
+		t.Fatalf("expected construction and cleanup errors, got %v", err)
+	}
+	var panicErr *safety.PanicError
+	if !errors.As(err, &panicErr) || panicErr.Boundary() != safety.BoundaryWorker {
+		t.Fatalf("expected a worker panic in the rollback error, got %v", err)
 	}
 
 	// Unwind must be in reverse order: step2 before step1

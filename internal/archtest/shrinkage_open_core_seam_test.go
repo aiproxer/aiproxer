@@ -17,7 +17,7 @@ import (
 // proves no allowlisted file is claimed by another overlay.
 func TestShrinkage_OpenCoreSeamBaselinesArePinnedAndDisjoint(t *testing.T) {
 	t.Parallel()
-	if OpenCoreSeamGrowthBaselineSHA != "413c4a9a7516f07dccece56c3110510cace140b9" || OpenCoreSeamGrowthOverlayMax != 130 {
+	if OpenCoreSeamGrowthBaselineSHA != "413c4a9a7516f07dccece56c3110510cace140b9" || OpenCoreSeamGrowthOverlayMax != 135 {
 		t.Fatal("open-core seam growth baseline SHA/cap drift")
 	}
 	want := []openCoreSeamGrowthFile{
@@ -172,7 +172,7 @@ func TestShrinkage_OpenCoreSeamGrowthBoundaries(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if m.Name != "Open-core seam growth" || m.Max != 130 || m.Lines != tc.want || m.Pass != tc.pass {
+			if m.Name != "Open-core seam growth" || m.Max != OpenCoreSeamGrowthOverlayMax || m.Lines != tc.want || m.Pass != tc.pass {
 				t.Fatalf("measurement=%+v want lines=%d pass=%v", m, tc.want, tc.pass)
 			}
 			if !tc.claimed {

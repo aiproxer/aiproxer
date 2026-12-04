@@ -97,6 +97,20 @@ func ParamsForCall(call *aipapi.Call, cand routing.AttemptCandidate) (openai.Cha
 		Metadata: appmetadata.Read(call.Extensions, appmetadata.ChatCompletions),
 		Messages: msgs,
 	}
+	if raw := call.Extensions[openaicontrols.Logprobs]; len(raw) != 0 {
+		var enabled bool
+		if err := json.Unmarshal(raw, &enabled); err != nil {
+			return p, fmt.Errorf("openailegacy: logprobs: %w", err)
+		}
+		p.Logprobs = openai.Bool(enabled)
+	}
+	if raw := call.Extensions[openaicontrols.TopLogprobs]; call.Invocation.Operation == aipapi.OperationOpenAIChatCompletions && len(raw) != 0 {
+		var count int64
+		if err := json.Unmarshal(raw, &count); err != nil {
+			return p, fmt.Errorf("openailegacy: top_logprobs: %w", err)
+		}
+		p.TopLogprobs = openai.Int(count)
+	}
 	if len(call.Options.StopSequences) == 1 && string(call.Extensions[openaicontrols.ChatScalarStop]) == "true" {
 		p.Stop.OfString = openai.String(call.Options.StopSequences[0])
 	} else {
@@ -123,7 +137,9 @@ func ParamsForCall(call *aipapi.Call, cand routing.AttemptCandidate) (openai.Cha
 	}
 
 	if len(call.Tools) > 0 {
-		tools, err := buildChatTools(call.Tools)
+		fromMessages := call.Invocation.Operation == aipapi.OperationAnthropicMessages
+		strictTools := requestedMessagesToolStrictness(*call)
+		tools, err := buildChatTools(call.Tools, !fromMessages, strictTools, model)
 		if err != nil {
 			return openai.ChatCompletionNewParams{}, fmt.Errorf("openailegacy: build chat tools: %w", err)
 		}
@@ -613,7 +629,7 @@ func stripDataURLBase64(dataURL string) (mime, b64 string, ok bool) {
 	return mime, encBody, true
 }
 
-func buildChatTools(tools []aipapi.ToolDef) ([]openai.ChatCompletionToolUnionParam, error) {
+func buildChatTools(tools []aipapi.ToolDef, strictByDefault bool, strictTools []string, model string) ([]openai.ChatCompletionToolUnionParam, error) {
 	out := make([]openai.ChatCompletionToolUnionParam, 0, len(tools))
 	for _, t := range tools {
 		var schema map[string]any
@@ -630,7 +646,7 @@ func buildChatTools(tools []aipapi.ToolDef) ([]openai.ChatCompletionToolUnionPar
 		fn := shared.FunctionDefinitionParam{
 			Name:       t.Name,
 			Parameters: schema,
-			Strict:     param.NewOpt(true),
+			Strict:     param.NewOpt(strictByDefault || (slices.Contains(strictTools, t.Name) && chatStrictToolSchema(schema, model))),
 		}
 		if strings.TrimSpace(t.Description) != "" {
 			fn.Description = param.NewOpt(t.Description)

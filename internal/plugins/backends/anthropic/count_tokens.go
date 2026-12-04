@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aiproxer/aiproxer/internal/capabilityfacts"
 	"github.com/aiproxer/aiproxer/internal/core/identity"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/core/tokenaccounting/app"
@@ -18,17 +19,23 @@ import (
 )
 
 type countTokensRequest struct {
-	Model    any `json:"model"`
-	Messages any `json:"messages"`
-	System   any `json:"system,omitempty"`
-	Tools    any `json:"tools,omitempty"`
+	Model        any                `json:"model"`
+	Messages     any                `json:"messages"`
+	System       any                `json:"system,omitempty"`
+	Tools        any                `json:"tools,omitempty"`
+	OutputConfig *countOutputConfig `json:"output_config,omitempty"`
+}
+
+type countOutputConfig struct {
+	Format json.RawMessage `json:"format"`
 }
 
 // TokenCounter counts Anthropic Messages input tokens through /v1/messages/count_tokens.
 type TokenCounter struct {
-	baseURL    string
-	apiKey     string
-	httpClient *http.Client
+	baseURL             string
+	apiKey              string
+	httpClient          *http.Client
+	forwardOutputFormat bool
 }
 
 // NewTokenCounter returns an Anthropic provider-count adapter.
@@ -38,9 +45,10 @@ func NewTokenCounter(cfg Config) *TokenCounter {
 		client = &http.Client{Timeout: 10 * time.Second}
 	}
 	return &TokenCounter{
-		baseURL:    strings.TrimRight(cfg.BaseURL, "/"),
-		apiKey:     cfg.APIKey,
-		httpClient: client,
+		baseURL:             strings.TrimRight(cfg.BaseURL, "/"),
+		apiKey:              cfg.APIKey,
+		httpClient:          client,
+		forwardOutputFormat: !cfg.CompatibleModeAuth,
 	}
 }
 
@@ -86,12 +94,16 @@ func (c *TokenCounter) CountCall(ctx context.Context, input app.CountCallInput) 
 	if err != nil {
 		return app.CountResult{}, fmt.Errorf("%w: anthropic count_tokens: map call: %w", app.ErrProviderUnsupported, err)
 	}
-	body, err := json.Marshal(countTokensRequest{
+	payload := countTokensRequest{
 		Model:    params.Model,
 		Messages: params.Messages,
 		System:   params.System,
 		Tools:    params.Tools,
-	})
+	}
+	if format := input.Call.Extensions[capabilityfacts.AnthropicOutputFormat]; c.forwardOutputFormat && len(format) != 0 {
+		payload.OutputConfig = &countOutputConfig{Format: format}
+	}
+	body, err := json.Marshal(payload)
 	if err != nil {
 		return app.CountResult{}, fmt.Errorf("%w: anthropic count_tokens: encode request: %w", app.ErrProviderUnsupported, err)
 	}

@@ -4,6 +4,7 @@ import (
 	"sync"
 
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 )
 
 // BuildResult is a composition-owned backend construction outcome.
@@ -27,7 +28,10 @@ func (b *BuildResult) Cleanup() error {
 	}
 	b.once.Do(func() {
 		if b.cleanup != nil {
-			b.err = b.cleanup()
+			// Containment runs inside the once: a panicking cleanup must not
+			// unwind the caller, and it must not leave the cached result at nil
+			// so that a later call reports success for work that never finished.
+			b.err = safety.Call(safety.BoundaryWorker, "cleanup_build_result", b.cleanup)
 		}
 	})
 	return b.err

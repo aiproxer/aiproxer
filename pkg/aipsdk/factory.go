@@ -121,6 +121,11 @@ type FrontendMountOptions struct {
 	// LargePayload carries optional large-payload fast-path candidate configuration
 	// for supported frontends.
 	LargePayload any
+	// NativeResponsesSeam is the optional Responses lifecycle delegate an
+	// Enterprise composition supplies. A frontend that supports it invokes the
+	// seam before its own decode; a nil value leaves ordinary behaviour intact.
+	// Frontends that cannot invoke it ignore the field.
+	NativeResponsesSeam NativeResponsesSeamCarrier
 	// Log is the host logger the mounted frontend uses for its own diagnostics
 	// (decode, execute, encode, and cleanup failures). A frontend without a
 	// logger cannot report an internal failure, so the standard composition

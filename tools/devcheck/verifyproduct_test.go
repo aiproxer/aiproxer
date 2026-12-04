@@ -22,6 +22,20 @@ func TestMain(m *testing.M) {
 			fmt.Fprintf(os.Stderr, "invalid AIP_VERIFY_PRODUCT_STUB_EXIT %q: %v\n", code, err)
 			os.Exit(125)
 		}
+		scratch := os.Getenv(productSmokeBuildParentEnv)
+		record := os.Getenv("AIP_VERIFY_PRODUCT_STUB_SCRATCH_RECORD")
+		if scratch == "" || record == "" {
+			fmt.Fprintln(os.Stderr, "missing supervisor scratch or fixture record path")
+			os.Exit(125)
+		}
+		if err := os.WriteFile(filepath.Join(scratch, "partial-binary"), []byte("fixture"), 0o600); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(125)
+		}
+		if err := os.WriteFile(record, []byte(scratch), 0o600); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(125)
+		}
 		os.Exit(parsed)
 	}
 	os.Exit(m.Run())
@@ -57,7 +71,11 @@ func TestVerifyProductSupervisorPropagatesExitCode(t *testing.T) {
 			cmd := exec.Command(shell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
 				"-File", script, "-Go", child)
 			cmd.Dir = root
-			cmd.Env = append(os.Environ(), "AIP_VERIFY_PRODUCT_STUB_EXIT="+strconv.Itoa(want))
+			record := filepath.Join(t.TempDir(), "scratch-path")
+			cmd.Env = append(os.Environ(),
+				"AIP_VERIFY_PRODUCT_STUB_EXIT="+strconv.Itoa(want),
+				"AIP_VERIFY_PRODUCT_STUB_SCRATCH_RECORD="+record,
+			)
 			output, err := cmd.CombinedOutput()
 			if cmd.ProcessState == nil {
 				t.Fatalf("supervisor did not run: %v\n%s", err, output)
@@ -67,6 +85,13 @@ func TestVerifyProductSupervisorPropagatesExitCode(t *testing.T) {
 			}
 			if want == 0 && err != nil {
 				t.Fatalf("supervisor reported a successful child as failure: %v\n%s", err, output)
+			}
+			scratch, err := os.ReadFile(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(string(scratch)); !os.IsNotExist(err) {
+				t.Fatalf("supervised scratch still present or inaccessible: %v", err)
 			}
 		})
 	}

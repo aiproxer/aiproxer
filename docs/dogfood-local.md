@@ -22,7 +22,7 @@ Run one pair per day and repeat the three-day sequence for seven days. Start a f
 Each example declares its two native IDs inline. The corresponding provider account needs API access to both models. Keep provider keys in the proxy process. The examples use single-user loopback listeners. For clients that expect an auth token, export a separate disposable local value as `AIP_DOGFOOD_CLIENT_TOKEN`.
 
 - **Bare model switching depends on #2214.** The current request path resolves both names to the configured default. To isolate translation before that fix, send a fully qualified `X-AIP-Route` header such as `gemini:gemini-3.8-flash` on a synthetic request. An explicit override checks the backend path. Count a bare-model slot only when each bare name reaches its corresponding upstream model without a route header.
-- **Stock Codex is blocked on both Responses mounts for the captured 0.172.0 request.** The `openresponses` frontend at `/openresponses/v1` handles `store:false` locally for minimal requests, but rejects the stock request's `client_metadata` during decoding. The legacy `openai-responses` frontend accepts the request shape, then refuses the required opaque extensions on Anthropic. Both return HTTP 400 before upstream dispatch. Record a blocked slot and repeat it after the compatibility fix. A successful synthetic request is only a backend probe.
+- **Use the function-only Codex profile below for Anthropic.** The stock Codex profile can advertise OpenAI-hosted tools such as web search, which this Anthropic route cannot execute.
 
 Check the effective upstream model using the `X-AIP-A-Leg-Id` response header or the matching A-leg ID from the proxy log. The example diagnostics expose the attempt on loopback. Substitute the port for the active example.
 
@@ -35,7 +35,7 @@ curl --fail --silent --show-error --get \
 
 ### Codex to Anthropic
 
-Start the proxy from the repository root when reproducing the current refusal or retesting the fix.
+Start the proxy from the repository root. Codex sends OpenAI Responses requests to the `openai-responses` frontend at `/v1/responses`. The example enables `stateless_codex` on this dedicated mount. For requests with `store:false`, the proxy reports the omission of `client_metadata`, the encrypted-reasoning inclusion, the reasoning summary preference, and `prompt_cache_key`. Reasoning effort and caller-supplied conversation history stay in the request path. The proxy skips response storage, and Anthropic Messages uses the history supplied on each request. The profile also reports and omits Anthropic thinking blocks because Codex cannot replay them as Responses reasoning items. Codex replays the function call and result on the next request, with reduced reasoning continuity.
 
 ```bash
 : "${ANTHROPIC_API_KEY:?load the provider key into the proxy shell}"
@@ -50,7 +50,7 @@ In the client shell, select the custom Responses provider for this invocation. R
 codex --model claude-haiku-5-5 \
   -c 'model_provider="aip-dogfood"' \
   -c 'model_providers.aip-dogfood.name="AIProxer dogfood"' \
-  -c 'model_providers.aip-dogfood.base_url="http://127.0.0.1:18141/openresponses/v1"' \
+  -c 'model_providers.aip-dogfood.base_url="http://127.0.0.1:18141/v1"' \
   -c 'model_providers.aip-dogfood.wire_api="responses"' \
   -c 'model_providers.aip-dogfood.env_key="AIP_DOGFOOD_CLIENT_TOKEN"' \
   -c 'web_search="disabled"' \

@@ -8,7 +8,7 @@ export HOME="$fixture/home" XDG_CONFIG_HOME="$fixture/home/.config"
 export AIP_DEV_HOST_POLICY_FILE="$XDG_CONFIG_HOME/aip/dev-host-policy"
 export TMPDIR="$fixture/tmp" AIP_DEV_TMPDIR="$fixture/tmp"
 mkdir -p "$HOME" "$TMPDIR" "$fixture/bin" "$fixture/repo/scripts/hooks"
-cp "$source_dir/"{dev-setup.sh,dev-host-policy.sh,go-dev-guard.sh,setup-hooks.sh,install-hooks.sh,check-worktree-layout.sh,require-ext4-tmpdir.sh} "$fixture/repo/scripts/"
+cp "$source_dir/"{dev-setup.sh,dev-host-policy.sh,dev-cache-budget.py,go-dev-guard.sh,setup-hooks.sh,install-hooks.sh,check-worktree-layout.sh,require-ext4-tmpdir.sh} "$fixture/repo/scripts/"
 cp "$source_dir/hooks/"{pre-commit,commit-msg,pre-push} "$fixture/repo/scripts/hooks/"
 # The pre-push hook sources the task-branch prefix rule from the repository root,
 # so the fixture carries the shipped rule file the installed hook needs.
@@ -57,6 +57,7 @@ bash "$setup" > "$fixture/plan"
 bash "$setup" --apply > "$fixture/apply"
 cmp "$fixture/repo/scripts/go-dev-guard.sh" "$HOME/.local/bin/go"
 cmp "$fixture/repo/scripts/dev-host-policy.sh" "$HOME/.local/lib/aip/dev-host-policy.sh"
+cmp "$fixture/repo/scripts/dev-cache-budget.py" "$HOME/.local/lib/aip/dev-cache-budget.py"
 [[ $(cat "$TEST_GIT_CONFIG") == scripts/hooks && $(cat "$AIP_DEV_HOST_POLICY_FILE") == development ]]
 [[ -x "$fixture/repo/scripts/hooks/pre-commit" && -x "$fixture/repo/scripts/hooks/commit-msg" && -x "$fixture/repo/scripts/hooks/pre-push" ]]
 # The installed pre-push hook must still be able to apply the rule it sources:

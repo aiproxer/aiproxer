@@ -112,7 +112,7 @@ var inventoryTable = []FieldClass{
 	{Path: "control_plane", Disposition: DispositionMixed, SecretBearing: true, Notes: "store topology and async_optional_usage startup-only; enabled requires restart when async is configured; query policy reloadable"},
 	{Path: "metering", Disposition: DispositionMixed, SecretBearing: true, Notes: "journal topology startup-only; enablement reloadable"},
 	{Path: "identity", Disposition: DispositionReloadable, Notes: "generation identity projection"},
-	{Path: "native_apis", Disposition: DispositionReloadable, SecretBearing: true, Notes: "native bindings reverified during candidate preparation"},
+	{Path: "native_apis", Disposition: DispositionMixed, SecretBearing: true, Notes: "native batch process configuration is startup-only; enrollment bindings are reloadable"},
 	{Path: "upstream_credentials", Disposition: DispositionReloadable, Notes: "numbered-env scan bound and quota-switch threshold; re-resolved per candidate"},
 
 	{Path: "override.cli.config", Disposition: DispositionStartupOnly, Notes: "fixed source path"},

@@ -17,10 +17,11 @@ done
 source "$script_dir/dev-host-policy.sh"
 guard="$HOME/.local/bin/go"
 installed_policy="$HOME/.local/lib/aip/dev-host-policy.sh"
+installed_cache_budget="$HOME/.local/lib/aip/dev-cache-budget.py"
 scratch=${AIP_DEV_TMPDIR:-$HOME/.cache/aip-tmp}
 
 if [[ $mode == plan ]]; then
-  printf 'Plan (no changes):\n  enable development policy: %s\n  install Go guard: %s\n  install shared policy: %s\n  create ext4 scratch: %s\n  install canonical pre-commit/commit-msg/pre-push hooks\n' "$aip_policy_file" "$guard" "$installed_policy" "$scratch"
+  printf 'Plan (no changes):\n  enable development policy: %s\n  install Go guard: %s\n  install shared policy: %s\n  install cache budget helper: %s\n  create ext4 scratch: %s\n  install canonical pre-commit/commit-msg/pre-push hooks\n' "$aip_policy_file" "$guard" "$installed_policy" "$installed_cache_budget" "$scratch"
   echo 'Apply with make dev-setup SETUP_APPLY=1; diagnose with make dev-doctor.'
   exit 0
 fi
@@ -48,6 +49,7 @@ if [[ $mode == apply ]]; then
     echo "Previous guard backed up: $backup"
   fi
   install -m 644 "$script_dir/dev-host-policy.sh" "$installed_policy"
+  install -m 644 "$script_dir/dev-cache-budget.py" "$installed_cache_budget"
   install -m 755 "$script_dir/go-dev-guard.sh" "$guard"
   if [[ ! -e "$aip_policy_file" ]]; then
     (umask 077; printf 'development\n' > "$aip_policy_file")
@@ -61,7 +63,7 @@ failures=0
 missing() { echo "BLOCKED: $*"; failures=$((failures + 1)); }
 printf 'Development policy: %s (%s)\n' "$aip_policy" "$aip_policy_file"
 if ! aip_development_host; then missing 'development host policy inactive; run make dev-setup SETUP_APPLY=1'; fi
-for tool in go git make rg golangci-lint buf actionlint gitleaks; do
+for tool in go git make rg python3 golangci-lint buf actionlint gitleaks; do
   if path=$(command -v "$tool"); then echo "OK: $tool ($path)"; else missing "install $tool"; fi
 done
 for tool in psql pwsh node gremlins goreleaser; do
@@ -70,7 +72,7 @@ done
 if [[ $(git -C "$root" config --get core.hooksPath || true) != scripts/hooks || ! -x "$script_dir/hooks/pre-commit" || ! -x "$script_dir/hooks/commit-msg" || ! -x "$script_dir/hooks/pre-push" ]]; then
   missing 'canonical hooks; run make hooks-install'
 else echo 'OK: canonical pre-commit/commit-msg/pre-push hooks'; fi
-if [[ $(command -v go || true) != "$guard" ]] || ! cmp -s "$guard" "$script_dir/go-dev-guard.sh" || ! cmp -s "$installed_policy" "$script_dir/dev-host-policy.sh"; then
+if [[ $(command -v go || true) != "$guard" ]] || ! cmp -s "$guard" "$script_dir/go-dev-guard.sh" || ! cmp -s "$installed_policy" "$script_dir/dev-host-policy.sh" || ! cmp -s "$installed_cache_budget" "$script_dir/dev-cache-budget.py"; then
   missing 'Go guard installation/version/PATH; run make dev-setup SETUP_APPLY=1'
 else echo 'OK: installed Go guard and shared policy match this checkout'; fi
 # The repository declares the toolchain it builds and releases with. Go prefers a

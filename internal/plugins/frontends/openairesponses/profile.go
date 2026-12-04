@@ -299,7 +299,7 @@ func (p *Profile) CompileProof(ctx context.Context, in frontendpipe.ProofInput) 
 			if !responsesKnownBodyKeys[e.Key] {
 				unknownKey = e.Key
 			}
-			if e.Key == "store" || e.Key == "previous_response_id" || e.Key == "truncation" || e.Key == "prompt_cache_key" {
+			if e.Key == "store" || e.Key == "previous_response_id" || e.Key == "truncation" || e.Key == "prompt_cache_key" || e.Key == "background" {
 				hasUnsupportedControl = true
 			}
 			if e.Key == "input" {
@@ -661,7 +661,7 @@ func (p *Profile) CompileProof(ctx context.Context, in frontendpipe.ProofInput) 
 	}
 	switch {
 	case hasUnsupportedControl:
-		return frontendpipe.ProofOutput{}, errors.New("openairesponses: unsupported control key (store/previous_response_id/truncation)")
+		return frontendpipe.ProofOutput{}, errors.New("openairesponses: unsupported control key (store/previous_response_id/truncation/background)")
 	case inputHasNamespace:
 		return frontendpipe.ProofOutput{}, ErrNamespaceHistoryRequiresCanonicalDecode
 	}

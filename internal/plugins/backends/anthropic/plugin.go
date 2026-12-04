@@ -74,7 +74,10 @@ func New(cfg Config) execbackend.Backend {
 		// Native Anthropic accepts the request-level `output_config.effort`.
 		// Compatible upstreams are not guaranteed to, so they keep the field
 		// off and let capability negotiation strip the canonical effort.
-		ForwardEffort:                         !cfg.CompatibleModeAuth,
+		ForwardEffort:       !cfg.CompatibleModeAuth,
+		ForwardOutputFormat: !cfg.CompatibleModeAuth,
+		// Native Messages has no API-level response store.
+		SupportsResponsesStoreOptOut:          !cfg.CompatibleModeAuth,
 		CacheEnrollment:                       string(cfg.CacheEnrollment),
 		CacheTTL:                              cfg.CacheTTL,
 		SupportsClientAutomaticCacheControl:   supportsClientAutomaticCacheControl(cfg),

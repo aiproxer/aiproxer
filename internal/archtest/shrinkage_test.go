@@ -231,9 +231,12 @@ func TestShrinkage_NativePlanningOverlayOwnsOnlyItsNewFiles(t *testing.T) {
 		"internal/infra/runtimebundle/native_enrollment.go",
 		"internal/infra/runtimebundle/native_plan.go",
 		"internal/infra/runtimebundle/native_requester.go",
+		"internal/infra/runtimebundle/native_responses_seam.go",
+		"pkg/aipruntime/native_responses.go",
 	}
 	for _, path := range append(slices.Clone(want), "internal/infra/runtimebundle/native_plan_extra.go",
-		"tools/fixture/internal/infra/runtimebundle/native_plan.go", "internal/infra/runtimebundle/native_plan_test.go") {
+		"tools/fixture/internal/infra/runtimebundle/native_plan.go", "internal/infra/runtimebundle/native_plan_test.go",
+		"pkg/aipruntime/native_responses_test.go") {
 		file := filepath.Join(root, path)
 		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
 			t.Fatal(err)
@@ -243,10 +246,10 @@ func TestShrinkage_NativePlanningOverlayOwnsOnlyItsNewFiles(t *testing.T) {
 		}
 	}
 	overlay := pathOverlayByName(t, root, "Native planning and credential binding")
-	if overlay.Max != 377 || !overlay.Pass || overlay.Lines != len(want) || !slices.Equal(overlay.Files, want) {
-		t.Fatalf("native overlay = %+v; want only %v, at most 377 lines", overlay, want)
+	if overlay.Max != NativePlanningOverlayMax || !overlay.Pass || overlay.Lines != len(want) || !slices.Equal(overlay.Files, want) {
+		t.Fatalf("native overlay = %+v; want only %v, at most %d lines", overlay, want, NativePlanningOverlayMax)
 	}
-	if err := os.WriteFile(filepath.Join(root, want[0]), []byte("package p\n"+strings.Repeat("\n", 377)), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(root, want[0]), []byte("package p\n"+strings.Repeat("\n", NativePlanningOverlayMax)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if grown := pathOverlayByName(t, root, overlay.Name); grown.Pass {

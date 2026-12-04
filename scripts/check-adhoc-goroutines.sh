@@ -10,7 +10,9 @@ if ! command -v rg >/dev/null 2>&1; then
 fi
 
 hits=()
-if matches=$(rg --files-with-matches --glob '!*_test.go' '^\s+go\s' internal pkg cmd connector-support connectors); then
+# Restrict the scan to Go sources: a Markdown code block beginning with
+# "  go ..." is not a goroutine spawn.
+if matches=$(rg --files-with-matches --type go --glob '!*_test.go' '^\s+go\s' internal pkg cmd connector-support connectors); then
 	mapfile -t hits <<< "$matches"
 elif [[ $? -ne 1 ]]; then
 	echo "check-adhoc-goroutines: source scan failed" >&2

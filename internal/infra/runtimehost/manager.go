@@ -10,6 +10,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"golang.org/x/sync/semaphore"
 )
 
 // Manager is the production generation publication and acquire surface (req 5.2-5.4, 10, 15).
@@ -27,6 +29,9 @@ type Manager struct {
 	afterRetainHook atomic.Value // func(*Generation)
 	shuttingDown    atomic.Bool
 
+	publicationGate  *semaphore.Weighted
+	checkPublication func(context.Context, PublishedRequestPlane) error
+
 	policyMu      sync.Mutex
 	cleanupPolicy CleanupPolicy
 	observer      *ReloadObserver
@@ -37,6 +42,32 @@ type Manager struct {
 // for this manager/process incarnation (task 3.6).
 func NewManager(maxRetained int, clock *ManualClock) *Manager {
 	return NewManagerWithInstanceID(maxRetained, clock, newRuntimeInstanceID())
+}
+
+// NewGuardedManager coordinates publication validation with durable admissions.
+func NewGuardedManager(maxRetained int, check func(context.Context, PublishedRequestPlane) error) *Manager {
+	m := NewManager(maxRetained, nil)
+	m.publicationGate = semaphore.NewWeighted(1)
+	m.checkPublication = check
+	return m
+}
+
+// WithActivePublication runs a durable admission against the active plane
+// while publication is excluded. The callback may not attempt publication.
+func (m *Manager) WithActivePublication(ctx context.Context, run func(PublishedRequestPlane) error) error {
+	if m.publicationGate == nil {
+		return run(nil)
+	}
+	if err := m.publicationGate.Acquire(ctx, 1); err != nil {
+		return err
+	}
+	defer m.publicationGate.Release(1)
+	lease, ok := m.Acquire()
+	if !ok {
+		return run(nil)
+	}
+	defer lease.Release()
+	return run(lease.RequestPlane())
 }
 
 // NewManagerWithInstanceID is the deterministic constructor/test seam for a fixed
@@ -210,9 +241,14 @@ func (m *Manager) Acquire() (*Lease, bool) {
 // Retention rejection and host-shutdown rejection roll back the unpublished candidate
 // exactly once after releasing Manager.mu so closers may re-enter status paths (req 10.9).
 func (m *Manager) Publish(candidate *Generation) error {
-	postSwap, err := m.commitPublish(candidate, nil)
+	return m.PublishContext(context.Background(), candidate)
+}
+
+// PublishContext publishes a generation with the given validation context.
+func (m *Manager) PublishContext(ctx context.Context, candidate *Generation) error {
+	postSwap, err := m.commitPublish(ctx, candidate, nil)
 	if err != nil {
-		if err == ErrHostShuttingDown || err == ErrRetentionBlocked {
+		if candidate != nil && (err == ErrHostShuttingDown || err == ErrRetentionBlocked || candidate.Lifecycle() == GenPrepared) {
 			if cleanupErr := m.discardCandidate(candidate); cleanupErr != nil {
 				return errors.Join(err, cleanupErr)
 			}
@@ -227,64 +263,62 @@ func (m *Manager) Publish(candidate *Generation) error {
 // the returned post-swap work after installing any state committed with the
 // generation, so lifecycle observers cannot see a published generation paired
 // with the previous source baseline.
-func (m *Manager) commitPublish(candidate *Generation, committed *bool) (*publishPostSwap, error) {
+func (m *Manager) commitPublish(ctx context.Context, candidate *Generation, committed *bool) (*publishPostSwap, error) {
 	if candidate == nil {
 		return nil, ErrNotPrepared
 	}
-
-	m.mu.Lock()
-	var reject error
-	switch {
-	case m.shuttingDown.Load():
-		reject = ErrHostShuttingDown
-	default:
-		switch candidate.Lifecycle() {
-		case GenPrepared:
-			// ok
-		case GenPreparing:
-			m.mu.Unlock()
-			return nil, ErrNotPrepared
-		case GenActive, GenRetiring, GenQuiescing, GenQuiesced, GenDrained, GenClosing, GenClosed:
-			m.mu.Unlock()
-			return nil, ErrAlreadyPublished
-		default:
-			m.mu.Unlock()
-			return nil, ErrNotPrepared
+	if m.checkPublication != nil && candidate.Lifecycle() == GenPrepared {
+		if err := m.publicationGate.Acquire(ctx, 1); err != nil {
+			return nil, err
 		}
-
-		if len(m.retained) >= m.maxRetained && m.active.Load() != nil {
-			reject = ErrRetentionBlocked
-		} else {
-			prev := m.active.Load()
-			var prevID int64
-			if prev != nil {
-				prevID = prev.ID()
-			}
-			id := m.nextID.Add(1)
-			publishedAt := time.Now().UTC()
-			if m.clock != nil {
-				publishedAt = m.clock.Now()
-			}
-			if err := candidate.assignPublishWithInstance(id, prevID, m.instanceID, publishedAt); err != nil {
-				m.mu.Unlock()
-				return nil, err
-			}
-
-			prior := m.active.Swap(candidate)
-			if committed != nil {
-				*committed = true
-			}
-			if prior != nil {
-				prior.markRetiring()
-				m.retained = append(m.retained, prior)
-			}
-			m.mu.Unlock()
-			return &publishPostSwap{manager: m, prior: prior, candidate: candidate}, nil
+		defer m.publicationGate.Release(1)
+		if err := m.checkPublication(ctx, candidate.RequestPlane()); err != nil {
+			return nil, err
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 	}
-	m.mu.Unlock()
 
-	return nil, reject
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.shuttingDown.Load() {
+		return nil, ErrHostShuttingDown
+	}
+	switch candidate.Lifecycle() {
+	case GenPrepared:
+	case GenActive, GenRetiring, GenQuiescing, GenQuiesced, GenDrained, GenClosing, GenClosed:
+		return nil, ErrAlreadyPublished
+	default:
+		return nil, ErrNotPrepared
+	}
+	if len(m.retained) >= m.maxRetained && m.active.Load() != nil {
+		return nil, ErrRetentionBlocked
+	}
+
+	prev := m.active.Load()
+	var prevID int64
+	if prev != nil {
+		prevID = prev.ID()
+	}
+	id := m.nextID.Add(1)
+	publishedAt := time.Now().UTC()
+	if m.clock != nil {
+		publishedAt = m.clock.Now()
+	}
+	if err := candidate.assignPublishWithInstance(id, prevID, m.instanceID, publishedAt); err != nil {
+		return nil, err
+	}
+
+	prior := m.active.Swap(candidate)
+	if committed != nil {
+		*committed = true
+	}
+	if prior != nil {
+		prior.markRetiring()
+		m.retained = append(m.retained, prior)
+	}
+	return &publishPostSwap{manager: m, prior: prior, candidate: candidate}, nil
 }
 
 func (m *Manager) discardCandidate(g *Generation) error {

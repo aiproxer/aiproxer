@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/aiproxer/aiproxer/internal/capabilityfacts"
 	"github.com/aiproxer/aiproxer/internal/core/jsonpresence"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/frontendpipe"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/identitywire"
@@ -29,8 +30,7 @@ const (
 	emptyContentBlocksMessage = "anthropic: content blocks are empty"
 	// messageOutputConfigKey is the per-message `output_config` key on an inline
 	// system message. The request-level field is decoded separately: its `effort`
-	// maps onto canonical generation options, and its other fields are reported
-	// rather than silently dropped.
+	// maps onto canonical generation options and its JSON schema format is carried for route negotiation.
 	messageOutputConfigKey = "output_config"
 
 	cacheControlWireKey       = "cache_control"
@@ -197,7 +197,7 @@ func DecodeMessageRequest(body []byte, opts DecodeOptions) (*DecodedMessage, err
 	if err != nil {
 		return nil, fmt.Errorf("anthropic: messages: %w", err)
 	}
-	tools, err := parseTools(w.Tools)
+	tools, strictTools, err := parseTools(w.Tools)
 	if err != nil {
 		return nil, fmt.Errorf("anthropic: tools: %w", err)
 	}
@@ -218,6 +218,13 @@ func DecodeMessageRequest(body []byte, opts DecodeOptions) (*DecodedMessage, err
 		return nil, fmt.Errorf("anthropic: marshal model extension: %w", err)
 	}
 	ext := map[string]json.RawMessage{extModelJSONKey: modelRaw}
+	if len(strictTools) != 0 {
+		raw, err := json.Marshal(strictTools)
+		if err != nil {
+			return nil, err
+		}
+		ext[capabilityfacts.AnthropicStrictTools] = raw
+	}
 
 	maxOut := w.MaxTokens
 	call := &aipapi.Call{
@@ -240,7 +247,7 @@ func DecodeMessageRequest(body []byte, opts DecodeOptions) (*DecodedMessage, err
 			MaxOutputTokens: &maxOut,
 		},
 	}
-	requestControls := applyRequestOutputConfig(w.OutputConfig, &call.Options)
+	requestControls := applyRequestOutputConfig(w.OutputConfig, call)
 	var metadata map[string]string
 	if jsonpresence.IsPresentNonNullJSON(w.Metadata) {
 		if err := json.Unmarshal(w.Metadata, &metadata); err != nil {
@@ -601,7 +608,7 @@ func isNonemptyText(raw json.RawMessage) bool {
 // generation options and reports every request-level control it cannot carry.
 // It never fails: a malformed value is reported, not rejected, so a body the
 // baseline served stays served.
-func applyRequestOutputConfig(raw json.RawMessage, opts *aipapi.GenerationOptions) RequestControlReduction {
+func applyRequestOutputConfig(raw json.RawMessage, call *aipapi.Call) RequestControlReduction {
 	if jsonpresence.IsAbsentOrJSONNull(raw) {
 		return RequestControlReduction{}
 	}
@@ -615,9 +622,12 @@ func applyRequestOutputConfig(raw json.RawMessage, opts *aipapi.GenerationOption
 			if key == "format" {
 				format, err := decodeObjectFields(value)
 				var formatType string
-				reduction.formatDropped = err == nil && json.Unmarshal(format["type"], &formatType) == nil &&
+				if err == nil && json.Unmarshal(format["type"], &formatType) == nil &&
 					formatType == "json_schema" &&
-					bytes.HasPrefix(bytes.TrimSpace(format["schema"]), []byte("{"))
+					bytes.HasPrefix(bytes.TrimSpace(format["schema"]), []byte("{")) {
+					call.Extensions[capabilityfacts.AnthropicOutputFormat] = value
+					continue
+				}
 			}
 			reduction.FieldsNotForwarded++
 			continue
@@ -630,7 +640,7 @@ func applyRequestOutputConfig(raw json.RawMessage, opts *aipapi.GenerationOption
 			reduction.EffortNotForwarded++
 			continue
 		}
-		opts.ReasoningEffort = strings.TrimSpace(effort)
+		call.Options.ReasoningEffort = strings.TrimSpace(effort)
 	}
 	return reduction
 }
@@ -907,36 +917,41 @@ func parseRedactedThinkingBlock(blk json.RawMessage) (aipapi.Part, error) {
 	}, nil
 }
 
-func parseTools(raw json.RawMessage) ([]aipapi.ToolDef, error) {
+func parseTools(raw json.RawMessage) ([]aipapi.ToolDef, []string, error) {
 	if jsonpresence.IsAbsentOrJSONNull(raw) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	var items []json.RawMessage
 	if err := json.Unmarshal(raw, &items); err != nil {
-		return nil, fmt.Errorf("anthropic: tools: %w", err)
+		return nil, nil, fmt.Errorf("anthropic: tools: %w", err)
 	}
 	if err := frontendlimits.Count("tools", len(items), frontendlimits.MaxTools); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	out := make([]aipapi.ToolDef, 0, len(items))
+	var strict []string
 	for i, it := range items {
 		var w struct {
+			Strict      bool            `json:"strict"`
 			Name        string          `json:"name"`
 			Description string          `json:"description"`
 			InputSchema json.RawMessage `json:"input_schema"`
 		}
 		if err := json.Unmarshal(it, &w); err != nil {
-			return nil, fmt.Errorf("anthropic: tools[%d]: %w", i, err)
+			return nil, nil, fmt.Errorf("anthropic: tools[%d]: %w", i, err)
 		}
 		if strings.TrimSpace(w.Name) == "" {
-			return nil, fmt.Errorf("anthropic: tools[%d]: name is required", i)
+			return nil, nil, fmt.Errorf("anthropic: tools[%d]: name is required", i)
 		}
 		params := w.InputSchema
 		if len(params) == 0 {
 			params = json.RawMessage(`{}`)
 		}
 		if err := frontendlimits.Bytes("input_schema", len(params), frontendlimits.MaxToolSchema); err != nil {
-			return nil, fmt.Errorf("anthropic: tools[%d]: %w", i, err)
+			return nil, nil, fmt.Errorf("anthropic: tools[%d]: %w", i, err)
+		}
+		if w.Strict {
+			strict = append(strict, w.Name)
 		}
 		out = append(out, aipapi.ToolDef{
 			Name:        w.Name,
@@ -944,7 +959,7 @@ func parseTools(raw json.RawMessage) ([]aipapi.ToolDef, error) {
 			Parameters:  params,
 		})
 	}
-	return out, nil
+	return out, strict, nil
 }
 
 func parseToolChoice(raw json.RawMessage) (aipapi.ToolChoice, error) {

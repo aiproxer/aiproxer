@@ -893,9 +893,6 @@ func TestTranscriptEncodeTranscript(t *testing.T) {
 		if strings.Contains(got, key) {
 			t.Fatalf("truncation kept the synthetic key unredacted: stored text = %q", back[0].Text)
 		}
-		if awsAccessKeyPattern.MatchString(back[0].Text) {
-			t.Fatalf("truncation introduced a §4 word boundary around an unredacted synthetic AWS-shaped key; stored text = %q", back[0].Text)
-		}
 		if Redact(back[0].Text) != back[0].Text {
 			t.Fatalf("stored text is re-redactable: %q -> %q", back[0].Text, Redact(back[0].Text))
 		}
@@ -919,7 +916,7 @@ func TestTranscriptEncodeTranscript(t *testing.T) {
 			t.Fatalf("invalid redaction controls: Redact(text) = %q, Redact(key) = %q", Redact(entry.Text), Redact(key))
 		}
 		step4 := truncateLongestContentField(sanitizeEntry(entry), 1012/8)
-		if awsAccessKeyPattern.MatchString(step4.Text) {
+		if Redact(step4.Text) != step4.Text {
 			t.Fatalf("step-4 intermediate already exposes the key, the case no longer pins the reduce path: %q", step4.Text)
 		}
 		got, truncated, err := EncodeTranscript([]Entry{entry}, 1012)
@@ -944,9 +941,6 @@ func TestTranscriptEncodeTranscript(t *testing.T) {
 		}
 		if strings.Contains(got, key) {
 			t.Fatalf("the final-fit reduction kept the synthetic key unredacted: stored text = %q", back[0].Text)
-		}
-		if awsAccessKeyPattern.MatchString(back[0].Text) {
-			t.Fatalf("the final-fit reduction introduced a §4 word boundary around an unredacted synthetic AWS-shaped key; stored text = %q", back[0].Text)
 		}
 		if Redact(back[0].Text) != back[0].Text {
 			t.Fatalf("stored text is re-redactable: %q -> %q", back[0].Text, Redact(back[0].Text))

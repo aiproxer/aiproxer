@@ -70,8 +70,9 @@ before it is created, because the source fingerprint includes untracked files
 and the run's own artifacts would otherwise look like a source change.
 `AIP_DEV_TMPDIR` gets the same validation.
 
-The command always runs the whole required list; it accepts no package or
-journey selection. It uses the repository's normal Go guard and build caches.
+The command always runs the whole required list. It uses the repository's normal
+Go guard and build caches. The temporary smoke executable is removed when the
+run ends. The evidence retains its SHA-256, build log and journey results.
 
 The exit code is the verdict. Zero means every non-quarantined required journey
 passed and the run produced no problem. A non-zero exit prints the reason and
@@ -216,7 +217,8 @@ messages, but the artifact directory is the durable record.
 - `schema_version`, `task`, `verdict` (`pass` or `fail`) and `reason`;
 - `started_at`, `finished_at`, `wall_seconds`, `os`, `head`, `source_fingerprint`
   and `dirty`;
-- `binary`, `binary_sha256`, `go_test_timeout`, `command` and `command_error`;
+- the executable's path during the run (`binary`), its `binary_sha256`,
+  `go_test_timeout`, `command` and `command_error`;
 - `evidence_dir`, `problems`, and one `journeys` entry per required journey with
   `id`, `status`, `detail`, `elapsed_seconds`, `evidence` and, when applicable,
   `quarantine_issue`.

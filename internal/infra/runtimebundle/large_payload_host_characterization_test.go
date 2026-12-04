@@ -139,6 +139,54 @@ func TestLargePayloadHost_StockHost_CandidatePrerequisites_TypeAssertionOnly(t *
 	}
 }
 
+type declinedNativeResponsesSeam struct{}
+
+func (declinedNativeResponsesSeam) ServeNativeResponses(context.Context, http.ResponseWriter, *http.Request, aipsdk.NativeResponsesSeamRequest) bool {
+	return false
+}
+
+func TestLargePayloadHost_NativeGzipReplayBudgetIsIndependent(t *testing.T) {
+	t.Parallel()
+	path := runtimebundle.MaterializeExampleConfigForTest(t, filepath.Join("..", "..", "..", "config", "examples", "dogfood-local-stub.yaml"))
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const budgets = `server:
+  max_request_body_bytes: 131072
+  max_inflight_decode_bytes: 131072
+  large_payload_fast_path:
+    enabled: false
+    memory_spool_bytes: 1
+    max_inflight_spool_bytes: 1
+`
+	if err := os.WriteFile(path, []byte(strings.Replace(string(raw), "server:\n", budgets, 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var input httpcontract.LargePayloadInput
+	host, err := runtimebundle.BuildHost(t.Context(), runtimebundle.BuildHostInput{
+		ConfigPath:             path,
+		Mandatory:              aipsdk.StandardDistributionRequirements(),
+		LogWriter:              io.Discard,
+		EnterpriseCapabilities: config.CapabilitySet{config.CapabilityNativeBatch: true},
+		Production:             runtimebundle.ProductionOptions{NativeResponsesSeam: declinedNativeResponsesSeam{}},
+		HandlerComposer: func(ctx context.Context, cfg *config.Config, log *slog.Logger, in httpcontract.StandardHTTPInput) (http.Handler, error) {
+			input = in.Frontends.LargePayload
+			return stdhttp.ComposeStandardHTTP(ctx, cfg, log, in)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostServeCleanup(t, host)
+	if input.Enabled || input.SpoolLedger != nil || host.SpoolLedger().MaxInflightSpoolBytes() != 1 {
+		t.Fatal("fast-path limits were not kept separate from native replay")
+	}
+	if got := input.NativeGzipReplayLedger.MaxInflightSpoolBytes(); got != 128<<10 || input.NativeGzipReplayLedger == host.SpoolLedger() {
+		t.Fatalf("native gzip budget = %d, want an independent 128 KiB budget", got)
+	}
+}
+
 type stubFrontendProfile struct {
 	id string
 }

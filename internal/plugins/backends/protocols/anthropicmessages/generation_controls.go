@@ -9,7 +9,12 @@ import (
 
 func generationControlSupport(cfg Config, model string, call aipapi.Call) execbackend.GenerationControlSupport {
 	o := call.Options
-	support := execbackend.GenerationControlSupport{StopSequences: true, TopK: true, Thinking: true}
+	support := execbackend.GenerationControlSupport{
+		StopSequences:         true,
+		TopK:                  true,
+		Thinking:              true,
+		AnthropicOutputFormat: cfg.ForwardOutputFormat,
+	}
 	if o.Thinking != nil && o.Thinking.Mode == aipapi.ThinkingEnabled {
 		support.Thinking = o.Thinking.BudgetTokens < maxTokensForCall(o)
 	}

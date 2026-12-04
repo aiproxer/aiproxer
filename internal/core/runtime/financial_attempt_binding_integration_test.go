@@ -99,7 +99,7 @@ func bf402PublicAdapter(t *testing.T, counts *bf402AdapterCounts, register func(
 // through the real public binding adapter and the canonical executor. The
 // producer is a controlled fixture; no monetary outcome is asserted.
 func TestFinancialSafetyBF402RegistrationAdapter(t *testing.T) {
-	t.Run("leaf_exact_signal_fails_over_to_funded_second", func(t *testing.T) {
+	t.Run("leaf_exact_signal_fails_over_to_funded_second", runtimecore.WithSimulatedDeadline(func(t *testing.T) {
 		counts := &bf402AdapterCounts{}
 		adapter := bf402PublicAdapter(t, counts, func(ctx context.Context, _ sdkbilling.AccountWorkInput, _ context.CancelCauseFunc) (func(), error) {
 			if counts.registrations.Add(1) == 1 {
@@ -115,9 +115,9 @@ func TestFinancialSafetyBF402RegistrationAdapter(t *testing.T) {
 		require.EqualValues(t, 1, counts.unregisters.Load(), "the second registration is released once")
 		require.EqualValues(t, 1, opens)
 		require.EqualValues(t, 1, sends)
-	})
+	}))
 
-	t.Run("global_exact_signal_preserves_ttft_identity", func(t *testing.T) {
+	t.Run("global_exact_signal_preserves_ttft_identity", runtimecore.WithSimulatedDeadline(func(t *testing.T) {
 		counts := &bf402AdapterCounts{}
 		adapter := bf402PublicAdapter(t, counts, func(ctx context.Context, _ sdkbilling.AccountWorkInput, _ context.CancelCauseFunc) (func(), error) {
 			counts.registrations.Add(1)
@@ -131,9 +131,9 @@ func TestFinancialSafetyBF402RegistrationAdapter(t *testing.T) {
 		require.EqualValues(t, 0, counts.unregisters.Load())
 		require.EqualValues(t, 0, opens)
 		require.EqualValues(t, 0, sends)
-	})
+	}))
 
-	t.Run("raw_v1_context_error_stays_terminal", func(t *testing.T) {
+	t.Run("raw_v1_context_error_stays_terminal", runtimecore.WithSimulatedDeadline(func(t *testing.T) {
 		counts := &bf402AdapterCounts{}
 		adapter := bf402PublicAdapter(t, counts, func(ctx context.Context, _ sdkbilling.AccountWorkInput, _ context.CancelCauseFunc) (func(), error) {
 			counts.registrations.Add(1)
@@ -149,9 +149,9 @@ func TestFinancialSafetyBF402RegistrationAdapter(t *testing.T) {
 		require.EqualValues(t, 0, counts.unregisters.Load())
 		require.EqualValues(t, 0, opens)
 		require.EqualValues(t, 0, sends)
-	})
+	}))
 
-	t.Run("joined_signal_stays_terminal", func(t *testing.T) {
+	t.Run("joined_signal_stays_terminal", runtimecore.WithSimulatedDeadline(func(t *testing.T) {
 		counts := &bf402AdapterCounts{}
 		adapter := bf402PublicAdapter(t, counts, func(ctx context.Context, _ sdkbilling.AccountWorkInput, _ context.CancelCauseFunc) (func(), error) {
 			counts.registrations.Add(1)
@@ -167,9 +167,9 @@ func TestFinancialSafetyBF402RegistrationAdapter(t *testing.T) {
 		require.EqualValues(t, 0, counts.unregisters.Load())
 		require.EqualValues(t, 0, opens)
 		require.EqualValues(t, 0, sends)
-	})
+	}))
 
-	t.Run("caller_cancellation_exact_signal", func(t *testing.T) {
+	t.Run("caller_cancellation_exact_signal", runtimecore.WithSimulatedDeadline(func(t *testing.T) {
 		counts := &bf402AdapterCounts{}
 		parent, cancelCaller := context.WithCancelCause(bf402PrincipalContextForAdapter())
 		adapter := bf402PublicAdapter(t, counts, func(ctx context.Context, _ sdkbilling.AccountWorkInput, _ context.CancelCauseFunc) (func(), error) {
@@ -187,9 +187,9 @@ func TestFinancialSafetyBF402RegistrationAdapter(t *testing.T) {
 		require.EqualValues(t, 0, counts.unregisters.Load())
 		require.EqualValues(t, 0, opens)
 		require.EqualValues(t, 0, sends)
-	})
+	}))
 
-	t.Run("late_success_released_once", func(t *testing.T) {
+	t.Run("late_success_released_once", runtimecore.WithSimulatedDeadline(func(t *testing.T) {
 		counts := &bf402AdapterCounts{}
 		adapter := bf402PublicAdapter(t, counts, func(ctx context.Context, _ sdkbilling.AccountWorkInput, _ context.CancelCauseFunc) (func(), error) {
 			if counts.registrations.Add(1) == 1 {
@@ -206,7 +206,7 @@ func TestFinancialSafetyBF402RegistrationAdapter(t *testing.T) {
 		require.EqualValues(t, 1, counts.unregisters.Load(), "a late-acquired inverse is released once")
 		require.EqualValues(t, 0, opens)
 		require.EqualValues(t, 0, sends)
-	})
+	}))
 
 	t.Run("registered_freeze_overlap_stays_terminal", func(t *testing.T) {
 		for _, registeredFirst := range []bool{false, true} {
@@ -214,7 +214,7 @@ func TestFinancialSafetyBF402RegistrationAdapter(t *testing.T) {
 			if registeredFirst {
 				name = "registered_first"
 			}
-			t.Run(name, func(t *testing.T) {
+			t.Run(name, runtimecore.WithSimulatedDeadline(func(t *testing.T) {
 				counts := &bf402AdapterCounts{}
 				adapter := bf402PublicAdapter(t, counts, func(ctx context.Context, _ sdkbilling.AccountWorkInput, cancel context.CancelCauseFunc) (func(), error) {
 					counts.registrations.Add(1)
@@ -235,11 +235,11 @@ func TestFinancialSafetyBF402RegistrationAdapter(t *testing.T) {
 				require.EqualValues(t, 0, counts.unregisters.Load())
 				require.EqualValues(t, 0, opens)
 				require.EqualValues(t, 0, sends)
-			})
+			}))
 		}
 	})
 
-	t.Run("independent_error_overlap_stays_terminal", func(t *testing.T) {
+	t.Run("independent_error_overlap_stays_terminal", runtimecore.WithSimulatedDeadline(func(t *testing.T) {
 		counts := &bf402AdapterCounts{}
 		adapter := bf402PublicAdapter(t, counts, func(ctx context.Context, _ sdkbilling.AccountWorkInput, _ context.CancelCauseFunc) (func(), error) {
 			counts.registrations.Add(1)
@@ -255,5 +255,5 @@ func TestFinancialSafetyBF402RegistrationAdapter(t *testing.T) {
 		require.EqualValues(t, 0, counts.unregisters.Load())
 		require.EqualValues(t, 0, opens)
 		require.EqualValues(t, 0, sends)
-	})
+	}))
 }

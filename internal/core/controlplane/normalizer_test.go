@@ -166,7 +166,7 @@ func TestNormalizeAttemptDistinguishesSurfacedFromLostRace(t *testing.T) {
 		ALegID:       "aleg-a",
 		BLegID:       "bleg-a",
 		AttemptSeq:   2,
-		BackendID:    "openai",
+		BackendID:    "ghp_proxy",
 		Model:        "gpt-4o",
 		RouteOutcome: "primary",
 		Surfaced:     cp.AttemptSurfacedSwallowed,
@@ -187,7 +187,7 @@ func TestNormalizeAttemptDistinguishesSurfacedFromLostRace(t *testing.T) {
 	if got.Correlation.BLegID != "bleg-a" || got.Correlation.AttemptSeq != 2 {
 		t.Fatalf("attempt correlation lost: %#v", got.Correlation)
 	}
-	if got.Attempt().BackendID != "openai" || got.Attempt().Model != "gpt-4o" {
+	if got.Attempt().BackendID != "ghp_proxy" || got.Attempt().Model != "gpt-4o" {
 		t.Fatalf("backend/model attribution lost: %#v", got.Attempt())
 	}
 }
@@ -498,7 +498,7 @@ func TestNormalizeUsageRecordUsesExplicitSourceKeyAndDropsRawJSON(t *testing.T) 
 		SessionID:      "sess-1",
 		BLegID:         "bleg-1",
 		AttemptSeq:     1,
-		BackendID:      "openai",
+		BackendID:      "ghp_proxy",
 		Model:          "gpt-4o",
 		InputTokens:    100,
 		OutputTokens:   50,

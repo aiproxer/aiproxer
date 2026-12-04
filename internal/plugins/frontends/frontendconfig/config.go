@@ -17,6 +17,7 @@ type Config struct {
 	NamespaceTools   string `yaml:"namespace_tools"`
 	StrictTruncation bool   `yaml:"strict_truncation"`
 	StrictStore      bool   `yaml:"strict_store"`
+	StatelessCodex   bool   `yaml:"stateless_codex"`
 	// LateReasoning is the Chat Completions policy for reasoning that arrives
 	// after visible output ("omit", the default, or "keep"). Only the Chat
 	// Completions frontend accepts it.
@@ -60,7 +61,7 @@ func decode(n yaml.Node, id string, allowResponsesPolicies, allowLateReasoning b
 		if (allowResponsesPolicies || allowLateReasoning) && (key == "allow_body_session_metadata" || key == "native_session_hints") {
 			continue
 		}
-		if allowResponsesPolicies && (key == "namespace_tools" || key == "strict_truncation" || key == "strict_store") {
+		if allowResponsesPolicies && (key == "namespace_tools" || key == "strict_truncation" || key == "strict_store" || key == "stateless_codex") {
 			continue
 		}
 		if allowLateReasoning && key == "late_reasoning" {

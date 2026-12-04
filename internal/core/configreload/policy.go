@@ -3,6 +3,7 @@ package configreload
 import (
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -80,9 +81,7 @@ func Classify(active, candidate *config.Config) ([]SafeChange, error) {
 	classifyHooks(active, candidate, reload)
 	classifyInterleaved(active, candidate, reload)
 	classifyUpstreamCredentials(active, candidate, reload)
-	if !opaqueNodeEqual(&active.NativeAPIs, &candidate.NativeAPIs) {
-		reload("native_apis")
-	}
+	classifyNativeAPIs(&active.NativeAPIs, &candidate.NativeAPIs, reload, restart)
 	classifyModelAliases(active, candidate, reload)
 	classifyIdentity(active, candidate, reload)
 	classifyServer(active, candidate, reload, restart)
@@ -125,6 +124,43 @@ func ClassifyEffective(active, candidate *config.EffectiveConfig) ([]SafeChange,
 		return nil, fmt.Errorf("configreload: active and candidate effective configs are required")
 	}
 	return Classify(active.Config, candidate.Config)
+}
+
+func classifyNativeAPIs(active, candidate *yaml.Node, reload, restart noteFn) {
+	if active.Kind == 0 && candidate.Kind == 0 {
+		return
+	}
+	a, activeEnrollmentOnly, activeOK := nativeProcessSettings(active)
+	c, candidateEnrollmentOnly, candidateOK := nativeProcessSettings(candidate)
+	// A default-off enrollment-only configuration may be added or removed
+	// independently of the process. The generation verifier owns those bindings.
+	enrollmentOnlyChange := activeEnrollmentOnly && len(c) == 0 || candidateEnrollmentOnly && len(a) == 0
+	if !activeOK || !candidateOK || (!enrollmentOnlyChange && !maps.EqualFunc(a, c, reflect.DeepEqual)) {
+		restart("native_apis.openai_batch")
+		return
+	}
+	if !opaqueNodeEqual(active, candidate) {
+		reload("native_apis")
+	}
+}
+
+func nativeProcessSettings(node *yaml.Node) (settings map[string]any, enrollmentOnly, ok bool) {
+	if node.Kind == 0 || node.Kind == yaml.ScalarNode && node.Tag == "!!null" {
+		return nil, false, true
+	}
+	if node.Kind != yaml.MappingNode || node.Decode(&settings) != nil {
+		return nil, false, false
+	}
+	batch, ok := settings["openai_batch"].(map[string]any)
+	if !ok {
+		return settings, false, true
+	}
+	_, hasEnrollments := batch["enrollments"]
+	delete(batch, "enrollments")
+	if enabled, isBool := batch["enabled"].(bool); isBool && !enabled {
+		delete(batch, "enabled")
+	}
+	return settings, hasEnrollments && len(settings) == 1 && len(batch) == 0, true
 }
 
 func classifyAccess(active, candidate *config.Config, reload, restart noteFn) {

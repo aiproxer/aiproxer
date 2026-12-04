@@ -12,6 +12,15 @@ list)
   exit "${FAKE_LIST_EXIT:-0}"
   ;;
 test) printf '%s\n' "$*" ;;
+env) ;;
+build) [[ $3 == /dev/null ]] ;;
+run)
+  if [[ $2 == ./tools/ossexport ]]; then
+    [[ $5 == -out && $7 == -extract-dir ]] || exit 3
+    touch "$6"
+    mkdir -p "$8"
+  fi
+  ;;
 *) exit 2 ;;
 esac
 STUB
@@ -62,6 +71,17 @@ if grep -q 'make qa\| -race' "$fixture/plan"; then exit 1; fi
 if [[ $(uname -s) == Linux ]]; then
   cat > "$fixture/bin/make" <<'STUB'
 #!/usr/bin/env bash
+if [[ ${FAKE_LATE_RUN:-} == true ]]; then
+  case $1 in
+    dev-test-changed) [[ " $* " == *' DEV_OUTPUT=summary '* ]] || exit 16 ;;
+    verify-product)
+      output=${2#PRODUCT_SMOKE_EVIDENCE=}
+      mkdir -p "$output"
+      echo 'fixture product summary' > "$output/summary.json"
+      ;;
+  esac
+  exit 0
+fi
 [[ $1 == dev-test-changed ]] || exit 2
 [[ ${AIP_GO_SLOT_MODE:-} == hard ]] || exit 14
 mkdir -- "$TMPDIR/aip-runtimebundle-cache-fixture"
@@ -105,6 +125,35 @@ STUB
   runs=("$fixture"/terminated/run.*)
   grep -qx 'exit=143' "${runs[0]}/result.txt"
   [[ ! -e "${runs[0]}/tmp" ]]
+
+  for script in test-local-ci check-local-specifics check-release-clean test-ci-manifest-refs test-quality-checks test-quality-gate-fast-owner-skip test-check-local-specifics worktree-create test-prepush-base worktree-push pr-status check-crash-safety ci-root-suite lint-all-modules ci-openresponses-coverage; do
+    printf '#!/usr/bin/env bash\nexit 0\n' > "scripts/$script.sh"
+  done
+  cat > scripts/ci-oss-suite.sh <<'STUB'
+#!/usr/bin/env bash
+[[ -d $2 ]] || exit 17
+echo 'fixture export suite'
+exit "${FAKE_EXPORT_EXIT:-0}"
+STUB
+  mkdir -p .github
+  : > .github/test-quarantine.txt
+  git add scripts .github/test-quarantine.txt
+  git -c user.name=Test -c user.email=test@example.org commit -qm lanes
+  for verdict in 0 19; do
+    status=0
+    FAKE_LATE_RUN=true FAKE_EXPORT_EXIT=$verdict bash "$scripts/local-ci.sh" --run "$base" "$fixture/late-$verdict" > "$fixture/run" || status=$?
+    runs=("$fixture"/late-"$verdict"/run.*)
+    run=${runs[0]}
+    if [[ $status != "$verdict" ]]; then
+      cat "$run/checks.tsv" >&2
+      tail -n 5 "$(awk -F 'log=' '/^(FAIL|BLOCKED)/ {print $NF}' "$run/checks.tsv")" >&2
+      exit 1
+    fi
+    grep -qx "exit=$verdict" "$run/result.txt"
+    grep -qx 'fixture export suite' "$run/oss-suite.log"
+    grep -qx 'fixture product summary' "$run/product/summary.json"
+    [[ ! -e $run/tmp && ! -e $run/aipstd && ! -e $run/aiproxer.tar && ! -e $run/oss-export ]]
+  done
 fi
 printf 'dirty\n' >> fixture.go
 if bash "$scripts/local-ci.sh" --plan "$base" > "$fixture/plan"; then

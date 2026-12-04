@@ -8,7 +8,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aiproxer/aiproxer/internal/core/b2bua"
+	"github.com/aiproxer/aiproxer/internal/core/config"
+	"github.com/aiproxer/aiproxer/internal/core/execbackend"
+	"github.com/aiproxer/aiproxer/internal/core/execctx"
+	"github.com/aiproxer/aiproxer/internal/core/hooks"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
+	"github.com/aiproxer/aiproxer/internal/core/runtime"
 	chatbackend "github.com/aiproxer/aiproxer/internal/plugins/backends/openailegacy"
 	responsesbackend "github.com/aiproxer/aiproxer/internal/plugins/backends/openairesponses"
 	chatfrontend "github.com/aiproxer/aiproxer/internal/plugins/frontends/openailegacy"
@@ -90,6 +96,42 @@ func testGPT62WireCases(t *testing.T, model string) {
 			require.NoError(t, err)
 			defer func() { require.NoError(t, stream.Close()) }()
 			require.Equal(t, 1, sends)
+		})
+	}
+}
+
+func TestGPT62ChatSourceLogprobsRejectedBeforeProjection(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ extras, field string }{
+		{`,"logprobs":false`, "logprobs"},
+		{`,"top_logprobs":0`, "top_logprobs"},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			t.Parallel()
+			client := &http.Client{Transport: gpt62Transport(func(*http.Request) (*http.Response, error) {
+				t.Error("incompatible logprobs reached the provider")
+				return nil, aipapi.ErrCapabilityReject
+			})}
+			backend := responsesbackend.New(responsesbackend.Config{
+				BaseURL: responsesbackend.DefaultBaseURL, APIKey: "fixture", HTTPClient: client,
+			})
+			ex := runtime.TestExecutor()
+			store, err := b2bua.NewMemoryStore(b2bua.MemoryStoreOptions{})
+			require.NoError(t, err)
+			ex.Store = store
+			ex.Bus = hooks.New(hooks.Config{})
+			ex.Rand = routing.NewSeededRng(1)
+			ex.ProtocolCompatibility = config.ProtocolDegrade
+			ex.Backends = map[string]execbackend.Backend{"target": backend}
+			call := decodeGPT62Call(t, true, tc.extras)
+			call.Route.Selector = "target:gpt-6.2-astra"
+			ctx := execctx.WithDetachedSession(t.Context(), execctx.DetachedSession{})
+			stream, err := ex.Execute(ctx, &call)
+			if stream != nil {
+				require.NoError(t, stream.Close())
+			}
+			require.ErrorIs(t, err, aipapi.ErrCapabilityReject)
+			require.ErrorContains(t, err, "official OpenAI GPT-6.2 does not support the requested "+tc.field)
 		})
 	}
 }

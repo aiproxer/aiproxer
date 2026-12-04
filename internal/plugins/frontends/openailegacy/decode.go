@@ -51,6 +51,8 @@ type wireCreate struct {
 	Messages            []json.RawMessage `json:"messages"`
 	Tools               json.RawMessage   `json:"tools"`
 	ToolChoice          json.RawMessage   `json:"tool_choice"`
+	Logprobs            *bool             `json:"logprobs"`
+	TopLogprobs         *int64            `json:"top_logprobs"`
 	Temperature         *float64          `json:"temperature"`
 	TopP                *float64          `json:"top_p"`
 	MaxTokens           *int              `json:"max_tokens"`

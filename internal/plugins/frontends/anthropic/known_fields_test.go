@@ -1,12 +1,10 @@
 package anthropic
 
 import (
-	"bytes"
 	"encoding/json"
-	"log/slog"
-	"strings"
 	"testing"
 
+	"github.com/aiproxer/aiproxer/internal/capabilityfacts"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/frontendpipe"
 	"github.com/aiproxer/aiproxer/internal/plugins/protocols/appmetadata"
 	"github.com/aiproxer/aiproxer/internal/testkit/knownfields"
@@ -21,8 +19,7 @@ import (
 func TestKnownRequestFields(t *testing.T) {
 	t.Parallel()
 
-	var logs bytes.Buffer
-	handler := Handler{Log: slog.New(slog.NewTextHandler(&logs, nil))}
+	var handler Handler
 	decoded, err := handler.spec().Decode(frontendpipe.DecodeContext{
 		Ctx: t.Context(), RouteSelector: "guard:fixture",
 		Body: []byte(`{
@@ -51,7 +48,7 @@ func TestKnownRequestFields(t *testing.T) {
 	temperature, topP, maxTokens, topK := 0.45, 0.7, 72, int64(40)
 	type outputControl struct {
 		Effort string
-		Logged bool
+		Format string
 	}
 	fields := map[string]knownfields.Observation{
 		"model":       {Got: string(call.Extensions[extModelJSONKey]), Want: `"fixture"`},
@@ -71,9 +68,9 @@ func TestKnownRequestFields(t *testing.T) {
 		"output_config": {
 			Got: outputControl{
 				Effort: call.Options.ReasoningEffort,
-				Logged: strings.Contains(logs.String(), "class=request_output_config_fields_not_forwarded count=1"),
+				Format: string(call.Extensions[capabilityfacts.AnthropicOutputFormat]),
 			},
-			Want: outputControl{Effort: "high", Logged: true},
+			Want: outputControl{Effort: "high", Format: `{"type":"json_schema","schema":{"type":"object","additionalProperties":false}}`},
 		},
 		"top_k":          {Got: call.Options.TopK, Want: &topK},
 		"stop_sequences": {Got: call.Options.StopSequences, Want: []string{"DONE"}},

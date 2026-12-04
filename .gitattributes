@@ -40,6 +40,8 @@ docs/dogfood-local.md whitespace=cr-at-eol
 # Private Enterprise native Batch implementation plans.
 .kiro/specs/enterprise-native-batch/** export-ignore
 .kiro/specs/native-batch-p01-openai-batch/** export-ignore
+.kiro/specs/archive/native-batch-p01-openai-batch/** export-ignore
+.kiro/specs/archive/native-batch-p01-openai-batch export-ignore
 .kiro/specs/native-batch-p02-openai-background/** export-ignore
 .kiro/specs/native-batch-p03-anthropic-batches/** export-ignore
 .kiro/specs/native-batch-p04-gemini-batch/** export-ignore

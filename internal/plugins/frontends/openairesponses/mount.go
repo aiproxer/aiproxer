@@ -42,6 +42,7 @@ func Mount(mux *http.ServeMux, opts aipsdk.FrontendMountOptions) error {
 		Config:                  cfg,
 		ContinuationStore:       store,
 		LargePayload:            lpCfg,
+		NativeResponsesSeam:     opts.NativeResponsesSeam,
 	}
 	for _, claim := range claims {
 		mux.Handle(claim.ServePattern, handler)

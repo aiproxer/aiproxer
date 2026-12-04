@@ -96,11 +96,16 @@ type Options struct {
 	UsageLimits UsageLimits
 	// AdminMounts are protected operator handlers (mounted by task 4.2).
 	AdminMounts []AdminMount
-	// NativeRoutes are inert data-plane route contributions. They are accepted
-	// only when EnterpriseCapabilities declares CapabilityNativeBatch.
-	NativeRoutes []NativeRoute
-	// NativeEnrollment verifies a native binding during generation preparation.
-	NativeEnrollment NativeEnrollmentVerifier
+	// NativeRoutes and NativeEnrollment attach verified provider operations with CapabilityNativeBatch.
+	// NativeBindingRequirements protects durable work registered through Runtime.WithNativeAdmission.
+	NativeRoutes              []NativeRoute
+	NativeEnrollment          NativeEnrollmentVerifier
+	NativeBindingRequirements NativeBindingRequirements
+	// NativeResponsesDelegate serves provider-owned Responses lifecycle
+	// operations from the owner that already claims the path. A contribution
+	// requires CapabilityNativeBatch; nil leaves every owner on its ordinary
+	// synchronous behaviour.
+	NativeResponsesDelegate NativeResponsesDelegate
 	// RegisterStartupMetrics optionally registers Enterprise-owned Prometheus
 	// collectors once at startup; an error aborts the build before serving.
 	RegisterStartupMetrics func(prometheus.Registerer) error

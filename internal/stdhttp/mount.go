@@ -78,9 +78,10 @@ func MountBundledFrontends(in MountBundledFrontendsInput) error {
 					HTTPHeaders:             fe.HTTPHeaders,
 					StreamKeepaliveInterval: fe.StreamKeepaliveInterval,
 					GenerationContext:       fe.GenerationContext, ContinuationWiringFactory: fe.ContinuationWiringFactory,
-					FrontendInstanceID: p.InstanceID(),
-					LargePayload:       fe.LargePayload,
-					Log:                fe.Log,
+					FrontendInstanceID:  p.InstanceID(),
+					LargePayload:        fe.LargePayload,
+					NativeResponsesSeam: fe.NativeResponsesSeam,
+					Log:                 fe.Log,
 				},
 			); err != nil {
 				return err

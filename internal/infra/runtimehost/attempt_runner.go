@@ -339,13 +339,13 @@ func (r *attemptRunner) Run(ctx context.Context, in attemptInput) (out attemptOu
 		return out
 	}
 
-	_, endStage = r.beginStage(ctx, configreload.StagePublish)
+	stageCtx, endStage = r.beginStage(ctx, configreload.StagePublish)
 	res.Category = sdkreload.ResultPublished
 	res.PreviousGeneration = in.ActiveGeneration
 	res.ReasonCategory = configreload.StagePublish
 	publishedResult = res
 	adoptionReceipt = &sourceAdoptionReceipt{}
-	postPublish, publishErr := r.mgr.commitPublish(gen, &committed)
+	postPublish, publishErr := r.mgr.commitPublish(stageCtx, gen, &committed)
 	var publishedGenID int64
 	if publishErr == nil {
 		publishedGenID = gen.ID()
@@ -363,7 +363,7 @@ func (r *attemptRunner) Run(ctx context.Context, in attemptInput) (out attemptOu
 		case errors.Is(publishErr, ErrRetentionBlocked):
 			res.Category = sdkreload.ResultRetentionBlocked
 			res.ReasonCategory = configreload.StageRetention
-		case errors.Is(publishErr, ErrHostShuttingDown):
+		case errors.Is(publishErr, ErrHostShuttingDown) || r.canceled(publishErr):
 			res.Category = sdkreload.ResultCanceled
 			res.ReasonCategory = configreload.StageShutdown
 		default:

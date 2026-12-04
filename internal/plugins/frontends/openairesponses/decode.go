@@ -1,6 +1,7 @@
 package openairesponses
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/aiproxer/aiproxer/internal/core/diag"
 	"github.com/aiproxer/aiproxer/internal/core/jsonpresence"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/identitywire"
 	frontendlimits "github.com/aiproxer/aiproxer/internal/plugins/frontends/limits"
@@ -106,6 +108,7 @@ type DecodeOptions struct {
 	NamespaceTools    string
 	StrictTruncation  bool
 	AllowContinuation bool
+	StatelessCodex    bool
 }
 
 // DecodedCreate is the result of decoding POST /v1/responses JSON.
@@ -120,6 +123,8 @@ type DecodedCreate struct {
 	previousResponseID string
 	store              *bool
 	continuation       *continuationTurn
+	degradations       []diag.ProtocolDegradation
+	statelessCodex     bool
 }
 
 type wireCreate struct {
@@ -147,12 +152,38 @@ func (e unsupportedControlError) Error() string { return string(e) }
 
 // Leave reasoning out until the retained-body proof can carry the effort.
 var responsesKnownBodyKeys = map[string]bool{
-	"model": true, "stream": true, "input": true, "instructions": true,
+	"model": true, "stream": true, "background": true, "input": true, "instructions": true,
 	"tools": true, "tool_choice": true, "parallel_tool_calls": true,
 	"temperature": true, "top_p": true, "max_output_tokens": true, "metadata": true,
 	"text":                 true,
 	"previous_response_id": true, "store": true, "truncation": true,
 	"prompt_cache_key": true,
+}
+
+// The raw field map keeps only the last value for each key.
+func rejectDuplicateBackground(body []byte) error {
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	if _, err := decoder.Token(); err != nil {
+		return fmt.Errorf("openairesponses: invalid json: %w", err)
+	}
+	var value json.RawMessage
+	seen := false
+	for decoder.More() {
+		key, err := decoder.Token()
+		if err != nil {
+			return fmt.Errorf("openairesponses: invalid json: %w", err)
+		}
+		if key == "background" {
+			if seen {
+				return unsupportedControlError("duplicate background control")
+			}
+			seen = true
+		}
+		if err := decoder.Decode(&value); err != nil {
+			return fmt.Errorf("openairesponses: invalid json: %w", err)
+		}
+	}
+	return nil
 }
 
 // DecodeCreateRequest maps an OpenAI Responses create JSON body into a canonical call.
@@ -164,6 +195,22 @@ func DecodeCreateRequest(body []byte, opts DecodeOptions) (*DecodedCreate, error
 	var w wireCreate
 	if err := json.Unmarshal(body, &w); err != nil {
 		return nil, fmt.Errorf("openairesponses: invalid json: %w", err)
+	}
+	var rawBody map[string]json.RawMessage
+	if err := json.Unmarshal(body, &rawBody); err != nil {
+		return nil, fmt.Errorf("openairesponses: invalid json: %w", err)
+	}
+	if raw, present := rawBody["background"]; present {
+		var background bool
+		if err := json.Unmarshal(raw, &background); err != nil {
+			return nil, fmt.Errorf("openairesponses: invalid json: background: %w", err)
+		}
+		if background {
+			return nil, unsupportedControlError("background execution mode is unsupported")
+		}
+		if err := rejectDuplicateBackground(body); err != nil {
+			return nil, err
+		}
 	}
 	truncation := ""
 	if w.Truncation != nil {
@@ -180,8 +227,6 @@ func DecodeCreateRequest(body []byte, opts DecodeOptions) (*DecodedCreate, error
 	case w.Truncation != nil && truncation != "disabled" && !autoTruncation:
 		return nil, unsupportedControlError("truncation must be auto or disabled")
 	}
-	var rawBody map[string]json.RawMessage
-	rawBodyErr := json.Unmarshal(body, &rawBody)
 	model, err := routeselect.ModelFromFields(rawBody)
 	if err != nil {
 		return nil, fmt.Errorf("openairesponses: invalid json: %w", err)
@@ -250,11 +295,17 @@ func DecodeCreateRequest(body []byte, opts DecodeOptions) (*DecodedCreate, error
 		ext[extWebSearchDeclarationsKey] = carrier
 	}
 
-	if rawBodyErr == nil {
-		openrouterwire.CaptureBodyFields(rawBody, ext)
-		openaicontrols.CaptureLogprobs(rawBody, ext, false)
-		openrouterwire.CaptureExtraBodyFields(rawBody, ext, responsesKnownBodyKeys)
+	var degradations []diag.ProtocolDegradation
+	statelessCodex := opts.StatelessCodex && w.Store != nil && !*w.Store
+	if statelessCodex {
+		degradations, err = projectStatelessCodexControls(rawBody, &w)
+		if err != nil {
+			return nil, err
+		}
 	}
+	openrouterwire.CaptureBodyFields(rawBody, ext)
+	openaicontrols.CaptureLogprobs(rawBody, ext, false)
+	openrouterwire.CaptureExtraBodyFields(rawBody, ext, responsesKnownBodyKeys)
 	if opts.Headers != nil {
 		openrouterwire.CaptureHeaders(opts.Headers, ext)
 	}
@@ -290,7 +341,7 @@ func DecodeCreateRequest(body []byte, opts DecodeOptions) (*DecodedCreate, error
 	if err := sessionwire.ApplyWorkspaceHint(call, opts.Headers, opts.HTTPHeaders); err != nil {
 		return nil, fmt.Errorf("openairesponses: %w", err)
 	}
-	decoded := &DecodedCreate{Call: call, Stream: w.Stream, Model: model, namespaceTools: parsedToolSet.Namespace, store: w.Store}
+	decoded := &DecodedCreate{Call: call, Stream: w.Stream, Model: model, namespaceTools: parsedToolSet.Namespace, store: w.Store, degradations: degradations, statelessCodex: statelessCodex}
 	if w.PreviousResponseID != nil {
 		decoded.previousResponseID = *w.PreviousResponseID
 	}

@@ -14,6 +14,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/hooks"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/core/runtime"
+	"github.com/aiproxer/aiproxer/internal/plugins/protocols/openaicontrols"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
@@ -251,5 +252,36 @@ func TestOutputCommitFailoverGate_reasoningPartThenRecoverableBlocksSecondary(t 
 	}
 	if secondaryOpens.Load() != 0 {
 		t.Fatalf("commit gate: secondary opens=%d want 0 (no failover after OutputCommitted EventReasoningPart)", secondaryOpens.Load())
+	}
+}
+
+func TestOutputCommitFailoverGate_scoreOnlyBlocksSecondary(t *testing.T) {
+	t.Parallel()
+	var primaryOpens, secondaryOpens atomic.Int64
+	ex := newCommitGateExecutor(
+		t,
+		commitGateOpenCounter(&primaryOpens, func(context.Context, aipapi.Call, routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
+			return &failAfterCommittedStream{
+				events: []aipapi.Event{
+					{Kind: aipapi.EventResponseStarted},
+					openaicontrols.ChatLogprobsEvent(`{"content":[{"token":"primary","logprob":-0.125}],"refusal":null}`),
+				},
+				fail: aipapi.RecoverablePreOutputError(errors.New("fixture recoverable error")),
+			}, nil
+		}),
+		secondarySuccessBackend(&secondaryOpens),
+	)
+	stream, err := ex.Execute(t.Context(), commitGateBaseCall("primary:m|secondary:m"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stream.Close() }()
+	events, err := drainUntilError(t, stream)
+	assertPostOutputNonRecoverable(t, err)
+	if len(events) != 1 || len(openaicontrols.ChatLogprobsFromEvent(events[0])) == 0 {
+		t.Fatalf("expected committed primary scores, got %v", events)
+	}
+	if got := secondaryOpens.Load(); got != 0 {
+		t.Fatalf("secondary opens after score-only output = %d, want 0", got)
 	}
 }

@@ -146,7 +146,7 @@ func TestRequestAuthority_AmbiguousHandoffRetiresAfterReconciliation(t *testing.
 				}
 			}
 			if lease != nil {
-				lease.releaseErr = nil
+				lease.setReleaseErr(nil)
 			}
 			unblockProvider()
 			unblockLease()
@@ -271,12 +271,12 @@ func TestRequestAuthority_LeaseAndReservationHandoff(t *testing.T) {
 				f.store.rejectProvider = "quota"
 			}
 			if mode == "settlement failure" {
-				lease.beforeRelease = func() {
+				lease.setBeforeRelease(func() {
 					page, err := f.store.List(f.ctx, workstore.Query{States: []sdk.WorkState{sdk.WorkStatePending}, Limit: 10})
 					if err != nil || len(page.Records) != 1 || page.Records[0].Kind != sdk.WorkKindSettleRequestProvider {
 						t.Fatalf("lease released before provider handoff: %+v, %v", page, err)
 					}
-				}
+				})
 			}
 			st := requestAuthorityFrom(f.ctx)
 			finish := f.ex.releaseRequestAuthority
@@ -290,10 +290,10 @@ func TestRequestAuthority_LeaseAndReservationHandoff(t *testing.T) {
 			if mode == "lease set only accepted" && !errors.Is(err, terminalworkapp.ErrDurableIntentRejected) {
 				t.Fatalf("terminal cleanup = %v, want partial handoff", err)
 			}
-			if st.heartbeat != nil || lease.releaseCalls != 1 {
-				t.Fatalf("heartbeat=%v, lease release calls=%d, want 1", st.heartbeat != nil, lease.releaseCalls)
+			if st.heartbeat != nil || lease.releasedCount() != 1 {
+				t.Fatalf("heartbeat=%v, lease release calls=%d, want 1", st.heartbeat != nil, lease.releasedCount())
 			}
-			lease.beforeRelease = nil
+			lease.setBeforeRelease(nil)
 			if mode != "settlement failure" && provider.releaseCalls != 1 {
 				t.Fatalf("reservation compensation calls = %d, want 1", provider.releaseCalls)
 			}
@@ -302,7 +302,7 @@ func TestRequestAuthority_LeaseAndReservationHandoff(t *testing.T) {
 				t.Fatal("outstanding reservation work must protect the generation and provider")
 			}
 			provider.releaseErr = nil
-			lease.releaseErr = nil
+			lease.setReleaseErr(nil)
 			f.recover(t)
 			if mode == "lease set only accepted" {
 				f.publish(t)
@@ -313,8 +313,8 @@ func TestRequestAuthority_LeaseAndReservationHandoff(t *testing.T) {
 					t.Fatalf("retry cleanup: %v", err)
 				}
 			}
-			if lease.releaseCalls != 2 {
-				t.Fatalf("lease releases including recovery/retry = %d, want 2", lease.releaseCalls)
+			if lease.releasedCount() != 2 {
+				t.Fatalf("lease releases including recovery/retry = %d, want 2", lease.releasedCount())
 			}
 			f.publish(t)
 			if f.pub.LookupExecutable(f.gen.ID) != nil || !f.pub.CanRemoveProvider("quota") {
@@ -344,9 +344,9 @@ func TestRequestAuthority_ConcurrencyNamedReservationUsesProviderRecovery(t *tes
 	}
 	provider.releaseErr = nil
 	f.recover(t)
-	if provider.releaseCalls != 2 || lease.releaseCalls != 2 {
+	if provider.releaseCalls != 2 || lease.releasedCount() != 2 {
 		t.Fatalf("reservation releases = %d, lease releases = %d, want two each",
-			provider.releaseCalls, lease.releaseCalls)
+			provider.releaseCalls, lease.releasedCount())
 	}
 	f.publish(t)
 	if f.pub.LookupExecutable(f.gen.ID) != nil {
@@ -391,8 +391,8 @@ func TestRequestAuthority_IndividualLeaseRecoveryAfterTerminalization(t *testing
 				if err := finish(f.ctx); !errors.Is(err, unavailable) || !errors.Is(err, wantOwnership) {
 					t.Fatalf("terminal cleanup = %v, want a lease error and %v", err, wantOwnership)
 				}
-				if st.heartbeat != nil || lease.releaseCalls != 2 {
-					t.Fatalf("heartbeat=%v, lease release calls=%d, want 2", st.heartbeat != nil, lease.releaseCalls)
+				if st.heartbeat != nil || lease.releasedCount() != 2 {
+					t.Fatalf("heartbeat=%v, lease release calls=%d, want 2", st.heartbeat != nil, lease.releasedCount())
 				}
 				f.publish(t)
 				if mode != "rejected provider handoff" {
@@ -400,28 +400,25 @@ func TestRequestAuthority_IndividualLeaseRecoveryAfterTerminalization(t *testing
 					f.recover(t)
 				}
 				st.cancelRequest()
-				lease.queryPage.Leases = []authority.LeaseRecord{{
-					LeaseID: "lease", RequestID: st.RequestID, State: authority.LeaseStateActive,
-					ExpiresAt: time.Now().Add(-time.Second),
-				}}
+				lease.setQueryState(authority.LeaseStateActive, st.RequestID, time.Now().Add(-time.Second))
 				synctest.Wait()
 				time.Sleep(individualLeaseRetryInterval)
 				synctest.Wait()
 				f.publish(t)
-				if lease.releaseCalls != 3 || f.gen.LiveRefs() != 1 || f.pub.CanRemoveProvider("quota") {
+				if lease.releasedCount() != 3 || f.gen.LiveRefs() != 1 || f.pub.CanRemoveProvider("quota") {
 					t.Fatalf("unknown outcome lost ownership or repeated a completed release: calls=%d, refs=%d",
-						lease.releaseCalls, f.gen.LiveRefs())
+						lease.releasedCount(), f.gen.LiveRefs())
 				}
 
 				if mode == "settlement expiry" {
-					lease.queryPage.Leases[0].State = authority.LeaseStateExpired
+					lease.setQueryState(authority.LeaseStateExpired, st.RequestID, time.Now().Add(-time.Second))
 				} else {
-					lease.releaseErr = nil
+					lease.setReleaseErr(nil)
 				}
 				time.Sleep(individualLeaseRetryInterval)
 				synctest.Wait()
-				if lease.releaseCalls != 4 || len(recovery.pending) != 0 {
-					t.Fatalf("only the failed lease should retry and drain: calls=%d, pending=%d", lease.releaseCalls, len(recovery.pending))
+				if lease.releasedCount() != 4 || len(recovery.pending) != 0 {
+					t.Fatalf("only the failed lease should retry and drain: calls=%d, pending=%d", lease.releasedCount(), len(recovery.pending))
 				}
 				if mode == "rejected provider handoff" {
 					if f.gen.LiveRefs() != 1 || f.pub.CanRemoveProvider("quota") {
@@ -452,8 +449,14 @@ func (p *generationHandoffProvider) ReleaseRequest(context.Context, authority.Re
 	return p.releaseErr
 }
 
+// generationHandoffLease is shared between the test goroutine and the
+// process-owned lease recovery worker: RecoverIndividualLease releases and then
+// queries the same lease while the test asserts on and rewrites the fixture.
+// Every mutable field is guarded by mu and only reached through its accessor, so
+// the fixture itself carries no race.
 type generationHandoffLease struct {
 	remediatingSetConc
+	mu            sync.Mutex
 	setID         string
 	releaseErr    error
 	releaseCalls  int
@@ -462,7 +465,44 @@ type generationHandoffLease struct {
 }
 
 func (l *generationHandoffLease) QueryLeases(context.Context, authority.LeaseQuery) (authority.LeasePage, error) {
-	return l.queryPage, nil
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	page := l.queryPage
+	// The caller keeps the returned page after the query returns, so it must own
+	// its records rather than share the fixture's slice.
+	page.Leases = append([]authority.LeaseRecord(nil), page.Leases...)
+	return page, nil
+}
+
+// setReleaseErr changes the outcome the next release reports.
+func (l *generationHandoffLease) setReleaseErr(err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.releaseErr = err
+}
+
+// setQueryState rewrites the single lease row the recovery worker queries.
+// The row keeps the request identity so a terminal state confirms this lease.
+func (l *generationHandoffLease) setQueryState(state authority.LeaseState, requestID string, expiresAt time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.queryPage.Leases = []authority.LeaseRecord{{
+		LeaseID: "lease", RequestID: requestID, State: state, ExpiresAt: expiresAt,
+	}}
+}
+
+// setBeforeRelease installs the observation the next release runs first.
+func (l *generationHandoffLease) setBeforeRelease(fn func()) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.beforeRelease = fn
+}
+
+// releasedCount reports how many release attempts the fixture observed.
+func (l *generationHandoffLease) releasedCount() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.releaseCalls
 }
 
 func (l *generationHandoffLease) AdmitLease(context.Context, authority.LeaseAdmission) (authority.LeaseDecision, error) {
@@ -481,14 +521,17 @@ func (l *generationHandoffLease) AdmitLease(context.Context, authority.LeaseAdmi
 }
 
 func (l *generationHandoffLease) ReleaseLease(_ context.Context, in authority.LeaseRelease) error {
+	l.mu.Lock()
 	l.releaseCalls++
-	if l.beforeRelease != nil {
-		l.beforeRelease()
+	beforeRelease, releaseErr := l.beforeRelease, l.releaseErr
+	l.mu.Unlock()
+	if beforeRelease != nil {
+		beforeRelease()
 	}
 	if in.LeaseID == "second-lease" {
 		return nil
 	}
-	return l.releaseErr
+	return releaseErr
 }
 
 type generationHandoffStore struct {

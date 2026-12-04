@@ -133,7 +133,9 @@ $allowed = @(
 )
 
 $PSNativeCommandUseErrorActionPreference = $false
-$raw = @(rg --files-with-matches --glob "!*_test.go" "^\s+go\s" internal pkg cmd connector-support connectors)
+# Restrict the scan to Go sources: a Markdown code block beginning with
+# "  go ..." is not a goroutine spawn.
+$raw = @(rg --files-with-matches --type go --glob "!*_test.go" "^\s+go\s" internal pkg cmd connector-support connectors)
 if ($LASTEXITCODE -notin 0, 1) {
     throw "check-adhoc-goroutines: source scan failed (rg exit $LASTEXITCODE)"
 }

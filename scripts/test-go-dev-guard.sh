@@ -10,6 +10,7 @@ unset AIP_GO_CACHE_HELD AIP_GO_SLOT_HELD GOTOOLCHAIN GOTMPDIR AIP_TEST_BUILD_TMP
 script_dir=$(cd "$(dirname "$0")" && pwd)
 fixture=$(mktemp -d)
 trap 'rm -rf "$fixture"' EXIT
+cd "$fixture"
 mkdir -p "$fixture/bin" "$fixture/config/go"
 cat > "$fixture/bin/hostname" <<'STUB'
 #!/usr/bin/env bash
@@ -28,6 +29,12 @@ printf '%s\n' "${AIP_GO_SLOT_HELD:-}" > "$GUARD_TEST_SLOT"
 printf '%s\n' "${GOTOOLCHAIN:-}" > "$GUARD_TEST_TOOLCHAIN"
 if [[ ${GUARD_TEST_PROBE_CACHE:-} == 1 ]]; then
 	if flock -n -x "$AIP_GO_SLOT_DIR/cache" true; then exit 97; fi
+fi
+if [[ ${GUARD_TEST_LEAVE_SCRATCH:-} == 1 ]]; then
+  mkdir "$TMPDIR/TestFixtureLeak"
+  touch "$TMPDIR/TestFixtureLeak/binary"
+  if [[ -n ${GOTMPDIR:-} ]]; then touch "$GOTMPDIR/unclosed-build"; fi
+  if [[ -n ${AIP_TEST_BUILD_TMPDIR:-} ]]; then touch "$AIP_TEST_BUILD_TMPDIR/unclosed-connector"; fi
 fi
 printf 'fake toolchain output\n'
 exit "${GUARD_TEST_EXIT:-0}"
@@ -59,7 +66,7 @@ export AIP_GO_SLOT_DIR="$fixture/slots"
 export GUARD_TEST_EXT4="$fixture/ext4"
 export AIP_DEV_TMPDIR="$GUARD_TEST_EXT4/aip-tmp"
 export GUARD_TEST_HOST=agent-dev HOSTNAME=agent-dev
-export XDG_CONFIG_HOME="$fixture/config"
+export XDG_CONFIG_HOME="$fixture/config" XDG_CACHE_HOME="$fixture/cache"
 unset GOFLAGS GOENV GOMAXPROCS COMPUTERNAME CI GITHUB_ACTIONS AIP_ALLOW_RACE_ON_DEV AIP_GO_SLOTS AIP_GO_SLOT_WAIT AIP_GO_SLOT_HELD AIP_GO_SLOT_MODE AIP_DEV_HOST_POLICY_FILE
 
 blocked() {
@@ -335,11 +342,45 @@ if [[ $(uname -s) == Linux ]]; then
 	export XDG_RUNTIME_DIR="$fixture/runtime"
 	mkdir -p "$XDG_RUNTIME_DIR"
 	ram="$XDG_RUNTIME_DIR/aiproxer-go-$UID"
+	for task in test build analyzer; do
+		for verdict in 0 17; do
+			case $task in
+			analyzer) args=(--aip-resource-run "$fixture/bin/real-go" analyzer) ;;
+			*) args=("$task" ./...) ;;
+			esac
+			status=0
+			(cd "$fixture/checkout" && GUARD_TEST_LEAVE_SCRATCH=1 GUARD_TEST_EXIT=$verdict bash "$script_dir/go-dev-guard.sh" "${args[@]}" >/dev/null) || status=$?
+			[[ $status == "$verdict" ]]
+			tmp=$(cat "$GUARD_TEST_TMPDIR")
+			[[ $tmp == "$AIP_DEV_TMPDIR"/aip-build-run.* && ! -e $tmp ]]
+			case $task in
+			test)
+				build_tmp=$(cat "$GUARD_TEST_BUILD_TMPDIR")
+				[[ $build_tmp == "$ram"/aip-build-run.* && ! -e $build_tmp && -z $(cat "$GUARD_TEST_GOTMPDIR") ]]
+				if [[ $verdict == 0 ]]; then
+					test_tmp=$tmp
+					test_build_tmp=$build_tmp
+				else
+					[[ $tmp == "$test_tmp" && $build_tmp == "$test_build_tmp" ]]
+				fi
+				;;
+			build)
+				build_tmp=$(cat "$GUARD_TEST_GOTMPDIR")
+				[[ $build_tmp == "$ram"/aip-build-run.* && ! -e $build_tmp && -z $(cat "$GUARD_TEST_BUILD_TMPDIR") ]]
+				;;
+			esac
+		done
+	done
+	mkdir -p "$test_tmp"
+	touch "$test_tmp/keep"
 	(cd "$fixture/checkout" && bash "$script_dir/go-dev-guard.sh" test ./... >/dev/null)
-	[[ $(cat "$GUARD_TEST_BUILD_TMPDIR") == "$ram" && -d $ram ]]
-	[[ -z $(cat "$GUARD_TEST_GOTMPDIR") && $(cat "$GUARD_TEST_TMPDIR") == "$AIP_DEV_TMPDIR" ]]
-	(cd "$fixture/checkout" && bash "$script_dir/go-dev-guard.sh" build ./... >/dev/null)
-	[[ $(cat "$GUARD_TEST_GOTMPDIR") == "$ram" && -z $(cat "$GUARD_TEST_BUILD_TMPDIR") ]]
+	tmp=$(cat "$GUARD_TEST_TMPDIR")
+	[[ $tmp != "$test_tmp" && ! -e $tmp && -f $test_tmp/keep ]]
+	bash "$script_dir/go-dev-guard.sh" -C "$fixture/checkout" test ./... >/dev/null
+	tmp=$(cat "$GUARD_TEST_TMPDIR")
+	[[ $tmp == "$AIP_DEV_TMPDIR"/aip-build-run.* && ! -e $tmp ]]
+	(cd "$fixture/checkout" && bash "$script_dir/go-dev-guard.sh" test -work ./... >/dev/null)
+	[[ $(cat "$GUARD_TEST_TMPDIR") == "$AIP_DEV_TMPDIR" ]]
 	(cd "$fixture/checkout" && bash "$script_dir/go-dev-guard.sh" run . >/dev/null)
 	[[ -z $(cat "$GUARD_TEST_GOTMPDIR") && -z $(cat "$GUARD_TEST_BUILD_TMPDIR") ]]
 	(cd "$fixture/checkout" && GOTMPDIR="$fixture/explicit" bash "$script_dir/go-dev-guard.sh" test ./... >/dev/null)
@@ -354,5 +395,63 @@ if [[ $(uname -s) == Linux ]]; then
 	[[ -z $(cat "$GUARD_TEST_GOTMPDIR") && -z $(cat "$GUARD_TEST_BUILD_TMPDIR") ]]
 	(cd "$fixture/other" && bash "$script_dir/go-dev-guard.sh" test ./... >/dev/null)
 	[[ -z $(cat "$GUARD_TEST_GOTMPDIR") && -z $(cat "$GUARD_TEST_BUILD_TMPDIR") ]]
+fi
+if [[ $(uname -s) == Linux ]]; then
+	# Exercise real on-disk accounting up to the process-contention boundary.
+	AIP_GO_CACHE_MIB=1 AIP_LINT_CACHE_MIB=1 python3 - "$script_dir/dev-cache-budget.py" <<'PYTEST'
+import os
+from pathlib import Path
+import runpy
+import sys
+
+budget = runpy.run_path(sys.argv[1])
+root = Path(os.environ["XDG_CACHE_HOME"])
+for cache, marker in (
+    ("go-build", b"This directory holds cached build artifacts from the Go build system."),
+    ("golangci-lint", b"This directory holds cached build artifacts from golangci-lint."),
+):
+    bucket = root / cache / "aa"
+    bucket.mkdir(parents=True)
+    (bucket.parent / "README").write_bytes(marker + b"\n")
+    oldest = bucket / ("a" * 64 + "-d")
+    if cache == "go-build":
+        oldest.mkdir()
+        (oldest / "devcheck").write_bytes(bytes(1024 * 1024))
+        os.utime(oldest / "devcheck", (1, 1))
+    else:
+        oldest.write_bytes(bytes(1024 * 1024))
+    os.utime(oldest, (1, 1))
+    recent = bucket / ("aa" + "b" * 62 + "-d")
+    recent.write_bytes(bytes(512 * 1024))
+    (bucket / "unknown").write_text("keep")
+    (bucket / ("aa" + "c" * 62 + "-d")).symlink_to(recent)
+
+os.environ["AIP_GO_CACHE_HELD"] = "exclusive"
+scope = budget["trim"].__globals__
+scope["active_cache_tools"] = lambda: True
+budget["main"]()
+assert all((path / "aa" / ("a" * 64 + "-d")).exists() for path in root.iterdir())
+scope["active_cache_tools"] = lambda: False
+budget["main"]()
+for path in root.iterdir():
+    assert not (path / "aa" / ("a" * 64 + "-d")).exists()
+    assert (path / "aa" / ("aa" + "b" * 62 + "-d")).stat().st_size == 512 * 1024
+    assert (path / "aa" / ("aa" + "c" * 62 + "-d")).is_symlink()
+    assert (path / "aa" / "unknown").read_text() == "keep"
+PYTEST
+
+	# A failed top-level check must still try maintenance with exclusive access.
+	cp "$script_dir/"{go-dev-guard.sh,dev-host-policy.sh} "$fixture/checkout/scripts/"
+	cat > "$fixture/checkout/scripts/dev-cache-budget.py" <<'PYTEST'
+import os
+from pathlib import Path
+
+assert os.environ["AIP_GO_CACHE_HELD"] == "exclusive"
+Path(os.environ["GUARD_TEST_TMPDIR"] + ".trim").touch()
+PYTEST
+	rm -f "$AIP_GO_SLOT_DIR/cache-budget.stamp"
+	status=0
+	(cd "$fixture/checkout" && GUARD_TEST_EXIT=17 bash scripts/go-dev-guard.sh test ./... >/dev/null) || status=$?
+	[[ $status == 17 && -e $GUARD_TEST_TMPDIR.trim ]]
 fi
 echo 'PASS: Go development race guard blocks before toolchain execution; normal/CI delegation preserved; agent-dev TMPDIR stays on ext4; heavy commands share host-wide slots; the repository toolchain is pinned inside a checkout only.'

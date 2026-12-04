@@ -60,12 +60,15 @@ candidate approval, not a published release.
 ## Exact installed-bundle verify gate
 
 Run these commands from the repository root. The `go -C` form keeps the working
-directory independent of the install directory.
+directory independent of the install directory. The packaging command omits
+Go's version control stamp to reproduce the approved binary across checkout
+layouts.
 
 ```sh
 # 1. Candidate install (outside the repository).
-go run ./tools/backendplugin/package_plugins -root . -profile full \
-  -select claudeagentmodel -dest /absolute/scratch/claudeagentmodel
+GOFLAGS="$(go env GOFLAGS) -buildvcs=false" \
+  go run ./tools/backendplugin/package_plugins -root . -profile full \
+    -select claudeagentmodel -dest /absolute/scratch/claudeagentmodel
 
 # 2. Operator installs the locked sidecar closure.
 (cd /absolute/scratch/claudeagentmodel/claudeagentmodel/sidecar && npm ci)

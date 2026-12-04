@@ -70,6 +70,10 @@ func supersessionReaches(edges map[string][]string, start, goal string) bool {
 	return false
 }
 
+// supersessionEdgesFromFacts rebuilds the correction/replacement edge graph
+// from the whole journal. The memory store keeps this graph incrementally on
+// insert instead (MemoryStore.appendStored), so production reads it; the
+// reference rebuild stays as the oracle for the index-parity test.
 func supersessionEdgesFromFacts(facts []storedFact) map[string][]string {
 	edges := make(map[string][]string)
 	for _, stored := range facts {

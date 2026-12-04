@@ -45,8 +45,9 @@ recorder-bound evidence. Receipts protect integrity, not authenticity.
 
 For long/background gates use `-output=summary`: the complete log is retained,
 while stdout reports the source, command and real exit status. Execute the gate
-directly through the recorder rather than piping it through `tail`/`grep`, which
-can hide failures. Wait for the background completion notification.
+directly through the recorder to preserve failure status. Use the runner's
+completion result or one blocking wait for the command. A script that starts
+several local checks can wait on its own children and return their outcomes.
 
 For search-based checks, distinguish matches (`grep` exit 0), no matches (1),
 and execution errors (>1). Decide which match outcome satisfies the check;

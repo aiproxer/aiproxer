@@ -80,6 +80,7 @@ var CoreOwnershipManifest = []CoreOwnershipEntry{
 	{Package: "safety", Category: CoreOwnershipKernelInvariant, Reason: "Prompt safety boundary assertions and stream guard invariants."},
 	{Package: "securesession", Category: CoreOwnershipKernelInvariant, Reason: "Secure-session authority: creation, verification, rotation, stores."},
 	{Package: "snapshotgen", Category: CoreOwnershipKernelInvariant, Reason: "Immutable runtime state snapshot generation."},
+	{Package: "spill", Category: CoreOwnershipKernelInvariant, Reason: "Provider-neutral request spill lifetime and process-wide byte budget."},
 	{Package: "state", Category: CoreOwnershipKernelInvariant, Reason: "Core state container and epoch tracking."},
 	{Package: "stream", Category: CoreOwnershipKernelInvariant, Reason: "Canonical streaming abstractions, backpressure, chunk multiplexing."},
 	{Package: "streamrecovery", Category: CoreOwnershipKernelInvariant, Reason: "Mid-stream disconnect recovery and idempotent retry markers."},

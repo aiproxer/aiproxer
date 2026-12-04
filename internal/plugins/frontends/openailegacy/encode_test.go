@@ -9,9 +9,35 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/core/diag"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/openailegacy"
+	"github.com/aiproxer/aiproxer/internal/plugins/protocols/openaicontrols"
 	"github.com/aiproxer/aiproxer/internal/testkit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/stretchr/testify/require"
 )
+
+func TestWriteNonStreamJSONMergesChatLogprobs(t *testing.T) {
+	t.Parallel()
+	es := aipapi.NewFixedEventStream([]aipapi.Event{
+		{Kind: aipapi.EventResponseStarted},
+		{Kind: aipapi.EventMessageStarted},
+		{Kind: aipapi.EventTextDelta, Delta: "a"},
+		openaicontrols.ChatLogprobsEvent(`{"content":[{"token":"a","logprob":-0.5}],"refusal":null}`),
+		{Kind: aipapi.EventTextDelta, Delta: "b"},
+		openaicontrols.ChatLogprobsEvent(`{"content":[{"token":"b","logprob":-0.25}],"refusal":[]}`),
+		{Kind: aipapi.EventResponseFinished},
+	})
+	rec := httptest.NewRecorder()
+	call := &aipapi.Call{Extensions: mustModelExt(t, "gpt-4o-mini")}
+	require.NoError(t, openailegacy.WriteNonStreamJSON(t.Context(), rec, call, es, openailegacy.EncodeOptions{}))
+	var response struct {
+		Choices []struct {
+			Logprobs json.RawMessage `json:"logprobs"`
+		} `json:"choices"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
+	require.Len(t, response.Choices, 1)
+	require.JSONEq(t, `{"content":[{"token":"a","logprob":-0.5},{"token":"b","logprob":-0.25}],"refusal":[]}`, string(response.Choices[0].Logprobs))
+}
 
 func TestWriteNonStreamJSON_matchesGolden(t *testing.T) {
 	t.Parallel()

@@ -295,65 +295,77 @@ func captureCandidateBody[Opts any](ctx context.Context, spec *Spec[Opts], w htt
 		maxBytes = reqbody.DefaultMaxBytes
 	}
 
-	// 1. Spool reservation accounting (Task 4.1, Requirement 20.4)
-	var reservation *largebody.SpoolReservation
-	if spec.LargePayload.SpoolLedger != nil {
-		if r.ContentLength > 0 {
-			res, err := spec.LargePayload.SpoolLedger.Reserve(r.ContentLength)
-			if err != nil {
-				if largebody.IsSpoolBudgetExhausted(err) {
-					cont, cerr := largebody.NewCaptureReader(largebody.CaptureReaderConfig{
-						Remaining:      r.Body,
-						MaxBytes:       maxBytes,
-						ResponseWriter: w,
-					})
-					if cerr != nil {
-						return CandidateCaptureResult{Outcome: largebody.CaptureOutcomeTerminalError, Err: cerr}, nil, cerr
+	bodyReader := r.Body
+	var spill *largebody.SpillBuffer
+	if replay, ok := bodyReader.(*nativeProbeReplay); ok && replay.spill != nil {
+		if replay.captureErr != nil {
+			body, err := raw.readRequest(w, r, maxBytes)
+			return CandidateCaptureResult{Outcome: largebody.CaptureOutcomeDeclined, Err: replay.captureErr}, body, err
+		}
+		spill, bodyReader = replay.takeCapture()
+	}
+	if spill == nil {
+		// 1. Spool reservation accounting (Task 4.1, Requirement 20.4)
+		var reservation *largebody.SpoolReservation
+		if spec.LargePayload.SpoolLedger != nil {
+			if r.ContentLength > 0 {
+				res, err := spec.LargePayload.SpoolLedger.Reserve(r.ContentLength)
+				if err != nil {
+					if largebody.IsSpoolBudgetExhausted(err) {
+						cont, cerr := largebody.NewCaptureReader(largebody.CaptureReaderConfig{
+							Remaining:      r.Body,
+							MaxBytes:       maxBytes,
+							ResponseWriter: w,
+						})
+						if cerr != nil {
+							return CandidateCaptureResult{Outcome: largebody.CaptureOutcomeTerminalError, Err: cerr}, nil, cerr
+						}
+						body, berr := raw.drainContinuation(ctx, cont, maxBytes, r.ContentLength)
+						return CandidateCaptureResult{
+							Outcome:      largebody.CaptureOutcomeDeclined,
+							Continuation: cont,
+							Err:          err,
+						}, body, berr
 					}
-					body, berr := raw.drainContinuation(ctx, cont, maxBytes, r.ContentLength)
-					return CandidateCaptureResult{
-						Outcome:      largebody.CaptureOutcomeDeclined,
-						Continuation: cont,
-						Err:          err,
-					}, body, berr
+					body, rerr := raw.readRequest(w, r, maxBytes)
+					return CandidateCaptureResult{Outcome: largebody.CaptureOutcomeDeclined, Err: err}, body, rerr
 				}
-				body, rerr := raw.readRequest(w, r, maxBytes)
-				return CandidateCaptureResult{Outcome: largebody.CaptureOutcomeDeclined, Err: err}, body, rerr
+				reservation = res
+			} else {
+				res, err := spec.LargePayload.SpoolLedger.BeginReservation()
+				if err != nil {
+					body, rerr := raw.readRequest(w, r, maxBytes)
+					return CandidateCaptureResult{Outcome: largebody.CaptureOutcomeDeclined, Err: err}, body, rerr
+				}
+				reservation = res
 			}
-			reservation = res
-		} else {
-			res, err := spec.LargePayload.SpoolLedger.BeginReservation()
-			if err != nil {
-				body, rerr := raw.readRequest(w, r, maxBytes)
-				return CandidateCaptureResult{Outcome: largebody.CaptureOutcomeDeclined, Err: err}, body, rerr
-			}
-			reservation = res
 		}
-	}
 
-	// 2. Bounded RAM + secure file spill buffer (Task 4.2, Requirement 20.1, 20.2)
-	spillCfg := largebody.SpillConfig{
-		SpoolDir:         spec.LargePayload.SpoolDir,
-		MemorySpoolBytes: spec.LargePayload.EffectiveMemorySpoolBytes(),
-		CopyBufferSize:   spec.LargePayload.EffectiveCopyBufferSize(),
-		Reservation:      reservation,
-		OnRemovalFailure: spillRemovalNotice(ctx, spec.Log),
-	}
-	spill, err := largebody.NewSpillBuffer(spillCfg)
-	if err != nil {
-		if reservation != nil {
-			_ = reservation.Release()
+		// 2. Bounded RAM + secure file spill buffer (Task 4.2, Requirement 20.1, 20.2)
+		spillCfg := largebody.SpillConfig{
+			SpoolDir:         spec.LargePayload.SpoolDir,
+			MemorySpoolBytes: spec.LargePayload.EffectiveMemorySpoolBytes(),
+			CopyBufferSize:   spec.LargePayload.EffectiveCopyBufferSize(),
+			Reservation:      reservation,
+			OnRemovalFailure: spillRemovalNotice(ctx, spec.Log),
 		}
-		cont, cerr := largebody.NewCaptureReader(largebody.CaptureReaderConfig{
-			Remaining:      r.Body,
-			MaxBytes:       maxBytes,
-			ResponseWriter: w,
-		})
-		if cerr != nil {
-			return CandidateCaptureResult{Outcome: largebody.CaptureOutcomeTerminalError, Err: cerr}, nil, cerr
+		var err error
+		spill, err = largebody.NewSpillBuffer(spillCfg)
+		if err != nil {
+			if reservation != nil {
+				_ = reservation.Release()
+			}
+			cont, cerr := largebody.NewCaptureReader(largebody.CaptureReaderConfig{
+				Remaining:      r.Body,
+				MaxBytes:       maxBytes,
+				ResponseWriter: w,
+			})
+			if cerr != nil {
+				return CandidateCaptureResult{Outcome: largebody.CaptureOutcomeTerminalError, Err: cerr}, nil, cerr
+			}
+			body, berr := raw.drainContinuation(ctx, cont, maxBytes, r.ContentLength)
+			return CandidateCaptureResult{Outcome: largebody.CaptureOutcomeDeclined, Continuation: cont, Err: err}, body, berr
 		}
-		body, berr := raw.drainContinuation(ctx, cont, maxBytes, r.ContentLength)
-		return CandidateCaptureResult{Outcome: largebody.CaptureOutcomeDeclined, Continuation: cont, Err: err}, body, berr
 	}
 
 	// 3. Shared streaming JSON scanner (Task 5.1, Requirement 3)
@@ -371,7 +383,7 @@ func captureCandidateBody[Opts any](ctx context.Context, spec *Spec[Opts], w htt
 			return chunkErr
 		},
 	}
-	captureRes := largebody.CaptureRequestBody(r.Body, spill, captureCfg)
+	captureRes := largebody.CaptureRequestBody(bodyReader, spill, captureCfg)
 
 	// 5. Evaluate capture outcome
 	switch captureRes.Outcome {

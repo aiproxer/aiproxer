@@ -1,10 +1,10 @@
 package product
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os/exec"
 	"strings"
 	"time"
@@ -92,22 +92,14 @@ func listModelsArgs(endpoint string) []string {
 }
 
 // defaultModelsCommandRunner runs `agent [-e <endpoint>] --list-models` with
-// no shell. Stderr is folded into the returned error text for OperationalError.Err.
+// no shell. Raw stderr is not included in the returned error.
 func defaultModelsCommandRunner(ctx context.Context, binary, endpoint string) ([]byte, error) {
 	if ctx == nil {
 		return nil, modelinventory.ErrNilContext
 	}
 	cmd := exec.CommandContext(ctx, binary, listModelsArgs(endpoint)...)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		if stderr.Len() > 0 {
-			return nil, fmt.Errorf("%w: %s", err, acp.SanitizeBoundStderr(stderr.Bytes()))
-		}
-		return nil, err
-	}
-	return out, nil
+	cmd.Stderr = io.Discard
+	return cmd.Output()
 }
 
 func (p modelsProvider) LoadModels(ctx context.Context) (modelinventory.Snapshot, error) {
