@@ -362,7 +362,7 @@ def objects(raw):
 
 
 def compiled_inputs(tree, over, raw, goenv):
-    mapping = json.loads(over.read_text())['Replace']
+    mapping = {} if over is None else json.loads(over.read_text())['Replace']
     roots = {'source': tree, 'stdlib': Path(goenv['GOROOT']), 'modules': Path(goenv['GOMODCACHE'])}
     cache = Path(goenv['GOCACHE'])
     inputs = {}

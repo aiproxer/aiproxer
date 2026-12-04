@@ -96,8 +96,10 @@ def run(args, cwd, env, log):
 
 
 def measure(tree, archive, scratch, source_digest, output, suite="request-path", hardware="sha-ni", prepare_only=False):
-    if suite not in ("request-path", "outer-sha2"):
+    if suite not in ("request-path", "outer-sha2", "native-choice"):
         raise MeasurementError("Unknown hashing suite.")
+    if suite == "native-choice" and prepare_only:
+        raise MeasurementError("Unsupported native-choice controls.")
     if suite == "request-path":
         if hardware != "sha-ni" or prepare_only:
             raise MeasurementError("Unsupported request-path controls.")
@@ -110,8 +112,12 @@ def measure(tree, archive, scratch, source_digest, output, suite="request-path",
     env.update(CGO_ENABLED="0", GOOS="linux", GOARCH="amd64", GOAMD64="v1",
                GOMAXPROCS="2", GOGC="100", GOMEMLIMIT="off", GOTOOLCHAIN="local",
                GOENV="off", GOFLAGS="", GOWORK="off")
-    if suite == "outer-sha2":
+    if suite in ("outer-sha2", "native-choice"):
         env.pop("GOFIPS140", None)
+    if suite == "native-choice":
+        from oss_hashing_native_measurement import measure_native
+        measure_native(tree, archive, scratch, source_digest, output, env, run, lane=hardware)
+        return
     version = scratch / "version.log"
     run(["go", "version"], tree, env, version)
     if version.read_text().strip() != "go version go1.26.11 linux/amd64":
@@ -164,7 +170,7 @@ def main():
     parser.add_argument("--scratch", required=True, type=Path)
     parser.add_argument("--source-digest", required=True)
     parser.add_argument("--output", required=True, type=Path)
-    parser.add_argument("--suite", choices=("request-path", "outer-sha2"), default="request-path")
+    parser.add_argument("--suite", choices=("request-path", "outer-sha2", "native-choice"), default="request-path")
     parser.add_argument("--hardware", choices=("sha-ni", "non-sha-ni"), default="sha-ni")
     parser.add_argument("--prepare-only", action="store_true", help="Run outer gates without paired timings or artifact.")
     args = parser.parse_args()
@@ -174,10 +180,11 @@ def main():
                 hardware=args.hardware, prepare_only=args.prepare_only)
     except Exception:
         # Raw subprocess output and paths stay in scratch, never in the public log.
-        if args.suite == "outer-sha2":
+        if args.suite in ("outer-sha2", "native-choice"):
             import traceback
+            diagnostic = "outer-error.log" if args.suite == "outer-sha2" else "native-choice/error.log"
             try:
-                (args.scratch / "outer-error.log").write_text(traceback.format_exc())
+                (args.scratch / diagnostic).write_text(traceback.format_exc())
             except OSError:
                 pass
         parser.exit(1, "Hashing measurement failed. Check SHA-NI, toolchain and suite in a private workspace.\n")

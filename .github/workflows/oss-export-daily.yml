@@ -15,6 +15,7 @@ on:
         options:
           - request-path
           - outer-sha2
+          - native-choice
         default: request-path
       source_revision:
         description: Optional full revision pin (must match Enterprise main)
