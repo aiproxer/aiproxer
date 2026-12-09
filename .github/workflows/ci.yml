@@ -355,7 +355,7 @@ jobs:
     env:
       RUN_LEG: ${{ needs.changes.outputs.test == 'true' && (matrix.os == 'ubuntu-latest' || needs.changes.outputs.os_sensitive == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'full-ci')) && 'true' || 'false' }}
       RUN_CERT: ${{ needs.changes.outputs.test == 'true' && (needs.changes.outputs.os_sensitive == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'full-ci')) && 'true' || 'false' }}
-    runs-on: ${{ (needs.changes.outputs.test == 'true' && (matrix.os == 'ubuntu-latest' || needs.changes.outputs.os_sensitive == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'full-ci'))) && matrix.os || 'ubuntu-latest' }}
+    runs-on: ${{ (needs.changes.outputs.test == 'true' && (matrix.os == 'ubuntu-latest' || needs.changes.outputs.os_sensitive == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'full-ci'))) && (matrix.os == 'macos-latest' && 'macos-15-intel' || matrix.os) || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
       - name: Fail closed if scope detection failed
