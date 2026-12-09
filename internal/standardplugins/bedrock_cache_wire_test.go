@@ -1,0 +1,113 @@
+package standardplugins
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/aiproxer/aiproxer/internal/core/identity"
+	"github.com/aiproxer/aiproxer/internal/core/routing"
+	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"gopkg.in/yaml.v3"
+)
+
+type bedrockCacheTransport func(*http.Request) (*http.Response, error)
+
+func (f bedrockCacheTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestBedrockCacheSystemPrefixRejectsUnsupportedTTL(t *testing.T) {
+	var root yaml.Node
+	if err := yaml.Unmarshal([]byte("cache_system_prefix_ttl: 30m\n"), &root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := backendBedrock(root, nil, identity.Config{}); err == nil || !strings.Contains(err.Error(), "cache_system_prefix_ttl") {
+		t.Fatalf("expected explicit config rejection, got %v", err)
+	}
+}
+
+func TestBedrockCacheSystemPrefixWire(t *testing.T) {
+	const eligible = "us.anthropic.claude-sonnet-4-6"
+	for _, tc := range []struct {
+		name, settings, model string
+		blank, cache          bool
+	}{
+		{name: "default", model: eligible},
+		{name: "enabled", settings: "cache_system_prefix_ttl: 5m\n", model: eligible, cache: true},
+		{name: "one hour", settings: "cache_system_prefix_ttl: 1h\n", model: eligible, cache: true},
+		{name: "different model", settings: "cache_system_prefix_ttl: 5m\n", model: "amazon.nova-2-lite-v1:0"},
+		{name: "bare model", settings: "cache_system_prefix_ttl: 5m\n", model: "anthropic.claude-sonnet-4-6"},
+		{name: "different region", settings: "cache_system_prefix_ttl: 5m\nregion: us-west-2\n", model: eligible},
+		{name: "no system content", settings: "cache_system_prefix_ttl: 5m\n", model: eligible, blank: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			capture := func(settings string, call aipapi.Call) map[string]any {
+				t.Helper()
+				var root yaml.Node
+				err := yaml.Unmarshal([]byte("access_key_id: fake-access-key\nsecret_access_key: fake-secret\n"+settings), &root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var body map[string]any
+				sends := 0
+				client := &http.Client{Transport: bedrockCacheTransport(func(r *http.Request) (*http.Response, error) {
+					sends++
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+						return nil, err
+					}
+					// An intentional nonretryable response is enough to exercise SDK serialization.
+					return &http.Response{StatusCode: http.StatusBadRequest, Header: http.Header{"Content-Type": {"application/json"}, "X-Amzn-Errortype": {"ValidationException"}}, Body: io.NopCloser(strings.NewReader(`{"message":"end wire capture"}`))}, nil
+				})}
+				be, err := backendBedrock(root, client, identity.Config{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				es, openErr := be.Open(t.Context(), call, routing.AttemptCandidate{Primary: routing.Primary{Model: tc.model}})
+				if es != nil {
+					_ = es.Close()
+				}
+				if openErr == nil || sends != 1 || body == nil {
+					t.Fatalf("mock capture: sends=%d, open error=%v", sends, openErr)
+				}
+				return body
+			}
+
+			call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("first turn")}}}}
+			if !tc.blank {
+				call.Messages = append([]aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("stable system text")}}}, call.Messages...)
+			}
+			for turn := range 5 {
+				if turn == 4 {
+					call.Messages = append(call.Messages,
+						aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartJSON, Content: json.RawMessage(`{"tool_use_id":"tool-1","name":"lookup","input":{}}`)}}},
+						aipapi.Message{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "tool-1", Content: json.RawMessage(`"result"`)}}},
+					)
+				}
+				baseline, picked := capture(strings.NewReplacer("cache_system_prefix_ttl: 5m\n", "", "cache_system_prefix_ttl: 1h\n", "").Replace(tc.settings), call), capture(tc.settings, call)
+				if tc.cache {
+					system, _ := picked["system"].([]any)
+					point := map[string]any{"type": "default"}
+					if tc.name == "one hour" {
+						point["ttl"] = "1h"
+					}
+					checkpoint := map[string]any{"cachePoint": point}
+					if len(system) != 2 || !reflect.DeepEqual(system[1], checkpoint) {
+						t.Fatalf("turn %d: system=%#v, want system text followed by %#v", turn, system, checkpoint)
+					}
+					picked["system"] = system[:1]
+				}
+				if !reflect.DeepEqual(picked, baseline) {
+					t.Fatalf("turn %d: cache option modified other provider fields", turn)
+				}
+				call.Messages = append(call.Messages,
+					aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("assistant history")}},
+					aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("next turn")}},
+				)
+			}
+		})
+	}
+}

@@ -1,0 +1,3 @@
+# Launch sites that still require containment or ownership review under #2088.
+# Do not add new launch sites here.
+# path	function	rule	anchor SHA-256

@@ -1,0 +1,136 @@
+{
+  "wire_body_sha256": "9fc23d6b23a3718574eaf28aef81fdcf05c33568ac5aac00f86a3b884cb37e6c",
+  "call": {
+    "ID": "",
+    "Session": {
+      "ClientSessionID": "",
+      "ContinuityKey": "",
+      "ALegID": "",
+      "ResumeToken": ""
+    },
+    "Route": {
+      "Selector": "stub"
+    },
+    "Instructions": null,
+    "Messages": [
+      {
+        "Role": "system",
+        "Parts": [
+          {
+            "Kind": "text",
+            "Text": "Fixture system message 1.",
+            "ImageRef": "",
+            "ImageMIME": "",
+            "FileRef": "",
+            "FileMIME": "",
+            "FileName": "",
+            "ToolCallID": "",
+            "ToolName": "",
+            "Content": null,
+            "Reasoning": null
+          }
+        ]
+      },
+      {
+        "Role": "user",
+        "Parts": [
+          {
+            "Kind": "text",
+            "Text": "Fixture user message 2.",
+            "ImageRef": "",
+            "ImageMIME": "",
+            "FileRef": "",
+            "FileMIME": "",
+            "FileName": "",
+            "ToolCallID": "",
+            "ToolName": "",
+            "Content": null,
+            "Reasoning": null
+          }
+        ]
+      },
+      {
+        "Role": "assistant",
+        "Parts": [
+          {
+            "Kind": "text",
+            "Text": "Fixture assistant message 3.",
+            "ImageRef": "",
+            "ImageMIME": "",
+            "FileRef": "",
+            "FileMIME": "",
+            "FileName": "",
+            "ToolCallID": "",
+            "ToolName": "",
+            "Content": null,
+            "Reasoning": null
+          }
+        ]
+      },
+      {
+        "Role": "user",
+        "Parts": [
+          {
+            "Kind": "text",
+            "Text": "Fixture user message 4.",
+            "ImageRef": "",
+            "ImageMIME": "",
+            "FileRef": "",
+            "FileMIME": "",
+            "FileName": "",
+            "ToolCallID": "",
+            "ToolName": "",
+            "Content": null,
+            "Reasoning": null
+          }
+        ]
+      },
+      {
+        "Role": "system",
+        "Parts": [
+          {
+            "Kind": "text",
+            "Text": "Fixture system message 5.",
+            "ImageRef": "",
+            "ImageMIME": "",
+            "FileRef": "",
+            "FileMIME": "",
+            "FileName": "",
+            "ToolCallID": "",
+            "ToolName": "",
+            "Content": null,
+            "Reasoning": null
+          }
+        ]
+      }
+    ],
+    "Items": null,
+    "PreviousResponseID": "",
+    "PromptCacheKey": "",
+    "SemanticExtensions": null,
+    "Tools": [],
+    "ToolChoice": {
+      "Mode": "auto",
+      "Name": "",
+      "AllowedTools": null
+    },
+    "Options": {
+      "Temperature": 0,
+      "MaxOutputTokens": null,
+      "TopP": null,
+      "ReasoningEffort": "",
+      "Verbosity": "",
+      "ResponseMIMEType": "",
+      "ParallelToolCalls": null
+    },
+    "Extensions": {
+      "openailegacy.model": "gpt-4o",
+      "openrouter.upstream_flavor": "chat"
+    }
+  },
+  "invocation": {
+    "Operation": "openai.chat_completions",
+    "DeliveryMode": "streaming",
+    "TransportMode": ""
+  }
+}

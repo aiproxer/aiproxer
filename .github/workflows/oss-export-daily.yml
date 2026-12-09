@@ -1,0 +1,20 @@
+name: Daily OSS export
+
+on:
+  schedule:
+    - cron: '23 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: daily-oss-export
+  cancel-in-progress: false
+
+jobs:
+  export:
+    if: github.repository == 'aiproxer/aiproxer' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/enterprise-verification.yml
+    with:
+      lane: export

@@ -1,0 +1,58 @@
+name: Scheduled CI watch
+
+on:
+  schedule:
+    - cron: '17 17 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: scheduled-ci-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    if: github.repository == 'aiproxer/aiproxer' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check recent scheduled execution, not private main certification
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          overall=0
+          while read -r file hours expected; do
+            state=unavailable
+            if runs=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/$file/runs" -f event=schedule -f branch=main -f per_page=1); then
+              run=$(jq -r '.workflow_runs[0].id // empty' <<< "$runs")
+              created=$(jq -r '.workflow_runs[0].created_at // empty' <<< "$runs")
+              if [[ "$run" =~ ^[0-9]+$ && -n "$created" ]]; then
+                state=stale
+                age=$(( $(date -u +%s) - $(date -u -d "$created" +%s) ))
+                if (( age >= 0 && age < hours * 3600 )); then
+                  state=incomplete-or-failed
+                  if jq -e '.workflow_runs[0] | .status == "completed" and .conclusion == "success"' <<< "$runs" >/dev/null; then
+                    if jobs=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100"); then
+                      if jq -e --argjson expected "$expected" '[.[].jobs[]] | length == $expected and all(.[]; .status == "completed" and .conclusion == "success" and .started_at != null)' <<< "$jobs" >/dev/null; then
+                        state=passing
+                      fi
+                    fi
+                  fi
+                fi
+              fi
+            fi
+            printf '%s: %s\n' "$file" "$state" >> "$GITHUB_STEP_SUMMARY"
+            if [[ "$state" != passing ]]; then overall=1; fi
+          done <<'LANES'
+          enterprise-scheduled-daily.yml 36 24
+          enterprise-scheduled-weekly.yml 204 6
+          enterprise-scheduled-monthly.yml 804 4
+          oss-export-daily.yml 36 1
+          LANES
+          echo 'Fresh successful execution is not certification of the current private main tip. Each lane pins trusted main at its own start.' >> "$GITHUB_STEP_SUMMARY"
+          exit "$overall"

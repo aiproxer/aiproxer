@@ -1,0 +1,83 @@
+{
+  "wire_body_sha256": "0a5a35ed6aceccc66922ecbabe9345cc353dcb148ea0ef6883448d10f194ec15",
+  "call": {
+    "ID": "",
+    "Session": {
+      "ClientSessionID": "",
+      "ContinuityKey": "",
+      "ALegID": "",
+      "ResumeToken": ""
+    },
+    "Route": {
+      "Selector": "stub"
+    },
+    "Instructions": [
+      {
+        "Role": "system",
+        "Parts": [
+          {
+            "Kind": "text",
+            "Text": "Answer briefly.",
+            "ImageRef": "",
+            "ImageMIME": "",
+            "FileRef": "",
+            "FileMIME": "",
+            "FileName": "",
+            "ToolCallID": "",
+            "ToolName": "",
+            "Content": null,
+            "Reasoning": null
+          }
+        ]
+      }
+    ],
+    "Messages": [
+      {
+        "Role": "user",
+        "Parts": [
+          {
+            "Kind": "text",
+            "Text": "Reply with the word ready.",
+            "ImageRef": "",
+            "ImageMIME": "",
+            "FileRef": "",
+            "FileMIME": "",
+            "FileName": "",
+            "ToolCallID": "",
+            "ToolName": "",
+            "Content": null,
+            "Reasoning": null
+          }
+        ]
+      }
+    ],
+    "Items": null,
+    "PreviousResponseID": "",
+    "PromptCacheKey": "",
+    "SemanticExtensions": null,
+    "Tools": null,
+    "ToolChoice": {
+      "Mode": "auto",
+      "Name": "",
+      "AllowedTools": null
+    },
+    "Options": {
+      "Temperature": null,
+      "MaxOutputTokens": null,
+      "TopP": null,
+      "ReasoningEffort": "",
+      "Verbosity": "",
+      "ResponseMIMEType": "",
+      "ParallelToolCalls": null
+    },
+    "Extensions": {
+      "aip.internal.gemini.synthetic_tool_id_prefix.v1": "gemini-call-",
+      "gemini.model": "gemini-2.5-flash"
+    }
+  },
+  "invocation": {
+    "Operation": "gemini.generate_content",
+    "DeliveryMode": "non_streaming",
+    "TransportMode": ""
+  }
+}

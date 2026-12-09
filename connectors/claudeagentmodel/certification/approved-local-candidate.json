@@ -1,0 +1,16 @@
+{
+  "os": "linux",
+  "arch": "amd64",
+  "go_binary_sha256": "a6e6fd1a825370155dbb388597693e14f972f04c5733bc6d3968a338ac7833c7",
+  "manifest_sha256": "bd84018303d19ef2233285b6a2a589c39f906f12e63dbd706d80d211b23e85bb",
+  "sidecar_bridge_sha256": "abafc3994a09bc3a0db6fed64db92ac23d8ad5e4869ed261ca2b93c6c8d3b2ae",
+  "sidecar_session_sha256": "54d7309da5fc27d597da6e1f07a7f313b0bc60f9df2080426805c4163191825f",
+  "sidecar_tool_server_sha256": "dd022b32d73c35c50d085b00797f870562c87447e403c74ca3be40dd51f04cbc",
+  "sidecar_package_json_sha256": "b23bc57f0ec6b26265c6cfc2faa747d62a787e3945f83bd078bf98715bda797c",
+  "sidecar_package_lock_sha256": "cdc8a31b1e3d2bbec17d939977dcc8dbc4db4c866ea11e98ea386652080f72cb",
+  "dependency_tree_sha256": "79229ae91262864ac2d36c17036d5410575d44b0b5c03631d050410f4e84054e",
+  "dependency_file_count": 7701,
+  "cli_version": "2.1.316",
+  "cli_sha256": "fd13c70000fec3f2116dfbcbb6121210b4a29328bf0e46210a59dd594a67d824",
+  "sdk_version": "0.3.316"
+}

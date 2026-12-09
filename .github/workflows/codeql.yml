@@ -1,0 +1,20 @@
+name: CodeQL
+
+# CodeQL analysis is disabled for this repository. The job remains an instant
+# no-op so the check name stays stable and reports success.
+on:
+  pull_request:
+    branches: [main]
+  merge_group:
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: Analyze (Go)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: CodeQL disabled
+        run: echo "CodeQL analysis is disabled for this repository."

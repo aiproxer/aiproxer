@@ -1,0 +1,65 @@
+{
+  "wire_body_sha256": "02bdac1ae834b274228d1aa5a87e13b28dae1fca78282d742c01a69f9b220ada",
+  "call": {
+    "ID": "",
+    "Session": {
+      "ClientSessionID": "",
+      "ContinuityKey": "",
+      "ALegID": "",
+      "ResumeToken": ""
+    },
+    "Route": {
+      "Selector": "gpt-4o"
+    },
+    "Instructions": null,
+    "Messages": null,
+    "Items": [
+      {
+        "kind": "message",
+        "status": "completed",
+        "role": "system",
+        "content": [
+          {
+            "kind": "text",
+            "text": "Answer briefly."
+          }
+        ]
+      },
+      {
+        "kind": "message",
+        "status": "completed",
+        "role": "user",
+        "content": [
+          {
+            "kind": "text",
+            "text": "Reply with the word ready."
+          }
+        ]
+      }
+    ],
+    "PreviousResponseID": "",
+    "PromptCacheKey": "",
+    "SemanticExtensions": null,
+    "Tools": null,
+    "ToolChoice": {
+      "Mode": "",
+      "Name": "",
+      "AllowedTools": null
+    },
+    "Options": {
+      "Temperature": null,
+      "MaxOutputTokens": null,
+      "TopP": null,
+      "ReasoningEffort": "",
+      "Verbosity": "",
+      "ResponseMIMEType": "",
+      "ParallelToolCalls": null
+    },
+    "Extensions": {}
+  },
+  "invocation": {
+    "Operation": "openresponses.create",
+    "DeliveryMode": "streaming",
+    "TransportMode": "streaming"
+  }
+}

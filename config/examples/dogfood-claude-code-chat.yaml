@@ -1,0 +1,38 @@
+# Claude Code Messages to OpenAI Chat Completions. Point Claude Code at http://127.0.0.1:18142.
+# Provider credential: OPENAI_API_KEY in the proxy process.
+server:
+  address: "127.0.0.1:18142"
+access:
+  mode: single_user
+auth:
+  handler: local_noop
+  required_level: none
+  event_delivery: disabled
+routing:
+  default_route: "openai-legacy:gpt-5.4-mini"
+model_aliases:
+  - pattern: '^gpt-5\.4-mini$'
+    replacement: 'openai-legacy:gpt-5.4-mini'
+  - pattern: '^gpt-5\.4$'
+    replacement: 'openai-legacy:gpt-5.4'
+continuity:
+  store: memory
+diagnostics:
+  enabled: true
+  health_path: "/healthz"
+  attempts_path: "/admin/attempts"
+plugins:
+  frontends:
+    - id: anthropic
+      enabled: true
+  backends:
+    - id: openai-legacy
+      enabled: true
+      config:
+        models:
+          source: inline
+          items:
+            - canonical_id: openai/gpt-5.4-mini
+              native_id: gpt-5.4-mini
+            - canonical_id: openai/gpt-5.4
+              native_id: gpt-5.4

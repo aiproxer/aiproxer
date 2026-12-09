@@ -1,0 +1,32 @@
+{
+  "client": "Aider",
+  "version": "0.86.2",
+  "path": "/v1/chat/completions",
+  "body": {
+    "messages": [
+      {
+        "role": "system",
+        "content": "Fixture system message 1."
+      },
+      {
+        "role": "user",
+        "content": "Fixture user message 2."
+      },
+      {
+        "role": "assistant",
+        "content": "Fixture assistant message 3."
+      },
+      {
+        "role": "user",
+        "content": "Fixture user message 4."
+      },
+      {
+        "role": "system",
+        "content": "Fixture system message 5."
+      }
+    ],
+    "model": "gpt-4o",
+    "stream": true,
+    "temperature": 0
+  }
+}

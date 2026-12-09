@@ -1,0 +1,7 @@
+*.go text eol=lf
+*.sh text eol=lf
+*.yml text eol=lf
+/.gitignore text eol=lf
+/testdata/**/fuzz/** text eol=lf
+/docs/dogfood-local.md whitespace=cr-at-eol
+*.json whitespace=cr-at-eol

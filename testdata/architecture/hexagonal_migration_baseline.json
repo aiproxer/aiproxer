@@ -1,0 +1,200 @@
+{
+  "schema_version": 3,
+  "description": "Machine-checked direct internal/core imports per package (go list -test=false). Edit intentionally when dependency wiring changes.",
+  "retired_exceptions": [],
+  "packages": [
+    {
+      "go_list_pattern": "./pkg/aipapi",
+      "classification": "aligned",
+      "allowed_internal_core_imports": []
+    },
+    {
+      "go_list_pattern": "./cmd/aipstd",
+      "classification": "aligned",
+      "allowed_internal_core_imports": [
+        "github.com/aiproxer/aiproxer/internal/core/accessmode",
+        "github.com/aiproxer/aiproxer/internal/core/config"
+      ]
+    },
+    {
+      "go_list_pattern": "./internal/stdhttp",
+      "classification": "aligned",
+      "allowed_internal_core_imports": [
+        "github.com/aiproxer/aiproxer/internal/core/config",
+        "github.com/aiproxer/aiproxer/internal/core/diag",
+        "github.com/aiproxer/aiproxer/internal/core/http",
+        "github.com/aiproxer/aiproxer/internal/core/identity",
+        "github.com/aiproxer/aiproxer/internal/core/modelcatalog",
+        "github.com/aiproxer/aiproxer/internal/core/modelregistry",
+        "github.com/aiproxer/aiproxer/internal/core/modelview",
+        "github.com/aiproxer/aiproxer/internal/core/safety",
+        "github.com/aiproxer/aiproxer/internal/core/securesession/adapters/diag",
+        "github.com/aiproxer/aiproxer/internal/core/securesession/domain"
+      ]
+    },
+    {
+      "go_list_pattern": "./internal/pluginreg",
+      "classification": "aligned",
+      "allowed_internal_core_imports": [
+        "github.com/aiproxer/aiproxer/internal/core/execbackend",
+        "github.com/aiproxer/aiproxer/internal/core/identity"
+      ]
+    },
+    {
+      "go_list_pattern": "./internal/standardplugins",
+      "classification": "aligned",
+      "allowed_internal_core_imports": [
+        "github.com/aiproxer/aiproxer/internal/core/concurrencyauthority/compatible",
+        "github.com/aiproxer/aiproxer/internal/core/config",
+        "github.com/aiproxer/aiproxer/internal/core/diag",
+        "github.com/aiproxer/aiproxer/internal/core/execbackend",
+        "github.com/aiproxer/aiproxer/internal/core/identity",
+        "github.com/aiproxer/aiproxer/internal/core/modelregistry"
+      ]
+    },
+    {
+      "go_list_pattern": "./internal/featurebundle",
+      "classification": "aligned",
+      "allowed_internal_core_imports": []
+    },
+    {
+      "go_list_pattern": "./internal/infra/runtimebundle",
+      "classification": "aligned",
+      "role": "composition_root",
+      "allowed_internal_core_imports": [
+        "github.com/aiproxer/aiproxer/internal/core/accessmode",
+        "github.com/aiproxer/aiproxer/internal/core/affinity",
+        "github.com/aiproxer/aiproxer/internal/core/affinity/memorystore",
+        "github.com/aiproxer/aiproxer/internal/core/auth",
+        "github.com/aiproxer/aiproxer/internal/core/authoritycoord",
+        "github.com/aiproxer/aiproxer/internal/core/auxreq",
+        "github.com/aiproxer/aiproxer/internal/core/b2bua",
+        "github.com/aiproxer/aiproxer/internal/core/billingport",
+        "github.com/aiproxer/aiproxer/internal/core/capabilities",
+        "github.com/aiproxer/aiproxer/internal/core/concurrencyauthority/app",
+        "github.com/aiproxer/aiproxer/internal/core/concurrencyauthority/compatible",
+        "github.com/aiproxer/aiproxer/internal/core/config",
+        "github.com/aiproxer/aiproxer/internal/core/configreload",
+        "github.com/aiproxer/aiproxer/internal/core/continuity",
+        "github.com/aiproxer/aiproxer/internal/core/continuity/bunstore",
+        "github.com/aiproxer/aiproxer/internal/core/controlplane",
+        "github.com/aiproxer/aiproxer/internal/core/conversationprojection",
+        "github.com/aiproxer/aiproxer/internal/core/diag",
+        "github.com/aiproxer/aiproxer/internal/core/execbackend",
+        "github.com/aiproxer/aiproxer/internal/core/extensions",
+        "github.com/aiproxer/aiproxer/internal/core/geoip",
+        "github.com/aiproxer/aiproxer/internal/core/hooks",
+        "github.com/aiproxer/aiproxer/internal/core/ingressdefense",
+        "github.com/aiproxer/aiproxer/internal/core/leglifecycle",
+        "github.com/aiproxer/aiproxer/internal/core/metering",
+        "github.com/aiproxer/aiproxer/internal/core/modelcatalog",
+        "github.com/aiproxer/aiproxer/internal/core/modelregistry",
+        "github.com/aiproxer/aiproxer/internal/core/modelview",
+        "github.com/aiproxer/aiproxer/internal/core/policy",
+        "github.com/aiproxer/aiproxer/internal/core/routeoverride",
+        "github.com/aiproxer/aiproxer/internal/core/routing",
+        "github.com/aiproxer/aiproxer/internal/core/runtime",
+        "github.com/aiproxer/aiproxer/internal/core/safety",
+        "github.com/aiproxer/aiproxer/internal/core/securesession/adapters/b2bualineage",
+        "github.com/aiproxer/aiproxer/internal/core/securesession/adapters/bunstore",
+        "github.com/aiproxer/aiproxer/internal/core/securesession/adapters/aipapidenial",
+        "github.com/aiproxer/aiproxer/internal/core/securesession/adapters/memory",
+        "github.com/aiproxer/aiproxer/internal/core/securesession/app",
+        "github.com/aiproxer/aiproxer/internal/core/snapshotgen",
+        "github.com/aiproxer/aiproxer/internal/core/spill",
+        "github.com/aiproxer/aiproxer/internal/core/state",
+        "github.com/aiproxer/aiproxer/internal/core/streamrecovery",
+        "github.com/aiproxer/aiproxer/internal/core/terminalwork",
+        "github.com/aiproxer/aiproxer/internal/core/terminalwork/app",
+        "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/app",
+        "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/observability",
+        "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/preflight",
+        "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/streamusage",
+        "github.com/aiproxer/aiproxer/internal/core/usagelimit",
+        "github.com/aiproxer/aiproxer/internal/core/workspace"
+      ],
+      "justification": "Composition root assembles services across core boundaries."
+    },
+    {
+      "go_list_pattern": "./internal/core/runtime",
+      "classification": "aligned",
+      "allowed_internal_core_imports": [
+        "github.com/aiproxer/aiproxer/internal/core/affinity",
+        "github.com/aiproxer/aiproxer/internal/core/auth",
+        "github.com/aiproxer/aiproxer/internal/core/authorityattribution",
+        "github.com/aiproxer/aiproxer/internal/core/authoritycoord",
+        "github.com/aiproxer/aiproxer/internal/core/b2bua",
+        "github.com/aiproxer/aiproxer/internal/core/billingport",
+        "github.com/aiproxer/aiproxer/internal/core/capabilities",
+        "github.com/aiproxer/aiproxer/internal/core/concurrencyauthority/compatible",
+        "github.com/aiproxer/aiproxer/internal/core/config",
+        "github.com/aiproxer/aiproxer/internal/core/conversationprojection",
+        "github.com/aiproxer/aiproxer/internal/core/diag",
+        "github.com/aiproxer/aiproxer/internal/core/execbackend",
+        "github.com/aiproxer/aiproxer/internal/core/execctx",
+        "github.com/aiproxer/aiproxer/internal/core/extensions",
+        "github.com/aiproxer/aiproxer/internal/core/frontendid",
+        "github.com/aiproxer/aiproxer/internal/core/hooks",
+        "github.com/aiproxer/aiproxer/internal/core/identity",
+        "github.com/aiproxer/aiproxer/internal/core/interleavedstate",
+        "github.com/aiproxer/aiproxer/internal/core/jsonshape",
+        "github.com/aiproxer/aiproxer/internal/core/leglifecycle",
+        "github.com/aiproxer/aiproxer/internal/core/localstream",
+        "github.com/aiproxer/aiproxer/internal/core/metering",
+        "github.com/aiproxer/aiproxer/internal/core/metering/aggregate",
+        "github.com/aiproxer/aiproxer/internal/core/metering/checkpoint",
+        "github.com/aiproxer/aiproxer/internal/core/metering/plane",
+        "github.com/aiproxer/aiproxer/internal/core/modelcatalog",
+        "github.com/aiproxer/aiproxer/internal/core/modelregistry",
+        "github.com/aiproxer/aiproxer/internal/core/modelview",
+        "github.com/aiproxer/aiproxer/internal/core/policy",
+        "github.com/aiproxer/aiproxer/internal/core/routeoverride",
+        "github.com/aiproxer/aiproxer/internal/core/routing",
+        "github.com/aiproxer/aiproxer/internal/core/safety",
+        "github.com/aiproxer/aiproxer/internal/core/securesession/app",
+        "github.com/aiproxer/aiproxer/internal/core/securesession/domain",
+        "github.com/aiproxer/aiproxer/internal/core/snapshotgen",
+        "github.com/aiproxer/aiproxer/internal/core/spill",
+        "github.com/aiproxer/aiproxer/internal/core/stream",
+        "github.com/aiproxer/aiproxer/internal/core/streamrecovery",
+        "github.com/aiproxer/aiproxer/internal/core/terminal",
+        "github.com/aiproxer/aiproxer/internal/core/terminalwork",
+        "github.com/aiproxer/aiproxer/internal/core/terminalwork/app",
+        "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/app",
+        "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/observability",
+        "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/preflight",
+        "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/streamusage",
+        "github.com/aiproxer/aiproxer/internal/core/traffic",
+        "github.com/aiproxer/aiproxer/internal/core/usageevidence",
+        "github.com/aiproxer/aiproxer/internal/core/usagelimit"
+      ]
+    },
+    {
+      "go_list_pattern": "./internal/core/routing",
+      "classification": "aligned",
+      "allowed_internal_core_imports": [
+        "github.com/aiproxer/aiproxer/internal/core/config",
+        "github.com/aiproxer/aiproxer/internal/core/interleavedstate"
+      ]
+    },
+    {
+      "go_list_pattern": "./internal/core/execbackend",
+      "classification": "aligned",
+      "allowed_internal_core_imports": [
+        "github.com/aiproxer/aiproxer/internal/core/routing",
+        "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/app"
+      ]
+    },
+    {
+      "go_list_pattern": "./internal/core/extensions",
+      "classification": "aligned",
+      "allowed_internal_core_imports": [
+        "github.com/aiproxer/aiproxer/internal/core/conversationprojection",
+        "github.com/aiproxer/aiproxer/internal/core/execctx",
+        "github.com/aiproxer/aiproxer/internal/core/hooks",
+        "github.com/aiproxer/aiproxer/internal/core/lineage",
+        "github.com/aiproxer/aiproxer/internal/core/safety"
+      ]
+    }
+  ]
+}

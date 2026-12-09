@@ -1,0 +1,31 @@
+# Source distribution file patterns. Comments and blank lines are ignored.
+#
+# This manifest describes the published tree only. Development metadata that the
+# export omits (delivery workflows, lint and secret-scan configuration, agent
+# workspaces, and the private README/AGENTS/Makefile variants) is deliberately
+# absent: every entry below names a file or tree a reader of the distribution
+# receives.
+.gitattributes
+.gitignore
+.goreleaser.yaml
+.release-files
+AGENTS.md
+CLAUDE.md
+LICENSE
+Makefile
+README.md
+config.yaml
+go.mod
+go.sum
+.github/**
+api/**
+cmd/**
+config/**
+connector-support/**
+connectors/**
+docs/**
+internal/**
+pkg/**
+scripts/**
+testdata/**
+tools/**

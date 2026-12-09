@@ -1,0 +1,138 @@
+# NO-KEY LOCAL STUB — exercises the opt-in edit-precision feature, disabled by default.
+# The behavior, bounds, and tunables are described inline in this file.
+#
+# A failed file-edit tool result in the latest feedback lowers the temperature of
+# the immediately following upstream request, once. Lower temperature is a recovery
+# heuristic, not a measured improvement in edit success, so the feature stays off
+# until an operator enables it and declares which backend/model pairs accept a
+# temperature. This file ships the disabled form: it proves check-config, routes
+# and inventory accept the row without changing any runtime behavior.
+#
+# The local stub never fails an edit, so this config does not trigger an override
+# by itself. Behavioral proof: internal/plugins/features/editprecision and
+# internal/standardplugins/edit_precision_runtime_integration_test.go.
+#
+# Validate: aipstd check-config|routes|inventory --config config/examples/edit-precision.yaml
+server:
+  address: "127.0.0.1:18094"
+
+routing:
+  max_attempts: 3
+  default_route: "dogfood-local:stub-default"
+
+continuity:
+  in_memory: true
+  store: memory
+
+logging:
+  level: info
+  format: text
+
+diagnostics:
+  enabled: false
+
+hooks:
+  tool_reactor_error_policy: fail_open
+
+plugins:
+  frontends:
+    - id: openai-responses
+      enabled: true
+      config: {}
+    - id: openai-legacy
+      enabled: true
+      config: {}
+    - id: anthropic
+      enabled: true
+      config: {}
+    - id: gemini
+      enabled: true
+      config: {}
+  backends:
+    - id: openai-responses
+      enabled: false
+      config: {}
+    - id: openai-legacy
+      enabled: false
+      config: {}
+    - id: anthropic
+      enabled: false
+      config: {}
+    - id: gemini
+      enabled: false
+      config: {}
+    - id: bedrock
+      enabled: false
+      config: {}
+    - id: acp
+      enabled: false
+      config: {}
+    - id: openrouter
+      enabled: false
+      config: {}
+    - id: nvidia
+      enabled: false
+      config: {}
+    - id: opencode-go
+      enabled: false
+      config: {}
+    - id: opencode-zen
+      enabled: false
+      config: {}
+    - id: ollama
+      enabled: false
+      config: {}
+    - id: ollama-cloud
+      enabled: false
+      config: {}
+    - id: llamacpp
+      enabled: false
+      config: {}
+    - id: lmstudio
+      enabled: false
+      config: {}
+    - id: vllm
+      enabled: false
+      config: {}
+    - kind: local-stub
+      id: dogfood-local
+      enabled: true
+      config:
+        text: "[dogfood] edit-precision"
+        input_tokens: 3
+        output_tokens: 7
+  features:
+    - id: submit-noop
+      enabled: true
+      config: {}
+    - id: parts-noop
+      enabled: true
+      config: {}
+    - id: tool-reactor-noop
+      enabled: true
+      config: {}
+    # Opt-in. Set enabled: true to activate the feature. An enabled feature with an
+    # empty model_rules list supports no model and overrides nothing, so a positive
+    # rule is required before any temperature changes.
+    #
+    # A positive rule is an operator assertion: verify that the logical model you
+    # route to accepts temperature on its native backend. Two route namespaces are
+    # always blocked in code: `openai-codex` (the legacy Codex routes) and
+    # `openai-chatgpt-plan` (the Sign in with ChatGPT route, whose preview policy
+    # omits temperature or refuses the request). A supported rule naming either
+    # namespace is a configuration error.
+    - id: edit-precision
+      enabled: false           # opt-in; absent or false = feature off
+      config:
+        target_temperature: 0.2        # default 0.2; finite, in [0.0, 2.0]
+        max_recent_items: 8            # default 8; at least 1
+        max_scan_bytes_per_result: 8192  # default 8192; at least 1
+        max_total_scan_bytes: 16384    # default 16384; at least 1
+        # model_rules:                 # default empty: nothing is supported
+        #   - backend_id: "openai-responses"
+        #     model_pattern: "^my-verified-temperature-model$"  # case-insensitive RE2 search
+        #     temperature_support: supported   # supported | unsupported
+        #     temperature: 0.2              # optional; defaults to target_temperature
+        #   - backend_id: "my-compatible-backend"
+        #     model_pattern: "^reasoning-only-model$"
+        #     temperature_support: unsupported

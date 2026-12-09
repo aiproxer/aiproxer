@@ -1,0 +1,14 @@
+/dist/
+/bin/
+/aipstd
+/aipstd.exe
+*.test
+*.prof
+/coverage.out
+.env
+.env.*
+/config.local.yaml
+/config.local.yml
+/.aip-plugins/
+/.aip-data/
+.aip-release-gates-report.json

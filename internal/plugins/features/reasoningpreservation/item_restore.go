@@ -1,0 +1,286 @@
+package reasoningpreservation
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/aiproxer/aiproxer/internal/plugins/protocols/openairesponsesitem"
+	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
+)
+
+// itemAssistantTurn is one contiguous model-authored ordered-item segment. Its
+// projected message has the same non-reasoning part sequence the stream observer
+// anchored, so artifacts created from the wire can match an item-authority
+// history without rewriting that history's authority or item identities.
+type itemAssistantTurn struct {
+	start, end     int
+	message        aipapi.Message
+	anchor         [32]byte
+	anchorable     bool
+	partBoundaries []int
+}
+
+// assistantItemTurns groups contiguous model-authored items and projects each
+// group into the assistant message shape ComputeAnchor and ClassifyAssistantTurns
+// use. A group stops at the first user/tool-result item so a later client turn
+// cannot be folded into the model turn that preceded it.
+//
+// A canonical item can carry content that has no anchor form (free-form tool
+// argument text is valid UTF-8 but not a JSON document). Such a group stays in
+// the result as unanchorable, so it classifies unmatched and never turns the
+// whole call into a state error that drops the candidate.
+func assistantItemTurns(items []aipapi.Item) []itemAssistantTurn {
+	var turns []itemAssistantTurn
+	for i := 0; i < len(items); {
+		if !isAssistantItem(items[i]) {
+			i++
+			continue
+		}
+		turn := itemAssistantTurn{start: i, message: aipapi.Message{Role: aipapi.RoleAssistant}, anchorable: true}
+		nonReasoning := 0
+		for i < len(items) && isAssistantItem(items[i]) {
+			parts, err := itemLegacyParts(items[i])
+			if err != nil {
+				turn.anchorable = false
+			}
+			turn.partBoundaries = append(turn.partBoundaries, nonReasoning)
+			turn.message.Parts = append(turn.message.Parts, parts...)
+			nonReasoning += countNonReasoningParts(parts)
+			i++
+		}
+		turn.end = i
+		turn.partBoundaries = append(turn.partBoundaries, nonReasoning)
+		if turn.anchorable {
+			anchor, err := ComputeAnchor(turn.message)
+			if err != nil {
+				turn.anchorable = false
+			}
+			turn.anchor = anchor
+		}
+		turns = append(turns, turn)
+	}
+	return turns
+}
+
+func isAssistantItem(item aipapi.Item) bool {
+	switch item.Kind {
+	case aipapi.ItemKindReasoning, aipapi.ItemKindToolCall:
+		return true
+	case aipapi.ItemKindMessage:
+		return item.Role == aipapi.RoleAssistant
+	default:
+		return false
+	}
+}
+
+func countNonReasoningParts(parts []aipapi.Part) int {
+	n := 0
+	for _, part := range parts {
+		if part.Kind != aipapi.PartReasoning {
+			n++
+		}
+	}
+	return n
+}
+
+// itemLegacyParts maps one model-authored item to the legacy part sequence the
+// stream observer would have produced for it.
+func itemLegacyParts(item aipapi.Item) ([]aipapi.Part, error) {
+	switch item.Kind {
+	case aipapi.ItemKindReasoning:
+		if item.Reasoning == nil || item.Reasoning.Reasoning == nil {
+			return nil, fmt.Errorf("%s: reasoning item has no payload", ID)
+		}
+		return []aipapi.Part{{
+			Kind:      aipapi.PartReasoning,
+			Reasoning: clonePart(aipapi.Part{Kind: aipapi.PartReasoning, Reasoning: item.Reasoning.Reasoning}).Reasoning,
+		}}, nil
+	case aipapi.ItemKindToolCall:
+		if item.ToolCall == nil {
+			return nil, fmt.Errorf("%s: tool call item has no payload", ID)
+		}
+		arguments := item.ToolCall.Arguments
+		if arguments == "" {
+			arguments = "{}"
+		}
+		return []aipapi.Part{{
+			Kind:               aipapi.PartJSON,
+			ToolCallID:         item.ToolCall.CallID,
+			ToolName:           item.ToolCall.Name,
+			Content:            jsoncodec.RawMessage(arguments),
+			CustomTool:         item.ToolCall.CustomTool,
+			ProviderToolItemID: item.ToolCall.ProviderItemID,
+		}}, nil
+	case aipapi.ItemKindMessage:
+		parts := make([]aipapi.Part, 0, len(item.Content))
+		for _, content := range item.Content {
+			parts = append(parts, itemContentLegacyPart(content))
+		}
+		return parts, nil
+	default:
+		return nil, fmt.Errorf("%s: item kind %q is not model-authored output", ID, item.Kind)
+	}
+}
+
+func itemContentLegacyPart(content aipapi.ContentPart) aipapi.Part {
+	switch content.Kind {
+	case aipapi.ContentPartText:
+		return aipapi.Part{Kind: aipapi.PartText, Text: content.Text, TextBlob: content.TextBlob}
+	case aipapi.ContentPartRefusal:
+		return aipapi.Part{Kind: aipapi.PartRefusal, Text: content.Refusal, TextBlob: content.RefusalBlob}
+	case aipapi.ContentPartImageRef:
+		part := aipapi.Part{Kind: aipapi.PartImageRef, ImageRef: content.ImageRef, ImageMIME: content.ImageMIME}
+		if content.Annotation != nil {
+			part.Content = append(jsoncodec.RawMessage(nil), content.Annotation.Data...)
+		}
+		return part
+	case aipapi.ContentPartFileRef:
+		return aipapi.Part{
+			Kind: aipapi.PartFileRef, FileRef: content.FileRef, FileMIME: content.FileMIME, FileName: content.FileName,
+		}
+	case aipapi.ContentPartReasoning:
+		return aipapi.Part{
+			Kind:      aipapi.PartReasoning,
+			Reasoning: clonePart(aipapi.Part{Kind: aipapi.PartReasoning, Reasoning: content.Reasoning}).Reasoning,
+		}
+	case aipapi.ContentPartJSON:
+		raw := jsoncodec.RawMessage(content.Text)
+		if len(raw) == 0 && content.Annotation != nil {
+			raw = append(jsoncodec.RawMessage(nil), content.Annotation.Data...)
+		}
+		return aipapi.Part{Kind: aipapi.PartJSON, Content: raw}
+	case aipapi.ContentPartToolResult:
+		return aipapi.Part{Kind: aipapi.PartToolResult, Text: content.Text, TextBlob: content.TextBlob}
+	default:
+		return aipapi.Part{Kind: aipapi.PartKind(content.Kind), Text: content.Text}
+	}
+}
+
+func classifyItemTurns(turns []itemAssistantTurn, artifacts []TurnArtifact) ([]ClassifiedTurn, error) {
+	anchored := make([]anchoredTurn, 0, len(turns))
+	for _, turn := range turns {
+		anchored = append(anchored, anchoredTurn{anchor: turn.anchor, anchorable: turn.anchorable, message: turn.message})
+	}
+	return classifyAnchoredTurns(anchored, artifacts)
+}
+
+func collectItemRestoreCandidates(call *aipapi.Call, artifacts []TurnArtifact, support aipapi.ReasoningReplaySupport) ([]ClassifiedTurn, []restoreCandidate, error) {
+	turns := assistantItemTurns(call.Items)
+	classified, err := classifyItemTurns(turns, artifacts)
+	if err != nil {
+		return nil, nil, err
+	}
+	byID := make(map[string]TurnArtifact, len(artifacts))
+	for _, artifact := range artifacts {
+		byID[artifact.ID] = artifact
+	}
+	supported := dialectSet(support.Dialects)
+	var candidates []restoreCandidate
+	for i, turn := range turns {
+		classification := classified[i]
+		if classification.Classification != ClassMissing {
+			continue
+		}
+		artifact, ok := byID[classification.ArtifactID]
+		if !ok {
+			return nil, nil, fmt.Errorf("%s: missing artifact %q", ID, classification.ArtifactID)
+		}
+		candidates = append(candidates, restoreCandidate{
+			ItemStart:      turn.start,
+			ItemEnd:        turn.end,
+			ItemBoundaries: turn.partBoundaries,
+			Artifact:       artifact,
+			ArtifactID:     classification.ArtifactID,
+			Classification: classification.Classification,
+			Unsupported:    artifactUnsupported(artifact, supported),
+		})
+	}
+	return classified, candidates, nil
+}
+
+func insertItemPlacements(items []aipapi.Item, candidate restoreCandidate, placements []PlacedReasoning) ([]aipapi.Item, int, error) {
+	groupLen := candidate.ItemEnd - candidate.ItemStart
+	if candidate.ItemStart < 0 || candidate.ItemEnd > len(items) || candidate.ItemStart > candidate.ItemEnd {
+		return nil, 0, fmt.Errorf("%s: invalid item restore range", ID)
+	}
+	if len(candidate.ItemBoundaries) != groupLen+1 {
+		return nil, 0, fmt.Errorf("%s: invalid item restore boundaries", ID)
+	}
+	inserts := make(map[int][]aipapi.Item, len(placements))
+	usedIDs := make(map[string]bool, len(items)+len(placements))
+	for _, item := range items {
+		usedIDs[item.ID] = true
+	}
+	restoredBytes := 0
+	for _, placement := range placements {
+		if placement.Part.Kind != aipapi.PartReasoning || placement.Part.Reasoning == nil {
+			return nil, 0, fmt.Errorf("%s: invalid placed reasoning", ID)
+		}
+		boundary := -1
+		for i, count := range candidate.ItemBoundaries {
+			if count == placement.BeforeNonReasoningPart {
+				boundary = i
+				break
+			}
+			if count > placement.BeforeNonReasoningPart {
+				break
+			}
+		}
+		if boundary < 0 {
+			return nil, 0, fmt.Errorf("%s: reasoning placement falls inside one item", ID)
+		}
+		id := reasoningItemIdentity(placement.Part.Reasoning)
+		if usedIDs[id] {
+			id = ""
+		}
+		usedIDs[id] = true
+		inserts[boundary] = append(inserts[boundary], aipapi.Item{
+			Kind:   aipapi.ItemKindReasoning,
+			ID:     id,
+			Status: aipapi.ItemStatusCompleted,
+			Reasoning: &aipapi.ReasoningItem{
+				Reasoning: clonePart(placement.Part).Reasoning,
+			},
+		})
+		restoredBytes += aipapi.ReasoningPayloadBytes(placement.Part.Reasoning)
+	}
+	out := make([]aipapi.Item, 0, len(items)+len(placements))
+	out = append(out, items[:candidate.ItemStart]...)
+	for i := 0; i <= groupLen; i++ {
+		out = append(out, inserts[i]...)
+		if i < groupLen {
+			out = append(out, items[candidate.ItemStart+i])
+		}
+	}
+	out = append(out, items[candidate.ItemEnd:]...)
+	return out, restoredBytes, nil
+}
+
+// reasoningItemIdentity returns the provider item identity carried by an exact
+// OpenResponses reasoning envelope, which is the same identity the client sees
+// on the replayed wire item. Dialects without an item envelope carry none, and
+// an envelope without a usable id keeps the item id-less: restore never invents
+// an identity the provider did not emit.
+func reasoningItemIdentity(part *aipapi.ReasoningPart) string {
+	if part == nil || len(part.Opaque) == 0 ||
+		aipapi.NormalizeReasoningDialect(part.Dialect) != aipapi.ReasoningDialectOpenAIResponsesItemV1 {
+		return ""
+	}
+	fields, err := openairesponsesitem.ParseIncompleteFields(part.Opaque)
+	if err != nil {
+		return ""
+	}
+	raw, ok := fields["id"]
+	if !ok {
+		return ""
+	}
+	var id string
+	if err := jsoncodec.Unmarshal(raw, &id); err != nil {
+		return ""
+	}
+	if strings.TrimSpace(id) == "" || len(id) > aipapi.MaxItemReferenceIDBytes {
+		return ""
+	}
+	return id
+}

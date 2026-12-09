@@ -1,0 +1,40 @@
+# Codex Responses to Anthropic Messages. Point Codex at http://127.0.0.1:18141/v1.
+# Provider credential: ANTHROPIC_API_KEY in the proxy process.
+server:
+  address: "127.0.0.1:18141"
+access:
+  mode: single_user
+auth:
+  handler: local_noop
+  required_level: none
+  event_delivery: disabled
+routing:
+  default_route: "anthropic:claude-haiku-5-5"
+model_aliases:
+  - pattern: '^claude-haiku-5-5$'
+    replacement: 'anthropic:claude-haiku-5-5'
+  - pattern: '^claude-sonnet-5-5$'
+    replacement: 'anthropic:claude-sonnet-5-5'
+continuity:
+  store: memory
+diagnostics:
+  enabled: true
+  health_path: "/healthz"
+  attempts_path: "/admin/attempts"
+plugins:
+  frontends:
+    - id: openai-responses
+      enabled: true
+      config:
+        stateless_codex: true
+  backends:
+    - id: anthropic
+      enabled: true
+      config:
+        models:
+          source: inline
+          items:
+            - canonical_id: anthropic/claude-haiku-5-5
+              native_id: claude-haiku-5-5
+            - canonical_id: anthropic/claude-sonnet-5-5
+              native_id: claude-sonnet-5-5

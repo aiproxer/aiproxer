@@ -1,0 +1,54 @@
+{
+  "client": "Cline CLI",
+  "version": "3.0.76",
+  "path": "/v1/chat/completions",
+  "body": {
+    "model": "gpt-4o",
+    "max_tokens": 32000,
+    "messages": [
+      {
+        "role": "system",
+        "content": "Fixture system message 1."
+      },
+      {
+        "role": "user",
+        "content": "Fixture user message 2."
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "skills",
+          "description": "Fixture tool field.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "skill": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Fixture tool field."
+              },
+              "args": {
+                "description": "Fixture tool field.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "skill"
+            ],
+            "additionalProperties": false
+          }
+        }
+      }
+    ],
+    "tool_choice": "auto",
+    "stream": true,
+    "stream_options": {
+      "include_usage": true
+    }
+  }
+}

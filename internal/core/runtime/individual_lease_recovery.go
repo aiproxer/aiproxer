@@ -1,0 +1,136 @@
+package runtime
+
+import (
+	"context"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/aiproxer/aiproxer/internal/core/authoritycoord"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/authority"
+)
+
+const (
+	individualLeaseRetryInterval = time.Second
+	individualLeaseRetryLimit    = 4
+)
+
+// IndividualLeaseRecovery retries failed releases using the admitting coordinator.
+// The process owns it across reloads; the request's live reference protects that
+// coordinator until all leases in its batch are confirmed ended.
+type IndividualLeaseRecovery struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+	done   chan struct{}
+	log    *slog.Logger
+
+	mu       sync.Mutex
+	pending  []individualLeaseCleanup
+	inFlight chan struct{}
+	calls    sync.WaitGroup
+}
+
+type individualLeaseCleanup struct {
+	coord    *authoritycoord.RequestCoordinator
+	release  authority.LeaseRelease
+	resolved func()
+}
+
+// StartIndividualLeaseRecovery starts the process-owned retry loop.
+func StartIndividualLeaseRecovery(log *slog.Logger) *IndividualLeaseRecovery {
+	ctx, cancel := context.WithCancel(context.Background())
+	r := &IndividualLeaseRecovery{
+		ctx: ctx, cancel: cancel, done: make(chan struct{}), log: log,
+		inFlight: make(chan struct{}, individualLeaseRetryLimit),
+	}
+	go r.run()
+	return r
+}
+
+// Close cancels and joins the recovery loop and its in-flight calls.
+func (r *IndividualLeaseRecovery) Close() error {
+	return r.Shutdown(context.Background())
+}
+
+// Shutdown cancels recovery and waits for the loop and calls within ctx.
+func (r *IndividualLeaseRecovery) Shutdown(ctx context.Context) error {
+	r.cancel()
+	select {
+	case <-r.done:
+		return nil
+	case <-ctx.Done():
+		select {
+		case <-r.done:
+			return nil
+		default:
+			return ctx.Err()
+		}
+	}
+}
+
+func (r *IndividualLeaseRecovery) take(st *requestAuthorityState, coord *authoritycoord.RequestCoordinator, releases []authority.LeaseRelease) bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	if r.ctx.Err() != nil {
+		r.mu.Unlock()
+		return false
+	}
+	for _, release := range releases {
+		r.pending = append(r.pending, individualLeaseCleanup{
+			coord: coord, release: release, resolved: st.holdExecutableResolution(),
+		})
+	}
+	r.mu.Unlock()
+	if r.log != nil {
+		r.log.Warn("individual concurrency lease release pending recovery", "leases", len(releases))
+	}
+	return true
+}
+
+func (r *IndividualLeaseRecovery) run() {
+	defer func() {
+		r.calls.Wait()
+		close(r.done)
+	}()
+	ticker := time.NewTicker(individualLeaseRetryInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-r.ctx.Done():
+			return
+		case <-ticker.C:
+			r.retry()
+		}
+	}
+}
+
+func (r *IndividualLeaseRecovery) retry() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.ctx.Err() != nil {
+		return
+	}
+	for range min(len(r.pending), cap(r.inFlight)-len(r.inFlight)) {
+		job := r.pending[0]
+		r.pending[0] = individualLeaseCleanup{}
+		r.pending = r.pending[1:]
+		r.inFlight <- struct{}{}
+		r.calls.Add(1)
+		go r.recoverLease(job)
+	}
+}
+
+func (r *IndividualLeaseRecovery) recoverLease(job individualLeaseCleanup) {
+	// A stalled call owns its slot and generation reference until it returns.
+	defer r.calls.Done()
+	defer func() { <-r.inFlight }()
+	if r.ctx.Err() == nil && job.coord.RecoverIndividualLease(r.ctx, job.release) && r.ctx.Err() == nil {
+		job.resolved()
+		return
+	}
+	r.mu.Lock()
+	r.pending = append(r.pending, job)
+	r.mu.Unlock()
+}

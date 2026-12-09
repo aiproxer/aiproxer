@@ -1,0 +1,171 @@
+name: Build
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os == 'macos-latest' && 'macos-15-intel' || matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Read pinned toolchain
+        id: toolchain
+        shell: bash
+        run: |
+          version=$(awk '$1 == "toolchain" {sub(/^go/, "", $2); print $2}' go.mod)
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: ${{ steps.toolchain.outputs.version }}
+          cache: true
+      - name: Build
+        shell: bash
+        run: go build ./...
+      - name: Vet
+        shell: bash
+        run: go vet ./...
+      - name: Unit tests
+        shell: bash
+        run: make test TEST_FLAGS="-count=1 -mod=readonly"
+
+  formatting:
+    name: Repo hygiene
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Read pinned toolchain
+        id: toolchain
+        shell: bash
+        run: |
+          version=$(awk '$1 == "toolchain" {sub(/^go/, "", $2); print $2}' go.mod)
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: ${{ steps.toolchain.outputs.version }}
+          cache: true
+      - name: Formatting
+        shell: bash
+        run: |
+          set -euo pipefail
+          unformatted=$(gofmt -l cmd internal pkg api connectors connector-support tools)
+          test -z "$unformatted" || { printf '%s\n' "$unformatted"; exit 1; }
+      - name: Module integrity
+        shell: bash
+        run: |
+          go mod verify
+          git diff --exit-code -- go.mod go.sum
+
+  package:
+    name: Release binaries build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Read pinned toolchain
+        id: toolchain
+        shell: bash
+        run: |
+          version=$(awk '$1 == "toolchain" {sub(/^go/, "", $2); print $2}' go.mod)
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: ${{ steps.toolchain.outputs.version }}
+          cache: true
+      - run: make package OUT="$RUNNER_TEMP/dist"
+      - name: Connector installation and inference smoke
+        run: make package-plugin-smoke
+
+  release:
+    name: Publish tagged prerelease
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [qa]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Read pinned toolchain
+        id: toolchain
+        run: |
+          version=$(awk '$1 == "toolchain" {sub(/^go/, "", $2); print $2}' go.mod)
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: ${{ steps.toolchain.outputs.version }}
+          cache: true
+      - name: Package binaries and notices
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          make package OUT="$RUNNER_TEMP/binaries" VERSION="$TAG"
+          mkdir -p "$RUNNER_TEMP/assets"
+          for platform in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
+            os=${platform%/*}; arch=${platform#*/}; suffix=""
+            if [ "$os" = windows ]; then suffix=.exe; fi
+            stage="$RUNNER_TEMP/stage-$os-$arch"
+            mkdir -p "$stage"
+            cp "$RUNNER_TEMP/binaries/aipstd-$os-$arch$suffix" "$stage/aipstd$suffix"
+            cp README.md LICENSE config.yaml "$stage/"
+            cp .github/SECURITY.md "$stage/SECURITY.md"
+            name="aiproxer_${TAG#v}_${os}_${arch}"
+            if [ "$os" = windows ]; then
+              (cd "$stage" && zip -q "$RUNNER_TEMP/assets/$name.zip" ./*)
+            else
+              tar -C "$stage" -czf "$RUNNER_TEMP/assets/$name.tar.gz" .
+            fi
+          done
+          (cd "$RUNNER_TEMP/assets" && sha256sum ./*.tar.gz ./*.zip > checksums.txt)
+      - name: Publish prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create "$TAG" "$RUNNER_TEMP/assets/"* --verify-tag --generate-notes --prerelease --title "$TAG"
+
+  qa:
+    name: qa
+    if: always()
+    needs: [test, formatting, package]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every distribution check
+        env:
+          TEST_RESULT: ${{ needs.test.result }}
+          HYGIENE_RESULT: ${{ needs.formatting.result }}
+          PACKAGE_RESULT: ${{ needs.package.result }}
+        run: |
+          test "$TEST_RESULT" = success
+          test "$HYGIENE_RESULT" = success
+          test "$PACKAGE_RESULT" = success
