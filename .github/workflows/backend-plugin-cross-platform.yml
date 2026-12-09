@@ -206,7 +206,7 @@ jobs:
       # touches an OS-sensitive path, and daily for the rest. A pull request
       # that only changes connector payload keeps the cheap Linux leg.
       RUN_LEG: ${{ needs.changes.outputs.relevant == 'true' && (matrix.os == 'ubuntu-latest' || needs.changes.outputs.os_sensitive == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'full-ci')) && 'true' || 'false' }}
-    runs-on: ${{ (needs.changes.outputs.relevant == 'true' && (matrix.os == 'ubuntu-latest' || needs.changes.outputs.os_sensitive == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'full-ci'))) && matrix.os || 'ubuntu-latest' }}
+    runs-on: ${{ (needs.changes.outputs.relevant == 'true' && (matrix.os == 'ubuntu-latest' || needs.changes.outputs.os_sensitive == 'true' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'full-ci'))) && (matrix.os == 'macos-latest' && 'macos-15-intel' || matrix.os) || 'ubuntu-latest' }}
     timeout-minutes: 45
     steps:
       - name: Fail closed if scope detection failed
