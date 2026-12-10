@@ -81,6 +81,7 @@ jobs:
           test -s "$selected"
           printf 'Darwin unit tests: %s of %s packages\n' "$(grep -c . "$selected")" "$(grep -c . "$all")"
           xargs go test -count=1 -mod=readonly < "$selected"
+          make test-modules TEST_FLAGS="-count=1 -mod=readonly"
           log="$RUNNER_TEMP/darwin-secure-launch.log"
           go test -count=1 -mod=readonly -v \
             -run '^(TestPlatform_DarwinFailClosed|TestHostSecureProfiles_DarwinFailClosedInventory)$' \
