@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/aiproxer/aiproxer/internal/stdhttp"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/management"
 )
 
 // Serve admission error classes. Each is a stable public identity returned
@@ -29,26 +30,35 @@ var (
 	ErrRuntimeServed = errors.New("aipruntime: runtime already served")
 )
 
-// Serve runs the runtime's bound host dispatcher through the retained stdhttp
-// generation host lifecycle: one serve admission per runtime, the process-stable
-// generation dispatcher (including any registered admin mounts) served on the
-// configured address, and the ordered shutdown (reject new reload triggers,
-// drain HTTP, close the host exactly once) on cancellation or listener exit.
-// Reloads stay owned by [Runtime.ReloadControl]/[Runtime.Reload] and are
-// rejected once shutdown begins.
+// Serve admits one run of the bound host's generation dispatcher on the configured
+// address, rejecting subsequent runs without affecting the accepted run. Reloads
+// stay owned by [Runtime.ReloadControl]/[Runtime.Reload] until shutdown begins.
 //
-// Serve returns a classified rejection before any host work: [ErrServeNilContext]
-// for a nil context, [ErrRuntimeUnbound] when the runtime has no bound host
-// (including a zero or nil Runtime), [ErrRuntimeClosed] after [Runtime.Close]
-// began, and [ErrRuntimeServed] for a second admission (concurrent or
-// sequential) — the accepted run is never touched, so a failed second call can
-// never tear down the first serve.
-//
-// A drain failure or timeout leaves the bound host open (the stdhttp
-// contract); the recorded serve result is then reported idempotently by
-// [Runtime.Close], which resumes the ordered drain instead of performing the
-// direct host teardown used by runtimes that never called Serve.
+// Cancellation or listener exit starts ordered shutdown. [Runtime.Close] joins
+// that run, resumes incomplete drains or component closes, and reports the
+// recorded serve result idempotently. A management drain can fail independently
+// of the host close, and Close retries that remaining work.
+// Admission failures use [ErrServeNilContext],
+// [ErrRuntimeUnbound], [ErrRuntimeClosed] or [ErrRuntimeServed].
 func (r *Runtime) Serve(ctx context.Context) error {
+	return r.serve(ctx, false, nil)
+}
+
+// ServeWithManagement runs Serve with the optional startup environment management
+// listener. With no address configured it behaves like Serve.
+func (r *Runtime) ServeWithManagement(ctx context.Context) error {
+	return r.serve(ctx, true, nil)
+}
+
+// ServeWithManagementAuthorization adds startup-fixed management authorization.
+// Nil preserves legacy auth; otherwise the policy authenticates all callers,
+// including global. An enabled listener requires AIP_RELOAD_MANAGEMENT_TOKEN.
+// Without a management address configured, this behaves like Serve.
+func (r *Runtime) ServeWithManagementAuthorization(ctx context.Context, authorizer management.Authorizer) error {
+	return r.serve(ctx, true, authorizer)
+}
+
+func (r *Runtime) serve(ctx context.Context, management bool, authorizer management.Authorizer) error {
 	if r == nil {
 		return ErrRuntimeUnbound
 	}
@@ -72,15 +82,18 @@ func (r *Runtime) Serve(ctx context.Context) error {
 	defer cancel()
 
 	worker, startErr := stdhttp.StartGenerationHostWorker(serveCtx, stdhttp.GenerationHostInput{
-		Config: cfg,
-		Log:    log,
-		Host:   serveHost,
+		Config:                    cfg,
+		Log:                       log,
+		Host:                      serveHost,
+		ManagementFromEnvironment: management,
+		ManagementAuthorizer:      authorizer,
 	})
 	serveErr := startErr
 	if startErr == nil {
 		select {
 		case <-serveCtx.Done():
 		case <-worker.Exited():
+		case <-worker.CriticalFailure():
 		}
 		serveErr = worker.Shutdown(context.Background())
 	}
@@ -90,9 +103,8 @@ func (r *Runtime) Serve(ctx context.Context) error {
 	r.serveErr = serveErr
 	r.serveCancel = nil
 	r.serving = false
-	if worker != nil && worker.HostClosed() {
-		// Success path: record host closure before publishing completion, so a
-		// later Close is a no-op and a later Serve is rejected.
+	if worker != nil && worker.ShutdownComplete() {
+		// Record completed shutdown before publishing serve completion.
 		r.closeMu.Lock()
 		r.closed = true
 		r.closeMu.Unlock()
@@ -155,11 +167,11 @@ func (r *Runtime) closeServed(ctx context.Context) error {
 		// result is still reported and later Serve calls stay rejected.
 		return serveErr
 	}
-	if worker.HostClosed() {
+	if worker.ShutdownComplete() {
 		r.markClosed()
 		return serveErr
 	}
-	// The run left the host open (for example a drain timeout): resume the
+	// Some shutdown work remains incomplete: resume the
 	// ordered drain. The attempt is worker-owned, so an expired ctx returns
 	// while it can still finish safely.
 	if err := worker.Shutdown(ctx); err != nil {

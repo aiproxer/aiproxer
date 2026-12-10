@@ -22,6 +22,10 @@ type scopedRequestTransform struct {
 func (w scopedRequestTransform) FeatureInstanceID() string { return w.instanceID }
 func (w scopedRequestTransform) ID() string                { return w.inner.ID() }
 func (w scopedRequestTransform) Order() int                { return w.inner.Order() }
+func (w scopedRequestTransform) AcceptsContentBlobs() bool {
+	return sdkhooks.AcceptsContentBlobs(w.inner)
+}
+
 func (w scopedRequestTransform) FailureMode() sdkhooks.FailureMode {
 	return w.inner.FailureMode()
 }
@@ -38,6 +42,10 @@ type scopedToolCatalogFilter struct {
 func (w scopedToolCatalogFilter) FeatureInstanceID() string { return w.instanceID }
 func (w scopedToolCatalogFilter) ID() string                { return w.inner.ID() }
 func (w scopedToolCatalogFilter) Order() int                { return w.inner.Order() }
+func (w scopedToolCatalogFilter) AcceptsContentBlobs() bool {
+	return sdkhooks.AcceptsContentBlobs(w.inner)
+}
+
 func (w scopedToolCatalogFilter) FailureMode() sdkhooks.FailureMode {
 	return w.inner.FailureMode()
 }

@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/core/config"
+	"github.com/aiproxer/aiproxer/internal/infra/runtimebundle"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/authority"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/featurehost"
 )
@@ -91,43 +92,5 @@ func validateRegistrationSets(n normalizedProduction) error {
 			return fmt.Errorf("aipruntime: concurrency_registration: %w", err)
 		}
 	}
-	return rejectOverlappingRegistrationStages(n)
-}
-
-func rejectOverlappingRegistrationStages(n normalizedProduction) error {
-	stagesByID := map[string]map[authority.Stage]struct{}{}
-	claim := func(id string, postures []authority.StagePosture) error {
-		id = strings.TrimSpace(id)
-		if id == "" {
-			return nil
-		}
-		seen := stagesByID[id]
-		if seen == nil {
-			seen = map[authority.Stage]struct{}{}
-			stagesByID[id] = seen
-		}
-		for _, p := range postures {
-			if _, dup := seen[p.Stage]; dup {
-				return fmt.Errorf("aipruntime: duplicate provider id %q for overlapping stage %q", id, p.Stage)
-			}
-			seen[p.Stage] = struct{}{}
-		}
-		return nil
-	}
-	for _, reg := range n.RequestRegistrations {
-		if err := claim(reg.Descriptor.ID, reg.Descriptor.Postures); err != nil {
-			return err
-		}
-	}
-	for _, reg := range n.AttemptRegistrations {
-		if err := claim(reg.Descriptor.ID, reg.Descriptor.Postures); err != nil {
-			return err
-		}
-	}
-	if n.ConcurrencyRegistration != nil {
-		if err := claim(n.ConcurrencyRegistration.Descriptor.ID, n.ConcurrencyRegistration.Descriptor.Postures); err != nil {
-			return err
-		}
-	}
-	return nil
+	return runtimebundle.RejectOverlappingRegistrationStages(n.RequestRegistrations, n.AttemptRegistrations, n.ConcurrencyRegistration, "aipruntime")
 }

@@ -1,14 +1,16 @@
 package openresponsescompat
 
 import (
-	"bytes"
-	"encoding/json"
+	"context"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/core/routing"
+	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols/streamjson"
 	proto "github.com/aiproxer/aiproxer/internal/plugins/protocols/openresponses"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // resolveModel returns the wire model for the request from the route candidate.
@@ -122,52 +124,6 @@ func checkRequirements(id string, call aipapi.Call, caps aipapi.BackendCaps, ds 
 	return nil
 }
 
-// wireMessageToolArguments converts one canonical message-authority argument
-// document to the pinned profile's JSON-string wire form. Message authority
-// stores the document itself, never an already-wrapped carrier, so every
-// document is wrapped exactly once. Wrapping keeps the document's exact bytes,
-// including surrounding whitespace, so replay is byte-faithful.
-func wireMessageToolArguments(raw []byte) (json.RawMessage, error) {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
-		return nil, nil
-	}
-	if !json.Valid(trimmed) {
-		return nil, fmt.Errorf("%w: function call arguments must be valid JSON", ErrUnrepresentable)
-	}
-	b, err := json.Marshal(string(raw))
-	if err != nil {
-		return nil, fmt.Errorf("%w: function call arguments: %v", ErrUnrepresentable, err)
-	}
-	return b, nil
-}
-
-// wireToolArguments normalizes canonical tool call arguments to the pinned
-// profile's JSON-string wire form: an already-wrapped JSON string stays
-// verbatim; any other valid JSON value is wrapped into a JSON string. Wrapping
-// keeps the document's exact bytes, including surrounding whitespace, so replay
-// is byte-faithful.
-func wireToolArguments(raw []byte) (json.RawMessage, error) {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
-		return nil, nil
-	}
-	if trimmed[0] == '"' {
-		if json.Valid(trimmed) {
-			return trimmed, nil
-		}
-		return nil, fmt.Errorf("%w: malformed function call arguments", ErrUnrepresentable)
-	}
-	if !json.Valid(trimmed) {
-		return nil, fmt.Errorf("%w: function call arguments must be valid JSON", ErrUnrepresentable)
-	}
-	b, err := json.Marshal(string(raw))
-	if err != nil {
-		return nil, fmt.Errorf("%w: function call arguments: %v", ErrUnrepresentable, err)
-	}
-	return b, nil
-}
-
 // buildCreateRequest maps an item-authoritative canonical call to a
 // schema-valid non-streaming create request body. It never forwards proxy IDs,
 // sessions, native refs, or arbitrary call extension fields.
@@ -179,6 +135,50 @@ func buildCreateRequest(id string, spec BackendSpec, call aipapi.Call, cand rout
 // schema-valid create request body. When stream is true the pinned profile's
 // stream flag is set and the caller must negotiate SSE transport.
 func buildCreateRequestBody(id string, spec BackendSpec, call aipapi.Call, cand routing.AttemptCandidate, stream bool) ([]byte, error) {
+	body, err := buildCreateSkeleton(id, spec, call, cand, stream, nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateRequestBodySize(id, int64(len(body)), spec.RequestLimits.MaxRequestBytes); err != nil {
+		return nil, err
+	}
+	return body, nil
+}
+
+func prepareCreateRequest(ctx context.Context, id string, spec BackendSpec, call aipapi.Call, cand routing.AttemptCandidate, stream bool, fragments streamjson.Fragments) (*streamjson.EncodedBody, error) {
+	measure := fragments.Measure()
+	var itemLength func([]byte) (int, error)
+	if fragments.Present() {
+		itemLength = func(raw []byte) (int, error) {
+			return measure.EncodedLen(ctx, raw)
+		}
+	}
+	skeleton, err := buildCreateSkeleton(id, spec, call, cand, stream, itemLength)
+	if err != nil {
+		return nil, err
+	}
+	body, err := measure.Prepare(ctx, skeleton)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateRequestBodySize(id, body.Len(), spec.RequestLimits.MaxRequestBytes); err != nil {
+		body.Close()
+		return nil, err
+	}
+	return body, nil
+}
+
+func validateRequestBodySize(id string, size int64, limit int) error {
+	if limit <= 0 {
+		limit = DefaultMaxRequestBytes
+	}
+	if size > int64(limit) {
+		return fmt.Errorf("%s: %w", id, limitError("request_size", int(min(size, int64(math.MaxInt))), limit))
+	}
+	return nil
+}
+
+func buildCreateSkeleton(id string, spec BackendSpec, call aipapi.Call, cand routing.AttemptCandidate, stream bool, itemLength func([]byte) (int, error)) ([]byte, error) {
 	model := resolveModel(cand)
 	if model == "" {
 		return nil, fmt.Errorf("%s: %w: model is required", id, ErrUnrepresentable)
@@ -190,42 +190,24 @@ func buildCreateRequestBody(id string, spec BackendSpec, call aipapi.Call, cand 
 		return nil, err
 	}
 
-	hasToolCalls := false
-	for _, item := range call.Items {
-		if item.Kind == aipapi.ItemKindToolCall {
-			hasToolCalls = true
-			break
-		}
-	}
-	if hasToolCalls {
-		newItems := make([]aipapi.Item, len(call.Items))
-		copy(newItems, call.Items)
-		for i, item := range newItems {
-			if item.Kind == aipapi.ItemKindToolCall {
-				args, err := wireToolArguments(item.ToolCall.Arguments)
-				if err != nil {
-					return nil, fmt.Errorf("%s: %w", id, err)
-				}
-				tc := *item.ToolCall
-				tc.Arguments = args
-				item.ToolCall = &tc
-				newItems[i] = item
-			}
-		}
-		call.Items = newItems
-	}
-
 	for i, item := range call.Items {
 		w, err := proto.EncodeItem(item)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w: item %d: %v", id, ErrUnrepresentable, i, err)
 		}
-		encoded, err := json.Marshal(w)
+		encoded, err := jsoncodec.Marshal(w)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w: item %d: %v", id, ErrUnrepresentable, i, err)
 		}
-		if len(encoded) > spec.RequestLimits.MaxItemBytes {
-			return nil, fmt.Errorf("%s: %w", id, limitError(fmt.Sprintf("request_items[%d]", i), len(encoded), spec.RequestLimits.MaxItemBytes))
+		length := len(encoded)
+		if itemLength != nil {
+			length, err = itemLength(encoded)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if length > spec.RequestLimits.MaxItemBytes {
+			return nil, fmt.Errorf("%s: %w", id, limitError(fmt.Sprintf("request_items[%d]", i), length, spec.RequestLimits.MaxItemBytes))
 		}
 	}
 
@@ -238,8 +220,5 @@ func buildCreateRequestBody(id string, spec BackendSpec, call aipapi.Call, cand 
 		return nil, fmt.Errorf("%s: %w: %v", id, ErrUnrepresentable, err)
 	}
 
-	if len(body) > proto.MaxRequestBytes {
-		return nil, fmt.Errorf("%s: %w", id, limitError("request_size", len(body), proto.MaxRequestBytes))
-	}
 	return body, nil
 }

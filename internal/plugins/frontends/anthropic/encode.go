@@ -2,12 +2,11 @@ package anthropic
 
 import (
 	"context"
-	"encoding/json"
+	"crypto/rand"
 	"fmt"
 	"net/http"
 	"strings"
 
-	"github.com/aiproxer/aiproxer/internal/core/diag"
 	"github.com/aiproxer/aiproxer/internal/core/stream"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/execerr"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/frontendpipe"
@@ -15,6 +14,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/openaiwire"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/sessionwire"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // EncodeOptions controls wire identifiers for encoded Messages payloads.
@@ -49,12 +49,12 @@ type wireImageSource struct {
 }
 
 type wireContentBlock struct {
-	Type   string           `json:"type"`
-	Text   string           `json:"text,omitempty"`
-	ID     string           `json:"id,omitempty"`
-	Name   string           `json:"name,omitempty"`
-	Input  json.RawMessage  `json:"input,omitempty"`
-	Source *wireImageSource `json:"source,omitempty"`
+	Type   string               `json:"type"`
+	Text   string               `json:"text,omitempty"`
+	ID     string               `json:"id,omitempty"`
+	Name   string               `json:"name,omitempty"`
+	Input  jsoncodec.RawMessage `json:"input,omitempty"`
+	Source *wireImageSource     `json:"source,omitempty"`
 }
 
 type wireUsage struct {
@@ -92,9 +92,9 @@ func wireAnthropicUsage(col aipapi.Collected, exposeAipExtensions bool) wireUsag
 
 // Streaming SSE wire shapes (typed JSON; avoids map[string]any in the hot loop).
 var (
-	anthropicJSONNull     = json.RawMessage("null")
-	anthropicJSONEmptyArr = json.RawMessage("[]")
-	anthropicJSONEmptyObj = json.RawMessage("{}")
+	anthropicJSONNull     = jsoncodec.RawMessage("null")
+	anthropicJSONEmptyArr = jsoncodec.RawMessage("[]")
+	anthropicJSONEmptyObj = jsoncodec.RawMessage("{}")
 )
 
 type anthropicSSEMessageStart struct {
@@ -103,13 +103,13 @@ type anthropicSSEMessageStart struct {
 }
 
 type anthropicSSEMessageStartBody struct {
-	ID           string          `json:"id"`
-	Type         string          `json:"type"`
-	Role         string          `json:"role"`
-	Content      json.RawMessage `json:"content"`
-	Model        string          `json:"model"`
-	StopReason   json.RawMessage `json:"stop_reason"`
-	StopSequence json.RawMessage `json:"stop_sequence"`
+	ID           string               `json:"id"`
+	Type         string               `json:"type"`
+	Role         string               `json:"role"`
+	Content      jsoncodec.RawMessage `json:"content"`
+	Model        string               `json:"model"`
+	StopReason   jsoncodec.RawMessage `json:"stop_reason"`
+	StopSequence jsoncodec.RawMessage `json:"stop_sequence"`
 	Usage        struct {
 		InputTokens  int `json:"input_tokens"`
 		OutputTokens int `json:"output_tokens"`
@@ -166,10 +166,10 @@ type anthropicSSEContentBlockStartMedia struct {
 }
 
 type anthropicSSEToolBlock struct {
-	Type  string          `json:"type"`
-	ID    string          `json:"id"`
-	Name  string          `json:"name"`
-	Input json.RawMessage `json:"input"`
+	Type  string               `json:"type"`
+	ID    string               `json:"id"`
+	Name  string               `json:"name"`
+	Input jsoncodec.RawMessage `json:"input"`
 }
 
 type anthropicSSEDeltaJSON struct {
@@ -228,17 +228,19 @@ type anthropicSSEMessageDelta struct {
 }
 
 type anthropicSSEMessageDeltaInner struct {
-	StopReason   string          `json:"stop_reason"`
-	StopSequence json.RawMessage `json:"stop_sequence"`
+	StopReason   string               `json:"stop_reason"`
+	StopSequence jsoncodec.RawMessage `json:"stop_sequence"`
 }
 
 type anthropicSSEMessageStop struct {
 	Type string `json:"type"`
 }
 
-func defaultEncodeOptions(call *aipapi.Call, opts EncodeOptions) EncodeOptions {
+func newResponseID() string { return "msg_" + rand.Text() }
+
+func defaultEncodeOptions(opts EncodeOptions) EncodeOptions {
 	if opts.MessageID == "" {
-		opts.MessageID = "msg_" + diag.StableCallToken(call)
+		opts.MessageID = newResponseID()
 	}
 	return opts
 }
@@ -254,7 +256,7 @@ func WriteErrorJSON(w http.ResponseWriter, status int, message, errType string) 
 		we.Error.Type = "invalid_request_error"
 	}
 	we.Error.Message = message
-	return json.NewEncoder(w).Encode(we)
+	return jsoncodec.NewEncoder(w).Encode(we)
 }
 
 // WriteNonStreamJSON encodes a completed canonical stream as a Messages API JSON body.
@@ -269,7 +271,7 @@ func WriteNonStreamJSON(ctx context.Context, w http.ResponseWriter, call *aipapi
 	if model == "" {
 		model = "claude-3-5-haiku-20241022"
 	}
-	opts = defaultEncodeOptions(call, opts)
+	opts = defaultEncodeOptions(opts)
 	mid := opts.MessageID
 	tools := col.OrderedToolCalls()
 	stop := "end_turn"
@@ -335,7 +337,7 @@ func WriteNonStreamJSON(ctx context.Context, w http.ResponseWriter, call *aipapi
 	sessionwire.WriteResponseCarriers(w, call)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	return json.NewEncoder(w).Encode(out)
+	return jsoncodec.NewEncoder(w).Encode(out)
 }
 
 func WriteStreamSSE(ctx context.Context, w http.ResponseWriter, call *aipapi.Call, es aipapi.EventStream, opts EncodeOptions) error {
@@ -343,7 +345,7 @@ func WriteStreamSSE(ctx context.Context, w http.ResponseWriter, call *aipapi.Cal
 	if model == "" {
 		model = "claude-3-5-haiku-20241022"
 	}
-	opts = defaultEncodeOptions(call, opts)
+	opts = defaultEncodeOptions(opts)
 	mid := opts.MessageID
 
 	// frontendpipe's canonical path hands the encoder stream ownership and never
@@ -558,7 +560,7 @@ func WriteStreamSSE(ctx context.Context, w http.ResponseWriter, call *aipapi.Cal
 					Type string `json:"type"`
 					Data string `json:"data"`
 				}
-				if err := json.Unmarshal(ev.Opaque, &envelope); err != nil {
+				if err := jsoncodec.Unmarshal(ev.Opaque, &envelope); err != nil {
 					return false, fmt.Errorf("anthropic: redacted_thinking opaque: %w", err)
 				}
 				data = envelope.Data

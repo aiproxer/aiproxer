@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -16,6 +15,13 @@ import (
 // Deterministic Codex app-server JSON-RPC emulator for BuildBootstrap e2e.
 // Spawns a long-lived grandchild so process-tree Kill can be proven.
 func main() {
+	// Self-spawned sleeper grandchild: native on every OS, no shell.
+	for _, a := range os.Args[1:] {
+		if a == "--fake-sleep" {
+			time.Sleep(2 * time.Minute)
+			return
+		}
+	}
 	pidFile := strings.TrimSpace(os.Getenv("FAKE_CODEX_PID_FILE"))
 	childPIDFile := strings.TrimSpace(os.Getenv("FAKE_CODEX_CHILD_PID_FILE"))
 	hang := strings.TrimSpace(os.Getenv("FAKE_CODEX_HANG")) == "1"
@@ -42,11 +48,7 @@ func main() {
 	}
 	var child *exec.Cmd
 	if childPIDFile != "" {
-		if runtime.GOOS == "windows" {
-			child = exec.Command("cmd", "/C", "ping -n 120 127.0.0.1 >nul")
-		} else {
-			child = exec.Command("sleep", "120")
-		}
+		child = exec.Command(os.Args[0], "--fake-sleep")
 		if err := child.Start(); err == nil {
 			_ = os.WriteFile(childPIDFile, []byte(strconv.Itoa(child.Process.Pid)), 0o600)
 			go func() { _, _ = child.Process.Wait() }()

@@ -57,7 +57,7 @@ func Build(ctx context.Context, opts Options) (*Runtime, error) {
 // path below. A runtime whose serve run completed (or was converged by Close)
 // never performs that direct teardown: Close joins an active serve run
 // (respecting the Close deadline), resumes the ordered stdhttp drain if the
-// run left the host open, and reports the recorded serve result idempotently.
+// run left any component open, and reports the recorded serve result idempotently.
 func (r *Runtime) Close(ctx context.Context) error {
 	if r == nil {
 		return nil

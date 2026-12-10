@@ -2,8 +2,10 @@ package runtime
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"io"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -716,7 +718,15 @@ func TestDualPlaneMatrix_AuxiliaryCallParentScopeSeparatesPlanes(t *testing.T) {
 	}
 }
 
-func TestDualPlaneMatrix_CompressionPlanesSettleFromOwnEvidence(t *testing.T) {
+type meteringCheckpointBlob string
+
+func (s meteringCheckpointBlob) Len() int64       { return int64(len(s)) }
+func (s meteringCheckpointBlob) SHA256() [32]byte { return sha256.Sum256([]byte(s)) }
+func (s meteringCheckpointBlob) Open() (io.ReadCloser, error) {
+	return io.NopCloser(strings.NewReader(string(s))), nil
+}
+
+func TestMeteringCheckpoints_CompressionPlanesSettleFromOwnEvidence(t *testing.T) {
 	t.Parallel()
 
 	rec := &recordingMeter{}
@@ -727,7 +737,39 @@ func TestDualPlaneMatrix_CompressionPlanesSettleFromOwnEvidence(t *testing.T) {
 	hook := &matrixCompressHook{}
 	bus := hooks.New(hooks.Config{RequestPartHooks: []sdk.RequestPartHook{hook}})
 	var openedCall aipapi.Call
+	holder := &checkpoint.RequestHolder{}
 	backend.openFn = func(_ context.Context, call aipapi.Call, _ routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
+		assertPayloadFree := func(boundary string, snap *checkpoint.Snapshot) {
+			if snap == nil {
+				t.Errorf("%s checkpoint missing at Open", boundary)
+				return
+			}
+			if snap.Public.CheckpointID == "" || snap.Public.Boundary == "" {
+				t.Errorf("%s checkpoint missing public identity at Open", boundary)
+			}
+			if _, ok := checkpoint.QuantityComponentValue(snap.Public.Quantities, metering.ComponentRequest); !ok {
+				t.Errorf("%s checkpoint missing request quantity at Open", boundary)
+			}
+			if payload := reflect.ValueOf(snap).Elem().FieldByName("Call"); payload.IsValid() && !payload.IsZero() {
+				t.Errorf("%s checkpoint retained its Call at Open", boundary)
+			}
+		}
+		assertPayloadFree("frontend ingress", holder.FrontendIngress)
+		if holder.FrontendIngress != nil && holder.FrontendIngress.Billable.Version != 0 {
+			t.Error("blob-backed, unexposed frontend ingress retained an unused content proof")
+		}
+		if len(holder.BackendIngress) != 1 {
+			t.Errorf("backend ingress checkpoints at Open: got %d, want 1", len(holder.BackendIngress))
+		}
+		for _, snap := range holder.BackendIngress {
+			assertPayloadFree("backend ingress", snap)
+			if snap != nil && snap.Billable.Version != 0 {
+				t.Error("compressed, unexposed inline backend ingress unexpectedly retained a content proof")
+			}
+		}
+		if len(rec.facts) != 2 || rec.facts[0].Boundary != metering.BoundaryFrontendIngress || rec.facts[1].Boundary != metering.BoundaryBackendIngress {
+			t.Errorf("expected frontend and backend ingress journal facts before Open, got %d facts", len(rec.facts))
+		}
 		openedCall = call
 		return aipapi.NewFixedEventStream([]aipapi.Event{
 			{Kind: aipapi.EventResponseStarted},
@@ -737,14 +779,18 @@ func TestDualPlaneMatrix_CompressionPlanesSettleFromOwnEvidence(t *testing.T) {
 		}), nil
 	}
 
-	holder := &checkpoint.RequestHolder{}
+	prompt := strings.Repeat("original long prompt ", 4000)
+	blob, err := aipapi.NewContentBlob(meteringCheckpointBlob(prompt))
+	if err != nil {
+		t.Fatal(err)
+	}
 	orig := aipapi.Call{
 		ID: "req-comp",
 		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("original long prompt")},
+			Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, TextBlob: blob}},
 		}},
 	}
-	_, err := holder.CaptureOrReuseFrontendIngress(checkpoint.FrontendIngressInput{
+	_, err = holder.CaptureOrReuseFrontendIngress(checkpoint.FrontendIngressInput{
 		Call: orig, CheckpointID: "fe", StreamID: "fe-stream", Now: time.Unix(1, 0).UTC(),
 	})
 	if err != nil {
@@ -754,7 +800,10 @@ func TestDualPlaneMatrix_CompressionPlanesSettleFromOwnEvidence(t *testing.T) {
 		{Component: metering.ComponentInputToken, Unit: metering.UnitToken, Value: 800, Present: true},
 	})
 
-	ctx := withMeteringHolder(context.Background(), holder)
+	ctx := withMeteringHolder(t.Context(), holder)
+	if _, err := ex.persistFrontendIngressFact(ctx, holder); err != nil {
+		t.Fatal(err)
+	}
 	budget := &attemptBudget{max: 3}
 	req := authorityOpenRequest(t, aLegID, budget)
 	req.reqFacts.metering = holder
@@ -779,9 +828,13 @@ func TestDualPlaneMatrix_CompressionPlanesSettleFromOwnEvidence(t *testing.T) {
 	if len(openedCall.Messages) != 1 || openedCall.Messages[0].Parts[0].Text != "compressed" {
 		t.Fatalf("backend Open call must see compressed payload; got %+v", openedCall.Messages)
 	}
-	feMsg := holder.FrontendIngress.Call.Messages
-	if len(feMsg) != 1 || feMsg[0].Parts[0].Text != "original long prompt" {
-		t.Fatalf("FE ingress snapshot must remain original; got %+v", feMsg)
+	// The frontend snapshot contract is immutable public identity and
+	// quantities, not a private content fingerprint with no consumer.
+	if holder.FrontendIngress.Public.CheckpointID != "fe" {
+		t.Fatalf("FE ingress checkpoint=%q", holder.FrontendIngress.Public.CheckpointID)
+	}
+	if got, ok := checkpoint.QuantityComponentValue(holder.FrontendIngress.Public.Quantities, metering.ComponentRequest); !ok || got != 1 {
+		t.Fatalf("FE ingress request quantity=%d present=%t", got, ok)
 	}
 
 	var authState attemptAuthorityState

@@ -14,7 +14,6 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
 	"github.com/aiproxer/aiproxer/internal/core/extensions"
 	"github.com/aiproxer/aiproxer/internal/core/hooks"
-	"github.com/aiproxer/aiproxer/internal/core/largebody"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/core/runtime"
 	"github.com/aiproxer/aiproxer/internal/core/securesession/adapters/aipapidenial"
@@ -359,8 +358,6 @@ func certificationExecutorWithWorkspace(
 	ex.SyntheticLocalPrincipal = true
 	ex.Bus = hooks.New(hooks.Config{SubmitHooks: submitHooks})
 	ex.Rand = routing.NewSeededRng(3)
-	ex.LargeBodyGenerationID = "certification-generation-1"
-	ex.LargeBodyCandidateDomainGeneration = "certification-domain-generation-1"
 	ex.DefaultBackend = "only"
 	ex.Backends = map[string]execbackend.Backend{
 		"only": {
@@ -371,13 +368,6 @@ func certificationExecutorWithWorkspace(
 					{Kind: aipapi.EventResponseStarted},
 					{Kind: aipapi.EventResponseFinished},
 				}), nil
-			},
-			OpenWire: func(context.Context, largebody.WireOpenRequest) (aipapi.ManagedEventStream, error) {
-				opens.Add(1)
-				return aipapi.CloseOnlyManagedStream{Stream: aipapi.NewFixedEventStream([]aipapi.Event{
-					{Kind: aipapi.EventResponseStarted},
-					{Kind: aipapi.EventResponseFinished},
-				})}, nil
 			},
 		},
 	}
@@ -514,9 +504,8 @@ func certificationResumableSession(
 	ctx := context.Background()
 	prep, err := ex.PrepareSecureSession(ctx, runtime.SecureSessionPrepInput{
 		TraceID: "certification-" + clientSessionID,
-		Session: largebody.SessionInput{
-			ClientSessionID:     clientSessionID,
-			NewSessionRequested: true,
+		Session: aipapi.SessionRef{
+			ClientSessionID: clientSessionID,
 		},
 	})
 	if err != nil {
@@ -532,7 +521,7 @@ func certificationResumableSession(
 	if _, _, err := prep.ResolveALeg(prep.Context(), begin.Record.ALegID); err != nil {
 		tb.Fatalf("ResolveALeg: %v", err)
 	}
-	resumeToken = prep.ResponseCarrier(begin).ResumeToken.Reveal()
+	resumeToken = string(begin.Response.ResumeToken)
 	sessionID = string(begin.Record.SessionID)
 	if sessionID == "" || resumeToken == "" {
 		tb.Fatalf("session setup produced session=%q resume-token-present=%t", sessionID, resumeToken != "")

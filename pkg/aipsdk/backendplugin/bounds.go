@@ -59,6 +59,26 @@ const (
 	// global vocabulary.
 	ProtocolMinorReasoningEffortValues = uint32(11)
 	FeatureReasoningEffortValues       = "reasoning_effort_values_v1"
+	// ProtocolMinorStreamingBlobs adds descriptor-based, chunked spill-backed
+	// payload transfer after the Execute start frame. A peer that does not
+	// negotiate the minor and feature keeps the materialized invocation path.
+	ProtocolMinorStreamingBlobs = uint32(12)
+	FeatureStreamingBlobs       = "streaming_blobs_v1"
+	// DefaultStreamedBlobChunkBytes bounds one streamed blob chunk payload.
+	DefaultStreamedBlobChunkBytes = uint64(256 << 10)
+	// DefaultMaxStreamedBlobBytes bounds one streamed blob length. It is far
+	// above the canonical part cap so a future canonical cap increase does not
+	// silently disable streaming.
+	DefaultMaxStreamedBlobBytes = uint64(64 << 20)
+	// DefaultMaxStreamedBlobsPerInvocation bounds the descriptor list.
+	DefaultMaxStreamedBlobsPerInvocation = 4_096
+	// DefaultMaxStreamedInvocationBytes bounds the aggregate declared length of
+	// every streamed blob in one invocation.
+	DefaultMaxStreamedInvocationBytes = uint64(64 << 20)
+	// FeatureConfiguredInvocationFrames permits the host to send Execute start
+	// frames up to the configured request byte limit. A peer advertises it only
+	// when its transport and Execute implementation can honor that limit.
+	FeatureConfiguredInvocationFrames = "configured_invocation_frames"
 	// Neutral aliases retain the same negotiated wire feature without creating
 	// a second capability or transport format.
 	FeatureEconomicsV2                 = FeatureAccountingEvidenceV2

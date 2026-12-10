@@ -3,9 +3,10 @@ package backendplugin
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"strings"
 	"sync"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -222,7 +223,7 @@ func accountingAuthorityFromUsageAuthority(authority aipapi.UsageAuthority) (Acc
 }
 
 func usageEvidenceFingerprint(evidence AccountingEvidence) string {
-	data, err := json.Marshal(struct {
+	data, err := jsoncodec.Marshal(struct {
 		InputTokens                  *int64
 		OutputTokens                 *int64
 		CacheReadTokens              *int64

@@ -136,26 +136,17 @@ func TestAssembleExecutorStream_WrapperSelection(t *testing.T) {
 			t.Fatal("visible wrapper must set surfaceVisible")
 		}
 	})
+}
 
-	t.Run("wire payload skips interleaved wrapper", func(t *testing.T) {
-		t.Parallel()
-		localPrep := newPrep()
-		wp := &wireAttemptPayload{}
-		localPrep.wirePayload = wp
-		localPrep.wirePayload = wp
-		ex := TestExecutor()
-		ex.InterleavedProcessor = NewTestInterleavedProcessor(t, interleavedthinking.Config{StreamToClient: "visible"}, interleavedthinking.NewMemoStore(1024))
-		wireOut := out
-		wireOut.ready = newReadyAttempt(&attemptSession{
-			inner: stream,
-			cand:  thinkerCand,
-		}, pendingSelectionEffects{})
-		got, err := ex.assembleExecutorStream(context.Background(), localPrep, newPlan(), wireOut)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, ok := got.(*retryRecvStream); !ok {
-			t.Fatalf("want *retryRecvStream on wire payload even with interleaved enabled, got %T", got)
-		}
-	})
+// TestAssembleExecutorStream_PartialPreparedRequest proves stream assembly
+// tolerates a prepared request without an identity binding. The compaction turn
+// binding is an optional side dependency of the response pipeline, so its
+// absence must read as "no compaction participation" rather than panic.
+func TestAssembleExecutorStream_PartialPreparedRequest(t *testing.T) {
+	t.Parallel()
+	prep := &preparedRequest{call: &aipapi.Call{ID: "partial-prep"}}
+	plan := &routePlanState{progress: &recoveryController{}}
+	if _, err := TestExecutor().assembleExecutorStream(context.Background(), prep, plan, openedAttempt{}); err == nil {
+		t.Fatal("want an assembly error for a missing ready attempt")
+	}
 }

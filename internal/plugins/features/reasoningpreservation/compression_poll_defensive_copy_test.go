@@ -72,7 +72,7 @@ func TestPollOnce_Completed_DefensiveCopyOnAdoption(t *testing.T) {
 				Text:       "item-text",
 				Annotation: &aipapi.AnnotationPart{Type: "ann", Data: []byte(`{"ann":1}`)},
 			}},
-			ToolCall: &aipapi.ToolCallItem{CallID: "call-1", Arguments: []byte(`{"arg":1}`)},
+			ToolCall: &aipapi.ToolCallItem{CallID: "call-1", Arguments: string(`{"arg":1}`)},
 		},
 		UsageScopes: []aipapi.ScopedUsageDelta{{InputTokens: 5, OutputTokens: 10}},
 	}
@@ -107,7 +107,7 @@ func TestPollOnce_Completed_DefensiveCopyOnAdoption(t *testing.T) {
 	poller.result.Collected.TerminalError.Reasoning.EncryptedContent[0] = 'X'
 	poller.result.Collected.TerminalError.Item.Content[0].Text = "mutated"
 	poller.result.Collected.TerminalError.Item.Content[0].Annotation.Data[0] = 'X'
-	poller.result.Collected.TerminalError.Item.ToolCall.Arguments[0] = 'X'
+	poller.result.Collected.TerminalError.Item.ToolCall.Arguments = "changed"
 	poller.result.Collected.TerminalError.UsageScopes[0] = aipapi.ScopedUsageDelta{InputTokens: 99, OutputTokens: 99}
 
 	// The adopted candidate must still see the original values.
@@ -137,4 +137,8 @@ func TestPollOnce_Completed_DefensiveCopyOnAdoption(t *testing.T) {
 	require.Equal(t, `{"arg":1}`, string(res.Candidate.Collected.TerminalError.Item.ToolCall.Arguments))
 	require.Equal(t, 5, res.Candidate.Collected.TerminalError.UsageScopes[0].InputTokens)
 	require.Equal(t, 10, res.Candidate.Collected.TerminalError.UsageScopes[0].OutputTokens)
+}
+
+func toolCallFixture(callID, name string, arguments []byte) *aipapi.ToolCallItem {
+	return &aipapi.ToolCallItem{CallID: callID, Name: name, Arguments: string(arguments)}
 }

@@ -8,14 +8,159 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/config"
 	"github.com/aiproxer/aiproxer/internal/infra/configsource"
 	sdkreload "github.com/aiproxer/aiproxer/pkg/aipsdk/configreload"
 )
+
+type publicationFaultSource struct {
+	*configsource.FixedSource
+	closes   atomic.Int32
+	snapshot configsource.SourceSnapshot
+}
+
+func (s *publicationFaultSource) ReadStable(ctx context.Context, active *configsource.ActiveSourceVersion) (configsource.SourceSnapshot, configsource.AtomicResult, error) {
+	snapshot, result, err := s.FixedSource.ReadStable(ctx, active)
+	snapshot.SetCloseFault(func(f *os.File) error {
+		s.closes.Add(1)
+		return f.Close()
+	})
+	s.snapshot = snapshot
+	return snapshot, result, err
+}
+
+func TestPublication_UnknownShutdownOwnsSourceUntilResolution(t *testing.T) {
+	for _, outcome := range []PublicationOutcome{PublicationCommitted, PublicationRolledBack, PublicationUnknown} {
+		t.Run(map[PublicationOutcome]string{PublicationCommitted: "commit", PublicationRolledBack: "rollback", PublicationUnknown: "terminal"}[outcome], func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var oldCloses atomic.Int32
+			active, slot, fixed, err := configsource.LoadCloseFaultBaseline(path, func(f *os.File) error { oldCloses.Add(1); return f.Close() })
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = slot.Close(context.Background()) }()
+			if !active.RequiresLease() {
+				t.Fatal("fault lane requires retained Linux source")
+			}
+			source := &publicationFaultSource{FixedSource: fixed}
+			m := NewManager(4, nil)
+			if err := m.Publish(m.Prepare("old")); err != nil {
+				t.Fatal(err)
+			}
+			candidatePlane := newRunnerFakePlane(nil)
+			eff := runnerBaseEffective("candidate", 2)
+			c, err := NewCoordinator(CoordinatorDeps{
+				Source: source, Manager: m, ActiveSource: active, ActiveSourceOwner: slot, ActiveEffective: runnerBaseEffective("old", 1),
+				Loader: FuncEffectiveLoader(func(context.Context, []byte) (*config.EffectiveConfig, error) { return eff, nil }),
+				Compile: FuncCompiler(func(context.Context, *config.Config, map[string]int) (PublishedRequestPlane, error) {
+					return candidatePlane, nil
+				}),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			accepts, resolves := 0, 0
+			m.SetPublicationAcceptance(publicationFake{
+				accept: func(context.Context, PublicationRequest) (PublicationReceipt, error) {
+					accepts++
+					for _, mu := range []*sync.Mutex{&m.mu, &c.gate.mu, &c.state.mu} {
+						if !mu.TryLock() {
+							t.Fatal("lifecycle mutex held through acceptance I/O")
+						}
+						mu.Unlock()
+					}
+					return PublicationReceipt{}, nil
+				},
+				resolve: func(context.Context, string) (PublicationReceipt, error) {
+					resolves++
+					return PublicationReceipt{Outcome: outcome}, nil
+				},
+			})
+			if err := os.WriteFile(path+".new", []byte("candidate"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(path+".new", path); err != nil {
+				t.Fatal(err)
+			}
+			res := c.Reload(t.Context(), sdkreload.Trigger{Kind: sdkreload.TriggerAPI})
+			if res.ReasonCategory != "publication-unknown" || !c.Status().Busy {
+				t.Fatalf("unknown not retained: %+v", res)
+			}
+			// The snapshot copy now has no owner; its metadata still permits a
+			// borrow while the reservation owns the actual candidate source.
+			pendingVersion, empty := source.snapshot.TakeBaseline()
+			if !empty.IsEmpty() {
+				t.Fatal("source snapshot retained duplicate close authority")
+			}
+			borrow, err := pendingVersion.Borrow()
+			if err != nil {
+				t.Fatalf("unknown lost candidate source: %v", err)
+			}
+			borrow.Release()
+			c.BeginShutdown()
+			if oldCloses.Load() != 0 || source.closes.Load() != 0 || candidatePlane.closeCalls.Load() != 0 {
+				t.Fatal("shutdown finalized source before receipt resolution")
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			if err := c.WaitForIdle(ctx); !errors.Is(err, context.Canceled) {
+				t.Fatalf("unknown shutdown was idle: %v", err)
+			}
+			if outcome == PublicationUnknown {
+				if err := m.ClosePendingPublication(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if outcome == PublicationCommitted {
+					borrow, err = pendingVersion.Borrow()
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				err = m.ResolvePublication(t.Context())
+				if outcome == PublicationRolledBack && !errors.Is(err, ErrPublicationUnavailable) {
+					t.Fatalf("rollback: %v", err)
+				}
+				if outcome == PublicationCommitted {
+					if err != nil || c.state.activeEff != eff {
+						t.Fatalf("accepted source not adopted: %v", err)
+					}
+					if err := c.WaitForIdle(ctx); !errors.Is(err, context.Canceled) {
+						t.Fatalf("idle failed to join adopted source borrow: %v", err)
+					}
+					borrow.Release()
+				}
+			}
+			if err := c.WaitForIdle(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if err := m.ClosePendingPublication(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if err := m.ShutdownDetached(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if err := m.ResolvePublication(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if oldCloses.Load() != 1 || source.closes.Load() != 1 || candidatePlane.closeCalls.Load() != 1 || accepts != 1 {
+				t.Fatalf("owner release counts old=%d pending=%d plane=%d accepts=%d resolves=%d", oldCloses.Load(), source.closes.Load(), candidatePlane.closeCalls.Load(), accepts, resolves)
+			}
+			if _, err := pendingVersion.Borrow(); err == nil {
+				t.Fatal("terminal cleanup left source borrowable")
+			}
+		})
+	}
+}
 
 type sourceAdoptionCommitPlane struct {
 	startErr   error
@@ -74,7 +219,7 @@ func TestCoordinator_PublishedStartFailureRetainsAdoptedSourceAndCanQuiesce(t *t
 				_ = ownerSlot.Close(context.Background())
 				t.Fatal("fault-tagged coordinator test requires a supported ext4 source")
 			}
-			defer ownerSlot.Close(context.Background())
+			defer func() { _ = ownerSlot.Close(context.Background()) }()
 
 			replacementPath := filepath.Join(filepath.Dir(initialPath), "candidate.yaml")
 			if err := os.WriteFile(replacementPath, []byte("version: candidate\n"), 0o600); err != nil {
@@ -164,4 +309,73 @@ func TestCoordinator_PublishedStartFailureRetainsAdoptedSourceAndCanQuiesce(t *t
 			}
 		})
 	}
+}
+
+func TestPublication_ConfirmedRollbackClosesCandidateSource(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var oldCloses atomic.Int32
+		active, slot, fixed, err := configsource.LoadCloseFaultBaseline(path, func(f *os.File) error {
+			oldCloses.Add(1)
+			return f.Close()
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = slot.Close(context.Background()) }()
+		source := &publicationFaultSource{FixedSource: fixed}
+		m := NewManager(4, nil)
+		old := m.Prepare("old")
+		if err := m.Publish(old); err != nil {
+			t.Fatal(err)
+		}
+		candidatePlane := newRunnerFakePlane(nil)
+		c, err := NewCoordinator(CoordinatorDeps{
+			Source: source, Manager: m, ActiveSource: active, ActiveSourceOwner: slot, ActiveEffective: runnerBaseEffective("old", 1),
+			Loader: FuncEffectiveLoader(func(context.Context, []byte) (*config.EffectiveConfig, error) {
+				return runnerBaseEffective("candidate", 2), nil
+			}),
+			Compile: FuncCompiler(func(context.Context, *config.Config, map[string]int) (PublishedRequestPlane, error) {
+				return candidatePlane, nil
+			}),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.SetPublicationAcceptance(publicationFake{
+			accept: func(context.Context, PublicationRequest) (PublicationReceipt, error) {
+				return PublicationReceipt{Outcome: PublicationRolledBack}, nil
+			},
+		})
+		if err := os.WriteFile(path+".new", []byte("candidate"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(path+".new", path); err != nil {
+			t.Fatal(err)
+		}
+		res := c.Reload(t.Context(), sdkreload.Trigger{Kind: sdkreload.TriggerAPI})
+		if res.ReasonCategory != "publication-unavailable" || c.Status().Busy || m.Active() != old {
+			t.Fatalf("rollback did not preserve active generation and release attempt: %+v", res)
+		}
+		if oldCloses.Load() != 0 || source.closes.Load() != 1 || candidatePlane.closeCalls.Load() != 1 {
+			t.Fatalf("rollback release counts old=%d candidate=%d plane=%d", oldCloses.Load(), source.closes.Load(), candidatePlane.closeCalls.Load())
+		}
+		if !m.publicationGate.TryAcquire(1) {
+			t.Fatal("rollback retained the publication permit")
+		}
+		m.publicationGate.Release(1)
+		c.BeginShutdown()
+		if err := c.WaitForIdle(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if oldCloses.Load() != 1 {
+			t.Fatal("shutdown did not release the active source")
+		}
+		if err := m.ShutdownDetached(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	})
 }

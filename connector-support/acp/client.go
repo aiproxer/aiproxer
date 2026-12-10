@@ -2,12 +2,13 @@ package acp
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"sync/atomic"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 type client struct {
@@ -36,7 +37,7 @@ func (c *client) rpcID() int64 {
 }
 
 func (c *client) sessionPrompt(ctx context.Context, params map[string]any, rpcID int64) (io.ReadCloser, error) {
-	pb, err := json.Marshal(params)
+	pb, err := jsoncodec.Marshal(params)
 	if err != nil {
 		return nil, fmt.Errorf("acp: session/prompt marshal params: %w", err)
 	}
@@ -46,7 +47,7 @@ func (c *client) sessionPrompt(ctx context.Context, params map[string]any, rpcID
 		Method:  "session/prompt",
 		Params:  pb,
 	}
-	body, err := json.Marshal(reqBody)
+	body, err := jsoncodec.Marshal(reqBody)
 	if err != nil {
 		return nil, fmt.Errorf("acp: session/prompt marshal request: %w", err)
 	}

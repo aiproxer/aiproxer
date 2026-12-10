@@ -17,7 +17,7 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin"
 )
 
-func testDeps(t *testing.T) engineDeps {
+func testDeps(t testing.TB) engineDeps {
 	t.Helper()
 	script, err := filepath.Abs(filepath.Join("..", "bridge", "testdata", "fake-sidecar.mjs"))
 	if err != nil {
@@ -38,10 +38,10 @@ func testDeps(t *testing.T) engineDeps {
 	}
 }
 
-func testConfig(t *testing.T) Config {
+func testConfig(t testing.TB) Config {
 	t.Helper()
 	return Config{
-		Executable:         "/opt/claude/bin/claude",
+		Executable:         filepath.Join(t.TempDir(), "claude"),
 		CredentialSource:   "host_login",
 		AdminPolicy:        "honor",
 		DefaultWorkspace:   t.TempDir(),

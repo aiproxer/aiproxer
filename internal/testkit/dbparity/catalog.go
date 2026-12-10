@@ -63,7 +63,7 @@ type Catalog struct {
 // Inventory is a type alias for Catalog to preserve backward compatibility.
 type Inventory = Catalog
 
-// DefaultCatalog returns the frozen canonical catalog of all 9 production persistence families
+// DefaultCatalog returns the canonical catalog of production persistence families
 // and shared database infrastructure, audited against current repository state.
 //
 // The usage-authority family moved to the Enterprise tree with task 6.1 Slice
@@ -72,6 +72,32 @@ type Inventory = Catalog
 func DefaultCatalog() Catalog {
 	return Catalog{
 		Components: []Component{
+			{
+				ID:             "admin-blocks",
+				SourceRoots:    []string{"internal/infra/adminblocks"},
+				TestPackages:   []string{"internal/infra/adminblocks"},
+				StoreContracts: []string{"internal/infra/adminblocks.Repository"},
+				MigrationRoots: []string{"internal/infra/adminblocks"},
+				Capabilities: []Capability{
+					{ID: "revisioned-block-snapshots", Class: Common, Evidence: "internal/infra/adminblocks/store_test.go"},
+					{ID: "sqlite-reopen", Class: SQLiteSpecific, Evidence: "internal/infra/adminblocks/store_test.go", Rationale: "SQLite supports single-node persistence and serialized writers."},
+					{ID: "postgres-distributed-transactions", Class: PostgresDistributed, Evidence: "internal/infra/adminblocks/postgres_integration_test.go", Rationale: "Independent runtime handles serialize per-kind mutations with transactional row locks."},
+					{ID: "postgres-pooler-support", Class: PostgresPooler, Evidence: "internal/infra/adminblocks/postgres_integration_test.go", Rationale: "Admin-only migration and read-only runtime readiness require no session-pinned state."},
+				},
+			},
+			{
+				ID:             "backend-overrides",
+				SourceRoots:    []string{"internal/infra/backendoverrides"},
+				TestPackages:   []string{"internal/infra/backendoverrides"},
+				StoreContracts: []string{"internal/infra/backendoverrides.Repository"},
+				MigrationRoots: []string{"internal/infra/backendoverrides"},
+				Capabilities: []Capability{
+					{ID: "scoped-decisions-membership-fences-receipts", Class: Common, Evidence: "internal/infra/backendoverrides/contract_test.go"},
+					{ID: "sqlite-reopen", Class: SQLiteSpecific, Evidence: "internal/infra/backendoverrides/outcomes_test.go", Rationale: "SQLite supports durable single-node inventories across reopen."},
+					{ID: "postgres-serialized-transactions", Class: PostgresDirect, Evidence: "internal/infra/backendoverrides/postgres_test.go", Rationale: "Scope row locks serialize independent PostgreSQL handles."},
+					{ID: "postgres-pooler-support", Class: PostgresPooler, Evidence: "internal/infra/backendoverrides/postgres_test.go", Rationale: "Direct/admin migrations; runtime verifies without DDL or session state."},
+				},
+			},
 			{
 				ID: "concurrency-authority",
 				SourceRoots: []string{
@@ -207,6 +233,19 @@ func DefaultCatalog() Catalog {
 						Evidence:  "internal/infra/controlplane/ledgerstore/store_test.go",
 						Rationale: "SQLite adapts boolean and integer placeholders via driver-specific query translation.",
 					},
+				},
+			},
+			{
+				ID:             "live-inventory",
+				SourceRoots:    []string{"internal/infra/liveinventory"},
+				TestPackages:   []string{"internal/infra/liveinventory"},
+				StoreContracts: []string{"internal/infra/liveinventory.Repository"},
+				MigrationRoots: []string{"internal/infra/liveinventory"},
+				Capabilities: []Capability{
+					{ID: "bounded-expiring-owner-revision-replicas", Class: Common, Evidence: "internal/infra/liveinventory/store_test.go"},
+					{ID: "sqlite-logical-contract", Class: SQLiteSpecific, Evidence: "internal/infra/liveinventory/store_test.go", Rationale: "SQLite is a hermetic logical contract, not product multi-instance storage."},
+					{ID: "postgres-independent-handle-cas", Class: PostgresDistributed, Evidence: "internal/infra/liveinventory/postgres_integration_test.go", Rationale: "Conditional SQL fences independent owners and revisions without process locks."},
+					{ID: "postgres-pooler-support", Class: PostgresPooler, Evidence: "internal/infra/liveinventory/postgres_integration_test.go", Rationale: "Read-only runtime readiness and direct/admin migration need no session-pinned state."},
 				},
 			},
 			{

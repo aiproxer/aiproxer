@@ -256,6 +256,21 @@ func DeriveProtocolRequirements(c Call) ProtocolRequirements {
 		})
 	}
 
+	if !c.HasItemAuthority() {
+		// Legacy calls reach the same dialect requirements by walking their parts
+		// directly. Projecting the whole trajectory first would allocate one
+		// Item and ContentPart per message part only to discard everything but
+		// reasoning parts; history-proportional allocation on every attempt
+		// admission is the cost this path avoids.
+		for _, msg := range c.Instructions {
+			collectLegacyReasoningDialects(&req, addReasoningDialect, msg.Parts)
+		}
+		for _, msg := range c.Messages {
+			collectLegacyReasoningDialects(&req, addReasoningDialect, msg.Parts)
+		}
+		return finishProtocolRequirements(c, req)
+	}
+
 	for _, item := range NormalizedItems(c) {
 		switch item.Kind {
 		case ItemKindItemReference:
@@ -311,6 +326,26 @@ func DeriveProtocolRequirements(c Call) ProtocolRequirements {
 		}
 	}
 
+	return finishProtocolRequirements(c, req)
+}
+
+// collectLegacyReasoningDialects adds the reasoning dialect requirements a
+// legacy message contributes. partsToContentParts maps only PartReasoning with
+// a reasoning payload onto ContentPartReasoning; every other legacy part kind
+// maps to a content part kind that derives no requirement, so walking the parts
+// directly yields the same requirements without building the item projection.
+func collectLegacyReasoningDialects(req *ProtocolRequirements, addReasoningDialect func(ReasoningDialect), parts []Part) {
+	for _, p := range parts {
+		if p.Kind == PartReasoning && p.Reasoning != nil {
+			addReasoningDialect(p.Reasoning.Dialect)
+		}
+	}
+}
+
+// finishProtocolRequirements applies the tail requirements that depend only on
+// call-level fields, then normalizes. Both the legacy fast path and the ordered
+// item walk finish here so their outputs cannot diverge.
+func finishProtocolRequirements(c Call, req ProtocolRequirements) ProtocolRequirements {
 	if c.HasItemAuthority() {
 		req.Capabilities = append(req.Capabilities, CapabilityOrderedItems)
 	}
@@ -353,7 +388,7 @@ func DeriveProtocolRequirements(c Call) ProtocolRequirements {
 // DeriveCandidateRequirements derives admission requirements against the candidate target view.
 // When projection applies, semantic obligations are computed from the adapted call shape.
 func DeriveCandidateRequirements(call Call, caps BackendCaps, target LegacyProjectionTarget) (ProtocolRequirements, error) {
-	adapted, err := adaptCallForCandidate(call, caps, target)
+	adapted, err := projectCandidateView(call, caps, target, nil)
 	if err != nil {
 		return ProtocolRequirements{}, err
 	}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"strings"
 	"testing"
 
 	backendpluginv1 "github.com/aiproxer/aiproxer/api/backendplugin/v1"
@@ -408,5 +409,70 @@ func TestBufconn_FullAdapterBridgeExecuteStream_TerminalFramePumpShutdown(t *tes
 	}
 	if fake.ExecuteCount.Load() != 1 {
 		t.Fatalf("ExecuteCount=%d, want 1", fake.ExecuteCount.Load())
+	}
+}
+
+func TestBufconn_LegacyConnectorKeepsServingAfterOversizedInvocation(t *testing.T) {
+	t.Parallel()
+
+	fake := &testkit.FakeService{Mode: testkit.ModeValid}
+	lis := bufconn.Listen(1 << 20)
+	gs := grpc.NewServer(grpc.MaxRecvMsgSize(1 << 20))
+	backendpluginv1.RegisterBackendPluginServer(gs, backendplugin.NewGRPCServer(backendplugin.ProtocolOffer{
+		Major: 1, Minor: backendplugin.ProtocolMinorReasoningEffortValues, DisableTransportRetries: true,
+	}, fake))
+	go func() { _ = gs.Serve(lis) }()
+	t.Cleanup(func() { gs.Stop(); _ = lis.Close() })
+
+	conn, err := lis.Dial()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	sess, profile, err := adapter.DialConfiguredSession(t.Context(), conn, "legacy", "fake", []byte("kind: fake\n"),
+		backendplugin.SecretBundle{}, backendplugin.RuntimePolicy{DisableTransportRetries: true, MaxRequestBytes: 4 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sess.Close(context.Background()) })
+
+	invalidated := make(chan struct{}, 1)
+	br := adapter.Build(sess, profile, adapter.Options{
+		InstanceID: "legacy", MaxInvocationBytes: 4 << 20,
+		InvalidateGeneration: func() { invalidated <- struct{}{} },
+	})
+	large := testCall()
+	large.Messages[0].Parts[0] = aipapi.TextPart(strings.Repeat("x", 1<<20))
+	stream, err := br.Backend.Open(t.Context(), large, testCand())
+	var classified *adapter.ClassifiedError
+	if !errors.As(err, &classified) || classified.Code != "oversized_frame" {
+		t.Errorf("oversized legacy invocation must fail before Execute, got %v", err)
+		if stream != nil {
+			_, _ = stream.Recv(t.Context())
+			_ = stream.Close()
+		}
+	}
+
+	stream, err = br.Backend.Open(t.Context(), testCall(), testCand())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stream.Close() }()
+	for {
+		_, err := stream.Recv(t.Context())
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	select {
+	case <-invalidated:
+		t.Fatal("oversized invocation invalidated the legacy connector")
+	default:
+	}
+	if got := fake.ExecuteCount.Load(); got != 1 {
+		t.Fatalf("connector executed %d requests, want the one small request", got)
 	}
 }

@@ -88,7 +88,7 @@ func TestRunMigrateCommandSuccessAndMigrateError(t *testing.T) {
 		var stderr bytes.Buffer
 		code := RunCommand(t.Context(), CommandOptions{
 			Name:       CommandMigrate,
-			Components: "metering,concurrency",
+			Components: "live-inventory,metering,concurrency",
 			ErrorOut:   &stderr,
 		})
 		if code != 0 {
@@ -97,7 +97,7 @@ func TestRunMigrateCommandSuccessAndMigrateError(t *testing.T) {
 		if gotDSN != "postgres://admin/db" {
 			t.Fatalf("dsn=%q", gotDSN)
 		}
-		if len(gotComponents) != 2 || gotComponents[0] != "metering" || gotComponents[1] != "concurrency" {
+		if len(gotComponents) != 3 || gotComponents[0] != "live-inventory" || gotComponents[1] != "metering" || gotComponents[2] != "concurrency" {
 			t.Fatalf("components=%v", gotComponents)
 		}
 	})

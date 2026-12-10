@@ -1,12 +1,12 @@
 package stdhttp
 
 import (
-	"encoding/json"
 	"net/http"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/core/config"
 	policyhttp "github.com/aiproxer/aiproxer/internal/stdhttp/terminalpolicy"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 const (
@@ -46,6 +46,6 @@ func terminalDecisionPolicyUnavailable() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusServiceUnavailable)
-		_ = json.NewEncoder(w).Encode(map[string]string{"error": "policy_unavailable"})
+		_ = jsoncodec.NewEncoder(w).Encode(map[string]string{"error": "policy_unavailable"})
 	})
 }

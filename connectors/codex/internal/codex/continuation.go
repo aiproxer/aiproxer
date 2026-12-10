@@ -4,10 +4,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -63,10 +65,10 @@ func (s *wsContinuationStore) prepare(ctx context.Context, cfg *Config, call aip
 	if payload == nil {
 		return false
 	}
-	return s.prepareWithFingerprints(ctx, cfg, call, payload, fingerprintInputItems(payload.Input))
+	return s.prepareWithFingerprints(ctx, cfg, call, payload, fingerprintInputItems(payload.Input), fingerprintPayloadStatic(*payload))
 }
 
-func (s *wsContinuationStore) prepareWithFingerprints(ctx context.Context, cfg *Config, call aipapi.Call, payload *Payload, inputFingerprints []string) bool {
+func (s *wsContinuationStore) prepareWithFingerprints(ctx context.Context, cfg *Config, call aipapi.Call, payload *Payload, inputFingerprints []string, staticFP payloadStaticFingerprints) bool {
 	if s == nil || payload == nil {
 		return false
 	}
@@ -74,8 +76,6 @@ func (s *wsContinuationStore) prepareWithFingerprints(ctx context.Context, cfg *
 		return false
 	}
 	key := continuationKeyWithFingerprints(cfg, call, payload, inputFingerprints)
-	instructionsFingerprint := fingerprintJSON(payload.Instructions)
-	toolsFingerprint := fingerprintJSON(payload.Tools)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.purgeExpiredLocked()
@@ -88,8 +88,8 @@ func (s *wsContinuationStore) prepareWithFingerprints(ctx context.Context, cfg *
 		return false
 	}
 	s.touchLocked(key)
-	if entry.instructionsFingerprint != instructionsFingerprint ||
-		entry.toolsFingerprint != toolsFingerprint {
+	if entry.instructionsFingerprint != staticFP.instructions ||
+		entry.toolsFingerprint != staticFP.tools {
 		delete(s.entries, key)
 		logWSContinuation(ctx, call, payload.Model, "static_fingerprint_changed", 0, len(payload.Input), "")
 		return false
@@ -117,10 +117,10 @@ func (s *wsContinuationStore) prepareWithFingerprints(ctx context.Context, cfg *
 }
 
 func (s *wsContinuationStore) record(cfg *Config, call aipapi.Call, payload Payload, responseID string, outputItems ...inputItem) {
-	s.recordWithFingerprints(cfg, call, payload, fingerprintInputItems(payload.Input), responseID, outputItems...)
+	s.recordWithFingerprints(cfg, call, payload, fingerprintInputItems(payload.Input), fingerprintPayloadStatic(payload), responseID, outputItems...)
 }
 
-func (s *wsContinuationStore) recordWithFingerprints(cfg *Config, call aipapi.Call, payload Payload, inputFingerprints []string, responseID string, outputItems ...inputItem) {
+func (s *wsContinuationStore) recordWithFingerprints(cfg *Config, call aipapi.Call, payload Payload, inputFingerprints []string, staticFP payloadStaticFingerprints, responseID string, outputItems ...inputItem) {
 	if s == nil {
 		return
 	}
@@ -133,15 +133,13 @@ func (s *wsContinuationStore) recordWithFingerprints(cfg *Config, call aipapi.Ca
 	}
 	key := continuationKeyWithFingerprints(cfg, call, &payload, inputFingerprints)
 	outputItemFingerprints := fingerprintInputItems(outputItems)
-	instructionsFingerprint := fingerprintJSON(payload.Instructions)
-	toolsFingerprint := fingerprintJSON(payload.Tools)
 	expiresAt := s.now().Add(s.ttl)
 	entry := wsContinuationEntry{
 		responseID:              responseID,
 		inputFingerprints:       append([]string(nil), inputFingerprints...),
 		outputItemFingerprints:  outputItemFingerprints,
-		instructionsFingerprint: instructionsFingerprint,
-		toolsFingerprint:        toolsFingerprint,
+		instructionsFingerprint: staticFP.instructions,
+		toolsFingerprint:        staticFP.tools,
 		expiresAt:               expiresAt,
 	}
 	s.mu.Lock()
@@ -264,7 +262,7 @@ func continuationClientFamily(call aipapi.Call) string {
 	for _, key := range []string{"agent", "openai_codex.agent", "user_agent"} {
 		if raw, ok := call.Extensions[key]; ok {
 			var value string
-			if json.Unmarshal(raw, &value) == nil {
+			if jsoncodec.Unmarshal(raw, &value) == nil {
 				if family := normalizeContinuationFamily(value); family != "generic" {
 					return family
 				}
@@ -273,7 +271,7 @@ func continuationClientFamily(call aipapi.Call) string {
 	}
 	if raw, ok := call.Extensions["headers"]; ok {
 		var headers map[string]string
-		if json.Unmarshal(raw, &headers) == nil {
+		if jsoncodec.Unmarshal(raw, &headers) == nil {
 			for _, key := range []string{"user-agent", "User-Agent"} {
 				if family := normalizeContinuationFamily(headers[key]); family != "generic" {
 					return family
@@ -355,6 +353,32 @@ func isReplayableOutputItem(item inputItem) bool {
 	}
 }
 
+type payloadStaticFingerprints struct{ instructions, tools string }
+
+func fingerprintPayloadStatic(payload Payload) payloadStaticFingerprints {
+	return payloadStaticFingerprints{instructions: fingerprintJSON(payload.Instructions), tools: fingerprintJSON(payload.Tools)}
+}
+
+func fingerprintInputItemsReusing(items, prior []inputItem, priorFP []string) []string {
+	if len(prior) != len(priorFP) {
+		return fingerprintInputItems(items)
+	}
+	out := make([]string, len(items))
+	// Native compaction replaces a prefix, leaving a suffix that can be reused
+	// only after checking the actual items (ordinary input may omit native items).
+	offset := len(prior) - len(items)
+	for i, item := range items {
+		if j := i + offset; j >= 0 && j < len(prior) && reflect.DeepEqual(item, prior[j]) {
+			out[i] = priorFP[j]
+		} else if i < len(prior) && reflect.DeepEqual(item, prior[i]) {
+			out[i] = priorFP[i]
+		} else {
+			out[i] = fingerprintJSON(item)
+		}
+	}
+	return out
+}
+
 func fingerprintInputItems(items []inputItem) []string {
 	out := make([]string, 0, len(items))
 	for _, item := range items {
@@ -364,7 +388,7 @@ func fingerprintInputItems(items []inputItem) []string {
 }
 
 func fingerprintJSON(v any) string {
-	b, err := json.Marshal(v)
+	b, err := jsoncodec.Marshal(v)
 	if err != nil {
 		return ""
 	}

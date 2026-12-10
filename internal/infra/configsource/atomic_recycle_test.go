@@ -162,7 +162,7 @@ func TestFixedSource_PinnedAtomicRecovery(t *testing.T) {
 		}
 	}()
 
-	for i := 0; i < sourceCertCycles; i++ {
+	for i := range sourceCertCycles {
 		certifyAcceptedPin(t, active, activeOwner)
 		writeAtomic(t, path, fmt.Sprintf("rejected-%d", i))
 		candidate, got, readErr := source.ReadStable(ctx, active)
@@ -239,7 +239,7 @@ func TestFixedSource_PinPreventsAcceptedInodeReuse(t *testing.T) {
 	}
 	certifyPinnedIdentity(t, active, owner)
 
-	for i := 0; i < sourceCertCycles; i++ {
+	for i := range sourceCertCycles {
 		certifyPinnedIdentity(t, active, owner)
 		writeAtomic(t, path, fmt.Sprintf("replacement-%d", i))
 		candidate, got, readErr := source.ReadStable(ctx, active)

@@ -9,9 +9,11 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/core/b2bua"
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
+	"github.com/aiproxer/aiproxer/internal/core/extensions"
 	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/request"
 	sdkterminal "github.com/aiproxer/aiproxer/pkg/aipsdk/terminal"
 )
 
@@ -37,8 +39,8 @@ func TestParallelFailureDelta_Isolation_NoSharedPointer(t *testing.T) {
 	shared.AdmissionErr = errors.New("shared mutated")
 	shared.ContextLimit = false
 
-	if delta.transformCount != 1 {
-		t.Fatalf("delta transformCount = %d, want 1 (isolated from shared)", delta.transformCount)
+	if delta.transform.count != 1 {
+		t.Fatalf("delta transformCount = %d, want 1 (isolated from shared)", delta.transform.count)
 	}
 	if delta.admissionErr == nil || delta.admissionErr.Error() != "local admission" {
 		t.Fatalf("delta admissionErr = %v, want local admission", delta.admissionErr)
@@ -62,8 +64,8 @@ func TestParallelFailureDelta_Isolation_NoSharedPointer(t *testing.T) {
 		ContextLimit:      true,
 	})
 	delta2.applyToShared(target)
-	if !target.TransformExcludes.nonTransform {
-		t.Fatalf("expected nonTransform true after second delta")
+	if target.TransformExcludes.allExcludedError() != nil {
+		t.Fatalf("expected non-transform outcome after second delta")
 	}
 	if !target.ContextLimit {
 		t.Fatalf("expected ContextLimit true after second delta")
@@ -77,6 +79,24 @@ func TestParallelFailureDelta_Isolation_NoSharedPointer(t *testing.T) {
 	orig.CapabilityReject.Missing[0] = aipapi.Capability("mutated")
 	if d.capabilityReject.Missing[0] == aipapi.Capability("mutated") {
 		t.Fatalf("delta Missing slice aliased shared array; deep copy required")
+	}
+}
+
+func TestParallelFailureDelta_PreservesExclusionClassification(t *testing.T) {
+	t.Parallel()
+	local := &transformExcludeTracker{}
+	local.notePolicy()
+	shared := &candidateFailureHistory{}
+	delta := parallelFailureDeltaFromHistory(candidateFailureHistory{TransformExcludes: local})
+	delta.applyToShared(shared)
+	if err := shared.TransformExcludes.allExcludedError(); !errors.Is(err, aipapi.ErrPolicyDenied) {
+		t.Fatalf("policy classification lost during merge: %v", err)
+	}
+	other := &transformExcludeTracker{}
+	other.noteNonPolicyFailure()
+	parallelFailureDeltaFromHistory(candidateFailureHistory{TransformExcludes: other}).applyToShared(shared)
+	if err := shared.TransformExcludes.allExcludedError(); err != nil {
+		t.Fatalf("mixed classification lost during merge: %v", err)
 	}
 }
 
@@ -243,8 +263,8 @@ func TestParallelFailureDelta_DeterministicPrecedence_ExhaustivePermutations(t *
 			cand:     candA,
 			rejected: true,
 			rejection: candidateRejection{
-				kind:   rejectExclude,
-				detail: canonicalUnrepresentableReplay,
+				kind:      rejectExclude,
+				transform: extensions.AttemptTransformStageResult{Kind: request.AttemptExcludeCandidate, ReasonCode: canonicalUnrepresentableReplay},
 			},
 			delta: parallelFailureDeltaFromHistory(candidateFailureHistory{
 				TransformExcludes: func() *transformExcludeTracker {

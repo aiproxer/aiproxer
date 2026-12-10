@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/aiproxer/aiproxer/internal/core/hooks"
+	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	sdkhooks "github.com/aiproxer/aiproxer/pkg/aipsdk/hooks"
 	sdkterminal "github.com/aiproxer/aiproxer/pkg/aipsdk/terminal"
@@ -134,6 +135,103 @@ func TestTerminalDecisionPlatformStopsAlwaysContinueProviderAtBoundedAttempt(t *
 	}
 	if got := provider.calls.Load(); got != 2 {
 		t.Fatalf("provider calls = %d, want two calls before platform budget stop", got)
+	}
+}
+
+func TestSelectedWithdrawal_BufferedFinishCannotContinue(t *testing.T) {
+	terminal, stream, b1, authority, _, opens := newTask91TerminalPathHarness(t, 1)
+	c := leglifecycle.NewCoordinator(leglifecycle.CoordinatorConfig{})
+	a := c.StartObservedALeg(b1.bleg.ALegID, false, leglifecycle.LiveFacts{})
+	defer a.End()
+	b1.aScope = a
+	terminal.aLegEndAuthority = &aLegEndAuthority{scope: a, mode: aLegEndBase}
+	_, permit, err := a.BeginBLegLaunch(t.Context(), b1.bleg.BLegID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b1.bindLaunchPermit(permit)
+	if _, err := permit.Commit(b1.lifecycleHandle()); err != nil {
+		t.Fatal(err)
+	}
+	if !permit.TryMarkBridged() {
+		t.Fatal("bridge refused")
+	}
+	usage := aipapi.Event{Kind: aipapi.EventUsageDelta, InputTokens: 7, OutputTokens: 3, UsagePresence: aipapi.UsagePresence{InputTokens: true, OutputTokens: true}, Accounting: aipapi.UsageAccountingMetadata{Plane: aipapi.UsagePlaneProviderBillable, Source: aipapi.UsageSourceProviderReported, Authority: aipapi.UsageAuthorityAuthoritative}}
+	b1.storeInner(aipapi.NewFixedEventStream([]aipapi.Event{usage, {Kind: aipapi.EventTextDelta, Delta: "already released"}, {Kind: aipapi.EventResponseFinished}}))
+	ev, err := stream.Recv(t.Context())
+	if err != nil || ev.InputTokens != 7 || ev.OutputTokens != 3 {
+		t.Fatalf("provider usage: %+v %v", ev, err)
+	}
+	ev, err = stream.Recv(t.Context())
+	if err != nil || ev.Delta != "already released" {
+		t.Fatalf("content: %+v %v", ev, err)
+	}
+	var calls atomic.Int32
+	terminal.terminalDecisionProvider = terminalDecisionProviderFunc{id: terminal.terminalDecisionProviderID, fn: func(context.Context, terminaldecision.Input) (terminaldecision.Decision, error) {
+		calls.Add(1)
+		result, withdrawErr := c.TerminateBLeg(t.Context(), b1.bleg.ALegID, b1.bleg.BLegID)
+		if withdrawErr != nil || !result.Accepted {
+			return terminaldecision.Decision{}, errors.New("test withdrawal refused")
+		}
+		return task91ContinueDecision(), nil
+	}}
+	ev, err = stream.Recv(t.Context())
+	if !errors.Is(err, leglifecycle.ErrOperatorTerminated) || ev.Kind != "" {
+		t.Fatalf("finish escaped: %+v %v", ev, err)
+	}
+	if calls.Load() != 1 || opens.Load() != 0 || stream.attempt.snapshot() != b1 {
+		t.Fatalf("provider=%d continuation opens=%d", calls.Load(), opens.Load())
+	}
+	if got := stream.responsePipeline.operatorUsageForFinalize(); got.InputTokens != 7 || got.OutputTokens != 3 {
+		t.Fatalf("available usage lost: %+v", got)
+	}
+	if authority.settleCalls.Load() != 1 {
+		t.Fatalf("settlements=%d", authority.settleCalls.Load())
+	}
+	if !terminal.finished() || a.Err() != nil {
+		t.Fatalf("terminal=%v shared scope=%v", terminal.finished(), a.Err())
+	}
+	if _, err := stream.Recv(t.Context()); !errors.Is(err, leglifecycle.ErrOperatorTerminated) {
+		t.Fatalf("repeat terminal: %v", err)
+	}
+	if authority.settleCalls.Load() != 1 || opens.Load() != 0 {
+		t.Fatal("terminal effects repeated")
+	}
+}
+
+func TestSelectedWithdrawal_ErrorDecisionCannotContinue(t *testing.T) {
+	terminal, stream, b1, authority, _, opens := newTask91TerminalPathHarness(t, 1)
+	c := leglifecycle.NewCoordinator(leglifecycle.CoordinatorConfig{})
+	a := c.StartObservedALeg(b1.bleg.ALegID, false, leglifecycle.LiveFacts{})
+	defer a.End()
+	b1.aScope = a
+	terminal.aLegEndAuthority = &aLegEndAuthority{scope: a, mode: aLegEndBase}
+	_, permit, err := a.BeginBLegLaunch(t.Context(), b1.bleg.BLegID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b1.bindLaunchPermit(permit)
+	if _, err := permit.Commit(b1.lifecycleHandle()); err != nil {
+		t.Fatal(err)
+	}
+	if !permit.TryMarkBridged() {
+		t.Fatal("bridge refused")
+	}
+	terminal.terminalDecisionProvider = terminalDecisionProviderFunc{id: terminal.terminalDecisionProviderID, fn: func(context.Context, terminaldecision.Input) (terminaldecision.Decision, error) {
+		_, err := c.TerminateBLeg(t.Context(), b1.bleg.ALegID, b1.bleg.BLegID)
+		return task91ContinueDecision(), err
+	}}
+	terminal.continuationTransaction = func(context.Context, terminaldecision.ContinuationIntent) (bool, error) {
+		opens.Add(1)
+		return true, nil
+	}
+	b1.storeInner(&attemptSessionReplacementResourceStream{recvErr: errors.New("upstream failure")})
+	ev, err := stream.Recv(t.Context())
+	if !errors.Is(err, leglifecycle.ErrOperatorTerminated) || ev.Kind != "" {
+		t.Fatalf("failure: %+v %v", ev, err)
+	}
+	if opens.Load() != 0 || !terminal.finished() || authority.settleCalls.Load() != 1 {
+		t.Fatalf("continuation=%d finished=%v settlements=%d", opens.Load(), terminal.finished(), authority.settleCalls.Load())
 	}
 }
 

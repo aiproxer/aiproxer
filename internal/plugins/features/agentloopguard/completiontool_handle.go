@@ -3,13 +3,13 @@ package agentloopguard
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/controltool"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // completionToolProviderID is the stable feature-local control-tool identity.
@@ -88,12 +88,12 @@ func parseCompletionArgs(raw []byte) (string, bool) {
 	if !utf8.Valid(raw) {
 		return "", false
 	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec := jsoncodec.NewDecoder(bytes.NewReader(raw))
 	tok, err := dec.Token()
 	if err != nil {
 		return "", false
 	}
-	delim, ok := tok.(json.Delim)
+	delim, ok := tok.(jsoncodec.Delim)
 	if !ok || delim != '{' {
 		return "", false
 	}
@@ -134,7 +134,7 @@ func parseCompletionArgs(raw []byte) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	delim, ok = tok.(json.Delim)
+	delim, ok = tok.(jsoncodec.Delim)
 	if !ok || delim != '}' {
 		return "", false
 	}

@@ -4,13 +4,14 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"sync"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -146,7 +147,7 @@ func geminiRequestBody(call aipapi.Call) ([]byte, error) {
 			"parts": []map[string]string{{"text": firstUserText(call)}},
 		}},
 	}
-	return json.Marshal(payload)
+	return jsoncodec.Marshal(payload)
 }
 
 func newGeminiJSONStream(resp *http.Response) (aipapi.EventStream, error) {
@@ -174,7 +175,7 @@ type geminiPayload struct {
 
 func geminiTextFromJSON(raw []byte) (string, error) {
 	var payload geminiPayload
-	if err := json.Unmarshal(raw, &payload); err != nil {
+	if err := jsoncodec.Unmarshal(raw, &payload); err != nil {
 		return "", fmt.Errorf("opencode gemini decode: %w", err)
 	}
 	return geminiText(payload)

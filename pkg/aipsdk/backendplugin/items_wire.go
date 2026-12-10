@@ -2,9 +2,10 @@ package backendplugin
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -86,7 +87,7 @@ func mapItemsToDTO(items []aipapi.Item) []InvocationItem {
 			dto.ToolCall = &InvocationToolCall{
 				CallID:    item.ToolCall.CallID,
 				Name:      item.ToolCall.Name,
-				Arguments: RawJSONFromBytes(item.ToolCall.Arguments),
+				Arguments: item.ToolCall.Arguments,
 			}
 		}
 		if item.ToolResult != nil {
@@ -94,7 +95,7 @@ func mapItemsToDTO(items []aipapi.Item) []InvocationItem {
 				CallID: item.ToolResult.CallID,
 				Name:   item.ToolResult.Name,
 			}
-			if item.ToolResult.Output != "" {
+			if item.ToolResult.Output != "" || len(item.ToolResult.Parts) == 0 && item.ToolResult.ProviderItemID == "" && item.ToolResult.CustomOutputLen() == 0 {
 				o := item.ToolResult.Output
 				tr.Output = &o
 			}
@@ -275,20 +276,20 @@ func applyReasoningExactFields(summary, content, encrypted RawJSON, out *aipapi.
 	}
 	switch summary.State() {
 	case RawJSONValue:
-		out.Summary = append(json.RawMessage(nil), summary.Bytes()...)
+		out.Summary = append(jsoncodec.RawMessage(nil), summary.Bytes()...)
 		out.SummaryPresent = true
 	}
 	switch content.State() {
 	case RawJSONValue:
-		out.Content = append(json.RawMessage(nil), content.Bytes()...)
+		out.Content = append(jsoncodec.RawMessage(nil), content.Bytes()...)
 		out.ContentPresent = true
 	}
 	switch encrypted.State() {
 	case RawJSONNull:
-		out.EncryptedContent = json.RawMessage("null")
+		out.EncryptedContent = jsoncodec.RawMessage("null")
 		out.EncryptedContentPresent = true
 	case RawJSONValue:
-		out.EncryptedContent = append(json.RawMessage(nil), encrypted.Bytes()...)
+		out.EncryptedContent = append(jsoncodec.RawMessage(nil), encrypted.Bytes()...)
 		out.EncryptedContentPresent = true
 	}
 }
@@ -336,12 +337,18 @@ func mapContentPartKind(k aipapi.ContentPartKind) PartKind {
 // as a structural safety net for anything the ABI genuinely cannot represent.
 func checkOrderedItemContentABIRepresentable(items []aipapi.Item) error {
 	for i, item := range items {
+		if item.ToolCall != nil && item.ToolCall.CustomArgumentJSON != "" {
+			return fmt.Errorf("%w: Items[%d].ToolCall: original custom argument JSON has no ABI carrier", ErrUnsupportedPartKind, i)
+		}
 		for j, cp := range item.Content {
 			if err := checkABIContentPart(cp, fmt.Sprintf("Items[%d].Content[%d]", i, j)); err != nil {
 				return err
 			}
 		}
 		if item.ToolResult != nil {
+			if item.ToolResult.RawOutput {
+				return fmt.Errorf("%w: Items[%d].ToolResult: raw output has no ABI carrier", ErrUnsupportedPartKind, i)
+			}
 			for j, cp := range item.ToolResult.Parts {
 				if err := checkABIContentPart(cp, fmt.Sprintf("Items[%d].ToolResult.Parts[%d]", i, j)); err != nil {
 					return err
@@ -357,6 +364,9 @@ func checkOrderedItemContentABIRepresentable(items []aipapi.Item) error {
 // (inline file_data, opaque extension parts, reasoning exact fields) are carried
 // at minor >= 3 and gated by RequireExactOpenResponsesABISupport before execution.
 func checkABIContentPart(cp aipapi.ContentPart, field string) error {
+	if cp.ChatRefusalContent != "" {
+		return fmt.Errorf("%w: %s: top-level Chat refusal has no ABI carrier", ErrUnsupportedPartKind, field)
+	}
 	if mapContentPartKind(cp.Kind) == PartKindUnspecified {
 		return fmt.Errorf("%w: %s: unknown content part kind %q", ErrUnsupportedPartKind, field, cp.Kind)
 	}

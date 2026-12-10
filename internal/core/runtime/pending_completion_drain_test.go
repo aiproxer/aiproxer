@@ -138,6 +138,10 @@ func pendingDrainUsageCount(events []aipapi.Event) int {
 	return count
 }
 
+func appendPendingGateBuffer(p *responsePipeline, events ...aipapi.Event) {
+	p.gateBuf = append(p.gateBuf, queueReleaseEvents(events, nil)...)
+}
+
 // pendingDrainGate records the candidate it observed and returns a scripted
 // outcome, so a case can prove the gate ran once over a candidate that already
 // carried the eligible result.
@@ -193,7 +197,7 @@ func TestPendingDrain_replacementDiscardsSuppressedResultAndReleasesOrdinaryOutp
 	}
 	gate := &pendingDrainGate{out: completion.ReplaceOutcome(replacement)}
 	// The buffered ordinary prefix plus the finish is what the chain must see.
-	p.gateBuf = append(p.gateBuf, aipapi.Event{Kind: aipapi.EventResponseStarted}, aipapi.Event{Kind: aipapi.EventMessageStarted})
+	appendPendingGateBuffer(p, aipapi.Event{Kind: aipapi.EventResponseStarted}, aipapi.Event{Kind: aipapi.EventMessageStarted})
 
 	prep, err := p.preparePendingCompletion(context.Background(), pendingDrainFacts(), attempt,
 		aipapi.Event{Kind: aipapi.EventResponseFinished}, []completion.Gate{gate}, false)
@@ -220,7 +224,7 @@ func TestPendingDrain_replayRestoresTheAugmentedOriginal(t *testing.T) {
 	p := newResponsePipeline()
 	attempt := pendingDrainAttempt(t, "replayed answer")
 	gate := &pendingDrainGate{out: completion.Outcome{Kind: completion.OutcomeReplayOriginal}}
-	p.gateBuf = append(p.gateBuf, aipapi.Event{Kind: aipapi.EventResponseStarted}, aipapi.Event{Kind: aipapi.EventMessageStarted})
+	appendPendingGateBuffer(p, aipapi.Event{Kind: aipapi.EventResponseStarted}, aipapi.Event{Kind: aipapi.EventMessageStarted})
 
 	prep, err := p.preparePendingCompletion(context.Background(), pendingDrainFacts(), attempt,
 		aipapi.Event{Kind: aipapi.EventResponseFinished}, []completion.Gate{gate}, false)
@@ -248,7 +252,7 @@ func TestPendingDrain_unresolvedOrdinaryBoundarySuppressesResultKeepsOutput(t *t
 
 	p := newResponsePipeline()
 	attempt := pendingDrainAttempt(t, "held answer")
-	p.gateBuf = append(p.gateBuf,
+	appendPendingGateBuffer(p,
 		aipapi.Event{Kind: aipapi.EventResponseStarted},
 		aipapi.Event{Kind: aipapi.EventMessageStarted},
 		aipapi.Event{Kind: aipapi.EventToolCallStarted, ToolCallID: "ordinary-1", ToolName: "get_weather"},
@@ -294,7 +298,7 @@ func TestPendingDrain_finishedOrdinaryCallInheritsItsNamedStart(t *testing.T) {
 	p.rememberClientEvent(aipapi.Event{Kind: aipapi.EventResponseStarted})
 	p.rememberClientEvent(aipapi.Event{Kind: aipapi.EventMessageStarted})
 	// Only the nameless finish is still held.
-	p.gateBuf = append(p.gateBuf,
+	appendPendingGateBuffer(p,
 		aipapi.Event{Kind: aipapi.EventToolCallFinished, ToolCallID: "ordinary-1"},
 	)
 
@@ -325,7 +329,7 @@ func TestPendingDrain_orphanAndAmbiguousBoundariesFailClosed(t *testing.T) {
 		t.Parallel()
 		p := newResponsePipeline()
 		attempt := pendingDrainAttempt(t, "orphan answer")
-		p.gateBuf = append(p.gateBuf, aipapi.Event{Kind: aipapi.EventToolCallFinished, ToolCallID: "never-started"})
+		appendPendingGateBuffer(p, aipapi.Event{Kind: aipapi.EventToolCallFinished, ToolCallID: "never-started"})
 
 		prep, err := p.preparePendingCompletion(context.Background(), pendingDrainFacts(), attempt,
 			aipapi.Event{Kind: aipapi.EventResponseFinished}, nil, false)
@@ -339,7 +343,7 @@ func TestPendingDrain_orphanAndAmbiguousBoundariesFailClosed(t *testing.T) {
 		t.Parallel()
 		p := newResponsePipeline()
 		attempt := pendingDrainAttempt(t, "ambiguous answer")
-		p.gateBuf = append(p.gateBuf,
+		appendPendingGateBuffer(p,
 			aipapi.Event{Kind: aipapi.EventToolCallStarted, ToolCallID: "ordinary-1", ToolName: "get_weather"},
 			aipapi.Event{Kind: aipapi.EventToolCallStarted, ToolCallID: "ordinary-1", ToolName: "get_stock"},
 		)
@@ -356,7 +360,7 @@ func TestPendingDrain_orphanAndAmbiguousBoundariesFailClosed(t *testing.T) {
 		t.Parallel()
 		p := newResponsePipeline()
 		attempt := pendingDrainAttempt(t, "incomplete answer")
-		p.gateBuf = append(p.gateBuf, aipapi.Event{
+		appendPendingGateBuffer(p, aipapi.Event{
 			Kind: aipapi.EventItem,
 			Item: &aipapi.Item{
 				Kind:       aipapi.ItemKindToolResult,
@@ -415,7 +419,7 @@ func TestPendingDrain_priorReasoningAndToolOutputDoNotSuppress(t *testing.T) {
 			t.Parallel()
 			p := newResponsePipeline()
 			attempt := pendingDrainAttempt(t, "eligible answer")
-			p.gateBuf = append(p.gateBuf, prior...)
+			appendPendingGateBuffer(p, prior...)
 			prep, err := p.preparePendingCompletion(context.Background(), pendingDrainFacts(), attempt,
 				aipapi.Event{Kind: aipapi.EventResponseFinished}, nil, false)
 			require.NoError(t, err)
@@ -449,7 +453,7 @@ func TestPendingDrain_priorMeaningfulTextSuppresses(t *testing.T) {
 		t.Parallel()
 		p := newResponsePipeline()
 		attempt := pendingDrainAttempt(t, "duplicate answer")
-		p.gateBuf = append(p.gateBuf,
+		appendPendingGateBuffer(p,
 			aipapi.Event{Kind: aipapi.EventResponseStarted},
 			aipapi.Event{Kind: aipapi.EventMessageStarted},
 			aipapi.Event{Kind: aipapi.EventTextDelta, Delta: "buffered answer"},

@@ -1,14 +1,15 @@
 package systemone
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/decodeqos"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/execerr"
+	"github.com/aiproxer/aiproxer/internal/plugins/frontends/frontendpipe"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // WireErrors renders System One error envelopes for the shared create pipeline.
@@ -19,7 +20,7 @@ func (wire WireErrors) WriteDecodeError(w http.ResponseWriter, err error) error 
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) error {
-	data, err := json.Marshal(value)
+	data, err := jsoncodec.Marshal(value)
 	if err != nil {
 		return err
 	}
@@ -34,14 +35,15 @@ func writeDetail(w http.ResponseWriter, status int, message string) error {
 }
 
 func classifyExecute(err error) execerr.Outcome {
-	if aipapi.IsDecisionReject(err) {
+	out := execerr.ClassifyExecute(err)
+	if aipapi.IsDecisionReject(out.CauseForWireClassification()) {
 		return execerr.Outcome{Kind: execerr.KindClientReject, Status: http.StatusUnprocessableEntity, Err: err}
 	}
-	return execerr.ClassifyExecute(err)
+	return out
 }
 
 func (WireErrors) WriteExecuteError(w http.ResponseWriter, outcome execerr.Outcome) error {
-	if rejection, ok := errors.AsType[*aipapi.DecisionRejectError](outcome.Err); ok {
+	if rejection, ok := errors.AsType[*aipapi.DecisionRejectError](outcome.CauseForWireClassification()); ok {
 		field := aipapi.NormalizeClientMessage(rejection.Field)
 		if field == "" {
 			field = "body"
@@ -50,6 +52,7 @@ func (WireErrors) WriteExecuteError(w http.ResponseWriter, outcome execerr.Outco
 			"loc": strings.Split(field, "."), "msg": aipapi.NormalizeClientMessage(rejection.Message), "type": "value_error",
 		}}})
 	}
+	frontendpipe.WriteLimitHeaders(w, outcome, false)
 	return writeDetail(w, outcome.Status, outcome.Message)
 }
 

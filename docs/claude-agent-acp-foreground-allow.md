@@ -1,6 +1,6 @@
 # Foreground-allow certification: blocked
 
-Issue [#1223](https://github.com/aiproxer/aiproxer-enterprise/issues/1223)
+Operator opt-in for a foreground turn while a background turn is active.
 is **not complete**. `foregroundAllowCertifiedProfile` remains empty and
 `permission_policy: allow` still rejects before runtime execution. Do not set
 the constant from the positive tool rows alone.

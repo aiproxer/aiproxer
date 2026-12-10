@@ -2,9 +2,10 @@ package providerprofiles
 
 import (
 	_ "embed"
-	"encoding/json"
 	"fmt"
 	"sync"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 //go:embed catalog.json
@@ -20,7 +21,7 @@ var (
 func EmbeddedCatalog() (*Catalog, error) {
 	embeddedCatalogOnce.Do(func() {
 		var profiles []Profile
-		if err := json.Unmarshal(embeddedCatalog, &profiles); err != nil {
+		if err := jsoncodec.Unmarshal(embeddedCatalog, &profiles); err != nil {
 			errEmbeddedCatalog = fmt.Errorf("provider profiles: decode embedded catalog: %w", err)
 			return
 		}

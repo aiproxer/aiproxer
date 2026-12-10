@@ -127,17 +127,28 @@ func sanitizeHTTPTransportError(err error) error {
 // the response body is always closed. Errors never include the response body or
 // resolved secrets.
 func doNonStreaming(ctx context.Context, hc *http.Client, endpointURL string, body []byte, apiKey string, maxBodyBytes int) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpointURL, bytes.NewReader(body))
+	req, err := newJSONRequest(ctx, endpointURL, bytes.NewReader(body), apiKey, "application/json")
+	if err != nil {
+		return nil, err
+	}
+	resp, err := hc.Do(req)
+	return readNonStreamingResponse(resp, err, maxBodyBytes)
+}
+
+func newJSONRequest(ctx context.Context, endpointURL string, body io.Reader, apiKey, accept string) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpointURL, body)
 	if err != nil {
 		return nil, fmt.Errorf("openresponsescompat: create request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Accept", accept)
 	if apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+apiKey)
 	}
+	return req, nil
+}
 
-	resp, err := hc.Do(req)
+func readNonStreamingResponse(resp *http.Response, err error, maxBodyBytes int) ([]byte, error) {
 	if err != nil {
 		safeErr := sanitizeHTTPTransportError(err)
 		if transporterr.IsRetryable(safeErr) {

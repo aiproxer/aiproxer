@@ -34,22 +34,29 @@ import (
 var errPublicationClosed = errors.New("publication closed")
 
 func (a *attemptSession) receive(ctx context.Context, committed bool) (aipapi.Event, error) {
-	if a == nil {
-		return aipapi.Event{}, io.EOF
-	}
-	inner := a.loadInner()
-	if inner == nil {
+	if a == nil || a.innerSnapshot() == nil {
 		return aipapi.Event{}, io.EOF
 	}
 	a.recvMu.Lock()
 	defer a.recvMu.Unlock()
+	// Snapshot under recvMu, where the receive loop and the provider-evidence
+	// drain serialize: the ended fact must describe the stream read here, so
+	// a stream installed by storeInner while this receive waited for the lock
+	// is the one read, and an already-ended stream is never read again.
+	slot := a.innerSnapshot()
+	if slot == nil || slot.ended.Load() {
+		return aipapi.Event{}, io.EOF
+	}
 	ev, err := safety.CallValue(safety.BoundaryBackend, "backend_recv", func() (aipapi.Event, error) {
-		return inner.Recv(ctx)
+		return slot.stream.Recv(ctx)
 	})
 	if err != nil {
 		if pe, ok := errors.AsType[*safety.PanicError](err); ok {
 			err = mapStreamPanic(pe, committed)
 		}
+	}
+	if errors.Is(err, io.EOF) {
+		slot.markEnded()
 	}
 	return ev, err
 }
@@ -66,6 +73,25 @@ func runGuarded(name string, errorsList *[]error, fn func()) {
 	}); err != nil {
 		*errorsList = append(*errorsList, err)
 	}
+}
+
+// innerStreamSlot is the owned identity of one installed backend stream:
+// the stream plus whether it already returned io.EOF. Identity is the slot
+// pointer, so streams with noncomparable dynamic types are safe and a slot
+// retained through takeInnerSlot keeps its EOF fact for detached cleanup.
+type innerStreamSlot struct {
+	stream aipapi.ManagedEventStream
+	ended  atomic.Bool
+}
+
+func (s *innerStreamSlot) markEnded() {
+	if s != nil {
+		s.ended.Store(true)
+	}
+}
+
+func (s *innerStreamSlot) hasEnded() bool {
+	return s != nil && s.ended.Load()
 }
 
 // attemptSession is the owner of one opened B-leg. Every field in this type
@@ -85,6 +111,17 @@ type attemptSession struct {
 	// proves no receive is in flight; otherwise it skips the read instead of
 	// racing the live consumer.
 	recvMu sync.Mutex
+	// innerSlot owns the current backend stream and its EOF fact. The slot
+	// pointer (never interface equality on the stream, whose dynamic type
+	// may be noncomparable) is the token: storeInner installs a fresh slot
+	// atomically with the stream swap, takeInnerSlot hands the detached
+	// slot to cleanup so an ended stream stays ended after detach, and a
+	// replacement's fresh slot is unaffected by its predecessor's EOF. The
+	// stream itself is stored unwrapped, so capability assertions on
+	// loadInner and on slot.stream keep working. Reads of the current slot
+	// are lock-free; innerMu only serializes install/detach and lazy
+	// adoption of a directly assigned inner.
+	innerSlot atomic.Pointer[innerStreamSlot]
 
 	usageMu      sync.Mutex
 	billingMu    sync.Mutex
@@ -148,6 +185,7 @@ type attemptSession struct {
 	authority         authorityLifecycle
 	terminal          *streamTerminal
 	aScope            *leglifecycle.ALeg
+	launchPermit      atomic.Pointer[leglifecycle.LaunchPermit]
 	releaseKind       usagelimit.ReleaseKind
 	defaultCommand    sdkterminal.Command
 	defaultLegOutcome usageevidence.LegOutcome
@@ -195,6 +233,9 @@ type attemptSession struct {
 	// through to ordinary client tool execution.
 	controlReleased bool
 
+	// The small immutable binding survives provider teardown for private delivery.
+	// It retains no argument buffers or independent lifecycle owner.
+	toolValidation        *toolValidationState
 	toolFinal             *toolCallAssembler
 	promptCacheSource     promptcache.ObservationSource
 	promptCacheController promptcache.Controller
@@ -251,7 +292,7 @@ type attemptSession struct {
 
 	billingEnabled         func() bool
 	operatorRateRef        func(context.Context, routing.Primary) usageevidence.VersionRef
-	billingWorkload        func(context.Context, string) usageevidence.WorkloadIdentity
+	billingWorkload        func(context.Context) usageevidence.WorkloadIdentity
 	observeBillingLeg      func(context.Context, usageevidence.CallLegUsageRecord)
 	appendBillingLeg       func(context.Context, usageevidence.BillingCallID, usageevidence.CallLegUsageRecord)
 	appendBillingLegStrict func(context.Context, usageevidence.BillingCallID, usageevidence.CallLegUsageRecord) error
@@ -311,6 +352,18 @@ func (a *attemptSession) accountingSnapshot() attemptAccountingSnapshot {
 	a.accountingMu.Lock()
 	defer a.accountingMu.Unlock()
 	return a.accounting.snapshot()
+}
+
+func (a *attemptSession) accountingSnapshotForFinishRecord(at time.Time) attemptAccountingSnapshot {
+	a.accountingMu.Lock()
+	defer a.accountingMu.Unlock()
+	tracker := a.accounting
+	// The recorder runs before permission to release. Project its staged
+	// finish without advancing the live client-delivery tracker.
+	if a.toolValidation != nil && tracker.proxyCompletedAt.IsZero() {
+		tracker.observeClientEvent(at, aipapi.Event{Kind: aipapi.EventResponseFinished})
+	}
+	return tracker.snapshot()
 }
 
 func (a *attemptSession) observeAccountingBackendEvent(at time.Time, ev aipapi.Event) {
@@ -654,7 +707,7 @@ type attemptSessionInput struct {
 
 	billingEnabled    func() bool
 	operatorRateRef   func(context.Context, routing.Primary) usageevidence.VersionRef
-	billingWorkload   func(context.Context, string) usageevidence.WorkloadIdentity
+	billingWorkload   func(context.Context) usageevidence.WorkloadIdentity
 	observeBillingLeg func(context.Context, usageevidence.CallLegUsageRecord)
 	appendBillingLeg  func(context.Context, usageevidence.BillingCallID, usageevidence.CallLegUsageRecord)
 	finalizeBilling   func(context.Context, execbackend.BillingFinalizationInput) (aipapi.Event, error)
@@ -668,8 +721,13 @@ func withBillingStoreIDOnAttempt(input attemptSessionInput, storeID string) atte
 }
 
 func newAttemptSession(in attemptSessionInput) *attemptSession {
-	return &attemptSession{
-		inner: in.inner, streamDisposed: in.streamDisposed, bleg: in.bleg, cand: in.cand, authority: in.authority,
+	var validation *toolValidationState
+	if in.toolFinal != nil {
+		validation = in.toolFinal.validation
+	}
+	sess := &attemptSession{
+		toolValidation: validation,
+		inner:          in.inner, streamDisposed: in.streamDisposed, bleg: in.bleg, cand: in.cand, authority: in.authority,
 		forceClose: make(chan struct{}),
 		terminal:   newStreamTerminal(sdkterminal.ScopeAttempt), aScope: in.aScope,
 		releaseKind: usagelimit.ReleaseKindSwallowed, defaultCommand: sdkterminal.CommandBackendOpenFailure, defaultLegOutcome: usageevidence.LegOutcomeFailed,
@@ -686,6 +744,10 @@ func newAttemptSession(in attemptSessionInput) *attemptSession {
 		observeBillingLeg: in.observeBillingLeg, appendBillingLeg: in.appendBillingLeg, finalizeBilling: in.finalizeBilling, finalizeBillingV2: in.finalizeBillingV2,
 		observationSink: in.observationSink,
 	}
+	if in.inner != nil {
+		sess.innerSlot.Store(&innerStreamSlot{stream: in.inner})
+	}
+	return sess
 }
 
 func (a *attemptSession) recordCancellation(obs CancellationObservation) {
@@ -730,6 +792,36 @@ func (a *attemptSession) loadInner() aipapi.ManagedEventStream {
 	return a.inner
 }
 
+// innerSnapshot returns the slot owning the current inner stream, or nil
+// when no stream is installed. The common path is a lock-free atomic load;
+// the mutex path only adopts a stream installed by direct field assignment
+// (struct literals that bypass storeInner) so its slot exists thereafter.
+func (a *attemptSession) innerSnapshot() *innerStreamSlot {
+	if a == nil {
+		return nil
+	}
+	if slot := a.innerSlot.Load(); slot != nil {
+		return slot
+	}
+	a.innerMu.Lock()
+	defer a.innerMu.Unlock()
+	return a.currentInnerSlotLocked()
+}
+
+// currentInnerSlotLocked returns the current slot, creating it for a
+// directly assigned inner when absent. Caller must hold innerMu.
+func (a *attemptSession) currentInnerSlotLocked() *innerStreamSlot {
+	if slot := a.innerSlot.Load(); slot != nil {
+		return slot
+	}
+	if a.inner == nil {
+		return nil
+	}
+	slot := &innerStreamSlot{stream: a.inner}
+	a.innerSlot.Store(slot)
+	return slot
+}
+
 // hasHostOnlyEconomicEvidenceSource keeps lifecycle-sensitive stream access
 // inside the attempt owner while exposing only the neutral authority query
 // needed by response preparation.
@@ -746,6 +838,11 @@ func (a *attemptSession) storeInner(stream aipapi.ManagedEventStream) {
 	}
 	a.innerMu.Lock()
 	a.inner = stream
+	if stream == nil {
+		a.innerSlot.Store(nil)
+	} else {
+		a.innerSlot.Store(&innerStreamSlot{stream: stream})
+	}
 	a.innerMu.Unlock()
 }
 
@@ -757,14 +854,25 @@ func (a *attemptSession) installBridgeStream(bridge aipapi.ManagedEventStream) {
 }
 
 func (a *attemptSession) takeInner() aipapi.ManagedEventStream {
+	inner, _ := a.takeInnerSlot()
+	return inner
+}
+
+// takeInnerSlot detaches the current stream and returns its slot with it:
+// cleanup that already holds the detached stream consults the same slot,
+// so an EOF observed before detach still ends the detached stream instead
+// of being cleared by the detach.
+func (a *attemptSession) takeInnerSlot() (aipapi.ManagedEventStream, *innerStreamSlot) {
 	if a == nil {
-		return nil
+		return nil, nil
 	}
 	a.innerMu.Lock()
 	defer a.innerMu.Unlock()
+	slot := a.currentInnerSlotLocked()
 	inner := a.inner
 	a.inner = nil
-	return inner
+	a.innerSlot.Store(nil)
+	return inner, slot
 }
 
 func (a *attemptSession) hasInner() bool {
@@ -793,9 +901,9 @@ func (a *attemptSession) drainCallerGoneInner(ctx context.Context) {
 			return
 		}
 	}
-	if inner := a.loadInner(); inner != nil {
+	if slot := a.innerSnapshot(); slot != nil {
 		err := safety.Call(safety.BoundaryWorker, "caller_gone_evidence_read", func() error {
-			return a.drainProviderEvidence(ctx, inner)
+			return a.drainProviderEvidence(ctx, slot)
 		})
 		if err != nil {
 			a.innerMu.Lock()
@@ -815,11 +923,11 @@ func (a *attemptSession) readCallerGoneInner(ctx context.Context, deadline time.
 		return false, 0, nil
 	}
 	defer a.recvMu.Unlock()
-	inner := a.loadInner()
-	if inner == nil {
+	slot := a.innerSnapshot()
+	if slot == nil {
 		return false, 0, nil
 	}
-	captured, err := a.drainProviderEvidenceLocked(ctx, deadline, inner)
+	captured, err := a.drainProviderEvidenceLocked(ctx, deadline, slot)
 	return true, captured, err
 }
 
@@ -827,7 +935,7 @@ type attemptLifecycleHandle struct {
 	session *attemptSession
 }
 
-func (a *attemptSession) terminalizeForCancel(ctx context.Context, cause aipapi.CancelCause, cmd sdkterminal.Command, relKind usagelimit.ReleaseKind, legOutcome usageevidence.LegOutcome) attemptTerminalResult {
+func (a *attemptSession) terminalizeForCancel(ctx context.Context, cause aipapi.CancelCause, cmd sdkterminal.Command, relKind usagelimit.ReleaseKind, legOutcome usageevidence.LegOutcome, usage aipapi.Event) attemptTerminalResult {
 	if a == nil {
 		return attemptTerminalResult{Cancellation: aipapi.CancelResult{Mode: aipapi.CancelModeNone}}
 	}
@@ -861,10 +969,23 @@ func (a *attemptSession) terminalizeForCancel(ctx context.Context, cause aipapi.
 	if detail == "" {
 		detail = string(cause.Kind)
 	}
+	var primary []aipapi.Event
+	if source, ok := a.loadInner().(prefetchedUsageEvidenceSource); ok {
+		primary = source.prefetchedUsageEvidence()
+	}
 	return a.TerminalizeAttempt(ctx, intent, attemptEvidence{
-		Command:       cmd,
-		ReleaseKind:   relKind,
-		CancelCause:   &cause,
+		Command:     cmd,
+		ReleaseKind: relKind,
+		CancelCause: &cause,
+		Usage:       usage,
+		AuthorityPrepare: func(context.Context) (aipapi.Event, aipapi.Event, bool, error) {
+			// Cleanup has captured available raw sources before this derivation.
+			// Never replace them with a nonempty but partially replayed total.
+			if captured := a.aggregatedUsageEvidence(primary...); captured.Kind != "" {
+				usage = captured
+			}
+			return aipapi.Event{}, usage, true, nil
+		},
 		LegOutcome:    legOutcome,
 		ObsOutcome:    response.OutcomeCancelled,
 		RecordOutcome: aipapi.AttemptCancelled,
@@ -877,7 +998,7 @@ func (a *attemptSession) terminalizeForCancel(ctx context.Context, cause aipapi.
 }
 
 func (a *attemptSession) cancelViaLifecycle(ctx context.Context, cause aipapi.CancelCause) aipapi.CancelResult {
-	return a.terminalizeForCancel(ctx, cause, a.defaultCommand, a.releaseKind, a.defaultLegOutcome).Cancellation
+	return a.terminalizeForCancel(ctx, cause, a.defaultCommand, a.releaseKind, a.defaultLegOutcome, aipapi.Event{}).Cancellation
 }
 
 func (a *attemptSession) terminalizeForClose(cmd sdkterminal.Command, relKind usagelimit.ReleaseKind, legOutcome usageevidence.LegOutcome) error {
@@ -1048,11 +1169,21 @@ func (s *attemptSlot) swapIfOpen(ready *readyAttempt) (old *attemptSession, publ
 	if s.publicationClosed {
 		return s.current, false
 	}
-	next, err := ready.Consume()
+	if current := s.current; current != nil && errors.Is(current.launchPermit.Load().Err(), leglifecycle.ErrOperatorTerminated) {
+		return current, false
+	}
+	next, err := ready.Consume(s.current)
 	if err != nil {
 		return s.current, false
 	}
 	old, s.current = s.current, next
+	if next.launchPermit.Load() == nil {
+		if old != nil && old.aScope == next.aScope {
+			next.aScope.MarkBridged(next.bleg.BLegID, old.bleg.BLegID)
+		} else {
+			next.aScope.MarkBridged(next.bleg.BLegID)
+		}
+	}
 	return old, true
 }
 
@@ -1326,7 +1457,23 @@ func (r *readyAttempt) IsConsumed() bool {
 	return r.state == readyStateConsumed || r.state == readyStateDisposed
 }
 
-func (r *readyAttempt) Consume() (*attemptSession, error) {
+func (r *readyAttempt) launchError() error {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	sess := r.boundSess
+	if sess == nil {
+		sess = r.session
+	}
+	if sess == nil {
+		return nil
+	}
+	return sess.launchPermit.Load().Err()
+}
+
+func (r *readyAttempt) Consume(previous ...*attemptSession) (*attemptSession, error) {
 	if r == nil {
 		return nil, errors.New("runtime: nil readyAttempt")
 	}
@@ -1347,8 +1494,20 @@ func (r *readyAttempt) Consume() (*attemptSession, error) {
 		r.mu.Unlock()
 		return nil, fmt.Errorf("runtime: readyAttempt not prepared (state=%v)", r.state)
 	}
-	r.state = readyStateConsumed
 	sess := r.session
+	var prior *leglifecycle.LaunchPermit
+	if len(previous) > 0 && previous[0] != nil && sess != nil && previous[0].aScope == sess.aScope {
+		prior = previous[0].launchPermit.Load()
+	}
+	if sess != nil && !sess.launchPermit.Load().TryMarkBridged(prior) {
+		err := sess.launchPermit.Load().Err()
+		if err == nil {
+			err = errPublicationClosed
+		}
+		r.mu.Unlock()
+		return nil, err
+	}
+	r.state = readyStateConsumed
 	r.session = nil
 	r.pending = pendingSelectionEffects{}
 	if sess != nil {
@@ -1465,7 +1624,7 @@ func (r *readyAttempt) cancelViaLifecycle(ctx context.Context, cause aipapi.Canc
 		sess := r.boundSess
 		r.mu.Unlock()
 		if sess != nil {
-			return sess.cancelViaLifecycle(ctx, cause)
+			return r.terminalizeSessionForCancel(ctx, sess, cause, "", "", "").Cancellation
 		}
 		return aipapi.CancelResult{Mode: aipapi.CancelModeNone}
 	}
@@ -1542,7 +1701,10 @@ func (r *readyAttempt) terminalizeSessionForCancel(
 	relKind usagelimit.ReleaseKind,
 	legOutcome usageevidence.LegOutcome,
 ) attemptTerminalResult {
-	return sess.terminalizeForCancel(ctx, cause, cmd, relKind, legOutcome)
+	r.mu.Lock()
+	usage := r.observedUsage
+	r.mu.Unlock()
+	return sess.terminalizeForCancel(ctx, cause, cmd, relKind, legOutcome, usage)
 }
 
 func (r *readyAttempt) closeViaLifecycle() error {
@@ -1951,7 +2113,7 @@ func (a *attemptSession) cleanupAttemptStream(ctx context.Context, intent attemp
 	evidenceErr = joinAttemptCleanupError(evidenceErr, a.callerGoneDrainErr)
 	a.innerMu.Unlock()
 
-	inner := a.takeInner()
+	inner, slot := a.takeInnerSlot()
 	result := aipapi.CancelResult{Mode: aipapi.CancelModeNone}
 	if inner == nil || a.streamDisposed {
 		if requested {
@@ -1974,7 +2136,7 @@ func (a *attemptSession) cleanupAttemptStream(ctx context.Context, intent attemp
 		}
 		result, closeErr = leglifecycle.BoundedCancelAndClose(ctx, defaultAuthorityCleanupTimeout,
 			func(cancelCtx context.Context) aipapi.CancelResult {
-				return a.cancelAttemptStream(cancelCtx, cmd, cause, inner)
+				return a.cancelAttemptStream(cancelCtx, cmd, cause, slot)
 			}, closeInner, a.forceClose)
 		telemetryErr = a.observeAttemptCancellation(ctx, evidence, cause, result, inner, requested)
 		evidenceErr = joinAttemptCleanupError(evidenceErr, a.drainStreamUsageEvidence(inner))
@@ -2007,6 +2169,10 @@ func (a *attemptSession) cleanupAttemptStream(ctx context.Context, intent attemp
 		terminalErr = joinAttemptCleanupError(terminalErr, fmt.Errorf("runtime: failed to close inner stream: %w", closeErr))
 	}
 	return result, terminalErr
+}
+
+func (a *attemptSession) bindLaunchPermit(permit *leglifecycle.LaunchPermit) {
+	a.launchPermit.Store(permit)
 }
 
 func (a *attemptSession) TerminalizeAttempt(ctx context.Context, intent attemptTerminalIntent, evidence attemptEvidence) (result attemptTerminalResult) {
@@ -2055,7 +2221,7 @@ func (a *attemptSession) TerminalizeAttempt(ctx context.Context, intent attemptT
 		}()
 
 		contextsCanceled := errors.Is(evidence.Err, context.Canceled) || errors.Is(cctx.Err(), context.Canceled) || errors.Is(ctx.Err(), context.Canceled)
-		isCancel, cause := deriveAttemptCancellation(intent, evidence, a.pendingCancelCause.Load(), contextsCanceled)
+		isCancel, cause := a.deriveCancellation(intent, evidence, contextsCanceled)
 		var cleanupErr error
 		cancelRes, cleanupErr = a.cleanupAttemptStream(cctx, intent, cmd, evidence, cause, isCancel)
 		var errorsList []error
@@ -2122,7 +2288,7 @@ func (a *attemptSession) TerminalizeAttempt(ctx context.Context, intent attemptT
 				})
 			}
 			runGuarded("finalStreamObs.Finish", &errorsList, func() {
-				a.finalStreamObs.Finish(cctx, obsOutcome)
+				a.finalStreamObs.FinishAtTerminal(cctx, obsOutcome, intent == IntentSuccess && len(errorsList) == 0)
 			})
 		}
 
@@ -2194,11 +2360,7 @@ func (a *attemptSession) TerminalizeAttempt(ctx context.Context, intent attemptT
 		}
 
 		// 7. Release/end B-leg lifecycle (ReleaseBLeg / ALeg scope).
-		if a.aScope != nil && a.bleg.BLegID != "" {
-			runGuarded("ReleaseBLeg", &errorsList, func() {
-				a.aScope.ReleaseBLeg(a.bleg.BLegID)
-			})
-		}
+		runGuarded("ReleaseBLeg", &errorsList, a.launchPermit.Load().Release)
 
 		// 8. Append billing leg evidence exactly once.
 		if a.claimBillingLegRecord() {
@@ -2308,7 +2470,7 @@ func (a *attemptSession) TerminalizeAttempt(ctx context.Context, intent attemptT
 				}
 				var workload usageevidence.WorkloadIdentity
 				if a.billingWorkload != nil {
-					workload = a.billingWorkload(cctx, aLegID)
+					workload = a.billingWorkload(cctx)
 				}
 				legRecord := billingLegRecord(billingLegDraft{
 					callID:                    callID,

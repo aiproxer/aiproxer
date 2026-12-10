@@ -64,6 +64,9 @@ func ResultCategories() []ResultCategory {
 }
 
 // Result is the bounded, secret-safe terminal outcome of one attempt.
+// A published result with reason process_policy denotes an accepted process-only
+// attachment commit; active and previous generation IDs remain equal. A no-op
+// from a process-policy API command does not validate the fixed file.
 // It never carries raw YAML, private digests, credentials, paths, or configuration values.
 type Result struct {
 	Category           ResultCategory
@@ -83,7 +86,7 @@ type HistoryEntry struct {
 	Stage               string
 	Category            ResultCategory
 	ActiveGeneration    int64
-	CandidateGeneration int64
+	CandidateGeneration int64 // zero for outcomes without a new generation
 	DurationMs          int64
 	RestartFieldCount   int
 	ReasonCategory      string
@@ -100,8 +103,8 @@ type Status struct {
 	CurrentAttempt      *Result // non-nil while Busy
 	LastResult          Result
 	LastSuccess         Result
-	LastFailure         Result // most recent failed or no-op attempt
-	SourceIntegrity     string // bounded posture category (ok|failed|unknown)
+	LastFailure         Result // latest failure or validated file no-op; policy API success does not clear it
+	SourceIntegrity     string // fixed-file posture (ok|failed|unknown); policy API success cannot restore it
 	RetainedGenerations int
 	RetentionPressure   bool
 	ControlDegraded     bool // reload-control posture; independent of data-plane readiness

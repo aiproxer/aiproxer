@@ -110,7 +110,7 @@ func TestPhase5_ParallelRoundReducer_StableFailureMergeOrder(t *testing.T) {
 	outcome1 := parallelArmOutcome{
 		cand:      cand1,
 		rejected:  true,
-		rejection: candidateRejection{kind: rejectAdmission, detail: aipapi.CandidateAdmissionResult{Kind: aipapi.NegotiationReject, Capability: aipapi.NegotiationResult{Kind: aipapi.NegotiationReject, Missing: []aipapi.Capability{aipapi.CapabilityVision}}}},
+		rejection: candidateRejection{kind: rejectAdmission, admission: aipapi.CandidateAdmissionResult{Kind: aipapi.NegotiationReject, Capability: aipapi.NegotiationResult{Kind: aipapi.NegotiationReject, Missing: []aipapi.Capability{aipapi.CapabilityVision}}}},
 		arrival:   2,
 		delta:     parallelFailureDeltaFromHistory(candidateFailureHistory{CapabilityReject: aipapi.NegotiationResult{Kind: aipapi.NegotiationReject, Missing: []aipapi.Capability{aipapi.CapabilityVision}}}),
 	}
@@ -261,14 +261,14 @@ func TestPhase5_ParallelRoundReducer_FatalError_NoWinner_AbortsRound(t *testing.
 		},
 	}
 
-	// Arm A failed with non-fatal stream error, Arm B produced fatal ErrTTFTTimeout.
-	outcomeA := parallelArmOutcome{cand: candA, failErr: errors.New("stream err a"), arrival: 1}
-	outcomeB := parallelArmOutcome{cand: candB, failErr: aipapi.ErrTTFTTimeout, arrival: 2}
-
-	reducer := newParallelRoundReducer(ex, req, entries, candidates, nil)
-	_, err := reducer.Reduce(context.Background(), []parallelArmOutcome{outcomeA, outcomeB})
-	if err == nil || !errors.Is(err, aipapi.ErrTTFTTimeout) {
-		t.Fatalf("expected fatal TTFT error when no winner exists, got %v", err)
+	for _, cause := range []error{aipapi.ErrTTFTTimeout, aipapi.ErrPolicyDenied} {
+		outcomeA := parallelArmOutcome{cand: candA, failErr: errors.New("stream err a"), arrival: 1}
+		outcomeB := parallelArmOutcome{cand: candB, failErr: cause, arrival: 2}
+		reducer := newParallelRoundReducer(ex, req, entries, candidates, nil)
+		_, err := reducer.Reduce(t.Context(), []parallelArmOutcome{outcomeA, outcomeB})
+		if !errors.Is(err, cause) {
+			t.Fatalf("expected %v when no winner exists, got %v", cause, err)
+		}
 	}
 }
 

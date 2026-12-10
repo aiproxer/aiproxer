@@ -66,7 +66,7 @@ func TestTask51BillingClosureAppendFailurePreservesDiagnosticLevels(t *testing.T
 			term := newTurnTerminal()
 			term.log = logger
 			term.now = func() time.Time { return time.Unix(2, 0).UTC() }
-			term.billingWorkload = func(context.Context, string) usageevidence.WorkloadIdentity { return usageevidence.WorkloadIdentity{} }
+			term.billingWorkload = func(context.Context) usageevidence.WorkloadIdentity { return usageevidence.WorkloadIdentity{} }
 			term.appendBillingCall = func(context.Context, usageevidence.CallUsageRecord) error { return tc.err }
 			logExecutor := &Executor{}
 			logExecutor.Log = logger

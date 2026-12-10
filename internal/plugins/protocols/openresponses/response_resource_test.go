@@ -240,14 +240,10 @@ func TestResponseResource_ToolCallArgumentsWireString(t *testing.T) {
 	}
 	trajectory := []aipapi.Item{
 		{
-			ID:     "fc_1",
-			Kind:   aipapi.ItemKindToolCall,
-			Status: aipapi.ItemStatusCompleted,
-			ToolCall: &aipapi.ToolCallItem{
-				CallID:    "call_1",
-				Name:      "get_weather",
-				Arguments: []byte(`{"location":"San Francisco, CA"}`),
-			},
+			ID:       "fc_1",
+			Kind:     aipapi.ItemKindToolCall,
+			Status:   aipapi.ItemStatusCompleted,
+			ToolCall: toolCallFixture("call_1", "get_weather", []byte(`{"location":"San Francisco, CA"}`)),
 		},
 	}
 	wireRes, _, err := BuildResponseResource(env, trajectory, UsageStats{}, aipapi.GenerationOptions{}, nil)
@@ -287,14 +283,10 @@ func TestResponseResource_TrajectoryOrdering(t *testing.T) {
 			},
 		},
 		{
-			ID:     "call_1",
-			Kind:   aipapi.ItemKindToolCall,
-			Status: aipapi.ItemStatusCompleted,
-			ToolCall: &aipapi.ToolCallItem{
-				CallID:    "call_1",
-				Name:      "search",
-				Arguments: []byte(`{"q":"test"}`),
-			},
+			ID:       "call_1",
+			Kind:     aipapi.ItemKindToolCall,
+			Status:   aipapi.ItemStatusCompleted,
+			ToolCall: toolCallFixture("call_1", "search", []byte(`{"q":"test"}`)),
 		},
 	}
 

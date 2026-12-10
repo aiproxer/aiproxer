@@ -2,11 +2,11 @@ package schemainfer
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"io"
 
 	"github.com/aiproxer/aiproxer/internal/plugins/features/pathvirtualization"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // This file reads the conservative subset of a declared JSON Schema that the
@@ -175,7 +175,7 @@ func readSchemaNode(data []byte, depth int) (declaredSchema, error) {
 // `depth` is the declared nesting level of the node being folded. It gates the two
 // nesting keywords only; every other keyword is answered from this node's own
 // declared members, so it is read at every level inside the window.
-func (s *declaredSchema) applyKeyword(name string, value json.RawMessage, depth int) {
+func (s *declaredSchema) applyKeyword(name string, value jsoncodec.RawMessage, depth int) {
 	switch name {
 	case "type":
 		// `type` is the one handler that can itself report ambiguity (a union of
@@ -256,7 +256,7 @@ func (s *declaredSchema) isStringArrayLeaf() bool {
 // the schema declared it.
 type objectMember struct {
 	name  string
-	value json.RawMessage
+	value jsoncodec.RawMessage
 }
 
 // decodeObjectMembers reads one JSON object into its members.
@@ -273,12 +273,12 @@ type objectMember struct {
 // checked explicitly. Without that a half-written object would decode into a
 // partial member list, and a schema could hide structure past its own end.
 func decodeObjectMembers(data []byte) (members []objectMember, duplicate bool, err error) {
-	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder := jsoncodec.NewDecoder(bytes.NewReader(data))
 	head, err := decoder.Token()
 	if err != nil {
 		return nil, false, err
 	}
-	if head != json.Delim('{') {
+	if head != jsoncodec.Delim('{') {
 		return nil, false, errNotObject
 	}
 	seen := make(map[string]struct{}, 8)
@@ -294,7 +294,7 @@ func decodeObjectMembers(data []byte) (members []objectMember, duplicate bool, e
 			// decoder invariant this step does not own.
 			return nil, false, errNotObject
 		}
-		var value json.RawMessage
+		var value jsoncodec.RawMessage
 		if decodeErr := decoder.Decode(&value); decodeErr != nil {
 			return nil, false, decodeErr
 		}
@@ -312,7 +312,7 @@ func decodeObjectMembers(data []byte) (members []objectMember, duplicate bool, e
 		// A truncated object ends here, not at a closing brace.
 		return nil, false, closeErr
 	}
-	if closing != json.Delim('}') {
+	if closing != jsoncodec.Delim('}') {
 		// Unreachable while the decoder is positioned on the end of an object, which
 		// is what made the loop above stop. Kept so a decoder change surfaces as a
 		// bounded reason rather than a misread member list.
@@ -328,9 +328,9 @@ func decodeObjectMembers(data []byte) (members []objectMember, duplicate bool, e
 
 // decodeTypeName reads a declared `type`. A non-string declaration, including a
 // union of kinds, is ambiguous: the step never picks one member of a union.
-func decodeTypeName(value json.RawMessage) (string, bool) {
+func decodeTypeName(value jsoncodec.RawMessage) (string, bool) {
 	var decoded any
-	if err := json.Unmarshal(value, &decoded); err != nil {
+	if err := jsoncodec.Unmarshal(value, &decoded); err != nil {
 		// The value arrived from a streaming decode, so it is already one valid JSON
 		// value. A failure here is a decoder invariant, and it is treated as ambiguous
 		// rather than as a readable kind.
@@ -346,9 +346,9 @@ func decodeTypeName(value json.RawMessage) (string, bool) {
 // decodeString reads a declared string value, returning the empty string for a
 // value that is not one. An unreadable description only ever removes a suppression
 // signal, so it can never create an inference.
-func decodeString(value json.RawMessage) string {
+func decodeString(value jsoncodec.RawMessage) string {
 	var decoded any
-	if err := json.Unmarshal(value, &decoded); err != nil {
+	if err := jsoncodec.Unmarshal(value, &decoded); err != nil {
 		// Unreachable for the same reason as in decodeTypeName.
 		return ""
 	}
@@ -366,7 +366,7 @@ func decodeString(value json.RawMessage) string {
 // declared surface stays provable. A `properties` map holding one name twice is
 // recorded as a duplicate so the tool is refused instead of resolved by picking one
 // of the two declarations.
-func decodeProperties(value json.RawMessage, childDepth int, alreadyAmbiguous, alreadyDuplicate bool) (map[string]declaredSchema, bool, bool) {
+func decodeProperties(value jsoncodec.RawMessage, childDepth int, alreadyAmbiguous, alreadyDuplicate bool) (map[string]declaredSchema, bool, bool) {
 	members, duplicate, err := decodeObjectMembers(value)
 	if err != nil {
 		return nil, true, alreadyDuplicate
@@ -399,7 +399,7 @@ func decodeProperties(value json.RawMessage, childDepth int, alreadyAmbiguous, a
 //
 // An item schema that is not a schema object leaves the element kind unproven,
 // which makes the array a non-candidate without invalidating the rest of the tool.
-func decodeItems(value json.RawMessage, depth int, ambiguous *bool) *declaredSchema {
+func decodeItems(value jsoncodec.RawMessage, depth int, ambiguous *bool) *declaredSchema {
 	items, err := readSchemaNode(value, depth)
 	if err != nil {
 		if !errors.Is(err, errNotObject) {
@@ -434,7 +434,7 @@ func decodeItems(value json.RawMessage, depth int, ambiguous *bool) *declaredSch
 // This package deliberately does not use internal/core/jsonpresence: a feature
 // plugin must not depend on internal/core, and the raw-message length already is
 // the presence question here.
-func readRootSchema(parameters json.RawMessage) (declaredSchema, Outcome) {
+func readRootSchema(parameters jsoncodec.RawMessage) (declaredSchema, Outcome) {
 	if len(bytes.TrimSpace(parameters)) == 0 {
 		return declaredSchema{}, OutcomeSchemaAbsent
 	}

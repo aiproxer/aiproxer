@@ -3,7 +3,6 @@ package metering
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"slices"
 	"strconv"
 	"strings"
@@ -12,6 +11,7 @@ import (
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	aipsdkmetering "github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // ProviderEvidenceBinder is implemented by an in-process provider stream that
@@ -687,7 +687,7 @@ func providerAuthority(authority aipapi.UsageAuthority) string {
 }
 
 func draftFingerprint(draft ProviderEvidenceDraft) (string, error) {
-	data, err := json.Marshal(struct {
+	data, err := jsoncodec.Marshal(struct {
 		Key                string
 		Stream             string
 		Origin             string

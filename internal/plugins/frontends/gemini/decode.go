@@ -1,7 +1,6 @@
 package gemini
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -15,12 +14,10 @@ import (
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/sessionwire"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
-const (
-	extModelJSONKey                = "gemini.model"
-	syntheticToolIDPrefixExtension = "aip.internal.gemini.synthetic_tool_id_prefix.v1"
-)
+const extModelJSONKey = "gemini.model"
 
 // DecodeOptions configures decoding of a generateContent request body.
 type DecodeOptions struct {
@@ -33,6 +30,9 @@ type DecodeOptions struct {
 	Headers http.Header
 	// HTTPHeaders carries configured header aliases; zero value uses defaults.
 	HTTPHeaders aipsdk.HTTPHeaders
+	// syntaxValidated marks body as the unchanged bytes of a completed ingress
+	// scan, so decode can skip validating them again.
+	syntaxValidated bool
 }
 
 // DecodedGenerate is the result of decoding a generateContent JSON body.
@@ -43,16 +43,16 @@ type DecodedGenerate struct {
 }
 
 type wireGenerate struct {
-	Contents          []json.RawMessage `json:"contents"`
-	SystemInstruction json.RawMessage   `json:"systemInstruction"`
-	GenerationConfig  json.RawMessage   `json:"generationConfig"`
-	Tools             json.RawMessage   `json:"tools"`
-	ToolConfig        json.RawMessage   `json:"toolConfig"`
+	Contents          []jsoncodec.RawMessage `json:"contents"`
+	SystemInstruction jsoncodec.RawMessage   `json:"systemInstruction"`
+	GenerationConfig  jsoncodec.RawMessage   `json:"generationConfig"`
+	Tools             jsoncodec.RawMessage   `json:"tools"`
+	ToolConfig        jsoncodec.RawMessage   `json:"toolConfig"`
 }
 
 type wireContent struct {
-	Role  string            `json:"role"`
-	Parts []json.RawMessage `json:"parts"`
+	Role  string                 `json:"role"`
+	Parts []jsoncodec.RawMessage `json:"parts"`
 }
 
 type wireBlob struct {
@@ -73,7 +73,11 @@ func DecodeGenerateContentRequest(body []byte, opts DecodeOptions) (*DecodedGene
 	}
 
 	var w wireGenerate
-	if err := json.Unmarshal(body, &w); err != nil {
+	unmarshal := jsoncodec.Unmarshal
+	if opts.syntaxValidated {
+		unmarshal = jsoncodec.UnmarshalValidated
+	}
+	if err := unmarshal(body, &w); err != nil {
 		return nil, fmt.Errorf("gemini: invalid json: %w", err)
 	}
 	if len(w.Contents) == 0 {
@@ -108,19 +112,33 @@ func DecodeGenerateContentRequest(body []byte, opts DecodeOptions) (*DecodedGene
 		return nil, fmt.Errorf("gemini: tool config: %w", err)
 	}
 
-	modelRaw, err := json.Marshal(model)
+	modelRaw, err := jsoncodec.Marshal(model)
 	if err != nil {
 		return nil, fmt.Errorf("gemini: marshal model extension: %w", err)
 	}
-	ext := map[string]json.RawMessage{
-		extModelJSONKey:                modelRaw,
-		syntheticToolIDPrefixExtension: json.RawMessage(strconv.Quote(idPrefix)),
+	ext := map[string]jsoncodec.RawMessage{
+		extModelJSONKey: modelRaw,
+		aipapi.GeminiSyntheticToolIDPrefixExtension: jsoncodec.RawMessage(strconv.Quote(idPrefix)),
 	}
+
+	// Convert once at decode through candidate adaptation so split items
+	// retain their original message envelopes (grouping, role, name) for
+	// identity/anchor consumers. The strict public projector folds
+	// Instructions into its items, so convert the messages alone and
+	// retain Instructions on the call exactly as decoded, avoiding a
+	// duplicated instruction.
+	orderedTarget := aipapi.DefaultLegacyProjectionTarget(
+		aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems), aipapi.ReasoningReplaySupport{})
+	adapted, err := aipapi.AdaptCallForCandidate(aipapi.Call{Messages: msgs}, orderedTarget)
+	if err != nil {
+		return nil, fmt.Errorf("gemini: contents: %w", err)
+	}
+	items := adapted.Items
 
 	call := &aipapi.Call{
 		Route:        aipapi.RouteIntent{Selector: sel},
 		Instructions: instructions,
-		Messages:     msgs,
+		Items:        items,
 		Tools:        tools,
 		ToolChoice:   toolChoice,
 		Options:      genOpts,
@@ -140,12 +158,12 @@ func DecodeGenerateContentRequest(body []byte, opts DecodeOptions) (*DecodedGene
 	return &DecodedGenerate{Call: call, Stream: opts.Stream, Model: model}, nil
 }
 
-func parseSystemInstruction(raw json.RawMessage) ([]aipapi.Message, error) {
+func parseSystemInstruction(raw jsoncodec.RawMessage) ([]aipapi.Message, error) {
 	if jsonpresence.IsAbsentOrJSONNull(raw) {
 		return nil, nil
 	}
 	var wc wireContent
-	if err := json.Unmarshal(raw, &wc); err != nil {
+	if err := jsoncodec.UnmarshalValidated(raw, &wc); err != nil {
 		return nil, fmt.Errorf("gemini: systemInstruction: %w", err)
 	}
 	if len(wc.Parts) == 0 {
@@ -163,11 +181,11 @@ func parseSystemInstruction(raw json.RawMessage) ([]aipapi.Message, error) {
 	return instructions, err
 }
 
-func parseContents(items []json.RawMessage) ([]aipapi.Message, error) {
+func parseContents(items []jsoncodec.RawMessage) ([]aipapi.Message, error) {
 	out := make([]aipapi.Message, 0, len(items))
 	for i, raw := range items {
 		var wc wireContent
-		if err := json.Unmarshal(raw, &wc); err != nil {
+		if err := jsoncodec.UnmarshalValidated(raw, &wc); err != nil {
 			return nil, fmt.Errorf("gemini: contents[%d]: %w", i, err)
 		}
 		role, err := mapGeminiRole(wc.Role)
@@ -308,7 +326,7 @@ func mapGeminiRole(r string) (aipapi.Role, error) {
 	}
 }
 
-func parseParts(raw []json.RawMessage) ([]aipapi.Part, error) {
+func parseParts(raw []jsoncodec.RawMessage) ([]aipapi.Part, error) {
 	out := make([]aipapi.Part, 0, len(raw))
 	for i, p := range raw {
 		part, err := parsePart(p)
@@ -320,14 +338,14 @@ func parseParts(raw []json.RawMessage) ([]aipapi.Part, error) {
 	return out, nil
 }
 
-func parsePart(raw json.RawMessage) (aipapi.Part, error) {
-	var keys map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &keys); err != nil {
+func parsePart(raw jsoncodec.RawMessage) (aipapi.Part, error) {
+	var keys map[string]jsoncodec.RawMessage
+	if err := jsoncodec.UnmarshalValidated(raw, &keys); err != nil {
 		return aipapi.Part{}, err
 	}
 	if t, ok := keys["text"]; ok {
 		var s string
-		if err := json.Unmarshal(t, &s); err != nil {
+		if err := jsoncodec.UnmarshalValidated(t, &s); err != nil {
 			return aipapi.Part{}, err
 		}
 		s = strings.TrimSpace(s)
@@ -350,7 +368,7 @@ func parsePart(raw json.RawMessage) (aipapi.Part, error) {
 	if fc, ok := keys["function_call"]; ok {
 		return parseFunctionCallPart(fc)
 	}
-	var inlineRaw json.RawMessage
+	var inlineRaw jsoncodec.RawMessage
 	if v, ok := keys["inlineData"]; ok {
 		inlineRaw = v
 	} else if v, ok := keys["inline_data"]; ok {
@@ -362,13 +380,13 @@ func parsePart(raw json.RawMessage) (aipapi.Part, error) {
 	return aipapi.Part{}, errors.New("unsupported part (need text or inlineData)")
 }
 
-func parseFunctionCallPart(raw json.RawMessage) (aipapi.Part, error) {
+func parseFunctionCallPart(raw jsoncodec.RawMessage) (aipapi.Part, error) {
 	var w struct {
-		ID   string          `json:"id"`
-		Name string          `json:"name"`
-		Args json.RawMessage `json:"args"`
+		ID   string               `json:"id"`
+		Name string               `json:"name"`
+		Args jsoncodec.RawMessage `json:"args"`
 	}
-	if err := json.Unmarshal(raw, &w); err != nil {
+	if err := jsoncodec.UnmarshalValidated(raw, &w); err != nil {
 		return aipapi.Part{}, err
 	}
 	if strings.TrimSpace(w.Name) == "" {
@@ -376,7 +394,7 @@ func parseFunctionCallPart(raw json.RawMessage) (aipapi.Part, error) {
 	}
 	args := w.Args
 	if len(args) == 0 {
-		args = json.RawMessage(`{}`)
+		args = jsoncodec.RawMessage(`{}`)
 	}
 	if err := frontendlimits.Bytes("functionCall.args", len(args), frontendlimits.MaxRawJSONPayload); err != nil {
 		return aipapi.Part{}, err
@@ -389,13 +407,13 @@ func parseFunctionCallPart(raw json.RawMessage) (aipapi.Part, error) {
 	}, nil
 }
 
-func parseFunctionResponsePart(raw json.RawMessage) (aipapi.Part, error) {
+func parseFunctionResponsePart(raw jsoncodec.RawMessage) (aipapi.Part, error) {
 	var w struct {
-		ID       string          `json:"id"`
-		Name     string          `json:"name"`
-		Response json.RawMessage `json:"response"`
+		ID       string               `json:"id"`
+		Name     string               `json:"name"`
+		Response jsoncodec.RawMessage `json:"response"`
 	}
-	if err := json.Unmarshal(raw, &w); err != nil {
+	if err := jsoncodec.UnmarshalValidated(raw, &w); err != nil {
 		return aipapi.Part{}, err
 	}
 	if strings.TrimSpace(w.Name) == "" {
@@ -403,7 +421,7 @@ func parseFunctionResponsePart(raw json.RawMessage) (aipapi.Part, error) {
 	}
 	resp := w.Response
 	if len(resp) == 0 {
-		resp = json.RawMessage(`{}`)
+		resp = jsoncodec.RawMessage(`{}`)
 	}
 	if err := frontendlimits.Bytes("functionResponse.response", len(resp), frontendlimits.MaxRawJSONPayload); err != nil {
 		return aipapi.Part{}, err
@@ -418,9 +436,9 @@ func parseFunctionResponsePart(raw json.RawMessage) (aipapi.Part, error) {
 	}, nil
 }
 
-func parseInlineDataPart(raw json.RawMessage) (aipapi.Part, error) {
+func parseInlineDataPart(raw jsoncodec.RawMessage) (aipapi.Part, error) {
 	var b wireBlob
-	if err := json.Unmarshal(raw, &b); err != nil {
+	if err := jsoncodec.UnmarshalValidated(raw, &b); err != nil {
 		return aipapi.Part{}, err
 	}
 	mime := strings.TrimSpace(b.MIMEType)
@@ -448,7 +466,7 @@ func parseInlineDataPart(raw json.RawMessage) (aipapi.Part, error) {
 	return aipapi.FilePart(ref, mime, name), nil
 }
 
-func parseGenerationConfig(raw json.RawMessage) (aipapi.GenerationOptions, error) {
+func parseGenerationConfig(raw jsoncodec.RawMessage) (aipapi.GenerationOptions, error) {
 	var o aipapi.GenerationOptions
 	if jsonpresence.IsAbsentOrJSONNull(raw) {
 		return o, nil
@@ -459,7 +477,7 @@ func parseGenerationConfig(raw json.RawMessage) (aipapi.GenerationOptions, error
 		MaxOutputTokens *int      `json:"maxOutputTokens"`
 		StopSequences   []*string `json:"stopSequences"`
 	}
-	if err := json.Unmarshal(raw, &w); err != nil {
+	if err := jsoncodec.UnmarshalValidated(raw, &w); err != nil {
 		return o, fmt.Errorf("generationConfig: %w", err)
 	}
 	o.Temperature = w.Temperature
@@ -480,12 +498,12 @@ func parseGenerationConfig(raw json.RawMessage) (aipapi.GenerationOptions, error
 	return o, nil
 }
 
-func parseTools(raw json.RawMessage) ([]aipapi.ToolDef, error) {
+func parseTools(raw jsoncodec.RawMessage) ([]aipapi.ToolDef, error) {
 	if jsonpresence.IsAbsentOrJSONNull(raw) {
 		return nil, nil
 	}
-	var items []json.RawMessage
-	if err := json.Unmarshal(raw, &items); err != nil {
+	var items []jsoncodec.RawMessage
+	if err := jsoncodec.UnmarshalValidated(raw, &items); err != nil {
 		return nil, fmt.Errorf("tools: %w", err)
 	}
 	if err := frontendlimits.Count("tools", len(items), frontendlimits.MaxTools); err != nil {
@@ -495,9 +513,9 @@ func parseTools(raw json.RawMessage) ([]aipapi.ToolDef, error) {
 	declarations := 0
 	for i, it := range items {
 		var w struct {
-			FunctionDeclarations []json.RawMessage `json:"functionDeclarations"`
+			FunctionDeclarations []jsoncodec.RawMessage `json:"functionDeclarations"`
 		}
-		if err := json.Unmarshal(it, &w); err != nil {
+		if err := jsoncodec.UnmarshalValidated(it, &w); err != nil {
 			return nil, fmt.Errorf("tools[%d]: %w", i, err)
 		}
 		declarations += len(w.FunctionDeclarations)
@@ -515,14 +533,14 @@ func parseTools(raw json.RawMessage) ([]aipapi.ToolDef, error) {
 	return out, nil
 }
 
-func parseFunctionDeclaration(raw json.RawMessage) (aipapi.ToolDef, error) {
+func parseFunctionDeclaration(raw jsoncodec.RawMessage) (aipapi.ToolDef, error) {
 	var fn struct {
-		Name                 string          `json:"name"`
-		Description          string          `json:"description"`
-		Parameters           json.RawMessage `json:"parameters"`
-		ParametersJSONSchema json.RawMessage `json:"parametersJsonSchema"`
+		Name                 string               `json:"name"`
+		Description          string               `json:"description"`
+		Parameters           jsoncodec.RawMessage `json:"parameters"`
+		ParametersJSONSchema jsoncodec.RawMessage `json:"parametersJsonSchema"`
 	}
-	if err := json.Unmarshal(raw, &fn); err != nil {
+	if err := jsoncodec.UnmarshalValidated(raw, &fn); err != nil {
 		return aipapi.ToolDef{}, err
 	}
 	if strings.TrimSpace(fn.Name) == "" {
@@ -535,7 +553,7 @@ func parseFunctionDeclaration(raw json.RawMessage) (aipapi.ToolDef, error) {
 	case jsonpresence.IsPresentNonNullJSON(fn.ParametersJSONSchema):
 		params = fn.ParametersJSONSchema
 	case len(params) == 0:
-		params = json.RawMessage(`{}`)
+		params = jsoncodec.RawMessage(`{}`)
 	}
 	if err := frontendlimits.Bytes("functionDeclaration.parameters", len(params), frontendlimits.MaxToolSchema); err != nil {
 		return aipapi.ToolDef{}, err
@@ -547,7 +565,7 @@ func parseFunctionDeclaration(raw json.RawMessage) (aipapi.ToolDef, error) {
 	}, nil
 }
 
-func parseToolConfig(raw json.RawMessage, toolCount int) (aipapi.ToolChoice, error) {
+func parseToolConfig(raw jsoncodec.RawMessage, toolCount int) (aipapi.ToolChoice, error) {
 	if jsonpresence.IsAbsentOrJSONNull(raw) {
 		if toolCount == 0 {
 			return aipapi.ToolChoice{Mode: aipapi.ToolChoiceAuto}, nil
@@ -560,7 +578,7 @@ func parseToolConfig(raw json.RawMessage, toolCount int) (aipapi.ToolChoice, err
 			AllowedFunctionNames []string `json:"allowedFunctionNames"`
 		} `json:"functionCallingConfig"`
 	}
-	if err := json.Unmarshal(raw, &w); err != nil {
+	if err := jsoncodec.UnmarshalValidated(raw, &w); err != nil {
 		return aipapi.ToolChoice{}, fmt.Errorf("toolConfig: %w", err)
 	}
 	if w.FunctionCallingConfig == nil {

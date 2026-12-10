@@ -1,9 +1,8 @@
 package openairesponses
 
 import (
-	"encoding/json"
-
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 	"github.com/openai/openai-go/v3/packages/param"
 	"github.com/openai/openai-go/v3/responses"
 	"github.com/openai/openai-go/v3/shared"
@@ -30,7 +29,7 @@ func customToolResultParam(p aipapi.Part) responses.ResponseInputItemUnionParam 
 		result.ID = param.NewOpt(p.ProviderToolItemID)
 	}
 	var output *string
-	if err := json.Unmarshal(p.Content, &output); err == nil && output != nil {
+	if err := jsoncodec.Unmarshal(p.Content, &output); err == nil && output != nil {
 		result.Output.OfString = param.NewOpt(*output)
 	} else {
 		result.Output = param.Override[responses.ResponseCustomToolCallOutputOutputUnionParam](p.Content)

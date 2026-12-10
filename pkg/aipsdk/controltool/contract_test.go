@@ -461,6 +461,7 @@ func allowedProductionImport(path string) bool {
 	case "context", "encoding/json", "errors", "fmt", "io", "reflect", "strings", "unicode", "unicode/utf8", "bytes":
 		return true
 	case "github.com/aiproxer/aiproxer/pkg/aipapi",
+		"github.com/aiproxer/aiproxer/pkg/jsoncodec",
 		"github.com/aiproxer/aiproxer/pkg/aipsdk/scope",
 		"github.com/aiproxer/aiproxer/pkg/aipsdk/session",
 		"github.com/aiproxer/aiproxer/pkg/aipsdk/workspace":

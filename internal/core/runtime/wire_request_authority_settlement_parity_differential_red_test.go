@@ -5,22 +5,19 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
-
 	"github.com/aiproxer/aiproxer/internal/core/authoritycoord"
 	"github.com/aiproxer/aiproxer/internal/core/billingport"
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
-	"github.com/aiproxer/aiproxer/internal/core/largebody"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/core/usageevidence"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/authority"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/execview"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
+	"github.com/stretchr/testify/require"
 )
 
-type wireParityRecordingProvider struct {
+type settlementRecordingProvider struct {
 	id           string
 	mu           sync.Mutex
 	admitCalls   int
@@ -30,7 +27,7 @@ type wireParityRecordingProvider struct {
 	lastHandles  []string
 }
 
-func (p *wireParityRecordingProvider) AdmitRequest(_ context.Context, in authority.RequestAdmission) (authority.Decision, error) {
+func (p *settlementRecordingProvider) AdmitRequest(_ context.Context, in authority.RequestAdmission) (authority.Decision, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.admitCalls++
@@ -49,7 +46,7 @@ func (p *wireParityRecordingProvider) AdmitRequest(_ context.Context, in authori
 	}, nil
 }
 
-func (p *wireParityRecordingProvider) SettleRequest(_ context.Context, in authority.RequestSettlement) (authority.Settlement, error) {
+func (p *settlementRecordingProvider) SettleRequest(_ context.Context, in authority.RequestSettlement) (authority.Settlement, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.settleCalls++
@@ -58,26 +55,26 @@ func (p *wireParityRecordingProvider) SettleRequest(_ context.Context, in author
 	return authority.OwnedFinalSettlement(in.Handles), nil
 }
 
-func (p *wireParityRecordingProvider) ReleaseRequest(_ context.Context, in authority.RequestRelease) error {
+func (p *settlementRecordingProvider) ReleaseRequest(_ context.Context, in authority.RequestRelease) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.releaseCalls++
 	return nil
 }
 
-func (p *wireParityRecordingProvider) Counts() (admit, settle, release int) {
+func (p *settlementRecordingProvider) Counts() (admit, settle, release int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.admitCalls, p.settleCalls, p.releaseCalls
 }
 
-func (p *wireParityRecordingProvider) Facts() []metering.Fact {
+func (p *settlementRecordingProvider) Facts() []metering.Fact {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return append([]metering.Fact(nil), p.lastFacts...)
 }
 
-func (p *wireParityRecordingProvider) Handles() []string {
+func (p *settlementRecordingProvider) Handles() []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return append([]string(nil), p.lastHandles...)
@@ -98,14 +95,7 @@ func (s stubExposureAdmission) Admit(ctx context.Context, in BillingExposureAdmi
 	return billingport.CallExposure{AccountID: in.AccountID}, nil
 }
 
-// TestWireRequestAuthority_SettlementParity_Differential is the reviewer-ordered differential test
-// verifying parity between canonical Execute and accepted-wire ExecuteLargeBody:
-// 1. Both paths admit request-level authority once.
-// 2. Both paths run through committed output and EventResponseFinished.
-// 3. On successful completion, both paths settle request authority exactly once with frontend-egress facts.
-// 4. Neither path releases the reservation instead of settling (pre-fix wire bug).
-// 5. Both paths carry complete bounded economic identity and append terminal call closure.
-func TestWireRequestAuthority_SettlementParity_Differential(t *testing.T) {
+func TestRequestAuthority_SettlesAndClosesCompletedCall(t *testing.T) {
 	testScript := []aipapi.Event{
 		{Kind: aipapi.EventResponseStarted},
 		{Kind: aipapi.EventMessageStarted},
@@ -119,7 +109,7 @@ func TestWireRequestAuthority_SettlementParity_Differential(t *testing.T) {
 
 	// 1. Canonical path execution
 	exCanonical, _, _ := setupTestExecutor(t)
-	provCanonical := &wireParityRecordingProvider{id: "coord-canonical"}
+	provCanonical := &settlementRecordingProvider{id: "coord-canonical"}
 	recCanonical := &recordingMeter{}
 	exCanonical.MeteringRecorder = recCanonical
 	exCanonical.RequestCoordinator = &authoritycoord.RequestCoordinator{
@@ -189,96 +179,12 @@ func TestWireRequestAuthority_SettlementParity_Differential(t *testing.T) {
 	cHandles := provCanonical.Handles()
 	require.NotEmpty(t, cHandles, "canonical must settle with reservation handles")
 
-	// 2. Wire path execution
-	exWire, _, _ := setupTestExecutor(t)
-	provWire := &wireParityRecordingProvider{id: "coord-wire"}
-	recWire := &recordingMeter{}
-	exWire.MeteringRecorder = recWire
-	exWire.RequestCoordinator = &authoritycoord.RequestCoordinator{
-		Slots: []authoritycoord.RequestSlot{{
-			ID: "quota", Class: authoritycoord.PriorityQuotaBudgetRate, Provider: provWire, Strength: authority.StrengthRequired,
-		}},
-	}
-	exWire.BillingExposureAdmission = stubExposureAdmission{
-		exposure: billingport.CallExposure{
-			AccountID:       "acct-parity",
-			PricingRef:      pricingRef,
-			ChargePolicyRef: chargePolicyRef,
-		},
-	}
-	var wireCalls []usageevidence.CallUsageRecord
-	var wCallsMu sync.Mutex
-	exWire.TerminalUsageSink = testTerminalSink{
-		appendCall: func(ctx context.Context, record usageevidence.CallUsageRecord) error {
-			wCallsMu.Lock()
-			wireCalls = append(wireCalls, record)
-			wCallsMu.Unlock()
-			return nil
-		},
-	}
-	exWire.Backends = map[string]execbackend.Backend{
-		"default": {
-			Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming),
-			OpenWire: func(ctx context.Context, req largebody.WireOpenRequest) (aipapi.ManagedEventStream, error) {
-				return aipapi.CloseOnlyManagedStream{Stream: aipapi.NewFixedEventStream(testScript)}, nil
-			},
-		},
-	}
-
-	rawJSON := `{"model":"gpt-4o","messages":[{"role":"user","content":"hello parity test"}]}`
-	src := newTestSource(rawJSON)
-	acc := makeTestAcceptedAssessment(t, "gen-1", "openai-chat", src, true)
-	acc.WireRequest.CandidateModel = "default:gpt-4o"
-
-	wireCtx := execview.WithPrincipal(context.Background(), principal)
-	wireCtx = largebody.WithWireIdentity(wireCtx, "req-wire-parity", "trace-wire-parity")
-
-	res, err := exWire.ExecuteLargeBody(wireCtx, acc, src)
-	require.NoError(t, err)
-	defer func() { _ = res.Stream.Close() }()
-
-	var wireEvents []aipapi.Event
-	for {
-		ev, rerr := res.Stream.Recv(wireCtx)
-		if rerr != nil {
-			break
-		}
-		wireEvents = append(wireEvents, ev)
-	}
-	require.NoError(t, res.Stream.Close())
-	require.NotEmpty(t, wireEvents, "wire path must produce events")
-
-	// Differential assertions:
-	wAdmit, wSettle, wRelease := provWire.Counts()
-	require.Equal(t, cAdmit, wAdmit, "wire and canonical must admit identical count")
-	require.Equal(t, cSettle, wSettle, "wire must settle exactly once (parity with canonical; pre-fix settlement was skipped)")
-	require.Equal(t, cRelease, wRelease, "wire must not release reservation on successful completion (pre-fix released instead of settled)")
-
-	wFacts := provWire.Facts()
-	require.Len(t, wFacts, len(cFacts), "wire must pass identical number of settlement facts as canonical")
-	assert.Equal(t, cFacts[0].Boundary, wFacts[0].Boundary, "frontend-egress boundary parity")
-	assert.Equal(t, cFacts[0].Perspective, wFacts[0].Perspective, "frontend-egress perspective parity")
-	assert.Equal(t, cFacts[0].Lifecycle, wFacts[0].Lifecycle, "frontend-egress lifecycle parity")
-	assert.Equal(t, cFacts[0].Quantities, wFacts[0].Quantities, "settlement fact quantities parity")
-	// Handles are coordinator-scoped (coord-canonical-* vs coord-wire-*), so parity is
-	// same cardinality and non-empty — i.e. wire settled WITH its reservation handle.
-	wHandles := provWire.Handles()
-	require.Len(t, wHandles, len(cHandles), "wire must settle with identical handle count as canonical")
-	require.NotEmpty(t, wHandles, "wire must settle with reservation handles")
-
-	// Economic identity & terminal call closure assertions:
 	cCallsMu.Lock()
-	require.Len(t, canonicalCalls, 1, "canonical path must produce exactly one call-level billing closure")
+	require.Len(t, canonicalCalls, 1, "one terminal call closure")
 	cCall := canonicalCalls[0]
 	cCallsMu.Unlock()
-
-	wCallsMu.Lock()
-	require.Len(t, wireCalls, 1, "wire path must produce exactly one call-level billing closure (pre-fix missing identityStamped caused drop)")
-	wCall := wireCalls[0]
-	wCallsMu.Unlock()
-
-	assert.Equal(t, cCall.AccountID, wCall.AccountID, "call closure account parity")
-	assert.Equal(t, cCall.CustomerPricingRef, wCall.CustomerPricingRef, "call closure pricing ref parity")
-	assert.Equal(t, cCall.ChargePolicyRef, wCall.ChargePolicyRef, "call closure charge policy parity")
-	assert.NotEmpty(t, wCall.CallID, "wire call ID must not be empty")
+	require.Equal(t, "acct-parity", cCall.AccountID)
+	require.Equal(t, pricingRef, cCall.CustomerPricingRef)
+	require.Equal(t, chargePolicyRef, cCall.ChargePolicyRef)
+	require.NotEmpty(t, cCall.CallID)
 }

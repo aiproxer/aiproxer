@@ -2,8 +2,9 @@
 package appmetadata
 
 import (
-	"encoding/json"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 const (
@@ -35,16 +36,16 @@ func Filter(metadata map[string]string) map[string]string {
 	return application
 }
 
-func Capture(ext map[string]json.RawMessage, carrier string, metadata map[string]string) {
+func Capture(ext map[string]jsoncodec.RawMessage, carrier string, metadata map[string]string) {
 	if application := Filter(metadata); len(application) > 0 {
-		raw, _ := json.Marshal(application)
+		raw, _ := jsoncodec.Marshal(application)
 		ext[carrier] = raw
 	}
 }
 
-func Read(ext map[string]json.RawMessage, carrier string) map[string]string {
+func Read(ext map[string]jsoncodec.RawMessage, carrier string) map[string]string {
 	var metadata map[string]string
-	if raw := ext[carrier]; len(raw) > 0 && json.Unmarshal(raw, &metadata) == nil {
+	if raw := ext[carrier]; len(raw) > 0 && jsoncodec.Unmarshal(raw, &metadata) == nil {
 		return Filter(metadata)
 	}
 	return nil

@@ -3,6 +3,7 @@ package authoritycoord_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -47,6 +48,29 @@ func TestRequestCoordinator_IsolatesProviderPanicFailClosed(t *testing.T) {
 	}
 	if prior.released.Load() != 1 {
 		t.Fatalf("prior hold must reverse-compensate on panic; released=%d", prior.released.Load())
+	}
+}
+
+// The model need is slot declaration data, not a provider invocation: the
+// answer is the OR over slots, and no provider code runs on this path.
+func TestRequestCoordinator_UsesRequestModel_OrOverSlotDeclarations(t *testing.T) {
+	t.Parallel()
+	coordWith := func(needs ...bool) *authoritycoord.RequestCoordinator {
+		slots := make([]authoritycoord.RequestSlot, len(needs))
+		for i, need := range needs {
+			slots[i] = authoritycoord.RequestSlot{ID: fmt.Sprint(i), Class: authoritycoord.PriorityQuotaBudgetRate, Provider: &fakeRequestProvider{id: fmt.Sprint(i)}, Strength: authority.StrengthRequired, NeedsRequestModel: need}
+		}
+		return &authoritycoord.RequestCoordinator{Slots: slots}
+	}
+	if !coordWith(false, true).UsesRequestModel() {
+		t.Fatal("want true when any slot declares the model need")
+	}
+	if coordWith(false, false).UsesRequestModel() {
+		t.Fatal("want false when no slot declares the model need")
+	}
+	var nilCoord *authoritycoord.RequestCoordinator
+	if nilCoord.UsesRequestModel() {
+		t.Fatal("want false for a nil coordinator")
 	}
 }
 

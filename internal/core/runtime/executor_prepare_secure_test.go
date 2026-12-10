@@ -9,7 +9,6 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/b2bua"
 	"github.com/aiproxer/aiproxer/internal/core/extensions"
 	"github.com/aiproxer/aiproxer/internal/core/hooks"
-	"github.com/aiproxer/aiproxer/internal/core/largebody"
 	"github.com/aiproxer/aiproxer/internal/core/securesession/adapters/memory"
 	"github.com/aiproxer/aiproxer/internal/core/securesession/app"
 	"github.com/aiproxer/aiproxer/internal/core/securesession/domain"
@@ -123,12 +122,10 @@ func TestPrepareSecureSession_NoEarlyBeginTurn(t *testing.T) {
 		DisplayName: "User 42",
 	})
 
-	sessionInput := largebody.SessionInput{
+	sessionInput := aipapi.SessionRef{
 		AuthoritativeSessionID: "",
 		ClientSessionID:        "client-sess-1",
 		ALegID:                 "",
-		ResumeToken:            largebody.SensitiveString{},
-		NewSessionRequested:    true,
 	}
 
 	prep, err := ex.PrepareSecureSession(ctx, SecureSessionPrepInput{
@@ -191,14 +188,14 @@ func TestPrepareSecureSession_NoEarlyBeginTurn(t *testing.T) {
 	}
 
 	// 4. ResponseCarrier contains authoritative credentials.
-	carrier := prep.ResponseCarrier(br)
-	if carrier.AuthoritativeSessionID == "" {
+	carrier := br
+	if string(carrier.Record.SessionID) == "" {
 		t.Fatal("expected non-empty authoritative session ID in carrier")
 	}
-	if carrier.ALegID == "" {
+	if carrier.Record.ALegID == "" {
 		t.Fatal("expected non-empty A-leg ID in carrier")
 	}
-	if carrier.ResumeToken.Reveal() == "" {
+	if string(carrier.Response.ResumeToken) == "" {
 		t.Fatal("expected non-empty resume token in carrier for new session")
 	}
 }
@@ -251,7 +248,7 @@ func TestPrepareSecureSession_CanonicalParity(t *testing.T) {
 	}
 
 	// Prepare through fact-based helper.
-	factSession := largebody.SessionInputFromRef(canonicalCall.Session)
+	factSession := canonicalCall.Session
 	prep, err := ex.PrepareSecureSession(ctx, SecureSessionPrepInput{
 		TraceID:       canonicalCall.ID,
 		Session:       factSession,
@@ -349,7 +346,7 @@ func TestPrepareSecureSession_ResumeAndDenialLifecycle(t *testing.T) {
 	// 1. First turn: new session.
 	prep1, err := ex.PrepareSecureSession(ctx, SecureSessionPrepInput{
 		TraceID: "turn-1",
-		Session: largebody.SessionInput{NewSessionRequested: true},
+		Session: aipapi.SessionRef{},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -361,8 +358,8 @@ func TestPrepareSecureSession_ResumeAndDenialLifecycle(t *testing.T) {
 	if !br1.IsNew {
 		t.Fatal("expected new session on turn 1")
 	}
-	carrier1 := prep1.ResponseCarrier(br1)
-	resumeToken := carrier1.ResumeToken.Reveal()
+	carrier1 := br1
+	resumeToken := string(carrier1.Response.ResumeToken)
 	if resumeToken == "" {
 		t.Fatal("expected resume token on turn 1")
 	}
@@ -370,8 +367,8 @@ func TestPrepareSecureSession_ResumeAndDenialLifecycle(t *testing.T) {
 	// 2. Second turn: resume with valid token.
 	prep2, err := ex.PrepareSecureSession(ctx, SecureSessionPrepInput{
 		TraceID: "turn-2",
-		Session: largebody.SessionInput{
-			ResumeToken: largebody.NewSensitiveString(resumeToken),
+		Session: aipapi.SessionRef{
+			ResumeToken: resumeToken,
 		},
 	})
 	if err != nil {
@@ -387,9 +384,9 @@ func TestPrepareSecureSession_ResumeAndDenialLifecycle(t *testing.T) {
 	if br2.Record.SessionID != br1.Record.SessionID {
 		t.Fatalf("session id changed across resume: %q vs %q", br2.Record.SessionID, br1.Record.SessionID)
 	}
-	carrier2 := prep2.ResponseCarrier(br2)
-	if carrier2.ResumeToken.Reveal() != "" {
-		t.Fatalf("resumed turn must not issue new resume token, got %q", carrier2.ResumeToken.Reveal())
+	carrier2 := br2
+	if string(carrier2.Response.ResumeToken) != "" {
+		t.Fatalf("resumed turn must not issue new resume token, got %q", string(carrier2.Response.ResumeToken))
 	}
 	if metrics.resumeCalls.Load() != 1 {
 		t.Fatalf("expected 1 resume metric, got %d", metrics.resumeCalls.Load())
@@ -398,8 +395,8 @@ func TestPrepareSecureSession_ResumeAndDenialLifecycle(t *testing.T) {
 	// 3. Third turn: invalid resume token produces mapped denial.
 	prep3, err := ex.PrepareSecureSession(ctx, SecureSessionPrepInput{
 		TraceID: "turn-3",
-		Session: largebody.SessionInput{
-			ResumeToken: largebody.NewSensitiveString("bogus-invalid-token"),
+		Session: aipapi.SessionRef{
+			ResumeToken: "bogus-invalid-token",
 		},
 	})
 	if err != nil {
@@ -447,7 +444,7 @@ func TestPrepareSecureSession_WorkspaceFailClosedDenial(t *testing.T) {
 
 	_, err = ex.PrepareSecureSession(ctx, SecureSessionPrepInput{
 		TraceID: "ws-fail-trace",
-		Session: largebody.SessionInput{NewSessionRequested: true},
+		Session: aipapi.SessionRef{},
 	})
 	if err == nil {
 		t.Fatal("expected error on fail-closed workspace")

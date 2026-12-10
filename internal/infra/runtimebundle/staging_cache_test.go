@@ -327,8 +327,8 @@ func codexManifest(rel, digest string) string {
   "protocol_max_minor":0,
   "platforms":[{"os":%q,"arch":%q}],
   "exports":[
-    {"kind":"openai-codex","credential_mode":"static","access_scope":"local_only","process_sharing":"per_instance","credential_contract":{"version":2,"class":"static_nonrotatable","source":"host_env","env_root":"OPENAI_CODEX_ACCESS_TOKEN","slot":"api_token","selection":"no_rotation","quota_domain":"codex"}},
-    {"kind":"openai-codex-app-server","credential_mode":"none","access_scope":"local_only","process_sharing":"per_instance"}
+    {"kind":"openai-codex","credential_mode":"static","access_scope":"local_only","process_sharing":"per_instance","execution_class":"inference","credential_contract":{"version":2,"class":"static_nonrotatable","source":"host_env","env_root":"OPENAI_CODEX_ACCESS_TOKEN","slot":"api_token","selection":"no_rotation","quota_domain":"codex"}},
+    {"kind":"openai-codex-app-server","credential_mode":"none","access_scope":"local_only","process_sharing":"per_instance","execution_class":"agent_runtime"}
   ]
 }`, rel, digest, runtime.GOOS, runtime.GOARCH)
 }
@@ -346,8 +346,8 @@ func openCodeManifest(rel, digest string) string {
   "protocol_max_minor":0,
   "platforms":[{"os":%q,"arch":%q}],
   "exports":[
-    {"kind":"opencode-go","credential_mode":"static","access_scope":"any","process_sharing":"per_instance","credential_contract":{"version":2,"class":"api_key","source":"host_env","env_root":"OPENCODE_GO_API_KEY","slot":"api_key","selection":"quota_pre_output","quota_domain":"opencode-go"}},
-    {"kind":"opencode-zen","credential_mode":"static","access_scope":"any","process_sharing":"per_instance","credential_contract":{"version":2,"class":"api_key","source":"host_env","env_root":"OPENCODE_ZEN_API_KEY","slot":"api_key","selection":"quota_pre_output","quota_domain":"opencode-zen"}}
+    {"kind":"opencode-go","credential_mode":"static","access_scope":"any","process_sharing":"per_instance","execution_class":"inference","credential_contract":{"version":2,"class":"api_key","source":"host_env","env_root":"OPENCODE_GO_API_KEY","slot":"api_key","selection":"quota_pre_output","quota_domain":"opencode-go"}},
+    {"kind":"opencode-zen","credential_mode":"static","access_scope":"any","process_sharing":"per_instance","execution_class":"inference","credential_contract":{"version":2,"class":"api_key","source":"host_env","env_root":"OPENCODE_ZEN_API_KEY","slot":"api_key","selection":"quota_pre_output","quota_domain":"opencode-zen"}}
   ]
 }`, rel, digest, runtime.GOOS, runtime.GOARCH)
 }
@@ -369,6 +369,7 @@ func openRouterManifest(rel, digest string) string {
     "credential_mode":"static",
     "access_scope":"any",
     "process_sharing":"per_instance",
+    "execution_class":"inference",
     "credential_contract":{"version":2,"class":"api_key","source":"host_env","env_root":"OPENROUTER_API_KEY","slot":"api_key","selection":"quota_pre_output","quota_domain":"openrouter"}
   }]
 }`, rel, digest, runtime.GOOS, runtime.GOARCH)

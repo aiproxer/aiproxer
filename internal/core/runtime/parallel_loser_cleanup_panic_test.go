@@ -45,23 +45,14 @@ const loserCleanupPanicTimeout = 15 * time.Second
 
 // loserCleanupRecorder collects the production leg observer's records.
 type loserCleanupRecorder struct {
-	mu       sync.Mutex
-	legs     []usageevidence.CallLegUsageRecord
-	recorded chan struct{}
-}
-
-func newLoserCleanupRecorder() *loserCleanupRecorder {
-	return &loserCleanupRecorder{recorded: make(chan struct{}, 16)}
+	mu   sync.Mutex
+	legs []usageevidence.CallLegUsageRecord
 }
 
 func (r *loserCleanupRecorder) record(_ context.Context, leg usageevidence.CallLegUsageRecord) {
 	r.mu.Lock()
 	r.legs = append(r.legs, leg.Clone())
 	r.mu.Unlock()
-	select {
-	case r.recorded <- struct{}{}:
-	default:
-	}
 }
 
 func (r *loserCleanupRecorder) snapshot() []usageevidence.CallLegUsageRecord {
@@ -78,18 +69,6 @@ func (r *loserCleanupRecorder) terminalBLegIDs() []string {
 		seen[leg.BLegID] = struct{}{}
 	}
 	return slices.Sorted(maps.Keys(seen))
-}
-
-func (r *loserCleanupRecorder) wait(t *testing.T, want int) {
-	t.Helper()
-	deadline := time.After(loserCleanupPanicTimeout)
-	for len(r.snapshot()) < want {
-		select {
-		case <-r.recorded:
-		case <-deadline:
-			t.Fatalf("candidates never terminalized: got %d record(s), want %d", len(r.snapshot()), want)
-		}
-	}
 }
 
 // panicAtStageOnce panics on the first occurrence of the named stage only, so a
@@ -129,50 +108,54 @@ func losingLegWithReady(rec *loserCleanupRecorder, backend string) *parallelLeg 
 // must still reach the caller as the typed isolated failure.
 func TestParallelRaceLoserCleanup_PanicDoesNotStrandSiblings(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		rec := new(loserCleanupRecorder)
+		ex := TestExecutor()
+		entered := blockParallelPanicLog(t, ex, "executor: isolated panic in parallel race loser dispose")
+		legs := []*parallelLeg{
+			losingLegWithReady(rec, "loser-first"),
+			losingLegWithReady(rec, "loser-second"),
+		}
+		ctx := withParallelCrashPanic(t.Context(), panicAtStageOnce(parallelCrashLoserDispose, "loser dispose panic"))
 
-	rec := newLoserCleanupRecorder()
-	ex := TestExecutor()
-	legs := []*parallelLeg{
-		losingLegWithReady(rec, "loser-first"),
-		losingLegWithReady(rec, "loser-second"),
-	}
-	ctx := withParallelCrashPanic(context.Background(), panicAtStageOnce(parallelCrashLoserDispose, "loser dispose panic"))
-
-	type callResult struct {
-		err      error
-		panicked any
-	}
-	done := make(chan callResult, 1)
-	go func() {
-		var res callResult
-		defer func() {
-			res.panicked = recover()
-			done <- res
+		type callResult struct {
+			err      error
+			panicked any
+		}
+		done := make(chan callResult, 1)
+		go func() {
+			var res callResult
+			defer func() {
+				res.panicked = recover()
+				done <- res
+			}()
+			res.err = ex.releaseLosers(ctx, nil, legs)
 		}()
-		res.err = ex.releaseLosers(ctx, nil, legs)
-	}()
 
-	var res callResult
-	select {
-	case res = <-done:
-	case <-time.After(loserCleanupPanicTimeout):
-		t.Fatal("releaseLosers never returned")
-	}
+		synctest.Wait()
+		requireClosedParallelSignal(t, entered, "the loser did not report its recovered disposal panic")
 
-	require.Nil(t, res.panicked, "a panic in one candidate's dispose must not escape the loser cleanup loop")
-	require.Error(t, res.err, "the isolated panic must be reported to the caller")
-	var pe *safety.PanicError
-	require.ErrorAs(t, res.err, &pe, "the recovered panic lost its typed identity: %v", res.err)
-	require.Equal(t, "parallel_race_loser_dispose", pe.Operation())
+		var res callResult
+		select {
+		case res = <-done:
+		default:
+			t.Fatal("the diagnostic sink blocked sibling disposal and releaseLosers")
+		}
 
-	// Neither candidate may be stranded: the loop continues past the failure and
-	// the interrupted candidate's disposition is retried to completion exactly
-	// once.
-	rec.wait(t, 2)
-	ids := rec.terminalBLegIDs()
-	require.Equal(t, []string{"bleg-loser-first", "bleg-loser-second"}, ids,
-		"a panicking candidate stranded an attempt: terminalized %v", ids)
-	require.Len(t, rec.snapshot(), 2, "each candidate must terminalize exactly once, never twice")
+		require.Nil(t, res.panicked, "a panic in one candidate's dispose must not escape the loser cleanup loop")
+		require.Error(t, res.err, "the isolated panic must be reported to the caller")
+		var pe *safety.PanicError
+		require.ErrorAs(t, res.err, &pe, "the recovered panic lost its typed identity: %v", res.err)
+		require.Equal(t, "parallel_race_loser_dispose", pe.Operation())
+
+		// Neither candidate may be stranded: the loop continues past the failure and
+		// the interrupted candidate's disposition is retried to completion exactly
+		// once.
+		ids := rec.terminalBLegIDs()
+		require.Equal(t, []string{"bleg-loser-first", "bleg-loser-second"}, ids,
+			"a panicking candidate stranded an attempt: terminalized %v", ids)
+		require.Len(t, rec.snapshot(), 2, "each candidate must terminalize exactly once, never twice")
+	})
 }
 
 // TestParallelRaceLoserCleanup_DispatcherPanicKeepsTypedIdentity covers the
@@ -184,7 +167,7 @@ func TestParallelRaceLoserCleanup_PanicDoesNotStrandSiblings(t *testing.T) {
 func TestParallelRaceLoserCleanup_DispatcherPanicKeepsTypedIdentity(t *testing.T) {
 	t.Parallel()
 
-	rec := newLoserCleanupRecorder()
+	rec := new(loserCleanupRecorder)
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Backend: "winner", Model: "m"}, Key: "winner:m"}
 	loserCand := routing.AttemptCandidate{Primary: routing.Primary{Backend: "loser", Model: "m"}, Key: "loser:m"}
 	entries := []legEntry{{cand: cand}, {cand: loserCand}}
@@ -241,10 +224,10 @@ func TestParallelRaceLoserCleanup_DispatcherPanicKeepsTypedIdentity(t *testing.T
 }
 
 // TestParallelRaceLoserCleanup_ContainedPanicIsNotRetried pins the retry
-// predicate. A disposition can also *return* an already-contained panic (a
-// provider close that panicked is reported through the attempt's own result),
-// and a candidate whose session is rebuilt per call cannot be replayed at all;
-// retrying either would produce a second terminal record for one attempt.
+// predicate. Only a panic that escaped the disposition may be retried: a
+// disposition can also *return* an already-contained panic (a provider close
+// that panicked is reported through the attempt's own result), and retrying
+// that would run the disposition again for no reason.
 func TestParallelRaceLoserCleanup_ContainedPanicIsNotRetried(t *testing.T) {
 	t.Parallel()
 
@@ -305,7 +288,7 @@ func (h loserWatchLogHandler) Handle(_ context.Context, record slog.Record) erro
 func TestParallelRaceLoserWatch_DisposesBeforeReportingPanic(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		rec := newLoserCleanupRecorder()
+		rec := new(loserCleanupRecorder)
 		leg := losingLegWithReady(rec, "loser-watch")
 		entered := make(chan struct{})
 		release := make(chan struct{})
@@ -344,7 +327,7 @@ func TestParallelRaceLoserWatch_DisposesBeforeReportingPanic(t *testing.T) {
 func TestParallelRaceLoserCleanup_TerminalAbortKeepsCleanupPanic(t *testing.T) {
 	t.Parallel()
 
-	rec := newLoserCleanupRecorder()
+	rec := new(loserCleanupRecorder)
 	leg := losingLegWithReady(rec, "terminal-abort")
 	leg.stream = aipapi.NewFixedEventStream(nil)
 	reducer := newParallelRoundReducer(TestExecutor(), openNextRequest{}, []legEntry{{cand: leg.cand}}, nil, nil)
@@ -370,4 +353,64 @@ func newLoserCleanupSession(rec *loserCleanupRecorder, cand routing.AttemptCandi
 	}
 	session.observeBillingLeg = rec.record
 	return session
+}
+
+// TestParallelRaceLoserWatch_RecoveryHonoursWinnerAndEvidence pins the recovery's
+// parity with the normal disposition. The losing arm's owner is the only path
+// that terminalizes that arm, so its recovery must repeat the guarded sequence
+// instead of disposing blindly: an arm that won while the disposition was
+// interrupted must not be terminalized as a race loser, and the provider cost
+// that landed during the interruption must reach the terminal record.
+func TestParallelRaceLoserWatch_RecoveryHonoursWinnerAndEvidence(t *testing.T) {
+	t.Parallel()
+
+	run := func(t *testing.T, interrupt func(*parallelLeg)) []usageevidence.CallLegUsageRecord {
+		t.Helper()
+		rec := new(loserCleanupRecorder)
+		leg := losingLegWithReady(rec, "loser-watch-recovery")
+		ex := TestExecutor()
+		var once sync.Once
+		parent := withParallelCrashPanic(context.Background(), func(stage parallelCrashStage) {
+			if stage != parallelCrashLoserWatchDispose {
+				return
+			}
+			once.Do(func() {
+				interrupt(leg)
+				panic("loser watch panic")
+			})
+		})
+
+		raceCtx, raceCancel := context.WithCancel(parent)
+		readsFinished := make(chan struct{})
+		close(readsFinished)
+
+		stop, done := ex.watchParallelLoserArm(raceCtx, parent, leg.ready, leg, readsFinished)
+		require.NotNil(t, stop)
+		raceCancel()
+
+		select {
+		case <-done:
+		case <-time.After(loserCleanupPanicTimeout):
+			t.Fatal("the losing arm's cancellation owner never finished")
+		}
+		return rec.snapshot()
+	}
+
+	t.Run("arm_became_winner", func(t *testing.T) {
+		t.Parallel()
+		records := run(t, func(leg *parallelLeg) { leg.winner.Store(true) })
+		require.Empty(t, records,
+			"recovery terminalized an arm that became the winner: %+v", records)
+	})
+
+	t.Run("late_provider_cost", func(t *testing.T) {
+		t.Parallel()
+		records := run(t, func(leg *parallelLeg) {
+			leg.observedUsage.Store(parallelWinnerObservedUsage())
+		})
+		require.Len(t, records, 1, "the arm must terminalize exactly once")
+		require.True(t, records[0].Evidence.Cost.Present,
+			"recovery dropped the provider cost observed during the interruption: %+v", records[0].Evidence)
+		require.Equal(t, int64(125), records[0].Evidence.Cost.NanoUnits)
+	})
 }

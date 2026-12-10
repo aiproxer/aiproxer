@@ -34,14 +34,8 @@ func ForwardExecute(stream ExecuteStream, open OpenManagedStream) error {
 	if open == nil {
 		return fmt.Errorf("backendplugin: open is required")
 	}
-	start, err := stream.Recv()
+	start, err := receiveExecuteStart(stream)
 	if err != nil {
-		return err
-	}
-	if start.Kind != ClientFrameStart || start.Invocation == nil {
-		return fmt.Errorf("%w: expected start", ErrInvalidFrame)
-	}
-	if err := ValidateClientFrameBounds(start); err != nil {
 		return err
 	}
 	if err := sendServerFrame(stream, ServerFrame{Kind: ServerFrameAccepted}); err != nil {
@@ -49,16 +43,8 @@ func ForwardExecute(stream ExecuteStream, open OpenManagedStream) error {
 	}
 
 	sequencer := newFrameSequencer(stream)
-	negotiation := Negotiation{}
-	if ns, ok := stream.(OptionalNegotiatedStream); ok {
-		negotiation = ns.Negotiation()
-	}
-	call, err := CallFromInvocation(*start.Invocation)
-	if err != nil {
-		return err
-	}
-
-	ms, err := open(stream.Context(), *start.Invocation, call)
+	negotiation := executeNegotiation(stream)
+	ms, err := open(stream.Context(), *start.frame.Invocation, start.call)
 	if err != nil {
 		if ms != nil {
 			defer func() { _ = ms.Close() }()
@@ -92,14 +78,92 @@ func ForwardExecute(stream ExecuteStream, open OpenManagedStream) error {
 		return fmt.Errorf("backendplugin: open returned nil stream")
 	}
 
-	handshakeNegotiated := false
-	if ns, ok := stream.(OptionalNegotiatedStream); ok {
-		handshakeNegotiated = CancellationHandshakeNegotiated(ns.Negotiation())
-	}
-	if !handshakeNegotiated {
+	if !CancellationHandshakeNegotiated(negotiation) {
 		return forwardLegacyExecute(stream, sequencer, ms, negotiation)
 	}
 	return forwardActiveExecute(stream, sequencer, ms, negotiation)
+}
+
+type admittedExecuteStart struct {
+	frame ClientFrame
+	call  aipapi.Call
+}
+
+func executeNegotiation(stream ExecuteStream) Negotiation {
+	if ns, ok := stream.(OptionalNegotiatedStream); ok {
+		return ns.Negotiation()
+	}
+	return Negotiation{}
+}
+
+func receiveExecuteStart(stream ExecuteStream) (admittedExecuteStart, error) {
+	if grpc, ok := stream.(*grpcExecuteStream); ok && grpc.pending != nil {
+		start := *grpc.pending
+		grpc.pending = nil
+		return start, nil
+	}
+	frame, err := stream.Recv()
+	if err != nil {
+		return admittedExecuteStart{}, err
+	}
+	if err := validateExecuteStart(stream, frame); err != nil {
+		return admittedExecuteStart{}, err
+	}
+	return prepareExecuteStart(stream, frame)
+}
+
+func validateExecuteStart(stream ExecuteStream, frame ClientFrame) error {
+	if frame.Kind != ClientFrameStart || frame.Invocation == nil {
+		return fmt.Errorf("%w: expected start", ErrInvalidFrame)
+	}
+	if err := ValidateClientFrameSize(frame, clientFrameCeiling(stream)); err != nil {
+		return err
+	}
+	if len(frame.Invocation.Blobs) > 0 && !BlobStreamingNegotiated(executeNegotiation(stream)) {
+		return ErrStreamedBlobUnsupported
+	}
+	return nil
+}
+
+func prepareExecuteStart(stream ExecuteStream, frame ClientFrame) (admittedExecuteStart, error) {
+	streamed := len(frame.Invocation.Blobs) > 0
+	if streamed {
+		if err := ResolveStreamedInvocation(stream, frame.Invocation); err != nil {
+			return admittedExecuteStart{}, finishBlobTransfer(stream, err)
+		}
+	}
+	call, err := CallFromInvocation(*frame.Invocation)
+	if err != nil && streamed {
+		return admittedExecuteStart{}, finishBlobTransfer(stream, err)
+	}
+	return admittedExecuteStart{frame: frame, call: call}, err
+}
+
+func finishBlobTransfer(stream ExecuteStream, err error) error {
+	if ctxErr := stream.Context().Err(); ctxErr != nil {
+		return ctxErr
+	}
+	sequencer := newFrameSequencer(stream)
+	if sendErr := sequencer.Send(ServerFrame{Kind: ServerFrameAccepted}); sendErr != nil {
+		return sendErr
+	}
+	terminal := &Terminal{Status: TerminalFailure, Error: &PluginError{
+		Code: ErrorCodeInternal, Message: "streamed invocation transfer failed", Retryable: false,
+	}}
+	if canceled, ok := errors.AsType[blobTransferCanceled](err); ok {
+		if CancellationHandshakeNegotiated(executeNegotiation(stream)) {
+			if sendErr := sequencer.Send(ServerFrame{Kind: ServerFrameCancelOutcome, CancelOutcome: &CancelOutcome{
+				Acknowledged: true, Reason: canceled.reason, Mode: CancelModeCloseOnly,
+			}}); sendErr != nil {
+				return sendErr
+			}
+		}
+		terminal = &Terminal{Status: TerminalCancelled}
+	}
+	if sendErr := sequencer.Send(ServerFrame{Kind: ServerFrameTerminal, Terminal: terminal}); sendErr != nil {
+		return sendErr
+	}
+	return err
 }
 
 // hasTerminalClassification reports whether a connector supplied the safe

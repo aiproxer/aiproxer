@@ -1,13 +1,13 @@
 package workstore
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/terminalwork"
 	sdk "github.com/aiproxer/aiproxer/pkg/aipsdk/terminal"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 type workRow struct {
@@ -152,10 +152,10 @@ func payloadDigest(payload []byte) string {
 		return "{}"
 	}
 	var v any
-	if err := json.Unmarshal(payload, &v); err != nil {
+	if err := jsoncodec.Unmarshal(payload, &v); err != nil {
 		return string(payload)
 	}
-	b, err := json.Marshal(v)
+	b, err := jsoncodec.Marshal(v)
 	if err != nil {
 		return string(payload)
 	}

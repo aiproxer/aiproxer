@@ -64,6 +64,29 @@ type Decision struct {
 	Deny        bool
 	DenyMessage string
 	Annotations map[string]string
+	// Evidence, when supplied, annotates only the projected policy record and
+	// does not mutate hook metadata. A denial cannot also be unavailable.
+	Evidence *Evidence
+	// EvidenceIndependentOfEffect marks evidence established by the accepted
+	// handler result, not by AcceptedEffect. It is reported even if a later
+	// admission handler rejects the chain or the effect fails. Effect failure
+	// still reports unavailable separately. It never authorizes an effect.
+	EvidenceIndependentOfEffect bool
+	// AcceptedEffect commits bounded, in-memory state only after the entire
+	// admission chain and final call validation succeed. It must not retain or
+	// inspect the mutable call, perform I/O, or start background work. The owner
+	// invokes it synchronously, independently of decision reporting. An error
+	// follows this handler's prepared failure mode and unavailable reporting.
+	// Denied, failed, timed-out, canceled and discarded results never run it.
+	AcceptedEffect func(context.Context) error
+}
+
+// Evidence is the optional stage-local projection of a pre-request decision.
+type Evidence struct {
+	ReasonCode  string
+	Annotations map[string]string
+	Scope       scope.PrincipalScopeView
+	Unavailable bool
 }
 
 // Allow returns an allow decision.

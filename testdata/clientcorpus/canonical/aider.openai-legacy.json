@@ -12,99 +12,104 @@
       "Selector": "stub"
     },
     "Instructions": null,
-    "Messages": [
+    "Messages": null,
+    "Items": [
       {
-        "Role": "system",
-        "Parts": [
+        "kind": "message",
+        "id": "chat-item-0-0",
+        "status": "completed",
+        "role": "system",
+        "content": [
           {
-            "Kind": "text",
-            "Text": "Fixture system message 1.",
-            "ImageRef": "",
-            "ImageMIME": "",
-            "FileRef": "",
-            "FileMIME": "",
-            "FileName": "",
-            "ToolCallID": "",
-            "ToolName": "",
-            "Content": null,
-            "Reasoning": null
+            "kind": "text",
+            "text": "Fixture system message 1."
           }
-        ]
+        ],
+        "message_envelope": {
+          "group_id": "chat-message-v1:98e84b33965f9c2c3b6460a73ee76306b91758f9fad12b5e1826cef70f9eae02",
+          "index": 0,
+          "count": 1,
+          "origin": "messages",
+          "role": "system"
+        }
       },
       {
-        "Role": "user",
-        "Parts": [
+        "kind": "message",
+        "id": "chat-item-1-0",
+        "status": "completed",
+        "role": "user",
+        "content": [
           {
-            "Kind": "text",
-            "Text": "Fixture user message 2.",
-            "ImageRef": "",
-            "ImageMIME": "",
-            "FileRef": "",
-            "FileMIME": "",
-            "FileName": "",
-            "ToolCallID": "",
-            "ToolName": "",
-            "Content": null,
-            "Reasoning": null
+            "kind": "text",
+            "text": "Fixture user message 2."
           }
-        ]
+        ],
+        "message_envelope": {
+          "group_id": "chat-message-v1:ce27edf99887afcc544e6f87bcde09e41261a4376c8560710b8bb527a49e66ed",
+          "index": 0,
+          "count": 1,
+          "origin": "messages",
+          "role": "user"
+        }
       },
       {
-        "Role": "assistant",
-        "Parts": [
+        "kind": "message",
+        "id": "chat-item-2-0",
+        "status": "completed",
+        "role": "assistant",
+        "content": [
           {
-            "Kind": "text",
-            "Text": "Fixture assistant message 3.",
-            "ImageRef": "",
-            "ImageMIME": "",
-            "FileRef": "",
-            "FileMIME": "",
-            "FileName": "",
-            "ToolCallID": "",
-            "ToolName": "",
-            "Content": null,
-            "Reasoning": null
+            "kind": "text",
+            "text": "Fixture assistant message 3."
           }
-        ]
+        ],
+        "message_envelope": {
+          "group_id": "chat-message-v1:e0bc651d40f326779bce945214e2cb78093e3ed183ba98e894c1cf1d7d9ceb89",
+          "index": 0,
+          "count": 1,
+          "origin": "messages",
+          "role": "assistant"
+        }
       },
       {
-        "Role": "user",
-        "Parts": [
+        "kind": "message",
+        "id": "chat-item-3-0",
+        "status": "completed",
+        "role": "user",
+        "content": [
           {
-            "Kind": "text",
-            "Text": "Fixture user message 4.",
-            "ImageRef": "",
-            "ImageMIME": "",
-            "FileRef": "",
-            "FileMIME": "",
-            "FileName": "",
-            "ToolCallID": "",
-            "ToolName": "",
-            "Content": null,
-            "Reasoning": null
+            "kind": "text",
+            "text": "Fixture user message 4."
           }
-        ]
+        ],
+        "message_envelope": {
+          "group_id": "chat-message-v1:98e3270e5950d6f17254b71a9bb7bc93a8295d873b55225457ee131fb490f312",
+          "index": 0,
+          "count": 1,
+          "origin": "messages",
+          "role": "user"
+        }
       },
       {
-        "Role": "system",
-        "Parts": [
+        "kind": "message",
+        "id": "chat-item-4-0",
+        "status": "completed",
+        "role": "system",
+        "content": [
           {
-            "Kind": "text",
-            "Text": "Fixture system message 5.",
-            "ImageRef": "",
-            "ImageMIME": "",
-            "FileRef": "",
-            "FileMIME": "",
-            "FileName": "",
-            "ToolCallID": "",
-            "ToolName": "",
-            "Content": null,
-            "Reasoning": null
+            "kind": "text",
+            "text": "Fixture system message 5."
           }
-        ]
+        ],
+        "message_envelope": {
+          "group_id": "chat-message-v1:f8d2f5eabc1157a920fcccdff155bc1c6c0791f02cdf15930e12bea6aa31f666",
+          "index": 0,
+          "count": 1,
+          "origin": "messages",
+          "role": "system"
+        }
       }
     ],
-    "Items": null,
     "PreviousResponseID": "",
     "PromptCacheKey": "",
     "SemanticExtensions": null,

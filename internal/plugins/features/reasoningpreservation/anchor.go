@@ -4,32 +4,36 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"sort"
 
+	"github.com/aiproxer/aiproxer/internal/blobread"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 func ComputeAnchor(msg aipapi.Message) ([32]byte, error) {
 	if msg.Role != aipapi.RoleAssistant {
 		return [32]byte{}, fmt.Errorf("%s: anchor requires assistant message", ID)
 	}
-	var buf bytes.Buffer
-	writeLenString(&buf, "role")
-	writeLenString(&buf, string(msg.Role))
+	h := sha256.New()
+	writeLenString(h, "role")
+	writeLenString(h, string(msg.Role))
 	seq := 0
 	for _, p := range msg.Parts {
 		if p.Kind == aipapi.PartReasoning {
 			continue
 		}
-		if err := writeNonReasoningPart(&buf, seq, p); err != nil {
+		if err := writeNonReasoningPart(h, seq, p); err != nil {
 			return [32]byte{}, err
 		}
 		seq++
 	}
-	return sha256.Sum256(buf.Bytes()), nil
+	var sum [32]byte
+	h.Sum(sum[:0])
+	return sum, nil
 }
 
 // DerivePlacements places every reasoning block at index 0 when only a flat
@@ -77,7 +81,7 @@ func writeNonReasoningPart(w io.Writer, index int, p aipapi.Part) error {
 	writeLenString(w, string(p.Kind))
 	switch p.Kind {
 	case aipapi.PartText:
-		writeLenString(w, p.Text)
+		return writePartText(w, p)
 	case aipapi.PartJSON:
 		canon, err := canonicalizeJSON(p.Content)
 		if err != nil {
@@ -89,12 +93,13 @@ func writeNonReasoningPart(w io.Writer, index int, p aipapi.Part) error {
 	case aipapi.PartToolResult:
 		writeLenString(w, p.ToolCallID)
 		writeLenString(w, p.ToolName)
-		canon, err := canonicalizeJSON(p.Content)
-		if err != nil {
-			writeLenBytes(w, p.Content)
-		} else {
-			writeLenBytes(w, canon)
+		if p.ContentBlob != nil {
+			return blobread.WithText(p.ContentBlob, aipapi.MaxPartJSONBytes, func(_ string, raw []byte) error {
+				writeToolResultContent(w, raw)
+				return nil
+			})
 		}
+		writeToolResultContent(w, p.Content)
 	case aipapi.PartImageRef:
 		writeLenString(w, p.ImageRef)
 		writeLenString(w, p.ImageMIME)
@@ -103,7 +108,9 @@ func writeNonReasoningPart(w io.Writer, index int, p aipapi.Part) error {
 		writeLenString(w, p.FileMIME)
 		writeLenString(w, p.FileName)
 	default:
-		writeLenString(w, p.Text)
+		if err := writePartText(w, p); err != nil {
+			return err
+		}
 		writeLenBytes(w, p.Content)
 		writeLenString(w, p.ToolCallID)
 		writeLenString(w, p.ToolName)
@@ -113,11 +120,36 @@ func writeNonReasoningPart(w io.Writer, index int, p aipapi.Part) error {
 	return nil
 }
 
-func canonicalizeJSON(raw json.RawMessage) ([]byte, error) {
+func writePartText(w io.Writer, p aipapi.Part) error {
+	if p.TextBlob == nil {
+		writeLenString(w, p.Text)
+		return nil
+	}
+	r, err := p.OpenText()
+	if err != nil {
+		return err
+	}
+	size := p.TextLen()
+	_ = binary.Write(w, binary.BigEndian, uint32(size))
+	n, err := io.Copy(w, io.LimitReader(r, size+1))
+	if err == nil && n != size {
+		err = aipapi.ErrContentBlobRead
+	}
+	return errors.Join(err, r.Close())
+}
+
+func writeToolResultContent(w io.Writer, raw jsoncodec.RawMessage) {
+	if canon, err := canonicalizeJSON(raw); err == nil {
+		raw = canon
+	}
+	writeLenBytes(w, raw)
+}
+
+func canonicalizeJSON(raw jsoncodec.RawMessage) ([]byte, error) {
 	if len(raw) == 0 {
 		return nil, fmt.Errorf("%s: empty json", ID)
 	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec := jsoncodec.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	var v any
 	if err := dec.Decode(&v); err != nil {
@@ -127,7 +159,7 @@ func canonicalizeJSON(raw json.RawMessage) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(norm)
+	return jsoncodec.Marshal(norm)
 }
 
 func normalizeJSONValue(v any) (any, error) {
@@ -157,7 +189,7 @@ func normalizeJSONValue(v any) (any, error) {
 			out[i] = nv
 		}
 		return out, nil
-	case json.Number:
+	case jsoncodec.Number:
 		return t, nil
 	default:
 		return t, nil
@@ -176,12 +208,12 @@ func writeLenBytes(w io.Writer, b []byte) {
 func clonePart(p aipapi.Part) aipapi.Part {
 	out := p
 	if len(p.Content) > 0 {
-		out.Content = append(json.RawMessage(nil), p.Content...)
+		out.Content = append(jsoncodec.RawMessage(nil), p.Content...)
 	}
 	if p.Reasoning != nil {
 		rp := *p.Reasoning
 		if p.Reasoning.Opaque != nil {
-			rp.Opaque = append(json.RawMessage(nil), p.Reasoning.Opaque...)
+			rp.Opaque = append(jsoncodec.RawMessage(nil), p.Reasoning.Opaque...)
 		}
 		out.Reasoning = &rp
 	}

@@ -1,11 +1,14 @@
 package codexclientcompat
 
 import (
-	"encoding/json"
+	"context"
+	"maps"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/agentfacts"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 const (
@@ -33,17 +36,16 @@ const CodexIgnoreUnsupportedGenParamsExt = "openai_codex.ignore_unsupported_gen_
 
 type compatInput struct {
 	agents []string
-	prompt string
-	tools  []string
+	prompt compatText
 }
 
 type compatBridge struct {
 	marker        string
 	matchesAgent  func(compatInput) bool
 	matchesPrompt func(compatInput) bool
-	filter        func(string) bool
+	filter        func(compatText) bool
 	build         func(*aipapi.Call) string
-	beforeApply   func(*aipapi.Call)
+	beforeApply   func(*aipapi.Call) error
 }
 
 var compatBridges = []compatBridge{
@@ -53,7 +55,7 @@ var compatBridges = []compatBridge{
 		matchesPrompt: openCodePromptMatch,
 		filter:        isOpenCodeHarnessText,
 		build:         func(call *aipapi.Call) string { return buildOpenCodeBridge(len(call.Tools) > 0) },
-		beforeApply:   applyOpenCodeToolHistoryCompat,
+		beforeApply:   convertOrphanedToolResults,
 	},
 	{
 		marker:        piBridgeMarker,
@@ -80,38 +82,129 @@ var compatBridges = []compatBridge{
 }
 
 func ApplyCompat(call *aipapi.Call) {
-	if call == nil {
-		return
-	}
-	in := detectCompatInput(call)
-	bridge := selectCompatBridge(in)
-	if bridge == nil {
-		bridge = fallbackCompatBridge(call)
-		if bridge == nil {
-			return
-		}
-	}
-	applyIgnoreUnsupportedGenParams(call)
-	hasTools := len(call.Tools) > 0
-	call.Messages = filterHarnessMessages(call.Messages, bridge.filter)
-	call.Instructions = filterHarnessMessages(call.Instructions, bridge.filter)
-	if bridge.beforeApply != nil {
-		bridge.beforeApply(call)
-	}
-	if !hasTools && bridge.marker != openCodeBridgeMarker {
-		return
-	}
-	block := bridge.build(call)
-	appendBridgeInstructions(call, bridge.marker, block)
-	prependBridgeMessage(call, bridge.marker, block)
+	_ = applyCompat(call)
 }
 
-func selectCompatBridge(in compatInput) *compatBridge {
+func applyCompat(call *aipapi.Call) error { return applyCompatWithContext(context.Background(), call) }
+
+func applyCompatWithContext(ctx context.Context, call *aipapi.Call) (err error) {
+	receipt := policydecision.DirectiveMutation{PreservesExisting: true, PreservesSourceMapping: true}
+	defer func() {
+		if err == nil {
+			policydecision.ReportDirectiveMutation(ctx, receipt)
+		}
+	}()
+	if call == nil {
+		return nil
+	}
+	itemsPath := compatItemsEnabled(call)
+	if call.HasItemAuthority() && !itemsPath {
+		// Ordered-items calls outside the Chat gate are left untouched: the
+		// items port is deliberately not activated for other origins, and the
+		// legacy mutation below is Messages-shaped, so running it on item
+		// authority would corrupt the call instead of repairing it.
+		return nil
+	}
+	in := compatInput{agents: collectAgentCandidates(call)}
+	bridge := selectAgentBridge(in)
+	if bridge == nil {
+		prompt, err := readCompatText(call.Instructions, call.Messages)
+		if err != nil {
+			return err
+		}
+		if itemsPath {
+			itemPrompt, err := readCompatTextItems(call.Items)
+			if err != nil {
+				return err
+			}
+			prompt.merge(itemPrompt)
+		}
+		in.prompt = prompt
+		bridge = selectPromptBridge(in)
+		if bridge == nil {
+			if itemsPath {
+				bridge = fallbackCompatBridgeItems(call)
+			} else {
+				bridge = fallbackCompatBridge(call)
+			}
+			if bridge == nil {
+				return nil
+			}
+		}
+	}
+	out := *call
+	out.Extensions = maps.Clone(call.Extensions)
+	applyIgnoreUnsupportedGenParams(&out)
+	if itemsPath {
+		if err := applyCompatItems(&out, bridge, &receipt); err != nil {
+			return err
+		}
+		*call = out
+		return nil
+	}
+	out.Messages, err = filterHarnessMessages(call.Messages, bridge.filter)
+	if err != nil {
+		return err
+	}
+	out.Instructions, err = filterHarnessMessages(call.Instructions, bridge.filter)
+	if err != nil {
+		return err
+	}
+	if len(out.Messages) != len(call.Messages) || len(out.Instructions) != len(call.Instructions) {
+		receipt.PreservesExisting = false
+		receipt.PreservesSourceMapping = false
+	}
+	if bridge.beforeApply != nil {
+		receipt.PreservesExisting = false
+		receipt.PreservesSourceMapping = false
+		if err := bridge.beforeApply(&out); err != nil {
+			return err
+		}
+	}
+	if len(out.Tools) > 0 || bridge.marker == openCodeBridgeMarker {
+		block := bridge.build(&out)
+		instructions, err := readCompatText(out.Instructions)
+		if err != nil {
+			return err
+		}
+		messages, err := readCompatText(out.Messages)
+		if err != nil {
+			return err
+		}
+		if !instructions.exact[bridge.marker] {
+			if !instructions.nonBlank && len(out.Instructions) > 0 {
+				receipt.PreservesExisting = false
+				receipt.PreservesSourceMapping = false
+			}
+			appendBridgeInstructions(&out, instructions, bridge.marker, block)
+			receipt.Emitted = append(receipt.Emitted, policydecision.DirectivePosition{Region: policydecision.DirectiveRegionInstructions, Index: len(out.Instructions) - 1})
+		}
+		if !messages.exact[bridge.marker] {
+			for i, m := range out.Messages {
+				if m.Role == aipapi.RoleSystem || m.Role == aipapi.RoleDeveloper {
+					receipt.Moved = append(receipt.Moved, policydecision.DirectiveMove{From: policydecision.DirectivePosition{Region: policydecision.DirectiveRegionMessages, Index: i}, To: policydecision.DirectivePosition{Region: policydecision.DirectiveRegionMessages, Index: i + 1}})
+				}
+			}
+			receipt.Emitted = append(receipt.Emitted, policydecision.DirectivePosition{Region: policydecision.DirectiveRegionMessages, Index: 0})
+			out.Messages = append([]aipapi.Message{{
+				Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart(block)},
+			}}, out.Messages...)
+		}
+	}
+	*call = out
+	return nil
+}
+
+func selectAgentBridge(in compatInput) *compatBridge {
 	for i := range compatBridges {
 		if compatBridges[i].matchesAgent(in) {
 			return &compatBridges[i]
 		}
 	}
+	return nil
+}
+
+func selectPromptBridge(in compatInput) *compatBridge {
 	for i := range compatBridges {
 		if compatBridges[i].matchesPrompt(in) {
 			return &compatBridges[i]
@@ -141,14 +234,6 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
-func detectCompatInput(call *aipapi.Call) compatInput {
-	return compatInput{
-		agents: collectAgentCandidates(call),
-		prompt: collectPromptText(call),
-		tools:  collectCallToolNames(call),
-	}
-}
-
 func matchesAgentFamily(candidates []string, family agentfacts.Family) bool {
 	for _, candidate := range candidates {
 		if matchesSingleAgentFamily(candidate, family) {
@@ -168,14 +253,14 @@ func collectAgentCandidates(call *aipapi.Call) []string {
 	for _, key := range []string{extAgentKey, extUserAgentKey, extCodexAgentKey} {
 		if raw, ok := call.Extensions[key]; ok {
 			var agent string
-			if json.Unmarshal(raw, &agent) == nil && strings.TrimSpace(agent) != "" {
+			if jsoncodec.Unmarshal(raw, &agent) == nil && strings.TrimSpace(agent) != "" {
 				out = append(out, agent)
 			}
 		}
 	}
 	if raw, ok := call.Extensions[extHeadersKey]; ok {
 		var headers map[string]string
-		if json.Unmarshal(raw, &headers) == nil {
+		if jsoncodec.Unmarshal(raw, &headers) == nil {
 			for _, key := range []string{"user-agent", "User-Agent"} {
 				if ua := strings.TrimSpace(headers[key]); ua != "" {
 					out = append(out, ua)
@@ -184,29 +269,6 @@ func collectAgentCandidates(call *aipapi.Call) []string {
 		}
 	}
 	return out
-}
-
-func collectPromptText(call *aipapi.Call) string {
-	var b strings.Builder
-	for _, m := range call.Instructions {
-		appendMessageText(&b, m)
-	}
-	for _, m := range call.Messages {
-		appendMessageText(&b, m)
-	}
-	return b.String()
-}
-
-func appendMessageText(b *strings.Builder, m aipapi.Message) {
-	for _, p := range m.Parts {
-		if p.Kind != aipapi.PartText || strings.TrimSpace(p.Text) == "" {
-			continue
-		}
-		if b.Len() > 0 {
-			b.WriteByte('\n')
-		}
-		b.WriteString(p.Text)
-	}
 }
 
 func collectCallToolNames(call *aipapi.Call) []string {
@@ -219,48 +281,34 @@ func collectCallToolNames(call *aipapi.Call) []string {
 	return out
 }
 
-func filterHarnessMessages(msgs []aipapi.Message, isHarness func(string) bool) []aipapi.Message {
+func filterHarnessMessages(msgs []aipapi.Message, isHarness func(compatText) bool) ([]aipapi.Message, error) {
 	if len(msgs) == 0 {
-		return msgs
+		return msgs, nil
 	}
 	out := make([]aipapi.Message, 0, len(msgs))
 	for _, m := range msgs {
-		if m.Role == aipapi.RoleSystem && isHarness(messageText(m)) {
-			continue
+		if m.Role == aipapi.RoleSystem {
+			text, err := readCompatText([]aipapi.Message{m})
+			if err != nil {
+				return nil, err
+			}
+			if isHarness(text) {
+				continue
+			}
 		}
 		out = append(out, m)
 	}
-	return out
+	return out, nil
 }
 
-func messageText(m aipapi.Message) string {
-	var b strings.Builder
-	appendMessageText(&b, m)
-	return b.String()
-}
-
-func joinInstructionText(insts []aipapi.Message) string {
-	var b strings.Builder
-	for _, m := range insts {
-		appendMessageText(&b, m)
-	}
-	return strings.TrimSpace(b.String())
-}
-
-func appendBridgeInstructions(call *aipapi.Call, marker, block string) {
-	raw := joinInstructionText(call.Instructions)
-	current := raw
-	if current == "" {
-		current = codexDefaultInstruction
-	}
-	updated := appendCompatInstructions(current, marker, block)
-	if updated == current {
+func appendBridgeInstructions(call *aipapi.Call, instructions compatText, marker, block string) {
+	if instructions.exact[marker] {
 		return
 	}
-	if raw == "" {
+	if !instructions.nonBlank {
 		call.Instructions = []aipapi.Message{{
 			Role:  aipapi.RoleSystem,
-			Parts: []aipapi.Part{aipapi.TextPart(updated)},
+			Parts: []aipapi.Part{aipapi.TextPart(codexDefaultInstruction + "\n\n" + block)},
 		}}
 		return
 	}
@@ -268,35 +316,6 @@ func appendBridgeInstructions(call *aipapi.Call, marker, block string) {
 		Role:  aipapi.RoleSystem,
 		Parts: []aipapi.Part{aipapi.TextPart("\n\n" + block)},
 	})
-}
-
-func prependBridgeMessage(call *aipapi.Call, marker, block string) {
-	if hasBridgeMessage(call.Messages, marker) {
-		return
-	}
-	call.Messages = append([]aipapi.Message{{
-		Role:  aipapi.RoleSystem,
-		Parts: []aipapi.Part{aipapi.TextPart(block)},
-	}}, call.Messages...)
-}
-
-func hasBridgeMessage(msgs []aipapi.Message, marker string) bool {
-	for _, m := range msgs {
-		if strings.Contains(messageText(m), marker) {
-			return true
-		}
-	}
-	return false
-}
-
-func appendCompatInstructions(instructions, marker, block string) string {
-	if strings.Contains(instructions, marker) {
-		return instructions
-	}
-	if strings.TrimSpace(instructions) != "" {
-		return strings.TrimRight(instructions, " \t\n\r") + "\n\n" + block
-	}
-	return block
 }
 
 func criticalInstruction(agentName string) string {
@@ -309,12 +328,12 @@ func criticalInstruction(agentName string) string {
 
 func applyIgnoreUnsupportedGenParams(call *aipapi.Call) {
 	if call.Extensions == nil {
-		call.Extensions = map[string]json.RawMessage{}
+		call.Extensions = map[string]jsoncodec.RawMessage{}
 	}
 	if _, ok := call.Extensions[CodexIgnoreUnsupportedGenParamsExt]; ok {
 		return
 	}
-	call.Extensions[CodexIgnoreUnsupportedGenParamsExt] = json.RawMessage("true")
+	call.Extensions[CodexIgnoreUnsupportedGenParamsExt] = jsoncodec.RawMessage("true")
 }
 
 // IgnoresClampViaCodexUnsupportedGenParams returns true when the codex-client-compat
@@ -327,7 +346,7 @@ func IgnoresClampViaCodexUnsupportedGenParams(call aipapi.Call) bool {
 		return false
 	}
 	var ignore bool
-	if err := json.Unmarshal(raw, &ignore); err != nil {
+	if err := jsoncodec.Unmarshal(raw, &ignore); err != nil {
 		return false
 	}
 	return ignore

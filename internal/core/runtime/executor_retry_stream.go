@@ -12,10 +12,13 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/response"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/terminaldecision"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/toolcall"
 )
 
 // retryRecvStream is the small recv-phase EventStream facade: it wraps a
@@ -28,9 +31,6 @@ import (
 // recoverable-recv teardown paths.
 // Recv must not be called concurrently from multiple goroutines; the stream is not multi-Recv-safe.
 type retryRecvStream struct {
-	// facts is the sole request-lifetime receive authority. It contains only
-	// immutable request facts; retry, event, terminal, attempt, and lock state
-	// remains owned by cohesive collaborators.
 	facts recvTurnFacts
 
 	responsePipeline *responsePipeline
@@ -38,6 +38,109 @@ type retryRecvStream struct {
 	attempt  attemptSlot
 	terminal *turnTerminal
 	recovery *recoveryController
+}
+
+func receiveRequestFacts(s *retryRecvStream) recvTurnFacts {
+	s.terminal.requestFactsMu.Lock()
+	defer s.terminal.requestFactsMu.Unlock()
+	return s.facts
+}
+
+func releaseCommittedBaselines(s *retryRecvStream, attempt *attemptSession) {
+	t, p := s.terminal, s.responsePipeline
+	if p == nil {
+		return
+	}
+	continuationAvailable := attempt != nil && t.supportsContinuation && t.steeringWriterFactory != nil && t.conversationReader != nil &&
+		s.recovery != nil && s.recovery.opener != nil
+	// Reasoning and the decided tool's own lifecycle can commit before correction.
+	// Completion gates are chosen per Recv, so they cannot rule it out for the turn.
+	correctionPossible := continuationAvailable && (attempt.isWithholding() || (!attempt.producedVisible &&
+		attempt.toolCallAssembler().enabled() && t.toolCorrectionsAccepted() < toolcall.MaxSteerTurnBudget))
+
+	t.requestFactsMu.Lock()
+	defer t.requestFactsMu.Unlock()
+	f := &s.facts
+	if t.requestPayloadReleased || (f.ingressHistoryIndexed && f.baselineToolNames != nil) {
+		return
+	}
+	customerIngressArmed := p.streamUsage != nil && usesCustomerIngressForStreamUsage(f.metering)
+	if !customerIngressArmed {
+		f.detachedCustomerIngress = nil
+	}
+	if t.isInterleavedThinker() {
+		// The executor can reuse the thinker's pinned projection if memo refresh is a no-op.
+		if !f.conversationViewNeedsReassertion() {
+			f.conversationFilteredBaseline = aipapi.Call{}
+		}
+		return
+	}
+	// Semantic continuations reproject from ingress, not the pre-output retry view.
+	f.conversationFilteredBaseline = aipapi.Call{}
+	decisionArmed := retainsTerminalDecisionEvidence(t, *f, attempt)
+	continuationArmed := correctionPossible || (decisionArmed && continuationAvailable)
+	keepPrepared := decisionArmed || p.streamUsage != nil ||
+		(continuationArmed && len(f.ingressCall.Items) == 0 && len(f.ingressCall.Messages) == 0)
+	keepIngress := continuationArmed || (customerIngressArmed && f.detachedCustomerIngress == nil && f.ingressCall.ID != "")
+	if !keepIngress {
+		if !f.ingressHistoryIndexed {
+			f.ingressToolNames = ingressToolNames(f.ingressCall)
+			f.ingressHistoryIndexed = true
+		}
+		f.ingressCall = aipapi.Call{}
+	}
+	if !keepPrepared && f.baselineToolNames == nil {
+		f.baselineToolNames = collectRequestActionNames(f.baseline)
+		f.dropPreparedPayload()
+	}
+	if !keepPrepared && !keepIngress && t.spillRelease != nil {
+		t.spillRelease()
+	}
+}
+
+func retainsTerminalDecisionEvidence(t *turnTerminal, f recvTurnFacts, attempt *attemptSession) bool {
+	if t.terminalDecisionProvider == nil {
+		return false
+	}
+	id, registered := t.terminalDecisionProviderIdentity()
+	if !registered || id == "" {
+		return false
+	}
+	lineage := terminalDecisionLineage(requestTerminalFacts{call: f.baseline, traceID: f.traceID, continuationIntent: f.continuationIntent}, attempt)
+	return terminalDecisionAttemptInBudget(f.terminalDecisionPolicy, lineage.Attempt)
+}
+
+func releaseClosedBaselines(s *retryRecvStream) {
+	if s == nil || s.terminal == nil {
+		return
+	}
+	t := s.terminal
+	t.requestFactsMu.Lock()
+	defer t.requestFactsMu.Unlock()
+	if t.requestPayloadReleased {
+		return
+	}
+	t.requestPayloadReleased = true
+	f := &s.facts
+	f.dropPreparedPayload()
+	f.ingressCall = aipapi.Call{}
+	f.conversationFilteredBaseline = aipapi.Call{}
+	f.detachedCustomerIngress = nil
+	f.ingressToolNames = nil
+	f.baselineToolNames = nil
+	if t.spillRelease != nil {
+		t.spillRelease()
+	}
+}
+
+func (f *recvTurnFacts) dropPreparedPayload() {
+	f.baseline = aipapi.Call{
+		ID: strings.Clone(f.baseline.ID), PreviousResponseID: strings.Clone(f.baseline.PreviousResponseID),
+		Session: aipapi.SessionRef{
+			AuthoritativeSessionID: strings.Clone(f.baseline.Session.AuthoritativeSessionID),
+			ClientSessionID:        strings.Clone(f.baseline.Session.ClientSessionID),
+		},
+	}
 }
 
 var _ aipapi.EventStream = (*retryRecvStream)(nil)
@@ -106,13 +209,14 @@ func recvFinishAuthorityInput(
 	}
 	if pending.holds() {
 		hooks.acceptedNormal = func(ownerCtx context.Context, usage aipapi.Event, usageOK bool) error {
+			facts := receiveRequestFacts(s)
 			return s.terminal.stagePendingCompletion(ownerCtx, origin, s.responsePipeline,
-				s.facts.terminalFacts(),
+				facts.terminalFacts(),
 				pendingPublication{
 					prepared:    pending,
 					usage:       usage,
 					usageOK:     usageOK,
-					facts:       s.facts,
+					facts:       facts,
 					recovery:    s.recovery,
 					callerCtx:   callerCtx,
 					publishable: hooks.publishable,
@@ -141,6 +245,11 @@ func closeRetryRecvStream(s *retryRecvStream, cause error) error {
 	if s == nil {
 		return nil
 	}
+	defer s.terminal.operatorRecv.close()
+	facts := receiveRequestFacts(s)
+	if !s.terminal.isInterleavedThinker() {
+		defer releaseClosedBaselines(s)
+	}
 	current := s.attempt.closePublicationAndSnapshot()
 	// Close closes the existing publication window BEFORE clearing private state,
 	// so activation can never resurrect a drain afterwards and the undelivered
@@ -151,11 +260,12 @@ func closeRetryRecvStream(s *retryRecvStream, cause error) error {
 	// request context from immutable facts; no mutable context cache belongs on
 	// the EventStream facade.
 	defer s.terminal.endALeg(aLegEndBase)
-	ctx := s.responsePipeline.withDecisionEvidence(s.facts.projectContext(context.Background(), s.responsePipeline.log), s.terminal)
+	ctx := s.responsePipeline.withDecisionEvidence(facts.projectContext(context.Background(), s.responsePipeline.log), s.terminal)
+	defer s.responsePipeline.finishFinalStreamObservation(ctx, current, response.OutcomeClosed)
 	if cause != nil {
-		s.terminal.terminalizeUnreturnedPanic(ctx, s.facts.terminalFacts(), current, s.responsePipeline, cause)
+		s.terminal.terminalizeUnreturnedPanic(ctx, facts.terminalFacts(), current, s.responsePipeline, cause)
 	} else {
-		s.terminal.closeClose(ctx, s.facts.terminalFacts(), current, s.responsePipeline)
+		s.terminal.closeClose(ctx, facts.terminalFacts(), current, s.responsePipeline)
 	}
 	return nil
 }

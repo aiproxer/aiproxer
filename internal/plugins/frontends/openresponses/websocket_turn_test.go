@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiproxer/aiproxer/internal/core/frontendid"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/openresponses"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/gorilla/websocket"
@@ -28,6 +29,7 @@ type wsTurnExecutor struct {
 	errs          []error
 	calls         []*aipapi.Call
 	lastCallOrder []string
+	frontend      string
 }
 
 func (e *wsTurnExecutor) Execute(ctx context.Context, call *aipapi.Call) (aipapi.EventStream, error) {
@@ -35,6 +37,7 @@ func (e *wsTurnExecutor) Execute(ctx context.Context, call *aipapi.Call) (aipapi
 	defer e.mu.Unlock()
 	idx := len(e.calls)
 	e.calls = append(e.calls, call)
+	e.frontend = frontendid.From(ctx)
 	if len(call.Items) > 0 && len(call.Items[0].Content) > 0 {
 		e.lastCallOrder = append(e.lastCallOrder, call.Items[0].Content[0].Text)
 	} else {
@@ -260,6 +263,12 @@ func TestWebSocketTurn_ValidCreateEmitsProtocolStreamEvents(t *testing.T) {
 	}
 	if exec.count() != 1 {
 		t.Fatalf("executor calls=%d, want 1", exec.count())
+	}
+	exec.mu.Lock()
+	frontend := exec.frontend
+	exec.mu.Unlock()
+	if frontend != "openresponses" {
+		t.Fatalf("serving frontend=%q, want openresponses", frontend)
 	}
 	call := exec.callAt(0)
 	if call == nil {
@@ -562,6 +571,7 @@ func TestWebSocketTurn_InvalidEnvelopesKeepConnectionAlive(t *testing.T) {
 		{"non object", `[1,2,3]`, "invalid_request", ""},
 		{"missing type", `{"model":"gpt-4o","input":"hi"}`, "invalid_message_type", "type"},
 		{"wrong type", `{"type":"response.completed"}`, "invalid_message_type", "type"},
+		{"HTTP shorthand is not a WS item", `{"type":"response.create","model":"gpt-4o","input":[{"role":"user","content":"fixture"}]}`, "invalid_request", ""},
 		{"forbidden stream", `{"type":"response.create","stream":true,"model":"gpt-4o","input":"hi"}`, "field_not_allowed", "stream"},
 		{"forbidden stream_options", `{"type":"response.create","stream_options":{"include_usage":true},"model":"gpt-4o","input":"hi"}`, "field_not_allowed", "stream_options"},
 		{"forbidden background", `{"type":"response.create","background":false,"model":"gpt-4o","input":"hi"}`, "field_not_allowed", "background"},

@@ -2,11 +2,12 @@ package diag
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
 	"sync"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // RouteTraceCatalog is compact, content-free model-catalog routing metadata (optional; route trace only).
@@ -121,7 +122,7 @@ func RouteTraceHandler(buf *RouteTraceBuffer, log *slog.Logger) (http.Handler, e
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		enc := json.NewEncoder(w)
+		enc := jsoncodec.NewEncoder(w)
 		enc.SetEscapeHTML(true)
 		if err := enc.Encode(buf.Snapshot()); err != nil {
 			log.ErrorContext(r.Context(), "diag: route trace encode", "err", err)

@@ -2,11 +2,11 @@ package systemonecompat
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"sync"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 type failureUsageError struct {
@@ -22,7 +22,7 @@ func withFailureUsage(body []byte, cause error) error {
 	var envelope struct {
 		Usage wireUsage `json:"usage"`
 	}
-	if json.Unmarshal(body, &envelope) != nil {
+	if jsoncodec.Unmarshal(body, &envelope) != nil {
 		return cause
 	}
 	u := envelope.Usage

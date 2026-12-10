@@ -4,6 +4,7 @@ import (
 	"context"
 
 	coremetering "github.com/aiproxer/aiproxer/internal/core/metering"
+	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols/streamjson"
 	"github.com/openai/openai-go/v3"
 )
 
@@ -13,11 +14,11 @@ const openAILegacyPreparedInputMethod = "adapter:openailegacy.final_provider_pay
 // translation and adapter rewrites. It deliberately walks provider fields
 // directly; marshaling a request body just to meter it would create a
 // payload-sized accounting allocation.
-func observePreparedInput(ctx context.Context, params openai.ChatCompletionNewParams) {
+func observePreparedInput(ctx context.Context, params openai.ChatCompletionNewParams, fragments streamjson.Fragments) {
 	if !coremetering.PreparedInputObservationEnabled(ctx) {
 		return
 	}
-	builder := coremetering.NewPreparedInputSummaryBuilder(openAILegacyPreparedInputMethod)
+	builder := streamjson.NewInputSummary(openAILegacyPreparedInputMethod, fragments)
 	for _, message := range params.Messages {
 		observeChatMessage(&builder, message)
 	}
@@ -39,7 +40,7 @@ func observePreparedInput(ctx context.Context, params openai.ChatCompletionNewPa
 	coremetering.ObservePreparedInput(ctx, builder.Build())
 }
 
-func observeChatMessage(builder *coremetering.PreparedInputSummaryBuilder, message openai.ChatCompletionMessageParamUnion) {
+func observeChatMessage(builder *streamjson.InputSummary, message openai.ChatCompletionMessageParamUnion) {
 	if builder == nil {
 		return
 	}
@@ -93,7 +94,7 @@ func observeChatMessage(builder *coremetering.PreparedInputSummaryBuilder, messa
 	}
 }
 
-func observeChatContentPart(builder *coremetering.PreparedInputSummaryBuilder, part openai.ChatCompletionContentPartUnionParam) {
+func observeChatContentPart(builder *streamjson.InputSummary, part openai.ChatCompletionContentPartUnionParam) {
 	if builder == nil {
 		return
 	}

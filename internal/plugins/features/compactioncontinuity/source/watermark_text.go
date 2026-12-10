@@ -1,24 +1,123 @@
 package source
 
 import (
+	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
+	"errors"
 	"fmt"
+	"hash"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
+	"github.com/aiproxer/aiproxer/internal/blobread"
+	"github.com/aiproxer/aiproxer/internal/canonicaljson"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/secretguard"
 )
 
-func digestItems(items []aipapi.Item) string {
+func digestItems(items []aipapi.Item) (string, error) {
 	h := sha256.New()
-	for _, item := range items {
-		b, _ := json.Marshal(item)
-		_, _ = h.Write(fmt.Appendf(nil, "%08x:", len(b)))
-		_, _ = h.Write(b)
+	if err := appendItemsDigest(h, items); err != nil {
+		return "", err
 	}
-	return hex.EncodeToString(h.Sum(nil))
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+const itemJSONBufferLimit = 32 << 10
+
+type itemJSONBuffer struct {
+	data []byte
+}
+
+func (b *itemJSONBuffer) Write(p []byte) (int, error) {
+	// Retain a bounded prefix while counting the full stream. Large items
+	// still use the existing two-pass encoding rather than materializing JSON.
+	b.data = append(b.data, p[:min(len(p), itemJSONBufferLimit-len(b.data))]...)
+	return len(p), nil
+}
+
+func appendItemsDigest(h hash.Hash, items []aipapi.Item) error {
+	for _, item := range items {
+		if err := appendItemDigest(h, item); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// appendItemDigest writes exactly the bytes itemDigestFrame materializes:
+// an eight-digit lowercase hex size, a colon, then the item's canonical
+// JSON (or the zero frame for items that cannot marshal as JSON).
+func appendItemDigest(h hash.Hash, item aipapi.Item) error {
+	var buf itemJSONBuffer
+	if err := checkItemSpillLimits(item); err != nil {
+		return err
+	}
+	buf.data = buf.data[:0]
+	size, err := canonicaljson.WriteItemJSON(&buf, item)
+	if errors.Is(err, canonicaljson.ErrItemJSON) {
+		// Older watermarks framed items that could not marshal as empty JSON.
+		_, _ = h.Write([]byte("00000000:"))
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, _ = h.Write(fmt.Appendf(nil, "%08x:", size))
+	if size <= itemJSONBufferLimit {
+		_, _ = h.Write(buf.data)
+	} else if _, err := canonicaljson.WriteItemJSON(h, item); err != nil {
+		return err
+	}
+	return nil
+}
+
+// itemDigestFrame materializes the exact bytes appendItemDigest writes for
+// one item. It is the whole consumed preimage for that item: header plus
+// canonical JSON, with no other stream bytes between item boundaries.
+func itemDigestFrame(item aipapi.Item) ([]byte, error) {
+	if err := checkItemSpillLimits(item); err != nil {
+		return nil, err
+	}
+	var buf bytes.Buffer
+	size, err := canonicaljson.WriteItemJSON(&buf, item)
+	if errors.Is(err, canonicaljson.ErrItemJSON) {
+		return []byte("00000000:"), nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	frame := fmt.Appendf(nil, "%08x:", size)
+	return append(frame, buf.Bytes()...), nil
+}
+
+// appendItemsDigestCollect is appendItemsDigest plus per-item midstate
+// recording when memo collection is active. Recording re-encodes each item
+// into its exact frame; a frame or marshal failure records an empty slot so
+// later items stay aligned.
+func appendItemsDigestCollect(h hash.Hash, items []aipapi.Item, base int, memo *WatermarkMemo) error {
+	for i, item := range items {
+		if err := appendItemDigest(h, item); err != nil {
+			return err
+		}
+		if memo == nil || !memo.collect || memo.closed {
+			continue
+		}
+		recorded := DerivedWatermarkItem{}
+		if frame, err := itemDigestFrame(item); err == nil {
+			recorded.Frame = frame
+			if state, ok := marshalHashState(h); ok {
+				recorded.State = state
+				copy(recorded.Sum[:], h.Sum(nil))
+				recorded.HasWatermark = true
+			}
+		}
+		memo.recordItem(base+i, recorded)
+	}
+	return nil
 }
 
 func isZeroWatermark(w HighWatermark) bool { return w.ItemCount == 0 && w.Digest == "" }
@@ -96,4 +195,267 @@ func likelyDump(text string) bool {
 func toolOutputRelevant(text string) bool {
 	lower := strings.ToLower(text)
 	return strings.Contains(lower, "todo") || strings.Contains(lower, "decision") || strings.Contains(lower, "constraint") || strings.Contains(lower, "plan status") || strings.Contains(lower, "task status")
+}
+
+// prepareSpilledMessage retains a prefix for the delta and scans the complete
+// normalized text for classification and dump detection. A custom redactor
+// that needs the complete value uses the ordinary inline callback path.
+func prepareSpilledMessage(ctx context.Context, item aipapi.Item, redactor Redactor, limit int) (text string, decision, handled bool, err error) {
+	spilled := false
+	for _, part := range item.Content {
+		_, blob, selected := messageSourcePart(item.Role, part)
+		spilled = spilled || (selected && blob != nil)
+	}
+	if !spilled {
+		return "", false, false, nil
+	}
+
+	var probe func([]byte) bool
+	if redactor == nil {
+		if m, ok := secretguard.RequestMatcherFromContext(ctx); ok {
+			redactor = MatcherRedactor{Matcher: m}
+		}
+	}
+	if redactor != nil {
+		r, ok := redactor.(MatcherRedactor)
+		if !ok {
+			return "", false, false, nil
+		}
+		if r.Matcher != nil {
+			factory, ok := r.Matcher.(interface{ NewSecretProbe() func([]byte) bool })
+			if !ok {
+				return "", false, false, nil
+			}
+			probe = factory.NewSecretProbe()
+		}
+	}
+	summary := messageSummary{role: item.Role, limit: limit, lines: 1, probe: probe}
+	joined := false
+	for _, part := range item.Content {
+		inline, blob, selected := messageSourcePart(item.Role, part)
+		if !selected {
+			continue
+		}
+		if joined {
+			summary.rune('\n', "\n")
+		}
+		joined = true
+		if blob == nil {
+			for len(inline) > 0 {
+				r, n := utf8.DecodeRuneInString(inline)
+				summary.rune(r, inline[:n])
+				inline = inline[n:]
+			}
+			continue
+		}
+		if err := blobread.Walk(blob, func(chunk []byte) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			summary.read(chunk)
+			return nil
+		}); err != nil {
+			return "", false, true, err
+		}
+		summary.finishRunes()
+	}
+	if summary.cr {
+		summary.emit('\r', "\r")
+	}
+	summary.scanSignal()
+	summary.scanProbe()
+	if summary.dump || summary.lastLine >= 4 && summary.lastLogs*2 >= summary.lastLine {
+		return "", false, true, nil
+	}
+	if summary.sensitive {
+		return "", false, false, nil
+	}
+	if item.Role == aipapi.RoleAssistant && (!summary.signal || summary.lastText < 12) {
+		return "", false, true, nil
+	}
+	return truncateUTF8(string(summary.prefix[:min(len(summary.prefix), summary.lastText)]), limit),
+		item.Role == aipapi.RoleUser && summary.signal, true, nil
+}
+
+const (
+	sourceSignalOverlap = 64
+	sourceScanWindow    = 8 << 10
+)
+
+type messageSummary struct {
+	role                            aipapi.Role
+	limit                           int
+	prefix                          []byte
+	length, lastText                int
+	cr                              bool
+	newlines, ticks                 int
+	dump                            bool
+	linePrefix                      [7]byte
+	linePrefixLen                   int
+	lineContent, lineLog            bool
+	lines, logs, lastLine, lastLogs int
+	signal, scanned                 bool
+	signalChunk                     []byte
+	whitespace                      [2 * sourceSignalOverlap]byte
+	whitespaceLen                   int
+	partial                         [utf8.UTFMax]byte
+	partialLen                      int
+	probe                           func([]byte) bool
+	probeChunk                      []byte
+	sensitive                       bool
+}
+
+func (s *messageSummary) read(p []byte) {
+	for s.partialLen != 0 && len(p) > 0 {
+		s.partial[s.partialLen] = p[0]
+		s.partialLen++
+		p = p[1:]
+		for s.partialLen > 0 && utf8.FullRune(s.partial[:s.partialLen]) {
+			r, n := utf8.DecodeRune(s.partial[:s.partialLen])
+			s.rune(r, string(s.partial[:n]))
+			s.partialLen = copy(s.partial[:], s.partial[n:s.partialLen])
+		}
+	}
+	for len(p) > 0 {
+		if !utf8.FullRune(p) {
+			s.partialLen = copy(s.partial[:], p)
+			break
+		}
+		r, n := utf8.DecodeRune(p)
+		s.rune(r, string(p[:n]))
+		p = p[n:]
+	}
+}
+
+func (s *messageSummary) finishRunes() {
+	for i := range s.partialLen {
+		s.rune(utf8.RuneError, string(s.partial[i:i+1]))
+	}
+	s.partialLen = 0
+}
+
+func (s *messageSummary) rune(r rune, raw string) {
+	if s.cr && r != '\n' {
+		s.emit('\r', "\r")
+	}
+	s.cr = r == '\r'
+	if !s.cr {
+		s.emit(r, raw)
+	}
+}
+
+func (s *messageSummary) emit(r rune, raw string) {
+	space := unicode.IsSpace(r)
+	if s.length == 0 && space {
+		return
+	}
+	if r == '\n' {
+		s.newlines++
+		if s.newlines > 2 {
+			return
+		}
+	} else {
+		s.newlines = 0
+	}
+	if n := min(len(raw), s.limit-len(s.prefix)+1); n > 0 {
+		s.prefix = append(s.prefix, raw[:n]...)
+	}
+	s.length += len(raw)
+	s.recordLine(r, raw, space)
+	s.recordSignal(r, raw, space)
+	if s.probe != nil && !s.sensitive {
+		s.probeChunk = append(s.probeChunk, raw...)
+		if len(s.probeChunk) >= sourceScanWindow {
+			s.scanProbe()
+		}
+	}
+}
+
+func (s *messageSummary) recordLine(r rune, raw string, space bool) {
+	if r == 0 {
+		s.dump = true
+	}
+	if r == '`' {
+		s.ticks++
+		s.dump = s.dump || s.ticks >= 3
+	} else {
+		s.ticks = 0
+	}
+	if r == '\n' {
+		s.lines++
+		if s.lineLog {
+			s.logs++
+		}
+		s.linePrefixLen, s.lineContent, s.lineLog = 0, false, false
+		return
+	}
+	if !s.lineContent && space {
+		return
+	}
+	s.lineContent = true
+	s.linePrefixLen += copy(s.linePrefix[s.linePrefixLen:], raw)
+	if space {
+		return
+	}
+	s.lastText, s.lastLine, s.lastLogs = s.length, s.lines, s.logs
+	if !s.lineLog {
+		text := string(s.linePrefix[:s.linePrefixLen])
+		for _, prefix := range []string{"at ", "ERROR ", "INFO ", "$ ", "> "} {
+			if strings.HasPrefix(text, prefix) && len(text) > len(prefix) {
+				s.lineLog = true
+				break
+			}
+		}
+	}
+	if s.lineLog {
+		s.lastLogs++
+	}
+}
+
+func (s *messageSummary) recordSignal(r rune, raw string, space bool) {
+	if s.signal {
+		return
+	}
+	if space {
+		// The longest signal contains fewer than 64 bytes. A longer run of
+		// whitespace cannot take part in a signal spanning the run.
+		s.whitespaceLen += copy(s.whitespace[s.whitespaceLen:], raw)
+		return
+	}
+	s.signalChunk = append(s.signalChunk, s.whitespace[:s.whitespaceLen]...)
+	s.whitespaceLen = 0
+	s.signalChunk = utf8.AppendRune(s.signalChunk, unicode.ToLower(r))
+	if len(s.signalChunk) >= sourceScanWindow {
+		s.scanSignal()
+	}
+}
+
+func (s *messageSummary) scanSignal() {
+	if s.signal || len(s.signalChunk) == 0 {
+		return
+	}
+	if s.role == aipapi.RoleAssistant {
+		s.signal = containsSourceSignal(s.signalChunk, planningPatterns)
+	} else {
+		if !s.scanned {
+			for _, prefix := range decisionPrefixes {
+				if bytes.HasPrefix(s.signalChunk, []byte(prefix)) {
+					s.signal = true
+					break
+				}
+			}
+		}
+		s.signal = s.signal || containsSourceSignal(s.signalChunk, decisionPatterns)
+	}
+	s.scanned = true
+	// Overlap keeps a signal whose spelling starts just before this cut.
+	start := max(0, len(s.signalChunk)-sourceSignalOverlap)
+	s.signalChunk = s.signalChunk[:copy(s.signalChunk, s.signalChunk[start:])]
+}
+
+func (s *messageSummary) scanProbe() {
+	if s.probe != nil && !s.sensitive {
+		s.sensitive = s.probe(s.probeChunk)
+		s.probeChunk = s.probeChunk[:0]
+	}
 }

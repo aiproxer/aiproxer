@@ -5,7 +5,6 @@ package proxymemoryhttp
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/plugins/features/proxymemory"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // maxMCPBodyBytes caps one MCP request body at 1 MiB (design §11.2).
@@ -66,9 +66,9 @@ type toolContent struct {
 
 // mcpTool describes one tool of the closed catalog.
 type mcpTool struct {
-	Name        string          `json:"name"`
-	Description string          `json:"description"`
-	InputSchema json.RawMessage `json:"inputSchema"`
+	Name        string               `json:"name"`
+	Description string               `json:"description"`
+	InputSchema jsoncodec.RawMessage `json:"inputSchema"`
 }
 
 // mcpTools is the closed tool catalog of design §11.3. Every input schema is a
@@ -77,22 +77,22 @@ var mcpTools = []mcpTool{
 	{
 		Name:        toolMemoryList,
 		Description: "List the bank's memory document paths, one per line.",
-		InputSchema: json.RawMessage(`{"type":"object","properties":{"scope":{"type":"string"}},"required":["scope"]}`),
+		InputSchema: jsoncodec.RawMessage(`{"type":"object","properties":{"scope":{"type":"string"}},"required":["scope"]}`),
 	},
 	{
 		Name:        toolMemoryRead,
 		Description: "Read one memory document, limited to the requested 1-based inclusive line range.",
-		InputSchema: json.RawMessage(`{"type":"object","properties":{"scope":{"type":"string"},"path":{"type":"string"},"start_line":{"type":"integer"},"end_line":{"type":"integer"}},"required":["scope","path"]}`),
+		InputSchema: jsoncodec.RawMessage(`{"type":"object","properties":{"scope":{"type":"string"},"path":{"type":"string"},"start_line":{"type":"integer"},"end_line":{"type":"integer"}},"required":["scope","path"]}`),
 	},
 	{
 		Name:        toolMemorySearch,
 		Description: "Search the bank's memory documents; returns path:line: text lines, or no matches.",
-		InputSchema: json.RawMessage(`{"type":"object","properties":{"scope":{"type":"string"},"query":{"type":"string"}},"required":["scope","query"]}`),
+		InputSchema: jsoncodec.RawMessage(`{"type":"object","properties":{"scope":{"type":"string"},"query":{"type":"string"}},"required":["scope","query"]}`),
 	},
 	{
 		Name:        toolMemoryAddNote,
 		Description: "Save one explicit note for the bank's next consolidation.",
-		InputSchema: json.RawMessage(`{"type":"object","properties":{"scope":{"type":"string"},"note":{"type":"string"}},"required":["scope","note"]}`),
+		InputSchema: jsoncodec.RawMessage(`{"type":"object","properties":{"scope":{"type":"string"},"note":{"type":"string"}},"required":["scope","note"]}`),
 	},
 }
 
@@ -126,8 +126,8 @@ func (h *handler) handleMCP(w http.ResponseWriter, r *http.Request, p proxymemor
 		return
 	}
 
-	var members map[string]json.RawMessage
-	if err := json.Unmarshal(body, &members); err != nil {
+	var members map[string]jsoncodec.RawMessage
+	if err := jsoncodec.Unmarshal(body, &members); err != nil {
 		// A batch array, a scalar or malformed JSON is not one request object.
 		writeRPCError(w, nil, rpcCodeInvalidRequest, "invalid request")
 		return
@@ -140,8 +140,8 @@ func (h *handler) handleMCP(w http.ResponseWriter, r *http.Request, p proxymemor
 	id, params := members["id"], members["params"]
 	var method, version string
 	_, idLegal := rpcRequestID(id)
-	if json.Unmarshal(members["jsonrpc"], &version) != nil || version != jsonRPCVersion ||
-		json.Unmarshal(members["method"], &method) != nil || strings.TrimSpace(method) == "" ||
+	if jsoncodec.Unmarshal(members["jsonrpc"], &version) != nil || version != jsonRPCVersion ||
+		jsoncodec.Unmarshal(members["method"], &method) != nil || strings.TrimSpace(method) == "" ||
 		(len(id) > 0 && !idLegal) {
 		// A rejected envelope runs no method; only its exact-case id is echoed.
 		writeRPCError(w, id, rpcCodeInvalidRequest, "invalid request")
@@ -162,7 +162,7 @@ func (h *handler) handleMCP(w http.ResponseWriter, r *http.Request, p proxymemor
 }
 
 // dispatchMCP runs one request method (design §11.3).
-func (h *handler) dispatchMCP(ctx context.Context, p proxymemory.Principal, method string, params json.RawMessage) (any, *rpcFault) {
+func (h *handler) dispatchMCP(ctx context.Context, p proxymemory.Principal, method string, params jsoncodec.RawMessage) (any, *rpcFault) {
 	switch method {
 	case mcpMethodInitialize:
 		return mcpInitialize(params), nil
@@ -179,11 +179,11 @@ func (h *handler) dispatchMCP(ctx context.Context, p proxymemory.Principal, meth
 
 // mcpInitialize negotiates the protocol version: a version the server
 // implements is echoed, anything else gets the current default.
-func mcpInitialize(params json.RawMessage) map[string]any {
+func mcpInitialize(params jsoncodec.RawMessage) map[string]any {
 	var in struct {
 		ProtocolVersion string `json:"protocolVersion"`
 	}
-	_ = json.Unmarshal(params, &in)
+	_ = jsoncodec.Unmarshal(params, &in)
 	return map[string]any{
 		"protocolVersion": negotiateProtocolVersion(in.ProtocolVersion),
 		"capabilities":    map[string]any{"tools": map[string]any{}},
@@ -202,12 +202,12 @@ func negotiateProtocolVersion(requested string) string {
 
 // callTool decodes, validates and runs one tools/call request. A successful
 // call counts tool_call exactly once (design §11.3).
-func (h *handler) callTool(ctx context.Context, p proxymemory.Principal, params json.RawMessage) (any, *rpcFault) {
+func (h *handler) callTool(ctx context.Context, p proxymemory.Principal, params jsoncodec.RawMessage) (any, *rpcFault) {
 	var call struct {
-		Name      string          `json:"name"`
-		Arguments json.RawMessage `json:"arguments"`
+		Name      string               `json:"name"`
+		Arguments jsoncodec.RawMessage `json:"arguments"`
 	}
-	if err := json.Unmarshal(params, &call); err != nil {
+	if err := jsoncodec.Unmarshal(params, &call); err != nil {
 		return nil, &rpcFault{Code: rpcCodeInvalidParams, Message: "invalid params"}
 	}
 	text, err := h.runTool(ctx, p, call.Name, call.Arguments)
@@ -228,7 +228,7 @@ func (h *handler) callTool(ctx context.Context, p proxymemory.Principal, params 
 // runTool dispatches one tool by name and returns its text payload. The tool
 // calls map onto the frozen service surface of design §11.1 verbatim; the
 // adapter never post-processes a service result.
-func (h *handler) runTool(ctx context.Context, p proxymemory.Principal, name string, raw json.RawMessage) (string, error) {
+func (h *handler) runTool(ctx context.Context, p proxymemory.Principal, name string, raw jsoncodec.RawMessage) (string, error) {
 	switch name {
 	case toolMemoryList:
 		var args struct {
@@ -296,11 +296,11 @@ func (h *handler) runTool(ctx context.Context, p proxymemory.Principal, name str
 // decodeToolArguments decodes one tool's arguments document. An absent
 // arguments value decodes as the zero value; a malformed document is the
 // invalid-params protocol error, not a service error.
-func decodeToolArguments(raw json.RawMessage, dest any) error {
+func decodeToolArguments(raw jsoncodec.RawMessage, dest any) error {
 	if len(raw) == 0 {
 		return nil
 	}
-	if err := json.Unmarshal(raw, dest); err != nil {
+	if err := jsoncodec.Unmarshal(raw, dest); err != nil {
 		return errToolArguments
 	}
 	return nil
@@ -330,7 +330,7 @@ func textErrorResult(text string) toolResult {
 	return toolResult{Content: []toolContent{{Type: "text", Text: text}}, IsError: true}
 }
 
-func writeRPCResult(w http.ResponseWriter, id json.RawMessage, result any) {
+func writeRPCResult(w http.ResponseWriter, id jsoncodec.RawMessage, result any) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"jsonrpc": jsonRPCVersion,
 		"id":      rpcResponseID(id),
@@ -338,7 +338,7 @@ func writeRPCResult(w http.ResponseWriter, id json.RawMessage, result any) {
 	})
 }
 
-func writeRPCError(w http.ResponseWriter, id json.RawMessage, code int, message string) {
+func writeRPCError(w http.ResponseWriter, id jsoncodec.RawMessage, code int, message string) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"jsonrpc": jsonRPCVersion,
 		"id":      rpcResponseID(id),
@@ -348,27 +348,27 @@ func writeRPCError(w http.ResponseWriter, id json.RawMessage, code int, message 
 
 // rpcRequestID returns a present JSON string or number request id verbatim;
 // any other value answers nil, and the bool reports the legal id case.
-func rpcRequestID(id json.RawMessage) (json.RawMessage, bool) {
+func rpcRequestID(id jsoncodec.RawMessage) (jsoncodec.RawMessage, bool) {
 	if len(id) == 0 {
 		return nil, false
 	}
-	dec := json.NewDecoder(bytes.NewReader(id))
+	dec := jsoncodec.NewDecoder(bytes.NewReader(id))
 	dec.UseNumber()
 	var v any
 	if err := dec.Decode(&v); err != nil {
 		return nil, false
 	}
 	_, isString := v.(string)
-	_, isNumber := v.(json.Number)
+	_, isNumber := v.(jsoncodec.Number)
 	return id, isString || isNumber
 }
 
 // rpcResponseID renders one response id: a legal request id (a JSON string or
 // number), echoed even for a rejected envelope, or null for an absent or
 // illegal one, which is never echoed back.
-func rpcResponseID(id json.RawMessage) json.RawMessage {
+func rpcResponseID(id jsoncodec.RawMessage) jsoncodec.RawMessage {
 	if id, ok := rpcRequestID(id); ok {
 		return id
 	}
-	return json.RawMessage("null")
+	return jsoncodec.RawMessage("null")
 }

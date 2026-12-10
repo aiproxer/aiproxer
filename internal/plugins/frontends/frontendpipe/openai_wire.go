@@ -44,31 +44,15 @@ func (OpenAIWire) WriteEncodeFailed(w http.ResponseWriter) error {
 }
 
 func (OpenAIWire) WriteExecuteError(w http.ResponseWriter, out execerr.Outcome) error {
-	switch out.Kind {
-	case execerr.KindModelNotFound:
-		return openaiwire.WriteParamErrorJSON(w, out.Status, out.Message, "invalid_request_error", "model_not_found", "model")
-	case execerr.KindSessionDenial, execerr.KindPolicyDenied, execerr.KindPolicyFailure, execerr.KindPolicyMalformed:
-		return openaiwire.WriteErrorJSON(w, out.Status, out.Message, execerr.OpenAIWireErrorType(out.Status), "")
-	case execerr.KindBackendRateLimited:
-		return openaiwire.WriteErrorJSON(w, out.Status, out.Message, "rate_limit_error", "rate_limit_exceeded")
-	case execerr.KindBillingDenied:
-		return openaiwire.WriteErrorJSON(w, out.Status, out.Message, "insufficient_quota", "insufficient_quota")
-	case execerr.KindSpendLimitDenied:
-		return openaiwire.WriteErrorJSON(w, out.Status, out.Message, "insufficient_quota", "insufficient_quota")
-	case execerr.KindBillingUnavailable, execerr.KindBackendUnavailable, execerr.KindIngressCountUnavailable:
-		return openaiwire.WriteErrorJSON(w, out.Status, out.Message, "api_error", "")
-	case execerr.KindClientReject:
-		code := "unsupported_parameter"
-		if out.Status == http.StatusRequestEntityTooLarge {
-			code = ""
-		}
-		return openaiwire.WriteErrorJSON(w, out.Status, out.Message, "invalid_request_error", code)
-	default:
-		return openaiwire.WriteErrorJSON(w, out.Status, execerr.InternalWireMessage, "api_error", "")
+	status, message, errType, code := MapOpenAIExecuteError(out)
+	if out.Kind == execerr.KindModelNotFound {
+		return openaiwire.WriteParamErrorJSON(w, status, message, errType, code, "model")
 	}
+	WriteLimitHeaders(w, out, true)
+	return openaiwire.WriteErrorJSON(w, status, message, errType, code)
 }
 
-// MapOpenAIExecuteError returns wire fields for OpenAI-shaped execute errors (for tests).
+// MapOpenAIExecuteError supplies the common OpenAI HTTP and Chat terminal error fields.
 func MapOpenAIExecuteError(out execerr.Outcome) (status int, message, errType, code string) {
 	status = out.Status
 	message = out.Message
@@ -79,13 +63,23 @@ func MapOpenAIExecuteError(out execerr.Outcome) (status int, message, errType, c
 		errType = execerr.OpenAIWireErrorType(out.Status)
 	case execerr.KindBackendRateLimited:
 		errType, code = "rate_limit_error", "rate_limit_exceeded"
+	case execerr.KindLimitDenied:
+		code = LimitDenialCode(out)
+		switch code {
+		case "server_is_overloaded":
+			errType = "service_unavailable_error"
+		case "insufficient_quota":
+			errType = "insufficient_quota"
+		default:
+			errType = "rate_limit_error"
+		}
 	case execerr.KindBillingDenied:
 		errType = "insufficient_quota"
 		code = "insufficient_quota"
 	case execerr.KindSpendLimitDenied:
 		errType = "insufficient_quota"
 		code = "insufficient_quota"
-	case execerr.KindBillingUnavailable, execerr.KindBackendUnavailable, execerr.KindIngressCountUnavailable:
+	case execerr.KindBillingUnavailable, execerr.KindBackendUnavailable, execerr.KindIngressCountUnavailable, execerr.KindOperatorTerminated:
 		errType = "api_error"
 	case execerr.KindClientReject:
 		errType = "invalid_request_error"

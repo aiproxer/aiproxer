@@ -192,6 +192,51 @@ func TestBuildScope_rejectsUnsafeScopeValue(t *testing.T) {
 	}
 }
 
+// TestBuildScope_rejectsGitHubTokenFamilies proves every GitHub credential
+// family is rejected before it reaches request lifecycle evidence, whether it
+// arrives as a trusted principal id, a role, or a safe claim value.
+func TestBuildScope_rejectsGitHubTokenFamilies(t *testing.T) {
+	t.Parallel()
+	tokens := []string{
+		"github_pat_" + "mQvmaTor2lLXuf8VV7GjwR_JU8Bs9jVwTQpJTJ2cXsrrKHdfBPc56U4wJyOR5AnTgLsFO1g9PJ5QPtwhiM",
+		"ghp_" + "aB3dE5fG7hI9jK1mN3pQ5rS7tU9vW1xY3zA5",
+		"gho_" + "oQ3u8V5t2R7s4P1n6M9k",
+		"ghu_" + "uH7t4S1p8O5n2M9k6J3d",
+		"ghs_" + "sK9d6J3n8M5p2O7r4T1v",
+		"ghr_" + "rW8v5T2n9M6k3J0d7S4u",
+	}
+	for _, token := range tokens {
+		for _, mutate := range []func(*scope.PrincipalScopeView){
+			func(s *scope.PrincipalScopeView) { s.PrincipalID = scope.Known(token) },
+			func(s *scope.PrincipalScopeView) { s.Roles = []string{token} },
+			func(s *scope.PrincipalScopeView) { s.SafeClaims = map[string]string{"claim": token} },
+		} {
+			trusted := trustedScope()
+			mutate(&trusted)
+			if _, err := BuildScope(ScopeBuildInput{
+				Decision: sdkauth.Decision{Outcome: sdkauth.OutcomeAllow, Scope: &trusted},
+			}); err == nil {
+				t.Fatalf("GitHub token family reached lifecycle scope (len=%d)", len(token))
+			}
+		}
+	}
+}
+
+// TestBuildScope_keepsOrdinaryGitHubAttribution proves the token screening does
+// not reject ordinary GitHub identity text.
+func TestBuildScope_keepsOrdinaryGitHubAttribution(t *testing.T) {
+	t.Parallel()
+	trusted := trustedScope()
+	trusted.PrincipalID = scope.Known("github:user-1")
+	trusted.AuthMethod = scope.Known("github_oauth")
+	trusted.Roles = []string{"ghostwriter", "github_pat_read"}
+	if _, err := BuildScope(ScopeBuildInput{
+		Decision: sdkauth.Decision{Outcome: sdkauth.OutcomeAllow, Scope: &trusted},
+	}); err != nil {
+		t.Fatalf("ordinary GitHub attribution was rejected: %v", err)
+	}
+}
+
 // TestBuildScope_clientHintsDoNotElevate proves a client-supplied legacy principal cannot
 // override a trusted scope (requirement 2.2).
 func TestBuildScope_clientHintsDoNotElevate(t *testing.T) {

@@ -2,14 +2,15 @@ package repair
 
 import (
 	"context"
-	"encoding/json"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
-func ValidateArgsAgainstSchema(argsJSON []byte, schema json.RawMessage) error {
+func ValidateArgsAgainstSchema(argsJSON []byte, schema jsoncodec.RawMessage) error {
 	return ValidateArgsAgainstSchemaWithContext(context.Background(), argsJSON, schema)
 }
 
-func ValidateArgsAgainstSchemaWithContext(ctx context.Context, argsJSON []byte, schema json.RawMessage) error {
+func ValidateArgsAgainstSchemaWithContext(ctx context.Context, argsJSON []byte, schema jsoncodec.RawMessage) error {
 	compiled, err := packageSchemaCache().GetOrCompileWithContext(ctx, schema)
 	if err != nil {
 		return err

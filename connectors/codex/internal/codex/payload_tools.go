@@ -1,12 +1,13 @@
 package codex
 
 import (
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
 	"slices"
 	"sync"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -24,7 +25,7 @@ func buildTools(tools []aipapi.ToolDef, toolStrictDisabled bool) ([]toolPayload,
 	for _, t := range tools {
 		var schema map[string]any
 		if len(t.Parameters) > 0 {
-			if err := json.Unmarshal(t.Parameters, &schema); err != nil {
+			if err := jsoncodec.Unmarshal(t.Parameters, &schema); err != nil {
 				return nil, fmt.Errorf("%s: tool %q parameters: %w", ID, t.Name, err)
 			}
 		}

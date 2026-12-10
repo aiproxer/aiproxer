@@ -71,9 +71,7 @@ var _ sizeEstimator = DefaultSizeEstimator{}
 
 func (DefaultSizeEstimator) Estimate(ctx context.Context, call aipapi.Call) SizeEstimate {
 	body := canonicalMessageBytes(call)
-	if call.HasItemAuthority() {
-		body = addSaturatingInt64(body, canonicalItemBytes(call))
-	}
+	body = addSaturatingInt64(body, canonicalItemBytes(call))
 	if call.Decision != nil {
 		body = addSaturatingInt64(body, int64(len(call.Decision.Evidence)))
 		for _, q := range call.Decision.Questions {
@@ -171,7 +169,7 @@ func itemContentBytes(item aipapi.Item) int64 {
 		n += int64(len(item.ToolCall.CallID) + len(item.ToolCall.Name) + len(item.ToolCall.Arguments))
 	}
 	if item.ToolResult != nil {
-		n += int64(len(item.ToolResult.CallID) + len(item.ToolResult.Name) + len(item.ToolResult.Output))
+		n += int64(len(item.ToolResult.CallID)+len(item.ToolResult.Name)) + item.ToolResult.OutputLen()
 		for i := range item.ToolResult.Parts {
 			n += contentPartContentBytes(item.ToolResult.Parts[i])
 		}
@@ -191,9 +189,9 @@ func itemContentBytes(item aipapi.Item) int64 {
 }
 
 func contentPartContentBytes(part aipapi.ContentPart) int64 {
-	n := int64(len(part.Text) + len(part.ImageRef) + len(part.ImageMIME) +
-		len(part.FileRef) + len(part.FileData) + len(part.FileMIME) + len(part.FileName) +
-		len(part.VideoRef) + len(part.VideoMIME) + len(part.Refusal) + len(part.Summary) + len(part.AssistantRef))
+	n := part.TextLen() + part.FileDataLen() + part.RefusalLen() +
+		int64(len(part.ImageRef)+len(part.ImageMIME)+len(part.FileRef)+len(part.FileMIME)+len(part.FileName)+
+			len(part.VideoRef)+len(part.VideoMIME)+len(part.Summary)+len(part.AssistantRef))
 	if part.Reasoning != nil {
 		n += int64(aipapi.ReasoningPayloadBytes(part.Reasoning))
 	}
@@ -218,14 +216,14 @@ func messageBytes(m aipapi.Message) int64 {
 func partBytes(p aipapi.Part) int64 {
 	switch p.Kind {
 	case aipapi.PartText:
-		return int64(len(p.Text))
+		return p.TextLen()
 	case aipapi.PartJSON:
-		return int64(len(p.Content))
+		return p.ContentLen()
 	case aipapi.PartToolResult:
 		// The literal result is the primary carrier for message-authority
 		// histories; omitting it lets a large tool result pass context-limit
 		// eligibility as if it were only its call identity.
-		return int64(len(p.Text)) + int64(len(p.Content)) + int64(len(p.ToolCallID)) + int64(len(p.ToolName))
+		return p.TextLen() + p.ContentLen() + int64(len(p.ToolCallID)+len(p.ToolName))
 	case aipapi.PartImageRef:
 		return int64(len(p.ImageRef)) + int64(len(p.ImageMIME))
 	case aipapi.PartFileRef:

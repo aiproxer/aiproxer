@@ -3,13 +3,14 @@ package anthropic
 import (
 	"bytes"
 	"crypto/tls"
-	"encoding/json"
 	"errors"
 	"io"
 	"net"
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 const hybridExchangeTimeout = 5 * time.Minute
@@ -97,8 +98,8 @@ func (h *hybridHandler) serveNative(w http.ResponseWriter, r *http.Request, body
 }
 
 func stripNativeSessionMetadata(body []byte) ([]byte, error) {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(body, &fields); err != nil {
+	var fields map[string]jsoncodec.RawMessage
+	if err := jsoncodec.Unmarshal(body, &fields); err != nil {
 		return nil, err
 	}
 	changed := false
@@ -106,8 +107,8 @@ func stripNativeSessionMetadata(body []byte) ([]byte, error) {
 		if !strings.EqualFold(name, "metadata") {
 			continue
 		}
-		var metadata map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &metadata); err != nil {
+		var metadata map[string]jsoncodec.RawMessage
+		if err := jsoncodec.Unmarshal(raw, &metadata); err != nil {
 			continue
 		}
 		count := len(metadata)
@@ -117,12 +118,12 @@ func stripNativeSessionMetadata(body []byte) ([]byte, error) {
 			}
 		}
 		if len(metadata) != count {
-			fields[name], _ = json.Marshal(metadata)
+			fields[name], _ = jsoncodec.Marshal(metadata)
 			changed = true
 		}
 	}
 	if changed {
-		return json.Marshal(fields)
+		return jsoncodec.Marshal(fields)
 	}
 	return body, nil
 }

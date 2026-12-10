@@ -16,7 +16,7 @@ func TestBeforeRequest_previewObservationsUseRequestBoundaryCorrelation(t *testi
 	recorder := observability.NewRecorder(64)
 	plugin.obs = recorder
 	call := aipapi.Call{Items: []aipapi.Item{
-		{Kind: aipapi.ItemKindToolCall, ID: "plan-call", ToolCall: &aipapi.ToolCallItem{Name: "update_plan", CallID: "call-1", Arguments: []byte(`{"plan":[{"step":"preserve boundary","status":"in_progress"}]}`)}},
+		{Kind: aipapi.ItemKindToolCall, ID: "plan-call", ToolCall: toolCallFixture("call-1", "update_plan", []byte(`{"plan":[{"step":"preserve boundary","status":"in_progress"}]}`))},
 	}}
 	boundary := "request-boundary"
 	if err := plugin.BeforeRequest(context.Background(), &call, compaction.RequestPreview{Kind: compaction.PreviewCompletionCandidate, BoundaryFingerprint: boundary}, openMeta(), compaction.Services{BackgroundAux: background}); err != nil {

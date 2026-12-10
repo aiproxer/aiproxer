@@ -14,6 +14,9 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/aiproxer/aiproxer/internal/core/routing"
+	"github.com/aiproxer/aiproxer/internal/plugins/backends/bedrock"
+	httpcontract "github.com/aiproxer/aiproxer/internal/stdhttp/contract"
 	bpkit "github.com/aiproxer/aiproxer/internal/testkit/backendplugin"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -38,6 +41,33 @@ func nativeDogfoodConfigPath(t *testing.T, extra string) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+func TestRuntime_NativeOperationsRequireNativeHost(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		runtime *Runtime
+	}{
+		{"nil runtime", nil},
+		{"no host", &Runtime{}},
+		{"non-native host", &Runtime{serveHost: &serveScheduleHost{}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := tc.runtime.PlanNative(t.Context(), NativePlanRequest{}); !errors.Is(err, ErrNativeBindingGone) {
+				t.Fatalf("planning error = %v, want ErrNativeBindingGone", err)
+			}
+			if err := tc.runtime.WithNativeAdmission(t.Context(), "backend", "binding", func() error {
+				t.Fatal("admission callback invoked without native host")
+				return nil
+			}); !errors.Is(err, ErrNativeBindingGone) {
+				t.Fatalf("admission error = %v, want ErrNativeBindingGone", err)
+			}
+			if requester, err := tc.runtime.NativeTransport(t.Context(), "backend", "binding"); requester != nil || !errors.Is(err, ErrNativeBindingGone) {
+				t.Fatalf("transport = %v, %v; want nil, ErrNativeBindingGone", requester, err)
+			}
+		})
+	}
 }
 
 // TestBuild_NativeAPIsCapabilityThreading proves the public capability reaches
@@ -191,6 +221,12 @@ func TestBuild_NativePlanThroughRealRuntime(t *testing.T) {
 					t.Errorf("unapplied = %v; want automatic cache control", plan.Unapplied)
 					return
 				}
+				if _, err := rt.PlanNative(r.Context(), NativePlanRequest{
+					Selector: "openai-legacy:openai/test-native", Protocol: "anthropic", Endpoint: "/v1/messages",
+				}); !errors.Is(err, ErrNativeProtocolMismatch) {
+					t.Errorf("foreign protocol: %v, want ErrNativeProtocolMismatch", err)
+					return
+				}
 				requester, err := rt.NativeTransport(r.Context(), plan.BackendID, plan.CredentialRef)
 				if err != nil {
 					t.Errorf("native transport availability: %v", err)
@@ -214,6 +250,149 @@ func TestBuild_NativePlanThroughRealRuntime(t *testing.T) {
 	t.Cleanup(func() { _ = rt.Close(context.Background()) })
 	rec := httptest.NewRecorder()
 	rt.serveHost.HTTPHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/batches", nil))
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, body = %q", rec.Code, rec.Body.String())
+	}
+}
+
+func TestBuild_NativeBedrockPlanAndTransport(t *testing.T) {
+	const region = "eu-central-1"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/model-invocation-job" ||
+			!strings.Contains(r.Header.Get("Authorization"), "/"+region+"/bedrock/aws4_request") {
+			t.Error("upstream did not receive the planned signed create")
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	path := nativeDogfoodConfigPath(t, "")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const disabled = "    - id: bedrock\n      enabled: false\n      config: {}"
+	enabled := fmt.Sprintf(`    - id: bedrock
+      enabled: true
+      config:
+        region: %s
+        access_key_id: AKIDEXAMPLE
+        secret_access_key: synthetic-native-test
+        base_endpoint: %s
+        disable_https: true
+        models:
+          source: inline
+          items:
+            - canonical_id: bedrock/test-native
+              native_id: test-native`, region, server.URL)
+	if !strings.Contains(string(raw), disabled) {
+		t.Fatal("missing bedrock config row")
+	}
+	body := strings.Replace(string(raw), disabled, enabled, 1)
+	body = strings.Replace(body, "id: reasoning-output-preservation\n      enabled: true", "id: reasoning-output-preservation\n      enabled: false", 1)
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var rt *Runtime
+	rt, err = Build(t.Context(), Options{
+		ConfigPath: path, EnterpriseCapabilities: []EnterpriseCapability{CapabilityNativeBatch},
+		NativeRoutes: []NativeRoute{{
+			Method: http.MethodPost, Pattern: "/model-invocation-job", OwnerID: "native-test",
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				plan, err := rt.PlanNative(r.Context(), NativePlanRequest{
+					Selector: "bedrock:bedrock/test-native", Protocol: bedrock.NativeBatchProtocol, Endpoint: bedrock.NativeBatchEndpoint,
+				})
+				if err != nil || plan.CredentialRef == "" || plan.CloudRegion != region || plan.ControlPlaneOrigin != server.URL {
+					t.Errorf("native bedrock plan: %+v, %v", plan, err)
+					return
+				}
+				requester, err := rt.NativeTransport(r.Context(), plan.BackendID, plan.CredentialRef)
+				if err != nil {
+					t.Errorf("native transport: %v", err)
+					return
+				}
+				resp, err := requester.Do(r.Context(), NativeHTTPRequest{
+					Method: http.MethodPost, Path: bedrock.ControlPlaneJobsPath, Body: strings.NewReader("{}"),
+				})
+				if err != nil {
+					t.Errorf("native create: %v", err)
+					return
+				}
+				_ = resp.Body.Close()
+				w.WriteHeader(http.StatusNoContent)
+			}),
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = rt.Close(context.Background()) })
+	rec := httptest.NewRecorder()
+	rt.serveHost.HTTPHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/model-invocation-job", nil))
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, body = %q", rec.Code, rec.Body.String())
+	}
+}
+
+func TestBuild_NativeAnthropicPlansMixedModels(t *testing.T) {
+	t.Setenv("ANTHROPIC_API_KEY", "synthetic-native-test")
+	path := nativeDogfoodConfigPath(t, "")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const disabled = "    - id: anthropic\n      enabled: false\n      config: {}"
+	const enabled = `    - id: anthropic
+      enabled: true
+      config:
+        models:
+          source: inline
+          items:
+            - canonical_id: anthropic/claude-sonnet-test
+              native_id: claude-sonnet-test
+            - canonical_id: anthropic/claude-haiku-test
+              native_id: claude-haiku-test`
+	if !strings.Contains(string(raw), disabled) {
+		t.Fatal("test config no longer has the expected backend row")
+	}
+	body := strings.Replace(string(raw), disabled, enabled, 1)
+	body = strings.Replace(body, "dogfood-local:stub-default", "anthropic:claude-sonnet-test", 1)
+	body = strings.Replace(body, "id: reasoning-output-preservation\n      enabled: true", "id: reasoning-output-preservation\n      enabled: false", 1)
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var rt *Runtime
+	rt, err = Build(t.Context(), Options{
+		ConfigPath: path, EnterpriseCapabilities: []EnterpriseCapability{CapabilityNativeBatch},
+		NativeEnrollment: func(_ yaml.Node, id, protocol string, candidates []string, now time.Time) (NativeEnrollment, error) {
+			if id != "anthropic" || protocol != "anthropic" || len(candidates) == 0 || candidates[0] != "synthetic-native-test" {
+				return NativeEnrollment{}, fmt.Errorf("unexpected credential snapshot")
+			}
+			return NativeEnrollment{Reference: "opaque-test", Origin: "https://api.anthropic.com", Expires: now.Add(time.Hour), Allows: func(string, string) bool { return false }}, nil
+		},
+		NativeRoutes: []NativeRoute{{
+			Method: http.MethodPost, Pattern: "/v1/messages/batches", OwnerID: "native-test",
+			Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				for _, model := range []string{"claude-sonnet-test", "claude-haiku-test"} {
+					route := httpcontract.ResolveNativeRoute(r.Context(), model, true)
+					plan, err := rt.PlanNative(routing.WithRouteOrigin(r.Context(), route.Origin), NativePlanRequest{
+						Selector: route.Selector, Protocol: "anthropic", Endpoint: "/v1/messages",
+					})
+					if err != nil || plan.BackendID != "anthropic" || plan.CredentialRef != "opaque-test" ||
+						plan.Model != model || plan.UpstreamModel != model {
+						t.Errorf("model %q planned as %+v, %v", model, plan, err)
+						return
+					}
+				}
+				w.WriteHeader(http.StatusNoContent)
+			}),
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = rt.Close(context.Background()) })
+	rec := httptest.NewRecorder()
+	rt.serveHost.HTTPHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/messages/batches", nil))
 	if rec.Code != http.StatusNoContent {
 		t.Fatalf("status = %d, body = %q", rec.Code, rec.Body.String())
 	}

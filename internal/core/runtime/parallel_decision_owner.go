@@ -88,6 +88,15 @@ func (o *parallelDecisionOwner) handleHandoff(ctx context.Context, handoff outco
 		return
 	}
 
+	if outcome.ready != nil && outcome.failErr == nil {
+		outcome.failErr = outcome.ready.launchError()
+		if outcome.failErr == nil && ctx.Err() == nil {
+			o.e.handoffParallelWinnerTransport(ctx, &outcome)
+			// This final entry check is the race-selection boundary. A later
+			// withdrawal is recovered as a selected but unbridged attempt.
+			outcome.failErr = outcome.ready.launchError()
+		}
+	}
 	if !drain && (outcome.rejected || outcome.failErr != nil || outcome.completed) {
 		if outcome.cand.Handicap > 0 {
 			o.broadcastFastForward()
@@ -104,11 +113,10 @@ func (o *parallelDecisionOwner) handleHandoff(ctx context.Context, handoff outco
 		o.fatalErr = errors.Join(o.fatalErr, outcome.failErr)
 	}
 
-	if outcome.ready != nil && ctx.Err() == nil {
+	if outcome.ready != nil && outcome.failErr == nil && ctx.Err() == nil {
 		// Accept the winner, append it to the decision snapshot, and only then
 		// answer the arm. A panic before the answer rejects the offer; one
 		// after it leaves ownership with the reducer.
-		o.e.handoffParallelWinnerTransport(ctx, &outcome)
 		o.appendAccepted(outcome)
 		parallelCrashPanic(ctx, parallelCrashCoordinatorAccepted)
 		o.answerPending(true)

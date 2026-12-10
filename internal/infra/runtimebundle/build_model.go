@@ -45,19 +45,19 @@ func buildModelRuntime(ctx context.Context, bctx buildContext, upstream *http.Cl
 	if err != nil {
 		return nil, err
 	}
-	backendDeps := pluginreg.BackendFactoryDeps{
-		Identity:            cfg.Identity,
-		PreparedSendProfile: bctx.Opts.Production.BillingPreparedSendProfile,
-	}
 	// Backend factories and native enrollment share one candidate credential
 	// snapshot; serving paths never read credentials from the environment.
 	credSnapshot, err := standardplugins.SnapshotCandidateCredentials(bctx.HostEnv, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("runtimebundle: upstream credentials: %w", err)
 	}
-	backendDeps.Credentials = credSnapshot
 
-	backends, inventories, routePrefixes, err := buildBackends(ctx, cfg, reg, upstream, backendDeps, bctx.Ledger, profiles)
+	backends, inventories, routePrefixes, err := buildBackends(ctx, cfg, reg, upstream, pluginreg.BackendFactoryDeps{
+		Identity:            cfg.Identity,
+		MaxRequestBodyBytes: cfg.Server.EffectiveMaxRequestBodyBytesForBudget(),
+		PreparedSendProfile: bctx.Opts.Production.BillingPreparedSendProfile,
+		Credentials:         credSnapshot,
+	}, bctx.Ledger, profiles)
 	if err != nil {
 		return nil, fmt.Errorf("runtimebundle: %w", err)
 	}

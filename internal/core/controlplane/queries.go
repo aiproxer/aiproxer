@@ -3,12 +3,12 @@ package controlplane
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
 
 	cp "github.com/aiproxer/aiproxer/pkg/aipsdk/controlplane"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // QueryServiceConfig configures a [QueryService] (requirement 2.6, 7.4).
@@ -234,7 +234,7 @@ func validateCursorSyntax(c cp.Cursor) error {
 		return fmt.Errorf("%w: malformed cursor token: %v", ErrInvalidQuery, err)
 	}
 	var probe map[string]any
-	if err := json.Unmarshal(raw, &probe); err != nil {
+	if err := jsoncodec.Unmarshal(raw, &probe); err != nil {
 		return fmt.Errorf("%w: malformed cursor body: %v", ErrInvalidQuery, err)
 	}
 	return nil

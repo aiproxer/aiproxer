@@ -245,7 +245,8 @@ func validateSafeEvidenceLexeme(field, value string) error {
 // never enter diagnostics or errors, and never cross the operator surface.
 var safeEvidenceSecretPrefixes = []string{
 	"sk-", "sk_ant_", "xoxa-", "xoxb-", "xoxp-", "xoxr-", "xoxs-",
-	"ghp_", "gho_", "ghu_", "ghs_", "ghr_", "aiza", "akia", "gsk_",
+	"ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_",
+	"aiza", "akia", "gsk_",
 	"bearer ", "basic ",
 }
 

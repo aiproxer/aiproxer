@@ -52,9 +52,13 @@ func (a *attemptSession) logAttemptEvidenceDrainFailure(ctx context.Context, err
 	})
 }
 
-func (a *attemptSession) cancelAttemptStream(ctx context.Context, cmd sdkterminal.Command, cause aipapi.CancelCause, inner aipapi.ManagedEventStream) aipapi.CancelResult {
+func (a *attemptSession) cancelAttemptStream(ctx context.Context, cmd sdkterminal.Command, cause aipapi.CancelCause, slot *innerStreamSlot) aipapi.CancelResult {
+	if slot == nil || slot.stream == nil {
+		return aipapi.CancelResult{Mode: aipapi.CancelModeNone}
+	}
+	inner := slot.stream
 	drainErr := safety.Call(safety.BoundaryBackend, "backend_stream_drain_before_cancel", func() error {
-		return a.drainClosedTurnProviderUsage(ctx, cmd, inner)
+		return a.drainClosedTurnProviderUsage(ctx, cmd, slot)
 	})
 	result, cancelErr := safety.CallValue(safety.BoundaryBackend, "backend_stream_cancel", func() (aipapi.CancelResult, error) {
 		return inner.Cancel(ctx, cause), nil

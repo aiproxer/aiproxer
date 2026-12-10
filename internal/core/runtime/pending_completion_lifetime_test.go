@@ -1016,7 +1016,7 @@ func pendingRealInstallBilling(t *testing.T, f *pendingRealStream) *pendingRealB
 	// The workload identity seam is installed directly so the closure does not
 	// depend on a request-authority carrier the bare receive context lacks; the
 	// zero identity is a valid legacy primary workload.
-	f.term.billingWorkload = func(context.Context, string) usageevidence.WorkloadIdentity {
+	f.term.billingWorkload = func(context.Context) usageevidence.WorkloadIdentity {
 		return usageevidence.WorkloadIdentity{}
 	}
 	withTestRecvFacts(f.stream, func(f recvTurnFacts) recvTurnFacts {
@@ -2131,6 +2131,41 @@ func TestPendingReal_privateSettlementAndBillingFailures(t *testing.T) {
 			assert.Equal(t, response.OutcomeFailed, f.observer.lastOutcome())
 		})
 	}
+}
+
+func TestSelectedWithdrawal_PendingPrivateFinishCannotEscape(t *testing.T) {
+	f := newPendingRealStream(t, pendingRealOptions{observer: true})
+	c := leglifecycle.NewCoordinator(leglifecycle.CoordinatorConfig{})
+	a := c.StartObservedALeg(f.attempt.bleg.ALegID, false, leglifecycle.LiveFacts{})
+	defer a.End()
+	f.attempt.aScope = a
+	f.term.aLegEndAuthority = &aLegEndAuthority{scope: a, mode: aLegEndBase}
+	_, permit, err := a.BeginBLegLaunch(t.Context(), f.attempt.bleg.BLegID)
+	require.NoError(t, err)
+	f.attempt.bindLaunchPermit(permit)
+	_, err = permit.Commit(f.attempt.lifecycleHandle())
+	require.NoError(t, err)
+	require.True(t, permit.TryMarkBridged())
+	batch, _ := pendingLifetimeDirectQueue(t, f)
+	for range batch {
+		ev, err := f.stream.Recv(t.Context())
+		require.NoError(t, err)
+		if ev.Kind == aipapi.EventTextDelta {
+			break
+		}
+		require.NotEqual(t, aipapi.EventResponseFinished, ev.Kind)
+	}
+	require.True(t, f.pipe.pendingPublicationActive())
+	result, err := c.TerminateBLeg(t.Context(), f.attempt.bleg.ALegID, f.attempt.bleg.BLegID)
+	require.NoError(t, err)
+	require.True(t, result.Accepted)
+	ev, err := f.stream.Recv(t.Context())
+	require.ErrorIs(t, err, leglifecycle.ErrOperatorTerminated)
+	require.Empty(t, ev.Kind)
+	pending3CAssertWithdrawn(t, f)
+	require.Equal(t, 1, f.observer.finishCount())
+	require.NotEqual(t, response.OutcomeSuccessReleased, f.observer.lastOutcome())
+	require.NoError(t, a.Err())
 }
 
 func TestPendingReal_withdrawBetweenActualPrivateFrames(t *testing.T) {

@@ -216,7 +216,7 @@ func (o *ReloadObserver) RefreshGauges(mgr *Manager) {
 }
 
 func candidateGeneration(res sdkreload.Result) int64 {
-	if res.Category == sdkreload.ResultPublished {
+	if res.Category == sdkreload.ResultPublished && res.ReasonCategory != processPolicyReason {
 		return res.ActiveGeneration
 	}
 	return 0
@@ -239,6 +239,8 @@ func (o *ReloadObserver) logAttrs(ctx context.Context, level slog.Level, msg str
 func boundStageName(s string) string {
 	s = stringsTrimSpace(s)
 	switch s {
+	case processPolicyReason:
+		return configreload.StagePublish
 	case "", "other":
 		if s == "" {
 			return "other"

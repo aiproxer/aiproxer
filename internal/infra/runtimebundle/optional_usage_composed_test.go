@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aiproxer/aiproxer/internal/core/largebody"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/infra/controlplane/ledgerstore"
 	"github.com/aiproxer/aiproxer/internal/infra/runtimebundle"
@@ -96,7 +95,6 @@ type optionalUsageHostTest struct {
 	store         *optionalUsageGateStore
 	warnings      chan map[string]uint64
 	openCanonical atomic.Int32
-	openWire      atomic.Int32
 }
 
 func newOptionalUsageHostTest(t testing.TB, async bool) *optionalUsageHostTest {
@@ -128,13 +126,6 @@ func newOptionalUsageHostTest(t testing.TB, async bool) *optionalUsageHostTest {
 	path := filepath.Join(t.TempDir(), "optional-usage.yaml")
 	body := fmt.Sprintf(`server:
   address: "127.0.0.1:0"
-  large_payload_fast_path:
-    enabled: true
-    threshold_bytes: 1024
-    memory_spool_bytes: 32768
-    max_inflight_spool_bytes: 1048576
-    max_semantic_fact_bytes: 16384
-    spool_dir: %q
 routing:
   max_attempts: 3
   default_route: "wire-backend:gpt-4o"
@@ -168,7 +159,7 @@ plugins:
   features:
     - id: tool-call-repair
       enabled: false
-`, t.TempDir(), async, upstream.URL+"/v1")
+`, async, upstream.URL+"/v1")
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -186,12 +177,6 @@ plugins:
 						res.Backend.Open = func(ctx context.Context, call aipapi.Call, candidate routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
 							f.openCanonical.Add(1)
 							return open(ctx, call, candidate)
-						}
-					}
-					if open := res.Backend.OpenWire; open != nil {
-						res.Backend.OpenWire = func(ctx context.Context, request largebody.WireOpenRequest) (aipapi.ManagedEventStream, error) {
-							f.openWire.Add(1)
-							return open(ctx, request)
 						}
 					}
 					return res, nil
@@ -213,9 +198,9 @@ plugins:
 	return f
 }
 
-func (f *optionalUsageHostTest) respond(ctx context.Context, wire bool) *httptest.ResponseRecorder {
+func (f *optionalUsageHostTest) respond(ctx context.Context, large bool) *httptest.ResponseRecorder {
 	payload := "short"
-	if wire {
+	if large {
 		payload = strings.Repeat("x", 1600)
 	}
 	body := fmt.Sprintf(`{"model":"gpt-4o","stream":true,"stream_options":{"include_usage":true},"messages":[{"role":"user","content":%q}]}`, payload)
@@ -226,10 +211,10 @@ func (f *optionalUsageHostTest) respond(ctx context.Context, wire bool) *httptes
 	return recorder
 }
 
-func (f *optionalUsageHostTest) request(ctx context.Context, wire bool) <-chan *httptest.ResponseRecorder {
+func (f *optionalUsageHostTest) request(ctx context.Context, large bool) <-chan *httptest.ResponseRecorder {
 	result := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		result <- f.respond(ctx, wire)
+		result <- f.respond(ctx, large)
 	}()
 	return result
 }
@@ -247,23 +232,19 @@ func waitOptionalUsageResponse(t testing.TB, result <-chan *httptest.ResponseRec
 }
 
 func TestOptionalUsageStockComposedCompletion(t *testing.T) {
-	for _, wire := range []bool{false, true} {
+	for _, large := range []bool{false, true} {
 		for _, async := range []bool{false, true} {
-			t.Run(fmt.Sprintf("wire=%t/async=%t", wire, async), func(t *testing.T) {
+			t.Run(fmt.Sprintf("large=%t/async=%t", large, async), func(t *testing.T) {
 				f := newOptionalUsageHostTest(t, async)
-				result := f.request(t.Context(), wire)
+				result := f.request(t.Context(), large)
 				var sample cp.Event
 				select {
 				case sample = <-f.store.entered:
 				case <-time.After(2 * time.Second):
 					t.Fatal("stock optional usage did not reach the ledger")
 				}
-				var wantWire int32
-				if wire {
-					wantWire = 1
-				}
-				if f.openWire.Load() != wantWire || f.openCanonical.Load() != 1-wantWire {
-					t.Fatalf("unexpected route counts wire=%d canonical=%d", f.openWire.Load(), f.openCanonical.Load())
+				if f.openCanonical.Load() != 1 {
+					t.Fatalf("canonical opens = %d, want 1", f.openCanonical.Load())
 				}
 				if !async {
 					select {
@@ -280,11 +261,11 @@ func TestOptionalUsageStockComposedCompletion(t *testing.T) {
 				if !async {
 					return
 				}
-				waitOptionalUsageResponse(t, f.request(t.Context(), !wire))
+				waitOptionalUsageResponse(t, f.request(t.Context(), !large))
 				if f.store.calls.Load() != 1 {
 					t.Fatal("latch did not hold the single owned append worker")
 				}
-				if !wire {
+				if !large {
 					return
 				}
 				observer := runtimebundle.OptionalUsageObserverForTest(f.host)

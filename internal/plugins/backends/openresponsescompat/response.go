@@ -2,15 +2,16 @@ package openresponsescompat
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/usagecost"
 	proto "github.com/aiproxer/aiproxer/internal/plugins/protocols/openresponses"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // NativeEvidence captures bounded provider-native identity from a parsed
@@ -40,7 +41,10 @@ func (n *NativeEvidence) addItemID(id string) {
 // non-terminal statuses. The native response ID and native item IDs are
 // captured as private evidence only.
 func parseResource(id string, data []byte, limits ResponseLimits) ([]aipapi.Event, NativeEvidence, error) {
-	dec := json.NewDecoder(bytes.NewReader(data))
+	if !utf8.Valid(data) {
+		return nil, NativeEvidence{}, fmt.Errorf("%s: %w: response contains invalid UTF-8", id, ErrMalformedResponse)
+	}
+	dec := jsoncodec.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
 	var resource proto.WireResponseResource
 	if err := dec.Decode(&resource); err != nil {
@@ -172,10 +176,7 @@ func toolCallOutputEvents(id string, item aipapi.Item) ([]aipapi.Event, int, err
 		ToolCallID: callID,
 		ToolName:   item.ToolCall.Name,
 	}}
-	delta, err := toolArgumentsDelta(item.ToolCall.Arguments)
-	if err != nil {
-		return nil, 0, fmt.Errorf("%s: %w", id, err)
-	}
+	delta := item.ToolCall.Arguments
 	if delta != "" {
 		events = append(events, aipapi.Event{Kind: aipapi.EventToolCallArgsDelta, ToolCallID: callID, Delta: delta})
 	}
@@ -208,26 +209,6 @@ func reasoningOutputEvents(id string, item aipapi.Item) ([]aipapi.Event, int, er
 	return events, bytes, nil
 }
 
-// toolArgumentsDelta converts wire function_call arguments (a JSON string on
-// the pinned profile) into the plain argument text expected by the canonical
-// state machine.
-func toolArgumentsDelta(raw []byte) (string, error) {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
-		return "", nil
-	}
-	if trimmed[0] == '"' {
-		var s string
-		if err := json.Unmarshal(trimmed, &s); err == nil {
-			return s, nil
-		}
-	}
-	if !json.Valid(trimmed) {
-		return "", fmt.Errorf("%w: invalid function call arguments", ErrMalformedResponse)
-	}
-	return string(trimmed), nil
-}
-
 // incompleteDetails carries the bounded pinned-profile reason discriminator of
 // a response resource's incomplete_details payload.
 type incompleteDetails struct {
@@ -236,13 +217,13 @@ type incompleteDetails struct {
 
 // decodeIncompleteDetails parses an incomplete_details payload. Absent, null,
 // and structurally invalid payloads decode to the zero value.
-func decodeIncompleteDetails(raw json.RawMessage) incompleteDetails {
+func decodeIncompleteDetails(raw jsoncodec.RawMessage) incompleteDetails {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || string(trimmed) == "null" {
 		return incompleteDetails{}
 	}
 	var details incompleteDetails
-	if err := json.Unmarshal(trimmed, &details); err != nil {
+	if err := jsoncodec.Unmarshal(trimmed, &details); err != nil {
 		return incompleteDetails{}
 	}
 	return details
@@ -253,7 +234,7 @@ func decodeIncompleteDetails(raw json.RawMessage) incompleteDetails {
 // canonical stream supports the token-limit taxonomy (length/max_tokens) for
 // incomplete responses; every other provider reason is preserved verbatim so a
 // non-length truncation is never silently rewritten to "length".
-func incompleteFinishReason(raw json.RawMessage) string {
+func incompleteFinishReason(raw jsoncodec.RawMessage) string {
 	switch reason := strings.TrimSpace(decodeIncompleteDetails(raw).Reason); reason {
 	case "":
 		return "length"
@@ -271,9 +252,9 @@ func incompleteFinishReason(raw json.RawMessage) string {
 // (e.g. the pinned WireCompactResource) without a protocol change.
 func resourceIncompleteReason(data []byte) string {
 	var probe struct {
-		IncompleteDetails json.RawMessage `json:"incomplete_details"`
+		IncompleteDetails jsoncodec.RawMessage `json:"incomplete_details"`
 	}
-	if err := json.Unmarshal(data, &probe); err != nil {
+	if err := jsoncodec.Unmarshal(data, &probe); err != nil {
 		return "length"
 	}
 	return incompleteFinishReason(probe.IncompleteDetails)
@@ -286,7 +267,7 @@ func usageEvent(u proto.WireUsage) aipapi.Event {
 func usageEventWithContext(u proto.WireUsage, requestID, serviceTier string) aipapi.Event {
 	raw := u.RawJSON
 	if len(raw) == 0 {
-		raw, _ = json.Marshal(u)
+		raw, _ = jsoncodec.Marshal(u)
 	}
 	ev := aipapi.Event{
 		Kind:            aipapi.EventUsageDelta,
@@ -341,7 +322,7 @@ func errorFromResource(resource *proto.WireResponseResource) (code, message stri
 		return "upstream_error", ""
 	}
 	var details proto.WireErrorDetails
-	if err := json.Unmarshal(raw, &details); err != nil {
+	if err := jsoncodec.Unmarshal(raw, &details); err != nil {
 		return "upstream_error", ""
 	}
 	code = details.Code

@@ -1080,7 +1080,7 @@ func hostileCall() *aipapi.Call {
 				// the pass really does select and rewrite this leaf rather than skipping it.
 				// A fixture whose pointer did not resolve would record nothing and make the
 				// content-freedom assertion vacuous.
-				Arguments: json.RawMessage(`{"payload":{"secret_path":"` + hostileTarget + `"}}`),
+				Arguments: string(`{"payload":{"secret_path":"` + hostileTarget + `"}}`),
 			},
 		}},
 	}

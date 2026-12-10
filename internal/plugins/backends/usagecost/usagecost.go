@@ -9,7 +9,6 @@
 package usagecost
 
 import (
-	"encoding/json"
 	"math"
 	"math/big"
 	"strings"
@@ -18,6 +17,7 @@ import (
 	coremetering "github.com/aiproxer/aiproxer/internal/core/metering"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	sdkmetering "github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 const (
@@ -37,8 +37,8 @@ func Raw(usageJSON string) string {
 	if usageJSON == "" {
 		return ""
 	}
-	var probe map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(usageJSON), &probe); err != nil {
+	var probe map[string]jsoncodec.RawMessage
+	if err := jsoncodec.Unmarshal([]byte(usageJSON), &probe); err != nil {
 		return ""
 	}
 	value, ok := probe[costKey]
@@ -63,7 +63,7 @@ func NanoUnits(raw string) (int64, bool) {
 	rat, ok := new(big.Rat).SetString(raw)
 	if !ok {
 		var f float64
-		if err := json.Unmarshal([]byte(raw), &f); err != nil {
+		if err := jsoncodec.Unmarshal([]byte(raw), &f); err != nil {
 			return 0, false
 		}
 		if f < 0 || math.IsNaN(f) || math.IsInf(f, 0) {

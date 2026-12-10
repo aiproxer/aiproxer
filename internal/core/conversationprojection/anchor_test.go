@@ -189,9 +189,93 @@ func TestMessageAnchor_CallAnchorsEquivalence(t *testing.T) {
 	require.Len(t, legacyAnchors, 4)
 	require.Len(t, itemAnchors, 4)
 	assert.Equal(t, legacyAnchors, itemAnchors, "legacy and item call anchors must match exactly")
+	envelopeCall := aipapi.Call{Instructions: legacyCall.Instructions, Items: itemCall.Items[1:]}
+	envelopeAnchors, err := conversationprojection.ComputeCallAnchors(envelopeCall)
+	require.NoError(t, err)
+	assert.Equal(t, legacyAnchors, envelopeAnchors, "explicit envelope participates in the same occurrence domain")
 	assert.Equal(t, uint32(1), itemAnchors[1].Occurrence)
 	assert.Equal(t, uint32(2), itemAnchors[3].Occurrence)
 	assert.Equal(t, itemAnchors[1].Identity, itemAnchors[3].Identity)
+}
+
+func TestMessageAnchor_InstructionOnlyEnvelopeKeepsPinnedV1Identity(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		role aipapi.Role
+		id   conversationprojection.MessageIdentity
+	}{
+		{aipapi.RoleSystem, "v1:426acae3ed09c79038f72a7394ed6b4c24da2b311c7da56f84dfbb04032312fb"},
+		{aipapi.RoleDeveloper, "v1:8560130c3cf7854f71926f22b4db4f15bb666e045ea03a9ae5be797c20834ae8"},
+	} {
+		t.Run(string(tc.role), func(t *testing.T) {
+			msg := textMessage(tc.role, "You are concise.")
+			envelope := aipapi.Call{Instructions: []aipapi.Message{msg}, Items: []aipapi.Item{}, PreviousResponseID: "resp-earlier"}
+			embedded := aipapi.Call{Items: []aipapi.Item{textItem(tc.role, "instruction", "You are concise.")}}
+			want := []conversationprojection.MessageAnchor{{Identity: tc.id, Occurrence: 1}}
+			for _, call := range []aipapi.Call{envelope, embedded, {Instructions: []aipapi.Message{msg}}} {
+				got, err := conversationprojection.ComputeCallAnchors(call)
+				require.NoError(t, err)
+				assert.Equal(t, want, got)
+			}
+		})
+	}
+}
+
+func TestMessageAnchor_EnvelopeReassertionUsesExistingRegionLineage(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"envelope", "history_duplicate", "envelope_occurrence_drift", "ambiguous_envelope"} {
+		t.Run(name, func(t *testing.T) {
+			call := aipapi.Call{
+				Instructions: []aipapi.Message{textMessage(aipapi.RoleSystem, "You are concise.")},
+				Items:        []aipapi.Item{textItem(aipapi.RoleSystem, "inline", "You are concise."), textItem(aipapi.RoleUser, "user", "hello")},
+			}
+			anchor := conversationprojection.MessageAnchor{Identity: "v1:426acae3ed09c79038f72a7394ed6b4c24da2b311c7da56f84dfbb04032312fb", Occurrence: 1}
+			switch name {
+			case "history_duplicate", "envelope_occurrence_drift":
+				anchor.Occurrence = 2
+			case "ambiguous_envelope":
+				call.Instructions = append(call.Instructions, textMessage(aipapi.RoleSystem, "another directive"))
+				call.Items = call.Items[1:]
+			}
+			snap := snapshotWithTagsAndOverlays(nil, []conversationprojection.Overlay{{
+				OverlayID: "steer", Active: true, SlotOrdinal: 1,
+				Message:             conversationprojection.OverlayMessage{Role: aipapi.RoleSystem, Text: "steering"},
+				Placement:           conversationprojection.Placement{Kind: conversationprojection.PlacementAfterMessage, Anchor: &anchor},
+				AnchorMissingPolicy: conversationprojection.AnchorFailClosed,
+			}})
+			projected, evidence, err := conversationprojection.Project(call, snap)
+			require.NoError(t, err)
+			late := aipapi.CloneCall(projected)
+			if name == "history_duplicate" {
+				late.Items[0].Content[0].Text = "rewritten"
+			} else {
+				late.Instructions[0].Parts[0].Text = "rewritten"
+			}
+			reasserted, finalEvidence, err := conversationprojection.Reassert(late, snap, evidence.Provenance, call)
+			if name == "ambiguous_envelope" {
+				require.ErrorIs(t, err, conversationprojection.ErrAnchorMissing, "equal-shaped envelope slots cannot prove a rewritten boundary")
+				return
+			}
+			require.NoError(t, err)
+			assert.Empty(t, finalEvidence.Fallbacks)
+			require.Len(t, finalEvidence.Provenance, 1)
+			if name == "envelope_occurrence_drift" {
+				assert.Equal(t, anchor.Identity, finalEvidence.Provenance[0].ResolvedAnchor.Identity)
+				assert.Equal(t, uint32(1), finalEvidence.Provenance[0].ResolvedAnchor.Occurrence)
+			} else {
+				assert.NotEqual(t, anchor.Identity, finalEvidence.Provenance[0].ResolvedAnchor.Identity)
+			}
+			if name == "history_duplicate" || name == "envelope_occurrence_drift" {
+				require.Len(t, reasserted.Instructions, 1)
+				assert.Equal(t, "steering", reasserted.Items[1].Content[0].Text)
+			} else {
+				require.Len(t, reasserted.Instructions, 2)
+				assert.Equal(t, "steering", reasserted.Instructions[1].Parts[0].Text)
+				assert.Equal(t, "You are concise.", reasserted.Items[0].Content[0].Text, "do not carry to the now-first exact history duplicate")
+			}
+			require.NoError(t, conversationprojection.VerifyAdaptationPreservesProjection(reasserted, reasserted, snap, finalEvidence.Provenance))
+		})
+	}
 }
 
 func TestMessageAnchor_NegativesAndNonMessageItems(t *testing.T) {

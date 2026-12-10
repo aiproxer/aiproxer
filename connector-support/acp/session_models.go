@@ -2,9 +2,10 @@ package acp
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // ModelInfo is one model advertised by an ACP agent in a session/new response
@@ -16,7 +17,7 @@ type ModelInfo struct {
 	ModelID     string
 	Name        string
 	Description string
-	Meta        json.RawMessage
+	Meta        jsoncodec.RawMessage
 }
 
 // SessionModels is the model state of an ACP session/new response
@@ -29,19 +30,19 @@ type SessionModels struct {
 // parseSessionModels extracts the models state from a decoded session/new
 // result body. Missing or malformed models state yields an empty SessionModels;
 // entries without a modelId are skipped.
-func parseSessionModels(result json.RawMessage) SessionModels {
+func parseSessionModels(result jsoncodec.RawMessage) SessionModels {
 	var out struct {
 		Models *struct {
 			Available []struct {
-				ModelID     string          `json:"modelId"`
-				Name        string          `json:"name"`
-				Description string          `json:"description"`
-				Meta        json.RawMessage `json:"_meta"`
+				ModelID     string               `json:"modelId"`
+				Name        string               `json:"name"`
+				Description string               `json:"description"`
+				Meta        jsoncodec.RawMessage `json:"_meta"`
 			} `json:"availableModels"`
 			CurrentID string `json:"currentModelId"`
 		} `json:"models"`
 	}
-	if len(result) == 0 || json.Unmarshal(result, &out) != nil || out.Models == nil {
+	if len(result) == 0 || jsoncodec.Unmarshal(result, &out) != nil || out.Models == nil {
 		return SessionModels{}
 	}
 	models := SessionModels{CurrentID: out.Models.CurrentID}

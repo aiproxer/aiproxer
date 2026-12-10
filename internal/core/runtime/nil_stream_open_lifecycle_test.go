@@ -14,7 +14,6 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/execctx"
 	"github.com/aiproxer/aiproxer/internal/core/extensions"
 	"github.com/aiproxer/aiproxer/internal/core/hooks"
-	"github.com/aiproxer/aiproxer/internal/core/largebody"
 	"github.com/aiproxer/aiproxer/internal/core/policy"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/core/securesession/domain"
@@ -147,32 +146,6 @@ func TestNilStreamOpen_CanceledOpenDoesNotCountAgainstBackendHealth(t *testing.T
 		"a client cancellation must not open the backend's circuit breaker")
 }
 
-// TestNilStreamOpen_CanceledWireOpenDoesNotCountAgainstBackendHealth pins the
-// same cancellation attribution on the wire path.
-func TestNilStreamOpen_CanceledWireOpenDoesNotCountAgainstBackendHealth(t *testing.T) {
-	t.Parallel()
-	rig := newBindPanicRig(t)
-	breaker := policy.NewCircuitBreaker(policy.CircuitBreakerOptions{FailureThreshold: 1})
-	rig.ex.CandidateHealth = breaker
-	ctx, cancel := context.WithCancel(execview.WithPrincipal(context.Background(), execview.PrincipalView{ID: "usr-nil-stream-wire-canceled-health"}))
-	src := &countingBodySource{testSource: newTestSource(`{"model":"gpt-4o","messages":[{"role":"user","content":"canceled"}]}`)}
-	acc := makeTestAcceptedAssessment(t, "gen-1", "openai-chat", src.testSource, false, "b1:m1")
-	acc.WireRequest.CandidateModel = "b1:m1"
-	rig.ex.Backends = map[string]execbackend.Backend{
-		"b1": {OpenWire: func(context.Context, largebody.WireOpenRequest) (aipapi.ManagedEventStream, error) {
-			// The adapter's own context was canceled: it returns nothing
-			// instead of the context error.
-			cancel()
-			return nil, nil
-		}},
-	}
-	_, err := rig.ex.ExecuteLargeBody(ctx, acc, src)
-	require.Error(t, err)
-	require.ErrorIs(t, err, context.Canceled)
-	require.Empty(t, breaker.UnhealthyCandidateKeys(),
-		"a client cancellation must not open the backend's circuit breaker")
-}
-
 // TestNilStreamOpen_ParentDeadlineDoesNotCountAgainstBackendHealth pins the
 // cancellation provenance for a request deadline that no TTFT budget owns. The
 // backend waited for the request's own deadline to expire and returned nothing;
@@ -258,24 +231,6 @@ func TestNilStreamOpen_BackendCancellationStaysABackendFailure(t *testing.T) {
 			"an adapter cancellation the caller did not cause stays a backend failure")
 		require.NotEmpty(t, breaker.UnhealthyCandidateKeys(),
 			"a backend-originated cancellation counts against the backend's health")
-	})
-	t.Run("wire", func(t *testing.T) {
-		t.Parallel()
-		rig := newBindPanicRig(t)
-		breaker := policy.NewCircuitBreaker(policy.CircuitBreakerOptions{FailureThreshold: 1})
-		rig.ex.CandidateHealth = breaker
-		src := &countingBodySource{testSource: newTestSource(`{"model":"gpt-4o","messages":[{"role":"user","content":"backend canceled"}]}`)}
-		acc := makeTestAcceptedAssessment(t, "gen-1", "openai-chat", src.testSource, false, "b1:m1")
-		acc.WireRequest.CandidateModel = "b1:m1"
-		rig.ex.Backends = map[string]execbackend.Backend{
-			"b1": {OpenWire: func(context.Context, largebody.WireOpenRequest) (aipapi.ManagedEventStream, error) {
-				return nil, context.Canceled
-			}},
-		}
-		_, err := rig.ex.ExecuteLargeBody(execview.WithPrincipal(context.Background(), execview.PrincipalView{ID: "usr-nil-stream-wire-backend-canceled"}), acc, src)
-		require.Error(t, err)
-		require.NotEmpty(t, breaker.UnhealthyCandidateKeys(),
-			"a backend-originated cancellation counts against the backend's health on the wire path too")
 	})
 }
 

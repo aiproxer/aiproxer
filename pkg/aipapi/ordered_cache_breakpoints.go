@@ -1,12 +1,18 @@
 package aipapi
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"slices"
 	"strings"
+	"unicode"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // OrderedCacheScope names the three Anthropic positions this bounded carrier
@@ -59,9 +65,8 @@ func isOrderedCacheBreakpointsExtension(ext SemanticExtension) bool {
 		ext.Implementor == orderedCacheImplementor
 }
 
-func orderedCacheDigest(content string) string {
-	sum := sha256.Sum256([]byte(content))
-	return hex.EncodeToString(sum[:])[:orderedCacheDigestHexChars]
+func orderedCacheDigest(sum [32]byte) string {
+	return hex.EncodeToString(sum[:orderedCacheDigestHexChars/2])
 }
 
 // NewOrderedCacheAnchor binds a breakpoint to the content that was present at
@@ -86,14 +91,14 @@ func NewOrderedCacheAnchor(scope string, index, part int, ttl AutomaticCacheTTL,
 		return OrderedCacheAnchor{}, &ValidationError{Field: "OrderedCacheBreakpoints.TTL", Message: "unsupported breakpoint TTL"}
 	}
 	return OrderedCacheAnchor{
-		Scope: s, Index: index, PartIndex: part, TTL: ttl, Digest: orderedCacheDigest(content),
+		Scope: s, Index: index, PartIndex: part, TTL: ttl, Digest: orderedCacheDigest(sha256.Sum256([]byte(content))),
 	}, nil
 }
 
 // MatchesContent reports whether an anchor still identifies the same target
 // content after request hooks and projection.
 func (a OrderedCacheAnchor) MatchesContent(content string) bool {
-	return orderedCacheDigest(content) == a.Digest
+	return orderedCacheDigest(sha256.Sum256([]byte(content))) == a.Digest
 }
 
 // NewOrderedCacheBreakpoints constructs the one canonical carrier for client
@@ -107,7 +112,7 @@ func NewOrderedCacheBreakpoints(anchors []OrderedCacheAnchor) (SemanticExtension
 			return SemanticExtension{}, &ValidationError{Field: fmt.Sprintf("OrderedCacheBreakpoints.Anchors[%d]", i), Message: err.Error()}
 		}
 	}
-	data, err := json.Marshal(orderedCacheData{Version: orderedCacheVersion, Anchors: anchors})
+	data, err := jsoncodec.Marshal(orderedCacheData{Version: orderedCacheVersion, Anchors: anchors})
 	if err != nil {
 		return SemanticExtension{}, &ValidationError{Field: "OrderedCacheBreakpoints.Data", Message: "cannot encode breakpoints"}
 	}
@@ -167,7 +172,7 @@ func (c Call) OrderedCacheBreakpoints() ([]OrderedCacheAnchor, bool, error) {
 	if found.Presence != SemanticExtensionValue || len(found.Data) == 0 || len(found.Data) > maxOrderedCacheDataBytes {
 		return nil, false, &ValidationError{Field: "SemanticExtensions.Data", Message: "ordered cache breakpoints must carry bounded JSON"}
 	}
-	dec := json.NewDecoder(bytes.NewReader(found.Data))
+	dec := jsoncodec.NewDecoder(bytes.NewReader(found.Data))
 	dec.DisallowUnknownFields()
 	var data orderedCacheData
 	if err := dec.Decode(&data); err != nil {
@@ -192,28 +197,66 @@ func (c Call) OrderedCacheBreakpoints() ([]OrderedCacheAnchor, bool, error) {
 
 // orderedCacheSlots returns automatic-cache targets in provider prefix order.
 // Explicit anchors are independently restricted to tools and text.
-func orderedCacheSlots(c Call) []OrderedCacheSlot {
+func orderedCacheSlots(c Call) ([]OrderedCacheSlot, error) {
 	var slots []OrderedCacheSlot
 	for i := range c.Tools {
 		slots = append(slots, OrderedCacheSlot{Scope: OrderedCacheScopeTool, Index: i})
 	}
-	for i, msg := range c.Instructions {
-		for j, part := range msg.Parts {
-			if part.Kind == PartText && strings.TrimSpace(part.Text) != "" {
-				slots = append(slots, OrderedCacheSlot{Scope: OrderedCacheScopeSystem, Index: i, PartIndex: j})
+	for _, group := range []struct {
+		scope    OrderedCacheScope
+		messages []Message
+	}{{OrderedCacheScopeSystem, c.Instructions}, {OrderedCacheScopeMessage, c.Messages}} {
+		for i, msg := range group.messages {
+			for j, part := range msg.Parts {
+				eligible := false
+				if part.Kind == PartText {
+					var err error
+					eligible, err = nonblankCacheText(part)
+					if err != nil {
+						return nil, err
+					}
+				} else if group.scope == OrderedCacheScopeMessage {
+					eligible = part.Kind == PartImageRef || part.Kind == PartFileRef || part.Kind == PartToolResult || part.Kind == PartJSON && msg.Role == RoleAssistant
+				}
+				if eligible {
+					slots = append(slots, OrderedCacheSlot{Scope: group.scope, Index: i, PartIndex: j})
+				}
 			}
 		}
 	}
-	for i, msg := range c.Messages {
-		for j, part := range msg.Parts {
-			if part.Kind == PartText && strings.TrimSpace(part.Text) != "" ||
-				part.Kind == PartImageRef || part.Kind == PartFileRef || part.Kind == PartToolResult ||
-				part.Kind == PartJSON && msg.Role == RoleAssistant {
-				slots = append(slots, OrderedCacheSlot{Scope: OrderedCacheScopeMessage, Index: i, PartIndex: j})
+	return slots, nil
+}
+
+func nonblankCacheText(part Part) (nonblank bool, err error) {
+	if part.TextBlob == nil {
+		return strings.TrimSpace(part.Text) != "", nil
+	}
+	r, err := part.OpenText()
+	if err != nil {
+		return false, err
+	}
+	defer func() { err = errors.Join(err, r.Close()) }()
+	reader := bufio.NewReader(r)
+	var consumed int64
+	for {
+		ch, size, err := reader.ReadRune()
+		consumed += int64(size)
+		if consumed > part.TextLen() {
+			return false, ErrContentBlobRead
+		}
+		if err == io.EOF {
+			if consumed != part.TextLen() {
+				return false, ErrContentBlobRead
 			}
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if !unicode.IsSpace(ch) {
+			return true, nil
 		}
 	}
-	return slots
 }
 
 func sameOrderedSlot(a OrderedCacheAnchor, s OrderedCacheSlot) bool {
@@ -239,6 +282,10 @@ func ValidateOrderedCacheBreakpoints(c Call) error {
 	if !present {
 		return nil
 	}
+	c, err = orderedCacheCoordinateView(c, anchors)
+	if err != nil {
+		return err
+	}
 	autoTTL, autoPresent, err := c.AutomaticCacheControl()
 	if err != nil {
 		return err
@@ -246,7 +293,10 @@ func ValidateOrderedCacheBreakpoints(c Call) error {
 	if autoPresent && len(anchors) > maxOrderedCacheAnchors-1 {
 		return &ValidationError{Field: "SemanticExtensions.Data.anchors", Message: "automatic and explicit breakpoints exceed the slot cap"}
 	}
-	slots := orderedCacheSlots(c)
+	slots, err := orderedCacheSlots(c)
+	if err != nil {
+		return err
+	}
 	seen := make(map[OrderedCacheSlot]struct{}, len(anchors))
 	ttls := make([]AutomaticCacheTTL, 0, len(anchors)+1)
 	lastSlot := -1
@@ -328,21 +378,189 @@ func ResolveOrderedCacheBreakpoints(c Call) error {
 	if err != nil || !present {
 		return err
 	}
+	c, err = orderedCacheCoordinateView(c, anchors)
+	if err != nil {
+		return err
+	}
 	for i, a := range anchors {
-		if err := validateOrderedAnchorTarget(c, a); err != nil {
+		digest, err := orderedAnchorTargetDigest(c, a)
+		if err != nil || digest != a.Digest {
 			return &ValidationError{Field: fmt.Sprintf("SemanticExtensions.Data.anchors[%d]", i), Message: "breakpoint anchor does not match canonical content"}
 		}
-		var content string
-		switch a.Scope {
-		case OrderedCacheScopeTool:
-			content = c.Tools[a.Index].Name
-		case OrderedCacheScopeSystem:
-			content = c.Instructions[a.Index].Parts[a.PartIndex].Text
-		case OrderedCacheScopeMessage:
-			content = c.Messages[a.Index].Parts[a.PartIndex].Text
+	}
+	return nil
+}
+
+func orderedCacheCoordinateView(c Call, anchors []OrderedCacheAnchor) (Call, error) {
+	if !c.HasItemAuthority() {
+		return c, nil
+	}
+	needsView := false
+	for _, a := range anchors {
+		needsView = needsView || a.Scope == OrderedCacheScopeMessage ||
+			a.Scope == OrderedCacheScopeSystem && a.Index >= len(c.Instructions)
+	}
+	if needsView {
+		for _, item := range c.Items {
+			if item.MessageEnvelope == nil {
+				return Call{}, &ValidationError{Field: "Items", Message: "cache coordinates require original message correspondence"}
+			}
 		}
-		if !a.MatchesContent(content) {
-			return &ValidationError{Field: fmt.Sprintf("SemanticExtensions.Data.anchors[%d]", i), Message: "breakpoint anchor does not match canonical content"}
+	} else if _, automatic, err := c.AutomaticCacheControl(); err != nil {
+		return Call{}, err
+	} else if !automatic {
+		return c, nil
+	}
+	requirements := DeriveProtocolRequirements(c)
+	target := DefaultLegacyProjectionTarget(nil, ReasoningReplaySupport{})
+	// This view resolves source coordinates, not candidate replay permission.
+	for _, requirement := range requirements.ReasoningDialects {
+		target.ReplaySupport.Dialects = append(target.ReplaySupport.Dialects, ReasoningDialect(requirement.Dialect))
+	}
+	target.SupportedExtensions = requirements.ExtensionTypes
+	view, err := projectItemsToLegacyView(c, target, true, nil)
+	if err != nil {
+		return Call{}, err
+	}
+	c.Items, c.Instructions, c.Messages = nil, view.Instructions, view.Messages
+	return c, nil
+}
+
+// ResolveOrderedCacheBreakpointsAfterMutation additionally checks ambiguous
+// duplicate targets against the original region. Changed duplicate regions
+// have no occurrence proof and must follow the caller's downgrade/refusal policy.
+func ResolveOrderedCacheBreakpointsAfterMutation(original, current Call) error {
+	anchors, present, err := current.OrderedCacheBreakpoints()
+	if err != nil || !present {
+		return err
+	}
+	original, err = orderedCacheCoordinateView(original, anchors)
+	if err != nil {
+		return err
+	}
+	current, err = orderedCacheCoordinateView(current, anchors)
+	if err != nil {
+		return err
+	}
+	if err := ResolveOrderedCacheBreakpoints(current); err != nil {
+		return err
+	}
+	for _, a := range anchors {
+		if a.Scope == OrderedCacheScopeTool {
+			if !cacheToolOccurrenceUnchanged(original.Tools, current.Tools, a) {
+				return &ValidationError{Field: "SemanticExtensions.Data.anchors", Message: "duplicate cache tool occurrence is unproven after mutation"}
+			}
+			continue
+		}
+		before, after := original.Messages, current.Messages
+		origin := MessageOriginMessages
+		if a.Scope == OrderedCacheScopeSystem {
+			before, after, origin = original.Instructions, current.Instructions, MessageOriginInstructions
+		}
+		if cacheTargetOccurrences(before, a) < 2 && cacheTargetOccurrences(after, a) < 2 {
+			continue
+		}
+		if !sameCacheRegion(before, after, origin) {
+			return &ValidationError{Field: "SemanticExtensions.Data.anchors", Message: "duplicate cache target occurrence is unproven after mutation"}
+		}
+	}
+	return nil
+}
+
+func cacheToolOccurrenceUnchanged(before, after []ToolDef, anchor OrderedCacheAnchor) bool {
+	duplicates := false
+	for _, tools := range [][]ToolDef{before, after} {
+		count := 0
+		for _, tool := range tools {
+			if anchor.MatchesContent(tool.Name) {
+				count++
+			}
+		}
+		duplicates = duplicates || count > 1
+	}
+	return !duplicates || slices.EqualFunc(before, after, sameCacheTool)
+}
+
+func sameCacheTool(a, b ToolDef) bool {
+	if a.Name != b.Name || a.Description != b.Description || !bytes.Equal(a.Parameters, b.Parameters) {
+		return false
+	}
+	if a.Custom == nil || b.Custom == nil {
+		return a.Custom == b.Custom
+	}
+	return *a.Custom == *b.Custom
+}
+
+func cacheTargetOccurrences(messages []Message, anchor OrderedCacheAnchor) int {
+	count := 0
+	for _, msg := range messages {
+		for _, part := range msg.Parts {
+			if part.Kind == PartText && orderedCacheDigest(part.TextSHA256()) == anchor.Digest {
+				count++
+			}
+		}
+	}
+	return count
+}
+
+func sameCacheRegion(before, after []Message, origin MessageOrigin) bool {
+	if len(before) != len(after) {
+		return false
+	}
+	for i := range before {
+		if messageEnvelopeGroupID(before[i], origin) != messageEnvelopeGroupID(after[i], origin) {
+			return false
+		}
+	}
+	return true
+}
+
+func orderedAnchorTargetDigest(c Call, a OrderedCacheAnchor) (string, error) {
+	if err := validateOrderedAnchorTarget(c, a); err != nil {
+		return "", err
+	}
+	var sum [32]byte
+	switch a.Scope {
+	case OrderedCacheScopeTool:
+		sum = sha256.Sum256([]byte(c.Tools[a.Index].Name))
+	case OrderedCacheScopeSystem:
+		sum = c.Instructions[a.Index].Parts[a.PartIndex].TextSHA256()
+	case OrderedCacheScopeMessage:
+		sum = c.Messages[a.Index].Parts[a.PartIndex].TextSHA256()
+	}
+	return orderedCacheDigest(sum), nil
+}
+
+// RestoreOrderedCacheBreakpointDigests is for ingress decoders restoring original
+// client content from validated temporary placeholders. The coordinates and TTLs
+// must be unchanged. Post-decode transformations must use Resolve instead.
+func RestoreOrderedCacheBreakpointDigests(c *Call) error {
+	anchors, present, err := c.OrderedCacheBreakpoints()
+	if err != nil || !present {
+		return err
+	}
+	if err := ValidateOrderedCacheBreakpoints(*c); err != nil {
+		return err
+	}
+	view, err := orderedCacheCoordinateView(*c, anchors)
+	if err != nil {
+		return err
+	}
+	for i, a := range anchors {
+		digest, err := orderedAnchorTargetDigest(view, a)
+		if err != nil {
+			return err
+		}
+		anchors[i].Digest = digest
+	}
+	restored, err := NewOrderedCacheBreakpoints(anchors)
+	if err != nil {
+		return err
+	}
+	for i, ext := range c.SemanticExtensions {
+		if isOrderedCacheBreakpointsExtension(ext) {
+			c.SemanticExtensions[i] = restored
+			break
 		}
 	}
 	return nil

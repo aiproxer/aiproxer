@@ -2,7 +2,6 @@ package openailegacy
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"strings"
@@ -13,7 +12,9 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/stream"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/openaiusage"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/provideranswer"
+	"github.com/aiproxer/aiproxer/internal/plugins/protocols/openaicontrols"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/packages/ssestream"
 )
@@ -38,6 +39,7 @@ type chatStream struct {
 	activeTools     map[int64]string
 	activeToolOrder []int64
 	customTools     customToolProjection
+	logprobs        bool
 	// outputLimit records that the upstream ended the turn on the OpenAI
 	// output-token-limit lexeme; it is applied to the terminal event.
 	outputLimit bool
@@ -67,10 +69,10 @@ func (s *chatStream) terminalEvent() aipapi.Event {
 }
 
 func NewChatStream(s *ssestream.Stream[openai.ChatCompletionChunk], maxPending int) aipapi.ManagedEventStream {
-	return newChatStream(s, maxPending, nil)
+	return newChatStream(s, maxPending, nil, false)
 }
 
-func newChatStream(s *ssestream.Stream[openai.ChatCompletionChunk], maxPending int, customTools map[string]struct{}) aipapi.ManagedEventStream {
+func newChatStream(s *ssestream.Stream[openai.ChatCompletionChunk], maxPending int, customTools map[string]struct{}, logprobs bool) aipapi.ManagedEventStream {
 	if s == nil {
 		return aipapi.NewFixedEventStream(nil)
 	}
@@ -78,6 +80,7 @@ func newChatStream(s *ssestream.Stream[openai.ChatCompletionChunk], maxPending i
 		sdk:                    s,
 		pending:                stream.NewPendingEventQueue(maxPending),
 		customTools:            newCustomToolProjection(customTools, maxPending),
+		logprobs:               logprobs,
 		ProviderEvidenceBuffer: coremetering.NewProviderEvidenceBuffer(),
 	}
 }
@@ -223,6 +226,17 @@ func (s *chatStream) handleChunk(ch openai.ChatCompletionChunk) error {
 			}
 		}
 
+		if s.logprobs && d.Refusal != "" {
+			if err := s.push(openaicontrols.ChatRefusalEvent(d.Refusal)); err != nil {
+				return err
+			}
+		}
+		if s.logprobs && choice.JSON.Logprobs.Valid() {
+			if err := s.push(openaicontrols.ChatLogprobsEvent(choice.JSON.Logprobs.Raw())); err != nil {
+				return err
+			}
+		}
+
 		switch choice.FinishReason {
 		case "length":
 			s.outputLimit = true
@@ -304,7 +318,7 @@ func chatDeltaReasoningContent(d openai.ChatCompletionChunkChoiceDelta) string {
 	if f, ok := d.JSON.ExtraFields["reasoning_content"]; ok {
 		if raw := f.Raw(); raw != "" && raw != "null" {
 			var s string
-			if err := json.Unmarshal([]byte(raw), &s); err == nil && s != "" {
+			if err := jsoncodec.Unmarshal([]byte(raw), &s); err == nil && s != "" {
 				return s
 			}
 		}
@@ -312,7 +326,7 @@ func chatDeltaReasoningContent(d openai.ChatCompletionChunkChoiceDelta) string {
 	if f, ok := d.JSON.ExtraFields["reasoning"]; ok {
 		if raw := f.Raw(); raw != "" && raw != "null" {
 			var s string
-			if err := json.Unmarshal([]byte(raw), &s); err == nil && s != "" {
+			if err := jsoncodec.Unmarshal([]byte(raw), &s); err == nil && s != "" {
 				return s
 			}
 		}
@@ -325,7 +339,7 @@ func chatDeltaReasoningContent(d openai.ChatCompletionChunkChoiceDelta) string {
 		ReasoningContent string `json:"reasoning_content"`
 		Reasoning        string `json:"reasoning"`
 	}
-	if err := json.Unmarshal([]byte(raw), &probe); err != nil {
+	if err := jsoncodec.Unmarshal([]byte(raw), &probe); err != nil {
 		return ""
 	}
 	if probe.ReasoningContent != "" {

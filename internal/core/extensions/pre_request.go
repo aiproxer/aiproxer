@@ -46,6 +46,13 @@ func RunPreRequestStage(ctx context.Context, log *slog.Logger, obs StageMetrics,
 	}()
 
 	ev := DecisionEvidenceFromContext(ctx)
+	type acceptedEffect struct {
+		id       string
+		stage    turnStage
+		decision prerequest.Decision
+		deadline time.Time
+	}
+	var pending []acceptedEffect
 	for _, h := range prerequest.MaterializeSorted(handlers) {
 		if h == nil {
 			continue
@@ -53,37 +60,36 @@ func RunPreRequestStage(ctx context.Context, log *slog.Logger, obs StageMetrics,
 		if execctx.IsSuppressedPluginID(ctx, h.ID()) {
 			continue
 		}
-		mode := h.FailureMode()
-		if mode == sdkhooks.FailureModeUnspecified {
-			mode = sdkhooks.FailOpen
+		stage := prepareTurnStage(ctx, h, h.FailureMode())
+		input := meta
+		if stage.participant != nil {
+			isolateTurnStageMetadata(&input.Annotations, &input.Principal, &input.Session, &input.Workspace)
+			input.Scope = input.Scope.Clone()
 		}
-		r := runBoundedCall(ctx, ev, feature.StageIDPreRequest, h.ID(), call, func(c context.Context, target *aipapi.Call) (prerequest.Decision, error) {
+		r, err := runTurnStageCall(stage, log, ev, feature.StageIDPreRequest, h.ID(), h, call, func(c context.Context, target *aipapi.Call) (prerequest.Decision, error) {
 			return safety.CallValue(safety.BoundaryExtension, "pre_request", func() (prerequest.Decision, error) {
-				return h.Handle(c, target, meta, svc)
+				return h.Handle(c, target, input, svc)
 			})
 		})
+		if err != nil {
+			outcome = "error"
+			return err
+		}
 		iterCtx := r.IterCtx
 		deadline := r.Deadline
-		if r.ParentCanceled {
-			outcome = "error"
-			return r.Err
-		}
-		if r.TimedOut {
-			cont, terr := handleProviderTimeout(ctx, log, obs, ev, preRequestFailureCfg, iterCtx, h.ID(), deadline, mode)
-			if cont {
-				continue
+		if failed, err := finishTurnStage(ctx, log, obs, ev, preRequestFailureCfg, h.ID(), stage, r); failed {
+			if err != nil {
+				outcome = "error"
+				return err
 			}
-			outcome = "error"
-			return terr
+			continue
 		}
-		decision, hErr := r.Value, r.Err
-		if hErr != nil {
-			cont, ferr := handleProviderFailure(ctx, log, obs, ev, preRequestFailureCfg, iterCtx, h.ID(), deadline, mode, hErr)
-			if cont {
-				continue
-			}
-			outcome = "error"
-			return ferr
+		decision := r.Value
+		if stage.discardBindingResult(ev, feature.StageIDPreRequest, h.ID(), deadline, decision.Deny) {
+			continue
+		}
+		if stage.readOnly {
+			decision.Annotations = nil
 		}
 		if len(decision.Annotations) != 0 {
 			if meta.Annotations == nil {
@@ -91,19 +97,60 @@ func RunPreRequestStage(ctx context.Context, log *slog.Logger, obs StageMetrics,
 			}
 			maps.Copy(meta.Annotations, decision.Annotations)
 		}
-		emitPreRequestDecisionEvidence(iterCtx, ev, h.ID(), decision, deadline)
+		if decision.AcceptedEffect != nil && !decision.Deny {
+			if decision.EvidenceIndependentOfEffect {
+				emitPreRequestDecisionEvidence(iterCtx, ev, h.ID(), decision, deadline)
+			}
+			if decision.Evidence != nil {
+				evidence := *decision.Evidence
+				evidence.Annotations = maps.Clone(evidence.Annotations)
+				evidence.Scope = evidence.Scope.Clone()
+				decision.Evidence = &evidence
+			}
+			pending = append(pending, acceptedEffect{h.ID(), stage, decision, deadline})
+		} else {
+			emitPreRequestDecisionEvidence(iterCtx, ev, h.ID(), decision, deadline)
+		}
 		if decision.Deny {
 			outcome = "denied"
 			// Wrap the legacy RejectError as the cause so prerequest.IsRejected and
 			// errors.As(*RejectError) keep working while the stable policy denied root
 			// lets execerr classify KindPolicyDenied.
-			return aipapi.NewPolicyDeniedError(feature.StageIDPreRequest, h.ID(), ReasonPreRequestDenied, CategoryDenied, decision.DenyMessage, prerequest.NewRejectError(h.ID(), decision.DenyMessage))
+			reason := ReasonPreRequestDenied
+			if decision.Evidence != nil && decision.Evidence.ReasonCode != "" {
+				reason = decision.Evidence.ReasonCode
+			}
+			return aipapi.NewPolicyDeniedError(feature.StageIDPreRequest, h.ID(), reason, CategoryDenied, decision.DenyMessage, prerequest.NewRejectError(h.ID(), decision.DenyMessage))
 		}
 	}
 	if vErr := call.Validate(); vErr != nil {
 		outcome = "error"
 		emitPreRequestMalformedEvidence(ctx, ev)
 		return PolicyErrorFromMalformed(feature.StageIDPreRequest, "pre_request_chain", vErr)
+	}
+	if err := ctx.Err(); err != nil {
+		outcome = "error"
+		return err
+	}
+	for _, accepted := range pending {
+		if err := ctx.Err(); err != nil {
+			outcome = "error"
+			return err
+		}
+		effectErr := safety.Call(safety.BoundaryExtension, "pre_request_accepted_effect", func() error {
+			return accepted.decision.AcceptedEffect(accepted.stage.ctx)
+		})
+		if effectErr != nil {
+			r := boundedProviderResult[prerequest.Decision]{IterCtx: accepted.stage.ctx, Deadline: accepted.deadline, Err: effectErr}
+			if _, err := finishTurnStage(ctx, log, obs, ev, preRequestFailureCfg, accepted.id, accepted.stage, r); err != nil {
+				outcome = "error"
+				return err
+			}
+			continue
+		}
+		if !accepted.decision.EvidenceIndependentOfEffect {
+			emitPreRequestDecisionEvidence(accepted.stage.ctx, ev, accepted.id, accepted.decision, accepted.deadline)
+		}
 	}
 	return nil
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/routeselect"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/sessionwire"
 	"github.com/aiproxer/aiproxer/internal/plugins/protocols/openaicontrols"
+	httpcontract "github.com/aiproxer/aiproxer/internal/stdhttp/contract"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
 	aipcont "github.com/aiproxer/aiproxer/pkg/aipsdk/continuation"
@@ -29,7 +31,8 @@ const HeaderRouteSelector = routeselect.HeaderRouteSelector
 
 // Handler wires HTTP POST /v1/responses to decode → executor → encode.
 type Handler struct {
-	Exec aipsdk.ExecutorView
+	Exec        aipsdk.ExecutorView
+	PrefixReuse httpcontract.PrefixReuseMount
 	// DefaultRouteSelector is used when HeaderRouteSelector is absent.
 	DefaultRouteSelector string
 	// RoutePrefixes are backend route-selector prefixes accepted from body model.
@@ -44,10 +47,11 @@ type Handler struct {
 	ContinuationStore       aipcont.Store
 	HTTPHeaders             aipsdk.HTTPHeaders
 	StreamKeepaliveInterval time.Duration
-	// Profile optionally overrides the large-payload fast-path profile (defaults to NewProfile()).
-	Profile frontendpipe.FrontendProfile
-	// LargePayload configures the large-payload fast-path candidate limits.
-	LargePayload frontendpipe.LargePayloadConfig
+	// NativeResponsesSeam is the optional Enterprise Responses lifecycle
+	// delegate. When set, a cancel of a proxy-issued background identifier and a
+	// provider-owned background create are served through it before canonical
+	// decode; a nil value leaves every request on the ordinary path.
+	NativeResponsesSeam aipsdk.NativeResponsesSeamCarrier
 
 	// pipeOnce serializes the first spec() build; handlers serve concurrent requests.
 	pipeOnce sync.Once
@@ -80,7 +84,7 @@ func (w responsesWire) WriteDecodeError(out http.ResponseWriter, err error) erro
 }
 
 func (w responsesWire) WriteExecuteError(out http.ResponseWriter, outcome execerr.Outcome) error {
-	if req, ok := errors.AsType[*aipapi.RequirementsRejectError](outcome.Err); ok {
+	if req, ok := errors.AsType[*aipapi.RequirementsRejectError](outcome.CauseForWireClassification()); ok {
 		for _, ext := range req.MissingExtensions {
 			if ext.Namespace != "call" {
 				continue
@@ -97,16 +101,10 @@ func (w responsesWire) WriteExecuteError(out http.ResponseWriter, outcome execer
 }
 
 func (h *Handler) buildPipe() {
-	prof := h.Profile
-	if prof == nil {
-		prof = NewProfile()
-	}
-	if h.ContinuationStore != nil {
-		prof = continuationProfile{prof}
-	}
 	h.pipe = frontendpipe.Spec[EncodeOptions]{
 		Config: frontendpipe.Config{
 			Exec:                    h.Exec,
+			PrefixReuse:             h.PrefixReuse,
 			DefaultRouteSelector:    h.DefaultRouteSelector,
 			RoutePrefixes:           h.RoutePrefixes,
 			MaxRequestBodyBytes:     h.MaxRequestBodyBytes,
@@ -117,62 +115,102 @@ func (h *Handler) buildPipe() {
 			FrontendID:              ID,
 			HTTPHeaders:             h.HTTPHeaders,
 			StreamKeepaliveInterval: h.StreamKeepaliveInterval,
-			LargePayload:            h.LargePayload,
 		},
-		Wire:               responsesWire{},
-		Profile:            prof,
+		Wire:        responsesWire{},
+		PrefixCodec: h.prefixCodec(),
+
 		RouteFromBodyModel: true,
+		SpillFields: frontendpipe.FragmentPaths([][]string{
+			{"input"},
+			{"instructions"},
+			{"input", "content"},
+			{"input", "content", "text"},
+			{"input", "output"},
+		}, [][]string{{"input", "output"}}),
 		MatchPath: func(path string) (frontendpipe.PathMatch, bool) {
-			if strings.HasSuffix(path, "/responses") || path == "/responses" {
+			if isResponsesCreatePath(path) {
 				return frontendpipe.PathMatch{}, true
 			}
 			return frontendpipe.PathMatch{}, false
 		},
 		AltServe: func(ctx context.Context, w http.ResponseWriter, r *http.Request) bool {
 			id := responseIDFromCancelPath(r.URL.Path)
-			if id == "" {
-				return false
+			if id != "" {
+				// A proxy-issued background identifier belongs to the native
+				// delegate; an ordinary A-leg carrier keeps its current cancel.
+				if seam := h.NativeResponsesSeam; seam != nil && seam.ServeNativeResponses(ctx, w, r, h.nativeSeamRequest(aipsdk.NativeResponsesSeamOperationCancel, id)) {
+					return true
+				}
+				h.serveCancel(ctx, w, id)
+				return true
 			}
-			h.serveCancel(ctx, w, id)
-			return true
+			if seam := h.NativeResponsesSeam; seam != nil && isResponsesCreatePath(r.URL.Path) {
+				return h.pipe.ServeNativeResponsesCreate(w, r, seam, func(probed *http.Request) bool {
+					return seam.ServeNativeResponses(ctx, w, probed, h.nativeSeamRequest(aipsdk.NativeResponsesSeamOperationCreate, ""))
+				})
+			}
+			return false
 		},
 		Decode: func(dctx frontendpipe.DecodeContext) (*frontendpipe.Decoded, error) {
-			decoded, err := DecodeCreateRequest(dctx.Body, DecodeOptions{
-				RouteSelector:            dctx.RouteSelector,
-				Headers:                  dctx.Headers,
-				HTTPHeaders:              h.HTTPHeaders,
-				NamespaceTools:           h.Config.NamespaceTools,
-				StrictTruncation:         h.Config.StrictTruncation,
-				AllowContinuation:        h.ContinuationStore != nil,
-				AllowBodySessionMetadata: h.Config.AllowBodySessionMetadata,
-			})
+			storeFalseByDefault, storeTrueWithoutPrincipal := h.synthesizedStoreFalseDefaults(dctx.Ctx)
+			decoded, _, err := decodeCreateRequest(dctx.Body, DecodeOptions{
+				RouteSelector:             dctx.RouteSelector,
+				Headers:                   dctx.Headers,
+				HTTPHeaders:               h.HTTPHeaders,
+				NamespaceTools:            h.Config.NamespaceTools,
+				StrictTruncation:          h.Config.StrictTruncation,
+				StatelessCodex:            h.Config.StatelessCodex,
+				storeFalseByDefault:       storeFalseByDefault,
+				storeTrueWithoutPrincipal: storeTrueWithoutPrincipal,
+				AllowContinuation:         h.ContinuationStore != nil,
+				AllowBodySessionMetadata:  h.Config.AllowBodySessionMetadata,
+				syntaxValidated:           dctx.BodyWasValidated(),
+			}, nil, dctx.ValidToolCarrier)
 			if err != nil {
 				return nil, err
 			}
 			h.warnNamespaceProjection(decoded.namespaceTools)
-			out := &frontendpipe.Decoded{Call: decoded.Call, Stream: decoded.Stream, RouteSelector: dctx.RouteSelector, Extra: decoded}
-			if h.Config.NativeSessionHints {
+			out := &frontendpipe.Decoded{DirectiveSourceMappingComplete: decoded.DirectiveSourceMappingComplete && decoded.previousResponseID == "", Call: decoded.Call, Stream: decoded.Stream, RouteSelector: dctx.RouteSelector, Extra: decoded}
+			if h.Config.NativeSessionHints && !slices.Contains(decoded.degradations, diag.DegradedResponsesPromptCacheKey) {
 				out.NativeSessionHint = sessionwire.PromptCacheKeyHint(dctx.Ctx, dctx.Body)
 			}
 			return out, nil
 		},
 		AfterDecode: func(ctx context.Context, decoded *frontendpipe.Decoded) error {
-			if h.ContinuationStore == nil {
-				return nil
-			}
 			dec, ok := decoded.Extra.(*DecodedCreate)
 			if !ok {
 				return errors.New("openairesponses: missing decoded continuation metadata")
 			}
-			return h.prepareContinuation(ctx, dec)
+			if h.ContinuationStore != nil {
+				if err := h.prepareContinuation(ctx, dec); err != nil {
+					return err
+				}
+			}
+			observer, _ := h.Exec.(diag.ProtocolDegradationObserver)
+			for _, degradation := range dec.degradations {
+				diag.ReportProtocolDegradation(ctx, h.logger(), observer, degradation)
+			}
+			return nil
 		},
 		ReleaseDecoded: func(ctx context.Context, decoded *frontendpipe.Decoded) {
 			if dec, ok := decoded.Extra.(*DecodedCreate); ok {
 				h.discardContinuation(ctx, dec.continuation)
 			}
 		},
+		WrapStream: func(_ context.Context, decoded *frontendpipe.Decoded, inner aipapi.EventStream) (aipapi.EventStream, error) {
+			dec, ok := decoded.Extra.(*DecodedCreate)
+			if !ok || !dec.statelessCodex {
+				return inner, nil
+			}
+			observer, _ := h.Exec.(diag.ProtocolDegradationObserver)
+			return &statelessCodexStream{
+				EventStream: inner,
+				reportLoss: func(ctx context.Context) {
+					diag.ReportProtocolDegradation(ctx, h.logger(), observer, diag.DegradedResponsesReasoningReplay)
+				},
+			}, nil
+		},
 		BuildEncodeOpts: func(decoded *frontendpipe.Decoded) EncodeOptions {
-			call := decoded.Call
 			opts := h.newEncodeOptions()
 			if dec, ok := decoded.Extra.(*DecodedCreate); ok {
 				opts.namespaceTools = dec.namespaceTools
@@ -188,36 +226,13 @@ func (h *Handler) buildPipe() {
 			if clk := h.Exec.WallClock(); clk != nil {
 				opts.CreatedAt = clk().Unix()
 			} else {
-				opts.CreatedAt = diag.StableUnix(call)
+				opts.CreatedAt = time.Now().Unix()
 			}
 			return opts
 		},
 		WriteStream:    WriteStreamSSE,
 		WriteNonStream: WriteNonStreamJSON,
-		WireWriteStream: func(ctx context.Context, w http.ResponseWriter, rc frontendpipe.ResponseContext, es aipapi.EventStream) error {
-			return wireWriteStreamSSEWithOptions(ctx, w, rc, es, h.wireEncodeOptions(rc))
-		},
-		WireWriteNonStream: func(ctx context.Context, w http.ResponseWriter, rc frontendpipe.ResponseContext, es aipapi.EventStream) error {
-			return wireWriteNonStreamJSONWithOptions(ctx, w, rc, es, h.wireEncodeOptions(rc))
-		},
 	}
-}
-
-// selectWireCreatedAt samples one creation timestamp for a wire response,
-// mirroring canonical BuildEncodeOpts precedence: the configured executor wall
-// clock wins when present, otherwise the deterministic seeds apply. Each
-// wire-writer closure calls this once per response and reuses the value across
-// its frames; identity seeds, IDs, and carriers are never derived from it.
-func (h *Handler) selectWireCreatedAt(rc frontendpipe.ResponseContext) int64 {
-	if h.Exec != nil {
-		if clk := h.Exec.WallClock(); clk != nil {
-			return clk().Unix()
-		}
-	}
-	if ts := rc.DeterministicTimestamp(); ts != 0 {
-		return ts
-	}
-	return time.Now().Unix()
 }
 
 // ServeHTTP implements OpenAI Responses create on POST …/responses.
@@ -233,6 +248,24 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	frontendpipe.ServeHTTP(h.spec(), w, r)
 }
 
+// isResponsesCreatePath reports whether the path is this owner's create route.
+// It mirrors MatchPath so the native delegate seam probes only create bodies.
+func isResponsesCreatePath(path string) bool {
+	return strings.HasSuffix(path, "/responses") || path == "/responses"
+}
+
+// nativeSeamRequest projects the facts one owner already resolved onto the
+// native Responses delegate seam. It carries no prompt or result content.
+func (h *Handler) nativeSeamRequest(op aipsdk.NativeResponsesSeamOperation, responseID string) aipsdk.NativeResponsesSeamRequest {
+	return aipsdk.NativeResponsesSeamRequest{
+		Operation:            op,
+		ResponseID:           responseID,
+		DefaultRouteSelector: h.DefaultRouteSelector,
+		RoutePrefixes:        h.RoutePrefixes.Prefixes(),
+		MaxBodyBytes:         frontendpipe.MaxBodyLimit(h.MaxRequestBodyBytes),
+	}
+}
+
 func (h *Handler) newEncodeOptions() EncodeOptions {
 	id := transientResponsePrefix + rand.Text()
 	return EncodeOptions{
@@ -241,12 +274,6 @@ func (h *Handler) newEncodeOptions() EncodeOptions {
 		ExposeAipUsageExtensions: h.Config.ExposeAipUsageExtensions,
 		trackResponse:            h.trackResponse,
 	}
-}
-
-func (h *Handler) wireEncodeOptions(rc frontendpipe.ResponseContext) EncodeOptions {
-	opts := h.newEncodeOptions()
-	opts.CreatedAt = h.selectWireCreatedAt(rc)
-	return opts
 }
 
 func (h *Handler) logWriteJSONErr(ctx context.Context, msg string, werr error) {

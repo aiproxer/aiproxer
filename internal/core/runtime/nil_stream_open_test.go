@@ -13,7 +13,6 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
 	"github.com/aiproxer/aiproxer/internal/core/execctx"
-	"github.com/aiproxer/aiproxer/internal/core/largebody"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/core/securesession/domain"
 	"github.com/aiproxer/aiproxer/internal/core/usageevidence"
@@ -117,62 +116,6 @@ func TestNilStreamOpen_CanonicalFailsOverToNextCandidate(t *testing.T) {
 	require.False(t, evs[1].Trace.OpenFailed, "the opened candidate acquired a stream")
 }
 
-// TestNilStreamOpen_WireFailsOverToNextCandidate pins the wire failover: a
-// backend that opens no stream is failed over like any other open failure, so
-// the next candidate serves the turn and the body opened for the failed
-// attempt is released with it.
-func TestNilStreamOpen_WireFailsOverToNextCandidate(t *testing.T) {
-	t.Parallel()
-	rig := newBindPanicRig(t)
-	src := &countingBodySource{testSource: newTestSource(`{"model":"gpt-4o","messages":[{"role":"user","content":"nil stream"}]}`)}
-	acc := makeTestAcceptedAssessment(t, "gen-1", "openai-chat", src.testSource, false, "nilstream:m", "good:m")
-	acc.WireRequest.CandidateModel = "nilstream:m|good:m"
-	var sid domain.SessionID
-	var nilBLegID string
-	var opensNil, opensGood atomic.Int32
-	rig.ex.Backends = map[string]execbackend.Backend{
-		"nilstream": {OpenWire: func(ctx context.Context, req largebody.WireOpenRequest) (aipapi.ManagedEventStream, error) {
-			opensNil.Add(1)
-			if st, ok := execctx.SecureSessionTurnFromContext(ctx); ok {
-				sid = st.SessionID
-			}
-			nilBLegID = req.BLegID
-			return nil, nil
-		}},
-		"good": {OpenWire: func(context.Context, largebody.WireOpenRequest) (aipapi.ManagedEventStream, error) {
-			opensGood.Add(1)
-			return makeStreamWithEvents(
-				aipapi.Event{Kind: aipapi.EventTextDelta, Delta: "good output"},
-				aipapi.Event{Kind: aipapi.EventResponseFinished},
-			), nil
-		}},
-	}
-
-	res, err := rig.ex.ExecuteLargeBody(execview.WithPrincipal(context.Background(), execview.PrincipalView{ID: "usr-nil-stream-wire-failover"}), acc, src)
-	require.NoError(t, err, "a backend that opened no stream must fail over to the next candidate")
-	require.NotNil(t, res.Stream)
-
-	ev, rerr := res.Stream.Recv(context.Background())
-	require.NoError(t, rerr)
-	require.Equal(t, "good output", ev.Delta, "the failover candidate serves the output")
-
-	require.Equal(t, int32(1), opensNil.Load(), "the broken backend is opened once")
-	require.Equal(t, int32(1), opensGood.Load(), "the next candidate is opened once")
-	require.Equal(t, int32(1), src.closes.Load(), "the failed attempt releases its own opened body")
-	require.NoError(t, res.Stream.Close())
-	require.Equal(t, int32(2), src.closes.Load(), "each attempt closes its own opened body exactly once")
-
-	evs, lerr := rig.memSS.ListAttemptEvidence(context.Background(), sid, domain.ReadOptions{Limit: 100})
-	require.NoError(t, lerr)
-	require.Len(t, evs, 2, "the failed open and the opened candidate each record an attempt")
-	require.NotEmpty(t, nilBLegID, "the failed B-leg is observable")
-	require.Equal(t, nilBLegID, evs[0].Trace.BLegID, "the failed B-leg is in the audit trail")
-	require.True(t, evs[0].Trace.OpenFailed, "a backend that opened no stream is a failed open")
-	require.Equal(t, "pre_output", evs[0].Outcome.ProviderStatus)
-	require.NotEqual(t, nilBLegID, evs[1].Trace.BLegID)
-	require.False(t, evs[1].Trace.OpenFailed, "the opened candidate acquired a stream")
-}
-
 // TestNilStreamOpen_ExhaustedRouteReportsTheUpstreamFault pins the terminal
 // error of a route whose candidates all opened no stream. The client sees the
 // upstream fault, not a routing exhaustion: the routing verdict only says
@@ -194,25 +137,6 @@ func TestNilStreamOpen_ExhaustedRouteReportsTheUpstreamFault(t *testing.T) {
 		}
 		ctx := execview.WithPrincipal(context.Background(), execview.PrincipalView{ID: "usr-nil-stream-canonical-fault"})
 		_, err := rig.ex.Execute(ctx, canonicalPanicCall("call-nil-stream-canonical-fault", "nilstream:m"))
-		requireNilStreamOpenFailure(t, err)
-		require.NotErrorIs(t, err, routing.ErrNoEligibleCandidate, "the routing exhaustion does not hide the upstream fault")
-		require.NotErrorIs(t, err, aipapi.ErrMaxRouteAttempts, "the route budget is not reported as the cause")
-		require.Equal(t, int32(1), opens.Load(), "the broken backend is opened once")
-	})
-	t.Run("wire", func(t *testing.T) {
-		t.Parallel()
-		rig := newBindPanicRig(t)
-		src := &countingBodySource{testSource: newTestSource(`{"model":"gpt-4o","messages":[{"role":"user","content":"nil stream"}]}`)}
-		acc := makeTestAcceptedAssessment(t, "gen-1", "openai-chat", src.testSource, false, "b1:m1")
-		acc.WireRequest.CandidateModel = "b1:m1"
-		var opens atomic.Int32
-		rig.ex.Backends = map[string]execbackend.Backend{
-			"b1": {OpenWire: func(context.Context, largebody.WireOpenRequest) (aipapi.ManagedEventStream, error) {
-				opens.Add(1)
-				return nil, nil
-			}},
-		}
-		_, err := rig.ex.ExecuteLargeBody(execview.WithPrincipal(context.Background(), execview.PrincipalView{ID: "usr-nil-stream-wire-fault"}), acc, src)
 		requireNilStreamOpenFailure(t, err)
 		require.NotErrorIs(t, err, routing.ErrNoEligibleCandidate, "the routing exhaustion does not hide the upstream fault")
 		require.NotErrorIs(t, err, aipapi.ErrMaxRouteAttempts, "the route budget is not reported as the cause")
@@ -401,24 +325,6 @@ func TestNilStreamOpen_TypedNilStreamIsAFailedOpen(t *testing.T) {
 		}
 		ctx := execview.WithPrincipal(context.Background(), execview.PrincipalView{ID: "usr-nil-stream-typed-nil"})
 		_, err := rig.ex.Execute(ctx, canonicalPanicCall("call-nil-stream-typed-nil", "typednil:m"))
-		requireNilStreamOpenFailure(t, err)
-		require.Equal(t, int32(1), opens.Load(), "the backend is opened once")
-	})
-	t.Run("wire", func(t *testing.T) {
-		t.Parallel()
-		rig := newBindPanicRig(t)
-		src := &countingBodySource{testSource: newTestSource(`{"model":"gpt-4o","messages":[{"role":"user","content":"typed nil"}]}`)}
-		acc := makeTestAcceptedAssessment(t, "gen-1", "openai-chat", src.testSource, false, "b1:m1")
-		acc.WireRequest.CandidateModel = "b1:m1"
-		var opens atomic.Int32
-		rig.ex.Backends = map[string]execbackend.Backend{
-			"b1": {OpenWire: func(context.Context, largebody.WireOpenRequest) (aipapi.ManagedEventStream, error) {
-				opens.Add(1)
-				var stream *typedNilStream
-				return stream, nil
-			}},
-		}
-		_, err := rig.ex.ExecuteLargeBody(execview.WithPrincipal(context.Background(), execview.PrincipalView{ID: "usr-nil-stream-typed-nil-wire"}), acc, src)
 		requireNilStreamOpenFailure(t, err)
 		require.Equal(t, int32(1), opens.Load(), "the backend is opened once")
 	})

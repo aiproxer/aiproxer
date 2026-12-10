@@ -9,6 +9,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/config"
 	"github.com/aiproxer/aiproxer/internal/core/diag"
 	"github.com/aiproxer/aiproxer/internal/standardplugins"
+	httpcontract "github.com/aiproxer/aiproxer/internal/stdhttp/contract"
 	"github.com/aiproxer/aiproxer/internal/stdhttp/selfdefense"
 )
 
@@ -64,7 +65,7 @@ func prepareStandardHandler(
 	})
 	if err := mountAdminMounts(adminMountsInput{
 		LogCtx: ctx, Mux: mux, Cfg: cfg, Log: log,
-		Mounts: in.Operations.AdminMounts,
+		Mounts: in.Operations.AdminMounts, Providers: in.Security.HTTPAuthProviders,
 	}); err != nil {
 		return nil, err
 	}
@@ -107,6 +108,13 @@ func prepareStandardHandler(
 		return nil, err
 	}
 
+	if err := mountAdmissionProbes(mux, cfg, in.HostAdmission); err != nil {
+		return nil, err
+	}
+	var admission func(http.Handler) http.Handler
+	if wrap := in.HostAdmission; wrap != nil {
+		admission = func(next http.Handler) http.Handler { return hostAdmissionHandler(mux, wrap, next) }
+	}
 	traceGen := diag.NewTraceIDGenerator()
 	// Resolve the ingress self-defense owned-route inventory against the router that
 	// was just built. This runs after every mount and before the stack, so ownership
@@ -118,6 +126,7 @@ func prepareStandardHandler(
 		in.Security.SelfDefense.OwnedRoutes = selfdefense.OwnedRoutesFromMux(mux, sd.OwnedRouteCandidates)
 	}
 	return stackHTTPHandler(stackHTTPInput{
-		Cfg: cfg, Log: log, Security: in.Security, TraceGen: traceGen, Inner: mux, HTTPProm: httpProm,
+		Cfg: cfg, Log: log, Security: in.Security, TraceGen: traceGen, Inner: httpcontract.WithCanonicalSpillIngress(mux, in.Frontends.SpillLedger), HTTPProm: httpProm,
+		HostAdmission: admission,
 	}), nil
 }

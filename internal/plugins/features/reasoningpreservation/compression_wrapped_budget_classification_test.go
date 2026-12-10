@@ -90,7 +90,7 @@ func TestAdoption_TelemetryClassifiesWrappedBudgetError(t *testing.T) {
 	}
 	stage := reasoningpreservation.NewDecoderAdoptionStage(cfg, store, svc, tel)
 	xform := reasoningpreservation.NewAttemptTransformWithCompanionPolicyServicesAndStage(cfg, store, svc, reasoningpreservation.CompanionPolicy{}, stage, tel)
-	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("visible answer")}}}}
+	call := itemsCallOf(t, aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("visible answer")}})
 	_, err = xform.HandleAttempt(context.Background(), &call, request.AttemptMeta{
 		BackendID: "be", Model: "m", ReplaySupport: pollTestSupport,
 		Session: session.SessionView{AuthoritativeSessionID: "sess-adopt-wrapped-budget"},

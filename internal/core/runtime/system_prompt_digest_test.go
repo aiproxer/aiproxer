@@ -239,7 +239,7 @@ func TestSystemPromptDigest_MarshalFailurePublishesNothing(t *testing.T) {
 
 // TestSystemPromptDigest_PlacementChange proves placement is part of the
 // identity: moving an unchanged system or developer instruction between two
-// distinct anchors changes the digest, for both legacy and item authority. The
+// distinct anchors changes the digest, for item authority. The
 // same-turn continuation comparison classifies the same move as a
 // system-prompt event; the cross-turn identity must agree.
 func TestSystemPromptDigest_PlacementChange(t *testing.T) {
@@ -247,19 +247,6 @@ func TestSystemPromptDigest_PlacementChange(t *testing.T) {
 	key := seamTestKey()
 	for _, role := range []aipapi.Role{aipapi.RoleSystem, aipapi.RoleDeveloper} {
 		t.Run(string(role), func(t *testing.T) {
-			legacy := func(instructionFirst bool) aipapi.Call {
-				messages := []aipapi.Message{
-					{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("alpha")}},
-				}
-				if instructionFirst {
-					messages = append(messages, aipapi.Message{Role: role, Parts: []aipapi.Part{aipapi.TextPart("policy X")}})
-				}
-				messages = append(messages, aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("beta")}})
-				if !instructionFirst {
-					messages = append(messages, aipapi.Message{Role: role, Parts: []aipapi.Part{aipapi.TextPart("policy X")}})
-				}
-				return aipapi.Call{Messages: messages}
-			}
 			items := func(instructionFirst bool) aipapi.Call {
 				item := func(text string, itemRole aipapi.Role) aipapi.Item {
 					return aipapi.Item{Kind: aipapi.ItemKindMessage, Role: itemRole, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: text}}}
@@ -274,7 +261,7 @@ func TestSystemPromptDigest_PlacementChange(t *testing.T) {
 				}
 				return aipapi.Call{Items: order}
 			}
-			for name, build := range map[string]func(bool) aipapi.Call{"legacy": legacy, "item": items} {
+			for name, build := range map[string]func(bool) aipapi.Call{"item": items} {
 				before, ok := digestWithoutProjectionEvidence(build(true), key)
 				if !ok {
 					t.Fatal("digest must be computable")
@@ -288,36 +275,6 @@ func TestSystemPromptDigest_PlacementChange(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// TestSystemPromptDigest_MixedLegacyInstructionSections proves the identity
-// accounts for an instruction carried in the legacy Messages section after the
-// Instructions section. Its trajectory position includes the instruction-section
-// offset, so a change to that later instruction is observable instead of
-// falling outside the hashed scan.
-func TestSystemPromptDigest_MixedLegacyInstructionSections(t *testing.T) {
-	t.Parallel()
-	key := seamTestKey()
-	call := func(lateSystem string) aipapi.Call {
-		return aipapi.Call{
-			Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("policy A")}}},
-			Messages: []aipapi.Message{
-				{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}},
-				{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart(lateSystem)}},
-			},
-		}
-	}
-	base, ok := digestWithoutProjectionEvidence(call("policy B"), key)
-	if !ok {
-		t.Fatal("digest must be computable")
-	}
-	changed, ok := digestWithoutProjectionEvidence(call("policy C"), key)
-	if !ok {
-		t.Fatal("digest must be computable")
-	}
-	if base == changed {
-		t.Fatal("a changed instruction in the legacy Messages section must change the identity")
 	}
 }
 

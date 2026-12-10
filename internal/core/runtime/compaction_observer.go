@@ -17,6 +17,20 @@ type ObserverPanicReports struct {
 	inFlight atomic.Bool
 }
 
+// CompactionConsumersBound matches the dispatch rule that literal nil observers
+// are skipped. Preservers are validated as non-nil when their plane is frozen.
+func CompactionConsumersBound(observers []compaction.Observer, preservers []compaction.Preserver) bool {
+	if len(preservers) > 0 {
+		return true
+	}
+	for _, observer := range observers {
+		if observer != nil {
+			return true
+		}
+	}
+	return false
+}
+
 func dispatchCompactionObservers(ctx context.Context, log *slog.Logger, reports *ObserverPanicReports, observers []compaction.Observer, events []compaction.Event) {
 	for _, ev := range events {
 		for _, ob := range observers {

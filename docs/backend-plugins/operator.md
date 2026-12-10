@@ -1,6 +1,6 @@
 # Backend plugin operator guide
 
-Install, trust, diagnose, upgrade, roll back, and remove **executable** optional backend connectors without rebuilding `cmd/aipstd`. Hybrid composition is [ADR 0008](../adr/0008-hybrid-backend-connector-plugins.md). Authoring details remain in [`authoring.md`](authoring.md).
+Install, trust, diagnose, upgrade, roll back, and remove **executable** optional backend connectors without rebuilding `cmd/aipstd`. Essential backends ship with the host; optional backends are discovered from installed manifests. Authoring details remain in [`authoring.md`](authoring.md).
 
 **Trust posture (operator):** an installed connector runs as a separate process behind approved local IPC and digest checks. That **process isolation is not a malicious-code sandbox**. Treat installed plugins as **trust-equivalent to code you chose to run as the proxy service account**. The dedicated threat model and accepted controls are in [`threat-model.md`](threat-model.md) (`make backend-plugin-security-checks`).
 
@@ -18,8 +18,8 @@ There is **no runtime download** of plugins. Operators (or installers) place art
 Commands (repo root):
 
 ```bash
-make package-minimal PACKAGE_DEST=.aip-package-staging/minimal
-make package-full PACKAGE_DEST=.aip-package-staging/full
+make package-minimal PACKAGE_DEST=.aip-package-staging
+make package-full PACKAGE_DEST=.aip-package-staging
 make package-plugin-smoke
 go run ./tools/backendplugin/package_plugins -profile full -dest .aip-plugins/full
 ```
@@ -258,6 +258,28 @@ plugins:
         strict_store: true
 ```
 
+Operators serving clients that resend full history can instead treat an
+omitted or null `store` as `store: false` by default:
+
+```yaml
+plugins:
+  frontends:
+    - id: openai-responses
+      enabled: true
+      config:
+        stateless_by_default: true
+```
+
+With this setting, an authenticated request without `previous_response_id`
+and without an explicit `store` value is served as `store: false`: the
+proxy does not retain the turn in its continuation store, forwards the
+opt-out to the backend, logs a warning with
+`reason=stateless_by_default`, and reports `store: false` in the response.
+As with an explicit `store: false`, the route must support the Responses
+storage opt-out; otherwise the request returns HTTP 400 before upstream I/O.
+Explicit `store: true` and `store: false` values, continuation via
+`previous_response_id`, and unauthenticated requests are unchanged.
+
 ## ACP transcript order
 
 For clients that support both OpenAI protocols, prefer `/v1/responses` for ACP
@@ -295,7 +317,7 @@ plugins:
 
 The registry lives in the **host/distribution tree, never in `connectors/<name>`**. Connector packaging cannot add itself to it, and no connector can read the effective access mode (architecture guards reject both an import of host internals and a locally declared multi-user authority).
 
-**Absence from the registry is denial.** A brand-new connector that declares `access_scope: any` + `credential_mode: static` + `execution_class: inference` — even a real agent runtime that misclassifies itself — is rejected in a multi-user deployment. Promoting a factory is an explicit, separately reviewed change to the registry file, which is a privilege grant and should be treated as such (`CODEOWNERS` / branch protection).
+**Absence from the registry is denial.** A brand-new connector that declares `access_scope: any` + `credential_mode: static` + `execution_class: inference` — even a real agent runtime that misclassifies itself — is rejected in a multi-user deployment. Promoting a factory is an explicit, separately reviewed change to the registry file, which is a privilege grant and should be treated as such.
 
 The generic invariants behind this are:
 
@@ -372,6 +394,9 @@ keep the host busy.
 ## Compatibility, upgrade, rollback, uninstall
 
 **Compatibility:** host and plugin negotiate protocol major/minor from the manifest. Incompatible major versions fail before configure.
+The optional `configured_invocation_frames` feature lets the host send Execute
+start frames up to the configured connector invocation ceiling. Connectors
+without that feature keep the 1 MiB start-frame limit.
 
 **Atomic upgrade:**
 
@@ -737,5 +762,4 @@ Key characteristics:
 ## Related
 
 - [`authoring.md`](authoring.md) — connector authors
-- [`docs/dogfood-local.md`](../dogfood-local.md) — no-key stub workflow
-- [`EchoesVault/pages/backend-connector-plugins.md`](../../EchoesVault/pages/backend-connector-plugins.md)
+- [`docs/dogfood-local.md`](../dogfood-local.md) — local-provider checks

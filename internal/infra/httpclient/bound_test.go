@@ -500,6 +500,73 @@ func TestNativeBoundTransport_RequestBodyOwnership(t *testing.T) {
 	}
 }
 
+// TestBoundRequester_OpaqueLabelCarriesTheSDKJobArnWireForm proves the guard
+// admits the exact request line the official AWS SDK produces for a job ARN
+// (slashes percent-encoded inside one label) while a default binding still
+// refuses every escape, and neither form can traverse out of the origin.
+func TestBoundRequester_OpaqueLabelCarriesTheSDKJobArnWireForm(t *testing.T) {
+	t.Parallel()
+
+	const arn = "arn:aws:bedrock:us-east-1:123456789012:model-invocation-job/AbCdEfGhIjKl"
+	// These bytes are what the official AWS SDK sends, captured from a real
+	// client call: the ARN travels as one label with both its colons and its
+	// slashes percent-encoded, so it never splits into path segments.
+	escapedARN := "arn%3Aaws%3Abedrock%3Aus-east-1%3A123456789012%3Amodel-invocation-job%2FAbCdEfGhIjKl"
+	var gotPath, gotRawQuery string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath, gotRawQuery = r.URL.EscapedPath(), r.URL.RawQuery
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(server.Close)
+	origin, err := endpoint.ParseBaseURL(server.URL + "/model-invocation-jobs")
+	if err != nil {
+		t.Fatalf("ParseBaseURL: %v", err)
+	}
+	newRequester := func(opaque bool) *BoundRequester {
+		t.Helper()
+		constructor := NewBoundRequester
+		if opaque {
+			constructor = NewOpaqueBoundRequester
+		}
+		r, err := constructor(server.Client(), origin, func(*http.Request) error { return nil },
+			func(method, path string) bool { return method == http.MethodGet }, "X-Amzn-Trace-Id")
+		if err != nil {
+			t.Fatalf("NewBoundRequester: %v", err)
+		}
+		return r
+	}
+
+	path := "job/" + escapedARN
+	resp, err := newRequester(true).Do(t.Context(), BoundRequest{Method: http.MethodGet, Path: path})
+	if err != nil {
+		t.Fatalf("opaque label refused: %v", err)
+	}
+	_ = resp.Body.Close()
+	if want := "/model-invocation-jobs/" + path; gotPath != want {
+		t.Fatalf("upstream path = %q, want %q", gotPath, want)
+	}
+
+	if _, err := newRequester(false).Do(t.Context(), BoundRequest{Method: http.MethodGet, Path: path}); !errors.Is(err, ErrBoundRequestRefused) {
+		t.Fatalf("default binding accepted an escaped label: %v", err)
+	}
+
+	for _, bad := range []string{
+		"job/%2e%2e/admin",
+		"job/" + escapedARN + "%2f%2e%2e",
+		"job/a%00b",
+		"job/a%zz",
+		"job/a%2",
+		"job/" + escapedARN + "/..%2fadmin",
+	} {
+		if _, err := newRequester(true).Do(t.Context(), BoundRequest{Method: http.MethodGet, Path: bad}); !errors.Is(err, ErrBoundRequestRefused) {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+	if gotRawQuery != "" {
+		t.Fatalf("query leaked into a bodiless read: %q", gotRawQuery)
+	}
+}
+
 type roundTripperFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripperFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }

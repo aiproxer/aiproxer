@@ -2,7 +2,6 @@ package standardplugins
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -10,6 +9,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/plugins/features/reasoningpreservation"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/request"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 	"gopkg.in/yaml.v3"
 )
 
@@ -90,18 +90,19 @@ func codexCompanionPolicy() reasoningpreservation.CompanionPolicy {
 			}
 		},
 		AfterRestore: func(_ context.Context, call *aipapi.Call, meta request.AttemptMeta, match reasoningpreservation.MatchResult, res reasoningpreservation.RestoreResult) {
-			if call == nil || match.Kind == reasoningpreservation.MatchNone || !safeCodexOutcome(res.Outcomes) || !codexIdentity(meta) {
+			if call == nil || match.Kind == reasoningpreservation.MatchNone || !safeCodexOutcome(res.Outcomes) || !ContinuityMarkerCandidate(meta) {
 				return
 			}
 			if call.Extensions == nil {
-				call.Extensions = make(map[string]json.RawMessage)
+				call.Extensions = make(map[string]jsoncodec.RawMessage)
 			}
-			call.Extensions[ContinuityMarkerKey] = json.RawMessage(ContinuityMarkerValue)
+			call.Extensions[ContinuityMarkerKey] = jsoncodec.RawMessage(ContinuityMarkerValue)
 		},
 	}
 }
 
-func codexIdentity(meta request.AttemptMeta) bool {
+// ContinuityMarkerCandidate identifies the candidates eligible for the Codex marker.
+func ContinuityMarkerCandidate(meta request.AttemptMeta) bool {
 	if strings.TrimSpace(meta.BackendID) == "" || !strings.Contains(strings.ToLower(meta.BackendID), "codex") {
 		return false
 	}

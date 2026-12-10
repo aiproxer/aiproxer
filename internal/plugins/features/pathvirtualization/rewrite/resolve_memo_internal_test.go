@@ -7,8 +7,7 @@ package rewrite
 // The per-pass resolution memo removes a per-occurrence amplification, and it introduces
 // the only memory this walk ever holds that grows with its input: one entry per distinct
 // tool name the walk resolves. That number has to be bounded, because a call's tool names
-// are model-emitted and therefore attacker-chosen, and because the legacy message authority
-// can carry far more parts than the item authority's occurrence cap.
+// are model-emitted and therefore attacker-chosen.
 //
 // Two facts are pinned here rather than argued in a comment:
 //
@@ -23,7 +22,6 @@ package rewrite
 //	    added later fails this test instead of quietly becoming one.
 
 import (
-	"encoding/json"
 	"fmt"
 	"reflect"
 	"testing"
@@ -61,27 +59,21 @@ const memoBoundPartsPerMessage = 1366
 // the inference step with no declared schema.
 func memoBoundFixture(t *testing.T, surfaces int) *aipapi.Call {
 	t.Helper()
-	var messages []aipapi.Message
-	index := 0
-	for index < surfaces {
-		count := min(surfaces-index, memoBoundPartsPerMessage)
-		parts := make([]aipapi.Part, 0, count)
-		for range count {
-			parts = append(parts, aipapi.Part{
-				Kind:       aipapi.PartJSON,
-				ToolCallID: fmt.Sprintf("call_%05d", index),
-				ToolName:   fmt.Sprintf("synthetic_unclaimed_%05d", index),
-				Content:    json.RawMessage(`{"file_path":"plain content"}`),
-			})
-			index++
-		}
-		messages = append(messages, aipapi.Message{Role: aipapi.RoleAssistant, Parts: parts})
+	items := make([]aipapi.Item, 0, surfaces)
+	for index := range surfaces {
+		items = append(items, aipapi.Item{
+			Kind:   aipapi.ItemKindToolCall,
+			Status: aipapi.ItemStatusCompleted,
+			ToolCall: &aipapi.ToolCallItem{
+				CallID:    fmt.Sprintf("call_%05d", index),
+				Name:      fmt.Sprintf("synthetic_unclaimed_%05d", index),
+				Arguments: `{"file_path":"plain content"}`,
+			},
+		})
 	}
-	call := &aipapi.Call{Messages: messages}
-	if err := call.Validate(); err != nil {
-		t.Fatalf("the bound fixture must be canonical: %v", err)
-	}
-	return call
+	// No canonical validation here: the bound fixture deliberately carries more
+	// distinct tool names than the memo bound holds, which a valid call cannot.
+	return &aipapi.Call{Items: items}
 }
 
 // memoBoundRoot is a synthetic deep POSIX root whose derived alias is strictly shorter,

@@ -49,5 +49,9 @@ func backendAnthropic(n yaml.Node, upstream *http.Client, keys UpstreamAPIKeys, 
 		CacheEnrollment:      y.CacheEnrollment,
 		CacheTTL:             y.CacheTTL,
 	}
-	return applyConfiguredModelInventory(anthropic.New(cfg), y.Models)
+	be := anthropic.New(cfg)
+	if be.NativePlanProtocol != "" {
+		be.NativeCredentialRoot = anthropicCredentialRoot
+	}
+	return applyConfiguredModelInventory(be, y.Models)
 }

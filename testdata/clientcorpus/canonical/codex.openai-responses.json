@@ -12,120 +12,69 @@
       "Selector": "stub"
     },
     "Instructions": [],
-    "Messages": [
+    "Messages": null,
+    "Items": [
       {
-        "Role": "system",
-        "Parts": [
+        "kind": "message",
+        "id": "msg-0",
+        "status": "completed",
+        "role": "system",
+        "content": [
           {
-            "Kind": "text",
-            "Text": "Fixture developer message 1.",
-            "ImageRef": "",
-            "ImageMIME": "",
-            "FileRef": "",
-            "FileMIME": "",
-            "FileName": "",
-            "ToolCallID": "",
-            "ToolName": "",
-            "Content": null,
-            "Reasoning": null
+            "kind": "text",
+            "text": "Fixture developer message 1."
           }
         ]
       },
       {
-        "Role": "system",
-        "Parts": [
+        "kind": "message",
+        "id": "msg-1",
+        "status": "completed",
+        "role": "system",
+        "content": [
           {
-            "Kind": "text",
-            "Text": "Fixture developer message 2.",
-            "ImageRef": "",
-            "ImageMIME": "",
-            "FileRef": "",
-            "FileMIME": "",
-            "FileName": "",
-            "ToolCallID": "",
-            "ToolName": "",
-            "Content": null,
-            "Reasoning": null
+            "kind": "text",
+            "text": "Fixture developer message 2."
           },
           {
-            "Kind": "text",
-            "Text": "Fixture developer message 2.",
-            "ImageRef": "",
-            "ImageMIME": "",
-            "FileRef": "",
-            "FileMIME": "",
-            "FileName": "",
-            "ToolCallID": "",
-            "ToolName": "",
-            "Content": null,
-            "Reasoning": null
+            "kind": "text",
+            "text": "Fixture developer message 2."
           },
           {
-            "Kind": "text",
-            "Text": "Fixture developer message 2.",
-            "ImageRef": "",
-            "ImageMIME": "",
-            "FileRef": "",
-            "FileMIME": "",
-            "FileName": "",
-            "ToolCallID": "",
-            "ToolName": "",
-            "Content": null,
-            "Reasoning": null
+            "kind": "text",
+            "text": "Fixture developer message 2."
           }
         ]
       },
       {
-        "Role": "user",
-        "Parts": [
+        "kind": "message",
+        "id": "msg-2",
+        "status": "completed",
+        "role": "user",
+        "content": [
           {
-            "Kind": "text",
-            "Text": "Fixture user message 3.",
-            "ImageRef": "",
-            "ImageMIME": "",
-            "FileRef": "",
-            "FileMIME": "",
-            "FileName": "",
-            "ToolCallID": "",
-            "ToolName": "",
-            "Content": null,
-            "Reasoning": null
+            "kind": "text",
+            "text": "Fixture user message 3."
           },
           {
-            "Kind": "text",
-            "Text": "Fixture user message 3.",
-            "ImageRef": "",
-            "ImageMIME": "",
-            "FileRef": "",
-            "FileMIME": "",
-            "FileName": "",
-            "ToolCallID": "",
-            "ToolName": "",
-            "Content": null,
-            "Reasoning": null
+            "kind": "text",
+            "text": "Fixture user message 3."
           }
         ]
       },
       {
-        "Role": "user",
-        "Parts": [
+        "kind": "message",
+        "id": "msg-3",
+        "status": "completed",
+        "role": "user",
+        "content": [
           {
-            "Kind": "text",
-            "Text": "Fixture user message 4.",
-            "ImageRef": "",
-            "ImageMIME": "",
-            "FileRef": "",
-            "FileMIME": "",
-            "FileName": "",
-            "ToolCallID": "",
-            "ToolName": "",
-            "Content": null,
-            "Reasoning": null
+            "kind": "text",
+            "text": "Fixture user message 4."
           }
         ]
       }
     ],
-    "Items": null,
     "PreviousResponseID": "",
     "PromptCacheKey": "fixture-cache-key",
     "SemanticExtensions": null,

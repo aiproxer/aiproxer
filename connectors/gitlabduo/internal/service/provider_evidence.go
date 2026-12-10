@@ -1,9 +1,10 @@
 package service
 
 import (
-	"encoding/json"
 	"strconv"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	sdkmetering "github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
@@ -166,7 +167,7 @@ func gitlabOpenAIUsageEvent(u openAIUsageFields, requestID, serviceTier string) 
 }
 
 func marshalProviderUsage(usage any) string {
-	raw, err := json.Marshal(usage)
+	raw, err := jsoncodec.Marshal(usage)
 	if err != nil {
 		return ""
 	}
@@ -178,7 +179,7 @@ func gitlabAnthropicNativeMeasures(raw string) []sdkmetering.Measure {
 		return nil
 	}
 	var usage anthropicUsageFields
-	if err := json.Unmarshal([]byte(raw), &usage); err != nil {
+	if err := jsoncodec.Unmarshal([]byte(raw), &usage); err != nil {
 		return nil
 	}
 	measures := make([]sdkmetering.Measure, 0, 4)

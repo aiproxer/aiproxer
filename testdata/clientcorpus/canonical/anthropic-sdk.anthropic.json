@@ -31,27 +31,28 @@
         ]
       }
     ],
-    "Messages": [
+    "Messages": null,
+    "Items": [
       {
-        "Role": "user",
-        "Parts": [
+        "kind": "message",
+        "id": "anthropic-item-0-0",
+        "status": "completed",
+        "role": "user",
+        "content": [
           {
-            "Kind": "text",
-            "Text": "Reply with the word ready.",
-            "ImageRef": "",
-            "ImageMIME": "",
-            "FileRef": "",
-            "FileMIME": "",
-            "FileName": "",
-            "ToolCallID": "",
-            "ToolName": "",
-            "Content": null,
-            "Reasoning": null
+            "kind": "text",
+            "text": "Reply with the word ready."
           }
-        ]
+        ],
+        "message_envelope": {
+          "group_id": "anthropic-message-v1:d5d8e0287e7ffd17be7674fe17ea3f1c2501d39a0f72c0ac93bc265de1404dfc",
+          "index": 0,
+          "count": 1,
+          "origin": "messages",
+          "role": "user"
+        }
       }
     ],
-    "Items": null,
     "PreviousResponseID": "",
     "PromptCacheKey": "",
     "SemanticExtensions": null,

@@ -66,11 +66,15 @@ func RunRequestTransformStage(ctx context.Context, log *slog.Logger, obs StageMe
 		if probeMutation {
 			before = aipapi.CloneCall(*call)
 		}
-		r := runBoundedCall(ctx, ev, feature.StageIDRequestWide, tr.ID(), call, func(c context.Context, target *aipapi.Call) (struct{}, error) {
+		r, err := runBoundedCall(ctx, log, ev, feature.StageIDRequestWide, tr, call, func(c context.Context, target *aipapi.Call) (struct{}, error) {
 			return struct{}{}, safety.Call(safety.BoundaryExtension, "request_transform", func() error {
 				return tr.Handle(c, target, meta, svc)
 			})
 		})
+		if err != nil {
+			outcome = "error"
+			return err
+		}
 		iterCtx := r.IterCtx
 		deadline := r.Deadline
 		if r.ParentCanceled {

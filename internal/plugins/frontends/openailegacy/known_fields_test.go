@@ -5,7 +5,11 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/aiproxer/aiproxer/internal/jsonshape"
+	"github.com/aiproxer/aiproxer/internal/prefixreuse"
 
 	"github.com/aiproxer/aiproxer/internal/plugins/protocols/appmetadata"
 	"github.com/aiproxer/aiproxer/internal/plugins/protocols/openaicontrols"
@@ -18,6 +22,155 @@ import (
 // for their combination is evaluated during admission. Reserved metadata
 // keys exercise the AIProxer policy in #2224.
 // https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create
+func capturedEnvelopeFixture(t testing.TB, messages []string, matched int, before, after string) ([]byte, DecodeOptions, prefixreuse.VerifiedPrefix) {
+	t.Helper()
+	var body strings.Builder
+	body.WriteString("{" + before + `"messages":`)
+	start := body.Len()
+	body.WriteByte('[')
+	spans := make([]jsonshape.Span, len(messages))
+	for i, message := range messages {
+		if i > 0 {
+			body.WriteByte(',')
+		}
+		spans[i] = jsonshape.Span{Offset: int64(body.Len()), Length: int64(len(message))}
+		body.WriteString(message)
+	}
+	body.WriteByte(']')
+	end := body.Len()
+	body.WriteString(after + "}")
+	raw := []byte(body.String())
+	if !json.Valid(raw) {
+		t.Fatal("fixture is not complete original JSON")
+	}
+	seed := []byte(`{"model":"fixture","messages":` + string(raw[start:end]) + "}")
+	opts := DecodeOptions{RouteSelector: "stub:fixture"}
+	_, items, err := decodeChatRequest(seed, opts, &prefixreuse.VerifiedPrefix{}, func() bool { return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts.historySpan = jsonshape.Span{Offset: int64(start), Length: int64(end - start)}
+	opts.historyItems = spans
+	return raw, opts, prefixreuse.VerifiedPrefix{Present: true, SourceCount: len(messages), RetainedSourceCount: matched, Items: items[:matched]}
+}
+
+func largeEnvelopeMessages() []string {
+	messages := make([]string, 129)
+	for i := range 128 {
+		messages[i] = `{"role":"user","content":"` + strings.Repeat("x", 4096) + `"}`
+	}
+	messages[128] = `{"role":"user","content":"current suffix"}`
+	return messages
+}
+
+func TestCapturedEnvelope_DoesNotRematerializeVerifiedMessages(t *testing.T) {
+	body, opts, prefix := capturedEnvelopeFixture(t, largeEnvelopeMessages(), 128, `"model":"fixture",`, `,"temperature":0.25,"stream":true`)
+	original := string(body)
+	allocs := testing.AllocsPerRun(10, func() {
+		decoded, items, err := decodeChatRequest(body, opts, &prefix, func() bool { return true })
+		if err != nil || len(items) != 129 || decoded == nil || len(decoded.Call.Items) != 129 || decoded.Call.Items[128].Content[0].Text != "current suffix" {
+			t.Fatalf("resumed decode failed: %v", err)
+		}
+	})
+	if allocs >= float64(len(prefix.Items)) {
+		t.Fatalf("verified history still materialized per item: %g allocations for %d verified items", allocs, len(prefix.Items))
+	}
+	if string(body) != original {
+		t.Fatal("original request mutated by envelope projection")
+	}
+}
+
+func TestCapturedEnvelope_ControlsErrorsAndSourceCoverageMatchFullDecode(t *testing.T) {
+	messages := []string{
+		`{"role":"user","content":"` + strings.Repeat("x", 2048) + `"}`,
+		`{"role":"assistant","content":""}`,
+		`{"role":"tool","tool_call_id":"","content":"omitted"}`,
+		`{"role":"user","content":"suffix"}`,
+	}
+	for _, tc := range []struct{ name, before, after string }{
+		{"model-last", "", `,"temperature":0.5,"model":"fixture","stream":true`},
+		{"controls", `"model":"fixture","metadata":{"application":"current"},`, `,"max_tokens":12,"stop":["END"],"seed":0,"tools":[{"type":"function","function":{"name":"lookup","parameters":{}}}]`},
+		{"typed-before", `"stream":123,"model":"fixture",`, `,"temperature":false`},
+		{"typed-after", `"model":"fixture",`, `,"stream":123,"temperature":false`},
+		{"conflicting-caps", `"model":"fixture","max_tokens":1,`, `,"max_completion_tokens":2`},
+		{"bad-stop", `"model":"fixture",`, `,"stop":[null]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body, opts, prefix := capturedEnvelopeFixture(t, messages, 3, tc.before, tc.after)
+			fullOpts := opts
+			fullOpts.historySpan, fullOpts.historyItems = jsonshape.Span{}, nil
+			want, wantItems, wantErr := decodeChatRequest(body, fullOpts, &prefix, func() bool { return true })
+			got, gotItems, gotErr := decodeChatRequest(body, opts, &prefix, func() bool { return true })
+			require.Equal(t, wantErr, gotErr)
+			require.Equal(t, want, got)
+			require.Equal(t, wantItems, gotItems)
+		})
+	}
+}
+
+func TestCapturedEnvelope_UntrustedLayoutsAndControlDominanceFallBack(t *testing.T) {
+	body, originalOpts, originalPrefix := capturedEnvelopeFixture(t, largeEnvelopeMessages(), 128, `"model":"fixture",`, `,"stream":true`)
+	for _, reason := range []string{"no-receipt", "negative", "out-of-bounds", "overlap", "outside-array", "count", "empty-prefix", "absent-prefix"} {
+		t.Run(reason, func(t *testing.T) {
+			opts, prefix := originalOpts, originalPrefix
+			opts.historyItems = slices.Clone(opts.historyItems)
+			switch reason {
+			case "no-receipt":
+				opts.historySpan = jsonshape.Span{}
+			case "negative":
+				opts.historySpan.Offset = -1
+			case "out-of-bounds":
+				opts.historySpan.Length = int64(len(body))
+			case "overlap":
+				opts.historyItems[1].Offset = opts.historyItems[0].Offset
+			case "outside-array":
+				opts.historyItems[128].Length = int64(len(body))
+			case "count":
+				prefix.SourceCount++
+			case "empty-prefix":
+				prefix.Items = nil
+			case "absent-prefix":
+				prefix.Present = false
+			}
+			_, captured := capturedChatEnvelope(body, opts, &prefix)
+			require.False(t, captured)
+			fullOpts := opts
+			fullOpts.historySpan, fullOpts.historyItems = jsonshape.Span{}, nil
+			want, wantItems, wantErr := decodeChatRequest(body, fullOpts, &prefix, func() bool { return true })
+			got, gotItems, gotErr := decodeChatRequest(body, opts, &prefix, func() bool { return true })
+			require.Equal(t, wantErr, gotErr)
+			require.Equal(t, want, got)
+			require.Equal(t, wantItems, gotItems)
+		})
+	}
+	body, opts, prefix := capturedEnvelopeFixture(t, []string{`{"role":"user","content":"small"}`}, 1, `"model":"fixture",`, `,"prompt_cache_key":"`+strings.Repeat("x", 4096)+`"`)
+	_, captured := capturedChatEnvelope(body, opts, &prefix)
+	require.False(t, captured, "controls copy must not outweigh eliminated history copies")
+}
+
+var envelopeBenchmarkResult *DecodedChat
+
+func BenchmarkDecodeChatCapturedEnvelope(b *testing.B) {
+	body, opts, prefix := capturedEnvelopeFixture(b, largeEnvelopeMessages(), 128, `"model":"fixture",`, `,"temperature":0.25,"stream":true`)
+	for _, mode := range []string{"verified", "cold"} {
+		b.Run(mode, func(b *testing.B) {
+			var p *prefixreuse.VerifiedPrefix
+			if mode == "verified" {
+				p = &prefix
+			}
+			b.ReportAllocs()
+			b.SetBytes(int64(len(body)))
+			for b.Loop() {
+				decoded, _, err := decodeChatRequest(body, opts, p, func() bool { return true })
+				if err != nil || decoded == nil || len(decoded.Call.Items) != 129 || decoded.Call.Items[128].Content[0].Text != "current suffix" {
+					b.Fatalf("decode failed: %v", err)
+				}
+				envelopeBenchmarkResult = decoded
+			}
+		})
+	}
+}
+
 func TestKnownRequestFields(t *testing.T) {
 	t.Parallel()
 
@@ -54,6 +207,10 @@ func TestKnownRequestFields(t *testing.T) {
 	require.NoError(t, err)
 
 	call := decoded.Call
+	tools := aipapi.CloneCall(*call).Tools
+	for i := range tools {
+		tools[i].OriginalDeclaration = nil
+	}
 	require.Empty(t, call.Session.AuthoritativeSessionID)
 	require.Empty(t, call.Session.ResumeToken)
 	temperature, topP := 0.3, 0.75
@@ -61,8 +218,8 @@ func TestKnownRequestFields(t *testing.T) {
 	fields := map[string]knownfields.Observation{
 		"model":    {Got: string(call.Extensions[extModelJSONKey]), Want: `"fixture"`},
 		"stream":   {Got: call.Invocation.DeliveryMode, Want: aipapi.DeliveryModeStreaming},
-		"messages": {Got: call.Messages, Want: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("chat field guard")}}}},
-		"tools": {Got: call.Tools, Want: []aipapi.ToolDef{{
+		"messages": {Got: call.Items[0].Content, Want: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "chat field guard"}}},
+		"tools": {Got: tools, Want: []aipapi.ToolDef{{
 			Name: "lookup", Description: "look up the city",
 			Parameters: json.RawMessage(`{"type":"object","properties":{"city":{"type":"string"}}}`),
 		}}},
@@ -77,7 +234,7 @@ func TestKnownRequestFields(t *testing.T) {
 		"stream_options":        {Got: string(call.Extensions[extStreamOptsJSONKey]), Want: `{"include_usage":true}`},
 		"prompt_cache_key":      {Got: call.PromptCacheKey, Want: "chat-field-guard"},
 		"logprobs":              {Got: string(call.Extensions[openaicontrols.Logprobs]), Want: "true"},
-		"top_logprobs":          {Got: string(call.Extensions[openaicontrols.TopLogprobs]), Want: "true"},
+		"top_logprobs":          {Got: string(call.Extensions[openaicontrols.TopLogprobs]), Want: "7"},
 		"metadata":              {Got: string(call.Extensions[appmetadata.ChatCompletions]), Want: `{"application":"chat-field-guard"}`},
 		"n":                     {Got: errors.Is(multipleChoiceErr, errMultipleChoices), Want: true},
 		"stop":                  {Got: call.Options.StopSequences, Want: []string{"END"}},

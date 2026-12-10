@@ -5,10 +5,10 @@ package source
 
 import (
 	"context"
-	"encoding/json"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/secretguard"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 const (
@@ -150,7 +150,7 @@ type Envelope struct {
 
 // Canonical returns stable JSON suitable for hashing or test comparisons.
 func (e Envelope) Canonical() string {
-	b, _ := json.Marshal(struct {
+	b, _ := jsoncodec.Marshal(struct {
 		Version       int           `json:"version"`
 		HighWatermark HighWatermark `json:"high_watermark"`
 		Entries       []Entry       `json:"entries,omitempty"`
@@ -167,6 +167,9 @@ type Input struct {
 	Recognizer CarrierRecognizer
 	Redactor   Redactor
 	Config     Config
+	// WatermarkMemo, when set, may supply a verified hash midstate at the
+	// persisted watermark boundary. Nil is the ordinary cold path.
+	WatermarkMemo *WatermarkMemo
 }
 
 // Prepared is the bounded source result. NewEntries contains only records

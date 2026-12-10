@@ -2,11 +2,11 @@ package openresponses
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 
 	"github.com/aiproxer/aiproxer/internal/core/jsonpresence"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // Standard content part type discriminators in official OpenResponses 2026-04-24.
@@ -40,21 +40,21 @@ func decodeContentParts(raw []byte) ([]aipapi.ContentPart, error) {
 
 	if len(trimmed) > 0 && trimmed[0] == '"' {
 		var text string
-		if err := json.Unmarshal(trimmed, &text); err != nil {
+		if err := jsoncodec.UnmarshalValidated(trimmed, &text); err != nil {
 			return nil, fmt.Errorf("%w: content string shorthand must be a valid string", ErrDecodeFailed)
 		}
 		return []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: text}}, nil
 	}
 
-	var rawParts []json.RawMessage
-	if err := json.Unmarshal(trimmed, &rawParts); err != nil {
+	var rawParts []jsoncodec.RawMessage
+	if err := jsoncodec.UnmarshalValidated(trimmed, &rawParts); err != nil {
 		return nil, fmt.Errorf("%w: content must be array of parts or a string", ErrDecodeFailed)
 	}
 
 	var parts []aipapi.ContentPart
 	for i, rp := range rawParts {
 		var wPart WireContentPart
-		if err := json.Unmarshal(rp, &wPart); err != nil {
+		if err := jsoncodec.UnmarshalValidated(rp, &wPart); err != nil {
 			return nil, fmt.Errorf("content[%d]: %w", i, err)
 		}
 
@@ -74,7 +74,7 @@ func decodeContentParts(raw []byte) ([]aipapi.ContentPart, error) {
 				trimmedImg := bytes.TrimSpace(wPart.ImageURL)
 				if len(trimmedImg) > 0 && trimmedImg[0] == '"' {
 					var imgStr string
-					if err := json.Unmarshal(trimmedImg, &imgStr); err != nil {
+					if err := jsoncodec.UnmarshalValidated(trimmedImg, &imgStr); err != nil {
 						return nil, fmt.Errorf("content[%d]: %w: input_image image_url must be a valid string", i, ErrDecodeFailed)
 					}
 					cp.ImageRef = imgStr
@@ -82,7 +82,7 @@ func decodeContentParts(raw []byte) ([]aipapi.ContentPart, error) {
 					var imgObj struct {
 						URL string `json:"url"`
 					}
-					if err := json.Unmarshal(trimmedImg, &imgObj); err != nil {
+					if err := jsoncodec.UnmarshalValidated(trimmedImg, &imgObj); err != nil {
 						return nil, fmt.Errorf("content[%d]: %w: input_image image_url object is invalid", i, ErrDecodeFailed)
 					}
 					if imgObj.URL == "" {
@@ -103,14 +103,14 @@ func decodeContentParts(raw []byte) ([]aipapi.ContentPart, error) {
 			}
 			if jsonpresence.IsPresentNonNullJSON(wPart.FileURL) {
 				var fileURL string
-				if err := json.Unmarshal(wPart.FileURL, &fileURL); err != nil {
+				if err := jsoncodec.UnmarshalValidated(wPart.FileURL, &fileURL); err != nil {
 					return nil, fmt.Errorf("content[%d]: %w: input_file file_url must be a string", i, ErrDecodeFailed)
 				}
 				cp.FileRef = fileURL
 			}
 			if jsonpresence.IsPresentNonNullJSON(wPart.FileData) {
 				var fileData string
-				if err := json.Unmarshal(wPart.FileData, &fileData); err != nil {
+				if err := jsoncodec.UnmarshalValidated(wPart.FileData, &fileData); err != nil {
 					return nil, fmt.Errorf("content[%d]: %w: input_file file_data must be a string", i, ErrDecodeFailed)
 				}
 				cp.FileData = fileData
@@ -128,7 +128,7 @@ func decodeContentParts(raw []byte) ([]aipapi.ContentPart, error) {
 			}
 			if jsonpresence.IsPresentNonNullJSON(wPart.VideoURL) {
 				var videoURL string
-				if err := json.Unmarshal(wPart.VideoURL, &videoURL); err != nil {
+				if err := jsoncodec.UnmarshalValidated(wPart.VideoURL, &videoURL); err != nil {
 					return nil, fmt.Errorf("content[%d]: %w: input_video video_url must be a string", i, ErrDecodeFailed)
 				}
 				cp.VideoRef = videoURL
@@ -136,7 +136,9 @@ func decodeContentParts(raw []byte) ([]aipapi.ContentPart, error) {
 
 		case "refusal":
 			cp.Kind = aipapi.ContentPartRefusal
-			cp.Refusal = wPart.Refusal
+			if wPart.Refusal != nil {
+				cp.Refusal = *wPart.Refusal
+			}
 
 		default:
 			// Vendor-prefixed custom content part: preserve the bounded

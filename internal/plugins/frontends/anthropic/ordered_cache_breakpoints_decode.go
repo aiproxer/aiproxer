@@ -2,7 +2,6 @@ package anthropic
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -10,6 +9,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/jsonpresence"
 	frontendlimits "github.com/aiproxer/aiproxer/internal/plugins/frontends/limits"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 var (
@@ -26,7 +26,7 @@ func duplicateCacheControlField(err error) bool {
 // content-free reduction. Supported positions are tools, top-level system text
 // blocks, and direct message text blocks. Nested tool-result content and
 // non-text blocks stay unsupported and explicit.
-func extractOrderedCacheBreakpoints(w wireCreate, instructions, messages []aipapi.Message, tools []aipapi.ToolDef, messageIndex []int) ([]aipapi.OrderedCacheAnchor, CacheControlBlockReduction, error) {
+func extractOrderedCacheBreakpoints(w wireCreate, instructions []aipapi.Message, tools []aipapi.ToolDef, messageIndex []int) ([]aipapi.OrderedCacheAnchor, CacheControlBlockReduction, error) {
 	var anchors []aipapi.OrderedCacheAnchor
 	var blocks CacheControlBlockReduction
 
@@ -52,8 +52,8 @@ func extractOrderedCacheBreakpoints(w wireCreate, instructions, messages []aipap
 		anchors = append(anchors, anchor)
 	}
 
-	var systemBlocks []json.RawMessage
-	if json.Unmarshal(w.System, &systemBlocks) == nil {
+	var systemBlocks []jsoncodec.RawMessage
+	if jsoncodec.UnmarshalValidated(w.System, &systemBlocks) == nil {
 		for j, raw := range systemBlocks {
 			fields, err := decodeObjectFields(raw)
 			if err != nil {
@@ -85,17 +85,17 @@ func extractOrderedCacheBreakpoints(w wireCreate, instructions, messages []aipap
 	}
 
 	for i, raw := range w.Messages {
-		var probe map[string]json.RawMessage
-		if json.Unmarshal(raw, &probe) != nil {
-			continue // parseAnthropicMessages already refuses this body.
+		var probe map[string]jsoncodec.RawMessage
+		if jsoncodec.UnmarshalValidated(raw, &probe) != nil {
+			continue // Message decoding already refuses this body.
 		}
 		content := probe["content"]
 		var shorthand string
-		if json.Unmarshal(content, &shorthand) == nil {
+		if jsoncodec.UnmarshalValidated(content, &shorthand) == nil {
 			continue
 		}
-		var contentBlocks []json.RawMessage
-		if json.Unmarshal(content, &contentBlocks) != nil {
+		var contentBlocks []jsoncodec.RawMessage
+		if jsoncodec.UnmarshalValidated(content, &contentBlocks) != nil {
 			continue
 		}
 		for j, block := range contentBlocks {
@@ -104,7 +104,7 @@ func extractOrderedCacheBreakpoints(w wireCreate, instructions, messages []aipap
 				if duplicateCacheControlField(err) {
 					return nil, CacheControlBlockReduction{}, errMalformedBlockCacheControl
 				}
-				continue // parseMessageContent already refuses this body.
+				continue // Content decoding already refuses this body.
 			}
 			typ := blockType(fields)
 			if typ == "tool_result" {
@@ -118,14 +118,14 @@ func extractOrderedCacheBreakpoints(w wireCreate, instructions, messages []aipap
 				if err != nil {
 					return nil, CacheControlBlockReduction{}, fmt.Errorf("anthropic: messages[%d].content[%d]: %w", i, j, err)
 				}
-				if i >= len(messageIndex) || messageIndex[i] < 0 || messageIndex[i] >= len(messages) {
+				if i >= len(messageIndex) || messageIndex[i] < 0 {
 					return nil, CacheControlBlockReduction{}, errOrderedCacheLayout
 				}
-				canonical := messageIndex[i]
-				if j >= len(messages[canonical].Parts) {
+				part, err := parseTextBlock(block)
+				if err != nil {
 					return nil, CacheControlBlockReduction{}, errOrderedCacheLayout
 				}
-				anchor, err := orderedAnchor("message", canonical, j, ttl, messages[canonical].Parts[j].Text)
+				anchor, err := orderedAnchor("message", messageIndex[i], j, ttl, part.Text)
 				if err != nil {
 					return nil, CacheControlBlockReduction{}, err
 				}
@@ -143,10 +143,10 @@ func extractOrderedCacheBreakpoints(w wireCreate, instructions, messages []aipap
 	return anchors, blocks, nil
 }
 
-func (r *CacheControlBlockReduction) recordNestedCacheControls(raw json.RawMessage) {
+func (r *CacheControlBlockReduction) recordNestedCacheControls(raw jsoncodec.RawMessage) {
 	for _, block := range rawObjectArray(raw) {
-		var fields map[string]json.RawMessage
-		if json.Unmarshal(block, &fields) != nil {
+		var fields map[string]jsoncodec.RawMessage
+		if jsoncodec.UnmarshalValidated(block, &fields) != nil {
 			continue
 		}
 		marker := fields[cacheControlWireKey]
@@ -157,7 +157,7 @@ func (r *CacheControlBlockReduction) recordNestedCacheControls(raw json.RawMessa
 	}
 }
 
-func knownNestedCacheBreakpoint(block json.RawMessage) bool {
+func knownNestedCacheBreakpoint(block jsoncodec.RawMessage) bool {
 	fields, err := decodeObjectFields(block)
 	if err != nil {
 		return false
@@ -172,7 +172,7 @@ func knownNestedCacheBreakpoint(block json.RawMessage) bool {
 	}
 }
 
-func (r *CacheControlBlockReduction) recordUnsupportedMessageBreakpoint(raw json.RawMessage, knownPlacement bool) {
+func (r *CacheControlBlockReduction) recordUnsupportedMessageBreakpoint(raw jsoncodec.RawMessage, knownPlacement bool) {
 	if jsonpresence.IsAbsentOrJSONNull(raw) {
 		return
 	}
@@ -191,17 +191,17 @@ func orderedAnchor(scope string, index, part int, ttl aipapi.AutomaticCacheTTL, 
 	return anchor, nil
 }
 
-func rawObjectArray(raw json.RawMessage) []json.RawMessage {
-	var out []json.RawMessage
-	if json.Unmarshal(raw, &out) != nil {
+func rawObjectArray(raw jsoncodec.RawMessage) []jsoncodec.RawMessage {
+	var out []jsoncodec.RawMessage
+	if jsoncodec.UnmarshalValidated(raw, &out) != nil {
 		return nil
 	}
 	return out
 }
 
-func blockType(fields map[string]json.RawMessage) string {
+func blockType(fields map[string]jsoncodec.RawMessage) string {
 	var typ string
-	if json.Unmarshal(fields["type"], &typ) != nil {
+	if jsoncodec.UnmarshalValidated(fields["type"], &typ) != nil {
 		return ""
 	}
 	return typ
@@ -209,16 +209,16 @@ func blockType(fields map[string]json.RawMessage) string {
 
 // decodeObjectFields reads one object's top-level fields, rejecting duplicate
 // keys so a second cache_control cannot override the authoritative first.
-func decodeObjectFields(raw json.RawMessage) (map[string]json.RawMessage, error) {
-	dec := json.NewDecoder(bytes.NewReader(raw))
+func decodeObjectFields(raw jsoncodec.RawMessage) (map[string]jsoncodec.RawMessage, error) {
+	dec := jsoncodec.NewDecoder(bytes.NewReader(raw))
 	token, err := dec.Token()
 	if err != nil {
 		return nil, err
 	}
-	if delim, ok := token.(json.Delim); !ok || delim != '{' {
+	if delim, ok := token.(jsoncodec.Delim); !ok || delim != '{' {
 		return nil, errors.New("expected a JSON object")
 	}
-	fields := make(map[string]json.RawMessage, 4)
+	fields := make(map[string]jsoncodec.RawMessage, 4)
 	for dec.More() {
 		token, err := dec.Token()
 		if err != nil {
@@ -231,7 +231,7 @@ func decodeObjectFields(raw json.RawMessage) (map[string]json.RawMessage, error)
 		if _, duplicate := fields[key]; duplicate {
 			return nil, fmt.Errorf("duplicate field %q", key)
 		}
-		var value json.RawMessage
+		var value jsoncodec.RawMessage
 		if err := dec.Decode(&value); err != nil {
 			return nil, err
 		}
@@ -242,7 +242,7 @@ func decodeObjectFields(raw json.RawMessage) (map[string]json.RawMessage, error)
 
 // parseBlockCacheControl accepts only an ephemeral directive with optional
 // 5m/1h TTL. Omitted TTL stays distinct from an explicit one; null is absence.
-func parseBlockCacheControl(raw json.RawMessage) (aipapi.AutomaticCacheTTL, bool, error) {
+func parseBlockCacheControl(raw jsoncodec.RawMessage) (aipapi.AutomaticCacheTTL, bool, error) {
 	if jsonpresence.IsAbsentOrJSONNull(raw) {
 		return "", false, nil
 	}
@@ -263,7 +263,7 @@ func parseBlockCacheControl(raw json.RawMessage) (aipapi.AutomaticCacheTTL, bool
 		return "", false, errors.New("cache_control.type is required")
 	}
 	var directiveType string
-	if json.Unmarshal(typeRaw, &directiveType) != nil || directiveType != cacheControlTypeEphemeral {
+	if jsoncodec.UnmarshalValidated(typeRaw, &directiveType) != nil || directiveType != cacheControlTypeEphemeral {
 		return "", false, errors.New("cache_control.type must be ephemeral")
 	}
 	ttlRaw, ok := fields[cacheControlTTLField]
@@ -274,7 +274,7 @@ func parseBlockCacheControl(raw json.RawMessage) (aipapi.AutomaticCacheTTL, bool
 		return "", false, errors.New("cache_control.ttl is invalid")
 	}
 	var ttl string
-	if json.Unmarshal(ttlRaw, &ttl) != nil {
+	if jsoncodec.UnmarshalValidated(ttlRaw, &ttl) != nil {
 		return "", false, errors.New("cache_control.ttl is invalid")
 	}
 	switch aipapi.AutomaticCacheTTL(ttl) {

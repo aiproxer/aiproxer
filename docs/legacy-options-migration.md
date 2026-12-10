@@ -17,8 +17,7 @@ convergence. Monetary rating, customer settlement, and provider-cost accounting
 are not runtime registration concerns; a host that needs them attaches exactly
 one explicit `pkg/aipsdk/billing.Binding` through
 `pkg/aipruntime.BuildWithBilling`. The public runtime surface carries none of
-that logic itself, and the in-tree money implementation that predates this seam
-is still being relocated to the Enterprise tree.
+that logic itself.
 
 Example request-authority registration:
 

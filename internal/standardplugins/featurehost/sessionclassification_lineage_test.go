@@ -16,7 +16,6 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
 	"github.com/aiproxer/aiproxer/internal/core/extensions"
 	"github.com/aiproxer/aiproxer/internal/core/hooks"
-	"github.com/aiproxer/aiproxer/internal/core/largebody"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/core/runtime"
 	"github.com/aiproxer/aiproxer/internal/core/securesession/adapters/aipapidenial"
@@ -111,16 +110,6 @@ func lineageStreamingBackend(census *lineageBackendCensus, name string, failFirs
 	return execbackend.Backend{
 		Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools, aipapi.CapabilityCompaction),
 		Open: open,
-		OpenWire: func(_ context.Context, request largebody.WireOpenRequest) (aipapi.ManagedEventStream, error) {
-			census.record(lineageOpenRecord{backend: name, selector: request.Candidate.Primary.Backend})
-			if failFirst != nil && failFirst.CompareAndSwap(true, false) {
-				return nil, aipapi.RecoverablePreOutputError(errLineagePreOutput)
-			}
-			return aipapi.CloseOnlyManagedStream{Stream: aipapi.NewFixedEventStream([]aipapi.Event{
-				{Kind: aipapi.EventResponseStarted},
-				{Kind: aipapi.EventResponseFinished},
-			})}, nil
-		},
 	}
 }
 
@@ -171,8 +160,6 @@ func lineageExecutor(
 	ex.Bus = hooks.New(hooks.Config{SubmitHooks: submitHooks})
 	ex.Rand = routing.NewSeededRng(3)
 	ex.MaxAttempts = 4
-	ex.LargeBodyGenerationID = "lineage-generation-1"
-	ex.LargeBodyCandidateDomainGeneration = "lineage-domain-generation-1"
 	ex.DefaultBackend = "alpha"
 	ex.Backends = map[string]execbackend.Backend{
 		"alpha": lineageStreamingBackend(census, "alpha", failFirst),

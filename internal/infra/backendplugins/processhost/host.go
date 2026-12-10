@@ -428,7 +428,10 @@ func (h *Host) activatePending(ctx context.Context, key string, req ActivateRequ
 		if panicErr, ok := err.(*safety.PanicError); ok {
 			return ActivateResult{}, fmt.Errorf("%w: %w", ReasonHandshakeFailed, panicErr)
 		}
-		return ActivateResult{}, fmt.Errorf("%w: %v", ReasonHandshakeFailed, err)
+		// The reason code classifies the failure; the connector's own error stays
+		// in the chain so a caller can still match cancellation, a deadline, or a
+		// protocol cause instead of parsing the rendered message.
+		return ActivateResult{}, fmt.Errorf("%w: %w", ReasonHandshakeFailed, err)
 	}
 
 	res := ActivateResult{
@@ -587,6 +590,9 @@ func (h *Host) ensureGeneration(ctx context.Context, key string, req ActivateReq
 	if ep, ok := lis.(LaunchEnvProvider); ok {
 		extras = ep.LaunchEnv()
 	}
+	// The child sizes its gRPC transport to the client-frame ceiling this host
+	// declares.
+	extras = append(extras, fmt.Sprintf("%s=%d", backendplugin.EnvMaxFrameBytes, req.Policy.ClientFrameCeiling()))
 	env, err := buildLaunchEnv(h.cfg.AllowEnv, channelFD, extras)
 	if err == nil {
 		env, err = appendActivationEnv(env, req.LaunchEnv)

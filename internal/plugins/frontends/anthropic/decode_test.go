@@ -41,14 +41,14 @@ func TestDecodeMessage_minimalUserText(t *testing.T) {
 	if d.Call.Options.MaxOutputTokens == nil || *d.Call.Options.MaxOutputTokens != 64 {
 		t.Fatalf("max tokens: %+v", d.Call.Options.MaxOutputTokens)
 	}
-	if len(d.Call.Messages) != 1 || d.Call.Messages[0].Role != aipapi.RoleUser {
-		t.Fatalf("messages: %+v", d.Call.Messages)
+	if len(projectAnthropicHistory(t, d.Call)) != 1 || projectAnthropicHistory(t, d.Call)[0].Role != aipapi.RoleUser {
+		t.Fatalf("messages: %+v", projectAnthropicHistory(t, d.Call))
 	}
-	if len(d.Call.Messages[0].Parts) != 1 || d.Call.Messages[0].Parts[0].Kind != aipapi.PartText {
-		t.Fatalf("parts: %+v", d.Call.Messages[0].Parts)
+	if len(projectAnthropicHistory(t, d.Call)[0].Parts) != 1 || projectAnthropicHistory(t, d.Call)[0].Parts[0].Kind != aipapi.PartText {
+		t.Fatalf("parts: %+v", projectAnthropicHistory(t, d.Call)[0].Parts)
 	}
-	if d.Call.Messages[0].Parts[0].Text != "ping" {
-		t.Fatalf("text %q", d.Call.Messages[0].Parts[0].Text)
+	if projectAnthropicHistory(t, d.Call)[0].Parts[0].Text != "ping" {
+		t.Fatalf("text %q", projectAnthropicHistory(t, d.Call)[0].Parts[0].Text)
 	}
 	if err := d.Call.Validate(); err != nil {
 		t.Fatal(err)
@@ -157,7 +157,7 @@ func TestDecodeMessage_multimodal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	parts := d.Call.Messages[0].Parts
+	parts := projectAnthropicHistory(t, d.Call)[0].Parts
 	if len(parts) != 3 {
 		t.Fatalf("parts: %+v", parts)
 	}
@@ -311,8 +311,8 @@ func TestDecodeMessage_forwardsApplicationMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(d.Call.Messages) != 1 || d.Call.Messages[0].Parts[0].Text != "hi" {
-		t.Fatalf("messages: %+v", d.Call.Messages)
+	if len(projectAnthropicHistory(t, d.Call)) != 1 || projectAnthropicHistory(t, d.Call)[0].Parts[0].Text != "hi" {
+		t.Fatalf("messages: %+v", projectAnthropicHistory(t, d.Call))
 	}
 	if d.Call.Options.TopP != nil || d.Call.Options.Temperature != nil {
 		t.Fatalf("unexpected sampling from top_k passthrough: %+v", d.Call.Options)
@@ -359,7 +359,7 @@ func TestDecodeMessage_toolResultBlock_stringContent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	msgs := d.Call.Messages
+	msgs := projectAnthropicHistory(t, d.Call)
 	if len(msgs) != 3 {
 		t.Fatalf("messages: %d", len(msgs))
 	}
@@ -406,7 +406,7 @@ func TestDecodeMessage_toolResultBlock_arrayContent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := d.Call.Messages[2].Parts[0]
+	p := projectAnthropicHistory(t, d.Call)[2].Parts[0]
 	if p.Kind != aipapi.PartToolResult {
 		t.Fatalf("kind: %q", p.Kind)
 	}
@@ -565,7 +565,8 @@ func TestDecodeMessage_imageFileIDSourceRejected(t *testing.T) {
 	t.Parallel()
 	// Claude Messages, ImageBlockParam source union.
 	// https://platform.claude.com/docs/en/api/messages
-	// Intentional AIProxer gap: https://github.com/aiproxer/aiproxer-enterprise/issues/2221.
+	// Intentional AIProxer gap: the file and text content sources are not
+	// accepted on this frontend. https://github.com/aiproxer/aiproxer/issues/869
 	body := []byte(`{
   "model": "claude-3-5-haiku-20241022",
   "max_tokens": 64,
@@ -589,7 +590,8 @@ func TestDecodeMessage_documentContentSourceRejected(t *testing.T) {
 	t.Parallel()
 	// Claude Messages, DocumentBlockParam source union.
 	// https://platform.claude.com/docs/en/api/messages
-	// Intentional AIProxer gap: https://github.com/aiproxer/aiproxer-enterprise/issues/2221.
+	// Intentional AIProxer gap: the file and text content sources are not
+	// accepted on this frontend. https://github.com/aiproxer/aiproxer/issues/869
 	body := []byte(`{
   "model": "claude-3-5-haiku-20241022",
   "max_tokens": 64,

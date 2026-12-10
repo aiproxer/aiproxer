@@ -3,12 +3,12 @@ package secretguard
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"runtime"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // RuntimeConfig is the decoded secrets-guard feature config used by runtimebundle.
@@ -186,7 +186,7 @@ func runtimeConfigVersion(cfg RuntimeConfig) string {
 		PreserveKnownPrefixes:     cfg.PreserveKnownPrefixes,
 		MaskByte:                  cfg.MaskByte,
 	}
-	raw, err := json.Marshal(fingerprint)
+	raw, err := jsoncodec.Marshal(fingerprint)
 	if err != nil {
 		return ""
 	}

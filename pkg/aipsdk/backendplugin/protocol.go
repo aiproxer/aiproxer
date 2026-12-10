@@ -141,6 +141,7 @@ var featureMinorRequirements = []struct {
 	name  string
 	minor uint32
 }{
+	{FeatureStreamingBlobs, ProtocolMinorStreamingBlobs},
 	{FeatureReasoningEffortValues, ProtocolMinorReasoningEffortValues},
 	{FeatureHostBoundEconomicEvidenceV2, ProtocolMinorHostBoundEconomicEvidenceV2},
 	{FeatureAccountingEvidenceV2, ProtocolMinorAccountingEvidenceV2},

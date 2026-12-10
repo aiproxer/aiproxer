@@ -418,52 +418,54 @@ func (s crashSafetyFile) site(rule string, node ast.Node, scope []ast.Node) cras
 		}
 	}
 	statement := crashSafetyPrint(node)
-	anchor := statement
+	var anchor strings.Builder
+	anchor.WriteString(statement)
 	for _, owner := range s.callbackDeclarations(rule, node) {
-		anchor += "\n" + crashSafetyPrint(owner)
+		anchor.WriteString("\n" + crashSafetyPrint(owner))
 	}
 	for _, outer := range slices.Backward(scope) {
 		switch n := outer.(type) {
 		case *ast.ReturnStmt:
-			anchor += "\n" + crashSafetyPrint(n)
+			anchor.WriteString("\n" + crashSafetyPrint(n))
 		case *ast.IfStmt:
-			anchor += "\n" + crashSafetyPrint(n.Cond)
+			anchor.WriteString("\n" + crashSafetyPrint(n.Cond))
 			if n.Init != nil {
-				anchor += "\n" + crashSafetyPrint(n.Init)
+				anchor.WriteString("\n" + crashSafetyPrint(n.Init))
 			}
 			if n.Else != nil && n.Else.Pos() <= node.Pos() {
-				anchor += "\nelse"
+				anchor.WriteString("\nelse")
 			}
 		case *ast.CaseClause:
-			anchor += "\ncase"
+			anchor.WriteString("\ncase")
 			for _, expr := range n.List {
-				anchor += "\n" + crashSafetyPrint(expr)
+				anchor.WriteString("\n" + crashSafetyPrint(expr))
 			}
 		case *ast.SwitchStmt:
-			anchor += branchAnchor("switch", n.Init, n.Tag)
+			anchor.WriteString(branchAnchor("switch", n.Init, n.Tag))
 		case *ast.TypeSwitchStmt:
-			anchor += branchAnchor("type switch", n.Init, n.Assign)
+			anchor.WriteString(branchAnchor("type switch", n.Init, n.Assign))
 		case *ast.CommClause:
-			anchor += branchAnchor("select case", n.Comm)
+			anchor.WriteString(branchAnchor("select case", n.Comm))
 		}
 		if _, ok := outer.(*ast.FuncDecl); ok {
 			break
 		}
 	}
 	return crashSafetySite{
-		file: s.name, function: function, rule: rule, statement: statement, anchor: anchor,
+		file: s.name, function: function, rule: rule, statement: statement, anchor: anchor.String(),
 		line: s.fset.PositionFor(node.Pos(), false).Line,
 	}
 }
 
 func branchAnchor(kind string, nodes ...ast.Node) string {
-	anchor := "\n" + kind
+	var anchor strings.Builder
+	anchor.WriteString("\n" + kind)
 	for _, node := range nodes {
 		if node != nil {
-			anchor += "\n" + crashSafetyPrint(node)
+			anchor.WriteString("\n" + crashSafetyPrint(node))
 		}
 	}
-	return anchor
+	return anchor.String()
 }
 
 func crashSafetyPrint(node ast.Node) string {

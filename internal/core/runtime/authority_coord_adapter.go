@@ -7,6 +7,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/authorityattribution"
 	"github.com/aiproxer/aiproxer/internal/core/authoritycoord"
 	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
+	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/authority"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/controlplane"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/economics"
@@ -58,7 +59,7 @@ func (a *usageAuthorityProviderAdapter) AdmitRequest(ctx context.Context, in aut
 	if err != nil {
 		return mapAdmissionDecisionOnError(res, usageAuthorityRequestProviderID, authority.StageRequestAdmit), err
 	}
-	return mapAdmissionDecision(res, usageAuthorityRequestProviderID, authority.StageRequestAdmit), nil
+	return mapAdmissionDecision(res, usageAuthorityRequestProviderID, authority.StageRequestAdmit, true), nil
 }
 
 func (a *usageAuthorityProviderAdapter) SettleRequest(ctx context.Context, in authority.RequestSettlement) (authority.Settlement, error) {
@@ -66,26 +67,51 @@ func (a *usageAuthorityProviderAdapter) SettleRequest(ctx context.Context, in au
 		return authority.OwnedFinalSettlement(in.Handles), nil
 	}
 	for _, h := range in.Handles {
-		settleIn := usagelimit.SettleInput{
-			ReservationID: strings.TrimSpace(h),
-			ReservationKey: usagelimit.ReservationKey{
-				LogicalRequestID: strings.TrimSpace(in.RequestID),
-				Sequence:         1,
-			},
-			Correlation: controlplane.Correlation{RequestID: strings.TrimSpace(in.RequestID)},
-			Kind:        usagelimit.SettlementKindFinal,
-			Stage:       string(authority.StageRequestSettle),
-			Facts:       in.Facts,
-		}
-		if len(in.BoundVersions) > 0 {
-			settleIn.BoundVersion = in.BoundVersions[0]
-		}
-		_, err := a.svc.Settle(ctx, settleIn)
+		_, err := a.svc.Settle(ctx, requestUsageSettleInput(ctx, in, h))
 		if err != nil {
 			return authority.Settlement{}, err
 		}
 	}
 	return authority.OwnedFinalSettlement(in.Handles), nil
+}
+
+func requestUsageSettleInput(ctx context.Context, in authority.RequestSettlement, handle string) usagelimit.SettleInput {
+	settleIn := usagelimit.SettleInput{
+		ReservationID:  strings.TrimSpace(handle),
+		ReservationKey: usagelimit.ReservationKey{LogicalRequestID: strings.TrimSpace(in.RequestID), Sequence: 1},
+		Correlation:    controlplane.Correlation{RequestID: strings.TrimSpace(in.RequestID)},
+		Kind:           usagelimit.SettlementKindFinal, Stage: feature.StageIDAttemptLifecycle,
+		Facts: in.Facts,
+	}
+	if len(in.BoundVersions) > 0 {
+		settleIn.BoundVersion = in.BoundVersions[0]
+	}
+	if st := requestAuthorityFrom(ctx); st != nil && st.RequestID == in.RequestID {
+		settleIn.Correlation.TraceID, settleIn.Correlation.ALegID = st.TraceID, st.AttemptID
+		settleIn.ReservationKey.ALegID = st.AttemptID
+		settleIn.Scope = trustedFrontendIngressScope(ctx, scopeFromCtx(ctx))
+		for _, entry := range st.Decision.Stack.Entries() {
+			if entry.ProviderID == usageAuthorityRequestProviderID && entry.Handle == settleIn.ReservationID {
+				settleIn.RuleID = entry.Reservation.RuleID
+				settleIn.ReservedUsage = authorityAmountFromReservation(entry.Reservation)
+				settleIn.EstimatedUsage = settleIn.ReservedUsage
+				break
+			}
+		}
+		for _, decision := range st.Decision.ProviderDecisions {
+			if decision.ProviderID == usageAuthorityRequestProviderID && len(decision.BoundVersions) > 0 {
+				settleIn.BoundVersion = decision.BoundVersions[0]
+				break
+			}
+		}
+	}
+	if settleIn.ReservedUsage.Unit != "" {
+		if value, present := finalUsageFromFacts(in.Facts, settleIn.ReservedUsage); present {
+			settleIn.FinalUsage, settleIn.FinalUsagePresent = value, true
+			settleIn.Authority = authorityFromFacts(in.Facts)
+		}
+	}
+	return settleIn
 }
 
 func (a *usageAuthorityProviderAdapter) ReleaseRequest(ctx context.Context, in authority.RequestRelease) error {
@@ -105,7 +131,7 @@ func (a *usageAuthorityProviderAdapter) ReleaseRequest(ctx context.Context, in a
 			},
 			Correlation: controlplane.Correlation{RequestID: strings.TrimSpace(in.RequestID)},
 			Kind:        usagelimit.ReleaseKindAdmissionFailure,
-			Stage:       string(authority.StageRequestRelease),
+			Stage:       feature.StageIDAttemptLifecycle,
 		})
 		if err != nil {
 			return err
@@ -182,7 +208,7 @@ func (a *usageAuthorityProviderAdapter) AdmitAttempt(ctx context.Context, in aut
 	if err != nil {
 		return mapAdmissionDecisionOnError(res, usageAuthorityAttemptProviderID, authority.StageAttemptAdmit), err
 	}
-	return mapAdmissionDecision(res, usageAuthorityAttemptProviderID, authority.StageAttemptAdmit), nil
+	return mapAdmissionDecision(res, usageAuthorityAttemptProviderID, authority.StageAttemptAdmit, true), nil
 }
 
 func (a *usageAuthorityProviderAdapter) PreviewAttempt(ctx context.Context, in authority.AttemptAdmission) (authority.Decision, error) {
@@ -201,7 +227,7 @@ func (a *usageAuthorityProviderAdapter) PreviewAttempt(ctx context.Context, in a
 		d.CompensationHandle = ""
 		return d, err
 	}
-	d := mapAdmissionDecision(res, usageAuthorityAttemptProviderID, authority.StageAttemptAdmit)
+	d := mapAdmissionDecision(res, usageAuthorityAttemptProviderID, authority.StageAttemptAdmit, false)
 	d.Reservations = nil
 	d.CompensationHandle = ""
 	return d, nil
@@ -211,7 +237,7 @@ func mapAdmissionDecisionOnError(res usagelimit.AdmissionResult, providerID stri
 	if !admissionResultPresent(res) {
 		return authority.Decision{}
 	}
-	return mapAdmissionDecision(res, providerID, stage)
+	return mapAdmissionDecision(res, providerID, stage, false)
 }
 
 func admissionResultPresent(res usagelimit.AdmissionResult) bool {
@@ -220,7 +246,7 @@ func admissionResultPresent(res usagelimit.AdmissionResult) bool {
 		strings.TrimSpace(res.ReservationID) != "" || res.Reserved || res.ReservedAmount.Unit != "" ||
 		len(res.Reservations) > 0 || res.PolicyRecord.ReasonCode != "" || res.PolicyRecord.ClientCategory != "" ||
 		res.BoundVersion.ID != "" || res.BoundVersion.Version != "" || res.BoundVersion.PolicyID != "" ||
-		res.BoundRatingVersion.ID != "" || res.BoundRatingVersion.Version != ""
+		res.BoundRatingVersion.ID != "" || res.BoundRatingVersion.Version != "" || res.LimitDenial != nil
 }
 
 func (a *usageAuthorityProviderAdapter) SettleAttempt(ctx context.Context, in authority.AttemptSettlement) (authority.Settlement, error) {
@@ -437,10 +463,11 @@ func (a *usageAuthorityProviderAdapter) ReleaseAttempt(ctx context.Context, in a
 	return nil
 }
 
-func mapAdmissionDecision(res usagelimit.AdmissionResult, providerID string, stage authority.Stage) authority.Decision {
+func mapAdmissionDecision(res usagelimit.AdmissionResult, providerID string, stage authority.Stage, authoritative bool) authority.Decision {
 	d := authority.Decision{ProviderID: providerID, Stage: stage}
 	if !res.Allowed {
 		d.Kind = authority.DecisionDeny
+		d.Evidence.LimitDenial = admissionDenialEvidence(res, authoritative)
 		if res.BoundVersion.Version != "" {
 			d.BoundVersions = []economics.PolicySnapshotRef{res.BoundVersion}
 		}
@@ -475,6 +502,16 @@ func mapAdmissionDecision(res usagelimit.AdmissionResult, providerID string, sta
 	// Monetary admission clamps are retired from the runtime authority adapter;
 	// Cheap credit screen + exposure admission own the customer max-charge boundary.
 	return d
+}
+
+func admissionDenialEvidence(res usagelimit.AdmissionResult, authoritative bool) *aipapi.LimitDenialDetails {
+	if authoritative {
+		if denial := usageLimitDenial(res); denial != nil {
+			details := denial.Details()
+			return &details
+		}
+	}
+	return nil
 }
 
 func mapAdmissionReservation(in usagelimit.AdmissionReservation) authority.Reservation {
@@ -547,34 +584,47 @@ func exposureInputTokens(exp economics.ExposureBasis) usagelimit.Amount {
 	return usagelimit.Amount{}
 }
 
+func usageAuthorityDescriptor(id string, stage authority.Stage) authority.ProviderDescriptor {
+	return authority.ProviderDescriptor{ID: id, Postures: []authority.StagePosture{{
+		Stage: stage, Strength: authority.StrengthRequired, FailureBehavior: authority.FailureFailClosed,
+	}}}
+}
+
+func UsageAuthorityRegistrations(svc UsageAuthorityService) (*authority.RequestRegistration, *authority.AttemptRegistration) {
+	adapter := newUsageAuthorityProviderAdapter(svc)
+	if adapter == nil {
+		return nil, nil
+	}
+	request := &authority.RequestRegistration{
+		Descriptor: usageAuthorityDescriptor(usageAuthorityRequestProviderID, authority.StageRequestAdmit),
+		Priority:   authority.RequestPriorityQuotaBudgetRate,
+		Provider:   adapter,
+	}
+	attempt := &authority.AttemptRegistration{
+		Descriptor: usageAuthorityDescriptor(usageAuthorityAttemptProviderID, authority.StageAttemptAdmit),
+		Priority:   authority.AttemptPriorityHardSpend,
+		Provider:   adapter,
+	}
+	return request, attempt
+}
+
 // BuildAuthorityCoordinators wires thin adapters into request/attempt coordinators
 // when a usage-authority service and/or concurrency provider is present.
 func BuildAuthorityCoordinators(svc UsageAuthorityService, concurrency authority.ConcurrencyProvider) (*authoritycoord.RequestCoordinator, *authoritycoord.AttemptCoordinator) {
-	adapter := newUsageAuthorityProviderAdapter(svc)
-	if adapter == nil && concurrency == nil {
+	request, attempt := UsageAuthorityRegistrations(svc)
+	if request == nil && concurrency == nil {
 		return nil, nil
 	}
-	req := &authoritycoord.RequestCoordinator{
-		Concurrency: concurrency,
+	req := &authoritycoord.RequestCoordinator{Concurrency: concurrency}
+	if request == nil {
+		return req, nil
 	}
-	if adapter != nil {
-		req.Slots = []authoritycoord.RequestSlot{{
-			ID:       usageAuthorityRequestProviderID,
-			Class:    authoritycoord.PriorityQuotaBudgetRate,
-			Provider: adapter,
-			Strength: authority.StrengthRequired,
-		}}
-	}
-	var att *authoritycoord.AttemptCoordinator
-	if adapter != nil {
-		att = &authoritycoord.AttemptCoordinator{
-			Slots: []authoritycoord.AttemptSlot{{
-				ID:       usageAuthorityAttemptProviderID,
-				Class:    authoritycoord.AttemptPriorityHardSpend,
-				Provider: adapter,
-				Strength: authority.StrengthRequired,
-			}},
-		}
-	}
-	return req, att
+	req.Slots = []authoritycoord.RequestSlot{{
+		ID: request.Descriptor.ID, Class: authoritycoord.PriorityQuotaBudgetRate, Provider: request.Provider,
+		Descriptor: &request.Descriptor, Stage: authority.StageRequestAdmit, Strength: authority.StrengthRequired,
+	}}
+	return req, &authoritycoord.AttemptCoordinator{Slots: []authoritycoord.AttemptSlot{{
+		ID: attempt.Descriptor.ID, Class: authoritycoord.AttemptPriorityHardSpend, Provider: attempt.Provider,
+		Descriptor: &attempt.Descriptor, Stage: authority.StageAttemptAdmit, Strength: authority.StrengthRequired,
+	}}}
 }

@@ -29,9 +29,3 @@ row or set `enabled: false` to keep it off (the default).
 - The hint is advisory, not a guaranteed cache hit or session, continuation,
   routing or cache-residency authority. Actual rejection follows normal
   pre-output error handling; retry/failover depends on the configured policy.
-
-**Large-payload cost:** enabling this feature installs a canonical-required
-attempt transform, so requests take the canonical path instead of the
-large-payload wire fast path, even when no hint can be generated or forwarded.
-V1 adds no core surface or wire-path synthesis. When absent/disabled, this feature
-does not change fast-path eligibility.

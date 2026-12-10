@@ -4,6 +4,11 @@ Built-in compatible backend modes let operators add OpenAI Chat Completions, Ope
 
 Use them when a provider exposes a wire-compatible HTTP API and you do not need a dedicated connector (OAuth bridges, vendor SDKs, agent runtimes, or other non-trivial protocol extensions).
 
+When using `openai-legacy` with a custom `base_url`, set `config.logprobs_models`
+to the exact upstream model IDs that support both Chat logprob request controls
+and response probabilities. The list defaults to empty. An undeclared model
+uses the route's normal downgrade or strict refusal policy.
+
 ## When to use generic modes vs provider profiles vs external connectors
 
 | Need | Use |

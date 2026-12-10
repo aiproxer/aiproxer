@@ -182,11 +182,14 @@ func TestVisibilitySentinel_UserFixedPreservesAllFamilies(t *testing.T) {
 	// Gemini
 	pG, err := gemini.StreamParamsForCall(&proj, cand)
 	require.NoError(t, err)
-	require.Len(t, pG.Contents, 4)
+	// Gemini requires strict user/model alternation, so the encoder merges
+	// the consecutive user contents (U1 + injected steering) into one.
+	require.Len(t, pG.Contents, 3)
+	require.Len(t, pG.Contents[0].Parts, 2)
 	assert.Equal(t, "U1", pG.Contents[0].Parts[0].Text)
-	assert.Equal(t, "STEER_FIXED_USER", pG.Contents[1].Parts[0].Text)
-	assert.Equal(t, "A1", pG.Contents[2].Parts[0].Text)
-	assert.Equal(t, "U2", pG.Contents[3].Parts[0].Text)
+	assert.Equal(t, "STEER_FIXED_USER", pG.Contents[0].Parts[1].Text)
+	assert.Equal(t, "A1", pG.Contents[1].Parts[0].Text)
+	assert.Equal(t, "U2", pG.Contents[2].Parts[0].Text)
 	assert.Equal(t, "cache-key-123", proj.PromptCacheKey)
 }
 

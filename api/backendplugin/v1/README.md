@@ -24,10 +24,9 @@ buf generate --template buf.gen.yaml
 
 Confirm generated headers report `protoc-gen-go v1.36.12` and `protoc-gen-go-grpc v1.5.1`. Do not hand-edit `*.pb.go`.
 
-Verify the contract gate (buf lint, breaking-change detection, generation
-freshness) from repository root with `make proto-check` (POSIX:
-`bash scripts/proto-check.sh`, Windows:
-`powershell -NoProfile -ExecutionPolicy Bypass -File scripts/proto-check.ps1`).
+From `api/`, run `buf lint`, then regenerate with the pinned tools above.
+Review the generated-file diff before using a changed protocol. Compatibility
+checks against a previous release require that release's protocol baseline.
 
 `Invocation.proxy_owned_session_id` is field 20 and is additive. It is usable
 only after protocol minor 4 negotiation with the `proxy_owned_session_id`
@@ -72,3 +71,20 @@ no fact (Unknown). Exact case-sensitive membership decides Supported;
 an exhaustive omission decides Unsupported; anything else stays Unknown.
 Model-agnostic Resolve calls leave the field absent, and unnegotiated peers
 never send or trust it.
+
+`Invocation.blobs` and `ExecuteClientFrame.blob_chunk` are additive
+protocol-minor-12 fields gated by `streaming_blobs_v1`. A negotiated host sends
+the start frame with bounded descriptors instead of materialized payloads, then
+sends `CLIENT_FRAME_KIND_BLOB_CHUNK` frames in descriptor order. Each chunk is
+at most 256 KiB; the declared length and SHA-256 are verified over the exact
+plaintext bytes before the slot is filled. A peer that does not negotiate the
+minor and feature keeps the existing materialized invocation path and never
+sees these fields. Streaming is specific to Execute; unary CountTokens always
+carries an inline invocation. The gRPC server validates the encoded start and
+chunks, resolves descriptors, then dispatches the validated canonical payload
+without reapplying the wire-frame ceiling. The final chunk is sent only after
+the host verifies the source length, digest and successful reader close.
+Transfer failures emit ACCEPTED followed by a sequenced failure terminal;
+a negotiated cancellation during transfer is acknowledged before a cancelled
+terminal, without opening upstream. `Invocation.Validate` accepts unresolved
+descriptors only through the wire path.

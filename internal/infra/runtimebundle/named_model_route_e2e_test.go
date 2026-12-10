@@ -60,13 +60,6 @@ func TestNamedModelRoute(t *testing.T) {
 			logs := &syncLogBuffer{}
 			const config = `server:
   address: "127.0.0.1:0"
-  large_payload_fast_path:
-    enabled: true
-    threshold_bytes: 4096
-    memory_spool_bytes: 32768
-    max_inflight_spool_bytes: 1048576
-    max_semantic_fact_bytes: 65536
-    spool_dir: %q
 routing:
   max_attempts: 2
   default_route: "wire-backend:good-a | alt-backend:model-x"
@@ -101,7 +94,7 @@ plugins:
       config: {backend_prefix: alt-backend, base_url: %q}
 `
 			cfgPath := filepath.Join(t.TempDir(), "route.yaml")
-			if err := os.WriteFile(cfgPath, []byte(fmt.Sprintf(config, t.TempDir(), policy, primary.URL+"/v1", alternate.URL+"/v1")), 0o600); err != nil {
+			if err := os.WriteFile(cfgPath, fmt.Appendf(nil, config, policy, primary.URL+"/v1", alternate.URL+"/v1"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			host, err := runtimebundle.BuildHost(t.Context(), runtimebundle.BuildHostInput{

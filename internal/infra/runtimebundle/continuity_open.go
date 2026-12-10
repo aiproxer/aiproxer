@@ -69,13 +69,12 @@ func openContinuityStore(ctx context.Context, cfg *config.Config, pools *db.Pool
 		child, cancel := context.WithTimeout(ctx, db.DefaultPostgresOpenMigrateTimeout)
 		defer cancel()
 		store, closeFn, err := openPostgresStore(child, dsn, pool, cfg.Database, pools, migrator, postgresStoreLifecycle[b2bua.Store]{
-			// Migrate/Verify nil: bunstore.NewWithContext owns schema preparation.
+			// Transaction-pooled verify-only must not run migration DDL.
 			Open: func(ctx context.Context, handle *bun.DB) (b2bua.Store, error) {
-				s, err := bunstore.NewWithContext(ctx, handle)
-				if err != nil {
-					return nil, fmt.Errorf("continuity: prepare postgres schema: %w", err)
+				if cfg.Database.EffectiveConnectionMode() == config.DatabaseConnectionModeTransactionPool && cfg.Database.EffectiveSchemaMode() == config.DatabaseSchemaModeVerifyOnly {
+					return bunstore.OpenPrepared(ctx, handle)
 				}
-				return s, nil
+				return bunstore.NewWithContext(ctx, handle)
 			},
 		})
 		if err != nil {

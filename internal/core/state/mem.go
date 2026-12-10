@@ -2,12 +2,12 @@ package state
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"sync"
 	"time"
 
 	aipstate "github.com/aiproxer/aiproxer/pkg/aipsdk/state"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // NewMem returns an in-memory [aipstate.Store] keyed by scope, execctx-derived partition, namespace, and key (tasks 6–6.1).
@@ -144,11 +144,11 @@ func encodePutValue(value any) (any, error) {
 		copy(out, v)
 		return out, nil
 	default:
-		b, err := json.Marshal(v)
+		b, err := jsoncodec.Marshal(v)
 		if err != nil {
 			return nil, fmt.Errorf("core/state: encode value: %w", err)
 		}
-		return json.RawMessage(b), nil
+		return jsoncodec.RawMessage(b), nil
 	}
 }
 
@@ -162,9 +162,9 @@ func decodeValue(stored any, out any) error {
 		case string:
 			*dst = v
 			return nil
-		case json.RawMessage:
+		case jsoncodec.RawMessage:
 			var s string
-			if err := json.Unmarshal(v, &s); err != nil {
+			if err := jsoncodec.Unmarshal(v, &s); err != nil {
 				return fmt.Errorf("core/state: decode string: %w", err)
 			}
 			*dst = s
@@ -173,11 +173,11 @@ func decodeValue(stored any, out any) error {
 			return fmt.Errorf("core/state: value is %T, want string-compatible", stored)
 		}
 	default:
-		b, err := json.Marshal(stored)
+		b, err := jsoncodec.Marshal(stored)
 		if err != nil {
 			return err
 		}
-		if err := json.Unmarshal(b, out); err != nil {
+		if err := jsoncodec.Unmarshal(b, out); err != nil {
 			return fmt.Errorf("core/state: decode into %T: %w", out, err)
 		}
 		return nil

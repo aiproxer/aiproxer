@@ -21,14 +21,6 @@ package app_test
 //     storecontract suite; see continuity/bunstore routeoverride_capability
 //     tests. This package stays on the hermetic memory adapter.
 //
-// What this explicitly does NOT claim (out of scope, needs future tasks):
-//   - AssessLargeBody / ExecuteLargeBody do not exist yet; no future wire
-//     assessment is simulated. Counts here are the canonical oracle that
-//     future Assess must leave untouched (no BeginTurn, no lineage/store
-//     effects) and future Execute must reproduce exactly once post-commit.
-//
-// Test-only, no production diff.
-
 import (
 	"context"
 	"strings"

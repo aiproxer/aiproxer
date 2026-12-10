@@ -25,11 +25,8 @@ import (
 // recordSendNoDispatch writes the positive runtime no-dispatch record for this
 // attempt's B-leg.
 //
-// It is called only from the two sites that already established the
-// adapter-issued pre-send refusal for this attempt (the canonical open lane and
-// the wire lane); those call sites decide the fact, never this helper. A host
-// without the optional capability records nothing and stays exactly as it is
-// today: no provenance, no release.
+// The attempt-open call sites establish that the adapter refused before sending.
+// A host without the optional billing capability records nothing.
 func (tx *attemptTx) recordSendNoDispatch(ctx context.Context) {
 	if tx == nil || tx.reqFacts.billingCallState == nil || tx.e == nil {
 		return

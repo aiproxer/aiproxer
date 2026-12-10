@@ -2,7 +2,6 @@ package anthropicmessages
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"strconv"
@@ -10,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 	"github.com/anthropics/anthropic-sdk-go"
 	"github.com/anthropics/anthropic-sdk-go/packages/ssestream"
 
@@ -245,7 +245,7 @@ func (s *msgStream) handleEvent(cur anthropic.MessageStreamEventUnion) error {
 						Reasoning string `json:"reasoning"`
 						Text      string `json:"text"`
 					}
-					if err := json.Unmarshal([]byte(cb.RawJSON()), &raw); err == nil {
+					if err := jsoncodec.Unmarshal([]byte(cb.RawJSON()), &raw); err == nil {
 						thinking = raw.Reasoning
 						if thinking == "" {
 							thinking = raw.Text
@@ -279,7 +279,7 @@ func (s *msgStream) handleEvent(cur anthropic.MessageStreamEventUnion) error {
 				}
 			case "redacted_thinking":
 				rt := cb.AsRedactedThinking()
-				opaque, err := json.Marshal(map[string]string{
+				opaque, err := jsoncodec.Marshal(map[string]string{
 					"type": "redacted_thinking",
 					"data": rt.Data,
 				})
@@ -306,7 +306,7 @@ func (s *msgStream) handleEvent(cur anthropic.MessageStreamEventUnion) error {
 					Reasoning string `json:"reasoning"`
 					Text      string `json:"text"`
 				}
-				if err := json.Unmarshal([]byte(d.RawJSON()), &raw); err == nil {
+				if err := jsoncodec.Unmarshal([]byte(d.RawJSON()), &raw); err == nil {
 					thinking = raw.Reasoning
 					if thinking == "" {
 						thinking = raw.Text
@@ -620,24 +620,24 @@ func mergeAnthropicUsageRaw(previous, next string) string {
 	if next == "" {
 		return previous
 	}
-	var dst, src map[string]json.RawMessage
-	if json.Unmarshal([]byte(previous), &dst) != nil || json.Unmarshal([]byte(next), &src) != nil {
+	var dst, src map[string]jsoncodec.RawMessage
+	if jsoncodec.Unmarshal([]byte(previous), &dst) != nil || jsoncodec.Unmarshal([]byte(next), &src) != nil {
 		return next
 	}
 	mergeAnthropicRawObject(dst, src)
-	merged, err := json.Marshal(dst)
+	merged, err := jsoncodec.Marshal(dst)
 	if err != nil {
 		return next
 	}
 	return string(merged)
 }
 
-func mergeAnthropicRawObject(dst, src map[string]json.RawMessage) {
+func mergeAnthropicRawObject(dst, src map[string]jsoncodec.RawMessage) {
 	for key, value := range src {
-		var dstNested, srcNested map[string]json.RawMessage
-		if json.Unmarshal(dst[key], &dstNested) == nil && json.Unmarshal(value, &srcNested) == nil && dstNested != nil && srcNested != nil {
+		var dstNested, srcNested map[string]jsoncodec.RawMessage
+		if jsoncodec.Unmarshal(dst[key], &dstNested) == nil && jsoncodec.Unmarshal(value, &srcNested) == nil && dstNested != nil && srcNested != nil {
 			mergeAnthropicRawObject(dstNested, srcNested)
-			merged, err := json.Marshal(dstNested)
+			merged, err := jsoncodec.Marshal(dstNested)
 			if err == nil {
 				dst[key] = merged
 				continue
@@ -709,8 +709,8 @@ func anthropicProviderTotalRaw(raw string) (int, bool) {
 	if strings.TrimSpace(raw) == "" {
 		return 0, false
 	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(raw), &fields); err != nil {
+	var fields map[string]jsoncodec.RawMessage
+	if err := jsoncodec.Unmarshal([]byte(raw), &fields); err != nil {
 		return 0, false
 	}
 	value, ok := fields["total_tokens"]
@@ -730,7 +730,7 @@ func anthropicLifetimeMeasures(usage any) []aipsdkmetering.Measure {
 		return nil
 	}
 	var u anthropic.Usage
-	if err := json.Unmarshal([]byte(raw), &u); err != nil {
+	if err := jsoncodec.Unmarshal([]byte(raw), &u); err != nil {
 		return nil
 	}
 	return anthropicLifetimeMeasuresFromUsage(u)
@@ -741,7 +741,7 @@ func anthropicLifetimeMeasuresRaw(raw string) []aipsdkmetering.Measure {
 		return nil
 	}
 	var u anthropic.Usage
-	if err := json.Unmarshal([]byte(raw), &u); err != nil {
+	if err := jsoncodec.Unmarshal([]byte(raw), &u); err != nil {
 		return nil
 	}
 	return anthropicLifetimeMeasuresFromUsage(u)
@@ -780,7 +780,7 @@ func anthropicServerToolMeasuresRaw(raw string) []aipsdkmetering.Measure {
 		return nil
 	}
 	var usage anthropic.Usage
-	if err := json.Unmarshal([]byte(raw), &usage); err != nil {
+	if err := jsoncodec.Unmarshal([]byte(raw), &usage); err != nil {
 		return nil
 	}
 	return anthropicServerToolMeasuresFromUsage(usage.ServerToolUse)
@@ -818,12 +818,12 @@ func anthropicSafeUsageEvidenceRaw(raw string) []aipsdkmetering.SafeEvidenceFiel
 	if raw == "" {
 		return nil
 	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(raw), &fields); err != nil {
+	var fields map[string]jsoncodec.RawMessage
+	if err := jsoncodec.Unmarshal([]byte(raw), &fields); err != nil {
 		return nil
 	}
 	result := make([]aipsdkmetering.SafeEvidenceField, 0, 4)
-	appendRawCount := func(fields map[string]json.RawMessage, name, path string) {
+	appendRawCount := func(fields map[string]jsoncodec.RawMessage, name, path string) {
 		value, ok := fields[name]
 		if !ok || strings.TrimSpace(string(value)) == "null" {
 			return
@@ -838,13 +838,13 @@ func anthropicSafeUsageEvidenceRaw(raw string) []aipsdkmetering.SafeEvidenceFiel
 		}
 		result = append(result, aipsdkSafeEvidence(path, lexeme))
 	}
-	var cacheCreation map[string]json.RawMessage
-	if nested, ok := fields["cache_creation"]; ok && json.Unmarshal(nested, &cacheCreation) == nil {
+	var cacheCreation map[string]jsoncodec.RawMessage
+	if nested, ok := fields["cache_creation"]; ok && jsoncodec.Unmarshal(nested, &cacheCreation) == nil {
 		appendRawCount(cacheCreation, "ephemeral_5m_input_tokens", "$.usage.cache_creation_5m_input_tokens")
 		appendRawCount(cacheCreation, "ephemeral_1h_input_tokens", "$.usage.cache_creation_1h_input_tokens")
 	}
-	var serverToolUse map[string]json.RawMessage
-	if nested, ok := fields["server_tool_use"]; ok && json.Unmarshal(nested, &serverToolUse) == nil {
+	var serverToolUse map[string]jsoncodec.RawMessage
+	if nested, ok := fields["server_tool_use"]; ok && jsoncodec.Unmarshal(nested, &serverToolUse) == nil {
 		appendRawCount(serverToolUse, "web_fetch_requests", "$.usage.web_fetch_requests")
 		appendRawCount(serverToolUse, "web_search_requests", "$.usage.web_search_requests")
 	}
@@ -870,7 +870,7 @@ func rawUsageJSON(raw string, usage any) string {
 	if raw != "" {
 		return raw
 	}
-	b, err := json.Marshal(usage)
+	b, err := jsoncodec.Marshal(usage)
 	if err != nil {
 		return ""
 	}

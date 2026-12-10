@@ -98,9 +98,9 @@ func manyExactFragmentCall(tb testing.TB, n int) (aipapi.Call, sdk.Matcher, *Gen
 	if err != nil {
 		tb.Fatal(err)
 	}
-	call := aipapi.Call{Messages: make([]aipapi.Message, n)}
-	for i := range call.Messages {
-		call.Messages[i] = aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: secret}}}
+	call := aipapi.Call{Items: make([]aipapi.Item, n)}
+	for i := range call.Items {
+		call.Items[i] = aipapi.Item{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: secret}}}
 	}
 	if err := call.Validate(); err != nil {
 		tb.Fatal(err)
@@ -111,7 +111,7 @@ func manyExactFragmentCall(tb testing.TB, n int) (aipapi.Call, sdk.Matcher, *Gen
 func checkManyExactFragmentCall(tb testing.TB, call *aipapi.Call, matcher sdk.Matcher, generation *GenerationServices) {
 	tb.Helper()
 	out, err := scanCall(tb.Context(), call, matcher, modeScan, DefaultScanMaxBytes, generation)
-	if err != nil || out.ScanLimitHit || len(out.discoveryFindings) != 0 || len(out.Findings) != len(call.Messages) {
+	if err != nil || out.ScanLimitHit || len(out.discoveryFindings) != 0 || len(out.Findings) != len(call.Items) {
 		tb.Fatalf("invalid exact-only-hit hybrid corpus: err=%v, limit=%v, discovery=%d, findings=%d", err, out.ScanLimitHit, len(out.discoveryFindings), len(out.Findings))
 	}
 	for _, finding := range out.Findings {

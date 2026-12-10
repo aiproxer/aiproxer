@@ -13,7 +13,6 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/aiproxer/aiproxer/internal/core/config"
-	"github.com/aiproxer/aiproxer/internal/core/largebody"
 	"github.com/aiproxer/aiproxer/internal/infra/backendplugins/manifest"
 	"github.com/aiproxer/aiproxer/internal/infra/hostcredentials"
 	"github.com/aiproxer/aiproxer/internal/standardplugins"
@@ -422,14 +421,11 @@ func TestBackendPluginCredentialCensusG01G19Matrix(t *testing.T) {
 			t.Fatalf("short 429 must not consume the secondary key, attempted %v", attempted)
 		}
 	})
-	t.Run("G13 no replay without proof", func(t *testing.T) {
+	t.Run("G13 no wire replay package", func(t *testing.T) {
 		t.Parallel()
-		if (largebody.WireReplayFactory{}.Valid()) {
-			t.Fatal("zero replay factory must be invalid")
-		}
-		factory, err := largebody.NewWireReplayFromBytes([]byte("probe-bytes"), 1<<20)
-		if err != nil || !factory.Valid() {
-			t.Fatalf("byte-backed replay factory must be valid, got %v", err)
+		path := filepath.Join(repoRoot(t), "internal", "core", "largebody")
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("retired replay package must be absent: stat error %v", err)
 		}
 	})
 	t.Run("G14 descriptor agreement", func(t *testing.T) {

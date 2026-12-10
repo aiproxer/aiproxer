@@ -30,7 +30,7 @@ func TestProjectTerminalDecisionEvidenceUsesCanonicalFacts(t *testing.T) {
 	pipeline := newResponsePipeline()
 	pipeline.rememberClientEvent(aipapi.Event{Kind: aipapi.EventTextDelta, Delta: "candidate assistant output"})
 
-	evidence := projectTerminalDecisionEvidence(request, attempt, pipeline)
+	evidence := mustProjectTerminalDecisionEvidence(t, request, attempt, pipeline)
 	if evidence.Objective != "finish the migration" {
 		t.Fatalf("objective = %q", evidence.Objective)
 	}
@@ -89,7 +89,7 @@ func TestProjectTerminalDecisionEvidenceIsBoundedAndCopied(t *testing.T) {
 	pipeline := newResponsePipeline()
 	pipeline.rememberClientEvent(aipapi.Event{Kind: aipapi.EventTextDelta, Delta: strings.Repeat("candidate ", terminaldecision.MaxEvidenceTextBytes)})
 
-	evidence := projectTerminalDecisionEvidence(request, nil, pipeline)
+	evidence := mustProjectTerminalDecisionEvidence(t, request, nil, pipeline)
 	if len(evidence.Objective) > terminaldecision.MaxEvidenceTextBytes || len(evidence.RecentText) > terminaldecision.MaxEvidenceTextBytes || len(evidence.CandidateText) > terminaldecision.MaxEvidenceTextBytes {
 		t.Fatalf("text bounds exceeded: objective=%d recent=%d candidate=%d", len(evidence.Objective), len(evidence.RecentText), len(evidence.CandidateText))
 	}

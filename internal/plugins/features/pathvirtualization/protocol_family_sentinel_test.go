@@ -271,7 +271,7 @@ func famItemCall() *aipapi.Call {
 				ToolCall: &aipapi.ToolCallItem{
 					CallID:    famCallID,
 					Name:      famToolName,
-					Arguments: json.RawMessage(famCallDocument()),
+					Arguments: string(famCallDocument()),
 				},
 			},
 			{
@@ -414,7 +414,7 @@ var famItemSurfaces = []famSurface{
 			for _, item := range call.Items {
 				if item.Kind == aipapi.ItemKindToolCall && item.ToolCall != nil &&
 					item.ToolCall.CallID == famCallID {
-					return famUnwrapDocument(item.ToolCall.Arguments)
+					return []byte(item.ToolCall.Arguments), true
 				}
 			}
 			return nil, false

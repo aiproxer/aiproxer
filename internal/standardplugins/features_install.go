@@ -86,8 +86,7 @@ func featurePartsNoop(n yaml.Node) (aipfeature.FeatureBundle, error) {
 //
 // Enablement lives on the outer plugin row (`plugins.features[].enabled`), not
 // in this subtree. An absent or `enabled: false` row never reaches this factory,
-// so the plane keeps no occupant and large-payload wire fast-path eligibility is
-// exactly what it is today (requirements.md 1.2).
+// so the plane keeps no occupant.
 func featureDownstreamCacheAffinity(n yaml.Node) (aipfeature.FeatureBundle, error) {
 	if err := requireEmptyFeatureYAML(downstreamcacheaffinity.ID, n); err != nil {
 		return aipfeature.FeatureBundle{}, err

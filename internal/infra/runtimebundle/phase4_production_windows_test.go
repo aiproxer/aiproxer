@@ -37,7 +37,7 @@ func TestProduction_UnknownKindViaBuildHost(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
-	kind := "prod-unknown-kind-e2e"
+	kind := "fake"
 	pluginRoot := stageProductionFakePlugin(t, kind)
 	cfgPath := writeProductionDiscoveryConfig(t, pluginRoot, kind)
 

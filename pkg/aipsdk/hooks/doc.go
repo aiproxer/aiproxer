@@ -10,6 +10,11 @@
 //   - ToolReactor is narrower (three methods) because its error semantics are selected by the
 //     hook bus via [ToolReactorErrorPolicy], not a per-hook FailureMode method.
 //
+// A hook that reads canonical content may implement [ContentBlobConsumer] to
+// receive spill-backed payload handles instead of an owned inline copy. The
+// default is inline materialization, so a hook that does not opt in keeps the
+// safe behavior.
+//
 // pkg/aipsdk stays free of internal/runtime types; only aipapi shapes appear in hook signatures.
 //
 // Tool reactions are expressed with [aipapi.ToolEvent] (canonical stream tool lifecycle); they

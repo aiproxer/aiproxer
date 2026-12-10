@@ -975,9 +975,15 @@ func TestPendingReal_actualContinuationWithdrawsB1Result(t *testing.T) {
 // pendingResultCounter derives customer counts from the observed canonical text.
 // It deliberately reports zero output during B-leg authority preparation, before
 // any private completion result has been released.
-type pendingResultCounter struct{ texts []string }
+type pendingResultCounter struct {
+	texts   []string
+	onInput func(aipapi.Call)
+}
 
-func (*pendingResultCounter) CountCall(context.Context, accountingapp.CountCallInput) (accountingapp.CountResult, error) {
+func (c *pendingResultCounter) CountCall(_ context.Context, in accountingapp.CountCallInput) (accountingapp.CountResult, error) {
+	if c.onInput != nil {
+		c.onInput(in.Call)
+	}
 	return accountingapp.CountResult{InputTokens: 7, TotalTokens: 7}, nil
 }
 
@@ -1140,7 +1146,12 @@ func TestPendingReal_providerQuantityRemainsSeparateFromResultCustomerQuantity(t
 // test package without introducing a production import cycle or SDK seam.
 func PendingResponsesConsumerFixtureForTest(t *testing.T, call *aipapi.Call, suppress bool) (aipapi.EventStream, func()) {
 	t.Helper()
-	counter := &pendingResultCounter{}
+	var inputCounted bool
+	wantCountInput := aipapi.CloneCall(*call)
+	counter := &pendingResultCounter{onInput: func(input aipapi.Call) {
+		inputCounted = true
+		assert.Equal(t, wantCountInput, input)
+	}}
 	traffic := &pendingCustomerTraffic{}
 	recorder := &pendingFailingRecorder{}
 	var settled []metering.Fact
@@ -1151,7 +1162,8 @@ func PendingResponsesConsumerFixtureForTest(t *testing.T, call *aipapi.Call, sup
 	f := newPendingRealStream(t, pendingRealOptions{call: call, counter: counter, trafficObserver: traffic, recorder: recorder, mandatory: true, events: events, settleRequestHook: func(_ context.Context, facts []metering.Fact) error { settled = append(settled, facts...); return nil }})
 	meter := pendingRealInstallMetering(t, f)
 	return f.stream, func() {
-		assert.Equal(t, *call, f.stream.facts.baseline)
+		assert.True(t, inputCounted, "terminal reconstruction must count the actual frontend request")
+		assertPayloadBaselinesReleased(t, f.stream)
 		want := pendingRealResult
 		if suppress {
 			want = "already answered"

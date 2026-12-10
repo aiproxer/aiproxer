@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"path/filepath"
 	"runtime"
 	"strings"
 )
@@ -66,10 +67,29 @@ func (g PolicyGate) Check(ctx context.Context, config, mode string) (PolicySnaps
 		}
 		files = os.DirFS("/")
 	}
-	if !path.IsAbs(config) || strings.ContainsRune(config, 0) {
+	if strings.ContainsRune(config, 0) || (!path.IsAbs(config) && !filepath.IsAbs(config)) {
 		return result, errors.New("claudeagentacp: absolute effective configuration directory required")
 	}
-	locations := []string{"etc/claude-code/managed-settings.json", "etc/claude-code/managed-settings.d", "etc/claude-code/managed-mcp.json", path.Join(strings.TrimPrefix(path.Clean(config), "/"), "remote-settings.json")}
+	// The FS is slash-rooted. A native absolute configuration path (for
+	// example a Windows volume path from a prepared environment) maps under
+	// that root retaining its drive volume as the first segment, so equal
+	// suffixes on different volumes never alias to one location. UNC volumes
+	// fail closed instead of being flattened onto a local segment. Slash
+	// paths keep their exact historical mapping. Only an injected FS reaches
+	// this mapping: production (Files == nil) above stays Linux-only.
+	configLocation := path.Join(strings.TrimPrefix(path.Clean(config), "/"), "remote-settings.json")
+	if !path.IsAbs(config) {
+		volume := filepath.VolumeName(config)
+		isDrive := len(volume) == 2 && volume[1] == ':' &&
+			((volume[0] >= 'A' && volume[0] <= 'Z') || (volume[0] >= 'a' && volume[0] <= 'z'))
+		if !isDrive {
+			return result, errors.New("claudeagentacp: absolute effective configuration directory required")
+		}
+		slash := filepath.ToSlash(filepath.Clean(config))
+		rest := strings.TrimPrefix(strings.TrimPrefix(slash, filepath.ToSlash(volume)), "/")
+		configLocation = path.Join(strings.ToLower(volume), rest, "remote-settings.json")
+	}
+	locations := []string{"etc/claude-code/managed-settings.json", "etc/claude-code/managed-settings.d", "etc/claude-code/managed-mcp.json", configLocation}
 	h := sha256.New()
 	for _, location := range locations {
 		if err := ctx.Err(); err != nil {

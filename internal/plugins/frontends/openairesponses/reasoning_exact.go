@@ -1,15 +1,15 @@
 package openairesponses
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/plugins/protocols/openairesponsesitem"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
-func canonExactResponsesReasoning(part *aipapi.ReasoningPart) (json.RawMessage, error) {
+func canonExactResponsesReasoning(part *aipapi.ReasoningPart) (jsoncodec.RawMessage, error) {
 	if part == nil {
 		return nil, fmt.Errorf("openairesponses: invalid reasoning item")
 	}
@@ -34,7 +34,7 @@ func exactReasoningWireObject(part *aipapi.ReasoningPart) (map[string]any, error
 		return nil, err
 	}
 	var obj map[string]any
-	if err := json.Unmarshal(canon, &obj); err != nil {
+	if err := jsoncodec.Unmarshal(canon, &obj); err != nil {
 		return nil, fmt.Errorf("openairesponses: invalid reasoning item")
 	}
 	if obj == nil {
@@ -43,9 +43,9 @@ func exactReasoningWireObject(part *aipapi.ReasoningPart) (map[string]any, error
 	return obj, nil
 }
 
-func exactReasoningAddedShell(canon json.RawMessage) (json.RawMessage, error) {
-	var obj map[string]json.RawMessage
-	if err := json.Unmarshal(canon, &obj); err != nil {
+func exactReasoningAddedShell(canon jsoncodec.RawMessage) (jsoncodec.RawMessage, error) {
+	var obj map[string]jsoncodec.RawMessage
+	if err := jsoncodec.Unmarshal(canon, &obj); err != nil {
 		return nil, fmt.Errorf("openairesponses: invalid reasoning item")
 	}
 	id := obj["id"]
@@ -53,10 +53,10 @@ func exactReasoningAddedShell(canon json.RawMessage) (json.RawMessage, error) {
 	if len(id) == 0 || len(typ) == 0 {
 		return nil, fmt.Errorf("openairesponses: invalid reasoning item")
 	}
-	shell := map[string]json.RawMessage{
+	shell := map[string]jsoncodec.RawMessage{
 		"id":      id,
 		"type":    typ,
-		"summary": json.RawMessage("[]"),
+		"summary": jsoncodec.RawMessage("[]"),
 	}
 	if status, ok := obj["status"]; ok {
 		shell["status"] = status
@@ -65,16 +65,16 @@ func exactReasoningAddedShell(canon json.RawMessage) (json.RawMessage, error) {
 	if err != nil {
 		return nil, fmt.Errorf("openairesponses: invalid reasoning item")
 	}
-	return json.RawMessage(raw), nil
+	return jsoncodec.RawMessage(raw), nil
 }
 
-func summaryTextsFromCanon(canon json.RawMessage) ([]string, error) {
+func summaryTextsFromCanon(canon jsoncodec.RawMessage) ([]string, error) {
 	var wire struct {
 		Summary []struct {
 			Text string `json:"text"`
 		} `json:"summary"`
 	}
-	if err := json.Unmarshal(canon, &wire); err != nil {
+	if err := jsoncodec.Unmarshal(canon, &wire); err != nil {
 		return nil, fmt.Errorf("openairesponses: invalid reasoning item")
 	}
 	out := make([]string, 0, len(wire.Summary))
@@ -84,11 +84,11 @@ func summaryTextsFromCanon(canon json.RawMessage) ([]string, error) {
 	return out, nil
 }
 
-func reasoningIDFromCanon(canon json.RawMessage) (string, error) {
+func reasoningIDFromCanon(canon jsoncodec.RawMessage) (string, error) {
 	var wire struct {
 		ID string `json:"id"`
 	}
-	if err := json.Unmarshal(canon, &wire); err != nil {
+	if err := jsoncodec.Unmarshal(canon, &wire); err != nil {
 		return "", fmt.Errorf("openairesponses: invalid reasoning item")
 	}
 	id := strings.TrimSpace(wire.ID)

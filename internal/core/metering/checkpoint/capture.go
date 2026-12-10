@@ -11,16 +11,7 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/scope"
 )
 
-// Snapshot is an in-memory metering checkpoint: public journal-safe fields plus
-// a sanitized Call clone used for recount/rerate. The Call body is never written
-// to the metering journal by default (requirement 2.7).
-type Snapshot struct {
-	Public   metering.Checkpoint
-	Call     aipapi.Call
-	Evidence *WireAttemptEvidence
-}
-
-// BindScope updates Public.Scope without mutating the immutable Call clone.
+// BindScope updates the journal-safe scope of the checkpoint.
 func (s *Snapshot) BindScope(sc scope.PrincipalScopeView) {
 	if s == nil {
 		return
@@ -81,9 +72,13 @@ func buildFrontendIngressPublicCheckpoint(
 	return pub, nil
 }
 
-// CaptureFrontendIngress clones the call before submit mutation, strips resume
-// secrets, and builds a public Checkpoint (requirements 2.1, 2.5–2.8).
-// It does not create usage-authority reservations.
+// CaptureFrontendIngress captures the public customer-view quantities before
+// submit mutation. It retains neither the call nor its credentials.
+//
+// The frontend snapshot has no content-comparison consumer. A legacy call's
+// content blobs still need their read validation; a blob-backed ordered call
+// also keeps its ordered shape validation. Neither computes a comparison
+// fingerprint; blob validation can still require hashing unread content.
 func CaptureFrontendIngress(in FrontendIngressInput) (Snapshot, error) {
 	id := strings.TrimSpace(in.CheckpointID)
 	if id == "" {
@@ -96,15 +91,14 @@ func CaptureFrontendIngress(in FrontendIngressInput) (Snapshot, error) {
 	if streamID == "customer-request:" {
 		return Snapshot{}, fmt.Errorf("metering/checkpoint: stream_id or call.id required")
 	}
-	cloned := SanitizeCall(aipapi.CloneCall(in.Call))
 	traceID := strings.TrimSpace(in.TraceID)
 	if traceID == "" {
-		traceID = strings.TrimSpace(cloned.ID)
+		traceID = strings.TrimSpace(in.Call.ID)
 	}
 	corr := metering.Correlation{
-		RequestID: strings.TrimSpace(cloned.ID),
-		ALegID:    strings.TrimSpace(cloned.Session.ALegID),
-		SessionID: cloned.Session.CorrelationID(),
+		RequestID: strings.TrimSpace(in.Call.ID),
+		ALegID:    strings.TrimSpace(in.Call.Session.ALegID),
+		SessionID: in.Call.Session.CorrelationID(),
 		TraceID:   traceID,
 	}
 	pub, err := buildFrontendIngressPublicCheckpoint(
@@ -119,77 +113,11 @@ func CaptureFrontendIngress(in FrontendIngressInput) (Snapshot, error) {
 	if err != nil {
 		return Snapshot{}, err
 	}
-	snap := Snapshot{Public: pub, Call: cloned}
-	snap.DeriveAndApplyIngressQuantities()
-	return snap, nil
-}
-
-// WireFrontendIngressInput captures a logical-request frontend-ingress checkpoint
-// from bounded facts on the wire path without requiring or retaining a aipapi.Call
-// (Requirements 15.1–15.3, 16.1–16.6, 19).
-type WireFrontendIngressInput struct {
-	RequestID       string
-	TraceID         string // runtime trace; defaults to RequestID when empty
-	CheckpointID    string // defaults to "customer-request:" + RequestID
-	StreamID        string // defaults to "customer-request:" + RequestID
-	Scope           scope.PrincipalScopeView
-	FrontendID      string
-	ALegID          string
-	SessionID       string // authoritative session ID or correlation ID
-	MaxOutputTokens *int   // optional max output token bound
-	Perspective     metering.EconomicPerspective
-	Now             time.Time
-}
-
-// CaptureWireFrontendIngress builds an immutable frontend-ingress checkpoint strictly
-// from bounded wire facts, sharing exact quantity and checkpoint validation logic
-// with canonical execution while guaranteeing that no aipapi.Call is cloned or retained
-// (Requirements 15.1–15.3, 16.1–16.6, 19).
-func CaptureWireFrontendIngress(in WireFrontendIngressInput) (Snapshot, error) {
-	reqID := strings.TrimSpace(in.RequestID)
-	if reqID == "" {
-		return Snapshot{}, fmt.Errorf("metering/checkpoint: request_id required")
-	}
-	id := strings.TrimSpace(in.CheckpointID)
-	if id == "" {
-		id = "customer-request:" + reqID
-	}
-	streamID := strings.TrimSpace(in.StreamID)
-	if streamID == "" {
-		streamID = "customer-request:" + reqID
-	}
-	traceID := strings.TrimSpace(in.TraceID)
-	if traceID == "" {
-		traceID = reqID
-	}
-	corr := metering.Correlation{
-		RequestID: reqID,
-		ALegID:    strings.TrimSpace(in.ALegID),
-		SessionID: strings.TrimSpace(in.SessionID),
-		TraceID:   traceID,
-	}
-	pub, err := buildFrontendIngressPublicCheckpoint(
-		id,
-		streamID,
-		in.Perspective,
-		corr,
-		in.Scope,
-		in.FrontendID,
-		in.Now,
-	)
-	if err != nil {
-		return Snapshot{}, err
-	}
-
-	var maxOutput *int64
-	if in.MaxOutputTokens != nil {
-		v := int64(*in.MaxOutputTokens)
-		maxOutput = &v
-	}
-
-	snap := Snapshot{Public: pub, Call: aipapi.Call{}}
-	snap.ApplyQuantities(QuantitiesFromCountAndMaxOutput64(maxOutput))
-	return snap, nil
+	// A blob-backed ordered call is the only frontend shape whose ordered
+	// grammar and blob reads FreezeBillable used to validate. Pure inline
+	// ordered content already passed public Call.Validate and has no read.
+	validateOrdered := hasOrderedBillableContent(in.Call) && hasContentBlob(in.Call)
+	return captureIngress(pub, in.Call, false, validateOrdered, nil)
 }
 
 // RequestHolder retains the single frontend-ingress snapshot for one logical request
@@ -266,27 +194,6 @@ func (h *RequestHolder) CaptureOrReuseFrontendIngress(in FrontendIngressInput) (
 	return snap, nil
 }
 
-// CaptureOrReuseWireFrontendIngress returns the existing FE ingress snapshot when set,
-// otherwise captures and stores a new wire-native one without retaining a Call
-// (Requirements 15.1–15.3, 16, 19).
-func (h *RequestHolder) CaptureOrReuseWireFrontendIngress(in WireFrontendIngressInput) (Snapshot, error) {
-	if h == nil {
-		return CaptureWireFrontendIngress(in)
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.FrontendIngress != nil {
-		return *h.FrontendIngress, nil
-	}
-	snap, err := CaptureWireFrontendIngress(in)
-	if err != nil {
-		return Snapshot{}, err
-	}
-	cp := snap
-	h.FrontendIngress = &cp
-	return snap, nil
-}
-
 // BackendIngressInput captures a backend-attempt freeze immediately before Open.
 type BackendIngressInput struct {
 	Call         aipapi.Call
@@ -301,6 +208,16 @@ type BackendIngressInput struct {
 	TraceID      string // runtime trace; defaults to Call.ID when empty (never FE stream id)
 	Perspective  metering.EconomicPerspective
 	Now          time.Time
+	// SkipContentProof omits the private comparison fingerprint when the caller
+	// established that no later phase can expose the call to a mutation-capable
+	// callback. Legacy blob validation remains; ordered content keeps its shape
+	// and read validation without a comparison fingerprint. A zero BillableFreeze fails closed.
+	SkipContentProof bool
+	// BillableMemo, when set, supplies exact per-leaf values to the exposed
+	// freeze only. It is consulted solely on the SkipContentProof=false path
+	// that computes the comparison fingerprint; the skip-proof validation
+	// path never touches it.
+	BillableMemo *BillableLeafMemo
 }
 
 func buildBackendIngressPublicCheckpoint(
@@ -347,7 +264,7 @@ func buildBackendIngressPublicCheckpoint(
 }
 
 // CaptureBackendIngress freezes the final provider-neutral attempt call
-// (requirements 2.2, 5.1). Callers must AssertNotWidened before Open if the
+// (requirements 2.2, 5.1). Callers can check Billable before Open if the
 // working call may still mutate.
 func CaptureBackendIngress(in BackendIngressInput) (Snapshot, error) {
 	id := strings.TrimSpace(in.CheckpointID)
@@ -371,25 +288,24 @@ func CaptureBackendIngress(in BackendIngressInput) (Snapshot, error) {
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	cloned := SanitizeCall(aipapi.CloneCall(in.Call))
 	aLeg := strings.TrimSpace(in.ALegID)
 	if aLeg == "" {
-		aLeg = strings.TrimSpace(cloned.Session.ALegID)
+		aLeg = strings.TrimSpace(in.Call.Session.ALegID)
 	}
 	traceID := strings.TrimSpace(in.TraceID)
 	if traceID == "" {
-		traceID = strings.TrimSpace(cloned.ID)
+		traceID = strings.TrimSpace(in.Call.ID)
 	}
 	pub, err := buildBackendIngressPublicCheckpoint(
 		id,
 		streamID,
 		perspective,
 		metering.Correlation{
-			RequestID: strings.TrimSpace(cloned.ID),
+			RequestID: strings.TrimSpace(in.Call.ID),
 			ALegID:    aLeg,
 			BLegID:    bLegID,
 			AttemptID: attemptID,
-			SessionID: cloned.Session.CorrelationID(),
+			SessionID: in.Call.Session.CorrelationID(),
 			TraceID:   traceID,
 		},
 		in.Scope,
@@ -400,138 +316,38 @@ func CaptureBackendIngress(in BackendIngressInput) (Snapshot, error) {
 	if err != nil {
 		return Snapshot{}, err
 	}
-	snap := Snapshot{Public: pub, Call: cloned}
-	snap.DeriveAndApplyIngressQuantities()
-	return snap, nil
+	// The backend boundary may receive content changed by request hooks, so an
+	// ordered call keeps its shape and read validation. Only a comparison
+	// consumer needs the private proof.
+	freeze := !in.SkipContentProof
+	validateOrdered := in.SkipContentProof && hasOrderedBillableContent(in.Call)
+	return captureIngress(pub, in.Call, freeze, validateOrdered, in.BillableMemo)
 }
 
-// WireBackendIngressInput captures an immutable backend-attempt freeze from bounded
-// wire facts immediately before Open, without requiring or retaining a aipapi.Call
-// (Requirements 10, 15.1–15.3, 19).
-type WireBackendIngressInput struct {
-	RequestID       string
-	TraceID         string // runtime trace; defaults to RequestID when empty
-	AttemptID       string
-	BLegID          string // defaults to AttemptID when empty
-	ALegID          string
-	SessionID       string // authoritative session ID or correlation ID
-	Scope           scope.PrincipalScopeView
-	BackendID       string
-	Model           string
-	CheckpointID    string // defaults to "operator-attempt:" + AttemptID
-	StreamID        string // defaults to "operator-attempt:" + AttemptID
-	MaxOutputTokens *int   // optional max output token bound
-	Perspective     metering.EconomicPerspective
-	Now             time.Time
-
-	// Digest evidence (Req 15.3, Design 10):
-	SourceDigest  [32]byte // SHA-256 digest of captured source payload
-	RewriteDigest [32]byte // digest of model rewrite token / splice (or zero if no rewrite)
-	AttemptDigest [32]byte // composite attempt digest
-}
-
-// CaptureWireBackendIngress builds an immutable backend-attempt checkpoint strictly
-// from bounded wire facts, sharing exact quantity and checkpoint validation logic
-// with canonical execution while guaranteeing that no aipapi.Call is cloned or retained
-// (Requirements 10, 15.1–15.3, 19).
-func CaptureWireBackendIngress(in WireBackendIngressInput) (Snapshot, error) {
-	reqID := strings.TrimSpace(in.RequestID)
-	if reqID == "" {
-		return Snapshot{}, fmt.Errorf("metering/checkpoint: request_id required")
+// captureIngress retains public checkpoint identity and quantities. It computes
+// the private content proof only when freeze reports a comparison consumer.
+// Otherwise it performs the validation FreezeBillable would have performed,
+// without a comparison fingerprint or outer framing.
+func captureIngress(pub metering.Checkpoint, call aipapi.Call, freeze, validateOrdered bool, memo *BillableLeafMemo) (Snapshot, error) {
+	snap := Snapshot{Public: pub}
+	snap.ApplyQuantities(QuantitiesFromCall(call))
+	if freeze {
+		billable, err := FreezeBillableWithMemo(call, memo)
+		if err != nil {
+			return Snapshot{}, err
+		}
+		snap.Billable = billable
+		return snap, nil
 	}
-	attemptID := strings.TrimSpace(in.AttemptID)
-	if attemptID == "" {
-		return Snapshot{}, fmt.Errorf("metering/checkpoint: attempt_id required")
-	}
-	bLegID := strings.TrimSpace(in.BLegID)
-	if bLegID == "" {
-		bLegID = attemptID
-	}
-	id := strings.TrimSpace(in.CheckpointID)
-	if id == "" {
-		id = "operator-attempt:" + attemptID
-	}
-	streamID := strings.TrimSpace(in.StreamID)
-	if streamID == "" {
-		streamID = "operator-attempt:" + attemptID
-	}
-	traceID := strings.TrimSpace(in.TraceID)
-	if traceID == "" {
-		traceID = reqID
-	}
-	perspective := in.Perspective
-	if perspective == "" {
-		perspective = metering.PerspectiveOperator
-	}
-	now := in.Now
-	if now.IsZero() {
-		now = time.Now().UTC()
-	}
-	corr := metering.Correlation{
-		RequestID: reqID,
-		ALegID:    strings.TrimSpace(in.ALegID),
-		BLegID:    bLegID,
-		AttemptID: attemptID,
-		SessionID: strings.TrimSpace(in.SessionID),
-		TraceID:   traceID,
-	}
-	pub, err := buildBackendIngressPublicCheckpoint(
-		id,
-		streamID,
-		perspective,
-		corr,
-		in.Scope,
-		in.BackendID,
-		in.Model,
-		now,
-	)
-	if err != nil {
+	if err := validateIngressContent(call, validateOrdered); err != nil {
 		return Snapshot{}, err
 	}
-
-	attDigest := in.AttemptDigest
-	if attDigest == [32]byte{} && in.SourceDigest != [32]byte{} {
-		attDigest = ComputeAttemptDigest(in.SourceDigest, in.RewriteDigest, in.Model)
-	}
-
-	snap := Snapshot{
-		Public: pub,
-		Call:   aipapi.Call{},
-		Evidence: &WireAttemptEvidence{
-			SourceDigest:    in.SourceDigest,
-			RewriteDigest:   in.RewriteDigest,
-			AttemptDigest:   attDigest,
-			Model:           strings.TrimSpace(in.Model),
-			MaxOutputTokens: in.MaxOutputTokens,
-		},
-	}
-	snap.ApplyQuantities(QuantitiesFromCountAndMaxOutput(in.MaxOutputTokens))
 	return snap, nil
 }
 
 // StoreBackendIngress captures and retains a backend-ingress snapshot for an attempt.
 func (h *RequestHolder) StoreBackendIngress(in BackendIngressInput) (Snapshot, error) {
 	snap, err := CaptureBackendIngress(in)
-	if err != nil {
-		return Snapshot{}, err
-	}
-	if h == nil {
-		return snap, nil
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.BackendIngress == nil {
-		h.BackendIngress = make(map[string]*Snapshot)
-	}
-	cp := snap
-	h.BackendIngress[strings.TrimSpace(in.AttemptID)] = &cp
-	return snap, nil
-}
-
-// StoreWireBackendIngress captures and retains a wire-native backend-ingress snapshot for an attempt
-// (Requirements 10, 15.1–15.3, 19).
-func (h *RequestHolder) StoreWireBackendIngress(in WireBackendIngressInput) (Snapshot, error) {
-	snap, err := CaptureWireBackendIngress(in)
 	if err != nil {
 		return Snapshot{}, err
 	}
@@ -562,7 +378,7 @@ func (h *RequestHolder) BackendIngressFor(attemptID string) *Snapshot {
 }
 
 // MergeFrontendIngressQuantities merges deferred counts into the FE snapshot
-// without changing CheckpointID or the frozen Call (design deferred counting).
+// without changing CheckpointID or the billable fingerprint.
 func (h *RequestHolder) MergeFrontendIngressQuantities(additions []metering.Quantity) {
 	if h == nil {
 		return

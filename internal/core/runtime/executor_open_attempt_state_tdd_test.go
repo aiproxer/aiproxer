@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/b2bua"
@@ -26,6 +28,267 @@ import (
 	sdk "github.com/aiproxer/aiproxer/pkg/aipsdk/hooks"
 	sdkterminal "github.com/aiproxer/aiproxer/pkg/aipsdk/terminal"
 )
+
+func TestSelectedWithdrawal_CommitRejectsLateHandle(t *testing.T) {
+	c := leglifecycle.NewCoordinator(leglifecycle.CoordinatorConfig{})
+	a := c.StartObservedALeg("selected", false, leglifecycle.LiveFacts{})
+	defer a.End()
+	_, permit, err := a.BeginBLegLaunch(t.Context(), "late")
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := c.TerminateBLeg(t.Context(), "selected", "late")
+	if err != nil || !result.Accepted || !result.Partial {
+		t.Fatalf("withdraw: %+v %v", result, err)
+	}
+	stream := &spyLoserStream{}
+	tx := &attemptTx{e: &Executor{}, reqFacts: requestFacts{aScope: a}, bleg: b2bua.BLegRecord{BLegID: "late"}, stream: stream, launchPermit: permit}
+	ready := tx.HandoffReady(pendingSelectionEffects{})
+	err = tx.commitLaunchOrRegister(t.Context(), ready, a, false)
+	if !errors.Is(err, leglifecycle.ErrBLegWithdrawn) {
+		t.Errorf("late commit = %v; want attempt-local withdrawal", err)
+	}
+	ready.Dispose(t.Context(), err)
+	cancels, closes, cause := stream.counts()
+	if cancels != 1 || closes != 1 || cause != leglifecycle.OperatorCancelCause() {
+		t.Fatalf("cleanup = %d/%d %+v", cancels, closes, cause)
+	}
+	if a.Err() != nil {
+		t.Fatalf("shared scope canceled: %v", a.Err())
+	}
+}
+
+func TestSelectedWithdrawal_FencesSlotBeforeConsumption(t *testing.T) {
+	c := leglifecycle.NewCoordinator(leglifecycle.CoordinatorConfig{})
+	a := c.StartObservedALeg("selected", false, leglifecycle.LiveFacts{})
+	defer a.End()
+	_, permit, err := a.BeginBLegLaunch(t.Context(), "handoff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The entry marker wins before the opening/handoff owner has disposed its handle.
+	if _, err := permit.Commit(aipapi.NewFixedEventStream(nil)); err != nil {
+		t.Fatal(err)
+	}
+	provider := &spyLoserStream{}
+	tx := &attemptTx{e: &Executor{}, reqFacts: requestFacts{aScope: a}, bleg: b2bua.BLegRecord{BLegID: "handoff"}, stream: provider, launchPermit: permit}
+	ready := tx.HandoffReady(pendingSelectionEffects{})
+	ready.state = readyStatePrepared
+	old := newAttemptSession(attemptSessionInput{})
+	slot := &attemptSlot{current: old}
+	if result, err := c.TerminateBLeg(t.Context(), "selected", "handoff"); err != nil || !result.Accepted {
+		t.Fatalf("withdraw: %+v %v", result, err)
+	}
+	owner := &parallelDecisionOwner{accepting: true, e: &Executor{}, decisionCh: make(chan parallelDecisionSnapshot, 1), raceCancel: func() { t.Error("withdrawn offer canceled surviving arms") }}
+	owner.handleHandoff(t.Context(), outcomeHandoff{outcome: parallelArmOutcome{ready: ready}, ack: make(chan bool, 1)}, false)
+	if owner.published {
+		t.Fatal("withdrawn offer won the race decision")
+	}
+	if _, published := slot.swapIfOpen(ready); published || slot.snapshot() != old || ready.IsConsumed() {
+		t.Fatal("withdrawn identity was consumed or installed")
+	}
+	ready.Dispose(t.Context(), errPublicationClosed)
+	cancels, closes, cause := provider.counts()
+	if cancels != 1 || closes != 1 || cause != leglifecycle.OperatorCancelCause() {
+		t.Fatalf("handoff cleanup: %d/%d %+v", cancels, closes, cause)
+	}
+}
+
+func TestSelectedWithdrawal_BridgeAdmissionAndDirectIdentity(t *testing.T) {
+	c := leglifecycle.NewCoordinator(leglifecycle.CoordinatorConfig{})
+	a := c.StartObservedALeg("selected", false, leglifecycle.LiveFacts{})
+	defer a.End()
+	old := newAttemptSession(attemptSessionInput{bleg: b2bua.BLegRecord{BLegID: "old"}})
+	slot := &attemptSlot{current: old}
+	tx := &attemptTx{e: &Executor{}, reqFacts: requestFacts{aScope: a}, bleg: b2bua.BLegRecord{BLegID: "direct"}, stream: &spyLoserStream{}}
+	ready := tx.HandoffReady(pendingSelectionEffects{})
+	if err := tx.commitLaunchOrRegister(t.Context(), ready, a, false); err != nil {
+		t.Fatal(err)
+	}
+	ready.state = readyStatePrepared
+	result, err := c.TerminateBLeg(t.Context(), "selected", "direct")
+	if err != nil || !result.Accepted {
+		t.Fatalf("withdraw: %+v %v", result, err)
+	}
+	if _, published := slot.swapIfOpen(ready); published || slot.snapshot() != old {
+		t.Fatal("withdrawn direct entry replaced current slot")
+	}
+	ready.Dispose(t.Context(), leglifecycle.ErrBLegWithdrawn)
+	terminal := newTurnTerminalWithALeg(a, aLegEndBase)
+	if err := terminal.registerReplacement(t.Context(), replacementOpenResult{bleg: tx.bleg}, ready); !errors.Is(err, leglifecycle.ErrBLegWithdrawn) {
+		t.Fatalf("old receipt re-registration: %v", err)
+	}
+	// Reusing the ID is new work, not a reservation or resurrection of ready.
+	tx2 := &attemptTx{e: &Executor{}, reqFacts: requestFacts{aScope: a}, bleg: b2bua.BLegRecord{BLegID: "direct"}, stream: &spyLoserStream{}}
+	next := tx2.HandoffReady(pendingSelectionEffects{})
+	if err := tx2.commitLaunchOrRegister(t.Context(), next, a, false); err != nil {
+		t.Fatal(err)
+	}
+	next.state = readyStatePrepared
+	if _, published := slot.swapIfOpen(next); !published {
+		t.Fatal("new same-ID entry refused")
+	}
+	result, err = c.TerminateBLeg(t.Context(), "selected", "direct")
+	if err != nil || !result.Accepted {
+		t.Fatalf("new bridge: %+v %v", result, err)
+	}
+	if a.Err() != nil {
+		t.Fatal("selected bridge canceled shared scope")
+	}
+}
+
+type bindingObservedStream struct {
+	spyLoserStream
+	session *attemptSession
+	bound   atomic.Bool
+}
+
+func (s *bindingObservedStream) Cancel(ctx context.Context, cause aipapi.CancelCause) aipapi.CancelResult {
+	s.bound.Store(s.session.launchPermit.Load() != nil)
+	return s.spyLoserStream.Cancel(ctx, cause)
+}
+
+func TestSelectedWithdrawal_DirectRegistrationBindsBeforeTerminal(t *testing.T) {
+	for _, replacement := range []bool{false, true} {
+		for _, canceled := range []bool{false, true} {
+			name := fmt.Sprintf("replacement=%t/canceled=%t", replacement, canceled)
+			t.Run(name, func(t *testing.T) {
+				c := leglifecycle.NewCoordinator(leglifecycle.CoordinatorConfig{})
+				a := c.StartObservedALeg("selected", false, leglifecycle.LiveFacts{})
+				defer a.End()
+				stream := &bindingObservedStream{}
+				tx := &attemptTx{e: &Executor{}, reqFacts: requestFacts{aScope: a}, bleg: b2bua.BLegRecord{BLegID: "binding"}, stream: stream}
+				ready := tx.HandoffReady(pendingSelectionEffects{})
+				stream.session = tx.session
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				if canceled {
+					cancel()
+				}
+				var err error
+				if replacement {
+					terminal := newTurnTerminalWithALeg(a, aLegEndBase)
+					err = terminal.registerReplacement(ctx, replacementOpenResult{bleg: tx.bleg}, ready)
+				} else {
+					err = tx.commitLaunchOrRegister(ctx, ready, a, false)
+				}
+				wantCause := leglifecycle.OperatorCancelCause()
+				if canceled {
+					if !errors.Is(err, context.Canceled) {
+						t.Fatalf("canceled registration: %v", err)
+					}
+					wantCause = aipapi.CancelCause{Kind: aipapi.CancelContextDone}
+				} else {
+					if err != nil {
+						t.Fatal(err)
+					}
+					if result, err := c.TerminateBLeg(t.Context(), "selected", "binding"); err != nil || !result.Accepted {
+						t.Fatalf("withdraw registered entry: %+v %v", result, err)
+					}
+				}
+				if !stream.bound.Load() {
+					t.Error("lifecycle reached published handle before its cleanup receipt was bound")
+				}
+				ready.Dispose(t.Context(), context.Canceled)
+				if cancels, closes, cause := stream.counts(); cancels != 1 || closes != 1 || cause != wantCause {
+					t.Errorf("cleanup = %d/%d %+v; want 1/1 %+v", cancels, closes, cause, wantCause)
+				}
+				if result, err := c.TerminateBLeg(t.Context(), "selected", "binding"); err != nil || result.Accepted {
+					t.Fatalf("terminal leaked entry: %+v %v", result, err)
+				}
+				if a.Err() != nil {
+					t.Fatalf("shared scope canceled: %v", a.Err())
+				}
+			})
+		}
+	}
+}
+
+func TestSelectedWithdrawal_OldReleasePreservesDirectSuccessor(t *testing.T) {
+	c := leglifecycle.NewCoordinator(leglifecycle.CoordinatorConfig{})
+	a := c.StartObservedALeg("selected", false, leglifecycle.LiveFacts{})
+	defer a.End()
+	oldTx := &attemptTx{e: &Executor{}, reqFacts: requestFacts{aScope: a}, bleg: b2bua.BLegRecord{BLegID: "reused"}, stream: &spyLoserStream{}}
+	old := oldTx.HandoffReady(pendingSelectionEffects{})
+	if err := oldTx.commitLaunchOrRegister(t.Context(), old, a, false); err != nil {
+		t.Fatal(err)
+	}
+	newTx := &attemptTx{e: &Executor{}, reqFacts: requestFacts{aScope: a}, bleg: oldTx.bleg, stream: &spyLoserStream{}}
+	next := newTx.HandoffReady(pendingSelectionEffects{})
+	if err := newTx.commitLaunchOrRegister(t.Context(), next, a, false); err != nil {
+		t.Fatal(err)
+	}
+	old.Dispose(t.Context(), leglifecycle.ErrBLegInactive)
+	if result, err := c.TerminateBLeg(t.Context(), "selected", "reused"); err != nil || !result.Accepted {
+		t.Fatalf("old release removed successor: %+v %v", result, err)
+	}
+}
+
+func TestSelectedWithdrawal_CurrentReplacementFenceOrders(t *testing.T) {
+	for _, withdrawFirst := range []bool{true, false} {
+		t.Run(fmt.Sprintf("withdrawFirst=%t", withdrawFirst), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c := leglifecycle.NewCoordinator(leglifecycle.CoordinatorConfig{})
+				a := c.StartObservedALeg("a", false, leglifecycle.LiveFacts{})
+				defer a.End()
+				makeReady := func(id string) *readyAttempt {
+					_, permit, err := a.BeginBLegLaunch(t.Context(), id)
+					if err != nil {
+						t.Fatal(err)
+					}
+					session := newAttemptSession(attemptSessionInput{inner: aipapi.NewFixedEventStream(nil), aScope: a, bleg: b2bua.BLegRecord{ALegID: "a", BLegID: id}})
+					session.bindLaunchPermit(permit)
+					ready := newReadyAttempt(session, pendingSelectionEffects{})
+					if result, err := permit.Commit(ready.lifecycleHandle()); err != nil || result.Canceled {
+						t.Fatalf("commit: %+v %v", result, err)
+					}
+					ready.state = readyStatePrepared
+					return ready
+				}
+				old, next := makeReady("old"), makeReady("next")
+				slot := &attemptSlot{}
+				if _, ok := slot.swapIfOpen(old); !ok {
+					t.Fatal("initial bridge rejected")
+				}
+				next.mu.Lock()
+				next.opInFlight = true
+				next.mu.Unlock()
+				done := make(chan bool, 1)
+				go func() { _, ok := slot.swapIfOpen(next); done <- ok }()
+				synctest.Wait()
+				withdraw := func() {
+					if result, err := c.TerminateBLeg(t.Context(), "a", "old"); err != nil || !result.Accepted {
+						t.Fatalf("withdraw: %+v %v", result, err)
+					}
+				}
+				if withdrawFirst {
+					withdraw()
+				}
+				next.mu.Lock()
+				next.opInFlight = false
+				next.getCond().Broadcast()
+				next.mu.Unlock()
+				if published := <-done; published == withdrawFirst {
+					t.Fatalf("published=%t after withdrawFirst=%t", published, withdrawFirst)
+				}
+				if withdrawFirst {
+					if slot.snapshot() != old.boundSess || next.IsConsumed() {
+						t.Fatal("withdrawn current lost slot or successor ownership")
+					}
+					next.Dispose(t.Context(), leglifecycle.ErrOperatorTerminated)
+				} else {
+					withdraw()
+					if slot.snapshot() != next.boundSess || next.launchError() != nil {
+						t.Fatal("old nonbridged withdrawal canceled the published successor")
+					}
+				}
+				if a.Err() != nil {
+					t.Fatal("selected action canceled shared scope")
+				}
+			})
+		})
+	}
+}
 
 func TestTDD_TypeAndPointerAbsence(t *testing.T) {
 	// Assert that candidatePlan, candidateEvaluationOutcome, candidateRejection are defined.

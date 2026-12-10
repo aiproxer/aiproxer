@@ -146,7 +146,7 @@ func TestAdditionalCoverageEdgeCases(t *testing.T) {
 			Refusal: "I cannot do that",
 		}
 		wRef := encodeContentPart(pRef, aipapi.RoleAssistant)
-		if wRef.Type != "refusal" || wRef.Refusal != "I cannot do that" {
+		if wRef.Type != "refusal" || wRef.Refusal == nil || *wRef.Refusal != "I cannot do that" {
 			t.Errorf("unexpected refusal part: %+v", wRef)
 		}
 	})

@@ -91,7 +91,7 @@ func attachAuthorityCoordinators(rt *runtime.AccountingRuntime, prod ProductionO
 		desc := reg.Descriptor
 		req.Slots = append(req.Slots, authoritycoord.RequestSlot{
 			ID: id, Class: class, Provider: reg.Provider, Strength: posture.Strength, FailureBehavior: posture.FailureBehavior,
-			Descriptor: &desc, Stage: authority.StageRequestAdmit,
+			Descriptor: &desc, Stage: authority.StageRequestAdmit, NeedsRequestModel: reg.NeedsRequestModel,
 		})
 	}
 	seen = map[string]struct{}{}
@@ -121,7 +121,7 @@ func attachAuthorityCoordinators(rt *runtime.AccountingRuntime, prod ProductionO
 			Descriptor: &desc, Stage: authority.StageAttemptAdmit,
 		})
 	}
-	if err := rejectOverlappingRegistrationIDs(prod); err != nil {
+	if err := RejectOverlappingRegistrationStages(prod.RequestRegistrations, prod.AttemptRegistrations, prod.ConcurrencyRegistration, "runtimebundle"); err != nil {
 		return err
 	}
 	if req != nil && rt.ConcurrencyProvider != nil {
@@ -132,7 +132,8 @@ func attachAuthorityCoordinators(rt *runtime.AccountingRuntime, prod ProductionO
 	return nil
 }
 
-func rejectOverlappingRegistrationIDs(prod ProductionOptions) error {
+// RejectOverlappingRegistrationStages rejects repeated provider IDs claiming the same stage.
+func RejectOverlappingRegistrationStages(requests []authority.RequestRegistration, attempts []authority.AttemptRegistration, concurrency *authority.ConcurrencyRegistration, prefix string) error {
 	stagesByID := map[string]map[authority.Stage]struct{}{}
 	claim := func(id string, postures []authority.StagePosture) error {
 		id = strings.TrimSpace(id)
@@ -146,24 +147,24 @@ func rejectOverlappingRegistrationIDs(prod ProductionOptions) error {
 		}
 		for _, p := range postures {
 			if _, dup := seen[p.Stage]; dup {
-				return fmt.Errorf("runtimebundle: duplicate provider id %q for overlapping stage %q", id, p.Stage)
+				return fmt.Errorf("%s: duplicate provider id %q for overlapping stage %q", prefix, id, p.Stage)
 			}
 			seen[p.Stage] = struct{}{}
 		}
 		return nil
 	}
-	for _, reg := range prod.RequestRegistrations {
+	for _, reg := range requests {
 		if err := claim(reg.Descriptor.ID, reg.Descriptor.Postures); err != nil {
 			return err
 		}
 	}
-	for _, reg := range prod.AttemptRegistrations {
+	for _, reg := range attempts {
 		if err := claim(reg.Descriptor.ID, reg.Descriptor.Postures); err != nil {
 			return err
 		}
 	}
-	if prod.ConcurrencyRegistration != nil {
-		if err := claim(prod.ConcurrencyRegistration.Descriptor.ID, prod.ConcurrencyRegistration.Descriptor.Postures); err != nil {
+	if concurrency != nil {
+		if err := claim(concurrency.Descriptor.ID, concurrency.Descriptor.Postures); err != nil {
 			return err
 		}
 	}

@@ -7,8 +7,21 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/openairesponses"
 	frontend "github.com/aiproxer/aiproxer/internal/plugins/frontends/openairesponses"
+	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/stretchr/testify/require"
 )
+
+func legacyResponseCall(t *testing.T, call *aipapi.Call) *aipapi.Call {
+	t.Helper()
+	target := aipapi.DefaultLegacyProjectionTarget(nil, aipapi.ReasoningReplaySupport{
+		Dialects: []aipapi.ReasoningDialect{aipapi.ReasoningDialectOpenAIResponsesItemV1},
+	})
+	view, err := aipapi.ProjectItemsToLegacyView(*call, target)
+	require.NoError(t, err)
+	out := *call
+	out.Items, out.Instructions, out.Messages = nil, view.Instructions, view.Messages
+	return &out
+}
 
 func TestResponsesRepresentableHistoryPreservesPrefixAndOrder(t *testing.T) {
 	const body = `{"model":"gpt-6.2-sol","instructions":"turn guidance","input":[
@@ -25,7 +38,7 @@ func TestResponsesRepresentableHistoryPreservesPrefixAndOrder(t *testing.T) {
 	]}`
 	decoded, err := frontend.DecodeCreateRequest([]byte(body), frontend.DecodeOptions{RouteSelector: "fixture:gpt-6.2-sol"})
 	require.NoError(t, err)
-	params, err := openairesponses.ParamsForCall(decoded.Call, routing.AttemptCandidate{})
+	params, err := openairesponses.ParamsForCall(legacyResponseCall(t, decoded.Call), routing.AttemptCandidate{})
 	require.NoError(t, err)
 	wire, err := json.Marshal(params)
 	require.NoError(t, err)

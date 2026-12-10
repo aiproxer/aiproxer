@@ -10,10 +10,12 @@ import (
 	"sync/atomic"
 	"time"
 
+	coreauth "github.com/aiproxer/aiproxer/internal/core/auth"
 	"github.com/aiproxer/aiproxer/internal/core/execctx"
 	"github.com/aiproxer/aiproxer/internal/core/safety"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/auxiliary"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/execview"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/genpin"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/scope"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/submission"
@@ -507,6 +509,8 @@ func (s *BackgroundScheduler) submitCollect(ctx context.Context, req auxiliary.R
 	if parent, ok := scope.ScopeFromContext(ctx); ok {
 		job.scope = parent
 		job.hasScope = true
+	} else if p, ok := execview.PrincipalFromContext(ctx); ok && strings.TrimSpace(p.ID) != "" {
+		job.scope, job.hasScope = coreauth.ScopeFromLegacyPrincipal(p), true
 	}
 	// The operator-declared funding decision is captured here, at
 	// submission: the worker context is derived from the process root, so an

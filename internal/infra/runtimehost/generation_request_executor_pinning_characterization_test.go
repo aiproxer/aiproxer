@@ -12,23 +12,8 @@ package runtimehost_test
 //   - The generation-scoped executor is co-located with the handler in the same
 //     immutable PublishedRequestPlane object (as GenerationBundle does:
 //     Handler() + ExecutorView() from one bundle, never rebound after publish).
-//     An in-flight request therefore cannot resolve assess-phase work against
-//     generation N and execute/fallback-phase work against generation N+1 when
-//     both phases reuse the pinned plane/executor.
-//   - A naive re-acquire after reload (Manager.Acquire / GenerationExecutor
-//     facade Execute) does observe N+1, which is exactly why future
-//     AssessLargeBody/ExecuteLargeBody must reuse the pinned executor instead
-//     of re-acquiring per phase.
-//
-// What this explicitly does NOT claim:
-//   - AssessLargeBody / ExecuteLargeBody / OpenWire do not exist yet (1.1
-//     baseline grep for those symbols is zero). This fixture does not simulate
-//     a nonexistent production assessment with mocked unrelated callbacks.
-//     Both phased invocations below go through the SAME pinned plane object
-//     selected by the real dispatcher lease, verified by pointer equality
-//     before and after a real Publish(N+1).
-//
-// Public aipsdk.ExecutorView is unchanged; test-only, no production diff.
+//     In-flight phases therefore see the same executor before and after a reload.
+//   - Re-acquiring the active generation instead observes the replacement.
 
 import (
 	"context"

@@ -22,6 +22,6 @@ Never include live credentials, tokens, or other sensitive data in a report.
 
 ## License and Redistribution
 
-This repository is licensed under the Apache License, Version 2.0.
+This repository is licensed under the MIT License.
 See the [LICENSE](../LICENSE) file at the repository root for the full terms.
-Copyright 2026 Mateusz Bartczak.
+Copyright 2026 The AIProxer Authors.

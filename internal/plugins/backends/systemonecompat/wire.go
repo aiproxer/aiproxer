@@ -4,7 +4,6 @@ package systemonecompat
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"math"
@@ -13,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 const maxResponseBytes = 1 << 20
@@ -147,7 +147,7 @@ func decisionBody(model string, decision aipapi.DecisionRequest) []byte {
 }
 
 func writeString(out *bytes.Buffer, value string) {
-	raw, _ := json.Marshal(value) // string marshaling cannot fail
+	raw, _ := jsoncodec.Marshal(value) // string marshaling cannot fail
 	out.Write(raw)
 }
 
@@ -161,9 +161,9 @@ type wireAnswer struct {
 }
 
 type wireUsage struct {
-	Input  *int         `json:"input_tokens"`
-	Output *int         `json:"output_tokens"`
-	Cost   *json.Number `json:"cost"`
+	Input  *int              `json:"input_tokens"`
+	Output *int              `json:"output_tokens"`
+	Cost   *jsoncodec.Number `json:"cost"`
 }
 
 func responseEvents(data []byte, request aipapi.DecisionRequest) ([]aipapi.Event, error) {
@@ -172,7 +172,7 @@ func responseEvents(data []byte, request aipapi.DecisionRequest) ([]aipapi.Event
 		Answers map[string]wireAnswer `json:"answers"`
 		Usage   wireUsage             `json:"usage"`
 	}
-	dec := json.NewDecoder(bytes.NewReader(data))
+	dec := jsoncodec.NewDecoder(bytes.NewReader(data))
 	if err := dec.Decode(&response); err != nil {
 		return nil, err
 	}

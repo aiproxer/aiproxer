@@ -163,13 +163,16 @@ func TestHandler_oversizedBodyReturns413WithoutAcquiringDecodeLimiter(t *testing
 func TestHandler_largeConfiguredBodyAcceptedUnderRaisedLimits(t *testing.T) {
 	t.Parallel()
 
-	// Max string is 8MiB; envelope pushes total body over the default 8MiB request cap.
-	content := strings.Repeat("x", int(reqbody.DefaultMaxBytes))
+	// The canonical part limit stays 8MiB, so exceed the default request cap with
+	// several parts rather than one impossible text part.
+	part := strings.Repeat("x", 7<<20)
+	messages := make([]map[string]string, 0, 5)
+	for range 5 {
+		messages = append(messages, map[string]string{"role": "user", "content": part})
+	}
 	payload, err := json.Marshal(map[string]any{
-		"model": "gpt-4o-mini",
-		"messages": []map[string]string{
-			{"role": "user", "content": content},
-		},
+		"model":    "gpt-4o-mini",
+		"messages": messages,
 	})
 	if err != nil {
 		t.Fatal(err)

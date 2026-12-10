@@ -2,7 +2,7 @@ server:
   # Default bind is loopback-only so single-user mode never listens on all interfaces by accident.
   address: "127.0.0.1:8080"
   # Legacy server.auth_mode (no_auth | external) still merges into effective auth for audit; prefer access + auth below.
-  # max_request_body_bytes: 8388608  # optional override; omit/0 uses handler default (8 MiB)
+  # max_request_body_bytes: 33554432  # optional override; omit/0 uses 32 MiB or the smaller decode budget
   # Optional [http.Server] timeouts (Go duration strings). Omitted fields use stdhttp defaults:
   # read_header_timeout: 10s
   # read_timeout: 30s
@@ -12,7 +12,7 @@ server:
   # Decode admission (shared across all mounted frontends). Zero selects finite defaults during Validate
   # (not unlimited). Body is fully resident after ReadAll; admission weights Decode only (not body read):
   # max_concurrent_decodes: 32
-  # max_inflight_decode_bytes: 67108864  # 64 MiB; must be >= max_request_body_bytes (or 8 MiB default)
+  # max_inflight_decode_bytes: 67108864  # 64 MiB; must be >= an explicit max_request_body_bytes
   # max_pending_wire_events: 0   # cap backend adapter pending-event queues per stream; 0 = unlimited
   # Raise max_request_body_bytes and max_inflight_decode_bytes together for large multimodal / long-context.
   # 413 = decompressed request body over max_request_body_bytes; 429 + Retry-After: 1 = decode admission saturation.
@@ -21,6 +21,12 @@ server:
   # pre_request_keepalive:
   #   enabled: false
   #   interval: 15s
+  # Transparent request-content spilling (JSON create traffic) into process
+  # memory slabs. Restart-required: the process-wide ledger is built once at
+  # startup. Omitted fields keep the built-in defaults.
+  # spill:
+  #   threshold_bytes: 65536              # smallest decoded fragment eligible for spill (default 64 KiB)
+  #   budget_bytes: 268435456             # resident spill budget in whole 64 KiB slabs (default 256 MiB)
 
 # --- Upstream static-credential discovery policy (nonsecret) ---
 # Provider API keys come only from the host environment (bare ROOT is slot 1,
@@ -225,7 +231,7 @@ logging:
   # access_log_skip_paths:
   #   - "/healthz"
 
-# --- Identity (proxy-wide A-leg/B-leg presentation; issue #147) ---
+# --- Identity (proxy-wide A-leg/B-leg presentation) ---
 # Operator guide: docs/proxy-identity.md
 #
 # Compatibility: omitting identity: now defaults to AIProxer product proxy identity
@@ -395,6 +401,14 @@ continuity:
   # store: postgres
   # postgres_dsn: "postgres://user:pass@host:5432/continuity?sslmode=disable"
 
+# Opt-in durable backend overrides require durable continuity above; omission keeps local state.
+# Scope and instance_id each require 1–128 ASCII letters/digits/._- (no whitespace).
+# backend_overrides:
+#   scope: production-west  # explicit sharing domain; inventories may differ between instances
+#   instance_id: proxy-slot-01  # stable across restarts, unique among simultaneously running instances
+# Changing either identity or enabling/disabling durability requires restart, not reload.
+# Change identity only for intentional fresh enrollment; never use generated process/pod IDs.
+
 # Token accounting records provider-billable and client-visible usage through runtime preflight,
 # stream reconstruction, ledger writes, admin dry-run counting, and metrics-safe observations.
 # An ingress count that cannot be produced (count_timeout expiry, or a part the local tokenizer
@@ -435,7 +449,7 @@ continuity:
 #   auto_resume:
 #     keepalive_interval: 12s
 
-# Empty-visible-turn corrective retry (issue #1197): off by default. When enabled, a clean
+# Empty-visible-turn corrective retry: off by default. When enabled, a clean
 # accepted completion that produced no visible output - reasoning-only counts as empty - is
 # replaced once by a corrective attempt; its frames are held within the existing retention
 # budget until the decision, and the empty attempt's frames are never released to the client.
@@ -703,7 +717,7 @@ plugins:
     # - id: tool-call-repair
     #   enabled: false
     #
-    # Reasoning output preservation (issue #157): on standard aipstd /
+    # Reasoning output preservation: on standard aipstd /
     # runtimebundle.BuildBootstrap, an enabled restore row is injected when no
     # matching features row exists (same pattern as tool-call-repair). Explicit
     # enabled row below documents the exact injected defaults. Set enabled: false
@@ -741,7 +755,7 @@ plugins:
     #   enabled: true
     #   config: { prefix: ">>" }
     #
-    # Secrets guard (issue #151) — ingress secret detection; disabled by default.
+    # Secrets guard — ingress secret detection; disabled by default.
     # Operator guide: docs/secrets-guard.md. Runnable examples: config/examples/secrets-guard-*.yaml
     # Only one enabled secrets-guard feature instance is supported in v1; multiple enabled
     # registrations must fail startup. Staged rollout is one action per deployment: disabled -> log -> redact -> block.
@@ -811,7 +825,7 @@ plugins:
     # is unset or auto, with no named tool and no allowed-tools subset. Ineligibility is
     # not an error, is never emulated through prose, and never falls back to the verifier.
     #
-    # Compaction continuity preservation (issue #312 detector prerequisite) is
+    # Compaction continuity preservation (detector prerequisite) is
     # disabled by default. It may submit additional user-attributed extractor
     # inference after a successfully opened primary request. See
     # docs/compaction-continuity.md and config/examples/dogfood-local-stub.yaml.

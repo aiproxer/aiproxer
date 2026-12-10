@@ -106,6 +106,7 @@ func runStageAdmit[AdmitIn any, P any](
 		d, err := cfg.admit(ctx, slot.provider, in)
 		if err != nil {
 			recordStageAdmitErrorDecision(&out, d)
+			d.Evidence.LimitDenial = nil
 			fails := compensateCurrentThenPrior(ctx, timeout, stack, func(claimed *CompensationStack) {
 				cfg.pushHolds(claimed, id, slot.provider, in, d)
 			})
@@ -122,6 +123,7 @@ func runStageAdmit[AdmitIn any, P any](
 
 		reg, stage := cfg.registration(slot)
 		if vErr := validateCoordinatorDecision(d, reg, stage); vErr != nil {
+			d.Evidence.LimitDenial = nil
 			ownsHolds := decisionHasHolds(d)
 			if errors.Is(vErr, errNonAllowWithHolds) && d.Kind == authority.DecisionDeny && strength == authority.StrengthAdvisory {
 				fails := compensateCurrentOnly(ctx, timeout, func(claimed *CompensationStack) {
@@ -161,6 +163,8 @@ func runStageAdmit[AdmitIn any, P any](
 			return out, &UnavailableError{ProviderID: id, Err: vErr, Decision: d}
 		}
 
+		limitDenial := d.Evidence.LimitDenial
+		d.Evidence.LimitDenial = nil
 		out.ProviderDecisions = append(out.ProviderDecisions, d)
 		out.Readiness = authorityattribution.AggregateReadiness(out.Readiness, d.Readiness)
 		merged, merr := mergeClampsNonWidening(out.Clamps, d.Clamps)
@@ -189,6 +193,8 @@ func runStageAdmit[AdmitIn any, P any](
 				out.Readiness = authorityattribution.AggregateReadiness(out.Readiness, authority.ReadinessDegraded)
 				continue
 			}
+			d.Evidence.LimitDenial = limitDenial
+			snapshotLimitDenial(&d.Evidence)
 			fails := compensateCurrentThenPrior(ctx, timeout, stack, func(claimed *CompensationStack) {
 				if decisionHasHolds(d) {
 					cfg.pushHolds(claimed, id, slot.provider, in, d)
@@ -198,6 +204,7 @@ func runStageAdmit[AdmitIn any, P any](
 			out.Kind = authority.DecisionDeny
 			out.DeniedBy = id
 			out.Stack = *stack
+			out.ProviderDecisions[len(out.ProviderDecisions)-1] = d
 			return out, &DeniedError{ProviderID: id, Decision: d}
 		case authority.DecisionAllow, authority.DecisionAdvisory, "":
 			cfg.pushHolds(stack, id, slot.provider, in, d)
@@ -211,6 +218,7 @@ func runStageAdmit[AdmitIn any, P any](
 }
 
 func recordStageAdmitErrorDecision(out *CompositeDecision, d authority.Decision) {
+	d.Evidence.LimitDenial = nil
 	if out == nil || !stageAdmitDecisionPresent(d) {
 		return
 	}
@@ -234,7 +242,14 @@ func safeEvidencePresent(ev authority.SafeEvidence) bool {
 	return strings.TrimSpace(ev.Category) != "" || strings.TrimSpace(ev.Code) != "" ||
 		strings.TrimSpace(ev.Message) != "" || strings.TrimSpace(ev.RuleID) != "" ||
 		strings.TrimSpace(ev.ProviderID) != "" || len(ev.Attrs) > 0 || ev.QuotaPolicyRef != nil ||
-		len(ev.EvidenceRefs) > 0
+		len(ev.EvidenceRefs) > 0 || ev.LimitDenial != nil
+}
+
+func snapshotLimitDenial(ev *authority.SafeEvidence) {
+	if ev.LimitDenial != nil {
+		details := *ev.LimitDenial
+		ev.LimitDenial = &details
+	}
 }
 
 func runStageSettle[SettleIn any, P any](

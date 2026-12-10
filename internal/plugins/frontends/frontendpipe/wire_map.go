@@ -29,6 +29,11 @@ func MapAnthropicExecuteError(out execerr.Outcome) (status int, message, errType
 		errType = "invalid_request_error"
 	case execerr.KindBackendRateLimited:
 		errType = "rate_limit_error"
+	case execerr.KindLimitDenied:
+		errType = "rate_limit_error"
+		if out.Status == http.StatusServiceUnavailable {
+			errType = "api_error"
+		}
 	case execerr.KindBillingDenied:
 		errType = "invalid_request_error"
 	case execerr.KindSpendLimitDenied:

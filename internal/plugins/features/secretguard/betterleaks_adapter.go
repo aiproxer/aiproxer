@@ -4,11 +4,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
 
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 	blconfig "github.com/betterleaks/betterleaks/v2/config"
 	blregexp "github.com/betterleaks/betterleaks/v2/regexp"
 	"github.com/betterleaks/betterleaks/v2/report"
@@ -903,7 +903,7 @@ func pruneUnselectedOptionalComponents(cfg *blconfig.Config) *blconfig.Config {
 func hashRuleInventory(ruleIDs []string) string {
 	canonical := append([]string(nil), ruleIDs...)
 	sort.Strings(canonical)
-	raw, _ := json.Marshal(canonical)
+	raw, _ := jsoncodec.Marshal(canonical)
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
 }

@@ -364,7 +364,7 @@ func contContinuationCall(realRoot, parent string) *aipapi.Call {
 				ToolCall: &aipapi.ToolCallItem{
 					CallID:    contFixtureCallID,
 					Name:      expToolName,
-					Arguments: json.RawMessage(retained.modelArgsDocument()),
+					Arguments: string(retained.modelArgsDocument()),
 				},
 			},
 			// The new input of the continued turn, and the terminal forwardable user
@@ -721,7 +721,7 @@ func contCanonicalCall(root string) *aipapi.Call {
 			ToolCall: &aipapi.ToolCallItem{
 				CallID:    contFixtureCallID,
 				Name:      contFixtureTool,
-				Arguments: json.RawMessage(history.modelArgsDocument()),
+				Arguments: string(history.modelArgsDocument()),
 			},
 		}},
 	}
@@ -756,11 +756,11 @@ func contSelectedPaths(t *testing.T, call *aipapi.Call) (string, bool) {
 		if documents > 1 {
 			t.Fatalf("fixture: a canonical call must carry exactly ONE path-bearing tool call, or the alias comparison is ambiguous: documents=%d", documents)
 		}
-		if !json.Valid(item.ToolCall.Arguments) {
+		if !json.Valid([]byte(item.ToolCall.Arguments)) {
 			t.Fatalf("fixture: the published argument document must be one complete JSON value: bytes=%d", len(item.ToolCall.Arguments))
 		}
 		var fields map[string]json.RawMessage
-		if err := json.Unmarshal(item.ToolCall.Arguments, &fields); err != nil {
+		if err := json.Unmarshal([]byte(item.ToolCall.Arguments), &fields); err != nil {
 			t.Fatalf("fixture: the published argument document must be a JSON object: error_type=%T", err)
 		}
 		var selected string

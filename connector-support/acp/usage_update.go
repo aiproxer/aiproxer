@@ -1,12 +1,13 @@
 package acp
 
 import (
-	"encoding/json"
 	"fmt"
 	"math"
 	"strconv"
 	"strings"
 	"unicode"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -26,7 +27,7 @@ const maxUsageModelLen = 256
 func usageInt(v any) (int, bool) {
 	var n int64
 	switch t := v.(type) {
-	case json.Number:
+	case jsoncodec.Number:
 		s := strings.TrimSpace(t.String())
 		parsed, err := strconv.ParseInt(s, 10, 64)
 		if err != nil || strconv.FormatInt(parsed, 10) != normalizeJSONInt(s) {
@@ -113,7 +114,7 @@ func usageCost(v any) (nano int64, currency string, ok bool) {
 
 func usageFloat(v any) (float64, bool) {
 	switch t := v.(type) {
-	case json.Number:
+	case jsoncodec.Number:
 		f, err := t.Float64()
 		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
 			return 0, false
@@ -256,7 +257,7 @@ func mapPromptResultUsage(result map[string]any) (aipapi.Event, bool) {
 }
 
 func quoteJSONString(s string) string {
-	b, err := json.Marshal(s)
+	b, err := jsoncodec.Marshal(s)
 	if err != nil {
 		return `""`
 	}

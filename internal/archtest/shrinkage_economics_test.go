@@ -12,7 +12,7 @@ import (
 // another overlay (empty means disjoint). It compares allowlist paths directly
 // against measured claim sets, independent of the growth measurement's defensive
 // filtering, so an overlap can never hide behind a skip.
-func growthAllowlistOverlap(allowlist []usageEconomicsGrowthFile, claimed map[string]string) string {
+func growthAllowlistOverlap(allowlist []growthFile, claimed map[string]string) string {
 	for _, f := range allowlist {
 		if owner, dup := claimed[f.path]; dup {
 			return "growth allowlist path " + f.path + " already selected by " + owner
@@ -25,15 +25,15 @@ func growthAllowlistOverlap(allowlist []usageEconomicsGrowthFile, claimed map[st
 // file belongs to the pinned allowlist, and measured lines stay within the cap.
 // Deletions only shrink the measurement, so a missing or shrunken allowlisted file
 // always passes; only excess, unknown files, or table/cap drift fail.
-func checkUsageEconomicsGrowthAllowance(growth OverlayMeasurement) string {
+func checkUsageEconomicsGrowthAllowance(spec growthOverlaySpec, growth OverlayMeasurement) string {
 	if growth.Name != "Usage economics" {
 		return "growth overlay name = " + growth.Name + ", want Usage economics"
 	}
 	if growth.Max != UsageEconomicsOverlayMax {
 		return "growth overlay max mismatch against UsageEconomicsOverlayMax cap"
 	}
-	allowed := make(map[string]struct{}, len(usageEconomicsGrowthFiles))
-	for _, f := range usageEconomicsGrowthFiles {
+	allowed := make(map[string]struct{}, len(spec.files))
+	for _, f := range spec.files {
 		allowed[f.path] = struct{}{}
 	}
 	for _, f := range growth.Files {
@@ -73,11 +73,8 @@ func TestShrinkage_UsageEconomicsGrowthAllowanceIsExact(t *testing.T) {
 			claimed[f] = struct{}{}
 		}
 	}
-	growth, err := measureUsageEconomicsGrowthOverlay(root, claimed)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if msg := checkUsageEconomicsGrowthAllowance(growth); msg != "" {
+	growth := measuredGrowthOverlay(t, root, "Usage economics", claimed)
+	if msg := checkUsageEconomicsGrowthAllowance(growthSpec(t, "Usage economics"), growth); msg != "" {
 		t.Fatal(msg)
 	}
 	if !growth.Pass {
@@ -146,7 +143,7 @@ func TestShrinkage_UsageEconomicsAllowanceAcceptancePredicate(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			msg := checkUsageEconomicsGrowthAllowance(tc.got)
+			msg := checkUsageEconomicsGrowthAllowance(growthSpec(t, "Usage economics"), tc.got)
 			if tc.pass && msg != "" {
 				t.Fatalf("want pass, got %q", msg)
 			}
@@ -163,14 +160,14 @@ func TestShrinkage_UsageEconomicsAllowanceAcceptancePredicate(t *testing.T) {
 func TestShrinkage_UsageEconomicsOverlapGuardCatchesClaimedPath(t *testing.T) {
 	t.Parallel()
 	clean := map[string]string{"internal/infra/runtimebundle/process_services.go": "Connector"}
-	if msg := growthAllowlistOverlap(usageEconomicsGrowthFiles[:7], clean); msg != "" {
+	if msg := growthAllowlistOverlap(growthSpec(t, "Usage economics").files[:7], clean); msg != "" {
 		t.Fatalf("disjoint allowlist must pass, got %q", msg)
 	}
 	conflict := map[string]string{
 		"internal/infra/runtimebundle/process_services.go":   "Connector",
 		"internal/infra/runtimebundle/production_options.go": "Billing host composition",
 	}
-	if msg := growthAllowlistOverlap(usageEconomicsGrowthFiles, conflict); msg == "" {
+	if msg := growthAllowlistOverlap(growthSpec(t, "Usage economics").files, conflict); msg == "" {
 		t.Fatal("overlapping allowlist path must fail, got pass")
 	}
 }
@@ -199,10 +196,7 @@ func TestShrinkage_UsageEconomicsGrowthMechanics(t *testing.T) {
 	t.Run("deletion passes", func(t *testing.T) {
 		t.Parallel()
 		root := t.TempDir()
-		m, err := measureUsageEconomicsGrowthOverlay(root, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+		m := measuredGrowthOverlay(t, root, "Usage economics", nil)
 		if m.Lines != 0 || !m.Pass {
 			t.Fatalf("absent files must credit zero and pass, got %+v", m)
 		}
@@ -212,10 +206,7 @@ func TestShrinkage_UsageEconomicsGrowthMechanics(t *testing.T) {
 		t.Parallel()
 		root := t.TempDir()
 		writeLines(t, root, "internal/infra/runtimebundle/process_billing.go", 75)
-		m, err := measureUsageEconomicsGrowthOverlay(root, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+		m := measuredGrowthOverlay(t, root, "Usage economics", nil)
 		if m.Lines != 0 {
 			t.Fatalf("baseline content must credit zero, got %+v", m)
 		}
@@ -225,10 +216,7 @@ func TestShrinkage_UsageEconomicsGrowthMechanics(t *testing.T) {
 		t.Parallel()
 		root := t.TempDir()
 		writeLines(t, root, "internal/infra/runtimebundle/process_billing.go", 75+10)
-		m, err := measureUsageEconomicsGrowthOverlay(root, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+		m := measuredGrowthOverlay(t, root, "Usage economics", nil)
 		if m.Lines != 10 {
 			t.Fatalf("growth credit = %d, want exactly 10", m.Lines)
 		}
@@ -238,10 +226,7 @@ func TestShrinkage_UsageEconomicsGrowthMechanics(t *testing.T) {
 		t.Parallel()
 		root := t.TempDir()
 		writeLines(t, root, "internal/infra/runtimebundle/unlisted_feature.go", 500)
-		m, err := measureUsageEconomicsGrowthOverlay(root, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+		m := measuredGrowthOverlay(t, root, "Usage economics", nil)
 		if m.Lines != 0 {
 			t.Fatalf("unlisted files must credit zero, got %+v", m)
 		}
@@ -252,10 +237,7 @@ func TestShrinkage_UsageEconomicsGrowthMechanics(t *testing.T) {
 		root := t.TempDir()
 		rel := "internal/infra/runtimebundle/process_billing.go"
 		writeLines(t, root, rel, 75+10)
-		m, err := measureUsageEconomicsGrowthOverlay(root, map[string]struct{}{rel: {}})
-		if err != nil {
-			t.Fatal(err)
-		}
+		m := measuredGrowthOverlay(t, root, "Usage economics", map[string]struct{}{rel: {}})
 		if m.Lines != 0 {
 			t.Fatalf("claimed files must be skipped, got %+v", m)
 		}

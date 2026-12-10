@@ -3,7 +3,10 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -11,13 +14,21 @@ import (
 	"github.com/aiproxer/aiproxer/connector-support/acp"
 )
 
+// absYAMLPath returns a platform-absolute path quoted for a YAML
+// double-quoted scalar. A slash-rooted literal such as /opt/claude is not
+// absolute on Windows (no volume name), so fixtures must build the path.
+func absYAMLPath(t *testing.T, elem ...string) string {
+	t.Helper()
+	return strconv.Quote(filepath.Join(append([]string{t.TempDir()}, elem...)...))
+}
+
 func TestParseConfigYAML_DefaultsAndBounds(t *testing.T) {
 	t.Parallel()
-	cfg, err := ParseConfigYAML([]byte(`
-executable: /opt/claude/bin/claude
+	cfg, err := ParseConfigYAML([]byte(fmt.Sprintf(`
+executable: %s
 admin_policy: honor
-default_workspace: /tmp
-`))
+default_workspace: %s
+`, absYAMLPath(t, "claude"), absYAMLPath(t, "workspace"))))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,14 +42,14 @@ default_workspace: /tmp
 
 func TestParseConfigYAML_ZeroBoundsUseDefaults(t *testing.T) {
 	t.Parallel()
-	cfg, err := ParseConfigYAML([]byte(`
-executable: /opt/claude
+	cfg, err := ParseConfigYAML([]byte(fmt.Sprintf(`
+executable: %s
 admin_policy: honor
 max_runtimes: 0
 turn_wait_seconds: 0
 pending_ttl_seconds: 0
 idle_timeout_seconds: 0
-`))
+`, absYAMLPath(t, "claude"))))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,6 +108,7 @@ executable: /opt/other`,
 	for name, raw := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+			raw = strings.ReplaceAll(raw, "/opt/claude", absYAMLPath(t, "claude"))
 			if _, err := ParseConfigYAML([]byte(raw)); err == nil {
 				t.Fatalf("expected rejection for %q", name)
 			}
@@ -167,13 +179,13 @@ func TestBuildEnv_HostLoginRequiresHome(t *testing.T) {
 // be rejected before the engine runs.
 func TestParseConfigYAML_AcceptsOneNanosecondTimers(t *testing.T) {
 	t.Parallel()
-	cfg, err := ParseConfigYAML([]byte(`
-executable: /opt/claude
+	cfg, err := ParseConfigYAML([]byte(fmt.Sprintf(`
+executable: %s
 admin_policy: honor
 turn_wait_seconds: 1e-9
 pending_ttl_seconds: 1e-9
 idle_timeout_seconds: 1e-9
-`))
+`, absYAMLPath(t, "claude"))))
 	if err != nil {
 		t.Fatal(err)
 	}

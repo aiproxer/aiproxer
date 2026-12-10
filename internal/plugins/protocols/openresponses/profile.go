@@ -39,6 +39,7 @@ var deviations = []string{
 	"No OpenAI-specific cancel route: OpenResponses omits POST /v1/responses/{id}/cancel",
 	"WebSocket maximum connection age capped at 60 minutes with connection-local store:false state",
 	"Context compaction standalone endpoint POST /responses/compact exposed as a protocol-neutral operation",
+	"OpenResponses HTTP create only: legacy untyped user/assistant/system messages with string content and optional id/status are accepted as message items; compact and WebSocket remain strict (tracking #2436)",
 }
 
 // GetProfileDescriptor returns the immutable official profile descriptor for OpenResponses 2026-04-24.

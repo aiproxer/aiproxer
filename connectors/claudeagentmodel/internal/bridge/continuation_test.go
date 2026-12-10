@@ -39,7 +39,7 @@ func TestToolResults_LegacyChatShape(t *testing.T) {
 func TestToolResults_ItemAuthority(t *testing.T) {
 	t.Parallel()
 	call := aipapi.Call{Items: []aipapi.Item{
-		{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{CallID: "call_1", Name: "Read", Arguments: json.RawMessage(`{"file_path":"x"}`)}},
+		{Kind: aipapi.ItemKindToolCall, ToolCall: s3ToolCall("call_1", "Read", json.RawMessage(`{"file_path":"x"}`))},
 		{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{CallID: "call_1", Name: "Read", Output: "done"}},
 	}}
 	results := ToolResults(call)

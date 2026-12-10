@@ -18,11 +18,11 @@ func TestDecodeMessage_InlineSystemPreservesHistory(t *testing.T) {
 	}
 	wantRoles := []aipapi.Role{aipapi.RoleUser, aipapi.RoleAssistant, aipapi.RoleSystem, aipapi.RoleUser}
 	wantText := []string{"question", "earlier answer", "worker instructions", "next question"}
-	if len(d.Call.Messages) != len(wantRoles) {
-		t.Fatalf("history length: %d", len(d.Call.Messages))
+	if len(d.Call.Items) != len(wantRoles) {
+		t.Fatalf("history length: %d", len(d.Call.Items))
 	}
-	for i, m := range d.Call.Messages {
-		if m.Role != wantRoles[i] || len(m.Parts) != 1 || m.Parts[0].Text != wantText[i] {
+	for i, m := range d.Call.Items {
+		if m.Role != wantRoles[i] || len(m.Content) != 1 || m.Content[0].Text != wantText[i] {
 			t.Fatalf("message %d changed: %+v", i, m)
 		}
 	}

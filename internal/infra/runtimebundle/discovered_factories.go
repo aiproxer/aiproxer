@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"slices"
@@ -151,15 +152,15 @@ func installDiscoveredExportsWithPool(
 		factoryKind := kind
 		var fn pluginreg.ContextLifecycleBackendFactory
 		if export.Model == processhost.ProcessModelPerInstance {
-			// Only overlap-safe per-instance factories capture the private pool;
-			// shared-artifact factories retain their existing isolated path.
 			pool := resourcePool
-			fn = func(ctx context.Context, instanceID string, n yaml.Node, _ *http.Client, _ pluginreg.BackendFactoryDeps) (pluginreg.BackendBuildResult, error) {
-				return buildDiscoveredBackend(ctx, host, export, factoryKind, instanceID, n, dial, policy, opt.ConnectorEvidencePolicy, activationSeq, opt.provisioning[instanceID].clone(), pool)
+			fn = func(ctx context.Context, instanceID string, n yaml.Node, _ *http.Client, deps pluginreg.BackendFactoryDeps) (pluginreg.BackendBuildResult, error) {
+				instancePolicy := connectorRuntimePolicy(policy, deps.MaxRequestBodyBytes)
+				return buildDiscoveredBackend(ctx, host, export, factoryKind, instanceID, n, dial, instancePolicy, opt.ConnectorEvidencePolicy, activationSeq, opt.provisioning[instanceID].clone(), pool)
 			}
 		} else {
-			fn = func(ctx context.Context, instanceID string, n yaml.Node, _ *http.Client, _ pluginreg.BackendFactoryDeps) (pluginreg.BackendBuildResult, error) {
-				return buildDiscoveredBackend(ctx, host, export, factoryKind, instanceID, n, dial, policy, opt.ConnectorEvidencePolicy, activationSeq, opt.provisioning[instanceID].clone(), nil)
+			fn = func(ctx context.Context, instanceID string, n yaml.Node, _ *http.Client, deps pluginreg.BackendFactoryDeps) (pluginreg.BackendBuildResult, error) {
+				instancePolicy := connectorRuntimePolicy(policy, deps.MaxRequestBodyBytes)
+				return buildDiscoveredBackend(ctx, host, export, factoryKind, instanceID, n, dial, instancePolicy, opt.ConnectorEvidencePolicy, activationSeq, opt.provisioning[instanceID].clone(), nil)
 			}
 		}
 		if err := reg.RegisterDiscoveredLifecycleBackendContext(kind, fn, export.Profile, export.ExecProfile); err != nil {
@@ -383,6 +384,7 @@ func buildDiscoveredPhysical(
 	br = adapter.Build(session, profile, adapter.Options{
 		InstanceID:                      input.InstanceID,
 		RoutePrefixes:                   prefixes,
+		MaxInvocationBytes:              invocationFrameCeiling(input.RuntimePolicy),
 		Negotiation:                     neg,
 		LocalAgentSession:               export.Profile.AccessScope == pluginreg.BackendAccessLocalOnly && export.ExecProfile.Class == aipsdk.BackendExecutionAgentRuntime,
 		ConnectorEconomicEvidencePolicy: input.ConnectorEvidencePolicy,
@@ -398,6 +400,25 @@ func buildDiscoveredPhysical(
 		return execbackend.Backend{}, nil, fmt.Errorf("runtimebundle: discovered backend %q instance %q: nil adapter build", input.FactoryKind, input.InstanceID)
 	}
 	return br.Backend, cleanup, nil
+}
+
+func connectorRuntimePolicy(policy backendplugin.RuntimePolicy, bodyBytes int64) backendplugin.RuntimePolicy {
+	if bodyBytes > 0 {
+		// Budget for both legacy messages and ordered items, plus framing and
+		// proxy metadata. Bound the input before doubling it to avoid overflow.
+		const metadataAllowance = 64 << 10
+		derived := 2*uint64(min(bodyBytes, math.MaxInt32)) + metadataAllowance
+		policy.MaxRequestBytes = max(backendplugin.DefaultMaxStreamFrameBytes, min(derived, math.MaxInt32))
+	}
+	return policy
+}
+
+// invocationFrameCeiling resolves the connector start-frame bound the policy
+// declares, clamped to the host's int range so an oversized configured cap
+// cannot wrap a negative adapter limit.
+func invocationFrameCeiling(policy backendplugin.RuntimePolicy) int {
+	const maxInt = int(^uint(0) >> 1)
+	return int(min(policy.ClientFrameCeiling(), uint64(maxInt)))
 }
 
 // A rejected activation must not depend on an RPC to the invalidated child.

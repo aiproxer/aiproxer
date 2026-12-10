@@ -126,4 +126,4 @@ Reload is operator-triggered only (`SIGHUP` and/or management `POST /admin/confi
 - Change plugin author contracts in `pkg/aipsdk`.
 - Change route planning, B2BUA, secure-session, or no-retry semantics in `internal/core`.
 - Change standard wiring in `cmd/aipstd`, `internal/pluginreg`, `internal/infra/runtimebundle`, or `internal/stdhttp`.
-- Change reload policy/triggers in `internal/core/configreload`, `internal/infra/runtimehost`, `internal/infra/configsource`, and `internal/stdhttp/admin/configreload` (see ADR 0008).
+- Change reload policy/triggers in `internal/core/configreload`, `internal/infra/runtimehost`, `internal/infra/configsource`, and `internal/stdhttp/admin/configreload` (see [runtime configuration reload](runtime-config-reload.md)).

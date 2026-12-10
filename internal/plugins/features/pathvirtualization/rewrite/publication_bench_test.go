@@ -17,7 +17,7 @@ func BenchmarkRewriteCall_WrappedArguments(b *testing.B) {
 		if err != nil {
 			b.Fatal(err)
 		}
-		call.Items[i].ToolCall.Arguments = wrapped
+		call.Items[i].ToolCall.Arguments = string(wrapped)
 	}
 	b.Run("serial", func(b *testing.B) {
 		b.ReportAllocs()

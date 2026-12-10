@@ -14,6 +14,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/hooks"
 	"github.com/aiproxer/aiproxer/internal/core/runtime"
 	"github.com/aiproxer/aiproxer/internal/infra/auxiliary"
+	"github.com/aiproxer/aiproxer/internal/infra/runtimehost"
 	"github.com/aiproxer/aiproxer/internal/standardplugins"
 	"github.com/aiproxer/aiproxer/internal/standardplugins/featurehost"
 	aipstate "github.com/aiproxer/aiproxer/pkg/aipsdk/state"
@@ -30,6 +31,7 @@ type GenerationCompileInput struct {
 	LiveFactoryKinds map[string]int
 	FaultInject      CandidateFaultInject
 	GenerationRunner *auxiliary.GenerationExecutorRunner
+	manager          *runtimehost.Manager
 }
 
 func compileCandidate(ctx context.Context, in GenerationCompileInput) (*candidateAssembly, error) {
@@ -106,6 +108,7 @@ func compileCandidate(ctx context.Context, in GenerationCompileInput) (*candidat
 		return nil, fmt.Errorf("runtimebundle: nil compile context")
 	}
 	ledger := NewResourceLedger()
+	registerCompactionPublication(ledger, in)
 	bctx := buildContext{
 		Cfg:               cfg,
 		Bus:               bus,
@@ -172,7 +175,7 @@ func compileCandidate(ctx context.Context, in GenerationCompileInput) (*candidat
 		return nil, fail(err)
 	}
 	corePorts := opts.CorePorts
-	corePorts.CompactionDetector = ps.StandardFeatures.CompactionDetector()
+	corePorts.CompactionDetector = candidateCompactionDetector(ps, ext.Snap, in.manager)
 	corePorts.ConversationViewReader, corePorts.ConversationReaderStockOrigin = resolveCandidateConvReader(corePorts, ps.StandardFeatures)
 	execRun, err := buildExecutorRuntime(executorBuildInput{
 		Bctx:                bctx,
@@ -267,7 +270,8 @@ func compileCandidate(ctx context.Context, in GenerationCompileInput) (*candidat
 			meteringQuerier:      ps.MeteringQuerier,
 			geoip:                ps.GeoIP,
 			ingressDefense:       ps.IngressDefense,
-			spoolLedger:          ps.SpoolLedger,
+			ipBlocks:             ps.IPBlocks,
+			spillLedger:          ps.SpillLedger,
 		},
 		ledger: ledger,
 		terminalWorkReady: func() func(context.Context) error {

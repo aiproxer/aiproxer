@@ -550,12 +550,8 @@ func TestMessageIdentity_NegativesAndRejection(t *testing.T) {
 		{
 			name: "tool call item rejected",
 			item: aipapi.Item{
-				Kind: aipapi.ItemKindToolCall,
-				ToolCall: &aipapi.ToolCallItem{
-					CallID:    "call_1",
-					Name:      "test_tool",
-					Arguments: json.RawMessage(`{}`),
-				},
+				Kind:     aipapi.ItemKindToolCall,
+				ToolCall: toolCallFixture("call_1", "test_tool", json.RawMessage(`{}`)),
 			},
 			wantErrIs: conversationprojection.ErrNonMessageItem,
 		},

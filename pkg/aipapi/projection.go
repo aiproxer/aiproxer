@@ -1,12 +1,14 @@
 package aipapi
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"sort"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // ErrProjectionNotRepresentable is returned when a projector cannot represent call semantics in the target view.
@@ -135,12 +137,12 @@ func OrderedItemProjectionTargetFromCaps(caps BackendCaps) OrderedItemProjection
 }
 
 // ProjectItemsToLegacyView projects an item-authority call into a legacy message-authority view.
-// It returns a complete representation or a stable ProjectionError; partial results are forbidden.
+// It returns a complete representation or an error; partial results are forbidden.
 func ProjectItemsToLegacyView(call Call, target LegacyProjectionTarget) (LegacyProjectionResult, error) {
-	return projectItemsToLegacyView(call, target, false)
+	return projectItemsToLegacyView(call, target, false, nil)
 }
 
-func projectItemsToLegacyView(call Call, target LegacyProjectionTarget, retainsSidecar bool) (LegacyProjectionResult, error) {
+func projectItemsToLegacyView(call Call, target LegacyProjectionTarget, retainsSidecar bool, positions *[]AuthorityPosition) (LegacyProjectionResult, error) {
 	if !call.HasItemAuthority() {
 		return LegacyProjectionResult{}, projectionErr(ProjectionReasonConflictingAuthority, "Items", "item authority required")
 	}
@@ -150,43 +152,55 @@ func projectItemsToLegacyView(call Call, target LegacyProjectionTarget, retainsS
 	if err := validateProjectionSemanticExtensions(call, target.SupportedExtensions, retainsSidecar); err != nil {
 		return LegacyProjectionResult{}, err
 	}
-	var instructions, messages []Message
-	inLeadingInstructions := true
+	instructions := cloneMessages(call.Instructions)
+	var messages []Message
+	inLeadingInstructions := len(call.Instructions) == 0
+	if positions != nil {
+		for i := range call.Instructions {
+			*positions = append(*positions, AuthorityPosition{AuthorityInstructions, i})
+		}
+	}
 	for i, item := range call.Items {
 		field := fmt.Sprintf("Items[%d]", i)
 		if err := checkItemLegacyRepresentable(item, field, target); err != nil {
 			return LegacyProjectionResult{}, err
 		}
+		var msg Message
 		switch item.Kind {
 		case ItemKindMessage:
-			msg := Message{Role: item.Role}
+			msg.Role = item.Role
 			parts, err := contentPartsToLegacyParts(item.Content)
+			if errors.Is(err, ErrContentBlobRead) {
+				return LegacyProjectionResult{}, fmt.Errorf("%s: %w", field, err)
+			}
 			if err != nil {
 				return LegacyProjectionResult{}, projectionErr(ProjectionReasonUnsupportedContent, field, err.Error())
 			}
 			msg.Parts = parts
-			if inLeadingInstructions && (item.Role == RoleSystem || item.Role == RoleDeveloper) {
-				instructions = append(instructions, msg)
-			} else {
-				inLeadingInstructions = false
-				messages = append(messages, msg)
-			}
 		case ItemKindToolCall:
-			inLeadingInstructions = false
 			if item.ToolCall == nil {
 				return LegacyProjectionResult{}, projectionErr(ProjectionReasonUnsupportedItemKind, field, "missing tool call payload")
+			}
+			arguments := jsoncodec.RawMessage(item.ToolCall.Arguments)
+			if item.ToolCall.CustomTool {
+				if item.ToolCall.CustomArgumentJSON != "" {
+					arguments = jsoncodec.RawMessage(item.ToolCall.CustomArgumentJSON)
+				} else {
+					arguments, _ = jsoncodec.Marshal(item.ToolCall.Arguments)
+				}
+			} else if !jsoncodec.Valid(arguments) {
+				return LegacyProjectionResult{}, projectionErr(ProjectionReasonUnsupportedContent, field+".ToolCall.Arguments", "argument text has no legacy JSON document representation")
 			}
 			part := Part{
 				Kind:               PartJSON,
 				ToolCallID:         item.ToolCall.CallID,
 				ToolName:           item.ToolCall.Name,
-				Content:            append(json.RawMessage(nil), item.ToolCall.Arguments...),
+				Content:            arguments,
 				CustomTool:         item.ToolCall.CustomTool,
 				ProviderToolItemID: item.ToolCall.ProviderItemID,
 			}
-			messages = append(messages, Message{Role: RoleAssistant, Parts: []Part{part}})
+			msg = Message{Role: RoleAssistant, Parts: []Part{part}}
 		case ItemKindToolResult:
-			inLeadingInstructions = false
 			if item.ToolResult == nil {
 				return LegacyProjectionResult{}, projectionErr(ProjectionReasonUnsupportedItemKind, field, "missing tool result payload")
 			}
@@ -194,18 +208,54 @@ func projectItemsToLegacyView(call Call, target LegacyProjectionTarget, retainsS
 			if err != nil {
 				return LegacyProjectionResult{}, projectionErr(ProjectionReasonUnsupportedContent, field+".ToolResult", err.Error())
 			}
-			messages = append(messages, Message{Role: RoleTool, Parts: parts})
+			msg = Message{Role: RoleTool, Parts: parts}
 		case ItemKindReasoning:
-			inLeadingInstructions = false
 			if item.Reasoning == nil || item.Reasoning.Reasoning == nil {
 				return LegacyProjectionResult{}, projectionErr(ProjectionReasonUnsupportedItemKind, field, "missing reasoning payload")
 			}
-			messages = append(messages, Message{
+			msg = Message{
 				Role:  RoleAssistant,
 				Parts: []Part{{Kind: PartReasoning, Reasoning: cloneReasoningPart(item.Reasoning.Reasoning)}},
-			})
+			}
 		default:
 			return LegacyProjectionResult{}, projectionErr(ProjectionReasonUnsupportedItemKind, field, string(item.Kind))
+		}
+		origin := AuthorityMessages
+		if envelope := item.MessageEnvelope; envelope != nil {
+			msg.Role = envelope.Role
+			if envelope.Origin == MessageOriginInstructions {
+				origin = AuthorityInstructions
+			}
+			if envelope.Index == 0 {
+				owned := cloneMessageEnvelope(envelope)
+				msg.Name, msg.Metadata = owned.Name, owned.Metadata
+			}
+			if envelope.Count > 1 && positions != nil {
+				*positions = nil
+				positions = nil
+			}
+		} else if inLeadingInstructions && (msg.Role == RoleSystem || msg.Role == RoleDeveloper) {
+			origin = AuthorityInstructions
+		}
+		destination := &messages
+		if origin == AuthorityInstructions {
+			destination = &instructions
+		} else {
+			inLeadingInstructions = false
+		}
+		if item.MessageEnvelope != nil && item.MessageEnvelope.Index > 0 {
+			last := &(*destination)[len(*destination)-1]
+			last.Parts = append(last.Parts, msg.Parts...)
+		} else {
+			*destination = append(*destination, msg)
+		}
+		if item.MessageEnvelope == nil || item.MessageEnvelope.Index == item.MessageEnvelope.Count-1 {
+			if err := checkRefusalMessage((*destination)[len(*destination)-1], field); err != nil {
+				return LegacyProjectionResult{}, err
+			}
+		}
+		if positions != nil {
+			*positions = append(*positions, AuthorityPosition{origin, len(*destination) - 1})
 		}
 	}
 	out := LegacyProjectionResult{
@@ -216,16 +266,22 @@ func projectItemsToLegacyView(call Call, target LegacyProjectionTarget, retainsS
 	return out, nil
 }
 
-// ProjectLegacyToOrderedItems constructs ordered items from a legacy message-authority call.
+// ProjectLegacyToOrderedItems constructs native ordered items from a legacy message-authority call.
+// It leaves message provenance unmarked; only candidate authority adaptation assigns envelopes.
 func ProjectLegacyToOrderedItems(call Call, target OrderedItemProjectionTarget) ([]Item, ProtocolRequirements, error) {
-	return projectLegacyToOrderedItems(call, target, false)
+	return projectLegacyToOrderedItems(call, target, orderedItemProjectionOptions{}, nil)
 }
 
-func projectLegacyToOrderedItems(call Call, target OrderedItemProjectionTarget, retainsSidecar bool) ([]Item, ProtocolRequirements, error) {
+type orderedItemProjectionOptions struct {
+	retainsSidecar           bool
+	preserveMessageEnvelopes bool
+}
+
+func projectLegacyToOrderedItems(call Call, target OrderedItemProjectionTarget, options orderedItemProjectionOptions, positions *[]AuthorityPosition) ([]Item, ProtocolRequirements, error) {
 	if call.HasItemAuthority() {
 		return nil, ProtocolRequirements{}, projectionErr(ProjectionReasonConflictingAuthority, "Items", "legacy authority required")
 	}
-	if err := validateProjectionSemanticExtensions(call, target.SupportedExtensions, retainsSidecar); err != nil {
+	if err := validateProjectionSemanticExtensions(call, target.SupportedExtensions, options.retainsSidecar); err != nil {
 		return nil, ProtocolRequirements{}, err
 	}
 	if len(call.Messages) == 0 && len(call.Instructions) == 0 {
@@ -252,7 +308,24 @@ func projectLegacyToOrderedItems(call Call, target OrderedItemProjectionTarget, 
 		seq++
 		return id
 	}
-	appendMessageItem := func(role Role, parts []Part) {
+	seenCalls := make(map[string]int)
+	appendToolResult := func(p Part, field string) (bool, error) {
+		result, err := toolResultFromLegacyPart(p)
+		if err != nil {
+			return false, fmt.Errorf("%s: %w", field, err)
+		}
+		items = append(items, Item{
+			Kind: ItemKindToolResult, ID: nextID("tool-result"),
+			Status: ItemStatusCompleted, ToolResult: result,
+		})
+		return seenCalls[result.CallID] != 1, nil
+	}
+	appendMessageItem := func(role Role, parts []Part, field string, base int) error {
+		for i, p := range parts {
+			if p.ContentBlob != nil {
+				return projectionErr(ProjectionReasonUnsupportedContent, fmt.Sprintf("%s.Parts[%d]", field, base+i), "raw tool-result blobs require a tool message for ordered projection")
+			}
+		}
 		items = append(items, Item{
 			Kind:    ItemKindMessage,
 			ID:      nextID("msg"),
@@ -260,94 +333,178 @@ func projectLegacyToOrderedItems(call Call, target OrderedItemProjectionTarget, 
 			Role:    role,
 			Content: partsToContentParts(parts),
 		})
+		return nil
 	}
-	for _, msg := range call.Instructions {
-		appendMessageItem(msg.Role, msg.Parts)
+	// appendSplitMessage emits one message's parts as message items split
+	// around tool-result items, preserving order. base offsets in segment
+	// error fields always name source part indices, never segment-relative
+	// ones.
+	appendSplitMessage := func(role Role, parts []Part, field string) (bool, error) {
+		var unavailable bool
+		var msgParts []Part
+		segStart := 0
+		flush := func() error {
+			if len(msgParts) == 0 {
+				return nil
+			}
+			err := appendMessageItem(role, msgParts, field, segStart)
+			msgParts = nil
+			return err
+		}
+		for pi, p := range parts {
+			if p.Kind != PartToolResult {
+				if len(msgParts) == 0 {
+					segStart = pi
+				}
+				msgParts = append(msgParts, p)
+				continue
+			}
+			if err := flush(); err != nil {
+				return false, err
+			}
+			u, err := appendToolResult(p, fmt.Sprintf("%s.Parts[%d]", field, pi))
+			if err != nil {
+				return false, err
+			}
+			unavailable = unavailable || u
+		}
+		return unavailable, flush()
+	}
+	for i, msg := range call.Instructions {
+		start := len(items)
+		if positions != nil {
+			*positions = append(*positions, AuthorityPosition{AuthorityItems, len(items)})
+		}
+		if err := appendMessageItem(msg.Role, msg.Parts, fmt.Sprintf("Instructions[%d]", i), 0); err != nil {
+			return nil, ProtocolRequirements{}, err
+		}
+		if options.preserveMessageEnvelopes {
+			setMessageEnvelopes(items[start:], msg, MessageOriginInstructions)
+		}
 	}
 	for mi, msg := range call.Messages {
+		start := len(items)
+		groupUnavailable := false
 		field := fmt.Sprintf("Messages[%d]", mi)
 		switch msg.Role {
 		case RoleTool:
-			for _, p := range msg.Parts {
+			for pi, p := range msg.Parts {
 				if p.Kind != PartToolResult {
 					return nil, ProtocolRequirements{}, projectionErr(ProjectionReasonUnsupportedContent, field, "tool role requires tool_result parts")
 				}
-				result := &ToolResultItem{CallID: p.ToolCallID, Name: p.ToolName}
-				if p.CustomTool {
-					result.CustomOutput = append(json.RawMessage(nil), p.Content...)
-					result.ProviderItemID = p.ProviderToolItemID
-				} else {
-					result.Output = toolResultOutput(p)
+				unavailable, err := appendToolResult(p, fmt.Sprintf("%s.Parts[%d]", field, pi))
+				if err != nil {
+					return nil, ProtocolRequirements{}, err
 				}
-				items = append(items, Item{
-					Kind:       ItemKindToolResult,
-					ID:         nextID("tool-result"),
-					Status:     ItemStatusCompleted,
-					ToolResult: result,
-				})
+				groupUnavailable = groupUnavailable || unavailable
 			}
+		case RoleUser:
+			// User-role tool results (Anthropic tool_result blocks, Gemini
+			// functionResponse parts) split into correlated items at any
+			// position, mirroring the assistant split below; the remaining
+			// parts keep their order as message items.
+			unavailable, err := appendSplitMessage(msg.Role, msg.Parts, field)
+			if err != nil {
+				return nil, ProtocolRequirements{}, err
+			}
+			groupUnavailable = groupUnavailable || unavailable
 		case RoleAssistant:
 			var msgParts []Part
+			segStart := 0
 			for pi, p := range msg.Parts {
 				pf := fmt.Sprintf("%s.Parts[%d]", field, pi)
 				switch p.Kind {
-				case PartRefusal:
-					if p.ChatRefusalContent != "" {
-						return nil, ProtocolRequirements{}, projectionErr(ProjectionReasonRefusal, pf, "top-level assistant refusal requires Chat wire support")
-					}
-					msgParts = append(msgParts, p)
 				case PartJSON:
 					if p.ToolCallID == "" || p.ToolName == "" {
 						return nil, ProtocolRequirements{}, projectionErr(ProjectionReasonUnsupportedContent, pf, "tool call part requires id and name")
 					}
 					if len(msgParts) > 0 {
-						appendMessageItem(RoleAssistant, msgParts)
+						if err := appendMessageItem(RoleAssistant, msgParts, field, segStart); err != nil {
+							return nil, ProtocolRequirements{}, err
+						}
 						msgParts = nil
+					}
+					arguments := string(p.Content)
+					var customArgumentJSON string
+					if p.CustomTool {
+						decoded, err := decodeCustomArgumentText(p.Content)
+						if err != nil {
+							return nil, ProtocolRequirements{}, projectionErr(ProjectionReasonUnsupportedContent, pf, err.Error())
+						}
+						arguments = decoded
+						customArgumentJSON = string(p.Content)
 					}
 					items = append(items, Item{
 						Kind:   ItemKindToolCall,
 						ID:     nextID("tool-call"),
 						Status: ItemStatusCompleted,
 						ToolCall: &ToolCallItem{
-							CallID:         p.ToolCallID,
-							Name:           p.ToolName,
-							Arguments:      append(json.RawMessage(nil), p.Content...),
-							CustomTool:     p.CustomTool,
-							ProviderItemID: p.ProviderToolItemID,
+							CallID:             p.ToolCallID,
+							Name:               p.ToolName,
+							Arguments:          arguments,
+							CustomArgumentJSON: customArgumentJSON,
+							CustomTool:         p.CustomTool,
+							ProviderItemID:     p.ProviderToolItemID,
 						},
 					})
+					if seenCalls[p.ToolCallID] != 0 {
+						groupUnavailable = true
+					}
+					seenCalls[p.ToolCallID]++
+				case PartToolResult:
+					if len(msgParts) > 0 {
+						if err := appendMessageItem(RoleAssistant, msgParts, field, segStart); err != nil {
+							return nil, ProtocolRequirements{}, err
+						}
+						msgParts = nil
+					}
+					unavailable, err := appendToolResult(p, pf)
+					if err != nil {
+						return nil, ProtocolRequirements{}, err
+					}
+					groupUnavailable = groupUnavailable || unavailable
 				default:
+					if len(msgParts) == 0 {
+						segStart = pi
+					}
 					msgParts = append(msgParts, p)
 				}
 			}
 			if len(msgParts) > 0 {
-				appendMessageItem(RoleAssistant, msgParts)
+				if err := appendMessageItem(RoleAssistant, msgParts, field, segStart); err != nil {
+					return nil, ProtocolRequirements{}, err
+				}
 			}
 		default:
-			appendMessageItem(msg.Role, msg.Parts)
+			// System/developer (and any other) messages split tool results
+			// exactly like user messages. The instructions region above is
+			// deliberately unchanged: tool results there are semantically
+			// orphaned, and splitting would manufacture invalid items.
+			unavailable, err := appendSplitMessage(msg.Role, msg.Parts, field)
+			if err != nil {
+				return nil, ProtocolRequirements{}, err
+			}
+			groupUnavailable = groupUnavailable || unavailable
+		}
+		if options.preserveMessageEnvelopes {
+			setMessageEnvelopes(items[start:], msg, MessageOriginMessages)
+			if groupUnavailable {
+				for j := start; j < len(items); j++ {
+					items[j].MessageEnvelope.ToolCorrelationUnavailable = true
+				}
+			}
+		}
+		if positions != nil {
+			if len(items) != start+1 || items[start].Kind != ItemKindMessage || items[start].Role != msg.Role {
+				*positions = nil
+				positions = nil
+			} else {
+				*positions = append(*positions, AuthorityPosition{AuthorityItems, start})
+			}
 		}
 	}
 	req := DeriveProtocolRequirements(call)
 	return items, req, nil
-}
-
-// toolResultOutput returns the caller-visible text of a legacy tool result.
-// Chat decoders carry a JSON result in Content and leave Text empty; the
-// item carrier has one string output, so a JSON string keeps its decoded text
-// and any other JSON document keeps its exact bytes. Dropping Content here
-// would hand the model an empty result.
-func toolResultOutput(p Part) string {
-	if p.Text != "" {
-		return p.Text
-	}
-	if len(p.Content) == 0 {
-		return ""
-	}
-	var text string
-	if err := json.Unmarshal(p.Content, &text); err == nil {
-		return text
-	}
-	return string(p.Content)
 }
 
 func checkItemLegacyRepresentable(item Item, field string, target LegacyProjectionTarget) error {
@@ -389,7 +546,7 @@ func checkItemLegacyRepresentable(item Item, field string, target LegacyProjecti
 				return projectionErr(ProjectionReasonAssistantMediaRef, cf, "assistant media refs not supported")
 			}
 		case ContentPartRefusal:
-			if !capsHas(target.Caps, CapabilityAssistantRefusal) || item.Role != RoleAssistant || len(item.Content) != 1 {
+			if !capsHas(target.Caps, CapabilityAssistantRefusal) {
 				return projectionErr(ProjectionReasonRefusal, cf, "target cannot preserve assistant refusal content")
 			}
 		case ContentPartSummary:
@@ -488,11 +645,11 @@ func contentPartsToLegacyParts(parts []ContentPart) ([]Part, error) {
 		field := fmt.Sprintf("Content[%d]", i)
 		switch cp.Kind {
 		case ContentPartText:
-			out = append(out, TextPart(cp.Text))
+			out = append(out, Part{Kind: PartText, Text: cp.Text, TextBlob: cp.TextBlob})
 		case ContentPartImageRef:
 			p := Part{Kind: PartImageRef, ImageRef: cp.ImageRef, ImageMIME: cp.ImageMIME}
 			if cp.Annotation != nil && len(cp.Annotation.Data) > 0 {
-				p.Content = append(json.RawMessage(nil), cp.Annotation.Data...)
+				p.Content = append(jsoncodec.RawMessage(nil), cp.Annotation.Data...)
 			}
 			out = append(out, p)
 		case ContentPartFileRef:
@@ -501,15 +658,19 @@ func contentPartsToLegacyParts(parts []ContentPart) ([]Part, error) {
 			}
 			out = append(out, FilePart(cp.FileRef, cp.FileMIME, cp.FileName))
 		case ContentPartRefusal:
-			out = append(out, Part{Kind: PartRefusal, Text: cp.Refusal})
+			out = append(out, Part{Kind: PartRefusal, Text: cp.Refusal, TextBlob: cp.RefusalBlob, ChatRefusalContent: cp.ChatRefusalContent})
 		case ContentPartReasoning:
 			out = append(out, Part{Kind: PartReasoning, Reasoning: cloneReasoningPart(cp.Reasoning)})
 		case ContentPartJSON:
-			out = append(out, Part{Kind: PartJSON, Content: json.RawMessage(cp.Text)})
+			raw := jsoncodec.RawMessage(cp.Text)
+			if err := loadBlob(&raw, &cp.TextBlob, "ContentPart.Text"); err != nil {
+				return nil, err
+			}
+			out = append(out, Part{Kind: PartJSON, Content: raw})
 		case ContentPartSummary:
 			return nil, fmt.Errorf("%s: summary has no legacy carrier", field)
 		case ContentPartToolResult:
-			out = append(out, Part{Kind: PartToolResult, Text: cp.Text})
+			out = append(out, Part{Kind: PartToolResult, Text: cp.Text, TextBlob: cp.TextBlob})
 		case ContentPartExtension:
 			return nil, fmt.Errorf("%s: opaque extension content part has no legacy carrier", field)
 		default:
@@ -520,27 +681,31 @@ func contentPartsToLegacyParts(parts []ContentPart) ([]Part, error) {
 }
 
 func toolResultToLegacyParts(tr ToolResultItem) ([]Part, error) {
-	if len(tr.CustomOutput) > 0 {
+	if tr.CustomOutputLen() > 0 {
 		return []Part{{
 			Kind: PartToolResult, ToolCallID: tr.CallID, ToolName: tr.Name,
 			CustomTool: true, ProviderToolItemID: tr.ProviderItemID,
-			Content: append(json.RawMessage(nil), tr.CustomOutput...),
+			Content: append(jsoncodec.RawMessage(nil), tr.CustomOutput...), ContentBlob: tr.CustomOutputBlob,
 		}}, nil
 	}
-	if tr.Output != "" {
-		return []Part{{Kind: PartToolResult, ToolCallID: tr.CallID, ToolName: tr.Name, Text: tr.Output}}, nil
+	if tr.RawOutput {
+		content := []byte(tr.Output)
+		if tr.OutputBlob != nil {
+			content = nil
+		}
+		return []Part{{Kind: PartToolResult, ToolCallID: tr.CallID, ToolName: tr.Name, Content: content, ContentBlob: tr.OutputBlob}}, nil
+	}
+	if tr.OutputLen() > 0 || len(tr.Parts) == 0 {
+		return []Part{{Kind: PartToolResult, ToolCallID: tr.CallID, ToolName: tr.Name, Text: tr.Output, TextBlob: tr.OutputBlob}}, nil
 	}
 	var out []Part
 	for i, cp := range tr.Parts {
 		switch cp.Kind {
 		case ContentPartText:
-			out = append(out, Part{Kind: PartToolResult, ToolCallID: tr.CallID, ToolName: tr.Name, Text: cp.Text})
+			out = append(out, Part{Kind: PartToolResult, ToolCallID: tr.CallID, ToolName: tr.Name, Text: cp.Text, TextBlob: cp.TextBlob})
 		default:
 			return nil, fmt.Errorf("toolresult.parts[%d]: unsupported structured tool output kind %q", i, cp.Kind)
 		}
-	}
-	if len(out) == 0 {
-		return nil, errors.New("tool result must specify output or representable text parts")
 	}
 	return out, nil
 }
@@ -552,55 +717,65 @@ func RequiresProjectionAdaptation(call Call, caps BackendCaps) bool {
 
 // AdaptCallForCandidate projects the call into the candidate's authority/view when required.
 func AdaptCallForCandidate(call Call, target LegacyProjectionTarget) (Call, error) {
-	return adaptCallForCandidate(call, target.Caps, target)
+	return adaptCallWithPositions(call, target.Caps, target, nil)
 }
 
-func adaptCallForCandidate(call Call, caps BackendCaps, target LegacyProjectionTarget) (Call, error) {
+// AdaptCallForCandidateWithPositions returns the same adapted call and, when
+// conversion preserves a one-to-one occurrence correspondence, the destination
+// of each source occurrence in source order. Nil means no such correspondence.
+func AdaptCallForCandidateWithPositions(call Call, target LegacyProjectionTarget) (Call, []AuthorityPosition, error) {
+	var positions []AuthorityPosition
+	out, err := adaptCallWithPositions(call, target.Caps, target, &positions)
+	if err != nil {
+		return Call{}, nil, err
+	}
+	return out, positions, nil
+}
+
+func adaptCallWithPositions(call Call, caps BackendCaps, target LegacyProjectionTarget, positions *[]AuthorityPosition) (Call, error) {
+	view, err := projectCandidateView(call, caps, target, positions)
+	if err != nil || !RequiresProjectionAdaptation(call, caps) {
+		return view, err
+	}
+	call.Instructions, call.Messages, call.Items = nil, nil, nil
+	out := CloneCall(call)
+	out.Instructions, out.Messages, out.Items = view.Instructions, view.Messages, view.Items
+	return out, nil
+}
+
+// projectCandidateView borrows the envelope for synchronous read-only checks.
+func projectCandidateView(call Call, caps BackendCaps, target LegacyProjectionTarget, positions *[]AuthorityPosition) (Call, error) {
 	if !RequiresProjectionAdaptation(call, caps) {
 		return call, nil
 	}
 	if call.HasItemAuthority() {
-		proj, err := projectItemsToLegacyView(call, target, true)
+		proj, err := projectItemsToLegacyView(call, target, true, positions)
 		if err != nil {
 			return Call{}, err
 		}
-		out := CloneCall(call)
-		out.Items = nil
-		out.Instructions = append([]Message(nil), proj.Instructions...)
-		out.Messages = append([]Message(nil), proj.Messages...)
-		return out, nil
+		call.Items, call.Instructions, call.Messages = nil, proj.Instructions, proj.Messages
+		return call, nil
 	}
 	orderedTarget := OrderedItemProjectionTargetFromCaps(caps)
 	orderedTarget.SupportedExtensions = append([]ExtensionRequirement(nil), target.SupportedExtensions...)
 	orderedTarget.SupportsCallExtensions = target.SupportsOpaqueExtensions
-	items, _, err := projectLegacyToOrderedItems(call, orderedTarget, true)
+	items, _, err := projectLegacyToOrderedItems(call, orderedTarget, orderedItemProjectionOptions{
+		retainsSidecar: true, preserveMessageEnvelopes: true,
+	}, positions)
 	if err != nil {
 		return Call{}, err
 	}
-	out := CloneCall(call)
-	out.Messages = nil
-	out.Instructions = nil
-	out.Items = append([]Item(nil), items...)
-	return out, nil
+	call.Instructions, call.Messages, call.Items = nil, nil, items
+	return call, nil
 }
 
 // CheckProjectionFeasibility verifies that call semantics can be projected into target before upstream work.
 func CheckProjectionFeasibility(call Call, target LegacyProjectionTarget) error {
-	if !RequiresProjectionAdaptation(call, target.Caps) {
-		return nil
-	}
-	if call.HasItemAuthority() {
-		_, err := projectItemsToLegacyView(call, target, true)
-		return err
-	}
-	orderedTarget := OrderedItemProjectionTargetFromCaps(target.Caps)
-	orderedTarget.SupportedExtensions = append([]ExtensionRequirement(nil), target.SupportedExtensions...)
-	orderedTarget.SupportsCallExtensions = target.SupportsOpaqueExtensions
-	_, _, err := projectLegacyToOrderedItems(call, orderedTarget, true)
+	_, err := projectCandidateView(call, target.Caps, target, nil)
 	return err
 }
 
-func sortedMapKeys(m map[string]json.RawMessage) []string {
+func sortedMapKeys(m map[string]jsoncodec.RawMessage) []string {
 	if len(m) == 0 {
 		return nil
 	}
@@ -612,11 +787,11 @@ func sortedMapKeys(m map[string]json.RawMessage) []string {
 	return keys
 }
 
-func filterInternalExtensions(m map[string]json.RawMessage) map[string]json.RawMessage {
+func filterInternalExtensions(m map[string]jsoncodec.RawMessage) map[string]jsoncodec.RawMessage {
 	if len(m) == 0 {
 		return nil
 	}
-	out := make(map[string]json.RawMessage, len(m))
+	out := make(map[string]jsoncodec.RawMessage, len(m))
 	for k, v := range m {
 		if isNonProtocolExtensionKey(k) {
 			continue
@@ -653,3 +828,16 @@ func (e *RequirementsRejectError) Error() string {
 }
 
 func (e *RequirementsRejectError) Unwrap() error { return ErrCapabilityReject }
+
+// decodeCustomArgumentText decodes the freeform custom-tool carrier without
+// forcing the caller's common-path string to escape through a pointer.
+func decodeCustomArgumentText(content []byte) (string, error) {
+	if !utf8.Valid(content) {
+		return "", errors.New("custom tool argument text contains invalid UTF-8")
+	}
+	var decoded string
+	if err := jsoncodec.Unmarshal(content, &decoded); err != nil {
+		return "", err
+	}
+	return decoded, nil
+}

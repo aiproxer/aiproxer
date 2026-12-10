@@ -60,12 +60,15 @@ candidate approval, not a published release.
 ## Exact installed-bundle verify gate
 
 Run these commands from the repository root. The `go -C` form keeps the working
-directory independent of the install directory.
+directory independent of the install directory. The packaging command omits
+Go's version control stamp to reproduce the approved binary across checkout
+layouts.
 
 ```sh
 # 1. Candidate install (outside the repository).
-go run ./tools/backendplugin/package_plugins -root . -profile full \
-  -select claudeagentmodel -dest /absolute/scratch/claudeagentmodel
+GOFLAGS="$(go env GOFLAGS) -buildvcs=false" \
+  go run ./tools/backendplugin/package_plugins -root . -profile full \
+    -select claudeagentmodel -dest /absolute/scratch/claudeagentmodel
 
 # 2. Operator installs the locked sidecar closure.
 (cd /absolute/scratch/claudeagentmodel/claudeagentmodel/sidecar && npm ci)
@@ -124,8 +127,8 @@ SDK query is touched.
 
 The values below are the candidate recorded on 2026-11-03 from current `main`
 at `f1266f3b659476a83c349ce0d099d174a0f42510`, exact-bundle verified on the
-same clean source, and approved as the committed oracle in #1715 (merged as
-`f9a42bf9f`). The approval binds this artifact/runtime/closure identity; it does
+same clean source, and approved as the committed oracle. The approval binds
+this artifact/runtime/closure identity; it does
 not claim a published binary release or re-run the live acceptance matrix.
 
 | Provenance | Value |
@@ -185,20 +188,19 @@ not run or claim a live acceptance. Keep the evidence private.
 
 ## Limitations, not claims
 
-- The #1698 acceptance repair exercised real OpenCode 2.2.5 and real Claude Code
+- The acceptance repair exercised real OpenCode 2.2.5 and real Claude Code
   2.1.316 tool loops, direct Anthropic continuation, and the P1 refusal/retry
   path on its reviewed tree. The full 10-case HTTP matrix and the Codex profile
   were not rerun on the final head; the earlier matrix remains historical
   evidence, not a Cartesian certification.
-- Live acceptance ran on the #1698 merge head. Current `main` differs by the
-  #1702 advisory lint modernization, the #1713 Go toolchain pin and the #1714
-  root `x/crypto` removal; no new live tool-loop run was performed on this exact
-  head. The fresh record/verify above binds the current artifact, not a new live
-  matrix.
+- Live acceptance ran on a merge head that has since advanced by an advisory
+  lint modernization, a Go toolchain pin, and a root `x/crypto` removal; no new
+  live tool-loop run was performed on the current head. The fresh record/verify
+  above binds the current artifact, not a new live matrix.
 - The private real-account text smoke was run; its evidence stays private and is
   not committed here.
-- Fresh artifact approval was recorded in #1715 (merged as `f9a42bf9f`); the
-  committed oracle is the approved identity.
+- The fresh artifact approval is recorded; the committed oracle is the approved
+  identity.
 - The maintainer legal/policy sign-off is recorded in
   [`docs/claude-agent-model.md`](../../../docs/claude-agent-model.md#maintainer-legalpolicy-sign-off)
   for the narrow experimental, opt-in, local-only, single-user envelope. It does

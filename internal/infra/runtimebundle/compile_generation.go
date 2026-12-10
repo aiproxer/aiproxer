@@ -18,6 +18,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/runtime"
 	"github.com/aiproxer/aiproxer/internal/core/safety"
 	terminalworkapp "github.com/aiproxer/aiproxer/internal/core/terminalwork/app"
+	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/internal/featurebundle"
 	"github.com/aiproxer/aiproxer/internal/infra/conversationview"
 	"github.com/aiproxer/aiproxer/internal/pluginreg"
@@ -38,7 +39,7 @@ func CompileGeneration(ctx context.Context, in GenerationCompileInput) (Generati
 	if in.Compose == nil {
 		return nil, fmt.Errorf("runtimebundle: nil HandlerComposer")
 	}
-	gc, err := compileGenerationCandidate(ctx, in, true)
+	gc, validators, err := compileGenerationCandidate(ctx, in, true)
 	if err != nil {
 		return nil, err
 	}
@@ -68,7 +69,16 @@ func CompileGeneration(ctx context.Context, in GenerationCompileInput) (Generati
 		return failWithGenCtx(err)
 	}
 	httpInput := buildStandardHTTPInput(genCtx, cand, frozen, regs, route)
+	prefix, err := compilePrefixReuse(ps, cand.execution.executor, cand.ledger)
+	if err != nil {
+		return failWithGenCtx(err)
+	}
+	httpInput.Frontends.PrefixReuse = prefix
+	egress := prepareGenerationEgress(validators, frozen, &httpInput)
 	httpInput.Operations.RouteOverrideAdmin = adminHandler
+	if err := bindGenerationAdminMounts(cand, featOut.Planes, httpInput.Operations.AdminMounts); err != nil {
+		return failWithGenCtx(err)
+	}
 	if err := injectCandidateFault(in.FaultInject, "composer-clone"); err != nil {
 		return failWithGenCtx(fmt.Errorf("runtimebundle: composer config clone: %w", err))
 	}
@@ -80,8 +90,8 @@ func CompileGeneration(ctx context.Context, in GenerationCompileInput) (Generati
 	if err != nil {
 		return failWithGenCtx(fmt.Errorf("runtimebundle: compose request plane: %w", err))
 	}
-	if handler == nil {
-		return failWithGenCtx(fmt.Errorf("runtimebundle: handler composer returned nil handler"))
+	if err := validateComposedGeneration(cand, validators, egress, handler); err != nil {
+		return failWithGenCtx(err)
 	}
 	if err := injectCandidateFault(in.FaultInject, "ledger-transfer"); err != nil {
 		_ = cand.claimLifecycleLedger()
@@ -105,7 +115,7 @@ func CompileGeneration(ctx context.Context, in GenerationCompileInput) (Generati
 	if retired, ok := cand.execution.executor.Store.(b2bua.ALegRetirementObserver); ok {
 		executor := cand.execution.executor
 		ledger.AddAction("aleg-retirement-observer-publish", PhasePublish, func(context.Context) error {
-			cleanup := runtime.ALegRetirementCleanup(executor.PromptCacheMaintenance, executor.ConversationViewTagger)
+			cleanup := prefixReuseRetirement(runtime.ALegRetirementCleanup(executor.PromptCacheMaintenance, executor.ConversationViewTagger), prefix.Store)
 			if keyed, ok := cand.execution.executor.Store.(b2bua.ALegRetirementObservers); ok {
 				keyed.SetKeyedALegRetirementObserver(b2bua.RetirementObserverGeneration, cleanup)
 			} else {
@@ -133,9 +143,11 @@ func CompileGeneration(ctx context.Context, in GenerationCompileInput) (Generati
 		// Publish the facade-composed planes as the generation's canonical
 		// frozen surface (Task 2.4, Requirement 8.3): facade-added/replaced
 		// planes must be visible to request-time bundle readers.
-		frozen:    featOut.Planes,
-		readiness: cand.operations.readinessReport,
+		frozen:           featOut.Planes,
+		readiness:        cand.operations.readinessReport,
+		policyAutomation: featOut.HostProjections.PolicyAutomation,
 	})
+	bundle.prefixReuse = prefix.Store
 	return bundle, nil
 }
 
@@ -157,10 +169,16 @@ func buildStandardHTTPInput(genCtx context.Context, cand *candidateAssembly, fro
 	// The process logger is the mounted frontends' only diagnostics channel:
 	// a frontend without one drops every internal failure record.
 	var processLog *slog.Logger
+	var ingressAdmission usagelimit.IngressAdmission
+	var ipBlockObserver httpcontract.SelfDefenseObserver
 	if cand != nil {
 		authProviders = httpcontract.CloneHTTPAuthProviders(cand.security.httpAuth)
+		if cand.process.metrics != nil {
+			ipBlockObserver = cand.process.metrics.SelfDefense
+		}
 		if cand.process.ps != nil {
 			processLog = cand.process.ps.Logger
+			ingressAdmission = cand.process.ps.ingressAdmission
 		}
 	}
 	var (
@@ -179,7 +197,7 @@ func buildStandardHTTPInput(genCtx context.Context, cand *candidateAssembly, fro
 			streamKA = eff.KeepaliveInterval
 		}
 	}
-	if cand != nil && cand.security.geoip != nil && cand.security.geoip.Policy() != nil {
+	if cand != nil && cand.security.geoip != nil {
 		var geoObs httpcontract.GeoIPObserver
 		if cand.process.metrics != nil {
 			geoObs = cand.process.metrics.GeoIP
@@ -217,10 +235,14 @@ func buildStandardHTTPInput(genCtx context.Context, cand *candidateAssembly, fro
 		Core: httpcontract.HTTPCoreInput{Executor: executorView},
 		Security: httpcontract.HTTPSecurityInput{
 			HTTPAuthProviders:    authProviders,
+			IngressAdmission:     ingressAdmission,
+			IdentityBlocks:       identityBlocksForGeneration(cand),
 			SecureSessionStore:   cand.security.secureSessionStore,
 			UsageAuthority:       adaptAccountingAuthorityQueries(cand.process.usageAuthority),
 			ConcurrencyAuthority: cpadmin.AdaptConcurrencyAuthorityQueries(cand.process.concurrencyAuthority),
 			GeoIP:                geoInput,
+			IPBlocks:             cand.process.ipBlocks,
+			IPBlockObserver:      ipBlockObserver,
 			// Projected independently of the GeoIP gate: self-defense reuses the
 			// compiled client-IP trust configuration whether or not fixed
 			// country/CIDR enforcement is active, and it shares the auth provider
@@ -261,7 +283,8 @@ func buildStandardHTTPInput(genCtx context.Context, cand *candidateAssembly, fro
 			ContinuationWiringFactory: standardplugins.StandardContinuationWiringFactory(frozen),
 			FrontendRouteClaims:       standardplugins.StandardFrontendRouteClaims(),
 			NativeRoutes:              nativeRoutesForGeneration(cand),
-			LargePayload:              buildStandardLargePayloadConfig(cand, frozen),
+			NativeResponsesSeam:       nativeResponsesSeamForGeneration(cand),
+			SpillLedger:               cand.process.spillLedger,
 			Log:                       processLog,
 		},
 	}
@@ -301,38 +324,38 @@ type generationCandidate struct {
 // CompileGeneration composes the request plane on top; CompileCandidate stops
 // here. explicitCandidate selects reload-candidate validation (see
 // buildContext.ExplicitCandidate) when the caller supplied no candidate.
-func compileGenerationCandidate(ctx context.Context, in GenerationCompileInput, explicitCandidate bool) (generationCandidate, error) {
+func compileGenerationCandidate(ctx context.Context, in GenerationCompileInput, explicitCandidate bool) (generationCandidate, []featurebundle.GenerationValidator, error) {
 	if in.Process == nil {
-		return generationCandidate{}, fmt.Errorf("runtimebundle: nil ProcessServices")
+		return generationCandidate{}, nil, fmt.Errorf("runtimebundle: nil ProcessServices")
 	}
 	ps := in.Process
 	if ps.Closed() {
-		return generationCandidate{}, fmt.Errorf("runtimebundle: ProcessServices is closed")
+		return generationCandidate{}, nil, fmt.Errorf("runtimebundle: ProcessServices is closed")
 	}
 	src := in.Candidate
 	if src == nil {
 		if ps.cfg == nil {
-			return generationCandidate{}, fmt.Errorf("runtimebundle: nil candidate config")
+			return generationCandidate{}, nil, fmt.Errorf("runtimebundle: nil candidate config")
 		}
 		src = ps.cfg
 	}
 	if err := src.ControlPlane.ValidateAsyncOptionalUsage(); err != nil {
-		return generationCandidate{}, err
+		return generationCandidate{}, nil, err
 	}
 	// Structural guard for every compile path: a candidate that requires
 	// accounting-authority evidence needs the captured port to receive it.
 	if err := validateRequiredAuthorityEvidenceWiring(src, ps.UsageAuthority); err != nil {
-		return generationCandidate{}, err
+		return generationCandidate{}, nil, err
 	}
 	frozen, err := freezeConfig(src)
 	if err != nil {
-		return generationCandidate{}, err
+		return generationCandidate{}, nil, err
 	}
 	// Money is process-owned and inherited by every candidate. Check before any
 	// generation/HTTP composition, including reload; admin mounts are not evidence.
 	if ps.opts != nil && billingCompositionConfigured(ps.opts.Production) {
 		if err := standardplugins.ValidateBilledFrontendDeployment(frozen); err != nil {
-			return generationCandidate{}, fmt.Errorf("runtimebundle: %w", err)
+			return generationCandidate{}, nil, fmt.Errorf("runtimebundle: %w", err)
 		}
 	}
 	var pluginReg *pluginreg.Registry
@@ -340,26 +363,26 @@ func compileGenerationCandidate(ctx context.Context, in GenerationCompileInput, 
 		pluginReg = ps.opts.PluginRegistry
 	}
 	if err := validateCandidateManifestOwnership(frozen, pluginReg); err != nil {
-		return generationCandidate{}, err
+		return generationCandidate{}, nil, err
 	}
 	regs := freezeRegistrations(config.RegistrationsFromConfig(frozen))
 	genRunner, boundClient, boundPoller, err := newGenerationAuxiliaryRunner(ps)
 	if err != nil {
-		return generationCandidate{}, err
+		return generationCandidate{}, nil, err
 	}
 	genMerged, err := mergeProcessFeatureSurface(ps, ps.FactoryCatalog, regs)
 	if err != nil {
-		return generationCandidate{}, err
+		return generationCandidate{}, nil, err
 	}
 	if in.CandidateOpts != nil && !in.CandidateOpts.FeaturePlanes.IsZero() {
 		genMerged, err = genMerged.MergeCandidatePlanes(in.CandidateOpts.FeaturePlanes)
 		if err != nil {
-			return generationCandidate{}, fmt.Errorf("runtimebundle: candidate feature planes: %w", err)
+			return generationCandidate{}, nil, fmt.Errorf("runtimebundle: candidate feature planes: %w", err)
 		}
 	}
 	accessMode, err := frozen.EffectiveAccessMode()
 	if err != nil {
-		return generationCandidate{}, err
+		return generationCandidate{}, nil, err
 	}
 	genMerged.Lifecycles = slices.Clone(genMerged.Lifecycles)
 	if in.CandidateOpts != nil {
@@ -404,7 +427,7 @@ func compileGenerationCandidate(ctx context.Context, in GenerationCompileInput, 
 		ConversationObserver: convObserver,
 	})
 	if err != nil {
-		return generationCandidate{}, err
+		return generationCandidate{}, nil, err
 	}
 	toolReactorErrorPolicy := config.ParseToolReactorErrorPolicy(frozen.Hooks.ToolReactorErrorPolicy)
 	bus := in.Bus
@@ -415,25 +438,21 @@ func compileGenerationCandidate(ctx context.Context, in GenerationCompileInput, 
 	if !explicitCandidate && in.Candidate == nil {
 		candidateCfg = nil
 	}
-	cand, err := compileCandidate(ctx, GenerationCompileInput{
-		Process: ps, Bus: bus, Candidate: candidateCfg,
-		FeatureMetadata: featOut.HostProjections.FeatureMetadata,
-		CandidateOpts: &BuildOptions{
-			FeatureLifecycles:       featOut.Lifecycles,
-			FeaturePlanes:           featOut.Planes,
-			CorePorts:               featOut.CorePorts,
-			HostProjections:         featOut.HostProjections,
-			ReplaceCandidateSurface: true,
-		},
-		LiveFactoryKinds: in.LiveFactoryKinds,
-		FaultInject:      in.FaultInject,
-		GenerationRunner: genRunner,
-	})
+	in.Bus, in.Candidate = bus, candidateCfg
+	in.FeatureMetadata, in.GenerationRunner = featOut.HostProjections.FeatureMetadata, genRunner
+	in.CandidateOpts = &BuildOptions{
+		FeatureLifecycles:       featOut.Lifecycles,
+		FeaturePlanes:           featOut.Planes,
+		CorePorts:               featOut.CorePorts,
+		HostProjections:         featOut.HostProjections,
+		ReplaceCandidateSurface: true,
+	}
+	cand, err := compileCandidate(ctx, in)
 	if err != nil {
-		return generationCandidate{}, err
+		return generationCandidate{}, nil, err
 	}
 	targetCompiler.bind(cand.execution.executor)
-	return generationCandidate{cand: cand, featOut: featOut, frozen: frozen, regs: regs, nowFn: nowFn}, nil
+	return generationCandidate{cand: cand, featOut: featOut, frozen: frozen, regs: regs, nowFn: nowFn}, slices.Clone(genMerged.GenerationValidators), nil
 }
 
 // mergeProcessFeatureSurface merges the enabled feature bundles for regs with

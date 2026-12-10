@@ -24,7 +24,7 @@ import (
 )
 var PlaneDisposableProbe = Plane[[]toolpolicy.Policy]{
 	ID: "disposable_probe", Multiplicity: MultOrdered, Rules: SourceRules{Feature: CombConcatenate},
-	NilPolicy: NilReject, RequestAccess: RequestBodyCanonicalRequired, Identity: func(v []toolpolicy.Policy) (string, bool) { return "", false },
+	NilPolicy: NilReject, Identity: func(v []toolpolicy.Policy) (string, bool) { return "", false },
 	Validate: func(v []toolpolicy.Policy) error { return nil },
 	Combine: func(s SourceKind, c, in []toolpolicy.Policy) ([]toolpolicy.Policy, error) { return append(c, in...), nil },
 	Diagnostics: DiagnosticDescriptor[[]toolpolicy.Policy]{
@@ -35,7 +35,7 @@ var PlaneDisposableProbe = Plane[[]toolpolicy.Policy]{
 }
 var PlaneNonDiag = Plane[[]toolpolicy.Policy]{
 	ID: "non_diag_plane", Multiplicity: MultOrdered, Rules: SourceRules{Feature: CombConcatenate},
-	NilPolicy: NilReject, RequestAccess: RequestBodyCanonicalRequired, Identity: func(v []toolpolicy.Policy) (string, bool) { return "", false },
+	NilPolicy: NilReject, Identity: func(v []toolpolicy.Policy) (string, bool) { return "", false },
 	Validate: func(v []toolpolicy.Policy) error { return nil },
 	Combine: func(s SourceKind, c, in []toolpolicy.Policy) ([]toolpolicy.Policy, error) { return append(c, in...), nil },
 }

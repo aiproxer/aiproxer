@@ -2,10 +2,11 @@ package upstream
 
 import (
 	"bufio"
-	"encoding/json"
 	"errors"
 	"io"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // SSE frames are decoded line-by-line under a per-frame payload cap so a
@@ -36,7 +37,7 @@ func decodeSSEFrame(data []byte, dest any) error {
 	if int64(len(data)) > maxSSEFrameBytes {
 		return errSSEFrameTooLarge
 	}
-	return json.Unmarshal(data, dest)
+	return jsoncodec.Unmarshal(data, dest)
 }
 
 // nextSSEDataFrame returns the payload of the next non-empty data: line,

@@ -556,11 +556,9 @@ func interceptFinish(id string) aipapi.Event {
 
 func interceptItemCall(id, name, args string) aipapi.Event {
 	return aipapi.Event{Kind: aipapi.EventItem, Item: &aipapi.Item{
-		Kind: aipapi.ItemKindMessage,
-		ID:   "item-" + id,
-		ToolCall: &aipapi.ToolCallItem{
-			CallID: id, Name: name, Arguments: json.RawMessage(args),
-		},
+		Kind:     aipapi.ItemKindMessage,
+		ID:       "item-" + id,
+		ToolCall: toolCallFixture(id, name, json.RawMessage(args)),
 	}}
 }
 
@@ -836,7 +834,7 @@ func TestControlCallInterception_malformedAndMixedSequencesStayPrivate(t *testin
 				{Kind: aipapi.EventItem, Item: &aipapi.Item{
 					Kind:       aipapi.ItemKindMessage,
 					ID:         "item-mixed",
-					ToolCall:   &aipapi.ToolCallItem{CallID: "control-1", Name: interceptToolName, Arguments: json.RawMessage(interceptArgs)},
+					ToolCall:   toolCallFixture("control-1", interceptToolName, json.RawMessage(interceptArgs)),
 					ToolResult: &aipapi.ToolResultItem{CallID: "control-1", Name: interceptToolName, Output: "x"},
 				}},
 				// A later nameless fragment for the recorded ID stays private, so

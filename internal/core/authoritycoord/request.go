@@ -13,13 +13,14 @@ import (
 
 // RequestSlot is one classified logical-request authority provider.
 type RequestSlot struct {
-	ID              string
-	Class           PriorityClass
-	Provider        authority.RequestProvider
-	Strength        authority.Strength
-	FailureBehavior authority.FailureBehavior
-	Descriptor      *authority.ProviderDescriptor
-	Stage           authority.Stage
+	ID                string
+	Class             PriorityClass
+	Provider          authority.RequestProvider
+	Strength          authority.Strength
+	FailureBehavior   authority.FailureBehavior
+	Descriptor        *authority.ProviderDescriptor
+	Stage             authority.Stage
+	NeedsRequestModel bool
 }
 
 // RequestCoordinator evaluates concurrency (optional) then classified request
@@ -68,6 +69,7 @@ func (c *RequestCoordinator) Admit(ctx context.Context, in authority.RequestAdmi
 		}
 		ld, err := invokeAdmitLease(ctx, c.Concurrency, leaseIn, now, reg)
 		if err != nil {
+			ld.Evidence.LimitDenial = nil
 			var claimed CompensationStack
 			pushLeaseDecisionHolds(&claimed, c.Concurrency, in.RequestID, ld)
 			out.CompensateFailures = claimed.ReverseCompensate(ctx, timeout)
@@ -82,10 +84,17 @@ func (c *RequestCoordinator) Admit(ctx context.Context, in authority.RequestAdmi
 		}
 		switch ld.Kind {
 		case authority.LeaseDeny:
+			snapshotLimitDenial(&ld.Evidence)
+			out.Lease.Evidence.LimitDenial = ld.Evidence.LimitDenial
 			out.Kind = authority.DecisionDeny
 			out.DeniedBy = "concurrency"
-			return out, &DeniedError{ProviderID: "concurrency"}
+			return out, &DeniedError{ProviderID: "concurrency", Decision: authority.Decision{
+				Kind: authority.DecisionDeny, Stage: authority.StageLeaseAdmit, Readiness: ld.Readiness,
+				Evidence: authority.SafeEvidence{LimitDenial: ld.Evidence.LimitDenial},
+			}}
 		case authority.LeaseAllow, authority.LeaseAdvisory, "":
+			ld.Evidence.LimitDenial = nil
+			out.Lease.Evidence.LimitDenial = nil
 			pushLeaseDecisionHolds(&out.Stack, c.Concurrency, in.RequestID, ld)
 		}
 	}
@@ -126,6 +135,24 @@ func (c *RequestCoordinator) Settle(parent context.Context, stack CompensationSt
 		},
 		resolvePosture: resolveStagePosture[authority.RequestProvider],
 	})
+}
+
+func (c *RequestCoordinator) SettleUnpersisted(parent context.Context, stack CompensationStack, in authority.RequestSettlement) (bool, error) {
+	if c == nil {
+		return false, nil
+	}
+	var slots []RequestSlot
+	for _, slot := range c.Slots {
+		if _, ok := slot.Provider.(interface{ AcceptsUnpersistedRequestEvidence() }); ok {
+			slots = append(slots, slot)
+		}
+	}
+	if len(slots) == 0 {
+		return false, nil
+	}
+	local := *c
+	local.Slots = slots
+	return true, local.Settle(parent, stack, in)
 }
 
 // RenewLease guards descriptor and clock resolution, the provider call, and

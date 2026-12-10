@@ -122,11 +122,11 @@ func TestJSONScalarMappingRepair_NearLimitBetterLeaksRedaction(t *testing.T) {
 	if err := call.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	if !json.Valid(call.Messages[0].Parts[0].Content) || bytes.Contains(call.Messages[0].Parts[0].Content, []byte(adapterGitHubToken)) {
+	if !json.Valid([]byte(call.Items[0].Content[0].Text)) || bytes.Contains([]byte(call.Items[0].Content[0].Text), []byte(adapterGitHubToken)) {
 		t.Fatal("near-limit rewrite invalid or credential leaked")
 	}
 	credentialStart := len(raw) - len(adapterGitHubToken) - len(`"]`)
-	rewritten := call.Messages[0].Parts[0].Content
+	rewritten := []byte(call.Items[0].Content[0].Text)
 	if len(rewritten) != len(raw) || !bytes.Equal(rewritten[:credentialStart], raw[:credentialStart]) {
 		t.Fatal("near-limit redaction changed scalar spelling or structure before the credential")
 	}

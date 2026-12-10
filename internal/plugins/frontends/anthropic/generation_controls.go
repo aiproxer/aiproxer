@@ -1,11 +1,10 @@
 package anthropic
 
 import (
-	"encoding/json"
-
 	"github.com/aiproxer/aiproxer/internal/core/jsonpresence"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/frontendpipe"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 type wireThinking struct {
@@ -20,7 +19,7 @@ func parseGenerationControls(w wireCreate, version string) (topK *int64, thinkin
 	}
 	if jsonpresence.IsPresentNonNullJSON(w.TopK) {
 		var value int64
-		if err := json.Unmarshal(w.TopK, &value); err != nil || value < 0 {
+		if err := jsoncodec.UnmarshalValidated(w.TopK, &value); err != nil || value < 0 {
 			return nil, nil, frontendpipe.DecodeFieldError("anthropic: top_k must be a non-negative integer")
 		}
 		topK = &value

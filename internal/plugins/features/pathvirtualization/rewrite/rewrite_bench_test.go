@@ -256,14 +256,10 @@ func benchRequestCall(
 		benchWriteJSONString(&buf, benchOccurrencePath(fixture, i))
 		buf.WriteString(`,"content":"synthetic prose that no selector may reach"}`)
 		items = append(items, aipapi.Item{
-			Kind:   aipapi.ItemKindToolCall,
-			ID:     fmt.Sprintf("item_call_%05d", i),
-			Status: aipapi.ItemStatusCompleted,
-			ToolCall: &aipapi.ToolCallItem{
-				CallID:    fmt.Sprintf("call_%05d", i),
-				Name:      toolName,
-				Arguments: json.RawMessage(buf.Bytes()),
-			},
+			Kind:     aipapi.ItemKindToolCall,
+			ID:       fmt.Sprintf("item_call_%05d", i),
+			Status:   aipapi.ItemStatusCompleted,
+			ToolCall: toolCallFixture(fmt.Sprintf("call_%05d", i), toolName, json.RawMessage(buf.Bytes())),
 		})
 	}
 	call := &aipapi.Call{Items: items, Tools: tools}
@@ -624,14 +620,10 @@ func benchResultToolCallItem(tb testing.TB, fixture benchRootFixture) aipapi.Ite
 	benchWriteJSONString(&buf, benchOccurrencePath(fixture, 0))
 	buf.WriteString(`}`)
 	return aipapi.Item{
-		Kind:   aipapi.ItemKindToolCall,
-		ID:     "item_call",
-		Status: aipapi.ItemStatusCompleted,
-		ToolCall: &aipapi.ToolCallItem{
-			CallID:    "call_result",
-			Name:      benchResultToolName,
-			Arguments: json.RawMessage(buf.Bytes()),
-		},
+		Kind:     aipapi.ItemKindToolCall,
+		ID:       "item_call",
+		Status:   aipapi.ItemStatusCompleted,
+		ToolCall: toolCallFixture("call_result", benchResultToolName, json.RawMessage(buf.Bytes())),
 	}
 }
 

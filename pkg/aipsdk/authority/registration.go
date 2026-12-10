@@ -66,6 +66,14 @@ type RequestRegistration struct {
 	Descriptor ProviderDescriptor
 	Priority   RequestPriority
 	Provider   RequestProvider
+	// NeedsRequestModel declares that logical-request admission must carry
+	// the resolved single-leaf model (RequestAdmission.Model) for this
+	// provider's policy. A provider whose model need can change after
+	// registration (for example on a policy reload) must declare it
+	// unconditionally: answering from the policy active at admission time can
+	// lose the model for the policy admission then applies. Providers that do
+	// not declare it pay no model projection cost.
+	NeedsRequestModel bool
 }
 
 // Validate checks descriptor posture, priority, and provider instance binding.

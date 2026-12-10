@@ -433,6 +433,7 @@ func (p *windowsProc) DuplicateJobHandle() (windows.Handle, error) {
 	}
 	return dup, nil
 }
+
 func (p *windowsProc) HeldIdentity() trust.FileIdentity {
 	return p.heldID
 }

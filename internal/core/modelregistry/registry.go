@@ -220,12 +220,15 @@ func discoverBackendInventory(
 			}
 		}
 		disc := modelinventory.DiscoveryFromLoadError(err)
+		msg := "modelregistry: inventory load failed"
+		if _, ok := errors.AsType[*safety.PanicError](err); ok {
+			msg += " (isolated panic)"
+		}
 		warn(
-			"modelregistry: inventory load failed",
+			msg,
 			"backend_id", backendID,
 			"kind", kind,
 			"error_code", disc.ErrorCode,
-			"error", err,
 		)
 		*result = inventoryLoadResult{disc: newBackendDiscovery(backendID, kind, disc)}
 		return nil

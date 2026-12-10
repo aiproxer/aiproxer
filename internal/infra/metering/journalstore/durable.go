@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -16,6 +15,7 @@ import (
 
 	dbinfra "github.com/aiproxer/aiproxer/internal/infra/db"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 	"github.com/uptrace/bun"
 	"github.com/uptrace/bun/dialect"
 	_ "modernc.org/sqlite" // register sqlite driver for durable metering journals
@@ -759,7 +759,7 @@ func (s *DurableStore) Append(ctx context.Context, fact metering.Fact) error {
 		cloned.RecordedAt = s.now().UTC()
 	}
 	key := cloned.SourceEventKey()
-	payload, err := json.Marshal(cloned)
+	payload, err := jsoncodec.Marshal(cloned)
 	if err != nil {
 		return fmt.Errorf("metering/journalstore: marshal payload: %w", err)
 	}
@@ -944,7 +944,7 @@ func (s *DurableStore) resolveAppendConflict(ctx context.Context, cloned meterin
 
 func resolveExistingPayload(existingPayload string, cloned metering.Fact) error {
 	var existing metering.Fact
-	if uerr := json.Unmarshal([]byte(existingPayload), &existing); uerr != nil {
+	if uerr := jsoncodec.Unmarshal([]byte(existingPayload), &existing); uerr != nil {
 		return fmt.Errorf("metering/journalstore: decode existing: %w", uerr)
 	}
 	if metering.SameFactReplay(existing, cloned) {
@@ -1015,7 +1015,7 @@ func (s *DurableStore) validateDurableSupersession(ctx context.Context, tx bun.T
 			return metering.Fact{}, false
 		}
 		var existing metering.Fact
-		if uerr := json.Unmarshal([]byte(payload), &existing); uerr != nil {
+		if uerr := jsoncodec.Unmarshal([]byte(payload), &existing); uerr != nil {
 			return metering.Fact{}, false
 		}
 		return existing, true
@@ -1086,7 +1086,7 @@ func (s *DurableStore) List(ctx context.Context, q metering.Query) (metering.Pag
 			return metering.Page{}, fmt.Errorf("metering/journalstore: scan: %w", err)
 		}
 		var f metering.Fact
-		if err := json.Unmarshal([]byte(payload), &f); err != nil {
+		if err := jsoncodec.Unmarshal([]byte(payload), &f); err != nil {
 			return metering.Page{}, fmt.Errorf("metering/journalstore: decode: %w", err)
 		}
 		facts = append(facts, f)

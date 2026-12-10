@@ -161,7 +161,7 @@ func TestQualityGate_DecodeToolChoiceReachableErrors(t *testing.T) {
 func TestQualityGate_DecodeItemCallIDFallbacksAndFallbacks(t *testing.T) {
 	t.Parallel()
 	// function_call without call_id falls back to item ID.
-	fc := WireItem{Type: "function_call", ID: "fc_1", Name: "fn", Arguments: []byte(`{}`)}
+	fc := WireItem{Type: "function_call", ID: "fc_1", Name: "fn", Arguments: []byte(`"{}"`)}
 	item, err := DecodeItem(fc, DefaultLimits())
 	if err != nil {
 		t.Fatalf("function_call decode failed: %v", err)

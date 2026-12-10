@@ -3,7 +3,6 @@ package product
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +13,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/connector-support/acp"
 )
@@ -109,10 +110,8 @@ func (r AdapterResolver) Resolve(ctx context.Context, configured string, host []
 	return result, nil
 }
 
-// Pinned upstream closures for Linux/amd64. The original closure has a deny
-// baseline; later closures change only Hono packages (@hono/node-server 2.1.8,
-// then hono 4.13.18). Permissions are independently configured; no tuple
-// authorizes unknown bytes, WSL or other native platforms.
+// Pinned upstream closures for Linux/amd64. Earlier certified installs remain
+// admitted for continuity. Permissions are configured independently.
 func certifiedBundle(p RuntimeProfile) bool {
 	return p.AdapterVersion == "0.89.1" && p.SDKVersion == "0.3.293" &&
 		(p.CLIVersion == "" || p.CLIVersion == "2.1.293") &&
@@ -121,7 +120,8 @@ func certifiedBundle(p RuntimeProfile) bool {
 		p.CLISHA256 == "8968405e26db478af44eabc4635ab5ca557057b702a54460a59c13e1b253e978" &&
 		(p.BundleSHA256 == "d39ea52fb6f52fdc2617b65ce4ebb8831312df708118d60d6f6ad0ccb202547f" ||
 			p.BundleSHA256 == "aec8d4fe70fd6c18bc0a33bd9e17ba6c78dd65efade14e0a8aae6dce2c1c55f6" ||
-			p.BundleSHA256 == "4fd6d8c786b7c1c88e6b7d7b5c59ca107d311ec663a97cf90f96c92e217c886f")
+			p.BundleSHA256 == "4fd6d8c786b7c1c88e6b7d7b5c59ca107d311ec663a97cf90f96c92e217c886f" ||
+			p.BundleSHA256 == "6c7bb09468e0a422687b0f4220152665145377af6543de9fc3977d7610769477")
 }
 
 func (r AdapterResolver) version(ctx context.Context, executable, cwd string, env []string, mode string) (string, error) {
@@ -213,7 +213,7 @@ func inspectRuntime(ctx context.Context, executable string) (RuntimeProfile, err
 		}
 		data, err := os.ReadFile(file)
 		var metadata struct{ Name, Version string }
-		if err != nil || json.Unmarshal(data, &metadata) != nil || metadata.Name != name || metadata.Version == "" {
+		if err != nil || jsoncodec.Unmarshal(data, &metadata) != nil || metadata.Name != name || metadata.Version == "" {
 			return "", errors.New("claudeagentacp: missing or unparsable bundled package identity; reinstall the complete bundle")
 		}
 		return metadata.Version, nil

@@ -8,16 +8,15 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
-func TestPhase3_itemAuthorityIsNotMutatedByMessagePlacementRestore(t *testing.T) {
+func TestPhase3_itemAuthorityRestoresBeforeTheAnchoredToolCall(t *testing.T) {
 	t.Parallel()
 	reasoning := reasoningPart(aipapi.ReasoningDialectOpenAIResponsesItemV1, "", "", mustOpaqueJSON(t, `{"id":"r1","type":"reasoning","summary":[],"encrypted_content":"stored"}`))
-	callPart := jsonPart(`{"type":"function_call","call_id":"call-1","name":"lookup","arguments":"{}"}`)
+	callPart := jsonPart(`{}`)
 	callPart.ToolCallID = "call-1"
 	callPart.ToolName = "lookup"
 	call := aipapi.Call{Items: []aipapi.Item{
-		{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{CallID: "call-1", Name: "lookup", Arguments: json.RawMessage(`{}`)}},
+		{Kind: aipapi.ItemKindToolCall, ToolCall: toolCallFixture("call-1", "lookup", json.RawMessage(`{}`))},
 	}}
-	before := cloneCall(t, call)
 	got, err := reasoningpreservation.RestoreMissingReasoning(reasoningpreservation.RestoreInput{
 		Action:        reasoningpreservation.ActionRestore,
 		Call:          &call,
@@ -28,12 +27,15 @@ func TestPhase3_itemAuthorityIsNotMutatedByMessagePlacementRestore(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Mutated || got.RestoredCount != 0 || len(call.Items) != len(before.Items) || call.Items[0].Kind != before.Items[0].Kind {
-		t.Fatalf("item authority must not be rewritten by message placement restore: result=%+v items=%+v", got, call.Items)
+	if !got.Mutated || got.RestoredCount != 1 || len(call.Items) != 2 {
+		t.Fatalf("item authority must receive the stored reasoning once: result=%+v items=%+v", got, call.Items)
+	}
+	if call.Items[0].Kind != aipapi.ItemKindReasoning || call.Items[1].Kind != aipapi.ItemKindToolCall {
+		t.Fatalf("restored reasoning must precede the anchored tool call: items=%+v", call.Items)
 	}
 }
 
-func TestPhase3_legacyTrajectoryMutationCasesNeverGuess(t *testing.T) {
+func TestPhase3_itemTrajectoryMutationCasesNeverGuess(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name        string
@@ -43,7 +45,7 @@ func TestPhase3_legacyTrajectoryMutationCasesNeverGuess(t *testing.T) {
 	}{
 		{
 			name:        "edited trajectory is unmatched",
-			call:        aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("edited")}}}},
+			call:        itemsCallOf(t, aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("edited")}}),
 			artifacts:   []reasoningpreservation.TurnArtifact{turnArtifact("original", anchorFor(t, aipapi.TextPart("original")), placedReasoning(0, reasoningPart(aipapi.ReasoningDialectOpenAIResponsesItemV1, "", "", mustOpaqueJSON(t, `{"id":"r-edit","type":"reasoning","summary":[]}`))))},
 			wantOutcome: reasoningpreservation.OutcomeUnmatched,
 		},
@@ -91,7 +93,7 @@ func TestPhase3_itemAuthorityClientReasoningIsNeverDuplicated(t *testing.T) {
 	}
 }
 
-func TestPhase3_restoreLegacyMultipleReasoningAroundFunctionCallAndToolOutput(t *testing.T) {
+func TestPhase3_restoreMultipleReasoningAroundFunctionCallAndToolOutput(t *testing.T) {
 	t.Parallel()
 	r1 := reasoningPart(aipapi.ReasoningDialectOpenAIResponsesItemV1, "", "", mustOpaqueJSON(t, `{"id":"r1","type":"reasoning","summary":[],"encrypted_content":"one"}`))
 	r2 := reasoningPart(aipapi.ReasoningDialectOpenAIResponsesItemV1, "", "", mustOpaqueJSON(t, `{"id":"r2","type":"reasoning","summary":[],"encrypted_content":"two"}`))
@@ -100,11 +102,11 @@ func TestPhase3_restoreLegacyMultipleReasoningAroundFunctionCallAndToolOutput(t 
 	callPart.ToolCallID = "call-1"
 	callPart.ToolName = "lookup"
 	toolOutput := aipapi.Part{Kind: aipapi.PartToolResult, ToolCallID: "call-1", Content: json.RawMessage(`"result"`)}
-	call := aipapi.Call{Messages: []aipapi.Message{
-		{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{text, callPart}},
-		{Role: aipapi.RoleTool, Parts: []aipapi.Part{toolOutput}},
-		{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("after tool")}},
-	}}
+	call := itemsCallOf(t,
+		aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{text, callPart}},
+		aipapi.Message{Role: aipapi.RoleTool, Parts: []aipapi.Part{toolOutput}},
+		aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("after tool")}},
+	)
 	artifacts := []reasoningpreservation.TurnArtifact{
 		turnArtifact("first", anchorFor(t, text, callPart), placedReasoning(0, r1), placedReasoning(1, r2)),
 		turnArtifact("second", anchorFor(t, aipapi.TextPart("after tool")), placedReasoning(0, reasoningPart(aipapi.ReasoningDialectOpenAIResponsesItemV1, "", "", mustOpaqueJSON(t, `{"id":"r3","type":"reasoning","summary":[],"encrypted_content":"three"}`)))),
@@ -122,11 +124,11 @@ func TestPhase3_restoreLegacyMultipleReasoningAroundFunctionCallAndToolOutput(t 
 	if got.RestoredCount != 2 {
 		t.Fatalf("restore result = %+v", got)
 	}
-	parts := call.Messages[0].Parts
-	if len(parts) != 4 || parts[0].Kind != aipapi.PartReasoning || parts[1].Kind != aipapi.PartText || parts[2].Kind != aipapi.PartReasoning || parts[3].Kind != aipapi.PartJSON {
-		t.Fatalf("reasoning/function-call order = %+v", parts)
+	if len(call.Items) != 7 || call.Items[0].Kind != aipapi.ItemKindReasoning || call.Items[1].Kind != aipapi.ItemKindMessage ||
+		call.Items[2].Kind != aipapi.ItemKindReasoning || call.Items[3].Kind != aipapi.ItemKindToolCall {
+		t.Fatalf("reasoning/function-call order = %+v", call.Items)
 	}
-	if len(call.Messages[2].Parts) != 2 || call.Messages[2].Parts[0].Kind != aipapi.PartReasoning {
-		t.Fatalf("later reasoning after tool output = %+v", call.Messages[2].Parts)
+	if call.Items[5].Kind != aipapi.ItemKindReasoning {
+		t.Fatalf("later reasoning after tool output = %+v", call.Items)
 	}
 }

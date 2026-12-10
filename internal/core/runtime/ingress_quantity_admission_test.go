@@ -122,15 +122,16 @@ func TestRequestAdmit_ReceivesFrontendIngressInputToken(t *testing.T) {
 
 	holder := &checkpoint.RequestHolder{}
 	maxOut := 64
+	ingress := aipapi.Call{
+		ID: "req-fe-qty",
+		Messages: []aipapi.Message{{
+			Role:  aipapi.RoleUser,
+			Parts: []aipapi.Part{aipapi.TextPart("count me")},
+		}},
+		Options: aipapi.GenerationOptions{MaxOutputTokens: &maxOut},
+	}
 	_, err := holder.CaptureOrReuseFrontendIngress(checkpoint.FrontendIngressInput{
-		Call: aipapi.Call{
-			ID: "req-fe-qty",
-			Messages: []aipapi.Message{{
-				Role:  aipapi.RoleUser,
-				Parts: []aipapi.Part{aipapi.TextPart("count me")},
-			}},
-			Options: aipapi.GenerationOptions{MaxOutputTokens: &maxOut},
-		},
+		Call:         ingress,
 		CheckpointID: "fe-ingress:req-fe-qty",
 		StreamID:     "fe-ingress:req-fe-qty",
 		Now:          time.Unix(1, 0).UTC(),
@@ -143,7 +144,7 @@ func TestRequestAdmit_ReceivesFrontendIngressInputToken(t *testing.T) {
 	}
 
 	ctx := withMeteringHolder(context.Background(), holder)
-	_, err = ex.admitRequestAuthorityOnce(ctx, "req-fe-qty", "a-1", "trace-fe-qty", scope.PrincipalScopeView{})
+	_, err = ex.admitRequestAuthority(ctx, "req-fe-qty", "a-1", "trace-fe-qty", scope.PrincipalScopeView{}, &ingress)
 	if err != nil {
 		t.Fatalf("admitRequest: %v", err)
 	}
@@ -281,7 +282,9 @@ func TestAttemptAdmit_ReceivesBackendIngressQuantitiesBeforeOpen(t *testing.T) {
 	if beIn, ok := checkpoint.QuantityComponentValue(be.Public.Quantities, metering.ComponentInputToken); !ok || beIn != 777 {
 		t.Fatalf("stored BE quantities input=%d ok=%v", beIn, ok)
 	}
-	if len(be.Call.Messages) < 2 {
-		t.Fatalf("BE freeze must include post-hook messages; got %d", len(be.Call.Messages))
+	postHook := aipapi.CloneCall(req.reqFacts.baseline)
+	postHook.Messages = append(postHook.Messages, aipapi.Message{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("hook-added")}})
+	if err := be.Billable.AssertNotWidened(postHook); err != nil {
+		t.Fatalf("BE freeze must include post-hook messages: %v", err)
 	}
 }

@@ -25,14 +25,6 @@ package frontendpipe_test
 //   - stdhttp projection of EffectivePreRequestKeepalive/StreamKeepaliveInterval
 //     into frontend mounts (stdhttp/http_input_projection_test.go).
 //
-// What this explicitly does NOT claim (out of scope, needs future tasks):
-//   - ExecuteLargeBody is not invoked through this path yet; the frozen
-//     invariant is only that a future wire invoke must reuse the same
-//     holdalive wrapper after one-way commit and must never emit keepalive
-//     bytes before validation/assessment/commit (design 13).
-//
-// Test-only, no production diff.
-
 import (
 	"bytes"
 	"context"

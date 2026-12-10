@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -18,6 +17,7 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/auxiliary"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/compaction"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 func extractCarrierUpdate(carrier source.StructuredCarrier) (carriers.Update, bool, error) {
@@ -33,10 +33,10 @@ func extractCarrierUpdate(carrier source.StructuredCarrier) (carriers.Update, bo
 	if name == "" {
 		return carriers.Update{}, false, nil
 	}
-	record, err := json.Marshal(struct {
-		Name      string          `json:"name"`
-		Arguments json.RawMessage `json:"arguments"`
-	}{Name: name, Arguments: json.RawMessage(carrier.Payload)})
+	record, err := jsoncodec.Marshal(struct {
+		Name      string `json:"name"`
+		Arguments string `json:"arguments"`
+	}{Name: name, Arguments: carrier.Payload})
 	if err != nil {
 		return carriers.Update{}, false, err
 	}
@@ -71,7 +71,7 @@ func (p *Plugin) previousState(parent ParentBranch, state ParentState) (capsule.
 	}
 	window := source.Envelope{Version: source.EnvelopeVersion}
 	if len(state.SourceJSON) != 0 {
-		dec := json.NewDecoder(strings.NewReader(string(state.SourceJSON)))
+		dec := jsoncodec.NewDecoder(strings.NewReader(string(state.SourceJSON)))
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&window); err != nil || window.Version != source.EnvelopeVersion {
 			return capsule.Envelope{}, source.Envelope{}, fmt.Errorf("invalid parent source")
@@ -87,12 +87,9 @@ func (carrierRecognizer) Recognize(item aipapi.Item) (source.StructuredCarrier, 
 	if item.ToolCall == nil || len(item.ToolCall.Arguments) == 0 {
 		return source.StructuredCarrier{}, false
 	}
-	// carriers.Extract recognizes the complete canonical call shape. Item
-	// authority stores the name beside the raw arguments, so wrap those fields
-	// for recognition while retaining only the bounded arguments as source.
-	record, err := json.Marshal(struct {
-		Name      string          `json:"name"`
-		Arguments json.RawMessage `json:"arguments"`
+	record, err := jsoncodec.Marshal(struct {
+		Name      string `json:"name"`
+		Arguments string `json:"arguments"`
 	}{Name: item.ToolCall.Name, Arguments: item.ToolCall.Arguments})
 	if err != nil {
 		return source.StructuredCarrier{}, false
@@ -105,7 +102,7 @@ func (carrierRecognizer) Recognize(item aipapi.Item) (source.StructuredCarrier, 
 }
 
 func encodeWatermark(value source.HighWatermark) string {
-	b, _ := json.Marshal(value)
+	b, _ := jsoncodec.Marshal(value)
 	return string(b)
 }
 

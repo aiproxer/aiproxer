@@ -3,11 +3,10 @@ package repair
 import (
 	"bytes"
 	"context"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"strings"
 
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
@@ -16,8 +15,6 @@ const schemaResourceURL = "mem://toolcallrepair/schema.json"
 type CompiledSchema struct {
 	schema          *jsonschema.Schema
 	orderedDocument any
-	digest          string
-	bytes           int
 }
 
 type rejectingURLLoader struct{}
@@ -26,7 +23,7 @@ func (rejectingURLLoader) Load(url string) (any, error) {
 	return nil, schemaErr(SchemaKindExternalRef, ReasonExternalRef, "")
 }
 
-func compileSchema(ctx context.Context, schema json.RawMessage, limits SchemaLimits) (*CompiledSchema, error) {
+func compileSchema(ctx context.Context, schema jsoncodec.RawMessage, limits SchemaLimits) (*CompiledSchema, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, schemaErr(SchemaKindInvalid, ReasonCanceled, "")
 	}
@@ -47,8 +44,6 @@ func compileSchema(ctx context.Context, schema json.RawMessage, limits SchemaLim
 	return &CompiledSchema{
 		schema:          sch,
 		orderedDocument: scanned.orderedDocument,
-		digest:          schemaDigest(schema),
-		bytes:           len(schema),
 	}, nil
 }
 
@@ -78,7 +73,7 @@ func (s *CompiledSchema) validateWithMaxArgs(ctx context.Context, argsJSON []byt
 	if err := preflightArgsJSON(ctx, argsJSON, maxArgsBytes); err != nil {
 		return err
 	}
-	if !json.Valid(argsJSON) {
+	if !jsoncodec.Valid(argsJSON) {
 		return schemaErr(SchemaKindMalformed, ReasonMalformedJSON, "")
 	}
 	inst, err := unmarshalSchemaJSON(argsJSON)
@@ -147,9 +142,4 @@ func escapeJSONPointerToken(tok string) string {
 	tok = strings.ReplaceAll(tok, "~", "~0")
 	tok = strings.ReplaceAll(tok, "/", "~1")
 	return tok
-}
-
-func schemaDigest(schema []byte) string {
-	sum := sha256Sum(schema)
-	return hex.EncodeToString(sum[:])
 }

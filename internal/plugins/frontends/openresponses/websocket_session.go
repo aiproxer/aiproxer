@@ -2,7 +2,6 @@ package openresponses
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
@@ -13,6 +12,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/safety"
 	sdkauth "github.com/aiproxer/aiproxer/pkg/aipsdk/auth"
 	aipcont "github.com/aiproxer/aiproxer/pkg/aipsdk/continuation"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 	"github.com/gorilla/websocket"
 )
 
@@ -186,7 +186,7 @@ func (s *WSSession) WriteText(data []byte) error {
 // WriteJSON writes one bounded JSON text frame to the client. See WriteText for
 // the single-data-writer ownership invariant.
 func (s *WSSession) WriteJSON(v any) error {
-	data, err := json.Marshal(v)
+	data, err := jsoncodec.Marshal(v)
 	if err != nil {
 		return err
 	}
@@ -567,9 +567,22 @@ func (s *WSSession) readPump(ctx context.Context, messageCh chan<- []byte, doneC
 	}
 }
 
+// webSocketPingPeriod derives the pinger cadence from the configured idle
+// window: nine tenths of the window, floored at one millisecond so the ticker
+// stays legal.
+//
+// The fraction is taken as idle/10*9, not idle*9/10. Multiplying first wraps
+// once the nanosecond value passes math.MaxInt64/9, and a wrapped product is
+// negative, so the millisecond floor then turned a deliberately generous idle
+// window into a control-frame flood. Dividing first cannot overflow: the
+// quotient only shrinks.
+func webSocketPingPeriod(idle time.Duration) time.Duration {
+	return max(idle/10*9, time.Millisecond)
+}
+
 // pinger emits periodic pings so liveness is observable while the reader is idle.
 func (s *WSSession) pinger(ctx context.Context, doneCh chan<- sessionPumpResult, stop <-chan struct{}) {
-	period := max(s.bounds.idleTimeout*9/10, time.Millisecond)
+	period := webSocketPingPeriod(s.bounds.idleTimeout)
 	ticker := time.NewTicker(period)
 	defer ticker.Stop()
 	for {

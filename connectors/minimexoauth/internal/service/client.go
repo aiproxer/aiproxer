@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/connector-support/oauthcred"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
@@ -91,7 +92,7 @@ func (c *Client) ListModels(ctx context.Context, limit uint32) (backendplugin.Li
 		} `json:"models"`
 	}
 
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+	if err := jsoncodec.NewDecoder(resp.Body).Decode(&payload); err != nil {
 		return backendplugin.ListModelsResponse{}, fmt.Errorf("minimax-oauth: decode list models JSON: %w", err)
 	}
 
@@ -193,7 +194,7 @@ func (c *Client) Execute(ctx context.Context, inv backendplugin.Invocation, call
 		reqPayload["tools"] = tools
 	}
 
-	bodyBytes, err := json.Marshal(reqPayload)
+	bodyBytes, err := jsoncodec.Marshal(reqPayload)
 	if err != nil {
 		return nil, fmt.Errorf("minimax-oauth: marshal payload: %w", err)
 	}
@@ -363,7 +364,7 @@ func extractTools(call aipapi.Call, inv backendplugin.Invocation) []map[string]a
 			}
 			var schema any
 			if b := t.ParametersJSON.Bytes(); len(b) > 0 {
-				_ = json.Unmarshal(b, &schema)
+				_ = jsoncodec.Unmarshal(b, &schema)
 			}
 			tools = append(tools, map[string]any{
 				"name":         t.Name,
@@ -495,7 +496,7 @@ func (s *anthropicManagedSSEStream) Recv(ctx context.Context) (aipapi.Event, err
 			continue
 		}
 		var p anthropicSSEPayload
-		if err := json.Unmarshal([]byte(data), &p); err != nil {
+		if err := jsoncodec.Unmarshal([]byte(data), &p); err != nil {
 			continue
 		}
 		p.usagePresent = strings.Contains(data, `"usage"`)
@@ -668,7 +669,7 @@ func newUnaryAnthropicStream(resp *http.Response) (*unaryAnthropicStream, error)
 		StopReason string               `json:"stop_reason"`
 		Usage      anthropicUsageFields `json:"usage"`
 	}
-	if err := json.Unmarshal(body, &res); err != nil {
+	if err := jsoncodec.Unmarshal(body, &res); err != nil {
 		return nil, fmt.Errorf("minimax-oauth: decode unary anthropic response: %w", err)
 	}
 

@@ -9,12 +9,43 @@ import (
 
 func classifyTurns(t *testing.T, messages []aipapi.Message, artifacts []reasoningpreservation.TurnArtifact) []reasoningpreservation.ClassifiedTurn {
 	t.Helper()
-	got, err := reasoningpreservation.ClassifyAssistantTurns(messages, artifacts)
-	redNotImplemented(t, err, "ClassifyAssistantTurns must be implemented")
-	if err != nil {
-		t.Fatalf("ClassifyAssistantTurns: %v", err)
+	proj := make([]aipapi.Message, 0, len(messages))
+	for i, m := range messages {
+		if i > 0 && m.Role == aipapi.RoleAssistant && messages[i-1].Role == aipapi.RoleAssistant {
+			proj = append(proj, aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("separator")}})
+		}
+		proj = append(proj, m)
 	}
-	return got
+	call := &aipapi.Call{Items: aipapi.NormalizedItems(aipapi.Call{Messages: proj})}
+	res, err := reasoningpreservation.RestoreMissingReasoning(reasoningpreservation.RestoreInput{
+		Action:    reasoningpreservation.ActionObserve,
+		Call:      call,
+		Artifacts: artifacts,
+		Eligible:  true,
+	})
+	if err != nil {
+		t.Fatalf("observe: %v", err)
+	}
+	out := make([]reasoningpreservation.ClassifiedTurn, 0, len(res.Outcomes))
+	for _, outcome := range res.Outcomes {
+		var class reasoningpreservation.Classification
+		switch outcome {
+		case reasoningpreservation.OutcomeMissing:
+			class = reasoningpreservation.ClassMissing
+		case reasoningpreservation.OutcomePreserved:
+			class = reasoningpreservation.ClassPreserved
+		case reasoningpreservation.OutcomeConflicting:
+			class = reasoningpreservation.ClassConflicting
+		case reasoningpreservation.OutcomeAmbiguous:
+			class = reasoningpreservation.ClassAmbiguous
+		case reasoningpreservation.OutcomeUnmatched:
+			class = reasoningpreservation.ClassUnmatched
+		default:
+			t.Fatalf("unexpected outcome %q", outcome)
+		}
+		out = append(out, reasoningpreservation.ClassifiedTurn{Classification: class})
+	}
+	return out
 }
 
 func anchorFor(t *testing.T, parts ...aipapi.Part) [32]byte {
@@ -22,7 +53,7 @@ func anchorFor(t *testing.T, parts ...aipapi.Part) [32]byte {
 	return computeAnchor(t, assistantMsg(parts...))
 }
 
-func TestClassifyAssistantTurns_missing(t *testing.T) {
+func TestClassifyItemTurns_missing(t *testing.T) {
 	t.Parallel()
 	parts := []aipapi.Part{aipapi.TextPart("visible answer")}
 	anchor := anchorFor(t, parts...)
@@ -36,7 +67,7 @@ func TestClassifyAssistantTurns_missing(t *testing.T) {
 	}
 }
 
-func TestClassifyAssistantTurns_preserved(t *testing.T) {
+func TestClassifyItemTurns_preserved(t *testing.T) {
 	t.Parallel()
 	stored := reasoningPart(aipapi.ReasoningDialectOpenAIChatTextV1, "stored-thought", "", nil)
 	parts := []aipapi.Part{
@@ -53,7 +84,7 @@ func TestClassifyAssistantTurns_preserved(t *testing.T) {
 	}
 }
 
-func TestClassifyAssistantTurns_conflictingContent(t *testing.T) {
+func TestClassifyItemTurns_conflictingContent(t *testing.T) {
 	t.Parallel()
 	anchor := anchorFor(t, aipapi.TextPart("visible answer"))
 	artifacts := []reasoningpreservation.TurnArtifact{
@@ -70,7 +101,7 @@ func TestClassifyAssistantTurns_conflictingContent(t *testing.T) {
 	}
 }
 
-func TestClassifyAssistantTurns_conflictingPlacement(t *testing.T) {
+func TestClassifyItemTurns_conflictingPlacement(t *testing.T) {
 	t.Parallel()
 	stored := reasoningPart(aipapi.ReasoningDialectOpenAIChatTextV1, "stored-thought", "", nil)
 	anchor := anchorFor(t, aipapi.TextPart("before"), aipapi.TextPart("after"))
@@ -91,7 +122,7 @@ func TestClassifyAssistantTurns_conflictingPlacement(t *testing.T) {
 	}
 }
 
-func TestClassifyAssistantTurns_conflictingDialect(t *testing.T) {
+func TestClassifyItemTurns_conflictingDialect(t *testing.T) {
 	t.Parallel()
 	anchor := anchorFor(t, aipapi.TextPart("visible answer"))
 	artifacts := []reasoningpreservation.TurnArtifact{
@@ -108,7 +139,7 @@ func TestClassifyAssistantTurns_conflictingDialect(t *testing.T) {
 	}
 }
 
-func TestClassifyAssistantTurns_conflictingSignature(t *testing.T) {
+func TestClassifyItemTurns_conflictingSignature(t *testing.T) {
 	t.Parallel()
 	anchor := anchorFor(t, aipapi.TextPart("visible answer"))
 	artifacts := []reasoningpreservation.TurnArtifact{
@@ -125,7 +156,7 @@ func TestClassifyAssistantTurns_conflictingSignature(t *testing.T) {
 	}
 }
 
-func TestClassifyAssistantTurns_conflictingOpaque(t *testing.T) {
+func TestClassifyItemTurns_conflictingOpaque(t *testing.T) {
 	t.Parallel()
 	anchor := anchorFor(t, aipapi.TextPart("visible answer"))
 	artifacts := []reasoningpreservation.TurnArtifact{
@@ -142,7 +173,7 @@ func TestClassifyAssistantTurns_conflictingOpaque(t *testing.T) {
 	}
 }
 
-func TestClassifyAssistantTurns_ambiguousDuplicateMessages(t *testing.T) {
+func TestClassifyItemTurns_ambiguousDuplicateMessages(t *testing.T) {
 	t.Parallel()
 	parts := []aipapi.Part{aipapi.TextPart("duplicate visible")}
 	anchor := anchorFor(t, parts...)
@@ -164,7 +195,7 @@ func TestClassifyAssistantTurns_ambiguousDuplicateMessages(t *testing.T) {
 	}
 }
 
-func TestClassifyAssistantTurns_unmatched(t *testing.T) {
+func TestClassifyItemTurns_unmatched(t *testing.T) {
 	t.Parallel()
 	got := classifyTurns(t, []aipapi.Message{
 		assistantMsg(aipapi.TextPart("no artifact for this")),
@@ -177,7 +208,7 @@ func TestClassifyAssistantTurns_unmatched(t *testing.T) {
 	}
 }
 
-func TestClassifyAssistantTurns_ignoresNonAssistantMessages(t *testing.T) {
+func TestClassifyItemTurns_ignoresNonAssistantMessages(t *testing.T) {
 	t.Parallel()
 	anchor := anchorFor(t, aipapi.TextPart("assistant visible"))
 	artifacts := []reasoningpreservation.TurnArtifact{

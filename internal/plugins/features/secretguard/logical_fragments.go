@@ -2,10 +2,14 @@ package secretguard
 
 import (
 	"bytes"
-	"encoding/json"
+	"context"
+	"errors"
 	"fmt"
+	"io"
 
+	"github.com/aiproxer/aiproxer/internal/blobread"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // FragmentKind identifies the canonical representation supplied to a detector.
@@ -39,6 +43,8 @@ type LogicalFragment struct {
 	// public location (for example tool-result text and raw JSON content).
 	// It never crosses the feature-private merger boundary.
 	privateID   string
+	blob        *aipapi.ContentBlob
+	mirror      []byte
 	replace     func([]byte)
 	replaceText func(string)
 }
@@ -88,11 +94,95 @@ type scanBudget struct {
 	limitHit bool
 }
 
+func (b *scanBudget) admitBlob(blob *aipapi.ContentBlob) bool {
+	if blob.Len() > int64(b.maxBytes-b.used) {
+		b.limitHit = true
+		return false
+	}
+	return b.admit(int(blob.Len()))
+}
+
+func (f LogicalFragment) load() (LogicalFragment, error) {
+	if f.blob == nil {
+		return f, nil
+	}
+	if f.Kind == FragmentText {
+		text, err := blobread.ReadText(f.blob, MaxScanMaxBytes)
+		if err != nil {
+			return LogicalFragment{}, err
+		}
+		f.Text = text
+	} else {
+		raw, err := blobread.Read(f.blob, MaxScanMaxBytes)
+		if err != nil {
+			return LogicalFragment{}, err
+		}
+		if f.mirror != nil {
+			if err := validateJSONMirror(raw, f.mirror); err != nil {
+				return LogicalFragment{}, err
+			}
+		}
+		f.Raw = raw
+	}
+	f.blob = nil
+	return f, nil
+}
+
+type secretProbeFactory interface {
+	NewSecretProbe() func([]byte) bool
+}
+
+type probeWriter struct {
+	probe   func([]byte) bool
+	matched bool
+}
+
+func (w *probeWriter) Write(p []byte) (int, error) {
+	w.matched = w.matched || w.probe(p)
+	return len(p), nil
+}
+
+func (f LogicalFragment) mayContainExact(ctx context.Context, factory secretProbeFactory) (bool, error) {
+	w := probeWriter{probe: factory.NewSecretProbe()}
+	if err := blobread.Walk(f.blob, func(p []byte) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		_, _ = w.Write(p)
+		return nil
+	}); err != nil {
+		return false, err
+	}
+	if w.matched || f.Kind != FragmentJSON {
+		return w.matched, nil
+	}
+	err := blobread.ScanJSON(ctx, f.blob, func(e blobread.JSONEvent) error {
+		if e.Type == blobread.JSONKey && !w.matched {
+			w.matched = factory.NewSecretProbe()([]byte(e.Key))
+		}
+		return nil
+	}, func() io.Writer {
+		if w.matched {
+			return nil
+		}
+		w.probe = factory.NewSecretProbe()
+		return &w
+	})
+	if err != nil {
+		if errors.Is(err, aipapi.ErrContentBlobRead) || ctx.Err() != nil {
+			return false, err
+		}
+		// The byte-oriented matcher owns nonstandard JSON and malformed fallbacks.
+		return true, nil
+	}
+	return w.matched, nil
+}
+
 func newScanBudget(maxBytes int) *scanBudget {
 	if maxBytes <= 0 {
 		maxBytes = DefaultScanMaxBytes
 	}
-	return &scanBudget{maxBytes: maxBytes}
+	return &scanBudget{maxBytes: min(maxBytes, MaxScanMaxBytes)}
 }
 
 // admit reserves one original logical fragment before either detector sees it.
@@ -101,7 +191,7 @@ func (b *scanBudget) admit(n int) bool {
 	if b == nil || n <= 0 || b.limitHit {
 		return false
 	}
-	if b.used+n > b.maxBytes {
+	if n > b.maxBytes-b.used {
 		b.limitHit = true
 		return false
 	}
@@ -121,45 +211,49 @@ func walkLogicalFragments(call *aipapi.Call, budget *scanBudget) []LogicalFragme
 	}
 
 	fragments := make([]LogicalFragment, 0)
-	appendText := func(location string, value *string) bool {
-		if value == nil || len(*value) == 0 || !budget.admit(len(*value)) {
+	appendText := func(location string, value *string, slot **aipapi.ContentBlob) bool {
+		text, blob := *value, *slot
+		if blob != nil {
+			if !budget.admitBlob(blob) {
+				return budget.limitHit
+			}
+		} else if !budget.admit(len(text)) {
 			return budget.limitHit
 		}
 		fragments = append(fragments, LogicalFragment{
 			Location:    location,
 			Kind:        FragmentText,
-			Text:        *value,
+			Text:        text,
+			blob:        blob,
 			privateID:   fmt.Sprintf("fragment[%d]", len(fragments)),
-			replaceText: func(text string) { *value = text },
+			replaceText: func(text string) { *value, *slot = text, nil },
 		})
 		return false
 	}
-	appendJSON := func(location string, value *json.RawMessage) bool {
-		if value == nil || len(*value) == 0 || !budget.admit(len(*value)) {
-			return budget.limitHit
-		}
-		fragments = append(fragments, LogicalFragment{
-			Location: location,
-			Kind:     FragmentJSON,
-			// Scans are synchronous/read-only; redact traverses an owned Call
-			// clone and replacement installs new bytes rather than editing Raw.
-			Raw:       *value,
-			privateID: fmt.Sprintf("fragment[%d]", len(fragments)),
-			replace:   func(raw []byte) { *value = bytes.Clone(raw) },
-		})
-		return false
-	}
-	appendJSONText := func(location string, value *string) bool {
-		if value == nil || len(*value) == 0 || !budget.admit(len(*value)) {
-			return budget.limitHit
-		}
+	appendJSON := func(location string, raw, mirror []byte, slot **aipapi.ContentBlob, assign func([]byte)) {
 		fragments = append(fragments, LogicalFragment{
 			Location:  location,
 			Kind:      FragmentJSON,
-			Raw:       []byte(*value),
+			Raw:       raw,
+			blob:      *slot,
+			mirror:    mirror,
 			privateID: fmt.Sprintf("fragment[%d]", len(fragments)),
-			replace:   func(raw []byte) { *value = string(raw) },
+			replace: func(raw []byte) {
+				assign(raw)
+				*slot = nil
+			},
 		})
+	}
+	appendRawJSON := func(location string, value *jsoncodec.RawMessage, slot **aipapi.ContentBlob) bool {
+		raw := []byte(*value)
+		if *slot != nil {
+			if !budget.admitBlob(*slot) {
+				return budget.limitHit
+			}
+		} else if !budget.admit(len(raw)) {
+			return budget.limitHit
+		}
+		appendJSON(location, raw, nil, slot, func(raw []byte) { *value = bytes.Clone(raw) })
 		return false
 	}
 	appendContentPart := func(location string, part *aipapi.ContentPart) bool {
@@ -168,19 +262,30 @@ func walkLogicalFragments(call *aipapi.Call, budget *scanBudget) []LogicalFragme
 		}
 		switch part.Kind {
 		case aipapi.ContentPartText, aipapi.ContentPartToolResult:
-			return appendText(location, &part.Text)
+			return appendText(location, &part.Text, &part.TextBlob)
 		case aipapi.ContentPartJSON:
-			before := len(fragments)
-			limitHit := appendJSONText(location, &part.Text)
-			if len(fragments) > before && part.Annotation != nil && part.Annotation.Type == "json_content" {
-				// Text is authoritative; update its admitted mirror on the same
-				// working clone, never unrelated provenance annotations.
-				fragments[len(fragments)-1].replace = func(raw []byte) {
-					part.Text = string(raw)
+			var raw, mirror []byte
+			mirrored := part.Annotation != nil && part.Annotation.Type == "json_content"
+			if part.TextBlob != nil {
+				if !budget.admitBlob(part.TextBlob) {
+					return budget.limitHit
+				}
+				if mirrored {
+					mirror = part.Annotation.Data
+				}
+			} else {
+				if !budget.admit(len(part.Text)) {
+					return budget.limitHit
+				}
+				raw = []byte(part.Text)
+			}
+			appendJSON(location, raw, mirror, &part.TextBlob, func(raw []byte) {
+				part.Text = string(raw)
+				if mirrored {
 					part.Annotation.Data = bytes.Clone(raw)
 				}
-			}
-			return limitHit
+			})
+			return false
 		default:
 			return false
 		}
@@ -195,18 +300,18 @@ func walkLogicalFragments(call *aipapi.Call, budget *scanBudget) []LogicalFragme
 				part := &messages[i].Parts[j]
 				switch part.Kind {
 				case aipapi.PartText:
-					if appendText(loc, &part.Text) {
+					if appendText(loc, &part.Text, &part.TextBlob) {
 						return true
 					}
 				case aipapi.PartJSON:
-					if appendJSON(loc, &part.Content) {
+					if appendRawJSON(loc, &part.Content, &part.ContentBlob) {
 						return true
 					}
 				case aipapi.PartToolResult:
-					if appendText(loc, &part.Text) {
+					if appendText(loc, &part.Text, &part.TextBlob) {
 						return true
 					}
-					if appendJSON(loc, &part.Content) {
+					if appendRawJSON(loc, &part.Content, &part.ContentBlob) {
 						return true
 					}
 				}
@@ -232,7 +337,22 @@ func walkLogicalFragments(call *aipapi.Call, budget *scanBudget) []LogicalFragme
 				if item.ToolResult == nil {
 					continue
 				}
-				if appendText(fmt.Sprintf("items[%d].tool_result.output", i), &item.ToolResult.Output) {
+				result := item.ToolResult
+				location := fmt.Sprintf("items[%d].tool_result.output", i)
+				if result.RawOutput {
+					var admitted bool
+					if result.OutputBlob != nil {
+						admitted = budget.admitBlob(result.OutputBlob)
+					} else {
+						admitted = budget.admit(len(result.Output))
+					}
+					if budget.limitHit {
+						return true
+					}
+					if admitted {
+						appendJSON(location, []byte(result.Output), nil, &result.OutputBlob, func(raw []byte) { result.Output = string(raw) })
+					}
+				} else if appendText(location, &result.Output, &result.OutputBlob) {
 					return true
 				}
 				for j := range item.ToolResult.Parts {

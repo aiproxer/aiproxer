@@ -34,7 +34,7 @@ func longArtifact(id string, text string) reasoningpreservation.TurnArtifact {
 }
 
 func longCall() aipapi.Call {
-	return aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("visible answer")}}}}
+	return aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "visible answer"}}}}}
 }
 
 // setup adoption pending correctly via reservation hook path (uses real semantic digest)
@@ -120,7 +120,7 @@ func TestTDD_Adoption_SuccessAttach_StatsCorrelationShadow(t *testing.T) {
 	stage := reasoningpreservation.NewDecoderAdoptionStage(cfg, cs, svc, tel)
 	xform := reasoningpreservation.NewAttemptTransformWithCompanionPolicyServicesAndStage(cfg, cs, svc, reasoningpreservation.CompanionPolicy{}, stage, tel)
 	// Need to ensure store has artifact and pending (cs already), and call is missing
-	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("visible answer")}}}}
+	call := itemsCallOf(t, aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("visible answer")}})
 	// Use non-empty session partition matching p
 	dec, err := xform.HandleAttempt(context.Background(), &call, request.AttemptMeta{
 		BackendID: "be", Model: "m", ReplaySupport: pollTestSupport,
@@ -193,7 +193,7 @@ func TestTDD_Adoption_StaleDoubleAggregateExhaustionAndDecoderOutcomes(t *testin
 	svc1 := reasoningpreservation.CompressionServices{Client: poller1, Poller: poller1, EgressPolicy: pollTestEgress{}, Sanitizer: pollTestSan{}}
 	stage1 := reasoningpreservation.NewDecoderAdoptionStage(cfg, cs, svc1, tel)
 	xform1 := reasoningpreservation.NewAttemptTransformWithCompanionPolicyServicesAndStage(cfg, cs, svc1, reasoningpreservation.CompanionPolicy{}, stage1, tel)
-	call1 := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("visible answer")}}}}
+	call1 := itemsCallOf(t, aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("visible answer")}})
 	_, err := xform1.HandleAttempt(context.Background(), &call1, request.AttemptMeta{
 		BackendID: "be", Model: "m", ReplaySupport: pollTestSupport,
 		Session: session.SessionView{AuthoritativeSessionID: "sess-adopt-stale1"},
@@ -209,7 +209,7 @@ func TestTDD_Adoption_StaleDoubleAggregateExhaustionAndDecoderOutcomes(t *testin
 	// Instead directly invoke stage with same candidate to simulate double decode
 	// Build adoption result manually via handlePollAndGuardRaw equivalent
 	// Simpler: call HandleAttempt again for same session - it will find no pending (since pending cleared), so no second decode, forget not called again, counters unchanged
-	callDup := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("visible answer")}}}}
+	callDup := itemsCallOf(t, aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("visible answer")}})
 	xformDup := reasoningpreservation.NewAttemptTransformWithCompanionPolicyServicesAndStage(cfg, cs, svcDup, reasoningpreservation.CompanionPolicy{}, reasoningpreservation.NewDecoderAdoptionStage(cfg, cs, svcDup, tel), tel)
 	_, err = xformDup.HandleAttempt(context.Background(), &callDup, request.AttemptMeta{
 		BackendID: "be", Model: "m", ReplaySupport: pollTestSupport,
@@ -232,7 +232,7 @@ func TestTDD_Adoption_StaleDoubleAggregateExhaustionAndDecoderOutcomes(t *testin
 	svc2 := reasoningpreservation.CompressionServices{Client: poller2, Poller: poller2, EgressPolicy: pollTestEgress{}, Sanitizer: pollTestSan{}}
 	stage2 := reasoningpreservation.NewDecoderAdoptionStage(cfg, cs, svc2, tel)
 	xform2 := reasoningpreservation.NewAttemptTransformWithCompanionPolicyServicesAndStage(cfg, cs, svc2, reasoningpreservation.CompanionPolicy{}, stage2, tel)
-	call2 := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("visible answer")}}}}
+	call2 := itemsCallOf(t, aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("visible answer")}})
 	_, err = xform2.HandleAttempt(context.Background(), &call2, request.AttemptMeta{
 		BackendID: "be", Model: "m", ReplaySupport: pollTestSupport,
 		Session: session.SessionView{AuthoritativeSessionID: "sess-adopt-stale2"},
@@ -285,7 +285,7 @@ func TestTDD_Adoption_StaleDoubleAggregateExhaustionAndDecoderOutcomes(t *testin
 			tel2 := reasoningpreservation.NewTelemetry()
 			stage := reasoningpreservation.NewDecoderAdoptionStage(cfg, cs, svc, tel2)
 			xf := reasoningpreservation.NewAttemptTransformWithCompanionPolicyServicesAndStage(cfg, cs, svc, reasoningpreservation.CompanionPolicy{}, stage, tel2)
-			call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("visible answer")}}}}
+			call := itemsCallOf(t, aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("visible answer")}})
 			_, err := xf.HandleAttempt(context.Background(), &call, request.AttemptMeta{
 				BackendID: "be", Model: "m", ReplaySupport: pollTestSupport,
 				Session: session.SessionView{AuthoritativeSessionID: "sess-dec-" + tc.name},
@@ -321,7 +321,7 @@ func TestTDD_Adoption_StaleDoubleAggregateExhaustionAndDecoderOutcomes(t *testin
 	svcBad := reasoningpreservation.CompressionServices{Client: pollerBad, Poller: pollerBad, EgressPolicy: pollTestEgress{}, Sanitizer: pollTestSan{}}
 	stageBad := reasoningpreservation.NewDecoderAdoptionStage(cfg, wrapped, svcBad, tel)
 	xfBad := reasoningpreservation.NewAttemptTransformWithCompanionPolicyServicesAndStage(cfg, wrapped, svcBad, reasoningpreservation.CompanionPolicy{}, stageBad, tel)
-	callBad := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("visible answer")}}}}
+	callBad := itemsCallOf(t, aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("visible answer")}})
 	_, err = xfBad.HandleAttempt(context.Background(), &callBad, request.AttemptMeta{
 		BackendID: "be", Model: "m", ReplaySupport: pollTestSupport,
 		Session: session.SessionView{AuthoritativeSessionID: "sess-forget-once"},

@@ -2,13 +2,14 @@ package product
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
 	"regexp"
 	"runtime"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/connector-support/acp"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
@@ -36,7 +37,7 @@ type Config struct {
 	// CursorAPIEndpoint is an optional -e flag value.
 	CursorAPIEndpoint string
 	// MCPServers is the JSON array for session/new mcpServers.
-	MCPServers json.RawMessage
+	MCPServers jsoncodec.RawMessage
 	// Inventory overrides ModelInventory when non-nil (tests / NewWithStarter).
 	// Production New wires a live `agent --list-models` provider (or ErrorProvider
 	// on resolve failure).
@@ -88,18 +89,18 @@ func (s *cursorSpec) BuildCommand(model string, workspace string) ([]string, str
 
 // HandshakeProfile returns the Cursor-specific handshake configuration.
 func (s *cursorSpec) HandshakeProfile() acp.HandshakeProfile {
-	mcp := json.RawMessage("[]")
+	mcp := jsoncodec.RawMessage("[]")
 	if len(s.cfg.MCPServers) > 0 {
 		mcp = s.cfg.MCPServers
 	}
 	return acp.HandshakeProfile{
 		ProtocolVersion:      1,
 		SkipAuthenticate:     false,
-		AuthenticateParams:   json.RawMessage(`{"methodId":"cursor_login"}`),
+		AuthenticateParams:   jsoncodec.RawMessage(`{"methodId":"cursor_login"}`),
 		SessionNewCwd:        s.cfg.DefaultWorkspace,
 		SessionNewMCPServers: mcp,
-		ClientCapabilities:   json.RawMessage(`{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}`),
-		ClientInfo:           json.RawMessage(`{"name":"aiproxer","version":"1"}`),
+		ClientCapabilities:   jsoncodec.RawMessage(`{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}`),
+		ClientInfo:           jsoncodec.RawMessage(`{"name":"aiproxer","version":"1"}`),
 	}
 }
 
@@ -138,7 +139,7 @@ type cursorServerRequestHandler struct {
 	autoAccept bool
 }
 
-func (h *cursorServerRequestHandler) HandleServerRequest(_ context.Context, method string, _ json.RawMessage, params json.RawMessage) (any, error) {
+func (h *cursorServerRequestHandler) HandleServerRequest(_ context.Context, method string, _ jsoncodec.RawMessage, params jsoncodec.RawMessage) (any, error) {
 	switch method {
 	case "session/request_permission":
 		if h.autoAccept {
@@ -336,16 +337,16 @@ func withDefaultWorkspace(call *aipapi.Call, workspace string) *aipapi.Call {
 	}
 	cp := *call
 	if cp.Extensions == nil {
-		cp.Extensions = map[string]json.RawMessage{}
+		cp.Extensions = map[string]jsoncodec.RawMessage{}
 	} else {
-		ext := make(map[string]json.RawMessage, len(cp.Extensions)+1)
+		ext := make(map[string]jsoncodec.RawMessage, len(cp.Extensions)+1)
 		maps.Copy(ext, cp.Extensions)
 		cp.Extensions = ext
 	}
 	if _, ok := cp.Extensions["acp.cwd"]; ok {
 		return &cp
 	}
-	raw, _ := json.Marshal(workspace)
+	raw, _ := jsoncodec.Marshal(workspace)
 	cp.Extensions["acp.cwd"] = raw
 	return &cp
 }

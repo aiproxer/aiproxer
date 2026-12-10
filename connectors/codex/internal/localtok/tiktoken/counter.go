@@ -2,12 +2,13 @@ package tiktoken
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	countapp "github.com/aiproxer/aiproxer/connectors/codex/internal/localtok/countapp"
 	"github.com/aiproxer/aiproxer/connectors/codex/internal/localtok/imageestimator"
@@ -300,14 +301,14 @@ func countReasoningPartTokens(codec tiktokenlib.Codec, part aipapi.Part, path st
 	return tokens, nil
 }
 
-func imageDetail(raw json.RawMessage) string {
-	if len(raw) == 0 || !json.Valid(raw) {
+func imageDetail(raw jsoncodec.RawMessage) string {
+	if len(raw) == 0 || !jsoncodec.Valid(raw) {
 		return ""
 	}
 	var payload struct {
 		Detail string `json:"detail"`
 	}
-	if err := json.Unmarshal(raw, &payload); err != nil {
+	if err := jsoncodec.Unmarshal(raw, &payload); err != nil {
 		return ""
 	}
 	return payload.Detail
@@ -367,9 +368,9 @@ func formatToolChoice(choice aipapi.ToolChoice) string {
 	}
 }
 
-func canonicalJSON(raw json.RawMessage) (string, error) {
+func canonicalJSON(raw jsoncodec.RawMessage) (string, error) {
 	var value any
-	if err := json.Unmarshal(raw, &value); err != nil {
+	if err := jsoncodec.Unmarshal(raw, &value); err != nil {
 		return "", err
 	}
 	var b strings.Builder
@@ -407,16 +408,16 @@ func writeCanonicalJSON(b *strings.Builder, value any) {
 	case string:
 		writeJSONString(b, v)
 	case float64, bool, nil:
-		encoded, _ := json.Marshal(v)
+		encoded, _ := jsoncodec.Marshal(v)
 		b.Write(encoded)
 	default:
-		encoded, _ := json.Marshal(v)
+		encoded, _ := jsoncodec.Marshal(v)
 		b.Write(encoded)
 	}
 }
 
 func writeJSONString(b *strings.Builder, value string) {
-	encoded, _ := json.Marshal(value)
+	encoded, _ := jsoncodec.Marshal(value)
 	b.Write(encoded)
 }
 

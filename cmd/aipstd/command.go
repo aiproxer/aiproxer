@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -17,6 +16,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/infra/dbmigrate"
 	"github.com/aiproxer/aiproxer/internal/infra/runtimebundle"
 	"github.com/aiproxer/aiproxer/internal/stdhttp"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 func printAipstdUsage(fs *flag.FlagSet) {
@@ -76,9 +76,9 @@ func RunCommand(ctx context.Context, opts CommandOptions) int {
 	case CommandCheckConfig:
 		return runCheckConfigCommand(ctx, opts)
 	case CommandRoutes:
-		return runRoutesCommand(ctx, opts)
+		return runSnapshotCommand(ctx, opts, "routes", runtimebundle.InspectRoutes)
 	case CommandInventory:
-		return runInventoryCommand(ctx, opts)
+		return runSnapshotCommand(ctx, opts, "inventory", runtimebundle.InspectInventory)
 	case CommandInspect:
 		return runInspectCommand(ctx, opts)
 	case CommandDoctor:
@@ -278,23 +278,17 @@ func runServeCommand(ctx context.Context, opts CommandOptions) int {
 	}
 	setProcessDefaultLogger(host.Logger())
 	if err := logBootstrapAccessAuth(ctx, host.Logger(), host.Config()); err != nil {
-		cleanupErr := closeServeHostAfterBuild(ctx, host, nil)
+		cleanupErr := closeServeHostAfterBuild(ctx, host)
 		host.Logger().ErrorContext(ctx, "aipstd: bootstrap access/auth", "error", errors.Join(err, cleanupErr))
-		return 1
-	}
-	mgmt, err := startManagementServer(ctx, host.Config(), host.Logger(), host)
-	if err != nil {
-		cleanupErr := closeServeHostAfterBuild(ctx, host, nil)
-		host.Logger().ErrorContext(ctx, "aipstd: management server", "error", errors.Join(err, cleanupErr))
 		return 1
 	}
 	sigCtx, stop := startServeSignalHandling(ctx, host)
 	defer stop()
 	if err := stdhttp.RunWithGenerationHost(sigCtx, stdhttp.GenerationHostInput{
-		Config:     host.Config(),
-		Log:        host.Logger(),
-		Host:       host,
-		Management: mgmt,
+		Config:                    host.Config(),
+		Log:                       host.Logger(),
+		Host:                      host,
+		ManagementFromEnvironment: true,
 	}); err != nil {
 		host.Logger().ErrorContext(sigCtx, "server stopped", "error", err)
 		return 1
@@ -323,63 +317,43 @@ func runCheckConfigCommand(ctx context.Context, opts CommandOptions) int {
 	return 0
 }
 
-func runRoutesCommand(ctx context.Context, opts CommandOptions) int {
-	snap, err := runtimebundle.InspectRoutes(ctx, runtimebundle.InspectInput{
+func inspectionInput(opts CommandOptions) runtimebundle.InspectInput {
+	return runtimebundle.InspectInput{
 		ConfigPath:              opts.ConfigPath,
 		Mandatory:               mandatoryStandardPlugins(),
 		StreamRecoveryOverrides: opts.StreamRecovery,
 		EnterpriseCapabilities:  stockEnterpriseCapabilities(),
-	})
-	if err != nil {
-		_, _ = fmt.Fprintf(opts.ErrorOut, "bootstrap failed: %v\n", err)
-		return 1
 	}
-	enc := json.NewEncoder(opts.Output)
+}
+
+func writeInspectionJSON[T any](opts CommandOptions, command string, result T) int {
+	enc := jsoncodec.NewEncoder(opts.Output)
 	enc.SetIndent("", "  ")
-	if err := enc.Encode(snap); err != nil {
-		_, _ = fmt.Fprintf(opts.ErrorOut, "routes: encode: %v\n", err)
+	if err := enc.Encode(result); err != nil {
+		_, _ = fmt.Fprintf(opts.ErrorOut, "%s: encode: %v\n", command, err)
 		return 1
 	}
 	return 0
 }
 
-func runInventoryCommand(ctx context.Context, opts CommandOptions) int {
-	snap, err := runtimebundle.InspectInventory(ctx, runtimebundle.InspectInput{
-		ConfigPath:              opts.ConfigPath,
-		Mandatory:               mandatoryStandardPlugins(),
-		StreamRecoveryOverrides: opts.StreamRecovery,
-		EnterpriseCapabilities:  stockEnterpriseCapabilities(),
-	})
+func runSnapshotCommand[T any](ctx context.Context, opts CommandOptions, command string, inspect func(context.Context, runtimebundle.InspectInput) (T, error)) int {
+	snap, err := inspect(ctx, inspectionInput(opts))
 	if err != nil {
 		_, _ = fmt.Fprintf(opts.ErrorOut, "bootstrap failed: %v\n", err)
 		return 1
 	}
-	enc := json.NewEncoder(opts.Output)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(snap); err != nil {
-		_, _ = fmt.Fprintf(opts.ErrorOut, "inventory: encode: %v\n", err)
-		return 1
-	}
-	return 0
+	return writeInspectionJSON(opts, command, snap)
 }
 
 func runInspectCommand(ctx context.Context, opts CommandOptions) int {
-	prep, err := runtimebundle.PrepareInspect(ctx, runtimebundle.InspectInput{
-		ConfigPath:              opts.ConfigPath,
-		Mandatory:               mandatoryStandardPlugins(),
-		StreamRecoveryOverrides: opts.StreamRecovery,
-		EnterpriseCapabilities:  stockEnterpriseCapabilities(),
-	})
+	prep, err := runtimebundle.PrepareInspect(ctx, inspectionInput(opts))
 	if err != nil {
 		_, _ = fmt.Fprintf(opts.ErrorOut, "bootstrap failed: %v\n", err)
 		return 1
 	}
 	defer func() { _ = prep.Close() }()
 	rep, inspectErr := runtimebundle.InspectBackendPluginsWithContext(ctx, prep.Config, prep.Registry)
-	enc := json.NewEncoder(opts.Output)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(rep); err != nil {
-		_, _ = fmt.Fprintf(opts.ErrorOut, "inspect: encode: %v\n", err)
+	if writeInspectionJSON(opts, "inspect", rep) != 0 {
 		return 1
 	}
 	if inspectErr != nil {
@@ -395,12 +369,7 @@ func runDoctorCommand(ctx context.Context, opts CommandOptions) int {
 		_, _ = fmt.Fprintln(opts.ErrorOut, "aipstd doctor: --instance <configured-backend-id> is required")
 		return 2
 	}
-	prep, err := runtimebundle.PrepareInspect(ctx, runtimebundle.InspectInput{
-		ConfigPath:              opts.ConfigPath,
-		Mandatory:               mandatoryStandardPlugins(),
-		StreamRecoveryOverrides: opts.StreamRecovery,
-		EnterpriseCapabilities:  stockEnterpriseCapabilities(),
-	})
+	prep, err := runtimebundle.PrepareInspect(ctx, inspectionInput(opts))
 	if err != nil {
 		_, _ = fmt.Fprintf(opts.ErrorOut, "bootstrap failed: %v\n", err)
 		return 1
@@ -411,10 +380,7 @@ func runDoctorCommand(ctx context.Context, opts CommandOptions) int {
 		_, _ = fmt.Fprintf(opts.ErrorOut, "doctor: %v\n", err)
 		return 1
 	}
-	enc := json.NewEncoder(opts.Output)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(rep); err != nil {
-		_, _ = fmt.Fprintf(opts.ErrorOut, "doctor: encode: %v\n", err)
+	if writeInspectionJSON(opts, "doctor", rep) != 0 {
 		return 1
 	}
 	for _, r := range rep.Results {

@@ -140,11 +140,10 @@ func baseCall() aipapi.Call {
 				{Kind: aipapi.PartText, Text: "instr clean"},
 			},
 		}},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser,
-			Parts: []aipapi.Part{
-				{Kind: aipapi.PartText, Text: "msg clean"},
-			},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "msg clean"}},
 		}},
 		Options: aipapi.GenerationOptions{ReasoningEffort: "keep"},
 		Extensions: map[string]json.RawMessage{
@@ -162,9 +161,9 @@ func cleanStressCall() aipapi.Call {
 			{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("alpha"), aipapi.TextPart("beta")}},
 			{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("gamma")}},
 		},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("delta"), aipapi.TextPart("epsilon")}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("zeta")}},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "delta"}, {Kind: aipapi.ContentPartText, Text: "epsilon"}}},
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "zeta"}}},
 		},
 		Tools: []aipapi.ToolDef{
 			{Name: "tool_alpha", Description: "clean alpha", Parameters: json.RawMessage(`{"a":1,"b":["x","y"]}`)},
@@ -256,15 +255,11 @@ func provenanceItemCall(secret string) aipapi.Call {
 			{Kind: aipapi.ContentPartText, Text: "item tool message " + secret},
 			{Kind: aipapi.ContentPartJSON, Text: fmt.Sprintf(`{"result":%q}`, secret)},
 		}},
-		{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{
-			CallID: "model-call", Name: "lookup", Arguments: json.RawMessage(fmt.Sprintf(`{"argument":%q}`, secret)),
-		}},
+		{Kind: aipapi.ItemKindToolCall, ToolCall: toolCallFixture("model-call", "lookup", json.RawMessage(fmt.Sprintf(`{"argument":%q}`, secret)))},
 		{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{
 			CallID: "model-call", Name: "lookup", Output: fmt.Sprintf(`{"output":%q}`, secret),
 		}},
-		{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{
-			CallID: "result-call", Name: "lookup", Arguments: json.RawMessage(`{"request":"result"}`),
-		}},
+		{Kind: aipapi.ItemKindToolCall, ToolCall: toolCallFixture("result-call", "lookup", json.RawMessage(`{"request":"result"}`))},
 		{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{
 			CallID: "result-call", Name: "lookup", Parts: []aipapi.ContentPart{
 				{Kind: aipapi.ContentPartText, Text: "item tool output " + secret},
@@ -279,7 +274,7 @@ func provenanceExcludedOnlyCall(authority string, secret string) aipapi.Call {
 		return aipapi.Call{Items: []aipapi.Item{
 			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "assistant " + secret}}},
 			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleSystem, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartJSON, Text: fmt.Sprintf(`{"system":%q}`, secret)}}},
-			{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{CallID: "model-call", Name: "lookup", Arguments: json.RawMessage(fmt.Sprintf(`{"argument":%q}`, secret))}},
+			{Kind: aipapi.ItemKindToolCall, ToolCall: toolCallFixture("model-call", "lookup", json.RawMessage(fmt.Sprintf(`{"argument":%q}`, secret)))},
 		}, Tools: []aipapi.ToolDef{{Name: "lookup-" + secret, Description: "tool definition " + secret, Parameters: json.RawMessage(fmt.Sprintf(`{"default":%q}`, secret))}}}
 	}
 	return aipapi.Call{
@@ -314,9 +309,6 @@ func assertProvenanceEligibleRedacted(t *testing.T, call aipapi.Call, secret, au
 		}
 		return
 	}
-	if strings.Contains(call.Messages[0].Parts[0].Text, secret) || bytes.Contains(call.Messages[0].Parts[1].Content, []byte(secret)) || bytes.Contains(call.Messages[0].Parts[2].Content, []byte(secret)) || strings.Contains(call.Messages[2].Parts[0].Text, secret) || bytes.Contains(call.Messages[2].Parts[1].Content, []byte(secret)) {
-		t.Fatal("eligible message content retained the secret")
-	}
 }
 
 func TestGuard_ProvenanceMatrixPreservesExcludedContentAcrossActions(t *testing.T) {
@@ -324,7 +316,7 @@ func TestGuard_ProvenanceMatrixPreservesExcludedContentAcrossActions(t *testing.
 	exact := newExactStub(secret, "GITHUB_TOKEN", sdk.SourceCategoryProxyEnv)
 	betterLeaks := newProvenanceBetterLeaksServices(t)
 	for _, detector := range []string{"exact", "betterleaks", "hybrid"} {
-		for _, authority := range []string{"messages", "items"} {
+		for _, authority := range []string{"items"} {
 			for _, action := range []string{ActionBlock, ActionLog, ActionRedact} {
 				name := detector + "/" + authority + "/" + action
 				t.Run(name, func(t *testing.T) {
@@ -387,7 +379,7 @@ func TestGuard_ExcludedOnlyProvenancePassesWithoutBudgetAdmission(t *testing.T) 
 	exact := newExactStub(secret, "GITHUB_TOKEN", sdk.SourceCategoryProxyEnv)
 	betterLeaks := newProvenanceBetterLeaksServices(t)
 	for _, detector := range []string{"exact", "betterleaks", "hybrid"} {
-		for _, authority := range []string{"messages", "items"} {
+		for _, authority := range []string{"items"} {
 			for _, action := range []string{ActionBlock, ActionLog, ActionRedact} {
 				name := detector + "/" + authority + "/" + action
 				t.Run(name, func(t *testing.T) {
@@ -415,7 +407,7 @@ func TestGuard_nilMatcherPasses(t *testing.T) {
 	t.Parallel()
 	g := NewGuard(mustCfg(t, ActionBlock))
 	call := baseCall()
-	call.Messages[0].Parts[0].Text = "has " + testkit.SyntheticOpenAIAPIKey
+	call.Items[0].Content[0].Text = "has " + testkit.SyntheticOpenAIAPIKey
 	d, err := g.Evaluate(t.Context(), &call, sdk.Meta{}, sdk.Services{
 		MatcherResolver: nilResolver{},
 	})
@@ -447,19 +439,15 @@ func TestGuard_block_allLocations_noMutation(t *testing.T) {
 	g := NewGuard(mustCfg(t, ActionBlock))
 
 	call := aipapi.Call{
-		Messages: []aipapi.Message{
+		Items: []aipapi.Item{
 			{
+				Kind: aipapi.ItemKindMessage,
 				Role: aipapi.RoleUser,
-				Parts: []aipapi.Part{
-					{Kind: aipapi.PartText, Text: "text " + secret},
-					{Kind: aipapi.PartJSON, Content: json.RawMessage(`{"k":"` + secret + `","n":1}`)},
-					{
-						Kind:       aipapi.PartToolResult,
-						ToolCallID: "c1",
-						Text:       "tr-text " + secret,
-						Content:    json.RawMessage(`{"out":"` + secret + `"}`),
-					},
-					{Kind: aipapi.PartImageRef, ImageRef: "img://" + secret},
+				Content: []aipapi.ContentPart{
+					{Kind: aipapi.ContentPartText, Text: "text " + secret},
+					{Kind: aipapi.ContentPartJSON, Text: `{"k":"` + secret + `","n":1}`},
+					{Kind: aipapi.ContentPartToolResult, Text: "tr-text " + secret},
+					{Kind: aipapi.ContentPartImageRef, ImageRef: "img://" + secret},
 				},
 			},
 		},
@@ -493,9 +481,9 @@ func TestGuard_block_allLocations_noMutation(t *testing.T) {
 		t.Fatal("block must not mutate call")
 	}
 	wantLocs := map[string]bool{
-		"messages[0].parts[0]": false,
-		"messages[0].parts[1]": false,
-		"messages[0].parts[2]": false,
+		"items[0].content[0]": false,
+		"items[0].content[1]": false,
+		"items[0].content[2]": false,
 	}
 	for _, f := range d.Findings {
 		assertNoSyntheticSecrets(t, f.SecretRefName)
@@ -521,48 +509,13 @@ func TestGuard_block_allLocations_noMutation(t *testing.T) {
 	}
 }
 
-func TestGuard_block_toolResultMergesSameLocation(t *testing.T) {
-	t.Parallel()
-	secret := testkit.SyntheticOpenRouterAPIKey
-	m := newExactStub(secret, "OPENROUTER_API_KEY", sdk.SourceCategoryProxyEnv)
-	g := NewGuard(mustCfg(t, ActionBlock))
-	call := aipapi.Call{
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleTool,
-			Parts: []aipapi.Part{{
-				Kind:       aipapi.PartToolResult,
-				ToolCallID: "c1",
-				Text:       secret,
-				Content:    json.RawMessage(`"` + secret + `"`),
-			}},
-		}},
-	}
-	d, err := g.Evaluate(t.Context(), &call, sdk.Meta{}, servicesWith(m))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if d.Outcome != sdk.OutcomeBlock {
-		t.Fatalf("outcome: %q", d.Outcome)
-	}
-	if len(d.Findings) != 1 {
-		t.Fatalf("want 1 merged finding, got %d", len(d.Findings))
-	}
-	f := d.Findings[0]
-	if f.Location != "messages[0].parts[0]" {
-		t.Fatalf("location: %q", f.Location)
-	}
-	if f.OccurrenceCount != 2 {
-		t.Fatalf("occurrence_count: got %d want 2", f.OccurrenceCount)
-	}
-}
-
 func TestGuard_log_deepEqualNoMutation(t *testing.T) {
 	t.Parallel()
 	secret := testkit.SyntheticAnthropicSecretGuardKey
 	m := newExactStub(secret, "ANTHROPIC_API_KEY", sdk.SourceCategoryPopularEnv)
 	g := NewGuard(mustCfg(t, ActionLog))
 	call := baseCall()
-	call.Messages[0].Parts[0].Text = "leak " + secret
+	call.Items[0].Content[0].Text = "leak " + secret
 	before := aipapi.CloneCall(call)
 
 	d, err := g.Evaluate(t.Context(), &call, sdk.Meta{}, servicesWith(m))
@@ -600,11 +553,12 @@ func TestGuard_redact_validatesAndMutates(t *testing.T) {
 	m := newExactStub(secret, "OPENAI_API_KEY", sdk.SourceCategoryProxyEnv)
 	g := NewGuard(mustCfg(t, ActionRedact))
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{
+		Items: []aipapi.Item{{
+			Kind: aipapi.ItemKindMessage,
 			Role: aipapi.RoleUser,
-			Parts: []aipapi.Part{
-				{Kind: aipapi.PartText, Text: "hi " + secret},
-				{Kind: aipapi.PartJSON, Content: json.RawMessage(fmt.Sprintf(`{"token":%q,"n":42,"ok":true}`, secret))},
+			Content: []aipapi.ContentPart{
+				{Kind: aipapi.ContentPartText, Text: "hi " + secret},
+				{Kind: aipapi.ContentPartJSON, Text: fmt.Sprintf(`{"token":%q,"n":42,"ok":true}`, secret)},
 			},
 		}},
 		Tools: []aipapi.ToolDef{{
@@ -628,14 +582,14 @@ func TestGuard_redact_validatesAndMutates(t *testing.T) {
 		assertNoSyntheticSecrets(t, err.Error())
 		t.Fatalf("redacted call must Validate: %v", err)
 	}
-	if strings.Contains(call.Messages[0].Parts[0].Text, secret) {
+	if strings.Contains(call.Items[0].Content[0].Text, secret) {
 		t.Fatal("text still contains secret")
 	}
-	if !strings.Contains(call.Messages[0].Parts[0].Text, strings.Repeat("*", len(secret))) {
+	if !strings.Contains(call.Items[0].Content[0].Text, strings.Repeat("*", len(secret))) {
 		t.Fatal("text not redacted with mask")
 	}
 	var obj map[string]any
-	if err := json.Unmarshal(call.Messages[0].Parts[1].Content, &obj); err != nil {
+	if err := json.Unmarshal([]byte(call.Items[0].Content[1].Text), &obj); err != nil {
 		t.Fatal(err)
 	}
 	if obj["n"] != float64(42) {
@@ -657,7 +611,7 @@ func TestGuard_redact_validatesAndMutates(t *testing.T) {
 	if !json.Valid(call.Tools[0].Parameters) {
 		t.Fatal("tool schema JSON invalid after redact")
 	}
-	assertNoSyntheticSecrets(t, string(call.Messages[0].Parts[1].Content))
+	assertNoSyntheticSecrets(t, string(call.Items[0].Content[1].Text))
 }
 
 func TestGuard_redact_noMatchLeavesCallUnchanged(t *testing.T) {
@@ -683,7 +637,7 @@ func TestGuard_redactMatcherFailureLeavesCallUnchanged(t *testing.T) {
 	t.Parallel()
 	secret := testkit.SyntheticOpenAIAPIKey
 	call := baseCall()
-	call.Messages[0].Parts[0].Text = "match " + secret
+	call.Items[0].Content[0].Text = "match " + secret
 	before := aipapi.CloneCall(call)
 
 	cases := []struct {
@@ -721,13 +675,14 @@ func TestGuard_redact_invalidJSONOpaque(t *testing.T) {
 	g := NewGuard(mustCfg(t, ActionRedact))
 	opaque := []byte("not-json-" + secret)
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{{Kind: aipapi.PartJSON, Content: opaque}},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartJSON, Text: string(opaque)}},
 		}},
 	}
-	// PartJSON requires valid JSON for Validate — after opaque RedactBytes content may still be invalid.
-	// Guard should still redact bytes; Validate is runner-owned. Ensure secret gone from Content.
+	// The JSON content part may stay invalid after opaque redaction.
+	// Guard should still redact bytes; Validate is runner-owned. Ensure secret gone from the payload.
 	d, err := g.Evaluate(t.Context(), &call, sdk.Meta{}, servicesWith(m))
 	if err != nil {
 		t.Fatal(err)
@@ -735,7 +690,7 @@ func TestGuard_redact_invalidJSONOpaque(t *testing.T) {
 	if d.Outcome != sdk.OutcomeRedacted {
 		t.Fatalf("outcome: %q", d.Outcome)
 	}
-	if bytes.Contains(call.Messages[0].Parts[0].Content, []byte(secret)) {
+	if bytes.Contains([]byte(call.Items[0].Content[0].Text), []byte(secret)) {
 		t.Fatal("opaque JSON content still contains secret")
 	}
 }
@@ -749,14 +704,16 @@ func TestGuard_scanLimit_blockReturnsBlockWithoutError(t *testing.T) {
 	cfg.ScanMaxBytes = len(first) + 1
 	g := NewGuard(cfg)
 	call := aipapi.Call{
-		Messages: []aipapi.Message{
+		Items: []aipapi.Item{
 			{
-				Role:  aipapi.RoleUser,
-				Parts: []aipapi.Part{aipapi.TextPart(first)},
+				Kind:    aipapi.ItemKindMessage,
+				Role:    aipapi.RoleUser,
+				Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: first}},
 			},
 			{
-				Role:  aipapi.RoleUser,
-				Parts: []aipapi.Part{aipapi.TextPart(strings.Repeat("z", 16))},
+				Kind:    aipapi.ItemKindMessage,
+				Role:    aipapi.RoleUser,
+				Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: strings.Repeat("z", 16)}},
 			},
 		},
 	}
@@ -790,7 +747,7 @@ func TestGuard_scanLimit_blockIgnoresBestEffortAudit(t *testing.T) {
 	cfg.ScanMaxBytes = 4
 	g := NewGuard(cfg)
 	call := baseCall()
-	call.Messages[0].Parts[0].Text = "12345"
+	call.Items[0].Content[0].Text = "12345"
 	before := aipapi.CloneCall(call)
 	d, err := g.Evaluate(t.Context(), &call, sdk.Meta{}, servicesWith(m))
 	if err != nil {
@@ -813,14 +770,16 @@ func TestGuard_scanLimit_redactReturnsBlockWithoutMutatingLiveCall(t *testing.T)
 	cfg.ScanMaxBytes = len(first) + 1
 	g := NewGuard(cfg)
 	call := aipapi.Call{
-		Messages: []aipapi.Message{
+		Items: []aipapi.Item{
 			{
-				Role:  aipapi.RoleUser,
-				Parts: []aipapi.Part{aipapi.TextPart(first)},
+				Kind:    aipapi.ItemKindMessage,
+				Role:    aipapi.RoleUser,
+				Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: first}},
 			},
 			{
-				Role:  aipapi.RoleUser,
-				Parts: []aipapi.Part{aipapi.TextPart(strings.Repeat("z", 16))},
+				Kind:    aipapi.ItemKindMessage,
+				Role:    aipapi.RoleUser,
+				Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: strings.Repeat("z", 16)}},
 			},
 		},
 	}
@@ -844,7 +803,7 @@ func TestGuard_scanLimit_redactReturnsBlockWithoutMutatingLiveCall(t *testing.T)
 	if !reflect.DeepEqual(call, before) {
 		t.Fatal("redact scan-limit must leave live call unchanged")
 	}
-	if !strings.Contains(call.Messages[0].Parts[0].Text, secret) {
+	if !strings.Contains(call.Items[0].Content[0].Text, secret) {
 		t.Fatal("redact scan-limit must not commit partial mutation")
 	}
 }
@@ -856,7 +815,7 @@ func TestGuard_scanLimit_logNoFindings(t *testing.T) {
 	cfg.ScanMaxBytes = 4
 	g := NewGuard(cfg)
 	call := baseCall()
-	call.Messages[0].Parts[0].Text = "12345"
+	call.Items[0].Content[0].Text = "12345"
 	before := aipapi.CloneCall(call)
 	d, err := g.Evaluate(t.Context(), &call, sdk.Meta{}, servicesWith(m))
 	if err != nil {
@@ -887,14 +846,16 @@ func TestGuard_scanLimit_logRetainsFindingsBeforeLimit(t *testing.T) {
 	cfg.ScanMaxBytes = len(secret) + 1
 	g := NewGuard(cfg)
 	call := aipapi.Call{
-		Messages: []aipapi.Message{
+		Items: []aipapi.Item{
 			{
-				Role:  aipapi.RoleUser,
-				Parts: []aipapi.Part{aipapi.TextPart(secret)},
+				Kind:    aipapi.ItemKindMessage,
+				Role:    aipapi.RoleUser,
+				Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: secret}},
 			},
 			{
-				Role:  aipapi.RoleUser,
-				Parts: []aipapi.Part{aipapi.TextPart("zz")},
+				Kind:    aipapi.ItemKindMessage,
+				Role:    aipapi.RoleUser,
+				Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "zz"}},
 			},
 		},
 	}
@@ -929,7 +890,7 @@ func TestGuard_scanLimit_logContinuesWithSecretPastBound(t *testing.T) {
 	g := NewGuard(cfg)
 	// Prefix fills the scan budget; secret lives past the bound and must not be detected.
 	call := baseCall()
-	call.Messages[0].Parts[0].Text = "AAAAAAAA" + secret
+	call.Items[0].Content[0].Text = "AAAAAAAA" + secret
 	before := aipapi.CloneCall(call)
 	d, err := g.Evaluate(t.Context(), &call, sdk.Meta{}, servicesWith(m))
 	if err != nil {
@@ -960,11 +921,12 @@ func TestGuard_dedupeFindingsStaysWithinLocation(t *testing.T) {
 	m := newExactStub(secret, "ALIAS_A", sdk.SourceCategoryProxyEnv)
 	g := NewGuard(mustCfg(t, ActionBlock))
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{
+		Items: []aipapi.Item{{
+			Kind: aipapi.ItemKindMessage,
 			Role: aipapi.RoleUser,
-			Parts: []aipapi.Part{
-				{Kind: aipapi.PartText, Text: secret},
-				{Kind: aipapi.PartText, Text: secret + " and again " + secret},
+			Content: []aipapi.ContentPart{
+				{Kind: aipapi.ContentPartText, Text: secret},
+				{Kind: aipapi.ContentPartText, Text: secret + " and again " + secret},
 			},
 		}},
 	}
@@ -982,11 +944,11 @@ func TestGuard_dedupeFindingsStaysWithinLocation(t *testing.T) {
 	for _, finding := range d.Findings {
 		counts[finding.Location] = finding.OccurrenceCount
 	}
-	if got := counts["messages[0].parts[0]"]; got != 1 {
-		t.Fatalf("messages[0].parts[0] occurrences: got %d want 1", got)
+	if got := counts["items[0].content[0]"]; got != 1 {
+		t.Fatalf("items[0].content[0] occurrences: got %d want 1", got)
 	}
-	if got := counts["messages[0].parts[1]"]; got != 2 {
-		t.Fatalf("messages[0].parts[1] occurrences: got %d want 2", got)
+	if got := counts["items[0].content[1]"]; got != 2 {
+		t.Fatalf("items[0].content[1] occurrences: got %d want 2", got)
 	}
 }
 
@@ -1067,9 +1029,10 @@ func TestGuard_redactJSONStringCountsMatchOnce(t *testing.T) {
 	m := newExactStub(secret, "OPENAI_API_KEY", sdk.SourceCategoryProxyEnv)
 	g := NewGuard(mustCfg(t, ActionRedact))
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{{Kind: aipapi.PartJSON, Content: json.RawMessage(`{"token":"` + secret + `"}`)}},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartJSON, Text: `{"token":"` + secret + `"}`}},
 		}},
 	}
 	d, err := g.Evaluate(t.Context(), &call, sdk.Meta{}, servicesWith(m))
@@ -1088,10 +1051,10 @@ func TestGuard_redactJSONStringCountsMatchOnce(t *testing.T) {
 	if d.MutationCount != 1 {
 		t.Fatalf("mutation_count: %d", d.MutationCount)
 	}
-	if !json.Valid(call.Messages[0].Parts[0].Content) {
+	if !json.Valid([]byte(call.Items[0].Content[0].Text)) {
 		t.Fatal("redacted JSON must remain valid")
 	}
-	if bytes.Contains(call.Messages[0].Parts[0].Content, []byte(secret)) {
+	if bytes.Contains([]byte(call.Items[0].Content[0].Text), []byte(secret)) {
 		t.Fatal("redacted JSON still contains secret")
 	}
 }

@@ -1,0 +1,792 @@
+{
+  "Calls": {
+    "legacy_fresh": {
+      "Call": {
+        "Extensions": {
+          "anthropic.model": "sonnet"
+        },
+        "ID": "",
+        "Instructions": [
+          {
+            "Parts": [
+              {
+                "FileMIME": "",
+                "FileName": "",
+                "FileRef": "",
+                "ImageMIME": "",
+                "ImageRef": "",
+                "Kind": "text",
+                "Text": "keep the parked instruction",
+                "ToolCallID": "",
+                "ToolName": ""
+              }
+            ],
+            "Role": "system"
+          }
+        ],
+        "Messages": [
+          {
+            "Parts": [
+              {
+                "FileMIME": "",
+                "FileName": "",
+                "FileRef": "",
+                "ImageMIME": "",
+                "ImageRef": "",
+                "Kind": "text",
+                "Text": "read the file",
+                "ToolCallID": "",
+                "ToolName": ""
+              }
+            ],
+            "Role": "user"
+          }
+        ],
+        "Options": {
+          "MaxOutputTokens": 128,
+          "ReasoningEffort": "",
+          "ResponseMIMEType": "",
+          "Verbosity": ""
+        },
+        "PreviousResponseID": "",
+        "PromptCacheKey": "",
+        "Route": {
+          "Selector": "anthropic/sonnet"
+        },
+        "Session": {
+          "ALegID": "",
+          "ClientSessionID": "",
+          "ContinuityKey": "",
+          "ResumeToken": ""
+        },
+        "ToolChoice": {
+          "Mode": "auto",
+          "Name": ""
+        },
+        "Tools": [
+          {
+            "Description": "read a file",
+            "Name": "Read",
+            "Parameters": {
+              "properties": {
+                "file_path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "file_path"
+              ],
+              "type": "object"
+            }
+          }
+        ]
+      },
+      "Invocation": {
+        "DeliveryMode": "non_streaming",
+        "Operation": "anthropic.messages",
+        "TransportMode": ""
+      },
+      "Wire": {
+        "max_tokens": 128,
+        "messages": [
+          {
+            "content": "read the file",
+            "role": "user"
+          }
+        ],
+        "model": "sonnet",
+        "system": "keep the parked instruction",
+        "tools": [
+          {
+            "description": "read a file",
+            "input_schema": {
+              "properties": {
+                "file_path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "file_path"
+              ],
+              "type": "object"
+            },
+            "name": "Read"
+          }
+        ]
+      }
+    },
+    "legacy_inline": {
+      "Call": {
+        "Extensions": {
+          "anthropic.model": "sonnet"
+        },
+        "ID": "",
+        "Instructions": [
+          {
+            "Parts": [
+              {
+                "FileMIME": "",
+                "FileName": "",
+                "FileRef": "",
+                "ImageMIME": "",
+                "ImageRef": "",
+                "Kind": "text",
+                "Text": "keep the parked instruction",
+                "ToolCallID": "",
+                "ToolName": ""
+              }
+            ],
+            "Role": "system"
+          }
+        ],
+        "Messages": [
+          {
+            "Parts": [
+              {
+                "FileMIME": "",
+                "FileName": "",
+                "FileRef": "",
+                "ImageMIME": "",
+                "ImageRef": "",
+                "Kind": "text",
+                "Text": "read the file",
+                "ToolCallID": "",
+                "ToolName": ""
+              }
+            ],
+            "Role": "user"
+          },
+          {
+            "Parts": [
+              {
+                "FileMIME": "",
+                "FileName": "",
+                "FileRef": "",
+                "ImageMIME": "",
+                "ImageRef": "",
+                "Kind": "text",
+                "Text": "let me look",
+                "ToolCallID": "",
+                "ToolName": ""
+              },
+              {
+                "Content": {
+                  "file_path": "x"
+                },
+                "FileMIME": "",
+                "FileName": "",
+                "FileRef": "",
+                "ImageMIME": "",
+                "ImageRef": "",
+                "Kind": "json",
+                "Text": "",
+                "ToolCallID": "toolu_01ABC",
+                "ToolName": "Read"
+              }
+            ],
+            "Role": "assistant"
+          },
+          {
+            "Parts": [
+              {
+                "FileMIME": "",
+                "FileName": "",
+                "FileRef": "",
+                "ImageMIME": "",
+                "ImageRef": "",
+                "Kind": "tool_result",
+                "Text": "contents",
+                "ToolCallID": "toolu_01ABC",
+                "ToolName": ""
+              }
+            ],
+            "Role": "user"
+          }
+        ],
+        "Options": {
+          "MaxOutputTokens": 128,
+          "ReasoningEffort": "",
+          "ResponseMIMEType": "",
+          "Verbosity": ""
+        },
+        "PreviousResponseID": "",
+        "PromptCacheKey": "",
+        "Route": {
+          "Selector": "anthropic/sonnet"
+        },
+        "Session": {
+          "ALegID": "",
+          "ClientSessionID": "",
+          "ContinuityKey": "",
+          "ResumeToken": ""
+        },
+        "ToolChoice": {
+          "Mode": "auto",
+          "Name": ""
+        },
+        "Tools": [
+          {
+            "Description": "read a file",
+            "Name": "Read",
+            "Parameters": {
+              "properties": {
+                "file_path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "file_path"
+              ],
+              "type": "object"
+            }
+          }
+        ]
+      },
+      "Invocation": {
+        "DeliveryMode": "non_streaming",
+        "Operation": "anthropic.messages",
+        "TransportMode": ""
+      },
+      "Wire": {
+        "max_tokens": 128,
+        "messages": [
+          {
+            "content": "read the file",
+            "role": "user"
+          },
+          {
+            "content": [
+              {
+                "text": "let me look",
+                "type": "text"
+              },
+              {
+                "id": "toolu_01ABC",
+                "input": {
+                  "file_path": "x"
+                },
+                "name": "Read",
+                "type": "tool_use"
+              }
+            ],
+            "role": "assistant"
+          },
+          {
+            "content": [
+              {
+                "content": "contents",
+                "tool_use_id": "toolu_01ABC",
+                "type": "tool_result"
+              }
+            ],
+            "role": "user"
+          }
+        ],
+        "model": "sonnet",
+        "system": "keep the parked instruction",
+        "tools": [
+          {
+            "description": "read a file",
+            "input_schema": {
+              "properties": {
+                "file_path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "file_path"
+              ],
+              "type": "object"
+            },
+            "name": "Read"
+          }
+        ]
+      }
+    },
+    "legacy_separate": {
+      "Call": {
+        "Extensions": {
+          "anthropic.model": "sonnet"
+        },
+        "ID": "",
+        "Instructions": [
+          {
+            "Parts": [
+              {
+                "FileMIME": "",
+                "FileName": "",
+                "FileRef": "",
+                "ImageMIME": "",
+                "ImageRef": "",
+                "Kind": "text",
+                "Text": "keep the parked instruction",
+                "ToolCallID": "",
+                "ToolName": ""
+              }
+            ],
+            "Role": "system"
+          }
+        ],
+        "Messages": [
+          {
+            "Parts": [
+              {
+                "FileMIME": "",
+                "FileName": "",
+                "FileRef": "",
+                "ImageMIME": "",
+                "ImageRef": "",
+                "Kind": "text",
+                "Text": "read the file",
+                "ToolCallID": "",
+                "ToolName": ""
+              }
+            ],
+            "Role": "user"
+          },
+          {
+            "Parts": [
+              {
+                "FileMIME": "",
+                "FileName": "",
+                "FileRef": "",
+                "ImageMIME": "",
+                "ImageRef": "",
+                "Kind": "text",
+                "Text": "let me look",
+                "ToolCallID": "",
+                "ToolName": ""
+              }
+            ],
+            "Role": "assistant"
+          },
+          {
+            "Parts": [
+              {
+                "Content": {
+                  "file_path": "x"
+                },
+                "FileMIME": "",
+                "FileName": "",
+                "FileRef": "",
+                "ImageMIME": "",
+                "ImageRef": "",
+                "Kind": "json",
+                "Text": "",
+                "ToolCallID": "toolu_01ABC",
+                "ToolName": "Read"
+              }
+            ],
+            "Role": "assistant"
+          },
+          {
+            "Parts": [
+              {
+                "FileMIME": "",
+                "FileName": "",
+                "FileRef": "",
+                "ImageMIME": "",
+                "ImageRef": "",
+                "Kind": "tool_result",
+                "Text": "contents",
+                "ToolCallID": "toolu_01ABC",
+                "ToolName": ""
+              }
+            ],
+            "Role": "user"
+          }
+        ],
+        "Options": {
+          "MaxOutputTokens": 128,
+          "ReasoningEffort": "",
+          "ResponseMIMEType": "",
+          "Verbosity": ""
+        },
+        "PreviousResponseID": "",
+        "PromptCacheKey": "",
+        "Route": {
+          "Selector": "anthropic/sonnet"
+        },
+        "Session": {
+          "ALegID": "",
+          "ClientSessionID": "",
+          "ContinuityKey": "",
+          "ResumeToken": ""
+        },
+        "ToolChoice": {
+          "Mode": "auto",
+          "Name": ""
+        },
+        "Tools": [
+          {
+            "Description": "read a file",
+            "Name": "Read",
+            "Parameters": {
+              "properties": {
+                "file_path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "file_path"
+              ],
+              "type": "object"
+            }
+          }
+        ]
+      },
+      "Invocation": {
+        "DeliveryMode": "non_streaming",
+        "Operation": "anthropic.messages",
+        "TransportMode": ""
+      },
+      "Wire": {
+        "max_tokens": 128,
+        "messages": [
+          {
+            "content": "read the file",
+            "role": "user"
+          },
+          {
+            "content": "let me look",
+            "role": "assistant"
+          },
+          {
+            "content": [
+              {
+                "id": "toolu_01ABC",
+                "input": {
+                  "file_path": "x"
+                },
+                "name": "Read",
+                "type": "tool_use"
+              }
+            ],
+            "role": "assistant"
+          },
+          {
+            "content": [
+              {
+                "content": "contents",
+                "tool_use_id": "toolu_01ABC",
+                "type": "tool_result"
+              }
+            ],
+            "role": "user"
+          }
+        ],
+        "model": "sonnet",
+        "system": "keep the parked instruction",
+        "tools": [
+          {
+            "description": "read a file",
+            "input_schema": {
+              "properties": {
+                "file_path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "file_path"
+              ],
+              "type": "object"
+            },
+            "name": "Read"
+          }
+        ]
+      }
+    },
+    "ordered_continuation": {
+      "Call": {
+        "Extensions": {
+          "openairesponses.model": "sonnet",
+          "openairesponses.store": false,
+          "openrouter.upstream_flavor": "responses"
+        },
+        "ID": "",
+        "Instructions": [
+          {
+            "Parts": [
+              {
+                "FileMIME": "",
+                "FileName": "",
+                "FileRef": "",
+                "ImageMIME": "",
+                "ImageRef": "",
+                "Kind": "text",
+                "Text": "keep the parked instruction",
+                "ToolCallID": "",
+                "ToolName": ""
+              }
+            ],
+            "Role": "system"
+          }
+        ],
+        "Items": [
+          {
+            "content": [
+              {
+                "kind": "text",
+                "text": "read the file"
+              }
+            ],
+            "id": "msg-0",
+            "kind": "message",
+            "role": "user",
+            "status": "completed"
+          },
+          {
+            "content": [
+              {
+                "kind": "text",
+                "text": "let me look"
+              }
+            ],
+            "id": "msg-1",
+            "kind": "message",
+            "role": "assistant",
+            "status": "completed"
+          },
+          {
+            "id": "tool_call-2",
+            "kind": "tool_call",
+            "status": "completed",
+            "tool_call": {
+              "arguments": "{\"file_path\":\"x\"}",
+              "call_id": "toolu_01ABC",
+              "name": "Read"
+            }
+          },
+          {
+            "id": "tool_result-3",
+            "kind": "tool_result",
+            "status": "completed",
+            "tool_result": {
+              "call_id": "toolu_01ABC",
+              "name": "",
+              "output": "contents"
+            }
+          }
+        ],
+        "Options": {
+          "ReasoningEffort": "",
+          "ResponseMIMEType": "",
+          "Verbosity": ""
+        },
+        "PreviousResponseID": "",
+        "PromptCacheKey": "",
+        "Route": {
+          "Selector": "anthropic/sonnet"
+        },
+        "Session": {
+          "ALegID": "",
+          "ClientSessionID": "",
+          "ContinuityKey": "",
+          "ResumeToken": ""
+        },
+        "ToolChoice": {
+          "Mode": "auto",
+          "Name": ""
+        },
+        "Tools": [
+          {
+            "Description": "read a file",
+            "Name": "Read",
+            "Parameters": {
+              "properties": {
+                "file_path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "file_path"
+              ],
+              "type": "object"
+            }
+          }
+        ]
+      },
+      "Invocation": {
+        "DeliveryMode": "non_streaming",
+        "Operation": "openai.responses",
+        "TransportMode": ""
+      },
+      "Wire": {
+        "input": [
+          {
+            "content": [
+              {
+                "text": "read the file",
+                "type": "input_text"
+              }
+            ],
+            "role": "user",
+            "type": "message"
+          },
+          {
+            "content": [
+              {
+                "text": "let me look",
+                "type": "output_text"
+              }
+            ],
+            "role": "assistant",
+            "type": "message"
+          },
+          {
+            "arguments": "{\"file_path\":\"x\"}",
+            "call_id": "toolu_01ABC",
+            "name": "Read",
+            "type": "function_call"
+          },
+          {
+            "call_id": "toolu_01ABC",
+            "output": "contents",
+            "type": "function_call_output"
+          }
+        ],
+        "instructions": "keep the parked instruction",
+        "model": "sonnet",
+        "store": false,
+        "tools": [
+          {
+            "description": "read a file",
+            "name": "Read",
+            "parameters": {
+              "properties": {
+                "file_path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "file_path"
+              ],
+              "type": "object"
+            },
+            "type": "function"
+          }
+        ]
+      }
+    },
+    "ordered_fresh": {
+      "Call": {
+        "Extensions": {
+          "openairesponses.model": "sonnet",
+          "openairesponses.store": false,
+          "openrouter.upstream_flavor": "responses"
+        },
+        "ID": "",
+        "Instructions": [
+          {
+            "Parts": [
+              {
+                "FileMIME": "",
+                "FileName": "",
+                "FileRef": "",
+                "ImageMIME": "",
+                "ImageRef": "",
+                "Kind": "text",
+                "Text": "keep the parked instruction",
+                "ToolCallID": "",
+                "ToolName": ""
+              }
+            ],
+            "Role": "system"
+          }
+        ],
+        "Items": [
+          {
+            "content": [
+              {
+                "kind": "text",
+                "text": "read the file"
+              }
+            ],
+            "id": "msg-0",
+            "kind": "message",
+            "role": "user",
+            "status": "completed"
+          }
+        ],
+        "Options": {
+          "ReasoningEffort": "",
+          "ResponseMIMEType": "",
+          "Verbosity": ""
+        },
+        "PreviousResponseID": "",
+        "PromptCacheKey": "",
+        "Route": {
+          "Selector": "anthropic/sonnet"
+        },
+        "Session": {
+          "ALegID": "",
+          "ClientSessionID": "",
+          "ContinuityKey": "",
+          "ResumeToken": ""
+        },
+        "ToolChoice": {
+          "Mode": "auto",
+          "Name": ""
+        },
+        "Tools": [
+          {
+            "Description": "read a file",
+            "Name": "Read",
+            "Parameters": {
+              "properties": {
+                "file_path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "file_path"
+              ],
+              "type": "object"
+            }
+          }
+        ]
+      },
+      "Invocation": {
+        "DeliveryMode": "non_streaming",
+        "Operation": "openai.responses",
+        "TransportMode": ""
+      },
+      "Wire": {
+        "input": [
+          {
+            "content": [
+              {
+                "text": "read the file",
+                "type": "input_text"
+              }
+            ],
+            "role": "user",
+            "type": "message"
+          }
+        ],
+        "instructions": "keep the parked instruction",
+        "model": "sonnet",
+        "store": false,
+        "tools": [
+          {
+            "description": "read a file",
+            "name": "Read",
+            "parameters": {
+              "properties": {
+                "file_path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "file_path"
+              ],
+              "type": "object"
+            },
+            "type": "function"
+          }
+        ]
+      }
+    }
+  },
+  "Revision": "1607d3c55"
+}

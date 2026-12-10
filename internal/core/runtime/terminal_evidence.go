@@ -8,7 +8,6 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/b2bua"
 	"github.com/aiproxer/aiproxer/internal/core/conversationprojection"
 	"github.com/aiproxer/aiproxer/internal/core/execctx"
-	"github.com/aiproxer/aiproxer/internal/core/largebody"
 	"github.com/aiproxer/aiproxer/internal/core/metering/checkpoint"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	coreterm "github.com/aiproxer/aiproxer/internal/core/terminal"
@@ -45,7 +44,6 @@ type requestTerminalFacts struct {
 	conversationFilteredBaseline aipapi.Call
 	ingressCall                  aipapi.Call
 	continuationIntent           continuationIntentFacts
-	wirePayload                  *wireAttemptPayload
 }
 
 // attemptTerminalEvidence is a value snapshot of the current B-leg identity.
@@ -69,6 +67,7 @@ type responseTerminalSnapshot struct {
 }
 
 type responseRequestEvidence struct {
+	views        execctx.Views
 	traceID      string
 	aLegID       string
 	sessionID    string
@@ -78,7 +77,7 @@ type responseRequestEvidence struct {
 
 func (f recvTurnFacts) terminalFacts() requestTerminalFacts {
 	return requestTerminalFacts{
-		call:                         aipapi.CloneCall(f.baseline),
+		call:                         f.baseline,
 		traceID:                      f.traceID,
 		aLegID:                       f.aLegID,
 		billingCallID:                f.billingCallID,
@@ -101,10 +100,9 @@ func (f recvTurnFacts) terminalFacts() requestTerminalFacts {
 		metering:                     f.metering,
 		conversationSnapshot:         cloneSnapshot(f.conversationSnapshot),
 		conversationProvenance:       slices.Clone(f.conversationProvenance),
-		conversationFilteredBaseline: aipapi.CloneCall(f.conversationFilteredBaseline),
-		ingressCall:                  aipapi.CloneCall(f.ingressCall),
+		conversationFilteredBaseline: f.conversationFilteredBaseline,
+		ingressCall:                  f.ingressCall,
 		continuationIntent:           f.continuationIntent,
-		wirePayload:                  f.wirePayload,
 	}
 }
 
@@ -126,11 +124,8 @@ func cloneSnapshot(s conversationprojection.Snapshot) conversationprojection.Sna
 	return out
 }
 
-func newResponseRequestEvidence(traceID, aLegID, canonicalSessionID string, wirePayload *wireAttemptPayload, secureTurn execctx.SecureSessionTurn, secureTurnOK bool) responseRequestEvidence {
+func newResponseRequestEvidence(traceID, aLegID, canonicalSessionID string, secureTurn execctx.SecureSessionTurn, secureTurnOK bool) responseRequestEvidence {
 	sessID := canonicalSessionID
-	if sessID == "" && wirePayload != nil {
-		sessID = wirePayload.sessionID
-	}
 	return responseRequestEvidence{
 		traceID:      traceID,
 		aLegID:       aLegID,
@@ -141,31 +136,15 @@ func newResponseRequestEvidence(traceID, aLegID, canonicalSessionID string, wire
 }
 
 func (f requestTerminalFacts) responseEvidence() responseRequestEvidence {
-	return newResponseRequestEvidence(f.traceID, f.aLegID, f.call.Session.AuthoritativeSessionID, f.wirePayload, f.secureTurn, f.secureTurnOK)
+	evidence := newResponseRequestEvidence(f.traceID, f.aLegID, f.call.Session.AuthoritativeSessionID, f.secureTurn, f.secureTurnOK)
+	evidence.views = f.recvViews
+	return evidence
 }
 
 func (f recvTurnFacts) responseEvidence() responseRequestEvidence {
-	return newResponseRequestEvidence(f.traceID, f.aLegID, f.baseline.Session.AuthoritativeSessionID, f.wirePayload, f.secureTurn, f.secureTurnOK)
-}
-
-// responseEvidenceFromWire constructs bounded response evidence directly from
-// WireTurnFacts without requiring a full aipapi.Call (Requirements 13.7, 19.4).
-func responseEvidenceFromWire(facts largebody.WireTurnFacts) responseRequestEvidence {
-	sessID := facts.Session.Input.AuthoritativeSessionID
-	if sessID == "" {
-		sessID = facts.Identity.RequestID
-	}
-	alegID := facts.Session.Input.ALegID
-	if alegID == "" {
-		alegID = facts.Identity.RequestID
-	}
-	return responseRequestEvidence{
-		traceID:      facts.Identity.TraceID,
-		aLegID:       alegID,
-		sessionID:    sessID,
-		secureTurn:   execctx.SecureSessionTurn{},
-		secureTurnOK: false,
-	}
+	evidence := newResponseRequestEvidence(f.traceID, f.aLegID, f.baseline.Session.AuthoritativeSessionID, f.secureTurn, f.secureTurnOK)
+	evidence.views = f.recvViews
+	return evidence
 }
 
 func (a *attemptSession) terminalEvidence() attemptTerminalEvidence {

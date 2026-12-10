@@ -109,7 +109,7 @@ func TestFeatureBundle_FinalFields(t *testing.T) {
 	for f := range bundleType.Fields() {
 		actualFields = append(actualFields, f.Name)
 	}
-	expectedFields := []string{"SchemaVersion", "PlaneSet", "Lifecycles"}
+	expectedFields := []string{"SchemaVersion", "PlaneSet", "Lifecycles", "ValidateGeneration"}
 	assert.Equal(t, expectedFields, actualFields)
 }
 
@@ -1031,4 +1031,12 @@ func TestPlaneSet_ValidateIdentity_ThreePlanes_AllTenCases(t *testing.T) {
 			t.Fatalf("expected valid provider ID to succeed: %v", err)
 		}
 	})
+}
+
+func TestFeatureBundle_ValidationCallbackRequiresVersion(t *testing.T) {
+	t.Parallel()
+	b := feature.FeatureBundle{ValidateGeneration: func(feature.GenerationView) error { return nil }}
+	require.ErrorContains(t, b.Validate(), "schema version want 1 got 0")
+	b.SchemaVersion = feature.SchemaVersionV1
+	require.NoError(t, b.Validate())
 }

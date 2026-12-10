@@ -119,7 +119,6 @@ func TestProtocolPairs(t *testing.T) {
 					t.Run("OpaqueUpstreamError", func(t *testing.T) {
 						// Intentional deviation from upstream 400 per the proxy's opaque
 						// error contract, as exercised by TestAnthropicFrontendUpstream400WithoutInlineSystem_Unchanged.
-						// https://github.com/aiproxer/aiproxer-enterprise/issues/2237
 						start := len(failedRequests.Requests())
 						frontend.upstreamError(t, failStack)
 						requests := failedRequests.Requests()[start:]

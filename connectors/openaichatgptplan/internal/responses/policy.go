@@ -52,11 +52,12 @@ package responses
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	aipcont "github.com/aiproxer/aiproxer/pkg/aipsdk/continuation"
@@ -490,14 +491,14 @@ func consumeWebSearchDeclarations(call *aipapi.Call, posture PolicyMode) ([]Omis
 // malicious carrier could put arbitrary content where only a documented type
 // string belongs. A valid declaration's type is safe to name in the omission
 // field: it is one of the closed table's literals.
-func parseWebSearchDeclarations(raw json.RawMessage) ([]string, error) {
+func parseWebSearchDeclarations(raw jsoncodec.RawMessage) ([]string, error) {
 	carrierPath := fmt.Sprintf("Extensions[%q]", WebSearchDeclarationsExtensionKey)
 	if len(raw) > maxWebSearchDeclarationsBytes {
 		return nil, policyError(PolicyReasonWebSearchDeclaration, carrierPath,
 			fmt.Sprintf("the hosted web-search declaration carrier exceeds %d bytes", maxWebSearchDeclarationsBytes))
 	}
 	var declarations []string
-	if err := json.Unmarshal(raw, &declarations); err != nil {
+	if err := jsoncodec.Unmarshal(raw, &declarations); err != nil {
 		return nil, policyError(PolicyReasonWebSearchDeclaration, carrierPath,
 			"the hosted web-search declaration carrier is not a JSON array of type strings")
 	}
@@ -534,7 +535,7 @@ func webSearchDeclarationField(index int, declarationType string) string {
 // refusal is proven on the exact document that would reach the network. The
 // request is admitted unchanged or refused with the zero Admission.
 func AdmitProjectedRequest(req WireRequest) (Admission, error) {
-	document := make(map[string]json.RawMessage)
+	document := make(map[string]jsoncodec.RawMessage)
 	if len(bytes.TrimSpace(req.Body)) == 0 {
 		return Admission{}, policyError(PolicyReasonMalformedRequest, "body",
 			"the projected request has no body to admit")
@@ -543,7 +544,7 @@ func AdmitProjectedRequest(req WireRequest) (Admission, error) {
 		return Admission{}, policyError(PolicyReasonMalformedRequest, "body",
 			"the projected request body is not a JSON object")
 	}
-	if err := json.Unmarshal(req.Body, &document); err != nil {
+	if err := jsoncodec.Unmarshal(req.Body, &document); err != nil {
 		return Admission{}, policyError(PolicyReasonMalformedRequest, "body",
 			"the projected request body is not valid JSON")
 	}
@@ -582,14 +583,14 @@ func AdmitProjectedRequest(req WireRequest) (Admission, error) {
 // The flag must be present and a JSON boolean: a missing flag and a string
 // spelling of it are both refusals, because the public contract names the
 // value and not a coercion of it.
-func requireTransportFlag(document map[string]json.RawMessage, field string, want bool) error {
+func requireTransportFlag(document map[string]jsoncodec.RawMessage, field string, want bool) error {
 	raw, ok := document[field]
 	if !ok {
 		return policyError(PolicyReasonTransportFlag, field,
 			"the projected request is missing a mandatory transport flag")
 	}
 	var value any
-	if err := json.Unmarshal(raw, &value); err != nil {
+	if err := jsoncodec.Unmarshal(raw, &value); err != nil {
 		return policyError(PolicyReasonTransportFlag, field,
 			"the mandatory transport flag is not a JSON boolean")
 	}
@@ -617,7 +618,7 @@ func requireTransportFlag(document map[string]json.RawMessage, field string, wan
 // and every additional_tools item, so it collects the entire declaration list
 // instead of sampling the first entry, and it refuses a declaration with no
 // type rather than guessing one.
-func checkToolDeclarations(document map[string]json.RawMessage) error {
+func checkToolDeclarations(document map[string]jsoncodec.RawMessage) error {
 	if raw, ok := document["tools"]; ok {
 		if err := checkToolArray(raw, "tools"); err != nil {
 			return err
@@ -637,8 +638,8 @@ func checkToolDeclarations(document map[string]json.RawMessage) error {
 			return policyError(PolicyReasonMalformedRequest, fmt.Sprintf("input[%d]", i),
 				"a projected input item is not a JSON object")
 		}
-		var item map[string]json.RawMessage
-		if err := json.Unmarshal(rawItem, &item); err != nil {
+		var item map[string]jsoncodec.RawMessage
+		if err := jsoncodec.Unmarshal(rawItem, &item); err != nil {
 			return policyError(PolicyReasonMalformedRequest, fmt.Sprintf("input[%d]", i),
 				"a projected input item is not a JSON object")
 		}
@@ -647,7 +648,7 @@ func checkToolDeclarations(document map[string]json.RawMessage) error {
 			continue
 		}
 		var itemType string
-		if err := json.Unmarshal(rawType, &itemType); err != nil {
+		if err := jsoncodec.Unmarshal(rawType, &itemType); err != nil {
 			return policyError(PolicyReasonMalformedRequest, fmt.Sprintf("input[%d].type", i),
 				"the projected input item type is not a JSON string")
 		}
@@ -671,27 +672,27 @@ func checkToolDeclarations(document map[string]json.RawMessage) error {
 // A missing catalogue is an empty array, not null: a null catalogue cannot be
 // proven to declare no hosted tool, so it is refused instead of being read as
 // an absent one.
-func decodeJSONArray(raw json.RawMessage) ([]json.RawMessage, bool) {
+func decodeJSONArray(raw jsoncodec.RawMessage) ([]jsoncodec.RawMessage, bool) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || trimmed[0] != '[' {
 		return nil, false
 	}
-	var values []json.RawMessage
-	if err := json.Unmarshal(trimmed, &values); err != nil {
+	var values []jsoncodec.RawMessage
+	if err := jsoncodec.Unmarshal(trimmed, &values); err != nil {
 		return nil, false
 	}
 	return values, true
 }
 
 // isJSONObject reports whether raw is a JSON object.
-func isJSONObject(raw json.RawMessage) bool {
+func isJSONObject(raw jsoncodec.RawMessage) bool {
 	trimmed := bytes.TrimSpace(raw)
 	return len(trimmed) > 0 && trimmed[0] == '{'
 }
 
 // checkToolArray enforces the supported-tool-declaration rule for one
 // catalogue.
-func checkToolArray(raw json.RawMessage, field string) error {
+func checkToolArray(raw jsoncodec.RawMessage, field string) error {
 	tools, ok := decodeJSONArray(raw)
 	if !ok {
 		return policyError(PolicyReasonMalformedRequest, field,
@@ -703,8 +704,8 @@ func checkToolArray(raw json.RawMessage, field string) error {
 			return policyError(PolicyReasonUnsupportedTool, path,
 				"the tool declaration is not a JSON object")
 		}
-		var tool map[string]json.RawMessage
-		if err := json.Unmarshal(rawTool, &tool); err != nil {
+		var tool map[string]jsoncodec.RawMessage
+		if err := jsoncodec.Unmarshal(rawTool, &tool); err != nil {
 			return policyError(PolicyReasonUnsupportedTool, path,
 				"the tool declaration is not a JSON object")
 		}
@@ -714,7 +715,7 @@ func checkToolArray(raw json.RawMessage, field string) error {
 				"the SIWC preview route requires every tool declaration to name its type")
 		}
 		var toolType string
-		if err := json.Unmarshal(rawType, &toolType); err != nil {
+		if err := jsoncodec.Unmarshal(rawType, &toolType); err != nil {
 			return policyError(PolicyReasonUnsupportedTool, path,
 				"the tool type is not a JSON string")
 		}
@@ -780,7 +781,7 @@ func isFrontendRoundTripExtensionKey(key string) bool {
 // before the provider is opened; neither is provider semantics, so neither is
 // reported as a degradation. Every other key is protocol-facing metadata with
 // no public carrier on this route.
-func protocolExtensionKeys(extensions map[string]json.RawMessage) []string {
+func protocolExtensionKeys(extensions map[string]jsoncodec.RawMessage) []string {
 	if len(extensions) == 0 {
 		return nil
 	}

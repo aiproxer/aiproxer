@@ -2,6 +2,7 @@ package codex
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -435,5 +436,131 @@ func TestNativeCheckpointStore_ConcurrentReserveAndCloseCommit(t *testing.T) {
 	}
 	if got, ok := store.Get(key); ok {
 		t.Fatalf("closed store retained checkpoint: %+v", got)
+	}
+}
+
+func TestNativeCheckpointStore_HistoryMemoIsScopedBoundedAndWithdrawn(t *testing.T) {
+	clock := &checkpointTestClock{now: time.Now()}
+	store := newTestCheckpointStore(clock, time.Minute, 2, 512)
+	key := testCheckpointKey("history")
+	history, err := buildNativeHistoryFromItems([]inputItem{textMessageItem{Type: "message", Role: "user", Content: "safe"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.rememberHistory(key, history)
+	if got := store.previousHistory(key); len(got) != 1 || got[0].fingerprint != history.Fingerprints[0] {
+		t.Fatal("matching history was not retained")
+	}
+	other := key
+	other.SessionID = "different-session"
+	if got := store.previousHistory(other); len(got) != 0 {
+		t.Fatal("history crossed session authority")
+	}
+	other = key
+	other.AccountID = "different-account"
+	if got := store.previousHistory(other); len(got) != 0 {
+		t.Fatal("history crossed account authority")
+	}
+	clock.Advance(time.Minute)
+	if got := store.previousHistory(key); len(got) != 0 {
+		t.Fatal("expired history reused")
+	}
+	store.rememberHistory(key, history)
+	store.rememberHistory(other, history)
+	store.Invalidate(key)
+	if got := store.previousHistory(key); len(got) != 0 {
+		t.Fatal("invalidated history reused")
+	}
+	if got := store.previousHistory(other); len(got) != 1 {
+		t.Fatal("invalidating one key withdrew another key's history")
+	}
+	oversized, err := buildNativeHistoryFromItems([]inputItem{textMessageItem{Type: "message", Role: "user", Content: strings.Repeat("x", 512)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.rememberHistory(key, oversized)
+	if got := store.previousHistory(key); len(got) != 0 {
+		t.Fatal("oversized history retained")
+	}
+	store.rememberHistory(key, history)
+	store.Close()
+	store.rememberHistory(key, history)
+	if got := store.previousHistory(key); len(got) != 0 {
+		t.Fatal("closed store retained history")
+	}
+}
+
+func TestNativeCheckpointStore_HistoryMemoReusesLargeInterleavedHistories(t *testing.T) {
+	store := newNativeCheckpointStore(0, 0, 0)
+	defer store.Close()
+	for _, size := range []int{64 << 10, 1 << 20} {
+		t.Run(fmt.Sprint(size), func(t *testing.T) {
+			keys := []CheckpointKey{testCheckpointKey("first"), testCheckpointKey("second")}
+			for i, key := range keys {
+				items := nativeHistoryBenchmarkItems(size, string(rune('a'+i)))
+				history, err := buildNativeHistoryFromItems(items[:199])
+				if err != nil {
+					t.Fatal(err)
+				}
+				store.rememberHistory(key, history)
+			}
+			for i, key := range keys {
+				items := nativeHistoryBenchmarkItems(size, string(rune('a'+i)))
+				count := 0
+				prior := store.previousHistory(key)
+				digests, _, err := fingerprintNativeItems(items, prior, func(discriminator string, body []byte) string {
+					count++
+					return hashNativeItem(discriminator, body)
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if count != len(items)-len(prior) || size == 64<<10 && count != 1 || size == 1<<20 && (count < 1 || count > 20) {
+					t.Fatalf("session %d: hashed %d of %d items", i, count, len(items))
+				}
+				for j, item := range items {
+					want, err := fingerprintNativeItem(item)
+					if err != nil || digests[j].fingerprint != want {
+						t.Fatalf("session %d item %d: fingerprint mismatch, err=%v", i, j, err)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestNativeCheckpointStore_HistoryMemoEvictsOldestAtEntryLimit(t *testing.T) {
+	store := newNativeCheckpointStore(time.Minute, 2, 512)
+	defer store.Close()
+	history, err := buildNativeHistoryFromItems([]inputItem{textMessageItem{Type: "message", Role: "user", Content: "safe"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, second, third := testCheckpointKey("first"), testCheckpointKey("second"), testCheckpointKey("third")
+	store.rememberHistory(first, history)
+	store.rememberHistory(second, history)
+	store.rememberHistory(first, history)
+	store.rememberHistory(third, history)
+	if len(store.previousHistory(first)) != 1 || len(store.previousHistory(third)) != 1 || len(store.previousHistory(second)) != 0 {
+		t.Fatal("history memo did not retain the two most recently stored snapshots")
+	}
+}
+
+func TestNativeCheckpointStore_HistoryMemoEvictsAtAggregateByteLimit(t *testing.T) {
+	store := newNativeCheckpointStore(time.Minute, 10, 8<<20)
+	defer store.Close()
+	keys := []CheckpointKey{testCheckpointKey("first"), testCheckpointKey("second"), testCheckpointKey("third")}
+	for i, key := range keys {
+		history, err := buildNativeHistoryFromItems(nativeHistoryBenchmarkItems(6<<20, string(rune('a'+i))))
+		if err != nil {
+			t.Fatal(err)
+		}
+		store.rememberHistory(key, history)
+		if len(store.previousHistory(key)) != 200 {
+			t.Fatalf("session %d did not fit the per-entry limit", i)
+		}
+	}
+	if len(store.previousHistory(keys[0])) != 0 || len(store.previousHistory(keys[1])) != 200 || len(store.previousHistory(keys[2])) != 200 {
+		t.Fatal("history memo did not evict to its 16 MiB aggregate digest budget")
 	}
 }

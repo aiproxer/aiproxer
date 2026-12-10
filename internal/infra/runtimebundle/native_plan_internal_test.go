@@ -23,13 +23,19 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/runtime"
 	"github.com/aiproxer/aiproxer/internal/infra/httpclient"
 	"github.com/aiproxer/aiproxer/internal/infra/runtimehost"
+	"github.com/aiproxer/aiproxer/internal/plugins/features/reftoolpolicy"
 	"github.com/aiproxer/aiproxer/internal/testkit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
 	aipfeature "github.com/aiproxer/aiproxer/pkg/aipsdk/feature"
 	sdkhooks "github.com/aiproxer/aiproxer/pkg/aipsdk/hooks"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/modelinventory"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/prerequest"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/request"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/scope"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/secretguard"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/toolcatalog"
 )
 
 func TestPlanNativeCandidate_DirectPrimaryBindsGenerationModelWithoutUpstream(t *testing.T) {
@@ -244,13 +250,13 @@ func TestPlanNativeCandidate_RefusesMismatchedProtocolWithoutResolvingCaps(t *te
 		return be.Caps
 	}
 	bundle.execution.executor.Backends["be"] = be
-	if _, err := bundle.planNativeCandidate(t.Context(), NativePlanRequest{Endpoint: "/v1/chat/completions", Selector: "friendly", Protocol: "anthropic"}); !errors.Is(err, errNativeProtocolMismatch) {
+	if _, err := bundle.planNativeCandidate(t.Context(), NativePlanRequest{Endpoint: "/v1/chat/completions", Selector: "friendly", Protocol: "anthropic"}); !errors.Is(err, ErrNativeProtocolMismatch) {
 		t.Fatalf("unexpected mismatched protocol decision: %v", err)
 	}
 	for _, endpoint := range []string{"", "/v1/responses"} {
 		in := NativePlanRequest{Selector: "friendly", Protocol: "openai", Endpoint: endpoint}
 		plan, err := bundle.planNativeCandidate(t.Context(), in)
-		if !errors.Is(err, errNativeProtocolMismatch) || plan.BackendID != "" {
+		if !errors.Is(err, ErrNativeProtocolMismatch) || plan.BackendID != "" {
 			t.Errorf("endpoint %q: plan backend=%q, err=%v", endpoint, plan.BackendID, err)
 		}
 	}
@@ -332,6 +338,161 @@ func TestPlanNativeCandidate_UsesCurrentAdmissionAuthorityForMandatoryPolicy(t *
 		t.Fatalf("strict admission error = %v, want errNativeCandidateAdmission", err)
 	}
 	assertNativePlannerNoUpstream(t, opens, upstreamRequests)
+}
+
+type nativeBatchProbe struct {
+	request.AttemptTransform
+	key                          policydecision.BindingKey
+	begins, checks, observations int
+	records                      []policydecision.Record
+}
+
+func (p *nativeBatchProbe) OnPolicyDecision(_ context.Context, record policydecision.Record) error {
+	p.records = append(p.records, record)
+	return nil
+}
+
+func (*nativeBatchProbe) ID() string                                   { return "native-proof-fixture" }
+func (*nativeBatchProbe) Order() int                                   { return 0 }
+func (*nativeBatchProbe) FailureMode() sdkhooks.FailureMode            { return sdkhooks.FailClosed }
+func (p *nativeBatchProbe) NativeBatchKey() *policydecision.BindingKey { return &p.key }
+func (p *nativeBatchProbe) BeginNativeBatch() func(policydecision.TurnFacts) (bool, func(context.Context)) {
+	p.begins++
+	return func(f policydecision.TurnFacts) (bool, func(context.Context)) {
+		p.checks++
+		return f.Scope.TenantID.String() == "fixture" && f.SessionKnown && f.LogicalRoute == "friendly", func(ctx context.Context) {
+			p.observations++
+			const stage = aipfeature.StageIDPreRequest
+			extensions.PublishPolicyDecision(ctx, policydecision.Record{Stage: stage, Provider: policydecision.ProviderRef{ID: p.ID(), Stage: stage}, Outcome: policydecision.OutcomeSkip, Effect: policydecision.EffectNone, ReasonCode: "fixture"})
+		}
+	}
+}
+
+func TestPlanNativeCandidate_AdmitsBatchWithNeutralCatalog(t *testing.T) {
+	t.Parallel()
+	bundle, opens, requests := nativePlannerFixture(t)
+	cs := aipfeature.NewContributionSet()
+	filter := reftoolpolicy.NewToolCatalogFilter(reftoolpolicy.Config{})
+	if err := aipfeature.Contribute(cs, aipfeature.PlaneToolCatalogFilters, filter.ID(), []toolcatalog.Filter{filter}); err != nil {
+		t.Fatal(err)
+	}
+	bundle.execution.executor.RuntimeSnapshot = extensions.NewRequestRuntimeSnapshot(nil, extensions.SnapshotOptions{FeaturePlanes: cs.Freeze()})
+	ctx := scope.WithScope(t.Context(), scope.PrincipalScopeView{TenantID: scope.Known("fixture")})
+	input := NativePlanRequest{Endpoint: "/v1/chat/completions", Protocol: "openai", Selector: "friendly"}
+	_, nonBatch := bundle.planNativeCandidate(ctx, input)
+	_, batch := bundle.planNativeCandidate(extensions.WithNativeBatchPlanning(ctx), input)
+	assertNativePlannerNoUpstream(t, opens, requests)
+	if nonBatch != nil || batch != nil {
+		t.Fatalf("previously eligible text-only item, Shield absent, standard neutral catalog: non-Batch error=%v, Batch error=%v", nonBatch, batch)
+	}
+}
+
+type nativeUnprovenPreRequest struct{ prerequest.Handler }
+
+func (nativeUnprovenPreRequest) ID() string                        { return "unproven-pre-request" }
+func (nativeUnprovenPreRequest) Order() int                        { return 0 }
+func (nativeUnprovenPreRequest) FailureMode() sdkhooks.FailureMode { return sdkhooks.FailClosed }
+
+func TestPlanNativeCandidate_RefusesUnprovenRequestPlanesInBatch(t *testing.T) {
+	t.Parallel()
+	for _, plane := range []string{"pre-request", "attempt"} {
+		t.Run(plane, func(t *testing.T) {
+			bundle, opens, requests := nativePlannerFixture(t)
+			cs := aipfeature.NewContributionSet()
+			var err error
+			if plane == "pre-request" {
+				err = aipfeature.Contribute(cs, aipfeature.PlanePreRequestHandlers, plane, []prerequest.Handler{nativeUnprovenPreRequest{}})
+			} else {
+				transform := struct{ request.AttemptTransform }{&nativeBatchProbe{}}
+				err = aipfeature.Contribute(cs, aipfeature.PlaneAttemptTransforms, plane, []request.AttemptTransform{transform})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			bundle.execution.executor.RuntimeSnapshot = extensions.NewRequestRuntimeSnapshot(nil, extensions.SnapshotOptions{FeaturePlanes: cs.Freeze()})
+			ctx := scope.WithScope(t.Context(), scope.PrincipalScopeView{TenantID: scope.Known("fixture")})
+			input := NativePlanRequest{Endpoint: "/v1/chat/completions", Protocol: "openai", Selector: "friendly"}
+			plan, err := bundle.planNativeCandidate(extensions.WithNativeBatchPlanning(ctx), input)
+			if !errors.Is(err, errNativeMandatoryPolicyUnavailable) || plan.BackendID != "" {
+				t.Errorf("unproven %s returned route %q err=%v", plane, plan.BackendID, err)
+			}
+			assertNativePlannerNoUpstream(t, opens, requests)
+		})
+	}
+}
+
+func TestNativeBatchProofIsPerItemAndBindsDurableAdmission(t *testing.T) {
+	t.Parallel()
+	bundle, opens, requests := nativePlannerFixture(t)
+	next, _, _ := nativePlannerFixture(t)
+	for _, b := range []*GenerationBundle{bundle, next} {
+		b.execution.nativeBindings = map[string]nativeBinding{"be": {ref: "binding", expires: time.Now().Add(time.Hour), requester: &httpclient.BoundRequester{}}}
+	}
+	p := &nativeBatchProbe{}
+	cs := aipfeature.NewContributionSet()
+	if err := aipfeature.Contribute(cs, aipfeature.PlaneAttemptTransforms, "probe", []request.AttemptTransform{p}); err != nil {
+		t.Fatal(err)
+	}
+	bundle.execution.executor.RuntimeSnapshot = extensions.NewRequestRuntimeSnapshot(nil, extensions.SnapshotOptions{FeaturePlanes: cs.Freeze(), PolicyObserver: p})
+	mgr := runtimehost.NewGuardedManager(4, nil, nil)
+	host := &Host{manager: mgr}
+	input := NativePlanRequest{Endpoint: "/v1/chat/completions", Protocol: "openai", Selector: "friendly"}
+	bundle.publication.handler = http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		base := scope.WithScope(r.Context(), scope.PrincipalScopeView{TenantID: scope.Known("fixture")})
+		base = routing.WithRouteOrigin(base, routing.RouteOriginOverride)
+		if _, err := host.PlanNative(base, input); !errors.Is(err, errNativeMandatoryPolicyUnavailable) {
+			t.Fatalf("interactive bypass: %v", err)
+		}
+		if _, err := host.PlanNative(extensions.WithNativeBatchPlanning(r.Context()), input); !errors.Is(err, errNativeMandatoryPolicyUnavailable) {
+			t.Fatalf("unverified scope: %v", err)
+		}
+		batch := extensions.WithNativeBatchPlanning(base)
+		if _, err := host.PlanNative(batch, input); err != nil {
+			t.Fatal(err)
+		}
+		second := input
+		second.Selector = "be:openai/gpt-a"
+		if _, err := host.PlanNative(batch, second); !errors.Is(err, errNativeMandatoryPolicyUnavailable) {
+			t.Fatalf("second item did not veto: %v", err)
+		}
+		noWrite := func() error { t.Error("durable intent written for an unproven submission"); return nil }
+		if err := host.WithNativeAdmission(batch, "be", "binding", noWrite); !errors.Is(err, ErrNativeBindingGone) {
+			t.Fatalf("denied submission eligible for intent: %v", err)
+		}
+		batch = extensions.WithNativeBatchPlanning(base)
+		for range 2 {
+			if _, err := host.PlanNative(batch, input); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if p.observations != 0 || len(p.records) != 0 {
+			t.Fatal("observation published before intent")
+		}
+		if err := host.WithNativeAdmission(batch, "be", "binding", func() error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		if p.begins != 3 || p.checks != 4 || p.observations != 1 {
+			t.Fatalf("snapshots=%d proofs=%d observations=%d", p.begins, p.checks, p.observations)
+		}
+		if len(p.records) != 1 || p.records[0].Provider.ID != p.ID() || p.records[0].ReasonCode != "fixture" {
+			t.Fatalf("native decision not published through admitted observer: %+v", p.records)
+		}
+		batch = extensions.WithNativeBatchPlanning(base)
+		if _, err := host.PlanNative(batch, input); err != nil {
+			t.Fatal(err)
+		}
+		if err := mgr.Publish(mgr.PrepareRequestPlane("next", next)); err != nil {
+			t.Fatal(err)
+		}
+		if err := host.WithNativeAdmission(batch, "be", "binding", noWrite); !errors.Is(err, ErrNativeBindingGone) {
+			t.Fatalf("generation change accepted without compatibility proof: %v", err)
+		}
+	})
+	if err := mgr.Publish(mgr.PrepareRequestPlane("initial", bundle)); err != nil {
+		t.Fatal(err)
+	}
+	runtimehost.NewGenerationDispatcher(mgr).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/v1/batches", nil))
+	assertNativePlannerNoUpstream(t, opens, requests)
 }
 
 type nativeMustNotEvaluateGuard struct{ secretguard.Guard }
@@ -441,8 +602,8 @@ func TestPlanNativeCandidate_RefusesConnectorProfileResolutionWithoutRPC(t *test
 	if after != before {
 		t.Fatalf("connector profile RPCs = %d, want unchanged %d: the planner resolved dynamic connector facts", after, before)
 	}
-	if !errors.Is(err, errNativeProtocolMismatch) {
-		t.Fatalf("error = %v, want errNativeProtocolMismatch", err)
+	if !errors.Is(err, ErrNativeProtocolMismatch) {
+		t.Fatalf("error = %v, want ErrNativeProtocolMismatch", err)
 	}
 }
 

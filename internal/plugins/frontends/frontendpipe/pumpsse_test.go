@@ -9,12 +9,17 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/stream"
+	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/frontendpipe"
+	httpcontract "github.com/aiproxer/aiproxer/internal/stdhttp/contract"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk"
+	"github.com/stretchr/testify/require"
 )
 
 // keepaliveComment is the exact SSE comment frame PumpSSE writes for a canonical
@@ -291,6 +296,72 @@ func TestPumpSSE_appliesRecoveryKeepaliveFromContext(t *testing.T) {
 	}
 	if got := es.closeCount(); got != 1 {
 		t.Fatalf("close count = %d want 1", got)
+	}
+}
+
+func TestPumpSSE_IngressAcceptanceOnlyAfterReadAheadIsConsumed(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		discard bool
+		want    int32
+	}{{"discarded", true, 0}, {"consumed", false, 1}} {
+		t.Run(tc.name, func(t *testing.T) {
+			inner := newGatedStream(
+				aipapi.Event{Kind: aipapi.EventResponseStarted},
+				aipapi.Event{Kind: aipapi.EventTextDelta, Delta: "read ahead"},
+				aipapi.Event{Kind: aipapi.EventResponseFinished},
+			)
+			var accepted, released atomic.Int32
+			var original context.Context
+			log := &orderingLog{}
+			spec := freezeKeepaliveSpec(&freezeBlockingExec{stream: inner}, &orderingAdmission{log: log}, log, true, aipsdk.FrontendKeepaliveConfig{}, 0, nil, nil)
+			wantErr := errors.New("metadata write failed")
+			var pumpErr error
+			spec.WriteStream = func(ctx context.Context, w http.ResponseWriter, _ *aipapi.Call, es aipapi.EventStream, _ struct{}) error {
+				pumpErr = frontendpipe.PumpSSE(ctx, w, es, io.ErrUnexpectedEOF, func(ev aipapi.Event) (bool, error) {
+					if ev.Kind == aipapi.EventResponseStarted {
+						select {
+						case <-inner.blocked:
+						case <-time.After(5 * time.Second):
+							t.Fatal("reader did not prefetch the positive events")
+						}
+						require.NoError(t, original.Err())
+						require.Zero(t, released.Load())
+						require.Zero(t, accepted.Load(), "prefetched but unconsumed events must not register")
+						if tc.discard {
+							return false, wantErr
+						}
+					} else {
+						require.EqualValues(t, 1, accepted.Load(), "notify once at the consumer boundary")
+					}
+					return ev.Kind == aipapi.EventResponseFinished, nil
+				})
+				return pumpErr
+			}
+			h := httpcontract.WithIngressAdmission(func(ctx context.Context, _ usagelimit.IngressAdmissionInput) (usagelimit.IngressReceipt, error) {
+				original = ctx
+				return usagelimit.IngressReceipt{
+					Accept: func(kind usagelimit.IngressAcceptance) {
+						if kind != usagelimit.IngressAcceptanceCanonical {
+							t.Errorf("unexpected acceptance kind %v", kind)
+						}
+						accepted.Add(1)
+					},
+					Release: func() { released.Add(1) },
+				}, nil
+			}, frontendpipe.WithInferenceAdmission(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				frontendpipe.ServeHTTP(&spec, w, r)
+			}), spec.Wire, nil))
+			h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/create", strings.NewReader(`{"model":"stub:body-model"}`)))
+			if tc.discard {
+				require.ErrorIs(t, pumpErr, wantErr)
+			} else {
+				require.NoError(t, pumpErr)
+			}
+			require.Equal(t, tc.want, accepted.Load())
+			require.EqualValues(t, 1, released.Load())
+			require.Equal(t, 1, inner.closeCount())
+		})
 	}
 }
 

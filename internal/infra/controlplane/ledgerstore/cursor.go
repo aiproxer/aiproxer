@@ -2,7 +2,6 @@ package ledgerstore
 
 import (
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"hash/fnv"
 	"sort"
@@ -12,6 +11,7 @@ import (
 
 	cp "github.com/aiproxer/aiproxer/pkg/aipsdk/controlplane"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/scope"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // cursorPayload is the internal, opaque-to-consumers continuation token. It
@@ -35,7 +35,7 @@ func encodeCursor(p cursorPayload) cp.Cursor {
 	if p.LastSeq == 0 && p.ShapeHash == 0 && p.Visibility == "" {
 		return cp.Cursor{}
 	}
-	b, err := json.Marshal(p)
+	b, err := jsoncodec.Marshal(p)
 	if err != nil {
 		return cp.Cursor{}
 	}
@@ -53,7 +53,7 @@ func decodeCursor(c cp.Cursor) (cursorPayload, error) {
 		return cursorPayload{}, fmt.Errorf("ledgerstore: decode cursor: %w", err)
 	}
 	var p cursorPayload
-	if err := json.Unmarshal(raw, &p); err != nil {
+	if err := jsoncodec.Unmarshal(raw, &p); err != nil {
 		return cursorPayload{}, fmt.Errorf("ledgerstore: unmarshal cursor: %w", err)
 	}
 	return p, nil

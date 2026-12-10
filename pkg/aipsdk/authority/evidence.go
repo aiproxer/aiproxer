@@ -3,6 +3,7 @@ package authority
 import (
 	"context"
 
+	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/controlplane"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
@@ -19,6 +20,17 @@ type SafeEvidence struct {
 	Attrs          map[string]string         `json:"attrs,omitempty"`
 	QuotaPolicyRef *QuotaPolicyRef           `json:"quota_policy_ref,omitempty"`
 	EvidenceRefs   []metering.ObservationRef `json:"evidence_refs,omitempty"`
+	// LimitDenial carries optional evidence for the selected denial in-process.
+	// Providers authorize disclosure; it is never part of observer JSON.
+	LimitDenial *aipapi.LimitDenialDetails `json:"-"`
+}
+
+// IsZero preserves the observer JSON omission of evidence with no legacy fields.
+// LimitDenial is in-process only, and nonnil empty maps and slices retain their
+// existing nonzero semantics.
+func (e SafeEvidence) IsZero() bool {
+	return e.Category == "" && e.Code == "" && e.Message == "" && e.RuleID == "" &&
+		e.ProviderID == "" && e.Attrs == nil && e.QuotaPolicyRef == nil && e.EvidenceRefs == nil
 }
 
 // EvidenceSink projects authority outcomes into policy-decision and control-plane

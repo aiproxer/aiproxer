@@ -1,14 +1,15 @@
 package stdhttp
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/core/securesession/domain"
+	httpcontract "github.com/aiproxer/aiproxer/internal/stdhttp/contract"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // Session-identity header names used by the A-leg cancel endpoint.
@@ -23,7 +24,7 @@ const aLegCancelPrefix = "/aip/v1/a-legs/"
 
 func mountALegCancel(mux *http.ServeMux, frontends HTTPFrontendInput) {
 	exec := frontends.Executor
-	mux.HandleFunc(aLegCancelPrefix, func(w http.ResponseWriter, r *http.Request) {
+	mux.Handle(aLegCancelPrefix, httpcontract.ControlRouteWhen(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
@@ -46,11 +47,14 @@ func mountALegCancel(mux *http.ServeMux, frontends HTTPFrontendInput) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(struct {
+		_ = jsoncodec.NewEncoder(w).Encode(struct {
 			ALegID string `json:"a_leg_id"`
 			Status string `json:"status"`
 		}{ALegID: id, Status: "cancelled"})
-	})
+	}), func(r *http.Request) bool {
+		_, ok := aLegIDFromCancelPath(r.URL.Path)
+		return r.Method == http.MethodPost && ok
+	}))
 }
 
 func aLegIDFromCancelPath(path string) (string, bool) {
@@ -82,7 +86,7 @@ func cancelErrorWire(err error) (int, string, string) {
 func writeOpenAIErrorJSON(w http.ResponseWriter, status int, message, errType string) error {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	return json.NewEncoder(w).Encode(struct {
+	return jsoncodec.NewEncoder(w).Encode(struct {
 		Error struct {
 			Message string `json:"message"`
 			Type    string `json:"type"`

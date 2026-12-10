@@ -1,9 +1,10 @@
 package product
 
 import (
-	"encoding/json"
 	"errors"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/connector-support/acp"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin"
@@ -53,7 +54,7 @@ type codebuddyError struct {
 	Data struct {
 		Category    string
 		StatusCode  int
-		QuotaExceed map[string]json.RawMessage
+		QuotaExceed map[string]jsoncodec.RawMessage
 	}
 }
 
@@ -75,7 +76,7 @@ func (*codebuddySpec) TerminalResultError(result map[string]any) error {
 	// Only closed classifications leave the connector, never provider prose.
 	raw, _ := meta["codebuddy.ai/errorMessage"].(string)
 	var detail codebuddyError
-	if strings.TrimSpace(raw) != "" && json.Unmarshal([]byte(raw), &detail) == nil {
+	if strings.TrimSpace(raw) != "" && jsoncodec.Unmarshal([]byte(raw), &detail) == nil {
 		switch {
 		case detail.Code == codeQuotaReached, detail.Code == 429, detail.Data.StatusCode == 429,
 			detail.Data.Category == "quota", len(detail.Data.QuotaExceed) != 0:

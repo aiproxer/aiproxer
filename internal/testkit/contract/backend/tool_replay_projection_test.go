@@ -34,6 +34,7 @@ func TestAnthropicToolResults_Replay(t *testing.T) {
 		]
 	}`), front.DecodeOptions{RouteSelector: "backend:fixture"})
 	require.NoError(t, err)
+	decoded.Call = legacyAnthropicCall(t, decoded.Call)
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "fixture"}}
 
 	t.Run("Chat", func(t *testing.T) {

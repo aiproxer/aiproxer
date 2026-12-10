@@ -33,11 +33,18 @@ type NativeRoute struct {
 	Pattern string
 	OwnerID string
 	MaxBody int64
+	// Match is a pure method/path predicate. It is required when Pattern is a
+	// strict subtree of a mounted frontend pattern: unmatched requests are
+	// delegated to that frontend unchanged. Nil means always.
+	Match   func(*http.Request) bool
 	Handler http.Handler
 }
 
 // ErrNativeBindingGone means the active generation cannot prove the recorded scope.
 var ErrNativeBindingGone = runtimebundle.ErrNativeBindingGone
+
+// ErrNativeProtocolMismatch means the selected backend is not certified for the requested native protocol and endpoint.
+var ErrNativeProtocolMismatch = runtimebundle.ErrNativeProtocolMismatch
 
 // NativePlanRequest carries the authoritative selector and canonical facts for
 // one native operation. It must be used with the authenticated request context.
@@ -55,9 +62,14 @@ type NativePlan struct {
 	Model         string
 	UpstreamModel string
 	Protocol      string
-	Admission     aipapi.CandidateAdmissionResult
-	EconomicRoute sdkbilling.AdmissionRouteFact
-	Unapplied     []string // optional candidate capabilities the native submission must account for
+	// CloudRegion is the backend's provider region, empty for a backend with
+	// no cloud control plane. ControlPlaneOrigin is the origin that backend's
+	// control-plane client must address; empty means the planning origin.
+	CloudRegion        string
+	ControlPlaneOrigin string
+	Admission          aipapi.CandidateAdmissionResult
+	EconomicRoute      sdkbilling.AdmissionRouteFact
+	Unapplied          []string // optional candidate capabilities the native submission must account for
 }
 
 // NativeHTTPRequest describes one operation relative to the verified API origin.
@@ -78,20 +90,65 @@ type NativeRequester interface {
 	Do(context.Context, NativeHTTPRequest) (*http.Response, error)
 }
 
+// NativeSigner signs one outbound native control-plane or storage request.
+type NativeSigner interface {
+	// SignNativeRequest applies the backend's owned cloud identity to req for
+	// the named service and region. The signer owns its credential; the caller
+	// never supplies it. An implementation that needs a payload hash either
+	// reads and restores the body itself or requires the caller to declare the
+	// hash before the transport sends the request.
+	SignNativeRequest(ctx context.Context, req *http.Request, service, region string) error
+}
+
+// NativeSignerProvider resolves the signer owned by one backend instance.
+// Implementations must not disclose key material, and must return
+// ErrNativeSignerUnavailable when the backend publishes no signer.
+type NativeSignerProvider interface {
+	NativeSigner(ctx context.Context, backendID, credentialRef string) (NativeSigner, error)
+}
+
+// nativeSignerProviderFunc adapts the public provider contract to the internal
+// one, mirroring the enrollment verifier bridge so no internal type reaches
+// the public option.
+type nativeSignerProviderFunc func(context.Context, string, string) (NativeSigner, error)
+
+func (f nativeSignerProviderFunc) NativeSigner(ctx context.Context, backendID, credentialRef string) (runtimebundle.NativeSigner, error) {
+	signer, err := f(ctx, backendID, credentialRef)
+	if err != nil {
+		return nil, err
+	}
+	if signer == nil {
+		return nil, runtimebundle.ErrNativeSignerUnavailable
+	}
+	return signer, nil
+}
+
+// ErrNativeSignerUnavailable means the resolved backend has no cloud signer.
+var ErrNativeSignerUnavailable = runtimebundle.ErrNativeSignerUnavailable
+
 type nativeHost interface {
 	PlanNative(context.Context, runtimebundle.NativePlanRequest) (runtimebundle.NativePlan, error)
 	CheckNativeBinding(context.Context, string, string) error
+	WithNativeAdmission(context.Context, string, string, func() error) error
 	DoNativeOperation(context.Context, string, string, runtimebundle.NativeHTTPRequest) (*http.Response, error)
+	// NativeSigner resolves the backend's owned signer for the verified
+	// binding, or runtimebundle.ErrNativeSignerUnavailable.
+	NativeSigner(context.Context, string, string) (runtimebundle.NativeSigner, error)
+}
+
+func (r *Runtime) nativeHost() nativeHost {
+	if r == nil {
+		return nil
+	}
+	h, _ := r.serveHost.(nativeHost)
+	return h
 }
 
 // PlanNative evaluates a native route against the already-leased generation
 // without performing provider or connector I/O.
 func (r *Runtime) PlanNative(ctx context.Context, in NativePlanRequest) (NativePlan, error) {
-	if r == nil {
-		return NativePlan{}, ErrNativeBindingGone
-	}
-	h, ok := r.serveHost.(nativeHost)
-	if !ok {
+	h := r.nativeHost()
+	if h == nil {
 		return NativePlan{}, ErrNativeBindingGone
 	}
 	plan, err := h.PlanNative(ctx, runtimebundle.NativePlanRequest(in))
@@ -106,25 +163,54 @@ func (r *Runtime) PlanNative(ctx context.Context, in NativePlanRequest) (NativeP
 		Unapplied: unapplied,
 		BackendID: plan.BackendID, CredentialRef: plan.CredentialRef,
 		Model: plan.Model, UpstreamModel: plan.UpstreamModel, Protocol: in.Protocol,
+		CloudRegion: plan.CloudRegion, ControlPlaneOrigin: plan.ControlPlaneOrigin,
 		Admission: plan.Admission, EconomicRoute: plan.EconomicRoute,
 	}, nil
+}
+
+// WithNativeAdmission checks an already-planned binding against the active
+// generation and excludes publication until the durable intent write returns.
+// NativeBindingRequirements must be configured. The callback must only write
+// the durable intent, with no upstream or billing I/O.
+func (r *Runtime) WithNativeAdmission(ctx context.Context, backendID, credentialRef string, writeIntent func() error) error {
+	h := r.nativeHost()
+	if h == nil {
+		return ErrNativeBindingGone
+	}
+	return h.WithNativeAdmission(ctx, backendID, credentialRef, writeIntent)
 }
 
 // NativeTransport resolves a verified binding without opening a connection.
 // The returned requester rechecks that binding against the active generation
 // on every operation, including after reload.
 func (r *Runtime) NativeTransport(ctx context.Context, backendID, credentialRef string) (NativeRequester, error) {
-	if r == nil {
-		return nil, ErrNativeBindingGone
-	}
-	h, ok := r.serveHost.(nativeHost)
-	if !ok {
+	h := r.nativeHost()
+	if h == nil {
 		return nil, ErrNativeBindingGone
 	}
 	if err := h.CheckNativeBinding(ctx, backendID, credentialRef); err != nil {
 		return nil, err
 	}
 	return boundNativeRequester{host: h, backendID: backendID, ref: credentialRef}, nil
+}
+
+// NativeSigner resolves the signer that backend publishes for its verified
+// binding. A backend with no cloud identity returns ErrNativeSignerUnavailable,
+// so a caller that needs signing fails closed instead of sending unsigned.
+// Each signing operation rechecks the active binding, including after reload.
+func (r *Runtime) NativeSigner(ctx context.Context, backendID, credentialRef string) (NativeSigner, error) {
+	h := r.nativeHost()
+	if h == nil {
+		return nil, ErrNativeBindingGone
+	}
+	signer, err := h.NativeSigner(ctx, backendID, credentialRef)
+	if err != nil {
+		return nil, err
+	}
+	if signer == nil {
+		return nil, ErrNativeSignerUnavailable
+	}
+	return signer, nil
 }
 
 type boundNativeRequester struct {
@@ -140,6 +226,10 @@ func (r boundNativeRequester) Do(ctx context.Context, in NativeHTTPRequest) (*ht
 // Implementations must not retain, modify, or disclose the candidate secrets.
 type NativeEnrollmentVerifier func(settings yaml.Node, backendID, protocol string, candidates []string, now time.Time) (NativeEnrollment, error)
 
+// NativeBindingRequirements checks candidate bindings for the duration of this call.
+// An empty reference checks backend availability. Durable work must supply its exact reference.
+type NativeBindingRequirements func(context.Context, func(backendID, credentialRef string) bool) error
+
 // NativeEnrollment selects a verified credential by candidate index. Only
 // Reference is durable; it must change when the upstream scope changes.
 type NativeEnrollment struct {
@@ -151,42 +241,42 @@ type NativeEnrollment struct {
 	ScopeHeaders []string
 }
 
-// normalizeNativeRoutes snapshots the public contribution into the internal
-// contract, validating malformed handlers and patterns before host build.
-// Claim conflicts with frontend routes are checked later in stdhttp, still
-// before the first mux mutation.
-func normalizeNativeRoutes(routes []NativeRoute, allow bool) ([]httpcontract.NativeRoute, error) {
-	if len(routes) == 0 {
-		return nil, nil
-	}
-	if !allow {
-		return nil, fmt.Errorf("aipruntime: Options.NativeRoutes requires AIProxer Enterprise (capability %q)", config.CapabilityNativeBatch)
-	}
-	out := make([]httpcontract.NativeRoute, len(routes))
-	for i, route := range routes {
-		out[i] = httpcontract.NativeRoute{
-			Method: route.Method, Pattern: route.Pattern, OwnerID: route.OwnerID,
-			MaxBody: route.MaxBody, Handler: route.Handler,
+// attachNativeRoutes admits and snapshots the public contribution before host construction.
+func attachNativeRoutes(prod *runtimebundle.ProductionOptions, opts Options, caps config.CapabilitySet) error {
+	if !caps.Has(config.CapabilityNativeBatch) {
+		switch {
+		case opts.NativeEnrollment != nil:
+			return fmt.Errorf("aipruntime: Options.NativeEnrollment requires AIProxer Enterprise (capability %q)", config.CapabilityNativeBatch)
+		case opts.NativeBindingRequirements != nil:
+			return fmt.Errorf("aipruntime: Options.NativeBindingRequirements requires AIProxer Enterprise (capability %q)", config.CapabilityNativeBatch)
+		case len(opts.NativeRoutes) != 0 || len(opts.NativeAuthProviders) != 0:
+			return fmt.Errorf("aipruntime: Options.NativeRoutes or NativeAuthProviders requires AIProxer Enterprise (capability %q)", config.CapabilityNativeBatch)
+		case len(opts.NativeSignerProviders) != 0:
+			return fmt.Errorf("aipruntime: Options.NativeSignerProviders requires AIProxer Enterprise (capability %q)", config.CapabilityNativeBatch)
 		}
 	}
-	if _, err := httpcontract.ValidateNativeRoutes(out); err != nil {
-		return nil, fmt.Errorf("aipruntime: %w", err)
+	prod.NativeAuthProviders = append(opts.NativeAuthProviders[:0:0], opts.NativeAuthProviders...)
+	if len(opts.NativeSignerProviders) != 0 {
+		providers := make([]runtimebundle.NativeSignerProvider, 0, len(opts.NativeSignerProviders))
+		for _, provider := range opts.NativeSignerProviders {
+			if provider != nil {
+				providers = append(providers, nativeSignerProviderFunc(provider.NativeSigner))
+			}
+		}
+		prod.NativeSignerProviders = providers
 	}
-	return out, nil
-}
-
-// attachNativeRoutes admits and snapshots the public contribution before host
-// construction; the mounted routes stay owned by the production options.
-func attachNativeRoutes(prod *runtimebundle.ProductionOptions, routes []NativeRoute, verify NativeEnrollmentVerifier, caps config.CapabilitySet) error {
-	if verify != nil && !caps.Has(config.CapabilityNativeBatch) {
-		return fmt.Errorf("aipruntime: Options.NativeEnrollment requires AIProxer Enterprise (capability %q)", config.CapabilityNativeBatch)
+	if len(opts.NativeRoutes) != 0 {
+		mounted := make([]httpcontract.NativeRoute, len(opts.NativeRoutes))
+		for i, route := range opts.NativeRoutes {
+			mounted[i] = httpcontract.NativeRoute(route)
+		}
+		if _, err := httpcontract.ValidateNativeRoutes(mounted); err != nil {
+			return fmt.Errorf("aipruntime: %w", err)
+		}
+		prod.NativeRoutes = mounted
 	}
-	mounted, err := normalizeNativeRoutes(routes, caps.Has(config.CapabilityNativeBatch))
-	if err != nil {
-		return err
-	}
-	prod.NativeRoutes = mounted
-	if verify != nil {
+	prod.NativeBindingRequirements = runtimebundle.NativeBindingRequirements(opts.NativeBindingRequirements)
+	if verify := opts.NativeEnrollment; verify != nil {
 		prod.NativeEnrollment = func(settings yaml.Node, backendID, protocol string, candidates []string, now time.Time) (runtimebundle.NativeEnrollment, error) {
 			value, err := verify(settings, backendID, protocol, candidates, now)
 			return runtimebundle.NativeEnrollment(value), err

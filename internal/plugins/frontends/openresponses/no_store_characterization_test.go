@@ -11,7 +11,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/aiproxer/aiproxer/internal/plugins/frontends/frontendpipe"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/openresponses"
 	aipcont "github.com/aiproxer/aiproxer/pkg/aipsdk/continuation"
 )
@@ -74,19 +73,6 @@ func (s *failingContinuationStore) Delete(_ context.Context, _ aipcont.Scope, _ 
 }
 
 var _ aipcont.Store = (*failingContinuationStore)(nil)
-
-// dummyProfile is a stub profile for testing HandlerConfig.Profile wiring (Task 17.1).
-type dummyProfile struct {
-	id string
-}
-
-func (p *dummyProfile) ProfileID() string { return p.id }
-
-func (p *dummyProfile) CompileProof(_ context.Context, _ frontendpipe.ProofInput) (frontendpipe.ProofOutput, error) {
-	return frontendpipe.ProofOutput{}, errors.New("dummyProfile: not implemented")
-}
-
-var _ frontendpipe.FrontendProfile = (*dummyProfile)(nil)
 
 // Requirement 17.4: Initial subset requires explicit store:false, no previous_response_id.
 // Missing store stays canonical because decode defaults true.
@@ -177,62 +163,6 @@ func TestOpenResponses_IsEligibleNoStoreCreate(t *testing.T) {
 		t.Parallel()
 		if openresponses.IsEligibleNoStoreCreate(nil) {
 			t.Fatal("IsEligibleNoStoreCreate(nil) must return false")
-		}
-	})
-}
-
-// Requirement 17.1, 18.4: HandlerConfig exposes Profile and LargePayload, and Handler.Spec() exposes pipe.
-func TestOpenResponses_ProfileSeamConfiguration(t *testing.T) {
-	t.Parallel()
-
-	t.Run("spec exposes configured profile and large payload", func(t *testing.T) {
-		t.Parallel()
-		dummy := &dummyProfile{id: "test_openresponses_v1"}
-		lpCfg := frontendpipe.LargePayloadConfig{
-			Enabled:          true,
-			ThresholdBytes:   64 * 1024,
-			MemorySpoolBytes: 128 * 1024,
-		}
-		exec := &orderingOpenResponsesExec{}
-		h := openresponses.NewHandler(openresponses.HandlerConfig{
-			AllowUnauthenticated: true,
-			Executor:             exec,
-			Profile:              dummy,
-			LargePayload:         lpCfg,
-		})
-
-		spec := h.Spec()
-		if spec == nil {
-			t.Fatal("Handler.Spec() must return non-nil spec")
-		}
-		if spec.Profile != dummy {
-			t.Fatalf("spec.Profile = %v, want %v", spec.Profile, dummy)
-		}
-		if spec.LargePayload != lpCfg {
-			t.Fatalf("spec.Config.LargePayload = %+v, want %+v", spec.LargePayload, lpCfg)
-		}
-		if spec.ResolvePreAdmissionRoute != nil || spec.ResolveBodyRoute != nil {
-			t.Fatal("Handler must NOT configure custom route hooks")
-		}
-	})
-
-	t.Run("default handler has nil profile and disabled large payload", func(t *testing.T) {
-		t.Parallel()
-		exec := &orderingOpenResponsesExec{}
-		h := openresponses.NewHandler(openresponses.HandlerConfig{
-			AllowUnauthenticated: true,
-			Executor:             exec,
-		})
-
-		spec := h.Spec()
-		if spec == nil {
-			t.Fatal("Handler.Spec() must return non-nil spec")
-		}
-		if spec.Profile != nil {
-			t.Fatalf("default spec.Profile = %v, want nil", spec.Profile)
-		}
-		if spec.LargePayload.Enabled {
-			t.Fatal("default spec.Config.LargePayload.Enabled must be false")
 		}
 	})
 }
@@ -377,22 +307,14 @@ func TestOpenResponses_AfterDecodeSideEffectsAndErrors(t *testing.T) {
 
 // Requirement 1.6, 17.7: Outer auth + JSON content-type ordering is preserved
 // regardless of whether Profile/LargePayload is enabled on HandlerConfig.
-func TestOpenResponses_OuterAuthAndMediaOrderingWithLargePayloadConfig(t *testing.T) {
+func TestOpenResponses_OuterAuthAndMediaOrdering(t *testing.T) {
 	t.Parallel()
 
 	newConfiguredHandler := func(auth openresponses.Authorizer, exec *orderingOpenResponsesExec) *openresponses.Handler {
-		dummy := &dummyProfile{id: "test_openresponses_v1"}
-		lpCfg := frontendpipe.LargePayloadConfig{
-			Enabled:          true,
-			ThresholdBytes:   64 * 1024,
-			MemorySpoolBytes: 128 * 1024,
-		}
 		return openresponses.NewHandler(openresponses.HandlerConfig{
 			AllowUnauthenticated: true,
 			Authorizer:           auth,
 			Executor:             exec,
-			Profile:              dummy,
-			LargePayload:         lpCfg,
 		})
 	}
 

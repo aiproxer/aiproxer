@@ -3,12 +3,13 @@
 package continuation
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,7 +17,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	aipcont "github.com/aiproxer/aiproxer/pkg/aipsdk/continuation"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 type fileKey struct {
@@ -92,9 +95,11 @@ func NewFileStore(path string, limits aipcont.StorageLimits) (*FileStore, error)
 	if err != nil {
 		return nil, fmt.Errorf("%w: read: %w", aipcont.ErrStorageFailure, err)
 	}
-	if err := json.Unmarshal(data, &s.state); err != nil {
-		return nil, fmt.Errorf("%w: decode: %w", aipcont.ErrStorageFailure, err)
+	state, err := decodeState(data)
+	if err != nil {
+		return nil, err
 	}
+	s.state = state
 	normalizeReservations(s.state.Reserved, s.now())
 	if err := os.Chmod(path, 0o600); err != nil {
 		return nil, fmt.Errorf("%w: permissions: %w", aipcont.ErrStorageFailure, err)
@@ -215,6 +220,9 @@ func (s *FileStore) PutTerminal(ctx context.Context, record aipcont.Continuation
 	if !record.Scope.Equal(reservation.Record.Scope) {
 		return aipcont.ErrPreviousResponseNotFound
 	}
+	if err := record.ValidateArgumentText(); err != nil {
+		return err
+	}
 	stored := aipcont.CloneRecord(record)
 	stored.Policy = reservation.Record.Policy
 	if len(stored.NativeRefs) > 0 {
@@ -323,7 +331,12 @@ func (s *FileStore) persistLocked(ctx context.Context, state fileState) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	data, err := json.Marshal(state)
+	for _, entry := range state.Records {
+		if err := entry.Record.ValidateArgumentText(); err != nil {
+			return err
+		}
+	}
+	data, err := jsoncodec.Marshal(state)
 	if err != nil {
 		return fmt.Errorf("%w: encode: %w", aipcont.ErrStorageFailure, err)
 	}
@@ -371,9 +384,9 @@ func (s *FileStore) reloadLocked() error {
 	if err != nil {
 		return fmt.Errorf("%w: read: %w", aipcont.ErrStorageFailure, err)
 	}
-	var state fileState
-	if err := json.Unmarshal(data, &state); err != nil {
-		return fmt.Errorf("%w: decode: %w", aipcont.ErrStorageFailure, err)
+	state, err := decodeState(data)
+	if err != nil {
+		return err
 	}
 	normalizeReservations(state.Reserved, s.now())
 	if err := validateState(state, s.limits); err != nil {
@@ -381,6 +394,71 @@ func (s *FileStore) reloadLocked() error {
 	}
 	s.state = state
 	return nil
+}
+
+func decodeState(data []byte) (fileState, error) {
+	var state *fileState
+	decoder := jsoncodec.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&state); err != nil {
+		if errors.Is(err, io.ErrUnexpectedEOF) {
+			// Preserve the existing Unmarshal syntax-error cause contract.
+			err = jsoncodec.Unmarshal(data, &state)
+		}
+		return fileState{}, fmt.Errorf("%w: decode: %w", aipcont.ErrStorageFailure, err)
+	}
+	if state == nil {
+		return fileState{}, fmt.Errorf("%w: null state", aipcont.ErrStorageFailure)
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		return fileState{}, fmt.Errorf("%w: trailing data", aipcont.ErrStorageFailure)
+	}
+	if err := validatePayloadFields(data); err != nil {
+		return fileState{}, fmt.Errorf("%w: decode payload: %w", aipcont.ErrStorageFailure, err)
+	}
+	return *state, nil
+}
+
+func validatePayloadFields(data []byte) error {
+	// Method-free shadows keep strictness inside FileStore; canonical custom
+	// unmarshalers intentionally accept unknown ingress fields and blob guards.
+	type contentFields aipapi.ContentPart
+	type contentPart struct {
+		contentFields
+		TextBlob    jsoncodec.RawMessage `json:"-blob-text"`
+		RefusalBlob jsoncodec.RawMessage `json:"-blob-refusal"`
+		FileBlob    jsoncodec.RawMessage `json:"-blob-file_data"`
+	}
+	type resultFields aipapi.ToolResultItem
+	type toolResult struct {
+		resultFields
+		Parts      []contentPart        `json:"parts"`
+		OutputBlob jsoncodec.RawMessage `json:"-blob-output"`
+		CustomBlob jsoncodec.RawMessage `json:"-blob-custom_output"`
+	}
+	type itemFields aipapi.Item
+	type item struct {
+		itemFields
+		Content    []contentPart `json:"content"`
+		ToolResult *toolResult   `json:"tool_result"`
+	}
+	type recordFields aipcont.ContinuationRecord
+	type record struct {
+		recordFields
+		InputItems  []item
+		OutputItems []item
+	}
+	type entry struct {
+		fileEntry
+		Record record `json:"record"`
+	}
+	var state struct {
+		Records  []entry `json:"records"`
+		Reserved []entry `json:"reserved"`
+	}
+	decoder := jsoncodec.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	return decoder.Decode(&state)
 }
 
 func newID(ctx context.Context) (aipcont.ResponseID, error) {
@@ -459,14 +537,14 @@ func currentBytes(entries []fileEntry) int64 {
 }
 
 func cloneState(in fileState) fileState {
-	data, err := json.Marshal(in)
+	data, err := jsoncodec.Marshal(in)
 	if err != nil {
 		// Unreachable: fileState is fully JSON-serializable.
 		return in
 	}
 	var out fileState
-	if err := json.Unmarshal(data, &out); err != nil {
-		// Unreachable: data was produced by json.Marshal(in) above.
+	if err := jsoncodec.Unmarshal(data, &out); err != nil {
+		// Unreachable: data was produced by the encoder above.
 		return in
 	}
 	return out

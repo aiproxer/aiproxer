@@ -1,9 +1,10 @@
 package backendplugin
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -30,7 +31,6 @@ func applyInvocationWireToCall(call *aipapi.Call, inv Invocation) error {
 	}
 	call.Items = items
 	call.Messages = nil
-	call.Instructions = nil
 	return nil
 }
 
@@ -64,11 +64,10 @@ func itemFromInvocationDTO(item InvocationItem, field string) (aipapi.Item, erro
 		out.Content = append(out.Content, part)
 	}
 	if item.ToolCall != nil {
-		args := item.ToolCall.Arguments.Bytes()
 		out.ToolCall = &aipapi.ToolCallItem{
 			CallID:    item.ToolCall.CallID,
 			Name:      item.ToolCall.Name,
-			Arguments: append(json.RawMessage(nil), args...),
+			Arguments: item.ToolCall.Arguments,
 		}
 	}
 	if item.ToolResult != nil {
@@ -104,7 +103,7 @@ func itemFromInvocationDTO(item InvocationItem, field string) (aipapi.Item, erro
 			Dialect:          item.Compaction.Dialect,
 			Implementor:      item.Compaction.Implementor,
 			EncryptedContent: item.Compaction.EncryptedContent,
-			Opaque:           append(json.RawMessage(nil), item.Compaction.Opaque.Bytes()...),
+			Opaque:           append(jsoncodec.RawMessage(nil), item.Compaction.Opaque.Bytes()...),
 		}
 	}
 	if item.Extension != nil {
@@ -113,7 +112,7 @@ func itemFromInvocationDTO(item InvocationItem, field string) (aipapi.Item, erro
 			Type:        item.Extension.Type,
 			Implementor: item.Extension.Implementor,
 			Direction:   item.Extension.Direction,
-			Data:        append(json.RawMessage(nil), item.Extension.Opaque.Bytes()...),
+			Data:        append(jsoncodec.RawMessage(nil), item.Extension.Opaque.Bytes()...),
 		}
 	}
 	return out, nil
@@ -199,7 +198,7 @@ func contentPartFromInvocationDTO(cp InvocationContentPart, field string) (aipap
 		}
 		ann := &aipapi.AnnotationPart{Type: *cp.AnnotationType}
 		if cp.AnnotationData.State() == RawJSONValue {
-			ann.Data = append(json.RawMessage(nil), cp.AnnotationData.Bytes()...)
+			ann.Data = append(jsoncodec.RawMessage(nil), cp.AnnotationData.Bytes()...)
 		}
 		out.Annotation = ann
 	case PartKindExtension:
@@ -214,7 +213,7 @@ func contentPartFromInvocationDTO(cp InvocationContentPart, field string) (aipap
 			ext.Implementor = *cp.ExtensionImplementor
 		}
 		if cp.ExtensionData.State() == RawJSONValue {
-			ext.Data = append(json.RawMessage(nil), cp.ExtensionData.Bytes()...)
+			ext.Data = append(jsoncodec.RawMessage(nil), cp.ExtensionData.Bytes()...)
 		}
 		out.Extension = ext
 	default:

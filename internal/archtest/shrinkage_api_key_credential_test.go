@@ -18,12 +18,13 @@ func TestShrinkage_APIKeyCredentialBaselinesArePinnedAndDisjoint(t *testing.T) {
 	if APIKeyCredentialCompositionOverlayMax > 75 {
 		t.Fatal("api-key credential composition cap exceeds recorded ceiling 75")
 	}
-	want := []apiKeyCredentialGrowthFile{
+	want := []growthFile{
 		{"internal/infra/runtimebundle/build_context.go", 34},
 		{"internal/infra/runtimebundle/build_model.go", 278},
 		{"internal/infra/runtimebundle/candidate_compile.go", 288},
 	}
-	if len(apiKeyCredentialGrowthFiles) > len(want) {
+	spec := growthSpec(t, "API-key credential composition")
+	if len(spec.files) > len(want) {
 		t.Fatal("api-key credential composition allowlist exceeds recorded ceiling")
 	}
 	root := repoRoot(t)
@@ -31,19 +32,9 @@ func TestShrinkage_APIKeyCredentialBaselinesArePinnedAndDisjoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	claimed := make(map[string]string)
-	for _, o := range append([]OverlayMeasurement{m.Connector, m.Growth, m.SourceOwnership}, m.PathOverlays...) {
-		for _, path := range o.Files {
-			claimed[path] = o.Name
-		}
-	}
-	// Check the entire economics allowlist too, including currently missing or
-	// reduced files; exclusions in the measurement must not hide an overlap.
-	for _, f := range usageEconomicsGrowthFiles {
-		claimed[f.path] = "Usage economics allowlist"
-	}
+	claimed := claimedFilesExcept(m, "API-key credential composition")
 	seen := make(map[string]bool)
-	for i, f := range apiKeyCredentialGrowthFiles {
+	for i, f := range spec.files {
 		if f.path != want[i].path || seen[f.path] {
 			t.Fatalf("allowlist entry drift/duplicate: %+v", f)
 		}
@@ -68,7 +59,7 @@ func TestShrinkage_APIKeyCredentialBaselinesArePinnedAndDisjoint(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, f := range apiKeyCredentialGrowthFiles {
+		for _, f := range spec.files {
 			src, err := baseline.ReadFile(f.path)
 			if err != nil {
 				t.Fatal(err)
@@ -86,15 +77,16 @@ func TestShrinkage_APIKeyCredentialBaselinesArePinnedAndDisjoint(t *testing.T) {
 			}
 		}
 	})
-	if m.APIKeyCredential.Name != "API-key credential composition" || m.APIKeyCredential.Max != 75 {
-		t.Fatalf("credential overlay identity drift: %+v", m.APIKeyCredential)
+	measured := overlayByName(t, m, "API-key credential composition")
+	if measured.Name != "API-key credential composition" || measured.Max != 75 {
+		t.Fatalf("credential overlay identity drift: %+v", measured)
 	}
 	// Only build_context.go remains above its pinned baseline. Removing the
 	// catalog cleanup handoff took build_model.go below its baseline as well.
-	if m.APIKeyCredential.Lines != 5 {
-		t.Fatalf("credential overlay lines = %d, want 5 (growth in build_context.go only)", m.APIKeyCredential.Lines)
+	if measured.Lines != 5 {
+		t.Fatalf("credential overlay lines = %d, want 5 (growth in build_context.go only)", measured.Lines)
 	}
-	t.Logf("api-key credential actual=%d cap=%d; raw=%+d convergence=%+d required=%+d", m.APIKeyCredential.Lines, m.APIKeyCredential.Max, m.Delta, m.ConvergenceDelta, m.RequiredMax)
+	t.Logf("api-key credential actual=%d cap=%d; raw=%+d convergence=%+d required=%+d", measured.Lines, measured.Max, m.Delta, m.ConvergenceDelta, m.RequiredMax)
 }
 
 // TestShrinkage_APIKeyCredentialGrowthBoundaries proves the allowance credits
@@ -103,7 +95,8 @@ func TestShrinkage_APIKeyCredentialBaselinesArePinnedAndDisjoint(t *testing.T) {
 // skipped, and growth beyond the cap fails both the overlay and the gate.
 func TestShrinkage_APIKeyCredentialGrowthBoundaries(t *testing.T) {
 	t.Parallel()
-	f := apiKeyCredentialGrowthFiles[0]
+	spec := growthSpec(t, "API-key credential composition")
+	f := spec.files[0]
 	for _, tc := range []struct {
 		name    string
 		growth  int
@@ -146,7 +139,7 @@ func TestShrinkage_APIKeyCredentialGrowthBoundaries(t *testing.T) {
 			if tc.claimed {
 				claimed[f.path] = struct{}{}
 			}
-			m, err := measureAPIKeyCredentialCompositionOverlay(root, claimed)
+			m, err := measureGrowthOverlay(root, claimed, spec)
 			if err != nil {
 				t.Fatal(err)
 			}

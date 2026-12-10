@@ -334,8 +334,11 @@ func TestLaunchPermit_StalePermitCommitDoesNotRemoveSuccessor(t *testing.T) {
 	}
 
 	handle1 := &recordingBLeg{}
-	if _, err := permit1.Commit(handle1); err != nil {
-		t.Fatal(err)
+	if result, err := permit1.Commit(handle1); !result.Canceled || !errors.Is(err, leglifecycle.ErrBLegInactive) {
+		t.Fatalf("superseded commit = %+v, %v", result, err)
+	}
+	if len(handle1.calls()) != 0 {
+		t.Fatal("late handle was disposed by the wrong owner")
 	}
 
 	select {

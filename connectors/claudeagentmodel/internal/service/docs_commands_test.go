@@ -9,7 +9,35 @@ import (
 	"testing"
 )
 
-var shellFence = regexp.MustCompile("(?s)```(?:sh|bash)\\n(.*?)```")
+var shellFence = regexp.MustCompile("(?s)```(?:sh|bash)\\r?\\n(.*?)```")
+
+// shellBlocks extracts published shell blocks. A Windows checkout may store
+// the Markdown with CRLF line endings; normalizing them keeps the fence
+// recognition and the shell syntax check about the authored commands, not
+// the checkout's line-ending conversion.
+func shellBlocks(body string) []string {
+	matches := shellFence.FindAllStringSubmatch(body, -1)
+	blocks := make([]string, 0, len(matches))
+	for _, match := range matches {
+		blocks = append(blocks, strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(match[1]))
+	}
+	return blocks
+}
+
+func TestCertificationDocs_ShellBlocksTolerateCRLF(t *testing.T) {
+	t.Parallel()
+	body := "```sh\r\necho one \\\r\n  two\r\n```\r\n\r\n```bash\r\necho ok\r\n```\r\n"
+	blocks := shellBlocks(body)
+	if len(blocks) != 2 {
+		t.Fatalf("shellBlocks(CRLF) found %d blocks, want 2: %q", len(blocks), blocks)
+	}
+	if want := "echo one \\\n  two\n"; blocks[0] != want {
+		t.Fatalf("first CRLF block = %q, want %q", blocks[0], want)
+	}
+	if want := "echo ok\n"; blocks[1] != want {
+		t.Fatalf("second CRLF block = %q, want %q", blocks[1], want)
+	}
+}
 
 // TestCertificationDocs_CertificationCommandsForceFreshRun rejects a published
 // certification, record or smoke command that omits -count=1. Installed bytes and
@@ -27,8 +55,8 @@ func TestCertificationDocs_CertificationCommandsForceFreshRun(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for i, block := range shellFence.FindAllStringSubmatch(string(body), -1) {
-			joined := strings.ReplaceAll(block[1], "\\\n", " ")
+		for i, block := range shellBlocks(string(body)) {
+			joined := strings.ReplaceAll(block, "\\\n", " ")
 			for line := range strings.SplitSeq(joined, "\n") {
 				line = strings.TrimSpace(line)
 				if !certificationGoTestLine(line) {
@@ -77,13 +105,13 @@ func TestCertificationDocs_ShellBlocksParse(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		blocks := shellFence.FindAllStringSubmatch(string(body), -1)
+		blocks := shellBlocks(string(body))
 		if len(blocks) == 0 {
 			t.Fatalf("%s has no shell blocks", file)
 		}
 		for i, block := range blocks {
 			cmd := exec.Command(bash, "-n")
-			cmd.Stdin = strings.NewReader(block[1])
+			cmd.Stdin = strings.NewReader(block)
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Errorf("%s shell block %d is invalid: %v\n%s", filepath.Base(file), i+1, err, out)
 			}

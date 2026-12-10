@@ -261,5 +261,12 @@ func firstTurnCallCarries(call *aipapi.Call, injection string) bool {
 			}
 		}
 	}
+	for _, item := range call.Items {
+		for _, part := range item.Content {
+			if strings.Contains(part.Text, injection) {
+				return true
+			}
+		}
+	}
 	return false
 }

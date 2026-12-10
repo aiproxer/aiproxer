@@ -580,7 +580,11 @@ func TestEditPrecisionRuntime_StreamingAndNonStreamingFrontendsAgree(t *testing.
 			})
 			require.NoError(t, err)
 			require.Equal(t, stream, decoded.Stream)
-			require.Len(t, decoded.Call.Messages, 3)
+			require.Nil(t, decoded.Call.Messages)
+			require.Len(t, decoded.Call.Items, 3)
+			require.Equal(t, aipapi.ItemKindMessage, decoded.Call.Items[0].Kind)
+			require.Equal(t, aipapi.ItemKindToolCall, decoded.Call.Items[1].Kind)
+			require.Equal(t, aipapi.ItemKindToolResult, decoded.Call.Items[2].Kind)
 
 			h, _, err := runEditPrecisionScenario(t, true, 3, decoded.Call, editPrecisionBackendSpec{name: supportedBackend})
 			require.NoError(t, err)
@@ -604,7 +608,8 @@ func TestEditPrecisionRuntime_StreamingAndNonStreamingFrontendsAgree(t *testing.
 			})
 			require.NoError(t, err)
 			require.Equal(t, stream, decoded.Stream)
-			require.Len(t, decoded.Call.Messages, 3)
+			require.Len(t, decoded.Call.Items, 3)
+			require.Empty(t, decoded.Call.Messages)
 
 			h, text, err := runEditPrecisionScenario(t, true, 3, decoded.Call, editPrecisionBackendSpec{name: supportedBackend})
 			require.NoError(t, err)

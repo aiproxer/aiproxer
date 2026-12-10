@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -13,58 +12,34 @@ import (
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/modelcatalog"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // ParseSnapshot decodes a models.dev-style provider map JSON payload, normalizes each model
 // to [modelcatalog.ModelFacts], and returns a validated [modelcatalog.Snapshot].
 // fetchedAt is stored on the snapshot (proxy-owned acquisition time).
 func ParseSnapshot(raw []byte, fetchedAt time.Time) (modelcatalog.Snapshot, error) {
+	return parseSnapshot(raw, fetchedAt, "")
+}
+
+func parseSnapshot(raw []byte, fetchedAt time.Time, verifiedHash string) (modelcatalog.Snapshot, error) {
 	var zero modelcatalog.Snapshot
-	if len(raw) == 0 {
-		return zero, errors.New("modelsdev: empty payload")
-	}
-	var root map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &root); err != nil {
-		return zero, fmt.Errorf("modelsdev: decode root: %w", err)
-	}
-	if root == nil {
-		return zero, errors.New("modelsdev: unsupported schema: null root")
-	}
-
 	catalog := make(map[string]modelcatalog.ModelFacts)
-	for providerKey, providerRaw := range root {
-		providerKey = strings.TrimSpace(providerKey)
-		if providerKey == "" {
-			continue
-		}
-		var wp wireProvider
-		if err := json.Unmarshal(providerRaw, &wp); err != nil {
-			return zero, fmt.Errorf("modelsdev: provider %q: %w", providerKey, err)
-		}
-		if len(wp.Models) == 0 || string(wp.Models) == "null" {
-			continue
-		}
-		var models []wireModel
-		if err := json.Unmarshal(wp.Models, &models); err != nil {
-			return zero, fmt.Errorf("modelsdev: provider %q models: %w", providerKey, err)
-		}
-		for _, wm := range models {
-			mid := strings.TrimSpace(wm.ID)
-			if mid == "" {
-				continue
-			}
-			catalogID := providerKey + "/" + mid
-			catalog[catalogID] = normalizeModelFacts(wm)
-		}
+	if err := walkModels(raw, func(id string, wm wireModel) {
+		catalog[id] = normalizeModelFacts(wm)
+	}); err != nil {
+		return zero, err
 	}
 
-	sum := sha256.Sum256(raw)
-	hash := hex.EncodeToString(sum[:])
+	if verifiedHash == "" {
+		sum := sha256.Sum256(raw)
+		verifiedHash = hex.EncodeToString(sum[:])
+	}
 	idx := modelcatalog.NewSnapshotIndex(catalog)
 	return modelcatalog.Snapshot{
-		Generation:  hash,
+		Generation:  verifiedHash,
 		FetchedAt:   fetchedAt,
-		ContentHash: hash,
+		ContentHash: verifiedHash,
 		Index:       idx,
 		WirePayload: bytes.Clone(raw),
 	}, nil
@@ -72,42 +47,51 @@ func ParseSnapshot(raw []byte, fetchedAt time.Time) (modelcatalog.Snapshot, erro
 
 // ParseModelIDs decodes a models.dev-style provider map and returns sorted canonical provider/model IDs.
 func ParseModelIDs(raw []byte) ([]string, error) {
-	if len(raw) == 0 {
-		return nil, errors.New("modelsdev: empty payload")
+	ids := []string{}
+	if err := walkModels(raw, func(id string, _ wireModel) {
+		ids = append(ids, id)
+	}); err != nil {
+		return nil, err
 	}
-	var root map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &root); err != nil {
-		return nil, fmt.Errorf("modelsdev: decode root: %w", err)
+	slices.Sort(ids)
+	return ids, nil
+}
+
+func walkModels(raw []byte, visit func(string, wireModel)) error {
+	if len(raw) == 0 {
+		return errors.New("modelsdev: empty payload")
+	}
+	var root map[string]jsoncodec.RawMessage
+	if err := jsoncodec.Unmarshal(raw, &root); err != nil {
+		return fmt.Errorf("modelsdev: decode root: %w", err)
 	}
 	if root == nil {
-		return nil, errors.New("modelsdev: unsupported schema: null root")
+		return errors.New("modelsdev: unsupported schema: null root")
 	}
-	ids := []string{}
 	for providerKey, providerRaw := range root {
 		providerKey = strings.TrimSpace(providerKey)
 		if providerKey == "" {
 			continue
 		}
 		var wp wireProvider
-		if err := json.Unmarshal(providerRaw, &wp); err != nil {
-			return nil, fmt.Errorf("modelsdev: provider %q: %w", providerKey, err)
+		if err := jsoncodec.Unmarshal(providerRaw, &wp); err != nil {
+			return fmt.Errorf("modelsdev: provider %q: %w", providerKey, err)
 		}
 		if len(wp.Models) == 0 || string(wp.Models) == "null" {
 			continue
 		}
 		var models []wireModel
-		if err := json.Unmarshal(wp.Models, &models); err != nil {
-			return nil, fmt.Errorf("modelsdev: provider %q models: %w", providerKey, err)
+		if err := jsoncodec.Unmarshal(wp.Models, &models); err != nil {
+			return fmt.Errorf("modelsdev: provider %q models: %w", providerKey, err)
 		}
 		for _, wm := range models {
 			mid := strings.TrimSpace(wm.ID)
 			if mid != "" {
-				ids = append(ids, providerKey+"/"+mid)
+				visit(providerKey+"/"+mid, wm)
 			}
 		}
 	}
-	slices.Sort(ids)
-	return ids, nil
+	return nil
 }
 
 func normalizeModelFacts(wm wireModel) modelcatalog.ModelFacts {
@@ -138,7 +122,7 @@ func normalizeModelFacts(wm wireModel) modelcatalog.ModelFacts {
 	}
 	if len(wm.Modalities) > 0 && string(wm.Modalities) != "null" {
 		var m wireModalities
-		if err := json.Unmarshal(wm.Modalities, &m); err == nil {
+		if err := jsoncodec.Unmarshal(wm.Modalities, &m); err == nil {
 			for _, tok := range m.Input {
 				switch strings.ToLower(strings.TrimSpace(tok)) {
 				case "image":
@@ -157,7 +141,7 @@ func normalizeModelFacts(wm wireModel) modelcatalog.ModelFacts {
 	return f
 }
 
-func limitFromNumber(n json.Number) modelcatalog.LimitFact {
+func limitFromNumber(n jsoncodec.Number) modelcatalog.LimitFact {
 	if n == "" {
 		return modelcatalog.LimitFact{State: modelcatalog.LimitUnknown}
 	}

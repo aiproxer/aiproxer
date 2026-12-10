@@ -3,7 +3,6 @@ package authority
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math/big"
@@ -12,6 +11,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
 )
@@ -471,7 +472,7 @@ func CompileQuotaPolicy(config QuotaPolicyConfig) (*QuotaPolicy, error) {
 		Freshness: config.Freshness.Nanoseconds(), Required: cloneQuotaFields(required),
 		Thresholds: cloneQuotaThresholds(thresholds), Failures: failures,
 	}
-	canonical, err := json.Marshal(body)
+	canonical, err := jsoncodec.Marshal(body)
 	if err != nil {
 		return nil, fmt.Errorf("%w: canonical policy: %v", ErrInvalidQuotaPolicy, err)
 	}

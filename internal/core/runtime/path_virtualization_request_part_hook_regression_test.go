@@ -172,11 +172,14 @@ func hookRegCall() *aipapi.Call {
 				`":{"type":"string"},"limit":{"type":"integer"}}}`),
 		}},
 		ToolChoice: aipapi.ToolChoice{Mode: aipapi.ToolChoiceAuto},
-		Messages: []aipapi.Message{
-			twoPassAnchorMessage(),
-			hookRegToolCallMessage("hook-reg-early", twoPassRealRoot, hookRegEarlySuffix, hookRegEarlyLimit),
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(twoPassLocalText)}},
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(twoPassTailText)}},
+		Items: []aipapi.Item{
+			twoPassAnchorItem(),
+			{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{
+				CallID: "hook-reg-early", Name: twoPassToolName,
+				Arguments: hookRegArgumentDocument(twoPassRealRoot, hookRegEarlySuffix, hookRegEarlyLimit),
+			}},
+			twoPassTextItem(twoPassLocalText),
+			twoPassTextItem(twoPassTailText),
 		},
 	}
 }
@@ -198,8 +201,10 @@ func (*hookRegShaping) HandleRequestParts(_ context.Context, call *aipapi.Call, 
 	if call == nil {
 		return nil
 	}
-	call.Messages = append(call.Messages,
-		hookRegToolCallMessage("hook-reg-late", twoPassRealRoot, hookRegLateSuffix, hookRegLateLimit))
+	call.Items = append(call.Items, aipapi.Item{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{
+		CallID: "hook-reg-late", Name: twoPassToolName,
+		Arguments: hookRegArgumentDocument(twoPassRealRoot, hookRegLateSuffix, hookRegLateLimit),
+	}})
 	return nil
 }
 
@@ -370,7 +375,7 @@ func hookRegMeasure(call aipapi.Call, alias string) hookRegScan {
 		if item.ToolCall == nil || len(item.ToolCall.Arguments) == 0 {
 			continue
 		}
-		documents = append(documents, item.ToolCall.Arguments)
+		documents = append(documents, []byte(item.ToolCall.Arguments))
 	}
 	out.documents = len(documents)
 
@@ -1308,207 +1313,3 @@ func hookRegCallFromBody(body []byte) aipapi.Call {
 //     at Backend.Open even though that message's content hash changed, which is
 //     requirements.md 5.9's carried placement;
 //   - the never_backend-tagged message is still absent at the backend bound.
-func TestOutboundAttempt_RequestPartHookPreservesVirtualizedAnchoredHistoryThroughBackendOpen(t *testing.T) {
-	t.Parallel()
-
-	for _, scenario := range []struct {
-		label    string
-		anchor   aipapi.Message
-		loc      driftLocator
-		resolver func(*testing.T) *pathvirtualization.Resolver
-	}{
-		{
-			label:  driftSurfaceCallArgument,
-			anchor: driftCallAnchorMessage(),
-			loc:    driftCallLocator(),
-			// nil resolver: the shipped built-in layer alone already claims this exact
-			// tool name's argument member, so this surface needs no operator config.
-			resolver: nil,
-		},
-		{
-			label:    driftSurfaceResultOpaqueText,
-			anchor:   driftResultTextAnchorMessage(),
-			loc:      driftResultTextLocator(),
-			resolver: driftOpaqueResultResolver,
-		},
-		{
-			label:    driftSurfaceResultStructured,
-			anchor:   driftResultContentAnchorMessage(),
-			loc:      driftResultContentLocator(),
-			resolver: driftStructuredResultResolver,
-		},
-	} {
-		t.Run(scenario.label, func(t *testing.T) {
-			t.Parallel()
-
-			got := hookRegRun(t, hookRegDriftScenario(t, scenario.label, scenario.anchor, scenario.resolver, nil))
-			order := hookRegOrderOf(got)
-
-			// Scaffolding. Every assertion below reads these.
-			if !got.turnDone {
-				t.Fatalf("requirements.md 5.9 - a provably one-to-one structure-preserving rewrite must not deny the turn: scenario=%s turn_done=%t anchor_missing=%t projection_failure_stages=%d anchor_failures=%d anchor_fallbacks=%d reached_reassertion=%d reached_ptb=%d backend_open_stage=%d",
-					got.label, got.turnDone, got.anchorMissing, len(got.failureStages), got.anchorFailures,
-					got.fallbacks, got.order.reassert, got.order.ptb, got.order.open)
-			}
-			if got.anchorMissing || len(got.failureStages) != 0 || got.anchorFailures != 0 {
-				t.Fatalf("requirements.md 5.9 - the final reassertion must carry the resolved placement, not fail closed: scenario=%s anchor_missing=%t projection_failure_stages=%d anchor_failures=%d",
-					got.label, got.anchorMissing, len(got.failureStages), got.anchorFailures)
-			}
-			if got.fallbacks != 0 {
-				t.Fatalf("design.md \"4A\" constraint 1 - the stored fail-closed policy must never be downgraded to a stable-prefix fallback: scenario=%s anchor_fallbacks=%d",
-					got.label, got.fallbacks)
-			}
-			if got.order.reassert == 0 || got.order.ptb == 0 || got.order.open == 0 {
-				t.Fatalf("fixture: the reassertion, per-turn buffer, and Backend.Open stages must all be reached: scenario=%s", got.label)
-			}
-			if got.snapshotReads != 1 {
-				t.Fatalf("design.md \"4A\" constraint 3 - the final reassertion must reuse the FROZEN request-local snapshot and must not read the conversation-view store again: scenario=%s snapshot_reads=%d",
-					got.label, got.snapshotReads)
-			}
-			ptbCall := hookRegCallFromBody(got.ptbBody)
-			for _, stage := range []struct {
-				name string
-				call aipapi.Call
-			}{
-				{"per_turn_buffer", ptbCall},
-				{"Backend.Open", got.backendOpenCall},
-			} {
-				anchor, found := driftFindAnchor(stage.call, scenario.loc)
-				if !found {
-					t.Fatalf("fixture: the anchored message must survive both real passes and candidate adaptation: scenario=%s stage=%s",
-						got.label, stage.name)
-				}
-				part := driftInspectPart(anchor, scenario.loc, driftAliasOf(t))
-				if !part.found || !part.selectedCarriesAlias || part.selectedCarriesRealRoot {
-					t.Fatalf("requirements.md 5.2 and 5.4 - final reassertion and candidate adaptation must not restore a real root into path-bearing tool history: scenario=%s stage=%s selected_carries_alias=%t selected_carries_real_root=%t %s",
-						got.label, stage.name, part.selectedCarriesAlias, part.selectedCarriesRealRoot, order)
-				}
-				if part.nonPathSum != scenario.loc.expectedNonPath() {
-					t.Fatalf("requirements.md 2.8 - every non-selected member of the anchored payload must survive both real passes byte-for-byte: scenario=%s stage=%s non_path_sum=%d expected_non_path_sum=%d",
-						got.label, stage.name, part.nonPathSum, scenario.loc.expectedNonPath())
-				}
-				copies, immediatelyAfter := hookRegSteeringAfterAnchor(stage.call, scenario.loc)
-				if copies != 1 || !immediatelyAfter {
-					t.Fatalf("requirements.md 5.9 and design.md \"4A\" - the overlay must be restored exactly once at the SAME logical boundary even though that message's content hash changed: scenario=%s stage=%s steering_copies=%d steering_immediately_after_anchor=%t",
-						got.label, stage.name, copies, immediatelyAfter)
-				}
-				if _, present := driftFindTextMessage(stage.call, twoPassLocalText); present {
-					t.Fatalf("design.md \"4A\" constraint 6 - a never_backend-tagged message must stay out of the backend-bound request: scenario=%s stage=%s",
-						got.label, stage.name)
-				}
-			}
-
-			// design.md "Existing Architecture and Placement" step 6 before steps 9 and 10.
-			if got.order.reassert >= got.order.ptb || got.order.ptb >= got.order.open {
-				t.Fatalf("requirements.md 5.2/5.4 - the final reassertion must complete before the per-turn buffer, which must complete before Backend.Open: scenario=%s %s",
-					got.label, order)
-			}
-			// The real late pass contributes nothing here: the early pass already
-			// published the alias, so reapplying it is idempotent (requirements.md 2.9).
-			if late := got.reports.onePart(t); late.Stats.Rewritten != 0 {
-				t.Fatalf("requirements.md 2.9 - the idempotent late pass must contribute nothing once the early pass published the alias: scenario=%s late_rewritten=%d",
-					got.label, late.Stats.Rewritten)
-			}
-			if early := got.reports.oneAttempt(t); early.Stats.Rewritten != 1 {
-				t.Fatalf("fixture: the real early pass must virtualize exactly the one selected path payload: scenario=%s attempt_rewritten=%d",
-					got.label, early.Stats.Rewritten)
-			}
-		})
-	}
-}
-
-// TestOutboundAttempt_AmbiguousTrajectoryLineageDeniesTurnPreBackend is requirements.md
-// 5.10 sentence 2 at the runtime boundary.
-//
-// Each scenario installs a structural perturbation on the request-part plane AFTER the
-// real early pass has already virtualized the anchored message, so the frozen anchor
-// genuinely cannot resolve and only a proven one-to-one lineage could rescue the
-// placement. Three of the six keep the trajectory length identical, which is what makes
-// them the anti-ordinal oracle: a reassertion that relocated the overlay by position
-// would find a slot, succeed, and reach Backend.Open.
-//
-// The observable denial is the triple the executor actually publishes: the
-// ErrAnchorMissing-shaped failure from Execute, exactly one AnchorFailClosed publication
-// with zero fallbacks, and neither the per-turn buffer nor Backend.Open being reached.
-func TestOutboundAttempt_AmbiguousTrajectoryLineageDeniesTurnPreBackend(t *testing.T) {
-	t.Parallel()
-
-	locator := driftCallLocator()
-	for _, perturbation := range []struct {
-		label string
-		apply func(call *aipapi.Call)
-		// equalCardinality marks the anti-ordinal oracle cases: they keep the
-		// trajectory length unchanged, so a reassertion that relocated the overlay by
-		// position would also find a slot and succeed.
-		equalCardinality bool
-	}{
-		{label: "trajectory_cardinality_grew_by_insertion", apply: hookRegInsertMessage},
-		{label: "trajectory_cardinality_shrank_by_deletion", apply: hookRegDeleteMessage},
-		{label: "equal_cardinality_ordinal_shift_with_role_change", apply: hookRegRoleShift, equalCardinality: true},
-		{label: "equal_cardinality_reorder", apply: hookRegReorder, equalCardinality: true},
-		{label: "equal_cardinality_part_kind_change", apply: hookRegPartKindChange, equalCardinality: true},
-		{label: "equal_cardinality_stable_tool_call_id_change", apply: hookRegToolCallIDChange, equalCardinality: true},
-	} {
-		t.Run(perturbation.label, func(t *testing.T) {
-			t.Parallel()
-
-			anchor := driftCallAnchorMessage()
-			perturb := hookRegPerturbationFor(t, perturbation.label, anchor, locator, perturbation.apply)
-			got := hookRegRun(t, hookRegDriftScenario(t, perturbation.label, anchor, nil, perturb))
-			order := hookRegOrderOf(got)
-
-			locatorFound, identityDrift, applied, delta := perturb.observation()
-			if !locatorFound || !identityDrift {
-				t.Fatalf("fixture: the anchored message must be locatable AND already identity-drifted before the perturbation runs, otherwise the denial below proves nothing: scenario=%s locator_found=%t identity_drift=%t applied=%t message_delta=%d",
-					got.label, locatorFound, identityDrift, applied, delta)
-			}
-			if !applied {
-				t.Fatalf("fixture: the structural perturbation must reach the request-part stage: scenario=%s", got.label)
-			}
-			if perturbation.equalCardinality && delta != 0 {
-				t.Fatalf("fixture: an equal-cardinality perturbation must keep the trajectory length unchanged so a positional relocation would also succeed: scenario=%s message_delta=%d",
-					got.label, delta)
-			}
-			if !perturbation.equalCardinality && delta == 0 {
-				t.Fatalf("fixture: a trajectory-length perturbation must actually change the trajectory length: scenario=%s message_delta=%d",
-					got.label, delta)
-			}
-			if got.order.reassert == 0 {
-				t.Fatalf("fixture: the final reassertion stage must be reached: scenario=%s %s", got.label, order)
-			}
-			if got.order.part == 0 || got.order.reassert <= got.order.part {
-				t.Fatalf("fixture: the perturbation runs on the request-part plane, so the reassertion stage must come after it: scenario=%s message_delta=%d %s",
-					got.label, delta, order)
-			}
-
-			if got.turnDone {
-				t.Fatalf("requirements.md 5.10 - ambiguous lineage must not guess by position, so the turn must not reach Backend.Open: scenario=%s turn_done=%t ptb_stage=%d backend_open_stage=%d",
-					got.label, got.turnDone, got.order.ptb, got.order.open)
-			}
-			if !got.anchorMissing {
-				t.Fatalf("requirements.md 5.10 - the final reassertion must fail closed with the anchor-missing failure when lineage cannot be proven: scenario=%s anchor_missing=%t projection_failure_stages=%d anchor_failures=%d",
-					got.label, got.anchorMissing, len(got.failureStages), got.anchorFailures)
-			}
-			if got.anchorFailures != 1 {
-				t.Fatalf("design.md \"4A\" constraint 1 - the stored fail-closed policy must publish exactly one anchor failure: scenario=%s anchor_failures=%d",
-					got.label, got.anchorFailures)
-			}
-			if got.fallbacks != 0 {
-				t.Fatalf("design.md \"4A\" constraint 1 - the fail-closed policy must never be downgraded to a stable-prefix fallback: scenario=%s anchor_fallbacks=%d",
-					got.label, got.fallbacks)
-			}
-			if got.order.ptb != 0 {
-				t.Fatalf("requirements.md 5.10 - the denial must happen before the per-turn buffer: scenario=%s reached_ptb=%d",
-					got.label, got.order.ptb)
-			}
-			if got.order.open != 0 {
-				t.Fatalf("requirements.md 5.10 - no candidate may reach Backend.Open when the lineage proof fails: scenario=%s backend_open_stage=%d",
-					got.label, got.order.open)
-			}
-			if got.snapshotReads != 1 {
-				t.Fatalf("design.md \"4A\" constraint 3 - the refusal must reuse the frozen snapshot without a second store read: scenario=%s snapshot_reads=%d",
-					got.label, got.snapshotReads)
-			}
-		})
-	}
-}

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/aiproxer/aiproxer/internal/credentialshape"
 	sdkauth "github.com/aiproxer/aiproxer/pkg/aipsdk/auth"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/execview"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/scope"
@@ -46,14 +47,7 @@ func BuildScope(input ScopeBuildInput) (ScopeBuildResult, error) {
 		return ScopeBuildResult{}, ErrDeniedNoScope
 	}
 	if d.Scope != nil {
-		s := input.ClaimAttribution.Apply(*d.Scope)
-		if err := SanitizeScope(s); err != nil {
-			return ScopeBuildResult{}, err
-		}
-		if strings.TrimSpace(s.PrincipalID.String()) == "" {
-			return ScopeBuildResult{}, ErrNoIdentity
-		}
-		return ScopeBuildResult{Scope: s, Principal: s.Principal()}, nil
+		return normalizeTrustedScope(*d.Scope, input.ClaimAttribution)
 	}
 	if pid := strings.TrimSpace(d.Principal.ID); pid != "" {
 		s := ScopeFromLegacyPrincipal(d.Principal)
@@ -68,6 +62,17 @@ func BuildScope(input ScopeBuildInput) (ScopeBuildResult, error) {
 		return ScopeBuildResult{Scope: s, Principal: s.Principal()}, nil
 	}
 	return ScopeBuildResult{}, ErrNoIdentity
+}
+
+func normalizeTrustedScope(s scope.PrincipalScopeView, attribution ClaimAttribution) (ScopeBuildResult, error) {
+	s = attribution.Apply(s)
+	if err := SanitizeScope(s); err != nil {
+		return ScopeBuildResult{}, err
+	}
+	if strings.TrimSpace(s.PrincipalID.String()) == "" {
+		return ScopeBuildResult{}, ErrNoIdentity
+	}
+	return ScopeBuildResult{Scope: s, Principal: s.Principal()}, nil
 }
 
 // ScopeFromLegacyPrincipal derives an authoritative scope from a legacy principal view
@@ -171,5 +176,5 @@ func looksCredentialLike(s string) bool {
 			return true
 		}
 	}
-	return false
+	return credentialshape.ContainsGitHub(s)
 }

@@ -2,12 +2,12 @@ package ledgerstore
 
 import (
 	"database/sql"
-	"encoding/json"
 	"fmt"
 	"time"
 
 	cp "github.com/aiproxer/aiproxer/pkg/aipsdk/controlplane"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/scope"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // eventRow is the durable storage row shape. It holds only primitive columns;
@@ -105,7 +105,7 @@ func eventFromRow(r eventRow) (cp.Event, error) {
 		RedactionState: cp.RedactionState(r.redactionState),
 		Summary:        r.summary,
 	}
-	if err := json.Unmarshal([]byte(r.scopeJSON), &ev.Scope); err != nil {
+	if err := jsoncodec.Unmarshal([]byte(r.scopeJSON), &ev.Scope); err != nil {
 		return cp.Event{}, fmt.Errorf("ledgerstore: unmarshal scope_json: %w", err)
 	}
 	if err := decodeDetailJSON(r.detailJSON, &ev); err != nil {
@@ -121,13 +121,13 @@ func decodeDetailJSON(raw string, ev *cp.Event) error {
 	if raw == "" || raw == "{}" {
 		return nil
 	}
-	var probe map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(raw), &probe); err != nil {
+	var probe map[string]jsoncodec.RawMessage
+	if err := jsoncodec.Unmarshal([]byte(raw), &probe); err != nil {
 		return err
 	}
 	if v, ok := probe["auth"]; ok {
 		var d cp.AuthDetail
-		if err := json.Unmarshal(v, &d); err != nil {
+		if err := jsoncodec.Unmarshal(v, &d); err != nil {
 			return err
 		}
 		ev.Detail = &d
@@ -135,7 +135,7 @@ func decodeDetailJSON(raw string, ev *cp.Event) error {
 	}
 	if v, ok := probe["session"]; ok {
 		var d cp.SessionDetail
-		if err := json.Unmarshal(v, &d); err != nil {
+		if err := jsoncodec.Unmarshal(v, &d); err != nil {
 			return err
 		}
 		ev.Detail = &d
@@ -143,7 +143,7 @@ func decodeDetailJSON(raw string, ev *cp.Event) error {
 	}
 	if v, ok := probe["attempt"]; ok {
 		var d cp.AttemptDetail
-		if err := json.Unmarshal(v, &d); err != nil {
+		if err := jsoncodec.Unmarshal(v, &d); err != nil {
 			return err
 		}
 		ev.Detail = &d
@@ -151,7 +151,7 @@ func decodeDetailJSON(raw string, ev *cp.Event) error {
 	}
 	if v, ok := probe["usage"]; ok {
 		var d cp.UsageDetail
-		if err := json.Unmarshal(v, &d); err != nil {
+		if err := jsoncodec.Unmarshal(v, &d); err != nil {
 			return err
 		}
 		ev.Detail = &d
@@ -159,7 +159,7 @@ func decodeDetailJSON(raw string, ev *cp.Event) error {
 	}
 	if v, ok := probe["policy"]; ok {
 		var d cp.PolicyDetail
-		if err := json.Unmarshal(v, &d); err != nil {
+		if err := jsoncodec.Unmarshal(v, &d); err != nil {
 			return err
 		}
 		ev.Detail = &d
@@ -167,7 +167,7 @@ func decodeDetailJSON(raw string, ev *cp.Event) error {
 	}
 	if v, ok := probe["audit"]; ok {
 		var d cp.AuditDetail
-		if err := json.Unmarshal(v, &d); err != nil {
+		if err := jsoncodec.Unmarshal(v, &d); err != nil {
 			return err
 		}
 		ev.Detail = &d
@@ -175,7 +175,7 @@ func decodeDetailJSON(raw string, ev *cp.Event) error {
 	}
 	if v, ok := probe["lifecycle"]; ok {
 		var d cp.LifecycleDetail
-		if err := json.Unmarshal(v, &d); err != nil {
+		if err := jsoncodec.Unmarshal(v, &d); err != nil {
 			return err
 		}
 		ev.Detail = &d
@@ -208,7 +208,7 @@ func encodeDetailJSON(ev cp.Event) (string, error) {
 	default:
 		return "{}", nil
 	}
-	b, err := json.Marshal(map[string]any{key: raw})
+	b, err := jsoncodec.Marshal(map[string]any{key: raw})
 	if err != nil {
 		return "", err
 	}
@@ -217,7 +217,7 @@ func encodeDetailJSON(ev cp.Event) (string, error) {
 
 // encodeScopeJSON marshals the ScopeSnapshot for result reconstruction.
 func encodeScopeJSON(snap cp.ScopeSnapshot) (string, error) {
-	b, err := json.Marshal(snap)
+	b, err := jsoncodec.Marshal(snap)
 	if err != nil {
 		return "", err
 	}

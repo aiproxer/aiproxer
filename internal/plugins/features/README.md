@@ -38,7 +38,7 @@ if err := bundle.Validate(); err != nil {
 In v1, AIProxer enforces a **closed standard-plane catalog** declared in the canonical manifest (`pkg/aipsdk/feature/plane_manifest.go`):
 
 - **No dynamic planes in v1**: Arbitrary unbound or dynamically declared `Plane[T]` instances are not supported. Contributing through an ungenerated or unbound plane fails immediately before candidate mutation with `feature.ErrUngeneratedPlane`.
-- **Platform-level plane addition**: Adding a new extension plane is an upstream AIProxer SDK/runtime platform change requiring a declaration in `plane_manifest.go` and code regeneration via `go run ./scripts/generate-feature-planes.go`.
+- **Platform-level plane addition**: Adding a new extension plane is an upstream AIProxer SDK/runtime platform change requiring a new SDK/runtime version with a declaration in `plane_manifest.go` and its generated binding.
 - **Canonical generated-policy authority**: Exported `Plane[T]` package variables (such as `PlaneSubmitHooks`, `PlaneRequestTransforms`, etc.) act as typed descriptors. The canonical generated binding (`plane_generated.go`) is the sole authority for production combination rules, nil handling, validator execution, and identity extraction. Copying or mutating exported fields on a `Plane[T]` descriptor (e.g., copying `PlaneSubmitHooks` and altering its `Rules` or `Combine` fields) does **not** redefine the plane; production execution always enforces the canonical generated policy. If an altered copy has a modified plane ID, contribution is rejected with `feature.ErrUngeneratedPlane`.
 
 ## Constructor naming

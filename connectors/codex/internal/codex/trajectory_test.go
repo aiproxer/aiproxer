@@ -126,7 +126,7 @@ func TestBuildInputItems_itemAuthorityPreservesExactTrajectory(t *testing.T) {
 			Dialect: aipapi.ReasoningDialectOpenAIResponsesItemV1,
 			Opaque:  json.RawMessage(`{"id":"r1","type":"reasoning","summary":[],"encrypted_content":"opaque"}`),
 		}}},
-		{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{CallID: "call-1", Name: "lookup", Arguments: json.RawMessage(`{"q":"x"}`)}},
+		{Kind: aipapi.ItemKindToolCall, ToolCall: toolCallItem("call-1", "lookup", json.RawMessage(`{"q":"x"}`))},
 		{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{CallID: "call-1", Name: "lookup", Output: "y"}},
 	}}
 	items, err := buildInputItems(call)

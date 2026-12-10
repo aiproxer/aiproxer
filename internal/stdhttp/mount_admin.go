@@ -11,10 +11,11 @@ import (
 	cpadmin "github.com/aiproxer/aiproxer/internal/stdhttp/admin/controlplane"
 	adminkeepwarm "github.com/aiproxer/aiproxer/internal/stdhttp/admin/keepwarm"
 	adminaccounting "github.com/aiproxer/aiproxer/internal/stdhttp/admin/tokenaccounting"
+	stdauth "github.com/aiproxer/aiproxer/internal/stdhttp/auth"
 	httpcontract "github.com/aiproxer/aiproxer/internal/stdhttp/contract"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/transport/httpauth"
 )
 
-// mountAccountingAdminInput carries inputs for [mountAccountingAdmin].
 type mountAccountingAdminInput struct {
 	LogCtx     context.Context
 	Mux        *http.ServeMux
@@ -23,33 +24,21 @@ type mountAccountingAdminInput struct {
 	Operations HTTPOperationsInput
 }
 
-// mountAccountingAdmin mounts the token-accounting admin endpoint when accounting.admin.enabled
-// is true and a path is configured. The handler is wrapped with the diagnostics shared-secret
-// protection. Never returns an error: when disabled or misconfigured it simply mounts nothing.
 type adminMountsInput struct {
-	LogCtx context.Context
-	Mux    *http.ServeMux
-	Cfg    *config.Config
-	Log    *slog.Logger
-	Mounts []AdminMount
+	LogCtx    context.Context
+	Mux       *http.ServeMux
+	Cfg       *config.Config
+	Log       *slog.Logger
+	Mounts    []AdminMount
+	Providers []httpauth.Provider
 }
 
-// adminMountBuiltinPaths are the fixed operator paths stdhttp itself may mount;
-// a registered admin mount may never collide with one of them.
+// adminMountBuiltinPaths reserves the built-in operator paths.
 var adminMountBuiltinPaths = []string{"/admin/keepwarm", "/admin/session-features"}
 
-// mountAdminMounts serves every caller-registered operator handler on the
-// standard mux behind the existing admin authentication.
-//
-// Registration errors fail the build with a readable error instead of a
-// ServeMux panic: every path must be a literal absolute path below /admin/,
-// and duplicate, nested, built-in, or configured-path-colliding registrations
-// are rejected before anything is mounted. [callMount] stays the backstop for
-// any residual conflict with the rest of the request plane.
-//
-// An empty diagnostics shared secret mounts nothing (with an explicit warn),
-// exactly like the other protected admin surfaces: the diagnostics wrapper is
-// a pass-through then, so mounting would expose the handler unauthenticated.
+// mountAdminMounts validates all caller routes then mounts them behind admin auth.
+// An empty secret mounts nothing: wrapDiagnostics would otherwise pass through.
+// callMount catches any residual mux conflict.
 func mountAdminMounts(in adminMountsInput) error {
 	if in.Mux == nil || in.Cfg == nil || len(in.Mounts) == 0 {
 		return nil
@@ -58,17 +47,20 @@ func mountAdminMounts(in adminMountsInput) error {
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(in.Cfg.Diagnostics.SharedSecret) == "" {
-		if in.Log != nil {
-			for _, mount := range mounts {
-				in.Log.WarnContext(in.LogCtx, "admin mount skipped: diagnostics shared_secret is empty",
-					slog.String("path", mount.Path))
-			}
-		}
-		return nil
-	}
 	for _, mount := range mounts {
-		protected := wrapDiagnostics(in.Cfg, http.StripPrefix(mount.Path, mount.Handler))
+		if !mount.ScopeAuthenticated && strings.TrimSpace(in.Cfg.Diagnostics.SharedSecret) == "" {
+			if in.Log != nil {
+				in.Log.WarnContext(in.LogCtx, "admin mount skipped: diagnostics shared_secret is empty", slog.String("path", mount.Path))
+			}
+			continue
+		}
+		handler := http.StripPrefix(mount.Path, mount.Handler)
+		var protected http.Handler
+		if mount.ScopeAuthenticated {
+			protected = httpcontract.ControlRoute(stdauth.ManagementGrantGuard(in.Providers, handler))
+		} else {
+			protected = wrapDiagnostics(in.Cfg, handler)
+		}
 		path := mount.Path
 		if err := callMount(func() error {
 			in.Mux.Handle(path, protected)
@@ -84,14 +76,9 @@ func mountAdminMounts(in adminMountsInput) error {
 	return nil
 }
 
-// validateAdminMounts normalizes and validates every registered admin mount
-// against the literal path policy, the built-in operator paths, and the
-// actual configured data-plane paths of this configuration.
+// validateAdminMounts rejects collisions with the literal and configured route inventory.
 func validateAdminMounts(mounts []AdminMount, cfg *config.Config) ([]AdminMount, error) {
 	normalized := make([]AdminMount, 0, len(mounts))
-	// Registered mounts collide with each other and with the reserved
-	// operator surface; segment siblings such as /admin/foo and /admin/foobar
-	// stay distinct.
 	reserved := adminMountReservedPaths(cfg)
 	for _, mount := range mounts {
 		if mount.Handler == nil {
@@ -111,19 +98,13 @@ func validateAdminMounts(mounts []AdminMount, cfg *config.Config) ([]AdminMount,
 				return nil, fmt.Errorf("stdhttp: admin mount %q overlaps the protected operator path %q", path, existing)
 			}
 		}
-		normalized = append(normalized, AdminMount{Path: path, Handler: mount.Handler})
+		normalized = append(normalized, AdminMount{Path: path, Handler: mount.Handler, ScopeAuthenticated: mount.ScopeAuthenticated})
 	}
 	return normalized, nil
 }
 
-// adminMountReservedPaths returns the operator paths a registered admin mount
-// may not take: the fixed built-in operator mounts plus every configured
-// data-plane path stdhttp mounts itself.
-//
-// The configured accounting.billing.reports_path is deliberately excluded: the
-// Enterprise composition registers its billing surface as an admin mount at
-// that path, so the configured value must not reject its own mount. A second
-// registration at that path still fails as a duplicate registered mount.
+// adminMountReservedPaths excludes the configured billing reports path so its
+// Enterprise registration can mount it; duplicate registrations remain invalid.
 func adminMountReservedPaths(cfg *config.Config) []string {
 	reserved := append([]string(nil), adminMountBuiltinPaths...)
 	reportsPath := strings.TrimSuffix(strings.TrimSpace(cfg.Accounting.Billing.ReportsPath), "/")
@@ -136,9 +117,7 @@ func adminMountReservedPaths(cfg *config.Config) []string {
 	return reserved
 }
 
-// normalizeAdminMountPath applies the shared literal operator path policy and
-// requires the result to stay below /admin/ (bare /admin itself is not a
-// mountable operator surface).
+// normalizeAdminMountPath requires a literal path strictly below /admin/.
 func normalizeAdminMountPath(path string) (string, error) {
 	if err := httpcontract.ValidateOperatorRoutePath("admin mount path", path); err != nil {
 		return "", err
@@ -153,8 +132,6 @@ func normalizeAdminMountPath(path string) (string, error) {
 	return normalized, nil
 }
 
-// adminMountPathsOverlap reports whether two normalized operator paths
-// duplicate or nest; the router could not serve both unambiguously.
 func adminMountPathsOverlap(a, b string) bool {
 	return a == b || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")
 }
@@ -163,9 +140,7 @@ func mountKeepwarmAdmin(in mountAccountingAdminInput) {
 	if in.Mux == nil || in.Cfg == nil || !in.Operations.KeepwarmAdminEnabled || in.Operations.KeepwarmAdmin.Service == nil {
 		return
 	}
-	// The keep-warm admin surface mutates per-session policy. Protect the same
-	// way as the other admin surfaces: never mount when the diagnostics shared
-	// secret is empty, because the protection wrapper is a pass-through then.
+	// Keep-warm mutates session policy, so an empty secret must leave it unmounted.
 	if strings.TrimSpace(in.Cfg.Diagnostics.SharedSecret) == "" {
 		if in.Log != nil {
 			in.Log.WarnContext(in.LogCtx, "keep-warm admin disabled: diagnostics shared_secret is empty")
@@ -204,7 +179,6 @@ func mountAccountingAdmin(in mountAccountingAdminInput) {
 	log.InfoContext(logCtx, "token accounting admin mounted", "path", path)
 }
 
-// controlPlaneQueryMount carries inputs for [mountControlPlaneQuery].
 type controlPlaneQueryMount struct {
 	LogCtx     context.Context
 	Mux        *http.ServeMux
@@ -213,15 +187,8 @@ type controlPlaneQueryMount struct {
 	Operations HTTPOperationsInput
 }
 
-// mountControlPlaneQuery mounts the protected control-plane status and query
-// routes only when control-plane query exposure is explicitly enabled and the
-// diagnostics shared-secret posture allows it (task 5.3; requirements 2.1–2.9,
-// 4.6, 4.7, 5.5, 7.1, 7.4, 8.6, 9.1, 9.4, 10.4, 10.5).
-//
-// The handler is wrapped with the existing diagnostics shared-secret protection
-// so it never becomes a client-facing LLM protocol response path and never
-// leaks raw infrastructure details. When the capability is disabled or query
-// exposure is off, no route is mounted and the path returns 404.
+// mountControlPlaneQuery exposes protected operator queries only when enabled
+// and authenticated; absent capability, service or secret leaves the route unmounted.
 func mountControlPlaneQuery(in controlPlaneQueryMount) {
 	mux, cfg, log, ops := in.Mux, in.Cfg, in.Log, in.Operations
 	logCtx := in.LogCtx
@@ -267,7 +234,6 @@ func mountControlPlaneQuery(in controlPlaneQueryMount) {
 	}
 }
 
-// accountingAuthorityQueryMount carries inputs for [mountAccountingAuthorityQuery].
 type accountingAuthorityQueryMount struct {
 	LogCtx     context.Context
 	Mux        *http.ServeMux
@@ -277,9 +243,7 @@ type accountingAuthorityQueryMount struct {
 	Operations HTTPOperationsInput
 }
 
-// mountAccountingAuthorityQuery mounts the protected authority status and
-// bounded query routes only when the authority capability and diagnostics
-// shared-secret posture are explicitly configured.
+// mountAccountingAuthorityQuery requires explicit authority exposure and a shared secret.
 func mountAccountingAuthorityQuery(in accountingAuthorityQueryMount) {
 	mux, cfg, log, sec, ops := in.Mux, in.Cfg, in.Log, in.Security, in.Operations
 	logCtx := in.LogCtx
@@ -351,8 +315,7 @@ type routeOverrideAdminMount struct {
 	Operations HTTPOperationsInput
 }
 
-// mountRouteOverrideAdmin mounts the generation-bound routing-override admin
-// handler on the standard mux so it shares the request-plane access-auth stack.
+// mountRouteOverrideAdmin uses the generation-bound handler and normal access-auth stack.
 func mountRouteOverrideAdmin(in routeOverrideAdminMount) {
 	mux, cfg, log, ops := in.Mux, in.Cfg, in.Log, in.Operations
 	if mux == nil || cfg == nil || ops.RouteOverrideAdmin == nil {

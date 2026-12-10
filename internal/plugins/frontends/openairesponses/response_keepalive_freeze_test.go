@@ -1,35 +1,5 @@
 package openairesponses_test
 
-// Task 1.6 characterization: freeze OpenAI Responses response + keepalive
-// behavior for the future large-payload lane (requirements 17, 18; design
-// sections 1, 13 read-only, 16).
-//
-// What this proves with real existing seams only:
-//   - Non-stream/stream default wire identity: ResponseID
-//     "resp_"+diag.StableCallToken, MessageID "msg_"+ResponseID, CreatedAt
-//     diag.StableUnix, model echo with "gpt-4o-mini" default
-//     (encode.go defaultEncodeOptions, encode_nonstream.go, encode_stream.go).
-//   - BuildEncodeOpts WallClock override: a configured executor clock replaces
-//     StableUnix while the response keeps a single opaque ID across frames.
-//   - Session carriers: AuthoritativeSessionID/ResumeToken round-trip as
-//     response headers; full A-leg/session/resume carriers are emitted by both
-//     writers; the resume sentinel never appears in JSON/SSE bodies.
-//   - Debug helpers (streamdebug LogCall/LogDecodeFailure/LogExecuteOpened/Wrap)
-//     never emit prompt text or resume secrets (metadata-only when enabled,
-//     no-op when disabled).
-//
-// Reused, not duplicated here:
-//   - Cancel endpoint ownership (cancel_e2e_test.go).
-//   - Outer/method/path/body/admission ordering (ordering_characterization_test.go).
-//   - Golden usage/encoding shapes (encode_test.go).
-//
-// What this explicitly does NOT claim (out of scope, needs future tasks):
-//   - ExecutionResult/ResponseFacts/SessionResponseCarrier do not exist yet;
-//     no wire-native response bridge is constructed here. The frozen invariant
-//     is only the current writer/header/ID contract the bridge must preserve.
-//
-// Test-only, no production diff.
-
 import (
 	"bytes"
 	"context"
@@ -42,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aiproxer/aiproxer/internal/core/diag"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/openairesponses"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/sessionwire"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/streamdebug"
@@ -94,8 +63,7 @@ type freezeNonStreamBody struct {
 func TestResponseFreeze_NonStreamDefaultsIDTimestampModel(t *testing.T) {
 	t.Parallel()
 	call := freezeSessionCall(t, "gpt-4o-mini")
-	wantID := "resp_" + diag.StableCallToken(call)
-	wantTS := diag.StableUnix(call)
+	before := time.Now().Unix()
 
 	rec := httptest.NewRecorder()
 	if err := openairesponses.WriteNonStreamJSON(context.Background(), rec, call, freezeTextStream("hi"), openairesponses.EncodeOptions{}); err != nil {
@@ -108,14 +76,14 @@ func TestResponseFreeze_NonStreamDefaultsIDTimestampModel(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.ID != wantID {
-		t.Fatalf("id=%q want %q", got.ID, wantID)
+	if !strings.HasPrefix(got.ID, "resp_") {
+		t.Fatalf("id=%q lacks prefix", got.ID)
 	}
 	if got.Object != "response" || got.Status != "completed" {
 		t.Fatalf("object/status=%q/%q want response/completed", got.Object, got.Status)
 	}
-	if got.Created != wantTS {
-		t.Fatalf("created_at=%d want %d", got.Created, wantTS)
+	if got.Created < before || got.Created > time.Now().Unix() {
+		t.Fatalf("created_at=%d outside wall clock window", got.Created)
 	}
 	if got.Model != "gpt-4o-mini" {
 		t.Fatalf("model=%q want gpt-4o-mini", got.Model)
@@ -123,7 +91,7 @@ func TestResponseFreeze_NonStreamDefaultsIDTimestampModel(t *testing.T) {
 	if len(got.Output) == 0 || got.Output[0].Type != "message" {
 		t.Fatalf("output[0]=%+v want leading message item", got.Output)
 	}
-	if want := "msg_" + wantID; got.Output[0].ID != want {
+	if want := "msg_" + got.ID; got.Output[0].ID != want {
 		t.Fatalf("message id=%q want %q", got.Output[0].ID, want)
 	}
 }
@@ -225,11 +193,10 @@ func sseDataPayloads(t *testing.T, body string) []map[string]any {
 	return out
 }
 
-func TestResponseFreeze_StreamCompletedMatchesNonStreamIdentity(t *testing.T) {
+func TestResponseFreeze_StreamCompletedMatchesCreatedIdentity(t *testing.T) {
 	t.Parallel()
 	call := freezeSessionCall(t, "gpt-4o-mini")
-	wantID := "resp_" + diag.StableCallToken(call)
-	wantTS := diag.StableUnix(call)
+	before := time.Now().Unix()
 
 	rec := httptest.NewRecorder()
 	if err := openairesponses.WriteStreamSSE(context.Background(), rec, call, freezeTextStream("hi"), openairesponses.EncodeOptions{}); err != nil {
@@ -247,6 +214,18 @@ func TestResponseFreeze_StreamCompletedMatchesNonStreamIdentity(t *testing.T) {
 	if created == nil || completed == nil {
 		t.Fatal("stream missing created/completed envelopes")
 	}
+	first, ok := created["response"].(map[string]any)
+	if !ok {
+		t.Fatal("missing created response")
+	}
+	wantID, ok := first["id"].(string)
+	if !ok || !strings.HasPrefix(wantID, "resp_") {
+		t.Fatalf("invalid response ID: %v", first["id"])
+	}
+	wantTS, ok := first["created_at"].(float64)
+	if !ok || int64(wantTS) < before || int64(wantTS) > time.Now().Unix() {
+		t.Fatalf("invalid created_at: %v", first["created_at"])
+	}
 	for _, p := range []map[string]any{created, completed} {
 		resp, _ := p["response"].(map[string]any)
 		if resp == nil {
@@ -258,8 +237,8 @@ func TestResponseFreeze_StreamCompletedMatchesNonStreamIdentity(t *testing.T) {
 		if resp["model"] != "gpt-4o-mini" {
 			t.Fatalf("stream model=%v", resp["model"])
 		}
-		if created, ok := resp["created_at"].(float64); !ok || int64(created) != wantTS {
-			t.Fatalf("stream created_at=%v want %d", resp["created_at"], wantTS)
+		if created, ok := resp["created_at"].(float64); !ok || created != wantTS {
+			t.Fatalf("stream created_at=%v want %v", resp["created_at"], wantTS)
 		}
 	}
 }

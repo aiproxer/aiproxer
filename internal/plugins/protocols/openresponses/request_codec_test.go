@@ -15,6 +15,32 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
+func TestRequestCodec_AssemblySuffix(t *testing.T) {
+	for _, tc := range []struct {
+		name, parent, input string
+		valid               bool
+	}{
+		{"resumed result", "parent", `[{"type":"function_call_output","call_id":"c","output":"result"}]`, true},
+		{"fresh orphan", "", `[{"type":"function_call_output","call_id":"c","output":"result"}]`, false},
+		{"empty parent", " ", `[{"type":"function_call_output","call_id":"c","output":"result"}]`, false},
+		{"missing identity", "parent", `[{"type":"function_call_output","output":"result"}]`, false},
+		{"duplicate item", "parent", `[{"type":"function_call_output","id":"r","call_id":"c","output":"result"},{"type":"function_call_output","id":"r","call_id":"c","output":"result"}]`, false},
+		{"duplicate call", "parent", `[{"type":"function_call","call_id":"c","name":"lookup","arguments":"{}"},{"type":"function_call","call_id":"c","name":"lookup","arguments":"{}"}]`, false},
+		{"invalid result", "parent", `[{"type":"function_call_output","call_id":"c","output":null}]`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := []byte(fmt.Sprintf(`{"model":"m","previous_response_id":%q,"input":%s}`, tc.parent, tc.input))
+			_, call, err := DecodeRequest(body)
+			if (err == nil) != tc.valid {
+				t.Fatalf("decode err=%v valid=%t", err, tc.valid)
+			}
+			if tc.valid && call.Validate() == nil {
+				t.Fatal("bounded decode authorized execution")
+			}
+		})
+	}
+}
+
 func TestRequestCodec_OfficialGolden(t *testing.T) {
 	t.Parallel()
 	paramPath := filepath.Join("testdata", "official_examples", "ResponseParam.json")
@@ -649,5 +675,14 @@ func TestDecodeRequestTextFormatNullAndEmptyAreAbsent(t *testing.T) {
 				t.Fatalf("mime = %q, want absent", call.Options.ResponseMIMEType)
 			}
 		})
+	}
+}
+
+func TestDecodeRequest_RejectsInvalidUTF8FunctionArguments(t *testing.T) {
+	body := []byte(`{"model":"m","input":[{"type":"function_call","call_id":"c","name":"f","arguments":"`)
+	body = append(body, 0xff)
+	body = append(body, []byte(`"}]}`)...)
+	if _, _, err := DecodeRequest(body); err == nil {
+		t.Fatal("invalid UTF-8 provider argument must be rejected before string decoding")
 	}
 }

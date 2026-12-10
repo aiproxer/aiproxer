@@ -2,15 +2,15 @@ package openairesponses
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
-	"time"
+	"unicode/utf8"
 
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/frontendpipe"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/openaiwire"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/sessionwire"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 func WriteNonStreamJSON(ctx context.Context, w http.ResponseWriter, call *aipapi.Call, es aipapi.EventStream, opts EncodeOptions) error {
@@ -22,52 +22,7 @@ func WriteNonStreamJSON(ctx context.Context, w http.ResponseWriter, call *aipapi
 	sessionwire.WriteResponseCarriers(w, call)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	return json.NewEncoder(w).Encode(resp)
-}
-
-// WireWriteNonStreamJSON encodes a completed canonical stream as OpenAI Responses JSON for wire fast-path execution.
-// It is deterministic-only: creation time comes from the response context
-// seeds and it never consults an executor clock. Clock-selected wire encoding
-// goes through the handler closure into wireWriteNonStreamJSONWithOptions.
-func WireWriteNonStreamJSON(ctx context.Context, w http.ResponseWriter, rc frontendpipe.ResponseContext, es aipapi.EventStream, exposeExt bool) error {
-	return wireWriteNonStreamJSONWithOptions(ctx, w, rc, es, EncodeOptions{ExposeAipUsageExtensions: exposeExt})
-}
-
-// wireWriteNonStreamJSONWithOptions encodes a completed canonical stream as
-// OpenAI Responses JSON using caller-selected encode options, sharing the
-// existing encoder core. Zero option fields fall back to the response context
-// deterministic seeds, preserving canonical zero/default normalization.
-func wireWriteNonStreamJSONWithOptions(ctx context.Context, w http.ResponseWriter, rc frontendpipe.ResponseContext, es aipapi.EventStream, opts EncodeOptions) error {
-	model := rc.ClientModel()
-	if model == "" {
-		model = rc.EffectiveModel()
-	}
-	if model == "" {
-		model = "gpt-4o-mini"
-	}
-	rid := opts.ResponseID
-	if rid == "" {
-		rid = rc.OpenAIResponseID()
-	}
-	mid := opts.MessageID
-	if mid == "" {
-		mid = rc.OpenAIMessageID()
-	}
-	ts := opts.CreatedAt
-	if ts == 0 {
-		ts = rc.DeterministicTimestamp()
-	}
-	if ts == 0 {
-		ts = time.Now().Unix()
-	}
-	resp, err := buildWireResponseInternal(ctx, es, model, rid, mid, ts, opts.ExposeAipUsageExtensions, nil)
-	if err != nil {
-		return err
-	}
-	rc.WriteSessionHeaders(w)
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	return json.NewEncoder(w).Encode(resp)
+	return jsoncodec.NewEncoder(w).Encode(resp)
 }
 
 func buildWireResponse(ctx context.Context, call *aipapi.Call, es aipapi.EventStream, opts EncodeOptions) (wireResponse, error) {
@@ -75,7 +30,7 @@ func buildWireResponse(ctx context.Context, call *aipapi.Call, es aipapi.EventSt
 	if model == "" {
 		model = "gpt-4o-mini"
 	}
-	opts = defaultEncodeOptions(call, opts)
+	opts = defaultEncodeOptions(opts)
 	return buildWireResponseInternal(ctx, es, model, opts.ResponseID, opts.MessageID, opts.CreatedAt, opts.ExposeAipUsageExtensions, opts.namespaceTools)
 }
 
@@ -85,6 +40,9 @@ func buildWireResponseInternal(ctx context.Context, es aipapi.EventStream, model
 	col, err := aipapi.Collect(ctx, &orderTeeStream{inner: tee, order: order})
 	if err != nil {
 		return wireResponse{}, err
+	}
+	if col.FinishReceived {
+		frontendpipe.NotePrefixConsumption(ctx, tee.Status())
 	}
 	responsesExact := make([]aipapi.ReasoningPart, 0, len(col.ReasoningParts))
 	for i := range col.ReasoningParts {
@@ -130,6 +88,9 @@ func buildWireResponseInternal(ctx context.Context, es aipapi.EventStream, model
 			out = append(out, item)
 		case nonstreamOrderTool:
 			if tc, ok := toolsByID[m.toolCallID]; ok {
+				if !utf8.ValidString(tc.Arguments) {
+					return wireResponse{}, fmt.Errorf("openairesponses: output argument text is not valid UTF-8")
+				}
 				if m.customItemID != "" {
 					out = append(out, customToolCallWireObject(m.customItemID, tc.ID, tc.Name, tc.Arguments, "completed"))
 				} else {

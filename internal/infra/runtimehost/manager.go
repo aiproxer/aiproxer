@@ -10,6 +10,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"golang.org/x/sync/semaphore"
+
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 )
 
 // Manager is the production generation publication and acquire surface (req 5.2-5.4, 10, 15).
@@ -27,6 +31,12 @@ type Manager struct {
 	afterRetainHook atomic.Value // func(*Generation)
 	shuttingDown    atomic.Bool
 
+	publicationGate  *semaphore.Weighted
+	acceptance       PublicationAcceptance
+	pending          *publicationReservation // under mu; owns the publication permit
+	resolutionGate   *semaphore.Weighted
+	checkPublication func(context.Context, PublishedRequestPlane) error
+
 	policyMu      sync.Mutex
 	cleanupPolicy CleanupPolicy
 	observer      *ReloadObserver
@@ -39,6 +49,29 @@ func NewManager(maxRetained int, clock *ManualClock) *Manager {
 	return NewManagerWithInstanceID(maxRetained, clock, newRuntimeInstanceID())
 }
 
+// NewGuardedManager coordinates publication validation with acceptance.
+func NewGuardedManager(maxRetained int, check func(context.Context, PublishedRequestPlane) error, acceptance PublicationAcceptance) *Manager {
+	m := NewManager(maxRetained, nil)
+	m.checkPublication = check
+	m.acceptance = acceptance
+	return m
+}
+
+// WithActivePublication runs a durable admission against the active plane
+// while publication is excluded. The callback may not attempt publication.
+func (m *Manager) WithActivePublication(ctx context.Context, run func(PublishedRequestPlane) error) error {
+	if err := m.publicationGate.Acquire(ctx, 1); err != nil {
+		return err
+	}
+	defer m.publicationGate.Release(1)
+	lease, ok := m.Acquire()
+	if !ok {
+		return run(nil)
+	}
+	defer lease.Release()
+	return run(lease.RequestPlane())
+}
+
 // NewManagerWithInstanceID is the deterministic constructor/test seam for a fixed
 // opaque runtime instance identity. Empty instanceID falls back to a random one.
 func NewManagerWithInstanceID(maxRetained int, clock *ManualClock, instanceID string) *Manager {
@@ -49,7 +82,10 @@ func NewManagerWithInstanceID(maxRetained int, clock *ManualClock, instanceID st
 	if instanceID == "" {
 		instanceID = newRuntimeInstanceID()
 	}
-	return &Manager{maxRetained: maxRetained, clock: clock, instanceID: instanceID}
+	return &Manager{
+		maxRetained: maxRetained, clock: clock, instanceID: instanceID,
+		publicationGate: semaphore.NewWeighted(1), resolutionGate: semaphore.NewWeighted(1),
+	}
 }
 
 // InstanceID returns the opaque process/manager incarnation identity.
@@ -115,6 +151,9 @@ func (m *Manager) HasOpenGenerations() bool {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.pending != nil {
+		return true
+	}
 	if g := m.active.Load(); g != nil && g.Lifecycle() != GenClosed {
 		return true
 	}
@@ -210,81 +249,111 @@ func (m *Manager) Acquire() (*Lease, bool) {
 // Retention rejection and host-shutdown rejection roll back the unpublished candidate
 // exactly once after releasing Manager.mu so closers may re-enter status paths (req 10.9).
 func (m *Manager) Publish(candidate *Generation) error {
-	postSwap, err := m.commitPublish(candidate, nil)
+	return m.PublishContext(context.Background(), candidate)
+}
+
+// PublishContext publishes a generation with the given validation context.
+// ErrPublicationUnknown transfers candidate ownership to Manager; callers must
+// resolve or terminally close the reservation rather than discard the candidate.
+func (m *Manager) PublishContext(ctx context.Context, candidate *Generation) error {
+	postSwap, pending, err := m.commitPublish(ctx, candidate, nil)
+	if pending != nil {
+		pending.handoff(nil)
+		return err
+	}
 	if err != nil {
-		if err == ErrHostShuttingDown || err == ErrRetentionBlocked {
-			if cleanupErr := m.discardCandidate(candidate); cleanupErr != nil {
-				return errors.Join(err, cleanupErr)
-			}
-		}
 		return err
 	}
 	postSwap.run()
 	return nil
 }
 
-// commitPublish performs only the guarded generation swap. The caller must run
-// the returned post-swap work after installing any state committed with the
-// generation, so lifecycle observers cannot see a published generation paired
-// with the previous source baseline.
-func (m *Manager) commitPublish(candidate *Generation, committed *bool) (*publishPostSwap, error) {
+// commitPublish owns the prepared candidate and source completion from entry.
+// Once reserved, settlement completes both before releasing publication exclusion.
+func (m *Manager) commitPublish(ctx context.Context, candidate *Generation, finish func(PublicationOutcome)) (_ *publishPostSwap, _ *publicationReservation, err error) {
+	transferred := false
+	defer func() {
+		if transferred {
+			return
+		}
+		if candidate != nil && (err == ErrHostShuttingDown || err == ErrRetentionBlocked || candidate.Lifecycle() == GenPrepared) {
+			if cleanupErr := m.discardCandidate(candidate); cleanupErr != nil {
+				err = errors.Join(err, cleanupErr)
+			}
+		}
+		if finish != nil {
+			finish(PublicationRolledBack)
+		}
+	}()
 	if candidate == nil {
-		return nil, ErrNotPrepared
+		return nil, nil, ErrNotPrepared
 	}
-
+	if err := m.publicationGate.Acquire(ctx, 1); err != nil {
+		return nil, nil, err
+	}
+	defer func() {
+		if !transferred {
+			m.publicationGate.Release(1)
+		}
+	}()
+	if m.checkPublication != nil && candidate.Lifecycle() == GenPrepared {
+		if err := m.checkPublication(ctx, candidate.RequestPlane()); err != nil {
+			return nil, nil, err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	var request PublicationRequest
+	if m.acceptance != nil {
+		request.OperationID = newRuntimeInstanceID()
+	}
 	m.mu.Lock()
-	var reject error
-	switch {
-	case m.shuttingDown.Load():
-		reject = ErrHostShuttingDown
-	default:
-		switch candidate.Lifecycle() {
-		case GenPrepared:
-			// ok
-		case GenPreparing:
-			m.mu.Unlock()
-			return nil, ErrNotPrepared
-		case GenActive, GenRetiring, GenQuiescing, GenQuiesced, GenDrained, GenClosing, GenClosed:
-			m.mu.Unlock()
-			return nil, ErrAlreadyPublished
-		default:
-			m.mu.Unlock()
-			return nil, ErrNotPrepared
-		}
-
-		if len(m.retained) >= m.maxRetained && m.active.Load() != nil {
-			reject = ErrRetentionBlocked
-		} else {
-			prev := m.active.Load()
-			var prevID int64
-			if prev != nil {
-				prevID = prev.ID()
-			}
-			id := m.nextID.Add(1)
-			publishedAt := time.Now().UTC()
-			if m.clock != nil {
-				publishedAt = m.clock.Now()
-			}
-			if err := candidate.assignPublishWithInstance(id, prevID, m.instanceID, publishedAt); err != nil {
-				m.mu.Unlock()
-				return nil, err
-			}
-
-			prior := m.active.Swap(candidate)
-			if committed != nil {
-				*committed = true
-			}
-			if prior != nil {
-				prior.markRetiring()
-				m.retained = append(m.retained, prior)
-			}
-			m.mu.Unlock()
-			return &publishPostSwap{manager: m, prior: prior, candidate: candidate}, nil
-		}
+	if m.shuttingDown.Load() {
+		m.mu.Unlock()
+		return nil, nil, ErrHostShuttingDown
 	}
+	if candidate.Lifecycle() != GenPrepared {
+		m.mu.Unlock()
+		if candidate.Lifecycle() >= GenActive && candidate.Lifecycle() <= GenClosed {
+			return nil, nil, ErrAlreadyPublished
+		}
+		return nil, nil, ErrNotPrepared
+	}
+	if len(m.retained) >= m.maxRetained && m.active.Load() != nil {
+		m.mu.Unlock()
+		return nil, nil, ErrRetentionBlocked
+	}
+	if err := candidate.reservePublication(); err != nil {
+		m.mu.Unlock()
+		return nil, nil, err
+	}
+	request.Plane = candidate.RequestPlane()
+	p := &publicationReservation{
+		request:   request,
+		candidate: candidate, finish: finish, ready: make(chan struct{}),
+	}
+	m.pending = p
 	m.mu.Unlock()
-
-	return nil, reject
+	transferred = true
+	receipt := PublicationReceipt{Outcome: PublicationCommitted}
+	if m.acceptance != nil {
+		receipt.Outcome = PublicationUnknown
+		err = safety.Call(safety.BoundaryWorker, "publication_acceptance", func() error {
+			var acceptErr error
+			receipt, acceptErr = m.acceptance.Accept(ctx, p.request)
+			return acceptErr
+		})
+	}
+	if receipt.Outcome != PublicationCommitted && receipt.Outcome != PublicationRolledBack {
+		return nil, p, errors.Join(ErrPublicationUnknown, err)
+	}
+	defer close(p.ready)
+	post, cleanupErr := m.settlePublication(p, receipt)
+	if receipt.Outcome == PublicationRolledBack {
+		return nil, nil, errors.Join(ErrPublicationUnavailable, err, cleanupErr)
+	}
+	return post, nil, nil
 }
 
 func (m *Manager) discardCandidate(g *Generation) error {
@@ -323,10 +392,11 @@ func (m *Manager) retryDiscardedCandidates(ctx context.Context) error {
 }
 
 type publishPostSwap struct {
-	once      sync.Once
-	manager   *Manager
-	prior     *Generation
-	candidate *Generation
+	once        sync.Once
+	manager     *Manager
+	prior       *Generation
+	candidate   *Generation
+	afterCommit func()
 }
 
 func (p *publishPostSwap) run() {
@@ -340,6 +410,14 @@ func (p *publishPostSwap) run() {
 		// After the active swap so compile/compose failures cannot start work.
 		_, observer := p.manager.retirementDeps()
 		startPublishedWork(p.candidate, observer)
+		if p.afterCommit != nil {
+			if err := safety.Call(safety.BoundaryWorker, "publication_diagnostics", func() error {
+				p.afterCommit()
+				return nil
+			}); err != nil && observer != nil {
+				observer.ObserveLifecycle(context.Background(), "cleanup", string(LifecycleOutcomeCleanupFailed), 0)
+			}
+		}
 	})
 }
 

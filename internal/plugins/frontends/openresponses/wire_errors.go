@@ -1,12 +1,14 @@
 package openresponses
 
 import (
+	"context"
 	"errors"
 	"net/http"
 
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/decodeqos"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/execerr"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/frontendpipe"
+	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
 // WireErrors implements frontendpipe.WireErrors for OpenResponses envelopes.
@@ -53,13 +55,25 @@ func (WireErrors) WriteEncodeFailed(w http.ResponseWriter) error {
 }
 
 func (WireErrors) WriteExecuteError(w http.ResponseWriter, out execerr.Outcome) error {
-	if out.Err != nil {
-		status, typ, code, message := classifyExecutionError(out.Err)
+	// Preserve genuine upstream StreamError and cancellation precedence.
+	cause := out.CauseForWireClassification()
+	if streamErr, ok := errors.AsType[*aipapi.StreamError](cause); ok {
+		status, typ, code, message := classifyCanonicalEventError(aipapi.Event{
+			Kind: aipapi.EventError, ErrorCode: streamErr.Code, ErrorMessage: streamErr.Message,
+		})
 		writeWireError(w, status, typ, code, message)
 		return nil
 	}
-	status, typ, code, message := mapExecuteOutcome(out)
-	writeWireError(w, status, typ, code, message)
+	switch {
+	case errors.Is(cause, context.Canceled):
+		writeWireError(w, http.StatusBadRequest, "invalid_request_error", "client_closed_request", "Request canceled")
+	case errors.Is(cause, context.DeadlineExceeded):
+		writeWireError(w, http.StatusGatewayTimeout, "timeout_error", "timeout", "Request timed out")
+	default:
+		status, typ, code, message := mapExecuteOutcome(out)
+		frontendpipe.WriteLimitHeaders(w, out, false)
+		writeWireError(w, status, typ, code, message)
+	}
 	return nil
 }
 
@@ -90,6 +104,11 @@ func mapExecuteOutcome(out execerr.Outcome) (status int, typ, code, message stri
 		default:
 			typ = "invalid_request_error"
 		}
+	case execerr.KindLimitDenied:
+		typ, code = "too_many_requests", frontendpipe.LimitDenialCode(out)
+		if status == http.StatusServiceUnavailable {
+			typ = "server_error"
+		}
 	case execerr.KindPolicyDenied:
 		typ, code = "permission_error", "policy_denied"
 	case execerr.KindPolicyFailure:
@@ -106,6 +125,8 @@ func mapExecuteOutcome(out execerr.Outcome) (status int, typ, code, message stri
 		typ, code = "server_error", "token_accounting_unavailable"
 	case execerr.KindBackendUnavailable:
 		typ, code = "server_error", "backend_unavailable"
+	case execerr.KindOperatorTerminated:
+		typ, code = "server_error", "server_error"
 	case execerr.KindClientReject:
 		typ, code = "invalid_request_error", "invalid_request"
 		if out.Status == http.StatusRequestEntityTooLarge {

@@ -1,10 +1,11 @@
 package aipapi
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // DecisionKind names the typed question shapes the canonical decision contract carries.
@@ -40,28 +41,28 @@ const decisionDistributionTolerance = 1e-6
 // and the ordered questions an upstream must judge. Evidence and question payloads are
 // carried as the original JSON bytes so their type and content survive unchanged.
 type DecisionRequest struct {
-	Evidence  json.RawMessage    // original JSON value: string, object or array
-	Questions []DecisionQuestion // client order
+	Evidence  jsoncodec.RawMessage // original JSON value: string, object or array
+	Questions []DecisionQuestion   // client order
 }
 
 // DecisionQuestion is one named typed question. The fields a question carries must match
 // its Kind: noul questions take TrueCriteria/FalseCriteria, choice questions take Options,
 // and score questions take Levels.
 type DecisionQuestion struct {
-	ID           string          // required for System One; unique
-	Kind         DecisionKind    // noul, choice or score
-	Instructions json.RawMessage // string, object or array
+	ID           string               // required for System One; unique
+	Kind         DecisionKind         // noul, choice or score
+	Instructions jsoncodec.RawMessage // string, object or array
 
-	TrueCriteria, FalseCriteria json.RawMessage // noul only, optional
+	TrueCriteria, FalseCriteria jsoncodec.RawMessage // noul only, optional
 
-	Options []DecisionOption  // choice: 1..255, client order
-	Levels  []json.RawMessage // score: 2..10 descriptions, low to high
+	Options []DecisionOption       // choice: 1..255, client order
+	Levels  []jsoncodec.RawMessage // score: 2..10 descriptions, low to high
 }
 
 // DecisionOption is one named choice of a choice question, in client order.
 type DecisionOption struct {
 	Name        string
-	Description json.RawMessage // nil means JSON null
+	Description jsoncodec.RawMessage // nil means JSON null
 }
 
 // DecisionResult is an upstream's typed judgment for a DecisionRequest: the resolved
@@ -384,7 +385,7 @@ func validateDecisionFinite(field string, value float64) error {
 	return nil
 }
 
-func validateDecisionJSONValue(field string, value json.RawMessage, maxBytes int, required bool) error {
+func validateDecisionJSONValue(field string, value jsoncodec.RawMessage, maxBytes int, required bool) error {
 	if len(value) == 0 {
 		if required {
 			return &ValidationError{Field: field, Message: "is required and must be a JSON value"}
@@ -394,7 +395,7 @@ func validateDecisionJSONValue(field string, value json.RawMessage, maxBytes int
 	if len(value) > maxBytes {
 		return &ValidationError{Field: field, Message: fmt.Sprintf("exceeds %d bytes", maxBytes)}
 	}
-	if !json.Valid(value) {
+	if !jsoncodec.Valid(value) {
 		return &ValidationError{Field: field, Message: "must be valid JSON when set"}
 	}
 	return nil

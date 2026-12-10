@@ -10,6 +10,12 @@ import (
 	aipplugin "github.com/aiproxer/aiproxer/pkg/aipsdk/plugin"
 )
 
+// GenerationValidator retains an enabled instance's compilation callback.
+type GenerationValidator struct {
+	InstanceID string
+	Validate   func(aipfeature.GenerationView) error
+}
+
 // FeatureBundleRegistry represents any registry or catalog capable of building FeatureBundles.
 type FeatureBundleRegistry interface {
 	BuildFeatureBundle(factoryKey string, n yaml.Node) (aipfeature.FeatureBundle, error)
@@ -60,6 +66,7 @@ func mergeBuiltFeatureBundlesWithHost(
 ) (GeneratedMergeSurface, error) {
 	cs := aipfeature.NewContributionSet()
 	var lifecycles []aipplugin.Lifecycle
+	var validators []GenerationValidator
 	diagnostics := make([]FeatureDiagnosticProjection, 0, len(bundles))
 	bIdx := 0
 	for _, regEntry := range registrations {
@@ -79,6 +86,9 @@ func mergeBuiltFeatureBundlesWithHost(
 			return GeneratedMergeSurface{}, err
 		}
 		lifecycles = appendLifecycles(lifecycles, b.Lifecycles)
+		if b.ValidateGeneration != nil {
+			validators = append(validators, GenerationValidator{InstanceID: pluginID, Validate: b.ValidateGeneration})
+		}
 		diagnostics = append(diagnostics, FeatureDiagnosticProjection{
 			InstanceID:  pluginID,
 			Projections: cloneDiagnosticPlaneProjections(aipfeature.ProjectDiagnostics(b.PlaneSet)),
@@ -93,12 +103,16 @@ func mergeBuiltFeatureBundlesWithHost(
 			return GeneratedMergeSurface{}, err
 		}
 		lifecycles = appendLifecycles(lifecycles, eb.Lifecycles)
+		if eb.ValidateGeneration != nil {
+			validators = append(validators, GenerationValidator{InstanceID: extraID, Validate: eb.ValidateGeneration})
+		}
 	}
 	return GeneratedMergeSurface{
-		Frozen:             cs.Freeze(),
-		Lifecycles:         lifecycles,
-		set:                cs,
-		featureDiagnostics: diagnostics,
+		GenerationValidators: validators,
+		Frozen:               cs.Freeze(),
+		Lifecycles:           lifecycles,
+		set:                  cs,
+		featureDiagnostics:   diagnostics,
 	}, nil
 }
 

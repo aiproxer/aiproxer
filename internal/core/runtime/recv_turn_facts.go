@@ -22,6 +22,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/usageevidence"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	sdk "github.com/aiproxer/aiproxer/pkg/aipsdk/hooks"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/session"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/terminaldecision"
 )
@@ -135,12 +136,16 @@ type recvTurnFactsInput struct {
 	billingCallState       *billingCallState
 	submissionID           string
 
+	directiveSnapshot            conversationprojection.DirectiveSnapshot
 	conversationSnapshot         conversationprojection.Snapshot
 	conversationProvenance       []conversationprojection.OverlayProvenance
 	conversationFilteredBaseline aipapi.Call
 	ingressCall                  aipapi.Call
+	detachedCustomerIngress      *aipapi.Call
 	continuationIntent           continuationIntentFacts
-	wirePayload                  *wireAttemptPayload
+	ingressHistoryIndexed        bool
+	ingressToolNames             map[string]struct{}
+	baselineToolNames            map[string]string
 }
 
 func withBillingStoreID(input recvTurnFactsInput, storeID string, stamped bool) recvTurnFactsInput {
@@ -194,12 +199,25 @@ type recvTurnFacts struct {
 	billingCallState       *billingCallState
 	submissionID           string
 
+	directiveSnapshot            conversationprojection.DirectiveSnapshot
 	conversationSnapshot         conversationprojection.Snapshot
 	conversationProvenance       []conversationprojection.OverlayProvenance
 	conversationFilteredBaseline aipapi.Call
 	ingressCall                  aipapi.Call
+	detachedCustomerIngress      *aipapi.Call // owned immutable copy, only when detached submit hooks and stream counting coexist
 	continuationIntent           continuationIntentFacts
-	wirePayload                  *wireAttemptPayload
+	ingressHistoryIndexed        bool
+	ingressToolNames             map[string]struct{}
+	baselineToolNames            map[string]string
+}
+
+func (f recvTurnFacts) conversationViewNeedsReassertion() bool {
+	return len(f.conversationSnapshot.NeverBackend) > 0 || len(f.conversationSnapshot.Steering) > 0 || len(f.conversationProvenance) > 0
+}
+
+func (f requestTerminalFacts) projectContext(ctx context.Context, logger *slog.Logger) context.Context {
+	f.call, f.ingressCall, f.conversationFilteredBaseline = aipapi.Call{}, aipapi.Call{}, aipapi.Call{}
+	return f.toRecvTurnFacts(ctx).projectContext(ctx, logger)
 }
 
 func (f requestTerminalFacts) toRecvTurnFacts(ctx context.Context) recvTurnFacts {
@@ -231,17 +249,17 @@ func (f requestTerminalFacts) toRecvTurnFacts(ctx context.Context) recvTurnFacts
 		conversationFilteredBaseline: f.conversationFilteredBaseline,
 		ingressCall:                  f.ingressCall,
 		continuationIntent:           f.continuationIntent,
-		wirePayload:                  f.wirePayload,
 	}, f.storeID, f.storeIDStamped))
 }
 
 func newRecvTurnFacts(ctx context.Context, in recvTurnFactsInput) recvTurnFacts {
 	f := recvTurnFacts(in)
+	f.directiveSnapshot = conversationprojection.DirectiveStateFromContext(ctx).Snapshot()
 	f.baseline = aipapi.CloneCall(in.baseline)
-	if len(in.ingressCall.Items) > 0 || len(in.ingressCall.Messages) > 0 {
+	if in.ingressCall.ID != "" || len(in.ingressCall.Items) > 0 || len(in.ingressCall.Messages) > 0 {
 		f.ingressCall = aipapi.CloneCall(in.ingressCall)
 	} else {
-		f.ingressCall = aipapi.CloneCall(in.baseline)
+		f.ingressCall = f.baseline
 	}
 	f.recvViews = cloneRecvViews(in.recvViews)
 	f.routePrefs = slices.Clone(in.routePrefs)
@@ -258,10 +276,6 @@ func newRecvTurnFacts(ctx context.Context, in recvTurnFactsInput) recvTurnFacts 
 	}
 	f.captureBoundModelViews(ctx)
 	return f
-}
-
-func (f recvTurnFacts) clone() recvTurnFacts {
-	return newRecvTurnFacts(context.Background(), recvTurnFactsInput(f))
 }
 
 // captureBoundModelViews freezes the request's model publications before any
@@ -305,7 +319,10 @@ func (f *recvTurnFacts) captureBoundModelViews(ctx context.Context) {
 // existing hooks, SDK seams, and diagnostics. It never reads live generation
 // state and does not own cancellation or deadlines.
 func (f recvTurnFacts) projectContext(parent context.Context, logger *slog.Logger) context.Context {
-	ctx := diag.EnsureCallDiag(parent, f.traceID, f.aLegID)
+	ctx := diag.EnsureCallDiag(policydecision.WithTurn(parent, f.recvViews.PolicyTurn), f.traceID, f.aLegID)
+	if !conversationprojection.DirectiveStateFromContext(ctx).BelongsTo(f.directiveSnapshot) {
+		ctx = conversationprojection.WithDirectiveState(ctx, conversationprojection.DirectiveStateFromSnapshot(f.directiveSnapshot))
+	}
 
 	if f.metering != nil {
 		ctx = withMeteringHolder(ctx, f.metering)

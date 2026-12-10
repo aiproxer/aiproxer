@@ -155,7 +155,9 @@ func TestConvertOrphanedToolResultsPreservesPartOrder(t *testing.T) {
 		},
 	}
 
-	convertOrphanedToolResults(call)
+	if err := convertOrphanedToolResults(call); err != nil {
+		t.Fatal(err)
+	}
 
 	// Expected order preserves the original A -> B -> C sequence: the known
 	// results bracket the converted orphan instead of all known results being
@@ -198,7 +200,9 @@ func TestConvertOrphanedToolResultsLeavesKnownOnlyMessagesUntouched(t *testing.T
 			},
 		},
 	}
-	convertOrphanedToolResults(call)
+	if err := convertOrphanedToolResults(call); err != nil {
+		t.Fatal(err)
+	}
 	if len(call.Messages) != 2 {
 		t.Fatalf("messages = %d, want 2: %#v", len(call.Messages), call.Messages)
 	}

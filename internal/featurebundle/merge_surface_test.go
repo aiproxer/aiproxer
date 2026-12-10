@@ -776,3 +776,39 @@ func TestContributeBundle_PlaneSetReplay(t *testing.T) {
 	cTR := aipfeature.Get(conflictFrozen, aipfeature.PlaneToolReactors)
 	assert.Len(t, cTR, 0)
 }
+
+func TestGenerationValidators_RetainedWithInstanceAcrossBinders(t *testing.T) {
+	t.Parallel()
+	reg := pluginreg.NewRegistry()
+	calls := 0
+	factory := func(yaml.Node) (aipfeature.FeatureBundle, error) {
+		b := makeTestBundle(func(cs *aipfeature.ContributionSet) {
+			require.NoError(t, aipfeature.Contribute(cs, aipfeature.PlaneAttemptTransforms, "proof", []request.AttemptTransform{testAttemptTransform{tag: "attempt"}}))
+			require.NoError(t, aipfeature.Contribute(cs, aipfeature.PlaneStreamObserverFactories, "proof", []response.StreamObserverFactory{testStreamObserverFactory{tag: "observer"}}))
+			require.NoError(t, aipfeature.Contribute(cs, aipfeature.PlaneCompactionPreservers, "proof", []compaction.Preserver{testCompactionPreserver{tag: "preserver"}}))
+		})
+		b.ValidateGeneration = func(aipfeature.GenerationView) error { calls++; return errors.New("retained validation") }
+		return b, nil
+	}
+	require.NoError(t, reg.RegisterFeature("proof", factory))
+	g, err := MergeFeatureSurfacesWithHost(reg, []aipsdk.Registration{
+		{Kind: aipsdk.PluginKindFeature, FactoryKind: "proof", ID: "configured-instance", Enabled: true},
+		{Kind: aipsdk.PluginKindFeature, FactoryKind: "proof", ID: "disabled-instance", Enabled: false},
+	}, HostContributions{})
+	require.NoError(t, err)
+	require.Zero(t, calls, "merge must not invoke generation validation")
+	g, err = g.BindAttemptTransforms("binder", []request.AttemptTransform{testAttemptTransform{tag: "attempt"}})
+	require.NoError(t, err)
+	g, err = g.BindStreamObserverFactories("binder", []response.StreamObserverFactory{testStreamObserverFactory{tag: "observer"}})
+	require.NoError(t, err)
+	g, err = g.BindCompactionPreservers("binder", []compaction.Preserver{testCompactionPreserver{tag: "preserver"}})
+	require.NoError(t, err)
+	g, err = g.MergeCandidatePlanes(makeTestBundle(func(cs *aipfeature.ContributionSet) {
+		require.NoError(t, aipfeature.Contribute(cs, aipfeature.PlaneCompletionGates, "overlay", []completion.Gate{testCompGate{tag: "gate"}}))
+	}).PlaneSet)
+	require.NoError(t, err)
+	require.Len(t, g.GenerationValidators, 1)
+	require.Equal(t, "configured-instance", g.GenerationValidators[0].InstanceID)
+	require.EqualError(t, g.GenerationValidators[0].Validate(aipfeature.NewGenerationView(nil)), "retained validation")
+	require.Equal(t, 1, calls)
+}

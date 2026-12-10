@@ -1,6 +1,10 @@
 package acp
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"hash"
 	"strings"
 	"testing"
 
@@ -365,5 +369,84 @@ func TestPrepareTranscriptCall_NonEmptyReplacesWithSingleUserMessage(t *testing.
 	}
 	if got.ID != orig.ID {
 		t.Fatal("ID must be preserved on transcript replacement")
+	}
+}
+
+type countingHistoryHash struct {
+	hash.Hash
+	bytes int
+}
+
+func (h *countingHistoryHash) Write(p []byte) (int, error) {
+	h.bytes += len(p)
+	return h.Hash.Write(p)
+}
+
+func TestComputeHistory_HashesEachMessageOnce(t *testing.T) {
+	h := &TranscriptHistoryCoordinator{}
+	prior := []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("before")}}}
+	state := newHistoryState(prior)
+	for _, tc := range []struct {
+		name, first, last string
+		reset             bool
+	}{
+		{"append", "before", "after", false},
+		{"edit", "edited", "after", true},
+		{"retry", "before", "", false},
+		{"shrink", "", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var messages []aipapi.Message
+			var serialized string
+			for _, text := range []string{tc.first, tc.last} {
+				if text == "" {
+					continue
+				}
+				messages = append(messages, aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(text)}})
+				serialized += "user|text:" + text + "|\n"
+			}
+			counter := &countingHistoryHash{Hash: sha256.New()}
+			got := h.computeHistoryAndUserMessage(messages, state, counter)
+			digest := sha256.Sum256([]byte(serialized))
+			if got.ResetNeeded != tc.reset || got.HistoryState.prefixHash != hex.EncodeToString(digest[:]) || got.HistoryState.messageCount != len(messages) || counter.bytes != len(serialized) {
+				t.Fatalf("result=%+v bytes=%d want reset=%v bytes=%d digest=%x", got, counter.bytes, tc.reset, len(serialized), digest)
+			}
+		})
+	}
+}
+
+func BenchmarkComputeHistoryAppend(b *testing.B) {
+	for _, size := range []int{64 << 10, 1 << 20} {
+		b.Run(fmt.Sprint(size), func(b *testing.B) {
+			messages := make([]aipapi.Message, 200)
+			for i := range messages {
+				messages[i] = aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(strings.Repeat("x", size/len(messages)))}}
+			}
+			state := newHistoryState(messages[:199])
+			h := &TranscriptHistoryCoordinator{}
+			b.ReportAllocs()
+			for b.Loop() {
+				h.ComputeHistoryAndUserMessage(messages, state)
+			}
+		})
+	}
+}
+
+// hashMessagesPrefix computes a stable SHA-256 hash of the first endExclusive
+// messages, used for conversation-prefix divergence detection.
+func hashMessagesPrefix(messages []aipapi.Message, endExclusive int) string {
+	if endExclusive <= 0 || endExclusive > len(messages) {
+		endExclusive = len(messages)
+	}
+	h := sha256.New()
+	appendMessageHash(h, messages[:endExclusive])
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// newHistoryState creates a history state from the full message list.
+func newHistoryState(messages []aipapi.Message) historyState {
+	return historyState{
+		messageCount: len(messages),
+		prefixHash:   hashMessagesPrefix(messages, len(messages)),
 	}
 }

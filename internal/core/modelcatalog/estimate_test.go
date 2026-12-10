@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/aiproxer/aiproxer/internal/core/modelcatalog"
+	"github.com/aiproxer/aiproxer/internal/core/spill"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
@@ -35,6 +36,58 @@ func TestDefaultSizeEstimator_textOnly_available(t *testing.T) {
 	}
 	if got.Basis != modelcatalog.EstimateBasisCanonicalUTF8 {
 		t.Fatalf("Basis: got %q", got.Basis)
+	}
+}
+
+func TestDefaultSizeEstimator_SpilledContentHasSameRoutingSize(t *testing.T) {
+	t.Parallel()
+	text := strings.Repeat("a", spill.Threshold)
+	raw := `"` + text + `"`
+	session := spill.NewSession(spill.NewLedger(), nil)
+	t.Cleanup(session.Close)
+	store := func(s string) *aipapi.ContentBlob {
+		t.Helper()
+		src, err := session.Store(strings.NewReader(s), int64(len(s)))
+		if err != nil || src == nil {
+			t.Fatalf("store: source present=%v, error=%v", src != nil, err)
+		}
+		blob, err := aipapi.NewContentBlob(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return blob
+	}
+	textBlob, rawBlob := store(text), store(raw)
+	inline := []aipapi.Call{
+		{Messages: []aipapi.Message{
+			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(text)}},
+			{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, Content: json.RawMessage(raw), ToolCallID: "c"}}},
+		}},
+		{Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartFileRef, FileData: text}}},
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartRefusal, Refusal: text}}},
+			{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{CallID: "c", Output: text}},
+		}},
+	}
+	for _, call := range inline {
+		spilled := aipapi.CloneCall(call)
+		if len(spilled.Messages) != 0 {
+			p := &spilled.Messages[0].Parts[0]
+			p.Text, p.TextBlob = "", textBlob
+			p = &spilled.Messages[1].Parts[0]
+			p.Content, p.ContentBlob = nil, rawBlob
+		} else {
+			p := &spilled.Items[0].Content[0]
+			p.FileData, p.FileDataBlob = "", textBlob
+			p = &spilled.Items[1].Content[0]
+			p.Refusal, p.RefusalBlob = "", textBlob
+			tr := spilled.Items[2].ToolResult
+			tr.Output, tr.OutputBlob = "", textBlob
+		}
+		est := modelcatalog.DefaultSizeEstimator{}
+		if got, want := est.Estimate(t.Context(), spilled), est.Estimate(t.Context(), call); got != want || !want.Available {
+			t.Errorf("spilled estimate = %+v, inline = %+v", got, want)
+		}
 	}
 }
 
@@ -245,7 +298,7 @@ func TestDefaultSizeEstimator_itemAuthorityCountsToolResult(t *testing.T) {
 		},
 		{
 			Kind: aipapi.ItemKindToolCall, ID: "tc-1", Status: aipapi.ItemStatusCompleted,
-			ToolCall: &aipapi.ToolCallItem{CallID: "call-1", Name: "lookup", Arguments: json.RawMessage(`{"q":"widget"}`)},
+			ToolCall: toolCallFixture("call-1", "lookup", json.RawMessage(`{"q":"widget"}`)),
 		},
 		{
 			Kind: aipapi.ItemKindToolResult, ID: "tr-1", Status: aipapi.ItemStatusCompleted,

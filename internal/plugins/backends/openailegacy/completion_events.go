@@ -1,17 +1,22 @@
 package openailegacy
 
 import (
-	"encoding/json"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/openaiusage"
+	"github.com/aiproxer/aiproxer/internal/plugins/protocols/openaicontrols"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/packages/respjson"
 )
 
 // CompletionEvents converts a non-streaming ChatCompletion response into canonical events.
 func CompletionEvents(comp openai.ChatCompletion) []aipapi.Event {
+	return completionEvents(comp, false)
+}
+
+func completionEvents(comp openai.ChatCompletion, logprobs bool) []aipapi.Event {
 	events := []aipapi.Event{{Kind: aipapi.EventResponseStarted}}
 
 	for _, choice := range comp.Choices {
@@ -32,6 +37,13 @@ func CompletionEvents(comp openai.ChatCompletion) []aipapi.Event {
 				events = append(events, aipapi.Event{Kind: aipapi.EventMessageStarted})
 			}
 			events = append(events, aipapi.Event{Kind: aipapi.EventTextDelta, Delta: msg.Content})
+		}
+
+		if logprobs && msg.Refusal != "" {
+			events = append(events, openaicontrols.ChatRefusalEvent(msg.Refusal))
+		}
+		if logprobs && choice.JSON.Logprobs.Valid() {
+			events = append(events, openaicontrols.ChatLogprobsEvent(choice.JSON.Logprobs.Raw()))
 		}
 
 		if len(msg.ToolCalls) > 0 {
@@ -107,7 +119,7 @@ func firstReasoningField(fields map[string]respjson.Field, requireNonSpace bool,
 			continue
 		}
 		var s string
-		if json.Unmarshal([]byte(raw), &s) != nil {
+		if jsoncodec.Unmarshal([]byte(raw), &s) != nil {
 			continue
 		}
 		if requireNonSpace && strings.TrimSpace(s) == "" {

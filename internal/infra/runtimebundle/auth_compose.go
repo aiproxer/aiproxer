@@ -54,10 +54,21 @@ func needsInjectedRemoteDecider(h sdkauth.HandlerKind, rl sdkauth.RequiredLevel)
 
 func resolveHTTPAuthProviders(cfg *config.Config, log *slog.Logger, opts *BuildOptions, authEvents *coreauth.EventDispatcher, sap coreauth.SessionAuditPolicy) ([]httpauth.Provider, error) {
 	// Non-empty override with only nil entries must not bypass composed config auth (security).
+	var chain []httpauth.Provider
 	if opts != nil && httpAuthProvidersHasNonNil(opts.Auth.HTTPAuthProviders) {
-		return slices.Clone(opts.Auth.HTTPAuthProviders), nil
+		chain = slices.Clone(opts.Auth.HTTPAuthProviders)
+	} else {
+		composed, err := composeHTTPAuthProviders(cfg, log, opts, authEvents, sap)
+		if err != nil {
+			return nil, err
+		}
+		chain = composed
 	}
-	return composeHTTPAuthProviders(cfg, log, opts, authEvents, sap)
+	// Native surface authenticators lead the chain and end it only with a terminal principal.
+	if opts != nil && httpAuthProvidersHasNonNil(opts.Production.NativeAuthProviders) {
+		chain = append(append(make([]httpauth.Provider, 0, len(chain)+len(opts.Production.NativeAuthProviders)), opts.Production.NativeAuthProviders...), chain...)
+	}
+	return chain, nil
 }
 
 // httpAuthProvidersHasNonNil reports whether providers contains at least one non-nil entry.

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/config"
+	"github.com/aiproxer/aiproxer/internal/infra/metrics"
 	"github.com/aiproxer/aiproxer/internal/infra/osenv"
 	"github.com/aiproxer/aiproxer/internal/pluginreg"
 	"github.com/aiproxer/aiproxer/internal/testkit/localstubreg"
@@ -248,15 +249,19 @@ func TestOptionalUsageProcess41_DirectProcessGuard(t *testing.T) {
 func TestOptionalUsageProcess41_LateStartupFailure(t *testing.T) {
 	cfg := task41BaseConfig()
 	cfg.ControlPlane.AsyncOptionalUsage = true
-	cfg.Server.LargePayloadFastPath.MemorySpoolBytes = 1024
-	cfg.Server.LargePayloadFastPath.MaxInflightSpoolBytes = 512
+	cfg.Observability.Metrics.Enabled = true
 	log, store := &task41Log{}, &task41Store{}
-	ps, err := NewProcessServices(t.Context(), task41ProcessInput(cfg, log, store))
+	in := task41ProcessInput(cfg, log, store)
+	in.Opts.Production.RegisterStartupMetrics = func(reg prometheus.Registerer) error {
+		_, err := metrics.RegisterOptionalUsageLossProm(reg)
+		return err
+	}
+	ps, err := NewProcessServices(t.Context(), in)
 	if ps != nil {
 		t.Cleanup(func() { task41CloseProcess(t, ps) })
 	}
-	if ps != nil || err == nil || !strings.Contains(err.Error(), "runtimebundle: spool ledger:") {
-		t.Fatalf("late startup fixture did not reach the spool failure: process=%t err=%v", ps != nil, err)
+	if ps != nil || err == nil || !strings.Contains(err.Error(), "runtimebundle: register optional usage loss metric:") {
+		t.Fatalf("late startup fixture did not reach the optional usage registration failure: process=%t err=%v", ps != nil, err)
 	}
 	if store.closed != 1 {
 		t.Errorf("unpublished ordinary store closed %d times, want once", store.closed)

@@ -1,7 +1,6 @@
 package stdhttp
 
 import (
-	"encoding/json"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -10,6 +9,7 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/core/modelregistry"
 	"github.com/aiproxer/aiproxer/internal/core/modelview"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 type modelRegistryStatusResponse struct {
@@ -56,7 +56,7 @@ func (h *ModelRegistryStatusHandler) ServeHTTP(w http.ResponseWriter, r *http.Re
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	enc := json.NewEncoder(w)
+	enc := jsoncodec.NewEncoder(w)
 	enc.SetEscapeHTML(true)
 	var resp modelRegistryStatusResponse
 	if r != nil {

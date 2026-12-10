@@ -46,6 +46,25 @@ func ConnectorTempDir(tb testing.TB) string {
 // in a test-owned discovery root. Each fixture gets its own executable.
 func StageConnectorBinary(tb testing.TB, root, connectorDir, cmdPkg, binName string) (rel, digest string) {
 	tb.Helper()
+	return stageConnectorBinary(tb, root, connectorDir, cmdPkg, binName, "-w")
+}
+
+// StageConnectorBinaryWithLdflags is StageConnectorBinary with an explicit
+// linker-flag set. The flags are part of the cache key: two binaries linked
+// with different -X values are different executables (and carry different
+// digests), so they must never share a cached entry. Fixture-only endpoint
+// injection uses this to bake a per-test loopback endpoint into a test-only
+// connector binary while the production binary keeps the plain build.
+func StageConnectorBinaryWithLdflags(tb testing.TB, root, connectorDir, cmdPkg, binName, ldflags string) (rel, digest string) {
+	tb.Helper()
+	if strings.TrimSpace(ldflags) == "" {
+		tb.Fatal("StageConnectorBinaryWithLdflags: ldflags is empty")
+	}
+	return stageConnectorBinary(tb, root, connectorDir, cmdPkg, binName, ldflags)
+}
+
+func stageConnectorBinary(tb testing.TB, root, connectorDir, cmdPkg, binName, ldflags string) (rel, digest string) {
+	tb.Helper()
 	buildDir := filepath.Join(findRepoRoot(tb), connectorDir)
 	if runtime.GOOS == "windows" && !strings.HasSuffix(binName, ".exe") {
 		binName += ".exe"
@@ -56,7 +75,7 @@ func StageConnectorBinary(tb testing.TB, root, connectorDir, cmdPkg, binName str
 		tb.Fatal(err)
 	}
 
-	key := filepath.Join(buildDir, cmdPkg)
+	key := filepath.Join(buildDir, cmdPkg) + "\x00" + ldflags
 	connectorCacheMu.Lock()
 	if cb, ok := connectorCache[key]; ok {
 		connectorCacheMu.Unlock()
@@ -67,7 +86,7 @@ func StageConnectorBinary(tb testing.TB, root, connectorDir, cmdPkg, binName str
 	}
 	defer connectorCacheMu.Unlock()
 
-	cmd := exec.Command("go", "build", "-ldflags=-w", "-o", dst, cmdPkg)
+	cmd := exec.Command("go", "build", "-ldflags="+ldflags, "-o", dst, cmdPkg)
 	cmd.Dir = buildDir
 	cmd.Env = append(os.Environ(), "GOWORK=off")
 	if out, err := cmd.CombinedOutput(); err != nil {

@@ -4,13 +4,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
 	"time"
 
 	aipstate "github.com/aiproxer/aiproxer/pkg/aipsdk/state"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 const (
@@ -61,7 +61,7 @@ func makeRegistryBranch(entry branchEntry, incarnation uint64) registryBranch {
 	}
 }
 
-func decodeRegistrySlot(raw json.RawMessage) (*registryBranch, error) {
+func decodeRegistrySlot(raw jsoncodec.RawMessage) (*registryBranch, error) {
 	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 		return nil, nil
 	}
@@ -69,7 +69,7 @@ func decodeRegistrySlot(raw json.RawMessage) (*registryBranch, error) {
 		return nil, fmt.Errorf("%w: incomplete or ambiguous registry slot", ErrInvalidState)
 	}
 	var slot registryBranch
-	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder := jsoncodec.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&slot); err != nil {
 		return nil, fmt.Errorf("%w: malformed registry slot", ErrInvalidState)
@@ -77,14 +77,14 @@ func decodeRegistrySlot(raw json.RawMessage) (*registryBranch, error) {
 	if slot.Incarnation == 0 || slot.ExpiresAt.IsZero() || slot.Key != normalizeBranchKey(slot.Key) ||
 		!validRegistryIdentity(slot.Key.Binding(), slot.State.BranchState) ||
 		slot.State.CapsuleJSON != nil || slot.State.SanitizedSourceJSON != nil ||
-		(len(slot.State.Capsule) != 0 && !json.Valid(slot.State.Capsule)) ||
-		(len(slot.State.Source) != 0 && !json.Valid(slot.State.Source)) {
+		(len(slot.State.Capsule) != 0 && !jsoncodec.Valid(slot.State.Capsule)) ||
+		(len(slot.State.Source) != 0 && !jsoncodec.Valid(slot.State.Source)) {
 		return nil, fmt.Errorf("%w: invalid registry branch record", ErrInvalidState)
 	}
 	return &slot, nil
 }
 
-func validRegistrySlotFields(raw json.RawMessage) bool {
+func validRegistrySlotFields(raw jsoncodec.RawMessage) bool {
 	slot, ok := registryObject(raw, "key", "expires_at", "incarnation", "state")
 	if !ok {
 		return false
@@ -97,7 +97,7 @@ func validRegistrySlotFields(raw json.RawMessage) bool {
 		return false
 	}
 	var digest []*byte
-	if json.Unmarshal(state["capsule_digest"], &digest) != nil || len(digest) != sha256.Size {
+	if jsoncodec.Unmarshal(state["capsule_digest"], &digest) != nil || len(digest) != sha256.Size {
 		return false
 	}
 	for _, octet := range digest {
@@ -124,15 +124,15 @@ func validRegistrySlotFields(raw json.RawMessage) bool {
 }
 
 // Check names and presence before the typed decoder can fold aliases or default missing fields.
-func registryObject(raw json.RawMessage, required ...string) (map[string]json.RawMessage, bool) {
-	if !json.Valid(raw) {
+func registryObject(raw jsoncodec.RawMessage, required ...string) (map[string]jsoncodec.RawMessage, bool) {
+	if !jsoncodec.Valid(raw) {
 		return nil, false
 	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	if first, _ := decoder.Token(); first != json.Delim('{') {
+	decoder := jsoncodec.NewDecoder(bytes.NewReader(raw))
+	if first, _ := decoder.Token(); first != jsoncodec.Delim('{') {
 		return nil, false
 	}
-	fields := make(map[string]json.RawMessage, len(required))
+	fields := make(map[string]jsoncodec.RawMessage, len(required))
 	for decoder.More() {
 		start := decoder.InputOffset()
 		token, err := decoder.Token()
@@ -149,7 +149,7 @@ func registryObject(raw json.RawMessage, required ...string) (map[string]json.Ra
 		if _, duplicate := fields[name]; duplicate {
 			return nil, false
 		}
-		var value json.RawMessage
+		var value jsoncodec.RawMessage
 		if err := decoder.Decode(&value); err != nil {
 			return nil, false
 		}
@@ -260,7 +260,7 @@ func readSelectedRegistry(ctx context.Context, cfg Config, readExact func(contex
 	if err := ctx.Err(); err != nil {
 		return registrySelection{}, err
 	}
-	var raw json.RawMessage
+	var raw jsoncodec.RawMessage
 	found, deadline, err := readExact(ctx, &raw)
 	if err != nil {
 		return registrySelection{}, fmt.Errorf("%w: unreadable registry selector: %w", ErrInvalidState, err)
@@ -273,20 +273,20 @@ func readSelectedRegistry(ctx context.Context, cfg Config, readExact func(contex
 	}
 	fields, ok := registryObject(raw, "version")
 	var version uint8
-	if !ok || len(fields) != 2 || json.Unmarshal(fields["version"], &version) != nil {
+	if !ok || len(fields) != 2 || jsoncodec.Unmarshal(fields["version"], &version) != nil {
 		return registrySelection{}, fmt.Errorf("%w: unsupported registry selector", ErrInvalidState)
 	}
 	if importLegacy && version == stateVersion {
 		entries, ok := fields["entries"]
 		var legacy persistedState
-		if !ok || bytes.Equal(entries, []byte("null")) || json.Unmarshal(raw, &legacy) != nil {
+		if !ok || bytes.Equal(entries, []byte("null")) || jsoncodec.Unmarshal(raw, &legacy) != nil {
 			return registrySelection{}, fmt.Errorf("%w: unreadable legacy selector", ErrInvalidState)
 		}
 		return publishLegacyRegistry(ctx, cfg, legacy, deadline)
 	}
 	var slots int
 	if version != registryVersion || !deadline.IsZero() ||
-		json.Unmarshal(fields["slots"], &slots) != nil || slots != registrySlotCount {
+		jsoncodec.Unmarshal(fields["slots"], &slots) != nil || slots != registrySlotCount {
 		return registrySelection{}, fmt.Errorf("%w: unsupported registry selector", ErrInvalidState)
 	}
 
@@ -376,10 +376,10 @@ func stageRegistry(ctx context.Context, store aipstate.Store, branches []registr
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		raw := json.RawMessage("null")
+		raw := jsoncodec.RawMessage("null")
 		if i < len(branches) {
 			var err error
-			raw, err = json.Marshal(&branches[i])
+			raw, err = jsoncodec.Marshal(&branches[i])
 			if err != nil {
 				return nil, fmt.Errorf("%w: cannot encode registry slot %d", ErrInvalidState, i)
 			}
@@ -414,8 +414,8 @@ func stageRegistry(ctx context.Context, store aipstate.Store, branches []registr
 	return verified, nil
 }
 
-func readRegistrySlot(ctx context.Context, store aipstate.Store, i int) (json.RawMessage, error) {
-	var raw json.RawMessage
+func readRegistrySlot(ctx context.Context, store aipstate.Store, i int) (jsoncodec.RawMessage, error) {
+	var raw jsoncodec.RawMessage
 	found, err := store.Get(ctx, aipstate.ScopeGlobal, registryNamespace, strconv.Itoa(i), &raw)
 	if err != nil {
 		return nil, fmt.Errorf("%w: read registry slot %d: %w", ErrInvalidState, i, err)

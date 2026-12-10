@@ -21,16 +21,24 @@ func TestWalkLogicalFragments_PreservesCanonicalContextAndLocations(t *testing.T
 	toolSchema := json.RawMessage(`{"type":"object","properties":{"api_key":{"type":"string"}}}`)
 	toolResult := json.RawMessage(`{"api_key":"opaque-result"}`)
 	call := &aipapi.Call{
-		Messages: []aipapi.Message{{
+		Items: []aipapi.Item{{
+			Kind: aipapi.ItemKindMessage,
 			Role: aipapi.RoleUser,
-			Parts: []aipapi.Part{
-				aipapi.TextPart("user prompt text"),
-				{Kind: aipapi.PartJSON, Content: json.RawMessage(`{"api_key":"opaque-prompt"}`)},
+			Content: []aipapi.ContentPart{
+				{Kind: aipapi.ContentPartText, Text: "user prompt text"},
+				{Kind: aipapi.ContentPartJSON, Text: `{"api_key":"opaque-prompt"}`},
 			},
 		}, {
-			Role: aipapi.RoleTool,
-			Parts: []aipapi.Part{
-				{Kind: aipapi.PartToolResult, ToolCallID: "call-1", Text: "tool result text", Content: toolResult},
+			Kind:     aipapi.ItemKindToolCall,
+			ToolCall: toolCallFixture("call-1", "lookup", json.RawMessage(`{}`)),
+		}, {
+			Kind: aipapi.ItemKindToolResult,
+			ToolResult: &aipapi.ToolResultItem{
+				CallID: "call-1", Name: "lookup",
+				Parts: []aipapi.ContentPart{
+					{Kind: aipapi.ContentPartText, Text: "tool result text"},
+					{Kind: aipapi.ContentPartJSON, Text: string(toolResult)},
+				},
 			},
 		}},
 		Tools: []aipapi.ToolDef{{
@@ -46,10 +54,10 @@ func TestWalkLogicalFragments_PreservesCanonicalContextAndLocations(t *testing.T
 		kind     FragmentKind
 		raw      string
 	}{
-		{location: "messages[0].parts[0]", kind: FragmentText, raw: "user prompt text"},
-		{location: "messages[0].parts[1]", kind: FragmentJSON, raw: `{"api_key":"opaque-prompt"}`},
-		{location: "messages[1].parts[0]", kind: FragmentText, raw: "tool result text"},
-		{location: "messages[1].parts[0]", kind: FragmentJSON, raw: `{"api_key":"opaque-result"}`},
+		{location: "items[0].content[0]", kind: FragmentText, raw: "user prompt text"},
+		{location: "items[0].content[1]", kind: FragmentJSON, raw: `{"api_key":"opaque-prompt"}`},
+		{location: "items[2].tool_result.parts[0]", kind: FragmentText, raw: "tool result text"},
+		{location: "items[2].tool_result.parts[1]", kind: FragmentJSON, raw: `{"api_key":"opaque-result"}`},
 	}
 
 	budget := newScanBudget(1024)
@@ -69,67 +77,12 @@ func TestWalkLogicalFragments_PreservesCanonicalContextAndLocations(t *testing.T
 		}
 	}
 
-	// Equal location/text values are still separate logical occurrences because
-	// the text and raw JSON fields belong to different request content fields.
-	if got := fragments[2].Location; got != fragments[3].Location {
-		t.Fatalf("tool-result fields must retain their canonical location: %q vs %q", got, fragments[3].Location)
+	// The text and raw JSON fields belong to different request content fields.
+	if got := fragments[2].Location; got == fragments[3].Location {
+		t.Fatalf("tool-result fields must retain distinct canonical locations: %q", got)
 	}
 	if reflect.DeepEqual(fragments[2].Raw, fragments[3].Raw) {
 		t.Fatal("text and JSON tool-result fields must remain distinct fragments")
-	}
-}
-
-func TestWalkLogicalFragments_MessageAuthorityRestrictsProvenanceAndBudget(t *testing.T) {
-	t.Parallel()
-
-	call := &aipapi.Call{
-		Instructions: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "instruction secret"}},
-		}},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleSystem, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "system secret"}}},
-			{Role: aipapi.RoleDeveloper, Parts: []aipapi.Part{{Kind: aipapi.PartJSON, Content: json.RawMessage(`{"token":"developer secret"}`)}}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "assistant secret"}}},
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{
-				aipapi.TextPart("user prompt"),
-				{Kind: aipapi.PartJSON, Content: json.RawMessage(`{"api_key":"user json"}`)},
-			}},
-			{Role: aipapi.RoleTool, Parts: []aipapi.Part{
-				aipapi.TextPart("tool output"),
-				{Kind: aipapi.PartToolResult, ToolCallID: "call-1", Text: "tool result text", Content: json.RawMessage(`{"token":"tool result json"}`)},
-			}},
-		},
-		Tools: []aipapi.ToolDef{{
-			Name:        "tool secret",
-			Description: "tool description secret",
-			Parameters:  json.RawMessage(`{"api_key":"tool schema secret"}`),
-		}},
-	}
-	requireValidCanonicalCall(t, call)
-
-	budget := newScanBudget(len("user prompt") + len(`{"api_key":"user json"}`) + len("tool output") + len("tool result text") + len(`{"token":"tool result json"}`))
-	fragments := walkLogicalFragments(call, budget)
-	want := []string{
-		"user prompt",
-		`{"api_key":"user json"}`,
-		"tool output",
-		"tool result text",
-		`{"token":"tool result json"}`,
-	}
-	if len(fragments) != len(want) {
-		t.Fatalf("fragment count: got %d want %d: %#v", len(fragments), len(want), fragments)
-	}
-	for i, fragment := range fragments {
-		if got := fragment.textValue(); got != want[i] {
-			t.Errorf("fragment %d: got %q want %q", i, got, want[i])
-		}
-	}
-	if budget.limitHit {
-		t.Fatal("eligible fragments should fit the shared budget")
-	}
-	if got, wantBytes := budget.used, budget.maxBytes; got != wantBytes {
-		t.Fatalf("budget used: got %d want %d", got, wantBytes)
 	}
 }
 
@@ -198,11 +151,11 @@ func TestWalkLogicalFragments_ItemAuthorityRestrictsProvenanceAndBudget(t *testi
 			{Kind: aipapi.ContentPartJSON, Text: `{"api_key":"item prompt json"}`},
 		}},
 		{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleTool, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "item tool message"}}},
-		{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{CallID: "call-1", Name: "lookup", Arguments: json.RawMessage(`{"token":"model argument"}`)}},
+		{Kind: aipapi.ItemKindToolCall, ToolCall: toolCallFixture("call-1", "lookup", json.RawMessage(`{"token":"model argument"}`))},
 		{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{
 			CallID: "call-1", Name: "lookup", Output: `{"token":"item tool output"}`,
 		}},
-		{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{CallID: "call-2", Name: "lookup", Arguments: json.RawMessage(`{"token":"model argument 2"}`)}},
+		{Kind: aipapi.ItemKindToolCall, ToolCall: toolCallFixture("call-2", "lookup", json.RawMessage(`{"token":"model argument 2"}`))},
 		{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{
 			CallID: "call-2", Name: "lookup",
 			Parts: []aipapi.ContentPart{
@@ -244,11 +197,10 @@ func TestWalkLogicalFragments_ExcludedOnlyContentDoesNotConsumeBudget(t *testing
 	t.Parallel()
 
 	call := &aipapi.Call{
-		Instructions: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "instruction only"}}}},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleSystem, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "system only"}}},
-			{Role: aipapi.RoleDeveloper, Parts: []aipapi.Part{{Kind: aipapi.PartJSON, Content: json.RawMessage(`{"token":"developer only"}`)}}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "assistant only"}}},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleSystem, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "system only"}}},
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleDeveloper, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartJSON, Text: `{"token":"developer only"}`}}},
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "assistant only"}}},
 		},
 		Tools: []aipapi.ToolDef{{Name: "tool only", Description: "description only", Parameters: json.RawMessage(`{"token":"schema only"}`)}},
 	}
@@ -268,9 +220,10 @@ func TestWalkLogicalFragments_ExcludedOnlyContentDoesNotConsumeBudget(t *testing
 
 func TestWalkLogicalFragments_TextUsesImmutableStringRepresentation(t *testing.T) {
 	const content = "immutable text fragment"
-	call := &aipapi.Call{Messages: []aipapi.Message{{
-		Role:  aipapi.RoleUser,
-		Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: content}},
+	call := &aipapi.Call{Items: []aipapi.Item{{
+		Kind:    aipapi.ItemKindMessage,
+		Role:    aipapi.RoleUser,
+		Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: content}},
 	}}}
 
 	fragments := walkLogicalFragments(call, newScanBudget(len(content)))
@@ -303,7 +256,7 @@ func TestWalkLogicalFragments_ItemAuthorityCoversMessagesAndToolResults(t *testi
 		},
 		{
 			Kind:     aipapi.ItemKindToolCall,
-			ToolCall: &aipapi.ToolCallItem{CallID: "call-1", Name: "lookup", Arguments: json.RawMessage(`{"token":"item-arguments"}`)},
+			ToolCall: toolCallFixture("call-1", "lookup", json.RawMessage(`{"token":"item-arguments"}`)),
 		},
 		{
 			Kind: aipapi.ItemKindToolResult,
@@ -314,7 +267,7 @@ func TestWalkLogicalFragments_ItemAuthorityCoversMessagesAndToolResults(t *testi
 		},
 		{
 			Kind:     aipapi.ItemKindToolCall,
-			ToolCall: &aipapi.ToolCallItem{CallID: "call-2", Name: "lookup", Arguments: json.RawMessage(`{"token":"item-arguments-2"}`)},
+			ToolCall: toolCallFixture("call-2", "lookup", json.RawMessage(`{"token":"item-arguments-2"}`)),
 		},
 		{
 			Kind: aipapi.ItemKindToolResult,
@@ -366,11 +319,12 @@ func TestWalkLogicalFragments_AdmitsWholeFragmentsAgainstSharedBudget(t *testing
 	first := "first logical text"
 	second := `{"api_key":"second"}`
 	call := &aipapi.Call{
-		Messages: []aipapi.Message{{
+		Items: []aipapi.Item{{
+			Kind: aipapi.ItemKindMessage,
 			Role: aipapi.RoleUser,
-			Parts: []aipapi.Part{
-				aipapi.TextPart(first),
-				{Kind: aipapi.PartJSON, Content: json.RawMessage(second)},
+			Content: []aipapi.ContentPart{
+				{Kind: aipapi.ContentPartText, Text: first},
+				{Kind: aipapi.ContentPartJSON, Text: second},
 			},
 		}},
 	}
@@ -404,9 +358,9 @@ func TestWalkLogicalFragments_IdenticalBytesInDistinctFieldsCountSeparately(t *t
 
 	value := "same logical bytes"
 	call := &aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{
-			aipapi.TextPart(value),
-			aipapi.TextPart(value),
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{
+			{Kind: aipapi.ContentPartText, Text: value},
+			{Kind: aipapi.ContentPartText, Text: value},
 		}}},
 	}
 
@@ -424,9 +378,9 @@ func TestScanCall_UsesOneAdmissionForJSONScalarInspection(t *testing.T) {
 	t.Parallel()
 
 	raw := `{"api_key":"opaque"}`
-	call := &aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{
-		Kind:    aipapi.PartJSON,
-		Content: json.RawMessage(raw),
+	call := &aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{
+		Kind: aipapi.ContentPartJSON,
+		Text: raw,
 	}}}}}
 	m := newRecordingJSONMatcher()
 	out, err := scanCall(t.Context(), call, m, modeScan, len(raw))

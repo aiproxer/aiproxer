@@ -58,3 +58,21 @@ func ResponsesGenerationControlSupport(model string, o aipapi.GenerationOptions)
 	}
 	return execbackend.GenerationControlSupport{}
 }
+
+// SupportsChatLogprobs recognizes the documented reasoning-effort restrictions.
+// GPT-6.2 retains the existing adapter admission check for supplied fields.
+// https://developers.openai.com/api/docs/guides/latest-model?model=gpt-5.4
+func SupportsChatLogprobs(model, effort string) bool {
+	model = strings.TrimPrefix(model, "openai/")
+	for _, prefix := range []string{"gpt-5.2", "gpt-5.4"} {
+		if model == prefix || strings.HasPrefix(model, prefix+"-") {
+			return effort == "" || effort == "none"
+		}
+	}
+	for _, unsupported := range []string{"gpt-5", "gpt-5-mini", "gpt-5-nano"} {
+		if model == unsupported || strings.HasPrefix(model, unsupported+"-202") {
+			return false
+		}
+	}
+	return true
+}

@@ -175,10 +175,7 @@ func (s *logSink) flushHeld() {
 			if s.hold[i] != s.secret[0] {
 				continue
 			}
-			n := len(s.hold) - i
-			if n > len(s.secret) {
-				n = len(s.secret)
-			}
+			n := min(len(s.hold)-i, len(s.secret))
 			if string(s.hold[i:i+n]) == s.secret[:n] && i+n > cut {
 				cut = i
 				moved = true
@@ -308,7 +305,7 @@ func (s *logSink) redact(chunk []byte) []byte {
 	}
 	s.leaks++
 	if s.firstLeak == "" {
-		for _, line := range strings.Split(string(chunk), "\n") {
+		for line := range strings.SplitSeq(string(chunk), "\n") {
 			if strings.Contains(line, s.secret) {
 				redacted := strings.ReplaceAll(line, s.secret, redactedMarker)
 				s.firstLeak = truncate(redacted, 400)
@@ -748,7 +745,7 @@ func TestLogSinkCapsTheEvidenceFile(t *testing.T) {
 	sink := newLogSink(t, path, "")
 	sink.fileMax = 128
 	chunk := []byte(strings.Repeat("x", 100))
-	for i := 0; i < 4; i++ {
+	for i := range 4 {
 		if _, err := sink.Write(chunk); err != nil {
 			t.Fatalf("write %d: %v", i, err)
 		}

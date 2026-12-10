@@ -1,6 +1,7 @@
 package openresponses
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -227,6 +228,28 @@ func TestManifestAndVendoredArtifacts(t *testing.T) {
 
 	if err := ValidateManifest(data, "testdata"); err != nil {
 		t.Fatalf("ValidateManifest failed on official testdata: %v", err)
+	}
+}
+
+func TestVendoredArtifactsUseLFLineEndings(t *testing.T) {
+	t.Parallel()
+	manifestPath := filepath.Join("testdata", "official_2026-04-24_manifest.json")
+	data, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatalf("failed to read manifest: %v", err)
+	}
+	var m Manifest
+	if err := json.Unmarshal(data, &m); err != nil {
+		t.Fatalf("failed to parse manifest: %v", err)
+	}
+	for _, art := range m.Artifacts {
+		content, err := os.ReadFile(filepath.Join("testdata", art.LocalPath))
+		if err != nil {
+			t.Fatalf("failed to read artifact %s: %v", art.LocalPath, err)
+		}
+		if bytes.ContainsRune(content, '\r') {
+			t.Errorf("vendored artifact %s contains CR bytes: its pinned digest requires LF checkout (.gitattributes must pin testdata to eol=lf)", art.LocalPath)
+		}
 	}
 }
 

@@ -158,7 +158,7 @@ func memoToolCallItem(name string, index int) aipapi.Item {
 		ToolCall: &aipapi.ToolCallItem{
 			CallID:    "call_" + strconv.Itoa(index),
 			Name:      name,
-			Arguments: json.RawMessage(`{"file_path":"` + memoFixturePath(index) + `"}`),
+			Arguments: string(`{"file_path":"` + memoFixturePath(index) + `"}`),
 		},
 	}
 }
@@ -234,7 +234,7 @@ func TestRepeatedIdenticalToolNamesResolveOncePerPass(t *testing.T) {
 		t.Fatal("the pass published no change, so the single resolution decided nothing")
 	}
 	for i := range published.Items {
-		if !bytes.Contains(published.Items[i].ToolCall.Arguments, []byte(mapping.VirtualRoot)) {
+		if !bytes.Contains([]byte(published.Items[i].ToolCall.Arguments), []byte(mapping.VirtualRoot)) {
 			t.Fatalf("occurrence %d carries no alias, so it was not resolved from the memo", i)
 		}
 	}
@@ -405,7 +405,7 @@ func TestTheTwoResolutionSitesResolveIndependently(t *testing.T) {
 	if bytes.Contains([]byte(published.Items[1].ToolResult.Output), []byte(mapping.VirtualRoot)) {
 		t.Error("the opaque result surface was rewritten; requirement 3.8 keeps inferred tools out of it")
 	}
-	if !bytes.Contains(published.Items[0].ToolCall.Arguments, []byte(mapping.VirtualRoot)) {
+	if !bytes.Contains([]byte(published.Items[0].ToolCall.Arguments), []byte(mapping.VirtualRoot)) {
 		t.Error("the argument surface was not rewritten")
 	}
 }

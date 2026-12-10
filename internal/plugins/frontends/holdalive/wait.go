@@ -89,8 +89,8 @@ var cancelDrainGrace = 5 * time.Second
 // only for producer completion or cancelDrainGrace. The producer selects between
 // transfer and abandonment: a selected transfer cannot also be discarded, and a
 // result that becomes ready while cancellation is selected is disposed by the
-// producer. Simultaneous readiness keeps plain select semantics (no cancellation
-// priority).
+// producer. A result produced after cancellation is always disposed. Otherwise,
+// simultaneous transfer and cancellation keep plain select semantics.
 //
 // An idempotent abandonment signal is deferred before any writer/timer callback, so
 // every wait exit — including a WriteHeader/Flush panic — disposes the eventual
@@ -155,16 +155,18 @@ func Wait[T any](ctx context.Context, w http.ResponseWriter, cfg Config, fn func
 		if panicErr != nil {
 			r.err = panicErr
 		}
-		select {
-		case resultCh <- r:
-			// Transferred: the caller owns the result now.
-		case <-abandoned:
-			switch {
-			case panicErr != nil:
-				slog.ErrorContext(ctx, "abandoned holdalive producer panicked", "error", panicErr)
-			case discard != nil:
-				discardAbandoned(r.value, discard)
+		if ctx.Err() == nil {
+			select {
+			case resultCh <- r:
+				return
+			case <-abandoned:
 			}
+		}
+		switch {
+		case panicErr != nil:
+			slog.ErrorContext(ctx, "abandoned holdalive producer panicked", "error", panicErr)
+		case discard != nil:
+			discardAbandoned(r.value, discard)
 		}
 	}()
 

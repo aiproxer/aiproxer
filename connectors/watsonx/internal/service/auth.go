@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -10,6 +9,10 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
+
+	"github.com/aiproxer/aiproxer/connector-support/oauthcred"
 )
 
 type TokenProvider interface {
@@ -113,7 +116,7 @@ func (p *IAMTokenProvider) exchange(ctx context.Context) (string, time.Time, err
 	}
 
 	var tr iamTokenResponse
-	if err := json.Unmarshal(body, &tr); err != nil {
+	if err := jsoncodec.Unmarshal(body, &tr); err != nil {
 		return "", time.Time{}, fmt.Errorf("watsonx: unmarshal iam token response: %w", err)
 	}
 	tok := strings.TrimSpace(tr.AccessToken)
@@ -125,10 +128,11 @@ func (p *IAMTokenProvider) exchange(ctx context.Context) (string, time.Time, err
 	var expiresAt time.Time
 	if tr.Expiration > 0 {
 		expiresAt = time.Unix(tr.Expiration, 0)
-	} else if tr.ExpiresIn > 0 {
-		expiresAt = now.Add(time.Duration(tr.ExpiresIn) * time.Second)
 	} else {
-		expiresAt = now
+		// expires_in is vendor-controlled JSON: a lifetime a time.Duration cannot
+		// carry used to wrap into a past expiry. An absent lifetime keeps this
+		// connector's documented "renew before use" behaviour (a zero fallback).
+		expiresAt = oauthcred.TokenExpiry(now, tr.ExpiresIn, 0)
 	}
 
 	return tok, expiresAt, nil

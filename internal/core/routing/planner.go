@@ -3,8 +3,11 @@ package routing
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/aiproxer/aiproxer/internal/core/interleavedstate"
 )
@@ -21,10 +24,72 @@ type SessionRoutingState struct {
 	FirstRequestConsumed bool
 }
 
+// BackendModel identifies a resolved logical model, without route decorations or native wire names.
+type BackendModel struct {
+	Backend string
+	Model   string
+}
+
+// AdminExclusions is an owned snapshot, separate from breaker and request-recovery state.
+type AdminExclusions struct {
+	Backends      map[string]struct{}
+	BackendModels map[BackendModel]struct{}
+}
+
+func (s AdminExclusions) Excludes(backend, model string) bool {
+	_, instance := s.Backends[backend]
+	_, pair := s.BackendModels[BackendModel{Backend: backend, Model: model}]
+	return instance || pair
+}
+
+// AutomaticBackendExclusion is a neutral exact backend-ID contribution.
+type AutomaticBackendExclusion struct {
+	Backend   string
+	ExpiresAt time.Time
+}
+
+// PreparedBackendExclusions is immutable; its zero value clears automatic exclusions.
+type PreparedBackendExclusions struct {
+	deadlines map[string]time.Time
+}
+
+var (
+	ErrInvalidAutomaticBackend = errors.New("invalid automatic backend exclusion")
+	ErrAutomaticBackendsFull   = errors.New("automatic backend exclusion capacity")
+)
+
+const MaxAutomaticBackendExclusions = 256
+
+// PrepareAutomaticBackendExclusions validates the whole aggregate and combines
+// duplicate exact IDs by latest absolute deadline, without consulting inventory.
+func PrepareAutomaticBackendExclusions(rules []AutomaticBackendExclusion) (PreparedBackendExclusions, error) {
+	next := make(map[string]time.Time, min(len(rules), MaxAutomaticBackendExclusions))
+	for _, rule := range rules {
+		if rule.Backend == "" || len(rule.Backend) > 256 || !utf8.ValidString(rule.Backend) ||
+			strings.ContainsFunc(rule.Backend, unicode.IsControl) || rule.ExpiresAt.IsZero() {
+			return PreparedBackendExclusions{}, ErrInvalidAutomaticBackend
+		}
+		prior, exists := next[rule.Backend]
+		if !exists || prior.Before(rule.ExpiresAt) {
+			next[rule.Backend] = rule.ExpiresAt.Round(0)
+		}
+		if len(next) > MaxAutomaticBackendExclusions {
+			return PreparedBackendExclusions{}, ErrAutomaticBackendsFull
+		}
+	}
+	return PreparedBackendExclusions{deadlines: next}, nil
+}
+
+// Deadlines transfers an owned copy to the admission owner; preparation is reusable.
+func (p PreparedBackendExclusions) Deadlines() map[string]time.Time {
+	return maps.Clone(p.deadlines)
+}
+
 // PlanOptions configures planning: exclusions, health, session first-request consumption, RNG, retry path.
 type PlanOptions struct {
-	Excluded  map[string]struct{}
-	Unhealthy map[string]struct{}
+	Excluded        map[string]struct{}
+	Unhealthy       map[string]struct{}
+	AdminExclusions AdminExclusions
 	// RequestSize is the current request size estimate used for per-leaf min/max context filters.
 	// When unavailable, size filters fail open and do not exclude candidates.
 	RequestSize RequestSizeEstimate
@@ -385,6 +450,9 @@ func excluded(key string, ex, uh map[string]struct{}) bool {
 }
 
 func candidateEligible(p Primary, key string, opt PlanOptions) bool {
+	if opt.AdminExclusions.Excludes(p.Backend, p.Model) {
+		return false
+	}
 	if excluded(key, opt.Excluded, opt.Unhealthy) {
 		return false
 	}

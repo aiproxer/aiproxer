@@ -164,6 +164,9 @@ func (s *interleavedContinuationStream) popPending(ctx context.Context) (aipapi.
 		if s.liveWithdrawalError(ctx) != nil {
 			return aipapi.Event{}, false
 		}
+		if s.thinker != nil && s.thinker.terminal.committed() {
+			releaseCommittedBaselines(s.thinker, nil)
+		}
 	}
 	return ev, true
 }
@@ -194,10 +197,9 @@ func (s *interleavedContinuationStream) withdrawalError() error {
 
 // liveWithdrawalError is the single full wrapper-output withdrawal predicate.
 // It combines the sticky wrapper state snapshotted under mu with the original
-// Recv caller context and the shared A-leg cause read outside mu. Sticky flags
-// alone are insufficient: the client can withdraw by cancelling its own Recv
-// context or by cancelling the shared A-leg without ever calling Cancel/Close,
-// and an admitted context-free callback may return late into that window.
+// Recv caller context and the thinker execution's cancellation read outside mu.
+// Sticky flags alone are insufficient when an admitted context-free callback
+// returns after caller, A-leg, or selected thinker withdrawal.
 // ctx is always the caller's lexical context, never stored.
 func (s *interleavedContinuationStream) liveWithdrawalError(ctx context.Context) error {
 	if err := s.withdrawalError(); err != nil {
@@ -208,16 +210,14 @@ func (s *interleavedContinuationStream) liveWithdrawalError(ctx context.Context)
 			return err
 		}
 	}
-	return s.sharedCancellationErr()
+	return s.thinkerCancellationErr()
 }
 
-// sharedCancellationErr reports the shared A-leg cause. A canceled A-leg closes
-// processor admission even before the client's own Cancel or Close arrives.
-func (s *interleavedContinuationStream) sharedCancellationErr() error {
-	if s.thinker == nil || s.thinker.terminal == nil || !s.thinker.terminal.hasALeg() {
+func (s *interleavedContinuationStream) thinkerCancellationErr() error {
+	if s.thinker == nil || s.thinker.terminal == nil {
 		return nil
 	}
-	return s.thinker.terminal.aLegErr()
+	return s.thinker.terminal.executionErr(s.thinker.attempt.snapshot())
 }
 
 // admitThinkerProcessor reserves the exclusive processor slot for one admitted
@@ -233,7 +233,7 @@ func (s *interleavedContinuationStream) admitThinkerProcessor(ctx context.Contex
 			return nil, err
 		}
 	}
-	if err := s.sharedCancellationErr(); err != nil {
+	if err := s.thinkerCancellationErr(); err != nil {
 		return nil, err
 	}
 	s.mu.Lock()
@@ -390,6 +390,10 @@ func (s *interleavedContinuationStream) observeThinkerEvent(ctx context.Context,
 	visibles, observeErr := s.turn.ObserveThinkerEvent(ev)
 	s.completeThinkerProcessor(done)
 	if observeErr != nil {
+		if err := s.thinkerCancellationErr(); errors.Is(err, leglifecycle.ErrOperatorTerminated) {
+			s.reconcileLiveWithdrawal(ctx)
+			return nil, err
+		}
 		// Close may have timed out with an interrupted request still owed.
 		// Consume only that existing request after releasing Observe admission.
 		s.finalizePendingInterruptedMemo(ctx)
@@ -502,7 +506,7 @@ func (s *interleavedContinuationStream) finalizePendingInterruptedMemo(ctx conte
 	defer s.completeMemoProcessor(done)
 	if err := s.runMemoFinalize(ctx, true, visibleCommitted); err != nil {
 		if s.thinker != nil && s.thinker.recovery != nil {
-			s.thinker.recovery.logMemoPersistFailed(ctx, s.thinker.facts.traceID, err)
+			s.thinker.recovery.logMemoPersistFailed(ctx, receiveRequestFacts(s.thinker).traceID, err)
 		}
 	}
 }
@@ -552,6 +556,7 @@ func (s *interleavedContinuationStream) completeMemoProcessor(done chan struct{}
 	}
 	s.processorDone = nil
 	close(done)
+	s.releaseThinkerBaselinesLocked()
 }
 
 func (s *interleavedContinuationStream) snapshotState() interleavedstate.State {
@@ -584,17 +589,17 @@ func (s *interleavedContinuationStream) runMemoFinalize(ctx context.Context, int
 			reason = "no_extractable_memo"
 		}
 		if s.thinker != nil && s.thinker.recovery != nil {
-			s.thinker.recovery.logMemoStoreSkipped(persistCtx, s.thinker.facts.traceID, reason, interrupted)
+			s.thinker.recovery.logMemoStoreSkipped(persistCtx, receiveRequestFacts(s.thinker).traceID, reason, interrupted)
 		}
 		return nil
 	}
-	s.thinker.recovery.logMemoCaptured(persistCtx, s.thinker.facts.traceID, memo)
+	s.thinker.recovery.logMemoCaptured(persistCtx, receiveRequestFacts(s.thinker).traceID, memo)
 	// Success publication is separate from finalization-attempt consumption:
 	// the durable memo write already committed inside the admitted call, so it
 	// is recorded whether or not a later overlay is still admitted.
 	s.markMemoPersisted()
 	if !interrupted {
-		s.thinker.recovery.logPhaseTransition(persistCtx, s.thinker.facts.traceID)
+		s.thinker.recovery.logPhaseTransition(persistCtx, receiveRequestFacts(s.thinker).traceID)
 		// Fence the normal steering overlay as a NEW external effect: a
 		// withdrawal that won while this already-admitted Finalize was running
 		// must not start another one. The private store write above is not
@@ -603,8 +608,9 @@ func (s *interleavedContinuationStream) runMemoFinalize(ctx context.Context, int
 			return nil
 		}
 	}
-	if err := s.thinker.recovery.publishMemoSteeringOverlay(persistCtx, s.thinker.facts.aLegID, s.thinker.facts.ingressCall, s.thinker.facts.conversationSnapshot, memo.Text); err != nil {
-		s.thinker.recovery.logMemoSteeringSkipped(persistCtx, s.thinker.facts.traceID)
+	facts := receiveRequestFacts(s.thinker)
+	if err := s.thinker.recovery.publishMemoSteeringOverlay(persistCtx, facts.aLegID, facts.ingressCall, facts.conversationSnapshot, memo.Text); err != nil {
+		s.thinker.recovery.logMemoSteeringSkipped(persistCtx, facts.traceID)
 	}
 	return nil
 }
@@ -632,7 +638,7 @@ func (s *interleavedContinuationStream) memoOverlayFence(ctx context.Context) er
 			return err
 		}
 	}
-	return s.sharedCancellationErr()
+	return s.thinkerCancellationErr()
 }
 
 func (s *interleavedContinuationStream) beginExecutorContinuation(ctx context.Context) (aipapi.Event, error) {
@@ -706,6 +712,7 @@ func (s *interleavedContinuationStream) beginExecutorContinuation(ctx context.Co
 	s.executor = execStream
 	s.phase = interleavedPhaseExecutor
 	s.state = state
+	s.releaseThinkerBaselinesLocked()
 	// Clear atomically with executor/phase assignment before first executor Recv so
 	// Cancel/Close during that Recv cancel the opened continuation (not pending-only).
 	s.transitionInFlight = false
@@ -758,12 +765,7 @@ func (s *interleavedContinuationStream) handoffAborted(ctx context.Context) erro
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if s.thinker != nil && s.thinker.terminal != nil && s.thinker.terminal.hasALeg() {
-		if err := s.thinker.terminal.aLegErr(); err != nil {
-			return err
-		}
-	}
-	return nil
+	return s.thinkerCancellationErr()
 }
 
 func (s *interleavedContinuationStream) finishWithCleanup(ctx context.Context) {
@@ -777,7 +779,13 @@ func (s *interleavedContinuationStream) finishWithCleanup(ctx context.Context) {
 	executor := s.executor
 	closePending := s.closePending
 	cancelPending := s.cancelPending
+	handoffOwesMemo := s.transitionInFlight && s.interruptedMemoPending
 	s.mu.Unlock()
+
+	// During handoff, Close/Cancel leave pending memo cleanup to Recv.
+	if handoffOwesMemo {
+		s.finalizePendingInterruptedMemo(ctx)
+	}
 
 	cleanupCtx, cleanupCancel := detachedCleanupContext(ctx, cancelLosersTimeout)
 	defer cleanupCancel()
@@ -785,42 +793,42 @@ func (s *interleavedContinuationStream) finishWithCleanup(ctx context.Context) {
 	if phase == interleavedPhaseThinker && thinker != nil {
 		attempt := thinker.attempt.snapshot()
 		if closePending {
-			thinker.terminal.closeClose(cleanupCtx, thinker.facts.terminalFacts(), attempt, thinker.responsePipeline)
+			thinker.terminal.closeClose(cleanupCtx, receiveRequestFacts(thinker).terminalFacts(), attempt, thinker.responsePipeline)
 		} else if cancelPending {
-			thinker.terminal.terminalizeCancellation(cleanupCtx, thinker.facts.terminalFacts(), attempt, thinker.responsePipeline, "canceled", false)
+			thinker.terminal.terminalizeCancellation(cleanupCtx, receiveRequestFacts(thinker).terminalFacts(), attempt, thinker.responsePipeline, "canceled", false)
 		} else if ctx != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			thinker.terminal.terminalizeTimeout(cleanupCtx, thinker.facts.terminalFacts(), attempt, thinker.responsePipeline)
+			thinker.terminal.terminalizeTimeout(cleanupCtx, receiveRequestFacts(thinker).terminalFacts(), attempt, thinker.responsePipeline)
 		} else if ctx != nil && errors.Is(ctx.Err(), context.Canceled) {
-			thinker.terminal.terminalizeCancellation(cleanupCtx, thinker.facts.terminalFacts(), attempt, thinker.responsePipeline, "canceled", false)
+			thinker.terminal.terminalizeCancellation(cleanupCtx, receiveRequestFacts(thinker).terminalFacts(), attempt, thinker.responsePipeline, "canceled", false)
 		} else if thinker.terminal != nil && thinker.terminal.hasALeg() && errors.Is(thinker.terminal.aLegErr(), context.DeadlineExceeded) {
-			thinker.terminal.terminalizeTimeout(cleanupCtx, thinker.facts.terminalFacts(), attempt, thinker.responsePipeline)
+			thinker.terminal.terminalizeTimeout(cleanupCtx, receiveRequestFacts(thinker).terminalFacts(), attempt, thinker.responsePipeline)
 		} else if thinker.terminal != nil && thinker.terminal.hasALeg() && errors.Is(thinker.terminal.aLegErr(), leglifecycle.ErrALegCanceled) {
-			thinker.terminal.terminalizeCancellation(cleanupCtx, thinker.facts.terminalFacts(), attempt, thinker.responsePipeline, "canceled", false)
+			thinker.terminal.terminalizeCancellation(cleanupCtx, receiveRequestFacts(thinker).terminalFacts(), attempt, thinker.responsePipeline, "canceled", false)
 		} else if thinker.terminal != nil && !thinker.terminal.finished() {
 			if !thinker.terminal.accountingFinalized() {
-				thinker.terminal.terminalizeEOF(cleanupCtx, thinker.facts.terminalFacts(), attempt, thinker.responsePipeline)
+				thinker.terminal.terminalizeEOF(cleanupCtx, receiveRequestFacts(thinker).terminalFacts(), attempt, thinker.responsePipeline)
 			} else {
-				thinker.terminal.terminalizePartialFailure(cleanupCtx, thinker.responsePipeline, thinker.facts.terminalFacts(), attempt, sdkterminal.CommandPartialError, "interleaved continuation failure", errors.New("interleaved continuation failure"))
+				thinker.terminal.terminalizePartialFailure(cleanupCtx, thinker.responsePipeline, receiveRequestFacts(thinker).terminalFacts(), attempt, sdkterminal.CommandPartialError, "interleaved continuation failure", errors.New("interleaved continuation failure"))
 			}
 		}
 	} else if phase == interleavedPhaseExecutor {
 		if executor != nil && executor.terminal != nil && !executor.terminal.finished() {
 			execAttempt := executor.attempt.snapshot()
 			if closePending {
-				executor.terminal.closeClose(cleanupCtx, executor.facts.terminalFacts(), execAttempt, executor.responsePipeline)
+				executor.terminal.closeClose(cleanupCtx, receiveRequestFacts(executor).terminalFacts(), execAttempt, executor.responsePipeline)
 			} else if cancelPending {
-				executor.terminal.terminalizeCancellation(cleanupCtx, executor.facts.terminalFacts(), execAttempt, executor.responsePipeline, "canceled", false)
+				executor.terminal.terminalizeCancellation(cleanupCtx, receiveRequestFacts(executor).terminalFacts(), execAttempt, executor.responsePipeline, "canceled", false)
 			} else if ctx != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				executor.terminal.terminalizeTimeout(cleanupCtx, executor.facts.terminalFacts(), execAttempt, executor.responsePipeline)
+				executor.terminal.terminalizeTimeout(cleanupCtx, receiveRequestFacts(executor).terminalFacts(), execAttempt, executor.responsePipeline)
 			} else if ctx != nil && errors.Is(ctx.Err(), context.Canceled) {
-				executor.terminal.terminalizeCancellation(cleanupCtx, executor.facts.terminalFacts(), execAttempt, executor.responsePipeline, "canceled", false)
+				executor.terminal.terminalizeCancellation(cleanupCtx, receiveRequestFacts(executor).terminalFacts(), execAttempt, executor.responsePipeline, "canceled", false)
 			} else {
-				executor.terminal.terminalizeEOF(cleanupCtx, executor.facts.terminalFacts(), execAttempt, executor.responsePipeline)
+				executor.terminal.terminalizeEOF(cleanupCtx, receiveRequestFacts(executor).terminalFacts(), execAttempt, executor.responsePipeline)
 			}
 		}
 		if thinker != nil && thinker.terminal != nil && !thinker.terminal.finished() {
 			attempt := thinker.attempt.snapshot()
-			thinker.terminal.terminalizeEOF(cleanupCtx, thinker.facts.terminalFacts(), attempt, thinker.responsePipeline)
+			thinker.terminal.terminalizeEOF(cleanupCtx, receiveRequestFacts(thinker).terminalFacts(), attempt, thinker.responsePipeline)
 		}
 	}
 	s.markFinished()
@@ -836,6 +844,7 @@ func (s *interleavedContinuationStream) abortExecutorHandoff(ctx context.Context
 	s.mu.Unlock()
 
 	if exec != nil {
+		defer releaseClosedBaselines(exec)
 		execAttempt := exec.attempt.closePublicationAndSnapshot()
 		if execAttempt == nil {
 			execAttempt = exec.attempt.snapshot()
@@ -845,7 +854,7 @@ func (s *interleavedContinuationStream) abortExecutorHandoff(ctx context.Context
 			if abortErr != nil {
 				reason = abortErr.Error()
 			}
-			execAttempt.terminalizeSwallowed(cleanupCtx, exec.facts, exec.responsePipeline, false, reason, abortErr)
+			execAttempt.terminalizeSwallowed(cleanupCtx, receiveRequestFacts(exec), exec.responsePipeline, false, reason, abortErr)
 			exec.terminal.finishResponse(exec.responsePipeline, execAttempt)
 		}
 	}
@@ -853,7 +862,7 @@ func (s *interleavedContinuationStream) abortExecutorHandoff(ctx context.Context
 	if s.thinker != nil {
 		attempt := s.thinker.attempt.snapshot()
 		if closePending {
-			s.thinker.terminal.closeClose(cleanupCtx, s.thinker.facts.terminalFacts(), attempt, s.thinker.responsePipeline)
+			s.thinker.terminal.closeClose(cleanupCtx, receiveRequestFacts(s.thinker).terminalFacts(), attempt, s.thinker.responsePipeline)
 		} else {
 			timeout := errors.Is(abortErr, context.DeadlineExceeded) || (s.thinker.terminal != nil && s.thinker.terminal.hasALeg() && errors.Is(s.thinker.terminal.aLegErr(), context.DeadlineExceeded))
 			reason := "canceled"
@@ -865,7 +874,7 @@ func (s *interleavedContinuationStream) abortExecutorHandoff(ctx context.Context
 					reason = "interleaved executor handoff aborted"
 				}
 			}
-			s.thinker.terminal.terminalizeCancellation(cleanupCtx, s.thinker.facts.terminalFacts(), attempt, s.thinker.responsePipeline, reason, timeout)
+			s.thinker.terminal.terminalizeCancellation(cleanupCtx, receiveRequestFacts(s.thinker).terminalFacts(), attempt, s.thinker.responsePipeline, reason, timeout)
 		}
 	}
 
@@ -920,9 +929,8 @@ func (s *interleavedContinuationStream) withdrawThinkerProcessor(ctx context.Con
 	cleanupCtx, cleanupCancel := detachedCleanupContext(ctx, cancelLosersTimeout)
 	defer cleanupCancel()
 	if err := s.joinThinkerProcessor(cleanupCtx); err != nil {
-		// The admitted callback is still running and context-free. Leave
-		// interruptedMemoPending for it: when it returns it releases admission
-		// and claims one interrupted Finalize itself. No background waiter.
+		// Leave the admitted processor to finish. Observe/Flush will claim any
+		// pending interrupted Finalize when it returns. No background waiter.
 		return err
 	}
 	s.finalizePendingInterruptedMemo(ctx)
@@ -930,14 +938,13 @@ func (s *interleavedContinuationStream) withdrawThinkerProcessor(ctx context.Con
 }
 
 // requestInterruptedMemoLocked records that this withdrawal still owes one
-// interrupted memo capture. It is set at Cancel/Close entry for every phase
-// before any external work, so duplicate cleanup joins or defers instead of
-// interpreting memoPersisted as completed while a processor is active.
+// interrupted memo capture. A claimed Finalize consumes that obligation even
+// on failure; processorDone protects the baselines until the claim is released.
 func (s *interleavedContinuationStream) requestInterruptedMemoLocked() {
 	if s.phase != interleavedPhaseThinker || s.turn == nil || s.thinker == nil || s.thinker.recovery == nil {
 		return
 	}
-	if s.memoPersisted {
+	if s.memoPersisted || s.memoFinalizeAttempted {
 		return
 	}
 	s.interruptedMemoPending = true
@@ -946,9 +953,20 @@ func (s *interleavedContinuationStream) requestInterruptedMemoLocked() {
 func (s *interleavedContinuationStream) markFinished() {
 	s.mu.Lock()
 	s.finished = true
+	s.releaseThinkerBaselinesLocked()
+	executor := s.executor
 	s.mu.Unlock()
+	releaseClosedBaselines(executor)
 	if s.thinker != nil && s.thinker.terminal != nil {
 		s.thinker.terminal.endALeg(aLegEndOuter)
+	}
+}
+
+func (s *interleavedContinuationStream) releaseThinkerBaselinesLocked() {
+	// If bounded withdrawal could not join the admitted processor, its late
+	// interrupted memo still owns ingress until the finalizer relinquishes it.
+	if (s.finished || s.phase == interleavedPhaseExecutor) && s.processorDone == nil && !s.interruptedMemoPending {
+		releaseClosedBaselines(s.thinker)
 	}
 }
 
@@ -1020,11 +1038,11 @@ func (s *interleavedContinuationStream) Cancel(ctx context.Context, cause aipapi
 			res.Err = err
 		}
 		if s.thinker != nil && s.thinker.terminal != nil && !s.thinker.terminal.finished() {
-			s.thinker.terminal.terminalizeCancellation(ctx, s.thinker.facts.terminalFacts(), s.thinker.attempt.snapshot(), s.thinker.responsePipeline, cause.Detail, false)
+			s.thinker.terminal.terminalizeCancellation(ctx, receiveRequestFacts(s.thinker).terminalFacts(), s.thinker.attempt.snapshot(), s.thinker.responsePipeline, cause.Detail, false)
 		}
 	case interleavedPhaseExecutor:
 		if s.executor != nil && s.executor.terminal != nil && !s.executor.terminal.finished() {
-			s.executor.terminal.terminalizeCancellation(ctx, s.executor.facts.terminalFacts(), s.executor.attempt.snapshot(), s.executor.responsePipeline, cause.Detail, false)
+			s.executor.terminal.terminalizeCancellation(ctx, receiveRequestFacts(s.executor).terminalFacts(), s.executor.attempt.snapshot(), s.executor.responsePipeline, cause.Detail, false)
 		}
 	}
 	s.markFinished()
@@ -1054,7 +1072,7 @@ func closeInterleavedStream(s *interleavedContinuationStream, cause error) error
 		s.mu.Unlock()
 		parent := context.Background()
 		if thinker != nil {
-			parent = thinker.responsePipeline.withDecisionEvidence(thinker.facts.projectContext(parent, thinker.responsePipeline.log), thinker.terminal)
+			parent = thinker.responsePipeline.withDecisionEvidence(receiveRequestFacts(thinker).projectContext(parent, thinker.responsePipeline.log), thinker.terminal)
 		}
 		if executor != nil && executor.terminal != nil && executor.terminal.hasALeg() {
 			_ = executor.terminal.cancelALeg(parent, leglifecycle.CancelCause{Kind: leglifecycle.CancelClientGone})
@@ -1071,7 +1089,7 @@ func closeInterleavedStream(s *interleavedContinuationStream, cause error) error
 	if phase == interleavedPhaseThinker {
 		parent := context.Background()
 		if s.thinker != nil {
-			parent = s.thinker.responsePipeline.withDecisionEvidence(s.thinker.facts.projectContext(parent, s.thinker.responsePipeline.log), s.thinker.terminal)
+			parent = s.thinker.responsePipeline.withDecisionEvidence(receiveRequestFacts(s.thinker).projectContext(parent, s.thinker.responsePipeline.log), s.thinker.terminal)
 		}
 		if joinErr := s.withdrawThinkerProcessor(parent); joinErr != nil {
 			err = errors.Join(err, joinErr)

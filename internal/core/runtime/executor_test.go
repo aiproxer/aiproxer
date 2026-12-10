@@ -18,8 +18,11 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/hooks"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/core/runtime"
+	"github.com/aiproxer/aiproxer/internal/core/spill"
+	"github.com/aiproxer/aiproxer/internal/infra/metering/journalstore"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	sdk "github.com/aiproxer/aiproxer/pkg/aipsdk/hooks"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
 )
 
 func TestExecutor_happyPath_collectNonStreaming(t *testing.T) {
@@ -501,9 +504,20 @@ func TestExecutor_nativeAgentDoesNotReceiveClientToolsOrSystemPrompt(t *testing.
 			},
 		},
 	}
+	session := spill.NewSession(spill.NewLedger(), nil)
+	t.Cleanup(session.Close)
+	text := strings.Repeat("client harness prompt\n", spill.Threshold/8) + "<cwd>\n" + workspace + "\n</cwd>"
+	source, err := session.Store(strings.NewReader(text), int64(len(text)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	blob, err := aipapi.NewContentBlob(source)
+	if err != nil {
+		t.Fatal(err)
+	}
 	call := &aipapi.Call{
 		Route:        aipapi.RouteIntent{Selector: "agent:m"},
-		Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("client harness prompt\n<cwd>\n" + workspace + "\n</cwd>")}}},
+		Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{{Kind: aipapi.PartText, TextBlob: blob}}}},
 		Messages:     []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("edit the file")}}},
 		Tools:        []aipapi.ToolDef{{Name: "edit"}},
 		ToolChoice:   aipapi.ToolChoice{Mode: aipapi.ToolChoiceAuto},
@@ -557,8 +571,8 @@ func TestExecutor_backendOpen_contextCarriesTraceAndALeg(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if openTrace != diag.StableCallID(call) {
-		t.Fatalf("trace = %q, want %q", openTrace, diag.StableCallID(call))
+	if call.ID == "" || openTrace != call.ID {
+		t.Fatalf("trace = %q, assigned call ID = %q", openTrace, call.ID)
 	}
 	if openALeg == "" {
 		t.Fatal("expected non-empty a_leg_id in backend Open context")
@@ -763,13 +777,18 @@ func TestExecutor_routeQueryOverridesExplicitCallOptions(t *testing.T) {
 	}
 }
 
-func TestExecutor_callID_matchesAssignedTrace(t *testing.T) {
+func TestExecutor_callID_preservesLogicalIngressIdentity(t *testing.T) {
 	t.Parallel()
 	st, err := b2bua.NewMemoryStore(b2bua.MemoryStoreOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
+	journal, err := journalstore.NewMemoryStore(journalstore.MemoryConfig{StoreID: "request-identity"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	ex := runtime.TestExecutor()
+	ex.MeteringRecorder = journal
 	ex.Store = st
 	ex.Bus = hooks.New(hooks.Config{})
 	ex.Rand = routing.NewSeededRng(2)
@@ -785,22 +804,65 @@ func TestExecutor_callID_matchesAssignedTrace(t *testing.T) {
 			},
 		},
 	}
-	call := &aipapi.Call{
-		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
+	call := aipapi.Call{
+		Session: aipapi.SessionRef{ClientSessionID: uniqueSessionID(t)},
+		Route:   aipapi.RouteIntent{Selector: "openai:gpt-4"},
 		Messages: []aipapi.Message{{
 			Role:  aipapi.RoleUser,
 			Parts: []aipapi.Part{aipapi.TextPart("hi")},
 		}},
 	}
-	wantTrace := diag.StableCallID(call)
-	stream, err := ex.Execute(context.Background(), call)
-	if err != nil {
-		t.Fatal(err)
+	submit := func(current *aipapi.Call) metering.Fact {
+		t.Helper()
+		id := current.ID
+		stream, err := ex.Execute(t.Context(), current)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := aipapi.Collect(t.Context(), stream); err != nil {
+			t.Fatal(err)
+		}
+		if id == "" {
+			if !strings.HasPrefix(current.ID, "call_") || len(current.ID) != len("call_")+16 {
+				t.Fatalf("invalid fallback call.ID = %q", current.ID)
+			}
+		} else if current.ID != id {
+			t.Fatalf("supplied call.ID changed to %q, want %q", current.ID, id)
+		}
+		page, err := journal.List(t.Context(), metering.Query{
+			StreamID: "customer-request:" + current.ID,
+			Boundary: metering.BoundaryFrontendIngress,
+			Limit:    10,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(page.Facts) != 1 {
+			t.Fatalf("request %q: want one frontend ingress fact, got %d", current.ID, len(page.Facts))
+		}
+		fact := page.Facts[0]
+		if fact.Correlation.RequestID != current.ID || fact.Correlation.TraceID != current.ID || fact.Perspective != metering.PerspectiveCustomer {
+			t.Fatalf("incorrect ingress correlation for %q: %+v", current.ID, fact)
+		}
+		return fact
 	}
-	if call.ID != wantTrace {
-		t.Fatalf("call.ID = %q, want %q", call.ID, wantTrace)
+
+	firstCall, secondCall := aipapi.CloneCall(call), aipapi.CloneCall(call)
+	first, second := submit(&firstCall), submit(&secondCall)
+	if first.StreamID == second.StreamID || first.FactID == second.FactID || first.SourceEventKey() == second.SourceEventKey() {
+		t.Fatal("independent identical submissions share a journal ingress identity")
 	}
-	_, _ = aipapi.Collect(context.Background(), stream)
+
+	explicitCall := aipapi.CloneCall(call)
+	explicitCall.ID = "retained-logical-request"
+	explicit := submit(&explicitCall)
+	replayCall := aipapi.CloneCall(call)
+	replayCall.ID = explicitCall.ID
+	replayCall.Session = explicitCall.Session
+	replay := submit(&replayCall)
+	if !metering.SameFactReplay(explicit, replay) {
+		t.Fatal("reusing an explicit request ID changed its ingress journal fact")
+	}
 }
 
 func TestExecutor_requestPartHook_metaIncludesBLeg(t *testing.T) {

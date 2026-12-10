@@ -1,9 +1,8 @@
 package reasoningpreservation
 
 import (
-	"encoding/json"
-
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // cloneReasoningPartForView clones all ReasoningPart fields preserving byte equality.
@@ -13,22 +12,22 @@ func cloneReasoningPartForView(p *aipapi.ReasoningPart) *aipapi.ReasoningPart {
 	}
 	out := *p
 	if p.Opaque != nil {
-		out.Opaque = append(json.RawMessage(nil), p.Opaque...)
+		out.Opaque = append(jsoncodec.RawMessage(nil), p.Opaque...)
 	} else {
 		out.Opaque = nil
 	}
 	if p.Summary != nil {
-		out.Summary = append(json.RawMessage(nil), p.Summary...)
+		out.Summary = append(jsoncodec.RawMessage(nil), p.Summary...)
 	} else {
 		out.Summary = nil
 	}
 	if p.Content != nil {
-		out.Content = append(json.RawMessage(nil), p.Content...)
+		out.Content = append(jsoncodec.RawMessage(nil), p.Content...)
 	} else {
 		out.Content = nil
 	}
 	if p.EncryptedContent != nil {
-		out.EncryptedContent = append(json.RawMessage(nil), p.EncryptedContent...)
+		out.EncryptedContent = append(jsoncodec.RawMessage(nil), p.EncryptedContent...)
 	} else {
 		out.EncryptedContent = nil
 	}
@@ -38,7 +37,7 @@ func cloneReasoningPartForView(p *aipapi.ReasoningPart) *aipapi.ReasoningPart {
 func clonePartForView(p aipapi.Part) aipapi.Part {
 	out := p
 	if len(p.Content) > 0 {
-		out.Content = append(json.RawMessage(nil), p.Content...)
+		out.Content = append(jsoncodec.RawMessage(nil), p.Content...)
 	} else {
 		out.Content = nil
 	}

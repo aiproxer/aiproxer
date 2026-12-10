@@ -5,7 +5,6 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/core/config"
 	"github.com/aiproxer/aiproxer/internal/core/extensions"
-	"github.com/aiproxer/aiproxer/internal/core/largebody"
 	"github.com/aiproxer/aiproxer/internal/core/runtime"
 	accountingobs "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/observability"
 	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
@@ -15,9 +14,10 @@ import (
 
 // Bundle is a dedicated Prometheus registry plus handles used by stdhttp and runtimebundle.
 type Bundle struct {
-	Registry *prometheus.Registry
-	HTTP     *HTTPMetrics
-	Executor *ExecutorProm
+	Registry         *prometheus.Registry
+	PrefixReuseProbe prometheus.Histogram
+	HTTP             *HTTPMetrics
+	Executor         *ExecutorProm
 	// SecureSession is non-nil when metrics are enabled; secure-session begin/recorder/touch series.
 	SecureSession *SecureSessionProm
 	// ExtensionStages is non-nil when metrics are enabled; used for extension pipeline histograms/counters.
@@ -31,7 +31,6 @@ type Bundle struct {
 	Reload                  *ReloadProm
 	GeoIP                   *GeoIPProm
 	ConversationView        *ConversationViewProm
-	LargePayload            *LargePayloadProm
 	SelfDefense             *SelfDefenseProm
 	QuirkApplied            *QuirkAppliedProm
 	PromptCacheCollapseProm *PromptCacheCollapseProm
@@ -55,7 +54,6 @@ type Bundle struct {
 	sink                runtime.MetricsSink
 	tokenAccountingSink *TokenAccountingPromSink
 	conversationSink    ConversationViewObserver
-	largePayloadSink    largebody.DiagnosticsObserver
 }
 
 // NewBundle builds a registry with Go/process, inbound HTTP, executor, and upstream series.
@@ -79,7 +77,6 @@ func NewBundle(cfg *config.Config, poolStats func() []sql.DBStats, selfDefenseEn
 	reload := RegisterReloadProm(r)
 	geoip := RegisterGeoIPProm(r)
 	cv := RegisterConversationViewProm(r)
-	lp := RegisterLargePayloadProm(r)
 	sd := RegisterSelfDefenseProm(r)
 	sd.SetEntryCountSource(selfDefenseEntries)
 	return &Bundle{
@@ -97,7 +94,6 @@ func NewBundle(cfg *config.Config, poolStats func() []sql.DBStats, selfDefenseEn
 		Reload:                    reload,
 		GeoIP:                     geoip,
 		ConversationView:          cv,
-		LargePayload:              lp,
 		SelfDefense:               sd,
 		QuirkApplied:              RegisterQuirkAppliedProm(r),
 		PromptCacheCollapseProm:   RegisterPromptCacheCollapseProm(r),
@@ -106,7 +102,6 @@ func NewBundle(cfg *config.Config, poolStats func() []sql.DBStats, selfDefenseEn
 		sink:                      NewExecutorPromSink(exec),
 		tokenAccountingSink:       NewTokenAccountingPromSink(tok),
 		conversationSink:          NewConversationViewSink(cv),
-		largePayloadSink:          NewLargePayloadPromSink(lp),
 	}
 }
 
@@ -198,16 +193,6 @@ func (b *Bundle) ConversationViewObserver() ConversationViewObserver {
 		return nil
 	}
 	return b.conversationSink
-}
-
-// LargePayloadDiagnostics returns a bounded large-payload diagnostics observer.
-// Wired into production HTTP runtime startup via buildProcessSpoolLedger and
-// buildStandardLargePayloadConfig.
-func (b *Bundle) LargePayloadDiagnostics() largebody.DiagnosticsObserver {
-	if b == nil {
-		return largebody.NoopDiagnosticsObserver{}
-	}
-	return b.largePayloadSink
 }
 
 var _ interface {

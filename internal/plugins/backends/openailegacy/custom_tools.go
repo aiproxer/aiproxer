@@ -2,12 +2,12 @@ package openailegacy
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"io"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 	"github.com/openai/openai-go/v3"
 )
 
@@ -17,14 +17,14 @@ var errUnsupportedCustomToolResult = aipapi.RecoverablePreOutputError(&aipapi.Re
 
 func customToolResultMessage(p aipapi.Part) (openai.ChatCompletionMessageParamUnion, error) {
 	var text *string
-	if err := json.Unmarshal(p.Content, &text); err == nil && text != nil {
+	if err := jsoncodec.Unmarshal(p.Content, &text); err == nil && text != nil {
 		return openai.ToolMessage(*text, p.ToolCallID), nil
 	}
 	var parts []struct {
 		Type string  `json:"type"`
 		Text *string `json:"text"`
 	}
-	dec := json.NewDecoder(bytes.NewReader(p.Content))
+	dec := jsoncodec.NewDecoder(bytes.NewReader(p.Content))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&parts); err != nil || len(parts) == 0 {
 		return openai.ChatCompletionMessageParamUnion{}, errUnsupportedCustomToolResult
@@ -57,6 +57,7 @@ func customToolInputSchema() map[string]any {
 func chatCaps(caps aipapi.BackendCaps, official bool) aipapi.BackendCaps {
 	_, tools := caps[aipapi.CapabilityTools]
 	caps = assistantRefusalCaps(caps)
+	caps[aipapi.CapabilityOrderedItems] = struct{}{}
 	if official {
 		caps[aipapi.CapabilityOpaqueExtensions] = struct{}{}
 	}
@@ -83,9 +84,9 @@ func projectedCustomNames(tools []aipapi.ToolDef) map[string]struct{} {
 var errCustomToolWrapper = aipapi.RecoverablePreOutputError(errors.New("openailegacy: custom tool reply requires a function object with exactly one string input"))
 
 func unwrapCustomToolInput(args string) (string, error) {
-	d := json.NewDecoder(strings.NewReader(args))
+	d := jsoncodec.NewDecoder(strings.NewReader(args))
 	tok, err := d.Token()
-	if err != nil || tok != json.Delim('{') {
+	if err != nil || tok != jsoncodec.Delim('{') {
 		return "", errCustomToolWrapper
 	}
 	tok, err = d.Token()
@@ -97,7 +98,7 @@ func unwrapCustomToolInput(args string) (string, error) {
 		return "", errCustomToolWrapper
 	}
 	tok, err = d.Token()
-	if err != nil || tok != json.Delim('}') {
+	if err != nil || tok != jsoncodec.Delim('}') {
 		return "", errCustomToolWrapper
 	}
 	if _, err := d.Token(); err != io.EOF {

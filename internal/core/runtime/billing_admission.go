@@ -7,10 +7,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aiproxer/aiproxer/internal/blobread"
 	"github.com/aiproxer/aiproxer/internal/core/billingport"
-	"github.com/aiproxer/aiproxer/internal/core/diag"
 	"github.com/aiproxer/aiproxer/internal/core/execctx"
-	"github.com/aiproxer/aiproxer/internal/core/largebody"
 	coremetering "github.com/aiproxer/aiproxer/internal/core/metering"
 	"github.com/aiproxer/aiproxer/internal/core/modelcatalog"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
@@ -79,28 +78,8 @@ type BillingExposureAdmissionInput struct {
 	CallID string
 }
 
-// WireBillingCreditArgs carries bounded facts for the cheap pre-route credit screen (Req 15.6).
-type WireBillingCreditArgs struct {
-	Scope     scope.PrincipalScopeView
-	AccountID string // optional explicit account ID override
-}
-
-// WireBillingExposureArgs carries bounded facts for post-quote atomic exposure admission (Req 15.6, 19).
-type WireBillingExposureArgs struct {
-	BillingCallID   usageevidence.BillingCallID
-	TraceID         string
-	ALegID          string
-	SessionID       string
-	Scope           scope.PrincipalScopeView
-	AccountID       string
-	Route           *routing.Selector
-	RequestSize     routing.RequestSizeEstimate
-	MaxOutputTokens *int
-	RouteCaps       []BillingRouteOutputCap
-}
-
-// WireExposureAbortArgs carries bounded facts for recording an exposure abort closure (Req 15.6, 19).
-type WireExposureAbortArgs struct {
+// exposureAbortArgs carries bounded facts for recording an exposure abort closure (Req 15.6, 19).
+type exposureAbortArgs struct {
 	BillingCallID   usageevidence.BillingCallID
 	SubmissionID    string
 	Exposure        billingport.CallExposure
@@ -113,20 +92,11 @@ type WireExposureAbortArgs struct {
 	state *billingCallState
 }
 
-// WireBillingAssessmentArgs carries facts needed to assess billing compatibility under held permit (Req 15.6, 19).
-type WireBillingAssessmentArgs struct {
-	Scope scope.PrincipalScopeView
-}
-
 // billingWorkloadIdentity projects only trusted detached auxiliary lineage
 // into the durable billing identity. Primary calls retain the legacy zero
 // workload projection; an auxiliary role is accepted only after the detached
 // policy has bounded it and the core billing mapper allowlists it.
 func billingWorkloadIdentity(ctx context.Context) (usageevidence.WorkloadIdentity, error) {
-	return billingWorkloadIdentityForALeg(ctx, diag.ALegID(ctx))
-}
-
-func billingWorkloadIdentityForALeg(ctx context.Context, aLegID string) (usageevidence.WorkloadIdentity, error) {
 	if ctx == nil {
 		return usageevidence.WorkloadIdentity{}, nil
 	}
@@ -139,13 +109,8 @@ func billingWorkloadIdentityForALeg(ctx context.Context, aLegID string) (usageev
 		}
 		return coremetering.ProjectWorkloadIdentity(fact, meta.AuxiliaryRole)
 	}
-	if st := requestAuthorityFrom(ctx); st != nil {
-		if workload, ok := st.workloadForALeg(aLegID); ok {
-			return workload, nil
-		}
-		if !st.Workload.IsZero() {
-			return st.Workload, nil
-		}
+	if st := requestAuthorityFrom(ctx); st != nil && !st.Workload.IsZero() {
+		return st.Workload, nil
 	}
 	return usageevidence.WorkloadIdentity{}, nil
 }
@@ -154,11 +119,7 @@ func billingWorkloadIdentityForALeg(ctx context.Context, aLegID string) (usageev
 // request-authority carrier survives bare Recv contexts and takes precedence;
 // direct context extraction remains useful for focused producer tests.
 func (e *Executor) billingWorkloadIdentity(ctx context.Context) usageevidence.WorkloadIdentity {
-	return e.billingWorkloadIdentityForALeg(ctx, diag.ALegID(ctx))
-}
-
-func (e *Executor) billingWorkloadIdentityForALeg(ctx context.Context, aLegID string) usageevidence.WorkloadIdentity {
-	identity, err := billingWorkloadIdentityForALeg(ctx, aLegID)
+	identity, err := billingWorkloadIdentity(ctx)
 	if err != nil {
 		if e != nil && e.Log != nil {
 			e.Log.DebugContext(ctx, "billing workload identity unavailable", "error", err)
@@ -198,42 +159,11 @@ func (e *Executor) checkCheapCredit(ctx context.Context, prep *preparedRequest) 
 	if prep == nil || e.BillingIdentity.AccountID == nil {
 		return fmt.Errorf("%w: %w: account identity resolver is required", ErrBillingAdmissionDenied, ErrBillingCreditScreenDenied)
 	}
-	accountID := strings.TrimSpace(e.BillingIdentity.AccountID(ctx, *prep.call))
-	return e.checkCreditScreen(ctx, accountID)
-}
-
-// wireBillingAccountID resolves the billing account from bounded wire facts using
-// the exact fallback chain shared by the wire credit screen and exposure admission:
-// explicit override, WireAccountID contract, WireBounded canonical callback on a zero
-// Call under scoped context, then Scope.PrincipalID (Requirements 15.6, 19).
-func (e *Executor) wireBillingAccountID(ctx context.Context, explicit string, sc scope.PrincipalScopeView) string {
-	if e == nil {
-		return strings.TrimSpace(explicit)
+	call, err := e.billingIdentityCall(*prep.call)
+	if err != nil {
+		return fmt.Errorf("%w: %w: %w", ErrBillingAdmissionDenied, ErrBillingCreditScreenDenied, err)
 	}
-	accountID := strings.TrimSpace(explicit)
-	if accountID == "" && e.BillingIdentity.WireAccountID != nil {
-		accountID = strings.TrimSpace(e.BillingIdentity.WireAccountID(ctx, sc))
-	}
-	if accountID == "" && e.BillingIdentity.WireBounded && e.BillingIdentity.AccountID != nil {
-		scCtx := scope.WithScope(ctx, sc)
-		accountID = strings.TrimSpace(e.BillingIdentity.AccountID(scCtx, aipapi.Call{}))
-	}
-	if accountID == "" && sc.PrincipalID.IsKnown() {
-		accountID = strings.TrimSpace(sc.PrincipalID.String())
-	}
-	return accountID
-}
-
-// checkWireCheapCredit performs the cheap settled-credit screen on bounded wire facts
-// without materializing or inspecting a aipapi.Call (Requirements 15.6, 19).
-func (e *Executor) checkWireCheapCredit(ctx context.Context, args WireBillingCreditArgs) error {
-	if e == nil || e.BillingCreditGate == nil {
-		return nil
-	}
-	if e.BillingIdentity.HasCustomCallCallbacks() && strings.TrimSpace(args.AccountID) == "" {
-		return fmt.Errorf("%w: %w: custom BillingIdentity Call callbacks cannot run on wire path", ErrBillingAdmissionDenied, ErrBillingCreditScreenDenied)
-	}
-	accountID := e.wireBillingAccountID(ctx, args.AccountID, args.Scope)
+	accountID := strings.TrimSpace(e.BillingIdentity.AccountID(ctx, call))
 	return e.checkCreditScreen(ctx, accountID)
 }
 
@@ -263,14 +193,18 @@ func (e *Executor) authorizeBillingOnce(ctx context.Context, prep *preparedReque
 	}
 	fallback, err := safety.CallValue(safety.BoundaryBackend, "billing_exposure_identity", func() (billingport.CallExposure, error) {
 		var identity billingport.CallExposure
+		call, err := e.billingIdentityCall(*prep.call)
+		if err != nil {
+			return identity, err
+		}
 		if e.BillingIdentity.AccountID != nil {
-			identity.AccountID = e.BillingIdentity.AccountID(ctx, *prep.call)
+			identity.AccountID = e.BillingIdentity.AccountID(ctx, call)
 		}
 		if e.BillingIdentity.CustomerPricingRef != nil {
-			identity.PricingRef = e.BillingIdentity.CustomerPricingRef(ctx, *prep.call)
+			identity.PricingRef = e.BillingIdentity.CustomerPricingRef(ctx, call)
 		}
 		if e.BillingIdentity.ChargePolicyRef != nil {
-			identity.ChargePolicyRef = e.BillingIdentity.ChargePolicyRef(ctx, *prep.call)
+			identity.ChargePolicyRef = e.BillingIdentity.ChargePolicyRef(ctx, call)
 		}
 		return identity, nil
 	})
@@ -285,6 +219,13 @@ func (e *Executor) authorizeBillingOnce(ctx context.Context, prep *preparedReque
 	}
 	e.stampExposureIdentity(ctx, prep, exposure, fallback)
 	return nil
+}
+
+func (e *Executor) billingIdentityCall(call aipapi.Call) (aipapi.Call, error) {
+	if !e.BillingIdentity.HasCustomCallCallbacks() {
+		return call, nil
+	}
+	return blobread.ForConsumer(call, nil, false, blobread.MaterializeDiag{Log: e.Log, Stage: "billing_identity"})
 }
 
 func resolveExposureIdentity(exposure billingport.CallExposure, fallbackAccountID string, fallbackPricing usageevidence.VersionRef, fallbackPolicy usageevidence.VersionRef) (billingport.CallExposure, bool) {
@@ -338,72 +279,6 @@ func (e *Executor) stampExposureIdentity(ctx context.Context, prep *preparedRequ
 	prep.billingCallState.freezeAttemptExposure(resolved.AttemptExposure)
 }
 
-// AuthorizeWireBilling admits operational exposure from bounded wire facts post-quote
-// without constructing or inspecting a aipapi.Call (Requirements 15.6, 19).
-func (e *Executor) AuthorizeWireBilling(ctx context.Context, args WireBillingExposureArgs) (billingport.CallExposure, error) {
-	if e == nil {
-		return billingport.CallExposure{}, nil
-	}
-	if err := args.BillingCallID.Validate(); err != nil {
-		return billingport.CallExposure{}, fmt.Errorf("%w: billing call identity: %v", ErrBillingAdmissionDenied, err)
-	}
-	if e.BillingIdentity.HasCustomCallCallbacks() {
-		return billingport.CallExposure{}, fmt.Errorf("%w: custom BillingIdentity Call callbacks cannot run on wire path", ErrBillingAdmissionDenied)
-	}
-	// When BillingExposureAdmission is nil, no admission check is performed and
-	// an empty CallExposure is returned. This matches canonical authorizeBillingOnce
-	// behavior (lines 206-208), which returns nil without calling stampExposureIdentity,
-	// leaving billingIdentityStamped = false and billingExposure empty on both paths.
-	if e.BillingExposureAdmission == nil {
-		return billingport.CallExposure{}, nil
-	}
-
-	// Resolve every fallible identity callback before the admission side effect.
-	// The admitted exposure still takes precedence over these frozen fallbacks.
-	fallback, err := safety.CallValue(safety.BoundaryBackend, "wire_billing_exposure_identity", func() (billingport.CallExposure, error) {
-		identity := billingport.CallExposure{AccountID: e.wireBillingAccountID(ctx, args.AccountID, args.Scope)}
-		if e.BillingIdentity.WireCustomerPricingRef != nil {
-			identity.PricingRef = e.BillingIdentity.WireCustomerPricingRef(ctx)
-		} else if e.BillingIdentity.WireBounded && e.BillingIdentity.CustomerPricingRef != nil {
-			identity.PricingRef = e.BillingIdentity.CustomerPricingRef(ctx, aipapi.Call{})
-		}
-		if e.BillingIdentity.WireChargePolicyRef != nil {
-			identity.ChargePolicyRef = e.BillingIdentity.WireChargePolicyRef(ctx)
-		} else if e.BillingIdentity.WireBounded && e.BillingIdentity.ChargePolicyRef != nil {
-			identity.ChargePolicyRef = e.BillingIdentity.ChargePolicyRef(ctx, aipapi.Call{})
-		}
-		return identity, nil
-	})
-	if err != nil {
-		return billingport.CallExposure{}, fmt.Errorf("%w: billing exposure identity: %w", ErrBillingAdmissionDenied, err)
-	}
-
-	callIDStr := args.BillingCallID.String()
-	admitInput := BillingExposureAdmissionInput{
-		BillingAdmissionInput: BillingAdmissionInput{
-			TraceID:         args.TraceID,
-			ALegID:          args.ALegID,
-			BillingCallID:   callIDStr,
-			Route:           args.Route,
-			RequestSize:     args.RequestSize,
-			Scope:           args.Scope,
-			SessionID:       args.SessionID,
-			MaxOutputTokens: args.MaxOutputTokens,
-			RouteCaps:       append([]BillingRouteOutputCap(nil), args.RouteCaps...),
-			AccountID:       fallback.AccountID,
-		},
-		CallID: callIDStr,
-	}
-
-	exposure, err := e.BillingExposureAdmission.Admit(ctx, admitInput)
-	if err != nil {
-		return billingport.CallExposure{}, fmt.Errorf("%w: %w", ErrBillingAdmissionDenied, err)
-	}
-
-	stamped, _ := resolveExposureIdentity(exposure, fallback.AccountID, fallback.PricingRef, fallback.ChargePolicyRef)
-	return stamped, nil
-}
-
 // frozenPrepScope resolves the frozen trusted request scope: the
 // identity-bound scope first, the request context scope as fallback. It
 // carries values only and never invents identity.
@@ -449,7 +324,7 @@ func (e *Executor) billingRoutePlanInput(ctx context.Context, prep *preparedRequ
 		maxOut = &v
 	}
 	// The frozen trusted request scope rides the admission input exactly
-	// like the wire path carries it: identity-bound scope first, request
+	// identity-bound scope first, request
 	// context scope as the fallback. The credited account follows the
 	// shared wire fallback chain so canonical and wire admission agree.
 	sc := frozenPrepScope(ctx, prep)
@@ -472,16 +347,29 @@ func (e *Executor) billingRoutePlanInput(ctx context.Context, prep *preparedRequ
 // billingRoutePlanAccountID freezes the credited account for the canonical
 // admission.
 //
-// A custom identity (call-shaped callbacks that are not wire-bounded) owns
+// A custom identity (call-shaped callbacks without bounded identity resolution) owns
 // the account: it resolved once at the identity boundary and its exact value
 // is carried here unchanged, so the route plan never recomputes it and never
-// substitutes the known principal. A stock wire-bounded identity keeps the
+// substitutes the known principal. A stock bounded identity keeps the
 // shared bounded fallback chain unchanged.
 func (e *Executor) billingRoutePlanAccountID(ctx context.Context, sc scope.PrincipalScopeView, frozenAccountID string) string {
 	if e != nil && e.BillingIdentity.HasCustomCallCallbacks() {
 		return strings.TrimSpace(frozenAccountID)
 	}
-	return e.wireBillingAccountID(ctx, "", sc)
+	if e == nil {
+		return ""
+	}
+	var accountID string
+	if e.BillingIdentity.WireAccountID != nil {
+		accountID = strings.TrimSpace(e.BillingIdentity.WireAccountID(ctx, sc))
+	}
+	if accountID == "" && e.BillingIdentity.WireBounded && e.BillingIdentity.AccountID != nil {
+		accountID = strings.TrimSpace(e.BillingIdentity.AccountID(scope.WithScope(ctx, sc), aipapi.Call{}))
+	}
+	if accountID == "" && sc.PrincipalID.IsKnown() {
+		accountID = strings.TrimSpace(sc.PrincipalID.String())
+	}
+	return accountID
 }
 
 // billingRouteOutputCaps resolves the actual finite output bound the attempt
@@ -579,11 +467,11 @@ func (e *Executor) billingRequestSize(ctx context.Context, prep *preparedRequest
 
 // exposureAbort is the single exit for an admitted operational exposure when
 // the call fails before a terminal owner takes it: Abort records the
-// exposure-abort closure once. Canonical and wire execution both create it at
+// exposure-abort closure once. The executor creates it at
 // admission. A nil exposureAbort means no exposure was admitted.
 type exposureAbort struct {
 	e    *Executor
-	args WireExposureAbortArgs
+	args exposureAbortArgs
 	// scope, when set, rides the closure on contexts that may be detached.
 	scope *scope.PrincipalScopeView
 	state *billingCallState
@@ -622,7 +510,7 @@ func (e *Executor) canonicalExposureAbort(ctx context.Context, prep *preparedReq
 	sc := frozenPrepScope(ctx, prep)
 	return &exposureAbort{
 		e: e,
-		args: WireExposureAbortArgs{
+		args: exposureAbortArgs{
 			BillingCallID: prep.billingCallID,
 			SubmissionID:  submissionIDForBilling(prep.submission),
 			Exposure:      prep.billingExposure,
@@ -634,27 +522,9 @@ func (e *Executor) canonicalExposureAbort(ctx context.Context, prep *preparedReq
 	}
 }
 
-// wireExposureAbort returns the abort exit for a wire call whose exposure
-// admission resolved a billing account.
-func (e *Executor) wireExposureAbort(exposure billingport.CallExposure, callID usageevidence.BillingCallID, aLegID, sessionID string, state *billingCallState) *exposureAbort {
-	if e == nil || exposure.AccountID == "" {
-		return nil
-	}
-	return &exposureAbort{
-		e: e,
-		args: WireExposureAbortArgs{
-			BillingCallID: callID,
-			Exposure:      exposure,
-			ALegID:        aLegID,
-			SessionID:     sessionID,
-		},
-		state: state,
-	}
-}
-
 // appendAbortClosureRecord is the exact shared helper for recording an exposure abort
-// closure to the terminal usage sink, shared between canonical and wire execution (Requirements 15.6, 19).
-func (e *Executor) appendAbortClosureRecord(ctx context.Context, args WireExposureAbortArgs) error {
+// closure to the terminal usage sink.
+func (e *Executor) appendAbortClosureRecord(ctx context.Context, args exposureAbortArgs) error {
 	if e == nil || !e.hasTerminalCallSink() {
 		return nil
 	}
@@ -682,7 +552,7 @@ func (e *Executor) appendAbortClosureRecord(ctx context.Context, args WireExposu
 		CustomerPricingRef: args.Exposure.PricingRef,
 		ChargePolicyRef:    args.Exposure.ChargePolicyRef,
 		ExpectedBLegIDs:    args.ExpectedBLegIDs,
-		Workload:           e.billingWorkloadIdentityForALeg(ctx, args.ALegID),
+		Workload:           e.billingWorkloadIdentity(ctx),
 	}
 	// The abort closure carries the same no-dispatch attestation the handoff
 	// writer seals: an attempt that never reached the handoff still produced a
@@ -704,33 +574,4 @@ func (e *Executor) appendAbortClosureRecord(ctx context.Context, args WireExposu
 		return err
 	}
 	return nil
-}
-
-// appendWireExposureAbort records an exposure abort closure for a failed wire attempt
-// sharing exact record sealing and sink handoff logic with canonical aborts (Requirements 15.6, 19).
-func (e *Executor) appendWireExposureAbort(ctx context.Context, args WireExposureAbortArgs) error {
-	return e.appendAbortClosureRecord(ctx, args)
-}
-
-// assessWireBilling evaluates billing eligibility under the held decode permit (Requirements 15.6, 19).
-// It accepts whenever no custom BillingIdentity Call callbacks block the wire path,
-// regardless of whether credit/exposure gates are configured (unconfigured gates
-// accept the same way on the canonical path).
-// If custom BillingIdentity Call callbacks exist without a wire-bounded contract,
-// it declines with (AssessmentDecisionDecline, DeclineReasonAuthorityBlocker).
-func (e *Executor) assessWireBilling(
-	ctx context.Context,
-	args WireBillingAssessmentArgs,
-) (largebody.AssessmentDecision, largebody.DeclineReason, error) {
-	if e == nil {
-		return largebody.AssessmentDecisionAccept, largebody.DeclineReasonNone, nil
-	}
-
-	// Custom Call-shaped callbacks are blockers unless certified as wire-bounded (Req 15.6).
-	if e.BillingIdentity.HasCustomCallCallbacks() {
-		return largebody.AssessmentDecisionDecline, largebody.DeclineReasonAuthorityBlocker,
-			fmt.Errorf("%w: custom BillingIdentity Call callbacks cannot run on wire path", ErrBillingAdmissionDenied)
-	}
-
-	return largebody.AssessmentDecisionAccept, largebody.DeclineReasonNone, nil
 }

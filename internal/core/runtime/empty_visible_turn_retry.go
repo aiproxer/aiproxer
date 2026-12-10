@@ -290,10 +290,10 @@ func (a *attemptSession) routeCorrectionHeldFrame(prepared recvEventPreparation)
 // canonical frame reached the client, and the request is not committed by an
 // outer owner - the interleaved handoff records a wrapper-visible prefix on
 // this terminal without this stream's Recv ever returning it. A hidden thinker
-// leg, a large-body/wire turn, a completion-gate turn, and a turn with a wired
+// leg, a completion-gate turn, and a turn with a wired
 // terminal-decision provider can never be corrected, so they skip the hold
 // instead of buffering output they would only release again.
-func armCorrectionHoldForAttempt(ctx context.Context, t *turnTerminal, facts recvTurnFacts, p *responsePipeline, attempt *attemptSession) {
+func armCorrectionHoldForAttempt(ctx context.Context, t *turnTerminal, p *responsePipeline, attempt *attemptSession) {
 	if t == nil || attempt == nil {
 		return
 	}
@@ -304,9 +304,6 @@ func armCorrectionHoldForAttempt(ctx context.Context, t *turnTerminal, facts rec
 		return
 	}
 	if t.isInterleavedThinker() || t.terminalDecisionProvider != nil {
-		return
-	}
-	if facts.wirePayload != nil {
 		return
 	}
 	if p != nil && len(p.completionGatesFromContext(ctx)) > 0 {
@@ -340,7 +337,6 @@ const (
 	emptyVisibleTurnRetryReasonReleasedFrames           = "released_frames"
 	emptyVisibleTurnRetryReasonWithholding              = "withholding"
 	emptyVisibleTurnRetryReasonHiddenThinker            = "hidden_thinker"
-	emptyVisibleTurnRetryReasonWirePath                 = "wire_path"
 	emptyVisibleTurnRetryReasonCompletionGates          = "completion_gates"
 	emptyVisibleTurnRetryReasonParallelRace             = "parallel_race"
 	emptyVisibleTurnRetryReasonTerminalDecisionProvider = "terminal_decision_provider"
@@ -392,7 +388,7 @@ func maybeCorrectEmptyVisibleTurn(ctx context.Context, t *turnTerminal, s *retry
 		return false, nil
 	}
 	if t.correctiveRetrySpent() {
-		return t.declineEmptyVisibleTurnRetry(ctx, s.facts, attempt, emptyVisibleTurnRetryReasonBudgetSpent)
+		return t.declineEmptyVisibleTurnRetry(ctx, receiveRequestFacts(s), attempt, emptyVisibleTurnRetryReasonBudgetSpent)
 	}
 	if t.releasedClientFrameLatched() || t.committed() {
 		// Any canonical frame of the logical turn already released forbids the
@@ -400,21 +396,16 @@ func maybeCorrectEmptyVisibleTurn(ctx context.Context, t *turnTerminal, s *retry
 		// seam; the request commitment additionally covers an outer owner - the
 		// interleaved handoff records a wrapper-visible prefix on this terminal
 		// without this stream's Recv ever returning it.
-		return t.declineEmptyVisibleTurnRetry(ctx, s.facts, attempt, emptyVisibleTurnRetryReasonReleasedFrames)
+		return t.declineEmptyVisibleTurnRetry(ctx, receiveRequestFacts(s), attempt, emptyVisibleTurnRetryReasonReleasedFrames)
 	}
 	if attempt.isWithholding() {
-		return t.declineEmptyVisibleTurnRetry(ctx, s.facts, attempt, emptyVisibleTurnRetryReasonWithholding)
+		return t.declineEmptyVisibleTurnRetry(ctx, receiveRequestFacts(s), attempt, emptyVisibleTurnRetryReasonWithholding)
 	}
 	if t.isInterleavedThinker() {
-		return t.declineEmptyVisibleTurnRetry(ctx, s.facts, attempt, emptyVisibleTurnRetryReasonHiddenThinker)
-	}
-	if s.facts.wirePayload != nil {
-		// The large-body/wire execution path is deliberately out of this
-		// slice's correction scope (deferred follow-up).
-		return t.declineEmptyVisibleTurnRetry(ctx, s.facts, attempt, emptyVisibleTurnRetryReasonWirePath)
+		return t.declineEmptyVisibleTurnRetry(ctx, receiveRequestFacts(s), attempt, emptyVisibleTurnRetryReasonHiddenThinker)
 	}
 	if p := s.responsePipeline; p != nil && len(p.completionGatesFromContext(ctx)) > 0 {
-		return t.declineEmptyVisibleTurnRetry(ctx, s.facts, attempt, emptyVisibleTurnRetryReasonCompletionGates)
+		return t.declineEmptyVisibleTurnRetry(ctx, receiveRequestFacts(s), attempt, emptyVisibleTurnRetryReasonCompletionGates)
 	}
 	if attempt.cand.IsParallel || routeCanStartParallelRace(s.recovery) {
 		// The corrective open re-plans from the same selector, and one open
@@ -422,31 +413,31 @@ func maybeCorrectEmptyVisibleTurn(ctx context.Context, t *turnTerminal, s *retry
 		// attempts; the whole route declines, not only the arm this attempt
 		// came from. The current candidate's own flag still covers fixtures
 		// without a selector.
-		return t.declineEmptyVisibleTurnRetry(ctx, s.facts, attempt, emptyVisibleTurnRetryReasonParallelRace)
+		return t.declineEmptyVisibleTurnRetry(ctx, receiveRequestFacts(s), attempt, emptyVisibleTurnRetryReasonParallelRace)
 	}
 	if t.terminalDecisionProvider != nil {
 		// Conservative coexistence: a wired provider disables the correction
 		// entirely and is never invoked here - its evaluation path stays
 		// byte-identical to a gate-off deployment (requirement 4.7).
-		return t.declineEmptyVisibleTurnRetry(ctx, s.facts, attempt, emptyVisibleTurnRetryReasonTerminalDecisionProvider)
+		return t.declineEmptyVisibleTurnRetry(ctx, receiveRequestFacts(s), attempt, emptyVisibleTurnRetryReasonTerminalDecisionProvider)
 	}
 	if p := s.responsePipeline; p != nil && p.recordingBlocksReplacement() {
 		// The correction is a replacement, so it declines on the same live
 		// pipeline fact the receive loop already consults before replacing
 		// (mandatory secure-recording failure after committed output).
-		return t.declineEmptyVisibleTurnRetry(ctx, s.facts, attempt, emptyVisibleTurnRetryReasonReplacementBlocked)
+		return t.declineEmptyVisibleTurnRetry(ctx, receiveRequestFacts(s), attempt, emptyVisibleTurnRetryReasonReplacementBlocked)
 	}
 	if s.recovery != nil && s.recovery.budget.exhausted() {
 		// The one shared attempt budget, read under its own mutex; the
 		// corrective open acquires its own slot, so a full budget declines.
-		return t.declineEmptyVisibleTurnRetry(ctx, s.facts, attempt, emptyVisibleTurnRetryReasonAttemptBudget)
+		return t.declineEmptyVisibleTurnRetry(ctx, receiveRequestFacts(s), attempt, emptyVisibleTurnRetryReasonAttemptBudget)
 	}
 	switch attempt.correctionHoldState() {
 	case correctionHoldOverflowed:
-		return t.declineEmptyVisibleTurnRetry(ctx, s.facts, attempt, emptyVisibleTurnRetryReasonHoldOverflow)
+		return t.declineEmptyVisibleTurnRetry(ctx, receiveRequestFacts(s), attempt, emptyVisibleTurnRetryReasonHoldOverflow)
 	case correctionHoldArmed:
 	default:
-		return t.declineEmptyVisibleTurnRetry(ctx, s.facts, attempt, emptyVisibleTurnRetryReasonHoldNotArmed)
+		return t.declineEmptyVisibleTurnRetry(ctx, receiveRequestFacts(s), attempt, emptyVisibleTurnRetryReasonHoldNotArmed)
 	}
 	// Admitted: the bounded corrective replacement claims the one-shot
 	// allowance, discards the hold, marks the correction pending, retires the
@@ -562,9 +553,9 @@ func (t *turnTerminal) failCorrectiveEmptyVisibleTurnRetry(ctx context.Context, 
 	if t == nil || s == nil {
 		return correctiveReplacementFailureError(attempt)
 	}
-	t.finalizeCorrectionDecision(ctx, s.facts, attempt, emptyVisibleTurnRetryOutcomeFailed)
+	t.finalizeCorrectionDecision(ctx, receiveRequestFacts(s), attempt, emptyVisibleTurnRetryOutcomeFailed)
 	if withdrawal := correctiveWithdrawalError(ctx, t, cause); withdrawal != nil {
-		t.terminalizeCancellation(ctx, s.facts.terminalFacts(), attempt, s.responsePipeline, cancellationAttemptReason(ctx, withdrawal), errors.Is(withdrawal, context.DeadlineExceeded))
+		t.terminalizeCancellation(ctx, receiveRequestFacts(s).terminalFacts(), attempt, s.responsePipeline, cancellationAttemptReason(ctx, withdrawal), errors.Is(withdrawal, context.DeadlineExceeded))
 		if t.hasALeg() {
 			_ = t.cancelALeg(ctx, aipapi.CancelCause{Kind: aipapi.CancelContextDone})
 		}
@@ -572,8 +563,13 @@ func (t *turnTerminal) failCorrectiveEmptyVisibleTurnRetry(ctx context.Context, 
 		return withdrawal
 	}
 	typed := correctiveReplacementFailureError(attempt)
-	t.terminalizeReplacementFailure(ctx, s.facts.terminalFacts(), attempt, s.responsePipeline, typed)
+	t.terminalizeReplacementFailure(ctx, receiveRequestFacts(s).terminalFacts(), attempt, s.responsePipeline, typed)
 	t.endALeg(aLegEndBase)
+	// Admission conversion returns a standalone validated denial. Nested limit
+	// errors in provider or cleanup failures must not replace the upstream failure.
+	if denial, ok := cause.(*aipapi.LimitDenialError); ok && errors.Is(denial, aipapi.ErrPolicyDenied) {
+		return errors.Join(typed, denial)
+	}
 	return typed
 }
 

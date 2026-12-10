@@ -31,9 +31,8 @@ func droidAgentMatch(in compatInput) bool {
 }
 
 func droidPromptMatch(in compatInput) bool {
-	lower := strings.ToLower(in.prompt)
 	for _, keyword := range droidSystemPromptKeywords {
-		if strings.Contains(lower, keyword) {
+		if in.prompt.folded[keyword] {
 			return true
 		}
 	}
@@ -50,9 +49,8 @@ func droidUserAgentMatch(userAgent string) bool {
 	return false
 }
 
-func isDroidHarnessText(text string) bool {
-	lower := strings.ToLower(text)
-	return strings.Contains(lower, "factory droid") && strings.Contains(lower, "execute") && strings.Contains(lower, "todowrite")
+func isDroidHarnessText(text compatText) bool {
+	return text.folded["factory droid"] && text.folded["execute"] && text.folded["todowrite"]
 }
 
 func buildDroidBridge(availableTools []string) string {

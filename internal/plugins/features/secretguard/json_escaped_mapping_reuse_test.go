@@ -86,7 +86,7 @@ func TestHybridJSONEscapedStringRedactionAllocationTracksAdmittedBytes(t *testin
 	allocated := escapedMappingAllocatedBytes(t, func() {
 		call := betterLeaksJSONCall(raw)
 		decision, err := g.Evaluate(t.Context(), &call, sdk.Meta{}, services)
-		if err != nil || decision.Outcome != sdk.OutcomeRedacted || len(decision.Findings) != 1 || decision.Findings[0].OccurrenceCount != 12 || decision.Validate() != nil || bytes.Contains(call.Messages[0].Parts[0].Content, []byte(adapterGitHubToken)) {
+		if err != nil || decision.Outcome != sdk.OutcomeRedacted || len(decision.Findings) != 1 || decision.Findings[0].OccurrenceCount != 12 || decision.Validate() != nil || bytes.Contains([]byte(call.Items[0].Content[0].Text), []byte(adapterGitHubToken)) {
 			t.Fatal("full escaped-string hybrid redaction failed")
 		}
 	})
@@ -212,7 +212,7 @@ func BenchmarkHybridJSONEscapedStringRedaction(b *testing.B) {
 			for b.Loop() {
 				call := betterLeaksJSONCall(raw)
 				decision, err := g.Evaluate(b.Context(), &call, sdk.Meta{}, services)
-				if err != nil || decision.Outcome != sdk.OutcomeRedacted || len(decision.Findings) != 1 || decision.Findings[0].OccurrenceCount != count || decision.Validate() != nil || bytes.Contains(call.Messages[0].Parts[0].Content, []byte(adapterGitHubToken)) {
+				if err != nil || decision.Outcome != sdk.OutcomeRedacted || len(decision.Findings) != 1 || decision.Findings[0].OccurrenceCount != count || decision.Validate() != nil || bytes.Contains([]byte(call.Items[0].Content[0].Text), []byte(adapterGitHubToken)) {
 					b.Fatal("full escaped-string hybrid redaction failed")
 				}
 			}

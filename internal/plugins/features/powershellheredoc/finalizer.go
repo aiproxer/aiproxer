@@ -2,11 +2,11 @@ package powershellheredoc
 
 import (
 	"context"
-	"encoding/json"
 	"maps"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/toolcall"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // finalizerOrder places this feature after tool-call repair (40), path
@@ -103,8 +103,8 @@ func (f *Finalizer) Finalize(
 // It reports false for malformed JSON, a non-object, a missing or non-string
 // value, an empty value, and a value over maxCommandBytes.
 func commandArg(args []byte, key string) (string, bool) {
-	var obj map[string]json.RawMessage
-	if err := json.Unmarshal(args, &obj); err != nil {
+	var obj map[string]jsoncodec.RawMessage
+	if err := jsoncodec.Unmarshal(args, &obj); err != nil {
 		return "", false
 	}
 	raw, ok := obj[key]
@@ -112,7 +112,7 @@ func commandArg(args []byte, key string) (string, bool) {
 		return "", false
 	}
 	var command string
-	if err := json.Unmarshal(raw, &command); err != nil {
+	if err := jsoncodec.Unmarshal(raw, &command); err != nil {
 		return "", false
 	}
 	if command == "" || len(command) > maxCommandBytes {

@@ -18,21 +18,13 @@ Shutdown drains admitted reload work before requesting the active source's close
 
 Runtime results and safe diagnostics use the existing bounded source-integrity and cleanup vocabulary. They do not expose source paths, configuration contents, raw close errors, or panic values.
 
-## Local Linux certification
+## Deployment checks
 
-The mandatory certification must run on writable ext4 storage that the process can identify through its open handle and `/proc/self/mountinfo`. Set `TMPDIR` explicitly so temporary test files land on that supported storage. If that filesystem is mounted `noexec`, set `GOTMPDIR` to an existing writable, executable directory for Go's temporary build artifacts:
-
-```bash
-export TMPDIR=/path/to/writable/ext4/tmp
-# Set this when TMPDIR is mounted noexec.
-export GOTMPDIR=/path/to/writable/executable/go-tmp
-bash scripts/configsource-certify.sh
-bash scripts/configsource-fault-check.sh
-```
-
-`configsource-certify.sh` runs the two tagged ext4 certification tests. One test performs 1,000 rejected-candidate/recovery rename cycles; the other performs a separate 1,000-replacement series. They check that every recovery is eligible, the accepted inode is not reused while pinned, and its identity remains stable. The script fails if either exact test is missing, skipped, or does not pass. The fault check also requires exact lifecycle tests and subtests to be discovered and pass. Unsupported storage is a failure for these mandatory gates, not a skip. The normal Linux precommit gate runs both scripts for staged Go changes.
-
-The local scripts use the supplied directories and do not create mounts. In GitHub Actions, only the Ubuntu test job creates the disposable ext4 loop fixture under `RUNNER_TEMP`; its cleanup targets that job-owned fixture. Windows and macOS retain their ordinary portable builds and tests.
+Use supported local storage for configuration files and validate configuration
+before applying it. An unsupported or unidentifiable filesystem does not gain
+the ext4 inode-uniqueness guarantee. Reload failures retain the previous active
+configuration; inspect safe reload diagnostics rather than repeatedly replacing
+the file blindly.
 
 ## Other platforms
 

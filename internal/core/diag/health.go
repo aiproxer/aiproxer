@@ -1,8 +1,9 @@
 package diag
 
 import (
-	"encoding/json"
 	"net/http"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // HealthResponse is the JSON body for the basic liveness probe.
@@ -17,7 +18,7 @@ func HealthHandler() http.Handler {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		b, err := json.Marshal(HealthResponse{Status: "ok"})
+		b, err := jsoncodec.Marshal(HealthResponse{Status: "ok"})
 		if err != nil {
 			http.Error(w, "internal error", http.StatusInternalServerError)
 			return

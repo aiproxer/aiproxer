@@ -2,12 +2,76 @@ package aipapi_test
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
+
+func TestToolCallArguments_ExactUTF8Text(t *testing.T) {
+	for _, text := range []string{"", " \t\r\n", "not JSON {", `"{\"path\":\"secret\"}"`, " null ", `{"x":"` + strings.Repeat("x", 262136) + `"}`} {
+		call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{CallID: "c", Name: "f", Arguments: text}}}}
+		if err := call.Validate(); err != nil {
+			t.Fatalf("valid text (%d bytes): %v", len(text), err)
+		}
+	}
+	for _, text := range []string{string([]byte{0xff}), strings.Repeat("x", 262145)} {
+		call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{CallID: "c", Name: "f", Arguments: text}}}}
+		if err := call.Validate(); err == nil {
+			t.Fatalf("invalid text (%d bytes) admitted", len(text))
+		}
+	}
+}
+
+func TestToolCallArguments_ProvenanceBounds(t *testing.T) {
+	for _, marked := range []bool{false, true} {
+		limit := aipapi.MaxToolParametersBytes
+		if marked {
+			limit = aipapi.MaxPartJSONBytes
+		}
+		for _, extra := range []int{0, 1} {
+			t.Run(fmt.Sprintf("marked=%t/extra=%d", marked, extra), func(t *testing.T) {
+				item := aipapi.Item{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{CallID: "c", Name: "f", Arguments: strings.Repeat("x", limit+extra)}}
+				if marked {
+					item.MessageEnvelope = &aipapi.MessageEnvelope{GroupID: "source", Count: 1, Origin: aipapi.MessageOriginMessages, Role: aipapi.RoleAssistant}
+				}
+				call := aipapi.Call{Items: []aipapi.Item{item}}
+				err := call.Validate()
+				if extra == 0 {
+					if err != nil {
+						t.Fatalf("at provenance limit: %v", err)
+					}
+					return
+				}
+				var invalid *aipapi.ValidationError
+				if !errors.As(err, &invalid) || invalid.Field != "Items[0].ToolCall.Arguments" || invalid.Message != fmt.Sprintf("exceeds %d bytes", limit) {
+					t.Fatalf("over provenance limit: %v", err)
+				}
+			})
+		}
+	}
+	t.Run("malformed provenance", func(t *testing.T) {
+		call := aipapi.Call{Items: []aipapi.Item{{
+			Kind:            aipapi.ItemKindToolCall,
+			ToolCall:        &aipapi.ToolCallItem{CallID: "c", Name: "f", Arguments: strings.Repeat("x", 307212)},
+			MessageEnvelope: &aipapi.MessageEnvelope{GroupID: "source", Index: 1, Count: 1, Origin: aipapi.MessageOriginMessages, Role: aipapi.RoleAssistant},
+		}}}
+		var invalid *aipapi.ValidationError
+		if err := call.Validate(); !errors.As(err, &invalid) || invalid.Field != "Items[0].MessageEnvelope" {
+			t.Fatalf("invalid provenance must not grant acceptance: %v", err)
+		}
+	})
+}
+
+func TestToolCallArguments_ValidateRejectsInvalidUTF8(t *testing.T) {
+	call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{CallID: "c", Name: "f", Arguments: string([]byte{0xff})}}}}
+	var invalid *aipapi.ValidationError
+	if err := call.Validate(); !errors.As(err, &invalid) || invalid.Field != "Items[0].ToolCall.Arguments" {
+		t.Fatalf("validate before serialization must reject invalid UTF-8: %v", err)
+	}
+}
 
 func TestOrderedCanonicalItems_TableValidation(t *testing.T) {
 	t.Parallel()
@@ -47,7 +111,7 @@ func TestOrderedCanonicalItems_TableValidation(t *testing.T) {
 						ToolCall: &aipapi.ToolCallItem{
 							CallID:    "call_abc123",
 							Name:      "get_weather",
-							Arguments: json.RawMessage(`{"location":"San Francisco"}`),
+							Arguments: `{"location":"San Francisco"}`,
 						},
 					},
 					{
@@ -166,7 +230,7 @@ func TestOrderedCanonicalItems_TableValidation(t *testing.T) {
 						Status: aipapi.ItemStatusCompleted,
 						ToolCall: &aipapi.ToolCallItem{
 							Name:      "get_weather",
-							Arguments: json.RawMessage(`{}`),
+							Arguments: `{}`,
 						},
 					},
 				},
@@ -370,7 +434,7 @@ func TestOrderedCanonicalItems_TableValidation(t *testing.T) {
 			errSub:  "tool result must specify output or parts, not both",
 		},
 		{
-			name: "tool result empty - neither output nor parts set",
+			name: "tool result empty - explicit correlated empty output",
 			call: aipapi.Call{
 				ID: "call-ambiguity-2",
 				Items: []aipapi.Item{
@@ -394,8 +458,7 @@ func TestOrderedCanonicalItems_TableValidation(t *testing.T) {
 					},
 				},
 			},
-			wantErr: true,
-			errSub:  "tool result must specify output or parts",
+			wantErr: false,
 		},
 		{
 			name: "extension namespace whitespace",
@@ -525,7 +588,7 @@ func TestOrderedCanonicalItems_TableValidation(t *testing.T) {
 			errSub:  "conflicting raw item and legacy message authorities",
 		},
 		{
-			name: "conflicting authority - items + instructions",
+			name: "item conversation with instruction envelope",
 			call: aipapi.Call{
 				ID: "call-conflict-2",
 				Instructions: []aipapi.Message{
@@ -542,8 +605,7 @@ func TestOrderedCanonicalItems_TableValidation(t *testing.T) {
 					},
 				},
 			},
-			wantErr: true,
-			errSub:  "conflicting raw item and legacy message authorities",
+			wantErr: false,
 		},
 	}
 
@@ -563,39 +625,26 @@ func TestOrderedCanonicalItems_TableValidation(t *testing.T) {
 	}
 }
 
-func TestJSONDepthLimit(t *testing.T) {
+func TestArgumentTextIsNotParsedAsJSON(t *testing.T) {
 	t.Parallel()
-	// Build JSON with 70 nested braces
-	var sb strings.Builder
-	for range 70 {
-		sb.WriteString(`{"a":`)
+	text := strings.Repeat(`{"a":`, 70) + "1" + strings.Repeat("}", 70)
+	call := aipapi.Call{Items: []aipapi.Item{{
+		Kind:     aipapi.ItemKindToolCall,
+		ToolCall: &aipapi.ToolCallItem{CallID: "c1", Name: "test", Arguments: text},
+	}}}
+	if err := call.Validate(); err != nil {
+		t.Fatalf("argument text is not parsed as JSON: %v", err)
 	}
-	sb.WriteString("1")
-	for range 70 {
-		sb.WriteString("}")
+	call.Items = nil
+	call.Messages = []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{
+		Kind: aipapi.PartJSON, ToolCallID: "c1", ToolName: "test", Content: []byte(text),
+	}}}}
+	if _, _, err := aipapi.ProjectLegacyToOrderedItems(call, aipapi.DefaultOrderedItemProjectionTarget()); err != nil {
+		t.Fatalf("valid legacy document must project: %v", err)
 	}
-
-	call := aipapi.Call{
-		ID: "json-depth-test",
-		Items: []aipapi.Item{
-			{
-				Kind:   aipapi.ItemKindToolCall,
-				Status: aipapi.ItemStatusCompleted,
-				ToolCall: &aipapi.ToolCallItem{
-					CallID:    "c1",
-					Name:      "test",
-					Arguments: json.RawMessage(sb.String()),
-				},
-			},
-		},
-	}
-
-	err := call.Validate()
-	if err == nil {
-		t.Fatal("expected error for excessive JSON depth, got nil")
-	}
-	if !strings.Contains(err.Error(), "exceeds maximum JSON depth") {
-		t.Fatalf("expected JSON depth error, got: %v", err)
+	call.Messages[0].Parts[0].Content = []byte(`{`)
+	if _, _, err := aipapi.ProjectLegacyToOrderedItems(call, aipapi.DefaultOrderedItemProjectionTarget()); err == nil || !strings.Contains(err.Error(), "valid JSON") {
+		t.Fatalf("malformed legacy document must remain rejected: %v", err)
 	}
 }
 
@@ -664,7 +713,7 @@ func TestWalkers_OpaqueDataInspection(t *testing.T) {
 				ToolCall: &aipapi.ToolCallItem{
 					CallID:    "call-1",
 					Name:      "vault_read",
-					Arguments: json.RawMessage(`{"key":"db_password"}`),
+					Arguments: `{"key":"db_password"}`,
 				},
 			},
 		},
@@ -740,4 +789,8 @@ func TestCloneCall_ItemAuthority(t *testing.T) {
 	if string(cloned.Items[0].Extension.Data) != `{"a":1}` {
 		t.Fatalf("cloned extension Data was mutated, got: %s", string(cloned.Items[0].Extension.Data))
 	}
+}
+
+func toolCallWithArguments(callID, name string, arguments []byte) *aipapi.ToolCallItem {
+	return &aipapi.ToolCallItem{CallID: callID, Name: name, Arguments: string(arguments)}
 }

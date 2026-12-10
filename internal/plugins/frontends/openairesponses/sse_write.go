@@ -1,7 +1,7 @@
 package openairesponses
 
 import (
-	"encoding/json"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // Typed SSE JSON payloads (avoid map[string]any boxing in the hot loop).
@@ -147,10 +147,10 @@ type streamOutputItemDoneReasoning struct {
 
 // streamOutputItemExactReasoning carries a presence-preserving reasoning item body.
 type streamOutputItemExactReasoning struct {
-	Type           string          `json:"type"`
-	SequenceNumber int             `json:"sequence_number"`
-	OutputIndex    int64           `json:"output_index"`
-	Item           json.RawMessage `json:"item"`
+	Type           string               `json:"type"`
+	SequenceNumber int                  `json:"sequence_number"`
+	OutputIndex    int64                `json:"output_index"`
+	Item           jsoncodec.RawMessage `json:"item"`
 }
 
 type streamReasoningSummaryPart struct {

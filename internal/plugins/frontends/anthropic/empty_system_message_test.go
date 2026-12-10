@@ -83,9 +83,9 @@ func TestDecodeMessage_emptyInlineSystemCarrier(t *testing.T) {
 	if d.Call.Options.ReasoningEffort != "medium" {
 		t.Fatalf("request-level effort = %q, want %q", d.Call.Options.ReasoningEffort, "medium")
 	}
-	if len(d.Call.Messages) != 1 || d.Call.Messages[0].Role != aipapi.RoleUser ||
-		d.Call.Messages[0].Parts[0].Text != "PROBE hi" {
-		t.Fatalf("client content changed: %+v", d.Call.Messages)
+	if len(projectAnthropicHistory(t, d.Call)) != 1 || projectAnthropicHistory(t, d.Call)[0].Role != aipapi.RoleUser ||
+		projectAnthropicHistory(t, d.Call)[0].Parts[0].Text != "PROBE hi" {
+		t.Fatalf("client content changed: %+v", projectAnthropicHistory(t, d.Call))
 	}
 	if err := d.Call.Validate(); err != nil {
 		t.Fatal(err)
@@ -212,8 +212,8 @@ func TestDecodeMessage_multipleCarriersCounted(t *testing.T) {
 		empty: 3, effort: 1, fields: 1,
 		classes: []string{"empty_content", "per_turn_effort_not_forwarded", "message_fields_not_forwarded"},
 	})
-	if len(d.Call.Messages) != 3 {
-		t.Fatalf("history = %d, want the three surviving user turns", len(d.Call.Messages))
+	if len(projectAnthropicHistory(t, d.Call)) != 3 {
+		t.Fatalf("history = %d, want the three surviving user turns", len(projectAnthropicHistory(t, d.Call)))
 	}
 }
 
@@ -231,10 +231,10 @@ func TestDecodeMessage_emptySystemCarrierKeepsSurroundingHistory(t *testing.T) {
 	}
 	wantRoles := []aipapi.Role{aipapi.RoleUser, aipapi.RoleSystem, aipapi.RoleAssistant, aipapi.RoleUser}
 	wantText := []string{"first", "worker instructions", "answer", "next"}
-	if len(d.Call.Messages) != len(wantRoles) {
-		t.Fatalf("history length: %d", len(d.Call.Messages))
+	if len(projectAnthropicHistory(t, d.Call)) != len(wantRoles) {
+		t.Fatalf("history length: %d", len(projectAnthropicHistory(t, d.Call)))
 	}
-	for i, m := range d.Call.Messages {
+	for i, m := range projectAnthropicHistory(t, d.Call) {
 		if m.Role != wantRoles[i] || len(m.Parts) != 1 || m.Parts[0].Text != wantText[i] {
 			t.Fatalf("message %d changed: %+v", i, m)
 		}
@@ -415,8 +415,8 @@ func TestHTTP_emptySystemCarrierNoticesExactClassesAndCounts(t *testing.T) {
 			}
 			if v, ok := capture.Load("last"); ok {
 				call := testkit.MustAIPCall(t, v)
-				if len(call.Messages) != tc.history {
-					t.Fatalf("canonical history = %d, want %d: %+v", len(call.Messages), tc.history, call.Messages)
+				if len(projectAnthropicHistory(t, &call)) != tc.history {
+					t.Fatalf("canonical history = %d, want %d: %+v", len(projectAnthropicHistory(t, &call)), tc.history, projectAnthropicHistory(t, &call))
 				}
 				if call.Options.ReasoningEffort != "" {
 					t.Fatalf("per-message effort leaked into generation options: %q", call.Options.ReasoningEffort)

@@ -2,8 +2,7 @@
 
 Reproduces the recorded real-runtime gateway certification for the
 `claudeagentacp` connector's `gateway` credential source against the exact
-pinned dependency closure (see
-`.kiro/specs/archive/claude-agent-acp-gateway/research.md` for the byte digests). The harness
+pinned dependency closure declared by this connector's module and release metadata. The harness
 never talks to any third-party gateway: the stub below is this repo's
 project-owned test asset.
 
@@ -17,7 +16,7 @@ project-owned test asset.
 #    The shipped sidecar is staged and digest-verified before execution.
 # Run from the repository root. Missing runtime or unsupported platform fails.
 AIP_GATEWAY_CERT_RUNTIME=/path/to/install \
-  make claude-gateway-certify
+  sh -c 'cd connectors/claudeagentacp && go test ./certgateway -run "^TestCertGateway_RealRuntime$" -count=1'
 ```
 
 The Go test launches `stub-gateway.mjs` on a loopback port and

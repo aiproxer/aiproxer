@@ -2,17 +2,16 @@ package aggregate
 
 import (
 	"container/heap"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math/big"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/core/metering/replay"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 var (
@@ -72,7 +71,7 @@ func (s Scope) SubjectIdentity() string {
 	if s.lineageKey != "" {
 		return s.lineageKey
 	}
-	bytes, _ := json.Marshal(s.Subject)
+	bytes, _ := jsoncodec.Marshal(s.Subject)
 	return string(bytes)
 }
 
@@ -352,26 +351,12 @@ func ApplyObservations(observations []metering.Observation) (SnapshotV2, error) 
 			snapshot.Measures = append(snapshot.Measures, measure)
 		}
 	}
-	sort.Slice(snapshot.Measures, func(i, j int) bool {
-		if snapshot.Measures[i].Scope.Key() != snapshot.Measures[j].Scope.Key() {
-			return snapshot.Measures[i].Scope.Key() < snapshot.Measures[j].Scope.Key()
-		}
-		return snapshot.Measures[i].Key.CanonicalKey() < snapshot.Measures[j].Key.CanonicalKey()
-	})
-	sort.Slice(snapshot.Charges, func(i, j int) bool {
-		left := snapshot.Charges[i]
-		right := snapshot.Charges[j]
-		if left.Scope.Key() != right.Scope.Key() {
-			return left.Scope.Key() < right.Scope.Key()
-		}
-		if left.ObservationID != right.ObservationID {
-			return left.ObservationID < right.ObservationID
-		}
-		if left.Revision != right.Revision {
-			return left.Revision < right.Revision
-		}
-		return left.Charge.ChargeItemID < right.Charge.ChargeItemID
-	})
+	// Order by (scope, component) using precomputed keys. Each Scope.Key()
+	// serializes twelve identity fields and each ComponentKey.CanonicalKey()
+	// re-encodes canonical JSON, so rebuilding them inside the comparator would
+	// pay that cost on every O(n log n) comparison instead of once per entry.
+	sortByPrecomputedKeys(snapshot.Measures, reducedMeasureSortKeys)
+	sortByPrecomputedKeys(snapshot.Charges, reducedChargeSortKeys)
 	slices.Sort(snapshot.Unavailable)
 	return snapshot, nil
 }
@@ -900,7 +885,7 @@ func pendingCoverage(observations []metering.Observation, superseded map[observa
 			}
 		}
 	}
-	sort.Slice(pending, func(i, j int) bool { return coverageKey(pending[i]) < coverageKey(pending[j]) })
+	sortByPrecomputedKeys(pending, coverageSortKeys)
 	return pending, pendingCharges
 }
 
@@ -944,7 +929,7 @@ func pendingSupersession(observations []metering.Observation, superseded map[obs
 			pending = append(pending, ref)
 		}
 	}
-	sort.Slice(pending, func(i, j int) bool { return supersessionKey(pending[i]) < supersessionKey(pending[j]) })
+	sortByPrecomputedKeys(pending, supersessionRefSortKeys)
 	return pending
 }
 
@@ -1031,7 +1016,7 @@ func unusableCorrectionPredecessors(observations []metering.Observation, known m
 			out = append(out, ref)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return supersessionKey(out[i]) < supersessionKey(out[j]) })
+	sortByPrecomputedKeys(out, supersessionRefSortKeys)
 	return out, incomplete
 }
 
@@ -1391,12 +1376,100 @@ func priorHasUsableCharge(prior metering.Observation, chargeItemID string) bool 
 	return false
 }
 
-func coverageKey(ref metering.ChargeCoverageRef) string {
-	return ref.Ref.StoreID + "\x00" + ref.Ref.ObservationID + "\x00" + strconv.FormatUint(ref.Ref.Revision, 10) + "\x00" + ref.Ref.ChargeItemID + "\x00" + string(ref.Relation)
+// sortKey is an inline tuple of comparison fields, ordered lexicographically.
+// It is a value type so decorating an entry for sorting costs no allocation
+// beyond the caller's decorated slice.
+type sortKey struct {
+	n      int
+	fields [5]string
 }
 
-func supersessionKey(ref metering.ObservationRef) string {
-	return ref.StoreID + "\x00" + ref.ObservationID + "\x00" + strconv.FormatUint(ref.Revision, 10) + "\x00" + ref.PayloadHash
+func sortKeyOf(fields ...string) sortKey {
+	var key sortKey
+	key.n = min(len(fields), len(key.fields))
+	copy(key.fields[:key.n], fields[:key.n])
+	return key
+}
+
+// sortByPrecomputedKeys orders entries by keys computed once per entry rather
+// than once per comparison. Scope.Key() serializes eleven identity fields
+// (including a JSON-encoded subject) and ComponentKey.CanonicalKey() re-encodes
+// canonical JSON, so a comparator that rebuilt them pays that cost on every
+// O(n log n) comparison. The comparison is the same lexicographic field order
+// the previous NUL-joined keys produced, because validated identity text cannot
+// contain the separator, so the deterministic ordering contract is unchanged.
+func sortByPrecomputedKeys[T any](items []T, keyOf func(T) sortKey) {
+	if len(items) < 2 {
+		return
+	}
+	decorated := make([]decoratedKey[T], len(items))
+	for i, item := range items {
+		decorated[i] = decoratedKey[T]{key: keyOf(item), item: item}
+	}
+	slices.SortFunc(decorated, func(a, b decoratedKey[T]) int {
+		for i := 0; i < a.key.n && i < b.key.n; i++ {
+			if a.key.fields[i] != b.key.fields[i] {
+				if a.key.fields[i] < b.key.fields[i] {
+					return -1
+				}
+				return 1
+			}
+		}
+		return 0
+	})
+	for i := range decorated {
+		items[i] = decorated[i].item
+	}
+}
+
+type decoratedKey[T any] struct {
+	key  sortKey
+	item T
+}
+
+func reducedMeasureSortKeys(measure ReducedMeasure) sortKey {
+	return sortKeyOf(measure.Scope.Key(), measure.Key.CanonicalKey())
+}
+
+func reducedChargeSortKeys(charge ReducedCharge) sortKey {
+	return sortKeyOf(
+		charge.Scope.Key(),
+		charge.ObservationID,
+		numericRevisionSortKey(charge.Revision),
+		charge.Charge.ChargeItemID,
+	)
+}
+
+// numericRevisionSortKey renders a revision so that string comparison matches
+// the numeric comparison reduced charges already used. Unpadded decimal text
+// would place revision 10 before revision 9.
+func numericRevisionSortKey(revision uint64) string {
+	const width = 20 // digits in math.MaxUint64
+	text := strconv.FormatUint(revision, 10)
+	return strings.Repeat("0", width-len(text)) + text
+}
+
+// coverageSortKeys and supersessionRefSortKeys reproduce the previous
+// concatenated-key comparison exactly, including its rendered-text revision
+// order (10 before 9). These are diagnostic lists, so changing their order is
+// not part of a performance change.
+func coverageSortKeys(ref metering.ChargeCoverageRef) sortKey {
+	return sortKeyOf(
+		ref.Ref.StoreID,
+		ref.Ref.ObservationID,
+		strconv.FormatUint(ref.Ref.Revision, 10),
+		ref.Ref.ChargeItemID,
+		string(ref.Relation),
+	)
+}
+
+func supersessionRefSortKeys(ref metering.ObservationRef) sortKey {
+	return sortKeyOf(
+		ref.StoreID,
+		ref.ObservationID,
+		strconv.FormatUint(ref.Revision, 10),
+		ref.PayloadHash,
+	)
 }
 
 func addDecimal(a, b metering.Decimal) (metering.Decimal, error) {

@@ -7,7 +7,6 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/core/b2bua"
 	"github.com/aiproxer/aiproxer/internal/core/conversationprojection"
-	"github.com/aiproxer/aiproxer/internal/core/largebody"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/compaction"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/steering"
@@ -224,18 +223,13 @@ func TestStockHost_BehavioralDifferential_SteeringWriterFactory(t *testing.T) {
 	if got := factoryCalls.Load(); got != 0 {
 		t.Fatalf("expected 0 factory calls on clean canonical snapshot, got %d", got)
 	}
-
-	// In wire execution, SteeringWriterFactory is never referenced in ExecuteLargeBody or assemble.
-	if got := factoryCalls.Load(); got != 0 {
-		t.Fatalf("expected 0 factory calls on wire execution, got %d", got)
-	}
 }
 
 // TestStockHost_BehavioralDifferential_CompactionDetector proves that on a stock host
 // with no compaction observers/preservers:
 //  1. Request side: zero events dispatched.
 //  2. Response side: PreviewResponse and ResponseReleased are called on the detector
-//     identically for both canonical and wire response streams.
+//     on the canonical response stream.
 func TestStockHost_BehavioralDifferential_CompactionDetector(t *testing.T) {
 	t.Parallel()
 
@@ -255,11 +249,11 @@ func TestStockHost_BehavioralDifferential_CompactionDetector(t *testing.T) {
 		t.Fatal("expected empty compaction preservers on stock host")
 	}
 
-	// Verify response pipeline wiring (shared by canonical and wire streams)
+	// Verify response pipeline wiring
 	pipe := newResponsePipelineForExecutor(ex, compaction.PreservationMeta{
 		ALegID: "a-1",
 	})
-	if pipe.detector == nil {
+	if pipe.compaction.detector == nil {
 		t.Fatal("expected non-nil detector in response pipeline")
 	}
 
@@ -286,93 +280,5 @@ func TestStockHost_BehavioralDifferential_CompactionDetector(t *testing.T) {
 	}
 	if len(detectorSpy.releasedEvents) != 1 || detectorSpy.releasedEvents[0].Delta != "hello from response" {
 		t.Fatalf("unexpected released event on detector: %+v", detectorSpy.releasedEvents)
-	}
-}
-
-// TestStockHost_BehavioralDifferential_CapsResolver_DisagreementRejection proves that
-// when a backend's canonical capabilities resolver disagrees with wire capability
-// (e.g. streaming capability is absent from canonical capability resolution),
-// CapsResolverWireProofSubsumed is false, causing the authority gate to reject the
-// fast path and decline precommit with DeclineReasonAuthorityBlocker, falling back to
-// canonical execution where capabilities are resolved dynamically.
-// Conversely, when canonical capabilities resolver and wire proof agree that streaming
-// is supported, CapsResolverWireProofSubsumed is true and the gate proceeds.
-func TestStockHost_BehavioralDifferential_CapsResolver_DisagreementRejection(t *testing.T) {
-	t.Parallel()
-
-	genID := "gen-stock-caps-diff"
-
-	// Case 1: Semantic capability disagreement (wire claimed, but canonical caps lacks streaming)
-	// CapsResolverWireProofSubsumed is false -> precommit declines with DeclineReasonAuthorityBlocker.
-	censusDisagreed := largebody.NewStandardDependencyCensus(genID)
-	censusDisagreed.Ports.CapsResolverOccupied = true
-	censusDisagreed.Ports.CapsResolverWireProofSubsumed = false
-
-	summaryDisagreed, err := largebody.CompileWireEligibilitySummary(largebody.WireEligibilityInput{
-		GenerationID:              genID,
-		Planes:                    censusDisagreed.Planes,
-		Hooks:                     censusDisagreed.Hooks,
-		Ports:                     censusDisagreed.Ports,
-		TwoPhaseExecutorAvailable: true,
-	}, 4096)
-	if err != nil {
-		t.Fatalf("CompileWireEligibilitySummary (disagreed): %v", err)
-	}
-	if !summaryDisagreed.HasStaticBlocker() {
-		t.Fatal("expected summaryDisagreed to report HasStaticBlocker == true")
-	}
-
-	gateDisagreed := largebody.NewAuthorityAssessmentGate(summaryDisagreed, censusDisagreed, genID)
-	dec, reas := gateDisagreed.Evaluate()
-	if dec != largebody.AssessmentDecisionDecline || reas != largebody.DeclineReasonAuthorityBlocker {
-		t.Fatalf("expected decline with authority blocker on caps disagreement, got dec=%v reas=%v", dec, reas)
-	}
-
-	assessorDisagreed := NewProductionLargeBodyAssessor(genID, genID, gateDisagreed, nil, StandardLaneDomainPolicies())
-	proof := largebody.Proof{
-		ProfileID:     "openailegacy",
-		Operation:     aipapi.OperationOpenAIChatCompletions,
-		Delivery:      aipapi.DeliveryModeStreaming,
-		RouteSelector: "gpt-4o",
-		Turn: largebody.ClientTurnShape{
-			Items: []largebody.ClientTurnItemShape{{
-				Kind:  aipapi.ItemKindMessage,
-				Role:  aipapi.RoleUser,
-				Parts: []largebody.ClientTurnPartShape{{Kind: aipapi.ContentPartText, ContentBytes: 100}},
-			}},
-		},
-	}
-	assessment, err := assessorDisagreed.AssessLargeBody(context.Background(), proof)
-	if err != nil {
-		t.Fatalf("AssessLargeBody failed: %v", err)
-	}
-	if !assessment.Declined() || assessment.Reason != largebody.DeclineReasonAuthorityBlocker {
-		t.Fatalf("expected declined with DeclineReasonAuthorityBlocker, got %v (%s)", assessment.Decision, assessment.Reason)
-	}
-
-	// Case 2: Semantic capability agreement (wire capability subsumed by canonical caps)
-	// CapsResolverWireProofSubsumed is true -> authority gate allows wire evaluation without blocker.
-	censusAgreed := largebody.NewStandardDependencyCensus(genID)
-	censusAgreed.Ports.CapsResolverOccupied = true
-	censusAgreed.Ports.CapsResolverWireProofSubsumed = true
-
-	summaryAgreed, err := largebody.CompileWireEligibilitySummary(largebody.WireEligibilityInput{
-		GenerationID:              genID,
-		Planes:                    censusAgreed.Planes,
-		Hooks:                     censusAgreed.Hooks,
-		Ports:                     censusAgreed.Ports,
-		TwoPhaseExecutorAvailable: true,
-	}, 4096)
-	if err != nil {
-		t.Fatalf("CompileWireEligibilitySummary (agreed): %v", err)
-	}
-	if summaryAgreed.HasStaticBlocker() {
-		t.Fatal("expected summaryAgreed to report HasStaticBlocker == false")
-	}
-
-	gateAgreed := largebody.NewAuthorityAssessmentGate(summaryAgreed, censusAgreed, genID)
-	decAgreed, reasAgreed := gateAgreed.Evaluate()
-	if decAgreed != largebody.AssessmentDecisionAccept || reasAgreed != largebody.DeclineReasonNone {
-		t.Fatalf("expected accept on caps agreement, got dec=%v reas=%v", decAgreed, reasAgreed)
 	}
 }

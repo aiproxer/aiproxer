@@ -5,7 +5,6 @@ package extractor
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -16,6 +15,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/plugins/features/compactioncontinuity/source"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/auxiliary"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 const (
@@ -189,7 +189,7 @@ func BuildRequest(in Input) (auxiliary.Request, error) {
 	if err != nil {
 		return auxiliary.Request{}, err
 	}
-	body, err := json.Marshal(normalized.payload())
+	body, err := jsoncodec.Marshal(normalized.payload())
 	if err != nil {
 		return auxiliary.Request{}, fmt.Errorf("extractor: encode prompt payload: %w", err)
 	}

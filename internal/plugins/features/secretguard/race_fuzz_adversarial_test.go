@@ -225,7 +225,7 @@ func FuzzHybridRedaction_BoundedMalformedJSONCancellationAndPrivacy(f *testing.F
 		}
 		call := newHybridCanaryCall(secret)
 		if malformed {
-			call.Messages[0].Parts = append(call.Messages[0].Parts, aipapi.Part{Kind: aipapi.PartJSON, Content: json.RawMessage(safeRaw)})
+			call.Items[0].Content = append(call.Items[0].Content, aipapi.ContentPart{Kind: aipapi.ContentPartJSON, Text: safeRaw})
 		}
 		before := aipapi.CloneCall(call)
 		ctx, cancel := context.WithCancel(t.Context())
@@ -286,11 +286,12 @@ func FuzzHybridRedaction_BoundedMalformedJSONCancellationAndPrivacy(f *testing.F
 }
 
 func newHybridCanaryCall(secret string) aipapi.Call {
-	return aipapi.Call{Messages: []aipapi.Message{{
+	return aipapi.Call{Items: []aipapi.Item{{
+		Kind: aipapi.ItemKindMessage,
 		Role: aipapi.RoleUser,
-		Parts: []aipapi.Part{
-			{Kind: aipapi.PartText, Text: "GITHUB_TOKEN=" + secret + " suffix"},
-			{Kind: aipapi.PartJSON, Content: json.RawMessage(`{"token":` + jsonQuote(secret) + `}`)},
+		Content: []aipapi.ContentPart{
+			{Kind: aipapi.ContentPartText, Text: "GITHUB_TOKEN=" + secret + " suffix"},
+			{Kind: aipapi.ContentPartJSON, Text: `{"token":` + jsonQuote(secret) + `}`},
 		},
 	}}}
 }
@@ -302,14 +303,14 @@ func assertValidSupportedHybridRedaction(t *testing.T, call *aipapi.Call, decisi
 	if decision.Outcome != sdk.OutcomeRedacted || decision.MutationCount != 2 || decision.FailureKind != "" || len(decision.Findings) != 4 {
 		t.Fatalf("valid supported hybrid did not produce the expected redacted decision shape: outcome=%q mutations=%d failure_set=%t findings=%d", decision.Outcome, decision.MutationCount, decision.FailureKind != "", len(decision.Findings))
 	}
-	if bytes.Contains([]byte(call.Messages[0].Parts[0].Text), []byte(secret)) {
+	if bytes.Contains([]byte(call.Items[0].Content[0].Text), []byte(secret)) {
 		t.Fatal("successful text redaction left the canary")
 	}
-	if !json.Valid(call.Messages[0].Parts[1].Content) || bytes.Contains(call.Messages[0].Parts[1].Content, []byte(secret)) {
+	if !json.Valid([]byte(call.Items[0].Content[1].Text)) || bytes.Contains([]byte(call.Items[0].Content[1].Text), []byte(secret)) {
 		t.Fatal("successful JSON redaction was invalid or left the canary")
 	}
 	var redacted map[string]any
-	if err := json.Unmarshal(call.Messages[0].Parts[1].Content, &redacted); err != nil {
+	if err := json.Unmarshal([]byte(call.Items[0].Content[1].Text), &redacted); err != nil {
 		t.Fatal("successful JSON redaction was not independently decodable")
 	}
 	if got, _ := redacted["token"].(string); got == "" || got == secret {
@@ -513,8 +514,8 @@ func assertHybridCanaryFindings(t *testing.T, decision sdk.Decision) {
 		exact       bool
 		betterLeaks bool
 	}{
-		"messages[0].parts[0]": {},
-		"messages[0].parts[1]": {},
+		"items[0].content[0]": {},
+		"items[0].content[1]": {},
 	}
 	for _, finding := range decision.Findings {
 		facts, expected := wantLocations[finding.Location]

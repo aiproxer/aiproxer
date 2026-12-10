@@ -12,6 +12,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/infra/httpclient"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/credpool"
+	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols/streamjson"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/modelinventory"
 )
@@ -136,7 +137,11 @@ func openCreate(ctx context.Context, id string, spec BackendSpec, call aipapi.Ca
 	if err := call.Validate(); err != nil {
 		return nil, fmt.Errorf("%s: %w", id, err)
 	}
-	projected, err := normalizeLegacyAuthority(id, spec, call)
+	shaped, fragments, err := streamjson.Project(ctx, call, streamjson.OpenResponsesToolResult)
+	if err != nil {
+		return nil, err
+	}
+	projected, err := normalizeLegacyAuthority(id, spec, shaped)
 	if err != nil {
 		return nil, err
 	}
@@ -160,32 +165,38 @@ func openCreate(ctx context.Context, id string, spec BackendSpec, call aipapi.Ca
 		// so streaming delivery is honored over SSE.
 		transportMode = aipapi.PreferredTransportMode(call.Invocation.DeliveryMode)
 	}
-	switch transportMode {
-	case aipapi.TransportModeStreaming:
-		return openCreateStreaming(ctx, id, spec, projected, cand)
-	case aipapi.TransportModeNonStreaming, "":
-		body, err := buildCreateRequest(id, spec, projected, cand)
+	streaming := transportMode == aipapi.TransportModeStreaming
+	if !streaming && transportMode != aipapi.TransportModeNonStreaming && transportMode != "" {
+		return nil, fmt.Errorf("%s: %w: transport mode %q is not supported", id, ErrUnrepresentable, call.Invocation.TransportMode)
+	}
+	body, err := prepareCreateRequest(ctx, id, spec, projected, cand, streaming, fragments)
+	if err != nil {
+		return nil, err
+	}
+	defer body.Close()
+	return executeWithPool(ctx, id, spec.pool, spec.QuotaSwitchThreshold, func(ctx context.Context, cred credpool.Credential) (aipapi.ManagedEventStream, error) {
+		accept := "application/json"
+		if streaming {
+			accept = "text/event-stream"
+		}
+		req, err := newJSONRequest(ctx, endpointURL, nil, cred.Secret, accept)
 		if err != nil {
 			return nil, err
 		}
-		// The request body is fully materialized bytes, so every pre-output
-		// attempt replays it exactly; key selection follows the shared
-		// ordered quota-aware contract instead of the pinned first key.
-		return executeWithPool(ctx, id, spec.pool, spec.QuotaSwitchThreshold, func(ctx context.Context, cred credpool.Credential) (aipapi.ManagedEventStream, error) {
-			respBody, err := doNonStreaming(ctx, spec.HTTPClient, endpointURL, body, cred.Secret, spec.ResponseLimits.MaxEventBytes)
-			if err != nil {
-				return nil, classifyCreateOpenError(fmt.Errorf("%s: %w", id, err))
-			}
-
-			events, _, err := parseResource(id, respBody, spec.ResponseLimits)
-			if err != nil {
-				return nil, classifyCreateOpenError(err)
-			}
-			return newProviderEventStream(events, "openresponses.compat.v2"), nil
-		})
-	default:
-		return nil, fmt.Errorf("%s: %w: transport mode %q is not supported", id, ErrUnrepresentable, call.Invocation.TransportMode)
-	}
+		if streaming {
+			return openStreamingAttempt(id, spec, req, body, call.MaxPendingWireEvents)
+		}
+		resp, err := body.Send(req, spec.HTTPClient.Do)
+		respBody, err := readNonStreamingResponse(resp, err, spec.ResponseLimits.MaxEventBytes)
+		if err != nil {
+			return nil, classifyCreateOpenError(fmt.Errorf("%s: %w", id, err))
+		}
+		events, _, err := parseResource(id, respBody, spec.ResponseLimits)
+		if err != nil {
+			return nil, classifyCreateOpenError(err)
+		}
+		return newProviderEventStream(events, "openresponses.compat.v2"), nil
+	})
 }
 
 // classifyCreateOpenError classifies a non-streaming create attempt failure for

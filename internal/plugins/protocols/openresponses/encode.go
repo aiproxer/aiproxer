@@ -1,18 +1,45 @@
 package openresponses
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/aiproxer/aiproxer/internal/plugins/protocols/appmetadata"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
-func encodeRequestParam(call aipapi.Call, includeReasoning bool) (map[string]json.RawMessage, error) {
+func encodeRequestParam(call aipapi.Call, includeReasoning bool) (map[string]jsoncodec.RawMessage, error) {
+	var instructions *string
+	items := call.Items
+	if len(call.Instructions) == 1 && call.Instructions[0].Role == aipapi.RoleSystem &&
+		call.Instructions[0].Name == nil && len(call.Instructions[0].Parts) == 1 &&
+		call.Instructions[0].Parts[0].Kind == aipapi.PartText {
+		text := call.Instructions[0].Parts[0].Text
+		instructions = &text
+	} else if len(call.Instructions) > 0 {
+		for i, msg := range call.Instructions {
+			if msg.Name != nil {
+				return nil, fmt.Errorf("%w: Instructions[%d].Name is not representable", ErrEncodeFailed, i)
+			}
+			for j, part := range msg.Parts {
+				switch part.Kind {
+				case aipapi.PartText:
+					continue
+				case aipapi.PartImageRef, aipapi.PartFileRef:
+					if msg.Role == aipapi.RoleUser {
+						continue
+					}
+				}
+				return nil, fmt.Errorf("%w: Instructions[%d].Parts[%d] kind %q is not representable for role %q", ErrEncodeFailed, i, j, part.Kind, msg.Role)
+			}
+		}
+		items = aipapi.NormalizedItems(call)
+	}
+
 	var wireItems []WireItem
-	for i, item := range call.Items {
+	for i, item := range items {
 		wItem, err := EncodeItem(item)
 		if err != nil {
 			return nil, fmt.Errorf("encode item[%d]: %w", i, err)
@@ -20,7 +47,7 @@ func encodeRequestParam(call aipapi.Call, includeReasoning bool) (map[string]jso
 		wireItems = append(wireItems, wItem)
 	}
 
-	inputBytes, err := json.Marshal(ensureNonNilSlice(wireItems))
+	inputBytes, err := jsoncodec.Marshal(ensureNonNilSlice(wireItems))
 	if err != nil {
 		return nil, fmt.Errorf("%w: failed to marshal input items: %v", ErrEncodeFailed, err)
 	}
@@ -37,7 +64,7 @@ func encodeRequestParam(call aipapi.Call, includeReasoning bool) (map[string]jso
 		return nil, err
 	}
 
-	var reasoningBytes json.RawMessage
+	var reasoningBytes jsoncodec.RawMessage
 	if includeReasoning {
 		reasoningBytes, err = encodeReasoningEffort(call.Options.ReasoningEffort)
 		if err != nil {
@@ -47,6 +74,7 @@ func encodeRequestParam(call aipapi.Call, includeReasoning bool) (map[string]jso
 
 	param := WireResponseParam{
 		Input:             inputBytes,
+		Instructions:      instructions,
 		Tools:             wireTools,
 		ToolChoice:        toolChoiceBytes,
 		Temperature:       call.Options.Temperature,
@@ -64,12 +92,12 @@ func encodeRequestParam(call aipapi.Call, includeReasoning bool) (map[string]jso
 		param.PromptCacheKey = &v
 	}
 
-	rawMap := make(map[string]json.RawMessage)
-	paramBytes, err := json.Marshal(param)
+	rawMap := make(map[string]jsoncodec.RawMessage)
+	paramBytes, err := jsoncodec.Marshal(param)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrEncodeFailed, err)
 	}
-	if err := json.Unmarshal(paramBytes, &rawMap); err != nil {
+	if err := jsoncodec.Unmarshal(paramBytes, &rawMap); err != nil {
 		// Unreachable: paramBytes was produced by json.Marshal(param) above.
 		return nil, fmt.Errorf("%w: %v", ErrEncodeFailed, err)
 	}
@@ -85,13 +113,13 @@ func EncodeRequest(call aipapi.Call) ([]byte, error) {
 
 	// Merge top-level extensions
 	for k, v := range call.Extensions {
-		if !json.Valid(v) {
+		if !jsoncodec.Valid(v) {
 			return nil, fmt.Errorf("%w: invalid extension %q", ErrEncodeFailed, k)
 		}
 		rawMap[k] = cloneBytes(v)
 	}
 
-	return json.Marshal(rawMap)
+	return jsoncodec.Marshal(rawMap)
 }
 
 func encodeTools(tools []aipapi.ToolDef) []WireTool {
@@ -107,7 +135,7 @@ func encodeTools(tools []aipapi.ToolDef) []WireTool {
 	return wireTools
 }
 
-func encodeToolChoice(tc aipapi.ToolChoice) (json.RawMessage, error) {
+func encodeToolChoice(tc aipapi.ToolChoice) (jsoncodec.RawMessage, error) {
 	if len(tc.AllowedTools) > 0 {
 		refs := make([]WireToolChoiceAllowedToolRef, 0, len(tc.AllowedTools))
 		for _, name := range tc.AllowedTools {
@@ -120,7 +148,7 @@ func encodeToolChoice(tc aipapi.ToolChoice) (json.RawMessage, error) {
 		case aipapi.ToolChoiceAny:
 			mode = "required"
 		}
-		tcBytes, err := json.Marshal(WireToolChoiceAllowedTools{
+		tcBytes, err := jsoncodec.Marshal(WireToolChoiceAllowedTools{
 			Type:  "allowed_tools",
 			Tools: refs,
 			Mode:  mode,
@@ -132,14 +160,14 @@ func encodeToolChoice(tc aipapi.ToolChoice) (json.RawMessage, error) {
 	} else if tc.Mode != "" {
 		switch tc.Mode {
 		case aipapi.ToolChoiceAuto:
-			return json.RawMessage(`"auto"`), nil
+			return jsoncodec.RawMessage(`"auto"`), nil
 		case aipapi.ToolChoiceNone:
-			return json.RawMessage(`"none"`), nil
+			return jsoncodec.RawMessage(`"none"`), nil
 		case aipapi.ToolChoiceAny:
-			return json.RawMessage(`"required"`), nil
+			return jsoncodec.RawMessage(`"required"`), nil
 		case aipapi.ToolChoiceRequired:
 			if tc.Name != "" {
-				tcBytes, err := json.Marshal(WireToolChoiceFunction{
+				tcBytes, err := jsoncodec.Marshal(WireToolChoiceFunction{
 					Type: "function",
 					Name: tc.Name,
 				})
@@ -148,13 +176,13 @@ func encodeToolChoice(tc aipapi.ToolChoice) (json.RawMessage, error) {
 				}
 				return tcBytes, nil
 			}
-			return json.RawMessage(`"required"`), nil
+			return jsoncodec.RawMessage(`"required"`), nil
 		}
 	}
 	return nil, nil
 }
 
-func encodeTextFormat(mime string) (json.RawMessage, error) {
+func encodeTextFormat(mime string) (jsoncodec.RawMessage, error) {
 	mime = strings.ToLower(strings.TrimSpace(mime))
 	if mime == "" {
 		return nil, nil
@@ -168,19 +196,19 @@ func encodeTextFormat(mime string) (json.RawMessage, error) {
 	default:
 		return nil, fmt.Errorf("%w: response MIME type %q is not representable", ErrEncodeFailed, mime)
 	}
-	textBytes, err := json.Marshal(map[string]any{"format": map[string]string{"type": typ}})
+	textBytes, err := jsoncodec.Marshal(map[string]any{"format": map[string]string{"type": typ}})
 	if err != nil {
 		return nil, fmt.Errorf("%w: marshal text: %v", ErrEncodeFailed, err)
 	}
 	return textBytes, nil
 }
 
-func encodeReasoningEffort(effort string) (json.RawMessage, error) {
+func encodeReasoningEffort(effort string) (jsoncodec.RawMessage, error) {
 	effort = strings.TrimSpace(effort)
 	if effort == "" {
 		return nil, nil
 	}
-	b, err := json.Marshal(struct {
+	b, err := jsoncodec.Marshal(struct {
 		Effort string `json:"effort"`
 	}{Effort: effort})
 	if err != nil {
@@ -191,6 +219,20 @@ func encodeReasoningEffort(effort string) (json.RawMessage, error) {
 
 // EncodeItem converts a canonical aipapi.Item into WireItem.
 func EncodeItem(item aipapi.Item) (WireItem, error) {
+	parts := [2][]aipapi.ContentPart{item.Content, nil}
+	if item.ToolResult != nil {
+		if item.ToolResult.RawOutput && item.ToolResult.OutputBlob != nil {
+			return WireItem{}, fmt.Errorf("%w: raw output: %w", ErrEncodeFailed, aipapi.ErrUnmaterializedContentBlob)
+		}
+		parts[1] = item.ToolResult.Parts
+	}
+	for _, group := range parts {
+		for _, cp := range group {
+			if cp.ChatRefusalContent != "" {
+				return WireItem{}, fmt.Errorf("%w: refusal presence/content form cannot be encoded losslessly", ErrEncodeFailed)
+			}
+		}
+	}
 	status := string(item.Status)
 	if status == "" {
 		status = "completed"
@@ -203,7 +245,7 @@ func EncodeItem(item aipapi.Item) (WireItem, error) {
 			wPart := encodeContentPart(cp, item.Role)
 			wireParts = append(wireParts, wPart)
 		}
-		partsBytes, err := json.Marshal(ensureNonNilSlice(wireParts))
+		partsBytes, err := jsoncodec.Marshal(ensureNonNilSlice(wireParts))
 		if err != nil {
 			return WireItem{}, fmt.Errorf("marshal message content: %w", err)
 		}
@@ -231,11 +273,14 @@ func EncodeItem(item aipapi.Item) (WireItem, error) {
 	case aipapi.ItemKindToolCall:
 		callID := ""
 		name := ""
-		var args json.RawMessage
+		var args jsoncodec.RawMessage
 		if item.ToolCall != nil {
 			callID = item.ToolCall.CallID
 			name = item.ToolCall.Name
-			args = wireToolArguments(item.ToolCall.Arguments)
+			if !utf8.ValidString(item.ToolCall.Arguments) {
+				return WireItem{}, fmt.Errorf("openresponses: tool argument text is not valid UTF-8")
+			}
+			args, _ = jsoncodec.Marshal(item.ToolCall.Arguments)
 		}
 		return WireItem{
 			ID:        item.ID,
@@ -249,19 +294,28 @@ func EncodeItem(item aipapi.Item) (WireItem, error) {
 	case aipapi.ItemKindToolResult:
 		callID := ""
 		name := ""
-		outputBytes := json.RawMessage(`""`)
+		outputBytes := jsoncodec.RawMessage(`""`)
 		if item.ToolResult != nil {
 			callID = item.ToolResult.CallID
 			name = item.ToolResult.Name
-			if item.ToolResult.Output != "" {
-				b, _ := json.Marshal(item.ToolResult.Output)
+			if item.ToolResult.RawOutput || item.ToolResult.Output != "" {
+				text := item.ToolResult.Output
+				if item.ToolResult.RawOutput {
+					// Function Call Output is a wire string. Apply the established
+					// raw-result text policy only to this adapter-owned value.
+					var decoded string
+					if jsoncodec.Unmarshal([]byte(text), &decoded) == nil {
+						text = decoded
+					}
+				}
+				b, _ := jsoncodec.Marshal(text)
 				outputBytes = b
 			} else if len(item.ToolResult.Parts) > 0 {
 				var wireParts []WireContentPart
 				for _, cp := range item.ToolResult.Parts {
 					wireParts = append(wireParts, encodeContentPart(cp, aipapi.RoleTool))
 				}
-				b, _ := json.Marshal(wireParts)
+				b, _ := jsoncodec.Marshal(wireParts)
 				outputBytes = b
 			}
 		}
@@ -275,11 +329,11 @@ func EncodeItem(item aipapi.Item) (WireItem, error) {
 		}, nil
 
 	case aipapi.ItemKindReasoning:
-		var reasoningBytes json.RawMessage
-		var summary, content json.RawMessage
+		var reasoningBytes jsoncodec.RawMessage
+		var summary, content jsoncodec.RawMessage
 		var signature string
-		var opaque json.RawMessage
-		var encrypted json.RawMessage
+		var opaque jsoncodec.RawMessage
+		var encrypted jsoncodec.RawMessage
 		var encryptedPresent bool
 		if item.Reasoning != nil && item.Reasoning.Reasoning != nil {
 			r := item.Reasoning.Reasoning
@@ -303,12 +357,12 @@ func EncodeItem(item aipapi.Item) (WireItem, error) {
 						obj["signature"] = r.Signature
 					}
 					if len(r.Opaque) > 0 {
-						obj["opaque"] = json.RawMessage(r.Opaque)
+						obj["opaque"] = jsoncodec.RawMessage(r.Opaque)
 					}
-					reasoningBytes, _ = json.Marshal(obj)
+					reasoningBytes, _ = jsoncodec.Marshal(obj)
 				}
 			} else if r.Text != "" && r.Signature == "" && len(r.Opaque) == 0 {
-				b, _ := json.Marshal(r.Text)
+				b, _ := jsoncodec.Marshal(r.Text)
 				reasoningBytes = b
 			} else {
 				obj := map[string]any{}
@@ -321,9 +375,9 @@ func EncodeItem(item aipapi.Item) (WireItem, error) {
 				}
 				if len(r.Opaque) > 0 {
 					opaque = cloneBytes(r.Opaque)
-					obj["opaque"] = json.RawMessage(r.Opaque)
+					obj["opaque"] = jsoncodec.RawMessage(r.Opaque)
 				}
-				reasoningBytes, _ = json.Marshal(obj)
+				reasoningBytes, _ = jsoncodec.Marshal(obj)
 			}
 		}
 		return WireItem{
@@ -344,7 +398,7 @@ func EncodeItem(item aipapi.Item) (WireItem, error) {
 		dialect := ""
 		implementor := ""
 		encrypted := ""
-		var opaque json.RawMessage
+		var opaque jsoncodec.RawMessage
 		if item.Compaction != nil {
 			encID = item.Compaction.EncapsulatedID
 			dialect = item.Compaction.Dialect
@@ -367,7 +421,7 @@ func EncodeItem(item aipapi.Item) (WireItem, error) {
 		wireType := "extension"
 		ns := ""
 		direction := ""
-		var data json.RawMessage
+		var data jsoncodec.RawMessage
 		if item.Extension != nil {
 			wireType = item.Extension.Type
 			ns = item.Extension.Namespace
@@ -387,26 +441,9 @@ func EncodeItem(item aipapi.Item) (WireItem, error) {
 	return WireItem{}, fmt.Errorf("%w: unknown item kind %q", ErrEncodeFailed, item.Kind)
 }
 
-// wireToolArguments normalizes canonical tool call arguments to the pinned
-// profile's JSON-string wire form: a JSON string stays verbatim; any other
-// canonical argument document (or partial argument text) is wrapped into a
-// JSON string. This matches the official 2026-04-24 function_call contract,
-// where `arguments` is always a JSON string.
-func wireToolArguments(raw json.RawMessage) json.RawMessage {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
-		return json.RawMessage(`""`)
-	}
-	if trimmed[0] == '"' && json.Valid(trimmed) {
-		return json.RawMessage(trimmed)
-	}
-	b, _ := json.Marshal(string(trimmed))
-	return b
-}
-
 // encodeExtensionContentPart emits opaque extension data without parsing or
 // re-marshaling it. Identity is carried by the enclosing wire discriminator.
-func encodeExtensionContentPart(e *aipapi.ExtensionContentPart) json.RawMessage {
+func encodeExtensionContentPart(e *aipapi.ExtensionContentPart) jsoncodec.RawMessage {
 	if e == nil {
 		return nil
 	}
@@ -428,12 +465,12 @@ func encodeContentPart(cp aipapi.ContentPart, role aipapi.Role) WireContentPart 
 		if partType == "output_text" {
 			// The pinned profile requires the annotations array on output_text
 			// content parts in a response resource.
-			part.Annotations = json.RawMessage(`[]`)
+			part.Annotations = jsoncodec.RawMessage(`[]`)
 		}
 		return part
 
 	case aipapi.ContentPartImageRef:
-		imgBytes, _ := json.Marshal(cp.ImageRef)
+		imgBytes, _ := jsoncodec.Marshal(cp.ImageRef)
 		return WireContentPart{
 			Type:     "input_image",
 			ImageURL: imgBytes,
@@ -442,15 +479,15 @@ func encodeContentPart(cp aipapi.ContentPart, role aipapi.Role) WireContentPart 
 	case aipapi.ContentPartFileRef:
 		part := WireContentPart{Type: "input_file", Filename: cp.FileName}
 		if cp.FileRef != "" {
-			part.FileURL, _ = json.Marshal(cp.FileRef)
+			part.FileURL, _ = jsoncodec.Marshal(cp.FileRef)
 		}
 		if cp.FileData != "" {
-			part.FileData, _ = json.Marshal(cp.FileData)
+			part.FileData, _ = jsoncodec.Marshal(cp.FileData)
 		}
 		return part
 
 	case aipapi.ContentPartVideoRef:
-		videoBytes, _ := json.Marshal(cp.VideoRef)
+		videoBytes, _ := jsoncodec.Marshal(cp.VideoRef)
 		return WireContentPart{
 			Type:     "input_video",
 			VideoURL: videoBytes,
@@ -467,7 +504,7 @@ func encodeContentPart(cp aipapi.ContentPart, role aipapi.Role) WireContentPart 
 	case aipapi.ContentPartRefusal:
 		return WireContentPart{
 			Type:    "refusal",
-			Refusal: cp.Refusal,
+			Refusal: &cp.Refusal,
 		}
 	}
 
@@ -500,11 +537,11 @@ func EncodeOutboundRequest(call aipapi.Call, opts OutboundEncodeOptions) ([]byte
 	}
 
 	if metadata := appmetadata.Filter(call.Session.Metadata); len(metadata) > 0 {
-		rawMap["metadata"], _ = json.Marshal(metadata)
+		rawMap["metadata"], _ = jsoncodec.Marshal(metadata)
 	}
 
 	// Model key
-	modelBytes, err := json.Marshal(opts.Model)
+	modelBytes, err := jsoncodec.Marshal(opts.Model)
 	if err != nil {
 		return nil, fmt.Errorf("%w: marshal model: %v", ErrEncodeFailed, err)
 	}
@@ -512,7 +549,7 @@ func EncodeOutboundRequest(call aipapi.Call, opts OutboundEncodeOptions) ([]byte
 
 	// Stream key
 	if opts.Stream {
-		rawMap["stream"] = json.RawMessage("true")
+		rawMap["stream"] = jsoncodec.RawMessage("true")
 	} else {
 		delete(rawMap, "stream")
 	}
@@ -520,7 +557,7 @@ func EncodeOutboundRequest(call aipapi.Call, opts OutboundEncodeOptions) ([]byte
 	// Merge top-level extensions
 	if opts.IncludeExtensions {
 		for k, v := range call.Extensions {
-			if !json.Valid(v) {
+			if !jsoncodec.Valid(v) {
 				return nil, fmt.Errorf("%w: invalid extension %q", ErrEncodeFailed, k)
 			}
 			if k == "model" || k == "stream" {
@@ -530,5 +567,5 @@ func EncodeOutboundRequest(call aipapi.Call, opts OutboundEncodeOptions) ([]byte
 		}
 	}
 
-	return json.Marshal(rawMap)
+	return jsoncodec.Marshal(rawMap)
 }

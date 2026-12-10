@@ -3,7 +3,6 @@ package service
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/connector-support/oauthcred"
 )
@@ -115,7 +116,7 @@ func (r *GitLabOAuthRefresher) Refresh(ctx context.Context, refreshToken string)
 	}
 
 	var tokResp gitlabTokenResponse
-	if err := json.Unmarshal(bodyBytes, &tokResp); err != nil {
+	if err := jsoncodec.Unmarshal(bodyBytes, &tokResp); err != nil {
 		return "", "", time.Time{}, fmt.Errorf("decode oauth response: %w", err)
 	}
 
@@ -130,7 +131,11 @@ func (r *GitLabOAuthRefresher) Refresh(ctx context.Context, refreshToken string)
 		return "", "", time.Time{}, errors.New("empty access_token in oauth refresh response")
 	}
 
-	exp := time.Now().Add(time.Duration(tokResp.ExpiresIn) * time.Second)
+	// expires_in is vendor-controlled JSON: TokenExpiry clamps a lifetime a
+	// time.Duration cannot carry instead of wrapping it into a past expiry. This
+	// connector states no default lifetime, so an absent one stays a zero
+	// expiry, which the session treats as "renew before use".
+	exp := oauthcred.TokenExpiry(time.Now(), tokResp.ExpiresIn, 0)
 	newRefresh := tokResp.RefreshToken
 	if newRefresh == "" {
 		newRefresh = refreshToken
@@ -196,7 +201,7 @@ func (m *HTTPDirectAccessManager) GetDirectAccessToken(ctx context.Context, forc
 			"duo_agent_platform_agentic_chat": true,
 		},
 	}
-	reqBody, err := json.Marshal(reqPayload)
+	reqBody, err := jsoncodec.Marshal(reqPayload)
 	if err != nil {
 		return DirectAccessToken{}, err
 	}
@@ -244,7 +249,7 @@ func (m *HTTPDirectAccessManager) GetDirectAccessToken(ctx context.Context, forc
 		}
 
 		var parsedResp directAccessResponse
-		if err := json.Unmarshal(body, &parsedResp); err != nil {
+		if err := jsoncodec.Unmarshal(body, &parsedResp); err != nil {
 			return DirectAccessToken{}, fmt.Errorf("gitlab-duo: parse direct_access response: %w", err)
 		}
 

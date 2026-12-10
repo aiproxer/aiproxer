@@ -27,7 +27,7 @@ import (
 )
 var PlaneTest = Plane[` + typeParam + `]{
 	ID: "test_policies", Multiplicity: ` + mult + `, Rules: SourceRules{Feature: ` + rules + `},
-	NilPolicy: NilReject, RequestAccess: RequestBodyCanonicalRequired,
+	NilPolicy: NilReject,
 	Identity: func(v ` + typeParam + `) (string, bool) { return "id", true },
 	ValidateIdentity: func(id string) error { return nil },
 	Validate: func(v ` + typeParam + `) error { return nil },
@@ -60,7 +60,6 @@ func TestPlaneGenerator_ValidateIdentityRequirement(t *testing.T) {
 import "github.com/aiproxer/aiproxer/pkg/aipsdk/terminaldecision"
 var PlaneEx = Plane[terminaldecision.Provider]{
 	ID: "test_id_plane", Multiplicity: ` + mult + `, Rules: SourceRules{` + rules + `},
-	RequestAccess: RequestBodyCanonicalRequired,
 	Identity: func(v terminaldecision.Provider) (string, bool) { return "id", true },` + extra + `
 	Combine: func(s SourceKind, c, in terminaldecision.Provider) (terminaldecision.Provider, error) { return in, nil },
 }
@@ -120,7 +119,7 @@ import (
 )
 var PlaneSyntheticSlice = Plane[[]toolpolicy.Policy]{
 	ID: "synthetic_slice", Multiplicity: MultOrdered, Rules: SourceRules{Feature: CombConcatenate},
-	NilPolicy: NilReject, RequestAccess: RequestBodyCanonicalRequired, Identity: func(v []toolpolicy.Policy) (string, bool) { return "", false },
+	NilPolicy: NilReject, Identity: func(v []toolpolicy.Policy) (string, bool) { return "", false },
 	Validate: func(v []toolpolicy.Policy) error { return nil },
 	Combine: func(s SourceKind, c, in []toolpolicy.Policy) ([]toolpolicy.Policy, error) { return append(c, in...), nil },
 	RequestMaterializer: func(v []toolpolicy.Policy) []toolpolicy.Policy { return v },
@@ -164,14 +163,14 @@ import (
 )
 var PlaneA = Plane[[]toolpolicy.Policy]{
 	ID: "plane_a", Multiplicity: MultOrdered, Rules: SourceRules{Feature: CombConcatenate},
-	NilPolicy: NilReject, RequestAccess: RequestBodyCanonicalRequired, Identity: func(v []toolpolicy.Policy) (string, bool) { return "", false },
+	NilPolicy: NilReject, Identity: func(v []toolpolicy.Policy) (string, bool) { return "", false },
 	Validate: func(v []toolpolicy.Policy) error { return nil },
 	Combine: func(s SourceKind, c, in []toolpolicy.Policy) ([]toolpolicy.Policy, error) { return append(c, in...), nil },
 	Diagnostics: DiagnosticDescriptor[[]toolpolicy.Policy]{` + diagA + `},
 }
 var PlaneB = Plane[[]toolpolicy.Policy]{
 	ID: "plane_b", Multiplicity: MultOrdered, Rules: SourceRules{Feature: CombConcatenate},
-	NilPolicy: NilReject, RequestAccess: RequestBodyCanonicalRequired, Identity: func(v []toolpolicy.Policy) (string, bool) { return "", false },
+	NilPolicy: NilReject, Identity: func(v []toolpolicy.Policy) (string, bool) { return "", false },
 	Validate: func(v []toolpolicy.Policy) error { return nil },
 	Combine: func(s SourceKind, c, in []toolpolicy.Policy) ([]toolpolicy.Policy, error) { return append(c, in...), nil },
 	Diagnostics: DiagnosticDescriptor[[]toolpolicy.Policy]{` + diagB + `},
@@ -215,7 +214,7 @@ import (
 )
 var PlaneA = Plane[[]toolpolicy.Policy]{
 	ID: "plane_a", Multiplicity: MultOrdered, Rules: SourceRules{Feature: CombConcatenate},
-	NilPolicy: NilReject, RequestAccess: RequestBodyCanonicalRequired, Identity: func(v []toolpolicy.Policy) (string, bool) { return "", false },
+	NilPolicy: NilReject, Identity: func(v []toolpolicy.Policy) (string, bool) { return "", false },
 	Validate: func(v []toolpolicy.Policy) error { return nil },
 	Combine: func(s SourceKind, c, in []toolpolicy.Policy) ([]toolpolicy.Policy, error) { return append(c, in...), nil },
 	Diagnostics: DiagnosticDescriptor[[]toolpolicy.Policy]{
@@ -286,7 +285,7 @@ import "github.com/aiproxer/aiproxer/pkg/aipsdk/session"
 	}{
 		{
 			name:        "missing StandardPlanes declaration",
-			manifest:    `var PlaneA = Plane[[]session.Opener]{ID: "plane_a", Multiplicity: MultOrdered, Rules: SourceRules{Feature: CombConcatenate}, NilPolicy: NilNotApplicable, RequestAccess: RequestBodyMetadataOnly, Combine: func(s SourceKind, c, in []session.Opener) ([]session.Opener, error) { return in, nil }}`,
+			manifest:    `var PlaneA = Plane[[]session.Opener]{ID: "plane_a", Multiplicity: MultOrdered, Rules: SourceRules{Feature: CombConcatenate}, NilPolicy: NilNotApplicable, Combine: func(s SourceKind, c, in []session.Opener) ([]session.Opener, error) { return in, nil }}`,
 			wantErrPart: "StandardPlanes slice declaration not found in manifest",
 		},
 		{
@@ -301,7 +300,7 @@ import "github.com/aiproxer/aiproxer/pkg/aipsdk/session"
 		},
 		{
 			name: "duplicate plane in StandardPlanes",
-			manifest: `var PlaneA = Plane[[]session.Opener]{ID: "plane_a", Multiplicity: MultOrdered, Rules: SourceRules{Feature: CombConcatenate}, NilPolicy: NilNotApplicable, RequestAccess: RequestBodyMetadataOnly, Combine: func(s SourceKind, c, in []session.Opener) ([]session.Opener, error) { return in, nil }}
+			manifest: `var PlaneA = Plane[[]session.Opener]{ID: "plane_a", Multiplicity: MultOrdered, Rules: SourceRules{Feature: CombConcatenate}, NilPolicy: NilNotApplicable, Combine: func(s SourceKind, c, in []session.Opener) ([]session.Opener, error) { return in, nil }}
 var StandardPlanes = []any{PlaneA, PlaneA}`,
 			wantErrPart: "duplicate plane PlaneA in StandardPlanes",
 		},
@@ -312,98 +311,98 @@ var StandardPlanes = []any{PlaneA, PlaneA}`,
 		},
 		{
 			name: "declared plane absent from StandardPlanes",
-			manifest: `var PlaneA = Plane[[]session.Opener]{ID: "plane_a", Multiplicity: MultOrdered, Rules: SourceRules{Feature: CombConcatenate}, NilPolicy: NilNotApplicable, RequestAccess: RequestBodyMetadataOnly, Combine: func(s SourceKind, c, in []session.Opener) ([]session.Opener, error) { return in, nil }}
-var PlaneB = Plane[[]session.Opener]{ID: "plane_b", Multiplicity: MultOrdered, Rules: SourceRules{Feature: CombConcatenate}, NilPolicy: NilNotApplicable, RequestAccess: RequestBodyMetadataOnly, Combine: func(s SourceKind, c, in []session.Opener) ([]session.Opener, error) { return in, nil }}
+			manifest: `var PlaneA = Plane[[]session.Opener]{ID: "plane_a", Multiplicity: MultOrdered, Rules: SourceRules{Feature: CombConcatenate}, NilPolicy: NilNotApplicable, Combine: func(s SourceKind, c, in []session.Opener) ([]session.Opener, error) { return in, nil }}
+var PlaneB = Plane[[]session.Opener]{ID: "plane_b", Multiplicity: MultOrdered, Rules: SourceRules{Feature: CombConcatenate}, NilPolicy: NilNotApplicable, Combine: func(s SourceKind, c, in []session.Opener) ([]session.Opener, error) { return in, nil }}
 var StandardPlanes = []any{PlaneA}`,
 			wantErrPart: "declared plane PlaneB is not present in StandardPlanes",
 		},
 		{
 			name: "duplicate plane ID",
-			manifest: `var PlaneA = Plane[[]session.Opener]{ID: "dup", Multiplicity: MultOrdered, Rules: SourceRules{Feature: CombConcatenate}, NilPolicy: NilNotApplicable, RequestAccess: RequestBodyMetadataOnly, Combine: func(s SourceKind, c, in []session.Opener) ([]session.Opener, error) { return in, nil }}
-var PlaneB = Plane[[]session.Opener]{ID: "dup", Multiplicity: MultOrdered, Rules: SourceRules{Feature: CombConcatenate}, NilPolicy: NilNotApplicable, RequestAccess: RequestBodyMetadataOnly, Combine: func(s SourceKind, c, in []session.Opener) ([]session.Opener, error) { return in, nil }}
+			manifest: `var PlaneA = Plane[[]session.Opener]{ID: "dup", Multiplicity: MultOrdered, Rules: SourceRules{Feature: CombConcatenate}, NilPolicy: NilNotApplicable, Combine: func(s SourceKind, c, in []session.Opener) ([]session.Opener, error) { return in, nil }}
+var PlaneB = Plane[[]session.Opener]{ID: "dup", Multiplicity: MultOrdered, Rules: SourceRules{Feature: CombConcatenate}, NilPolicy: NilNotApplicable, Combine: func(s SourceKind, c, in []session.Opener) ([]session.Opener, error) { return in, nil }}
 var StandardPlanes = []any{PlaneA, PlaneB}`,
 			wantErrPart: `duplicate plane ID "dup"`,
 		},
 		{
 			name: "missing plane ID",
-			manifest: `var PlaneA = Plane[[]session.Opener]{Multiplicity: MultOrdered, Rules: SourceRules{Feature: CombConcatenate}, NilPolicy: NilNotApplicable, RequestAccess: RequestBodyMetadataOnly, Combine: func(s SourceKind, c, in []session.Opener) ([]session.Opener, error) { return in, nil }}
+			manifest: `var PlaneA = Plane[[]session.Opener]{Multiplicity: MultOrdered, Rules: SourceRules{Feature: CombConcatenate}, NilPolicy: NilNotApplicable, Combine: func(s SourceKind, c, in []session.Opener) ([]session.Opener, error) { return in, nil }}
 var StandardPlanes = []any{PlaneA}`,
 			wantErrPart: "plane ID is required and must not be empty",
 		},
 		{
 			name: "missing multiplicity",
-			manifest: `var PlaneA = Plane[[]session.Opener]{ID: "plane_a", Rules: SourceRules{Feature: CombConcatenate}, NilPolicy: NilNotApplicable, RequestAccess: RequestBodyMetadataOnly, Combine: func(s SourceKind, c, in []session.Opener) ([]session.Opener, error) { return in, nil }}
+			manifest: `var PlaneA = Plane[[]session.Opener]{ID: "plane_a", Rules: SourceRules{Feature: CombConcatenate}, NilPolicy: NilNotApplicable, Combine: func(s SourceKind, c, in []session.Opener) ([]session.Opener, error) { return in, nil }}
 var StandardPlanes = []any{PlaneA}`,
 			wantErrPart: "invalid or missing Multiplicity",
 		},
 		{
 			name: "missing source rules",
-			manifest: `var PlaneA = Plane[[]session.Opener]{ID: "plane_a", Multiplicity: MultOrdered, NilPolicy: NilNotApplicable, RequestAccess: RequestBodyMetadataOnly, Combine: func(s SourceKind, c, in []session.Opener) ([]session.Opener, error) { return in, nil }}
+			manifest: `var PlaneA = Plane[[]session.Opener]{ID: "plane_a", Multiplicity: MultOrdered, NilPolicy: NilNotApplicable, Combine: func(s SourceKind, c, in []session.Opener) ([]session.Opener, error) { return in, nil }}
 var StandardPlanes = []any{PlaneA}`,
 			wantErrPart: "at least one source rule must be specified in Rules",
 		},
 		{
 			name: "exclusive plane with concatenate feature rule",
-			manifest: `var PlaneA = Plane[[]session.Opener]{ID: "plane_a", Multiplicity: MultExclusive, Rules: SourceRules{Feature: CombConcatenate}, NilPolicy: NilNotApplicable, RequestAccess: RequestBodyMetadataOnly, Combine: func(s SourceKind, c, in []session.Opener) ([]session.Opener, error) { return in, nil }}
+			manifest: `var PlaneA = Plane[[]session.Opener]{ID: "plane_a", Multiplicity: MultExclusive, Rules: SourceRules{Feature: CombConcatenate}, NilPolicy: NilNotApplicable, Combine: func(s SourceKind, c, in []session.Opener) ([]session.Opener, error) { return in, nil }}
 var StandardPlanes = []any{PlaneA}`,
 			wantErrPart: "exclusive plane cannot use concatenate or reduce rule on feature source",
 		},
 		{
 			name: "exclusive plane without exclusive or unsupported feature rule",
-			manifest: `var PlaneA = Plane[[]session.Opener]{ID: "plane_a", Multiplicity: MultExclusive, Rules: SourceRules{Host: CombExclusive}, NilPolicy: NilNotApplicable, RequestAccess: RequestBodyMetadataOnly, Combine: func(s SourceKind, c, in []session.Opener) ([]session.Opener, error) { return in, nil }}
+			manifest: `var PlaneA = Plane[[]session.Opener]{ID: "plane_a", Multiplicity: MultExclusive, Rules: SourceRules{Host: CombExclusive}, NilPolicy: NilNotApplicable, Combine: func(s SourceKind, c, in []session.Opener) ([]session.Opener, error) { return in, nil }}
 var StandardPlanes = []any{PlaneA}`,
 			wantErrPart: "exclusive plane must use CombExclusive or CombUnsupported on feature source",
 		},
 		{
 			name: "exclusive plane without identity function",
-			manifest: `var PlaneA = Plane[[]session.Opener]{ID: "plane_a", Multiplicity: MultExclusive, Rules: SourceRules{Feature: CombExclusive}, NilPolicy: NilNotApplicable, RequestAccess: RequestBodyMetadataOnly, ValidateIdentity: func(id string) error { return nil }, Combine: func(s SourceKind, c, in []session.Opener) ([]session.Opener, error) { return in, nil }}
+			manifest: `var PlaneA = Plane[[]session.Opener]{ID: "plane_a", Multiplicity: MultExclusive, Rules: SourceRules{Feature: CombExclusive}, NilPolicy: NilNotApplicable, ValidateIdentity: func(id string) error { return nil }, Combine: func(s SourceKind, c, in []session.Opener) ([]session.Opener, error) { return in, nil }}
 var StandardPlanes = []any{PlaneA}`,
 			wantErrPart: "identity function is required for exclusive or replace-by-identity plane",
 		},
 		{
 			name: "missing combine function",
-			manifest: `var PlaneA = Plane[[]session.Opener]{ID: "plane_a", Multiplicity: MultOrdered, Rules: SourceRules{Feature: CombConcatenate}, NilPolicy: NilNotApplicable, RequestAccess: RequestBodyMetadataOnly}
+			manifest: `var PlaneA = Plane[[]session.Opener]{ID: "plane_a", Multiplicity: MultOrdered, Rules: SourceRules{Feature: CombConcatenate}, NilPolicy: NilNotApplicable}
 var StandardPlanes = []any{PlaneA}`,
 			wantErrPart: "combine function is required",
 		},
 		{
 			name: "diagnostics StageID without Materialize",
-			manifest: `var PlaneA = Plane[[]session.Opener]{ID: "plane_a", Multiplicity: MultOrdered, Rules: SourceRules{Feature: CombConcatenate}, NilPolicy: NilNotApplicable, RequestAccess: RequestBodyMetadataOnly, Combine: func(s SourceKind, c, in []session.Opener) ([]session.Opener, error) { return in, nil }}
-var PlaneA2 = Plane[[]session.Opener]{ID: "plane_a2", Multiplicity: MultOrdered, Rules: SourceRules{Feature: CombConcatenate}, NilPolicy: NilNotApplicable, RequestAccess: RequestBodyMetadataOnly, Combine: func(s SourceKind, c, in []session.Opener) ([]session.Opener, error) { return in, nil }, Diagnostics: DiagnosticDescriptor[[]session.Opener]{StageID: StageIDToolEventReaction, Order: 10}}
+			manifest: `var PlaneA = Plane[[]session.Opener]{ID: "plane_a", Multiplicity: MultOrdered, Rules: SourceRules{Feature: CombConcatenate}, NilPolicy: NilNotApplicable, Combine: func(s SourceKind, c, in []session.Opener) ([]session.Opener, error) { return in, nil }}
+var PlaneA2 = Plane[[]session.Opener]{ID: "plane_a2", Multiplicity: MultOrdered, Rules: SourceRules{Feature: CombConcatenate}, NilPolicy: NilNotApplicable, Combine: func(s SourceKind, c, in []session.Opener) ([]session.Opener, error) { return in, nil }, Diagnostics: DiagnosticDescriptor[[]session.Opener]{StageID: StageIDToolEventReaction, Order: 10}}
 var StandardPlanes = []any{PlaneA, PlaneA2}`,
 			wantErrPart: "diagnostics StageID is set but Materialize function is missing",
 		},
 		{
 			name: "diagnostics StageID with zero Order",
-			manifest: `var PlaneA = Plane[[]session.Opener]{ID: "plane_a", Multiplicity: MultOrdered, Rules: SourceRules{Feature: CombConcatenate}, NilPolicy: NilNotApplicable, RequestAccess: RequestBodyMetadataOnly, Combine: func(s SourceKind, c, in []session.Opener) ([]session.Opener, error) { return in, nil }}
-var PlaneA2 = Plane[[]session.Opener]{ID: "plane_a2", Multiplicity: MultOrdered, Rules: SourceRules{Feature: CombConcatenate}, NilPolicy: NilNotApplicable, RequestAccess: RequestBodyMetadataOnly, Combine: func(s SourceKind, c, in []session.Opener) ([]session.Opener, error) { return in, nil }, Diagnostics: DiagnosticDescriptor[[]session.Opener]{StageID: StageIDToolEventReaction, Materialize: func(v []session.Opener) []DiagnosticOccupant { return nil }}}
+			manifest: `var PlaneA = Plane[[]session.Opener]{ID: "plane_a", Multiplicity: MultOrdered, Rules: SourceRules{Feature: CombConcatenate}, NilPolicy: NilNotApplicable, Combine: func(s SourceKind, c, in []session.Opener) ([]session.Opener, error) { return in, nil }}
+var PlaneA2 = Plane[[]session.Opener]{ID: "plane_a2", Multiplicity: MultOrdered, Rules: SourceRules{Feature: CombConcatenate}, NilPolicy: NilNotApplicable, Combine: func(s SourceKind, c, in []session.Opener) ([]session.Opener, error) { return in, nil }, Diagnostics: DiagnosticDescriptor[[]session.Opener]{StageID: StageIDToolEventReaction, Materialize: func(v []session.Opener) []DiagnosticOccupant { return nil }}}
 var StandardPlanes = []any{PlaneA, PlaneA2}`,
 			wantErrPart: "diagnostics StageID is set but Order must be > 0",
 		},
 		{
 			name: "candidate plane not declared",
-			manifest: `var PlaneA = Plane[[]session.Opener]{ID: "plane_a", Multiplicity: MultOrdered, Rules: SourceRules{Feature: CombConcatenate}, NilPolicy: NilNotApplicable, RequestAccess: RequestBodyMetadataOnly, Combine: func(s SourceKind, c, in []session.Opener) ([]session.Opener, error) { return in, nil }}
+			manifest: `var PlaneA = Plane[[]session.Opener]{ID: "plane_a", Multiplicity: MultOrdered, Rules: SourceRules{Feature: CombConcatenate}, NilPolicy: NilNotApplicable, Combine: func(s SourceKind, c, in []session.Opener) ([]session.Opener, error) { return in, nil }}
 var StandardPlanes = []any{PlaneA}
 var StandardCandidatePlanes = []string{"ghost_plane"}`,
 			wantErrPart: `candidate plane ID "ghost_plane" in StandardCandidatePlanes was not declared in manifest`,
 		},
 		{
 			name: "duplicate candidate plane ID",
-			manifest: `var PlaneA = Plane[[]session.Opener]{ID: "plane_a", Multiplicity: MultOrdered, Rules: SourceRules{Feature: CombConcatenate}, NilPolicy: NilNotApplicable, RequestAccess: RequestBodyMetadataOnly, Combine: func(s SourceKind, c, in []session.Opener) ([]session.Opener, error) { return in, nil }}
+			manifest: `var PlaneA = Plane[[]session.Opener]{ID: "plane_a", Multiplicity: MultOrdered, Rules: SourceRules{Feature: CombConcatenate}, NilPolicy: NilNotApplicable, Combine: func(s SourceKind, c, in []session.Opener) ([]session.Opener, error) { return in, nil }}
 var StandardPlanes = []any{PlaneA}
 var StandardCandidatePlanes = []string{"plane_a", "plane_a"}`,
 			wantErrPart: `duplicate candidate plane ID "plane_a"`,
 		},
 		{
 			name: "empty candidate plane ID",
-			manifest: `var PlaneA = Plane[[]session.Opener]{ID: "plane_a", Multiplicity: MultOrdered, Rules: SourceRules{Feature: CombConcatenate}, NilPolicy: NilNotApplicable, RequestAccess: RequestBodyMetadataOnly, Combine: func(s SourceKind, c, in []session.Opener) ([]session.Opener, error) { return in, nil }}
+			manifest: `var PlaneA = Plane[[]session.Opener]{ID: "plane_a", Multiplicity: MultOrdered, Rules: SourceRules{Feature: CombConcatenate}, NilPolicy: NilNotApplicable, Combine: func(s SourceKind, c, in []session.Opener) ([]session.Opener, error) { return in, nil }}
 var StandardPlanes = []any{PlaneA}
 var StandardCandidatePlanes = []string{""}`,
 			wantErrPart: "StandardCandidatePlanes contains empty string",
 		},
 		{
 			name: "non-string candidate plane ID",
-			manifest: `var PlaneA = Plane[[]session.Opener]{ID: "plane_a", Multiplicity: MultOrdered, Rules: SourceRules{Feature: CombConcatenate}, NilPolicy: NilNotApplicable, RequestAccess: RequestBodyMetadataOnly, Combine: func(s SourceKind, c, in []session.Opener) ([]session.Opener, error) { return in, nil }}
+			manifest: `var PlaneA = Plane[[]session.Opener]{ID: "plane_a", Multiplicity: MultOrdered, Rules: SourceRules{Feature: CombConcatenate}, NilPolicy: NilNotApplicable, Combine: func(s SourceKind, c, in []session.Opener) ([]session.Opener, error) { return in, nil }}
 var StandardPlanes = []any{PlaneA}
 var StandardCandidatePlanes = []string{42}`,
 			wantErrPart: "expected string literal in StandardCandidatePlanes",

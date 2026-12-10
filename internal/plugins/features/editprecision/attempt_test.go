@@ -78,21 +78,19 @@ func checkOutcome(t *testing.T, r *logRecorder, want Outcome) map[string]any {
 	return rec
 }
 
-// triggeredCall builds a message-authority call whose newest feedback carries a
+// triggeredCall builds an item-authority call whose newest feedback carries a
 // high-confidence edit failure.
 func triggeredCall(temperature *float64) aipapi.Call {
-	return aipapi.Call{
-		Messages: []aipapi.Message{toolCallMessage("c1", "edit"), toolMessage("c1", "edit", failureText)},
-		Options:  aipapi.GenerationOptions{Temperature: temperature},
-	}
+	call := messageCall(toolCallMessage("c1", "edit"), toolMessage("c1", "edit", failureText))
+	call.Options = aipapi.GenerationOptions{Temperature: temperature}
+	return call
 }
 
-// quietCall builds a message-authority call with no edit-failure feedback.
+// quietCall builds an item-authority call with no edit-failure feedback.
 func quietCall(temperature *float64) aipapi.Call {
-	return aipapi.Call{
-		Messages: []aipapi.Message{toolCallMessage("c1", "edit"), toolMessage("c1", "edit", quietText)},
-		Options:  aipapi.GenerationOptions{Temperature: temperature},
-	}
+	call := messageCall(toolCallMessage("c1", "edit"), toolMessage("c1", "edit", quietText))
+	call.Options = aipapi.GenerationOptions{Temperature: temperature}
+	return call
 }
 
 func attemptMeta(backendID, model string) request.AttemptMeta {
@@ -453,10 +451,10 @@ func TestHandleAttempt_ScanLimitIsReported(t *testing.T) {
 	cfg := supportedConfig(ModelRule{BackendID: "openai-responses", ModelPattern: "^my-model$", Support: SupportSupported})
 	cfg.Limits = Limits{MaxRecentItems: 1, MaxScanBytesPerResult: DefaultMaxScanBytesPerResult, MaxTotalScanBytes: DefaultMaxTotalScanBytes}
 	transform, rec := mustTransform(t, cfg)
-	call := aipapi.Call{Messages: []aipapi.Message{
+	call := messageCall(
 		toolMessage("c1", "edit", failureText),
 		toolMessage("c2", "edit", quietText),
-	}}
+	)
 	handle(t, transform, &call, attemptMeta("openai-responses", "my-model"))
 	if call.Options.Temperature != nil {
 		t.Fatal("a scan-limited candidate received a temperature")
@@ -524,7 +522,7 @@ func TestHandleAttempt_OnlyTheTemperatureChanges(t *testing.T) {
 	parallelToolCalls := true
 	call := aipapi.Call{
 		Instructions: []aipapi.Message{textMessage(aipapi.RoleSystem, "be careful")},
-		Messages:     []aipapi.Message{toolCallMessage("c1", "edit"), toolMessage("c1", "edit", failureText)},
+		Items:        messageCall(toolCallMessage("c1", "edit"), toolMessage("c1", "edit", failureText)).Items,
 		Tools:        []aipapi.ToolDef{{Name: "edit"}},
 		ToolChoice:   aipapi.ToolChoice{Mode: "auto"},
 		Options: aipapi.GenerationOptions{

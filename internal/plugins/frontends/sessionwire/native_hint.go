@@ -4,13 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
-	"encoding/json"
 	"net/http"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/core/affinity"
 	"github.com/aiproxer/aiproxer/internal/core/jsonshape"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 func PromptCacheKeyHint(ctx context.Context, body []byte) affinity.NativeHint {
@@ -79,7 +79,7 @@ func validSessionUUID(id string) bool {
 func nativeHintString(ctx context.Context, body []byte, key string) string {
 	var result string
 	raw := nativeHintField(ctx, body, key, 6*affinity.MaxNativeHintBytes+2)
-	if err := json.Unmarshal(raw, &result); err != nil {
+	if err := jsoncodec.Unmarshal(raw, &result); err != nil {
 		return ""
 	}
 	return result

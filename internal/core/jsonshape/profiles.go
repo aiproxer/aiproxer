@@ -3,7 +3,7 @@ package jsonshape
 import "github.com/aiproxer/aiproxer/pkg/aipapi"
 
 const (
-	defaultRequestMaxBytes       int64 = 8 << 20
+	defaultRequestMaxBytes       int64 = 32 << 20
 	defaultRequestMaxDepth             = 128
 	defaultRequestMaxTokens            = 1_000_000
 	defaultRequestMaxArrayElems        = 100_000
@@ -33,7 +33,7 @@ const (
 	defaultToolArgsMaxNumberBytes       = 64
 )
 
-// RequestEnvelopeLimits matches historical frontend jsonguard defaults: 8 MiB,
+// RequestEnvelopeLimits matches historical frontend jsonguard defaults: 32 MiB,
 // depth 128, high fan-out, and RejectDuplicateNames=false so accepted multimodal
 // envelopes keep encoding/json last-wins duplicate-member semantics.
 func RequestEnvelopeLimits() Limits {

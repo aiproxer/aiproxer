@@ -17,18 +17,20 @@ import (
 // proves no allowlisted file is claimed by another overlay.
 func TestShrinkage_OpenCoreSeamBaselinesArePinnedAndDisjoint(t *testing.T) {
 	t.Parallel()
-	if OpenCoreSeamGrowthBaselineSHA != "413c4a9a7516f07dccece56c3110510cace140b9" || OpenCoreSeamGrowthOverlayMax != 130 {
+	if OpenCoreSeamGrowthBaselineSHA != "413c4a9a7516f07dccece56c3110510cace140b9" || OpenCoreSeamGrowthOverlayMax != 122 {
 		t.Fatal("open-core seam growth baseline SHA/cap drift")
 	}
-	want := []openCoreSeamGrowthFile{
+	want := []growthFile{
 		{"internal/infra/runtimebundle/build_observability.go", 107},
 		{"cmd/aipstd/wiring.go", 9},
 		{"cmd/aipstd/command.go", 420},
 		{"pkg/aipruntime/normalize.go", 105},
 		{"pkg/aipruntime/options.go", 59},
 		{"pkg/aipruntime/capabilities.go", 0},
+		{"internal/infra/runtimebundle/auth_compose.go", 149},
 	}
-	if len(openCoreSeamGrowthFiles) != len(want) {
+	spec := growthSpec(t, "Open-core seam growth")
+	if len(spec.files) != len(want) {
 		t.Fatal("open-core seam growth allowlist drift")
 	}
 	root := repoRoot(t)
@@ -36,25 +38,9 @@ func TestShrinkage_OpenCoreSeamBaselinesArePinnedAndDisjoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	claimed := make(map[string]string)
-	for _, o := range append([]OverlayMeasurement{m.Connector, m.Growth, m.SourceOwnership, m.APIKeyCredential}, m.PathOverlays...) {
-		for _, path := range o.Files {
-			claimed[path] = o.Name
-		}
-	}
-	// Check every other growth allowlist in full, including currently missing
-	// or reduced files; exclusions in the measurement must not hide an overlap.
-	for _, f := range usageEconomicsGrowthFiles {
-		claimed[f.path] = "Usage economics allowlist"
-	}
-	for _, f := range sourceOwnershipGrowthFiles {
-		claimed[f.path] = "Config-source ownership allowlist"
-	}
-	for _, f := range apiKeyCredentialGrowthFiles {
-		claimed[f.path] = "API-key credential composition allowlist"
-	}
+	claimed := claimedFilesExcept(m, "Open-core seam growth")
 	seen := make(map[string]bool)
-	for i, f := range openCoreSeamGrowthFiles {
+	for i, f := range spec.files {
 		if f != want[i] || seen[f.path] {
 			t.Fatalf("allowlist entry drift/duplicate: %+v", f)
 		}
@@ -77,7 +63,7 @@ func TestShrinkage_OpenCoreSeamBaselinesArePinnedAndDisjoint(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, f := range openCoreSeamGrowthFiles {
+		for _, f := range spec.files {
 			src, err := baseline.ReadFile(f.path)
 			if f.baseline == 0 {
 				if err == nil {
@@ -103,14 +89,12 @@ func TestShrinkage_OpenCoreSeamBaselinesArePinnedAndDisjoint(t *testing.T) {
 	})
 	// The aggregate measurement must embed exactly the overlay it measures;
 	// an unwired or exclusion-skipped file would break this identity.
-	direct, err := measureOpenCoreSeamGrowthOverlay(root, nil)
-	if err != nil {
-		t.Fatal(err)
+	direct := measuredGrowthOverlay(t, root, "Open-core seam growth", nil)
+	measured := overlayByName(t, m, "Open-core seam growth")
+	if !openCoreSeamOverlayEqual(measured, direct) {
+		t.Fatalf("aggregate open-core seam measurement %+v != direct measurement %+v", measured, direct)
 	}
-	if !openCoreSeamOverlayEqual(m.OpenCoreSeam, direct) {
-		t.Fatalf("aggregate open-core seam measurement %+v != direct measurement %+v", m.OpenCoreSeam, direct)
-	}
-	t.Logf("open-core seam actual=%d cap=%d; raw=%+d convergence=%+d required=%+d", m.OpenCoreSeam.Lines, m.OpenCoreSeam.Max, m.Delta, m.ConvergenceDelta, m.RequiredMax)
+	t.Logf("open-core seam actual=%d cap=%d; raw=%+d convergence=%+d required=%+d", measured.Lines, measured.Max, m.Delta, m.ConvergenceDelta, m.RequiredMax)
 }
 
 // openCoreSeamOverlayEqual reports whether two measurements of the open-core
@@ -125,7 +109,8 @@ func openCoreSeamOverlayEqual(a, b OverlayMeasurement) bool {
 // and growth beyond the cap fails both the overlay and the gate.
 func TestShrinkage_OpenCoreSeamGrowthBoundaries(t *testing.T) {
 	t.Parallel()
-	f := openCoreSeamGrowthFiles[0]
+	spec := growthSpec(t, "Open-core seam growth")
+	f := spec.files[0]
 	for _, tc := range []struct {
 		name    string
 		growth  int
@@ -168,11 +153,11 @@ func TestShrinkage_OpenCoreSeamGrowthBoundaries(t *testing.T) {
 			if tc.claimed {
 				claimed[f.path] = struct{}{}
 			}
-			m, err := measureOpenCoreSeamGrowthOverlay(root, claimed)
+			m, err := measureGrowthOverlay(root, claimed, spec)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if m.Name != "Open-core seam growth" || m.Max != 130 || m.Lines != tc.want || m.Pass != tc.pass {
+			if m.Name != "Open-core seam growth" || m.Max != OpenCoreSeamGrowthOverlayMax || m.Lines != tc.want || m.Pass != tc.pass {
 				t.Fatalf("measurement=%+v want lines=%d pass=%v", m, tc.want, tc.pass)
 			}
 			if !tc.claimed {

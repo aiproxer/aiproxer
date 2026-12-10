@@ -2,13 +2,13 @@ package secretguard
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"sort"
 	"unicode/utf16"
 	"unicode/utf8"
 
 	sdk "github.com/aiproxer/aiproxer/pkg/aipsdk/secretguard"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 var errJSONOccurrenceMapping = errors.New("secretguard: JSON occurrence mapping failed")
@@ -233,14 +233,14 @@ func firstJSONOccurrenceValue(raw []byte) ([]byte, error) {
 	// admitted bytes directly, avoiding the decoder's growing input copy on
 	// every occurrence traversal. Trim only JSON whitespace to preserve the
 	// canonical decoder's first-value InputOffset.
-	if json.Valid(raw) {
+	if jsoncodec.Valid(raw) {
 		return bytes.TrimRight(raw, " \t\r\n"), nil
 	}
 	// Validate and bound the same first JSON value as canonical decoding.
 	// The decoder validates syntax before calling UnmarshalJSON. Discard that
 	// validated value rather than cloning it or building a second decoded tree;
 	// scalar spellings are read directly from the admitted raw bytes.
-	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec := jsoncodec.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	var first jsonOccurrenceValidationTarget
 	if err := dec.Decode(&first); err != nil {
@@ -451,7 +451,7 @@ func (p *jsonOccurrenceParser) streamingString() (jsonStringMapping, error) {
 		return rawJSONTokenMapping(p.raw, start, end), nil
 	}
 	var decoded string
-	if err := json.Unmarshal(p.raw[start-1:end+1], &decoded); err != nil {
+	if err := jsoncodec.Unmarshal(p.raw[start-1:end+1], &decoded); err != nil {
 		return jsonStringMapping{}, errJSONOccurrenceMapping
 	}
 	return jsonStringMapping{decoded: []byte(decoded), encoded: encoded, rawStart: start}, nil

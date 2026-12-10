@@ -2,7 +2,6 @@ package controltool
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +9,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -109,14 +110,14 @@ func validateToolDef(tool aipapi.ToolDef) error {
 	return validateToolSchema(tool.Parameters)
 }
 
-func validateToolSchema(raw json.RawMessage) error {
+func validateToolSchema(raw jsoncodec.RawMessage) error {
 	if len(raw) == 0 {
 		return fmt.Errorf("%w: tool parameters are required", ErrInvalidSpec)
 	}
 	if len(raw) > aipapi.MaxToolParametersBytes {
 		return fmt.Errorf("%w: tool parameters exceed %d bytes", ErrInvalidSpec, aipapi.MaxToolParametersBytes)
 	}
-	if !json.Valid(raw) {
+	if !jsoncodec.Valid(raw) {
 		return fmt.Errorf("%w: tool parameters are not valid JSON", ErrInvalidSpec)
 	}
 	if err := checkJSONDepth(raw, aipapi.MaxJSONDepth); err != nil {
@@ -144,7 +145,7 @@ func validateToolSchema(raw json.RawMessage) error {
 }
 
 func decodeSingleObject(raw []byte) (map[string]any, error) {
-	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec := jsoncodec.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	var value any
 	if err := dec.Decode(&value); err != nil {

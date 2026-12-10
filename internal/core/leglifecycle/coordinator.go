@@ -3,6 +3,7 @@ package leglifecycle
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"sync"
@@ -11,11 +12,13 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/core/safety"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"golang.org/x/sync/errgroup"
 )
 
 var (
-	ErrALegCanceled = errors.New("leglifecycle: a-leg canceled")
-	ErrTurnInactive = errors.New("leglifecycle: turn inactive")
+	ErrALegCanceled       = errors.New("leglifecycle: a-leg canceled")
+	ErrTurnInactive       = errors.New("leglifecycle: turn inactive")
+	ErrOperatorTerminated = fmt.Errorf("call terminated by operator: %w", ErrALegCanceled)
 )
 
 // ErrCleanupAbandoned reports that a bounded cancel-and-close gave up waiting
@@ -66,7 +69,19 @@ type LaunchCommitResult struct {
 }
 
 type launchEntry struct {
-	cancel context.CancelFunc
+	cancel           context.CancelFunc
+	facts            liveAttemptFacts
+	withdrawn        bool
+	withdrawnBridged bool
+	finishing        bool
+	wakes            map[*bLegWake]struct{}
+}
+
+type registeredBLeg struct {
+	attempt BLegAttempt
+	facts   liveAttemptFacts
+	bridged bool
+	entry   *launchEntry
 }
 
 type LaunchPermit struct {
@@ -81,25 +96,50 @@ func (p *LaunchPermit) Commit(handle BLegAttempt) (LaunchCommitResult, error) {
 	if p == nil || p.aLeg == nil {
 		return LaunchCommitResult{}, nil
 	}
-	if p.settled.Swap(true) {
-		return LaunchCommitResult{}, nil
-	}
+	settled := p.settled.Swap(true)
 	a := p.aLeg
-	a.mu.Lock()
-	if cur, ok := a.launches[p.bLegID]; ok && cur == p.entry {
-		delete(a.launches, p.bLegID)
+	// Publication shares the coordinator mutex with qualified acceptance
+	// (TerminateBLegQualified holds c.mu across resolution, predicate, and
+	// withdrawal), so a concurrent acceptance either fully precedes or fully
+	// follows this publication: the target cannot become ambiguous in the
+	// gap. Fixed order is c.mu then a.mu (as in snapshotLocked); End
+	// releases a.mu before taking c.mu, so this cannot invert. cancelLaunch
+	// only closes a context and never reenters the coordinator.
+	if c := a.coordinator; c != nil {
+		c.mu.Lock()
+		defer c.mu.Unlock()
 	}
-	if a.canceled {
-		cause := a.cause
+	a.mu.Lock()
+	if p.entry.withdrawn {
 		a.mu.Unlock()
-		p.cancel()
+		p.cancelLaunch()
+		return LaunchCommitResult{Canceled: true, Cause: OperatorCancelCause()}, ErrBLegWithdrawn
+	}
+	if a.canceled || a.observationTerminated() {
+		cause := a.cause
+		if a.observationTerminated() {
+			cause = OperatorCancelCause()
+		}
+		a.mu.Unlock()
+		p.cancelLaunch()
 		return LaunchCommitResult{Canceled: true, Cause: cause}, nil
 	}
+	if !p.currentLocked(settled) {
+		a.mu.Unlock()
+		p.cancelLaunch()
+		return LaunchCommitResult{Canceled: true, Cause: CancelCause{Kind: CancelContextDone}}, ErrBLegInactive
+	}
+	if settled {
+		a.mu.Unlock()
+		return LaunchCommitResult{}, nil
+	}
+	delete(a.launches, p.bLegID)
 	if handle != nil {
 		if a.blegs == nil {
-			a.blegs = make(map[string]BLegAttempt)
+			a.blegs = make(map[string]registeredBLeg)
 		}
-		a.blegs[p.bLegID] = handle
+		a.blegs[p.bLegID] = registeredBLeg{attempt: handle, facts: p.entry.facts, entry: p.entry}
+		p.entry.facts.owner.rememberCandidateLocked(p.bLegID, p.entry.facts.target, "opened")
 	}
 	a.mu.Unlock()
 	return LaunchCommitResult{}, nil
@@ -118,7 +158,20 @@ func (p *LaunchPermit) Abort() {
 		delete(a.launches, p.bLegID)
 	}
 	a.mu.Unlock()
-	p.cancel()
+	p.cancelLaunch()
+}
+
+func (p *LaunchPermit) cancelLaunch() {
+	if p.cancel != nil {
+		p.cancel()
+	}
+}
+
+func (p *LaunchPermit) currentLocked(committed bool) bool {
+	if committed {
+		return p.aLeg.blegs[p.bLegID].entry == p.entry
+	}
+	return p.aLeg.launches[p.bLegID] == p.entry
 }
 
 type CloseOnlyAttempt struct {
@@ -138,21 +191,33 @@ func (a CloseOnlyAttempt) Close() error {
 
 type CoordinatorConfig struct {
 	CancelTimeout time.Duration
+	Now           func() time.Time
 }
 
 // DefaultCancelTimeout bounds B-leg Cancel when CoordinatorConfig.CancelTimeout is unset.
 const DefaultCancelTimeout = 2 * time.Second
 
 type Coordinator struct {
-	mu          sync.Mutex
-	cfg         CoordinatorConfig
-	alegs       map[string]*ALeg
-	turns       map[string]map[*ALeg]struct{}
-	activeTurns ActiveTurns
+	mu                     sync.Mutex
+	cfg                    CoordinatorConfig
+	alegs                  map[string]*ALeg
+	turns                  map[string]map[*ALeg]struct{}
+	activeTurns            ActiveTurns
+	live                   map[*LiveObservation]struct{}
+	observationSequence    uint64
+	visibilityID           string
+	recent                 []ObservationValue
+	historyOmittedUntil    time.Time
+	sessionBlocks          map[SessionBlockKey]SessionBlock
+	automaticSessionBlocks map[SessionBlockKey]time.Time
+	effectiveSessionBlocks map[SessionBlockKey]SessionBlock
+	sessionRevision        int64
+	sessionOperations      map[SessionBlockKey]*sessionReservation
+	lastSessionRefusal     time.Time
 }
 
 func NewCoordinator(cfg CoordinatorConfig) *Coordinator {
-	return &Coordinator{cfg: cfg, alegs: map[string]*ALeg{}}
+	return &Coordinator{cfg: cfg, alegs: map[string]*ALeg{}, visibilityID: rand.Text()}
 }
 
 func (c *Coordinator) ActiveTurns() *ActiveTurns {
@@ -171,6 +236,10 @@ func (c *Coordinator) StartALeg(id string) *ALeg {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.startALegLocked(id)
+}
+
+func (c *Coordinator) startALegLocked(id string) *ALeg {
 	c.ensureALegsLocked()
 	if a := c.alegs[id]; a != nil {
 		return a
@@ -185,6 +254,32 @@ func (c *Coordinator) StartALeg(id string) *ALeg {
 func (c *Coordinator) StartTurnALeg(id string) *ALeg {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.startTurnALegLocked(id)
+}
+
+// StartObservedALeg admits one observed execution: under a single coordinator
+// lock it checks operator session blocks, starts the ordinary or turn scope and
+// registers the observation, so a block published first refuses this work and
+// a registration first is visible to the withdrawal. Nil means blocked.
+func (c *Coordinator) StartObservedALeg(id string, turn bool, facts LiveFacts) *ALeg {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.sessionBlockedForLocked(id, facts.principalScope(), c.sessionClock()) {
+		return nil
+	}
+	var a *ALeg
+	if turn {
+		a = c.startTurnALegLocked(id)
+	} else {
+		a = c.startALegLocked(id)
+	}
+	return &ALeg{aLegLifecycle: a.aLegLifecycle, observation: c.observeLiveCallLocked(id, a, facts)}
+}
+
+func (c *Coordinator) startTurnALegLocked(id string) *ALeg {
 	if reserved := c.alegs[id]; reserved != nil && reserved.reservedCancel {
 		return reserved
 	}
@@ -244,27 +339,54 @@ func (c *Coordinator) EndALeg(id string) {
 	c.mu.Unlock()
 }
 
+// endALegScope removes the ordinary ID mapping only while this scope still owns
+// it. A late End from an execution replaced under the same A-leg ID must not
+// erase its successor, nor a cancellation reservation installed by CancelALeg
+// for a start that raced the drain: both would strand the live scope's B-legs
+// outside cancellation authority.
+func (c *Coordinator) endALegScope(a *ALeg) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.alegs[a.id] == a {
+		delete(c.alegs, a.id)
+	}
+}
+
 func (c *Coordinator) newALeg(id string) *ALeg {
-	return &ALeg{id: id, coordinator: c, launches: map[string]*launchEntry{}, blegs: map[string]BLegAttempt{}}
+	operatorContext, operatorCancel := context.WithCancel(context.Background())
+	return &ALeg{aLegLifecycle: &aLegLifecycle{id: id, coordinator: c, launches: map[string]*launchEntry{}, blegs: map[string]registeredBLeg{}, operatorContext: operatorContext, operatorCancel: operatorCancel}}
 }
 
 type ALeg struct {
+	*aLegLifecycle
+	observation *LiveObservation
+}
+
+// aLegLifecycle is the existing cancellation authority, shared by observation
+// handles that belong to the same ordinary A-leg.
+type aLegLifecycle struct {
 	id             string
 	coordinator    *Coordinator
 	turnScoped     bool
 	reservedCancel bool
 
+	// operatorContext is immutable after construction and is canceled only by
+	// operator termination, never by ordinary client cancellation.
+	operatorContext context.Context
+	operatorCancel  context.CancelFunc
+
 	mu         sync.Mutex
 	canceled   bool
+	operator   bool
 	ended      bool
 	cause      CancelCause
 	cancelDone chan struct{}
 	cancelErr  error
 	launches   map[string]*launchEntry
-	blegs      map[string]BLegAttempt
+	blegs      map[string]registeredBLeg
 }
 
-func (a *ALeg) BeginBLegLaunch(parent context.Context, bLegID string) (context.Context, *LaunchPermit, error) {
+func (a *ALeg) BeginBLegLaunch(parent context.Context, bLegID string, target ...LiveCandidate) (context.Context, *LaunchPermit, error) {
 	if a == nil {
 		if parent == nil {
 			parent = context.Background()
@@ -275,65 +397,107 @@ func (a *ALeg) BeginBLegLaunch(parent context.Context, bLegID string) (context.C
 		parent = context.Background()
 	}
 	openCtx, cancel := context.WithCancel(parent)
+	// Same publication/coordinator exclusion as Commit: a concurrent
+	// qualified acceptance fully precedes or follows this launch.
+	if c := a.coordinator; c != nil {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+	}
 	a.mu.Lock()
-	if a.canceled {
+	if a.canceled || a.observationTerminated() {
 		a.mu.Unlock()
 		cancel()
-		return nil, nil, ErrALegCanceled
+		return nil, nil, a.Err()
 	}
 	if a.launches == nil {
 		a.launches = make(map[string]*launchEntry)
 	}
-	if a.blegs == nil {
-		a.blegs = make(map[string]BLegAttempt)
-	}
 	if old, exists := a.launches[bLegID]; exists {
 		old.cancel()
 	}
-	entry := &launchEntry{cancel: cancel}
+	entry := &launchEntry{cancel: cancel, facts: liveAttemptFacts{owner: a.observation}}
+	if len(target) != 0 && a.observation != nil {
+		entry.facts = liveAttemptFacts{owner: a.observation, target: target[0]}
+	}
 	a.launches[bLegID] = entry
+	a.observation.rememberCandidateLocked(bLegID, entry.facts.target, "launching")
 	a.mu.Unlock()
 	return openCtx, &LaunchPermit{aLeg: a, bLegID: bLegID, entry: entry, cancel: cancel}, nil
 }
 
 func (a *ALeg) RegisterBLeg(ctx context.Context, h BLegHandle) error {
+	_, err := a.RegisterBLegWithPermit(ctx, h)
+	return err
+}
+
+// RegisterBLegWithPermit retains the direct registration's exact incarnation for
+// bridge admission, withdrawal notification and identity-safe release.
+func (a *ALeg) RegisterBLegWithPermit(ctx context.Context, h BLegHandle) (*LaunchPermit, error) {
 	if a == nil {
-		return nil
+		return nil, nil
 	}
 	if h.Attempt == nil {
 		if ctx != nil {
 			if err := ctx.Err(); err != nil {
-				return err
+				return nil, err
 			}
 		}
-		return nil
+		return nil, nil
+	}
+	// Same publication/coordinator exclusion as Commit, released before any
+	// provider cleanup below: cancelAndClose runs provider Cancel/Close,
+	// which must never execute under the coordinator mutex.
+	c := a.coordinator
+	if c != nil {
+		c.mu.Lock()
 	}
 	a.mu.Lock()
-	if a.canceled {
+	if a.canceled || a.observationTerminated() {
 		cause := a.cause
+		if a.observationTerminated() {
+			cause = OperatorCancelCause()
+		}
 		a.mu.Unlock()
+		if c != nil {
+			c.mu.Unlock()
+		}
 		cleanupErr := cancelAndClose(ctx, a.cancelTimeout(), h.Attempt, cause)
 		if cleanupErr != nil {
-			return errors.Join(ErrALegCanceled, cleanupErr)
+			return nil, errors.Join(a.Err(), cleanupErr)
 		}
-		return ErrALegCanceled
+		return nil, a.Err()
 	}
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
 			a.mu.Unlock()
+			if c != nil {
+				c.mu.Unlock()
+			}
 			cleanupErr := cancelAndClose(ctx, a.cancelTimeout(), h.Attempt, CancelCause{Kind: CancelContextDone})
 			if cleanupErr != nil {
-				return errors.Join(err, cleanupErr)
+				return nil, errors.Join(err, cleanupErr)
 			}
-			return err
+			return nil, err
 		}
 	}
 	if a.blegs == nil {
-		a.blegs = make(map[string]BLegAttempt)
+		a.blegs = make(map[string]registeredBLeg)
 	}
-	a.blegs[h.ID] = h.Attempt
+	previous := a.launches[h.ID]
+	delete(a.launches, h.ID)
+	entry := &launchEntry{facts: liveAttemptFacts{owner: a.observation}}
+	a.blegs[h.ID] = registeredBLeg{attempt: h.Attempt, facts: entry.facts, entry: entry}
+	a.observation.rememberCandidateLocked(h.ID, entry.facts.target, "opened")
+	permit := &LaunchPermit{aLeg: a, bLegID: h.ID, entry: entry}
+	permit.settled.Store(true)
 	a.mu.Unlock()
-	return nil
+	if c != nil {
+		c.mu.Unlock()
+	}
+	if previous != nil && previous.cancel != nil {
+		previous.cancel()
+	}
+	return permit, nil
 }
 
 func (a *ALeg) CancelActiveTurn(ctx context.Context, cause CancelCause) error {
@@ -354,6 +518,10 @@ func (a *ALeg) Cancel(ctx context.Context, cause CancelCause) (err error) {
 		cause.Kind = CancelContextDone
 	}
 	a.mu.Lock()
+	if a.observationTerminated() {
+		a.mu.Unlock()
+		return nil
+	}
 	if a.turnScoped && a.ended {
 		a.mu.Unlock()
 		return ErrTurnInactive
@@ -373,13 +541,15 @@ func (a *ALeg) Cancel(ctx context.Context, cause CancelCause) (err error) {
 			return ctx.Err()
 		}
 	}
+	cleanup := a.markCanceledLocked(cause)
+	a.mu.Unlock()
+	return cleanup(ctx)
+}
+
+func (a *aLegLifecycle) markCanceledLocked(cause CancelCause) func(context.Context) error {
 	a.canceled = true
 	a.cause = cause
 	a.cancelDone = make(chan struct{})
-	defer func() {
-		a.cancelErr = err
-		close(a.cancelDone)
-	}()
 	launches := make([]context.CancelFunc, 0, len(a.launches))
 	for _, l := range a.launches {
 		if l != nil && l.cancel != nil {
@@ -389,11 +559,22 @@ func (a *ALeg) Cancel(ctx context.Context, cause CancelCause) (err error) {
 	a.launches = map[string]*launchEntry{}
 	blegs := make([]BLegAttempt, 0, len(a.blegs))
 	for _, b := range a.blegs {
-		blegs = append(blegs, b)
+		blegs = append(blegs, b.attempt)
 	}
-	a.blegs = map[string]BLegAttempt{}
-	a.mu.Unlock()
+	a.blegs = map[string]registeredBLeg{}
+	return func(ctx context.Context) (err error) {
+		defer func() {
+			a.cancelErr = err
+			close(a.cancelDone)
+		}()
+		if a.operator && a.operatorCancel != nil {
+			a.operatorCancel()
+		}
+		return a.cleanupAttempts(ctx, cause, launches, blegs)
+	}
+}
 
+func (a *aLegLifecycle) cleanupAttempts(ctx context.Context, cause CancelCause, launches []context.CancelFunc, blegs []BLegAttempt) error {
 	for _, cancel := range launches {
 		cancel()
 	}
@@ -411,17 +592,16 @@ func (a *ALeg) Cancel(ctx context.Context, cause CancelCause) (err error) {
 
 	timeout := a.cancelTimeout()
 	errs := make([]error, len(blegs))
-	var wg sync.WaitGroup
-	wg.Add(len(blegs))
+	var group errgroup.Group
 	for i, b := range blegs {
-		go func() {
-			defer wg.Done()
-			errs[i] = cancelAndClose(ctx, timeout, b, cause)
-		}()
+		group.Go(func() error {
+			return safety.Call(safety.BoundaryWorker, "b_leg_cleanup_dispatch", func() error {
+				errs[i] = cancelAndClose(ctx, timeout, b, cause)
+				return nil
+			})
+		})
 	}
-	wg.Wait()
-
-	var cleanupErr error
+	cleanupErr := group.Wait()
 	for _, err := range errs {
 		cleanupErr = errors.Join(cleanupErr, err)
 	}
@@ -437,6 +617,9 @@ func (a *ALeg) Err() error {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.operator || a.observationTerminated() {
+		return ErrOperatorTerminated
+	}
 	if a.canceled {
 		return ErrALegCanceled
 	}
@@ -447,9 +630,15 @@ func (a *ALeg) End() {
 	if a == nil || a.coordinator == nil {
 		return
 	}
+	if o := a.observation; o != nil {
+		if o.End() && o.scope.turnScoped {
+			o.scope.End()
+		}
+		return
+	}
 	c := a.coordinator
 	if !a.turnScoped {
-		c.EndALeg(a.id)
+		c.endALegScope(a)
 		return
 	}
 	a.mu.Lock()
@@ -478,7 +667,7 @@ func (a *ALeg) ReleaseBLeg(id string) {
 	a.mu.Unlock()
 }
 
-func (a *ALeg) cancelTimeout() time.Duration {
+func (a *aLegLifecycle) cancelTimeout() time.Duration {
 	if a == nil || a.coordinator == nil {
 		return 0
 	}

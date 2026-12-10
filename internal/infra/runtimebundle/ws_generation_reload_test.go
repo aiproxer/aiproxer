@@ -228,7 +228,7 @@ func TestOpenResponsesStrictNamedModelWire(t *testing.T) {
 		}
 	}
 	conn := wsGenDial(t, h)
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"response.create",`+body[1:])); err != nil {
 		t.Fatal(err)
 	}

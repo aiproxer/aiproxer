@@ -2,8 +2,10 @@ package extensions
 
 import (
 	"context"
+	"log/slog"
 
 	"github.com/aiproxer/aiproxer/internal/core/hooks"
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/auxiliary"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/compaction"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/completion"
@@ -48,19 +50,20 @@ type SecretGuardPlane struct {
 // or rebinding must publish a new snapshot (new [RequestRuntimeSnapshot] value and new executor
 // wiring from [github.com/aiproxer/aiproxer/internal/infra/runtimebundle.Build]).
 type RequestRuntimeSnapshot struct {
-	hookBus          *hooks.Bus
-	state            state.Store
-	aux              auxiliary.Client
-	obs              traffic.Observer
-	usageObs         usage.Observer
-	raw              traffic.RawCaptureSink
-	ws               workspace.Resolver
-	secretGuardPlane SecretGuardPlane
-	policyObserver   policydecision.Observer
-	timeoutBudget    TimeoutBudgetSource
-	timeoutGuard     *ProviderTimeoutGuard
-	featurePlanes    aipfeature.FrozenPlaneSet
-	gen              int64
+	hookBus           *hooks.Bus
+	state             state.Store
+	aux               auxiliary.Client
+	obs               traffic.Observer
+	usageObs          usage.Observer
+	raw               traffic.RawCaptureSink
+	ws                workspace.Resolver
+	secretGuardPlane  SecretGuardPlane
+	policyObserver    policydecision.Observer
+	timeoutBudget     TimeoutBudgetSource
+	timeoutGuard      *ProviderTimeoutGuard
+	featurePlanes     aipfeature.FrozenPlaneSet
+	directiveEvidence bool
+	gen               int64
 }
 
 // SnapshotOptions configures optional facades; zero value uses disabled placeholders.
@@ -135,7 +138,7 @@ func NewRequestRuntimeSnapshot(bus *hooks.Bus, opts SnapshotOptions) *RequestRun
 	// Materialize request planes once at snapshot construction via generated freeze:
 	featurePlanes := aipfeature.FreezeRequestPlanes(opts.FeaturePlanes)
 
-	return &RequestRuntimeSnapshot{
+	snapshot := &RequestRuntimeSnapshot{
 		hookBus:          bus,
 		state:            st,
 		aux:              ax,
@@ -150,6 +153,32 @@ func NewRequestRuntimeSnapshot(bus *hooks.Bus, opts SnapshotOptions) *RequestRun
 		featurePlanes:    featurePlanes,
 		gen:              opts.Generation,
 	}
+	snapshot.directiveEvidence = needsDirectiveEvidence(snapshot.PreRequestHandlers())
+	return snapshot
+}
+
+func needsDirectiveEvidence(handlers []prerequest.Handler) bool {
+	for _, handler := range handlers {
+		consumer, ok := handler.(policydecision.DirectiveEvidenceConsumer)
+		if !ok {
+			continue
+		}
+		needed, err := safety.CallValue(safety.BoundaryExtension, "directive_evidence_consumer", func() (bool, error) {
+			return consumer.NeedsDirectiveEvidence(), nil
+		})
+		if pe, ok := err.(*safety.PanicError); ok {
+			safety.LogPanic(context.Background(), slog.Default(), "directive evidence consumer metadata failed", pe)
+		}
+		if needed {
+			return true
+		}
+	}
+	return false
+}
+
+// NeedsDirectiveEvidence reports the demand frozen with this generation.
+func (s *RequestRuntimeSnapshot) NeedsDirectiveEvidence() bool {
+	return s != nil && s.directiveEvidence
 }
 
 // HookBus returns the hook bus bound at snapshot construction (brownfield compatibility).

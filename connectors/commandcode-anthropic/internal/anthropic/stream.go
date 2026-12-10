@@ -3,12 +3,13 @@ package anthropic
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"strings"
 	"sync"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin"
@@ -117,7 +118,7 @@ func (s *managedSSEStream) Recv(ctx context.Context) (aipapi.Event, error) {
 			continue
 		}
 		var p ssePayload
-		if err := json.Unmarshal([]byte(data), &p); err != nil {
+		if err := jsoncodec.Unmarshal([]byte(data), &p); err != nil {
 			continue
 		}
 		if err := s.handlePayload(p); err != nil {

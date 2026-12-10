@@ -47,7 +47,7 @@ func (p *failPlane) Close() error {
 	return nil
 }
 
-func TestAttachOwned_VersusAssignPublish_NoLateBinding(t *testing.T) {
+func TestAttachOwned_VersusReservation_NoLateBinding(t *testing.T) {
 	t.Parallel()
 
 	t.Run("attach_wins_before_publish", func(t *testing.T) {
@@ -81,10 +81,16 @@ func TestAttachOwned_VersusAssignPublish_NoLateBinding(t *testing.T) {
 			defer wg.Done()
 			<-held
 			done := make(chan error, 1)
-			go func() { done <- g.assignPublish(1, 0, time.Unix(1, 0).UTC()) }()
+			go func() {
+				err := g.reservePublication()
+				if err == nil {
+					g.commitReserved(1, 0, "instance", time.Unix(1, 0).UTC())
+				}
+				done <- err
+			}()
 			select {
 			case pubErr = <-done:
-				attachErr = errors.New("assignPublish completed while payloadMu held")
+				attachErr = errors.New("reservation completed while payloadMu held")
 			default:
 			}
 			close(release)
@@ -115,8 +121,16 @@ func TestAttachOwned_VersusAssignPublish_NoLateBinding(t *testing.T) {
 		if err := g.Transition(GenPrepared); err != nil {
 			t.Fatal(err)
 		}
-		if err := g.assignPublish(1, 0, time.Unix(1, 0).UTC()); err != nil {
+		if err := g.reservePublication(); err != nil {
 			t.Fatal(err)
+		}
+		if err := g.AttachOwned(&raceCloser{}); !errors.Is(err, ErrIllegalTransition) {
+			t.Fatalf("reserved AttachOwned: %v", err)
+		}
+		g.commitReserved(7, 3, "instance", time.Unix(1, 0).UTC())
+		meta := g.Status().Meta
+		if meta.ID != 7 || meta.PreviousID != 3 || meta.InstanceID != "instance" || meta.Label != "cand" || !meta.PublishedAt.Equal(time.Unix(1, 0).UTC()) {
+			t.Fatalf("publication metadata: %+v", meta)
 		}
 		if err := g.AttachOwned(&raceCloser{}); !errors.Is(err, ErrIllegalTransition) {
 			t.Fatalf("late AttachOwned: %v", err)
@@ -148,7 +162,10 @@ func TestAttachOwned_VersusAssignPublish_NoLateBinding(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				<-start
-				pubErr = g.assignPublish(1, 0, time.Unix(1, 0).UTC())
+				pubErr = g.reservePublication()
+				if pubErr == nil {
+					g.commitReserved(1, 0, "instance", time.Unix(1, 0).UTC())
+				}
 			}()
 			close(start)
 			wg.Wait()

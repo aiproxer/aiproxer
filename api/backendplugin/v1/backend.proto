@@ -109,6 +109,31 @@ enum ClientFrameKind {
   CLIENT_FRAME_KIND_START = 1;
   CLIENT_FRAME_KIND_CANCEL = 2;
   CLIENT_FRAME_KIND_CLOSE_INPUT = 3;
+  // CLIENT_FRAME_KIND_BLOB_CHUNK carries one bounded chunk of a spilled
+  // invocation blob after the start frame. It is legal only when the peer
+  // negotiated streaming_blobs_v1.
+  CLIENT_FRAME_KIND_BLOB_CHUNK = 4;
+}
+
+// InvocationBlobPlane identifies which invocation collection owns a streamed
+// blob slot.
+enum InvocationBlobPlane {
+  INVOCATION_BLOB_PLANE_UNSPECIFIED = 0;
+  INVOCATION_BLOB_PLANE_INSTRUCTION = 1;
+  INVOCATION_BLOB_PLANE_MESSAGE = 2;
+  INVOCATION_BLOB_PLANE_ITEM_CONTENT = 3;
+  INVOCATION_BLOB_PLANE_ITEM_TOOL_RESULT_OUTPUT = 4;
+  INVOCATION_BLOB_PLANE_ITEM_TOOL_RESULT_PART = 5;
+}
+
+// InvocationBlobField identifies the canonical field inside a blob slot.
+enum InvocationBlobField {
+  INVOCATION_BLOB_FIELD_UNSPECIFIED = 0;
+  INVOCATION_BLOB_FIELD_TEXT = 1;
+  INVOCATION_BLOB_FIELD_REFUSAL = 2;
+  INVOCATION_BLOB_FIELD_FILE_DATA = 3;
+  INVOCATION_BLOB_FIELD_OUTPUT = 4;
+  INVOCATION_BLOB_FIELD_TOOL_ARGS_JSON = 5;
 }
 
 enum ServerFrameKind {
@@ -541,6 +566,47 @@ message Invocation {
   // secure-session state. It is not client-provided metadata.
   string proxy_owned_session_id = 20;
   repeated SemanticExtensionWire semantic_extensions = 21;
+  // blobs declares spill-backed payloads streamed after this start frame as
+  // CLIENT_FRAME_KIND_BLOB_CHUNK frames. Legal only when the peer negotiated
+  // streaming_blobs_v1; the corresponding slot stays empty in this message.
+  repeated InvocationBlob blobs = 22;
+}
+
+// InvocationBlob describes one spilled payload streamed after the start frame.
+message InvocationBlob {
+  // id is unique within the invocation and matches every chunk frame id.
+  string id = 1;
+  // length is the exact plaintext byte length.
+  uint64 length = 2;
+  // sha256 is the digest over the exact plaintext bytes (32 bytes).
+  bytes sha256 = 3;
+  // slot names the canonical invocation field that receives the payload.
+  InvocationBlobSlot slot = 4;
+}
+
+// InvocationBlobSlot identifies the exact invocation field for one blob.
+message InvocationBlobSlot {
+  InvocationBlobPlane plane = 1;
+  // item_index is the message or item index for the owning plane.
+  uint32 item_index = 2;
+  // part_index is the content-part index for planes that carry parts.
+  uint32 part_index = 3;
+  InvocationBlobField field = 4;
+}
+
+// InvocationBlobChunk is one bounded chunk of a streamed invocation blob.
+message InvocationBlobChunk {
+  // id is the InvocationBlob id this chunk belongs to.
+  string id = 1;
+  // offset is the byte offset of data within the blob.
+  uint64 offset = 2;
+  // data is a bounded plaintext chunk.
+  bytes data = 3;
+  // final marks the last chunk; data may be empty for a zero-length blob.
+  bool final = 4;
+  // abort aborts the transfer without exposing a reason string. data is empty
+  // when abort is true.
+  bool abort = 5;
 }
 
 // SemanticExtensionWire carries one bounded residual canonical semantic. It is
@@ -663,7 +729,7 @@ message InvocationContentPart {
 message InvocationToolCall {
   string call_id = 1;
   string name = 2;
-  RawJSONValue arguments = 3;
+  string arguments = 3;
 }
 
 message InvocationToolResult {
@@ -718,6 +784,8 @@ message ExecuteClientFrame {
   Invocation invocation = 4;
   CancelReason cancel_reason = 5;
   int64 cancel_deadline_unix_ms = 6;
+  // blob_chunk carries one streamed invocation blob chunk (kind BLOB_CHUNK).
+  InvocationBlobChunk blob_chunk = 7;
 }
 
 message AccountingEvidence {

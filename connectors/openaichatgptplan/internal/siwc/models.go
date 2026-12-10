@@ -3,13 +3,14 @@ package siwc
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // The public model inventory of the selected registration.
@@ -513,7 +514,7 @@ func parseModelInventory(body []byte) ([]Model, error) {
 // The DISPLAY NAME is preserved as the provider wrote it, and its absence
 // is not a refusal: the documentation says the display name is preserved
 // "where supported".
-func parseModelRow(raw json.RawMessage) (Model, bool, error) {
+func parseModelRow(raw jsoncodec.RawMessage) (Model, bool, error) {
 	members, err := jsonMembers(raw)
 	if err != nil {
 		return Model{}, false, ErrModelsMalformed

@@ -5,11 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
-	"github.com/aiproxer/aiproxer/internal/core/config"
 	httpcontract "github.com/aiproxer/aiproxer/internal/stdhttp/contract"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/toolcall"
 )
 
 // geminiFrontendID is the factory ID for the Gemini frontend plugin. It is used
@@ -40,50 +41,48 @@ func MountBundledFrontends(in MountBundledFrontendsInput) error {
 	if fe.Registry == nil {
 		return fmt.Errorf("stdhttp: nil plugin registry")
 	}
-	nativeRoutes, err := validatedNativeRoutes(fe)
+	nativeRoutes, err := httpcontract.NativeRoutesForMount(fe.NativeRoutes, http.HandlerFunc(nativeUnsupportedEndpoint))
 	if err != nil {
-		return err
+		return fmt.Errorf("stdhttp: native routes: %w", err)
 	}
 	nativeRoutes, err = validateRouteClaims(fe, nativeRoutes, in.hostPatterns)
 	if err != nil {
 		return err
 	}
 	mountALegCancel(in.Mux, fe)
-	specific := []config.PluginConfig{}
-	geminiLast := []config.PluginConfig{}
-	for _, p := range fe.Plugins {
-		if !p.Enabled {
-			continue
-		}
-		if p.FactoryID() == geminiFrontendID {
-			geminiLast = append(geminiLast, p)
-			continue
-		}
-		specific = append(specific, p)
-	}
-	ordered := append(specific, geminiLast...)
+	plugins := slices.Clone(fe.Plugins)
 	if err := callMount(func() error {
-		for _, p := range ordered {
-			if err := fe.Registry.MountFrontend(
-				p.FactoryID(),
-				in.Mux,
-				aipsdk.FrontendMountOptions{
-					PluginCfg:           p.Config,
-					Exec:                fe.Executor,
-					DefaultRoute:        fe.DefaultRouteSelector,
-					RoutePrefixes:       fe.RoutePrefixes,
-					MaxRequestBodyBytes: fe.MaxRequestBodyBytes, DecodeAdmission: fe.DecodeAdmission,
-					TrafficPorts:            fe.TrafficPorts,
-					PreRequestKeepalive:     fe.PreRequestKeepalive,
-					HTTPHeaders:             fe.HTTPHeaders,
-					StreamKeepaliveInterval: fe.StreamKeepaliveInterval,
-					GenerationContext:       fe.GenerationContext, ContinuationWiringFactory: fe.ContinuationWiringFactory,
-					FrontendInstanceID: p.InstanceID(),
-					LargePayload:       fe.LargePayload,
-					Log:                fe.Log,
-				},
-			); err != nil {
-				return err
+		for _, gemini := range []bool{false, true} {
+			for _, p := range plugins {
+				if !p.Enabled || (p.FactoryID() == geminiFrontendID) != gemini {
+					continue
+				}
+				var report func(toolcall.OutputPreserver)
+				if fe.ReportEgress != nil {
+					report = func(egress toolcall.OutputPreserver) { fe.ReportEgress(p.InstanceID(), egress) }
+				}
+				if err := fe.Registry.MountFrontend(
+					p.FactoryID(),
+					in.Mux,
+					aipsdk.FrontendMountOptions{
+						ReportEgress:        report,
+						PluginCfg:           p.Config,
+						Exec:                fe.Executor,
+						DefaultRoute:        fe.DefaultRouteSelector,
+						RoutePrefixes:       fe.RoutePrefixes,
+						MaxRequestBodyBytes: fe.MaxRequestBodyBytes, DecodeAdmission: fe.DecodeAdmission,
+						TrafficPorts:            fe.TrafficPorts,
+						PreRequestKeepalive:     fe.PreRequestKeepalive,
+						HTTPHeaders:             fe.HTTPHeaders,
+						StreamKeepaliveInterval: fe.StreamKeepaliveInterval,
+						GenerationContext:       httpcontract.WithPrefixReuseMount(fe.GenerationContext, fe.PrefixReuse, p.InstanceID()), ContinuationWiringFactory: fe.ContinuationWiringFactory,
+						FrontendInstanceID:  p.InstanceID(),
+						NativeResponsesSeam: fe.NativeResponsesSeam,
+						Log:                 fe.Log,
+					},
+				); err != nil {
+					return err
+				}
 			}
 		}
 		return nil
@@ -98,7 +97,8 @@ func MountBundledFrontends(in MountBundledFrontendsInput) error {
 func validateRouteClaims(fe HTTPFrontendInput, nativeRoutes []httpcontract.ValidatedNativeRoute, hostPatterns []string) ([]httpcontract.ValidatedNativeRoute, error) {
 	reg := httpcontract.NewRouteRegistry()
 	unknownFrontend := ""
-	patterns := append([]string{aLegCancelPrefix, "/admin", "/admin/"}, hostPatterns...)
+	hostPatterns = append([]string{aLegCancelPrefix, "/admin", "/admin/"}, hostPatterns...)
+	var frontendPatterns []string
 	for _, p := range fe.Plugins {
 		if !p.Enabled {
 			continue
@@ -120,7 +120,7 @@ func validateRouteClaims(fe HTTPFrontendInput, nativeRoutes []httpcontract.Valid
 		}
 		for _, claim := range claims {
 			if pattern := strings.TrimSpace(claim.ServePattern); pattern != "" {
-				patterns = append(patterns, pattern)
+				frontendPatterns = append(frontendPatterns, pattern)
 			}
 		}
 	}
@@ -135,9 +135,24 @@ func validateRouteClaims(fe HTTPFrontendInput, nativeRoutes []httpcontract.Valid
 	}
 	mounted := nativeRoutes[:0]
 	for _, route := range nativeRoutes {
-		err := nativeMountConflict(reg, route, patterns)
+		parent, delegating := delegatingParent(route, frontendPatterns)
+		if delegating {
+			// A strict subtree shadows a frontend prefix. A contribution must
+			// declare Match so it hands unrelated requests back to the frontend;
+			// an inert stub owns the whole subtree and needs none.
+			if route.Match == nil && !route.Stub {
+				return nil, fmt.Errorf("%w: native route %q (%s) shadows frontend mount %q without a Match predicate",
+					ErrRouteConflict, route.ServePattern(), route.Claim.OwnerID, parent)
+			}
+			route.DelegatePattern = parent
+		}
+		mountPatterns := hostPatterns
+		if !delegating {
+			mountPatterns = append(mountPatterns, frontendPatterns...)
+		}
+		err := nativeMountConflict(reg, route, mountPatterns)
 		if err != nil {
-			if len(fe.NativeRoutes) == 0 {
+			if route.Stub {
 				if fe.Log != nil {
 					fe.Log.Debug("native stub skipped for existing route", "conflict", err)
 				}
@@ -148,6 +163,22 @@ func validateRouteClaims(fe HTTPFrontendInput, nativeRoutes []httpcontract.Valid
 		mounted = append(mounted, route)
 	}
 	return mounted, nil
+}
+
+// delegatingParent returns the one frontend subtree mount a native route may
+// shadow. An equal or broader overlap stays a conflict.
+func delegatingParent(route httpcontract.ValidatedNativeRoute, frontendPatterns []string) (string, bool) {
+	parent := ""
+	for _, pattern := range frontendPatterns {
+		if !route.OverlapsMount(pattern) {
+			continue
+		}
+		if !route.DelegatesUnder(pattern) || parent != "" {
+			return "", false
+		}
+		parent = pattern
+	}
+	return parent, parent != ""
 }
 
 func nativeMountConflict(reg *httpcontract.RouteRegistry, route httpcontract.ValidatedNativeRoute, patterns []string) error {
@@ -164,9 +195,6 @@ func nativeMountConflict(reg *httpcontract.RouteRegistry, route httpcontract.Val
 // RouteConflictError (so both owners are named) for a canonical route-claims
 // collision detected before mounting.
 func wrapRouteConflict(err error) error {
-	if err == nil {
-		return nil
-	}
 	if detail, ok := errors.AsType[httpcontract.RouteConflictError](err); ok {
 		return fmt.Errorf("%w: %w", ErrRouteConflict, detail)
 	}

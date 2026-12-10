@@ -135,6 +135,8 @@ func NewAttemptTransform(mode rewrite.Mode, resolver *pathvirtualization.Resolve
 }
 
 // ID implements request.AttemptTransform.
+func (*AttemptTransform) AcceptsContentBlobs() bool { return true }
+
 func (t *AttemptTransform) ID() string {
 	if t == nil {
 		return TransformID

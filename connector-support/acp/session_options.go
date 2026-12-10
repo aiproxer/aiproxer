@@ -2,13 +2,14 @@ package acp
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"sort"
 	"strings"
 	"sync/atomic"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -54,7 +55,7 @@ type sessionOption struct {
 type sessionOptionState struct {
 	sessionID, model, effortID, defaultEffort string
 	options                                   map[string]sessionOption
-	admission                                 json.RawMessage
+	admission                                 jsoncodec.RawMessage
 }
 
 // The pool owner handles withdrawal; no second process owner is introduced.
@@ -80,17 +81,17 @@ func withdrawSessionOptions(c *client, err error) error {
 	return &sessionOptionsFailure{cause: err}
 }
 
-func decodeSessionOptions(raw json.RawMessage) (map[string]sessionOption, error) {
+func decodeSessionOptions(raw jsoncodec.RawMessage) (map[string]sessionOption, error) {
 	var result struct {
 		Options []struct {
-			ID      string            `json:"id"`
-			Type    string            `json:"type"`
-			Current *json.RawMessage  `json:"currentValue"`
-			Default *json.RawMessage  `json:"defaultValue"`
-			Values  []json.RawMessage `json:"options"`
+			ID      string                 `json:"id"`
+			Type    string                 `json:"type"`
+			Current *jsoncodec.RawMessage  `json:"currentValue"`
+			Default *jsoncodec.RawMessage  `json:"defaultValue"`
+			Values  []jsoncodec.RawMessage `json:"options"`
 		} `json:"configOptions"`
 	}
-	if err := json.Unmarshal(raw, &result); err != nil {
+	if err := jsoncodec.Unmarshal(raw, &result); err != nil {
 		return nil, fmt.Errorf("decode configOptions: %w", err)
 	}
 	if len(result.Options) == 0 {
@@ -110,7 +111,7 @@ func decodeSessionOptions(raw json.RawMessage) (map[string]sessionOption, error)
 			return nil, fmt.Errorf("invalid select option %q", wire.ID)
 		}
 		var current string
-		if err := json.Unmarshal(*wire.Current, &current); err != nil || current == "" {
+		if err := jsoncodec.Unmarshal(*wire.Current, &current); err != nil || current == "" {
 			return nil, fmt.Errorf("invalid select option %q current value", wire.ID)
 		}
 		if _, exists := options[wire.ID]; exists {
@@ -119,7 +120,7 @@ func decodeSessionOptions(raw json.RawMessage) (map[string]sessionOption, error)
 		option := sessionOption{current: current, defaultValue: current, values: make(map[string]bool)}
 		if wire.Default != nil {
 			var def string
-			if err := json.Unmarshal(*wire.Default, &def); err != nil || def == "" {
+			if err := jsoncodec.Unmarshal(*wire.Default, &def); err != nil || def == "" {
 				return nil, fmt.Errorf("invalid select option %q default value", wire.ID)
 			}
 			option.defaultValue = def
@@ -135,17 +136,17 @@ func decodeSessionOptions(raw json.RawMessage) (map[string]sessionOption, error)
 	return options, nil
 }
 
-func decodeOptionValues(entries []json.RawMessage, values map[string]bool, allowGroups bool) error {
+func decodeOptionValues(entries []jsoncodec.RawMessage, values map[string]bool, allowGroups bool) error {
 	if len(entries) == 0 {
 		return fmt.Errorf("missing option values")
 	}
 	for _, raw := range entries {
 		var entry struct {
-			Value   *string           `json:"value"`
-			Group   *string           `json:"group"`
-			Options []json.RawMessage `json:"options"`
+			Value   *string                `json:"value"`
+			Group   *string                `json:"group"`
+			Options []jsoncodec.RawMessage `json:"options"`
 		}
-		if err := json.Unmarshal(raw, &entry); err != nil {
+		if err := jsoncodec.Unmarshal(raw, &entry); err != nil {
 			return fmt.Errorf("decode option value: %w", err)
 		}
 		if entry.Group != nil && entry.Value == nil && allowGroups {

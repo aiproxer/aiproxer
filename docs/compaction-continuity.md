@@ -6,7 +6,7 @@ distribution does not enable it unless a `plugins.features` row sets
 `enabled: true`; the no-key dogfood configuration deliberately keeps the row
 disabled in [`config/examples/dogfood-local-stub.yaml`](../config/examples/dogfood-local-stub.yaml).
 
-This feature is separate from the #312 compaction detector. The detector is a
+This feature is separate from the compaction detector. The detector is a
 prerequisite: an enabled feature generation must have detector request preview
 and committed-event support, the process branch coordinator, and the bounded
 background auxiliary scheduler. Standard `aipstd` composition supplies these
@@ -100,7 +100,7 @@ or a retry decision. Keep this mode explicit in production configuration.
 
 ## What an enabled turn does
 
-The #312 detector first provides a pure preview. Before the primary request is
+The detector first provides a pure preview. Before the primary request is
 opened, continuity may prepare deterministic state, a non-billable preview
 intent, and a bounded reinjection. It does **not** submit fresh extractor work
 at this point. Only after the primary `Open` succeeds and the detector commits
@@ -133,6 +133,48 @@ state is available and valid, the feature adds one bounded, versioned
 developer/system projection to the next eligible request; branch binding,
 digest, call authority, and projection limits are checked first. A failed or
 unsupported projection leaves the original canonical call unchanged.
+
+## What a disabled generation does
+
+The feature host constructs compaction detectors. A configuration generation
+binds the detector to the request path only when its merged feature planes
+actually carry a compaction consumer: the continuity preserver, or an observer
+contributed by a host or third-party feature. A generation that carries neither
+performs no compaction detection work at all — no request facts, semantic
+hashes, transaction bookkeeping, or release observation — and its executor port
+stays unset. Both consumer shapes bind the same shared detector; a bound
+preserver additionally drives the pre-open request preview.
+
+Consecutive published generations that bind a consumer share one detector and
+its per-A-leg history (archived compaction-event-detection requirement 7.1).
+After a published generation with no consumers, re-enabling starts a fresh
+observation epoch: unobserved requests cannot be compared against a stale
+baseline. Pinned older generations continue observing into their original epoch
+without affecting the new detector. A rejected or unpublished candidate does
+not change which history the next reload inherits.
+
+Request policy is the same gate at turn scope. In an enabled generation, core
+asks the continuity preserver once per logical request whether it participates,
+using the same trusted inputs the preservation callbacks use: the caller's
+context (proxy-owned trusted overrides) and one label projection built once at
+prepare from the session-open upserts and the effective-policy labels, with the
+session labels winning. That projection is also the one attached to the session
+view every later callback observes, so gate and callbacks resolve one policy
+and cannot disagree. When the
+resolved policy is inactive, that turn runs no request preview, detector
+observation, preservation callback, or failed-open callback, and the request
+and response content stay untouched. The detector clears only the A-leg's
+current observation-epoch reference, so the
+first re-enabled turn installs a fresh baseline instead of comparing against
+pre-gap history; a turn admitted earlier keeps its own epoch while its stream is
+in flight. A bound metadata observer is still a consumer and keeps detection
+active. A detector injected without a compaction consumer (a focused harness or
+custom host) keeps its legacy observation because a production generation never
+publishes that combination.
+
+Detached (auxiliary) execution never admits continuity work: it runs no
+request-side or response-side detection and creates no A-leg observation epoch,
+so a private child A-leg leaves no detector state behind.
 
 ## Usage and cost attribution
 
@@ -182,7 +224,7 @@ that turn.
 
 | Symptom / condition | Expected behavior | Operator action |
 | --- | --- | --- |
-| Enabled generation reports missing detector preview/commit (#312), branch coordinator, or background auxiliary | Generation validation fails before serving; disabled rows are a no-op | Use standard `aipstd` composition, or wire all three process capabilities in the custom host; do not route around the detector |
+| Enabled generation reports missing detector preview/commit, branch coordinator, or background auxiliary | Generation validation fails before serving; disabled rows are a no-op | Use standard `aipstd` composition, or wire all three process capabilities in the custom host; do not route around the detector |
 | `extractor` enabled without `route` or `inherit: true`, or with both | Config validation fails | Select one explicit independent route or `inherit: true` |
 | Callback error, panic, invalid mutation, or rollback | Fail-open; original primary call/event is retained and failure diagnostics are content-free | Check logs/metrics for stage and bounded status; do not treat it as a primary provider failure |
 | Queue full, generation retain failure, or scheduler closed | No semantic job; deterministic/native continuity and primary traffic continue | Reduce compaction load or increase bounded worker/queue settings within maxima; restart only if the scheduler is intentionally closed |
@@ -207,7 +249,7 @@ the surrounding standard composition without enabling remote extraction.
 
 ## Related implementation and contracts
 
-- [#312 compaction event detection](https://github.com/aiproxer/aiproxer-enterprise/issues/312)
+- Compaction event detection
 - [`internal/infra/compactiondetect`](../internal/infra/compactiondetect/) — detector preview/commit capability
 - [`internal/plugins/features/compactioncontinuity`](../internal/plugins/features/compactioncontinuity/) — feature-private configuration and semantics
 - [`internal/plugins/features/compactioncontinuity/state`](../internal/plugins/features/compactioncontinuity/state/) — branch coordinator and capsule/job/injection state (feature-owned)

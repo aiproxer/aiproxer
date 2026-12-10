@@ -132,7 +132,7 @@ func (d LeaseDecision) Validate() error {
 	}
 	switch d.Kind {
 	case LeaseDeny:
-		if strings.TrimSpace(d.LeaseID) != "" || len(d.Leases) > 0 {
+		if strings.TrimSpace(d.LeaseID) != "" || strings.TrimSpace(d.SetID) != "" || len(d.Leases) > 0 {
 			return fmt.Errorf("authority: deny lease decision must not claim occupancy")
 		}
 		if d.Generation != 0 || d.RemainingSlots != 0 {
@@ -140,9 +140,24 @@ func (d LeaseDecision) Validate() error {
 		}
 		return nil
 	case LeaseAllow, LeaseAdvisory, "":
-		if d.Kind == LeaseAllow {
+		// An allow with no occupancy at all is the "nothing to enforce" result: no
+		// configured limit matched the principal, so there is no lease to release or
+		// renew, and the concurrency coordinator returns exactly this shape.
+		//
+		// An allow that reports ANY occupancy metadata is a claim and must be
+		// complete, so a provider that drops the lease id fails closed. An enforcing
+		// provider therefore has to report an occupancy field: a decision that drops
+		// all of them is indistinguishable from a legitimate no-op.
+		claimsOccupancy := strings.TrimSpace(d.LeaseID) != "" ||
+			strings.TrimSpace(d.SetID) != "" ||
+			len(d.Leases) > 0 ||
+			d.Generation != 0 ||
+			d.RemainingSlots != 0 ||
+			!d.ExpiresAt.IsZero() ||
+			d.TTL != 0
+		if d.Kind == LeaseAllow && claimsOccupancy {
 			if strings.TrimSpace(d.LeaseID) == "" && len(d.Leases) == 0 {
-				return fmt.Errorf("authority: allow lease decision requires lease id")
+				return fmt.Errorf("authority: allow lease decision claims occupancy without a lease id")
 			}
 			if d.Generation <= 0 {
 				return fmt.Errorf("authority: allow lease decision requires positive generation")

@@ -34,20 +34,20 @@ func TestTerminalDecisionInput_CapturesImmutableAuxiliaryClientAndCopiesToChild(
 	bindTurnTerminalRuntime(parent, executor)
 
 	request := requestTerminalFacts{call: aipapi.Call{ID: "request"}, traceID: "trace", aLegID: "a-leg"}
-	input := parent.terminalDecisionInput(terminal.CommandNormalFinish, request, nil, nil, coreterm.NewAccumulatorSnapshot(nil, false))
+	input := mustTerminalDecisionInput(t, parent, terminal.CommandNormalFinish, request, nil, nil, coreterm.NewAccumulatorSnapshot(nil, false))
 	if input.Auxiliary != parentAux {
 		t.Fatalf("input auxiliary=%T/%v, want parent snapshot client", input.Auxiliary, input.Auxiliary)
 	}
 
 	executor.RuntimeSnapshot = replacementSnapshot
-	inputAfterReload := parent.terminalDecisionInput(terminal.CommandNormalFinish, request, nil, nil, coreterm.NewAccumulatorSnapshot(nil, false))
+	inputAfterReload := mustTerminalDecisionInput(t, parent, terminal.CommandNormalFinish, request, nil, nil, coreterm.NewAccumulatorSnapshot(nil, false))
 	if inputAfterReload.Auxiliary != parentAux {
 		t.Fatalf("input auxiliary changed after snapshot replacement: %T/%v", inputAfterReload.Auxiliary, inputAfterReload.Auxiliary)
 	}
 
 	child := newTurnTerminalWithSharedALeg(parent)
 	bindTurnTerminalRuntime(child, executor)
-	childInput := child.terminalDecisionInput(terminal.CommandNormalFinish, request, nil, nil, coreterm.NewAccumulatorSnapshot(nil, false))
+	childInput := mustTerminalDecisionInput(t, child, terminal.CommandNormalFinish, request, nil, nil, coreterm.NewAccumulatorSnapshot(nil, false))
 	if childInput.Auxiliary != parentAux {
 		t.Fatalf("child input auxiliary=%T/%v, want parent snapshot client", childInput.Auxiliary, childInput.Auxiliary)
 	}

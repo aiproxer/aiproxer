@@ -1,9 +1,10 @@
 package catalog
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 type modelsResponse struct {
@@ -12,15 +13,15 @@ type modelsResponse struct {
 }
 
 type modelRecord struct {
-	ID           string          `json:"id"`
-	Created      json.RawMessage `json:"created"`
-	Object       string          `json:"object"`
-	OwnedBy      string          `json:"owned_by"`
-	Endpoint     string          `json:"endpoint"`
-	AISDKPackage string          `json:"ai_sdk_package"`
-	NPM          string          `json:"npm"`
-	Name         string          `json:"name"`
-	DisplayName  string          `json:"display_name"`
+	ID           string               `json:"id"`
+	Created      jsoncodec.RawMessage `json:"created"`
+	Object       string               `json:"object"`
+	OwnedBy      string               `json:"owned_by"`
+	Endpoint     string               `json:"endpoint"`
+	AISDKPackage string               `json:"ai_sdk_package"`
+	NPM          string               `json:"npm"`
+	Name         string               `json:"name"`
+	DisplayName  string               `json:"display_name"`
 }
 
 func ParseModelsResponse(body []byte) ([]ModelEntry, error) {
@@ -31,12 +32,12 @@ func ParseModelsResponse(body []byte) ([]ModelEntry, error) {
 
 	var records []modelRecord
 	if body[0] == '[' {
-		if err := json.Unmarshal(body, &records); err != nil {
+		if err := jsoncodec.Unmarshal(body, &records); err != nil {
 			return nil, fmt.Errorf("opencode: decode models array: %w", err)
 		}
 	} else {
 		var payload modelsResponse
-		if err := json.Unmarshal(body, &payload); err != nil {
+		if err := jsoncodec.Unmarshal(body, &payload); err != nil {
 			return nil, fmt.Errorf("opencode: decode models response: %w", err)
 		}
 		switch {
@@ -92,9 +93,9 @@ func isSchemaPlaceholderModel(row modelRecord) bool {
 		jsonStringEquals(row.Created, "int")
 }
 
-func jsonStringEquals(raw json.RawMessage, want string) bool {
+func jsonStringEquals(raw jsoncodec.RawMessage, want string) bool {
 	var s string
-	if err := json.Unmarshal(raw, &s); err != nil {
+	if err := jsoncodec.Unmarshal(raw, &s); err != nil {
 		return false
 	}
 	return strings.TrimSpace(s) == want

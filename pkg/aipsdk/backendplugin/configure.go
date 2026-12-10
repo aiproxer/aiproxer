@@ -22,7 +22,9 @@ func (r ConfigureRequest) Validate() error {
 		tp.MaxMessageBytes = DefaultMaxMessageBytes
 	}
 	if tp.MaxStreamFrameBytes == 0 {
-		tp.MaxStreamFrameBytes = DefaultMaxStreamFrameBytes
+		// A declared request cap below the frame default also lowers the frame
+		// ceiling: the transport policy requires frame <= message.
+		tp.MaxStreamFrameBytes = min(DefaultMaxStreamFrameBytes, tp.MaxMessageBytes)
 	}
 	return tp.Validate()
 }

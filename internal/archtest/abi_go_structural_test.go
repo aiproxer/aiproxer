@@ -252,6 +252,7 @@ var exactProtocolVersionSymbols = map[string]string{
 	"ProtocolMinorEconomicEvidenceV2":          "ProtocolMinorEconomicEvidenceV2 uint32 = 9",
 	"ProtocolMinorHostBoundEconomicEvidenceV2": "ProtocolMinorHostBoundEconomicEvidenceV2 uint32 = 10",
 	"ProtocolMinorReasoningEffortValues":       "ProtocolMinorReasoningEffortValues uint32 = 11",
+	"ProtocolMinorStreamingBlobs":              "ProtocolMinorStreamingBlobs uint32 = 12",
 }
 
 func protocolSpecificABISymbol(name string) bool {

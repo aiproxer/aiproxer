@@ -94,6 +94,13 @@ func TestGeminiToolReplay_PreservesStockClientHistoryOnWire(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if call.HasItemAuthority() {
+				view, err := aipapi.ProjectItemsToLegacyView(*call, aipapi.DefaultLegacyProjectionTarget(nil, aipapi.ReasoningReplaySupport{}))
+				if err != nil {
+					t.Fatal(err)
+				}
+				call.Items, call.Instructions, call.Messages = nil, view.Instructions, view.Messages
+			}
 			got := make(chan json.RawMessage, 1)
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var body struct{ Contents json.RawMessage }

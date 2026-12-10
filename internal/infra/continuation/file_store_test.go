@@ -10,13 +10,14 @@ import (
 	"time"
 
 	infra "github.com/aiproxer/aiproxer/internal/infra/continuation"
+	"github.com/aiproxer/aiproxer/internal/testkit/tempdir"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	aipcont "github.com/aiproxer/aiproxer/pkg/aipsdk/continuation"
 )
 
 func TestFileStoreSurvivesRestart(t *testing.T) {
 	t.Parallel()
-	path := filepath.Join(t.TempDir(), "continuation.json")
+	path := filepath.Join(tempdir.Canonical(t), "continuation.json")
 	scope := aipcont.Scope{TenantID: "tenant", PrincipalID: "principal", SessionID: "session"}
 	ctx := context.Background()
 	first, err := infra.NewFileStore(path, aipcont.DefaultStorageLimits())
@@ -43,7 +44,7 @@ func TestFileStoreSurvivesRestart(t *testing.T) {
 
 func TestFileStoreFailureIsNotReportedAsNotFound(t *testing.T) {
 	t.Parallel()
-	path := filepath.Join(t.TempDir(), "missing", "continuation.json")
+	path := filepath.Join(tempdir.Canonical(t), "missing", "continuation.json")
 	_, err := infra.NewFileStore(path, aipcont.DefaultStorageLimits())
 	if !errors.Is(err, aipcont.ErrStorageFailure) {
 		t.Fatalf("constructor error=%v", err)
@@ -52,7 +53,7 @@ func TestFileStoreFailureIsNotReportedAsNotFound(t *testing.T) {
 
 func TestFileStoreHonorsContextAtIOBoundary(t *testing.T) {
 	t.Parallel()
-	path := filepath.Join(t.TempDir(), "continuation.json")
+	path := filepath.Join(tempdir.Canonical(t), "continuation.json")
 	store, err := infra.NewFileStore(path, aipcont.DefaultStorageLimits())
 	if err != nil {
 		t.Fatal(err)
@@ -87,7 +88,7 @@ func TestFileStoreRejectsSymlinkAndTraversalPaths(t *testing.T) {
 
 func TestFileStoreRejectsUnprotectedNativeReferences(t *testing.T) {
 	t.Parallel()
-	path := filepath.Join(t.TempDir(), "continuation.json")
+	path := filepath.Join(tempdir.Canonical(t), "continuation.json")
 	store, err := infra.NewFileStore(path, aipcont.DefaultStorageLimits())
 	if err != nil {
 		t.Fatal(err)
@@ -108,7 +109,7 @@ func TestFileStoreRejectsUnprotectedNativeReferences(t *testing.T) {
 
 func TestFileStoreRejectsCorruptJSON(t *testing.T) {
 	t.Parallel()
-	path := filepath.Join(t.TempDir(), "continuation.json")
+	path := filepath.Join(tempdir.Canonical(t), "continuation.json")
 	if err := os.WriteFile(path, []byte(`{"records":[`), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +120,7 @@ func TestFileStoreRejectsCorruptJSON(t *testing.T) {
 
 func TestFileStoreSerializesIndependentInstances(t *testing.T) {
 	t.Parallel()
-	path := filepath.Join(t.TempDir(), "continuation.json")
+	path := filepath.Join(tempdir.Canonical(t), "continuation.json")
 	first, err := infra.NewFileStore(path, aipcont.DefaultStorageLimits())
 	if err != nil {
 		t.Fatal(err)
@@ -162,7 +163,7 @@ func TestFileStoreSerializesIndependentInstances(t *testing.T) {
 
 func TestFileStoreKeepsScopesAndReturnedRecordsIndependent(t *testing.T) {
 	t.Parallel()
-	path := filepath.Join(t.TempDir(), "continuation.json")
+	path := filepath.Join(tempdir.Canonical(t), "continuation.json")
 	store, err := infra.NewFileStore(path, aipcont.DefaultStorageLimits())
 	if err != nil {
 		t.Fatal(err)

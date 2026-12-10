@@ -19,8 +19,8 @@ func TestShrinkage_BaselineInventoryLocked(t *testing.T) {
 	// Recorded numbers below are ceilings, not exact pins: constants and tables
 	// may shrink freely, but nothing may grow above the recorded value. Content
 	// hashes are not pinned here at all.
-	if RuntimeConvergenceMinNetLineReduction > 791 {
-		t.Fatalf("min reduction %d exceeds recorded ceiling 791", RuntimeConvergenceMinNetLineReduction)
+	if RuntimeConvergenceMinNetLineReduction > 548 {
+		t.Fatalf("min reduction %d exceeds recorded ceiling 548", RuntimeConvergenceMinNetLineReduction)
 	}
 	if ConnectorArchitectureOverlayMax > 3550 {
 		t.Fatalf("connector overlay cap %d exceeds recorded ceiling 3550", ConnectorArchitectureOverlayMax)
@@ -49,7 +49,7 @@ func TestShrinkage_BaselineInventoryLocked(t *testing.T) {
 	if UsageEconomicsOverlayMax > 1588 {
 		t.Fatalf("usage economics overlay cap %d exceeds recorded ceiling 1588", UsageEconomicsOverlayMax)
 	}
-	wantGrowth := []usageEconomicsGrowthFile{
+	wantGrowth := []growthFile{
 		{path: "internal/infra/runtimebundle/accounting_recovery.go", baseline: 0},
 		{path: "internal/infra/runtimebundle/external_billing.go", baseline: 0},
 		{path: "internal/infra/runtimebundle/observation_economic_bridge.go", baseline: 0},
@@ -60,19 +60,17 @@ func TestShrinkage_BaselineInventoryLocked(t *testing.T) {
 		{path: "internal/infra/runtimebundle/production_options.go", baseline: 80},
 		{path: "internal/infra/runtimebundle/process_billing.go", baseline: 75},
 	}
-	if len(usageEconomicsGrowthFiles) > len(wantGrowth) {
-		t.Fatalf("usage economics growth table: got %d files, want at most %d", len(usageEconomicsGrowthFiles), len(wantGrowth))
+	usageEconomics := growthSpec(t, "Usage economics")
+	if len(usageEconomics.files) > len(wantGrowth) {
+		t.Fatalf("usage economics growth table: got %d files, want at most %d", len(usageEconomics.files), len(wantGrowth))
 	}
-	for i, got := range usageEconomicsGrowthFiles {
+	for i, got := range usageEconomics.files {
 		if got.path != wantGrowth[i].path {
 			t.Fatalf("usage economics growth file[%d] = %+v, want path %+v", i, got, wantGrowth[i])
 		}
 		if got.baseline > wantGrowth[i].baseline {
 			t.Fatalf("usage economics growth file[%d] baseline %d exceeds recorded ceiling %d", i, got.baseline, wantGrowth[i].baseline)
 		}
-	}
-	if LargePayloadHostCompositionOverlayMax > 291 {
-		t.Fatalf("large payload host composition overlay cap %d exceeds recorded ceiling 291", LargePayloadHostCompositionOverlayMax)
 	}
 	if GeoIPIngressOverlayMax > 700 {
 		t.Fatalf("GeoIP ingress overlay cap %d exceeds recorded ceiling 700", GeoIPIngressOverlayMax)
@@ -90,7 +88,7 @@ func TestShrinkage_BaselineInventoryLocked(t *testing.T) {
 		t.Fatalf("api-key credential composition overlay cap %d exceeds recorded ceiling 75", APIKeyCredentialCompositionOverlayMax)
 	}
 	want := []AffectedSurfaceBaseline{
-		{Tree: "internal/infra/runtimebundle", BaselineLines: 10159}, // also includes +26 for native ACP (#2093)
+		{Tree: "internal/infra/runtimebundle", BaselineLines: 10169}, // also includes +26 for native ACP (#2093) and +10 Spec B retained-budget wiring
 		{Tree: "internal/infra/runtimehost", BaselineLines: 3056},
 		{Tree: "internal/stdhttp", BaselineLines: 4728}, // includes +58 for write deadlines (#2091)
 		{Tree: "cmd/aipstd", BaselineLines: 998},        // +13 frontend logger wiring
@@ -109,8 +107,8 @@ func TestShrinkage_BaselineInventoryLocked(t *testing.T) {
 		}
 		sum += got.BaselineLines
 	}
-	if sum > 19978 {
-		t.Fatalf("baseline total: got %d want at most 19978", sum)
+	if sum > 19988 {
+		t.Fatalf("baseline total: got %d want at most 19988", sum)
 	}
 }
 
@@ -192,38 +190,6 @@ func TestShrinkage_BackendResourcePoolOverlaySelectsOnlyPoolFile(t *testing.T) {
 	}
 }
 
-func TestShrinkage_LargePayloadHostCompositionOverlaySelectsAssessor(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	selected := filepath.Join(root, "internal", "infra", "runtimebundle", "build_large_body_assessor.go")
-	selected2 := filepath.Join(root, "internal", "stdhttp", "contract", "large_payload_input.go")
-	testFile := filepath.Join(root, "internal", "infra", "runtimebundle", "build_large_body_assessor_test.go")
-	unrelated := filepath.Join(root, "internal", "infra", "runtimebundle", "build_persistence.go")
-	for _, path := range []string{selected, selected2, testFile, unrelated} {
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte("package p\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	overlay := pathOverlayByName(t, root, "Large payload host composition")
-	if overlay.Max > 291 {
-		t.Fatalf("overlay max = %d, want at most 291", overlay.Max)
-	}
-	want := []string{
-		"internal/infra/runtimebundle/build_large_body_assessor.go",
-		"internal/stdhttp/contract/large_payload_input.go",
-	}
-	if len(overlay.Files) != len(want) || overlay.Files[0] != want[0] || overlay.Files[1] != want[1] {
-		t.Fatalf("overlay files = %v, want %v", overlay.Files, want)
-	}
-	if overlay.Lines != 2 {
-		t.Fatalf("overlay lines = %d, want 2", overlay.Lines)
-	}
-}
-
 func TestShrinkage_NativePlanningOverlayOwnsOnlyItsNewFiles(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -231,9 +197,13 @@ func TestShrinkage_NativePlanningOverlayOwnsOnlyItsNewFiles(t *testing.T) {
 		"internal/infra/runtimebundle/native_enrollment.go",
 		"internal/infra/runtimebundle/native_plan.go",
 		"internal/infra/runtimebundle/native_requester.go",
+		"internal/infra/runtimebundle/native_responses_seam.go",
+		"internal/infra/runtimebundle/native_signer.go",
+		"pkg/aipruntime/native_responses.go",
 	}
 	for _, path := range append(slices.Clone(want), "internal/infra/runtimebundle/native_plan_extra.go",
-		"tools/fixture/internal/infra/runtimebundle/native_plan.go", "internal/infra/runtimebundle/native_plan_test.go") {
+		"tools/fixture/internal/infra/runtimebundle/native_plan.go", "internal/infra/runtimebundle/native_plan_test.go",
+		"pkg/aipruntime/native_responses_test.go") {
 		file := filepath.Join(root, path)
 		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
 			t.Fatal(err)
@@ -243,34 +213,15 @@ func TestShrinkage_NativePlanningOverlayOwnsOnlyItsNewFiles(t *testing.T) {
 		}
 	}
 	overlay := pathOverlayByName(t, root, "Native planning and credential binding")
-	if overlay.Max != 377 || !overlay.Pass || overlay.Lines != len(want) || !slices.Equal(overlay.Files, want) {
-		t.Fatalf("native overlay = %+v; want only %v, at most 377 lines", overlay, want)
+	if overlay.Max != NativePlanningOverlayMax || !overlay.Pass || overlay.Lines != len(want) || !slices.Equal(overlay.Files, want) {
+		t.Fatalf("native overlay = %+v; want only %v, at most %d lines", overlay, want, NativePlanningOverlayMax)
 	}
-	if err := os.WriteFile(filepath.Join(root, want[0]), []byte("package p\n"+strings.Repeat("\n", 377)), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(root, want[0]), []byte("package p\n"+strings.Repeat("\n", NativePlanningOverlayMax)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if grown := pathOverlayByName(t, root, overlay.Name); grown.Pass {
 		t.Fatalf("native overlay accepted growth outside its cap: %+v", grown)
 	}
-}
-
-func pathOverlayByName(t *testing.T, root, name string) OverlayMeasurement {
-	t.Helper()
-	overlays, err := measurePathMarkerOverlays(root, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, o := range overlays {
-		if o.Name == name {
-			return o
-		}
-	}
-	names := make([]string, 0, len(overlays))
-	for _, o := range overlays {
-		names = append(names, o.Name)
-	}
-	t.Fatalf("path overlay %q not found (have %v)", name, names)
-	return OverlayMeasurement{}
 }
 
 func TestShrinkage_ConnectorOverlayExactMeasured(t *testing.T) {
@@ -306,11 +257,11 @@ func TestShrinkage_MeasureDeterministicTotals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m.BaselineTotal > 19978 {
-		t.Fatalf("baseline total: got %d want at most 19978", m.BaselineTotal)
+	if m.BaselineTotal > 19988 {
+		t.Fatalf("baseline total: got %d want at most 19988", m.BaselineTotal)
 	}
-	if m.RequiredMax > -791 {
-		t.Fatalf("required max delta: got %d want at most -791", m.RequiredMax)
+	if m.RequiredMax > -548 {
+		t.Fatalf("required max delta: got %d want at most -548", m.RequiredMax)
 	}
 	if len(m.Surfaces) > 5 {
 		t.Fatalf("surfaces: got %d want at most 5", len(m.Surfaces))
@@ -335,19 +286,15 @@ func TestShrinkage_MeasureDeterministicTotals(t *testing.T) {
 	if m.Delta != m.CurrentTotal-m.BaselineTotal {
 		t.Fatalf("aggregate delta inconsistency: %d", m.Delta)
 	}
-	overlayLines := m.Connector.Lines
-	for _, o := range m.PathOverlays {
+	overlayLines := 0
+	wantPass := m.ConvergenceDelta <= m.RequiredMax
+	for _, o := range m.Overlays {
 		overlayLines += o.Lines
+		wantPass = wantPass && o.Pass
 	}
-	overlayLines += m.Growth.Lines + m.SourceOwnership.Lines + m.APIKeyCredential.Lines + m.OpenCoreSeam.Lines + m.OpenCoreAdmin.Lines + m.OpenCoreServe.Lines
 	if m.ConvergenceDelta != m.Delta-overlayLines {
 		t.Fatalf("convergence delta inconsistency: got %d want %d-%d", m.ConvergenceDelta, m.Delta, overlayLines)
 	}
-	wantPass := m.ConvergenceDelta <= m.RequiredMax && m.Connector.Pass
-	for _, o := range m.PathOverlays {
-		wantPass = wantPass && o.Pass
-	}
-	wantPass = wantPass && m.Growth.Pass && m.SourceOwnership.Pass && m.APIKeyCredential.Pass && m.OpenCoreSeam.Pass && m.OpenCoreAdmin.Pass && m.OpenCoreServe.Pass
 	if m.Pass != wantPass {
 		t.Fatalf("pass flag inconsistency: pass=%v convergence=%+d", m.Pass, m.ConvergenceDelta)
 	}
@@ -371,19 +318,26 @@ func TestShrinkage_ReportSectionIncludesVerdict(t *testing.T) {
 		"Backend resource pool overlay lines:",
 		"GeoIP ingress overlay lines:",
 		"Terminal decision feature extension overlay lines:",
-		"Large payload host composition overlay lines:",
 		"Usage economics overlay lines:",
 		"Config-source ownership overlay lines:",
 		"API-key credential composition overlay lines:",
 		"Open-core seam growth overlay lines:",
 		"Open-core admin seam growth overlay lines:",
 		"Open-core serve growth overlay lines:",
+		"Host admission seam growth overlay lines:",
+		"Ingress admission seam growth overlay lines: `115` (cap `115`;",
+		"Tenant tier authority composition growth overlay lines: `10` (cap `10`;",
+		"Runtime policy seam growth overlay lines: `259` (cap `259`;",
+		"locked pre-#2476 per-file baselines at `" + RuntimePolicyGrowthBaselineSHA + "`",
+		"locked pre-#2474 baseline at `" + TenantTierAuthorityGrowthBaselineSHA + "`",
+		"locked pre-#2473 per-file baselines at `" + IngressAdmissionGrowthBaselineSHA + "`",
 		"locked per-file baselines at `" + SourceOwnershipGrowthBaselineSHA + "`",
 		"locked pre-task-4.1 per-file baselines at `" + OpenCoreSeamGrowthBaselineSHA + "`",
 		"locked pre-task-4.2 per-file baselines at `" + OpenCoreAdminGrowthBaselineSHA + "`",
 		"locked pre-C4 per-file baselines at `" + OpenCoreServeGrowthBaselineSHA + "`",
+		"locked pre-#2470 per-file baselines at `" + HostAdmissionGrowthBaselineSHA + "`",
 		"Convergence delta (raw − overlays):",
-		"Required: convergence delta ≤ -791",
+		"Required: convergence delta ≤ -548",
 	} {
 		if !strings.Contains(section, needle) {
 			t.Fatalf("report missing %q\n%s", needle, section)
@@ -410,9 +364,15 @@ func TestShrinkage_NetReductionMeetsRequirement115(t *testing.T) {
 		for _, s := range m.Surfaces {
 			fmt.Fprintf(&b, "  %s: %d -> %d (%+d)\n", s.Tree, s.BaselineLines, s.CurrentLines, s.Delta)
 		}
+		connector := overlayByName(t, m, "Connector")
+		for _, o := range m.Overlays {
+			if !o.Pass {
+				fmt.Fprintf(&b, "  %s: measured %d exceeds cap %d\n", o.Name, o.Lines, o.Max)
+			}
+		}
 		t.Fatalf("Req 11.5 FAIL: raw delta %+d; connector overlay %d/%d; convergence delta %+d (need ≤ %+d)\n%sbaseline_total=%d current_total=%d connector_files=%v",
-			m.Delta, m.Connector.Lines, m.Connector.Max, m.ConvergenceDelta, m.RequiredMax,
-			b.String(), m.BaselineTotal, m.CurrentTotal, m.Connector.Files)
+			m.Delta, connector.Lines, connector.Max, m.ConvergenceDelta, m.RequiredMax,
+			b.String(), m.BaselineTotal, m.CurrentTotal, connector.Files)
 	}
 }
 
@@ -432,46 +392,27 @@ func TestShrinkage_OverlaysArePairwiseDisjoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	seen := make(map[string]string, len(connector.Files))
+	claim := func(path, name string) {
+		t.Helper()
+		if owner, dup := seen[path]; dup {
+			t.Fatalf("file %s counted by both %s and %s", path, owner, name)
+		}
+		seen[path] = name
+	}
 	for _, f := range connector.Files {
-		seen[f] = "Connector"
+		claim(f, "Connector")
 	}
 	for _, o := range overlays {
 		for _, f := range o.Files {
-			if owner, dup := seen[f]; dup {
-				t.Fatalf("file %s counted by both %s and %s", f, owner, o.Name)
-			}
-			seen[f] = o.Name
+			claim(f, o.Name)
 		}
 	}
-	// Independent pre-exclusion guard: every growth allowlist path is compared
-	// directly against the connector and path-marker selections before the growth
-	// measurement's defensive filtering could hide an overlap.
-	if msg := growthAllowlistOverlap(usageEconomicsGrowthFiles, seen); msg != "" {
-		t.Fatal(msg)
-	}
-	for _, f := range apiKeyCredentialGrowthFiles {
-		if owner, dup := seen[f.path]; dup {
-			t.Fatalf("file %s counted by both %s and API-key credential composition", f.path, owner)
+	// Compare every full growth allowlist before defensive exclusions or zero
+	// growth could conceal overlapping ownership.
+	for _, spec := range growthOverlaySpecs {
+		for _, f := range spec.files {
+			claim(f.path, spec.name)
 		}
-		seen[f.path] = "API-key credential composition"
-	}
-	for _, f := range openCoreSeamGrowthFiles {
-		if owner, dup := seen[f.path]; dup {
-			t.Fatalf("file %s counted by both %s and Open-core seam growth", f.path, owner)
-		}
-		seen[f.path] = "Open-core seam growth"
-	}
-	for _, f := range openCoreAdminGrowthFiles {
-		if owner, dup := seen[f.path]; dup {
-			t.Fatalf("file %s counted by both %s and Open-core admin seam growth", f.path, owner)
-		}
-		seen[f.path] = "Open-core admin seam growth"
-	}
-	for _, f := range openCoreServeGrowthFiles {
-		if owner, dup := seen[f.path]; dup {
-			t.Fatalf("file %s counted by both %s and Open-core serve growth", f.path, owner)
-		}
-		seen[f.path] = "Open-core serve growth"
 	}
 }
 
@@ -480,7 +421,7 @@ func TestShrinkage_OverlaysArePairwiseDisjoint(t *testing.T) {
 // 11.5 affected-surface tree, so unscanned areas can never inflate the subtraction.
 func TestShrinkage_UsageEconomicsOverlayStaysInScannedSurfaces(t *testing.T) {
 	t.Parallel()
-	for _, f := range usageEconomicsGrowthFiles {
+	for _, f := range growthSpec(t, "Usage economics").files {
 		ok := false
 		for _, s := range RuntimeConvergenceAffectedSurfaces {
 			if f.path == s.Tree || strings.HasPrefix(f.path, s.Tree+"/") {

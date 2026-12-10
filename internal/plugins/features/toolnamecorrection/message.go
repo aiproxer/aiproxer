@@ -2,12 +2,12 @@ package toolnamecorrection
 
 import (
 	"bytes"
-	"encoding/json"
 	"strconv"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/toolcall"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // The fixed sentence of the hidden correction message: the sanitized invalid
@@ -80,7 +80,7 @@ func buildMessage(name string, catalog []aipapi.ToolDef) string {
 // renders as "".
 func encodeCatalogName(name string) string {
 	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
+	enc := jsoncodec.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
 	if err := enc.Encode(name); err != nil {
 		return `""`

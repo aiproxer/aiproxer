@@ -2,13 +2,14 @@ package codex
 
 import (
 	"context"
-	"encoding/json"
 	"log/slog"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -58,7 +59,7 @@ func logPayloadShape(ctx context.Context, call *aipapi.Call, payload Payload) {
 	if !debugTurnsEnabled() || call == nil {
 		return
 	}
-	raw, _ := json.Marshal(payload)
+	raw, _ := jsoncodec.Marshal(payload)
 	summary := summarizePayload(payload)
 	slog.DebugContext(
 		ctx, "codex.debug.payload",

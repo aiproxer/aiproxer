@@ -2,10 +2,10 @@ package refsubmit
 
 import (
 	"context"
-	"encoding/json"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	sdk "github.com/aiproxer/aiproxer/pkg/aipsdk/hooks"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // ID is the feature plugin id for YAML registration.
@@ -33,6 +33,8 @@ func NewSubmitHook(cfg Config) sdk.SubmitHook {
 	return hook{order: o, marker: m}
 }
 
+func (hook) AcceptsContentBlobs() bool { return true }
+
 func (hook) ID() string                   { return ID }
 func (h hook) Order() int                 { return h.order }
 func (hook) FailureMode() sdk.FailureMode { return sdk.FailOpen }
@@ -42,9 +44,9 @@ func (h hook) Handle(_ context.Context, call *aipapi.Call, _ *sdk.SubmitMeta) (s
 		return sdk.SubmitDecision{}, nil
 	}
 	if call.Extensions == nil {
-		call.Extensions = map[string]json.RawMessage{}
+		call.Extensions = map[string]jsoncodec.RawMessage{}
 	}
-	raw, err := json.Marshal(h.marker)
+	raw, err := jsoncodec.Marshal(h.marker)
 	if err != nil {
 		return sdk.SubmitDecision{}, err
 	}

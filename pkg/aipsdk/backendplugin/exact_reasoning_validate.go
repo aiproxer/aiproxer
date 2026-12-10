@@ -1,8 +1,9 @@
 package backendplugin
 
 import (
-	"encoding/json"
 	"fmt"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // validateExactReasoningRawFields mirrors the canonical OpenResponses shape:
@@ -22,8 +23,8 @@ func validateExactReasoningRawFields(summary, content, encrypted RawJSON, field 
 			if err := item.raw.Validate(DefaultMaxRawJSONBytes); err != nil {
 				return err
 			}
-			var array []json.RawMessage
-			if err := json.Unmarshal(item.raw.Bytes(), &array); err != nil {
+			var array []jsoncodec.RawMessage
+			if err := jsoncodec.Unmarshal(item.raw.Bytes(), &array); err != nil {
 				return fmt.Errorf("%w: %s.%s must be a JSON array", ErrInvalidInvocation, field, item.name)
 			}
 		}

@@ -1,10 +1,10 @@
 package geminigenerate
 
 import (
-	"encoding/json"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 	"google.golang.org/genai"
 )
 
@@ -13,7 +13,7 @@ func toolCallPart(p aipapi.Part, toolNames map[string]string) (*genai.Part, erro
 		return nil, &aipapi.RejectError{Reason: "gemini: assistant function call requires a tool name"}
 	}
 	var args map[string]any
-	if err := json.Unmarshal(p.Content, &args); err != nil || args == nil {
+	if err := jsoncodec.Unmarshal(p.Content, &args); err != nil || args == nil {
 		return nil, &aipapi.RejectError{Reason: "gemini: function call arguments must be a JSON object"}
 	}
 	if p.ToolCallID != "" {
@@ -47,13 +47,13 @@ func toolResponsePart(p aipapi.Part, toolNames map[string]string) (*genai.Part, 
 func toolResponseObject(p aipapi.Part) (map[string]any, error) {
 	var value any = p.Text
 	if len(p.Content) > 0 {
-		if err := json.Unmarshal(p.Content, &value); err != nil {
+		if err := jsoncodec.Unmarshal(p.Content, &value); err != nil {
 			return nil, &aipapi.RejectError{Reason: "gemini: invalid tool result JSON"}
 		}
 	}
 	if text, ok := value.(string); ok && strings.HasPrefix(strings.TrimSpace(text), "{") {
 		var object map[string]any
-		if json.Unmarshal([]byte(text), &object) == nil {
+		if jsoncodec.Unmarshal([]byte(text), &object) == nil {
 			value = object
 		}
 	}

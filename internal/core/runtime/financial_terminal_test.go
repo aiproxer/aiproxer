@@ -199,7 +199,7 @@ func bf701Seal(t *testing.T) {
 	// An invalid sealed record is a real terminal failure and must never be
 	// silently acknowledged as a successful closure. The pre-send obligation
 	// and the request-level claim stay retryable.
-	stream.terminal.billingWorkload = func(context.Context, string) usageevidence.WorkloadIdentity {
+	stream.terminal.billingWorkload = func(context.Context) usageevidence.WorkloadIdentity {
 		return usageevidence.WorkloadIdentity{Class: usageevidence.WorkloadClass("not-a-valid-class")}
 	}
 	err := stream.terminal.handoffBillingTurn(context.Background(), facts, sdkterminal.CommandNormalFinish)
@@ -216,7 +216,7 @@ func bf701Seal(t *testing.T) {
 		t.Fatal("invalid seal must not mark the call closure successful")
 	}
 
-	stream.terminal.billingWorkload = func(context.Context, string) usageevidence.WorkloadIdentity {
+	stream.terminal.billingWorkload = func(context.Context) usageevidence.WorkloadIdentity {
 		return usageevidence.WorkloadIdentity{}
 	}
 	if err := stream.terminal.handoffBillingTurn(context.Background(), facts, sdkterminal.CommandNormalFinish); err != nil {

@@ -114,10 +114,6 @@ func TestDetect_ToolResultFenceIsRead(t *testing.T) {
 	t.Parallel()
 	detector := mustDetector(t, DefaultLimits())
 	fenced := "```\n" + failureText + "\n```\n"
-	messageAuthority := messageCall(toolCallMessage("c1", "edit"), toolMessage("c1", "edit", fenced))
-	if got := detector.Detect(messageAuthority); got.PatternID != SignatureOpenCodeApplyPatchVerify {
-		t.Fatalf("message authority pattern ID = %q, want %q", got.PatternID, SignatureOpenCodeApplyPatchVerify)
-	}
 	itemAuthority := aipapi.Call{Items: []aipapi.Item{
 		{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{CallID: "c1", Name: "edit"}},
 		itemToolResult("c1", "edit", fenced),

@@ -3,7 +3,6 @@ package codex
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -11,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/connectors/codex/internal/reasoning"
 	"github.com/aiproxer/aiproxer/connectors/codex/internal/responseitem"
@@ -53,7 +54,7 @@ func (m *codexEventMapper) handleData(data string) error {
 	var base struct {
 		Type string `json:"type"`
 	}
-	if err := json.Unmarshal([]byte(data), &base); err != nil {
+	if err := jsoncodec.Unmarshal([]byte(data), &base); err != nil {
 		return fmt.Errorf("%s: malformed stream event: %w", ID, err)
 	}
 	switch base.Type {
@@ -89,7 +90,7 @@ func (m *codexEventMapper) handleOutputTextDelta(data string) error {
 	var ev struct {
 		Delta string `json:"delta"`
 	}
-	if err := json.Unmarshal([]byte(data), &ev); err != nil {
+	if err := jsoncodec.Unmarshal([]byte(data), &ev); err != nil {
 		return fmt.Errorf("%s: malformed stream event: %w", ID, err)
 	}
 	if looksLikeToolProtocolText(ev.Delta) {
@@ -102,7 +103,7 @@ func (m *codexEventMapper) handleReasoningDelta(data string, stripEmptyHTMLComme
 	var ev struct {
 		Delta string `json:"delta"`
 	}
-	if err := json.Unmarshal([]byte(data), &ev); err != nil {
+	if err := jsoncodec.Unmarshal([]byte(data), &ev); err != nil {
 		return fmt.Errorf("%s: malformed stream event: %w", ID, err)
 	}
 	if stripEmptyHTMLComments {
@@ -140,7 +141,7 @@ func (m *codexEventMapper) handleResponseCreated(data string) error {
 			ID string `json:"id"`
 		} `json:"response"`
 	}
-	if err := json.Unmarshal([]byte(data), &ev); err != nil {
+	if err := jsoncodec.Unmarshal([]byte(data), &ev); err != nil {
 		return fmt.Errorf("%s: malformed stream event: %w", ID, err)
 	}
 	m.reasoningSummarySanitizer.Reset()
@@ -152,7 +153,7 @@ func (m *codexEventMapper) handleResponseCompleted(data string) error {
 	var ev struct {
 		Response completedResponse `json:"response"`
 	}
-	if err := json.Unmarshal([]byte(data), &ev); err != nil {
+	if err := jsoncodec.Unmarshal([]byte(data), &ev); err != nil {
 		return fmt.Errorf("%s: malformed stream event: %w", ID, err)
 	}
 	if err := m.mapper.BeginCompleted(); err != nil {
@@ -190,9 +191,9 @@ func (m *codexEventMapper) handleResponseCompleted(data string) error {
 }
 
 type completedResponse struct {
-	ID     string            `json:"id"`
-	Output []json.RawMessage `json:"output"`
-	Usage  *completedUsage   `json:"usage"`
+	ID     string                 `json:"id"`
+	Output []jsoncodec.RawMessage `json:"output"`
+	Usage  *completedUsage        `json:"usage"`
 }
 
 type completedUsage struct {
@@ -210,7 +211,7 @@ func (r completedResponse) outputText() string {
 				Text string `json:"text"`
 			} `json:"content"`
 		}
-		if json.Unmarshal(raw, &item) != nil {
+		if jsoncodec.Unmarshal(raw, &item) != nil {
 			continue
 		}
 		for _, c := range item.Content {
@@ -268,15 +269,15 @@ func completedUsageValue(value *int64) int {
 
 func (m *codexEventMapper) handleOutputItemDone(data string) error {
 	var ev struct {
-		Item json.RawMessage `json:"item"`
+		Item jsoncodec.RawMessage `json:"item"`
 	}
-	if err := json.Unmarshal([]byte(data), &ev); err != nil {
+	if err := jsoncodec.Unmarshal([]byte(data), &ev); err != nil {
 		return fmt.Errorf("%s: malformed stream event: %w", ID, err)
 	}
 	return m.handleCompletedOutputItem(ev.Item)
 }
 
-func (m *codexEventMapper) handleCompletedOutputItem(raw json.RawMessage) error {
+func (m *codexEventMapper) handleCompletedOutputItem(raw jsoncodec.RawMessage) error {
 	var item struct {
 		Type      string `json:"type"`
 		ID        string `json:"id"`
@@ -284,7 +285,7 @@ func (m *codexEventMapper) handleCompletedOutputItem(raw json.RawMessage) error 
 		Name      string `json:"name"`
 		Arguments string `json:"arguments"`
 	}
-	if err := json.Unmarshal(raw, &item); err != nil {
+	if err := jsoncodec.Unmarshal(raw, &item); err != nil {
 		return fmt.Errorf("%s: malformed output item: %w", ID, err)
 	}
 	key := item.Type + "\x00" + item.ID
@@ -314,7 +315,7 @@ func (m *codexEventMapper) handleCompletedOutputItem(raw json.RawMessage) error 
 		if previous, seen := m.outputItemPayloads[key]; seen && previous == payload {
 			return nil
 		}
-		retained := opaqueResponseItem{raw: append(json.RawMessage(nil), opaque...)}
+		retained := opaqueResponseItem{raw: append(jsoncodec.RawMessage(nil), opaque...)}
 		if index, seen := m.outputItemIndexes[key]; seen {
 			m.outputItems[index] = retained
 		} else {
@@ -331,7 +332,7 @@ func (m *codexEventMapper) handleCompletedOutputItem(raw json.RawMessage) error 
 		if previous, seen := m.outputItemPayloads[key]; seen && previous == payload {
 			return nil
 		}
-		retained := opaqueResponseItem{raw: append(json.RawMessage(nil), raw...)}
+		retained := opaqueResponseItem{raw: append(jsoncodec.RawMessage(nil), raw...)}
 		if index, seen := m.outputItemIndexes[key]; seen {
 			m.outputItems[index] = retained
 		} else {
@@ -379,7 +380,7 @@ func (m *codexEventMapper) handleStreamError(data string) error {
 			Message string `json:"message"`
 		} `json:"error"`
 	}
-	if err := json.Unmarshal([]byte(data), &ev); err != nil {
+	if err := jsoncodec.Unmarshal([]byte(data), &ev); err != nil {
 		return fmt.Errorf("%s: malformed stream event: %w", ID, err)
 	}
 	msg := ""
@@ -408,7 +409,7 @@ func (m *codexEventMapper) handleOutputItemAdded(data string) error {
 			Name   string `json:"name"`
 		} `json:"item"`
 	}
-	if err := json.Unmarshal([]byte(data), &ev); err != nil {
+	if err := jsoncodec.Unmarshal([]byte(data), &ev); err != nil {
 		return fmt.Errorf("%s: malformed stream event: %w", ID, err)
 	}
 	if ev.Item.Type != "function_call" {
@@ -425,7 +426,7 @@ func (m *codexEventMapper) handleFunctionCallArgumentsDelta(data string) error {
 		CallID string `json:"call_id"`
 		Delta  string `json:"delta"`
 	}
-	if err := json.Unmarshal([]byte(data), &ev); err != nil {
+	if err := jsoncodec.Unmarshal([]byte(data), &ev); err != nil {
 		return fmt.Errorf("%s: malformed stream event: %w", ID, err)
 	}
 	if codexToolDeltaDebugEnabled() {
@@ -441,7 +442,7 @@ func (m *codexEventMapper) handleFunctionCallArgumentsDone(data string) error {
 		Name      string `json:"name"`
 		Arguments string `json:"arguments"`
 	}
-	if err := json.Unmarshal([]byte(data), &ev); err != nil {
+	if err := jsoncodec.Unmarshal([]byte(data), &ev); err != nil {
 		return fmt.Errorf("%s: malformed stream event: %w", ID, err)
 	}
 	if codexToolDebugEnabled() {

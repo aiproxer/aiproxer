@@ -370,6 +370,10 @@ func TestPhase2_LeaseDecisionValidate_RejectsOwnershipTimingContradictions(t *te
 			},
 		},
 		{
+			name: "deny_with_lease_set_id",
+			d:    authority.LeaseDecision{Kind: authority.LeaseDeny, SetID: "set-1"},
+		},
+		{
 			name: "occupancy_rule_mismatch",
 			d: authority.LeaseDecision{
 				Kind: authority.LeaseAllow, LeaseID: "L1", Generation: 1, ExpiresAt: now.Add(time.Minute),
