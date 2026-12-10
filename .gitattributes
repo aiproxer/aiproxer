@@ -23,5 +23,8 @@ testdata/**/*.sse text eol=lf
 **/testdata/**/*.yml text eol=lf
 **/testdata/**/*.txt text eol=lf
 **/testdata/**/*.sse text eol=lf
+# OpenResponses vendored artifacts are pinned by SHA-256 digest; the
+# extensionless LICENSE and the .mdx/.ts sources must stay LF on checkout.
+/internal/plugins/protocols/openresponses/testdata/** text eol=lf
 # This baseline blob intentionally stores mixed CRLF; its consumers parse JSON.
 /internal/testkit/conformance/testdata/baseline_cartesian_inventory.json -text

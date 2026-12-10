@@ -5,6 +5,8 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -16,6 +18,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/infra/backendplugins/catalog"
 	"github.com/aiproxer/aiproxer/internal/infra/backendplugins/discovery"
 	"github.com/aiproxer/aiproxer/internal/infra/backendplugins/processhost"
+	"github.com/aiproxer/aiproxer/internal/infra/backendplugins/trust"
 	"github.com/aiproxer/aiproxer/internal/infra/runtimebundle"
 	"github.com/aiproxer/aiproxer/internal/pluginreg"
 	"github.com/aiproxer/aiproxer/internal/standardplugins"
@@ -272,10 +275,102 @@ func resolveCoexistenceCatalog(t *testing.T, root string) (runtimebundle.PluginC
 		},
 	}
 	res, err := runtimebundle.ResolvePluginCatalog(cfg, reg, t.TempDir())
+	closeStagedArtifactsAtCleanup(t, res)
 	if err != nil {
 		t.Fatalf("resolve plugin catalog: %v", err)
 	}
 	return res, reg
+}
+
+// closeStagedArtifactsAtCleanup closes every verified artifact a catalog
+// resolution holds when the test ends. It registers after the staging
+// TempDir cleanup and before callers register host and backend cleanups,
+// so LIFO cleanup order is: backends, process host (reaps connectors and
+// releases their launch handles), these artifacts, then TempDir removal.
+// A Windows protected-staging handle has no delete share and blocks that
+// removal until it is closed. Artifacts live for the whole test, not one
+// backend build, so a restarted connector can launch from them again.
+func closeStagedArtifactsAtCleanup(t *testing.T, res runtimebundle.PluginCatalogResolution) {
+	t.Helper()
+	seen := make(map[*trust.VerifiedArtifact]struct{})
+	var artifacts []*trust.VerifiedArtifact
+	collect := func(artifact *trust.VerifiedArtifact) {
+		if artifact == nil {
+			return
+		}
+		if _, dup := seen[artifact]; dup {
+			return
+		}
+		seen[artifact] = struct{}{}
+		artifacts = append(artifacts, artifact)
+	}
+	for _, tr := range res.TrustBySafe {
+		collect(tr.Artifact)
+	}
+	for _, exp := range res.Installable {
+		collect(exp.Artifact)
+	}
+	if len(artifacts) == 0 {
+		return
+	}
+	t.Cleanup(func() {
+		for _, artifact := range artifacts {
+			if err := artifact.Close(); err != nil {
+				t.Errorf("close verified artifact %q: %v", artifact.DigestHex, err)
+			}
+		}
+	})
+}
+
+// TestResolveCoexistenceCatalog_ReleasesVerifiedArtifactsAtTestCleanup proves
+// the catalog helper releases every verified artifact handle when the test
+// ends. On Windows the protected-staging handle is opened without a delete
+// share, so the staging TempDir cannot be removed until the handle is closed;
+// a leaked handle fails TempDir cleanup even when no connector was launched.
+func TestResolveCoexistenceCatalog_ReleasesVerifiedArtifactsAtTestCleanup(t *testing.T) {
+	t.Parallel()
+	var artifacts []*trust.VerifiedArtifact
+	t.Run("discover", func(t *testing.T) {
+		root := bpkit.StageOpenAIChatGPTPlan(t)
+		res, _ := resolveCoexistenceCatalog(t, root)
+		if res.CatalogErr != nil {
+			t.Fatalf("catalog error: %v", res.CatalogErr)
+		}
+		seen := make(map[*trust.VerifiedArtifact]struct{})
+		for _, exp := range res.Installable {
+			if exp.Artifact == nil {
+				t.Fatal("installable export carries no verified artifact")
+			}
+			if _, dup := seen[exp.Artifact]; dup {
+				continue
+			}
+			seen[exp.Artifact] = struct{}{}
+			artifacts = append(artifacts, exp.Artifact)
+		}
+		if len(artifacts) == 0 {
+			t.Fatal("resolution holds no verified artifacts")
+		}
+		for i, artifact := range artifacts {
+			if artifact.OpenFile() == nil {
+				t.Fatalf("verified artifact %d handle is not held during the test", i)
+			}
+		}
+	})
+	if len(artifacts) == 0 {
+		t.Fatal("the discover subtest captured no verified artifacts")
+	}
+	for i, artifact := range artifacts {
+		if artifact.OpenFile() != nil {
+			t.Fatalf("verified artifact %d handle still open after subtest cleanup; Windows staging removal would fail", i)
+		}
+		if artifact.StagedPath == "" {
+			continue
+		}
+		stagingDir := filepath.Dir(artifact.StagedPath)
+		if _, err := os.Stat(stagingDir); !os.IsNotExist(err) {
+			t.Fatalf("protected staging dir %q still present after subtest cleanup: %v", stagingDir, err)
+		}
+	}
 }
 
 // installableExport returns the installable export of one kind.

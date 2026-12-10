@@ -30,6 +30,7 @@ func StageOpenRouter(tb testing.TB) (pluginRoot string) {
     "credential_mode":"static",
     "access_scope":"any",
     "process_sharing":"per_instance",
+    "execution_class":"inference",
     "credential_contract":{"version":2,"class":"api_key","source":"host_env","env_root":"OPENROUTER_API_KEY","slot":"api_key","selection":"quota_pre_output","quota_domain":"openrouter"}
   }]
 }`, rel, digest, runtime.GOOS, runtime.GOARCH)

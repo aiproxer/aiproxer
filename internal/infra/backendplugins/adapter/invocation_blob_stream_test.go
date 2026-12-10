@@ -23,8 +23,8 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 )
 
+//nolint:paralleltest // TotalAlloc measures the whole process, including parallel sibling tests.
 func TestInvocationForExecute_StreamedBlobHostHeapIsBounded(t *testing.T) {
-	t.Parallel()
 	payload := strings.Repeat("s", 6<<20)
 	blob, withdraw := blobfixture.New(t, payload)
 	defer withdraw()

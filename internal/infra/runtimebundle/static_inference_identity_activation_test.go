@@ -279,20 +279,6 @@ func TestStaticInferenceInstall_MissingSecretsReleaseCandidateResources(t *testi
 	t.Setenv("TMP", isolated)
 	t.Setenv("TEMP", isolated)
 	root := StageOpenRouterForTest(t)
-	manifestPath := filepath.Join(root, "plugin.backendplugin.json")
-	body, err := os.ReadFile(manifestPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The staged openrouter fixture omits execution_class; the inference
-	// lane requires the explicit inference declaration, so the failure under
-	// test stays the missing-secret capture, not posture admission.
-	body = []byte(strings.Replace(string(body),
-		`"quota_domain":"openrouter"}`+"\n  }]",
-		`"quota_domain":"openrouter"}`+"\n  , \"execution_class\":\"inference\"\n  }]", 1))
-	if err := os.WriteFile(manifestPath, body, 0o600); err != nil {
-		t.Fatal(err)
-	}
 	cfg := &config.Config{Access: config.AccessConfig{Mode: "single_user"}, Plugins: config.PluginsConfig{
 		Backends:         []config.PluginConfig{{ID: "or", Kind: "openrouter", Enabled: true}},
 		BackendDiscovery: config.BackendDiscoveryConfig{Enabled: true, Paths: []string{root}, Instances: map[string]config.BackendInstanceProvisioning{"or": {Kind: "openrouter"}}},

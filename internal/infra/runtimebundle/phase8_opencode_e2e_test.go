@@ -215,6 +215,11 @@ plugins:
     paths:
       - %q
     development_mode: true
+    instances:
+      ocgo:
+        kind: opencode-go
+      oczen:
+        kind: opencode-zen
   frontends:
     - id: openai-responses
       enabled: true

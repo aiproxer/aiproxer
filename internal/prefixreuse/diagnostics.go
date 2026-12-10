@@ -2,7 +2,6 @@ package prefixreuse
 
 import (
 	"context"
-	"time"
 )
 
 // Decision is a closed, content-free vocabulary. Decode decisions account for
@@ -67,8 +66,12 @@ func (s *Store) probeScope(ctx context.Context, in ProbeInput, probe ScopeProbe)
 	if s.cfg.ObserveProbe == nil {
 		return probe(ctx, in)
 	}
-	start := time.Now()
+	start := s.cfg.Now()
 	proof, ok := probe(ctx, in)
-	s.cfg.ObserveProbe(time.Since(start))
+	duration := s.cfg.Now().Sub(start)
+	if duration < 0 {
+		duration = 0
+	}
+	s.cfg.ObserveProbe(duration)
 	return proof, ok
 }

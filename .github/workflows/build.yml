@@ -18,7 +18,11 @@ jobs:
   test:
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os == 'macos-latest' && 'macos-15-intel' || matrix.os }}
-    timeout-minutes: 45
+    # macos-15-intel measured (2026-12-10): ~1m setup + 12.7m build +
+    # 12.3m vet, tests still running at the 45m cap (326 of 424 packages
+    # reported, ~53m total extrapolated) — hence 90m for macOS only;
+    # ubuntu/windows keep 45m (Windows measured ~15m in total).
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 90 || 45 }}
     strategy:
       fail-fast: false
       matrix:

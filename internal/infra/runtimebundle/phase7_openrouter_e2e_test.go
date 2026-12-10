@@ -152,6 +152,9 @@ plugins:
     paths:
       - %q
     development_mode: true
+    instances:
+      or1:
+        kind: openrouter
   frontends:
     - id: openai-responses
       enabled: true

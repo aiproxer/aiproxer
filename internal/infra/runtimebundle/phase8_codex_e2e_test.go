@@ -195,6 +195,9 @@ plugins:
     paths:
       - %q
     development_mode: true
+    instances:
+      codex-http:
+        kind: openai-codex
   frontends:
     - id: openai-responses
       enabled: true

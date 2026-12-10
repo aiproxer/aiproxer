@@ -9,8 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -97,12 +95,6 @@ plugins:
 
 func TestCanonicalSpillHost_ExecutableCodexConnector(t *testing.T) {
 	pluginRoot := runtimebundle.StageCodexForTest(t)
-	manifestPath := filepath.Join(pluginRoot, "plugin.backendplugin.json")
-	manifest, err := os.ReadFile(manifestPath)
-	require.NoError(t, err)
-	declared := strings.Replace(string(manifest), `"kind":"openai-codex",`, `"kind":"openai-codex","execution_class":"inference",`, 1)
-	require.NotEqual(t, string(manifest), declared)
-	require.NoError(t, os.WriteFile(manifestPath, []byte(declared), 0o600))
 	dir := canonicalSpillTestDir(t)
 	t.Setenv("OPENAI_CODEX_ACCESS_TOKEN", "codex-key")
 	emulator := refbackend.New(refbackend.Config{Token: "codex-key", OutputText: "connector-ok"})

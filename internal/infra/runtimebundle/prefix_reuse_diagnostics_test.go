@@ -3,7 +3,9 @@ package runtimebundle_test
 import (
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 )
@@ -46,11 +48,15 @@ func prefixDecisions(t *testing.T, reg *prometheus.Registry) map[string]float64 
 }
 
 func TestPrefixReuseHTTP_DiagnosticsReflectRealDecodeDecisions(t *testing.T) {
+	var clockTicks atomic.Int64
 	f := newPrefixHTTPFixture(t, prefixHTTPPolicy, func(f *prefixHTTPFixture) {
 		f.cfg.Server.PrefixReuse.MaxEntries = 1
 		f.cfg.Server.PrefixReuse.MemoryBudgetBytes = 4096
 		f.cfg.Observability.Metrics.Enabled = true
 		f.cfg.Observability.Metrics.Path = "/metrics"
+		f.opts.Testing.Clock = func() time.Time {
+			return time.Now().Add(time.Duration(clockTicks.Add(1)) * time.Microsecond)
+		}
 	})
 	one := f.post(t, prefixHTTPSeed, nil)
 	if one.Code != 200 {
