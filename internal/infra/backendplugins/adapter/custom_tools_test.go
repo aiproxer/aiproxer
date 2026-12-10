@@ -1,7 +1,6 @@
 package adapter_test
 
 import (
-	"encoding/json"
 	"testing"
 
 	"github.com/aiproxer/aiproxer/internal/core/routing"
@@ -20,7 +19,7 @@ func TestInvocationFromCallRejectsCustomToolsWithoutABICarrier(t *testing.T) {
 		{"declaration", aipapi.Call{Tools: []aipapi.ToolDef{{Name: "echo", Custom: &aipapi.CustomToolFormat{}}}}},
 		{"history", aipapi.Call{Items: []aipapi.Item{{
 			Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{
-				CallID: "call_1", Name: "echo", CustomTool: true, Arguments: json.RawMessage(`"hello"`),
+				CallID: "call_1", Name: "echo", CustomTool: true, Arguments: string(`"hello"`),
 			},
 		}}}},
 	} {

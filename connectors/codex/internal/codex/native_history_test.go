@@ -1,7 +1,10 @@
 package codex
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -115,7 +118,7 @@ func TestNativeHistoryBuilder_DefensivelyCopiesStructuredAndRichInput(t *testing
 			{Kind: aipapi.ContentPartText, Text: "original text"},
 			{Kind: aipapi.ContentPartImageRef, ImageRef: "image-original"},
 		}},
-		{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{CallID: "call-1", Name: "lookup", Arguments: argument}},
+		{Kind: aipapi.ItemKindToolCall, ToolCall: toolCallItem("call-1", "lookup", argument)},
 		{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{CallID: "call-1", Output: "original output"}},
 	}}
 	history, err := buildNativeHistory(call)
@@ -195,14 +198,14 @@ func TestNativeHistoryBuilder_RejectsUnsafeAndUnsupportedHistory(t *testing.T) {
 		},
 		{
 			name: "missing call id",
-			call: &aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindToolCall, Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{Name: "lookup", Arguments: json.RawMessage(`{}`)}}}},
+			call: &aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindToolCall, Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{Name: "lookup", Arguments: string(`{}`)}}}},
 			cat:  "missing_call_id",
 		},
 		{
 			name: "duplicate call id",
 			call: &aipapi.Call{Items: []aipapi.Item{
-				{Kind: aipapi.ItemKindToolCall, Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "same", Name: "one", Arguments: json.RawMessage(`{}`)}},
-				{Kind: aipapi.ItemKindToolCall, Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "same", Name: "two", Arguments: json.RawMessage(`{}`)}},
+				{Kind: aipapi.ItemKindToolCall, Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "same", Name: "one", Arguments: string(`{}`)}},
+				{Kind: aipapi.ItemKindToolCall, Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "same", Name: "two", Arguments: string(`{}`)}},
 			}},
 			cat: "duplicate_call_id",
 		},
@@ -491,4 +494,114 @@ func equalInts(a, b []int) bool {
 		}
 	}
 	return true
+}
+
+func TestNativeHistory_ReusesOnlyByteIdenticalItems(t *testing.T) {
+	original := []inputItem{
+		textMessageItem{Type: "message", Role: "user", Content: "original"},
+		opaqueResponseItem{raw: []byte(`{"type":"reasoning","encrypted_content":"a"}`)},
+		textMessageItem{Type: "message", Role: "assistant", Content: "answer"},
+	}
+	count := 0
+	hash := func(discriminator string, body []byte) string { count++; return hashNativeItem(discriminator, body) }
+	prior, _, err := fingerprintNativeItems(original, nil, hash)
+	if err != nil || count != 3 {
+		t.Fatalf("initial count=%d err=%v", count, err)
+	}
+	for _, tc := range []struct {
+		name  string
+		items []inputItem
+		want  int
+	}{
+		{"append", append(cloneInputItems(original), textMessageItem{Type: "message", Role: "user", Content: "new"}), 1},
+		{"edited", []inputItem{textMessageItem{Type: "message", Role: "user", Content: "changed"}, original[1], original[2]}, 1},
+		{"opaque-edit", []inputItem{original[0], opaqueResponseItem{raw: []byte(`{"type":"reasoning","encrypted_content":"b"}`)}, original[2]}, 1},
+		{"opaque-equivalent", []inputItem{original[0], opaqueResponseItem{raw: []byte(`{ "encrypted_content": "a", "type": "reasoning" }`)}, original[2]}, 0},
+		{"reorder", []inputItem{original[2], original[1], original[0]}, 2},
+		{"shrink", original[:1], 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			count = 0
+			current, _, err := fingerprintNativeItems(tc.items, prior, hash)
+			if err != nil || count != tc.want {
+				t.Fatalf("hash count=%d want=%d err=%v", count, tc.want, err)
+			}
+			for i, item := range tc.items {
+				want, err := fingerprintNativeItem(item)
+				if err != nil || current[i].fingerprint != want {
+					t.Fatalf("item %d fp=%s want=%s err=%v", i, current[i].fingerprint, want, err)
+				}
+			}
+		})
+	}
+}
+
+func nativeHistoryBenchmarkItems(size int, content string) []inputItem {
+	items := make([]inputItem, 200)
+	for i := range items {
+		items[i] = textMessageItem{Type: "message", Role: "user", Content: strings.Repeat(content, size/len(items))}
+	}
+	return items
+}
+
+func BenchmarkNativeHistoryFingerprintAppend(b *testing.B) {
+	for _, size := range []int{64 << 10, 1 << 20} {
+		b.Run(fmt.Sprint(size), func(b *testing.B) {
+			for _, mode := range []string{"cold", "append"} {
+				b.Run(mode, func(b *testing.B) {
+					items := nativeHistoryBenchmarkItems(size, "x")
+					store := newNativeCheckpointStore(0, 0, 0)
+					defer store.Close()
+					key := testCheckpointKey("benchmark")
+					history, err := buildNativeHistoryFromItems(items[:199])
+					if err != nil {
+						b.Fatal(err)
+					}
+					store.rememberHistory(key, history)
+					tails := []inputItem{
+						textMessageItem{Type: "message", Role: "user", Content: strings.Repeat("a", size/len(items))},
+						textMessageItem{Type: "message", Role: "user", Content: strings.Repeat("b", size/len(items))},
+					}
+					hashes := 0
+					hash := func(discriminator string, body []byte) string {
+						hashes++
+						return hashNativeItem(discriminator, body)
+					}
+					i := 0
+					b.ReportAllocs()
+					for b.Loop() {
+						items[199] = tails[i%2]
+						i++
+						if mode == "cold" {
+							store.Invalidate(key)
+						}
+						digests, total, err := fingerprintNativeItems(items, store.previousHistory(key), hash)
+						if err != nil {
+							b.Fatal(err)
+						}
+						store.rememberHistory(key, NativeHistory{itemDigests: digests, TotalBytes: int64(total)})
+					}
+					b.ReportMetric(float64(hashes)/float64(b.N), "hashes/op")
+				})
+			}
+		})
+	}
+}
+
+func fingerprintNativeItem(item inputItem) (string, error) {
+	body, err := nativeItemJSON(item)
+	if err != nil {
+		return "", err
+	}
+	if len(body) > aipapi.MaxPartJSONBytes+aipapi.MaxReasoningOpaqueBytes {
+		return "", fmt.Errorf("item too large")
+	}
+	h := sha256.New()
+	_, _ = h.Write([]byte("aip.codex.native-history.item.v1\x00" + itemDiscriminator(item) + "\x00"))
+	_, _ = h.Write(body)
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func toolCallItem(callID, name string, args []byte) *aipapi.ToolCallItem {
+	return &aipapi.ToolCallItem{CallID: callID, Name: name, Arguments: string(args)}
 }

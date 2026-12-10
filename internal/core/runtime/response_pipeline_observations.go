@@ -2,7 +2,6 @@ package runtime
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -21,6 +20,7 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/toolpolicy"
 	sdktraffic "github.com/aiproxer/aiproxer/pkg/aipsdk/traffic"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/usage"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // responseEventInput is intentionally a narrow per-event boundary. It carries
@@ -42,15 +42,14 @@ type responseEventInput struct {
 	// preflight. Only that observation is skipped; every other release effect —
 	// local customer observation, PTC traffic, the client accumulator, affinity,
 	// and compaction notification — still runs exactly once, here.
-	finalObserved       bool
-	finishBeforeRelease bool
-	finishAfterRemember bool
+	finalObserved bool
 }
 
 // recvEventPreparation is the response-side portion of a backend event. It
 // carries only values back to Recv; terminal and recovery decisions remain at
 // that explicit coordination boundary.
 type recvEventPreparation struct {
+	receipt        *toolReleaseFragment
 	event          aipapi.Event
 	partMeta       sdk.PartMeta
 	isTool         bool
@@ -222,6 +221,9 @@ func (p *responsePipeline) applyCompletionGates(ctx context.Context, gates []com
 	}
 	out, replaced, err := p.completionGatedEmit(ctx, gates, ev, responseGateInput{
 		meta: meta, services: services, stageLog: p.log, committed: committed, limits: completionBufferLimitsFor(p),
+		releasePreflight: func(event aipapi.Event, receipt *toolReleaseFragment) error {
+			return p.checkToolRelease(ctx, facts.responseEvidence(), attempt, event, receipt, true, committed)
+		},
 	})
 	if errors.Is(err, errGateContinueInner) {
 		result.finishPreflight = false
@@ -241,7 +243,7 @@ func (p *responsePipeline) applyCompletionGates(ctx context.Context, gates []com
 		}
 	}
 	if out.Kind == aipapi.EventResponseFinished {
-		result.recording = p.recordClientFacing(ctx, facts, attempt, out, committed)
+		result.event, result.recording = p.recordPublishableFinish(ctx, facts, attempt, out, committed)
 		if result.recording.mandatory() {
 			p.finishFinalStreamObservation(ctx, attempt, response.OutcomeFailed)
 			result.err = result.recording.err
@@ -264,6 +266,7 @@ func (p *responsePipeline) transformClientEvent(ctx context.Context, facts recvT
 	if out.err != nil || out.swallowed || p == nil || attempt == nil {
 		return out
 	}
+	p.toolRelease.current = prepared.receipt
 	if te, ok := aipapi.ToolEventFromEvent(ev); ok {
 		// Only a tool event reaches the tool policies and reactors that read the
 		// frozen request views, so only a tool event pays for the detached copy.
@@ -272,7 +275,12 @@ func (p *responsePipeline) transformClientEvent(ctx context.Context, facts recvT
 		out.sourceID = te.ToolCallID
 		out.sourceFinished = te.Kind == aipapi.ToolEventFinished
 		p.enrichToolEvent(&te)
-		if err := p.applyToolPolicies(ctx, facts, te, tm); err != nil {
+		var approval *toolpolicy.Approval
+		if prepared.receipt.matches(attempt.toolCallAssembler(), ev, false) {
+			copy := prepared.receipt.approval
+			approval = &copy
+		}
+		if err := p.applyToolPolicies(ctx, facts, te, tm, approval); err != nil {
 			out.err = err
 			return out
 		}
@@ -354,11 +362,23 @@ func (p *responsePipeline) observeClientFacing(ctx context.Context, ev aipapi.Ev
 	// order, after the final observation. A compaction preserver may rewrite the
 	// event inside that order, so the event the client receives is the released
 	// one.
-	releaseDispatch, released := p.emitTrafficPTCFinal(ctx, in.facts, in.attempt, ev, in.pm)
+	releaseDispatch, released, err := p.emitTrafficPTCFinal(ctx, in.facts.responseEvidence(), in.attempt, ev, in.pm, in.committed)
+	if err != nil {
+		return aipapi.Event{}, recording, err
+	}
 	ev = released
+	if in.attempt.toolValidation != nil {
+		in.attempt.observeAccountingClientEvent(p.nowTime(), ev)
+		if in.recovery != nil && in.recovery.recoverPolicy != nil {
+			in.recovery.recoverPolicy.ObserveClientEvent(ev, p.nowTime())
+		}
+	}
 	p.rememberClientEvent(ev)
 	p.commitAffinityIfOutput(ctx, in.recovery, in.facts.traceID, in.attempt, in.now, ev)
 	p.notifyCompactionAfterRelease(ctx, ev, releaseDispatch)
+	if ev.Kind == aipapi.EventResponseFinished && !in.finalObserved {
+		p.finishFinalStreamObservation(ctx, in.attempt, response.OutcomeSuccessReleased)
+	}
 	return ev, recording, nil
 }
 
@@ -366,7 +386,7 @@ func (p *responsePipeline) observeSynthesizedUsage(ctx context.Context, ev aipap
 	if p == nil || attempt == nil {
 		return aipapi.Event{}, responseRecordingResult{}, errNilRetryRecvStream
 	}
-	ctx = request.toRecvTurnFacts(ctx).projectContext(ctx, p.log)
+	ctx = request.projectContext(ctx, p.log)
 	if err := extensions.RunFinalStreamObservationStage(ctx, p.log, p.extensionMetrics, attempt.finalStreamObs, ev, committed); err != nil {
 		p.finishFinalStreamObservation(ctx, attempt, response.OutcomeFailed)
 		return aipapi.Event{}, responseRecordingResult{}, err
@@ -376,8 +396,14 @@ func (p *responsePipeline) observeSynthesizedUsage(ctx context.Context, ev aipap
 		p.finishFinalStreamObservation(ctx, attempt, response.OutcomeFailed)
 		return aipapi.Event{}, recording, recording.err
 	}
-	releaseDispatch, released := p.emitTrafficPTCFinalEvidence(ctx, request.responseEvidence(), attempt, ev, pm)
+	releaseDispatch, released, err := p.emitTrafficPTCFinal(ctx, request.responseEvidence(), attempt, ev, pm, committed)
+	if err != nil {
+		return aipapi.Event{}, recording, err
+	}
 	ev = released
+	if attempt.toolValidation != nil {
+		attempt.observeAccountingClientEvent(p.nowTime(), ev)
+	}
 	p.rememberClientEvent(ev)
 	p.notifyCompactionAfterRelease(ctx, ev, releaseDispatch)
 	return ev, recording, nil
@@ -395,22 +421,29 @@ func (p *responsePipeline) commitAffinityIfOutput(ctx context.Context, recovery 
 	}
 }
 
-func (p *responsePipeline) emitTrafficPTCFinal(ctx context.Context, facts recvTurnFacts, attempt *attemptSession, ev aipapi.Event, pm sdk.PartMeta) (compactionReleaseDispatch, aipapi.Event) {
-	return p.emitTrafficPTCFinalEvidence(ctx, facts.responseEvidence(), attempt, ev, pm)
-}
-
-// emitTrafficPTCFinalEvidence runs the final PTC traffic observation for one
-// released event and returns the event a compaction preserver may have
-// rewritten. The event travels by value so that the common path, which has no
-// preserver to apply, never takes its address and heap-allocates the 640-byte
-// canonical event per delivered event.
-func (p *responsePipeline) emitTrafficPTCFinalEvidence(ctx context.Context, evidence responseRequestEvidence, attempt *attemptSession, ev aipapi.Event, pm sdk.PartMeta) (compactionReleaseDispatch, aipapi.Event) {
+// emitTrafficPTCFinal validates the preserved event before final PTC traffic
+// observation and returns the event a compaction preserver may have rewritten.
+// The event travels by value so that the common path, which has no preserver
+// to apply, never takes its address and heap-allocates the 640-byte canonical
+// event per delivered event.
+func (p *responsePipeline) emitTrafficPTCFinal(ctx context.Context, evidence responseRequestEvidence, attempt *attemptSession, ev aipapi.Event, pm sdk.PartMeta, committed bool) (compactionReleaseDispatch, aipapi.Event, error) {
 	if ev.Kind == aipapi.EventWarning && ev.WarningCode == stream.KeepaliveEventCode {
-		return compactionReleaseDispatch{}, ev
+		return compactionReleaseDispatch{}, ev, nil
 	}
-	dispatch, ev := p.observeCompactionReleaseFinalEvidence(ctx, evidence, attempt, ev)
+	var dispatch compactionReleaseDispatch
+	compactionActive := p.compactionActive()
+	if compactionActive {
+		dispatch, ev = p.preserveCompactionRelease(ctx, evidence, attempt, ev)
+	}
+	if err := p.checkToolRelease(ctx, evidence, attempt, ev, p.toolRelease.current, false, committed); err != nil {
+		return compactionReleaseDispatch{}, aipapi.Event{}, err
+	}
+	if compactionActive {
+		p.commitCompactionRelease(ctx, ev, dispatch)
+	}
 	p.emitTraffic(ctx, attempt, sdktraffic.LegPTC, ev, pm)
-	return dispatch, ev
+	_ = extensions.RunReleasedStreamObservationStage(ctx, p.log, p.extensionMetrics, attempt.finalStreamObs, ev)
+	return dispatch, ev, nil
 }
 
 func (p *responsePipeline) emitTraffic(ctx context.Context, attempt *attemptSession, leg sdktraffic.Leg, ev aipapi.Event, pm sdk.PartMeta) {
@@ -421,7 +454,7 @@ func (p *responsePipeline) emitTraffic(ctx context.Context, attempt *attemptSess
 	if bundle.EmitIsNoop() {
 		return
 	}
-	b, err := json.Marshal(ev)
+	b, err := jsoncodec.Marshal(ev)
 	if err != nil {
 		if p.log != nil {
 			p.log.DebugContext(ctx, "response pipeline traffic marshal skipped", "leg", leg, "error", err)
@@ -588,7 +621,7 @@ func (p *responsePipeline) completionGatesFromContext(ctx context.Context) []com
 	return extensions.CompletionGatesFromContext(ctx, fallback)
 }
 
-func (p *responsePipeline) applyToolPolicies(ctx context.Context, facts recvTurnFacts, te aipapi.ToolEvent, meta sdk.ToolMeta) error {
+func (p *responsePipeline) applyToolPolicies(ctx context.Context, facts recvTurnFacts, te aipapi.ToolEvent, meta sdk.ToolMeta, approvals ...*toolpolicy.Approval) error {
 	if p == nil || p.runtimeSnapshot == nil {
 		return nil
 	}
@@ -600,6 +633,9 @@ func (p *responsePipeline) applyToolPolicies(ctx context.Context, facts recvTurn
 		TraceID: strings.TrimSpace(meta.TraceID), ALegID: strings.TrimSpace(meta.ALegID),
 		BLegID: strings.TrimSpace(meta.BLegID), AttemptSeq: meta.AttemptSeq,
 		Principal: meta.Principal, Scope: meta.Scope, Session: meta.Session, Workspace: meta.Workspace,
+	}
+	if len(approvals) > 0 {
+		polMeta.Approval = approvals[0]
 	}
 	if v, ok := facts.viewsFor(ctx); ok {
 		polMeta.Principal, polMeta.Scope, polMeta.Session, polMeta.Workspace = v.Principal, v.Scope, v.Session, v.Workspace

@@ -2,6 +2,7 @@ package openresponsescompat
 
 import (
 	"fmt"
+	"math"
 	"net"
 	"strings"
 
@@ -28,6 +29,7 @@ const (
 // Request/response limit defaults and maximum bounds. Values are independent
 // per instance; limits reject zero, negative, and out-of-range configuration.
 const (
+	DefaultMaxRequestBytes           = 32 << 20
 	DefaultMaxRequestItems           = 256
 	DefaultMaxRequestItemBytes       = 1 << 20
 	DefaultMaxRequestContentParts    = 256
@@ -39,6 +41,7 @@ const (
 	DefaultMaxResponseReasoningBytes = 1 << 20
 	DefaultMaxResponseTextBytes      = 1 << 20
 
+	MaxAllowedRequestBytes           = math.MaxInt32
 	MaxAllowedRequestItems           = 4096
 	MaxAllowedRequestItemBytes       = 16 << 20
 	MaxAllowedRequestContentParts    = 4096
@@ -90,6 +93,7 @@ type ExtensionRequirementConfig struct {
 
 // RequestLimits bounds one outbound OpenResponses request.
 type RequestLimits struct {
+	MaxRequestBytes   int
 	MaxItems          int
 	MaxItemBytes      int
 	MaxContentParts   int
@@ -189,6 +193,7 @@ var extensionRequirementKnownKeys = map[string]struct{}{
 }
 
 var requestLimitsKnownKeys = map[string]struct{}{
+	"max_request_bytes":   {},
 	"max_items":           {},
 	"max_item_bytes":      {},
 	"max_content_parts":   {},
@@ -618,6 +623,7 @@ func decodeExtensionList(scope string, n yaml.Node) ([]ExtensionRequirementConfi
 
 func defaultRequestLimits() RequestLimits {
 	return RequestLimits{
+		MaxRequestBytes:   DefaultMaxRequestBytes,
 		MaxItems:          DefaultMaxRequestItems,
 		MaxItemBytes:      DefaultMaxRequestItemBytes,
 		MaxContentParts:   DefaultMaxRequestContentParts,
@@ -650,6 +656,7 @@ func decodeRequestLimits(scope string, n yaml.Node) (RequestLimits, error) {
 		}
 	}
 	var raw struct {
+		MaxRequestBytes   *int `yaml:"max_request_bytes"`
 		MaxItems          *int `yaml:"max_items"`
 		MaxItemBytes      *int `yaml:"max_item_bytes"`
 		MaxContentParts   *int `yaml:"max_content_parts"`
@@ -660,6 +667,12 @@ func decodeRequestLimits(scope string, n yaml.Node) (RequestLimits, error) {
 		return RequestLimits{}, fmt.Errorf("%s: request_limits: %w", scope, err)
 	}
 	out := defaultRequestLimits()
+	if raw.MaxRequestBytes != nil {
+		if err := validateLimit(scope, "request_limits.max_request_bytes", *raw.MaxRequestBytes, MaxAllowedRequestBytes); err != nil {
+			return RequestLimits{}, err
+		}
+		out.MaxRequestBytes = *raw.MaxRequestBytes
+	}
 	if raw.MaxItems != nil {
 		if err := validateLimit(scope, "request_limits.max_items", *raw.MaxItems, MaxAllowedRequestItems); err != nil {
 			return RequestLimits{}, err

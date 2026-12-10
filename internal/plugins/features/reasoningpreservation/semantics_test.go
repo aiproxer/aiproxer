@@ -306,7 +306,7 @@ func TestReplaySemantics_CompressionDisabledByteStructureEquivalence(t *testing.
 	if !reflect.DeepEqual(snap[0].Reasoning, wantPlacements) {
 		t.Fatalf("snapshot reasoning not byte/structure identical: got %+v want %+v", snap[0].Reasoning, wantPlacements)
 	}
-	call := aipapi.Call{Messages: []aipapi.Message{assistantMsg(aipapi.TextPart("visible"))}}
+	call := itemsCallOf(t, assistantMsg(aipapi.TextPart("visible")))
 	got, err := reasoningpreservation.RestoreMissingReasoning(reasoningpreservation.RestoreInput{
 		Action:        reasoningpreservation.ActionRestore,
 		Call:          &call,
@@ -320,14 +320,14 @@ func TestReplaySemantics_CompressionDisabledByteStructureEquivalence(t *testing.
 	if !got.Mutated || got.RestoredCount != 1 {
 		t.Fatalf("restore must be byte/structure identical with classifier present, got %+v", got)
 	}
-	if len(call.Messages[0].Parts) != 3 {
-		t.Fatalf("restored parts len %d want 3", len(call.Messages[0].Parts))
+	if len(call.Items) != 3 {
+		t.Fatalf("restored items len %d want 3", len(call.Items))
 	}
-	if call.Messages[0].Parts[0].Reasoning == nil || call.Messages[0].Parts[0].Reasoning.Text != "plain reasoning" {
-		t.Fatalf("restored plain payload mutated: %+v", call.Messages[0].Parts)
+	if call.Items[0].Kind != aipapi.ItemKindReasoning || call.Items[0].Reasoning == nil || call.Items[0].Reasoning.Reasoning == nil || call.Items[0].Reasoning.Reasoning.Text != "plain reasoning" {
+		t.Fatalf("restored plain payload mutated: %+v", call.Items)
 	}
-	if call.Messages[0].Parts[2].Reasoning == nil || call.Messages[0].Parts[2].Reasoning.Signature != "sig" {
-		t.Fatalf("restored exact payload mutated: %+v", call.Messages[0].Parts)
+	if call.Items[2].Kind != aipapi.ItemKindReasoning || call.Items[2].Reasoning == nil || call.Items[2].Reasoning.Reasoning == nil || call.Items[2].Reasoning.Reasoning.Signature != "sig" {
+		t.Fatalf("restored exact payload mutated: %+v", call.Items)
 	}
 	snap[0].Reasoning[0].Part.Reasoning.Text = "second-mutation"
 	snap2, _ := st.Snapshot(ctx, partition)

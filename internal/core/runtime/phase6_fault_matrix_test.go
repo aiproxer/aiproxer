@@ -495,7 +495,8 @@ func TestPhase6_FaultMatrix_TerminalEffectAggregation(t *testing.T) {
 		closeErr: errors.New("injected stream close error"),
 	}
 
-	if err := aScope.RegisterBLeg(ctx, leglifecycle.BLegHandle{ID: "bleg-agg", Attempt: trackingStream}); err != nil {
+	_, permit, err := aScope.BeginBLegLaunch(ctx, "bleg-agg")
+	if err != nil {
 		t.Fatalf("RegisterBLeg failed: %v", err)
 	}
 
@@ -552,6 +553,10 @@ func TestPhase6_FaultMatrix_TerminalEffectAggregation(t *testing.T) {
 		Usage:       aipapi.Event{Kind: aipapi.EventUsageDelta, OutputTokens: 5},
 		TraceID:     "trace-agg",
 		ALegID:      "aleg-agg",
+	}
+	session.bindLaunchPermit(permit)
+	if _, err := permit.Commit(trackingStream); err != nil {
+		t.Fatal(err)
 	}
 
 	// Terminalize attempt with IntentSuccess
@@ -617,7 +622,8 @@ func TestPhase6_FaultMatrix_ConcurrentTerminalization(t *testing.T) {
 	aScope := coord.StartALeg("aleg-conc")
 
 	trackingStream := &phase6TrackingStream{}
-	if err := aScope.RegisterBLeg(ctx, leglifecycle.BLegHandle{ID: "bleg-conc", Attempt: trackingStream}); err != nil {
+	_, permit, err := aScope.BeginBLegLaunch(ctx, "bleg-conc")
+	if err != nil {
 		t.Fatalf("RegisterBLeg failed: %v", err)
 	}
 
@@ -660,6 +666,10 @@ func TestPhase6_FaultMatrix_ConcurrentTerminalization(t *testing.T) {
 		Usage:       aipapi.Event{Kind: aipapi.EventUsageDelta},
 		TraceID:     "trace-conc",
 		ALegID:      "aleg-conc",
+	}
+	session.bindLaunchPermit(permit)
+	if _, err := permit.Commit(trackingStream); err != nil {
+		t.Fatal(err)
 	}
 
 	var wg sync.WaitGroup
@@ -802,7 +812,8 @@ func TestPhase6_FaultMatrix_StateTransitions(t *testing.T) {
 			aScope := coord.StartALeg("aleg-" + tc.name)
 
 			trackingStream := &phase6TrackingStream{}
-			if err := aScope.RegisterBLeg(ctx, leglifecycle.BLegHandle{ID: "bleg-" + tc.name, Attempt: trackingStream}); err != nil {
+			_, permit, err := aScope.BeginBLegLaunch(ctx, "bleg-"+tc.name)
+			if err != nil {
 				t.Fatalf("RegisterBLeg failed: %v", err)
 			}
 
@@ -848,6 +859,10 @@ func TestPhase6_FaultMatrix_StateTransitions(t *testing.T) {
 				Usage:       aipapi.Event{Kind: aipapi.EventUsageDelta, OutputTokens: 2},
 				TraceID:     "trace-" + tc.name,
 				ALegID:      "aleg-" + tc.name,
+			}
+			session.bindLaunchPermit(permit)
+			if _, err := permit.Commit(trackingStream); err != nil {
+				t.Fatal(err)
 			}
 
 			res := session.TerminalizeAttempt(ctx, tc.intent, evidence)

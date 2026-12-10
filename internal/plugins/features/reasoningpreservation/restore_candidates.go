@@ -9,9 +9,12 @@ import (
 // restoreCandidate is the shared classification result used by both restore and poll.
 // It preserves exact restore semantics: missing artifact ID is a state error,
 // unsupported dialect is flagged for unrepresentable policy, and classification
-// is performed once via ClassifyAssistantTurns.
+// is performed once via ClassifyAssistantTurns (or its ordered-item equivalent).
 type restoreCandidate struct {
 	MsgIndex       int
+	ItemStart      int
+	ItemEnd        int
+	ItemBoundaries []int
 	Artifact       TurnArtifact
 	ArtifactID     string
 	Classification Classification
@@ -48,16 +51,24 @@ func collectRestoreCandidates(call *aipapi.Call, artifacts []TurnArtifact, suppo
 	if err := validateArtifacts(artifactsCloned); err != nil {
 		return nil, nil, err
 	}
-	classified, err = ClassifyAssistantTurns(call.Messages, artifactsCloned)
+	if call.HasItemAuthority() {
+		return collectItemRestoreCandidates(call, artifactsCloned, support)
+	}
+	return collectMessageRestoreCandidates(call, artifactsCloned, support)
+}
+
+func collectMessageRestoreCandidates(call *aipapi.Call, artifacts []TurnArtifact, support aipapi.ReasoningReplaySupport) ([]ClassifiedTurn, []restoreCandidate, error) {
+	classified, err := ClassifyAssistantTurns(call.Messages, artifacts)
 	if err != nil {
 		return nil, nil, err
 	}
-	byID := make(map[string]TurnArtifact, len(artifactsCloned))
-	for _, a := range artifactsCloned {
+	byID := make(map[string]TurnArtifact, len(artifacts))
+	for _, a := range artifacts {
 		byID[a.ID] = a
 	}
 	supported := dialectSet(support.Dialects)
 	assistantIdx := 0
+	var candidates []restoreCandidate
 	for i, m := range call.Messages {
 		if m.Role != aipapi.RoleAssistant {
 			continue
@@ -74,24 +85,26 @@ func collectRestoreCandidates(call *aipapi.Call, artifacts []TurnArtifact, suppo
 		if !ok {
 			return nil, nil, fmt.Errorf("%s: missing artifact %q", ID, c.ArtifactID)
 		}
-		unsupported := false
-		for _, pr := range art.Reasoning {
-			if pr.Part.Reasoning == nil {
-				continue
-			}
-			d := aipapi.NormalizeReasoningDialect(pr.Part.Reasoning.Dialect)
-			if _, ok := supported[d]; !ok {
-				unsupported = true
-				break
-			}
-		}
 		candidates = append(candidates, restoreCandidate{
 			MsgIndex:       i,
 			Artifact:       art,
 			ArtifactID:     c.ArtifactID,
 			Classification: c.Classification,
-			Unsupported:    unsupported,
+			Unsupported:    artifactUnsupported(art, supported),
 		})
 	}
 	return classified, candidates, nil
+}
+
+func artifactUnsupported(artifact TurnArtifact, supported map[aipapi.ReasoningDialect]struct{}) bool {
+	for _, placement := range artifact.Reasoning {
+		if placement.Part.Reasoning == nil {
+			continue
+		}
+		dialect := aipapi.NormalizeReasoningDialect(placement.Part.Reasoning.Dialect)
+		if _, ok := supported[dialect]; !ok {
+			return true
+		}
+	}
+	return false
 }

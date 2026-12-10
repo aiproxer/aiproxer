@@ -83,18 +83,20 @@ three transitive libraries to patched releases: `zod` 4.6.6, `body-parser` 2.4.0
 and `fast-uri` 3.1.9. Those override the adapter's own exact pins for libraries
 whose shipped versions carry published advisories; the executed adapter
 entrypoint, Agent SDK module and bundled CLI are byte-identical to the prior
-identity. The lock also updates `@hono/node-server` to 2.1.8 and `hono` to
-4.13.18.
+identity. The lock also pins `@hono/node-server` 2.1.8, `hono` 4.13.18 and
+`cross-spawn` 7.1.2.
 
 Existing installations of earlier certified exact trees remain admitted for
 continuity, so they keep working without reinstalling:
 
-- `aec8d4fe70fd6c18bc0a33bd9e17ba6c78dd65efade14e0a8aae6dce2c1c55f6` (the
-  previous recipe: `hono` 4.13.13, `@hono/node-server` 2.1.8);
+- `4fd6d8c786b7c1c88e6b7d7b5c59ca107d311ec663a97cf90f96c92e217c886f`
+  (`hono` 4.13.18, `@hono/node-server` 2.1.8, `cross-spawn` 7.0.6);
+- `aec8d4fe70fd6c18bc0a33bd9e17ba6c78dd65efade14e0a8aae6dce2c1c55f6`
+  (`hono` 4.13.13, `@hono/node-server` 2.1.8);
 - `d39ea52fb6f52fdc2617b65ce4ebb8831312df708118d60d6f6ad0ccb202547f` (the
   earlier recipe: `hono` 4.13.13, `@hono/node-server` 2.1.4).
 
-Both admitted older trees carry `hono` 4.13.13, which is affected by published
+The two oldest admitted trees carry `hono` 4.13.13, which is affected by published
 advisories, including [GHSA-4m76-xfj5-7975](https://github.com/advisories/GHSA-4m76-xfj5-7975)
 (fixed in 4.13.16) and others fixed by 4.13.18. The `d39ea52f` tree also carries
 `@hono/node-server` 2.1.4, affected by
@@ -105,13 +107,12 @@ in the MCP SDK, so do not treat admission as a general safety guarantee for
 other uses. Prefer a fresh installation from the updated lock; weigh continued
 use of an older tree against its advisory exposure in your deployment.
 
-The updated closure differs from the `aec8d4fe…` closure only in the Hono
-package (`hono` 4.13.13 to 4.13.18). `npm audit --omit=dev` reports no
-advisories for the updated installed tree, and reports the `hono` advisories
-above for the `aec8d4fe…` tree. The updated identity was verified by reproducing
-its tree digest from a fresh `npm ci` of the checked-in lock with the opt-in
+Only `cross-spawn` changed in the installed tree since the `4fd6d8c7…` recipe.
+`npm audit --omit=dev` reported no advisories for the updated installed tree.
+The updated identity was verified by reproducing its tree digest from a fresh
+`npm ci` of the checked-in lock with the opt-in
 `TestInstalledBundleIdentity`, and by the package unit tests. The gateway
-certification harness (`make claude-gateway-certify` with
+certification harness (`go test ./certgateway -run TestCertGateway_RealRuntime -count=1` from the connector module, with
 `AIP_GATEWAY_CERT_RUNTIME` set to that fresh install) also passes on the updated
 tree against the stub gateway, asserting the `TestCertGateway_RealRuntime`
 rows. This does not expand certification to other platforms or live accounts.
@@ -135,13 +136,13 @@ Linux/amd64 runtime and sidecar identities, independent of permission policy:
 | Adapter entrypoint | 0.89.1 | `4a1f0fff5cdd26b8c9adb5f9b3d314640e06f876cfff97cac437159b4551ec27` |
 | Agent SDK sdk.mjs | 0.3.293 | `a980b792353c301eea60d7896704cff21440de7c4aeefc3fe481be079504e203` |
 | Bundled Linux CLI | 2.1.293 | `8968405e26db478af44eabc4635ab5ca557057b702a54460a59c13e1b253e978` |
-| Node executable | >=22 (tested: 22.23.4) | reported in identity evidence, not pinned |
-| Complete installed node_modules tree | locked closure | `4fd6d8c786b7c1c88e6b7d7b5c59ca107d311ec663a97cf90f96c92e217c886f` |
+| Node executable | >=22 (tested: 22.23.5) | reported in identity evidence, not pinned |
+| Complete installed node_modules tree | locked closure | `6c7bb09468e0a422687b0f4220152665145377af6543de9fc3977d7610769477` |
 | Project bootstrap.mjs | shipped source | `3c3ad6569f91d561ca2c933bbc32ad1fb0e861fca83a61b979a24225c5e9f90d` |
 | Project identity.mjs | shipped source | `9d4dc445cb445ab1d3aea5f60ecf7a737ea164727f2413d05f6f3f322116709d` |
 | Project models.mjs | shipped source | `53b9a67fbd5e0222db49a692d8284e2ac19f8de07f79ff609488c67ba377d064` |
 | Three-file project sidecar | shipped closure | `7ed0bff33783ae1f1eccaa624d115a7e0dc9acc50b449ddc2579a33edcf30c3d` |
-| Tree + sidecar (resolved profile digest) | combined | `08f6090d51077513f318c0a97ef85f736b888ee984d5206779ec88170ddf8887` |
+| Tree + sidecar (resolved profile digest) | combined | `be1fc9db4ccebaaa23c55fbf7808c736f063794a0b242d3acaf3a507f4637775` |
 
 The tree uses lexical depth-first traversal, excluding `.bin` links and npm's
 `node_modules/.package-lock.json` install bookkeeping, hashing each
@@ -285,8 +286,7 @@ turn drains. Persistent-only (`allow_always`) offers cancel: automated approval
 does not grant durable permission rules in the operator's Claude settings.
 The agent can read, write and execute
 anything the proxy's OS user can, **including that user's Claude login
-credentials**; PR #1235's synthetic runtime probe demonstrated credential-file
-access. This is intentional local single-user operation, not a sandbox. Set
+credentials**; a synthetic runtime probe demonstrated credential-file access. This is intentional local single-user operation, not a sandbox. Set
 `permission_policy: deny` for locked-down use (tools off, declines only); the
 manifest still rejects multi-user deployments under either policy. `allow` is
 no longer a valid value. Host settings/hooks isolation remains unchanged.

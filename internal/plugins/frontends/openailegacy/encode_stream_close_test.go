@@ -9,7 +9,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/aiproxer/aiproxer/internal/plugins/frontends/frontendpipe"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/openailegacy"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -63,23 +62,6 @@ func TestWriteStreamSSE_OwnsPrePumpStreamCleanup(t *testing.T) {
 				t.Fatalf("stream closes = %d, want 1", got)
 			}
 		})
-	}
-}
-
-// TestWireWriteStreamSSE_RetainsCallerStreamCleanup pins the wire fast path:
-// the replay caller (frontendpipe candidate) holds the raw stream and closes it
-// on every return, so the wire encoder must not add a pre-pump close.
-func TestWireWriteStreamSSE_RetainsCallerStreamCleanup(t *testing.T) {
-	t.Parallel()
-	es := &closeCountingStream{EventStream: aipapi.NewFixedEventStream(nil)}
-	rec := httptest.NewRecorder()
-	nonFlusher := struct{ http.ResponseWriter }{rec}
-	err := openailegacy.WireWriteStreamSSE(context.Background(), nonFlusher, frontendpipe.ResponseContext{}, es, false)
-	if err == nil || !strings.Contains(err.Error(), "not a Flusher") {
-		t.Fatalf("error = %v, want containing %q", err, "not a Flusher")
-	}
-	if got := es.closes.Load(); got != 0 {
-		t.Fatalf("wire stream closes = %d, want 0 (replay caller retains raw-stream cleanup)", got)
 	}
 }
 

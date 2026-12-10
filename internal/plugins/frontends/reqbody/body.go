@@ -11,7 +11,7 @@ import (
 )
 
 // DefaultMaxBytes is the maximum request body size when no explicit limit is set.
-const DefaultMaxBytes int64 = 8 << 20
+const DefaultMaxBytes int64 = 32 << 20
 
 // ReadAll reads r.Body using http.MaxBytesReader. On limit exceeded it returns a non-nil err
 // for which TooLarge returns true; callers should respond with HTTP 413 without treating it as JSON parse failure.
@@ -28,6 +28,17 @@ func ReadAllWith(w http.ResponseWriter, r *http.Request, maxBytes int64, read fu
 	if maxBytes <= 0 {
 		maxBytes = DefaultMaxBytes
 	}
+	err = WithReader(w, r, maxBytes, func(reader io.Reader) error {
+		var readErr error
+		data, readErr = read(reader)
+		return readErr
+	})
+	return data, err
+}
+
+// WithReader exposes the decompressed body with an exact byte limit, including zero.
+// The callback consumes it through EOF; this function owns closing the readers.
+func WithReader(w http.ResponseWriter, r *http.Request, maxBytes int64, read func(io.Reader) error) (err error) {
 	src := r.Body
 	var gzr *gzip.Reader
 	if isGzipEncoded(r) {
@@ -36,7 +47,7 @@ func ReadAllWith(w http.ResponseWriter, r *http.Request, maxBytes int64, read fu
 			if cerr := src.Close(); cerr != nil {
 				err = errors.Join(err, fmt.Errorf("reqbody: close body reader: %w", cerr))
 			}
-			return nil, err
+			return err
 		}
 	}
 	reader := src
@@ -64,8 +75,7 @@ func ReadAllWith(w http.ResponseWriter, r *http.Request, maxBytes int64, read fu
 			}
 		}
 	}()
-	data, err = read(lr)
-	return data, err
+	return read(lr)
 }
 
 func isGzipEncoded(r *http.Request) bool {

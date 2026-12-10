@@ -2,7 +2,6 @@ package runtime
 
 import (
 	"context"
-	"encoding/json"
 	"log/slog"
 	"slices"
 	"strings"
@@ -15,6 +14,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/modelcatalog"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 type candidateAdmissionOutcome struct {
@@ -115,12 +115,12 @@ func (e *Executor) evaluateCandidateAdmission(
 // the same canonical content after a transform or hook. The caller must treat
 // this attempt as lacking ordered support: serve downgrades once, strict
 // excludes the candidate before preflight, count, or send.
-func stripUnresolvableOrderedCache(attempt *aipapi.Call) bool {
+func stripUnresolvableOrderedCache(baseline aipapi.Call, attempt *aipapi.Call) bool {
 	if attempt == nil {
 		return false
 	}
 	_, present, err := attempt.OrderedCacheBreakpoints()
-	if err != nil || !present || aipapi.ResolveOrderedCacheBreakpoints(*attempt) == nil {
+	if err != nil || !present || aipapi.ResolveOrderedCacheBreakpointsAfterMutation(baseline, *attempt) == nil {
 		return false
 	}
 	return aipapi.StripOrderedCacheBreakpoints(attempt)
@@ -267,7 +267,7 @@ func restoreOrderedCacheBreakpointsFromBaseline(baseline aipapi.Call, attempt *a
 			continue
 		}
 		carrier = ext
-		carrier.Data = append(json.RawMessage(nil), ext.Data...)
+		carrier.Data = append(jsoncodec.RawMessage(nil), ext.Data...)
 		found = true
 		break
 	}

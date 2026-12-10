@@ -11,7 +11,6 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/core/billingport"
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
-	"github.com/aiproxer/aiproxer/internal/core/largebody"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/billing"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
@@ -104,43 +103,6 @@ func requirePreparedSendAccounting(be execbackend.Backend, backendID string) err
 	return fmt.Errorf("%w: backend %q declares prepared-send accounting version %d; FS1 requires %d",
 		billing.ErrPreparedSendRefused, strings.TrimSpace(backendID),
 		be.PreparedSendAccountingVersion, execbackend.PreparedSendAccountingVersionV1)
-}
-
-// wirePreparedSendVersion reads the wire capability's independent declaration.
-// A canonical declaration never implies it: opaque wire bytes are not a
-// financial bound.
-func wirePreparedSendVersion(be execbackend.Backend) uint32 {
-	if version := be.WirePreparedSendAccountingVersion; version != 0 {
-		return version
-	}
-	if be.WireBackend != nil {
-		return largebody.WirePreparedSendVersion(be.WireBackend)
-	}
-	return 0
-}
-
-// requireWirePreparedSendAccounting refuses a wire backend that cannot honor
-// the funded prepared-send boundary. The paid shape is unsupported economics
-// for FS1, and the refusal happens before any provider I/O.
-func requireWirePreparedSendAccounting(be execbackend.Backend, backendID string) error {
-	version := wirePreparedSendVersion(be)
-	if version == largebody.WirePreparedSendAccountingVersionV1 {
-		return nil
-	}
-	return fmt.Errorf("%w: wire backend %q declares prepared-send accounting version %d; FS1 wire execution requires %d: %w",
-		billing.ErrUnsupportedEconomics, strings.TrimSpace(backendID), version,
-		largebody.WirePreparedSendAccountingVersionV1, billing.ErrPreparedSendRefused)
-}
-
-// wirePreparedSendFacts fixes the trusted attempt identity the wire adapter
-// must echo into its final facts. The adapter supplies the exact serialized
-// digest, quantity/cap facts, economic profile and provider-account reference;
-// it cannot replace this identity or select another frozen offer.
-func wirePreparedSendFacts(c routing.AttemptCandidate) *largebody.WirePreparedSendFacts {
-	return &largebody.WirePreparedSendFacts{
-		Backend: strings.TrimSpace(c.Primary.Backend),
-		Model:   strings.TrimSpace(c.Primary.WireModel()),
-	}
 }
 
 // isPreparedSendFailure is terminal even with a recoverable cause: never another send.

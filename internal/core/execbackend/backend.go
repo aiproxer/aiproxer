@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/aiproxer/aiproxer/internal/core/largebody"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	accountingapp "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/app"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
@@ -25,10 +24,18 @@ import (
 type Backend struct {
 	// NativePlanProtocol certifies that this backend's admission fact resolvers
 	// are local for the named native protocol. Empty means uncertified.
-	NativePlanProtocol        string
-	NativePlanEndpoint        string
-	NativePlanOrigin          string
-	NativeCredentialRoot      string
+	NativePlanProtocol   string
+	NativePlanEndpoint   string
+	NativePlanOrigin     string
+	NativeCredentialRoot string
+	// NativeCloud publishes everything a native control-plane client needs to
+	// reach and authenticate this backend's own cloud API. A nil value is the
+	// only state every non-cloud backend has, so ordinary backends are
+	// unaffected by this seam. The backend is the single owner of these facts:
+	// it never exposes key material, only a signer closure.
+	NativeCloud *NativeCloudFacts
+	// NativeCredentialHeader selects a raw API-key header. Empty uses bearer authentication.
+	NativeCredentialHeader    string
 	Caps                      aipapi.BackendCaps
 	IgnoreOptionalClientTools bool
 	OmitClientSystemPrompt    bool
@@ -37,8 +44,6 @@ type Backend struct {
 	ResolveCaps func(ctx context.Context, call aipapi.Call, cand routing.AttemptCandidate) aipapi.BackendCaps
 	// ResolveSupport optionally observes caps, replay and dialect together. Narrow consumers use the individual declarations instead.
 	ResolveSupport func(ctx context.Context, call aipapi.Call, cand routing.AttemptCandidate) SupportObservation
-	// ResolveWireCaps, when set, supplies candidate/model-aware capabilities for wire fast-path evaluation without requiring a synthesized aipapi.Call.
-	ResolveWireCaps func(ctx context.Context, cand routing.AttemptCandidate) aipapi.BackendCaps
 
 	// ResolveEffortSupport, when set, reports whether the provider carries one
 	// reasoning-effort value for the candidate's model. It is called with the
@@ -99,14 +104,6 @@ type Backend struct {
 	// refuses an unsupported version before Open; legacy/no-binding paths do not
 	// require it.
 	PreparedSendAccountingVersion uint32
-	// WirePreparedSendAccountingVersion declares the neutral prepared-send
-	// contract this backend's wire capability implements: 0 absent, 1 the P04
-	// callback over its exact serialized wire request. It is independent of
-	// PreparedSendAccountingVersion: opaque wire bytes do not imply a financial
-	// bound. A real constructor publishes it only when its wire opener honors
-	// the contract; the generic runtime refuses an undeclared wire attempt
-	// before provider I/O.
-	WirePreparedSendAccountingVersion uint32
 	// IgnoresAuthorityMaxOutputTokensClamp, when set, reports call-specific reasons
 	// the backend drops MaxOutputTokens despite EnforcesMaxOutputTokens.
 	IgnoresAuthorityMaxOutputTokensClamp func(call aipapi.Call) bool
@@ -134,23 +131,6 @@ type Backend struct {
 	// PreflightCapability, when set, is an explicit non-billable readiness probe.
 	// It is never invoked automatically as a publication gate.
 	PreflightCapability func(context.Context) (CapabilityPreflight, error)
-
-	// ResolveWireRequest, when set, supplies candidate-aware pure exact wire
-	// capability proof for one candidate (design section 9, Requirements 8, 9).
-	// nil means wire execution unsupported (canonical fallback).
-	ResolveWireRequest func(ctx context.Context, facts largebody.WireRequestFacts, cand routing.AttemptCandidate) largebody.WireRequestSupport
-
-	// ResolveWireDomain, when set, supplies pure late-route domain wire
-	// capability proof (Requirement 7, design section 9).
-	// nil means wire execution unsupported (canonical fallback).
-	ResolveWireDomain func(ctx context.Context, facts largebody.WireDomainFacts) largebody.WireDomainSupport
-
-	// WireBackend, when non-nil, provides the optional wire capability interface.
-	WireBackend largebody.WireBackend
-
-	// OpenWire, when set, opens a backend attempt directly from a wire request
-	// without constructing a aipapi.Call (design section 9, Requirement 8).
-	OpenWire func(ctx context.Context, req largebody.WireOpenRequest) (aipapi.ManagedEventStream, error)
 }
 
 // CapabilityPreflight is an optional non-billable backend readiness probe result.

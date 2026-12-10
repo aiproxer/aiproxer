@@ -2,11 +2,12 @@ package controltool
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -263,6 +264,9 @@ func plainTextOutputContract(mime string) bool {
 // leave the model with two copies of a control instruction the proxy never
 // wrote.
 func declaresControlInstruction(call aipapi.Call, instruction Instruction) bool {
+	if hasControlMessage(call.Instructions, controlMessage(instruction)) {
+		return true
+	}
 	if call.HasItemAuthority() {
 		want := controlItem(instruction)
 		for _, item := range call.Items {
@@ -273,7 +277,7 @@ func declaresControlInstruction(call aipapi.Call, instruction Instruction) bool 
 		return false
 	}
 	want := controlMessage(instruction)
-	return hasControlMessage(call.Instructions, want) || hasControlMessage(call.Messages, want)
+	return hasControlMessage(call.Messages, want)
 }
 
 // hasControlMessage reports whether one message container carries an exact copy
@@ -528,21 +532,19 @@ func keepShape[T any](cloned, original []T) []T {
 // keepCarrier returns the already cloned raw JSON, or an owned copy of the
 // original bytes when the input carried an explicit empty carrier that the clone
 // normalized away or passed through by slice header.
-func keepCarrier(cloned, original json.RawMessage) json.RawMessage {
+func keepCarrier(cloned, original jsoncodec.RawMessage) jsoncodec.RawMessage {
 	if original == nil || len(original) > 0 {
 		return cloned
 	}
 	return bytes.Clone(original)
 }
 
-// cloneExtensions owns the client extension map whenever the call carries one.
-// aipapi.CloneCall only copies a non-empty map, so an explicitly empty map would
-// otherwise stay shared with the input.
-func cloneExtensions(in map[string]json.RawMessage) map[string]json.RawMessage {
+// cloneExtensions preserves the extension map and each raw value's presence.
+func cloneExtensions(in map[string]jsoncodec.RawMessage) map[string]jsoncodec.RawMessage {
 	if in == nil {
 		return nil
 	}
-	out := make(map[string]json.RawMessage, len(in))
+	out := make(map[string]jsoncodec.RawMessage, len(in))
 	for key, value := range in {
 		out[key] = bytes.Clone(value)
 	}
@@ -567,9 +569,6 @@ func restoreItemShapes(out, in []aipapi.Item) {
 func restoreItemShape(out *aipapi.Item, in aipapi.Item) {
 	out.Content = keepShape(out.Content, in.Content)
 	restoreContentPartShapes(out.Content, in.Content)
-	if out.ToolCall != nil {
-		out.ToolCall.Arguments = keepCarrier(out.ToolCall.Arguments, in.ToolCall.Arguments)
-	}
 	if out.ToolResult != nil {
 		out.ToolResult.Parts = keepShape(out.ToolResult.Parts, in.ToolResult.Parts)
 		restoreContentPartShapes(out.ToolResult.Parts, in.ToolResult.Parts)
@@ -653,7 +652,7 @@ func sameControlMessage(got, want aipapi.Message) bool {
 		return false
 	}
 	part := got.Parts[0]
-	return part.Kind == aipapi.PartText && part.Text == want.Parts[0].Text &&
+	return part.Kind == aipapi.PartText && controlTextMatches(part.Text, part.TextBlob, want.Parts[0].Text) &&
 		part.ImageRef == "" && part.ImageMIME == "" && part.FileRef == "" && part.FileMIME == "" &&
 		part.FileName == "" && part.ToolCallID == "" && part.ToolName == "" &&
 		len(part.Content) == 0 && part.Reasoning == nil
@@ -667,7 +666,22 @@ func sameControlItem(got, want aipapi.Item) bool {
 		got.Reasoning != nil || got.Compaction != nil || got.Extension != nil {
 		return false
 	}
-	return len(got.Content) == 1 && got.Content[0] == want.Content[0]
+	if len(got.Content) != 1 {
+		return false
+	}
+	part := got.Content[0]
+	if !controlTextMatches(part.Text, part.TextBlob, want.Content[0].Text) {
+		return false
+	}
+	part.Text, part.TextBlob = want.Content[0].Text, nil
+	return part == want.Content[0]
+}
+
+func controlTextMatches(text string, blob *aipapi.ContentBlob, want string) bool {
+	if blob == nil {
+		return text == want
+	}
+	return text == "" && blob.Len() == int64(len(want)) && blob.SHA256() == (aipapi.Part{Text: want}).TextSHA256()
 }
 
 // sameToolDef compares a tool definition exactly, including the explicit

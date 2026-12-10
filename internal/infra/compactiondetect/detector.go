@@ -102,6 +102,15 @@ type legState struct {
 	// trace change and after any completion.
 	releaseText      strings.Builder
 	releaseTextTrace string
+	// detached marks an epoch removed from the current per-A-leg reference by
+	// a request-policy gap. A turn view that still owns this epoch keeps
+	// observing against it; a non-detached epoch follows the current
+	// reference so normal idle-TTL eviction still applies.
+	detached bool
+	// epoch identifies this observation epoch for derived-value memo
+	// binding. A disabled-to-enabled transition creates a fresh epoch, so
+	// facts staged under a prior epoch can never be consulted across the gap.
+	epoch uint64
 }
 
 // Detector is a concrete, race-safe, process-owned compaction detector. One
@@ -118,6 +127,8 @@ type Detector struct {
 	// lastSweep is the wall-clock time of the most recent full-map inactivity
 	// sweep; the sweep runs at most once per defaultSweepInterval.
 	lastSweep time.Time
+	// epochSeq mints per-epoch identifiers for new leg states. Caller holds mu.
+	epochSeq uint64
 }
 
 // New constructs a Detector with the given bounds. A zero Config applies the
@@ -147,10 +158,55 @@ func historyCandidate(ls *legState, fp requestFingerprint, curHashes [][32]byte)
 	return ls != nil && !ls.lastFingerprintStrictComplete && ls.lastFP.ItemCount > 0 && heuristicMatch(ls.lastFP, fp, curHashes)
 }
 
+// legScope selects the observation epoch a detector operation applies to. The
+// zero value follows the current per-A-leg epoch. A pinned epoch is used only
+// after a policy gap detached it, so an in-flight turn keeps its own history
+// while ordinary epochs still follow the current reference.
+type legScope struct {
+	pinned *legState
+}
+
+// resolve returns the epoch for one operation. Caller holds d.mu. A pinned
+// epoch is used only after a policy gap detached it from the current
+// reference; otherwise the operation follows the current epoch so TTL
+// eviction keeps its existing behavior.
+func (s legScope) resolve(d *Detector, aLegID string, create bool, now time.Time) *legState {
+	if s.pinned != nil && s.pinned.detached {
+		return s.pinned
+	}
+	if create {
+		return d.leg(aLegID, now)
+	}
+	return d.legs[aLegID]
+}
+
+func (s legScope) pinnedDetached() bool {
+	return s.pinned != nil && s.pinned.detached
+}
+
+// lockHistory leaves d.mu held. A potentially matching prior baseline needs
+// complete current hashes; compute them outside the lock and re-resolve the
+// same epoch after reacquiring it.
+func (d *Detector) lockHistory(scope legScope, aLegID string, create bool, now time.Time, fp requestFingerprint, hashes [][32]byte, complete func() [][32]byte) (*legState, [][32]byte) {
+	d.mu.Lock()
+	ls := scope.resolve(d, aLegID, create, now)
+	if complete != nil && ls != nil && !ls.lastFingerprintStrictComplete && heuristicReductionCandidate(ls.lastFP, fp) {
+		d.mu.Unlock()
+		hashes = complete()
+		d.mu.Lock()
+		ls = scope.resolve(d, aLegID, create, now)
+	}
+	return ls, hashes
+}
+
 // PreviewRequestFacts returns the request-side candidate that the shared detector
 // would recognize from exact facts without recording a fingerprint, changing a
 // transaction, or emitting an event.
 func (d *Detector) PreviewRequestFacts(meta compaction.PreservationMeta, facts compactionfacts.RequestFacts) RequestPreview {
+	return d.previewRequestFacts(legScope{}, meta, facts, nil)
+}
+
+func (d *Detector) previewRequestFacts(scope legScope, meta compaction.PreservationMeta, facts compactionfacts.RequestFacts, complete func() [][32]byte) RequestPreview {
 	if d == nil || strings.TrimSpace(meta.ALegID) == "" {
 		return RequestPreview{Kind: PreviewNone}
 	}
@@ -164,9 +220,12 @@ func (d *Detector) PreviewRequestFacts(meta compaction.PreservationMeta, facts c
 		PrefixItems:     facts.PrefixItems,
 	}
 
-	d.mu.Lock()
+	// Strict starts do not consult history in preview.
+	if facts.StartRuleMatched && facts.StartRuleMode != compactionfacts.RuleModeCompletionOnly {
+		complete = nil
+	}
+	ls, hashes := d.lockHistory(scope, meta.ALegID, false, time.Time{}, fp, facts.ItemHashes, complete)
 	defer d.mu.Unlock()
-	ls := d.legs[meta.ALegID]
 	if facts.StartRuleMatched && facts.StartRuleMode != compactionfacts.RuleModeCompletionOnly {
 		preview := RequestPreview{
 			Evidence: facts.StartRuleEvidence,
@@ -178,7 +237,7 @@ func (d *Detector) PreviewRequestFacts(meta compaction.PreservationMeta, facts c
 		}
 		return preview
 	}
-	if !historyCandidate(ls, fp, facts.ItemHashes) {
+	if !historyCandidate(ls, fp, hashes) {
 		return RequestPreview{Kind: PreviewNone}
 	}
 	if ls.active != nil && !ls.active.completed && ls.active.mode == modeSingle {
@@ -205,7 +264,11 @@ func (d *Detector) PreviewRequestFacts(meta compaction.PreservationMeta, facts c
 // emitting an event. It is safe to call before upstream Open. A strict start
 // takes precedence over the history heuristic, matching committed detection.
 func (d *Detector) PreviewRequest(meta compaction.PreservationMeta, call aipapi.Call) RequestPreview {
-	return d.PreviewRequestFacts(meta, ExactFactsFromCall(call))
+	facts, err := compactionfacts.ReadDetectorFactsFromCall(call)
+	if err != nil {
+		return RequestPreview{Kind: PreviewNone}
+	}
+	return d.previewRequestFacts(legScope{}, meta, facts.Summary(), facts.Hashes)
 }
 
 // PreviewResponse returns the response-side completion candidate without
@@ -213,12 +276,16 @@ func (d *Detector) PreviewRequest(meta compaction.PreservationMeta, call aipapi.
 // output. It is intended to run before a separate preservation finalization;
 // the committed ResponseReleased call must run afterwards on the final event.
 func (d *Detector) PreviewResponse(meta compaction.PreservationMeta, ev aipapi.Event) ResponsePreview {
+	return d.previewResponse(legScope{}, meta, ev)
+}
+
+func (d *Detector) previewResponse(scope legScope, meta compaction.PreservationMeta, ev aipapi.Event) ResponsePreview {
 	if d == nil || strings.TrimSpace(meta.ALegID) == "" {
 		return ResponsePreview{Kind: PreviewNone}
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	ls := d.legs[meta.ALegID]
+	ls := scope.resolve(d, meta.ALegID, false, time.Time{})
 	if isCompactionItemRelease(ev) {
 		return d.previewCompletionLocked(meta, ls, protocolRule)
 	}
@@ -296,6 +363,10 @@ func boundaryFingerprint(aLegID string, fp requestFingerprint) string {
 // It records the bounded fingerprint, runs the conservative same-A-leg history check,
 // and matches strict start rules. Returns derived events in emission order.
 func (d *Detector) RequestOpenedFacts(meta compaction.PreservationMeta, facts compactionfacts.RequestFacts) []compaction.Event {
+	return d.requestOpenedFacts(legScope{}, meta, facts, nil)
+}
+
+func (d *Detector) requestOpenedFacts(scope legScope, meta compaction.PreservationMeta, facts compactionfacts.RequestFacts, complete func() [][32]byte) []compaction.Event {
 	if d == nil || strings.TrimSpace(meta.ALegID) == "" {
 		return nil
 	}
@@ -313,15 +384,17 @@ func (d *Detector) RequestOpenedFacts(meta compaction.PreservationMeta, facts co
 
 	var events []compaction.Event
 
-	d.mu.Lock()
+	ls, hashes := d.lockHistory(scope, meta.ALegID, true, now, fp, facts.ItemHashes, complete)
 	defer d.mu.Unlock()
 	d.sweepLocked(now)
-	ls := d.leg(meta.ALegID, now)
+	if !scope.pinnedDetached() {
+		ls = d.leg(meta.ALegID, now)
+	}
 
 	// Conservative history heuristic (completion-only; strict post evidence
 	// suppresses a duplicate, requirement 5.6).
-	if historyCandidate(ls, fp, facts.ItemHashes) {
-		if ev, ok := d.heuristicCompletionLocked(meta, ls, fp, facts.ItemHashes, now); ok {
+	if historyCandidate(ls, fp, hashes) {
+		if ev, ok := d.heuristicCompletionLocked(meta, ls, fp, hashes, now); ok {
 			events = append(events, ev)
 		}
 	}
@@ -373,10 +446,30 @@ func (d *Detector) RequestOpenedFacts(meta compaction.PreservationMeta, facts co
 	return events
 }
 
+// PreviewRequestWithReuse returns a request-local open callback. The snapshot
+// owns mutable item data, and the callback checks operation, tool count and
+// normalized items before reusing facts. It must not be stored on the detector.
+func (d *Detector) PreviewRequestWithReuse(meta compaction.PreservationMeta, call aipapi.Call) (RequestPreview, func(compaction.PreservationMeta, aipapi.Call) []compaction.Event) {
+	facts, matches, err := compactionfacts.ReadReusableDetectorFactsFromCall(call)
+	if err != nil {
+		return RequestPreview{Kind: compaction.PreviewNone}, nil
+	}
+	return d.previewRequestFacts(legScope{}, meta, facts.Summary(), facts.Hashes), func(meta compaction.PreservationMeta, current aipapi.Call) []compaction.Event {
+		if matches(current) {
+			return d.requestOpenedFacts(legScope{}, meta, facts.Summary(), facts.Hashes)
+		}
+		return d.RequestOpened(meta, current)
+	}
+}
+
 // RequestOpened observes one logical request after its upstream B-leg opened
-// successfully. It delegates to RequestOpenedFacts using ExactFactsFromCall.
+// successfully. Interior hashes are completed only if history comparison needs them.
 func (d *Detector) RequestOpened(meta compaction.PreservationMeta, call aipapi.Call) []compaction.Event {
-	return d.RequestOpenedFacts(meta, ExactFactsFromCall(call))
+	facts, err := compactionfacts.ReadDetectorFactsFromCall(call)
+	if err != nil {
+		return nil
+	}
+	return d.requestOpenedFacts(legScope{}, meta, facts.Summary(), facts.Hashes)
 }
 
 // ExactFactsFromCall extracts exact bounded RequestFacts from a canonical Call.
@@ -392,6 +485,10 @@ func ExactFactsFromCall(call aipapi.Call) compactionfacts.RequestFacts {
 // Returns derived events for fail-open dispatch; observation never alters the
 // event.
 func (d *Detector) ResponseReleased(meta compaction.PreservationMeta, ev aipapi.Event) []compaction.Event {
+	return d.responseReleased(legScope{}, meta, ev)
+}
+
+func (d *Detector) responseReleased(scope legScope, meta compaction.PreservationMeta, ev aipapi.Event) []compaction.Event {
 	if d == nil || strings.TrimSpace(meta.ALegID) == "" {
 		return nil
 	}
@@ -401,7 +498,7 @@ func (d *Detector) ResponseReleased(meta compaction.PreservationMeta, ev aipapi.
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.sweepLocked(now)
-	ls := d.leg(meta.ALegID, now)
+	ls := scope.resolve(d, meta.ALegID, true, now)
 
 	// Reset the per-response rolling text window when a new logical response
 	// begins (trace changed); content is discarded at that boundary.
@@ -522,6 +619,12 @@ func (d *Detector) completeByRuleLocked(c correlation, ls *legState, r rule, now
 	return completedEvent(c, ls.active.id, r.id, r.evidence, now), true
 }
 
+// nextEpochLocked mints the next observation-epoch identifier. Caller holds mu.
+func (d *Detector) nextEpochLocked() uint64 {
+	d.epochSeq++
+	return d.epochSeq
+}
+
 // leg returns (creating if needed) the per-A-leg state. Caller holds the lock.
 // Creation enforces the max-entry bound: when a new A-leg pushes the map over
 // the cap, the least-recently-seen leg is evicted once (ties on lastSeen break
@@ -534,7 +637,7 @@ func (d *Detector) leg(aLegID string, at time.Time) *legState {
 	if ok {
 		return ls
 	}
-	ls = &legState{lastSeen: at}
+	ls = &legState{lastSeen: at, epoch: d.nextEpochLocked()}
 	d.legs[aLegID] = ls
 	if len(d.legs) > d.maxLegs {
 		d.evictOldestLocked(aLegID)

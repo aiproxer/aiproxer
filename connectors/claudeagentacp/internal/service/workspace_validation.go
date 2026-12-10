@@ -2,11 +2,12 @@ package service
 
 import (
 	"bytes"
-	"encoding/json"
 	"path/filepath"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -57,7 +58,7 @@ func validateWorkspacePathExtension(call *aipapi.Call) error {
 		return invalidWorkspacePath()
 	}
 	var value string
-	if err := json.Unmarshal(trimmed, &value); err != nil {
+	if err := jsoncodec.Unmarshal(trimmed, &value); err != nil {
 		return invalidWorkspacePath()
 	}
 	if len(value) > maxWorkspacePathDecodedBytes {

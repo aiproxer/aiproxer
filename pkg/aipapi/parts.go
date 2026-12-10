@@ -1,10 +1,12 @@
 package aipapi
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
+	"unicode/utf8"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // PartKind classifies canonical content parts.
@@ -45,7 +47,9 @@ func FilePart(ref, mime, name string) Part {
 type Part struct {
 	Kind PartKind
 
-	Text               string
+	Text string
+	// TextBlob replaces Text on text, refusal, and tool-result parts.
+	TextBlob           *ContentBlob       `json:"-blob-text,omitempty"`
 	ChatRefusalContent ChatRefusalContent `json:",omitempty"`
 
 	ImageRef  string
@@ -57,7 +61,9 @@ type Part struct {
 
 	ToolCallID string
 	ToolName   string
-	Content    json.RawMessage
+	Content    jsoncodec.RawMessage
+	// ContentBlob replaces Content on tool-result parts only.
+	ContentBlob *ContentBlob `json:"-blob-content,omitempty"`
 
 	// Reasoning carries historical assistant reasoning when Kind is PartReasoning.
 	Reasoning *ReasoningPart
@@ -68,19 +74,22 @@ type Part struct {
 	ProviderToolItemID string `json:",omitempty"`
 }
 
-func (p Part) validate() error {
+func (p *Part) validate() error {
+	if field, err := p.checkBlobs(); err != nil {
+		return fmt.Errorf("%s: %w", field[1:], err)
+	}
 	if p.ChatRefusalContent != "" && p.Kind != PartRefusal {
 		return errors.New("refusal content form requires a refusal part")
 	}
 	if p.Reasoning != nil && p.Kind != PartReasoning {
 		return errors.New("reasoning is only allowed when Kind is reasoning")
 	}
-	if err := validateCustomToolPart(p); err != nil {
+	if err := validateCustomToolPart(*p); err != nil {
 		return err
 	}
 	switch p.Kind {
 	case PartText:
-		if p.Text == "" {
+		if p.TextLen() == 0 {
 			return errors.New("text part requires non-empty Text")
 		}
 	case PartRefusal:
@@ -105,7 +114,10 @@ func (p Part) validate() error {
 		if len(p.Content) == 0 {
 			return errors.New("json part requires Content")
 		}
-		if !json.Valid(p.Content) {
+		if !utf8.Valid(p.Content) {
+			return errors.New("json part Content must be valid UTF-8")
+		}
+		if !jsoncodec.Valid(p.Content) {
 			return errors.New("json part Content must be valid JSON")
 		}
 	case PartReasoning:
@@ -141,18 +153,18 @@ func validateReasoningPart(rp *ReasoningPart) error {
 		len(rp.Summary) == 0 && len(rp.Content) == 0 && !rp.EncryptedContentPresent {
 		return errors.New("reasoning payload requires at least one reasoning field")
 	}
-	for name, raw := range map[string]json.RawMessage{
+	for name, raw := range map[string]jsoncodec.RawMessage{
 		"summary": rp.Summary,
 		"content": rp.Content,
 	} {
 		if len(raw) == 0 {
 			continue
 		}
-		if !json.Valid(raw) {
+		if !jsoncodec.Valid(raw) {
 			return fmt.Errorf("reasoning %s must be valid JSON", name)
 		}
 	}
-	if rp.EncryptedContentPresent && len(rp.EncryptedContent) > 0 && !json.Valid(rp.EncryptedContent) {
+	if rp.EncryptedContentPresent && len(rp.EncryptedContent) > 0 && !jsoncodec.Valid(rp.EncryptedContent) {
 		return errors.New("reasoning encrypted_content must be valid JSON")
 	}
 	if len(rp.Text) > MaxReasoningTextBytes {
@@ -167,7 +179,7 @@ func validateReasoningPart(rp *ReasoningPart) error {
 	if len(rp.Summary) > MaxPartJSONBytes || len(rp.Content) > MaxPartJSONBytes || len(rp.EncryptedContent) > MaxPartJSONBytes {
 		return fmt.Errorf("reasoning exact metadata exceeds %d bytes", MaxPartJSONBytes)
 	}
-	if len(rp.Opaque) > 0 && !json.Valid(rp.Opaque) {
+	if len(rp.Opaque) > 0 && !jsoncodec.Valid(rp.Opaque) {
 		return errors.New("reasoning opaque must be valid JSON")
 	}
 	return nil
@@ -177,9 +189,33 @@ func validateReasoningPart(rp *ReasoningPart) error {
 type ToolDef struct {
 	Name        string
 	Description string
-	Parameters  json.RawMessage
+	Parameters  jsoncodec.RawMessage
 	// Custom selects freeform input instead of JSON-schema arguments.
 	Custom *CustomToolFormat `json:",omitempty"`
+	// OriginalDeclaration is optional producer-certified evidence captured before
+	// lossy decoding. It describes the original, not the current effective schema,
+	// survives in-process clones, and is never serialized or reconstructed.
+	OriginalDeclaration ToolDeclarationProvenance `json:"-"`
+}
+
+// ToolDeclarationProvenance provides content-free RFC 8785 evidence for one
+// original declaration. Producers must validate its original envelope, Unicode
+// strings and parameters before conversion. Valid returns sha256:<lowercase hex>;
+// invalid or unavailable returns no digest. Implementations must be immutable.
+// A namespace producer certifies its reversible projected name and folded description.
+// Missing original parameters cannot be certified from synthesized defaults;
+// missing descriptions are unavailable in description-pinned mode only.
+type ToolDeclarationProvenance interface {
+	SchemaDigest(pinDescription bool) (digest, status string)
+}
+
+// OriginalSchemaDigest returns original evidence, never evidence of later mutations.
+// A nil producer certificate is unavailable, including for deserialized declarations.
+func (t ToolDef) OriginalSchemaDigest(pinDescription bool) (digest, status string) {
+	if t.OriginalDeclaration == nil {
+		return "", "unavailable"
+	}
+	return t.OriginalDeclaration.SchemaDigest(pinDescription)
 }
 
 // ToolChoiceMode selects how tool calls are admitted for this request.

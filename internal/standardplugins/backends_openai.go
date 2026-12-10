@@ -88,7 +88,10 @@ func backendOpenAILegacyWithProfile(n yaml.Node, upstream *http.Client, keys Ups
 // so it only decodes the operator row, applies the optional typed attachment,
 // and returns the adapter.
 func buildOpenAILegacy(n yaml.Node, httpClient *http.Client, keys UpstreamAPIKeys, preparedSend *sdkbilling.PreparedSendProfile) (execbackend.Backend, error) {
-	var y openAIHostedYAML
+	var y struct {
+		openAIHostedYAML `yaml:",inline"`
+		LogprobsModels   []string `yaml:"logprobs_models"`
+	}
 	if err := config.DecodeYAMLNode(n, &y); err != nil {
 		return execbackend.Backend{}, fmt.Errorf("openailegacy backend config: %w", err)
 	}
@@ -107,6 +110,7 @@ func buildOpenAILegacy(n yaml.Node, httpClient *http.Client, keys UpstreamAPIKey
 		SDKMaxRetries:        sdkMaxRetriesOrDefault(y.SDKMaxRetries),
 		QuotaSwitchThreshold: keys.QuotaSwitchThreshold,
 		DefaultVerbosity:     verbosity,
+		LogprobsModels:       y.LogprobsModels,
 		// The typed economic-profile attachment reaches this factory only for
 		// the exact instance it names (see pluginreg.ForInstance). This factory
 		// is the single place where the neutral facts become provider

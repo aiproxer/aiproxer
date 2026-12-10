@@ -7,12 +7,13 @@ import (
 )
 
 // ErrInvalidSteer is the parent of every [SteerRequest.Validate] failure. A
-// request that does not validate makes the whole result unusable, so callers
-// classify with errors.Is instead of parsing messages.
+// request that does not validate makes the whole result unusable (or policy
+// denied when Required), so callers classify errors rather than parse messages.
 var ErrInvalidSteer = errors.New("toolcall: invalid steer request")
 
 // ActionSteer asks core to withhold this completed call and continue the turn
-// once, hidden, with Steer.Instruction. Core may decline; the call then passes.
+// once, hidden, with Steer.Instruction. Core may decline; the call then passes
+// unless Steer.Required opts into policy denial instead.
 const ActionSteer Action = ActionReject + 1
 
 const (
@@ -44,13 +45,18 @@ type SteerRequest struct {
 	// AllowAfterReasoning permits the correction although this attempt already
 	// produced reasoning output.
 	AllowAfterReasoning bool
+
+	// Required forbids releasing this call if correction cannot be admitted or
+	// published. Core returns a policy denial instead of advisory replay. Use
+	// keyed literals when constructing requests to preserve additive evolution.
+	Required bool
 }
 
 // Validate reports whether the request is complete and within its bounds.
 //
 // Every failure wraps [ErrInvalidSteer]. The zero request is invalid, so an
 // unusable request can never steer silently: [Result.UsableSteer] reports it
-// unusable and core takes its pre-existing unusable-result fallback.
+// unusable. Core retains its legacy fallback unless Required opts into denial.
 func (r SteerRequest) Validate() error {
 	if r.Instruction == "" {
 		return fmt.Errorf("%w: instruction is empty", ErrInvalidSteer)
@@ -83,7 +89,9 @@ func (r SteerRequest) Validate() error {
 // pre-existing unusable-result fallback - exactly as for an [ActionSteer] whose
 // request does not validate. Callers must therefore treat
 // r.Action != ActionSteer && r.Steer != nil as unusable in addition to the
-// false this method returns.
+// false this method returns. When Required is explicitly set, core replaces
+// these unusable-result fallbacks with policy denial; this helper does not
+// authorize replay or correction admission.
 func (r Result) UsableSteer() (*SteerRequest, bool) {
 	if r.Action != ActionSteer || r.Steer == nil || r.ToolName != "" || r.ArgsJSON != nil {
 		return nil, false

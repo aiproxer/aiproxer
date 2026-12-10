@@ -16,15 +16,9 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
 )
 
-// TestDefaultRoute_LargePayloadCandidateKeepsTheDefaultModelBinding proves the
-// large-payload lane keeps the generation's default route binding.
-//
-// The large-payload candidate resolves the route in the profile proof, so the
-// route's origin travels with the proof. A candidate that declines to the
-// canonical lane then replays the same route, and the request still addresses
-// the model the backend published: an inventory refresh that withdrew the model
-// must not make the proxy send the canonical id as the wire model.
-func TestDefaultRoute_LargePayloadCandidateKeepsTheDefaultModelBinding(t *testing.T) {
+// A large canonical create using the generation's derived route must keep
+// its native model binding after the inventory withdraws the model.
+func TestDefaultRoute_LargeCreateKeepsTheDefaultModelBinding(t *testing.T) {
 	t.Parallel()
 
 	var (
@@ -56,16 +50,8 @@ func TestDefaultRoute_LargePayloadCandidateKeepsTheDefaultModelBinding(t *testin
 	}))
 	defer upstream.Close()
 
-	spoolDir := t.TempDir()
 	cfg := fmt.Sprintf(`server:
   address: "127.0.0.1:0"
-  large_payload_fast_path:
-    enabled: true
-    threshold_bytes: 4096
-    memory_spool_bytes: 32768
-    max_inflight_spool_bytes: 1048576
-    max_semantic_fact_bytes: 65536
-    spool_dir: %q
 routing:
   max_attempts: 1
 continuity:
@@ -88,7 +74,7 @@ plugins:
       config:
         backend_prefix: wire-backend
         base_url: %q
-`, spoolDir, upstream.URL+"/v1")
+`, upstream.URL+"/v1")
 
 	cfgPath := filepath.Join(t.TempDir(), "large-payload-default-route-e2e.yaml")
 	if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
@@ -114,8 +100,6 @@ plugins:
 	}
 	registry.RunRefresh(t.Context())
 
-	// The body exceeds the large-payload threshold, so the request runs the
-	// candidate lane and replays it on the canonical lane.
 	body := `{"model":"plain-model","stream":true,"messages":[{"role":"user","content":"` +
 		strings.Repeat("a", 8<<10) + `"}]}`
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))

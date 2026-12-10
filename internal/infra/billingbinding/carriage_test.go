@@ -663,12 +663,6 @@ func TestIdentityUsesReferenceFactsWhenDeclared(t *testing.T) {
 	if got := id.ChargePolicyRef(ctx, aipapiCall()); got.ID != "charge-policy" || got.Version != "v3" {
 		t.Fatalf("charge policy ref = %+v, want the declared fact", got)
 	}
-	if got := id.WireCustomerPricingRef(ctx); got.ID != "customer-pricing" {
-		t.Fatalf("wire customer pricing ref = %+v, want the declared fact", got)
-	}
-	if got := id.WireChargePolicyRef(ctx); got.ID != "charge-policy" {
-		t.Fatalf("wire charge policy ref = %+v, want the declared fact", got)
-	}
 	if got := id.OperatorRateRef(ctx, "backend-1", "model-1"); got.ID != "operator-rate-1" {
 		t.Fatalf("operator rate ref = %+v, want per-route fact", got)
 	}

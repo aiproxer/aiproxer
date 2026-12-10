@@ -20,10 +20,15 @@ const RuntimeConvergenceShrinkageBaselineSHA = "efe4624909cea318c7211d5cb3734059
 // its HTTP plumbing (task 5.3: the stdhttp contract field, the mount call site
 // and the runtimebundle projection copy) adds 5 convergence-surface lines that
 // no feature overlay credits and should not, so the floor is re-pinned at the
-// measured post-5.3 reality (-791). A proper re-baseline (new baseline SHA and
+// earlier post-5.3 reality (-791). A proper re-baseline (new baseline SHA and
 // surface counts) belongs to whoever next touches the convergence surfaces;
-// this floor only records where the tree stands today.
-const RuntimeConvergenceMinNetLineReduction = 791
+// the owner-approved prefix-reuse composition allowance adds 139 lines,
+// including nine lines for its process metrics and probe observation binding.
+// The #2699 remote-decider plumbing adds 12 convergence-surface lines that
+// no overlay credits (its credited three-line public option aside); measured
+// again after the #2744 rebase (main-side advance consumed one further
+// line), so the floor is re-pinned at the measured reality (-535).
+const RuntimeConvergenceMinNetLineReduction = 535
 
 // ConnectorArchitectureOverlayMax is the exact-measured ADR 0008 connector
 // architecture overlay ratchet (non-test lines in structurally selected files).
@@ -69,8 +74,13 @@ type AffectedSurfaceBaseline struct {
 // (+26 runtimebundle) and the per-response write deadline file in #2091
 // (+58 stdhttp). The GeoIP overlay already credits the middleware changes in
 // #2091. The convergence floor stays unchanged.
+//
+// The runtimebundle count also includes the Spec B retained-budget wiring
+// (+10): prefix-reuse composition binds the retained slab ledger and the
+// two-level budget at generation publication. The convergence floor stays
+// unchanged.
 var RuntimeConvergenceAffectedSurfaces = []AffectedSurfaceBaseline{
-	{Tree: "internal/infra/runtimebundle", BaselineLines: 10159},
+	{Tree: "internal/infra/runtimebundle", BaselineLines: 10169},
 	{Tree: "internal/infra/runtimehost", BaselineLines: 3056},
 	{Tree: "internal/stdhttp", BaselineLines: 4728},
 	{Tree: "cmd/aipstd", BaselineLines: 998},
@@ -107,21 +117,17 @@ type OverlayMeasurement struct {
 }
 
 // ShrinkageMeasurement is the Requirement 11.5 aggregate plus architecture overlays.
+// Overlays is the ordered measurement of every overlay (connector, path-marker,
+// then historical growth inventory) and is the single input for totals, pass/fail
+// and report output.
 type ShrinkageMeasurement struct {
 	BaselineSHA      string
 	Surfaces         []AffectedSurfaceMeasurement
 	BaselineTotal    int
 	CurrentTotal     int
 	Delta            int // raw current-baseline (includes overlay lines)
-	Connector        OverlayMeasurement
-	PathOverlays     []OverlayMeasurement
-	Growth           OverlayMeasurement // usage-economics growth allowance (per-file growth above locked baselines)
-	SourceOwnership  OverlayMeasurement // config-source ownership growth above the pre-feature baselines
-	APIKeyCredential OverlayMeasurement // api-key-backend-credential-contract composition growth above locked pre-task-2 baselines
-	OpenCoreSeam     OverlayMeasurement // open-core-billing-split task-4.1 attachment-seam growth above locked pre-task-4.1 baselines
-	OpenCoreAdmin    OverlayMeasurement // open-core-billing-split task-4.2 admin-seam net growth above locked pre-task-4.2 baselines
-	OpenCoreServe    OverlayMeasurement // open-core-billing-split task-5.1 C4 serve-lifecycle net growth above locked pre-C4 baselines
-	ConvergenceDelta int                // Delta - overlay lines (legacy Req 11.5 component)
+	Overlays         []OverlayMeasurement
+	ConvergenceDelta int // Delta - overlay lines (legacy Req 11.5 component)
 	RequiredMax      int
 	Pass             bool
 }
@@ -221,12 +227,13 @@ func MeasureRuntimeConvergenceShrinkage(root string) (ShrinkageMeasurement, erro
 	if err != nil {
 		return ShrinkageMeasurement{}, err
 	}
-	m.Connector = connector
 	pathOverlays, err := measurePathMarkerOverlays(root, connector.Files)
 	if err != nil {
 		return ShrinkageMeasurement{}, err
 	}
-	m.PathOverlays = pathOverlays
+	m.Overlays = make([]OverlayMeasurement, 0, 1+len(pathOverlays)+len(growthOverlaySpecs))
+	m.Overlays = append(m.Overlays, connector)
+	m.Overlays = append(m.Overlays, pathOverlays...)
 	claimed := make(map[string]struct{}, len(connector.Files))
 	for _, f := range connector.Files {
 		claimed[f] = struct{}{}
@@ -236,73 +243,25 @@ func MeasureRuntimeConvergenceShrinkage(root string) (ShrinkageMeasurement, erro
 			claimed[f] = struct{}{}
 		}
 	}
-	growth, err := measureUsageEconomicsGrowthOverlay(root, claimed)
-	if err != nil {
-		return ShrinkageMeasurement{}, err
+	for _, spec := range growthOverlaySpecs {
+		overlay, err := measureGrowthOverlay(root, claimed, spec)
+		if err != nil {
+			return ShrinkageMeasurement{}, err
+		}
+		m.Overlays = append(m.Overlays, overlay)
+		for _, f := range spec.files {
+			claimed[f.path] = struct{}{}
+		}
 	}
-	m.Growth = growth
-	for _, f := range growth.Files {
-		claimed[f] = struct{}{}
-	}
-	sourceOwnership, err := measureSourceOwnershipGrowthOverlay(root, claimed)
-	if err != nil {
-		return ShrinkageMeasurement{}, err
-	}
-	m.SourceOwnership = sourceOwnership
-	for _, f := range sourceOwnership.Files {
-		claimed[f] = struct{}{}
-	}
-	apiKeyCredential, err := measureAPIKeyCredentialCompositionOverlay(root, claimed)
-	if err != nil {
-		return ShrinkageMeasurement{}, err
-	}
-	m.APIKeyCredential = apiKeyCredential
-	openCoreSeam, err := measureOpenCoreSeamGrowthOverlay(root, claimed)
-	if err != nil {
-		return ShrinkageMeasurement{}, err
-	}
-	m.OpenCoreSeam = openCoreSeam
-	openCoreAdmin, err := measureOpenCoreAdminGrowthOverlay(root, claimed)
-	if err != nil {
-		return ShrinkageMeasurement{}, err
-	}
-	m.OpenCoreAdmin = openCoreAdmin
-	openCoreServe, err := measureOpenCoreServeGrowthOverlay(root, claimed)
-	if err != nil {
-		return ShrinkageMeasurement{}, err
-	}
-	m.OpenCoreServe = openCoreServe
-	overlayLines := m.Connector.Lines
-	m.Pass = m.Connector.Pass
-	for _, o := range m.PathOverlays {
+	overlayLines := 0
+	m.Pass = true
+	for _, o := range m.Overlays {
 		overlayLines += o.Lines
 		m.Pass = m.Pass && o.Pass
 	}
-	overlayLines += m.Growth.Lines
-	m.Pass = m.Pass && m.Growth.Pass
-	overlayLines += m.SourceOwnership.Lines
-	m.Pass = m.Pass && m.SourceOwnership.Pass
-	overlayLines += m.APIKeyCredential.Lines
-	m.Pass = m.Pass && m.APIKeyCredential.Pass
-	overlayLines += m.OpenCoreSeam.Lines
-	m.Pass = m.Pass && m.OpenCoreSeam.Pass
-	overlayLines += m.OpenCoreAdmin.Lines
-	m.Pass = m.Pass && m.OpenCoreAdmin.Pass
-	overlayLines += m.OpenCoreServe.Lines
-	m.Pass = m.Pass && m.OpenCoreServe.Pass
 	m.ConvergenceDelta = m.Delta - overlayLines
 	m.Pass = m.Pass && m.ConvergenceDelta <= m.RequiredMax
 	return m, nil
-}
-
-// overlays returns the connector overlay followed by the path-marker overlays in
-// table order and the measured growth allowances, for uniform report formatting.
-func (m ShrinkageMeasurement) overlays() []OverlayMeasurement {
-	out := make([]OverlayMeasurement, 0, 5+len(m.PathOverlays))
-	out = append(out, m.Connector)
-	out = append(out, m.PathOverlays...)
-	out = append(out, m.Growth, m.SourceOwnership, m.APIKeyCredential, m.OpenCoreSeam, m.OpenCoreAdmin, m.OpenCoreServe)
-	return out
 }
 
 // FormatRuntimeConvergenceShrinkage renders the machine-checkable Markdown section.
@@ -319,11 +278,11 @@ func FormatRuntimeConvergenceShrinkage(root string) (string, ShrinkageMeasuremen
 	fmt.Fprintln(&b)
 	fmt.Fprintln(&b, "ADR 0008 connector-architecture overlay: approved public host/discovery additions are measured structurally (import markers for discovery/catalog/trust/diagnostics/backendplugin ABI). Additional feature overlays select new production files by path or measure allowlisted growth above locked pre-feature baselines. Each overlay and the legacy convergence component are ratcheted separately.")
 	fmt.Fprintln(&b)
-	fmt.Fprintf(&b, "Config-source ownership growth uses locked per-file baselines at `%s`; only positive growth in its bounded allowlist is credited.\n\n", SourceOwnershipGrowthBaselineSHA)
-	fmt.Fprintf(&b, "API-key credential composition growth uses locked pre-task-2 per-file baselines at `%s`; only positive growth in its bounded allowlist is credited.\n\n", CredentialCompositionGrowthBaselineSHA)
-	fmt.Fprintf(&b, "Open-core seam growth uses owner-authorized locked pre-task-4.1 per-file baselines at `%s`; only positive growth in its bounded allowlist is credited.\n\n", OpenCoreSeamGrowthBaselineSHA)
-	fmt.Fprintf(&b, "Open-core admin seam growth uses owner-authorized locked pre-task-4.2 per-file baselines at `%s`; its net signed growth, clamped at zero, in its bounded allowlist is credited.\n\n", OpenCoreAdminGrowthBaselineSHA)
-	fmt.Fprintf(&b, "Open-core serve growth uses owner-authorized locked pre-C4 per-file baselines at `%s`; its net signed growth, clamped at zero, in its bounded allowlist is credited.\n\n", OpenCoreServeGrowthBaselineSHA)
+	for _, spec := range growthOverlaySpecs {
+		if spec.prose != "" {
+			fmt.Fprintf(&b, spec.prose+"\n\n", spec.baselineSHA)
+		}
+	}
 	fmt.Fprintln(&b, "| Surface | Baseline | Current | Delta |")
 	fmt.Fprintln(&b, "| --- | ---: | ---: | ---: |")
 	for _, s := range m.Surfaces {
@@ -332,12 +291,12 @@ func FormatRuntimeConvergenceShrinkage(root string) (string, ShrinkageMeasuremen
 	fmt.Fprintf(&b, "| **TOTAL** | **%d** | **%d** | **%+d** |\n", m.BaselineTotal, m.CurrentTotal, m.Delta)
 	fmt.Fprintln(&b)
 	fmt.Fprintf(&b, "Raw delta (includes overlays): `%+d`\n\n", m.Delta)
-	for _, o := range m.overlays() {
+	for _, o := range m.Overlays {
 		fmt.Fprintf(&b, "%s overlay lines: `%d` (cap `%d`; files: `%s`)\n\n", o.Name, o.Lines, o.Max, strings.Join(o.Files, "`, `"))
 	}
 	fmt.Fprintf(&b, "Convergence delta (raw − overlays): `%+d`\n\n", m.ConvergenceDelta)
 	fmt.Fprintf(&b, "Required: convergence delta ≤ %+d (remove ≥ %d lines after overlays)", m.RequiredMax, RuntimeConvergenceMinNetLineReduction)
-	for _, o := range m.overlays() {
+	for _, o := range m.Overlays {
 		fmt.Fprintf(&b, "; %s overlay ≤ %d", strings.ToLower(o.Name), o.Max)
 	}
 	fmt.Fprintln(&b, ".")
@@ -349,7 +308,7 @@ func FormatRuntimeConvergenceShrinkage(root string) (string, ShrinkageMeasuremen
 		if m.ConvergenceDelta > m.RequiredMax {
 			reasons = append(reasons, fmt.Sprintf("convergence short by %d lines to reach ≤ %+d", m.ConvergenceDelta-m.RequiredMax, m.RequiredMax))
 		}
-		for _, o := range m.overlays() {
+		for _, o := range m.Overlays {
 			if !o.Pass {
 				reasons = append(reasons, fmt.Sprintf("%s overlay measured %d exceeds cap %d", strings.ToLower(o.Name), o.Lines, o.Max))
 			}

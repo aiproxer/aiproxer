@@ -1,7 +1,6 @@
 package runtime
 
 import (
-	"encoding/json"
 	"maps"
 	"os"
 	"path/filepath"
@@ -9,35 +8,39 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/workspacecontext"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
-func applyContextWorkspace(attempt, ingress *aipapi.Call) bool {
+func applyContextWorkspace(attempt, ingress *aipapi.Call) (bool, error) {
 	for _, key := range []string{"acp.cwd", "acp.workspace", "project_dir", "workspace_path", "cwd", "project"} {
 		var value string
-		if json.Unmarshal(attempt.Extensions[key], &value) == nil && strings.TrimSpace(value) != "" {
-			return false
+		if jsoncodec.Unmarshal(attempt.Extensions[key], &value) == nil && strings.TrimSpace(value) != "" {
+			return false, nil
 		}
 	}
-	path, ok := workspacecontext.Infer(ingress)
+	path, ok, err := workspacecontext.Infer(ingress)
+	if err != nil {
+		return false, err
+	}
 	if !ok || !filepath.IsAbs(path) {
-		return false
+		return false, nil
 	}
 	path = filepath.Clean(path)
 	if filepath.Dir(path) == path {
-		return false
+		return false, nil
 	}
 	info, err := os.Stat(path)
 	if err != nil || !info.IsDir() {
-		return false
+		return false, nil
 	}
-	raw, err := json.Marshal(path)
+	raw, err := jsoncodec.Marshal(path)
 	if err != nil {
-		return false
+		return false, nil
 	}
 	attempt.Extensions = maps.Clone(attempt.Extensions)
 	if attempt.Extensions == nil {
-		attempt.Extensions = make(map[string]json.RawMessage, 1)
+		attempt.Extensions = make(map[string]jsoncodec.RawMessage, 1)
 	}
 	attempt.Extensions["workspace_path"] = raw
-	return true
+	return true, nil
 }

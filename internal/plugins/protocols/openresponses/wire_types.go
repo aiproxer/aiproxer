@@ -1,8 +1,10 @@
 package openresponses
 
 import (
-	"encoding/json"
+	"bytes"
 	"time"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // UsageStats carries token count statistics for building ResponseResource / CompactResource.
@@ -16,27 +18,28 @@ type UsageStats struct {
 
 // WireResponseParam represents the wire request body for OpenResponses POST /responses.
 type WireResponseParam struct {
-	Model                *string         `json:"model,omitempty"`
-	Input                json.RawMessage `json:"input"`
-	Instructions         *string         `json:"instructions,omitempty"`
-	Tools                []WireTool      `json:"tools,omitempty"`
-	ToolChoice           json.RawMessage `json:"tool_choice,omitempty"`
-	ParallelToolCalls    *bool           `json:"parallel_tool_calls,omitempty"`
-	Temperature          *float64        `json:"temperature,omitempty"`
-	TopP                 *float64        `json:"top_p,omitempty"`
-	MaxOutputTokens      *int            `json:"max_output_tokens,omitempty"`
-	MaxToolCalls         *int            `json:"max_tool_calls,omitempty"`
-	Truncation           *string         `json:"truncation,omitempty"`
-	Text                 json.RawMessage `json:"text,omitempty"`
-	Reasoning            json.RawMessage `json:"reasoning,omitempty"`
-	Store                *bool           `json:"store,omitempty"`
-	Background           *bool           `json:"background,omitempty"`
-	PreviousResponseID   *string         `json:"previous_response_id,omitempty"`
-	Metadata             json.RawMessage `json:"metadata,omitempty"`
-	ServiceTier          *string         `json:"service_tier,omitempty"`
-	SafetyIdentifier     *string         `json:"safety_identifier,omitempty"`
-	PromptCacheKey       *string         `json:"prompt_cache_key,omitempty"`
-	PromptCacheRetention *string         `json:"prompt_cache_retention,omitempty"`
+	DirectiveSourceMappingComplete bool                 `json:"-"`
+	Model                          *string              `json:"model,omitempty"`
+	Input                          jsoncodec.RawMessage `json:"input"`
+	Instructions                   *string              `json:"instructions,omitempty"`
+	Tools                          []WireTool           `json:"tools,omitempty"`
+	ToolChoice                     jsoncodec.RawMessage `json:"tool_choice,omitempty"`
+	ParallelToolCalls              *bool                `json:"parallel_tool_calls,omitempty"`
+	Temperature                    *float64             `json:"temperature,omitempty"`
+	TopP                           *float64             `json:"top_p,omitempty"`
+	MaxOutputTokens                *int                 `json:"max_output_tokens,omitempty"`
+	MaxToolCalls                   *int                 `json:"max_tool_calls,omitempty"`
+	Truncation                     *string              `json:"truncation,omitempty"`
+	Text                           jsoncodec.RawMessage `json:"text,omitempty"`
+	Reasoning                      jsoncodec.RawMessage `json:"reasoning,omitempty"`
+	Store                          *bool                `json:"store,omitempty"`
+	Background                     *bool                `json:"background,omitempty"`
+	PreviousResponseID             *string              `json:"previous_response_id,omitempty"`
+	Metadata                       jsoncodec.RawMessage `json:"metadata,omitempty"`
+	ServiceTier                    *string              `json:"service_tier,omitempty"`
+	SafetyIdentifier               *string              `json:"safety_identifier,omitempty"`
+	PromptCacheKey                 *string              `json:"prompt_cache_key,omitempty"`
+	PromptCacheRetention           *string              `json:"prompt_cache_retention,omitempty"`
 	// Include selects additional fields to include in the response resource.
 	Include []string `json:"include,omitempty"`
 	// PresencePenalty/FrequencyPenalty/TopLogprobs are pinned standard sampling
@@ -48,155 +51,186 @@ type WireResponseParam struct {
 	// StreamOptions is the pinned standard SSE transport control. It is a typed
 	// known field; non-null values are rejected before network because the
 	// canonical call has no lossless carrier.
-	StreamOptions json.RawMessage            `json:"stream_options,omitempty"`
-	ExtraFields   map[string]json.RawMessage `json:"-"`
+	StreamOptions jsoncodec.RawMessage            `json:"stream_options,omitempty"`
+	ExtraFields   map[string]jsoncodec.RawMessage `json:"-"`
 }
 
 // WireItem represents a single item on the wire in OpenResponses.
 type WireItem struct {
-	ID        string          `json:"id,omitempty"`
-	Type      string          `json:"type"`
-	Status    string          `json:"status,omitempty"`
-	Role      string          `json:"role,omitempty"`
-	Phase     string          `json:"phase,omitempty"`
-	Content   json.RawMessage `json:"content,omitempty"`
-	CallID    string          `json:"call_id,omitempty"`
-	Name      string          `json:"name,omitempty"`
-	Arguments json.RawMessage `json:"arguments,omitempty"`
-	Output    json.RawMessage `json:"output,omitempty"`
-	Reasoning json.RawMessage `json:"reasoning,omitempty"`
+	ID        string               `json:"id,omitempty"`
+	Type      string               `json:"type"`
+	Status    string               `json:"status,omitempty"`
+	Role      string               `json:"role,omitempty"`
+	Phase     string               `json:"phase,omitempty"`
+	Content   jsoncodec.RawMessage `json:"content,omitempty"`
+	CallID    string               `json:"call_id,omitempty"`
+	Name      string               `json:"name,omitempty"`
+	Arguments jsoncodec.RawMessage `json:"arguments,omitempty"`
+	Output    jsoncodec.RawMessage `json:"output,omitempty"`
+	Reasoning jsoncodec.RawMessage `json:"reasoning,omitempty"`
 	// Summary is the official reasoning-item summary array. Content is reused
 	// for the official reasoning-item content array and for message content.
-	Summary json.RawMessage `json:"summary,omitempty"`
+	Summary jsoncodec.RawMessage `json:"summary,omitempty"`
 	// Signature preserves canonical reasoning integrity metadata that is not
 	// represented by the legacy text-only reasoning field.
 	Signature string `json:"signature,omitempty"`
 	// ReasoningEncryptedContent carries exact reasoning-item encrypted_content
 	// presence without changing the legacy string compaction field below.
-	ReasoningEncryptedContent        json.RawMessage `json:"-"`
-	ReasoningEncryptedContentPresent bool            `json:"-"`
-	SummaryPresent                   bool            `json:"-"`
-	ContentPresent                   bool            `json:"-"`
+	ReasoningEncryptedContent        jsoncodec.RawMessage `json:"-"`
+	ReasoningEncryptedContentPresent bool                 `json:"-"`
+	SummaryPresent                   bool                 `json:"-"`
+	ContentPresent                   bool                 `json:"-"`
 
 	EncapsulatedID string `json:"encapsulated_id,omitempty"`
 	Dialect        string `json:"dialect,omitempty"`
 	Implementor    string `json:"implementor,omitempty"`
 	// EncryptedContent is the pinned-profile compaction blob carried on a
 	// response.compaction output item.
-	EncryptedContent string          `json:"encrypted_content,omitempty"`
-	Opaque           json.RawMessage `json:"opaque,omitempty"`
-	Namespace        string          `json:"namespace,omitempty"`
-	Direction        string          `json:"direction,omitempty"`
-	Data             json.RawMessage `json:"data,omitempty"`
+	EncryptedContent string               `json:"encrypted_content,omitempty"`
+	Opaque           jsoncodec.RawMessage `json:"opaque,omitempty"`
+	Namespace        string               `json:"namespace,omitempty"`
+	Direction        string               `json:"direction,omitempty"`
+	Data             jsoncodec.RawMessage `json:"data,omitempty"`
+
+	legacyPlainMessage bool
 }
 
 // UnmarshalJSON preserves reasoning encrypted_content, including explicit null,
 // while retaining the legacy string field used by compaction items.
 func (w *WireItem) UnmarshalJSON(data []byte) error {
 	type alias WireItem
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(data, &raw); err != nil {
+	var raw map[string]jsoncodec.RawMessage
+	if err := jsoncodec.UnmarshalValidated(data, &raw); err != nil {
 		return err
 	}
+	plainMessage := isLegacyPlainMessage(raw)
 	enc := raw["encrypted_content"]
 	summary, summaryPresent := raw["summary"]
 	content, contentPresent := raw["content"]
 	delete(raw, "encrypted_content")
-	base, err := json.Marshal(raw)
+	base, err := jsoncodec.Marshal(raw)
 	if err != nil {
 		return err
 	}
 	var decoded alias
-	if err := json.Unmarshal(base, &decoded); err != nil {
+	if err := jsoncodec.UnmarshalValidated(base, &decoded); err != nil {
 		return err
 	}
 	*w = WireItem(decoded)
+	w.legacyPlainMessage = plainMessage
 	if w.Type == "reasoning" {
 		w.SummaryPresent = summaryPresent
 		w.ContentPresent = contentPresent
 		if summaryPresent {
-			w.Summary = append(json.RawMessage(nil), summary...)
+			w.Summary = append(jsoncodec.RawMessage(nil), summary...)
 		}
 		if contentPresent {
-			w.Content = append(json.RawMessage(nil), content...)
+			w.Content = append(jsoncodec.RawMessage(nil), content...)
 		}
 	}
 	if len(enc) > 0 {
 		if w.Type == "reasoning" {
 			w.ReasoningEncryptedContentPresent = true
-			w.ReasoningEncryptedContent = append(json.RawMessage(nil), enc...)
-		} else if err := json.Unmarshal(enc, &w.EncryptedContent); err != nil {
+			w.ReasoningEncryptedContent = append(jsoncodec.RawMessage(nil), enc...)
+		} else if err := jsoncodec.UnmarshalValidated(enc, &w.EncryptedContent); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
+func isLegacyPlainMessage(raw map[string]jsoncodec.RawMessage) bool {
+	if _, typed := raw["type"]; typed {
+		return false
+	}
+	role, content := raw["role"], bytes.TrimSpace(raw["content"])
+	if len(content) == 0 || content[0] != '"' {
+		return false
+	}
+	for key := range raw {
+		switch key {
+		case "role", "content", "id", "status":
+		default:
+			return false
+		}
+	}
+	var name string
+	if jsoncodec.UnmarshalValidated(role, &name) != nil {
+		return false
+	}
+	switch name {
+	case "user", "assistant", "system":
+		return true
+	default:
+		return false
+	}
+}
+
 // MarshalJSON emits official reasoning encrypted_content presence without
 // affecting compaction's legacy string field.
 func (w WireItem) MarshalJSON() ([]byte, error) {
 	type alias WireItem
-	base, err := json.Marshal(alias(w))
+	base, err := jsoncodec.Marshal(alias(w))
 	if err != nil {
 		return nil, err
 	}
 	if w.Type != "reasoning" || (!w.ReasoningEncryptedContentPresent && !w.SummaryPresent && !w.ContentPresent) {
 		return base, nil
 	}
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(base, &raw); err != nil {
+	var raw map[string]jsoncodec.RawMessage
+	if err := jsoncodec.UnmarshalValidated(base, &raw); err != nil {
 		return nil, err
 	}
 	if w.SummaryPresent {
 		if len(w.Summary) == 0 {
-			raw["summary"] = json.RawMessage("null")
+			raw["summary"] = jsoncodec.RawMessage("null")
 		} else {
-			raw["summary"] = append(json.RawMessage(nil), w.Summary...)
+			raw["summary"] = append(jsoncodec.RawMessage(nil), w.Summary...)
 		}
 	}
 	if w.ContentPresent {
 		if len(w.Content) == 0 {
-			raw["content"] = json.RawMessage("null")
+			raw["content"] = jsoncodec.RawMessage("null")
 		} else {
-			raw["content"] = append(json.RawMessage(nil), w.Content...)
+			raw["content"] = append(jsoncodec.RawMessage(nil), w.Content...)
 		}
 	}
 	if w.ReasoningEncryptedContentPresent {
 		if len(w.ReasoningEncryptedContent) == 0 {
-			raw["encrypted_content"] = json.RawMessage("null")
+			raw["encrypted_content"] = jsoncodec.RawMessage("null")
 		} else {
-			raw["encrypted_content"] = append(json.RawMessage(nil), w.ReasoningEncryptedContent...)
+			raw["encrypted_content"] = append(jsoncodec.RawMessage(nil), w.ReasoningEncryptedContent...)
 		}
 	}
-	return json.Marshal(raw)
+	return jsoncodec.Marshal(raw)
 }
 
 // WireContentPart represents a content part inside a message or tool result on the wire.
 type WireContentPart struct {
-	Type     string          `json:"type"`
-	Text     string          `json:"text"`
-	ImageURL json.RawMessage `json:"image_url,omitempty"`
+	Type     string               `json:"type"`
+	Text     string               `json:"text"`
+	ImageURL jsoncodec.RawMessage `json:"image_url,omitempty"`
 	// FileID and VideoData capture wire fields that the pinned 2026-04-24
 	// profile does not define. The decoder rejects non-null values before
 	// canonical construction so an unpinned file/video carrier is never silently
 	// dropped; the fields exist only to prove presence and are never emitted.
-	FileID    json.RawMessage `json:"file_id,omitempty"`
-	FileURL   json.RawMessage `json:"file_url,omitempty"`
-	FileData  json.RawMessage `json:"file_data,omitempty"`
-	Filename  string          `json:"filename,omitempty"`
-	VideoURL  json.RawMessage `json:"video_url,omitempty"`
-	VideoData json.RawMessage `json:"video_data,omitempty"`
-	Refusal   string          `json:"refusal,omitempty"`
+	FileID    jsoncodec.RawMessage `json:"file_id,omitempty"`
+	FileURL   jsoncodec.RawMessage `json:"file_url,omitempty"`
+	FileData  jsoncodec.RawMessage `json:"file_data,omitempty"`
+	Filename  string               `json:"filename,omitempty"`
+	VideoURL  jsoncodec.RawMessage `json:"video_url,omitempty"`
+	VideoData jsoncodec.RawMessage `json:"video_data,omitempty"`
+	Refusal   *string              `json:"refusal,omitempty"`
 
-	Reasoning    json.RawMessage `json:"reasoning,omitempty"`
-	Summary      string          `json:"summary,omitempty"`
-	Annotations  json.RawMessage `json:"annotations,omitempty"`
-	AssistantRef string          `json:"assistant_ref,omitempty"`
-	Logprobs     json.RawMessage `json:"logprobs,omitempty"`
+	Reasoning    jsoncodec.RawMessage `json:"reasoning,omitempty"`
+	Summary      string               `json:"summary,omitempty"`
+	Annotations  jsoncodec.RawMessage `json:"annotations,omitempty"`
+	AssistantRef string               `json:"assistant_ref,omitempty"`
+	Logprobs     jsoncodec.RawMessage `json:"logprobs,omitempty"`
 	// rawExtension carries the verbatim wire object of a vendor-prefixed custom
 	// content part so encoding preserves the structured payload losslessly
 	// instead of re-flattening it through the typed struct.
-	rawExtension json.RawMessage `json:"-"`
+	rawExtension jsoncodec.RawMessage `json:"-"`
 }
 
 // MarshalJSON emits a prefixed custom content part verbatim when the decoder
@@ -206,16 +240,16 @@ func (p WireContentPart) MarshalJSON() ([]byte, error) {
 		return p.rawExtension, nil
 	}
 	type alias WireContentPart
-	return json.Marshal(alias(p))
+	return jsoncodec.Marshal(alias(p))
 }
 
 // WireTool represents a tool definition on the wire.
 type WireTool struct {
-	Type        string          `json:"type"`
-	Name        string          `json:"name,omitempty"`
-	Description string          `json:"description,omitempty"`
-	Parameters  json.RawMessage `json:"parameters,omitempty"`
-	Strict      *bool           `json:"strict,omitempty"`
+	Type        string               `json:"type"`
+	Name        string               `json:"name,omitempty"`
+	Description string               `json:"description,omitempty"`
+	Parameters  jsoncodec.RawMessage `json:"parameters,omitempty"`
+	Strict      *bool                `json:"strict,omitempty"`
 }
 
 // WireUsageInputDetails captures known input token detail counters.
@@ -252,18 +286,18 @@ type WireUsage struct {
 	InputTokensPresent  bool                   `json:"-"`
 	OutputTokensPresent bool                   `json:"-"`
 	TotalTokensPresent  bool                   `json:"-"`
-	RawJSON             json.RawMessage        `json:"-"`
+	RawJSON             jsoncodec.RawMessage   `json:"-"`
 }
 
 func (d *WireUsageInputDetails) UnmarshalJSON(data []byte) error {
 	type alias WireUsageInputDetails
 	var decoded alias
-	if err := json.Unmarshal(data, &decoded); err != nil {
+	if err := jsoncodec.UnmarshalValidated(data, &decoded); err != nil {
 		return err
 	}
 	*d = WireUsageInputDetails(decoded)
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(data, &fields); err != nil {
+	var fields map[string]jsoncodec.RawMessage
+	if err := jsoncodec.UnmarshalValidated(data, &fields); err != nil {
 		return err
 	}
 	_, d.CachedTokensPresent = fields["cached_tokens"]
@@ -276,12 +310,12 @@ func (d *WireUsageInputDetails) UnmarshalJSON(data []byte) error {
 func (d *WireUsageOutputDetails) UnmarshalJSON(data []byte) error {
 	type alias WireUsageOutputDetails
 	var decoded alias
-	if err := json.Unmarshal(data, &decoded); err != nil {
+	if err := jsoncodec.UnmarshalValidated(data, &decoded); err != nil {
 		return err
 	}
 	*d = WireUsageOutputDetails(decoded)
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(data, &fields); err != nil {
+	var fields map[string]jsoncodec.RawMessage
+	if err := jsoncodec.UnmarshalValidated(data, &fields); err != nil {
 		return err
 	}
 	_, d.ReasoningTokensPresent = fields["reasoning_tokens"]
@@ -294,12 +328,12 @@ func (d *WireUsageOutputDetails) UnmarshalJSON(data []byte) error {
 func (u *WireUsage) UnmarshalJSON(data []byte) error {
 	type alias WireUsage
 	var decoded alias
-	if err := json.Unmarshal(data, &decoded); err != nil {
+	if err := jsoncodec.UnmarshalValidated(data, &decoded); err != nil {
 		return err
 	}
 	*u = WireUsage(decoded)
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(data, &fields); err != nil {
+	var fields map[string]jsoncodec.RawMessage
+	if err := jsoncodec.UnmarshalValidated(data, &fields); err != nil {
 		return err
 	}
 	_, u.InputTokensPresent = fields["input_tokens"]
@@ -340,51 +374,51 @@ type WireToolChoiceAllowedToolRef struct {
 
 // WireResponseResource represents the complete OpenResponses response resource.
 type WireResponseResource struct {
-	ID                   string          `json:"id"`
-	Object               string          `json:"object"`
-	CreatedAt            int64           `json:"created_at"`
-	Status               string          `json:"status"`
-	CompletedAt          *int64          `json:"completed_at"`
-	Model                string          `json:"model"`
-	Output               []WireItem      `json:"output"`
-	ParallelToolCalls    bool            `json:"parallel_tool_calls"`
-	Reasoning            json.RawMessage `json:"reasoning"`
-	Store                bool            `json:"store"`
-	Background           bool            `json:"background"`
-	Temperature          *float64        `json:"temperature"`
-	Text                 map[string]any  `json:"text"`
-	ToolChoice           json.RawMessage `json:"tool_choice"`
-	Tools                []WireTool      `json:"tools"`
-	TopP                 *float64        `json:"top_p"`
-	PresencePenalty      float64         `json:"presence_penalty"`
-	FrequencyPenalty     float64         `json:"frequency_penalty"`
-	TopLogprobs          int             `json:"top_logprobs"`
-	Truncation           string          `json:"truncation"`
-	Usage                WireUsage       `json:"usage"`
-	Metadata             map[string]any  `json:"metadata"`
-	ServiceTier          string          `json:"service_tier"`
-	MaxOutputTokens      *int            `json:"max_output_tokens"`
-	MaxToolCalls         *int            `json:"max_tool_calls"`
-	Instructions         *string         `json:"instructions"`
-	PreviousResponseID   *string         `json:"previous_response_id"`
-	Error                json.RawMessage `json:"error"`
-	IncompleteDetails    json.RawMessage `json:"incomplete_details"`
-	SafetyIdentifier     *string         `json:"safety_identifier"`
-	PromptCacheKey       *string         `json:"prompt_cache_key"`
-	PromptCacheRetention *string         `json:"prompt_cache_retention"`
-	UsagePresent         bool            `json:"-"`
-	RawJSON              json.RawMessage `json:"-"`
+	ID                   string               `json:"id"`
+	Object               string               `json:"object"`
+	CreatedAt            int64                `json:"created_at"`
+	Status               string               `json:"status"`
+	CompletedAt          *int64               `json:"completed_at"`
+	Model                string               `json:"model"`
+	Output               []WireItem           `json:"output"`
+	ParallelToolCalls    bool                 `json:"parallel_tool_calls"`
+	Reasoning            jsoncodec.RawMessage `json:"reasoning"`
+	Store                bool                 `json:"store"`
+	Background           bool                 `json:"background"`
+	Temperature          *float64             `json:"temperature"`
+	Text                 map[string]any       `json:"text"`
+	ToolChoice           jsoncodec.RawMessage `json:"tool_choice"`
+	Tools                []WireTool           `json:"tools"`
+	TopP                 *float64             `json:"top_p"`
+	PresencePenalty      float64              `json:"presence_penalty"`
+	FrequencyPenalty     float64              `json:"frequency_penalty"`
+	TopLogprobs          int                  `json:"top_logprobs"`
+	Truncation           string               `json:"truncation"`
+	Usage                WireUsage            `json:"usage"`
+	Metadata             map[string]any       `json:"metadata"`
+	ServiceTier          string               `json:"service_tier"`
+	MaxOutputTokens      *int                 `json:"max_output_tokens"`
+	MaxToolCalls         *int                 `json:"max_tool_calls"`
+	Instructions         *string              `json:"instructions"`
+	PreviousResponseID   *string              `json:"previous_response_id"`
+	Error                jsoncodec.RawMessage `json:"error"`
+	IncompleteDetails    jsoncodec.RawMessage `json:"incomplete_details"`
+	SafetyIdentifier     *string              `json:"safety_identifier"`
+	PromptCacheKey       *string              `json:"prompt_cache_key"`
+	PromptCacheRetention *string              `json:"prompt_cache_retention"`
+	UsagePresent         bool                 `json:"-"`
+	RawJSON              jsoncodec.RawMessage `json:"-"`
 }
 
 func (r *WireResponseResource) UnmarshalJSON(data []byte) error {
 	type alias WireResponseResource
 	var decoded alias
-	if err := json.Unmarshal(data, &decoded); err != nil {
+	if err := jsoncodec.UnmarshalValidated(data, &decoded); err != nil {
 		return err
 	}
 	*r = WireResponseResource(decoded)
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(data, &fields); err != nil {
+	var fields map[string]jsoncodec.RawMessage
+	if err := jsoncodec.UnmarshalValidated(data, &fields); err != nil {
 		return err
 	}
 	if raw, ok := fields["usage"]; ok && string(raw) != "null" {
@@ -399,26 +433,26 @@ func (r *WireResponseResource) UnmarshalJSON(data []byte) error {
 
 // WireCompactResource represents the OpenResponses response.compaction resource.
 type WireCompactResource struct {
-	ID           string          `json:"id"`
-	Object       string          `json:"object"`
-	CreatedAt    int64           `json:"created_at"`
-	Status       string          `json:"status"`
-	Model        string          `json:"model"`
-	Output       []WireItem      `json:"output"`
-	Usage        WireUsage       `json:"usage"`
-	UsagePresent bool            `json:"-"`
-	RawJSON      json.RawMessage `json:"-"`
+	ID           string               `json:"id"`
+	Object       string               `json:"object"`
+	CreatedAt    int64                `json:"created_at"`
+	Status       string               `json:"status"`
+	Model        string               `json:"model"`
+	Output       []WireItem           `json:"output"`
+	Usage        WireUsage            `json:"usage"`
+	UsagePresent bool                 `json:"-"`
+	RawJSON      jsoncodec.RawMessage `json:"-"`
 }
 
 func (r *WireCompactResource) UnmarshalJSON(data []byte) error {
 	type alias WireCompactResource
 	var decoded alias
-	if err := json.Unmarshal(data, &decoded); err != nil {
+	if err := jsoncodec.UnmarshalValidated(data, &decoded); err != nil {
 		return err
 	}
 	*r = WireCompactResource(decoded)
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(data, &fields); err != nil {
+	var fields map[string]jsoncodec.RawMessage
+	if err := jsoncodec.UnmarshalValidated(data, &fields); err != nil {
 		return err
 	}
 	if raw, ok := fields["usage"]; ok && string(raw) != "null" {

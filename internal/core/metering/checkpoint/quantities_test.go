@@ -36,7 +36,7 @@ func TestCaptureFrontendIngress_WithMaxOutputTokens_PopulatesQuantities(t *testi
 	origBoundary := snap.Public.Boundary
 	origLifecycle := snap.Public.Lifecycle
 	origCorr := snap.Public.Correlation
-	origCallID := snap.Call.ID
+	origBillable := snap.Billable
 
 	snap.ApplyQuantities([]metering.Quantity{
 		{Component: metering.ComponentRequest, Unit: metering.UnitCount, Value: 99, Present: true},
@@ -53,8 +53,8 @@ func TestCaptureFrontendIngress_WithMaxOutputTokens_PopulatesQuantities(t *testi
 	if snap.Public.Correlation != origCorr {
 		t.Fatal("ApplyQuantities must not mutate Correlation")
 	}
-	if snap.Call.ID != origCallID {
-		t.Fatal("ApplyQuantities must not mutate Call")
+	if snap.Billable != origBillable {
+		t.Fatal("ApplyQuantities must not mutate billable evidence")
 	}
 }
 

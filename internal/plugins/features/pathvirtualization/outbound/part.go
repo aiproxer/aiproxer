@@ -169,6 +169,8 @@ func NewRequestPartHook(
 }
 
 // ID implements sdkhooks.RequestPartHook.
+func (*RequestPartHook) AcceptsContentBlobs() bool { return true }
+
 func (h *RequestPartHook) ID() string {
 	if h == nil {
 		return PartHookID

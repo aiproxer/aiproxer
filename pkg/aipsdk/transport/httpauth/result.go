@@ -31,6 +31,8 @@ type AuthenticationResult struct {
 	// Principal is used when Type is TypePrincipal.
 	Principal execview.PrincipalView
 
+	// Terminal ends the chain after a TypePrincipal, so a native surface owns its paths.
+	Terminal bool
 	// Scope is an optional authoritative safe principal/scope snapshot carried from trusted
 	// auth provider code into the middleware. It is nil for legacy principal-only results.
 	// Raw secrets and transport headers must never be placed here (requirements 2.1, 2.6).

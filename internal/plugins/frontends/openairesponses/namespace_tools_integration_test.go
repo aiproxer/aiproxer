@@ -118,7 +118,7 @@ func TestIntegration_NamespaceToolsRoundTrip(t *testing.T) {
 				t.Fatalf("canonical history call = %+v", callPart)
 			}
 			resultPart := call.Messages[2].Parts[0]
-			if resultPart.ToolCallID != "c1" || string(resultPart.Content) != `"err"` {
+			if resultPart.ToolCallID != "c1" || resultPart.Text != "err" || len(resultPart.Content) != 0 {
 				t.Fatalf("canonical history result = %+v", resultPart)
 			}
 

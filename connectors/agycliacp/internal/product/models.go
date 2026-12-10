@@ -1,10 +1,10 @@
 package product
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/user"
@@ -267,26 +267,14 @@ func newModelsProvider(binary string) modelinventory.Provider {
 	return modelsProvider{binary: binary, run: defaultModelsCommandRunner}
 }
 
-func sanitizeBoundStderr(b []byte) string {
-	return acp.SanitizeBoundStderr(b)
-}
-
 func defaultModelsCommandRunner(ctx context.Context, binary string) ([]byte, error) {
 	if ctx == nil {
 		return nil, modelinventory.ErrNilContext
 	}
 	cmd := exec.CommandContext(ctx, binary, "models")
 	cmd.Env = agyProcessEnv()
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		if stderr.Len() > 0 {
-			return nil, fmt.Errorf("%w: %s", err, sanitizeBoundStderr(stderr.Bytes()))
-		}
-		return nil, err
-	}
-	return out, nil
+	cmd.Stderr = io.Discard
+	return cmd.Output()
 }
 
 func agyProcessEnv() []string {

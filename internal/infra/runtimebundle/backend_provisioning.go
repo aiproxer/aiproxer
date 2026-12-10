@@ -305,7 +305,8 @@ func doctorProvisionedBackend(ctx context.Context, cfg *config.Config, id string
 		if export.Kind != b.FactoryID() {
 			continue
 		}
-		input, err := prepareDiscoveredPhysicalInput(export, b.FactoryID(), id, b.Config, backendplugin.RuntimePolicy{DisableTransportRetries: true}, connectorEvidencePolicy(cfg))
+		policy := connectorRuntimePolicy(backendplugin.RuntimePolicy{DisableTransportRetries: true}, cfg.Server.EffectiveMaxRequestBodyBytesForBudget())
+		input, err := prepareDiscoveredPhysicalInput(export, b.FactoryID(), id, b.Config, policy, connectorEvidencePolicy(cfg))
 		if err != nil {
 			return PluginDoctorReport{}, err
 		}

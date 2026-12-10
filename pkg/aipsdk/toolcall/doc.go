@@ -18,7 +18,15 @@
 // A finalizer may also return ActionSteer with a SteerRequest to ask core to withhold
 // the completed call and continue the turn once, hidden. Core may decline, and an
 // unusable steer takes the same unusable-result fallback as any other result core cannot
-// use; see Result.UsableSteer.
+// use; see Result.UsableSteer. SteerRequest.Required opts into fail-closed refusal:
+// an invalid envelope, absent/declining gate, or unsuccessful correction yields a
+// policy denial instead of replay. A prior gate acceptance is not permission to
+// release. The opt-in applies only to calls reaching Finalize; security consumers
+// must also declare mandatory buffering for their governed calls.
+//
+// Finalizers run in ascending Order, then ID and contribution order. Standard
+// repair defaults to 40 (configurable), path expansion to 41, and name correction
+// to 45. Policies checking the effective document must run after those transforms.
 //
 // A finalizer that must receive the complete assembled arguments before the call may be
 // released declares that through the separate optional BufferingRequirement capability,

@@ -3,6 +3,7 @@ package feature_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/aiproxer/aiproxer/internal/testkit/opensource"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/compaction"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/feature"
@@ -27,6 +29,7 @@ func TestGenerator_DeterministicTwoRunsByteIdentical(t *testing.T) {
 	t.Parallel()
 
 	repoRoot := findRepoRoot(t)
+	requireDevelopmentGenerator(t, repoRoot)
 	scriptPath := filepath.Join(repoRoot, "scripts", "generate-feature-planes.go")
 	tmpDir := t.TempDir()
 	out1Path := filepath.Join(tmpDir, "plane_generated_1.go")
@@ -389,6 +392,26 @@ func findRepoRoot(t *testing.T) string {
 	return ""
 }
 
+// requireDevelopmentGenerator keeps a generator-execution test running wherever
+// the generator is part of the tree. A published distribution ships the SDK with
+// its generated binding and no development generator, so only that tree skips;
+// a development tree that lost the script fails instead of losing the check.
+func requireDevelopmentGenerator(t *testing.T, repoRoot string) {
+	t.Helper()
+	scriptPath := filepath.Join(repoRoot, "scripts", "generate-feature-planes.go")
+	info, err := os.Stat(scriptPath)
+	if err == nil && info.Mode().IsRegular() {
+		return
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stat %s: %v", scriptPath, err)
+	}
+	if opensource.IsDevelopmentTree(repoRoot) {
+		t.Fatalf("development tree is missing the plane generator %s", scriptPath)
+	}
+	t.Skip("scripts/generate-feature-planes.go is private development tooling; the published SDK ships its generated binding only")
+}
+
 // TestGenerator_RejectsIllegalManifests verifies that the generator CLI rejects
 // illegal manifests including duplicate IDs, incomplete source rules, missing combine functions,
 // and invalid multiplicity before any code is generated.
@@ -396,6 +419,7 @@ func TestGenerator_RejectsIllegalManifests(t *testing.T) {
 	t.Parallel()
 
 	repoRoot := findRepoRoot(t)
+	requireDevelopmentGenerator(t, repoRoot)
 	scriptPath := filepath.Join(repoRoot, "scripts", "generate-feature-planes.go")
 
 	cases := []struct {
@@ -413,7 +437,6 @@ var PlaneOne = Plane[[]hooks.SubmitHook]{
 	ID: "duplicate_id",
 	Multiplicity: MultOrdered,
 	Rules: SourceRules{Feature: CombConcatenate},
-	RequestAccess: RequestBodyCanonicalRequired,
 	Combine: func(source SourceKind, cur, inc []hooks.SubmitHook) ([]hooks.SubmitHook, error) { return append(cur, inc...), nil },
 }
 
@@ -421,7 +444,6 @@ var PlaneTwo = Plane[[]hooks.SubmitHook]{
 	ID: "duplicate_id",
 	Multiplicity: MultOrdered,
 	Rules: SourceRules{Feature: CombConcatenate},
-	RequestAccess: RequestBodyCanonicalRequired,
 	Combine: func(source SourceKind, cur, inc []hooks.SubmitHook) ([]hooks.SubmitHook, error) { return append(cur, inc...), nil },
 }
 

@@ -3,13 +3,14 @@ package service
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"sync"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin"
@@ -96,7 +97,7 @@ type watsonxMessageContent struct {
 
 func (mc *watsonxMessageContent) UnmarshalJSON(data []byte) error {
 	var str string
-	if err := json.Unmarshal(data, &str); err == nil {
+	if err := jsoncodec.Unmarshal(data, &str); err == nil {
 		mc.Text = str
 		return nil
 	}
@@ -104,7 +105,7 @@ func (mc *watsonxMessageContent) UnmarshalJSON(data []byte) error {
 		Type string `json:"type"`
 		Text string `json:"text"`
 	}
-	if err := json.Unmarshal(data, &arr); err == nil {
+	if err := jsoncodec.Unmarshal(data, &arr); err == nil {
 		var sb strings.Builder
 		for _, p := range arr {
 			sb.WriteString(p.Text)
@@ -210,7 +211,7 @@ func (c *Client) openChat(ctx context.Context, call aipapi.Call, modelID, deploy
 		})
 	}
 
-	bodyBytes, err := json.Marshal(chatReq)
+	bodyBytes, err := jsoncodec.Marshal(chatReq)
 	if err != nil {
 		return nil, fmt.Errorf("watsonx: marshal chat request: %w", err)
 	}
@@ -262,7 +263,7 @@ func (c *Client) openChat(ctx context.Context, call aipapi.Call, modelID, deploy
 		return nil, fmt.Errorf("watsonx: read chat response: %w", err)
 	}
 	var cr watsonxChatResponse
-	if err := json.Unmarshal(respBody, &cr); err != nil {
+	if err := jsoncodec.Unmarshal(respBody, &cr); err != nil {
 		return nil, fmt.Errorf("watsonx: unmarshal chat response: %w", err)
 	}
 
@@ -343,7 +344,7 @@ func (c *Client) openGeneration(ctx context.Context, call aipapi.Call, modelID, 
 		genReq.Parameters = &watsonxGenerationParameters{MaxNewTokens: &mt}
 	}
 
-	bodyBytes, err := json.Marshal(genReq)
+	bodyBytes, err := jsoncodec.Marshal(genReq)
 	if err != nil {
 		return nil, fmt.Errorf("watsonx: marshal generation request: %w", err)
 	}
@@ -395,7 +396,7 @@ func (c *Client) openGeneration(ctx context.Context, call aipapi.Call, modelID, 
 		return nil, fmt.Errorf("watsonx: read generation response: %w", err)
 	}
 	var gr watsonxGenerationResponse
-	if err := json.Unmarshal(respBody, &gr); err != nil {
+	if err := jsoncodec.Unmarshal(respBody, &gr); err != nil {
 		return nil, fmt.Errorf("watsonx: unmarshal generation response: %w", err)
 	}
 
@@ -495,7 +496,7 @@ func (c *Client) ListModels(ctx context.Context, limit uint32) (backendplugin.Li
 	}
 
 	var fResp foundationModelSpecsResponse
-	if err := json.Unmarshal(body, &fResp); err != nil {
+	if err := jsoncodec.Unmarshal(body, &fResp); err != nil {
 		return backendplugin.ListModelsResponse{}, fmt.Errorf("watsonx: unmarshal foundation models response: %w", err)
 	}
 
@@ -588,7 +589,7 @@ func (c *Client) ListModels(ctx context.Context, limit uint32) (backendplugin.Li
 	}
 
 	var depResp deploymentsResponse
-	if err := json.Unmarshal(dBody, &depResp); err != nil {
+	if err := jsoncodec.Unmarshal(dBody, &depResp); err != nil {
 		return backendplugin.ListModelsResponse{}, fmt.Errorf("watsonx: unmarshal deployments response: %w", err)
 	}
 
@@ -661,7 +662,7 @@ func (s *sliceStream) Close() error {
 func newSSEChatStream(body io.ReadCloser) *ssestream.Stream {
 	return newSSEStream(body, func(payload []byte) string {
 		var chunk watsonxChatResponse
-		if err := json.Unmarshal(payload, &chunk); err != nil {
+		if err := jsoncodec.Unmarshal(payload, &chunk); err != nil {
 			return ""
 		}
 		return extractTextFromChat(&chunk)
@@ -672,7 +673,7 @@ func newSSEChatStream(body io.ReadCloser) *ssestream.Stream {
 func newSSEGenerationStream(body io.ReadCloser) *ssestream.Stream {
 	return newSSEStream(body, func(payload []byte) string {
 		var genResp watsonxGenerationResponse
-		if err := json.Unmarshal(payload, &genResp); err != nil || len(genResp.Results) == 0 {
+		if err := jsoncodec.Unmarshal(payload, &genResp); err != nil || len(genResp.Results) == 0 {
 			return ""
 		}
 		return genResp.Results[0].GeneratedText

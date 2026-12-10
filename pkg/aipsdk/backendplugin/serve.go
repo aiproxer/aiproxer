@@ -6,8 +6,10 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"os"
+	"slices"
 	"strconv"
 	"sync"
 
@@ -23,7 +25,19 @@ const (
 	EnvChannelPipe = "AIP_PLUGIN_CHANNEL_PIPE"
 	// EnvChannelFD is an inherited socket file descriptor on Unix hosts.
 	EnvChannelFD = "AIP_PLUGIN_CHANNEL_FD"
+	// EnvMaxFrameBytes declares the largest Execute client frame the spawning
+	// host will send. The host derives it from the invocation budget. Absent
+	// (an operator-run connector) keeps the ABI default.
+	EnvMaxFrameBytes = "AIP_PLUGIN_MAX_FRAME_BYTES"
 )
+
+// TransportServerOptions admits Execute frames up to the host's declared
+// ceiling and preserves the default transport budget for control RPCs.
+// The per-instance validator enforces the Execute limit.
+func TransportServerOptions(maxFrameBytes uint64) []grpc.ServerOption {
+	receiveLimit := max(DefaultMaxMessageBytes, min(maxFrameBytes, math.MaxInt32))
+	return []grpc.ServerOption{grpc.MaxRecvMsgSize(int(receiveLimit))}
+}
 
 // ServeOptions configures [Serve].
 type ServeOptions struct {
@@ -50,6 +64,20 @@ func Serve(ctx context.Context, svc Service, opts ServeOptions) error {
 // channelListener adapts the single-connection listener to the factory type
 // shared by Serve and its test seam.
 func channelListener(conn net.Conn) net.Listener { return newSingleConnListener(conn) }
+
+// DeclaredMaxFrameBytes returns the client-frame ceiling this process's host
+// declared through [EnvMaxFrameBytes], or zero if it did not declare one.
+// Connectors that build their own gRPC server pass it to [TransportServerOptions].
+func DeclaredMaxFrameBytes() uint64 { return declaredMaxFrameBytes(os.LookupEnv) }
+
+func declaredMaxFrameBytes(lookupEnv func(string) (string, bool)) uint64 {
+	raw, _ := lookupEnv(EnvMaxFrameBytes)
+	v, err := strconv.ParseUint(raw, 10, 64)
+	if err != nil {
+		return 0
+	}
+	return min(v, math.MaxInt32)
+}
 
 // Main is the standard connector entrypoint. It parses the -listen flag, runs
 // [Serve], and exits the process with status 1 when Serve fails.
@@ -81,7 +109,11 @@ func serveWith(
 		Major: desc.ProtocolMajor, Minor: desc.ProtocolMinor,
 		DisableTransportRetries: true, Features: desc.Features,
 	}
-	gs := grpc.NewServer()
+	ceiling := declaredMaxFrameBytes(lookupEnv)
+	if ceiling > DefaultMaxStreamFrameBytes {
+		offer.Features = slices.Concat(offer.Features, []Feature{{Name: FeatureConfiguredInvocationFrames}})
+	}
+	gs := grpc.NewServer(TransportServerOptions(ceiling)...)
 	backendpluginv1.RegisterBackendPluginServer(gs, NewGRPCServer(offer, svc))
 	stop := context.AfterFunc(ctx, gs.Stop)
 	defer stop()

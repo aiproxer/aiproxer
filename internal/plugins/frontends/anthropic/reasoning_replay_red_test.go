@@ -48,10 +48,10 @@ func TestDecodeMessage_assistantThinkingAndRedactedInterleaved_RED(t *testing.T)
 	if err != nil {
 		t.Fatalf("RED: decode interleaved thinking blocks must succeed: %v", err)
 	}
-	if len(d.Call.Messages) != 2 || d.Call.Messages[1].Role != aipapi.RoleAssistant {
-		t.Fatalf("RED: messages: %+v", d.Call.Messages)
+	if len(projectAnthropicHistory(t, d.Call)) != 2 || projectAnthropicHistory(t, d.Call)[1].Role != aipapi.RoleAssistant {
+		t.Fatalf("RED: messages: %+v", projectAnthropicHistory(t, d.Call))
 	}
-	parts := d.Call.Messages[1].Parts
+	parts := projectAnthropicHistory(t, d.Call)[1].Parts
 	if len(parts) != 5 {
 		t.Fatalf("RED: expected five ordered parts (thinking/text/tool/redacted/text), got %d: %+v", len(parts), parts)
 	}
@@ -89,7 +89,7 @@ func TestDecodeMessage_assistantThinkingAndRedactedInterleaved_RED(t *testing.T)
 	if parts[4].Kind != aipapi.PartText || parts[4].Text != "answer" {
 		t.Fatalf("RED: parts[4] = %+v", parts[4])
 	}
-	if got := assistantReasoningParts(d.Call.Messages); len(got) != 2 {
+	if got := assistantReasoningParts(projectAnthropicHistory(t, d.Call)); len(got) != 2 {
 		t.Fatalf("RED: expected two reasoning parts, got %d", len(got))
 	}
 }

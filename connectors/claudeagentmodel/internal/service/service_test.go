@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -44,7 +45,7 @@ func TestService_ConformanceWithFakeSidecar(t *testing.T) {
 	deps := testDeps(t)
 	svc := &Service{deps: &deps}
 	cfg := testConfig(t)
-	configYAML := []byte("executable: " + cfg.Executable + "\nadmin_policy: honor\ndefault_workspace: " + cfg.DefaultWorkspace + "\n")
+	configYAML := []byte("executable: " + strconv.Quote(cfg.Executable) + "\nadmin_policy: honor\ndefault_workspace: " + strconv.Quote(cfg.DefaultWorkspace) + "\n")
 	// The generic execute probe sends a tool-less request. The tool envelope is
 	// proved by the connector's own stream suite instead.
 	report := conformance.RunWith(context.Background(), svc, conformance.Options{

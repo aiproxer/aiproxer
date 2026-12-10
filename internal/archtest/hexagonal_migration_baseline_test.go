@@ -80,7 +80,7 @@ func TestHexagonalMigrationBaselineIncludesAllClassifications(t *testing.T) {
 }
 
 // TestHexagonalMigrationBaselineMatchesGoList locks the migration register from
-// introduce-hexagonal-architecture: direct internal/core imports per listed package
+// against direct internal/core imports per listed package
 // must match the committed baseline (intentional edits only).
 func TestHexagonalMigrationBaselineMatchesGoList(t *testing.T) {
 	t.Parallel()

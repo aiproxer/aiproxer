@@ -15,12 +15,17 @@ package aipapi
 //
 // EventReasoningPart commits: a complete dialect-tagged reasoning part is
 // first-class content (exact historical reasoning) and must block retry/failover.
+// Response extension items can also carry client-visible output on their own.
 func OutputCommitted(ev Event) bool {
 	switch ev.Kind {
 	case EventDecisionResult, EventTextDelta, EventReasoningDelta, EventReasoningOpaqueDelta, EventReasoningPart,
 		EventToolCallStarted, EventToolCallArgsDelta,
 		EventAssistantImageRef, EventAssistantFileRef:
 		return true
+	case EventItem:
+		return ev.Item != nil && ev.Item.Kind == ItemKindExtension &&
+			ev.Item.Extension != nil && ev.Item.Extension.Direction == "response" &&
+			len(ev.Item.Extension.Data) != 0
 	default:
 		return false
 	}

@@ -8,6 +8,7 @@ import (
 
 	sdkauth "github.com/aiproxer/aiproxer/pkg/aipsdk/auth"
 	aipcont "github.com/aiproxer/aiproxer/pkg/aipsdk/continuation"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/toolcall"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/traffic"
 	"gopkg.in/yaml.v3"
 )
@@ -53,6 +54,12 @@ type ContinuationMountWiringFactory func(frontendID, instanceID string, cfg yaml
 // FrontendMountOptions carries runtime wiring for [FrontendMount] beyond the [http.ServeMux].
 // Use composite literals with named fields at call sites.
 type FrontendMountOptions struct {
+	// ReportEgress is compile-only and nil without generation validators.
+	// Mount reports the selected egress implementation, not its factory. All
+	// output paths must satisfy the declaration; absent reports remain unknown.
+	// Invoke synchronously during mount, never retain it in a request handler.
+	ReportEgress func(toolcall.OutputPreserver)
+
 	// PluginCfg is the opaque plugin-local YAML subtree for this frontend instance.
 	PluginCfg yaml.Node
 	// Exec is the runtime execution surface the mounted handler uses to submit canonical calls.
@@ -118,9 +125,11 @@ type FrontendMountOptions struct {
 	// StreamKeepaliveInterval is the recovery SSE keepalive interval. Zero uses
 	// the stream package default (12s).
 	StreamKeepaliveInterval time.Duration
-	// LargePayload carries optional large-payload fast-path candidate configuration
-	// for supported frontends.
-	LargePayload any
+	// NativeResponsesSeam is the optional Responses lifecycle delegate an
+	// Enterprise composition supplies. A frontend that supports it invokes the
+	// seam before its own decode; a nil value leaves ordinary behaviour intact.
+	// Frontends that cannot invoke it ignore the field.
+	NativeResponsesSeam NativeResponsesSeamCarrier
 	// Log is the host logger the mounted frontend uses for its own diagnostics
 	// (decode, execute, encode, and cleanup failures). A frontend without a
 	// logger cannot report an internal failure, so the standard composition

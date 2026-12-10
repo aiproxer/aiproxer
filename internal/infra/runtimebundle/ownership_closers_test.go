@@ -31,6 +31,12 @@ var closerAcquisitionOwnership = []ownershipEntry{
 		Notes:  "Pre-Host process closer retained for joinInitialFailureCleanup on compile/publish/bind failure.",
 	},
 	{
+		Symbol: "host_admission.go:prepareHostAdmission:acq#0:append(ps.closers, admission.Close)#0",
+		Class:  ownershipProcess,
+		Source: "host_admission.go → startup host admission attachment",
+		Notes:  "Transfers the factory's optional closer into ProcessServices, including on invalid hooks or factory failure, before any generation compilation.",
+	},
+	{
 		Symbol: "process_services.go:NewProcessServices:acq#0:append(ps.closers, c)#0",
 		Class:  ownershipProcess,
 		Source: "process_services.go → NewProcessServices register helper",
@@ -56,10 +62,10 @@ var closerAcquisitionOwnership = []ownershipEntry{
 	},
 
 	{
-		Symbol: "build_lifecycle.go:RegisterPluginBuildCleanup:acq#0:append(closers, func:once.Do|normalizePluginCleanupErr|cleanup)#0",
+		Symbol: "build_lifecycle.go:RegisterPluginBuildCleanup:acq#0:append(closers, func:once.Do|normalizePluginCleanupErr|safety.Call)#0",
 		Class:  ownershipGeneration,
 		Source: "build_lifecycle.go → RegisterPluginBuildCleanup",
-		Notes:  "Idempotent once-wrapped connector BuildResult cleanup for nil-ledger rollback bags.",
+		Notes:  "Idempotent once-wrapped connector BuildResult cleanup for nil-ledger rollback bags; the panic containment runs inside the once so a panic cannot cache success.",
 	},
 	{
 		Symbol: "build_model.go:buildBackends:acq#0:assign:cleanup=res.Cleanup#0",

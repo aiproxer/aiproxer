@@ -191,16 +191,15 @@ func Mount(mux *http.ServeMux, opts aipsdk.FrontendMountOptions) error {
 		}
 		_ = context.AfterFunc(opts.GenerationContext, closeWiring)
 	}
-	var lpCfg frontendpipe.LargePayloadConfig
-	if c, ok := opts.LargePayload.(frontendpipe.LargePayloadConfig); ok {
-		lpCfg = c
-	}
+	// The configured inbound cap is authoritative for protocol decoding too, so a
+	// raised payload limit does not stop at a compiled-in 32 MiB protocol default.
+	protocolLimits := proto.LimitsForRequestCap(opts.MaxRequestBodyBytes)
 	handler := NewHandler(HandlerConfig{
 		Executor:                opts.Exec,
 		DefaultRouteSelector:    opts.DefaultRoute,
 		RoutePrefixes:           opts.RoutePrefixes,
 		MaxRequestBodyBytes:     opts.MaxRequestBodyBytes,
-		ProtocolLimits:          proto.DefaultLimits(),
+		ProtocolLimits:          protocolLimits,
 		DecodeAdmission:         opts.DecodeAdmission,
 		Authorizer:              opts.Authorizer,
 		RequireAuthentication:   !opts.AllowUnauthenticated,
@@ -213,8 +212,8 @@ func Mount(mux *http.ServeMux, opts aipsdk.FrontendMountOptions) error {
 		HTTPHeaders:             opts.HTTPHeaders,
 		StreamKeepaliveInterval: opts.StreamKeepaliveInterval,
 		Log:                     diag.LoggerOrDefault(opts.Log),
-		LargePayload:            lpCfg,
-		Profile:                 NewProfile(),
+
+		NativeResponsesSeam: opts.NativeResponsesSeam,
 	})
 
 	if mux != nil {
@@ -229,13 +228,14 @@ func Mount(mux *http.ServeMux, opts aipsdk.FrontendMountOptions) error {
 							DefaultRouteSelector: opts.DefaultRoute,
 							RoutePrefixes:        opts.RoutePrefixes,
 							MaxMessageBytes:      opts.MaxRequestBodyBytes,
-							ProtocolLimits:       proto.DefaultLimits(),
+							ProtocolLimits:       protocolLimits,
 						}),
 						// The generation context is the runtime-owned shutdown signal:
 						// every session of this handler observes it and closes exactly once
 						// when the generation quiesces during reload or server shutdown.
 						ShutdownCtx:           opts.GenerationContext,
 						MaxMessageBytes:       opts.MaxRequestBodyBytes,
+						Log:                   opts.Log,
 						Authorizer:            opts.Authorizer,
 						RequireAuthentication: !opts.AllowUnauthenticated,
 						AllowUnauthenticated:  opts.AllowUnauthenticated,
@@ -244,7 +244,7 @@ func Mount(mux *http.ServeMux, opts aipsdk.FrontendMountOptions) error {
 				mux.Handle(claim.ServePattern, wsHandler)
 				continue
 			}
-			mux.Handle(claim.ServePattern, handler)
+			mux.Handle(claim.ServePattern, frontendpipe.WithInferenceAdmission(handler, WireErrors{}, nil))
 		}
 	}
 

@@ -2,7 +2,6 @@ package geminigenerate
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"iter"
@@ -15,6 +14,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/infra/diagredact"
 	"github.com/aiproxer/aiproxer/internal/safecast"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 	"google.golang.org/genai"
 )
 
@@ -276,7 +276,7 @@ func (s *genaiStream) handleFunctionCall(fc *genai.FunctionCall) error {
 		s.activeToolID = id
 	}
 	if len(fc.Args) > 0 {
-		b, err := json.Marshal(fc.Args)
+		b, err := jsoncodec.Marshal(fc.Args)
 		if err != nil {
 			return fmt.Errorf("gemini: marshal tool arguments: %w", err)
 		}
@@ -381,7 +381,7 @@ func geminiUsageAccounting(u *genai.GenerateContentResponseUsageMetadata) aipapi
 }
 
 func rawUsageJSON(usage any) string {
-	b, err := json.Marshal(usage)
+	b, err := jsoncodec.Marshal(usage)
 	if err != nil {
 		return ""
 	}

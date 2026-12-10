@@ -35,21 +35,28 @@ var annotateResponseHeaderNames = map[string]struct{}{
 var terminalResponseHeaderNames = buildTerminalResponseHeaderNames()
 
 func buildTerminalResponseHeaderNames() map[string]struct{} {
-	names := make(map[string]struct{}, len(annotateResponseHeaderNames)+3)
+	names := make(map[string]struct{}, len(annotateResponseHeaderNames)+5)
 	for k := range annotateResponseHeaderNames {
 		names[k] = struct{}{}
 	}
 	names["Www-Authenticate"] = struct{}{}
 	names["Retry-After"] = struct{}{}
+	// Native AWS surfaces classify an auth failure by `X-Amzn-ErrorType` and
+	// correlate it by `X-Amzn-RequestId`, so a stock AWS SDK never parses the
+	// body to decide whether to retry. Both are inert unless an Enterprise
+	// native authenticator sets them. The names are canonicalized because
+	// http.Header canonicalizes everything it stores and looks up, and Go's
+	// canonical form of `ErrorType` is `Errortype`.
+	for _, name := range []string{"X-Amzn-ErrorType", "X-Amzn-RequestId"} {
+		names[http.CanonicalHeaderKey(name)] = struct{}{}
+	}
 	return names
 }
 
 // Middleware returns an HTTP handler that runs providers in order before delegating to next.
-// Provider errors are fail-closed (HTTP 500). Empty provider list is a no-op passthrough here
-// only; product wiring must supply providers so anonymous pass-through never replaces configured
-// authentication (auth-architecture 1.7 / 5.6). A non-empty nil-only list fails closed (HTTP 500).
-// When log is non-nil, provider failures emit one structured log line (trace via request context).
-// It is the zero-hook compatibility wrapper around [SelfDefenseMiddleware] and observes nothing.
+// Provider errors are fail-closed (HTTP 500). Empty provider list is a no-op passthrough here only;
+// product wiring must supply providers so anonymous pass-through never replaces configured auth
+// (auth-architecture 1.7 / 5.6); a non-empty nil-only list fails closed. It observes nothing.
 func Middleware(log *slog.Logger, providers []httpauth.Provider, next http.Handler) http.Handler {
 	return middleware(log, providers, SelfDefenseHooks{}, next)
 }
@@ -93,13 +100,11 @@ func middleware(log *slog.Logger, providers []httpauth.Provider, hooks SelfDefen
 			return
 		}
 		ctx := r.Context()
-		// Capture credential matchers at each Principal success while header state is current,
-		// but defer attaching the pending matcher until the full provider chain succeeds.
-		// Principal, scope, and ingress attribution still propagate during the chain.
-		// hadPrincipal only records that a provider accepted the request; the adaptive
-		// entry is cleared only once the whole chain completes without a terminal rejection.
+		// Capture matchers at each Principal success but defer attaching the pending one
+		// until the chain succeeds; the adaptive entry clears only on a rejection-free chain.
 		var pendingMatcher secretguard.Matcher
 		var hadPrincipal bool
+	chain:
 		for _, p := range nonNil {
 			res, err := p.Authenticate(ctx, w, r)
 			if err != nil {
@@ -121,6 +126,7 @@ func middleware(log *slog.Logger, providers []httpauth.Provider, hooks SelfDefen
 			case httpauth.TypePrincipal:
 				hadPrincipal = true
 				ctx = httpauth.WithPrincipal(ctx, res.Principal)
+				ctx = httpauth.WithSatisfiedLevel(ctx, res.SatisfiedLevel)
 				if res.Scope != nil {
 					ctx = httpauth.WithScope(ctx, *res.Scope)
 				}
@@ -131,6 +137,9 @@ func middleware(log *slog.Logger, providers []httpauth.Provider, hooks SelfDefen
 					pendingMatcher = attacher.captureAuthSuccessMatcher(r, res)
 				}
 				r = r.WithContext(ctx)
+				if res.Terminal { // owns its surface; the shared success tail still runs
+					break chain
+				}
 			case httpauth.TypeAnnotate:
 				mergeAnnotateResponseHeaders(ctx, log, w.Header(), res.ResponseHeaders)
 			case httpauth.TypeReject, httpauth.TypeChallenge:

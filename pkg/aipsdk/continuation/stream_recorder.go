@@ -253,7 +253,11 @@ func outputItems(events []aipapi.Event) []aipapi.Item {
 	var reasoningText strings.Builder
 	var reasoningSig strings.Builder
 	var reasoningOpaque []byte
-	toolCalls := make(map[string]*aipapi.ToolCallItem)
+	type toolCallAssembly struct {
+		item *aipapi.ToolCallItem
+		args strings.Builder
+	}
+	toolCalls := make(map[string]*toolCallAssembly)
 	toolOrder := make([]string, 0)
 	var activeToolID string
 
@@ -310,11 +314,11 @@ func outputItems(events []aipapi.Event) []aipapi.Item {
 			id := event.ToolCallID
 			if id != "" {
 				activeToolID = id
-				if _, exists := toolCalls[id]; !exists {
-					toolCalls[id] = &aipapi.ToolCallItem{CallID: id, Name: event.ToolName}
+				if acc, exists := toolCalls[id]; !exists {
+					toolCalls[id] = &toolCallAssembly{item: &aipapi.ToolCallItem{CallID: id, Name: event.ToolName}}
 					toolOrder = append(toolOrder, id)
 				} else if event.ToolName != "" {
-					toolCalls[id].Name = event.ToolName
+					acc.item.Name = event.ToolName
 				}
 			}
 		case aipapi.EventToolCallArgsDelta:
@@ -323,13 +327,13 @@ func outputItems(events []aipapi.Event) []aipapi.Item {
 				id = activeToolID
 			}
 			if id != "" {
-				tc, exists := toolCalls[id]
+				acc, exists := toolCalls[id]
 				if !exists {
-					tc = &aipapi.ToolCallItem{CallID: id}
-					toolCalls[id] = tc
+					acc = &toolCallAssembly{item: &aipapi.ToolCallItem{CallID: id}}
+					toolCalls[id] = acc
 					toolOrder = append(toolOrder, id)
 				}
-				tc.Arguments = append(tc.Arguments, []byte(event.Delta)...)
+				acc.args.WriteString(event.Delta)
 			}
 		case aipapi.EventToolCallFinished:
 			flushText()
@@ -339,8 +343,9 @@ func outputItems(events []aipapi.Event) []aipapi.Item {
 				id = activeToolID
 			}
 			if id != "" {
-				if tc, ok := toolCalls[id]; ok {
-					items = append(items, aipapi.Item{Kind: aipapi.ItemKindToolCall, Status: aipapi.ItemStatusCompleted, ToolCall: tc})
+				if acc, ok := toolCalls[id]; ok {
+					acc.item.Arguments = acc.args.String()
+					items = append(items, aipapi.Item{Kind: aipapi.ItemKindToolCall, Status: aipapi.ItemStatusCompleted, ToolCall: acc.item})
 					delete(toolCalls, id)
 				}
 			}
@@ -349,8 +354,9 @@ func outputItems(events []aipapi.Event) []aipapi.Item {
 	flushText()
 	flushReasoning()
 	for _, id := range toolOrder {
-		if tc, ok := toolCalls[id]; ok {
-			items = append(items, aipapi.Item{Kind: aipapi.ItemKindToolCall, Status: aipapi.ItemStatusCompleted, ToolCall: tc})
+		if acc, ok := toolCalls[id]; ok {
+			acc.item.Arguments = acc.args.String()
+			items = append(items, aipapi.Item{Kind: aipapi.ItemKindToolCall, Status: aipapi.ItemStatusCompleted, ToolCall: acc.item})
 		}
 	}
 	return items

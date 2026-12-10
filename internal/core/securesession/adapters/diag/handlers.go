@@ -2,7 +2,6 @@ package diag
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/core/securesession/app"
 	"github.com/aiproxer/aiproxer/internal/core/securesession/domain"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // Handler serves secure-session operator diagnostics under a URL prefix (e.g. /debug/sessions).
@@ -278,7 +278,7 @@ func (h *Handler) serveAudit(ctx context.Context, w http.ResponseWriter, r *http
 			Seq:       it.Seq,
 			TurnID:    string(it.TurnID),
 			Action:    it.Action,
-			Result:    json.RawMessage([]byte(res)),
+			Result:    jsoncodec.RawMessage([]byte(res)),
 			CreatedAt: it.CreatedAt.UTC().Format(time.RFC3339Nano),
 		})
 	}
@@ -417,11 +417,11 @@ type transcriptItemDTO struct {
 }
 
 type auditItemDTO struct {
-	Seq       int64           `json:"seq"`
-	TurnID    string          `json:"turn_id"`
-	Action    string          `json:"action"`
-	Result    json.RawMessage `json:"result"`
-	CreatedAt string          `json:"created_at"`
+	Seq       int64                `json:"seq"`
+	TurnID    string               `json:"turn_id"`
+	Action    string               `json:"action"`
+	Result    jsoncodec.RawMessage `json:"result"`
+	CreatedAt string               `json:"created_at"`
 }
 
 func mapAttemptEvidence(ev domain.AttemptEvidence, pol domain.PolicyMetadata, rawAudit bool) attemptDTO {
@@ -563,7 +563,7 @@ func redactAuditResultJSON(raw string, pol domain.PolicyMetadata, allowRaw bool)
 
 	fallbackDigest := func(input string) string {
 		dig := app.DigestJSONFields(input, pol)
-		b, mErr := json.Marshal(map[string]any{"event_digest": json.RawMessage([]byte(dig))})
+		b, mErr := jsoncodec.Marshal(map[string]any{"event_digest": jsoncodec.RawMessage([]byte(dig))})
 		if mErr != nil {
 			return `{"event_digest":{"digest":"invalid_json"}}`
 		}
@@ -571,7 +571,7 @@ func redactAuditResultJSON(raw string, pol domain.PolicyMetadata, allowRaw bool)
 	}
 
 	var m map[string]any
-	if err := json.Unmarshal([]byte(raw), &m); err != nil {
+	if err := jsoncodec.Unmarshal([]byte(raw), &m); err != nil {
 		// security: invalid JSON must not bypass digest-only audit exposure (stored rows are untrusted bytes).
 		return fallbackDigest(raw)
 	}
@@ -579,14 +579,14 @@ func redactAuditResultJSON(raw string, pol domain.PolicyMetadata, allowRaw bool)
 	if !ok {
 		return fallbackDigest(raw)
 	}
-	evJSON, err := json.Marshal(ev)
+	evJSON, err := jsoncodec.Marshal(ev)
 	if err != nil {
 		return fallbackDigest(raw)
 	}
 	dig := app.DigestJSONFields(string(evJSON), pol)
-	m["event_digest"] = json.RawMessage([]byte(dig))
+	m["event_digest"] = jsoncodec.RawMessage([]byte(dig))
 	delete(m, "event")
-	b, err := json.Marshal(m)
+	b, err := jsoncodec.Marshal(m)
 	if err != nil {
 		return fallbackDigest(raw)
 	}
@@ -603,7 +603,7 @@ func (h *Handler) logOrDefault() *slog.Logger {
 func (h *Handler) writeJSON(ctx context.Context, w http.ResponseWriter, r *http.Request, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	enc := json.NewEncoder(w)
+	enc := jsoncodec.NewEncoder(w)
 	enc.SetEscapeHTML(true)
 	if err := enc.Encode(v); err != nil {
 		if r != nil {

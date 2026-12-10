@@ -54,6 +54,21 @@ func unknownPart(t *testing.T) aipapi.Part {
 }
 
 // validSurrogateFor builds a correctly correlated surrogate for the given artifact and config.
+func selectionReasoningTexts(call aipapi.Call) []string {
+	var out []string
+	for _, item := range call.Items {
+		if item.Kind == aipapi.ItemKindReasoning && item.Reasoning != nil && item.Reasoning.Reasoning != nil {
+			out = append(out, item.Reasoning.Reasoning.Text)
+		}
+		for _, cp := range item.Content {
+			if cp.Kind == aipapi.ContentPartReasoning && cp.Reasoning != nil {
+				out = append(out, cp.Reasoning.Text)
+			}
+		}
+	}
+	return out
+}
+
 func validSurrogateFor(cfg CompressionConfig, art TurnArtifact) *ReasoningSurrogate {
 	semDigest := computeSemanticDigest(art.Reasoning)
 	// Build segments exactly matching semantic subset.
@@ -416,7 +431,7 @@ func TestSelectReasoningView_SelectReasoningViewsHelper(t *testing.T) {
 		t.Fatalf("attach: %v", err)
 	}
 	// Build candidates as transform does: collectRestoreCandidates with a missing call
-	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("visible answer")}}}}
+	call := aipapi.Call{Items: aipapi.NormalizedItems(aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("visible answer")}}}})}
 	_, candidates, err := collectRestoreCandidates(&call, []TurnArtifact{snapArt}, aipapi.ReasoningReplaySupport{Dialects: []aipapi.ReasoningDialect{aipapi.ReasoningDialectOpenAIChatTextV1}})
 	if err != nil {
 		t.Fatalf("collect: %v", err)
@@ -475,7 +490,7 @@ func TestSelectReasoningView_PolicyAllowSameHash(t *testing.T) {
 	_ = store.(CompressionStore).BindCompressionJob(context.Background(), claim, "job-pol")
 	sur2 := validSurrogateFor(cfg, snapArt)
 	_ = store.(CompressionStore).AttachSurrogate(context.Background(), claim, "job-pol", *sur2)
-	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("visible")}}}}
+	call := aipapi.Call{Items: aipapi.NormalizedItems(aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("visible")}}}})}
 	_, candidates, _ := collectRestoreCandidates(&call, []TurnArtifact{snapArt}, supported)
 	svc := CompressionServices{EgressPolicy: fakeAllowPolicy{version: cfg.EgressPolicyRef}, Sanitizer: fakeSan{}}
 	meta := request.AttemptMeta{Scope: scope.PrincipalScopeView{PrincipalID: scope.Known("user-1")}}
@@ -522,7 +537,7 @@ func TestSelectReasoningView_PolicyRotatedVersionDeny(t *testing.T) {
 	_ = store.(CompressionStore).BindCompressionJob(context.Background(), claim, "job-deny")
 	sur2 := validSurrogateFor(cfg, snapArt)
 	_ = store.(CompressionStore).AttachSurrogate(context.Background(), claim, "job-deny", *sur2)
-	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("visible")}}}}
+	call := aipapi.Call{Items: aipapi.NormalizedItems(aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("visible")}}}})}
 	_, candidates, _ := collectRestoreCandidates(&call, []TurnArtifact{snapArt}, supported)
 	svcDeny := CompressionServices{EgressPolicy: fakeDenyPolicy{version: "v2"}, Sanitizer: fakeSan{}}
 	meta := request.AttemptMeta{Scope: scope.PrincipalScopeView{PrincipalID: scope.Known("user-1")}}
@@ -569,7 +584,7 @@ func TestSelectReasoningView_PolicyRedactionMismatch(t *testing.T) {
 	_ = store.(CompressionStore).BindCompressionJob(context.Background(), claim, "job-redact")
 	sur2 := validSurrogateFor(cfg, snapArt)
 	_ = store.(CompressionStore).AttachSurrogate(context.Background(), claim, "job-redact", *sur2)
-	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("visible")}}}}
+	call := aipapi.Call{Items: aipapi.NormalizedItems(aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("visible")}}}})}
 	_, candidates, _ := collectRestoreCandidates(&call, []TurnArtifact{snapArt}, supported)
 	svc := CompressionServices{EgressPolicy: fakeRedactPolicy{version: cfg.EgressPolicyRef}, Sanitizer: fakeSan{}}
 	meta := request.AttemptMeta{Scope: scope.PrincipalScopeView{PrincipalID: scope.Known("user-1")}}
@@ -608,7 +623,7 @@ func TestSelectReasoningView_TrustedScopeFromContext(t *testing.T) {
 	_ = store.(CompressionStore).BindCompressionJob(context.Background(), claim, "job-scope")
 	sur2 := validSurrogateFor(cfg, snapArt)
 	_ = store.(CompressionStore).AttachSurrogate(context.Background(), claim, "job-scope", *sur2)
-	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("visible")}}}}
+	call := aipapi.Call{Items: aipapi.NormalizedItems(aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("visible")}}}})}
 	supported := aipapi.ReasoningReplaySupport{Dialects: []aipapi.ReasoningDialect{aipapi.ReasoningDialectOpenAIChatTextV1}}
 	_, candidates, _ := collectRestoreCandidates(&call, []TurnArtifact{snapArt}, supported)
 	// Simple capturing policy - records principal from trusted control-plane input
@@ -637,7 +652,7 @@ func TestSelectReasoningView_TrustedScopeFromContext(t *testing.T) {
 		t.Fatalf("policy should prefer meta scope, got %q", capturing2.gotPrincipal)
 	}
 	// Changing Call.Messages should not affect policy input
-	call2 := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("different visible content that should not affect policy")}}}}
+	call2 := aipapi.Call{Items: aipapi.NormalizedItems(aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("different visible content that should not affect policy")}}}})}
 	_, candidates2, _ := collectRestoreCandidates(&call2, []TurnArtifact{snapArt}, supported)
 	capturing3 := &capturingPolicy{version: cfg.EgressPolicyRef}
 	svc3 := CompressionServices{EgressPolicy: capturing3, Sanitizer: fakeSan{}}
@@ -673,7 +688,7 @@ func TestSelectReasoningView_PolicyCalledOnce(t *testing.T) {
 	_ = store.(CompressionStore).BindCompressionJob(context.Background(), claim, "job-once")
 	sur := validSurrogateFor(cfg, snapArt)
 	_ = store.(CompressionStore).AttachSurrogate(context.Background(), claim, "job-once", *sur)
-	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("visible")}}}}
+	call := aipapi.Call{Items: aipapi.NormalizedItems(aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("visible")}}}})}
 	supported := aipapi.ReasoningReplaySupport{Dialects: []aipapi.ReasoningDialect{aipapi.ReasoningDialectOpenAIChatTextV1}}
 	_, candidates, _ := collectRestoreCandidates(&call, []TurnArtifact{snapArt}, supported)
 	var cnt atomic.Int32
@@ -732,33 +747,33 @@ func TestSelectReasoningView_ConsumerReceivesMapAndShadowDefault(t *testing.T) {
 	xformShadow := NewAttemptTransform(cfgShadow, store)
 	xformShadow2 := NewAttemptTransformWithCompanionPolicyServicesAndStage(cfgShadow, store, svc, CompanionPolicy{}, nil)
 	_ = xformShadow
-	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: visible}}}
+	call := aipapi.Call{Items: aipapi.NormalizedItems(aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: visible}}})}
 	meta := request.AttemptMeta{BackendID: "be", Model: "m", Session: session.SessionView{AuthoritativeSessionID: "sess-consumer"}, ReplaySupport: aipapi.ReasoningReplaySupport{Dialects: []aipapi.ReasoningDialect{aipapi.ReasoningDialectOpenAIChatTextV1}}, Scope: scope.PrincipalScopeView{PrincipalID: scope.Known("user-1")}}
 	_, err := xformShadow2.HandleAttempt(context.Background(), &call, meta, request.Services{})
 	if err != nil {
 		t.Fatalf("handle shadow: %v", err)
 	}
-	for _, p := range call.Messages[0].Parts {
-		if p.Reasoning != nil && p.Reasoning.Text == "compressed" {
+	for _, text := range selectionReasoningTexts(call) {
+		if text == "compressed" {
 			t.Fatalf("shadow must not use surrogate text")
 		}
 	}
 	cfgActive := cfg
 	cfgActive.Compression.Mode = CompressionActive
 	xformActive := NewAttemptTransformWithCompanionPolicyServicesAndStage(cfgActive, store, svc, CompanionPolicy{}, nil)
-	call2 := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: visible}}}
+	call2 := aipapi.Call{Items: aipapi.NormalizedItems(aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: visible}}})}
 	_, err = xformActive.HandleAttempt(context.Background(), &call2, meta, request.Services{})
 	if err != nil {
 		t.Fatalf("handle active: %v", err)
 	}
 	found := false
-	for _, p := range call2.Messages[0].Parts {
-		if p.Reasoning != nil && p.Reasoning.Text == "compressed" {
+	for _, text := range selectionReasoningTexts(call2) {
+		if text == "compressed" {
 			found = true
 		}
 	}
 	if !found {
-		t.Fatalf("active should restore surrogate, got %+v", call2.Messages[0].Parts)
+		t.Fatalf("active should restore surrogate, got %+v", call2.Items)
 	}
 	// call2 should still be call (consumer identity returns call); 6.2 would
 	// later modify, but 6.1 shadow/active both keep call unchanged for now
@@ -817,7 +832,7 @@ func TestSelectReasoningView_TransformShadowAlwaysOriginal(t *testing.T) {
 
 	// Now create transform in shadow mode (default) and ensure it does not substitute surrogate
 	xform := NewAttemptTransformWithCompanionPolicyServicesAndStage(cfg, store, CompressionServices{}, CompanionPolicy{}, nil)
-	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: visible}}}
+	call := aipapi.Call{Items: aipapi.NormalizedItems(aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: visible}}})}
 	meta := request.AttemptMeta{
 		BackendID: "be",
 		Model:     "m",
@@ -828,29 +843,29 @@ func TestSelectReasoningView_TransformShadowAlwaysOriginal(t *testing.T) {
 	}
 	// Ensure match eligible via catalog: use builtin catalog disabled but rule matches be
 	// Call is missing reasoning, so restore should inject original (not surrogate) in shadow
-	origCallText := call.Messages[0].Parts[0].Text
+	origCallText := call.Items[0].Content[0].Text
 	_, err = xform.HandleAttempt(context.Background(), &call, meta, request.Services{})
 	if err != nil {
 		t.Fatalf("handle: %v", err)
 	}
 	// Shadow must not inject surrogate text "compressed"
-	for _, p := range call.Messages[0].Parts {
-		if p.Reasoning != nil && p.Reasoning.Text == "compressed" {
+	for _, text := range selectionReasoningTexts(call) {
+		if text == "compressed" {
 			t.Fatalf("shadow must not use surrogate text, got surrogate in call")
 		}
 	}
 	// But original should be restored (since shadow always original, and candidates were restorable)
-	if len(call.Messages[0].Parts) == 1 && call.Messages[0].Parts[0].Text == origCallText {
+	if len(selectionReasoningTexts(call)) == 0 && len(call.Items) == 1 && call.Items[0].Content[0].Text == origCallText {
 		t.Fatalf("shadow should have restored original reasoning, but no reasoning found")
 	}
 	foundOriginal := false
-	for _, p := range call.Messages[0].Parts {
-		if p.Reasoning != nil && strings.Contains(p.Reasoning.Text, strings.Repeat("a", 20)) {
+	for _, text := range selectionReasoningTexts(call) {
+		if strings.Contains(text, strings.Repeat("a", 20)) {
 			foundOriginal = true
 		}
 	}
 	if !foundOriginal {
-		t.Fatalf("shadow should have original reasoning restored, parts=%+v", call.Messages[0].Parts)
+		t.Fatalf("shadow should have original reasoning restored, items=%+v", call.Items)
 	}
 }
 

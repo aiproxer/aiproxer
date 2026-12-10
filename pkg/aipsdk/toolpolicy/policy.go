@@ -27,6 +27,8 @@ const (
 // legacy Principal projection (requirement 2.6). A zero Scope preserves local/anonymous
 // identity semantics.
 type Meta struct {
+	// Approval is present only for a core-certified, still-exact queued fragment.
+	Approval   *Approval
 	TraceID    string
 	ALegID     string
 	BLegID     string

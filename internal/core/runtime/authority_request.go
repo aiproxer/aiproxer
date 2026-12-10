@@ -12,6 +12,7 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/core/authoritycoord"
 	"github.com/aiproxer/aiproxer/internal/core/execctx"
+	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/core/snapshotgen"
 	"github.com/aiproxer/aiproxer/internal/core/terminalwork"
 	terminalworkapp "github.com/aiproxer/aiproxer/internal/core/terminalwork/app"
@@ -63,12 +64,11 @@ type requestAuthorityState struct {
 	LeaseSetReleaseAcceptErr  error
 	LeaseSetUncertainErr      error
 
+	inheritedOccupancy          bool
 	individualLeaseCleanupOwned bool
 	// Workload is trusted content-free billing classification captured before
 	// terminal paths may receive a bare caller context.
-	Workload         usageevidence.WorkloadIdentity
-	workloadMu       sync.RWMutex
-	workloadByALegID map[string]usageevidence.WorkloadIdentity
+	Workload usageevidence.WorkloadIdentity
 }
 
 // leaseRenewalSnapshot returns the last successfully published renewal state.
@@ -179,48 +179,53 @@ func requestAuthorityFrom(ctx context.Context) *requestAuthorityState {
 	return st
 }
 
-func (st *requestAuthorityState) setWorkloadForALeg(aLegID string, workload usageevidence.WorkloadIdentity) {
-	if st == nil || workload.IsZero() {
-		return
+func (st *requestAuthorityState) inheritOccupancy(requestID, aLegID, traceID string, workload usageevidence.WorkloadIdentity) *requestAuthorityState {
+	if st.ExecutableGen != nil {
+		st.ExecutableGen.Retain()
 	}
-	aLegID = strings.TrimSpace(aLegID)
-	if aLegID == "" {
-		return
+	return &requestAuthorityState{
+		RequestID: requestID, AttemptID: aLegID, TraceID: traceID,
+		LeaseID: st.LeaseID, inheritedOccupancy: true, ExecutableGen: st.ExecutableGen, Workload: workload,
 	}
-	st.workloadMu.Lock()
-	if st.workloadByALegID == nil {
-		st.workloadByALegID = make(map[string]usageevidence.WorkloadIdentity)
-	}
-	st.workloadByALegID[aLegID] = workload
-	st.workloadMu.Unlock()
 }
 
-func (st *requestAuthorityState) workloadForALeg(aLegID string) (usageevidence.WorkloadIdentity, bool) {
-	if st == nil {
-		return usageevidence.WorkloadIdentity{}, false
+// requestAdmissionModel projects the single model named by the frontend ingress
+// route selector for model-family admission policy. Composite or unparsable
+// selectors yield no single model, so family rules fall back to the un-scoped
+// ceiling. Admission precedes executor alias expansion, submit hooks and A-leg
+// route overrides; those later rewrites do not re-scope the admitted request.
+func requestAdmissionModel(ingress *aipapi.Call) string {
+	if ingress == nil {
+		return ""
 	}
-	aLegID = strings.TrimSpace(aLegID)
-	if aLegID == "" {
-		return usageevidence.WorkloadIdentity{}, false
+	return routing.SingleLeafModel(ingress.Route.Selector)
+}
+
+// releaseBoundGeneration returns the generation pin acquired for one
+// admission attempt; the single owner of that release pattern for both
+// early-exit paths in admitRequestAuthority.
+func releaseBoundGeneration(g *snapshotgen.ExecutableGeneration) {
+	if g != nil {
+		g.Release()
 	}
-	st.workloadMu.RLock()
-	workload, ok := st.workloadByALegID[aLegID]
-	st.workloadMu.RUnlock()
-	return workload, ok
 }
 
 // admitRequestAuthorityOnce runs the logical-request coordinator after FE ingress
 // (requirements 4.5, 8.1, 9.3, 10.4). Nil coordinator still persists FE ingress when
 // a MeteringRecorder is configured (task 3.3), then returns.
 func (e *Executor) admitRequestAuthorityOnce(ctx context.Context, requestID, aLegID, traceID string, sc scope.PrincipalScopeView) (context.Context, error) {
+	return e.admitRequestAuthority(ctx, requestID, aLegID, traceID, sc, nil)
+}
+
+func (e *Executor) admitRequestAuthority(ctx context.Context, requestID, aLegID, traceID string, sc scope.PrincipalScopeView, ingress *aipapi.Call) (context.Context, error) {
 	if e == nil {
 		return ctx, nil
 	}
-	workload, err := billingWorkloadIdentityForALeg(ctx, aLegID)
+	workload, err := billingWorkloadIdentity(ctx)
 	if err != nil {
 		return ctx, fmt.Errorf("executor: billing workload identity: %w", err)
 	}
-	if err := e.enrichFrontendIngressQuantities(ctx); err != nil {
+	if err := e.enrichFrontendIngressQuantities(ctx, ingress); err != nil {
 		if IsIngressCountUnavailable(err) {
 			// Strict posture: keep the typed, bounded class intact so the
 			// frontend can answer with an honest retryable status.
@@ -231,6 +236,17 @@ func (e *Executor) admitRequestAuthorityOnce(ctx context.Context, requestID, aLe
 	holder := meteringHolderFrom(ctx)
 	if _, err := e.persistFrontendIngressFact(ctx, holder); err != nil {
 		return ctx, fmt.Errorf("executor: metering frontend ingress fact: %w", err)
+	}
+	admitRequestID := strings.TrimSpace(requestID)
+	aLegID, traceID = strings.TrimSpace(aLegID), strings.TrimSpace(traceID)
+	lifecycle, parentLeaseID, auxPolicy := e.requestAdmissionLifecycle(ctx)
+	if parent := requestAuthorityFrom(ctx); parent != nil {
+		if parent.RequestID == admitRequestID && parent.AttemptID == aLegID {
+			return ctx, nil
+		}
+		if auxPolicy != "acquire_own" {
+			return withRequestAuthority(ctx, parent.inheritOccupancy(admitRequestID, aLegID, traceID, workload)), nil
+		}
 	}
 	if e.RequestCoordinator == nil {
 		exec := (*snapshotgen.ExecutableGeneration)(nil)
@@ -244,31 +260,6 @@ func (e *Executor) admitRequestAuthorityOnce(ctx context.Context, requestID, aLe
 			return ctx, nil
 		}
 	}
-	lifecycle := metering.LifecycleLogicalRequest
-	parentLeaseID := ""
-	auxPolicy := ""
-	if parent := requestAuthorityFrom(ctx); parent != nil {
-		policy := strings.ToLower(strings.TrimSpace(e.ConcurrencyAuxiliaryLeasePolicy))
-		if policy == "" || policy == "inherit" || execctx.AuxiliaryDepth(ctx) == 0 {
-			// Default: auxiliary Execute reuses parent occupancy (requirement 10.10).
-			if workload.IsZero() {
-				return ctx, nil
-			}
-			parent.setWorkloadForALeg(aLegID, workload)
-			return ctx, nil
-		}
-		// acquire_own: continue into Admit with auxiliary lifecycle below.
-		lifecycle = metering.LifecycleAuxiliaryRequest
-		parentLeaseID = parent.LeaseID
-		auxPolicy = "acquire_own"
-	} else if execctx.AuxiliaryDepth(ctx) > 0 {
-		lifecycle = metering.LifecycleAuxiliaryRequest
-		policy := strings.ToLower(strings.TrimSpace(e.ConcurrencyAuxiliaryLeasePolicy))
-		if policy == "acquire_own" {
-			auxPolicy = "acquire_own"
-		}
-	}
-	admitRequestID := strings.TrimSpace(requestID)
 	idempotencyKey := "req:" + admitRequestID
 	if auxPolicy == "acquire_own" {
 		// Distinct logical identity so acquire_own does not replay the parent lease.
@@ -280,10 +271,27 @@ func (e *Executor) admitRequestAuthorityOnce(ctx context.Context, requestID, aLe
 		idempotencyKey = "req-aux:" + admitRequestID
 	}
 	admitScope := trustedFrontendIngressScope(ctx, sc)
+	var boundGen *snapshotgen.ExecutableGeneration
+	if e.SnapshotGeneration != nil {
+		boundGen = e.SnapshotGeneration.AcquireCurrentExecutable()
+	}
+	coord := e.requestAdmissionCoordinator(boundGen)
+	if coord == nil {
+		releaseBoundGeneration(boundGen)
+		if !workload.IsZero() {
+			return withRequestAuthority(ctx, &requestAuthorityState{Workload: workload}), nil
+		}
+		return ctx, nil
+	}
+	model := ""
+	if coord.UsesRequestModel() {
+		model = requestAdmissionModel(ingress)
+	}
 	in := authority.RequestAdmission{
 		RequestID:      admitRequestID,
 		ALegID:         strings.TrimSpace(aLegID),
 		TraceID:        strings.TrimSpace(traceID),
+		Model:          model,
 		Perspective:    metering.PerspectiveCustomer,
 		Lifecycle:      lifecycle,
 		Scope:          admitScope,
@@ -299,30 +307,11 @@ func (e *Executor) admitRequestAuthorityOnce(ctx context.Context, requestID, aLe
 	if holder != nil && holder.FrontendIngress != nil {
 		in.Exposure.Quantities = append([]metering.Quantity(nil), holder.FrontendIngress.Public.Quantities...)
 	}
-	var boundGen *snapshotgen.ExecutableGeneration
-	if e.SnapshotGeneration != nil {
-		boundGen = e.SnapshotGeneration.AcquireCurrentExecutable()
-	}
-	coord := e.RequestCoordinator
-	if boundGen != nil && boundGen.RequestCoord != nil {
-		coord = boundGen.RequestCoord
-		if e.RequestCoordinator != nil && e.RequestCoordinator.HasGenerationScopedRequestProviders() {
-			coord = e.RequestCoordinator
-		}
-	}
-	if coord == nil {
-		if boundGen != nil {
-			boundGen.Release()
-		}
-		if !workload.IsZero() {
-			return withRequestAuthority(ctx, &requestAuthorityState{Workload: workload}), nil
-		}
-		return ctx, nil
-	}
 	d, err := coord.Admit(ctx, in)
 	if err != nil {
-		if boundGen != nil {
-			boundGen.Release()
+		releaseBoundGeneration(boundGen)
+		if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(err, ctxErr) {
+			return ctx, ctxErr
 		}
 		return ctx, mapRequestAuthorityError(err)
 	}
@@ -363,6 +352,34 @@ func (e *Executor) admitRequestAuthorityOnce(ctx context.Context, requestID, aLe
 	outCtx := withRequestAuthority(hbCtx, st)
 	e.startLeaseHeartbeat(outCtx, st)
 	return outCtx, nil
+}
+
+func (e *Executor) requestAdmissionCoordinator(gen *snapshotgen.ExecutableGeneration) *authoritycoord.RequestCoordinator {
+	candidate := e.RequestCoordinator
+	if gen == nil || gen.RequestCoord == nil || candidate.HasGenerationScopedRequestProviders() {
+		return candidate
+	}
+	if candidate != nil && candidate.Concurrency != nil && candidate.ConcurrencyDescriptor == nil && gen.ConcurrencyRegistration == nil {
+		bound := *gen.RequestCoord
+		bound.Concurrency = candidate.Concurrency
+		bound.ConcurrencyDescriptor = nil
+		return &bound
+	}
+	return gen.RequestCoord
+}
+
+func (e *Executor) requestAdmissionLifecycle(ctx context.Context) (metering.LifecycleScope, string, string) {
+	if execctx.AuxiliaryDepth(ctx) == 0 {
+		return metering.LifecycleLogicalRequest, "", ""
+	}
+	policy := strings.ToLower(strings.TrimSpace(e.ConcurrencyAuxiliaryLeasePolicy))
+	if parent := requestAuthorityFrom(ctx); parent != nil && policy != "" && policy != "inherit" {
+		return metering.LifecycleAuxiliaryRequest, parent.LeaseID, "acquire_own"
+	}
+	if policy == "acquire_own" {
+		return metering.LifecycleAuxiliaryRequest, "", "acquire_own"
+	}
+	return metering.LifecycleAuxiliaryRequest, "", ""
 }
 
 func leaseTargetsFromDecision(ld authority.LeaseDecision) []leaseRenewTarget {
@@ -454,12 +471,39 @@ func (st *requestAuthorityState) holdExecutableResolution() func() {
 	}
 }
 
+func (st *requestAuthorityState) settlement(facts []metering.Fact) authority.RequestSettlement {
+	return authority.RequestSettlement{
+		RequestID: st.RequestID, Handles: st.Decision.Stack.Handles(), Facts: facts, BoundVersions: st.Decision.BoundVersions,
+	}
+}
+
+func (e *Executor) settleLocalRequestAuthority(ctx context.Context, facts []metering.Fact) error {
+	st := requestAuthorityFrom(ctx)
+	if e == nil || st == nil || st.Settled || st.Released || st.executableReleaseReady.Load() || st.settleHandoffAccepted {
+		return nil
+	}
+	if st.inheritedOccupancy {
+		return e.settleRequestAuthority(ctx, nil)
+	}
+	coord := e.requestCoordinatorFor(st)
+	handled, err := coord.SettleUnpersisted(ctx, st.Decision.Stack, st.settlement(facts))
+	if handled && err == nil && len(st.Decision.Stack.UnfinishedSettleProviders()) == 0 {
+		return e.settleRequestAuthority(ctx, nil)
+	}
+	return err
+}
+
 func (e *Executor) settleRequestAuthority(ctx context.Context, facts []metering.Fact) error {
 	if e == nil {
 		return nil
 	}
 	st := requestAuthorityFrom(ctx)
 	if st == nil || st.Settled || st.Released || st.executableReleaseReady.Load() {
+		return nil
+	}
+	if st.inheritedOccupancy {
+		st.Settled, st.Released = true, true
+		st.releaseBoundExecutable()
 		return nil
 	}
 	coord := e.requestCoordinatorFor(st)
@@ -469,12 +513,7 @@ func (e *Executor) settleRequestAuthority(ctx context.Context, facts []metering.
 	var settleErr error
 	if st.settleHandoffAccepted {
 		settleErr = terminalworkapp.ErrDurablePending
-	} else if err := coord.Settle(ctx, st.Decision.Stack, authority.RequestSettlement{
-		RequestID:     st.RequestID,
-		Handles:       st.Decision.Stack.Handles(),
-		Facts:         facts,
-		BoundVersions: st.Decision.BoundVersions,
-	}); err != nil {
+	} else if err := coord.Settle(ctx, st.Decision.Stack, st.settlement(facts)); err != nil {
 		st.settleHandoffAccepted, settleErr = e.acceptSettleDurableIntents(st.withExecutableResolution(ctx), st)
 	}
 	e.stopLeaseHeartbeat(st)
@@ -505,6 +544,11 @@ func (e *Executor) releaseRequestAuthority(ctx context.Context) error {
 	}
 	st := requestAuthorityFrom(ctx)
 	if st == nil || st.Settled || st.Released || st.executableReleaseReady.Load() {
+		return nil
+	}
+	if st.inheritedOccupancy {
+		st.Released = true
+		st.releaseBoundExecutable()
 		return nil
 	}
 	if st.settleHandoffAccepted {
@@ -825,30 +869,24 @@ func boundVersionsForProvider(st *requestAuthorityState, providerID string) term
 	return ver
 }
 
-// mapRequestAuthorityError converts coordinator denials into client-safe policy
-// errors. Concurrency denials use the stable concurrency_limit category and must
-// not include internal lease IDs (requirements 10.11, 14.3).
 func mapRequestAuthorityError(err error) error {
-	var denied *authoritycoord.DeniedError
-	if errors.As(err, &denied) && denied != nil && denied.ProviderID == "concurrency" {
-		return aipapi.NewPolicyDeniedError(
-			"request_authority",
-			"",
-			"concurrency_limit",
-			"concurrency_limit",
-			"active request limit reached",
-			nil,
-		)
+	if denial := coordinatorLimitDenial(err, authority.StageRequestAdmit); denial != nil {
+		return denial
 	}
-	var unavail *authoritycoord.UnavailableError
-	if errors.As(err, &unavail) && unavail != nil && unavail.ProviderID == "concurrency" {
+	var providerID string
+	if unavail, ok := errors.AsType[*authoritycoord.UnavailableError](err); ok && unavail != nil {
+		providerID = unavail.ProviderID
+	} else if denied, ok := err.(*authoritycoord.DeniedError); ok && denied != nil {
+		providerID = denied.ProviderID
+	}
+	if providerID == "concurrency" {
 		return aipapi.NewPolicyFailureError(
 			"request_authority",
 			"",
 			"concurrency_unavailable",
 			"concurrency_limit",
 			"concurrency authority unavailable",
-			nil,
+			err,
 		)
 	}
 	return fmt.Errorf("executor: request authority: %w", err)

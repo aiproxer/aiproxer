@@ -13,6 +13,7 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/feature"
 	sdkhooks "github.com/aiproxer/aiproxer/pkg/aipsdk/hooks"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/request"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/codes"
@@ -25,9 +26,13 @@ const (
 )
 
 type AttemptTransformStageResult struct {
-	Excluded   bool
+	Kind       request.AttemptDecisionKind
 	ReasonCode string
 	ProviderID string
+}
+
+func (r AttemptTransformStageResult) Excluded() bool {
+	return r.Kind == request.AttemptExcludeCandidate || r.Kind == request.AttemptPolicyExcludeCandidate
 }
 
 func RunCandidateAttemptTransformStage(
@@ -61,6 +66,7 @@ func RunCandidateAttemptTransformStage(
 	if active == 0 {
 		return res, nil
 	}
+	ctx = context.WithValue(ctx, decisionCandidateKey{}, meta.CandidateKey)
 	start := time.Now()
 	outcome := "ok"
 	ctx, span := otel.Tracer(otelScopeExtensions).Start(ctx, "aip.extension.candidate_attempt_transform")
@@ -80,36 +86,35 @@ func RunCandidateAttemptTransformStage(
 		if execctx.IsSuppressedPluginID(ctx, tr.ID()) {
 			continue
 		}
-		mode := tr.FailureMode()
-		if mode == sdkhooks.FailureModeUnspecified {
-			mode = sdkhooks.FailOpen
+		stage := prepareTurnStage(ctx, tr, tr.FailureMode())
+		input := meta
+		if stage.participant != nil {
+			input = isolateAttemptMeta(meta)
 		}
-		before := aipapi.CloneCall(*call)
-		r := runBoundedCall(ctx, ev, feature.StageIDCandidateAttemptTransform, tr.ID(), call, func(c context.Context, target *aipapi.Call) (request.AttemptDecision, error) {
+		// Scoped stages evaluate an isolated snapshot; their original call remains intact.
+		before := *call
+		if stage.participant == nil {
+			before = aipapi.CloneCall(*call)
+		}
+		r, err := runTurnStageCall(stage, log, ev, feature.StageIDCandidateAttemptTransform, tr.ID(), tr, call, func(c context.Context, target *aipapi.Call) (request.AttemptDecision, error) {
 			return safety.CallValue(safety.BoundaryExtension, "candidate_attempt_transform", func() (request.AttemptDecision, error) {
-				return tr.HandleAttempt(c, target, meta, svc)
+				return tr.HandleAttempt(c, target, input, svc)
 			})
 		})
-		if r.ParentCanceled || r.TimedOut || r.Err != nil {
+		if err != nil {
+			outcome = "error"
+			return res, err
+		}
+		if failed, ferr := finishTurnStage(ctx, log, obs, ev, attemptTransformFailureCfg, tr.ID(), stage, r); failed {
 			*call = before
-			if r.ParentCanceled {
-				outcome = "error"
-				return res, r.Err
-			}
-			if r.TimedOut {
-				if cont, terr := handleProviderTimeout(ctx, log, obs, ev, attemptTransformFailureCfg, r.IterCtx, tr.ID(), r.Deadline, mode); cont {
-					continue
-				} else {
-					outcome = "error"
-					return res, terr
-				}
-			}
-			if cont, ferr := handleProviderFailure(ctx, log, obs, ev, attemptTransformFailureCfg, r.IterCtx, tr.ID(), r.Deadline, mode, r.Err); cont {
-				continue
-			} else {
+			if ferr != nil {
 				outcome = "error"
 				return res, ferr
 			}
+			continue
+		}
+		if stage.discardBindingResult(ev, feature.StageIDCandidateAttemptTransform, tr.ID(), r.Deadline, r.Value.Kind != request.AttemptContinue) {
+			continue
 		}
 		switch r.Value.Kind {
 		case request.AttemptContinue:
@@ -118,10 +123,12 @@ func RunCandidateAttemptTransformStage(
 				outcome = "error"
 				return res, PolicyErrorFromMalformed(feature.StageIDCandidateAttemptTransform, tr.ID(), vErr)
 			}
-		case request.AttemptExcludeCandidate:
+			publishAttemptDecision(r.IterCtx, ev, tr, r.Value, r.Deadline)
+		case request.AttemptExcludeCandidate, request.AttemptPolicyExcludeCandidate:
 			*call = before
 			outcome = "excluded"
-			res = AttemptTransformStageResult{Excluded: true, ProviderID: tr.ID(), ReasonCode: safeAttemptTransformReasonCode(r.Value.ReasonCode)}
+			publishAttemptDecision(r.IterCtx, ev, tr, r.Value, r.Deadline)
+			res = AttemptTransformStageResult{Kind: r.Value.Kind, ProviderID: tr.ID(), ReasonCode: safeAttemptTransformReasonCode(r.Value.ReasonCode)}
 			return res, nil
 		default:
 			*call = before
@@ -152,6 +159,14 @@ var attemptTransformFailureCfg = stageFailureConfig{
 			ReasonCode: ReasonAttemptTransformFailure, ClientCategory: CategoryFailure, FailureMode: mode, Deadline: deadline,
 		})
 	},
+}
+
+func publishAttemptDecision(ctx context.Context, ev *DecisionEvidence, tr request.AttemptTransform, result request.AttemptDecision, deadline time.Time) {
+	outcome := policydecision.OutcomeAllow
+	if result.Kind == request.AttemptExcludeCandidate || result.Kind == request.AttemptPolicyExcludeCandidate {
+		outcome = policydecision.OutcomeSkip
+	}
+	reportAccepted(ctx, ev, feature.StageIDCandidateAttemptTransform, tr.ID(), deadline, tr, policydecision.AcceptedDecision{Outcome: outcome, Effect: policydecision.EffectNone, ReasonCode: result.ReasonCode})
 }
 
 func safeAttemptTransformReasonCode(code string) string {

@@ -253,14 +253,10 @@ func TestProject_AfterMessageItemMessageAnchor_NotMovedPastToolItems(t *testing.
 		textItem(aipapi.RoleUser, "u0", "u0"),
 		anchor,
 		{
-			Kind:   aipapi.ItemKindToolCall,
-			ID:     "tc1",
-			Status: aipapi.ItemStatusCompleted,
-			ToolCall: &aipapi.ToolCallItem{
-				CallID:    "c1",
-				Name:      "w",
-				Arguments: json.RawMessage(`{}`),
-			},
+			Kind:     aipapi.ItemKindToolCall,
+			ID:       "tc1",
+			Status:   aipapi.ItemStatusCompleted,
+			ToolCall: toolCallFixture("c1", "w", json.RawMessage(`{}`)),
 		},
 		{
 			Kind:   aipapi.ItemKindToolResult,

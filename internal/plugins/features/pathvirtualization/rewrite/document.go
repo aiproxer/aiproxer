@@ -20,13 +20,13 @@ package rewrite
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"io"
 	"strconv"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/plugins/features/pathvirtualization"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // stringSpan is the exact byte range of one JSON string literal inside a payload,
@@ -74,7 +74,7 @@ func (r *Rewriter) rewriteDocument(raw []byte, pointers pathvirtualization.Selec
 // cannot read, and a value like 1e400 must not be refused for being out of range
 // when no selected leaf refers to it.
 func decodePayload(raw []byte) (any, error) {
-	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder := jsoncodec.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
 	var document any
 	if err := decoder.Decode(&document); err != nil {
@@ -167,7 +167,7 @@ type spanFrame struct {
 // from the decoder itself, so a literal is located exactly, whatever whitespace,
 // member order, or escaping the client used.
 func findSelectedStringSpans(document []byte, keys map[string]struct{}) ([]stringSpan, error) {
-	decoder := json.NewDecoder(bytes.NewReader(document))
+	decoder := jsoncodec.NewDecoder(bytes.NewReader(document))
 	decoder.UseNumber()
 
 	var (
@@ -199,7 +199,7 @@ func findSelectedStringSpans(document []byte, keys map[string]struct{}) ([]strin
 				return nil, errors.New("payload holds more than one JSON value")
 			}
 			rootSeen = true
-			if delim, isDelim := token.(json.Delim); isDelim {
+			if delim, isDelim := token.(jsoncodec.Delim); isDelim {
 				if delim == '{' || delim == '[' {
 					frames = append(frames, newSpanFrame("", 0, delim == '{'))
 				}
@@ -210,7 +210,7 @@ func findSelectedStringSpans(document []byte, keys map[string]struct{}) ([]strin
 		}
 
 		top := &frames[len(frames)-1]
-		if delim, isDelim := token.(json.Delim); isDelim && (delim == '}' || delim == ']') {
+		if delim, isDelim := token.(jsoncodec.Delim); isDelim && (delim == '}' || delim == ']') {
 			// Closing a container completes the value the parent already accounted
 			// for when it was opened, so the parent's position does not advance here.
 			frames = frames[:len(frames)-1]
@@ -232,7 +232,7 @@ func findSelectedStringSpans(document []byte, keys map[string]struct{}) ([]strin
 			// member name rather than another value.
 			top.expectKey = true
 		}
-		if delim, isDelim := token.(json.Delim); isDelim {
+		if delim, isDelim := token.(jsoncodec.Delim); isDelim {
 			frames = append(frames, newSpanFrame(child, top.depth+1, delim == '{'))
 			continue
 		}
@@ -380,7 +380,7 @@ func canonicalPointerText(name string) string {
 // complete literal, so the payload stays a single valid document whatever bytes the
 // client's path carried.
 func encodeSelectedValue(value string) ([]byte, error) {
-	encoded, err := json.Marshal(value)
+	encoded, err := jsoncodec.Marshal(value)
 	if err != nil {
 		return nil, err
 	}

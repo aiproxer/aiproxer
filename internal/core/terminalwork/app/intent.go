@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -15,6 +14,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/terminalwork"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/genpin"
 	sdk "github.com/aiproxer/aiproxer/pkg/aipsdk/terminal"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 const intentIdentityVersion = 1
@@ -248,7 +248,7 @@ func (s *IntentService) acceptLeaseSetRelease(ctx context.Context, in LeaseSetRe
 	attemptID := strings.TrimSpace(in.AttemptID)
 	traceID := strings.TrimSpace(in.TraceID)
 	workID, sourceKey := durableWorkIdentity(sdk.WorkKindReleaseLeaseSet, requestID, attemptID, "concurrency", []string{setID})
-	payload, err := json.Marshal(struct {
+	payload, err := jsoncodec.Marshal(struct {
 		SetID  string `json:"set_id"`
 		Reason string `json:"reason,omitempty"`
 	}{SetID: setID, Reason: strings.TrimSpace(in.Reason)})
@@ -706,7 +706,7 @@ func cleanHandles(handles []string) []string {
 
 func safeHandlesPayload(handles []string) ([]byte, error) {
 	// handles are already sorted by cleanHandles; keep payload identical to identity.
-	return json.Marshal(struct {
+	return jsoncodec.Marshal(struct {
 		Handles []string `json:"handles,omitempty"`
 	}{Handles: handles})
 }

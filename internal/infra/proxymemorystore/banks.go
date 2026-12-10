@@ -3,11 +3,11 @@ package proxymemorystore
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/plugins/features/proxymemory"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 	"github.com/uptrace/bun"
 )
 
@@ -213,7 +213,7 @@ func loadClaimedBankTx(ctx context.Context, tx bun.Conn, key bankKey, leaseOwner
 	}
 	b.LeaseOwner = leaseOwner
 	if names != "" {
-		if err := json.Unmarshal([]byte(names), &b.ConsolidatedNames); err != nil {
+		if err := jsoncodec.Unmarshal([]byte(names), &b.ConsolidatedNames); err != nil {
 			return proxymemory.ClaimedBank{}, opErr("decode consolidated names", err)
 		}
 	}
@@ -355,7 +355,7 @@ func (s *Store) PublishBank(ctx context.Context, b proxymemory.ClaimedBank, p pr
 	if names == nil {
 		names = []string{}
 	}
-	encodedNames, err := json.Marshal(names)
+	encodedNames, err := jsoncodec.Marshal(names)
 	if err != nil {
 		return opErr("encode consolidated names", err)
 	}

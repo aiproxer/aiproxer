@@ -3,7 +3,6 @@ package geoip
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -11,6 +10,7 @@ import (
 	"strings"
 
 	coregeoip "github.com/aiproxer/aiproxer/internal/core/geoip"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 type manifest struct {
@@ -26,7 +26,7 @@ func readManifest(directory string) (manifest, error) {
 	if err != nil {
 		return m, err
 	}
-	if err := json.Unmarshal(data, &m); err != nil {
+	if err := jsoncodec.Unmarshal(data, &m); err != nil {
 		return m, err
 	}
 	if m.Edition == "" || m.Checksum == "" || m.Path == "" || filepath.Base(m.Path) != m.Path || m.Version != m.Checksum {
@@ -95,7 +95,7 @@ func verifyFileChecksum(path, expected string) error {
 }
 
 func writeManifest(directory string, m manifest) error {
-	data, err := json.Marshal(m)
+	data, err := jsoncodec.Marshal(m)
 	if err != nil {
 		return fmt.Errorf("geoip: encode manifest: %w", err)
 	}

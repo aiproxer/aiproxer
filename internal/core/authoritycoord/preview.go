@@ -34,7 +34,7 @@ func (c *AttemptCoordinator) PreviewClamps(ctx context.Context, in authority.Att
 		if err != nil {
 			strength, _ := resolveStagePosture(slot)
 			if strength == authority.StrengthRequired {
-				return nil, fmt.Errorf("authoritycoord: preview %s: %w", id, err)
+				return nil, &UnavailableError{ProviderID: id, Err: err}
 			}
 			continue
 		}

@@ -1,0 +1,24 @@
+name: Enterprise monthly verification
+
+on:
+  schedule:
+    - cron: '41 4 1 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: enterprise-monthly
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.repository == 'aiproxer/aiproxer' && github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [modernize, vulnerability, gosec, gosec-g115]
+    uses: ./.github/workflows/enterprise-verification.yml
+    with:
+      lane: ${{ matrix.lane }}

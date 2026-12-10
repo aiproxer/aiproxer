@@ -6,8 +6,10 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/aiproxer/aiproxer/internal/core/authoritycoord"
 	"github.com/aiproxer/aiproxer/internal/core/billingport"
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
+	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/core/runtime"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/sessionwire"
@@ -146,6 +148,9 @@ const (
 	KindIngressCountUnavailable
 	KindBackendRateLimited
 	KindModelNotFound
+	KindOperatorTerminated
+	// KindLimitDenied is a validated local caller-limit or overload refusal.
+	KindLimitDenied
 )
 
 type Outcome struct {
@@ -157,6 +162,17 @@ type Outcome struct {
 	Err error
 	// SessionPublicCode is the aipapi session denial code string when Kind == KindSessionDenial; otherwise empty.
 	SessionPublicCode string
+	LimitDenial       *aipapi.LimitDenialError // normalized snapshot, only for KindLimitDenied
+}
+
+// CauseForWireClassification permits dialect-specific classification of
+// ordinary execution errors. An unavailable authority's cause is diagnostic
+// only; its public status and message are already classified in the outcome.
+func (out Outcome) CauseForWireClassification() error {
+	if _, unavailable := errors.AsType[*authoritycoord.UnavailableError](out.Err); unavailable {
+		return nil
+	}
+	return out.Err
 }
 
 // ClassifyExecute maps an executor error to HTTP-facing outcome metadata.
@@ -167,20 +183,17 @@ func ClassifyExecute(err error) Outcome {
 	if err == nil {
 		return Outcome{Kind: KindInternalError, Status: http.StatusInternalServerError, Message: UnknownExecuteErrorMessage, Err: nil}
 	}
+	if out, ok := classifyUnavailableAuthority(err); ok {
+		return out
+	}
+	if errors.Is(err, leglifecycle.ErrOperatorTerminated) {
+		return Outcome{Kind: KindOperatorTerminated, Status: http.StatusInternalServerError, Message: "call terminated by operator", Err: err}
+	}
 	if missing, ok := errors.AsType[*routing.ModelNotFoundError](err); ok {
 		return Outcome{Kind: KindModelNotFound, Status: http.StatusNotFound, Message: missing.Error(), Err: err}
 	}
-	// Financial identities precede generic wrapped causes. Never render the
-	// denial's code, diagnostic chain or optional account facts on the wire.
-	switch {
-	case errors.Is(err, sdkbilling.ErrInsufficientFunds), errors.Is(err, sdkbilling.ErrAccountFrozen):
-		return Outcome{Kind: KindBillingDenied, Status: http.StatusTooManyRequests, Message: InsufficientCreditWireMessage, Err: err}
-	case errors.Is(err, sdkbilling.ErrAccountingUnavailable):
-		return Outcome{Kind: KindBillingUnavailable, Status: http.StatusServiceUnavailable, Message: BillingUnavailableWireMessage, Err: err}
-	case errors.Is(err, sdkbilling.ErrSpendLimitExceeded):
-		return Outcome{Kind: KindSpendLimitDenied, Status: http.StatusPaymentRequired, Message: SpendLimitExceededWireMessage, Err: err}
-	case errors.Is(err, sdkbilling.ErrUnsupportedEconomics):
-		return Outcome{Kind: KindClientReject, Status: http.StatusBadRequest, Message: "unsupported economics", Err: err}
+	if out, ok := sdkBillingOutcome(err); ok {
+		return out
 	}
 	if errors.Is(err, execbackend.ErrResourceExhausted) {
 		return Outcome{Kind: KindBackendRateLimited, Status: http.StatusTooManyRequests, Message: execbackend.ErrResourceExhausted.Error(), Err: err}
@@ -211,6 +224,9 @@ func ClassifyExecute(err error) Outcome {
 		}
 	}
 	if aipapi.IsPolicyDenied(err) {
+		if out, ok := classifyLimitDenial(err); ok {
+			return out
+		}
 		return Outcome{
 			Kind:    KindPolicyDenied,
 			Status:  http.StatusForbidden,
@@ -308,23 +324,62 @@ func ClassifyExecute(err error) Outcome {
 			Err:     err,
 		}
 	}
-	if errors.Is(err, billingport.ErrInsufficientSpendable) || errors.Is(err, billingport.ErrAccountNotReady) {
-		return Outcome{
-			Kind:    KindBillingDenied,
-			Status:  http.StatusTooManyRequests,
-			Message: InsufficientCreditWireMessage,
-			Err:     err,
-		}
-	}
-	if errors.Is(err, billingport.ErrBillingStoreUnavailable) {
-		return Outcome{
-			Kind:    KindBillingUnavailable,
-			Status:  http.StatusServiceUnavailable,
-			Message: BillingUnavailableWireMessage,
-			Err:     err,
-		}
+	if out, ok := legacyBillingOutcome(err); ok {
+		return out
 	}
 	return Outcome{Kind: KindInternalError, Status: http.StatusInternalServerError, Message: InternalWireMessage, Err: err}
+}
+
+func classifyUnavailableAuthority(err error) (Outcome, bool) {
+	unavailable, ok := errors.AsType[*authoritycoord.UnavailableError](err)
+	if !ok {
+		return Outcome{}, false
+	}
+	if out, ok := sdkBillingOutcome(err); ok {
+		return out, true
+	}
+	if out, ok := legacyBillingOutcome(err); ok {
+		return out, true
+	}
+	// Only a policy wrapper outside the unavailable authority can supply a
+	// client message; policy errors inside it are diagnostic causes.
+	if policy := aipapi.PolicyDecisionErrorFrom(err); policy != nil && errors.Is(policy.Cause, unavailable) {
+		switch policy.Kind {
+		case aipapi.PolicyErrorKindFailure:
+			return Outcome{Kind: KindPolicyFailure, Status: http.StatusServiceUnavailable, Message: clientSafePolicyMessage(err, PolicyFailureWireMessage), Err: err}, true
+		case aipapi.PolicyErrorKindMalformed:
+			return Outcome{Kind: KindPolicyMalformed, Status: http.StatusInternalServerError, Message: clientSafePolicyMessage(err, PolicyMalformedWireMessage), Err: err}, true
+		}
+	}
+	return Outcome{Kind: KindInternalError, Status: http.StatusInternalServerError, Message: InternalWireMessage, Err: err}, true
+}
+
+// Financial identities precede generic wrapped causes. Never render the
+// denial's code, diagnostic chain or optional account facts on the wire.
+func sdkBillingOutcome(err error) (Outcome, bool) {
+	switch {
+	case errors.Is(err, sdkbilling.ErrInsufficientFunds), errors.Is(err, sdkbilling.ErrAccountFrozen):
+		return Outcome{Kind: KindBillingDenied, Status: http.StatusTooManyRequests, Message: InsufficientCreditWireMessage, Err: err}, true
+	case errors.Is(err, sdkbilling.ErrAccountingUnavailable):
+		return Outcome{Kind: KindBillingUnavailable, Status: http.StatusServiceUnavailable, Message: BillingUnavailableWireMessage, Err: err}, true
+	case errors.Is(err, sdkbilling.ErrSpendLimitExceeded):
+		return Outcome{Kind: KindSpendLimitDenied, Status: http.StatusPaymentRequired, Message: SpendLimitExceededWireMessage, Err: err}, true
+	case errors.Is(err, sdkbilling.ErrUnsupportedEconomics):
+		return Outcome{Kind: KindClientReject, Status: http.StatusBadRequest, Message: "unsupported economics", Err: err}, true
+	default:
+		return Outcome{}, false
+	}
+}
+
+func legacyBillingOutcome(err error) (Outcome, bool) {
+	switch {
+	case errors.Is(err, billingport.ErrInsufficientSpendable), errors.Is(err, billingport.ErrAccountNotReady):
+		return Outcome{Kind: KindBillingDenied, Status: http.StatusTooManyRequests, Message: InsufficientCreditWireMessage, Err: err}, true
+	case errors.Is(err, billingport.ErrBillingStoreUnavailable):
+		return Outcome{Kind: KindBillingUnavailable, Status: http.StatusServiceUnavailable, Message: BillingUnavailableWireMessage, Err: err}, true
+	default:
+		return Outcome{}, false
+	}
 }
 
 // ShouldLogExecuteError reports whether frontend pipelines should emit a

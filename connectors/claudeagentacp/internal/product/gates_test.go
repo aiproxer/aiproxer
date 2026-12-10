@@ -10,6 +10,8 @@ import (
 	"os"
 	"os/exec"
 	"reflect"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -66,6 +68,54 @@ func TestPolicyGate_ConsentAndChangedFingerprint(t *testing.T) {
 	}
 	if _, err := g.Check(t.Context(), "/owned", "bypass"); err == nil {
 		t.Fatal("invalid disposition accepted")
+	}
+}
+
+// A prepared environment on Windows carries a native volume path, not a
+// slash path; with an injected FS it maps under the FS root retaining its
+// drive volume, while a drive-relative or UNC path stays rejected and equal
+// suffixes on different volumes never alias.
+func TestPolicyGate_NativeAbsoluteConfigMapsUnderFSRoot(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("native volume paths exist only on Windows")
+	}
+	files := fstest.MapFS{"c:/owned/claude/remote-settings.json": &fstest.MapFile{Data: []byte(`{}`)}}
+	gate := PolicyGate{Files: files}
+	snapshot, err := gate.Check(t.Context(), `C:\owned\claude`, "honor")
+	if err != nil || len(snapshot.Sources) != 1 {
+		t.Fatalf("native absolute config not mapped under FS root: %+v %v", snapshot, err)
+	}
+	slashForm, err := gate.Check(t.Context(), "C:/owned/claude", "honor")
+	if err != nil || slashForm.Fingerprint != snapshot.Fingerprint {
+		t.Fatalf("slash drive form must map to the same volume location: %+v %v", slashForm, err)
+	}
+	otherVolume, err := gate.Check(t.Context(), `D:\owned\claude`, "honor")
+	if err != nil || len(otherVolume.Sources) != 0 || otherVolume.Fingerprint == snapshot.Fingerprint {
+		t.Fatalf("drive volume aliased to another volume: %+v %v", otherVolume, err)
+	}
+	if _, err := gate.Check(t.Context(), `D:\owned\claude`, "refuse"); err != nil {
+		t.Fatalf("aliased volume triggered refuse policy: %v", err)
+	}
+	if _, err := gate.Check(t.Context(), `C:owned`, "honor"); err == nil {
+		t.Fatal("drive-relative config admitted")
+	}
+	if _, err := gate.Check(t.Context(), `\\server\share\owned\claude`, "honor"); err == nil {
+		t.Fatal("UNC config admitted")
+	}
+}
+
+// Production observation (no injected FS) is certified only on Linux: every
+// other platform refuses before any configuration path is interpreted, so
+// the injected-FS mapping above can never widen production trust there.
+func TestPolicyGate_ProductionFSFailsClosedOffLinux(t *testing.T) {
+	if runtime.GOOS == "linux" {
+		t.Skip("production FS observation is the certified Linux DirFS")
+	}
+	for _, config := range []string{`/owned/claude`, `C:\owned\claude`, `\\server\share\owned`} {
+		snapshot, err := (PolicyGate{}).Check(t.Context(), config, "honor")
+		if err == nil || !strings.Contains(err.Error(), "not certified on this platform") || snapshot.Fingerprint != "" || len(snapshot.Sources) != 0 {
+			t.Fatalf("config %q: production gate admitted %+v %v", config, snapshot, err)
+		}
 	}
 }
 
@@ -151,17 +201,38 @@ func TestIdentityGate_TimeoutAndRawProbeCausesStayPrivate(t *testing.T) {
 	}
 }
 
+// gatewayProbeExitError runs this test binary as a child exiting with the
+// given code, so the exit-code fixture needs no platform shell helpers.
+func gatewayProbeExitError(t *testing.T, code int) error {
+	t.Helper()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestGatewayProbeHelper_ExitCode$")
+	cmd.Env = append(os.Environ(), "AIP_GATEWAY_PROBE_EXIT="+strconv.Itoa(code))
+	err := cmd.Run()
+	if err == nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != code || !cmd.ProcessState.Exited() {
+		t.Fatalf("fixture subprocess did not exit %d: %v", code, err)
+	}
+	return err
+}
+
+func TestGatewayProbeHelper_ExitCode(t *testing.T) {
+	raw := os.Getenv("AIP_GATEWAY_PROBE_EXIT")
+	if raw == "" {
+		return
+	}
+	code, err := strconv.Atoi(raw)
+	if err != nil {
+		os.Exit(2)
+	}
+	os.Exit(code)
+}
+
 // Claim: only the gateway source treats the pinned CLI's exit-1 status as
 // tolerable evidence: its exact logged-out JSON is admitted, while the same
 // probe failure still refuses for every first-party source.
 // Source: identity.go Check (logged-out CLI exits 1 while printing JSON); #1244.
 // Mutant: drop the source != "gateway" caveat on the probe error.
 func TestIdentityGate_GatewayAdmitsLoggedOutExitOneProbe(t *testing.T) {
-	sub := exec.Command("false") // exit 1, normal exit, real ProcessState
-	exitErr := sub.Run()
-	if exitErr == nil || sub.ProcessState.ExitCode() != 1 || !sub.ProcessState.Exited() {
-		t.Fatal("fixture subprocess did not exit 1")
-	}
+	exitErr := gatewayProbeExitError(t, 1) // normal exit 1, real ProcessState
 	loggedOut := []byte(`{"loggedIn":false,"authMethod":"none","apiProvider":"firstParty","apiKeySource":"","subscriptionType":""}`)
 	loggedIn := []byte(`{"loggedIn":true,"authMethod":"api_key","apiProvider":"firstParty","apiKeySource":"ANTHROPIC_API_KEY"}`)
 	for _, tc := range []struct {
@@ -230,24 +301,14 @@ func TestStartupGate_GatewayDisclosureNamesHost(t *testing.T) {
 // cancellation) refuses even when the JSON document looks acceptable.
 func TestIdentityGate_GatewayProbeToleratesOnlyCertifiedExitOne(t *testing.T) {
 	loggedOut := []byte(`{"loggedIn":false,"authMethod":"none","apiProvider":"firstParty"}`)
-	run := func(args []string) error { return exec.Command(args[0], args[1:]...).Run() }
-	exit1 := run([]string{"false"})
-	exit3 := run([]string{"sh", "-c", "exit 3"})
-	signaled := func() error {
-		cmd := exec.Command("sleep", "30")
-		if err := cmd.Start(); err != nil {
-			t.Fatal(err)
-		}
-		if err := cmd.Process.Kill(); err != nil {
-			t.Fatal(err)
-		}
-		return cmd.Wait()
-	}()
-	for _, tc := range []struct {
+	exit1 := gatewayProbeExitError(t, 1)
+	exit3 := gatewayProbeExitError(t, 3)
+	type probeCase struct {
 		name string
 		err  error
 		want bool
-	}{
+	}
+	cases := []probeCase{
 		{"exit-one-logged-out", exit1, true},
 		{"exit-one-wrapped", fmt.Errorf("runner: %w", exit1), true},
 		{"runner-single-joined-exit", errors.Join(nil, nil, exit1), true},
@@ -256,12 +317,25 @@ func TestIdentityGate_GatewayProbeToleratesOnlyCertifiedExitOne(t *testing.T) {
 		{"wrapped-joined-cleanup-failure", fmt.Errorf("runner: %w", errors.Join(exit1, errors.New("cleanup failed"))), false},
 		{"exit-one-with-independent-exit", errors.Join(exit1, exit1), false},
 		{"exit-three", exit3, false},
-		{"signaled", signaled, false},
 		{"generic-runner-failure", errors.New("broken runner"), false},
 		{"nil-exit-error", (*exec.ExitError)(nil), false},
 		{"missing-process-state", &exec.ExitError{}, false},
 		{"canceled", context.Canceled, false},
-	} {
+	}
+	// Windows has no signal death: a killed process terminates with exit
+	// code 1, indistinguishable from the certified exit one, so the
+	// signaled case exists only where signals do.
+	if runtime.GOOS != "windows" {
+		cmd := exec.Command("sleep", "30")
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Process.Kill(); err != nil {
+			t.Fatal(err)
+		}
+		cases = append(cases, probeCase{"signaled", cmd.Wait(), false})
+	}
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			g := IdentityGate{Probe: func(ctx context.Context, executable, cwd string, env []string) ([]byte, error) {
 				return loggedOut, tc.err

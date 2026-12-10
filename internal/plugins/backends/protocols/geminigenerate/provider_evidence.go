@@ -1,7 +1,6 @@
 package geminigenerate
 
 import (
-	"encoding/json"
 	"sort"
 	"strconv"
 	"strings"
@@ -9,6 +8,7 @@ import (
 	coremetering "github.com/aiproxer/aiproxer/internal/core/metering"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	sdkmetering "github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 	"google.golang.org/genai"
 )
 
@@ -90,12 +90,12 @@ func geminiNativeEvidence(u *genai.GenerateContentResponseUsageMetadata) []sdkme
 	if u == nil {
 		return nil
 	}
-	raw, err := json.Marshal(u)
+	raw, err := jsoncodec.Marshal(u)
 	if err != nil {
 		return nil
 	}
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) != nil {
+	var fields map[string]jsoncodec.RawMessage
+	if jsoncodec.Unmarshal(raw, &fields) != nil {
 		return nil
 	}
 	result := make([]sdkmetering.SafeEvidenceField, 0, 8)

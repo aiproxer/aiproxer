@@ -5,37 +5,15 @@ import (
 	"testing"
 
 	"github.com/aiproxer/aiproxer/internal/core/b2bua"
-	"github.com/aiproxer/aiproxer/internal/core/largebody"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
-
-// TestTask12_3_Runtime_ResponseEvidenceFromWire verifies that responseRequestEvidence
-// can be derived directly from WireTurnFacts without constructing or dereferencing aipapi.Call.
-func TestTask12_3_Runtime_ResponseEvidenceFromWire(t *testing.T) {
-	turnFacts := largebody.DefaultTestWireTurnFacts()
-	ev := responseEvidenceFromWire(turnFacts)
-
-	if ev.traceID != turnFacts.Identity.TraceID {
-		t.Fatalf("expected traceID %s, got %s", turnFacts.Identity.TraceID, ev.traceID)
-	}
-	if ev.aLegID != turnFacts.Session.Input.ALegID {
-		t.Fatalf("expected aLegID %s, got %s", turnFacts.Session.Input.ALegID, ev.aLegID)
-	}
-	if ev.sessionID != turnFacts.Session.Input.AuthoritativeSessionID {
-		t.Fatalf("expected sessionID %s, got %s", turnFacts.Session.Input.AuthoritativeSessionID, ev.sessionID)
-	}
-	if ev.secureTurnOK {
-		t.Fatalf("expected secureTurnOK false for un-entered wire secure turn")
-	}
-}
 
 // TestTask12_3_Runtime_CompactionResponseObservation_EvidenceDriven verifies that
 // observeCompactionReleaseFinalEvidence operates strictly on responseRequestEvidence
 // and canonical aipapi.Event, without requiring facts.baseline or prompt content.
 func TestTask12_3_Runtime_CompactionResponseObservation_EvidenceDriven(t *testing.T) {
 	pipe := newResponsePipeline()
-	turnFacts := largebody.DefaultTestWireTurnFacts()
-	ev := responseEvidenceFromWire(turnFacts)
+	ev := (recvTurnFacts{traceID: "trace-test", aLegID: "aleg-test"}).responseEvidence()
 
 	event := aipapi.Event{
 		Kind:  aipapi.EventTextDelta,

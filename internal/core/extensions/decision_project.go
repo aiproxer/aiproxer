@@ -152,6 +152,21 @@ func ProjectSecretGuardDecision(ctx policydecision.Context, providerID string, d
 // timeout helpers; this helper only projects the Decision outcome.
 func ProjectPreRequestDecision(ctx policydecision.Context, providerID string, decision prerequest.Decision) policydecision.Record {
 	rec := recordFromContext(ctx, providerID, false)
+	if evidence := decision.Evidence; evidence != nil {
+		rec.Scope = evidence.Scope
+		rec.Annotations = evidence.Annotations
+		rec.Effect = policydecision.EffectNone
+		rec.ReasonCode = evidence.ReasonCode
+		switch {
+		case decision.Deny:
+			rec.Outcome, rec.ClientCategory, rec.ClientMessage = policydecision.OutcomeDeny, CategoryDenied, decision.DenyMessage
+		case evidence.Unavailable:
+			rec.Outcome, rec.ClientCategory = policydecision.OutcomeError, CategoryFailure
+		default:
+			rec.Outcome, rec.ClientCategory = policydecision.OutcomeAllow, CategoryAllowed
+		}
+		return rec
+	}
 	if decision.Deny {
 		rec.Outcome = policydecision.OutcomeDeny
 		rec.Effect = policydecision.EffectNone

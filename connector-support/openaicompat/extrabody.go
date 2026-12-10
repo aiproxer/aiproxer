@@ -2,8 +2,9 @@ package openaicompat
 
 import (
 	"bytes"
-	"encoding/json"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 const (
@@ -12,7 +13,7 @@ const (
 	MaxExtraBodyFieldValueBytes = 16 << 10
 )
 
-var rawJSONNull = json.RawMessage("null")
+var rawJSONNull = jsoncodec.RawMessage("null")
 
 // ValidExtraBodyFieldName reports whether name is a safe top-level JSON object key.
 func ValidExtraBodyFieldName(name string) bool {
@@ -30,13 +31,13 @@ func ValidExtraBodyFieldName(name string) bool {
 }
 
 // ExtraBodyValueWithinBounds reports whether raw is non-empty, non-null, and sized for passthrough.
-func ExtraBodyValueWithinBounds(raw json.RawMessage) bool {
+func ExtraBodyValueWithinBounds(raw jsoncodec.RawMessage) bool {
 	return len(raw) > 0 && len(raw) <= MaxExtraBodyFieldValueBytes && !bytes.Equal(raw, rawJSONNull)
 }
 
 // CollectPrefixedExtraBody extracts validated fields from call extensions using prefix
 // (for example a caller-owned "….extra_body." key namespace).
-func CollectPrefixedExtraBody(ext map[string]json.RawMessage, prefix string) map[string]any {
+func CollectPrefixedExtraBody(ext map[string]jsoncodec.RawMessage, prefix string) map[string]any {
 	if len(ext) == 0 || prefix == "" {
 		return nil
 	}
@@ -53,7 +54,7 @@ func CollectPrefixedExtraBody(ext map[string]json.RawMessage, prefix string) map
 			continue
 		}
 		var v any
-		if json.Unmarshal(raw, &v) == nil {
+		if jsoncodec.Unmarshal(raw, &v) == nil {
 			out[field] = v
 		}
 	}

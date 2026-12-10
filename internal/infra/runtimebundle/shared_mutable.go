@@ -28,6 +28,7 @@ type sharedMutableRuntime struct {
 	nativeHintKey    affinity.NativeHintKey
 	healthState      *policy.CircuitBreakerState
 	underlyingHealth policy.CandidateHealth
+	backendAdmin     backendAdminState
 }
 
 func buildSharedMutableRuntime(cfg *config.Config, nowFn func() time.Time) *sharedMutableRuntime {

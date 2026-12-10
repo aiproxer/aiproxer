@@ -1,10 +1,9 @@
 package schemainfer
 
 import (
-	"encoding/json"
-
 	"github.com/aiproxer/aiproxer/internal/plugins/features/pathvirtualization"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // This file is the seam between the schema-assisted inference step and the selector
@@ -35,7 +34,7 @@ import (
 // A nil *Inferrer satisfies the port and publishes nothing, which is what a refused
 // vocabulary leaves behind.
 func (r *Inferrer) InferArgumentSelectors(declaredSchema []byte) pathvirtualization.SelectorSet {
-	result := r.InferArguments(aipapi.ToolDef{Parameters: json.RawMessage(declaredSchema)})
+	result := r.InferArguments(aipapi.ToolDef{Parameters: jsoncodec.RawMessage(declaredSchema)})
 	if result.Outcome != OutcomeInferred {
 		// The bounded reason stays with the caller that recorded it. The port has one
 		// shape only, and a non-inferred outcome publishes nothing at all rather than

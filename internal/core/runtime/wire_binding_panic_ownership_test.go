@@ -3,7 +3,6 @@ package runtime
 import (
 	"context"
 	"errors"
-	"io"
 	"sync/atomic"
 	"testing"
 
@@ -14,7 +13,6 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/billingport"
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
 	"github.com/aiproxer/aiproxer/internal/core/execctx"
-	"github.com/aiproxer/aiproxer/internal/core/largebody"
 	coremetering "github.com/aiproxer/aiproxer/internal/core/metering"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/core/safety"
@@ -47,36 +45,12 @@ func (s *panicBinderStream) Close() error {
 	return s.ManagedEventStream.Close()
 }
 
-// countingBodySource counts fresh wire body opens/closes per acquisition.
-type countingBodySource struct {
-	*testSource
-	closes atomic.Int32
-}
-
-func (s *countingBodySource) Open() (io.ReadCloser, error) {
-	rc, err := s.testSource.Open()
-	if err != nil {
-		return nil, err
-	}
-	return &countingCloser{ReadCloser: rc, n: &s.closes}, nil
-}
-
-type countingCloser struct {
-	io.ReadCloser
-	n *atomic.Int32
-}
-
-func (r *countingCloser) Close() error {
-	r.n.Add(1)
-	return r.ReadCloser.Close()
-}
-
 // bindPanicRig serves actual requests through existing counting fixtures.
 // memSS is the real secure-session store behind ex.SecureSession, kept for
 // persisted trace/outcome assertions instead of mock counters.
 type bindPanicRig struct {
 	ex    *Executor
-	prov  *wireParityRecordingProvider
+	prov  *settlementRecordingProvider
 	sink  *capturingTerminalUsageSink
 	memSS *memory.Store
 }
@@ -84,7 +58,7 @@ type bindPanicRig struct {
 func newBindPanicRig(t *testing.T) *bindPanicRig {
 	t.Helper()
 	ex, _, _ := setupTestExecutor(t)
-	prov := &wireParityRecordingProvider{id: "coord-bind-panic"}
+	prov := &settlementRecordingProvider{id: "coord-bind-panic"}
 	ex.RequestCoordinator = &authoritycoord.RequestCoordinator{Slots: []authoritycoord.RequestSlot{{
 		ID: "quota", Class: authoritycoord.PriorityQuotaBudgetRate, Provider: prov, Strength: authority.StrengthRequired,
 	}}}
@@ -111,62 +85,6 @@ func canonicalPanicCall(id, selector string) *aipapi.Call {
 			DeliveryMode: aipapi.DeliveryModeStreaming,
 		},
 	}
-}
-
-// TestWireBindingPanic_ExhaustedRollsBackAndAborts is the P1 regression:
-// binder panic with no spare surfaces; stream/body dispose once, launch
-// drains, leg Failed once, exposure aborts once, authority releases once.
-// The opening trace persists before the binder in the real store, so the
-// swallowed outcome lands on a real trace.
-func TestWireBindingPanic_ExhaustedRollsBackAndAborts(t *testing.T) {
-	t.Parallel()
-	rig := newBindPanicRig(t)
-	src := &countingBodySource{testSource: newTestSource(`{"model":"gpt-4o","messages":[{"role":"user","content":"binder panic"}]}`)}
-	acc := makeTestAcceptedAssessment(t, "gen-1", "openai-chat", src.testSource, false, "b1:m1")
-	acc.WireRequest.CandidateModel = "b1:m1"
-	var sid domain.SessionID
-	var sawBefore atomic.Bool
-	poisoned := &panicBinderStream{ManagedEventStream: makeStreamWithEvents(aipapi.Event{Kind: aipapi.EventResponseFinished})}
-	poisoned.onBind = func(id coremetering.ObservationIdentity) {
-		evs, _ := rig.memSS.ListAttemptEvidence(context.Background(), sid, domain.ReadOptions{Limit: 100})
-		for _, ev := range evs {
-			if id.BLegID != "" && ev.Trace.BLegID == id.BLegID {
-				sawBefore.Store(true)
-			}
-		}
-	}
-	rig.ex.Backends = map[string]execbackend.Backend{
-		"b1": {OpenWire: func(ctx context.Context, _ largebody.WireOpenRequest) (aipapi.ManagedEventStream, error) {
-			poisoned.openCtx.Store(ctx)
-			if st, ok := execctx.SecureSessionTurnFromContext(ctx); ok {
-				sid = st.SessionID
-			}
-			return poisoned, nil
-		}},
-	}
-	_, err := rig.ex.ExecuteLargeBody(execview.WithPrincipal(context.Background(), execview.PrincipalView{ID: "usr-bind-panic"}), acc, src)
-	require.Error(t, err, "binder panic with no spare must surface, not escape")
-	require.Equal(t, int32(1), poisoned.closes.Load(), "poisoned stream must close once via rollback")
-	stashed, ok := poisoned.openCtx.Load().(context.Context)
-	require.True(t, ok && stashed.Err() != nil, "poisoned launch context must drain")
-	require.Equal(t, int32(1), src.closes.Load(), "the opened body must close once")
-	admit, settle, release := rig.prov.Counts()
-	require.Equal(t, [3]int{1, 0, 1}, [3]int{admit, settle, release}, "authority acquired once, released once")
-	rig.sink.mu.Lock()
-	legs := append([]usageevidence.CallLegUsageRecord(nil), rig.sink.legs...)
-	calls := append([]usageevidence.CallUsageRecord(nil), rig.sink.calls...)
-	rig.sink.mu.Unlock()
-	require.Len(t, legs, 1, "poisoned attempt terminalizes exactly once")
-	require.Equal(t, usageevidence.LegOutcomeFailed, legs[0].Outcome, "b1 must be Failed after actual open")
-	require.Len(t, calls, 1, "admitted exposure aborts exactly once")
-	require.Equal(t, usageevidence.TurnOutcomeFailed, calls[0].Outcome)
-	require.True(t, sawBefore.Load(), "opening trace must precede provider binder in real store")
-	evs, err := rig.memSS.ListAttemptEvidence(context.Background(), sid, domain.ReadOptions{Limit: 100})
-	require.NoError(t, err)
-	require.Len(t, evs, 1, "exactly one persisted trace")
-	require.Equal(t, evs[0].Trace.BLegID, evs[0].Outcome.BLegID, "outcome lands on the trace")
-	require.NotEmpty(t, evs[0].Trace.BLegID)
-	require.False(t, evs[0].Outcome.Success)
 }
 
 // TestCanonicalBindingPanic_FailoverClosesStream proves the shared P1
@@ -226,49 +144,17 @@ func TestCanonicalBindingPanic_FailoverClosesStream(t *testing.T) {
 	}
 }
 
-// TestWireStoreIDResolverPanic_FailsClosedBeforeExposureAdmission proves
-// P2: zero admissions, zero aborts, no fabricated identity.
-func TestWireStoreIDResolverPanic_FailsClosedBeforeExposureAdmission(t *testing.T) {
-	t.Parallel()
-	rig := newBindPanicRig(t)
-	rig.ex.BillingIdentity.StoreID = func(context.Context) string { panic("store identity boom") }
-	var admits atomic.Int32
-	rig.ex.BillingExposureAdmission = &testExposureAdmission{
-		admitFunc: func(_ context.Context, in BillingExposureAdmissionInput) (billingport.CallExposure, error) {
-			admits.Add(1)
-			return billingport.CallExposure{AccountID: in.AccountID}, nil
-		},
-	}
-	// No backend is configured: store resolution panics before admission,
-	// so no backend may run. If ordering ever regressed, the counting
-	// admission below still fails the test.
-	src := newTestSource(`{"model":"gpt-4o","messages":[{"role":"user","content":"store panic"}]}`)
-	acc := makeTestAcceptedAssessment(t, "gen-1", "openai-chat", src, true)
-	_, err := rig.ex.ExecuteLargeBody(execview.WithPrincipal(context.Background(), execview.PrincipalView{ID: "usr-store-panic"}), acc, src)
-	require.ErrorIs(t, err, ErrBillingAdmissionDenied, "want fail-closed error on StoreID panic")
-	require.Equal(t, int32(0), admits.Load(), "want zero exposure admissions")
-	rig.sink.mu.Lock()
-	require.Equal(t, 0, len(rig.sink.calls), "want zero aborts when nothing was admitted")
-	rig.sink.mu.Unlock()
-}
-
 // Every fallible identity resolver must finish before exposure admission.
 func TestBillingIdentityCallbackPanic_PrecedesExposureAdmission(t *testing.T) {
 	t.Parallel()
 	panicRef := func(context.Context, aipapi.Call) usageevidence.VersionRef { panic("identity callback failed") }
-	panicWireRef := func(context.Context) usageevidence.VersionRef { panic("wire identity callback failed") }
 	for name, tc := range map[string]struct {
-		wire bool
-		id   BillingIdentity
+		id BillingIdentity
 	}{
-		"store":                {id: BillingIdentity{StoreID: func(context.Context) string { panic("store callback failed") }}},
-		"account":              {id: BillingIdentity{AccountID: func(context.Context, aipapi.Call) string { panic("account callback failed") }}},
-		"pricing":              {id: BillingIdentity{CustomerPricingRef: panicRef}},
-		"policy":               {id: BillingIdentity{ChargePolicyRef: panicRef}},
-		"wire/pricing":         {wire: true, id: BillingIdentity{WireCustomerPricingRef: panicWireRef}},
-		"wire/policy":          {wire: true, id: BillingIdentity{WireChargePolicyRef: panicWireRef}},
-		"wire/bounded-pricing": {wire: true, id: BillingIdentity{WireBounded: true, CustomerPricingRef: panicRef}},
-		"wire/bounded-policy":  {wire: true, id: BillingIdentity{WireBounded: true, ChargePolicyRef: panicRef}},
+		"store":   {id: BillingIdentity{StoreID: func(context.Context) string { panic("store callback failed") }}},
+		"account": {id: BillingIdentity{AccountID: func(context.Context, aipapi.Call) string { panic("account callback failed") }}},
+		"pricing": {id: BillingIdentity{CustomerPricingRef: panicRef}},
+		"policy":  {id: BillingIdentity{ChargePolicyRef: panicRef}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ex := TestExecutor()
@@ -280,12 +166,7 @@ func TestBillingIdentityCallbackPanic_PrecedesExposureAdmission(t *testing.T) {
 			})
 			prep := &preparedRequest{call: &aipapi.Call{ID: "direct-call"}, identity: &identityBoundTurn{traceID: "direct-trace", aLeg: b2bua.ALegRecord{ALegID: "direct-a"}}}
 			require.NoError(t, stampBillingCallID(prep))
-			var err error
-			if tc.wire {
-				_, err = ex.AuthorizeWireBilling(context.Background(), WireBillingExposureArgs{BillingCallID: prep.billingCallID})
-			} else {
-				err = ex.authorizeBillingOnce(context.Background(), prep, &routePlanState{})
-			}
+			err := ex.authorizeBillingOnce(context.Background(), prep, &routePlanState{})
 			require.ErrorIs(t, err, ErrBillingAdmissionDenied)
 			var panicErr *safety.PanicError
 			require.ErrorAs(t, err, &panicErr)
@@ -326,50 +207,42 @@ func TestCanonicalStoreIDPanic_FailsClosedWithGuardCleanup(t *testing.T) {
 
 func TestBillingIdentityFallbacks_FreezeBeforeAdmission(t *testing.T) {
 	t.Parallel()
-	for _, wire := range []bool{false, true} {
-		for _, authoritative := range []bool{false, true} {
-			ex := TestExecutor()
-			fallback := billingport.CallExposure{AccountID: "fallback-account", PricingRef: usageevidence.VersionRef{ID: "fallback-pricing", Version: "1"}, ChargePolicyRef: usageevidence.VersionRef{ID: "fallback-policy", Version: "1"}}
-			want := fallback
-			if authoritative {
-				want = billingport.CallExposure{AccountID: "admitted-account", PricingRef: usageevidence.VersionRef{ID: "admitted-pricing", Version: "2"}, ChargePolicyRef: usageevidence.VersionRef{ID: "admitted-policy", Version: "2"}}
-			}
-			pricingCalls, policyCalls := 0, 0
-			ex.BillingIdentity = BillingIdentity{
-				WireBounded: true,
-				AccountID:   func(context.Context, aipapi.Call) string { return fallback.AccountID },
-				CustomerPricingRef: func(context.Context, aipapi.Call) usageevidence.VersionRef {
-					pricingCalls++
-					return fallback.PricingRef
-				},
-				ChargePolicyRef: func(context.Context, aipapi.Call) usageevidence.VersionRef {
-					policyCalls++
-					return fallback.ChargePolicyRef
-				},
-			}
-			ex.BillingExposureAdmission = exposureAdmissionFunc(func(context.Context, BillingExposureAdmissionInput) (billingport.CallExposure, error) {
-				require.Equal(t, [2]int{1, 1}, [2]int{pricingCalls, policyCalls}, "callbacks must finish before admission")
-				fallback = billingport.CallExposure{AccountID: "too-late"}
-				if authoritative {
-					return want, nil
-				}
-				return billingport.CallExposure{}, nil
-			})
-			prep := &preparedRequest{call: &aipapi.Call{ID: "fallback-call"}, identity: &identityBoundTurn{traceID: "fallback-trace", aLeg: b2bua.ALegRecord{ALegID: "fallback-a"}}}
-			require.NoError(t, stampBillingCallID(prep))
-			var got billingport.CallExposure
-			if wire {
-				var err error
-				got, err = ex.AuthorizeWireBilling(context.Background(), WireBillingExposureArgs{BillingCallID: prep.billingCallID})
-				require.NoError(t, err)
-			} else {
-				require.NoError(t, ex.authorizeBillingOnce(context.Background(), prep, &routePlanState{}))
-				require.True(t, prep.billingIdentityStamped)
-				got = prep.billingExposure
-			}
-			require.Equal(t, want, got, "wire=%t authoritative=%t", wire, authoritative)
-			require.Equal(t, [2]int{1, 1}, [2]int{pricingCalls, policyCalls}, "no callback may run after admission")
+	for _, authoritative := range []bool{false, true} {
+		ex := TestExecutor()
+		fallback := billingport.CallExposure{AccountID: "fallback-account", PricingRef: usageevidence.VersionRef{ID: "fallback-pricing", Version: "1"}, ChargePolicyRef: usageevidence.VersionRef{ID: "fallback-policy", Version: "1"}}
+		want := fallback
+		if authoritative {
+			want = billingport.CallExposure{AccountID: "admitted-account", PricingRef: usageevidence.VersionRef{ID: "admitted-pricing", Version: "2"}, ChargePolicyRef: usageevidence.VersionRef{ID: "admitted-policy", Version: "2"}}
 		}
+		pricingCalls, policyCalls := 0, 0
+		ex.BillingIdentity = BillingIdentity{
+			WireBounded: true,
+			AccountID:   func(context.Context, aipapi.Call) string { return fallback.AccountID },
+			CustomerPricingRef: func(context.Context, aipapi.Call) usageevidence.VersionRef {
+				pricingCalls++
+				return fallback.PricingRef
+			},
+			ChargePolicyRef: func(context.Context, aipapi.Call) usageevidence.VersionRef {
+				policyCalls++
+				return fallback.ChargePolicyRef
+			},
+		}
+		ex.BillingExposureAdmission = exposureAdmissionFunc(func(context.Context, BillingExposureAdmissionInput) (billingport.CallExposure, error) {
+			require.Equal(t, [2]int{1, 1}, [2]int{pricingCalls, policyCalls}, "callbacks must finish before admission")
+			fallback = billingport.CallExposure{AccountID: "too-late"}
+			if authoritative {
+				return want, nil
+			}
+			return billingport.CallExposure{}, nil
+		})
+		prep := &preparedRequest{call: &aipapi.Call{ID: "fallback-call"}, identity: &identityBoundTurn{traceID: "fallback-trace", aLeg: b2bua.ALegRecord{ALegID: "fallback-a"}}}
+		require.NoError(t, stampBillingCallID(prep))
+		var got billingport.CallExposure
+		require.NoError(t, ex.authorizeBillingOnce(context.Background(), prep, &routePlanState{}))
+		require.True(t, prep.billingIdentityStamped)
+		got = prep.billingExposure
+		require.Equal(t, want, got, "authoritative=%t", authoritative)
+		require.Equal(t, [2]int{1, 1}, [2]int{pricingCalls, policyCalls}, "no callback may run after admission")
 	}
 }
 

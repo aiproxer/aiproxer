@@ -12,12 +12,13 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/controlplane"
 	"github.com/aiproxer/aiproxer/internal/core/diag"
 	"github.com/aiproxer/aiproxer/internal/core/extensions"
+	coregeoip "github.com/aiproxer/aiproxer/internal/core/geoip"
 	"github.com/aiproxer/aiproxer/internal/core/ingressdefense"
-	"github.com/aiproxer/aiproxer/internal/core/largebody"
 	"github.com/aiproxer/aiproxer/internal/core/modelcatalog"
 	"github.com/aiproxer/aiproxer/internal/core/modelregistry"
 	"github.com/aiproxer/aiproxer/internal/core/runtime"
 	ssessionapp "github.com/aiproxer/aiproxer/internal/core/securesession/app"
+	"github.com/aiproxer/aiproxer/internal/core/spill"
 	terminalworkapp "github.com/aiproxer/aiproxer/internal/core/terminalwork/app"
 	accountingapp "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/app"
 	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
@@ -82,7 +83,8 @@ type candidateProcessRefs struct {
 	meteringQuerier      metering.Querier
 	geoip                *infraGeoIP.Service
 	ingressDefense       *ingressdefense.State
-	spoolLedger          *largebody.SpoolLedger
+	ipBlocks             *coregeoip.IPBlocks
+	spillLedger          *spill.Ledger
 }
 type candidateAssembly struct {
 	execution                      candidateExecutionGroup

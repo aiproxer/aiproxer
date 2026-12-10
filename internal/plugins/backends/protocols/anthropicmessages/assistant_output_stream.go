@@ -1,9 +1,9 @@
 package anthropicmessages
 
 import (
-	"encoding/json"
 	"strings"
 
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 	"github.com/anthropics/anthropic-sdk-go"
 
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols/mediaurl"
@@ -24,11 +24,11 @@ func assistantMediaEventsFromContentBlockStart(cb anthropic.ContentBlockStartEve
 		return nil
 	}
 	var probe struct {
-		Type   string          `json:"type"`
-		Source json.RawMessage `json:"source"`
-		Title  string          `json:"title"`
+		Type   string               `json:"type"`
+		Source jsoncodec.RawMessage `json:"source"`
+		Title  string               `json:"title"`
 	}
-	if err := json.Unmarshal([]byte(raw), &probe); err != nil || probe.Source == nil {
+	if err := jsoncodec.Unmarshal([]byte(raw), &probe); err != nil || probe.Source == nil {
 		return nil
 	}
 	switch probe.Type {
@@ -64,14 +64,14 @@ func assistantMediaEventsFromContentBlockStart(cb anthropic.ContentBlockStartEve
 	}
 }
 
-func anthropicImageSourceRef(src json.RawMessage) (ref, mime string) {
+func anthropicImageSourceRef(src jsoncodec.RawMessage) (ref, mime string) {
 	var u struct {
 		Type      string `json:"type"`
 		URL       string `json:"url"`
 		Data      string `json:"data"`
 		MediaType string `json:"media_type"`
 	}
-	if err := json.Unmarshal(src, &u); err != nil {
+	if err := jsoncodec.Unmarshal(src, &u); err != nil {
 		return "", ""
 	}
 	switch u.Type {
@@ -95,7 +95,7 @@ func anthropicImageSourceRef(src json.RawMessage) (ref, mime string) {
 	}
 }
 
-func anthropicDocumentSourceRef(src json.RawMessage) (ref, mime, title string) {
+func anthropicDocumentSourceRef(src jsoncodec.RawMessage) (ref, mime, title string) {
 	var u struct {
 		Type      string `json:"type"`
 		URL       string `json:"url"`
@@ -103,7 +103,7 @@ func anthropicDocumentSourceRef(src json.RawMessage) (ref, mime, title string) {
 		MediaType string `json:"media_type"`
 		Title     string `json:"title"`
 	}
-	if err := json.Unmarshal(src, &u); err != nil {
+	if err := jsoncodec.Unmarshal(src, &u); err != nil {
 		return "", "", ""
 	}
 	switch u.Type {

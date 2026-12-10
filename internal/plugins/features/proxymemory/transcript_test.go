@@ -17,26 +17,6 @@ const (
 	transcriptSkillFragment  = "  <SKILL>\nbody of a skill\n</SKILL>  "
 )
 
-// transcriptJSONPart builds an assistant/JSON tool-call part.
-func transcriptJSONPart(callID, name, arguments string) aipapi.Part {
-	return aipapi.Part{
-		Kind:       aipapi.PartJSON,
-		ToolCallID: callID,
-		ToolName:   name,
-		Content:    json.RawMessage(arguments),
-	}
-}
-
-// transcriptToolResultPart builds a canonical tool-result part.
-func transcriptToolResultPart(callID, name, content string) aipapi.Part {
-	return aipapi.Part{
-		Kind:       aipapi.PartToolResult,
-		ToolCallID: callID,
-		ToolName:   name,
-		Content:    json.RawMessage(content),
-	}
-}
-
 // assertEntries compares rendered entries exactly.
 func assertEntries(t *testing.T, got, want []Entry) {
 	t.Helper()
@@ -45,229 +25,6 @@ func assertEntries(t *testing.T, got, want []Entry) {
 	}
 }
 
-func TestTranscriptRenderHistoryMessagesAuthority(t *testing.T) {
-	t.Parallel()
-
-	cases := []struct {
-		name string
-		call *aipapi.Call
-		want []Entry
-	}{
-		{
-			name: "instructions and system and developer content is absent",
-			call: &aipapi.Call{
-				Instructions: []aipapi.Message{
-					textMessage(aipapi.RoleUser, "instruction text"),
-					textMessage(aipapi.RoleSystem, "Working directory: /w/app"),
-				},
-				Messages: []aipapi.Message{
-					textMessage(aipapi.RoleSystem, "system text"),
-					textMessage(aipapi.RoleDeveloper, "developer text"),
-					textMessage(aipapi.RoleUser, "hello"),
-				},
-			},
-			want: []Entry{{Type: "message", Role: "user", Text: "hello"}},
-		},
-		{
-			name: "text parts are joined with a newline",
-			call: &aipapi.Call{Messages: []aipapi.Message{
-				{Role: aipapi.RoleUser, Parts: []aipapi.Part{
-					{Kind: aipapi.PartText, Text: "first"},
-					{Kind: aipapi.PartText, Text: "second"},
-				}},
-			}},
-			want: []Entry{{Type: "message", Role: "user", Text: "first\nsecond"}},
-		},
-		{
-			name: "an assistant text and a JSON tool call become a message then a function_call",
-			call: &aipapi.Call{Messages: []aipapi.Message{
-				{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-					{Kind: aipapi.PartText, Text: "looking"},
-					transcriptJSONPart("call_1", "shell", `{"command":"ls -la"}`),
-					{Kind: aipapi.PartText, Text: "now"},
-				}},
-			}},
-			want: []Entry{
-				{Type: "message", Role: "assistant", Text: "looking\nnow"},
-				{Type: "function_call", Name: "shell", CallID: "call_1", Arguments: `{"command":"ls -la"}`},
-			},
-		},
-		{
-			name: "a JSON part without a call id is not rendered",
-			call: &aipapi.Call{Messages: []aipapi.Message{
-				{Role: aipapi.RoleUser, Parts: []aipapi.Part{
-					{Kind: aipapi.PartText, Text: "hello"},
-					{Kind: aipapi.PartJSON, Content: json.RawMessage(`{"note":"x"}`)},
-				}},
-			}},
-			want: []Entry{{Type: "message", Role: "user", Text: "hello"}},
-		},
-		{
-			name: "a tool message with JSON string content becomes an unquoted function_call_output",
-			call: &aipapi.Call{Messages: []aipapi.Message{
-				{Role: aipapi.RoleTool, Parts: []aipapi.Part{
-					transcriptToolResultPart("call_2", "shell", `"ok\n"`),
-				}},
-			}},
-			want: []Entry{{Type: "function_call_output", Name: "shell", CallID: "call_2", Output: "ok\n"}},
-		},
-		{
-			name: "a tool message with structured content keeps the raw JSON text",
-			call: &aipapi.Call{Messages: []aipapi.Message{
-				{Role: aipapi.RoleTool, Parts: []aipapi.Part{
-					transcriptToolResultPart("call_3", "shell", `{"stdout":"done"}`),
-				}},
-			}},
-			want: []Entry{{Type: "function_call_output", Name: "shell", CallID: "call_3", Output: `{"stdout":"done"}`}},
-		},
-		{
-			name: "a tool message whose output is carried only in text keeps that text",
-			call: &aipapi.Call{Messages: []aipapi.Message{
-				{Role: aipapi.RoleTool, Parts: []aipapi.Part{
-					{Kind: aipapi.PartToolResult, ToolCallID: "call_10", ToolName: "shell", Text: "plain output"},
-				}},
-			}},
-			want: []Entry{{Type: "function_call_output", Name: "shell", CallID: "call_10", Output: "plain output"}},
-		},
-		{
-			name: "a tool message with both content and text prefers the content",
-			call: &aipapi.Call{Messages: []aipapi.Message{
-				{Role: aipapi.RoleTool, Parts: []aipapi.Part{
-					{Kind: aipapi.PartToolResult, ToolCallID: "call_11", ToolName: "shell", Text: "plain output", Content: json.RawMessage(`"from content"`)},
-				}},
-			}},
-			want: []Entry{{Type: "function_call_output", Name: "shell", CallID: "call_11", Output: "from content"}},
-		},
-		{
-			name: "an explicitly empty JSON string content is respected",
-			call: &aipapi.Call{Messages: []aipapi.Message{
-				{Role: aipapi.RoleTool, Parts: []aipapi.Part{
-					{Kind: aipapi.PartToolResult, ToolCallID: "call_12", ToolName: "shell", Text: "plain output", Content: json.RawMessage(`""`)},
-				}},
-			}},
-			want: []Entry{{Type: "function_call_output", Name: "shell", CallID: "call_12", Output: ""}},
-		},
-		{
-			name: "a whitespace-padded JSON string content is unquoted and unescaped",
-			call: &aipapi.Call{Messages: []aipapi.Message{
-				{Role: aipapi.RoleTool, Parts: []aipapi.Part{
-					transcriptToolResultPart("call_13", "shell", " \n\t\"hello\\n\\t\\\"quoted\\\"\" \n"),
-				}},
-			}},
-			want: []Entry{{Type: "function_call_output", Name: "shell", CallID: "call_13", Output: "hello\n\t\"quoted\""}},
-		},
-		{
-			name: "a whitespace-padded non-string JSON content keeps the raw JSON text",
-			call: &aipapi.Call{Messages: []aipapi.Message{
-				{Role: aipapi.RoleTool, Parts: []aipapi.Part{
-					transcriptToolResultPart("call_14", "shell", "  {\"stdout\":\"done\"}  "),
-				}},
-			}},
-			want: []Entry{{Type: "function_call_output", Name: "shell", CallID: "call_14", Output: "  {\"stdout\":\"done\"}  "}},
-		},
-		{
-			name: "a whitespace-padded empty JSON string stays authoritative over text",
-			call: &aipapi.Call{Messages: []aipapi.Message{
-				{Role: aipapi.RoleTool, Parts: []aipapi.Part{
-					{Kind: aipapi.PartToolResult, ToolCallID: "call_15", ToolName: "shell", Text: "plain output", Content: json.RawMessage("  \"\"  ")},
-				}},
-			}},
-			want: []Entry{{Type: "function_call_output", Name: "shell", CallID: "call_15", Output: ""}},
-		},
-		{
-			name: "reasoning parts are absent and a reasoning-only message is dropped",
-			call: &aipapi.Call{Messages: []aipapi.Message{
-				{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-					{Kind: aipapi.PartReasoning, Reasoning: &aipapi.ReasoningPart{Dialect: aipapi.ReasoningDialectOpenAIChatTextV1, Text: "hidden"}},
-					{Kind: aipapi.PartText, Text: "answer"},
-				}},
-				{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-					{Kind: aipapi.PartReasoning, Reasoning: &aipapi.ReasoningPart{Dialect: aipapi.ReasoningDialectOpenAIChatTextV1, Text: "only thinking"}},
-				}},
-			}},
-			want: []Entry{{Type: "message", Role: "assistant", Text: "answer"}},
-		},
-		{
-			name: "image and file parts become omission placeholders",
-			call: &aipapi.Call{Messages: []aipapi.Message{
-				{Role: aipapi.RoleUser, Parts: []aipapi.Part{
-					{Kind: aipapi.PartText, Text: "look"},
-					{Kind: aipapi.PartImageRef, ImageRef: "img://one"},
-					{Kind: aipapi.PartFileRef, FileRef: "file://two"},
-					{Kind: aipapi.PartText, Text: "please"},
-				}},
-			}},
-			want: []Entry{{Type: "message", Role: "user", Text: "look\n[image omitted]\n[file omitted]\nplease"}},
-		},
-		{
-			name: "user instruction and skill fragments are dropped",
-			call: &aipapi.Call{Messages: []aipapi.Message{
-				textMessage(aipapi.RoleUser, transcriptAgentsFragment),
-				textMessage(aipapi.RoleUser, transcriptSkillFragment),
-				textMessage(aipapi.RoleUser, "keep me"),
-			}},
-			want: []Entry{{Type: "message", Role: "user", Text: "keep me"}},
-		},
-		{
-			name: "a user message left with only fragments is dropped",
-			call: &aipapi.Call{Messages: []aipapi.Message{
-				textMessage(aipapi.RoleUser, transcriptAgentsFragment),
-				textMessage(aipapi.RoleUser, transcriptSkillFragment),
-			}},
-			want: nil,
-		},
-		{
-			name: "the fragment filter is user-role only",
-			call: &aipapi.Call{Messages: []aipapi.Message{
-				textMessage(aipapi.RoleAssistant, transcriptAgentsFragment),
-			}},
-			want: []Entry{{Type: "message", Role: "assistant", Text: transcriptAgentsFragment}},
-		},
-		{
-			name: "user, assistant, tool and assistant messages keep their order",
-			call: &aipapi.Call{Messages: []aipapi.Message{
-				textMessage(aipapi.RoleUser, "first question"),
-				{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-					{Kind: aipapi.PartText, Text: "first answer"},
-					transcriptJSONPart("call_1", "shell", `{"command":"ls"}`),
-				}},
-				{Role: aipapi.RoleTool, Parts: []aipapi.Part{
-					transcriptToolResultPart("call_1", "shell", `"ok"`),
-				}},
-				textMessage(aipapi.RoleUser, "second question"),
-				{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-					{Kind: aipapi.PartText, Text: "second answer"},
-					transcriptJSONPart("call_2", "read", `{"path":"a"}`),
-				}},
-			}},
-			want: []Entry{
-				{Type: "message", Role: "user", Text: "first question"},
-				{Type: "message", Role: "assistant", Text: "first answer"},
-				{Type: "function_call", Name: "shell", CallID: "call_1", Arguments: `{"command":"ls"}`},
-				{Type: "function_call_output", Name: "shell", CallID: "call_1", Output: "ok"},
-				{Type: "message", Role: "user", Text: "second question"},
-				{Type: "message", Role: "assistant", Text: "second answer"},
-				{Type: "function_call", Name: "read", CallID: "call_2", Arguments: `{"path":"a"}`},
-			},
-		},
-		{
-			name: "a nil call renders nothing",
-			call: nil,
-			want: nil,
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			assertEntries(t, RenderHistory(tc.call), tc.want)
-		})
-	}
-}
-
-// TestTranscriptRenderHistoryResponsesFrontendFunctionCall proves a real
-// Responses history decoded by the shipped frontend records the tool call with
-// its exact identity and arguments instead of dropping it from the transcript.
 func TestTranscriptRenderHistoryResponsesFrontendFunctionCall(t *testing.T) {
 	t.Parallel()
 	const body = `{
@@ -325,7 +82,7 @@ func TestTranscriptRenderHistoryItemsAuthority(t *testing.T) {
 				{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{
 					CallID:    "call_9",
 					Name:      "shell",
-					Arguments: json.RawMessage(`{"command":"ls"}`),
+					Arguments: string(`{"command":"ls"}`),
 				}},
 				{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{
 					CallID: "call_9",
@@ -349,7 +106,7 @@ func TestTranscriptRenderHistoryItemsAuthority(t *testing.T) {
 				{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{
 					CallID:    "call_4",
 					Name:      "shell",
-					Arguments: json.RawMessage(`{}`),
+					Arguments: string(`{}`),
 				}},
 				{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{
 					CallID: "call_4",
@@ -426,27 +183,13 @@ func TestTranscriptRenderHistoryItemsAuthority(t *testing.T) {
 func TestTranscriptRenderHistoryDoesNotMutateItsInput(t *testing.T) {
 	t.Parallel()
 
-	messagesCall := &aipapi.Call{
-		Instructions: []aipapi.Message{textMessage(aipapi.RoleSystem, "Working directory: /w/app")},
-		Messages: []aipapi.Message{
-			textMessage(aipapi.RoleUser, "question"),
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-				{Kind: aipapi.PartText, Text: "answer"},
-				transcriptJSONPart("call_1", "shell", `{"command":"ls"}`),
-				{Kind: aipapi.PartReasoning, Reasoning: &aipapi.ReasoningPart{Dialect: aipapi.ReasoningDialectOpenAIChatTextV1, Text: "hidden"}},
-			}},
-			{Role: aipapi.RoleTool, Parts: []aipapi.Part{
-				transcriptToolResultPart("call_1", "shell", `"ok"`),
-			}},
-		},
-	}
 	itemsCall := &aipapi.Call{Items: []aipapi.Item{
 		{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{
 			{Kind: aipapi.ContentPartText, Text: "item text"},
 			{Kind: aipapi.ContentPartImageRef, ImageRef: "img://one"},
 		}},
 		{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{
-			CallID: "call_9", Name: "read", Arguments: json.RawMessage(`{"path":"a"}`),
+			CallID: "call_9", Name: "read", Arguments: string(`{"path":"a"}`),
 		}},
 		{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{
 			CallID: "call_9", Name: "read", Output: "done",
@@ -457,7 +200,6 @@ func TestTranscriptRenderHistoryDoesNotMutateItsInput(t *testing.T) {
 		name string
 		call *aipapi.Call
 	}{
-		{name: "messages authority", call: messagesCall},
 		{name: "items authority", call: itemsCall},
 	}
 	for _, tc := range cases {
@@ -488,7 +230,7 @@ func TestTranscriptAssistantAccumulator(t *testing.T) {
 	acc.Observe(aipapi.Event{Kind: aipapi.EventReasoningDelta, Delta: "still hidden"})
 	acc.Observe(aipapi.Event{Kind: aipapi.EventItem, Item: &aipapi.Item{
 		Kind:     aipapi.ItemKindToolCall,
-		ToolCall: &aipapi.ToolCallItem{CallID: "call_8", Name: "read_file", Arguments: json.RawMessage(`{"path":"a.txt"}`)},
+		ToolCall: &aipapi.ToolCallItem{CallID: "call_8", Name: "read_file", Arguments: string(`{"path":"a.txt"}`)},
 	}})
 	acc.Observe(aipapi.Event{Kind: aipapi.EventItem, Item: &aipapi.Item{
 		Kind:      aipapi.ItemKindReasoning,
@@ -521,7 +263,7 @@ func TestTranscriptAssistantAccumulator(t *testing.T) {
 		calls.Observe(aipapi.Event{Kind: aipapi.EventToolCallArgsDelta, ToolCallID: "call_5", Delta: `{"a":`})
 		calls.Observe(aipapi.Event{Kind: aipapi.EventItem, Item: &aipapi.Item{
 			Kind:     aipapi.ItemKindToolCall,
-			ToolCall: &aipapi.ToolCallItem{CallID: "call_5", Name: "shell", Arguments: json.RawMessage(`{"a":1}`)},
+			ToolCall: &aipapi.ToolCallItem{CallID: "call_5", Name: "shell", Arguments: string(`{"a":1}`)},
 		}})
 		assertEntries(t, calls.Entries(), []Entry{
 			{Type: "function_call", Name: "shell", CallID: "call_5", Arguments: `{"a":1}`},
@@ -642,8 +384,8 @@ func TestTranscriptEncodeTranscript(t *testing.T) {
 		if Redact(split) != split || Redact(secret) == secret {
 			t.Fatalf("invalid redaction controls: split = %q, reassembled = %q", Redact(split), Redact(secret))
 		}
-		call := &aipapi.Call{Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: split}}},
+		call := &aipapi.Call{Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: split}}},
 		}}
 		if err := call.Validate(); err != nil {
 			t.Fatalf("call.Validate() error = %v", err)
@@ -864,8 +606,8 @@ func TestTranscriptEncodeTranscript(t *testing.T) {
 		}
 		// The call goes through Validate(), so this is a canonical request, not
 		// a hand-built entry.
-		call := &aipapi.Call{Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: text}}},
+		call := &aipapi.Call{Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: text}}},
 		}}
 		if err := call.Validate(); err != nil {
 			t.Fatalf("call.Validate() error = %v", err)
@@ -893,9 +635,6 @@ func TestTranscriptEncodeTranscript(t *testing.T) {
 		if strings.Contains(got, key) {
 			t.Fatalf("truncation kept the synthetic key unredacted: stored text = %q", back[0].Text)
 		}
-		if awsAccessKeyPattern.MatchString(back[0].Text) {
-			t.Fatalf("truncation introduced a §4 word boundary around an unredacted synthetic AWS-shaped key; stored text = %q", back[0].Text)
-		}
 		if Redact(back[0].Text) != back[0].Text {
 			t.Fatalf("stored text is re-redactable: %q -> %q", back[0].Text, Redact(back[0].Text))
 		}
@@ -919,7 +658,7 @@ func TestTranscriptEncodeTranscript(t *testing.T) {
 			t.Fatalf("invalid redaction controls: Redact(text) = %q, Redact(key) = %q", Redact(entry.Text), Redact(key))
 		}
 		step4 := truncateLongestContentField(sanitizeEntry(entry), 1012/8)
-		if awsAccessKeyPattern.MatchString(step4.Text) {
+		if Redact(step4.Text) != step4.Text {
 			t.Fatalf("step-4 intermediate already exposes the key, the case no longer pins the reduce path: %q", step4.Text)
 		}
 		got, truncated, err := EncodeTranscript([]Entry{entry}, 1012)
@@ -944,9 +683,6 @@ func TestTranscriptEncodeTranscript(t *testing.T) {
 		}
 		if strings.Contains(got, key) {
 			t.Fatalf("the final-fit reduction kept the synthetic key unredacted: stored text = %q", back[0].Text)
-		}
-		if awsAccessKeyPattern.MatchString(back[0].Text) {
-			t.Fatalf("the final-fit reduction introduced a §4 word boundary around an unredacted synthetic AWS-shaped key; stored text = %q", back[0].Text)
 		}
 		if Redact(back[0].Text) != back[0].Text {
 			t.Fatalf("stored text is re-redactable: %q -> %q", back[0].Text, Redact(back[0].Text))

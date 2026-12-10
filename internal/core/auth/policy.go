@@ -22,6 +22,21 @@ type PolicyAuthenticator struct {
 	OnRemoteDecideError func(ctx context.Context, err error)
 }
 
+// LocalScopeVerifier exposes exact scope lookup only for the built-in local-key
+// authority, never for a remote-enriched or custom authentication decision.
+func (a *PolicyAuthenticator) LocalScopeVerifier(attribution ClaimAttribution) func(scope.PrincipalScopeView) (scope.PrincipalScopeView, bool) {
+	if a == nil || a.Handler != sdkauth.HandlerLocalAPIKey || a.Required != sdkauth.LevelAPIKey {
+		return nil
+	}
+	keys, ok := a.APIKey.(*LocalAPIKeyAuthenticator)
+	if !ok || keys == nil {
+		return nil
+	}
+	return func(target scope.PrincipalScopeView) (scope.PrincipalScopeView, bool) {
+		return keys.verifyScope(target, attribution)
+	}
+}
+
 // Authenticate implements [Authenticator].
 func (a PolicyAuthenticator) Authenticate(ctx context.Context, req sdkauth.InboundCallMeta) (sdkauth.Decision, error) {
 	switch a.Handler {

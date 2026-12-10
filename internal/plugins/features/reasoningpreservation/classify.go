@@ -22,15 +22,17 @@ type ClassifiedTurn struct {
 	ArtifactID     string
 }
 
+// anchoredTurn is one assistant turn with its non-reasoning anchor. A turn the
+// caller cannot anchor classifies unmatched instead of failing the whole history.
+type anchoredTurn struct {
+	anchor     [32]byte
+	anchorable bool
+	message    aipapi.Message
+}
+
 func ClassifyAssistantTurns(messages []aipapi.Message, artifacts []TurnArtifact) ([]ClassifiedTurn, error) {
-	type keyedMsg struct {
-		idx    int
-		anchor [32]byte
-		msg    aipapi.Message
-	}
-	var assistant []keyedMsg
-	msgCount := make(map[[32]byte]int)
-	for i, m := range messages {
+	turns := make([]anchoredTurn, 0, len(messages))
+	for _, m := range messages {
 		if m.Role != aipapi.RoleAssistant {
 			continue
 		}
@@ -38,25 +40,38 @@ func ClassifyAssistantTurns(messages []aipapi.Message, artifacts []TurnArtifact)
 		if err != nil {
 			return nil, err
 		}
-		assistant = append(assistant, keyedMsg{idx: i, anchor: anchor, msg: m})
-		msgCount[anchor]++
+		turns = append(turns, anchoredTurn{anchor: anchor, anchorable: true, message: m})
 	}
+	return classifyAnchoredTurns(turns, artifacts)
+}
+
+func classifyAnchoredTurns(turns []anchoredTurn, artifacts []TurnArtifact) ([]ClassifiedTurn, error) {
 	artByAnchor := make(map[[32]byte][]TurnArtifact)
 	for _, a := range artifacts {
 		artByAnchor[a.Anchor] = append(artByAnchor[a.Anchor], a)
 	}
+	turnCount := make(map[[32]byte]int, len(turns))
+	for _, turn := range turns {
+		if turn.anchorable {
+			turnCount[turn.anchor]++
+		}
+	}
 
-	out := make([]ClassifiedTurn, 0, len(assistant))
-	for _, am := range assistant {
-		arts := artByAnchor[am.anchor]
+	out := make([]ClassifiedTurn, 0, len(turns))
+	for _, turn := range turns {
+		if !turn.anchorable {
+			out = append(out, ClassifiedTurn{Classification: ClassUnmatched})
+			continue
+		}
+		arts := artByAnchor[turn.anchor]
 		switch {
 		case len(arts) == 0:
 			out = append(out, ClassifiedTurn{Classification: ClassUnmatched})
-		case len(arts) > 1 || msgCount[am.anchor] > 1:
+		case len(arts) > 1 || turnCount[turn.anchor] > 1:
 			out = append(out, ClassifiedTurn{Classification: ClassAmbiguous})
 		default:
 			art := arts[0]
-			class, err := classifyUnique(am.msg, art)
+			class, err := classifyUnique(turn.message, art)
 			if err != nil {
 				return nil, err
 			}

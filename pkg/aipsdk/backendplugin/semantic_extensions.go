@@ -1,9 +1,10 @@
 package backendplugin
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	backendpluginv1 "github.com/aiproxer/aiproxer/api/backendplugin/v1"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
@@ -83,7 +84,7 @@ func validateInvocationSemanticAuthority(inv Invocation) error {
 			return fmt.Errorf("%w: prompt_cache_key semantic carrier presence", ErrInvalidInvocation)
 		}
 		var value string
-		if err := json.Unmarshal(ext.Data.Bytes(), &value); err != nil {
+		if err := jsoncodec.Unmarshal(ext.Data.Bytes(), &value); err != nil {
 			return fmt.Errorf("%w: prompt_cache_key semantic carrier value", ErrInvalidInvocation)
 		}
 		if legacy != "" && legacy != strings.TrimSpace(value) {
@@ -95,7 +96,7 @@ func validateInvocationSemanticAuthority(inv Invocation) error {
 
 func rejectSemanticEnvelope(data []byte) error {
 	var value any
-	if err := json.Unmarshal(data, &value); err != nil {
+	if err := jsoncodec.Unmarshal(data, &value); err != nil {
 		return err
 	}
 	var visit func(any) error

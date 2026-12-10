@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	infra "github.com/aiproxer/aiproxer/internal/infra/continuation"
+	"github.com/aiproxer/aiproxer/internal/testkit/tempdir"
 	aipcont "github.com/aiproxer/aiproxer/pkg/aipsdk/continuation"
 )
 
@@ -16,7 +17,7 @@ import (
 // why, and error text is not a classifier.
 func TestFileStoreStorageFailureRetainsCause(t *testing.T) {
 	t.Parallel()
-	path := filepath.Join(t.TempDir(), "continuation.json")
+	path := filepath.Join(tempdir.Canonical(t), "continuation.json")
 	if err := os.WriteFile(path, []byte(`{"records":[`), 0o600); err != nil {
 		t.Fatal(err)
 	}

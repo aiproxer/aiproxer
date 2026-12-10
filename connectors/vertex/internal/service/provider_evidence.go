@@ -1,10 +1,11 @@
 package service
 
 import (
-	"encoding/json"
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	sdkmetering "github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
@@ -19,7 +20,7 @@ func vertexEvidenceDraft(ev aipapi.Event, usage *VertexUsageMetadata, _ string) 
 	draft := vertexEvidenceDraftResult{}
 	if usage == nil && ev.RawUsageJSON != "" {
 		var parsed VertexUsageMetadata
-		if json.Unmarshal([]byte(ev.RawUsageJSON), &parsed) == nil {
+		if jsoncodec.Unmarshal([]byte(ev.RawUsageJSON), &parsed) == nil {
 			usage = &parsed
 		}
 	}
@@ -118,7 +119,7 @@ func vertexUsageRawJSON(usage *VertexUsageMetadata) string {
 	if usage == nil {
 		return ""
 	}
-	b, err := json.Marshal(usage)
+	b, err := jsoncodec.Marshal(usage)
 	if err != nil {
 		return ""
 	}

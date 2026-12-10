@@ -150,12 +150,14 @@ func TestReasonSetIsClosedAndBounded(t *testing.T) {
 		ReasonAuthFailureThreshold,
 		ReasonActiveQuarantine,
 		ReasonClientIPError,
+		ReasonAdminIPBlock,
 	}
 	wantStrings := []string{
 		"impossible_path",
 		"auth_failure_threshold",
 		"active_quarantine",
 		"client_ip_error",
+		"admin_ip_block",
 	}
 	got := AllReasons()
 	if !reflect.DeepEqual(got, want) {
@@ -187,6 +189,7 @@ func TestReasonConstantSetIsClosed(t *testing.T) {
 		"ReasonAuthFailureThreshold": "auth_failure_threshold",
 		"ReasonActiveQuarantine":     "active_quarantine",
 		"ReasonClientIPError":        "client_ip_error",
+		"ReasonAdminIPBlock":         "admin_ip_block",
 	}
 	found := declaredReasonConstants(t, ".")
 	if len(found) != len(want) {

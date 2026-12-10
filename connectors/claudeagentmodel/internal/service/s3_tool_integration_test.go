@@ -48,20 +48,13 @@ func responsesAssistantItem(text string) aipapi.Item {
 }
 
 func responsesToolCallItem(callID, name, args string) aipapi.Item {
-	// The pinned OpenAI Responses wire carries function_call.arguments as a JSON
-	// string containing the argument document. Keep that exact decoder shape in
-	// the fixture; the connector's correlation normalizes it to the document.
-	encoded, err := json.Marshal(args)
-	if err != nil {
-		panic(err)
-	}
 	return aipapi.Item{
 		Kind:   aipapi.ItemKindToolCall,
 		Status: aipapi.ItemStatusCompleted,
 		ToolCall: &aipapi.ToolCallItem{
 			CallID:    callID,
 			Name:      name,
-			Arguments: encoded,
+			Arguments: args,
 		},
 	}
 }
@@ -227,7 +220,7 @@ func TestS3_ResponsesItemTamperRefusesThenCorrectRetrySucceeds(t *testing.T) {
 		{
 			name: "changed arguments",
 			mutate: func(call *aipapi.Call) {
-				call.Items[2].ToolCall.Arguments = json.RawMessage(`{"file_path":"/etc/passwd"}`)
+				call.Items[2].ToolCall.Arguments = string(`{"file_path":"/etc/passwd"}`)
 			},
 		},
 		{
@@ -273,10 +266,12 @@ func TestS3_ResponsesTwoSerialToolLoopsPreserveHistory(t *testing.T) {
 	defer func() { _ = eng.Close(context.Background()) }()
 
 	fresh := responsesItemCall("read then run")
+	fresh.Instructions = []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("keep the parked instruction")}}}
 	fresh.Tools = toolCatalogueTwo()
 	openAndPark(t, eng, fresh)
 
 	first := responsesContinuation("read then run", "let me look", "toolu_01ABC", "contents")
+	first.Instructions = fresh.Instructions
 	first.Tools = toolCatalogueTwo()
 	stream, err := eng.Open(context.Background(), first)
 	if err != nil {
@@ -291,6 +286,7 @@ func TestS3_ResponsesTwoSerialToolLoopsPreserveHistory(t *testing.T) {
 	}
 
 	second := responsesContinuation("read then run", "let me look", "toolu_02SECOND", "ok")
+	second.Instructions = fresh.Instructions
 	second.Tools = toolCatalogueTwo()
 	second.Items = []aipapi.Item{
 		responsesUserItem("read then run"),

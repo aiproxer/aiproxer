@@ -11,14 +11,18 @@ import (
 
 	"github.com/anthropics/anthropic-sdk-go"
 	"github.com/anthropics/anthropic-sdk-go/option"
+	"github.com/anthropics/anthropic-sdk-go/packages/param"
 
+	"github.com/aiproxer/aiproxer/internal/capabilityfacts"
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	accountingapp "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/app"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/checkcfg"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/credpool"
+	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols/streamjson"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/streampeek"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/codexclientcompat"
+	"github.com/aiproxer/aiproxer/internal/plugins/protocols/openaicontrols"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/modelinventory"
 )
@@ -47,13 +51,15 @@ type Config struct {
 	// `output_config.effort`. Native Anthropic leaves it true; compatible
 	// upstreams leave it false because they are not guaranteed to accept the
 	// field. When false the canonical effort is stripped by negotiation.
-	ForwardEffort  bool
-	OmitToolChoice bool
+	ForwardEffort       bool
+	ForwardOutputFormat bool
+	OmitToolChoice      bool
 	// CompatibleModeAuth enables optional credentials for built-in compatible
 	// modes: empty resolved keys omit x-api-key. Native Anthropic must leave false.
-	CompatibleModeAuth bool
-	CacheEnrollment    string
-	CacheTTL           string
+	CompatibleModeAuth           bool
+	SupportsResponsesStoreOptOut bool
+	CacheEnrollment              string
+	CacheTTL                     string
 	// SupportsClientAutomaticCacheControl is an explicit adapter fact: only a
 	// verified native Anthropic origin may accept a client top-level directive.
 	SupportsClientAutomaticCacheControl bool
@@ -96,6 +102,10 @@ func NewBackend(cfg Config) execbackend.Backend {
 		backendCaps[aipapi.CapabilityOrderedCacheBreakpoints] = struct{}{}
 	}
 	var dialectSupport aipapi.DialectSupport
+	if cfg.SupportsResponsesStoreOptOut {
+		dialectSupport.ExtensionTypes = append(dialectSupport.ExtensionTypes,
+			aipapi.ExtensionRequirement{Namespace: "call", Type: openaicontrols.ResponsesStore})
+	}
 	if cfg.SupportsClientAutomaticCacheControl {
 		dialectSupport.ExtensionTypes = append(dialectSupport.ExtensionTypes, aipapi.AutomaticCacheControlRequirement())
 	}
@@ -136,12 +146,25 @@ func NewBackend(cfg Config) execbackend.Backend {
 			if ctx == nil {
 				return nil, fmt.Errorf("%s: %w", id, aipapi.ErrNilContext)
 			}
-			p, err := paramsForCallWithOrdered(&call, cand, cfg.UseCompatibleSystemPlacement, cfg.NormalizeModel, cfg.SupportsClientOrderedCacheBreakpoints)
+			marks, err := resolveOrderedCacheMarks(&call, cfg.SupportsClientOrderedCacheBreakpoints)
+			if err != nil {
+				return nil, err
+			}
+			projected, fragments, err := streamjson.Project(ctx, call, streamjson.MessagesToolResult)
+			if err != nil {
+				return nil, err
+			}
+			p, err := paramsForCallWithCache(&projected, cand, cfg.UseCompatibleSystemPlacement, cfg.NormalizeModel, marks)
 			if cfg.OmitToolChoice {
 				p.ToolChoice = anthropic.ToolChoiceUnionParam{}
 			}
 			if err != nil {
 				return nil, err
+			}
+			if fragments.Present() && len(projected.Instructions) != 0 && marks.count == 0 {
+				if err := fragments.TrimJoinedInstructions(ctx, projected.Instructions); err != nil {
+					return nil, err
+				}
 			}
 			if err := prepareCacheControl(&p, cfg, call); err != nil {
 				return nil, err
@@ -151,11 +174,15 @@ func NewBackend(cfg Config) execbackend.Backend {
 					p.OutputConfig.Effort = anthropic.OutputConfigEffort(effort)
 				}
 			}
-			cacheState := cacheRuntime.state(ctx, call, p, cand, id)
+			if raw := call.Extensions[capabilityfacts.AnthropicOutputFormat]; cfg.ForwardOutputFormat && len(raw) != 0 {
+				p.OutputConfig.Format = param.Override[anthropic.JSONOutputFormatParam](raw)
+			}
+			cacheState := cacheRuntime.state(ctx, call, p, cand, id, fragments)
+			sendOption := option.WithMiddleware(fragments.Middleware)
 			if noAuth {
 				cli := newSDKClientForSecret(cfg, "")
-				observePreparedInput(ctx, p)
-				stream := cli.Messages.NewStreaming(ctx, p)
+				observePreparedInput(ctx, p, fragments)
+				stream := cli.Messages.NewStreaming(ctx, p, sendOption)
 				es := newMessageStreamWithCache(stream, id, call.MaxPendingWireEvents, cacheState)
 				ev, rerr := es.Recv(ctx)
 				if rerr == nil {
@@ -201,11 +228,18 @@ func NewBackend(cfg Config) execbackend.Backend {
 					requestOpts = append(requestOpts, option.WithHeader("anthropic-beta", "interleaved-thinking-2025-05-14"))
 				}
 				var authProof *directAnthropicAuthProof
-				if !cfg.CompatibleModeAuth && strings.TrimSpace(cred.Secret) != "" {
+				switch {
+				case cfg.CompatibleModeAuth:
+					requestOpts = append(requestOpts, sendOption)
+				case strings.TrimSpace(cred.Secret) != "":
 					authProof = &directAnthropicAuthProof{expectedAPIKey: cred.Secret}
-					requestOpts = append(requestOpts, option.WithMiddleware(authProof.observe))
+					requestOpts = append(requestOpts, option.WithMiddleware(authProof.observe), sendOption)
+				case fragments.Present():
+					// The SDK treats any extra middleware as a custom credential
+					// resolver. Keep its missing-credential guard in this mode.
+					requestOpts = append(requestOpts, option.WithHTTPClient(spillHTTPClient(cfg.HTTPClient, fragments)))
 				}
-				observePreparedInput(ctx, p)
+				observePreparedInput(ctx, p, fragments)
 				stream := cli.Messages.NewStreaming(ctx, p, requestOpts...)
 				es := newMessageStreamWithCache(stream, id, call.MaxPendingWireEvents, cacheState)
 				ev, rerr := es.Recv(ctx)

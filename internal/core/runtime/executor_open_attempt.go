@@ -2,7 +2,6 @@ package runtime
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -38,6 +37,7 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/request"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/scope"
 	sdkterminal "github.com/aiproxer/aiproxer/pkg/aipsdk/terminal"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/toolcall"
 	sdktraffic "github.com/aiproxer/aiproxer/pkg/aipsdk/traffic"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -55,10 +55,6 @@ type requestFacts struct {
 	// causes, shared with every other attempt of the request through its
 	// recovery controller. See structuralCauseClaims.
 	structuralCause *structuralCauseClaims
-}
-
-func (rf requestFacts) isWire() bool {
-	return rf.wirePayload != nil && rf.wirePayload.src != nil
 }
 
 type openMode int
@@ -89,21 +85,26 @@ type rejectionKind int
 
 const (
 	rejectNone rejectionKind = iota
+	rejectAdminDisabled
 	rejectExclude
 	rejectAdmission
 	rejectContextLimit
-	rejectParallel
 )
 
 type candidateRejection struct {
-	kind   rejectionKind
-	detail any
+	kind      rejectionKind
+	transform extensions.AttemptTransformStageResult
+	admission aipapi.CandidateAdmissionResult
 }
 
 type candidateEvaluationOutcome struct {
+	toolFinalizers    []toolcall.Finalizer
+	toolBinding       string
+	toolMaxArgs       int
 	accepted          bool
 	rejection         candidateRejection
 	attempt           aipapi.Call
+	replaySupport     aipapi.ReasoningReplaySupport
 	facts             modelcatalog.EffectiveFacts
 	preflightDecision accountingpreflight.Decision
 	admitOut          candidateAdmissionOutcome
@@ -132,6 +133,7 @@ type attemptTx struct {
 	budget           *attemptBudget
 	budgetAcquired   bool
 	backendAttempted bool
+	adminSkipped     bool
 	completed        bool
 	failures         *candidateFailureHistory
 	// structuralCause is the proxy-owned, content-free cause of a structural
@@ -214,7 +216,7 @@ func (e *Executor) newAttemptSession(in attemptSessionInput) *attemptSession {
 		in.finalizeBillingV2 = e.callFinalizeBillingResult
 		in.billingEnabled = e.billingEnabled
 		in.operatorRateRef = e.operatorRateRef
-		in.billingWorkload = e.billingWorkloadIdentityForALeg
+		in.billingWorkload = e.billingWorkloadIdentity
 		in.observeBillingLeg = e.observeBillingLeg
 		in.appendBillingLeg = e.appendIndependentCallLeg
 		in.observationSink = e.MeteringObservationSink
@@ -262,6 +264,7 @@ func (tx *attemptTx) createSession() *attemptSession {
 		finalStreamObs:        tx.finalStreamObs,
 		recordAttemptLoggedFn: tx.recordAttemptLoggedFn,
 	}, tx.reqFacts.billingStoreID))
+	tx.session.bindLaunchPermit(tx.launchPermit)
 	tx.session.switchIdentity = tx.switchIdentity
 	// The prepared-send owner is attempt-local state, assigned after
 	// construction like the switch identity so the frozen session-input carrier
@@ -281,9 +284,6 @@ func (tx *attemptTx) createSession() *attemptSession {
 }
 
 func attemptRequestID(facts requestFacts) string {
-	if facts.wirePayload != nil && strings.TrimSpace(facts.wirePayload.requestID) != "" {
-		return strings.TrimSpace(facts.wirePayload.requestID)
-	}
 	if requestID := strings.TrimSpace(facts.baseline.ID); requestID != "" {
 		return requestID
 	}
@@ -407,17 +407,16 @@ func (tx *attemptTx) abortLaunchPermit() {
 		return
 	}
 	tx.launchPermit.Abort()
-	tx.launchPermit = nil
 }
 
 // commitLaunchOrRegister transfers a successful Open into A-leg authority:
-// committing the launch permit when present, else registering directly with
-// the A-leg scope. It terminalizes/disposes through the ready owner on every
-// failure disposition and returns the disposition error:
+// binding a launch permit before committing the handle into the A-leg scope.
+// It terminalizes/disposes through the ready owner on every failure disposition
+// and returns the disposition error:
 //   - leglifecycle.ErrALegCanceled when the permit observed sticky cancellation;
 //   - the commit error, when registration-through-permit failed;
 //   - ctx.Err() when the context died between commit and use;
-//   - the RegisterBLeg error for direct A-leg scope registration.
+//   - the BeginBLegLaunch error when no launch permit was acquired earlier.
 //
 // handoff transfers the attempt transport to the bounded caller-cancel lease
 // once the attempt is registered. A sequential attempt hands off immediately;
@@ -428,17 +427,33 @@ func (tx *attemptTx) commitLaunchOrRegister(ctx context.Context, ready *readyAtt
 	if tx == nil {
 		return nil
 	}
+	if tx.launchPermit == nil && aScope != nil {
+		_, permit, err := aScope.BeginBLegLaunch(ctx, tx.bleg.BLegID)
+		if err != nil {
+			ready.Dispose(ctx, err)
+			return err
+		}
+		tx.launchPermit = permit
+		tx.createSession().bindLaunchPermit(permit)
+	}
 	if tx.launchPermit != nil {
 		commitRes, commitErr := tx.launchPermit.Commit(ready.lifecycleHandle())
-		tx.registered = true
-		tx.launchPermit = nil
 		if commitRes.Canceled {
 			cause := commitRes.Cause
 			if cause.Kind == "" {
 				cause = leglifecycle.CancelCause{Kind: leglifecycle.CancelExplicit}
 			}
 			ready.cancelViaLifecycle(ctx, cause)
-			return leglifecycle.ErrALegCanceled
+			if commitErr != nil {
+				return commitErr
+			}
+			if err := aScope.Err(); err != nil {
+				return err
+			}
+			return context.Canceled
+		}
+		if commitErr == nil {
+			commitErr = tx.launchPermit.Err()
 		}
 		if commitErr != nil {
 			ready.Dispose(ctx, commitErr)
@@ -448,20 +463,11 @@ func (tx *attemptTx) commitLaunchOrRegister(ctx context.Context, ready *readyAtt
 			ready.cancelViaLifecycle(ctx, aipapi.CancelCause{Kind: aipapi.CancelContextDone})
 			return err
 		}
+		tx.registered = true
 		if handoff {
 			tx.handoffTransport(ctx)
 		}
 		return nil
-	}
-	if aScope != nil {
-		if err := aScope.RegisterBLeg(ctx, leglifecycle.BLegHandle{
-			ID:      tx.bleg.BLegID,
-			Attempt: ready.lifecycleHandle(),
-		}); err != nil {
-			ready.Dispose(ctx, err)
-			return err
-		}
-		tx.registered = true
 	}
 	if handoff {
 		tx.handoffTransport(ctx)
@@ -528,21 +534,16 @@ func (e *Executor) evaluateCandidate(
 	interleaved interleavedstate.State,
 ) (candidateEvaluationOutcome, error) {
 	var zero candidateEvaluationOutcome
-	// Full admission negotiation is bypassed for wire attempts:
-	// (a) Wire eligibility is owned by the assessment layer (ProductionLargeBodyAssessor
-	//     plus route-domain policy, already merged and reviewed).
-	// (b) Admission negotiation operates on aipapi.Call, and wire has no Call by design —
-	//     synthesizing one would reintroduce the payload-sized materialization that Phase 1
-	//     (candidate.go, return res, nil, nil) eliminated.
-	// (c) This preserves pre-collapse wire behavior (the legacy wire execution engine in
-	//     executor_execute_large_body.go never ran candidate admission negotiation).
-	if rf.isWire() {
-		if _, ok := e.Backends[plan.cand.Primary.Backend]; !ok {
-			return zero, fmt.Errorf("executor: unknown backend %q", plan.cand.Primary.Backend)
+	fs, maxArgs := e.resolveToolCallFinalizers()
+	fs, binding, enrollErr := selectTurnFinalizers(rf.projectContext(ctx, e.Log), fs)
+	if enrollErr != nil {
+		return zero, enrollErr
+	}
+	if e.AdminExclusions != nil {
+		if e.AdminExclusions().Excludes(plan.cand.Primary.Backend, plan.cand.Primary.Model) {
+			diag.LogDecision(ctx, e.Log, "admin_backend_disabled", diag.AttrOpts{CallID: rf.traceID}, slog.String("backend", plan.cand.Primary.Backend))
+			return candidateEvaluationOutcome{rejection: candidateRejection{kind: rejectAdminDisabled}}, nil
 		}
-		return candidateEvaluationOutcome{
-			accepted: true,
-		}, nil
 	}
 	attempt := aipapi.CloneCall(rf.baseline)
 	if e.MaxPendingWireEvents > 0 {
@@ -584,12 +585,12 @@ func (e *Executor) evaluateCandidate(
 	if xformErr != nil {
 		return zero, fmt.Errorf("executor: candidate attempt transform: %w", xformErr)
 	}
-	if xformRes.Excluded {
+	if xformRes.Excluded() {
 		return candidateEvaluationOutcome{
 			accepted: false,
 			rejection: candidateRejection{
-				kind:   rejectExclude,
-				detail: xformRes.ReasonCode,
+				kind:      rejectExclude,
+				transform: xformRes,
 			},
 		}, nil
 	}
@@ -600,7 +601,7 @@ func (e *Executor) evaluateCandidate(
 	}
 	restoreAutomaticCacheControlFromBaseline(rf.baseline, &attempt)
 	restoreOrderedCacheBreakpointsFromBaseline(rf.baseline, &attempt)
-	orderedUnresolved := stripUnresolvableOrderedCache(&attempt)
+	orderedUnresolved := stripUnresolvableOrderedCache(rf.baseline, &attempt)
 	transportCtx, transportSpan := otel.Tracer(otelScopeExecutor).Start(
 		ctx, "aip.executor.candidate_admission",
 		trace.WithAttributes(
@@ -634,8 +635,8 @@ func (e *Executor) evaluateCandidate(
 			return candidateEvaluationOutcome{
 				accepted: false,
 				rejection: candidateRejection{
-					kind:   rejectExclude,
-					detail: "panic",
+					kind:      rejectExclude,
+					transform: extensions.AttemptTransformStageResult{ReasonCode: "panic"},
 				},
 			}, nil
 		}
@@ -658,8 +659,8 @@ func (e *Executor) evaluateCandidate(
 		return candidateEvaluationOutcome{
 			accepted: false,
 			rejection: candidateRejection{
-				kind:   rejectAdmission,
-				detail: admitOut.admitRes,
+				kind:      rejectAdmission,
+				admission: admitOut.admitRes,
 			},
 			admitOut: admitOut,
 		}, nil
@@ -690,7 +691,11 @@ func (e *Executor) evaluateCandidate(
 	admitOut.generationControls.applyToCall(&preflightAttempt)
 	var preflightDecision accountingpreflight.Decision
 	if e.UsageAuthority != nil || !e.deferThinkingPreflight(preflightAttempt.Options, facts.Facts) {
-		preflightDecision, _ = e.runPreflight(ctx, rf.traceID, preflightAttempt, plan.cand, facts.Facts)
+		var err error
+		preflightDecision, _, err = e.runPreflight(ctx, rf, preflightAttempt, plan.cand, facts.Facts, request.PreOpenMeta{AttemptMeta: atMeta})
+		if err != nil {
+			return zero, err
+		}
 	}
 	eligRan := e.EligibilityResolver != nil
 	if eligRan {
@@ -717,8 +722,10 @@ func (e *Executor) evaluateCandidate(
 	}
 	_ = precheckState
 	return candidateEvaluationOutcome{
-		accepted:          true,
+		accepted:       true,
+		toolFinalizers: fs, toolBinding: binding, toolMaxArgs: maxArgs,
 		attempt:           attempt,
+		replaySupport:     atMeta.ReplaySupport,
 		facts:             facts,
 		preflightDecision: preflightDecision,
 		admitOut:          admitOut,
@@ -733,30 +740,26 @@ func (e *Executor) applyRejection(failures *candidateFailureHistory, c routing.A
 	}
 	switch rejection.kind {
 	case rejectExclude:
-		if failures.TransformExcludes != nil {
-			if reason, ok := rejection.detail.(string); ok && reason != "" && reason != "panic" {
-				failures.TransformExcludes.noteTransform(reason)
-			} else {
-				failures.TransformExcludes.noteOther()
-			}
+		switch rejection.transform.Kind {
+		case request.AttemptPolicyExcludeCandidate:
+			failures.TransformExcludes.notePolicy()
+		case request.AttemptExcludeCandidate:
+			failures.TransformExcludes.noteTransform(rejection.transform.ReasonCode)
+		default:
+			failures.TransformExcludes.noteOther()
 		}
 	case rejectAdmission:
-		if admit, ok := rejection.detail.(aipapi.CandidateAdmissionResult); ok {
-			if admit.Kind == aipapi.NegotiationReject {
-				failures.CapabilityReject = admit.Capability
-			}
-			if admit.Transport.Kind == aipapi.NegotiationReject {
-				failures.TransportReject = admit.Transport
-			}
+		admit := rejection.admission
+		if admit.Kind == aipapi.NegotiationReject {
+			failures.CapabilityReject = admit.Capability
+		}
+		if admit.Transport.Kind == aipapi.NegotiationReject {
+			failures.TransportReject = admit.Transport
 		}
 	case rejectContextLimit:
 		failures.ContextLimit = true
 		if failures.TransformExcludes != nil {
 			failures.TransformExcludes.noteOther()
-		}
-	case rejectParallel:
-		if err, ok := rejection.detail.(error); ok {
-			failures.ParallelFailure = err
 		}
 	}
 }
@@ -817,31 +820,25 @@ func bindSuccessfulProviderStream(stream aipapi.ManagedEventStream, binding succ
 }
 
 // successfulOpen carries what one successful backend Open hands to
-// commitSuccessfulOpen. Canonical and wire acquisition differ only in these
-// values; the steps and their order are shared.
+// commitSuccessfulOpen.
 type successfulOpen struct {
 	cand routing.AttemptCandidate
 	plan candidatePlan
-	// traceCall is the call recorded in the open trace; wire opens record the
-	// zero Call.
+	// traceCall is the call recorded in the open trace.
 	traceCall aipapi.Call
 	// traceCtx is the context the best-effort trace write detaches from.
 	traceCtx context.Context
-	// stream is the stream the evidence binder sees: the raw stream on the
-	// canonical path, the cleanup-owning wrapper on the wire path. It is
-	// always a real stream: a backend Open that returned none is a failed
-	// open and never reaches this commit.
+	// stream is the acquired stream passed to the evidence binder.
 	stream    aipapi.ManagedEventStream
 	requestID string
 	openStart time.Time
-	// openCtx and wire are passed to failOpen when binding fails.
+	// openCtx is passed to failOpen when binding fails.
 	openCtx  context.Context
-	wire     bool
 	openSpan trace.Span
 }
 
 // commitSuccessfulOpen runs the steps that follow every successful backend
-// Open on both payload paths, in their required order: persist the immutable
+// Open in their required order: persist the immutable
 // open trace, then bind provider economic evidence.
 //
 // The trace is written BEFORE the provider-controlled binder runs, so a binder
@@ -882,7 +879,6 @@ func (tx *attemptTx) commitSuccessfulOpen(ctx context.Context, so successfulOpen
 	return true, tx.failOpen(ctx, so.cand, so.plan, openFailure{
 		err:        bindErr,
 		openErr:    contextErr(so.openCtx),
-		wire:       so.wire,
 		postOpen:   true,
 		bindFailed: true,
 	}, so.openSpan)
@@ -919,13 +915,11 @@ func (e *Executor) openAttemptTx(
 	tx *attemptTx,
 	evalOutcome candidateEvaluationOutcome,
 	plan candidatePlan,
-) error {
+) (err error) {
+	defer func() { err = tx.operatorWithdrawal(err) }()
 	c := plan.cand
 	attempt := evalOutcome.attempt
-	be, beOK := e.Backends[c.Primary.Backend]
-	if tx.reqFacts.isWire() {
-		return e.openWireAttemptTx(ctx, tx, be, beOK, c, plan)
-	}
+	be := e.Backends[c.Primary.Backend]
 	if tx.budget != nil {
 		if !tx.budget.tryAcquire() {
 			return fmt.Errorf("executor: %w", aipapi.ErrMaxRouteAttempts)
@@ -951,7 +945,7 @@ func (e *Executor) openAttemptTx(
 	if err := e.projectCandidateControlTool(hookCtx, tx, be, &attempt, c); err != nil {
 		return err
 	}
-	postHook, postErr := e.rederiveAfterRequestHooks(ctx, tx.reqFacts, tx.routeFacts, &attempt, c, be, plan.stickyBackendID, plan.stickyBinding, tx.failures, evalOutcome.admitOut.automaticCacheReported, plan.parallel)
+	postHook, postErr := e.rederiveAfterRequestHooks(ctx, tx, &attempt, c, be, evalOutcome.replaySupport, plan.stickyBackendID, plan.stickyBinding, evalOutcome.admitOut.automaticCacheReported, plan.parallel)
 	if postErr != nil {
 		return postErr
 	}
@@ -968,41 +962,10 @@ func (e *Executor) openAttemptTx(
 	if err != nil {
 		return fmt.Errorf("executor: %w", err)
 	}
-	// Task 4.1: final conversation-view reassertion at shared candidate-open choke point.
-	// Uses frozen snapshot/provenance/filteredBaseline (no store read) to remove reintroduced never_backend and
-	// rebuild steering exactly once at frozen placement, handling late transforms based on projected baseline.
-	var reassertProvenance []conversationprojection.OverlayProvenance
-	if len(tx.reqFacts.conversationSnapshot.NeverBackend) > 0 || len(tx.reqFacts.conversationSnapshot.Steering) > 0 || len(tx.reqFacts.conversationProvenance) > 0 {
-		reasserted, reEv, rerr := conversationprojection.Reassert(openCall, tx.reqFacts.conversationSnapshot, tx.reqFacts.conversationProvenance, tx.reqFacts.conversationFilteredBaseline)
-		if rerr != nil {
-			if obs := e.conversationViewObserver(); obs != nil {
-				safe := safeObserver{obs: obs}
-				safe.OnProjectionFailure(conversationprojection.StageFinal)
-				if errors.Is(rerr, conversationprojection.ErrAnchorMissing) || errors.Is(rerr, conversationprojection.ErrAnchorNotFound) {
-					safe.OnAnchorFailure(conversationprojection.AnchorFailClosed)
-				}
-			}
-			tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, usagelimit.ReleaseKindAdmissionFailure, usageevidence.LegOutcomeNeverStarted, nil, "")
-			return fmt.Errorf("executor: conversation view reassert: %w", rerr)
-		}
-		openCall = reasserted
-		if reEv != nil && len(reEv.Provenance) > 0 {
-			reassertProvenance = reEv.Provenance
-		} else {
-			reassertProvenance = tx.reqFacts.conversationProvenance
-		}
-		if obs := e.conversationViewObserver(); obs != nil {
-			safe := safeObserver{obs: obs}
-			summary := conversationprojection.NewProjectionSummary(tx.reqFacts.conversationSnapshot, reEv)
-			safe.OnProjection(conversationprojection.StageFinal, summary)
-			if reEv != nil {
-				for range reEv.Fallbacks {
-					safe.OnAnchorFallback(conversationprojection.StageFinal, conversationprojection.AnchorStablePrefixFallback)
-				}
-			}
-		}
-	} else {
-		reassertProvenance = tx.reqFacts.conversationProvenance
+	openCall, reassertProvenance, err := e.reassertConversationView(hookCtx, &tx.reqFacts, openCall)
+	if err != nil {
+		tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, usagelimit.ReleaseKindAdmissionFailure, usageevidence.LegOutcomeNeverStarted, nil, "")
+		return fmt.Errorf("executor: conversation view reassert: %w", err)
 	}
 	// Two-Point Projection point 2: replay the already-approved projection after
 	// the final conversation-view reconstruction and before any clamp, ingress,
@@ -1031,29 +994,60 @@ func (e *Executor) openAttemptTx(
 			return nil
 		}
 	}
-	authorizedFreeze := aipapi.CloneCall(openCall)
-	admitDecision := preflightDecision
 	holder := tx.reqFacts.metering
+	runProjectedCount := holder != nil || postHook.preflightDeferred
+	var authorizedMaxOutput *int
+	if openCall.Options.MaxOutputTokens != nil {
+		authorizedMaxOutput = new(*openCall.Options.MaxOutputTokens)
+	}
+	var authorizedFreeze checkpoint.BillableFreeze
+	admitDecision := preflightDecision
+	// Only a later phase that can expose the canonical call to a
+	// mutation-capable callback needs the comparison fingerprint. Preflight
+	// exposure is fixed here; the clamp preview already ran, and an enabled
+	// preflight is itself exposure, so a deferred preflight decision cannot add
+	// exposure that this predicate did not already cover.
+	exposurePossible := (runProjectedCount && e.Preflight.Enabled()) ||
+		len(previewedClamps) > 0 || admitDecision.RequireMaxOutputEnforcement
 	scopeVal := tx.reqFacts.recvViews.Scope
 	if holder != nil {
-		if _, cerr := holder.StoreBackendIngress(checkpoint.BackendIngressInput{
-			Call:         authorizedFreeze,
-			Scope:        scopeVal,
-			AttemptID:    tx.bleg.BLegID,
-			BLegID:       tx.bleg.BLegID,
-			ALegID:       tx.reqFacts.aLegID,
-			BackendID:    strings.TrimSpace(c.Primary.Backend),
-			Model:        strings.TrimSpace(c.Primary.Model),
-			CheckpointID: "operator-attempt:" + tx.bleg.BLegID,
-			StreamID:     "operator-attempt:" + tx.bleg.BLegID,
-			TraceID:      strings.TrimSpace(tx.reqFacts.traceID),
-			Now:          e.now(),
-		}); cerr != nil {
+		snap, cerr := e.storeBackendIngressWithLeafMemo(ctx, holder, exposurePossible, checkpoint.BackendIngressInput{
+			Call:             openCall,
+			Scope:            scopeVal,
+			AttemptID:        tx.bleg.BLegID,
+			BLegID:           tx.bleg.BLegID,
+			ALegID:           tx.reqFacts.aLegID,
+			BackendID:        strings.TrimSpace(c.Primary.Backend),
+			Model:            strings.TrimSpace(c.Primary.Model),
+			CheckpointID:     "operator-attempt:" + tx.bleg.BLegID,
+			StreamID:         "operator-attempt:" + tx.bleg.BLegID,
+			TraceID:          strings.TrimSpace(tx.reqFacts.traceID),
+			Now:              e.now(),
+			SkipContentProof: !exposurePossible,
+		})
+		if cerr != nil {
 			return fmt.Errorf("executor: metering backend ingress: %w", cerr)
 		}
+		authorizedFreeze = snap.Billable
+	} else if exposurePossible {
+		authorizedFreeze, err = e.freezeBillableWithLeafMemo(ctx, openCall)
+		if err != nil {
+			return fmt.Errorf("executor: metering backend ingress: %w", err)
+		}
+	} else if err := checkpoint.ValidateBillableContent(openCall); err != nil {
+		return fmt.Errorf("executor: metering backend ingress: %w", err)
 	}
-	if holder != nil || postHook.preflightDeferred {
-		if beDecision, ok := e.runPreflight(ctx, tx.reqFacts.traceID, openCall, c, facts.Facts); ok {
+	// Only a callback that sees the canonical call can invalidate the captured
+	// payload fingerprint. Admission and persistence consume derived values.
+	callExposed := false
+	if runProjectedCount {
+		callExposed = e.Preflight.Enabled()
+		beDecision, ok, err := e.runPreflight(ctx, tx.reqFacts, openCall, c, facts.Facts, e.candidateProjectionMeta(tx, c, be, evalOutcome.replaySupport, openCall))
+		if err != nil {
+			tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, usagelimit.ReleaseKindAdmissionFailure, usageevidence.LegOutcomeNeverStarted, err, "")
+			return err
+		}
+		if ok {
 			if !beDecision.Allowed {
 				if postHook.preflightDeferred {
 					if err := ctx.Err(); err != nil {
@@ -1091,19 +1085,23 @@ func (e *Executor) openAttemptTx(
 	}
 	tx.authState = authState
 	tx.authLifecycle = e.newAttemptAuthorityLifecycle(authState, c)
-	if err := e.enforcePostAdmitClamps(ctx, &openCall, authorizedFreeze, previewedClamps, previewRan, authState, c, int64(admitDecision.Count.InputTokens)); err != nil {
+	if err := enforcePostAdmitClamps(authorizedMaxOutput, previewedClamps, previewRan, authState.admitClamps); err != nil {
 		return err
 	}
-	if len(previewedClamps) > 0 && !backendCanEnforceAuthorityClamp(be, &openCall) {
-		tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, usagelimit.ReleaseKindAdmissionFailure, usageevidence.LegOutcomeNeverStarted, nil, "")
-		return nil
+	if len(previewedClamps) > 0 || admitDecision.RequireMaxOutputEnforcement {
+		callExposed = true
+		if !backendCanEnforceAuthorityClamp(be, &openCall) {
+			tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, usagelimit.ReleaseKindAdmissionFailure, usageevidence.LegOutcomeNeverStarted, nil, "")
+			return nil
+		}
 	}
-	if admitDecision.RequireMaxOutputEnforcement && !backendCanEnforceAuthorityClamp(be, &openCall) {
-		tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, usagelimit.ReleaseKindAdmissionFailure, usageevidence.LegOutcomeNeverStarted, nil, "")
-		return nil
-	}
-	if werr := checkpoint.AssertNotWidened(authorizedFreeze, openCall); werr != nil {
-		return fmt.Errorf("executor: %w", werr)
+	if callExposed {
+		if !exposurePossible {
+			return fmt.Errorf("executor: metering backend ingress proof missing for exposed call")
+		}
+		if werr := authorizedFreeze.AssertNotWidened(openCall); werr != nil {
+			return fmt.Errorf("executor: %w", werr)
+		}
 	}
 	clampedControls, err := recheckClampedThinking(ctx, openCall, be, wireCandidate)
 	if err != nil {
@@ -1116,7 +1114,18 @@ func (e *Executor) openAttemptTx(
 	replay, dialect := execbackend.EffectiveReplayDialectSupport(ctx, be, openCall, wireCandidate)
 	projTarget := aipapi.LegacyProjectionTargetFromCaps(facts.EffectiveCaps, replay)
 	projTarget.SupportedExtensions = append([]aipapi.ExtensionRequirement(nil), dialect.ExtensionTypes...)
-	adaptedCall, adaptErr := aipapi.AdaptCallForCandidate(aipapi.CloneCall(openCall), projTarget)
+	if err := e.validateCandidateCall(hookCtx, openCall, e.candidateProjectionMeta(tx, c, be, replay, openCall), true); err != nil {
+		tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, usagelimit.ReleaseKindAdmissionFailure, usageevidence.LegOutcomeNeverStarted, err, "")
+		return err
+	}
+	var adaptedCall aipapi.Call
+	var adaptationPositions []aipapi.AuthorityPosition
+	var adaptErr error
+	if conversationprojection.DirectiveStateFromContext(hookCtx) != nil && aipapi.RequiresProjectionAdaptation(openCall, projTarget.Caps) {
+		adaptedCall, adaptationPositions, adaptErr = aipapi.AdaptCallForCandidateWithPositions(aipapi.CloneCall(openCall), projTarget)
+	} else {
+		adaptedCall, adaptErr = aipapi.AdaptCallForCandidate(aipapi.CloneCall(openCall), projTarget)
+	}
 	if adaptErr != nil {
 		tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, usagelimit.ReleaseKindAdmissionFailure, usageevidence.LegOutcomeNeverStarted, nil, "")
 		return adaptErr
@@ -1140,6 +1149,9 @@ func (e *Executor) openAttemptTx(
 			return fmt.Errorf("executor: conversation view adaptation integrity: %w", verr)
 		}
 		adaptedInjectedPositions = positions
+	}
+	if aipapi.RequiresProjectionAdaptation(openCall, projTarget.Caps) {
+		conversationprojection.ApplyDirectiveAdaptation(hookCtx, openCall, adaptedCall, adaptationPositions, adaptedInjectedPositions)
 	}
 	wireCall := adaptedCall
 	truncationLost := stripUnsupportedResponsesTruncation(&wireCall, dialect)
@@ -1173,7 +1185,7 @@ func (e *Executor) openAttemptTx(
 	if e.RuntimeSnapshot != nil {
 		bundle := coretraffic.PortBundleFromSnapshot(e.RuntimeSnapshot)
 		if !bundle.EmitIsNoop() {
-			if rawPayload, jerr := json.Marshal(wireCall); jerr == nil {
+			if rawPayload, jerr := aipapi.MarshalCallJSON(&wireCall); jerr == nil {
 				sc := tx.reqFacts.recvViews.Scope
 				meta := sdktraffic.CaptureMeta{
 					TraceID:     tx.reqFacts.traceID,
@@ -1194,6 +1206,19 @@ func (e *Executor) openAttemptTx(
 				)
 			}
 		}
+	}
+	var workspaceInferred bool
+	if be.UseContextWorkspace {
+		var err error
+		workspaceInferred, err = applyContextWorkspace(&wireCall, &tx.reqFacts.ingressCall)
+		if err != nil {
+			tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, usagelimit.ReleaseKindAdmissionFailure, usageevidence.LegOutcomeNeverStarted, err, "workspace context unreadable")
+			return err
+		}
+	}
+	if err := e.validateCandidateCall(hookCtx, wireCall, e.candidateProjectionMeta(tx, c, be, replay, wireCall), false); err != nil {
+		tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, usagelimit.ReleaseKindAdmissionFailure, usageevidence.LegOutcomeNeverStarted, err, "")
+		return err
 	}
 	baseOpenCtx := ctx
 	// A parallel arm ends when it hands its winner over, so the arm context
@@ -1220,7 +1245,7 @@ func (e *Executor) openAttemptTx(
 		}
 	}()
 	if tx.reqFacts.aScope != nil {
-		permitCtx, permit, perr := tx.reqFacts.aScope.BeginBLegLaunch(baseOpenCtx, tx.bleg.BLegID)
+		permitCtx, permit, perr := tx.reqFacts.aScope.BeginBLegLaunch(baseOpenCtx, tx.bleg.BLegID, leglifecycle.LiveCandidate{Backend: tx.cand.Primary.Backend, Model: liveModel(baseOpenCtx, tx.cand.Primary.Model)})
 		if perr != nil {
 			if errors.Is(perr, leglifecycle.ErrALegCanceled) {
 				tx.recordFailure(ctx, aipapi.AttemptCancelled, "a-leg canceled before launch", perr)
@@ -1238,9 +1263,7 @@ func (e *Executor) openAttemptTx(
 	// backend open and its stream transport run under a sibling of that child,
 	// which the scope cancels only while the budget is uncommitted. The commit
 	// releases the link, so a committed stream outlives the TTFT deadline; a
-	// pre-commit expiry still ends the transport with the TTFT cause. The
-	// financial-control path below mirrors the large-body wire lane's owner /
-	// transport split, so it shares this transport rule.
+	// pre-commit expiry still ends the transport with the TTFT cause.
 	ttftCtx := baseOpenCtx
 	ttftDeadline := ttftContextDeadline{}
 	openBase := baseOpenCtx
@@ -1354,7 +1377,6 @@ func (e *Executor) openAttemptTx(
 	// cancellable child of the span/open context. The registration cancel
 	// reaches that transport, so a registered freeze ends a blocked open and the
 	// handed-off stream without making the TTFT child an ancestor of either.
-	// This mirrors the large-body wire lane's owner/transport split.
 	if control := e.attemptControl(); control != nil {
 		if verr := requirePreparedSendAccounting(be, c.Primary.Backend); verr != nil {
 			tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, usagelimit.ReleaseKindAdmissionFailure, usageevidence.LegOutcomeNeverStarted, verr, "prepared-send accounting unsupported")
@@ -1384,6 +1406,17 @@ func (e *Executor) openAttemptTx(
 		}
 		tx.financial = fa
 		openCtx = sdkbilling.WithPreparedSendControl(transportCtx, fa)
+	}
+	// Administrative admission linearizes here, after synchronous hooks/guards
+	// and resource acquisition, but before any provider-attempt accounting.
+	if e.AdminExclusions != nil && e.AdminExclusions().Excludes(c.Primary.Backend, c.Primary.Model) {
+		tx.adminSkipped = true
+		diag.LogDecision(ctx, e.Log, "admin_backend_disabled", diag.AttrOpts{CallID: tx.reqFacts.traceID}, slog.String("backend", c.Primary.Backend))
+		tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, usagelimit.ReleaseKindAdmissionFailure, usageevidence.LegOutcomeNeverStarted, nil, "")
+		return nil
+	}
+	if err := tx.launchPermit.Err(); errors.Is(err, leglifecycle.ErrBLegWithdrawn) {
+		return tx.failOpen(ctx, c, plan, openFailure{err: err}, openSpan)
 	}
 	tx.openStartedAt = openStart
 	tx.backendAttempted = true
@@ -1417,9 +1450,20 @@ func (e *Executor) openAttemptTx(
 		ID:  tx.bleg.BLegID,
 		Seq: tx.bleg.Seq,
 	})
-	if be.UseContextWorkspace && applyContextWorkspace(&wireCall, &tx.reqFacts.ingressCall) {
+	if workspaceInferred {
 		diag.LogDecision(openCtx, e.Log, "workspace_inferred_from_client_context", diag.AttrOpts{CallID: tx.reqFacts.traceID},
 			slog.String("candidate_key", c.Key), slog.String("backend", c.Primary.Backend))
+	}
+	if postHook.generationControls.chatToolStrictnessLoss {
+		e.noteCandidateProtocolDegradation(openCtx, tx.reqFacts.traceID, c, "post_request_hooks", diag.DegradedAnthropicToolStrictness)
+	}
+	for _, loss := range postHook.generationControls.extensionLosses {
+		if len(wireCall.Extensions[loss.key]) == 0 {
+			e.noteCandidateProtocolDegradation(openCtx, tx.reqFacts.traceID, c, "post_request_hooks", loss.diagnostic)
+		}
+	}
+	if tx.failures != nil {
+		tx.failures.TransformExcludes.noteNonPolicyFailure()
 	}
 	stream, err := safety.CallValue(safety.BoundaryBackend, "backend_open", func() (aipapi.ManagedEventStream, error) {
 		tx.openInvoked = true
@@ -1544,9 +1588,8 @@ func (e *Executor) openAttemptTx(
 		slog.Int64("open_duration_ms", time.Since(openStart).Milliseconds()),
 	)
 	// Initialize attempt-local resources on the acquisition owner
-	fs, maxArgs := e.resolveToolCallFinalizers()
 	tx.accounting = newAttemptAccountingTracker(e.now())
-	tx.toolFinal = newToolCallAssembler(fs, maxArgs, wireCall.Tools)
+	tx.toolFinal = newSelectedToolCallAssembler(hookCtx, evalOutcome.toolFinalizers, evalOutcome.toolMaxArgs, wireCall.Tools, evalOutcome.toolBinding)
 	tx.promptCacheSource = promptCacheObservationSource(stream)
 	tx.promptCacheController = promptCacheControllerFor(e.Backends[c.Primary.Backend])
 	tx.finalStreamObs = &extensions.FinalStreamObservationSession{Log: e.Log, Metrics: e.ExtensionMetrics}
@@ -1582,8 +1625,19 @@ func (e *Executor) openAttemptTx(
 		// the provider-bound request, so a disabled gate pays no hashing
 		// cost, a keyless executor publishes no predictable digests, and
 		// the wire path (no canonical call) feeds nothing.
+		//
+		// The vector is also the ordered instruction identity's leaf source:
+		// both feeds hash the same final call and, in the process composition,
+		// the same key. Passing it lets the instruction feed reuse a leaf
+		// instead of encoding an instruction a second time. The instruction
+		// feed validates the key and index itself, so a directly constructed
+		// executor with distinct keys, a capped or refused vector, or a
+		// disabled seam gate simply computes its own leaf and publishes the
+		// same identity.
+		var instructionLeaves orderedInstructionLeaves
 		if e != nil && e.SeamDigestsEnabled && !e.SeamDigestKey.IsZero() {
 			tx.promptCache.seamDigests = seamItemDigests(wireCall, e.SeamDigestKey)
+			instructionLeaves = orderedInstructionLeaves{key: e.SeamDigestKey, items: tx.promptCache.seamDigests}
 		}
 		// The instruction-identity feed is per B-leg and runs only when the
 		// collapse diagnostic can consume it and a process key is present.
@@ -1598,7 +1652,7 @@ func (e *Executor) openAttemptTx(
 		// baseline untouched.
 		if e != nil && e.SystemPromptDigestEnabled && !e.SystemPromptDigestKey.IsZero() {
 			if volatile, ok := volatileEmissionIndices(adaptedInjectedPositions, tx.reqFacts.conversationSnapshot); ok {
-				if digest, ok := systemPromptDigest(wireCall, volatile, e.SystemPromptDigestKey); ok {
+				if digest, ok := systemPromptDigestReusing(wireCall, volatile, e.SystemPromptDigestKey, instructionLeaves); ok {
 					tx.promptCache.systemPromptDigest = digest
 				}
 			}
@@ -1606,6 +1660,17 @@ func (e *Executor) openAttemptTx(
 	}
 	openedOK = true
 	return nil
+}
+
+// operatorWithdrawal keeps the operator cause authoritative on every exit: a
+// withdrawn attempt reports it whether it returns an error or had already
+// committed work before the marker won.
+func (tx *attemptTx) operatorWithdrawal(err error) error {
+	scopeErr := tx.reqFacts.aScope.Err()
+	if errors.Is(scopeErr, leglifecycle.ErrOperatorTerminated) && (err != nil || tx.completed) {
+		return scopeErr
+	}
+	return err
 }
 
 func (e *Executor) openNext(ctx context.Context, req openNextRequest) (openedAttempt, error) {
@@ -1630,6 +1695,9 @@ func (e *Executor) openNext(ctx context.Context, req openNextRequest) (openedAtt
 		ThinkerCycle:           p.interleaved.Cycle,
 		SuppressThinker:        req.reqFacts.suppressThinker,
 	}
+	if e.AdminExclusions != nil {
+		opts.AdminExclusions = e.AdminExclusions()
+	}
 	groups, err := routing.ExpandFailoverGroups(req.routeFacts.sel, opts)
 	if stickyBinding && stickyBackendID != "" &&
 		(err != nil || len(groups) == 0 || len(groups[0].Candidates) == 0 || groups[0].Candidates[0].Primary.Backend != stickyBackendID) {
@@ -1641,6 +1709,9 @@ func (e *Executor) openNext(ctx context.Context, req openNextRequest) (openedAtt
 	}
 	if err != nil {
 		if errors.Is(err, routing.ErrNoEligibleCandidate) {
+			if len(opts.AdminExclusions.Backends)+len(opts.AdminExclusions.BackendModels) > 0 {
+				diag.LogDecision(ctx, e.Log, "admin_backend_exclusions_active", diag.AttrOpts{CallID: req.reqFacts.traceID})
+			}
 			if finalErr := failures.FinalError(err); finalErr != err {
 				return openedAttempt{interleaved: req.interleaved}, finalErr
 			}
@@ -1650,6 +1721,9 @@ func (e *Executor) openNext(ctx context.Context, req openNextRequest) (openedAtt
 	var lastNoOpen openedAttempt
 	lastNoOpen.interleaved = req.interleaved
 	for gi, group := range groups {
+		if err := req.reqFacts.aScope.Err(); err != nil {
+			return openedAttempt{interleaved: req.interleaved}, err
+		}
 		candidates := group.Candidates
 		if len(candidates) == 0 {
 			continue
@@ -1710,6 +1784,7 @@ func resolveTerminalOpenError(failures *candidateFailureHistory, err error) erro
 }
 
 func (e *Executor) evaluateAndOpenCandidate(ctx context.Context, req openNextRequest, plan candidatePlan) (openedAttempt, error) {
+	ctx = conversationprojection.WithDirectiveState(ctx, conversationprojection.DirectiveStateFromSnapshot(req.reqFacts.directiveSnapshot))
 	evalOutcome, err := e.evaluateCandidate(ctx, req.reqFacts, req.routeFacts, plan, req.interleaved)
 	if err != nil {
 		return openedAttempt{interleaved: req.interleaved}, err
@@ -1729,7 +1804,7 @@ func (e *Executor) evaluateAndOpenCandidate(ctx context.Context, req openNextReq
 			cat := catalogRouteTraceIfEnabled(e, evalOutcome.facts, evalOutcome.admitOut.admitRes.Capability, nil, true)
 			e.notePlanCandidate(ctx, req.reqFacts.traceID, plan.cand.Key, cat)
 		case rejectExclude:
-			reason, _ := evalOutcome.rejection.detail.(string)
+			reason := evalOutcome.rejection.transform.ReasonCode
 			diag.LogDecision(ctx, e.Log, "attempt_transform_exclude", diag.AttrOpts{CallID: req.reqFacts.traceID},
 				slog.String("decision", "exclude_candidate"), slog.String("candidate_key", plan.cand.Key),
 				slog.String("backend", plan.cand.Primary.Backend), slog.String("reason_code", reason))
@@ -1757,9 +1832,14 @@ func (e *Executor) evaluateAndOpenCandidate(ctx context.Context, req openNextReq
 	}()
 	err = e.openAttemptTx(ctx, tx, evalOutcome, plan)
 	if err != nil {
+		if errors.Is(err, leglifecycle.ErrBLegWithdrawn) {
+			req.progress.excluded[plan.cand.Key] = struct{}{}
+			return openedAttempt{interleaved: req.interleaved}, nil
+		}
 		return openedAttempt{interleaved: req.interleaved}, err
 	}
 	if tx.completed {
+		tx.failures.TransformExcludes.noteNonPolicyFailure()
 		req.progress.excluded[plan.cand.Key] = struct{}{}
 		return openedAttempt{ready: nil, interleaved: req.interleaved}, nil
 	}
@@ -1780,6 +1860,10 @@ func (e *Executor) evaluateAndOpenCandidate(ctx context.Context, req openNextReq
 	}
 
 	if err := tx.commitLaunchOrRegister(ctx, ready, req.reqFacts.aScope, true); err != nil {
+		if errors.Is(err, leglifecycle.ErrBLegWithdrawn) {
+			req.progress.excluded[plan.cand.Key] = struct{}{}
+			return openedAttempt{interleaved: req.interleaved}, nil
+		}
 		if errors.Is(err, leglifecycle.ErrALegCanceled) {
 			req.progress.excluded[plan.cand.Key] = struct{}{}
 			return openedAttempt{ready: nil, interleaved: req.interleaved}, err
@@ -1899,18 +1983,23 @@ func (e *Executor) routeSizeCountTarget(ctx context.Context, primary *routing.Pr
 	return wire.Primary, true
 }
 
-func (e *Executor) runPreflight(ctx context.Context, traceID string, call aipapi.Call, c routing.AttemptCandidate, facts modelcatalog.ModelFacts) (accountingpreflight.Decision, bool) {
+func (e *Executor) runPreflight(ctx context.Context, rf requestFacts, call aipapi.Call, c routing.AttemptCandidate, facts modelcatalog.ModelFacts, meta request.PreOpenMeta) (accountingpreflight.Decision, bool, error) {
 	if e.Preflight == nil {
-		return accountingpreflight.Decision{}, false
+		return accountingpreflight.Decision{}, false, nil
+	}
+	if e.Preflight.Enabled() {
+		if err := e.validateCandidateCall(rf.projectContext(ctx, e.Log), call, meta, true); err != nil {
+			return accountingpreflight.Decision{}, false, err
+		}
 	}
 	return e.Preflight.Check(ctx, accountingpreflight.Input{
 		Backend:                  c.Primary.Backend,
 		Model:                    c.Primary.Model,
-		CallID:                   traceID,
+		CallID:                   rf.traceID,
 		Call:                     call,
 		RequestedMaxOutputTokens: call.Options.MaxOutputTokens,
 		Facts:                    facts,
-	}), true
+	}), true, nil
 }
 
 func firstSelectorPrimary(sel *routing.Selector) *routing.Primary {

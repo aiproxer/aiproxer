@@ -1,12 +1,10 @@
 package anthropic
 
 import (
-	"bytes"
 	"encoding/json"
-	"log/slog"
-	"strings"
 	"testing"
 
+	"github.com/aiproxer/aiproxer/internal/capabilityfacts"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/frontendpipe"
 	"github.com/aiproxer/aiproxer/internal/plugins/protocols/appmetadata"
 	"github.com/aiproxer/aiproxer/internal/testkit/knownfields"
@@ -21,8 +19,7 @@ import (
 func TestKnownRequestFields(t *testing.T) {
 	t.Parallel()
 
-	var logs bytes.Buffer
-	handler := Handler{Log: slog.New(slog.NewTextHandler(&logs, nil))}
+	var handler Handler
 	decoded, err := handler.spec().Decode(frontendpipe.DecodeContext{
 		Ctx: t.Context(), RouteSelector: "guard:fixture",
 		Body: []byte(`{
@@ -43,6 +40,12 @@ func TestKnownRequestFields(t *testing.T) {
 	require.NoError(t, err)
 
 	call := decoded.Call
+	require.Len(t, call.Items, 1)
+	require.Empty(t, call.Messages)
+	tools := aipapi.CloneCall(*call).Tools
+	for i := range tools {
+		tools[i].OriginalDeclaration = nil
+	}
 	require.Empty(t, call.Session.AuthoritativeSessionID)
 	require.Empty(t, call.Session.ResumeToken)
 	ttl, present, err := call.AutomaticCacheControl()
@@ -51,17 +54,17 @@ func TestKnownRequestFields(t *testing.T) {
 	temperature, topP, maxTokens, topK := 0.45, 0.7, 72, int64(40)
 	type outputControl struct {
 		Effort string
-		Logged bool
+		Format string
 	}
 	fields := map[string]knownfields.Observation{
 		"model":       {Got: string(call.Extensions[extModelJSONKey]), Want: `"fixture"`},
 		"stream":      {Got: call.Invocation.DeliveryMode, Want: aipapi.DeliveryModeStreaming},
 		"max_tokens":  {Got: call.Options.MaxOutputTokens, Want: &maxTokens},
-		"messages":    {Got: call.Messages, Want: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("anthropic field guard")}}}},
+		"messages":    {Got: call.Items[0].Content, Want: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "anthropic field guard"}}},
 		"system":      {Got: call.Instructions, Want: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("anthropic guard instructions")}}}},
 		"temperature": {Got: call.Options.Temperature, Want: &temperature},
 		"top_p":       {Got: call.Options.TopP, Want: &topP},
-		"tools": {Got: call.Tools, Want: []aipapi.ToolDef{{
+		"tools": {Got: tools, Want: []aipapi.ToolDef{{
 			Name: "lookup", Description: "look up the city",
 			Parameters: json.RawMessage(`{"type":"object","properties":{"city":{"type":"string"}}}`),
 		}}},
@@ -71,9 +74,9 @@ func TestKnownRequestFields(t *testing.T) {
 		"output_config": {
 			Got: outputControl{
 				Effort: call.Options.ReasoningEffort,
-				Logged: strings.Contains(logs.String(), "class=request_output_config_fields_not_forwarded count=1"),
+				Format: string(call.Extensions[capabilityfacts.AnthropicOutputFormat]),
 			},
-			Want: outputControl{Effort: "high", Logged: true},
+			Want: outputControl{Effort: "high", Format: `{"type":"json_schema","schema":{"type":"object","additionalProperties":false}}`},
 		},
 		"top_k":          {Got: call.Options.TopK, Want: &topK},
 		"stop_sequences": {Got: call.Options.StopSequences, Want: []string{"DONE"}},

@@ -17,6 +17,13 @@ type Config struct {
 	NamespaceTools   string `yaml:"namespace_tools"`
 	StrictTruncation bool   `yaml:"strict_truncation"`
 	StrictStore      bool   `yaml:"strict_store"`
+	// StatelessByDefault makes the Responses frontend treat an omitted or
+	// null store field as store:false for authenticated requests without a
+	// previous_response_id: the proxy does not retain the turn and asks the
+	// backend to do the same. Explicit store values and continuation chains
+	// are unchanged. Only the OpenAI Responses frontend accepts this key.
+	StatelessByDefault bool `yaml:"stateless_by_default"`
+	StatelessCodex     bool `yaml:"stateless_codex"`
 	// LateReasoning is the Chat Completions policy for reasoning that arrives
 	// after visible output ("omit", the default, or "keep"). Only the Chat
 	// Completions frontend accepts it.
@@ -60,7 +67,7 @@ func decode(n yaml.Node, id string, allowResponsesPolicies, allowLateReasoning b
 		if (allowResponsesPolicies || allowLateReasoning) && (key == "allow_body_session_metadata" || key == "native_session_hints") {
 			continue
 		}
-		if allowResponsesPolicies && (key == "namespace_tools" || key == "strict_truncation" || key == "strict_store") {
+		if allowResponsesPolicies && (key == "namespace_tools" || key == "strict_truncation" || key == "strict_store" || key == "stateless_by_default" || key == "stateless_codex") {
 			continue
 		}
 		if allowLateReasoning && key == "late_reasoning" {

@@ -1,6 +1,6 @@
 # Extension platform authoring guide
 
-This guide is for **operators and feature-plugin authors** wiring behavior on the stage-four extension platform. It complements the normative spec ([`.kiro/specs/archive/go-core-stage-four-feature-extension-platform/design.md`](../.kiro/specs/archive/go-core-stage-four-feature-extension-platform/design.md)), [ADR 0006](adr/0006-stage-four-extension-seam-map-and-migration.md), and [architecture.md](architecture.md).
+This guide is for **operators and feature-plugin authors** wiring behavior on the extension platform. It complements the public SDK contracts in [`pkg/aipsdk`](../pkg/aipsdk), [`docs/extension-points.md`](extension-points.md), and [architecture.md](architecture.md).
 
 ## Extension pipeline and legal stages
 
@@ -35,21 +35,21 @@ Use **narrow SDK packages** under `pkg/aipsdk/` — not raw core types, not tran
 
 | Concern | Package | Use for |
 | --- | --- | --- |
-| Session bootstrap | [`pkg/aipsdk/session`](../../pkg/aipsdk/session) | First-turn detection, session labels, opener stage. |
-| Workspace metadata | [`pkg/aipsdk/workspace`](../../pkg/aipsdk/workspace) | Project root, markers; consume `WorkspaceView` from resolvers. |
-| Request-wide mutation | [`pkg/aipsdk/request`](../../pkg/aipsdk/request) | History-aware shaping distinct from submit hooks. |
-| Tool definitions before upstream | [`pkg/aipsdk/toolcatalog`](../../pkg/aipsdk/toolcatalog) | Filter/annotate tools and reconcile tool choice. |
-| Tool-use events in stream | [`pkg/aipsdk/hooks`](../../pkg/aipsdk/hooks) | `ToolReactor` — block, rewrite, or pass tool calls/results. |
-| Routing intent | [`pkg/aipsdk/routehint`](../../pkg/aipsdk/routehint) | Roles and hints; never bypass core planner rules. |
-| Plugin memory | [`pkg/aipsdk/state`](../../pkg/aipsdk/state) | Namespaced TTL state (request/session/principal/global). |
-| Private sub-calls | [`pkg/aipsdk/auxiliary`](../../pkg/aipsdk/auxiliary) | Verifier/memory-style calls with lineage; no direct backend handles. |
-| Whole-completion control | [`pkg/aipsdk/completion`](../../pkg/aipsdk/completion) | Buffered decisions, replace/replay/reject per typed outcomes. |
-| Observation / capture | [`pkg/aipsdk/traffic`](../../pkg/aipsdk/traffic) | Observers vs privileged `CaptureSink`; respect redaction order. |
-| Typed bundle assembly | [`pkg/aipsdk/feature`](../../pkg/aipsdk/feature) | `FeatureBundle` (holds `PlaneSet FrozenPlaneSet`, `SchemaVersion`, and optional `Lifecycles`); merges standard extension planes for registration. |
+| Session bootstrap | [`pkg/aipsdk/session`](../pkg/aipsdk/session) | First-turn detection, session labels, opener stage. |
+| Workspace metadata | [`pkg/aipsdk/workspace`](../pkg/aipsdk/workspace) | Project root, markers; consume `WorkspaceView` from resolvers. |
+| Request-wide mutation | [`pkg/aipsdk/request`](../pkg/aipsdk/request) | History-aware shaping distinct from submit hooks. |
+| Tool definitions before upstream | [`pkg/aipsdk/toolcatalog`](../pkg/aipsdk/toolcatalog) | Filter/annotate tools and reconcile tool choice. |
+| Tool-use events in stream | [`pkg/aipsdk/hooks`](../pkg/aipsdk/hooks) | `ToolReactor` — block, rewrite, or pass tool calls/results. |
+| Routing intent | [`pkg/aipsdk/routehint`](../pkg/aipsdk/routehint) | Roles and hints; never bypass core planner rules. |
+| Plugin memory | [`pkg/aipsdk/state`](../pkg/aipsdk/state) | Namespaced TTL state (request/session/principal/global). |
+| Private sub-calls | [`pkg/aipsdk/auxiliary`](../pkg/aipsdk/auxiliary) | Verifier/memory-style calls with lineage; no direct backend handles. |
+| Whole-completion control | [`pkg/aipsdk/completion`](../pkg/aipsdk/completion) | Buffered decisions, replace/replay/reject per typed outcomes. |
+| Observation / capture | [`pkg/aipsdk/traffic`](../pkg/aipsdk/traffic) | Observers vs privileged `CaptureSink`; respect redaction order. |
+| Typed bundle assembly | [`pkg/aipsdk/feature`](../pkg/aipsdk/feature) | `FeatureBundle` (holds `PlaneSet FrozenPlaneSet`, `SchemaVersion`, and optional `Lifecycles`); merges standard extension planes for registration. |
 
 When a plugin needs state across multiple handlers, bind the shared store with `pkg/aipsdk/state.BindPlugin` using the plugin instance ID before writing or reading keys. That keeps per-plugin namespaces isolated while still letting the plugin share state between its own stages.
 
-**Principal on the request path:** transport attaches identity using [`pkg/aipsdk/transport/httpauth`](../../pkg/aipsdk/transport/httpauth) context helpers. That package is the **stable cross-layer contract** for principal values; HTTP middleware and handler types stay in `internal/stdhttp` (design **§13**).
+**Principal on the request path:** transport attaches identity using [`pkg/aipsdk/transport/httpauth`](../pkg/aipsdk/transport/httpauth) context helpers. That package is the **stable cross-layer contract** for principal values; HTTP middleware and handler types stay in `internal/stdhttp` (design **§13**).
 
 ## Privileged surfaces and inventory
 
@@ -61,7 +61,7 @@ If your feature needs raw bytes or completion-wide control, contribute to the ma
 
 ## Extension plane lifecycle and FeatureBundle assembly
 
-All feature plugins contribute capabilities through the typed extension plane lifecycle in [`pkg/aipsdk/feature`](../../pkg/aipsdk/feature). A `FeatureBundle` contains schema version metadata (`SchemaVersionV1`), an immutable [`FrozenPlaneSet`](../../pkg/aipsdk/feature/frozen.go), and optional plugin lifecycles. Note: `FeatureBundle` does **not** contain individual named fields or slices for each extension plane; all extension planes are held within `FeatureBundle.PlaneSet`.
+All feature plugins contribute capabilities through the typed extension plane lifecycle in [`pkg/aipsdk/feature`](../pkg/aipsdk/feature). A `FeatureBundle` contains schema version metadata (`SchemaVersionV1`), an immutable [`FrozenPlaneSet`](../pkg/aipsdk/feature/frozen.go), and optional plugin lifecycles. Note: `FeatureBundle` does **not** contain individual named fields or slices for each extension plane; all extension planes are held within `FeatureBundle.PlaneSet`.
 
 ### Frozen PlaneSet lifecycle
 
@@ -94,7 +94,7 @@ if err := bundle.Validate(); err != nil {
 In v1, AIProxer enforces a **closed standard-plane catalog** declared in the canonical manifest (`pkg/aipsdk/feature/plane_manifest.go`).
 
 - **No dynamic planes in v1**: Arbitrary unbound or dynamically declared `Plane[T]` instances are not supported. Contributing through an ungenerated or unbound plane fails immediately before candidate mutation with `feature.ErrUngeneratedPlane`.
-- **Platform-level plane addition**: Adding a new extension plane is an upstream AIProxer SDK/runtime platform change requiring a declaration in `plane_manifest.go` and code regeneration via `go run ./scripts/generate-feature-planes.go`.
+- **Platform-level plane addition**: Adding a new extension plane is an upstream AIProxer SDK/runtime platform change requiring a new SDK/runtime version with a declaration in `plane_manifest.go`.
 - **Canonical generated-policy authority**: Exported `Plane[T]` package variables (such as `PlaneSubmitHooks`, `PlaneRequestTransforms`, etc.) act as typed descriptors. The canonical generated binding (`plane_generated.go`) is the sole authority for production combination rules, nil handling, validator execution, and identity extraction. Copying or mutating exported fields on a `Plane[T]` descriptor (e.g., copying `PlaneSubmitHooks` and altering its `Rules` or `Combine` fields) does **not** redefine the plane; production execution always enforces the canonical generated policy. If an altered copy has a modified plane ID, contribution is rejected with `feature.ErrUngeneratedPlane`.
 
 ### Standard distribution boundary
@@ -139,14 +139,8 @@ Closed modules that call `pkg/aipruntime.Build` attach non-money authority
 through canonical registrations on `aipruntime.Options`:
 `RequestRegistrations`, `AttemptRegistrations`, and `ConcurrencyRegistration`,
 and attach optional behaviour through `UsageLimits`, `AdminMounts`,
-`EnterpriseCapabilities`, and `MeteringObservationSink`. A monetary host
-attaches exactly one explicit `pkg/aipsdk/billing.Binding` through
-`pkg/aipruntime.BuildWithBilling`; the public runtime surface carries no money
-logic of its own. The in-tree money implementation that predates this seam is
-still being relocated to the Enterprise tree, so it still exists today.
-Enterprise attachment seams:
-[enterprise-extension-boundaries.md](enterprise-extension-boundaries.md).
+`EnterpriseCapabilities`, and `MeteringObservationSink`.
 
 ## Automated guardrails
 
-Architecture tests in [`internal/archtest`](../internal/archtest) and import boundaries in [`internal/core/runtime/boundaries_test.go`](../internal/core/runtime/boundaries_test.go) enforce package rules. See [ADR 0005](adr/0005-architecture-guardrails-and-complexity-budgets.md) for complexity budgets.
+Architecture tests in [`internal/archtest`](../internal/archtest) and import boundaries in [`internal/core/runtime/boundaries_test.go`](../internal/core/runtime/boundaries_test.go) enforce package rules.

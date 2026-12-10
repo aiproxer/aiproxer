@@ -1,8 +1,9 @@
 package backendplugin
 
 import (
-	"encoding/json"
 	"fmt"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // RawJSONState distinguishes absent, JSON null, and present JSON bytes.
@@ -58,7 +59,7 @@ func (r RawJSON) Validate(maxBytes uint64) error {
 	if len(r.data) == 0 {
 		return nil
 	}
-	if !json.Valid(r.data) {
+	if !jsoncodec.Valid(r.data) {
 		return fmt.Errorf("%w: raw JSON must be valid", ErrInvalidInvocation)
 	}
 	return validateRawJSONDepth(r.data, maxRawJSONDepth)

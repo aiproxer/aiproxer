@@ -38,8 +38,14 @@ type nativeBinding struct {
 	requester *httpclient.BoundRequester
 }
 
+// valid reports whether this generation can still prove the binding. A zero
+// expiry means the binding is bounded by the generation itself, which is how a
+// backend-owned static credential behaves: a reload compiles a new binding and
+// retires this one. Every enrollment binding carries a real lease expiry, so
+// nothing that can expire is relaxed.
 func (b nativeBinding) valid(ref string, now time.Time) bool {
-	return ref != "" && b.ref == ref && b.requester != nil && now.Before(b.expires)
+	return ref != "" && b.ref == ref && b.requester != nil &&
+		(b.expires.IsZero() || now.Before(b.expires))
 }
 
 // DoNativeOperation resolves the credential on each operation, not when a

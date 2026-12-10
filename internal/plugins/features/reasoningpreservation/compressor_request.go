@@ -1,7 +1,6 @@
 package reasoningpreservation
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -9,6 +8,7 @@ import (
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/auxiliary"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // CompressorSystemPrompt is the fixed model-visible instruction for the
@@ -84,7 +84,7 @@ func BuildCompressorAuxRequest(p CompressorAuxRequestParams) (auxiliary.Request,
 	for _, s := range p.Segments {
 		w.Segments = append(w.Segments, wireSeg(s))
 	}
-	payload, err := json.Marshal(w)
+	payload, err := jsoncodec.Marshal(w)
 	if err != nil {
 		return auxiliary.Request{}, fmt.Errorf("%s: compressor encode payload: %w", ID, err)
 	}

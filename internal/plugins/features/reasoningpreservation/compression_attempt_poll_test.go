@@ -302,10 +302,11 @@ func TestPollOnce_PreservedSkipped_SecondMissingPicked(t *testing.T) {
 	art1.CreatedAt = time.Now().UTC()
 	art2.CreatedAt = time.Now().UTC()
 	// call: first has reasoning preserved, second missing
-	call := aipapi.Call{Messages: []aipapi.Message{
+	call := itemsCallOf(t,
 		assistantMsg(stored1, aipapi.TextPart("visible1")),
+		aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("continue")}},
 		assistantMsg(visible2...),
-	}}
+	)
 	setupPollPendingForFixture(t, cs, p, art1)
 	setupPollPendingForFixture(t, cs, p, art2)
 	snap, _ := cs.Snapshot(context.Background(), p)
@@ -333,10 +334,11 @@ func TestPollOnce_UnsupportedDialectSkipped(t *testing.T) {
 	artB := turnArtifact("art-b2", anchor2, placedReasoning(0, supported))
 	artA.CreatedAt = time.Now().UTC()
 	artB.CreatedAt = time.Now().UTC()
-	call := aipapi.Call{Messages: []aipapi.Message{
+	call := itemsCallOf(t,
 		assistantMsg(visible1...),
+		aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("continue")}},
 		assistantMsg(visible2...),
-	}}
+	)
 	setupPollPendingForFixture(t, cs, p, artA)
 	setupPollPendingForFixture(t, cs, p, artB)
 	snap, _ := cs.Snapshot(context.Background(), p)
@@ -639,10 +641,7 @@ func TestPollOnce_CompletedCarriesPollerPayload(t *testing.T) {
 				Text:       "item-text",
 				Annotation: &aipapi.AnnotationPart{Type: "ann", Data: []byte(`{"ann":1}`)},
 			}},
-			ToolCall: &aipapi.ToolCallItem{
-				CallID:    "call-1",
-				Arguments: []byte(`{"arg":1}`),
-			},
+			ToolCall: toolCallFixture("call-1", "", []byte(`{"arg":1}`)),
 		},
 		UsageScopes: []aipapi.ScopedUsageDelta{{InputTokens: 5, OutputTokens: 10}},
 	}

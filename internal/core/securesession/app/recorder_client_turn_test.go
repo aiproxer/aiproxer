@@ -72,8 +72,25 @@ func TestRecorder_RecordClientTurnAfterGate_transcriptOrder(t *testing.T) {
 	if err := json.Unmarshal([]byte(tx[0].PayloadRef), &p0); err != nil {
 		t.Fatal(err)
 	}
-	if p0["role"] != "user" {
+	if p0["role"] != "user" || p0["trace_id"] != in.TraceID {
 		t.Fatalf("payload: %#v", p0)
+	}
+	in.TraceID, in.TurnID = "tr2", "turn-2"
+	if err := rec.RecordClientTurnAfterGate(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	tx, err = st.Transcript(ctx, sid, domain.ReadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tx) != 4 || tx[2].Seq != 3 || tx[2].TurnID != in.TurnID {
+		t.Fatalf("second turn transcript: %#v", tx)
+	}
+	if err := json.Unmarshal([]byte(tx[2].PayloadRef), &p0); err != nil {
+		t.Fatal(err)
+	}
+	if p0["trace_id"] != in.TraceID {
+		t.Fatalf("second turn payload: %#v", p0)
 	}
 }
 

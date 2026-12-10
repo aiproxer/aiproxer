@@ -10,10 +10,12 @@ import (
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/diag"
+	"github.com/aiproxer/aiproxer/internal/plugins/frontends/execerr"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/frontendpipe"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/openaiwire"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/routeselect"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/sessionwire"
+	httpcontract "github.com/aiproxer/aiproxer/internal/stdhttp/contract"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/traffic"
@@ -23,7 +25,8 @@ const HeaderRouteSelector = routeselect.HeaderRouteSelector
 
 // Handler wires HTTP POST …/chat/completions to decode → executor → encode.
 type Handler struct {
-	Exec aipsdk.ExecutorView
+	Exec        aipsdk.ExecutorView
+	PrefixReuse httpcontract.PrefixReuseMount
 	// DefaultRouteSelector is used when HeaderRouteSelector is absent.
 	DefaultRouteSelector string
 	// RoutePrefixes are backend route-selector prefixes accepted from body model.
@@ -36,10 +39,8 @@ type Handler struct {
 	Config                  Config
 	HTTPHeaders             aipsdk.HTTPHeaders
 	StreamKeepaliveInterval time.Duration
-	// Profile optionally overrides the large-payload fast-path profile (defaults to NewProfile()).
-	Profile frontendpipe.FrontendProfile
-	// LargePayload configures the large-payload fast-path candidate limits.
-	LargePayload frontendpipe.LargePayloadConfig
+	// ResponseIDSource optionally issues complete wire IDs; it must be safe for concurrent requests.
+	ResponseIDSource func() string
 
 	// pipeOnce serializes the first spec() build; handlers serve concurrent requests.
 	pipeOnce sync.Once
@@ -70,21 +71,31 @@ func (w chatWire) WriteDecodeError(out http.ResponseWriter, err error) error {
 	if errors.Is(err, errInvalidChoiceCount) {
 		return openaiwire.WriteParamErrorJSON(out, http.StatusBadRequest, errInvalidChoiceCount.Error(), "invalid_request_error", "invalid_value", "n")
 	}
-	var fieldErr frontendpipe.DecodeFieldError
-	if errors.As(err, &fieldErr) {
+	if fieldErr, ok := errors.AsType[frontendpipe.DecodeFieldError](err); ok {
 		return openaiwire.WriteErrorJSON(out, http.StatusBadRequest, fieldErr.Error(), "invalid_request_error", "")
 	}
 	return w.WriteInvalidJSON(out)
 }
 
+func (w chatWire) WriteExecuteError(out http.ResponseWriter, outcome execerr.Outcome) error {
+	if projection, ok := errors.AsType[*aipapi.ProjectionError](outcome.CauseForWireClassification()); ok && outcome.Kind == execerr.KindInternalError {
+		outcome.Kind, outcome.Status, outcome.Message = execerr.KindClientReject, http.StatusBadRequest, execerr.ClientRejectWireMessage
+		if projection.Reason == aipapi.ProjectionReasonRefusal {
+			outcome.Message = (&aipapi.RejectError{Missing: []aipapi.Capability{aipapi.CapabilityAssistantRefusal}}).Error()
+		}
+	}
+	return w.OpenAIWire.WriteExecuteError(out, outcome)
+}
+
 func (h *Handler) buildPipe() {
-	prof := h.Profile
-	if prof == nil {
-		prof = NewProfile()
+	newID := h.ResponseIDSource
+	if newID == nil {
+		newID = newResponseID
 	}
 	h.pipe = frontendpipe.Spec[EncodeOptions]{
 		Config: frontendpipe.Config{
 			Exec:                    h.Exec,
+			PrefixReuse:             h.PrefixReuse,
 			DefaultRouteSelector:    h.DefaultRouteSelector,
 			RoutePrefixes:           h.RoutePrefixes,
 			MaxRequestBodyBytes:     h.MaxRequestBodyBytes,
@@ -95,11 +106,17 @@ func (h *Handler) buildPipe() {
 			FrontendID:              ID,
 			HTTPHeaders:             h.HTTPHeaders,
 			StreamKeepaliveInterval: h.StreamKeepaliveInterval,
-			LargePayload:            h.LargePayload,
 		},
-		Wire:               chatWire{},
-		Profile:            prof,
+		Wire:        chatWire{},
+		PrefixCodec: h.prefixCodec(),
+
 		RouteFromBodyModel: true,
+		SpillFields: frontendpipe.FragmentPaths([][]string{
+			{"messages", "content"},
+			{"messages", "refusal"},
+			{"messages", "content", "text"},
+			{"messages", "content", "refusal"},
+		}, nil),
 		MatchPath: func(path string) (frontendpipe.PathMatch, bool) {
 			if strings.HasSuffix(path, "/chat/completions") || path == "/chat/completions" {
 				return frontendpipe.PathMatch{}, true
@@ -107,64 +124,36 @@ func (h *Handler) buildPipe() {
 			return frontendpipe.PathMatch{}, false
 		},
 		Decode: func(dctx frontendpipe.DecodeContext) (*frontendpipe.Decoded, error) {
-			decoded, err := DecodeChatRequest(dctx.Body, DecodeOptions{
+			decoded, _, err := decodeChatRequest(dctx.Body, DecodeOptions{
 				RouteSelector:            dctx.RouteSelector,
 				Headers:                  dctx.Headers,
 				HTTPHeaders:              h.HTTPHeaders,
 				AllowBodySessionMetadata: h.Config.AllowBodySessionMetadata,
 				singleChoiceOnly:         true,
-			})
+				syntaxValidated:          dctx.BodyWasValidated(),
+			}, nil, dctx.ValidToolCarrier)
 			if err != nil {
 				return nil, err
 			}
-			out := &frontendpipe.Decoded{Call: decoded.Call, Stream: decoded.Stream, RouteSelector: dctx.RouteSelector}
+			out := &frontendpipe.Decoded{DirectiveSourceMappingComplete: decoded.DirectiveSourceMappingComplete, Call: decoded.Call, Stream: decoded.Stream, RouteSelector: dctx.RouteSelector}
 			if h.Config.NativeSessionHints {
 				out.NativeSessionHint = sessionwire.PromptCacheKeyHint(dctx.Ctx, dctx.Body)
 			}
 			return out, nil
 		},
-		BuildEncodeOpts: func(decoded *frontendpipe.Decoded) EncodeOptions {
-			call := decoded.Call
-			// One canonical sum feeds both wire IDs: StableCallToken and
-			// StableUnix each re-marshal the whole call, and the executor
-			// clock (when present) discards the deterministic timestamp, so
-			// the sum is computed lazily and at most once.
-			var sum [32]byte
-			summed := false
-			getSum := func() [32]byte {
-				if !summed {
-					sum = diag.StableCallSum(call)
-					summed = true
-				}
-				return sum
+		BuildEncodeOpts: func(*frontendpipe.Decoded) EncodeOptions {
+			clk := h.Exec.WallClock()
+			if clk == nil {
+				clk = time.Now
 			}
-			opts := h.reasoningOrderOpts(EncodeOptions{
-				CompletionID:             "chatcmpl_" + diag.StableCallTokenFromSum(getSum()),
+			return h.reasoningOrderOpts(EncodeOptions{
+				CompletionID:             newID(),
+				CreatedAt:                clk().Unix(),
 				ExposeAipUsageExtensions: h.Config.ExposeAipUsageExtensions,
 			})
-			if clk := h.Exec.WallClock(); clk != nil {
-				opts.CreatedAt = clk().Unix()
-			} else {
-				opts.CreatedAt = diag.StableUnixFromSum(getSum())
-			}
-			return opts
 		},
 		WriteStream:    WriteStreamSSE,
 		WriteNonStream: WriteNonStreamJSON,
-		WireWriteStream: func(ctx context.Context, w http.ResponseWriter, rc frontendpipe.ResponseContext, es aipapi.EventStream) error {
-			return wireWriteStreamSSEWithOptions(ctx, w, rc, es, h.reasoningOrderOpts(EncodeOptions{
-				CompletionID:             rc.OpenAIChatCompletionID(),
-				CreatedAt:                h.selectWireCreatedAt(rc),
-				ExposeAipUsageExtensions: h.Config.ExposeAipUsageExtensions,
-			}))
-		},
-		WireWriteNonStream: func(ctx context.Context, w http.ResponseWriter, rc frontendpipe.ResponseContext, es aipapi.EventStream) error {
-			return wireWriteNonStreamJSONWithOptions(ctx, w, rc, es, h.reasoningOrderOpts(EncodeOptions{
-				CompletionID:             rc.OpenAIChatCompletionID(),
-				CreatedAt:                h.selectWireCreatedAt(rc),
-				ExposeAipUsageExtensions: h.Config.ExposeAipUsageExtensions,
-			}))
-		},
 	}
 }
 
@@ -179,23 +168,6 @@ func (h *Handler) reasoningOrderOpts(opts EncodeOptions) EncodeOptions {
 		}
 	}
 	return opts
-}
-
-// selectWireCreatedAt samples one creation timestamp for a wire response,
-// mirroring canonical BuildEncodeOpts precedence: the configured executor wall
-// clock wins when present, otherwise the deterministic seeds apply. Each
-// wire-writer closure calls this once per response and reuses the value across
-// its frames; identity seeds, IDs, and carriers are never derived from it.
-func (h *Handler) selectWireCreatedAt(rc frontendpipe.ResponseContext) int64 {
-	if h.Exec != nil {
-		if clk := h.Exec.WallClock(); clk != nil {
-			return clk().Unix()
-		}
-	}
-	if ts := rc.DeterministicTimestamp(); ts != 0 {
-		return ts
-	}
-	return time.Now().Unix()
 }
 
 // ServeHTTP implements Chat Completions create on POST …/chat/completions.

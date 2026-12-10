@@ -10,6 +10,7 @@ import (
 	"time"
 
 	infracont "github.com/aiproxer/aiproxer/internal/infra/continuation"
+	"github.com/aiproxer/aiproxer/internal/testkit/tempdir"
 	aipcont "github.com/aiproxer/aiproxer/pkg/aipsdk/continuation"
 )
 
@@ -19,7 +20,7 @@ func testScope(principal, session string) aipcont.Scope {
 
 func TestFileStoreCloseContractAndCleanup(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
+	dir := tempdir.Canonical(t)
 	path := filepath.Join(dir, "continuation_store.json")
 	store, err := infracont.NewFileStore(path, aipcont.StorageLimits{})
 	if err != nil {

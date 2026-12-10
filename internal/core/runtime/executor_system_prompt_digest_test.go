@@ -314,7 +314,7 @@ func (t *conditionalSystemInstructionTransform) HandleAttempt(_ context.Context,
 
 // promptDigestExecutorWithAttemptTransforms wires an attempt transform into the
 // same real executor and usage surface as promptDigestExecutor.
-func promptDigestExecutorWithAttemptTransforms(t *testing.T, obs usage.Observer, xforms ...request.AttemptTransform) *runtime.Executor {
+func promptDigestExecutorWithAttemptTransforms(t testing.TB, obs usage.Observer, xforms ...request.AttemptTransform) *runtime.Executor {
 	t.Helper()
 	cs := aipfeature.NewContributionSet()
 	if err := aipfeature.Contribute(cs, aipfeature.PlaneAttemptTransforms, "identity-xform", xforms); err != nil {

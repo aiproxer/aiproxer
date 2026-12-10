@@ -116,6 +116,19 @@ type sutConfig struct {
 	// port (AIP_RELOAD_MANAGEMENT_ADDRESS). Single-user loopback uses the
 	// documented local-trust posture, so no bearer token is configured.
 	Management bool
+	// LogLevel overrides the rendered logging level. Empty keeps the smoke's
+	// normal info level; the capacity experiment uses error to reduce sink work.
+	LogLevel string
+	// MaxRequestBodyBytes writes server.max_request_body_bytes when positive.
+	MaxRequestBodyBytes int64
+	PrefixReuse         *CapacityPrefixReuse
+	// PprofPath enables diagnostics with the pprof endpoint mounted (health stays
+	// available). The capacity experiment uses it for allocation and GC evidence.
+	PprofPath string
+	// ExtraEnv adds harness-owned environment entries after the existing
+	// passthrough and management settings. Capacity uses it to pin the child's
+	// GOMAXPROCS to the value recorded in summary.json.
+	ExtraEnv []string
 	// ModelSystemPrompt enables the model-system-prompt feature with one rule
 	// when set.
 	ModelSystemPrompt *modelSystemPromptFixture
@@ -125,13 +138,16 @@ type sutConfig struct {
 // reload journey can build a candidate from the same shape the proxy started
 // with instead of duplicating the YAML.
 type sutRender struct {
-	addr              string
-	defaultRoute      string
-	maxAttempts       int
-	loggingLevel      string
-	frontends         []string
-	backends          []backendWiring
-	modelSystemPrompt *modelSystemPromptFixture
+	addr                string
+	defaultRoute        string
+	maxAttempts         int
+	loggingLevel        string
+	maxRequestBodyBytes int64
+	prefixReuse         *CapacityPrefixReuse
+	pprofPath           string
+	frontends           []string
+	backends            []backendWiring
+	modelSystemPrompt   *modelSystemPromptFixture
 }
 
 // clone copies the slices a candidate mutation may edit.
@@ -154,11 +170,24 @@ func (r sutRender) clone() sutRender {
 func (r sutRender) render() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "server:\n  address: %q\n", r.addr)
+	if r.maxRequestBodyBytes > 0 {
+		fmt.Fprintf(&b, "  max_request_body_bytes: %d\n", r.maxRequestBodyBytes)
+	}
+	if p := r.prefixReuse; p != nil {
+		fmt.Fprintf(&b, "  prefix_reuse:\n    memory_budget_bytes: %d\n    max_entries: %d\n    idle_ttl: %q\n", p.MemoryBudgetBytes, p.MaxEntries, p.IdleTTL)
+		if p.RetainedBudgetBytes != nil {
+			fmt.Fprintf(&b, "    retained_budget_bytes: %d\n", *p.RetainedBudgetBytes)
+		}
+	}
 	b.WriteString("access:\n  mode: single_user\n")
 	fmt.Fprintf(&b, "routing:\n  max_attempts: %d\n  default_route: %q\n", r.maxAttempts, r.defaultRoute)
 	b.WriteString("continuity:\n  in_memory: true\n  store: memory\n")
 	fmt.Fprintf(&b, "logging:\n  level: %s\n  format: text\n", r.loggingLevel)
-	b.WriteString("diagnostics:\n  enabled: false\n")
+	if r.pprofPath != "" {
+		fmt.Fprintf(&b, "diagnostics:\n  enabled: true\n  pprof_path: %q\n", r.pprofPath)
+	} else {
+		b.WriteString("diagnostics:\n  enabled: false\n")
+	}
 	b.WriteString("plugins:\n  frontends:\n")
 	for _, id := range r.frontends {
 		fmt.Fprintf(&b, "    - id: %s\n      enabled: true\n      config: {}\n", id)
@@ -265,14 +294,21 @@ func startSUT(t *testing.T, cfg sutConfig) *sut {
 			managementAddr = freeLoopbackAddr(t)
 		}
 	}
+	loggingLevel := strings.TrimSpace(cfg.LogLevel)
+	if loggingLevel == "" {
+		loggingLevel = "info"
+	}
 	render := sutRender{
-		addr:              addr,
-		defaultRoute:      defaultRoute,
-		maxAttempts:       maxAttempts,
-		loggingLevel:      "info",
-		frontends:         frontends,
-		backends:          backends,
-		modelSystemPrompt: cfg.ModelSystemPrompt,
+		addr:                addr,
+		defaultRoute:        defaultRoute,
+		maxAttempts:         maxAttempts,
+		loggingLevel:        loggingLevel,
+		maxRequestBodyBytes: cfg.MaxRequestBodyBytes,
+		prefixReuse:         cfg.PrefixReuse,
+		pprofPath:           cfg.PprofPath,
+		frontends:           frontends,
+		backends:            backends,
+		modelSystemPrompt:   cfg.ModelSystemPrompt,
 	}
 	configText := render.render()
 	if strings.Contains(configText, cfg.Canary) {
@@ -289,7 +325,8 @@ func startSUT(t *testing.T, cfg sutConfig) *sut {
 
 	cmd := exec.Command(bin, "--config", configPath, "serve")
 	cmd.Dir = dir
-	cmd.Env = sutEnvironment(backends, cfg.Canary, managementEnvironment(managementAddr)...)
+	extraEnv := append(managementEnvironment(managementAddr), cfg.ExtraEnv...)
+	cmd.Env = sutEnvironment(backends, cfg.Canary, extraEnv...)
 	cmd.Stdout = sink
 	cmd.Stderr = sink
 	cmd.WaitDelay = processWaitDelay
@@ -795,7 +832,7 @@ func listenSmokeLoopback(t *testing.T) net.Listener {
 	t.Helper()
 	base, span := smokeLoopbackWindow()
 	start := int(smokeLoopbackCursor.Add(1)-1) % span
-	for offset := 0; offset < span; offset++ {
+	for offset := range span {
 		port := base + (start+offset)%span
 		listener, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
 		if err == nil {
@@ -849,10 +886,10 @@ func TestSmokeLoopbackAddressesStayOutsideTheEphemeralRange(t *testing.T) {
 			t.Fatalf("%s address %s is inside the kernel ephemeral range %d-%d", kind, addr, low, high)
 		}
 	}
-	for i := 0; i < 8; i++ {
+	for range 8 {
 		check("proxy", freeLoopbackAddr(t))
 	}
-	for i := 0; i < 4; i++ {
+	for range 4 {
 		provider := newOpenAILegacyProvider(t, "smoke-canary", fakeScript{Model: "smoke-model"})
 		check("provider", strings.TrimPrefix(provider.BaseURL(), "http://"))
 	}

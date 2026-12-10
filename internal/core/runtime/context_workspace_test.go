@@ -2,10 +2,13 @@ package runtime
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/aiproxer/aiproxer/internal/core/spill"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
@@ -33,10 +36,10 @@ func TestContextWorkspace_UsesExistingHarnessContext(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			call := aipapi.Call{
 				Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart(tt.system)}}},
-				Messages:     []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(tt.user)}}},
+				Items:        []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: tt.user}}}},
 			}
 			attempt := aipapi.CloneCall(call)
-			if got := applyContextWorkspace(&attempt, &call); got != tt.want {
+			if got, err := applyContextWorkspace(&attempt, &call); err != nil || got != tt.want {
 				t.Fatalf("workspace inferred = %v, want %v", got, tt.want)
 			}
 			if tt.want {
@@ -45,7 +48,7 @@ func TestContextWorkspace_UsesExistingHarnessContext(t *testing.T) {
 					t.Fatalf("workspace = %q, %v", got, err)
 				}
 				attempt.Extensions["workspace_path"] = json.RawMessage(`"/operator-workspace"`)
-				if applyContextWorkspace(&attempt, &call) {
+				if got, err := applyContextWorkspace(&attempt, &call); got || err != nil {
 					t.Fatal("workspace context must not override an explicit workspace")
 				}
 			}
@@ -53,5 +56,30 @@ func TestContextWorkspace_UsesExistingHarnessContext(t *testing.T) {
 				t.Fatal("candidate detection changed original call")
 			}
 		})
+	}
+}
+
+func TestContextWorkspace_UnreadableContextDoesNotSelectFallback(t *testing.T) {
+	session := spill.NewSession(spill.NewLedger(), nil)
+	text := strings.Repeat("x", spill.Threshold)
+	src, err := session.Store(strings.NewReader(text), int64(len(text)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	blob, err := aipapi.NewContentBlob(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session.Close()
+	call := aipapi.Call{Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{{Kind: aipapi.PartText, TextBlob: blob}}}}}
+	attempt := aipapi.Call{}
+	got, err := applyContextWorkspace(&attempt, &call)
+	if got || !errors.Is(err, aipapi.ErrContentBlobRead) || len(attempt.Extensions) != 0 {
+		t.Fatalf("unreadable workspace: inferred=%v err=%v", got, err)
+	}
+	attempt.Extensions = map[string]json.RawMessage{"workspace_path": json.RawMessage(`"/explicit"`)}
+	got, err = applyContextWorkspace(&attempt, &call)
+	if got || err != nil {
+		t.Fatalf("explicit workspace: inferred=%v err=%v", got, err)
 	}
 }

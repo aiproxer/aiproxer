@@ -10,9 +10,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
-	"github.com/aiproxer/aiproxer/internal/core/diag"
-	"github.com/aiproxer/aiproxer/internal/plugins/frontends/frontendpipe"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/openairesponses"
 	"github.com/aiproxer/aiproxer/internal/testkit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
@@ -84,14 +83,14 @@ func TestWriteNonStreamJSONUsesClientVisibleScopedUsage(t *testing.T) {
 	}
 }
 
-func TestWriteNonStreamJSON_defaultsAreDeterministic(t *testing.T) {
+func TestWriteNonStreamJSON_defaultsUseOpaqueID(t *testing.T) {
 	t.Parallel()
-	es := aipapi.NewFixedEventStream([]aipapi.Event{
+	events := []aipapi.Event{
 		{Kind: aipapi.EventResponseStarted},
 		{Kind: aipapi.EventMessageStarted},
 		{Kind: aipapi.EventTextDelta, Delta: "stable"},
 		{Kind: aipapi.EventResponseFinished},
-	})
+	}
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "x:y"},
 		Messages: []aipapi.Message{{
@@ -99,8 +98,9 @@ func TestWriteNonStreamJSON_defaultsAreDeterministic(t *testing.T) {
 		}},
 		Extensions: mustModelExt(t, "gpt-4o-mini"),
 	}
+	before := time.Now().Unix()
 	rec := httptest.NewRecorder()
-	if err := openairesponses.WriteNonStreamJSON(t.Context(), rec, call, es, openairesponses.EncodeOptions{}); err != nil {
+	if err := openairesponses.WriteNonStreamJSON(t.Context(), rec, call, aipapi.NewFixedEventStream(events), openairesponses.EncodeOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	var v struct {
@@ -113,15 +113,27 @@ func TestWriteNonStreamJSON_defaultsAreDeterministic(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &v); err != nil {
 		t.Fatal(err)
 	}
-	wantID := "resp_" + diag.StableCallToken(call)
-	if v.ID != wantID {
-		t.Fatalf("response id %q, want %q", v.ID, wantID)
+	if !strings.HasPrefix(v.ID, "resp_") || len(v.ID) == len("resp_") {
+		t.Fatalf("response id %q, want nonempty opaque ID", v.ID)
 	}
-	if v.CreatedAt != diag.StableUnix(call) {
-		t.Fatalf("created_at %d, want %d", v.CreatedAt, diag.StableUnix(call))
+	if v.CreatedAt < before || v.CreatedAt > time.Now().Unix() {
+		t.Fatalf("created_at %d, outside wall clock window", v.CreatedAt)
 	}
-	if len(v.Output) == 0 || v.Output[0].ID != "msg_"+wantID {
+	if len(v.Output) == 0 || v.Output[0].ID != "msg_"+v.ID {
 		t.Fatalf("message id = %+v", v.Output)
+	}
+	second := httptest.NewRecorder()
+	if err := openairesponses.WriteNonStreamJSON(t.Context(), second, call, aipapi.NewFixedEventStream(events), openairesponses.EncodeOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	var next struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(second.Body.Bytes(), &next); err != nil {
+		t.Fatal(err)
+	}
+	if next.ID == "" || next.ID == v.ID {
+		t.Fatalf("separate responses have same or missing ID: %q, %q", v.ID, next.ID)
 	}
 }
 
@@ -272,96 +284,71 @@ func TestWriteStreamSSE_PrePumpCleanupRespectsCallerOwnership(t *testing.T) {
 	t.Parallel()
 	writeErr := errors.New("client disconnected")
 	closeErr := errors.New("close failed")
-	for _, wire := range []bool{false, true} {
-		name := "canonical"
-		if wire {
-			name = "wire"
-		}
-		for _, stage := range []string{"response.created", "response.in_progress", "missing_flusher"} {
-			t.Run(name+"/"+stage, func(t *testing.T) {
-				es := &cleanupCountingStream{EventStream: aipapi.NewFixedEventStream(nil), closeErr: closeErr}
-				rec := httptest.NewRecorder()
-				fw := &initialEventFailWriter{ResponseRecorder: rec, failEvent: stage, err: writeErr}
-				var w http.ResponseWriter = fw
-				if stage == "missing_flusher" {
-					w = struct{ http.ResponseWriter }{rec}
+	for _, stage := range []string{"response.created", "response.in_progress", "missing_flusher"} {
+		t.Run(stage, func(t *testing.T) {
+			es := &cleanupCountingStream{EventStream: aipapi.NewFixedEventStream(nil), closeErr: closeErr}
+			rec := httptest.NewRecorder()
+			fw := &initialEventFailWriter{ResponseRecorder: rec, failEvent: stage, err: writeErr}
+			var w http.ResponseWriter = fw
+			if stage == "missing_flusher" {
+				w = struct{ http.ResponseWriter }{rec}
+			}
+			spec := (&openairesponses.Handler{}).Spec()
+			err := spec.WriteStream(t.Context(), w, &aipapi.Call{}, es, openairesponses.EncodeOptions{})
+			if stage == "missing_flusher" {
+				if err == nil || !strings.Contains(err.Error(), "not a Flusher") {
+					t.Fatalf("error = %v, want missing flusher", err)
 				}
-				spec := (&openairesponses.Handler{}).Spec()
-				var err error
-				if wire {
-					err = spec.WireWriteStream(t.Context(), w, frontendpipe.ResponseContext{}, es)
-				} else {
-					err = spec.WriteStream(t.Context(), w, &aipapi.Call{}, es, openairesponses.EncodeOptions{})
-				}
-				if stage == "missing_flusher" {
-					if err == nil || !strings.Contains(err.Error(), "not a Flusher") {
-						t.Fatalf("error = %v, want missing flusher", err)
-					}
-				} else if err != writeErr {
-					t.Fatalf("error = %v, want primary write error", err)
-				}
-				wantWrites := 0
-				wantBody := ""
-				switch stage {
-				case "response.created":
-					wantWrites = 1
-				case "response.in_progress":
-					wantWrites = 2
-					wantBody = "event: response.created\n"
-				}
-				if fw.writes != wantWrites || (wantBody == "" && rec.Body.Len() != 0) || (wantBody != "" && !strings.HasPrefix(rec.Body.String(), wantBody)) {
-					t.Fatalf("writes/body = %d/%q, want %d/prefix %q", fw.writes, rec.Body.String(), wantWrites, wantBody)
-				}
-				if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "text/event-stream; charset=utf-8" {
-					t.Fatalf("status/headers = %d/%v", rec.Code, rec.Header())
-				}
-				wantCloses := int32(1)
-				if wire {
-					wantCloses = 0 // replayCandidate retains its raw-stream fallback close.
-				}
-				if es.recvs.Load() != 0 || es.closes.Load() != wantCloses {
-					t.Fatalf("Recv/Close = %d/%d, want 0/%d", es.recvs.Load(), es.closes.Load(), wantCloses)
-				}
-			})
-		}
+			} else if err != writeErr {
+				t.Fatalf("error = %v, want primary write error", err)
+			}
+			wantWrites := 0
+			wantBody := ""
+			switch stage {
+			case "response.created":
+				wantWrites = 1
+			case "response.in_progress":
+				wantWrites = 2
+				wantBody = "event: response.created\n"
+			}
+			if fw.writes != wantWrites || (wantBody == "" && rec.Body.Len() != 0) || (wantBody != "" && !strings.HasPrefix(rec.Body.String(), wantBody)) {
+				t.Fatalf("writes/body = %d/%q, want %d/prefix %q", fw.writes, rec.Body.String(), wantWrites, wantBody)
+			}
+			if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "text/event-stream; charset=utf-8" {
+				t.Fatalf("status/headers = %d/%v", rec.Code, rec.Header())
+			}
+			wantCloses := int32(1)
+			if es.recvs.Load() != 0 || es.closes.Load() != wantCloses {
+				t.Fatalf("Recv/Close = %d/%d, want 0/%d", es.recvs.Load(), es.closes.Load(), wantCloses)
+			}
+		})
 	}
 }
 
 func TestWriteStreamSSE_PumpRetainsCloseAndErrorOwnership(t *testing.T) {
 	t.Parallel()
 	closeErr := errors.New("close failed")
-	for _, wire := range []bool{false, true} {
-		name := "canonical"
-		if wire {
-			name = "wire"
-		}
-		for _, terminal := range []aipapi.EventKind{aipapi.EventResponseFinished, aipapi.EventError} {
-			t.Run(name+"/"+string(terminal), func(t *testing.T) {
-				es := &cleanupCountingStream{
-					EventStream: aipapi.NewFixedEventStream([]aipapi.Event{{Kind: terminal, ErrorCode: "upstream_failure", ErrorMessage: "failed"}}),
-					closeErr:    closeErr,
+	for _, terminal := range []aipapi.EventKind{aipapi.EventResponseFinished, aipapi.EventError} {
+		t.Run(string(terminal), func(t *testing.T) {
+			es := &cleanupCountingStream{
+				EventStream: aipapi.NewFixedEventStream([]aipapi.Event{{Kind: terminal, ErrorCode: "upstream_failure", ErrorMessage: "failed"}}),
+				closeErr:    closeErr,
+			}
+			rec := httptest.NewRecorder()
+			spec := (&openairesponses.Handler{}).Spec()
+			err := spec.WriteStream(t.Context(), rec, &aipapi.Call{}, es, openairesponses.EncodeOptions{})
+			if !errors.Is(err, closeErr) || es.closes.Load() != 1 {
+				t.Fatalf("error/Close = %v/%d, want close error/1", err, es.closes.Load())
+			}
+			var streamErr *aipapi.StreamError
+			if terminal == aipapi.EventError {
+				if !errors.As(err, &streamErr) || streamErr.Code != "upstream_failure" || strings.Contains(rec.Body.String(), "[DONE]") {
+					t.Fatalf("error/body = %v/%q, want stream error without DONE", err, rec.Body.String())
 				}
-				rec := httptest.NewRecorder()
-				spec := (&openairesponses.Handler{}).Spec()
-				var err error
-				if wire {
-					err = spec.WireWriteStream(t.Context(), rec, frontendpipe.ResponseContext{}, es)
-				} else {
-					err = spec.WriteStream(t.Context(), rec, &aipapi.Call{}, es, openairesponses.EncodeOptions{})
-				}
-				if !errors.Is(err, closeErr) || es.closes.Load() != 1 {
-					t.Fatalf("error/Close = %v/%d, want close error/1", err, es.closes.Load())
-				}
-				var streamErr *aipapi.StreamError
-				if terminal == aipapi.EventError {
-					if !errors.As(err, &streamErr) || streamErr.Code != "upstream_failure" || strings.Contains(rec.Body.String(), "[DONE]") {
-						t.Fatalf("error/body = %v/%q, want stream error without DONE", err, rec.Body.String())
-					}
-				} else if !strings.Contains(rec.Body.String(), "event: response.completed\n") || !strings.HasSuffix(rec.Body.String(), "data: [DONE]\n\n") {
-					t.Fatalf("missing completion framing: %q", rec.Body.String())
-				}
-			})
-		}
+			} else if !strings.Contains(rec.Body.String(), "event: response.completed\n") || !strings.HasSuffix(rec.Body.String(), "data: [DONE]\n\n") {
+				t.Fatalf("missing completion framing: %q", rec.Body.String())
+			}
+		})
 	}
 }
 

@@ -155,6 +155,9 @@ func TestExecutor_HiddenInterleavedContinuation_EmitsExecutorOnlyAndStoresMemo(t
 	if stored.Memo != "plan: ship it" {
 		t.Fatalf("stored memo: got %q want %q", stored.Memo, "plan: ship it")
 	}
+	if second.ID == "" || second.ID == first.ID || stored.RequestID != second.ID {
+		t.Fatalf("first ID=%q second ID=%q memo request ID=%q", first.ID, second.ID, stored.RequestID)
+	}
 	if stored.ExtractionSource != interleavedthinking.ExtractionSourceFull {
 		t.Fatalf("extraction source: got %q want %q", stored.ExtractionSource, interleavedthinking.ExtractionSourceFull)
 	}

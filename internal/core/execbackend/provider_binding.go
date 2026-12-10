@@ -271,6 +271,10 @@ func (o ProviderBindingOutcome) Admitted() bool {
 // ScopeDigest returns the canonical digest of the frozen scope projection. The
 // projection carries the carrier's own presence fact, so an absent scope and a
 // present, all-unknown scope produce different digests.
+//
+// The digest feeds HostBoundObservationID, a durable identity. It stays on the
+// standard library because canonical identity writers keep an independent
+// implementation, independent of the shared transport codec (docs/json-codec.md).
 func ScopeDigest(view scope.PrincipalScopeView, present bool) string {
 	projection := struct {
 		Present bool                     `json:"present"`

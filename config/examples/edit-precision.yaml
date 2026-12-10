@@ -1,5 +1,5 @@
 # NO-KEY LOCAL STUB — exercises the opt-in edit-precision feature, disabled by default.
-# Operator guide: docs/edit-precision.md
+# The behavior, bounds, and tunables are described inline in this file.
 #
 # A failed file-edit tool result in the latest feedback lowers the temperature of
 # the immediately following upstream request, once. Lower temperature is a recovery

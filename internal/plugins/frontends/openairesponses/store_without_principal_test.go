@@ -15,7 +15,6 @@ import (
 	"gopkg.in/yaml.v3"
 
 	backend "github.com/aiproxer/aiproxer/internal/plugins/backends/openairesponses"
-	"github.com/aiproxer/aiproxer/internal/plugins/frontends/frontendpipe"
 	front "github.com/aiproxer/aiproxer/internal/plugins/frontends/openairesponses"
 	refbackend "github.com/aiproxer/aiproxer/internal/refbackend/openairesponses"
 	"github.com/aiproxer/aiproxer/internal/testkit"
@@ -36,13 +35,11 @@ func TestMountedResponses_StoreTrueStoragePolicy(t *testing.T) {
 
 	for _, tc := range []struct {
 		name                              string
-		strict, retained, owned, noOptOut bool
+		strict, owned, noOptOut           bool
 		previousID, errorCode, errorParam string
 	}{
 		{name: "default"},
-		{name: "retained", retained: true},
 		{name: "strict", strict: true, errorCode: "unsupported_parameter", errorParam: "store"},
-		{name: "strict retained", strict: true, retained: true, errorCode: "unsupported_parameter", errorParam: "store"},
 		{name: "strict authenticated", strict: true, owned: true},
 		{name: "continuation requires scope", previousID: "resp_parent", errorCode: "previous_response_not_found", errorParam: "previous_response_id"},
 		{name: "backend cannot opt out", noOptOut: true, errorCode: "unsupported_parameter", errorParam: "store"},
@@ -59,12 +56,11 @@ func TestMountedResponses_StoreTrueStoragePolicy(t *testing.T) {
 			}
 			store := aipcont.NewMemoryStore()
 			t.Cleanup(func() { _ = store.Close() })
-			wire := &testExecView{onExecute: ex.Execute}
+			wire := &lane1CreateExecutor{canonicalExecFunc: ex.Execute}
 			mux := http.NewServeMux()
 			require.NoError(t, front.Mount(mux, aipsdk.FrontendMountOptions{
 				Exec: wire, DefaultRoute: "stub:gpt-4o-mini", ContinuationStore: store, PluginCfg: node,
-				Log:          slog.New(slog.NewTextHandler(&logs, nil)),
-				LargePayload: frontendpipe.LargePayloadConfig{Enabled: tc.retained, ThresholdBytes: 20},
+				Log: slog.New(slog.NewTextHandler(&logs, nil)),
 			}))
 
 			const path = "/v1/responses"
@@ -80,23 +76,8 @@ func TestMountedResponses_StoreTrueStoragePolicy(t *testing.T) {
 					TenantID: scope.Known("tenant"), PrincipalID: scope.Known("alice"), Origin: scope.OriginClient,
 				}))
 			}
-			var proofDeclined bool
-			if tc.retained {
-				handler, _ := mux.Handler(req)
-				mounted, ok := handler.(*front.Handler)
-				require.True(t, ok, "mounted handler type %T", handler)
-				mounted.Spec().OnCandidateProof = func(_ *http.Request, res frontendpipe.CandidateProofResult) {
-					proofDeclined = res.Err != nil
-				}
-			}
-
 			rr := httptest.NewRecorder()
 			mux.ServeHTTP(rr, req)
-			if tc.retained {
-				assert.True(t, proofDeclined)
-				assert.Zero(t, wire.assessCalls.Load())
-				assert.Zero(t, wire.executeLargeCalls.Load())
-			}
 			captured, opened := outgoing.LoadAndDelete("body")
 			_, unsupportedOpened := outgoing.LoadAndDelete("last")
 			assert.False(t, unsupportedOpened)

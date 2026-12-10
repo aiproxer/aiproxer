@@ -3,7 +3,9 @@ package secretguard
 import (
 	"bytes"
 	"context"
+	"errors"
 
+	"github.com/aiproxer/aiproxer/internal/blobread"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/secretguard/engine"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	sdk "github.com/aiproxer/aiproxer/pkg/aipsdk/secretguard"
@@ -181,6 +183,10 @@ func scanCall(ctx context.Context, call *aipapi.Call, m sdk.Matcher, mode scanMo
 	if m == nil {
 		m = engine.AsMatcher(engine.NewMatcher(nil))
 	}
+	probe, _ := m.(secretProbeFactory)
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if mode == modeRedact && generation != nil {
 		positional, _ := m.(sdk.PositionalMatcher)
 		m = generationRedactionMatcher{Matcher: m, positional: positional, options: generation.redaction}
@@ -192,10 +198,13 @@ func scanCall(ctx context.Context, call *aipapi.Call, m sdk.Matcher, mode scanMo
 	out.ScanLimitHit = budget.limitHit
 	var detectorErr error
 	if generation != nil && generation.betterLeaksEnabled {
-		discovery, err := generation.scanFragments(ctx, fragments)
+		discovery, err := scanDiscoveredBlobs(ctx, generation, fragments)
 		out.discoveryFindings = discovery.Findings
 		out.discoveryFacts = generation.DetectorFacts()
 		if err != nil {
+			if errors.Is(err, aipapi.ErrContentBlobRead) {
+				return out, err
+			}
 			// Independent exact/request credentials remain observable on admitted
 			// fragments after discovery failure. Never continue mutation or canceled work.
 			if mode != modeLogScan || (ctx != nil && ctx.Err() != nil) {
@@ -217,6 +226,32 @@ func scanCall(ctx context.Context, call *aipapi.Call, m sdk.Matcher, mode scanMo
 		}
 	}
 	for _, fragment := range fragments {
+		if fragment.blob != nil {
+			if fragment.mirror != nil {
+				if err := blobread.WithText(fragment.blob, MaxScanMaxBytes, func(_ string, raw []byte) error {
+					return validateJSONMirror(raw, fragment.mirror)
+				}); err != nil {
+					return out, err
+				}
+				// The walker still owns mirror publication through its replacement
+				// callback. The exact pass can use the validated authoritative field.
+				fragment.mirror = nil
+			}
+			if probe != nil && (mode != modeRedact || !hasDiscoveryAt(out.discoveryFindings, fragment.Location)) {
+				possible, err := fragment.mayContainExact(ctx, probe)
+				if err != nil {
+					return out, err
+				}
+				if !possible {
+					continue
+				}
+			}
+			var err error
+			fragment, err = fragment.load()
+			if err != nil {
+				return out, err
+			}
+		}
 		if err := scanLogicalFragment(ctx, fragment, m, mode, &out, out.discoveryFindings, generation != nil && generation.betterLeaksEnabled); err != nil {
 			if generation != nil && generation.betterLeaksEnabled {
 				_ = finalizeHybridScanOutcome(&out)
@@ -230,6 +265,58 @@ func scanCall(ctx context.Context, call *aipapi.Call, m sdk.Matcher, mode scanMo
 		}
 	}
 	return out, detectorErr
+}
+
+func hasDiscoveryAt(findings []betterLeaksFinding, location string) bool {
+	for _, f := range findings {
+		if f.Location == location {
+			return true
+		}
+	}
+	return false
+}
+
+func scanDiscoveredBlobs(ctx context.Context, generation *GenerationServices, fragments []LogicalFragment) (betterLeaksScanResult, error) {
+	spilled := false
+	for _, fragment := range fragments {
+		spilled = spilled || fragment.blob != nil
+	}
+	if !spilled {
+		return generation.scanFragments(ctx, fragments)
+	}
+	scanner := generation.betterLeaks
+	if scanner == nil {
+		return betterLeaksScanResult{}, nil
+	}
+	var result betterLeaksScanResult
+	for _, fragment := range fragments {
+		if err := ctx.Err(); err != nil {
+			return result, newBetterLeaksScanError(err)
+		}
+		if fragment.blob == nil {
+			source := betterLeaksLogicalFragmentSource{text: fragment.Text, raw: fragment.Raw}
+			if err := scanner.scanSourceWithFieldID(ctx, source, fragment.Location, fragment.privateID, &result); err != nil {
+				return result, err
+			}
+			continue
+		}
+		err := blobread.WithText(fragment.blob, MaxScanMaxBytes, func(text string, raw []byte) error {
+			if fragment.mirror != nil {
+				if err := validateJSONMirror(raw, fragment.mirror); err != nil {
+					return err
+				}
+			}
+			source := betterLeaksLogicalFragmentSource{text: text, raw: raw}
+			// Scan joins all scanner workers even when cancellation or a finding cap
+			// ends iteration, so no worker can outlive the mapped input.
+			return scanner.scanSourceWithFieldID(ctx, source, fragment.Location, fragment.privateID, &result)
+		})
+		if err != nil {
+			return result, err
+		}
+	}
+	sortBetterLeaksFindings(result.Findings)
+	return result, nil
 }
 
 // validateBetterLeaksRedactionEligibility is the fail-closed gate before any
@@ -272,7 +359,11 @@ func betterLeaksOccurrenceRewriteEligible(fragments []LogicalFragment, location 
 			if fragment.Location != location || (occurrence.fieldID != "" && occurrence.fieldID != fragment.privateID) {
 				continue
 			}
-			raw := fragment.rawBytes()
+			loaded, err := fragment.load()
+			if err != nil {
+				return false
+			}
+			raw := loaded.rawBytes()
 			if occurrence.start >= 0 && occurrence.end > occurrence.start && occurrence.end <= len(raw) && bytes.Equal(raw[occurrence.start:occurrence.end], occurrence.value) {
 				return true
 			}
@@ -285,7 +376,11 @@ func betterLeaksOccurrenceRewriteEligible(fragments []LogicalFragment, location 
 		if occurrence.fieldID != "" && occurrence.fieldID != fragment.privateID {
 			continue
 		}
-		raw := fragment.rawBytes()
+		loaded, err := fragment.load()
+		if err != nil {
+			return false
+		}
+		raw := loaded.rawBytes()
 		if _, _, ok := literalBetterLeaksByteRange(raw, occurrence); ok {
 			return true
 		}

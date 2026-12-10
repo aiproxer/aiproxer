@@ -50,6 +50,7 @@ func TestNodeVersion_MinimumWithoutReleasePin(t *testing.T) {
 // Mutants: change one shipped sidecar file, or leave the pin at an older
 // certification.
 func TestShippedSidecarMatchesCertifiedPin(t *testing.T) {
+	requireCertifiedHost(t)
 	shipped, err := filepath.Abs(filepath.Join("..", "..", "adapter-extension"))
 	if err != nil {
 		t.Fatal(err)
@@ -87,6 +88,7 @@ func TestShippedSidecarMatchesCertifiedPin(t *testing.T) {
 }
 
 func TestIdentityExtension_DeterministicSidecarAndClosureBinding(t *testing.T) {
+	requireCertifiedHost(t)
 	dir := t.TempDir()
 	executable := filepath.Join(dir, "claudeagentacp")
 	profile := RuntimeProfile{Executable: filepath.Join(dir, "node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js"), BundleSHA256: "installation-closure", AdapterVersion: "0.89.1", SDKVersion: "0.3.293", CLIVersion: "2.1.293"}
@@ -189,17 +191,22 @@ func (s *extensionCaptureStarter) Start(command []string, cwd string, env []stri
 }
 
 func TestIdentityExtension_UsesExistingAuthRootAndProcessOwner(t *testing.T) {
-	extension := IdentityExtension{NodeExecutable: "/node", Bootstrap: "/sidecar/bootstrap.mjs", AdapterRoot: "/installed/adapter"}
+	root := t.TempDir()
+	adapterRoot := filepath.Join(root, "installed", "adapter")
+	adapterExe := filepath.Join(adapterRoot, "dist", "index.js")
+	nodeExe := filepath.Join(root, "node")
+	bootstrap := filepath.Join(root, "sidecar", "bootstrap.mjs")
+	extension := IdentityExtension{NodeExecutable: nodeExe, Bootstrap: bootstrap, AdapterRoot: adapterRoot}
 	next := &extensionCaptureStarter{}
 	starter, err := extension.Starter("api_key", next)
 	if err != nil {
 		t.Fatal(err)
 	}
-	process, err := starter.Start([]string{"/installed/adapter/dist/index.js", "--hide-claude-auth"}, "/workspace", []string{"HOME=/existing/root", "ANTHROPIC_API_KEY=synthetic"})
+	process, err := starter.Start([]string{adapterExe, "--hide-claude-auth"}, "/workspace", []string{"HOME=/existing/root", "ANTHROPIC_API_KEY=synthetic"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"/node", "/sidecar/bootstrap.mjs", "--adapter-root", "/installed/adapter", "--credential-source", "api_key", "--hide-claude-auth"}
+	want := []string{nodeExe, bootstrap, "--adapter-root", adapterRoot, "--credential-source", "api_key", "--hide-claude-auth"}
 	if !reflect.DeepEqual(next.command, want) || next.cwd != "/workspace" || !reflect.DeepEqual(next.env, []string{"HOME=/existing/root", "ANTHROPIC_API_KEY=synthetic"}) || process == nil {
 		t.Fatalf("wrong existing boundary: %v %q %v", next.command, next.cwd, next.env)
 	}
@@ -211,10 +218,10 @@ func TestIdentityExtension_UsesExistingAuthRootAndProcessOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	next.command, next.env = nil, nil
-	if _, err := gateway.Start([]string{"/installed/adapter/dist/index.js"}, "/workspace", []string{"HOME=/existing/root", "CLAUDE_GATEWAY_BASE_URL=https://gw.example.com"}); err != nil {
+	if _, err := gateway.Start([]string{adapterExe}, "/workspace", []string{"HOME=/existing/root", "CLAUDE_GATEWAY_BASE_URL=https://gw.example.com"}); err != nil {
 		t.Fatal(err)
 	}
-	want = []string{"/node", "/sidecar/bootstrap.mjs", "--adapter-root", "/installed/adapter", "--credential-source", "gateway"}
+	want = []string{nodeExe, bootstrap, "--adapter-root", adapterRoot, "--credential-source", "gateway"}
 	if !reflect.DeepEqual(next.command, want) || reflect.DeepEqual(next.env, []string{}) {
 		t.Fatalf("wrong gateway boundary: %v %v", next.command, next.env)
 	}
@@ -296,8 +303,12 @@ func TestCertifiedNodeExecutable_ReportsBytesWithoutPinningThem(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a regular executable was refused: %v", err)
 	}
-	if resolved != node {
-		t.Fatalf("resolved = %q, want %q", resolved, node)
+	wantPath, err := filepath.EvalSymlinks(node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved != wantPath {
+		t.Fatalf("resolved = %q, want %q", resolved, wantPath)
 	}
 	if want := fmt.Sprintf("%x", sha256.Sum256(body)); digest != want {
 		t.Fatalf("digest = %q, want the observed bytes %q", digest, want)
@@ -338,10 +349,14 @@ func TestIdentityExtension_ResolveRejectsChangedRuntimeClosure(t *testing.T) {
 // The installation is operator-trusted, not immutable against its owner. These
 // structural checks prevent accidental special-file reads and public mutation.
 func TestRuntimeFile_RejectsUntrustedOrNonregularLeaves(t *testing.T) {
+	requireCertifiedHost(t)
 	root := t.TempDir()
 	file := filepath.Join(root, "runtime.js")
 	if err := os.WriteFile(file, []byte("runtime"), 0o600); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := hashRuntimeFile(t.Context(), file); err != nil {
+		t.Fatalf("trusted 0600 leaf refused: %v", err)
 	}
 	link := filepath.Join(root, "link.js")
 	if err := os.Symlink(file, link); err != nil {
@@ -350,16 +365,18 @@ func TestRuntimeFile_RejectsUntrustedOrNonregularLeaves(t *testing.T) {
 	if _, err := hashRuntimeFile(t.Context(), link); err == nil {
 		t.Error("linked leaf hashed as a trusted regular file")
 	}
-	if err := os.Chmod(file, 0o606); err != nil {
+	for _, mode := range []os.FileMode{0o606, 0} {
+		if err := os.Chmod(file, mode); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := hashRuntimeFile(t.Context(), file); err == nil {
+			t.Errorf("unsafe leaf mode %o admitted", mode)
+		}
+	}
+	if err := os.Chmod(file, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := hashRuntimeFile(t.Context(), file); err == nil {
-		t.Error("world-writable runtime admitted")
-	}
-	if err := os.Chmod(file, 0); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := hashRuntimeFile(t.Context(), file); err == nil {
-		t.Error("unreadable runtime admitted")
+	if _, err := hashRuntimeFile(t.Context(), file); err != nil {
+		t.Fatalf("restored trusted leaf refused: %v", err)
 	}
 }

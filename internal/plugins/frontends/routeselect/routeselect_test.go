@@ -1,6 +1,7 @@
 package routeselect
 
 import (
+	"encoding/json"
 	"testing"
 )
 
@@ -208,4 +209,87 @@ func TestFromModelOrDefault(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestModelFromValueMatchesModelFromBody proves the value-span reader keeps the
+// exact model-member semantics of the whole-body reader: present-only, trimmed,
+// unescaped, null-as-empty, and non-string as an error.
+func TestModelFromValidatedBodyMatchesModelFromBody(t *testing.T) {
+	t.Parallel()
+	for _, body := range []string{
+		`{"model":"wire-backend:a"}`,
+		`{"model":"  wire-backend:a  "}`,
+		`{"model":"wire\u002db\u0061ckend:a"}`,
+		`{"Model":"wire-backend:a"}`,
+		`{"model":"a","model":"b"}`,
+		`{"model":null}`,
+		`{"model":42}`,
+		`{"model":{"a":1}}`,
+		`{"x":1}`,
+		`{}`,
+		`null`,
+		`{"model":`,
+		`{"model":"a"} x`,
+		`[]`,
+	} {
+		t.Run(body, func(t *testing.T) {
+			t.Parallel()
+			want, wantErr := ModelFromBody([]byte(body))
+			got, gotErr := ModelFromValidatedBody([]byte(body))
+			if got != want || !sameErrorText(gotErr, wantErr) {
+				t.Fatalf("ModelFromValidatedBody(%s) = %q, %v want %q, %v", body, got, gotErr, want, wantErr)
+			}
+		})
+	}
+}
+
+func sameErrorText(a, b error) bool {
+	if (a == nil) != (b == nil) {
+		return false
+	}
+	return a == nil || a.Error() == b.Error()
+}
+
+func TestModelFromValueMatchesModelFromBody(t *testing.T) {
+	t.Parallel()
+	for _, body := range []string{
+		`{"model":"wire-backend:a"}`,
+		`{"model":"  wire-backend:a  "}`,
+		`{"model":"wire\u002db\u0061ckend:a"}`,
+		`{"model":null}`,
+		`{"model":42}`,
+		`{"model":true}`,
+		`{"model":{"a":1}}`,
+		`{"model":["a"]}`,
+		`{"model":""}`,
+		`{"x":1}`,
+	} {
+		t.Run(body, func(t *testing.T) {
+			t.Parallel()
+			want, wantErr := ModelFromBody([]byte(body))
+			raw, ok := topLevelModelValue(t, body)
+			if !ok {
+				if want != "" || wantErr != nil {
+					t.Fatalf("ModelFromBody(%s) = %q, %v but no top-level model value exists", body, want, wantErr)
+				}
+				return
+			}
+			got, gotErr := ModelFromValue(raw)
+			if got != want || (gotErr == nil) != (wantErr == nil) {
+				t.Fatalf("ModelFromValue(%s) = %q, %v want %q, %v", raw, got, gotErr, want, wantErr)
+			}
+		})
+	}
+}
+
+// topLevelModelValue is the independent oracle for the value-span reader: an
+// ordinary map decode that returns the exact raw member value.
+func topLevelModelValue(t *testing.T, body string) ([]byte, bool) {
+	t.Helper()
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(body), &fields); err != nil {
+		return nil, false
+	}
+	raw, ok := fields["model"]
+	return raw, ok
 }

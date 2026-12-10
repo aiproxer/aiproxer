@@ -15,7 +15,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
-	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -146,25 +145,13 @@ func TestEnsureHostID_ConfirmsEveryNewDirectoryInTheChain(t *testing.T) {
 		t.Fatalf("NewHostStore: %v", err)
 	}
 
-	original := dirSync
-	t.Cleanup(func() { dirSync = original })
-	var mu sync.Mutex
-	confirmed := map[string]bool{}
-	dirSync = func(path string) error {
-		mu.Lock()
-		confirmed[filepath.Clean(path)] = true
-		mu.Unlock()
-		return original(path)
-	}
+	confirmed := captureConfirmedDirs(t)
 
 	if _, err := store.EnsureHostID(); err != nil {
 		t.Fatalf("EnsureHostID: %v", err)
 	}
 	for _, want := range []string{base, filepath.Dir(dir), dir} {
-		mu.Lock()
-		ok := confirmed[filepath.Clean(want)]
-		mu.Unlock()
-		if !ok {
+		if !confirmed.contains(want) {
 			t.Errorf("the first start acknowledged the host id without confirming the durability of %s", want)
 		}
 	}
@@ -189,7 +176,7 @@ func TestEnsureHostID_PropagatesAnAncestorSyncFailure(t *testing.T) {
 	original := dirSync
 	t.Cleanup(func() { dirSync = original })
 	dirSync = func(path string) error {
-		if filepath.Clean(path) == filepath.Clean(base) {
+		if sameDirectoryByIdentity(path, base) {
 			return errors.New("siwc: injected ancestor sync failure")
 		}
 		return original(path)
@@ -226,13 +213,13 @@ func TestEnsureHostID_ContenderConfirmsTheWholeChainItself(t *testing.T) {
 	var mu sync.Mutex
 	creator := true
 	contenderPhase := false
-	contenderConfirmed := map[string]bool{}
+	contenderConfirmed := []string{}
 	dirSync = func(path string) error {
 		mu.Lock()
 		isCreator := creator
 		creator = false
 		if !isCreator && contenderPhase {
-			contenderConfirmed[filepath.Clean(path)] = true
+			contenderConfirmed = append(contenderConfirmed, path)
 		}
 		mu.Unlock()
 		if isCreator {
@@ -256,8 +243,7 @@ func TestEnsureHostID_ContenderConfirmsTheWholeChainItself(t *testing.T) {
 	contenderID, contenderErr := store.EnsureHostID()
 	mu.Lock()
 	contenderPhase = false
-	synced := make(map[string]bool, len(contenderConfirmed))
-	maps.Copy(synced, contenderConfirmed)
+	synced := append([]string(nil), contenderConfirmed...)
 	mu.Unlock()
 	close(release)
 	creatorErr := <-created
@@ -272,7 +258,14 @@ func TestEnsureHostID_ContenderConfirmsTheWholeChainItself(t *testing.T) {
 		t.Fatalf("the creator failed its own confirmation: %v", creatorErr)
 	}
 	for _, want := range []string{base, filepath.Dir(dir), dir} {
-		if !synced[filepath.Clean(want)] {
+		ok := false
+		for _, got := range synced {
+			if sameDirectoryByIdentity(got, want) {
+				ok = true
+				break
+			}
+		}
+		if !ok {
 			t.Errorf("the contender acknowledged the host id without confirming the durability of %s", want)
 		}
 	}

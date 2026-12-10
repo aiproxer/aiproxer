@@ -522,8 +522,7 @@ plugins:
     - id: openai-responses
       kind: openai-responses
       enabled: true
-      config:
-        api_key: smoke-test-key
+      config: {}
     - id: openai-legacy
       enabled: false
       config: {}
@@ -594,8 +593,7 @@ plugins:
     - id: openai-responses
       kind: openai-responses
       enabled: true
-      config:
-        api_key: smoke-test-key
+      config: {}
     - id: smoke-stub
       kind: %s
       enabled: %s

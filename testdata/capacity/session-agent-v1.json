@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "name": "session-agent-v1",
+  "workload": "session",
+  "frontend": "openai-legacy",
+  "model": "capacity-model",
+  "max_request_body_bytes": 8388608,
+  "shapes": [
+    {
+      "name": "agent-typical",
+      "body_bytes": 565375,
+      "history_messages": 172,
+      "system_bytes": 8192,
+      "tool_result_bytes": 3762,
+      "tool_count": 8
+    }
+  ],
+  "mix": [
+    {
+      "shape": "agent-typical",
+      "weight": 1
+    }
+  ],
+  "session": {
+    "start_shape": "agent-typical",
+    "max_body_bytes": 2097152,
+    "delta_bytes_min": 4096,
+    "delta_bytes_median": 8192,
+    "delta_bytes_max": 12288,
+    "assistant_share": 20,
+    "tool_call_share": 5,
+    "tool_result_share": 55,
+    "user_share": 20
+  },
+  "output": {
+    "tokens": 256,
+    "chunk_events": 32,
+    "ttft_ms": 100,
+    "between_events_ms": 5
+  },
+  "load": {
+    "concurrency": [
+      1,
+      8,
+      32
+    ],
+    "warmup_seconds": 2,
+    "duration_seconds": 30,
+    "drain_seconds": 5,
+    "request_timeout_seconds": 0
+  },
+  "notes": [
+    "The base shape reuses the locally recorded perfworkload agent-typical dimensions for #2548 on 2026-12-04; the session delta median of 8 KiB is inside the 4-12 KiB local agent-turn range described in #2548, and the 2 MiB cap is near the sampled body p99 of about 2.36 MB.",
+    "Each turn appends synthetic assistant text, a tool call, its matching tool result, and user text, then sends the full history. Sessions reset at max_body_bytes.",
+    "Only sizes, counts, and timings are embedded; all request text is synthetic filler."
+  ]
+}

@@ -36,7 +36,7 @@ func (t *turnTerminal) handoffBillingTurn(ctx context.Context, facts requestTerm
 	ids := facts.billingState.freezeAllocatedBLegs()
 	now := t.nowTime()
 	started, finished := facts.billingState.timingBounds(now)
-	workloadCtx := facts.toRecvTurnFacts(ctx).projectContext(ctx, nil)
+	workloadCtx := facts.projectContext(ctx, nil)
 	record := usageevidence.CallUsageRecord{
 		SchemaVersion:      usageevidence.CurrentRecordSchemaVersion,
 		CallID:             facts.billingCallID,
@@ -50,7 +50,7 @@ func (t *turnTerminal) handoffBillingTurn(ctx context.Context, facts requestTerm
 		CustomerPricingRef: facts.pricing,
 		ChargePolicyRef:    facts.chargePolicy,
 		ExpectedBLegIDs:    ids,
-		Workload:           t.billingWorkload(workloadCtx, facts.aLegID),
+		Workload:           t.billingWorkload(workloadCtx),
 	}
 	// Seal the no-dispatch attestation from the same frozen call state, at the
 	// same instant, in the same append as the closure: both describe one

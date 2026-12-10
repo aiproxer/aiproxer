@@ -44,6 +44,7 @@ type ReloadState struct {
 	activeSource                   *configsource.ActiveSourceVersion
 	activeSourceOwner              *configsource.SourceOwnerSlot
 	last, lastSuccess, lastFailure sdkreload.Result
+	completedAttempt               int64
 	sourcePosture, modelGen        string
 	historyCap                     int
 	history                        []sdkreload.HistoryEntry
@@ -91,8 +92,8 @@ func (s *ReloadState) ActiveInput(trigger sdkreload.Trigger, attemptID, activeGe
 	}
 }
 
-// Apply applies one completed attempt outcome and terminal metadata. Busy or
-// empty-category results return a defensive clone without mutating state.
+// Apply records a terminal attempt; unresolved acceptance updates status only.
+// Busy or empty-category results leave state unchanged.
 func (s *ReloadState) Apply(outcome attemptOutcome, meta reloadTerminalMeta) sdkreload.Result {
 	if s == nil {
 		return outcome.Result.Clone()
@@ -102,31 +103,24 @@ func (s *ReloadState) Apply(outcome attemptOutcome, meta reloadTerminalMeta) sdk
 		return res
 	}
 	res.Category = sdkreload.NormalizeResultCategory(res.Category)
-	committedAdoption := outcome.AdoptionReceipt != nil && outcome.AdoptionReceipt.confirms(s, outcome)
-	if outcome.AdoptionReceipt != nil && !committedAdoption {
-		res.Category = sdkreload.ResultInternalFailed
-		res.ReasonCategory = configreload.StagePrepare
+	badProof := func() sdkreload.Result {
+		res.Category, res.ReasonCategory = sdkreload.ResultInternalFailed, configreload.StagePrepare
 		return res
 	}
-	if outcome.SourceUpdate != nil && (res.Category == sdkreload.ResultPublished || res.Category == sdkreload.ResultNoop) {
-		// A second delivery of an already adopted Linux effective-noop outcome
-		// has no owner left to move. Treat it as an idempotent replay before
-		// validating the now-empty handoff slot.
-		if !committedAdoption {
-			s.mu.Lock()
-			replay := res.Category == sdkreload.ResultNoop && outcome.SourceUpdate.RequiresLease() &&
-				sameActiveSource(s.activeSource, outcome.SourceUpdate) && s.activeSourceOwner.ValidFor(s.activeSource) && outcome.SourceOwnerSlot != nil && outcome.SourceOwnerSlot.IsEmpty()
-			prior := s.last.Clone()
-			s.mu.Unlock()
-			if replay {
-				return prior
-			}
-			if !outcome.SourceOwnerSlot.ValidFor(outcome.SourceUpdate) {
-				res.Category = sdkreload.ResultInternalFailed
-				res.ReasonCategory = configreload.StagePrepare
-				return res
-			}
+	if outcome.proof.kind != 0 && outcome.proof.id != res.AttemptID {
+		return badProof()
+	}
+	if outcome.Pending != nil {
+		s.mu.Lock()
+		if res.AttemptID > s.completedAttempt && res.AttemptID >= s.last.AttemptID {
+			s.last = res
 		}
+		s.mu.Unlock()
+		return res.Clone()
+	}
+	committed := outcome.AdoptionReceipt != nil && outcome.AdoptionReceipt.confirms(s, outcome)
+	if outcome.AdoptionReceipt != nil && !committed {
+		return badProof()
 	}
 	recordedAt := meta.RecordedAt
 	if recordedAt.IsZero() {
@@ -134,44 +128,69 @@ func (s *ReloadState) Apply(outcome attemptOutcome, meta reloadTerminalMeta) sdk
 	}
 	var displaced *configsource.SourceLeaseOwner
 	s.mu.Lock()
-	if outcome.SourceUpdate != nil && !committedAdoption && (res.Category == sdkreload.ResultPublished || res.Category == sdkreload.ResultNoop) {
-		var moved bool
-		displaced, moved = outcome.SourceOwnerSlot.MoveMatchingTo(s.activeSourceOwner, outcome.SourceUpdate)
-		if !moved {
-			s.mu.Unlock()
-			res.Category = sdkreload.ResultInternalFailed
-			res.ReasonCategory = configreload.StagePrepare
-			return res
+	defer func() {
+		s.mu.Unlock()
+		if displaced != nil {
+			_ = displaced.RequestClose()
+		}
+	}()
+	if res.AttemptID > 0 && (res.AttemptID <= s.completedAttempt || res.AttemptID < s.last.AttemptID) {
+		return res
+	}
+	success := res.Category == sdkreload.ResultPublished || res.Category == sdkreload.ResultNoop
+	validated := committed
+	if success && !committed {
+		switch outcome.proof.kind {
+		case fileValidated:
+			if outcome.SourceUpdate == nil || !outcome.proof.matches(fileValidated, res.AttemptID, outcome.SourceUpdate) {
+				return badProof()
+			}
+			var moved bool
+			displaced, moved = outcome.SourceOwnerSlot.MoveMatchingTo(s.activeSourceOwner, outcome.SourceUpdate)
+			if !moved {
+				return badProof()
+			}
+			s.activeSource = cloneActiveSource(outcome.SourceUpdate)
+			if outcome.EffectiveUpdate != nil {
+				s.activeEff = outcome.EffectiveUpdate
+				if fp := outcome.EffectiveUpdate.Identity.PublicFingerprint; fp != "" {
+					s.modelGen = fp
+				}
+			}
+			validated = true
+		case fileAtomicNoop:
+			if res.Category != sdkreload.ResultNoop || outcome.SourceUpdate != nil || outcome.EffectiveUpdate != nil || outcome.SourceOwnerSlot != nil ||
+				!outcome.proof.matches(fileAtomicNoop, res.AttemptID, s.activeSource) {
+				return badProof()
+			}
+			validated = true
+		default:
+			if outcome.SourceUpdate != nil || outcome.EffectiveUpdate != nil || outcome.SourceOwnerSlot != nil || res.Category == sdkreload.ResultPublished && outcome.proof.kind == fixedFile {
+				return badProof()
+			}
 		}
 	}
+	s.completedAttempt = max(s.completedAttempt, res.AttemptID)
 	s.last = res
 	switch res.Category {
 	case sdkreload.ResultPublished:
-		s.lastSuccess, s.sourcePosture = res, "ok"
-		if outcome.EffectiveUpdate != nil && !committedAdoption {
-			s.activeEff = outcome.EffectiveUpdate
-			if fp := outcome.EffectiveUpdate.Identity.PublicFingerprint; fp != "" {
-				s.modelGen = fp
-			}
-		}
-		if outcome.SourceUpdate != nil && !committedAdoption {
-			s.activeSource = cloneActiveSource(outcome.SourceUpdate)
+		s.lastSuccess = res
+		if validated {
+			s.sourcePosture = "ok"
 		}
 	case sdkreload.ResultNoop:
-		s.lastFailure, s.sourcePosture = res, "ok" // includes source-baseline no-op (req 2.9)
-		if outcome.SourceUpdate != nil {
-			s.activeSource = cloneActiveSource(outcome.SourceUpdate)
+		if validated {
+			s.lastFailure, s.sourcePosture = res, "ok"
 		}
 	case sdkreload.ResultSourceIntegrity:
-		s.lastFailure, s.sourcePosture = res, "failed"
+		s.lastFailure = res
+		if (outcome.proof.kind == fixedFile || outcome.proof.kind == fileValidated) && outcome.proof.id == res.AttemptID {
+			s.sourcePosture = "failed"
+		}
 	default:
 		s.lastFailure = res
 	}
 	s.appendHistoryLocked(res, meta.Trigger, meta.Duration, recordedAt)
-	s.mu.Unlock()
-	if displaced != nil {
-		_ = displaced.RequestClose()
-	}
 	return res.Clone()
 }
 
@@ -183,27 +202,34 @@ func sameActiveSource(a, b *configsource.ActiveSourceVersion) bool {
 // immediately after Manager.Publish commits. The source and owner are moved
 // under the same state lock; the returned receipt can close only the displaced
 // prior owner.
-func (s *ReloadState) adoptPublishedSource(effective *config.EffectiveConfig, source *configsource.ActiveSourceVersion, ownerSlot *configsource.SourceOwnerSlot, published sdkreload.Result, receipt *sourceAdoptionReceipt) {
-	if s == nil || source == nil || ownerSlot == nil || receipt == nil {
-		return
+func (s *ReloadState) adoptPublishedSource(effective *config.EffectiveConfig, source *configsource.ActiveSourceVersion, ownerSlot *configsource.SourceOwnerSlot, published sdkreload.Result, receipt *sourceAdoptionReceipt) bool {
+	if s == nil {
+		return false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if receipt.adopted {
-		return
+	return s.adoptSourceLocked(effective, source, ownerSlot, published, receipt)
+}
+
+func (s *ReloadState) adoptSourceLocked(effective *config.EffectiveConfig, source *configsource.ActiveSourceVersion, ownerSlot *configsource.SourceOwnerSlot, published sdkreload.Result, receipt *sourceAdoptionReceipt) bool {
+	if source == nil || ownerSlot == nil || receipt == nil || receipt.adopted ||
+		!receipt.proof.matches(fileValidated, published.AttemptID, source) || published.Category != sdkreload.ResultPublished ||
+		published.AttemptID <= s.completedAttempt || published.AttemptID < s.last.AttemptID {
+		return false
 	}
-	if ownerSlot.IsEmpty() {
-		receipt.displaced = s.activeSourceOwner.Take()
-	} else {
-		receipt.displaced = ownerSlot.MoveTo(s.activeSourceOwner)
+	displaced, moved := ownerSlot.MoveMatchingTo(s.activeSourceOwner, source)
+	if !moved {
+		return false
 	}
+	receipt.displaced = displaced
 	receipt.state, receipt.source, receipt.effective, receipt.published = s, *source, effective, published
 	receipt.adopted = true
-	s.activeSource, s.activeEff = source, effective
-	if effective != nil && effective.Identity.PublicFingerprint != "" {
+	s.activeSource, s.activeEff = cloneActiveSource(source), effective
+	if effective != nil && effective.Identity.PublicFingerprint != "" && published.ReasonCategory != processPolicyReason {
 		s.modelGen = effective.Identity.PublicFingerprint
 	}
 	s.last, s.lastSuccess, s.sourcePosture = published, published, "ok"
+	return true
 }
 
 func (s *ReloadState) requestCloseActiveSource() error {
@@ -245,6 +271,7 @@ func (s *ReloadState) waitForSourceClose(ctx context.Context) error {
 }
 
 type sourceAdoptionReceipt struct {
+	proof      attemptProof
 	once       sync.Once
 	displaced  *configsource.SourceLeaseOwner
 	adopted    bool
@@ -259,6 +286,7 @@ type sourceAdoptionReceipt struct {
 // replaced that baseline. A stale receipt may record history but cannot adopt.
 func (r *sourceAdoptionReceipt) confirms(state *ReloadState, out attemptOutcome) bool {
 	return r != nil && r.adopted && r.state == state && out.SourceUpdate != nil &&
+		r.proof.matches(fileValidated, out.Result.AttemptID, out.SourceUpdate) && out.proof.matches(fileValidated, out.Result.AttemptID, out.SourceUpdate) &&
 		r.source == *out.SourceUpdate && r.effective == out.EffectiveUpdate && out.SourceOwnerSlot == nil &&
 		r.published.Category == sdkreload.ResultPublished && out.Result.Category == sdkreload.ResultPublished &&
 		r.published.AttemptID == out.Result.AttemptID && r.published.ActiveGeneration == out.Result.ActiveGeneration &&
@@ -312,9 +340,9 @@ func (s *ReloadState) Snapshot(in reloadStatusInput) sdkreload.Status {
 		cur := s.last
 		current = &cur
 	}
-	controlDegraded := s.lastFailure.Category != "" &&
+	controlDegraded := s.sourcePosture == "failed" || s.last.ReasonCategory == "publication-unknown" || (s.lastFailure.Category != "" &&
 		s.lastFailure.Category != sdkreload.ResultPublished &&
-		s.lastFailure.Category != sdkreload.ResultNoop
+		s.lastFailure.Category != sdkreload.ResultNoop)
 	posture := s.sourcePosture
 	if posture == "" {
 		posture = "unknown"

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"slices"
 	"strings"
 
 	sdkauth "github.com/aiproxer/aiproxer/pkg/aipsdk/auth"
@@ -37,12 +38,14 @@ func NewLocalAPIKeyAuthenticator(records []LocalAPIKeyRecord) (*LocalAPIKeyAuthe
 		kid := strings.TrimSpace(r.KeyID)
 		pid := strings.TrimSpace(r.PrincipalID)
 		sec := strings.TrimSpace(r.Key)
+		attribution := r.Attribution
+		attribution.Roles = slices.Clone(attribution.Roles)
 		out = append(out, localAPIKeyEntry{
 			keyID:        kid,
 			principalID:  pid,
 			secretDigest: sha256.Sum256([]byte(sec)),
 			fingerprint:  redactedAPIKeyFingerprint(kid, sec),
-			attribution:  r.Attribution,
+			attribution:  attribution,
 		})
 	}
 	return &LocalAPIKeyAuthenticator{records: out}, nil
@@ -63,9 +66,33 @@ func (a *LocalAPIKeyAuthenticator) Authenticate(ctx context.Context, req sdkauth
 	if a == nil || len(a.records) == 0 {
 		return sdkauth.Decision{Outcome: sdkauth.OutcomeDeny, ReasonCode: "api_key_misconfigured"}, nil
 	}
-	raw := stripBearer(strings.TrimSpace(req.AuthorizationBearer))
+	r, ok := a.matchedRecord(req.AuthorizationBearer)
+	if !ok {
+		if len(stripBearer(strings.TrimSpace(req.AuthorizationBearer))) == 0 {
+			return sdkauth.Decision{Outcome: sdkauth.OutcomeDeny, ReasonCode: "missing_api_key"}, nil
+		}
+		return sdkauth.Decision{Outcome: sdkauth.OutcomeDeny, ReasonCode: "unknown_api_key"}, nil
+	}
+	principal := execview.PrincipalView{ID: strings.TrimSpace(r.principalID)}
+	return sdkauth.Decision{
+		Outcome:        sdkauth.OutcomeAllow,
+		Principal:      principal,
+		Device:         sdkauth.DeviceIdentity{ID: r.principalID + ":" + r.keyID, KeyID: r.keyID, Fingerprint: r.fingerprint},
+		SatisfiedLevel: sdkauth.LevelAPIKey,
+		Scope:          scopeFromLocalAPIKey(r),
+	}, nil
+}
+
+// matchedRecord resolves the record for a presented bearer secret with a
+// constant-time digest scan over every record. Duplicate key material is
+// rejected at construction, so at most one record can match.
+func (a *LocalAPIKeyAuthenticator) matchedRecord(bearer string) (localAPIKeyEntry, bool) {
+	if a == nil || len(a.records) == 0 {
+		return localAPIKeyEntry{}, false
+	}
+	raw := stripBearer(strings.TrimSpace(bearer))
 	if len(raw) == 0 {
-		return sdkauth.Decision{Outcome: sdkauth.OutcomeDeny, ReasonCode: "missing_api_key"}, nil
+		return localAPIKeyEntry{}, false
 	}
 	presentedDigest := sha256.Sum256([]byte(raw))
 	matched := -1
@@ -74,18 +101,37 @@ func (a *LocalAPIKeyAuthenticator) Authenticate(ctx context.Context, req sdkauth
 			matched = i
 		}
 	}
-	if matched >= 0 {
-		r := a.records[matched]
-		principal := execview.PrincipalView{ID: strings.TrimSpace(r.principalID)}
-		return sdkauth.Decision{
-			Outcome:        sdkauth.OutcomeAllow,
-			Principal:      principal,
-			Device:         sdkauth.DeviceIdentity{ID: r.principalID + ":" + r.keyID, KeyID: r.keyID, Fingerprint: r.fingerprint},
-			SatisfiedLevel: sdkauth.LevelAPIKey,
-			Scope:          scopeFromLocalAPIKey(r),
-		}, nil
+	if matched < 0 {
+		return localAPIKeyEntry{}, false
 	}
-	return sdkauth.Decision{Outcome: sdkauth.OutcomeDeny, ReasonCode: "unknown_api_key"}, nil
+	return a.records[matched], true
+}
+
+// verifyScope resolves an exact, unambiguous scope without credential material.
+func (a *LocalAPIKeyAuthenticator) verifyScope(target scope.PrincipalScopeView, attribution ClaimAttribution) (scope.PrincipalScopeView, bool) {
+	var matched scope.PrincipalScopeView
+	found := false
+	if a == nil || !target.PrincipalID.IsKnown() || target.PrincipalID.String() == "" {
+		return matched, false
+	}
+	for _, r := range a.records {
+		if r.principalID != target.PrincipalID.String() {
+			continue
+		}
+		result, err := normalizeTrustedScope(*scopeFromLocalAPIKey(r), attribution)
+		if err != nil {
+			continue
+		}
+		s := result.Scope
+		if s.TenantID != target.TenantID || s.OrganizationID != target.OrganizationID || s.WorkspaceID != target.WorkspaceID || s.ProjectID != target.ProjectID || s.PrincipalID != target.PrincipalID {
+			continue
+		}
+		if found {
+			return scope.PrincipalScopeView{}, false
+		}
+		matched, found = s, true
+	}
+	return matched, found
 }
 
 // scopeFromLocalAPIKey builds the authoritative scope from a matched record's non-secret

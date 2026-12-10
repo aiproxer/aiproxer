@@ -31,7 +31,7 @@ func TestCustomToolNativeRequestReplaysWireShape(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, d.Call.Validate())
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "gpt-5"}}
-	params, err := backend.ParamsForCall(d.Call, cand)
+	params, err := backend.ParamsForCall(legacyResponseCall(t, d.Call), cand)
 	require.NoError(t, err)
 	wire, err := json.Marshal(params)
 	require.NoError(t, err)

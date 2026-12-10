@@ -3,12 +3,13 @@ package codex
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 const oauthRefreshTimeout = 30 * time.Second
@@ -38,7 +39,7 @@ func refreshOAuthAccessToken(ctx context.Context, cfg Config, client *http.Clien
 		"refresh_token": refreshToken,
 		"scope":         "openid profile email",
 	}
-	body, err := json.Marshal(payload)
+	body, err := jsoncodec.Marshal(payload)
 	if err != nil {
 		return cfg, fmt.Errorf("marshal refresh payload: %w", err)
 	}
@@ -58,8 +59,8 @@ func refreshOAuthAccessToken(ctx context.Context, cfg Config, client *http.Clien
 		return cfg, fmt.Errorf("refresh HTTP %d", resp.StatusCode)
 	}
 
-	var parsed map[string]json.RawMessage
-	if err := json.Unmarshal(respBody, &parsed); err != nil {
+	var parsed map[string]jsoncodec.RawMessage
+	if err := jsoncodec.Unmarshal(respBody, &parsed); err != nil {
 		return cfg, fmt.Errorf("decode refresh response: %w", err)
 	}
 	accessToken := jsonRawString(parsed, "access_token", "accessToken")

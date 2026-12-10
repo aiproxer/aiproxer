@@ -8,6 +8,7 @@ import (
 	"reflect"
 
 	"github.com/aiproxer/aiproxer/internal/core/diag"
+	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/core/usageevidence"
 	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
@@ -106,11 +107,10 @@ func classifyNilStreamOpen(openCtx context.Context, upstream error) error {
 	return upstream
 }
 
-// openFailure is one failed backend Open on either payload path.
+// openFailure is one failed backend Open.
 type openFailure struct {
 	err error
-	// ttftExpired reports that the attempt's TTFT deadline caused the failure;
-	// each payload path owns that judgement.
+	// ttftExpired reports that the attempt's TTFT deadline caused the failure.
 	ttftExpired bool
 	ttftScope   ttftTimeoutScope
 	// openErr is the cancellation provenance: the error of the context the
@@ -119,8 +119,6 @@ type openFailure struct {
 	// A-leg or the core's own budget ended the attempt, so the backend is not
 	// at fault; it covers client cancellation and request deadlines alike.
 	openErr error
-	// wire selects the large-body payload rules documented in classify.
-	wire bool
 	// openInvoked records entry into the adapter, independently of successful
 	// acquisition and backend health. An error after entry cannot prove no send.
 	openInvoked bool
@@ -156,10 +154,24 @@ type openFailureVerdict struct {
 
 // failOpen records and rolls back one failed backend Open. It returns nil
 // when the failure is swallowed so the next candidate can run, and the
-// surfaced error otherwise. Both payload paths share this verdict; the rules
-// that differ between them live in classify.
+// surfaced error otherwise.
 func (tx *attemptTx) failOpen(ctx context.Context, c routing.AttemptCandidate, plan candidatePlan, f openFailure, openSpan trace.Span) error {
 	e := tx.e
+	if errors.Is(tx.launchPermit.Err(), leglifecycle.ErrBLegWithdrawn) {
+		outcome := usageevidence.LegOutcomeNeverStarted
+		if f.openInvoked || f.postOpen {
+			outcome = usageevidence.LegOutcomeFailed
+		}
+		tx.recordOpenFailure(ctx, f.bindFailed, aipapi.AttemptCancelled, "operator_terminate", leglifecycle.ErrBLegWithdrawn)
+		cause := leglifecycle.OperatorCancelCause()
+		tx.rollback(ctx, sdkterminal.CommandCancel, attemptEvidence{
+			Command: sdkterminal.CommandCancel, LegOutcome: outcome,
+			ReleaseKind: usagelimit.ReleaseKindSwallowed, CancelCause: &cause,
+			Err: leglifecycle.ErrBLegWithdrawn, Usage: emptyOperatorUsageShell(),
+			TraceID: tx.reqFacts.traceID, ALegID: tx.reqFacts.aLegID, StartedAt: tx.openStartedAt,
+		})
+		return leglifecycle.ErrBLegWithdrawn
+	}
 	if f.nilStreamErr != nil && tx.failures != nil {
 		// A backend that opened no stream is a backend fault, not a transient
 		// upstream blip. Remember it so an exhausted route reports the real
@@ -228,9 +240,7 @@ func (tx *attemptTx) failOpen(ctx context.Context, c routing.AttemptCandidate, p
 	v := f.classify(plan)
 	if v.raceLoser {
 		tx.backendAttempted = false
-		if !f.wire {
-			tx.authLifecycle.backendAttempted.Store(false)
-		}
+		tx.authLifecycle.backendAttempted.Store(false)
 	}
 	tx.recordOpenFailure(ctx, f.bindFailed, v.recordOutcome, v.recordReason, f.err)
 	if class := providerAnswerClassFromError(f.err); class != usageevidence.ProviderAnswerNone && v.legOutcome == usageevidence.LegOutcomeFailed {
@@ -246,12 +256,8 @@ func (tx *attemptTx) failOpen(ctx context.Context, c routing.AttemptCandidate, p
 }
 
 // classify maps a surfaced (non-TTFT, non-recoverable) Open failure to its
-// record and rollback. The payload paths differ, and the differences are
-// stated here rather than in two copies:
-//   - ordinary: a parallel leg is a race loser when the error or its open
-//     context is canceled.
-//   - wire: a parallel leg is a race loser only when the error is canceled;
-//     its billing leg is canceled, and any other parallel failure is failed.
+// record and rollback. A parallel leg is a race loser when its error or open
+// context is canceled but the parent remains active.
 //
 // Invocation preserves possible liability independently of these health rules.
 func (f openFailure) classify(plan candidatePlan) openFailureVerdict {
@@ -280,21 +286,14 @@ func (f openFailure) classify(plan candidatePlan) openFailureVerdict {
 		v.releaseKind = usagelimit.ReleaseKindAdmissionFailure
 		return v
 	}
-	raceCanceled := canceled || (!f.wire && errors.Is(f.openErr, context.Canceled))
+	raceCanceled := canceled || errors.Is(f.openErr, context.Canceled)
 	if plan.parallel && raceCanceled {
 		if plan.parentCtx == nil || plan.parentCtx.Err() == nil {
 			v.recordOutcome = aipapi.AttemptCancelled
 			v.recordReason = "parallel race loser"
 			v.releaseKind = usagelimit.ReleaseKindAdmissionFailure
 			v.raceLoser = true
-			if f.wire {
-				v.legOutcome = usageevidence.LegOutcomeCanceled
-			}
 		}
-		return v
-	}
-	if plan.parallel && f.wire {
-		v.legOutcome = usageevidence.LegOutcomeFailed
 	}
 	return v
 }

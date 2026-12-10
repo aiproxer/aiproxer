@@ -1,11 +1,12 @@
 package service
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"gopkg.in/yaml.v3"
 )
@@ -137,7 +138,7 @@ func ParseServiceKey(raw []byte) (ServiceKey, error) {
 		return ServiceKey{}, fmt.Errorf("sapaicore: missing required service_key in secrets")
 	}
 	var sk ServiceKey
-	if err := json.Unmarshal(raw, &sk); err != nil {
+	if err := jsoncodec.Unmarshal(raw, &sk); err != nil {
 		return ServiceKey{}, fmt.Errorf("sapaicore: invalid service_key JSON")
 	}
 	sk.ClientID = strings.TrimSpace(sk.ClientID)

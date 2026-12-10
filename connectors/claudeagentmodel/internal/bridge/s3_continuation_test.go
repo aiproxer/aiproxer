@@ -47,7 +47,7 @@ func s3ToolCallItem(callID, name, args string) aipapi.Item {
 		ToolCall: &aipapi.ToolCallItem{
 			CallID:    callID,
 			Name:      name,
-			Arguments: json.RawMessage(args),
+			Arguments: string(args),
 		},
 	}
 }
@@ -851,7 +851,7 @@ func TestS3_NameContinuationSelectsOneOccurrence(t *testing.T) {
 	}
 }
 
-func TestS3_ToolArgumentStringAndObjectFormsMatch(t *testing.T) {
+func TestS3_ToolArgumentStringAndObjectDocumentsStayDistinct(t *testing.T) {
 	t.Parallel()
 	object := json.RawMessage(`{"file_path":"x"}`)
 	wireString := json.RawMessage(`"{\"file_path\":\"x\"}"`)
@@ -863,8 +863,8 @@ func TestS3_ToolArgumentStringAndObjectFormsMatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if objectDigest != stringDigest {
-		t.Fatal("the Responses wire string form must digest as the same argument document")
+	if objectDigest == stringDigest {
+		t.Fatal("a string document must not digest as the object its text resembles")
 	}
 	emptyString, err := argsDigest(json.RawMessage(`""`))
 	if err != nil {
@@ -874,8 +874,8 @@ func TestS3_ToolArgumentStringAndObjectFormsMatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if emptyString != emptyObject {
-		t.Fatal(`an empty wire argument string must digest as "{}"`)
+	if emptyString == emptyObject {
+		t.Fatal(`an empty string document must not digest as "{}"`)
 	}
 
 	fresh := s3ItemCall(s3UserItem("read the file"))
@@ -897,8 +897,8 @@ func TestS3_ToolArgumentStringAndObjectFormsMatch(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("found=%v err=%v", found, err)
 	}
-	if !PrefixesEqual(got, committed) {
-		t.Fatal("the wire string argument form must reproduce the committed object prefix")
+	if PrefixesEqual(got, committed) {
+		t.Fatal("a string document must not authorize the committed object call")
 	}
 }
 
@@ -934,4 +934,167 @@ func TestS3_AmbiguousCallMarkerIsRemovedWhenOwnersLeave(t *testing.T) {
 	if _, err := m.Lookup("toolu_01ABC", ""); !errors.Is(err, ErrNoPending) {
 		t.Fatalf("stale ambiguity marker survived owner removal: %v", err)
 	}
+}
+
+func s3ToolCall(callID, name string, args []byte) *aipapi.ToolCallItem {
+	return &aipapi.ToolCallItem{CallID: callID, Name: name, Arguments: string(args)}
+}
+
+// s3GeminiItemContinuationFor builds the flipped Gemini item-authority shape:
+// the assistant text and tool call are separate items, and both carry the
+// frontend-minted synthetic id because the Gemini wire had no opaque id.
+func s3GeminiItemContinuationFor(prompt, assistantText, name, args, result string) aipapi.Call {
+	call := s3ItemCall(
+		s3UserItem(prompt),
+		s3AssistantItem(assistantText),
+		s3ToolCallItem("gemini-call-1", name, args),
+		s3ToolResultItem("gemini-call-1", name, result),
+	)
+	call.Invocation = aipapi.Invocation{Operation: aipapi.OperationGeminiGenerateContent}
+	call.Extensions = map[string]json.RawMessage{
+		"aip.internal.gemini.synthetic_tool_id_prefix.v1": json.RawMessage(`"gemini-call-"`),
+	}
+	return call
+}
+
+func TestS3_ItemAuthorityNameOnlyContinuationProof(t *testing.T) {
+	t.Parallel()
+	call := s3GeminiItemContinuationFor("read the file", "let me look", "Read", `{"file_path":"x"}`, "contents")
+	result := ToolResult{CallID: "gemini-call-1", Name: "Read", Text: "contents"}
+	if !IsNameOnlyResult(call, result) {
+		t.Fatal("synthetic-prefixed item result must be name-only")
+	}
+	proof, shape, err := NameContinuation(call, "Read")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if shape != ContinuationReady || proof.Prefix == ([32]byte{}) {
+		t.Fatalf("shape=%v proof=%+v", shape, proof)
+	}
+	if proof.ArgsDigest == ([32]byte{}) {
+		t.Fatal("proof carries no argument digest")
+	}
+	pending := &PendingCall{
+		CallID:        "toolu_01ABC",
+		Name:          "Read",
+		PrefixByName:  proof.Prefix,
+		ArgsDigest:    proof.ArgsDigest,
+		ItemAuthority: true,
+		Prefix:        proof.Prefix,
+	}
+	if _, err := MatchPendingContinuation(call, pending, result); err != nil {
+		t.Fatalf("item-authority pending must match through the name-only proof: %v", err)
+	}
+}
+
+func TestS3_ItemAuthorityNameOnlySessionParksThenReleases(t *testing.T) {
+	t.Parallel()
+	m := NewManager(nil, 5*time.Second, time.Minute, 5*time.Second, time.Now)
+	catalog := toolTestCatalog(t, "Read")
+	initial := s3ItemCall(s3UserItem("read the file"))
+	initial.Invocation = aipapi.Invocation{Operation: aipapi.OperationGeminiGenerateContent}
+	initial.Extensions = map[string]json.RawMessage{
+		"aip.internal.gemini.synthetic_tool_id_prefix.v1": json.RawMessage(`"gemini-call-"`),
+	}
+	prefix, err := VisiblePrefixDigest(initial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn, err := m.Start(context.Background(), toolTestLocation(t), toolTestRuntime(t, ""), TurnRequest{
+		RequestID: "req-item-name", Model: "sonnet", Prompt: "read the file", Catalog: catalog,
+		SessionKey: "session-item", Prefix: prefix, PendingTTL: 5 * time.Second, ItemAuthority: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := drainTurn(t, turn); err != nil {
+		t.Fatal(err)
+	}
+	_ = turn.Close()
+
+	call := s3GeminiItemContinuationFor("read the file", "let me look", "Read", `{"file_path":"x"}`, "contents")
+	proof, shape, err := NameContinuation(call, "Read")
+	if err != nil || shape != ContinuationReady {
+		t.Fatalf("shape=%v err=%v", shape, err)
+	}
+	session, err := m.LookupName(proof, "session-item")
+	if err != nil {
+		t.Fatalf("lookup by name-only item proof: %v", err)
+	}
+	pending, ok := session.PendingSnapshot()
+	if !ok {
+		t.Fatal("expected one pending name-only call")
+	}
+	if pending.PrefixByName == ([32]byte{}) || pending.PrefixByName != proof.Prefix {
+		t.Fatal("parked item-authority pending must carry the name-only prefix proof")
+	}
+	transcript, err := proof.Transcript(call)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resumed, err := session.Resume(context.Background(), ResumeSpec{
+		CallID: pending.CallID, NameOnly: true, Model: "sonnet", CatalogDigest: catalog.Digest(),
+		Prefix: proof.Prefix, ArgsDigest: proof.ArgsDigest,
+		Result:        ToolResult{CallID: "gemini-call-1", Name: "Read", Text: "contents"},
+		ItemAuthority: true, TranscriptPrefix: transcript,
+	}, "req-item-name-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, err := drainTurn(t, resumed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text := s3EventText(events); text != "got:contents" {
+		t.Fatalf("text=%q", text)
+	}
+	_ = m.Close()
+}
+
+// TestS3_LegacyProjectedSplitNameOnlyContinuationResumes covers the shape the
+// host actually delivers for a flipped Gemini call: item projection splits the
+// assistant text and tool call into separate legacy messages, so the name-only
+// proof arrives in the separate-text form and must still release the parked
+// turn exactly once.
+func TestS3_LegacyProjectedSplitNameOnlyContinuationResumes(t *testing.T) {
+	t.Parallel()
+	m := NewManager(nil, 5*time.Second, time.Minute, 5*time.Second, time.Now)
+	catalog := toolTestCatalog(t, "Read")
+	s3StartNameSession(t, m, "session-split", "read the file", "", 5*time.Second, catalog)
+
+	call := aipapi.Call{
+		Invocation: aipapi.Invocation{Operation: aipapi.OperationGeminiGenerateContent},
+		Extensions: map[string]json.RawMessage{
+			"aip.internal.gemini.synthetic_tool_id_prefix.v1": json.RawMessage(`"gemini-call-"`),
+		},
+		Messages: []aipapi.Message{
+			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("read the file")}},
+			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("let me look")}},
+			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
+				{Kind: aipapi.PartJSON, ToolCallID: "gemini-call-1", ToolName: "Read", Content: json.RawMessage(`{"file_path":"x"}`)},
+			}},
+			{Role: aipapi.RoleUser, Parts: []aipapi.Part{{
+				Kind:       aipapi.PartToolResult,
+				ToolCallID: "gemini-call-1",
+				ToolName:   "Read",
+				Text:       "contents",
+			}}},
+		},
+	}
+	proof, shape, err := NameContinuation(call, "Read")
+	if err != nil || shape != ContinuationReady {
+		t.Fatalf("shape=%v err=%v", shape, err)
+	}
+	session, err := m.LookupName(proof, "session-split")
+	if err != nil {
+		t.Fatalf("lookup by separate-text name proof: %v", err)
+	}
+	events := s3ResumeName(t, session, proof, call, "contents", catalog, "req-split-2")
+	if text := s3EventText(events); text != "got:contents" {
+		t.Fatalf("text=%q", text)
+	}
+	if _, err := m.LookupName(proof, "session-split"); err == nil {
+		t.Fatal("the released split name-only call must not be releasable again")
+	}
+	_ = m.Close()
 }

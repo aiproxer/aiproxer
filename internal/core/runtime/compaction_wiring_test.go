@@ -219,11 +219,13 @@ func TestCompactionWiring_noStartBeforeOpen(t *testing.T) {
 	}
 }
 
-// TestCompactionWiring_detectorRunsWithoutObservers proves process-owned
-// detector state is committed even when the current generation has no metadata
+// TestCompactionWiring_detectorRunsWithoutObservers proves an installed detector
+// port commits process-owned state even when the current snapshot has no metadata
 // observers. A later snapshot with an observer must still receive the
 // same-A-leg history completion from the earlier observer-free request; this
-// prevents observer registration from becoming detector authority.
+// prevents observer registration from becoming detector authority. Composition
+// publishes the port only for a generation that binds an observer or preserver,
+// so this characterizes the installed-port contract.
 func TestCompactionWiring_detectorRunsWithoutObservers(t *testing.T) {
 	t.Parallel()
 	d := compactiondetect.New(compactiondetect.Config{})

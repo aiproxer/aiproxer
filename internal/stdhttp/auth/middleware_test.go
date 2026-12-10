@@ -388,3 +388,114 @@ func (o orderProvider) Authenticate(context.Context, http.ResponseWriter, *http.
 	*o.order = append(*o.order, o.n)
 	return o.res, nil
 }
+
+// TestMiddleware_terminalPrincipalEndsChain proves a terminal TypePrincipal from a
+// native surface authenticator stops the provider chain so a later policy provider
+// that would reject the request never runs, while the authenticated context survives.
+func TestMiddleware_terminalPrincipalEndsChain(t *testing.T) {
+	t.Parallel()
+	native := stubProvider{res: httpauth.AuthenticationResult{
+		Type:      httpauth.TypePrincipal,
+		Terminal:  true,
+		Principal: execview.PrincipalView{ID: "native"},
+	}}
+	policy := stubProvider{res: httpauth.AuthenticationResult{
+		Type:       httpauth.TypeReject,
+		HTTPStatus: http.StatusUnauthorized,
+	}}
+	ranPolicy := false
+	var got string
+	h := auth.Middleware(nil, []httpauth.Provider{native, trackingProvider{
+		inner: policy,
+		ran:   func() { ranPolicy = true },
+	}}, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		pg, _ := httpauth.PrincipalFromContext(r.Context())
+		got = pg.ID
+	}))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/messages/batches", nil))
+	if ranPolicy {
+		t.Fatal("policy provider ran after a terminal principal")
+	}
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code %d, body %s", rec.Code, rec.Body.String())
+	}
+	if got != "native" {
+		t.Fatalf("principal %q", got)
+	}
+}
+
+// TestMiddleware_nonTerminalPrincipalContinuesChain proves an ordinary principal
+// still reaches the later provider, so the terminal flag is the only behaviour change.
+func TestMiddleware_nonTerminalPrincipalContinuesChain(t *testing.T) {
+	t.Parallel()
+	first := stubProvider{res: httpauth.AuthenticationResult{
+		Type:      httpauth.TypePrincipal,
+		Principal: execview.PrincipalView{ID: "first"},
+	}}
+	ranSecond := false
+	h := auth.Middleware(nil, []httpauth.Provider{first, trackingProvider{
+		inner: stubProvider{res: httpauth.AuthenticationResult{Type: httpauth.TypeContinue}},
+		ran:   func() { ranSecond = true },
+	}}, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if !ranSecond {
+		t.Fatal("non-terminal principal stopped the chain")
+	}
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code %d", rec.Code)
+	}
+}
+
+// TestMiddleware_nativeAWSErrorHeadersSurviveTheRejection proves a rejection
+// carrying the AWS classification headers reaches the client intact: the stock
+// SDK reads X-Amzn-ErrorType instead of parsing the body, so dropping it would
+// change how a native 403 is retried.
+func TestMiddleware_nativeAWSErrorHeadersSurviveTheRejection(t *testing.T) {
+	t.Parallel()
+	rejecting := stubProvider{res: httpauth.AuthenticationResult{
+		Type:       httpauth.TypeReject,
+		HTTPStatus: http.StatusForbidden,
+		Headers: http.Header{
+			"X-Amzn-ErrorType": []string{"InvalidSignatureException"},
+			"X-Amzn-RequestId": []string{"0123456789abcdef"},
+			"Content-Type":     []string{"application/json"},
+			"X-Something-Else": []string{"dropped"},
+		},
+		Body:        []byte(`{"message":"bad signature","__type":"InvalidSignatureException"}`),
+		ContentType: "application/json",
+	}}
+	h := auth.Middleware(nil, []httpauth.Provider{rejecting}, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/model-invocation-job", nil))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("code = %d", rec.Code)
+	}
+	if got := rec.Header().Get("X-Amzn-ErrorType"); got != "InvalidSignatureException" {
+		t.Fatalf("error type = %q", got)
+	}
+	if got := rec.Header().Get("X-Amzn-RequestId"); got != "0123456789abcdef" {
+		t.Fatalf("request id = %q", got)
+	}
+	if got := rec.Header().Get("Content-Type"); got != "application/json" {
+		t.Fatalf("content type = %q", got)
+	}
+	if got := rec.Header().Get("X-Something-Else"); got != "" {
+		t.Fatalf("an unlisted header leaked: %q", got)
+	}
+	if !strings.Contains(rec.Body.String(), `"__type":"InvalidSignatureException"`) {
+		t.Fatalf("body was not written verbatim: %s", rec.Body.String())
+	}
+}
+
+// trackingProvider records that its inner provider ran.
+type trackingProvider struct {
+	inner httpauth.Provider
+	ran   func()
+}
+
+func (t trackingProvider) Authenticate(ctx context.Context, w http.ResponseWriter, r *http.Request) (httpauth.AuthenticationResult, error) {
+	t.ran()
+	return t.inner.Authenticate(ctx, w, r)
+}

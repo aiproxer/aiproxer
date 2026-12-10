@@ -3,8 +3,8 @@ package sessionclassification_test
 // Task 10.2 remote negative certification for requirements 1.5, 6.8 and 6.9.
 //
 // The composed false-positive suite in
-// internal/standardplugins/featurehost covers the LOCAL negatives through the real
-// canonical and wire lanes. The remote negatives cannot be certified there: the
+// internal/standardplugins/featurehost covers the local negatives through the
+// composed executor. The remote negatives cannot be certified there: the
 // standard featurehost wires its decider by dependency injection from the vendor
 // adapter, and a hermetic run has to supply the decider itself. So the durable
 // half is certified here, against the production SQLite-backed store, the

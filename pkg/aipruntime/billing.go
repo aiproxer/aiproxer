@@ -6,8 +6,10 @@ import (
 	"io"
 	"strings"
 
+	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/internal/infra/billingbinding"
 	"github.com/aiproxer/aiproxer/internal/infra/runtimebundle"
+	"github.com/aiproxer/aiproxer/internal/pluginreg"
 	"github.com/aiproxer/aiproxer/internal/stdhttp"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
 	sdkbilling "github.com/aiproxer/aiproxer/pkg/aipsdk/billing"
@@ -82,7 +84,18 @@ func buildCommon(ctx context.Context, opts Options, implyBilling bool, apply fun
 		logOut = io.Discard
 	}
 	prod := stockProduction(opts, norm)
-	if err := attachNativeRoutes(&prod, opts.NativeRoutes, opts.NativeEnrollment, norm.EnterpriseCapabilities); err != nil {
+	composer := stdhttp.ComposeStandardHTTP
+	if staged := opts.StagedIngressAdmission; staged != nil {
+		if opts.IngressAdmission != nil {
+			return nil, fmt.Errorf("aipruntime: mutually exclusive ingress admissions")
+		}
+		prod.IngressAdmission = usagelimit.IngressAdmission(staged)
+		composer = composeStagedIngressHTTP
+	}
+	if err := attachNativeRoutes(&prod, opts, norm.EnterpriseCapabilities); err != nil {
+		return nil, err
+	}
+	if err := attachNativeResponsesDelegate(&prod, opts, norm.EnterpriseCapabilities); err != nil {
 		return nil, err
 	}
 	if apply != nil {
@@ -95,8 +108,24 @@ func buildCommon(ctx context.Context, opts Options, implyBilling bool, apply fun
 		Mandatory:              aipsdk.StandardDistributionRequirements(),
 		LogWriter:              logOut,
 		Production:             prod,
-		HandlerComposer:        stdhttp.ComposeStandardHTTP,
+		HandlerComposer:        composer,
+		HostAdmission:          opts.HostAdmission,
 		EnterpriseCapabilities: norm.EnterpriseCapabilities,
+		RegistrySetup: func(reg *pluginreg.Registry) error {
+			for i, f := range opts.Features {
+				id := strings.TrimSpace(f.ID)
+				if id == "" {
+					return fmt.Errorf("aipruntime: feature entry %d has a blank ID", i)
+				}
+				if f.Build == nil {
+					return fmt.Errorf("aipruntime: feature %q has a nil build function", id)
+				}
+				if err := reg.RegisterFeature(id, f.Build); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
 	})
 	if err != nil {
 		return nil, err
@@ -111,6 +140,16 @@ func buildCommon(ctx context.Context, opts Options, implyBilling bool, apply fun
 // stockProduction carries the non-money descriptor-bound registrations and
 // observer seams shared by every build. Monetary ports stay unset here.
 func stockProduction(opts Options, norm normalizedProduction) runtimebundle.ProductionOptions {
+	var ingress usagelimit.IngressAdmission
+	if legacy := opts.IngressAdmission; legacy != nil {
+		ingress = func(ctx context.Context, in usagelimit.IngressAdmissionInput) (usagelimit.IngressReceipt, error) {
+			release, err := legacy(ctx, in.Scope, in.Operation)
+			if err != nil {
+				return usagelimit.IngressReceipt{}, err
+			}
+			return usagelimit.IngressReceipt{Release: release}, nil
+		}
+	}
 	return runtimebundle.ProductionOptions{
 		MeteringRecorder:                   opts.MeteringRecorder,
 		MeteringObservationSink:            opts.MeteringObservationSink,
@@ -126,9 +165,12 @@ func stockProduction(opts Options, norm normalizedProduction) runtimebundle.Prod
 		TrafficObservers:                   opts.TrafficObservers,
 		UsageObservers:                     opts.UsageObservers,
 		PolicyObservers:                    opts.PolicyObservers,
+		OnGenerationPublished:              opts.OnGenerationPublished,
 		FeatureHostRegistrations:           norm.FeatureHostRegistrations,
 		UsageLimits:                        opts.UsageLimits,
+		IngressAdmission:                   ingress,
 		AdminMounts:                        norm.AdminMounts,
 		RegisterStartupMetrics:             opts.RegisterStartupMetrics,
+		RemoteDecider:                      opts.RemoteDecider,
 	}
 }

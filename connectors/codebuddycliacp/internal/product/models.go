@@ -2,12 +2,13 @@ package product
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"strings"
 	"time"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/connector-support/acp"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/modelinventory"
@@ -125,7 +126,7 @@ func (p sessionModelsProvider) LoadModels(ctx context.Context) (modelinventory.S
 		var meta struct {
 			SupportsReasoning bool `json:"supportsReasoning"`
 		}
-		if len(m.Meta) > 0 && json.Unmarshal(m.Meta, &meta) == nil {
+		if len(m.Meta) > 0 && jsoncodec.Unmarshal(m.Meta, &meta) == nil {
 			reasoning[native] = meta.SupportsReasoning
 		}
 	}

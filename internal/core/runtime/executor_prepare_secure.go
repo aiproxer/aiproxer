@@ -2,12 +2,13 @@ package runtime
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"strings"
 	"time"
+
+	"github.com/aiproxer/aiproxer/internal/core/conversationprojection"
 
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 
@@ -18,7 +19,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/execctx"
 	"github.com/aiproxer/aiproxer/internal/core/extensions"
 	"github.com/aiproxer/aiproxer/internal/core/hooks"
-	"github.com/aiproxer/aiproxer/internal/core/largebody"
+	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
 	"github.com/aiproxer/aiproxer/internal/core/metering/checkpoint"
 	"github.com/aiproxer/aiproxer/internal/core/safety"
 	"github.com/aiproxer/aiproxer/internal/core/securesession/app"
@@ -27,6 +28,7 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/execview"
 	sdk "github.com/aiproxer/aiproxer/pkg/aipsdk/hooks"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/prerequest"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/request"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/routehint"
@@ -45,10 +47,10 @@ const (
 )
 
 // SecureSessionPrepInput carries fact-based inputs required to prepare a secure-session turn
-// for either canonical or wire execution without requiring a canonical aipapi.Call.
+// for a canonical request.
 type SecureSessionPrepInput struct {
 	TraceID       string
-	Session       largebody.SessionInput
+	Session       aipapi.SessionRef
 	ContinuityKey string
 }
 
@@ -60,7 +62,6 @@ type PreparedSecureSession struct {
 	executor           *Executor
 	outCtx             context.Context
 	traceID            string
-	sessionInput       largebody.SessionInput
 	principal          execview.PrincipalView
 	hasPrincipal       bool
 	scope              scope.PrincipalScopeView
@@ -72,7 +73,6 @@ type PreparedSecureSession struct {
 
 func (p *PreparedSecureSession) Context() context.Context              { return p.outCtx }
 func (p *PreparedSecureSession) TraceID() string                       { return p.traceID }
-func (p *PreparedSecureSession) SessionInput() largebody.SessionInput  { return p.sessionInput }
 func (p *PreparedSecureSession) Principal() execview.PrincipalView     { return p.principal }
 func (p *PreparedSecureSession) HasPrincipal() bool                    { return p.hasPrincipal }
 func (p *PreparedSecureSession) Scope() scope.PrincipalScopeView       { return p.scope }
@@ -127,7 +127,7 @@ func (p *PreparedSecureSession) executeBeginTurn(ctx context.Context, retain boo
 			if logCode == "" {
 				logCode = "unknown"
 			}
-			e.Log.InfoContext(execCtx, "secure_session: begin turn denied", "code", logCode, "trace_id", strings.TrimSpace(p.traceID), "client_session_id", HashOpaqueIDForLog(p.sessionInput.ClientSessionID))
+			e.Log.InfoContext(execCtx, "secure_session: begin turn denied", "code", logCode, "trace_id", strings.TrimSpace(p.traceID), "client_session_id", HashOpaqueIDForLog(p.beginIn.Session.ClientSessionID))
 		}
 		return app.BeginResult{}, fmt.Errorf("executor: secure session: %w", mapped)
 	}
@@ -162,6 +162,9 @@ func (p *PreparedSecureSession) ResolveALeg(ctx context.Context, alegID string) 
 	if err != nil {
 		return b2bua.ALegRecord{}, routeAuthoritySnapshot{}, fmt.Errorf("executor: fetch a-leg after secure session: %w", err)
 	}
+	if e.lifecycleCoordinator().SessionBlockedFor(aLeg.ALegID, p.scope) {
+		return b2bua.ALegRecord{}, routeAuthoritySnapshot{}, e.sessionBlockDenied(execCtx, aLeg.ALegID)
+	}
 	routeAuth, err := e.snapshotRouteOverride(execCtx, aLeg.ALegID)
 	if err != nil {
 		return b2bua.ALegRecord{}, routeAuthoritySnapshot{}, err
@@ -192,117 +195,6 @@ func (p *PreparedSecureSession) SecureTurn(br app.BeginResult) execctx.SecureSes
 	}
 }
 
-func (p *PreparedSecureSession) ResponseCarrier(br app.BeginResult) largebody.SessionResponseCarrier {
-	if p == nil {
-		return largebody.SessionResponseCarrier{}
-	}
-	var token string
-	if br.IsNew && len(br.Response.ResumeToken) > 0 {
-		token = string(br.Response.ResumeToken)
-	}
-	aLegID := strings.TrimSpace(br.Record.ALegID)
-	if aLegID == "" {
-		aLegID = strings.TrimSpace(p.sessionInput.ALegID)
-	}
-	return largebody.SessionResponseCarrier{
-		AuthoritativeSessionID: string(br.Record.SessionID),
-		ALegID:                 aLegID,
-		ResumeToken:            largebody.NewSensitiveString(token),
-	}
-}
-
-// RecordClientTurnWithShape records accepted client turn facts directly from
-// a bounded ClientTurnShape without prompt text materialization (Requirements 14.3, 14.5).
-// Semantic-fact budget overflow returns an error wrapping largebody.ErrSemanticFactBudgetExceeded
-// so the caller can trigger pre-commit canonical fallback (Requirement 14.4).
-func (p *PreparedSecureSession) RecordClientTurnWithShape(
-	ctx context.Context,
-	br app.BeginResult,
-	shape largebody.ClientTurnShape,
-	maxFactBytes int64,
-) error {
-	if p == nil || p.executor == nil {
-		return fmt.Errorf("executor: executor is required")
-	}
-	in, err := BuildClientTurnRecordInputFromShape(p.executor.now(), p.traceID, br, shape, maxFactBytes)
-	if err != nil {
-		return err
-	}
-	if p.executor.SecureSessionRecorder == nil {
-		return nil
-	}
-	in.NativeSessionGroup = p.groupForTurn(br)
-	execCtx := p.outCtx
-	if ctx != nil {
-		execCtx = ctx
-	}
-	if err := p.executor.SecureSessionRecorder.RecordClientTurnAfterGate(execCtx, in); err != nil {
-		if p.executor.SecureSessionMetrics != nil {
-			p.executor.SecureSessionMetrics.ObserveRecorderClientTurnFailed(p.executor.SecureSessionRecordingMandatory)
-		}
-		if p.executor.SecureSessionRecordingMandatory {
-			return fmt.Errorf("executor: secure session recording: %w", err)
-		}
-		if p.executor.Log != nil {
-			p.executor.Log.DebugContext(execCtx, "secure_session recorder client turn", "error", err)
-		}
-	}
-	return nil
-}
-
-// BuildClientTurnRecordInput builds an app.ClientTurnRecordInput from this prepared session
-// and a ClientTurnShape under maxFactBytes without materializing prompt text (Requirements 14.3, 14.5).
-func (p *PreparedSecureSession) BuildClientTurnRecordInput(
-	br app.BeginResult,
-	shape largebody.ClientTurnShape,
-	maxFactBytes int64,
-) (app.ClientTurnRecordInput, error) {
-	if p == nil || p.executor == nil {
-		return app.ClientTurnRecordInput{}, fmt.Errorf("executor: executor is required")
-	}
-	return BuildClientTurnRecordInputFromShape(p.executor.now(), p.traceID, br, shape, maxFactBytes)
-}
-
-// CaptureFrontendIngressCheckpoint captures an immutable FE-ingress checkpoint
-// from bounded wire facts and post-BeginTurn session/a-leg correlation,
-// sharing exact canonical checkpoint helpers without cloning or retaining a aipapi.Call
-// (Requirements 15.1–15.3, 16.1–16.6, 19).
-func (p *PreparedSecureSession) CaptureFrontendIngressCheckpoint(
-	ctx context.Context,
-	requestID string,
-	br app.BeginResult,
-	aLeg b2bua.ALegRecord,
-	maxOutputTokens *int,
-) (context.Context, *checkpoint.RequestHolder, error) {
-	if p == nil || p.executor == nil {
-		return ctx, nil, fmt.Errorf("executor: executor is required")
-	}
-	execCtx := p.outCtx
-	if ctx != nil {
-		execCtx = ctx
-	}
-	sessionID := strings.TrimSpace(string(br.Record.SessionID))
-	if sessionID == "" {
-		sessionID = p.sessionInput.CorrelationID()
-	}
-	aLegID := strings.TrimSpace(aLeg.ALegID)
-	if aLegID == "" {
-		aLegID = strings.TrimSpace(br.Record.ALegID)
-	}
-	if aLegID == "" {
-		aLegID = strings.TrimSpace(p.sessionInput.ALegID)
-	}
-	return captureWireFrontendIngress(execCtx, WireFrontendIngressArgs{
-		RequestID:       requestID,
-		TraceID:         p.traceID,
-		Scope:           p.scope,
-		ALegID:          aLegID,
-		SessionID:       sessionID,
-		MaxOutputTokens: maxOutputTokens,
-		Now:             p.executor.now(),
-	})
-}
-
 // PersistFrontendIngressFact appends the customer FE-ingress journal fact
 // when a MeteringRecorder is configured and binds its FactID (Requirements 15.1–15.3, 19).
 func (p *PreparedSecureSession) PersistFrontendIngressFact(ctx context.Context, holder *checkpoint.RequestHolder) (string, error) {
@@ -314,15 +206,6 @@ func (p *PreparedSecureSession) PersistFrontendIngressFact(ctx context.Context, 
 		execCtx = ctx
 	}
 	return p.executor.persistFrontendIngressFact(execCtx, holder)
-}
-
-// EnrichWireFrontendIngressQuantities merges exact measured wire token counting results
-// into the stored FrontendIngress snapshot for this prepared session (Requirements 15.4, 15.5).
-func (p *PreparedSecureSession) EnrichWireFrontendIngressQuantities(holder *checkpoint.RequestHolder, count largebody.WireCountResult) {
-	if p == nil || p.executor == nil {
-		return
-	}
-	p.executor.enrichWireFrontendIngressQuantities(holder, count)
 }
 
 // PrepareSecureSession prepares fact-based inputs for secure-session execution.
@@ -419,23 +302,7 @@ func (e *Executor) PrepareSecureSession(ctx context.Context, in SecureSessionPre
 		}
 	}
 
-	beginIn := app.BeginInput{
-		Now:     e.now(),
-		TraceID: traceID,
-		Session: app.SessionWire{
-			ClientSessionID: in.Session.ClientSessionID,
-			ContinuityKey:   in.ContinuityKey,
-			ALegID:          in.Session.ALegID,
-			SessionID:       in.Session.AuthoritativeSessionID,
-			ResumeToken:     in.Session.ResumeToken.Reveal(),
-		},
-		Principal:              principalRefFromScope(principal, reqScope),
-		Workspace:              domain.WorkspaceRef{ID: strings.TrimSpace(wsView.ID)},
-		GlobalPolicy:           app.DefaultGlobalPolicy(),
-		ClientHints:            domain.ClientHints{ClientSessionID: strings.TrimSpace(in.Session.ClientSessionID)},
-		FirstMessageDigest:     "",
-		WorkspaceMatchRequired: e != nil && e.SecureSessionRequireWorkspaceID,
-	}
+	beginIn := e.secureSessionBeginInput(in, principal, reqScope, wsView, e.now())
 
 	var nativeSessionGroup string
 	if reqScope.Origin == scope.OriginClient && reqScope.AuthMethod.String() != "local_noop" {
@@ -448,7 +315,6 @@ func (e *Executor) PrepareSecureSession(ctx context.Context, in SecureSessionPre
 		executor:           e,
 		outCtx:             outCtx,
 		traceID:            traceID,
-		sessionInput:       in.Session,
 		principal:          principal,
 		hasPrincipal:       hasPrincipal,
 		scope:              reqScope,
@@ -478,13 +344,13 @@ func (e *Executor) prepareSubmitAndALegSecure(
 	frontendSelector := strings.TrimSpace(call.Route.Selector)
 	traceID := strings.TrimSpace(work.ID)
 	if traceID == "" {
-		traceID = diag.StableCallID(&work)
+		traceID = diag.RequestCallID(work.ID)
 	}
 	work.ID, call.ID = traceID, traceID
 
 	prep, err := e.PrepareSecureSession(ctx, SecureSessionPrepInput{
 		TraceID:       traceID,
-		Session:       largebody.SessionInputFromRef(work.Session),
+		Session:       work.Session,
 		ContinuityKey: work.Session.ContinuityKey,
 	})
 	if err != nil {
@@ -506,8 +372,13 @@ func (e *Executor) prepareSubmitAndALegSecure(
 
 	aLeg, routeAuth, err := prep.ResolveALeg(outCtx, br.Record.ALegID)
 	if err != nil {
+		if errors.Is(err, leglifecycle.ErrSessionBlocked) {
+			e.finishBlockedSessionTurn(outCtx, prep.SecureTurn(br))
+		}
 		return nil, nil, outCtx, err
 	}
+
+	prefixReuseObserve(outCtx, e, prep, br, aLeg, routeAuth)
 
 	work.Session.ContinuityKey = strings.TrimSpace(aLeg.ContinuityKey)
 	work.Session.ALegID = aLeg.ALegID
@@ -526,7 +397,7 @@ func (e *Executor) prepareSubmitAndALegSecure(
 	// request stages and route-plan construction. Runs once per logical request
 	// (prepare runs once; retries reuse prep), before the primary B-leg opens.
 	// Fail-open: preserver errors never propagate; auxiliary turns skipped
-	// inside the observer; wire fast-path has no aipapi.Call so stays canonical-only.
+	// inside the observer.
 	// execctx views attach later, so carry the minimal trusted session view
 	// (authoritative IDs plus session-open label upserts) on the observer ctx;
 	// pre-open policy then sees the same session overrides as post-open.
@@ -538,15 +409,16 @@ func (e *Executor) prepareSubmitAndALegSecure(
 	// until successful open by not consuming watermark during preparation; the
 	// plugin's BeforeRequest is changed to stage without advancing the watermark.
 	// P2: Metering must use the unaugmented customer view, not the injected one.
-	e.observeCompactionBeforeRequest(
-		session.WithSessionView(outCtx, session.SessionView{
-			AuthoritativeSessionID: work.Session.AuthoritativeSessionID,
-			ALegID:                 aLeg.ALegID,
-			TurnID:                 string(br.TurnID),
-			Labels:                 prep.PreSession().Labels,
-		}),
-		traceID, aLeg.ALegID, &work,
-	)
+	// One label projection feeds both the per-turn compaction gate below and the
+	// session view the preservation callbacks later observe, so gate and
+	// callbacks cannot resolve different policy.
+	policyLabels := policyLabelsFromMetadata(br.EffectivePolicy)
+	compaction := e.prepareCompactionTurn(outCtx, session.SessionView{
+		AuthoritativeSessionID: work.Session.AuthoritativeSessionID,
+		ALegID:                 aLeg.ALegID,
+		TurnID:                 string(br.TurnID),
+		Labels:                 prep.PreSession().Labels,
+	}, policyLabels, traceID, aLeg.ALegID, &work)
 
 	preSession := prep.BindSession(br, aLeg)
 	secureTurn := prep.SecureTurn(br)
@@ -556,6 +428,15 @@ func (e *Executor) prepareSubmitAndALegSecure(
 	if err != nil {
 		return nil, nil, outCtx, fmt.Errorf("executor: create identity bound turn: %w", err)
 	}
+	ibt.compaction = compaction
+	logicalRoute, routeProvenance := ibt.routeAuth.policyBinding()
+	ibt.policyTurn = policydecision.NewTurn(policydecision.TurnFacts{
+		Scope: ibt.scope, LogicalRoute: logicalRoute, RouteProvenance: routeProvenance,
+		SessionKnown: true, SessionID: string(br.Record.SessionID),
+		SessionTenant: br.Record.Owner.Tenant, SessionIssuer: br.Record.Owner.Issuer,
+		SessionPrincipal: br.Record.Owner.ID, SessionWorkspace: br.Record.Workspace.ID,
+	})
+	outCtx = policydecision.WithTurn(outCtx, ibt.policyTurn)
 	var baseEvidence *extensions.DecisionEvidence
 	workingCall = &work
 	if snap != nil {
@@ -594,16 +475,12 @@ func (e *Executor) prepareSubmitAndALegSecure(
 	// nothing: a missing plane is a no-op and a classifier/store/remote failure
 	// never rejects the request.
 	e.runSessionClassificationStage(outCtx, workingCall, ibt)
-	var meteringHolder *checkpoint.RequestHolder
-	// P2: use unaugmented customer view for FE-ingress checkpoint; the
-	// current workingCall may already contain the proxy-appended continuity
-	// block, which must not be counted as customer input.
-	outCtx, meteringHolder, err = captureFrontendIngressBeforeSubmit(outCtx, unaugmentedForIngress, ibt.scope, e.now())
+	// Meter only the unaugmented customer view, not proxy-appended continuity.
+	outCtx, _, err = captureFrontendIngressBeforeSubmit(outCtx, unaugmentedForIngress, ibt.scope, e.now())
 	if err != nil {
 		return nil, nil, outCtx, err
 	}
-	_ = meteringHolder
-	outCtx, err = e.admitRequestAuthorityOnce(outCtx, workingCall.ID, ibt.aLeg.ALegID, ibt.traceID, ibt.scope)
+	outCtx, err = e.admitRequestAuthority(outCtx, workingCall.ID, ibt.aLeg.ALegID, ibt.traceID, ibt.scope, &unaugmentedForIngress)
 	if err != nil {
 		return nil, nil, outCtx, err
 	}
@@ -643,7 +520,7 @@ func (e *Executor) prepareSubmitAndALegSecure(
 			ctpSess := workingCall.Session
 			ctpSess.ResumeToken = ""
 			ctpCall.Session = ctpSess
-			if rawPayload, jerr := json.Marshal(&ctpCall); jerr == nil {
+			if rawPayload, jerr := aipapi.MarshalCallJSON(&ctpCall); jerr == nil {
 				meta := sdktraffic.CaptureMeta{
 					TraceID:     ibt.traceID,
 					ALegID:      strings.TrimSpace(ibt.aLeg.ALegID),
@@ -688,6 +565,7 @@ func (e *Executor) prepareSubmitAndALegSecure(
 		ibt.conversationSummary = newConversationProjectionSummary(snapView, projEv)
 		ibt.convSnapshotSet = true
 		ibt.conversationFilteredBaseline = &filtered
+		conversationprojection.ApplyDirectiveProjection(outCtx, backendClone, projected, projEv, false)
 		backendClone = projected
 		workingCall = &backendClone
 		ann := maps.Clone(submitMeta.Annotations)
@@ -760,19 +638,20 @@ func (e *Executor) prepareSubmitAndALegSecure(
 			return failAfterRequestAdmit(err)
 		}
 	}
-	// Ensure ingress is set even when snap == nil (no CTP branch).
-	if ibt.ingressCall == nil {
-		ingressClone := aipapi.CloneCall(unaugmentedForIngress)
-		ibt.ingressCall = &ingressClone
-		// Ensure backend workingCall is a distinct clone for isolation.
-		backendClone := aipapi.CloneCall(*workingCall)
-		workingCall = &backendClone
-	}
 	effective := aipapi.CloneCall(*workingCall)
+	// The early conversation projection needs an explicit empty Instructions
+	// container, while the returned working call and ingress snapshot use the
+	// canonical nil form. Normalize only the returned call so both contracts
+	// hold (see TestConversationViewSecureProjectionPair).
+	if len(effective.Instructions) == 0 {
+		effective.Instructions = nil
+	}
 	if ibt.routeAuth.active() {
 		effective.Route.Selector = ibt.routeAuth.State.Selector
 	}
+	workingCall = &effective
 	if snap != nil {
+		providers := snap.RouteHintProviders()
 		hintIn := routehint.Input{
 			TraceID:   ibt.traceID,
 			Call:      &effective,
@@ -783,7 +662,7 @@ func (e *Executor) prepareSubmitAndALegSecure(
 		prefs, err := extensions.RunRouteHintStage(
 			outCtx,
 			e.Log,
-			snap.RouteHintProviders(),
+			providers,
 			&effective,
 			hintIn,
 		)
@@ -791,15 +670,11 @@ func (e *Executor) prepareSubmitAndALegSecure(
 			return failAfterRequestAdmit(err)
 		}
 		outCtx = execctx.WithRouteCandidatePreferences(outCtx, prefs)
-	}
-	if snap != nil {
-		// A route-hint provider saw &effective and may still hold it; detach
-		// the working call from that retained pointer.
-		*workingCall = aipapi.CloneCall(effective)
-	} else {
-		// No extension saw effective, so its deep copy can become the working
-		// call without another full-history clone.
-		*workingCall = effective
+		if len(providers) != 0 {
+			// A provider may retain both the pointer and nested mutable values.
+			detached := aipapi.CloneCall(effective)
+			workingCall = &detached
+		}
 	}
 	// The pre-hook ingress view owns this client directive, not a request-wide transform.
 	restoreAutomaticCacheControlFromBaseline(unaugmentedForIngress, workingCall)
@@ -808,7 +683,6 @@ func (e *Executor) prepareSubmitAndALegSecure(
 		call.Session.ResumeToken = string(br.Response.ResumeToken)
 	}
 	outCtx = diag.EnsureCallDiag(outCtx, ibt.traceID, ibt.aLeg.ALegID)
-	policyLabels := policyLabelsFromMetadata(br.EffectivePolicy)
 	views := execctx.ViewsFromSecureSubmit(execctx.SecureSubmitViewsInput{
 		TraceID:                ibt.traceID,
 		ALeg:                   ibt.aLeg,

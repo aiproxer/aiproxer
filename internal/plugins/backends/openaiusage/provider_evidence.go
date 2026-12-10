@@ -1,7 +1,6 @@
 package openaiusage
 
 import (
-	"encoding/json"
 	"maps"
 	"math"
 	"strconv"
@@ -11,6 +10,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/usagecost"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	sdkmetering "github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // ProviderEvidenceDraft maps OpenAI-family usage into the host-only V2 seam.
@@ -205,7 +205,7 @@ func nativeObservedDecimal(spec nativeUsageSpec, lexeme string) (sdkmetering.Dec
 // nativeMeasureForKey builds one native measure for a present provider value.
 // The declared discrete integer grammar is enforced exactly as the evidence
 // contract does; an unusable lexeme yields an explicit unavailable measure.
-func nativeMeasureForKey(spec nativeUsageSpec, value json.RawMessage) sdkmetering.Measure {
+func nativeMeasureForKey(spec nativeUsageSpec, value jsoncodec.RawMessage) sdkmetering.Measure {
 	key := sdkmetering.ComponentKey{Direction: spec.direction, Component: spec.component, Unit: spec.unit, SchemaID: NativeUsageSchemaID}
 	lexeme := strings.TrimSpace(string(value))
 	decimal, ok := nativeObservedDecimal(spec, lexeme)
@@ -273,17 +273,17 @@ func mapCapacityHint(base, extra int) int {
 	return base + extra
 }
 
-func usageFields(raw string) (map[string]json.RawMessage, map[string]map[string]json.RawMessage) {
-	var root map[string]json.RawMessage
-	if strings.TrimSpace(raw) == "" || json.Unmarshal([]byte(raw), &root) != nil {
+func usageFields(raw string) (map[string]jsoncodec.RawMessage, map[string]map[string]jsoncodec.RawMessage) {
+	var root map[string]jsoncodec.RawMessage
+	if strings.TrimSpace(raw) == "" || jsoncodec.Unmarshal([]byte(raw), &root) != nil {
 		return nil, nil
 	}
-	fields := make(map[string]json.RawMessage, mapCapacityHint(len(root), 8))
-	details := make(map[string]map[string]json.RawMessage, 4)
+	fields := make(map[string]jsoncodec.RawMessage, mapCapacityHint(len(root), 8))
+	details := make(map[string]map[string]jsoncodec.RawMessage, 4)
 	maps.Copy(fields, root)
 	for _, nested := range []string{"prompt_tokens_details", "input_tokens_details", "completion_tokens_details", "output_tokens_details"} {
-		var child map[string]json.RawMessage
-		if value, ok := root[nested]; ok && json.Unmarshal(value, &child) == nil {
+		var child map[string]jsoncodec.RawMessage
+		if value, ok := root[nested]; ok && jsoncodec.Unmarshal(value, &child) == nil {
 			details[nested] = child
 			for key, value := range child {
 				if _, exists := fields[key]; !exists {
@@ -311,7 +311,7 @@ const (
 // compatible aliases read the merged top-level fields; nested provider-family
 // fields read only their own detail object so an absent detail member never
 // falls through to an unrelated top-level spelling.
-func nativeSpecPresence(fields map[string]json.RawMessage, details map[string]map[string]json.RawMessage, spec nativeUsageSpec) (json.RawMessage, string, nativeFieldPresence) {
+func nativeSpecPresence(fields map[string]jsoncodec.RawMessage, details map[string]map[string]jsoncodec.RawMessage, spec nativeUsageSpec) (jsoncodec.RawMessage, string, nativeFieldPresence) {
 	lookup := fields
 	if spec.nested != "" {
 		lookup = details[spec.nested]

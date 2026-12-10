@@ -165,6 +165,20 @@ func twoPassToolCallMessage() aipapi.Message {
 	}}}
 }
 
+func twoPassAnchorItem() aipapi.Item {
+	return aipapi.Item{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: twoPassAnchorText}}}
+}
+
+func twoPassToolCallItem() aipapi.Item {
+	return aipapi.Item{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{
+		CallID: twoPassToolCallID, Name: twoPassToolName, Arguments: twoPassRealArgumentDocument(),
+	}}
+}
+
+func twoPassTextItem(text string) aipapi.Item {
+	return aipapi.Item{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: text}}}
+}
+
 // twoPassCall builds the ingress call: one path-bearing historical tool call,
 // one never_backend-tagged local note, and one terminal forwardable user
 // message.
@@ -176,11 +190,11 @@ func twoPassCall() *aipapi.Call {
 			Parameters: []byte(`{"type":"object","properties":{"path":{"type":"string"},"limit":{"type":"integer"}}}`),
 		}},
 		ToolChoice: aipapi.ToolChoice{Mode: aipapi.ToolChoiceAuto},
-		Messages: []aipapi.Message{
-			twoPassAnchorMessage(),
-			twoPassToolCallMessage(),
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(twoPassLocalText)}},
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(twoPassTailText)}},
+		Items: []aipapi.Item{
+			twoPassAnchorItem(),
+			twoPassToolCallItem(),
+			twoPassTextItem(twoPassLocalText),
+			twoPassTextItem(twoPassTailText),
 		},
 	}
 }
@@ -294,20 +308,25 @@ func twoPassScanCall(call aipapi.Call) twoPassScan {
 	}
 	out.callBytes = len(raw)
 	out.realFormSize = len(bytes.ReplaceAll(raw, []byte(twoPassVirtualRoot), []byte(twoPassRealRoot+"/")))
-	for _, msg := range call.Messages {
-		for _, part := range msg.Parts {
-			if part.Kind != aipapi.PartJSON || part.ToolCallID == "" || len(part.Content) == 0 {
-				continue
+	for _, item := range aipapi.NormalizedItems(call) {
+		var docs []string
+		if item.ToolCall != nil && item.ToolCall.Arguments != "" {
+			docs = append(docs, item.ToolCall.Arguments)
+		}
+		for _, cp := range item.Content {
+			if cp.Kind == aipapi.ContentPartJSON && cp.Text != "" {
+				docs = append(docs, cp.Text)
 			}
+		}
+		for _, doc := range docs {
 			out.argLeaves++
-			doc := string(part.Content)
 			out.realHits += strings.Count(doc, twoPassRealRoot)
 			out.virtualHits += strings.Count(doc, twoPassVirtualRoot)
-			if !json.Valid(part.Content) {
+			if !json.Valid([]byte(doc)) {
 				out.validArgs = false
 				continue
 			}
-			if !twoPassShapePreserved(part.Content) {
+			if !twoPassShapePreserved([]byte(doc)) {
 				out.shapePreserved = false
 			}
 		}
@@ -337,19 +356,17 @@ func twoPassRewrite(call *aipapi.Call) int {
 		return 0
 	}
 	changed := 0
-	for mi := range call.Messages {
-		for pi := range call.Messages[mi].Parts {
-			part := &call.Messages[mi].Parts[pi]
-			if part.Kind != aipapi.PartJSON || part.ToolCallID == "" || len(part.Content) == 0 {
-				continue
-			}
-			rewritten, hits := twoPassRewriteArgumentDocument(part.Content)
-			if hits == 0 || !json.Valid(rewritten) {
-				continue
-			}
-			part.Content = rewritten
-			changed += hits
+	for ii := range call.Items {
+		item := &call.Items[ii]
+		if item.ToolCall == nil || item.ToolCall.Arguments == "" {
+			continue
 		}
+		rewritten, hits := twoPassRewriteArgumentDocument([]byte(item.ToolCall.Arguments))
+		if hits == 0 || !json.Valid(rewritten) {
+			continue
+		}
+		item.ToolCall.Arguments = string(rewritten)
+		changed += hits
 	}
 	return changed
 }

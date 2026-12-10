@@ -196,9 +196,9 @@ func certifiedNodeExecutable(ctx context.Context, executable string) (string, st
 	return resolved, digest, nil
 }
 
-func inspectIdentityExtension(ctx context.Context, connectorExecutable string, runtime RuntimeProfile) (IdentityExtension, error) {
+func inspectIdentityExtension(ctx context.Context, connectorExecutable string, profile RuntimeProfile) (IdentityExtension, error) {
 	var result IdentityExtension
-	if !filepath.IsAbs(connectorExecutable) || runtime.AdapterVersion != "0.89.1" || runtime.SDKVersion != "0.3.293" || runtime.CLIVersion != "2.1.293" || runtime.BundleSHA256 == "" {
+	if !filepath.IsAbs(connectorExecutable) || profile.AdapterVersion != "0.89.1" || profile.SDKVersion != "0.3.293" || profile.CLIVersion != "2.1.293" || profile.BundleSHA256 == "" {
 		return result, errors.New("claudeagentacp: pinned observed runtime and absolute connector path required")
 	}
 	dir := filepath.Join(filepath.Dir(connectorExecutable), "claudeagentacp-adapter-extension")
@@ -225,8 +225,8 @@ func inspectIdentityExtension(ctx context.Context, connectorExecutable string, r
 	}
 	result.SupervisorExecutable = connectorExecutable
 	result.Bootstrap = filepath.Join(dir, "bootstrap.mjs")
-	result.AdapterRoot = filepath.Dir(filepath.Dir(runtime.Executable))
+	result.AdapterRoot = filepath.Dir(filepath.Dir(profile.Executable))
 	result.ExtensionSHA256 = fmt.Sprintf("%x", h.Sum(nil))
-	result.BundleSHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte(runtime.BundleSHA256+"\x00"+result.ExtensionSHA256)))
+	result.BundleSHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte(profile.BundleSHA256+"\x00"+result.ExtensionSHA256)))
 	return result, nil
 }

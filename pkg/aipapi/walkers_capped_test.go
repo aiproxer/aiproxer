@@ -48,4 +48,20 @@ func TestNormalizedItemsCapped_PrefixMatchesFull(t *testing.T) {
 	if got := NormalizedItemsCapped(items, 0); len(got) != 3 {
 		t.Fatalf("item uncapped=%d want 3", len(got))
 	}
+	items.Instructions = legacy.Instructions
+	for _, max := range []int{1, 2, 4, 100, 0} {
+		got := NormalizedItemsCapped(items, max)
+		wantLen := 4
+		if max > 0 && max < wantLen {
+			wantLen = max
+		}
+		if len(got) != wantLen || got[0].Role != RoleSystem || got[0].Content[0].Text != "sys" {
+			t.Fatalf("complete capped prompt max=%d: %#v", max, got)
+		}
+		for i := 1; i < len(got); i++ {
+			if got[i].Kind != items.Items[i-1].Kind {
+				t.Fatalf("history order changed at %d: %#v", i, got)
+			}
+		}
+	}
 }

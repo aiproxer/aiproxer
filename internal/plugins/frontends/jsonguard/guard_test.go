@@ -1,13 +1,16 @@
 package jsonguard_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/aiproxer/aiproxer/internal/core/jsonshape"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/jsonguard"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -341,6 +344,54 @@ func FuzzPreflight(f *testing.F) {
 	})
 }
 
+func TestPreflight_PreservesBufferedErrorOrder(t *testing.T) {
+	t.Parallel()
+	limits := jsonguard.Limits{MaxTokens: 7, MaxDepth: 2, MaxArrayElems: 2, MaxObjectKeys: 1, MaxStringBytes: 3, MaxKeyBytes: 3, MaxNumberBytes: 2, RejectDuplicateNames: true}
+	for _, suffix := range []string{
+		`{"🍎":1}`, `{"abcd suffix":1}`, `{"x":1,"very long":2}`, `{"z":1,"\u007a":2}`, `{"z":"long\x"}`,
+		`[0,0,"longer"]`, `[0,0,?]`, `[0,0,[[]]]`, `[[0,0],123456789]`, `[[0,0],"123456789"]`, `[[[[0]]]]`,
+		`[] "different"`, `[] ?`, `[] 2x`, `[2222x]`, `[2222e+]`, `[0123]`, `truefalse`, `[[2`, `{"z":"bad`,
+		`"\uD800\uD800"`, `"🍎longer"`, `"longer still"`, `1 2`, `{`, `} `, `"xxx"`, `[]`, `{"a":1}`, `?` + "\xff", `"long"` + "\xff",
+	} {
+		for _, pad := range []int{0, 32<<10 - 2, 32<<10 - 1} {
+			body := []byte(strings.Repeat(" ", pad) + suffix)
+			want, wantErr := jsonshape.Preflight(body, limits)
+			got, gotErr := jsonguard.PreflightWithContext(context.Background(), body, limits)
+			var shapeErr *jsonshape.Error
+			var guardErr *jsonguard.Error
+			if got != want || jsonguard.Classify(gotErr) != jsonshape.Classify(wantErr) ||
+				(errors.As(wantErr, &shapeErr) && (!errors.As(gotErr, &guardErr) || guardErr.Limit != shapeErr.Limit || guardErr.Value != shapeErr.Value || guardErr.Msg != shapeErr.Msg)) {
+				t.Errorf("pad=%d input=%q: got %+v, %v; want %+v, %v", pad, suffix, got, gotErr, want, wantErr)
+			}
+		}
+	}
+}
+
+func TestPreflight_DoesNotAllocatePayloadBuffer(t *testing.T) {
+	const size = 2 << 20
+	large := strings.Repeat("a", size)
+	for _, tc := range []struct {
+		name, body string
+		kind       jsonguard.Kind
+	}{
+		{"value", `{"key":"` + large + `"}`, ""},
+		{"escaped value", `"` + strings.Repeat(`\n`, size) + `"`, ""},
+		{"UTF-8 value", `"` + strings.Repeat(`€`, size/3) + `"`, ""},
+		{"oversized key", `{"` + large + `":0}`, jsonguard.KindKeyTooLong},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := []byte(tc.body)
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			_, err := jsonguard.Preflight(body, jsonguard.Limits{MaxStringBytes: size})
+			runtime.ReadMemStats(&after)
+			if got := jsonguard.Classify(err); got != tc.kind || after.TotalAlloc-before.TotalAlloc >= size/2 {
+				t.Fatalf("class = %q, want %q; allocated %d bytes for %d payload bytes", got, tc.kind, after.TotalAlloc-before.TotalAlloc, size)
+			}
+		})
+	}
+}
+
 func BenchmarkPreflight(b *testing.B) {
 	benches := []struct {
 		name   string
@@ -355,11 +406,16 @@ func BenchmarkPreflight(b *testing.B) {
 	}
 
 	for _, bench := range benches {
-		b.Run(bench.name, func(b *testing.B) {
-			b.ReportAllocs()
-			for b.Loop() {
-				_, _ = jsonguard.Preflight(bench.data, bench.limits)
-			}
-		})
+		for _, algorithm := range []struct {
+			name string
+			scan func([]byte, jsonguard.Limits) (jsonguard.Result, error)
+		}{{"current", jsonguard.Preflight}, {"previous_core", jsonshape.Preflight}} {
+			b.Run(bench.name+"/"+algorithm.name, func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					_, _ = algorithm.scan(bench.data, bench.limits)
+				}
+			})
+		}
 	}
 }

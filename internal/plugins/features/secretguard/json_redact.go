@@ -3,13 +3,13 @@ package secretguard
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"slices"
 
 	sdk "github.com/aiproxer/aiproxer/pkg/aipsdk/secretguard"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 type unsupportedJSONTokenError struct {
@@ -47,11 +47,11 @@ func redactJSONPayload(ctx context.Context, m sdk.Matcher, raw []byte) ([]byte, 
 	if !changed {
 		return bytes.Clone(raw), findings, nil
 	}
-	out, err := json.Marshal(v)
+	out, err := jsoncodec.Marshal(v)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%s: remarshal json: %w", ID, err)
 	}
-	if !json.Valid(out) {
+	if !jsoncodec.Valid(out) {
 		return nil, nil, fmt.Errorf("%s: remarshaled json is invalid", ID)
 	}
 	return out, findings, nil
@@ -71,7 +71,7 @@ func scanJSONPayload(ctx context.Context, m sdk.Matcher, raw []byte) ([]sdk.Find
 }
 
 func decodeJSONPreserveNumbers(raw []byte) (any, error) {
-	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec := jsoncodec.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	var v any
 	if err := dec.Decode(&v); err != nil {
@@ -95,7 +95,7 @@ func walkRedactJSON(ctx context.Context, m sdk.Matcher, v *any, changed *bool) (
 			*v = redacted
 		}
 		return findings, nil
-	case json.Number:
+	case jsoncodec.Number:
 		findings, err := m.ScanString(ctx, cur.String())
 		if err != nil {
 			return nil, err
@@ -175,7 +175,7 @@ func walkScanJSON(ctx context.Context, m sdk.Matcher, v any) ([]sdk.Finding, err
 	switch cur := v.(type) {
 	case string:
 		return m.ScanString(ctx, cur)
-	case json.Number:
+	case jsoncodec.Number:
 		return m.ScanString(ctx, cur.String())
 	case bool:
 		if cur {

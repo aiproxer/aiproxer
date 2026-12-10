@@ -157,6 +157,43 @@ func TestComposeStandardHTTP_NativeRoutesReachContributedHandler(t *testing.T) {
 	}
 }
 
+func TestComposeStandardHTTP_NativeControlRouteRetainsClassification(t *testing.T) {
+	cfg := controlPlaneMountConfig(false)
+	ex := runtime.TestExecutor()
+	frontends := frontendInputForTest(cfg, ex, pluginreg.NewRegistry())
+	frontends.NativeRoutes = []httpcontract.NativeRoute{
+		{Method: http.MethodPost, Pattern: "/v1/batches/{id}/cancel", OwnerID: "native-test", Handler: httpcontract.ControlRoute(nativePrincipalHandler{})},
+		{Method: http.MethodGet, Pattern: "/v1/batches/{id}", OwnerID: "native-test", Handler: nativePrincipalHandler{}},
+	}
+	handler, err := ComposeStandardHTTP(t.Context(), cfg, slog.Default(), StandardHTTPInput{
+		Core: HTTPCoreInput{Executor: ex}, Frontends: frontends,
+		Security: HTTPSecurityInput{HTTPAuthProviders: []httpauth.Provider{nativePrincipalAuthProvider{}}},
+		HostAdmission: func(http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusServiceUnavailable)
+			})
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		method, path, body string
+		status             int
+	}{
+		{http.MethodPost, "/v1/batches/batch-1/cancel", "native-user-1", http.StatusOK},
+		{http.MethodGet, "/v1/batches/batch-1", "", http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.method+tc.path, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, nil))
+			if rec.Code != tc.status || rec.Body.String() != tc.body {
+				t.Fatalf("status=%d body=%q, want %d %q", rec.Code, rec.Body.String(), tc.status, tc.body)
+			}
+		})
+	}
+}
+
 type nativeBodyProbe struct{}
 
 func (nativeBodyProbe) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -320,12 +357,13 @@ func TestMountBundledFrontends_NativeConflictsWithEnabledFrontendMountBeforeMoun
 }
 
 func TestComposeStandardHTTP_NativeCannotTakeHostRoutes(t *testing.T) {
-	for _, tc := range []struct{ method, path string }{
-		{http.MethodGet, "/v1/models"},
-		{http.MethodGet, "/v1/{resource}"},
-		{http.MethodPost, "/aip/v1/a-legs/{id}/cancel"},
-		{http.MethodPost, "/ops/{resource}/child"},
-		{http.MethodPut, "/v1/aip/session/features/my-feature"},
+	for _, tc := range []struct{ method, path, owner string }{
+		{http.MethodGet, "/v1/models", "native"},
+		{http.MethodGet, "/v1/{resource}", "native"},
+		{http.MethodPost, "/aip/v1/a-legs/{id}/cancel", "native"},
+		{http.MethodPost, "/ops/{resource}/child", "native"},
+		{http.MethodPut, "/v1/aip/session/features/my-feature", "native"},
+		{http.MethodGet, "/ops/alive", httpcontract.NativeRouteOwnerOSS},
 	} {
 		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
 			cfg := controlPlaneMountConfig(false)
@@ -333,7 +371,7 @@ func TestComposeStandardHTTP_NativeCannotTakeHostRoutes(t *testing.T) {
 			ex := runtime.TestExecutor()
 			fe := frontendInputForTest(cfg, ex, pluginreg.NewRegistry())
 			fe.NativeRoutes = []httpcontract.NativeRoute{{
-				Method: tc.method, Pattern: tc.path, OwnerID: "native", Handler: nativePrincipalHandler{},
+				Method: tc.method, Pattern: tc.path, OwnerID: tc.owner, Handler: nativePrincipalHandler{},
 			}}
 			_, err := ComposeStandardHTTP(t.Context(), cfg, slog.Default(), StandardHTTPInput{
 				Core: HTTPCoreInput{Executor: ex}, Frontends: fe,
@@ -478,5 +516,204 @@ func TestComposeStandardHTTP_NativeStubsPreserveResponsesAndLegacy(t *testing.T)
 		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "ok") {
 			t.Fatalf("POST %s status=%d body=%q, want the frontend response", tc.path, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+// anthropicErrorEnvelope is the native Anthropic shape: no top-level code or
+// param, and the type sits inside the nested error object.
+type anthropicErrorEnvelope struct {
+	Type  string `json:"type"`
+	Error struct {
+		Type    string `json:"type"`
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+func TestComposeStandardHTTP_AnthropicBatchFallbacks(t *testing.T) {
+	const (
+		batchPath = "/v1/messages/batches"
+		itemPath  = batchPath + "/msgbatch_abc"
+	)
+	configs := []struct {
+		name      string
+		owner     string
+		pattern   string
+		ownedPath string
+	}{
+		{name: "no contributions"},
+		{name: "OpenAI Batch", owner: "native-batch-openai", pattern: "/v1/batches", ownedPath: "/v1/batches"},
+		{name: "OpenAI Background", owner: "native-batch-openai-background", pattern: "/v1/responses/{id}", ownedPath: "/v1/responses/resp_abc"},
+		{name: "partial Anthropic ownership", owner: "nativebatch-anthropic", pattern: batchPath + "/{id}", ownedPath: itemPath},
+	}
+	cases := []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodPost, batchPath, `{"requests":[]}`},
+		{http.MethodPost, batchPath, strings.Repeat("x", 1<<20)},
+		{http.MethodGet, batchPath, ""},
+		{http.MethodGet, itemPath, ""},
+		{http.MethodPost, itemPath + "/cancel", ""},
+		{http.MethodDelete, itemPath, ""},
+		{http.MethodGet, itemPath + "/results", ""},
+	}
+	for _, cfgCase := range configs {
+		t.Run(cfgCase.name, func(t *testing.T) {
+			cfg := controlPlaneMountConfig(false)
+			core := runtime.TestExecutor()
+			exec := &nativeStubExecutor{ExecutorView: core}
+			frontends := frontendInputForTest(cfg, core, pluginreg.NewRegistry())
+			frontends.Executor = exec
+			if cfgCase.pattern != "" {
+				frontends.NativeRoutes = []httpcontract.NativeRoute{{
+					Method: http.MethodGet, Pattern: cfgCase.pattern, OwnerID: cfgCase.owner,
+					Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+						w.WriteHeader(http.StatusNoContent)
+					}),
+				}}
+			}
+			in := StandardHTTPInput{Core: HTTPCoreInput{Executor: exec}, Frontends: frontends}
+			handler, err := ComposeStandardHTTP(t.Context(), cfg, slog.Default(), in)
+			if err != nil {
+				t.Fatalf("ComposeStandardHTTP: %v", err)
+			}
+			if cfgCase.ownedPath != "" {
+				rec := httptest.NewRecorder()
+				handler.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, cfgCase.ownedPath, nil))
+				if rec.Code != http.StatusNoContent {
+					t.Errorf("GET %s status = %d, want the native owner's 204", cfgCase.ownedPath, rec.Code)
+				}
+				rec = httptest.NewRecorder()
+				handler.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/files", nil))
+				if rec.Code != http.StatusNotFound || rec.Body.String() != "404 page not found\n" {
+					t.Errorf("GET /v1/files = %d %q, want the generic 404", rec.Code, rec.Body.String())
+				}
+			}
+			for _, tc := range cases {
+				if tc.method == http.MethodGet && tc.path == cfgCase.ownedPath {
+					continue
+				}
+				rec := httptest.NewRecorder()
+				req := httptest.NewRequestWithContext(t.Context(), tc.method, tc.path, strings.NewReader(tc.body))
+				req.Header.Set("anthropic-version", "2026-10-21")
+				handler.ServeHTTP(rec, req)
+				var env anthropicErrorEnvelope
+				if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+					t.Errorf("%s %s returned %d %q, want the Anthropic 404: %v", tc.method, tc.path, rec.Code, rec.Body.String(), err)
+					continue
+				}
+				if rec.Code != http.StatusNotFound || env.Type != "error" || env.Error.Type != "not_found_error" || env.Error.Message == "" {
+					t.Errorf("%s %s returned %d %+v, want the Anthropic 404 with a message", tc.method, tc.path, rec.Code, env)
+				}
+			}
+			if got := exec.calls.Load(); got != 0 {
+				t.Fatalf("executor calls = %d, want zero upstream calls", got)
+			}
+		})
+	}
+}
+
+func TestComposeStandardHTTP_AnthropicBatchFallbackYieldsToConfiguredHealth(t *testing.T) {
+	cfg := controlPlaneMountConfig(false)
+	cfg.Diagnostics.HealthPath = "/v1/messages/batches"
+	exec := runtime.TestExecutor()
+	frontends := frontendInputForTest(cfg, exec, pluginreg.NewRegistry())
+	frontends.NativeRoutes = []httpcontract.NativeRoute{{
+		Method: http.MethodGet, Pattern: "/v1/batches", OwnerID: "native-batch-openai", Handler: http.NotFoundHandler(),
+	}}
+	in := StandardHTTPInput{Core: HTTPCoreInput{Executor: exec}, Frontends: frontends}
+	handler, err := ComposeStandardHTTP(t.Context(), cfg, slog.Default(), in)
+	if err != nil {
+		t.Fatalf("ComposeStandardHTTP: %v", err)
+	}
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, cfg.Diagnostics.HealthPath, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("configured health status = %d, want 200; body = %s", rec.Code, rec.Body)
+	}
+}
+
+// nativeBatchClaim is the Enterprise Anthropic batch owner: all six patterns,
+// spelled with the one placeholder the stub table uses.
+func nativeBatchClaim() []httpcontract.NativeRoute {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	route := func(method, pattern string) httpcontract.NativeRoute {
+		return httpcontract.NativeRoute{Method: method, Pattern: pattern, OwnerID: "nativebatch-anthropic", Handler: handler}
+	}
+	return []httpcontract.NativeRoute{
+		route(http.MethodPost, "/v1/messages/batches"),
+		route(http.MethodGet, "/v1/messages/batches"),
+		route(http.MethodGet, httpcontract.NativeAnthropicBatchPath),
+		route(http.MethodPost, httpcontract.NativeAnthropicBatchPath+"/cancel"),
+		route(http.MethodDelete, httpcontract.NativeAnthropicBatchPath),
+		route(http.MethodGet, httpcontract.NativeAnthropicBatchPath+"/results"),
+	}
+}
+
+// TestMountBundledFrontends_AnthropicBatchClaimsCoexistWithMessages proves the
+// Enterprise owner may claim every batch pattern while the anthropic frontend
+// keeps POST /v1/messages, and that both surfaces serve afterwards.
+func TestMountBundledFrontends_AnthropicBatchClaimsCoexistWithMessages(t *testing.T) {
+	mux := http.NewServeMux()
+	fe := HTTPFrontendInput{
+		Executor:      runtime.TestExecutor(),
+		Registry:      testRegistryWithStdBundle(t),
+		Plugins:       []config.PluginConfig{{ID: "anthropic", Enabled: true}},
+		RoutePrefixes: []string{"/v1"},
+		NativeRoutes:  nativeBatchClaim(),
+	}
+	fe.FrontendRouteClaims = map[string]httpcontract.FrontendRouteClaims{
+		"anthropic": func(_ string, _ yaml.Node) ([]httpcontract.RouteClaim, error) {
+			return []httpcontract.RouteClaim{{OwnerID: "anthropic", Method: http.MethodPost, Path: "/v1/messages", Kind: "anthropic_messages"}}, nil
+		},
+	}
+	if err := MountBundledFrontends(MountBundledFrontendsInput{Mux: mux, Frontends: fe}); err != nil {
+		t.Fatalf("MountBundledFrontends with both owners: %v", err)
+	}
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodPost, "/v1/messages/batches"},
+		{http.MethodGet, "/v1/messages/batches"},
+		{http.MethodGet, "/v1/messages/batches/msgbatch_abc"},
+		{http.MethodPost, "/v1/messages/batches/msgbatch_abc/cancel"},
+		{http.MethodDelete, "/v1/messages/batches/msgbatch_abc"},
+		{http.MethodGet, "/v1/messages/batches/msgbatch_abc/results"},
+	} {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, nil))
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("%s %s status = %d, want the native owner's 204", tc.method, tc.path, rec.Code)
+		}
+	}
+	if _, pattern := mux.Handler(httptest.NewRequest(http.MethodPost, "/v1/messages", nil)); pattern == "" {
+		t.Fatal("POST /v1/messages lost its owner")
+	}
+}
+
+// TestMountBundledFrontends_AnthropicBatchClaimCollisionFailsBuild proves a
+// batch pattern that collides with an existing owner still fails before mux
+// mutation.
+func TestMountBundledFrontends_AnthropicBatchClaimCollisionFailsBuild(t *testing.T) {
+	mux := http.NewServeMux()
+	fe := HTTPFrontendInput{
+		Executor:      runtime.TestExecutor(),
+		Registry:      testRegistryWithStdBundle(t),
+		Plugins:       []config.PluginConfig{{ID: "anthropic", Enabled: true}},
+		RoutePrefixes: []string{"/v1"},
+		NativeRoutes:  nativeBatchClaim(),
+	}
+	fe.FrontendRouteClaims = map[string]httpcontract.FrontendRouteClaims{
+		"anthropic": func(_ string, _ yaml.Node) ([]httpcontract.RouteClaim, error) {
+			return []httpcontract.RouteClaim{{OwnerID: "anthropic", Method: http.MethodGet, Path: "/v1/messages/batches", Kind: "collision"}}, nil
+		},
+	}
+	err := MountBundledFrontends(MountBundledFrontendsInput{Mux: mux, Frontends: fe})
+	if !errors.Is(err, ErrRouteConflict) {
+		t.Fatalf("collision error = %v, want ErrRouteConflict", err)
+	}
+	if _, pattern := mux.Handler(httptest.NewRequest(http.MethodGet, "/v1/messages/batches", nil)); pattern != "" {
+		t.Fatalf("colliding route was mounted with pattern %q", pattern)
 	}
 }

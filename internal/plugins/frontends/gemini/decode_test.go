@@ -47,15 +47,14 @@ func TestDecodeGenerateContent_minimalUserText(t *testing.T) {
 	if d.Call.Options.TopP == nil || *d.Call.Options.TopP != 0.9 {
 		t.Fatalf("topP: %+v", d.Call.Options.TopP)
 	}
-	if len(d.Call.Messages) != 1 || d.Call.Messages[0].Role != aipapi.RoleUser {
-		t.Fatalf("messages: %+v", d.Call.Messages)
+	if len(d.Call.Messages) != 0 {
+		t.Fatalf("messages must be cleared at decode: %+v", d.Call.Messages)
 	}
-	if len(d.Call.Messages[0].Parts) != 1 || d.Call.Messages[0].Parts[0].Kind != aipapi.PartText {
-		t.Fatalf("parts: %+v", d.Call.Messages[0].Parts)
+	require.Len(t, d.Call.Items, 1)
+	if d.Call.Items[0].Kind != aipapi.ItemKindMessage || d.Call.Items[0].Role != aipapi.RoleUser {
+		t.Fatalf("item: %+v", d.Call.Items[0])
 	}
-	if d.Call.Messages[0].Parts[0].Text != "ping" {
-		t.Fatalf("text %q", d.Call.Messages[0].Parts[0].Text)
-	}
+	require.Equal(t, []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "ping"}}, d.Call.Items[0].Content)
 	if err := d.Call.Validate(); err != nil {
 		t.Fatal(err)
 	}
@@ -80,6 +79,9 @@ func TestDecodeGenerateContent_systemInstruction(t *testing.T) {
 	if d.Call.Instructions[0].Parts[0].Text != "Be brief." {
 		t.Fatal(d.Call.Instructions[0].Parts[0].Text)
 	}
+	require.Len(t, d.Call.Items, 1)
+	require.Equal(t, aipapi.RoleUser, d.Call.Items[0].Role)
+	require.Equal(t, []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}, d.Call.Items[0].Content)
 	if err := d.Call.Validate(); err != nil {
 		t.Fatal(err)
 	}
@@ -189,15 +191,14 @@ func TestDecodeGenerateContent_multimodalInline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	parts := d.Call.Messages[0].Parts
-	if len(parts) != 3 {
-		t.Fatalf("parts: %+v", parts)
+	require.Len(t, d.Call.Items, 1)
+	content := d.Call.Items[0].Content
+	require.Len(t, content, 3)
+	if content[1].Kind != aipapi.ContentPartImageRef || !strings.Contains(content[1].ImageRef, "base64,") {
+		t.Fatalf("image part: %+v", content[1])
 	}
-	if parts[1].Kind != aipapi.PartImageRef || !strings.Contains(parts[1].ImageRef, "base64,") {
-		t.Fatalf("image part: %+v", parts[1])
-	}
-	if parts[2].Kind != aipapi.PartFileRef || parts[2].FileMIME != "application/pdf" {
-		t.Fatalf("file part: %+v", parts[2])
+	if content[2].Kind != aipapi.ContentPartFileRef || content[2].FileMIME != "application/pdf" {
+		t.Fatalf("file part: %+v", content[2])
 	}
 	if err := d.Call.Validate(); err != nil {
 		t.Fatal(err)
@@ -214,8 +215,9 @@ func TestDecodeGenerateContent_modelRole(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.Call.Messages[0].Role != aipapi.RoleAssistant {
-		t.Fatalf("role %q", d.Call.Messages[0].Role)
+	require.Len(t, d.Call.Items, 1)
+	if d.Call.Items[0].Role != aipapi.RoleAssistant {
+		t.Fatalf("role %q", d.Call.Items[0].Role)
 	}
 }
 
@@ -399,9 +401,15 @@ func TestDecodeGenerateContent_functionCallPart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		p := d.Call.Messages[0].Parts[0]
-		if p.Kind != aipapi.PartJSON || p.ToolName != "my_tool" || string(p.Content) != `{"a":1}` {
-			t.Fatalf("unexpected part: %+v", p)
+		require.Len(t, d.Call.Items, 1)
+		require.Equal(t, aipapi.ItemKindToolCall, d.Call.Items[0].Kind)
+		require.NotNil(t, d.Call.Items[0].ToolCall)
+		p := d.Call.Items[0].ToolCall
+		if p.Name != "my_tool" || p.Arguments != `{"a":1}` {
+			t.Fatalf("unexpected tool call: %+v", p)
+		}
+		if p.CallID != "gemini-call-1" {
+			t.Fatalf("synthetic call id: %q", p.CallID)
 		}
 	})
 	t.Run("missing_name", func(t *testing.T) {
@@ -425,9 +433,11 @@ func TestDecodeGenerateContent_functionCallPart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		p := d.Call.Messages[0].Parts[0]
-		if string(p.Content) != `{}` {
-			t.Fatalf("unexpected args fallback: %s", p.Content)
+		require.Len(t, d.Call.Items, 1)
+		require.NotNil(t, d.Call.Items[0].ToolCall)
+		p := d.Call.Items[0].ToolCall
+		if p.Arguments != `{}` || p.CallID != "gemini-call-1" {
+			t.Fatalf("unexpected args fallback: %+v", p)
 		}
 	})
 }
@@ -468,27 +478,24 @@ func TestDecodeGenerateContent_functionResponse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	msgs := d.Call.Messages
-	if len(msgs) != 3 {
-		t.Fatalf("messages: %d", len(msgs))
-	}
-	require.Len(t, msgs[1].Parts, 1)
-	callID := msgs[1].Parts[0].ToolCallID
+	items := d.Call.Items
+	require.Len(t, items, 3)
+	require.NoError(t, d.Call.Validate())
+	require.Equal(t, aipapi.RoleUser, items[0].Role)
+	require.Equal(t, []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "call the tool"}}, items[0].Content)
+	require.Equal(t, aipapi.ItemKindToolCall, items[1].Kind)
+	require.NotNil(t, items[1].ToolCall)
+	callID := items[1].ToolCall.CallID
 	require.NotEmpty(t, callID)
-	lastMsg := msgs[2]
-	if lastMsg.Role != aipapi.RoleUser {
-		t.Fatalf("role: %q", lastMsg.Role)
-	}
-	if len(lastMsg.Parts) != 1 {
-		t.Fatalf("parts: %+v", lastMsg.Parts)
-	}
-	p := lastMsg.Parts[0]
-	if p.Kind != aipapi.PartToolResult {
-		t.Fatalf("kind: %q", p.Kind)
-	}
-	require.Equal(t, callID, p.ToolCallID)
-	if !strings.Contains(p.Text, "temperature") {
-		t.Fatalf("response text: %q", p.Text)
+	require.Equal(t, "get_weather", items[1].ToolCall.Name)
+	require.Equal(t, `{"city":"NY"}`, items[1].ToolCall.Arguments)
+	require.Equal(t, aipapi.ItemKindToolResult, items[2].Kind)
+	require.NotNil(t, items[2].ToolResult)
+	p := items[2].ToolResult
+	require.Equal(t, callID, p.CallID)
+	require.Equal(t, "get_weather", p.Name)
+	if !strings.Contains(p.Output, "temperature") {
+		t.Fatalf("response output: %q", p.Output)
 	}
 }
 
@@ -510,22 +517,49 @@ func TestDecodeGenerateContent_functionResponseID(t *testing.T) {
 	opts := gemini.DecodeOptions{RouteSelector: "stub:gemini-2.0-flash", Model: "gemini-2.0-flash"}
 	decoded, err := gemini.DecodeGenerateContentRequest([]byte(history), opts)
 	require.NoError(t, err)
-	require.Equal(t, []aipapi.Message{
-		{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-			aipapi.TextPart("before"),
-			{Kind: aipapi.PartJSON, ToolCallID: "call_1", ToolName: "lookup", Content: json.RawMessage(`{"q":"go"}`)},
-			aipapi.TextPart("after"),
-		}},
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{
-			{Kind: aipapi.PartToolResult, ToolCallID: "call_1", ToolName: "lookup", Text: `{"result":"ok"}`},
-			aipapi.TextPart("continue"),
-		}},
-	}, decoded.Call.Messages)
+	require.NoError(t, decoded.Call.Validate())
+	items := decoded.Call.Items
+	require.Len(t, items, 5)
+	require.Equal(t, aipapi.RoleAssistant, items[0].Role)
+	require.Equal(t, []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "before"}}, items[0].Content)
+	require.NotNil(t, items[1].ToolCall)
+	require.Equal(t, "call_1", items[1].ToolCall.CallID)
+	require.Equal(t, "lookup", items[1].ToolCall.Name)
+	require.Equal(t, `{"q":"go"}`, items[1].ToolCall.Arguments)
+	require.Equal(t, []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "after"}}, items[2].Content)
+	require.NotNil(t, items[3].ToolResult)
+	require.Equal(t, "call_1", items[3].ToolResult.CallID)
+	require.Equal(t, "lookup", items[3].ToolResult.Name)
+	require.Equal(t, `{"result":"ok"}`, items[3].ToolResult.Output)
+	require.Equal(t, aipapi.RoleUser, items[4].Role)
+	require.Equal(t, []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "continue"}}, items[4].Content)
 
 	wrongName := strings.Replace(history, `"functionResponse":{"id":"call_1","name":"lookup"`, `"functionResponse":{"id":"call_1","name":"different"`, 1)
 	_, err = gemini.DecodeGenerateContentRequest([]byte(wrongName), opts)
 	require.ErrorAs(t, err, new(*aipapi.RejectError))
 	require.ErrorContains(t, err, "function call and response names must match for the same ID")
+}
+
+func TestDecodeGenerateContent_standaloneResultSyntheticIDWhenNameTaken(t *testing.T) {
+	t.Parallel()
+	body := []byte(`{"contents":[` +
+		`{"role":"model","parts":[{"functionCall":{"id":"lookup","name":"other","args":{}}}]},` +
+		`{"role":"user","parts":[{"functionResponse":{"name":"lookup","response":{"result":"ok"}}}]}]}`)
+	d, err := gemini.DecodeGenerateContentRequest(body, gemini.DecodeOptions{RouteSelector: "stub:x", Model: "m"})
+	require.NoError(t, err)
+	var prefix string
+	require.NoError(t, json.Unmarshal(d.Call.Extensions["aip.internal.gemini.synthetic_tool_id_prefix.v1"], &prefix))
+	require.Equal(t, "gemini-call-", prefix)
+	require.Equal(t, `"m"`, string(d.Call.Extensions["gemini.model"]))
+	require.Len(t, d.Call.Items, 2)
+	require.NotNil(t, d.Call.Items[1].ToolResult)
+	require.Equal(t, "gemini-call-1", d.Call.Items[1].ToolResult.CallID)
+	require.Equal(t, "lookup", d.Call.Items[1].ToolResult.Name)
+	// Orphan correlation is marked unavailable at projection (#2797
+	// semantics) instead of failing trajectory validation.
+	require.NoError(t, d.Call.Validate())
+	require.NotNil(t, d.Call.Items[1].MessageEnvelope)
+	require.True(t, d.Call.Items[1].MessageEnvelope.ToolCorrelationUnavailable)
 }
 
 func TestDecodeGenerateContent_syntheticToolNamespaceAvoidsLaterExplicitIDs(t *testing.T) {
@@ -542,20 +576,25 @@ func TestDecodeGenerateContent_syntheticToolNamespaceAvoidsLaterExplicitIDs(t *t
 	require.NoError(t, err)
 	extended, err := gemini.DecodeGenerateContentRequest([]byte(`{"contents":[`+contents+`,`+later+`]}`), opts)
 	require.NoError(t, err)
+	require.NoError(t, base.Call.Validate())
+	require.NoError(t, extended.Call.Validate())
 	const marker = "aip.internal.gemini.synthetic_tool_id_prefix.v1"
 	var basePrefix, extendedPrefix string
 	require.NoError(t, json.Unmarshal(base.Call.Extensions[marker], &basePrefix))
 	require.NoError(t, json.Unmarshal(extended.Call.Extensions[marker], &extendedPrefix))
 	require.NotEqual(t, basePrefix, extendedPrefix)
-	baseOrdinal, ok := strings.CutPrefix(base.Call.Messages[0].Parts[0].ToolCallID, basePrefix)
+	require.NotNil(t, base.Call.Items[0].ToolCall)
+	baseOrdinal, ok := strings.CutPrefix(base.Call.Items[0].ToolCall.CallID, basePrefix)
 	require.True(t, ok)
-	extendedID := extended.Call.Messages[0].Parts[0].ToolCallID
+	require.NotNil(t, extended.Call.Items[0].ToolCall)
+	extendedID := extended.Call.Items[0].ToolCall.CallID
 	extendedOrdinal, ok := strings.CutPrefix(extendedID, extendedPrefix)
 	require.True(t, ok)
 	require.Equal(t, baseOrdinal, extendedOrdinal)
-	require.Equal(t, extendedID, extended.Call.Messages[1].Parts[0].ToolCallID)
+	require.Equal(t, extendedID, extended.Call.Items[1].ToolResult.CallID)
 	for i, exact := range []string{"gemini-call-1", "gemini-call-1-1", "gemini-call-2-1"} {
-		require.Equal(t, exact, extended.Call.Messages[2].Parts[i].ToolCallID)
+		require.NotNil(t, extended.Call.Items[2+i].ToolCall)
+		require.Equal(t, exact, extended.Call.Items[2+i].ToolCall.CallID)
 		require.False(t, strings.HasPrefix(exact, extendedPrefix))
 	}
 }
@@ -591,13 +630,16 @@ func TestDecodeGenerateContent_functionResponse_snakeCase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := d.Call.Messages[1].Parts[0]
-	if p.Kind != aipapi.PartToolResult {
-		t.Fatalf("kind: %q", p.Kind)
-	}
-	if p.ToolCallID != "lookup" {
-		t.Fatalf("tool_call_id: %q", p.ToolCallID)
-	}
+	require.Len(t, d.Call.Items, 2)
+	require.Equal(t, aipapi.ItemKindToolResult, d.Call.Items[1].Kind)
+	require.NotNil(t, d.Call.Items[1].ToolResult)
+	tr := d.Call.Items[1].ToolResult
+	require.Equal(t, "lookup", tr.CallID)
+	require.Equal(t, "lookup", tr.Name)
+	require.Equal(t, `{"result":"ok"}`, tr.Output)
+	require.NoError(t, d.Call.Validate())
+	require.NotNil(t, d.Call.Items[1].MessageEnvelope)
+	require.True(t, d.Call.Items[1].MessageEnvelope.ToolCorrelationUnavailable)
 }
 
 func TestDecodeGenerateContent_functionCall_snakeCase(t *testing.T) {
@@ -614,19 +656,17 @@ func TestDecodeGenerateContent_functionCall_snakeCase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	parts := d.Call.Messages[0].Parts
-	if len(parts) != 1 {
-		t.Fatalf("parts: %+v", parts)
+	require.Len(t, d.Call.Items, 1)
+	require.NotNil(t, d.Call.Items[0].ToolCall)
+	p := d.Call.Items[0].ToolCall
+	if p.Name != "search" {
+		t.Fatalf("tool name: %q", p.Name)
 	}
-	p := parts[0]
-	if p.Kind != aipapi.PartJSON {
-		t.Fatalf("kind: %q", p.Kind)
+	if p.CallID != "gemini-call-1" {
+		t.Fatalf("synthetic call id: %q", p.CallID)
 	}
-	if p.ToolName != "search" {
-		t.Fatalf("tool name: %q", p.ToolName)
-	}
-	if !strings.Contains(string(p.Content), `"q"`) {
-		t.Fatalf("content: %s", string(p.Content))
+	if !strings.Contains(p.Arguments, `"q"`) {
+		t.Fatalf("arguments: %s", p.Arguments)
 	}
 	if err := d.Call.Validate(); err != nil {
 		t.Fatal(err)

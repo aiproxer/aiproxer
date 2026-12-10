@@ -1,7 +1,6 @@
 package adapter
 
 import (
-	"encoding/json"
 	"fmt"
 
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
@@ -9,6 +8,7 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/prerequest"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 func capsToAipapi(c backendplugin.CapabilitySummary) aipapi.BackendCaps {
@@ -169,20 +169,20 @@ func truncate(s string, n int) string {
 func applyReasoningExactFieldsToAipapi(ev *backendplugin.CanonicalEvent, out *aipapi.ReasoningPart) {
 	switch ev.ReasoningSummary.State() {
 	case backendplugin.RawJSONValue:
-		out.Summary = append(json.RawMessage(nil), ev.ReasoningSummary.Bytes()...)
+		out.Summary = append(jsoncodec.RawMessage(nil), ev.ReasoningSummary.Bytes()...)
 		out.SummaryPresent = true
 	}
 	switch ev.ReasoningContent.State() {
 	case backendplugin.RawJSONValue:
-		out.Content = append(json.RawMessage(nil), ev.ReasoningContent.Bytes()...)
+		out.Content = append(jsoncodec.RawMessage(nil), ev.ReasoningContent.Bytes()...)
 		out.ContentPresent = true
 	}
 	switch ev.ReasoningEncryptedContent.State() {
 	case backendplugin.RawJSONNull:
-		out.EncryptedContent = json.RawMessage("null")
+		out.EncryptedContent = jsoncodec.RawMessage("null")
 		out.EncryptedContentPresent = true
 	case backendplugin.RawJSONValue:
-		out.EncryptedContent = append(json.RawMessage(nil), ev.ReasoningEncryptedContent.Bytes()...)
+		out.EncryptedContent = append(jsoncodec.RawMessage(nil), ev.ReasoningEncryptedContent.Bytes()...)
 		out.EncryptedContentPresent = true
 	}
 }

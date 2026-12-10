@@ -3,6 +3,7 @@ package streamusage
 import (
 	"testing"
 
+	"github.com/aiproxer/aiproxer/internal/core/tokenaccounting/app"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
@@ -18,7 +19,7 @@ func TestTotalTokens_doesNotDoubleCountCacheAndReasoning(t *testing.T) {
 		CacheWriteTokens: 10,
 		ReasoningTokens:  15,
 	}
-	got := totalTokens(usage, 0, 0)
+	got := totalTokens(usage, app.CountResult{}, app.CountResult{})
 	if got != 150 {
 		t.Fatalf("totalTokens=%d want 150 (input+output; subcomponents not re-added)", got)
 	}

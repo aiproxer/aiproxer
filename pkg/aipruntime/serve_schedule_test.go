@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,6 +15,10 @@ import (
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/config"
+	coregeoip "github.com/aiproxer/aiproxer/internal/core/geoip"
+	"github.com/aiproxer/aiproxer/internal/infra/runtimebundle"
+	"github.com/aiproxer/aiproxer/internal/stdhttp"
+	bpkit "github.com/aiproxer/aiproxer/internal/testkit/backendplugin"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
 	sdkreload "github.com/aiproxer/aiproxer/pkg/aipsdk/configreload"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/controlplane"
@@ -29,10 +34,13 @@ import (
 // also satisfies the stdhttp.GenerationServeHost seam, so Serve runs the real
 // retained stdhttp worker and http.Server.
 type serveScheduleHost struct {
-	handler  http.Handler
-	begins   atomic.Int32
-	closes   atomic.Int32
-	closeErr error
+	handler     http.Handler
+	begins      atomic.Int32
+	closes      atomic.Int32
+	closeErr    error
+	critical    chan struct{}
+	criticalErr error
+	begun       chan struct{}
 }
 
 func (h *serveScheduleHost) ExecutorView() aipsdk.ExecutorView { return nil }
@@ -52,7 +60,139 @@ func (h *serveScheduleHost) Close(context.Context) error {
 	return h.closeErr
 }
 func (h *serveScheduleHost) HTTPHandler() http.Handler { return h.handler }
-func (h *serveScheduleHost) BeginShutdown()            { h.begins.Add(1) }
+func (h *serveScheduleHost) BeginShutdown() {
+	if h.begins.Add(1) == 1 && h.begun != nil {
+		close(h.begun)
+	}
+}
+func (h *serveScheduleHost) CriticalFailure() <-chan struct{} { return h.critical }
+func (h *serveScheduleHost) CriticalFailureError() error {
+	select {
+	case <-h.critical:
+		return h.criticalErr
+	default:
+		return nil
+	}
+}
+
+func TestServe_CriticalFailureDrainsHeldHandlerWithoutCallerCancellation(t *testing.T) {
+	t.Parallel()
+	for _, retained := range []bool{false, true} {
+		t.Run(map[bool]string{false: "live", true: "retained"}[retained], func(t *testing.T) {
+			handler := newBlockingScheduleHandler()
+			cause := errors.New("safe policy automation critical failure")
+			host := &serveScheduleHost{handler: handler, critical: make(chan struct{}), criticalErr: cause, begun: make(chan struct{})}
+			cfg := serveScheduleConfig(t, "3s")
+			rt := newServeScheduleRuntime(t, host, cfg)
+			t.Cleanup(func() { _ = rt.Close(context.Background()) })
+			if retained {
+				close(host.critical)
+			}
+			ctx := context.Background()
+			done := make(chan error, 1)
+			go func() { done <- rt.Serve(ctx) }()
+			if !retained {
+				client := newScheduleClient(t)
+				awaitScheduleServeReady(t, client, cfg.Server.Address)
+				request := make(chan int, 1)
+				go func() {
+					resp, err := client.Get("http://" + cfg.Server.Address + "/held")
+					if err != nil {
+						request <- 0
+						return
+					}
+					_, _ = io.Copy(io.Discard, resp.Body)
+					_ = resp.Body.Close()
+					request <- resp.StatusCode
+				}()
+				<-handler.entered
+				close(host.critical)
+				select {
+				case <-host.begun:
+				case <-time.After(5 * time.Second):
+					t.Fatal("critical failure did not wake Runtime.serve")
+				}
+				if host.closes.Load() != 0 {
+					t.Fatal("host teardown underneath accepted handler")
+				}
+				close(handler.release)
+				if status := <-request; status != 200 {
+					t.Fatalf("accepted handler did not finish: %d", status)
+				}
+			}
+			if err := awaitScheduleError(t, done); !errors.Is(err, cause) {
+				t.Fatalf("Serve lost critical cause: %v", err)
+			}
+			if ctx.Err() != nil || host.closes.Load() != 1 {
+				t.Fatal("critical shutdown required caller cancellation or failed to close")
+			}
+			if err := rt.Serve(ctx); !errors.Is(err, ErrRuntimeServed) {
+				t.Fatalf("single-serve contract changed: %v", err)
+			}
+			if err := rt.Close(ctx); !errors.Is(err, cause) {
+				t.Fatalf("Close lost retained critical result: %v", err)
+			}
+		})
+	}
+}
+
+func TestServe_ResolvedFailureRequiresFreshStockRuntimeAndExplicitPolicy(t *testing.T) {
+	t.Parallel()
+	cause := errors.New("safe critical failure")
+	failedHost := &serveScheduleHost{handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), critical: make(chan struct{}), criticalErr: cause}
+	old := newServeScheduleRuntime(t, failedHost, serveScheduleConfig(t, "2s"))
+	close(failedHost.critical)
+	if err := old.Serve(context.Background()); !errors.Is(err, cause) {
+		t.Fatalf("old failure: %v", err)
+	}
+	if err := old.Serve(context.Background()); !errors.Is(err, ErrRuntimeServed) {
+		t.Fatalf("failed Runtime was resurrected: %v", err)
+	}
+
+	// The fault has been resolved. Build a new stock Runtime; no old policy is inherited.
+	fresh, err := Build(context.Background(), Options{ConfigPath: bpkit.WriteDogfoodLocalStubConfig(t), LogWriter: io.Discard})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = fresh.Close(context.Background()) })
+	host, ok := fresh.serveHost.(*runtimebundle.Host)
+	if !ok {
+		t.Fatal("fresh Build did not bind the stock Host")
+	}
+	if host.IPBlocks().Denied(netip.MustParseAddr("127.0.0.1")) {
+		t.Fatal("fresh Runtime inherited old automatic policy")
+	}
+	fresh.serveCfg.Server.Address = serveScheduleConfig(t, "2s").Server.Address
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- fresh.Serve(ctx) }()
+	client := newScheduleClient(t)
+	awaitScheduleServeReady(t, client, fresh.serveCfg.Server.Address)
+	if resp := scheduleGet(t, client, fresh.serveCfg.Server.Address); resp.StatusCode == 503 || resp.StatusCode == 403 {
+		t.Fatalf("fresh healthy serving refused: %d", resp.StatusCode)
+	}
+	deadline := time.Now().Add(time.Hour)
+	prepared, err := coregeoip.PrepareAutomaticIPBlocks([]coregeoip.IPBlock{{Prefix: netip.MustParsePrefix("127.0.0.1/32"), ExpiresAt: &deadline}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	host.IPBlocks().InstallAutomatic(prepared)
+	if resp := scheduleGet(t, client, fresh.serveCfg.Server.Address); resp.StatusCode != 403 {
+		t.Fatalf("fresh explicit automatic policy not enforced: %d", resp.StatusCode)
+	}
+	host.IPBlocks().InstallAutomatic(coregeoip.PreparedIPBlocks{})
+	if resp := scheduleGet(t, client, fresh.serveCfg.Server.Address); resp.StatusCode == 403 || resp.StatusCode == 503 {
+		t.Fatalf("deliberate healthy reconfiguration not effective: %d", resp.StatusCode)
+	}
+	cancel()
+	if err := awaitScheduleError(t, done); err != nil {
+		t.Fatal(err)
+	}
+	if failedHost.closes.Load() != 1 {
+		t.Fatal("fresh build changed old terminal ownership")
+	}
+}
 
 func newServeScheduleRuntime(t *testing.T, host *serveScheduleHost, cfg *config.Config) *Runtime {
 	t.Helper()
@@ -428,5 +568,48 @@ func TestServe_ListenerFailureClosesHostOnce(t *testing.T) {
 	}
 	if got := host.closes.Load(); got != 1 {
 		t.Fatalf("Host.Close calls=%d want 1 after Close reports the recorded result", got)
+	}
+}
+
+type retryManagementShutdown struct {
+	calls int
+	err   error
+}
+
+func (m *retryManagementShutdown) Shutdown(context.Context) error {
+	m.calls++
+	return m.err
+}
+
+func TestClose_RetriesIncompleteManagementShutdown(t *testing.T) {
+	host := &serveScheduleHost{handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })}
+	cfg := serveScheduleConfig(t, "2s")
+	rt := newServeScheduleRuntime(t, host, cfg)
+	management := &retryManagementShutdown{err: context.DeadlineExceeded}
+	worker, err := stdhttp.StartGenerationHostWorker(t.Context(), stdhttp.GenerationHostInput{
+		Config: cfg, Log: rt.serveLog, Host: host, Management: management,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { management.err = nil; _ = worker.Shutdown(context.Background()) })
+	// Model completed Serve with a failed management drain and successful host close.
+	rt.everServed = true
+	rt.worker = worker
+	rt.serveErr = worker.Shutdown(t.Context())
+	if !errors.Is(rt.serveErr, context.DeadlineExceeded) || host.closes.Load() != 1 || management.calls != 1 {
+		t.Fatalf("initial shutdown: err=%v host=%d management=%d", rt.serveErr, host.closes.Load(), management.calls)
+	}
+	if err := rt.Close(t.Context()); !errors.Is(err, context.DeadlineExceeded) || management.calls != 2 {
+		t.Errorf("failed retry: err=%v management=%d, want deadline and two attempts", err, management.calls)
+	}
+	management.err = nil
+	for range 2 {
+		if err := rt.Close(t.Context()); !errors.Is(err, rt.serveErr) {
+			t.Errorf("Close must preserve recorded serve result: %v", err)
+		}
+	}
+	if management.calls != 3 || host.closes.Load() != 1 {
+		t.Fatalf("final management=%d host=%d, want 3/1", management.calls, host.closes.Load())
 	}
 }

@@ -3,6 +3,7 @@ package httpauth
 import (
 	"context"
 
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/auth"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/execview"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/scope"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/secretguard"
@@ -48,4 +49,18 @@ func WithCredentialMatcher(ctx context.Context, m secretguard.Matcher) context.C
 // CredentialMatcherFromContext delegates to [secretguard.RequestMatcherFromContext].
 func CredentialMatcherFromContext(ctx context.Context) (secretguard.Matcher, bool) {
 	return secretguard.RequestMatcherFromContext(ctx)
+}
+
+type satisfiedLevelKey struct{}
+
+// WithSatisfiedLevel binds the level proved by the accepted authentication result.
+func WithSatisfiedLevel(ctx context.Context, level auth.RequiredLevel) context.Context {
+	return context.WithValue(ctx, satisfiedLevelKey{}, level)
+}
+
+// SatisfiedLevelFromContext returns the authentication level proved by the accepted result.
+// A zero level means the result did not declare a satisfied level.
+func SatisfiedLevelFromContext(ctx context.Context) auth.RequiredLevel {
+	level, _ := ctx.Value(satisfiedLevelKey{}).(auth.RequiredLevel)
+	return level
 }

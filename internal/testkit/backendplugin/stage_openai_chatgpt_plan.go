@@ -2,6 +2,8 @@ package backendplugin
 
 import (
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -43,11 +45,6 @@ func StageOpenAIChatGPTPlan(tb testing.TB) (pluginRoot string) {
 	return root
 }
 
-// openAIChatGPTPlanReferenceFileName is the sidecar that carries the reference
-// base URL to the connector's TEST-ONLY executable. It sits beside the staged
-// binary, and only that binary reads it.
-const openAIChatGPTPlanReferenceFileName = "responses-reference-base-url"
-
 // StageOpenAIChatGPTPlanReference stages the connector's TEST-ONLY reference
 // executable with a local reference endpoint.
 //
@@ -55,30 +52,62 @@ const openAIChatGPTPlanReferenceFileName = "responses-reference-base-url"
 // selected registration's bearer credential is only ever sent to the documented
 // public Responses resource. The staged host integration still needs to observe
 // the exact wire request, so it runs the connector's test-only command
-// (internal/testcmd), which takes its endpoint from a sidecar file beside the
-// executable and constructs the same service through
-// service.NewWithReferenceEndpoint.
+// (internal/testcmd) with the endpoint linked into that binary at build time
+// (-ldflags -X main.referenceBaseURL=...), after validating here that it is a
+// loopback IP-literal origin. The endpoint therefore travels with the
+// executable alone when the trust layer stages a digest-named copy of it, and
+// no unverified file is written beside the staged artifact after verification.
+// Each caller's isolated endpoint produces a distinct binary and cache entry
+// (the ldflags are part of the staging cache key), so parallel fixtures never
+// share an endpoint. The production binary built by StageOpenAIChatGPTPlan is
+// unchanged: it carries no linked endpoint and no configuration can set one.
 //
 // The staged manifest, the ABI surface, the descriptor and the connector
 // service are the production ones. Only the endpoint the test observes differs,
 // and no YAML or production constructor can reach it.
 func StageOpenAIChatGPTPlanReference(tb testing.TB, referenceBaseURL string) (pluginRoot string) {
 	tb.Helper()
-	reference := strings.TrimSpace(referenceBaseURL)
-	if reference == "" {
-		tb.Fatal("StageOpenAIChatGPTPlanReference: the reference base URL is empty")
+	reference, err := validateLoopbackReferenceBaseURL(referenceBaseURL)
+	if err != nil {
+		tb.Fatalf("StageOpenAIChatGPTPlanReference: %v", err)
 	}
 	root := ConnectorTempDir(tb)
-	rel, digest := StageConnectorBinary(tb, root, "connectors/openaichatgptplan", "./internal/testcmd", "aip-backend-openaichatgptplan")
-	if err := os.WriteFile(
-		filepath.Join(root, "bin", openAIChatGPTPlanReferenceFileName),
-		[]byte(reference),
-		0o600,
-	); err != nil {
-		tb.Fatal(err)
-	}
+	ldflags := "-w -X main.referenceBaseURL=" + reference
+	rel, digest := StageConnectorBinaryWithLdflags(tb, root, "connectors/openaichatgptplan", "./internal/testcmd", "aip-backend-openaichatgptplan", ldflags)
 	stageOpenAIChatGPTPlanManifest(tb, root, rel, digest)
 	return root
+}
+
+// validateLoopbackReferenceBaseURL admits only a bare loopback IP-literal
+// origin (http or https, no user, path, query or fragment). It mirrors the
+// connector transport's own reference-endpoint validator, narrowed to
+// loopback: a fixture must never bake a non-local endpoint into a staged
+// binary that carries a registration credential. The returned value contains
+// no whitespace or quotes, so it is safe to carry in a single -ldflags
+// argument.
+func validateLoopbackReferenceBaseURL(referenceBaseURL string) (string, error) {
+	trimmed := strings.TrimSpace(referenceBaseURL)
+	if trimmed == "" {
+		return "", fmt.Errorf("the reference base URL is empty")
+	}
+	if strings.ContainsAny(trimmed, " \t\r\n\"'") {
+		return "", fmt.Errorf("the reference base URL %q contains whitespace or quotes", trimmed)
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || !parsed.IsAbs() || parsed.Host == "" || parsed.User != nil {
+		return "", fmt.Errorf("the reference base URL %q is not an absolute origin", trimmed)
+	}
+	if parsed.RawQuery != "" || parsed.Fragment != "" || (parsed.Path != "" && parsed.Path != "/") {
+		return "", fmt.Errorf("the reference base URL %q must be a bare origin without path, query or fragment", trimmed)
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return "", fmt.Errorf("the reference base URL %q must use http or https", trimmed)
+	}
+	ip := net.ParseIP(parsed.Hostname())
+	if ip == nil || !ip.IsLoopback() {
+		return "", fmt.Errorf("the reference base URL %q must be a loopback IP-literal origin", trimmed)
+	}
+	return trimmed, nil
 }
 
 // stageOpenAIChatGPTPlanManifest writes the closed plugin manifest a staged

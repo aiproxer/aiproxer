@@ -1,12 +1,12 @@
 package stdhttp
 
 import (
-	"encoding/json"
 	"log/slog"
 	"net/http"
 
 	"github.com/aiproxer/aiproxer/internal/core/modelcatalog"
 	"github.com/aiproxer/aiproxer/internal/core/modelview"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // NewCatalogStatusHandler serves GET JSON from [modelcatalog.BuildCatalogDiagnosticsJSON] for the request time.
@@ -27,7 +27,7 @@ func NewCatalogStatusHandler(log *slog.Logger, cfg modelcatalog.CatalogStatusHan
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		enc := json.NewEncoder(w)
+		enc := jsoncodec.NewEncoder(w)
 		enc.SetEscapeHTML(true)
 		reqCfg := cfg
 		if r != nil {

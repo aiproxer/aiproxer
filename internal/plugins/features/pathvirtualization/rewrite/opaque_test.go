@@ -62,20 +62,16 @@ func opaqueResultItem(result *aipapi.ToolResultItem) aipapi.Item {
 // these fixtures can exercise is the opaque surface.
 func opaqueToolCall() aipapi.Item {
 	return aipapi.Item{
-		Kind:   aipapi.ItemKindToolCall,
-		ID:     "item_call",
-		Status: aipapi.ItemStatusCompleted,
-		ToolCall: &aipapi.ToolCallItem{
-			CallID:    "call_7f3a",
-			Name:      opaqueTool,
-			Arguments: json.RawMessage(`{"file_path":"` + fixtureTarget + `"}`),
-		},
+		Kind:     aipapi.ItemKindToolCall,
+		ID:       "item_call",
+		Status:   aipapi.ItemStatusCompleted,
+		ToolCall: toolCallFixture("call_7f3a", opaqueTool, json.RawMessage(`{"file_path":"`+fixtureTarget+`"}`)),
 	}
 }
 
 // opaqueCalls builds one fixture per opaque surface the canonical representation
-// exposes, so a single case exercises Output, a text content part, a tool-result
-// content part, and the legacy PartToolResult text payload at the same time.
+// exposes, so a single case exercises Output, a text content part, and a
+// tool-result content part at the same time.
 //
 // The authorities are separate calls because canonical validation refuses a call
 // carrying both ordered items and raw message parts, and an absent payload is not a
@@ -104,17 +100,6 @@ func opaqueCalls(text string) map[string]*aipapi.Call {
 				Parts: []aipapi.ContentPart{{Kind: aipapi.ContentPartToolResult, Text: text}},
 			}),
 		}},
-		"legacy_text": {Messages: []aipapi.Message{
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-				{
-					Kind: aipapi.PartJSON, ToolCallID: "call_7f3a", ToolName: opaqueTool,
-					Content: json.RawMessage(`{"file_path":"` + fixtureTarget + `"}`),
-				},
-			}},
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{
-				{Kind: aipapi.PartToolResult, ToolCallID: "call_7f3a", ToolName: opaqueTool, Text: text},
-			}},
-		}},
 	}
 }
 
@@ -122,7 +107,7 @@ func opaqueCalls(text string) map[string]*aipapi.Call {
 // order.
 func opaqueSurfaceNames(calls map[string]*aipapi.Call) []string {
 	names := make([]string, 0, len(calls))
-	for _, name := range []string{"output", "text_part", "tool_result_part", "legacy_text"} {
+	for _, name := range []string{"output", "text_part", "tool_result_part"} {
 		if _, present := calls[name]; present {
 			names = append(names, name)
 		}
@@ -148,7 +133,8 @@ func opaquePayloadOf(t *testing.T, call *aipapi.Call) string {
 		}
 		return result.Parts[0].Text
 	}
-	return call.Messages[1].Parts[0].Text
+	t.Fatal("opaque fixture must be item-authoritative")
+	return ""
 }
 
 // runOpaque rewrites one payload through one declared mode on every opaque surface,
@@ -794,8 +780,9 @@ func TestOpaqueResultAccountsContentFree(t *testing.T) {
 	// One payload over every opaque surface. Two of its three lines hold a location and
 	// each of them holds exactly one, so every surface contributes two eligible leaves
 	// and no surface is a refusal: a payload the recognizer accepted records no skip.
-	if stats.Eligible != 8 || stats.Rewritten != 8 {
-		t.Errorf("stats eligible/rewritten = %d/%d, want 8/8", stats.Eligible, stats.Rewritten)
+	// Three surfaces carry the payload, so the totals are 3*2.
+	if stats.Eligible != 6 || stats.Rewritten != 6 {
+		t.Errorf("stats eligible/rewritten = %d/%d, want 6/6", stats.Eligible, stats.Rewritten)
 	}
 	if _, recorded := skipCount(stats, rewrite.SkipReasonOpaqueResultBounded); recorded {
 		t.Error("an accepted payload must not be reported as a refusal")

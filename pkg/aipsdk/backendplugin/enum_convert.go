@@ -228,12 +228,14 @@ var clientFrameKindFromProtoTable = map[backendpluginv1.ClientFrameKind]ClientFr
 	backendpluginv1.ClientFrameKind_CLIENT_FRAME_KIND_START:       ClientFrameStart,
 	backendpluginv1.ClientFrameKind_CLIENT_FRAME_KIND_CANCEL:      ClientFrameCancel,
 	backendpluginv1.ClientFrameKind_CLIENT_FRAME_KIND_CLOSE_INPUT: ClientFrameCloseInput,
+	backendpluginv1.ClientFrameKind_CLIENT_FRAME_KIND_BLOB_CHUNK:  ClientFrameBlobChunk,
 }
 
 var clientFrameKindToProtoTable = map[ClientFrameKind]backendpluginv1.ClientFrameKind{
 	ClientFrameStart:      backendpluginv1.ClientFrameKind_CLIENT_FRAME_KIND_START,
 	ClientFrameCancel:     backendpluginv1.ClientFrameKind_CLIENT_FRAME_KIND_CANCEL,
 	ClientFrameCloseInput: backendpluginv1.ClientFrameKind_CLIENT_FRAME_KIND_CLOSE_INPUT,
+	ClientFrameBlobChunk:  backendpluginv1.ClientFrameKind_CLIENT_FRAME_KIND_BLOB_CHUNK,
 }
 
 func clientFrameKindFromProto(v backendpluginv1.ClientFrameKind) (ClientFrameKind, error) {

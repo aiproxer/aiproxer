@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -14,6 +13,7 @@ import (
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/modelcatalog"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 const snapshotEnvelopeVersion = 1
@@ -64,7 +64,7 @@ func (f *FileSnapshotStore) Load(ctx context.Context) (modelcatalog.Snapshot, er
 		return zero, fmt.Errorf("modelsdev cache read: %w", err)
 	}
 	var env diskEnvelope
-	if err := json.Unmarshal(raw, &env); err != nil {
+	if err := jsoncodec.Unmarshal(raw, &env); err != nil {
 		return zero, fmt.Errorf("modelsdev cache decode: %w", err)
 	}
 	if env.Version != snapshotEnvelopeVersion {
@@ -82,7 +82,7 @@ func (f *FileSnapshotStore) Load(ctx context.Context) (modelcatalog.Snapshot, er
 	if env.ContentHash == "" || got != env.ContentHash {
 		return zero, errors.New("modelsdev cache: content hash mismatch")
 	}
-	snap, err := ParseSnapshot(payload, env.FetchedAt)
+	snap, err := parseSnapshot(payload, env.FetchedAt, got)
 	if err != nil {
 		return zero, fmt.Errorf("modelsdev cache parse: %w", err)
 	}
@@ -115,7 +115,7 @@ func (f *FileSnapshotStore) Save(ctx context.Context, snapshot modelcatalog.Snap
 		FetchedAt:   snapshot.FetchedAt,
 		PayloadB64:  base64.StdEncoding.EncodeToString(snapshot.WirePayload),
 	}
-	out, err := json.MarshalIndent(&env, "", "  ")
+	out, err := jsoncodec.MarshalIndent(&env, "", "  ")
 	if err != nil {
 		return fmt.Errorf("modelsdev cache marshal: %w", err)
 	}

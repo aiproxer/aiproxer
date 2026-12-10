@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/identity"
+	"github.com/aiproxer/aiproxer/internal/core/spill"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"gopkg.in/yaml.v3"
 )
@@ -17,19 +18,21 @@ import (
 // model_aliases via routing.NewAliasResolver. Default route selector resolution is [EffectiveDefaultRouteSelector]
 // in this package (see effective_default_route.go).
 type Config struct {
-	Server         ServerConfig         `yaml:"server"`
-	HTTPHeaders    HTTPHeadersConfig    `yaml:"http_headers"`
-	Access         AccessConfig         `yaml:"access"`
-	Auth           AuthConfig           `yaml:"auth"`
-	Logging        LoggingConfig        `yaml:"logging"`
-	Diagnostics    DiagnosticsConfig    `yaml:"diagnostics"`
-	Observability  ObservabilityConfig  `yaml:"observability"`
-	HTTPClient     HTTPClientConfig     `yaml:"http_client"`
-	Database       DatabaseConfig       `yaml:"database"`
-	Routing        RoutingConfig        `yaml:"routing"`
-	Continuity     ContinuityConfig     `yaml:"continuity"`
-	SecureSession  SecureSessionConfig  `yaml:"secure_session"`
-	StreamRecovery StreamRecoveryConfig `yaml:"stream_recovery"`
+	Server         ServerConfig          `yaml:"server"`
+	HTTPHeaders    HTTPHeadersConfig     `yaml:"http_headers"`
+	Access         AccessConfig          `yaml:"access"`
+	Auth           AuthConfig            `yaml:"auth"`
+	Logging        LoggingConfig         `yaml:"logging"`
+	Diagnostics    DiagnosticsConfig     `yaml:"diagnostics"`
+	Observability  ObservabilityConfig   `yaml:"observability"`
+	HTTPClient     HTTPClientConfig      `yaml:"http_client"`
+	Database       DatabaseConfig        `yaml:"database"`
+	Routing        RoutingConfig         `yaml:"routing"`
+	Continuity     ContinuityConfig      `yaml:"continuity"`
+	AdminBlocks    *AdminBlocksConfig    `yaml:"admin_blocks,omitempty"`
+	LiveVisibility *LiveVisibilityConfig `yaml:"live_visibility,omitempty"`
+	SecureSession  SecureSessionConfig   `yaml:"secure_session"`
+	StreamRecovery StreamRecoveryConfig  `yaml:"stream_recovery"`
 	// EmptyVisibleTurnRetry is the opt-in gate for the empty-visible-turn
 	// corrective retry; disabled by default.
 	EmptyVisibleTurnRetry EmptyVisibleTurnRetryConfig `yaml:"empty_visible_turn_retry"`
@@ -38,7 +41,10 @@ type Config struct {
 	// NativeAPIs is the raw operator subtree for Enterprise native API surfaces.
 	// Core keeps it opaque; only a composition declaring CapabilityNativeBatch
 	// may supply it.
-	NativeAPIs     yaml.Node            `yaml:"native_apis"`
+	NativeAPIs yaml.Node `yaml:"native_apis"`
+	// HostAdmission is the opaque, startup-only Enterprise host admission policy.
+	HostAdmission  yaml.Node            `yaml:"host_admission"`
+	RuntimePolicy  yaml.Node            `yaml:"enterprise_limits,omitempty"`
 	Interleaved    InterleavedConfig    `yaml:"interleaved"`
 	Plugins        PluginsConfig        `yaml:"plugins"`
 	ModelAliases   []ModelAliasConfig   `yaml:"model_aliases"`
@@ -59,6 +65,7 @@ type Config struct {
 	// discovery policy (numbered environment scan bound and quota-switch
 	// threshold). See UpstreamCredentialsConfig.
 	UpstreamCredentials UpstreamCredentialsConfig `yaml:"upstream_credentials"`
+	BackendOverrides    *BackendOverridesConfig   `yaml:"backend_overrides"`
 	// ConfigDir is the directory containing the loaded config file. Set by [LoadFile];
 	// empty when Config is constructed without loading from disk.
 	ConfigDir string `yaml:"-"`
@@ -309,8 +316,9 @@ const (
 type ServerConfig struct {
 	Address  string   `yaml:"address"`
 	AuthMode AuthMode `yaml:"auth_mode"`
-	// MaxRequestBodyBytes caps HTTP request bodies for bundled frontends. Zero selects
-	// each handler's default limit (see internal/plugins/frontends/reqbody).
+	// MaxRequestBodyBytes caps HTTP request bodies for bundled frontends and
+	// sets the budget for hybrid-backend invocations. Zero selects the smaller
+	// of 32 MiB and the in-flight decode budget.
 	MaxRequestBodyBytes int64 `yaml:"max_request_body_bytes"`
 	// ReadHeaderTimeout is a Go duration string (e.g. "10s") for [http.Server.ReadHeaderTimeout].
 	// Empty defaults to 10s (historical stdhttp behavior).
@@ -336,13 +344,45 @@ type ServerConfig struct {
 	MaxInflightDecodeBytes int64 `yaml:"max_inflight_decode_bytes"`
 	// MaxPendingWireEvents caps backend adapter-internal pending-event queues per stream (0 = unlimited).
 	MaxPendingWireEvents int `yaml:"max_pending_wire_events"`
-	// LargePayloadFastPath controls the optional large-payload streaming fast
-	// path (design section 3). Default off; see LargePayloadFastPathConfig for
-	// plaintext-spool and optimization-budget semantics.
-	LargePayloadFastPath LargePayloadFastPathConfig `yaml:"large_payload_fast_path"`
 	// PreRequestKeepalive optionally emits SSE comment keepalives while streaming frontends wait for
 	// pre-request admission handlers to finish inside executor setup.
 	PreRequestKeepalive PreRequestKeepaliveConfig `yaml:"pre_request_keepalive"`
+	// Spill tunes transparent request-content spilling. All fields are process-wide
+	// and restart-required; zero values keep the built-in defaults.
+	Spill       SpillConfig       `yaml:"spill"`
+	PrefixReuse PrefixReuseConfig `yaml:"prefix_reuse"`
+}
+
+// SpillConfig tunes the process-wide spill ledger that request spill sessions
+// inherit. Every field is restart-required because the ledger is process-owned;
+// omitted or zero values preserve the built-in 64 KiB inline threshold and
+// 256 MiB budget.
+type SpillConfig struct {
+	// ThresholdBytes is the smallest decoded fragment eligible for spill. Zero
+	// selects the built-in 64 KiB threshold.
+	ThresholdBytes int64 `yaml:"threshold_bytes"`
+	// BudgetBytes bounds the resident bytes held by live spill sessions. The
+	// ledger admits whole 64 KiB slabs, so a positive value must admit at least
+	// one. Zero selects the built-in 256 MiB budget.
+	BudgetBytes int64 `yaml:"budget_bytes"`
+}
+
+// EffectiveThresholdBytes returns the configured inline threshold or the
+// built-in default.
+func (s SpillConfig) EffectiveThresholdBytes() int64 {
+	if s.ThresholdBytes > 0 {
+		return s.ThresholdBytes
+	}
+	return spill.Threshold
+}
+
+// EffectiveBudgetBytes returns the configured process-wide budget or the
+// built-in default.
+func (s SpillConfig) EffectiveBudgetBytes() int64 {
+	if s.BudgetBytes > 0 {
+		return s.BudgetBytes
+	}
+	return spill.DefaultBudget
 }
 
 type PreRequestKeepaliveConfig struct {
@@ -363,7 +403,7 @@ const (
 	defaultPreRequestKAInterval    = 15 * time.Second
 	DefaultShutdownTimeout         = 15 * time.Second
 
-	defaultMaxRequestBodyBytes    int64 = 8 << 20
+	defaultMaxRequestBodyBytes    int64 = 32 << 20
 	DefaultMaxConcurrentDecodes         = 32
 	DefaultMaxInflightDecodeBytes       = 64 << 20
 )
@@ -405,11 +445,14 @@ func (s ServerConfig) EffectiveShutdownTimeout() time.Duration {
 	return parseServerDurationOrDefault(s.ShutdownTimeout, DefaultShutdownTimeout)
 }
 
-// EffectiveMaxRequestBodyBytes returns MaxRequestBodyBytes when positive, otherwise zero
-// (callers treat zero as "use handler default").
+// EffectiveMaxRequestBodyBytes returns the explicit cap or the implicit cap
+// when the decode budget lowers it. Zero lets callers use the handler default.
 func (s ServerConfig) EffectiveMaxRequestBodyBytes() int64 {
 	if s.MaxRequestBodyBytes > 0 {
 		return s.MaxRequestBodyBytes
+	}
+	if budget := s.EffectiveMaxInflightDecodeBytes(); budget < defaultMaxRequestBodyBytes {
+		return budget
 	}
 	return 0
 }
@@ -436,10 +479,10 @@ func (s ServerConfig) EffectiveMaxPendingWireEvents() int {
 }
 
 // EffectiveMaxRequestBodyBytesForBudget returns the largest single request body the server admits
-// for decode-budget checks: MaxRequestBodyBytes when positive, otherwise the documented 8 MiB default.
+// for decode-budget checks, including the handler default when applicable.
 func (s ServerConfig) EffectiveMaxRequestBodyBytesForBudget() int64 {
-	if s.MaxRequestBodyBytes > 0 {
-		return s.MaxRequestBodyBytes
+	if limit := s.EffectiveMaxRequestBodyBytes(); limit > 0 {
+		return limit
 	}
 	return defaultMaxRequestBodyBytes
 }

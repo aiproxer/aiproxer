@@ -37,43 +37,55 @@ type parallelDecisionOwner struct {
 	abortErr         error
 }
 
-func (o *parallelDecisionOwner) run(ctx context.Context) {
-	defer o.finish(ctx)
+// canceled reports caller cancellation on either the decision context or
+// the parent it derives from. Propagation closes the parent's Done channel
+// before it reaches the decision context, so a descendant-only check can
+// still pass while the caller cancel that released a parked winner is
+// still propagating.
+func (o *parallelDecisionOwner) canceled(ctx, parentCtx context.Context) bool {
+	if ctx.Err() != nil {
+		return true
+	}
+	return parentCtx != nil && parentCtx.Err() != nil
+}
+
+func (o *parallelDecisionOwner) run(ctx, parentCtx context.Context) {
+	defer o.finish(ctx, parentCtx)
 
 	o.accepting = true
 	callerDone := ctx.Done()
 	for {
 		select {
 		case handoff := <-o.outcomeCh:
-			o.handleHandoff(ctx, handoff, false)
+			o.handleHandoff(ctx, parentCtx, handoff, false)
 		case <-callerDone:
 			callerDone = nil
 			o.publishDecision(true)
 		case <-o.waiterFailed:
-			o.publishDecision(ctx.Err() != nil)
+			o.publishDecision(o.canceled(ctx, parentCtx))
 			return
 		case <-o.allDoneCh:
-			o.drainAfterAllDone(ctx)
+			o.drainAfterAllDone(ctx, parentCtx)
 			return
 		}
 	}
 }
 
-func (o *parallelDecisionOwner) drainAfterAllDone(ctx context.Context) {
+func (o *parallelDecisionOwner) drainAfterAllDone(ctx, parentCtx context.Context) {
 	for {
 		select {
 		case handoff := <-o.outcomeCh:
-			o.handleHandoff(ctx, handoff, true)
+			o.handleHandoff(ctx, parentCtx, handoff, true)
 		default:
 			if !o.published {
-				o.publishDecision(ctx.Err() != nil)
+				o.publishDecision(o.canceled(ctx, parentCtx))
 			}
 			return
 		}
 	}
 }
 
-func (o *parallelDecisionOwner) handleHandoff(ctx context.Context, handoff outcomeHandoff, drain bool) {
+func (o *parallelDecisionOwner) handleHandoff(ctx, parentCtx context.Context, handoff outcomeHandoff, drain bool) {
 	o.arrivalSeq++
 	outcome := handoff.outcome
 	outcome.arrival = o.arrivalSeq
@@ -88,6 +100,15 @@ func (o *parallelDecisionOwner) handleHandoff(ctx context.Context, handoff outco
 		return
 	}
 
+	if outcome.ready != nil && outcome.failErr == nil {
+		outcome.failErr = outcome.ready.launchError()
+		if outcome.failErr == nil && !o.canceled(ctx, parentCtx) {
+			o.e.handoffParallelWinnerTransport(ctx, &outcome)
+			// This final entry check is the race-selection boundary. A later
+			// withdrawal is recovered as a selected but unbridged attempt.
+			outcome.failErr = outcome.ready.launchError()
+		}
+	}
 	if !drain && (outcome.rejected || outcome.failErr != nil || outcome.completed) {
 		if outcome.cand.Handicap > 0 {
 			o.broadcastFastForward()
@@ -104,11 +125,10 @@ func (o *parallelDecisionOwner) handleHandoff(ctx context.Context, handoff outco
 		o.fatalErr = errors.Join(o.fatalErr, outcome.failErr)
 	}
 
-	if outcome.ready != nil && ctx.Err() == nil {
+	if outcome.ready != nil && outcome.failErr == nil && !o.canceled(ctx, parentCtx) {
 		// Accept the winner, append it to the decision snapshot, and only then
 		// answer the arm. A panic before the answer rejects the offer; one
 		// after it leaves ownership with the reducer.
-		o.e.handoffParallelWinnerTransport(ctx, &outcome)
 		o.appendAccepted(outcome)
 		parallelCrashPanic(ctx, parallelCrashCoordinatorAccepted)
 		o.answerPending(true)
@@ -165,7 +185,7 @@ func (o *parallelDecisionOwner) publishDecision(canceled bool) {
 	}
 }
 
-func (o *parallelDecisionOwner) finish(ctx context.Context) {
+func (o *parallelDecisionOwner) finish(ctx, parentCtx context.Context) {
 	r := recover()
 	if r == nil {
 		close(o.done)
@@ -179,7 +199,7 @@ func (o *parallelDecisionOwner) finish(ctx context.Context) {
 	if !o.published {
 		o.abortErr = errors.Join(o.abortErr, pe)
 		o.fatalErr = errors.Join(o.fatalErr, pe)
-		o.publishDecision(ctx.Err() != nil)
+		o.publishDecision(o.canceled(ctx, parentCtx))
 	}
 	close(o.done)
 	_ = safety.Call(safety.BoundaryWorker, "parallel_race_coordinator_diagnostic", func() error {

@@ -385,8 +385,8 @@ func TestNormalizeAndProfiles(t *testing.T) {
 	t.Parallel()
 
 	env := jsonshape.RequestEnvelopeLimits()
-	if env.MaxBytes != 8<<20 {
-		t.Fatalf("RequestEnvelopeLimits.MaxBytes = %d, want 8MiB", env.MaxBytes)
+	if env.MaxBytes != 32<<20 {
+		t.Fatalf("RequestEnvelopeLimits.MaxBytes = %d, want 32MiB", env.MaxBytes)
 	}
 	if env.RejectDuplicateNames {
 		t.Fatal("RequestEnvelopeLimits must accept duplicate names")

@@ -3,12 +3,13 @@ package product
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/connector-support/acp"
 )
@@ -75,7 +76,7 @@ func (g IdentityGate) Check(ctx context.Context, executable, cwd string, env []s
 		APIKeySource string `json:"apiKeySource"`
 		Subscription string `json:"subscriptionType"`
 	}
-	if json.Unmarshal(data, &status) != nil || status.Provider != "firstParty" {
+	if jsoncodec.Unmarshal(data, &status) != nil || status.Provider != "firstParty" {
 		return failure()
 	}
 	valid := false
@@ -212,7 +213,7 @@ func probeIdentity(ctx context.Context, executable, cwd string, env []string) ([
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	if err != nil && !json.Valid(bytes.TrimSpace(output.data)) {
+	if err != nil && !jsoncodec.Valid(bytes.TrimSpace(output.data)) {
 		return nil, errors.New("identity probe failed")
 	}
 	return output.data, err

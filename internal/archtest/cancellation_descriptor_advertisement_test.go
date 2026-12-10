@@ -26,8 +26,8 @@ func TestArch_CancellationHandshake_DescriptorAdvertisement(t *testing.T) {
 		t.Run(rel, func(t *testing.T) {
 			t.Parallel()
 			if hasForwardExecute {
-				if !dirHasIdentAST(t, dir, "ProtocolMinorCancellationHandshake") {
-					t.Fatalf("%s: eligible connector must advertise ProtocolMinorCancellationHandshake (minor 8)", rel)
+				if !dirHasIdentAST(t, dir, "ProtocolMinorCancellationHandshake") && !dirHasIdentAST(t, dir, "ProtocolMinorStreamingBlobs") {
+					t.Fatalf("%s: eligible connector must advertise ProtocolMinorCancellationHandshake (minor 8) or a negotiated successor", rel)
 				}
 				if !dirHasIdentAST(t, dir, "FeatureCancellationHandshake") {
 					t.Fatalf("%s: eligible connector must advertise FeatureCancellationHandshake", rel)

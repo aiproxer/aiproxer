@@ -57,61 +57,33 @@ func NewAccountingAuthorityHandler(opts AuthorityOptions) http.Handler {
 		maxPageSize = 100
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/" {
-			http.NotFound(w, r)
-			return
-		}
-		if queries == nil {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "disabled"})
-			return
-		}
-		if r.Method != http.MethodGet {
-			w.Header().Set("Allow", http.MethodGet)
-			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
-	})
-	mux.HandleFunc("/status", func(w http.ResponseWriter, r *http.Request) {
-		if queries == nil {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "disabled"})
-			return
-		}
-		if r.Method != http.MethodGet {
-			w.Header().Set("Allow", http.MethodGet)
-			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
-			return
-		}
+	mux.HandleFunc("/", queryRoot(queries != nil))
+	mux.HandleFunc("/status", queryGET(queries != nil, func(w http.ResponseWriter, r *http.Request) {
 		status, err := queries.Status(r.Context())
 		if err != nil {
 			writeAuthorityQueryError(w, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, status)
-	})
-	mux.HandleFunc("/limits", func(w http.ResponseWriter, r *http.Request) {
-		serveAuthorityPage(w, r, queries, defaultPageSize, maxPageSize, func(limit int) (QueryState, cp.Page[cp.AccountingLimitStatusRow], error) {
-			q := cp.AccountingLimitStatusQuery{Limit: limit}
-			fillAuthorityListQuery(r, &q.Common, &q.RuleID, &q.Unit, &q.Currency, &q.Authority, &q.Perspective, &q.LifecycleScope, &q.Basis, &q.Class, &q.Cursor, &q.Visibility, &q.SettlementState, &q.EvidenceState, &q.RedactionState)
-			res, err := queries.Limits(r.Context(), q)
-			if err != nil {
-				return "", cp.Page[cp.AccountingLimitStatusRow]{}, err
-			}
-			return res.State, res.Page, nil
-		})
-	})
-	mux.HandleFunc("/decision-history", func(w http.ResponseWriter, r *http.Request) {
-		serveAuthorityPage(w, r, queries, defaultPageSize, maxPageSize, func(limit int) (QueryState, cp.Page[cp.AccountingDecisionRow], error) {
-			q := cp.AccountingDecisionQuery{Limit: limit}
-			fillAuthorityListQuery(r, &q.Common, &q.RuleID, &q.Unit, &q.Currency, &q.Authority, &q.Perspective, &q.LifecycleScope, &q.Basis, &q.Class, &q.Cursor, &q.Visibility, &q.SettlementState, &q.EvidenceState, &q.RedactionState)
-			res, err := queries.Decisions(r.Context(), q)
-			if err != nil {
-				return "", cp.Page[cp.AccountingDecisionRow]{}, err
-			}
-			return res.State, res.Page, nil
-		})
-	})
+	}))
+	mux.HandleFunc("/limits", authorityPageHandler(queries, defaultPageSize, maxPageSize, func(r *http.Request, limit int) (QueryState, cp.Page[cp.AccountingLimitStatusRow], error) {
+		q := cp.AccountingLimitStatusQuery{Limit: limit}
+		fillAuthorityListQuery(r, &q.Common, &q.RuleID, &q.Unit, &q.Currency, &q.Authority, &q.Perspective, &q.LifecycleScope, &q.Basis, &q.Class, &q.Cursor, &q.Visibility, &q.SettlementState, &q.EvidenceState, &q.RedactionState)
+		res, err := queries.Limits(r.Context(), q)
+		if err != nil {
+			return "", cp.Page[cp.AccountingLimitStatusRow]{}, err
+		}
+		return res.State, res.Page, nil
+	}))
+	mux.HandleFunc("/decision-history", authorityPageHandler(queries, defaultPageSize, maxPageSize, func(r *http.Request, limit int) (QueryState, cp.Page[cp.AccountingDecisionRow], error) {
+		q := cp.AccountingDecisionQuery{Limit: limit}
+		fillAuthorityListQuery(r, &q.Common, &q.RuleID, &q.Unit, &q.Currency, &q.Authority, &q.Perspective, &q.LifecycleScope, &q.Basis, &q.Class, &q.Cursor, &q.Visibility, &q.SettlementState, &q.EvidenceState, &q.RedactionState)
+		res, err := queries.Decisions(r.Context(), q)
+		if err != nil {
+			return "", cp.Page[cp.AccountingDecisionRow]{}, err
+		}
+		return res.State, res.Page, nil
+	}))
 	return mux
 }
 
@@ -157,34 +129,27 @@ type authorityPageResponse[T any] struct {
 	Page  cp.Page[T] `json:"page"`
 }
 
-func serveAuthorityPage[T any](w http.ResponseWriter, r *http.Request, queries AccountingAuthorityQueries, defaultLimit, maxLimit int, call func(limit int) (QueryState, cp.Page[T], error)) {
-	if queries == nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "disabled"})
-		return
-	}
-	if r.Method != http.MethodGet {
-		w.Header().Set("Allow", http.MethodGet)
-		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
-		return
-	}
-	limit, err := parseLimit(r)
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_query"})
-		return
-	}
-	if limit == 0 {
-		limit = defaultLimit
-	}
-	if limit > maxLimit {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "too_broad"})
-		return
-	}
-	state, page, err := call(limit)
-	if err != nil {
-		writeAuthorityQueryError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, authorityPageResponse[T]{State: state, Page: page})
+func authorityPageHandler[T any](queries AccountingAuthorityQueries, defaultLimit, maxLimit int, call func(r *http.Request, limit int) (QueryState, cp.Page[T], error)) http.HandlerFunc {
+	return queryGET(queries != nil, func(w http.ResponseWriter, r *http.Request) {
+		limit, err := parseLimit(r)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_query"})
+			return
+		}
+		if limit == 0 {
+			limit = defaultLimit
+		}
+		if limit > maxLimit {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "too_broad"})
+			return
+		}
+		state, page, err := call(r, limit)
+		if err != nil {
+			writeAuthorityQueryError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, authorityPageResponse[T]{State: state, Page: page})
+	})
 }
 
 func writeAuthorityQueryError(w http.ResponseWriter, err error) {

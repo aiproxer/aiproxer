@@ -86,4 +86,13 @@ var (
 	// ErrPromptCacheUnsupported is returned when optional prompt-cache ABI/control
 	// is used without compatible negotiation or an implementation.
 	ErrPromptCacheUnsupported = errors.New("backendplugin: prompt-cache residency ABI unsupported")
+	// ErrStreamedBlobUnsupported is returned when streamed blob descriptors or
+	// chunk frames are used without matching negotiation.
+	ErrStreamedBlobUnsupported = errors.New("backendplugin: streamed blob ABI not negotiated")
+	// ErrStreamedBlobCorrupt is returned for a malformed chunk sequence, length
+	// overflow, or digest mismatch. Its text never contains payload bytes.
+	ErrStreamedBlobCorrupt = errors.New("backendplugin: streamed blob integrity failure")
+	// ErrStreamedBlobTransfer is returned when a streamed blob transfer is
+	// aborted, interrupted, or incomplete.
+	ErrStreamedBlobTransfer = errors.New("backendplugin: streamed blob transfer failed")
 )

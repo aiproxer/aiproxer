@@ -12,6 +12,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/config"
 	"github.com/aiproxer/aiproxer/internal/core/diag"
 	"github.com/aiproxer/aiproxer/internal/core/safety"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/management"
 )
 
 // GenerationServeHost is the focused host-facing seam this adapter needs
@@ -39,6 +40,12 @@ type GenerationHostInput struct {
 	Management interface {
 		Shutdown(context.Context) error
 	}
+	// ManagementFromEnvironment opts into the shared startup-fixed listener.
+	ManagementFromEnvironment bool
+	// ManagementAuthorizer is the optional startup-fixed grant authorizer
+	// attached to the shared management listener. Nil preserves legacy
+	// authentication behavior.
+	ManagementAuthorizer management.Authorizer
 	// ShutdownTimeout bounds the HTTP drain and the host close. Zero uses
 	// [config.ServerConfig.EffectiveShutdownTimeout] (15s when omitted).
 	ShutdownTimeout time.Duration
@@ -104,12 +111,16 @@ func StartGenerationHostWorker(ctx context.Context, in GenerationHostInput) (*Ge
 		timeout = config.DefaultShutdownTimeout
 	}
 	handler, err := validateGenerationHostInput(in)
+	wrapListener := admissionListener(in.Host)
+	if err == nil {
+		err = startGenerationManagement(ctx, &in, handler, wrapListener != nil)
+	}
 	if err != nil {
 		worker := &GenerationHostWorker{in: in, timeout: timeout, exitDone: make(chan struct{})}
 		worker.finishExit(nil)
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
-		worker.in.Host.BeginShutdown()
-		cleanupErr := worker.closeServeComponents(cleanupCtx)
+		beginErr := safety.Call(safety.BoundaryWorker, "generation_host_begin_shutdown", func() error { worker.in.Host.BeginShutdown(); return nil })
+		cleanupErr := errors.Join(beginErr, worker.closeServeComponents(cleanupCtx))
 		cancel()
 		worker.mu.Lock()
 		worker.shutdownErr = cleanupErr
@@ -133,7 +144,7 @@ func StartGenerationHostWorker(ctx context.Context, in GenerationHostInput) (*Ge
 	in.Log.InfoContext(ctx, "listening", "addr", in.Config.Server.Address)
 	go func() {
 		err := safety.Call(safety.BoundaryWorker, "listen_and_serve", func() error {
-			return listenAndServe(worker.srv)
+			return serveHTTP(worker.srv, wrapListener)
 		})
 		worker.finishExit(err)
 		if pe, ok := err.(*safety.PanicError); ok {
@@ -146,6 +157,21 @@ func StartGenerationHostWorker(ctx context.Context, in GenerationHostInput) (*Ge
 		}
 	}()
 	return worker, nil
+}
+
+// CriticalFailure wakes the existing serve owner; legacy hosts have no signal.
+func (w *GenerationHostWorker) CriticalFailure() <-chan struct{} {
+	if h, ok := w.in.Host.(interface{ CriticalFailure() <-chan struct{} }); ok {
+		return h.CriticalFailure()
+	}
+	return nil
+}
+
+func (w *GenerationHostWorker) criticalFailureError() error {
+	if h, ok := w.in.Host.(interface{ CriticalFailureError() error }); ok {
+		return h.CriticalFailureError()
+	}
+	return nil
 }
 
 // Exited is closed once the serve worker has stopped listening.
@@ -167,6 +193,16 @@ func (w *GenerationHostWorker) HostClosed() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.hostClosed
+}
+
+// ShutdownComplete reports whether all serving components have finished shutdown.
+func (w *GenerationHostWorker) ShutdownComplete() bool {
+	if w == nil {
+		return false
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.attempt == nil && w.serveComponentsClosedLocked()
 }
 
 // serveComponentsClosedLocked reports whether every serve component that must
@@ -285,8 +321,9 @@ func (w *GenerationHostWorker) serveError() error {
 // successful component close is remembered, so a later attempt retries only
 // the components which failed; the returned error carries any serve or
 // management failure truthfully.
-func (w *GenerationHostWorker) runOrderedShutdown() error {
-	w.in.Host.BeginShutdown()
+func (w *GenerationHostWorker) runOrderedShutdown() (out error) {
+	beginErr := safety.Call(safety.BoundaryWorker, "generation_host_begin_shutdown", func() error { w.in.Host.BeginShutdown(); return nil })
+	defer func() { out = errors.Join(out, beginErr, w.criticalFailureError()) }()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), w.timeout)
 	defer cancel()
 	if w.srv == nil {
@@ -325,6 +362,7 @@ func RunWithGenerationHost(ctx context.Context, in GenerationHostInput) error {
 	select {
 	case <-ctx.Done():
 	case <-worker.Exited():
+	case <-worker.CriticalFailure():
 	}
 	return worker.Shutdown(context.Background())
 }

@@ -2,11 +2,11 @@ package bunstore
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/securesession/domain"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 	"github.com/uptrace/bun"
 )
 
@@ -87,7 +87,7 @@ func (s *Store) AddUsage(ctx context.Context, delta domain.UsageDelta) error {
 			}
 			var existing domain.AttemptAccounting
 			if strings.TrimSpace(existingJ) != "" && existingJ != "{}" {
-				if err := json.Unmarshal([]byte(existingJ), &existing); err != nil {
+				if err := jsoncodec.Unmarshal([]byte(existingJ), &existing); err != nil {
 					return opErr("decode existing accounting", err)
 				}
 			}

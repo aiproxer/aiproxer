@@ -61,6 +61,13 @@ type StreamObserverFactory interface {
 	Open(context.Context, StreamMeta, Services) (StreamObserver, error)
 }
 
+// ReleaseObserver optionally moves an observer's Observe/ObserveDecision from
+// preflight to the final canonical release view, including release-synthesized
+// events. Delivery is fail-open regardless of the factory failure mode. Runtime
+// supplies a bounded defensive copy only after binding release permits delivery.
+// This is canonical commitment, not a transport acknowledgement.
+type ReleaseObserver interface{ ObserveAtRelease() }
+
 // StreamObserver receives defensive final canonical events and a single Finish.
 type StreamObserver interface {
 	Observe(context.Context, aipapi.Event) error

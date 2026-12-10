@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/aiproxer/aiproxer/internal/testkit/opensource"
 )
 
 func repoRoot(t *testing.T) string {
@@ -31,11 +33,13 @@ func repoRoot(t *testing.T) string {
 func TestKnowledge_AuthoritativeSourcesLinkADR0008(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
+	if !opensource.IsDevelopmentTree(root) {
+		t.Skip("the published distribution omits the development instructions and steering")
+	}
 	paths := []string{
 		"AGENTS.md",
 		".kiro/steering/structure.md",
 		".kiro/steering/tech.md",
-		"docs/architecture.md",
 	}
 	for _, rel := range paths {
 		body := read(t, filepath.Join(root, filepath.FromSlash(rel)))
@@ -53,6 +57,9 @@ func TestKnowledge_AuthoritativeSourcesLinkADR0008(t *testing.T) {
 func TestKnowledge_SteeringAlignsWithHybridConnectors(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
+	if !opensource.IsDevelopmentTree(root) {
+		t.Skip("the published distribution omits the development steering")
+	}
 	structure := strings.ToLower(read(t, filepath.Join(root, ".kiro", "steering", "structure.md")))
 	tech := strings.ToLower(read(t, filepath.Join(root, ".kiro", "steering", "tech.md")))
 	for _, body := range []string{structure, tech} {

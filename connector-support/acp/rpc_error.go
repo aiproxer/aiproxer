@@ -1,9 +1,10 @@
 package acp
 
 import (
-	"encoding/json"
 	"strings"
 	"unicode"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // RPCError is a JSON-RPC error object returned by an ACP agent. Error() stays
@@ -46,14 +47,14 @@ const maxRPCErrorKindBytes = 64
 
 // ErrorKindFromData extracts the adapter's categorical error kind from a raw
 // JSON-RPC error body. It never fails: unparseable or missing kinds yield "".
-func ErrorKindFromData(raw json.RawMessage) string {
+func ErrorKindFromData(raw jsoncodec.RawMessage) string {
 	if len(raw) == 0 {
 		return ""
 	}
 	var env struct {
-		Data json.RawMessage `json:"data"`
+		Data jsoncodec.RawMessage `json:"data"`
 	}
-	if err := json.Unmarshal(raw, &env); err != nil {
+	if err := jsoncodec.Unmarshal(raw, &env); err != nil {
 		return ""
 	}
 	return errorKindFromData(env.Data)
@@ -61,7 +62,7 @@ func ErrorKindFromData(raw json.RawMessage) string {
 
 // errorKindFromData extracts the kind from a raw data envelope with the same
 // bounds as errorKindFromBody.
-func errorKindFromData(data json.RawMessage) string {
+func errorKindFromData(data jsoncodec.RawMessage) string {
 	if len(data) == 0 || string(data) == "null" {
 		return ""
 	}
@@ -78,7 +79,7 @@ func errorKindFromBody(body *rpcErrorBody) string {
 	var data struct {
 		ErrorKind string `json:"errorKind"`
 	}
-	if err := json.Unmarshal(body.Data, &data); err != nil {
+	if err := jsoncodec.Unmarshal(body.Data, &data); err != nil {
 		return ""
 	}
 	kind := strings.TrimSpace(data.ErrorKind)
@@ -103,7 +104,7 @@ func formatACPErrorBody(body *rpcErrorBody) string {
 	}
 
 	var data any
-	if err := json.Unmarshal(body.Data, &data); err != nil {
+	if err := jsoncodec.Unmarshal(body.Data, &data); err != nil {
 		return message
 	}
 	return formatACPError(map[string]any{"message": message, "data": data})

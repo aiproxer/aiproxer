@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -22,6 +21,7 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/economics"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/scope"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 var (
@@ -941,7 +941,7 @@ func sealLegTerminalRecord(record usageevidence.CallLegUsageRecord) (*sdkbilling
 	if err := checkPresetRecordIdentity(presetKey, presetFingerprint, sealed.Key, sealed.Fingerprint); err != nil {
 		return nil, err
 	}
-	payload, err := json.Marshal(sealed)
+	payload, err := jsoncodec.Marshal(sealed)
 	if err != nil {
 		return nil, fmt.Errorf("%w: marshal sealed call-leg record: %v", ErrTerminal, err)
 	}
@@ -960,7 +960,7 @@ func sealCallTerminalRecord(record usageevidence.CallUsageRecord) (*sdkbilling.T
 	if err := checkPresetRecordIdentity(presetKey, presetFingerprint, sealed.Key, sealed.Fingerprint); err != nil {
 		return nil, err
 	}
-	payload, err := json.Marshal(sealed)
+	payload, err := jsoncodec.Marshal(sealed)
 	if err != nil {
 		return nil, fmt.Errorf("%w: marshal sealed call record: %v", ErrTerminal, err)
 	}
@@ -1042,9 +1042,8 @@ func turnOutcomeToTerminal(outcome usageevidence.TurnOutcome) (sdkbilling.Termin
 }
 
 // Identity resolves runtime billing identity from the binding scope and
-// trusted per-request scope. It is wire-bounded: resolvers read only scope
-// and static snapshot identities, never provider-shaped request data, so the
-// large-payload fast path stays open. When the quoter supplies ReferenceFacts,
+// trusted per-request scope. Resolvers read only scope and static snapshot
+// identities, never provider-shaped request data. When the quoter supplies ReferenceFacts,
 // those frozen facts replace the scope mapping so generated records carry the
 // actual customer-pricing, charge-policy, and per-route operator-rate
 // references; absent facts stay absent and are never substituted.
@@ -1066,8 +1065,6 @@ func (a *Adapter) Identity() runtimecore.BillingIdentity {
 	customerPricing := func(context.Context, aipapi.Call) usageevidence.VersionRef { return pricing }
 	chargePolicy := func(context.Context, aipapi.Call) usageevidence.VersionRef { return policy }
 	operatorRate := func(context.Context, string, string) usageevidence.VersionRef { return pricing }
-	wirePricing := func(context.Context) usageevidence.VersionRef { return pricing }
-	wirePolicy := func(context.Context) usageevidence.VersionRef { return policy }
 	if a.identity != nil {
 		// A supplied identity resolver is the owner's authority. The account
 		// callback is preserved unchanged and is never replaced by a
@@ -1099,12 +1096,6 @@ func (a *Adapter) Identity() runtimecore.BillingIdentity {
 		operatorRate = func(ctx context.Context, backendID, modelID string) usageevidence.VersionRef {
 			return referenceVersionRef(facts.OperatorRateRef(ctx, backendID, modelID))
 		}
-		wirePricing = func(ctx context.Context) usageevidence.VersionRef {
-			return referenceVersionRef(facts.CustomerPricingRef(ctx))
-		}
-		wirePolicy = func(ctx context.Context) usageevidence.VersionRef {
-			return referenceVersionRef(facts.ChargePolicyRef(ctx))
-		}
 	}
 	// The adapter exists only for a binding that passed the binding
 	// validation, so the identity bundle it publishes carries the
@@ -1121,15 +1112,13 @@ func (a *Adapter) Identity() runtimecore.BillingIdentity {
 		monetaryHost.TerminalHandoff = runtimecore.TerminalHandoffDurable
 	}
 	return runtimecore.BillingIdentity{
-		AccountID:              account,
-		StoreID:                storeResolver,
-		CustomerPricingRef:     customerPricing,
-		ChargePolicyRef:        chargePolicy,
-		OperatorRateRef:        operatorRate,
-		WireBounded:            wireBounded,
-		WireAccountID:          wireAccountID,
-		WireCustomerPricingRef: wirePricing,
-		WireChargePolicyRef:    wirePolicy,
+		AccountID:          account,
+		StoreID:            storeResolver,
+		CustomerPricingRef: customerPricing,
+		ChargePolicyRef:    chargePolicy,
+		OperatorRateRef:    operatorRate,
+		WireBounded:        wireBounded,
+		WireAccountID:      wireAccountID,
 		// The adapter exists only for a binding that passed the binding
 		// validation, so the identity bundle it publishes carries the
 		// monetary-host capability: a complete, validated monetary authority

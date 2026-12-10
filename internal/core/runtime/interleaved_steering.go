@@ -123,17 +123,32 @@ func (e *Executor) refreshMemoSteeringFacts(
 	if len(ingress.Items) == 0 && len(ingress.Messages) == 0 {
 		ingress = memoProjectionBaseline(facts)
 	}
-	projected, ev, err := conversationprojection.Project(ingress, snap)
+	identityMemo, releaseIdentityMemo, hasIdentityMemo := prefixIdentityMemoForSnap(ctx, snap)
+	if hasIdentityMemo {
+		defer releaseIdentityMemo()
+	}
+	project := func(c aipapi.Call, s conversationprojection.Snapshot) (aipapi.Call, *conversationprojection.ProjectionEvidence, error) {
+		if hasIdentityMemo {
+			return conversationprojection.ProjectWithMemo(identityMemo, c, s)
+		}
+		return conversationprojection.Project(c, s)
+	}
+	projected, ev, err := project(ingress, snap)
 	if err != nil {
 		e.logMemoSteeringRefreshFailure(ctx, facts.traceID, "projection", err)
 		return facts, false
 	}
-	filtered, err := conversationprojection.FilterNeverBackend(ingress, snap)
+	var filtered aipapi.Call
+	if hasIdentityMemo {
+		filtered, err = conversationprojection.FilterNeverBackendWithMemo(identityMemo, ingress, snap)
+	} else {
+		filtered, err = conversationprojection.FilterNeverBackend(ingress, snap)
+	}
 	if err != nil {
 		e.logMemoSteeringRefreshFailure(ctx, facts.traceID, "filter", err)
 		return facts, false
 	}
-	updated := cloneRefreshedMemoFacts(facts)
+	updated := facts
 	// Projection owns conversation authority only. Apply its trajectory to the
 	// already-frozen baseline so route overrides and all other admission fields
 	// remain identical across thinker/executor legs.
@@ -153,7 +168,7 @@ func (e *Executor) refreshMemoSteeringFacts(
 	// exclusion is published or retained. Memo suppression removes only the
 	// memo overlay before projection, so it cannot mask a separate instruction
 	// change.
-	oldProjected, oldEv, oldErr := conversationprojection.Project(ingress, facts.conversationSnapshot)
+	oldProjected, oldEv, oldErr := project(ingress, facts.conversationSnapshot)
 	if oldErr != nil {
 		e.logMemoSteeringRefreshFailure(ctx, facts.traceID, "resnapshot", oldErr)
 	} else if providerInstructionsChanged(oldProjected, provenanceOf(oldEv), facts.conversationSnapshot, projected, provenanceOf(ev), snap) {
@@ -166,10 +181,6 @@ func (e *Executor) refreshMemoSteeringFacts(
 	}
 	updated.conversationFilteredBaseline = filtered
 	return updated, true
-}
-
-func cloneRefreshedMemoFacts(source recvTurnFacts) recvTurnFacts {
-	return source.clone()
 }
 
 func conversationRevision(source recvTurnFacts) uint64 {
@@ -229,11 +240,10 @@ func effectiveTrajectoryChanged(
 }
 
 // trajectorySlot is one normalized element of the provider-bound trajectory.
-// Region preserves whether legacy content reaches the instruction section,
-// the message section, or the item stream; positions within the sequence
-// capture effective placement.
+// Region preserves whether content reaches the instruction section or the
+// item stream; positions within the sequence capture effective placement.
 type trajectorySlot struct {
-	region  int // 0: legacy instructions, 1: legacy messages, 2: items
+	region  int // 0: instructions, 2: items
 	message aipapi.Message
 	item    aipapi.Item
 	isItem  bool
@@ -259,9 +269,6 @@ type trajectorySlot struct {
 func cleanedTrajectory(call aipapi.Call, prov []conversationprojection.OverlayProvenance, snap conversationprojection.Snapshot, excluded map[conversationprojection.MessageIdentity]struct{}) []trajectorySlot {
 	volatile := volatileOverlayEmissionIndices(prov, snap)
 	overlayIndices := overlayEmissionIndices(prov)
-	if call.HasItemAuthority() {
-		return cleanedItemTrajectory(call.Items, volatile, overlayIndices, excluded)
-	}
 	excludedMessage := func(message aipapi.Message) bool {
 		id, err := conversationprojection.MessageIdentityOf(message)
 		if err != nil {
@@ -270,23 +277,18 @@ func cleanedTrajectory(call aipapi.Call, prov []conversationprojection.OverlayPr
 		_, ok := excluded[id]
 		return ok
 	}
-	slots := make([]trajectorySlot, 0, len(call.Instructions)+len(call.Messages))
-	appendLegacy := func(region int, messages []aipapi.Message, offset *int) {
-		for _, message := range messages {
-			index := *offset
-			*offset++
-			_, volatileDropped := volatile[index]
-			_, overlayOwned := overlayIndices[index]
-			if volatileDropped || (!overlayOwned && excludedMessage(message)) {
+	slots := make([]trajectorySlot, 0, len(call.Instructions)+len(call.Items))
+	if call.HasItemAuthority() {
+		// Overlay indexes remain item-space positions; the explicit envelope is not an overlay region.
+		for _, message := range call.Instructions {
+			if excludedMessage(message) {
 				continue
 			}
 			message.Metadata = nil
-			slots = append(slots, trajectorySlot{region: region, message: message})
+			slots = append(slots, trajectorySlot{region: 0, message: message})
 		}
+		return append(slots, cleanedItemTrajectory(call.Items, volatile, overlayIndices, excluded)...)
 	}
-	offset := 0
-	appendLegacy(0, call.Instructions, &offset)
-	appendLegacy(1, call.Messages, &offset)
 	return slots
 }
 
@@ -418,6 +420,15 @@ type providerInstruction struct {
 // excluded; the payload itself is compared exactly.
 func providerInstructions(call aipapi.Call) []providerInstruction {
 	instructions := make([]providerInstruction, 0, len(call.Instructions)+len(call.Messages)+len(call.Items))
+	appendLegacy := func(region int, messages []aipapi.Message) {
+		for _, message := range messages {
+			switch message.Role {
+			case aipapi.RoleSystem, aipapi.RoleDeveloper:
+				instructions = append(instructions, providerInstruction{region: region, message: providerInstructionMessage(message)})
+			}
+		}
+	}
+	appendLegacy(0, call.Instructions)
 	if call.HasItemAuthority() {
 		for _, item := range call.Items {
 			if item.Kind != aipapi.ItemKindMessage {
@@ -430,16 +441,6 @@ func providerInstructions(call aipapi.Call) []providerInstruction {
 		}
 		return instructions
 	}
-	appendLegacy := func(region int, messages []aipapi.Message) {
-		for _, message := range messages {
-			switch message.Role {
-			case aipapi.RoleSystem, aipapi.RoleDeveloper:
-				instructions = append(instructions, providerInstruction{region: region, message: providerInstructionMessage(message)})
-			}
-		}
-	}
-	appendLegacy(0, call.Instructions)
-	appendLegacy(1, call.Messages)
 	return instructions
 }
 

@@ -133,6 +133,31 @@ func TestResolveClientIPForwardedQuotedBracketedIPv6(t *testing.T) {
 	}
 }
 
+func TestResolveClientIPRejectsRepeatedForwardedFor(t *testing.T) {
+	t.Parallel()
+	for _, header := range []string{
+		`for=198.51.100.10;for=198.51.100.11`,
+		`for=;for=198.51.100.10`,
+		`for="";For=198.51.100.10`,
+	} {
+		t.Run(header, func(t *testing.T) {
+			req, err := http.NewRequest(http.MethodGet, "http://example.test", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.RemoteAddr = "192.0.2.2:443"
+			req.Header.Set("Forwarded", header)
+			got, err := ResolveClientIP(req, ResolverConfig{
+				Source:         SourceForwarded,
+				TrustedProxies: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")},
+			})
+			if err == nil || got.IsValid() {
+				t.Fatalf("ambiguous Forwarded resolved to %s, err=%v", got, err)
+			}
+		})
+	}
+}
+
 func TestResolveClientIPMalformedAuthoritativeHeaderFailsClosed(t *testing.T) {
 	t.Parallel()
 

@@ -320,7 +320,7 @@ func TestPreviewPolicyRefusesHostedWebSearchHistory(t *testing.T) {
 			},
 			{
 				Kind:     aipapi.ItemKindToolCall,
-				ToolCall: &aipapi.ToolCallItem{CallID: "call_1", Name: "web_search", Arguments: json.RawMessage(`{"query":"weather"}`)},
+				ToolCall: toolCallItem("call_1", "web_search", json.RawMessage(`{"query":"weather"}`)),
 			},
 			{
 				Kind:       aipapi.ItemKindToolResult,

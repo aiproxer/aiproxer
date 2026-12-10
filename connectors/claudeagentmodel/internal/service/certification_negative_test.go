@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -113,14 +114,16 @@ func TestReadApprovedIdentity_CommittedOracleDoesNotPinModelCatalogue(t *testing
 
 func TestCertificationVerifyInputs_RecordCannotAuthorizeVerify(t *testing.T) {
 	t.Parallel()
+	absPath := func(name string) string { return filepath.Join(t.TempDir(), name) }
+	runtimePath, cliPath, expectPath := absPath("runtime"), absPath("cli"), absPath("expect")
 	if _, err := certificationVerifyInputs("", "", ""); !errors.Is(err, errCertificationUnset) {
 		t.Fatalf("all-unset err=%v", err)
 	}
-	if _, err := certificationVerifyInputs("/runtime", "/cli", ""); err == nil || !strings.Contains(err.Error(), "AIP_CLAUDE_MODEL_CERT_EXPECT") {
+	if _, err := certificationVerifyInputs(runtimePath, cliPath, ""); err == nil || !strings.Contains(err.Error(), "AIP_CLAUDE_MODEL_CERT_EXPECT") {
 		t.Fatalf("missing EXPECT err=%v", err)
 	}
 	out := filepath.Join(t.TempDir(), "candidate.json")
-	if _, err := certificationRecordInputs("/runtime", "/cli", out); err != nil {
+	if _, err := certificationRecordInputs(runtimePath, cliPath, out); err != nil {
 		t.Fatalf("record without EXPECT must be allowed: %v", err)
 	}
 	if err := writeInstalledIdentity(out, approvedIdentityFixture()); err != nil {
@@ -129,13 +132,13 @@ func TestCertificationVerifyInputs_RecordCannotAuthorizeVerify(t *testing.T) {
 	if _, err := os.Stat(out); err != nil {
 		t.Fatalf("record mode did not write a candidate: %v", err)
 	}
-	if _, err := certificationVerifyInputs("/runtime", "/cli", ""); err == nil {
+	if _, err := certificationVerifyInputs(runtimePath, cliPath, ""); err == nil {
 		t.Fatal("a written candidate must not satisfy verify without an approved expected identity")
 	}
-	if _, err := certificationRecordInputs("/runtime", "/cli", ""); err == nil {
+	if _, err := certificationRecordInputs(runtimePath, cliPath, ""); err == nil {
 		t.Fatal("record without OUT must fail")
 	}
-	if _, err := certificationVerifyInputs("relative", "/cli", "/expect"); err == nil {
+	if _, err := certificationVerifyInputs("relative", cliPath, expectPath); err == nil {
 		t.Fatal("relative runtime must fail")
 	}
 }
@@ -177,8 +180,10 @@ func TestWriteInstalledIdentity_ForcesPrivateMode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := info.Mode().Perm(); got != 0o600 {
-		t.Fatalf("observed identity mode=%o want=600", got)
+	if runtime.GOOS != "windows" {
+		if got := info.Mode().Perm(); got != 0o600 {
+			t.Fatalf("observed identity mode=%o want=600", got)
+		}
 	}
 }
 

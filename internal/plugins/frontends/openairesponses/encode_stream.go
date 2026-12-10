@@ -2,7 +2,6 @@ package openairesponses
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -10,7 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
+	"unicode/utf8"
 
 	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
 	"github.com/aiproxer/aiproxer/internal/core/stream"
@@ -19,6 +18,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/openaiwire"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/sessionwire"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 func WriteStreamSSE(ctx context.Context, w http.ResponseWriter, call *aipapi.Call, es aipapi.EventStream, opts EncodeOptions) error {
@@ -26,56 +26,16 @@ func WriteStreamSSE(ctx context.Context, w http.ResponseWriter, call *aipapi.Cal
 	if model == "" {
 		model = "gpt-4o-mini"
 	}
-	opts = defaultEncodeOptions(call, opts)
+	opts = defaultEncodeOptions(opts)
 	return writeStreamSSECore(ctx, w, model, opts.ResponseID, opts.MessageID, opts.CreatedAt, opts.ExposeAipUsageExtensions, opts, func(w http.ResponseWriter) {
 		sessionwire.WriteResponseCarriers(w, call)
-	}, es, true)
+	}, es)
 }
 
-// WireWriteStreamSSE emits responses SSE events incrementally from the canonical stream for wire fast-path execution.
-// It is deterministic-only: creation time comes from the response context
-// seeds and it never consults an executor clock. Clock-selected wire encoding
-// goes through the handler closure into wireWriteStreamSSEWithOptions.
-func WireWriteStreamSSE(ctx context.Context, w http.ResponseWriter, rc frontendpipe.ResponseContext, es aipapi.EventStream, exposeExt bool) error {
-	return wireWriteStreamSSEWithOptions(ctx, w, rc, es, EncodeOptions{ExposeAipUsageExtensions: exposeExt})
-}
-
-// wireWriteStreamSSEWithOptions emits responses SSE events from the canonical
-// stream using caller-selected encode options, sharing the canonical encoder
-// core. Zero option fields fall back to the response context deterministic
-// seeds, preserving canonical zero/default normalization.
-func wireWriteStreamSSEWithOptions(ctx context.Context, w http.ResponseWriter, rc frontendpipe.ResponseContext, es aipapi.EventStream, opts EncodeOptions) error {
-	model := rc.ClientModel()
-	if model == "" {
-		model = rc.EffectiveModel()
-	}
-	if model == "" {
-		model = "gpt-4o-mini"
-	}
-	rid := opts.ResponseID
-	if rid == "" {
-		rid = rc.OpenAIResponseID()
-	}
-	mid := opts.MessageID
-	if mid == "" {
-		mid = rc.OpenAIMessageID()
-	}
-	ts := opts.CreatedAt
-	if ts == 0 {
-		ts = rc.DeterministicTimestamp()
-	}
-	if ts == 0 {
-		ts = time.Now().Unix()
-	}
-	return writeStreamSSECore(ctx, w, model, rid, mid, ts, opts.ExposeAipUsageExtensions, opts, func(w http.ResponseWriter) {
-		rc.WriteSessionHeaders(w)
-	}, es, false)
-}
-
-func writeStreamSSECore(ctx context.Context, w http.ResponseWriter, model, rid, mid string, ts int64, exposeExt bool, opts EncodeOptions, writeCarriers func(w http.ResponseWriter), es aipapi.EventStream, closeBeforePump bool) error {
+func writeStreamSSECore(ctx context.Context, w http.ResponseWriter, model, rid, mid string, ts int64, exposeExt bool, opts EncodeOptions, writeCarriers func(w http.ResponseWriter), es aipapi.EventStream) error {
 	namespaceTools := opts.namespaceTools
-	// Canonical encoding owns pre-pump cleanup; wire replay retains its caller's
-	// raw-stream fallback close. Neither path adds a close after PumpSSE takes over.
+	// The encoder owns cleanup until PumpSSE takes over.
+	closeBeforePump := true
 	defer func() {
 		if closeBeforePump && es != nil {
 			_ = es.Close() // Preserve the initial framing/write failure.
@@ -174,6 +134,7 @@ func writeStreamSSECore(ctx context.Context, w http.ResponseWriter, model, rid, 
 		Status:    "in_progress",
 		Model:     model,
 		Output:    []any{},
+		Store:     opts.store,
 	}
 	createdResponse.PreviousResponseID = opts.previousResponseID
 	releaseResponse := func() {}
@@ -220,7 +181,7 @@ func writeStreamSSECore(ctx context.Context, w http.ResponseWriter, model, rid, 
 			return err
 		}
 		var doneObj map[string]any
-		if err := json.Unmarshal(canon, &doneObj); err != nil {
+		if err := jsoncodec.Unmarshal(canon, &doneObj); err != nil {
 			return fmt.Errorf("openairesponses: invalid reasoning item")
 		}
 		idx := nextOutIdx
@@ -270,7 +231,7 @@ func writeStreamSSECore(ctx context.Context, w http.ResponseWriter, model, rid, 
 			Type:           "response.output_item.done",
 			SequenceNumber: nextSeq(),
 			OutputIndex:    idx,
-			Item:           append(json.RawMessage(nil), canon...),
+			Item:           append(jsoncodec.RawMessage(nil), canon...),
 		}); err != nil {
 			return err
 		}
@@ -515,6 +476,9 @@ func writeStreamSSECore(ctx context.Context, w http.ResponseWriter, model, rid, 
 			if err != nil {
 				return false, err
 			}
+			if !utf8.ValidString(ev.Delta) {
+				return false, fmt.Errorf("openairesponses: argument delta is not valid UTF-8")
+			}
 			st.Args.WriteString(ev.Delta)
 			event := "response.function_call_arguments.delta"
 			if st.Custom {
@@ -692,7 +656,7 @@ func writeStreamSSECore(ctx context.Context, w http.ResponseWriter, model, rid, 
 		return false, nil
 	}, func(err error) error {
 		releaseResponse()
-		if errors.Is(err, leglifecycle.ErrALegCanceled) {
+		if errors.Is(err, leglifecycle.ErrALegCanceled) && !errors.Is(err, leglifecycle.ErrOperatorTerminated) {
 			return nil
 		}
 		failure := responseStreamFailure(execerr.ClassifyExecute(err))

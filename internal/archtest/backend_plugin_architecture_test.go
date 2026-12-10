@@ -202,8 +202,9 @@ func TestDynamic_BackendFactoryDepsIsGenericAlias(t *testing.T) {
 	// snapshot (api-key-backend-credential-contract task 2); it names no
 	// connector and carries only ordered slot values keyed by env root.
 	allow := map[string]struct{}{
-		"Identity":    {},
-		"Credentials": {},
+		"Identity":            {},
+		"Credentials":         {},
+		"MaxRequestBodyBytes": {},
 		// PreparedSendProfile is the typed economic-profile attachment for one
 		// native backend instance (BF403P). It names no connector: the field
 		// carries the public billing value the assembly scoped to the row.

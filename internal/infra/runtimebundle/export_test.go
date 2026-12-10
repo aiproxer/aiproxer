@@ -14,10 +14,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/controlplane"
 	"github.com/aiproxer/aiproxer/internal/core/conversationprojection"
 	"github.com/aiproxer/aiproxer/internal/core/diag"
-	"github.com/aiproxer/aiproxer/internal/core/execbackend"
 	"github.com/aiproxer/aiproxer/internal/core/extensions"
-	"github.com/aiproxer/aiproxer/internal/core/hooks"
-	"github.com/aiproxer/aiproxer/internal/core/largebody"
 	"github.com/aiproxer/aiproxer/internal/core/modelcatalog"
 	"github.com/aiproxer/aiproxer/internal/core/modelregistry"
 	"github.com/aiproxer/aiproxer/internal/core/routeoverride"
@@ -36,7 +33,6 @@ import (
 	"github.com/aiproxer/aiproxer/internal/standardplugins/featurehost"
 	httpcontract "github.com/aiproxer/aiproxer/internal/stdhttp/contract"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
-	aipfeature "github.com/aiproxer/aiproxer/pkg/aipsdk/feature"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/transport/httpauth"
 )
@@ -68,7 +64,7 @@ func GenerationExecutorOf(g GenerationRuntime) *runtime.Executor {
 // process and the storage teardown; the cleanup joins every loop the
 // candidate started.
 func ProxyMemoryGenerationForTest(ctx context.Context, in GenerationCompileInput) (*proxymemory.Worker, *runtime.Executor, func() error, error) {
-	gc, err := compileGenerationCandidate(ctx, in, true)
+	gc, _, err := compileGenerationCandidate(ctx, in, true)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -155,7 +151,7 @@ func CompileCandidate(ctx context.Context, in GenerationCompileInput) (*Candidat
 		}
 		return compileCandidate(ctx, in)
 	}
-	compiled, err := compileGenerationCandidate(ctx, in, false)
+	compiled, _, err := compileGenerationCandidate(ctx, in, false)
 	return compiled.cand, err
 }
 
@@ -516,87 +512,6 @@ func (c *CandidateHTTPCompile) TerminalWorkMetrics() *terminalworkapp.MetricsObs
 	return CandidateTerminalWorkMetrics(c)
 }
 func (c *CandidateHTTPCompile) UpstreamHTTP() *http.Client { return CandidateUpstreamHTTP(c) }
-
-func NewCompositionGenIDForTest() string {
-	return newCompositionGenID()
-}
-
-// compositionTestBackendRow returns the minimal eligible backend row the
-// composition assessor sentinels build through the real production path.
-func compositionTestBackendRow() (map[string]execbackend.Backend, routing.BackendExecutionResolver) {
-	backends := map[string]execbackend.Backend{
-		"test-backend": {
-			ResolveWireRequest: func(context.Context, largebody.WireRequestFacts, routing.AttemptCandidate) largebody.WireRequestSupport {
-				return largebody.WireRequestSupport{
-					Compatible: true,
-					Reason:     largebody.WireSupportReasonNone,
-				}
-			},
-			ResolveWireDomain: func(context.Context, largebody.WireDomainFacts) largebody.WireDomainSupport {
-				return largebody.WireDomainSupport{
-					Compatible:       true,
-					AnyAcceptedModel: true,
-					Reason:           largebody.WireSupportReasonNone,
-				}
-			},
-		},
-	}
-	execResolver := routing.BackendExecutionResolverFunc(func(string) (aipsdk.BackendExecutionClass, bool) {
-		return aipsdk.BackendExecutionInference, true
-	})
-	return backends, execResolver
-}
-
-// BuildCompositionAssessorForTest builds one production large-body assessor
-// composition through the real buildLargeBodyAssessor path with a minimal
-// eligible backend row. snapGen travels the same input production uses;
-// composition identity must not derive from it, so two builds sharing one
-// populated (or absent) publisher must still disagree.
-func BuildCompositionAssessorForTest(snapGen *snapshotgen.Publisher) (*runtime.ProductionLargeBodyAssessor, string, error) {
-	backends, execResolver := compositionTestBackendRow()
-	return buildLargeBodyAssessor(largeBodyAssessorInput{
-		Cfg: &config.Config{},
-		In: executorBuildInput{
-			Model:              &modelRuntime{Backends: backends},
-			SnapshotGeneration: snapGen,
-		},
-		DefBE:        "test-backend",
-		ExecResolver: execResolver,
-		ExecPolicy:   config.ExecutionCompositionSafe,
-	})
-}
-
-// OccupancyAssessorTestInput drives the real buildLargeBodyAssessor production
-// path with caller-supplied frozen plane contributions, hook-bus occupancy,
-// production ports and core ports. Zero values select the clean baseline.
-type OccupancyAssessorTestInput struct {
-	Frozen    aipfeature.FrozenPlaneSet
-	Bus       *hooks.Bus
-	Prod      ProductionOptions
-	CorePorts runtime.CorePorts
-}
-
-// BuildOccupancyAssessorForTest builds one production large-body assessor
-// composition through the real buildLargeBodyAssessor path with the same
-// minimal eligible backend row as BuildCompositionAssessorForTest, plus the
-// given occupancy inputs. It exercises the derived-catalog census seeding and
-// frozen/bus/port occupancy projection without replacing the builder.
-func BuildOccupancyAssessorForTest(in OccupancyAssessorTestInput) (*runtime.ProductionLargeBodyAssessor, string, error) {
-	backends, execResolver := compositionTestBackendRow()
-	return buildLargeBodyAssessor(largeBodyAssessorInput{
-		Cfg:  &config.Config{},
-		Bctx: buildContext{Bus: in.Bus},
-		Opts: &BuildOptions{FeaturePlanes: in.Frozen},
-		In: executorBuildInput{
-			Model:     &modelRuntime{Backends: backends},
-			CorePorts: in.CorePorts,
-		},
-		Prod:         in.Prod,
-		DefBE:        "test-backend",
-		ExecResolver: execResolver,
-		ExecPolicy:   config.ExecutionCompositionSafe,
-	})
-}
 
 func ResolveCandidateConvReaderForTest(ports featurehost.CorePorts, sf *featurehost.Runtime) (conversationprojection.Reader, bool) {
 	return resolveCandidateConvReader(ports, sf)

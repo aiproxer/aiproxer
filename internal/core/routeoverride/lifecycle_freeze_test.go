@@ -23,14 +23,6 @@ package routeoverride_test
 //     package freezes the store invariants that make that single snapshot
 //     safe to treat as the post-commit route authority.
 //
-// What this explicitly does NOT claim (out of scope, needs future tasks):
-//   - AssessLargeBody late-route envelopes and ExecuteLargeBody live reads do
-//     not exist yet; no envelope is computed here. The frozen invariant is
-//     only that the live read is a single Snapshot after authoritative A-leg
-//     fetch, already ordered before B-leg open by the runtime barrier.
-//
-// Test-only, no production diff.
-
 import (
 	"context"
 	"testing"

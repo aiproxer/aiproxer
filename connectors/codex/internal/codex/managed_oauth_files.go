@@ -1,13 +1,14 @@
 package codex
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 func loadManagedAccounts(dir string, filter []string) ([]managedAccount, error) {
@@ -63,8 +64,8 @@ func parseManagedAccountFile(path string) (managedAccount, bool, error) {
 	if err != nil {
 		return managedAccount{}, false, err
 	}
-	var root map[string]json.RawMessage
-	if err := json.Unmarshal(b, &root); err != nil {
+	var root map[string]jsoncodec.RawMessage
+	if err := jsoncodec.Unmarshal(b, &root); err != nil {
 		return managedAccount{}, false, fmt.Errorf("%s: %s: invalid JSON: %w", ID, path, err)
 	}
 	acct := managedAccount{
@@ -74,8 +75,8 @@ func parseManagedAccountFile(path string) (managedAccount, bool, error) {
 		RefreshToken: jsonRawString(root, "refresh_token", "refreshToken"),
 	}
 	if tokensRaw, ok := root["tokens"]; ok {
-		var tokens map[string]json.RawMessage
-		if err := json.Unmarshal(tokensRaw, &tokens); err == nil {
+		var tokens map[string]jsoncodec.RawMessage
+		if err := jsoncodec.Unmarshal(tokensRaw, &tokens); err == nil {
 			acct.AccessToken = firstNonEmpty(acct.AccessToken, jsonRawString(tokens, "access_token", "accessToken"))
 			acct.RefreshToken = firstNonEmpty(acct.RefreshToken, jsonRawString(tokens, "refresh_token", "refreshToken"))
 			acct.ID = firstNonEmpty(acct.ID, jsonRawString(tokens, "account_id", "accountID", "id"))
@@ -86,7 +87,7 @@ func parseManagedAccountFile(path string) (managedAccount, bool, error) {
 	}
 	if qhRaw, ok := root["quota_headers"]; ok {
 		var qh map[string]string
-		if err := json.Unmarshal(qhRaw, &qh); err == nil {
+		if err := jsoncodec.Unmarshal(qhRaw, &qh); err == nil {
 			acct.PlanType = strings.TrimSpace(qh["x-codex-plan-type"])
 		}
 	}
@@ -139,14 +140,14 @@ func checkTokenFilePermissions(path string) error {
 	return nil
 }
 
-func jsonRawString(m map[string]json.RawMessage, keys ...string) string {
+func jsonRawString(m map[string]jsoncodec.RawMessage, keys ...string) string {
 	for _, key := range keys {
 		raw, ok := m[key]
 		if !ok {
 			continue
 		}
 		var s string
-		if err := json.Unmarshal(raw, &s); err != nil {
+		if err := jsoncodec.Unmarshal(raw, &s); err != nil {
 			continue
 		}
 		if v := strings.TrimSpace(s); v != "" {

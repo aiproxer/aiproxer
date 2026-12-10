@@ -15,6 +15,9 @@ import (
 // YAML, secrets, and pkg/aipsdk/backendplugin.RuntimePolicy only.
 type GenericBackendFactoryDeps struct {
 	Identity identity.Config
+	// MaxRequestBodyBytes is the candidate ingress limit used to size discovered
+	// connector invocations. Zero leaves the factory install policy in effect.
+	MaxRequestBodyBytes int64
 	// Credentials is the authorized per-candidate numbered-credential
 	// snapshot. Factories prefer it over Install-time or request-time
 	// environment reads; the zero value preserves the legacy source.

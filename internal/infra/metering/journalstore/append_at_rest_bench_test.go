@@ -46,7 +46,7 @@ func benchAtRestFact(i int) metering.Fact {
 }
 
 // seededAtRestJournal preloads size facts so the timed loop starts from a
-// journal that already holds history. Seeding runs before b.Loop.
+// journal that already holds history. Call it with the timer stopped.
 func seededAtRestJournal(b *testing.B, size int) *MemoryStore {
 	b.Helper()
 	store, err := NewMemoryStore(MemoryConfig{
@@ -56,7 +56,6 @@ func seededAtRestJournal(b *testing.B, size int) *MemoryStore {
 	if err != nil {
 		b.Fatalf("new store: %v", err)
 	}
-	b.Cleanup(func() { _ = store.Close() })
 	for i := range size {
 		if err := store.SeedSourceKeyForTest(fmt.Sprintf("seed-%d", i), benchAtRestFact(i)); err != nil {
 			b.Fatalf("seed %d: %v", i, err)

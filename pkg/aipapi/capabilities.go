@@ -150,6 +150,10 @@ func RequiredCapabilities(c Call) []Capability {
 			scanParts := func(parts []ContentPart) {
 				for _, cp := range parts {
 					switch cp.Kind {
+					case ContentPartRefusal:
+						if cp.ChatRefusalContent != "" {
+							add(CapabilityAssistantRefusal)
+						}
 					case ContentPartImageRef:
 						add(CapabilityVision)
 					case ContentPartFileRef:
@@ -167,7 +171,7 @@ func RequiredCapabilities(c Call) []Capability {
 			if item.ToolResult != nil {
 				scanParts(item.ToolResult.Parts)
 			}
-			if item.ToolCall != nil && item.ToolCall.CustomTool || item.ToolResult != nil && len(item.ToolResult.CustomOutput) > 0 {
+			if item.ToolCall != nil && item.ToolCall.CustomTool || item.ToolResult != nil && item.ToolResult.CustomOutputLen() > 0 {
 				add(CapabilityCustomTools)
 			}
 			if item.Kind == ItemKindToolCall || item.Kind == ItemKindToolResult {
@@ -311,6 +315,7 @@ func StripReasoningForAttempt(c *Call) bool {
 		return false
 	}
 	stripped := false
+	c.Instructions = stripMessageReasoning(c.Instructions, &stripped)
 	if c.HasItemAuthority() {
 		kept := c.Items[:0]
 		for _, item := range c.Items {
@@ -338,7 +343,6 @@ func StripReasoningForAttempt(c *Call) bool {
 		}
 		c.Items = kept
 	} else {
-		c.Instructions = stripMessageReasoning(c.Instructions, &stripped)
 		c.Messages = stripMessageReasoning(c.Messages, &stripped)
 	}
 	return stripped

@@ -18,14 +18,22 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/core/safety"
 	accountingpreflight "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/preflight"
+	"github.com/aiproxer/aiproxer/internal/core/usageevidence"
+	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/controltool"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/request"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/session"
+	sdkterminal "github.com/aiproxer/aiproxer/pkg/aipsdk/terminal"
 	aipworkspace "github.com/aiproxer/aiproxer/pkg/aipsdk/workspace"
 )
 
 func (e *Executor) candidateAttemptMeta(ctx context.Context, rf requestFacts, attempt aipapi.Call, c routing.AttemptCandidate, be execbackend.Backend) request.AttemptMeta {
+	replay := execbackend.EffectiveReplaySupport(ctx, be, attempt, routing.BackendFacingCandidate(c))
+	return e.attemptMetaWithReplay(rf, attempt, c, be, replay)
+}
+
+func (e *Executor) attemptMetaWithReplay(rf requestFacts, attempt aipapi.Call, c routing.AttemptCandidate, be execbackend.Backend, replay aipapi.ReasoningReplaySupport) request.AttemptMeta {
 	meta := request.AttemptMeta{
 		TraceID:         rf.traceID,
 		ALegID:          rf.aLegID,
@@ -33,7 +41,8 @@ func (e *Executor) candidateAttemptMeta(ctx context.Context, rf requestFacts, at
 		BackendID:       strings.TrimSpace(c.Primary.Backend),
 		BackendPrefixes: execbackend.CloneBackendPrefixes(be),
 		Model:           strings.TrimSpace(c.Primary.Model),
-		ReplaySupport:   execbackend.EffectiveReplaySupport(ctx, be, attempt, routing.BackendFacingCandidate(c)),
+		UpstreamModel:   strings.TrimSpace(c.Primary.WireModel()),
+		ReplaySupport:   replay,
 		// The attempt policy unifies restored and client-sent reasoning:
 		// under log_skip, transforms withhold unrepresentable restores
 		// instead of excluding the candidate.
@@ -56,6 +65,39 @@ func (e *Executor) candidateAttemptMeta(ctx context.Context, rf requestFacts, at
 	return meta
 }
 
+func (e *Executor) validateCandidateCall(ctx context.Context, call aipapi.Call, view request.PreOpenMeta, beforeAccounting bool) error {
+	if e.RuntimeSnapshot == nil {
+		return nil
+	}
+	for _, tr := range e.RuntimeSnapshot.AttemptTransforms() {
+		check, ok := tr.(request.PreOpenValidator)
+		if !ok || execctx.IsSuppressedPluginID(ctx, tr.ID()) {
+			continue
+		}
+		run := extensions.RunPreOpenValidator
+		if beforeAccounting {
+			run = extensions.RunPreAccountingValidator
+		}
+		if err := run(ctx, e.Log, e.ExtensionMetrics, tr, check, call, view); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (e *Executor) candidateProjectionMeta(tx *attemptTx, c routing.AttemptCandidate, be execbackend.Backend, replay aipapi.ReasoningReplaySupport, call aipapi.Call) request.PreOpenMeta {
+	if e.RuntimeSnapshot == nil {
+		return request.PreOpenMeta{}
+	}
+	view := request.PreOpenMeta{AttemptMeta: e.attemptMetaWithReplay(tx.reqFacts, call, c, be, replay)}
+	view.BLegID = tx.bleg.BLegID
+	if tx.controlTool.active() {
+		tool := tx.controlTool.projection.Tool()
+		view.ControlTool = &tool
+	}
+	return view
+}
+
 func cloneSessionView(src session.SessionView) session.SessionView {
 	src.Labels = maps.Clone(src.Labels)
 	return src
@@ -65,17 +107,6 @@ func cloneWorkspaceView(src aipworkspace.WorkspaceView) aipworkspace.WorkspaceVi
 	src.Markers = slices.Clone(src.Markers)
 	src.Labels = maps.Clone(src.Labels)
 	return src
-}
-
-func (e *Executor) noteAttemptTransformExclude(ctx context.Context, traceID string, c routing.AttemptCandidate, res extensions.AttemptTransformStageResult, failures *candidateFailureHistory) {
-	diag.LogDecision(ctx, e.Log, "attempt_transform_exclude", diag.AttrOpts{CallID: traceID},
-		slog.String("decision", "exclude_candidate"), slog.String("candidate_key", c.Key),
-		slog.String("backend", c.Primary.Backend), slog.String("reason_code", res.ReasonCode),
-		slog.String("provider_id", res.ProviderID))
-	e.notePlanCandidate(ctx, traceID, c.Key, nil)
-	if failures != nil && failures.TransformExcludes != nil {
-		failures.TransformExcludes.noteTransform(res.ReasonCode)
-	}
 }
 
 func pinCandidateRouteIdentity(attempt *aipapi.Call, baseline aipapi.Call) {
@@ -96,17 +127,17 @@ type postHookRederiveResult struct {
 
 func (e *Executor) rederiveAfterRequestHooks(
 	ctx context.Context,
-	rf requestFacts,
-	route routeFacts,
+	tx *attemptTx,
 	attempt *aipapi.Call,
 	c routing.AttemptCandidate,
 	be execbackend.Backend,
+	replay aipapi.ReasoningReplaySupport,
 	stickyBackendID string,
 	stickyBinding bool,
-	failures *candidateFailureHistory,
 	automaticCacheReported bool,
 	parallel bool,
 ) (postHookRederiveResult, error) {
+	rf, route, failures := tx.reqFacts, tx.routeFacts, tx.failures
 	var out postHookRederiveResult
 	if attempt == nil {
 		return out, fmt.Errorf("executor: nil attempt after hooks")
@@ -114,7 +145,7 @@ func (e *Executor) rederiveAfterRequestHooks(
 	pinCandidateRouteIdentity(attempt, rf.baseline)
 	restoreAutomaticCacheControlFromBaseline(rf.baseline, attempt)
 	restoreOrderedCacheBreakpointsFromBaseline(rf.baseline, attempt)
-	orderedUnresolved := stripUnresolvableOrderedCache(attempt)
+	orderedUnresolved := stripUnresolvableOrderedCache(rf.baseline, attempt)
 	if vErr := attempt.Validate(); vErr != nil {
 		return out, fmt.Errorf("executor: post-hook validate: %w", vErr)
 	}
@@ -227,7 +258,12 @@ func (e *Executor) rederiveAfterRequestHooks(
 	var preflightOK bool
 	preflightDeferred := e.deferThinkingPreflight(attempt.Options, facts.Facts)
 	if !preflightDeferred {
-		decision, preflightOK = e.runPreflight(ctx, rf.traceID, *attempt, c, facts.Facts)
+		var err error
+		decision, preflightOK, err = e.runPreflight(ctx, rf, *attempt, c, facts.Facts, e.candidateProjectionMeta(tx, c, be, replay, *attempt))
+		if err != nil {
+			tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, usagelimit.ReleaseKindAdmissionFailure, usageevidence.LegOutcomeNeverStarted, err, "")
+			return out, err
+		}
 		if preflightOK {
 			if !decision.Allowed {
 				if err := ctx.Err(); err != nil {

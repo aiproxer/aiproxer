@@ -1,9 +1,10 @@
 package codex
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/connectors/codex/internal/jsonpresence"
 	"github.com/aiproxer/aiproxer/connectors/codex/internal/responseitem"
@@ -51,13 +52,13 @@ type functionCallItem struct {
 func (functionCallItem) inputItem() {}
 
 type opaqueResponseItem struct {
-	raw json.RawMessage
+	raw jsoncodec.RawMessage
 }
 
 func (opaqueResponseItem) inputItem() {}
 
 func (i opaqueResponseItem) MarshalJSON() ([]byte, error) {
-	if !json.Valid(i.raw) {
+	if !jsoncodec.Valid(i.raw) {
 		return nil, fmt.Errorf("%s: invalid opaque response item", ID)
 	}
 	return append([]byte(nil), i.raw...), nil
@@ -180,10 +181,10 @@ func normalizeCompactionInputItems(items []inputItem) ([]inputItem, error) {
 		var header struct {
 			Type string `json:"type"`
 		}
-		if json.Unmarshal(opaque.raw, &header) != nil {
+		if jsoncodec.Unmarshal(opaque.raw, &header) != nil {
 			return nil, fmt.Errorf("%s: invalid exact replay item", ID)
 		}
-		var canon json.RawMessage
+		var canon jsoncodec.RawMessage
 		var err error
 		switch header.Type {
 		case "reasoning":
@@ -316,7 +317,7 @@ func buildItemAuthorityInputItems(items []aipapi.Item) ([]inputItem, error) {
 				if strings.TrimSpace(item.Compaction.EncapsulatedID) == "" && strings.TrimSpace(item.Compaction.EncryptedContent) == "" {
 					return nil, fmt.Errorf("%s: invalid compaction item", field)
 				}
-				raw, _ = json.Marshal(map[string]any{
+				raw, _ = jsoncodec.Marshal(map[string]any{
 					"type": "compaction", "id": item.Compaction.EncapsulatedID,
 					"encrypted_content": item.Compaction.EncryptedContent,
 				})
@@ -324,10 +325,10 @@ func buildItemAuthorityInputItems(items []aipapi.Item) ([]inputItem, error) {
 			var header struct {
 				Type string `json:"type"`
 			}
-			if !json.Valid(raw) || json.Unmarshal(raw, &header) != nil || header.Type != "compaction" {
+			if !jsoncodec.Valid(raw) || jsoncodec.Unmarshal(raw, &header) != nil || header.Type != "compaction" {
 				return nil, fmt.Errorf("%s: invalid compaction item", field)
 			}
-			out = append(out, opaqueResponseItem{raw: append(json.RawMessage(nil), raw...)})
+			out = append(out, opaqueResponseItem{raw: append(jsoncodec.RawMessage(nil), raw...)})
 		default:
 			return nil, fmt.Errorf("%s: unsupported exact input item kind %q", field, item.Kind)
 		}
@@ -414,7 +415,7 @@ func assistantFunctionCallItems(parts []aipapi.Part, hasTools bool) ([]inputItem
 }
 
 func partToOpaqueResponseItem(p aipapi.Part) (inputItem, bool, error) {
-	var raw json.RawMessage
+	var raw jsoncodec.RawMessage
 	switch p.Kind {
 	case aipapi.PartReasoning:
 		if p.Reasoning == nil {
@@ -432,17 +433,17 @@ func partToOpaqueResponseItem(p aipapi.Part) (inputItem, bool, error) {
 		var header struct {
 			Type string `json:"type"`
 		}
-		if json.Unmarshal(p.Content, &header) != nil || header.Type != "compaction" {
+		if jsoncodec.Unmarshal(p.Content, &header) != nil || header.Type != "compaction" {
 			return nil, false, nil
 		}
 		raw = p.Content
 	default:
 		return nil, false, nil
 	}
-	if !json.Valid(raw) {
+	if !jsoncodec.Valid(raw) {
 		return nil, false, newNativeHistoryBuildError("invalid_opaque")
 	}
-	return opaqueResponseItem{raw: append(json.RawMessage(nil), raw...)}, true, nil
+	return opaqueResponseItem{raw: append(jsoncodec.RawMessage(nil), raw...)}, true, nil
 }
 
 func noToolsFunctionCallText(item inputItem) string {
@@ -484,13 +485,13 @@ func noToolsToolResultText(p aipapi.Part) string {
 	return b.String()
 }
 
-func toolResultDisplayText(raw json.RawMessage) string {
+func toolResultDisplayText(raw jsoncodec.RawMessage) string {
 	if len(raw) == 0 {
 		return ""
 	}
 	if raw[0] == '"' {
 		var s string
-		if json.Unmarshal(raw, &s) == nil {
+		if jsoncodec.Unmarshal(raw, &s) == nil {
 			return s
 		}
 	}
@@ -520,17 +521,17 @@ func partToFunctionCallItem(p aipapi.Part) (inputItem, bool, error) {
 	// Legacy envelope continuation: an older frontend kept the Responses
 	// function_call object inside Content and left the top-level identity empty.
 	var v struct {
-		Type      string          `json:"type"`
-		ID        string          `json:"id"`
-		CallID    string          `json:"call_id"`
-		Name      string          `json:"name"`
-		Arguments json.RawMessage `json:"arguments"`
+		Type      string               `json:"type"`
+		ID        string               `json:"id"`
+		CallID    string               `json:"call_id"`
+		Name      string               `json:"name"`
+		Arguments jsoncodec.RawMessage `json:"arguments"`
 		Function  struct {
-			Name      string          `json:"name"`
-			Arguments json.RawMessage `json:"arguments"`
+			Name      string               `json:"name"`
+			Arguments jsoncodec.RawMessage `json:"arguments"`
 		} `json:"function"`
 	}
-	if err := json.Unmarshal(p.Content, &v); err != nil {
+	if err := jsoncodec.Unmarshal(p.Content, &v); err != nil {
 		return nil, false, nil
 	}
 	t := strings.TrimSpace(v.Type)
@@ -559,7 +560,7 @@ func partToFunctionCallItem(p aipapi.Part) (inputItem, bool, error) {
 		switch args[0] {
 		case '"':
 			var s string
-			if err := json.Unmarshal(args, &s); err != nil {
+			if err := jsoncodec.Unmarshal(args, &s); err != nil {
 				return nil, false, fmt.Errorf("%s: function_call arguments: %w", ID, err)
 			}
 			argStr = s
@@ -587,13 +588,13 @@ func toolResultString(p aipapi.Part) string {
 	if len(p.Content) > 0 {
 		output = string(p.Content)
 	}
-	outputRaw, err := json.Marshal(output)
+	outputRaw, err := jsoncodec.Marshal(output)
 	if err != nil {
 		return output
 	}
-	payload := map[string]json.RawMessage{"output": outputRaw}
-	var existing map[string]json.RawMessage
-	if json.Unmarshal(p.Content, &existing) == nil {
+	payload := map[string]jsoncodec.RawMessage{"output": outputRaw}
+	var existing map[string]jsoncodec.RawMessage
+	if jsoncodec.Unmarshal(p.Content, &existing) == nil {
 		if raw, ok := existing["exit_code"]; ok {
 			payload["exit_code"] = raw
 		}
@@ -601,7 +602,7 @@ func toolResultString(p aipapi.Part) string {
 			payload["workdir"] = raw
 		}
 	}
-	raw, err := json.Marshal(payload)
+	raw, err := jsoncodec.Marshal(payload)
 	if err != nil {
 		return output
 	}

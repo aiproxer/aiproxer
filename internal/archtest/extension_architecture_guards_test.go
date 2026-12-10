@@ -25,6 +25,7 @@ var LegacyABIAllowlist = []string{
 	backendplugin.FeaturePromptCacheResidency,
 	backendplugin.FeatureCancellationHandshake,
 	backendplugin.FeatureReasoningEffortValues,
+	backendplugin.FeatureStreamingBlobs,
 }
 
 var genericABIFieldTerms = map[string]bool{
@@ -43,6 +44,7 @@ var genericABIFieldTerms = map[string]bool{
 	// operation that attaches a producer's claim to it, and economics is the
 	// repo's own neutral name for the observed-value domain.
 	"host": true, "bound": true, "economic": true,
+	"configured": true, "invocation": true, "frames": true,
 }
 
 var neutralABITerms = map[string]bool{
@@ -298,6 +300,15 @@ func TestBackendPluginABI_DetectorRejectsNewProtocolNamedFeature(t *testing.T) {
 	for _, f := range unauthorizedFeatures {
 		if err := ValidateABIFeatureSymbol(f); err == nil {
 			t.Fatalf("expected architecture guard to reject protocol-named ABI feature %q, but it passed", f)
+		}
+	}
+
+	if err := ValidateABIFeatureSymbol("configured_invocation_frames"); err != nil {
+		t.Fatalf("expected provider-neutral configured invocation frames to pass: %v", err)
+	}
+	for _, f := range []string{"configured_openai_invocation_frames", "configured_invocation_anthropic_frames"} {
+		if err := ValidateABIFeatureSymbol(f); err == nil {
+			t.Fatalf("expected architecture guard to reject provider-named ABI feature %q", f)
 		}
 	}
 

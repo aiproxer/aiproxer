@@ -744,3 +744,39 @@ func TestSourceReferenceMap_RejectedClaimLeavesNoReferenceSlot(t *testing.T) {
 		t.Fatalf("replay after a rejected claim = %+v, want a replay no-op", replay)
 	}
 }
+
+// TestScopeDigestAndHostBoundObservationIDArePinned pins the durable host
+// identity. ScopeDigest feeds HostBoundObservationID, which is persisted with
+// the bound observation, so its bytes must change only under an explicit
+// identity-format change; the shared transport codec must not alter them.
+func TestScopeDigestAndHostBoundObservationIDArePinned(t *testing.T) {
+	t.Parallel()
+	view := scope.PrincipalScopeView{
+		SubjectKind:    scope.SubjectService,
+		PrincipalID:    scope.Known("principal-1"),
+		DisplayName:    scope.Unknown(),
+		AuthMethod:     scope.Known("api_key"),
+		CredentialID:   scope.Known("cred-1"),
+		Roles:          []string{"reader", "writer"},
+		SafeClaims:     map[string]string{"team": "a<&>b"},
+		TenantID:       scope.Known("tenant-1"),
+		OrganizationID: scope.Unknown(),
+		WorkspaceID:    scope.Known("ws-1"),
+		ProjectID:      scope.Unknown(),
+		DepartmentID:   scope.Known("dept-1"),
+		CostCenterID:   scope.Unknown(),
+		PolicyLabels:   map[string]string{"tier": "gold"},
+		Origin:         scope.OriginClient,
+		ParentTraceID:  scope.Unknown(),
+	}
+	digest := ScopeDigest(view, true)
+	if want := "429be868e0e8b7e78deff811b4fd2eb8ecd0aa94968b8c94a2c81ac527954481"; digest != want {
+		t.Fatalf("ScopeDigest = %q; want pinned %q (durable identity bytes must change only under an explicit identity-format change)", digest, want)
+	}
+	if absent, want := ScopeDigest(scope.PrincipalScopeView{}, false), "a7a017dab13f43832b8e23e243dc12cb1b4f494be24c2dc21654d3afb85e8b7e"; absent != want {
+		t.Fatalf("absent ScopeDigest = %q; want pinned %q", absent, want)
+	}
+	if id := HostBoundObservationID("host-identity", digest); id != "aip-v2-e2db0f9d1bf2cbab20dacf0f187660c77947a31ba627ab30a29727f40ccb986a" {
+		t.Fatalf("HostBoundObservationID = %q; want pinned id", id)
+	}
+}

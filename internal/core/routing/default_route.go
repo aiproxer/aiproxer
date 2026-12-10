@@ -165,6 +165,11 @@ func validateDiscoveredRoute(selector, instance, model string) error {
 	return nil
 }
 
+// SingleLeafModel returns the model identity a selector names when the selector
+// is exactly one route leaf, and the empty string for a composite route or an
+// invalid selector. It is a read-only projection; it never changes routing.
+func SingleLeafModel(selector string) string { return singleLeafModel(selector) }
+
 // singleLeafModel returns the model the route names when the route is exactly
 // one leaf, and the empty string for a composite route. A composite route
 // (failover, weighted, parallel) can run more than one model, so it has no

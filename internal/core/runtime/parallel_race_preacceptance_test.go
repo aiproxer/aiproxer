@@ -22,6 +22,7 @@ import (
 	"io"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -30,10 +31,13 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/b2bua"
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
 	"github.com/aiproxer/aiproxer/internal/core/extensions"
+	"github.com/aiproxer/aiproxer/internal/core/hooks"
 	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
+	coremetering "github.com/aiproxer/aiproxer/internal/core/metering"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/core/usageevidence"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
 	sdkterminal "github.com/aiproxer/aiproxer/pkg/aipsdk/terminal"
 )
 
@@ -62,9 +66,12 @@ type bfpa1PreAcceptanceStream struct {
 	pending   []aipapi.Event
 	late      <-chan struct{}
 
-	recvs   int
-	started chan struct{}
-	once    sync.Once
+	recvs     int
+	cancels   int
+	closes    int
+	lastCause aipapi.CancelCause
+	started   chan struct{}
+	once      sync.Once
 }
 
 func newBFPA1PreAcceptanceStream(late <-chan struct{}, pending ...aipapi.Event) *bfpa1PreAcceptanceStream {
@@ -124,11 +131,20 @@ func (s *bfpa1PreAcceptanceStream) Recv(ctx context.Context) (aipapi.Event, erro
 	return s.usage, nil
 }
 
-func (s *bfpa1PreAcceptanceStream) Cancel(context.Context, aipapi.CancelCause) aipapi.CancelResult {
+func (s *bfpa1PreAcceptanceStream) Cancel(_ context.Context, cause aipapi.CancelCause) aipapi.CancelResult {
+	s.mu.Lock()
+	s.cancels++
+	s.lastCause = cause
+	s.mu.Unlock()
 	return aipapi.CancelResult{Mode: aipapi.CancelModeTransport}
 }
 
-func (s *bfpa1PreAcceptanceStream) Close() error { return nil }
+func (s *bfpa1PreAcceptanceStream) Close() error {
+	s.mu.Lock()
+	s.closes++
+	s.mu.Unlock()
+	return nil
+}
 
 func (s *bfpa1PreAcceptanceStream) readCount() int {
 	s.mu.Lock()
@@ -178,6 +194,205 @@ func bfpa1ObservedUsage() aipapi.Event {
 // newBFPA1Rig builds one live parallel round: a single winning backend whose
 // stream delivers the winning frame and holds the provider's accounting frame
 // until releaseLate runs.
+func TestSelectedWithdrawal_ContenderKeepsObservedProviderUsage(t *testing.T) {
+	var legs []usageevidence.CallLegUsageRecord
+	sess := bfpa1Session(t, nil, &trackingStream{}, func(_ context.Context, leg usageevidence.CallLegUsageRecord) { legs = append(legs, leg.Clone()) })
+	c := leglifecycle.NewCoordinator(leglifecycle.CoordinatorConfig{})
+	a := c.StartObservedALeg(sess.bleg.ALegID, false, leglifecycle.LiveFacts{})
+	defer a.End()
+	sess.aScope = a
+	ready := newReadyAttempt(sess, pendingSelectionEffects{})
+	_, permit, err := a.BeginBLegLaunch(t.Context(), sess.bleg.BLegID)
+	require.NoError(t, err)
+	sess.bindLaunchPermit(permit)
+	_, err = permit.Commit(ready.lifecycleHandle())
+	require.NoError(t, err)
+	arm := &parallelLeg{ready: ready}
+	usage := bfpa1ObservedUsage()
+	require.True(t, arm.noteObservedUsage(usage, []aipapi.Event{usage}))
+	result, err := c.TerminateBLeg(t.Context(), sess.bleg.ALegID, sess.bleg.BLegID)
+	require.NoError(t, err)
+	require.True(t, result.Accepted)
+	ready.Dispose(t.Context(), leglifecycle.ErrBLegWithdrawn)
+	require.Len(t, legs, 1)
+	require.True(t, legs[0].Evidence.Cost.Present, "selected contender lost provider cost")
+	require.Equal(t, int64(125), legs[0].Evidence.Cost.NanoUnits)
+	require.True(t, legs[0].Evidence.InputTokens.Present)
+	require.Equal(t, int64(1_000_000), legs[0].Evidence.InputTokens.Value)
+
+	t.Run("post-content partial replay keeps prefetched source", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+		defer cancel()
+		ex := TestExecutor()
+		store, err := b2bua.NewMemoryStore(b2bua.MemoryStoreOptions{})
+		require.NoError(t, err)
+		ex.Store = store
+		ex.Bus = hooks.New(hooks.Config{})
+		coord := leglifecycle.NewCoordinator(leglifecycle.CoordinatorConfig{})
+		ex.ALegLifecycle = coord
+		partial := bfpa1ObservedUsage()
+		partial.CostPresent, partial.CostNanoUnits, partial.Currency = false, 0, ""
+		partial.Accounting.DedupeKey = "selected.partial"
+		full := bfpa1ObservedUsage()
+		full.Accounting.DedupeKey = "selected.full"
+		provider := newBFPA1PreAcceptanceStream(nil,
+			aipapi.Event{Kind: aipapi.EventTextDelta, Delta: " "}, partial, full,
+			aipapi.Event{Kind: aipapi.EventTextDelta, Delta: "winning content"},
+			aipapi.Event{Kind: aipapi.EventResponseFinished})
+		var selectedOpens, otherOpens atomic.Int32
+		ex.Backends = map[string]execbackend.Backend{
+			"selected": {Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming), Open: func(context.Context, aipapi.Call, routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
+				selectedOpens.Add(1)
+				return provider, nil
+			}},
+			"other": {Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming), Open: func(ctx context.Context, _ aipapi.Call, _ routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
+				otherOpens.Add(1)
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}},
+		}
+		var mu sync.Mutex
+		var recorded []usageevidence.CallLegUsageRecord
+		ex.BillingLegObserver = BillingLegObserverFunc(func(_ context.Context, leg usageevidence.CallLegUsageRecord) {
+			mu.Lock()
+			recorded = append(recorded, leg.Clone())
+			mu.Unlock()
+		})
+		stream, err := ex.Execute(ctx, &aipapi.Call{
+			Route:    aipapi.RouteIntent{Selector: "selected:m!other:m"},
+			Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+		})
+		require.NoError(t, err)
+		defer func() { require.NoError(t, stream.Close()) }()
+		require.Equal(t, 4, provider.readCount(), "real arm must read whitespace, both usage sources and winning text")
+		ev, err := stream.Recv(ctx)
+		require.NoError(t, err)
+		require.Equal(t, aipapi.EventTextDelta, ev.Kind)
+		require.Equal(t, " ", ev.Delta)
+		require.True(t, aipapi.OutputCommitted(ev))
+		ev, err = stream.Recv(ctx)
+		require.NoError(t, err)
+		require.Equal(t, aipapi.EventUsageDelta, ev.Kind)
+		require.Equal(t, 1_000_000, ev.InputTokens)
+		require.False(t, ev.CostPresent)
+		var aID, bID string
+		for _, row := range coord.Snapshot() {
+			for _, b := range row.BLegs {
+				if b.Backend == "selected" {
+					aID, bID = row.ALegID, b.ID
+				}
+			}
+		}
+		require.NotEmpty(t, bID)
+		result, err := coord.TerminateBLeg(ctx, aID, bID)
+		require.NoError(t, err)
+		require.True(t, result.Accepted)
+		for range 2 {
+			ev, err = stream.Recv(ctx)
+			require.ErrorIs(t, err, leglifecycle.ErrOperatorTerminated)
+			require.Empty(t, ev.Kind)
+		}
+		require.NoError(t, stream.Close())
+		require.NoError(t, ctx.Err())
+		require.Equal(t, int32(1), selectedOpens.Load())
+		require.LessOrEqual(t, otherOpens.Load(), int32(1), "withdrawal must not retry either arm")
+		provider.mu.Lock()
+		reads, cancels, closes, cause := provider.recvs, provider.cancels, provider.closes, provider.lastCause
+		provider.mu.Unlock()
+		require.Equal(t, 4, reads, "cancel must not read the remaining provider tail")
+		require.Equal(t, 1, cancels)
+		require.Equal(t, 1, closes)
+		require.Equal(t, leglifecycle.OperatorCancelCause(), cause)
+		mu.Lock()
+		defer mu.Unlock()
+		var selected []usageevidence.CallLegUsageRecord
+		for _, leg := range recorded {
+			if leg.BLegID == bID {
+				selected = append(selected, leg)
+			}
+		}
+		require.Len(t, selected, 1)
+		require.Equal(t, usageevidence.LegOutcomeCanceled, selected[0].Outcome)
+		require.True(t, selected[0].Evidence.Cost.Present, "partial replay lost already-prefetched cost125")
+		require.Equal(t, int64(125), selected[0].Evidence.Cost.NanoUnits)
+		require.Equal(t, "USD", selected[0].Evidence.Cost.Currency)
+		require.True(t, selected[0].Evidence.InputTokens.Present)
+		require.Equal(t, int64(2_000_000), selected[0].Evidence.InputTokens.Value, "two distinct raw source keys, with no replay double-count")
+		require.True(t, selected[0].Evidence.OutputTokens.Present)
+		require.Equal(t, int64(2_000_000), selected[0].Evidence.OutputTokens.Value)
+		require.True(t, selected[0].Evidence.TotalTokens.Present)
+		require.Equal(t, int64(4_000_000), selected[0].Evidence.TotalTokens.Value)
+	})
+}
+
+func TestSelectedWithdrawal_ParallelOfferPreservesSurvivor(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	ex := TestExecutor()
+	store, err := b2bua.NewMemoryStore(b2bua.MemoryStoreOptions{})
+	require.NoError(t, err)
+	ex.Store = store
+	leg, err := store.CreateALeg(ctx, "selected-race")
+	require.NoError(t, err)
+	c := leglifecycle.NewCoordinator(leglifecycle.CoordinatorConfig{})
+	a := c.StartObservedALeg(leg.ALegID, false, leglifecycle.LiveFacts{})
+	defer a.End()
+	offered, release := make(chan struct{}, 2), make(chan struct{})
+	survivorOpen := make(chan struct{})
+	ex.Backends = map[string]execbackend.Backend{
+		"selected": {Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming), Open: func(context.Context, aipapi.Call, routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
+			return aipapi.NewFixedEventStream([]aipapi.Event{{Kind: aipapi.EventTextDelta, Delta: "withdrawn"}}), nil
+		}},
+		"survivor": {Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming), Open: func(ctx context.Context, _ aipapi.Call, _ routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
+			select {
+			case <-survivorOpen:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			return aipapi.NewFixedEventStream([]aipapi.Event{{Kind: aipapi.EventTextDelta, Delta: "survivor"}}), nil
+		}},
+	}
+	req := authorityOpenRequest(t, leg.ALegID, &attemptBudget{max: 10})
+	req.reqFacts.aScope = a
+	candidates := []routing.AttemptCandidate{{Primary: routing.Primary{Backend: "selected", Model: "m"}, Key: "selected:m"}, {Primary: routing.Primary{Backend: "survivor", Model: "m"}, Key: "survivor:m"}}
+	done := make(chan struct{})
+	var out openedAttempt
+	var openErr error
+	go func() {
+		defer close(done)
+		out, openErr = ex.tryOpenParallelGroup(withParallelPreAcceptanceGate(ctx, offered, release), req, candidates, nil, "", false)
+	}()
+	select {
+	case <-offered:
+	case <-ctx.Done():
+		t.Fatal("target never offered")
+	}
+	var target string
+	for _, row := range c.Snapshot() {
+		for _, b := range row.BLegs {
+			if b.Backend == "selected" {
+				target = b.ID
+			}
+		}
+	}
+	require.NotEmpty(t, target)
+	result, err := c.TerminateBLeg(ctx, leg.ALegID, target)
+	require.NoError(t, err)
+	require.True(t, result.Accepted)
+	close(release)
+	close(survivorOpen)
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal("survivor never selected")
+	}
+	require.NoError(t, openErr)
+	require.NotNil(t, out.ready)
+	defer out.ready.Dispose(ctx, errors.New("test cleanup"))
+	require.Equal(t, "survivor", out.ready.Candidate().Primary.Backend)
+	require.NoError(t, a.Err())
+}
+
 func newBFPA1Rig(t *testing.T) *bfpa1Rig {
 	t.Helper()
 	store, err := b2bua.NewMemoryStore(b2bua.MemoryStoreOptions{})
@@ -299,7 +514,6 @@ func TestFinancialSafetyBFPA1(t *testing.T) {
 	t.Run("post_decision_reject", testBFPA1PostDecisionReject)
 	t.Run("freeze_precedence", testBFPA1FreezePrecedence)
 	t.Run("deadline_precedence", testBFPA1DeadlinePrecedence)
-	t.Run("one_read", testBFPA1OneRead)
 }
 
 // TestFinancialSafetyBFPA1ControlAcceptBeforeCancel is the mandatory reverse
@@ -407,9 +621,19 @@ func testBFPA1PostDecisionReject(t *testing.T) {
 	require.Equal(t, bfpa1ProviderInputTokens, leg.Evidence.InputTokens.Value)
 }
 
-// one_read: the lease observer and the terminal disposition share exactly one
-// provider read, and a later close opens no second window.
-func testBFPA1OneRead(t *testing.T) {
+// bfpa1OneReadProviderReads is the literal provider read count of the
+// pre-acceptance fixture: response_started and text_delta before the offer,
+// then the shared window's accounting frame and its closing EOF.
+// Four reads means the window ran once; a second window on the same single
+// consumer reads five.
+const bfpa1OneReadProviderReads = 4
+
+// TestFinancialSafetyBFPA1_SharedWindowOwnsExactlyOneProviderRead is the
+// one_read row: the caller-gone lease observer and the terminal disposition
+// reach the provider's single consumer through the same window, so the
+// canceled attempt spends exactly one evidence budget and never starts a
+// second reader on the stream.
+func TestFinancialSafetyBFPA1_SharedWindowOwnsExactlyOneProviderRead(t *testing.T) {
 	t.Parallel()
 	rig := newBFPA1Rig(t)
 	rig.waitOffered(t)
@@ -424,12 +648,78 @@ func testBFPA1OneRead(t *testing.T) {
 	require.True(t, legs[0].Evidence.Cost.Present,
 		"the shared window still delivers the provider's accounting frame: %+v", legs[0].Evidence)
 	require.Equal(t, bfpa1ProviderCharge, legs[0].Evidence.Cost.NanoUnits)
-
-	// The provider wrote exactly one money frame. The attempt reached it once,
-	// through the one shared window: a second window would have been a second
-	// read on the same single consumer.
+	require.Equal(t, bfpa1OneReadProviderReads, rig.stream.readCount(),
+		"a second evidence window would be a second read on the stream's single consumer")
 	require.Equal(t, 1, bfpa1DeliveredFrames(rig.stream),
 		"the provider's accounting frame is delivered exactly once")
+}
+
+// TestParallelProviderUsageEvents_OnlyProviderPlaneIsOperatorCost defends the
+// plane filter the parallel race extracted into parallelProviderUsageEvents:
+// provider-reported cost is the operator's COGS, while client-visible usage and
+// proxy-policy usage are never operator cost, at frame level and at scope level.
+func TestParallelProviderUsageEvents_OnlyProviderPlaneIsOperatorCost(t *testing.T) {
+	t.Parallel()
+	providerFrame := bfpa1ObservedUsage()
+	providerFrame.Accounting.Plane = aipapi.UsagePlaneProviderBillable
+	clientVisibleFrame := providerFrame
+	clientVisibleFrame.CostNanoUnits = 999
+	clientVisibleFrame.Accounting.Plane = aipapi.UsagePlaneClientVisible
+	proxyPolicyFrame := providerFrame
+	proxyPolicyFrame.CostNanoUnits = 888
+	proxyPolicyFrame.Accounting.Plane = aipapi.UsagePlaneProxyBillable
+
+	require.True(t, parallelProviderUsagePlane(providerFrame.Accounting.Plane),
+		"provider billable cost is the operator's COGS plane")
+	require.False(t, parallelProviderUsagePlane(clientVisibleFrame.Accounting.Plane),
+		"client-visible usage is never operator COGS")
+	require.False(t, parallelProviderUsagePlane(proxyPolicyFrame.Accounting.Plane),
+		"proxy-policy usage is never operator COGS")
+
+	require.Empty(t, parallelProviderUsageEvents([]aipapi.Event{clientVisibleFrame, proxyPolicyFrame}),
+		"client-visible and proxy-policy frames must not become operator evidence")
+	require.False(t, parallelObservedUsage([]aipapi.Event{clientVisibleFrame, proxyPolicyFrame}).CostPresent)
+
+	accepted := parallelProviderUsageEvents([]aipapi.Event{providerFrame})
+	require.Len(t, accepted, 1)
+	require.True(t, parallelObservedUsage(accepted).CostPresent)
+	require.Equal(t, int64(125), parallelObservedUsage(accepted).CostNanoUnits)
+}
+
+// TestParallelProviderUsageEvents_DropsClientVisibleScopes defends the per-scope
+// half of the same filter: a provider frame whose only scopes are client-visible
+// is rejected outright rather than carried with an empty scope list, and a
+// mixed frame keeps exactly the provider scopes.
+func TestParallelProviderUsageEvents_DropsClientVisibleScopes(t *testing.T) {
+	t.Parallel()
+	clientOnly := bfpa1ObservedUsage()
+	clientOnly.CostPresent = false
+	clientOnly.UsageScopes = []aipapi.ScopedUsageDelta{{
+		InputTokens:   1_000_000,
+		UsagePresence: aipapi.UsagePresence{InputTokens: true},
+		Accounting:    aipapi.UsageAccountingMetadata{Plane: aipapi.UsagePlaneClientVisible},
+	}}
+	require.Empty(t, parallelProviderUsageEvents([]aipapi.Event{clientOnly}),
+		"a provider frame carrying only client-visible scopes is not operator evidence")
+
+	mixed := bfpa1ObservedUsage()
+	mixed.UsageScopes = []aipapi.ScopedUsageDelta{
+		{
+			InputTokens:   1_000_000,
+			UsagePresence: aipapi.UsagePresence{InputTokens: true},
+			Accounting:    aipapi.UsageAccountingMetadata{Plane: aipapi.UsagePlaneProviderBillable},
+		},
+		{
+			InputTokens:   2_000_000,
+			UsagePresence: aipapi.UsagePresence{InputTokens: true},
+			Accounting:    aipapi.UsageAccountingMetadata{Plane: aipapi.UsagePlaneClientVisible},
+		},
+	}
+	accepted := parallelProviderUsageEvents([]aipapi.Event{mixed})
+	require.Len(t, accepted, 1)
+	require.Len(t, accepted[0].UsageScopes, 1,
+		"the client-visible scope is dropped and the provider scope is kept")
+	require.Equal(t, 1_000_000, accepted[0].UsageScopes[0].InputTokens)
 }
 
 // bfpa1DeliveredFrames reports how many accounting frames the fixture handed to
@@ -441,6 +731,147 @@ func bfpa1DeliveredFrames(s *bfpa1PreAcceptanceStream) int {
 		return 1
 	}
 	return 0
+}
+
+// bfpa1BridgeEvidenceStream is the winner stream double for the bridge
+// delegation rows. It publishes every provider-owned evidence capability the
+// production bridge must forward, and counts each call so a shadowed or
+// duplicated transfer is observable. It declares no explicit accounting state,
+// so the capability-inference branch is the one under test.
+type bfpa1BridgeEvidenceStream struct {
+	binds        atomic.Int32
+	nativeDrains atomic.Int32
+	legacyDrains atomic.Int32
+	richDrains   atomic.Int32
+
+	mu       sync.Mutex
+	identity coremetering.ObservationIdentity
+	native   []metering.Observation
+	legacy   []aipapi.Event
+}
+
+func newBFPA1BridgeEvidenceStream() *bfpa1BridgeEvidenceStream {
+	return &bfpa1BridgeEvidenceStream{
+		native: []metering.Observation{{ID: "provider-native"}},
+		legacy: []aipapi.Event{{Kind: aipapi.EventUsageDelta, InputTokens: 1_000_000}},
+	}
+}
+
+func (s *bfpa1BridgeEvidenceStream) Recv(context.Context) (aipapi.Event, error) {
+	return aipapi.Event{}, io.EOF
+}
+
+func (s *bfpa1BridgeEvidenceStream) Cancel(context.Context, aipapi.CancelCause) aipapi.CancelResult {
+	return aipapi.CancelResult{Mode: aipapi.CancelModeTransport}
+}
+
+func (s *bfpa1BridgeEvidenceStream) Close() error { return nil }
+
+func (s *bfpa1BridgeEvidenceStream) BindEconomicEvidence(identity coremetering.ObservationIdentity) {
+	s.mu.Lock()
+	s.identity = identity
+	s.mu.Unlock()
+	s.binds.Add(1)
+}
+
+func (s *bfpa1BridgeEvidenceStream) boundCallID() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.identity.CallID
+}
+
+func (s *bfpa1BridgeEvidenceStream) DrainEconomicObservations() []metering.Observation {
+	s.nativeDrains.Add(1)
+	return append([]metering.Observation(nil), s.native...)
+}
+
+func (s *bfpa1BridgeEvidenceStream) DrainUsageEvidence() []aipapi.Event {
+	s.legacyDrains.Add(1)
+	return append([]aipapi.Event(nil), s.legacy...)
+}
+
+// bfpa1BridgeExplicitStateStream adds the wrapped stream's own explicit
+// accounting state, which the bridge must preserve instead of inferring it from
+// the capabilities the same stream happens to publish.
+type bfpa1BridgeExplicitStateStream struct {
+	bfpa1BridgeEvidenceStream
+	enabled atomic.Bool
+}
+
+func (s *bfpa1BridgeExplicitStateStream) AccountingEvidenceEnabled() bool { return s.enabled.Load() }
+
+// bfpa1BridgeRichEvidenceStream carries rich economic records, which the bridge
+// must forward unchanged instead of lifting the native observations underneath.
+type bfpa1BridgeRichEvidenceStream struct {
+	bfpa1BridgeEvidenceStream
+	rich []execbackend.EconomicEvidence
+}
+
+func (s *bfpa1BridgeRichEvidenceStream) DrainEconomicEvidenceRecords() []execbackend.EconomicEvidence {
+	s.richDrains.Add(1)
+	return append([]execbackend.EconomicEvidence(nil), s.rich...)
+}
+
+// TestParallelBridgeStream_ForwardsWinnerEvidenceCapabilities defends the
+// bridge's evidence delegation: the bridge replaces the published winner's inner
+// stream, so the winner's provider-owned economic evidence capabilities must
+// stay reachable through it, and a native-only winner must be lifted to the
+// neutral record carrier instead of being shadowed by a bare delegation.
+func TestParallelBridgeStream_ForwardsWinnerEvidenceCapabilities(t *testing.T) {
+	t.Parallel()
+	inner := newBFPA1BridgeEvidenceStream()
+	bridge := &parallelBridgeStream{
+		winner: &parallelLeg{cand: routing.AttemptCandidate{Key: "bfpa1-winner:m"}, stream: inner},
+		buf:    []aipapi.Event{bfpa1ObservedUsage()},
+	}
+
+	bridge.BindEconomicEvidence(coremetering.ObservationIdentity{CallID: "call-bfpa1"})
+	require.EqualValues(t, 1, inner.binds.Load(), "the bridge must bind on the winner stream")
+	require.Equal(t, "call-bfpa1", inner.boundCallID())
+
+	require.Len(t, bridge.DrainEconomicObservations(), 1,
+		"the bridge must forward the winner's native observations")
+	require.EqualValues(t, 1, inner.nativeDrains.Load())
+
+	require.Len(t, bridge.DrainUsageEvidence(), 1,
+		"the bridge must forward the winner's legacy usage drain")
+	require.EqualValues(t, 1, inner.legacyDrains.Load())
+
+	records := bridge.DrainEconomicEvidenceRecords()
+	require.Len(t, records, 1,
+		"a native-only winner must be lifted to the neutral record carrier")
+	require.Equal(t, "provider-native", records[0].Observation.ID)
+	require.EqualValues(t, 0, inner.richDrains.Load(),
+		"the native carrier is lifted exactly once, never drained twice")
+
+	require.True(t, bridge.AccountingEvidenceEnabled(),
+		"a native-only winner keeps reporting accounting evidence by capability")
+}
+
+// TestParallelBridgeStream_PreservesExplicitWinnerEvidenceState defends the two
+// branches of the same capability: an explicit state the winner stream reports
+// wins over inference, and rich records are forwarded unchanged rather than
+// shadowed by a lift of the native observations underneath.
+func TestParallelBridgeStream_PreservesExplicitWinnerEvidenceState(t *testing.T) {
+	t.Parallel()
+	explicit := &bfpa1BridgeExplicitStateStream{}
+	explicitBridge := &parallelBridgeStream{winner: &parallelLeg{stream: explicit}}
+	require.False(t, explicitBridge.AccountingEvidenceEnabled(),
+		"an explicit false state must not be overridden by published capabilities")
+	explicit.enabled.Store(true)
+	require.True(t, explicitBridge.AccountingEvidenceEnabled())
+
+	rich := &bfpa1BridgeRichEvidenceStream{rich: []execbackend.EconomicEvidence{{
+		Observation: metering.Observation{ID: "provider-rich"},
+		Coverage:    "complete",
+	}}}
+	rich.native = []metering.Observation{{ID: "provider-native"}}
+	richBridge := &parallelBridgeStream{winner: &parallelLeg{stream: rich}}
+	records := richBridge.DrainEconomicEvidenceRecords()
+	require.Len(t, records, 1)
+	require.Equal(t, "provider-rich", records[0].Observation.ID,
+		"a rich winner forwards its own records instead of lifting native observations")
+	require.EqualValues(t, 1, rich.richDrains.Load())
 }
 
 // bfpa1LiveExecutor builds a billed executor whose single backend opens the

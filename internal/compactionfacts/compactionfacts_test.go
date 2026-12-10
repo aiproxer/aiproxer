@@ -3,19 +3,88 @@ package compactionfacts_test
 import (
 	"bytes"
 	"crypto/sha256"
+	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 	"time"
 	"unicode/utf8"
 
 	"github.com/aiproxer/aiproxer/internal/compactionfacts"
+	"github.com/aiproxer/aiproxer/internal/core/spill"
 	compactiondetect "github.com/aiproxer/aiproxer/internal/infra/compactiondetect"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/compaction"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+type boundaryReadErrorSource string
+
+func (s boundaryReadErrorSource) Len() int64       { return int64(len(s)) }
+func (s boundaryReadErrorSource) SHA256() [32]byte { return sha256.Sum256([]byte(s)) }
+func (s boundaryReadErrorSource) Open() (io.ReadCloser, error) {
+	return io.NopCloser(&boundaryReadError{Reader: strings.NewReader(string(s))}), nil
+}
+
+type boundaryReadError struct {
+	*strings.Reader
+	failed bool
+}
+
+func (r *boundaryReadError) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	if !r.failed {
+		r.failed = true
+		return n, errors.New("fixture read error")
+	}
+	return n, err
+}
+
+func TestBlobReadErrorAtWindowBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		size int
+	}{
+		{"declared end", len("sample text")},
+		{"interior window", 32<<10 + 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			text := strings.Repeat("sample text ", tc.size/12+1)[:tc.size]
+			blob, err := aipapi.NewContentBlob(boundaryReadErrorSource(text))
+			require.NoError(t, err)
+			call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("earlier text"), {Kind: aipapi.PartText, TextBlob: blob}}}}}
+			require.NoError(t, call.Validate())
+			facts, err := compactionfacts.ReadFactsFromCall(call)
+			require.ErrorIs(t, err, aipapi.ErrContentBlobRead)
+			require.Zero(t, facts)
+		})
+	}
+}
+
+func TestBlobFactsMatchInlineAcrossChunks(t *testing.T) {
+	session := spill.NewSession(spill.NewLedger(), nil)
+	t.Cleanup(session.Close)
+	text := strings.Repeat("é", 16*1024-2) + " Context Checkpoint Compaction " + strings.Repeat(" sample text", 96*1024)
+	source, err := session.Store(strings.NewReader(text), int64(len(text)))
+	require.NoError(t, err)
+	blob, err := aipapi.NewContentBlob(source)
+	require.NoError(t, err)
+	inline := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: text}}}}}
+	spilled := aipapi.CloneCall(inline)
+	spilled.Messages[0].Parts[0] = aipapi.Part{Kind: aipapi.PartText, TextBlob: blob}
+	want := compactionfacts.ExtractFactsFromCall(inline)
+	require.Equal(t, compactionfacts.RuleCodexLocalCheckpoint, want.StartRuleID)
+	got, err := compactionfacts.ReadFactsFromCall(spilled)
+	require.NoError(t, err)
+	require.Equal(t, want, got)
+
+	session.Close()
+	got, err = compactionfacts.ReadFactsFromCall(spilled)
+	require.ErrorIs(t, err, aipapi.ErrContentBlobRead)
+	require.Empty(t, got)
+}
 
 func TestRulePrioritiesAndFamilies(t *testing.T) {
 	t.Parallel()
@@ -280,7 +349,7 @@ func TestItemCanonicalHashing(t *testing.T) {
 	}
 	h1 := compactionfacts.HashItem(itTool)
 	var buf bytes.Buffer
-	compactionfacts.WriteItemCanonical(&buf, itTool)
+	require.NoError(t, compactionfacts.WriteItemCanonical(&buf, itTool))
 	if sha256.Sum256(buf.Bytes()) != h1 {
 		t.Fatalf("HashItem and WriteItemCanonical produce different hashes")
 	}
@@ -297,7 +366,7 @@ func TestItemCanonicalHashing(t *testing.T) {
 	}
 	h2 := compactionfacts.HashItem(itResult)
 	buf.Reset()
-	compactionfacts.WriteItemCanonical(&buf, itResult)
+	require.NoError(t, compactionfacts.WriteItemCanonical(&buf, itResult))
 	if sha256.Sum256(buf.Bytes()) != h2 {
 		t.Fatalf("HashItem and WriteItemCanonical produce different hashes for tool result")
 	}
@@ -314,7 +383,7 @@ func TestItemCanonicalHashing(t *testing.T) {
 	}
 	h3 := compactionfacts.HashItem(itContent)
 	buf.Reset()
-	compactionfacts.WriteItemCanonical(&buf, itContent)
+	require.NoError(t, compactionfacts.WriteItemCanonical(&buf, itContent))
 	if sha256.Sum256(buf.Bytes()) != h3 {
 		t.Fatalf("HashItem and WriteItemCanonical produce different hashes for content parts")
 	}
@@ -731,6 +800,20 @@ func TestDetector_MultiTurnAndResponseCompletion(t *testing.T) {
 	}
 	if compEvents[0].TransactionID != startEvents[0].TransactionID {
 		t.Errorf("TransactionID mismatch: %q vs %q", compEvents[0].TransactionID, startEvents[0].TransactionID)
+	}
+}
+
+func TestTextMatcher_ASCIIFoldingAcrossWordBoundaries(t *testing.T) {
+	t.Parallel()
+	for offset := range 8 {
+		text := strings.Repeat("@", offset) + "CONTEXT CHECKPOINT COMPACTION[Z]" + "é"
+		for split := range len(text) + 1 {
+			matcher := compactionfacts.NewTextMatcher()
+			count := matcher.FeedChunk(text[:split]) + matcher.FeedBytesChunk([]byte(text[split:])) + matcher.EndField()
+			if count != utf8.RuneCountInString(text) || !matcher.HasText("context checkpoint compaction") {
+				t.Fatalf("offset=%d split=%d count=%d", offset, split, count)
+			}
+		}
 	}
 }
 

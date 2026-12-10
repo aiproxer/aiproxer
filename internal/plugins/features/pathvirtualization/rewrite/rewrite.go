@@ -24,10 +24,15 @@ package rewrite
 
 import (
 	"bytes"
-	"encoding/json"
+	"context"
+	"errors"
+	"io"
+	"strconv"
 
+	"github.com/aiproxer/aiproxer/internal/blobread"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/pathvirtualization"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // Rewriter is the pure canonical outbound rewriter.
@@ -67,9 +72,8 @@ func New(mapping pathvirtualization.Mapping, resolver *pathvirtualization.Resolv
 // RewriteCall returns the call with every selected path value replaced by its alias.
 //
 // The returned call is the input itself when nothing changed, and a new deep copy
-// when something did; the input is never modified either way, and the published copy
-// shares no payload byte with it. A caller therefore owns whatever it gets back and
-// can keep using the call it passed in.
+// when something did; the input is never modified either way. Unchanged immutable
+// blobs keep their request-scoped handles. A caller can keep using the call it passed in.
 //
 // In audit mode no replacement is ever published, so the returned call is always the
 // input call while the statistics still report what a rewrite would have done to it
@@ -176,8 +180,12 @@ func (w *callWalker) rewriteItems() {
 		item := &w.in.Items[i]
 		switch {
 		case item.Kind == aipapi.ItemKindToolCall && item.ToolCall != nil:
-			w.rewriteToolCallItem(item.ToolCall.Name, item.ToolCall.Arguments,
-				func(raw []byte) { w.working().Items[i].ToolCall.Arguments = raw })
+			w.rewriteToolCall(item.ToolCall.Name, []byte(item.ToolCall.Arguments),
+				func(raw []byte) {
+					call := w.working().Items[i].ToolCall
+					call.Arguments = string(raw)
+					call.CustomArgumentJSON = ""
+				})
 		case item.Kind == aipapi.ItemKindToolResult && item.ToolResult != nil:
 			w.rewriteToolResult(i, item.ToolResult)
 		}
@@ -232,52 +240,6 @@ func (w *callWalker) rewriteToolCall(toolName string, arguments []byte, assign f
 	w.rewritePayload(arguments, resolved.ArgPointers, assign)
 }
 
-// rewriteToolCallItem rewrites one item-authority tool call's arguments.
-//
-// Canonical item arguments arrive in two spellings: a raw argument document,
-// and a JSON string wrapping one (the pinned wire form, which is always a
-// string). Passing the wrapped spelling straight to the selector engine
-// decodes a string rather than an object, so every configured selector is
-// skipped. Unwrap the string, rewrite the document it carries, and re-wrap the
-// result; a document that needs no rewrite keeps its original bytes either way,
-// so the wrapped and unwrapped spellings both stay byte-identical when
-// untouched.
-func (w *callWalker) rewriteToolCallItem(toolName string, arguments []byte, assign func([]byte)) {
-	if w.err != nil {
-		return
-	}
-	trimmed := bytes.TrimSpace(arguments)
-	var inner string
-	if len(trimmed) == 0 || trimmed[0] != '"' || json.Unmarshal(trimmed, &inner) != nil {
-		w.rewriteToolCall(toolName, arguments, assign)
-		return
-	}
-	// Only a string that itself spells a document takes the unwrap path. A bare
-	// string payload is not a wrapped document, and sending it through document
-	// decoding would misreport it as invalid rather than as the non-object it
-	// is.
-	innerTrimmed := bytes.TrimSpace([]byte(inner))
-	if len(innerTrimmed) == 0 || (innerTrimmed[0] != '{' && innerTrimmed[0] != '[') {
-		w.rewriteToolCall(toolName, arguments, assign)
-		return
-	}
-	resolved := w.resolveToolCall(toolName)
-	rewritten, changed, err := w.rewriter.rewriteDocument([]byte(inner), resolved.ArgPointers, &w.acc)
-	if err != nil {
-		w.err = err
-		return
-	}
-	if !changed {
-		return
-	}
-	rewrapped, err := marshalJSONString(rewritten)
-	if err != nil {
-		w.err = err
-		return
-	}
-	assign(rewrapped)
-}
-
 // isFunctionCallEnvelopeKey reports whether a key may appear in a supported
 // legacy tool-call envelope. Anything else is ordinary content that merely
 // resembles an envelope, and reaching into it would violate requirement 2.7.
@@ -298,11 +260,11 @@ func isFunctionCallEnvelopeKey(key string) bool {
 // produces for a wire function call: the part carries no tool name or call ID
 // of its own, and the envelope's arguments spell the wire's JSON-string form.
 type functionCallEnvelope struct {
-	Type      string          `json:"type"`
-	ID        string          `json:"id,omitempty"`
-	CallID    string          `json:"call_id"`
-	Name      string          `json:"name"`
-	Arguments json.RawMessage `json:"arguments"`
+	Type      string               `json:"type"`
+	ID        string               `json:"id,omitempty"`
+	CallID    string               `json:"call_id"`
+	Name      string               `json:"name"`
+	Arguments jsoncodec.RawMessage `json:"arguments"`
 }
 
 // decodeFunctionCallEnvelope reports whether content is a supported tool-call
@@ -318,8 +280,8 @@ func decodeFunctionCallEnvelope(content []byte) (functionCallEnvelope, bool) {
 	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return env, false
 	}
-	var keys map[string]json.RawMessage
-	if err := json.Unmarshal(trimmed, &keys); err != nil {
+	var keys map[string]jsoncodec.RawMessage
+	if err := jsoncodec.Unmarshal(trimmed, &keys); err != nil {
 		return env, false
 	}
 	for key := range keys {
@@ -327,7 +289,7 @@ func decodeFunctionCallEnvelope(content []byte) (functionCallEnvelope, bool) {
 			return env, false
 		}
 	}
-	if err := json.Unmarshal(trimmed, &env); err != nil {
+	if err := jsoncodec.Unmarshal(trimmed, &env); err != nil {
 		return env, false
 	}
 	if env.Type != "function_call" || env.Name == "" || env.CallID == "" {
@@ -342,7 +304,7 @@ func decodeFunctionCallEnvelope(content []byte) (functionCallEnvelope, bool) {
 // rewriteEnvelopePart rewrites one legacy tool-call envelope's arguments.
 //
 // The envelope's arguments spell the wire's JSON-string form, so they are
-// unwrapped before selector resolution exactly like item arguments, and the
+// unwrapped once before selector resolution, and the
 // rewritten document is re-wrapped into the envelope's string slot. The
 // envelope keeps its shape - the part still carries no tool name of its own -
 // and an envelope the rewrite leaves unchanged keeps its original bytes.
@@ -389,32 +351,10 @@ func unwrapJSONString(raw []byte) ([]byte, bool) {
 		return raw, false
 	}
 	var inner string
-	if err := json.Unmarshal(trimmed, &inner); err != nil {
+	if err := jsoncodec.Unmarshal(trimmed, &inner); err != nil {
 		return raw, false
 	}
 	return []byte(inner), true
-}
-
-// marshalJSONString renders rewritten argument bytes back into the wire's
-// JSON-string form, propagating a failure to the walk.
-//
-// It exists to mirror the item-argument re-wrap, which propagates the same
-// operation's error into w.err. An earlier version of this helper answered a
-// failure with the empty string instead, which contradicted its own stated policy
-// ("failing the walk is the safe direction") and would have let the walk report
-// SUCCESS while publishing an envelope whose arguments were entirely erased - and
-// the outbound accounting would still have counted the replacement.
-//
-// The input is a document the engine just produced, so marshaling cannot fail
-// today; that is precisely why the quiet direction is the wrong one to leave in
-// place. A helper that cannot report failure is a helper whose failure path is
-// unreviewable.
-func marshalJSONString(raw []byte) (json.RawMessage, error) {
-	out, err := json.Marshal(string(raw))
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
 }
 
 // toolNameForCallID resolves an unnamed result's tool through the historical
@@ -488,7 +428,7 @@ func (w *callWalker) buildCallIDIndex() {
 	}
 }
 
-// Its Output field and every text-bearing content part are opaque, so they reach only
+// Text Output and every text-bearing content part are opaque, so they reach only
 // the bounded recognizer of the tool's declared mode and are otherwise left exactly
 // as they arrived. A JSON content part is the structured surface requirement 2.2 and
 // 3.2 address, and it is rewritten only through an explicitly selected location.
@@ -511,21 +451,36 @@ func (w *callWalker) rewriteToolResult(index int, result *aipapi.ToolResultItem)
 		name, _ = w.toolNameForCallID(result.CallID)
 	}
 	resolved := w.resolveToolResult(name)
-	if result.Output != "" {
-		w.rewriteOpaque(result.Output, resolved.OpaqueResultMode,
-			func(raw string) { w.working().Items[index].ToolResult.Output = raw })
+	if result.RawOutput {
+		if result.OutputBlob != nil || !isAbsentOrNullPayload([]byte(result.Output)) {
+			w.rewriteResultJSON([]byte(result.Output), result.OutputBlob, resolved.ResultJSONPointers,
+				true, func(raw []byte) {
+					result := w.working().Items[index].ToolResult
+					result.Output, result.OutputBlob = string(raw), nil
+				})
+		}
+		return
 	}
+	w.rewriteResultText(result.Output, result.OutputBlob, resolved.OpaqueResultMode,
+		func(raw string) {
+			result := w.working().Items[index].ToolResult
+			result.Output, result.OutputBlob = raw, nil
+		})
 	for j := range result.Parts {
 		part := result.Parts[j]
 		switch part.Kind {
 		case aipapi.ContentPartJSON:
-			w.rewritePayload([]byte(part.Text), resolved.ResultJSONPointers,
-				func(raw []byte) { w.working().Items[index].ToolResult.Parts[j].Text = string(raw) })
+			w.rewriteResultJSON([]byte(part.Text), part.TextBlob, resolved.ResultJSONPointers,
+				false, func(raw []byte) {
+					part := &w.working().Items[index].ToolResult.Parts[j]
+					part.Text, part.TextBlob = string(raw), nil
+				})
 		case aipapi.ContentPartToolResult, aipapi.ContentPartText:
-			if part.Text != "" {
-				w.rewriteOpaque(part.Text, resolved.OpaqueResultMode,
-					func(raw string) { w.working().Items[index].ToolResult.Parts[j].Text = raw })
-			}
+			w.rewriteResultText(part.Text, part.TextBlob, resolved.OpaqueResultMode,
+				func(raw string) {
+					part := &w.working().Items[index].ToolResult.Parts[j]
+					part.Text, part.TextBlob = raw, nil
+				})
 		default:
 			// An image, file, or extension part carries no structured result
 			// surface and no text payload, so there is nothing to select or to
@@ -548,14 +503,293 @@ func (w *callWalker) rewriteLegacyToolResult(message, part int, value aipapi.Par
 		name, _ = w.toolNameForCallID(value.ToolCallID)
 	}
 	resolved := w.resolveToolResult(name)
-	if !isAbsentOrNullPayload(value.Content) {
-		w.rewritePayload(value.Content, resolved.ResultJSONPointers,
-			func(raw []byte) { w.working().Messages[message].Parts[part].Content = raw })
+	if value.ContentBlob != nil || !isAbsentOrNullPayload(value.Content) {
+		w.rewriteResultJSON(value.Content, value.ContentBlob, resolved.ResultJSONPointers,
+			true, func(raw []byte) {
+				part := &w.working().Messages[message].Parts[part]
+				part.Content, part.ContentBlob = raw, nil
+			})
 	}
-	if value.Text != "" {
-		w.rewriteOpaque(value.Text, resolved.OpaqueResultMode,
-			func(raw string) { w.working().Messages[message].Parts[part].Text = raw })
+	w.rewriteResultText(value.Text, value.TextBlob, resolved.OpaqueResultMode,
+		func(raw string) {
+			part := &w.working().Messages[message].Parts[part]
+			part.Text, part.TextBlob = raw, nil
+		})
+}
+
+func (w *callWalker) rewriteResultJSON(inline []byte, blob *aipapi.ContentBlob, pointers pathvirtualization.SelectorSet, legacy bool, assign func([]byte)) {
+	if w.err != nil {
+		return
 	}
+	if blob != nil {
+		if legacy && blob.Len() == 0 {
+			return
+		}
+		if len(pointers) == 0 {
+			w.acc.skip(SkipReasonNoSelectors)
+			return
+		}
+		var inspected bool
+		inspected, w.err = w.inspectResultJSON(blob, pointers, legacy)
+		if inspected || w.err != nil {
+			return
+		}
+		inline, w.err = blobread.Read(blob, aipapi.MaxPartJSONBytes)
+		if w.err != nil || (legacy && isAbsentOrNullPayload(inline)) {
+			return
+		}
+	}
+	w.rewritePayload(inline, pointers, assign)
+}
+
+func (w *callWalker) rewriteResultText(inline string, blob *aipapi.ContentBlob, mode pathvirtualization.OpaqueResultMode, assign func(string)) {
+	if w.err != nil {
+		return
+	}
+	if blob != nil && blob.Len() > 0 {
+		if !modeRecognizesOpaque(mode) {
+			w.acc.skip(SkipReasonOpaqueResultUnchanged)
+			return
+		}
+		var eligible bool
+		eligible, w.err = w.rewriter.opaqueBlobHasPath(blob, mode)
+		if w.err != nil {
+			return
+		}
+		if !eligible {
+			w.acc.skip(SkipReasonOpaqueResultBounded)
+			return
+		}
+		inline, w.err = blobread.ReadText(blob, aipapi.MaxPartTextBytes)
+		if w.err != nil {
+			return
+		}
+	}
+	if inline != "" {
+		w.rewriteOpaque(inline, mode, assign)
+	}
+}
+
+// pathPrefix holds just enough of a decoded value to check the mapping's
+// root and its following segment boundary.
+type pathPrefix struct {
+	mapping pathvirtualization.Mapping
+	bytes   []byte
+}
+
+func (p *pathPrefix) Write(in []byte) (int, error) {
+	size := min(len(in), cap(p.bytes)-len(p.bytes))
+	p.bytes = append(p.bytes, in[:size]...)
+	return len(in), nil
+}
+
+func (p *pathPrefix) matches() bool {
+	_, ok := p.mapping.VirtualizePath(string(p.bytes))
+	return ok
+}
+
+func (r *Rewriter) opaqueBlobHasPath(blob *aipapi.ContentBlob, mode pathvirtualization.OpaqueResultMode) (bool, error) {
+	if blob.Len() > aipapi.MaxPartTextBytes {
+		return false, blobread.ErrLimit
+	}
+	prefix := pathPrefix{mapping: r.mapping, bytes: make([]byte, 0, len(r.mapping.RealRoot)+1)}
+	var found, invalid bool
+	tokens := 0
+	endToken := func() {
+		if len(prefix.bytes) == 0 {
+			return
+		}
+		tokens++
+		invalid = invalid || !prefix.matches() || (mode == pathvirtualization.OpaqueResultModePathLines && tokens > 1)
+		prefix.bytes = prefix.bytes[:0]
+	}
+	endLine := func() {
+		endToken()
+		found = found || (!invalid && tokens > 0)
+		tokens, invalid = 0, false
+	}
+	err := blobread.Walk(blob, func(chunk []byte) error {
+		for i, b := range chunk {
+			switch {
+			case found:
+				return nil
+			case b == lineFeed:
+				endLine()
+			case invalid:
+			case isTokenDelimiter(b):
+				endToken()
+			default:
+				_, _ = prefix.Write(chunk[i : i+1])
+			}
+		}
+		return nil
+	})
+	endLine()
+	return found, err
+}
+
+// resultSelector records the shape at a configured pointer. A duplicate value
+// resets its subtree, matching encoding/json's last-member resolution.
+type resultSelector struct {
+	children            map[string]*resultSelector
+	kind                blobread.JSONEventType
+	present, allStrings bool
+	arrayLen            int
+}
+
+func (s *resultSelector) reset() {
+	s.present, s.allStrings, s.arrayLen = false, false, 0
+	for _, child := range s.children {
+		child.reset()
+	}
+}
+
+func (s *resultSelector) skip() pathvirtualization.SelectorSkip {
+	switch {
+	case !s.present:
+		return pathvirtualization.SelectorSkipUnresolved
+	case s.kind == blobread.JSONString:
+		return pathvirtualization.SelectorSkipNone
+	case s.kind == blobread.JSONObjectStart:
+		return pathvirtualization.SelectorSkipObject
+	case s.kind == blobread.JSONArrayStart:
+		if s.allStrings {
+			return pathvirtualization.SelectorSkipNone
+		}
+		return pathvirtualization.SelectorSkipNotStringArray
+	default:
+		return pathvirtualization.SelectorSkipNotString
+	}
+}
+
+type resultContainer struct {
+	selector *resultSelector
+	kind     blobread.JSONEventType
+	index    int
+}
+
+func visitResultJSON(blob *aipapi.ContentBlob, root *resultSelector, shape bool, selected map[*resultSelector]struct{}, prefix *pathPrefix) (bool, error) {
+	var stack []resultContainer
+	matched := false
+	handle := func(e blobread.JSONEvent) error {
+		switch e.Type {
+		case blobread.JSONKey:
+			return nil
+		case blobread.JSONArrayEnd, blobread.JSONObjectEnd:
+			stack = stack[:len(stack)-1]
+			return nil
+		}
+		node := root
+		arraySelected := false
+		if len(stack) > 0 {
+			parent := &stack[len(stack)-1]
+			node = nil
+			if parent.selector != nil {
+				key := e.Key
+				if parent.kind == blobread.JSONArrayStart {
+					if shape {
+						parent.selector.arrayLen++
+						parent.selector.allStrings = parent.selector.allStrings && e.Type == blobread.JSONString
+					} else if _, ok := selected[parent.selector]; ok {
+						arraySelected = parent.selector.kind == blobread.JSONArrayStart && parent.index < parent.selector.arrayLen
+					}
+					if len(parent.selector.children) > 0 {
+						key = strconv.Itoa(parent.index)
+					}
+				}
+				node = parent.selector.children[key]
+			}
+			parent.index++
+		}
+		if shape && node != nil {
+			node.reset()
+			node.present, node.kind, node.allStrings = true, e.Type, e.Type == blobread.JSONArrayStart
+		}
+		if e.Type == blobread.JSONObjectStart || e.Type == blobread.JSONArrayStart {
+			stack = append(stack, resultContainer{selector: node, kind: e.Type})
+		}
+		if !shape && e.Type == blobread.JSONString && !matched {
+			_, direct := selected[node]
+			if arraySelected || direct && node.kind == blobread.JSONString {
+				matched = prefix.matches()
+			}
+		}
+		return nil
+	}
+	var startString func() io.Writer
+	if !shape {
+		startString = func() io.Writer {
+			prefix.bytes = prefix.bytes[:0]
+			return prefix
+		}
+	}
+	err := blobread.ScanJSON(context.Background(), blob, handle, startString)
+	return matched, err
+}
+
+// inspectResultJSON records the existing selector outcome in bounded space.
+// Replay the original document only when an eligible path needs byte splicing
+// or the stricter streaming JSON scanner cannot represent the raw carrier.
+func (w *callWalker) inspectResultJSON(blob *aipapi.ContentBlob, pointers pathvirtualization.SelectorSet, legacy bool) (bool, error) {
+	if blob.Len() > aipapi.MaxPartJSONBytes {
+		return false, blobread.ErrLimit
+	}
+	root := &resultSelector{}
+	targets := make([]*resultSelector, 0, len(pointers))
+	for _, pointer := range pointers {
+		node := root
+		for _, token := range pointer.Tokens() {
+			if node.children == nil {
+				node.children = make(map[string]*resultSelector)
+			}
+			child := node.children[token]
+			if child == nil {
+				child = &resultSelector{}
+				node.children[token] = child
+			}
+			node = child
+		}
+		targets = append(targets, node)
+	}
+	if _, err := visitResultJSON(blob, root, true, nil, nil); err != nil {
+		if errors.Is(err, aipapi.ErrContentBlobRead) {
+			return false, err
+		}
+		return false, nil
+	}
+	if root.kind == blobread.JSONNull && blob.Len() == 4 {
+		if !legacy {
+			w.acc.skip(SkipReasonPayloadAbsent)
+		}
+		return true, nil
+	}
+	if root.kind != blobread.JSONObjectStart {
+		w.acc.skip(SkipReasonPayloadNotObject)
+		return true, nil
+	}
+	selected := make(map[*resultSelector]struct{}, len(targets))
+	var skips []pathvirtualization.SelectorSkip
+	for _, node := range targets {
+		if reason := node.skip(); reason != pathvirtualization.SelectorSkipNone {
+			skips = append(skips, reason)
+		} else {
+			selected[node] = struct{}{}
+		}
+	}
+	if len(selected) > 0 && w.rewriter.mapping.VirtualRoot != "" {
+		prefix := pathPrefix{mapping: w.rewriter.mapping, bytes: make([]byte, 0, len(w.rewriter.mapping.RealRoot)+1)}
+		matched, err := visitResultJSON(blob, root, false, selected, &prefix)
+		if err != nil {
+			return false, err
+		}
+		if matched {
+			return false, nil
+		}
+	}
+	for _, reason := range skips {
+		w.acc.skip(selectorSkipReason(reason))
+	}
+	return true, nil
 }
 
 // rewritePayload applies one selector set to one payload and publishes the result.

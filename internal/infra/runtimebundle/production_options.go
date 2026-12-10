@@ -3,19 +3,23 @@ package runtimebundle
 import (
 	"time"
 
+	coreauth "github.com/aiproxer/aiproxer/internal/core/auth"
 	"github.com/aiproxer/aiproxer/internal/core/billingport"
 	coremetering "github.com/aiproxer/aiproxer/internal/core/metering"
 	runtimecore "github.com/aiproxer/aiproxer/internal/core/runtime"
 	terminalworkapp "github.com/aiproxer/aiproxer/internal/core/terminalwork/app"
 	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	httpcontract "github.com/aiproxer/aiproxer/internal/stdhttp/contract"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/authority"
 	sdkbilling "github.com/aiproxer/aiproxer/pkg/aipsdk/billing"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/economics"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/feature"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/featurehost"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/traffic"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/transport/httpauth"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/usage"
 	"github.com/prometheus/client_golang/prometheus"
 )
@@ -67,6 +71,10 @@ type ProductionOptions struct {
 	TrafficObservers           []traffic.Observer
 	UsageObservers             []usage.Observer
 	PolicyObservers            []policydecision.Observer
+	// OnGenerationPublished is the startup-fixed, bounded diagnostic callback
+	// invoked by the manager's serialized successful-publication commit.
+	// Unexpected diagnostic panics are isolated at invocation.
+	OnGenerationPublished func(feature.FrozenPlaneSet)
 	// Terminal-work processor ownership (tasks 4.4–4.5). When TerminalWorkStore is
 	// set, Build constructs processor/registry/intents, starts the processor, and
 	// injects IntentService into the executor.
@@ -88,25 +96,41 @@ type ProductionOptions struct {
 	FeatureHostRegistrations []featurehost.Registration
 	// UsageLimits is the injected usage-limit port (mirror of
 	// pkg/aipruntime.Options.UsageLimits); captured once by NewProcessServices.
-	UsageLimits usagelimit.Authority
+	UsageLimits      usagelimit.Authority
+	IngressAdmission usagelimit.IngressAdmission
 	// AdminMounts are protected operator handlers mounted under the admin
 	// prefix by the standard HTTP layer; the public face is
 	// pkg/aipruntime.AdminMount (mounted by task 4.2).
 	AdminMounts []AdminMount
 	// NativeRoutes are process-owned data-plane route contributions. Reloads
 	// reuse the same snapshot; stdhttp validates claims before each mux build.
-	NativeRoutes     []httpcontract.NativeRoute
-	NativeEnrollment NativeEnrollmentVerifier
+	NativeRoutes              []httpcontract.NativeRoute
+	NativeEnrollment          NativeEnrollmentVerifier
+	NativeBindingRequirements NativeBindingRequirements
+	// NativeSignerProviders resolve the cloud signer each backend owns. They
+	// are ordered; the first provider that owns a backend answers. Nil keeps
+	// every backend unsigned, so a caller that requires signing fails closed.
+	NativeSignerProviders []NativeSignerProvider
+	// NativeAuthProviders lead the configured auth chain and may end it with a terminal principal.
+	NativeAuthProviders []httpauth.Provider
+	// RemoteDecider is the injected delegated-auth port (mirror of
+	// pkg/aipruntime.Options.RemoteDecider), forwarded to AuthOptions at
+	// process build so every generation composes the same decider.
+	RemoteDecider coreauth.RemoteDecider
+	// NativeResponsesSeam is the optional Responses lifecycle delegate an Enterprise
+	// composition attaches with CapabilityNativeBatch; nil leaves ordinary behaviour.
+	NativeResponsesSeam aipsdk.NativeResponsesSeamCarrier
 	// RegisterStartupMetrics optionally registers Enterprise collectors on the
 	// process registry once during construction; nil/disabled metrics skip it,
 	// an error aborts startup, and reload never re-runs it.
 	RegisterStartupMetrics func(prometheus.Registerer) error
 }
 
-// AdminMount is one operator handler for a protected admin path; the public
-// face is pkg/aipruntime.AdminMount, and the mount contract lives in the
-// cycle-neutral stdhttp contract package.
+// AdminMount is a protected operator mount projected from aipruntime.Options.
 type AdminMount = httpcontract.AdminMount
+
+// AdminGeneration is the generation projection for a protected mount.
+type AdminGeneration = httpcontract.AdminGeneration
 
 // HasAuthorityOverrides reports whether production authority providers are set.
 func (p ProductionOptions) HasAuthorityOverrides() bool {

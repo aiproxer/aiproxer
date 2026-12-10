@@ -102,7 +102,7 @@ func bindTestRuntimeOwners(s *retryRecvStream, e *Executor) {
 		attempt.aScope = s.terminal.aLegScope()
 		attempt.billingEnabled = e.billingEnabled
 		attempt.operatorRateRef = e.operatorRateRef
-		attempt.billingWorkload = e.billingWorkloadIdentityForALeg
+		attempt.billingWorkload = e.billingWorkloadIdentity
 		attempt.observeBillingLeg = e.observeBillingLeg
 		attempt.appendBillingLeg = e.appendIndependentCallLeg
 		attempt.finalizeBilling = e.callFinalizeBilling

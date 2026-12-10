@@ -39,7 +39,7 @@ func stageTransform(t *testing.T, transform request.AttemptTransform, call *aipa
 	if err != nil {
 		t.Fatalf("requirements.md 5.2 - the candidate attempt stage must accept a well-formed outbound pass: %v", err)
 	}
-	if res.Excluded {
+	if res.Excluded() {
 		t.Fatalf("requirements.md 5.5 - the pass must never exclude a candidate: reason=%q", res.ReasonCode)
 	}
 	return res
@@ -59,10 +59,10 @@ func TestCandidateAttemptStagePublishesVirtualizedHistoryBeforeSizing(t *testing
 		t.Fatalf("requirements.md 8.5 - the stage must leave the call canonically valid: %v", err)
 	}
 	encoded := attemptMarshal(t, *call)
-	if !strings.Contains(encoded, `"file_path":"`+attemptVirtual+`"`) {
+	if !strings.Contains(encoded, `\"file_path\":\"`+attemptVirtual+`\"`) {
 		t.Fatalf("requirements.md 5.3 - the candidate call must reach sizing with virtualized path-bearing history")
 	}
-	if strings.Contains(encoded, `"file_path":"`+attemptTarget+`"`) {
+	if strings.Contains(encoded, `\"file_path\":\"`+attemptTarget+`\"`) {
 		t.Fatalf("requirements.md 5.3 - the candidate call must not reach sizing with a real-root path-bearing field")
 	}
 }
@@ -90,7 +90,7 @@ func TestCandidateAttemptStageRollsBackAFailedPass(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a fail-open stage must continue the candidate: %v", err)
 	}
-	if res.Excluded {
+	if res.Excluded() {
 		t.Fatal("a fail-open stage failure must not exclude the candidate")
 	}
 	if after := attemptMarshal(t, *call); after != before {
@@ -117,7 +117,7 @@ func TestCandidateAttemptStageRecoversAPanickingFailOpenPass(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a fail-open pass that panics must let the candidate continue: %v", err)
 	}
-	if res.Excluded {
+	if res.Excluded() {
 		t.Fatal("a fail-open pass that panics must not exclude the candidate")
 	}
 	if after := attemptMarshal(t, *call); after != before {
@@ -419,7 +419,7 @@ func attemptToolCallDocument(call *aipapi.Call) []byte {
 	if call.HasItemAuthority() {
 		for i := range call.Items {
 			if call.Items[i].ToolCall != nil {
-				return call.Items[i].ToolCall.Arguments
+				return []byte(call.Items[i].ToolCall.Arguments)
 			}
 		}
 		return nil
@@ -464,7 +464,7 @@ func (*mutatingErroringTransform) Order() int                        { return 0 
 func (*mutatingErroringTransform) FailureMode() sdkhooks.FailureMode { return sdkhooks.FailOpen }
 
 func (e *mutatingErroringTransform) HandleAttempt(_ context.Context, call *aipapi.Call, _ request.AttemptMeta, _ request.Services) (request.AttemptDecision, error) {
-	call.Items[1].ToolCall.Arguments = json.RawMessage(`{"file_path":"/.__aip_v1__/w_aaaaaaaaaaaaaaaaaaaa/pkg/aipapi/call.go"}`)
+	call.Items[1].ToolCall.Arguments = string(`{"file_path":"/.__aip_v1__/w_aaaaaaaaaaaaaaaaaaaa/pkg/aipapi/call.go"}`)
 	return request.AttemptDecision{}, e.err
 }
 
@@ -495,6 +495,6 @@ func (*panicTransform) HandleAttempt(_ context.Context, call *aipapi.Call, _ req
 	// Mutating before the panic is what makes the rollback assertion live: a stand-in
 	// that touched nothing would leave a stage that never rolled back indistinguishable
 	// from one that did.
-	call.Items[1].ToolCall.Arguments = json.RawMessage(`{"file_path":"/.__aip_v1__/w_aaaaaaaaaaaaaaaaaaaa/pkg/aipapi/call.go"}`)
+	call.Items[1].ToolCall.Arguments = string(`{"file_path":"/.__aip_v1__/w_aaaaaaaaaaaaaaaaaaaa/pkg/aipapi/call.go"}`)
 	panic("stand-in pass panic")
 }

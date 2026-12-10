@@ -2,7 +2,6 @@ package sessionclassification
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +10,7 @@ import (
 
 	featurestate "github.com/aiproxer/aiproxer/internal/plugins/features/sessionclassification"
 	sdkclassification "github.com/aiproxer/aiproxer/pkg/aipsdk/sessionclassification"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // This file and jev_client.go are the only TypeSafe/Jev wire details in the
@@ -161,8 +161,8 @@ type jevResponse struct {
 // float64 range becomes an explicitly non-finite number the port validator can
 // refuse instead of an opaque decode error.
 type jevAnswer struct {
-	Type string           `json:"type"`
-	Noul *json.RawMessage `json:"noul"`
+	Type string                `json:"type"`
+	Noul *jsoncodec.RawMessage `json:"noul"`
 }
 
 // jevUsage is the documented token usage. Classification reads no token count;
@@ -206,13 +206,13 @@ func jevCategoryNames(categories sdkclassification.ToolCategorySet) []string {
 // jevStateJSONKeys reports the serialized member names of the derived state. It
 // is derived from the type rather than restated, so it cannot drift.
 func jevStateJSONKeys() []string {
-	encoded, err := json.Marshal(jevState{ToolCategories: []string{}})
+	encoded, err := jsoncodec.Marshal(jevState{ToolCategories: []string{}})
 	if err != nil {
 		// A struct of strings, a bool, and a slice cannot fail to encode.
 		return nil
 	}
-	var decoded map[string]json.RawMessage
-	if err := json.Unmarshal(encoded, &decoded); err != nil {
+	var decoded map[string]jsoncodec.RawMessage
+	if err := jsoncodec.Unmarshal(encoded, &decoded); err != nil {
 		return nil
 	}
 	names := make([]string, 0, len(decoded))
@@ -227,7 +227,7 @@ func jevStateJSONKeys() []string {
 // still refused by jevMarshalRequest, which keeps a future unmarshalable member
 // fail-closed instead of sending a silently coerced body.
 func jevRequestJSON(request jevRequest) []byte {
-	encoded, err := json.Marshal(request)
+	encoded, err := jsoncodec.Marshal(request)
 	if err != nil {
 		return nil
 	}
@@ -277,7 +277,7 @@ func decodeJevResponse(body []byte) (featurestate.RemoteDecision, error) {
 // remote result (requirements 6.9, 7.5).
 func jevUnmarshalResponse(body []byte) (jevResponse, error) {
 	var decoded jevResponse
-	parser := json.NewDecoder(bytes.NewReader(body))
+	parser := jsoncodec.NewDecoder(bytes.NewReader(body))
 	if err := parser.Decode(&decoded); err != nil {
 		return jevResponse{}, jevUnusableAnswer("the jev response is not one decodable document")
 	}
@@ -287,7 +287,7 @@ func jevUnmarshalResponse(body []byte) (jevResponse, error) {
 	// continues an enclosing array or object, so it reads a trailing ']' or '}'
 	// as a delimiter and answers false while bytes remain. That accepted
 	// "{...}]", "{...}}" and "{...}]}}" as complete documents.
-	var trailing json.RawMessage
+	var trailing jsoncodec.RawMessage
 	switch err := parser.Decode(&trailing); {
 	case errors.Is(err, io.EOF):
 		// The single documented document ended exactly at end of body.

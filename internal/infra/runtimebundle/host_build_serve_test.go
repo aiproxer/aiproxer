@@ -63,16 +63,20 @@ func TestInspectInventory_ReturnsFocusedReadModel(t *testing.T) {
 func TestBuildHost_servePublishesInitialGeneration(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
+	var logs syncLogBuffer
 	host, err := runtimebundle.BuildHost(ctx, runtimebundle.BuildHostInput{
 		ConfigPath:      testConfigPath(t),
 		Mandatory:       aipsdk.StandardDistributionRequirements(),
-		LogWriter:       io.Discard,
+		LogWriter:       &logs,
 		HandlerComposer: stdhttp.ComposeStandardHTTP,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	hostServeCleanup(t, host)
+	if got := strings.Count(logs.String(), `"msg":"crypto startup diagnostic"`); got != 1 {
+		t.Fatalf("expected one startup crypto diagnostic, got %d", got)
+	}
 	if runtimebundle.HostProcess(host) == nil || runtimebundle.HostManager(host) == nil || runtimebundle.HostManager(host).Active() == nil {
 		t.Fatal("BuildHost must publish process services and generation 1")
 	}

@@ -10,10 +10,13 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/aiproxer/aiproxer/internal/plugins/frontends/openailegacy"
 
 	"github.com/aiproxer/aiproxer/internal/core/b2bua"
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
@@ -35,6 +38,53 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"gopkg.in/yaml.v3"
 )
+
+// The runtime fixture is pinned to the actual ingress producer at this revision.
+func TestAccountingTransition_ProducerFixtures(t *testing.T) {
+	for _, frontend := range []string{"anthropic", "chat"} {
+		data, err := os.ReadFile("../core/runtime/testdata/cache-accounting-" + frontend + ".json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fixture struct {
+			Wire       string
+			Call       aipapi.Call
+			Invocation aipapi.Invocation
+		}
+		if err := json.Unmarshal(data, &fixture); err != nil {
+			t.Fatal(err)
+		}
+		var call *aipapi.Call
+		if frontend == "anthropic" {
+			d, err := anthropicfrontend.DecodeMessageRequest([]byte(fixture.Wire), anthropicfrontend.DecodeOptions{RouteSelector: "anthropic:claude-sonnet-4-6"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			call = d.Call
+		} else {
+			d, err := openailegacy.DecodeChatRequest([]byte(fixture.Wire), openailegacy.DecodeOptions{RouteSelector: "anthropic:claude-sonnet-4-6"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			call = d.Call
+		}
+		call.ID = "accounting-transition"
+		if err := call.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		got, err := json.Marshal(call)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := json.Marshal(fixture.Call)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, want) || call.Invocation.Operation != fixture.Invocation.Operation || call.Invocation.DeliveryMode != fixture.Invocation.DeliveryMode {
+			t.Fatalf("%s producer no longer matches pinned runtime input", frontend)
+		}
+	}
+}
 
 type orderedWireCountFunc func(context.Context, accountingapp.CountCallInput) (accountingapp.CountResult, error)
 
@@ -153,7 +203,7 @@ func orderedWireRequestWithExecutor(t *testing.T, e *runtime.Executor, backends 
 	e.Backends, e.Log = backends, logger
 	var cfgNode yaml.Node
 	if policy != "" {
-		if err := yaml.Unmarshal([]byte(fmt.Sprintf("cache_control_policy: %q\n", policy)), &cfgNode); err != nil {
+		if err := yaml.Unmarshal(fmt.Appendf(nil, "cache_control_policy: %q\n", policy), &cfgNode); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -204,6 +254,54 @@ func TestOrderedCacheWire_PreservesEverySupportedPosition(t *testing.T) {
 	}
 	assertOrderedControl(t, wire.Messages[0].Content[0].CacheControl, cacheWireDefault)
 	assertOrderedControl(t, wire.Messages[0].Content[1].CacheControl, "")
+}
+
+type orderedWireAuthorityHook struct{}
+
+func (orderedWireAuthorityHook) ID() string                        { return "ordered-wire-authority" }
+func (orderedWireAuthorityHook) Order() int                        { return 0 }
+func (orderedWireAuthorityHook) FailureMode() sdkhooks.FailureMode { return sdkhooks.FailClosed }
+func (orderedWireAuthorityHook) HandleRequestParts(_ context.Context, call *aipapi.Call, _ sdkhooks.PartMeta) error {
+	target := aipapi.DefaultLegacyProjectionTarget(aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems), aipapi.ReasoningReplaySupport{})
+	target.SupportedExtensions = []aipapi.ExtensionRequirement{aipapi.OrderedCacheBreakpointRequirement(), aipapi.AutomaticCacheControlRequirement()}
+	next, err := aipapi.AdaptCallForCandidate(*call, target)
+	if err == nil {
+		*call = next
+	}
+	return err
+}
+
+// https://platform.claude.com/docs/en/build-with-claude/prompt-caching#how-to-implement-prompt-caching
+func TestOrderedCacheWire_EnvelopeKeepsDuplicateOccurrences(t *testing.T) {
+	capture := &orderedWireCapture{}
+	e := newTestOrderedWireExecutor(t)
+	e.Bus = hooks.New(hooks.Config{RequestPartHooks: []sdkhooks.RequestPartHook{orderedWireAuthorityHook{}}})
+	body := `{"model":"claude-sonnet-4-6","max_tokens":32,
+	"tools":[{"name":"lookup","input_schema":{"type":"object"},"cache_control":{"type":"ephemeral","ttl":"1h"}}],
+	"system":[{"type":"text","text":"same"},{"type":"text","text":"same","cache_control":{"type":"ephemeral","ttl":"1h"}}],
+	"messages":[{"role":"user","content":[{"type":"text","text":"same"},{"type":"text","text":"same","cache_control":{"type":"ephemeral","ttl":"5m"}},{"type":"text","text":"tail"}]}],
+	"cache_control":{"type":"ephemeral"}}`
+	w, logs, _ := orderedWireRequestWithExecutor(t, e,
+		map[string]execbackend.Backend{"anthropic": orderedWireNativeBackend(t, capture.client())},
+		"anthropic:"+cacheWireModel, "reject", body)
+	bodies, _ := capture.snapshot()
+	if w.Code != http.StatusOK || len(bodies) != 1 {
+		t.Fatalf("status=%d sends=%d body=%s logs=%s", w.Code, len(bodies), w.Body, logs)
+	}
+	wire := decodeOrderedWireBody(t, bodies[0])
+	if len(wire.Tools) != 1 || len(wire.System) != 2 || len(wire.Messages) != 1 || len(wire.Messages[0].Content) != 3 {
+		t.Fatalf("shape: %+v", wire)
+	}
+	assertOrderedControl(t, wire.Tools[0].CacheControl, cacheWire1h)
+	assertOrderedControl(t, wire.System[0].CacheControl, "")
+	assertOrderedControl(t, wire.System[1].CacheControl, cacheWire1h)
+	assertOrderedControl(t, wire.Messages[0].Content[0].CacheControl, "")
+	assertOrderedControl(t, wire.Messages[0].Content[1].CacheControl, cacheWire5m)
+	assertOrderedControl(t, wire.Messages[0].Content[2].CacheControl, "")
+	assertOrderedControl(t, wire.CacheControl, cacheWireDefault)
+	if strings.Contains(logs, "ordered_cache_breakpoints_unsupported") {
+		t.Fatalf("unexpected downgrade: %s", logs)
+	}
 }
 
 func TestOrderedCacheWire_FinalBlockAutomaticInteractions(t *testing.T) {
@@ -338,6 +436,19 @@ func (h orderedWireMessageHook) HandleRequestParts(_ context.Context, call *aipa
 	if call == nil {
 		return nil
 	}
+	if call.HasItemAuthority() {
+		for i, item := range call.Items {
+			for _, part := range item.Content {
+				if part.Kind == aipapi.ContentPartText && part.Text == h.drop {
+					start := i - item.MessageEnvelope.Index
+					end := start + item.MessageEnvelope.Count
+					call.Items = append(call.Items[:start], call.Items[end:]...)
+					return nil
+				}
+			}
+		}
+		return nil
+	}
 	for i, msg := range call.Messages {
 		for _, part := range msg.Parts {
 			if part.Kind == aipapi.PartText && part.Text == h.drop {
@@ -358,6 +469,16 @@ func TestOrderedCacheWire_HookRemovedOrReindexedAnchorFollowsPolicy(t *testing.T
 		wantSends        int
 		wantNotice       bool
 	}{
+		{
+			name: "equal successor cannot inherit removed marker",
+			body: `{"model":%q,"max_tokens":32,"messages":[{"role":"user","content":[{"type":"text","text":"same","cache_control":{"type":"ephemeral"}}]},{"role":"user","content":[{"type":"text","text":"same"}]}]}`,
+			drop: "same", policy: "serve", status: http.StatusOK, wantSends: 1, wantNotice: true,
+		},
+		{
+			name: "equal successor strict exclusion",
+			body: `{"model":%q,"max_tokens":32,"messages":[{"role":"user","content":[{"type":"text","text":"same","cache_control":{"type":"ephemeral"}}]},{"role":"user","content":[{"type":"text","text":"same"}]}]}`,
+			drop: "same", policy: "reject", status: http.StatusBadRequest,
+		},
 		{
 			name: "removed marked message",
 			body: `{"model":%q,"max_tokens":32,"messages":[{"role":"user","content":[{"type":"text","text":"marked","cache_control":{"type":"ephemeral"}}]},{"role":"user","content":[{"type":"text","text":"tail"}]}]}`,
@@ -497,7 +618,6 @@ func TestOrderedCacheWire_MixedAutomaticTTLUsesLastEligibleBlock(t *testing.T) {
 }
 
 // Serve mode intentionally omits block-level cache_control on incapable targets.
-// https://github.com/aiproxer/aiproxer-enterprise/issues/2239
 // https://platform.claude.com/docs/en/build-with-claude/prompt-caching
 func TestOrderedCacheWire_IncapableCandidateIsExplicitAndStrictlyExcluded(t *testing.T) {
 	t.Parallel()
@@ -635,7 +755,6 @@ func (h candidateWireRestoreToolHook) HandleRequestParts(_ context.Context, call
 }
 
 // The adapter intentionally omits the declared tools for an explicitly configured incapable backend.
-// https://github.com/aiproxer/aiproxer-enterprise/issues/2239
 // https://platform.claude.com/docs/en/api/messages/create?version=2023-06-01
 func TestOptionalClientToolsWire_Degradation(t *testing.T) {
 	t.Parallel()

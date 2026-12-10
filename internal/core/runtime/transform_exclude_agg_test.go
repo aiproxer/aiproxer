@@ -42,8 +42,8 @@ func TestTransformExcludeTracker_concurrentNotesDeterministic(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	if tr.count != n || tr.unrepresentable != n {
-		t.Fatalf("race-lost counts count=%d unrep=%d want %d", tr.count, tr.unrepresentable, n)
+	if tr.count != n || tr.kinds != exclusionReplay {
+		t.Fatalf("lost notes: count=%d kinds=%v want %d replay notes", tr.count, tr.kinds, n)
 	}
 	if !errors.Is(tr.allExcludedError(), aipapi.ErrAllCandidatesUnrepresentableReplay) {
 		t.Fatalf("classification=%v", tr.allExcludedError())

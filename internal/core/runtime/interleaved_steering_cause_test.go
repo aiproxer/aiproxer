@@ -287,7 +287,7 @@ func TestRefreshMemoSteeringFacts_ReasonOnlySteeringReplacementRecordsNothing(t 
 	require.NoError(t, err)
 	require.Greater(t, newSnap.StateRevision, oldSnap.StateRevision)
 
-	for _, authority := range []string{"legacy", "item"} {
+	for _, authority := range []string{"item"} {
 		t.Run(authority, func(t *testing.T) {
 			var ingress aipapi.Call
 			if authority == "item" {
@@ -344,7 +344,7 @@ func TestRefreshMemoSteeringFacts_InstructionMoveRecordsCause(t *testing.T) {
 	t.Parallel()
 	for _, role := range []aipapi.Role{aipapi.RoleSystem, aipapi.RoleDeveloper} {
 		t.Run(string(role), func(t *testing.T) {
-			for _, authority := range []string{"legacy", "item"} {
+			for _, authority := range []string{"item"} {
 				t.Run(authority, func(t *testing.T) {
 					t.Parallel()
 					ctx := t.Context()
@@ -439,7 +439,7 @@ func trajectoryTexts(call aipapi.Call, itemAuthority bool) []string {
 // conversation-view store, for both legacy and item authority.
 func TestRefreshMemoSteeringFacts_FallbackSlotChangeRecordsNothing(t *testing.T) {
 	t.Parallel()
-	for _, authority := range []string{"legacy", "item"} {
+	for _, authority := range []string{"item"} {
 		t.Run(authority, func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
@@ -514,7 +514,7 @@ func TestRefreshMemoSteeringFacts_FallbackSlotChangeRecordsNothing(t *testing.T)
 // alone never attributes.
 func TestRefreshMemoSteeringFacts_InstructionReorderRecordsCause(t *testing.T) {
 	t.Parallel()
-	for _, authority := range []string{"legacy", "item"} {
+	for _, authority := range []string{"item"} {
 		t.Run(authority, func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
@@ -600,7 +600,7 @@ func TestRefreshMemoSteeringFacts_InstructionReorderRecordsCause(t *testing.T) {
 // for both legacy and item authority.
 func TestRefreshMemoSteeringFacts_EquivalentPlacementMoveRecordsNothing(t *testing.T) {
 	t.Parallel()
-	for _, authority := range []string{"legacy", "item"} {
+	for _, authority := range []string{"item"} {
 		t.Run(authority, func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
@@ -704,7 +704,7 @@ func TestRefreshMemoSteeringFacts_TransformedBaselineRecordsNothing(t *testing.T
 // item authority.
 func TestRefreshMemoSteeringFacts_DuplicateClientMessageMoveRecordsCause(t *testing.T) {
 	t.Parallel()
-	for _, authority := range []string{"legacy", "item"} {
+	for _, authority := range []string{"item"} {
 		t.Run(authority, func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
@@ -835,7 +835,7 @@ func TestRefreshMemoSteeringFacts_StalePreparedProvenanceRecordsNothing(t *testi
 // a real conversation-view store, for both legacy and item authority.
 func TestRefreshMemoSteeringFacts_NeverBackendCollisionKeepsSteeringMoveRecordsCause(t *testing.T) {
 	t.Parallel()
-	for _, authority := range []string{"legacy", "item"} {
+	for _, authority := range []string{"item"} {
 		t.Run(authority, func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
@@ -925,7 +925,7 @@ func TestRefreshMemoSteeringFacts_NeverBackendCollisionKeepsSteeringMoveRecordsC
 func TestRefreshMemoSteeringFacts_NonInstructionOverlayRecordsNothing(t *testing.T) {
 	t.Parallel()
 	for _, role := range []aipapi.Role{aipapi.RoleAssistant, aipapi.RoleTool} {
-		for _, authority := range []string{"legacy", "item"} {
+		for _, authority := range []string{"item"} {
 			t.Run(string(role)+"/"+authority, func(t *testing.T) {
 				t.Parallel()
 				var ingress aipapi.Call

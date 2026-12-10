@@ -2,13 +2,14 @@ package product
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/connector-support/acp"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
@@ -65,9 +66,9 @@ func (s *geminiSpec) HandshakeProfile() acp.HandshakeProfile {
 		ProtocolVersion:      1,
 		SkipAuthenticate:     true,
 		SessionNewCwd:        s.cfg.DefaultWorkspace,
-		SessionNewMCPServers: json.RawMessage("[]"),
-		ClientCapabilities:   json.RawMessage(`{}`),
-		ClientInfo:           json.RawMessage(`{"name":"aiproxer","version":"dev"}`),
+		SessionNewMCPServers: jsoncodec.RawMessage("[]"),
+		ClientCapabilities:   jsoncodec.RawMessage(`{}`),
+		ClientInfo:           jsoncodec.RawMessage(`{"name":"aiproxer","version":"dev"}`),
 	}
 }
 
@@ -231,16 +232,16 @@ func withDefaultWorkspace(call *aipapi.Call, workspace string) *aipapi.Call {
 	}
 	cp := *call
 	if cp.Extensions == nil {
-		cp.Extensions = map[string]json.RawMessage{}
+		cp.Extensions = map[string]jsoncodec.RawMessage{}
 	} else {
-		ext := make(map[string]json.RawMessage, len(cp.Extensions)+1)
+		ext := make(map[string]jsoncodec.RawMessage, len(cp.Extensions)+1)
 		maps.Copy(ext, cp.Extensions)
 		cp.Extensions = ext
 	}
 	if _, ok := cp.Extensions["acp.cwd"]; ok {
 		return &cp
 	}
-	raw, _ := json.Marshal(workspace)
+	raw, _ := jsoncodec.Marshal(workspace)
 	cp.Extensions["acp.cwd"] = raw
 	return &cp
 }

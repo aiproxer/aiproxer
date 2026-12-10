@@ -3,10 +3,11 @@ package acp
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -16,23 +17,23 @@ type HandshakeProfile struct {
 	ProtocolVersion int
 
 	// Initialize body fields (merged with defaults).
-	ClientCapabilities json.RawMessage // JSON object; nil means {}
-	ClientInfo         json.RawMessage // JSON object; nil means {"name":"AIProxer","version":"1"}
+	ClientCapabilities jsoncodec.RawMessage // JSON object; nil means {}
+	ClientInfo         jsoncodec.RawMessage // JSON object; nil means {"name":"AIProxer","version":"1"}
 	// ValidateInitializeResult checks connector-required capabilities before any session is created.
-	ValidateInitializeResult func(json.RawMessage) error
+	ValidateInitializeResult func(jsoncodec.RawMessage) error
 
 	// SkipAuthenticate, when true, omits the authenticate RPC (Gemini-style minimal handshake).
 	SkipAuthenticate bool
 	// AuthenticateParams is the JSON object for authenticate params. Empty means {}.
-	AuthenticateParams json.RawMessage
+	AuthenticateParams jsoncodec.RawMessage
 
 	// SessionNewCwd defaults to "/" if empty.
 	SessionNewCwd string
 	// SessionNewMCPServers is JSON array (raw); nil means [].
-	SessionNewMCPServers json.RawMessage
+	SessionNewMCPServers jsoncodec.RawMessage
 	// SessionNewMeta is connector-owned session/new _meta. Nil omits the field;
 	// client extensions never populate or override it.
-	SessionNewMeta json.RawMessage
+	SessionNewMeta jsoncodec.RawMessage
 }
 
 func mergeHandshakeProfile(cfg Config, call *aipapi.Call) HandshakeProfile {
@@ -40,30 +41,30 @@ func mergeHandshakeProfile(cfg Config, call *aipapi.Call) HandshakeProfile {
 	if p.ProtocolVersion == 0 {
 		p.ProtocolVersion = 1
 	}
-	ext := map[string]json.RawMessage{}
+	ext := map[string]jsoncodec.RawMessage{}
 	if call != nil && call.Extensions != nil {
 		ext = call.Extensions
 	}
-	if raw, ok := ext[extInitClientCapabilitiesJSONKey]; ok && len(raw) > 0 && json.Valid(raw) {
+	if raw, ok := ext[extInitClientCapabilitiesJSONKey]; ok && len(raw) > 0 && jsoncodec.Valid(raw) {
 		p.ClientCapabilities = raw
 	}
-	if raw, ok := ext[extInitClientInfoJSONKey]; ok && len(raw) > 0 && json.Valid(raw) {
+	if raw, ok := ext[extInitClientInfoJSONKey]; ok && len(raw) > 0 && jsoncodec.Valid(raw) {
 		p.ClientInfo = raw
 	}
 	if b, ok := ext[extAuthenticateSkipJSONKey]; ok {
 		var skip bool
-		if json.Unmarshal(b, &skip) == nil && skip {
+		if jsoncodec.Unmarshal(b, &skip) == nil && skip {
 			p.SkipAuthenticate = true
 		}
 	}
 	if raw, ok := ext[extAuthenticateMethodIDJSONKey]; ok && len(bytes.TrimSpace(raw)) > 0 {
 		var mid string
-		if json.Unmarshal(raw, &mid) == nil && strings.TrimSpace(mid) != "" {
+		if jsoncodec.Unmarshal(raw, &mid) == nil && strings.TrimSpace(mid) != "" {
 			ap := map[string]any{"methodId": strings.TrimSpace(mid)}
-			p.AuthenticateParams, _ = json.Marshal(ap)
+			p.AuthenticateParams, _ = jsoncodec.Marshal(ap)
 		}
 	}
-	if raw, ok := ext[extAuthenticateParamsJSONKey]; ok && len(raw) > 0 && json.Valid(raw) {
+	if raw, ok := ext[extAuthenticateParamsJSONKey]; ok && len(raw) > 0 && jsoncodec.Valid(raw) {
 		p.AuthenticateParams = raw
 	}
 	cwdFromExt := jsonStringExt(ext, extCwdJSONKey)
@@ -80,7 +81,7 @@ func mergeHandshakeProfile(cfg Config, call *aipapi.Call) HandshakeProfile {
 	if cwd != "" {
 		p.SessionNewCwd = cwd
 	}
-	if raw, ok := ext[extMCPServersJSONKey]; ok && len(bytes.TrimSpace(raw)) > 0 && json.Valid(raw) {
+	if raw, ok := ext[extMCPServersJSONKey]; ok && len(bytes.TrimSpace(raw)) > 0 && jsoncodec.Valid(raw) {
 		p.SessionNewMCPServers = raw
 	}
 	if p.SessionNewCwd == "" {
@@ -89,13 +90,13 @@ func mergeHandshakeProfile(cfg Config, call *aipapi.Call) HandshakeProfile {
 	return p
 }
 
-func jsonStringExt(ext map[string]json.RawMessage, key string) string {
+func jsonStringExt(ext map[string]jsoncodec.RawMessage, key string) string {
 	raw, ok := ext[key]
 	if !ok || len(raw) == 0 {
 		return ""
 	}
 	var s string
-	if json.Unmarshal(raw, &s) != nil {
+	if jsoncodec.Unmarshal(raw, &s) != nil {
 		return ""
 	}
 	return strings.TrimSpace(s)
@@ -105,13 +106,13 @@ func (c *client) initialize(ctx context.Context, hp HandshakeProfile) error {
 	id := c.rpcID()
 	capObj := map[string]any{}
 	if len(hp.ClientCapabilities) > 0 {
-		if err := json.Unmarshal(hp.ClientCapabilities, &capObj); err != nil {
+		if err := jsoncodec.Unmarshal(hp.ClientCapabilities, &capObj); err != nil {
 			return fmt.Errorf("acp: initialize clientCapabilities: %w", err)
 		}
 	}
 	infoObj := map[string]any{"name": "AIProxer", "version": "1"}
 	if len(hp.ClientInfo) > 0 {
-		if err := json.Unmarshal(hp.ClientInfo, &infoObj); err != nil {
+		if err := jsoncodec.Unmarshal(hp.ClientInfo, &infoObj); err != nil {
 			return fmt.Errorf("acp: initialize clientInfo: %w", err)
 		}
 	}
@@ -120,12 +121,12 @@ func (c *client) initialize(ctx context.Context, hp HandshakeProfile) error {
 		"clientCapabilities": capObj,
 		"clientInfo":         infoObj,
 	}
-	pb, err := json.Marshal(params)
+	pb, err := jsoncodec.Marshal(params)
 	if err != nil {
 		return fmt.Errorf("acp: initialize marshal params: %w", err)
 	}
 	req := rpcRequest{JSONRPC: "2.0", ID: jsonRPCNumericID(id), Method: "initialize", Params: pb}
-	body, err := json.Marshal(req)
+	body, err := jsoncodec.Marshal(req)
 	if err != nil {
 		return fmt.Errorf("acp: initialize marshal request: %w", err)
 	}
@@ -134,7 +135,7 @@ func (c *client) initialize(ctx context.Context, hp HandshakeProfile) error {
 		return fmt.Errorf("acp: initialize call: %w", err)
 	}
 	var res rpcResponse
-	if err := json.Unmarshal(raw, &res); err != nil {
+	if err := jsoncodec.Unmarshal(raw, &res); err != nil {
 		return fmt.Errorf("acp: initialize decode: %w", err)
 	}
 	if err := rpcErrFromBody("initialize", res.Error); err != nil {
@@ -151,12 +152,12 @@ func (c *client) authenticate(ctx context.Context, hp HandshakeProfile) error {
 		return nil
 	}
 	id := c.rpcID()
-	params := json.RawMessage("{}")
+	params := jsoncodec.RawMessage("{}")
 	if len(hp.AuthenticateParams) > 0 {
 		params = hp.AuthenticateParams
 	}
 	req := rpcRequest{JSONRPC: "2.0", ID: jsonRPCNumericID(id), Method: "authenticate", Params: params}
-	body, err := json.Marshal(req)
+	body, err := jsoncodec.Marshal(req)
 	if err != nil {
 		return fmt.Errorf("acp: authenticate marshal request: %w", err)
 	}
@@ -165,7 +166,7 @@ func (c *client) authenticate(ctx context.Context, hp HandshakeProfile) error {
 		return fmt.Errorf("acp: authenticate call: %w", err)
 	}
 	var res rpcResponse
-	if err := json.Unmarshal(raw, &res); err != nil {
+	if err := jsoncodec.Unmarshal(raw, &res); err != nil {
 		return fmt.Errorf("acp: authenticate decode: %w", err)
 	}
 	if err := rpcErrFromBody("authenticate", res.Error); err != nil {
@@ -180,14 +181,14 @@ func (c *client) sessionNew(ctx context.Context, hp HandshakeProfile) (string, e
 }
 
 // sessionNewResult retains the result only for opted-in negotiated sessions.
-func (c *client) sessionNewResult(ctx context.Context, hp HandshakeProfile) (string, json.RawMessage, error) {
+func (c *client) sessionNewResult(ctx context.Context, hp HandshakeProfile) (string, jsoncodec.RawMessage, error) {
 	id := c.rpcID()
-	mcp := json.RawMessage("[]")
+	mcp := jsoncodec.RawMessage("[]")
 	if len(hp.SessionNewMCPServers) > 0 {
 		mcp = hp.SessionNewMCPServers
 	}
 	var mcpAny any
-	if err := json.Unmarshal(mcp, &mcpAny); err != nil {
+	if err := jsoncodec.Unmarshal(mcp, &mcpAny); err != nil {
 		return "", nil, fmt.Errorf("acp: mcpServers: %w", err)
 	}
 	params := map[string]any{
@@ -197,12 +198,12 @@ func (c *client) sessionNewResult(ctx context.Context, hp HandshakeProfile) (str
 	if len(hp.SessionNewMeta) > 0 {
 		params["_meta"] = hp.SessionNewMeta
 	}
-	pb, err := json.Marshal(params)
+	pb, err := jsoncodec.Marshal(params)
 	if err != nil {
 		return "", nil, fmt.Errorf("acp: session/new marshal params: %w", err)
 	}
 	req := rpcRequest{JSONRPC: "2.0", ID: jsonRPCNumericID(id), Method: "session/new", Params: pb}
-	body, err := json.Marshal(req)
+	body, err := jsoncodec.Marshal(req)
 	if err != nil {
 		return "", nil, fmt.Errorf("acp: session/new marshal request: %w", err)
 	}
@@ -211,7 +212,7 @@ func (c *client) sessionNewResult(ctx context.Context, hp HandshakeProfile) (str
 		return "", nil, fmt.Errorf("acp: session/new call: %w", err)
 	}
 	var res rpcResponse
-	if err := json.Unmarshal(raw, &res); err != nil {
+	if err := jsoncodec.Unmarshal(raw, &res); err != nil {
 		return "", nil, fmt.Errorf("acp: session/new decode: %w", err)
 	}
 	if err := rpcErrFromBody("session/new", res.Error); err != nil {
@@ -220,7 +221,7 @@ func (c *client) sessionNewResult(ctx context.Context, hp HandshakeProfile) (str
 	var out struct {
 		SessionID string `json:"sessionId"`
 	}
-	if err := json.Unmarshal(res.Result, &out); err != nil {
+	if err := jsoncodec.Unmarshal(res.Result, &out); err != nil {
 		return "", nil, fmt.Errorf("acp: session/new result: %w", err)
 	}
 	if strings.TrimSpace(out.SessionID) == "" {

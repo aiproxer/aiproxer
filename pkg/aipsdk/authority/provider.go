@@ -13,9 +13,17 @@ import (
 // RequestAdmission is logical-request admit input. It intentionally has no
 // AttemptID or BLegID fields (requirements 9.2, 9.3).
 type RequestAdmission struct {
-	RequestID      string                        `json:"request_id"`
-	ALegID         string                        `json:"a_leg_id,omitempty"`
-	TraceID        string                        `json:"trace_id,omitempty"`
+	RequestID string `json:"request_id"`
+	ALegID    string `json:"a_leg_id,omitempty"`
+	TraceID   string `json:"trace_id,omitempty"`
+
+	// Model is the single model identity the frontend ingress route selector
+	// names at logical-request admission, or empty when the selector is
+	// composite or unparsable. It scopes model-family policy; it never
+	// influences routing, and later alias/hook/A-leg selector rewrites do not
+	// re-scope the admitted request.
+	Model string `json:"model,omitempty"`
+
 	Perspective    metering.EconomicPerspective  `json:"perspective"`
 	Lifecycle      metering.LifecycleScope       `json:"lifecycle"`
 	Scope          scope.PrincipalScopeView      `json:"scope"`

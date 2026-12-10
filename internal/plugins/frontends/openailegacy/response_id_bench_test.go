@@ -1,0 +1,45 @@
+package openailegacy
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/aiproxer/aiproxer/internal/plugins/frontends/frontendpipe"
+	"github.com/aiproxer/aiproxer/pkg/aipapi"
+)
+
+type responseIDBenchExec struct{}
+
+func (responseIDBenchExec) Execute(context.Context, *aipapi.Call) (aipapi.EventStream, error) {
+	panic("not used")
+}
+
+func (responseIDBenchExec) CancelALeg(context.Context, aipapi.ALegCancelRequest) error { return nil }
+
+func (responseIDBenchExec) WallClock() func() time.Time { return time.Now }
+
+func BenchmarkBuildEncodeOpts(b *testing.B) {
+	h := &Handler{Exec: responseIDBenchExec{}}
+	build := h.spec().BuildEncodeOpts
+	for _, size := range []int{64 << 10, 1 << 20} {
+		b.Run(fmt.Sprintf("size=%d", size), func(b *testing.B) {
+			call := &aipapi.Call{Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("You are a coding agent.")}}}}
+			text := strings.Repeat("a", size/200)
+			for i := range 200 {
+				role := aipapi.RoleUser
+				if i%2 != 0 {
+					role = aipapi.RoleAssistant
+				}
+				call.Messages = append(call.Messages, aipapi.Message{Role: role, Parts: []aipapi.Part{aipapi.TextPart(text)}})
+			}
+			decoded := &frontendpipe.Decoded{Call: call}
+			b.ReportAllocs()
+			for b.Loop() {
+				_ = build(decoded)
+			}
+		})
+	}
+}

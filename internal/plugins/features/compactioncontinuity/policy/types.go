@@ -16,14 +16,52 @@ type Categories struct {
 	RejectedAlternatives bool
 }
 
+// OptBool, OptInt, OptDuration and OptCategories carry an optional value
+// without pointers. An Override therefore stays a plain copyable value: it can
+// live in a context, be merged per request, and be resolved without allocating
+// pointer presence for every label. Set distinguishes "absent" from "zero".
+type OptBool struct {
+	Set   bool
+	Value bool
+}
+
+type OptInt struct {
+	Set   bool
+	Value int
+}
+
+type OptDuration struct {
+	Set   bool
+	Value time.Duration
+}
+
+type OptCategories struct {
+	Set   bool
+	Value Categories
+}
+
+func SomeBool(v bool) OptBool { return OptBool{Set: true, Value: v} }
+func SomeInt(v int) OptInt    { return OptInt{Set: true, Value: v} }
+func SomeDuration(v time.Duration) OptDuration {
+	return OptDuration{Set: true, Value: v}
+}
+func SomeCategories(v Categories) OptCategories { return OptCategories{Set: true, Value: v} }
+
 // CategoryPatch preserves omitted category values when labels provide only a
 // subset of approved session controls.
 type CategoryPatch struct {
-	Plan                 *bool
-	UserDecisions        *bool
-	Constraints          *bool
-	Rationale            *bool
-	RejectedAlternatives *bool
+	Plan                 OptBool
+	UserDecisions        OptBool
+	Constraints          OptBool
+	Rationale            OptBool
+	RejectedAlternatives OptBool
+}
+
+// any reports whether the patch carries at least one category value. An empty
+// patch is indistinguishable from an absent one because applying it is a no-op
+// on an already intersected value.
+func (p CategoryPatch) any() bool {
+	return p.Plan.Set || p.UserDecisions.Set || p.Constraints.Set || p.Rationale.Set || p.RejectedAlternatives.Set
 }
 
 // Extractor is the route and semantic child budget selected for one request.
@@ -73,27 +111,28 @@ type HardMaxima struct {
 // accepted only when it is positive and no greater than both the global value
 // and the operator maximum.
 type LimitOverride struct {
-	Timeout          *time.Duration
-	MaxInputTokens   *int
-	MaxOutputTokens  *int
-	BarrierTimeout   *time.Duration
-	CapsuleMaxTokens *int
-	CapsuleMaxBytes  *int
-	SourceMaxBytes   *int
-	ResultMaxBytes   *int
-	ResultMaxCount   *int
+	Timeout          OptDuration
+	MaxInputTokens   OptInt
+	MaxOutputTokens  OptInt
+	BarrierTimeout   OptDuration
+	CapsuleMaxTokens OptInt
+	CapsuleMaxBytes  OptInt
+	SourceMaxBytes   OptInt
+	ResultMaxBytes   OptInt
+	ResultMaxCount   OptInt
 }
 
 // Override is the explicitly approved, proxy-owned per-session control set.
-// Preserve is a complete category value when non-nil; omitted categories are
-// not guessed from client data.
+// Preserve is a complete category value when set; omitted categories are not
+// guessed from client data. Every field is a value, so an Override is safe to
+// copy and share; presence is carried by the Opt* Set flags.
 type Override struct {
-	Enabled       *bool
-	Preserve      *Categories
-	PreservePatch *CategoryPatch
+	Enabled       OptBool
+	Preserve      OptCategories
+	PreservePatch CategoryPatch
 	Route         string
 	RouteSet      bool
-	Inherit       *bool
+	Inherit       OptBool
 	Limits        LimitOverride
 
 	// routeApproved is set only by the proxy-owned context constructor or the

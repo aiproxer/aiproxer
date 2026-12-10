@@ -68,14 +68,14 @@ func internalCall() *aipapi.Call {
 				Kind: aipapi.ItemKindToolCall, ID: "item_call", Status: aipapi.ItemStatusCompleted,
 				ToolCall: &aipapi.ToolCallItem{
 					CallID: "call_7f3a", Name: "read_file",
-					Arguments: json.RawMessage(`{"file_path":"` + internalTarget + `"}`),
+					Arguments: string(`{"file_path":"` + internalTarget + `"}`),
 				},
 			},
 			{
 				Kind: aipapi.ItemKindToolCall, ID: "item_call_2", Status: aipapi.ItemStatusCompleted,
 				ToolCall: &aipapi.ToolCallItem{
 					CallID: "call_7f3b", Name: "read_file",
-					Arguments: json.RawMessage(`{"file_path":"` + internalTarget + `.bak"}`),
+					Arguments: string(`{"file_path":"` + internalTarget + `.bak"}`),
 				},
 			},
 		},
@@ -105,7 +105,7 @@ func TestAttemptTransformFailsOpenOnUnexpectedTransformationError(t *testing.T) 
 	transform.bind = func(pathvirtualization.Mapping) virtualizer {
 		return virtualizerFunc(func(call *aipapi.Call) (*aipapi.Call, rewrite.Stats, error) {
 			partial := aipapi.CloneCall(*call)
-			partial.Items[0].ToolCall.Arguments = json.RawMessage(`{"file_path":"/.__aip_v1__/w_aaaaaaaaaaaaaaaaaaaa/pkg/aipapi/call.go"}`)
+			partial.Items[0].ToolCall.Arguments = string(`{"file_path":"/.__aip_v1__/w_aaaaaaaaaaaaaaaaaaaa/pkg/aipapi/call.go"}`)
 			return &partial, rewrite.Stats{Eligible: 9, Rewritten: 9, BytesBefore: 999, BytesAfter: 1}, errUnexpected
 		})
 	}

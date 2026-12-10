@@ -329,6 +329,13 @@ func buildExecutorRuntime(in executorBuildInput) (*executorRuntime, error) {
 		AttemptPolicy:              cfg.Routing.EffectiveAttemptPolicy(),
 		ProtocolCompatibility:      cfg.Routing.EffectiveProtocolCompatibility(),
 	}
+	if in.SharedMutable != nil {
+		kinds := in.Model.BackendKinds
+		state := &in.SharedMutable.backendAdmin
+		routingRT.AdminExclusions = func() routing.AdminExclusions {
+			return state.exclusions(kinds)
+		}
+	}
 	routingRT = routingRuntimeFromModelCatalog(routingRT, in.Model.Catalog, cfg)
 	genRunner := in.GenerationRunner
 	if genRunner == nil {
@@ -343,25 +350,6 @@ func buildExecutorRuntime(in executorBuildInput) (*executorRuntime, error) {
 		convObs = metricsObserverAdapter{ConversationViewObserver: in.Observability.Bundle.ConversationViewObserver()}
 	}
 	convStore := in.ConversationStore
-	largeBodyAssessor, largeBodyGenID, err := buildLargeBodyAssessor(largeBodyAssessorInput{
-		Cfg:                           cfg,
-		Bctx:                          bctx,
-		Opts:                          opts,
-		In:                            in,
-		RoutingRT:                     routingRT,
-		AccountingRT:                  accountingRT,
-		Prod:                          prod,
-		DefBE:                         defBE,
-		AliasResolver:                 aliasResolver,
-		ExecResolver:                  execResolver,
-		ExecPolicy:                    execPolicy,
-		OverrideReader:                overrideReader,
-		CapsResolverWireProofSubsumed: true,
-		DefaultRouteBindings:          defaultRouteBindings(defaultBinding),
-	})
-	if err != nil {
-		return nil, err
-	}
 	// The generic binder carries the generation-resolved backend-kind inventory
 	// into the public-binding adapter so an admission can stamp the planned
 	// route facts of its route plan. It is metadata carriage only: the runtime
@@ -370,19 +358,16 @@ func buildExecutorRuntime(in executorBuildInput) (*executorRuntime, error) {
 	prod.BillingExposureAdmission = billingbinding.BindBackendKinds(prod.BillingExposureAdmission, in.Model.BackendKinds)
 	exec := runtime.NewExecutor(runtime.ExecutorConfig{
 		Core: runtime.CoreRuntime{
-			CorePorts:                          in.CorePorts,
-			Store:                              in.Persistence.Store,
-			Backends:                           in.Model.Backends,
-			ALegLifecycle:                      aLeg,
-			Rand:                               routing.NewSeededRng(seed),
-			Now:                                in.NowFn,
-			MaxPendingWireEvents:               cfg.Server.EffectiveMaxPendingWireEvents(),
-			StreamRecovery:                     streamRecovery,
-			EmptyVisibleTurnRetry:              runtime.EmptyVisibleTurnRetryPolicy{Enabled: config.EffectiveEmptyVisibleTurnRetry(cfg).Enabled},
-			ConversationViewTagger:             newConversationViewTaggerAdapter(convStore),
-			LargeBodyAssessor:                  largeBodyAssessor,
-			LargeBodyGenerationID:              largeBodyGenID,
-			LargeBodyCandidateDomainGeneration: largeBodyGenID,
+			CorePorts:              in.CorePorts,
+			Store:                  in.Persistence.Store,
+			Backends:               in.Model.Backends,
+			ALegLifecycle:          aLeg,
+			Rand:                   routing.NewSeededRng(seed),
+			Now:                    in.NowFn,
+			MaxPendingWireEvents:   cfg.Server.EffectiveMaxPendingWireEvents(),
+			StreamRecovery:         streamRecovery,
+			EmptyVisibleTurnRetry:  runtime.EmptyVisibleTurnRetryPolicy{Enabled: config.EffectiveEmptyVisibleTurnRetry(cfg).Enabled},
+			ConversationViewTagger: newConversationViewTaggerAdapter(convStore),
 			SteeringWriterFactory: func(ctx context.Context, aLegID string, resolver runtime.SteeringWriterResolver) (steering.Writer, error) {
 				if convStore == nil {
 					return nil, errors.New("runtimebundle: conversation store unavailable")

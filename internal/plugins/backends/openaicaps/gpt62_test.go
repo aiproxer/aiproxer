@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/aiproxer/aiproxer/internal/plugins/openrouterwire"
+	"github.com/aiproxer/aiproxer/internal/plugins/protocols/openaicontrols"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/stretchr/testify/require"
 )
@@ -40,4 +41,16 @@ func TestGPT62ChatCapsDoNotMutateHostedCaps(t *testing.T) {
 	require.Contains(t, caps, aipapi.CapabilityStreaming)
 	require.Contains(t, HostedFull, aipapi.CapabilityTools)
 	require.Contains(t, HostedFull, aipapi.CapabilityParallelToolCalls)
+}
+
+func TestGPT62ChatRejectsExplicitLogprobsControls(t *testing.T) {
+	t.Parallel()
+	for key, value := range map[string]string{
+		openaicontrols.Logprobs:    "false",
+		openaicontrols.TopLogprobs: "0",
+	} {
+		call := aipapi.Call{Extensions: map[string]json.RawMessage{key: json.RawMessage(value)}}
+		_, err := ResolveGPT62Controls(call, FlavorChat)
+		require.ErrorContains(t, err, "does not support the requested")
+	}
 }

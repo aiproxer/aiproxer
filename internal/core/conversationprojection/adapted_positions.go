@@ -39,29 +39,58 @@ func AdaptedInjectedPositions(reasserted, adapted aipapi.Call, provenance []Over
 	}
 	// Collect adapted steering occurrences in trajectory order.
 	var adaptedSteering []found
+	var itemAnchors anchorIndex
 	if adapted.HasItemAuthority() {
+		itemAnchors = newAnchorIndex(len(adapted.Instructions) + len(adapted.Items))
+	}
+	for idx, m := range adapted.Instructions {
+		id, err := MessageIdentityOf(m)
+		if adapted.HasItemAuthority() {
+			itemAnchors.add(idx, id, err)
+		}
+		if err != nil {
+			continue
+		}
+		if _, ok := expectedPerID[id]; ok {
+			adaptedSteering = append(adaptedSteering, found{id: id, trajIdx: idx, isInstr: true})
+		}
+	}
+	if adapted.HasItemAuthority() {
+		var originals map[int]MessageIdentity
+		if reasserted.HasItemAuthority() {
+			var err error
+			originals, err = originalMessageIdentities(adapted.Items)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %w", ErrProjectionFailed, err)
+			}
+		}
 		for idx, it := range adapted.Items {
+			grouped := reasserted.HasItemAuthority() && it.MessageEnvelope != nil
+			if id, ok := originals[idx]; ok {
+				itemAnchors.add(len(adapted.Instructions)+idx, id, nil)
+			}
 			if it.Kind != aipapi.ItemKindMessage {
 				continue
 			}
 			id, err := ItemIdentityOf(it)
+			if !grouped {
+				itemAnchors.add(len(adapted.Instructions)+idx, id, err)
+			}
 			if err != nil {
 				continue
 			}
 			if _, ok := expectedPerID[id]; ok {
-				adaptedSteering = append(adaptedSteering, found{id: id, trajIdx: idx})
+				adaptedSteering = append(adaptedSteering, found{id: id, trajIdx: len(adapted.Instructions) + idx})
 			}
 		}
 	} else {
-		combined := append(append([]aipapi.Message(nil), adapted.Instructions...), adapted.Messages...)
-		for idx, m := range combined {
+		for idx, m := range adapted.Messages {
 			id, err := MessageIdentityOf(m)
 			if err != nil {
 				continue
 			}
 			if _, ok := expectedPerID[id]; ok {
-				isInstr := idx < len(adapted.Instructions)
-				adaptedSteering = append(adaptedSteering, found{id: id, trajIdx: idx, isInstr: isInstr})
+				adaptedSteering = append(adaptedSteering, found{id: id, trajIdx: len(adapted.Instructions) + idx})
 			}
 		}
 	}
@@ -114,7 +143,10 @@ func AdaptedInjectedPositions(reasserted, adapted aipapi.Call, provenance []Over
 			var anchorIdx int
 			var foundAnchor bool
 			if adapted.HasItemAuthority() {
-				anchorIdx, foundAnchor, _ = resolveAnchorInItems(adapted.Items, *p.ResolvedAnchor)
+				anchorIdx, foundAnchor, _ = itemAnchors.resolveItems(*p.ResolvedAnchor)
+				if foundAnchor && anchorIdx >= len(adapted.Instructions) {
+					anchorIdx = len(adapted.Instructions) + afterOriginalMessageToolResultIndex(adapted.Items, anchorIdx-len(adapted.Instructions))
+				}
 				if !foundAnchor && !reasserted.HasItemAuthority() {
 					// A legacy assistant tool-call message projects to tool_call
 					// items across authority adaptation, so its message identity
@@ -125,6 +157,7 @@ func AdaptedInjectedPositions(reasserted, adapted aipapi.Call, provenance []Over
 					// keeps the fail-closed outcome below.
 					if isInstr, idx, found, _ := resolveAnchorLegacy(reasserted.Instructions, reasserted.Messages, *p.ResolvedAnchor); found && !isInstr {
 						anchorIdx, foundAnchor = adaptedToolAnchorPlacementIndex(adapted.Items, reasserted.Messages[idx])
+						anchorIdx += len(adapted.Instructions)
 					}
 				}
 			} else {

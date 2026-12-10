@@ -2,7 +2,6 @@ package bridge
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +9,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -76,11 +77,11 @@ type Frame struct {
 
 	// Tool-call traffic (S2). ToolCallID is the native opaque id captured from
 	// PreToolUse; Arguments keeps the exact JSON value of the complete call.
-	ToolCallID         string          `json:"tool_call_id,omitempty"`
-	NativeName         string          `json:"native_name,omitempty"`
-	ToolName           string          `json:"tool_name,omitempty"`
-	Arguments          json.RawMessage `json:"arguments,omitempty"`
-	AwaitingToolResult bool            `json:"awaiting_tool_result,omitempty"`
+	ToolCallID         string               `json:"tool_call_id,omitempty"`
+	NativeName         string               `json:"native_name,omitempty"`
+	ToolName           string               `json:"tool_name,omitempty"`
+	Arguments          jsoncodec.RawMessage `json:"arguments,omitempty"`
+	AwaitingToolResult bool                 `json:"awaiting_tool_result,omitempty"`
 
 	InputTokens      *int64 `json:"input_tokens,omitempty"`
 	OutputTokens     *int64 `json:"output_tokens,omitempty"`
@@ -240,7 +241,7 @@ func Discover(ctx context.Context, loc Location, runtime Runtime) (Discovery, er
 			return Discovery{}, err
 		}
 		var frame Frame
-		if err := json.Unmarshal(line, &frame); err != nil {
+		if err := jsoncodec.Unmarshal(line, &frame); err != nil {
 			return Discovery{}, errors.New("claudeagentmodel: malformed discovery frame")
 		}
 		switch frame.Kind {
@@ -543,7 +544,7 @@ func (s *Session) Resume(ctx context.Context, spec ResumeSpec, requestID string)
 			s.releaseSlot()
 			return nil, continuationError(CodeContinuationMismatch, "the tool result name does not match the pending native call")
 		}
-		if !PrefixesEqual(pending.PrefixByName, spec.Prefix) {
+		if !pending.namePrefixMatches(spec.Prefix) {
 			s.mu.Unlock()
 			s.releaseSlot()
 			return nil, continuationError(CodeContinuationMismatch, "the request history does not match the committed name-only tool-call prefix")
@@ -641,12 +642,18 @@ func (s *Session) acceptToolCall(frame Frame, tc turnContext, emittedText string
 	}
 	args := frame.Arguments
 	if len(args) == 0 {
-		args = json.RawMessage(`{}`)
+		args = jsoncodec.RawMessage(`{}`)
 	}
-	var prefix, prefixSeparateText, prefixByName [32]byte
+	var prefix, prefixSeparateText, prefixByName, prefixByNameSeparateText [32]byte
 	var err error
 	if tc.itemAuthority {
 		prefix, err = extendItemPrefixWithCall(tc.prefix, emittedText, callID, spec.Name, args)
+		if err == nil {
+			// The name-only form used by Gemini item clients hashes the name in
+			// the call identity slot over the ordered-item prefix, binding the
+			// exact arguments separately through ArgsDigest.
+			prefixByName, err = extendItemPrefixWithCall(tc.prefix, emittedText, spec.Name, spec.Name, args)
+		}
 	} else {
 		prefix, err = ExtendPrefixWithCall(tc.prefix, emittedText, callID, spec.Name, args)
 		if err == nil {
@@ -661,6 +668,9 @@ func (s *Session) acceptToolCall(frame Frame, tc turnContext, emittedText string
 			// identity slot and binds the exact arguments separately.
 			prefixByName, err = ExtendPrefixWithCall(tc.prefix, emittedText, spec.Name, spec.Name, args)
 		}
+		if err == nil {
+			prefixByNameSeparateText, err = extendPrefixWithSeparateText(tc.prefix, emittedText, spec.Name, spec.Name, args)
+		}
 	}
 	if err != nil {
 		return nil, err
@@ -671,21 +681,22 @@ func (s *Session) acceptToolCall(frame Frame, tc turnContext, emittedText string
 	}
 	now := s.now()
 	pending := &PendingCall{
-		CallID:             callID,
-		Name:               spec.Name,
-		NativeName:         frame.NativeName,
-		Args:               append(json.RawMessage(nil), args...),
-		Prefix:             prefix,
-		PrefixSeparateText: prefixSeparateText,
-		PrefixByName:       prefixByName,
-		ArgsDigest:         digest,
-		Model:              tc.model,
-		Effort:             tc.effort,
-		CatalogDigest:      catalogDigestOf(tc.catalog),
-		ToolCount:          tc.catalog.Len(),
-		ItemAuthority:      tc.itemAuthority,
-		CreatedAt:          now,
-		ExpiresAt:          now.Add(s.pendingTTL()),
+		CallID:                   callID,
+		Name:                     spec.Name,
+		NativeName:               frame.NativeName,
+		Args:                     append(jsoncodec.RawMessage(nil), args...),
+		Prefix:                   prefix,
+		PrefixSeparateText:       prefixSeparateText,
+		PrefixByName:             prefixByName,
+		PrefixByNameSeparateText: prefixByNameSeparateText,
+		ArgsDigest:               digest,
+		Model:                    tc.model,
+		Effort:                   tc.effort,
+		CatalogDigest:            catalogDigestOf(tc.catalog),
+		ToolCount:                tc.catalog.Len(),
+		ItemAuthority:            tc.itemAuthority,
+		CreatedAt:                now,
+		ExpiresAt:                now.Add(s.pendingTTL()),
 	}
 	s.mu.Lock()
 	if s.closed {
@@ -842,7 +853,7 @@ func (t *Turn) readLoop() {
 			return
 		}
 		var frame Frame
-		if err := json.Unmarshal(line, &frame); err != nil {
+		if err := jsoncodec.Unmarshal(line, &frame); err != nil {
 			t.fail(newSidecarError("protocol_error"))
 			return
 		}

@@ -42,18 +42,20 @@ func newBetterLeaksActionGuard(t *testing.T, action string, scanMaxBytes, maxFin
 
 func betterLeaksTextCall(text string) aipapi.Call {
 	return aipapi.Call{
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart(text)},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: text}},
 		}},
 	}
 }
 
 func betterLeaksJSONCall(raw []byte) aipapi.Call {
 	return aipapi.Call{
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{{Kind: aipapi.PartJSON, Content: append([]byte(nil), raw...)}},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartJSON, Text: string(append([]byte(nil), raw...))}},
 		}},
 	}
 }
@@ -125,11 +127,11 @@ func TestGuard_BetterLeaksActionSemanticsUseComposedGeneration(t *testing.T) {
 				if decision.Outcome != sdk.OutcomeRedacted || decision.MutationCount == 0 {
 					fatalDecisionSummary(t, decision)
 				}
-				got := call.Messages[0].Parts[0].Text
+				got := call.Items[0].Content[0].Text
 				if strings.Contains(got, adapterGitHubToken) {
 					t.Fatal("redacted text still contains the detected token")
 				}
-				if len(got) != len(before.Messages[0].Parts[0].Text) {
+				if len(got) != len(before.Items[0].Content[0].Text) {
 					t.Fatal("text redaction changed byte length")
 				}
 				if !strings.Contains(got, "ghp_") {
@@ -153,14 +155,14 @@ func TestGuard_BetterLeaksRedactLiteralJSONKeepsCanonicalValidity(t *testing.T) 
 	if decision.Outcome != sdk.OutcomeRedacted || decision.MutationCount == 0 {
 		fatalDecisionSummary(t, decision)
 	}
-	if !json.Valid(call.Messages[0].Parts[0].Content) {
+	if !json.Valid([]byte(call.Items[0].Content[0].Text)) {
 		t.Fatal("redaction produced invalid canonical JSON")
 	}
-	if bytes.Contains(call.Messages[0].Parts[0].Content, []byte(adapterGitHubToken)) {
+	if bytes.Contains([]byte(call.Items[0].Content[0].Text), []byte(adapterGitHubToken)) {
 		t.Fatal("redacted JSON still contains the detected token")
 	}
 	var decoded map[string]any
-	if err := json.Unmarshal(call.Messages[0].Parts[0].Content, &decoded); err != nil {
+	if err := json.Unmarshal([]byte(call.Items[0].Content[0].Text), &decoded); err != nil {
 		t.Fatal("parse redacted JSON")
 	}
 	if decoded["count"] != float64(7) || decoded["enabled"] != true {
@@ -220,9 +222,10 @@ func TestGuard_BetterLeaksDecodedFindingActionMatrix(t *testing.T) {
 func TestGuard_BetterLeaksRedactMixedLiteralAndDecodedNeverCommitsPartialClone(t *testing.T) {
 	encoded := base64.StdEncoding.EncodeToString([]byte(adapterGitHubToken))
 	call := betterLeaksTextCall("literal=" + adapterGitHubToken)
-	call.Messages = append(call.Messages, aipapi.Message{
-		Role:  aipapi.RoleUser,
-		Parts: []aipapi.Part{{Kind: aipapi.PartJSON, Content: []byte(`{"credential":"` + encoded + `"}`)}},
+	call.Items = append(call.Items, aipapi.Item{
+		Kind:    aipapi.ItemKindMessage,
+		Role:    aipapi.RoleUser,
+		Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartJSON, Text: `{"credential":"` + encoded + `"}`}},
 	})
 	before := aipapi.CloneCall(call)
 	guard, services := newBetterLeaksActionGuard(t, ActionRedact, 0, 0)
@@ -309,9 +312,10 @@ func TestGuard_BetterLeaksScanFailureActionMatrix(t *testing.T) {
 func TestGuard_BetterLeaksFindingCapActionMatrix(t *testing.T) {
 	call := aipapi.Call{}
 	for range DefaultBetterLeaksMaxFindings + 1 {
-		call.Messages = append(call.Messages, aipapi.Message{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("GITHUB_TOKEN=" + adapterGitHubToken)},
+		call.Items = append(call.Items, aipapi.Item{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "GITHUB_TOKEN=" + adapterGitHubToken}},
 		})
 	}
 	for _, tc := range []struct {
@@ -355,9 +359,10 @@ func TestGuard_BetterLeaksFindingCapActionMatrix(t *testing.T) {
 func TestGuard_BetterLeaksPreservesExistingScanLimitSemantics(t *testing.T) {
 	first := "GITHUB_TOKEN=" + adapterGitHubToken
 	call := betterLeaksTextCall(first)
-	call.Messages = append(call.Messages, aipapi.Message{
-		Role:  aipapi.RoleUser,
-		Parts: []aipapi.Part{aipapi.TextPart(strings.Repeat("z", 32))},
+	call.Items = append(call.Items, aipapi.Item{
+		Kind:    aipapi.ItemKindMessage,
+		Role:    aipapi.RoleUser,
+		Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: strings.Repeat("z", 32)}},
 	})
 	for _, tc := range []struct {
 		name        string

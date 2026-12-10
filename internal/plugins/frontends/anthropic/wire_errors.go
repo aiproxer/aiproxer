@@ -13,7 +13,7 @@ import (
 type WireErrors struct{}
 
 func (WireErrors) WriteBodyTooLarge(w http.ResponseWriter) error {
-	return WriteErrorJSON(w, http.StatusRequestEntityTooLarge, "request body too large", "invalid_request_error")
+	return WriteErrorJSON(w, http.StatusRequestEntityTooLarge, "request body too large", "request_too_large")
 }
 
 func (WireErrors) WriteReadBodyFailed(w http.ResponseWriter) error {
@@ -33,8 +33,7 @@ func (WireErrors) WriteInvalidJSON(w http.ResponseWriter) error {
 }
 
 func (wire WireErrors) WriteDecodeError(w http.ResponseWriter, err error) error {
-	var fieldErr frontendpipe.DecodeFieldError
-	if errors.As(err, &fieldErr) {
+	if fieldErr, ok := errors.AsType[frontendpipe.DecodeFieldError](err); ok {
 		return WriteErrorJSON(w, http.StatusBadRequest, fieldErr.Error(), "invalid_request_error")
 	}
 	return wire.WriteInvalidJSON(w)
@@ -54,5 +53,6 @@ func (WireErrors) WriteEncodeFailed(w http.ResponseWriter) error {
 
 func (WireErrors) WriteExecuteError(w http.ResponseWriter, out execerr.Outcome) error {
 	status, msg, errType := frontendpipe.MapAnthropicExecuteError(out)
+	frontendpipe.WriteLimitHeaders(w, out, true)
 	return WriteErrorJSON(w, status, msg, errType)
 }

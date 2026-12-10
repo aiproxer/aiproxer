@@ -3,7 +3,6 @@ package main
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -20,6 +19,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/openairesponses"
 	"github.com/aiproxer/aiproxer/internal/standardplugins"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/modelinventory"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 	"gopkg.in/yaml.v3"
 )
 
@@ -89,7 +89,7 @@ func main() {
 		report.Backends = append(report.Backends, loadBackendInventory(ctx, reg, client, candidate))
 	}
 
-	enc := json.NewEncoder(os.Stdout)
+	enc := jsoncodec.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	if err := enc.Encode(report); err != nil {
 		writeFatal(err)

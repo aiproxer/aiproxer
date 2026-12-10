@@ -1,6 +1,6 @@
 package openairesponsestream
 
-import "encoding/json"
+import "github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 func CallIDFromRawJSON(rawJSON string) string {
 	if rawJSON == "" {
@@ -9,7 +9,7 @@ func CallIDFromRawJSON(rawJSON string) string {
 	var probe struct {
 		CallID string `json:"call_id"`
 	}
-	if err := json.Unmarshal([]byte(rawJSON), &probe); err != nil {
+	if err := jsoncodec.Unmarshal([]byte(rawJSON), &probe); err != nil {
 		return ""
 	}
 	return probe.CallID
@@ -25,7 +25,7 @@ func FunctionNameFromRawJSON(rawJSON string) string {
 	var probe struct {
 		Name string `json:"name"`
 	}
-	if err := json.Unmarshal([]byte(rawJSON), &probe); err != nil {
+	if err := jsoncodec.Unmarshal([]byte(rawJSON), &probe); err != nil {
 		return ""
 	}
 	return probe.Name

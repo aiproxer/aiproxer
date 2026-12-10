@@ -35,8 +35,13 @@ func TestKnownRequestFields(t *testing.T) {
 		"metadata":{"aip_session_id":"responses-field-session","application":"responses-field-guard","aip_resume_token":"fixture-only-token"}
 	}`), DecodeOptions{RouteSelector: "guard:fixture", AllowContinuation: true})
 	require.NoError(t, err)
+	_, backgroundErr := DecodeCreateRequest([]byte(`{"model":"fixture","input":"hello","background":true}`), DecodeOptions{RouteSelector: "guard:fixture"})
 
 	call := decoded.Call
+	tools := aipapi.CloneCall(*call).Tools
+	for i := range tools {
+		tools[i].OriginalDeclaration = nil
+	}
 	require.Empty(t, call.Session.AuthoritativeSessionID)
 	require.Empty(t, call.Session.ResumeToken)
 	temperature, topP, maxTokens, parallel := 0.4, 0.67, 83, false
@@ -47,9 +52,10 @@ func TestKnownRequestFields(t *testing.T) {
 	fields := map[string]knownfields.Observation{
 		"model":        {Got: string(call.Extensions[extModelJSONKey]), Want: `"fixture"`},
 		"stream":       {Got: call.Invocation.DeliveryMode, Want: aipapi.DeliveryModeStreaming},
-		"input":        {Got: call.Messages, Want: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("responses field guard")}}}},
+		"background":   {Got: backgroundErr, Want: unsupportedControlError("background execution mode is unsupported")},
+		"input":        {Got: call.Items, Want: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "msg-0", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "responses field guard"}}}}},
 		"instructions": {Got: call.Instructions, Want: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("Return a JSON object for the response guard.")}}}},
-		"tools": {Got: call.Tools, Want: []aipapi.ToolDef{{
+		"tools": {Got: tools, Want: []aipapi.ToolDef{{
 			Name: "lookup", Description: "look up the city",
 			Parameters: json.RawMessage(`{"type":"object","properties":{"city":{"type":"string"}}}`),
 		}}},

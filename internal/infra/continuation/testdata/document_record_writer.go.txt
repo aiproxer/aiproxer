@@ -1,0 +1,28 @@
+package continuation_test
+
+import (
+	infra "github.com/aiproxer/aiproxer/internal/infra/continuation"
+	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	aipcont "github.com/aiproxer/aiproxer/pkg/aipsdk/continuation"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
+	"github.com/stretchr/testify/require"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestPinDocumentRecord(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "store.json")
+	s, e := infra.NewFileStore(p, aipcont.DefaultStorageLimits())
+	require.NoError(t, e)
+	owner := aipcont.Scope{TenantID: "tenant", PrincipalID: "document"}
+	policy := aipcont.StoragePolicy{Mode: aipcont.PersistencePersistent}
+	id, e := s.Reserve(t.Context(), owner, policy)
+	require.NoError(t, e)
+	r := aipcont.ContinuationRecord{ID: id, Scope: owner, Policy: policy, Terminal: true, Status: aipcont.RecordStatusCompleted, ChainDepth: 1, OutputItems: []aipapi.Item{{Kind: aipapi.ItemKindToolCall, Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "c1", Name: "work", Arguments: jsoncodec.RawMessage("{\"value\":1}")}}}}
+	require.NoError(t, s.PutTerminal(t.Context(), r))
+	require.NoError(t, s.Close())
+	b, e := os.ReadFile(p)
+	require.NoError(t, e)
+	require.NoError(t, os.WriteFile(os.Getenv("DOCUMENT_PIN"), b, 0600))
+}

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/session"
 )
 
 const (
@@ -40,6 +42,7 @@ type overrideContextKey struct{}
 // only after the secure-session/session-open policy has authenticated and
 // authorized the value. Resolve still requires an authoritative session view,
 // so a frontend cannot self-authorize by supplying this value on a wire path.
+// The override is a plain value, so it is stored without a defensive clone.
 func WithTrustedOverride(ctx context.Context, o Override) context.Context {
 	if ctx == nil {
 		ctx = context.TODO()
@@ -47,13 +50,25 @@ func WithTrustedOverride(ctx context.Context, o Override) context.Context {
 	if o.RouteSet && strings.TrimSpace(o.Route) != "" {
 		o.routeApproved = true
 	}
-	return context.WithValue(ctx, overrideContextKey{}, cloneOverride(o))
+	return context.WithValue(ctx, overrideContextKey{}, o)
 }
 
 // Resolve applies operator maxima, then trusted session values, then defaults.
 // Invalid/unauthorized session values are ignored; invalid global policy is an
 // error because silently selecting a different egress route is unsafe.
-func Resolve(ctx context.Context, defaults Defaults, maxima HardMaxima) (Effective, error) {
+//
+// The view is the caller's trusted session snapshot when provided and is
+// otherwise taken from ctx. Both the trusted override and the labels are
+// consumed here, so every caller -- the per-turn admission gate and the
+// preservation callbacks it gates -- resolves the same policy from the same
+// two inputs and cannot disagree. A supplied view is borrowed: labels are read
+// in place and never cloned, so callers must not mutate it while Resolve runs.
+// A view without an authoritative session id carries no override authority.
+func Resolve(ctx context.Context, defaults Defaults, maxima HardMaxima, view session.SessionView) (Effective, error) {
+	trusted := strings.TrimSpace(view.AuthoritativeSessionID) != ""
+	if !trusted {
+		view, trusted = trustedViews(ctx)
+	}
 	if err := validateDefaults(defaults); err != nil {
 		return Effective{}, err
 	}
@@ -68,19 +83,23 @@ func Resolve(ctx context.Context, defaults Defaults, maxima HardMaxima) (Effecti
 		return effective, nil
 	}
 
-	views, trusted := trustedViews(ctx)
 	effective.TrustedSession = trusted
 	if trusted {
 		override := overrideFromContext(ctx)
-		mergeOverride(&override, views.Labels)
+		mergeOverride(&override, view.Labels)
 		applyOverride(&effective, override, maxima)
 	}
 	if effective.Enabled && !approvedRoute(effective.Extractor.Route, effective.Extractor.Inherit, maxima) {
 		return Effective{}, ErrUnapprovedRoute
 	}
-	if auth, ok := TranscriptAuthorizationFromContext(ctx); ok && maxima.AllowTranscriptRead {
-		effective.TranscriptRead = true
-		_ = auth // authorization is available through the explicit read helper.
+	// The transcript scope is only consulted when the operator permits a
+	// transcript read. Checking the constant first keeps the authorization
+	// lookup (which clones the trusted view) off every ordinary resolve.
+	if maxima.AllowTranscriptRead {
+		if auth, ok := TranscriptAuthorizationFromContext(ctx); ok {
+			effective.TranscriptRead = true
+			_ = auth // authorization is available through the explicit read helper.
+		}
 	}
 	return effective, nil
 }
@@ -111,15 +130,15 @@ func applyHardLimits(e *Effective, m HardMaxima) {
 }
 
 func applyOverride(e *Effective, o Override, m HardMaxima) {
-	if o.Enabled != nil && !*o.Enabled {
+	if o.Enabled.Set && !o.Enabled.Value {
 		e.Enabled = false
 	}
-	if o.Preserve != nil {
-		e.Preserve = intersectCategories(*o.Preserve, m.Preserve)
+	if o.Preserve.Set {
+		e.Preserve = intersectCategories(o.Preserve.Value, m.Preserve)
 	}
-	if o.PreservePatch != nil {
+	if o.PreservePatch.any() {
 		categories := e.Preserve
-		applyCategoryPatch(&categories, *o.PreservePatch)
+		applyCategoryPatch(&categories, o.PreservePatch)
 		e.Preserve = intersectCategories(categories, m.Preserve)
 	}
 	if o.RouteSet && o.routeApproved && !o.InheritValue() {
@@ -129,7 +148,7 @@ func applyOverride(e *Effective, o Override, m HardMaxima) {
 			e.Extractor.Inherit = false
 		}
 	}
-	if o.Inherit != nil && *o.Inherit && m.AllowInherit {
+	if o.Inherit.Set && o.Inherit.Value && m.AllowInherit {
 		e.Extractor.Route = ""
 		e.Extractor.Inherit = true
 	}
@@ -137,24 +156,24 @@ func applyOverride(e *Effective, o Override, m HardMaxima) {
 }
 
 func applyCategoryPatch(categories *Categories, patch CategoryPatch) {
-	if patch.Plan != nil {
-		categories.Plan = *patch.Plan
+	if patch.Plan.Set {
+		categories.Plan = patch.Plan.Value
 	}
-	if patch.UserDecisions != nil {
-		categories.UserDecisions = *patch.UserDecisions
+	if patch.UserDecisions.Set {
+		categories.UserDecisions = patch.UserDecisions.Value
 	}
-	if patch.Constraints != nil {
-		categories.Constraints = *patch.Constraints
+	if patch.Constraints.Set {
+		categories.Constraints = patch.Constraints.Value
 	}
-	if patch.Rationale != nil {
-		categories.Rationale = *patch.Rationale
+	if patch.Rationale.Set {
+		categories.Rationale = patch.Rationale.Value
 	}
-	if patch.RejectedAlternatives != nil {
-		categories.RejectedAlternatives = *patch.RejectedAlternatives
+	if patch.RejectedAlternatives.Set {
+		categories.RejectedAlternatives = patch.RejectedAlternatives.Value
 	}
 }
 
-func (o Override) InheritValue() bool { return o.Inherit != nil && *o.Inherit }
+func (o Override) InheritValue() bool { return o.Inherit.Set && o.Inherit.Value }
 
 func applyLimitOverride(e *Effective, o LimitOverride, m HardMaxima) {
 	e.Extractor.Timeout = tighterDuration(e.Extractor.Timeout, o.Timeout, m.Limits.Timeout)
@@ -171,18 +190,18 @@ func applyLimitOverride(e *Effective, o LimitOverride, m HardMaxima) {
 	e.Limits.ResultMaxCount = tighterInt(e.Limits.ResultMaxCount, o.ResultMaxCount, m.Limits.ResultMaxCount)
 }
 
-func tighterInt(current int, proposed *int, hard int) int {
-	if proposed == nil || *proposed <= 0 || (current > 0 && *proposed > current) {
+func tighterInt(current int, proposed OptInt, hard int) int {
+	if !proposed.Set || proposed.Value <= 0 || (current > 0 && proposed.Value > current) {
 		return current
 	}
-	return capInt(*proposed, hard)
+	return capInt(proposed.Value, hard)
 }
 
-func tighterDuration(current time.Duration, proposed *time.Duration, hard time.Duration) time.Duration {
-	if proposed == nil || *proposed <= 0 || (current > 0 && *proposed > current) {
+func tighterDuration(current time.Duration, proposed OptDuration, hard time.Duration) time.Duration {
+	if !proposed.Set || proposed.Value <= 0 || (current > 0 && proposed.Value > current) {
 		return current
 	}
-	return capDuration(*proposed, hard)
+	return capDuration(proposed.Value, hard)
 }
 
 func capInt(v, hard int) int {

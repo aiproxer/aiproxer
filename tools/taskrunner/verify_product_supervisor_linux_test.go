@@ -11,9 +11,23 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/aiproxer/aiproxer/internal/testkit/opensource"
 )
 
+func requireProductSupervisorScript(t *testing.T) {
+	t.Helper()
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !opensource.IsDevelopmentTree(root) {
+		t.Skip("product-supervisor development script is excluded from the distribution")
+	}
+}
+
 func TestVerifyProductSupervisorKillsIsolatedProcessGroup(t *testing.T) {
+	requireProductSupervisorScript(t)
 	helper := buildHelper(t)
 	script, err := filepath.Abs("../../scripts/verify-product.sh")
 	if err != nil {
@@ -64,6 +78,7 @@ func TestVerifyProductSupervisorKillsIsolatedProcessGroup(t *testing.T) {
 }
 
 func TestVerifyProductSupervisorFailsClosedWithoutSessionIdentity(t *testing.T) {
+	requireProductSupervisorScript(t)
 	helper := buildHelper(t)
 	script, err := filepath.Abs("../../scripts/verify-product.sh")
 	if err != nil {
@@ -122,6 +137,7 @@ exec /bin/bash "$@"
 }
 
 func TestVerifyProductSupervisorDoesNotDeleteInRepositorySummary(t *testing.T) {
+	requireProductSupervisorScript(t)
 	repo := t.TempDir()
 	scriptsDir := filepath.Join(repo, "scripts")
 	if err := os.MkdirAll(scriptsDir, 0o755); err != nil {

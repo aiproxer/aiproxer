@@ -1,0 +1,68 @@
+package openairesponses
+
+import (
+	"encoding/json"
+	filestore "github.com/aiproxer/aiproxer/internal/infra/continuation"
+	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	aipcont "github.com/aiproxer/aiproxer/pkg/aipsdk/continuation"
+	"github.com/stretchr/testify/require"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestPinMissingCarriers(t *testing.T) {
+	grouped := []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
+		aipapi.TextPart("before"),
+		{Kind: aipapi.PartJSON, ToolCallID: "c1", ToolName: "work", Content: []byte("{\"value\":1}")},
+		{Kind: aipapi.PartJSON, ToolCallID: "c2", ToolName: "work", Content: []byte("{\"value\":2}")},
+		aipapi.TextPart("after"),
+	}}}
+	var separate []aipapi.Message
+	for _, p := range grouped[0].Parts {
+		separate = append(separate, aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{p}})
+	}
+	raw := []aipapi.Message{{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "c1", ToolName: "work", Content: []byte("\"same\"")}}}}
+	text := []aipapi.Message{{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "c1", ToolName: "work", Text: "same"}}}}
+	custom1 := []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartJSON, ToolCallID: "custom", ToolName: "work", CustomTool: true, Content: []byte("\"snow: \\u96ea\"")}}}}
+	custom2 := []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartJSON, ToolCallID: "custom", ToolName: "work", CustomTool: true, Content: []byte("\"snow: 雪\"")}}}}
+	type pair struct {
+		Name        string
+		Left, Right []aipapi.Message
+		Persisted   []aipapi.Item
+		ID          aipcont.ResponseID
+		Store       json.RawMessage
+	}
+	var witnesses []pair
+	for _, p := range []pair{{Name: "grouping", Left: grouped, Right: separate}, {Name: "raw-type", Left: raw, Right: text}, {Name: "custom-spelling", Left: custom1, Right: custom2}} {
+		var items [2][]aipapi.Item
+		for i, m := range [][]aipapi.Message{p.Left, p.Right} {
+			c, e := aipapi.AdaptCallForCandidate(aipapi.Call{Messages: m}, aipapi.DefaultLegacyProjectionTarget(aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems), aipapi.ReasoningReplaySupport{}))
+			require.NoError(t, e)
+			for n := range c.Items {
+				c.Items[n].ID = ""
+			}
+			items[i] = c.Items
+		}
+		require.Equal(t, items[0], items[1], p.Name)
+		p.Persisted = items[0]
+		path := filepath.Join(t.TempDir(), "store.json")
+		store, e := filestore.NewFileStore(path, aipcont.DefaultStorageLimits())
+		require.NoError(t, e)
+		owner := aipcont.Scope{TenantID: "tenant", PrincipalID: "missing"}
+		policy := aipcont.StoragePolicy{Mode: aipcont.PersistencePersistent}
+		p.ID, e = store.Reserve(t.Context(), owner, policy)
+		require.NoError(t, e)
+		require.NoError(t, store.PutTerminal(t.Context(), aipcont.ContinuationRecord{ID: p.ID, Scope: owner, Policy: policy, Terminal: true, Status: aipcont.RecordStatusCompleted, ChainDepth: 1, OutputItems: p.Persisted}))
+		require.NoError(t, store.Close())
+		p.Store, e = os.ReadFile(path)
+		require.NoError(t, e)
+		witnesses = append(witnesses, p)
+	}
+	data, e := json.Marshal(struct {
+		Producer  string
+		Witnesses []pair
+	}{"9edd064d304de711c3f159632a584253c446b0f9", witnesses})
+	require.NoError(t, e)
+	require.NoError(t, os.WriteFile(os.Getenv("LOSS_PIN"), append(data, '\n'), 0600))
+}

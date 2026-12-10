@@ -2,13 +2,14 @@ package acp
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"strings"
 	"sync"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -74,7 +75,7 @@ type SessionOptionsSpec interface {
 type PromptAdmissionSpec interface {
 	PromptAdmissionMethod() string
 	PromptAdmissionMetadataKey() string
-	ValidatePromptAdmission(sessionID, checkpointID string, previous, response json.RawMessage) error
+	ValidatePromptAdmission(sessionID, checkpointID string, previous, response jsoncodec.RawMessage) error
 }
 
 // TransportOptionsSpec optionally configures stdio routing before its reader
@@ -469,7 +470,8 @@ func (b *subprocessBackend) runTurn(ctx context.Context, call *aipapi.Call, key 
 						res.SessionID = newSid
 						rt.RotateSession(newSid, sysPrompt)
 						rt.ResetHistoryState()
-						result = b.history.ComputeHistoryAndUserMessage(call.Messages, historyState{})
+						result.UserMessage = serializeTranscript(call.Messages)
+						result.ResetNeeded = false
 						delivered = true
 					}
 				}

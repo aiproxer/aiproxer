@@ -1,12 +1,13 @@
 package acp
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -135,13 +136,13 @@ func WorkspaceHintsFromCall(call *aipapi.Call) map[string]string {
 	// ACP-specific keys take priority; map to generic keys the resolver knows.
 	if raw, ok := call.Extensions[extCwdJSONKey]; ok {
 		var s string
-		if err := json.Unmarshal(raw, &s); err == nil && strings.TrimSpace(s) != "" {
+		if err := jsoncodec.Unmarshal(raw, &s); err == nil && strings.TrimSpace(s) != "" {
 			hints["cwd"] = s
 		}
 	}
 	if raw, ok := call.Extensions[extWorkspaceJSONKey]; ok {
 		var s string
-		if err := json.Unmarshal(raw, &s); err == nil && strings.TrimSpace(s) != "" {
+		if err := jsoncodec.Unmarshal(raw, &s); err == nil && strings.TrimSpace(s) != "" {
 			hints["workspace_path"] = s
 		}
 	}
@@ -152,7 +153,7 @@ func WorkspaceHintsFromCall(call *aipapi.Call) map[string]string {
 		}
 		if raw, ok := call.Extensions[key]; ok {
 			var s string
-			if err := json.Unmarshal(raw, &s); err == nil && strings.TrimSpace(s) != "" {
+			if err := jsoncodec.Unmarshal(raw, &s); err == nil && strings.TrimSpace(s) != "" {
 				hints[key] = s
 			}
 		}

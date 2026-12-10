@@ -10,6 +10,25 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin"
 )
 
+// An item-authority call may carry its envelope Instructions separately from
+// Items (the flipped Gemini shape: systemInstruction in Instructions, content
+// in Items). The prompt builder must include them before item content,
+// matching the legacy branch, instead of silently dropping them.
+func TestAcceptance_ItemAuthorityInstructionsLandInSystemPrompt(t *testing.T) {
+	call := textCall("anthropic/sonnet")
+	call.Messages = nil
+	call.Instructions = []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("gemini system instruction")}}}
+	call.Items = []aipapi.Item{responsesUserItem("hello")}
+
+	system, prompt, _, err := buildTextPrompt(call)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if system != "gemini system instruction" || prompt != "hello" {
+		t.Fatalf("system=%q prompt=%q", system, prompt)
+	}
+}
+
 // #822: stock workers append instructions after the user message. Rejection or
 // hoisting them would respectively break the harness or reorder its history.
 func TestAcceptance_InlineInstructionsStayInTranscript(t *testing.T) {
@@ -18,6 +37,10 @@ func TestAcceptance_InlineInstructionsStayInTranscript(t *testing.T) {
 		call.Instructions = []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("top")}}}
 		call.Messages = append(call.Messages, aipapi.Message{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("worker")}})
 		if items {
+			// The folded item shape carries the instruction as a system item, so
+			// the envelope Instructions field stays empty; carrying both would
+			// represent the same instruction twice.
+			call.Instructions = nil
 			call.Items = []aipapi.Item{
 				{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleSystem, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "top"}}},
 				responsesUserItem("hello"),

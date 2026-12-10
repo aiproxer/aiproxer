@@ -3,10 +3,11 @@ package continuation
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"math"
 	"slices"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -30,9 +31,9 @@ func MarkMaterialized(call *aipapi.Call) {
 		return
 	}
 	if call.Extensions == nil {
-		call.Extensions = make(map[string]json.RawMessage, 1)
+		call.Extensions = make(map[string]jsoncodec.RawMessage, 1)
 	}
-	call.Extensions[MaterializerProvenanceExtension] = json.RawMessage(`true`)
+	call.Extensions[MaterializerProvenanceExtension] = jsoncodec.RawMessage(`true`)
 }
 
 // Materialized reports whether the call's ordered items were assembled by a
@@ -93,7 +94,6 @@ func (r storeResolver) ResolveParent(ctx context.Context, scope Scope, parentID 
 	call := aipapi.CloneCall(baseCall)
 	call.Items = CloneItems(trajectory.Items)
 	call.Messages = nil
-	call.Instructions = nil
 	call.Session.ClientSessionID = ""
 	call.Session.ContinuityKey = ""
 	call.Session.AuthoritativeSessionID = ""
@@ -138,7 +138,6 @@ func MaterializeCall(ctx context.Context, in MaterializeInput, base aipapi.Call)
 	out := aipapi.CloneCall(base)
 	out.Items = CloneItems(trajectory.Items)
 	out.Messages = nil
-	out.Instructions = nil
 	out.Session.ClientSessionID = ""
 	out.Session.ContinuityKey = ""
 	out.Session.AuthoritativeSessionID = ""
@@ -276,11 +275,10 @@ func EstimateRecordBytes(rec ContinuationRecord) int64 {
 func EstimateItemsBytes(items []aipapi.Item) int64 {
 	var n int64
 	for _, it := range items {
-		data, err := json.Marshal(it)
-		if err != nil || int64(len(data)) > (1<<63-1)-n {
-			return 1<<63 - 1
+		n = addSize(n, jsonSize(it))
+		if n == math.MaxInt64 {
+			return n
 		}
-		n += int64(len(data))
 	}
 	return n
 }

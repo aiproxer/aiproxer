@@ -3,12 +3,13 @@ package service
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin"
@@ -44,7 +45,7 @@ func parseHFTextGenResponse(raw []byte) (string, error) {
 		var arr []struct {
 			GeneratedText string `json:"generated_text"`
 		}
-		if err := json.Unmarshal(raw, &arr); err != nil {
+		if err := jsoncodec.Unmarshal(raw, &arr); err != nil {
 			return "", fmt.Errorf("sagemaker: unmarshal array response: %w", err)
 		}
 		if len(arr) == 0 {
@@ -56,7 +57,7 @@ func parseHFTextGenResponse(raw []byte) (string, error) {
 	var obj struct {
 		GeneratedText string `json:"generated_text"`
 	}
-	if err := json.Unmarshal(raw, &obj); err != nil {
+	if err := jsoncodec.Unmarshal(raw, &obj); err != nil {
 		return "", fmt.Errorf("sagemaker: unmarshal object response: %w", err)
 	}
 	return obj.GeneratedText, nil
@@ -98,7 +99,7 @@ func (c *Client) Open(ctx context.Context, call aipapi.Call, model string) (aipa
 		Inputs:     inputs,
 		Parameters: params,
 	}
-	bodyBytes, err := json.Marshal(reqBody)
+	bodyBytes, err := jsoncodec.Marshal(reqBody)
 	if err != nil {
 		return nil, fmt.Errorf("sagemaker: marshal request: %w", err)
 	}

@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiproxer/aiproxer/internal/core/execctx"
 	"github.com/aiproxer/aiproxer/internal/core/ingressdefense"
-	httpcontract "github.com/aiproxer/aiproxer/internal/stdhttp/contract"
 	geoipingress "github.com/aiproxer/aiproxer/internal/stdhttp/geoip"
 )
 
@@ -150,7 +150,7 @@ func TestMiddlewareDisabledPolicyIsStructuralFastPath(t *testing.T) {
 			if rec.Code != comparableHandlerStatus {
 				t.Fatalf("disabled gate = %d, want the input handler's own %d response", rec.Code, comparableHandlerStatus)
 			}
-			if got, ok := httpcontract.SourceAddr(req.Context()); ok || got.IsValid() {
+			if got, ok := execctx.SourceAddr(req.Context()); ok || got.IsValid() {
 				t.Fatalf("disabled gate attached source address %s", got)
 			}
 		})
@@ -164,7 +164,7 @@ func TestMiddlewareImpossiblePathRejectsBeforeDownstreamWithGeneric404(t *testin
 	observer := new(gateObserver)
 	var attached netip.Addr
 	h := Middleware(testInput(t, state, observer), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		addr, ok := httpcontract.SourceAddr(r.Context())
+		addr, ok := execctx.SourceAddr(r.Context())
 		if !ok {
 			t.Fatal("gate must attach the resolved source address to the request context")
 		}
@@ -795,7 +795,7 @@ func TestMiddlewareAttachesNormalizedSourceAddrToContext(t *testing.T) {
 	var attached netip.Addr
 	var ok bool
 	h := Middleware(testInput(t, testState(t), nil), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		attached, ok = httpcontract.SourceAddr(r.Context())
+		attached, ok = execctx.SourceAddr(r.Context())
 		w.WriteHeader(http.StatusOK)
 	}))
 	rec := httptest.NewRecorder()
@@ -856,7 +856,7 @@ func TestMiddlewareDoesNotChangeTransportAuthAttribution(t *testing.T) {
 	// The gate's own decision still resolves the client from the trusted chain, so
 	// the snapshot and the untouched attribution inputs coexist: the outer gate
 	// normalizes nothing on the request.
-	if addr, ok := httpcontract.SourceAddr(delegated.Context()); !ok || addr != netip.MustParseAddr("198.51.100.10") {
+	if addr, ok := execctx.SourceAddr(delegated.Context()); !ok || addr != netip.MustParseAddr("198.51.100.10") {
 		t.Fatalf("delegated source snapshot = %s ok=%v, want the resolved forwarding client", addr, ok)
 	}
 	if req.RemoteAddr != testTrustee {

@@ -212,10 +212,11 @@ type holdaliveFaultExecutor struct {
 }
 
 func (e holdaliveFaultExecutor) Execute(ctx context.Context, call *aipapi.Call) (aipapi.EventStream, error) {
-	if len(call.Messages) != 1 || len(call.Messages[0].Parts) != 1 {
+	items := aipapi.NormalizedItems(*call)
+	if len(items) != 1 || items[0].Kind != aipapi.ItemKindMessage || len(items[0].Content) != 1 {
 		return nil, fmt.Errorf("CS18 expected one request prompt")
 	}
-	prompt := call.Messages[0].Parts[0].Text
+	prompt := items[0].Content[0].Text
 	owner, ok := strings.CutPrefix(prompt, "cs18-")
 	if !ok || len(owner) != 1 || !strings.Contains("abcd", owner) {
 		return nil, fmt.Errorf("unexpected CS18 request prompt %q", prompt)

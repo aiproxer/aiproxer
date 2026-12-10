@@ -1,6 +1,7 @@
 package runtimebundle
 
 import (
+	"log/slog"
 	"strings"
 	"time"
 
@@ -40,25 +41,20 @@ func buildExtensionRuntime(bctx buildContext, nowFn func() time.Time, execRunner
 // policy observer adapter is prepended (when enabled) so authority decisions
 // project into the control-plane ledger as CategoryPolicy events alongside
 // operator-supplied observers. Returns NoopObserver when neither is configured.
-func assemblePolicyObserverChain(opts *BuildOptions, cp *controlPlaneRuntime) policydecision.Observer {
-	var policyObs policydecision.Observer = policydecision.NoopObserver{}
-	cpPolicyObs := cp.policyObserver()
+func assemblePolicyObserverChain(opts *BuildOptions, cp *controlPlaneRuntime, log *slog.Logger) policydecision.Observer {
+	cpPolicyObs := extensions.BoundStreamPolicyObserver(cp.policyObserver(), log)
 	var operators []policydecision.Observer
 	if opts != nil {
 		operators = append(operators, opts.Policy.PolicyObservers...)
 		operators = append(operators, opts.Production.PolicyObservers...)
 	}
 	if len(operators) > 0 {
-		chain := make([]policydecision.Observer, 0, len(operators)+1)
-		if cpPolicyObs != nil {
-			chain = append(chain, cpPolicyObs)
-		}
-		chain = append(chain, operators...)
-		policyObs = policydecision.NewChainObserver(chain...)
-	} else if cpPolicyObs != nil {
-		policyObs = cpPolicyObs
+		return policydecision.NewChainObserver(append([]policydecision.Observer{cpPolicyObs}, operators...)...)
 	}
-	return policyObs
+	if cpPolicyObs != nil {
+		return cpPolicyObs
+	}
+	return policydecision.NoopObserver{}
 }
 
 func buildRuntimeSnapshot(

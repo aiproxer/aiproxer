@@ -1,9 +1,13 @@
 package aipapi
 
 import (
-	"encoding/json"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
+
+// GeminiSyntheticToolIDPrefixExtension identifies the proxy-generated tool ID namespace carried in Gemini calls.
+const GeminiSyntheticToolIDPrefixExtension = "aip.internal.gemini.synthetic_tool_id_prefix.v1"
 
 func isProxyInternalExtensionKey(key string) bool {
 	key = strings.TrimSpace(key)
@@ -26,7 +30,7 @@ func isNonProtocolExtensionKey(key string) bool {
 	return isProxyInternalExtensionKey(key) || isFrontendWireMetadataExtensionKey(key)
 }
 
-func nonInternalExtensionKeys(extensions map[string]json.RawMessage) []string {
+func nonInternalExtensionKeys(extensions map[string]jsoncodec.RawMessage) []string {
 	if len(extensions) == 0 {
 		return nil
 	}

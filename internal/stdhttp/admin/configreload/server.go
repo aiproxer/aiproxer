@@ -15,10 +15,22 @@ import (
 // Server is the process-owned management HTTP listener (req 12.1-12.2).
 // Full host-wide shutdown ordering with the data plane is owned by task 5.6;
 // this type still owns its own listen/serve/shutdown lifecycle.
+//
+// Watch lifecycle is terminal PER LISTENER INCARNATION, not per retained
+// Handler: every successful Start installs a fresh Handler with a fresh
+// sessionReadFence and a fresh http.Server, but only after the previous
+// incarnation's admitted handlers joined during Shutdown. Each admitted
+// handler and mux captures its own incarnation pointer, so an old release
+// can never alter the new incarnation and retired admission stays closed. A
+// failed Start installs nothing and stays retryable.
 type Server struct {
 	opts    Options
 	handler *Handler
+	coord   ReloadCoordinator
 
+	// shutdownMu serializes Start against Shutdown and Shutdown against
+	// itself: successful transitions never interleave. mu guards the
+	// state fields; the lock order is always shutdownMu before mu.
 	shutdownMu sync.Mutex
 	mu         sync.Mutex
 	httpServer *http.Server
@@ -33,12 +45,17 @@ func New(opts Options, coord ReloadCoordinator) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Server{opts: h.opts, handler: h}, nil
+	return &Server{opts: h.opts, handler: h, coord: coord}, nil
 }
 
 // Handler returns the management HTTP handler (for httptest without Listen).
 func (s *Server) Handler() http.Handler {
-	if s == nil || s.handler == nil {
+	if s == nil {
+		return http.NotFoundHandler()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.handler == nil {
 		return http.NotFoundHandler()
 	}
 	return s.handler.Mux()
@@ -58,6 +75,11 @@ func (s *Server) Addr() string {
 }
 
 // Start binds the startup-fixed listener and serves in a background worker.
+// On successful bind it installs a fresh Handler (fresh admission fence and
+// mux) with a fresh http.Server; the previous incarnation was already joined
+// by Shutdown, which is serialized against this Start. A failed bind or a
+// failed Handler build installs nothing: the server stays stopped with its
+// previous (standalone-usable) Handler, and Start stays retryable.
 func (s *Server) Start(ctx context.Context) error {
 	if s == nil {
 		return errors.New("configreload management: nil server")
@@ -65,6 +87,8 @@ func (s *Server) Start(ctx context.Context) error {
 	if ctx == nil {
 		return errors.New("configreload management: nil context")
 	}
+	s.shutdownMu.Lock()
+	defer s.shutdownMu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.started {
@@ -74,13 +98,22 @@ func (s *Server) Start(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("configreload management: listen %s: %w", s.opts.Address, err)
 	}
+	fresh, err := NewHandler(s.opts, s.coord)
+	if err != nil {
+		_ = ln.Close()
+		return err
+	}
+	if s.handler != nil {
+		fresh.log = s.handler.log
+	}
 	srv := &http.Server{
-		Handler:           s.handler.Mux(),
+		Handler:           fresh.Mux(),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      60 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
+	s.handler = fresh
 	s.listener = ln
 	s.httpServer = srv
 	s.serveErr = make(chan error, 1)
@@ -100,6 +133,21 @@ func (s *Server) Start(ctx context.Context) error {
 }
 
 // Shutdown stops the management listener with a bounded drain.
+//
+// Terminal admission withdrawal and cancellation of every admitted
+// visibility read context precede the HTTP drain, so watches
+// racing Shutdown are refused (or admitted-then-terminated) and admitted
+// handlers observe stop immediately, including a read already inside
+// CallVisibility. On a failed/deadline drain Shutdown force-interrupts
+// ONLY already-admitted visibility reads/writes through their
+// listener-incarnation-owned cancellation and native response write
+// deadlines, then joins ALL admitted visibility handlers BEFORE returning
+// the original drain error on every path, including the drain error path
+// that proceeds to Host.Close. No admitted visibility handler survives
+// into Host/storage close, and ordinary in-flight requests keep the
+// preserved retryable drain: no transport force-close (a Shutdown error
+// still returns its original error and the same closed watch scope stays
+// retryable until a successful drain clears it for a fresh Start).
 func (s *Server) Shutdown(ctx context.Context) error {
 	if s == nil {
 		return nil
@@ -110,11 +158,18 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	s.mu.Lock()
 	srv := s.httpServer
 	started := s.started
+	var fence *sessionReadFence
+	if s.handler != nil {
+		fence = s.handler.readFence
+	}
 	timeout := s.opts.ShutdownTimeout
 	ch := s.serveErr
 	s.mu.Unlock()
 	if !started || srv == nil {
 		return nil
+	}
+	if fence != nil {
+		fence.closeTerminal()
 	}
 	if timeout <= 0 {
 		timeout = DefaultShutdownTimeout
@@ -142,6 +197,16 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		case <-shutdownCtx.Done():
 			err = errors.Join(err, shutdownCtx.Err())
 		}
+	}
+	if shutdownErr != nil && fence != nil {
+		// Failed/deadline drain: force-interrupt only admitted visibility
+		// IO (derived read contexts are already canceled; now latch past
+		// native write deadlines so blocked frame writes are interrupted)
+		// before joining. Successful drains need no forced IO.
+		fence.forcePastDeadline()
+	}
+	if fence != nil {
+		fence.join()
 	}
 	if shutdownErr == nil {
 		s.mu.Lock()

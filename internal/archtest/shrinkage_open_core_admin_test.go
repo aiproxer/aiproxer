@@ -19,7 +19,7 @@ func TestShrinkage_OpenCoreAdminBaselinesArePinnedAndDisjoint(t *testing.T) {
 	if OpenCoreAdminGrowthBaselineSHA != "cbd1762ddabccfef071d60924cb98c0539228e15" || OpenCoreAdminGrowthOverlayMax != 233 {
 		t.Fatal("open-core admin seam growth baseline SHA/cap drift")
 	}
-	want := []openCoreAdminGrowthFile{
+	want := []growthFile{
 		{"internal/infra/runtimebundle/admin_mounts.go", 0},
 		{"internal/infra/runtimebundle/authority_queries.go", 0},
 		{"internal/infra/runtimebundle/compile_generation.go", 439},
@@ -30,7 +30,8 @@ func TestShrinkage_OpenCoreAdminBaselinesArePinnedAndDisjoint(t *testing.T) {
 		{"internal/stdhttp/mount_admin.go", 283},
 		{"internal/stdhttp/request_plane.go", 80},
 	}
-	if len(openCoreAdminGrowthFiles) != len(want) {
+	spec := growthSpec(t, "Open-core admin seam growth")
+	if len(spec.files) != len(want) {
 		t.Fatal("open-core admin seam growth allowlist drift")
 	}
 	root := repoRoot(t)
@@ -38,28 +39,9 @@ func TestShrinkage_OpenCoreAdminBaselinesArePinnedAndDisjoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	claimed := make(map[string]string)
-	for _, o := range append([]OverlayMeasurement{m.Connector, m.Growth, m.SourceOwnership, m.APIKeyCredential, m.OpenCoreSeam}, m.PathOverlays...) {
-		for _, path := range o.Files {
-			claimed[path] = o.Name
-		}
-	}
-	// Check every other growth allowlist in full, including currently missing
-	// or reduced files; exclusions in the measurement must not hide an overlap.
-	for _, f := range usageEconomicsGrowthFiles {
-		claimed[f.path] = "Usage economics allowlist"
-	}
-	for _, f := range sourceOwnershipGrowthFiles {
-		claimed[f.path] = "Config-source ownership allowlist"
-	}
-	for _, f := range apiKeyCredentialGrowthFiles {
-		claimed[f.path] = "API-key credential composition allowlist"
-	}
-	for _, f := range openCoreSeamGrowthFiles {
-		claimed[f.path] = "Open-core seam growth allowlist"
-	}
+	claimed := claimedFilesExcept(m, "Open-core admin seam growth")
 	seen := make(map[string]bool)
-	for i, f := range openCoreAdminGrowthFiles {
+	for i, f := range spec.files {
 		if f != want[i] || seen[f.path] {
 			t.Fatalf("allowlist entry drift/duplicate: %+v", f)
 		}
@@ -89,7 +71,7 @@ func TestShrinkage_OpenCoreAdminBaselinesArePinnedAndDisjoint(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, f := range openCoreAdminGrowthFiles {
+		for _, f := range spec.files {
 			src, err := baseline.ReadFile(f.path)
 			if f.baseline == 0 {
 				if err == nil {
@@ -116,14 +98,15 @@ func TestShrinkage_OpenCoreAdminBaselinesArePinnedAndDisjoint(t *testing.T) {
 	// The aggregate measurement must embed exactly the overlay it measures;
 	// an unwired or exclusion-skipped file would break this identity. The
 	// comparison reuses the task-4.1 seam pin's overlay-measurement equality.
-	direct, err := measureOpenCoreAdminGrowthOverlay(root, nil)
-	if err != nil {
-		t.Fatal(err)
+	direct := measuredGrowthOverlay(t, root, "Open-core admin seam growth", nil)
+	measured := overlayByName(t, m, "Open-core admin seam growth")
+	if !openCoreSeamOverlayEqual(measured, direct) {
+		t.Fatalf("aggregate open-core admin seam measurement %+v != direct measurement %+v", measured, direct)
 	}
-	if !openCoreSeamOverlayEqual(m.OpenCoreAdmin, direct) {
-		t.Fatalf("aggregate open-core admin seam measurement %+v != direct measurement %+v", m.OpenCoreAdmin, direct)
+	if !direct.Pass {
+		t.Fatalf("open-core admin seam growth measured %d exceeds cap %d", direct.Lines, direct.Max)
 	}
-	t.Logf("open-core admin seam actual=%d cap=%d; raw=%+d convergence=%+d required=%+d", m.OpenCoreAdmin.Lines, m.OpenCoreAdmin.Max, m.Delta, m.ConvergenceDelta, m.RequiredMax)
+	t.Logf("open-core admin seam actual=%d cap=%d; raw=%+d convergence=%+d required=%+d", measured.Lines, measured.Max, m.Delta, m.ConvergenceDelta, m.RequiredMax)
 }
 
 // TestShrinkage_OpenCoreAdminGrowthBoundaries proves the allowance credits the
@@ -134,8 +117,9 @@ func TestShrinkage_OpenCoreAdminBaselinesArePinnedAndDisjoint(t *testing.T) {
 // gate.
 func TestShrinkage_OpenCoreAdminGrowthBoundaries(t *testing.T) {
 	t.Parallel()
-	newFile := openCoreAdminGrowthFiles[0] // admin_mounts.go, frozen baseline 0
-	shrunk := openCoreAdminGrowthFiles[2]  // compile_generation.go, frozen baseline 439
+	spec := growthSpec(t, "Open-core admin seam growth")
+	newFile := spec.files[0] // admin_mounts.go, frozen baseline 0
+	shrunk := spec.files[2]  // compile_generation.go, frozen baseline 439
 	for _, tc := range []struct {
 		name             string
 		newLines         int // lines written to the baseline-0 allowlist file; -1 keeps it absent
@@ -151,8 +135,8 @@ func TestShrinkage_OpenCoreAdminGrowthBoundaries(t *testing.T) {
 		{name: "in-seam shrinkage reduces the net", newLines: 150, compileLines: 339, want: 50, pass: true},
 		{name: "growth only", newLines: 17, compileLines: 439, want: 17, pass: true},
 		{name: "claimed elsewhere", newLines: 17, compileLines: 439, claimed: true, pass: true},
-		{name: "exact cap", newLines: 233, compileLines: 439, want: 233, pass: true},
-		{name: "over cap", newLines: 234, compileLines: 439, want: 234},
+		{name: "exact cap", newLines: OpenCoreAdminGrowthOverlayMax, compileLines: 439, want: OpenCoreAdminGrowthOverlayMax, pass: true},
+		{name: "over cap", newLines: OpenCoreAdminGrowthOverlayMax + 1, compileLines: 439, want: OpenCoreAdminGrowthOverlayMax + 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -163,7 +147,7 @@ func TestShrinkage_OpenCoreAdminGrowthBoundaries(t *testing.T) {
 			}
 			// Every allowlisted file starts at its frozen baseline, so each case
 			// varies only the files it names.
-			for _, f := range openCoreAdminGrowthFiles {
+			for _, f := range spec.files {
 				path := filepath.Join(root, filepath.FromSlash(f.path))
 				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 					t.Fatal(err)
@@ -185,7 +169,7 @@ func TestShrinkage_OpenCoreAdminGrowthBoundaries(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.accountingAbsent {
-				if err := os.Remove(filepath.Join(root, filepath.FromSlash(openCoreAdminGrowthFiles[3].path))); err != nil {
+				if err := os.Remove(filepath.Join(root, filepath.FromSlash(spec.files[3].path))); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -199,11 +183,11 @@ func TestShrinkage_OpenCoreAdminGrowthBoundaries(t *testing.T) {
 			if tc.claimed {
 				claimed[newFile.path] = struct{}{}
 			}
-			m, err := measureOpenCoreAdminGrowthOverlay(root, claimed)
+			m, err := measureGrowthOverlay(root, claimed, spec)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if m.Name != "Open-core admin seam growth" || m.Max != 233 || m.Lines != tc.want || m.Pass != tc.pass {
+			if m.Name != "Open-core admin seam growth" || m.Max != OpenCoreAdminGrowthOverlayMax || m.Lines != tc.want || m.Pass != tc.pass {
 				t.Fatalf("measurement=%+v want lines=%d pass=%v", m, tc.want, tc.pass)
 			}
 			if !tc.claimed {

@@ -6,6 +6,16 @@ import (
 	"testing"
 )
 
+func TestSizingAdditionSaturates(t *testing.T) {
+	for _, tc := range []struct{ a, b, want int64 }{
+		{0, 0, 0}, {math.MaxInt64 - 1, 1, math.MaxInt64}, {math.MaxInt64 - 1, 2, math.MaxInt64}, {math.MaxInt64, math.MaxInt64, math.MaxInt64},
+	} {
+		if got := addSize(tc.a, tc.b); got != tc.want {
+			t.Errorf("addSize(%d, %d) = %d, want %d", tc.a, tc.b, got, tc.want)
+		}
+	}
+}
+
 func TestCheckedAddItemCountsBoundary(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

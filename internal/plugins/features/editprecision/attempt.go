@@ -99,6 +99,8 @@ func NewAttemptTransform(cfg Config, log ...*slog.Logger) (*AttemptTransform, er
 }
 
 // ID implements [request.AttemptTransform].
+func (*AttemptTransform) AcceptsContentBlobs() bool { return true }
+
 func (t *AttemptTransform) ID() string { return ID }
 
 // Order implements [request.AttemptTransform].
@@ -112,9 +114,8 @@ func (t *AttemptTransform) FailureMode() sdkhooks.FailureMode { return sdkhooks.
 // HandleAttempt implements [request.AttemptTransform]. It reads the candidate's
 // canonical call, resolves whether an override is allowed for that candidate,
 // and either lowers the temperature on a fresh allocation or leaves the call
-// exactly as received. It always continues the candidate and never returns an
-// error for a request it cannot act on; the only errors a caller can observe
-// come from the extension host itself.
+// exactly as received. A read failure is reported through the fail-open hook
+// contract without applying an override.
 func (t *AttemptTransform) HandleAttempt(
 	ctx context.Context,
 	call *aipapi.Call,
@@ -124,7 +125,10 @@ func (t *AttemptTransform) HandleAttempt(
 	if call == nil {
 		return request.AttemptDecision{Kind: request.AttemptContinue}, nil
 	}
-	detection := t.detector.Detect(*call)
+	detection, err := t.detector.detect(*call)
+	if err != nil {
+		return request.AttemptDecision{Kind: request.AttemptContinue}, err
+	}
 	record := outcomeRecord{
 		backendID:   strings.TrimSpace(meta.BackendID),
 		traceID:     meta.TraceID,

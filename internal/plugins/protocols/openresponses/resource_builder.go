@@ -1,15 +1,19 @@
 package openresponses
 
 import (
-	"encoding/json"
 	"fmt"
 	"time"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // BuildResponseResource constructs the complete OpenResponses ResponseResource JSON bytes and wire struct.
 func BuildResponseResource(envelope EnvelopeMetadata, trajectory []aipapi.Item, usage UsageStats, options aipapi.GenerationOptions, streamErr *aipapi.StreamError) (*WireResponseResource, []byte, error) {
+	return buildResponseResource(envelope, trajectory, usage, options, streamErr, "")
+}
+
+func buildResponseResource(envelope EnvelopeMetadata, trajectory []aipapi.Item, usage UsageStats, options aipapi.GenerationOptions, streamErr *aipapi.StreamError, localTerminalMessage string) (*WireResponseResource, []byte, error) {
 	if envelope.ResponseID == "" {
 		return nil, nil, fmt.Errorf("%w: response ID is required", ErrBuildResourceFailed)
 	}
@@ -80,22 +84,26 @@ func BuildResponseResource(envelope EnvelopeMetadata, trajectory []aipapi.Item, 
 		prevID = &pID
 	}
 
-	errJSON := json.RawMessage("null")
+	errJSON := jsoncodec.RawMessage("null")
 	if streamErr != nil {
+		message := sanitizeErrorMessage(streamErr.Message)
+		if localTerminalMessage != "" {
+			message = localTerminalMessage
+		}
 		errMap := map[string]string{
 			"code":    streamErr.Code,
-			"message": sanitizeErrorMessage(streamErr.Message),
+			"message": message,
 		}
-		b, _ := json.Marshal(errMap)
+		b, _ := jsoncodec.Marshal(errMap)
 		errJSON = b
 	}
 
 	// A recorded refusal lexeme surfaces as incomplete_details without
 	// touching the status contract. Absent means null (the length path
 	// keeps its existing shape).
-	incompleteDetails := json.RawMessage("null")
+	incompleteDetails := jsoncodec.RawMessage("null")
 	if envelope.IncompleteReason != "" {
-		b, _ := json.Marshal(map[string]string{"reason": envelope.IncompleteReason})
+		b, _ := jsoncodec.Marshal(map[string]string{"reason": envelope.IncompleteReason})
 		incompleteDetails = b
 	}
 
@@ -108,12 +116,12 @@ func BuildResponseResource(envelope EnvelopeMetadata, trajectory []aipapi.Item, 
 		Model:                envelope.Model,
 		Output:               ensureNonNilSlice(wireOutput),
 		ParallelToolCalls:    parallelCalls,
-		Reasoning:            json.RawMessage("null"),
+		Reasoning:            jsoncodec.RawMessage("null"),
 		Store:                store,
 		Background:           false,
 		Temperature:          temp,
 		Text:                 map[string]any{"format": map[string]any{"type": "text"}},
-		ToolChoice:           json.RawMessage(`"auto"`),
+		ToolChoice:           jsoncodec.RawMessage(`"auto"`),
 		Tools:                []WireTool{},
 		TopP:                 topP,
 		PresencePenalty:      0,
@@ -134,7 +142,7 @@ func BuildResponseResource(envelope EnvelopeMetadata, trajectory []aipapi.Item, 
 		PromptCacheRetention: nil,
 	}
 
-	jsonBytes, err := json.Marshal(resource)
+	jsonBytes, err := jsoncodec.Marshal(resource)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w: failed to marshal response resource: %v", ErrBuildResourceFailed, err)
 	}
@@ -184,7 +192,7 @@ func BuildCompactResource(envelope EnvelopeMetadata, trajectory []aipapi.Item, u
 		Usage:     wireUsage,
 	}
 
-	jsonBytes, err := json.Marshal(resource)
+	jsonBytes, err := jsoncodec.Marshal(resource)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w: failed to marshal compact resource: %v", ErrBuildResourceFailed, err)
 	}

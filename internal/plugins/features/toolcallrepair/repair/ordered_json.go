@@ -2,10 +2,11 @@ package repair
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 type orderedObject struct {
@@ -20,13 +21,13 @@ func (o orderedObject) MarshalJSON() ([]byte, error) {
 		if i > 0 {
 			buf.WriteByte(',')
 		}
-		kb, err := json.Marshal(k)
+		kb, err := jsoncodec.Marshal(k)
 		if err != nil {
 			return nil, err
 		}
 		buf.Write(kb)
 		buf.WriteByte(':')
-		vb, err := json.Marshal(o.values[k])
+		vb, err := jsoncodec.Marshal(o.values[k])
 		if err != nil {
 			return nil, err
 		}
@@ -37,7 +38,7 @@ func (o orderedObject) MarshalJSON() ([]byte, error) {
 }
 
 func parseOrderedJSON(data []byte) (any, error) {
-	dec := json.NewDecoder(bytes.NewReader(data))
+	dec := jsoncodec.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
 	v, err := decodeOrderedValue(dec)
 	if err != nil {
@@ -52,13 +53,13 @@ func parseOrderedJSON(data []byte) (any, error) {
 	return v, nil
 }
 
-func decodeOrderedValue(dec *json.Decoder) (any, error) {
+func decodeOrderedValue(dec *jsoncodec.Decoder) (any, error) {
 	tok, err := dec.Token()
 	if err != nil {
 		return nil, err
 	}
 	switch t := tok.(type) {
-	case json.Delim:
+	case jsoncodec.Delim:
 		switch t {
 		case '{':
 			obj := orderedObject{values: make(map[string]any)}
@@ -85,7 +86,7 @@ func decodeOrderedValue(dec *json.Decoder) (any, error) {
 			if err != nil {
 				return nil, err
 			}
-			if end != json.Delim('}') {
+			if end != jsoncodec.Delim('}') {
 				return nil, fmt.Errorf("expected }")
 			}
 			return obj, nil
@@ -102,14 +103,14 @@ func decodeOrderedValue(dec *json.Decoder) (any, error) {
 			if err != nil {
 				return nil, err
 			}
-			if end != json.Delim(']') {
+			if end != jsoncodec.Delim(']') {
 				return nil, fmt.Errorf("expected ]")
 			}
 			return arr, nil
 		default:
 			return nil, fmt.Errorf("unexpected delim %v", t)
 		}
-	case string, bool, nil, json.Number, float64:
+	case string, bool, nil, jsoncodec.Number, float64:
 		return t, nil
 	default:
 		return nil, fmt.Errorf("unexpected token %T", tok)

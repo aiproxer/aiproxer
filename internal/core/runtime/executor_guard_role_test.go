@@ -27,10 +27,10 @@ import (
 // The coverage and the inertness of the pre-open guard (design §5.4; B7,
 // B11).
 //
-// The auxiliary client always builds a canonical call, so the wire fast path
-// is unreachable for a governed phase and the guard is consulted on the
-// canonical path. The role label is captured once, at the assembly boundary,
-// into the typed frozen facts, so a request-part hook cannot drop it.
+// The auxiliary client always builds a canonical call, so the guard is
+// consulted on the canonical path. The role label is captured once, at the
+// assembly boundary, into the typed frozen facts, so a request-part hook
+// cannot drop it.
 
 // guardLabelDroppingHook is a request-part hook that tries to drop every
 // label the call carries and to corrupt the lineage copy of the auxiliary
@@ -309,18 +309,9 @@ func TestAuxiliaryPhaseGuardSeesTheFrozenRoleInTheContinuationLeg(t *testing.T) 
 	}
 }
 
-// TestGovernedAuxiliaryAttemptNeverEntersTheWireLane pins the wire-lane
-// unreachability of design §5.4 (B7, R9) as a factual negative on the
-// admission's own observable.
-//
-// The wire fast path and the canonical path freeze different backend-ingress
-// facts: the canonical path freezes the provider-neutral attempt call, and
-// the wire path freezes the bounded wire facts with the wire attempt
-// evidence attached. A governed auxiliary attempt therefore carries the
-// canonical freeze and no wire evidence, and the negative is the wire
-// lane's own distinguishing fact — not the presence of the guard.
-func TestGovernedAuxiliaryAttemptNeverEntersTheWireLane(t *testing.T) {
-	principalID := "principal-guard-wire-lane"
+// A governed auxiliary attempt freezes a canonical backend-ingress snapshot.
+func TestGovernedAuxiliaryAttemptFreezesBackendIngress(t *testing.T) {
+	principalID := "principal-guard-ingress"
 	ex, _ := guardRoleExecutor(t, principalID, map[string]execbackend.Backend{
 		"backend": {
 			Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming),
@@ -349,9 +340,6 @@ func TestGovernedAuxiliaryAttemptNeverEntersTheWireLane(t *testing.T) {
 	for attemptID, snap := range holder.BackendIngress {
 		if snap == nil {
 			t.Fatalf("attempt %q froze no backend ingress snapshot", attemptID)
-		}
-		if snap.Evidence != nil {
-			t.Fatalf("attempt %q froze wire attempt evidence: the wire lane was entered", attemptID)
 		}
 	}
 }

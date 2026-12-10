@@ -1,6 +1,6 @@
 # JSON Trust-Boundary Inventory
 
-This inventory records the first implementation wave for issue #160. It classifies JSON materialization by provenance and first resource boundary, rather than requiring every `encoding/json` call to use one wrapper.
+This inventory records the first implementation wave. It classifies JSON materialization by provenance and first resource boundary, rather than requiring every `encoding/json` call to use one wrapper.
 
 ## Policy Owners
 

@@ -2,6 +2,7 @@ package checkpoint_test
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 	"time"
 
@@ -106,13 +107,16 @@ func TestImmutableFEIngress_SurvivesCallMutation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	public := holder.FrontendIngress.Public
 	work.Messages[0].Parts[0].Text = "mutated-by-hook"
-	if holder.FrontendIngress.Call.Messages[0].Parts[0].Text != "original" {
-		t.Fatal("FE ingress call must remain immutable clone")
+	if holder.FrontendIngress.Public.CheckpointID != public.CheckpointID ||
+		holder.FrontendIngress.Public.StreamID != public.StreamID ||
+		!slices.Equal(holder.FrontendIngress.Public.Quantities, public.Quantities) {
+		t.Fatal("later call mutation rewrote the public frontend-ingress snapshot")
 	}
 }
 
-func TestBindScope_DoesNotMutateFrozenCall(t *testing.T) {
+func TestBindScope_DoesNotMutatePublicQuantities(t *testing.T) {
 	t.Parallel()
 	snap, err := checkpoint.CaptureFrontendIngress(checkpoint.FrontendIngressInput{
 		Call: aipapi.Call{ID: "req-scope", Messages: []aipapi.Message{{
@@ -123,10 +127,10 @@ func TestBindScope_DoesNotMutateFrozenCall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	before := snap.Call.Messages[0].Parts[0].Text
+	before := slices.Clone(snap.Public.Quantities)
 	snap.BindScope(scope.PrincipalScopeView{})
-	if snap.Call.Messages[0].Parts[0].Text != before {
-		t.Fatal("BindScope must not mutate Call")
+	if !slices.Equal(snap.Public.Quantities, before) {
+		t.Fatal("BindScope must not mutate public quantities")
 	}
 }
 

@@ -1,6 +1,7 @@
 package stdhttp
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -10,8 +11,11 @@ import (
 	"testing"
 
 	"github.com/aiproxer/aiproxer/internal/core/config"
+	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
+	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/pluginreg"
 	"github.com/aiproxer/aiproxer/internal/standardplugins"
+	stdauth "github.com/aiproxer/aiproxer/internal/stdhttp/auth"
 	httpcontract "github.com/aiproxer/aiproxer/internal/stdhttp/contract"
 	"github.com/aiproxer/aiproxer/internal/testkit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
@@ -252,4 +256,55 @@ func errString(err error) string {
 		return "<nil>"
 	}
 	return err.Error()
+}
+
+func TestLiveCalls_UseServingFrontendNotAuthClassification(t *testing.T) {
+	for _, tc := range []struct {
+		id, path, body string
+	}{
+		{"openresponses", "/openresponses/v1/responses", `{"model":"stub:x","input":"ping","store":false,"stream":false}`},
+		{"systemone", "/v1/systemone", `{"model":"stub:x","state":"x","questions":{"q":{"type":"noul"}}}`},
+	} {
+		t.Run(tc.id, func(t *testing.T) {
+			ex := testkit.NewStubExecutor(t, aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityDecisions), "ok", nil)
+			ex.ALegLifecycle = leglifecycle.NewCoordinator(leglifecycle.CoordinatorConfig{})
+			be := ex.Backends["stub"]
+			open := be.Open
+			var seen []leglifecycle.LiveCall
+			be.Open = func(ctx context.Context, call aipapi.Call, cand routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
+				seen = ex.ALegLifecycle.Snapshot()
+				if call.Decision != nil {
+					return aipapi.NewFixedEventStream([]aipapi.Event{
+						{Kind: aipapi.EventResponseStarted},
+						{Kind: aipapi.EventDecisionResult, Decision: &aipapi.DecisionResult{
+							Model: "x", Answers: []aipapi.DecisionAnswer{{QuestionID: "q", Kind: aipapi.DecisionKindNoul, PTrue: 0.8}},
+						}},
+						{Kind: aipapi.EventResponseFinished},
+					}), nil
+				}
+				return open(ctx, call, cand)
+			}
+			ex.Backends["stub"] = be
+			mux := http.NewServeMux()
+			if err := MountBundledFrontends(MountBundledFrontendsInput{Mux: mux, Frontends: HTTPFrontendInput{
+				Executor: ex, DefaultRouteSelector: "stub:x", Plugins: []config.PluginConfig{{ID: tc.id, Enabled: true}}, Registry: isolationRegistry(t),
+			}}); err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))
+			ctx := httpauth.WithPrincipal(req.Context(), execview.PrincipalView{ID: "isolation-test"})
+			ctx = execview.WithFrontendID(ctx, stdauth.DefaultFrontendIDFromRequest(req))
+			req = req.WithContext(ctx)
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("X-AIP-Session-Id", "sess-live-frontend")
+			w := httptest.NewRecorder()
+			mux.ServeHTTP(w, req)
+			if w.Code != http.StatusOK {
+				t.Fatalf("status=%d body=%s", w.Code, w.Body)
+			}
+			if len(seen) != 1 || seen[0].Frontend != tc.id {
+				t.Fatalf("live frontend=%+v, want %q", seen, tc.id)
+			}
+		})
+	}
 }

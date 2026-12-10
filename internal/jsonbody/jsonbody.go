@@ -6,12 +6,12 @@ package jsonbody
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 
 	"github.com/aiproxer/aiproxer/internal/core/jsonshape"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // ErrTooLarge reports a request body that exceeds Policy.MaxBytes.
@@ -87,7 +87,7 @@ func decode(ctx context.Context, w http.ResponseWriter, r *http.Request, dest an
 		return err
 	}
 
-	dec := json.NewDecoder(bytes.NewReader(data))
+	dec := jsoncodec.NewDecoder(bytes.NewReader(data))
 	if err := dec.Decode(dest); err != nil {
 		return err
 	}

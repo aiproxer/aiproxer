@@ -610,7 +610,7 @@ func TestControlCallCapture_itemBypassCarriesOneCompleteCall(t *testing.T) {
 		item := aipapi.Item{
 			Kind:     aipapi.ItemKindToolCall,
 			ID:       "item-1",
-			ToolCall: &aipapi.ToolCallItem{CallID: "call-1", Name: captureToolName, Arguments: json.RawMessage(`{"note":"done"}`)},
+			ToolCall: &aipapi.ToolCallItem{CallID: "call-1", Name: captureToolName, Arguments: string(`{"note":"done"}`)},
 		}
 		obs := c.observe(aipapi.Event{Kind: aipapi.EventItem, Item: &item})
 		assert.True(t, obs.Claimed(), "a complete prepared-name item call is proxy-owned")
@@ -623,12 +623,12 @@ func TestControlCallCapture_itemBypassCarriesOneCompleteCall(t *testing.T) {
 		require.NoError(t, controltool.ValidateCompletedCall(obs.Call(), controltool.DefaultMaxArgsBytes))
 
 		// The completed call owns its bytes and never aliases the canonical item.
-		item.ToolCall.Arguments[2] = 'X'
+		item.ToolCall.Arguments = "changed"
 		assert.Equal(t, `{"note":"done"}`, string(obs.Call().ArgsJSON), "the completed call must own its arguments")
 
 		again := c.observe(aipapi.Event{Kind: aipapi.EventItem, Item: &aipapi.Item{
 			Kind:     aipapi.ItemKindToolCall,
-			ToolCall: &aipapi.ToolCallItem{CallID: "call-2", Name: captureToolName, Arguments: json.RawMessage(`{"note":"again"}`)},
+			ToolCall: &aipapi.ToolCallItem{CallID: "call-2", Name: captureToolName, Arguments: string(`{"note":"again"}`)},
 		}})
 		assert.True(t, again.Claimed())
 		assert.False(t, again.Completed(), "a second complete control item call must never hand off again")
@@ -653,7 +653,7 @@ func TestControlCallCapture_itemBypassCarriesOneCompleteCall(t *testing.T) {
 		item := aipapi.Item{
 			Kind:     aipapi.ItemKindToolCall,
 			ID:       "item-boundary",
-			ToolCall: &aipapi.ToolCallItem{CallID: "item-boundary", Name: captureToolName, Arguments: json.RawMessage(payload)},
+			ToolCall: &aipapi.ToolCallItem{CallID: "item-boundary", Name: captureToolName, Arguments: string(payload)},
 		}
 		obs := c.observe(aipapi.Event{Kind: aipapi.EventItem, Item: &item})
 		require.True(t, obs.Completed(), "a payload of exactly the frozen budget is one complete invocation")
@@ -673,7 +673,7 @@ func TestControlCallCapture_itemBypassCarriesOneCompleteCall(t *testing.T) {
 		assert.Empty(t, c.callID, "the raw ID must still be released at handoff")
 
 		// The completed call owns its bytes and never aliases the canonical item.
-		item.ToolCall.Arguments[2] = 'X'
+		item.ToolCall.Arguments = "changed"
 		assert.Equal(t, payload, string(args), "mutating the upstream item must not mutate the completed call")
 	})
 
@@ -685,7 +685,7 @@ func TestControlCallCapture_itemBypassCarriesOneCompleteCall(t *testing.T) {
 		assertUntouched(t, c.observe(aipapi.Event{Kind: aipapi.EventItem}))
 		assertUntouched(t, c.observe(aipapi.Event{Kind: aipapi.EventItem, Item: &aipapi.Item{
 			Kind:     aipapi.ItemKindToolCall,
-			ToolCall: &aipapi.ToolCallItem{CallID: "call-1", Name: captureOrdinaryTool, Arguments: json.RawMessage(`{"city":"krakow"}`)},
+			ToolCall: &aipapi.ToolCallItem{CallID: "call-1", Name: captureOrdinaryTool, Arguments: string(`{"city":"krakow"}`)},
 		}}))
 		assertUntouched(t, c.observe(aipapi.Event{Kind: aipapi.EventItem, Item: &aipapi.Item{
 			Kind:       aipapi.ItemKindToolResult,
@@ -908,7 +908,7 @@ func captureItemCall(id, name, args string) aipapi.Event {
 	return aipapi.Event{Kind: aipapi.EventItem, Item: &aipapi.Item{
 		Kind:     aipapi.ItemKindToolCall,
 		ID:       "item-" + id,
-		ToolCall: &aipapi.ToolCallItem{CallID: id, Name: name, Arguments: json.RawMessage(args)},
+		ToolCall: &aipapi.ToolCallItem{CallID: id, Name: name, Arguments: string(args)},
 	}}
 }
 
@@ -999,7 +999,7 @@ func TestControlCallCapture_itemCarrierKindIsNotAnOwnershipSignal(t *testing.T) 
 				return aipapi.Event{Kind: aipapi.EventItem, Item: &aipapi.Item{
 					Kind:     kind,
 					ID:       "carrier-" + callID,
-					ToolCall: &aipapi.ToolCallItem{CallID: callID, Name: toolName, Arguments: json.RawMessage(args)},
+					ToolCall: &aipapi.ToolCallItem{CallID: callID, Name: toolName, Arguments: string(args)},
 				}}
 			}
 
@@ -1295,7 +1295,7 @@ func captureMixedItem(callID, callName, callArgs, resultID, resultName string) a
 	return aipapi.Event{Kind: aipapi.EventItem, Item: &aipapi.Item{
 		Kind:       aipapi.ItemKindToolCall,
 		ID:         "mixed-" + callID,
-		ToolCall:   &aipapi.ToolCallItem{CallID: callID, Name: callName, Arguments: json.RawMessage(callArgs)},
+		ToolCall:   &aipapi.ToolCallItem{CallID: callID, Name: callName, Arguments: string(callArgs)},
 		ToolResult: &aipapi.ToolResultItem{CallID: resultID, Name: resultName, Output: "private-result"},
 	}}
 }
@@ -1609,4 +1609,8 @@ func TestControlCallCapture_mixedItemPayloadsCannotHideControlTraffic(t *testing
 		assert.Equal(t, 1, ordinary.claimedN, "an ordinary payload must never become a correlation key")
 		assert.False(t, ordinary.invalid(), "an ordinary mixed carrier must not create control ownership")
 	})
+}
+
+func toolCallFixture(callID, name string, arguments []byte) *aipapi.ToolCallItem {
+	return &aipapi.ToolCallItem{CallID: callID, Name: name, Arguments: string(arguments)}
 }

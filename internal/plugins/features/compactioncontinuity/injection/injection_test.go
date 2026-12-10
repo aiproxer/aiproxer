@@ -12,86 +12,10 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
-func TestInjectLegacyAuthorityAddsOneProxyInstruction(t *testing.T) {
-	t.Parallel()
-	e := testCapsule(t)
-	call := aipapi.Call{Messages: []aipapi.Message{{
-		Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("continue")},
-	}}}
-
-	out, err := Inject(Input{
-		Call: call, Capsule: e, ExpectedBranchBinding: e.BranchBinding,
-		BoundaryKey: "txn-1", Limits: ProjectionLimits{MaxBytes: 16_384, MaxTokens: 4_096},
-	})
-	if err != nil {
-		t.Fatalf("Inject() error = %v", err)
-	}
-	if !out.Applied || out.Marker != (Marker{BranchBinding: e.BranchBinding, BoundaryKey: "txn-1", CapsuleRevision: e.Revision}) {
-		t.Fatalf("unexpected outcome: %+v", out)
-	}
-	if out.Call.Items != nil || len(out.Call.Messages) != 1 || len(out.Call.Instructions) != 1 {
-		t.Fatalf("legacy authority changed incorrectly: %#v", out.Call)
-	}
-	if got := out.Call.Instructions[0].Role; got != aipapi.RoleDeveloper && got != aipapi.RoleSystem {
-		t.Fatalf("instruction role = %q, want developer or system", got)
-	}
-	text := out.Call.Instructions[0].Parts[0].Text
-	if !strings.Contains(text, "prior continuation state") || strings.Contains(text, e.BranchBinding) || strings.Contains(text, e.ContentDigest) {
-		t.Fatalf("unsafe or incomplete projection: %q", text)
-	}
-	if err := out.Call.Validate(); err != nil {
-		t.Fatalf("injected call invalid: %v", err)
-	}
-}
-
-func TestInjectItemAuthorityAddsOneCanonicalMessageItem(t *testing.T) {
-	t.Parallel()
-	e := testCapsule(t)
-	call := aipapi.Call{Items: []aipapi.Item{{
-		Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser,
-		Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "continue"}},
-	}}}
-
-	out, err := Inject(Input{
-		Call: call, Capsule: e, ExpectedBranchBinding: e.BranchBinding,
-		BoundaryKey: "txn-1", Limits: ProjectionLimits{MaxBytes: 16_384, MaxTokens: 4_096},
-	})
-	if err != nil {
-		t.Fatalf("Inject() error = %v", err)
-	}
-	if out.Call.Messages != nil || out.Call.Instructions != nil || len(out.Call.Items) != 2 {
-		t.Fatalf("item authority changed incorrectly: %#v", out.Call)
-	}
-	added := out.Call.Items[1]
-	if added.Kind != aipapi.ItemKindMessage || (added.Role != aipapi.RoleDeveloper && added.Role != aipapi.RoleSystem) || len(added.Content) != 1 || added.Content[0].Kind != aipapi.ContentPartText {
-		t.Fatalf("unexpected injected item: %#v", added)
-	}
-	if err := out.Call.Validate(); err != nil {
-		t.Fatalf("injected call invalid: %v", err)
-	}
-}
-
-func TestInjectExactlyOnceForCallLocalBoundaryRevisionMarker(t *testing.T) {
-	t.Parallel()
-	e := testCapsule(t)
-	base := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("x")}}}}
-	first, err := Inject(Input{Call: base, Capsule: e, ExpectedBranchBinding: e.BranchBinding, BoundaryKey: "txn-1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	second, err := Inject(Input{Call: first.Call, Capsule: e, ExpectedBranchBinding: e.BranchBinding, BoundaryKey: "txn-1", Marker: first.Marker})
-	if err != nil {
-		t.Fatalf("second Inject() error = %v", err)
-	}
-	if second.Applied || second.Marker != first.Marker || !reflect.DeepEqual(second.Call, first.Call) {
-		t.Fatalf("same marker was not a no-op: first=%+v second=%+v", first, second)
-	}
-}
-
 func TestInjectSameRevisionDifferentBoundariesAreIndependent(t *testing.T) {
 	t.Parallel()
 	e := testCapsule(t)
-	base := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("x")}}}}
+	base := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}}}}}
 	first, err := Inject(Input{Call: base, Capsule: e, ExpectedBranchBinding: e.BranchBinding, BoundaryKey: "txn-1"})
 	if err != nil {
 		t.Fatal(err)
@@ -100,7 +24,7 @@ func TestInjectSameRevisionDifferentBoundariesAreIndependent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !second.Applied || second.Marker.BoundaryKey != "txn-2" || len(second.Call.Instructions) != 1 {
+	if !second.Applied || second.Marker.BoundaryKey != "txn-2" || len(second.Call.Items) != 2 {
 		t.Fatalf("distinct boundary was suppressed: %+v", second)
 	}
 }

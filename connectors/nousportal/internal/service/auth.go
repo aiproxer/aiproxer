@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +10,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/connector-support/oauthcred"
 )
@@ -139,7 +140,7 @@ func (r *NousOAuthRefresher) Refresh(ctx context.Context, refreshToken string) (
 	}
 
 	var tokResp nousTokenResponse
-	if err := json.Unmarshal(bodyBytes, &tokResp); err != nil {
+	if err := jsoncodec.Unmarshal(bodyBytes, &tokResp); err != nil {
 		return "", "", time.Time{}, fmt.Errorf("decode oauth response: %w", err)
 	}
 
@@ -163,10 +164,10 @@ func (r *NousOAuthRefresher) Refresh(ctx context.Context, refreshToken string) (
 	var exp time.Time
 	if isJWT && !jwtExp.IsZero() {
 		exp = jwtExp
-	} else if tokResp.ExpiresIn > 0 {
-		exp = time.Now().Add(time.Duration(tokResp.ExpiresIn) * time.Second)
 	} else {
-		exp = time.Now().Add(1 * time.Hour)
+		// expires_in is vendor-controlled JSON: TokenExpiry clamps a lifetime a
+		// time.Duration cannot carry instead of wrapping it into a past expiry.
+		exp = oauthcred.TokenExpiry(time.Now(), tokResp.ExpiresIn, time.Hour)
 	}
 
 	newRefresh := tokResp.RefreshToken
@@ -191,7 +192,7 @@ func ValidateInvokeJWT(token string, responseScope string) (time.Time, bool, err
 	}
 
 	var claims map[string]any
-	if err := json.Unmarshal(payloadBytes, &claims); err != nil {
+	if err := jsoncodec.Unmarshal(payloadBytes, &claims); err != nil {
 		return time.Time{}, false, nil
 	}
 
@@ -227,7 +228,7 @@ func ValidateInvokeJWT(token string, responseScope string) (time.Time, bool, err
 			expTime = time.Unix(int64(v), 0)
 		case int64:
 			expTime = time.Unix(v, 0)
-		case json.Number:
+		case jsoncodec.Number:
 			if n, err := v.Int64(); err == nil {
 				expTime = time.Unix(n, 0)
 			}

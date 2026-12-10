@@ -31,17 +31,6 @@ func QuantitiesFromTokenCounts(input, output, cacheRead, cacheWrite, reasoning, 
 // Always emits request/count=1. When maxOutputTokens is non-nil, emits output_token
 // with that value Present:true. Does not invent input_token (req 7.2).
 func QuantitiesFromCountAndMaxOutput(maxOutputTokens *int) []metering.Quantity {
-	var max64 *int64
-	if maxOutputTokens != nil {
-		v := int64(*maxOutputTokens)
-		max64 = &v
-	}
-	return QuantitiesFromCountAndMaxOutput64(max64)
-}
-
-// QuantitiesFromCountAndMaxOutput64 derives legal ingress quantities without a Call
-// using an int64 max output token bound.
-func QuantitiesFromCountAndMaxOutput64(maxOutputTokens *int64) []metering.Quantity {
 	out := []metering.Quantity{
 		{Component: metering.ComponentRequest, Unit: metering.UnitCount, Value: 1, Present: true},
 	}
@@ -49,7 +38,7 @@ func QuantitiesFromCountAndMaxOutput64(maxOutputTokens *int64) []metering.Quanti
 		out = append(out, metering.Quantity{
 			Component: metering.ComponentOutputToken,
 			Unit:      metering.UnitToken,
-			Value:     *maxOutputTokens,
+			Value:     int64(*maxOutputTokens),
 			Present:   true,
 		})
 	}
@@ -115,7 +104,7 @@ func QuantityComponentValue(qs []metering.Quantity, component string) (int64, bo
 }
 
 // ApplyQuantities sets Public.Quantities and updates Presence.
-// It does not mutate CheckpointID, StreamID, Boundary, Lifecycle, Correlation, or Call.
+// It does not mutate checkpoint identity or ingress evidence.
 func (s *Snapshot) ApplyQuantities(qs []metering.Quantity) {
 	if s == nil {
 		return
@@ -129,19 +118,10 @@ func (s *Snapshot) ApplyQuantities(qs []metering.Quantity) {
 }
 
 // MergeQuantities merges additions into Public.Quantities without changing
-// CheckpointID, StreamID, Boundary, Lifecycle, Correlation, or Call.
+// checkpoint identity or ingress evidence.
 func (s *Snapshot) MergeQuantities(additions []metering.Quantity) {
 	if s == nil {
 		return
 	}
 	s.ApplyQuantities(MergeQuantities(s.Public.Quantities, additions))
-}
-
-// DeriveAndApplyIngressQuantities derives ingress quantities from the frozen
-// Call and applies them to Public.
-func (s *Snapshot) DeriveAndApplyIngressQuantities() {
-	if s == nil {
-		return
-	}
-	s.ApplyQuantities(QuantitiesFromCall(s.Call))
 }

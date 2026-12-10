@@ -2,12 +2,13 @@ package appserver
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/connector-support/acp"
 	"github.com/aiproxer/aiproxer/connectors/codex/internal/catalog"
@@ -155,14 +156,14 @@ func buildCodexCommandWithVerbosity(exe string, cfgOverrides []string, verbosity
 // Codex app-server. Auto-accepts known approval methods; declines everything else.
 type codexServerRequestHandler struct{}
 
-func (h *codexServerRequestHandler) HandleServerRequest(_ context.Context, method string, _ json.RawMessage, params json.RawMessage) (any, error) {
+func (h *codexServerRequestHandler) HandleServerRequest(_ context.Context, method string, _ jsoncodec.RawMessage, params jsoncodec.RawMessage) (any, error) {
 	if autoAcceptMethods[method] {
 		if method == "item/permissions/requestApproval" {
 			// Echo back the requested permissions as granted.
 			var p struct {
 				Permissions map[string]any `json:"permissions"`
 			}
-			_ = json.Unmarshal(params, &p)
+			_ = jsoncodec.Unmarshal(params, &p)
 			if p.Permissions == nil {
 				p.Permissions = map[string]any{}
 			}

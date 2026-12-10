@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rsa"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"io"
 	"math/big"
@@ -14,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // The provider's OIDC configuration and its published key set.
@@ -758,7 +759,7 @@ type jwk struct {
 }
 
 // readJWK reads one key by exact member name.
-func readJWK(members map[string]json.RawMessage) jwk {
+func readJWK(members map[string]jsoncodec.RawMessage) jwk {
 	return jwk{
 		KeyType:   memberString(members, "kty"),
 		KeyID:     memberString(members, "kid"),

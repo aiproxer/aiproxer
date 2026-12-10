@@ -28,8 +28,9 @@ func TestBuild_RequestRegistration_NoIndexGeneratedIDs(t *testing.T) {
 					FailureBehavior: authority.FailureFailOpen,
 				}},
 			},
-			Priority: authority.RequestPriorityQuotaBudgetRate,
-			Provider: prodAllowRequest{},
+			Priority:          authority.RequestPriorityQuotaBudgetRate,
+			Provider:          prodAllowRequest{},
+			NeedsRequestModel: true,
 		}},
 	}
 	_, built := mustProcessAndCandidate(t, cfg, opts)
@@ -47,6 +48,9 @@ func TestBuild_RequestRegistration_NoIndexGeneratedIDs(t *testing.T) {
 			}
 			if s.FailureBehavior != authority.FailureFailOpen {
 				t.Fatalf("failure=%q want fail_open", s.FailureBehavior)
+			}
+			if !s.NeedsRequestModel {
+				t.Fatal("registration NeedsRequestModel must propagate to the slot")
 			}
 			return
 		}

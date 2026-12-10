@@ -185,9 +185,6 @@ func TestEmptyVisibleTurnRetryDecision_RailsInDeclaredOrder(t *testing.T) {
 		{"hidden_thinker", "hidden_thinker", func(_ *testing.T, f *emptyVisibleTurnRetryDecisionFixture) {
 			f.stream.terminal.setInterleavedThinker()
 		}},
-		{"wire_path", "wire_path", func(_ *testing.T, f *emptyVisibleTurnRetryDecisionFixture) {
-			f.stream.facts.wirePayload = &wireAttemptPayload{}
-		}},
 		{"completion_gates", "completion_gates", func(_ *testing.T, f *emptyVisibleTurnRetryDecisionFixture) {
 			f.context = extensions.WithRequestRuntimeSnapshot(f.context, extensions.NewRequestRuntimeSnapshot(nil, extensions.SnapshotOptions{
 				FeaturePlanes: freezeBundle(testFeatureBundle{CompletionGates: []completion.Gate{emptyVisibleTurnRetryDecisionGate{}}}),
@@ -231,7 +228,6 @@ func TestEmptyVisibleTurnRetryDecision_RailsInDeclaredOrder(t *testing.T) {
 			f.stream.terminal.noteReleasedClientFrame(aipapi.Event{Kind: aipapi.EventResponseStarted})
 			f.attempt.markWithholding("lookup_customer", "unknown_tool_name", "instruction")
 			f.stream.terminal.setInterleavedThinker()
-			f.stream.facts.wirePayload = &wireAttemptPayload{}
 			f.attempt.cand.IsParallel = true
 			f.stream.responsePipeline.setRecordingOutcome(responseRecordingMandatoryPostCommitFailure)
 			f.stream.recovery = &recoveryController{budget: &attemptBudget{max: 1, used: 1}}

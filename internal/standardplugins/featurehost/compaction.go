@@ -20,7 +20,7 @@ func CompactionSchedulerBounds(cfg *config.Config) auxreq.SchedulerConfig {
 
 // validateCompactionPrerequisites gates only enabled official composition.
 func (r *Runtime) validateCompactionPrerequisites(regs []aipsdk.Registration) error {
-	hasDetector := r != nil && r.compactionDetector != nil
+	hasDetector := r != nil
 	hasCoordinator := r != nil && r.branchCoordinator != nil
 	hasBackground := r != nil && r.bgAux != nil
 

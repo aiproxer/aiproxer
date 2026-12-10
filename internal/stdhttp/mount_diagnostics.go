@@ -12,6 +12,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/diag"
 	"github.com/aiproxer/aiproxer/internal/core/modelcatalog"
 	"github.com/aiproxer/aiproxer/internal/pluginreg"
+	httpcontract "github.com/aiproxer/aiproxer/internal/stdhttp/contract"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
 )
 
@@ -39,7 +40,7 @@ func mountDiagnostics(in mountDiagnosticsInput) error {
 	if hp == "" {
 		hp = defaultHealthPath
 	}
-	mux.Handle(hp, diag.HealthHandler())
+	mux.Handle(hp, httpcontract.ControlRoute(diag.HealthHandler()))
 	if ap := cfg.Diagnostics.AttemptsPath; ap != "" {
 		ah, err := diag.AttemptsHandler(ops.Store)
 		if err != nil {

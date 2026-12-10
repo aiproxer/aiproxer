@@ -2,7 +2,6 @@ package reasoningpreservation
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -13,6 +12,7 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	sdkhooks "github.com/aiproxer/aiproxer/pkg/aipsdk/hooks"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/response"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 type StreamObserverFactory struct {
@@ -161,7 +161,7 @@ func (o *streamObserver) Observe(_ context.Context, ev aipapi.Event) error {
 		if len(ev.Opaque) == 0 {
 			break
 		}
-		opaque := append(json.RawMessage(nil), ev.Opaque...)
+		opaque := append(jsoncodec.RawMessage(nil), ev.Opaque...)
 		o.parts = append(o.parts, aipapi.Part{
 			Kind: aipapi.PartReasoning,
 			Reasoning: &aipapi.ReasoningPart{
@@ -421,15 +421,15 @@ func (o *streamObserver) captureExactReasoningPartLocked(src *aipapi.ReasoningPa
 		Dialect:                 src.Dialect,
 		Text:                    src.Text,
 		Signature:               src.Signature,
-		Summary:                 append(json.RawMessage(nil), src.Summary...),
+		Summary:                 append(jsoncodec.RawMessage(nil), src.Summary...),
 		SummaryPresent:          src.SummaryPresent,
-		Content:                 append(json.RawMessage(nil), src.Content...),
+		Content:                 append(jsoncodec.RawMessage(nil), src.Content...),
 		ContentPresent:          src.ContentPresent,
-		EncryptedContent:        append(json.RawMessage(nil), src.EncryptedContent...),
+		EncryptedContent:        append(jsoncodec.RawMessage(nil), src.EncryptedContent...),
 		EncryptedContentPresent: src.EncryptedContentPresent,
 	}
 	if src.Opaque != nil {
-		cloned.Opaque = append(json.RawMessage(nil), src.Opaque...)
+		cloned.Opaque = append(jsoncodec.RawMessage(nil), src.Opaque...)
 	}
 	if len(cloned.Summary) == 0 && !src.SummaryPresent {
 		cloned.Summary = nil

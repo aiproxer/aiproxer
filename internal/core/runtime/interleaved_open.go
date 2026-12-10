@@ -9,6 +9,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/core/usageevidence"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/compaction"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/steering"
 	sdkterminal "github.com/aiproxer/aiproxer/pkg/aipsdk/terminal"
 )
@@ -144,7 +145,7 @@ func (e *Executor) shapeAttemptCall(
 	turn InterleavedTurn,
 ) (aipapi.Call, error) {
 	if !e.interleavedEnabled() || turn == nil {
-		return aipapi.CloneCall(call), nil
+		return call, nil
 	}
 	switch c.InterleavedRole {
 	case interleavedstate.RoleThinker:
@@ -152,7 +153,7 @@ func (e *Executor) shapeAttemptCall(
 	case interleavedstate.RoleExecutor:
 		return turn.ShapeExecutor(ctx, call, InterleavedMemo{})
 	default:
-		return aipapi.CloneCall(call), nil
+		return call, nil
 	}
 }
 
@@ -193,7 +194,7 @@ func (e *Executor) openInterleavedExecutorContinuation(ctx context.Context, from
 	if e == nil || from == nil {
 		return nil, fmt.Errorf("executor: invalid interleaved continuation arguments")
 	}
-	facts := from.facts
+	facts := receiveRequestFacts(from)
 	facts, _ = e.refreshMemoSteeringFacts(ctx, facts, state, true)
 
 	boundCtx := projectRefreshedMemoContext(ctx, facts, from.responsePipeline.log)
@@ -210,13 +211,24 @@ func (e *Executor) openInterleavedExecutorContinuation(ctx context.Context, from
 	if out.ready == nil {
 		return nil, fmt.Errorf("executor: interleaved continuation: %w", routing.ErrNoEligibleCandidate)
 	}
-	responsePipeline := newResponsePipelineForExecutor(e)
+	var inherited compaction.PreservationMeta
+	if from.responsePipeline != nil {
+		inherited = from.responsePipeline.compactionOpenMeta
+	}
+	// A continuation continues the same logical response, so it inherits the
+	// exact frozen compaction selection instead of re-resolving consumers or a
+	// detector epoch.
+	var inheritedState compactionResponseState
+	if from.responsePipeline != nil {
+		inheritedState = from.responsePipeline.compaction
+	}
+	responsePipeline := newResponsePipelineWithCompaction(e, inheritedState, inherited)
 	if err := out.ready.Prepare(boundCtx, facts, responsePipeline, false); err != nil {
 		return nil, err
 	}
 	terminal := newTurnTerminalWithSharedALeg(from.terminal)
 	rs := &retryRecvStream{
-		facts:            cloneRefreshedMemoFacts(facts),
+		facts:            facts,
 		recovery:         from.recovery,
 		responsePipeline: responsePipeline,
 		attempt:          attemptSlot{},
@@ -225,7 +237,7 @@ func (e *Executor) openInterleavedExecutorContinuation(ctx context.Context, from
 	bindTurnTerminalRuntime(rs.terminal, e)
 	responsePipeline.bindTerminalSnapshot(func() (bool, bool) { return terminal.committed(), terminal.accountingFinalized() })
 	responsePipeline.bindCustomerUsage(func(ctx context.Context, text string, events []aipapi.Event) aipapi.Event {
-		return reconstructCustomerUsageForResponse(ctx, responsePipeline.streamUsage, responsePipeline.log, rs.facts, rs.attempt.snapshot(), text, events)
+		return reconstructCustomerUsageForResponse(ctx, responsePipeline.streamUsage, responsePipeline.log, receiveRequestFacts(rs), rs.attempt.snapshot(), text, events)
 	})
 	if _, published := rs.attempt.publishReady(out.ready); !published {
 		pubErr := fmt.Errorf("interleaved open: %w", errPublicationClosed)

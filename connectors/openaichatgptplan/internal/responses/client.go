@@ -44,7 +44,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -56,6 +55,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/connector-support/oauthcred"
 	"github.com/aiproxer/aiproxer/connectors/openaichatgptplan/internal/siwc"
@@ -489,8 +490,8 @@ func isLoopbackHost(host string) bool {
 // policy decides the transport posture, and the transport proves the request
 // carries it.
 func requireStreamingRequest(body []byte) error {
-	document := make(map[string]json.RawMessage)
-	if err := json.Unmarshal(body, &document); err != nil || document == nil {
+	document := make(map[string]jsoncodec.RawMessage)
+	if err := jsoncodec.Unmarshal(body, &document); err != nil || document == nil {
 		return ErrInvalidWireRequest
 	}
 	raw, ok := document["stream"]
@@ -498,7 +499,7 @@ func requireStreamingRequest(body []byte) error {
 		return ErrRequestNotStreaming
 	}
 	var stream bool
-	if err := json.Unmarshal(raw, &stream); err != nil {
+	if err := jsoncodec.Unmarshal(raw, &stream); err != nil {
 		return ErrRequestNotStreaming
 	}
 	// The expected value is the policy's constant, read through a local so
@@ -548,12 +549,12 @@ func providerError(ctx context.Context, response *http.Response, token, profileI
 	}
 	var document struct {
 		Error struct {
-			Message string          `json:"message"`
-			Type    string          `json:"type"`
-			Code    json.RawMessage `json:"code"`
+			Message string               `json:"message"`
+			Type    string               `json:"type"`
+			Code    jsoncodec.RawMessage `json:"code"`
 		} `json:"error"`
 	}
-	if err := json.Unmarshal(body, &document); err != nil {
+	if err := jsoncodec.Unmarshal(body, &document); err != nil {
 		httpErr.Err = errors.Join(ErrUnexpectedStatus, ErrErrorBodyUnreadable)
 		return httpErr
 	}
@@ -573,12 +574,12 @@ func providerError(ctx context.Context, response *http.Response, token, profileI
 // A code that arrived as a number, object or null is not a documented
 // machine-readable code; the status and the diagnostic still identify the
 // answer.
-func rawString(raw json.RawMessage) string {
+func rawString(raw jsoncodec.RawMessage) string {
 	if len(raw) == 0 {
 		return ""
 	}
 	var value string
-	if err := json.Unmarshal(raw, &value); err != nil {
+	if err := jsoncodec.Unmarshal(raw, &value); err != nil {
 		return ""
 	}
 	return value

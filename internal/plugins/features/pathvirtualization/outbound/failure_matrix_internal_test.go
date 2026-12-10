@@ -352,7 +352,7 @@ func matrixPartialPublication(call *aipapi.Call) (*aipapi.Call, rewrite.Stats, e
 	partial := aipapi.CloneCall(*call)
 	for i := range partial.Items {
 		if partial.Items[i].ToolCall != nil && len(partial.Items[i].ToolCall.Arguments) > 0 {
-			partial.Items[i].ToolCall.Arguments = json.RawMessage(`{"file_path":"` + matrixVirtualPath + `"}`)
+			partial.Items[i].ToolCall.Arguments = string(`{"file_path":"` + matrixVirtualPath + `"}`)
 		}
 	}
 	for mi := range partial.Messages {
@@ -379,7 +379,7 @@ func matrixItemCall() *aipapi.Call {
 				ToolCall: &aipapi.ToolCallItem{
 					CallID:    "matrix_item_one_call",
 					Name:      "read_file",
-					Arguments: json.RawMessage(`{"file_path":"` + internalTarget + `"}`),
+					Arguments: string(`{"file_path":"` + internalTarget + `"}`),
 				},
 			},
 			{
@@ -389,7 +389,7 @@ func matrixItemCall() *aipapi.Call {
 				ToolCall: &aipapi.ToolCallItem{
 					CallID:    "matrix_item_two_call",
 					Name:      "read_file",
-					Arguments: json.RawMessage(`{"file_path":"` + internalTarget + `.bak"}`),
+					Arguments: string(`{"file_path":"` + internalTarget + `.bak"}`),
 				},
 			},
 		},

@@ -147,6 +147,9 @@ func TestExecutor_Traffic_EnabledEmitsCTPAndPTB(t *testing.T) {
 	if len(ptbObs) != 1 {
 		t.Fatalf("expected 1 PTB observation, got %d", len(ptbObs))
 	}
+	if call.ID == "" || ctpObs[0].TraceID != call.ID || ptbObs[0].TraceID != call.ID {
+		t.Fatalf("call ID=%q CTP trace=%q PTB trace=%q", call.ID, ctpObs[0].TraceID, ptbObs[0].TraceID)
+	}
 	var ptbCall aipapi.Call
 	if err := json.Unmarshal(ptbObs[0].Body, &ptbCall); err != nil {
 		t.Fatalf("failed to unmarshal PTB body: %v", err)

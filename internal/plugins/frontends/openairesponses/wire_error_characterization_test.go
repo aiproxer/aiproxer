@@ -11,11 +11,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiproxer/aiproxer/internal/core/authoritycoord"
 	"github.com/aiproxer/aiproxer/internal/core/billingport"
 	"github.com/aiproxer/aiproxer/internal/core/runtime"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/execerr"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/frontendpipe"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/openairesponses"
+	"github.com/aiproxer/aiproxer/internal/plugins/protocols/openaicontrols"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/prerequest"
 )
@@ -91,6 +93,15 @@ func TestWireErrorCharacterization_executeErrors(t *testing.T) {
 			wantStatus: http.StatusServiceUnavailable,
 			wantType:   "api_error",
 			wantMsg:    execerr.BillingUnavailableWireMessage,
+		},
+		{
+			name: "authority_unavailable_diagnostic_requirement",
+			err: &authoritycoord.UnavailableError{Err: &aipapi.RequirementsRejectError{
+				MissingExtensions: []aipapi.ExtensionRequirement{{Namespace: "call", Type: openaicontrols.ResponsesStore}},
+			}},
+			wantStatus: http.StatusInternalServerError,
+			wantType:   "api_error",
+			wantMsg:    execerr.InternalWireMessage,
 		},
 		{
 			name:       "internal_error",

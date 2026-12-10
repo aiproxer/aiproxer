@@ -36,6 +36,12 @@ func TestToolchainRecommendationFollowsGoMod(t *testing.T) {
 	for _, path := range toolchainRecommendationFiles {
 		raw, err := os.ReadFile(root + "/" + path)
 		if err != nil {
+			if os.IsNotExist(err) {
+				// The published distribution ships none of the development
+				// setup scripts or their guides, so there is no copied
+				// recommendation to follow.
+				continue
+			}
 			t.Fatalf("%s: %v", path, err)
 		}
 		content := string(raw)

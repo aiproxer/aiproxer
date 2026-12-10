@@ -1,7 +1,6 @@
 package service
 
 import (
-	"encoding/json"
 	"errors"
 	"strings"
 
@@ -98,27 +97,6 @@ func lastInstructionLine(text, prefix string) int {
 	return idx
 }
 
-// replayToolArguments renders the caller-visible argument document. Some
-// frontends preserve the wire's JSON-string encoding; the replay shows the
-// inner document rather than a double-encoded string. A non-document argument
-// keeps its exact text.
-func replayToolArguments(args json.RawMessage) string {
-	trimmed := strings.TrimSpace(string(args))
-	if trimmed == "" {
-		return "{}"
-	}
-	if strings.HasPrefix(trimmed, `"`) {
-		var encoded string
-		if err := json.Unmarshal(args, &encoded); err == nil {
-			inner := strings.TrimSpace(encoded)
-			if inner != "" && json.Valid([]byte(inner)) {
-				return inner
-			}
-		}
-	}
-	return trimmed
-}
-
 // buildTextPrompt converts one canonical request into the SDK text input. It
 // never invents assistant turns: a multi-message client history is sent as one
 // explicitly labeled user-visible transcript and surfaced as a degradation.
@@ -208,13 +186,13 @@ func buildTextPrompt(call *aipapi.Call) (string, string, []aipapi.Event, error) 
 		turns = append(turns, transcriptTurn{role: role, kind: transcriptMessage, text: text})
 		return nil
 	}
-	addCall := func(callID, name string, args json.RawMessage) error {
+	addCall := func(callID, name, args string) error {
 		callID = strings.TrimSpace(callID)
 		name = strings.TrimSpace(name)
 		if name == "" {
 			return capabilityReject("a replayed tool call must carry its id and name")
 		}
-		content := replayToolArguments(args)
+		content := args
 		sawConversation = true
 		label := name
 		if callID != "" {
@@ -233,6 +211,18 @@ func buildTextPrompt(call *aipapi.Call) (string, string, []aipapi.Event, error) 
 		return nil
 	}
 
+	// Envelope instructions precede the conversation in both shapes: an
+	// item-authority call carries them outside Items (for example Gemini
+	// systemInstruction), so they must land before item content exactly as
+	// they precede legacy messages.
+	for _, message := range call.Instructions {
+		if message.Role != aipapi.RoleSystem && message.Role != aipapi.RoleDeveloper {
+			return "", "", nil, capabilityReject("instructions must use the system or developer role")
+		}
+		if err := addInstructionParts(message.Role, message.Parts); err != nil {
+			return "", "", nil, err
+		}
+	}
 	if call.HasItemAuthority() {
 		for _, item := range call.Items {
 			switch item.Kind {
@@ -287,14 +277,6 @@ func buildTextPrompt(call *aipapi.Call) (string, string, []aipapi.Event, error) 
 			}
 		}
 	} else {
-		for _, message := range call.Instructions {
-			if message.Role != aipapi.RoleSystem && message.Role != aipapi.RoleDeveloper {
-				return "", "", nil, capabilityReject("instructions must use the system or developer role")
-			}
-			if err := addInstructionParts(message.Role, message.Parts); err != nil {
-				return "", "", nil, err
-			}
-		}
 		for _, message := range call.Messages {
 			if message.Role == aipapi.RoleSystem || message.Role == aipapi.RoleDeveloper {
 				text, err := partText(message.Parts)
@@ -324,7 +306,7 @@ func buildTextPrompt(call *aipapi.Call) (string, string, []aipapi.Event, error) 
 						return "", "", nil, err
 					}
 					callID, name, args := bridge.ToolCallFields(part)
-					if err := addCall(callID, name, args); err != nil {
+					if err := addCall(callID, name, string(args)); err != nil {
 						return "", "", nil, err
 					}
 				case aipapi.PartToolResult:

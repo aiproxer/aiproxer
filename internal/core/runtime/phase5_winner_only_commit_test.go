@@ -148,7 +148,7 @@ func TestPhase5_WinnerOnlyCommit_AcceptedWinnerPersistsState(t *testing.T) {
 		NextIndex: 1,
 	}
 	reducer := newParallelRoundReducer(ex, req, entries, candidates, cycleAdvance)
-	opened, err := reducer.Reduce(ctx, []parallelArmOutcome{outcomeA, outcomeB})
+	opened, err := reducer.Reduce(ctx, nil, []parallelArmOutcome{outcomeA, outcomeB})
 	if err != nil {
 		t.Fatalf("unexpected reducer error: %v", err)
 	}
@@ -222,7 +222,7 @@ func TestPhase5_WinnerOnlyCommit_AllFailureNeverPersists(t *testing.T) {
 
 	cycleAdvance := &interleavedstate.CycleState{SelectorKey: "sel-1", NextIndex: 1}
 	reducer := newParallelRoundReducer(ex, req, entries, candidates, cycleAdvance)
-	opened, err := reducer.Reduce(ctx, []parallelArmOutcome{outcomeA, outcomeB})
+	opened, err := reducer.Reduce(ctx, nil, []parallelArmOutcome{outcomeA, outcomeB})
 	if err != nil {
 		t.Fatalf("unexpected reducer error: %v", err)
 	}
@@ -288,7 +288,7 @@ func TestPhase5_WinnerOnlyCommit_FatalErrorNeverPersists(t *testing.T) {
 
 	cycleAdvance := &interleavedstate.CycleState{SelectorKey: "sel-1", NextIndex: 1}
 	reducer := newParallelRoundReducer(ex, req, entries, candidates, cycleAdvance)
-	_, err = reducer.Reduce(ctx, []parallelArmOutcome{outcomeA, outcomeB})
+	_, err = reducer.Reduce(ctx, nil, []parallelArmOutcome{outcomeA, outcomeB})
 	if err == nil || !errors.Is(err, aipapi.ErrTTFTTimeout) {
 		t.Fatalf("expected fatal TTFT error, got %v", err)
 	}
@@ -359,7 +359,7 @@ func TestPhase5_WinnerOnlyCommit_ContextCanceledNeverPersists(t *testing.T) {
 
 	cycleAdvance := &interleavedstate.CycleState{SelectorKey: "sel-1", NextIndex: 1}
 	reducer := newParallelRoundReducer(ex, req, entries, candidates, cycleAdvance)
-	_, err = reducer.Reduce(ctx, []parallelArmOutcome{outcomeA})
+	_, err = reducer.Reduce(ctx, nil, []parallelArmOutcome{outcomeA})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled error, got %v", err)
 	}
@@ -459,7 +459,7 @@ func TestPhase5_WinnerOnlyCommit_CommitFailureCleansUpAndReleases(t *testing.T) 
 
 	cycleAdvance := &interleavedstate.CycleState{SelectorKey: "sel-1", NextIndex: 1}
 	reducer := newParallelRoundReducer(ex, req, entries, candidates, cycleAdvance)
-	_, err = reducer.Reduce(ctx, []parallelArmOutcome{outcomeA, outcomeB})
+	_, err = reducer.Reduce(ctx, nil, []parallelArmOutcome{outcomeA, outcomeB})
 	if err == nil {
 		t.Fatal("expected commit error, got nil")
 	}
@@ -639,7 +639,7 @@ func TestPhase5_WinnerOnlyCommit_AlreadyConsumedReadyRejectedInReduce(t *testing
 
 	cycleAdvance := &interleavedstate.CycleState{SelectorKey: "sel-1", NextIndex: 1}
 	reducer := newParallelRoundReducer(ex, req, entries, candidates, cycleAdvance)
-	_, err = reducer.Reduce(ctx, []parallelArmOutcome{outcomeA})
+	_, err = reducer.Reduce(ctx, nil, []parallelArmOutcome{outcomeA})
 	if err == nil {
 		t.Fatal("expected error on already consumed readyAttempt, got nil")
 	}

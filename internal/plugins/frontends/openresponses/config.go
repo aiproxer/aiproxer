@@ -22,7 +22,8 @@ const (
 	DefaultMaxConnectionAge      = "60m"
 	DefaultIdleTimeout           = "5m"
 	DefaultMaxQueuedTurns        = 1
-	DefaultMaxQueuedBytes        = 8 * 1024 * 1024 // 8 MiB: one full-size turn envelope
+	DefaultMaxQueuedBytes        = wsDefaultMaxMessageBytes
+	minConfiguredQueuedBytes     = 8 << 20 // minimum accepted before the request default increased
 	MaxAllowedWSConnectionAgeDur = 60 * time.Minute
 	MaxAllowedChainDepth         = 1024
 	MaxAllowedMaterializedBytes  = 256 << 20
@@ -232,8 +233,8 @@ func (c *Config) Validate() error {
 	if c.WebSocket.MaxQueuedBytes <= 0 {
 		return fmt.Errorf("invalid websocket.max_queued_bytes %d (must be > 0)", c.WebSocket.MaxQueuedBytes)
 	}
-	if c.WebSocket.MaxQueuedBytes < wsDefaultMaxMessageBytes {
-		return fmt.Errorf("invalid websocket.max_queued_bytes %d (must be >= the one-message bound %d)", c.WebSocket.MaxQueuedBytes, wsDefaultMaxMessageBytes)
+	if c.WebSocket.MaxQueuedBytes < minConfiguredQueuedBytes {
+		return fmt.Errorf("invalid websocket.max_queued_bytes %d (must be >= %d)", c.WebSocket.MaxQueuedBytes, minConfiguredQueuedBytes)
 	}
 	if c.WebSocket.MaxQueuedBytes > MaxAllowedQueuedBytes {
 		return fmt.Errorf("invalid websocket.max_queued_bytes %d (must be <= %d)", c.WebSocket.MaxQueuedBytes, MaxAllowedQueuedBytes)

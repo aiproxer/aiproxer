@@ -20,7 +20,6 @@ type mutableTestSeam struct {
 
 var mutableTestSeams = []mutableTestSeam{
 	{PackageDir: "cmd/aipstd", Var: "runPostgresMigrate"},
-	{PackageDir: "cmd/aipstd", Var: "managementListenAddress"},
 	{PackageDir: "internal/stdhttp", Var: "listenAndServe"},
 	{PackageDir: "internal/stdhttp", Var: "httpServerShutdown"},
 	{PackageDir: "internal/stdhttp", Var: "runningAsAdmin"},

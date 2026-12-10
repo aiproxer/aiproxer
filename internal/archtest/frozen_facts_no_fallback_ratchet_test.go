@@ -13,7 +13,8 @@ import (
 // TestFrozenFactsNoFallbackRatchet strengthens the post-freeze boundary:
 // after facts freeze, typed recvTurnFacts/requestFacts are authoritative.
 // No post-freeze attempt-open / routing code may resurrect business facts
-// from context. Context projection is write-only at the boundary.
+// from context. Context projection writes frozen business facts; carrier identity
+// checks do not recover those facts.
 // This ratchet forbids meteringHolderFrom, requestAuthorityFrom,
 // execctx.FromContext, and NativeModelResolverFromContext reads in the
 // post-freeze pipeline, and forbids fallback comments.
@@ -206,14 +207,8 @@ func TestFrozenFactsNoFallbackRatchet(t *testing.T) {
 		if projectCtx == nil {
 			t.Fatalf("projectContext not found")
 		}
-		body := nodeText(projectCtx.Body)
-		// projectContext must not read business facts from context; it only writes.
-		// Allow reads only for diagnostics/tracing, not for meteringHolderFrom etc.
-		forbidden := []string{"meteringHolderFrom", "requestAuthorityFrom", "FromContext", "NativeModelResolverFromContext"}
-		for _, f := range forbidden {
-			if strings.Contains(body, f) {
-				t.Fatalf("projectContext must be write-only, found forbidden read %q", f)
-			}
+		if forbidden := projectContextForbiddenReads(projectCtx); len(forbidden) > 0 {
+			t.Fatalf("projectContext must be write-only, found forbidden reads %q", forbidden)
 		}
 	})
 
@@ -232,4 +227,100 @@ func TestFrozenFactsNoFallbackRatchet(t *testing.T) {
 			t.Fatalf("buildRoutePlan must read resolver from typed facts (prep.nativeResolver)")
 		}
 	})
+}
+
+func projectContextForbiddenReads(fn *ast.FuncDecl) []string {
+	var forbidden []string
+	identityGetters := make(map[*ast.SelectorExpr]bool)
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		if stmt, ok := n.(*ast.IfStmt); ok {
+			if getter := frozenDirectiveIdentityGetter(fn, stmt); getter != nil {
+				identityGetters[getter] = true
+			}
+		}
+		if sel, ok := n.(*ast.SelectorExpr); ok && identityGetters[sel] {
+			return false
+		}
+		if ident, ok := n.(*ast.Ident); ok {
+			for _, name := range []string{"meteringHolderFrom", "requestAuthorityFrom", "FromContext", "NativeModelResolverFromContext"} {
+				if strings.Contains(ident.Name, name) {
+					forbidden = append(forbidden, ident.Name)
+					break
+				}
+			}
+		}
+		return true
+	})
+	return forbidden
+}
+
+func frozenDirectiveIdentityGetter(fn *ast.FuncDecl, stmt *ast.IfStmt) *ast.SelectorExpr {
+	if stmt.Init != nil || stmt.Else != nil || fn.Recv == nil || len(fn.Recv.List) != 1 || len(fn.Recv.List[0].Names) != 1 {
+		return nil
+	}
+	negated, ok := stmt.Cond.(*ast.UnaryExpr)
+	if !ok || negated.Op != token.NOT {
+		return nil
+	}
+	identity, ok := negated.X.(*ast.CallExpr)
+	if !ok || len(identity.Args) != 1 || identity.Ellipsis.IsValid() {
+		return nil
+	}
+	method, ok := identity.Fun.(*ast.SelectorExpr)
+	if !ok || method.Sel.Name != "BelongsTo" {
+		return nil
+	}
+	snapshot, ok := identity.Args[0].(*ast.SelectorExpr)
+	if !ok || snapshot.Sel.Name != "directiveSnapshot" || !isIdentNamed(snapshot.X, fn.Recv.List[0].Names[0].Name) {
+		return nil
+	}
+	carrier, ok := method.X.(*ast.CallExpr)
+	if !ok || len(carrier.Args) != 1 || carrier.Ellipsis.IsValid() || !isIdentNamed(carrier.Args[0], "ctx") {
+		return nil
+	}
+	getter, ok := carrier.Fun.(*ast.SelectorExpr)
+	if !ok || getter.Sel.Name != "DirectiveStateFromContext" || !isIdentNamed(getter.X, "conversationprojection") {
+		return nil
+	}
+	return getter
+}
+
+func TestFrozenFactsProjectContext_IdentityOnly(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, body string
+		allowed    bool
+	}{
+		{"write frozen state", `ctx = conversationprojection.WithDirectiveState(ctx, conversationprojection.DirectiveStateFromSnapshot(f.directiveSnapshot))`, true},
+		{"canonical identity guard", `if !conversationprojection.DirectiveStateFromContext(ctx).BelongsTo(f.directiveSnapshot) { ctx = conversationprojection.WithDirectiveState(ctx, conversationprojection.DirectiveStateFromSnapshot(f.directiveSnapshot)) }`, true},
+		{"business getter", `_ = execctx.FromContext(ctx)`, false},
+		{"metering getter", `_ = meteringHolderFrom(ctx)`, false},
+		{"authority getter", `_ = requestAuthorityFrom(ctx)`, false},
+		{"resolver function value", `_ = routing.NativeModelResolverFromContext`, false},
+		{"directive function value", `_ = conversationprojection.DirectiveStateFromContext`, false},
+		{"snapshot read", `_ = conversationprojection.DirectiveStateFromContext(ctx).Snapshot()`, false},
+		{"carrier escape", `state := conversationprojection.DirectiveStateFromContext(ctx); _ = state`, false},
+		{"identity escape", `use(conversationprojection.DirectiveStateFromContext(ctx).BelongsTo(f.directiveSnapshot))`, false},
+		{"wrong receiver", `if !conversationprojection.DirectiveStateFromContext(ctx).BelongsTo(other.directiveSnapshot) {}`, false},
+		{"wrong snapshot", `if !conversationprojection.DirectiveStateFromContext(ctx).BelongsTo(f.otherSnapshot) {}`, false},
+		{"wrong context", `if !conversationprojection.DirectiveStateFromContext(parent).BelongsTo(f.directiveSnapshot) {}`, false},
+		{"wrong package", `if !other.DirectiveStateFromContext(ctx).BelongsTo(f.directiveSnapshot) {}`, false},
+		{"extra argument", `if !conversationprojection.DirectiveStateFromContext(ctx, parent).BelongsTo(f.directiveSnapshot) {}`, false},
+		{"read inside guard", `if !conversationprojection.DirectiveStateFromContext(ctx).BelongsTo(f.directiveSnapshot) { _ = conversationprojection.DirectiveStateFromContext(ctx).Snapshot() }`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file, err := parser.ParseFile(token.NewFileSet(), "fixture.go", "package runtime; func (f recvTurnFacts) projectContext() {"+tc.body+"}", 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fn, ok := file.Decls[0].(*ast.FuncDecl)
+			if !ok {
+				t.Fatal("fixture must declare projectContext")
+			}
+			forbidden := projectContextForbiddenReads(fn)
+			if got := len(forbidden) == 0; got != tc.allowed {
+				t.Fatalf("allowed = %v, want %v; forbidden reads: %v", got, tc.allowed, forbidden)
+			}
+		})
+	}
 }

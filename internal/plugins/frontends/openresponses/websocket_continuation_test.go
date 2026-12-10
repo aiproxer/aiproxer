@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
@@ -124,6 +125,17 @@ func newWSContinuationServer(t *testing.T, exec *wsTurnExecutor, ids interface {
 }, lc openresponses.WSLocalContinuationConfig,
 ) (*httptest.Server, *openresponses.WSCounters) {
 	t.Helper()
+	return newWSContinuationServerAdmitting(t, exec, ids, lc, nil)
+}
+
+// newWSContinuationServerAdmitting adds an upgrade-request hook so admission
+// tests can install the connection's admission decision before the handshake.
+func newWSContinuationServerAdmitting(t *testing.T, exec *wsTurnExecutor, ids interface {
+	openresponses.ResponseIDSource
+	openresponses.ResponseClock
+}, lc openresponses.WSLocalContinuationConfig, admit func(*http.Request) *http.Request,
+) (*httptest.Server, *openresponses.WSCounters) {
+	t.Helper()
 	var execView openresponses.ExecutorView
 	if exec != nil {
 		execView = exec
@@ -141,7 +153,12 @@ func newWSContinuationServer(t *testing.T, exec *wsTurnExecutor, ids interface {
 		LocalContinuation:    &lc,
 	}
 	handler := openresponses.NewWebSocketHandler(hcfg)
-	srv := httptest.NewServer(handler)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if admit != nil {
+			r = admit(r)
+		}
+		handler.ServeHTTP(w, r)
+	}))
 	t.Cleanup(srv.Close)
 	return srv, handler.Counters()
 }

@@ -78,7 +78,7 @@ func itemToolCall(arguments string) aipapi.Item {
 		ToolCall: &aipapi.ToolCallItem{
 			CallID:    "call_7f3a",
 			Name:      "read_file",
-			Arguments: json.RawMessage(arguments),
+			Arguments: string(arguments),
 		},
 	}
 }
@@ -146,7 +146,7 @@ func TestRewriteCallVirtualizesItemAuthoritativeToolCall(t *testing.T) {
 		OK       bool            `json:"ok"`
 		Empty    json.RawMessage `json:"empty"`
 	}
-	if err := json.Unmarshal(rewritten.Arguments, &args); err != nil {
+	if err := json.Unmarshal([]byte(rewritten.Arguments), &args); err != nil {
 		t.Fatalf("rewritten arguments are not valid JSON: %v (%s)", err, rewritten.Arguments)
 	}
 	if args.FilePath != fixtureVPath {
@@ -179,54 +179,6 @@ func TestRewriteCallVirtualizesItemAuthoritativeToolCall(t *testing.T) {
 	}
 	if stats.BytesSaved() != stats.BytesBefore-stats.BytesAfter {
 		t.Errorf("BytesSaved = %d, want %d", stats.BytesSaved(), stats.BytesBefore-stats.BytesAfter)
-	}
-}
-
-// TestRewriteCallVirtualizesLegacyPartJSONToolCall proves the legacy tool-call
-// surface is rewritten by the same rewriter.
-func TestRewriteCallVirtualizesLegacyPartJSONToolCall(t *testing.T) {
-	t.Parallel()
-
-	call := &aipapi.Call{Messages: []aipapi.Message{
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("please read")}},
-		{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-			{Kind: aipapi.PartText, Text: "working on it"},
-			{
-				Kind: aipapi.PartJSON, ToolCallID: "call_7f3a", ToolName: "read_file",
-				Content: json.RawMessage(`{"file_path":"` + fixtureTarget + `","content":"` + fixtureRoot + `"}`),
-			},
-		}},
-		{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "call_7f3a", Text: "ok"}}},
-	}}
-	if err := call.Validate(); err != nil {
-		t.Fatalf("fixture call must be canonical: %v", err)
-	}
-
-	got, stats, err := fixtureRewriter(t).RewriteCall(call)
-	if err != nil {
-		t.Fatalf("RewriteCall: %v", err)
-	}
-	part := got.Messages[1].Parts[1]
-	if part.Kind != aipapi.PartJSON || part.ToolCallID != "call_7f3a" || part.ToolName != "read_file" {
-		t.Fatalf("legacy tool-call identity changed: %+v", part)
-	}
-	if !strings.Contains(string(part.Content), fixtureVPath) {
-		t.Errorf("legacy arguments not virtualized: %s", part.Content)
-	}
-	if !strings.Contains(string(part.Content), fixtureRoot) {
-		t.Errorf("unselected content leaf was rewritten: %s", part.Content)
-	}
-	if got.Messages[1].Parts[0].Text != "working on it" {
-		t.Errorf("unrelated part changed: %+v", got.Messages[1].Parts[0])
-	}
-	if got.Messages[2].Parts[0].Text != "ok" {
-		t.Errorf("opaque tool result changed: %+v", got.Messages[2].Parts[0])
-	}
-	if err := got.Validate(); err != nil {
-		t.Fatalf("rewritten call must stay canonical: %v", err)
-	}
-	if stats.Eligible != 1 || stats.Rewritten != 1 {
-		t.Errorf("stats eligible/rewritten = %d/%d, want 1/1", stats.Eligible, stats.Rewritten)
 	}
 }
 
@@ -287,7 +239,7 @@ func TestRewriteCallDoesNotMutateInput(t *testing.T) {
 	}
 
 	// Writing through the published call must not reach the input either.
-	got.Items[0].ToolCall.Arguments[0] = '['
+	got.Items[0].ToolCall.Arguments = "changed"
 	got.Messages[0].Parts[0].Content[0] = '['
 	if after := snapshotCall(t, call); !reflect.DeepEqual(before, after) {
 		t.Fatal("published call shares payload bytes with the input call")
@@ -344,7 +296,7 @@ func TestRewriteCallStructuredToolResultJSONPart(t *testing.T) {
 			Kind: aipapi.ItemKindToolCall, ID: "item_call", Status: aipapi.ItemStatusCompleted,
 			ToolCall: &aipapi.ToolCallItem{
 				CallID: "call_7f3a", Name: "list_dir",
-				Arguments: json.RawMessage(`{"path":"` + fixtureTarget + `"}`),
+				Arguments: string(`{"path":"` + fixtureTarget + `"}`),
 			},
 		},
 		{
@@ -422,37 +374,6 @@ func TestRewriteCallLeavesOpaqueResultUnchanged(t *testing.T) {
 		}
 	})
 
-	t.Run("legacy_part_tool_result_text", func(t *testing.T) {
-		t.Parallel()
-
-		opaque := "package aipapi // " + fixtureRoot
-		call := &aipapi.Call{Messages: []aipapi.Message{
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-				{
-					Kind: aipapi.PartJSON, ToolCallID: "call_7f3a", ToolName: "read_file",
-					Content: json.RawMessage(`{"file_path":"` + fixtureTarget + `"}`),
-				},
-			}},
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{
-				{Kind: aipapi.PartToolResult, ToolCallID: "call_7f3a", ToolName: "read_file", Text: opaque},
-			}},
-		}}
-		if err := call.Validate(); err != nil {
-			t.Fatalf("fixture call must be canonical: %v", err)
-		}
-
-		got, stats, err := fixtureRewriter(t).RewriteCall(call)
-		if err != nil {
-			t.Fatalf("RewriteCall: %v", err)
-		}
-		if text := got.Messages[1].Parts[0].Text; text != opaque {
-			t.Errorf("opaque PartToolResult text was rewritten: %q", text)
-		}
-		if count, recorded := skipCount(stats, rewrite.SkipReasonOpaqueResultUnchanged); !recorded || count != 1 {
-			t.Errorf("opaque skip count = %d (recorded %v), want 1", count, recorded)
-		}
-	})
-
 	t.Run("item_authoritative_text_result_part", func(t *testing.T) {
 		t.Parallel()
 
@@ -494,16 +415,15 @@ func TestRewriteCallRecordsDeclaredOpaqueModeSeparately(t *testing.T) {
 
 	opaque := "matched " + fixtureRoot
 	build := func() *aipapi.Call {
-		return &aipapi.Call{Messages: []aipapi.Message{
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-				{
-					Kind: aipapi.PartJSON, ToolCallID: "call_7f3a", ToolName: "list_paths",
-					Content: json.RawMessage(`{"root":"` + fixtureTarget + `"}`),
-				},
-			}},
-			{Role: aipapi.RoleTool, Parts: []aipapi.Part{
-				{Kind: aipapi.PartToolResult, ToolCallID: "call_7f3a", ToolName: "list_paths", Text: opaque},
-			}},
+		return &aipapi.Call{Items: []aipapi.Item{
+			{
+				Kind: aipapi.ItemKindToolCall, ID: "item_call", Status: aipapi.ItemStatusCompleted,
+				ToolCall: &aipapi.ToolCallItem{CallID: "call_7f3a", Name: "list_paths", Arguments: `{"root":"` + fixtureTarget + `"}`},
+			},
+			{
+				Kind: aipapi.ItemKindToolResult, ID: "item_result", Status: aipapi.ItemStatusCompleted,
+				ToolResult: &aipapi.ToolResultItem{CallID: "call_7f3a", Name: "list_paths", Output: opaque},
+			},
 		}}
 	}
 
@@ -515,7 +435,7 @@ func TestRewriteCallRecordsDeclaredOpaqueModeSeparately(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RewriteCall: %v", err)
 	}
-	if text := got.Messages[1].Parts[0].Text; text != opaque {
+	if text := got.Items[1].ToolResult.Output; text != opaque {
 		t.Errorf("opaque result was rewritten: %q", text)
 	}
 	if count, recorded := skipCount(stats, rewrite.SkipReasonOpaqueResultBounded); !recorded || count != 1 {
@@ -538,54 +458,6 @@ func TestRewriteCallRecordsDeclaredOpaqueModeSeparately(t *testing.T) {
 	}
 }
 
-// TestRewriteCallLegacyPartToolResultStructuredContent proves the legacy result
-// surface is structured only where the canonical model carries structured JSON, and
-// that its text payload stays opaque.
-func TestRewriteCallLegacyPartToolResultStructuredContent(t *testing.T) {
-	t.Parallel()
-
-	rewriter := operatorRewriter(t, []pathvirtualization.ToolProfile{{
-		Names:              []string{"glob_files"},
-		ResultJSONPointers: []string{"/matches"},
-	}}, nil)
-	call := &aipapi.Call{Messages: []aipapi.Message{
-		{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-			{Kind: aipapi.PartJSON, ToolCallID: "call_7f3a", ToolName: "glob_files", Content: json.RawMessage(`{"pattern":"**/*.go"}`)},
-		}},
-		{Role: aipapi.RoleTool, Parts: []aipapi.Part{
-			{
-				Kind: aipapi.PartToolResult, ToolCallID: "call_7f3a", ToolName: "glob_files",
-				Text:    "matched " + fixtureRoot,
-				Content: json.RawMessage(`{"matches":["` + fixtureTarget + `"],"pattern":"**/*.go"}`),
-			},
-		}},
-	}}
-	if err := call.Validate(); err != nil {
-		t.Fatalf("fixture call must be canonical: %v", err)
-	}
-
-	got, stats, err := rewriter.RewriteCall(call)
-	if err != nil {
-		t.Fatalf("RewriteCall: %v", err)
-	}
-	result := got.Messages[1].Parts[0]
-	if !strings.Contains(string(result.Content), fixtureVPath) {
-		t.Errorf("legacy structured result not virtualized: %s", result.Content)
-	}
-	if !strings.Contains(string(result.Content), `"pattern":"**/*.go"`) {
-		t.Errorf("unselected result member changed: %s", result.Content)
-	}
-	if result.Text != "matched "+fixtureRoot {
-		t.Errorf("opaque result text was rewritten: %q", result.Text)
-	}
-	if stats.Rewritten != 1 {
-		t.Errorf("stats rewritten = %d, want 1", stats.Rewritten)
-	}
-	if err := got.Validate(); err != nil {
-		t.Fatalf("rewritten call must stay canonical: %v", err)
-	}
-}
-
 // TestRewriteCallHonorsAnExplicitPayloadSelector proves requirement 2.4 is a
 // profile-authority decision, not a hardcoded denylist: a payload concept is left
 // alone by default and rewritten only when an exact profile explicitly names it as
@@ -599,7 +471,7 @@ func TestRewriteCallHonorsAnExplicitPayloadSelector(t *testing.T) {
 	call := func() *aipapi.Call {
 		return &aipapi.Call{Items: []aipapi.Item{{
 			Kind:     aipapi.ItemKindToolCall,
-			ToolCall: &aipapi.ToolCallItem{CallID: "call_7f3a", Name: "apply_tool", Arguments: json.RawMessage(arguments)},
+			ToolCall: &aipapi.ToolCallItem{CallID: "call_7f3a", Name: "apply_tool", Arguments: string(arguments)},
 		}}}
 	}
 
@@ -715,7 +587,7 @@ func TestRewriteCallOnlySegmentBoundaryPrefixIsReplaced(t *testing.T) {
 			arguments, _ := json.Marshal(map[string]string{"file_path": tc.value})
 			call := &aipapi.Call{Items: []aipapi.Item{{
 				Kind:     aipapi.ItemKindToolCall,
-				ToolCall: &aipapi.ToolCallItem{CallID: "call_7f3a", Name: "any_tool", Arguments: arguments},
+				ToolCall: &aipapi.ToolCallItem{CallID: "call_7f3a", Name: "any_tool", Arguments: string(arguments)},
 			}}}
 
 			got, stats, err := rewrite.New(mapping, resolver).RewriteCall(call)
@@ -725,7 +597,7 @@ func TestRewriteCallOnlySegmentBoundaryPrefixIsReplaced(t *testing.T) {
 			var args struct {
 				FilePath string `json:"file_path"`
 			}
-			if err := json.Unmarshal(got.Items[0].ToolCall.Arguments, &args); err != nil {
+			if err := json.Unmarshal([]byte(got.Items[0].ToolCall.Arguments), &args); err != nil {
 				t.Fatalf("rewritten arguments invalid: %v", err)
 			}
 			if args.FilePath != tc.alias {
@@ -812,7 +684,7 @@ func TestRewriteCallRefusesAmbiguousAndUnresolvedSelectors(t *testing.T) {
 			}}, nil)
 			call := &aipapi.Call{Items: []aipapi.Item{{
 				Kind:     aipapi.ItemKindToolCall,
-				ToolCall: &aipapi.ToolCallItem{CallID: "call_7f3a", Name: "any_tool", Arguments: json.RawMessage(tc.arguments)},
+				ToolCall: &aipapi.ToolCallItem{CallID: "call_7f3a", Name: "any_tool", Arguments: string(tc.arguments)},
 			}}}
 
 			got, stats, err := rewriter.RewriteCall(call)
@@ -868,7 +740,7 @@ func TestRewriteCallSkipsUnusablePayloads(t *testing.T) {
 			}}, nil)
 			call := &aipapi.Call{Items: []aipapi.Item{{
 				Kind:     aipapi.ItemKindToolCall,
-				ToolCall: &aipapi.ToolCallItem{CallID: "call_7f3a", Name: "any_tool", Arguments: json.RawMessage(tc.arguments)},
+				ToolCall: &aipapi.ToolCallItem{CallID: "call_7f3a", Name: "any_tool", Arguments: string(tc.arguments)},
 			}}}
 
 			got, stats, err := rewriter.RewriteCall(call)
@@ -898,7 +770,7 @@ func TestRewriteCallRequiresExactToolName(t *testing.T) {
 
 			call := &aipapi.Call{Items: []aipapi.Item{{
 				Kind:     aipapi.ItemKindToolCall,
-				ToolCall: &aipapi.ToolCallItem{CallID: "call_7f3a", Name: name, Arguments: json.RawMessage(`{"file_path":"` + fixtureTarget + `"}`)},
+				ToolCall: &aipapi.ToolCallItem{CallID: "call_7f3a", Name: name, Arguments: string(`{"file_path":"` + fixtureTarget + `"}`)},
 			}}}
 			got, stats, err := fixtureRewriter(t).RewriteCall(call)
 			if err != nil {
@@ -933,7 +805,7 @@ func TestRewriteCallUsesDeclaredSchemaForInference(t *testing.T) {
 	call := &aipapi.Call{
 		Items: []aipapi.Item{{
 			Kind:     aipapi.ItemKindToolCall,
-			ToolCall: &aipapi.ToolCallItem{CallID: "call_7f3a", Name: "vendor_tool", Arguments: json.RawMessage(`{"file_path":"` + fixtureTarget + `"}`)},
+			ToolCall: &aipapi.ToolCallItem{CallID: "call_7f3a", Name: "vendor_tool", Arguments: string(`{"file_path":"` + fixtureTarget + `"}`)},
 		}},
 		Tools: []aipapi.ToolDef{{
 			Name:       "vendor_tool",
@@ -962,7 +834,7 @@ func TestRewriteCallUsesDeclaredSchemaForInference(t *testing.T) {
 	// the same tool name without a declaration selects nothing at all.
 	undeclared := &aipapi.Call{Items: []aipapi.Item{{
 		Kind:     aipapi.ItemKindToolCall,
-		ToolCall: &aipapi.ToolCallItem{CallID: "call_7f3a", Name: "vendor_tool", Arguments: json.RawMessage(`{"file_path":"` + fixtureTarget + `"}`)},
+		ToolCall: &aipapi.ToolCallItem{CallID: "call_7f3a", Name: "vendor_tool", Arguments: string(`{"file_path":"` + fixtureTarget + `"}`)},
 	}}}
 	got, stats, err = rewriter.RewriteCall(undeclared)
 	if err != nil {
@@ -1070,7 +942,7 @@ func TestRewriteCallInactiveMappingChangesNothing(t *testing.T) {
 	arguments := json.RawMessage(`{"file_path":"` + shortRoot + `/pkg/aipapi/call.go"}`)
 	call := &aipapi.Call{Items: []aipapi.Item{{
 		Kind:     aipapi.ItemKindToolCall,
-		ToolCall: &aipapi.ToolCallItem{CallID: "call_7f3a", Name: "read_file", Arguments: arguments},
+		ToolCall: &aipapi.ToolCallItem{CallID: "call_7f3a", Name: "read_file", Arguments: string(arguments)},
 	}}}
 
 	got, stats, err := rewrite.New(mapping, resolver).RewriteCall(call)
@@ -1127,7 +999,7 @@ func TestRewriteCallPreservesPresenceAndNumbers(t *testing.T) {
 	}}, nil)
 	call := &aipapi.Call{Items: []aipapi.Item{{
 		Kind:     aipapi.ItemKindToolCall,
-		ToolCall: &aipapi.ToolCallItem{CallID: "call_7f3a", Name: "any_tool", Arguments: json.RawMessage(arguments)},
+		ToolCall: &aipapi.ToolCallItem{CallID: "call_7f3a", Name: "any_tool", Arguments: string(arguments)},
 	}}}
 
 	got, _, err := rewriter.RewriteCall(call)
@@ -1135,7 +1007,7 @@ func TestRewriteCallPreservesPresenceAndNumbers(t *testing.T) {
 		t.Fatalf("RewriteCall: %v", err)
 	}
 	rewritten := string(got.Items[0].ToolCall.Arguments)
-	if !json.Valid(got.Items[0].ToolCall.Arguments) {
+	if !json.Valid([]byte(got.Items[0].ToolCall.Arguments)) {
 		t.Fatalf("rewritten payload is not valid JSON: %s", rewritten)
 	}
 	want := `{ "file_path" : "` + fixtureVPath + `" , "big" : 12345678901234567890 , "exp" : 1e400 , "esc" : "line\nbreak\ttab" , "html" : "<a href=\"x\">&amp;</a>" , "order_first" : 1 }`
@@ -1162,7 +1034,7 @@ func TestRewriteCallKeepsEmptyAndNullDistinct(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RewriteCall: %v", err)
 	}
-	if got.Items[0].ToolCall.Arguments != nil {
+	if got.Items[0].ToolCall.Arguments != "" {
 		t.Errorf("absent arguments became %s, want absent", got.Items[0].ToolCall.Arguments)
 	}
 	if encoded, err := json.Marshal(got.Items[0].ToolCall); err != nil {
@@ -1269,7 +1141,7 @@ func TestStatsAreContentFree(t *testing.T) {
 	}}, nil)
 	call := &aipapi.Call{
 		Items: []aipapi.Item{
-			{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{CallID: "call_marker", Name: "leaky_tool", Arguments: json.RawMessage(`{"file_path":"` + marker + `","other":7}`)}},
+			{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{CallID: "call_marker", Name: "leaky_tool", Arguments: string(`{"file_path":"` + marker + `","other":7}`)}},
 			{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{CallID: "call_marker", Name: "leaky_tool", Output: marker}},
 		},
 	}
@@ -1301,7 +1173,7 @@ func TestStatsSkipOrderIsDeterministic(t *testing.T) {
 		return &aipapi.Call{
 			Items: []aipapi.Item{{
 				Kind:     aipapi.ItemKindToolCall,
-				ToolCall: &aipapi.ToolCallItem{CallID: "call_7f3a", Name: "any_tool", Arguments: json.RawMessage(`{"file_path":"` + fixtureTarget + `"}`)},
+				ToolCall: &aipapi.ToolCallItem{CallID: "call_7f3a", Name: "any_tool", Arguments: string(`{"file_path":"` + fixtureTarget + `"}`)},
 			}},
 			Messages: []aipapi.Message{
 				{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
@@ -1333,148 +1205,45 @@ func TestStatsSkipOrderIsDeterministic(t *testing.T) {
 	}
 }
 
-// TestRewriteCallVirtualizesStringWrappedItemArguments proves the wire's
-// JSON-string argument spelling is normalized before selector resolution.
-//
-// Canonical item arguments arrive in two spellings: a raw argument document,
-// and a JSON string wrapping one (the pinned wire form, which is always a
-// string). Passing the wrapped spelling straight to the selector engine
-// decodes a string rather than an object, so every configured selector is
-// skipped and the real path reaches the backend. The rewritten document is
-// re-wrapped into the string spelling, so the publication representation is
-// preserved; an untouched document keeps its original bytes either way.
-func TestRewriteCallVirtualizesStringWrappedItemArguments(t *testing.T) {
+func TestRewriteCall_StringDocumentIsNotAnObjectCarrier(t *testing.T) {
 	t.Parallel()
-
 	inner := `{"file_path":"` + fixtureTarget + `","content":"literal ` + fixtureRoot + ` text"}`
 	wrapped, err := json.Marshal(inner)
 	if err != nil {
-		t.Fatalf("wrap fixture arguments: %v", err)
+		t.Fatal(err)
 	}
-	call := &aipapi.Call{
-		Items: []aipapi.Item{
-			{
-				Kind: aipapi.ItemKindToolCall, ID: "item_call", Status: aipapi.ItemStatusCompleted,
-				ToolCall: &aipapi.ToolCallItem{
-					CallID:    "call_7f3a",
-					Name:      "read_file",
-					Arguments: json.RawMessage(wrapped),
-				},
-			},
-		},
+	for _, text := range []string{string(wrapped), "opaque {", "", " \t\r\n"} {
+		call := &aipapi.Call{Items: []aipapi.Item{toolCallItem("read_file", text)}}
+		before := *call.Items[0].ToolCall
+		got, stats, err := fixtureRewriter(t).RewriteCall(call)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if *got.Items[0].ToolCall != before || *call.Items[0].ToolCall != before || stats.Rewritten != 0 {
+			t.Fatalf("non-object argument text was interpreted as an object: %+v", stats)
+		}
+		if err := got.Validate(); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := call.Validate(); err != nil {
-		t.Fatalf("fixture call must be canonical: %v", err)
-	}
-
-	got, _, err := fixtureRewriter(t).RewriteCall(call)
+	// The same selected path in an actual document is still rewritten.
+	call := &aipapi.Call{Items: []aipapi.Item{toolCallItem("read_file", inner)}}
+	before := *call.Items[0].ToolCall
+	got, stats, err := fixtureRewriter(t).RewriteCall(call)
 	if err != nil {
-		t.Fatalf("RewriteCall: %v", err)
+		t.Fatal(err)
 	}
-	rewritten := got.Items[0].ToolCall
-	if rewritten == nil {
-		t.Fatal("tool call data lost")
+	if got.Items[0].ToolCall.Arguments != strings.Replace(inner, fixtureTarget, fixtureVPath, 1) || stats.Rewritten != 1 {
+		t.Fatal("actual object document was not rewritten")
 	}
-	// The publication stays in the wire's string spelling.
-	var outer string
-	if err := json.Unmarshal(rewritten.Arguments, &outer); err != nil {
-		t.Fatalf("rewritten arguments must stay a JSON string, got %s: %v", rewritten.Arguments, err)
-	}
-	var args struct {
-		FilePath string `json:"file_path"`
-		Content  string `json:"content"`
-	}
-	if err := json.Unmarshal([]byte(outer), &args); err != nil {
-		t.Fatalf("rewrapped arguments are not valid JSON: %v (%s)", err, outer)
-	}
-	if args.FilePath != fixtureVPath {
-		t.Errorf("file_path = %q, want %q", args.FilePath, fixtureVPath)
-	}
-	if args.Content != "literal "+fixtureRoot+" text" {
-		t.Errorf("unselected content leaf was rewritten: %q", args.Content)
-	}
-	if err := got.Validate(); err != nil {
-		t.Fatalf("rewritten call must stay canonical: %v", err)
+	if *call.Items[0].ToolCall != before || got.Items[0].ToolCall == call.Items[0].ToolCall {
+		t.Fatal("rewrite mutated or aliased its source tool item")
 	}
 }
 
 // TestRewriteCallVirtualizesFunctionCallEnvelopeParts proves supported
 // legacy tool-call envelopes are rewritten, not skipped as content.
 //
-// The Responses frontend decodes a wire function call into a PartJSON
-// envelope carrying the tool identity and argument bytes inside the content,
-// with the part's own tool name and call ID unset. Treating that part as
-// ordinary content skips an exact profile's selectors even though the
-// envelope names a selected tool. The envelope keeps its shape - the part
-// still carries no tool name of its own - and its arguments keep the wire's
-// string spelling; only the selected argument bytes change.
-func TestRewriteCallVirtualizesFunctionCallEnvelopeParts(t *testing.T) {
-	t.Parallel()
-
-	innerArgs := `{"file_path":"` + fixtureTarget + `"}`
-	envelope, err := json.Marshal(map[string]any{
-		"type":      "function_call",
-		"id":        "item_1",
-		"call_id":   "call_7f3a",
-		"name":      "read_file",
-		"arguments": innerArgs,
-	})
-	if err != nil {
-		t.Fatalf("marshal envelope: %v", err)
-	}
-	call := &aipapi.Call{Messages: []aipapi.Message{
-		{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-			{Kind: aipapi.PartJSON, Content: envelope},
-			{Kind: aipapi.PartJSON, Content: json.RawMessage(`{"note":"` + fixtureTarget + `"}`)},
-		}},
-	}}
-	if err := call.Validate(); err != nil {
-		t.Fatalf("fixture call must be canonical: %v", err)
-	}
-
-	got, _, err := fixtureRewriter(t).RewriteCall(call)
-	if err != nil {
-		t.Fatalf("RewriteCall: %v", err)
-	}
-	parts := got.Messages[0].Parts
-	if len(parts) != 2 {
-		t.Fatalf("parts = %d, want 2", len(parts))
-	}
-	if parts[0].ToolName != "" || parts[0].ToolCallID != "" {
-		t.Fatalf("envelope part gained a tool identity it never carried: %+v", parts[0])
-	}
-	var env struct {
-		Type      string `json:"type"`
-		ID        string `json:"id"`
-		CallID    string `json:"call_id"`
-		Name      string `json:"name"`
-		Arguments string `json:"arguments"`
-	}
-	if err := json.Unmarshal(parts[0].Content, &env); err != nil {
-		t.Fatalf("rewritten envelope is not valid JSON: %v (%s)", err, parts[0].Content)
-	}
-	if env.Type != "function_call" || env.ID != "item_1" || env.CallID != "call_7f3a" || env.Name != "read_file" {
-		t.Fatalf("envelope identity changed: %+v", env)
-	}
-	var args struct {
-		FilePath string `json:"file_path"`
-	}
-	if err := json.Unmarshal([]byte(env.Arguments), &args); err != nil {
-		t.Fatalf("rewritten envelope arguments are not valid JSON: %v (%s)", err, env.Arguments)
-	}
-	if args.FilePath != fixtureVPath {
-		t.Errorf("envelope file_path = %q, want %q", args.FilePath, fixtureVPath)
-	}
-	// The ordinary-content sibling is untouched: the envelope rule must not
-	// widen into content inspection.
-	if string(parts[1].Content) != `{"note":"`+fixtureTarget+`"}` {
-		t.Errorf("ordinary content part changed: %s", parts[1].Content)
-	}
-	if err := got.Validate(); err != nil {
-		t.Fatalf("rewritten call must stay canonical: %v", err)
-	}
-}
-
 // TestRewriteCallResolvesUnnamedResultsThroughHistoricalCallIDs proves a
 // result that names no tool still rewrites through the profile of the call it
 // answers.
@@ -1497,7 +1266,7 @@ func TestRewriteCallResolvesUnnamedResultsThroughHistoricalCallIDs(t *testing.T)
 			Kind: aipapi.ItemKindToolCall, ID: "item_call", Status: aipapi.ItemStatusCompleted,
 			ToolCall: &aipapi.ToolCallItem{
 				CallID: "call_7f3a", Name: "list_dir",
-				Arguments: json.RawMessage(`{"path":"` + fixtureTarget + `"}`),
+				Arguments: string(`{"path":"` + fixtureTarget + `"}`),
 			},
 		},
 		{
@@ -1556,14 +1325,14 @@ func TestRewriteCallLeavesAmbiguousCallIDResultsAlone(t *testing.T) {
 			Kind: aipapi.ItemKindToolCall, ID: "item_call", Status: aipapi.ItemStatusCompleted,
 			ToolCall: &aipapi.ToolCallItem{
 				CallID: "call_7f3a", Name: "list_dir",
-				Arguments: json.RawMessage(`{"path":"` + fixtureTarget + `"}`),
+				Arguments: string(`{"path":"` + fixtureTarget + `"}`),
 			},
 		},
 		{
 			Kind: aipapi.ItemKindToolCall, ID: "item_other", Status: aipapi.ItemStatusCompleted,
 			ToolCall: &aipapi.ToolCallItem{
 				CallID: "call_7f3a", Name: "other_tool",
-				Arguments: json.RawMessage(`{"path":"` + fixtureTarget + `"}`),
+				Arguments: string(`{"path":"` + fixtureTarget + `"}`),
 			},
 		},
 		{
@@ -1584,4 +1353,8 @@ func TestRewriteCallLeavesAmbiguousCallIDResultsAlone(t *testing.T) {
 	if got.Items[2].ToolResult.Parts[0].Text != `{"entries":["`+fixtureTarget+`"]}` {
 		t.Errorf("ambiguous result changed: %q", got.Items[2].ToolResult.Parts[0].Text)
 	}
+}
+
+func toolCallFixture(callID, name string, arguments []byte) *aipapi.ToolCallItem {
+	return &aipapi.ToolCallItem{CallID: callID, Name: name, Arguments: string(arguments)}
 }

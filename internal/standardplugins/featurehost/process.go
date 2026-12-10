@@ -8,12 +8,15 @@ import (
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/b2bua"
+	coregeoip "github.com/aiproxer/aiproxer/internal/core/geoip"
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 	corestate "github.com/aiproxer/aiproxer/internal/core/state"
 	compactiondetect "github.com/aiproxer/aiproxer/internal/infra/compactiondetect"
 	"github.com/aiproxer/aiproxer/internal/infra/conversationview"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/compactioncontinuity/state"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/interleavedthinking"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/keepwarm"
+	"github.com/aiproxer/aiproxer/internal/plugins/features/policyautomation"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/proxymemory"
 	"github.com/aiproxer/aiproxer/internal/standardplugins/featurehost/compaction"
 	hostclassification "github.com/aiproxer/aiproxer/internal/standardplugins/featurehost/sessionclassification"
@@ -21,6 +24,34 @@ import (
 	aipstate "github.com/aiproxer/aiproxer/pkg/aipsdk/state"
 	"github.com/uptrace/bun"
 )
+
+// conversationViewDeleter is the optional A-leg delete seam of the
+// conversation-view store. A store without it keeps the process-level cleanup
+// only.
+type conversationViewDeleter interface {
+	DeleteALeg(context.Context, string) error
+}
+
+// alegRetirementCleanup deletes the retired view and evicts the replay cache
+// before reporting any failure to the logger.
+func (r *Runtime) alegRetirementCleanup(deleter conversationViewDeleter) func(string) {
+	return func(aLegID string) {
+		err := deleteRetiredALegView(deleter, aLegID)
+		r.RetireALeg(aLegID)
+		if err != nil {
+			r.logRetirementFailure(err)
+		}
+	}
+}
+
+func deleteRetiredALegView(deleter conversationViewDeleter, aLegID string) error {
+	if deleter == nil {
+		return nil
+	}
+	return safety.Call(safety.BoundaryWorker, "featurehost_aleg_retirement_delete", func() error {
+		return deleter.DeleteALeg(context.Background(), aLegID)
+	})
+}
 
 // constructionStep represents a staged feature construction action during NewProcess.
 // It is unexported: only package-local _test.go seams may stage construction;
@@ -67,7 +98,7 @@ func NewProcess(ctx context.Context, in ProcessInput) (*Runtime, error) {
 	rollback := func(err error) (*Runtime, error) {
 		var unwindErr error
 		for _, closer := range slices.Backward(r.closers) {
-			if cErr := closer(); cErr != nil {
+			if cErr := safety.Call(safety.BoundaryWorker, "featurehost_rollback_closer", closer); cErr != nil {
 				unwindErr = errors.Join(unwindErr, fmt.Errorf("featurehost: rollback closer: %w", cErr))
 			}
 		}
@@ -89,6 +120,10 @@ func NewProcess(ctx context.Context, in ProcessInput) (*Runtime, error) {
 		r.boundReasoning = bound.reasoning
 		r.boundSecretGuard = bound.secretGuard
 		r.hostRegistrations = slices.Clone(hostRegs)
+	}
+
+	if err := r.buildPolicyAutomation(in); err != nil {
+		return rollback(err)
 	}
 
 	for _, step := range in.buildSteps {
@@ -152,15 +187,8 @@ func NewProcess(ctx context.Context, in ProcessInput) (*Runtime, error) {
 				// published generation registers the prompt-cache cleanup under
 				// another one. Neither registration displaces the other, so
 				// publishing a generation never kills the process cleanup.
-				deleter, _ := r.conversationStore.(interface {
-					DeleteALeg(context.Context, string) error
-				})
-				cleanup := func(aLegID string) {
-					if deleter != nil {
-						_ = deleter.DeleteALeg(context.Background(), aLegID)
-					}
-					r.RetireALeg(aLegID)
-				}
+				deleter, _ := r.conversationStore.(conversationViewDeleter)
+				cleanup := r.alegRetirementCleanup(deleter)
 				if keyed, ok := s.(b2bua.ALegRetirementObservers); ok {
 					keyed.SetKeyedALegRetirementObserver(b2bua.RetirementObserverProcess, cleanup)
 				} else {
@@ -218,6 +246,33 @@ func NewProcess(ctx context.Context, in ProcessInput) (*Runtime, error) {
 	}
 
 	return r, nil
+}
+
+func (r *Runtime) buildPolicyAutomation(in ProcessInput) error {
+	if in.InstallAutomaticIPBlocks == nil && in.CriticalFailure == nil && !hasPolicyTargetOwners(in) {
+		return nil
+	}
+	if in.InstallAutomaticIPBlocks == nil || in.CriticalFailure == nil || !policyTargetOwnersComplete(in) {
+		return fmt.Errorf("featurehost: incomplete admission owner")
+	}
+	service, err := policyautomation.New(policyautomation.Inputs{
+		Now: in.Now, Logger: in.Logger, HTTPClient: in.HTTPClient, Country: in.Country,
+		ParseIPBlock: coregeoip.ParseIPBlock, CriticalFailure: in.CriticalFailure,
+		ValidateTargets: policyTargetValidator(in),
+		Publish: func(incoming policyautomation.Contributions) error {
+			rules := make([]coregeoip.IPBlock, 0, len(incoming.IPBlocks))
+			for _, rule := range incoming.IPBlocks {
+				rules = append(rules, coregeoip.IPBlock{Prefix: rule.Prefix, ExpiresAt: &rule.ExpiresAt})
+			}
+			prepared, err := coregeoip.PrepareAutomaticIPBlocks(rules)
+			return installPreparedPolicy(in, incoming, prepared, err)
+		},
+	})
+	if err == nil {
+		r.registerCloser(service.Close)
+		r.policyAutomation = service
+	}
+	return err
 }
 
 // newCompactionPair requires the caller to join prior writers before reusing a store.

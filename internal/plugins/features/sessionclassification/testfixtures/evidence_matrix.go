@@ -6,10 +6,11 @@ package testfixtures
 import (
 	"bytes"
 	_ "embed"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 const (
@@ -76,7 +77,7 @@ var evidenceMatrixJSON []byte
 // same artifact independent of their working directory.
 func Load() (Matrix, error) {
 	var matrix Matrix
-	decoder := json.NewDecoder(bytes.NewReader(evidenceMatrixJSON))
+	decoder := jsoncodec.NewDecoder(bytes.NewReader(evidenceMatrixJSON))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&matrix); err != nil {
 		return Matrix{}, fmt.Errorf("decode evidence matrix: %w", err)

@@ -16,7 +16,7 @@ func BenchmarkGuardEvaluateJSON(b *testing.B) {
 		}
 		for _, action := range []string{ActionBlock, ActionLog, ActionRedact} {
 			b.Run(tc.name+"/"+action, func(b *testing.B) {
-				original := bytes.Clone(tc.call.Messages[0].Parts[0].Content)
+				original := bytes.Clone([]byte(tc.call.Items[0].Content[0].Text))
 				guard := NewGuard(Config{Action: action, ScanMaxBytes: tc.payloadBytes})
 				services := sdk.Services{Capability: tc.generation}
 				if tc.matcher != nil {
@@ -40,7 +40,7 @@ func BenchmarkGuardEvaluateJSON(b *testing.B) {
 					if err != nil || decision.Outcome != want || decision.Validate() != nil {
 						b.Fatal("guard benchmark did not exercise the expected decision")
 					}
-					if !bytes.Equal(tc.call.Messages[0].Parts[0].Content, original) || want != sdk.OutcomeRedacted && !bytes.Equal(call.Messages[0].Parts[0].Content, original) {
+					if !bytes.Equal([]byte(tc.call.Items[0].Content[0].Text), original) || want != sdk.OutcomeRedacted && !bytes.Equal([]byte(call.Items[0].Content[0].Text), original) {
 						b.Fatal("read-only guard changed canonical JSON")
 					}
 				}
@@ -55,7 +55,7 @@ func BenchmarkGuardEvaluateJSONConcurrent(b *testing.B) {
 			continue
 		}
 		b.Run(tc.name, func(b *testing.B) {
-			original := bytes.Clone(tc.call.Messages[0].Parts[0].Content)
+			original := bytes.Clone([]byte(tc.call.Items[0].Content[0].Text))
 			guard := NewGuard(Config{Action: ActionLog, ScanMaxBytes: tc.payloadBytes})
 			services := sdk.Services{MatcherResolver: staticResolver{m: tc.matcher}, Capability: tc.generation}
 			b.ReportAllocs()
@@ -69,7 +69,7 @@ func BenchmarkGuardEvaluateJSONConcurrent(b *testing.B) {
 					if tc.hit {
 						want = sdk.OutcomeLog
 					}
-					if err != nil || decision.Outcome != want || decision.Validate() != nil || !bytes.Equal(call.Messages[0].Parts[0].Content, original) {
+					if err != nil || decision.Outcome != want || decision.Validate() != nil || !bytes.Equal([]byte(call.Items[0].Content[0].Text), original) {
 						b.Error("concurrent guard benchmark lost its decision")
 					}
 				}

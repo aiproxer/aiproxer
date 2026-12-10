@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/aiproxer/aiproxer/internal/blobread"
 	"github.com/aiproxer/aiproxer/internal/core/conversationprojection"
 	"github.com/aiproxer/aiproxer/internal/core/localstream"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/feature"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/localturn"
 )
 
@@ -29,11 +31,11 @@ func (e *Executor) localTurnHandlers() []localturn.Handler {
 }
 
 // normalizedMessageCount returns the number of complete normalized messages
-// available for claiming in call. For item authority, count ItemKindMessage;
-// for legacy, count Instructions + Messages.
+// available for claiming in call: Instructions followed by ItemKindMessage
+// entries for item authority, or legacy Messages.
 func normalizedMessageCount(call aipapi.Call) int {
 	if call.HasItemAuthority() {
-		c := 0
+		c := len(call.Instructions)
 		for _, it := range call.Items {
 			if it.Kind == aipapi.ItemKindMessage {
 				c++
@@ -46,7 +48,14 @@ func normalizedMessageCount(call aipapi.Call) int {
 
 // messageIdentityAt returns the MessageIdentity for the normalized message at idx.
 func messageIdentityAt(call aipapi.Call, idx int) (conversationprojection.MessageIdentity, error) {
+	if idx < 0 {
+		return "", fmt.Errorf("localturn: index %d out of range", idx)
+	}
+	if idx < len(call.Instructions) {
+		return conversationprojection.MessageIdentityOf(call.Instructions[idx])
+	}
 	if call.HasItemAuthority() {
+		idx -= len(call.Instructions)
 		n := 0
 		for _, it := range call.Items {
 			if it.Kind != aipapi.ItemKindMessage {
@@ -59,13 +68,7 @@ func messageIdentityAt(call aipapi.Call, idx int) (conversationprojection.Messag
 		}
 		return "", fmt.Errorf("localturn: index %d out of range", idx)
 	}
-	combined := 0
-	// Instructions first, then Messages (projectLegacy order)
-	if idx < len(call.Instructions) {
-		return conversationprojection.MessageIdentityOf(call.Instructions[idx])
-	}
-	combined = len(call.Instructions)
-	msgIdx := idx - combined
+	msgIdx := idx - len(call.Instructions)
 	if msgIdx < 0 || msgIdx >= len(call.Messages) {
 		return "", fmt.Errorf("localturn: index %d out of range", idx)
 	}
@@ -152,8 +155,11 @@ func (e *Executor) selectLocalTurn(ctx context.Context, ingress aipapi.Call, aLe
 		if localturn.IsNilHandler(h) {
 			continue
 		}
-		// Pure Match phase against preserved ingress
-		mr, merr := h.Match(ctx, ingress, meta)
+		callback, err := blobread.ForConsumer(ingress, h, false, blobread.MaterializeDiag{Log: e.Log, Stage: feature.StageIDPreRequest})
+		if err != nil {
+			return localTurnSelection{}, err
+		}
+		mr, merr := h.Match(ctx, callback, meta)
 		if merr != nil {
 			// Pre-claim errors obey fail-open/fail-closed
 			if h.FailureMode() == localturn.FailOpen {
@@ -183,6 +189,10 @@ func (e *Executor) selectLocalTurn(ctx context.Context, ingress aipapi.Call, aLe
 // Source and reply tagging precede Handle and stream release respectively.
 func (e *Executor) runLocalTurnStage(ctx context.Context, ingress aipapi.Call, snap conversationprojection.Snapshot, selection localTurnSelection, tagger ConversationViewTagger, aLegID string) (localTurnOutcome, error) {
 	h, mr, meta, srcReqs := selection.handler, selection.match, selection.meta, selection.sourceRequests
+	callback, err := blobread.ForConsumer(ingress, h, false, blobread.MaterializeDiag{Log: e.Log, Stage: feature.StageIDPreRequest})
+	if err != nil {
+		return localTurnOutcome{}, err
+	}
 	// Persist source tags BEFORE Handle; merge without second store read
 	tagRes, err := tagger.TagNeverBackend(ctx, aLegID, srcReqs)
 	if err != nil {
@@ -198,7 +208,7 @@ func (e *Executor) runLocalTurnStage(ctx context.Context, ingress aipapi.Call, s
 				herr = fmt.Errorf("executor: localturn %s panic: %v", h.ID(), r)
 			}
 		}()
-		reply, herr = h.Handle(ctx, localturn.HandleInput{Call: ingress, Meta: meta, Match: mr})
+		reply, herr = h.Handle(ctx, localturn.HandleInput{Call: callback, Meta: meta, Match: mr})
 	}()
 	if herr != nil {
 		return localTurnOutcome{}, fmt.Errorf("executor: localturn %s handle: %w", h.ID(), herr)

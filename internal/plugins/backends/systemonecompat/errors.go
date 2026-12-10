@@ -2,11 +2,11 @@ package systemonecompat
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 func classifyError(ctx context.Context, err error) error {
@@ -37,10 +37,10 @@ func classifyError(ctx context.Context, err error) error {
 func rejectionField(body []byte) string {
 	var envelope struct {
 		Detail []struct {
-			Loc []json.RawMessage `json:"loc"`
+			Loc []jsoncodec.RawMessage `json:"loc"`
 		} `json:"detail"`
 	}
-	if json.Unmarshal(body, &envelope) != nil || len(envelope.Detail) == 0 {
+	if jsoncodec.Unmarshal(body, &envelope) != nil || len(envelope.Detail) == 0 {
 		return "body"
 	}
 	parts := []string{"body"}
@@ -49,7 +49,7 @@ func rejectionField(body []byte) string {
 			break
 		}
 		var name string
-		if json.Unmarshal(raw, &name) != nil {
+		if jsoncodec.Unmarshal(raw, &name) != nil {
 			continue
 		}
 		// Only protocol field names can cross the diagnostic error boundary.

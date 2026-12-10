@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/anthropic"
-	"github.com/aiproxer/aiproxer/internal/plugins/frontends/frontendpipe"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/gemini"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/openailegacy"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/openairesponses"
@@ -36,12 +35,6 @@ func TestStreamingFailuresAreExplicit(t *testing.T) {
 		},
 		"gemini": func(w http.ResponseWriter, s aipapi.EventStream) error {
 			return gemini.WriteStreamSSE(t.Context(), w, nil, s, gemini.EncodeOptions{})
-		},
-		"wire-chat": func(w http.ResponseWriter, s aipapi.EventStream) error {
-			return openailegacy.WireWriteStreamSSE(t.Context(), w, frontendpipe.ResponseContext{}, s, false)
-		},
-		"wire-responses": func(w http.ResponseWriter, s aipapi.EventStream) error {
-			return openairesponses.WireWriteStreamSSE(t.Context(), w, frontendpipe.ResponseContext{}, s, false)
 		},
 	}
 	for name, write := range writers {

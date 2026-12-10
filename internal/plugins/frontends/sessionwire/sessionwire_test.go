@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aiproxer/aiproxer/internal/core/largebody"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/sessionwire"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -190,12 +189,12 @@ func TestWriteSessionResponseCarrier_ExactHeaderParityWithCanonical(t *testing.T
 
 		// Wire response carrier writer output
 		wireRec := httptest.NewRecorder()
-		carrier := largebody.SessionResponseCarrier{
+		carrier := aipapi.SessionRef{
 			AuthoritativeSessionID: sid,
 			ALegID:                 alegID,
-			ResumeToken:            largebody.NewSensitiveString(tok),
+			ResumeToken:            tok,
 		}
-		sessionwire.WriteSessionResponseCarrier(wireRec, carrier)
+		sessionwire.WriteResponseCarriers(wireRec, &aipapi.Call{Session: carrier})
 
 		// Assert exact header key and value parity
 		for _, hdr := range []string{
@@ -233,12 +232,12 @@ func TestWriteSessionResponseCarrier_ExactHeaderParityWithCanonical(t *testing.T
 
 		// Wire response carrier on resume (zero/empty SensitiveString)
 		wireRec := httptest.NewRecorder()
-		carrier := largebody.SessionResponseCarrier{
+		carrier := aipapi.SessionRef{
 			AuthoritativeSessionID: sid,
 			ALegID:                 alegID,
-			ResumeToken:            largebody.NewSensitiveString(""),
+			ResumeToken:            "",
 		}
-		sessionwire.WriteSessionResponseCarrier(wireRec, carrier)
+		sessionwire.WriteResponseCarriers(wireRec, &aipapi.Call{Session: carrier})
 
 		for _, hdr := range []string{
 			sessionwire.HeaderAuthoritativeSessionID,
@@ -258,34 +257,12 @@ func TestWriteSessionResponseCarrier_ExactHeaderParityWithCanonical(t *testing.T
 		}
 	})
 
-	t.Run("WriteSessionResponseCarrierHeaders directly into http.Header", func(t *testing.T) {
-		t.Parallel()
-		h := http.Header{}
-		carrier := largebody.SessionResponseCarrier{
-			AuthoritativeSessionID: "sid-direct",
-			ALegID:                 "aleg-direct",
-			ResumeToken:            largebody.NewSensitiveString("tok-direct"),
-		}
-		sessionwire.WriteSessionResponseCarrierHeaders(h, carrier)
-		if h.Get(sessionwire.HeaderAuthoritativeSessionID) != "sid-direct" {
-			t.Fatalf("session id: got %q", h.Get(sessionwire.HeaderAuthoritativeSessionID))
-		}
-		if h.Get(sessionwire.HeaderALegID) != "aleg-direct" {
-			t.Fatalf("aleg id: got %q", h.Get(sessionwire.HeaderALegID))
-		}
-		if h.Get(sessionwire.HeaderResumeToken) != "tok-direct" {
-			t.Fatalf("resume token: got %q", h.Get(sessionwire.HeaderResumeToken))
-		}
-	})
-
 	t.Run("nil safety and zero values", func(t *testing.T) {
 		t.Parallel()
 		// Must not panic
-		sessionwire.WriteSessionResponseCarrier(nil, largebody.SessionResponseCarrier{})
-		sessionwire.WriteSessionResponseCarrierHeaders(nil, largebody.SessionResponseCarrier{})
+		sessionwire.WriteResponseCarriers(nil, &aipapi.Call{Session: aipapi.SessionRef{}})
 
 		h := http.Header{}
-		sessionwire.WriteSessionResponseCarrierHeaders(h, largebody.SessionResponseCarrier{})
 		if len(h) != 0 {
 			t.Fatalf("zero carrier should not set any headers, got %+v", h)
 		}

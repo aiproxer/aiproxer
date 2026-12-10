@@ -2,24 +2,29 @@ package openaicontrols
 
 import (
 	"bytes"
-	"encoding/json"
+
+	"github.com/aiproxer/aiproxer/internal/capabilityfacts"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 const (
-	Logprobs    = "aip.openai.controls.logprobs"
-	TopLogprobs = "aip.openai.controls.top_logprobs"
+	Logprobs    = capabilityfacts.ChatLogprobs
+	TopLogprobs = capabilityfacts.ChatTopLogprobs
 )
 
-func CaptureLogprobs(body, extensions map[string]json.RawMessage, chat bool) {
-	if present(body["top_logprobs"]) {
-		extensions[TopLogprobs] = json.RawMessage("true")
+func CaptureLogprobs(body, extensions map[string]jsoncodec.RawMessage, chat bool) {
+	if raw := body["top_logprobs"]; present(raw) {
+		if !chat {
+			raw = jsoncodec.RawMessage("true")
+		}
+		extensions[TopLogprobs] = raw
 	}
-	if chat && present(body["logprobs"]) {
-		extensions[Logprobs] = json.RawMessage("true")
+	if raw := body["logprobs"]; chat && present(raw) {
+		extensions[Logprobs] = raw
 	}
 }
 
-func present(raw json.RawMessage) bool {
+func present(raw jsoncodec.RawMessage) bool {
 	raw = bytes.TrimSpace(raw)
 	return len(raw) != 0 && !bytes.Equal(raw, []byte("null"))
 }

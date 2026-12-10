@@ -22,7 +22,7 @@ func TestGuard_JSONBackingBytesRemainUnchangedAcrossDecisions(t *testing.T) {
 			}
 			t.Run(action+"/"+failure, func(t *testing.T) {
 				t.Parallel()
-				call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartJSON, Content: shared}, aipapi.TextPart("tail")}}}}
+				call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartJSON, Text: string(shared)}, {Kind: aipapi.ContentPartText, Text: "tail"}}}}}
 				before := aipapi.CloneCall(call)
 				cfg := Config{Action: action}
 				var matcher sdk.Matcher = newExactStub(adapterGitHubToken, "SECRET", sdk.SourceCategoryProxyEnv)
@@ -43,7 +43,7 @@ func TestGuard_JSONBackingBytesRemainUnchangedAcrossDecisions(t *testing.T) {
 					if !reflect.DeepEqual(call, before) {
 						t.Fatal("read-only or unsuccessful redaction changed the canonical call")
 					}
-				} else if d.Outcome != sdk.OutcomeRedacted || bytes.Contains(call.Messages[0].Parts[0].Content, []byte(adapterGitHubToken)) {
+				} else if d.Outcome != sdk.OutcomeRedacted || bytes.Contains([]byte(call.Items[0].Content[0].Text), []byte(adapterGitHubToken)) {
 					t.Fatal("successful redaction did not publish masked JSON")
 				}
 			})

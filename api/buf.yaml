@@ -23,3 +23,10 @@ lint:
 breaking:
   use:
     - FILE
+  # Approved clean-break exception: the proxy has no users and the owner
+  # waived backward compatibility, so InvocationToolCall.arguments changes
+  # from the RawJSON message to the exact-text string in place. This is a file-level exception
+  # because buf cannot ignore a single field. Remove it when the next
+  # backend-plugin ABI version lands; do not hide unrelated breaks here.
+  ignore:
+    - api/backendplugin/v1/backend.proto

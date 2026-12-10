@@ -17,13 +17,22 @@ package runtime
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/b2bua"
 	"github.com/aiproxer/aiproxer/internal/core/billingport"
+	"github.com/aiproxer/aiproxer/internal/core/execbackend"
+	"github.com/aiproxer/aiproxer/internal/core/hooks"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
+	"github.com/aiproxer/aiproxer/internal/core/securesession/adapters/memory"
+	"github.com/aiproxer/aiproxer/internal/core/securesession/app"
 	"github.com/aiproxer/aiproxer/internal/core/usageevidence"
+	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	sdkbilling "github.com/aiproxer/aiproxer/pkg/aipsdk/billing"
 )
 
@@ -174,3 +183,134 @@ func TestBF704NeverStartedCarrier_RefusesIncompleteIdentity(t *testing.T) {
 		t.Fatalf("an attempt with no frozen store wrote %d records, want none", len(records))
 	}
 }
+
+type capturingTerminalUsageSink struct {
+	mu    sync.Mutex
+	calls []usageevidence.CallUsageRecord
+	legs  []usageevidence.CallLegUsageRecord
+}
+
+func (s *capturingTerminalUsageSink) AppendCall(_ context.Context, record usageevidence.CallUsageRecord) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls = append(s.calls, record)
+	return nil
+}
+
+func (s *capturingTerminalUsageSink) AppendLeg(_ context.Context, record usageevidence.CallLegUsageRecord) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.legs = append(s.legs, record)
+	return nil
+}
+
+type testCountingMetricsSink struct {
+	newCalls     atomic.Int32
+	resumeCalls  atomic.Int32
+	deniedCalls  atomic.Int32
+	lastDenied   string
+	unavailCalls atomic.Int32
+}
+
+func (m *testCountingMetricsSink) ObserveBeginTurnNew() {
+	m.newCalls.Add(1)
+}
+
+func (m *testCountingMetricsSink) ObserveBeginTurnResume() {
+	m.resumeCalls.Add(1)
+}
+
+func (m *testCountingMetricsSink) ObserveBeginTurnDenied(code string) {
+	m.deniedCalls.Add(1)
+	m.lastDenied = code
+}
+
+func (m *testCountingMetricsSink) ObserveStorageUnavailable() {
+	m.unavailCalls.Add(1)
+}
+
+func (m *testCountingMetricsSink) ObserveActivityTouch(float64) {}
+
+func (m *testCountingMetricsSink) ObserveRecorderClientTurnFailed(bool) {}
+
+func (m *testCountingMetricsSink) ObserveRecorderStreamEventFailed(bool, bool) {}
+
+func setupTestExecutor(t *testing.T) (*Executor, *testCountingMetricsSink, b2bua.Store) {
+	t.Helper()
+	b2, err := b2bua.NewMemoryStore(b2bua.MemoryStoreOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	memSS := memory.New(memory.Options{SimulateDurable: true})
+	mgr := testSecureManager(t, memSS, b2)
+	metrics := &testCountingMetricsSink{}
+
+	ex := setSecureSessionDenialMapper(TestExecutor())
+	ex.Store = b2
+	ex.Bus = hooks.New(hooks.Config{})
+	ex.SecureSession = mgr
+	ex.SecureSessionMetrics = metrics
+	ex.Now = func() time.Time { return time.Unix(1000, 0) }
+	ex.DefaultBackend = "default"
+	ex.Backends = map[string]execbackend.Backend{
+		"default": {
+			Open: func(context.Context, aipapi.Call, routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
+				return aipapi.CloseOnlyManagedStream{Stream: aipapi.NewFixedEventStream([]aipapi.Event{
+					{Kind: aipapi.EventResponseFinished},
+				})}, nil
+			},
+		},
+	}
+
+	return ex, metrics, b2
+}
+
+func makeStreamWithEvents(events ...aipapi.Event) aipapi.ManagedEventStream {
+	return aipapi.CloseOnlyManagedStream{Stream: aipapi.NewFixedEventStream(events)}
+}
+
+type ctxBoundStream struct {
+	openCtx context.Context
+	events  []aipapi.Event
+	idx     int
+}
+
+func (s *ctxBoundStream) Recv(ctx context.Context) (aipapi.Event, error) {
+	if s.openCtx != nil && s.openCtx.Err() != nil {
+		return aipapi.Event{}, fmt.Errorf("openCtx killed: %w", s.openCtx.Err())
+	}
+	if s.idx >= len(s.events) {
+		return aipapi.Event{}, io.EOF
+	}
+	ev := s.events[s.idx]
+	s.idx++
+	return ev, nil
+}
+
+func (s *ctxBoundStream) Close() error { return nil }
+
+func (s *ctxBoundStream) Cancel(ctx context.Context, cause aipapi.CancelCause) aipapi.CancelResult {
+	return aipapi.CancelResult{}
+}
+
+type capturingTurnRecorder struct {
+	recorded []app.ClientTurnRecordInput
+	failWith error
+}
+
+func (c *capturingTurnRecorder) RecordClientTurnAfterGate(_ context.Context, in app.ClientTurnRecordInput) error {
+	if c.failWith != nil {
+		return c.failWith
+	}
+	c.recorded = append(c.recorded, in)
+	return nil
+}
+
+func (c *capturingTurnRecorder) RecordPostHookStreamEvent(_ context.Context, _ app.StreamEventRecordInput) error {
+	return nil
+}
+
+// TestDifferential_CanonicalVsWireRecorderInput verifies that for any canonical Call,
+// the wire path (Call -> ClientTurnShape -> BuildClientTurnRecordInputFromShape) produces
+// exact role, ordinal, and part kind lines matching canonical buildClientTurnRecordInput
+// without prompt text (Requirements 14.3, 14.5).

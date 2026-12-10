@@ -4,13 +4,14 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"maps"
 	"net/http"
 	"slices"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/connectors/codex/internal/responseitem"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
@@ -193,19 +194,19 @@ func cloneJSONValue(src map[string]any) (map[string]any, error) {
 	if src == nil {
 		return nil, nil
 	}
-	b, err := json.Marshal(src)
+	b, err := jsoncodec.Marshal(src)
 	if err != nil {
 		return nil, err
 	}
 	var dst map[string]any
-	if err := json.Unmarshal(b, &dst); err != nil {
+	if err := jsoncodec.Unmarshal(b, &dst); err != nil {
 		return nil, err
 	}
 	return dst, nil
 }
 
-func compactionTriggerRaw() json.RawMessage {
-	return json.RawMessage([]byte{'{', '"', 't', 'y', 'p', 'e', '"', ':', '"', 'c', 'o', 'm', 'p', 'a', 'c', 't', 'i', 'o', 'n', '"', '}'})
+func compactionTriggerRaw() jsoncodec.RawMessage {
+	return jsoncodec.RawMessage([]byte{'{', '"', 't', 'y', 'p', 'e', '"', ':', '"', 'c', 'o', 'm', 'p', 'a', 'c', 't', 'i', 'o', 'n', '"', '}'})
 }
 
 func (r CompactionRequest) marshal() ([]byte, error) {
@@ -224,7 +225,7 @@ func (r CompactionRequest) marshal() ([]byte, error) {
 		PromptCacheKey    string         `json:"prompt_cache_key,omitempty"`
 		Text              *textSpec      `json:"text,omitempty"`
 	}
-	return json.Marshal(compactPayload{
+	return jsoncodec.Marshal(compactPayload{
 		Model: r.Payload.Model, Input: r.Payload.Input, Instructions: r.Payload.Instructions,
 		Tools: r.Payload.Tools, ParallelToolCalls: r.Payload.ParallelToolCalls,
 		Reasoning: r.Payload.Reasoning, PromptCacheKey: r.Payload.PromptCacheKey, Text: r.Payload.Text,
@@ -239,7 +240,7 @@ func isCompactionTrigger(item inputItem) bool {
 	var header struct {
 		Type string `json:"type"`
 	}
-	return json.Unmarshal(opaque.raw, &header) == nil && header.Type == compactionTriggerType
+	return jsoncodec.Unmarshal(opaque.raw, &header) == nil && header.Type == compactionTriggerType
 }
 
 func newCompactionClient(client *http.Client, endpoint string) *compactionClient {
@@ -327,14 +328,14 @@ func parseCompactionJSON(raw []byte) (CompactionResult, error) {
 	if responseitem.ValidateJSONObject(raw, compactionBytesLimit) != nil {
 		return CompactionResult{}, compactionProtocolError("malformed_event")
 	}
-	var envelope map[string]json.RawMessage
-	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	var envelope map[string]jsoncodec.RawMessage
+	dec := jsoncodec.NewDecoder(strings.NewReader(string(raw)))
 	if err := dec.Decode(&envelope); err != nil || envelope == nil {
 		return CompactionResult{}, compactionProtocolError("malformed_event")
 	}
 	var responseID, responseObject string
-	if json.Unmarshal(envelope["id"], &responseID) != nil || strings.TrimSpace(responseID) == "" ||
-		json.Unmarshal(envelope["object"], &responseObject) != nil || responseObject != "response.compaction" {
+	if jsoncodec.Unmarshal(envelope["id"], &responseID) != nil || strings.TrimSpace(responseID) == "" ||
+		jsoncodec.Unmarshal(envelope["object"], &responseObject) != nil || responseObject != "response.compaction" {
 		return CompactionResult{}, compactionProtocolError("completion_invariant")
 	}
 	outputs, ok := envelope["output"]
@@ -342,8 +343,8 @@ func parseCompactionJSON(raw []byte) (CompactionResult, error) {
 	if !ok || len(trimmedOutput) == 0 || trimmedOutput[0] != '[' {
 		return CompactionResult{}, compactionProtocolError("unexpected_output")
 	}
-	var outputRaw []json.RawMessage
-	if err := json.Unmarshal(outputs, &outputRaw); err != nil || len(outputRaw) == 0 || len(outputRaw) > compactionEventLimit {
+	var outputRaw []jsoncodec.RawMessage
+	if err := jsoncodec.Unmarshal(outputs, &outputRaw); err != nil || len(outputRaw) == 0 || len(outputRaw) > compactionEventLimit {
 		return CompactionResult{}, compactionProtocolError("stream_bounds")
 	}
 	items, err := parseDedicatedCompactionOutput(outputRaw)
@@ -354,7 +355,7 @@ func parseCompactionJSON(raw []byte) (CompactionResult, error) {
 	usageRaw, ok := envelope["usage"]
 	if ok && !bytes.Equal(bytes.TrimSpace(usageRaw), []byte("null")) {
 		var decoded completedUsage
-		if json.Unmarshal(usageRaw, &decoded) != nil || !validCompletedUsage(decoded) {
+		if jsoncodec.Unmarshal(usageRaw, &decoded) != nil || !validCompletedUsage(decoded) {
 			return CompactionResult{}, compactionProtocolError("malformed_event")
 		}
 		usage = &decoded
@@ -376,7 +377,7 @@ func validCompletedUsage(usage completedUsage) bool {
 	return present
 }
 
-func parseDedicatedCompactionOutput(outputs []json.RawMessage) ([]inputItem, error) {
+func parseDedicatedCompactionOutput(outputs []jsoncodec.RawMessage) ([]inputItem, error) {
 	items := make([]inputItem, 0, len(outputs))
 	compactionCount := 0
 	for _, raw := range outputs {
@@ -386,7 +387,7 @@ func parseDedicatedCompactionOutput(outputs []json.RawMessage) ([]inputItem, err
 		var header struct {
 			Type string `json:"type"`
 		}
-		if json.Unmarshal(raw, &header) != nil {
+		if jsoncodec.Unmarshal(raw, &header) != nil {
 			return nil, compactionProtocolError("malformed_item")
 		}
 		switch header.Type {
@@ -427,19 +428,19 @@ func parseCompactionRetainedMessage(raw []byte) (inputItem, error) {
 		return nil, compactionProtocolError("malformed_item")
 	}
 	var value struct {
-		Type    string            `json:"type"`
-		ID      string            `json:"id"`
-		Status  string            `json:"status"`
-		Role    string            `json:"role"`
-		Content []json.RawMessage `json:"content"`
-		Phase   string            `json:"phase"`
+		Type    string                 `json:"type"`
+		ID      string                 `json:"id"`
+		Status  string                 `json:"status"`
+		Role    string                 `json:"role"`
+		Content []jsoncodec.RawMessage `json:"content"`
+		Phase   string                 `json:"phase"`
 	}
-	if json.Unmarshal(raw, &value) != nil || value.Type != "message" || len(value.Content) == 0 {
+	if jsoncodec.Unmarshal(raw, &value) != nil || value.Type != "message" || len(value.Content) == 0 {
 		return nil, compactionProtocolError("malformed_item")
 	}
 	idRaw, ok := fields["id"]
 	var id string
-	if !ok || json.Unmarshal(idRaw, &id) != nil || strings.TrimSpace(id) == "" || len(id) > compactionRetainedMessageMaxIDBytes {
+	if !ok || jsoncodec.Unmarshal(idRaw, &id) != nil || strings.TrimSpace(id) == "" || len(id) > compactionRetainedMessageMaxIDBytes {
 		return nil, compactionProtocolError("malformed_item")
 	}
 	if _, ok := retainedMessageRoles[value.Role]; !ok {
@@ -461,10 +462,10 @@ func parseCompactionRetainedMessage(raw []byte) (inputItem, error) {
 	if err := validateRetainedMessageContent(value.Content); err != nil {
 		return nil, err
 	}
-	return opaqueResponseItem{raw: append(json.RawMessage(nil), raw...)}, nil
+	return opaqueResponseItem{raw: append(jsoncodec.RawMessage(nil), raw...)}, nil
 }
 
-func validateRetainedMessageContent(parts []json.RawMessage) error {
+func validateRetainedMessageContent(parts []jsoncodec.RawMessage) error {
 	for _, partRaw := range parts {
 		if err := validateRetainedContentPart(partRaw); err != nil {
 			return err
@@ -477,7 +478,7 @@ func validateRetainedContentPart(raw []byte) error {
 	var header struct {
 		Type string `json:"type"`
 	}
-	if responseitem.ValidateJSONObject(raw, compactionRetainedMessageMaxBytes) != nil || json.Unmarshal(raw, &header) != nil {
+	if responseitem.ValidateJSONObject(raw, compactionRetainedMessageMaxBytes) != nil || jsoncodec.Unmarshal(raw, &header) != nil {
 		return compactionProtocolError("malformed_item")
 	}
 	var allowed map[string]struct{}
@@ -504,39 +505,39 @@ func validateRetainedContentPart(raw []byte) error {
 		return compactionProtocolError("malformed_item")
 	}
 	var typ string
-	if json.Unmarshal(fields["type"], &typ) != nil || typ != header.Type {
+	if jsoncodec.Unmarshal(fields["type"], &typ) != nil || typ != header.Type {
 		return compactionProtocolError("malformed_item")
 	}
 	switch typ {
 	case "input_image":
-		if image, ok := fields["image_url"]; !ok || (string(image) != "null" && json.Unmarshal(image, new(string)) != nil) {
+		if image, ok := fields["image_url"]; !ok || (string(image) != "null" && jsoncodec.Unmarshal(image, new(string)) != nil) {
 			return compactionProtocolError("malformed_item")
 		}
 		if detail, ok := fields["detail"]; ok {
 			var value string
-			if json.Unmarshal(detail, &value) != nil || (value != "low" && value != "high" && value != "auto") {
+			if jsoncodec.Unmarshal(detail, &value) != nil || (value != "low" && value != "high" && value != "auto") {
 				return compactionProtocolError("malformed_item")
 			}
 		}
 	case "input_file":
-		if rawURL, ok := fields["file_url"]; ok && json.Unmarshal(rawURL, new(string)) != nil {
+		if rawURL, ok := fields["file_url"]; ok && jsoncodec.Unmarshal(rawURL, new(string)) != nil {
 			return compactionProtocolError("malformed_item")
 		}
-		if rawName, ok := fields["filename"]; ok && json.Unmarshal(rawName, new(string)) != nil {
+		if rawName, ok := fields["filename"]; ok && jsoncodec.Unmarshal(rawName, new(string)) != nil {
 			return compactionProtocolError("malformed_item")
 		}
 	case "input_video":
-		if rawURL, ok := fields["video_url"]; !ok || json.Unmarshal(rawURL, new(string)) != nil {
+		if rawURL, ok := fields["video_url"]; !ok || jsoncodec.Unmarshal(rawURL, new(string)) != nil {
 			return compactionProtocolError("malformed_item")
 		}
 	case "refusal":
 		refusal, ok := fields["refusal"]
-		if !ok || json.Unmarshal(refusal, new(string)) != nil {
+		if !ok || jsoncodec.Unmarshal(refusal, new(string)) != nil {
 			return compactionProtocolError("malformed_item")
 		}
 	default:
 		text, ok := fields["text"]
-		if !ok || json.Unmarshal(text, new(string)) != nil {
+		if !ok || jsoncodec.Unmarshal(text, new(string)) != nil {
 			return compactionProtocolError("malformed_item")
 		}
 	}
@@ -561,7 +562,7 @@ func collectCompactionSSE(ctx context.Context, body io.Reader) (CompactionResult
 		completed       bool
 		compactionCount int
 		result          CompactionResult
-		compactionRaw   json.RawMessage
+		compactionRaw   jsoncodec.RawMessage
 	)
 	for scanner.Scan() {
 		if err := ctx.Err(); err != nil {
@@ -582,7 +583,7 @@ func collectCompactionSSE(ctx context.Context, body io.Reader) (CompactionResult
 		var base struct {
 			Type string `json:"type"`
 		}
-		if json.Unmarshal([]byte(data), &base) != nil {
+		if jsoncodec.Unmarshal([]byte(data), &base) != nil {
 			return CompactionResult{}, compactionProtocolError("malformed_event")
 		}
 		switch base.Type {
@@ -596,7 +597,7 @@ func collectCompactionSSE(ctx context.Context, body io.Reader) (CompactionResult
 					ID string `json:"id"`
 				} `json:"response"`
 			}
-			if json.Unmarshal([]byte(data), &ev) != nil || strings.TrimSpace(ev.Response.ID) == "" {
+			if jsoncodec.Unmarshal([]byte(data), &ev) != nil || strings.TrimSpace(ev.Response.ID) == "" {
 				return CompactionResult{}, compactionProtocolError("malformed_created")
 			}
 			result.ResponseID = ev.Response.ID
@@ -605,16 +606,16 @@ func collectCompactionSSE(ctx context.Context, body io.Reader) (CompactionResult
 				return CompactionResult{}, compactionProtocolError("event_order")
 			}
 			var ev struct {
-				Item json.RawMessage `json:"item"`
+				Item jsoncodec.RawMessage `json:"item"`
 			}
-			if json.Unmarshal([]byte(data), &ev) != nil || !json.Valid(ev.Item) {
+			if jsoncodec.Unmarshal([]byte(data), &ev) != nil || !jsoncodec.Valid(ev.Item) {
 				return CompactionResult{}, compactionProtocolError("malformed_item")
 			}
 			var item struct {
 				Type   string `json:"type"`
 				Status string `json:"status"`
 			}
-			if json.Unmarshal(ev.Item, &item) != nil || item.Type != compactionTriggerType {
+			if jsoncodec.Unmarshal(ev.Item, &item) != nil || item.Type != compactionTriggerType {
 				return CompactionResult{}, compactionProtocolError("unexpected_output")
 			}
 			compactionCount++
@@ -635,13 +636,13 @@ func collectCompactionSSE(ctx context.Context, body io.Reader) (CompactionResult
 			}
 			var ev struct {
 				Response struct {
-					ID     string            `json:"id"`
-					Status string            `json:"status"`
-					Usage  *completedUsage   `json:"usage"`
-					Output []json.RawMessage `json:"output"`
+					ID     string                 `json:"id"`
+					Status string                 `json:"status"`
+					Usage  *completedUsage        `json:"usage"`
+					Output []jsoncodec.RawMessage `json:"output"`
 				} `json:"response"`
 			}
-			if json.Unmarshal([]byte(data), &ev) != nil || ev.Response.Status != "completed" || strings.TrimSpace(ev.Response.ID) == "" || ev.Response.ID != result.ResponseID {
+			if jsoncodec.Unmarshal([]byte(data), &ev) != nil || ev.Response.Status != "completed" || strings.TrimSpace(ev.Response.ID) == "" || ev.Response.ID != result.ResponseID {
 				return CompactionResult{}, compactionProtocolError("unsuccessful_completion")
 			}
 			if len(ev.Response.Output) != 1 {
@@ -650,7 +651,7 @@ func collectCompactionSSE(ctx context.Context, body io.Reader) (CompactionResult
 			var terminalHeader struct {
 				Type string `json:"type"`
 			}
-			if json.Unmarshal(ev.Response.Output[0], &terminalHeader) != nil || terminalHeader.Type != compactionTriggerType {
+			if jsoncodec.Unmarshal(ev.Response.Output[0], &terminalHeader) != nil || terminalHeader.Type != compactionTriggerType {
 				return CompactionResult{}, compactionProtocolError("unexpected_output")
 			}
 			terminal, terminalErr := validateCompactionOpaque(ev.Response.Output[0])
@@ -700,6 +701,7 @@ type ReplacementConfig struct {
 const replacementPredicateV1 = "codex.remote_compaction_v2.v1"
 
 type ReplacementResult struct {
+	itemDigests           []nativeItemDigest
 	Items                 []inputItem
 	SourceEstimatedTokens int64
 	ResultEstimatedTokens int64
@@ -724,7 +726,7 @@ func buildReplacement(history NativeHistory, compaction opaqueResponseItem, cfg 
 		if err != nil {
 			return ReplacementResult{}, err
 		}
-		return ReplacementResult{Items: []inputItem{opaqueResponseItem{raw: append(json.RawMessage(nil), compaction.raw...)}}, SourceEstimatedTokens: source, ResultEstimatedTokens: opaque}, nil
+		return ReplacementResult{Items: []inputItem{opaqueResponseItem{raw: append(jsoncodec.RawMessage(nil), compaction.raw...)}}, SourceEstimatedTokens: source, ResultEstimatedTokens: opaque}, nil
 	}
 	var retained []inputItem
 	var total int64
@@ -741,7 +743,7 @@ func buildReplacement(history NativeHistory, compaction opaqueResponseItem, cfg 
 	for i, j := 0, len(retained)-1; i < j; i, j = i+1, j-1 {
 		retained[i], retained[j] = retained[j], retained[i]
 	}
-	retained = append(retained, opaqueResponseItem{raw: append(json.RawMessage(nil), compaction.raw...)})
+	retained = append(retained, opaqueResponseItem{raw: append(jsoncodec.RawMessage(nil), compaction.raw...)})
 	source, err := estimateReplacementSource(history)
 	if err != nil {
 		return ReplacementResult{}, err
@@ -811,7 +813,7 @@ func estimateReplacementSource(history NativeHistory) (int64, error) {
 
 func estimateOpaqueBytes(raw []byte) (int64, error) {
 	estimate, err := estimateHistory(context.Background(), deterministicHistoryEstimator{}, NativeHistory{
-		Items: []inputItem{opaqueResponseItem{raw: append(json.RawMessage(nil), raw...)}},
+		Items: []inputItem{opaqueResponseItem{raw: append(jsoncodec.RawMessage(nil), raw...)}},
 	})
 	if err != nil {
 		return 0, err
@@ -819,7 +821,7 @@ func estimateOpaqueBytes(raw []byte) (int64, error) {
 	return estimate.OpaqueTokens, nil
 }
 
-func validateCompactionOpaque(raw []byte) (json.RawMessage, error) {
+func validateCompactionOpaque(raw []byte) (jsoncodec.RawMessage, error) {
 	canonical, err := responseitem.CanonizeCompactionItemOpaque(raw)
 	if err != nil {
 		return nil, compactionProtocolError("invalid_compaction_item")

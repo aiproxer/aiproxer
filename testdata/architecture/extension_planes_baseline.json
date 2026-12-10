@@ -41,9 +41,7 @@
     "generated_output_currency": "up to date (in sync with manifest)",
     "is_generated_up_to_date": true,
     "manifest_path": "pkg/aipsdk/feature/plane_manifest.go",
-    "generated_path": "pkg/aipsdk/feature/plane_generated.go",
-    "eligibility_generated_path": "internal/core/largebody/plane_catalog_generated.go",
-    "eligibility_generated_currency": "up to date (in sync with manifest)"
+    "generated_path": "pkg/aipsdk/feature/plane_generated.go"
   },
   "wave_measurements": [
     {
@@ -167,12 +165,6 @@
         "category": "generated",
         "role": "Generated typed storage, hook projection, dispatch, and metadata adapters",
         "description": "Emitted by generate-feature-planes.go from plane_manifest.go; zero reflection/unsafe"
-      },
-      {
-        "path": "internal/core/largebody/plane_catalog_generated.go",
-        "category": "generated",
-        "role": "Generated core-local wire eligibility catalog",
-        "description": "Emitted by generate-feature-planes.go from plane_manifest.go; ordered IDs and access classes"
       }
     ],
     "hand_authored": [

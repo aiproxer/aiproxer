@@ -28,12 +28,12 @@ package rewrite
 
 import (
 	"cmp"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 
 	"github.com/aiproxer/aiproxer/internal/plugins/features/pathvirtualization"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // PayloadOutcome is the bounded reason one payload pass did or did not reach its
@@ -392,5 +392,5 @@ func virtualizeDecider(mapping pathvirtualization.Mapping) ValueDecider {
 // and requirement 8.5 asks for canonical validation to hold after every mutation: a
 // rule that is only stated is a rule nobody can point at when it stops holding.
 func PublishedJSONValid(published []byte) bool {
-	return json.Valid(published)
+	return jsoncodec.Valid(published)
 }

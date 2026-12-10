@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"testing"
 
+	"github.com/aiproxer/aiproxer/internal/core/execctx"
 	coregeoip "github.com/aiproxer/aiproxer/internal/core/geoip"
 )
 
@@ -126,6 +127,34 @@ func TestMiddlewareClientIPAndLookupFailuresDeny(t *testing.T) {
 				t.Fatalf("response=%d observer=%+v, want 403/%s", rec.Code, *observer, tc.want)
 			}
 		})
+	}
+}
+
+func TestMiddlewareAndSnapshotSourcePreserveAuthoritativeSnapshot(t *testing.T) {
+	policy, err := coregeoip.Compile(coregeoip.CompileInput{Order: coregeoip.OrderDenyAllow})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolver := ResolverConfig{Source: SourceXForwardedFor, TrustedProxies: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}}
+	want := netip.MustParseAddr("192.0.2.1")
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		addr, ok := execctx.SourceAddr(r.Context())
+		if !ok || addr != want {
+			t.Fatalf("snapshot=%v %v", addr, ok)
+		}
+		w.WriteHeader(204)
+	})
+	for _, h := range []http.Handler{Middleware(Input{Policy: policy, Resolver: resolver}, next), SnapshotSource(resolver, next)} {
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r.RemoteAddr = "10.0.0.1:1234"
+		// An outer gate already resolved the source; never re-parse mutable headers.
+		r.Header.Set("X-Forwarded-For", "203.0.113.5")
+		r = r.WithContext(execctx.WithSourceAddr(r.Context(), want))
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != 204 {
+			t.Fatalf("status=%d", w.Code)
+		}
 	}
 }
 

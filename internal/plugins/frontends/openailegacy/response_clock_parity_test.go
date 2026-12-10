@@ -3,13 +3,13 @@ package openailegacy_test
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/aiproxer/aiproxer/internal/core/largebody"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/frontendpipe"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/openailegacy"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/sessionwire"
@@ -17,15 +17,8 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
-// Response-clock parity (spec large-payload-proof-and-parity 5.1-5.4):
-// wire Chat writers must honor the configured executor wall clock exactly like
-// canonical BuildEncodeOpts, sampling once per response, while the direct
-// WireWrite* helpers stay deterministic-only and identity/carriers/framing stay
-// unchanged.
-
 const (
 	chatClockFixedCreatedAt int64 = 1700000000
-	chatClockSeedTimestamp  int64 = 1715620000
 	chatClockSeedToken            = "clockparity-seedtest-token"
 )
 
@@ -46,26 +39,18 @@ func chatClockFixedExec() *chatClockExec {
 	return &chatClockExec{clock: func() time.Time { return time.Unix(chatClockFixedCreatedAt, 0).UTC() }}
 }
 
-func chatClockRC(stream bool) frontendpipe.ResponseContext {
-	delivery := aipapi.DeliveryModeNonStreaming
+func chatClockCall() *aipapi.Call {
+	return &aipapi.Call{ID: "call-clock-test", Route: aipapi.RouteIntent{Selector: "stub:gpt-4o"}, Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("clock test")}}}}
+}
+
+func chatClockWrite(t *testing.T, h *openailegacy.Handler, w http.ResponseWriter, call *aipapi.Call, stream bool) error {
+	t.Helper()
+	spec := h.Spec()
+	opts := spec.BuildEncodeOpts(&frontendpipe.Decoded{Call: call, Stream: stream})
 	if stream {
-		delivery = aipapi.DeliveryModeStreaming
+		return spec.WriteStream(t.Context(), w, call, chatClockStream(), opts)
 	}
-	return frontendpipe.ResponseContext{
-		State: frontendpipe.FrontendWireState{
-			Seeds: frontendpipe.ResponseStateSeeds{
-				DeterministicCallID:    "call_" + chatClockSeedToken,
-				DeterministicTimestamp: chatClockSeedTimestamp,
-				DeterministicToken:     chatClockSeedToken,
-				ClientModel:            "gpt-4o-mini",
-				Stream:                 stream,
-			},
-		},
-		ResponseFacts: largebody.ResponseFacts{
-			Delivery:       delivery,
-			EffectiveModel: "gpt-4o-mini",
-		},
-	}
+	return spec.WriteNonStream(t.Context(), w, call, chatClockStream(), opts)
 }
 
 func chatClockStream() aipapi.EventStream {
@@ -102,12 +87,12 @@ func createdValues(t *testing.T, rec *httptest.ResponseRecorder) []int64 {
 	return out
 }
 
-func TestResponseClockParity_WireStreamUsesFixedClock(t *testing.T) {
+func TestResponseClockParity_StreamUsesFixedClock(t *testing.T) {
 	t.Parallel()
 	h := &openailegacy.Handler{Exec: chatClockFixedExec()}
-	rc := chatClockRC(true)
+	rc := chatClockCall()
 	rec := httptest.NewRecorder()
-	if err := h.Spec().WireWriteStream(t.Context(), rec, rc, chatClockStream()); err != nil {
+	if err := chatClockWrite(t, h, rec, rc, true); err != nil {
 		t.Fatal(err)
 	}
 	got := createdValues(t, rec)
@@ -116,16 +101,16 @@ func TestResponseClockParity_WireStreamUsesFixedClock(t *testing.T) {
 	}
 	for _, ts := range got {
 		if ts != chatClockFixedCreatedAt {
-			t.Fatalf("wire stream created = %v, want literal %d", got, chatClockFixedCreatedAt)
+			t.Fatalf("stream created = %v, want literal %d", got, chatClockFixedCreatedAt)
 		}
 	}
 }
 
-func TestResponseClockParity_WireNonStreamUsesFixedClock(t *testing.T) {
+func TestResponseClockParity_NonStreamUsesFixedClock(t *testing.T) {
 	t.Parallel()
 	h := &openailegacy.Handler{Exec: chatClockFixedExec()}
 	rec := httptest.NewRecorder()
-	if err := h.Spec().WireWriteNonStream(t.Context(), rec, chatClockRC(false), chatClockStream()); err != nil {
+	if err := chatClockWrite(t, h, rec, chatClockCall(), false); err != nil {
 		t.Fatal(err)
 	}
 	var v struct {
@@ -135,7 +120,7 @@ func TestResponseClockParity_WireNonStreamUsesFixedClock(t *testing.T) {
 		t.Fatal(err)
 	}
 	if v.Created != chatClockFixedCreatedAt {
-		t.Fatalf("wire non-stream created = %d, want literal %d", v.Created, chatClockFixedCreatedAt)
+		t.Fatalf("non-stream created = %d, want literal %d", v.Created, chatClockFixedCreatedAt)
 	}
 }
 
@@ -148,7 +133,7 @@ func TestResponseClockParity_AdvancingClockSampledOnce(t *testing.T) {
 	}
 	h := &openailegacy.Handler{Exec: exec}
 	rec := httptest.NewRecorder()
-	if err := h.Spec().WireWriteStream(t.Context(), rec, chatClockRC(true), chatClockStream()); err != nil {
+	if err := chatClockWrite(t, h, rec, chatClockCall(), true); err != nil {
 		t.Fatal(err)
 	}
 	got := createdValues(t, rec)
@@ -157,7 +142,7 @@ func TestResponseClockParity_AdvancingClockSampledOnce(t *testing.T) {
 	}
 	for _, ts := range got {
 		if ts != base {
-			t.Fatalf("wire stream created = %v, want single sample %d", got, base)
+			t.Fatalf("stream created = %v, want single sample %d", got, base)
 		}
 	}
 	if n := exec.calls.Load(); n != 1 {
@@ -170,7 +155,7 @@ func TestResponseClockParity_AdvancingClockSampledOnce(t *testing.T) {
 	}
 	h2 := &openailegacy.Handler{Exec: exec2}
 	rec2 := httptest.NewRecorder()
-	if err := h2.Spec().WireWriteNonStream(t.Context(), rec2, chatClockRC(false), chatClockStream()); err != nil {
+	if err := chatClockWrite(t, h2, rec2, chatClockCall(), false); err != nil {
 		t.Fatal(err)
 	}
 	var v struct {
@@ -180,27 +165,28 @@ func TestResponseClockParity_AdvancingClockSampledOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	if v.Created != base {
-		t.Fatalf("wire non-stream created = %d, want single sample %d", v.Created, base)
+		t.Fatalf("non-stream created = %d, want single sample %d", v.Created, base)
 	}
 	if n := exec2.calls.Load(); n != 1 {
 		t.Fatalf("clock calls = %d, want exactly 1 per response", n)
 	}
 }
 
-func TestResponseClockParity_NilClockKeepsDeterministic(t *testing.T) {
+func TestResponseClockParity_NilClockUsesSystemTime(t *testing.T) {
 	t.Parallel()
 	h := &openailegacy.Handler{Exec: &chatClockExec{}}
+	before := time.Now().Unix()
 	rec := httptest.NewRecorder()
-	if err := h.Spec().WireWriteStream(t.Context(), rec, chatClockRC(true), chatClockStream()); err != nil {
+	if err := chatClockWrite(t, h, rec, chatClockCall(), true); err != nil {
 		t.Fatal(err)
 	}
 	for _, ts := range createdValues(t, rec) {
-		if ts != chatClockSeedTimestamp {
-			t.Fatalf("nil-clock wire stream created = %d, want deterministic %d", ts, chatClockSeedTimestamp)
+		if ts < before || ts > time.Now().Unix() {
+			t.Fatalf("nil-clock stream created = %d, outside wall clock window", ts)
 		}
 	}
 	rec2 := httptest.NewRecorder()
-	if err := h.Spec().WireWriteNonStream(t.Context(), rec2, chatClockRC(false), chatClockStream()); err != nil {
+	if err := chatClockWrite(t, h, rec2, chatClockCall(), false); err != nil {
 		t.Fatal(err)
 	}
 	var v struct {
@@ -209,60 +195,28 @@ func TestResponseClockParity_NilClockKeepsDeterministic(t *testing.T) {
 	if err := json.Unmarshal(rec2.Body.Bytes(), &v); err != nil {
 		t.Fatal(err)
 	}
-	if v.Created != chatClockSeedTimestamp {
-		t.Fatalf("nil-clock wire non-stream created = %d, want deterministic %d", v.Created, chatClockSeedTimestamp)
-	}
-}
-
-// Deterministic-only convenience writers own no executor clock: they emit the
-// deterministic seeds even when the handler is configured with a fixed clock.
-func TestResponseClockParity_DeterministicHelpersUnchanged(t *testing.T) {
-	t.Parallel()
-	rec := httptest.NewRecorder()
-	if err := openailegacy.WireWriteStreamSSE(t.Context(), rec, chatClockRC(true), chatClockStream(), false); err != nil {
-		t.Fatal(err)
-	}
-	got := createdValues(t, rec)
-	if len(got) == 0 {
-		t.Fatal("no created samples in deterministic wire stream")
-	}
-	for _, ts := range got {
-		if ts != chatClockSeedTimestamp {
-			t.Fatalf("deterministic wire stream created = %d, want %d", ts, chatClockSeedTimestamp)
-		}
-	}
-	rec2 := httptest.NewRecorder()
-	if err := openailegacy.WireWriteNonStreamJSON(t.Context(), rec2, chatClockRC(false), chatClockStream(), false); err != nil {
-		t.Fatal(err)
-	}
-	var v struct {
-		Created int64 `json:"created"`
-	}
-	if err := json.Unmarshal(rec2.Body.Bytes(), &v); err != nil {
-		t.Fatal(err)
-	}
-	if v.Created != chatClockSeedTimestamp {
-		t.Fatalf("deterministic wire non-stream created = %d, want %d", v.Created, chatClockSeedTimestamp)
+	if v.Created < before || v.Created > time.Now().Unix() {
+		t.Fatalf("nil-clock non-stream created = %d, outside wall clock window", v.Created)
 	}
 }
 
 func TestResponseClockParity_IdentityCarriersFramingUnchanged(t *testing.T) {
 	t.Parallel()
-	h := &openailegacy.Handler{Exec: chatClockFixedExec()}
-	rc := chatClockRC(true)
-	rc.Session = largebody.SessionResponseCarrier{
+	const wantID = "chatcmpl_injected"
+	h := &openailegacy.Handler{Exec: chatClockFixedExec(), ResponseIDSource: func() string { return wantID }}
+	rc := chatClockCall()
+	rc.Session = aipapi.SessionRef{
 		AuthoritativeSessionID: "sess-chat-clock-1",
 		ALegID:                 "aleg-chat-clock-1",
-		ResumeToken:            largebody.NewSensitiveString("resume-chat-clock-1"),
+		ResumeToken:            "resume-chat-clock-1",
 	}
 	rec := httptest.NewRecorder()
-	if err := h.Spec().WireWriteStream(t.Context(), rec, rc, chatClockStream()); err != nil {
+	if err := chatClockWrite(t, h, rec, rc, true); err != nil {
 		t.Fatal(err)
 	}
-	wantID := rc.OpenAIChatCompletionID()
 	body := rec.Body.String()
 	if !strings.Contains(body, `"id":"`+wantID+`"`) {
-		t.Fatalf("wire stream lost deterministic completion id %q", wantID)
+		t.Fatalf("stream lost injected completion id %q", wantID)
 	}
 	if got := rec.Header().Get(sessionwire.HeaderAuthoritativeSessionID); got != "sess-chat-clock-1" {
 		t.Fatalf("session header = %q, want sess-chat-clock-1", got)
@@ -274,6 +228,6 @@ func TestResponseClockParity_IdentityCarriersFramingUnchanged(t *testing.T) {
 		t.Fatalf("content-type = %q", ct)
 	}
 	if !strings.HasSuffix(body, "data: [DONE]\n\n") {
-		t.Fatalf("wire stream lost [DONE] framing: %q", body)
+		t.Fatalf("stream lost [DONE] framing: %q", body)
 	}
 }

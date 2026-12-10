@@ -32,10 +32,11 @@ package responses
 // refuses rather than drops.
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -55,10 +56,10 @@ type wireAdditionalToolsItem struct {
 
 // wireTool is one function tool declaration.
 type wireTool struct {
-	Type        string          `json:"type"`
-	Name        string          `json:"name"`
-	Description string          `json:"description,omitempty"`
-	Parameters  json.RawMessage `json:"parameters,omitempty"`
+	Type        string               `json:"type"`
+	Name        string               `json:"name"`
+	Description string               `json:"description,omitempty"`
+	Parameters  jsoncodec.RawMessage `json:"parameters,omitempty"`
 }
 
 // wireMessageItem is one message item in the input chronology.
@@ -290,15 +291,11 @@ func projectItem(item aipapi.Item, field string) ([]any, error) {
 		if item.ToolCall == nil {
 			return nil, projectionError(ProjectionReasonItemKind, field, "the tool call payload is missing")
 		}
-		arguments, err := argumentsText(item.ToolCall.Arguments)
-		if err != nil {
-			return nil, projectionError(ProjectionReasonToolCall, field+".ToolCall.Arguments", err.Error())
-		}
 		return []any{wireFunctionCall{
 			Type:      "function_call",
 			CallID:    item.ToolCall.CallID,
 			Name:      item.ToolCall.Name,
-			Arguments: arguments,
+			Arguments: item.ToolCall.Arguments,
 		}}, nil
 	case aipapi.ItemKindToolResult:
 		return projectToolResultItem(item, field)
@@ -515,14 +512,14 @@ func projectFunctionCallPart(part aipapi.Part, field string) (wireFunctionCall, 
 
 // toolCallEnvelope is the Responses/Chat-Completions function-call JSON shape.
 type toolCallEnvelope struct {
-	Type      string          `json:"type"`
-	ID        string          `json:"id"`
-	CallID    string          `json:"call_id"`
-	Name      string          `json:"name"`
-	Arguments json.RawMessage `json:"arguments"`
+	Type      string               `json:"type"`
+	ID        string               `json:"id"`
+	CallID    string               `json:"call_id"`
+	Name      string               `json:"name"`
+	Arguments jsoncodec.RawMessage `json:"arguments"`
 	Function  struct {
-		Name      string          `json:"name"`
-		Arguments json.RawMessage `json:"arguments"`
+		Name      string               `json:"name"`
+		Arguments jsoncodec.RawMessage `json:"arguments"`
 	} `json:"function"`
 }
 
@@ -530,7 +527,7 @@ type toolCallEnvelope struct {
 type decodedToolCall struct {
 	callID    string
 	name      string
-	arguments json.RawMessage
+	arguments jsoncodec.RawMessage
 	// chatCompletions records which envelope shape owned the identity. Only the
 	// Chat Completions entry uses its id as the call id; a Responses item id is
 	// the item's own identity, not the key its output joins.
@@ -545,16 +542,16 @@ type decodedToolCall struct {
 // they are returned as authored. Presence and the fallback decision use trimmed
 // copies; replacing the bytes would rename the join key one side of the history
 // still carries.
-func decodeToolCallEnvelope(raw json.RawMessage) (decodedToolCall, bool, error) {
+func decodeToolCallEnvelope(raw jsoncodec.RawMessage) (decodedToolCall, bool, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
 		return decodedToolCall{}, false, nil
 	}
-	if !json.Valid(trimmed) {
+	if !jsoncodec.Valid(trimmed) {
 		return decodedToolCall{}, false, errors.New("the json part is not valid JSON")
 	}
 	var envelope toolCallEnvelope
-	if err := json.Unmarshal(trimmed, &envelope); err != nil {
+	if err := jsoncodec.Unmarshal(trimmed, &envelope); err != nil {
 		return decodedToolCall{}, false, nil
 	}
 	chatCompletions := false
@@ -587,12 +584,12 @@ func decodeToolCallEnvelope(raw json.RawMessage) (decodedToolCall, bool, error) 
 // document as the wire's JSON-text string. Message authority stores the
 // document itself, including a JSON string document that is its own argument
 // text, so the bytes are the text and are never decoded a second time.
-func canonicalPartArgumentsText(raw json.RawMessage) (string, error) {
+func canonicalPartArgumentsText(raw jsoncodec.RawMessage) (string, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
 		return "", nil
 	}
-	if !json.Valid(trimmed) {
+	if !jsoncodec.Valid(trimmed) {
 		return "", errors.New("the tool call arguments are not valid JSON")
 	}
 	return string(raw), nil
@@ -604,17 +601,17 @@ func canonicalPartArgumentsText(raw json.RawMessage) (string, error) {
 // A canonical JSON string carries argument text and is decoded once; any other
 // JSON value is its own text. The projector never re-encodes or reorders the
 // model-authored argument object.
-func argumentsText(raw json.RawMessage) (string, error) {
+func argumentsText(raw jsoncodec.RawMessage) (string, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
 		return "", nil
 	}
-	if !json.Valid(trimmed) {
+	if !jsoncodec.Valid(trimmed) {
 		return "", errors.New("the tool call arguments are not valid JSON")
 	}
 	if trimmed[0] == '"' {
 		var text string
-		if err := json.Unmarshal(trimmed, &text); err != nil {
+		if err := jsoncodec.Unmarshal(trimmed, &text); err != nil {
 			return "", errors.New("the tool call arguments are not a JSON string")
 		}
 		return text, nil
@@ -624,17 +621,17 @@ func argumentsText(raw json.RawMessage) (string, error) {
 
 // toolResultText renders a canonical tool-result content value as the output
 // string. A JSON string is decoded once; any other JSON value keeps its text.
-func toolResultText(raw json.RawMessage) (string, error) {
+func toolResultText(raw jsoncodec.RawMessage) (string, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
 		return "", nil
 	}
-	if !json.Valid(trimmed) {
+	if !jsoncodec.Valid(trimmed) {
 		return "", errors.New("the tool result content is not valid JSON")
 	}
 	if trimmed[0] == '"' {
 		var text string
-		if err := json.Unmarshal(trimmed, &text); err != nil {
+		if err := jsoncodec.Unmarshal(trimmed, &text); err != nil {
 			return "", errors.New("the tool result content is not a JSON string")
 		}
 		return text, nil

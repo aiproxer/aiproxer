@@ -54,14 +54,13 @@ func ComputeItemAnchors(items []aipapi.Item) ([]MessageAnchor, error) {
 }
 
 // ComputeCallAnchors computes occurrence-indexed MessageAnchors for all message units in call,
-// supporting both item authority (Items) and legacy authority (Instructions + Messages).
+// traversing Instructions before the authoritative Items or legacy Messages.
 func ComputeCallAnchors(call aipapi.Call) ([]MessageAnchor, error) {
-	if call.HasItemAuthority() {
-		return ComputeItemAnchors(call.Items)
-	}
-
 	counts := make(map[MessageIdentity]uint32)
 	totalMsgs := len(call.Instructions) + len(call.Messages)
+	if call.HasItemAuthority() {
+		totalMsgs = len(call.Instructions) + len(call.Items)
+	}
 	anchors := make([]MessageAnchor, 0, totalMsgs)
 
 	for _, msg := range call.Instructions {
@@ -74,6 +73,21 @@ func ComputeCallAnchors(call aipapi.Call) ([]MessageAnchor, error) {
 			Identity:   id,
 			Occurrence: counts[id],
 		})
+	}
+
+	if call.HasItemAuthority() {
+		for _, item := range call.Items {
+			if item.Kind != aipapi.ItemKindMessage {
+				continue
+			}
+			id, err := ItemIdentityOf(item)
+			if err != nil {
+				return nil, err
+			}
+			counts[id]++
+			anchors = append(anchors, MessageAnchor{Identity: id, Occurrence: counts[id]})
+		}
+		return anchors, nil
 	}
 
 	for _, msg := range call.Messages {

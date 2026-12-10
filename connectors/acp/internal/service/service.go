@@ -2,9 +2,10 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	acpsupport "github.com/aiproxer/aiproxer/connector-support/acp"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
@@ -114,7 +115,7 @@ func (i *instance) Execute(stream backendplugin.ExecuteStream) error {
 
 type permissionHandler struct{ autoAccept bool }
 
-func (h permissionHandler) HandleServerRequest(_ context.Context, method string, _, params json.RawMessage) (any, error) {
+func (h permissionHandler) HandleServerRequest(_ context.Context, method string, _, params jsoncodec.RawMessage) (any, error) {
 	if method != "session/request_permission" {
 		return nil, fmt.Errorf("acp: unsupported server request %q", method)
 	}

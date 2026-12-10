@@ -1,14 +1,14 @@
 package openaiwire
 
 import (
-	"encoding/json"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
-func MarshalBlock(blk map[string]json.RawMessage) ([]byte, error) {
-	return json.Marshal(blk)
+func MarshalBlock(blk map[string]jsoncodec.RawMessage) ([]byte, error) {
+	return jsoncodec.Marshal(blk)
 }
 
 // ImagePartFromURL maps a URL or data-URL string to a canonical image part.

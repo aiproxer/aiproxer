@@ -3,13 +3,14 @@ package service
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin"
@@ -49,7 +50,7 @@ func extractTextFromChatResponse(raw []byte) (string, error) {
 	}
 
 	var parsed GenericChatResponseWrapper
-	if err := json.Unmarshal(raw, &parsed); err != nil {
+	if err := jsoncodec.Unmarshal(raw, &parsed); err != nil {
 		return "", fmt.Errorf("oci-generative-ai: unmarshal chat response: %w", err)
 	}
 
@@ -150,7 +151,7 @@ func (c *Client) Open(ctx context.Context, call aipapi.Call, model string) (aipa
 		"chatRequest":   chatRequest,
 	}
 
-	bodyBytes, err := json.Marshal(payload)
+	bodyBytes, err := jsoncodec.Marshal(payload)
 	if err != nil {
 		return nil, fmt.Errorf("oci-generative-ai: marshal payload: %w", err)
 	}
@@ -258,7 +259,7 @@ func (c *Client) ListModels(ctx context.Context, limit uint32) (backendplugin.Li
 			DisplayName string `json:"displayName"`
 		} `json:"items"`
 	}
-	if err := json.Unmarshal(body, &parsed); err != nil {
+	if err := jsoncodec.Unmarshal(body, &parsed); err != nil {
 		return backendplugin.ListModelsResponse{}, fmt.Errorf("oci-generative-ai: unmarshal list models: %w", err)
 	}
 

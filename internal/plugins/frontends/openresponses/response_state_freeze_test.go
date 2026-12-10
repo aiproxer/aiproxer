@@ -28,14 +28,6 @@ package openresponses_test
 //     this handler only forwards PreRequestKeepalive/StreamKeepaliveInterval
 //     into its pipe spec (handler_pipe.go).
 //
-// What this explicitly does NOT claim (out of scope, needs future tasks):
-//   - Storage/continuation certification (previous_response_id, store:true
-//     lineage, compaction) stays canonical-only per tasks.md 17.4; the future
-//     wire lane starts at explicit store:false with no previous_response_id.
-//     No ExecuteLargeBody/ResponseFacts bridge is constructed here.
-//
-// Test-only, no production diff.
-
 import (
 	"bytes"
 	"context"

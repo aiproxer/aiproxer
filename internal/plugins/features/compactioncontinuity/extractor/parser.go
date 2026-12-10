@@ -2,7 +2,6 @@ package extractor
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/plugins/features/compactioncontinuity/capsule"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 var (
@@ -37,7 +37,7 @@ func ParseResult(data []byte, opts ParseOptions) (Result, error) {
 	if err := requireFields(trimmed, []string{"schema_version", "base_revision", "facts", "plan_updates", "decision_updates", "remove_or_supersede"}); err != nil {
 		return Result{}, err
 	}
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec := jsoncodec.NewDecoder(bytes.NewReader(trimmed))
 	dec.DisallowUnknownFields()
 	var wire wireResult
 	if err := dec.Decode(&wire); err != nil {

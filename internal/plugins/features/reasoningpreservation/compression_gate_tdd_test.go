@@ -154,6 +154,16 @@ func gateCallHasCompressed(call aipapi.Call) bool {
 			}
 		}
 	}
+	for _, item := range call.Items {
+		if item.Kind == aipapi.ItemKindReasoning && item.Reasoning != nil && item.Reasoning.Reasoning != nil && item.Reasoning.Reasoning.Text == "compressed" {
+			return true
+		}
+		for _, cp := range item.Content {
+			if cp.Kind == aipapi.ContentPartReasoning && cp.Reasoning != nil && cp.Reasoning.Text == "compressed" {
+				return true
+			}
+		}
+	}
 	return false
 }
 
@@ -223,7 +233,7 @@ func TestTDD_Gate_ModesTable(t *testing.T) {
 				})
 				xform = reasoningpreservation.NewAttemptTransform(cfg, store, tel)
 			}
-			call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: visible}}}
+			call := itemsCallOf(t, aipapi.Message{Role: aipapi.RoleAssistant, Parts: visible})
 			meta := request.AttemptMeta{BackendID: "be", Model: "m", Session: session.SessionView{AuthoritativeSessionID: "sess-gate-" + tc.name}, ReplaySupport: aipapi.ReasoningReplaySupport{Dialects: []aipapi.ReasoningDialect{aipapi.ReasoningDialectOpenAIChatTextV1}}, Scope: scope.PrincipalScopeView{PrincipalID: scope.Known("user-1")}}
 			dec, err := xform.HandleAttempt(context.Background(), &call, meta, request.Services{})
 			require.NoError(t, err)
@@ -279,7 +289,7 @@ func TestTDD_Gate_ActiveFailureReasonsFallback(t *testing.T) {
 				svc := reasoningpreservation.CompressionServices{EgressPolicy: fakeAllowGate{version: "other-policy"}, Sanitizer: fakeSanGate{}}
 				tel2 := reasoningpreservation.NewTelemetry()
 				xform2 := reasoningpreservation.NewAttemptTransformWithCompanionPolicyServicesAndStage(cfg, parts.Store, svc, reasoningpreservation.CompanionPolicy{}, reasoningpreservation.NewDecoderAdoptionStage(cfg, cs, svc, tel2), tel2)
-				call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: visible}}}
+				call := itemsCallOf(t, aipapi.Message{Role: aipapi.RoleAssistant, Parts: visible})
 				support := aipapi.ReasoningReplaySupport{Dialects: []aipapi.ReasoningDialect{aipapi.ReasoningDialectOpenAIChatTextV1}}
 				meta := request.AttemptMeta{BackendID: "be", Model: "m", Session: session.SessionView{AuthoritativeSessionID: "sess-fail-" + name}, ReplaySupport: support, Scope: scope.PrincipalScopeView{PrincipalID: scope.Known("user-1")}}
 				dec, err := xform2.HandleAttempt(context.Background(), &call, meta, request.Services{})
@@ -294,7 +304,7 @@ func TestTDD_Gate_ActiveFailureReasonsFallback(t *testing.T) {
 				gateAttachValidSurrogate(t, cs, partition, art, cfg)
 			}
 			xform := parts.Transform
-			call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: visible}}}
+			call := itemsCallOf(t, aipapi.Message{Role: aipapi.RoleAssistant, Parts: visible})
 			support := aipapi.ReasoningReplaySupport{Dialects: []aipapi.ReasoningDialect{aipapi.ReasoningDialectOpenAIChatTextV1}}
 			if name == "destination_unsupported" {
 				support = aipapi.ReasoningReplaySupport{Dialects: []aipapi.ReasoningDialect{aipapi.ReasoningDialectAnthropicThinkingV1}}
@@ -360,7 +370,7 @@ func TestTDD_Gate_OnStateErrorRejectCompressionFailuresNoExclude(t *testing.T) {
 	tel := reasoningpreservation.NewTelemetry()
 	stage := reasoningpreservation.NewDecoderAdoptionStage(cfg, cs, svc, tel)
 	xform := reasoningpreservation.NewAttemptTransformWithCompanionPolicyServicesAndStage(cfg, store, svc, reasoningpreservation.CompanionPolicy{}, stage, tel)
-	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: visible}}}
+	call := itemsCallOf(t, aipapi.Message{Role: aipapi.RoleAssistant, Parts: visible})
 	meta := request.AttemptMeta{BackendID: "be", Model: "m", Session: session.SessionView{AuthoritativeSessionID: "sess-reject2"}, ReplaySupport: aipapi.ReasoningReplaySupport{Dialects: []aipapi.ReasoningDialect{aipapi.ReasoningDialectOpenAIChatTextV1}}, Scope: scope.PrincipalScopeView{PrincipalID: scope.Known("user-1")}}
 	dec, err := xform.HandleAttempt(context.Background(), &call, meta, request.Services{})
 	require.NoError(t, err)
@@ -381,7 +391,7 @@ func TestTDD_Gate_ActiveUsedExactlyOnceAndNoPostOutputRetry(t *testing.T) {
 	_, _ = cs.Append(context.Background(), partition, art)
 	gateAttachValidSurrogate(t, cs, partition, art, cfgActive)
 	xform := parts.Transform
-	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: visible}}}
+	call := itemsCallOf(t, aipapi.Message{Role: aipapi.RoleAssistant, Parts: visible})
 	meta := request.AttemptMeta{BackendID: "be", Model: "m", Session: session.SessionView{AuthoritativeSessionID: "sess-once"}, ReplaySupport: aipapi.ReasoningReplaySupport{Dialects: []aipapi.ReasoningDialect{aipapi.ReasoningDialectOpenAIChatTextV1}}, Scope: scope.PrincipalScopeView{PrincipalID: scope.Known("user-1")}}
 	dec, err := xform.HandleAttempt(context.Background(), &call, meta, request.Services{})
 	require.NoError(t, err)
@@ -394,7 +404,7 @@ func TestTDD_Gate_ActiveUsedExactlyOnceAndNoPostOutputRetry(t *testing.T) {
 	cfgDisabled := gateConfigForMode(t, "", false)
 	storeDis, _ := reasoningpreservation.NewMemoryTurnStore(reasoningpreservation.StoreOptions{TTL: time.Hour, MaxTurnsPerSession: 8, MaxReasoningBytesPerTurn: 65536, MaxSessionBytes: 262144, Now: time.Now, CompressionLimits: cfgDisabled.Compression.ToLimits()})
 	xformDis := reasoningpreservation.NewAttemptTransform(cfgDisabled, storeDis, reasoningpreservation.NewTelemetry())
-	call2 := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: visible}}}
+	call2 := itemsCallOf(t, aipapi.Message{Role: aipapi.RoleAssistant, Parts: visible})
 	meta2 := request.AttemptMeta{BackendID: "be", Model: "m", Session: session.SessionView{AuthoritativeSessionID: "sess-once"}, ReplaySupport: aipapi.ReasoningReplaySupport{Dialects: []aipapi.ReasoningDialect{aipapi.ReasoningDialectOpenAIChatTextV1}}}
 	dec2, err := xformDis.HandleAttempt(context.Background(), &call2, meta2, request.Services{})
 	require.NoError(t, err)
@@ -415,13 +425,13 @@ func TestTDD_Gate_NoSubstitutionAfterViewDecisionRace(t *testing.T) {
 	cs := parts.Store.(reasoningpreservation.CompressionStore)
 	_, _ = cs.Append(context.Background(), partition, art)
 	xform := parts.Transform
-	call1 := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: visible}}}
+	call1 := itemsCallOf(t, aipapi.Message{Role: aipapi.RoleAssistant, Parts: visible})
 	meta := request.AttemptMeta{BackendID: "be", Model: "m", Session: session.SessionView{AuthoritativeSessionID: "sess-race"}, ReplaySupport: aipapi.ReasoningReplaySupport{Dialects: []aipapi.ReasoningDialect{aipapi.ReasoningDialectOpenAIChatTextV1}}, Scope: scope.PrincipalScopeView{PrincipalID: scope.Known("user-1")}}
 	dec1, _ := xform.HandleAttempt(context.Background(), &call1, meta, request.Services{})
 	require.Equal(t, request.AttemptContinue, dec1.Kind)
 	require.False(t, gateCallHasCompressed(call1), "before surrogate, must be original")
 	gateAttachValidSurrogate(t, cs, partition, art, cfgActive)
-	call2 := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: visible}}}
+	call2 := itemsCallOf(t, aipapi.Message{Role: aipapi.RoleAssistant, Parts: visible})
 	dec2, _ := xform.HandleAttempt(context.Background(), &call2, meta, request.Services{})
 	require.Equal(t, request.AttemptContinue, dec2.Kind)
 	require.True(t, gateCallHasCompressed(call2), "after surrogate, active should use surrogate")

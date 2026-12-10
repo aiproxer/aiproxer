@@ -25,7 +25,7 @@ func TestHybridJSONRedactionAllocationTracksAdmittedBytes(t *testing.T) {
 		if err := d.Validate(); err != nil {
 			t.Fatal("invalid hybrid redaction decision")
 		}
-		if bytes.Contains(call.Messages[0].Parts[0].Content, []byte(adapterGitHubToken)) {
+		if bytes.Contains([]byte(call.Items[0].Content[0].Text), []byte(adapterGitHubToken)) {
 			t.Fatal("hybrid JSON redaction left the credential")
 		}
 		assertBetterLeaksDecisionSafe(t, d)

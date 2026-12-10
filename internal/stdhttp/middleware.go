@@ -12,18 +12,20 @@ import (
 	"github.com/aiproxer/aiproxer/internal/infra/metrics"
 	"github.com/aiproxer/aiproxer/internal/infra/tracing"
 	stdauth "github.com/aiproxer/aiproxer/internal/stdhttp/auth"
+	httpcontract "github.com/aiproxer/aiproxer/internal/stdhttp/contract"
 	geoipingress "github.com/aiproxer/aiproxer/internal/stdhttp/geoip"
 	"github.com/aiproxer/aiproxer/internal/stdhttp/selfdefense"
 )
 
 // stackHTTPInput carries dependencies for [stackHTTPHandler] (same stack as [ComposeStandardHTTP] / generation host).
 type stackHTTPInput struct {
-	Cfg      *config.Config
-	Log      *slog.Logger
-	Security HTTPSecurityInput
-	TraceGen *diag.TraceIDGenerator
-	Inner    http.Handler
-	HTTPProm *metrics.HTTPMetrics
+	Cfg           *config.Config
+	Log           *slog.Logger
+	Security      HTTPSecurityInput
+	TraceGen      *diag.TraceIDGenerator
+	Inner         http.Handler
+	HTTPProm      *metrics.HTTPMetrics
+	HostAdmission func(http.Handler) http.Handler
 
 	// testOuterWrap, if non-nil, wraps the composed handler before the final outer recovery
 	// middleware. Used only from stdhttp tests to simulate panics above inner recovery.
@@ -40,8 +42,8 @@ type stackHTTPInput struct {
 // tracing, metrics, request ID and the access log, so a refused request costs no general
 // observability work. GeoIP stays outside self-defense and therefore wins on a hard denial
 // (requirement 8.4), while a self-defense refusal never reaches the inner layers at all. Both are
-// absent for a generation that does not project them, so a disabled generation performs no
-// self-defense request-side work (requirement 1.2).
+// absent for a generation that does not project them. Disabling adaptive self-defense
+// leaves the independently managed IP rules enforced.
 //
 // The self-defense gate also publishes the resolved source address on the request context, so its
 // paired transport-auth observer consumes exactly the identity the gate snapshotted instead of
@@ -72,9 +74,15 @@ func stackHTTPHandler(in stackHTTPInput) http.Handler {
 	if cfg != nil && cfg.Observability.Tracing.Enabled {
 		h = tracing.HTTPMiddleware(true, h)
 	}
-	if selfDefense := sec.SelfDefense; selfDefense.SelfDefenseEnabled() {
+	if selfDefense := sec.SelfDefense; selfDefense.SelfDefenseEnabled() || sec.IPBlocks != nil {
+		if !selfDefense.SelfDefenseEnabled() {
+			selfDefense.Resolver = sec.GeoIP.Resolver
+		}
 		h = selfdefense.Middleware(selfdefense.Input{
 			Policy:          selfDefense.Policy,
+			IPBlocks:        sec.IPBlocks,
+			IPBlockObserver: sec.IPBlockObserver,
+			Log:             log,
 			State:           selfDefense.State,
 			Resolver:        geoipingress.ResolverConfig{Source: geoipingress.Source(selfDefense.Resolver.Source), TrustedProxies: append([]netip.Prefix(nil), selfDefense.Resolver.TrustedProxies...)},
 			ImpossiblePaths: selfDefense.ImpossiblePaths,
@@ -82,6 +90,12 @@ func stackHTTPHandler(in stackHTTPInput) http.Handler {
 			Probe:           selfDefense.CredentialGateProbe(),
 			Observer:        selfDefense.Observer,
 			Now:             selfDefense.Now,
+		}, h)
+	}
+	if sec.GeoIP.Policy == nil && !sec.SelfDefense.SelfDefenseEnabled() && sec.IPBlocks == nil {
+		h = geoipingress.SnapshotSource(geoipingress.ResolverConfig{
+			Source:         geoipingress.Source(sec.GeoIP.Resolver.Source),
+			TrustedProxies: append([]netip.Prefix(nil), sec.GeoIP.Resolver.TrustedProxies...),
 		}, h)
 	}
 	if sec.GeoIP.Policy != nil {
@@ -92,6 +106,9 @@ func stackHTTPHandler(in stackHTTPInput) http.Handler {
 			Resolver: geoipingress.ResolverConfig{Source: geoipingress.Source(geo.Resolver.Source), TrustedProxies: append([]netip.Prefix(nil), geo.Resolver.TrustedProxies...)},
 			Observer: geo.Observer,
 		}, h)
+	}
+	if in.HostAdmission != nil {
+		h = in.HostAdmission(h)
 	}
 	if in.testOuterWrap != nil {
 		h = in.testOuterWrap(h)
@@ -111,6 +128,8 @@ func stackHTTPHandler(in stackHTTPInput) http.Handler {
 // [stdauth.Middleware] call, so switching the feature on can never add per-request work to a
 // generation that has it off.
 func selfDefenseAuthHandler(log *slog.Logger, sec HTTPSecurityInput, inner http.Handler) http.Handler {
+	inner = httpcontract.WithIngressAdmission(sec.IngressAdmission, inner)
+	inner = stdauth.BlockAdmission(sec.IdentityBlocks, sec.HTTPAuthProviders, inner)
 	selfDefense := sec.SelfDefense
 	if !selfDefense.SelfDefenseEnabled() {
 		return stdauth.Middleware(log, sec.HTTPAuthProviders, inner)

@@ -60,6 +60,15 @@ func (h *Handler) buildPipe() {
 			StreamKeepaliveInterval: h.StreamKeepaliveInterval,
 		},
 		Wire: WireErrors{},
+		SpillFields: frontendpipe.FragmentPaths(
+			[][]string{{"contents", "parts", "text"}, {"systemInstruction", "parts", "text"}},
+			[][]string{
+				{"contents", "parts", "functionResponse", "response"},
+				{"contents", "parts", "function_response", "response"},
+				{"systemInstruction", "parts", "functionResponse", "response"},
+				{"systemInstruction", "parts", "function_response", "response"},
+			},
+		),
 		ResolvePreAdmissionRoute: func(headers http.Header, pm frontendpipe.PathMatch) routing.ResolvedRoute {
 			if sel := h.HTTPHeaders.RouteSelector(headers); sel != "" {
 				return routing.ExplicitRoute(sel)
@@ -75,16 +84,17 @@ func (h *Handler) buildPipe() {
 		},
 		Decode: func(dctx frontendpipe.DecodeContext) (*frontendpipe.Decoded, error) {
 			decoded, err := DecodeGenerateContentRequest(dctx.Body, DecodeOptions{
-				RouteSelector: dctx.RouteSelector,
-				Model:         dctx.Path.Model,
-				Stream:        dctx.Path.Stream,
-				Headers:       dctx.Headers,
-				HTTPHeaders:   h.HTTPHeaders,
+				RouteSelector:   dctx.RouteSelector,
+				Model:           dctx.Path.Model,
+				Stream:          dctx.Path.Stream,
+				Headers:         dctx.Headers,
+				HTTPHeaders:     h.HTTPHeaders,
+				syntaxValidated: dctx.BodyWasValidated(),
 			})
 			if err != nil {
 				return nil, err
 			}
-			return &frontendpipe.Decoded{Call: decoded.Call, Stream: dctx.Path.Stream, RouteSelector: dctx.RouteSelector}, nil
+			return &frontendpipe.Decoded{DirectiveSourceMappingComplete: true, Call: decoded.Call, Stream: dctx.Path.Stream, RouteSelector: dctx.RouteSelector}, nil
 		},
 		BuildEncodeOpts: func(_ *frontendpipe.Decoded) EncodeOptions {
 			return EncodeOptions{ExposeAipUsageExtensions: h.Config.ExposeAipUsageExtensions}

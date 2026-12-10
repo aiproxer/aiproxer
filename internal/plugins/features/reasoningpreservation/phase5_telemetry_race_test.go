@@ -41,22 +41,22 @@ func TestPhase5_telemetryRecordsClassifyOutcomes(t *testing.T) {
 	}
 
 	preservedCall, _ := missingRestoreFixture(t)
-	preservedCall.Messages[0].Parts = append([]aipapi.Part{
-		reasoningPart(aipapi.ReasoningDialectOpenAIChatTextV1, "stored-thought", "", nil),
-	}, preservedCall.Messages[0].Parts...)
+	preservedCall.Items[0].Content = append([]aipapi.ContentPart{
+		{Kind: aipapi.ContentPartReasoning, Reasoning: reasoningPart(aipapi.ReasoningDialectOpenAIChatTextV1, "stored-thought", "", nil).Reasoning},
+	}, preservedCall.Items[0].Content...)
 	if _, err := xform.HandleAttempt(context.Background(), &preservedCall, meta, request.Services{}); err != nil {
 		t.Fatalf("preserved: %v", err)
 	}
 
 	conflictCall, _ := missingRestoreFixture(t)
-	conflictCall.Messages[0].Parts = append([]aipapi.Part{
-		reasoningPart(aipapi.ReasoningDialectOpenAIChatTextV1, "other-thought", "", nil),
-	}, conflictCall.Messages[0].Parts...)
+	conflictCall.Items[0].Content = append([]aipapi.ContentPart{
+		{Kind: aipapi.ContentPartReasoning, Reasoning: reasoningPart(aipapi.ReasoningDialectOpenAIChatTextV1, "other-thought", "", nil).Reasoning},
+	}, conflictCall.Items[0].Content...)
 	if _, err := xform.HandleAttempt(context.Background(), &conflictCall, meta, request.Services{}); err != nil {
 		t.Fatalf("conflict: %v", err)
 	}
 
-	unmatchedCall := aipapi.Call{Messages: []aipapi.Message{assistantMsg(aipapi.TextPart("totally different"))}}
+	unmatchedCall := itemsCallOf(t, assistantMsg(aipapi.TextPart("totally different")))
 	if _, err := xform.HandleAttempt(context.Background(), &unmatchedCall, meta, request.Services{}); err != nil {
 		t.Fatalf("unmatched: %v", err)
 	}

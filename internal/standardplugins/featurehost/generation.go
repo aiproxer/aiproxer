@@ -10,6 +10,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/plugins/features/interleavedthinking"
 	pathvirtualizationconfig "github.com/aiproxer/aiproxer/internal/plugins/features/pathvirtualization/config"
 	"github.com/aiproxer/aiproxer/internal/standardplugins/featurehost/reasoning"
+	mgmtreload "github.com/aiproxer/aiproxer/internal/stdhttp/admin/configreload"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
 	aipfeature "github.com/aiproxer/aiproxer/pkg/aipsdk/feature"
 	sdk "github.com/aiproxer/aiproxer/pkg/aipsdk/secretguard"
@@ -267,6 +268,16 @@ func (r *Runtime) CompileGeneration(ctx context.Context, in GenerationInput) (Ge
 		outLifecycles = append(outLifecycles, classificationLife)
 	}
 	outLifecycles = append(outLifecycles, pm.lifecycles...)
+	// Only observing surfaces bind a detector; the generation compiler
+	// selects the observation epoch from the published predecessor.
+	var compactionDetector runtime.CompactionDetector
+	if runtime.CompactionConsumersBound(aipfeature.Get(outPlanes, aipfeature.PlaneCompactionObservers),
+		aipfeature.Get(outPlanes, aipfeature.PlaneCompactionPreservers)) {
+		compactionDetector = r.CompactionDetector()
+		if compactionDetector == nil {
+			compactionDetector = r.NewCompactionObservationEpoch()
+		}
+	}
 	return GenerationOutput{
 		Bundle: aipfeature.FeatureBundle{
 			PlaneSet:   outPlanes,
@@ -275,7 +286,7 @@ func (r *Runtime) CompileGeneration(ctx context.Context, in GenerationInput) (Ge
 		Planes:     outPlanes,
 		Lifecycles: outLifecycles,
 		CorePorts: CorePorts{
-			CompactionDetector:            r.compactionDetector,
+			CompactionDetector:            compactionDetector,
 			ConversationViewReader:        r.ConversationReader(),
 			ConversationReaderStockOrigin: r.conversationStoreStock && r.conversationStore != nil,
 			ConversationBootstrap:         bootstrap,
@@ -293,6 +304,7 @@ func (r *Runtime) CompileGeneration(ctx context.Context, in GenerationInput) (Ge
 			KeepwarmAdmin:            kwAdmin,
 			TerminalPolicyProjection: r.TerminalPolicyProjection(),
 			ProxyMemoryHTTP:          pm.http,
+			PolicyAutomation:         mgmtreload.NewPolicyAutomationHandler(r.policyAutomation),
 		},
 	}, nil
 }

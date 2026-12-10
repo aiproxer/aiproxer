@@ -129,7 +129,7 @@ func TestDetect_InstructionsAreNeverScanned(t *testing.T) {
 	t.Parallel()
 	call := aipapi.Call{
 		Instructions: []aipapi.Message{textMessage(aipapi.RoleSystem, failureText)},
-		Messages:     []aipapi.Message{toolCallMessage("c1", "edit"), toolMessage("c1", "edit", quietText)},
+		Items:        messageCall(toolCallMessage("c1", "edit"), toolMessage("c1", "edit", quietText)).Items,
 	}
 	if got := mustDetector(t, DefaultLimits()).Detect(call); got.Triggered() {
 		t.Fatalf("pattern ID = %q, want no trigger from instructions", got.PatternID)
@@ -232,8 +232,7 @@ func TestDetect_ItemAuthorityWins(t *testing.T) {
 	t.Parallel()
 	detector := mustDetector(t, DefaultLimits())
 	call := aipapi.Call{
-		Items:    []aipapi.Item{},
-		Messages: []aipapi.Message{toolCallMessage("c1", "edit"), toolMessage("c1", "edit", failureText)},
+		Items: []aipapi.Item{},
 	}
 	if got := detector.Detect(call); got.Triggered() {
 		t.Fatalf("pattern ID = %q, want no trigger from Messages under item authority", got.PatternID)
@@ -245,8 +244,8 @@ func TestDetect_ItemAuthorityWins(t *testing.T) {
 func TestDetect_ToolCallIDWithoutResultName(t *testing.T) {
 	t.Parallel()
 	detector := mustDetector(t, DefaultLimits())
-	named := aipapi.Call{Messages: []aipapi.Message{toolCallMessage("c1", "edit"), toolMessage("c1", "edit", failureText)}}
-	unnamed := aipapi.Call{Messages: []aipapi.Message{toolCallMessage("c1", "edit"), toolMessage("c1", "", failureText)}}
+	named := messageCall(toolCallMessage("c1", "edit"), toolMessage("c1", "edit", failureText))
+	unnamed := messageCall(toolCallMessage("c1", "edit"), toolMessage("c1", "", failureText))
 	gotNamed, gotUnnamed := detector.Detect(named), detector.Detect(unnamed)
 	if gotNamed != gotUnnamed {
 		t.Fatalf("named result gave %+v, unnamed gave %+v", gotNamed, gotUnnamed)

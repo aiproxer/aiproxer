@@ -72,6 +72,50 @@ func TestCloneCall_deepCopiesSlicesAndOptionPointers(t *testing.T) {
 	}
 }
 
+func TestCloneCallPreservesEmptyContainersWithoutSharingCapacity(t *testing.T) {
+	t.Parallel()
+	if got := aipapi.CloneCall(aipapi.Call{}); !reflect.DeepEqual(got, aipapi.Call{}) {
+		t.Errorf("nil containers changed: %#v", got)
+	}
+	for name, call := range map[string]aipapi.Call{
+		"continuation": {Items: []aipapi.Item{}, PreviousResponseID: "previous"},
+		"message": {
+			Instructions: []aipapi.Message{},
+			Messages: []aipapi.Message{
+				{Parts: []aipapi.Part{}},
+				{Parts: []aipapi.Part{{Content: json.RawMessage{}}}},
+			},
+			Tools:              []aipapi.ToolDef{{Parameters: json.RawMessage{}}},
+			Extensions:         map[string]json.RawMessage{"empty": {}, "absent": nil},
+			SemanticExtensions: []aipapi.SemanticExtension{{Data: json.RawMessage{}}},
+		},
+		"empty catalog": {Tools: []aipapi.ToolDef{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := aipapi.CloneCall(call); !reflect.DeepEqual(got, call) {
+				t.Errorf("clone changed container presence: got %#v, want %#v", got, call)
+			}
+		})
+	}
+
+	allowed := []string{"original"}
+	partData, toolData := json.RawMessage("1"), json.RawMessage("2")
+	carriers := []aipapi.SemanticExtension{{Type: "original"}}
+	clone := aipapi.CloneCall(aipapi.Call{
+		ToolChoice:         aipapi.ToolChoice{AllowedTools: allowed[:0]},
+		Messages:           []aipapi.Message{{Parts: []aipapi.Part{{Content: partData[:0]}}}},
+		Tools:              []aipapi.ToolDef{{Parameters: toolData[:0]}},
+		SemanticExtensions: carriers[:0],
+	})
+	clone.ToolChoice.AllowedTools = append(clone.ToolChoice.AllowedTools, "new")
+	clone.Messages[0].Parts[0].Content = append(clone.Messages[0].Parts[0].Content, '3')
+	clone.Tools[0].Parameters = append(clone.Tools[0].Parameters, '4')
+	clone.SemanticExtensions = append(clone.SemanticExtensions, aipapi.SemanticExtension{Type: "new"})
+	if allowed[0] != "original" || string(partData) != "1" || string(toolData) != "2" || carriers[0].Type != "original" {
+		t.Errorf("append to empty clone changed backing storage: %v %s %s %v", allowed, partData, toolData, carriers)
+	}
+}
+
 func TestCloneGenerationOptionsPreservesStopSequencePresence(t *testing.T) {
 	t.Parallel()
 	if aipapi.CloneGenerationOptions(aipapi.GenerationOptions{}).StopSequences != nil {

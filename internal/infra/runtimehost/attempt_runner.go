@@ -8,6 +8,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/configreload"
 	"github.com/aiproxer/aiproxer/internal/core/safety"
 	"github.com/aiproxer/aiproxer/internal/infra/configsource"
+	"github.com/aiproxer/aiproxer/pkg/aipruntime/hostadmission"
 	sdkreload "github.com/aiproxer/aiproxer/pkg/aipsdk/configreload"
 )
 
@@ -18,38 +19,61 @@ type attemptInput struct {
 	ActiveGeneration int64
 	ActiveEffective  *config.EffectiveConfig
 	ActiveSource     *configsource.ActiveSourceVersion
+	lease            *attemptLease
+	command          func(context.Context) (func(), error)
 }
 
 // attemptOutcome is the immutable result of one attemptRunner.Run transaction.
 type attemptOutcome struct {
 	Result          sdkreload.Result
+	proof           attemptProof
 	EffectiveUpdate *config.EffectiveConfig
 	SourceUpdate    *configsource.ActiveSourceVersion
 	SourceOwnerSlot *configsource.SourceOwnerSlot
 	AdoptionReceipt *sourceAdoptionReceipt
+	Pending         *publicationReservation
+	endAttempt      func(sdkreload.Result)
+}
+
+func (o attemptOutcome) resolved(outcome PublicationOutcome) attemptOutcome {
+	o.Pending = nil
+	switch outcome {
+	case PublicationCommitted:
+		o.Result.Category = sdkreload.ResultPublished
+		o.Result.ReasonCategory = configreload.StagePublish
+		o.Result.ActiveGeneration = o.AdoptionReceipt.published.ActiveGeneration
+	default:
+		o.EffectiveUpdate, o.SourceUpdate, o.AdoptionReceipt = nil, nil, nil
+		if outcome == PublicationRolledBack {
+			o.Result.ReasonCategory = "publication-unavailable"
+		}
+	}
+	return o
 }
 
 type attemptRunnerDeps struct {
-	Source   StableConfigSource
-	Loader   EffectiveLoader
-	Classify func(active, candidate *config.EffectiveConfig) ([]configreload.SafeChange, error)
-	Compile  CandidateCompiler
-	Manager  *Manager
-	Observer *ReloadObserver
-	Gate     *attemptGate
-	State    *ReloadState
+	Source        StableConfigSource
+	Loader        EffectiveLoader
+	Classify      func(active, candidate *config.EffectiveConfig) ([]configreload.SafeChange, error)
+	Compile       CandidateCompiler
+	Manager       *Manager
+	Observer      *ReloadObserver
+	Gate          *attemptGate
+	State         *ReloadState
+	PreparePolicy hostadmission.PreparePolicy
 }
 
 // attemptRunner exclusively owns one admitted reload attempt transaction.
 type attemptRunner struct {
-	source   StableConfigSource
-	loader   EffectiveLoader
-	classify func(active, candidate *config.EffectiveConfig) ([]configreload.SafeChange, error)
-	compile  CandidateCompiler
-	mgr      *Manager
-	observer *ReloadObserver
-	gate     *attemptGate
-	state    *ReloadState
+	source        StableConfigSource
+	loader        EffectiveLoader
+	classify      func(active, candidate *config.EffectiveConfig) ([]configreload.SafeChange, error)
+	compile       CandidateCompiler
+	mgr           *Manager
+	observer      *ReloadObserver
+	gate          *attemptGate
+	state         *ReloadState
+	preparePolicy hostadmission.PreparePolicy
 }
 
 func newAttemptRunner(deps attemptRunnerDeps) *attemptRunner {
@@ -60,7 +84,7 @@ func newAttemptRunner(deps attemptRunnerDeps) *attemptRunner {
 	return &attemptRunner{
 		source: deps.Source, loader: deps.Loader, classify: classify,
 		compile: deps.Compile, mgr: deps.Manager, observer: deps.Observer,
-		gate: deps.Gate, state: deps.State,
+		gate: deps.Gate, state: deps.State, preparePolicy: deps.PreparePolicy,
 	}
 }
 
@@ -122,6 +146,10 @@ func (r *attemptRunner) canceled(err error) bool {
 // Run executes exactly one admitted attempt transaction and returns an immutable outcome.
 func (r *attemptRunner) Run(ctx context.Context, in attemptInput) (out attemptOutcome) {
 	res := sdkreload.Result{AttemptID: in.AttemptID, ActiveGeneration: in.ActiveGeneration}
+	proof := attemptProof{kind: fixedFile, id: in.AttemptID}
+	if in.command != nil {
+		proof.kind = policyAPI
+	}
 	endAttempt := func(sdkreload.Result) {}
 	if r.observer != nil {
 		ctx, endAttempt = r.observer.BeginAttempt(ctx, in.Trigger, in.AttemptID, in.ActiveGeneration)
@@ -130,28 +158,12 @@ func (r *attemptRunner) Run(ctx context.Context, in attemptInput) (out attemptOu
 	var gen *Generation
 	var candidateSnapshot *configsource.SourceSnapshot
 	var pendingSourceOwner *configsource.SourceOwnerSlot
-	var pendingSourceUpdate *configsource.ActiveSourceVersion
-	var pendingEffective *config.EffectiveConfig
 	var sourceBorrow *configsource.SourceBorrow
-	var sourceTransferred bool
-	var committed bool
-	var adoptionReceipt *sourceAdoptionReceipt
-	var publishedResult sdkreload.Result
-	var postPublish *publishPostSwap
+	var publication attemptOutcome
 	defer func() {
 		if recover() != nil {
-			if committed {
-				if publishedResult.ActiveGeneration == 0 {
-					publishedResult.ActiveGeneration = r.activeGenerationID()
-				}
-				if adoptionReceipt != nil && !adoptionReceipt.adopted && r.state != nil {
-					r.state.adoptPublishedSource(pendingEffective, pendingSourceUpdate, pendingSourceOwner, publishedResult, adoptionReceipt)
-				}
-				// A committed generation must never lose the owner prepared for it,
-				// even if recovery has to finish source adoption.
-				sourceTransferred = true
-				postPublish.run()
-				out = attemptOutcome{Result: publishedResult, EffectiveUpdate: pendingEffective, SourceUpdate: pendingSourceUpdate, AdoptionReceipt: adoptionReceipt}
+			if receipt := publication.AdoptionReceipt; receipt != nil && receipt.adopted {
+				out = publication.resolved(PublicationCommitted)
 			} else {
 				out = attemptOutcome{Result: sdkreload.Result{
 					Category: sdkreload.ResultInternalFailed, AttemptID: in.AttemptID,
@@ -159,27 +171,22 @@ func (r *attemptRunner) Run(ctx context.Context, in attemptInput) (out attemptOu
 				}}
 			}
 		}
-		if !committed && gen != nil {
+		if gen != nil {
 			_ = r.mgr.discardCandidate(gen)
 		}
-		if sourceBorrow != nil {
-			sourceBorrow.Release()
-		}
-		if !sourceTransferred {
-			if pendingSourceOwner != nil {
-				r.closeSourceOwner(pendingSourceOwner)
-			}
-			if candidateSnapshot != nil {
-				r.closeSourceSnapshot(candidateSnapshot)
-			}
-		}
+		sourceBorrow.Release()
+		r.closeSourceOwner(pendingSourceOwner)
+		r.closeSourceSnapshot(candidateSnapshot)
+		out.proof = proof
 		if out.Result.AttemptID == 0 {
 			out.Result.AttemptID = in.AttemptID
 		}
 		if out.Result.ActiveGeneration == 0 {
 			out.Result.ActiveGeneration = r.activeGenerationID()
 		}
-		endAttempt(out.Result)
+		if out.Pending == nil {
+			endAttempt(out.Result)
+		}
 	}()
 
 	cancelOut := func() attemptOutcome {
@@ -190,6 +197,9 @@ func (r *attemptRunner) Run(ctx context.Context, in attemptInput) (out attemptOu
 		return out
 	}
 
+	if in.command != nil {
+		return r.runPolicyCommand(ctx, in, &res, proof)
+	}
 	activeSrc := cloneActiveSource(in.ActiveSource)
 	stageCtx, endStage := r.beginStage(ctx, configreload.StageRead)
 	snap, atomicRes, err := r.source.ReadStable(stageCtx, activeSrc)
@@ -209,6 +219,10 @@ func (r *attemptRunner) Run(ctx context.Context, in attemptInput) (out attemptOu
 	snap.SetCleanupObserver(r.sourceCleanupObserver())
 	endStage("ok")
 	if atomicRes == configsource.AtomicNoop {
+		if r.isShuttingDown() || ctx.Err() != nil {
+			return cancelOut()
+		}
+		proof.kind, proof.source = fileAtomicNoop, activeSrc
 		out = failOutcome(&res, sdkreload.ResultNoop, configreload.StageNoop)
 		return out
 	}
@@ -228,8 +242,7 @@ func (r *attemptRunner) Run(ctx context.Context, in attemptInput) (out attemptOu
 
 	srcUpdate, sourceOwner := snap.TakeBaseline()
 	candidateSnapshot = nil
-	pendingSourceUpdate, pendingSourceOwner = srcUpdate, sourceOwner
-	pendingEffective = eff
+	pendingSourceOwner = sourceOwner
 	if srcUpdate == nil || sourceOwner == nil || r.state == nil || !sourceOwner.ValidFor(srcUpdate) {
 		out = failOutcome(&res, sdkreload.ResultInternalFailed, configreload.StagePrepare)
 		return out
@@ -245,13 +258,13 @@ func (r *attemptRunner) Run(ctx context.Context, in attemptInput) (out attemptOu
 			return out
 		}
 	}
+	proof.kind, proof.source = fileValidated, cloneActiveSource(srcUpdate)
 	activeEff := in.ActiveEffective
 	if activeEff != nil && activeEff.Identity.PrivateDigest == eff.Identity.PrivateDigest {
 		// Advance source baseline without publishing (req 2.9).
 		res.Category = sdkreload.ResultNoop
 		res.ReasonCategory = configreload.StageNoop
 		out = attemptOutcome{Result: res, SourceUpdate: srcUpdate, SourceOwnerSlot: sourceOwner}
-		sourceTransferred = true
 		pendingSourceOwner = nil
 		return out
 	}
@@ -272,15 +285,15 @@ func (r *attemptRunner) Run(ctx context.Context, in attemptInput) (out attemptOu
 		endStage("ok")
 	}
 
+	if r.preparePolicy != nil && eff.Config.RuntimePolicyConfigured() {
+		if local, handled := r.prepareFilePolicy(ctx, in, &res, proof, eff, srcUpdate, sourceOwner, sourceBorrow); handled {
+			return local
+		}
+	}
 	if r.isShuttingDown() {
 		out = cancelOut()
 		return out
 	}
-	if r.state == nil {
-		out = failOutcome(&res, sdkreload.ResultInternalFailed, configreload.StagePrepare)
-		return out
-	}
-
 	if err := r.mgr.retryDiscardedCandidates(ctx); err != nil {
 		if r.isShuttingDown() || ctx.Err() != nil {
 			return cancelOut()
@@ -339,31 +352,47 @@ func (r *attemptRunner) Run(ctx context.Context, in attemptInput) (out attemptOu
 		return out
 	}
 
-	_, endStage = r.beginStage(ctx, configreload.StagePublish)
+	stageCtx, endStage = r.beginStage(ctx, configreload.StagePublish)
 	res.Category = sdkreload.ResultPublished
 	res.PreviousGeneration = in.ActiveGeneration
 	res.ReasonCategory = configreload.StagePublish
-	publishedResult = res
-	adoptionReceipt = &sourceAdoptionReceipt{}
-	postPublish, publishErr := r.mgr.commitPublish(gen, &committed)
-	var publishedGenID int64
-	if publishErr == nil {
-		publishedGenID = gen.ID()
-		publishedResult.ActiveGeneration = publishedGenID
-		res = publishedResult
-		// State, result, metadata copy, receipt, and owner slot were validated
-		// before commit. Install them before Manager runs post-swap observers.
-		r.state.adoptPublishedSource(eff, srcUpdate, sourceOwner, publishedResult, adoptionReceipt)
-		sourceTransferred = true
-		pendingSourceOwner = nil
-		postPublish.run()
+	receipt := &sourceAdoptionReceipt{proof: proof}
+	publication = attemptOutcome{Result: res, proof: proof, EffectiveUpdate: eff, SourceUpdate: srcUpdate, AdoptionReceipt: receipt}
+	candidate, published := gen, res
+	// The owner retains the source pin; synchronous rollback must not wait on our borrow.
+	sourceBorrow.Release()
+	gen, pendingSourceOwner = nil, nil
+	postPublish, pending, publishErr := r.mgr.commitPublish(stageCtx, candidate, func(outcome PublicationOutcome) {
+		if outcome != PublicationCommitted {
+			r.closeSourceOwner(sourceOwner)
+			return
+		}
+		published.ActiveGeneration = candidate.ID()
+		if !r.state.adoptPublishedSource(eff, srcUpdate, sourceOwner, published, receipt) {
+			r.closeSourceOwner(sourceOwner)
+			return
+		}
+		_ = receipt.closeDisplaced(context.Background())
+	})
+	if pending != nil {
+		publication.Pending = pending
+		publication.Result.Category = sdkreload.ResultPreparationFailed
+		publication.Result.ReasonCategory = "publication-unknown"
+		publication.endAttempt = func(result sdkreload.Result) {
+			endStage(string(result.Category))
+			endAttempt(result)
+		}
+		return publication
 	}
 	if publishErr != nil {
 		switch {
 		case errors.Is(publishErr, ErrRetentionBlocked):
 			res.Category = sdkreload.ResultRetentionBlocked
 			res.ReasonCategory = configreload.StageRetention
-		case errors.Is(publishErr, ErrHostShuttingDown):
+		case errors.Is(publishErr, ErrPublicationUnavailable):
+			res.Category = sdkreload.ResultPreparationFailed
+			res.ReasonCategory = "publication-unavailable"
+		case errors.Is(publishErr, ErrHostShuttingDown) || r.canceled(publishErr):
 			res.Category = sdkreload.ResultCanceled
 			res.ReasonCategory = configreload.StageShutdown
 		default:
@@ -375,10 +404,9 @@ func (r *attemptRunner) Run(ctx context.Context, in attemptInput) (out attemptOu
 		out = attemptOutcome{Result: res}
 		return out
 	}
-	_ = adoptionReceipt.closeDisplaced(context.Background())
-	out = attemptOutcome{Result: res, EffectiveUpdate: eff, SourceUpdate: srcUpdate, AdoptionReceipt: adoptionReceipt}
+	postPublish.run()
 	endStage(string(sdkreload.ResultPublished))
-	return out
+	return publication.resolved(PublicationCommitted)
 }
 
 func (r *attemptRunner) closeSourceOwner(slot *configsource.SourceOwnerSlot) {

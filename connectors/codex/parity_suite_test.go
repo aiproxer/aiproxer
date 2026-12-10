@@ -8,7 +8,9 @@ import (
 	"io"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -527,11 +529,22 @@ func writeTerminalResponse(proc *fakeProcess, id json.RawMessage, turnID string)
 // servingCodexBinary returns an executable path whose `debug models` output is
 // the current content of servedPath, so tests can rotate discovery results
 // between ListModels calls. Discovery is enabled unless the YAML opts out.
+// The binary is the native Go fixture in ./testdata/fakecodex built by
+// "go build" (a real .exe on Windows); production discovery executes it
+// directly, so no shell interprets the executable path or the
+// served-catalog path, which travels in a sidecar file next to the binary.
 func servingCodexBinary(t *testing.T, servedPath string) string {
 	t.Helper()
-	bin := filepath.Join(t.TempDir(), "codex")
-	script := "#!/bin/sh\ncat \"" + servedPath + "\"\n"
-	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+	suffix := ""
+	if runtime.GOOS == "windows" {
+		suffix = ".exe"
+	}
+	bin := filepath.Join(t.TempDir(), "codex"+suffix)
+	cmd := exec.Command("go", "build", "-o", bin, "./testdata/fakecodex")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build fakecodex fixture: %v\n%s", err, out)
+	}
+	if err := os.WriteFile(bin+".served-path", []byte(servedPath), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return bin
@@ -566,7 +579,7 @@ func TestInventory_HTTPRefreshRediscovers(t *testing.T) {
 	served := filepath.Join(t.TempDir(), "models.json")
 	writeServedCatalog(t, served, "gpt-9")
 	inst, err := service.New().Configure(context.Background(), mustCfgSecret(t, service.FactoryKindHTTP,
-		"base_url: "+srv.URL+"\nexecutable: "+servingCodexBinary(t, served)+"\n", map[string]string{"api_token": "tok"}))
+		"base_url: "+srv.URL+"\nexecutable: "+filepath.ToSlash(servingCodexBinary(t, served))+"\n", map[string]string{"api_token": "tok"}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -584,7 +597,7 @@ func TestInventory_AppServerRefreshRediscovers(t *testing.T) {
 	served := filepath.Join(t.TempDir(), "models.json")
 	writeServedCatalog(t, served, "gpt-9")
 	inst, err := service.New().Configure(context.Background(), mustCfg(t, service.FactoryKindAppServer,
-		"default_workspace: "+filepath.ToSlash(t.TempDir())+"\nexecutable: "+servingCodexBinary(t, served)+"\n"))
+		"default_workspace: "+filepath.ToSlash(t.TempDir())+"\nexecutable: "+filepath.ToSlash(servingCodexBinary(t, served))+"\n"))
 	if err != nil {
 		t.Fatal(err)
 	}

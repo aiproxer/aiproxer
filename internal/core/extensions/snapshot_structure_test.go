@@ -60,6 +60,7 @@ func TestRequestRuntimeSnapshot_NoRawPlaneFields(t *testing.T) {
 		"timeoutBudget",
 		"timeoutGuard",
 		"featurePlanes",
+		"directiveEvidence",
 		"gen",
 	}
 

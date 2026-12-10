@@ -15,11 +15,7 @@ func orderedItemProjectionTarget(spec BackendSpec) aipapi.OrderedItemProjectionT
 	return target
 }
 
-// normalizeLegacyAuthority maps a legacy message-authority call onto an
-// item-authority call through the explicit canonical legacy→ordered-items
-// projector (Requirement 9.13, Task 5.3). Item-authority calls pass through
-// unchanged. The source call is never mutated: the projected call is a deep
-// clone with the ordered items replacing the legacy Instructions/Messages.
+// normalizeLegacyAuthority projects legacy documents once; ordered argument text is already canonical.
 func normalizeLegacyAuthority(id string, spec BackendSpec, call aipapi.Call) (aipapi.Call, error) {
 	if call.HasItemAuthority() {
 		return call, nil
@@ -28,21 +24,9 @@ func normalizeLegacyAuthority(id string, spec BackendSpec, call aipapi.Call) (ai
 	if err != nil {
 		return aipapi.Call{}, fmt.Errorf("%s: %w", id, err)
 	}
-	for i := range items {
-		if items[i].Kind != aipapi.ItemKindToolCall || items[i].ToolCall == nil {
-			continue
-		}
-		args, err := wireMessageToolArguments(items[i].ToolCall.Arguments)
-		if err != nil {
-			return aipapi.Call{}, fmt.Errorf("%s: item %d: %w", id, i, err)
-		}
-		toolCall := *items[i].ToolCall
-		toolCall.Arguments = args
-		items[i].ToolCall = &toolCall
-	}
+	call.Messages = nil
+	call.Instructions = nil
 	out := aipapi.CloneCall(call)
-	out.Instructions = nil
-	out.Messages = nil
 	out.Items = items
 	return out, nil
 }

@@ -2,12 +2,14 @@ package gemini
 
 import (
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/credpool"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/modeldiscover"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols/geminigenerate"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk"
 )
 
 // Config configures the Gemini generateContent backend connector (official genai SDK).
@@ -35,7 +37,17 @@ type Config struct {
 	QuotaSwitchThreshold time.Duration
 }
 
-const DefaultBaseURL = "https://generativelanguage.googleapis.com"
+const (
+	DefaultBaseURL = "https://generativelanguage.googleapis.com"
+	// NativeBatchEndpoint is the certified model surface a native Gemini batch
+	// targets. The batch item's own path carries the model, so the frozen
+	// identity is the model surface, and native planning matches it exactly.
+	NativeBatchEndpoint = "/v1beta/models"
+	// NativeBatchProtocol names the certified Gemini protocol family. It is
+	// distinct from other families so a plan for one never resolves a backend
+	// certified only for another.
+	NativeBatchProtocol = "gemini"
+)
 
 // New returns a runtime backend that invokes Gemini generateContent streaming via google.golang.org/genai.
 func New(cfg Config) execbackend.Backend {
@@ -48,7 +60,7 @@ func New(cfg Config) execbackend.Backend {
 	if len(structured) > 0 {
 		invAPIKey, invAPIKeys = "", nil
 	}
-	return geminigenerate.NewBackend(geminigenerate.Config{
+	be := geminigenerate.NewBackend(geminigenerate.Config{
 		BackendID:            ID,
 		BaseURL:              cfg.BaseURL,
 		APIKey:               cfg.APIKey,
@@ -65,6 +77,24 @@ func New(cfg Config) execbackend.Backend {
 			QuotaSwitchThreshold: cfg.QuotaSwitchThreshold,
 		},
 	})
+	// Native planning resolves admission facts locally and then releases them
+	// behind a frozen credential binding, so only a stock-origin instance may
+	// declare the family. A custom origin speaks the protocol but is not
+	// certified for that binding.
+	if supportsNativePlanning(cfg) {
+		be.NativePlanProtocol = NativeBatchProtocol
+		be.NativePlanEndpoint = NativeBatchEndpoint
+		be.NativePlanOrigin = DefaultBaseURL
+		be.NativeCredentialHeader = aipsdk.HeaderGoogleAPIKey
+	}
+	return be
+}
+
+// supportsNativePlanning is an explicit stock-origin fact: a native batch
+// backend is certified only when it targets the provider's own origin.
+func supportsNativePlanning(cfg Config) bool {
+	base := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
+	return base == "" || base == DefaultBaseURL
 }
 
 // credentialSecrets projects structured credentials to ordered secret strings

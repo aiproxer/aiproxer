@@ -44,6 +44,6 @@ func (WireErrors) WriteEncodeFailed(w http.ResponseWriter) error {
 }
 
 func (WireErrors) WriteExecuteError(w http.ResponseWriter, out execerr.Outcome) error {
-	status, msg, gstatus := frontendpipe.MapGeminiExecuteError(out)
-	return WriteErrorJSONWithStatus(w, status, msg, gstatus)
+	frontendpipe.WriteLimitHeaders(w, out, false)
+	return writeAPIError(w, executeAPIError(out))
 }

@@ -3,12 +3,13 @@ package acp
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"slices"
 	"strings"
 	"sync"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/streampump"
@@ -268,7 +269,7 @@ func (b *NDJSONStreamBase) Recv(ctx context.Context) (aipapi.Event, error) {
 		}
 
 		var probe map[string]any
-		if err := json.Unmarshal([]byte(line), &probe); err != nil {
+		if err := jsoncodec.Unmarshal([]byte(line), &probe); err != nil {
 			b.mu.Lock()
 			preOutput := !b.responseStarted
 			b.mu.Unlock()

@@ -2,17 +2,17 @@ package openresponses
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/core/jsonpresence"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 const (
-	MaxRequestBytes = 8 * 1024 * 1024 // 8 MiB max request body
+	MaxRequestBytes = 32 * 1024 * 1024 // 32 MiB max request body
 	MaxJSONDepth    = 64
 )
 
@@ -25,9 +25,22 @@ func isPrefixedType(t string) bool {
 // An omitted limits argument uses DefaultLimits for compatibility with existing
 // internal callers; production frontends may pass their validated limits.
 func DecodeRequest(data []byte, configured ...Limits) (*WireResponseParam, aipapi.Call, error) {
-	limits := DefaultLimits()
-	if len(configured) > 0 && configured[0] != (Limits{}) {
+	var limits Limits
+	if len(configured) > 0 {
 		limits = configured[0]
+	}
+	return decodeRequest(data, limits, false)
+}
+
+// DecodeHTTPCreateRequest uses the canonical request codec with the legacy HTTP
+// create allowance for unambiguous plain messages lacking a type discriminator.
+func DecodeHTTPCreateRequest(data []byte, limits Limits) (*WireResponseParam, aipapi.Call, error) {
+	return decodeRequest(data, limits, true)
+}
+
+func decodeRequest(data []byte, limits Limits, allowPlainMessages bool) (*WireResponseParam, aipapi.Call, error) {
+	if limits == (Limits{}) {
+		limits = DefaultLimits()
 	}
 	if limits.MaxItemDepth <= 0 {
 		limits.MaxItemDepth = MaxJSONDepth
@@ -44,19 +57,22 @@ func DecodeRequest(data []byte, configured ...Limits) (*WireResponseParam, aipap
 		return nil, aipapi.Call{}, err
 	}
 
-	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder := jsoncodec.NewDecoder(bytes.NewReader(data))
 	decoder.UseNumber()
 
-	var rawMap map[string]json.RawMessage
+	var rawMap map[string]jsoncodec.RawMessage
 	if err := decoder.Decode(&rawMap); err != nil {
 		return nil, aipapi.Call{}, fmt.Errorf("%w: %w", ErrDecodeFailed, err)
 	}
 
-	// Unmarshal into WireResponseParam
+	// The strict pass above already proved these bytes, so the validated entry
+	// point skips a second scan.
 	var param WireResponseParam
-	if err := json.Unmarshal(data, &param); err != nil {
+	if err := jsoncodec.UnmarshalValidated(data, &param); err != nil {
 		return nil, aipapi.Call{}, fmt.Errorf("%w: %w", ErrDecodeFailed, err)
 	}
+
+	param.DirectiveSourceMappingComplete = true
 
 	// Check for conflicting legacy fields (e.g. "messages" or "instructions" alongside "input")
 	if _, hasMessages := rawMap["messages"]; hasMessages {
@@ -71,7 +87,7 @@ func DecodeRequest(data []byte, configured ...Limits) (*WireResponseParam, aipap
 	}
 
 	// Collect extra top-level fields
-	param.ExtraFields = make(map[string]json.RawMessage)
+	param.ExtraFields = make(map[string]jsoncodec.RawMessage)
 	knownFields := map[string]bool{
 		"model": true, "input": true, "instructions": true, "tools": true,
 		"tool_choice": true, "parallel_tool_calls": true, "temperature": true,
@@ -88,7 +104,7 @@ func DecodeRequest(data []byte, configured ...Limits) (*WireResponseParam, aipap
 		"stream_options": true, "top_logprobs": true,
 	}
 
-	extensions := make(map[string]json.RawMessage)
+	extensions := make(map[string]jsoncodec.RawMessage)
 	for k, v := range rawMap {
 		if !knownFields[k] {
 			param.ExtraFields[k] = cloneBytes(v)
@@ -107,7 +123,7 @@ func DecodeRequest(data []byte, configured ...Limits) (*WireResponseParam, aipap
 		if len(trimmed) > 0 && trimmed[0] == '"' {
 			// Input is a string shortcut
 			var textInput string
-			if err := json.Unmarshal(trimmed, &textInput); err != nil {
+			if err := jsoncodec.UnmarshalValidated(trimmed, &textInput); err != nil {
 				return nil, aipapi.Call{}, fmt.Errorf("%w: invalid string input", ErrDecodeFailed)
 			}
 			canonicalItems = []aipapi.Item{
@@ -126,7 +142,7 @@ func DecodeRequest(data []byte, configured ...Limits) (*WireResponseParam, aipap
 		} else if len(trimmed) > 0 && trimmed[0] == '[' {
 			// Input is an item array
 			var wireItems []WireItem
-			if err := json.Unmarshal(trimmed, &wireItems); err != nil {
+			if err := jsoncodec.UnmarshalValidated(trimmed, &wireItems); err != nil {
 				return nil, aipapi.Call{}, fmt.Errorf("%w: invalid item array input: %v", ErrDecodeFailed, err)
 			}
 			if err := ValidateItemCount(len(wireItems), limits); err != nil {
@@ -142,11 +158,15 @@ func DecodeRequest(data []byte, configured ...Limits) (*WireResponseParam, aipap
 				return nil, aipapi.Call{}, err
 			}
 			for i, w := range wireItems {
+				if allowPlainMessages && w.legacyPlainMessage {
+					w.Type = "message"
+				}
 				item, keep, err := DecodeReplayItem(w, limits)
 				if err != nil {
 					return nil, aipapi.Call{}, fmt.Errorf("item[%d]: %w", i, err)
 				}
 				if !keep {
+					param.DirectiveSourceMappingComplete = false
 					continue
 				}
 				canonicalItems = append(canonicalItems, item)
@@ -242,7 +262,7 @@ func DecodeRequest(data []byte, configured ...Limits) (*WireResponseParam, aipap
 		Extensions:         extensions,
 	}
 
-	if err := call.Validate(); err != nil {
+	if err := call.ValidateForAssembly(); err != nil {
 		return nil, aipapi.Call{}, fmt.Errorf("%w: canonical call validation failed: %w", ErrDecodeFailed, err)
 	}
 
@@ -252,12 +272,12 @@ func DecodeRequest(data []byte, configured ...Limits) (*WireResponseParam, aipap
 // decodeReasoningControl accepts only the lossless subset represented by the
 // canonical contract: an object containing only a string effort. Null and
 // omission are equivalent because GenerationOptions has no presence carrier.
-func decodeReasoningControl(raw json.RawMessage) (string, error) {
+func decodeReasoningControl(raw jsoncodec.RawMessage) (string, error) {
 	if jsonpresence.IsAbsentOrJSONNull(raw) {
 		return "", nil
 	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+	var fields map[string]jsoncodec.RawMessage
+	if err := jsoncodec.UnmarshalValidated(raw, &fields); err != nil || fields == nil {
 		if err == nil {
 			err = errors.New("must be a JSON object")
 		}
@@ -273,7 +293,7 @@ func decodeReasoningControl(raw json.RawMessage) (string, error) {
 		return "", nil
 	}
 	var effort string
-	if err := json.Unmarshal(rawEffort, &effort); err != nil {
+	if err := jsoncodec.UnmarshalValidated(rawEffort, &effort); err != nil {
 		return "", fmt.Errorf("%w: reasoning.effort must be a string", ErrDecodeFailed)
 	}
 	effort = strings.TrimSpace(effort)
@@ -301,12 +321,12 @@ func validReasoningEffort(effort string) bool {
 // MIME type. Empty text controls and null format are equivalent to omission.
 // The canonical contract has no carrier for any other text-level or format
 // fields, so they are rejected before execution.
-func decodeTextFormat(raw json.RawMessage) (string, error) {
+func decodeTextFormat(raw jsoncodec.RawMessage) (string, error) {
 	if !jsonpresence.IsPresentNonNullJSON(raw) {
 		return "", nil
 	}
-	var text map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &text); err != nil || text == nil {
+	var text map[string]jsoncodec.RawMessage
+	if err := jsoncodec.UnmarshalValidated(raw, &text); err != nil || text == nil {
 		if err == nil {
 			err = fmt.Errorf("text must be a JSON object")
 		}
@@ -328,8 +348,8 @@ func decodeTextFormat(raw json.RawMessage) (string, error) {
 	if len(text) != 1 {
 		return "", fmt.Errorf("%w: text contains unsupported fields", ErrDecodeFailed)
 	}
-	var format map[string]json.RawMessage
-	if err := json.Unmarshal(formatRaw, &format); err != nil || format == nil {
+	var format map[string]jsoncodec.RawMessage
+	if err := jsoncodec.UnmarshalValidated(formatRaw, &format); err != nil || format == nil {
 		if err == nil {
 			err = fmt.Errorf("text.format must be a JSON object")
 		}
@@ -343,7 +363,7 @@ func decodeTextFormat(raw json.RawMessage) (string, error) {
 		return "", fmt.Errorf("%w: text.format.type is required", ErrDecodeFailed)
 	}
 	var typ string
-	if err := json.Unmarshal(typeRaw, &typ); err != nil {
+	if err := jsoncodec.UnmarshalValidated(typeRaw, &typ); err != nil {
 		return "", fmt.Errorf("%w: text.format.type is required", ErrDecodeFailed)
 	}
 	switch typ {
@@ -372,7 +392,7 @@ func decodeToolChoice(raw []byte) (aipapi.ToolChoice, error) {
 
 	if trimmed[0] == '"' {
 		var s string
-		if err := json.Unmarshal(trimmed, &s); err != nil {
+		if err := jsoncodec.UnmarshalValidated(trimmed, &s); err != nil {
 			return aipapi.ToolChoice{}, fmt.Errorf("%w: invalid string tool_choice", ErrDecodeFailed)
 		}
 		switch s {
@@ -388,14 +408,14 @@ func decodeToolChoice(raw []byte) (aipapi.ToolChoice, error) {
 	}
 
 	if trimmed[0] == '{' {
-		var rawObj map[string]json.RawMessage
-		if err := json.Unmarshal(trimmed, &rawObj); err != nil {
+		var rawObj map[string]jsoncodec.RawMessage
+		if err := jsoncodec.UnmarshalValidated(trimmed, &rawObj); err != nil {
 			return aipapi.ToolChoice{}, fmt.Errorf("%w: invalid object tool_choice", ErrDecodeFailed)
 		}
 
 		typeVal := ""
 		if t, ok := rawObj["type"]; ok {
-			if err := json.Unmarshal(t, &typeVal); err != nil {
+			if err := jsoncodec.UnmarshalValidated(t, &typeVal); err != nil {
 				return aipapi.ToolChoice{}, fmt.Errorf("%w: invalid object tool_choice type", ErrDecodeFailed)
 			}
 		}
@@ -406,14 +426,14 @@ func decodeToolChoice(raw []byte) (aipapi.ToolChoice, error) {
 			// emit it (the encoder uses the official direct form).
 			name := ""
 			if rawName, ok := rawObj["name"]; ok {
-				if err := json.Unmarshal(rawName, &name); err != nil {
+				if err := jsoncodec.UnmarshalValidated(rawName, &name); err != nil {
 					return aipapi.ToolChoice{}, fmt.Errorf("%w: invalid function tool_choice name", ErrDecodeFailed)
 				}
 			}
 			if name == "" {
 				if fn, ok := rawObj["function"]; ok {
 					var funcObj WireToolChoiceFunctionName
-					if err := json.Unmarshal(fn, &funcObj); err != nil {
+					if err := jsoncodec.UnmarshalValidated(fn, &funcObj); err != nil {
 						return aipapi.ToolChoice{}, fmt.Errorf("%w: invalid function tool_choice object", ErrDecodeFailed)
 					}
 					name = funcObj.Name
@@ -439,11 +459,11 @@ func decodeToolChoice(raw []byte) (aipapi.ToolChoice, error) {
 // canonical subset. The subset is a hard constraint: only the named tools may be
 // invoked, while the full Tools list stays visible. The optional mode is one of
 // "auto" (default), "none", or "required".
-func decodeAllowedTools(rawObj map[string]json.RawMessage) (aipapi.ToolChoice, error) {
+func decodeAllowedTools(rawObj map[string]jsoncodec.RawMessage) (aipapi.ToolChoice, error) {
 	mode := aipapi.ToolChoiceAuto
 	if raw, ok := rawObj["mode"]; ok {
 		var s string
-		if err := json.Unmarshal(raw, &s); err != nil {
+		if err := jsoncodec.UnmarshalValidated(raw, &s); err != nil {
 			return aipapi.ToolChoice{}, fmt.Errorf("%w: invalid allowed_tools mode", ErrDecodeFailed)
 		}
 		switch s {
@@ -463,7 +483,7 @@ func decodeAllowedTools(rawObj map[string]json.RawMessage) (aipapi.ToolChoice, e
 		return aipapi.ToolChoice{}, fmt.Errorf("%w: allowed_tools requires a tools array", ErrDecodeFailed)
 	}
 	var refs []WireToolChoiceAllowedToolRef
-	if err := json.Unmarshal(rawTools, &refs); err != nil {
+	if err := jsoncodec.UnmarshalValidated(rawTools, &refs); err != nil {
 		return aipapi.ToolChoice{}, fmt.Errorf("%w: invalid allowed_tools tools array", ErrDecodeFailed)
 	}
 	if len(refs) == 0 {

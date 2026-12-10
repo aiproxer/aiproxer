@@ -2,12 +2,13 @@ package appserver
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/connector-support/acp"
 	"github.com/aiproxer/aiproxer/connectors/codex/internal/reasoning"
@@ -74,7 +75,7 @@ func (s *codexStream) HandleServerRequest(ctx context.Context, probe map[string]
 // responses (ignored); notifications are mapped via mapNotification.
 func (s *codexStream) MapLine(_ context.Context, _ string, probe map[string]any) ([]aipapi.Event, error) {
 	if id, ok := probe["id"]; ok && id != nil {
-		idBytes, _ := json.Marshal(id)
+		idBytes, _ := jsoncodec.Marshal(id)
 		idStr := strings.TrimSpace(string(idBytes))
 		turnIDStr := strconv.FormatInt(s.turnRPCID, 10)
 		if idStr == turnIDStr {
@@ -258,9 +259,9 @@ func (s *codexStream) handleServerRequest(ctx context.Context, probe map[string]
 		// which sends a -32601 error response and continues).
 		return fmt.Errorf("codex: handle server request method %s: %w", method, err)
 	}
-	respBody, err := json.Marshal(map[string]any{
+	respBody, err := jsoncodec.Marshal(map[string]any{
 		"jsonrpc": "2.0",
-		"id":      json.RawMessage(idBytes),
+		"id":      jsoncodec.RawMessage(idBytes),
 		"result":  res,
 	})
 	if err != nil {

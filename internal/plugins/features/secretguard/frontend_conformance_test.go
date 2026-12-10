@@ -328,9 +328,9 @@ func decodeOpenAIResponsesCall(location, secret string) (*aipapi.Call, error) {
 	case "tool_call_arguments":
 		body = fmt.Sprintf(`{"model":"gpt-4o-mini","input":[{"type":"function_call","call_id":"call_1","name":"fn","arguments":{"token":"%s"}}]}`, secret)
 	case "tool_role_text":
-		body = fmt.Sprintf(`{"model":"gpt-4o-mini","input":[{"role":"tool","content":"%s"}]}`, secret)
+		body = fmt.Sprintf(`{"model":"gpt-4o-mini","input":[{"type":"function_call","call_id":"call_1","name":"fn","arguments":"{}"},{"type":"function_call_output","call_id":"call_1","output":"%s"}]}`, secret)
 	case "tool_result":
-		body = fmt.Sprintf(`{"model":"gpt-4o-mini","input":[{"type":"function_call_output","call_id":"call_1","output":{"token":"%s"}}]}`, secret)
+		body = fmt.Sprintf(`{"model":"gpt-4o-mini","input":[{"type":"function_call","call_id":"call_1","name":"fn","arguments":"{}"},{"type":"function_call_output","call_id":"call_1","output":{"token":"%s"}}]}`, secret)
 	case "tool_description_schema":
 		body = fmt.Sprintf(`{"model":"gpt-4o-mini","input":[{"role":"user","content":"ping"}],"tools":[{"type":"function","function":{"name":"fn","description":"uses secret","parameters":{"type":"object","properties":{"token":{"default":"%s"}}}}}]}`, secret)
 	default:
@@ -403,9 +403,9 @@ func decodeGeminiCall(location, secret string) (*aipapi.Call, error) {
 	case "tool_call_arguments":
 		body = fmt.Sprintf(`{"contents":[{"role":"user","parts":[{"text":"ping"}]},{"role":"model","parts":[{"functionCall":{"name":"fn","args":{"token":"%s"}}}]}]}`, secret)
 	case "tool_role_text":
-		body = fmt.Sprintf(`{"contents":[{"role":"user","parts":[{"text":"ping"}]},{"role":"user","parts":[{"functionResponse":{"name":"fn","response":"%s"}}]}]}`, secret)
+		body = fmt.Sprintf(`{"contents":[{"role":"user","parts":[{"text":"ping"}]},{"role":"model","parts":[{"functionCall":{"name":"fn","args":{}}}]},{"role":"user","parts":[{"functionResponse":{"name":"fn","response":"%s"}}]}]}`, secret)
 	case "tool_result":
-		body = fmt.Sprintf(`{"contents":[{"role":"user","parts":[{"text":"ping"}]},{"role":"user","parts":[{"functionResponse":{"name":"fn","response":{"token":"%s"}}}]}]}`, secret)
+		body = fmt.Sprintf(`{"contents":[{"role":"user","parts":[{"text":"ping"}]},{"role":"model","parts":[{"functionCall":{"name":"fn","args":{}}}]},{"role":"user","parts":[{"functionResponse":{"name":"fn","response":{"token":"%s"}}}]}]}`, secret)
 	case "tool_description_schema":
 		body = fmt.Sprintf(`{"contents":[{"role":"user","parts":[{"text":"ping"}]}],"tools":[{"functionDeclarations":[{"name":"fn","description":"uses secret","parameters":{"type":"object","properties":{"token":{"default":"%s"}}}}]}]}`, secret)
 	default:

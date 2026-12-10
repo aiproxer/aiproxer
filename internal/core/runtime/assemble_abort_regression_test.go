@@ -46,7 +46,8 @@ func TestAttemptSession_AbortBeforeReturn_ClosesStreamAndReleasesAuthority(t *te
 	aScope := coord.StartALeg("a-1")
 	stream := &trackingStream{}
 	bleg := b2bua.BLegRecord{BLegID: "b-1", Seq: 1}
-	if err := aScope.RegisterBLeg(context.Background(), leglifecycle.BLegHandle{ID: bleg.BLegID, Attempt: stream}); err != nil {
+	_, permit, err := aScope.BeginBLegLaunch(context.Background(), bleg.BLegID)
+	if err != nil {
 		t.Fatalf("register b-leg: %v", err)
 	}
 
@@ -81,6 +82,10 @@ func TestAttemptSession_AbortBeforeReturn_ClosesStreamAndReleasesAuthority(t *te
 		finalStreamObs: &extensions.FinalStreamObservationSession{},
 	})
 
+	sess.bindLaunchPermit(permit)
+	if _, err := permit.Commit(stream); err != nil {
+		t.Fatal(err)
+	}
 	cause := errors.New("observer open fail")
 	if err := sess.AbortBeforeReturn(context.Background(), cause); !errors.Is(err, cause) {
 		t.Fatalf("abort must return cause, got %v", err)

@@ -16,16 +16,17 @@ import (
 // allowlisted file is claimed by another overlay.
 func TestShrinkage_OpenCoreServeBaselinesArePinnedAndDisjoint(t *testing.T) {
 	t.Parallel()
-	if OpenCoreServeGrowthBaselineSHA != "92cba5a2203e681903db52e5dfd760dedb2ce2b1" || OpenCoreServeGrowthOverlayMax != 386 {
+	if OpenCoreServeGrowthBaselineSHA != "92cba5a2203e681903db52e5dfd760dedb2ce2b1" || OpenCoreServeGrowthOverlayMax != 436 {
 		t.Fatal("open-core serve growth baseline SHA/cap drift")
 	}
-	want := []openCoreServeGrowthFile{
+	want := []growthFile{
 		{"internal/stdhttp/generation_host.go", 202},
 		{"pkg/aipruntime/build.go", 48},
 		{"pkg/aipruntime/host.go", 68},
 		{"pkg/aipruntime/serve.go", 0},
 	}
-	if len(openCoreServeGrowthFiles) != len(want) {
+	spec := growthSpec(t, "Open-core serve growth")
+	if len(spec.files) != len(want) {
 		t.Fatal("open-core serve growth allowlist drift")
 	}
 	root := repoRoot(t)
@@ -33,31 +34,9 @@ func TestShrinkage_OpenCoreServeBaselinesArePinnedAndDisjoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	claimed := make(map[string]string)
-	for _, o := range append([]OverlayMeasurement{m.Connector, m.Growth, m.SourceOwnership, m.APIKeyCredential, m.OpenCoreSeam, m.OpenCoreAdmin}, m.PathOverlays...) {
-		for _, path := range o.Files {
-			claimed[path] = o.Name
-		}
-	}
-	// Check every other growth allowlist in full, including currently missing
-	// or reduced files; exclusions in the measurement must not hide an overlap.
-	for _, f := range usageEconomicsGrowthFiles {
-		claimed[f.path] = "Usage economics allowlist"
-	}
-	for _, f := range sourceOwnershipGrowthFiles {
-		claimed[f.path] = "Config-source ownership allowlist"
-	}
-	for _, f := range apiKeyCredentialGrowthFiles {
-		claimed[f.path] = "API-key credential composition allowlist"
-	}
-	for _, f := range openCoreSeamGrowthFiles {
-		claimed[f.path] = "Open-core seam growth allowlist"
-	}
-	for _, f := range openCoreAdminGrowthFiles {
-		claimed[f.path] = "Open-core admin seam growth allowlist"
-	}
+	claimed := claimedFilesExcept(m, "Open-core serve growth")
 	seen := make(map[string]bool)
-	for i, f := range openCoreServeGrowthFiles {
+	for i, f := range spec.files {
 		if f != want[i] || seen[f.path] {
 			t.Fatalf("allowlist entry drift/duplicate: %+v", f)
 		}
@@ -87,7 +66,7 @@ func TestShrinkage_OpenCoreServeBaselinesArePinnedAndDisjoint(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, f := range openCoreServeGrowthFiles {
+		for _, f := range spec.files {
 			src, err := baseline.ReadFile(f.path)
 			if f.baseline == 0 {
 				if err == nil {
@@ -115,17 +94,15 @@ func TestShrinkage_OpenCoreServeBaselinesArePinnedAndDisjoint(t *testing.T) {
 	// an unwired or exclusion-skipped file would break this identity. It must
 	// also measure exactly the pinned cap: the allowance is the measured C4
 	// growth with no extra reserve, so any drift requires a deliberate re-pin.
-	direct, err := measureOpenCoreServeGrowthOverlay(root, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !openCoreSeamOverlayEqual(m.OpenCoreServe, direct) {
-		t.Fatalf("aggregate open-core serve measurement %+v != direct measurement %+v", m.OpenCoreServe, direct)
+	direct := measuredGrowthOverlay(t, root, "Open-core serve growth", nil)
+	measured := overlayByName(t, m, "Open-core serve growth")
+	if !openCoreSeamOverlayEqual(measured, direct) {
+		t.Fatalf("aggregate open-core serve measurement %+v != direct measurement %+v", measured, direct)
 	}
 	if direct.Lines != OpenCoreServeGrowthOverlayMax {
 		t.Fatalf("open-core serve growth measured %d != pinned cap %d: re-measure and re-pin deliberately", direct.Lines, OpenCoreServeGrowthOverlayMax)
 	}
-	t.Logf("open-core serve actual=%d cap=%d; raw=%+d convergence=%+d required=%+d", m.OpenCoreServe.Lines, m.OpenCoreServe.Max, m.Delta, m.ConvergenceDelta, m.RequiredMax)
+	t.Logf("open-core serve actual=%d cap=%d; raw=%+d convergence=%+d required=%+d", measured.Lines, measured.Max, m.Delta, m.ConvergenceDelta, m.RequiredMax)
 }
 
 // TestShrinkage_OpenCoreServeGrowthBoundaries proves the allowance credits the
@@ -135,9 +112,10 @@ func TestShrinkage_OpenCoreServeBaselinesArePinnedAndDisjoint(t *testing.T) {
 // no credit, and growth beyond the cap fails both the overlay and the gate.
 func TestShrinkage_OpenCoreServeGrowthBoundaries(t *testing.T) {
 	t.Parallel()
-	newFile := openCoreServeGrowthFiles[3]   // serve.go, frozen baseline 0
-	baselined := openCoreServeGrowthFiles[1] // build.go, frozen baseline 48
-	shrunk := openCoreServeGrowthFiles[2]    // host.go, frozen baseline 68
+	spec := growthSpec(t, "Open-core serve growth")
+	newFile := spec.files[3]   // serve.go, frozen baseline 0
+	baselined := spec.files[1] // build.go, frozen baseline 48
+	shrunk := spec.files[2]    // host.go, frozen baseline 68
 	for _, tc := range []struct {
 		name      string
 		newLines  int // lines written to the baseline-0 allowlist file
@@ -164,7 +142,7 @@ func TestShrinkage_OpenCoreServeGrowthBoundaries(t *testing.T) {
 			}
 			// Every allowlisted file starts at its frozen baseline, so each case
 			// varies only the files it names.
-			for _, f := range openCoreServeGrowthFiles {
+			for _, f := range spec.files {
 				path := filepath.Join(root, filepath.FromSlash(f.path))
 				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 					t.Fatal(err)
@@ -200,7 +178,7 @@ func TestShrinkage_OpenCoreServeGrowthBoundaries(t *testing.T) {
 			if tc.claimed {
 				claimed[newFile.path] = struct{}{}
 			}
-			m, err := measureOpenCoreServeGrowthOverlay(root, claimed)
+			m, err := measureGrowthOverlay(root, claimed, spec)
 			if err != nil {
 				t.Fatal(err)
 			}

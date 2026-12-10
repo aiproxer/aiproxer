@@ -1,6 +1,7 @@
 package conversationprojection
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
@@ -26,6 +27,10 @@ type identityTrajectory[T any] struct {
 	elems []T
 	ids   []MessageIdentity
 	errs  []error
+	// unhashed marks a table built for a projection that cannot consume an
+	// identity. Its errs still carry each element's atom validation failure, but
+	// no digest was computed and ids is nil.
+	unhashed bool
 }
 
 func newIdentityTrajectory[T any](elems []T, identify func(T) (MessageIdentity, error)) identityTrajectory[T] {
@@ -36,6 +41,23 @@ func newIdentityTrajectory[T any](elems []T, identify func(T) (MessageIdentity, 
 	}
 	for i := range elems {
 		t.ids[i], t.errs[i] = identify(elems[i])
+	}
+	return t
+}
+
+// newValidationTrajectory records what identity derivation would report per
+// element without computing the digest. A projection with no exclusion tag and no
+// steering overlay cannot exclude anything and has no anchor to resolve, so no
+// phase of it can read a trajectory identity. Each atom is still normalized
+// and checked for serialization errors, retaining the same per-element failure.
+func newValidationTrajectory[T any](elems []T, atom func(T) (MessageAtomV1, error)) identityTrajectory[T] {
+	t := identityTrajectory[T]{elems: elems, errs: make([]error, len(elems)), unhashed: true}
+	for i := range elems {
+		a, err := atom(elems[i])
+		if err == nil {
+			err = validateAtom(a)
+		}
+		t.errs[i] = err
 	}
 	return t
 }
@@ -60,7 +82,26 @@ func newMessageItemTrajectory(call aipapi.Call) itemTrajectory {
 		}
 		t.ids[i], t.errs[i] = ItemIdentityOf(call.Items[i])
 	}
-	return t
+	return itemTrajectory{identityTrajectory: t, instr: newIdentityTrajectory(call.Instructions, MessageIdentityOf)}
+}
+
+// newValidatedMessageItemTrajectory is newMessageItemTrajectory without the
+// digest: non-message items keep the same "no message identity" reason and message
+// items keep their atom validation error.
+func newValidatedMessageItemTrajectory(call aipapi.Call) itemTrajectory {
+	t := identityTrajectory[aipapi.Item]{elems: call.Items, errs: make([]error, len(call.Items)), unhashed: true}
+	for i := range call.Items {
+		if call.Items[i].Kind != aipapi.ItemKindMessage {
+			t.errs[i] = errNonMessageItemIdentity
+			continue
+		}
+		a, err := AtomOfItem(call.Items[i])
+		if err == nil {
+			err = validateAtom(a)
+		}
+		t.errs[i] = err
+	}
+	return itemTrajectory{identityTrajectory: t, instr: newValidationTrajectory(call.Instructions, AtomOfMessage)}
 }
 
 // errNonMessageItemIdentity is the shared reason a non-message item has no
@@ -68,12 +109,49 @@ func newMessageItemTrajectory(call aipapi.Call) itemTrajectory {
 // skipped item.
 var errNonMessageItemIdentity = fmt.Errorf("%w: item has no message identity", ErrNonMessageItem)
 
+// errIdentityNotDerived is the fail-closed reason an element of an unhashed table
+// has no identity: the projection proved no phase could consume one. It is never a
+// usable identity, so any later reader that unexpectedly asks for one fails
+// instead of matching an empty string.
+var errIdentityNotDerived = errors.New("conversationprojection: identity not derived for a projection without identity consumers")
+
 func (t identityTrajectory[T]) len() int { return len(t.elems) }
 
 // identity returns the identity derived for element i and the derivation error.
 // A non-nil error means the element has no usable identity.
 func (t identityTrajectory[T]) identity(i int) (MessageIdentity, error) {
+	if t.unhashed {
+		if err := t.errs[i]; err != nil {
+			return "", err
+		}
+		return "", errIdentityNotDerived
+	}
 	return t.ids[i], t.errs[i]
+}
+
+// firstErr returns the first element failure in trajectory order, which is the
+// failure the identity-scanning exclusion pass reports before any other.
+func (t identityTrajectory[T]) firstErr() error {
+	for _, err := range t.errs {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// firstMessageErr returns the first message-item failure, matching the item
+// exclusion scan, which never asks a non-message item for an identity.
+func firstMessageErr(t itemTrajectory) error {
+	for i := range t.elems {
+		if t.elems[i].Kind != aipapi.ItemKindMessage {
+			continue
+		}
+		if err := t.errs[i]; err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // retained returns the trajectory restricted to the elements selected by keep,
@@ -91,16 +169,21 @@ func (t identityTrajectory[T]) retained(keep []bool) identityTrajectory[T] {
 		return t
 	}
 	next := identityTrajectory[T]{
-		elems: make([]T, 0, n),
-		ids:   make([]MessageIdentity, 0, n),
-		errs:  make([]error, 0, n),
+		elems:    make([]T, 0, n),
+		errs:     make([]error, 0, n),
+		unhashed: t.unhashed,
+	}
+	if t.ids != nil {
+		next.ids = make([]MessageIdentity, 0, n)
 	}
 	for i := range t.elems {
 		if !keep[i] {
 			continue
 		}
 		next.elems = append(next.elems, t.elems[i])
-		next.ids = append(next.ids, t.ids[i])
+		if t.ids != nil {
+			next.ids = append(next.ids, t.ids[i])
+		}
 		next.errs = append(next.errs, t.errs[i])
 	}
 	return next
@@ -120,9 +203,17 @@ func newLegacyTrajectory(call aipapi.Call) legacyTrajectory {
 	}
 }
 
-// itemTrajectory is an item-authority call's trajectory with its identities
-// already derived for the message items.
-type itemTrajectory = identityTrajectory[aipapi.Item]
+// itemTrajectory keeps the explicit instruction envelope separate from history,
+// with identities for both regions so exclusion cannot bypass either one.
+type itemTrajectory struct {
+	identityTrajectory[aipapi.Item]
+	instr identityTrajectory[aipapi.Message]
+}
+
+func (t itemTrajectory) retained(keep []bool) itemTrajectory {
+	t.identityTrajectory = t.identityTrajectory.retained(keep)
+	return t
+}
 
 func newItemTrajectory(call aipapi.Call) itemTrajectory {
 	return newMessageItemTrajectory(call)
@@ -136,9 +227,8 @@ type projectionInput struct {
 	items         itemTrajectory
 }
 
-// identifyCall derives the identities of the region the call's authority selects.
-// Legacy instructions and messages stay separate regions because their order is
-// part of the trajectory.
+// identifyCall derives identities for the instruction envelope and the
+// authority-selected history, keeping their regions separate.
 func identifyCall(call aipapi.Call) projectionInput {
 	if call.HasItemAuthority() {
 		return projectionInput{itemAuthority: true, items: newItemTrajectory(call)}
@@ -150,11 +240,29 @@ func identifyCall(call aipapi.Call) projectionInput {
 // which keeps the call and its derived identities describing one trajectory.
 func (in projectionInput) applyTo(call *aipapi.Call) {
 	if in.itemAuthority {
+		call.Instructions = in.items.instr.elems
 		call.Items = in.items.elems
 		return
 	}
 	call.Instructions = in.legacy.instr.elems
 	call.Messages = in.legacy.msgs.elems
+}
+
+// validateCall is identifyCall for a projection that provably consumes no
+// identity. It selects the same authority and keeps the same per-element atom
+// validation, without the digest.
+func validateCall(call aipapi.Call) projectionInput {
+	if call.HasItemAuthority() {
+		return projectionInput{itemAuthority: true, items: newValidatedMessageItemTrajectory(call)}
+	}
+	return projectionInput{legacy: newValidatedLegacyTrajectory(call)}
+}
+
+func newValidatedLegacyTrajectory(call aipapi.Call) legacyTrajectory {
+	return legacyTrajectory{
+		instr: newValidationTrajectory(call.Instructions, AtomOfMessage),
+		msgs:  newValidationTrajectory(call.Messages, AtomOfMessage),
+	}
 }
 
 // anchorIndex resolves MessageAnchors against the identities of one region by
@@ -249,6 +357,34 @@ func newItemAnchorIndex(t itemTrajectory) anchorIndex {
 		}
 		id, err := t.identity(i)
 		x.add(i, id, err)
+	}
+	return x
+}
+
+// newItemViewAnchorIndex includes the envelope before the item history. Positions
+// are logical trajectory indexes; the envelope length identifies their region.
+func newItemViewAnchorIndex(t itemTrajectory) anchorIndex {
+	x := newAnchorIndex(t.instr.len() + t.len())
+	for i := range t.instr.elems {
+		id, err := t.instr.identity(i)
+		x.add(i, id, err)
+	}
+	originals, err := originalMessageIdentities(t.elems)
+	if err != nil {
+		x.add(t.instr.len(), "", err)
+		return x
+	}
+	for i := range t.elems {
+		if t.elems[i].MessageEnvelope != nil {
+			if id, ok := originals[i]; ok {
+				x.add(t.instr.len()+i, id, nil)
+			}
+			continue
+		}
+		if t.elems[i].Kind == aipapi.ItemKindMessage {
+			id, err := t.identity(i)
+			x.add(t.instr.len()+i, id, err)
+		}
 	}
 	return x
 }

@@ -282,7 +282,7 @@ func TestBuild_failSoftMixedSuccessAndFailure(t *testing.T) {
 	}
 }
 
-func TestBuild_failSoftLoadFailure_logsOnce(t *testing.T) {
+func TestBuild_failSoftLoadFailureLogsClassificationWithoutProviderText(t *testing.T) {
 	t.Parallel()
 
 	var logBuf bytes.Buffer
@@ -319,6 +319,9 @@ func TestBuild_failSoftLoadFailure_logsOnce(t *testing.T) {
 	}
 	if !strings.Contains(got, `"error_code":"unavailable"`) {
 		t.Fatalf("expected error_code attr, got %q", got)
+	}
+	if strings.Contains(got, "secret token=xyz") || strings.Contains(got, `"error":`) {
+		t.Fatal("inventory warning included provider error text")
 	}
 }
 

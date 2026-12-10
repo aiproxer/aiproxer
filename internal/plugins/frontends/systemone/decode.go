@@ -3,17 +3,17 @@ package systemone
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/core/jsonshape"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 type orderedMember struct {
 	name string
-	raw  json.RawMessage
+	raw  jsoncodec.RawMessage
 }
 
 func reject(field, message string) error {
@@ -32,7 +32,7 @@ func decodeRequest(body []byte, maxQuestions int) (*aipapi.Call, error) {
 		return nil, err
 	}
 	var model string
-	if json.Unmarshal(root["model"], &model) != nil || strings.TrimSpace(model) == "" {
+	if jsoncodec.UnmarshalValidated(root["model"], &model) != nil || strings.TrimSpace(model) == "" {
 		return nil, reject("body.model", "model is required and must be a non-empty string")
 	}
 	if !structuredValue(root["state"], false) {
@@ -64,9 +64,9 @@ func decodeRequest(body []byte, maxQuestions int) (*aipapi.Call, error) {
 	return call, nil
 }
 
-func strictObject(raw []byte, field string, allowed ...string) (map[string]json.RawMessage, error) {
-	var object map[string]json.RawMessage
-	if json.Unmarshal(raw, &object) != nil || object == nil {
+func strictObject(raw []byte, field string, allowed ...string) (map[string]jsoncodec.RawMessage, error) {
+	var object map[string]jsoncodec.RawMessage
+	if jsoncodec.UnmarshalValidated(raw, &object) != nil || object == nil {
 		return nil, reject(field, "object is required")
 	}
 	for key := range object {
@@ -82,9 +82,9 @@ func strictObject(raw []byte, field string, allowed ...string) (map[string]json.
 }
 
 func orderedObject(raw []byte, field string, limit int) ([]orderedMember, error) {
-	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec := jsoncodec.NewDecoder(bytes.NewReader(raw))
 	start, err := dec.Token()
-	if err != nil || start != json.Delim('{') {
+	if err != nil || start != jsoncodec.Delim('{') {
 		return nil, reject(field, "object is required")
 	}
 	var members []orderedMember
@@ -100,7 +100,7 @@ func orderedObject(raw []byte, field string, limit int) ([]orderedMember, error)
 		if !ok {
 			return nil, reject(field, "invalid object key")
 		}
-		var value json.RawMessage
+		var value jsoncodec.RawMessage
 		if dec.Decode(&value) != nil {
 			return nil, reject(field, "invalid object value")
 		}
@@ -127,7 +127,7 @@ func decodeQuestion(id string, raw []byte) (aipapi.DecisionQuestion, error) {
 		return aipapi.DecisionQuestion{}, err
 	}
 	q := aipapi.DecisionQuestion{ID: id, Instructions: fields["instructions"]}
-	if json.Unmarshal(fields["type"], &q.Kind) != nil {
+	if jsoncodec.UnmarshalValidated(fields["type"], &q.Kind) != nil {
 		return q, reject(field+".type", "type is required")
 	}
 	if q.Instructions != nil && !structuredValue(q.Instructions, true) {
@@ -160,7 +160,7 @@ func decodeQuestion(id string, raw []byte) (aipapi.DecisionQuestion, error) {
 			q.Options = append(q.Options, aipapi.DecisionOption{Name: option.name, Description: option.raw})
 		}
 	case aipapi.DecisionKindScore:
-		if json.Unmarshal(criteria, &q.Levels) != nil || len(q.Levels) < 2 || len(q.Levels) > 10 {
+		if jsoncodec.UnmarshalValidated(criteria, &q.Levels) != nil || len(q.Levels) < 2 || len(q.Levels) > 10 {
 			return q, reject(field+".criteria", "score requires 2 to 10 levels")
 		}
 		for _, level := range q.Levels {

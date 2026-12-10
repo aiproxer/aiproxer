@@ -3,12 +3,12 @@ package bunstore
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"strings"
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/securesession/domain"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 func (s *Store) ListAttemptEvidence(ctx context.Context, id domain.SessionID, opts domain.ReadOptions) ([]domain.AttemptEvidence, error) {
@@ -71,7 +71,7 @@ func (s *Store) ListAttemptEvidence(ctx context.Context, id domain.SessionID, op
 		}
 		var settings domain.AttemptSettings
 		if strings.TrimSpace(settingsJ) != "" && settingsJ != "{}" {
-			if err := json.Unmarshal([]byte(settingsJ), &settings); err != nil {
+			if err := jsoncodec.Unmarshal([]byte(settingsJ), &settings); err != nil {
 				return nil, opErr("list attempts settings json", err)
 			}
 		}

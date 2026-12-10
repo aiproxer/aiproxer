@@ -1,6 +1,6 @@
 # Routing health: circuit breaker semantics
 
-Configuration: `routing.health.circuit_breaker` in the runtime YAML (`enabled`, `failure_threshold`, `open_for`). Wiring: [`internal/infra/routinghealth/config_health.go`](../internal/infra/routinghealth/config_health.go) (`CandidateHealthFromConfig`) is called from [`internal/infra/runtimebundle/build.go`](../internal/infra/runtimebundle/build.go) when constructing the executor; it returns a [`internal/core/policy.CircuitBreaker`](../internal/core/policy/circuitbreaker.go) (as `policy.CandidateHealth`) for the executor’s `CandidateHealth` field when the breaker is enabled.
+Configuration: `routing.health.circuit_breaker` in the runtime YAML (`enabled`, `failure_threshold`, `open_for`). Wiring: [`internal/infra/routinghealth/config_health.go`](../internal/infra/routinghealth/config_health.go) defines the generation-scoped health policy applied from [`internal/infra/runtimebundle/shared_mutable.go`](../internal/infra/runtimebundle/shared_mutable.go) when constructing the executor; it returns a [`internal/core/policy.CircuitBreaker`](../internal/core/policy/circuitbreaker.go) (as `policy.CandidateHealth`) for the executor’s `CandidateHealth` field when the breaker is enabled.
 
 ## What counts as a failure
 
@@ -20,7 +20,7 @@ Policy unit tests: [`internal/core/policy/circuitbreaker_test.go`](../internal/c
 
 ### Short streams / EOF without terminal event
 
-If the backend stream ends with `io.EOF` before an `EventResponseFinished` event, the executor records `AttemptSurfacedFailure` for that candidate (see [`attempt_stream.go`](../internal/core/runtime/attempt_stream.go)). That outcome **counts toward opening** the breaker like other surfaced failures. Operators should treat chronic partial streams as routing-health noise unless backends are fixed to emit the canonical terminal event.
+If the backend stream ends with `io.EOF` before an `EventResponseFinished` event, the executor records `AttemptSurfacedFailure` for that candidate (see [`executor_settlement.go`](../internal/core/runtime/executor_settlement.go)). That outcome **counts toward opening** the breaker like other surfaced failures. Operators should treat chronic partial streams as routing-health noise unless backends are fixed to emit the canonical terminal event.
 
 ## Recovery model (no half-open probing)
 

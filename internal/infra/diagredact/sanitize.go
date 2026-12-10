@@ -4,24 +4,17 @@ import (
 	"regexp"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/aiproxer/aiproxer/internal/credentialshape"
 )
 
 // Marker replaces recognized secret material in diagnostics.
 const Marker = "[redacted]"
 
-var secretPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`(?i)-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |OPENSSH )?PRIVATE KEY-----`),
-	regexp.MustCompile(`(?i)github_pat_[A-Za-z0-9_]{20,}`),
-	regexp.MustCompile(`(?i)ghp_[A-Za-z0-9]{20,}`),
-	regexp.MustCompile(`(?i)sk-or-[A-Za-z0-9_-]{8,}`),
-	regexp.MustCompile(`(?i)sk-ant-[A-Za-z0-9_-]{8,}`),
-	regexp.MustCompile(`(?i)sk-(?:live|proj|test)-[A-Za-z0-9_-]{8,}`),
-	regexp.MustCompile(`(?i)\bsk-[A-Za-z0-9]{20,}`),
-	regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`),
-	regexp.MustCompile(`eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+`),
-	regexp.MustCompile(`(?i)bearer\s+[A-Za-z0-9\-._~+/]+=*`),
-	regexp.MustCompile(`(?i)(?:api[_-]?key|client[_-]?secret|access[_-]?key|secret[_-]?access[_-]?key|password|token|authorization)\s*[=:]\s*\S+`),
-}
+var (
+	bearerTokenPattern      = regexp.MustCompile(`(?i)bearer\s+[A-Za-z0-9\-._~+/]+=*`)
+	secretAssignmentPattern = regexp.MustCompile(`(?i)(?:api[_-]?key|client[_-]?secret|access[_-]?key|secret[_-]?access[_-]?key|password|token|authorization)\s*[=:]\s*\S+`)
+)
 
 // Sanitize redacts recognized credential material then bounds the result.
 // Redaction runs before truncation so secrets past maxBytes still cannot leak.
@@ -29,10 +22,9 @@ func Sanitize(s string, maxBytes int) string {
 	if maxBytes < 0 {
 		maxBytes = 0
 	}
-	s = stripUnsafeControls(s)
-	for _, re := range secretPatterns {
-		s = re.ReplaceAllString(s, Marker)
-	}
+	s = bearerTokenPattern.ReplaceAllString(stripUnsafeControls(s), Marker)
+	s = credentialshape.Redact(s, Marker)
+	s = secretAssignmentPattern.ReplaceAllString(s, Marker)
 	return truncateBytes(s, maxBytes)
 }
 

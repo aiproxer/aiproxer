@@ -208,26 +208,6 @@ func (a *BoundaryAccumulator) PrepareCall(call aipapi.Call) {
 	a.mu.Unlock()
 }
 
-// PreparePayloadBytes records a wire-only payload-byte fallback. A negative
-// length remains absent rather than being converted to a false observed zero.
-func (a *BoundaryAccumulator) PreparePayloadBytes(bytes int64) {
-	if a == nil {
-		return
-	}
-	summary := normalizePreparedSummary(PreparedInputSummary{
-		PayloadBytes: bytes, PayloadBytesPresent: bytes >= 0,
-		MethodRef: "local.boundary.wire_payload.v1",
-	}, a.config)
-	a.mu.Lock()
-	priorAttempted, priorAccepted, priorAcceptedKnown := a.input.Attempted, a.input.Accepted, a.input.AcceptedKnown
-	a.input = snapshotFromPreparedSummary(summary, false)
-	a.input.Prepared = true
-	a.input.Attempted = priorAttempted
-	a.input.Accepted = priorAccepted
-	a.input.AcceptedKnown = priorAcceptedKnown
-	a.mu.Unlock()
-}
-
 // ObservePreparedInput replaces the canonical fallback with an adapter's final
 // provider-bound summary. It never imports provider count evidence.
 func (a *BoundaryAccumulator) ObservePreparedInput(summary PreparedInputSummary) {
@@ -479,21 +459,23 @@ func normalizePreparedSummary(summary PreparedInputSummary, config BoundaryConfi
 func preparedInputSummaryFromCall(call aipapi.Call, config BoundaryConfig) PreparedInputSummary {
 	config = config.normalized()
 	summary := PreparedInputSummary{TextBytesPresent: true}
-	addText := func(n int) {
-		addBoundedText(&summary.TextBytes, &summary.TextBytesPresent, &summary.TextTruncated, int64(n), int64(config.MaxTextBytes))
+	addText := func(n int64) {
+		addBoundedText(&summary.TextBytes, &summary.TextBytesPresent, &summary.TextTruncated, n, int64(config.MaxTextBytes))
 		if summary.TextTruncated {
 			summary.Truncated = true
 		}
 	}
 	addContentPart := func(part aipapi.ContentPart) {
 		switch part.Kind {
-		case aipapi.ContentPartText:
-			addText(len(part.Text))
-		case aipapi.ContentPartJSON, aipapi.ContentPartToolResult, aipapi.ContentPartRefusal, aipapi.ContentPartSummary:
-			addText(len(part.Text))
+		case aipapi.ContentPartText, aipapi.ContentPartJSON, aipapi.ContentPartToolResult:
+			addText(part.TextLen())
+		case aipapi.ContentPartRefusal:
+			addText(part.RefusalLen())
+		case aipapi.ContentPartSummary:
+			addText(int64(len(part.Summary)))
 		case aipapi.ContentPartReasoning:
 			if part.Reasoning != nil {
-				addText(len(part.Reasoning.Text))
+				addText(int64(len(part.Reasoning.Text)))
 			}
 		case aipapi.ContentPartImageRef:
 			summary.Media = appendMedia(summary.Media, MediaSummary{Kind: MediaImage, Count: 1, MIME: part.ImageMIME}, config, &summary.Truncated, &summary.MediaTruncated)
@@ -501,27 +483,36 @@ func preparedInputSummaryFromCall(call aipapi.Call, config BoundaryConfig) Prepa
 			summary.Media = appendMedia(summary.Media, MediaSummary{Kind: MediaVideo, Count: 1, MIME: part.VideoMIME}, config, &summary.Truncated, &summary.MediaTruncated)
 		case aipapi.ContentPartFileRef:
 			kind := mediaKindFromMIME(part.FileMIME, MediaFile)
-			summary.Media = appendMedia(summary.Media, MediaSummary{Kind: kind, Count: 1, Bytes: int64(len(part.FileData)), BytesPresent: part.FileData != "", MIME: part.FileMIME}, config, &summary.Truncated, &summary.MediaTruncated)
+			summary.Media = appendMedia(summary.Media, MediaSummary{Kind: kind, Count: 1, Bytes: part.FileDataLen(), BytesPresent: part.FileDataLen() != 0, MIME: part.FileMIME}, config, &summary.Truncated, &summary.MediaTruncated)
 		}
 	}
 	addPart := func(part aipapi.Part) {
 		switch part.Kind {
-		case aipapi.PartText, aipapi.PartToolResult:
-			addText(len(part.Text))
+		case aipapi.PartText, aipapi.PartRefusal:
+			addText(part.TextLen())
+		case aipapi.PartToolResult:
+			if part.TextLen() != 0 {
+				addText(part.TextLen())
+			} else {
+				addText(part.ContentLen())
+			}
 		case aipapi.PartJSON:
-			addText(len(part.Content))
+			addText(part.ContentLen())
 		case aipapi.PartReasoning:
 			if part.Reasoning != nil {
-				addText(len(part.Reasoning.Text))
+				addText(int64(len(part.Reasoning.Text)))
 			}
 		case aipapi.PartImageRef:
 			summary.Media = appendMedia(summary.Media, MediaSummary{Kind: MediaImage, Count: 1, MIME: part.ImageMIME}, config, &summary.Truncated, &summary.MediaTruncated)
 		case aipapi.PartFileRef:
 			summary.Media = appendMedia(summary.Media, MediaSummary{Kind: mediaKindFromMIME(part.FileMIME, MediaFile), Count: 1, MIME: part.FileMIME}, config, &summary.Truncated, &summary.MediaTruncated)
 		default:
-			if part.Text != "" {
-				addText(len(part.Text))
-			}
+			addText(part.TextLen())
+		}
+	}
+	for _, message := range call.Instructions {
+		for _, part := range message.Parts {
+			addPart(part)
 		}
 	}
 	if call.HasItemAuthority() {
@@ -530,24 +521,20 @@ func preparedInputSummaryFromCall(call aipapi.Call, config BoundaryConfig) Prepa
 				addContentPart(part)
 			}
 			if item.ToolCall != nil {
-				addText(len(item.ToolCall.Arguments))
+				addText(int64(len(item.ToolCall.Arguments)))
 			}
 			if item.ToolResult != nil {
-				addText(len(item.ToolResult.Output))
+				addText(item.ToolResult.OutputLen())
+				addText(item.ToolResult.CustomOutputLen())
 				for _, part := range item.ToolResult.Parts {
 					addContentPart(part)
 				}
 			}
 			if item.Reasoning != nil && item.Reasoning.Reasoning != nil {
-				addText(len(item.Reasoning.Reasoning.Text))
+				addText(int64(len(item.Reasoning.Reasoning.Text)))
 			}
 		}
 	} else {
-		for _, message := range call.Instructions {
-			for _, part := range message.Parts {
-				addPart(part)
-			}
-		}
 		for _, message := range call.Messages {
 			for _, part := range message.Parts {
 				addPart(part)
@@ -555,9 +542,9 @@ func preparedInputSummaryFromCall(call aipapi.Call, config BoundaryConfig) Prepa
 		}
 	}
 	for _, tool := range call.Tools {
-		addText(len(tool.Name))
-		addText(len(tool.Description))
-		addText(len(tool.Parameters))
+		addText(int64(len(tool.Name)))
+		addText(int64(len(tool.Description)))
+		addText(int64(len(tool.Parameters)))
 	}
 	summary = normalizePreparedSummary(summary, config)
 	if summary.TextBytesPresent && !summary.TextTokensPresent {

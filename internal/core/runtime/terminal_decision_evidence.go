@@ -1,9 +1,12 @@
 package runtime
 
 import (
+	"bytes"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
+	"github.com/aiproxer/aiproxer/internal/blobread"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/terminaldecision"
 )
@@ -67,12 +70,23 @@ func derivedContinuationIntentFacts(call aipapi.Call, traceID string, attempt *a
 // harness-owned completed execution already means. Neither flag is derived from
 // the other, and neither carries a control name, call identity, result text, or
 // argument byte.
-func projectTerminalDecisionEvidence(request requestTerminalFacts, attempt *attemptSession, p *responsePipeline) terminaldecision.Evidence {
-	items := evidenceItems(request.call)
+func projectTerminalDecisionEvidence(request requestTerminalFacts, attempt *attemptSession, p *responsePipeline) (terminaldecision.Evidence, error) {
+	items, err := evidenceItems(request.call)
+	if err != nil {
+		return terminaldecision.Evidence{}, err
+	}
+	objective, err := terminalDecisionObjective(items)
+	if err != nil {
+		return terminaldecision.Evidence{}, err
+	}
+	recentText, err := terminalDecisionRecentText(items)
+	if err != nil {
+		return terminaldecision.Evidence{}, err
+	}
 	expectedCompletion, observedProxyCompletion := attempt.controlCompletionFacts()
 	evidence := terminaldecision.Evidence{
-		Objective:     boundedTerminalDecisionText(terminalDecisionObjective(items)),
-		RecentText:    boundedTerminalDecisionText(terminalDecisionRecentText(items)),
+		Objective:     objective,
+		RecentText:    recentText,
 		CandidateText: boundedTerminalDecisionText(terminalDecisionCandidateText(p)),
 		ExplicitCompletion: aipapi.HasExplicitCompletion(
 			terminalDecisionCompletionItems(items, p),
@@ -85,7 +99,7 @@ func projectTerminalDecisionEvidence(request requestTerminalFacts, attempt *atte
 	actions := terminalDecisionActions(items, p, attempt)
 	evidence.ActionCount = uint8(len(actions))
 	copy(evidence.Actions[:], actions)
-	return evidence
+	return evidence, nil
 }
 
 // terminalDecisionLineage derives the cheap continuation lineage (trajectory,
@@ -111,33 +125,36 @@ func terminalDecisionLineage(request requestTerminalFacts, attempt *attemptSessi
 	}
 }
 
-func terminalDecisionObjective(items []aipapi.Item) string {
-	var fallback string
-	for _, item := range items {
-		text := terminalDecisionItemText(item)
-		if text == "" {
-			continue
-		}
-		switch item.Role {
-		case aipapi.RoleUser:
-			fallback = text
-		case aipapi.RoleDeveloper, aipapi.RoleSystem:
-			if fallback == "" {
-				fallback = text
+func terminalDecisionObjective(items []aipapi.Item) (string, error) {
+	var text strings.Builder
+	for i := len(items) - 1; i >= 0; i-- {
+		if items[i].Role == aipapi.RoleUser {
+			if err := appendTerminalDecisionItem(&text, items[i]); err != nil || text.Len() > 0 {
+				return boundedTerminalDecisionText(text.String()), err
 			}
 		}
 	}
-	return fallback
-}
-
-func terminalDecisionRecentText(items []aipapi.Item) string {
-	parts := make([]string, 0, len(items))
 	for _, item := range items {
-		if text := terminalDecisionItemText(item); text != "" {
-			parts = append(parts, text)
+		if item.Role == aipapi.RoleDeveloper || item.Role == aipapi.RoleSystem {
+			if err := appendTerminalDecisionItem(&text, item); err != nil || text.Len() > 0 {
+				return boundedTerminalDecisionText(text.String()), err
+			}
 		}
 	}
-	return strings.Join(parts, "\n\n")
+	return "", nil
+}
+
+func terminalDecisionRecentText(items []aipapi.Item) (string, error) {
+	var text strings.Builder
+	for _, item := range items {
+		if err := appendTerminalDecisionItem(&text, item); err != nil {
+			return "", err
+		}
+		if text.Len() == terminalDecisionTextPrefix {
+			break
+		}
+	}
+	return boundedTerminalDecisionText(text.String()), nil
 }
 
 func terminalDecisionCandidateText(p *responsePipeline) string {
@@ -150,17 +167,61 @@ func terminalDecisionCandidateText(p *responsePipeline) string {
 	return p.attemptLocalOutputText()
 }
 
-func terminalDecisionItemText(item aipapi.Item) string {
+// Keep one extra byte so the existing text bound still detects a split rune.
+const terminalDecisionTextPrefix = terminaldecision.MaxEvidenceTextBytes + 1
+
+func appendTerminalDecisionItem(text *strings.Builder, item aipapi.Item) error {
 	if item.Kind != aipapi.ItemKindMessage {
-		return ""
+		return nil
 	}
-	var parts []string
+	separator := "\n\n"
 	for _, part := range item.Content {
-		if part.Kind == aipapi.ContentPartText && strings.TrimSpace(part.Text) != "" {
-			parts = append(parts, part.Text)
+		if text.Len() == terminalDecisionTextPrefix {
+			break
+		}
+		if part.Kind != aipapi.ContentPartText {
+			continue
+		}
+		sep := separator
+		if text.Len() == 0 {
+			sep = ""
+		}
+		left := terminalDecisionTextPrefix - text.Len()
+		prefix, nonBlank, err := terminalDecisionPartPrefix(part, max(0, left-len(sep)), text.Len() == 0)
+		if err != nil {
+			return err
+		}
+		if nonBlank {
+			text.WriteString(sep[:min(len(sep), left)])
+			text.WriteString(prefix)
+			separator = "\n"
 		}
 	}
-	return strings.Join(parts, "\n")
+	return nil
+}
+
+func terminalDecisionPartPrefix(part aipapi.ContentPart, limit int, trimLeading bool) (string, bool, error) {
+	if part.TextBlob == nil {
+		trimmed := strings.TrimLeftFunc(part.Text, unicode.IsSpace)
+		text := part.Text
+		if trimLeading {
+			text = trimmed
+		}
+		return text[:min(len(text), limit)], trimmed != "", nil
+	}
+	var prefix strings.Builder
+	nonBlank := false
+	err := blobread.WalkTextBytes(part.TextBlob, func(chunk []byte) {
+		if !nonBlank {
+			trimmed := bytes.TrimLeftFunc(chunk, unicode.IsSpace)
+			nonBlank = len(trimmed) != 0
+			if trimLeading {
+				chunk = trimmed
+			}
+		}
+		prefix.Write(chunk[:min(len(chunk), limit-prefix.Len())])
+	})
+	return prefix.String(), nonBlank, err
 }
 
 func terminalDecisionCompletionItems(items []aipapi.Item, p *responsePipeline) []aipapi.Item {

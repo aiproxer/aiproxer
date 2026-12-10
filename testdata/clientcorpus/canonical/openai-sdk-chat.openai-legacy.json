@@ -12,45 +12,47 @@
       "Selector": "stub"
     },
     "Instructions": null,
-    "Messages": [
+    "Messages": null,
+    "Items": [
       {
-        "Role": "system",
-        "Parts": [
+        "kind": "message",
+        "id": "chat-item-0-0",
+        "status": "completed",
+        "role": "system",
+        "content": [
           {
-            "Kind": "text",
-            "Text": "Answer briefly.",
-            "ImageRef": "",
-            "ImageMIME": "",
-            "FileRef": "",
-            "FileMIME": "",
-            "FileName": "",
-            "ToolCallID": "",
-            "ToolName": "",
-            "Content": null,
-            "Reasoning": null
+            "kind": "text",
+            "text": "Answer briefly."
           }
-        ]
+        ],
+        "message_envelope": {
+          "group_id": "chat-message-v1:4fcb92e02b6d8c07cba080bdca144ff9f8bb60607767e7981944ede1f6e18580",
+          "index": 0,
+          "count": 1,
+          "origin": "messages",
+          "role": "system"
+        }
       },
       {
-        "Role": "user",
-        "Parts": [
+        "kind": "message",
+        "id": "chat-item-1-0",
+        "status": "completed",
+        "role": "user",
+        "content": [
           {
-            "Kind": "text",
-            "Text": "Reply with the word ready.",
-            "ImageRef": "",
-            "ImageMIME": "",
-            "FileRef": "",
-            "FileMIME": "",
-            "FileName": "",
-            "ToolCallID": "",
-            "ToolName": "",
-            "Content": null,
-            "Reasoning": null
+            "kind": "text",
+            "text": "Reply with the word ready."
           }
-        ]
+        ],
+        "message_envelope": {
+          "group_id": "chat-message-v1:d5d8e0287e7ffd17be7674fe17ea3f1c2501d39a0f72c0ac93bc265de1404dfc",
+          "index": 0,
+          "count": 1,
+          "origin": "messages",
+          "role": "user"
+        }
       }
     ],
-    "Items": null,
     "PreviousResponseID": "",
     "PromptCacheKey": "",
     "SemanticExtensions": null,

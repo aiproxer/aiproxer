@@ -41,6 +41,8 @@ type Handler struct {
 	Config                  Config
 	HTTPHeaders             aipsdk.HTTPHeaders
 	StreamKeepaliveInterval time.Duration
+	// ResponseIDSource optionally issues complete wire IDs; it must be safe for concurrent requests.
+	ResponseIDSource func() string
 	// hybridExternal enables canonical tool-result roles and isolates session
 	// authority for the private hybrid external handler.
 	hybridExternal bool
@@ -62,6 +64,10 @@ func (h *Handler) spec() *frontendpipe.Spec[EncodeOptions] {
 }
 
 func (h *Handler) buildPipe() {
+	newID := h.ResponseIDSource
+	if newID == nil {
+		newID = newResponseID
+	}
 	logger := diag.LoggerOrDefault(h.Log)
 	observer, _ := h.Exec.(diag.ProtocolDegradationObserver)
 	h.pipe = frontendpipe.Spec[EncodeOptions]{
@@ -80,6 +86,13 @@ func (h *Handler) buildPipe() {
 		},
 		Wire:               WireErrors{},
 		RouteFromBodyModel: true,
+		SpillFields: frontendpipe.FragmentPaths([][]string{
+			{"system"},
+			{"system", "text"},
+			{"messages", "content"},
+			{"messages", "content", "text"},
+			{"messages", "content", "content"},
+		}, nil).JoinStrings("messages", "content", "content", "text").KeepVerbatimAbove(aipapi.MaxPartJSONBytes, "messages", "content", "content"),
 		MatchPath: func(path string) (frontendpipe.PathMatch, bool) {
 			if strings.HasSuffix(path, "/messages") || path == "/messages" {
 				return frontendpipe.PathMatch{}, true
@@ -87,7 +100,7 @@ func (h *Handler) buildPipe() {
 			return frontendpipe.PathMatch{}, false
 		},
 		Decode: func(dctx frontendpipe.DecodeContext) (*frontendpipe.Decoded, error) {
-			decoded, err := DecodeMessageRequest(dctx.Body, DecodeOptions{
+			decoded, err := decodeMessageRequest(dctx.Body, DecodeOptions{
 				RouteSelector:            dctx.RouteSelector,
 				AnthropicVersion:         dctx.AnthropicVersion,
 				Headers:                  dctx.Headers,
@@ -96,12 +109,10 @@ func (h *Handler) buildPipe() {
 				EmptySystemMessages:      h.Config.EmptySystemMessages,
 				PerMessageControls:       h.Config.PerMessageControls,
 				CacheControlPolicy:       h.Config.CacheControlPolicy,
-			})
+				syntaxValidated:          dctx.BodyWasValidated(),
+			}, dctx.ValidToolCarrier)
 			if err != nil {
 				return nil, err
-			}
-			if decoded.RequestControls.formatDropped {
-				diag.ReportProtocolDegradation(dctx.Ctx, logger, observer, diag.DegradedAnthropicOutputFormat)
 			}
 			if decoded.EmptySystemCarrier.perTurnEffortDropped || decoded.ContentSystemControls.perTurnEffortDropped {
 				diag.ReportProtocolDegradation(dctx.Ctx, logger, observer, diag.DegradedAnthropicPerMessageEffort)
@@ -125,22 +136,21 @@ func (h *Handler) buildPipe() {
 				"anthropic: cache_control breakpoint not forwarded (not loss-free); set cache_control_policy=reject to refuse",
 				decoded.CacheControlBlocks.ClassCounts())
 			if h.hybridExternal {
-				decoded.Call.Messages = hybridToolResultMessages(decoded.Call.Messages)
+				hybridToolResultItems(decoded.Call.Items)
 				// Stock CLI carries the full worker history. Do not accept proxy
 				// resume authority from that untrusted body: a fresh A-leg also
 				// cannot inherit an override retained by an older generation.
 				decoded.Call.Session = aipapi.SessionRef{}
 			}
-			out := &frontendpipe.Decoded{Call: decoded.Call, Stream: decoded.Stream, RouteSelector: dctx.RouteSelector}
+			out := &frontendpipe.Decoded{DirectiveSourceMappingComplete: decoded.DirectiveSourceMappingComplete, Call: decoded.Call, Stream: decoded.Stream, RouteSelector: dctx.RouteSelector}
 			if h.Config.NativeSessionHints {
 				out.NativeSessionHint = sessionwire.ClaudeSessionHint(dctx.Ctx, dctx.Body)
 			}
 			return out, nil
 		},
-		BuildEncodeOpts: func(decoded *frontendpipe.Decoded) EncodeOptions {
-			call := decoded.Call
+		BuildEncodeOpts: func(*frontendpipe.Decoded) EncodeOptions {
 			return EncodeOptions{
-				MessageID:                "msg_" + diag.StableCallToken(call),
+				MessageID:                newID(),
 				ExposeAipUsageExtensions: h.Config.ExposeAipUsageExtensions,
 			}
 		},

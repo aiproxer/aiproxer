@@ -73,12 +73,13 @@ package responses
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"strings"
 	"sync"
 	"sync/atomic"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -271,20 +272,20 @@ func reasonReportedByProvider(reason StreamFailureReason) bool {
 // (OpenAI's generated `response_error_event`); Error is the compatible nested
 // envelope. errorIdentity specifies which one wins.
 type streamEventPayload struct {
-	Type         string              `json:"type"`
-	Response     *streamResponseBody `json:"response"`
-	Item         *streamOutputItem   `json:"item"`
-	Delta        string              `json:"delta"`
-	Text         string              `json:"text"`
-	Refusal      string              `json:"refusal"`
-	ItemID       string              `json:"item_id"`
-	CallID       string              `json:"call_id"`
-	Arguments    string              `json:"arguments"`
-	ContentIndex *int                `json:"content_index"`
-	SummaryIndex *int                `json:"summary_index"`
-	Error        *streamErrorObject  `json:"error"`
-	Code         json.RawMessage     `json:"code"`
-	Message      string              `json:"message"`
+	Type         string               `json:"type"`
+	Response     *streamResponseBody  `json:"response"`
+	Item         *streamOutputItem    `json:"item"`
+	Delta        string               `json:"delta"`
+	Text         string               `json:"text"`
+	Refusal      string               `json:"refusal"`
+	ItemID       string               `json:"item_id"`
+	CallID       string               `json:"call_id"`
+	Arguments    string               `json:"arguments"`
+	ContentIndex *int                 `json:"content_index"`
+	SummaryIndex *int                 `json:"summary_index"`
+	Error        *streamErrorObject   `json:"error"`
+	Code         jsoncodec.RawMessage `json:"code"`
+	Message      string               `json:"message"`
 }
 
 // streamResponseBody is the response resource the terminal events carry.
@@ -304,9 +305,9 @@ type streamIncomplete struct {
 
 // streamErrorObject is a provider error envelope.
 type streamErrorObject struct {
-	Code    json.RawMessage `json:"code"`
-	Message string          `json:"message"`
-	Type    string          `json:"type"`
+	Code    jsoncodec.RawMessage `json:"code"`
+	Message string               `json:"message"`
+	Type    string               `json:"type"`
 }
 
 // streamUsage is the provider's usage record. Every counter is optional.
@@ -739,7 +740,7 @@ func (s *NormalizedStream) decode(raw Event) (streamEventPayload, error) {
 	if !isJSONObject(raw.Data) {
 		return payload, s.failure(StreamFailureMalformedEvent, raw.Name, "", "the event payload is not a JSON object")
 	}
-	if err := json.Unmarshal(raw.Data, &payload); err != nil {
+	if err := jsoncodec.Unmarshal(raw.Data, &payload); err != nil {
 		// The decoder's text is not retained: it is provider-controlled input.
 		return payload, s.failure(StreamFailureMalformedEvent, raw.Name, "", "the event payload is not readable JSON")
 	}

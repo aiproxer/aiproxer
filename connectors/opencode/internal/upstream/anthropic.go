@@ -3,11 +3,12 @@ package upstream
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -66,7 +67,7 @@ func anthropicRequestBody(call aipapi.Call, model string) ([]byte, error) {
 	if streaming(call) {
 		payload["stream"] = true
 	}
-	return json.Marshal(payload)
+	return jsoncodec.Marshal(payload)
 }
 
 func newAnthropicJSONStream(resp *http.Response) (aipapi.EventStream, error) {
@@ -81,7 +82,7 @@ func newAnthropicJSONStream(resp *http.Response) (aipapi.EventStream, error) {
 			Text string `json:"text"`
 		} `json:"content"`
 	}
-	if err := json.Unmarshal(raw, &payload); err != nil {
+	if err := jsoncodec.Unmarshal(raw, &payload); err != nil {
 		return nil, fmt.Errorf("opencode anthropic decode: %w", err)
 	}
 	var events []aipapi.Event

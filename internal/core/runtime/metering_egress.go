@@ -98,7 +98,7 @@ func (e *Executor) emitFrontendEgressMeteringFact(ctx context.Context, traceID s
 		if e.Log != nil {
 			e.Log.DebugContext(ctx, "metering recorder append", "error", err)
 		}
-		return metering.Fact{}, false
+		return fact, false
 	}
 	return fact, true
 }

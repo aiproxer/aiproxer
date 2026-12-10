@@ -1,0 +1,94 @@
+{
+  "schema_version": 1,
+  "name": "cold-agent-mix-v1",
+  "workload": "cold",
+  "frontend": "openai-legacy",
+  "model": "capacity-model",
+  "max_request_body_bytes": 8388608,
+  "shapes": [
+    {
+      "name": "chat-small",
+      "body_bytes": 16384,
+      "history_messages": 4,
+      "system_bytes": 2048,
+      "tool_result_bytes": 0,
+      "tool_count": 4
+    },
+    {
+      "name": "agent-typical",
+      "body_bytes": 565375,
+      "history_messages": 172,
+      "system_bytes": 8192,
+      "tool_result_bytes": 3762,
+      "tool_count": 8
+    },
+    {
+      "name": "agent-large",
+      "body_bytes": 1775490,
+      "history_messages": 400,
+      "system_bytes": 12288,
+      "tool_result_bytes": 23978,
+      "tool_count": 12
+    },
+    {
+      "name": "agent-extreme",
+      "body_bytes": 2366430,
+      "history_messages": 800,
+      "system_bytes": 16384,
+      "tool_result_bytes": 146932,
+      "tool_count": 16
+    },
+    {
+      "name": "agent-max",
+      "body_bytes": 4194304,
+      "history_messages": 1200,
+      "system_bytes": 16384,
+      "tool_result_bytes": 702338,
+      "tool_count": 16
+    }
+  ],
+  "mix": [
+    {
+      "shape": "chat-small",
+      "weight": 5
+    },
+    {
+      "shape": "agent-typical",
+      "weight": 55
+    },
+    {
+      "shape": "agent-large",
+      "weight": 30
+    },
+    {
+      "shape": "agent-extreme",
+      "weight": 9
+    },
+    {
+      "shape": "agent-max",
+      "weight": 1
+    }
+  ],
+  "output": {
+    "tokens": 256,
+    "chunk_events": 32,
+    "ttft_ms": 100,
+    "between_events_ms": 5
+  },
+  "load": {
+    "concurrency": [
+      1,
+      8,
+      32
+    ],
+    "warmup_seconds": 2,
+    "duration_seconds": 30,
+    "drain_seconds": 5,
+    "request_timeout_seconds": 0
+  },
+  "notes": [
+    "Fixed reference dimensions use the current five-shape mix and the perfworkload sampler profile recorded locally for #2548 on 2026-12-04 (20553 observations). The dimensions are committed constants, not a fresh trace sample.",
+    "Only sizes, counts, and timings are embedded; all request text is synthetic filler.",
+    "The scripted provider delays are harness parameters, not measured provider latency."
+  ]
+}

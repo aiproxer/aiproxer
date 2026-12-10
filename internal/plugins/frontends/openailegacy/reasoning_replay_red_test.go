@@ -10,14 +10,14 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
-func reasoningParts(msgs []aipapi.Message) []aipapi.Part {
-	var out []aipapi.Part
+func reasoningParts(msgs []aipapi.Item) []aipapi.ContentPart {
+	var out []aipapi.ContentPart
 	for _, m := range msgs {
 		if m.Role != aipapi.RoleAssistant {
 			continue
 		}
-		for _, p := range m.Parts {
-			if p.Kind == aipapi.PartReasoning {
+		for _, p := range m.Content {
+			if p.Kind == aipapi.ContentPartReasoning {
 				out = append(out, p)
 			}
 		}
@@ -34,9 +34,9 @@ func TestDecodeChat_assistantReasoningContent_RED(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RED: decode assistant reasoning_content must succeed: %v", err)
 	}
-	parts := reasoningParts(d.Call.Messages)
+	parts := reasoningParts(d.Call.Items)
 	if len(parts) != 1 {
-		t.Fatalf("RED: expected one PartReasoning, got %d parts: %+v", len(parts), d.Call.Messages)
+		t.Fatalf("RED: expected one PartReasoning, got %d parts: %+v", len(parts), d.Call.Items)
 	}
 	r := parts[0].Reasoning
 	if r == nil {
@@ -59,9 +59,9 @@ func TestDecodeChat_assistantReasoningAlias_RED(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RED: decode assistant reasoning alias must succeed: %v", err)
 	}
-	parts := reasoningParts(d.Call.Messages)
+	parts := reasoningParts(d.Call.Items)
 	if len(parts) != 1 {
-		t.Fatalf("RED: expected one PartReasoning, got %d parts: %+v", len(parts), d.Call.Messages)
+		t.Fatalf("RED: expected one PartReasoning, got %d parts: %+v", len(parts), d.Call.Items)
 	}
 	r := parts[0].Reasoning
 	if r == nil {
@@ -85,9 +85,9 @@ func TestDecodeChat_assistantReasoningConflictReasoningContentWins_RED(t *testin
 	if err != nil {
 		t.Fatalf("RED: decode conflicting reasoning fields must succeed or validate deterministically: %v", err)
 	}
-	parts := reasoningParts(d.Call.Messages)
+	parts := reasoningParts(d.Call.Items)
 	if len(parts) != 1 {
-		t.Fatalf("RED: expected PartReasoning when both fields present, got %d reasoning parts: %+v", len(parts), d.Call.Messages)
+		t.Fatalf("RED: expected PartReasoning when both fields present, got %d reasoning parts: %+v", len(parts), d.Call.Items)
 	}
 	r := parts[0].Reasoning
 	if r == nil {

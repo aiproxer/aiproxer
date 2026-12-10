@@ -10,6 +10,7 @@ import (
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
 )
 
 // ErrNoActiveExecutor is returned when Execute cannot acquire an active generation
@@ -50,6 +51,20 @@ var _ aipsdk.ExecutorView = (*GenerationExecutor)(nil)
 // Execute acquires the active generation, runs the generation executor, and
 // transfers a provider pin onto the returned stream until completion/close.
 func (e *GenerationExecutor) Execute(ctx context.Context, call *aipapi.Call) (aipapi.EventStream, error) {
+	return e.execute(func(view aipsdk.ExecutorView) (aipapi.EventStream, error) {
+		return view.Execute(ctx, call)
+	})
+}
+
+// ExecuteWithDirectiveIngress selects and pins the generation before attaching
+// source coverage, so demand and execution cannot come from different reloads.
+func (e *GenerationExecutor) ExecuteWithDirectiveIngress(ctx context.Context, call *aipapi.Call, complete bool) (aipapi.EventStream, error) {
+	return e.execute(func(view aipsdk.ExecutorView) (aipapi.EventStream, error) {
+		return policydecision.ExecuteWithDirectiveIngress(ctx, view, call, complete)
+	})
+}
+
+func (e *GenerationExecutor) execute(run func(aipsdk.ExecutorView) (aipapi.EventStream, error)) (aipapi.EventStream, error) {
 	if e == nil || e.manager == nil {
 		return nil, ErrNoActiveExecutor
 	}
@@ -58,11 +73,15 @@ func (e *GenerationExecutor) Execute(ctx context.Context, call *aipapi.Call) (ai
 		return nil, ErrNoActiveExecutor
 	}
 	defer lease.Release()
-	view, err := executorFromLease(lease)
-	if err != nil {
-		return nil, err
+	provider, ok := lease.RequestPlane().(ExecutorProvider)
+	if !ok || provider == nil {
+		return nil, ErrNoActiveExecutor
 	}
-	stream, execErr := view.Execute(ctx, call)
+	view := provider.ExecutorView()
+	if view == nil {
+		return nil, ErrNoActiveExecutor
+	}
+	stream, execErr := run(view)
 	if execErr != nil {
 		return nil, execErr
 	}
@@ -80,19 +99,10 @@ func (e *GenerationExecutor) Execute(ctx context.Context, call *aipapi.Call) (ai
 // CancelALeg acquires the current generation and delegates cancellation so the
 // process-owned A-leg lifecycle (shared across generations) is reached.
 func (e *GenerationExecutor) CancelALeg(ctx context.Context, req aipapi.ALegCancelRequest) error {
-	if e == nil || e.manager == nil {
-		return ErrNoActiveExecutor
-	}
-	lease, ok := e.manager.Acquire()
-	if !ok {
-		return ErrNoActiveExecutor
-	}
-	defer lease.Release()
-	view, err := executorFromLease(lease)
-	if err != nil {
-		return err
-	}
-	return view.CancelALeg(ctx, req)
+	_, err := e.execute(func(view aipsdk.ExecutorView) (aipapi.EventStream, error) {
+		return nil, view.CancelALeg(ctx, req)
+	})
+	return err
 }
 
 // WallClock returns the optional wall-clock callback.
@@ -101,22 +111,6 @@ func (e *GenerationExecutor) WallClock() func() time.Time {
 		return nil
 	}
 	return e.clock
-}
-
-func executorFromLease(lease *Lease) (aipsdk.ExecutorView, error) {
-	if lease == nil {
-		return nil, ErrNoActiveExecutor
-	}
-	plane := lease.RequestPlane()
-	provider, ok := plane.(ExecutorProvider)
-	if !ok || provider == nil {
-		return nil, ErrNoActiveExecutor
-	}
-	view := provider.ExecutorView()
-	if view == nil {
-		return nil, ErrNoActiveExecutor
-	}
-	return view, nil
 }
 
 // pinnedEventStream retains a generation pin until Recv hits EOF/error or Close.

@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/connector-support/oauthcred"
 )
@@ -1163,7 +1164,7 @@ func (a *Authorizer) tokenError(status int, body []byte, secrets ...string) *Tok
 	// here: a body that repeats a key keeps the LAST value of that key.
 	// The rule is ACCEPTED and stated in Exchange, and the description is
 	// redacted and bounded below in any case.
-	if err := json.Unmarshal(body, &payload); err == nil {
+	if err := jsoncodec.Unmarshal(body, &payload); err == nil {
 		code = payload.Error
 		description = payload.Description
 	}
@@ -1643,11 +1644,17 @@ func (a *Authorizer) Reauthorize(ctx context.Context, req ReauthorizeRequest) (P
 }
 
 // expiry returns the expiry of a token set.
+//
+// expires_in is vendor-controlled JSON: TokenExpiry clamps a lifetime a
+// time.Duration cannot carry. Without that clamp the multiplication wrapped to
+// a negative duration and a just-issued token looked expired, so the next turn
+// renewed it immediately. A response that carries no lifetime still yields the
+// zero expiry: the connector does not invent one the provider did not state.
 func (a *Authorizer) expiry(tokens TokenResponse) time.Time {
 	if tokens.ExpiresIn <= 0 {
 		return time.Time{}
 	}
-	return a.now().Add(time.Duration(tokens.ExpiresIn) * time.Second)
+	return oauthcred.TokenExpiry(a.now(), tokens.ExpiresIn, 0)
 }
 
 // grantedScopes returns the scopes the provider granted.

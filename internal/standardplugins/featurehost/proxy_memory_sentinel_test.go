@@ -354,8 +354,6 @@ func sentinelExecutor(t *testing.T, database *bun.DB, out GenerationOutput, back
 	ex.ConversationBootstrap = out.CorePorts.ConversationBootstrap
 	ex.Bus = hooks.New(hooks.Config{})
 	ex.Rand = routing.NewSeededRng(3)
-	ex.LargeBodyGenerationID = "proxy-memory-sentinel-generation"
-	ex.LargeBodyCandidateDomainGeneration = "proxy-memory-sentinel-domain"
 	ex.DefaultBackend = "only"
 	ex.Backends = map[string]execbackend.Backend{"only": backend.backend()}
 	ex.RuntimeSnapshot = extensions.NewRequestRuntimeSnapshot(ex.Bus, extensions.SnapshotOptions{

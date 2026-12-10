@@ -11,10 +11,13 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/core/auxreq"
 	"github.com/aiproxer/aiproxer/internal/core/runtime"
+	"github.com/aiproxer/aiproxer/internal/core/safety"
+	"github.com/aiproxer/aiproxer/internal/infra/compactiondetect"
 	"github.com/aiproxer/aiproxer/internal/infra/conversationview"
 	"github.com/aiproxer/aiproxer/internal/infra/featuredb"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/compactioncontinuity/state"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/keepwarm"
+	"github.com/aiproxer/aiproxer/internal/plugins/features/policyautomation"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/proxymemory"
 	"github.com/aiproxer/aiproxer/internal/standardplugins/featurehost/compaction"
 	hostclassification "github.com/aiproxer/aiproxer/internal/standardplugins/featurehost/sessionclassification"
@@ -37,6 +40,7 @@ type Runtime struct {
 	extState               aipstate.Store
 	bgAux                  *auxreq.BackgroundScheduler // borrowed, never closed
 	terminalPolicy         *sessionpolicy.Store
+	compactionDetectorMu   sync.Mutex
 	compactionDetector     runtime.CompactionDetector
 	branchCoordinator      *state.BranchCoordinator
 	compactionParentPort   *compaction.ParentPort
@@ -56,6 +60,7 @@ type Runtime struct {
 	hostRegistrations      []sdkfeaturehost.Registration
 	boundReasoning         ReasoningCompressionOptions
 	boundSecretGuard       SecretGuardHostBinding
+	policyAutomation       *policyautomation.Service
 	closers                []func() error
 	closeOnce              sync.Once
 	closeErr               error
@@ -84,21 +89,53 @@ func (r *Runtime) registerCloser(closer func() error) {
 	}
 }
 
-// CompactionDetector returns the featurehost-owned compaction detector.
-// It is the single permitted detector observer: generic runtimebundle wires
-// it into candidate executors (candidate_compile.go), and the transition
-// guard observes it. Coordinator/parent-port have no such observer by design.
+// CompactionDetector returns the bootstrap detector until the first generation
+// is published. Thereafter published generations own their observation epochs.
 func (r *Runtime) CompactionDetector() runtime.CompactionDetector {
 	if r == nil {
 		return nil
 	}
+	r.compactionDetectorMu.Lock()
+	defer r.compactionDetectorMu.Unlock()
 	return r.compactionDetector
 }
 
+// ReleaseInitialCompactionDetector relinquishes the bootstrap reference after
+// publication. Existing generations retain their own detector references.
+func (r *Runtime) ReleaseInitialCompactionDetector() {
+	r.compactionDetectorMu.Lock()
+	defer r.compactionDetectorMu.Unlock()
+	r.compactionDetector = nil
+}
+
+// NewCompactionObservationEpoch constructs fresh history after a disabled
+// publication. The candidate owns the reference; the old epoch is untouched.
+func (r *Runtime) NewCompactionObservationEpoch() runtime.CompactionDetector {
+	return newCompactionDetector(compactiondetect.Config{})
+}
+
+func (r *Runtime) logRetirementFailure(err error) {
+	if r.logger == nil {
+		return
+	}
+	reason := "delete_failed"
+	if _, panicked := err.(*safety.PanicError); panicked {
+		reason = "delete_panicked"
+	}
+	// A panicking handler must leave the continuity store free to notify its other observers.
+	defer func() { _ = recover() }()
+	r.logger.Warn("featurehost: A-leg retirement cleanup failed",
+		"cleanup", "conversation_view_delete",
+		"reason", reason,
+	)
+}
+
 // RetireALeg evicts the retired A-leg's proxy-memory replay state. It is a
-// bounded process-cache eviction only: the retirement callback never performs
-// database I/O. The worker's bounded maintenance removes the retired
-// binding's durable row, and only bindings whose A-leg row no longer exists.
+// bounded process-cache eviction only and performs no database I/O of its own;
+// the durable conversation-view delete is a separate step of the process-owned
+// retirement callback (see deleteRetiredALegView). The worker's bounded
+// maintenance removes the retired binding's durable row, and only bindings
+// whose A-leg row no longer exists.
 func (r *Runtime) RetireALeg(aLegID string) {
 	if r == nil || aLegID == "" {
 		return
@@ -194,7 +231,10 @@ func (r *Runtime) Close() error {
 		// refused instead of receiving a handle that is about to close.
 		r.proxyMemoryDatabases.beginClose()
 		for _, closer := range slices.Backward(r.closers) {
-			if err := closer(); err != nil {
+			// A panicking release must not unwind the process-close caller
+			// (runtimebundle reaches it from its own shutdown path) nor strand
+			// the releases and memory databases that run after it.
+			if err := safety.Call(safety.BoundaryWorker, "featurehost_dispose_closer", closer); err != nil {
 				out = errors.Join(out, fmt.Errorf("featurehost: dispose closer: %w", err))
 			}
 		}

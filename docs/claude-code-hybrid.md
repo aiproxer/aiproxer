@@ -65,7 +65,7 @@ ordinary canonical frontend instead. Ingress auth, self-defense, tracing, and
 security headers remain in place.
 
 Runtime composition separately rejects hybrid mode when the process owns a
-monetary binding, including storeless Enterprise bindings without reports/admin
+monetary binding, including storeless bindings without reports or admin mounts
 mounts. This check runs before startup or reload candidate composition; a rejected
 reload does not replace the active generation. HTTP admin mounts or capability
 declarations are not used to infer billing presence.
@@ -129,8 +129,10 @@ change the main model to the external alias, or globally replace Haiku/Sonnet.
   `https://api.anthropic.com/v1/messages`, with original JSON bytes, one original
   first-party credential, explicitly safe protocol headers, and opaque response
   bytes (including SSE/thinking signatures). Redirects/environment proxies are
-  disabled. Request bodies default to 8 MiB (the existing server setting can
-  override this); native exchanges have a five-minute lifetime and observe client
+  disabled. The proxy's request body limit defaults to 32 MiB, or the smaller
+  configured in-flight decode budget, and can be overridden through the server
+  setting. Oversized requests receive HTTP 413 with the Anthropic
+  `request_too_large` error type. Native exchanges have a five-minute lifetime and observe client
   cancellation and generation retirement. Standard composition requires
   `server.write_timeout` of at least **6 minutes**, allowing ingress/drain
   headroom around that exchange budget. The ordinary 120-second default is

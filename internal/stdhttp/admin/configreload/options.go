@@ -9,6 +9,7 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/core/accessmode"
 	"github.com/aiproxer/aiproxer/internal/core/config"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/management"
 )
 
 // Fixed management paths (design Management API; req 12.3, 12.11).
@@ -71,6 +72,12 @@ type Options struct {
 	MaxBodyBytes int64
 	// ShutdownTimeout bounds Server.Shutdown; <=0 uses DefaultShutdownTimeout.
 	ShutdownTimeout time.Duration
+	// ControlHandler is the optional host-restricted control-plane fallback. It retains its own auth stack.
+	ControlHandler http.Handler
+	// Authorizer replaces legacy credential checks for all management callers,
+	// including the global operator. It requires bearer mode and is mutually
+	// exclusive with Authenticator; its policy must authenticate every grant.
+	Authorizer management.Authorizer
 }
 
 // Validate checks startup-fixed management posture (req 12.5-12.6, 12.11).
@@ -120,6 +127,12 @@ func (o Options) Validate() error {
 		}
 	default:
 		return fmt.Errorf("configreload management: unknown AuthMode %q", auth)
+	}
+	if o.Authenticator != nil && o.Authorizer != nil {
+		return fmt.Errorf("configreload management: exactly one of Authenticator and Authorizer")
+	}
+	if o.Authorizer != nil && auth != AuthModeBearer {
+		return fmt.Errorf("configreload management: Authorizer requires bearer authentication")
 	}
 	if strongRequired && auth == AuthModeLocalTrust {
 		return fmt.Errorf("configreload management: multi_user/non-loopback requires strong dedicated auth")

@@ -301,7 +301,7 @@ func TestCentralizedResponseFinishedAuthority(t *testing.T) {
 		t.Parallel()
 		auth := makeFailingSettleAuth()
 		_, rs := setupStream(t, auth, streamUsageWithCounts())
-		rs.responsePipeline.gateDrain = []aipapi.Event{{Kind: aipapi.EventResponseFinished}}
+		rs.responsePipeline.setGateDrain([]aipapi.Event{{Kind: aipapi.EventResponseFinished}})
 
 		// First Recv pops the finish, finalizes via the helper, re-queues the finish, and emits
 		// the synthesized usage_delta. The finish itself surfaces on the next Recv (drain fall-through).
@@ -323,7 +323,7 @@ func TestCentralizedResponseFinishedAuthority(t *testing.T) {
 		t.Parallel()
 		auth := makeFailingSettleAuth()
 		_, rs := setupStream(t, auth, nil)
-		rs.responsePipeline.gateDrain = []aipapi.Event{{Kind: aipapi.EventResponseFinished}}
+		rs.responsePipeline.setGateDrain([]aipapi.Event{{Kind: aipapi.EventResponseFinished}})
 
 		ev, err := rs.Recv(context.Background())
 		if err != nil {

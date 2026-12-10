@@ -38,6 +38,16 @@ func reasoningPart(dialect aipapi.ReasoningDialect, text, signature string, opaq
 	}
 }
 
+// itemsCallOf projects legacy messages to an item-authority call.
+func itemsCallOf(tb testing.TB, msgs ...aipapi.Message) aipapi.Call {
+	tb.Helper()
+	items, _, err := aipapi.ProjectLegacyToOrderedItems(aipapi.Call{Messages: msgs}, aipapi.DefaultOrderedItemProjectionTarget())
+	if err != nil {
+		tb.Fatalf("itemsCallOf: %v", err)
+	}
+	return aipapi.Call{Items: items}
+}
+
 func assistantMsg(parts ...aipapi.Part) aipapi.Message {
 	return aipapi.Message{
 		Role:  aipapi.RoleAssistant,

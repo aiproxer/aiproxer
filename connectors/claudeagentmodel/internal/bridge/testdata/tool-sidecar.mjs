@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { appendFileSync } from 'node:fs'
 import readline from 'node:readline'
 
 // SDK-shaped fake sidecar for the deferred tool bridge. It speaks the private
@@ -126,6 +127,7 @@ rl.on('line', (line) => {
       return
     }
     case 'tool_result': {
+      if (process.env.FAKE_RELEASE_LOG) appendFileSync(process.env.FAKE_RELEASE_LOG, JSON.stringify(frame) + '\n')
       if (!parked) {
         emit(frame.request_id, 'error', { code: 'tool_correlation_failed', message: 'no parked native turn is waiting' })
         return

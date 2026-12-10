@@ -54,7 +54,7 @@ func openStream(
 	call aipapi.Call,
 	cand routing.AttemptCandidate,
 ) (aipapi.ManagedEventStream, error) {
-	inv, err := InvocationFromCall(call, cand, opt.Negotiation)
+	inv, err := InvocationForExecute(call, cand, opt.Negotiation)
 	if err != nil {
 		return nil, err
 	}
@@ -81,7 +81,14 @@ func openStream(
 	if err := start.ValidateShape(); err != nil {
 		return nil, &ClassifiedError{Code: "invalid_invocation", Message: err.Error(), Retryable: false}
 	}
-	if err := backendplugin.ValidateClientFrameBounds(start); err != nil {
+	startCeiling := uint64(backendplugin.DefaultMaxStreamFrameBytes)
+	if opt.MaxInvocationBytes > 0 {
+		startCeiling = uint64(opt.MaxInvocationBytes)
+		if !slices.Contains(opt.Negotiation.EnabledFeatures, backendplugin.FeatureConfiguredInvocationFrames) {
+			startCeiling = min(startCeiling, backendplugin.DefaultMaxStreamFrameBytes)
+		}
+	}
+	if err := backendplugin.ValidateClientFrameSize(start, startCeiling); err != nil {
 		return nil, &ClassifiedError{Code: "oversized_frame", Message: err.Error(), Retryable: false}
 	}
 	select {
@@ -120,6 +127,10 @@ func openStream(
 		recv:    hostFrames,
 		send:    s.onPluginFrame,
 		neg:     opt.Negotiation,
+	}
+
+	if len(inv.Blobs) > 0 {
+		s.wg.Go(func() { s.streamInvocationBlobs(inv.Blobs) })
 	}
 
 	s.wg.Go(func() {

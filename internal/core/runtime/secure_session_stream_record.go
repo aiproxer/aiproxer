@@ -2,13 +2,13 @@ package runtime
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/securesession/app"
 	"github.com/aiproxer/aiproxer/internal/core/stream"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 type responseRecordingOutcome uint8
@@ -103,7 +103,7 @@ func buildStreamEventRecordInputEvidence(evidence responseRequestEvidence, attem
 		Policy:    st.Policy,
 		EventKind: string(ev.Kind),
 	}
-	if b, err := json.Marshal(streamEventWire(ev)); err == nil {
+	if b, err := jsoncodec.Marshal(streamEventWire(ev)); err == nil {
 		in.EventPayloadJSON = string(b)
 	}
 	if ev.Kind == aipapi.EventUsageDelta || ev.Kind == aipapi.EventResponseFinished {
@@ -127,7 +127,7 @@ func buildStreamEventRecordInputEvidence(evidence responseRequestEvidence, attem
 		}
 	}
 	if ev.Kind == aipapi.EventResponseFinished {
-		acct := attempt.accountingSnapshot()
+		acct := attempt.accountingSnapshotForFinishRecord(now)
 		in.RequestStartedAt = acct.RequestStartedAt
 		in.FirstRemoteEventAt = acct.FirstRemoteEventAt
 		in.FirstMeaningfulTokenAt = acct.FirstMeaningfulTokenAt
@@ -193,7 +193,7 @@ func providerCorrelationJSON(ev aipapi.Event) string {
 	if strings.TrimSpace(ev.Delta) == "" {
 		return ""
 	}
-	b, err := json.Marshal(map[string]any{"response_started_hint": strings.TrimSpace(ev.Delta)})
+	b, err := jsoncodec.Marshal(map[string]any{"response_started_hint": strings.TrimSpace(ev.Delta)})
 	if err != nil {
 		return ""
 	}

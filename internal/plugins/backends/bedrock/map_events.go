@@ -2,11 +2,11 @@ package bedrock
 
 import (
 	"context"
-	"encoding/json"
 	"io"
 	"strings"
 	"sync"
 
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime/types"
@@ -383,7 +383,7 @@ func (s *converseStream) handleBlockStop(ev types.ContentBlockStopEvent) error {
 }
 
 func rawUsageJSON(usage any) string {
-	b, err := json.Marshal(usage)
+	b, err := jsoncodec.Marshal(usage)
 	if err != nil {
 		return ""
 	}

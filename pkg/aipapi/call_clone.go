@@ -1,9 +1,9 @@
 package aipapi
 
 import (
-	"encoding/json"
 	"maps"
-	"slices"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // cloneSlice copies a slice so the clone owns no part of the original backing
@@ -19,7 +19,8 @@ func cloneSlice[S ~[]E, E any](s S) S {
 	return append(S(nil), s...)
 }
 
-// CloneCall returns a deep copy of c suitable as an immutable baseline for per-attempt derivation.
+// CloneCall returns an isolated copy of c, preserving nil and empty containers.
+// Immutable ContentBlob handles are shared, not opened or copied.
 func CloneCall(c Call) Call {
 	out := c
 	out.Instructions = cloneMessages(c.Instructions)
@@ -28,26 +29,18 @@ func CloneCall(c Call) Call {
 	out.Decision = cloneDecisionRequest(c.Decision)
 	out.Tools = cloneTools(c.Tools)
 	out.Options = CloneGenerationOptions(c.Options)
-	if len(c.ToolChoice.AllowedTools) > 0 {
-		out.ToolChoice.AllowedTools = append([]string(nil), c.ToolChoice.AllowedTools...)
-	}
-	if len(c.Extensions) > 0 {
-		out.Extensions = make(map[string]json.RawMessage, len(c.Extensions))
+	out.ToolChoice.AllowedTools = cloneSlice(c.ToolChoice.AllowedTools)
+	if c.Extensions != nil {
+		out.Extensions = make(map[string]jsoncodec.RawMessage, len(c.Extensions))
 		for k, v := range c.Extensions {
-			out.Extensions[k] = append(json.RawMessage(nil), v...)
+			out.Extensions[k] = cloneSlice(v)
 		}
 	}
-	if len(c.SemanticExtensions) > 0 {
-		out.SemanticExtensions = make([]SemanticExtension, len(c.SemanticExtensions))
-		for i, ext := range c.SemanticExtensions {
-			out.SemanticExtensions[i] = ext
-			out.SemanticExtensions[i].Data = append(json.RawMessage(nil), ext.Data...)
-		}
+	out.SemanticExtensions = cloneSlice(c.SemanticExtensions)
+	for i := range out.SemanticExtensions {
+		out.SemanticExtensions[i].Data = cloneSlice(out.SemanticExtensions[i].Data)
 	}
-	if c.Session.Metadata != nil {
-		out.Session.Metadata = make(map[string]string, len(c.Session.Metadata))
-		maps.Copy(out.Session.Metadata, c.Session.Metadata)
-	}
+	out.Session.Metadata = maps.Clone(c.Session.Metadata)
 	return out
 }
 
@@ -56,20 +49,20 @@ func cloneDecisionRequest(in *DecisionRequest) *DecisionRequest {
 		return nil
 	}
 	out := *in
-	out.Evidence = slices.Clone(in.Evidence)
-	out.Questions = slices.Clone(in.Questions)
+	out.Evidence = cloneSlice(in.Evidence)
+	out.Questions = cloneSlice(in.Questions)
 	for i := range out.Questions {
 		q := &out.Questions[i]
-		q.Instructions = slices.Clone(q.Instructions)
-		q.TrueCriteria = slices.Clone(q.TrueCriteria)
-		q.FalseCriteria = slices.Clone(q.FalseCriteria)
-		q.Options = slices.Clone(q.Options)
+		q.Instructions = cloneSlice(q.Instructions)
+		q.TrueCriteria = cloneSlice(q.TrueCriteria)
+		q.FalseCriteria = cloneSlice(q.FalseCriteria)
+		q.Options = cloneSlice(q.Options)
 		for j := range q.Options {
-			q.Options[j].Description = slices.Clone(q.Options[j].Description)
+			q.Options[j].Description = cloneSlice(q.Options[j].Description)
 		}
-		q.Levels = slices.Clone(q.Levels)
+		q.Levels = cloneSlice(q.Levels)
 		for j := range q.Levels {
-			q.Levels[j] = slices.Clone(q.Levels[j])
+			q.Levels[j] = cloneSlice(q.Levels[j])
 		}
 	}
 	return &out
@@ -122,36 +115,22 @@ func CloneGenerationOptions(o GenerationOptions) GenerationOptions {
 }
 
 func cloneMessages(in []Message) []Message {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make([]Message, len(in))
-	for i := range in {
-		out[i].Role = in[i].Role
+	out := cloneSlice(in)
+	for i := range out {
 		if in[i].Name != nil {
 			out[i].Name = new(*in[i].Name)
 		}
 		out[i].Parts = cloneParts(in[i].Parts)
-		if in[i].Metadata != nil {
-			out[i].Metadata = maps.Clone(in[i].Metadata)
-		}
+		out[i].Metadata = maps.Clone(in[i].Metadata)
 	}
 	return out
 }
 
 func cloneParts(in []Part) []Part {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make([]Part, len(in))
-	copy(out, in)
+	out := cloneSlice(in)
 	for i := range out {
-		if len(in[i].Content) > 0 {
-			out[i].Content = append(json.RawMessage(nil), in[i].Content...)
-		}
-		if in[i].Reasoning != nil {
-			out[i].Reasoning = cloneReasoningPart(in[i].Reasoning)
-		}
+		out[i].Content = cloneSlice(in[i].Content)
+		out[i].Reasoning = cloneReasoningPart(in[i].Reasoning)
 	}
 	return out
 }
@@ -169,29 +148,18 @@ func cloneReasoningPart(in *ReasoningPart) *ReasoningPart {
 }
 
 func cloneTools(in []ToolDef) []ToolDef {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make([]ToolDef, len(in))
-	for i := range in {
-		out[i].Name = in[i].Name
-		out[i].Description = in[i].Description
+	out := cloneSlice(in)
+	for i := range out {
 		if in[i].Custom != nil {
-			format := *in[i].Custom
-			out[i].Custom = &format
+			out[i].Custom = new(*in[i].Custom)
 		}
-		if len(in[i].Parameters) > 0 {
-			out[i].Parameters = append(json.RawMessage(nil), in[i].Parameters...)
-		}
+		out[i].Parameters = cloneSlice(in[i].Parameters)
 	}
 	return out
 }
 
 func cloneItems(in []Item) []Item {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make([]Item, len(in))
+	out := cloneSlice(in)
 	for i := range in {
 		out[i] = cloneItemValue(in[i])
 	}
@@ -203,28 +171,20 @@ func cloneItems(in []Item) []Item {
 // item (EventItem).
 func cloneItemValue(in Item) Item {
 	out := in
-	if len(in.Content) > 0 {
-		out.Content = cloneContentParts(in.Content)
-	} else {
-		out.Content = cloneSlice(in.Content)
-	}
+	out.MessageEnvelope = cloneMessageEnvelope(in.MessageEnvelope)
+	out.Content = cloneContentParts(in.Content)
 	if in.Reference != nil {
 		ref := *in.Reference
 		out.Reference = &ref
 	}
 	if in.ToolCall != nil {
 		tc := *in.ToolCall
-		tc.Arguments = cloneSlice(in.ToolCall.Arguments)
 		out.ToolCall = &tc
 	}
 	if in.ToolResult != nil {
 		tr := *in.ToolResult
 		tr.CustomOutput = cloneSlice(in.ToolResult.CustomOutput)
-		if len(in.ToolResult.Parts) > 0 {
-			tr.Parts = cloneContentParts(in.ToolResult.Parts)
-		} else {
-			tr.Parts = cloneSlice(in.ToolResult.Parts)
-		}
+		tr.Parts = cloneContentParts(in.ToolResult.Parts)
 		out.ToolResult = &tr
 	}
 	if in.Reasoning != nil {
@@ -248,15 +208,9 @@ func cloneItemValue(in Item) Item {
 }
 
 func cloneContentParts(in []ContentPart) []ContentPart {
-	if len(in) == 0 {
-		return nil
-	}
-	out := make([]ContentPart, len(in))
-	copy(out, in)
+	out := cloneSlice(in)
 	for i := range out {
-		if in[i].Reasoning != nil {
-			out[i].Reasoning = cloneReasoningPart(in[i].Reasoning)
-		}
+		out[i].Reasoning = cloneReasoningPart(in[i].Reasoning)
 		if in[i].Annotation != nil {
 			ann := *in[i].Annotation
 			ann.Data = cloneSlice(in[i].Annotation.Data)

@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/connector-support/oauthcred"
 )
@@ -153,7 +154,7 @@ func (r *XAIOAuthRefresher) discoverTokenEndpoint(ctx context.Context, hc *http.
 	}
 
 	var disc oidcDiscoveryResponse
-	if err := json.Unmarshal(bodyBytes, &disc); err != nil {
+	if err := jsoncodec.Unmarshal(bodyBytes, &disc); err != nil {
 		return "", fmt.Errorf("xai-oauth: decode oidc discovery: %w", err)
 	}
 
@@ -240,7 +241,7 @@ func (r *XAIOAuthRefresher) Refresh(ctx context.Context, refreshToken string) (a
 	}
 
 	var tokResp xaiTokenResponse
-	if err := json.Unmarshal(bodyBytes, &tokResp); err != nil {
+	if err := jsoncodec.Unmarshal(bodyBytes, &tokResp); err != nil {
 		return "", "", time.Time{}, fmt.Errorf("decode oauth response: %w", err)
 	}
 
@@ -255,12 +256,10 @@ func (r *XAIOAuthRefresher) Refresh(ctx context.Context, refreshToken string) (a
 		return "", "", time.Time{}, errors.New("xai-oauth: empty access_token in refresh response")
 	}
 
-	var exp time.Time
-	if tokResp.ExpiresIn > 0 {
-		exp = time.Now().Add(time.Duration(tokResp.ExpiresIn) * time.Second)
-	} else {
-		exp = time.Now().Add(6 * time.Hour)
-	}
+	// expires_in is vendor-controlled JSON: TokenExpiry clamps a lifetime a
+	// time.Duration cannot carry instead of wrapping it into a past expiry, and
+	// keeps this connector's documented six-hour default when it is absent.
+	exp := oauthcred.TokenExpiry(time.Now(), tokResp.ExpiresIn, 6*time.Hour)
 
 	newRefresh := tokResp.RefreshToken
 	if newRefresh == "" {

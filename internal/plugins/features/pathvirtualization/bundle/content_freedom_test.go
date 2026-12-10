@@ -187,7 +187,7 @@ func TestTheInstalledReporterRecordsBoundedContentOnly(t *testing.T) {
 	call := pathCall()
 	call.Tools[0].Name = hostileToolName
 	call.Items[0].ToolCall.Name = hostileToolName
-	call.Items[0].ToolCall.Arguments = json.RawMessage(
+	call.Items[0].ToolCall.Arguments = string(
 		`{"payload":{"secret_path":"` + fixtureRoot + `/pkg/aipapi/call.go"}}`)
 	meta := request.AttemptMeta{Workspace: aipworkspace.WorkspaceView{ID: "ws_fixture", ProjectRoot: fixtureRoot}}
 	if _, err := aipfeature.Get(b.PlaneSet, aipfeature.PlaneAttemptTransforms)[0].

@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -169,7 +170,11 @@ func (s *Store) observeRetention(kind string) {
 
 func (s *Store) finishEvidenceAppend(err *error) {
 	s.mu.Unlock()
-	if *err == domain.ErrEvidenceRetentionLimit {
+	// Match by identity: every other consumer of ErrEvidenceRetentionLimit uses
+	// errors.Is, and the sentinel wraps ErrStorageUnavailable, so it survives
+	// wrapping. A value comparison would silently stop the rejected-evidence
+	// telemetry as soon as the append error is wrapped or joined.
+	if errors.Is(*err, domain.ErrEvidenceRetentionLimit) {
 		s.observeRetention(RetentionItemRejected)
 	}
 }

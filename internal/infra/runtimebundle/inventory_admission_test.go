@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
-	"github.com/aiproxer/aiproxer/internal/core/largebody"
 	"github.com/aiproxer/aiproxer/internal/core/modelregistry"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
@@ -97,20 +96,13 @@ func TestInventoryRefreshPublishesAfterActiveOpenDrains(t *testing.T) {
 					Open: func(context.Context, aipapi.Call, routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
 						return nil, reached
 					},
-					OpenWire: func(context.Context, largebody.WireOpenRequest) (aipapi.ManagedEventStream, error) {
-						return nil, reached
-					},
 				}
 				backends := map[string]execbackend.Backend{"backend": be}
 				rt.GuardBackendOpens(backends)
 				candidate := routing.AttemptCandidate{Primary: routing.Primary{Backend: "backend", Model: "initial"}}
-				opens := make(chan error, 2)
+				opens := make(chan error, 1)
 				go func() {
 					_, err := backends["backend"].Open(ctx, aipapi.Call{}, candidate)
-					opens <- err
-				}()
-				go func() {
-					_, err := backends["backend"].OpenWire(ctx, largebody.WireOpenRequest{Candidate: candidate})
 					opens <- err
 				}()
 				synctest.Wait()
@@ -138,17 +130,15 @@ func TestInventoryRefreshPublishesAfterActiveOpenDrains(t *testing.T) {
 				if _, found := rt.Lookup("provider/next"); found == cancelRefresh {
 					t.Fatalf("new model published=%t, canceled=%t", found, cancelRefresh)
 				}
-				for range 2 {
-					if err := <-opens; !errors.Is(err, reached) {
-						t.Fatalf("committed open failed after refresh settled: %v", err)
-					}
+				if err := <-opens; !errors.Is(err, reached) {
+					t.Fatalf("committed open failed after refresh settled: %v", err)
 				}
 			})
 		})
 	}
 }
 
-func TestInventoryQuarantineBlocksNewCanonicalAndWireOpens(t *testing.T) {
+func TestInventoryQuarantineBlocksNewOpens(t *testing.T) {
 	t.Run("failing-first", func(t *testing.T) { testInventoryAdmissionOrder(t, false, false) })
 	t.Run("healthy-first", func(t *testing.T) { testInventoryAdmissionOrder(t, true, false) })
 	t.Run("healthy-first-canceled", func(t *testing.T) { testInventoryAdmissionOrder(t, true, true) })
@@ -175,9 +165,6 @@ func testInventoryAdmissionOrder(t *testing.T, healthyFirst, cancelRefresh bool)
 		Open: func(context.Context, aipapi.Call, routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
 			return nil, reached
 		},
-		OpenWire: func(context.Context, largebody.WireOpenRequest) (aipapi.ManagedEventStream, error) {
-			return nil, reached
-		},
 	}
 	backends := map[string]execbackend.Backend{"affected": backend, "healthy": backend}
 	rt.GuardBackendOpens(backends)
@@ -193,9 +180,8 @@ func testInventoryAdmissionOrder(t *testing.T, healthyFirst, cancelRefresh bool)
 		}
 		candidate := routing.AttemptCandidate{Primary: routing.Primary{Backend: backendID, Model: model}}
 		_, canonicalErr := be.Open(ctx, aipapi.Call{}, candidate)
-		_, wireErr := execbackend.EffectiveWireOpen(ctx, be, largebody.WireOpenRequest{Candidate: candidate})
-		if !errors.Is(canonicalErr, want) || !errors.Is(wireErr, want) {
-			t.Fatalf("%s canonical=%v wire=%v, want %v", id, canonicalErr, wireErr, want)
+		if !errors.Is(canonicalErr, want) {
+			t.Fatalf("%s open=%v, want %v", id, canonicalErr, want)
 		}
 	}
 	staged, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})

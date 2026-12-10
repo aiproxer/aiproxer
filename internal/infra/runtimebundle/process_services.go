@@ -4,20 +4,24 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
+
+	coreauth "github.com/aiproxer/aiproxer/internal/core/auth"
 
 	"github.com/aiproxer/aiproxer/internal/core/config"
 	coremetering "github.com/aiproxer/aiproxer/internal/core/metering"
 	"github.com/aiproxer/aiproxer/internal/core/runtime"
+	"github.com/aiproxer/aiproxer/internal/core/spill"
 	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/internal/infra/backendplugins/trust"
 	"github.com/aiproxer/aiproxer/internal/infra/db"
 	"github.com/aiproxer/aiproxer/internal/infra/metrics"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/decodeqos"
 	"github.com/aiproxer/aiproxer/internal/standardplugins/featurehost"
-	sdkfeaturehost "github.com/aiproxer/aiproxer/pkg/aipsdk/featurehost"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
+	"golang.org/x/sync/semaphore"
 )
 
 // NewProcessServices constructs process-owned stores, pools, metrics, terminal-work,
@@ -77,8 +81,11 @@ func NewProcessServices(ctx context.Context, in ProcessServicesInput) (*ProcessS
 		parent = context.Background()
 	}
 
+	logger := in.Log
 	ps := &ProcessServices{
+		critical:       &hostCriticalFailure{signal: make(chan struct{})},
 		Logger:         in.Log,
+		IdentityBlocks: coreauth.NewBlockSet(nil, func() { logger.Info("admin block refusal", "action", "identity_block", "outcome", "denied") }),
 		FactoryCatalog: in.Opts.PluginRegistry,
 		Tracing:        in.Tracing,
 		cfg:            in.Cfg,
@@ -179,13 +186,14 @@ func NewProcessServices(ctx context.Context, in ProcessServicesInput) (*ProcessS
 	if err := configureExternalBillingLifecycle(owner, in.Opts); err != nil {
 		return fail(err)
 	}
-	policyObs := assemblePolicyObserverChain(in.Opts, controlPlane)
+	policyObs := assemblePolicyObserverChain(in.Opts, controlPlane, in.Log)
 	ps.policyObs = policyObs
 
 	// The usage-limit port is captured once from the caller-owned production
 	// options. The runtime opens, migrates, seeds, probes and closes nothing
 	// authority-related; the port is borrowed, never registered as a closer.
 	ps.UsageAuthority = in.Opts.Production.UsageLimits
+	ps.ingressAdmission = in.Opts.Production.IngressAdmission
 
 	concurrencyRT, err := buildConcurrencyAuthorityRuntime(owner, parent, in.Cfg, in.Opts.Testing, postgresPools, ps.dualPlaneMigrator)
 	if err != nil {
@@ -317,24 +325,41 @@ func NewProcessServices(ctx context.Context, in ProcessServicesInput) (*ProcessS
 		return fail(fmt.Errorf("runtimebundle: branch coordinator: %w", err))
 	}
 
-	var hostRegs []sdkfeaturehost.Registration
-	if in.Opts != nil {
-		hostRegs = append(append(hostRegs, in.Opts.Production.FeatureHostRegistrations...), in.Opts.Testing.FeatureHostRegistrations...)
+	if err := configureAdminBlocks(parent, ps, register); err != nil {
+		return fail(err)
 	}
+	if err := configureLiveVisibility(parent, ps, register); err != nil {
+		return fail(err)
+	}
+	if ps.backendRuntime, err = buildBackendRuntime(parent, ps); err != nil {
+		return fail(err)
+	}
+	if ps.backendRuntime != nil {
+		register(ps.backendRuntime.Close)
+	}
+
 	var metricsRegistry featurehost.MetricsRegistry // generic Prometheus registry contribution
 	if ps.Metrics != nil && ps.Metrics.Registry != nil {
 		metricsRegistry = ps.Metrics.Registry
 	}
 	if ps.StandardFeatures, err = featurehost.NewProcess(parent, featurehost.ProcessInput{
-		Logger:            in.Log,
-		ExtensionState:    ps.ExtensionState,
-		Now:               nowFn,
-		BackgroundAux:     ps.BackgroundAux,
-		ContinuityStore:   ps.Continuity,
-		BunDB:             borrowContinuityDB(ps.Continuity),
-		HostRegistrations: hostRegs,
-		HostEnv:           in.HostEnv,
-		MetricsRegistry:   metricsRegistry,
+		InstallAutomaticIPBlocks:   ps.IPBlocks.InstallAutomatic,
+		InstallAutomaticIdentities: ps.IdentityBlocks.InstallAutomatic,
+		InstallAutomaticSessions:   ps.ALegLifecycle.InstallAutomaticSessionBlocks,
+		PrepareAutomaticBackends:   prepareAutomaticBackendExclusions,
+		InstallAutomaticBackends:   ps.sharedMutable.backendAdmin.installAutomatic,
+		CriticalFailure:            ps.critical.fail,
+		HTTPClient:                 in.Opts.Infra.HTTPClient,
+		Country:                    ps.GeoIP,
+		Logger:                     in.Log,
+		ExtensionState:             ps.ExtensionState,
+		Now:                        nowFn,
+		BackgroundAux:              ps.BackgroundAux,
+		ContinuityStore:            ps.Continuity,
+		BunDB:                      borrowContinuityDB(ps.Continuity),
+		HostRegistrations:          append(slices.Clone(in.Opts.Production.FeatureHostRegistrations), in.Opts.Testing.FeatureHostRegistrations...),
+		HostEnv:                    in.HostEnv,
+		MetricsRegistry:            metricsRegistry,
 		FeatureDatabases: db.NewFeatureDatabaseOpener(db.FeatureDatabaseConfig{
 			Store:       config.EffectiveContinuityStore(in.Cfg.Continuity),
 			SQLitePath:  in.Cfg.Continuity.SQLitePath,
@@ -364,12 +389,19 @@ func NewProcessServices(ctx context.Context, in ProcessServicesInput) (*ProcessS
 	ps.individualLeaseRecovery = runtime.StartIndividualLeaseRecovery(in.Log)
 	owner.Own(ps.individualLeaseRecovery.Close)
 
-	ps.DecodeAdmission = decodeqos.New(in.Cfg.Server.EffectiveMaxConcurrentDecodes(), in.Cfg.Server.EffectiveMaxInflightDecodeBytes())
-	ps.MeteringQuerier = in.Opts.Production.MeteringQuerier
-
-	if ps.SpoolLedger, err = buildProcessSpoolLedger(in.Cfg, ps.Metrics); err != nil {
+	decodeBytes := in.Cfg.Server.EffectiveMaxInflightDecodeBytes()
+	ps.DecodeAdmission = decodeqos.New(in.Cfg.Server.EffectiveMaxConcurrentDecodes(), decodeBytes)
+	if in.Opts.Production.NativeResponsesSeam != nil {
+		ps.nativeGzipReplayBudget = semaphore.NewWeighted(decodeBytes)
+	}
+	ps.SpillLedger, err = newProcessSpillLedger(in.Cfg.Server)
+	if err != nil {
 		return fail(err)
 	}
+	if err := configurePrefixReuseProcess(ps, in.Cfg.Server.PrefixReuse); err != nil {
+		return fail(err)
+	}
+	ps.MeteringQuerier = in.Opts.Production.MeteringQuerier
 
 	// One-time prune after all process-owned Open/Claim paths complete. Candidate
 	// compilation must remain read-only with respect to the process pool registry.
@@ -496,4 +528,18 @@ func (ps *ProcessServices) Closed() bool {
 		return true
 	}
 	return ps.closed.Load()
+}
+
+// newProcessSpillLedger builds the process-wide spill ledger from operator
+// configuration. A configured directory must already exist, and invalid values
+// fail startup instead of degrading every request to inline handling.
+func newProcessSpillLedger(server config.ServerConfig) (*spill.Ledger, error) {
+	ledger, err := spill.NewLedgerWithOptions(spill.Options{
+		BudgetBytes:    server.Spill.EffectiveBudgetBytes(),
+		ThresholdBytes: server.Spill.EffectiveThresholdBytes(),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("runtimebundle: server.spill: %w", err)
+	}
+	return ledger, nil
 }

@@ -2,15 +2,17 @@ package extensions
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 
+	"github.com/aiproxer/aiproxer/internal/blobread"
+	"github.com/aiproxer/aiproxer/internal/core/conversationprojection"
 	"github.com/aiproxer/aiproxer/internal/core/execctx"
 	"github.com/aiproxer/aiproxer/internal/core/safety"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/compaction"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // RunCompactionPreserverBeforeRequest invokes ordered preservation callbacks
@@ -45,18 +47,28 @@ func RunCompactionPreserverBeforeRequest(
 			continue
 		}
 		before := cloneCanonicalCall(*call)
+		invokeCtx, capture := conversationprojection.BeginDirectiveMutation(ctx, *call)
 		err := safety.Call(safety.BoundaryExtension, "compaction_preserver_before_request", func() error {
-			return p.BeforeRequest(ctx, call, preview, meta, services)
+			restore, err := blobread.PrepareConsumer(call, p, false, blobread.MaterializeDiag{Log: log, Stage: MetricsStageCompactionPreservation})
+			if err != nil {
+				return err
+			}
+			defer restore()
+			return p.BeforeRequest(invokeCtx, call, preview, meta, services)
 		})
 		if err != nil {
+			capture.Discard()
 			*call = before
 			isolatePreserverFailure(ctx, log, obs, id, "before_request", err)
 			continue
 		}
 		if err := call.Validate(); err != nil {
+			capture.Discard()
 			*call = before
 			isolatePreserverFailure(ctx, log, obs, id, "before_request_invalid", err)
+			continue
 		}
+		capture.Commit(ctx, *call)
 	}
 	return nil
 }
@@ -92,7 +104,11 @@ func RunCompactionPreserverRequestOpened(
 		callbackCall := aipapi.CloneCall(call)
 		callbackEvents := cloneCompactionEvents(events)
 		err := safety.Call(safety.BoundaryExtension, "compaction_preserver_request_opened", func() error {
-			return p.RequestOpened(ctx, callbackCall, callbackEvents, meta, services)
+			ready, err := blobread.ForConsumer(callbackCall, p, false, blobread.MaterializeDiag{Log: log, Stage: MetricsStageCompactionPreservation})
+			if err != nil {
+				return err
+			}
+			return p.RequestOpened(ctx, ready, callbackEvents, meta, services)
 		})
 		if err != nil {
 			isolatePreserverFailure(ctx, log, obs, id, "request_opened", err)
@@ -258,7 +274,7 @@ func cloneCanonicalCall(in aipapi.Call) aipapi.Call {
 		out.ToolChoice.AllowedTools = make([]string, 0)
 	}
 	if in.Extensions != nil && out.Extensions == nil {
-		out.Extensions = make(map[string]json.RawMessage)
+		out.Extensions = make(map[string]jsoncodec.RawMessage)
 	}
 	if in.SemanticExtensions != nil && out.SemanticExtensions == nil {
 		out.SemanticExtensions = make([]aipapi.SemanticExtension, 0)
@@ -280,12 +296,12 @@ func cloneCanonicalCall(in aipapi.Call) aipapi.Call {
 	}
 	for i := range in.Tools {
 		if i < len(out.Tools) && in.Tools[i].Parameters != nil && out.Tools[i].Parameters == nil {
-			out.Tools[i].Parameters = json.RawMessage{}
+			out.Tools[i].Parameters = jsoncodec.RawMessage{}
 		}
 	}
 	for i := range in.SemanticExtensions {
 		if i < len(out.SemanticExtensions) && in.SemanticExtensions[i].Data != nil && out.SemanticExtensions[i].Data == nil {
-			out.SemanticExtensions[i].Data = json.RawMessage{}
+			out.SemanticExtensions[i].Data = jsoncodec.RawMessage{}
 		}
 	}
 	return out
@@ -300,7 +316,7 @@ func preserveMessageShape(in aipapi.Message, out *aipapi.Message) {
 			continue
 		}
 		if in.Parts[i].Content != nil && out.Parts[i].Content == nil {
-			out.Parts[i].Content = json.RawMessage{}
+			out.Parts[i].Content = jsoncodec.RawMessage{}
 		}
 	}
 }
@@ -308,9 +324,6 @@ func preserveMessageShape(in aipapi.Message, out *aipapi.Message) {
 func preserveItemShape(in aipapi.Item, out *aipapi.Item) {
 	if in.Content != nil && out.Content == nil {
 		out.Content = make([]aipapi.ContentPart, 0)
-	}
-	if in.ToolCall != nil && in.ToolCall.Arguments != nil && out.ToolCall != nil && out.ToolCall.Arguments == nil {
-		out.ToolCall.Arguments = json.RawMessage{}
 	}
 	if in.ToolResult != nil && in.ToolResult.Parts != nil && out.ToolResult != nil && out.ToolResult.Parts == nil {
 		out.ToolResult.Parts = make([]aipapi.ContentPart, 0)
@@ -329,16 +342,16 @@ func preserveItemShape(in aipapi.Item, out *aipapi.Item) {
 		}
 	}
 	if in.Compaction != nil && in.Compaction.Opaque != nil && out.Compaction != nil && out.Compaction.Opaque == nil {
-		out.Compaction.Opaque = json.RawMessage{}
+		out.Compaction.Opaque = jsoncodec.RawMessage{}
 	}
 }
 
 func preserveContentPartShape(in aipapi.ContentPart, out *aipapi.ContentPart) {
 	if in.Annotation != nil && in.Annotation.Data != nil && out.Annotation != nil && out.Annotation.Data == nil {
-		out.Annotation.Data = json.RawMessage{}
+		out.Annotation.Data = jsoncodec.RawMessage{}
 	}
 	if in.Extension != nil && in.Extension.Data != nil && out.Extension != nil && out.Extension.Data == nil {
-		out.Extension.Data = json.RawMessage{}
+		out.Extension.Data = jsoncodec.RawMessage{}
 	}
 }
 

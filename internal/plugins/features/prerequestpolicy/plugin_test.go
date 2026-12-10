@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aiproxer/aiproxer/internal/core/spill"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/prerequestpolicy"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/auxiliary"
@@ -166,5 +167,49 @@ func validCall() *aipapi.Call {
 			Role:  aipapi.RoleUser,
 			Parts: []aipapi.Part{aipapi.TextPart("hello")},
 		}},
+	}
+}
+
+func TestHandler_SpilledPolicyInputMatchesInlineAndHonorsDenial(t *testing.T) {
+	h, err := prerequestpolicy.NewHandler(prerequestpolicy.HandlerConfig{
+		ID:                 "compliance",
+		Prompt:             "Return ALLOW or DENY.",
+		ModelRoutingString: "local:policy",
+		Policy:             prerequestpolicy.PolicyAllowOnPattern,
+		AllowPattern:       "ALLOW",
+		DenyMessage:        "blocked",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := strings.Repeat("fixture context ", 5<<10) + "final fixture line"
+	session := spill.NewSession(spill.NewLedger(), nil)
+	t.Cleanup(session.Close)
+	source, err := session.Store(strings.NewReader(text), int64(len(text)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	blob, err := aipapi.NewContentBlob(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inline, spilled := validCall(), validCall()
+	inline.Messages[0].Parts[0] = aipapi.TextPart(text)
+	spilled.Messages[0].Parts[0] = aipapi.Part{Kind: aipapi.PartText, TextBlob: blob}
+	var payloads []string
+	for _, call := range []*aipapi.Call{inline, spilled} {
+		aux := &collectText{text: "DENY"}
+		decision, err := h.Handle(t.Context(), call, prerequest.Meta{}, prerequest.Services{Aux: aux})
+		if err != nil || !decision.Deny || decision.DenyMessage != "blocked" || len(aux.reqs) != 1 {
+			t.Fatalf("decision=%+v err=%v auxiliary requests=%d", decision, err, len(aux.reqs))
+		}
+		payload := aux.reqs[0].Call.Messages[0].Parts[0].Text
+		if !strings.Contains(payload, text) || strings.Contains(payload, "secret-token") {
+			t.Fatal("policy auxiliary input omitted content or included session credentials")
+		}
+		payloads = append(payloads, payload)
+	}
+	if payloads[0] != payloads[1] || spilled.Messages[0].Parts[0].TextBlob != blob {
+		t.Fatal("spilled policy input changed its logical content or original backing")
 	}
 }

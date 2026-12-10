@@ -69,6 +69,8 @@ func Derive(backendID, sessionID string) string {
 type Transform struct{}
 
 // ID implements request.AttemptTransform.
+func (Transform) AcceptsContentBlobs() bool { return true }
+
 func (Transform) ID() string { return ID }
 
 // Order implements request.AttemptTransform. See transformOrder.

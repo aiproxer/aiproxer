@@ -6,4 +6,6 @@ toolchain go1.26.11
 
 require github.com/aiproxer/aiproxer v0.0.0
 
+require github.com/goccy/go-json v0.12.0 // indirect
+
 replace github.com/aiproxer/aiproxer => ../..

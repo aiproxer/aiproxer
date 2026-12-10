@@ -1,10 +1,10 @@
 package app
 
 import (
-	"encoding/json"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/core/securesession/domain"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // RawAuditAllowed reports whether session policy permits embedding raw payloads in audit records.
@@ -21,7 +21,7 @@ func RedactCorrelationJSON(raw string, pol domain.PolicyMetadata) string {
 	if strings.EqualFold(strings.TrimSpace(pol.RedactionProfile), "strict") {
 		return `{"redacted":true}`
 	}
-	if !json.Valid([]byte(raw)) {
+	if !jsoncodec.Valid([]byte(raw)) {
 		return `{"invalid_json":true}`
 	}
 	return raw
@@ -35,7 +35,7 @@ func DigestJSONFields(raw string, pol domain.PolicyMetadata) string {
 	}
 	// Preserve structure hints without echoing full payloads (default non-raw audit).
 	var top map[string]any
-	if err := json.Unmarshal([]byte(raw), &top); err != nil {
+	if err := jsoncodec.Unmarshal([]byte(raw), &top); err != nil {
 		return `{"digest":"invalid_json"}`
 	}
 	keys := make([]string, 0, len(top))
@@ -49,7 +49,7 @@ func DigestJSONFields(raw string, pol domain.PolicyMetadata) string {
 	if strings.EqualFold(strings.TrimSpace(pol.RedactionProfile), "strict") {
 		out["strict"] = true
 	}
-	b, err := json.Marshal(out)
+	b, err := jsoncodec.Marshal(out)
 	if err != nil {
 		return `{"digest":"marshal_error"}`
 	}
