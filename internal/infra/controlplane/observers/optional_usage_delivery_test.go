@@ -32,7 +32,7 @@ func TestOptionalUsageQueue_ObserverAndSharedDrain(t *testing.T) {
 		}
 		cancelRequest()
 		synctest.Wait()
-		if len(f.calls) != 1 || f.calls[0].ctx.Err() != nil || f.calls[0].ctx.Value(requestKey{}) != nil {
+		if f.callCount() != 1 || f.callAt(t, 0).ctx.Err() != nil || f.callAt(t, 0).ctx.Value(requestKey{}) != nil {
 			t.Fatal("first append is not independent of the request")
 		}
 
@@ -46,7 +46,7 @@ func TestOptionalUsageQueue_ObserverAndSharedDrain(t *testing.T) {
 		if err := f.q.drain(retry); !errors.Is(err, errOptionalUsageWorkerUnjoined) {
 			t.Fatalf("canceled waiter must not report a join: %v", err)
 		}
-		if f.calls[0].ctx.Err() != nil {
+		if f.callAt(t, 0).ctx.Err() != nil {
 			t.Fatal("later waiter canceled the active append")
 		}
 		f.release()
@@ -54,12 +54,12 @@ func TestOptionalUsageQueue_ObserverAndSharedDrain(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := task2Normalize(t, f.normalizer, task2Event(1))
-		if len(f.calls) != 2 || !reflect.DeepEqual(f.calls[1].ev, want) {
+		if f.callCount() != 2 || !reflect.DeepEqual(f.callAt(t, 1).ev, want) {
 			t.Fatal("queued observation did not append once with stock normalization")
 		}
-		dl, ok := f.calls[1].ctx.Deadline()
+		dl, ok := f.callAt(t, 1).ctx.Deadline()
 		hostDL, _ := host.Deadline()
-		if !ok || !dl.Equal(hostDL) || f.calls[1].ctx.Value(requestKey{}) != nil {
+		if !ok || !dl.Equal(hostDL) || f.callAt(t, 1).ctx.Value(requestKey{}) != nil {
 			t.Fatal("drain-time claim did not use the first cutoff and independent context")
 		}
 		task2WantStats(t, f.q, optionalUsageQueueStats{})
