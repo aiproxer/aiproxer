@@ -541,6 +541,14 @@ func TestToolLoop_SecondCallInTheSameNativeTurn(t *testing.T) {
 func TestToolLoop_ConcurrentSessionsNeverCrossResume(t *testing.T) {
 	t.Parallel()
 	m := NewManager(nil, 5*time.Second, time.Minute, 5*time.Second, time.Now)
+	// Session B stays parked when this test ends. Retire it before TempDir
+	// cleanup runs: on Windows its sidecar still holds the workspace directory
+	// as its working directory, so removing that directory would fail.
+	defer func() {
+		if err := m.Close(); err != nil {
+			t.Errorf("close manager: %v", err)
+		}
+	}()
 	catalog := toolTestCatalog(t, "Read")
 	start := func(key, prompt string) *Turn {
 		turn, err := m.Start(context.Background(), toolTestLocation(t), toolTestRuntime(t, ""), TurnRequest{
