@@ -47,13 +47,28 @@ test-root:
 	$(GO) test $(if $(filter 1,$(RACE)),-race,) -timeout=30m $(TEST_FLAGS) $(PKGS)
 
 test-modules:
-	@set -e; modules="$$(find api pkg connectors connector-support -name go.mod \
-		-not -path "*/testdata/*" -not -path "*/node_modules/*")"; \
-	test -n "$$modules" || { echo "No connector/support modules found" >&2; exit 1; }; \
-	printf '%s\n' "$$modules" | sort | while IFS= read -r module; do \
-		echo "== $$(dirname "$$module") =="; \
-		(cd "$$(dirname "$$module")" && GOWORK=off $(GO) test $(if $(filter 1,$(RACE)),-race,) -timeout=15m $(TEST_FLAGS) ./...); \
-	done
+	@set -e; \
+	tmp="$$(mktemp)"; \
+	trap 'rm -f "$$tmp"' EXIT; \
+	for root in api pkg connectors connector-support; do \
+		test -d "$$root" || { echo "No such module root: $$root" >&2; exit 1; }; \
+	done; \
+	find api pkg connectors connector-support -name go.mod \
+		-not -path "*/testdata/*" -not -path "*/node_modules/*" | sort > "$$tmp"; \
+	test -s "$$tmp" || { echo "No connector/support modules found" >&2; exit 1; }; \
+	failed=""; \
+	while IFS= read -r module; do \
+		dir="$$(dirname "$$module")"; \
+		echo "== $$dir =="; \
+		if ! (cd "$$dir" && GOWORK=off $(GO) test $(if $(filter 1,$(RACE)),-race,) -timeout=15m $(TEST_FLAGS) ./...); then \
+			echo "FAIL $$dir" >&2; \
+			failed="$$failed $$dir"; \
+		fi; \
+	done < "$$tmp"; \
+	if [ -n "$$failed" ]; then \
+		echo "FAILED modules:$$failed" >&2; \
+		exit 1; \
+	fi
 
 test-race: RACE = 1
 test-race: test

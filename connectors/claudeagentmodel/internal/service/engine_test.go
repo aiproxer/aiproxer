@@ -41,7 +41,7 @@ func testDeps(t testing.TB) engineDeps {
 func testConfig(t testing.TB) Config {
 	t.Helper()
 	return Config{
-		Executable:         "/opt/claude/bin/claude",
+		Executable:         filepath.Join(t.TempDir(), "claude"),
 		CredentialSource:   "host_login",
 		AdminPolicy:        "honor",
 		DefaultWorkspace:   t.TempDir(),

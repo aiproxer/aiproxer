@@ -56,6 +56,15 @@ func TestEnsureHostID_AliasWithDotDotPublishesIntoTheResolvedRecord(t *testing.T
 	confirmed := captureConfirmedDirs(t)
 
 	id, err := store.EnsureHostID()
+	if runtime.GOOS == "windows" {
+		// Windows resolves ".." without taking the symlink into account, so
+		// the configured and resolved parents disagree and the store refuses
+		// rather than publishing (verifySameDirectory in pathid.go).
+		if err == nil {
+			t.Fatalf("EnsureHostID = %q, want refusal of the configured/resolved disagreement", id)
+		}
+		return
+	}
 	if err != nil {
 		t.Fatalf("EnsureHostID: %v", err)
 	}
@@ -194,6 +203,15 @@ func TestEnsureHostID_FirstStartThroughASymlinkAndDotDot(t *testing.T) {
 		t.Fatalf("NewHostStore(%q): %v", path, err)
 	}
 	id, err := store.EnsureHostID()
+	if runtime.GOOS == "windows" {
+		// Windows resolves ".." without taking the symlink into account, so
+		// the configured and resolved parents disagree and the store refuses
+		// rather than publishing (verifySameDirectory in pathid.go).
+		if err == nil {
+			t.Fatalf("EnsureHostID = %q, want refusal of the configured/resolved disagreement", id)
+		}
+		return
+	}
 	if err != nil {
 		t.Fatalf("EnsureHostID: %v", err)
 	}

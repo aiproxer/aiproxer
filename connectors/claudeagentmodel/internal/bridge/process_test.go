@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -352,7 +351,7 @@ func startDescendantProcess(t *testing.T, mode string) (*Process, int) {
 		_ = proc.Close()
 		t.Fatalf("descendant frame=%+v err=%v", frame, err)
 	}
-	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+	t.Cleanup(func() { killPID(pid) })
 	return proc, pid
 }
 
@@ -360,12 +359,12 @@ func assertProcessGone(t *testing.T, pid int) {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
+		if !pidAlive(pid) {
 			return
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	_ = syscall.Kill(pid, syscall.SIGKILL)
+	killPID(pid)
 	t.Fatalf("descendant %d survived sidecar cleanup", pid)
 }
 

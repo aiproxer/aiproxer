@@ -5,14 +5,23 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
 
+// versionScript is a Unix-hosted fake CLI: it prints version (or exits 1
+// when version is empty). Windows never reaches it; see the refusal branch
+// in TestProbeRuntime_ExactIdentityMatrix.
 func versionScript(t *testing.T, version string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "version-probe")
-	body := "#!/bin/sh\nprintf '%s\\n' " + version + "\n"
+	body := "#!/bin/sh\n"
+	if version == "" {
+		body += "exit 1\n"
+	} else {
+		body += "printf '%s\\n' " + version + "\n"
+	}
 	if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -21,15 +30,29 @@ func versionScript(t *testing.T, version string) string {
 
 func TestProbeRuntime_ExactIdentityMatrix(t *testing.T) {
 	t.Parallel()
+	if runtime.GOOS == "windows" {
+		// The shipped manifest (manifest/template.backendplugin.json)
+		// declares linux/amd64 only, so Windows is an unsupported OS for
+		// this connector. Production must refuse at the executable gate
+		// rather than certify a Windows runtime through a shell fixture
+		// or a relaxed executable-trust check.
+		cli := filepath.Join(t.TempDir(), "version-probe")
+		if err := os.WriteFile(cli, []byte("2.1.311\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		loc := sidecarLocation{Script: filepath.Join(t.TempDir(), "bridge.mjs"), SDKVersion: pinnedSDKVersion}
+		_, err := probeRuntime(context.Background(), Config{Executable: cli}, loc)
+		if err == nil || !strings.Contains(err.Error(), "executable must be an executable Claude Code CLI file") {
+			t.Fatalf("windows probe err=%v, want executable refusal per linux/amd64-only manifest", err)
+		}
+		return
+	}
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Fatal(err)
 	}
 	goodCLI := versionScript(t, "2.1.311")
-	failedCLI := filepath.Join(t.TempDir(), "failed-version-probe")
-	if err := os.WriteFile(failedCLI, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	failedCLI := versionScript(t, "")
 	base := sidecarLocation{NodePath: node, Script: filepath.Join(t.TempDir(), "bridge.mjs"), SDKVersion: pinnedSDKVersion}
 
 	identity, err := probeRuntime(context.Background(), Config{Executable: goodCLI}, base)

@@ -914,7 +914,15 @@ func (s *discoveryShutdownStarter) Start([]string, string, []string) (acp.Proces
 func serviceFixture(t *testing.T, source string) (*Service, *adapterStarter, fstest.MapFS, *[][]string) {
 	t.Helper()
 	root := t.TempDir()
-	adapter := &adapterStarter{source: source}
+	adapterRoot := filepath.Join(root, "fixture", "adapter")
+	cliExe := filepath.Join(root, "fixture", "cli")
+	adapter := &adapterStarter{
+		source:       source,
+		nodeExe:      filepath.Join(root, "fixture", "node"),
+		bootstrap:    filepath.Join(root, "fixture", "sidecar", "bootstrap.mjs"),
+		adapterRoot:  adapterRoot,
+		connectorExe: filepath.Join(root, "fixture", "connector"),
+	}
 	policy := fstest.MapFS{}
 	var probes [][]string
 	deps := &engineDeps{host: []string{"HOME=" + root, "PATH=/usr/bin:/bin", "ANTHROPIC_API_KEY=foreign"}, starter: adapter, policy: product.PolicyGate{Files: policy}, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
@@ -922,7 +930,7 @@ func serviceFixture(t *testing.T, source string) (*Service, *adapterStarter, fst
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if executable != "/fixture/cli" || cwd == "" {
+		if executable != cliExe || cwd == "" {
 			return nil, errors.New("wrong startup identity boundary")
 		}
 		probes = append(probes, append([]string(nil), env...))
@@ -944,7 +952,7 @@ func serviceFixture(t *testing.T, source string) (*Service, *adapterStarter, fst
 	}
 	deps.certify = func(ctx context.Context, r product.AdapterResolver, cfg Config, host, env []string, cwd string) (product.RuntimeProfile, product.IdentityExtension, error) {
 		_, err := r.Policy.Check(ctx, environmentValue(env, "CLAUDE_CONFIG_DIR"), cfg.AdminPolicy)
-		return product.RuntimeProfile{Executable: "/fixture/adapter/dist/index.js", CLIExecutable: "/fixture/cli"}, product.IdentityExtension{SupervisorExecutable: "/fixture/connector", NodeExecutable: "/fixture/node", Bootstrap: "/fixture/sidecar/bootstrap.mjs", AdapterRoot: "/fixture/adapter", BundleSHA256: "fixture-certified-closure"}, err
+		return product.RuntimeProfile{Executable: filepath.Join(adapterRoot, "dist", "index.js"), CLIExecutable: cliExe}, product.IdentityExtension{SupervisorExecutable: adapter.connectorExe, NodeExecutable: adapter.nodeExe, Bootstrap: adapter.bootstrap, AdapterRoot: adapterRoot, BundleSHA256: "fixture-certified-closure"}, err
 	}
 	return &Service{deps: deps}, adapter, policy, &probes
 }
@@ -1000,15 +1008,16 @@ type adapterStarter struct {
 	handshakeOption                                           int
 	processes                                                 []*adapterProcess
 	environments                                              [][]string
+	nodeExe, bootstrap, adapterRoot, connectorExe             string
 }
 
 func (s *adapterStarter) Start(cmd []string, cwd string, env []string) (acp.Process, error) {
-	want := []string{"/fixture/node", "/fixture/sidecar/bootstrap.mjs", "--adapter-root", "/fixture/adapter", "--credential-source", s.source}
+	want := []string{s.nodeExe, s.bootstrap, "--adapter-root", s.adapterRoot, "--credential-source", s.source}
 	if s.source == "api_key" {
 		want = append(want, "--hide-claude-auth")
 	}
 	if environmentValue(env, "AIP_CLAUDE_ACP_SHUTDOWN_FILE") != "" {
-		want = append([]string{"/fixture/connector", "--runtime-supervisor"}, want...)
+		want = append([]string{s.connectorExe, "--runtime-supervisor"}, want...)
 	}
 	if !reflect.DeepEqual(cmd, want) || cwd == "" {
 		return nil, errors.New("wrong bootstrap command")

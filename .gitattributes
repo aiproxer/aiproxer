@@ -26,5 +26,9 @@ testdata/**/*.sse text eol=lf
 # OpenResponses vendored artifacts are pinned by SHA-256 digest; the
 # extensionless LICENSE and the .mdx/.ts sources must stay LF on checkout.
 /internal/plugins/protocols/openresponses/testdata/** text eol=lf
+
+# The claudeagentacp identity sidecar is pinned by SHA-256 digest; its
+# sources must stay LF on checkout.
+/connectors/claudeagentacp/adapter-extension/*.mjs text eol=lf
 # This baseline blob intentionally stores mixed CRLF; its consumers parse JSON.
 /internal/testkit/conformance/testdata/baseline_cartesian_inventory.json -text
