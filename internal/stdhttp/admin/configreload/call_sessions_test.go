@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -166,7 +167,11 @@ func TestCallSessions_UnknownAndDistinctScopeNeverIdleJoin(t *testing.T) {
 }
 
 func TestCallSessions_FirstPageAndOverflowCoverage(t *testing.T) {
-	c := leglifecycle.NewCoordinator(leglifecycle.CoordinatorConfig{})
+	base := time.Now().UTC()
+	var tick atomic.Int64
+	c := leglifecycle.NewCoordinator(leglifecycle.CoordinatorConfig{Now: func() time.Time {
+		return base.Add(time.Duration(tick.Add(1)) * time.Millisecond)
+	}})
 	h, _ := bulkTestHandler(t, c)
 	for i := range 502 {
 		principal := "selected"

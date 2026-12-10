@@ -147,9 +147,13 @@ func TestSourceScanCache_CallbackMutationIsolation(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // t.Chdir mutates the process-wide current working directory
 func TestSourceScanCache_RootAliasRelativeAndAbsolute(t *testing.T) {
-	t.Parallel()
 	root := setupTestScanRepo(t)
+	// Run from inside the fixture (same volume as the temp tree):
+	// filepath.Rel cannot cross volumes, and a relative root alias must
+	// resolve against this directory instead of the checkout.
+	t.Chdir(root)
 	cwd, err := os.Getwd()
 	if err != nil {
 		t.Fatalf("os.Getwd: %v", err)

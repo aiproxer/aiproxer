@@ -45,6 +45,7 @@ func (h *criticalServeHost) BeginShutdown() {
 }
 
 func TestRunWithGenerationHost_CriticalFailureWakesExistingWaitAndSurvivesCleanupPanic(t *testing.T) {
+	withRunningAsAdmin(t, func() (bool, error) { return false, nil })
 	for _, retained := range []bool{false, true} {
 		t.Run(map[bool]string{false: "live", true: "retained"}[retained], func(t *testing.T) {
 			log := &serveOrderLog{}
@@ -95,6 +96,44 @@ func TestRunWithGenerationHost_CriticalFailureWakesExistingWaitAndSurvivesCleanu
 				t.Fatalf("wrong external shutdown owner: context=%v closes=%d begins=%d", ctx.Err(), host.closes.Load(), host.begins.Load())
 			}
 		})
+	}
+}
+
+// TestStartGenerationHostWorker_InputFailureBeginShutdownPanicStillClosesHost
+// pins the production startup-failure path directly: when validation fails
+// and the host's BeginShutdown panics during cleanup, the panic is isolated
+// (its payload never reaches the returned error), cleanup still closes the
+// host exactly once, and the retained worker reports the host closed.
+func TestStartGenerationHostWorker_InputFailureBeginShutdownPanicStillClosesHost(t *testing.T) {
+	t.Parallel()
+	log := &serveOrderLog{}
+	host := &criticalServeHost{serveHostStub: newServeHostStub(log), critical: make(chan struct{})}
+
+	worker, err := StartGenerationHostWorker(context.Background(), GenerationHostInput{
+		Log:             serveTestLogger(),
+		Host:            host,
+		ShutdownTimeout: time.Second,
+	})
+	if err == nil || !strings.Contains(err.Error(), "nil config") {
+		t.Fatalf("err=%v want the nil-config validation failure", err)
+	}
+	if strings.Contains(err.Error(), "private gate cleanup payload") {
+		t.Fatalf("err=%v leaked the BeginShutdown panic payload", err)
+	}
+	if !strings.Contains(err.Error(), "generation_host_begin_shutdown") {
+		t.Fatalf("err=%v want the isolated BeginShutdown panic", err)
+	}
+	if worker == nil {
+		t.Fatal("input failure must return the retained cleanup worker, not nil")
+	}
+	if got := host.begins.Load(); got != 1 {
+		t.Fatalf("BeginShutdown calls=%d want 1", got)
+	}
+	if got := host.closes.Load(); got != 1 {
+		t.Fatalf("Host.Close calls=%d want 1 cleanup attempt", got)
+	}
+	if !worker.HostClosed() {
+		t.Fatal("HostClosed must report the successful cleanup close")
 	}
 }
 

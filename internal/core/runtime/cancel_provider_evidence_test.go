@@ -2,8 +2,10 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"io"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -235,5 +237,198 @@ func TestClosedResponseBillsProviderUsageDeliveredAfterTheFormerBound(t *testing
 	}
 	if !leg.Evidence.Cost.Present || leg.Evidence.Cost.NanoUnits != 125 {
 		t.Fatalf("canceled leg provider cost = %+v, want present 125 nano", leg.Evidence.Cost)
+	}
+}
+
+type gatedEOFStream struct {
+	aipapi.ManagedEventStream
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (s *gatedEOFStream) Recv(ctx context.Context) (aipapi.Event, error) {
+	s.once.Do(func() { close(s.entered) })
+	select {
+	case <-s.release:
+		return aipapi.Event{}, io.EOF
+	case <-ctx.Done():
+		return aipapi.Event{}, ctx.Err()
+	}
+}
+
+// TestAttemptEndedReplacementDoesNotEndReplacementStream pins stream-scoped
+// terminal ownership: an EOF observed on the stream a receive started on must
+// not end the stream storeInner installed while that receive was in flight.
+// The mutant is a session-wide ended flag: the old stream's EOF store would
+// make the next receive on the replacement stream return io.EOF unread.
+func TestAttemptEndedStreamReplacementDoesNotEndReplacementStream(t *testing.T) {
+	t.Parallel()
+	old := &gatedEOFStream{
+		ManagedEventStream: aipapi.NewFixedEventStream(nil),
+		entered:            make(chan struct{}),
+		release:            make(chan struct{}),
+	}
+	sess := newAttemptSession(attemptSessionInput{})
+	sess.storeInner(old)
+	recvErr := make(chan error, 1)
+	go func() {
+		_, err := sess.receive(context.Background(), false)
+		recvErr <- err
+	}()
+	<-old.entered
+	replacement := &eofCountingStream{ManagedEventStream: aipapi.NewFixedEventStream([]aipapi.Event{{Kind: aipapi.EventTextDelta, Delta: "ok"}})}
+	sess.storeInner(replacement)
+	close(old.release)
+	if err := <-recvErr; !errors.Is(err, io.EOF) {
+		t.Fatalf("in-flight receive err = %v, want io.EOF from the old stream", err)
+	}
+	ev, err := sess.receive(context.Background(), false)
+	if err != nil || ev.Kind != aipapi.EventTextDelta {
+		t.Fatalf("replacement receive = %+v, %v; want its event, not the old stream's EOF", ev, err)
+	}
+	if got := replacement.recvs.Load(); got != 1 {
+		t.Fatalf("replacement receives = %d, want 1", got)
+	}
+}
+
+type eofCountingStream struct {
+	aipapi.ManagedEventStream
+	recvs atomic.Int64
+}
+
+func (s *eofCountingStream) Recv(ctx context.Context) (aipapi.Event, error) {
+	s.recvs.Add(1)
+	return s.ManagedEventStream.Recv(ctx)
+}
+
+// TestAttemptEndedStreamIsNeverReadAgain pins the single-consumer owner rule
+// for an ended backend: once the inner stream returns io.EOF, neither the
+// receive loop nor the provider-evidence drain issues another Recv on it.
+func TestAttemptEndedStreamIsNeverReadAgain(t *testing.T) {
+	t.Parallel()
+	newCounted := func() *eofCountingStream {
+		return &eofCountingStream{ManagedEventStream: aipapi.NewFixedEventStream([]aipapi.Event{{Kind: aipapi.EventTextDelta, Delta: "ok"}})}
+	}
+
+	inner := newCounted()
+	sess := newAttemptSession(attemptSessionInput{})
+	sess.storeInner(inner)
+	if _, err := sess.receive(context.Background(), false); err != nil {
+		t.Fatalf("first receive: %v", err)
+	}
+	if _, err := sess.receive(context.Background(), false); !errors.Is(err, io.EOF) {
+		t.Fatalf("second receive err = %v, want io.EOF", err)
+	}
+	if _, err := sess.receive(context.Background(), false); !errors.Is(err, io.EOF) {
+		t.Fatalf("third receive err = %v, want io.EOF", err)
+	}
+	if err := sess.drainClosedTurnProviderUsage(context.Background(), sdkterminal.CommandClose, sess.innerSnapshot()); err != nil {
+		t.Fatalf("evidence drain after EOF: %v", err)
+	}
+	if got := inner.recvs.Load(); got != 2 {
+		t.Fatalf("inner receives = %d, want 2 (one event + the EOF read)", got)
+	}
+
+	drained := newCounted()
+	drainSess := newAttemptSession(attemptSessionInput{})
+	drainSess.storeInner(drained)
+	drainedSlot := drainSess.innerSnapshot()
+	if err := drainSess.drainClosedTurnProviderUsage(context.Background(), sdkterminal.CommandClose, drainedSlot); err != nil {
+		t.Fatalf("evidence drain: %v", err)
+	}
+	if err := drainSess.drainClosedTurnProviderUsage(context.Background(), sdkterminal.CommandClose, drainedSlot); err != nil {
+		t.Fatalf("second evidence drain after EOF: %v", err)
+	}
+	if _, err := drainSess.receive(context.Background(), false); !errors.Is(err, io.EOF) {
+		t.Fatalf("receive after drain EOF err = %v, want io.EOF", err)
+	}
+	if got := drained.recvs.Load(); got != 2 {
+		t.Fatalf("drained inner receives = %d, want 2 (one event + the EOF read)", got)
+	}
+}
+
+// noncomparableStream is a legal ManagedEventStream whose dynamic type is
+// noncomparable (it carries a slice); comparing two such interface values
+// with == panics. Value receivers keep the installed stream the plain
+// value, and DrainUsageEvidence marks the optional capability a slot must
+// not hide behind a wrapper.
+type noncomparableStream struct {
+	events []aipapi.Event
+	pos    *int
+	recvs  *atomic.Int64
+}
+
+func (s noncomparableStream) Recv(ctx context.Context) (aipapi.Event, error) {
+	s.recvs.Add(1)
+	if *s.pos >= len(s.events) {
+		return aipapi.Event{}, io.EOF
+	}
+	ev := s.events[*s.pos]
+	*s.pos++
+	return ev, nil
+}
+
+func (s noncomparableStream) Close() error { return nil }
+
+func (s noncomparableStream) Cancel(context.Context, aipapi.CancelCause) aipapi.CancelResult {
+	return aipapi.CancelResult{Mode: aipapi.CancelModeProvider}
+}
+
+func (s noncomparableStream) DrainUsageEvidence() []aipapi.Event { return nil }
+
+// TestAttemptEndedNoncomparableStreamStaysEndedThroughDetach pins the two
+// slot-ownership rules the interface-equality implementation violated:
+// marking EOF for a noncomparable stream must not panic, and the EOF fact
+// must survive takeInnerSlot so detached cleanup (drain of the handed-off
+// slot) never reads the ended stream again, while a replacement installed
+// afterwards reads normally. Mutants: == on the stream (panic) and
+// clearing ended at detach (extra Recv in the cleanup drain).
+func TestAttemptEndedNoncomparableStreamStaysEndedThroughDetach(t *testing.T) {
+	t.Parallel()
+	recvs := &atomic.Int64{}
+	pos := 0
+	stream := noncomparableStream{
+		events: []aipapi.Event{{Kind: aipapi.EventTextDelta, Delta: "ok"}},
+		pos:    &pos,
+		recvs:  recvs,
+	}
+	sess := newAttemptSession(attemptSessionInput{})
+	sess.storeInner(stream)
+	if _, ok := sess.loadInner().(aipapi.UsageEvidenceSource); !ok {
+		t.Fatal("loadInner hid the stream's UsageEvidenceSource capability")
+	}
+	if _, err := sess.receive(context.Background(), false); err != nil {
+		t.Fatalf("first receive: %v", err)
+	}
+	if _, err := sess.receive(context.Background(), false); !errors.Is(err, io.EOF) {
+		t.Fatalf("second receive err = %v, want io.EOF", err)
+	}
+	if got := recvs.Load(); got != 2 {
+		t.Fatalf("receives = %d, want 2 (one event + the EOF read)", got)
+	}
+
+	detached, slot := sess.takeInnerSlot()
+	if detached == nil || slot == nil {
+		t.Fatalf("takeInnerSlot = %v, %v; want detached stream and its slot", detached != nil, slot != nil)
+	}
+	if _, ok := detached.(aipapi.UsageEvidenceSource); !ok {
+		t.Fatal("detached stream lost its UsageEvidenceSource capability")
+	}
+	if err := sess.drainClosedTurnProviderUsage(context.Background(), sdkterminal.CommandClose, slot); err != nil {
+		t.Fatalf("detached cleanup drain: %v", err)
+	}
+	if got := recvs.Load(); got != 2 {
+		t.Fatalf("receives after detached cleanup = %d, want 2 (ended stream never read again)", got)
+	}
+
+	replacement := &eofCountingStream{ManagedEventStream: aipapi.NewFixedEventStream([]aipapi.Event{{Kind: aipapi.EventTextDelta, Delta: "fresh"}})}
+	sess.storeInner(replacement)
+	ev, err := sess.receive(context.Background(), false)
+	if err != nil || ev.Delta != "fresh" {
+		t.Fatalf("replacement receive = %+v, %v; want its event", ev, err)
+	}
+	if got := replacement.recvs.Load(); got != 1 {
+		t.Fatalf("replacement receives = %d, want 1", got)
 	}
 }

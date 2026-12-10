@@ -125,7 +125,7 @@ func TestOperator_GuideCommandsAndPathsAreCurrent(t *testing.T) {
 func TestOperator_FencedYAMLJSONExamplesParse(t *testing.T) {
 	t.Parallel()
 	body := read(t, "operator.md")
-	re := regexp.MustCompile("(?s)```(yaml|yml|json)\\n(.*?)```")
+	re := regexp.MustCompile("(?s)```(yaml|yml|json)\\r?\\n(.*?)```")
 	matches := re.FindAllStringSubmatch(body, -1)
 	if len(matches) < 3 {
 		t.Fatalf("expected fenced yaml/json examples in operator.md, got %d", len(matches))

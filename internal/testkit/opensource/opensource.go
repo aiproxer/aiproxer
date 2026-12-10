@@ -2,6 +2,8 @@
 package opensource
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 )
@@ -9,8 +11,12 @@ import (
 // IsOpenSourceTree reports whether root lacks the Enterprise tree. Other stat
 // errors retain the private repository's fail-closed checks.
 func IsOpenSourceTree(root string) bool {
-	_, err := os.Stat(filepath.Join(root, "enterprise"))
-	return os.IsNotExist(err)
+	info, err := os.Stat(root)
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	_, err = os.Stat(filepath.Join(root, "enterprise"))
+	return errors.Is(err, fs.ErrNotExist)
 }
 
 // IsDevelopmentTree keeps private checks enabled unless the Enterprise tree

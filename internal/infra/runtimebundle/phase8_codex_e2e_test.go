@@ -24,7 +24,9 @@ import (
 )
 
 func TestPhase8_CodexHTTPExternalViaBuildHost(t *testing.T) {
-	t.Parallel()
+	// The connector forbids inline access_token config; the host delivers the
+	// credential from OPENAI_CODEX_ACCESS_TOKEN as a Configure secret.
+	t.Setenv("OPENAI_CODEX_ACCESS_TOKEN", "codex-key")
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 
@@ -164,7 +166,6 @@ func writeCodexDiscoveryConfig(t *testing.T, pluginRoot, codexURL string, enable
       enabled: true
       config:
         base_url: %q
-        access_token: codex-key
         catalog_enabled: false
     - kind: openai-codex-app-server
       id: codex-app

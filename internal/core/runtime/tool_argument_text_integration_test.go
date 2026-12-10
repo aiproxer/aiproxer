@@ -19,6 +19,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/openresponsescompat"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/openairesponses"
 	"github.com/aiproxer/aiproxer/internal/plugins/protocols/openresponses"
+	"github.com/aiproxer/aiproxer/internal/testkit/tempdir"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	aipcont "github.com/aiproxer/aiproxer/pkg/aipsdk/continuation"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/scope"
@@ -192,7 +193,7 @@ func TestToolArgumentText_FileReopenMountedResultOnlyReplay(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(map[string]any{"id": "resp_provider", "object": "response", "status": "completed", "model": "m", "output": output})
 			}))
 			defer provider.Close()
-			path := filepath.Join(t.TempDir(), "continuation.json")
+			path := filepath.Join(tempdir.Canonical(t), "continuation.json")
 			store, err := filestore.NewFileStore(path, aipcont.DefaultStorageLimits())
 			require.NoError(t, err)
 			defer func() { _ = store.Close() }()

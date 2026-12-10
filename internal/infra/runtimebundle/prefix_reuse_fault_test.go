@@ -1,12 +1,14 @@
 package runtimebundle_test
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,9 +18,10 @@ import (
 
 type prefixCancelledStream struct {
 	aipapi.ManagedEventStream
-	paused chan struct{}
-	recvs  int
-	closed bool
+	paused   chan struct{}
+	closedCh chan struct{}
+	closeOne sync.Once
+	recvs    int
 }
 
 func (s *prefixCancelledStream) Recv(ctx context.Context) (aipapi.Event, error) {
@@ -32,8 +35,27 @@ func (s *prefixCancelledStream) Recv(ctx context.Context) (aipapi.Event, error) 
 }
 
 func (s *prefixCancelledStream) Close() error {
-	s.closed = true
+	s.closeOne.Do(func() { close(s.closedCh) })
 	return s.ManagedEventStream.Close()
+}
+
+// prefixPartialWriter signals when the consumed partial chunk has actually
+// been written to the client. The stream barrier only proves the backend
+// handed the chunk to the executor; under load the frontend may not have
+// flushed it yet, and a cancellation landing first legitimately discards
+// the buffered chunk at the keepalive select.
+type prefixPartialWriter struct {
+	*httptest.ResponseRecorder
+	written chan struct{}
+	once    sync.Once
+}
+
+func (w *prefixPartialWriter) Write(p []byte) (int, error) {
+	n, err := w.ResponseRecorder.Write(p)
+	if bytes.Contains(p, []byte("partial")) {
+		w.once.Do(func() { close(w.written) })
+	}
+	return n, err
 }
 
 func TestPrefixReuseHTTP_CancelledOverlapKeepsNewerAcceptedHistory(t *testing.T) {
@@ -45,7 +67,7 @@ func TestPrefixReuseHTTP_CancelledOverlapKeepsNewerAcceptedHistory(t *testing.T)
 	if one.Code != 200 {
 		t.Fatalf("seed: %d", one.Code)
 	}
-	s := &prefixCancelledStream{ManagedEventStream: aipapi.NewFixedEventStream([]aipapi.Event{{Kind: aipapi.EventResponseStarted}, {Kind: aipapi.EventMessageStarted}, {Kind: aipapi.EventTextDelta, Delta: "partial"}}), paused: make(chan struct{})}
+	s := &prefixCancelledStream{ManagedEventStream: aipapi.NewFixedEventStream([]aipapi.Event{{Kind: aipapi.EventResponseStarted}, {Kind: aipapi.EventMessageStarted}, {Kind: aipapi.EventTextDelta, Delta: "partial"}}), paused: make(chan struct{}), closedCh: make(chan struct{})}
 	f.open = func(_ context.Context, call aipapi.Call) (aipapi.ManagedEventStream, error) {
 		if call.Messages[len(call.Messages)-1].Parts[0].Text == "older" {
 			return s, nil
@@ -58,7 +80,7 @@ func TestPrefixReuseHTTP_CancelledOverlapKeepsNewerAcceptedHistory(t *testing.T)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set(aipsdk.HeaderSessionID, one.Header().Get(aipsdk.HeaderSessionID))
 	req.Header.Set(aipsdk.HeaderResumeToken, one.Header().Get(aipsdk.HeaderResumeToken))
-	older := httptest.NewRecorder()
+	older := &prefixPartialWriter{ResponseRecorder: httptest.NewRecorder(), written: make(chan struct{})}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -70,6 +92,11 @@ func TestPrefixReuseHTTP_CancelledOverlapKeepsNewerAcceptedHistory(t *testing.T)
 	case <-ctx.Done():
 		t.Fatal("older turn never reached the mid-stream barrier")
 	}
+	select {
+	case <-older.written:
+	case <-ctx.Done():
+		t.Fatal("older turn never wrote its consumed partial chunk")
+	}
 	newerBody := strings.Replace(prefixHTTPResume, "next", "newer", 1)
 	newer := f.post(t, newerBody, one.Header())
 	if newer.Code != 200 {
@@ -77,7 +104,14 @@ func TestPrefixReuseHTTP_CancelledOverlapKeepsNewerAcceptedHistory(t *testing.T)
 	}
 	cancel()
 	<-done
-	if !s.closed || !strings.Contains(older.Body.String(), "partial") {
+	// Handler completion does not by itself prove the bounded async cleanup
+	// has run the stream Close yet; synchronize to the actual close.
+	select {
+	case <-s.closedCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("cancellation did not close a consumed partial stream")
+	}
+	if !strings.Contains(older.Body.String(), "partial") {
 		t.Fatal("cancellation did not exercise and close a consumed partial stream")
 	}
 	if got := prefixHTTPStats(t, f.gen); got.Entries != 1 {

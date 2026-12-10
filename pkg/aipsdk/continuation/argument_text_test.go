@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	filestore "github.com/aiproxer/aiproxer/internal/infra/continuation"
+	"github.com/aiproxer/aiproxer/internal/testkit/tempdir"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	aipcont "github.com/aiproxer/aiproxer/pkg/aipsdk/continuation"
 	"github.com/stretchr/testify/require"
@@ -18,7 +19,7 @@ func TestFileStore_RejectsInvalidArgumentTextBeforeWrite(t *testing.T) {
 	for _, output := range []bool{false, true} {
 		t.Run(map[bool]string{false: "input", true: "output"}[output], func(t *testing.T) {
 			ctx := t.Context()
-			path := filepath.Join(t.TempDir(), "records.json")
+			path := filepath.Join(tempdir.Canonical(t), "records.json")
 			store, err := filestore.NewFileStore(path, aipcont.DefaultStorageLimits())
 			require.NoError(t, err)
 			owner := aipcont.Scope{TenantID: "tenant", PrincipalID: "alice"}

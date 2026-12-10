@@ -119,8 +119,8 @@ func StartGenerationHostWorker(ctx context.Context, in GenerationHostInput) (*Ge
 		worker := &GenerationHostWorker{in: in, timeout: timeout, exitDone: make(chan struct{})}
 		worker.finishExit(nil)
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
-		worker.in.Host.BeginShutdown()
-		cleanupErr := worker.closeServeComponents(cleanupCtx)
+		beginErr := safety.Call(safety.BoundaryWorker, "generation_host_begin_shutdown", func() error { worker.in.Host.BeginShutdown(); return nil })
+		cleanupErr := errors.Join(beginErr, worker.closeServeComponents(cleanupCtx))
 		cancel()
 		worker.mu.Lock()
 		worker.shutdownErr = cleanupErr

@@ -375,6 +375,59 @@ func runChatFEResponsesBEDrop(t *testing.T, streaming bool) {
 	assertNoChatReasoningContentInResponsesBodies(t, stack.oracleCh, 2)
 }
 
+// exactChatMessage is one expected backend wire message in original-wire
+// sequence checks: role, visible content, and reasoning text (empty for a
+// purely visible message, content empty for a reasoning-only one).
+type exactChatMessage struct {
+	role      string
+	content   string
+	reasoning string
+}
+
+// exactChatWireValidators checks the ORIGINAL captured backend body against
+// an exact expected message sequence per request: count, order, role,
+// content, and reasoning must match, with no merging of adjacent messages.
+// The body is only decoded, never rewritten.
+func exactChatWireValidators(seed uint64, sequences [][]exactChatMessage) []refchat.RequestValidator {
+	out := make([]refchat.RequestValidator, len(sequences))
+	for i, want := range sequences {
+		out[i] = func(body []byte) error {
+			var req struct {
+				Messages []struct {
+					Role             string          `json:"role"`
+					Content          any             `json:"content"`
+					ReasoningContent string          `json:"reasoning_content"`
+					Reasoning        string          `json:"reasoning"`
+					ToolCalls        json.RawMessage `json:"tool_calls"`
+				} `json:"messages"`
+			}
+			if err := json.Unmarshal(body, &req); err != nil {
+				return fmt.Errorf("reasoninge2e oracle: seed=%d structural mismatch: backend_body_parse", seed)
+			}
+			if len(req.Messages) != len(want) {
+				return fmt.Errorf("reasoninge2e oracle: seed=%d structural mismatch: wire_message_count got=%d want=%d", seed, len(req.Messages), len(want))
+			}
+			for j, msg := range req.Messages {
+				content, isString := msg.Content.(string)
+				if !isString && msg.Content != nil {
+					encoded, _ := json.Marshal(msg.Content)
+					content = string(encoded)
+				}
+				reasoning := msg.ReasoningContent
+				if reasoning == "" {
+					reasoning = msg.Reasoning
+				}
+				got := exactChatMessage{role: msg.Role, content: content, reasoning: reasoning}
+				if got != want[j] || len(msg.ToolCalls) != 0 {
+					return fmt.Errorf("reasoninge2e oracle: seed=%d structural mismatch: wire_message[%d] got=%+v want=%+v", seed, j, got, want[j])
+				}
+			}
+			return nil
+		}
+	}
+	return out
+}
+
 func runResponsesFEChatBEPositive(t *testing.T, feStream bool) {
 	t.Helper()
 	plan, err := reasoninge2e.BuildPlan(reasoninge2e.PlanConfig{
@@ -393,7 +446,24 @@ func runResponsesFEChatBEPositive(t *testing.T, feStream bool) {
 		{VisibleText: "answer-one", Reasoning: "think-one"},
 		{VisibleText: "answer-two", Reasoning: "think-two"},
 	}
-	stack := startReasoningPreservationChatStack(t, "restore", scripted, chatRestoreValidators(plan, 2, nil, rpHarnessMaxTurnsPerSession)...)
+	// Seed-701 wire contract (Responses frontend, Chat backend): the restored
+	// reasoning is a native Responses reasoning item beside the visible
+	// message item. Native items carry a nil MessageEnvelope, which never
+	// authorizes coalescing (pkg/aipapi MessageEnvelope), so ordered-to-
+	// legacy projection emits them as separate assistant messages and the
+	// Chat backend encodes messages 1:1. The original wire therefore has a
+	// reasoning-only assistant message followed by the visible one, bounded
+	// by the trailing user message: assert that sequence directly, with no
+	// grouping or concatenation of the captured body.
+	validators := exactChatWireValidators(plan.Seed, [][]exactChatMessage{
+		{{role: "user", content: "ask-1"}},
+		{
+			{role: "assistant", content: "", reasoning: "think-one"},
+			{role: "assistant", content: "answer-one"},
+			{role: "user", content: "ask-2"},
+		},
+	})
+	stack := startReasoningPreservationChatStack(t, "restore", scripted, validators...)
 	sid, tok := "", ""
 	cli := refclientresp.New(refclientresp.Config{
 		BaseURL:    stack.proxyURL + "/v1",

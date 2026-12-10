@@ -45,8 +45,50 @@ jobs:
         shell: bash
         run: go vet ./...
       - name: Unit tests
+        if: matrix.os == 'ubuntu-latest'
         shell: bash
         run: make test TEST_FLAGS="-count=1 -mod=readonly"
+      # Secure connector activation fails closed on Darwin (no peer-cred
+      # channel profile), so packages whose tests activate a secure
+      # connector cannot run there; build/vet above still cover them.
+      # Exclude exactly the packages the macOS log confirms fail that way
+      # and run everything else `go list ./...` enumerates.
+      - name: Unit tests (Darwin, unsupported packages excluded)
+        if: matrix.os == 'macos-latest'
+        shell: bash
+        run: |
+          set -euo pipefail
+          unsupported="$RUNNER_TEMP/darwin-unsupported-packages.txt"
+          printf '%s\n' \
+            'github.com/aiproxer/aiproxer/cmd/aipstd' \
+            'github.com/aiproxer/aiproxer/internal/infra/runtimebundle' \
+            'github.com/aiproxer/aiproxer/internal/stdhttp' \
+            'github.com/aiproxer/aiproxer/internal/testkit/backendplugin' \
+            'github.com/aiproxer/aiproxer/pkg/aipruntime' \
+            > "$unsupported"
+          all="$RUNNER_TEMP/darwin-all-packages.txt"
+          selected="$RUNNER_TEMP/darwin-selected-packages.txt"
+          go list -mod=readonly ./... > "$all"
+          test -s "$all"
+          while IFS= read -r pkg; do
+            grep -qxF "$pkg" "$all" || { printf 'stale Darwin exclusion, not in go list ./...: %s\n' "$pkg"; exit 1; }
+          done < "$unsupported"
+          grep -vxF -f "$unsupported" "$all" > "$selected"
+          test -s "$selected"
+          printf 'Darwin unit tests: %s of %s packages\n' "$(grep -c . "$selected")" "$(grep -c . "$all")"
+          xargs go test -count=1 -mod=readonly < "$selected"
+          log="$RUNNER_TEMP/darwin-secure-launch.log"
+          go test -count=1 -mod=readonly -v \
+            -run '^(TestPlatform_DarwinFailClosed|TestHostSecureProfiles_DarwinFailClosedInventory)$' \
+            ./internal/infra/backendplugins/processhost/ | tee "$log"
+          grep -qE '^--- PASS: TestPlatform_DarwinFailClosed \(' "$log"
+          grep -qE '^--- PASS: TestHostSecureProfiles_DarwinFailClosedInventory \(' "$log"
+      - name: Unit tests (non-elevated)
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        run: |
+          go build -o "$RUNNER_TEMP/aip-runrestricted.exe" ./tools/taskrunner/runrestricted
+          "$RUNNER_TEMP/aip-runrestricted.exe"
 
   formatting:
     name: Repo hygiene

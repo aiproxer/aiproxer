@@ -34,22 +34,29 @@ import (
 var errPublicationClosed = errors.New("publication closed")
 
 func (a *attemptSession) receive(ctx context.Context, committed bool) (aipapi.Event, error) {
-	if a == nil {
-		return aipapi.Event{}, io.EOF
-	}
-	inner := a.loadInner()
-	if inner == nil {
+	if a == nil || a.innerSnapshot() == nil {
 		return aipapi.Event{}, io.EOF
 	}
 	a.recvMu.Lock()
 	defer a.recvMu.Unlock()
+	// Snapshot under recvMu, where the receive loop and the provider-evidence
+	// drain serialize: the ended fact must describe the stream read here, so
+	// a stream installed by storeInner while this receive waited for the lock
+	// is the one read, and an already-ended stream is never read again.
+	slot := a.innerSnapshot()
+	if slot == nil || slot.ended.Load() {
+		return aipapi.Event{}, io.EOF
+	}
 	ev, err := safety.CallValue(safety.BoundaryBackend, "backend_recv", func() (aipapi.Event, error) {
-		return inner.Recv(ctx)
+		return slot.stream.Recv(ctx)
 	})
 	if err != nil {
 		if pe, ok := errors.AsType[*safety.PanicError](err); ok {
 			err = mapStreamPanic(pe, committed)
 		}
+	}
+	if errors.Is(err, io.EOF) {
+		slot.markEnded()
 	}
 	return ev, err
 }
@@ -66,6 +73,25 @@ func runGuarded(name string, errorsList *[]error, fn func()) {
 	}); err != nil {
 		*errorsList = append(*errorsList, err)
 	}
+}
+
+// innerStreamSlot is the owned identity of one installed backend stream:
+// the stream plus whether it already returned io.EOF. Identity is the slot
+// pointer, so streams with noncomparable dynamic types are safe and a slot
+// retained through takeInnerSlot keeps its EOF fact for detached cleanup.
+type innerStreamSlot struct {
+	stream aipapi.ManagedEventStream
+	ended  atomic.Bool
+}
+
+func (s *innerStreamSlot) markEnded() {
+	if s != nil {
+		s.ended.Store(true)
+	}
+}
+
+func (s *innerStreamSlot) hasEnded() bool {
+	return s != nil && s.ended.Load()
 }
 
 // attemptSession is the owner of one opened B-leg. Every field in this type
@@ -85,6 +111,17 @@ type attemptSession struct {
 	// proves no receive is in flight; otherwise it skips the read instead of
 	// racing the live consumer.
 	recvMu sync.Mutex
+	// innerSlot owns the current backend stream and its EOF fact. The slot
+	// pointer (never interface equality on the stream, whose dynamic type
+	// may be noncomparable) is the token: storeInner installs a fresh slot
+	// atomically with the stream swap, takeInnerSlot hands the detached
+	// slot to cleanup so an ended stream stays ended after detach, and a
+	// replacement's fresh slot is unaffected by its predecessor's EOF. The
+	// stream itself is stored unwrapped, so capability assertions on
+	// loadInner and on slot.stream keep working. Reads of the current slot
+	// are lock-free; innerMu only serializes install/detach and lazy
+	// adoption of a directly assigned inner.
+	innerSlot atomic.Pointer[innerStreamSlot]
 
 	usageMu      sync.Mutex
 	billingMu    sync.Mutex
@@ -688,7 +725,7 @@ func newAttemptSession(in attemptSessionInput) *attemptSession {
 	if in.toolFinal != nil {
 		validation = in.toolFinal.validation
 	}
-	return &attemptSession{
+	sess := &attemptSession{
 		toolValidation: validation,
 		inner:          in.inner, streamDisposed: in.streamDisposed, bleg: in.bleg, cand: in.cand, authority: in.authority,
 		forceClose: make(chan struct{}),
@@ -707,6 +744,10 @@ func newAttemptSession(in attemptSessionInput) *attemptSession {
 		observeBillingLeg: in.observeBillingLeg, appendBillingLeg: in.appendBillingLeg, finalizeBilling: in.finalizeBilling, finalizeBillingV2: in.finalizeBillingV2,
 		observationSink: in.observationSink,
 	}
+	if in.inner != nil {
+		sess.innerSlot.Store(&innerStreamSlot{stream: in.inner})
+	}
+	return sess
 }
 
 func (a *attemptSession) recordCancellation(obs CancellationObservation) {
@@ -751,6 +792,36 @@ func (a *attemptSession) loadInner() aipapi.ManagedEventStream {
 	return a.inner
 }
 
+// innerSnapshot returns the slot owning the current inner stream, or nil
+// when no stream is installed. The common path is a lock-free atomic load;
+// the mutex path only adopts a stream installed by direct field assignment
+// (struct literals that bypass storeInner) so its slot exists thereafter.
+func (a *attemptSession) innerSnapshot() *innerStreamSlot {
+	if a == nil {
+		return nil
+	}
+	if slot := a.innerSlot.Load(); slot != nil {
+		return slot
+	}
+	a.innerMu.Lock()
+	defer a.innerMu.Unlock()
+	return a.currentInnerSlotLocked()
+}
+
+// currentInnerSlotLocked returns the current slot, creating it for a
+// directly assigned inner when absent. Caller must hold innerMu.
+func (a *attemptSession) currentInnerSlotLocked() *innerStreamSlot {
+	if slot := a.innerSlot.Load(); slot != nil {
+		return slot
+	}
+	if a.inner == nil {
+		return nil
+	}
+	slot := &innerStreamSlot{stream: a.inner}
+	a.innerSlot.Store(slot)
+	return slot
+}
+
 // hasHostOnlyEconomicEvidenceSource keeps lifecycle-sensitive stream access
 // inside the attempt owner while exposing only the neutral authority query
 // needed by response preparation.
@@ -767,6 +838,11 @@ func (a *attemptSession) storeInner(stream aipapi.ManagedEventStream) {
 	}
 	a.innerMu.Lock()
 	a.inner = stream
+	if stream == nil {
+		a.innerSlot.Store(nil)
+	} else {
+		a.innerSlot.Store(&innerStreamSlot{stream: stream})
+	}
 	a.innerMu.Unlock()
 }
 
@@ -778,14 +854,25 @@ func (a *attemptSession) installBridgeStream(bridge aipapi.ManagedEventStream) {
 }
 
 func (a *attemptSession) takeInner() aipapi.ManagedEventStream {
+	inner, _ := a.takeInnerSlot()
+	return inner
+}
+
+// takeInnerSlot detaches the current stream and returns its slot with it:
+// cleanup that already holds the detached stream consults the same slot,
+// so an EOF observed before detach still ends the detached stream instead
+// of being cleared by the detach.
+func (a *attemptSession) takeInnerSlot() (aipapi.ManagedEventStream, *innerStreamSlot) {
 	if a == nil {
-		return nil
+		return nil, nil
 	}
 	a.innerMu.Lock()
 	defer a.innerMu.Unlock()
+	slot := a.currentInnerSlotLocked()
 	inner := a.inner
 	a.inner = nil
-	return inner
+	a.innerSlot.Store(nil)
+	return inner, slot
 }
 
 func (a *attemptSession) hasInner() bool {
@@ -814,9 +901,9 @@ func (a *attemptSession) drainCallerGoneInner(ctx context.Context) {
 			return
 		}
 	}
-	if inner := a.loadInner(); inner != nil {
+	if slot := a.innerSnapshot(); slot != nil {
 		err := safety.Call(safety.BoundaryWorker, "caller_gone_evidence_read", func() error {
-			return a.drainProviderEvidence(ctx, inner)
+			return a.drainProviderEvidence(ctx, slot)
 		})
 		if err != nil {
 			a.innerMu.Lock()
@@ -836,11 +923,11 @@ func (a *attemptSession) readCallerGoneInner(ctx context.Context, deadline time.
 		return false, 0, nil
 	}
 	defer a.recvMu.Unlock()
-	inner := a.loadInner()
-	if inner == nil {
+	slot := a.innerSnapshot()
+	if slot == nil {
 		return false, 0, nil
 	}
-	captured, err := a.drainProviderEvidenceLocked(ctx, deadline, inner)
+	captured, err := a.drainProviderEvidenceLocked(ctx, deadline, slot)
 	return true, captured, err
 }
 
@@ -2026,7 +2113,7 @@ func (a *attemptSession) cleanupAttemptStream(ctx context.Context, intent attemp
 	evidenceErr = joinAttemptCleanupError(evidenceErr, a.callerGoneDrainErr)
 	a.innerMu.Unlock()
 
-	inner := a.takeInner()
+	inner, slot := a.takeInnerSlot()
 	result := aipapi.CancelResult{Mode: aipapi.CancelModeNone}
 	if inner == nil || a.streamDisposed {
 		if requested {
@@ -2049,7 +2136,7 @@ func (a *attemptSession) cleanupAttemptStream(ctx context.Context, intent attemp
 		}
 		result, closeErr = leglifecycle.BoundedCancelAndClose(ctx, defaultAuthorityCleanupTimeout,
 			func(cancelCtx context.Context) aipapi.CancelResult {
-				return a.cancelAttemptStream(cancelCtx, cmd, cause, inner)
+				return a.cancelAttemptStream(cancelCtx, cmd, cause, slot)
 			}, closeInner, a.forceClose)
 		telemetryErr = a.observeAttemptCancellation(ctx, evidence, cause, result, inner, requested)
 		evidenceErr = joinAttemptCleanupError(evidenceErr, a.drainStreamUsageEvidence(inner))

@@ -17,6 +17,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/decodeqos"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/frontendpipe"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/openairesponses"
+	"github.com/aiproxer/aiproxer/internal/testkit/tempdir"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
 	aipcont "github.com/aiproxer/aiproxer/pkg/aipsdk/continuation"
@@ -151,7 +152,7 @@ func TestResponsesCreate_StoredHistoryOwnsSpilledInput(t *testing.T) {
 // This pins existing acceptance of raw object output; it is not a claim that
 // the Responses wire protocol requires object-valued function_call_output.
 func TestResponsesCreate_StoredRawResultSurvivesSpillReleaseAndReopen(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "continuation.json")
+	path := filepath.Join(tempdir.Canonical(t), "continuation.json")
 	store, err := filestore.NewFileStore(path, aipcont.DefaultStorageLimits())
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })

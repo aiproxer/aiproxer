@@ -320,7 +320,7 @@ func TestWatchLifecycle_RacingWatchVsShutdown(t *testing.T) {
 				// response) granted no admission: a terminal outcome.
 				// A Do error means no 200 was ever served; resets after
 				// admission surface in body reads, not here.
-				if msg := err.Error(); strings.Contains(msg, "refused") || strings.Contains(msg, "reset") || strings.Contains(msg, "EOF") {
+				if msg := err.Error(); strings.Contains(msg, "refused") || strings.Contains(msg, "reset") || strings.Contains(msg, "forcibly closed") || strings.Contains(msg, "EOF") {
 					results <- "503"
 					return
 				}

@@ -200,6 +200,74 @@ func TestParamsForCall_doesNotMergeConflictingParticipantNames(t *testing.T) {
 	}
 }
 
+// TestParamsForCall_keepsDistinctReasoningOnlyAndNamedVisibleTurnsSeparate pins
+// the no-fabricated-history contract for natural Chat history: a reasoning-only
+// assistant message and the following independent named visible message are two
+// turns. Adjacency is not same-turn provenance, so the reasoning must not be
+// reassigned into the named message (or the name onto the reasoning message).
+func TestParamsForCall_keepsDistinctReasoningOnlyAndNamedVisibleTurnsSeparate(t *testing.T) {
+	t.Parallel()
+	answer := "answerer"
+	call := aipapi.Call{Messages: []aipapi.Message{
+		{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}},
+		{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{reasoningPart(aipapi.ReasoningDialectOpenAIChatTextV1, "think")}},
+		{Role: aipapi.RoleAssistant, Name: &answer, Parts: []aipapi.Part{aipapi.TextPart("answer")}},
+	}}
+	raw := chatParamsJSON(t, &call)
+	var decoded struct {
+		Messages []struct {
+			Role             string `json:"role"`
+			Name             string `json:"name"`
+			Content          string `json:"content"`
+			ReasoningContent string `json:"reasoning_content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal([]byte(raw), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if len(decoded.Messages) != 3 {
+		t.Fatalf("chat messages = %d, want user plus two distinct assistant turns: %s", len(decoded.Messages), raw)
+	}
+	if reasoning := decoded.Messages[1]; reasoning.ReasoningContent != "think" || reasoning.Content != "" || reasoning.Name != "" {
+		t.Fatalf("reasoning-only turn = %+v, want reasoning_content beside empty content and no reassigned name: %s", reasoning, raw)
+	}
+	if visible := decoded.Messages[2]; visible.Content != "answer" || visible.Name != "answerer" || visible.ReasoningContent != "" {
+		t.Fatalf("named visible turn = %+v, want its own content/name and no absorbed reasoning: %s", visible, raw)
+	}
+}
+
+// TestParamsForCall_keepsTrailingReasoningOnlyTurnSeparate pins the trailing
+// shape of the same contract: reasoning after a visible message is its own
+// turn and must not be folded back into the preceding visible message.
+func TestParamsForCall_keepsTrailingReasoningOnlyTurnSeparate(t *testing.T) {
+	t.Parallel()
+	call := aipapi.Call{Messages: []aipapi.Message{
+		{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}},
+		{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("answer")}},
+		{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{reasoningPart(aipapi.ReasoningDialectOpenAIChatTextV1, "think")}},
+	}}
+	raw := chatParamsJSON(t, &call)
+	var decoded struct {
+		Messages []struct {
+			Role             string `json:"role"`
+			Content          string `json:"content"`
+			ReasoningContent string `json:"reasoning_content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal([]byte(raw), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if len(decoded.Messages) != 3 {
+		t.Fatalf("chat messages = %d, want user plus two distinct assistant turns: %s", len(decoded.Messages), raw)
+	}
+	if visible := decoded.Messages[1]; visible.Content != "answer" || visible.ReasoningContent != "" {
+		t.Fatalf("visible turn = %+v, want content without trailing reasoning absorbed: %s", visible, raw)
+	}
+	if reasoning := decoded.Messages[2]; reasoning.ReasoningContent != "think" || reasoning.Content != "" {
+		t.Fatalf("trailing reasoning turn = %+v, want reasoning_content beside empty content: %s", reasoning, raw)
+	}
+}
+
 func TestParamsForCall_encodesNamedReasoningAndAnswerWithinOneMessage(t *testing.T) {
 	t.Parallel()
 	answer := "answerer"

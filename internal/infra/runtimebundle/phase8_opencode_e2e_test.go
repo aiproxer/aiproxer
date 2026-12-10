@@ -23,7 +23,10 @@ import (
 )
 
 func TestPhase8_OpenCodeExternalViaBuildHost(t *testing.T) {
-	t.Parallel()
+	// The connector forbids inline api_key config; the host delivers the
+	// credentials from the OPENCODE_GO/ZEN_API_KEY env roots as Configure secrets.
+	t.Setenv("OPENCODE_GO_API_KEY", "go-key")
+	t.Setenv("OPENCODE_ZEN_API_KEY", "zen-key")
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 
@@ -175,7 +178,6 @@ func writeOpenCodeDiscoveryConfig(t *testing.T, pluginRoot, goURL, zenURL string
       enabled: true
       config:
         base_url: %q
-        api_key: go-key
         models:
           - id: go-emu-model
             endpoint: %q
@@ -185,7 +187,6 @@ func writeOpenCodeDiscoveryConfig(t *testing.T, pluginRoot, goURL, zenURL string
       enabled: true
       config:
         base_url: %q
-        api_key: zen-key
         models:
           - id: zen-emu-model
             endpoint: %q
