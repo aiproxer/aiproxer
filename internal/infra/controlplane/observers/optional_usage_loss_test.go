@@ -119,7 +119,7 @@ func TestOptionalUsageLoss_MetricsOffReportsWhileAppendBlocked(t *testing.T) {
 		}()
 
 		task3Offer(t, f, 0, true)
-		if len(f.calls) != 1 {
+		if f.callCount() != 1 {
 			t.Fatal("fixture did not start the blocked append")
 		}
 		task3Invalid(t, f)
@@ -164,7 +164,7 @@ func TestOptionalUsageLoss_MetricsOffReportsWhileAppendBlocked(t *testing.T) {
 			}
 			task3Warning(t, got[1], map[string]uint64{"invalid_evidence": 1, "event_too_large": 1, "queue_full": 2})
 		}
-		if len(f.calls) != 1 || f.calls[0].ctx.Err() != nil {
+		if f.callCount() != 1 || f.callAt(t, 0).ctx.Err() != nil {
 			t.Error("warning witness did not hold the independent append open")
 		}
 		s := f.q.stats()
@@ -185,8 +185,8 @@ func TestOptionalUsageLoss_BlockedWarningFencesJoinAndFlushesOnRetry(t *testing.
 			normalizer: task2Normalizer(),
 		}
 		store := task2Appender(func(ctx context.Context, ev cp.Event) (cp.RecordResult, error) {
-			f.calls = append(f.calls, task2Append{ctx: ctx, ev: ev})
-			if len(f.calls) == 2 {
+			f.recordCall(ctx, ev)
+			if f.callCount() == 2 {
 				<-appendGate
 				return cp.RecordResult{}, errors.New("synthetic-task3-ambiguous-append")
 			}
@@ -214,8 +214,8 @@ func TestOptionalUsageLoss_BlockedWarningFencesJoinAndFlushesOnRetry(t *testing.
 		task3Offer(t, f, 1, true)
 		task3Offer(t, f, 2, true)
 		task3Offer(t, f, 3, true)
-		if len(f.calls) != 2 {
-			t.Fatalf("blocked warning stalled or widened append work: got %d attempts, want 2", len(f.calls))
+		if f.callCount() != 2 {
+			t.Fatalf("blocked warning stalled or widened append work: got %d attempts, want 2", f.callCount())
 		}
 
 		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
@@ -234,7 +234,7 @@ func TestOptionalUsageLoss_BlockedWarningFencesJoinAndFlushesOnRetry(t *testing.
 		default:
 			t.Fatal("append cutoff waited for blocked warning or append")
 		}
-		if f.calls[1].ctx.Err() == nil || f.q.stats().abandoned != 2 {
+		if f.callAt(t, 1).ctx.Err() == nil || f.q.stats().abandoned != 2 {
 			t.Error("cutoff did not cancel the attempted append and count only its two pending siblings")
 		}
 		unblockAppend()
@@ -286,7 +286,7 @@ func TestOptionalUsageLoss_BlockedWarningFencesJoinAndFlushesOnRetry(t *testing.
 			task3Warning(t, got[1], map[string]uint64{"invalid_evidence": 1, "closed": 2, "drain_cutoff": 2})
 		}
 		task3Finish(t, f)
-		if len(sink.snapshot()) != len(got) || len(f.calls) != 2 {
+		if len(sink.snapshot()) != len(got) || f.callCount() != 2 {
 			t.Error("idempotent close retried a report or append")
 		}
 		task2WantStats(t, f.q, optionalUsageQueueStats{invalid: 1, closed: 2, abandoned: 2})
@@ -329,8 +329,8 @@ func TestOptionalUsageLoss_MetricWithoutWarningExcludesAttemptedFailure(t *testi
 		if !maps.Equal(counts, map[string]uint64{"invalid_evidence": 1, "closed": 1}) {
 			t.Errorf("metrics-only reason totals did not match two unattempted losses and exclude the append failure: invalid=%d closed=%d series=%d", counts["invalid_evidence"], counts["closed"], len(counts))
 		}
-		if len(f.calls) != 1 {
-			t.Errorf("ambiguous append retried or closed event attempted: got %d calls, want 1", len(f.calls))
+		if f.callCount() != 1 {
+			t.Errorf("ambiguous append retried or closed event attempted: got %d calls, want 1", f.callCount())
 		}
 		task2WantStats(t, f.q, optionalUsageQueueStats{invalid: 1, closed: 1})
 	})
@@ -390,8 +390,8 @@ func TestOptionalUsageLoss_CallbackPanicsDoNotStopReporting(t *testing.T) {
 					t.Fatal("reporter did not reach the healthy warning")
 				}
 				task3Warning(t, records[len(records)-1], map[string]uint64{"invalid_evidence": 2})
-				if len(f.calls) != 1 {
-					t.Errorf("append attempts after reporter panic: %d", len(f.calls))
+				if f.callCount() != 1 {
+					t.Errorf("append attempts after reporter panic: %d", f.callCount())
 				}
 				task2WantStats(t, f.q, optionalUsageQueueStats{invalid: 2})
 			})

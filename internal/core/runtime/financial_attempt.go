@@ -299,7 +299,7 @@ func (e *Executor) newFinancialAttemptWithTransport(openCtx context.Context, tra
 		sends:       make(map[int64]*financialSend),
 	}
 	// A synchronous freeze is terminal; a late success is released and never opens.
-	if finErr := finCtx.Err(); finErr != nil {
+	if finErr := finCtx.Err(); contextErr != nil || finErr != nil {
 		registered = causes.first()
 		attempt.release()
 		if registered != nil {

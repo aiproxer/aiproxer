@@ -68,12 +68,49 @@ type task2Append struct {
 	started time.Time
 }
 
+// task2Fixture is shared between the test goroutine and the queue's append
+// worker. calls is appended by the worker (and, in the loss tests, by an
+// appender the test installs) while the test asserts on it, so every access
+// goes through the accessors below instead of touching the slice directly.
 type task2Fixture struct {
 	q          *optionalUsageQueue
 	status     *controlplane.Status
 	normalizer *controlplane.Normalizer
+	callsMu    sync.Mutex
 	calls      []task2Append
 	release    func()
+}
+
+// recordCall stores one observed append attempt.
+func (f *task2Fixture) recordCall(ctx context.Context, ev cp.Event) {
+	f.callsMu.Lock()
+	defer f.callsMu.Unlock()
+	f.calls = append(f.calls, task2Append{ctx: ctx, ev: ev, started: time.Now()})
+}
+
+// callCount reports how many append attempts have been observed.
+func (f *task2Fixture) callCount() int {
+	f.callsMu.Lock()
+	defer f.callsMu.Unlock()
+	return len(f.calls)
+}
+
+// callAt returns the append attempt at index i.
+func (f *task2Fixture) callAt(t *testing.T, i int) task2Append {
+	t.Helper()
+	f.callsMu.Lock()
+	defer f.callsMu.Unlock()
+	if i < 0 || i >= len(f.calls) {
+		t.Fatalf("append attempt index %d out of range: %d recorded", i, len(f.calls))
+	}
+	return f.calls[i]
+}
+
+// callsSnapshot copies the observed append attempts for range assertions.
+func (f *task2Fixture) callsSnapshot() []task2Append {
+	f.callsMu.Lock()
+	defer f.callsMu.Unlock()
+	return append([]task2Append(nil), f.calls...)
 }
 
 // Events and call metadata are sampled only after synctest.Wait or worker join.
@@ -83,12 +120,11 @@ func task2Setup(t *testing.T, waitForDeadline bool) *task2Fixture {
 	t.Helper()
 	gate := make(chan struct{})
 	f := &task2Fixture{normalizer: task2Normalizer(), release: sync.OnceFunc(func() { close(gate) })}
-	var callsMu sync.Mutex
 	store := task2Appender(func(ctx context.Context, ev cp.Event) (cp.RecordResult, error) {
-		callsMu.Lock()
+		f.callsMu.Lock()
 		first := len(f.calls) == 0
 		f.calls = append(f.calls, task2Append{ctx: ctx, ev: ev, started: time.Now()})
-		callsMu.Unlock()
+		f.callsMu.Unlock()
 		if first {
 			if waitForDeadline {
 				select {
@@ -238,10 +274,10 @@ func TestOptionalUsageQueue_OwnsNormalizedEvent(t *testing.T) {
 			t.Fatal("stock normalization fixture lost its scope, identity or timestamp discriminator")
 		}
 		task2Offer(t, f.q, seed, nil, true)
-		if len(f.calls) != 1 {
-			t.Fatalf("first accepted event append attempts=%d, want 1", len(f.calls))
+		if f.callCount() != 1 {
+			t.Fatalf("first accepted event append attempts=%d, want 1", f.callCount())
 		}
-		if got := f.calls[0].ev; !reflect.DeepEqual(got, seed) {
+		if got := f.callAt(t, 0).ev; !reflect.DeepEqual(got, seed) {
 			t.Fatal("first append changed normalized evidence")
 		} else {
 			task2Inspect(t, "event", reflect.ValueOf(seed), reflect.ValueOf(got))
@@ -261,8 +297,8 @@ func TestOptionalUsageQueue_OwnsNormalizedEvent(t *testing.T) {
 		if err := f.q.drain(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		if len(f.calls) != 2 || !reflect.DeepEqual(f.calls[1].ev, want) {
-			t.Fatalf("queued evidence changed after source mutation or did not append once; attempts=%d", len(f.calls))
+		if f.callCount() != 2 || !reflect.DeepEqual(f.callAt(t, 1).ev, want) {
+			t.Fatalf("queued evidence changed after source mutation or did not append once; attempts=%d", f.callCount())
 		}
 		task2WantStats(t, f.q, optionalUsageQueueStats{})
 	})
@@ -289,7 +325,7 @@ func TestOptionalUsageQueue_BoundsAndFIFO(t *testing.T) {
 		task2Offer(t, f.q, large(91, task2EventCap+1), nil, false)
 		drops := optionalUsageQueueStats{invalid: 1, oversize: 1}
 		task2WantStats(t, f.q, drops)
-		if len(f.calls) != 0 {
+		if f.callCount() != 0 {
 			t.Fatal("rejected event attempted append")
 		}
 		var want []string
@@ -299,8 +335,8 @@ func TestOptionalUsageQueue_BoundsAndFIFO(t *testing.T) {
 			task2Offer(t, f.q, ev, nil, true)
 		}
 		task2Offer(t, f.q, task2Normalize(t, f.normalizer, task2Event(92)), nil, false)
-		if len(f.calls) != 1 {
-			t.Errorf("while store blocked, append attempts=%d want 1", len(f.calls))
+		if f.callCount() != 1 {
+			t.Errorf("while store blocked, append attempts=%d want 1", f.callCount())
 		}
 		task2WantStats(t, f.q, optionalUsageQueueStats{retainedEvents: 16, retainedBytes: 1 << 20, invalid: 1, oversize: 1, full: 1})
 		f.release()
@@ -308,7 +344,7 @@ func TestOptionalUsageQueue_BoundsAndFIFO(t *testing.T) {
 			t.Fatal(err)
 		}
 		var got []string
-		for _, call := range f.calls {
+		for _, call := range f.callsSnapshot() {
 			got = append(got, call.ev.SourceEventKey)
 		}
 		if !slices.Equal(got, want) {
@@ -329,19 +365,19 @@ func TestOptionalUsageQueue_AppendDeadlineDoesNotRetry(t *testing.T) {
 		b := task2Normalize(t, f.normalizer, task2Event(1))
 		task2Offer(t, f.q, a, nil, true)
 		task2Offer(t, f.q, b, nil, true)
-		if len(f.calls) != 1 {
-			t.Fatalf("before append deadline got %d attempts, want 1", len(f.calls))
+		if f.callCount() != 1 {
+			t.Fatalf("before append deadline got %d attempts, want 1", f.callCount())
 		}
-		first := f.calls[0]
+		first := f.callAt(t, 0)
 		if dl, ok := first.ctx.Deadline(); !ok || dl.Sub(first.started) != 5*time.Second {
 			t.Fatalf("first append has wrong deadline: %v present=%t", dl, ok)
 		}
 		<-first.ctx.Done()
 		synctest.Wait()
-		if len(f.calls) != 2 || f.calls[1].ev.SourceEventKey != b.SourceEventKey || !errors.Is(first.ctx.Err(), context.DeadlineExceeded) {
-			t.Fatalf("timed out append retried, did not expire, or blocked next event; attempts=%d err=%v", len(f.calls), first.ctx.Err())
+		if f.callCount() != 2 || f.callAt(t, 1).ev.SourceEventKey != b.SourceEventKey || !errors.Is(first.ctx.Err(), context.DeadlineExceeded) {
+			t.Fatalf("timed out append retried, did not expire, or blocked next event; attempts=%d err=%v", f.callCount(), first.ctx.Err())
 		}
-		second := f.calls[1]
+		second := f.callAt(t, 1)
 		if dl, ok := second.ctx.Deadline(); !ok || dl.Sub(second.started) != 5*time.Second {
 			t.Errorf("next append did not get an independent deadline: %v present=%t", dl, ok)
 		}
@@ -408,8 +444,8 @@ func TestOptionalUsageQueue_DrainCutoffAndRetry(t *testing.T) {
 					t.Fatal("cutoff did not return while store remained latched")
 				}
 				synctest.Wait()
-				if len(f.calls) != 1 || f.calls[0].ctx.Err() == nil {
-					t.Errorf("cutoff did not cancel exactly one attempted append: attempts=%d", len(f.calls))
+				if f.callCount() != 1 || f.callAt(t, 0).ctx.Err() == nil {
+					t.Errorf("cutoff did not cancel exactly one attempted append: attempts=%d", f.callCount())
 				}
 				task2WantStats(t, f.q, optionalUsageQueueStats{retainedEvents: 1, retainedBytes: task2Bytes(t, first), closed: 1, abandoned: 2})
 				f.release()
@@ -417,8 +453,8 @@ func TestOptionalUsageQueue_DrainCutoffAndRetry(t *testing.T) {
 					t.Fatalf("retry after worker release: %v", err)
 				}
 				task2Offer(t, f.q, task2Normalize(t, f.normalizer, task2Event(4)), nil, false)
-				if len(f.calls) != 1 {
-					t.Errorf("retry claimed abandoned work or reattempted append: %d", len(f.calls))
+				if f.callCount() != 1 {
+					t.Errorf("retry claimed abandoned work or reattempted append: %d", f.callCount())
 				}
 				task2WantStats(t, f.q, optionalUsageQueueStats{closed: 2, abandoned: 2})
 			})
