@@ -3,11 +3,12 @@ package anthropic
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -91,7 +92,7 @@ func (c *Client) ListModels(ctx context.Context, limit uint32) ([]Model, error) 
 	if err != nil {
 		return nil, err
 	}
-	if err := json.Unmarshal(raw, &list); err != nil {
+	if err := jsoncodec.Unmarshal(raw, &list); err != nil {
 		return nil, fmt.Errorf("decode models: %w", err)
 	}
 	if limit > 0 && uint32(len(list.Data)) > limit {
@@ -159,19 +160,19 @@ func parseNonStreamingResponse(raw []byte) ([]aipapi.Event, error) {
 		ID      string `json:"id"`
 		Type    string `json:"type"`
 		Content []struct {
-			Type      string          `json:"type"`
-			Text      string          `json:"text"`
-			ID        string          `json:"id"`
-			Name      string          `json:"name"`
-			Input     json.RawMessage `json:"input"`
-			Thinking  string          `json:"thinking"`
-			Signature string          `json:"signature"`
+			Type      string               `json:"type"`
+			Text      string               `json:"text"`
+			ID        string               `json:"id"`
+			Name      string               `json:"name"`
+			Input     jsoncodec.RawMessage `json:"input"`
+			Thinking  string               `json:"thinking"`
+			Signature string               `json:"signature"`
 		} `json:"content"`
 		StopReason string       `json:"stop_reason"`
 		Usage      *usageFields `json:"usage"`
 	}
 
-	if err := json.Unmarshal(raw, &resp); err != nil {
+	if err := jsoncodec.Unmarshal(raw, &resp); err != nil {
 		return nil, fmt.Errorf("decode anthropic json: %w", err)
 	}
 
@@ -249,7 +250,7 @@ func parseHTTPError(statusCode int, header http.Header, body []byte) error {
 			Message string `json:"message"`
 		} `json:"error"`
 	}
-	_ = json.Unmarshal(body, &errPayload)
+	_ = jsoncodec.Unmarshal(body, &errPayload)
 	errType := errPayload.Error.Type
 	if errType == "" {
 		errType = errPayload.Type

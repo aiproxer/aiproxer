@@ -1,8 +1,9 @@
 package openaiwire
 
 import (
-	"encoding/json"
 	"net/http"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 type APIError struct {
@@ -32,5 +33,5 @@ func WriteParamErrorJSON(w http.ResponseWriter, status int, message, errType, co
 	if code != "" {
 		we.Error.Code = &code
 	}
-	return json.NewEncoder(w).Encode(we)
+	return jsoncodec.NewEncoder(w).Encode(we)
 }

@@ -7,6 +7,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/config"
 	"github.com/aiproxer/aiproxer/internal/core/configreload"
 	"github.com/aiproxer/aiproxer/internal/infra/configsource"
+	"github.com/aiproxer/aiproxer/pkg/aipruntime/hostadmission"
 )
 
 // DefaultReloadTimeout is the host-owned reload attempt bound when unset.
@@ -49,6 +50,7 @@ type CoordinatorDeps struct {
 	ActiveSource      *configsource.ActiveSourceVersion
 	ActiveSourceOwner *configsource.SourceOwnerSlot
 	Observer          *ReloadObserver
+	PreparePolicy     hostadmission.PreparePolicy
 }
 
 // FuncEffectiveLoader adapts a function to EffectiveLoader.

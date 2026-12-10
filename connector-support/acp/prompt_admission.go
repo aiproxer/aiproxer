@@ -4,10 +4,11 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // The existing pool withdraws this runtime before releasing its turn claim.
@@ -20,14 +21,14 @@ func isPromptAdmissionFailure(err error) bool {
 	return errors.As(err, &failure)
 }
 
-func admitPrompt(ctx context.Context, c *client, sessionID string, spec PromptAdmissionSpec) (json.RawMessage, error) {
+func admitPrompt(ctx context.Context, c *client, sessionID string, spec PromptAdmissionSpec) (jsoncodec.RawMessage, error) {
 	transport, ok := c.t.(sessionOptionsTransport)
 	if !ok {
 		return nil, &promptAdmissionFailure{}
 	}
 	store := transport.acpSessionOptions()
 	previous := store.current.Load()
-	fail := func() (json.RawMessage, error) {
+	fail := func() (jsoncodec.RawMessage, error) {
 		store.current.Store(nil)
 		return nil, &promptAdmissionFailure{cause: ctx.Err()}
 	}
@@ -51,12 +52,12 @@ func admitPrompt(ctx context.Context, c *client, sessionID string, spec PromptAd
 		return fail()
 	}
 	nonce := hex.EncodeToString(nonceBytes[:])
-	params, err := json.Marshal(map[string]string{"sessionId": sessionID, "checkpointId": nonce})
+	params, err := jsoncodec.Marshal(map[string]string{"sessionId": sessionID, "checkpointId": nonce})
 	if err != nil {
 		return fail()
 	}
 	id := jsonRPCNumericID(c.rpcID())
-	body, err := json.Marshal(rpcRequest{JSONRPC: "2.0", ID: id, Method: spec.PromptAdmissionMethod(), Params: params})
+	body, err := jsoncodec.Marshal(rpcRequest{JSONRPC: "2.0", ID: id, Method: spec.PromptAdmissionMethod(), Params: params})
 	if err != nil {
 		return fail()
 	}
@@ -65,18 +66,18 @@ func admitPrompt(ctx context.Context, c *client, sessionID string, spec PromptAd
 		return fail()
 	}
 	var response rpcResponse
-	if json.Unmarshal(raw, &response) != nil || response.JSONRPC != "2.0" || string(response.ID) != string(id) || response.Error != nil || ctx.Err() != nil {
+	if jsoncodec.Unmarshal(raw, &response) != nil || response.JSONRPC != "2.0" || string(response.ID) != string(id) || response.Error != nil || ctx.Err() != nil {
 		return fail()
 	}
 	if err := spec.ValidatePromptAdmission(sessionID, nonce, previous.admission, response.Result); err != nil {
 		return fail()
 	}
 	next := *previous
-	next.admission = append(json.RawMessage(nil), response.Result...)
+	next.admission = append(jsoncodec.RawMessage(nil), response.Result...)
 	if !store.publish(previous, &next) {
 		return fail()
 	}
-	return append(json.RawMessage(nil), next.admission...), nil
+	return append(jsoncodec.RawMessage(nil), next.admission...), nil
 }
 
 func failedAdmittedPrompt(err error) error {

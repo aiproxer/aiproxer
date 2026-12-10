@@ -1,9 +1,10 @@
 package anthropic
 
 import (
-	"encoding/json"
 	"maps"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -47,14 +48,14 @@ func buildRequestBody(call aipapi.Call, model string) ([]byte, error) {
 	}
 	extraBody := collectExtraBody(call.Extensions)
 	if len(extraBody) == 0 {
-		return json.Marshal(req)
+		return jsoncodec.Marshal(req)
 	}
 	rawMap, err := structToMap(req)
 	if err != nil {
 		return nil, err
 	}
 	maps.Copy(rawMap, extraBody)
-	return json.Marshal(rawMap)
+	return jsoncodec.Marshal(rawMap)
 }
 
 func resolveMaxTokens(call aipapi.Call) int {
@@ -167,7 +168,7 @@ func mapContentBlocks(parts []aipapi.Part) []any {
 func mapToolUseBlock(p aipapi.Part) map[string]any {
 	var input any
 	if len(p.Content) > 0 {
-		_ = json.Unmarshal(p.Content, &input)
+		_ = jsoncodec.Unmarshal(p.Content, &input)
 	}
 	if input == nil {
 		input = make(map[string]any)
@@ -191,7 +192,7 @@ func mapTools(call aipapi.Call) []anthropicTool {
 	for _, t := range call.Tools {
 		var schema any
 		if len(t.Parameters) > 0 {
-			_ = json.Unmarshal(t.Parameters, &schema)
+			_ = jsoncodec.Unmarshal(t.Parameters, &schema)
 		}
 		if schema == nil {
 			schema = map[string]any{"type": "object"}
@@ -218,18 +219,18 @@ func mapToolChoice(call aipapi.Call) any {
 }
 
 func structToMap(req anthropicRequest) (map[string]any, error) {
-	raw, err := json.Marshal(req)
+	raw, err := jsoncodec.Marshal(req)
 	if err != nil {
 		return nil, err
 	}
 	m := make(map[string]any)
-	if err := json.Unmarshal(raw, &m); err != nil {
+	if err := jsoncodec.Unmarshal(raw, &m); err != nil {
 		return nil, err
 	}
 	return m, nil
 }
 
-func collectExtraBody(ext map[string]json.RawMessage) map[string]any {
+func collectExtraBody(ext map[string]jsoncodec.RawMessage) map[string]any {
 	if len(ext) == 0 {
 		return nil
 	}
@@ -245,7 +246,7 @@ func collectExtraBody(ext map[string]json.RawMessage) map[string]any {
 				continue
 			}
 			var val any
-			if json.Unmarshal(v, &val) == nil {
+			if jsoncodec.Unmarshal(v, &val) == nil {
 				out[field] = val
 			}
 		}

@@ -161,7 +161,7 @@ func expectNativeCompletionItems() []aipapi.Item {
 			Kind:     aipapi.ItemKindToolCall,
 			ID:       "item-native-call",
 			Status:   aipapi.ItemStatusCompleted,
-			ToolCall: &aipapi.ToolCallItem{CallID: "call-native", Name: expectToolName, Arguments: json.RawMessage(expectArgs)},
+			ToolCall: toolCallFixture("call-native", expectToolName, json.RawMessage(expectArgs)),
 		},
 		{
 			Kind:       aipapi.ItemKindToolResult,
@@ -264,7 +264,7 @@ func TestProjectTerminalDecisionEvidence_ExpectationRequiresSuccessfulActivation
 		pipeline := newResponsePipeline()
 		pipeline.rememberClientEvent(aipapi.Event{Kind: aipapi.EventTextDelta, Delta: "candidate output"})
 
-		evidence := projectTerminalDecisionEvidence(expectRequest(expectUserItem()), nil, pipeline)
+		evidence := mustProjectTerminalDecisionEvidence(t, expectRequest(expectUserItem()), nil, pipeline)
 		assert.False(t, evidence.ExplicitCompletionExpected,
 			"a response with no attempt cannot have had an active proxy-owned control protocol")
 		assert.False(t, evidence.ExplicitCompletion, "no attempt and no native signal must observe nothing")
@@ -275,7 +275,7 @@ func TestProjectTerminalDecisionEvidence_ExpectationRequiresSuccessfulActivation
 		attempt := &attemptSession{}
 		require.Nil(t, attempt.controlCapture, "an attempt with no activation owns no capture")
 
-		evidence := projectTerminalDecisionEvidence(expectRequest(expectUserItem()), attempt, newResponsePipeline())
+		evidence := mustProjectTerminalDecisionEvidence(t, expectRequest(expectUserItem()), attempt, newResponsePipeline())
 		assert.False(t, evidence.ExplicitCompletionExpected,
 			"an attempt with no activation cannot expect an explicit completion")
 		assert.False(t, evidence.ExplicitCompletion, "an attempt with no activation must observe nothing")
@@ -286,7 +286,7 @@ func TestProjectTerminalDecisionEvidence_ExpectationRequiresSuccessfulActivation
 		rig := newInterceptRigWithActivation(t, &controlToolActivation{})
 		require.Nil(t, rig.attempt.controlCapture, "an inactive activation owns no capture")
 
-		evidence := projectTerminalDecisionEvidence(expectRequest(expectUserItem()), rig.attempt, rig.p)
+		evidence := mustProjectTerminalDecisionEvidence(t, expectRequest(expectUserItem()), rig.attempt, rig.p)
 		assert.False(t, evidence.ExplicitCompletionExpected,
 			"an inactive activation must not expect an explicit completion")
 		assert.False(t, evidence.ExplicitCompletion, "an inactive activation must not observe a completion")
@@ -356,7 +356,7 @@ func TestProjectTerminalDecisionEvidence_ExpectationRequiresSuccessfulActivation
 			require.Nil(t, rig.attempt.controlCapture,
 				"an ineligible projection must never obtain a private capture")
 
-			evidence := projectTerminalDecisionEvidence(expectRequest(expectUserItem()), rig.attempt, rig.p)
+			evidence := mustProjectTerminalDecisionEvidence(t, expectRequest(expectUserItem()), rig.attempt, rig.p)
 			assert.False(t, evidence.ExplicitCompletionExpected,
 				"an ineligible protocol activation must not expect an explicit completion (reason %q)", tc.wantReason)
 			assert.False(t, evidence.ExplicitCompletion,
@@ -389,7 +389,7 @@ func TestProjectTerminalDecisionEvidence_ActiveWithoutSignalExpectsButDoesNotObs
 	)
 	require.Zero(t, provider.handleCount(), "an unclaimed response must never invoke the control provider")
 
-	evidence := projectTerminalDecisionEvidence(expectRequest(expectUserItem()), rig.attempt, rig.p)
+	evidence := mustProjectTerminalDecisionEvidence(t, expectRequest(expectUserItem()), rig.attempt, rig.p)
 	assert.True(t, evidence.ExplicitCompletionExpected,
 		"an active proxy-owned control protocol must be reported as expected")
 	assert.False(t, evidence.ExplicitCompletion,
@@ -426,7 +426,7 @@ func TestProjectTerminalDecisionEvidence_ValidProxyCompletionIsObserved(t *testi
 	require.NotNil(t, rig.attempt.controlOutcome, "the fixture must first produce a real validated completion")
 	require.Equal(t, controltool.OutcomeComplete, rig.attempt.controlOutcome.Kind)
 
-	evidence := projectTerminalDecisionEvidence(expectRequest(expectUserItem()), rig.attempt, rig.p)
+	evidence := mustProjectTerminalDecisionEvidence(t, expectRequest(expectUserItem()), rig.attempt, rig.p)
 	assert.True(t, evidence.ExplicitCompletionExpected,
 		"an active proxy-owned control protocol must be reported as expected")
 	assert.True(t, evidence.ExplicitCompletion,
@@ -505,7 +505,7 @@ func TestProjectTerminalDecisionEvidence_OrdinaryToolsStayOrdinaryEvidence(t *te
 	assert.Contains(t, releasedToolNames(released), interceptOrdinary,
 		"the ordinary client tool name must still reach the client; names=%v", releasedToolNames(released))
 
-	evidence := projectTerminalDecisionEvidence(expectRequestWithUnresolvedOrdinaryTool(), rig.attempt, rig.p)
+	evidence := mustProjectTerminalDecisionEvidence(t, expectRequestWithUnresolvedOrdinaryTool(), rig.attempt, rig.p)
 	assert.True(t, evidence.ExplicitCompletion, "the private valid completion is still the observed fact")
 
 	names := evidenceActionNames(evidence)
@@ -629,7 +629,7 @@ func TestProjectTerminalDecisionEvidence_NonCompletionOutcomesDoNotObserve(t *te
 				require.NoError(t, gotErr, "a swallowed malformed control lifecycle must not fail the response")
 			}
 
-			evidence := projectTerminalDecisionEvidence(expectRequest(expectUserItem()), rig.attempt, rig.p)
+			evidence := mustProjectTerminalDecisionEvidence(t, expectRequest(expectUserItem()), rig.attempt, rig.p)
 			assert.True(t, evidence.ExplicitCompletionExpected,
 				"an active proxy-owned control protocol is still expected whatever the completion outcome was")
 			assert.False(t, evidence.ExplicitCompletion,
@@ -671,7 +671,7 @@ func TestProjectTerminalDecisionEvidence_LifecycleOwnershipDropsObservation(t *t
 	)
 
 	request := expectRequest(expectUserItem())
-	beforeDiscard := projectTerminalDecisionEvidence(request, loser.attempt, loser.p)
+	beforeDiscard := mustProjectTerminalDecisionEvidence(t, request, loser.attempt, loser.p)
 	require.True(t, beforeDiscard.ExplicitCompletion,
 		"the owning attempt must observe its own valid completion before cleanup")
 
@@ -679,7 +679,7 @@ func TestProjectTerminalDecisionEvidence_LifecycleOwnershipDropsObservation(t *t
 	winner.attempt.discardControlState()
 
 	for _, rig := range []*interceptRig{loser, winner} {
-		evidence := projectTerminalDecisionEvidence(request, rig.attempt, rig.p)
+		evidence := mustProjectTerminalDecisionEvidence(t, request, rig.attempt, rig.p)
 		assert.False(t, evidence.ExplicitCompletion,
 			"a disposed attempt must not contribute an observed completion into any logical response")
 		assert.True(t, evidence.ExplicitCompletionExpected,
@@ -700,7 +700,7 @@ func TestProjectTerminalDecisionEvidence_NativeCompletionObservesWithoutProxy(t 
 		rig := inertInterceptRig(t)
 		require.Nil(t, rig.attempt.controlCapture, "the no-provider case owns no capture")
 
-		evidence := projectTerminalDecisionEvidence(expectRequest(expectNativeCompletionItems()...), rig.attempt, rig.p)
+		evidence := mustProjectTerminalDecisionEvidence(t, expectRequest(expectNativeCompletionItems()...), rig.attempt, rig.p)
 		assert.True(t, evidence.ExplicitCompletion,
 			"a correlated native completion call and result must remain an observed trusted signal")
 		assert.False(t, evidence.ExplicitCompletionExpected,
@@ -712,7 +712,7 @@ func TestProjectTerminalDecisionEvidence_NativeCompletionObservesWithoutProxy(t 
 		provider := &interceptProvider{outcome: expectCompleteOutcome()}
 		rig := newInterceptRig(t, provider, expectActiveCompletionActivation(t, provider))
 
-		evidence := projectTerminalDecisionEvidence(expectRequest(expectNativeCompletionItems()...), rig.attempt, rig.p)
+		evidence := mustProjectTerminalDecisionEvidence(t, expectRequest(expectNativeCompletionItems()...), rig.attempt, rig.p)
 		assert.True(t, evidence.ExplicitCompletion,
 			"the native observation must survive an active proxy-owned protocol")
 		assert.True(t, evidence.ExplicitCompletionExpected,
@@ -739,7 +739,7 @@ func TestProjectTerminalDecisionEvidence_ClientOwnedCompletionStaysClientOwned(t
 	rig := newInterceptRigWithActivation(t, activation)
 	require.Nil(t, rig.attempt.controlCapture, "a name collision must never open a private capture")
 
-	evidence := projectTerminalDecisionEvidence(expectRequest(expectNativeCompletionItems()...), rig.attempt, rig.p)
+	evidence := mustProjectTerminalDecisionEvidence(t, expectRequest(expectNativeCompletionItems()...), rig.attempt, rig.p)
 	assert.False(t, evidence.ExplicitCompletionExpected,
 		"a tool-name collision must disable the proxy-owned protocol, so no completion is expected")
 	assert.True(t, evidence.ExplicitCompletion,
@@ -779,7 +779,7 @@ func TestTerminalDecisionInput_ProjectsCompletionExpectationFlags(t *testing.T) 
 	)
 
 	request := expectRequest(expectUserItem())
-	input := owner.terminalDecisionInput(terminal.CommandNormalFinish, request, rig.attempt, rig.p,
+	input := mustTerminalDecisionInput(t, owner, terminal.CommandNormalFinish, request, rig.attempt, rig.p,
 		coreterm.NewAccumulatorSnapshot(nil, false))
 	assert.True(t, input.Evidence.ExplicitCompletionExpected,
 		"the public provider input must carry the active-protocol expectation")
@@ -790,7 +790,7 @@ func TestTerminalDecisionInput_ProjectsCompletionExpectationFlags(t *testing.T) 
 
 	inertAttempt := &attemptSession{}
 	require.Nil(t, inertAttempt.controlCapture, "an attempt with no activation owns no capture")
-	inertInput := owner.terminalDecisionInput(terminal.CommandNormalFinish, request, inertAttempt, rig.p,
+	inertInput := mustTerminalDecisionInput(t, owner, terminal.CommandNormalFinish, request, inertAttempt, rig.p,
 		coreterm.NewAccumulatorSnapshot(nil, false))
 	assert.False(t, inertInput.Evidence.ExplicitCompletionExpected,
 		"a response with no active protocol must project the zero expectation")

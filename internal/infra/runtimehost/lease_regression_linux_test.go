@@ -21,14 +21,14 @@ func TestLeaseRegressionPublishedApplyReplayCannotRewindSource(t *testing.T) {
 	}
 	s := newReloadState(reloadStateInitial{})
 	defer func() { _ = s.closeActiveSource(context.Background()) }()
-	ra, rb := &sourceAdoptionReceipt{}, &sourceAdoptionReceipt{}
+	ra, rb := &sourceAdoptionReceipt{proof: verifiedFile(1, a)}, &sourceAdoptionReceipt{proof: verifiedFile(2, b)}
 	resa, resb := sdkreload.Result{Category: sdkreload.ResultPublished, AttemptID: 1}, sdkreload.Result{Category: sdkreload.ResultPublished, AttemptID: 2}
 	ea, eb := stateEffective("a", 1), stateEffective("b", 2)
 	s.adoptPublishedSource(ea, a, oa, resa, ra)
 	s.adoptPublishedSource(eb, b, ob, resb, rb)
 	defer func() { _ = ra.closeDisplaced(context.Background()) }()
 	defer func() { _ = rb.closeDisplaced(context.Background()) }()
-	if result := s.Apply(attemptOutcome{Result: resa, SourceUpdate: a, EffectiveUpdate: ea, AdoptionReceipt: ra}, reloadTerminalMeta{}); result.Category != sdkreload.ResultPublished {
+	if result := s.Apply(attemptOutcome{Result: resa, SourceUpdate: a, EffectiveUpdate: ea, AdoptionReceipt: ra, proof: ra.proof}, reloadTerminalMeta{}); result.Category != sdkreload.ResultPublished {
 		t.Fatalf("valid replay lost Published truth: %+v", result)
 	}
 	got := s.ActiveInput(sdkreload.Trigger{}, 3, 0).ActiveSource
@@ -46,7 +46,7 @@ func TestLeaseRegressionForgedOwnerlessLinuxNoopCannotDisplaceMetadata(t *testin
 	s := newReloadState(reloadStateInitial{ActiveSource: a, ActiveSourceOwner: oa})
 	defer func() { _ = s.closeActiveSource(context.Background()) }()
 	fake := &configsource.ActiveSourceVersion{HandleIdentity: configsource.FileIdentity{Platform: "linux", Scheme: "linux-ext4-dev-ino-lease-v1", Opaque: [32]byte{99}}}
-	res := s.Apply(attemptOutcome{Result: sdkreload.Result{Category: sdkreload.ResultNoop}, SourceUpdate: fake, SourceOwnerSlot: configsource.NewSourceOwnerSlot(nil)}, reloadTerminalMeta{})
+	res := s.Apply(attemptOutcome{Result: sdkreload.Result{Category: sdkreload.ResultNoop, AttemptID: 1}, SourceUpdate: fake, SourceOwnerSlot: configsource.NewSourceOwnerSlot(nil), proof: verifiedFile(1, fake)}, reloadTerminalMeta{})
 	if res.Category != sdkreload.ResultInternalFailed || !sameActiveSource(s.ActiveInput(sdkreload.Trigger{}, 0, 0).ActiveSource, a) {
 		t.Fatal("ownerless forged Linux noop accepted and left live owner paired with forged metadata")
 	}
@@ -69,7 +69,7 @@ func TestLeaseRegressionDisplacedBorrowDoesNotBlockApply(t *testing.T) {
 	defer func() { _ = ob.Close(context.Background()) }()
 	done := make(chan struct{})
 	go func() {
-		s.Apply(attemptOutcome{Result: sdkreload.Result{Category: sdkreload.ResultNoop}, SourceUpdate: b, SourceOwnerSlot: ob}, reloadTerminalMeta{})
+		s.Apply(attemptOutcome{Result: sdkreload.Result{Category: sdkreload.ResultNoop, AttemptID: 1}, SourceUpdate: b, SourceOwnerSlot: ob, proof: verifiedFile(1, b)}, reloadTerminalMeta{})
 		close(done)
 	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
@@ -85,7 +85,7 @@ func TestLeaseRegressionDisplacedBorrowDoesNotBlockApply(t *testing.T) {
 }
 
 func TestReloadStatePublishedReceiptIsBoundToCommit(t *testing.T) {
-	for _, mode := range []string{"boolean only", "wrong target", "wrong source", "wrong effective", "wrong attempt", "wrong generation", "wrong category", "unexpected owner slot"} {
+	for _, mode := range []string{"boolean only", "wrong target", "wrong source", "wrong effective", "wrong attempt", "wrong generation", "wrong category", "unexpected owner slot", "wrong origin"} {
 		t.Run(mode, func(t *testing.T) {
 			source, owner := loadLeaseTestBaseline(t, "accepted")
 			defer func() { _ = owner.Close(context.Background()) }()
@@ -96,9 +96,9 @@ func TestReloadStatePublishedReceiptIsBoundToCommit(t *testing.T) {
 			defer func() { _ = state.closeActiveSource(context.Background()) }()
 			effective := stateEffective("committed", 1)
 			published := sdkreload.Result{Category: sdkreload.ResultPublished, AttemptID: 1, ActiveGeneration: 2}
-			receipt := &sourceAdoptionReceipt{}
+			receipt := &sourceAdoptionReceipt{proof: verifiedFile(1, source)}
 			state.adoptPublishedSource(effective, source, owner, published, receipt)
-			out := attemptOutcome{Result: published, SourceUpdate: source, EffectiveUpdate: effective, AdoptionReceipt: receipt}
+			out := attemptOutcome{Result: published, SourceUpdate: source, EffectiveUpdate: effective, AdoptionReceipt: receipt, proof: receipt.proof}
 			target := state
 			switch mode {
 			case "boolean only":
@@ -119,6 +119,8 @@ func TestReloadStatePublishedReceiptIsBoundToCommit(t *testing.T) {
 				out.SourceOwnerSlot = configsource.NewSourceOwnerSlot(nil)
 			case "wrong category":
 				out.Result.Category = sdkreload.ResultNoop
+			case "wrong origin":
+				out.proof.kind = policyAPI
 			}
 			before := target.ActiveInput(sdkreload.Trigger{}, 0, 0)
 			if got := target.Apply(out, reloadTerminalMeta{}); got.Category != sdkreload.ResultInternalFailed {
@@ -161,7 +163,7 @@ func TestReloadStateRejectsMissingConsumedAndClosedPairsBeforeMutation(t *testin
 				candidateSlot = oa
 			}
 			before := s.ActiveInput(sdkreload.Trigger{}, 0, 0)
-			got := s.Apply(attemptOutcome{Result: sdkreload.Result{Category: sdkreload.ResultNoop}, SourceUpdate: b, SourceOwnerSlot: candidateSlot}, reloadTerminalMeta{})
+			got := s.Apply(attemptOutcome{Result: sdkreload.Result{Category: sdkreload.ResultNoop, AttemptID: 1}, SourceUpdate: b, SourceOwnerSlot: candidateSlot, proof: verifiedFile(1, b)}, reloadTerminalMeta{})
 			after := s.ActiveInput(sdkreload.Trigger{}, 0, 0)
 			if got.Category != sdkreload.ResultInternalFailed || !sameActiveSource(after.ActiveSource, a) || after.ActiveEffective != before.ActiveEffective || !s.activeSourceOwner.Matches(a) {
 				t.Fatalf("invalid %s pair mutated state: %+v", mode, got)

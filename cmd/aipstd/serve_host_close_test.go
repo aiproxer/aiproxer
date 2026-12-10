@@ -9,9 +9,8 @@ import (
 	"testing"
 )
 
-// TestServe_PostHostFailureUsesHostCloseSeam proves access/auth and management
-// startup failures delegate to closeServeHostAfterBuild / Host.Close and do not
-// reconstruct Manager/Process ownership or call ShutdownTracing directly.
+// TestServe_PostHostFailureUsesHostCloseSeam covers the pre-worker access/auth
+// rollback. Management startup and its rollback now belong to the worker.
 func TestServe_PostHostFailureUsesHostCloseSeam(t *testing.T) {
 	t.Parallel()
 	src, err := os.ReadFile("command.go")
@@ -49,8 +48,8 @@ func TestServe_PostHostFailureUsesHostCloseSeam(t *testing.T) {
 		})
 		return false
 	})
-	if closeCalls < 2 {
-		t.Fatalf("runServeCommand closeServeHostAfterBuild calls=%d want >=2 (access/auth + management)", closeCalls)
+	if closeCalls != 1 {
+		t.Fatalf("runServeCommand closeServeHostAfterBuild calls=%d want 1 (access/auth)", closeCalls)
 	}
 	if rollbackCalls != 0 {
 		t.Fatalf("runServeCommand must not use legacy rollback reconstruction; calls=%d", rollbackCalls)
@@ -95,7 +94,7 @@ func TestServe_PassesCompleteHostToGenerationServeAdapter(t *testing.T) {
 			return true
 		}
 		found = true
-		hostField := false
+		hostField, managementOptIn := false, false
 		for _, elt := range lit.Elts {
 			kv, ok := elt.(*ast.KeyValueExpr)
 			if !ok {
@@ -106,8 +105,12 @@ func TestServe_PassesCompleteHostToGenerationServeAdapter(t *testing.T) {
 				continue
 			}
 			switch key.Name {
-			case "Manager", "Process", "Coordinator", "ShutdownTracing":
-				t.Fatalf("serve input must not carry host internal %s", key.Name)
+			case "Manager", "Process", "Coordinator", "ShutdownTracing", "Management":
+				t.Fatalf("serve input must not carry %s", key.Name)
+			case "ManagementFromEnvironment":
+				if id, ok := kv.Value.(*ast.Ident); ok && id.Name == "true" {
+					managementOptIn = true
+				}
 			case "Host":
 				hostField = true
 				if id, ok := kv.Value.(*ast.Ident); !ok || id.Name != "host" {
@@ -115,8 +118,8 @@ func TestServe_PassesCompleteHostToGenerationServeAdapter(t *testing.T) {
 				}
 			}
 		}
-		if !hostField {
-			t.Fatal("serve input must pass the complete Host")
+		if !hostField || !managementOptIn {
+			t.Fatal("serve input must pass the complete Host and opt into worker-owned management")
 		}
 		return false
 	})

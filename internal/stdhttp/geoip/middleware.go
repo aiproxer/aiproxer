@@ -3,6 +3,7 @@ package geoip
 import (
 	"net/http"
 
+	"github.com/aiproxer/aiproxer/internal/core/execctx"
 	coregeoip "github.com/aiproxer/aiproxer/internal/core/geoip"
 )
 
@@ -26,17 +27,37 @@ func Middleware(in Input, next http.Handler) http.Handler {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		addr, err := ResolveClientIP(r, in.Resolver)
-		if err != nil {
-			record(in.Observer, coregeoip.ReasonClientIPError, false)
-			forbidden(w)
-			return
+		addr, snapshotted := execctx.SourceAddr(r.Context())
+		if !snapshotted {
+			var err error
+			addr, err = ResolveClientIP(r, in.Resolver)
+			if err != nil {
+				record(in.Observer, coregeoip.ReasonClientIPError, false)
+				forbidden(w)
+				return
+			}
 		}
 		decision := in.Policy.Evaluate(addr, in.Lookup)
 		record(in.Observer, decision.Reason, decision.Allow)
 		if !decision.Allow {
 			forbidden(w)
 			return
+		}
+		if !snapshotted {
+			r = r.WithContext(execctx.WithSourceAddr(r.Context(), addr))
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// SnapshotSource supplies attribution when neither early policy gate resolves it.
+// Failed attribution alone does not reject requests.
+func SnapshotSource(cfg ResolverConfig, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := execctx.SourceAddr(r.Context()); !ok {
+			if addr, err := ResolveClientIP(r, cfg); err == nil {
+				r = r.WithContext(execctx.WithSourceAddr(r.Context(), addr))
+			}
 		}
 		next.ServeHTTP(w, r)
 	})

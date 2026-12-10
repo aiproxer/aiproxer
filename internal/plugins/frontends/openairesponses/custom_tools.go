@@ -2,11 +2,12 @@ package openairesponses
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 var errCustomToolRequiresCanonicalDecode = errors.New("openairesponses: custom tool requires canonical decode")
@@ -22,14 +23,14 @@ func isCustomToolHistory(kind string) bool {
 	return kind == "custom_tool_call" || kind == "custom_tool_call_output"
 }
 
-func parseCustomToolDeclaration(raw json.RawMessage) (aipapi.ToolDef, error) {
+func parseCustomToolDeclaration(raw jsoncodec.RawMessage) (aipapi.ToolDef, error) {
 	var wire struct {
 		Type        string                  `json:"type"`
 		Name        string                  `json:"name"`
 		Description string                  `json:"description"`
 		Format      aipapi.CustomToolFormat `json:"format"`
 	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder := jsoncodec.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&wire); err != nil {
 		return aipapi.ToolDef{}, errors.New("invalid custom tool declaration")
@@ -40,17 +41,17 @@ func parseCustomToolDeclaration(raw json.RawMessage) (aipapi.ToolDef, error) {
 	return aipapi.ToolDef{Name: wire.Name, Description: wire.Description, Custom: &wire.Format}, nil
 }
 
-func parseCustomToolInputItem(raw json.RawMessage, kind string) (aipapi.Message, error) {
+func parseCustomToolInputItem(raw jsoncodec.RawMessage, kind string) (aipapi.Message, error) {
 	var wire struct {
-		Type   string          `json:"type"`
-		ID     string          `json:"id"`
-		CallID string          `json:"call_id"`
-		Name   string          `json:"name"`
-		Input  json.RawMessage `json:"input"`
-		Output json.RawMessage `json:"output"`
-		Status string          `json:"status"`
+		Type   string               `json:"type"`
+		ID     string               `json:"id"`
+		CallID string               `json:"call_id"`
+		Name   string               `json:"name"`
+		Input  jsoncodec.RawMessage `json:"input"`
+		Output jsoncodec.RawMessage `json:"output"`
+		Status string               `json:"status"`
 	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder := jsoncodec.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&wire); err != nil {
 		return aipapi.Message{}, errors.New("openairesponses: invalid custom tool history item")
@@ -64,6 +65,9 @@ func parseCustomToolInputItem(raw json.RawMessage, kind string) (aipapi.Message,
 	if kind == "custom_tool_call" {
 		if len(wire.Output) != 0 {
 			return aipapi.Message{}, errors.New("openairesponses: custom tool call cannot include output")
+		}
+		if !utf8.Valid(wire.Input) {
+			return aipapi.Message{}, errors.New("openairesponses: custom tool input contains invalid UTF-8")
 		}
 		part.Kind = aipapi.PartJSON
 		part.Content = wire.Input

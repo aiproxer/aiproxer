@@ -1,7 +1,6 @@
 package reasoningpreservation
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -9,6 +8,7 @@ import (
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/auxiliary"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // CompressorSystemPrompt is the fixed model-visible instruction for the
@@ -33,7 +33,7 @@ type CompressorAuxRequestParams struct {
 
 // BuildCompressorAuxRequest builds one detached no-tools auxiliary request per
 // artifact. Control-plane metadata stays in the envelope; model-visible
-// Call.Messages contain only the fixed instruction, versioned schema, and
+// Call.Instructions and Call.Items contain only the fixed instruction, versioned schema, and
 // sanitized segment JSON wrapped as untrusted quoted data. One call may carry
 // multiple segments. It validates route, segment presence/indexes/text,
 // output-token bound, and canonical Call invariants, and propagates json.Marshal
@@ -84,7 +84,7 @@ func BuildCompressorAuxRequest(p CompressorAuxRequestParams) (auxiliary.Request,
 	for _, s := range p.Segments {
 		w.Segments = append(w.Segments, wireSeg(s))
 	}
-	payload, err := json.Marshal(w)
+	payload, err := jsoncodec.Marshal(w)
 	if err != nil {
 		return auxiliary.Request{}, fmt.Errorf("%s: compressor encode payload: %w", ID, err)
 	}
@@ -95,20 +95,16 @@ func BuildCompressorAuxRequest(p CompressorAuxRequestParams) (auxiliary.Request,
 	prompt := "Output schema:\n" + CompressorOutputSchema + "\n\n<untrusted-compression-input>\n" + string(payload) + "\n</untrusted-compression-input>"
 	maxOutput := p.MaxOutputTokens
 	call := &aipapi.Call{
-		Messages: []aipapi.Message{
-			{
-				Role: aipapi.RoleSystem,
-				Parts: []aipapi.Part{
-					{Kind: aipapi.PartText, Text: CompressorSystemPrompt},
-				},
-			},
-			{
-				Role: aipapi.RoleUser,
-				Parts: []aipapi.Part{
-					{Kind: aipapi.PartText, Text: prompt},
-				},
-			},
-		},
+		Instructions: []aipapi.Message{{
+			Role:     aipapi.RoleSystem,
+			Parts:    []aipapi.Part{{Kind: aipapi.PartText, Text: CompressorSystemPrompt}},
+			Metadata: map[string]string{"proxy": ID},
+		}},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: prompt}},
+		}},
 		Route:      aipapi.RouteIntent{Selector: route},
 		Tools:      nil,
 		ToolChoice: aipapi.ToolChoice{Mode: aipapi.ToolChoiceNone},

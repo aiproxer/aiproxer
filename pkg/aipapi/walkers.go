@@ -3,8 +3,12 @@ package aipapi
 import "fmt"
 
 // NormalizedItems returns the item trajectory for c.
-// If c has item authority (len(c.Items) > 0), it returns c.Items.
-// Otherwise, it projects legacy c.Instructions and c.Messages into a normalized slice of Item.
+// It projects c.Instructions first, followed by c.Items for item authority
+// or c.Messages for legacy authority.
+// This text view shares string blob handles without opening them. Call
+// MaterializeBlobs first at a fallible boundary before using an inline-only
+// projection of blob fields. This text view does not convert raw tool-result
+// content; use ProjectLegacyToOrderedItems for that conversion.
 func NormalizedItems(c Call) []Item {
 	return normalizedItems(c, 0)
 }
@@ -12,18 +16,18 @@ func NormalizedItems(c Call) []Item {
 // NormalizedItemsCapped returns the first max entries of the normalized item
 // trajectory for c, without materializing unselected legacy items. A
 // non-positive max returns the full trajectory, like NormalizedItems. For
-// item-authoritative calls it slices the existing items without copying;
-// for legacy calls it projects instructions first, then messages, stopping
+// item-authoritative calls without instructions it slices the existing items
+// without copying; otherwise it projects instructions first, then history, stopping
 // once max entries are produced. Callers that hash or compare a bounded
 // prefix (for example content-free digest feeds) must use this instead of
 // slicing NormalizedItems, so huge trajectories pay only for the retained
-// prefix.
+// prefix. The same payload restrictions as NormalizedItems apply.
 func NormalizedItemsCapped(c Call, max int) []Item {
 	return normalizedItems(c, max)
 }
 
 func normalizedItems(c Call, max int) []Item {
-	if c.HasItemAuthority() {
+	if c.HasItemAuthority() && len(c.Instructions) == 0 {
 		if max > 0 && len(c.Items) > max {
 			return c.Items[:max]
 		}
@@ -49,6 +53,13 @@ func normalizedItems(c Call, max int) []Item {
 		items = append(items, item)
 	}
 
+	if c.HasItemAuthority() {
+		remaining := c.Items
+		if capped && len(remaining) > max-len(items) {
+			remaining = remaining[:max-len(items)]
+		}
+		return append(items, remaining...)
+	}
 	for i, msg := range c.Messages {
 		if capped && len(items) == max {
 			return items
@@ -71,9 +82,9 @@ func partsToContentParts(parts []Part) []ContentPart {
 	for _, p := range parts {
 		switch p.Kind {
 		case PartText:
-			out = append(out, ContentPart{Kind: ContentPartText, Text: p.Text})
+			out = append(out, ContentPart{Kind: ContentPartText, Text: p.Text, TextBlob: p.TextBlob})
 		case PartRefusal:
-			out = append(out, ContentPart{Kind: ContentPartRefusal, Refusal: p.Text})
+			out = append(out, ContentPart{Kind: ContentPartRefusal, Refusal: p.Text, RefusalBlob: p.TextBlob, ChatRefusalContent: p.ChatRefusalContent})
 		case PartImageRef:
 			var ann *AnnotationPart
 			if len(p.Content) > 0 {
@@ -86,8 +97,9 @@ func partsToContentParts(parts []Part) []ContentPart {
 			out = append(out, ContentPart{Kind: ContentPartReasoning, Reasoning: p.Reasoning})
 		case PartToolResult:
 			out = append(out, ContentPart{
-				Kind: ContentPartToolResult,
-				Text: p.Text,
+				Kind:     ContentPartToolResult,
+				Text:     p.Text,
+				TextBlob: p.TextBlob,
 			})
 		case PartJSON:
 			var ann *AnnotationPart
@@ -139,7 +151,8 @@ func WalkCallContentParts(c Call, fn func(item Item, part ContentPart) error) er
 }
 
 // WalkCallTexts visits every text payload in c's trajectory (legacy or item authority).
-// Uses NormalizedItems as the single unified traversal path for audit, redaction, and secrets scanning.
+// MaterializeBlobs first for spill-backed calls. The restrictions of
+// NormalizedItems on legacy raw tool results also apply.
 func WalkCallTexts(c Call, fn func(field string, text string) error) error {
 	items := NormalizedItems(c)
 	for i, item := range items {
@@ -220,7 +233,7 @@ func WalkCallOpaqueData(c Call, fn func(field string, data []byte) error) error 
 			}
 		}
 		if item.ToolCall != nil && len(item.ToolCall.Arguments) > 0 {
-			if err := fn("ToolCall.Arguments", item.ToolCall.Arguments); err != nil {
+			if err := fn("ToolCall.Arguments", []byte(item.ToolCall.Arguments)); err != nil {
 				return err
 			}
 		}

@@ -38,6 +38,7 @@ package runtime
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 
@@ -71,7 +72,8 @@ type pendingCompletion struct {
 	text pendingCompletionText
 	// events is the whole evaluated canonical sequence: any synthesized
 	// lifecycle plus the assistant text, in order, and never the finish.
-	events []aipapi.Event
+	events   []aipapi.Event
+	receipts []*toolReleaseFragment
 	// finish is the accepted finish that must follow the sequence.
 	finish aipapi.Event
 	// supplemental is the bounded current ordinary action supplement the first
@@ -192,7 +194,7 @@ func (p *responsePipeline) preparePendingCompletion(
 	if !ok {
 		return pendingPreparation{}, nil
 	}
-	base, live := p.gateBufferSnapshot()
+	base, receipts, live := p.gateBufferSnapshot()
 	buffering := len(gates) > 0 && !live
 	// Eligibility is decided before augmentation, from released assistant text and
 	// the post-hook assistant text already inside the gate buffer, so a duplicate
@@ -227,8 +229,20 @@ func (p *responsePipeline) preparePendingCompletion(
 		// finish and becomes the private candidate, or it does not and is released
 		// through the existing authoritative gate-drain path.
 		p.releaseCompletionGateBuffers(true)
+		if res.EffectiveReplacement {
+			receipts = nil
+		}
+		for i, event := range res.Events {
+			if err := p.checkToolRelease(ctx, facts.responseEvidence(), attempt, event, receiptAt(receipts, i), true, committed); err != nil {
+				return pendingPreparation{}, err
+			}
+		}
 		if res.Events[len(res.Events)-1].Kind != aipapi.EventResponseFinished {
-			p.setGateDrain(res.Events[1:])
+			p.toolRelease.current = receiptAt(receipts, 0)
+			if len(receipts) > 0 {
+				receipts = receipts[1:]
+			}
+			p.setGateDrainWithReceipts(res.Events[1:], receipts)
 			return pendingPreparation{ordinary: res.Events[0], replaced: res.Replaced, gateOutput: true}, nil
 		}
 		evaluated = res.Events
@@ -245,6 +259,7 @@ func (p *responsePipeline) preparePendingCompletion(
 		text:          text,
 		finish:        evaluated[len(evaluated)-1],
 		events:        held,
+		receipts:      receipts[:min(len(receipts), len(held))],
 		syntheticFrom: len(base),
 		boundarySafe:  true,
 	}
@@ -454,26 +469,11 @@ func (p *responsePipeline) pendingOrdinaryActions(
 // candidate inherits the name of a start that crossed the gate-buffer boundary.
 // A conflicting identity is recorded as ambiguous and resolves to no name.
 func (p *responsePipeline) pendingActionNameIndex(facts recvTurnFacts, held []aipapi.Event) map[string]string {
-	names := make(map[string]string)
-	note := func(callID, name string) {
-		callID, name = strings.TrimSpace(callID), strings.TrimSpace(name)
-		if callID == "" || name == "" {
-			return
-		}
-		if prior, ok := names[callID]; ok && prior != name {
-			names[callID] = ""
-			return
-		}
-		names[callID] = name
+	names := maps.Clone(facts.baselineToolNames)
+	if names == nil {
+		names = collectRequestActionNames(facts.baseline)
 	}
-	for _, item := range evidenceItems(facts.terminalFacts().call) {
-		if item.Kind == aipapi.ItemKindToolCall && item.ToolCall != nil {
-			note(item.ToolCall.CallID, item.ToolCall.Name)
-		}
-		if item.Kind == aipapi.ItemKindToolResult && item.ToolResult != nil {
-			note(item.ToolResult.CallID, item.ToolResult.Name)
-		}
-	}
+	note := func(callID, name string) { noteActionName(names, callID, name) }
 	if p != nil {
 		for _, ev := range p.seenEventsCopy() {
 			if ev.Kind == aipapi.EventToolCallStarted {
@@ -493,6 +493,29 @@ func (p *responsePipeline) pendingActionNameIndex(facts recvTurnFacts, held []ai
 		}
 	}
 	return names
+}
+
+func collectRequestActionNames(call aipapi.Call) map[string]string {
+	names := make(map[string]string)
+	note := func(id, name string) { noteActionName(names, id, name) }
+	if call.HasItemAuthority() {
+		for i := range call.Items {
+			pendingNoteItemToolName(note, &call.Items[i])
+		}
+	}
+	return names
+}
+
+func noteActionName(names map[string]string, callID, name string) {
+	callID, name = strings.TrimSpace(callID), strings.TrimSpace(name)
+	if callID == "" || name == "" {
+		return
+	}
+	if prior, ok := names[callID]; ok && prior != name {
+		names[callID] = ""
+		return
+	}
+	names[callID] = name
 }
 
 func pendingNoteItemToolName(note func(string, string), item *aipapi.Item) {
@@ -790,7 +813,7 @@ type pendingPublicationState struct {
 	reserved bool
 	// staged is the preflighted canonical batch awaiting activation. Nothing has
 	// been released, remembered, observed, or queued for it yet.
-	staged []aipapi.Event
+	staged []queuedReleaseEvent
 	// stagedCustomer is the privately previewed customer usage event for the
 	// staged batch, or the zero event when the real preparation produced none. The
 	// winning request owner settles from this exact quantity, before the batch is
@@ -815,7 +838,7 @@ type pendingPublicationState struct {
 	// exactly once, and a full delivery must close it successfully, exactly once.
 	deferredObs bool
 	// active is the activated drain queue.
-	active []aipapi.Event
+	active []queuedReleaseEvent
 }
 
 // pendingCustomerPosition is the EXPLICIT position of the privately previewed
@@ -1105,7 +1128,7 @@ func (p *responsePipeline) pendingPublicationHead() (aipapi.Event, bool) {
 	if !p.pending.activated || len(p.pending.active) == 0 {
 		return aipapi.Event{}, false
 	}
-	return p.pending.active[0], true
+	return p.pending.active[0].event, true
 }
 
 // pendingPublicationNextUsage reports whether the head of the active drain IS the
@@ -1149,12 +1172,8 @@ func (p *responsePipeline) popPendingCompletionRelease() (aipapi.Event, bool) {
 	if state == nil || !state.activated || len(state.active) == 0 {
 		return aipapi.Event{}, false
 	}
-	ev := state.active[0]
-	state.active[0] = aipapi.Event{}
-	state.active = state.active[1:]
-	if len(state.active) == 0 {
-		state.active = nil
-	}
+	head := popReleaseEvent(&state.active)
+	p.toolRelease.current = head.receipt
 	if state.customerAt.valid {
 		if state.customerAt.index == 0 {
 			// The customer entry is delivered here, so recognition ends with it.
@@ -1163,7 +1182,7 @@ func (p *responsePipeline) popPendingCompletionRelease() (aipapi.Event, bool) {
 			state.customerAt.index--
 		}
 	}
-	return ev, true
+	return head.event, true
 }
 
 // completePendingPublication disposes the whole retained private publication once
@@ -1279,7 +1298,7 @@ func (p *responsePipeline) stageReservedPublication(
 	if !customerAt.valid || customerAt.index < 0 || customerAt.index >= len(batch) {
 		customerAt = pendingCustomerAbsent
 	}
-	p.pending.staged = slices.Clone(batch)
+	p.pending.staged = queueReleaseEvents(batch, reservation.prepared.receipts)
 	p.pending.stagedCustomer = customer
 	p.pending.customerAt = customerAt
 	p.pending.endALeg = reservation.endALeg
@@ -1460,6 +1479,19 @@ func (t *turnTerminal) stagePendingCompletion(
 	}
 	batch = append(batch, pub.prepared.finish)
 
+	// Binding preflight is read-only. This terminating owner publishes a denial;
+	// an accepted release and its state effects belong only to the actual drain.
+	for i, ev := range batch {
+		var receipt *toolReleaseFragment
+		if i < len(pub.prepared.receipts) {
+			receipt = pub.prepared.receipts[i]
+		}
+		if err := p.checkToolRelease(ctx, request.responseEvidence(), attempt, ev, receipt, true, t.committed()); err != nil {
+			p.abandonOwnedPendingPublication(ctx, attempt)
+			return err
+		}
+	}
+
 	// Mandatory recorder preflight runs for the ENTIRE batch, in canonical order,
 	// before any PTC, remember, accumulator, usage emission, or queue activation.
 	// A mandatory failure on any event, including the finish, leaves no client
@@ -1541,7 +1573,7 @@ func (p *responsePipeline) previewCustomerUsage(
 	}
 	if p.streamUsage != nil {
 		result, err := p.streamUsage.Reconstruct(ctx, accountingstream.Input{
-			Call: request.call, OutputText: text, Events: events,
+			Call: aipapi.CloneCall(request.call), OutputText: text, Events: events,
 		})
 		if err != nil && p.log != nil {
 			p.log.DebugContext(ctx, "pending customer stream usage reconstruction", "error", err)

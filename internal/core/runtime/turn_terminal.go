@@ -58,9 +58,13 @@ type aLegEndAuthority struct {
 type turnTerminal struct {
 	request                  *streamTerminal
 	aLegEndAuthority         *aLegEndAuthority
+	operatorRecv             operatorRecvContext
 	commitment               atomic.Bool
 	completion               atomic.Bool
 	accountingFinalizedState atomic.Bool
+	// Serializes stream fact snapshots with continuation publication and payload release; never held for terminal effects.
+	requestFactsMu         sync.Mutex
+	requestPayloadReleased bool
 	// acceptedCompletion latches the accepted receive-release completion of
 	// the logical turn: it is set exactly once when the accepted finish is
 	// released to the client at the receive-phase ownership boundary, and
@@ -110,7 +114,7 @@ type turnTerminal struct {
 	now                     func() time.Time
 	billingEnabled          func() bool
 	operatorRateRef         func(context.Context, routing.Primary) usageevidence.VersionRef
-	billingWorkload         func(context.Context, string) usageevidence.WorkloadIdentity
+	billingWorkload         func(context.Context) usageevidence.WorkloadIdentity
 	observeBillingLeg       func(context.Context, usageevidence.CallLegUsageRecord)
 	appendBillingLeg        func(context.Context, usageevidence.BillingCallID, usageevidence.CallLegUsageRecord)
 	appendBillingLegStrict  func(context.Context, usageevidence.BillingCallID, usageevidence.CallLegUsageRecord) error
@@ -120,6 +124,7 @@ type turnTerminal struct {
 	finalizeBillingV2       func(context.Context, execbackend.BillingFinalizationInput) (execbackend.BillingFinalizationResult, error)
 	releaseRequestAuthority func(context.Context) error
 	settleRequestAuthority  func(context.Context, []metering.Fact) error
+	settleLocalAuthority    func(context.Context, []metering.Fact) error
 	emitFrontendEgress      func(context.Context, string, aipapi.Event) (metering.Fact, bool)
 	meteringRecorderPresent bool
 	emitBackendEgress       func(context.Context, string, metering.AttemptOutcome, metering.SurfacedState, aipapi.Event)
@@ -174,6 +179,12 @@ type turnTerminal struct {
 	// assembled; the terminal owner only invokes it after a provisional
 	// decision has returned Continue.
 	continuationTransaction func(context.Context, terminaldecision.ContinuationIntent) (bool, error)
+
+	// spillRelease optionally releases the ingress-owned spill session.
+	// Installed at stream assembly from the request context; invoked when
+	// the committed/closed baseline release proves nothing retains the
+	// request payload. Nil when the request registered none.
+	spillRelease func()
 }
 
 func bindTurnTerminalRuntime(t *turnTerminal, e *Executor) {
@@ -184,7 +195,7 @@ func bindTurnTerminalRuntime(t *turnTerminal, e *Executor) {
 	t.now = e.now
 	t.billingEnabled = e.billingEnabled
 	t.operatorRateRef = e.operatorRateRef
-	t.billingWorkload = e.billingWorkloadIdentityForALeg
+	t.billingWorkload = e.billingWorkloadIdentity
 	t.observeBillingLeg = e.observeBillingLeg
 	t.appendBillingLeg = e.appendIndependentCallLeg
 	t.appendBillingLegStrict = e.appendIndependentCallLegStrict
@@ -196,6 +207,7 @@ func bindTurnTerminalRuntime(t *turnTerminal, e *Executor) {
 	t.finalizeBillingV2 = e.callFinalizeBillingResult
 	t.releaseRequestAuthority = e.releaseRequestAuthority
 	t.settleRequestAuthority = e.settleRequestAuthority
+	t.settleLocalAuthority = e.settleLocalRequestAuthority
 	t.emitFrontendEgress = e.emitFrontendEgressMeteringFact
 	t.meteringRecorderPresent = e.MeteringRecorder != nil
 	t.emitBackendEgress = e.emitBackendEgressMeteringFact
@@ -380,11 +392,11 @@ func (t *turnTerminal) aLegErr() error {
 	return t.aLegEndAuthority.scope.Err()
 }
 
-func (t *turnTerminal) registerBLeg(ctx context.Context, h leglifecycle.BLegHandle) error {
-	if t == nil || t.aLegEndAuthority == nil || t.aLegEndAuthority.scope == nil {
-		return nil
+func (t *turnTerminal) executionErr(attempt *attemptSession) error {
+	if attempt != nil && errors.Is(attempt.launchPermit.Load().Err(), leglifecycle.ErrOperatorTerminated) {
+		return leglifecycle.ErrOperatorTerminated
 	}
-	return t.aLegEndAuthority.scope.RegisterBLeg(ctx, h)
+	return t.aLegErr()
 }
 
 func (t *turnTerminal) cancelALeg(ctx context.Context, cause aipapi.CancelCause) error {
@@ -554,59 +566,6 @@ func (t *turnTerminal) acceptedLogicalCompletionObserved() bool {
 	return t != nil && t.acceptedCompletion.Load()
 }
 
-// wireLogicalOutcome is the scalar read-only outcome evidence the wire audit
-// consumes. It carries the request terminal's claimed outcome code and state
-// plus the latched accepted receive-release completion. It inspects no raw
-// event kinds and retains no attempt: every field is a value copied under the
-// existing terminal lock at observation time.
-type wireLogicalOutcome struct {
-	claimed  bool
-	code     sdkterminal.OutcomeCode
-	state    sdkterminal.State
-	accepted bool
-}
-
-// wireLogicalOutcome snapshots this terminal's logical outcome evidence. The
-// snapshot is read-only and scalar; a later Close, Cancel, withdrawal, or
-// replacement cannot mutate it, and observing it pins no attempt. It lives on
-// the terminal owner rather than the EventStream facade, which the Task 5.2
-// facade gate keeps limited to Recv and Close receivers.
-func (t *turnTerminal) wireLogicalOutcome() wireLogicalOutcome {
-	var evidence wireLogicalOutcome
-	if t == nil {
-		return evidence
-	}
-	req := t.requestTerminal()
-	if req == nil {
-		return evidence
-	}
-	owner := req.Owner()
-	if owner == nil {
-		return evidence
-	}
-	evidence.state = owner.State()
-	if outcome, ok := owner.Outcome(); ok {
-		evidence.claimed = true
-		evidence.code = outcome.Code
-	}
-	evidence.accepted = t.acceptedLogicalCompletionObserved()
-	return evidence
-}
-
-// logicallySuccessful reports whether the snapshot proves an accepted logical
-// success. Success requires all of: the request terminal claimed the success
-// code, its effects ran to release, the accepted receive-release completion
-// was latched at the delivery boundary, and (checked by the caller, which
-// owns the receive-return evidence) no receive-return failure. A merely
-// finished terminal, a claimed-but-unreleased command, EOF alone, an attempt
-// winner, or a withdrawn publication is insufficient.
-func (o wireLogicalOutcome) logicallySuccessful() bool {
-	return o.claimed &&
-		o.code == sdkterminal.OutcomeCodeSuccess &&
-		o.state == sdkterminal.StateReleased &&
-		o.accepted
-}
-
 // finishResponseAtBoundary completes a response event at the receive-phase
 // ownership boundary. An interleaved thinker has only completed its B-leg;
 // the outer stream still owns the shared request terminal until the executor
@@ -641,8 +600,13 @@ func (t *turnTerminal) settleOrReleaseRequestAuthority(ctx context.Context, p *r
 }
 
 func (t *turnTerminal) terminalizeTurn(ctx context.Context, cmd sdkterminal.Command, intent attemptTerminalIntent, request requestTerminalFacts, attempt *attemptSession, p *responsePipeline, evidence attemptEvidence, snapshot coreterm.AccumulatorSnapshot) bool {
-	input := t.terminalDecisionEvalInput(cmd, request, attempt, p, snapshot)
-	_, published := t.terminalizeTurnDecisionWithPublication(ctx, t.terminalDecisionProvider, input, cmd, intent, request, attempt, p, evidence, snapshot)
+	if aipapi.IsPolicyDenied(evidence.Err) {
+		decision := terminalDecisionOutcome{Decision: allowStopDecision("policy_denied")}
+		_, published := t.terminalizeTurnAfterDecision(ctx, decision, cmd, intent, request, attempt, p, evidence, snapshot)
+		return published
+	}
+	decision := t.evaluateTerminalCandidate(ctx, cmd, request, attempt, p, snapshot)
+	_, published := t.terminalizeTurnAfterDecision(ctx, decision, cmd, intent, request, attempt, p, evidence, snapshot)
 	return published
 }
 
@@ -685,11 +649,22 @@ func (t *turnTerminal) terminalizeTurnDecision(ctx context.Context, provider ter
 }
 
 func (t *turnTerminal) terminalizeTurnDecisionWithPublication(ctx context.Context, provider terminaldecision.Provider, input terminaldecision.Input, cmd sdkterminal.Command, intent attemptTerminalIntent, request requestTerminalFacts, attempt *attemptSession, p *responsePipeline, evidence attemptEvidence, snapshot coreterm.AccumulatorSnapshot) (coreterm.Result, bool) {
+	if cmd == sdkterminal.CommandCancel && errors.Is(t.executionErr(attempt), leglifecycle.ErrOperatorTerminated) {
+		decision := terminalDecisionOutcome{Decision: allowStopDecision("operator_terminate")}
+		return t.terminalizeTurnAfterDecision(ctx, decision, cmd, intent, request, attempt, p, evidence, snapshot)
+	}
 	decision := t.sharedTerminalDecision(ctx, provider, input)
 	return t.terminalizeTurnAfterDecision(ctx, decision, cmd, intent, request, attempt, p, evidence, snapshot)
 }
 
 func (t *turnTerminal) terminalizeTurnAfterDecision(ctx context.Context, decision terminalDecisionOutcome, cmd sdkterminal.Command, intent attemptTerminalIntent, request requestTerminalFacts, attempt *attemptSession, p *responsePipeline, evidence attemptEvidence, snapshot coreterm.AccumulatorSnapshot) (coreterm.Result, bool) {
+	if errors.Is(t.executionErr(attempt), leglifecycle.ErrOperatorTerminated) {
+		if cmd != sdkterminal.CommandCancel {
+			t.terminalizeCancellation(ctx, request, attempt, p, "operator_terminate", false)
+			return coreterm.Result{State: t.requestTerminal().Owner().State(), Err: leglifecycle.ErrOperatorTerminated}, false
+		}
+		decision = terminalDecisionOutcome{Decision: allowStopDecision("operator_terminate")}
+	}
 	if decision.Decision.Kind == terminaldecision.DecisionContinue {
 		if decision.Decision.Continue == nil || t.continuationTransaction == nil {
 			return coreterm.Result{State: t.requestTerminal().Owner().State()}, false
@@ -734,6 +709,10 @@ func (t *turnTerminal) terminalizeTurnAfterDecision(ctx context.Context, decisio
 	}
 	var attemptErr error
 	if attempt != nil {
+		if cmd != sdkterminal.CommandCancel && !attempt.launchPermit.Load().TryFinish() {
+			t.terminalizeCancellation(ctx, request, attempt, p, "operator_terminate", false)
+			return coreterm.Result{State: t.requestTerminal().Owner().State(), Err: leglifecycle.ErrOperatorTerminated}, false
+		}
 		attemptResult := attempt.TerminalizeAttempt(ctx, intent, evidence)
 		attemptErr = attemptResult.Result.Err
 	}
@@ -749,9 +728,20 @@ func (t *turnTerminal) terminalizeTurnAfterDecision(ctx context.Context, decisio
 	return result, false
 }
 
-func (t *turnTerminal) terminalDecisionInput(cmd sdkterminal.Command, request requestTerminalFacts, attempt *attemptSession, p *responsePipeline, snapshot coreterm.AccumulatorSnapshot) terminaldecision.Input {
-	evidence := projectTerminalDecisionEvidence(request, attempt, p)
-	return terminalDecisionAssembledInput(t, cmd, request, attempt, snapshot, evidence)
+func (t *turnTerminal) terminalDecisionInput(cmd sdkterminal.Command, request requestTerminalFacts, attempt *attemptSession, p *responsePipeline, snapshot coreterm.AccumulatorSnapshot) (terminaldecision.Input, error) {
+	evidence, err := projectTerminalDecisionEvidence(request, attempt, p)
+	if err != nil {
+		evidence.Lineage = terminalDecisionLineage(request, attempt)
+	}
+	return terminalDecisionAssembledInput(t, cmd, request, attempt, snapshot, evidence), err
+}
+
+func (t *turnTerminal) evaluateTerminalCandidate(ctx context.Context, cmd sdkterminal.Command, request requestTerminalFacts, attempt *attemptSession, p *responsePipeline, snapshot coreterm.AccumulatorSnapshot) terminalDecisionOutcome {
+	if errors.Is(t.executionErr(attempt), leglifecycle.ErrOperatorTerminated) {
+		return terminalDecisionOutcome{Decision: allowStopDecision("operator_terminate")}
+	}
+	input, err := t.terminalDecisionEvalInput(cmd, request, attempt, p, snapshot)
+	return t.sharedTerminalDecisionWithProjection(ctx, t.terminalDecisionProvider, input, err)
 }
 
 // terminalDecisionEvalInput builds the evaluator input for the production
@@ -764,12 +754,12 @@ func (t *turnTerminal) terminalDecisionInput(cmd sdkterminal.Command, request re
 // identity, observation, and flight key - identical to the projected input;
 // only evidence no consumer reads stays empty. The provider slot is fixed at
 // stream assembly, so the gate cannot diverge mid-turn.
-func (t *turnTerminal) terminalDecisionEvalInput(cmd sdkterminal.Command, request requestTerminalFacts, attempt *attemptSession, p *responsePipeline, snapshot coreterm.AccumulatorSnapshot) terminaldecision.Input {
-	if t != nil && t.terminalDecisionProvider != nil {
+func (t *turnTerminal) terminalDecisionEvalInput(cmd sdkterminal.Command, request requestTerminalFacts, attempt *attemptSession, p *responsePipeline, snapshot coreterm.AccumulatorSnapshot) (terminaldecision.Input, error) {
+	if t != nil && t.terminalDecisionProvider != nil && !decisionCandidateCause(cmd).Authoritative() {
 		return t.terminalDecisionInput(cmd, request, attempt, p, snapshot)
 	}
 	return terminalDecisionAssembledInput(t, cmd, request, attempt, snapshot,
-		terminaldecision.Evidence{Lineage: terminalDecisionLineage(request, attempt)})
+		terminaldecision.Evidence{Lineage: terminalDecisionLineage(request, attempt)}), nil
 }
 
 // terminalDecisionAssembledInput assembles the evaluator input from already
@@ -905,6 +895,11 @@ func (t *turnTerminal) terminalizeWithEvidence(
 	case sdkterminal.CommandCancel:
 		ev.BillingReason = reason
 		ev.CancelCause = &aipapi.CancelCause{Kind: aipapi.CancelContextDone, Detail: reason}
+		if errors.Is(t.executionErr(attempt), leglifecycle.ErrOperatorTerminated) {
+			operatorCause := leglifecycle.OperatorCancelCause()
+			ev.CancelCause = &operatorCause
+			ev.Err = leglifecycle.ErrOperatorTerminated
+		}
 	case sdkterminal.CommandTimeout:
 		ev.CancelCause = &aipapi.CancelCause{Kind: aipapi.CancelContextDone, Detail: "timeout"}
 	}
@@ -924,7 +919,7 @@ func (t *turnTerminal) closeClose(ctx context.Context, request requestTerminalFa
 	ev.RecordReason = "client closed"
 	ev.BillingReason = "client closed"
 	ev.CancelCause = &aipapi.CancelCause{Kind: aipapi.CancelClientGone, Detail: "client closed"}
-	decision := t.sharedTerminalDecision(ctx, t.terminalDecisionProvider, t.terminalDecisionEvalInput(sdkterminal.CommandClose, request, attempt, p, snapshot))
+	decision := t.evaluateTerminalCandidate(ctx, sdkterminal.CommandClose, request, attempt, p, snapshot)
 	if decision.Decision.Kind == terminaldecision.DecisionContinue {
 		return
 	}
@@ -1041,7 +1036,7 @@ func (t *turnTerminal) terminalizeGateReplacement(ctx context.Context, request r
 	ev.RecordOutcome = aipapi.AttemptSurfacedFailure
 	ev.RecordReason = gateErr.Reason
 	ev.Err = gateErr
-	decision := t.sharedTerminalDecision(ctx, t.terminalDecisionProvider, t.terminalDecisionEvalInput(sdkterminal.CommandGateReplacement, request, attempt, p, snapshot))
+	decision := t.evaluateTerminalCandidate(ctx, sdkterminal.CommandGateReplacement, request, attempt, p, snapshot)
 	if decision.Decision.Kind == terminaldecision.DecisionContinue {
 		return nil
 	}
@@ -1052,12 +1047,43 @@ func (t *turnTerminal) terminalizeGateReplacement(ctx context.Context, request r
 	return errors.Join(gateErr, attemptResult.Result.Err, requestResult.Err)
 }
 
-func (t *turnTerminal) registerReplacement(ctx context.Context, out replacementOpenResult, next *readyAttempt) error {
-	if t == nil || next == nil || out.registered {
+func (t *turnTerminal) registerReplacement(ctx context.Context, out replacementOpenResult, ready *readyAttempt) error {
+	if t == nil || ready == nil || out.registered {
 		return nil
 	}
-	if err := t.registerBLeg(ctx, leglifecycle.BLegHandle{ID: out.bleg.BLegID, Attempt: next.lifecycleHandle()}); err != nil {
-		next.Dispose(ctx, err)
+	sess := ready.boundSess
+	if sess == nil {
+		return errPublicationClosed
+	}
+	if sess.launchPermit.Load() != nil {
+		return ready.launchError()
+	}
+	_, permit, err := t.aLegScope().BeginBLegLaunch(ctx, out.bleg.BLegID)
+	if err != nil {
+		ready.Dispose(ctx, err)
+		return err
+	}
+	sess.bindLaunchPermit(permit)
+	committed, err := permit.Commit(ready.lifecycleHandle())
+	if committed.Canceled {
+		ready.cancelViaLifecycle(ctx, committed.Cause)
+		if err != nil {
+			return err
+		}
+		if err := t.aLegErr(); err != nil {
+			return err
+		}
+		return context.Canceled
+	}
+	if err == nil {
+		err = permit.Err()
+	}
+	if err != nil {
+		ready.Dispose(ctx, err)
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		ready.cancelViaLifecycle(ctx, aipapi.CancelCause{Kind: aipapi.CancelContextDone})
 		return err
 	}
 	return nil
@@ -1077,7 +1103,9 @@ func (t *turnTerminal) emitSynthesizedUsage(ctx context.Context, ev aipapi.Event
 	if t == nil || p == nil || attempt == nil {
 		return aipapi.Event{}, nil
 	}
-	attempt.observeAccountingClientEvent(p.nowTime(), ev)
+	if attempt.toolValidation == nil {
+		attempt.observeAccountingClientEvent(p.nowTime(), ev)
+	}
 	pm := sdk.PartMeta{TraceID: request.traceID, ALegID: request.aLegID, BLegID: attempt.bleg.BLegID, AttemptSeq: attempt.bleg.Seq, BackendID: strings.TrimSpace(attempt.cand.Primary.Backend)}
 	out, recording, err := p.observeSynthesizedUsage(ctx, ev, request, attempt, pm, t.committed())
 	if err != nil {

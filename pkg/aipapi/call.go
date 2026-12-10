@@ -1,10 +1,11 @@
 package aipapi
 
 import (
-	"encoding/json"
 	"fmt"
 	"math"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // Role identifies who produced a message in the canonical turn sequence.
@@ -68,15 +69,20 @@ type Call struct {
 	ID      string
 	Session SessionRef
 	Route   RouteIntent
-	// Instructions carries directives that precede the conversation. In
-	// message-authoritative normal form, this is the ordered prefix of
-	// leading system and developer directives. Later directives stay at
-	// their original positions in Messages. Existing producers may emit
-	// leading directives in Messages. Ordered-item calls carry directives
-	// and conversation together in Items.
+	// Instructions is the top-level request-instruction envelope, independent
+	// of the conversation in Items or legacy Messages. In-input directives
+	// retain their positions in the conversation. Messages and Items are exclusive.
 	Instructions []Message
-	Messages     []Message
-	Items        []Item
+	// Messages is the legacy conversation authority. All built-in
+	// frontends now produce Items; Messages remains supported for
+	// adapted legacy views (candidate projection for legacy backends),
+	// connector/SDK compatibility, and existing public callers. New
+	// callers should construct Items instead (see
+	// ProjectLegacyToOrderedItems for converting legacy-shaped input).
+	// Removal requires a separately approved public-contract version
+	// change; until then both shapes validate and round-trip.
+	Messages []Message
+	Items    []Item
 	// Decision is exclusive request authority for typed evaluations.
 	Decision *DecisionRequest `json:",omitempty"`
 	// PreviousResponseID identifies a proxy-owned continuation parent. It allows
@@ -99,7 +105,7 @@ type Call struct {
 	// "aip." namespace are set only by proxy code and are never populated from
 	// client input; frontends must strip such keys from client-supplied data
 	// and consumers must not treat them as client assertions.
-	Extensions map[string]json.RawMessage
+	Extensions map[string]jsoncodec.RawMessage
 	Invocation Invocation `json:"-"`
 
 	// MaxPendingWireEvents caps backend adapter-internal pending event queues per stream (0 = unlimited).
@@ -135,6 +141,21 @@ func (c Call) HasItemAuthority() bool {
 
 // Validate checks canonical invariants and unsupported combinations for this call.
 func (c Call) Validate() error {
+	return c.validate(false)
+}
+
+// ValidateForAssembly checks a call in the assembly phase. A call that references
+// a continuation parent carries only the resumed suffix, so its tool results have
+// no local call to match yet and only local structure and bounds apply. A call
+// without a parent is a complete trajectory and is validated in full.
+// It grants no continuation authority; callers must authenticate and assemble the
+// parent, then call Validate before use.
+func (c Call) ValidateForAssembly() error {
+	return c.validate(strings.TrimSpace(c.PreviousResponseID) != "")
+}
+
+func (c Call) validate(forAssembly bool) error {
+	var reasoningBytes int64
 	if c.Decision != nil {
 		if len(c.Messages) > 0 || len(c.Instructions) > 0 || c.Items != nil || c.PreviousResponseID != "" ||
 			len(c.Tools) > 0 || c.ToolChoice.Mode != "" || c.ToolChoice.Name != "" || len(c.ToolChoice.AllowedTools) > 0 {
@@ -147,13 +168,16 @@ func (c Call) Validate() error {
 			return err
 		}
 	} else if c.HasItemAuthority() {
-		if len(c.Messages) > 0 || len(c.Instructions) > 0 {
+		if len(c.Messages) > 0 {
 			return &ValidationError{Field: "Items", Message: "conflicting raw item and legacy message authorities"}
 		}
 		if len(c.Items) == 0 && strings.TrimSpace(c.PreviousResponseID) == "" {
 			return &ValidationError{Field: "Items", Message: "at least one item is required unless previous_response_id is set"}
 		}
 		if err := c.validateEnvelopeSizes(); err != nil {
+			return err
+		}
+		if err := validateMessageEnvelopes(c.Items); err != nil {
 			return err
 		}
 		allItemIDs := make(map[string]int, len(c.Items))
@@ -166,8 +190,7 @@ func (c Call) Validate() error {
 			}
 		}
 
-		seenCallIDs := make(map[string]bool, len(c.Items))
-		var reasoningBytes int64
+		seenCallIDs := make(map[string]int, len(c.Items))
 
 		for i, item := range c.Items {
 			path := itemField(i)
@@ -180,13 +203,13 @@ func (c Call) Validate() error {
 				}
 			}
 			if item.Kind == ItemKindToolCall {
-				if seenCallIDs[item.ToolCall.CallID] {
+				if seenCallIDs[item.ToolCall.CallID] != 0 && !unavailableToolCorrelation(item) {
 					return &ValidationError{Field: path.withSuffix(".ToolCall.CallID").String(), Message: fmt.Sprintf("duplicate call ID %q", item.ToolCall.CallID)}
 				}
-				seenCallIDs[item.ToolCall.CallID] = true
+				seenCallIDs[item.ToolCall.CallID]++
 			}
-			if item.Kind == ItemKindToolResult {
-				if !seenCallIDs[item.ToolResult.CallID] {
+			if item.Kind == ItemKindToolResult && !forAssembly && !unavailableToolCorrelation(item) {
+				if seenCallIDs[item.ToolResult.CallID] != 1 {
 					return &ValidationError{Field: path.withSuffix(".ToolResult.CallID").String(), Message: fmt.Sprintf("orphan tool result for call ID %q", item.ToolResult.CallID)}
 				}
 			}
@@ -220,7 +243,6 @@ func (c Call) Validate() error {
 		if err := c.validateEnvelopeSizes(); err != nil {
 			return err
 		}
-		var reasoningBytes int64
 		for i, m := range c.Messages {
 			if m.Role == "" {
 				return &ValidationError{Field: fmt.Sprintf("Messages[%d].Role", i), Message: "role is required"}
@@ -228,7 +250,8 @@ func (c Call) Validate() error {
 			if len(m.Parts) == 0 {
 				return &ValidationError{Field: fmt.Sprintf("Messages[%d].Parts", i), Message: "at least one part is required"}
 			}
-			for j, p := range m.Parts {
+			for j := range m.Parts {
+				p := &m.Parts[j]
 				if err := p.validate(); err != nil {
 					return &ValidationError{Field: fmt.Sprintf("Messages[%d].Parts[%d]", i, j), Message: err.Error()}
 				}
@@ -252,33 +275,34 @@ func (c Call) Validate() error {
 				}
 			}
 		}
-		for i, m := range c.Instructions {
-			if m.Role == "" {
-				return &ValidationError{Field: fmt.Sprintf("Instructions[%d].Role", i), Message: "role is required"}
+	}
+	for i, m := range c.Instructions {
+		if m.Role == "" {
+			return &ValidationError{Field: fmt.Sprintf("Instructions[%d].Role", i), Message: "role is required"}
+		}
+		if len(m.Parts) == 0 {
+			return &ValidationError{Field: fmt.Sprintf("Instructions[%d].Parts", i), Message: "at least one part is required"}
+		}
+		for j := range m.Parts {
+			p := &m.Parts[j]
+			if err := p.validate(); err != nil {
+				return &ValidationError{Field: fmt.Sprintf("Instructions[%d].Parts[%d]", i, j), Message: err.Error()}
 			}
-			if len(m.Parts) == 0 {
-				return &ValidationError{Field: fmt.Sprintf("Instructions[%d].Parts", i), Message: "at least one part is required"}
+			if p.Kind == PartRefusal {
+				return &ValidationError{Field: fmt.Sprintf("Instructions[%d].Parts[%d]", i, j), Message: "refusal requires an assistant message"}
 			}
-			for j, p := range m.Parts {
-				if err := p.validate(); err != nil {
-					return &ValidationError{Field: fmt.Sprintf("Instructions[%d].Parts[%d]", i, j), Message: err.Error()}
-				}
-				if p.Kind == PartRefusal {
-					return &ValidationError{Field: fmt.Sprintf("Instructions[%d].Parts[%d]", i, j), Message: "refusal requires an assistant message"}
-				}
-				if p.Kind == PartReasoning {
-					if m.Role != RoleAssistant {
-						return &ValidationError{
-							Field:   fmt.Sprintf("Instructions[%d].Parts[%d]", i, j),
-							Message: "reasoning parts are only allowed on assistant messages",
-						}
+			if p.Kind == PartReasoning {
+				if m.Role != RoleAssistant {
+					return &ValidationError{
+						Field:   fmt.Sprintf("Instructions[%d].Parts[%d]", i, j),
+						Message: "reasoning parts are only allowed on assistant messages",
 					}
-					reasoningBytes = addSaturatingInt64(reasoningBytes, int64(ReasoningPayloadBytes(p.Reasoning)))
-					if reasoningBytes > int64(MaxReasoningBytesPerCall) {
-						return &ValidationError{
-							Field:   fmt.Sprintf("Instructions[%d].Parts[%d]", i, j),
-							Message: fmt.Sprintf("total reasoning payload exceeds %d bytes", MaxReasoningBytesPerCall),
-						}
+				}
+				reasoningBytes = addSaturatingInt64(reasoningBytes, int64(ReasoningPayloadBytes(p.Reasoning)))
+				if reasoningBytes > int64(MaxReasoningBytesPerCall) {
+					return &ValidationError{
+						Field:   fmt.Sprintf("Instructions[%d].Parts[%d]", i, j),
+						Message: fmt.Sprintf("total reasoning payload exceeds %d bytes", MaxReasoningBytesPerCall),
 					}
 				}
 			}
@@ -298,7 +322,7 @@ func (c Call) Validate() error {
 				}
 			}
 		}
-		if len(t.Parameters) > 0 && !json.Valid(t.Parameters) {
+		if len(t.Parameters) > 0 && !jsoncodec.Valid(t.Parameters) {
 			return &ValidationError{Field: fmt.Sprintf("Tools[%d].Parameters", i), Message: "parameters must be valid JSON when set"}
 		}
 	}

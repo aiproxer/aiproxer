@@ -2,9 +2,11 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
+	"github.com/aiproxer/aiproxer/internal/core/authoritycoord"
 	"github.com/aiproxer/aiproxer/internal/core/metering/checkpoint"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	accountingapp "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/app"
@@ -46,7 +48,7 @@ func (e *Executor) resolveAttemptClampPreviewer() attemptClampPreviewFunc {
 	return func(ctx context.Context, in authority.AttemptAdmission) ([]authority.Clamp, error) {
 		d, err := adapter.PreviewAttempt(ctx, in)
 		if err != nil {
-			return nil, err
+			return nil, &authoritycoord.UnavailableError{ProviderID: usageAuthorityAttemptProviderID, Err: err}
 		}
 		if d.Kind == authority.DecisionDeny {
 			return nil, fmt.Errorf("executor: attempt clamp preview denied by usage authority")
@@ -57,8 +59,12 @@ func (e *Executor) resolveAttemptClampPreviewer() attemptClampPreviewFunc {
 
 // previewAndApplyAttemptClamps runs side-effect-free bounded strictly-narrowing
 // clamp preview before backend-ingress freeze (design Final Attempt Sequence /
-// Clamp Preview). Each iteration rebuilds exposure from the current call,
-// previews, applies known clamps to a clone, and verifies non-widening.
+// Clamp Preview). The loop exclusively owns its working call and only narrows
+// the output-token bound, so billable content cannot change between iterations.
+// The private content proof is therefore captured once, before any exposure,
+// and checked again only after the count service received the mutable call. A
+// call without counter exposure needs only the original content validation,
+// not a comparison fingerprint.
 func (e *Executor) previewAndApplyAttemptClamps(
 	ctx context.Context,
 	call *aipapi.Call,
@@ -74,10 +80,46 @@ func (e *Executor) previewAndApplyAttemptClamps(
 		return nil, false, nil
 	}
 
-	var converged []authority.Clamp
 	working := aipapi.CloneCall(*call)
+	counted := e.AdminCountService != nil
+	var contentProof checkpoint.BillableFreeze
+	if counted {
+		// The counted path exposes the call to the counter, so the initial
+		// proof is a consumed comparison fingerprint and may reuse verified
+		// leaves. The per-iteration CheckNotWidened rechecks below stay cold
+		// current-turn arithmetic, never memo-supplied. The unexposed path
+		// validates content without acquiring a memo at all.
+		billableMemo, _, releaseLeafMemo, _ := prefixMeteringLeafMemos(ctx)
+		contentProof, err = checkpoint.FreezeBillableWithMemo(working, billableMemo)
+		if releaseLeafMemo != nil {
+			releaseLeafMemo()
+		}
+	} else {
+		err = checkpoint.ValidateBillableContent(working)
+	}
+	if err != nil {
+		return nil, true, fmt.Errorf("executor: preview clamp widened exposure: %w", err)
+	}
+	var converged []authority.Clamp
 	for range maxClampPreviewIterations {
+		// The counter can see working's mutable fields, so it runs against the
+		// proof captured before exposure and the proof is checked again right
+		// after it. The preview provider only sees admission values, not the
+		// Call owned by this loop.
+		beforeCount := previewOutputAssumption(working)
 		qs := e.previewExposureQuantities(ctx, working)
+		if counted {
+			afterCount := previewOutputAssumption(working)
+			if beforeCount.Present && beforeCount.TokenCount >= 0 && (!afterCount.Present || afterCount.TokenCount < 0 || afterCount.TokenCount > beforeCount.TokenCount) {
+				return nil, true, fmt.Errorf("executor: preview clamp widened exposure: %w", checkpoint.ErrUnmeasuredWidening)
+			}
+			verified, verr := contentProof.CheckNotWidened(working)
+			if verr != nil {
+				return nil, true, fmt.Errorf("executor: preview clamp widened exposure: %w", verr)
+			}
+			contentProof = verified
+			working = aipapi.CloneCall(working)
+		}
 		in := authority.AttemptAdmission{
 			RequestID:   strings.TrimSpace(working.ID),
 			AttemptID:   strings.TrimSpace(blegID),
@@ -98,21 +140,20 @@ func (e *Executor) previewAndApplyAttemptClamps(
 		}
 		next, perr := preview(ctx, in)
 		if perr != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(perr, ctxErr) {
+				return nil, true, ctxErr
+			}
 			return nil, true, fmt.Errorf("executor: attempt clamp preview: %w", perr)
 		}
-		candidate := aipapi.CloneCall(working)
-		if aerr := e.applyPreviewClamps(ctx, &candidate, c, next, inputTokensFromQuantities(qs)); aerr != nil {
+		narrowed, aerr := narrowPreviewMaxOutput(&working, next)
+		if aerr != nil {
 			return nil, true, aerr
 		}
-		if werr := checkpoint.AssertNotWidened(working, candidate); werr != nil {
-			return nil, true, fmt.Errorf("executor: preview clamp widened exposure: %w", werr)
-		}
-		if clampSetsEqualExact(converged, next) && maxOutputEqual(working, candidate) {
+		if clampSetsEqualExact(converged, next) && !narrowed {
 			*call = working
 			return converged, true, nil
 		}
 		converged = cloneAuthorityClamps(next)
-		working = candidate
 	}
 	return nil, true, fmt.Errorf("executor: attempt clamp preview did not converge within %d iterations", maxClampPreviewIterations)
 }
@@ -143,35 +184,32 @@ func previewOutputAssumption(call aipapi.Call) economics.ConservativeOutputAssum
 	}
 }
 
-func inputTokensFromQuantities(qs []metering.Quantity) int64 {
-	for _, q := range qs {
-		if q.Component == metering.ComponentInputToken && q.Present {
-			return q.Value
-		}
-	}
-	return 0
-}
-
-func (e *Executor) applyPreviewClamps(ctx context.Context, call *aipapi.Call, c routing.AttemptCandidate, clamps []authority.Clamp, inputTokens int64) error {
-	if call == nil {
-		return nil
-	}
+// narrowPreviewMaxOutput applies the preview's clamps to the loop-owned call.
+// Only the output-token bound may narrow, so nothing here can change billable
+// content or invalidate the proof captured before the loop; every other clamp
+// kind fails closed. The caller's own call is never assigned, so an error here
+// leaves it unchanged.
+func narrowPreviewMaxOutput(call *aipapi.Call, clamps []authority.Clamp) (narrowed bool, err error) {
 	for _, clamp := range clamps {
-		switch clamp.Kind {
-		case authority.ClampMaxOutputTokens:
-			if clamp.Value < 0 {
-				return fmt.Errorf("executor: preview max_output_tokens clamp negative")
-			}
-			maxOut := int(clamp.Value)
-			if call.Options.MaxOutputTokens != nil && *call.Options.MaxOutputTokens >= 0 && *call.Options.MaxOutputTokens < maxOut {
-				continue
-			}
-			call.Options.MaxOutputTokens = &maxOut
-		default:
-			return fmt.Errorf("executor: preview unknown clamp kind %q", clamp.Kind)
+		if clamp.Kind != authority.ClampMaxOutputTokens {
+			return false, fmt.Errorf("executor: preview unknown clamp kind %q", clamp.Kind)
 		}
+		if clamp.Value < 0 {
+			return false, fmt.Errorf("executor: preview max_output_tokens clamp negative")
+		}
+		maxOut := int(clamp.Value)
+		if int64(maxOut) != clamp.Value {
+			return false, fmt.Errorf("executor: preview max_output_tokens clamp out of range")
+		}
+		if cur := call.Options.MaxOutputTokens; cur != nil && *cur >= 0 && *cur < maxOut {
+			continue
+		}
+		if call.Options.MaxOutputTokens == nil || *call.Options.MaxOutputTokens != maxOut {
+			narrowed = true
+		}
+		call.Options.MaxOutputTokens = &maxOut
 	}
-	return nil
+	return narrowed, nil
 }
 
 func clampSetsEqualExact(a, b []authority.Clamp) bool {
@@ -224,34 +262,9 @@ func cloneAuthorityClamps(in []authority.Clamp) []authority.Clamp {
 	return out
 }
 
-func maxOutputEqual(a, b aipapi.Call) bool {
-	switch {
-	case a.Options.MaxOutputTokens == nil && b.Options.MaxOutputTokens == nil:
-		return true
-	case a.Options.MaxOutputTokens == nil || b.Options.MaxOutputTokens == nil:
-		return false
-	default:
-		return *a.Options.MaxOutputTokens == *b.Options.MaxOutputTokens
-	}
-}
-
 // enforcePostAdmitClamps rejects exposure-changing admit clamps that were not
-// exactly previewed. Matching clamps do not mutate the frozen call again.
-func (e *Executor) enforcePostAdmitClamps(
-	ctx context.Context,
-	call *aipapi.Call,
-	frozen aipapi.Call,
-	previewed []authority.Clamp,
-	previewRan bool,
-	state attemptAuthorityState,
-	c routing.AttemptCandidate,
-	inputTokens int64,
-) error {
-	var admitClamps []authority.Clamp
-	admitClamps = append(admitClamps, state.admitClamps...)
-	if len(admitClamps) == 0 {
-		return nil
-	}
+// exactly previewed. Matching clamps leave the authorized output bound intact.
+func enforcePostAdmitClamps(authorizedMaxOutput *int, previewed []authority.Clamp, previewRan bool, admitClamps []authority.Clamp) error {
 	if previewRan {
 		for _, clamp := range admitClamps {
 			if !clampExactInSet(previewed, clamp) {
@@ -261,18 +274,12 @@ func (e *Executor) enforcePostAdmitClamps(
 		return nil
 	}
 	for _, clamp := range admitClamps {
-		probe := aipapi.CloneCall(frozen)
-		switch clamp.Kind {
-		case authority.ClampMaxOutputTokens:
-			maxOut := int(clamp.Value)
-			probe.Options.MaxOutputTokens = &maxOut
-		default:
+		if clamp.Kind != authority.ClampMaxOutputTokens {
 			return fmt.Errorf("executor: unknown admit clamp kind %q", clamp.Kind)
 		}
-		if !maxOutputEqual(frozen, probe) {
+		if authorizedMaxOutput == nil || *authorizedMaxOutput != int(clamp.Value) {
 			return fmt.Errorf("executor: legacy exposure-changing admit clamp rejected (compensate and deny before Open)")
 		}
 	}
-	_ = call
 	return nil
 }

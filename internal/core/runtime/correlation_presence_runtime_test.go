@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -49,19 +50,21 @@ func TestRuntimeCorrelation_FEAndBEIngressEgressShareIdentities(t *testing.T) {
 		t.Fatalf("TraceID must not equal StreamID: %q", feIn.StreamID)
 	}
 
-	// Hook/route mutation after immutable capture must not rewrite FE ingress evidence.
+	// Hook/route mutation after immutable capture must not rewrite FE ingress
+	// public evidence. A skipped proof stays fail-closed rather than passing.
 	call.Messages[0].Parts[0].Text = "mutated-after-capture"
 	call.Session.ALegID = "mutated-aleg"
-	if holder.FrontendIngress.Call.Messages[0].Parts[0].Text != "original-prompt" {
-		t.Fatal("FE ingress call clone rewritten by later mutation")
+	if err := holder.FrontendIngress.Billable.AssertNotWidened(call); err != checkpoint.ErrUnmeasuredWidening {
+		t.Fatalf("changed call: got %v, want widening rejection", err)
 	}
 	if holder.FrontendIngress.Public.Correlation.ALegID != aLeg {
 		t.Fatal("FE ingress correlation rewritten by later mutation")
 	}
 
+	quantities := slices.Clone(holder.FrontendIngress.Public.Quantities)
 	holder.FrontendIngress.BindScope(scope.PrincipalScopeView{})
-	if holder.FrontendIngress.Call.Messages[0].Parts[0].Text != "original-prompt" {
-		t.Fatal("BindScope must not mutate frozen call")
+	if !slices.Equal(holder.FrontendIngress.Public.Quantities, quantities) {
+		t.Fatal("BindScope must not mutate public quantities")
 	}
 
 	_, err = holder.StoreBackendIngress(checkpoint.BackendIngressInput{

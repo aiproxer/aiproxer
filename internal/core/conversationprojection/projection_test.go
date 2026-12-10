@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/aiproxer/aiproxer/internal/core/conversationprojection"
+	"github.com/aiproxer/aiproxer/internal/plugins/frontends/openairesponses"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
@@ -117,6 +118,76 @@ func TestProject_ExclusionFirst_Legacy(t *testing.T) {
 	assert.Equal(t, 1, evidence.FilteredCount)
 	// original call must be unchanged
 	assert.Len(t, call.Messages, 3)
+}
+
+func TestProject_DecodedItemInstructionEnvelopeHonorsNeverBackend(t *testing.T) {
+	t.Parallel()
+	decoded, err := openairesponses.DecodeCreateRequest(
+		[]byte(`{"model":"m","instructions":"local-only directive","input":"hello"}`),
+		openairesponses.DecodeOptions{RouteSelector: "stub:m"},
+	)
+	require.NoError(t, err)
+	require.True(t, decoded.Call.HasItemAuthority())
+	require.Len(t, decoded.Call.Instructions, 1)
+	instruction := decoded.Call.Instructions[0]
+	identity := mustIdentityForMsg(t, instruction)
+	snap := snapshotWithTagsAndOverlays(
+		[]conversationprojection.Tag{{Identity: identity, Reason: "local_only"}},
+		nil,
+	)
+	permitted := []aipapi.Message{
+		textMessage(aipapi.RoleSystem, "  permitted prefix\n"),
+		textMessage(aipapi.RoleDeveloper, "permitted suffix  "),
+	}
+	decoded.Call.Instructions = []aipapi.Message{permitted[0], instruction, permitted[1]}
+	for _, tc := range []struct {
+		name string
+		call aipapi.Call
+	}{
+		{"legacy control", aipapi.Call{
+			Instructions: decoded.Call.Instructions,
+			Messages:     []aipapi.Message{textMessage(aipapi.RoleUser, "hello")},
+		}},
+		{"decoded item authority", *decoded.Call},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := aipapi.CloneCall(tc.call)
+			assertView := func(t *testing.T, projected aipapi.Call) {
+				t.Helper()
+				require.Equal(t, permitted, projected.Instructions, "exclude only forbidden instructions, retaining permitted order and bytes")
+				if tc.call.HasItemAuthority() {
+					require.Equal(t, tc.call.Items, projected.Items, "ordinary history must retain its exact order and bytes")
+				} else {
+					require.Equal(t, tc.call.Messages, projected.Messages)
+				}
+				require.Equal(t, source, tc.call, "projection must not mutate its source")
+			}
+			t.Run("project", func(t *testing.T) {
+				projected, evidence, err := conversationprojection.Project(tc.call, snap)
+				require.NoError(t, err)
+				assertView(t, projected)
+				require.Equal(t, 1, evidence.FilteredCount)
+			})
+			t.Run("paired baseline", func(t *testing.T) {
+				projected, evidence, baseline, baselineErr, err := conversationprojection.ProjectWithFilteredBaseline(tc.call, snap)
+				require.NoError(t, err)
+				require.NoError(t, baselineErr)
+				assertView(t, projected)
+				assertView(t, baseline)
+				require.Equal(t, 1, evidence.FilteredCount)
+				projected.Instructions[0].Parts[0].Text = "changed output"
+				assertView(t, baseline)
+			})
+			t.Run("reassert", func(t *testing.T) {
+				projected, _, err := conversationprojection.Reassert(tc.call, snap, nil, aipapi.Call{})
+				require.NoError(t, err)
+				assertView(t, projected)
+			})
+			t.Run("adaptation rejects reintroduced instruction", func(t *testing.T) {
+				require.ErrorIs(t, conversationprojection.VerifyAdaptationPreservesProjection(tc.call, tc.call, snap, nil), conversationprojection.ErrProjectionFailed)
+			})
+		})
+	}
 }
 
 func TestProject_ExclusionFirst_ItemAuthority(t *testing.T) {
@@ -800,7 +871,7 @@ func TestResolveAfterIngressTailAnchor_ExcludedTerminalUserRejectsNoFallback(t *
 	t.Run("item authority excluded terminal with non-message items interleaved", func(t *testing.T) {
 		t.Parallel()
 		u1 := textItem(aipapi.RoleUser, "u1", "first user")
-		toolCall := aipapi.Item{Kind: aipapi.ItemKindToolCall, ID: "tc1", ToolCall: &aipapi.ToolCallItem{CallID: "c1", Name: "t", Arguments: json.RawMessage(`{}`)}}
+		toolCall := aipapi.Item{Kind: aipapi.ItemKindToolCall, ID: "tc1", ToolCall: toolCallFixture("c1", "t", json.RawMessage(`{}`))}
 		u2 := textItem(aipapi.RoleUser, "u2", "second excluded")
 		id2 := mustIdentityForItem(t, u2)
 		snap := snapshotWithTagsAndOverlays([]conversationprojection.Tag{{Identity: id2, Reason: "test_reason"}}, nil)
@@ -812,7 +883,7 @@ func TestResolveAfterIngressTailAnchor_ExcludedTerminalUserRejectsNoFallback(t *
 	t.Run("item authority trailing tool items reject unsafe boundary", func(t *testing.T) {
 		t.Parallel()
 		u1 := textItem(aipapi.RoleUser, "u1", "user turn")
-		toolCall := aipapi.Item{Kind: aipapi.ItemKindToolCall, ID: "tc1", ToolCall: &aipapi.ToolCallItem{CallID: "c1", Name: "t", Arguments: json.RawMessage(`{}`)}}
+		toolCall := aipapi.Item{Kind: aipapi.ItemKindToolCall, ID: "tc1", ToolCall: toolCallFixture("c1", "t", json.RawMessage(`{}`))}
 		toolResult := aipapi.Item{Kind: aipapi.ItemKindToolResult, ID: "tr1", ToolResult: &aipapi.ToolResultItem{CallID: "c1", Output: "result"}}
 		snap := snapshotWithTagsAndOverlays(nil, nil)
 		call := aipapi.Call{Items: []aipapi.Item{u1, toolCall, toolResult}}

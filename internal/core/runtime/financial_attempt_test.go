@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -122,7 +123,7 @@ func (c *bf402TimeoutAuthorization) Authorize(ctx context.Context, in billingpor
 }
 
 // bf402DeadlineAfterCheck stages the pre-authorization lock window: the first
-// Err call observes a live context and blocks until the real deadline expires,
+// Err call observes a live context and blocks until the context deadline expires,
 // so the post-lock check must re-read the context before creating a send.
 type bf402DeadlineAfterCheck struct {
 	context.Context
@@ -544,6 +545,11 @@ func bf402PreparedFacts(digest string, ceiling int64) billing.PreparedSendInput 
 	}
 }
 
+// WithSimulatedDeadline runs a leaf case with the Go runtime's simulated clock.
+func WithSimulatedDeadline(run func(*testing.T)) func(*testing.T) {
+	return func(t *testing.T) { synctest.Test(t, run) }
+}
+
 func TestFinancialSafetyBF402(t *testing.T) {
 	t.Run("final_transform", func(t *testing.T) {
 		control := &bf402Control{authorizeErr: errors.New("funding shortfall after the final transform")}
@@ -672,7 +678,7 @@ func TestFinancialSafetyBF402(t *testing.T) {
 	})
 
 	t.Run("deadline_boundary", func(t *testing.T) {
-		// Real-clock deadline classification at the financial call site. An
+		// Context deadline classification at the financial call site. An
 		// authorization that entered while its context was live is terminal,
 		// including a test grant returned after the leaf expired. A refusal
 		// before authorization begins keeps ordinary leaf failover.
@@ -691,7 +697,7 @@ func TestFinancialSafetyBF402(t *testing.T) {
 			{"leaf_deadline_after_grant_terminal", "grant_then_deadline", "1", 1, 0, 1, true, true},
 			{"pre_authorization_leaf_timeout_fails_over", "before_authorization", "1", 2, 1, 1, false, false},
 		} {
-			t.Run(tc.name, func(t *testing.T) {
+			t.Run(tc.name, WithSimulatedDeadline(func(t *testing.T) {
 				base := &bf402Control{}
 				control := &bf402TimeoutAuthorization{bf402Control: base, mode: tc.mode}
 				rig := newBF402Rig(t, base)
@@ -733,13 +739,13 @@ func TestFinancialSafetyBF402(t *testing.T) {
 				require.EqualValues(t, tc.wantOpens, rig.opens.Load(), "opens")
 				require.EqualValues(t, tc.wantSends, rig.sends.Load(), "sends")
 				require.EqualValues(t, tc.wantEntries, control.entries.Load(), "authorization entries")
-			})
+			}))
 		}
 	})
 
-	t.Run("deadline_while_waiting_for_authorization_lock", func(t *testing.T) {
+	t.Run("deadline_while_waiting_for_authorization_lock", WithSimulatedDeadline(func(t *testing.T) {
 		// The pre-lock context check can observe a live context and then wait
-		// for the owner mutex until the real deadline expires. The owner must
+		// for the owner mutex until the context deadline expires. The owner must
 		// re-check after taking the lock and before creating a send identity, so
 		// no accounting call starts after the deadline.
 		base := &bf402Control{authorizeErr: context.DeadlineExceeded}
@@ -779,7 +785,7 @@ func TestFinancialSafetyBF402(t *testing.T) {
 		authorizes, dispositions, _, _ := base.snapshot()
 		require.Empty(t, authorizes, "an expired context must not enter accounting")
 		require.Empty(t, dispositions)
-	})
+	}))
 
 	t.Run("global_accounting_identity", func(t *testing.T) {
 		// A live global TTFT budget must not replace an entered authorization's
@@ -863,7 +869,7 @@ func TestFinancialSafetyBF402(t *testing.T) {
 			{"leaf_late_success", "success", "[ttft_timeout=1]", billing.ErrPreparedSendRefused, false, 0, 0, 0, 1},
 			{"global_late_success", "success", "{ttft_timeout=1}", billing.ErrPreparedSendRefused, false, 0, 0, 0, 1},
 		} {
-			t.Run(tc.name, func(t *testing.T) {
+			t.Run(tc.name, WithSimulatedDeadline(func(t *testing.T) {
 				base := &bf402Control{}
 				registrar := &bf402RegistrationTimeout{bf402Control: base, mode: tc.mode}
 				rig := newBF402Rig(t, base)
@@ -900,7 +906,7 @@ func TestFinancialSafetyBF402(t *testing.T) {
 				require.EqualValues(t, tc.wantOpens, rig.opens.Load())
 				require.EqualValues(t, tc.wantSends, rig.sends.Load())
 				require.Equal(t, tc.wantUnregisters, unregisters)
-			})
+			}))
 		}
 	})
 
@@ -916,7 +922,7 @@ func TestFinancialSafetyBF402(t *testing.T) {
 			{"accounting", "accounting", billing.ErrAccountingUnavailable},
 			{"independent", "independent", errBF402IndependentRegistration},
 		} {
-			t.Run(tc.name, func(t *testing.T) {
+			t.Run(tc.name, WithSimulatedDeadline(func(t *testing.T) {
 				base := &bf402Control{}
 				registrar := &bf402RegistrationDenial{bf402Control: base, mode: tc.mode}
 				rig := newBF402Rig(t, base)
@@ -944,7 +950,7 @@ func TestFinancialSafetyBF402(t *testing.T) {
 				require.Empty(t, authorizes)
 				require.Empty(t, registers)
 				require.EqualValues(t, 1, registrar.calls.Load())
-			})
+			}))
 		}
 	})
 
@@ -966,7 +972,7 @@ func TestFinancialSafetyBF402(t *testing.T) {
 			{"independent", "independent", errBF402IndependentRegistration, false, true},
 			{"exact_signal_live", "exact_signal_live", billing.ErrRegistrationContextEnded, false, false},
 		} {
-			t.Run(tc.name, func(t *testing.T) {
+			t.Run(tc.name, WithSimulatedDeadline(func(t *testing.T) {
 				base := &bf402Control{}
 				registrar := &bf402RegistrationDirect{bf402Control: base, mode: tc.mode}
 				rig := newBF402Rig(t, base)
@@ -999,7 +1005,7 @@ func TestFinancialSafetyBF402(t *testing.T) {
 				require.Empty(t, registers)
 				require.Equal(t, 0, unregisters)
 				require.EqualValues(t, 1, registrar.calls.Load())
-			})
+			}))
 		}
 	})
 
@@ -1021,7 +1027,7 @@ func TestFinancialSafetyBF402(t *testing.T) {
 			{"caller_only_financial_looking", "caller_only", nil, true, 0, 0, 0},
 			{"post_decision_cause_ignored", "post_decision", nil, false, 1, 1, 1},
 		} {
-			t.Run(tc.name, func(t *testing.T) {
+			t.Run(tc.name, WithSimulatedDeadline(func(t *testing.T) {
 				base := &bf402Control{}
 				parent, cancelCaller := context.WithCancelCause(bf402PrincipalContext())
 				defer cancelCaller(nil)
@@ -1073,7 +1079,7 @@ func TestFinancialSafetyBF402(t *testing.T) {
 				} else {
 					require.Equal(t, 0, unregisters)
 				}
-			})
+			}))
 		}
 	})
 
@@ -1094,7 +1100,7 @@ func TestFinancialSafetyBF402(t *testing.T) {
 			{"caller_financial_cause_only", "caller_financial", "[ttft_timeout=60]", false, false, false},
 			{"legacy_caller_financial_cause_only", "caller_financial", "[ttft_timeout=60]", true, false, false},
 		} {
-			t.Run(tc.name, func(t *testing.T) {
+			t.Run(tc.name, WithSimulatedDeadline(func(t *testing.T) {
 				control := &bf402Control{}
 				rig := newBF402Rig(t, control)
 				rig.ex.Now = time.Now
@@ -1162,7 +1168,7 @@ func TestFinancialSafetyBF402(t *testing.T) {
 				require.Empty(t, dispositions, "no fabricated unpaid disposition")
 				require.EqualValues(t, 1, rig.opens.Load(), "only the first candidate opened")
 				require.EqualValues(t, 0, rig.sends.Load(), "no fake second send")
-			})
+			}))
 		}
 	})
 
@@ -1186,7 +1192,7 @@ func TestFinancialSafetyBF402(t *testing.T) {
 			{"context_only_global", "{ttft_timeout=1}", false, false, true, false, true, false},
 			{"context_only_caller", "[ttft_timeout=60]", false, false, true, true, false, true},
 		} {
-			t.Run(tc.name, func(t *testing.T) {
+			t.Run(tc.name, WithSimulatedDeadline(func(t *testing.T) {
 				control := &bf402Control{}
 				rig := newBF402Rig(t, control)
 				rig.ex.Now = time.Now
@@ -1259,7 +1265,7 @@ func TestFinancialSafetyBF402(t *testing.T) {
 				require.Empty(t, dispositions, "no fabricated unpaid disposition")
 				require.EqualValues(t, 1, rig.opens.Load(), "only the refused first candidate opened")
 				require.EqualValues(t, 0, rig.sends.Load(), "no second fake send")
-			})
+			}))
 		}
 	})
 
@@ -1396,7 +1402,7 @@ func TestFinancialSafetyBF402(t *testing.T) {
 			{"late_success", "late_success", "[ttft_timeout=1]", billing.ErrPreparedSendRefused, false, 0, 0, 0, 1},
 			{"late_success_custom_cancel", "late_success_custom_cancel", "[ttft_timeout=60]", billing.ErrPreparedSendRefused, false, 0, 0, 0, 1},
 		} {
-			t.Run(tc.name, func(t *testing.T) {
+			t.Run(tc.name, WithSimulatedDeadline(func(t *testing.T) {
 				base := &bf402Control{}
 				parent, cancelCaller := context.WithCancelCause(bf402PrincipalContext())
 				defer cancelCaller(nil)
@@ -1434,7 +1440,7 @@ func TestFinancialSafetyBF402(t *testing.T) {
 				require.EqualValues(t, tc.wantOpens, rig.opens.Load())
 				require.EqualValues(t, tc.wantSends, rig.sends.Load())
 				require.Equal(t, tc.wantUnregisters, unregisters)
-			})
+			}))
 		}
 	})
 
@@ -1510,7 +1516,7 @@ func TestFinancialSafetyBF402(t *testing.T) {
 			{"post_registration_sentinel_leaf", "[ttft_timeout=60]", false, true, 1, 1},
 			{"post_registration_sentinel_global", "{ttft_timeout=60}", false, true, 1, 1},
 		} {
-			t.Run(tc.name, func(t *testing.T) {
+			t.Run(tc.name, WithSimulatedDeadline(func(t *testing.T) {
 				base := &bf402Control{}
 				rig := newBF402Rig(t, base)
 				rig.ex.Now = time.Now
@@ -1565,7 +1571,7 @@ func TestFinancialSafetyBF402(t *testing.T) {
 				} else {
 					require.EqualValues(t, 1, rig.opens.Load())
 				}
-			})
+			}))
 		}
 	})
 

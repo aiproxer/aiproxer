@@ -2,16 +2,20 @@ package tiktoken
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"sort"
 	"strings"
 	"sync"
+	"unicode"
+	"unicode/utf8"
 
+	"github.com/aiproxer/aiproxer/internal/blobread"
 	"github.com/aiproxer/aiproxer/internal/core/tokenaccounting/app"
 	"github.com/aiproxer/aiproxer/internal/infra/tokenizers/imageestimator"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 	tiktokenlib "github.com/tiktoken-go/tokenizer"
 )
 
@@ -229,7 +233,7 @@ func countItemTokens(ctx context.Context, codec tiktokenlib.Codec, imageEstimato
 		if err := ctx.Err(); err != nil {
 			return 0, err
 		}
-		cpTokens, err := countContentPartTokens(codec, imageEstimator, cp, fmt.Sprintf("%s.Content[%d]", path, j))
+		cpTokens, err := countContentPartTokens(ctx, codec, imageEstimator, cp, fmt.Sprintf("%s.Content[%d]", path, j))
 		if err != nil {
 			return 0, err
 		}
@@ -252,8 +256,8 @@ func countItemTokens(ctx context.Context, codec tiktokenlib.Codec, imageEstimato
 		}
 	}
 	if item.ToolResult != nil {
-		if item.ToolResult.Output != "" {
-			n, err := countText(codec, item.ToolResult.Output)
+		if item.ToolResult.OutputLen() > 0 || item.ToolResult.OutputBlob != nil {
+			n, err := countBlob(ctx, codec, item.ToolResult.Output, item.ToolResult.OutputBlob)
 			if err != nil {
 				return 0, err
 			}
@@ -263,7 +267,7 @@ func countItemTokens(ctx context.Context, codec tiktokenlib.Codec, imageEstimato
 			if err := ctx.Err(); err != nil {
 				return 0, err
 			}
-			cpTokens, err := countContentPartTokens(codec, imageEstimator, cp, fmt.Sprintf("%s.ToolResult.Parts[%d]", path, j))
+			cpTokens, err := countContentPartTokens(ctx, codec, imageEstimator, cp, fmt.Sprintf("%s.ToolResult.Parts[%d]", path, j))
 			if err != nil {
 				return 0, err
 			}
@@ -304,16 +308,18 @@ func countItemTokens(ctx context.Context, codec tiktokenlib.Codec, imageEstimato
 	return tokens, nil
 }
 
-func countContentPartTokens(codec tiktokenlib.Codec, imageEstimator imageestimator.Estimator, cp aipapi.ContentPart, path string) (int, error) {
+func countContentPartTokens(ctx context.Context, codec tiktokenlib.Codec, imageEstimator imageestimator.Estimator, cp aipapi.ContentPart, path string) (int, error) {
 	switch cp.Kind {
 	case aipapi.ContentPartText:
-		return countText(codec, cp.Text)
+		return countBlob(ctx, codec, cp.Text, cp.TextBlob)
 	case aipapi.ContentPartJSON:
-		var raw json.RawMessage
+		var raw jsoncodec.RawMessage
 		if cp.Annotation != nil && len(cp.Annotation.Data) > 0 {
 			raw = cp.Annotation.Data
+		} else if cp.TextBlob != nil {
+			return 0, fmt.Errorf("%w: %s requires canonical JSON tokenization", app.ErrLocalUnavailable, path)
 		} else {
-			raw = json.RawMessage(cp.Text)
+			raw = jsoncodec.RawMessage(cp.Text)
 		}
 		text, err := canonicalJSON(raw)
 		if err != nil {
@@ -331,7 +337,7 @@ func countContentPartTokens(codec tiktokenlib.Codec, imageEstimator imageestimat
 		}
 		return tokens, nil
 	case aipapi.ContentPartRefusal:
-		return countText(codec, cp.Refusal)
+		return countBlob(ctx, codec, cp.Refusal, cp.RefusalBlob)
 	case aipapi.ContentPartSummary:
 		return countText(codec, cp.Summary)
 	case aipapi.ContentPartReasoning:
@@ -370,14 +376,14 @@ func countContentPartTokens(codec tiktokenlib.Codec, imageEstimator imageestimat
 	}
 }
 
-func imageDetail(raw json.RawMessage) string {
-	if len(raw) == 0 || !json.Valid(raw) {
+func imageDetail(raw jsoncodec.RawMessage) string {
+	if len(raw) == 0 || !jsoncodec.Valid(raw) {
 		return ""
 	}
 	var payload struct {
 		Detail string `json:"detail"`
 	}
-	if err := json.Unmarshal(raw, &payload); err != nil {
+	if err := jsoncodec.Unmarshal(raw, &payload); err != nil {
 		return ""
 	}
 	return payload.Detail
@@ -437,9 +443,9 @@ func formatToolChoice(choice aipapi.ToolChoice) string {
 	}
 }
 
-func canonicalJSON(raw json.RawMessage) (string, error) {
+func canonicalJSON(raw jsoncodec.RawMessage) (string, error) {
 	var value any
-	if err := json.Unmarshal(raw, &value); err != nil {
+	if err := jsoncodec.Unmarshal(raw, &value); err != nil {
 		return "", err
 	}
 	var b strings.Builder
@@ -477,16 +483,16 @@ func writeCanonicalJSON(b *strings.Builder, value any) {
 	case string:
 		writeJSONString(b, v)
 	case float64, bool, nil:
-		encoded, _ := json.Marshal(v)
+		encoded, _ := jsoncodec.Marshal(v)
 		b.Write(encoded)
 	default:
-		encoded, _ := json.Marshal(v)
+		encoded, _ := jsoncodec.Marshal(v)
 		b.Write(encoded)
 	}
 }
 
 func writeJSONString(b *strings.Builder, value string) {
-	encoded, _ := json.Marshal(value)
+	encoded, _ := jsoncodec.Marshal(value)
 	b.Write(encoded)
 }
 
@@ -551,3 +557,93 @@ func looksLikeExplicitEncoding(value string) bool {
 func isCommonGPTModel(model string) bool {
 	return strings.Contains(model, "gpt-4") || strings.Contains(model, "gpt-3.5") || strings.Contains(model, "chatgpt")
 }
+
+const countWindow = 32 * 1024
+
+func countBlob(ctx context.Context, codec tiktokenlib.Codec, inline string, blob *aipapi.ContentBlob) (total int, err error) {
+	if blob == nil {
+		return countText(codec, inline)
+	}
+	r, err := blob.Open()
+	if err != nil {
+		return 0, fmt.Errorf("%w: %w", app.ErrLocalUnavailable, err)
+	}
+	defer func() {
+		if closeErr := r.Close(); err == nil && closeErr != nil {
+			total, err = 0, fmt.Errorf("%w: %w", app.ErrLocalUnavailable, closeErr)
+		}
+	}()
+	buf := make([]byte, countWindow)
+	remaining := blob.Len()
+	used := 0
+	for remaining > 0 {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		n, err := blobread.ReadFull(r, buf[used:used+int(min(int64(len(buf)-used), remaining))])
+		if err != nil {
+			return 0, fmt.Errorf("%w: %w", app.ErrLocalUnavailable, aipapi.ErrContentBlobRead)
+		}
+		used += n
+		remaining -= int64(n)
+		cut := used
+		if remaining > 0 {
+			cut = lastCountBoundary(buf[:used])
+			if cut == 0 {
+				// The codec merges an entire pre-tokenized piece. Extend the
+				// window until it is safe to pass that piece to the pinned codec.
+				buf = append(buf, make([]byte, min(int64(len(buf)), remaining))...)
+				continue
+			}
+		}
+		tokens, err := countText(codec, string(buf[:cut]))
+		if err != nil {
+			return 0, err
+		}
+		total += tokens
+		used = copy(buf, buf[cut:used])
+		if used < countWindow {
+			buf = buf[:countWindow]
+		}
+	}
+	if n, end := blobread.ReadFull(r, buf[:1]); n != 0 || end != io.EOF {
+		return 0, fmt.Errorf("%w: %w", app.ErrLocalUnavailable, aipapi.ErrContentBlobRead)
+	}
+	return total, nil
+}
+
+// Both pinned encodings split on a space between letters, consuming the
+// space with the following word. Newline before a letter also separates
+// pieces, as does a letter immediately followed by a number. The codec
+// applies BPE inside each entire regex match.
+func lastCountBoundary(p []byte) int {
+	for i := len(p) - 1; i > 0; i-- {
+		before, next := p[i-1], p[i]
+		if asciiLetter(next) && before == '\n' || asciiLetter(before) && next >= '0' && next <= '9' {
+			return i
+		}
+		if asciiLetter(before) && next == ' ' && i+1 < len(p) && asciiLetter(p[i+1]) {
+			return i
+		}
+	}
+	// The common ASCII search above avoids rune decoding for ordinary prose.
+	next, size := utf8.DecodeLastRune(p)
+	for i := len(p) - size; i > 0; {
+		before, n := utf8.DecodeLastRune(p[:i])
+		isLetter := unicode.IsLetter(before)
+		if (before == '\n' && unicode.IsLetter(next)) || (isLetter && unicode.IsNumber(next)) {
+			return i
+		}
+		if isLetter && next == ' ' && i+1 < len(p) {
+			after, _ := utf8.DecodeRune(p[i+1:])
+			if unicode.IsLetter(after) {
+				return i
+			}
+		}
+		i -= n
+		next = before
+	}
+	return 0
+}
+
+func asciiLetter(b byte) bool { return 'A' <= b && b <= 'Z' || 'a' <= b && b <= 'z' }

@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/b2bua"
-	"github.com/aiproxer/aiproxer/internal/core/largebody"
 	coremetering "github.com/aiproxer/aiproxer/internal/core/metering"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/core/usageevidence"
@@ -85,34 +84,9 @@ func TestPhase6LocalBoundaryBillingRecordRetainsSeparateObservations(t *testing.
 	}
 }
 
-type phase6CountingAssessor struct{ called bool }
-
-func (a *phase6CountingAssessor) AssessLargeBody(context.Context, largebody.Proof) (largebody.Assessment, error) {
-	a.called = true
-	return largebody.Assessment{}, nil
-}
-
 type phase6NoopRecorder struct{}
 
 func (phase6NoopRecorder) Append(context.Context, aipsdkmetering.Fact) error { return nil }
-
-func TestPhase6LocalBoundaryRequiredCapabilityDeclinesFastPathBeforeAssessor(t *testing.T) {
-	assessor := &phase6CountingAssessor{}
-	executor := &Executor{
-		CoreRuntime:       CoreRuntime{LargeBodyAssessor: assessor},
-		AccountingRuntime: AccountingRuntime{MeteringRecorder: phase6NoopRecorder{}},
-	}
-	assessment, err := executor.AssessLargeBody(context.Background(), largebody.Proof{ProfileID: "phase6"})
-	if err != nil {
-		t.Fatalf("AssessLargeBody: %v", err)
-	}
-	if assessment.Decision != largebody.AssessmentDecisionDecline || assessment.Reason != largebody.DeclineReasonMeteringUnsupported {
-		t.Fatalf("assessment=%#v, want metering decline", assessment)
-	}
-	if assessor.called {
-		t.Fatal("fast-path assessor ran before required boundary capability check")
-	}
-}
 
 func TestPhase6LocalBoundaryDisabledDoesNotAllocateCapture(t *testing.T) {
 	if got := (&Executor{}).newLocalBoundaryAccumulator(); got != nil {

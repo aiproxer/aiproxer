@@ -92,15 +92,6 @@ func frozenDefaultRouteBindings(
 	return bindings
 }
 
-// defaultRouteBindings returns the generation-owned frozen model bindings, and
-// whether the generation has any.
-func defaultRouteBindings(binding *defaultModelBinding) routing.DefaultRouteBindings {
-	if binding == nil {
-		return nil
-	}
-	return binding.bindings
-}
-
 // nativeModelFor returns the native id the backend serves the canonical model
 // as, and whether the registry knows the mapping.
 func nativeModelFor(reg *modelregistry.Registry, backend, canonical string) (string, bool) {

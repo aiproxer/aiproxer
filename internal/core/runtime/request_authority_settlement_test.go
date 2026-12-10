@@ -191,10 +191,17 @@ func TestSettleRequestAuthority_AdvisoryFailureRemainsRetryable(t *testing.T) {
 	}
 }
 
+type localSettleRecordingRequestProvider struct {
+	settleRecordingRequestProvider
+}
+
+func (*localSettleRecordingRequestProvider) AcceptsUnpersistedRequestEvidence() {}
+
 func TestSettleRequestAuthority_AppendFailureRemainsRetryable(t *testing.T) {
 	t.Parallel()
 
 	prov := &settleRecordingRequestProvider{id: "quota"}
+	local := &localSettleRecordingRequestProvider{settleRecordingRequestProvider: settleRecordingRequestProvider{id: "local-quota"}}
 	feEgress := metering.BoundaryFrontendEgress
 	recorder := &failingMeteringRecorder{
 		err:          errors.New("journal unavailable"),
@@ -205,6 +212,8 @@ func TestSettleRequestAuthority_AppendFailureRemainsRetryable(t *testing.T) {
 	ex.RequestCoordinator = &authoritycoord.RequestCoordinator{
 		Slots: []authoritycoord.RequestSlot{{
 			ID: "quota", Class: authoritycoord.PriorityQuotaBudgetRate, Provider: prov, Strength: authority.StrengthRequired,
+		}, {
+			ID: local.id, Class: authoritycoord.PriorityQuotaBudgetRate, Provider: local, Strength: authority.StrengthRequired,
 		}},
 	}
 	holder := &checkpoint.RequestHolder{}
@@ -229,6 +238,13 @@ func TestSettleRequestAuthority_AppendFailureRemainsRetryable(t *testing.T) {
 	if prov.settleCalls.Load() != 0 {
 		t.Fatalf("settle calls=%d want 0 while frontend-egress fact is not durable", prov.settleCalls.Load())
 	}
+	if local.settleCalls.Load() != 1 || local.releaseCalls.Load() != 0 {
+		t.Fatalf("local receipt must settle once, not refund, despite append failure")
+	}
+	facts, _ := local.lastFacts.Load().([]metering.Fact)
+	if len(facts) != 1 || facts[0].Boundary != metering.BoundaryFrontendEgress || facts[0].Correlation.RequestID != "req-append-retry" {
+		t.Fatalf("local receipt should consume the already-built egress evidence: %+v", facts)
+	}
 	st := requestAuthorityFrom(ctx)
 	if st == nil || st.Settled || st.Released {
 		t.Fatalf("append failure must retain retryable authority state: %+v", st)
@@ -238,6 +254,9 @@ func TestSettleRequestAuthority_AppendFailureRemainsRetryable(t *testing.T) {
 	_ = stream.terminal.settleRequestAuthorityWithFrontendEgress(ctx, usage, stream.facts.terminalFacts(), stream.responsePipeline)
 	if prov.settleCalls.Load() != 1 {
 		t.Fatalf("settle calls=%d want 1 after durable append recovers", prov.settleCalls.Load())
+	}
+	if local.settleCalls.Load() != 1 {
+		t.Fatalf("durable retry must not settle the local receipt twice")
 	}
 	if !st.Settled || !st.Released {
 		t.Fatalf("successful retry must settle and release: %+v", st)

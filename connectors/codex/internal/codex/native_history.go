@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -31,6 +33,7 @@ type NativeHistory struct {
 	// available; non-opaque entries are ignored by the estimator.
 	OpaqueMetadataTokens []int64
 	TotalBytes           int64
+	itemDigests          []nativeItemDigest
 }
 
 // TrajectoryBoundary describes a possible split before ItemIndex. PairSafe is
@@ -54,6 +57,10 @@ func newNativeHistoryBuildError(category string) error {
 }
 
 func buildNativeHistory(call *aipapi.Call) (NativeHistory, error) {
+	return buildNativeHistoryWithPrior(call, nil)
+}
+
+func buildNativeHistoryWithPrior(call *aipapi.Call, prior []nativeItemDigest) (NativeHistory, error) {
 	if call == nil {
 		return NativeHistory{}, nativeHistoryError("malformed_history")
 	}
@@ -83,23 +90,13 @@ func buildNativeHistory(call *aipapi.Call) (NativeHistory, error) {
 		return NativeHistory{}, err
 	}
 
-	history := NativeHistory{
-		Items:        cloneInputItems(items),
-		Fingerprints: make([]string, 0, len(items)),
+	history := NativeHistory{Items: cloneInputItems(items)}
+	digests, totalBytes, err := fingerprintNativeItemsBounded(history.Items, prior, hashNativeItem, maxNativeHistoryBytes)
+	if err != nil {
+		return NativeHistory{}, err
 	}
-	var totalBytes int
-	for _, item := range history.Items {
-		fp, err := fingerprintNativeItem(item)
-		if err != nil {
-			return NativeHistory{}, nativeHistoryError("fingerprint_failure")
-		}
-		history.Fingerprints = append(history.Fingerprints, fp)
-		body, err := nativeItemJSON(item)
-		if err != nil || len(body) > maxNativeHistoryBytes-totalBytes {
-			return NativeHistory{}, nativeHistoryError("history_bounds")
-		}
-		totalBytes += len(body)
-	}
+	history.setItemDigests(digests)
+
 	history.Boundaries = nativeTrajectoryBoundaries(history.Items)
 	history.TotalBytes = int64(totalBytes)
 	return history, nil
@@ -260,7 +257,7 @@ func validateNativeHistoryCall(call *aipapi.Call) error {
 						var header struct {
 							Type string `json:"type"`
 						}
-						if json.Unmarshal(part.Content, &header) == nil && header.Type == "compaction" {
+						if jsoncodec.Unmarshal(part.Content, &header) == nil && header.Type == "compaction" {
 							continue
 						}
 						return nativeHistoryError("unsupported_item")
@@ -289,7 +286,7 @@ func estimateNativeHistoryCallBytes(call *aipapi.Call) int {
 	}
 	if call.HasItemAuthority() {
 		for _, item := range call.Items {
-			body, err := json.Marshal(item)
+			body, err := jsoncodec.Marshal(item)
 			if err != nil {
 				return maxNativeHistoryBytes
 			}
@@ -298,7 +295,7 @@ func estimateNativeHistoryCallBytes(call *aipapi.Call) int {
 		return total
 	}
 	for _, message := range call.Messages {
-		body, err := json.Marshal(message.Parts)
+		body, err := jsoncodec.Marshal(message.Parts)
 		if err != nil {
 			return maxNativeHistoryBytes
 		}
@@ -335,42 +332,82 @@ func validateNativeInputPairs(items []inputItem) error {
 	return nil
 }
 
-func fingerprintNativeItem(item inputItem) (string, error) {
-	body, err := nativeItemJSON(item)
-	if err != nil {
-		return "", err
-	}
-	if len(body) > aipapi.MaxPartJSONBytes+aipapi.MaxReasoningOpaqueBytes {
-		return "", fmt.Errorf("item too large")
-	}
+func hashNativeItem(discriminator string, body []byte) string {
 	h := sha256.New()
 	_, _ = h.Write([]byte(nativeHistoryFingerprintDomain))
 	_, _ = h.Write([]byte{0})
-	_, _ = h.Write([]byte(itemDiscriminator(item)))
+	_, _ = h.Write([]byte(discriminator))
 	_, _ = h.Write([]byte{0})
 	_, _ = h.Write(body)
-	return hex.EncodeToString(h.Sum(nil)), nil
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+type nativeItemDigest struct {
+	body          []byte
+	discriminator string
+	fingerprint   string
+}
+
+func fingerprintNativeItems(items []inputItem, prior []nativeItemDigest, digest func(string, []byte) string) ([]nativeItemDigest, int, error) {
+	return fingerprintNativeItemsBounded(items, prior, digest, math.MaxInt)
+}
+
+func fingerprintNativeItemsBounded(items []inputItem, prior []nativeItemDigest, digest func(string, []byte) string, maxBytes int) ([]nativeItemDigest, int, error) {
+	result := make([]nativeItemDigest, 0, len(items))
+	total := 0
+	for i, item := range items {
+		body, err := nativeItemJSON(item)
+		if err != nil || len(body) > aipapi.MaxPartJSONBytes+aipapi.MaxReasoningOpaqueBytes {
+			return nil, 0, nativeHistoryError("fingerprint_failure")
+		}
+		if len(body) > maxBytes-total {
+			return nil, 0, nativeHistoryError("history_bounds")
+		}
+		total += len(body)
+		discriminator := itemDiscriminator(item)
+		if i < len(prior) && prior[i].discriminator == discriminator && bytes.Equal(prior[i].body, body) {
+			result = append(result, prior[i])
+			continue
+		}
+		result = append(result, nativeItemDigest{body: body, discriminator: discriminator, fingerprint: digest(discriminator, body)})
+	}
+	return result, total, nil
+}
+
+func (h *NativeHistory) setItemDigests(digests []nativeItemDigest) {
+	h.itemDigests = digests
+	h.Fingerprints = make([]string, len(digests))
+	for i, d := range digests {
+		h.Fingerprints[i] = d.fingerprint
+	}
+}
+
+func (h NativeHistory) tailItemDigests(prefixLen, replacementLen int) []nativeItemDigest {
+	if len(h.itemDigests) != len(h.Items) {
+		return nil
+	}
+	return append(make([]nativeItemDigest, replacementLen, len(h.Items)-prefixLen+replacementLen), h.itemDigests[prefixLen:]...)
 }
 
 func nativeItemJSON(item inputItem) ([]byte, error) {
 	if opaque, ok := item.(opaqueResponseItem); ok {
 		return canonicalOpaqueJSON(opaque.raw)
 	}
-	return json.Marshal(item)
+	return jsoncodec.Marshal(item)
 }
 
 func canonicalOpaqueJSON(raw []byte) ([]byte, error) {
 	var value any
-	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec := jsoncodec.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	if err := dec.Decode(&value); err != nil {
 		return nil, err
 	}
-	var trailing json.RawMessage
+	var trailing jsoncodec.RawMessage
 	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
 		return nil, errors.New("trailing JSON")
 	}
-	return json.Marshal(value)
+	return jsoncodec.Marshal(value)
 }
 
 func itemDiscriminator(item inputItem) string {
@@ -487,7 +524,7 @@ func cloneInputItems(items []inputItem) []inputItem {
 		case functionCallOutputItem:
 			out = append(out, value)
 		case opaqueResponseItem:
-			out = append(out, opaqueResponseItem{raw: append(json.RawMessage(nil), value.raw...)})
+			out = append(out, opaqueResponseItem{raw: append(jsoncodec.RawMessage(nil), value.raw...)})
 		default:
 			out = append(out, item)
 		}

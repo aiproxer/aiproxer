@@ -76,11 +76,7 @@ func pathCall() *aipapi.Call {
 		}},
 		Items: []aipapi.Item{{
 			Kind: aipapi.ItemKindToolCall, ID: "item_call", Status: aipapi.ItemStatusCompleted,
-			ToolCall: &aipapi.ToolCallItem{
-				CallID:    fixtureCallID,
-				Name:      fixtureTool,
-				Arguments: json.RawMessage(fixtureArgs),
-			},
+			ToolCall: toolCallFixture(fixtureCallID, fixtureTool, json.RawMessage(fixtureArgs)),
 		}},
 	}
 }
@@ -362,11 +358,8 @@ func TestTheLatePassRevirtualizesARealPathLateShapingRestored(t *testing.T) {
 	// pass exists to catch.
 	call.Items = append(call.Items, aipapi.Item{
 		Kind: aipapi.ItemKindToolCall, ID: "item_call_late", Status: aipapi.ItemStatusCompleted,
-		ToolCall: &aipapi.ToolCallItem{
-			CallID: "call_late", Name: fixtureTool,
-			Arguments: json.RawMessage(`{"file_path":"` + fixtureRoot +
-				`/internal/core/runtime/executor.go","limit":10}`),
-		},
+		ToolCall: toolCallFixture("call_late", fixtureTool, json.RawMessage(`{"file_path":"`+fixtureRoot+
+			`/internal/core/runtime/executor.go","limit":10}`)),
 	})
 
 	if err := hook.HandleRequestParts(pinnedWorkspace(fixtureRoot), call, sdkhooks.PartMeta{}); err != nil {

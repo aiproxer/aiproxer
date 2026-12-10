@@ -105,17 +105,11 @@ func TestExtensionPlanesPathClassifications(t *testing.T) {
 	t.Parallel()
 	paths := StandardExtensionPlanePaths()
 
-	if len(paths.Generated) != 2 {
-		t.Fatalf("expected exactly 2 generated paths (plane_generated.go, plane_catalog_generated.go), got %d", len(paths.Generated))
+	if len(paths.Generated) != 1 {
+		t.Fatalf("expected exactly 1 generated path (plane_generated.go), got %d", len(paths.Generated))
 	}
 	if paths.Generated[0].Path != "pkg/aipsdk/feature/plane_generated.go" {
 		t.Errorf("expected generated path to be pkg/aipsdk/feature/plane_generated.go, got %s", paths.Generated[0].Path)
-	}
-	if paths.Generated[1].Path != "internal/core/largebody/plane_catalog_generated.go" {
-		t.Errorf("expected generated path to be internal/core/largebody/plane_catalog_generated.go, got %s", paths.Generated[1].Path)
-	}
-	if len(paths.HandAuthored) == 0 {
-		t.Fatalf("expected hand-authored paths to be populated")
 	}
 
 	// Verify generated paths have generated category
@@ -166,7 +160,6 @@ func TestExtensionPlanesReportFormatting(t *testing.T) {
 		"### Generated paths (no manual edits permitted)",
 		"### Hand-authored declaration and integration paths",
 		"`pkg/aipsdk/feature/plane_generated.go`",
-		"`internal/core/largebody/plane_catalog_generated.go`",
 		"`pkg/aipsdk/feature/plane_manifest.go`",
 		"`scripts/generate-feature-planes.go`",
 	}
@@ -249,8 +242,9 @@ func TestExtensionPlanesBaselineArtifact_MatchesDisk(t *testing.T) {
 	if !doc.Manifest.IsGeneratedUpToDate {
 		t.Errorf("expected is_generated_up_to_date to be true, got %v (%s)", doc.Manifest.IsGeneratedUpToDate, doc.Manifest.GeneratedOutputCurrency)
 	}
-	if len(doc.PathClassifications.Generated) != 2 {
-		t.Errorf("expected exactly 2 generated paths, got %d", len(doc.PathClassifications.Generated))
+	generated := doc.PathClassifications.Generated
+	if len(generated) != 1 || generated[0].Path != "pkg/aipsdk/feature/plane_generated.go" {
+		t.Errorf("expected only the generated typed SDK artifact, got %+v", generated)
 	}
 }
 
@@ -301,54 +295,13 @@ func TestMeasureManifestStatus_StaleDetection(t *testing.T) {
 		t.Errorf("expected stale status currency, got %q", statusStale.GeneratedOutputCurrency)
 	}
 
-	// 3. Up-to-date SDK but missing core artifact stays stale.
+	// 3. Current generated SDK file passes.
 	generatedBytes, err := GenerateFeaturePlanesCode(manifestBytes)
 	if err != nil {
 		t.Fatalf("GenerateFeaturePlanesCode failed: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(manifestDir, "plane_generated.go"), generatedBytes, 0o644); err != nil {
 		t.Fatalf("write valid generated file failed: %v", err)
-	}
-	statusSDKOnly, err := MeasureManifestStatus(tmpDir)
-	if err != nil {
-		t.Fatalf("MeasureManifestStatus on SDK-only generated file failed: %v", err)
-	}
-	if statusSDKOnly.IsGeneratedUpToDate {
-		t.Errorf("expected IsGeneratedUpToDate false when the core catalog is missing")
-	}
-	if !strings.Contains(statusSDKOnly.GeneratedOutputCurrency, "missing") {
-		t.Errorf("expected missing status currency, got %q", statusSDKOnly.GeneratedOutputCurrency)
-	}
-	if statusSDKOnly.EligibilityGeneratedPath != "internal/core/largebody/plane_catalog_generated.go" {
-		t.Errorf("expected eligibility generated path to be retained, got %q", statusSDKOnly.EligibilityGeneratedPath)
-	}
-
-	// 4. Stale core artifact with a current SDK artifact stays stale.
-	coreDir := filepath.Join(tmpDir, "internal", "core", "largebody")
-	if err := os.MkdirAll(coreDir, 0o755); err != nil {
-		t.Fatalf("mkdir temp core dir failed: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(coreDir, "plane_catalog_generated.go"), []byte("// corrupted"), 0o644); err != nil {
-		t.Fatalf("write corrupted core file failed: %v", err)
-	}
-	statusStaleCore, err := MeasureManifestStatus(tmpDir)
-	if err != nil {
-		t.Fatalf("MeasureManifestStatus on stale core file failed: %v", err)
-	}
-	if statusStaleCore.IsGeneratedUpToDate {
-		t.Errorf("expected IsGeneratedUpToDate false for stale core generated file")
-	}
-	if !strings.Contains(statusStaleCore.GeneratedOutputCurrency, "stale") {
-		t.Errorf("expected stale status currency, got %q", statusStaleCore.GeneratedOutputCurrency)
-	}
-
-	// 5. Both artifacts current.
-	eligibilityBytes, err := GenerateWireEligibilityCode(manifestBytes)
-	if err != nil {
-		t.Fatalf("GenerateWireEligibilityCode failed: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(coreDir, "plane_catalog_generated.go"), eligibilityBytes, 0o644); err != nil {
-		t.Fatalf("write valid core file failed: %v", err)
 	}
 	statusValid, err := MeasureManifestStatus(tmpDir)
 	if err != nil {
@@ -405,7 +358,7 @@ func TestPlaneGenerator_PrivilegeAcceptedForms(t *testing.T) {
 import "github.com/aiproxer/aiproxer/pkg/aipsdk/toolpolicy"
 var PlaneA = Plane[[]toolpolicy.Policy]{
 	ID: "plane_a", Multiplicity: MultOrdered, Rules: SourceRules{Feature: CombConcatenate},
-	NilPolicy: NilReject, RequestAccess: RequestBodyCanonicalRequired, Identity: func(v []toolpolicy.Policy) (string, bool) { return "", false },
+	NilPolicy: NilReject, Identity: func(v []toolpolicy.Policy) (string, bool) { return "", false },
 	Validate: func(v []toolpolicy.Policy) error { return nil },
 	Combine: func(s SourceKind, c, in []toolpolicy.Policy) ([]toolpolicy.Policy, error) { return append(c, in...), nil },
 	Diagnostics: DiagnosticDescriptor[[]toolpolicy.Policy]{
@@ -425,7 +378,7 @@ var StandardPlanes = []any{PlaneA}
 import "github.com/aiproxer/aiproxer/pkg/aipsdk/toolpolicy"
 var PlaneA = Plane[[]toolpolicy.Policy]{
 	ID: "plane_a", Multiplicity: MultOrdered, Rules: SourceRules{Feature: CombConcatenate},
-	NilPolicy: NilReject, RequestAccess: RequestBodyCanonicalRequired, Identity: func(v []toolpolicy.Policy) (string, bool) { return "", false },
+	NilPolicy: NilReject, Identity: func(v []toolpolicy.Policy) (string, bool) { return "", false },
 	Validate: func(v []toolpolicy.Policy) error { return nil },
 	Combine: func(s SourceKind, c, in []toolpolicy.Policy) ([]toolpolicy.Policy, error) { return append(c, in...), nil },
 	Diagnostics: DiagnosticDescriptor[[]toolpolicy.Policy]{

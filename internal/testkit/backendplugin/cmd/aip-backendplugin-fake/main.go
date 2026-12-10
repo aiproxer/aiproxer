@@ -37,7 +37,7 @@ func main() {
 		Major: desc.ProtocolMajor, Minor: desc.ProtocolMinor,
 		DisableTransportRetries: true, Features: desc.Features,
 	}
-	gs := grpc.NewServer()
+	gs := grpc.NewServer(backendplugin.TransportServerOptions(backendplugin.DeclaredMaxFrameBytes())...)
 	backendpluginv1.RegisterBackendPluginServer(gs, backendplugin.NewGRPCServer(offer, svc))
 
 	if pipe := os.Getenv("AIP_PLUGIN_CHANNEL_PIPE"); pipe != "" {

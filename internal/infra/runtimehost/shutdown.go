@@ -9,8 +9,8 @@ import (
 
 // BeginShutdown prevents new lease acquisitions and candidate publication.
 // In-flight leases and pins keep their retains; pinned generations are not
-// force-closed (req 13.x, 5.7). Publication that already holds Manager.mu may
-// still complete; DetachActive observes any resulting active generation.
+// force-closed (req 13.x, 5.7). Admitted acceptance still completes its swap;
+// DetachActive joins publication exclusion before observing that generation.
 func (m *Manager) BeginShutdown() {
 	if m == nil {
 		return
@@ -29,11 +29,19 @@ func (m *Manager) ShuttingDown() bool {
 }
 
 // DetachActive clears the active pointer, marks the prior generation retiring,
-// and retains it for drain/close. It does not close generation-owned resources.
+// and retains it for drain/close. It joins any reserved acceptance first; an
+// unresolved receipt must be resolved or terminally closed before detach can
+// finish. It does not close generation-owned resources.
 func (m *Manager) DetachActive() *Generation {
 	if m == nil {
 		return nil
 	}
+	_ = m.publicationGate.Acquire(context.Background(), 1)
+	defer m.publicationGate.Release(1)
+	return m.detachActive()
+}
+
+func (m *Manager) detachActive() *Generation {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	prior := m.active.Swap(nil)
@@ -78,7 +86,14 @@ func (m *Manager) ShutdownDetached(ctx context.Context) error {
 		ctx = context.Background()
 	}
 	m.BeginShutdown()
-	m.DetachActive()
+	if err := m.ClosePendingPublication(ctx); err != nil {
+		return err
+	}
+	if err := m.publicationGate.Acquire(ctx, 1); err != nil {
+		return err
+	}
+	m.detachActive()
+	m.publicationGate.Release(1)
 	gens := m.SnapshotRetained()
 
 	n := 0

@@ -595,7 +595,7 @@ func TestRunLogin_OwnSurfacesNeverCarryTheRetainedHints(t *testing.T) {
 	launcherDirectory := t.TempDir()
 	argumentFile := filepath.Join(launcherDirectory, "arguments")
 	script := "#!/bin/sh\nfor argument in \"$@\"; do printf '%s\\n' \"$argument\" >> '" + argumentFile + "'; done\n"
-	if err := os.WriteFile(filepath.Join(launcherDirectory, "xdg-open"), []byte(script), 0o700); err != nil {
+	if err := os.WriteFile(filepath.Join(launcherDirectory, testLauncherName()), []byte(script), 0o700); err != nil {
 		t.Fatalf("write the controlled launcher: %v", err)
 	}
 	t.Setenv("PATH", launcherDirectory)
@@ -663,6 +663,13 @@ func TestRunLogin_OwnSurfacesNeverCarryTheRetainedHints(t *testing.T) {
 	}
 }
 
+func testLauncherName() string {
+	if runtime.GOOS == "darwin" {
+		return "open"
+	}
+	return "xdg-open"
+}
+
 // waitForArguments reads the argument list the controlled launcher recorded.
 func waitForArguments(t *testing.T, path string) string {
 	t.Helper()
@@ -691,7 +698,7 @@ func TestOpenBrowser_RefusesACancelledContext(t *testing.T) {
 	directory := t.TempDir()
 	marker := filepath.Join(directory, "started")
 	script := "#!/bin/sh\nprintf started > '" + marker + "'\n"
-	if err := os.WriteFile(filepath.Join(directory, "xdg-open"), []byte(script), 0o700); err != nil {
+	if err := os.WriteFile(filepath.Join(directory, testLauncherName()), []byte(script), 0o700); err != nil {
 		t.Fatalf("write the controlled launcher: %v", err)
 	}
 	t.Setenv("PATH", directory)
@@ -727,7 +734,7 @@ func TestOpenBrowser_KeepsNoWorkerBehind(t *testing.T) {
 	sleep := resolveExecutable(t, "sleep")
 	script := "#!/bin/sh\nprintf started > '" + marker + "'\n" +
 		sleep + " 30\nprintf finished > '" + finished + "'\n"
-	if err := os.WriteFile(filepath.Join(directory, "xdg-open"), []byte(script), 0o700); err != nil {
+	if err := os.WriteFile(filepath.Join(directory, testLauncherName()), []byte(script), 0o700); err != nil {
 		t.Fatalf("write the controlled launcher: %v", err)
 	}
 	t.Setenv("PATH", directory)

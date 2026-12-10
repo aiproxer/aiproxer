@@ -1,8 +1,8 @@
 # Reasoning Output Preservation
 
-Standard-distribution default-on, catalog-gated multi-turn reasoning replay for AIProxer ([issue #157](https://github.com/aiproxer/aiproxer-enterprise/issues/157)).
+Standard-distribution default-on, catalog-gated multi-turn reasoning replay for AIProxer.
 
-When a client later submits an assistant turn without reasoning that the proxy previously observed on the same authoritative session, this feature can restore uniquely missing reasoning onto a fresh candidate clone before backend open. Spec: [`.kiro/specs/archive/reasoning-output-preservation/`](../.kiro/specs/archive/reasoning-output-preservation/).
+When a client later submits an assistant turn without reasoning that the proxy previously observed on the same authoritative session, this feature can restore uniquely missing reasoning onto a fresh candidate clone before backend open.
 
 ## Goals
 
@@ -182,12 +182,12 @@ behaviour.
 - Feature telemetry / `BuildSafeInventory` expose only fixed outcomes and aggregate counts/bytes: `observed`, `preserved`, `missing`, `restored`, `ambiguous`, `conflicting`, `unmatched`, `unrepresentable`, `state_error`, `evicted`, `oversize`. CLI `aipstd inventory` shows participant posture only (not these aggregates).
 - Never log reasoning text, signatures, opaque JSON, anchors, excerpts, or session partition keys.
 
-## Optional semantic compression (follow-up #369, disabled by default)
+## Optional semantic compression (follow-up, disabled by default)
 
 Additive nested `compression` under this feature; standard injected `reasoning-output-preservation: restore` ships with `compression.enabled: false` and no compressor route. Enabling requires explicit `route` and `egress_policy_ref`; config validation rejects missing route/policy, unknown keys, non-positive bounds, unsafe maxima, and aggregate limits smaller than per-session limits.
 
 - **Lossy and bounded, never exact.** Only canonically `openai.chat.reasoning_text.v1` plain text without signature/opaque/exact authority is eligible (`ReplaySemanticText`); OpenAI Responses exact items (`openai.responses.reasoning_item.v1`), Anthropic signed `thinking` / `redacted_thinking`, encrypted/opaque, unknown dialects, and mixed exact-bearing placements fail closed and never enter compressor input. Truncation/token dropping is not claimed as semantic equivalence; raw `max_output_bytes` is enforced before JSON decode and decoded `max_surrogate_bytes` + savings (`min_saved_bytes`, `min_savings_ratio`) are validated after decode.
-- **Disabled default, no exact-compression fallback.** `compression.enabled` omitted/false produces zero compressor requests, pending state, surrogate bytes, compression telemetry, or additional billable inference — byte-equivalent to pre-369 preservation. `enabled: true` defaults to `mode: shadow`; no `max_surrogate_bytes` compression without explicit `mode: active`.
+- **Disabled default, no exact-compression fallback.** `compression.enabled` omitted/false produces zero compressor requests, pending state, surrogate bytes, compression telemetry, or additional billable inference — byte-equivalent to preservation without compression. `enabled: true` defaults to `mode: shadow`; no `max_surrogate_bytes` compression without explicit `mode: active`.
 - **Shadow vs active.** `shadow` executes the full lane (classification → reservation → egress decision → detached no-tools auxiliary submit → non-blocking Poll adoption → raw-bound extraction → strict decode → CAS attach) but every `AttemptTransform` still replays the original reasoning; evidence is `shadow_ready` hypothetical only. `active` replays a surrogate only when the same canonical classifier still returns `ReplaySemanticText`, the stored surrogate correlates (artifact ID, original digest, `SemanticDigest`, `EgressPolicyHash`, policy revision), existing destination `ReasoningReplaySupport` can represent the original dialect, and all byte/savings bounds pass — every uncertainty falls back to original/`on_unrepresentable`.
 - **Privacy / egress gate.** `SemanticText` does not imply sensitivity clearance. Before any remote compressor submission the selected `route`, purpose `reasoning_semantic_compression`, and originating trusted scope pass an allow / `redact_then_allow` / `deny` decision. `deny` or missing required policy skips compression; `redact_then_allow` sanitizes via the existing trusted `secretguard` authority locally before input-byte accounting and prompt construction. Control-plane role/visibility/lineage/principal scope stay in the auxiliary envelope/execution context for authorization/billing and never enter `Call.Messages`, compressor JSON payload, or content-bearing telemetry. Explicit `route` alone is never consent.
 - **Budgeted optional state never evicts originals.** Pending/surrogate bytes are accounted separately from authoritative `ReasoningBytes` FIFO and bounded both per-session (`max_pending_per_session`, `max_surrogate_bytes_per_session`/`max_surrogate_bytes`) and feature-instance aggregate (`max_pending_total`, `max_surrogate_bytes_total`). Exhaustion rejects optional state and `Forget`s submitted jobs when safe; incurred provider work remains billable. Reservation precedes provider submission; late/stale/expiry/eviction results decrement counters exactly once via CAS.
@@ -216,48 +216,16 @@ Additive nested `compression` under this feature; standard injected `reasoning-o
 - Installed/enabled still leaves unmatched models inactive for that request — no store I/O, event buffering, restore, or feature telemetry; eligibility remains catalog/rule gated.
 - Go v1 state is process-local only; do not expect cross-process or cross-replica continuity.
 
-## Full HTTP E2E validation
+## Verification scope
 
-Follow-up spec: [`.kiro/specs/archive/reasoning-preservation-e2e-validation/`](../.kiro/specs/archive/reasoning-preservation-e2e-validation/) (parent issue [#157](https://github.com/aiproxer/aiproxer-enterprise/issues/157); parent feature spec [`.kiro/specs/archive/reasoning-output-preservation/`](../.kiro/specs/archive/reasoning-output-preservation/)).
+The default suite checks Chat, Responses, and Anthropic protocol adapters using
+local protocol emulators, including streaming, tool turns, and restore opt-out:
 
-Proofs drive a stateful client transcript and independent backend-request oracle through `runtimebundle.BuildHost` + `stdhttp` + real Chat/Anthropic adapters + protocol emulators (`internal/refbackend`). Failures report seed/mode/turn/structural reason codes only — never reasoning text, signatures, opaque payloads, anchors, or raw bodies.
-
-| Suite | Gate | What it covers |
-|-------|------|----------------|
-| Deterministic controls | Default `go test` / `make test-unit` | OpenAI Chat + OpenAI Responses FE×BE topology (stream/nonstream, presence, tools, session/anchor, cross-dialect reject/`log_skip`, gating/opt-out) |
-| Default-on injection / catalog boundary | Default suite | Absent-row standard injection: Moonshot restore, GPT 5.5 restore, GPT 5.6 inert, unmatched family inert, explicit `enabled: false` opt-out (`TestReasoningPreservationHTTP_DefaultOnInjection`) |
-| Anthropic cross-check | Default suite | Signed `thinking` / `redacted_thinking` observe/restore (or observe-only) through real Anthropic adapters |
-| Seeded Responses presence smoke | Default suite | Deterministic `reasoninge2e.ResponsesSmokeCases` + topology subtest `responses_seeded_presence_smoke` (fixed seed, content-safe traces) |
-| Seeded Chat matrix 64×20 | `//go:build precommit` | 16 `random_backend_drop_all` + 16 `always_reason_random_client` + 32 `combined`; 20 HTTP turns/seed; run via `make qa` tagged suite or targeted `go test -tags=precommit -run TestReasoningPreservationHTTP_RandomMatrix ./internal/stdhttp/` (not lightweight `make test-precommit-extra`) |
-| Soak 1000×100 | Env `AIP_REASONING_E2E_SOAK=1` + `make test-reasoning-e2e-soak` | Same full HTTP stack; 250/250/500 mode split; bounded workers; **not** a PR/default gate. Local smoke may override seeds/turns/workers |
-
-```bash
-# Deterministic Chat + Responses topology + Anthropic + default-on HTTP E2E (default tags)
-go test -count=1 -run 'TestReasoningPreservationHTTP' ./internal/stdhttp/
-# Focused default-on / catalog-boundary controls
-go test -count=1 -run TestReasoningPreservationHTTP_DefaultOnInjection ./internal/stdhttp/
-
-# Precommit 64×20 Chat matrix
-go test -tags=precommit -count=1 -run TestReasoningPreservationHTTP_RandomMatrix ./internal/stdhttp/
-
-# Opt-in soak (defaults 1000 seeds × 100 turns; override for smoke)
-AIP_REASONING_E2E_SEEDS=3 AIP_REASONING_E2E_TURNS=4 AIP_REASONING_E2E_WORKERS=2 make test-reasoning-e2e-soak
-
-# Single-seed soak replay (one command)
-AIP_REASONING_E2E_SOAK=1 AIP_REASONING_E2E_MODE=combined AIP_REASONING_E2E_SEED=42 \
-  go test -tags=precommit -run TestReasoningPreservationHTTP_Soak -count=1 ./internal/stdhttp/
+```sh
+go test -count=1 -run TestReasoningPreservationHTTP ./internal/stdhttp/
 ```
 
-Soak env: `AIP_REASONING_E2E_SOAK=1` (required), `AIP_REASONING_E2E_SEEDS` (default 1000), `AIP_REASONING_E2E_TURNS` (default 100), `AIP_REASONING_E2E_WORKERS` (default 4, max 32), replay pair `AIP_REASONING_E2E_MODE` + `AIP_REASONING_E2E_SEED`. Nightly/manual workflow: `.github/workflows/reasoning-e2e-soak-nightly.yml` (not attached to PR `qa.yml` or `race-fuzz-nightly.yml`).
-
-**OpenAI Chat** remains the deep randomized matrix surface. **OpenAI Responses** exact preservation is covered by the default-tag FE×BE topology matrix, seeded presence smoke, refbackend/refclient harness, and package-level exact ingest/encode/restore tests. Spec: [`.kiro/specs/archive/openai-responses-reasoning-preservation/`](../.kiro/specs/archive/openai-responses-reasoning-preservation/). Release-grade claim still requires external gates listed in [release-gates.md](release-gates.md) (Linux race, fuzz, soak).
-
-## Release evidence pointers
-
-- Phase 5 runtime/feature proofs: `TestPhase5_*` under `internal/core/runtime` and `internal/plugins/features/reasoningpreservation`.
-- Full HTTP E2E: `TestReasoningPreservationHTTP*` under `internal/stdhttp` (Chat matrix/soak require `-tags=precommit`; soak also requires `AIP_REASONING_E2E_SOAK=1`).
-- Responses exact path: `internal/plugins/protocols/openairesponsesitem`, `openairesponsestream`, FE/BE openairesponses, feature exact observer/restore, topology matrix.
-- Adapter/parity: dialect encode + `internal/plugins/frontends/parity` VisibleThinker reasoning tests.
-- Fuzz: `FuzzComputeAnchor`, `FuzzDecodeConfig`, `FuzzCanonizeReasoningItemOpaque`, FE decode / BE stream / exact observer targets (short local smoke; 30s release run separately).
-- Architecture: official features must not import `internal/core`; FE must not import BE (`internal/archtest`).
-- Follow-up exact Responses productionization: [`.kiro/specs/archive/openai-responses-reasoning-preservation/`](../.kiro/specs/archive/openai-responses-reasoning-preservation/).
+These fixtures do not certify every external provider or model version.
+Preservation remains gated by the configured compatibility catalog. Test a
+representative conversation against your chosen provider before deployment,
+and do not log reasoning text or opaque provider payloads.

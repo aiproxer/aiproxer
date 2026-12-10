@@ -1,7 +1,6 @@
 package injection
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -10,6 +9,7 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/plugins/features/compactioncontinuity/capsule"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 const (
@@ -113,7 +113,7 @@ func SerializeBlock(e capsule.Envelope, expectedBranch string, limits Projection
 		OpenQuestions:        cloneFacts(e.OpenQuestions),
 	}
 	sortProjection(&p)
-	payload, err := json.Marshal(p)
+	payload, err := jsoncodec.Marshal(p)
 	if err != nil {
 		return nil, fmt.Errorf("%w: serialize projection: %v", ErrInvalidInput, err)
 	}
@@ -192,11 +192,6 @@ func Inject(in Input) (Outcome, error) {
 			Role:    aipapi.RoleDeveloper,
 			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: string(block)}},
 		})
-	} else {
-		mutated.Instructions = append(mutated.Instructions, aipapi.Message{
-			Role:  aipapi.RoleDeveloper,
-			Parts: []aipapi.Part{aipapi.TextPart(string(block))},
-		})
 	}
 	if err := mutated.Validate(); err != nil {
 		return out, fmt.Errorf("%w: %v", ErrProjectionInvalid, err)
@@ -231,11 +226,7 @@ func HasProjection(call aipapi.Call, e capsule.Envelope, expectedBranch string, 
 		}
 		return item.Role == aipapi.RoleDeveloper && item.Content[0].Text == string(block) || item.Role == aipapi.RoleSystem && item.Content[0].Text == string(block)
 	}
-	if len(call.Instructions) == 0 {
-		return false
-	}
-	message := call.Instructions[len(call.Instructions)-1]
-	return (message.Role == aipapi.RoleDeveloper || message.Role == aipapi.RoleSystem) && len(message.Parts) == 1 && message.Parts[0].Kind == aipapi.PartText && message.Parts[0].Text == string(block)
+	return false
 }
 
 func validateLimits(limits ProjectionLimits) error {
@@ -297,7 +288,7 @@ func cloneCallPreservingPresence(in aipapi.Call) aipapi.Call {
 		out.SemanticExtensions = make([]aipapi.SemanticExtension, 0)
 	}
 	if in.Extensions != nil && out.Extensions == nil {
-		out.Extensions = make(map[string]json.RawMessage)
+		out.Extensions = make(map[string]jsoncodec.RawMessage)
 	}
 	return out
 }

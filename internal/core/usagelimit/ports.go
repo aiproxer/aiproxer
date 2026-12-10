@@ -3,6 +3,7 @@ package usagelimit
 import (
 	"time"
 
+	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/controlplane"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/economics"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
@@ -120,6 +121,9 @@ type AdmissionResult struct {
 	BoundVersion economics.PolicySnapshotRef
 	// BoundRatingVersion is the rating/catalog snapshot identity when known (14.3).
 	BoundRatingVersion economics.RatingSnapshotRef
+	// LimitDenial is optional in-process evidence of the selected denial, already
+	// approved for disclosure by its owner. It is ignored on non-denial outcomes.
+	LimitDenial *aipapi.LimitDenialDetails `json:"-"`
 }
 
 // SettlementKind classifies the settlement path.

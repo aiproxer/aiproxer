@@ -252,6 +252,12 @@ func (m *Manager) markTombstoneLocked(pending *PendingCall, code string) {
 			m.nameTombstones[key] = nameTombstone{code: code, at: m.now()}
 		}
 	}
+	if pending.Name != "" && pending.PrefixByNameSeparateText != ([32]byte{}) {
+		key := nameTombstoneKey{name: pending.Name, prefix: pending.PrefixByNameSeparateText, args: pending.ArgsDigest}
+		if _, exists := m.nameTombstones[key]; !exists {
+			m.nameTombstones[key] = nameTombstone{code: code, at: m.now()}
+		}
+	}
 }
 
 // Lookup resolves the parked conversation a tool result continues. It never
@@ -380,10 +386,10 @@ func (s *Session) nameProofMatches(proof NameProof) bool {
 	if s.pending == nil || s.pending.Name != proof.Name {
 		return false
 	}
-	if proof.Prefix == ([32]byte{}) || s.pending.PrefixByName == ([32]byte{}) {
+	if proof.Prefix == ([32]byte{}) {
 		return false
 	}
-	return PrefixesEqual(s.pending.PrefixByName, proof.Prefix) && s.pending.ArgsDigest == proof.ArgsDigest
+	return s.pending.namePrefixMatches(proof.Prefix) && s.pending.ArgsDigest == proof.ArgsDigest
 }
 
 // PendingCallID reports the pending call of one session, used by tests and

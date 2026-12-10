@@ -2,13 +2,14 @@ package reasoningpreservation
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"math"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // SurrogateDecodeOutcome is the typed content-free outcome of strict decoding.
@@ -112,7 +113,7 @@ func DecodeSurrogate(raw []byte, params SurrogateDecodeParams) (ReasoningSurroga
 	if len(trimmed) == 0 {
 		return ReasoningSurrogate{Sanitization: "none"}, OutcomeDecodeInvalid, fmt.Errorf("%w: empty JSON", ErrSurrogateDecodeInvalid)
 	}
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec := jsoncodec.NewDecoder(bytes.NewReader(trimmed))
 	dec.DisallowUnknownFields()
 	type wireSeg struct {
 		Index int    `json:"index"`
@@ -126,7 +127,7 @@ func DecodeSurrogate(raw []byte, params SurrogateDecodeParams) (ReasoningSurroga
 	if err := dec.Decode(&wire); err != nil {
 		return ReasoningSurrogate{Sanitization: "none"}, OutcomeDecodeInvalid, fmt.Errorf("%w: %v", ErrSurrogateDecodeInvalid, err)
 	}
-	var extra json.RawMessage
+	var extra jsoncodec.RawMessage
 	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
 		return ReasoningSurrogate{Sanitization: "none"}, OutcomeDecodeInvalid, fmt.Errorf("%w: trailing JSON", ErrSurrogateDecodeInvalid)
 	}

@@ -18,6 +18,8 @@ func NewGuard(cfg Config) sdk.Guard {
 	return &guard{cfg: cfg}
 }
 
+func (*guard) AcceptsContentBlobs() bool { return true }
+
 func (g *guard) ID() string { return ID }
 
 func (g *guard) Order() int {

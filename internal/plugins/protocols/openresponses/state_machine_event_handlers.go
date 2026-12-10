@@ -3,6 +3,7 @@ package openresponses
 import (
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -232,7 +233,7 @@ func (sm *StateMachine) handleToolCallStarted(ev aipapi.Event, events *[]StreamE
 		ToolCall: &aipapi.ToolCallItem{
 			CallID:    callID,
 			Name:      ev.ToolName,
-			Arguments: []byte{},
+			Arguments: "",
 		},
 	}
 	sm.trajectory = append(sm.trajectory, tcItem)
@@ -280,6 +281,9 @@ func (sm *StateMachine) handleToolCallArgsDelta(ev aipapi.Event, events *[]Strea
 	if !ok || idx < 0 || idx >= len(sm.trajectory) || sm.trajectory[idx].ToolCall == nil {
 		return &SequenceError{Code: "tool_args_without_item", Event: string(ev.Kind), ID: callID, Sequence: sm.sequenceNum, Message: "tool call args delta without active tool call item", Err: ErrMismatchedID}
 	}
+	if !utf8.ValidString(ev.Delta) {
+		return &SequenceError{Code: "invalid_tool_arguments_utf8", Event: string(ev.Kind), ID: callID, Sequence: sm.sequenceNum, Message: "tool argument delta is not valid UTF-8"}
+	}
 	if err := sm.reserveEncodedDelta(ev.Delta); err != nil {
 		return err
 	}
@@ -288,7 +292,7 @@ func (sm *StateMachine) handleToolCallArgsDelta(ev aipapi.Event, events *[]Strea
 	builderPresent := builder != nil
 	if builder == nil {
 		builder = &deltaBuffer{}
-		builder.Write(item.ToolCall.Arguments)
+		builder.WriteString(item.ToolCall.Arguments)
 		sm.toolArgBuilders[idx] = builder
 	}
 	sm.journalToolArgBuffer(idx, builder, builderPresent)

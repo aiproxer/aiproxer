@@ -25,8 +25,7 @@ func TestParallelWinnerTransportFollowsArmTTFTAfterRaceDecision(t *testing.T) {
 	require.NotEqual(t, ttftTimeoutNone, deadline.scope, "setup: no TTFT scope")
 	defer cancelArm()
 
-	requestCtx, cancelRequest := context.WithCancel(context.Background())
-	defer cancelRequest()
+	requestCtx := t.Context()
 	transport := newAttemptTransport(requestCtx)
 	transport.followTTFTDeadline(requestCtx, deadline.deadline, budget)
 	defer transport.release()

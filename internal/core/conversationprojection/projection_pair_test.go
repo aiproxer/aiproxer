@@ -73,6 +73,42 @@ func TestProjectWithFilteredBaseline_ParityAndOwnership(t *testing.T) {
 	}
 }
 
+func TestReassert_DerivedBaselineMatchesExplicitFilter(t *testing.T) {
+	for _, ordered := range []bool{false, true} {
+		name := "legacy"
+		call := benchCallWithMessages(2)
+		excluded, err := cp.MessageIdentityOf(call.Messages[1])
+		if ordered {
+			name = "item"
+			call = benchCallWithItems(2)
+			excluded, err = cp.ItemIdentityOf(call.Items[1])
+			call.Items = append(call.Items, aipapi.Item{Kind: aipapi.ItemKindItemReference, ID: "ref-removed", Reference: &aipapi.ItemReference{ID: "id-1"}})
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Run(name, func(t *testing.T) {
+			snap := benchSnapshot64Overlays256KiB()
+			snap.Steering = snap.Steering[:1]
+			snap.NeverBackend = []cp.Tag{{Identity: excluded}}
+			_, ev, err := cp.Project(call, snap)
+			if err != nil {
+				t.Fatal(err)
+			}
+			late := aipapi.CloneCall(call)
+			filtered, err := cp.FilterNeverBackend(late, snap)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, wantEv, wantErr := cp.Reassert(late, snap, ev.Provenance, filtered)
+			got, gotEv, gotErr := cp.Reassert(late, snap, ev.Provenance, aipapi.Call{})
+			if wantErr != nil || gotErr != nil || !reflect.DeepEqual(got, want) || !reflect.DeepEqual(gotEv, wantEv) {
+				t.Fatalf("derived baseline differs: explicit=%v derived=%v", wantErr, gotErr)
+			}
+		})
+	}
+}
+
 func TestProjectWithFilteredBaseline_DistinguishesBaselineFailure(t *testing.T) {
 	call := benchCallWithItems(1)
 	excluded, err := cp.ItemIdentityOf(call.Items[0])

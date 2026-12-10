@@ -64,7 +64,7 @@ func TestResolveRoute_reportsTheOriginOfEveryRouteSource(t *testing.T) {
 		body := []byte(`{"model":"plain-model"}`)
 		resolved := resolvePreAdmissionRoute(spec, newRequest().Header, PathMatch{})
 		// The body-dependent half runs under the decode-admission permit.
-		resolved = resolveBodyModelRoute(t.Context(), spec, resolved, body)
+		resolved = resolveBodyModelRoute(t.Context(), spec, resolved, body, bodyModel{})
 		if resolved.Selector != "wire-backend:default-model" {
 			t.Fatalf("selector = %q", resolved.Selector)
 		}
@@ -82,7 +82,7 @@ func TestResolveRoute_reportsTheOriginOfEveryRouteSource(t *testing.T) {
 		body := []byte(`{"model":"wire-backend:model-a"}`)
 		resolved := resolvePreAdmissionRoute(spec, newRequest().Header, PathMatch{})
 		// The body-dependent half runs under the decode-admission permit.
-		resolved = resolveBodyModelRoute(t.Context(), spec, resolved, body)
+		resolved = resolveBodyModelRoute(t.Context(), spec, resolved, body, bodyModel{})
 		if resolved.Selector != "wire-backend:model-a" {
 			t.Fatalf("selector = %q", resolved.Selector)
 		}
@@ -90,4 +90,61 @@ func TestResolveRoute_reportsTheOriginOfEveryRouteSource(t *testing.T) {
 			t.Fatalf("origin = %q want explicit", resolved.Origin)
 		}
 	})
+}
+
+// TestResolveBodyModelRoute_usesIngressScanModel proves the body-model route
+// decision consumes the model value the ingress preflight scan recorded instead
+// of decoding the whole request body again. The body here is deliberately
+// different (and malformed) so a second full-body decode would be observable.
+func TestResolveBodyModelRoute_usesIngressScanModel(t *testing.T) {
+	t.Parallel()
+	spec := &Spec[struct{}]{}
+	spec.RoutePrefixes = routeselect.NewPrefixSet([]string{"wire-backend"})
+	spec.RouteFromBodyModel = true
+	spec.DefaultRouteSelector = "wire-backend:default-model"
+	body := []byte(`{"model": not-json`)
+
+	scanned := bodyModel{value: "wire-backend:from-scan", ok: true}
+	resolved := resolveBodyModelRoute(t.Context(), spec, routing.ResolvedRoute{}, body, scanned)
+	if resolved.Selector != "wire-backend:from-scan" || resolved.Origin != routing.RouteOriginExplicit {
+		t.Fatalf("selector = %q origin = %q, want wire-backend:from-scan explicit", resolved.Selector, resolved.Origin)
+	}
+
+	// Without scan evidence the helper keeps the historical whole-body decode.
+	resolved = resolveBodyModelRoute(t.Context(), spec, routing.ResolvedRoute{}, []byte(`{"model":"wire-backend:from-body"}`), bodyModel{})
+	if resolved.Selector != "wire-backend:from-body" || resolved.Origin != routing.RouteOriginExplicit {
+		t.Fatalf("selector = %q origin = %q, want wire-backend:from-body explicit", resolved.Selector, resolved.Origin)
+	}
+}
+
+// TestResolveDecodeRoute_usesIngressScanModel proves the standard model route
+// consumes scan evidence while custom body resolvers keep their payload-based
+// fallback and explicit header routes still win.
+func TestResolveDecodeRoute_usesIngressScanModel(t *testing.T) {
+	t.Parallel()
+	spec := &Spec[struct{}]{}
+	spec.RoutePrefixes = routeselect.NewPrefixSet([]string{"wire-backend"})
+	spec.RouteFromBodyModel = true
+	spec.DefaultRouteSelector = "wire-backend:default-model"
+	scanned := bodyModel{value: "wire-backend:from-scan", ok: true}
+	body := []byte(`{"model":"wire-backend:from-body"}`)
+
+	resolved := resolveDecodeRoute(t.Context(), spec, routing.ResolvedRoute{}, PathMatch{}, body, scanned)
+	if resolved.Selector != "wire-backend:from-scan" || resolved.Origin != routing.RouteOriginExplicit {
+		t.Fatalf("default branch: selector = %q origin = %q, want wire-backend:from-scan explicit", resolved.Selector, resolved.Origin)
+	}
+
+	spec.ResolveBodyRoute = func([]byte, PathMatch) routing.ResolvedRoute {
+		return routing.ResolvedRoute{Selector: "wire-backend:hook-model"}
+	}
+	resolved = resolveDecodeRoute(t.Context(), spec, routing.ResolvedRoute{}, PathMatch{}, body, scanned)
+	if resolved.Selector != "wire-backend:from-body" || resolved.Origin != routing.RouteOriginExplicit {
+		t.Fatalf("hook branch: selector = %q origin = %q, want wire-backend:from-body explicit", resolved.Selector, resolved.Origin)
+	}
+
+	noHook := &Spec[struct{}]{Config: spec.Config}
+	resolved = resolveDecodeRoute(t.Context(), noHook, routing.ExplicitRoute("wire-backend:header-model"), PathMatch{}, body, scanned)
+	if resolved.Selector != "wire-backend:header-model" {
+		t.Fatalf("path/header route overridden: selector = %q", resolved.Selector)
+	}
 }

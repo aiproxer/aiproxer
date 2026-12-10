@@ -3,13 +3,14 @@ package service
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin"
 	"github.com/aiproxer/aiproxer/pkg/credpool"
@@ -64,7 +65,7 @@ func (i *instance) listCloudModels(ctx context.Context, limit uint32) (backendpl
 			Name string `json:"name"`
 		} `json:"models"`
 	}
-	if err := json.Unmarshal(raw, &payload); err != nil {
+	if err := jsoncodec.Unmarshal(raw, &payload); err != nil {
 		return backendplugin.ListModelsResponse{}, fmt.Errorf("ollama-cloud: tags json: %w", err)
 	}
 	out := make([]backendplugin.ModelDescriptor, 0, len(payload.Models))
@@ -160,7 +161,7 @@ func (i *instance) fetchCaps(ctx context.Context, nativeID string) (backendplugi
 	if root == "" {
 		root = nativeRootFromBase(i.cfg.BaseURL)
 	}
-	body, _ := json.Marshal(map[string]string{"name": nativeID})
+	body, _ := jsoncodec.Marshal(map[string]string{"name": nativeID})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(root, "/")+"/api/show", bytes.NewReader(body))
 	if err != nil {
 		return backendplugin.CapabilitySummary{}, err
@@ -177,7 +178,7 @@ func (i *instance) fetchCaps(ctx context.Context, nativeID string) (backendplugi
 	var payload struct {
 		Capabilities []string `json:"capabilities"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&payload); err != nil {
+	if err := jsoncodec.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&payload); err != nil {
 		return backendplugin.CapabilitySummary{}, err
 	}
 	return capsFromOllama(payload.Capabilities), nil

@@ -2,7 +2,6 @@ package openairesponses_test
 
 import (
 	"encoding/json"
-	"errors"
 	"slices"
 	"testing"
 
@@ -63,33 +62,5 @@ func TestDecodeCreate_NamespaceAndHostedWebSearchCoexistWithoutCrossContaminatio
 	}
 	if err := decoded.Call.Validate(); err != nil {
 		t.Fatalf("the combined canonical call is invalid: %v", err)
-	}
-}
-
-// TestProfile_NamespaceAndHostedWebSearchBothDeclineBeforeWire pins the wire
-// fast path for the combined shape: a raw namespace declaration together with a
-// raw hosted web-search declaration must never be raw-forwarded. Each guard is
-// also pinned independently by its own suite; this case proves they compose
-// without either shape slipping through.
-func TestProfile_NamespaceAndHostedWebSearchBothDeclineBeforeWire(t *testing.T) {
-	t.Parallel()
-	body := []byte(`{
-		"model":"gpt-4o",
-		"stream":true,
-		"input":"delegate and search",
-		"tools":[
-			{"type":"namespace","name":"multi_agent_v1","tools":[
-				{"type":"function","name":"close_agent","parameters":{"type":"object"}}
-			]},
-			{"type":"web_search_preview"}
-		]
-	}`)
-	_, err := openairesponses.NewProfile().CompileProof(t.Context(), defaultProofInput(body, "stub:gpt-4o", nil))
-	if err == nil {
-		t.Fatal("the combined namespace + hosted web-search request must decline to canonical processing")
-	}
-	if !errors.Is(err, openairesponses.ErrHostedWebSearchRequiresCanonicalDecode) &&
-		!errors.Is(err, openairesponses.ErrNamespaceToolsRequiresCanonicalDecode) {
-		t.Fatalf("the combined request must be declined by a tool-shape fast-path guard, got %v", err)
 	}
 }

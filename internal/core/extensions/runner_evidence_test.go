@@ -3,8 +3,10 @@ package extensions_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/execctx"
 	"github.com/aiproxer/aiproxer/internal/core/extensions"
@@ -225,6 +227,120 @@ func TestRunToolPolicyStage_EmitsPerPolicyEvidence(t *testing.T) {
 	}
 	if deny.ReasonCode != extensions.ReasonToolPolicyDenied {
 		t.Fatalf("tp-deny reason: got %q want %q", deny.ReasonCode, extensions.ReasonToolPolicyDenied)
+	}
+}
+
+type scopedToolPolicy struct {
+	toolPolSeq
+	prepared    sdkhooks.FailureMode
+	unavailable *int
+}
+
+func (p scopedToolPolicy) PrepareStage(context.Context) sdkhooks.StagePreparation {
+	return sdkhooks.StagePreparation{FailureMode: p.prepared, ReadOnly: p.prepared == sdkhooks.FailOpen}
+}
+
+func (p scopedToolPolicy) StageUnavailable(context.Context, policydecision.Context, sdkhooks.FailureMode) (*policydecision.Record, error) {
+	*p.unavailable++
+	return nil, nil
+}
+
+func TestRunToolPolicyStage_PreparedPosture(t *testing.T) {
+	for _, mode := range []sdkhooks.FailureMode{sdkhooks.FailOpen, sdkhooks.FailClosed} {
+		for _, failure := range []string{"error", "timeout"} {
+			t.Run(fmt.Sprintf("%v/%s", mode, failure), func(t *testing.T) {
+				unavailable := 0
+				joined := make(chan struct{})
+				p := scopedToolPolicy{
+					toolPolSeq: toolPolSeq{id: "scoped", mode: sdkhooks.FailClosed, handleHook: func(ctx context.Context, _ aipapi.ToolEvent, _ toolpolicy.Meta, _ toolpolicy.Services) (toolpolicy.Decision, error) {
+						defer close(joined)
+						if failure == "timeout" {
+							<-ctx.Done()
+							return toolpolicy.DecisionUnspecified, ctx.Err()
+						}
+						return toolpolicy.DecisionUnspecified, errors.New("fixture policy failure")
+					}},
+					prepared: mode, unavailable: &unavailable,
+				}
+				var budget extensions.TimeoutBudgetSource
+				if failure == "timeout" {
+					budget = extensions.StaticTimeoutBudgetSource{Budget: 20 * time.Millisecond}
+				}
+				ctx := withRunnerEvidenceAndBudget(t.Context(), &runnerEvidenceObserver{}, budget)
+				err := extensions.RunToolPolicyStage(extensions.ToolPolicyStageInput{Ctx: ctx, Policies: []toolpolicy.Policy{p}, Event: validToolEvent()})
+				select {
+				case <-joined:
+				case <-time.After(2 * time.Second):
+					t.Fatal("policy worker did not join")
+				}
+				if (err != nil) != (mode == sdkhooks.FailClosed) || unavailable != 1 {
+					t.Fatalf("error=%v unavailable=%d mode=%v", err, unavailable, mode)
+				}
+			})
+		}
+	}
+}
+
+type optionalReleaseEvidencePolicy struct{ toolPolSeq }
+
+func (optionalReleaseEvidencePolicy) ValidateRelease(context.Context, aipapi.Event, toolpolicy.Meta) (toolpolicy.ReleaseResult, error) {
+	panic("ordinary Handle must not invoke optional release")
+}
+
+func (optionalReleaseEvidencePolicy) AcceptRelease(context.Context, aipapi.Event, toolpolicy.Meta) (toolpolicy.ReleaseResult, error) {
+	panic("ordinary Handle must not invoke optional release")
+}
+
+func TestRunToolPolicyStage_OptionalReleaseKeepsOrdinaryEvidence(t *testing.T) {
+	for _, name := range []string{"allow", "unspecified", "deny", "error", "timeout"} {
+		t.Run(name, func(t *testing.T) {
+			obs := &runnerEvidenceObserver{}
+			joined := make(chan struct{})
+			p := optionalReleaseEvidencePolicy{toolPolSeq{id: "optional-release", mode: sdkhooks.FailClosed, handleHook: func(ctx context.Context, _ aipapi.ToolEvent, _ toolpolicy.Meta, _ toolpolicy.Services) (toolpolicy.Decision, error) {
+				defer close(joined)
+				switch name {
+				case "unspecified":
+					return toolpolicy.DecisionUnspecified, nil
+				case "deny":
+					return toolpolicy.DecisionDeny, nil
+				case "error":
+					return toolpolicy.DecisionUnspecified, errors.New("fixture policy failure")
+				case "timeout":
+					<-ctx.Done()
+					return toolpolicy.DecisionUnspecified, ctx.Err()
+				default:
+					return toolpolicy.DecisionAllow, nil
+				}
+			}}}
+			var budget extensions.TimeoutBudgetSource
+			if name == "timeout" {
+				budget = extensions.StaticTimeoutBudgetSource{Budget: 10 * time.Millisecond}
+			}
+			ctx := withRunnerEvidenceAndBudget(t.Context(), obs, budget)
+			err := extensions.RunToolPolicyStage(extensions.ToolPolicyStageInput{Ctx: ctx, Policies: []toolpolicy.Policy{p}, Event: validToolEvent()})
+			select {
+			case <-joined:
+			case <-time.After(2 * time.Second):
+				t.Fatal("policy worker did not join")
+			}
+			wantOutcome, wantReason := policydecision.OutcomeAllow, extensions.ReasonToolPolicyAllow
+			switch name {
+			case "deny":
+				wantOutcome, wantReason = policydecision.OutcomeDeny, extensions.ReasonToolPolicyDenied
+			case "error":
+				wantOutcome, wantReason = policydecision.OutcomeError, extensions.ReasonToolPolicyFailure
+			case "timeout":
+				wantOutcome, wantReason = policydecision.OutcomeError, extensions.PolicyReasonTimeout
+			}
+			failed := name == "deny" || name == "error" || name == "timeout"
+			if (err != nil) != failed {
+				t.Fatalf("err=%v failed=%v", err, failed)
+			}
+			records := obs.snapshot()
+			if len(records) != 1 || records[0].Outcome != wantOutcome || records[0].ReasonCode != wantReason || records[0].Provider.ID != p.ID() || !records[0].BackendAttempted {
+				t.Fatalf("records=%+v want=%s/%s", records, wantOutcome, wantReason)
+			}
+		})
 	}
 }
 

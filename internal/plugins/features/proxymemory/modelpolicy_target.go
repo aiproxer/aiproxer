@@ -38,7 +38,7 @@ import (
 // never echoes a value, so a refusal can be logged without carrying an
 // owner-supplied or operator-supplied string. A phase that is refused is
 // never dispatched (Requirement 1.4).
-func (c Config) CheckCompiledTarget(ctx context.Context, phase Phase, call aipapi.Call, target CompiledTarget) error {
+func (c Config) CheckCompiledTarget(ctx context.Context, phase Phase, _ aipapi.Call, target CompiledTarget) error {
 	policy, ok := c.Models.For(phase)
 	if !ok {
 		return &PolicyError{Phase: phase, Field: FieldRoute, Reason: "the phase is not part of the model policy"}
@@ -52,7 +52,7 @@ func (c Config) CheckCompiledTarget(ctx context.Context, phase Phase, call aipap
 		return err
 	}
 	for _, candidate := range target.Candidates {
-		if err := checkCompiledCandidate(phase, policy, effective, reference, hasReference, call, candidate); err != nil {
+		if err := checkCompiledCandidate(phase, policy, effective, reference, hasReference, candidate); err != nil {
 			return err
 		}
 	}
@@ -122,7 +122,6 @@ func checkCompiledCandidate(
 	effective PhaseTarget,
 	reference []CompiledIdentity,
 	hasReference bool,
-	call aipapi.Call,
 	candidate CompiledCandidate,
 ) error {
 	if err := checkLockedIdentity(phase, policy, effective, candidate, reference, hasReference); err != nil {
@@ -141,7 +140,7 @@ func checkCompiledCandidate(
 	if err := checkInventoryEffort(phase, policy.Inventory, candidate.Backend, candidate.Model, effort); err != nil {
 		return err
 	}
-	return checkEffortCapability(phase, call, candidate, effort)
+	return checkEffortCapability(phase, candidate, effort)
 }
 
 // checkLockedField refuses a candidate whose locked field carries a value
@@ -299,12 +298,11 @@ func checkInventoryEffort(phase Phase, inventory PhaseInventory, backend, model,
 // explicit denial. The per-value support is a provider-owned fact that the
 // pre-open guard applies at the provider open, where the provider's own answer
 // is available.
-func checkEffortCapability(phase Phase, call aipapi.Call, candidate CompiledCandidate, effort string) error {
+func checkEffortCapability(phase Phase, candidate CompiledCandidate, effort string) error {
 	if effort == "" {
 		return nil
 	}
-	negotiation := candidate.Negotiation(call)
-	if !slices.Contains(negotiation.Downgraded, aipapi.CapabilityReasoning) {
+	if _, supported := candidate.Capabilities[aipapi.CapabilityReasoning]; supported {
 		return nil
 	}
 	return fmt.Errorf("%w: %w", ErrReasoningCapabilityRefused, &PolicyError{

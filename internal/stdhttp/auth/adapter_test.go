@@ -234,6 +234,16 @@ func TestDefaultFrontendIDFromRequest(t *testing.T) {
 	}{
 		{"/v1beta/x", "gemini"},
 		{"/v1beta1/x", "gemini"},
+		// The native Gemini surface belongs to the same wire id.
+		{"/v1beta/batches", "gemini"},
+		{"/v1beta/batches/b1", "gemini"},
+		{"/v1beta/batches/b1:cancel", "gemini"},
+		{"/v1beta/files", "gemini"},
+		{"/v1beta/files/f1", "gemini"},
+		{"/v1beta/files/f1:download", "gemini"},
+		{"/upload/v1beta/files", "gemini"},
+		{"/download/v1beta/files/f1:download", "gemini"},
+		{"/v1beta/models/m:batchGenerateContent", "gemini"},
 		{"/v1/messages", "anthropic"},
 		{"/v1/chat/completions", "openai_compatible"},
 		{"/v1/responses", "openai_compatible"},

@@ -23,6 +23,7 @@ const (
 	// ReasonClientIPError classifies a request whose source address could not be
 	// resolved into a usable identity.
 	ReasonClientIPError Reason = "client_ip_error"
+	ReasonAdminIPBlock  Reason = "admin_ip_block"
 )
 
 // AllReasons returns the closed reason set in stable metric-label order.
@@ -32,6 +33,7 @@ func AllReasons() []Reason {
 		ReasonAuthFailureThreshold,
 		ReasonActiveQuarantine,
 		ReasonClientIPError,
+		ReasonAdminIPBlock,
 	}
 }
 

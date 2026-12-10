@@ -195,7 +195,8 @@ var (
 // bounding: every retained string, byte-slice, and slice field, including
 // nested Decision, Reasoning (with dialect), Item, Accounting, and UsageScopes
 // entries. The estimate includes element backing storage (slice length times
-// element size) and pointed-to struct storage for each non-nil pointer. It is
+// element size) and pointed-to struct storage. Item blobs count as their
+// logical payload bytes. It is
 // a cheap field walk without JSON marshaling and without reflection on the hot
 // path (element sizes are computed once above); a new memory-bearing Event
 // field must be added here (the coverage test in event_payload_bytes_test.go
@@ -211,13 +212,13 @@ func (e Event) PayloadBytes() int {
 	if e.Reasoning != nil {
 		n += reasoningPartSize + len(e.Reasoning.Dialect) + ReasoningPayloadBytes(e.Reasoning)
 	}
-	if e.Item != nil {
-		n += itemSize + e.Item.PayloadBytes()
-	}
 	n += accountingPayloadBytes(e.Accounting)
 	n += len(e.UsageScopes) * scopedUsageDeltaSize
 	for i := range e.UsageScopes {
 		n += accountingPayloadBytes(e.UsageScopes[i].Accounting)
+	}
+	if e.Item != nil {
+		return addPayloadBytes(n+itemSize, int64(e.Item.PayloadBytes()))
 	}
 	return n
 }

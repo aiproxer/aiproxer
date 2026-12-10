@@ -1,0 +1,57 @@
+package openairesponses
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+
+	filestore "github.com/aiproxer/aiproxer/internal/infra/continuation"
+	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	aipcont "github.com/aiproxer/aiproxer/pkg/aipsdk/continuation"
+	"github.com/stretchr/testify/require"
+)
+
+func TestPinPreenvelopeRecord(t *testing.T) {
+	input := aipapi.Call{
+		Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("Old request instruction; must not replay.")}}},
+		Messages: []aipapi.Message{
+			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("Decision: retain the original history.")}},
+			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
+				aipapi.TextPart("before"),
+				{Kind: aipapi.PartJSON, ToolCallID: "c1", ToolName: "work", Content: []byte(" { \"value\": 1 }\n")},
+				{Kind: aipapi.PartJSON, ToolCallID: "c2", ToolName: "work", Content: []byte("{\"value\":2}")},
+				aipapi.TextPart("after"),
+			}},
+		},
+	}
+	ordered, err := aipapi.AdaptCallForCandidate(input, aipapi.DefaultLegacyProjectionTarget(aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems), aipapi.ReasoningReplaySupport{}))
+	require.NoError(t, err)
+	require.Len(t, ordered.Items, 6)
+	for i := range ordered.Items {
+		ordered.Items[i].ID = ""
+	}
+	path := filepath.Join(t.TempDir(), "store.json")
+	store, err := filestore.NewFileStore(path, aipcont.DefaultStorageLimits())
+	require.NoError(t, err)
+	owner := aipcont.Scope{TenantID: "tenant", PrincipalID: "preenvelope"}
+	policy := aipcont.StoragePolicy{Mode: aipcont.PersistencePersistent}
+	id, err := store.Reserve(t.Context(), owner, policy)
+	require.NoError(t, err)
+	record := aipcont.ContinuationRecord{
+		ID: id, Scope: owner, ProfileID: ProfileID, Lineage: aipcont.Lineage{ProfileID: ProfileID}, Policy: policy,
+		InputItems: ordered.Items[1:2], OutputItems: ordered.Items[2:], Terminal: true, Status: aipcont.RecordStatusCompleted, ChainDepth: 1,
+	}
+	require.NoError(t, store.PutTerminal(t.Context(), record))
+	require.NoError(t, store.Close())
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(os.Getenv("RECORD_PIN"), data, 0600))
+	metadata, err := json.Marshal(struct {
+		ID       aipcont.ResponseID `json:"id"`
+		Producer string             `json:"producer"`
+	}{id, "9edd064d304de711c3f159632a584253c446b0f9"})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(os.Getenv("RECORD_PIN")+".meta.json", append(metadata, '\n'), 0600))
+	t.Logf("id=%s bytes=%d input=%d output=%d", id, len(data), len(record.InputItems), len(record.OutputItems))
+}

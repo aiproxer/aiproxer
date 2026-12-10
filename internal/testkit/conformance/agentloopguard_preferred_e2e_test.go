@@ -1340,9 +1340,14 @@ func TestPreferredProtocolE2E_ordinaryClientToolThenCompletionPreservesToolLifec
 	algAssertBoundedUpstreamCount(t, upstream, 2)
 	algAssertUpstreamCarries(t, upstream, 1, algRepairInstructionMarker)
 
-	// The client answers its own tool on the next turn. The answer is forwarded
+	// The client answers its own tool on the next turn. The Responses frontend
+	// rejects an orphan function_call_output, so a full-history client echoes the
+	// model-authored call it received before the result. The result is forwarded
 	// upstream exactly once, so the proxy neither dropped nor duplicated it.
-	secondBody := algCreateBodyWith(t, []any{algToolResultInput(algOrdinaryCallID, algToolResultOutput)}, false, algOrdinaryToolName)
+	secondBody := algCreateBodyWith(t, []any{
+		algEchoedToolCallInput(algOrdinaryCallID, algOrdinaryToolName, algOrdinaryToolArgs),
+		algToolResultInput(algOrdinaryCallID, algToolResultOutput),
+	}, false, algOrdinaryToolName)
 	status, secondFrames, err := algPostCreateBody(t.Context(), d, secondBody, false, tr)
 	if err != nil {
 		t.Fatalf("second create: %v", err)
@@ -1350,11 +1355,11 @@ func TestPreferredProtocolE2E_ordinaryClientToolThenCompletionPreservesToolLifec
 	if status != http.StatusOK {
 		t.Fatalf("second status = %d, want 200; wire=%s", status, algWireBody(secondFrames))
 	}
-	if got := strings.Count(upstream.at(t, 2), algOrdinaryCallID); got != 1 {
-		t.Fatalf("client tool result call id appears %d times upstream, want exactly 1; body=%s", got, upstream.at(t, 2))
+	if got := strings.Count(upstream.at(t, 2), algOrdinaryCallID); got != 2 {
+		t.Fatalf("the echoed call and its result must each cross upstream once (call id appearances = %d, want 2); body=%s", got, upstream.at(t, 2))
 	}
-	if strings.Contains(upstream.at(t, 2), algToolResultOutput) && strings.Count(upstream.at(t, 2), algToolResultOutput) != 1 {
-		t.Fatalf("the client tool result was forwarded more than once upstream; body=%s", upstream.at(t, 2))
+	if got := strings.Count(upstream.at(t, 2), algToolResultOutput); got != 1 {
+		t.Fatalf("the client tool result appears %d times upstream, want exactly 1; body=%s", got, upstream.at(t, 2))
 	}
 
 	// The bounded result is published exactly once on the completing turn.

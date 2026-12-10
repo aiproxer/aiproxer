@@ -6,8 +6,11 @@ import (
 	"testing"
 
 	"github.com/aiproxer/aiproxer/internal/core/config"
+	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/authority"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/scope"
+	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 )
 
 func TestBuildConcurrencyAuthorityDisabledIsNoop(t *testing.T) {
@@ -63,6 +66,41 @@ func TestBuildConcurrencyAuthorityWiresProvider(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestConfiguredConcurrencyRemainsScopedWithAdditionalRequestRegistration(t *testing.T) {
+	cfg := phase5ConcCfg(1, "scoped")
+	cfg.Accounting.Concurrency.Store = "memory"
+	cfg.Accounting.Concurrency.Rules[0].Mode = "strict"
+	bob := cfg.Accounting.Concurrency.Rules[0]
+	bob.ID = "bob-active"
+	bob.Match.Principal = config.AccountingAuthorityDimensionMatcherConfig{Value: scope.Known("bob")}
+	cfg.Accounting.Concurrency.Rules = append(cfg.Accounting.Concurrency.Rules, bob)
+	var empty yaml.Node
+	require.NoError(t, yaml.Unmarshal([]byte("{}"), &empty))
+	cfg.Plugins.Backends = []config.PluginConfig{{Kind: "stub", ID: "stub", Enabled: true, Config: empty}}
+	opts := baseAuthorityOptions(t)
+	provider := phase53Req{id: "additional-request-authority"}
+	opts.Production.RequestRegistrations = []authority.RequestRegistration{{Descriptor: provider.Describe(), Priority: authority.RequestPriorityQuotaBudgetRate, Provider: provider}}
+	_, built := mustProcessAndCandidate(t, cfg, opts)
+	open := func(user, request string) (aipapi.EventStream, error) {
+		ctx := scope.WithScope(t.Context(), scope.PrincipalScopeView{PrincipalID: scope.Known(user), SubjectKind: scope.SubjectHuman, Origin: scope.OriginClient})
+		return built.Executor().Execute(ctx, &aipapi.Call{ID: request, Route: aipapi.RouteIntent{Selector: "stub:test-model"}, Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}}})
+	}
+	alice, err := open("alice", "alice-one")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = alice.Close() })
+	other, err := open("bob", "bob-one")
+	require.NoError(t, err, "a separate configured principal lease must not be constrained by a synthetic global cap")
+	t.Cleanup(func() { _ = other.Close() })
+	denied, err := open("alice", "alice-two")
+	require.Nil(t, denied)
+	require.ErrorIs(t, err, aipapi.ErrPolicyDenied)
+	require.NoError(t, alice.Close())
+	next, err := open("alice", "alice-three")
+	require.NoError(t, err)
+	require.NoError(t, next.Close())
+	require.NoError(t, other.Close())
 }
 
 func TestBuildConcurrencyAuthoritySQLite(t *testing.T) {

@@ -2,9 +2,11 @@ package openailegacy_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -166,6 +168,67 @@ func bf403RequireFacts(t *testing.T, inputs []billing.PreparedSendInput, wantPro
 	}
 }
 
+type spilledText string
+
+func (s spilledText) Len() int64       { return int64(len(s)) }
+func (s spilledText) SHA256() [32]byte { return sha256.Sum256([]byte(s)) }
+func (s spilledText) Open() (io.ReadCloser, error) {
+	return io.NopCloser(strings.NewReader(string(s))), nil
+}
+
+func TestSpilledChatPreservesWire(t *testing.T) {
+	var captured atomic.Value
+	srv := httptest.NewServer(refbackend.NewHandler(refbackend.Config{OnRequestBody: func(raw []byte) {
+		captured.Store(string(raw))
+	}}))
+	t.Cleanup(srv.Close)
+	be := bf403NewBackend(srv, bf403Profile(), nil)
+	text := strings.Repeat("α <>& ", 12000) + "\u2028\n\"\\"
+	padded := "\u2003\t " + text + " \u2028\n"
+	blob, err := aipapi.NewContentBlob(spilledText(padded))
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := bf403Call(true)
+	send := func(p aipapi.Part) string {
+		call.Instructions = []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{p, aipapi.TextPart(" \t keep interior \u2003")}}}
+		control := &bf403Control{}
+		ctx := billing.WithPreparedSendControl(t.Context(), control)
+		stream, err := be.Open(ctx, call, bf403Candidate())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := aipapi.Collect(t.Context(), stream); err != nil {
+			t.Fatal(err)
+		}
+		wire, ok := captured.Load().(string)
+		if !ok {
+			t.Fatal("request body was not captured")
+		}
+		prepares, inputs, _, _, _ := control.snapshot()
+		if prepares != 1 || inputs[0].RequestDigest != fmt.Sprintf("%x", sha256.Sum256([]byte(wire))) {
+			t.Fatal("FS1 did not prepare the exact transmitted bytes")
+		}
+		return wire
+	}
+	want := send(aipapi.TextPart(padded))
+	got := send(aipapi.Part{Kind: aipapi.PartText, TextBlob: blob})
+	if got != want {
+		t.Fatalf("spilled JSON does not match inline (sizes %d vs %d)", len(got), len(want))
+	}
+	var payload struct {
+		Messages []struct {
+			Role, Content string
+		}
+	}
+	if err := json.Unmarshal([]byte(got), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if len(payload.Messages) == 0 || payload.Messages[0].Role != "system" || payload.Messages[0].Content != text+" \u2028\n\n\n \t keep interior" {
+		t.Fatal("system field did not preserve the joined instruction golden")
+	}
+}
+
 func TestFinancialSafetyBF403(t *testing.T) {
 	t.Run("stream", func(t *testing.T) {
 		var body atomic.Value
@@ -210,6 +273,9 @@ func TestFinancialSafetyBF403(t *testing.T) {
 		raw, ok := body.Load().([]byte)
 		if !ok {
 			t.Fatal("request body was not captured")
+		}
+		if want := fmt.Sprintf("%x", sha256.Sum256(raw)); inputs[0].RequestDigest != want {
+			t.Fatalf("prepared digest = %s, physical JSON digest = %s", inputs[0].RequestDigest, want)
 		}
 		decoded := bf403DecodeBody(t, raw)
 		if decoded["stream"] != true {

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -32,7 +33,7 @@ var knownInvocationRoles = map[Role]struct{}{
 	RoleSystem: {}, RoleDeveloper: {}, RoleUser: {}, RoleAssistant: {}, RoleTool: {},
 }
 
-func validateInvocationWire(inv Invocation) error {
+func validateInvocationWire(inv Invocation, pending invocationBlobIndex) error {
 	if err := validateInvocationSemanticAuthority(inv); err != nil {
 		return err
 	}
@@ -53,7 +54,7 @@ func validateInvocationWire(inv Invocation) error {
 		}
 		seenIDs := make(map[string]struct{}, len(inv.Items))
 		for i, item := range inv.Items {
-			if err := validateInvocationItem(item, fmt.Sprintf("Items[%d]", i)); err != nil {
+			if err := validateInvocationItem(item, fmt.Sprintf("Items[%d]", i), i, pending); err != nil {
 				return err
 			}
 			id := strings.TrimSpace(item.ID)
@@ -146,7 +147,7 @@ func isKnownCapabilityName(name string) bool {
 	}
 }
 
-func validateInvocationItem(item InvocationItem, field string) error {
+func validateInvocationItem(item InvocationItem, field string, index int, pending invocationBlobIndex) error {
 	kind := strings.ToLower(strings.TrimSpace(item.Kind))
 	if kind == "" {
 		return fmt.Errorf("%w: %s requires kind", ErrInvalidInvocation, field)
@@ -182,7 +183,7 @@ func validateInvocationItem(item InvocationItem, field string) error {
 		return ErrOversizedMessage
 	}
 	for j, cp := range item.Content {
-		if err := validateInvocationContentPart(cp, fmt.Sprintf("%s.Content[%d]", field, j)); err != nil {
+		if err := validateInvocationContentPart(cp, fmt.Sprintf("%s.Content[%d]", field, j), InvocationBlobSlot{Plane: InvocationBlobPlaneItemContent, ItemIndex: uint32(index), PartIndex: uint32(j)}, pending); err != nil {
 			return err
 		}
 	}
@@ -192,7 +193,7 @@ func validateInvocationItem(item InvocationItem, field string) error {
 		}
 	}
 	if item.ToolResult != nil {
-		if err := validateInvocationToolResult(*item.ToolResult, field+".ToolResult"); err != nil {
+		if err := validateInvocationToolResult(*item.ToolResult, field+".ToolResult", index, pending); err != nil {
 			return err
 		}
 	}
@@ -274,12 +275,15 @@ func validateInvocationToolCall(tc InvocationToolCall, field string) error {
 	if tc.Name != strings.TrimSpace(tc.Name) {
 		return fmt.Errorf("%w: %s name must not contain leading or trailing whitespace", ErrInvalidInvocation, field)
 	}
-	return tc.Arguments.Validate(DefaultMaxRawJSONBytes)
+	if len(tc.Arguments) > aipapi.MaxToolParametersBytes || !utf8.ValidString(tc.Arguments) {
+		return fmt.Errorf("%w: %s arguments must be bounded UTF-8 text", ErrInvalidInvocation, field)
+	}
+	return nil
 }
 
-func validateInvocationToolResult(tr InvocationToolResult, field string) error {
-	if strings.TrimSpace(tr.CallID) == "" || strings.TrimSpace(tr.Name) == "" {
-		return fmt.Errorf("%w: %s requires call id and name", ErrInvalidInvocation, field)
+func validateInvocationToolResult(tr InvocationToolResult, field string, index int, pending invocationBlobIndex) error {
+	if strings.TrimSpace(tr.CallID) == "" {
+		return fmt.Errorf("%w: %s requires call id", ErrInvalidInvocation, field)
 	}
 	if tr.Name != strings.TrimSpace(tr.Name) {
 		return fmt.Errorf("%w: %s name must not contain leading or trailing whitespace", ErrInvalidInvocation, field)
@@ -291,14 +295,15 @@ func validateInvocationToolResult(tr InvocationToolResult, field string) error {
 		return ErrOversizedMessage
 	}
 	for j, cp := range tr.StructuredParts {
-		if err := validateInvocationContentPart(cp, fmt.Sprintf("%s.StructuredParts[%d]", field, j)); err != nil {
+		if err := validateInvocationContentPart(cp, fmt.Sprintf("%s.StructuredParts[%d]", field, j), InvocationBlobSlot{Plane: InvocationBlobPlaneItemToolResultPart, ItemIndex: uint32(index), PartIndex: uint32(j)}, pending); err != nil {
 			return err
 		}
 	}
-	if tr.Output == nil && len(tr.StructuredParts) == 0 {
+	outputPending := pending.covers(InvocationBlobSlot{Plane: InvocationBlobPlaneItemToolResultOut, ItemIndex: uint32(index), Field: InvocationBlobFieldOutput})
+	if tr.Output == nil && !outputPending && len(tr.StructuredParts) == 0 {
 		return fmt.Errorf("%w: %s requires output or structured parts", ErrInvalidInvocation, field)
 	}
-	if tr.Output != nil && len(tr.StructuredParts) > 0 {
+	if (tr.Output != nil || outputPending) && len(tr.StructuredParts) > 0 {
 		return fmt.Errorf("%w: %s requires exactly one of output or structured parts", ErrInvalidInvocation, field)
 	}
 	return nil
@@ -343,7 +348,7 @@ func validateInvocationExtensionItem(e InvocationExtensionItem, field string) er
 	return e.Opaque.Validate(DefaultMaxRawJSONBytes)
 }
 
-func validateInvocationContentPart(cp InvocationContentPart, field string) error {
+func validateInvocationContentPart(cp InvocationContentPart, field string, slot InvocationBlobSlot, pending invocationBlobIndex) error {
 	if err := validatePartKind(cp.Kind); err != nil {
 		return fmt.Errorf("%w: %s: %w", ErrInvalidInvocation, field, err)
 	}
@@ -398,7 +403,7 @@ func validateInvocationContentPart(cp InvocationContentPart, field string) error
 	if err := cp.AnnotationData.Validate(DefaultMaxRawJSONBytes); err != nil {
 		return err
 	}
-	return validateInvocationContentPartUnion(cp, field)
+	return validateInvocationContentPartUnion(cp, field, slot, pending)
 }
 
 func validatePartKind(k PartKind) error {
@@ -433,10 +438,13 @@ func validateReasoningExactFields(summary, content, encrypted RawJSON, field str
 	return encrypted.Validate(DefaultMaxRawJSONBytes)
 }
 
-func validateInvocationContentPartUnion(cp InvocationContentPart, field string) error {
+func validateInvocationContentPartUnion(cp InvocationContentPart, field string, slot InvocationBlobSlot, pending invocationBlobIndex) error {
+	textPending := pending.coversField(slot, InvocationBlobFieldText)
+	refusalPending := pending.coversField(slot, InvocationBlobFieldRefusal)
+	fileDataPending := pending.coversField(slot, InvocationBlobFieldFileData)
 	switch cp.Kind {
 	case PartKindText, PartKindJSON, PartKindToolResult:
-		if cp.Text == nil || strings.TrimSpace(*cp.Text) == "" {
+		if !textPending && (cp.Text == nil || strings.TrimSpace(*cp.Text) == "") {
 			return fmt.Errorf("%w: %s requires text payload", ErrInvalidInvocation, field)
 		}
 		if hasConflictingContentFields(cp, "text") {
@@ -450,7 +458,7 @@ func validateInvocationContentPartUnion(cp InvocationContentPart, field string) 
 			return fmt.Errorf("%w: %s has conflicting content payloads", ErrInvalidInvocation, field)
 		}
 	case PartKindFileRef:
-		if cp.FileRef == nil && cp.FileData == nil {
+		if cp.FileRef == nil && cp.FileData == nil && !fileDataPending {
 			return fmt.Errorf("%w: %s requires file_ref or file_data", ErrInvalidInvocation, field)
 		}
 		if hasConflictingContentFields(cp, "file_ref", "file_data") {
@@ -471,7 +479,7 @@ func validateInvocationContentPartUnion(cp InvocationContentPart, field string) 
 			return fmt.Errorf("%w: %s has conflicting content payloads", ErrInvalidInvocation, field)
 		}
 	case PartKindRefusal:
-		if cp.Refusal == nil || strings.TrimSpace(*cp.Refusal) == "" {
+		if !refusalPending && (cp.Refusal == nil || strings.TrimSpace(*cp.Refusal) == "") {
 			return fmt.Errorf("%w: %s requires refusal", ErrInvalidInvocation, field)
 		}
 		if hasConflictingContentFields(cp, "refusal") {

@@ -104,7 +104,7 @@ func TestDecodeCreate_HostedWebSearchDeclarationRequiresExactExtension(t *testin
 
 	// A generic opaque-extension backend without the exact type is rejected.
 	without := aipapi.MatchRequirements(required, aipapi.ProtocolRequirements{
-		Capabilities: []aipapi.Capability{aipapi.CapabilityOpaqueExtensions},
+		Capabilities: []aipapi.Capability{aipapi.CapabilityOrderedItems, aipapi.CapabilityOpaqueExtensions},
 	}, aipapi.ReasoningReplaySupport{})
 	if without.Kind != aipapi.NegotiationReject {
 		t.Fatalf("a backend without the exact extension must be rejected, got %v", without.Kind)
@@ -114,7 +114,7 @@ func TestDecodeCreate_HostedWebSearchDeclarationRequiresExactExtension(t *testin
 	}
 
 	with := aipapi.MatchRequirements(required, aipapi.ProtocolRequirements{
-		Capabilities:   []aipapi.Capability{aipapi.CapabilityOpaqueExtensions},
+		Capabilities:   []aipapi.Capability{aipapi.CapabilityOrderedItems, aipapi.CapabilityOpaqueExtensions},
 		ExtensionTypes: required.ExtensionTypes,
 	}, aipapi.ReasoningReplaySupport{})
 	if with.Kind != aipapi.NegotiationLossless {

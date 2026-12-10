@@ -56,6 +56,15 @@ func TestEnsureHostID_AliasWithDotDotPublishesIntoTheResolvedRecord(t *testing.T
 	confirmed := captureConfirmedDirs(t)
 
 	id, err := store.EnsureHostID()
+	if runtime.GOOS == "windows" {
+		// Windows resolves ".." without taking the symlink into account, so
+		// the configured and resolved parents disagree and the store refuses
+		// rather than publishing (verifySameDirectory in pathid.go).
+		if err == nil {
+			t.Fatalf("EnsureHostID = %q, want refusal of the configured/resolved disagreement", id)
+		}
+		return
+	}
 	if err != nil {
 		t.Fatalf("EnsureHostID: %v", err)
 	}
@@ -194,6 +203,15 @@ func TestEnsureHostID_FirstStartThroughASymlinkAndDotDot(t *testing.T) {
 		t.Fatalf("NewHostStore(%q): %v", path, err)
 	}
 	id, err := store.EnsureHostID()
+	if runtime.GOOS == "windows" {
+		// Windows resolves ".." without taking the symlink into account, so
+		// the configured and resolved parents disagree and the store refuses
+		// rather than publishing (verifySameDirectory in pathid.go).
+		if err == nil {
+			t.Fatalf("EnsureHostID = %q, want refusal of the configured/resolved disagreement", id)
+		}
+		return
+	}
 	if err != nil {
 		t.Fatalf("EnsureHostID: %v", err)
 	}
@@ -476,7 +494,7 @@ func TestResolvePhysicalDir_UsesTheRootOfTheVolumeAsTheFirstAncestor(t *testing.
 // confirmed.
 type confirmedDirs struct {
 	mu   sync.Mutex
-	dirs map[string]bool
+	dirs []string
 }
 
 // captureConfirmedDirs swaps the package's directory-sync seam for the
@@ -484,12 +502,12 @@ type confirmedDirs struct {
 func captureConfirmedDirs(t *testing.T) *confirmedDirs {
 	t.Helper()
 
-	recorder := &confirmedDirs{dirs: map[string]bool{}}
+	recorder := &confirmedDirs{}
 	original := dirSync
 	t.Cleanup(func() { dirSync = original })
 	dirSync = func(dir string) error {
 		recorder.mu.Lock()
-		recorder.dirs[filepath.Clean(dir)] = true
+		recorder.dirs = append(recorder.dirs, dir)
 		recorder.mu.Unlock()
 		return original(dir)
 	}
@@ -497,15 +515,67 @@ func captureConfirmedDirs(t *testing.T) *confirmedDirs {
 }
 
 // contains reports whether the directory was confirmed.
+//
+// The comparison is by real identity, not by spelling: on Windows the
+// temporary root can be spelled with a short name (RUNNER~1) while the
+// store confirms the resolved long name (runneradmin), and case can
+// differ as well. The same file is confirmed whichever spelling names it.
 func (c *confirmedDirs) contains(dir string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.dirs[filepath.Clean(dir)]
+	for _, confirmed := range c.dirs {
+		if sameDirectoryByIdentity(confirmed, dir) {
+			return true
+		}
+	}
+	return false
 }
 
 // reset forgets the recorded confirmations.
 func (c *confirmedDirs) reset() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.dirs = map[string]bool{}
+	c.dirs = nil
+}
+
+// sameDirectoryByIdentity reports whether two spellings name the same
+// directory.
+//
+// A cleaned-string comparison is not identity on Windows: a short-name
+// spelling of a profile directory and the long name the store resolves it
+// to clean to different strings, as can two spellings that differ only in
+// case, yet both name one directory. The operating system is the
+// authority, so the comparison stats both spellings and asks whether they
+// are the same file, with a resolved-path comparison as a fallback for a
+// spelling whose stat fails. The roots of the walk are compared the same
+// way: a volume root spelled with or without a trailing separator, or in
+// short form, is still the same directory.
+func sameDirectoryByIdentity(a, b string) bool {
+	if filepath.Clean(a) == filepath.Clean(b) {
+		return true
+	}
+	aInfo, aErr := os.Stat(a)
+	bInfo, bErr := os.Stat(b)
+	if aErr == nil && bErr == nil && os.SameFile(aInfo, bInfo) {
+		return true
+	}
+	aResolved, aResolveErr := filepath.EvalSymlinks(a)
+	bResolved, bResolveErr := filepath.EvalSymlinks(b)
+	if aResolveErr != nil || bResolveErr != nil {
+		// A spelling whose tail does not exist yet still has a physical
+		// identity: the resolved existing prefix plus the tail, which is
+		// exactly what resolvePhysicalDir computes for a first start.
+		aPhysical, aPhysicalErr := resolvePhysicalDir(a)
+		bPhysical, bPhysicalErr := resolvePhysicalDir(b)
+		if aPhysicalErr != nil || bPhysicalErr != nil {
+			return false
+		}
+		aResolved, bResolved = aPhysical, bPhysical
+	}
+	aResolved = filepath.Clean(aResolved)
+	bResolved = filepath.Clean(bResolved)
+	if aResolved == bResolved {
+		return true
+	}
+	return runtime.GOOS == "windows" && strings.EqualFold(aResolved, bResolved)
 }

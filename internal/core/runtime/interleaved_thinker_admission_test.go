@@ -24,6 +24,7 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/core/conversationprojection"
 	"github.com/aiproxer/aiproxer/internal/core/interleavedstate"
+	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/infra/conversationview"
 	"github.com/aiproxer/aiproxer/internal/infra/conversationview/sdkadapter"
@@ -1063,11 +1064,11 @@ func TestInterleavedThinkerAdmission_LiveWithdrawalAfterAdmittedObserveReleasesN
 					if ctx.Err() == nil {
 						t.Fatal("caller cancellation did not take effect")
 					}
-					if err := rig.stream.sharedCancellationErr(); err != nil {
+					if err := rig.stream.thinkerCancellationErr(); err != nil {
 						t.Fatalf("caller cancellation must not cancel the shared A-leg, got %v", err)
 					}
 				case "shared a-leg":
-					if err := rig.stream.sharedCancellationErr(); err == nil {
+					if err := rig.stream.thinkerCancellationErr(); err == nil {
 						t.Fatal("shared A-leg cancellation did not take effect")
 					}
 				}
@@ -1094,6 +1095,61 @@ func TestInterleavedThinkerAdmission_LiveWithdrawalAfterAdmittedObserveReleasesN
 				}
 			})
 		}
+	}
+}
+
+func TestSelectedWithdrawal_InterleavedObserveReleasesNoOutput(t *testing.T) {
+	for _, stage := range []string{"callback-success", "callback-error"} {
+		t.Run(stage, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			rig := newBarrierRig(t, "visible", &barrierInnerStream{events: barrierThinkerPrefix(), tail: errBarrierTail})
+			rig.installSteeringCapture(t)
+			if stage == "callback-error" {
+				adapter, ok := rig.turn.inner.(*testInterleavedTurnAdapter)
+				if !ok {
+					t.Fatalf("real feature turn adapter = %T", rig.turn.inner)
+				}
+				adapter.inner = lateObserveErrorTurn{Turn: adapter.inner, gate: rig.turn.afterObserve, err: errors.New("late callback error")}
+			}
+			coord := leglifecycle.NewCoordinator(leglifecycle.CoordinatorConfig{})
+			a := coord.StartObservedALeg(rig.from.facts.aLegID, false, leglifecycle.LiveFacts{})
+			defer a.End()
+			rig.from.terminal.aLegEndAuthority.scope.End()
+			rig.from.terminal.aLegEndAuthority.scope = a
+			attempt := rig.from.attempt.snapshot()
+			attempt.aScope = a
+			attempt.bleg.ALegID = rig.from.facts.aLegID
+			_, permit, err := a.BeginBLegLaunch(ctx, attempt.bleg.BLegID)
+			requireNoError(t, err, "launch thinker")
+			attempt.bindLaunchPermit(permit)
+			_, err = permit.Commit(attempt.lifecycleHandle())
+			requireNoError(t, err, "register thinker")
+			if !permit.TryMarkBridged() {
+				t.Fatal("thinker bridge refused")
+			}
+			rig.turn.afterObserve.arm()
+			defer rig.turn.afterObserve.releaseAll()
+			done := make(chan recvResult, 1)
+			go func() { done <- rig.drive(ctx) }()
+			awaitParked(t, "the admitted thinker callback", rig.turn.afterObserve)
+			result, err := coord.TerminateBLeg(ctx, attempt.bleg.ALegID, attempt.bleg.BLegID)
+			requireNoError(t, err, "withdraw thinker")
+			if !result.Accepted {
+				t.Fatal("selected withdrawal was not accepted")
+			}
+			rig.turn.afterObserve.releaseAll()
+			recv := awaitClosed(t, "the withdrawn thinker", done)
+			assertNoLiveLeak(t, "selected thinker withdrawal", recv)
+			if !errors.Is(recv.err, leglifecycle.ErrOperatorTerminated) {
+				t.Fatalf("thinker terminal: %v", recv.err)
+			}
+			if got := rig.turn.finalizeInterup.Load(); got != 1 {
+				t.Fatalf("interrupted memo finalizations = %d, want 1", got)
+			}
+			rig.assertNoExecutor(t, "selected thinker withdrawal")
+			requireNoError(t, a.Err(), "shared A-leg remains active")
+		})
 	}
 }
 

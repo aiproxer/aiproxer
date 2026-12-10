@@ -1,4 +1,4 @@
-# NO-KEY LOCAL STUB — exercises canonical tool-call repair (ADR 0007 / issue #152).
+# NO-KEY LOCAL STUB — exercises canonical tool-call repair.
 # local-stub emits a schema-determined pending-value tool tail; tool-call-repair completes it before the client wire.
 # Not a live-provider configuration.
 server:

@@ -83,9 +83,7 @@ func matrixCall(previous aipapi.Call, carrierID string, statuses []string, userI
 	out := aipapi.CloneCall(previous)
 	out.Items = append(
 		out.Items,
-		aipapi.Item{Kind: aipapi.ItemKindToolCall, ID: carrierID, ToolCall: &aipapi.ToolCallItem{
-			Name: "update_plan", CallID: carrierID, Arguments: []byte(matrixPlanPayload(statuses...)),
-		}},
+		aipapi.Item{Kind: aipapi.ItemKindToolCall, ID: carrierID, ToolCall: toolCallFixture(carrierID, "update_plan", []byte(matrixPlanPayload(statuses...)))},
 		aipapi.Item{
 			Kind: aipapi.ItemKindMessage, ID: userID, Role: aipapi.RoleUser,
 			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: userText}},
@@ -256,7 +254,7 @@ func TestRepeatedCompactionOpaqueBoundariesReinjectSameRevision(t *testing.T) {
 		t.Fatal(err)
 	}
 	call := aipapi.Call{Items: []aipapi.Item{
-		{Kind: aipapi.ItemKindToolCall, ID: "carrier", ToolCall: &aipapi.ToolCallItem{Name: "update_plan", CallID: "carrier", Arguments: []byte(matrixPlanPayload("pending"))}},
+		{Kind: aipapi.ItemKindToolCall, ID: "carrier", ToolCall: toolCallFixture("carrier", "update_plan", []byte(matrixPlanPayload("pending")))},
 	}}
 	seedBase, err := capsule.New(parent.branch.Binding)
 	if err != nil {
@@ -283,15 +281,15 @@ func TestRepeatedCompactionOpaqueBoundariesReinjectSameRevision(t *testing.T) {
 	}
 	retry := aipapi.CloneCall(first)
 	_ = plugin.BeforeRequest(context.Background(), &retry, compaction.RequestPreview{Kind: compaction.PreviewCompletionCandidate, BoundaryFingerprint: "opaque-1"}, openMeta(), compaction.Services{})
-	if len(retry.Instructions) != 1 || strings.Count(retry.Instructions[0].Parts[0].Text, injection.BlockStart) != 1 {
-		t.Fatalf("same boundary duplicated projection: %d", len(retry.Instructions))
+	if len(retry.Items) != 3 || strings.Count(retry.Items[2].Content[0].Text, injection.BlockStart) != 1 {
+		t.Fatalf("same boundary duplicated projection: %d", len(retry.Items))
 	}
 	second := aipapi.CloneCall(base)
 	_ = plugin.BeforeRequest(context.Background(), &second, compaction.RequestPreview{Kind: compaction.PreviewCompletionCandidate, BoundaryFingerprint: "opaque-2"}, openMeta(), compaction.Services{})
-	if len(second.Instructions) != 1 || strings.Count(second.Instructions[0].Parts[0].Text, injection.BlockStart) != 1 {
-		t.Fatalf("distinct boundary did not receive one projection: %d", len(second.Instructions))
+	if len(second.Items) != 3 || strings.Count(second.Items[2].Content[0].Text, injection.BlockStart) != 1 {
+		t.Fatalf("distinct boundary did not receive one projection: %d", len(second.Items))
 	}
-	if !strings.Contains(first.Instructions[0].Parts[0].Text, fmt.Sprintf(`"revision":%d`, e.Revision)) || first.Instructions[0].Parts[0].Text != second.Instructions[0].Parts[0].Text {
+	if !strings.Contains(first.Items[2].Content[0].Text, fmt.Sprintf(`"revision":%d`, e.Revision)) || first.Items[2].Content[0].Text != second.Items[2].Content[0].Text {
 		t.Fatal("same capsule revision was not reinjected identically across opaque boundaries")
 	}
 	if parent.state.Revision != e.Revision || len(background.submits) != 0 {
@@ -337,7 +335,11 @@ func uniqueFacts(e capsule.Envelope) bool {
 
 func promptsBounded(background *openBackgroundFake) bool {
 	for _, request := range background.submits {
-		if request.Call == nil || len(request.Call.Messages) < 2 || len(request.Call.Messages[1].Parts) == 0 || len(request.Call.Messages[1].Parts[0].Text) > 12_000 {
+		if request.Call == nil || len(request.Call.Instructions) != 1 || len(request.Call.Items) != 1 {
+			return false
+		}
+		item := request.Call.Items[0]
+		if item.Kind != aipapi.ItemKindMessage || item.Role != aipapi.RoleUser || len(item.Content) != 1 || item.Content[0].Kind != aipapi.ContentPartText || len(item.Content[0].Text) > 12_000 {
 			return false
 		}
 	}

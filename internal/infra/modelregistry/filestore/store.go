@@ -2,7 +2,6 @@ package filestore
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -10,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/aiproxer/aiproxer/internal/core/modelregistry"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // WriteAuthority fences cache commits by the currently published generation.
@@ -66,7 +66,7 @@ func (s *Store) Load(ctx context.Context) (modelregistry.Snapshot, error) {
 		return modelregistry.Snapshot{}, fmt.Errorf("modelregistry cache load: %w", err)
 	}
 	var snap modelregistry.Snapshot
-	if err := json.Unmarshal(b, &snap); err != nil {
+	if err := jsoncodec.Unmarshal(b, &snap); err != nil {
 		return modelregistry.Snapshot{}, fmt.Errorf("modelregistry cache decode: %w", err)
 	}
 	if snap.Models == nil {
@@ -92,7 +92,7 @@ func (s *Store) Save(ctx context.Context, snap modelregistry.Snapshot) error {
 	if snap.Models == nil {
 		snap.Models = []modelregistry.BackendModel{}
 	}
-	b, err := json.MarshalIndent(snap, "", "  ")
+	b, err := jsoncodec.MarshalIndent(snap, "", "  ")
 	if err != nil {
 		return fmt.Errorf("modelregistry cache encode: %w", err)
 	}

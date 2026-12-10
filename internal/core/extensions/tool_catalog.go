@@ -12,6 +12,7 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/feature"
 	sdkhooks "github.com/aiproxer/aiproxer/pkg/aipsdk/hooks"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/toolcatalog"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/codes"
@@ -57,46 +58,46 @@ func RunToolCatalogFilterStage(ctx context.Context, log *slog.Logger, obs StageM
 		if execctx.IsSuppressedPluginID(ctx, f.ID()) {
 			continue
 		}
-		mode := f.FailureMode()
-		if mode == sdkhooks.FailureModeUnspecified {
-			mode = sdkhooks.FailOpen
-		}
+		stage := prepareTurnStage(ctx, f, f.FailureMode())
+		_, reports := f.(policydecision.DecisionReporter)
+		checkMutation := (probeMutation || reports) && !stage.readOnly
+		hadTools := reports && (len(call.Tools) != 0 || !reflect.DeepEqual(call.ToolChoice, aipapi.ToolChoice{}))
 		var before aipapi.Call
-		if probeMutation {
+		if checkMutation {
 			before = aipapi.CloneCall(*call)
 		}
-		r := runBoundedCall(ctx, ev, feature.StageIDToolCatalog, f.ID(), call, func(c context.Context, target *aipapi.Call) (struct{}, error) {
+		input := meta
+		if stage.participant != nil {
+			isolateTurnStageMetadata(&input.Annotations, &input.Principal, &input.Session, &input.Workspace)
+		}
+		r, err := runTurnStageCall(stage, log, ev, feature.StageIDToolCatalog, f.ID(), f, call, func(c context.Context, target *aipapi.Call) (struct{}, error) {
 			return struct{}{}, safety.Call(safety.BoundaryExtension, "tool_catalog_filter", func() error {
-				return f.Handle(c, target, meta, svc)
+				return f.Handle(c, target, input, svc)
 			})
 		})
+		if err != nil {
+			outcome = "error"
+			return err
+		}
 		iterCtx := r.IterCtx
 		deadline := r.Deadline
-		if r.ParentCanceled {
-			outcome = "error"
-			return r.Err
-		}
-		if r.TimedOut {
-			cont, terr := handleProviderTimeout(ctx, log, obs, ev, toolCatalogFailureCfg, iterCtx, f.ID(), deadline, mode)
-			if cont {
-				continue
+		if failed, err := finishTurnStage(ctx, log, obs, ev, toolCatalogFailureCfg, f.ID(), stage, r); failed {
+			if err != nil {
+				outcome = "error"
+				return err
 			}
-			outcome = "error"
-			return terr
+			continue
 		}
-		hErr := r.Err
-		if hErr != nil {
-			cont, ferr := handleProviderFailure(ctx, log, obs, ev, toolCatalogFailureCfg, iterCtx, f.ID(), deadline, mode, hErr)
-			if cont {
-				continue
+		mutated := checkMutation && !reflect.DeepEqual(before, *call)
+		if reports {
+			effect := policydecision.EffectNone
+			if mutated {
+				effect = policydecision.EffectMutate
 			}
-			outcome = "error"
-			return ferr
+			reportAccepted(iterCtx, ev, feature.StageIDToolCatalog, f.ID(), deadline, f, policydecision.AcceptedDecision{Outcome: policydecision.OutcomeAllow, Effect: effect, HadTools: hadTools})
+		} else {
+			emitToolCatalogEvidence(iterCtx, ev, f.ID(), mutated, nil, sdkhooks.FailureModeUnspecified, deadline)
 		}
-		// mutated is false when the probe was skipped: without a seam there is no
-		// evidence record to carry it.
-		mutated := probeMutation && !reflect.DeepEqual(before, *call)
-		emitToolCatalogEvidence(iterCtx, ev, f.ID(), mutated, nil, sdkhooks.FailureModeUnspecified, deadline)
 	}
 	aipapi.ReconcileToolChoiceAfterToolListChange(call)
 	if vErr := call.Validate(); vErr != nil {

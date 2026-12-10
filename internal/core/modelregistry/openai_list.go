@@ -1,11 +1,11 @@
 package modelregistry
 
 import (
-	"encoding/json"
 	"slices"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/core/routing"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // OpenAIModelList is the minimal OpenAI-compatible GET /v1/models response body.
@@ -86,10 +86,10 @@ func (r *Registry) marshalModelsList(models []BackendModel, namedPrefixes routin
 		resolved := r.resolveNamedModel(id)
 		return resolved.BackendID == row.BackendID && resolved.CanonicalID == row.CanonicalID && resolved.ExactSelector() != ""
 	})
-	return json.Marshal(list)
+	return jsoncodec.Marshal(list)
 }
 
 // MarshalOpenAIModelsListJSON returns the pinned JSON body for GET /v1/models.
 func MarshalOpenAIModelsListJSON(models []BackendModel) ([]byte, error) {
-	return json.Marshal(BuildOpenAIModelsList(models))
+	return jsoncodec.Marshal(BuildOpenAIModelsList(models))
 }

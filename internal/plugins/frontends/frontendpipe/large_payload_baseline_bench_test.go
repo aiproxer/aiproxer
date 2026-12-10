@@ -1,504 +1,286 @@
 package frontendpipe_test
 
-// Task 1.10 current-main performance baseline (Requirements: 21; Design: 15).
-//
-// Test-only benchmark harness for the canonical request path at large-payload
-// sizes. No production changes; no fast path exists yet.
-//
-// Coverage: shared JSON preflight, OpenAI Responses decode, OpenAI Chat decode,
-// Call clone amplification, canonical re-serialization (provider-encode proxy),
-// provider-open fixture latency (httptest loopback POST), and production-like
-// frontend composition (OpenAI Responses Handler with mock executor,
-// traffic-disabled nil observer path including current #602 no-marshal
-// optimization). Current main also includes #592 workstore query savings (not
-// on this path, noted for provenance; do not use stale #531-era numbers).
-//
-// Sizes: 32 KiB, 256 KiB, 1 MiB, 5 MiB. The test-only 20 MiB raised-limit case
-// lives in explicitly named BenchmarkLargePayloadBaseline_20MiB_* benchmarks
-// with raised MaxRequestBodyBytes/jsonguard limits and is skipped under
-// -short, so default unit tests never allocate 20 MiB. Benchmarks never run
-// under plain `go test`; run explicitly, e.g.:
-//
-//	go test -run=^$ -bench=LargePayloadBaseline -benchmem -benchtime=100x ./internal/plugins/frontends/frontendpipe/
-//	go test -run=^$ -bench='LargePayloadBaseline_(Preflight|DecodeResponses|DecodeChat|CloneCall|EncodeJSON)' -benchmem -benchtime=10x ./internal/plugins/frontends/frontendpipe/
-//	go test -run=^$ -bench='LargePayloadBaseline_20MiB' -benchmem -benchtime=10x ./internal/plugins/frontends/frontendpipe/
-//
-// Machine/mode caveats are recorded in
-// .kiro/specs/archive/large-payload-streaming-fast-path/evidence/1.10-perf-baseline.md
-// (Windows runner, no -race).
-
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"runtime"
-	"strings"
+	"strconv"
 	"testing"
 	"time"
 
-	"github.com/aiproxer/aiproxer/internal/plugins/frontends/jsonguard"
-	"github.com/aiproxer/aiproxer/internal/plugins/frontends/openailegacy"
+	"github.com/aiproxer/aiproxer/internal/core/b2bua"
+	"github.com/aiproxer/aiproxer/internal/core/execbackend"
+	"github.com/aiproxer/aiproxer/internal/core/hooks"
+	"github.com/aiproxer/aiproxer/internal/core/routing"
+	coreruntime "github.com/aiproxer/aiproxer/internal/core/runtime"
+	"github.com/aiproxer/aiproxer/internal/core/securesession/adapters/b2bualineage"
+	"github.com/aiproxer/aiproxer/internal/core/securesession/adapters/memory"
+	"github.com/aiproxer/aiproxer/internal/core/securesession/app"
+	"github.com/aiproxer/aiproxer/internal/core/spill"
+	backend "github.com/aiproxer/aiproxer/internal/plugins/backends/openairesponses"
+	"github.com/aiproxer/aiproxer/internal/plugins/frontends/frontendpipe"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/openairesponses"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/routeselect"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
-// baselineSink retains the last benchmark result so the compiler cannot
-// eliminate the measured work.
-var baselineSink any
+const unifiedDelta = `event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_bench","output_index":0,"content_index":0,"delta":"bench-ok"}
 
-type baselineSize struct {
-	name   string
-	target int
-}
+`
 
-func baselineSizes() []baselineSize {
-	return []baselineSize{
-		{name: "32KiB", target: 32 << 10},
-		{name: "256KiB", target: 256 << 10},
-		{name: "1MiB", target: 1 << 20},
-		{name: "5MiB", target: 5 << 20},
+const unifiedOutput = `{"id":"resp_bench","object":"response","created_at":1715620000,"status":"completed","model":"bench","output":[{"type":"message","id":"msg_bench","role":"assistant","status":"completed","content":[{"type":"output_text","text":"bench-ok"}]}]}`
+
+const unifiedDone = "event: response.completed\n" +
+	`data: {"type":"response.completed","response":` + unifiedOutput + "}\n\ndata: [DONE]\n\n"
+
+// BenchmarkUnifiedCanonical measures a Responses create through the canonical
+// frontend, runtime, and Responses backend, including a loopback provider send.
+// Request shapes match the archived wire end-to-end suite; its executor and
+// upstream drain are stubs, so its latency is not a like-for-like comparison.
+func BenchmarkUnifiedCanonical(b *testing.B) {
+	for _, kib := range []int{32, 1024, 5120, 20480} {
+		name := strconv.Itoa(kib/1024) + "MiB"
+		if kib < 1024 {
+			name = strconv.Itoa(kib) + "KiB"
+		}
+		b.Run(name, func(b *testing.B) {
+			size := kib << 10
+			path := unifiedFixture(b, size, false)
+			h := unifiedHandler(b, size >= spill.Threshold, nil)
+			ledger := spill.NewLedger()
+			b.SetBytes(int64(size))
+			b.ReportAllocs()
+			for b.Loop() {
+				rec := httptest.NewRecorder()
+				req, closeRequest := unifiedRequest(b, ledger, path, size)
+				h.ServeHTTP(rec, req)
+				closeRequest()
+				checkUnifiedResponse(b, rec)
+			}
+		})
 	}
 }
 
-// baselineResponsesBody builds a valid OpenAI Responses create body whose total
-// length is exactly target bytes: {"model":"stub:bench","input":"<pad>"}.
-// Single-string input keeps every size valid under the default 8 MiB envelope
-// (5 MiB string < MaxPartTextBytes); the 20 MiB case uses raised limits.
-func baselineResponsesBody(tb testing.TB, target int) []byte {
-	tb.Helper()
-	const prefix = `{"model":"stub:bench","input":"`
-	const suffix = `"}`
-	pad := target - len(prefix) - len(suffix)
-	if pad < 0 {
-		tb.Fatalf("target %d smaller than envelope %d", target, len(prefix)+len(suffix))
+// BenchmarkUnifiedCanonicalHeldStream samples post-GC live heap after the
+// first visible downstream text, before provider completion. Fixture bytes
+// live on disk; forced collections and stream holding are outside latency runs.
+func BenchmarkUnifiedCanonicalHeldStream(b *testing.B) {
+	for _, mib := range []int{1, 5, 20} {
+		b.Run(strconv.Itoa(mib)+"MiB", func(b *testing.B) {
+			size := mib << 20
+			path := unifiedFixture(b, size, true)
+			release := make(chan struct{}, 1)
+			h := unifiedHandler(b, true, release)
+			ledger := spill.NewLedger()
+			var total int64
+			for b.Loop() {
+				req, closeRequest := unifiedRequest(b, ledger, path, size)
+				w := &heldUnifiedResponse{ResponseRecorder: httptest.NewRecorder(), visible: make(chan struct{})}
+				base := unifiedLiveHeap()
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					h.ServeHTTP(w, req)
+				}()
+				select {
+				case <-w.visible:
+					total += unifiedLiveHeap() - base
+				case <-done:
+					closeRequest()
+					b.Fatalf("stream ended before visible text: status %d", w.Code)
+				case <-req.Context().Done():
+					<-done
+					closeRequest()
+					b.Fatal("timed out waiting for visible stream text")
+				}
+				release <- struct{}{}
+				<-done
+				closeRequest()
+				checkUnifiedResponse(b, w.ResponseRecorder)
+			}
+			b.ReportMetric(float64(total)/float64(b.N), "held-live-B")
+		})
 	}
-	var b strings.Builder
-	b.Grow(target)
-	b.WriteString(prefix)
-	b.WriteString(strings.Repeat("a", pad))
-	b.WriteString(suffix)
-	out := []byte(b.String())
-	if len(out) != target {
-		tb.Fatalf("responses body len=%d want %d", len(out), target)
-	}
-	return out
 }
 
-// baselineChatBody builds a valid OpenAI Chat create body with total length
-// exactly target bytes:
-// {"model":"stub:bench","messages":[{"role":"user","content":"<pad>"}]}.
-func baselineChatBody(tb testing.TB, target int) []byte {
-	tb.Helper()
-	const prefix = `{"model":"stub:bench","messages":[{"role":"user","content":"`
-	const suffix = `"}]}`
-	pad := target - len(prefix) - len(suffix)
-	if pad < 0 {
-		tb.Fatalf("target %d smaller than envelope %d", target, len(prefix)+len(suffix))
-	}
-	var b strings.Builder
-	b.Grow(target)
-	b.WriteString(prefix)
-	b.WriteString(strings.Repeat("a", pad))
-	b.WriteString(suffix)
-	out := []byte(b.String())
-	if len(out) != target {
-		tb.Fatalf("chat body len=%d want %d", len(out), target)
-	}
-	return out
+func unifiedLiveHeap() int64 {
+	runtime.GC()
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	return int64(m.HeapAlloc)
 }
 
-func reportBaselineGC(b *testing.B, before, after runtime.MemStats) {
+type heldUnifiedResponse struct {
+	*httptest.ResponseRecorder
+	visible chan struct{}
+	sent    bool
+}
+
+func (w *heldUnifiedResponse) Flush() {
+	w.ResponseRecorder.Flush()
+	if !w.sent && bytes.Contains(w.Body.Bytes(), []byte("bench-ok")) {
+		w.sent = true
+		close(w.visible)
+	}
+}
+
+func unifiedFixture(b *testing.B, size int, stream bool) string {
 	b.Helper()
-	if b.N <= 0 {
-		return
+	if size == 20<<20 && testing.Short() {
+		b.Skip("20 MiB fixture requires test-only raised request body limit")
 	}
-	n := float64(b.N)
-	b.ReportMetric(float64(after.NumGC-before.NumGC)/n, "gc-cycles/op")
-	var pause uint64
-	if after.PauseTotalNs >= before.PauseTotalNs {
-		pause = after.PauseTotalNs - before.PauseTotalNs
-	}
-	b.ReportMetric(float64(pause)/n, "gc-pause-ns/op")
-	b.ReportMetric(float64(after.HeapAlloc), "live-heap-B")
-	b.ReportMetric(float64(after.HeapInuse), "peak-heap-B")
-}
-
-type baselineExec struct{}
-
-func (baselineExec) Execute(_ context.Context, _ *aipapi.Call) (aipapi.EventStream, error) {
-	return aipapi.NewFixedEventStream([]aipapi.Event{
-		{Kind: aipapi.EventResponseStarted},
-		{Kind: aipapi.EventMessageStarted},
-		{Kind: aipapi.EventTextDelta, Delta: "ok"},
-		{Kind: aipapi.EventResponseFinished},
-	}), nil
-}
-
-func (baselineExec) CancelALeg(context.Context, aipapi.ALegCancelRequest) error { return nil }
-func (baselineExec) WallClock() func() time.Time                                { return nil }
-
-func BenchmarkLargePayloadBaseline_Preflight(b *testing.B) {
-	for _, sz := range baselineSizes() {
-		b.Run(sz.name, func(b *testing.B) {
-			body := baselineResponsesBody(b, sz.target)
-			limits := jsonguard.DefaultLimits()
-			if _, err := jsonguard.Preflight(body, limits); err != nil {
-				b.Fatalf("preflight sanity: %v", err)
-			}
-			var before runtime.MemStats
-			runtime.ReadMemStats(&before)
-			b.ReportAllocs()
-			b.SetBytes(int64(len(body)))
-			b.ResetTimer()
-			for b.Loop() {
-				if _, err := jsonguard.PreflightWithContext(b.Context(), body, limits); err != nil {
-					b.Fatalf("preflight: %v", err)
-				}
-			}
-			b.StopTimer()
-			var after runtime.MemStats
-			runtime.ReadMemStats(&after)
-			reportBaselineGC(b, before, after)
-		})
-	}
-}
-
-func BenchmarkLargePayloadBaseline_DecodeResponses(b *testing.B) {
-	for _, sz := range baselineSizes() {
-		b.Run(sz.name, func(b *testing.B) {
-			body := baselineResponsesBody(b, sz.target)
-			if _, err := openairesponses.DecodeCreateRequest(body, openairesponses.DecodeOptions{RouteSelector: "stub:bench"}); err != nil {
-				b.Fatalf("decode sanity: %v", err)
-			}
-			var before runtime.MemStats
-			runtime.ReadMemStats(&before)
-			b.ReportAllocs()
-			b.SetBytes(int64(len(body)))
-			b.ResetTimer()
-			for b.Loop() {
-				decoded, err := openairesponses.DecodeCreateRequest(body, openairesponses.DecodeOptions{RouteSelector: "stub:bench"})
-				if err != nil {
-					b.Fatalf("decode: %v", err)
-				}
-				baselineSink = decoded
-			}
-			b.StopTimer()
-			var after runtime.MemStats
-			runtime.ReadMemStats(&after)
-			reportBaselineGC(b, before, after)
-		})
-	}
-}
-
-func BenchmarkLargePayloadBaseline_DecodeChat(b *testing.B) {
-	for _, sz := range baselineSizes() {
-		b.Run(sz.name, func(b *testing.B) {
-			body := baselineChatBody(b, sz.target)
-			if _, err := openailegacy.DecodeChatRequest(body, openailegacy.DecodeOptions{RouteSelector: "stub:bench"}); err != nil {
-				b.Fatalf("decode sanity: %v", err)
-			}
-			var before runtime.MemStats
-			runtime.ReadMemStats(&before)
-			b.ReportAllocs()
-			b.SetBytes(int64(len(body)))
-			b.ResetTimer()
-			for b.Loop() {
-				decoded, err := openailegacy.DecodeChatRequest(body, openailegacy.DecodeOptions{RouteSelector: "stub:bench"})
-				if err != nil {
-					b.Fatalf("decode: %v", err)
-				}
-				baselineSink = decoded
-			}
-			b.StopTimer()
-			var after runtime.MemStats
-			runtime.ReadMemStats(&after)
-			reportBaselineGC(b, before, after)
-		})
-	}
-}
-
-func BenchmarkLargePayloadBaseline_CloneCall(b *testing.B) {
-	for _, sz := range baselineSizes() {
-		b.Run(sz.name, func(b *testing.B) {
-			body := baselineResponsesBody(b, sz.target)
-			decoded, err := openairesponses.DecodeCreateRequest(body, openairesponses.DecodeOptions{RouteSelector: "stub:bench"})
-			if err != nil {
-				b.Fatalf("decode sanity: %v", err)
-			}
-			if decoded.Call == nil {
-				b.Fatal("decode returned nil call")
-			}
-			call := *decoded.Call
-			var before runtime.MemStats
-			runtime.ReadMemStats(&before)
-			b.ReportAllocs()
-			b.SetBytes(int64(len(body)))
-			b.ResetTimer()
-			for b.Loop() {
-				cl := aipapi.CloneCall(call)
-				if len(cl.Messages) == 0 {
-					b.Fatal("clone lost messages")
-				}
-				baselineSink = cl
-			}
-			b.StopTimer()
-			var after runtime.MemStats
-			runtime.ReadMemStats(&after)
-			reportBaselineGC(b, before, after)
-		})
-	}
-}
-
-func BenchmarkLargePayloadBaseline_EncodeJSON(b *testing.B) {
-	for _, sz := range baselineSizes() {
-		b.Run(sz.name, func(b *testing.B) {
-			body := baselineResponsesBody(b, sz.target)
-			decoded, err := openairesponses.DecodeCreateRequest(body, openairesponses.DecodeOptions{RouteSelector: "stub:bench"})
-			if err != nil {
-				b.Fatalf("decode sanity: %v", err)
-			}
-			if decoded.Call == nil {
-				b.Fatal("decode returned nil call")
-			}
-			var before runtime.MemStats
-			runtime.ReadMemStats(&before)
-			b.ReportAllocs()
-			b.SetBytes(int64(len(body)))
-			b.ResetTimer()
-			for b.Loop() {
-				out, err := json.Marshal(decoded.Call)
-				if err != nil {
-					b.Fatalf("marshal: %v", err)
-				}
-				if len(out) == 0 {
-					b.Fatal("empty marshal")
-				}
-				baselineSink = out
-			}
-			b.StopTimer()
-			var after runtime.MemStats
-			runtime.ReadMemStats(&after)
-			reportBaselineGC(b, before, after)
-		})
-	}
-}
-
-func BenchmarkLargePayloadBaseline_ProviderOpen(b *testing.B) {
-	for _, sz := range baselineSizes() {
-		b.Run(sz.name, func(b *testing.B) {
-			body := baselineResponsesBody(b, sz.target)
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				_, _ = io.Copy(io.Discard, r.Body)
-				_ = r.Body.Close()
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte(`{"ok":true}`))
-			}))
-			defer server.Close()
-			client := server.Client()
-			var before runtime.MemStats
-			runtime.ReadMemStats(&before)
-			b.ReportAllocs()
-			b.SetBytes(int64(len(body)))
-			b.ResetTimer()
-			for b.Loop() {
-				resp, err := client.Post(server.URL, "application/json", bytes.NewReader(body))
-				if err != nil {
-					b.Fatalf("post: %v", err)
-				}
-				_, _ = io.Copy(io.Discard, resp.Body)
-				_ = resp.Body.Close()
-				if resp.StatusCode != http.StatusOK {
-					b.Fatalf("status=%d want 200", resp.StatusCode)
-				}
-			}
-			b.StopTimer()
-			var after runtime.MemStats
-			runtime.ReadMemStats(&after)
-			reportBaselineGC(b, before, after)
-		})
-	}
-}
-
-func BenchmarkLargePayloadBaseline_PipeEndToEnd(b *testing.B) {
-	for _, sz := range baselineSizes() {
-		b.Run(sz.name, func(b *testing.B) {
-			body := baselineResponsesBody(b, sz.target)
-			h := &openairesponses.Handler{
-				Exec:                 baselineExec{},
-				DefaultRouteSelector: "stub:bench",
-				RoutePrefixes:        routeselect.NewPrefixSet([]string{"stub"}),
-				MaxRequestBodyBytes:  8 << 20,
-			}
-			sanityReq := httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(body))
-			sanityRR := httptest.NewRecorder()
-			h.ServeHTTP(sanityRR, sanityReq)
-			if sanityRR.Code != http.StatusOK {
-				b.Fatalf("pipe sanity: status=%d body=%.200s", sanityRR.Code, sanityRR.Body.String())
-			}
-			var before runtime.MemStats
-			runtime.ReadMemStats(&before)
-			b.ReportAllocs()
-			b.SetBytes(int64(len(body)))
-			b.ResetTimer()
-			for b.Loop() {
-				req := httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(body))
-				rr := httptest.NewRecorder()
-				h.ServeHTTP(rr, req)
-				if rr.Code != http.StatusOK {
-					b.Fatalf("pipe status=%d", rr.Code)
-				}
-				baselineSink = rr.Body.Len()
-			}
-			b.StopTimer()
-			var after runtime.MemStats
-			runtime.ReadMemStats(&after)
-			reportBaselineGC(b, before, after)
-		})
-	}
-}
-
-// BenchmarkLargePayloadBaseline_20MiB_PreflightDecodeCloneEncode covers the
-// test-only 20 MiB raised-limit case for CPU stages. It is skipped under
-// -short so default unit tests never allocate 20 MiB; run explicitly with
-// -bench='LargePayloadBaseline_20MiB' -benchtime=10x. Raised limits apply to
-// the body ceiling and jsonguard envelope only; canonical single-part Validate
-// still caps one text part at 8 MiB, so this measures ingress/decode/clone/
-// encode cost, not a full 200 end-to-end execution.
-func BenchmarkLargePayloadBaseline_20MiB_PreflightDecodeCloneEncode(b *testing.B) {
-	if testing.Short() {
-		b.Skip("20MiB test-only baseline requires non-short mode")
-	}
-	const target = 20 << 20
-	body := baselineResponsesBody(b, target)
-	limits := jsonguard.DefaultLimits()
-	limits.MaxBytes = 32 << 20
-	limits.MaxStringBytes = 32 << 20
-	if _, err := jsonguard.Preflight(body, limits); err != nil {
-		b.Fatalf("preflight sanity: %v", err)
-	}
-	decoded, err := openairesponses.DecodeCreateRequest(body, openairesponses.DecodeOptions{RouteSelector: "stub:bench"})
+	path := filepath.Join(b.TempDir(), "request.json")
+	f, err := os.Create(path)
 	if err != nil {
-		b.Fatalf("decode sanity: %v", err)
+		b.Fatal(err)
 	}
-	if decoded.Call == nil {
-		b.Fatal("decode returned nil call")
+	defer func() {
+		if err := f.Close(); err != nil {
+			b.Error(err)
+		}
+	}()
+	prefix, suffix := `{"model":"stub:bench","input":`, `}`
+	if stream {
+		prefix = `{"model":"stub:bench","stream":true,"input":`
 	}
-	call := *decoded.Call
-
-	b.Run("Preflight", func(b *testing.B) {
-		var before runtime.MemStats
-		runtime.ReadMemStats(&before)
-		b.ReportAllocs()
-		b.SetBytes(int64(len(body)))
-		b.ResetTimer()
-		for b.Loop() {
-			if _, err := jsonguard.PreflightWithContext(b.Context(), body, limits); err != nil {
-				b.Fatalf("preflight: %v", err)
-			}
+	parts, open, closePart := 1, `"`, `"`
+	if size == 20<<20 {
+		parts, open, closePart = 4, `{"role":"user","content":"`, `"}`
+		prefix += `[`
+		suffix = `]}`
+	}
+	pad := size - len(prefix) - len(suffix) - parts*(len(open)+len(closePart)) - (parts - 1)
+	write := func(s string) {
+		if _, err := f.WriteString(s); err != nil {
+			b.Fatal(err)
 		}
-		b.StopTimer()
-		var after runtime.MemStats
-		runtime.ReadMemStats(&after)
-		reportBaselineGC(b, before, after)
-	})
-
-	b.Run("DecodeResponses", func(b *testing.B) {
-		var before runtime.MemStats
-		runtime.ReadMemStats(&before)
-		b.ReportAllocs()
-		b.SetBytes(int64(len(body)))
-		b.ResetTimer()
-		for b.Loop() {
-			d, err := openairesponses.DecodeCreateRequest(body, openairesponses.DecodeOptions{RouteSelector: "stub:bench"})
-			if err != nil {
-				b.Fatalf("decode: %v", err)
-			}
-			baselineSink = d
+	}
+	write(prefix)
+	buf := bytes.Repeat([]byte("a"), 32<<10)
+	for i := range parts {
+		if i > 0 {
+			write(",")
 		}
-		b.StopTimer()
-		var after runtime.MemStats
-		runtime.ReadMemStats(&after)
-		reportBaselineGC(b, before, after)
-	})
-
-	b.Run("CloneCall", func(b *testing.B) {
-		var before runtime.MemStats
-		runtime.ReadMemStats(&before)
-		b.ReportAllocs()
-		b.SetBytes(int64(len(body)))
-		b.ResetTimer()
-		for b.Loop() {
-			cl := aipapi.CloneCall(call)
-			if len(cl.Messages) == 0 {
-				b.Fatal("clone lost messages")
-			}
-			baselineSink = cl
+		write(open)
+		n := pad / parts
+		if i == 0 {
+			n += pad % parts
 		}
-		b.StopTimer()
-		var after runtime.MemStats
-		runtime.ReadMemStats(&after)
-		reportBaselineGC(b, before, after)
-	})
-
-	b.Run("EncodeJSON", func(b *testing.B) {
-		var before runtime.MemStats
-		runtime.ReadMemStats(&before)
-		b.ReportAllocs()
-		b.SetBytes(int64(len(body)))
-		b.ResetTimer()
-		for b.Loop() {
-			out, err := json.Marshal(decoded.Call)
-			if err != nil {
-				b.Fatalf("marshal: %v", err)
+		for n > 0 {
+			chunk := min(n, len(buf))
+			if _, err := f.Write(buf[:chunk]); err != nil {
+				b.Fatal(err)
 			}
-			baselineSink = out
+			n -= chunk
 		}
-		b.StopTimer()
-		var after runtime.MemStats
-		runtime.ReadMemStats(&after)
-		reportBaselineGC(b, before, after)
-	})
+		write(closePart)
+	}
+	write(suffix)
+	return path
 }
 
-// BenchmarkLargePayloadBaseline_20MiB_ProviderOpen measures loopback
-// provider-open latency for a 20 MiB replay-sized POST. Same -short gating and
-// explicit-name discipline as the CPU stages above.
-func BenchmarkLargePayloadBaseline_20MiB_ProviderOpen(b *testing.B) {
-	if testing.Short() {
-		b.Skip("20MiB test-only baseline requires non-short mode")
-	}
-	const target = 20 << 20
-	body := baselineResponsesBody(b, target)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body)
-		_ = r.Body.Close()
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"ok":true}`))
+func unifiedHandler(b *testing.B, wantSpill bool, hold <-chan struct{}) http.Handler {
+	b.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n, err := io.Copy(io.Discard, r.Body)
+		if err != nil || n == 0 || r.ContentLength != n || r.URL.Path != "/v1/responses" {
+			http.Error(w, "invalid loopback send", http.StatusBadRequest)
+			return
+		}
+		if hold == nil {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, unifiedOutput)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, unifiedDelta)
+		flusher, ok := w.(http.Flusher)
+		if !ok {
+			b.Error("loopback writer does not support flushing")
+			return
+		}
+		flusher.Flush()
+		select {
+		case <-hold:
+			_, _ = io.WriteString(w, unifiedDone)
+		case <-r.Context().Done():
+		}
 	}))
-	defer server.Close()
-	client := server.Client()
-	var before runtime.MemStats
-	runtime.ReadMemStats(&before)
-	b.ReportAllocs()
-	b.SetBytes(int64(len(body)))
-	b.ResetTimer()
-	for b.Loop() {
-		resp, err := client.Post(server.URL, "application/json", bytes.NewReader(body))
-		if err != nil {
-			b.Fatalf("post: %v", err)
+	b.Cleanup(srv.Close)
+	be := backend.New(backend.Config{BaseURL: srv.URL + "/v1", APIKey: "fixture", HTTPClient: srv.Client(), SDKMaxRetries: new(int)})
+	open := be.Open
+	be.Open = func(ctx context.Context, call aipapi.Call, c routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
+		if unifiedHasTextBlob(call) != wantSpill {
+			return nil, fmt.Errorf("loopback call representation: want blobs=%v", wantSpill)
 		}
-		_, _ = io.Copy(io.Discard, resp.Body)
-		_ = resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			b.Fatalf("status=%d want 200", resp.StatusCode)
+		return open(ctx, call, c)
+	}
+	store, err := b2bua.NewMemoryStore(b2bua.MemoryStoreOptions{})
+	if err != nil {
+		b.Fatal(err)
+	}
+	key := bytes.Repeat([]byte{1}, 32)
+	manager, err := app.NewManager(memory.New(memory.Options{SimulateDurable: true}), app.NewRandGenerator(key), b2bualineage.New(store), app.ManagerConfig{FingerprintKey: key, StoreDurable: true})
+	if err != nil {
+		b.Fatal(err)
+	}
+	return &openairesponses.Handler{
+		Exec: coreruntime.NewExecutor(coreruntime.ExecutorConfig{
+			Core:      coreruntime.CoreRuntime{Store: store, Backends: map[string]execbackend.Backend{"stub": be}},
+			Routing:   coreruntime.RoutingRuntime{DefaultBackend: "stub", MaxAttempts: 1},
+			Extension: coreruntime.ExtensionRuntime{Bus: hooks.New(hooks.Config{})},
+			Security:  coreruntime.SecurityRuntime{SecureSession: manager, SyntheticLocalPrincipal: true},
+		}),
+		RoutePrefixes:        routeselect.NewPrefixSet([]string{"stub"}),
+		DefaultRouteSelector: "stub:bench",
+		MaxRequestBodyBytes:  32 << 20,
+	}
+}
+
+func unifiedHasTextBlob(call aipapi.Call) bool {
+	for _, m := range call.Messages {
+		for _, p := range m.Parts {
+			if p.TextBlob != nil {
+				return true
+			}
 		}
 	}
-	b.StopTimer()
-	var after runtime.MemStats
-	runtime.ReadMemStats(&after)
-	reportBaselineGC(b, before, after)
+	for _, item := range call.Items {
+		for _, p := range item.Content {
+			if p.TextBlob != nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func unifiedRequest(b *testing.B, ledger *spill.Ledger, path string, size int) (*http.Request, func()) {
+	b.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		b.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(b.Context(), 15*time.Second)
+	r := httptest.NewRequestWithContext(frontendpipe.WithCanonicalSpillLedger(ctx, ledger), http.MethodPost, "/v1/responses", f)
+	r.Header.Set("Content-Type", "application/json")
+	r.ContentLength = int64(size)
+	return r, func() {
+		cancel()
+		_ = f.Close()
+	}
+}
+
+func checkUnifiedResponse(b *testing.B, rec *httptest.ResponseRecorder) {
+	b.Helper()
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("bench-ok")) {
+		b.Fatalf("canonical end-to-end status %d: %s", rec.Code, rec.Body.String())
+	}
 }

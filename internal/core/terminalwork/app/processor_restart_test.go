@@ -164,16 +164,19 @@ func (s *processorLeaseFaultStore) RenewClaim(ctx context.Context, cmd terminalw
 	return s.DurableStore.RenewClaim(ctx, cmd)
 }
 
+func processorPhaseContext(t *testing.T) (context.Context, context.CancelFunc) {
+	t.Helper()
+	return context.WithTimeout(t.Context(), 5*time.Second)
+}
+
 func TestProcessor_AmbiguousWriteTracksPeerCompletionAfterReclaim(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
 	clock := &manualClock{t: time.Date(2026, 7, 18, 12, 0, 0, 0, time.UTC)}
 	base, sql := openProcessorCrashDB(t, filepath.Join(t.TempDir(), "terminal.db"), clock)
-	if _, err := sql.ExecContext(ctx, "CREATE TABLE test_effects (source_key TEXT PRIMARY KEY)"); err != nil {
+	if _, err := sql.ExecContext(t.Context(), "CREATE TABLE test_effects (source_key TEXT PRIMARY KEY)"); err != nil {
 		t.Fatal(err)
 	}
 	reg, provider := processorCrashProvider(t, sql)
-	seedProcessorCrashIntent(ctx, t, base, clock)
+	seedProcessorCrashIntent(t.Context(), t, base, clock)
 	store := &processorLeaseFaultStore{DurableStore: base, panicComplete: true}
 	pins := app.NewGenerationPinTracker()
 	clears, callbacks := 0, 0
@@ -181,7 +184,9 @@ func TestProcessor_AmbiguousWriteTracksPeerCompletionAfterReclaim(t *testing.T) 
 		t.Fatal("seed pin")
 	}
 	p := newProc(t, store, reg, clock, app.Config{GenerationPins: pins, OnTerminalDone: func(terminalwork.WorkRecord) { callbacks++ }})
+	ctx, cancel := processorPhaseContext(t)
 	mustProcessorPanic(t, p.ProcessDue(ctx))
+	cancel()
 	clock.set(clock.Now().Add(time.Minute))
 	provider.fn = func(ctx context.Context, rec terminalwork.WorkRecord, _ string) error {
 		clock.set(clock.Now().Add(time.Minute))
@@ -194,15 +199,21 @@ func TestProcessor_AmbiguousWriteTracksPeerCompletionAfterReclaim(t *testing.T) 
 		}
 		return base.Complete(ctx, terminalwork.CompleteCommand{WorkID: rec.WorkID, ExpectedOwnerID: "peer", Now: clock.Now()})
 	}
-	if err := p.ProcessDue(ctx); !errors.Is(err, workstore.ErrConflict) {
+	ctx, cancel = processorPhaseContext(t)
+	err := p.ProcessDue(ctx)
+	cancel()
+	if !errors.Is(err, workstore.ErrConflict) {
 		t.Fatalf("wanted stale complete conflict, got %v", err)
 	}
 	for range 2 {
-		if err := p.ProcessDue(ctx); err != nil {
+		ctx, cancel := processorPhaseContext(t)
+		err := p.ProcessDue(ctx)
+		cancel()
+		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	row, err := base.GetByWorkID(ctx, commitWorkID)
+	row, err := base.GetByWorkID(t.Context(), commitWorkID)
 	if err != nil || row.State != sdk.WorkStateCompleted {
 		t.Fatalf("state=%s err=%v", row.State, err)
 	}
@@ -212,12 +223,10 @@ func TestProcessor_AmbiguousWriteTracksPeerCompletionAfterReclaim(t *testing.T) 
 }
 
 func TestProcessor_RenewPanicPreservesPeerClaimWithSameOwnerID(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
 	clock := &manualClock{t: time.Date(2026, 7, 18, 12, 0, 0, 0, time.UTC)}
 	base, sql := openProcessorCrashDB(t, filepath.Join(t.TempDir(), "terminal.db"), clock)
 	reg, provider := processorCrashProvider(t, sql)
-	seedProcessorCrashIntent(ctx, t, base, clock)
+	seedProcessorCrashIntent(t.Context(), t, base, clock)
 	store := &processorLeaseFaultStore{DurableStore: base, panicRenew: true}
 	pulse, entered := make(chan struct{}), make(chan struct{})
 	provider.fn = func(ctx context.Context, _ terminalwork.WorkRecord, _ string) error {
@@ -231,11 +240,15 @@ func TestProcessor_RenewPanicPreservesPeerClaimWithSameOwnerID(t *testing.T) {
 		t.Fatal("seed pin")
 	}
 	p := newProc(t, store, reg, clock, app.Config{RenewPulse: pulse, GenerationPins: pins})
+	ctx, cancel := processorPhaseContext(t)
+	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- p.ProcessDue(ctx) }()
 	awaitProcessorSignal(ctx, t, entered)
 	clock.set(clock.Now().Add(time.Minute))
-	peer, err := base.ClaimDue(ctx, terminalwork.ClaimDueCommand{OwnerID: "worker-1", TTL: time.Minute, Now: clock.Now(), Limit: 1})
+	peerCtx, peerCancel := processorPhaseContext(t)
+	peer, err := base.ClaimDue(peerCtx, terminalwork.ClaimDueCommand{OwnerID: "worker-1", TTL: time.Minute, Now: clock.Now(), Limit: 1})
+	peerCancel()
 	if err != nil || len(peer) != 1 {
 		t.Fatalf("peer claim count=%d err=%v", len(peer), err)
 	}
@@ -246,7 +259,7 @@ func TestProcessor_RenewPanicPreservesPeerClaimWithSameOwnerID(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	row, err := base.GetByWorkID(ctx, commitWorkID)
+	row, err := base.GetByWorkID(t.Context(), commitWorkID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,12 +269,18 @@ func TestProcessor_RenewPanicPreservesPeerClaimWithSameOwnerID(t *testing.T) {
 	if pins.Len() != 1 || clears != 0 {
 		t.Fatal("renewal failure released ownership before terminal state")
 	}
-	if err := base.Complete(ctx, terminalwork.CompleteCommand{WorkID: commitWorkID, ExpectedOwnerID: peer[0].Lease.OwnerID, Now: clock.Now()}); err != nil {
+	completeCtx, completeCancel := processorPhaseContext(t)
+	err = base.Complete(completeCtx, terminalwork.CompleteCommand{WorkID: commitWorkID, ExpectedOwnerID: peer[0].Lease.OwnerID, Now: clock.Now()})
+	completeCancel()
+	if err != nil {
 		t.Fatal(err)
 	}
 	clock.set(clock.Now().Add(time.Second))
 	for range 2 {
-		if err := p.ProcessDue(ctx); err != nil {
+		phaseCtx, phaseCancel := processorPhaseContext(t)
+		err := p.ProcessDue(phaseCtx)
+		phaseCancel()
+		if err != nil {
 			t.Fatal(err)
 		}
 	}

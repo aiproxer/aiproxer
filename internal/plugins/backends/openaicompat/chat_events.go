@@ -1,11 +1,11 @@
 package openaicompat
 
 import (
-	"encoding/json"
 	"strings"
 
 	legacybackend "github.com/aiproxer/aiproxer/internal/plugins/backends/openailegacy"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/packages/respjson"
 )
@@ -30,7 +30,7 @@ func firstReasoningField(fields map[string]respjson.Field, requireNonSpace bool,
 			continue
 		}
 		var s string
-		if json.Unmarshal([]byte(raw), &s) != nil {
+		if jsoncodec.Unmarshal([]byte(raw), &s) != nil {
 			continue
 		}
 		if requireNonSpace && strings.TrimSpace(s) == "" {

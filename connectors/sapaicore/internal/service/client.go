@@ -2,12 +2,13 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/connector-support/openaicompat"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
@@ -88,9 +89,9 @@ func ListModels(ctx context.Context, cfg Config, sk ServiceKey, tp TokenProvider
 	}
 
 	var parsed lmDeploymentsResponse
-	if err := json.Unmarshal(body, &parsed); err != nil || len(parsed.Resources) == 0 {
+	if err := jsoncodec.Unmarshal(body, &parsed); err != nil || len(parsed.Resources) == 0 {
 		var arr []deploymentResource
-		if json.Unmarshal(body, &arr) == nil && len(arr) > 0 {
+		if jsoncodec.Unmarshal(body, &arr) == nil && len(arr) > 0 {
 			parsed.Resources = arr
 		}
 	}

@@ -3,7 +3,6 @@ package bunstore
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -11,6 +10,7 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/core/securesession/app"
 	"github.com/aiproxer/aiproxer/internal/core/securesession/domain"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 	"github.com/jellydator/ttlcache/v3"
 	"github.com/uptrace/bun"
 	"github.com/uptrace/bun/dialect"
@@ -28,9 +28,9 @@ func opErr(op string, err error) error {
 
 // marshalJSONText marshals v as JSON text suitable for TEXT columns.
 // Passing []byte to PostgreSQL binds as BYTEA and stores hex-escaped values
-// that fail json.Unmarshal when read back as strings.
+// that fail JSON decoding when read back as strings.
 func marshalJSONText(v any) (string, error) {
-	b, err := json.Marshal(v)
+	b, err := jsoncodec.Marshal(v)
 	if err != nil {
 		return "", err
 	}

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aiproxer/aiproxer/internal/core/spill"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/prerequestpolicy"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/auxiliary"
@@ -59,13 +60,23 @@ func TestHandler_allowOnPatternDeniesUnlessAllowed(t *testing.T) {
 	if len(aux.reqs) != 1 {
 		t.Fatalf("aux requests: %d", len(aux.reqs))
 	}
+	call := aux.reqs[0].Call
+	if call == nil || call.Messages != nil || len(call.Items) != 1 || len(call.Instructions) != 1 {
+		t.Fatalf("policy requires Items-only conversation and separate Instructions: %#v", call)
+	}
+	if item := call.Items[0]; item.Kind != aipapi.ItemKindMessage || item.Role != aipapi.RoleUser || len(item.Content) != 1 || item.Content[0].Kind != aipapi.ContentPartText {
+		t.Fatalf("policy prompt item = %#v", item)
+	}
+	if call.Instructions[0].Role != aipapi.RoleSystem {
+		t.Fatalf("policy instruction role = %q", call.Instructions[0].Role)
+	}
 	if aux.reqs[0].Call.Route.Selector != "openai:gpt-4.1-mini" {
 		t.Fatalf("route selector: %q", aux.reqs[0].Call.Route.Selector)
 	}
 	if got := aux.reqs[0].Call.Instructions[0].Parts[0].Text; got != cfg.Prompt {
 		t.Fatalf("prompt = %q", got)
 	}
-	if strings.Contains(aux.reqs[0].Call.Messages[0].Parts[0].Text, "secret-token") {
+	if strings.Contains(aux.reqs[0].Call.Items[0].Content[0].Text, "secret-token") {
 		t.Fatal("auxiliary prompt leaked resume token")
 	}
 }
@@ -166,5 +177,49 @@ func validCall() *aipapi.Call {
 			Role:  aipapi.RoleUser,
 			Parts: []aipapi.Part{aipapi.TextPart("hello")},
 		}},
+	}
+}
+
+func TestHandler_SpilledPolicyInputMatchesInlineAndHonorsDenial(t *testing.T) {
+	h, err := prerequestpolicy.NewHandler(prerequestpolicy.HandlerConfig{
+		ID:                 "compliance",
+		Prompt:             "Return ALLOW or DENY.",
+		ModelRoutingString: "local:policy",
+		Policy:             prerequestpolicy.PolicyAllowOnPattern,
+		AllowPattern:       "ALLOW",
+		DenyMessage:        "blocked",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := strings.Repeat("fixture context ", 5<<10) + "final fixture line"
+	session := spill.NewSession(spill.NewLedger(), nil)
+	t.Cleanup(session.Close)
+	source, err := session.Store(strings.NewReader(text), int64(len(text)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	blob, err := aipapi.NewContentBlob(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inline, spilled := validCall(), validCall()
+	inline.Messages[0].Parts[0] = aipapi.TextPart(text)
+	spilled.Messages[0].Parts[0] = aipapi.Part{Kind: aipapi.PartText, TextBlob: blob}
+	var payloads []string
+	for _, call := range []*aipapi.Call{inline, spilled} {
+		aux := &collectText{text: "DENY"}
+		decision, err := h.Handle(t.Context(), call, prerequest.Meta{}, prerequest.Services{Aux: aux})
+		if err != nil || !decision.Deny || decision.DenyMessage != "blocked" || len(aux.reqs) != 1 {
+			t.Fatalf("decision=%+v err=%v auxiliary requests=%d", decision, err, len(aux.reqs))
+		}
+		payload := aux.reqs[0].Call.Items[0].Content[0].Text
+		if !strings.Contains(payload, text) || strings.Contains(payload, "secret-token") {
+			t.Fatal("policy auxiliary input omitted content or included session credentials")
+		}
+		payloads = append(payloads, payload)
+	}
+	if payloads[0] != payloads[1] || spilled.Messages[0].Parts[0].TextBlob != blob {
+		t.Fatal("spilled policy input changed its logical content or original backing")
 	}
 }

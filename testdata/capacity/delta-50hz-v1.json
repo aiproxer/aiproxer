@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "name": "delta-50hz-v1",
+  "scenario": "paced",
+  "workload": "cold",
+  "frontend": "openai-legacy",
+  "model": "capacity-model",
+  "max_request_body_bytes": 1048576,
+  "shapes": [
+    {
+      "name": "delta-small",
+      "body_bytes": 8192,
+      "history_messages": 2,
+      "system_bytes": 512,
+      "tool_result_bytes": 0,
+      "tool_count": 1
+    }
+  ],
+  "mix": [
+    {
+      "shape": "delta-small",
+      "weight": 1
+    }
+  ],
+  "output": {
+    "tokens": 1500,
+    "chunk_events": 1500,
+    "ttft_ms": 10,
+    "between_events_ms": 20
+  },
+  "paced": {
+    "event_interval_ms": 20,
+    "delta_text_bytes": 40
+  },
+  "load": {
+    "concurrency": [100, 1000],
+    "warmup_seconds": 0,
+    "duration_seconds": 30,
+    "drain_seconds": 5,
+    "request_timeout_seconds": 0
+  },
+  "notes": [
+    "DELTA per #2555: every stream is held live simultaneously and emits one sequenced 40-byte delta every 20ms (50 Hz) for 1500 events (derived stream lifetime 30.01s), then final + [DONE]; at 1000 streams that is 50K events/s attempted.",
+    "Tiers escalate 100 -> 1000 streams and stop at the first tier whose verdict is not measured; each tier is followed by a direct-to-upstream control phase. Copy this plan outside the repo and trim concurrency/chunk_events for a smoke run.",
+    "Proxy-added per-event latency is the sampled paired (stream,sequence) proxy-minus-control difference of emission-to-observation latencies (sender timestamps patched into each delta at send; delta size unchanged) reported in paced.proxy_added_per_event_ms, never a subtraction of separate quantiles or elapsed-since-start offsets. A tier is measured only if both phases sustain >=80% steady concurrency and delivery rate."
+  ]
+}

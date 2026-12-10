@@ -1,6 +1,7 @@
 package conversationprojection
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
@@ -28,4 +29,11 @@ func TestRefusalIdentityKeepsTopLevelChatPlacement(t *testing.T) {
 	topID, err := HashAtom(top)
 	require.NoError(t, err)
 	require.NotEqual(t, contentID, topID)
+	var ordered aipapi.ContentPart
+	require.NoError(t, json.Unmarshal([]byte(`{"kind":"refusal","refusal":"declined","chat_refusal_content":"null"}`), &ordered))
+	orderedAtom, err := AtomOfItem(aipapi.Item{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{ordered}})
+	require.NoError(t, err)
+	orderedID, err := HashAtom(orderedAtom)
+	require.NoError(t, err)
+	require.Equal(t, topID, orderedID, "ordered and legacy refusal atoms must agree on form")
 }

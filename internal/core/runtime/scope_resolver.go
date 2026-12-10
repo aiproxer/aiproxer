@@ -23,23 +23,21 @@ import (
 //  3. Local synthetic fallback: only under the existing local-mode condition
 //     (Executor.SyntheticLocalPrincipal), an explicit local single-user scope is produced.
 //
-// Returns ok=false when no identity is available and local synthesis is disabled; callers
-// preserve prior behavior (empty principal, no scope) in that case.
+// An auxiliary request has a scope even when no identity is available. The
+// returned status indicates presence of scope, not necessarily a principal.
 func (e *Executor) resolveRequestScope(ctx context.Context) (scope.PrincipalScopeView, execview.PrincipalView, bool) {
-	if s, ok := scope.ScopeFromContext(ctx); ok {
-		return s, s.Principal(), true
-	}
-	if p, ok := execview.PrincipalFromContext(ctx); ok {
-		if id := strings.TrimSpace(p.ID); id != "" {
-			s := coreauth.ScopeFromLegacyPrincipal(p)
-			return s, s.Principal(), true
+	s, ok := scope.ScopeFromContext(ctx)
+	if !ok {
+		if p, hasLegacy := execview.PrincipalFromContext(ctx); hasLegacy && strings.TrimSpace(p.ID) != "" {
+			s, ok = coreauth.ScopeFromLegacyPrincipal(p), true
+		} else if e != nil && e.SyntheticLocalPrincipal {
+			s, ok = localSyntheticScopeForRuntime(), true
 		}
 	}
-	if e != nil && e.SyntheticLocalPrincipal {
-		s := localSyntheticScopeForRuntime()
-		return s, s.Principal(), true
+	if execctx.AuxiliaryDepth(ctx) > 0 {
+		s.Origin, ok = scope.OriginInternal, true
 	}
-	return scope.PrincipalScopeView{}, execview.PrincipalView{}, false
+	return s, s.Principal(), ok
 }
 
 // localSyntheticScopeForRuntime builds the explicit local single-user scope used when the

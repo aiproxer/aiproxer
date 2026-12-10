@@ -205,7 +205,7 @@ func TestConversationBootstrap_LocalSelectionBeforeSnapshotAndOnlyOnce(t *testin
 		return "", err
 	}
 	ctx := execDetachedCtx(t.Context())
-	call := recordingCall("be:logical", nil)
+	call := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "be:logical"}, Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}}}
 	pr, _, cleanup, err := ex.prepareRequest(ctx, call)
 	require.NoError(t, err)
 	require.True(t, pr.isLocal)
@@ -403,7 +403,7 @@ func TestConversationBootstrap_DetachedMatchAndHandleUsePrivateChildViews(t *tes
 		bootstrapCalls++
 		return "", nil
 	}
-	call := recordingCall("be:child", nil)
+	call := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "be:child"}, Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}}}
 	call.ID = "child-trace"
 	pr, _, cleanup, err := ex.prepareRequest(ctx, call)
 	require.NoError(t, err)

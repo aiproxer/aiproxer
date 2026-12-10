@@ -75,11 +75,8 @@ func validateSummary(summary string) error {
 	if summary == "" {
 		return nil
 	}
-	low := strings.ToLower(summary)
-	for _, bad := range unsafeSummarySubstrings {
-		if strings.Contains(low, bad) {
-			return fmt.Errorf("controlplane event: summary contains unsafe token-like content")
-		}
+	if rejectUnsafeFreeText(summary) != nil {
+		return fmt.Errorf("controlplane event: summary contains unsafe token-like content")
 	}
 	return nil
 }

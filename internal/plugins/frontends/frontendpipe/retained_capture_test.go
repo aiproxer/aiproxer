@@ -5,13 +5,16 @@ import (
 	"compress/gzip"
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
-	"runtime"
+	"strings"
+	"sync/atomic"
 	"testing"
-	"weak"
+	"time"
 
-	"github.com/aiproxer/aiproxer/internal/core/largebody"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk"
+
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/decodeqos"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/frontendpipe"
 	httpcontract "github.com/aiproxer/aiproxer/internal/stdhttp/contract"
@@ -47,7 +50,7 @@ func TestCanonicalRetentionRawCaptureEligibility(t *testing.T) {
 			limiter := decodeqos.New(1, budget)
 			copied := &copyingCapture{}
 			retained := &retainingCapture{}
-			spec := newCandidateCaptureSpec(&candidateGatesExec{}, &trackingCandidateProfile{}, frontendpipe.LargePayloadConfig{}, nil)
+			spec := retentionSpec(&retentionExecutor{})
 			spec.DecodeAdmission = limiter
 			spec.TrafficPorts.Raw = retained
 			if tc.copy {
@@ -93,8 +96,8 @@ func TestCanonicalRetentionSingleUnknownLengthBodyFitsBudget(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			limit := int64(len(body))
 			limiter := decodeqos.New(1, limit)
-			exec := &candidateGatesExec{}
-			spec := newCandidateCaptureSpec(exec, &trackingCandidateProfile{}, frontendpipe.LargePayloadConfig{}, nil)
+			exec := &retentionExecutor{}
+			spec := retentionSpec(exec)
 			spec.DecodeAdmission = limiter
 			spec.MaxRequestBodyBytes = limit
 			payload := body
@@ -124,82 +127,6 @@ func TestCanonicalRetentionSingleUnknownLengthBodyFitsBudget(t *testing.T) {
 	}
 }
 
-func TestCanonicalRetentionCandidateKeepsKnownBodyErrors(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		size int
-		want int
-	}{
-		{name: "malformed", size: 32, want: http.StatusBadRequest},
-		{name: "oversized continuation", size: 8192, want: http.StatusRequestEntityTooLarge},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			limiter := decodeqos.New(1, 4096)
-			release, ok, err := limiter.TryRetain(t.Context(), 4096)
-			if err != nil || !ok {
-				t.Fatalf("reserve test budget: ok=%t err=%v", ok, err)
-			}
-			defer release()
-
-			exec := &candidateGatesExec{}
-			spec := newCandidateCaptureSpec(exec, &trackingCandidateProfile{}, frontendpipe.LargePayloadConfig{
-				Enabled: true, ThresholdBytes: 1, CopyBufferSize: 16,
-			}, nil)
-			spec.DecodeAdmission = limiter
-			spec.MaxRequestBodyBytes = 4096
-			req := httptest.NewRequest(http.MethodPost, "/v1/create", bytes.NewReader(bytes.Repeat([]byte("x"), tc.size)))
-			req.Header.Set("Content-Type", "application/json")
-			req.ContentLength = -1
-			res := httptest.NewRecorder()
-			frontendpipe.ServeHTTP(&spec, res, req)
-			if res.Code != tc.want || res.Header().Get("Retry-After") != "" || exec.executeCalls != 0 {
-				t.Fatalf("status=%d retry=%q execute calls=%d, want %d with no retry or execution",
-					res.Code, res.Header().Get("Retry-After"), exec.executeCalls, tc.want)
-			}
-		})
-	}
-}
-
-func TestCanonicalRetentionReleasesCompletedSourceBeforeResponse(t *testing.T) {
-	for _, tc := range []struct {
-		name      string
-		threshold int64
-	}{
-		{name: "below threshold", threshold: 2048},
-		{name: "declined replay", threshold: 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			spec := newCandidateCaptureSpec(&candidateGatesExec{}, &trackingCandidateProfile{}, frontendpipe.LargePayloadConfig{
-				Enabled: true, ThresholdBytes: tc.threshold, MemorySpoolBytes: 4096,
-			}, nil)
-			spec.DecodeAdmission = decodeqos.New(1, 4096)
-			var source weak.Pointer[largebody.CompletedSource]
-			spec.OnCandidateCapture = func(_ *http.Request, res frontendpipe.CandidateCaptureResult) {
-				if res.Completed == nil || res.Completed.HasSpilled() {
-					t.Fatal("expected an in-memory completed source")
-				}
-				source = weak.Make(res.Completed)
-			}
-			write := spec.WriteNonStream
-			spec.WriteNonStream = func(ctx context.Context, w http.ResponseWriter, call *aipapi.Call, stream aipapi.EventStream, opts struct{}) error {
-				runtime.GC()
-				if source.Value() != nil {
-					t.Error("completed spool source is still reachable while writing the canonical response")
-				}
-				return write(ctx, w, call, stream, opts)
-			}
-			req := httptest.NewRequest(http.MethodPost, "/v1/create", bytes.NewReader(buildJSONPayload(1024)))
-			req.Header.Set("Content-Type", "application/json")
-			req.ContentLength = -1
-			res := httptest.NewRecorder()
-			frontendpipe.ServeHTTP(&spec, res, req)
-			if res.Code != http.StatusOK {
-				t.Fatalf("status=%d, want 200", res.Code)
-			}
-		})
-	}
-}
-
 func TestCanonicalRetentionChunkedBodyFitsBesideExistingCharge(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -216,8 +143,8 @@ func TestCanonicalRetentionChunkedBodyFitsBesideExistingCharge(t *testing.T) {
 			}
 			defer release()
 
-			exec := &candidateGatesExec{}
-			spec := newCandidateCaptureSpec(exec, &trackingCandidateProfile{}, frontendpipe.LargePayloadConfig{}, nil)
+			exec := &retentionExecutor{}
+			spec := retentionSpec(exec)
 			spec.DecodeAdmission = limiter
 			spec.MaxRequestBodyBytes = 8 << 10
 			req := httptest.NewRequest(http.MethodPost, "/v1/create", bytes.NewReader(tc.body))
@@ -255,8 +182,8 @@ func TestCanonicalRetentionKnownLengthAdmissionDoesNotReadPastPartialReservation
 	}
 	defer release()
 
-	exec := &candidateGatesExec{}
-	spec := newCandidateCaptureSpec(exec, &trackingCandidateProfile{}, frontendpipe.LargePayloadConfig{}, nil)
+	exec := &retentionExecutor{}
+	spec := retentionSpec(exec)
 	spec.DecodeAdmission = limiter
 	spec.MaxRequestBodyBytes = limit
 	reader := &releaseOnSecondRead{Reader: bytes.NewReader(body), release: release}
@@ -279,42 +206,26 @@ func TestCanonicalRetentionKnownLengthAdmissionDoesNotReadPastPartialReservation
 }
 
 func TestCanonicalRetentionDeclaredOversizePrecedesAdmission(t *testing.T) {
-	ledger, err := largebody.NewSpoolLedger(largebody.SpoolBudgetConfig{MaxInflightSpoolBytes: 4096})
-	if err != nil {
-		t.Fatal(err)
+	limiter := decodeqos.New(2, 8192)
+	release, ok, err := limiter.TryRetain(t.Context(), 8192)
+	if err != nil || !ok {
+		t.Fatalf("reserve test budget: ok=%t err=%v", ok, err)
 	}
-	for _, tc := range []struct {
-		name string
-		cfg  frontendpipe.LargePayloadConfig
-	}{
-		{name: "canonical"},
-		{name: "spool fallback", cfg: frontendpipe.LargePayloadConfig{
-			Enabled: true, ThresholdBytes: 1, SpoolLedger: ledger,
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			limiter := decodeqos.New(2, 8192)
-			release, ok, err := limiter.TryRetain(t.Context(), 8192)
-			if err != nil || !ok {
-				t.Fatalf("reserve test budget: ok=%t err=%v", ok, err)
-			}
-			defer release()
+	defer release()
 
-			exec := &candidateGatesExec{}
-			spec := newCandidateCaptureSpec(exec, &trackingCandidateProfile{}, tc.cfg, nil)
-			spec.DecodeAdmission = limiter
-			spec.MaxRequestBodyBytes = 8192
-			body := &readTrackingReader{r: bytes.NewReader(buildJSONPayload(12 << 10))}
-			req := httptest.NewRequest(http.MethodPost, "/v1/create", body)
-			req.ContentLength = 12 << 10
-			req.Header.Set("Content-Type", "application/json")
-			res := httptest.NewRecorder()
-			frontendpipe.ServeHTTP(&spec, res, req)
-			if res.Code != http.StatusRequestEntityTooLarge || res.Header().Get("Retry-After") != "" || body.readCalls.Load() != 0 || exec.executeCalls != 0 {
-				t.Fatalf("status=%d retry=%q reads=%d execute calls=%d, want 413 before reading the body",
-					res.Code, res.Header().Get("Retry-After"), body.readCalls.Load(), exec.executeCalls)
-			}
-		})
+	exec := &retentionExecutor{}
+	spec := retentionSpec(exec)
+	spec.DecodeAdmission = limiter
+	spec.MaxRequestBodyBytes = 8192
+	body := &readTrackingReader{r: bytes.NewReader(buildJSONPayload(12 << 10))}
+	req := httptest.NewRequest(http.MethodPost, "/v1/create", body)
+	req.ContentLength = 12 << 10
+	req.Header.Set("Content-Type", "application/json")
+	res := httptest.NewRecorder()
+	frontendpipe.ServeHTTP(&spec, res, req)
+	if res.Code != http.StatusRequestEntityTooLarge || res.Header().Get("Retry-After") != "" || body.readCalls.Load() != 0 || exec.executeCalls != 0 {
+		t.Fatalf("status=%d retry=%q reads=%d execute calls=%d, want 413 before reading the body",
+			res.Code, res.Header().Get("Retry-After"), body.readCalls.Load(), exec.executeCalls)
 	}
 }
 
@@ -329,46 +240,84 @@ func (r *closeObservingReader) Close() error {
 }
 
 func TestCanonicalRetentionFailedReadReleasesBudgetBeforeBodyClose(t *testing.T) {
-	ledger, err := largebody.NewSpoolLedger(largebody.SpoolBudgetConfig{MaxInflightSpoolBytes: 1 << 10})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		name string
-		cfg  frontendpipe.LargePayloadConfig
-	}{
-		{name: "canonical"},
-		{name: "spool fallback", cfg: frontendpipe.LargePayloadConfig{
-			Enabled: true, ThresholdBytes: 1, SpoolLedger: ledger,
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			const budget = 8 << 10
-			limiter := decodeqos.New(2, budget)
-			spec := newCandidateCaptureSpec(&candidateGatesExec{}, &trackingCandidateProfile{}, tc.cfg, nil)
-			spec.DecodeAdmission = limiter
-			spec.MaxRequestBodyBytes = budget
-			closed := false
-			body := &closeObservingReader{
-				errReader: &errReader{data: make([]byte, 4097), errAt: 4097, errVal: errors.New("read failed")},
-				onClose: func() {
-					closed = true
-					release, ok, err := limiter.TryRetain(t.Context(), budget)
-					if !ok || err != nil {
-						t.Errorf("full budget unavailable during body close: ok=%t err=%v", ok, err)
-						return
-					}
-					release()
-				},
+	const budget = 8 << 10
+	limiter := decodeqos.New(2, budget)
+	spec := retentionSpec(&retentionExecutor{})
+	spec.DecodeAdmission = limiter
+	spec.MaxRequestBodyBytes = budget
+	closed := false
+	body := &closeObservingReader{
+		errReader: &errReader{data: make([]byte, 4097), errAt: 4097, errVal: errors.New("read failed")},
+		onClose: func() {
+			closed = true
+			release, ok, err := limiter.TryRetain(t.Context(), budget)
+			if !ok || err != nil {
+				t.Errorf("full budget unavailable during body close: ok=%t err=%v", ok, err)
+				return
 			}
-			req := httptest.NewRequest(http.MethodPost, "/v1/create", body)
-			req.ContentLength = budget
-			req.Header.Set("Content-Type", "application/json")
-			res := httptest.NewRecorder()
-			frontendpipe.ServeHTTP(&spec, res, req)
-			if res.Code != http.StatusBadRequest || !closed || body.read != 4097 {
-				t.Fatalf("status=%d closed=%t read=%d, want 400 and a closed reader after the partial read", res.Code, closed, body.read)
-			}
-		})
+			release()
+		},
 	}
+	req := httptest.NewRequest(http.MethodPost, "/v1/create", body)
+	req.ContentLength = budget
+	req.Header.Set("Content-Type", "application/json")
+	res := httptest.NewRecorder()
+	frontendpipe.ServeHTTP(&spec, res, req)
+	if res.Code != http.StatusBadRequest || !closed || body.read != 4097 {
+		t.Fatalf("status=%d closed=%t read=%d, want 400 and a closed reader after the partial read", res.Code, closed, body.read)
+	}
+}
+
+func buildJSONPayload(size int) []byte {
+	return []byte(`{"model":"gpt-4o","input":"` + strings.Repeat("x", size) + `"}`)
+}
+
+type retentionExecutor struct{ executeCalls int }
+
+func (e *retentionExecutor) Execute(context.Context, *aipapi.Call) (aipapi.EventStream, error) {
+	e.executeCalls++
+	return aipapi.NewFixedEventStream(nil), nil
+}
+func (*retentionExecutor) CancelALeg(context.Context, aipapi.ALegCancelRequest) error { return nil }
+func (*retentionExecutor) WallClock() func() time.Time                                { return nil }
+
+func retentionSpec(exec aipsdk.ExecutorView) frontendpipe.Spec[struct{}] {
+	return frontendpipe.Spec[struct{}]{
+		Config: frontendpipe.Config{Exec: exec},
+		Wire:   frontendpipe.OpenAIWire{},
+		MatchPath: func(path string) (frontendpipe.PathMatch, bool) {
+			return frontendpipe.PathMatch{}, path == "/v1/create"
+		},
+		Decode: func(frontendpipe.DecodeContext) (*frontendpipe.Decoded, error) {
+			return &frontendpipe.Decoded{Stream: true, Call: &aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("input")}}}}}, nil
+		},
+		BuildEncodeOpts: func(*frontendpipe.Decoded) struct{} { return struct{}{} },
+		WriteStream: func(_ context.Context, w http.ResponseWriter, _ *aipapi.Call, _ aipapi.EventStream, _ struct{}) error {
+			_, err := io.WriteString(w, "stream-canonical-ok")
+			return err
+		},
+	}
+}
+
+type readTrackingReader struct {
+	r         io.Reader
+	readCalls atomic.Int32
+}
+
+func (r *readTrackingReader) Read(p []byte) (int, error) { r.readCalls.Add(1); return r.r.Read(p) }
+
+type errReader struct {
+	data   []byte
+	errAt  int
+	errVal error
+	read   int
+}
+
+func (r *errReader) Read(p []byte) (int, error) {
+	if r.read >= r.errAt {
+		return 0, r.errVal
+	}
+	n := copy(p, r.data[r.read:r.errAt])
+	r.read += n
+	return n, nil
 }

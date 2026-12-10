@@ -78,6 +78,7 @@ func TestCallFromInvocation_ItemAuthorityClearsLegacyMessages(t *testing.T) {
 			Role:  backendplugin.RoleUser,
 			Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: strPtr("legacy")}},
 		}},
+		Instructions:  []backendplugin.Message{{Role: backendplugin.RoleSystem, Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: strPtr("  active directive\n")}}}},
 		ItemAuthority: true,
 		Items: []backendplugin.InvocationItem{{
 			Kind:   string(aipapi.ItemKindMessage),
@@ -96,6 +97,9 @@ func TestCallFromInvocation_ItemAuthorityClearsLegacyMessages(t *testing.T) {
 	}
 	if len(call.Messages) != 0 {
 		t.Fatalf("legacy messages leaked onto item-authority call: %#v", call.Messages)
+	}
+	if len(call.Instructions) != 1 || call.Instructions[0].Role != aipapi.RoleSystem || call.Instructions[0].Parts[0].Text != "  active directive\n" {
+		t.Fatalf("instruction envelope dropped: %#v", call.Instructions)
 	}
 	if len(call.Items) != 1 || call.Items[0].Content[0].Text != "hello" {
 		t.Fatalf("items=%#v", call.Items)

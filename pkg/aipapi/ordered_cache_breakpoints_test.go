@@ -3,6 +3,7 @@ package aipapi_test
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -15,6 +16,230 @@ func TestOrderedCacheAnchor_MatchesWholeBlock(t *testing.T) {
 	anchor := mustOrderedAnchor(t, "message", 0, 0, aipapi.AutomaticCacheTTLDefault, prefix+"original")
 	if anchor.MatchesContent(prefix + "replacement") {
 		t.Fatal("anchor matched a different block sharing the first 64 KiB")
+	}
+}
+
+func TestOrderedCacheBreakpoints_EnvelopeCoordinates(t *testing.T) {
+	call := aipapi.Call{
+		Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("same"), aipapi.TextPart("same")}}},
+		Messages: []aipapi.Message{
+			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("same")}},
+			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
+				aipapi.TextPart("before"),
+				{Kind: aipapi.PartJSON, ToolCallID: "c", ToolName: "lookup", Content: json.RawMessage("{}")},
+				aipapi.TextPart("same"), aipapi.TextPart("same"),
+			}},
+		},
+		Tools: []aipapi.ToolDef{{Name: "lookup", Parameters: json.RawMessage(`{"type":"object"}`)}},
+	}
+	anchors := []aipapi.OrderedCacheAnchor{
+		mustOrderedAnchor(t, "tool", 0, 0, aipapi.AutomaticCacheTTL1h, "lookup"),
+		mustOrderedAnchor(t, "system", 0, 1, aipapi.AutomaticCacheTTL1h, "same"),
+		mustOrderedAnchor(t, "message", 1, 3, aipapi.AutomaticCacheTTL5m, "same"),
+	}
+	ext, err := aipapi.NewOrderedCacheBreakpoints(anchors)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call.SemanticExtensions = []aipapi.SemanticExtension{ext}
+	target := aipapi.DefaultLegacyProjectionTarget(aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems), aipapi.ReasoningReplaySupport{})
+	target.SupportedExtensions = []aipapi.ExtensionRequirement{aipapi.OrderedCacheBreakpointRequirement(), aipapi.AutomaticCacheControlRequirement()}
+	ordered, err := aipapi.AdaptCallForCandidate(call, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ordered.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if err := aipapi.ResolveOrderedCacheBreakpoints(ordered); err != nil {
+		t.Fatalf("complete envelope: %v", err)
+	}
+	if err := aipapi.ValidateOrderedCacheBreakpoints(ordered); err != nil {
+		t.Fatalf("layout: %v", err)
+	}
+	got, _, _ := ordered.OrderedCacheBreakpoints()
+	for i := range anchors {
+		if got[i] != anchors[i] {
+			t.Fatal("carrier coordinates or digest changed")
+		}
+	}
+	for i := range ordered.Items {
+		ordered.Items[i].MessageEnvelope = nil
+	}
+	if err := aipapi.ResolveOrderedCacheBreakpoints(ordered); err == nil {
+		t.Fatal("unmarked items acquired legacy coordinates")
+	}
+	toolExt, err := aipapi.NewOrderedCacheBreakpoints(anchors[:1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	ordered.SemanticExtensions = []aipapi.SemanticExtension{toolExt}
+	if err := aipapi.ResolveOrderedCacheBreakpoints(ordered); err != nil {
+		t.Fatalf("independent tool marker: %v", err)
+	}
+}
+
+func TestRestoreOrderedCacheBreakpointDigests_OriginalCoordinates(t *testing.T) {
+	for _, authority := range []string{"legacy", "ordered", "unmarked"} {
+		t.Run(authority, func(t *testing.T) {
+			call := aipapi.Call{
+				Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("restored system")}}},
+				Messages: []aipapi.Message{
+					{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("prior")}},
+					{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
+						aipapi.TextPart("before"),
+						{Kind: aipapi.PartJSON, ToolCallID: "c", ToolName: "lookup", Content: json.RawMessage("{}")},
+						aipapi.TextPart("restored message <é>\n"),
+					}},
+				},
+				Tools: []aipapi.ToolDef{{Name: "lookup", Parameters: json.RawMessage(`{"type":"object"}`)}},
+			}
+			anchors := []aipapi.OrderedCacheAnchor{
+				mustOrderedAnchor(t, "tool", 0, 0, aipapi.AutomaticCacheTTL1h, "lookup"),
+				mustOrderedAnchor(t, "system", 0, 0, aipapi.AutomaticCacheTTL5m, "restored system"),
+				mustOrderedAnchor(t, "message", 1, 2, aipapi.AutomaticCacheTTLDefault, "restored message <é>\n"),
+			}
+			wantExtension, err := aipapi.NewOrderedCacheBreakpoints(anchors)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i := range anchors {
+				anchors[i].Digest = mustOrderedAnchor(t, string(anchors[i].Scope), anchors[i].Index, anchors[i].PartIndex, anchors[i].TTL, "placeholder").Digest
+			}
+			placeholderExtension, err := aipapi.NewOrderedCacheBreakpoints(anchors)
+			if err != nil {
+				t.Fatal(err)
+			}
+			call.SemanticExtensions = []aipapi.SemanticExtension{placeholderExtension}
+			if authority != "legacy" {
+				target := aipapi.DefaultLegacyProjectionTarget(aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems), aipapi.ReasoningReplaySupport{})
+				target.SupportedExtensions = []aipapi.ExtensionRequirement{aipapi.OrderedCacheBreakpointRequirement()}
+				call, err = aipapi.AdaptCallForCandidate(call, target)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if call.Messages != nil || len(call.Items) != 5 {
+					t.Fatal("expected Items-only history with expanded original message")
+				}
+				if authority == "unmarked" {
+					for i := range call.Items {
+						call.Items[i].MessageEnvelope = nil
+					}
+				}
+			}
+			want := aipapi.CloneCall(call)
+			err = aipapi.RestoreOrderedCacheBreakpointDigests(&call)
+			if authority == "unmarked" {
+				if err == nil {
+					t.Fatal("unmarked items acquired original message coordinates")
+				}
+			} else {
+				if err != nil {
+					t.Fatal(err)
+				}
+				want.SemanticExtensions = []aipapi.SemanticExtension{wantExtension}
+				if err := aipapi.ResolveOrderedCacheBreakpoints(call); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !reflect.DeepEqual(call, want) {
+				t.Fatal("restoration changed more than the expected digest bytes")
+			}
+		})
+	}
+}
+
+func TestOrderedCacheBreakpoints_AutomaticUsesOrderedFinalContent(t *testing.T) {
+	for _, grouped := range []bool{false, true} {
+		call := aipapi.Call{
+			Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "last"}}}},
+			Tools: []aipapi.ToolDef{{Name: "lookup", Parameters: json.RawMessage("{}")}},
+		}
+		if grouped {
+			call.Items[0].MessageEnvelope = &aipapi.MessageEnvelope{GroupID: "original", Count: 1, Origin: aipapi.MessageOriginMessages, Role: aipapi.RoleUser}
+		}
+		auto, err := aipapi.NewAutomaticCacheControl(aipapi.AutomaticCacheTTL5m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ext, err := aipapi.NewOrderedCacheBreakpoints([]aipapi.OrderedCacheAnchor{mustOrderedAnchor(t, "tool", 0, 0, aipapi.AutomaticCacheTTL1h, "lookup")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		call.SemanticExtensions = []aipapi.SemanticExtension{auto, ext}
+		if err := aipapi.ValidateOrderedCacheBreakpoints(call); err != nil {
+			t.Fatalf("grouped=%t: automatic marker belongs on final input, not tool: %v", grouped, err)
+		}
+	}
+}
+
+func TestOrderedCacheBreakpoints_CoordinateViewDoesNotGrantReplaySupport(t *testing.T) {
+	call := aipapi.Call{Items: []aipapi.Item{{
+		Kind: aipapi.ItemKindMessage, Role: aipapi.RoleAssistant,
+		MessageEnvelope: &aipapi.MessageEnvelope{GroupID: "original", Count: 1, Origin: aipapi.MessageOriginMessages, Role: aipapi.RoleAssistant},
+		Content: []aipapi.ContentPart{
+			{Kind: aipapi.ContentPartReasoning, Reasoning: &aipapi.ReasoningPart{Dialect: aipapi.ReasoningDialectAnthropicThinkingV1, Text: "think", Signature: "signed"}},
+			{Kind: aipapi.ContentPartText, Text: "marked"},
+		},
+	}}}
+	ext, err := aipapi.NewOrderedCacheBreakpoints([]aipapi.OrderedCacheAnchor{mustOrderedAnchor(t, "message", 0, 1, aipapi.AutomaticCacheTTL5m, "marked")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	call.SemanticExtensions = []aipapi.SemanticExtension{ext}
+	if err := aipapi.ValidateOrderedCacheBreakpoints(call); err != nil {
+		t.Fatal(err)
+	}
+	if err := aipapi.ResolveOrderedCacheBreakpoints(call); err != nil {
+		t.Fatal(err)
+	}
+	target := aipapi.DefaultLegacyProjectionTarget(nil, aipapi.ReasoningReplaySupport{})
+	target.SupportedExtensions = []aipapi.ExtensionRequirement{aipapi.OrderedCacheBreakpointRequirement()}
+	if _, err := aipapi.AdaptCallForCandidate(call, target); err == nil {
+		t.Fatal("coordinate inspection granted unsupported candidate replay")
+	}
+}
+
+func TestOrderedCacheBreakpoints_DuplicateMutationCannotInheritSlot(t *testing.T) {
+	for _, scope := range []string{"system", "message", "tool"} {
+		t.Run(scope, func(t *testing.T) {
+			call := orderedCall()
+			duplicate := aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("same"), aipapi.TextPart("same")}}
+			content := "same"
+			switch scope {
+			case "system":
+				duplicate.Role = aipapi.RoleSystem
+				call.Instructions = []aipapi.Message{duplicate}
+			case "message":
+				call.Messages = []aipapi.Message{duplicate}
+			case "tool":
+				call.Tools = []aipapi.ToolDef{{Name: "same"}, {Name: "same"}}
+			}
+			anchor := mustOrderedAnchor(t, scope, 0, 0, aipapi.AutomaticCacheTTLDefault, content)
+			ext, err := aipapi.NewOrderedCacheBreakpoints([]aipapi.OrderedCacheAnchor{anchor})
+			if err != nil {
+				t.Fatal(err)
+			}
+			call.SemanticExtensions = []aipapi.SemanticExtension{ext}
+			if err := aipapi.ResolveOrderedCacheBreakpointsAfterMutation(call, call); err != nil {
+				t.Fatalf("unchanged duplicates: %v", err)
+			}
+			changed := aipapi.CloneCall(call)
+			switch scope {
+			case "system":
+				changed.Instructions[0].Parts = changed.Instructions[0].Parts[1:]
+			case "message":
+				changed.Messages[0].Parts = changed.Messages[0].Parts[1:]
+			case "tool":
+				changed.Tools = changed.Tools[1:]
+			}
+			if err := aipapi.ResolveOrderedCacheBreakpoints(changed); err != nil {
+				t.Fatalf("fixture no longer reproduces equal-slot ambiguity: %v", err)
+			}
+			if err := aipapi.ResolveOrderedCacheBreakpointsAfterMutation(call, changed); err == nil {
+				t.Fatal("removed occurrence rebound marker to equal successor")
+			}
+		})
 	}
 }
 

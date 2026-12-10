@@ -23,25 +23,22 @@ type orderedCacheMarks struct {
 	count    int
 }
 
-func resolveOrderedCacheMarks(call *aipapi.Call, support bool) (orderedCacheMarks, bool, error) {
+func resolveOrderedCacheMarks(call *aipapi.Call, support bool) (orderedCacheMarks, error) {
 	if call == nil {
-		return orderedCacheMarks{}, false, fmt.Errorf("anthropic: nil call")
+		return orderedCacheMarks{}, fmt.Errorf("anthropic: nil call")
 	}
 	anchors, present, err := call.OrderedCacheBreakpoints()
 	if err != nil {
-		return orderedCacheMarks{}, false, fmt.Errorf("anthropic: ordered cache breakpoints: %w", err)
+		return orderedCacheMarks{}, fmt.Errorf("anthropic: ordered cache breakpoints: %w", err)
 	}
 	if !present {
-		return orderedCacheMarks{}, false, nil
+		return orderedCacheMarks{}, nil
 	}
 	if !support {
-		return orderedCacheMarks{}, false, errors.New("anthropic: client ordered cache breakpoints are not supported by this adapter")
-	}
-	if err := aipapi.ValidateOrderedCacheBreakpoints(*call); err != nil {
-		return orderedCacheMarks{}, false, fmt.Errorf("anthropic: ordered cache breakpoint layout: %w", err)
+		return orderedCacheMarks{}, errors.New("anthropic: client ordered cache breakpoints are not supported by this adapter")
 	}
 	if err := aipapi.ResolveOrderedCacheBreakpoints(*call); err != nil {
-		return orderedCacheMarks{}, false, fmt.Errorf("anthropic: ordered cache breakpoint anchor mismatch: %w", err)
+		return orderedCacheMarks{}, fmt.Errorf("anthropic: ordered cache breakpoint anchor mismatch: %w", err)
 	}
 	marks := orderedCacheMarks{
 		tools:    make(map[int]anthropic.CacheControlEphemeralParam),
@@ -52,7 +49,7 @@ func resolveOrderedCacheMarks(call *aipapi.Call, support bool) (orderedCacheMark
 	for _, anchor := range anchors {
 		param, err := cacheControlParam(anchor.TTL)
 		if err != nil {
-			return orderedCacheMarks{}, false, err
+			return orderedCacheMarks{}, err
 		}
 		switch anchor.Scope {
 		case aipapi.OrderedCacheScopeTool:
@@ -63,7 +60,7 @@ func resolveOrderedCacheMarks(call *aipapi.Call, support bool) (orderedCacheMark
 			marks.messages[cachePartKey{index: anchor.Index, part: anchor.PartIndex}] = param
 		}
 	}
-	return marks, true, nil
+	return marks, nil
 }
 
 func marksForMessage(marks map[cachePartKey]anthropic.CacheControlEphemeralParam, index int) map[int]anthropic.CacheControlEphemeralParam {

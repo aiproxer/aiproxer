@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"slices"
 	"strconv"
 	"sync"
 
@@ -45,7 +46,11 @@ func main() {
 		Major: desc.ProtocolMajor, Minor: desc.ProtocolMinor,
 		DisableTransportRetries: true, Features: desc.Features,
 	}
-	gs := grpc.NewServer()
+	ceiling := backendplugin.DeclaredMaxFrameBytes()
+	if ceiling > backendplugin.DefaultMaxStreamFrameBytes {
+		offer.Features = slices.Concat(offer.Features, []backendplugin.Feature{{Name: backendplugin.FeatureConfiguredInvocationFrames}})
+	}
+	gs := grpc.NewServer(backendplugin.TransportServerOptions(ceiling)...)
 	backendpluginv1.RegisterBackendPluginServer(gs, backendplugin.NewGRPCServer(offer, svc))
 
 	if pipe := os.Getenv("AIP_PLUGIN_CHANNEL_PIPE"); pipe != "" {

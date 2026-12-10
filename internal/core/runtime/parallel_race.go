@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/aiproxer/aiproxer/internal/core/authoritycoord"
 	"github.com/aiproxer/aiproxer/internal/core/b2bua"
 	"github.com/aiproxer/aiproxer/internal/core/diag"
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
@@ -39,10 +40,30 @@ func (e *Executor) logParallelRacePanic(ctx context.Context, pe *safety.PanicErr
 	if e == nil || e.Log == nil || pe == nil {
 		return
 	}
+	safety.LogPanic(ctx, e.Log, msg, pe, parallelRacePanicAttrs(ctx, pe, o)...)
+}
+
+func parallelRacePanicAttrs(ctx context.Context, pe *safety.PanicError, o diag.AttrOpts) []slog.Attr {
 	attrs, _ := safety.CallValue(safety.BoundaryBackend, "parallel_race_panic_attrs", func() ([]slog.Attr, error) {
 		return diag.AppendIsolatedCrashStack(diag.Attrs(ctx, o), pe), nil
 	})
-	safety.LogPanic(ctx, e.Log, msg, pe, attrs...)
+	return attrs
+}
+
+// A blocked sink can occupy one slot per executor. There is no queue, and
+// the write carries only diagnostic fields from the request.
+func (e *Executor) tryLogParallelCleanupPanic(ctx context.Context, pe *safety.PanicError, msg string, o diag.AttrOpts) {
+	if pe == nil || e == nil || e.Log == nil || !e.parallelCleanupPanicInFlight.CompareAndSwap(false, true) {
+		return
+	}
+	attrs := parallelRacePanicAttrs(ctx, pe, o)
+	log := e.Log
+	go func() {
+		defer e.parallelCleanupPanicInFlight.Store(false)
+		logCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		safety.LogPanic(logCtx, log, msg, pe, attrs...)
+	}()
 }
 
 type parallelLeg struct {
@@ -67,13 +88,11 @@ type parallelLeg struct {
 	// the provider money its pre-acceptance lease is holding. It is stored
 	// before readDone closes, so the owner observes it once that signal is
 	// closed.
-	winner        atomic.Bool
-	interleaved   interleavedstate.State
-	turn          InterleavedTurn
-	tx            *attemptTx
-	ready         *readyAttempt
-	managedByMain bool
-	mainDone      bool
+	winner      atomic.Bool
+	interleaved interleavedstate.State
+	turn        InterleavedTurn
+	tx          *attemptTx
+	ready       *readyAttempt
 }
 
 // parallelLoserEvidence is the terminal evidence of a losing parallel arm. It
@@ -226,6 +245,7 @@ func (l *parallelLeg) noteObservedUsage(ev aipapi.Event, buf []aipapi.Event) boo
 	}
 	observed := parallelObservedUsage(buf)
 	l.observedUsage.Store(observed)
+	l.ready.setObservedUsage(observed)
 	return observed.CostPresent
 }
 
@@ -305,6 +325,10 @@ func parallelWinnerUsage(observed aipapi.Event) aipapi.Event {
 // supersedes the earlier partial. A frame the live path would reject never
 // becomes operator cost here.
 func parallelObservedUsage(events []aipapi.Event) aipapi.Event {
+	return operatorUsageOrShell(parallelProviderUsageEvents(events))
+}
+
+func parallelProviderUsageEvents(events []aipapi.Event) []aipapi.Event {
 	accepted := make([]aipapi.Event, 0, len(events))
 	for _, ev := range events {
 		if ev.Kind != aipapi.EventUsageDelta {
@@ -332,7 +356,7 @@ func parallelObservedUsage(events []aipapi.Event) aipapi.Event {
 		}
 		accepted = append(accepted, owned)
 	}
-	return operatorUsageOrShell(accepted)
+	return accepted
 }
 
 // parallelProviderUsagePlane reports whether a usage scope describes provider
@@ -368,11 +392,6 @@ type parallelWinningEvent struct {
 	turn            InterleavedTurn
 	stopCleanup     func() bool
 	cleanupDone     <-chan struct{}
-	// markOffered transfers ownership of the ready attempt to the coordinator.
-	// It runs immediately before the offer is sent, never earlier: everything
-	// this function does before the offer can panic, and until the offer exists
-	// the arm still owns the attempt and must dispose it in its recovery.
-	markOffered func()
 }
 
 // reportParallelWinningEvent terminalizes an arm that produced its first output.
@@ -380,7 +399,7 @@ type parallelWinningEvent struct {
 // is reported as the same pre-output timeout as a blocked receive, carrying the
 // usage the arm observed. Otherwise the ready arm is handed to the coordinator.
 // The arm's receive loop returns after this call.
-func (e *Executor) reportParallelWinningEvent(parentCtx, raceCtx, armCtx context.Context, ev parallelWinningEvent) {
+func (e *Executor) reportParallelWinningEvent(parentCtx, armCtx context.Context, ev parallelWinningEvent) bool {
 	waitForParallelLoserCleanup(ev.stopCleanup, ev.cleanupDone)
 	observed := parallelObservedUsage(ev.preBuf)
 	ev.armLeg.observedUsage.Store(observed)
@@ -392,7 +411,7 @@ func (e *Executor) reportParallelWinningEvent(parentCtx, raceCtx, armCtx context
 		} else {
 			localErr = ttftFailure(ev.ttft.scope, ev.entry.cand.Key)
 		}
-		e.reportParallelArmOutcome(parentCtx, raceCtx, ev.coordinatorDone, ev.outcomeCh, parallelArmOutcome{
+		return e.reportParallelArmOutcome(parentCtx, ev.coordinatorDone, ev.outcomeCh, parallelArmOutcome{
 			cand:     ev.entry.cand,
 			failErr:  localErr,
 			bleg:     ev.tx.bleg,
@@ -400,7 +419,6 @@ func (e *Executor) reportParallelWinningEvent(parentCtx, raceCtx, armCtx context
 			armLeg:   ev.armLeg,
 			delta:    parallelFailureDeltaFromHistory(ev.localHist),
 		}, ev.tx, ev.ready)
-		return
 	}
 
 	// The winning frame is read but the coordinator has not accepted the attempt
@@ -413,10 +431,7 @@ func (e *Executor) reportParallelWinningEvent(parentCtx, raceCtx, armCtx context
 	waitParallelPreAcceptanceGate(parentCtx)
 	parallelCrashPanic(armCtx, parallelCrashArmBeforeOffer)
 
-	if ev.markOffered != nil {
-		ev.markOffered()
-	}
-	e.reportParallelArmOutcome(parentCtx, raceCtx, ev.coordinatorDone, ev.outcomeCh, parallelArmOutcome{
+	return e.reportParallelArmOutcome(parentCtx, ev.coordinatorDone, ev.outcomeCh, parallelArmOutcome{
 		cand:  ev.entry.cand,
 		ready: ev.ready,
 		pending: pendingSelectionEffects{
@@ -461,7 +476,7 @@ func (e *Executor) releaseLoserContained(ctx context.Context, aScope *leglifecyc
 		})
 	}
 	if pe, ok := panicErr.(*safety.PanicError); ok {
-		e.logParallelRacePanic(ctx, pe, "executor: isolated panic in parallel race loser dispose", diag.AttrOpts{CallID: leg.requestID})
+		e.tryLogParallelCleanupPanic(ctx, pe, "executor: isolated panic in parallel race loser dispose", diag.AttrOpts{CallID: leg.requestID})
 	}
 	return errors.Join(panicErr, cleanupErr)
 }
@@ -524,15 +539,15 @@ type parallelDecisionSnapshot struct {
 	terminalErr error
 }
 
+// reportParallelArmOutcome returns true only after the coordinator takes ownership.
 func (e *Executor) reportParallelArmOutcome(
 	parentCtx context.Context,
-	raceCtx context.Context,
 	coordinatorDone <-chan struct{},
 	outcomeCh chan<- outcomeHandoff,
 	outcome parallelArmOutcome,
 	tx *attemptTx,
 	ready *readyAttempt,
-) {
+) bool {
 	ackCh := make(chan bool, 1)
 	outcomeCh <- outcomeHandoff{outcome: outcome, ack: ackCh}
 	accepted := false
@@ -550,11 +565,11 @@ func (e *Executor) reportParallelArmOutcome(
 		}
 	}
 	if accepted {
-		return
+		return true
 	}
 
 	if ready == nil && (tx == nil || tx.completed) {
-		return
+		return false
 	}
 
 	cleanupCtx, cleanupCancel := detachedCleanupContext(parentCtx, cancelLosersTimeout)
@@ -575,7 +590,14 @@ func (e *Executor) reportParallelArmOutcome(
 		}
 	}
 
-	evidence := parallelLoserEvidence(outcome.observed, outcome.failErr)
+	// The same backend error may have panicked when the coordinator inspected
+	// the offer. Preserve the usage and use safe failure evidence in that case.
+	evidence, panicErr := safety.CallValue(safety.BoundaryBackend, "parallel_race_rejected_error", func() (attemptEvidence, error) {
+		return parallelLoserEvidence(outcome.observed, outcome.failErr), nil
+	})
+	if panicErr != nil {
+		evidence = parallelLoserEvidence(outcome.observed, panicErr)
+	}
 	if ready != nil {
 		ready.DisposeWithEvidence(cleanupCtx, IntentParallelLoser, evidence)
 	} else if tx != nil && !tx.completed {
@@ -584,6 +606,10 @@ func (e *Executor) reportParallelArmOutcome(
 		evidence.StartedAt = tx.openStartedAt
 		tx.rollback(cleanupCtx, sdkterminal.CommandParallelLoser, evidence)
 	}
+	if pe, ok := panicErr.(*safety.PanicError); ok {
+		e.tryLogParallelCleanupPanic(parentCtx, pe, "executor: isolated panic classifying rejected parallel race arm", diag.AttrOpts{})
+	}
+	return false
 }
 
 func (e *Executor) tryOpenParallelGroup(
@@ -624,6 +650,10 @@ func (e *Executor) tryOpenParallelGroup(
 		req.interleaved = interleaved
 	}
 
+	decisionCtx, decisionCancel := context.WithCancel(ctx)
+	defer decisionCancel()
+	stopOperatorWake := req.reqFacts.aScope.OnOperatorTermination(decisionCancel)
+	defer stopOperatorWake()
 	raceCtx, raceCancel := context.WithCancel(ctx)
 	var evidenceReaders parallelEvidenceReaders
 	defer raceCancel()
@@ -664,7 +694,11 @@ func (e *Executor) tryOpenParallelGroup(
 	for _, entry := range entries {
 		wg.Add(1)
 		go func(entry legEntry) {
-			defer wg.Done()
+			var panicErr *safety.PanicError
+			defer func() {
+				wg.Done()
+				e.tryLogParallelCleanupPanic(ctx, panicErr, "executor: isolated panic in parallel race leg", diag.AttrOpts{CallID: frozenReqFacts.traceID})
+			}()
 
 			// The whole leg runs on its own goroutine, which the request-level
 			// recovery middleware cannot observe: an unrecovered panic here
@@ -677,30 +711,22 @@ func (e *Executor) tryOpenParallelGroup(
 			var tx *attemptTx
 			var ready *readyAttempt
 			var armLeg *parallelLeg
-			offered := false
+			accepted := false
 			defer func() {
 				if r := recover(); r != nil {
-					pe := safety.Capture(safety.BoundaryBackend, "parallel_race_leg", r)
-					// Reporting and rollback are themselves boundaries: a panic in
-					// either must not escape this recovery and kill the process.
-					_ = safety.Call(safety.BoundaryWorker, "parallel_race_leg_diagnostic", func() error {
-						e.logParallelRacePanic(ctx, pe, "executor: isolated panic in parallel race leg", diag.AttrOpts{CallID: frozenReqFacts.traceID})
-						return nil
-					})
+					panicErr = safety.Capture(safety.BoundaryBackend, "parallel_race_leg", r)
+					if accepted {
+						return
+					}
 					_ = safety.Call(safety.BoundaryWorker, "parallel_race_leg_rollback", func() error {
 						if tx != nil && !tx.completed {
 							rollbackAttemptTxOpenFailure(ctx, tx, usagelimit.ReleaseKindAdmissionFailure, usageevidence.LegOutcomeNeverStarted)
 						}
 						return nil
 					})
-					// HandoffReady transfers the session from the transaction to
-					// this ready capability. A panic anywhere between that handoff
-					// and the offer would otherwise leave the ready attempt with no
-					// owner. Dispose it through the same bounded cleanup the
-					// rejection path uses, but only while this arm still owns it:
-					// once the offer is sent, the coordinator answers it or the
-					// rejected path self-cleans.
-					if ready != nil && !offered {
+					// HandoffReady leaves the ready attempt with the arm until
+					// the coordinator accepts it. This includes rejected offers.
+					if ready != nil {
 						_ = safety.Call(safety.BoundaryWorker, "parallel_race_leg_ready_dispose", func() error {
 							if armLeg != nil {
 								if usage, _ := armLeg.observedUsage.Load().(aipapi.Event); usage.CostPresent || usage.UsagePresence.Any() {
@@ -709,7 +735,7 @@ func (e *Executor) tryOpenParallelGroup(
 							}
 							cleanupCtx, cleanupCancel := detachedCleanupContext(ctx, cancelLosersTimeout)
 							defer cleanupCancel()
-							ready.Dispose(cleanupCtx, pe)
+							ready.Dispose(cleanupCtx, panicErr)
 							return nil
 						})
 					}
@@ -731,12 +757,7 @@ func (e *Executor) tryOpenParallelGroup(
 
 			localHist := candidateFailureHistory{TransformExcludes: &transformExcludeTracker{}}
 			reportOutcome := func(outcome parallelArmOutcome, tx *attemptTx, ready *readyAttempt) {
-				// The offer is the ownership boundary: the coordinator answers it,
-				// or the rejected path self-cleans. Nothing between this mark and
-				// the send can panic, so the recovery never disposes an attempt
-				// whose offer already exists.
-				offered = true
-				e.reportParallelArmOutcome(ctx, raceCtx, coordinatorDone, outcomeCh, outcome, tx, ready)
+				accepted = e.reportParallelArmOutcome(ctx, coordinatorDone, outcomeCh, outcome, tx, ready)
 			}
 			if entry.delay > 0 {
 				timer := time.NewTimer(entry.delay)
@@ -812,22 +833,25 @@ func (e *Executor) tryOpenParallelGroup(
 			}
 
 			err = e.openAttemptTx(armCtx, tx, evalOutcome, plan)
-			if tx.completed {
-				reportOutcome(parallelArmOutcome{
-					cand:      entry.cand,
-					completed: true,
-					bleg:      tx.bleg,
-					delta:     parallelFailureDeltaFromHistory(localHist),
-				}, nil, nil)
-				return
-			}
 			if err != nil {
 				rollbackAttemptTxOpenFailure(ctx, tx, usagelimit.ReleaseKindAdmissionFailure, usageevidence.LegOutcomeNeverStarted)
 				reportOutcome(parallelArmOutcome{
-					cand:    entry.cand,
-					failErr: err,
-					bleg:    tx.bleg,
-					delta:   parallelFailureDeltaFromHistory(localHist),
+					cand:                   entry.cand,
+					failErr:                err,
+					neverStartedWithdrawal: !tx.backendAttempted && errors.Is(err, leglifecycle.ErrBLegWithdrawn),
+					bleg:                   tx.bleg,
+					delta:                  parallelFailureDeltaFromHistory(localHist),
+				}, nil, nil)
+				return
+			}
+			if tx.completed {
+				reportOutcome(parallelArmOutcome{
+					cand:      entry.cand,
+					rejected:  tx.adminSkipped,
+					rejection: candidateRejection{kind: rejectAdminDisabled},
+					completed: true,
+					bleg:      tx.bleg,
+					delta:     parallelFailureDeltaFromHistory(localHist),
 				}, nil, nil)
 				return
 			}
@@ -896,9 +920,15 @@ func (e *Executor) tryOpenParallelGroup(
 			stopLoserCleanup, loserCleanupDone := e.watchParallelLoserArm(raceCtx, ctx, ready, armLeg, readDone)
 			defer stopLoserCleanup()
 
+			var operatorRecv operatorRecvContext
+			defer operatorRecv.close()
+			recvCtx := operatorRecv.bind(armCtx, workerReqFacts.aScope, tx.launchPermit)
 			var preBuf []aipapi.Event
 			for {
-				ev, err := tx.stream.Recv(armCtx)
+				ev, err := tx.stream.Recv(recvCtx)
+				if permitErr := tx.launchPermit.Err(); permitErr != nil {
+					err = permitErr
+				}
 				if err != nil {
 					observed := e.abandonRaceArmRead(armCtx, raceCtx, armLeg, preBuf, stopLoserCleanup, loserCleanupDone, finishRead)
 					var localErr error
@@ -947,7 +977,7 @@ func (e *Executor) tryOpenParallelGroup(
 					// identical to the existing path: the bounded wait belongs
 					// to an arm that can still deliver unread provider money.
 					finishRead()
-					e.reportParallelWinningEvent(ctx, raceCtx, armCtx, parallelWinningEvent{
+					accepted = e.reportParallelWinningEvent(ctx, armCtx, parallelWinningEvent{
 						outcomeCh:       outcomeCh,
 						coordinatorDone: coordinatorDone,
 						entry:           entry,
@@ -961,7 +991,6 @@ func (e *Executor) tryOpenParallelGroup(
 						turn:            evalOutcome.turn,
 						stopCleanup:     stopLoserCleanup,
 						cleanupDone:     loserCleanupDone,
-						markOffered:     func() { offered = true },
 					})
 					return
 				}
@@ -1007,14 +1036,14 @@ func (e *Executor) tryOpenParallelGroup(
 		decisionCh:           decisionCh,
 		broadcastFastForward: broadcastFastForward,
 	}
-	go owner.run(ctx)
+	go owner.run(decisionCtx, ctx)
 
 	var snapshot parallelDecisionSnapshot
 	select {
 	case snapshot = <-decisionCh:
-	case <-ctx.Done():
+	case <-decisionCtx.Done():
 		raceCancel()
-		snapshot = awaitParallelDecision(ctx, decisionCh, coordinatorDone)
+		snapshot = awaitParallelDecision(decisionCtx, decisionCh, coordinatorDone)
 	case <-coordinatorDone:
 		snapshot = awaitParallelDecision(ctx, decisionCh, coordinatorDone)
 	}
@@ -1023,7 +1052,14 @@ func (e *Executor) tryOpenParallelGroup(
 	reducer := newParallelRoundReducer(e, req, entries, candidates, cycleAdvance)
 	reducer.losersDone = allDoneCh
 	reducer.terminalErr = snapshot.terminalErr
-	return reducer.Reduce(ctx, snapshot.outcomes)
+	out, err := reducer.Reduce(decisionCtx, ctx, snapshot.outcomes)
+	if scopeErr := req.reqFacts.aScope.Err(); errors.Is(scopeErr, leglifecycle.ErrOperatorTerminated) {
+		if out.ready != nil {
+			out.ready.Dispose(ctx, scopeErr)
+		}
+		return zero, scopeErr
+	}
+	return out, err
 }
 
 // awaitParallelDecision waits for publication or for the owner to finish making
@@ -1115,7 +1151,7 @@ func (e *Executor) reduceParallelOutcomes(
 	collectedOutcomes []parallelArmOutcome,
 ) (openedAttempt, error) {
 	reducer := newParallelRoundReducer(e, req, entries, candidates, cycleAdvance)
-	return reducer.Reduce(ctx, collectedOutcomes)
+	return reducer.Reduce(ctx, ctx, collectedOutcomes)
 }
 
 type legEntry struct {
@@ -1155,7 +1191,7 @@ func newParallelRoundReducer(
 }
 
 func (r *parallelRoundReducer) Reduce(
-	ctx context.Context,
+	ctx, parentCtx context.Context,
 	collectedOutcomes []parallelArmOutcome,
 ) (openedAttempt, error) {
 	var zero openedAttempt
@@ -1171,8 +1207,15 @@ func (r *parallelRoundReducer) Reduce(
 
 	// 1. Winner Selection: Deterministic for same controlled arrival schedule.
 	// Earliest arrival sequence number among ready outcomes wins.
+	selectedWithdrawn := false
+	outcomes := make(map[string]*parallelArmOutcome, len(collectedOutcomes))
 	for i := range collectedOutcomes {
 		o := &collectedOutcomes[i]
+		outcomes[o.cand.Key] = o
+		if o.ready != nil && o.failErr == nil {
+			o.failErr = o.ready.launchError()
+		}
+		selectedWithdrawn = selectedWithdrawn || errors.Is(o.failErr, leglifecycle.ErrBLegWithdrawn)
 		if isParallelFatalErr(o.failErr) {
 			fatalErr = errors.Join(fatalErr, o.failErr)
 		}
@@ -1217,26 +1260,23 @@ func (r *parallelRoundReducer) Reduce(
 			cand:             entry.cand,
 			delay:            entry.delay,
 		}
-		for _, o := range collectedOutcomes {
-			if o.cand.Key == entry.cand.Key {
-				if o.armLeg != nil {
-					legs[i].stream = o.armLeg.stream
-					legs[i].bleg = o.armLeg.bleg
-					legs[i].authority = o.armLeg.authority
-					legs[i].requestID = o.armLeg.requestID
-					legs[i].boundaryScope = o.armLeg.boundaryScope
-					legs[i].billingCallID = o.armLeg.billingCallID
-					legs[i].boundary = o.armLeg.boundary
-					legs[i].tx = o.armLeg.tx
-					legs[i].ready = o.armLeg.ready
-					legs[i].interleaved = o.armLeg.interleaved
-					legs[i].startedAt = o.armLeg.startedAt
-				}
-				legs[i].recvErr = o.failErr
-				if o.observed.Kind != "" {
-					legs[i].observedUsage.Store(o.observed)
-				}
-				break
+		if o := outcomes[entry.cand.Key]; o != nil {
+			if o.armLeg != nil {
+				legs[i].stream = o.armLeg.stream
+				legs[i].bleg = o.armLeg.bleg
+				legs[i].authority = o.armLeg.authority
+				legs[i].requestID = o.armLeg.requestID
+				legs[i].boundaryScope = o.armLeg.boundaryScope
+				legs[i].billingCallID = o.armLeg.billingCallID
+				legs[i].boundary = o.armLeg.boundary
+				legs[i].tx = o.armLeg.tx
+				legs[i].ready = o.armLeg.ready
+				legs[i].interleaved = o.armLeg.interleaved
+				legs[i].startedAt = o.armLeg.startedAt
+			}
+			legs[i].recvErr = o.failErr
+			if o.observed.Kind != "" {
+				legs[i].observedUsage.Store(o.observed)
 			}
 		}
 	}
@@ -1266,18 +1306,23 @@ func (r *parallelRoundReducer) Reduce(
 		return zero, fmt.Errorf("executor: parallel race aborted: %w", errors.Join(r.terminalErr, fatalErr, abortErr, ctx.Err()))
 	}
 
-	// 4. Handle Context Cancellation.
-	if ctx.Err() != nil {
+	// 4. Handle Context Cancellation. The parent context is consulted too:
+	// its cancellation is visible before propagation reaches ctx.
+	cancelErr := ctx.Err()
+	if cancelErr == nil && parentCtx != nil {
+		cancelErr = parentCtx.Err()
+	}
+	if cancelErr != nil {
 		if winnerOut != nil && winnerOut.ready != nil {
 			// The winner carries the provider usage it read before the race
 			// decided: the canceled request disposes an unserved attempt, but
 			// the provider money it observed was still charged to us.
-			winnerOut.ready.Dispose(cleanupCtx, ctx.Err())
+			winnerOut.ready.Dispose(cleanupCtx, cancelErr)
 		}
 		if cleanupErr := r.releaseOpenedLegs(cleanupCtx, legs); cleanupErr != nil {
-			return zero, errors.Join(ctx.Err(), cleanupErr)
+			return zero, errors.Join(cancelErr, cleanupErr)
 		}
-		return zero, ctx.Err()
+		return zero, cancelErr
 	}
 
 	// 5. Handle Fatal Errors (only when no ready winner exists).
@@ -1293,21 +1338,22 @@ func (r *parallelRoundReducer) Reduce(
 	sh := r.req.progress.getFailures()
 
 	for _, entry := range r.entries {
-		var o *parallelArmOutcome
-		for j := range collectedOutcomes {
-			if collectedOutcomes[j].cand.Key == entry.cand.Key {
-				o = &collectedOutcomes[j]
-				break
-			}
-		}
+		o := outcomes[entry.cand.Key]
 		if o == nil {
+			sh.TransformExcludes.noteNonPolicyFailure()
 			continue
 		}
 
+		if !o.rejected {
+			sh.TransformExcludes.noteNonPolicyFailure()
+		}
+		if o.neverStartedWithdrawal || (o.rejected && o.rejection.kind == rejectAdminDisabled) {
+			r.req.progress.budget.release()
+		}
 		if o.rejected {
 			r.e.applyRejection(sh, o.cand, o.rejection)
 			r.req.progress.excluded[o.cand.Key] = struct{}{}
-		} else if o.completed {
+		} else if o.completed || errors.Is(o.failErr, leglifecycle.ErrBLegWithdrawn) {
 			r.req.progress.excluded[o.cand.Key] = struct{}{}
 		}
 
@@ -1348,7 +1394,6 @@ func (r *parallelRoundReducer) Reduce(
 				continue
 			}
 			if (legs[i].stream != nil || legs[i].boundary != nil || legs[i].authority.control != nil) && (legs[i].ready != nil || legs[i].tx == nil || !legs[i].tx.completed) {
-				legs[i].managedByMain = true
 				losers = append(losers, &legs[i])
 			}
 		}
@@ -1409,6 +1454,9 @@ func (r *parallelRoundReducer) Reduce(
 			log:              r.e.Log,
 			traceID:          r.req.reqFacts.traceID,
 		}); err != nil {
+			if r.req.progress.skipWithdrawnReady(cleanupCtx, winnerOut.ready) {
+				return openedAttempt{interleaved: committedInterleaved}, nil
+			}
 			return zero, r.e.cleanUpParallelFailure(ctx, r.req, legs, winnerIdx, winnerOut, r.losersDone, err)
 		}
 		return openedAttempt{
@@ -1420,55 +1468,54 @@ func (r *parallelRoundReducer) Reduce(
 
 	// 8. No Winner (All Arms Failed): Terminalize failed legs, record ParallelFailure in stable order.
 	var parallelFailure error
-	var failedLegs []*parallelLeg
+	adminSkipped := false
 	for i := range legs {
-		if legs[i].stream == nil {
-			if legs[i].boundary != nil || legs[i].authority.control != nil {
-				failedLegs = append(failedLegs, &legs[i])
-			}
-			parallelFailure = errors.Join(parallelFailure, fmt.Errorf("candidate %q did not open a stream", legs[i].cand.Key))
+		leg := &legs[i]
+		o := outcomes[leg.cand.Key]
+		// A withdrawn winner may have canceled other arms before they reported.
+		// Leave those candidates eligible for ordinary pre-output replanning.
+		if o == nil && selectedWithdrawn {
 			continue
 		}
-		failure := legs[i].recvErr
+		r.req.progress.excluded[leg.cand.Key] = struct{}{}
+		if o != nil && (errors.Is(o.failErr, leglifecycle.ErrBLegWithdrawn) || (o.rejected && o.rejection.kind == rejectAdminDisabled)) {
+			adminSkipped = true
+			continue
+		}
+		if leg.stream == nil {
+			parallelFailure = errors.Join(parallelFailure, fmt.Errorf("candidate %q did not open a stream", leg.cand.Key))
+			continue
+		}
+		failure := leg.recvErr
 		if failure == nil {
 			failure = errors.New("parallel leg ended before winner")
 		}
-		parallelFailure = errors.Join(parallelFailure, fmt.Errorf("candidate %q failed before winner: %w", legs[i].cand.Key, failure))
-		if legs[i].ready != nil || legs[i].tx == nil || !legs[i].tx.completed {
-			failedLegs = append(failedLegs, &legs[i])
-		}
+		parallelFailure = errors.Join(parallelFailure, fmt.Errorf("candidate %q failed before winner: %w", leg.cand.Key, failure))
 	}
-	if len(failedLegs) > 0 {
-		if cerr := r.e.releaseLosers(cleanupCtx, r.req.reqFacts.aScope, failedLegs); cerr != nil {
-			parallelFailure = errors.Join(parallelFailure, cerr)
+	if cerr := r.releaseOpenedLegs(cleanupCtx, legs); cerr != nil {
+		if selectedWithdrawn {
+			return zero, cerr
 		}
+		parallelFailure = errors.Join(parallelFailure, cerr)
 	}
 
 	// Apply affinity reset in stable candidate order only on all-failure
 	for _, entry := range r.entries {
-		for j := range collectedOutcomes {
-			if collectedOutcomes[j].cand.Key == entry.cand.Key {
-				if collectedOutcomes[j].delta.affinityReset != "" {
-					r.e.clearAffinityBinding(ctx, r.req.reqFacts.traceID, r.req.routeFacts.affinityKey, r.req.routeFacts.affinitySet, collectedOutcomes[j].delta.affinityReset)
-				}
-				break
-			}
+		if o := outcomes[entry.cand.Key]; o != nil && o.delta.affinityReset != "" {
+			r.e.clearAffinityBinding(ctx, r.req.reqFacts.traceID, r.req.routeFacts.affinityKey, r.req.routeFacts.affinitySet, o.delta.affinityReset)
 		}
 	}
 
-	if skipped := len(r.candidates) - len(legs); skipped > 0 {
+	replanUnadmitted := selectedWithdrawn || (adminSkipped && !r.req.progress.budget.exhausted())
+	if skipped := len(r.candidates) - len(legs); skipped > 0 && !replanUnadmitted {
+		sh.TransformExcludes.noteNonPolicyFailure()
 		parallelFailure = errors.Join(parallelFailure, fmt.Errorf("parallel race skipped %d leg(s) due max-attempt budget", skipped))
+		for _, c := range r.candidates {
+			r.req.progress.excluded[c.Key] = struct{}{}
+		}
 	}
-	if parallelFailure == nil {
-		parallelFailure = errors.New("parallel race failed without winner")
-	}
-	failures := r.req.progress.getFailures()
-	failures.ParallelFailure = fmt.Errorf("executor: parallel race arm failed: %w", parallelFailure)
-	if r.req.progress.excluded == nil {
-		r.req.progress.excluded = map[string]struct{}{}
-	}
-	for _, c := range r.candidates {
-		r.req.progress.excluded[c.Key] = struct{}{}
+	if parallelFailure != nil {
+		sh.ParallelFailure = fmt.Errorf("executor: parallel race arm failed: %w", parallelFailure)
 	}
 	return openedAttempt{interleaved: r.req.interleaved}, nil
 }
@@ -1478,9 +1525,35 @@ func isRoundAbortingFatalErr(err error) bool {
 }
 
 func isParallelFatalErr(err error) bool {
-	return errors.Is(err, aipapi.ErrMaxRouteAttempts) ||
+	return isParallelPolicyDenied(err) || errors.Is(err, aipapi.ErrMaxRouteAttempts) ||
 		errors.Is(err, aipapi.ErrTTFTTimeout) ||
 		errors.Is(err, leglifecycle.ErrALegCanceled)
+}
+
+// An unavailable provider's diagnostic cause is not an admission denial. Test
+// joined siblings independently so an actual denial retains its fatal identity.
+func isParallelPolicyDenied(err error) bool {
+	for err != nil {
+		switch e := err.(type) {
+		case *authoritycoord.UnavailableError:
+			return false
+		case *aipapi.PolicyDecisionError:
+			if e != nil && (e.Kind == aipapi.PolicyErrorKindFailure || e.Kind == aipapi.PolicyErrorKindMalformed) {
+				return false
+			}
+		}
+		if err == aipapi.ErrPolicyDenied {
+			return true
+		}
+		if matcher, ok := err.(interface{ Is(error) bool }); ok && matcher.Is(aipapi.ErrPolicyDenied) {
+			return true
+		}
+		if children, ok := err.(interface{ Unwrap() []error }); ok {
+			return slices.ContainsFunc(children.Unwrap(), isParallelPolicyDenied)
+		}
+		err = errors.Unwrap(err)
+	}
+	return false
 }
 
 func isWinningEvent(ev aipapi.Event) bool {
@@ -1503,7 +1576,6 @@ func (r *parallelRoundReducer) releaseOpenedLegs(ctx context.Context, legs []par
 	var opened []*parallelLeg
 	for i := range legs {
 		if (legs[i].stream != nil || legs[i].boundary != nil || legs[i].authority.control != nil) && (legs[i].ready != nil || legs[i].tx == nil || !legs[i].tx.completed) {
-			legs[i].managedByMain = true
 			opened = append(opened, &legs[i])
 		}
 	}
@@ -1626,7 +1698,18 @@ func (s *parallelBridgeStream) Close() error {
 	return closeErr
 }
 
-// Wire evidence delegation (Requirement 4.3): the parallel bridge replaces
+// prefetchedUsageEvidence is the immutable raw prefix already read by the arm,
+// not a derived total or a new provider read. Native sideband remains the
+// authoritative source when enabled; otherwise terminal capture dedupes the
+// prefix against normal canonical replay by its existing source identities.
+func (s *parallelBridgeStream) prefetchedUsageEvidence() []aipapi.Event {
+	if s == nil || hasHostOnlyEconomicEvidenceSource(s.winnerEvidenceStream()) {
+		return nil
+	}
+	return s.buf
+}
+
+// Evidence delegation (Requirement 4.3): the parallel bridge replaces
 // the winner inner after a successful (already bound) open, so the existing
 // live/checkpoint/terminal consumers drain through it. Without forwarding,
 // the embedded winner stream's provider-owned evidence capabilities stay
@@ -1634,7 +1717,7 @@ func (s *parallelBridgeStream) Close() error {
 // evidence while unbridged losers keep theirs. The bridge forwards the five
 // evidence methods to the winner stream without taking queue, checkpoint,
 // or drain ownership: no storage, no terminalization, no Close/Cancel/Recv
-// change. The helpers are shared with the wire acquisition adapters, so
+// change.
 // bridge and chain semantics cannot drift.
 func (s *parallelBridgeStream) winnerEvidenceStream() aipapi.ManagedEventStream {
 	if s == nil || s.winner == nil {
@@ -1647,35 +1730,35 @@ func (s *parallelBridgeStream) BindEconomicEvidence(identity coremetering.Observ
 	if s == nil {
 		return
 	}
-	delegateWireBindEconomicEvidence(s.winnerEvidenceStream(), identity)
+	delegateBindEconomicEvidence(s.winnerEvidenceStream(), identity)
 }
 
 func (s *parallelBridgeStream) DrainUsageEvidence() []aipapi.Event {
 	if s == nil {
 		return nil
 	}
-	return delegateWireDrainUsageEvidence(s.winnerEvidenceStream())
+	return delegateDrainUsageEvidence(s.winnerEvidenceStream())
 }
 
 func (s *parallelBridgeStream) DrainEconomicObservations() []metering.Observation {
 	if s == nil {
 		return nil
 	}
-	return delegateWireDrainEconomicObservations(s.winnerEvidenceStream())
+	return delegateDrainEconomicObservations(s.winnerEvidenceStream())
 }
 
 func (s *parallelBridgeStream) DrainEconomicEvidenceRecords() []execbackend.EconomicEvidence {
 	if s == nil {
 		return nil
 	}
-	return delegateWireDrainEconomicEvidenceRecords(s.winnerEvidenceStream())
+	return delegateDrainEconomicEvidenceRecords(s.winnerEvidenceStream())
 }
 
 func (s *parallelBridgeStream) AccountingEvidenceEnabled() bool {
 	if s == nil {
 		return false
 	}
-	return delegateWireAccountingEvidenceEnabled(s.winnerEvidenceStream())
+	return delegateAccountingEvidenceEnabled(s.winnerEvidenceStream())
 }
 
 var (
@@ -1686,26 +1769,25 @@ var (
 )
 
 type parallelArmOutcome struct {
-	cand      routing.AttemptCandidate
-	ready     *readyAttempt
-	failErr   error
-	pending   pendingSelectionEffects
-	rejected  bool
-	rejection candidateRejection
-	completed bool
-	delta     parallelFailureDelta
-	arrival   uint64
-	observed  aipapi.Event
-	bleg      b2bua.BLegRecord
-	armLeg    *parallelLeg
-	winnerBuf []aipapi.Event
-	turn      InterleavedTurn
+	cand                   routing.AttemptCandidate
+	ready                  *readyAttempt
+	failErr                error
+	pending                pendingSelectionEffects
+	rejected               bool
+	rejection              candidateRejection
+	completed              bool
+	neverStartedWithdrawal bool
+	delta                  parallelFailureDelta
+	arrival                uint64
+	observed               aipapi.Event
+	bleg                   b2bua.BLegRecord
+	armLeg                 *parallelLeg
+	winnerBuf              []aipapi.Event
+	turn                   InterleavedTurn
 }
 
 type parallelFailureDelta struct {
-	transformCount   int
-	unrepresentable  int
-	nonTransform     bool
+	transform        transformExcludeSummary
 	capabilityReject aipapi.NegotiationResult
 	transportReject  aipapi.TransportNegotiationResult
 	admissionErr     error
@@ -1720,17 +1802,8 @@ type parallelFailureDelta struct {
 }
 
 func cloneCandidateRejection(r candidateRejection) candidateRejection {
-	res := candidateRejection{kind: r.kind}
-	if admit, ok := r.detail.(aipapi.CandidateAdmissionResult); ok {
-		cp := admit
-		if len(admit.Capability.Missing) > 0 {
-			cp.Capability.Missing = slices.Clone(admit.Capability.Missing)
-		}
-		res.detail = cp
-	} else {
-		res.detail = r.detail
-	}
-	return res
+	r.admission.Capability.Missing = slices.Clone(r.admission.Capability.Missing)
+	return r
 }
 
 func parallelFailureDeltaFromHistory(h candidateFailureHistory) parallelFailureDelta {
@@ -1743,13 +1816,7 @@ func parallelFailureDeltaFromHistory(h candidateFailureHistory) parallelFailureD
 		affinityReset:            h.AffinityReset,
 		swallowedUpstreamFailure: h.SwallowedUpstreamFailure,
 	}
-	if h.TransformExcludes != nil {
-		h.TransformExcludes.mu.Lock()
-		d.transformCount = h.TransformExcludes.count
-		d.unrepresentable = h.TransformExcludes.unrepresentable
-		d.nonTransform = h.TransformExcludes.nonTransform
-		h.TransformExcludes.mu.Unlock()
-	}
+	d.transform = h.TransformExcludes.snapshot()
 	if len(d.capabilityReject.Missing) > 0 {
 		d.capabilityReject.Missing = slices.Clone(d.capabilityReject.Missing)
 	}
@@ -1763,13 +1830,7 @@ func (d parallelFailureDelta) applyToShared(target *candidateFailureHistory) {
 	if target.TransformExcludes == nil {
 		target.TransformExcludes = &transformExcludeTracker{}
 	}
-	target.TransformExcludes.mu.Lock()
-	target.TransformExcludes.count += d.transformCount
-	target.TransformExcludes.unrepresentable += d.unrepresentable
-	if d.nonTransform {
-		target.TransformExcludes.nonTransform = true
-	}
-	target.TransformExcludes.mu.Unlock()
+	target.TransformExcludes.merge(d.transform)
 
 	if d.capabilityReject.Kind != "" {
 		cp := d.capabilityReject
@@ -1796,4 +1857,91 @@ func (d parallelFailureDelta) applyToShared(target *candidateFailureHistory) {
 	if d.affinityReset != "" {
 		target.AffinityReset = d.affinityReset
 	}
+}
+
+func delegateBindEconomicEvidence(inner aipapi.ManagedEventStream, identity coremetering.ObservationIdentity) {
+	if inner == nil {
+		return
+	}
+	binder, ok := inner.(coremetering.ProviderEvidenceBinder)
+	if !ok || binder == nil {
+		return
+	}
+	binder.BindEconomicEvidence(identity)
+}
+
+// delegateDrainUsageEvidence forwards the independent legacy usage drain.
+func delegateDrainUsageEvidence(inner aipapi.ManagedEventStream) []aipapi.Event {
+	if inner == nil {
+		return nil
+	}
+	legacySource, ok := inner.(aipapi.UsageEvidenceSource)
+	if !ok || legacySource == nil {
+		return nil
+	}
+	return legacySource.DrainUsageEvidence()
+}
+
+// delegateDrainEconomicObservations forwards the native observation drain.
+func delegateDrainEconomicObservations(inner aipapi.ManagedEventStream) []metering.Observation {
+	if inner == nil {
+		return nil
+	}
+	nativeSource, ok := inner.(metering.ObservationSource)
+	if !ok || nativeSource == nil {
+		return nil
+	}
+	return nativeSource.DrainEconomicObservations()
+}
+
+// delegateDrainEconomicEvidenceRecords forwards rich records unchanged
+// when the wrapped stream carries them; otherwise it lifts native
+// observations into the neutral carrier, exactly matching the canonical
+// native-only consumer path (rememberEconomicObservationOnce wraps the same
+// carrier with empty coverage). Consumers prefer the rich branch, so a bare
+// delegation would shadow native-only streams; the lift keeps each
+// provider-owned batch draining once, and no coverage or reason is invented.
+// Rich and native are never drained for the same batch here.
+func delegateDrainEconomicEvidenceRecords(inner aipapi.ManagedEventStream) []execbackend.EconomicEvidence {
+	if inner == nil {
+		return nil
+	}
+	richSource, ok := inner.(execbackend.EconomicEvidenceSource)
+	if ok && richSource != nil {
+		return richSource.DrainEconomicEvidenceRecords()
+	}
+	nativeSource, ok := inner.(metering.ObservationSource)
+	if !ok || nativeSource == nil {
+		return nil
+	}
+	observations := nativeSource.DrainEconomicObservations()
+	if len(observations) == 0 {
+		return nil
+	}
+	records := make([]execbackend.EconomicEvidence, 0, len(observations))
+	for _, observation := range observations {
+		records = append(records, execbackend.EconomicEvidence{Observation: observation})
+	}
+	return records
+}
+
+// delegateAccountingEvidenceEnabled preserves the wrapped stream's
+// explicit accounting state when it reports one; otherwise it recognizes
+// genuine rich, native, or legacy capability. A capability-free stream stays
+// false even though the adapters themselves expose drain methods.
+func delegateAccountingEvidenceEnabled(inner aipapi.ManagedEventStream) bool {
+	if inner == nil {
+		return false
+	}
+	if state, ok := inner.(interface{ AccountingEvidenceEnabled() bool }); ok && state != nil {
+		return state.AccountingEvidenceEnabled()
+	}
+	if legacySource, ok := inner.(aipapi.UsageEvidenceSource); ok && legacySource != nil {
+		return true
+	}
+	if richSource, ok := inner.(execbackend.EconomicEvidenceSource); ok && richSource != nil {
+		return true
+	}
+	nativeSource, ok := inner.(metering.ObservationSource)
+	return ok && nativeSource != nil
 }

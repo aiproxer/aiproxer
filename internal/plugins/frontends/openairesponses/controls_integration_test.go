@@ -116,8 +116,21 @@ func TestHandler_AutomaticTruncation(t *testing.T) {
 				return
 			}
 			call, ok := last.(aipapi.Call)
-			if !ok || len(call.Messages) != 3 {
-				t.Fatalf("expected complete history, got %+v", last)
+			if !ok {
+				t.Fatalf("expected canonical call, got %+v", last)
+			}
+			items := aipapi.NormalizedItems(call)
+			if len(items) != 3 {
+				t.Fatalf("expected complete history, got %+v", items)
+			}
+			for i, want := range []struct {
+				role aipapi.Role
+				text string
+			}{{aipapi.RoleUser, "first"}, {aipapi.RoleAssistant, "reply"}, {aipapi.RoleUser, "hi"}} {
+				item := items[i]
+				if item.Kind != aipapi.ItemKindMessage || item.Role != want.role || len(item.Content) != 1 || item.Content[0].Kind != aipapi.ContentPartText || item.Content[0].Text != want.text {
+					t.Fatalf("history item %d changed: %+v", i, item)
+				}
 			}
 			if !strings.Contains(logs.String(), "protocol_field_degraded") || !strings.Contains(logs.String(), "field=truncation") {
 				t.Fatalf("missing truncation warning in logs: %s", &logs)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"strconv"
 
+	"github.com/aiproxer/aiproxer/pkg/aipsdk"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/genpin"
 )
 
@@ -47,6 +48,15 @@ func BindingFromContext(ctx context.Context) (*RequestBinding, bool) {
 		return nil, false
 	}
 	return b, true
+}
+
+// IsActiveExecutor checks the live bound generation, not the frozen dispatch status.
+func (b *RequestBinding) IsActiveExecutor(ex aipsdk.ExecutorView) bool {
+	if b == nil || b.lease == nil || b.lease.gen == nil || b.lease.released.Load() || b.lease.gen.Lifecycle() != GenActive {
+		return false
+	}
+	provider, ok := b.lease.RequestPlane().(ExecutorProvider)
+	return ok && provider.ExecutorView() == ex
 }
 
 // Meta returns a defensive copy of the generation metadata frozen at bind time.

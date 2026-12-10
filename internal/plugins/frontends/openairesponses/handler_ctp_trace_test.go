@@ -8,7 +8,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/aiproxer/aiproxer/internal/core/diag"
 	front "github.com/aiproxer/aiproxer/internal/plugins/frontends/openairesponses"
 	"github.com/aiproxer/aiproxer/internal/testkit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
@@ -27,22 +26,17 @@ func (c *captureTrafficObs) OnObservation(_ context.Context, ev traffic.Observat
 	return nil
 }
 
-func TestHandler_LegCTP_traceMatchesStableCallID(t *testing.T) {
+func TestHandler_LegCTP_traceMatchesAssignedCallID(t *testing.T) {
 	t.Parallel()
 	body := readGolden(t, "create_text_nonstream.json")
 	capture := &captureTrafficObs{}
-	ex := testkit.NewStubExecutor(t, aipapi.NewBackendCaps(aipapi.CapabilityStreaming), "ok", nil)
+	var opened sync.Map
+	ex := testkit.NewStubExecutor(t, aipapi.NewBackendCaps(aipapi.CapabilityStreaming), "ok", &opened)
 	h := &front.Handler{
 		Exec:                 ex,
 		DefaultRouteSelector: "stub:gpt-4o-mini",
 		TrafficPorts:         traffic.PortBundle{Obs: capture},
 	}
-	decoded, err := front.DecodeCreateRequest(body, front.DecodeOptions{RouteSelector: "stub:gpt-4o-mini"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantTrace := diag.StableCallID(decoded.Call)
-
 	req := httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	rr := httptest.NewRecorder()
@@ -54,7 +48,16 @@ func TestHandler_LegCTP_traceMatchesStableCallID(t *testing.T) {
 	capture.mu.Lock()
 	got := capture.last
 	capture.mu.Unlock()
-	if got.TraceID != wantTrace {
+	last, ok := opened.Load("last")
+	if !ok {
+		t.Fatal("backend did not open")
+	}
+	call, ok := last.(aipapi.Call)
+	if !ok {
+		t.Fatalf("unexpected backend call type %T", last)
+	}
+	wantTrace := call.ID
+	if wantTrace == "" || got.TraceID != wantTrace {
 		t.Fatalf("CTP TraceID: got %q want %q", got.TraceID, wantTrace)
 	}
 	if got.Leg != traffic.LegCTP {

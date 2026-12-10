@@ -3,17 +3,27 @@ package openresponses
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"reflect"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
+
+	coreauth "github.com/aiproxer/aiproxer/internal/core/auth"
+	"github.com/aiproxer/aiproxer/internal/core/frontendid"
+	"github.com/aiproxer/aiproxer/internal/core/jsonshape"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
+	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/execerr"
+	"github.com/aiproxer/aiproxer/internal/plugins/frontends/frontendpipe"
 	proto "github.com/aiproxer/aiproxer/internal/plugins/protocols/openresponses"
+	httpcontract "github.com/aiproxer/aiproxer/internal/stdhttp/contract"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	aipcont "github.com/aiproxer/aiproxer/pkg/aipsdk/continuation"
 )
@@ -74,6 +84,13 @@ type wsTurnError struct {
 	param   string
 }
 
+func (t *wsTurnError) Error() string {
+	if t == nil {
+		return ""
+	}
+	return t.message
+}
+
 func (t *wsTurnError) envelope() wsWireErrorEnvelope {
 	return wsWireErrorEnvelope{
 		Type:   "error",
@@ -90,6 +107,28 @@ func (t *wsTurnError) envelope() wsWireErrorEnvelope {
 // turns (including classified turn errors) and returns an error only for fatal
 // conditions that must terminate the session: a dead peer or a canceled session.
 func (r *SessionRunner) HandleMessage(ctx context.Context, s *WSSession, data []byte) error {
+	if coreauth.BlockedAdmission(ctx) {
+		// The refusal precedes decode, but a denied turn is still a 4xx failure of a
+		// continuation: the referenced local parent must be evicted like every other
+		// classified rejection. Only the parent reference is read from the frame; no
+		// other decode, continuation lookup, or executor work happens.
+		evictWSContinuationParent(s.LocalStore(), s.ContinuationScope(), wsRejectedParentID(s, data))
+		return s.WriteJSON((&wsTurnError{status: http.StatusForbidden, code: "forbidden", message: "Access denied"}).envelope())
+	}
+	if admit := httpcontract.IngressAdmissionFromContext(ctx); admit != nil {
+		receipt, err := admit(ctx, usagelimit.IngressInference)
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			parentID := wsRejectedParentID(s, data)
+			return r.failClassified(s, s.LocalStore(), s.ContinuationScope(), parentID, executeTurnError(execerr.ClassifyExecute(err)))
+		}
+		if receipt.Release != nil {
+			defer receipt.Release()
+		}
+		ctx = httpcontract.WithIngressAcceptance(ctx, receipt.Accept)
+	}
 	decoded, terr := decodeWSCreateEnvelope(ctx, data, wsTurnDecodeOptions{
 		DefaultRouteSelector: r.cfg.DefaultRouteSelector,
 		RoutePrefixes:        r.cfg.RoutePrefixes,
@@ -101,6 +140,9 @@ func (r *SessionRunner) HandleMessage(ctx context.Context, s *WSSession, data []
 		// the same ID cannot be reused after a failed continuation attempt.
 		evictWSParentIfReferenced(s, decoded)
 		return s.WriteJSON(terr.envelope())
+	}
+	if decoded.spill != nil {
+		defer func() { _ = decoded.spill.Close() }()
 	}
 	if isNilExecutor(r.cfg.Executor) {
 		// A disabled executor is still a classified turn failure. Evict a
@@ -116,20 +158,109 @@ func (r *SessionRunner) HandleMessage(ctx context.Context, s *WSSession, data []
 	return r.executeTurn(ctx, s, decoded)
 }
 
-// extractWSPreviousResponseID is retained as a small parser utility for fuzz and
-// compatibility tests. Runtime rejection handling uses decodedWSTurn instead, so
-// it does not parse the raw frame a second time.
-func extractWSPreviousResponseID(data []byte) string {
-	fields, err := parseWSTurnObject(data)
-	if err != nil {
+func wsRejectedParentID(s *WSSession, data []byte) aipcont.ResponseID {
+	if s.LocalStore() == nil {
 		return ""
 	}
+	return aipcont.ResponseID(wsPreviousResponseIDFromFrame(data))
+}
+
+// wsPreviousResponseIDFromFrame reads only the continuation reference from a raw
+// turn frame. A frame that is not a strict JSON object carries no usable
+// reference, so it never evicts a parent.
+func wsPreviousResponseIDFromFrame(data []byte) string {
+	data = bytes.TrimLeft(data, " \t\r\n")
+	if len(data) == 0 || data[0] != '{' {
+		return ""
+	}
+	seen := make(map[string]struct{})
+	var ref wsParentReference
+	var selected bool
+	scanner := jsonshape.NewRawValueScanner(
+		// parseWSTurnObject applies encoding/json's nesting limit per field value.
+		jsonshape.WithDepthLimit(10_001),
+		jsonshape.WithTopLevelKeySpans(),
+		jsonshape.WithEventHandler(jsonshape.EventHandlerFunc(func(event jsonshape.Event) error {
+			switch {
+			case event.Type == jsonshape.EventKey && event.Depth == 1:
+				// Match the strict turn parser's decoded names, including escaped
+				// keys and encoding/json's replacement of invalid UTF-8.
+				var key string
+				if err := jsoncodec.UnmarshalValidated(data[event.Offset:event.Offset+event.Length], &key); err != nil {
+					return err
+				}
+				if _, duplicate := seen[key]; duplicate {
+					return errors.New("duplicate turn field")
+				}
+				seen[key] = struct{}{}
+				selected = key == "previous_response_id"
+			case event.Type == jsonshape.EventObjectStart || event.Type == jsonshape.EventArrayStart:
+				selected = false
+			}
+			return nil
+		})),
+		jsonshape.WithStringWriterResolver(func(jsonshape.StringContext) (io.Writer, error) {
+			if selected {
+				selected = false
+				return &ref, nil
+			}
+			return nil, nil
+		}),
+	)
+	if err := scanner.Feed(data); err != nil {
+		return ""
+	}
+	if _, err := scanner.Finish(); err != nil {
+		return ""
+	}
+	parent := string(ref.value[:ref.end])
+	if !utf8.ValidString(parent) {
+		// Like encoding/json, replace each invalid UTF-8 byte with RuneError.
+		parent = string([]rune(parent))
+	}
+	if len(parent) > aipcont.MaxResponseIDLength {
+		return ""
+	}
+	return parent
+}
+
+// wsParentReference bounds the decoded, trimmed ID without allocating for
+// arbitrary surrounding whitespace. size saturates just past the ID limit so
+// excess trailing whitespace is allowed, but an overlong ID cannot be truncated
+// into a reference to another record.
+type wsParentReference struct {
+	value [aipcont.MaxResponseIDLength]byte
+	size  int
+	end   int
+}
+
+func (r *wsParentReference) Write(p []byte) (int, error) {
+	n := len(p)
+	if r.size == 0 {
+		p = bytes.TrimLeftFunc(p, unicode.IsSpace)
+	}
+	if end := len(bytes.TrimRightFunc(p, unicode.IsSpace)); end > 0 {
+		if end > len(r.value)-r.size {
+			return 0, errors.New("previous response id exceeds limit")
+		}
+		r.end = r.size + end
+	}
+	if r.size < len(r.value) {
+		copy(r.value[r.size:], p)
+	}
+	r.size += min(len(p), len(r.value)+1-r.size)
+	return n, nil
+}
+
+// wsPreviousResponseIDFromFields reads the continuation reference out of an
+// already-parsed turn object.
+func wsPreviousResponseIDFromFields(fields map[string]jsoncodec.RawMessage) string {
 	raw, ok := fields["previous_response_id"]
 	if !ok || !isPresentNonNullJSON(raw) {
 		return ""
 	}
 	var previous string
-	if err := json.Unmarshal(raw, &previous); err != nil {
+	if err := jsoncodec.UnmarshalValidated(raw, &previous); err != nil {
 		return ""
 	}
 	return strings.TrimSpace(previous)
@@ -138,11 +269,11 @@ func extractWSPreviousResponseID(data []byte) string {
 // evictWSParentIfReferenced deletes the local parent referenced by a rejected
 // turn. A malformed frame cannot carry a usable ID; a classified rejection that
 // did reference one must evict it.
-func evictWSParentIfReferenced(s *WSSession, decoded *decodedWSTurn) {
-	if decoded == nil || decoded.previousResponseID == "" {
+func evictWSParentIfReferenced(s *WSSession, decoded *DecodedCreate) {
+	if decoded == nil || decoded.PreviousResponseID == "" {
 		return
 	}
-	evictWSContinuationParent(s.LocalStore(), s.ContinuationScope(), aipcont.ResponseID(decoded.previousResponseID))
+	evictWSContinuationParent(s.LocalStore(), s.ContinuationScope(), aipcont.ResponseID(decoded.PreviousResponseID))
 }
 
 // isNilExecutor reports whether an ExecutorView holds no callable implementation,
@@ -169,7 +300,7 @@ func isNilExecutor(e ExecutorView) bool {
 // turn under its proxy response ID, and evicts a referenced parent only after a
 // classified 4xx/5xx-equivalent failure. Disconnect, cancellation, and transport
 // failures never evict a parent.
-func (r *SessionRunner) executeTurn(ctx context.Context, s *WSSession, decoded *decodedWSTurn) error {
+func (r *SessionRunner) executeTurn(ctx context.Context, s *WSSession, decoded *DecodedCreate) error {
 	turnCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	// The authenticated handshake is the authority source for every turn on
@@ -178,15 +309,16 @@ func (r *SessionRunner) executeTurn(ctx context.Context, s *WSSession, decoded *
 	// submission identity. Clone-before-context keeps the session-owned
 	// decision immutable across sequential turns.
 	turnCtx = contextWithAuthDecision(turnCtx, s.Auth())
+	turnCtx = frontendid.With(turnCtx, ID)
 
 	localStore := s.LocalStore()
 	scope := s.ContinuationScope()
-	parentID := aipcont.ResponseID(decoded.previousResponseID)
+	parentID := aipcont.ResponseID(decoded.PreviousResponseID)
 
 	// Compaction output is a new chain base: it must never be appended to a
 	// prior parent. Combining a compaction item with previous_response_id is a
 	// classified continuation failure.
-	if decoded.previousResponseID != "" && hasCompactionInput(decoded.call) {
+	if decoded.PreviousResponseID != "" && hasCompactionInput(decoded.Call) {
 		return r.failClassified(s, localStore, scope, parentID, &wsTurnError{
 			status:  http.StatusBadRequest,
 			code:    "invalid_request",
@@ -195,93 +327,73 @@ func (r *SessionRunner) executeTurn(ctx context.Context, s *WSSession, decoded *
 		})
 	}
 
-	execCall := *decoded.call
-	origin := decoded.routeOrigin
-	var parentRec aipcont.ContinuationRecord
-	if decoded.previousResponseID != "" {
-		if localStore == nil {
-			return r.failClassified(s, localStore, scope, parentID, previousNotFoundTurnError())
-		}
-		resolver := continuationResolverFor(nil, localStore, r.materializeBounds())
-		materialized, rec, err := resolver.ResolveParent(turnCtx, scope, decoded.previousResponseID, *decoded.call)
-		if err != nil {
-			if turnCtx.Err() != nil {
-				return turnCtx.Err()
-			}
-			if errors.Is(err, aipcont.ErrStorageFailure) {
-				return r.failClassified(s, localStore, scope, parentID, storageUnavailableTurnError())
-			}
-			if errors.Is(err, aipcont.ErrChainDepthExceeded) {
-				return r.failClassified(s, localStore, scope, parentID, continuationBoundsTurnError("Continuation chain depth exceeded"))
-			}
-			if errors.Is(err, aipcont.ErrStorageLimitExceeded) || errors.Is(err, aipcont.ErrMaterializedSizeExceeded) || errors.Is(err, aipcont.ErrMaterializedItemsExceeded) {
-				return r.failClassified(s, localStore, scope, parentID, continuationBoundsTurnError("Continuation storage limit exceeded"))
-			}
-			return r.failClassified(s, localStore, scope, parentID, previousNotFoundTurnError())
-		}
-		execCall = materialized
-		parentRec = rec
-		if restored := applyParentLineage(&decoded.model, &execCall, nil, rec); restored != routing.RouteOriginUnset {
-			origin = restored
-		}
+	recorderFactory := ContinuationRecorderFactory(connectionContinuationRecorderFactory{})
+	if r.cfg.RecorderFactory != nil {
+		recorderFactory = r.cfg.RecorderFactory
 	}
+	state, err := prepareCreateTurnState(turnCtx, decoded, createStateConfig{
+		store:               localStore,
+		scope:               s.ContinuationScope(),
+		bounds:              r.materializeBounds(),
+		policy:              aipcont.StoragePolicy{Mode: aipcont.PersistenceConnection, Limits: aipcont.DefaultStorageLimits()},
+		responseIDSource:    r.cfg.ResponseIDSource,
+		recorderFactory:     recorderFactory,
+		continuationFailure: wsContinuationFailure,
+	})
+	if err != nil {
+		if turnCtx.Err() != nil {
+			return turnCtx.Err()
+		}
+		return r.failClassified(s, localStore, scope, parentID, wsTurnErrorFrom(err))
+	}
+	localStore = state.store
+	scope = state.scope
+	parentID = aipcont.ResponseID(decoded.PreviousResponseID)
+
+	execCall := *decoded.Call
+	origin := decoded.RouteOrigin
 	// The turn's route origin travels with the turn: the executor consults the
 	// generation's frozen model binding only for a turn whose route the proxy
 	// chose itself.
 	turnCtx = routing.WithRouteOrigin(turnCtx, origin)
 	turnCtx = decoded.registryModelRoute.BindRegistryModel(turnCtx)
-	decoded.routeOrigin = origin
 	if origin.IsDefaultRoute() {
-		turnCtx = routing.WithModelFallback(turnCtx, decoded.modelFallback)
+		turnCtx = routing.WithModelFallback(turnCtx, decoded.ModelFallback)
 	}
 
-	responseID := ""
-	if r.cfg.ResponseIDSource != nil {
-		responseID = r.cfg.ResponseIDSource.NewResponseID()
-	} else {
-		responseID = (systemResponseIDSource{}).NewResponseID()
-	}
 	clock := r.cfg.ResponseClock
 	if clock == nil {
 		clock = systemResponseClock{}
 	}
 	storeFalse := false
 	sm := proto.NewStateMachine(proto.EnvelopeMetadata{
-		ResponseID:         responseID,
+		ResponseID:         state.responseID,
 		PreviousResponseID: parentID.String(),
 		CreatedAt:          clock.Now(),
-		Model:              decoded.model,
+		Model:              decoded.Model,
 		Store:              &storeFalse,
 	}, execCall.Options, effectiveProtocolLimits(r.cfg.ProtocolLimits))
 
-	stream, err := r.cfg.Executor.Execute(turnCtx, &execCall)
+	stream, err := policydecision.ExecuteWithDirectiveIngress(turnCtx, r.cfg.Executor, &execCall, decoded.DirectiveSourceMappingComplete && parentID == "")
 	if err != nil {
 		if turnCtx.Err() != nil {
 			return turnCtx.Err()
 		}
 		outcome := execerr.ClassifyExecute(err)
-		if outcome.Kind == execerr.KindModelNotFound {
-			status, _, code, message := mapExecuteOutcome(outcome)
-			return r.failClassified(s, localStore, scope, parentID, &wsTurnError{
-				status: status, code: code, message: message, param: "model",
-			})
+		if outcome.Kind == execerr.KindOperatorTerminated || outcome.Kind == execerr.KindLimitDenied || outcome.Kind == execerr.KindModelNotFound {
+			return r.failClassified(s, localStore, scope, parentID, executeTurnError(outcome))
 		}
-		return r.failClassified(s, localStore, scope, parentID, backendErrorTurn())
+		return r.failClassified(s, localStore, scope, parentID, turnError(http.StatusBadGateway, "backend_error", "Backend execution failed", ""))
 	}
 	if stream == nil {
-		return r.failClassified(s, localStore, scope, parentID, backendErrorTurn())
+		return r.failClassified(s, localStore, scope, parentID, turnError(http.StatusBadGateway, "backend_error", "Backend execution failed", ""))
 	}
-	// Enforce the allowed_tools hard constraint before any WebSocket turn output.
-	stream = newAllowedToolsStream(&execCall, stream)
+	// Enforce the allowed_tools hard constraint and attach the shared terminal
+	// recorder before any WebSocket turn output.
+	stream = observeCreateStream(&execCall, state, stream)
 	defer func() { _ = stream.Close() }()
 
-	if localStore != nil {
-		observer := r.newLocalRecorder(localStore, scope, aipcont.ResponseID(responseID), parentID, parentRec, &execCall, decoded)
-		if observer != nil {
-			stream = &observedEventStream{EventStream: stream, observer: observer}
-		}
-	}
-
+	stream = frontendpipe.ObserveIngressAcceptance(turnCtx, stream)
 	committed := false
 	_, err = driveStateMachine(turnCtx, stream, sm, driveOptions{
 		limits:         streamingDriveLimits(),
@@ -310,10 +422,14 @@ func (r *SessionRunner) executeTurn(ctx context.Context, s *WSSession, decoded *
 		return turnCtx.Err()
 	}
 	if committed {
-		return r.failTerminal(s, localStore, scope, parentID, sm)
+		return r.failTerminal(s, localStore, scope, parentID, sm, err)
+	}
+	outcome := execerr.ClassifyExecute(err)
+	if outcome.Kind == execerr.KindOperatorTerminated {
+		return r.failClassified(s, localStore, scope, parentID, executeTurnError(outcome))
 	}
 	if errors.Is(err, io.EOF) || errors.Is(err, errDriveInvalidEnvelope) || errors.Is(err, errDriveTooManyEvents) {
-		return r.failClassified(s, localStore, scope, parentID, backendErrorTurn())
+		return r.failClassified(s, localStore, scope, parentID, turnError(http.StatusBadGateway, "backend_error", "Backend execution failed", ""))
 	}
 	var seq *proto.SequenceError
 	if errors.As(err, &seq) || errors.Is(err, proto.ErrSequenceViolation) ||
@@ -321,7 +437,10 @@ func (r *SessionRunner) executeTurn(ctx context.Context, s *WSSession, decoded *
 		errors.Is(err, proto.ErrMismatchedID) || errors.Is(err, proto.ErrInvalidLifecycleState) {
 		return r.failClassified(s, localStore, scope, parentID, wsTurnErrorFromProtoErr(err))
 	}
-	return r.failClassified(s, localStore, scope, parentID, backendErrorTurn())
+	if outcome.Kind == execerr.KindLimitDenied {
+		return r.failClassified(s, localStore, scope, parentID, executeTurnError(outcome))
+	}
+	return r.failClassified(s, localStore, scope, parentID, turnError(http.StatusBadGateway, "backend_error", "Backend execution failed", ""))
 }
 
 // materializeBounds returns the configured continuation traversal bounds, falling
@@ -333,30 +452,29 @@ func (r *SessionRunner) materializeBounds() aipcont.Bounds {
 	return aipcont.DefaultBounds()
 }
 
-// newLocalRecorder builds the best-effort observer that persists a completed
-// store:false turn under its proxy response ID in the connection-local store.
-func (r *SessionRunner) newLocalRecorder(store aipcont.Store, scope aipcont.Scope, responseID aipcont.ResponseID, parentID aipcont.ResponseID, parentRec aipcont.ContinuationRecord, execCall *aipapi.Call, decoded *decodedWSTurn) aipcont.StreamObserver {
-	if store == nil || responseID.IsZero() {
-		return nil
+func wsContinuationFailure(err error) error {
+	switch {
+	case errors.Is(err, aipcont.ErrStorageFailure):
+		return turnError(http.StatusInternalServerError, "storage_error", "Continuation storage is unavailable", "")
+	case errors.Is(err, aipcont.ErrChainDepthExceeded):
+		return turnError(http.StatusBadRequest, "invalid_request", "Continuation chain depth exceeded", "")
+	case errors.Is(err, aipcont.ErrStorageLimitExceeded),
+		errors.Is(err, aipcont.ErrMaterializedSizeExceeded),
+		errors.Is(err, aipcont.ErrMaterializedItemsExceeded):
+		return turnError(http.StatusBadRequest, "invalid_request", "Continuation storage limit exceeded", "")
+	default:
+		return turnError(http.StatusBadRequest, "previous_response_not_found", "Previous response was not found", "previous_response_id")
 	}
-	recorderFactory := ContinuationRecorderFactory(connectionContinuationRecorderFactory{})
-	if r.cfg.RecorderFactory != nil {
-		recorderFactory = r.cfg.RecorderFactory
+}
+
+func wsTurnErrorFrom(err error) *wsTurnError {
+	if terr, ok := errors.AsType[*wsTurnError](err); ok {
+		return terr
 	}
-	return recorderFactory.NewRecorder(store, aipcont.ContinuationRecord{
-		ID:         responseID,
-		Scope:      scope,
-		PreviousID: parentID,
-		ProfileID:  DefaultProfile,
-		Lineage: aipcont.Lineage{
-			ProfileID: DefaultProfile, Model: decoded.model, RouteSelector: execCall.Route.Selector,
-			ResolvedModelRoute: decoded.routeOrigin == routing.RouteOriginNamedModel,
-		},
-		InputItems:   aipcont.CloneItems(decoded.call.Items),
-		Requirements: aipapi.DeriveProtocolRequirements(*execCall),
-		Policy:       aipcont.StoragePolicy{Mode: aipcont.PersistenceConnection, Limits: aipcont.DefaultStorageLimits()},
-		ChainDepth:   parentRec.ChainDepth + 1,
-	})
+	if statusErr, ok := errors.AsType[*frontendpipe.StatusError](err); ok {
+		return &wsTurnError{status: statusErr.HTTPStatus(), code: statusErr.Code, message: statusErr.Message}
+	}
+	return turnError(http.StatusBadGateway, "backend_error", "Backend execution failed", "")
 }
 
 // hasCompactionInput reports whether the turn's ordered input carries a
@@ -383,42 +501,22 @@ func (r *SessionRunner) failClassified(s *WSSession, store aipcont.Store, scope 
 
 // failTerminal drives a post-output failure through the shared state machine and
 // evicts a referenced parent exactly like a classified pre-output failure.
-func (r *SessionRunner) failTerminal(s *WSSession, store aipcont.Store, scope aipcont.Scope, parentID aipcont.ResponseID, sm *proto.StateMachine) error {
+func (r *SessionRunner) failTerminal(s *WSSession, store aipcont.Store, scope aipcont.Scope, parentID aipcont.ResponseID, sm *proto.StateMachine, cause error) error {
 	evictWSContinuationParent(store, scope, parentID)
-	return r.emitTerminalFailure(s, sm)
+	return r.emitTerminalFailure(s, sm, cause)
 }
 
-func previousNotFoundTurnError() *wsTurnError {
-	return &wsTurnError{
-		status:  http.StatusBadRequest,
-		code:    "previous_response_not_found",
-		message: "Previous response was not found",
-		param:   "previous_response_id",
+func executeTurnError(out execerr.Outcome) *wsTurnError {
+	status, _, code, message := mapExecuteOutcome(out)
+	terr := &wsTurnError{status: status, code: code, message: message}
+	if out.Kind == execerr.KindModelNotFound {
+		terr.param = "model"
 	}
+	return terr
 }
 
-func storageUnavailableTurnError() *wsTurnError {
-	return &wsTurnError{
-		status:  http.StatusInternalServerError,
-		code:    "storage_error",
-		message: "Continuation storage is unavailable",
-	}
-}
-
-func backendErrorTurn() *wsTurnError {
-	return &wsTurnError{
-		status:  http.StatusBadGateway,
-		code:    "backend_error",
-		message: "Backend execution failed",
-	}
-}
-
-func continuationBoundsTurnError(message string) *wsTurnError {
-	return &wsTurnError{
-		status:  http.StatusBadRequest,
-		code:    "invalid_request",
-		message: message,
-	}
+func turnError(status int, code, message, param string) *wsTurnError {
+	return &wsTurnError{status: status, code: code, message: message, param: param}
 }
 
 // writeStreamEvents marshals each protocol StreamEvent into its own plain JSON
@@ -426,7 +524,7 @@ func continuationBoundsTurnError(message string) *wsTurnError {
 // issues control frames, which the WebSocket library allows concurrently.
 func (r *SessionRunner) writeStreamEvents(s *WSSession, events []proto.StreamEvent) error {
 	for i := range events {
-		b, err := json.Marshal(events[i])
+		b, err := jsoncodec.Marshal(events[i])
 		if err != nil {
 			return err
 		}
@@ -442,15 +540,11 @@ func (r *SessionRunner) writeStreamEvents(s *WSSession, events []proto.StreamEve
 // response resource) the SSE transport produces after commitment. Terminal
 // ownership stays with the state machine: a failure after a terminal writes
 // nothing.
-func (r *SessionRunner) emitTerminalFailure(s *WSSession, sm *proto.StateMachine) error {
+func (r *SessionRunner) emitTerminalFailure(s *WSSession, sm *proto.StateMachine, cause error) error {
 	if sm.State() == proto.StateTerminal {
 		return nil
 	}
-	events, err := sm.ProcessCanonicalEvent(aipapi.Event{
-		Kind:         aipapi.EventError,
-		ErrorCode:    "backend_error",
-		ErrorMessage: "Backend execution failed",
-	})
+	events, err := streamFailureEvents(sm, cause)
 	if err != nil {
 		return err
 	}
@@ -472,21 +566,6 @@ type wsTurnDecodeOptions struct {
 	Limits               proto.Limits
 }
 
-// decodedWSTurn is the canonical outcome of decoding one response.create envelope.
-type decodedWSTurn struct {
-	call *aipapi.Call
-	// routeOrigin names why the turn's route was chosen: the client named it,
-	// the proxy chose its default route, or the route stays absent for a
-	// continuation to restore from its parent lineage. It is per turn, not per
-	// connection: consecutive turns may name a route, use the default route, or
-	// continue a chain.
-	routeOrigin        routing.RouteOrigin
-	modelFallback      routing.ModelFallback
-	registryModelRoute routing.ResolvedRoute
-	model              string
-	previousResponseID string
-}
-
 // decodeWSCreateEnvelope parses a response.create text frame using the same
 // canonical request semantics as the HTTP decode path:
 //   - the frame must be a strict JSON object with type "response.create";
@@ -496,17 +575,21 @@ type decodedWSTurn struct {
 //   - store:true is rejected (unsupported_parameter) because WebSocket turns are
 //     connection-local only; store:false and an omitted store are accepted;
 //   - the remaining body decodes through the protocol codec shared with HTTP.
-func decodeWSCreateEnvelope(ctx context.Context, data []byte, opts wsTurnDecodeOptions) (decoded *decodedWSTurn, terr *wsTurnError) {
+func decodeWSCreateEnvelope(ctx context.Context, data []byte, opts wsTurnDecodeOptions) (decoded *DecodedCreate, terr *wsTurnError) {
 	var previousResponseID string
 	defer func() {
 		if terr != nil && decoded == nil && previousResponseID != "" {
-			decoded = &decodedWSTurn{previousResponseID: previousResponseID}
+			decoded = &DecodedCreate{PreviousResponseID: previousResponseID}
 		}
 	}()
 
 	maxBytes := opts.MaxMessageBytes
 	if maxBytes <= 0 {
 		maxBytes = proto.MaxRequestBytes
+	}
+
+	if limit := opts.Limits.MaxRequestSizeBytes; limit > 0 {
+		maxBytes = min(maxBytes, int64(limit))
 	}
 
 	fields, err := parseWSTurnObject(data)
@@ -519,12 +602,7 @@ func decodeWSCreateEnvelope(ctx context.Context, data []byte, opts wsTurnDecodeO
 	}
 	// Capture the parent reference immediately after the single strict parse so
 	// later validation failures can evict it without reparsing the raw frame.
-	if rawPrevious, ok := fields["previous_response_id"]; ok && isPresentNonNullJSON(rawPrevious) {
-		var previous string
-		if json.Unmarshal(rawPrevious, &previous) == nil {
-			previousResponseID = strings.TrimSpace(previous)
-		}
-	}
+	previousResponseID = wsPreviousResponseIDFromFields(fields)
 	if int64(len(data)) > maxBytes {
 		return nil, &wsTurnError{
 			status:  http.StatusRequestEntityTooLarge,
@@ -544,7 +622,7 @@ func decodeWSCreateEnvelope(ctx context.Context, data []byte, opts wsTurnDecodeO
 		}
 	}
 	var turnType string
-	if err := json.Unmarshal(rawType, &turnType); err != nil || turnType != "response.create" {
+	if err := jsoncodec.UnmarshalValidated(rawType, &turnType); err != nil || turnType != "response.create" {
 		return nil, &wsTurnError{
 			status:  http.StatusBadRequest,
 			code:    "invalid_message_type",
@@ -566,7 +644,7 @@ func decodeWSCreateEnvelope(ctx context.Context, data []byte, opts wsTurnDecodeO
 
 	if raw, ok := fields["store"]; ok && isPresentNonNullJSON(raw) {
 		var store bool
-		if err := json.Unmarshal(raw, &store); err != nil {
+		if err := jsoncodec.UnmarshalValidated(raw, &store); err != nil {
 			return nil, &wsTurnError{
 				status:  http.StatusBadRequest,
 				code:    "invalid_request",
@@ -585,7 +663,7 @@ func decodeWSCreateEnvelope(ctx context.Context, data []byte, opts wsTurnDecodeO
 	}
 
 	delete(fields, "type")
-	body, err := json.Marshal(fields)
+	body, err := jsoncodec.Marshal(fields)
 	if err != nil {
 		return nil, &wsTurnError{
 			status:  http.StatusBadRequest,
@@ -594,42 +672,60 @@ func decodeWSCreateEnvelope(ctx context.Context, data []byte, opts wsTurnDecodeO
 		}
 	}
 
-	decodedCreate, err := decodeCreateBody(ctx, body, DecodeCreateOptions{
-		DefaultRouteSelector: opts.DefaultRouteSelector,
-		RoutePrefixes:        opts.RoutePrefixes,
-		Limits:               opts.Limits,
-	}, createDecodeWebSocket, true)
+	// The wire limit was applied to the envelope. JSON serialization can expand
+	// the stripped body, so the codec uses its actual size for this decode.
+	limits := effectiveProtocolLimits(opts.Limits)
+	limits.MaxRequestSizeBytes = len(body)
+	spill, spillErr := frontendpipe.OpenCanonicalSpillDecode(ctx, body, int64(len(body)), createSpillFields, nil)
+	if spillErr != nil {
+		return nil, wsTurnErrorFromProtoErr(spillErr)
+	}
+	keepSpill := false
+	defer func() {
+		if !keepSpill {
+			_ = spill.Close()
+		}
+	}()
+	decodedFrame, err := spill.Decode(ctx, func(payload []byte) (*frontendpipe.Decoded, error) {
+		decodedCreate, decodeErr := decodeCreateBody(ctx, payload, DecodeCreateOptions{
+			DefaultRouteSelector: opts.DefaultRouteSelector,
+			RoutePrefixes:        opts.RoutePrefixes,
+			Limits:               limits,
+		}, createDecodeWebSocket, true)
+		if decodeErr != nil {
+			return nil, decodeErr
+		}
+		return decodedCreateFrame(decodedCreate), nil
+	})
 	if err != nil {
 		return nil, wsTurnErrorFromProtoErr(err)
 	}
-	previousResponseID = decodedCreate.PreviousResponseID
-	return &decodedWSTurn{
-		call:               decodedCreate.Call,
-		routeOrigin:        decodedCreate.RouteOrigin,
-		modelFallback:      decodedCreate.ModelFallback,
-		registryModelRoute: decodedCreate.registryModelRoute,
-		model:              decodedCreate.Model,
-		previousResponseID: decodedCreate.PreviousResponseID,
-	}, nil
+	decodedCreate, _ := decodedFrame.Extra.(*DecodedCreate)
+	if decodedCreate == nil {
+		return nil, turnError(http.StatusBadGateway, "backend_error", "Backend execution failed", "")
+	}
+	decodedCreate.spill = spill
+	keepSpill = true
+	return decodedCreate, nil
 }
 
 // parseWSTurnObject strict-parses a single JSON object and rejects duplicate
 // top-level keys and trailing data, matching the HTTP decode path's strictness.
-func parseWSTurnObject(data []byte) (map[string]json.RawMessage, error) {
+func parseWSTurnObject(data []byte) (map[string]jsoncodec.RawMessage, error) {
 	if len(data) == 0 {
 		return nil, errors.New("empty turn payload")
 	}
-	dec := json.NewDecoder(bytes.NewReader(data))
+	dec := jsoncodec.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
 	tok, err := dec.Token()
 	if err != nil {
 		return nil, err
 	}
-	delim, ok := tok.(json.Delim)
+	delim, ok := tok.(jsoncodec.Delim)
 	if !ok || delim != '{' {
 		return nil, errors.New("turn must be an object")
 	}
-	fields := make(map[string]json.RawMessage)
+	fields := make(map[string]jsoncodec.RawMessage)
 	for dec.More() {
 		keyToken, err := dec.Token()
 		key, ok := keyToken.(string)
@@ -639,7 +735,7 @@ func parseWSTurnObject(data []byte) (map[string]json.RawMessage, error) {
 		if _, exists := fields[key]; exists {
 			return nil, fmt.Errorf("duplicate turn field %q", key)
 		}
-		var raw json.RawMessage
+		var raw jsoncodec.RawMessage
 		if err := dec.Decode(&raw); err != nil {
 			return nil, fmt.Errorf("invalid turn field %q", key)
 		}
@@ -668,7 +764,7 @@ func wsTurnErrorFromProtoErr(err error) *wsTurnError {
 
 // isPresentNonNullJSON reports whether a raw JSON value is present and not the
 // literal null token.
-func isPresentNonNullJSON(raw json.RawMessage) bool {
+func isPresentNonNullJSON(raw jsoncodec.RawMessage) bool {
 	trimmed := bytes.TrimSpace(raw)
 	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null"))
 }

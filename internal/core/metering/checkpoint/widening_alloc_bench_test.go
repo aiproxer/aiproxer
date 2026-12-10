@@ -45,11 +45,11 @@ func BenchmarkBillableFingerprint_largeHistory(b *testing.B) {
 	}
 }
 
-func BenchmarkBillableWidened_largeHistory(b *testing.B) {
+func BenchmarkAssertNotWidened_largeHistory(b *testing.B) {
 	call := largeHistoryCall(16 << 10)
 	b.ReportAllocs()
 	for b.Loop() {
-		if _, err := checkpoint.BillableWidened(call, call); err != nil {
+		if err := checkpoint.AssertNotWidened(call, call); err != nil {
 			b.Fatal(err)
 		}
 	}

@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/aiproxer/aiproxer/internal/testkit/opensource"
 )
 
 // complianceToolRel is the isolated test-only JS tool directory.
@@ -36,6 +38,9 @@ func sha256Hex(data []byte) string {
 func TestOpenResponsesJSComplianceToolIsolated(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
+	if !opensource.IsDevelopmentTree(root) {
+		t.Skip("vendored development compliance runner is excluded from the distribution")
+	}
 	tool := filepath.Join(root, filepath.FromSlash(complianceToolRel))
 
 	required := []string{
@@ -77,23 +82,6 @@ func TestOpenResponsesJSComplianceToolIsolated(t *testing.T) {
 		t.Error("compliance tool copy of compliance-tests.ts diverges from canonical testdata copy")
 	}
 
-	// 3. No production Go package imports the tool.
-	importErr := WalkProductionGoFiles(root, func(rel, _ string, src []byte) error {
-		_, f, perr := ParseGoSource(rel, src)
-		if perr != nil {
-			return perr
-		}
-		for _, imp := range FileImportPaths(f) {
-			if strings.Contains(imp, "openresponses-compliance") {
-				t.Errorf("%s imports JS compliance tool path %q", rel, imp)
-			}
-		}
-		return nil
-	})
-	if importErr != nil {
-		t.Fatalf("scan production imports: %v", importErr)
-	}
-
 	// 4. Exact dependency pins with integrity.
 	pkgJSON := readFileString(t, filepath.Join(tool, "package.json"))
 	var pkg struct {
@@ -103,7 +91,7 @@ func TestOpenResponsesJSComplianceToolIsolated(t *testing.T) {
 	if err := json.Unmarshal([]byte(pkgJSON), &pkg); err != nil {
 		t.Fatalf("parse package.json: %v", err)
 	}
-	pinned := map[string]string{"zod": "4.6.7", "esbuild": "0.28.2", "ws": "8.23.0"}
+	pinned := map[string]string{"zod": "4.6.7", "esbuild": "0.28.2", "ws": "8.23.1"}
 	for name, wantVersion := range pinned {
 		got, ok := pkg.Dependencies[name]
 		if !ok {
@@ -128,6 +116,27 @@ func TestOpenResponsesJSComplianceToolIsolated(t *testing.T) {
 		if !strings.Contains(lock, `"node_modules/`+name+`"`) {
 			t.Errorf("package-lock.json missing pinned entry for %q", name)
 		}
+	}
+}
+
+func TestOpenResponsesJSProductionBoundary(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	// 3. No production Go package imports the tool.
+	importErr := WalkProductionGoFiles(root, func(rel, _ string, src []byte) error {
+		_, f, perr := ParseGoSource(rel, src)
+		if perr != nil {
+			return perr
+		}
+		for _, imp := range FileImportPaths(f) {
+			if strings.Contains(imp, "openresponses-compliance") {
+				t.Errorf("%s imports JS compliance tool path %q", rel, imp)
+			}
+		}
+		return nil
+	})
+	if importErr != nil {
+		t.Fatalf("scan production imports: %v", importErr)
 	}
 
 	// 5. Production (non-test) Go code performs no JS runtime execution.

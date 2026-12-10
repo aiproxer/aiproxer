@@ -28,9 +28,11 @@ var (
 	errNativeCapabilityResolverUnsupported  = errors.New("runtimebundle: native capability resolver is not a local fact authority")
 	errNativeCatalogResolverUnsupported     = errors.New("runtimebundle: native catalog resolver is not a local fact authority")
 	errNativeEligibilityResolverUnsupported = errors.New("runtimebundle: native eligibility resolver is not a local fact authority")
-	errNativeProtocolMismatch               = errors.New("runtimebundle: native backend protocol mismatch or uncertified")
 	errNativeMandatoryPolicyUnavailable     = errors.New("runtimebundle: native planning cannot enforce active request safety policy")
 )
+
+// ErrNativeProtocolMismatch means the selected backend is not certified for the requested native protocol and endpoint.
+var ErrNativeProtocolMismatch = errors.New("runtimebundle: native backend protocol mismatch or uncertified")
 
 // NativePlanRequest carries the authoritative pre-I/O facts of one native
 // batch line. Selector is the effective selector after the caller's route
@@ -49,8 +51,13 @@ type NativePlan struct {
 	CredentialRef string
 	Model         string
 	UpstreamModel string
-	Admission     aipapi.CandidateAdmissionResult
-	EconomicRoute sdkbilling.AdmissionRouteFact
+	// CloudRegion and ControlPlaneOrigin are the backend's own cloud facts,
+	// copied verbatim. A non-cloud backend leaves both empty, so no caller has
+	// to know which backends publish a control plane.
+	CloudRegion        string
+	ControlPlaneOrigin string
+	Admission          aipapi.CandidateAdmissionResult
+	EconomicRoute      sdkbilling.AdmissionRouteFact
 }
 
 // PlanNative uses the generation already selected by HTTP
@@ -98,8 +105,7 @@ func (b *GenerationBundle) planNativeCandidate(ctx context.Context, in NativePla
 		return NativePlan{}, errNativeMandatoryPolicyUnavailable
 	}
 	if snap := exec.RuntimeSnapshot; exec.AttemptGuard != nil || !snap.HookBus().NativeRequestSafe() || len(snap.SecretGuardsExecution()) != 0 ||
-		len(snap.RequestTransforms()) != 0 || len(snap.PreRequestHandlers()) != 0 ||
-		len(snap.AttemptTransforms()) != 0 || len(snap.RouteHintProviders()) != 0 {
+		len(snap.RequestTransforms()) != 0 || len(snap.RouteHintProviders()) != 0 || !snap.PermitsNativeRequest(ctx, b, in.Selector, routing.RouteOriginFromContext(ctx) == routing.RouteOriginOverride) {
 		return NativePlan{}, errNativeMandatoryPolicyUnavailable
 	}
 	registry, bound := modelregistry.BoundViewFromContext(ctx)
@@ -143,7 +149,7 @@ func (b *GenerationBundle) planNativeCandidate(ctx context.Context, in NativePla
 	}
 	if in.Protocol == "" || backend.NativePlanProtocol != in.Protocol ||
 		in.Endpoint == "" || backend.NativePlanEndpoint != in.Endpoint {
-		return NativePlan{}, errNativeProtocolMismatch
+		return NativePlan{}, ErrNativeProtocolMismatch
 	}
 	switch exec.CapsResolver.(type) {
 	case nil, backendSupportResolver:
@@ -195,11 +201,19 @@ func (b *GenerationBundle) planNativeCandidate(ctx context.Context, in NativePla
 	if eligibility != nil && !eligibility.Check(ctx, candidate, in.Call, catalogFacts).IsEligible {
 		return NativePlan{}, fmt.Errorf("%w: %w", errNativeCandidateAdmission, aipapi.ErrAllCandidatesContextLimitExceeded)
 	}
+	// The backend is the single owner of these facts, so the plan never
+	// derives a region or origin from configuration the plan can see.
+	var cloudRegion, controlPlaneOrigin string
+	if backend.NativeCloud != nil {
+		cloudRegion, controlPlaneOrigin = backend.NativeCloud.Region, backend.NativeCloud.Origin
+	}
 	return NativePlan{
-		BackendID:     candidate.Primary.Backend,
-		Model:         candidate.Primary.Model,
-		UpstreamModel: candidate.Primary.NativeModel,
-		Admission:     admission,
-		EconomicRoute: sdkbilling.AdmissionRouteFact{BackendInstanceID: candidate.Primary.Backend, BackendKind: backendKind},
+		BackendID:          candidate.Primary.Backend,
+		Model:              candidate.Primary.Model,
+		UpstreamModel:      candidate.Primary.WireModel(),
+		CloudRegion:        cloudRegion,
+		ControlPlaneOrigin: controlPlaneOrigin,
+		Admission:          admission,
+		EconomicRoute:      sdkbilling.AdmissionRouteFact{BackendInstanceID: candidate.Primary.Backend, BackendKind: backendKind},
 	}, nil
 }

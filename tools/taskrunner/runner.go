@@ -99,6 +99,15 @@ const (
 )
 
 func Run(ctx context.Context, req Request) (result Result) {
+	return run(ctx, req, filepath.Abs)
+}
+
+// run executes req, resolving a relative working directory through
+// absWorkDir. Run passes filepath.Abs; tests pass a stub so a cwd-resolution
+// failure is deterministic on every platform instead of depending on
+// OS-specific deleted-cwd getcwd semantics (Darwin getcwd succeeds where
+// Linux fails). The resolver is a parameter, not package state.
+func run(ctx context.Context, req Request, absWorkDir func(string) (string, error)) (result Result) {
 	started := time.Now()
 	result = Result{Label: req.Label}
 	defer func() {
@@ -112,7 +121,7 @@ func Run(ctx context.Context, req Request) (result Result) {
 	if req.Context != nil {
 		ctx = req.Context
 	}
-	if err := normalizeWorkingDirectory(&req); err != nil {
+	if err := normalizeWorkingDirectory(&req, absWorkDir); err != nil {
 		return invalid(result, err.Error())
 	}
 	if err := validate(&req); err != nil {
@@ -223,11 +232,11 @@ func validate(req *Request) error {
 	return nil
 }
 
-func normalizeWorkingDirectory(req *Request) error {
+func normalizeWorkingDirectory(req *Request, absWorkDir func(string) (string, error)) error {
 	if req.Dir == "" {
 		return nil
 	}
-	abs, err := filepath.Abs(req.Dir)
+	abs, err := absWorkDir(req.Dir)
 	if err != nil {
 		return fmt.Errorf("resolve cwd: %w", err)
 	}

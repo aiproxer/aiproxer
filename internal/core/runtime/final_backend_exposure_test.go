@@ -134,27 +134,16 @@ func TestFinalBackendExposure_UnknownOutputOmittedNotPresentZero(t *testing.T) {
 	}
 }
 
-func TestFinalBackendExposure_ExactClampMatchNoPostAdmitMutate(t *testing.T) {
+func TestFinalBackendExposure_RequiresExactClampMatch(t *testing.T) {
 	t.Parallel()
 	previewed := []authority.Clamp{{Kind: authority.ClampMaxOutputTokens, Value: 20}}
-	state := attemptAuthorityState{
-		admitClamps: []authority.Clamp{{Kind: authority.ClampMaxOutputTokens, Value: 20}},
-	}
-	frozen := aipapi.Call{ID: "r"}
+	admitted := []authority.Clamp{{Kind: authority.ClampMaxOutputTokens, Value: 20}}
 	limit := 20
-	frozen.Options.MaxOutputTokens = &limit
-	live := aipapi.CloneCall(frozen)
-	ex := &Executor{}
-	if err := ex.enforcePostAdmitClamps(context.Background(), &live, frozen, previewed, true, state,
-		routing.AttemptCandidate{Primary: routing.Primary{Backend: "b", Model: "m"}}, 1); err != nil {
+	if err := enforcePostAdmitClamps(&limit, previewed, true, admitted); err != nil {
 		t.Fatal(err)
 	}
-	if !maxOutputEqual(frozen, live) {
-		t.Fatal("exact match must not mutate call")
-	}
-	state.admitClamps[0].Value = 7
-	if err := ex.enforcePostAdmitClamps(context.Background(), &live, frozen, previewed, true, state,
-		routing.AttemptCandidate{Primary: routing.Primary{Backend: "b", Model: "m"}}, 1); err == nil {
+	admitted[0].Value = 7
+	if err := enforcePostAdmitClamps(&limit, previewed, true, admitted); err == nil {
 		t.Fatal("mismatch must reject")
 	}
 }

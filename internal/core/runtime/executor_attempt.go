@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -22,6 +23,9 @@ const attemptReasonMaxRunes = 512
 func attemptReasonDetail(err error) string {
 	if err == nil {
 		return ""
+	}
+	if p, ok := errors.AsType[*aipapi.PolicyDecisionError](err); ok && p.ReasonCode == "required_steer_denied" {
+		return p.ReasonCode
 	}
 	return diag.TruncErrDetail(err, attemptReasonMaxRunes)
 }

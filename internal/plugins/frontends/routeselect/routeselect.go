@@ -4,10 +4,11 @@ package routeselect
 
 import (
 	"context"
-	"encoding/json"
+	"slices"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/core/routing"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 type PrefixSet routing.PrefixSet
@@ -30,6 +31,17 @@ func (p PrefixSet) InlineOrDefault(model, defaultRoute string) string {
 // named a route keeps it, even when it names the route the default would have.
 func (p PrefixSet) ResolveInlineOrDefault(model, defaultRoute string) routing.ResolvedRoute {
 	return routing.PrefixSet(p).ResolveInlineOrDefault(model, defaultRoute)
+}
+
+// Prefixes returns the configured prefixes in sorted order, for consumers that
+// must publish them as a slice (never as a mutable view of p).
+func (p PrefixSet) Prefixes() []string {
+	out := make([]string, 0, len(p))
+	for prefix := range p {
+		out = append(out, prefix)
+	}
+	slices.Sort(out)
+	return out
 }
 
 // FromModelOrDefault parses body for a model field and returns it when it carries a known inline route prefix.
@@ -57,22 +69,39 @@ func (p PrefixSet) ResolveNamedModelFromBody(ctx context.Context, body []byte, d
 
 // ModelFromBody reads the exact top-level model member.
 func ModelFromBody(body []byte) (string, error) {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(body, &fields); err != nil {
+	return modelFromBody(body, jsoncodec.Unmarshal)
+}
+
+// ModelFromValidatedBody is [ModelFromBody] for body bytes a completed ingress
+// scan already validated; it skips the redundant syntax pass.
+func ModelFromValidatedBody(body []byte) (string, error) {
+	return modelFromBody(body, jsoncodec.UnmarshalValidated)
+}
+
+func modelFromBody(body []byte, unmarshal func([]byte, any) error) (string, error) {
+	var fields map[string]jsoncodec.RawMessage
+	if err := unmarshal(body, &fields); err != nil {
 		return "", err
 	}
 	return ModelFromFields(fields)
 }
 
+// ModelFromValue reads the exact top-level model member from its raw JSON value:
+// a JSON string is unescaped and trimmed, null reads as empty, and any other
+// value type is an error while still reading as empty.
+func ModelFromValue(raw []byte) (string, error) {
+	var model string
+	if err := jsoncodec.Unmarshal(raw, &model); err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(model), nil
+}
+
 // ModelFromFields reads the model from an already decoded request object.
-func ModelFromFields(fields map[string]json.RawMessage) (string, error) {
+func ModelFromFields(fields map[string]jsoncodec.RawMessage) (string, error) {
 	raw, present := fields["model"]
 	if !present {
 		return "", nil
 	}
-	var model string
-	if err := json.Unmarshal(raw, &model); err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(model), nil
+	return ModelFromValue(raw)
 }

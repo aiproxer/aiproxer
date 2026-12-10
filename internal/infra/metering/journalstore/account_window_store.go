@@ -3,13 +3,13 @@ package journalstore
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"math"
 	"strings"
 
 	coremetering "github.com/aiproxer/aiproxer/internal/core/metering"
 	aipsdkmetering "github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 	"github.com/uptrace/bun"
 )
 
@@ -338,7 +338,7 @@ func (s *DurableStore) queryAccountWindowRows(ctx context.Context, query Account
 
 func decodeAccountWindowRow(row accountWindowRow) (aipsdkmetering.Observation, error) {
 	var observation aipsdkmetering.Observation
-	if err := json.Unmarshal([]byte(row.payload), &observation); err != nil {
+	if err := jsoncodec.Unmarshal([]byte(row.payload), &observation); err != nil {
 		return aipsdkmetering.Observation{}, fmt.Errorf("metering/journalstore: decode account-window observation: %w", err)
 	}
 	if err := observation.Validate(); err != nil {
@@ -364,7 +364,7 @@ func decodeAccountWindowRow(row accountWindowRow) (aipsdkmetering.Observation, e
 }
 
 func encodeAccountWindowCursor(cursor accountWindowCursor) string {
-	b, _ := json.Marshal(cursor)
+	b, _ := jsoncodec.Marshal(cursor)
 	return accountWindowCursorPrefix + base64.RawURLEncoding.EncodeToString(b)
 }
 
@@ -380,7 +380,7 @@ func decodeAccountWindowCursor(raw, kind, storeID, hash string) (accountWindowCu
 		return accountWindowCursor{}, fmt.Errorf("%w: base64", ErrInvalidCursor)
 	}
 	var cursor accountWindowCursor
-	if err := json.Unmarshal(b, &cursor); err != nil {
+	if err := jsoncodec.Unmarshal(b, &cursor); err != nil {
 		return accountWindowCursor{}, fmt.Errorf("%w: JSON", ErrInvalidCursor)
 	}
 	if cursor.Version != accountWindowCursorVersion || cursor.Kind != kind || cursor.StoreID != storeID || cursor.FilterHash != hash {

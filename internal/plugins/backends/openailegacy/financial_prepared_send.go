@@ -1,10 +1,6 @@
 package openailegacy
 
 import (
-	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -124,7 +120,7 @@ func financialPreparedSendFacts(
 	params openai.ChatCompletionNewParams,
 	profile *FinancialProfile,
 	cred credpool.Credential,
-	streaming bool,
+	digest string,
 ) (billing.PreparedSendInput, error) {
 	var zero billing.PreparedSendInput
 	if profile == nil {
@@ -133,11 +129,6 @@ func financialPreparedSendFacts(
 	if strings.TrimSpace(cred.ID) == "" {
 		return zero, fmt.Errorf("%w: provider account reference is required", billing.ErrPreparedSendRefused)
 	}
-	digest, err := canonicalPreparedSendDigest(params, streaming)
-	if err != nil {
-		return zero, fmt.Errorf("%w: %w", billing.ErrPreparedSendRefused, err)
-	}
-
 	transmitted := economics.RouteOutputBound{}
 	switch {
 	case params.MaxCompletionTokens.Valid():
@@ -165,32 +156,6 @@ func financialPreparedSendFacts(
 		Multiplicity:         1,
 		ProviderAccountRef:   strings.TrimSpace(cred.ID),
 	}, nil
-}
-
-// canonicalPreparedSendDigest hashes version 1 canonical final inference
-// parameters with sorted object keys. Auth headers, credentials and transport
-// trace identifiers are not part of the SDK parameter tree.
-func canonicalPreparedSendDigest(params openai.ChatCompletionNewParams, streaming bool) (string, error) {
-	raw, err := json.Marshal(params)
-	if err != nil {
-		return "", fmt.Errorf("marshal final chat parameters: %w", err)
-	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	var decoded any
-	if err := decoder.Decode(&decoded); err != nil {
-		return "", fmt.Errorf("decode final chat parameters: %w", err)
-	}
-	canonical, err := json.Marshal(map[string]any{
-		"version":   1,
-		"streaming": streaming,
-		"params":    decoded,
-	})
-	if err != nil {
-		return "", fmt.Errorf("canonicalize final chat parameters: %w", err)
-	}
-	sum := sha256.Sum256(canonical)
-	return hex.EncodeToString(sum[:]), nil
 }
 
 // validateFinancialPayloadShape refuses an unsupported final shape before any

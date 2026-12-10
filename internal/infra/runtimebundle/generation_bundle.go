@@ -14,6 +14,8 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/runtime"
 	terminalworkapp "github.com/aiproxer/aiproxer/internal/core/terminalwork/app"
 	"github.com/aiproxer/aiproxer/internal/infra/runtimehost"
+	"github.com/aiproxer/aiproxer/internal/prefixreuse"
+	mgmtreload "github.com/aiproxer/aiproxer/internal/stdhttp/admin/configreload"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/controlplane"
 	aipfeature "github.com/aiproxer/aiproxer/pkg/aipsdk/feature"
@@ -58,12 +60,14 @@ type generationModelViews struct {
 }
 
 type generationOperations struct {
+	policyAutomation  mgmtreload.PolicyAutomationHandler
 	terminalProviders *terminalworkapp.FrozenTerminalProviders
 	Frozen            aipfeature.FrozenPlaneSet
 	readiness         controlplane.ReadinessReportReader
 }
 
 type GenerationBundle struct {
+	prefixReuse *prefixreuse.Store
 	execution   generationExecution
 	publication generationHTTPPublication
 	models      generationModelViews
@@ -303,6 +307,7 @@ func newGenerationBundle(in generationBundleInput) *GenerationBundle {
 			terminalProviders: in.terminalProviders,
 			Frozen:            in.frozen,
 			readiness:         in.readiness,
+			policyAutomation:  in.policyAutomation,
 		},
 		ledger: in.ledger,
 	}
@@ -326,4 +331,5 @@ type generationBundleInput struct {
 	terminalProviders   *terminalworkapp.FrozenTerminalProviders
 	frozen              aipfeature.FrozenPlaneSet
 	readiness           controlplane.ReadinessReportReader
+	policyAutomation    mgmtreload.PolicyAutomationHandler
 }

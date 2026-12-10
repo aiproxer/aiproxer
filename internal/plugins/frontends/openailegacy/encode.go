@@ -1,20 +1,26 @@
 package openailegacy
 
 import (
+	"bytes"
 	"context"
-	"encoding/json"
+	"crypto/rand"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"time"
 
-	"github.com/aiproxer/aiproxer/internal/core/diag"
+	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
 	"github.com/aiproxer/aiproxer/internal/core/stream"
+	"github.com/aiproxer/aiproxer/internal/jsonshape"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/execerr"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/frontendpipe"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/openaiwire"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/sessionwire"
+	"github.com/aiproxer/aiproxer/internal/plugins/protocols/openaicontrols"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // streamChunkState holds reusable wire state for chat.completion.chunk SSE frames.
@@ -24,6 +30,32 @@ type streamChunkState struct {
 	delta   wireDelta
 	fn      wireLegacyToolDeltaFn
 	tools   [1]wireLegacyToolDelta
+}
+
+// maxPlainTextDeltaBytes bounds the text-delta fast path to the measured
+// ~40-byte plain deltas (#2555); larger or non-plain deltas keep the struct
+// encoder path.
+const maxPlainTextDeltaBytes = 64
+
+// isPlainTextDelta reports whether s can be copied verbatim into a JSON
+// string value: non-empty, bounded, and plain ASCII needing no escapes
+// under the SetEscapeHTML(false) encoder (jsonshape's check).
+func isPlainTextDelta(s string) bool {
+	return s != "" && len(s) <= maxPlainTextDeltaBytes &&
+		jsonshape.UnescapedASCIIPrefix(s, false) == len(s)
+}
+
+// marshalWireString renders s as a quoted JSON string with the same
+// SetEscapeHTML(false) encoder FlushSSEDataJSON uses, without the newline.
+func marshalWireString(s string) []byte {
+	var buf bytes.Buffer
+	enc := jsoncodec.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(s); err != nil {
+		return []byte(`""`)
+	}
+	b := buf.Bytes()
+	return b[:len(b)-1]
 }
 
 // EncodeOptions controls wire identifiers for encoded Chat Completions payloads.
@@ -48,18 +80,20 @@ type wireChatCompletion struct {
 }
 
 type wireChatChoice struct {
-	Index        int            `json:"index"`
-	Message      *wireAssistant `json:"message,omitempty"`
-	Delta        *wireDelta     `json:"delta,omitempty"`
-	FinishReason *string        `json:"finish_reason"`
+	Index        int                  `json:"index"`
+	Message      *wireAssistant       `json:"message,omitempty"`
+	Delta        *wireDelta           `json:"delta,omitempty"`
+	FinishReason *string              `json:"finish_reason"`
+	Logprobs     jsoncodec.RawMessage `json:"logprobs,omitempty"`
 }
 
 type wireAssistant struct {
-	Role             string           `json:"role"`
-	Content          json.RawMessage  `json:"content,omitempty"` // JSON string or multimodal part array
-	ReasoningContent string           `json:"reasoning_content,omitempty"`
-	Reasoning        string           `json:"reasoning,omitempty"`
-	ToolCalls        []wireToolCallNS `json:"tool_calls,omitempty"`
+	Role             string               `json:"role"`
+	Content          jsoncodec.RawMessage `json:"content,omitempty"` // JSON string or multimodal part array
+	Refusal          string               `json:"refusal,omitempty"`
+	ReasoningContent string               `json:"reasoning_content,omitempty"`
+	Reasoning        string               `json:"reasoning,omitempty"`
+	ToolCalls        []wireToolCallNS     `json:"tool_calls,omitempty"`
 }
 
 type wireToolCallNS struct {
@@ -74,6 +108,7 @@ type wireToolCallNS struct {
 type wireDelta struct {
 	Role             string                `json:"role,omitempty"`
 	Content          string                `json:"content,omitempty"`
+	Refusal          string                `json:"refusal,omitempty"`
 	ReasoningContent string                `json:"reasoning_content,omitempty"`
 	Reasoning        string                `json:"reasoning,omitempty"`
 	ToolCalls        []wireLegacyToolDelta `json:"tool_calls,omitempty"`
@@ -147,9 +182,9 @@ func wireLegacyUsage(col aipapi.Collected, exposeExt bool) *wireUsageLegacy {
 
 // marshalChatAssistantContent returns JSON for Chat Completions assistant message content:
 // a JSON string when there is text-only output, otherwise a parts array (text + image_url / file).
-func marshalChatAssistantContent(col aipapi.Collected) (json.RawMessage, error) {
+func marshalChatAssistantContent(col aipapi.Collected) (jsoncodec.RawMessage, error) {
 	if len(col.AssistantMedia) == 0 {
-		return json.Marshal(col.Text.String())
+		return jsoncodec.Marshal(col.Text.String())
 	}
 	parts := []map[string]any{}
 	if col.Text.String() != "" {
@@ -169,15 +204,17 @@ func marshalChatAssistantContent(col aipapi.Collected) (json.RawMessage, error) 
 			})
 		}
 	}
-	return json.Marshal(parts)
+	return jsoncodec.Marshal(parts)
 }
 
-func defaultEncodeOptions(call *aipapi.Call, opts EncodeOptions) EncodeOptions {
+func newResponseID() string { return "chatcmpl_" + rand.Text() }
+
+func defaultEncodeOptions(opts EncodeOptions) EncodeOptions {
 	if opts.CompletionID == "" {
-		opts.CompletionID = "chatcmpl_" + diag.StableCallToken(call)
+		opts.CompletionID = newResponseID()
 	}
 	if opts.CreatedAt == 0 {
-		opts.CreatedAt = diag.StableUnix(call)
+		opts.CreatedAt = time.Now().Unix()
 	}
 	return opts
 }
@@ -188,53 +225,21 @@ func WriteNonStreamJSON(ctx context.Context, w http.ResponseWriter, call *aipapi
 	if model == "" {
 		model = "gpt-4o-mini"
 	}
-	opts = defaultEncodeOptions(call, opts)
+	opts = defaultEncodeOptions(opts)
 	return writeNonStreamJSONCore(ctx, w, model, opts.CompletionID, opts.CreatedAt, opts.ExposeAipUsageExtensions, func(w http.ResponseWriter) {
 		sessionwire.WriteResponseCarriers(w, call)
 	}, opts.orderReasoning(es))
 }
 
-// WireWriteNonStreamJSON encodes a completed canonical stream as chat.completion JSON for wire fast-path execution.
-// It is deterministic-only: creation time comes from the response context
-// seeds and it never consults an executor clock. Clock-selected wire encoding
-// goes through the handler closure into wireWriteNonStreamJSONWithOptions.
-func WireWriteNonStreamJSON(ctx context.Context, w http.ResponseWriter, rc frontendpipe.ResponseContext, es aipapi.EventStream, exposeExt bool) error {
-	return wireWriteNonStreamJSONWithOptions(ctx, w, rc, es, EncodeOptions{ExposeAipUsageExtensions: exposeExt})
-}
-
-// wireWriteNonStreamJSONWithOptions encodes a completed canonical stream as
-// chat.completion JSON using caller-selected encode options, sharing the
-// existing encoder core. Zero option fields fall back to the response context
-// deterministic seeds, preserving canonical zero/default normalization.
-func wireWriteNonStreamJSONWithOptions(ctx context.Context, w http.ResponseWriter, rc frontendpipe.ResponseContext, es aipapi.EventStream, opts EncodeOptions) error {
-	model := rc.ClientModel()
-	if model == "" {
-		model = rc.EffectiveModel()
-	}
-	if model == "" {
-		model = "gpt-4o-mini"
-	}
-	cid := opts.CompletionID
-	if cid == "" {
-		cid = rc.OpenAIChatCompletionID()
-	}
-	ts := opts.CreatedAt
-	if ts == 0 {
-		ts = rc.DeterministicTimestamp()
-	}
-	if ts == 0 {
-		ts = time.Now().Unix()
-	}
-	return writeNonStreamJSONCore(ctx, w, model, cid, ts, opts.ExposeAipUsageExtensions, func(w http.ResponseWriter) {
-		rc.WriteSessionHeaders(w)
-	}, opts.orderReasoning(es))
-}
-
-func writeNonStreamJSONCore(ctx context.Context, w http.ResponseWriter, model string, cid string, ts int64, exposeExt bool, writeCarriers func(w http.ResponseWriter), es aipapi.EventStream) error {
+func writeNonStreamJSONCore(ctx context.Context, w http.ResponseWriter, model, cid string, ts int64, exposeExt bool, writeCarriers func(w http.ResponseWriter), es aipapi.EventStream) error {
 	tee := openaiwire.TeeTerminal(es)
-	col, err := aipapi.Collect(ctx, tee)
+	output := chatOutputStream{EventStream: tee}
+	col, err := aipapi.Collect(ctx, &output)
 	if err != nil {
 		return err
+	}
+	if col.FinishReceived {
+		frontendpipe.NotePrefixConsumption(ctx, tee.Status())
 	}
 	tools := col.OrderedToolCalls()
 	stop := "stop"
@@ -253,7 +258,7 @@ func writeNonStreamJSONCore(ctx context.Context, w http.ResponseWriter, model st
 	if err != nil {
 		return err
 	}
-	msg := &wireAssistant{Role: "assistant", Content: contentJSON}
+	msg := &wireAssistant{Role: "assistant", Content: contentJSON, Refusal: output.refusal.String()}
 	if reasoning := col.Reasoning.String(); reasoning != "" {
 		msg.ReasoningContent = reasoning
 		msg.Reasoning = reasoning
@@ -266,6 +271,10 @@ func writeNonStreamJSONCore(ctx context.Context, w http.ResponseWriter, model st
 		wtc.Function.Arguments = tc.Arguments
 		msg.ToolCalls = append(msg.ToolCalls, wtc)
 	}
+	logprobs, err := output.result()
+	if err != nil {
+		return err
+	}
 	out := wireChatCompletion{
 		ID:      cid,
 		Object:  "chat.completion",
@@ -275,6 +284,7 @@ func writeNonStreamJSONCore(ctx context.Context, w http.ResponseWriter, model st
 			Index:        0,
 			Message:      msg,
 			FinishReason: &stop,
+			Logprobs:     logprobs,
 		}},
 	}
 	out.Usage = wireLegacyUsage(col, exposeExt)
@@ -283,7 +293,7 @@ func writeNonStreamJSONCore(ctx context.Context, w http.ResponseWriter, model st
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	return json.NewEncoder(w).Encode(out)
+	return jsoncodec.NewEncoder(w).Encode(out)
 }
 
 // WriteStreamSSE emits chat.completion.chunk SSE events incrementally from the canonical stream.
@@ -292,52 +302,15 @@ func WriteStreamSSE(ctx context.Context, w http.ResponseWriter, call *aipapi.Cal
 	if model == "" {
 		model = "gpt-4o-mini"
 	}
-	opts = defaultEncodeOptions(call, opts)
+	opts = defaultEncodeOptions(opts)
 	return writeStreamSSECore(ctx, w, model, opts.CompletionID, opts.CreatedAt, opts.ExposeAipUsageExtensions, func(w http.ResponseWriter) {
 		sessionwire.WriteResponseCarriers(w, call)
-	}, opts.orderReasoning(es), true)
+	}, opts.orderReasoning(es))
 }
 
-// WireWriteStreamSSE emits chat.completion.chunk SSE events incrementally from the canonical stream for wire fast-path execution.
-// It is deterministic-only: creation time comes from the response context
-// seeds and it never consults an executor clock. Clock-selected wire encoding
-// goes through the handler closure into wireWriteStreamSSEWithOptions.
-func WireWriteStreamSSE(ctx context.Context, w http.ResponseWriter, rc frontendpipe.ResponseContext, es aipapi.EventStream, exposeExt bool) error {
-	return wireWriteStreamSSEWithOptions(ctx, w, rc, es, EncodeOptions{ExposeAipUsageExtensions: exposeExt})
-}
-
-// wireWriteStreamSSEWithOptions emits chat.completion.chunk SSE events using
-// caller-selected encode options, sharing the existing encoder core. Zero
-// option fields fall back to the response context deterministic seeds,
-// preserving canonical zero/default normalization.
-func wireWriteStreamSSEWithOptions(ctx context.Context, w http.ResponseWriter, rc frontendpipe.ResponseContext, es aipapi.EventStream, opts EncodeOptions) error {
-	model := rc.ClientModel()
-	if model == "" {
-		model = rc.EffectiveModel()
-	}
-	if model == "" {
-		model = "gpt-4o-mini"
-	}
-	cid := opts.CompletionID
-	if cid == "" {
-		cid = rc.OpenAIChatCompletionID()
-	}
-	ts := opts.CreatedAt
-	if ts == 0 {
-		ts = rc.DeterministicTimestamp()
-	}
-	if ts == 0 {
-		ts = time.Now().Unix()
-	}
-	return writeStreamSSECore(ctx, w, model, cid, ts, opts.ExposeAipUsageExtensions, func(w http.ResponseWriter) {
-		rc.WriteSessionHeaders(w)
-	}, opts.orderReasoning(es), false)
-}
-
-func writeStreamSSECore(ctx context.Context, w http.ResponseWriter, model string, cid string, ts int64, exposeExt bool, writeCarriers func(w http.ResponseWriter), es aipapi.EventStream, closeBeforePump bool) error {
-	// The canonical path owns pre-pump cleanup because frontendpipe never closes
-	// the stream it hands over; the wire replay path retains its caller's
-	// raw-stream fallback close. Neither path adds a close once PumpSSE owns it.
+func writeStreamSSECore(ctx context.Context, w http.ResponseWriter, model, cid string, ts int64, exposeExt bool, writeCarriers func(w http.ResponseWriter), es aipapi.EventStream) error {
+	// The encoder owns cleanup until PumpSSE takes over.
+	closeBeforePump := true
 	defer func() {
 		if closeBeforePump && es != nil {
 			_ = es.Close() // Preserve the initial framing/write failure.
@@ -368,6 +341,15 @@ func writeStreamSSECore(ctx context.Context, w http.ResponseWriter, model string
 		return err
 	}
 
+	// Text-delta fast path (#2555): plain bounded deltas render as a
+	// precomputed prefix + verbatim delta + suffix, with the literal quotes
+	// around delta in the prefix/suffix, instead of reflecting the chunk
+	// struct per event. The prefix is built lazily on the first plain delta.
+	// Every other case below assigns st.delta fresh before flushing, so
+	// bypassing st here cannot leak a stale delta into a later frame.
+	// FlushSSEDataJoined still does the single Write + Flush.
+	var textDeltaPrefix, textDeltaSuffix []byte
+
 	var usageCol aipapi.Collected
 	streamToolIndex := make(map[string]int)
 	nextToolStreamIndex := 0
@@ -380,11 +362,41 @@ func writeStreamSSECore(ctx context.Context, w http.ResponseWriter, model string
 		case aipapi.EventUsageDelta:
 			usageCol.AccumulateUsage(ev)
 		case aipapi.EventTextDelta:
-			st.choices[0].FinishReason = nil
-			st.delta = wireDelta{Content: ev.Delta}
-			st.choices[0].Delta = &st.delta
-			if err := stream.FlushSSEDataJSON(w, fl, st.chunk); err != nil {
+			if isPlainTextDelta(ev.Delta) {
+				if textDeltaPrefix == nil {
+					textDeltaPrefix = []byte(`{"id":` + string(marshalWireString(cid)) +
+						`,"object":"chat.completion.chunk","created":` + strconv.FormatInt(ts, 10) +
+						`,"model":` + string(marshalWireString(model)) +
+						`,"choices":[{"index":0,"delta":{"content":"`)
+					textDeltaSuffix = []byte(`"},"finish_reason":null}]}`)
+				}
+				if err := stream.FlushSSEDataJoined(w, fl, textDeltaPrefix, []byte(ev.Delta), textDeltaSuffix); err != nil {
+					return false, err
+				}
+			} else {
+				st.choices[0].FinishReason = nil
+				st.delta = wireDelta{Content: ev.Delta}
+				st.choices[0].Delta = &st.delta
+				if err := stream.FlushSSEDataJSON(w, fl, st.chunk); err != nil {
+					return false, err
+				}
+			}
+		case aipapi.EventItem:
+			raw := openaicontrols.ChatLogprobsFromEvent(ev)
+			refusal, err := openaicontrols.ChatRefusalFromEvent(ev)
+			if err != nil {
 				return false, err
+			}
+			if len(raw) != 0 || refusal != "" {
+				st.choices[0].FinishReason = nil
+				st.delta = wireDelta{Refusal: refusal}
+				st.choices[0].Delta = &st.delta
+				st.choices[0].Logprobs = raw
+				err := stream.FlushSSEDataJSON(w, fl, st.chunk)
+				st.choices[0].Logprobs = nil
+				if err != nil {
+					return false, err
+				}
 			}
 		case aipapi.EventToolCallStarted:
 			sawTool = true
@@ -460,14 +472,14 @@ func writeStreamSSECore(ctx context.Context, w http.ResponseWriter, model string
 		default:
 		}
 		return false, nil
-	}, func(err error) error {
-		out := execerr.ClassifyExecute(err)
+	}, func(cause error) error {
+		out := execerr.ClassifyExecute(cause)
 		_, message, errType, code := frontendpipe.MapOpenAIExecuteError(out)
 		switch out.Status {
 		case http.StatusForbidden:
 			errType = "permission_error"
 		case http.StatusTooManyRequests:
-			if out.Kind != execerr.KindBillingDenied {
+			if out.Kind != execerr.KindBillingDenied && out.Kind != execerr.KindLimitDenied {
 				errType, code = "rate_limit_error", "rate_limit_exceeded"
 			}
 		}
@@ -475,6 +487,9 @@ func writeStreamSSECore(ctx context.Context, w http.ResponseWriter, model string
 			"message": message, "type": errType, "code": code,
 		}}); err != nil {
 			return err
+		}
+		if errors.Is(cause, leglifecycle.ErrOperatorTerminated) {
+			return nil
 		}
 		if _, err := io.WriteString(w, "data: [DONE]\n\n"); err != nil {
 			return err

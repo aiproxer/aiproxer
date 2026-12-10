@@ -29,148 +29,99 @@ func mergeOverride(o *Override, labels map[string]string) {
 	if o == nil || len(labels) == 0 {
 		return
 	}
-	if o.Enabled == nil {
-		o.Enabled = parseBool(labels[LabelEnabled])
+	if !o.Enabled.Set {
+		o.Enabled = parseOptBool(labels, LabelEnabled)
 	}
 	if !o.RouteSet {
 		if route := strings.TrimSpace(labels[LabelRoute]); route != "" {
 			o.Route, o.RouteSet, o.routeApproved = route, true, true
 		}
 	}
-	if o.Inherit == nil {
-		o.Inherit = parseBool(labels[LabelInherit])
+	if !o.Inherit.Set {
+		o.Inherit = parseOptBool(labels, LabelInherit)
 	}
-	patch := CategoryPatch{}
-	categorySet := false
-	for _, item := range []struct {
-		key string
-		dst **bool
-	}{{LabelPlan, &patch.Plan}, {LabelUserDecisions, &patch.UserDecisions}, {LabelConstraints, &patch.Constraints}, {LabelRationale, &patch.Rationale}, {LabelRejected, &patch.RejectedAlternatives}} {
-		if value := parseBool(labels[item.key]); value != nil {
-			*item.dst, categorySet = value, true
+	if !o.Preserve.Set && !o.PreservePatch.any() {
+		patch := CategoryPatch{
+			Plan:                 parseOptBool(labels, LabelPlan),
+			UserDecisions:        parseOptBool(labels, LabelUserDecisions),
+			Constraints:          parseOptBool(labels, LabelConstraints),
+			Rationale:            parseOptBool(labels, LabelRationale),
+			RejectedAlternatives: parseOptBool(labels, LabelRejected),
 		}
-	}
-	if o.Preserve == nil && o.PreservePatch == nil && categorySet {
-		o.PreservePatch = &patch
+		if patch.any() {
+			o.PreservePatch = patch
+		}
 	}
 	o.Limits = mergeLimitLabels(o.Limits, labels)
 }
 
 func mergeLimitLabels(o LimitOverride, labels map[string]string) LimitOverride {
-	if o.Timeout == nil {
-		o.Timeout = parseDuration(labels[LabelTimeout])
+	if !o.Timeout.Set {
+		o.Timeout = parseOptDuration(labels, LabelTimeout)
 	}
-	if o.MaxInputTokens == nil {
-		o.MaxInputTokens = parsePositiveInt(labels[LabelMaxInputTokens])
+	if !o.MaxInputTokens.Set {
+		o.MaxInputTokens = parseOptInt(labels, LabelMaxInputTokens)
 	}
-	if o.MaxOutputTokens == nil {
-		o.MaxOutputTokens = parsePositiveInt(labels[LabelMaxOutputTokens])
+	if !o.MaxOutputTokens.Set {
+		o.MaxOutputTokens = parseOptInt(labels, LabelMaxOutputTokens)
 	}
-	if o.BarrierTimeout == nil {
-		o.BarrierTimeout = parseDuration(labels[LabelBarrierTimeout])
+	if !o.BarrierTimeout.Set {
+		o.BarrierTimeout = parseOptDuration(labels, LabelBarrierTimeout)
 	}
-	if o.CapsuleMaxTokens == nil {
-		o.CapsuleMaxTokens = parsePositiveInt(labels[LabelCapsuleMaxTokens])
+	if !o.CapsuleMaxTokens.Set {
+		o.CapsuleMaxTokens = parseOptInt(labels, LabelCapsuleMaxTokens)
 	}
-	if o.CapsuleMaxBytes == nil {
-		o.CapsuleMaxBytes = parsePositiveInt(labels[LabelCapsuleMaxBytes])
+	if !o.CapsuleMaxBytes.Set {
+		o.CapsuleMaxBytes = parseOptInt(labels, LabelCapsuleMaxBytes)
 	}
-	if o.SourceMaxBytes == nil {
-		o.SourceMaxBytes = parsePositiveInt(labels[LabelSourceMaxBytes])
+	if !o.SourceMaxBytes.Set {
+		o.SourceMaxBytes = parseOptInt(labels, LabelSourceMaxBytes)
 	}
-	if o.ResultMaxBytes == nil {
-		o.ResultMaxBytes = parsePositiveInt(labels[LabelResultMaxBytes])
+	if !o.ResultMaxBytes.Set {
+		o.ResultMaxBytes = parseOptInt(labels, LabelResultMaxBytes)
 	}
-	if o.ResultMaxCount == nil {
-		o.ResultMaxCount = parsePositiveInt(labels[LabelResultMaxCount])
+	if !o.ResultMaxCount.Set {
+		o.ResultMaxCount = parseOptInt(labels, LabelResultMaxCount)
 	}
 	return o
 }
 
-func parseBool(raw string) *bool {
+// The parsers read presence from the label map first: an absent label yields an
+// absent override without constructing a parse error, so resolving policy for a
+// turn with few or no continuity labels allocates nothing.
+
+func parseOptBool(labels map[string]string, key string) OptBool {
+	raw, ok := labels[key]
+	if !ok {
+		return OptBool{}
+	}
 	v, err := strconv.ParseBool(strings.TrimSpace(raw))
 	if err != nil {
-		return nil
+		return OptBool{}
 	}
-	return &v
+	return SomeBool(v)
 }
 
-func parsePositiveInt(raw string) *int {
+func parseOptInt(labels map[string]string, key string) OptInt {
+	raw, ok := labels[key]
+	if !ok {
+		return OptInt{}
+	}
 	v, err := strconv.Atoi(strings.TrimSpace(raw))
 	if err != nil || v <= 0 {
-		return nil
+		return OptInt{}
 	}
-	return &v
+	return SomeInt(v)
 }
 
-func parseDuration(raw string) *time.Duration {
+func parseOptDuration(labels map[string]string, key string) OptDuration {
+	raw, ok := labels[key]
+	if !ok {
+		return OptDuration{}
+	}
 	v, err := time.ParseDuration(strings.TrimSpace(raw))
 	if err != nil || v <= 0 {
-		return nil
+		return OptDuration{}
 	}
-	return &v
-}
-
-func cloneOverride(in Override) Override {
-	out := in
-	if in.Preserve != nil {
-		v := *in.Preserve
-		out.Preserve = &v
-	}
-	if in.PreservePatch != nil {
-		v := *in.PreservePatch
-		if v.Plan != nil {
-			x := *v.Plan
-			v.Plan = &x
-		}
-		if v.UserDecisions != nil {
-			x := *v.UserDecisions
-			v.UserDecisions = &x
-		}
-		if v.Constraints != nil {
-			x := *v.Constraints
-			v.Constraints = &x
-		}
-		if v.Rationale != nil {
-			x := *v.Rationale
-			v.Rationale = &x
-		}
-		if v.RejectedAlternatives != nil {
-			x := *v.RejectedAlternatives
-			v.RejectedAlternatives = &x
-		}
-		out.PreservePatch = &v
-	}
-	cloneDuration := func(v *time.Duration) *time.Duration {
-		if v == nil {
-			return nil
-		}
-		x := *v
-		return &x
-	}
-	cloneInt := func(v *int) *int {
-		if v == nil {
-			return nil
-		}
-		x := *v
-		return &x
-	}
-	out.Limits.Timeout = cloneDuration(in.Limits.Timeout)
-	out.Limits.MaxInputTokens = cloneInt(in.Limits.MaxInputTokens)
-	out.Limits.MaxOutputTokens = cloneInt(in.Limits.MaxOutputTokens)
-	out.Limits.BarrierTimeout = cloneDuration(in.Limits.BarrierTimeout)
-	out.Limits.CapsuleMaxTokens = cloneInt(in.Limits.CapsuleMaxTokens)
-	out.Limits.CapsuleMaxBytes = cloneInt(in.Limits.CapsuleMaxBytes)
-	out.Limits.SourceMaxBytes = cloneInt(in.Limits.SourceMaxBytes)
-	out.Limits.ResultMaxBytes = cloneInt(in.Limits.ResultMaxBytes)
-	out.Limits.ResultMaxCount = cloneInt(in.Limits.ResultMaxCount)
-	if in.Enabled != nil {
-		v := *in.Enabled
-		out.Enabled = &v
-	}
-	if in.Inherit != nil {
-		v := *in.Inherit
-		out.Inherit = &v
-	}
-	return out
+	return SomeDuration(v)
 }

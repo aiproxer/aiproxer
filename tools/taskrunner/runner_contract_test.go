@@ -3,6 +3,7 @@ package taskrunner
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -133,52 +134,45 @@ func TestRunner_WorkingDirectory(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // t.Chdir mutates the process-wide current working directory
 func TestRunner_RelativeWorkingDirectory(t *testing.T) {
-	t.Parallel()
+	// Build the helper before chdir: its build runs in the package directory.
+	helper := buildHelper(t)
+	// Run from a temp root on one volume: filepath.Rel cannot cross volumes
+	// (the Windows temp dir may live on a different drive than the checkout),
+	// so the relative child is created under the temp root instead.
 	dir := t.TempDir()
-	wd, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	relative, err := filepath.Rel(wd, dir)
-	if err != nil {
+	t.Chdir(dir)
+	child := filepath.Join(dir, "relative-child")
+	if err := os.Mkdir(child, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	result := Run(context.Background(), Request{
-		Argv:    []string{buildHelper(t), "-mode=print-cwd"},
-		Dir:     relative,
+		Argv:    []string{helper, "-mode=print-cwd"},
+		Dir:     "relative-child",
 		Timeout: 30 * time.Second,
 		Output:  Capture,
 	})
-	if result.Kind != Success || !strings.Contains(string(result.Stdout), dir) {
+	if result.Kind != Success || !strings.Contains(string(result.Stdout), child) {
 		t.Fatalf("result = %#v", result)
 	}
-	if result.Dir != dir {
-		t.Fatalf("normalized dir = %q, want absolute %q", result.Dir, dir)
+	if result.Dir != child {
+		t.Fatalf("normalized dir = %q, want absolute %q", result.Dir, child)
 	}
 }
 
-//nolint:paralleltest // mutates process-wide current working directory
 func TestRunner_WorkingDirectoryAbsError(t *testing.T) {
-	helper := buildHelper(t)
-	dir := t.TempDir()
-	previous, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chdir(previous) })
-	if err := os.Chdir(dir); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(dir); err != nil {
-		t.Skipf("cannot remove the current working directory on this platform: %v", err)
-	}
-	result := Run(context.Background(), Request{
-		Argv:    []string{helper, "-mode=success"},
+	t.Parallel()
+	result := run(context.Background(), Request{
+		Argv:    []string{buildHelper(t), "-mode=success"},
 		Dir:     "relative-child-dir",
 		Timeout: time.Second,
+	}, func(string) (string, error) {
+		return "", errors.New("injected getwd failure")
 	})
-	if result.Kind != InvalidRequest || !strings.Contains(result.Err.Error(), "resolve cwd") {
+	if result.Kind != InvalidRequest || result.Err == nil ||
+		!strings.Contains(result.Err.Error(), "resolve cwd") ||
+		!strings.Contains(result.Err.Error(), "injected getwd failure") {
 		t.Fatalf("kind = %q, err = %v, want invalid_request resolve cwd", result.Kind, result.Err)
 	}
 }

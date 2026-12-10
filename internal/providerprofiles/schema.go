@@ -4,7 +4,6 @@
 package providerprofiles
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 	"gopkg.in/yaml.v3"
 )
 
@@ -539,12 +539,12 @@ func NewCatalog(profiles []Profile) (*Catalog, error) {
 		if err := Validate(out[i]); err != nil {
 			return nil, err
 		}
-		encoded, _ := json.Marshal(out[i])
+		encoded, _ := jsoncodec.Marshal(out[i])
 		if len(encoded) > MaxProfileBytes {
 			return nil, fmt.Errorf("profile %q exceeds byte bound", out[i].ID)
 		}
 	}
-	encoded, err := json.Marshal(out)
+	encoded, err := jsoncodec.Marshal(out)
 	if err != nil {
 		return nil, fmt.Errorf("profile catalog: encode: %w", err)
 	}
@@ -571,7 +571,7 @@ func DecodeJSON(data []byte) (Profile, error) {
 		return Profile{}, fmt.Errorf("provider profile exceeds byte bound")
 	}
 	var p Profile
-	d := json.NewDecoder(strings.NewReader(string(data)))
+	d := jsoncodec.NewDecoder(strings.NewReader(string(data)))
 	d.DisallowUnknownFields()
 	if err := d.Decode(&p); err != nil {
 		return Profile{}, fmt.Errorf("provider profile: %w", err)

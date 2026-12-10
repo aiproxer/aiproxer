@@ -46,6 +46,12 @@ func redactSecretsForFingerprint(cfg *Config) *Config {
 	if cp.NativeAPIs.Kind != 0 {
 		cp.NativeAPIs = yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "[redacted]"}
 	}
+	if cp.HostAdmission.Kind != 0 {
+		cp.HostAdmission = yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "[redacted]"}
+	}
+	if cp.RuntimePolicyConfigured() {
+		cp.RuntimePolicy = yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "[redacted]"}
+	}
 	if len(cfg.Auth.LocalAPIKeys) == 0 {
 		return &cp
 	}

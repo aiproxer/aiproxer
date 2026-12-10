@@ -74,6 +74,7 @@ type NativeContextPrepareInput struct {
 	ClientFamily       string
 	ConversationID     string
 	OnCheckpointCommit func()
+	staticFP           *payloadStaticFingerprints
 }
 
 type nativeContextPreflight struct {
@@ -155,6 +156,11 @@ func (c *NativeContextCoordinator) keyFor(in NativeContextPrepareInput, resolved
 	if c != nil && c.config.NativeContext != nil && c.config.NativeContext.ReasoningContinuity != "" {
 		continuity = c.config.NativeContext.ReasoningContinuity
 	}
+	staticFP := in.staticFP
+	if staticFP == nil {
+		fp := fingerprintPayloadStatic(in.Payload)
+		staticFP = &fp
+	}
 	return CheckpointKey{
 		ConnectorInstanceID: c.instanceID,
 		SessionID:           session,
@@ -163,8 +169,8 @@ func (c *NativeContextCoordinator) keyFor(in NativeContextPrepareInput, resolved
 		PromptCacheKey:      cache,
 		ClientFamily:        clientFamily,
 		CompHash:            compHash,
-		InstructionsFP:      fingerprintJSON(in.Payload.Instructions),
-		ToolsFP:             fingerprintJSON(in.Payload.Tools),
+		InstructionsFP:      staticFP.instructions,
+		ToolsFP:             staticFP.tools,
 		ContinuityMode:      string(continuity),
 	}
 }
@@ -205,14 +211,16 @@ func (c *NativeContextCoordinator) Prepare(ctx context.Context, in NativeContext
 			in.Account.NativeContext.RequestEncryptedReasoning = false
 		}
 	}
-	history, err := buildNativeHistory(&in.Call)
+	profile, profileErr := ResolveCompactionModelProfile(c.config.ModelCatalog, in.Model, c.config.NativeContext.Compaction)
+	key := c.keyFor(in, profile.CompHash)
+	history, err := buildNativeHistoryWithPrior(&in.Call, c.store.previousHistory(key))
 	if err != nil {
 		return NativeContextPrepared{}, fmt.Errorf("%w: %w", ErrNativeContextHistory, err)
 	}
-	profile, err := ResolveCompactionModelProfile(c.config.ModelCatalog, in.Model, c.config.NativeContext.Compaction)
-	if err != nil {
-		return NativeContextPrepared{}, err
+	if profileErr != nil {
+		return NativeContextPrepared{}, profileErr
 	}
+	c.store.rememberHistory(key, history)
 	estimate, err := estimateHistory(ctx, deterministicHistoryEstimator{}, history)
 	if err != nil {
 		return NativeContextPrepared{}, err
@@ -231,7 +239,6 @@ func (c *NativeContextCoordinator) Prepare(ctx context.Context, in NativeContext
 	if c.config.NativeContext.ReasoningContinuity == ContinuityRequired && !in.MarkerEligible {
 		return c.fallback(ctx, in, nil, preflight)
 	}
-	key := c.keyFor(in, profile.CompHash)
 	var storedCheckpoint *NativeCheckpoint
 	var checkpoint *CheckpointView
 	if stored, ok := c.store.Get(key); ok {
@@ -260,7 +267,7 @@ func (c *NativeContextCoordinator) Prepare(ctx context.Context, in NativeContext
 		if storedCheckpoint == nil {
 			return c.fallback(ctx, in, nil, preflight)
 		}
-		return c.reuse(ctx, in, *storedCheckpoint, history, key, preflight)
+		return c.reuse(ctx, in, *storedCheckpoint, history, key, preflight, plan.EffectiveHistory.itemDigests)
 	case DecisionCreate:
 		return c.create(ctx, in, history, profile, key, plan, preflight)
 	default:
@@ -277,8 +284,8 @@ func cloneNativeContextConfig(src *NativeContextConfig) *NativeContextConfig {
 	return &dst
 }
 
-func (c *NativeContextCoordinator) reuse(ctx context.Context, in NativeContextPrepareInput, stored NativeCheckpoint, history NativeHistory, key CheckpointKey, preflight nativeContextPreflight) (NativeContextPrepared, error) {
-	rewritten, matched, err := rewriteNativeHistoryWithKey(history, key, stored)
+func (c *NativeContextCoordinator) reuse(ctx context.Context, in NativeContextPrepareInput, stored NativeCheckpoint, history NativeHistory, key CheckpointKey, preflight nativeContextPreflight, prior []nativeItemDigest) (NativeContextPrepared, error) {
+	rewritten, matched, err := rewriteNativeHistoryWithKey(history, key, stored, prior)
 	if err != nil || !matched {
 		return c.fallback(ctx, in, nil, preflight)
 	}
@@ -335,7 +342,9 @@ func (c *NativeContextCoordinator) create(ctx context.Context, in NativeContextP
 		ResultEstimatedTokens: replacement.ResultEstimatedTokens,
 		CompactionInputTokens: plan.EffectiveTokens, CompactionUsage: compactionUsage,
 	}
-	rewritten, matched, err := rewriteNativeHistoryWithKey(history, key, candidate)
+	prior := history.tailItemDigests(plan.SourcePrefixEnd, len(candidate.Replacement))
+	copy(prior, replacement.itemDigests)
+	rewritten, matched, err := rewriteNativeHistoryWithKey(history, key, candidate, prior)
 	if err != nil || !matched {
 		c.telemetry.recordCompaction(compactionTelemetryRewriteFail, 0)
 		return c.compactionFailure(ctx, in, key, reservation, ErrNativeContextHardLimit, preflight)
@@ -363,7 +372,8 @@ func authoritativeReplacement(prefix NativeHistory, result CompactionResult) (Re
 		// existing emulators. The dedicated endpoint never takes this branch.
 		return buildReplacement(prefix, result.Item, ReplacementConfig{Version: replacementPredicateV1})
 	}
-	if _, err := buildNativeHistoryFromItems(result.Output); err != nil {
+	outputHistory, err := buildNativeHistoryFromItems(result.Output)
+	if err != nil {
 		return ReplacementResult{}, compactionProtocolError("invalid_compaction_item")
 	}
 	source, err := estimateReplacementSource(prefix)
@@ -375,7 +385,7 @@ func authoritativeReplacement(prefix NativeHistory, result CompactionResult) (Re
 		return ReplacementResult{}, err
 	}
 	return ReplacementResult{
-		Items: cloneInputItems(result.Output), SourceEstimatedTokens: source,
+		Items: cloneInputItems(result.Output), itemDigests: outputHistory.itemDigests, SourceEstimatedTokens: source,
 		ResultEstimatedTokens: resultEstimate.Tokens,
 	}, nil
 }

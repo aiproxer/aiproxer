@@ -7,7 +7,6 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/core/affinity"
 	"github.com/aiproxer/aiproxer/internal/core/capabilities"
-	"github.com/aiproxer/aiproxer/internal/core/execctx"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -40,6 +39,10 @@ func (h *candidateFailureHistory) FinalError(base error) error {
 	if h == nil {
 		return base
 	}
+	transformErr := h.TransformExcludes.allExcludedError()
+	if h.SwallowedUpstreamFailure != nil && errors.Is(transformErr, aipapi.ErrPolicyDenied) {
+		transformErr = nil
+	}
 	switch {
 	case h.TransportReject.Kind == aipapi.NegotiationReject:
 		return h.TransportReject.Err()
@@ -56,8 +59,8 @@ func (h *candidateFailureHistory) FinalError(base error) error {
 		return h.SwallowedCapabilityReject
 	case h.ContextLimit:
 		return aipapi.ErrAllCandidatesContextLimitExceeded
-	case h.TransformExcludes != nil && h.TransformExcludes.allExcludedError() != nil:
-		return h.TransformExcludes.allExcludedError()
+	case transformErr != nil:
+		return transformErr
 	case h.SwallowedUpstreamFailure != nil:
 		// An observed upstream fault outranks the parallel-race summary
 		// below, because it names the exact backend and phase that failed.
@@ -107,60 +110,19 @@ func (e *Executor) buildRoutePlan(ctx context.Context, prep *preparedRequest) (*
 	if fallback.Reject {
 		return nil, &routing.ModelNotFoundError{Model: fallback.Requested, Reason: fallback.Reason}
 	}
-	var sel *routing.Selector
-	var requestSize routing.RequestSizeEstimate
-	var failoverReq capabilities.FailoverRequirementSet
-	var aLegID string
-	var weightedFirstConsumed bool
-	var recvViews execctx.Views
-	var recvViewsOK bool
-
-	if prep.wirePayload != nil {
-		wp := prep.wirePayload
-		var err error
-		if wp.selector != nil {
-			sel = wp.selector
-		} else {
-			selModel := wp.turnFacts.Route.RouteSelector
-			if selModel == "" {
-				selModel = wp.turnFacts.Route.CandidateModel
-			}
-			if selModel == "" {
-				selModel = wp.turnFacts.Route.ClientModel
-			}
-			sel, err = e.prepareRouteSelector(
-				ctx, selModel,
-				wireRouteModelResolver(ctx),
-			)
-			if err != nil {
-				return nil, fmt.Errorf("executor: route selector: %w", err)
-			}
+	e.noteSelectorAuthority(ctx, prep.identity.traceID, prep.identity.routeAuth)
+	sel, err := e.prepareRouteSelector(ctx, prep.call.Route.Selector, prep.nativeResolver)
+	if err != nil {
+		if errors.Is(err, aipapi.ErrUnresolvedModelOnlySelector) {
+			return nil, fmt.Errorf("executor: %w", err)
 		}
-		requestSize = routing.RequestSizeEstimate{Available: true, Tokens: wp.turnFacts.Source.BodyBytes, Basis: "wire_body_bytes"}
-		aLegID = prep.aLegID
-		weightedFirstConsumed = wp.weightedFirstConsumed
-		recvViews = prep.recvViews
-		recvViewsOK = prep.recvViewsOK
-	} else {
-		e.noteSelectorAuthority(ctx, prep.identity.traceID, prep.identity.routeAuth)
-		var err error
-		sel, err = e.prepareRouteSelector(
-			ctx, prep.call.Route.Selector,
-			prep.nativeResolver,
-		)
-		if err != nil {
-			if errors.Is(err, aipapi.ErrUnresolvedModelOnlySelector) {
-				return nil, fmt.Errorf("executor: %w", err)
-			}
-			return nil, fmt.Errorf("executor: parse route selector: %w", err)
-		}
-		requestSize = e.requestSizeEstimateForRouting(ctx, sel, *prep.call)
-		failoverReq = capabilities.NewFailoverRequirementSet(*prep.call)
-		aLegID = prep.identity.aLeg.ALegID
-		weightedFirstConsumed = prep.identity.aLeg.WeightedFirstConsumed
-		recvViews = prep.recvViews
-		recvViewsOK = prep.recvViewsOK
+		return nil, fmt.Errorf("executor: parse route selector: %w", err)
 	}
+	requestSize := e.requestSizeEstimateForRouting(ctx, sel, *prep.call)
+	failoverReq := capabilities.NewFailoverRequirementSet(*prep.call)
+	aLegID := prep.identity.aLeg.ALegID
+	weightedFirstConsumed := prep.identity.aLeg.WeightedFirstConsumed
+	recvViews, recvViewsOK := prep.recvViews, prep.recvViewsOK
 
 	affinityKey, resumeAffinityKey, affinityKeyOK, err := e.planAffinity(sel, recvViews, recvViewsOK)
 	if err != nil {

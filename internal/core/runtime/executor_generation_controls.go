@@ -3,6 +3,7 @@ package runtime
 import (
 	"cmp"
 	"context"
+	"maps"
 	"slices"
 	"strings"
 
@@ -19,18 +20,29 @@ import (
 )
 
 type generationControlProjection struct {
-	stopLoss     diag.ProtocolDegradation
-	dropTopK     bool
-	dropThinking bool
-	effort       string
-	effortExact  bool
-	chat         chatControlFields
+	stopLoss               diag.ProtocolDegradation
+	dropTopK               bool
+	dropThinking           bool
+	effort                 string
+	effortExact            bool
+	chat                   chatControlFields
+	extensionLosses        []generationControlLoss
+	chatToolStrictnessLoss bool
+}
+
+type generationControlLoss struct {
+	key        string
+	diagnostic diag.ProtocolDegradation
 }
 
 func projectGenerationControls(ctx context.Context, c aipapi.Call, be execbackend.Backend, wire routing.AttemptCandidate) (generationControlProjection, error) {
 	o := c.Options
 	chat := requestedChatControls(c)
-	if o.StopSequences == nil && o.TopK == nil && o.Thinking == nil && chat == 0 {
+	if o.StopSequences == nil && o.TopK == nil && o.Thinking == nil && chat == 0 &&
+		len(c.Extensions[capabilityfacts.ChatLogprobs]) == 0 &&
+		len(c.Extensions[capabilityfacts.ChatTopLogprobs]) == 0 &&
+		len(c.Extensions[capabilityfacts.AnthropicOutputFormat]) == 0 &&
+		len(c.Extensions[capabilityfacts.AnthropicStrictTools]) == 0 {
 		return generationControlProjection{}, nil
 	}
 	resolved, err := aipapi.MergeRouteQueryIntoGenerationOptions(o, wire.Primary.Params)
@@ -42,6 +54,21 @@ func projectGenerationControls(ctx context.Context, c aipapi.Call, be execbacken
 	var support execbackend.GenerationControlSupport
 	if be.ResolveGenerationControlSupport != nil {
 		support = be.ResolveGenerationControlSupport(ctx, c, wire)
+		if support.Rejection != nil {
+			return generationControlProjection{}, support.Rejection
+		}
+	}
+	var extensionLosses []generationControlLoss
+	if c.Invocation.Operation == aipapi.OperationOpenAIChatCompletions && !support.ChatLogprobs {
+		if len(c.Extensions[capabilityfacts.ChatLogprobs]) != 0 {
+			extensionLosses = append(extensionLosses, generationControlLoss{capabilityfacts.ChatLogprobs, diag.DegradedChatLogprobs})
+		}
+		if len(c.Extensions[capabilityfacts.ChatTopLogprobs]) != 0 {
+			extensionLosses = append(extensionLosses, generationControlLoss{capabilityfacts.ChatTopLogprobs, diag.DegradedChatTopLogprobs})
+		}
+	}
+	if len(c.Extensions[capabilityfacts.AnthropicOutputFormat]) != 0 && !support.AnthropicOutputFormat {
+		extensionLosses = append(extensionLosses, generationControlLoss{capabilityfacts.AnthropicOutputFormat, diag.DegradedAnthropicOutputFormat})
 	}
 	var stopLoss diag.ProtocolDegradation
 	if o.StopSequences != nil && !support.StopSequences {
@@ -54,12 +81,14 @@ func projectGenerationControls(ctx context.Context, c aipapi.Call, be execbacken
 		}
 	}
 	return generationControlProjection{
-		stopLoss:     stopLoss,
-		chat:         chat.unsupported(support),
-		dropTopK:     o.TopK != nil && !support.TopK,
-		dropThinking: o.Thinking != nil && !support.Thinking,
-		effort:       support.ThinkingEffort,
-		effortExact:  support.ThinkingEffortExact && (o.ReasoningEffort == "" || o.ReasoningEffort == support.ThinkingEffort),
+		stopLoss:               stopLoss,
+		extensionLosses:        extensionLosses,
+		chatToolStrictnessLoss: support.ChatToolStrictnessLoss,
+		chat:                   chat.unsupported(support),
+		dropTopK:               o.TopK != nil && !support.TopK,
+		dropThinking:           o.Thinking != nil && !support.Thinking,
+		effort:                 support.ThinkingEffort,
+		effortExact:            support.ThinkingEffortExact && (o.ReasoningEffort == "" || o.ReasoningEffort == support.ThinkingEffort),
 	}, nil
 }
 
@@ -119,10 +148,16 @@ func (p generationControlProjection) apply(options aipapi.GenerationOptions) aip
 func (p generationControlProjection) applyToCall(call *aipapi.Call) {
 	call.Options = p.apply(call.Options)
 	p.chat.dropFrom(call)
+	if len(p.extensionLosses) != 0 {
+		call.Extensions = maps.Clone(call.Extensions)
+		for _, loss := range p.extensionLosses {
+			delete(call.Extensions, loss.key)
+		}
+	}
 }
 
 func (p generationControlProjection) reject() error {
-	if p.stopLoss == 0 && !p.dropTopK && (!p.dropThinking || p.effortExact) && p.chat == 0 {
+	if p.stopLoss == 0 && !p.dropTopK && (!p.dropThinking || p.effortExact) && p.chat == 0 && len(p.extensionLosses) == 0 && !p.chatToolStrictnessLoss {
 		return nil
 	}
 	var fields []string
@@ -138,6 +173,14 @@ func (p generationControlProjection) reject() error {
 	}
 	for _, loss := range p.chat.degradations() {
 		field, _, _, _, _ := loss.Labels()
+		fields = append(fields, field)
+	}
+	for _, loss := range p.extensionLosses {
+		field, _, _, _, _ := loss.diagnostic.Labels()
+		fields = append(fields, field)
+	}
+	if p.chatToolStrictnessLoss {
+		field, _, _, _, _ := diag.DegradedAnthropicToolStrictness.Labels()
 		fields = append(fields, field)
 	}
 	return &aipapi.RejectError{Reason: "candidate cannot preserve request controls: " + strings.Join(fields, ", ")}

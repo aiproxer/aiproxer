@@ -344,7 +344,7 @@
     }
   },
   "server_limits": {
-    "max_request_body_bytes": 8388608,
+    "max_request_body_bytes": 33554432,
     "max_concurrent_decodes": 32,
     "max_inflight_decode_bytes": 67108864,
     "max_pending_wire_events": 0

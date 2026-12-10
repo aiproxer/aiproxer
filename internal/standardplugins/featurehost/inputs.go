@@ -3,14 +3,19 @@ package featurehost
 import (
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/accessmode"
+	coreauth "github.com/aiproxer/aiproxer/internal/core/auth"
 	"github.com/aiproxer/aiproxer/internal/core/auxreq"
 	"github.com/aiproxer/aiproxer/internal/core/b2bua"
 	"github.com/aiproxer/aiproxer/internal/core/billingport"
 	"github.com/aiproxer/aiproxer/internal/core/config"
 	"github.com/aiproxer/aiproxer/internal/core/diag"
+	coregeoip "github.com/aiproxer/aiproxer/internal/core/geoip"
+	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
+	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/core/runtime"
 	"github.com/aiproxer/aiproxer/internal/featurebundle"
 	"github.com/aiproxer/aiproxer/internal/infra/conversationview"
@@ -18,6 +23,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/plugins/features/interleavedthinking"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/keepwarm"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/proxymemory"
+	mgmtreload "github.com/aiproxer/aiproxer/internal/stdhttp/admin/configreload"
 	adminkeepwarm "github.com/aiproxer/aiproxer/internal/stdhttp/admin/keepwarm"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/auxiliary"
@@ -34,6 +40,12 @@ import (
 // collectors, carrying no feature knowledge.
 type MetricsRegistry interface {
 	Register(prometheus.Collector) error
+}
+
+// CountryLookup borrows readiness and lookup without transferring reader ownership.
+type CountryLookup interface {
+	Ready() bool
+	LookupCountry(netip.Addr) (string, bool, error)
 }
 
 // ProcessInput contains only generic process capabilities required by the standard feature set.
@@ -57,6 +69,20 @@ type ProcessInput struct {
 	// connection settings and the handle lifetime (nil disables every
 	// feature-owned store).
 	FeatureDatabases featuredb.Opener
+	// InstallAutomaticIPBlocks borrows the existing admission owner; nil disables
+	// automatic address contributions. CriticalFailure must be supplied with it
+	// and retain an early failure until the actual Host Manager is bound.
+	InstallAutomaticIPBlocks   func(coregeoip.PreparedIPBlocks)
+	InstallAutomaticIdentities func(coreauth.PreparedBlocks)
+	InstallAutomaticSessions   func(leglifecycle.PreparedSessionBlocks)
+	// PrepareAutomaticBackends includes the Root's credential-shape gate, not
+	// just routing's structural validation. The feature host must consume it.
+	PrepareAutomaticBackends func([]routing.AutomaticBackendExclusion) (routing.PreparedBackendExclusions, error)
+	InstallAutomaticBackends func(routing.PreparedBackendExclusions)
+	CriticalFailure          func()
+	// HTTPClient is an optional borrowed outbound client; nil keeps private transport ownership.
+	HTTPClient *http.Client
+	Country    CountryLookup
 	// buildSteps carries staged construction actions for package-local tests
 	// only. It is unexported so no external caller (including generic
 	// runtimebundle) can inject constructors or closers (Tasks 2.1/2.3).
@@ -78,7 +104,8 @@ type HostProjections struct {
 	// standard-HTTP composer mounts it at /v1/aip/memory and its subtree. A nil
 	// handler means the feature is disabled for this generation, so nothing is
 	// mounted.
-	ProxyMemoryHTTP http.Handler
+	ProxyMemoryHTTP  http.Handler
+	PolicyAutomation mgmtreload.PolicyAutomationHandler
 }
 
 // GenerationInput carries inputs for featurehost generation composition.

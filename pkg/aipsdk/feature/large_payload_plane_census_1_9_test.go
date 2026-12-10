@@ -17,60 +17,46 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/terminaldecision"
 )
 
-// largePayload19ExpectedPlaneCount pins the Task 1.9 census with both the
-// metadata-only session classifier plane and the canonical-required control
-// tool provider plane added. Any added, removed, or renamed plane fails this
-// ratchet until the census table below and evidence/1.9-plane-census.md are
-// updated together.
-const largePayload19ExpectedPlaneCount = 28
+const standardPlaneCount = 28
 
-// largePayload19Posture pins the Task 1.9 initial V1 wire posture per plane.
-// Labels mirror requirement 5.2 access classes (CanonicalRequired,
-// MetadataOnly, ResponseOnly, WireContract). "Unclassified" is deliberately
-// absent: an unclassified plane must fail closed, never ship as a silent
-// default. Occupied == blocker applies when the frozen generation holds a
-// value; nil/uncontributed planes are no-op facts for static disposition.
-var largePayload19Posture = map[string]string{
-	"submit_hooks":                          "canonical-required-when-occupied",
-	"request_part_hooks":                    "canonical-required-when-occupied",
-	"response_part_hooks":                   "response-only",
-	"tool_reactors":                         "canonical-required-when-occupied",
-	"session_openers":                       "metadata-only",
-	"workspace_resolvers":                   "metadata-only",
-	"tool_catalog_filters":                  "canonical-required-when-occupied",
-	"tool_call_policies":                    "canonical-required-when-occupied",
-	"tool_call_finalizers":                  "canonical-required-when-occupied",
-	"tool_call_finalization_max_args_bytes": "metadata-only",
-	"request_transforms":                    "canonical-required-when-occupied",
-	"pre_request_handlers":                  "canonical-required-when-occupied",
-	"route_hint_providers":                  "canonical-required-when-occupied",
-	"completion_gates":                      "response-only",
-	"attempt_transforms":                    "canonical-required-when-occupied",
-	"stream_observer_factories":             "response-only",
-	"traffic_observers":                     "canonical-required-when-occupied",
-	"usage_observers":                       "response-only",
-	"raw_capture_sinks":                     "canonical-required-when-occupied",
-	"traffic_redactors":                     "canonical-required-when-occupied",
-	"compaction_observers":                  "canonical-required-when-occupied",
-	"compaction_preservers":                 "canonical-required-when-occupied",
-	"secret_guards":                         "canonical-required-when-occupied",
-	"secret_guard_execution":                "canonical-required-when-occupied",
-	"local_turn_handlers":                   "canonical-required-when-occupied",
-	"terminal_decision_provider":            "canonical-required-when-occupied",
-	"session_classifier":                    "metadata-only",
-	"control_tool_provider":                 "canonical-required-when-occupied",
+var standardPlaneIDs = map[string]struct{}{
+	"submit_hooks":                          {},
+	"request_part_hooks":                    {},
+	"response_part_hooks":                   {},
+	"tool_reactors":                         {},
+	"session_openers":                       {},
+	"workspace_resolvers":                   {},
+	"tool_catalog_filters":                  {},
+	"tool_call_policies":                    {},
+	"tool_call_finalizers":                  {},
+	"tool_call_finalization_max_args_bytes": {},
+	"request_transforms":                    {},
+	"pre_request_handlers":                  {},
+	"route_hint_providers":                  {},
+	"completion_gates":                      {},
+	"attempt_transforms":                    {},
+	"stream_observer_factories":             {},
+	"traffic_observers":                     {},
+	"usage_observers":                       {},
+	"raw_capture_sinks":                     {},
+	"traffic_redactors":                     {},
+	"compaction_observers":                  {},
+	"compaction_preservers":                 {},
+	"secret_guards":                         {},
+	"secret_guard_execution":                {},
+	"local_turn_handlers":                   {},
+	"terminal_decision_provider":            {},
+	"session_classifier":                    {},
+	"control_tool_provider":                 {},
 }
 
-// TestLargePayload19_PlaneCensusFrozen27 enumerates the census
-// programmatically from feature.StandardPlanes (never a hand-copied list as
-// source of truth) and fails closed on any new, removed, renamed, or
-// unclassified plane.
-func TestLargePayload19_PlaneCensusFrozen27(t *testing.T) {
+// The serving manifest must declare the full set of standard planes.
+func TestStandardPlanes_Census(t *testing.T) {
 	t.Parallel()
 
 	planes := feature.StandardPlanes
-	require.Len(t, planes, largePayload19ExpectedPlaneCount,
-		"standard plane count changed: update the census table and evidence/1.9-plane-census.md together")
+	require.Len(t, planes, standardPlaneCount,
+		"standard plane count changed: update the standard plane census deliberately")
 
 	require.NoError(t, feature.ValidateManifest(planes...),
 		"StandardPlanes must pass manifest validation")
@@ -84,15 +70,13 @@ func TestLargePayload19_PlaneCensusFrozen27(t *testing.T) {
 		seen[id] = struct{}{}
 		require.NoError(t, decl.ValidateDeclaration(),
 			"plane %s must pass declaration validation", id)
-		posture, classified := largePayload19Posture[id]
-		require.True(t, classified,
-			"plane %s has no Task 1.9 wire classification: fail closed, classify it first", id)
-		require.NotEmpty(t, posture, "plane %s has an empty wire posture", id)
+		_, declared := standardPlaneIDs[id]
+		require.True(t, declared, "unexpected standard plane %q", id)
 	}
 
 	// The census table must not carry stale entries for planes that no longer
 	// exist (rename/removal fails closed in both directions).
-	require.Len(t, largePayload19Posture, len(planes),
+	require.Len(t, standardPlaneIDs, len(planes),
 		"census table drifted from StandardPlanes: remove stale entries")
 
 	// Requirement 5.4 named planes must be members of the frozen census.
@@ -111,12 +95,8 @@ func TestLargePayload19_PlaneCensusFrozen27(t *testing.T) {
 	require.Equal(t, "control_tool_provider", feature.PlaneControlToolProvider.PlaneID())
 }
 
-// TestLargePayload19_NamedPlanesOccupiedSemantics pins the requirement 5.4
-// source rules and the occupied/unoccupied signal the Task 3 static
-// disposition will read: occupied Local Turn and Secret Guard execution are
-// canonical blockers; an occupied Terminal Decision provider is a blocker
-// unless Task 12 closes evidence + continuation-source parity.
-func TestLargePayload19_NamedPlanesOccupiedSemantics(t *testing.T) {
+// Named planes retain their source rules and frozen occupants.
+func TestStandardPlanes_NamedPlanesOccupiedSemantics(t *testing.T) {
 	t.Parallel()
 
 	// SecretGuardExecution is binder-only: no feature/host source may supply
@@ -127,20 +107,15 @@ func TestLargePayload19_NamedPlanesOccupiedSemantics(t *testing.T) {
 	require.Equal(t, feature.CombUnsupported, feature.PlaneSecretGuardExecution.Rules.Host)
 	require.Equal(t, feature.CombExclusive, feature.PlaneSecretGuardExecution.Rules.GenerationBinder)
 
-	// LocalTurnHandlers receive the full ingress Call in Match and Handle and
-	// may short-circuit the request: any occupant blocks the wire lane in V1.
 	require.Equal(t, feature.MultOrdered, feature.PlaneLocalTurnHandlers.Multiplicity)
 	require.Equal(t, feature.CombConcatenate, feature.PlaneLocalTurnHandlers.Rules.Feature)
 
-	// TerminalDecisionProvider takes a bounded SDK Input, but DecisionContinue
-	// can require trajectory/continuation state: occupied blocks V1.
 	require.Equal(t, feature.MultExclusive, feature.PlaneTerminalDecisionProvider.Multiplicity)
 	require.Equal(t, feature.CombExclusive, feature.PlaneTerminalDecisionProvider.Rules.Feature)
 	require.Equal(t, feature.ErrTerminalDecisionProviderConflict,
 		feature.PlaneTerminalDecisionProvider.ExclusiveConflictError)
 
-	// Unoccupied generation: all three signals read empty (static-disposition
-	// no-op facts, not blockers).
+	// Unoccupied generation: all three signals read empty.
 	emptyFrozen := feature.NewContributionSet().Freeze()
 	require.Nil(t, feature.Get(emptyFrozen, feature.PlaneSecretGuardExecution))
 	require.Empty(t, feature.Get(emptyFrozen, feature.PlaneLocalTurnHandlers))
@@ -172,12 +147,8 @@ func TestLargePayload19_NamedPlanesOccupiedSemantics(t *testing.T) {
 	assert.Equal(t, "term-1", providerID)
 }
 
-// TestLargePayload19_HookBusInventorySeparate inventories hooks.Bus chains
-// independently of the typed-plane manifest (requirement 5.7): occupied
-// submit/request-part/tool chains that can inspect or mutate the canonical
-// request are canonical-required unless given an explicit typed wire
-// contract; response-only chains may remain active when proven response-only.
-func TestLargePayload19_HookBusInventorySeparate(t *testing.T) {
+// Hook projection is independent of the other typed planes.
+func TestStandardPlanes_HookBusInventorySeparate(t *testing.T) {
 	t.Parallel()
 
 	// Exactly the four canonical hook planes project into HookConfig; no other
@@ -223,12 +194,12 @@ func TestLargePayload19_HookBusInventorySeparate(t *testing.T) {
 	require.Equal(t, 1, tools, "bus tool chain must carry the occupied tool reactor")
 }
 
-// TestLargePayload19_GeneratedManifestParity pins manifest/generated parity
+// TestStandardPlanes_GeneratedManifestParity pins manifest/generated parity
 // for the census: every StandardPlanes entry must have exactly one canonical
 // generated policy and one generated access binding. Generator currency
 // itself (-check) is enforced by TestGenerator_DeterministicTwoRunsByteIdentical
 // in this same package.
-func TestLargePayload19_GeneratedManifestParity(t *testing.T) {
+func TestStandardPlanes_GeneratedManifestParity(t *testing.T) {
 	t.Parallel()
 
 	repoRoot := findRepoRoot(t)

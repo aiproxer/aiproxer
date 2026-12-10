@@ -1,7 +1,6 @@
 package openairesponses
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -14,6 +13,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/plugins/protocols/openaicontrols"
 	"github.com/aiproxer/aiproxer/internal/plugins/protocols/openairesponsesitem"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/packages/param"
 	"github.com/openai/openai-go/v3/responses"
@@ -32,7 +32,7 @@ func resolveModel(cand routing.AttemptCandidate, call aipapi.Call) string {
 		raw, ok := call.Extensions[extModelJSONKey]
 		if ok && len(raw) > 0 {
 			var s string
-			if json.Unmarshal(raw, &s) == nil {
+			if jsoncodec.Unmarshal(raw, &s) == nil {
 				return strings.TrimSpace(s)
 			}
 		}
@@ -96,7 +96,7 @@ func ParamsForCall(call *aipapi.Call, cand routing.AttemptCandidate) (responses.
 		p.PromptCacheKey = openai.String(pck)
 	}
 
-	if inst := joinInstructionText(call.Instructions); inst != "" {
+	if inst := aipapi.JoinInstructionText(call.Instructions); inst != "" {
 		p.Instructions = openai.String(inst)
 	}
 
@@ -140,25 +140,6 @@ func ParamsForCall(call *aipapi.Call, cand routing.AttemptCandidate) (responses.
 	}
 
 	return p, nil
-}
-
-func joinInstructionText(insts []aipapi.Message) string {
-	var b strings.Builder
-	for _, m := range insts {
-		for _, p := range m.Parts {
-			if p.Kind != aipapi.PartText {
-				continue
-			}
-			if strings.TrimSpace(p.Text) == "" {
-				continue
-			}
-			if b.Len() > 0 {
-				b.WriteString("\n\n")
-			}
-			b.WriteString(p.Text)
-		}
-	}
-	return strings.TrimSpace(b.String())
 }
 
 func buildInputItems(call *aipapi.Call) ([]responses.ResponseInputItemUnionParam, error) {
@@ -290,16 +271,16 @@ func reasoningPartToInputItem(p aipapi.Part) (responses.ResponseInputItemUnionPa
 	return exactReasoningInputFromCanon(canon)
 }
 
-func exactReasoningInputFromCanon(canon json.RawMessage) (responses.ResponseInputItemUnionParam, error) {
+func exactReasoningInputFromCanon(canon jsoncodec.RawMessage) (responses.ResponseInputItemUnionParam, error) {
 	var wire struct {
-		ID               string          `json:"id"`
-		Type             string          `json:"type"`
-		Summary          json.RawMessage `json:"summary"`
-		Content          json.RawMessage `json:"content"`
-		EncryptedContent json.RawMessage `json:"encrypted_content"`
-		Status           string          `json:"status"`
+		ID               string               `json:"id"`
+		Type             string               `json:"type"`
+		Summary          jsoncodec.RawMessage `json:"summary"`
+		Content          jsoncodec.RawMessage `json:"content"`
+		EncryptedContent jsoncodec.RawMessage `json:"encrypted_content"`
+		Status           string               `json:"status"`
 	}
-	if err := json.Unmarshal(canon, &wire); err != nil {
+	if err := jsoncodec.Unmarshal(canon, &wire); err != nil {
 		return responses.ResponseInputItemUnionParam{}, fmt.Errorf("openairesponses: invalid reasoning item")
 	}
 	id := strings.TrimSpace(wire.ID)
@@ -313,7 +294,7 @@ func exactReasoningInputFromCanon(canon json.RawMessage) (responses.ResponseInpu
 	var sumItems []struct {
 		Text string `json:"text"`
 	}
-	if err := json.Unmarshal(wire.Summary, &sumItems); err != nil {
+	if err := jsoncodec.Unmarshal(wire.Summary, &sumItems); err != nil {
 		return responses.ResponseInputItemUnionParam{}, fmt.Errorf("openairesponses: invalid reasoning item")
 	}
 	summary = make([]responses.ResponseReasoningItemSummaryParam, 0, len(sumItems))
@@ -330,7 +311,7 @@ func exactReasoningInputFromCanon(canon json.RawMessage) (responses.ResponseInpu
 		item.OfReasoning.EncryptedContent = param.Null[string]()
 	default:
 		var enc string
-		if err := json.Unmarshal(wire.EncryptedContent, &enc); err != nil {
+		if err := jsoncodec.Unmarshal(wire.EncryptedContent, &enc); err != nil {
 			return responses.ResponseInputItemUnionParam{}, fmt.Errorf("openairesponses: invalid reasoning item")
 		}
 		item.OfReasoning.EncryptedContent = openai.String(enc)
@@ -339,7 +320,7 @@ func exactReasoningInputFromCanon(canon json.RawMessage) (responses.ResponseInpu
 		var contents []struct {
 			Text string `json:"text"`
 		}
-		if err := json.Unmarshal(wire.Content, &contents); err != nil {
+		if err := jsoncodec.Unmarshal(wire.Content, &contents); err != nil {
 			return responses.ResponseInputItemUnionParam{}, fmt.Errorf("openairesponses: invalid reasoning item")
 		}
 		out := make([]responses.ResponseReasoningItemContentParam, 0, len(contents))
@@ -377,7 +358,7 @@ func partToToolCallInputItem(p aipapi.Part) (responses.ResponseInputItemUnionPar
 	}
 	if p.CustomTool {
 		var input string
-		if err := json.Unmarshal(p.Content, &input); err != nil {
+		if err := jsoncodec.Unmarshal(p.Content, &input); err != nil {
 			return responses.ResponseInputItemUnionParam{}, false
 		}
 		item := responses.ResponseInputItemParamOfCustomToolCall(p.ToolCallID, input, p.ToolName)
@@ -401,18 +382,18 @@ func partToToolCallInputItem(p aipapi.Part) (responses.ResponseInputItemUnionPar
 	var probe struct {
 		Type string `json:"type"`
 	}
-	if err := json.Unmarshal(p.Content, &probe); err != nil {
+	if err := jsoncodec.Unmarshal(p.Content, &probe); err != nil {
 		return responses.ResponseInputItemUnionParam{}, false
 	}
 	if t := strings.TrimSpace(probe.Type); t != "" && t != "function_call" {
 		return responses.ResponseInputItemUnionParam{}, false
 	}
 	var v struct {
-		CallID    string          `json:"call_id"`
-		Name      string          `json:"name"`
-		Arguments json.RawMessage `json:"arguments"`
+		CallID    string               `json:"call_id"`
+		Name      string               `json:"name"`
+		Arguments jsoncodec.RawMessage `json:"arguments"`
 	}
-	if err := json.Unmarshal(p.Content, &v); err != nil {
+	if err := jsoncodec.Unmarshal(p.Content, &v); err != nil {
 		return responses.ResponseInputItemUnionParam{}, false
 	}
 	callID = strings.TrimSpace(v.CallID)
@@ -429,10 +410,10 @@ func partToToolCallInputItem(p aipapi.Part) (responses.ResponseInputItemUnionPar
 
 // canonicalArgumentsText projects a canonical tool-call argument document to
 // the Responses wire argument string. The canonical bytes are the argument
-// text, so a JSON string document keeps its quotes; absent or null arguments
-// become the empty-object document.
-func canonicalArgumentsText(raw json.RawMessage) string {
-	if !jsonpresence.IsPresentNonNullJSON(raw) {
+// text, so a JSON string document keeps its quotes and a present null document
+// remains "null"; only absent arguments become the empty-object document.
+func canonicalArgumentsText(raw jsoncodec.RawMessage) string {
+	if len(raw) == 0 {
 		return "{}"
 	}
 	return string(raw)
@@ -441,18 +422,18 @@ func canonicalArgumentsText(raw json.RawMessage) string {
 // envelopeArgumentsText decodes the arguments field of a legacy function_call
 // envelope. There the field is the wire JSON string, so its decoded value is
 // the argument text.
-func envelopeArgumentsText(raw json.RawMessage) (string, bool) {
+func envelopeArgumentsText(raw jsoncodec.RawMessage) (string, bool) {
 	argStr := "{}"
 	if jsonpresence.IsPresentNonNullJSON(raw) {
 		switch raw[0] {
 		case '"':
 			var s string
-			if err := json.Unmarshal(raw, &s); err != nil {
+			if err := jsoncodec.Unmarshal(raw, &s); err != nil {
 				return "", false
 			}
 			argStr = s
 		default:
-			if !json.Valid(raw) {
+			if !jsoncodec.Valid(raw) {
 				return "", false
 			}
 			argStr = string(raw)
@@ -467,7 +448,7 @@ func toolResultString(p aipapi.Part) string {
 	}
 	if len(p.Content) >= 2 && p.Content[0] == '"' {
 		var s string
-		if err := json.Unmarshal(p.Content, &s); err == nil {
+		if err := jsoncodec.Unmarshal(p.Content, &s); err == nil {
 			return s
 		}
 	}
@@ -597,7 +578,7 @@ func buildTools(tools []aipapi.ToolDef) ([]responses.ToolUnionParam, error) {
 		}
 		var schema map[string]any
 		if len(t.Parameters) > 0 {
-			if err := json.Unmarshal(t.Parameters, &schema); err != nil {
+			if err := jsoncodec.Unmarshal(t.Parameters, &schema); err != nil {
 				return nil, fmt.Errorf("openairesponses: tool %q parameters: %w", t.Name, err)
 			}
 		}

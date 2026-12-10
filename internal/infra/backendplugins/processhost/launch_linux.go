@@ -65,7 +65,10 @@ func (PlatformLauncher) Launch(ctx context.Context, spec LaunchSpec) (Process, e
 	}
 	if err := cmd.Start(); err != nil {
 		_ = held.Close()
-		return nil, fmt.Errorf("%w: %v", ReasonLaunchFailed, err)
+		// Keep the start cause in the chain: a cancelled launch context surfaces
+		// here as context.Canceled, and a caller must be able to distinguish it
+		// from an exec failure without parsing the rendered message.
+		return nil, fmt.Errorf("%w: %w", ReasonLaunchFailed, err)
 	}
 	return &linuxProc{
 		cmd: cmd, gen: spec.Generation, stdout: stdout, stderr: stderr,

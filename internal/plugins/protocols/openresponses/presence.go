@@ -1,9 +1,8 @@
 package openresponses
 
 import (
-	"encoding/json"
-
 	"github.com/aiproxer/aiproxer/internal/core/jsonpresence"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // cloneBytes returns a clean copy of byte slice b (or nil if b is nil).
@@ -15,11 +14,11 @@ func cloneBytes(b []byte) []byte {
 }
 
 // ensureNonNullJSON returns raw if present and non-null, or literal JSON "null" if empty/nil/null.
-func ensureNonNullJSON(raw []byte) json.RawMessage {
+func ensureNonNullJSON(raw []byte) jsoncodec.RawMessage {
 	if jsonpresence.IsAbsentOrJSONNull(raw) {
-		return json.RawMessage("null")
+		return jsoncodec.RawMessage("null")
 	}
-	return json.RawMessage(cloneBytes(raw))
+	return jsoncodec.RawMessage(cloneBytes(raw))
 }
 
 // ensureNonNilSlice returns s if non-nil, or an empty slice if s is nil.

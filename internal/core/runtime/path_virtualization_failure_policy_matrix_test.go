@@ -402,7 +402,7 @@ func matrixItemIngress() *aipapi.Call {
 				ToolCall: &aipapi.ToolCallItem{
 					CallID:    "matrix-item-history-call",
 					Name:      expToolName,
-					Arguments: json.RawMessage(matrixLegacyArgumentDocument()),
+					Arguments: string(matrixLegacyArgumentDocument()),
 				},
 			},
 			{
@@ -434,7 +434,7 @@ func matrixItemSelected(t *testing.T, call aipapi.Call) string {
 		if item.ToolCall == nil || len(item.ToolCall.Arguments) == 0 {
 			continue
 		}
-		if selected, ok := expSelectedPathOf(item.ToolCall.Arguments); ok {
+		if selected, ok := expSelectedPathOf([]byte(item.ToolCall.Arguments)); ok {
 			return selected
 		}
 	}
@@ -496,7 +496,7 @@ func matrixItemArguments(t *testing.T, call aipapi.Call) []byte {
 	t.Helper()
 	for _, item := range call.Items {
 		if item.ToolCall != nil && len(item.ToolCall.Arguments) > 0 {
-			return item.ToolCall.Arguments
+			return []byte(item.ToolCall.Arguments)
 		}
 	}
 	t.Fatal("fixture: the item form must carry a tool call with arguments")
@@ -953,17 +953,9 @@ func pvMatrix() []pvCase {
 	// The two authorities the rewriter discriminates on. The legacy row is the control
 	// for the item row, and both are pinned by the same run shape, so a divergence
 	// between them is a fact about the authority rather than about the fixture.
-	rewriteLegacy := func(t *testing.T, tc pvCase) { t.Helper(); pvDriveRewrite(t, tc, false) }
 	rewriteItem := func(t *testing.T, tc pvCase) { t.Helper(); pvDriveRewrite(t, tc, true) }
 
 	return []pvCase{
-		{
-			label:               "enabled_rewrite_virtualizes_the_legacy_history",
-			direction:           pvRewrites,
-			reason:              outbound.OutcomeRewriterRan.String(),
-			aliasMayReachClient: false,
-			drive:               rewriteLegacy,
-		},
 		{
 			label:               "enabled_rewrite_virtualizes_the_item_authoritative_history",
 			direction:           pvRewrites,

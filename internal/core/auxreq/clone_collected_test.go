@@ -115,7 +115,7 @@ func TestCloneCollected_PopulatedValueIsIndependent(t *testing.T) {
 	out.TerminalError.Opaque[0] = 'X'
 	out.TerminalError.Reasoning.Opaque[0] = 'X'
 	out.TerminalError.Item.Content[0].Annotation.Data[0] = 'X'
-	out.TerminalError.Item.ToolCall.Arguments[0] = 'X'
+	out.TerminalError.Item.ToolCall.Arguments = "changed"
 	out.AssistantMedia[0].Content[0] = 'X'
 	out.AssistantMedia[0].Reasoning.Opaque[0] = 'X'
 	out.ReasoningParts[0].Opaque[0] = 'X'
@@ -171,7 +171,7 @@ func populatedCollected() *aipapi.Collected {
 		Reasoning:    &aipapi.ReasoningPart{Opaque: json.RawMessage("reasoning")},
 		Item: &aipapi.Item{
 			Kind:     aipapi.ItemKindToolCall,
-			ToolCall: &aipapi.ToolCallItem{CallID: "call", Name: "lookup", Arguments: json.RawMessage("{}")},
+			ToolCall: &aipapi.ToolCallItem{CallID: "call", Name: "lookup", Arguments: string("{}")},
 			Content:  []aipapi.ContentPart{{Kind: aipapi.ContentPartAnnotation, Annotation: &aipapi.AnnotationPart{Data: json.RawMessage("annotation")}}},
 		},
 	}

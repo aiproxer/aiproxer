@@ -95,7 +95,7 @@ func TestHostIntegration_OpenAIChatGPTPlanOmissionWarningIsOperatorVisibleOnce(t
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	stream, err := backend.Open(ctx, call, planPromptCacheCandidate("plan-omission-warning"))
+	stream, err := openPlanConnector(ctx, t, backend, call, planPromptCacheCandidate("plan-omission-warning"))
 	if err != nil {
 		t.Fatalf("open the staged connector: %v", err)
 	}
@@ -168,7 +168,7 @@ func TestHostIntegration_OpenAIChatGPTPlanNoOmissionOrStrictEmitsNoOperatorWarni
 
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
-		stream, err := backend.Open(ctx, call, planPromptCacheCandidate("plan-omission-strict"))
+		stream, err := openPlanConnector(ctx, t, backend, call, planPromptCacheCandidate("plan-omission-strict"))
 		if err != nil {
 			t.Fatalf("open the strict staged connector: %v", err)
 		}
@@ -204,7 +204,7 @@ func TestHostIntegration_OpenAIChatGPTPlanNoOmissionOrStrictEmitsNoOperatorWarni
 			},
 			Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello plan")}}},
 		}
-		stream, err := backend.Open(ctx, call, planPromptCacheCandidate("plan-omission-none"))
+		stream, err := openPlanConnector(ctx, t, backend, call, planPromptCacheCandidate("plan-omission-none"))
 		if err != nil {
 			t.Fatalf("open the staged connector: %v", err)
 		}

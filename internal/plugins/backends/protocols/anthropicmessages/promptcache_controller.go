@@ -3,7 +3,6 @@ package anthropicmessages
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -13,11 +12,15 @@ import (
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/promptcache"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 const apiVersion = "2023-06-01"
 
-const minimumRenewalOutputTokens = 0
+const (
+	minimumRenewalOutputTokens = 0
+	defaultMaxTargetBytes      = 1 << 20
+)
 
 var (
 	ErrNoCacheEvidence = errors.New("anthropic: cache residency is not proven")
@@ -35,7 +38,7 @@ type RenewalSnapshot struct {
 	Model      string
 	System     []RenewalSystemBlock
 	Messages   []RenewalMessage
-	RawRequest json.RawMessage `json:"-"`
+	RawRequest jsoncodec.RawMessage `json:"-"`
 }
 
 type RenewalSystemBlock struct {
@@ -97,7 +100,7 @@ func NewCacheController(cfg CacheControllerConfig) (*CacheController, error) {
 	}
 	maxBody := cfg.MaxTargetBytes
 	if maxBody <= 0 {
-		maxBody = 1 << 20
+		maxBody = defaultMaxTargetBytes
 	}
 	return &CacheController{
 		baseURL: strings.TrimRight(cfg.BaseURL, "/"), apiKey: cfg.APIKey,
@@ -125,12 +128,12 @@ func (c *CacheController) IssueTarget(target CacheTarget, observedAt time.Time) 
 	var snapshotBytes []byte
 	if len(target.Renewal.RawRequest) > 0 {
 		snapshotBytes = target.Renewal.RawRequest
-		if !json.Valid(snapshotBytes) {
+		if !jsoncodec.Valid(snapshotBytes) {
 			return promptcache.Observation{}, fmt.Errorf("anthropic: invalid raw renewal snapshot")
 		}
 	} else {
 		var err error
-		snapshotBytes, err = json.Marshal(target.Renewal)
+		snapshotBytes, err = jsoncodec.Marshal(target.Renewal)
 		if err != nil {
 			return promptcache.Observation{}, fmt.Errorf("anthropic: encode renewal snapshot: %w", err)
 		}
@@ -160,7 +163,7 @@ func (t CacheTarget) validate() error {
 		return err
 	}
 	if len(t.Renewal.RawRequest) > 0 {
-		if !json.Valid(t.Renewal.RawRequest) {
+		if !jsoncodec.Valid(t.Renewal.RawRequest) {
 			return promptcache.ErrInvalid
 		}
 		return t.Evidence.Validate()
@@ -231,7 +234,7 @@ func (c *CacheController) Renew(ctx context.Context, req promptcache.RenewReques
 	var payload struct {
 		Usage anthropicUsage `json:"usage"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+	if err := jsoncodec.NewDecoder(resp.Body).Decode(&payload); err != nil {
 		return promptcache.RenewResponse{}, err
 	}
 	accounting := payload.Usage.accounting(req.OperationID)
@@ -323,8 +326,8 @@ func pointer[T any](v T) *T { return new(v) }
 
 func renewalBody(snapshot RenewalSnapshot) ([]byte, error) {
 	if len(snapshot.RawRequest) > 0 {
-		var raw map[string]json.RawMessage
-		if err := json.Unmarshal(snapshot.RawRequest, &raw); err != nil {
+		var raw map[string]jsoncodec.RawMessage
+		if err := jsoncodec.Unmarshal(snapshot.RawRequest, &raw); err != nil {
 			return nil, fmt.Errorf("anthropic: invalid raw renewal snapshot: %w", err)
 		}
 		if raw == nil {
@@ -333,12 +336,12 @@ func renewalBody(snapshot RenewalSnapshot) ([]byte, error) {
 			return nil, errors.New("anthropic: invalid raw renewal snapshot: not a JSON object")
 		}
 		raw["max_tokens"] = fmt.Appendf(nil, "%d", minimumRenewalOutputTokens)
-		raw["stream"] = json.RawMessage("false")
+		raw["stream"] = jsoncodec.RawMessage("false")
 		delete(raw, "thinking")
 		delete(raw, "response_format")
 		delete(raw, "temperature")
 		delete(raw, "top_p")
-		return json.Marshal(raw)
+		return jsoncodec.Marshal(raw)
 	}
 	body := struct {
 		Model     string               `json:"model"`
@@ -350,7 +353,7 @@ func renewalBody(snapshot RenewalSnapshot) ([]byte, error) {
 		Model: snapshot.Model, MaxTokens: minimumRenewalOutputTokens, Stream: false,
 		System: snapshot.System, Messages: snapshot.Messages,
 	}
-	return json.Marshal(body)
+	return jsoncodec.Marshal(body)
 }
 
 func (c *CacheController) Release(_ context.Context, req promptcache.ReleaseRequest) error {

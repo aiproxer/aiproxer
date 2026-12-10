@@ -2,7 +2,6 @@ package runtime
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"maps"
 	"slices"
@@ -10,7 +9,9 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/core/safety"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/toolcall"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // Kept equal to toolcallrepair repair.DefaultMaxArgsBytes by
@@ -37,6 +38,11 @@ type toolCallBuffer struct {
 	messageIndex int
 	originals    []aipapi.Event
 	args         []byte
+	validated    bool
+	// omitted marks a buffer the binding finalizer discarded through a valid
+	// ActionOmit. It is consumed by ingestFinished, which records the
+	// attempt-local omitted identity and releases nothing.
+	omitted bool
 
 	// requirements is the set of APPLICABLE mandatory completeness requirements for
 	// this call, derived once at call start from the tool name, the tool
@@ -103,9 +109,15 @@ func (b *toolCallBuffer) mandatorySafeRelease() []aipapi.Event {
 // toolCallAssembler is owned by a single retryRecvStream and driven only from
 // that stream's Recv loop (no concurrent access).
 type toolCallAssembler struct {
-	finalizers   []toolcall.Finalizer
-	maxArgsBytes int
-	catalog      []aipapi.ToolDef
+	finalizers      []toolcall.Finalizer
+	validation      *toolValidationState
+	binding         string
+	initErr         error
+	denialPublished bool
+	denialEvidence  *toolcall.ValidationEvidence
+	drainReceipts   []*toolReleaseFragment
+	maxArgsBytes    int
+	catalog         []aipapi.ToolDef
 
 	// mandatory is the projection of every finalizer that publishes the
 	// optional toolcall.BufferingRequirement capability: one table entry per
@@ -118,6 +130,11 @@ type toolCallAssembler struct {
 	active      map[string]*toolCallBuffer
 	passThrough map[string]struct{}
 	completed   map[string]struct{}
+	// omitted holds only the identities of calls the binding finalizer
+	// discarded through ActionOmit. No name or arguments are retained. An
+	// omitted ID is disjoint from completed and counts once in the aggregate
+	// lifecycle budget in ingest; any later lifecycle for it fails closed.
+	omitted map[string]struct{}
 	// refusing holds tool calls already refused closed past their applicable
 	// buffering ceiling, together with the refusal they will produce. Every later
 	// fragment is held and dropped so that no possibly alias-bearing argument is
@@ -129,19 +146,33 @@ type toolCallAssembler struct {
 }
 
 func newToolCallAssembler(finalizers []toolcall.Finalizer, maxArgsBytes int, catalog []aipapi.ToolDef) *toolCallAssembler {
-	fs := toolcall.MaterializeSorted(finalizers)
-	if len(fs) == 0 || len(catalog) == 0 {
+	return newTurnToolCallAssembler(context.Background(), finalizers, maxArgsBytes, catalog)
+}
+
+func newTurnToolCallAssembler(ctx context.Context, finalizers []toolcall.Finalizer, maxArgsBytes int, catalog []aipapi.ToolDef) *toolCallAssembler {
+	fs, binding, err := selectTurnFinalizers(ctx, finalizers)
+	if err != nil {
+		return &toolCallAssembler{initErr: err}
+	}
+	return newSelectedToolCallAssembler(ctx, fs, maxArgsBytes, catalog, binding)
+}
+
+func newSelectedToolCallAssembler(ctx context.Context, fs []toolcall.Finalizer, maxArgsBytes int, catalog []aipapi.ToolDef, binding string) *toolCallAssembler {
+	if len(fs) == 0 || (len(catalog) == 0 && binding == "") {
 		return nil
 	}
 	maxArgsBytes = clampToolCallFinalizationMaxArgsBytes(maxArgsBytes)
 	return &toolCallAssembler{
 		finalizers:   fs,
+		binding:      binding,
+		validation:   newToolValidationState(binding, policydecision.TurnFromContext(ctx)),
 		maxArgsBytes: maxArgsBytes,
 		catalog:      cloneToolCatalog(catalog),
 		mandatory:    resolveMandatoryBuffering(fs, maxArgsBytes),
 		active:       make(map[string]*toolCallBuffer),
 		passThrough:  make(map[string]struct{}),
 		completed:    make(map[string]struct{}),
+		omitted:      make(map[string]struct{}),
 		refusing:     make(map[string]error),
 	}
 }
@@ -157,7 +188,7 @@ func clampToolCallFinalizationMaxArgsBytes(maxArgsBytes int) int {
 }
 
 func (a *toolCallAssembler) enabled() bool {
-	return a != nil && len(a.finalizers) > 0 && len(a.catalog) > 0
+	return a != nil && (a.initErr != nil || len(a.finalizers) > 0 && (len(a.catalog) > 0 || a.binding != ""))
 }
 
 // hasActiveCalls reports that this assembler is still holding at least one
@@ -170,8 +201,8 @@ func (a *toolCallAssembler) enabled() bool {
 // it left active for refusing, but its refusal is still pending - no finished
 // event has released or reported it - so a completion boundary drawn now would
 // publish a successful answer over an undecided overflow. Only a call the
-// assembler already released (pass-through) or decided (completed or refused
-// at finish) is resolved.
+// assembler already released (pass-through) or decided (completed, omitted
+// or refused at finish) is resolved.
 //
 // The assembler is owned by the single receive loop, so this is a plain read at
 // that owner's serialization boundary and takes no lock.
@@ -200,6 +231,9 @@ func (a *toolCallAssembler) enqueue(evs ...aipapi.Event) {
 		return
 	}
 	a.drain = append(a.drain, evs...)
+	if a.binding != "" {
+		a.drainReceipts = append(a.drainReceipts, make([]*toolReleaseFragment, len(evs))...)
+	}
 }
 
 // prepend puts events at the front of the drain in their given order, ahead of
@@ -214,6 +248,9 @@ func (a *toolCallAssembler) prepend(evs ...aipapi.Event) {
 	combined = append(combined, evs...)
 	combined = append(combined, a.drain...)
 	a.drain = combined
+	if a.binding != "" {
+		a.drainReceipts = prependEmptyReceipts(a.drainReceipts, len(evs))
+	}
 }
 
 func (a *toolCallAssembler) popDrainError() error {
@@ -236,7 +273,12 @@ func (a *toolCallAssembler) hasDrainError() bool {
 // completionError closes unresolved mandatory work at a stream boundary.
 // Cancellation retains its own terminal cause; EOF and response_finished must
 // not turn a previously decided refusal into successful completion.
-func (a *toolCallAssembler) completionError() error {
+func (a *toolCallAssembler) completionError() (err error) {
+	defer func() {
+		if a != nil && a.binding != "" && err != nil {
+			err = toolReleaseDenied()
+		}
+	}()
 	if a == nil {
 		return nil
 	}
@@ -269,14 +311,50 @@ func (a *toolCallAssembler) completionError() error {
 // steerGate is the synchronous steer decision for the current attempt, owned by
 // the single receive loop: it performs no I/O, sees the call's current name and
 // the finalizer's steer request, and marks the attempt when it accepts. A nil
-// gate declines, so an ActionSteer with no gate releases the call exactly as an
-// ActionPass does.
+// gate declines. An advisory ActionSteer then passes; a required steer refuses.
 func (a *toolCallAssembler) ingest(ctx context.Context, ev aipapi.Event, meta toolcall.Meta, steerGate func(name, triggerReason string, req toolcall.SteerRequest) bool) (held bool, err error) {
-	if !a.enabled() || ev.CustomTool {
+	defer func() {
+		required := err == errAssemblerRequiredSteer
+		if required {
+			err = requiredSteerDenied()
+		}
+		if a == nil || (a.binding == "" && a.initErr == nil) {
+			return
+		}
+		// Cancellation wins for an enrolled binding or a failed enrollment; an
+		// ordinary assembler keeps its pre-existing result instead of turning
+		// cancellation into a refusal.
+		if ctx.Err() != nil {
+			err = ctx.Err()
+			return
+		}
+		if a.initErr != nil {
+			return
+		}
+		if err != nil {
+			denied := a.bindingFailure(ctx, a.denialEvidence)
+			if !required {
+				err = denied
+			}
+		}
+	}()
+	if a != nil && a.initErr != nil {
+		return true, a.initErr
+	}
+	if !a.enabled() {
+		return false, nil
+	}
+	if err := a.validateBindingEvent(ev); err != nil {
+		return true, err
+	}
+	if ev.CustomTool {
 		return false, nil
 	}
 	if ev.Kind == aipapi.EventResponseFinished {
 		err := a.completionError()
+		if err != nil && a.binding != "" {
+			err = toolReleaseDenied()
+		}
 		return err != nil, err
 	}
 	switch ev.Kind {
@@ -292,11 +370,12 @@ func (a *toolCallAssembler) ingest(ctx context.Context, ev aipapi.Event, meta to
 	_, passing := a.passThrough[id]
 	_, completed := a.completed[id]
 	_, refusing := a.refusing[id]
-	if !active && !passing && !completed && !refusing &&
-		len(a.active)+len(a.passThrough)+len(a.completed)+len(a.refusing) >= aipapi.MaxItems {
+	_, omitted := a.omitted[id]
+	if !active && !passing && !completed && !refusing && !omitted &&
+		len(a.active)+len(a.passThrough)+len(a.completed)+len(a.refusing)+len(a.omitted) >= aipapi.MaxItems {
 		return true, ErrToolCallBufferBudget
 	}
-	if ev.Kind == aipapi.EventToolCallStarted && !active && !passing && !completed && !refusing && len(a.active) >= maxActiveToolCallBuffers {
+	if ev.Kind == aipapi.EventToolCallStarted && !active && !passing && !completed && !refusing && !omitted && len(a.active) >= maxActiveToolCallBuffers {
 		return true, ErrToolCallBufferBudget
 	}
 	if ev.Kind == aipapi.EventToolCallArgsDelta && active {
@@ -314,6 +393,9 @@ func (a *toolCallAssembler) ingest(ctx context.Context, ev aipapi.Event, meta to
 
 	if _, ok := a.passThrough[id]; ok {
 		return false, nil
+	}
+	if omitted {
+		return true, toolReleaseDenied()
 	}
 	if _, ok := a.refusing[id]; ok {
 		return a.ingestRefused(ev, id)
@@ -499,8 +581,28 @@ func (a *toolCallAssembler) ingestFinished(ctx context.Context, ev aipapi.Event,
 	// A preserved lifecycle must cross the ordinary downstream stages before a
 	// later optional finalizer's error terminalizes the attempt. Refusals have no
 	// events and remain immediate; a downstream failure/cancellation still wins.
+	a.denialEvidence = nil
 	emit, err := a.finalizeCall(ctx, buf, meta, steerGate)
+	if buf.omitted && err == nil && ctx.Err() == nil {
+		delete(a.completed, id)
+		if a.omitted == nil {
+			a.omitted = make(map[string]struct{})
+		}
+		a.omitted[id] = struct{}{}
+		a.publishToolOmission(ctx, a.denialEvidence)
+		a.denialEvidence = nil
+		return true, nil
+	}
+	if err == errAssemblerRequiredSteer {
+		return true, err
+	}
+	if a.binding != "" && (err != nil || !buf.validated) {
+		return true, toolReleaseDenied()
+	}
 	a.enqueue(emit...)
+	if buf.validated {
+		a.certify(emit, buf.mandatorySafe.name, buf.mandatorySafe.args, meta)
+	}
 	if err != nil && len(emit) != 0 {
 		a.drainErr = err
 		return true, nil
@@ -511,7 +613,26 @@ func (a *toolCallAssembler) ingestFinished(ctx context.Context, ev aipapi.Event,
 	return true, nil
 }
 
-func (a *toolCallAssembler) finalizeCall(ctx context.Context, buf *toolCallBuffer, meta toolcall.Meta, steerGate func(name, triggerReason string, req toolcall.SteerRequest) bool) ([]aipapi.Event, error) {
+var errAssemblerRequiredSteer = errors.New("required steer denied during assembly")
+
+func (a *toolCallAssembler) finalizeCall(ctx context.Context, buf *toolCallBuffer, meta toolcall.Meta, steerGate func(name, triggerReason string, req toolcall.SteerRequest) bool) (events []aipapi.Event, finalErr error) {
+	type advisory struct {
+		name, reason string
+		request      toolcall.SteerRequest
+	}
+	var pending []advisory
+	applyAdvisories := func() {
+		for _, s := range pending {
+			steerGate(s.name, s.reason, s.request)
+		}
+		pending = nil
+	}
+	requiredAccepted := false
+	defer func() {
+		if requiredAccepted && finalErr != nil {
+			events, finalErr = nil, errAssemblerRequiredSteer
+		}
+	}()
 	// An APPLICABLE declarer that published a present-but-unusable declaration
 	// cannot be honored at any bound, and treating it as "did not opt in" would
 	// downgrade a mandatory completeness requirement into optional pass-through
@@ -554,6 +675,18 @@ func (a *toolCallAssembler) finalizeCall(ctx context.Context, buf *toolCallBuffe
 			case enforcementInvoke:
 			}
 		}
+		bindingCatalogAbsent := false
+		if a.binding != "" && index == len(a.finalizers)-1 {
+			if !validCompletedJSON(args) {
+				return nil, toolReleaseDenied()
+			}
+			// Catalog absence is a name denial the binding finalizer itself
+			// assesses: its ActionOmit may discard the call (or ActionReject
+			// refuse the turn), but a Pass can never release a call the
+			// catalog does not contain. The isBindingFinalizer check below
+			// enforces that without pre-empting the finalizer's verdict.
+			bindingCatalogAbsent = lookupToolDef(a.catalog, name).Name == ""
+		}
 		// Defensive catalog copy per Finalize (ADR); assembler catalog is owned.
 		catalogCopy := cloneToolCatalog(a.catalog)
 		tool := lookupToolDef(catalogCopy, name)
@@ -572,6 +705,34 @@ func (a *toolCallAssembler) finalizeCall(ctx context.Context, buf *toolCallBuffe
 		res, err := safety.CallValue(safety.BoundaryExtension, op, func() (toolcall.Result, error) {
 			return fin.Finalize(ctx, call, tool, catalogCopy, finMeta)
 		})
+		isBindingFinalizer := a.binding != "" && index == len(a.finalizers)-1
+		if res.Action == toolcall.ActionOmit {
+			if !isBindingFinalizer || err != nil || res.Steer != nil || res.ToolName != "" || res.ArgsJSON != nil {
+				return nil, toolReleaseDenied()
+			}
+			if requiredAccepted {
+				return nil, errAssemblerRequiredSteer
+			}
+			a.denialEvidence = res.Decision
+			if req != nil {
+				req.pending = false
+			}
+			buf.omitted = true
+			return nil, nil
+		}
+		if isBindingFinalizer {
+			if err != nil || res.Action != toolcall.ActionPass || res.Steer != nil || bindingCatalogAbsent {
+				a.denialEvidence = res.Decision
+				return nil, toolReleaseDenied()
+			}
+			buf.validated = true
+		}
+		required := res.Steer != nil && res.Steer.Required
+		if required {
+			if _, usable := res.UsableSteer(); err != nil || !usable {
+				return nil, errAssemblerRequiredSteer
+			}
+		}
 		if err != nil {
 			return a.unusableResult(buf, err)
 		}
@@ -590,12 +751,19 @@ func (a *toolCallAssembler) finalizeCall(ctx context.Context, buf *toolCallBuffe
 				// A missing or invalid steer request is unusable, not a decision.
 				return a.unusableResult(buf, nil)
 			}
-			if steerGate != nil {
-				// The gate owns acceptance: it marks the attempt as withholding
-				// when it accepts. Either answer continues the chain exactly as
-				// if this finalizer had returned ActionPass.
-				steerGate(name, res.ReasonCode, *steer)
+			if a.binding != "" && !required {
+				if steerGate != nil {
+					pending = append(pending, advisory{name, res.ReasonCode, *steer})
+				}
+			} else {
+				// Earlier advisory requests retain priority over a required request.
+				applyAdvisories()
+				accepted := steerGate != nil && steerGate(name, res.ReasonCode, *steer)
+				if required && !accepted {
+					return nil, errAssemblerRequiredSteer
+				}
 			}
+			requiredAccepted = requiredAccepted || required
 			fallthrough
 		case toolcall.ActionPass:
 			if req != nil {
@@ -641,6 +809,7 @@ func (a *toolCallAssembler) finalizeCall(ctx context.Context, buf *toolCallBuffe
 			return a.unusableResult(buf, nil)
 		}
 	}
+	applyAdvisories()
 	if !rewrote {
 		return slices.Clone(buf.originals), nil
 	}
@@ -725,7 +894,7 @@ func cloneFinalizerMeta(meta toolcall.Meta) toolcall.Meta {
 }
 
 func rewriteEnvelopeValid(res toolcall.Result) bool {
-	return strings.TrimSpace(res.ToolName) != "" && res.ArgsJSON != nil && json.Valid(res.ArgsJSON)
+	return strings.TrimSpace(res.ToolName) != "" && res.ArgsJSON != nil && jsoncodec.Valid(res.ArgsJSON)
 }
 
 func synthesizeRewriteLifecycle(buf *toolCallBuffer, name string, args []byte) []aipapi.Event {

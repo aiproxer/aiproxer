@@ -2,11 +2,12 @@ package anthropic
 
 import (
 	"context"
-	"encoding/json"
 	"io"
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin"
@@ -165,7 +166,7 @@ func marshalUsageFields(usage *usageFields) string {
 	if usage == nil {
 		return ""
 	}
-	raw, err := json.Marshal(usage)
+	raw, err := jsoncodec.Marshal(usage)
 	if err != nil {
 		return ""
 	}
@@ -177,7 +178,7 @@ func commandcodeNativeMeasures(raw string) []sdkmetering.Measure {
 		return nil
 	}
 	var usage usageFields
-	if err := json.Unmarshal([]byte(raw), &usage); err != nil {
+	if err := jsoncodec.Unmarshal([]byte(raw), &usage); err != nil {
 		return nil
 	}
 	measures := make([]sdkmetering.Measure, 0, 4)

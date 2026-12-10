@@ -491,11 +491,12 @@ func (s *MemoryStore) SetKeyedALegRetirementObserver(key string, observer func(s
 	s.mu.Unlock()
 }
 
+func (s *MemoryStore) legExpiredLocked(st *legState, now time.Time) bool {
+	return s.ttl > 0 && now.Sub(st.record.LastSeenAt) >= s.ttl
+}
+
 func (s *MemoryStore) evictIfStaleLocked(st *legState, now time.Time) bool {
-	if s.ttl <= 0 {
-		return false
-	}
-	if now.Sub(st.record.LastSeenAt) < s.ttl {
+	if !s.legExpiredLocked(st, now) {
 		return false
 	}
 	s.removeLegLocked(st.record.ALegID)

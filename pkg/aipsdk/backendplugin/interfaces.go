@@ -60,6 +60,14 @@ type OptionalNegotiatedStream interface {
 	Negotiation() Negotiation
 }
 
+// OptionalClientFrameCeiling is an optional ExecuteStream extension reporting the
+// client-frame ceiling declared by the configured runtime policy. Streams that
+// carry the whole invocation (the Execute start frame) expose it so shared
+// helpers bound the frame by policy instead of the ABI stream-frame default.
+type OptionalClientFrameCeiling interface {
+	ClientFrameCeiling() uint64
+}
+
 // Session.Execute uses that optional close seam to unblock caller-owned streams
 // before joining its client-to-server pump. For legacy streams without Close,
 // the caller owns cancellation of Context; Session cannot cancel an arbitrary

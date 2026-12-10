@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
+
 	"github.com/aiproxer/aiproxer/internal/plugins/features/compactioncontinuity/capsule"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/compactioncontinuity/carriers"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/compactioncontinuity/injection"
@@ -27,6 +29,12 @@ const minimumBarrierTimeout = time.Millisecond
 // failed opens never bind preview intents, submit billable jobs, or commit
 // release watermarks (see RequestOpenFailed).
 func (p *Plugin) BeforeRequest(ctx context.Context, call *aipapi.Call, preview compaction.RequestPreview, meta compaction.PreservationMeta, services compaction.Services) (err error) {
+	receipt := policydecision.DirectiveMutation{PreservesExisting: true, PreservesSourceMapping: true}
+	defer func() {
+		if err == nil {
+			policydecision.ReportDirectiveMutation(ctx, receipt)
+		}
+	}()
 	defer func() {
 		if recover() != nil {
 			p.observeFailure(observability.StageCallback, observability.OutcomePanic, meta.TransactionID, "")
@@ -91,6 +99,7 @@ func (p *Plugin) BeforeRequest(ctx context.Context, call *aipapi.Call, preview c
 		Recognizer: carrierRecognizer{}, Config: source.Config{MaxBytes: stateBound(cfg.Source.MaxBytes, source.DefaultConfig().MaxBytes)},
 	})
 	if err != nil {
+		p.observeError(observability.StagePreview, err, boundary)
 		return nil
 	}
 	// P1: preserve staged semantic delta until successful open. Do not commit
@@ -158,6 +167,8 @@ func (p *Plugin) BeforeRequest(ctx context.Context, call *aipapi.Call, preview c
 	// is committed. A no-op re-application, a discarded pass and a failed pass
 	// record nothing; the first cause on the request wins.
 	if injected.Applied {
+		pos := policydecision.DirectivePosition{Region: policydecision.DirectiveRegionItems, Index: len(injected.Call.Items) - 1}
+		receipt.Emitted = []policydecision.DirectivePosition{pos}
 		recordStructuralCause(&injected.Call)
 	}
 	*call = injected.Call

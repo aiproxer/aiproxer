@@ -193,7 +193,7 @@ func TestLocalTurn_CausalOrder_MatchSourceTagHandleReplyTagStream(t *testing.T) 
 	}
 	ex, _, _ := newLocalExecutor(t, tagger, []localturn.Handler{h})
 	// need at least one message
-	call := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}, {Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("world")}}}}
+	call := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}, {Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "world"}}}}}
 
 	// wrap tagger to record order of tag calls relative to handle
 	origTag := tagger.TagNeverBackend
@@ -304,7 +304,7 @@ func TestLocalTurn_ZeroRouteBackendBillingAfterClaim(t *testing.T) {
 		return aipapi.NewFixedEventStream(nil), nil
 	}}}
 	// We cannot easily intercept routePlans without hooking, but check billing via no exposure
-	call := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}}}
+	call := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}}}
 
 	stream, err := executeDetached(t, ex, call)
 	if err != nil {
@@ -325,7 +325,7 @@ func TestLocalTurn_PostClaimNoFallbackOnError(t *testing.T) {
 		return localturn.Reply{}, fmt.Errorf("handle boom")
 	}}
 	ex, _, _ := newLocalExecutor(t, tagger, []localturn.Handler{h})
-	call := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}}}
+	call := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}}}
 
 	_, err := executeDetached(t, ex, call)
 	if err == nil {
@@ -349,7 +349,7 @@ func TestLocalTurn_PostClaimPanicRecoveryNoFallback(t *testing.T) {
 		panic("boom")
 	}}
 	ex, _, _ := newLocalExecutor(t, tagger, []localturn.Handler{h})
-	call := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}}}
+	call := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}}}
 
 	_, err := executeDetached(t, ex, call)
 	if err == nil {
@@ -375,7 +375,7 @@ func TestLocalTurn_FailOpenVsFailClosedMatchError(t *testing.T) {
 		return localturn.Reply{Text: "ok2"}, nil
 	}}
 	ex, _, _ := newLocalExecutor(t, tagger, []localturn.Handler{h1, h2})
-	call := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}}}
+	call := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}}}
 
 	stream, err := executeDetached(t, ex, call)
 	if err != nil {
@@ -409,7 +409,7 @@ func TestLocalTurn_HandlerOrderingFrozen(t *testing.T) {
 	}}
 	// Provide unordered slice; snapshot should sort by Order then ID
 	ex, _, _ := newLocalExecutor(t, tagger, []localturn.Handler{hA, hB})
-	call := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}}}
+	call := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}}}
 
 	_, err := executeDetached(t, ex, call)
 	if err != nil {
@@ -434,7 +434,7 @@ func TestLocalTurn_SourceIndexValidation(t *testing.T) {
 		return localturn.MatchResult{Claimed: true, Indexes: []int{m.MessageCount}, Reason: "r"}, nil
 	}}
 	ex, _, _ := newLocalExecutor(t, tagger, []localturn.Handler{h})
-	call := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}}}
+	call := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}}}
 
 	_, err := executeDetached(t, ex, call)
 	if err == nil {
@@ -454,7 +454,7 @@ func TestLocalTurn_InvalidReplyNoStream(t *testing.T) {
 		return localturn.Reply{Text: ""}, nil
 	}}
 	ex, _, _ := newLocalExecutor(t, tagger, []localturn.Handler{h})
-	call := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}}}
+	call := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}}}
 
 	_, err := executeDetached(t, ex, call)
 	if err == nil {
@@ -478,7 +478,7 @@ func TestLocalTurn_SourceTagFailureNoHandle(t *testing.T) {
 		return localturn.Reply{Text: "ok"}, nil
 	}}
 	ex, _, _ := newLocalExecutor(t, tagger, []localturn.Handler{h})
-	call := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}}}
+	call := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}}}
 
 	_, err := executeDetached(t, ex, call)
 	if err == nil {
@@ -500,7 +500,7 @@ func TestLocalTurn_ReplyTagFailureNoStream(t *testing.T) {
 		return localturn.Reply{Text: "ok"}, nil
 	}}
 	ex, _, _ := newLocalExecutor(t, tagger, []localturn.Handler{h})
-	call := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}}}
+	call := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}}}
 
 	_, err := executeDetached(t, ex, call)
 	if err == nil {
@@ -518,7 +518,7 @@ func TestLocalTurn_CancellationAndCloseFiniteNoGoroutine(t *testing.T) {
 		return localturn.Reply{Text: "hello"}, nil
 	}}
 	ex, _, _ := newLocalExecutor(t, tagger, []localturn.Handler{h})
-	call := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}}}
+	call := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}}}
 
 	stream, err := executeDetached(t, ex, call)
 	if err != nil {
@@ -558,7 +558,7 @@ func TestLocalTurn_MergesSnapshotWithoutSecondRead(t *testing.T) {
 		return localturn.Reply{Text: "replytext"}, nil
 	}}
 	ex, _, _ := newLocalExecutor(t, tagger, []localturn.Handler{h})
-	call := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}}}
+	call := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}}}
 
 	// Use prepareRequest to inspect merged snapshot without second read
 	ctx := execDetachedCtx(context.Background())
@@ -627,7 +627,7 @@ func TestLocalTurn_TaggerUnavailableFailsDeterministically(t *testing.T) {
 		}),
 	})
 	ex.Now = func() time.Time { return time.Unix(3000, 0) }
-	call := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}}}
+	call := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}}}
 	_, _, _, err := ex.prepareRequest(execDetachedCtx(context.Background()), call)
 	if err == nil || !strings.Contains(err.Error(), "conversation view tagger not available") {
 		t.Fatalf("expected deterministic tagger unavailable error, got %v", err)
@@ -692,12 +692,12 @@ func TestLocalTurn_SourceTagsRemainAuthoritativeAfterHandlerFailure_RealStore(t 
 				},
 			}
 			// Prepare call with known source identity.
-			srcMsg := aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello source")}}
-			srcID, err := conversationprojection.MessageIdentityOf(srcMsg)
+			srcItem := aipapi.Item{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello source"}}}
+			srcID, err := conversationprojection.ItemIdentityOf(srcItem)
 			require.NoError(t, err)
 			call := &aipapi.Call{
-				Route:    aipapi.RouteIntent{Selector: "openai:gpt-4"},
-				Messages: []aipapi.Message{srcMsg},
+				Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
+				Items: []aipapi.Item{srcItem},
 			}
 			_, err = executeDetached(t, ex, call)
 			require.Error(t, err, "Execute must fail after claimed handle error/panic")

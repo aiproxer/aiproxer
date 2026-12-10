@@ -49,7 +49,7 @@ func TestRequestPartHookFailsOpenOnUnexpectedTransformationError(t *testing.T) {
 	hook.bind = func(pathvirtualization.Mapping) virtualizer {
 		return virtualizerFunc(func(call *aipapi.Call) (*aipapi.Call, rewrite.Stats, error) {
 			partial := aipapi.CloneCall(*call)
-			partial.Items[0].ToolCall.Arguments = json.RawMessage(
+			partial.Items[0].ToolCall.Arguments = string(
 				`{"file_path":"/.__aip_v1__/w_aaaaaaaaaaaaaaaaaaaa/pkg/aipapi/call.go"}`)
 			return &partial, rewrite.Stats{Eligible: 9, Rewritten: 9, BytesBefore: 999, BytesAfter: 1}, errUnexpected
 		})

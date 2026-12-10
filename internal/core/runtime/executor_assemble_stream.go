@@ -5,9 +5,44 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
+	"github.com/aiproxer/aiproxer/internal/core/spill"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/terminaldecision"
 )
+
+func (e *Executor) openInitialStream(ctx context.Context, prep *preparedRequest, plan *routePlanState) (aipapi.EventStream, error) {
+	for {
+		out, err := attemptOpenOwner{e}.openInitial(ctx, prep, plan)
+		if err != nil {
+			if out.ready == nil {
+				e.notifyCompactionOpenFailed(ctx, prep)
+			}
+			return nil, err
+		}
+		stream, err := e.assembleOpened(ctx, prep, plan, out)
+		if err == nil {
+			return stream, nil
+		}
+		if !plan.progress.skipWithdrawnReady(ctx, out.ready) {
+			return nil, err
+		}
+	}
+}
+
+func (e *Executor) assembleOpened(ctx context.Context, prep *preparedRequest, plan *routePlanState, out openedAttempt) (stream aipapi.EventStream, err error) {
+	defer func() {
+		if stream == nil {
+			out.ready.Dispose(ctx, err)
+		}
+	}()
+	prep.compactionOpenMeta = e.observeCompactionOpened(ctx, prep, out)
+	stream, err = streamAssembler{e}.assemble(ctx, prep, plan, out)
+	if err != nil {
+		e.appendPostOpenFallback(ctx, prep.billingCallState, prep.identity.aLeg.ALegID, out)
+	}
+	return stream, err
+}
 
 func (e *Executor) assembleExecutorStream(ctx context.Context, prep *preparedRequest, plan *routePlanState, out openedAttempt) (aipapi.EventStream, error) {
 	return streamAssembler{e}.assemble(ctx, prep, plan, out)
@@ -30,7 +65,7 @@ func (a streamAssembler) assemble(ctx context.Context, prep *preparedRequest, pl
 		terminal.supportsContinuation = supportsContinuationForCall(*prep.call)
 	}
 	bindTurnTerminalRuntime(terminal, e)
-	responsePipeline := newResponsePipelineForExecutor(e, prep.compactionOpenMeta)
+	responsePipeline := newResponsePipelineWithCompaction(e, compactionResponseStateForBinding(compactionBindingOf(prep)), prep.compactionOpenMeta)
 	rsFacts := prep.recvTurnFacts
 	rsFacts.captureBoundModelViews(ctx)
 	plan.progress.interleaved = out.interleaved
@@ -42,6 +77,7 @@ func (a streamAssembler) assemble(ctx context.Context, prep *preparedRequest, pl
 		terminal:         terminal,
 		recovery:         plan.progress,
 	}
+	terminal.spillRelease = spill.ReleaseCallback(ctx)
 	terminal.continuationTransaction = func(cctx context.Context, intent terminaldecision.ContinuationIntent) (bool, error) {
 		return runContinuationTransaction(cctx, terminal, rs, intent)
 	}
@@ -49,7 +85,7 @@ func (a streamAssembler) assemble(ctx context.Context, prep *preparedRequest, pl
 		return terminal.committed(), terminal.accountingFinalized()
 	})
 	responsePipeline.bindCustomerUsage(func(ctx context.Context, text string, events []aipapi.Event) aipapi.Event {
-		return reconstructCustomerUsageForResponse(ctx, responsePipeline.streamUsage, responsePipeline.log, rs.facts, rs.attempt.snapshot(), text, events)
+		return reconstructCustomerUsageForResponse(ctx, responsePipeline.streamUsage, responsePipeline.log, receiveRequestFacts(rs), rs.attempt.snapshot(), text, events)
 	})
 
 	// All fallible assembly before atomic publish.
@@ -68,6 +104,9 @@ func (a streamAssembler) assemble(ctx context.Context, prep *preparedRequest, pl
 		}
 	}()
 
+	if err := prep.aScope.Err(); errors.Is(err, leglifecycle.ErrOperatorTerminated) {
+		return nil, err
+	}
 	// Fallible preparation: sideband drain and final observation before publish.
 	if err := out.ready.Prepare(ctx, rsFacts, responsePipeline, terminal.committed()); err != nil {
 		return nil, err
@@ -77,20 +116,22 @@ func (a streamAssembler) assemble(ctx context.Context, prep *preparedRequest, pl
 	// Determine candidate for wrapper selection without consuming ready.
 	cand := out.ready.Candidate()
 	turn := openedTurn(out)
-	isWire := prep.wirePayload != nil || rsFacts.wirePayload != nil
-	if turn == nil && e != nil && e.interleavedEnabled() && !isWire {
+	if turn == nil && e != nil && e.interleavedEnabled() {
 		turn, _ = e.getOrBeginInterleavedTurn(ctx, requestFacts{
 			recvTurnFacts: rsFacts,
 			bus:           prep.bus,
 			aScope:        prep.aScope,
 		}, cand)
 	}
-	if e.shouldWrapInterleavedThinker(cand, turn) && !isWire {
+	if e.shouldWrapInterleavedThinker(cand, turn) {
 		rs.terminal.setInterleavedThinker()
 		rs.terminal.deferALegEndToOuter()
 		stream = newInterleavedContinuationStream(rs, turn, out.interleaved)
 	}
 
+	if err := prep.aScope.Err(); errors.Is(err, leglifecycle.ErrOperatorTerminated) {
+		return nil, err
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}

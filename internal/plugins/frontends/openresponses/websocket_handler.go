@@ -11,7 +11,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/aiproxer/aiproxer/internal/core/diag"
 	"github.com/aiproxer/aiproxer/internal/core/safety"
+	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
+	"github.com/aiproxer/aiproxer/internal/plugins/frontends/frontendpipe"
 	proto "github.com/aiproxer/aiproxer/internal/plugins/protocols/openresponses"
 	sdkauth "github.com/aiproxer/aiproxer/pkg/aipsdk/auth"
 	aipcont "github.com/aiproxer/aiproxer/pkg/aipsdk/continuation"
@@ -96,6 +99,8 @@ type WebSocketHandlerConfig struct {
 	ShutdownCtx context.Context
 	// MaxMessageBytes overrides the default per-message bound; zero uses the default.
 	MaxMessageBytes int64
+	// Log receives transport configuration diagnostics.
+	Log *slog.Logger
 	// LocalContinuation configures connection-local store:false continuation.
 	// A nil value enables the profile defaults derived from Config.
 	LocalContinuation *WSLocalContinuationConfig
@@ -130,7 +135,12 @@ func NewWebSocketHandler(cfg WebSocketHandlerConfig) *WebSocketHandler {
 	// transport accepts an additional padding window so the decoder can emit a
 	// graceful 413, but no accepted frame may exceed the queue ceiling.
 	maxMessageBytes := wsMaxMessageBytes()
+	logger := diag.LoggerOrDefault(cfg.Log)
 	if bounds.maxMessageBytes > maxMessageBytes {
+		logger.Warn("OpenResponses WebSocket message limit capped by transport queue",
+			"base_path", cfg.Config.BasePath,
+			"configured_max_message_bytes", bounds.maxMessageBytes,
+			"effective_max_message_bytes", maxMessageBytes)
 		bounds.maxMessageBytes = maxMessageBytes
 	}
 	if bounds.maxQueuedBytes < wsMinimumQueuedBytes(bounds.maxMessageBytes) {
@@ -138,6 +148,12 @@ func NewWebSocketHandler(cfg WebSocketHandlerConfig) *WebSocketHandler {
 	}
 	if bounds.maxQueuedBytes > MaxAllowedQueuedBytes {
 		bounds.maxQueuedBytes = MaxAllowedQueuedBytes
+	}
+	if cfg.Config.queuedBytesSet && bounds.maxQueuedBytes != cfg.Config.WebSocket.MaxQueuedBytes {
+		logger.Warn("OpenResponses WebSocket queue limit adjusted for message capacity",
+			"base_path", cfg.Config.BasePath,
+			"configured_max_queued_bytes", cfg.Config.WebSocket.MaxQueuedBytes,
+			"effective_max_queued_bytes", bounds.maxQueuedBytes)
 	}
 	localCont := cfg.LocalContinuation
 	if localCont == nil {
@@ -238,6 +254,14 @@ func (h *WebSocketHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.counters.handshakeRejected.Add(1)
 		writeWireError(w, http.StatusBadRequest, "invalid_request_error", "invalid_upgrade", "Invalid WebSocket upgrade request")
 		return
+	}
+
+	receipt, ok := frontendpipe.AdmitHTTP(w, r, usagelimit.IngressWebSocket, WireErrors{})
+	if !ok {
+		return
+	}
+	if receipt.Release != nil {
+		defer receipt.Release()
 	}
 
 	upgrader := h.upgrader
@@ -437,12 +461,6 @@ func wsBoundsFromConfig(c WebSocketConfig) wsBounds {
 	queuedBytes := c.MaxQueuedBytes
 	if queuedBytes < 1 {
 		queuedBytes = DefaultMaxQueuedBytes
-	}
-	if queuedBytes > MaxAllowedQueuedBytes {
-		queuedBytes = MaxAllowedQueuedBytes
-	}
-	if queuedBytes < wsMinimumQueuedBytes(wsDefaultMaxMessageBytes) {
-		queuedBytes = wsMinimumQueuedBytes(wsDefaultMaxMessageBytes)
 	}
 	return wsBounds{
 		maxAge:          maxAge,

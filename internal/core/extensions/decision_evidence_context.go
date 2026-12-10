@@ -2,9 +2,13 @@ package extensions
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/execctx"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/feature"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
 )
 
@@ -40,7 +44,11 @@ type DecisionEvidence struct {
 	OutputCommittedSource func() bool
 }
 
-type decisionEvidenceCtxKey struct{}
+type (
+	decisionEvidenceCtxKey struct{}
+	decisionBLegKey        struct{}
+	decisionCandidateKey   struct{}
+)
 
 // stageTimeoutFor returns the configured evaluation timeout and the derived deadline
 // (now+timeout) for a stage/provider. Zero (or nil seam/budget) preserves legacy
@@ -124,6 +132,11 @@ func decisionContextForDeadline(ctx context.Context, ev *DecisionEvidence, stage
 	if v, ok := execctx.FromContext(ctx); ok {
 		views = v
 	}
+	if ctx != nil {
+		if bLegID, ok := ctx.Value(decisionBLegKey{}).(string); ok {
+			views.Attempt.BLegID = bLegID
+		}
+	}
 	// Only escalate false -> true from the dynamic source; never downgrade an
 	// explicit true. This keeps pre-backend stages (nil source) and callers that
 	// already pass the authoritative value (completion gate) unchanged, while
@@ -142,11 +155,23 @@ func decisionContextForDeadline(ctx context.Context, ev *DecisionEvidence, stage
 	})
 }
 
+// PublishPolicyDecision publishes an accepted participant decision through the
+// request's existing evidence emitter. Call only after result acceptance.
+func PublishPolicyDecision(ctx context.Context, rec policydecision.Record) {
+	emitDecisionRecord(ctx, DecisionEvidenceFromContext(ctx), rec)
+}
+
 // emitDecisionRecord emits rec through the seam's emitter. It is a no-op when
 // the seam or emitter is absent, so runners can call it unconditionally.
 func emitDecisionRecord(ctx context.Context, ev *DecisionEvidence, rec policydecision.Record) {
 	if ev == nil || ev.Emitter == nil {
 		return
+	}
+	if ctx != nil && strings.TrimSpace(rec.Stage) == feature.StageIDCandidateAttemptTransform {
+		if key, _ := ctx.Value(decisionCandidateKey{}).(string); key != "" {
+			// Bound the identity without exposing or truncating the candidate key.
+			rec.DecisionKey = fmt.Sprintf("candidate:%x", sha256.Sum256([]byte(fmt.Sprintf("%q:%q", key, rec.DecisionKey))))
+		}
 	}
 	ev.Emitter.Emit(ctx, rec)
 }

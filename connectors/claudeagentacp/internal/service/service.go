@@ -2,9 +2,10 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 
@@ -84,7 +85,7 @@ func (i *instance) Resolve(_ context.Context, modelID *string) (backendplugin.Re
 	defer i.eng.mu.RUnlock()
 	// The existing ABI has no provider-specific fields; carry safe disclosure in
 	// its evidence string rather than expanding the public plugin contract.
-	evidence, err := json.Marshal(i.eng.disclosure)
+	evidence, err := jsoncodec.Marshal(i.eng.disclosure)
 	if err != nil {
 		return backendplugin.ResolvedProfile{}, err
 	}

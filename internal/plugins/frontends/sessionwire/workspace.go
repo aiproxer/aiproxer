@@ -1,7 +1,6 @@
 package sessionwire
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -11,6 +10,7 @@ import (
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // WorkspaceExtensionKey is the single canonical extension carrying the
@@ -60,31 +60,28 @@ func ApplyWorkspaceHint(call *aipapi.Call, headers http.Header, aliases aipsdk.H
 	if strings.TrimSpace(raw) == "" {
 		return nil
 	}
-	if len(raw) > maxWorkspaceHintBytes {
-		return ErrInvalidWorkspaceHint
-	}
-	if !utf8.ValidString(raw) {
-		return ErrInvalidWorkspaceHint
-	}
-	if strings.ContainsFunc(raw, unicode.IsControl) {
+	if !ValidWorkspaceHint(raw) {
 		return ErrInvalidWorkspaceHint
 	}
 	path := strings.TrimSpace(raw)
-	if !isAbsoluteWorkspacePath(path) {
-		return ErrInvalidWorkspaceHint
-	}
 	if hasEffectiveWorkspaceHint(call.Extensions) {
 		return nil
 	}
-	encoded, err := json.Marshal(path)
+	encoded, err := jsoncodec.Marshal(path)
 	if err != nil {
 		return fmt.Errorf("sessionwire: marshal workspace hint: %w", err)
 	}
 	if call.Extensions == nil {
-		call.Extensions = make(map[string]json.RawMessage, 1)
+		call.Extensions = make(map[string]jsoncodec.RawMessage, 1)
 	}
 	call.Extensions[WorkspaceExtensionKey] = encoded
 	return nil
+}
+
+// ValidWorkspaceHint checks the bounded absolute-path syntax without resolving it.
+func ValidWorkspaceHint(raw string) bool {
+	return len(raw) <= maxWorkspaceHintBytes && utf8.ValidString(raw) &&
+		!strings.ContainsFunc(raw, unicode.IsControl) && isAbsoluteWorkspacePath(strings.TrimSpace(raw))
 }
 
 // firstWorkspaceHeader returns the raw value of the first alias with a
@@ -105,14 +102,14 @@ func firstWorkspaceHeader(h http.Header, names []string) string {
 // hasEffectiveWorkspaceHint reports whether ext already carries a usable
 // workspace hint under any neutral canonical key, using the same
 // non-blank-string acceptance the backend resolver applies.
-func hasEffectiveWorkspaceHint(ext map[string]json.RawMessage) bool {
+func hasEffectiveWorkspaceHint(ext map[string]jsoncodec.RawMessage) bool {
 	for _, key := range existingWorkspaceExtensionKeys {
 		raw, ok := ext[key]
 		if !ok || len(raw) == 0 {
 			continue
 		}
 		var s string
-		if err := json.Unmarshal(raw, &s); err != nil {
+		if err := jsoncodec.Unmarshal(raw, &s); err != nil {
 			continue
 		}
 		if strings.TrimSpace(s) != "" {

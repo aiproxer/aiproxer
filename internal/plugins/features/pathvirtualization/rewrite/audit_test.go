@@ -240,14 +240,10 @@ func assertStatsAreContentFree(t *testing.T, stats rewrite.Stats, tc auditCase) 
 // toolCallItem builds an item-authoritative tool call over one argument document.
 func toolCallItem(tool, arguments string) aipapi.Item {
 	return aipapi.Item{
-		Kind:   aipapi.ItemKindToolCall,
-		ID:     "item_call",
-		Status: aipapi.ItemStatusCompleted,
-		ToolCall: &aipapi.ToolCallItem{
-			CallID:    "call_7f3a",
-			Name:      tool,
-			Arguments: json.RawMessage(arguments),
-		},
+		Kind:     aipapi.ItemKindToolCall,
+		ID:       "item_call",
+		Status:   aipapi.ItemStatusCompleted,
+		ToolCall: toolCallFixture("call_7f3a", tool, json.RawMessage(arguments)),
 	}
 }
 

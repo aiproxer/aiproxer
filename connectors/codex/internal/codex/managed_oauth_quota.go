@@ -1,11 +1,12 @@
 package codex
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // errAccountFileNotObject rejects a valid-JSON document that is not an object
@@ -44,19 +45,19 @@ func writeQuotaHeadersToFile(filePath string, headers map[string]string) error {
 	if err != nil {
 		return fmt.Errorf("read account file %q: %w", filePath, err)
 	}
-	var root map[string]json.RawMessage
-	if err := json.Unmarshal(b, &root); err != nil {
+	var root map[string]jsoncodec.RawMessage
+	if err := jsoncodec.Unmarshal(b, &root); err != nil {
 		return fmt.Errorf("decode account file %q: %w", filePath, err)
 	}
 	if root == nil {
 		return fmt.Errorf("decode account file %q: %w", filePath, errAccountFileNotObject)
 	}
-	qh, err := json.Marshal(headers)
+	qh, err := jsoncodec.Marshal(headers)
 	if err != nil {
 		return fmt.Errorf("marshal quota headers for %q: %w", filePath, err)
 	}
 	root["quota_headers"] = qh
-	out, err := json.MarshalIndent(root, "", "  ")
+	out, err := jsoncodec.MarshalIndent(root, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal account file %q: %w", filePath, err)
 	}

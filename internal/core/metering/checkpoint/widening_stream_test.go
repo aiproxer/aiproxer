@@ -8,11 +8,9 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
-// TestBillableFingerprint_StableEncoding pins the exact preimage byte stream.
-// Streaming the fingerprint into SHA-256 changed how the bytes are buffered,
-// never which bytes are hashed. These golden digests fail if a future edit
-// alters field order, framing, or a length prefix.
-func TestBillableFingerprint_StableEncoding(t *testing.T) {
+// TestBillableFingerprint_V2Encoding pins the domain-separated preimage and
+// length-framed logical content leaves independently of backing representation.
+func TestBillableFingerprint_V2Encoding(t *testing.T) {
 	t.Parallel()
 	temp := 0.7
 	topP := 0.9
@@ -30,7 +28,7 @@ func TestBillableFingerprint_StableEncoding(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BillableFingerprint: %v", err)
 	}
-	const want = "1ec9b11babff75d235811dcc968334fe394323eabac19c2179d7530eb9cff01f"
+	const want = "cfd68d8e4d040786c571197eed62f61c9403283fdcc64696754c8ab49dfde89d"
 	if string(fp) != want {
 		t.Fatalf("fingerprint = %s, want %s", fp, want)
 	}
@@ -39,9 +37,17 @@ func TestBillableFingerprint_StableEncoding(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BillableFingerprint(empty): %v", err)
 	}
-	const wantEmpty = "f0734446ed0dfee0a201568437bda856446d6c01076641c57c7bf57094f93fbe"
+	const wantEmpty = "c4b707c0066345a396e97424048a1481fc822195258618da5441e505cb05f36f"
 	if string(empty) != wantEmpty {
 		t.Fatalf("empty fingerprint = %s, want %s", empty, wantEmpty)
+	}
+	f, err := checkpoint.FreezeBillable(call)
+	if err != nil || f.Version != 2 {
+		t.Fatalf("freeze version=%d: %v", f.Version, err)
+	}
+	f.Version = 1
+	if err := f.AssertNotWidened(call); err != checkpoint.ErrUnmeasuredWidening {
+		t.Fatalf("obsolete freeze accepted: %v", err)
 	}
 }
 

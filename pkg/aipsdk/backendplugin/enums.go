@@ -124,6 +124,7 @@ const (
 	ClientFrameStart       ClientFrameKind = "start"
 	ClientFrameCancel      ClientFrameKind = "cancel"
 	ClientFrameCloseInput  ClientFrameKind = "close_input"
+	ClientFrameBlobChunk   ClientFrameKind = "blob_chunk"
 )
 
 // ServerFrameKind is a plugin-to-host Execute frame kind.

@@ -333,3 +333,58 @@ func TestStreamParamsForCall_toolResultMessage(t *testing.T) {
 		t.Fatalf("expected functionResponse tool result mapping, got: %s", s)
 	}
 }
+
+// TestStreamParamsForCall_mergesConsecutiveSameRoleContents pins Gemini's
+// strict user/model alternation rule: reverse projection of split items can
+// hand this encoder consecutive same-role messages (one per parallel call or
+// result), and the wire must merge them into single contents preserving part
+// order instead of emitting consecutive same-role contents the API rejects.
+func TestStreamParamsForCall_mergesConsecutiveSameRoleContents(t *testing.T) {
+	t.Parallel()
+	callPart := func(id, name, args string) aipapi.Part {
+		return aipapi.Part{Kind: aipapi.PartJSON, ToolCallID: id, ToolName: name, Content: json.RawMessage(args)}
+	}
+	resultPart := func(id, name, out string) aipapi.Part {
+		return aipapi.Part{Kind: aipapi.PartToolResult, ToolCallID: id, ToolName: name, Content: json.RawMessage(out)}
+	}
+	call := aipapi.Call{
+		ID: "merge-same-role",
+		Messages: []aipapi.Message{
+			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("prompt")}},
+			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
+				aipapi.TextPart("let me look"),
+				callPart("call_f", "lookup_f", `{"q":"f"}`),
+			}},
+			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
+				callPart("call_g", "lookup_g", `{"q":"g"}`),
+			}},
+			{Role: aipapi.RoleTool, Parts: []aipapi.Part{resultPart("call_g", "lookup_g", `{"output":"g"}`)}},
+			{Role: aipapi.RoleTool, Parts: []aipapi.Part{resultPart("call_f", "lookup_f", `{"output":"f"}`)}},
+		},
+	}
+	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "gemini-2.0-flash"}}
+	sp, err := geminigenerate.StreamParamsForCall(&call, cand)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantRoles := []string{"user", "model", "user"}
+	if len(sp.Contents) != len(wantRoles) {
+		t.Fatalf("contents len %d, want %d merged alternating contents: %+v", len(sp.Contents), len(wantRoles), sp.Contents)
+	}
+	for i, want := range wantRoles {
+		if got := string(sp.Contents[i].Role); got != want {
+			t.Fatalf("content %d role %q, want %q", i, got, want)
+		}
+	}
+	modelParts := sp.Contents[1].Parts
+	if len(modelParts) != 3 || modelParts[0].Text != "let me look" ||
+		modelParts[1].FunctionCall == nil || modelParts[1].FunctionCall.Name != "lookup_f" || modelParts[1].FunctionCall.ID != "call_f" ||
+		modelParts[2].FunctionCall == nil || modelParts[2].FunctionCall.Name != "lookup_g" || modelParts[2].FunctionCall.ID != "call_g" {
+		t.Fatalf("model parts not merged in order: %+v", modelParts)
+	}
+	userParts := sp.Contents[2].Parts
+	if len(userParts) != 2 || userParts[0].FunctionResponse == nil || userParts[0].FunctionResponse.Name != "lookup_g" ||
+		userParts[1].FunctionResponse == nil || userParts[1].FunctionResponse.Name != "lookup_f" {
+		t.Fatalf("result parts not merged in order: %+v", userParts)
+	}
+}

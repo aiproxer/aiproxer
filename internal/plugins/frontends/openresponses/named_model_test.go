@@ -45,8 +45,8 @@ func TestOpenResponsesNamedModelUsesBoundLookup(t *testing.T) {
 	if errTurn != nil {
 		t.Fatal(errTurn)
 	}
-	if turn.call.Route.Selector != needed || turn.routeOrigin != routing.RouteOriginNamedModel {
-		t.Fatalf("WebSocket route = %s, %s", turn.call.Route.Selector, turn.routeOrigin)
+	if turn.Call.Route.Selector != needed || turn.RouteOrigin != routing.RouteOriginNamedModel {
+		t.Fatalf("WebSocket route = %s, %s", turn.Call.Route.Selector, turn.RouteOrigin)
 	}
 }
 

@@ -21,6 +21,11 @@ type FeatureBundle struct {
 	PlaneSet FrozenPlaneSet
 
 	Lifecycles []aipplugin.Lifecycle
+
+	// ValidateGeneration runs once on the final bound surface before ownership
+	// transfer/publication. It must be synchronous and must not mutate participants.
+	// An error rejects the unpublished generation through its existing rollback.
+	ValidateGeneration func(GenerationView) error
 }
 
 // BundleFromPlanes constructs a [FeatureBundle] from a [FrozenPlaneSet] and optional lifecycles.
@@ -35,7 +40,7 @@ func BundleFromPlanes(planes FrozenPlaneSet, lifecycles []aipplugin.Lifecycle) F
 }
 
 func (b FeatureBundle) empty() bool {
-	return b.PlaneSet.IsZero() && len(b.Lifecycles) == 0
+	return b.PlaneSet.IsZero() && len(b.Lifecycles) == 0 && b.ValidateGeneration == nil
 }
 
 // Validate checks schema metadata against bundle contents. An empty bundle may use

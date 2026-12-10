@@ -2,12 +2,13 @@ package product
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
 	"strconv"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/connector-support/acp"
 	"github.com/aiproxer/aiproxer/connectors/agycliacp/internal/product/wrapperinstall"
@@ -46,7 +47,7 @@ type Config struct {
 	// (and from there to agy --print-timeout). Zero/omitted uses DefaultTimeoutSeconds.
 	TimeoutSeconds int
 	// MCPServers is the JSON array for session/new mcpServers.
-	MCPServers json.RawMessage
+	MCPServers jsoncodec.RawMessage
 	// Inventory overrides ModelInventory when non-nil (tests / NewWithStarter).
 	// Production New wires a live `agy models` provider (or ErrorProvider on resolve failure).
 	Inventory modelinventory.Provider
@@ -97,18 +98,18 @@ func (s *agySpec) BuildCommand(model string, workspace string) ([]string, string
 // HandshakeProfile returns the AGY-specific handshake configuration.
 // AGY uses a full handshake: initialize → authenticate (methodId: "agy") → session/new.
 func (s *agySpec) HandshakeProfile() acp.HandshakeProfile {
-	mcp := json.RawMessage("[]")
+	mcp := jsoncodec.RawMessage("[]")
 	if len(s.cfg.MCPServers) > 0 {
 		mcp = s.cfg.MCPServers
 	}
 	return acp.HandshakeProfile{
 		ProtocolVersion:      1,
 		SkipAuthenticate:     false,
-		AuthenticateParams:   json.RawMessage(`{"methodId":"agy"}`),
+		AuthenticateParams:   jsoncodec.RawMessage(`{"methodId":"agy"}`),
 		SessionNewCwd:        s.cfg.DefaultWorkspace,
 		SessionNewMCPServers: mcp,
-		ClientCapabilities:   json.RawMessage(`{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}`),
-		ClientInfo:           json.RawMessage(`{"name":"aiproxer","version":"1"}`),
+		ClientCapabilities:   jsoncodec.RawMessage(`{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}`),
+		ClientInfo:           jsoncodec.RawMessage(`{"name":"aiproxer","version":"1"}`),
 	}
 }
 
@@ -142,7 +143,7 @@ func (s *agySpec) ResolveModel(effectiveModel string) string {
 // agyServerRequestHandler handles inbound JSON-RPC requests from the AGY wrapper.
 type agyServerRequestHandler struct{}
 
-func (h *agyServerRequestHandler) HandleServerRequest(_ context.Context, method string, _ json.RawMessage, _ json.RawMessage) (any, error) {
+func (h *agyServerRequestHandler) HandleServerRequest(_ context.Context, method string, _ jsoncodec.RawMessage, _ jsoncodec.RawMessage) (any, error) {
 	if strings.HasPrefix(method, "agy/") {
 		// Unhandled AGY extension — reply with empty result (headless proxy).
 		return map[string]any{}, nil
@@ -290,16 +291,16 @@ func withDefaultWorkspace(call *aipapi.Call, workspace string) *aipapi.Call {
 	}
 	cp := *call
 	if cp.Extensions == nil {
-		cp.Extensions = map[string]json.RawMessage{}
+		cp.Extensions = map[string]jsoncodec.RawMessage{}
 	} else {
-		ext := make(map[string]json.RawMessage, len(cp.Extensions)+1)
+		ext := make(map[string]jsoncodec.RawMessage, len(cp.Extensions)+1)
 		maps.Copy(ext, cp.Extensions)
 		cp.Extensions = ext
 	}
 	if _, ok := cp.Extensions["acp.cwd"]; ok {
 		return &cp
 	}
-	raw, _ := json.Marshal(workspace)
+	raw, _ := jsoncodec.Marshal(workspace)
 	cp.Extensions["acp.cwd"] = raw
 	return &cp
 }

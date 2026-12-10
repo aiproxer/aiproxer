@@ -432,20 +432,20 @@ func effectiveHistory(in CompactionPlanInput) (NativeHistory, int, bool) {
 	metadata := append([]int64(nil), in.Checkpoint.OpaqueMetadataTokens...)
 	metadata = append(metadata, metadataSlice(in.History.OpaqueMetadataTokens, prefixLen, len(in.History.Items))...)
 	result := NativeHistory{Items: items, OpaqueMetadataTokens: metadata}
-	result.Fingerprints = make([]string, 0, len(items))
-	for _, item := range items {
-		fp, err := fingerprintNativeItem(item)
-		if err != nil {
-			return NativeHistory{}, 0, false
-		}
-		result.Fingerprints = append(result.Fingerprints, fp)
+	digests, _, err := fingerprintNativeItems(items, in.History.tailItemDigests(prefixLen, len(in.Checkpoint.Replacement)), hashNativeItem)
+	if err != nil {
+		return NativeHistory{}, 0, false
 	}
+	result.setItemDigests(digests)
 	result.Boundaries = nativeTrajectoryBoundaries(items)
 	return result, prefixLen, true
 }
 
 func historySlice(history NativeHistory, start, end int) NativeHistory {
 	result := NativeHistory{Items: cloneInputItems(history.Items[start:end]), Fingerprints: append([]string(nil), history.Fingerprints[start:end]...)}
+	if len(history.itemDigests) == len(history.Items) {
+		result.itemDigests = append([]nativeItemDigest(nil), history.itemDigests[start:end]...)
+	}
 	result.Boundaries = nativeTrajectoryBoundaries(result.Items)
 	result.OpaqueMetadataTokens = metadataSlice(history.OpaqueMetadataTokens, start, end)
 	return result

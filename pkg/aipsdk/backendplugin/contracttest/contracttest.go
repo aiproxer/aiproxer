@@ -2,12 +2,13 @@ package contracttest
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin"
@@ -88,14 +89,14 @@ func (r CertificationResult) MarshalJSON() ([]byte, error) {
 		return nil, err
 	}
 	type alias CertificationResult
-	return json.Marshal(alias(r))
+	return jsoncodec.Marshal(alias(r))
 }
 
 // UnmarshalJSON accepts only complete certification artifacts.
 func (r *CertificationResult) UnmarshalJSON(data []byte) error {
 	type alias CertificationResult
 	var decoded alias
-	if err := json.Unmarshal(data, &decoded); err != nil {
+	if err := jsoncodec.Unmarshal(data, &decoded); err != nil {
 		return err
 	}
 	candidate := CertificationResult(decoded)

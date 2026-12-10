@@ -39,7 +39,7 @@ AIProxer sits between your AI agents and the models they use. Your favourite cod
 
 For the experimental, CLI-only native-login/external-subagent split, see
 [Claude Code hybrid routing](docs/claude-code-hybrid.md) (live acceptance unverified).
-- **Cursor** through its official SDK is experimental and delivered as the standalone [`aiproxer-cursor-sdk`](https://github.com/aiproxer/aiproxer-cursor-sdk) backend plugin. The published plugin release works with host `v0.1.0`; current builds need plugin 0.2.0, which ships with the next host release ([#1404](https://github.com/aiproxer/aiproxer-enterprise/issues/1404)).
+- **Cursor** through its official SDK is experimental and delivered as the standalone [`aiproxer-cursor-sdk`](https://github.com/aiproxer/aiproxer-cursor-sdk) backend plugin. Check the plugin release's supported host version before installing it.
 - **Multiple keys per provider.** Register several API keys for one provider. Automatic quota-aware rotation, which moves to the next key before your agent sees an error, is landing during the Alpha.
 
 ### Keep long sessions alive
@@ -73,51 +73,20 @@ For the experimental, CLI-only native-login/external-subagent split, see
 
 ---
 
-## On the roadmap
-
-Coming to AIProxer, the free and open-source core:
-
-- **Cross-agent memory.** Agent memory that follows you across sessions, agents, and devices, instead of being locked inside one tool.
-- **Intelligent steering.** Bring distracted models back on task and catch obvious mistakes before they waste time and tokens.
-- **Dangerous tool-call blocking.** Automatic detection and blocking of destructive agent actions.
-- **Token compression.** Fit more work into every context window and every plan.
-- **Usage-window warm-up.** Choose when vendor usage windows (such as 5-hour session limits) start, so they match how you actually work.
-- **Transcript and usage reporting.** Cross-vendor transcripts and usage reports, including subscription plans and multi-account setups.
-- **In-session control.** Change how the proxy behaves from inside your agent session, as you work.
-
----
-
 ## AIProxer Enterprise
 
-**Vendor-independent control of AI usage across your whole organisation.** AIProxer Enterprise is a commercial add-on, coming soon, that builds on the open-source core.
+AIProxer Enterprise is a separate, closed-source commercial add-on for
+organisations that need central governance, cost control, and compliance
+across teams. It builds on this open-source core and is not included in this
+repository.
 
-**Govern access**
-- A web dashboard for managers.
-- Automated provisioning of AI access through SSO, SAML, RADIUS, and other identity systems, so nobody emails API keys around.
-- Control which teams and people can use which models.
-- Budgets and usage limits per organisational unit, department, team, and user.
-- Live and historical usage reporting, with charts, breakdowns, filters, and aggregations.
-- Central, searchable storage of session transcripts.
-
-**Cut costs**
-- **Pareto routing.** Pick the best trade-off of speed, cost, and quality for each request, according to your preferences.
-- **In-session slicing.** Route different parts of one session to different models for the best cost/quality balance.
-- **Least-cost routing.** When several providers can serve a request, use the cheapest first, with no change to any client.
-
-**Agent Shield: security for AI agents**
-- GDPR / PII redaction.
-- An independent "judge" that checks sessions against your organisation's AI-usage policy.
-- Protection for public-facing agents against prompt injection, context poisoning, and users trying to push agents into misconduct.
-- A tool-call firewall with allow lists and deny lists.
-- Modality enforcement, which blocks injection attempts hidden in images, voice, or other non-text input.
-
-Interested in early access? [Open an issue](https://github.com/aiproxer/aiproxer/issues) and tell us about your use case.
+This repository contains the complete open-source core.
 
 ---
 
 ## Get started
 
-1. **Download** the archive for your platform (Linux, macOS, or Windows; x64 or ARM64) from [GitHub Releases](https://github.com/aiproxer/aiproxer/releases), and verify it against the published `checksums.txt`.
+1. **Download** an available release archive for your platform (Linux, macOS, or Windows; x64 or ARM64) from [GitHub Releases](https://github.com/aiproxer/aiproxer/releases), and verify it against the published `checksums.txt`.
 2. **Configure** your providers in a YAML file, starting from the sample [`config/config.yaml`](config/config.yaml). API keys are read from environment variables, never from the config file.
 3. **Check and start** the proxy:
 
@@ -141,6 +110,8 @@ These two frontends implement distinct wire contracts, not interchangeable alias
 | `openai-responses` (in the sample config) | `POST /v1/responses` | Send full input history or continue by response ID with proxy authentication. Supports [OpenAI Responses namespace tools](docs/openai-responses-namespace-tools.md). |
 | `openresponses` | `POST /openresponses/v1/responses` | For clients that speak the dated OpenResponses protocol. Supports `previous_response_id` continuation, compaction, and a configurable WebSocket route. |
 
+For backward compatibility, OpenResponses HTTP create also accepts plain `input` array messages with a `user`, `assistant`, or `system` role and string `content` when `type` is omitted. This is not part of the OpenResponses schema and does not apply to compaction or WebSocket turns. New clients should send `"type":"message"`.
+
 With proxy authentication, `POST /v1/responses` retains continuation history
 in a bounded in-memory store when `store` is true, omitted, or null. Send the
 returned ID as `previous_response_id` with the next input. IDs are scoped to the
@@ -151,10 +122,20 @@ For those requests, explicit `store: true` becomes `store: false` and logs
 `store_not_retained`. Set `strict_store: true` in the frontend's plugin config
 to refuse unauthenticated `store: true` with HTTP 400.
 
+Operators serving clients that resend full history can set
+`stateless_by_default: true` in the frontend's plugin config. For
+authenticated requests without `previous_response_id`, an omitted or null
+`store` is then treated as `store: false`: the proxy does not retain the
+turn, asks the backend to do the same, logs `reason=stateless_by_default`,
+and the response reports `store: false`. Explicit `store: true`/`false`,
+continuation via `previous_response_id`, and unauthenticated requests are
+unchanged; routes that cannot honor the opt-out return HTTP 400 before
+upstream I/O.
+
 When `store` is false, the proxy skips continuation storage and the built-in
 `openai-responses` backend forwards the opt-out. Routes that cannot honor it
-return HTTP 400 before upstream I/O. Omitted or null `store` uses the
-backend's storage default. [Responses storage policy](docs/backend-plugins/operator.md#responses-storage-policy)
+return HTTP 400 before upstream I/O. Otherwise, omitted or null `store` uses
+the backend's storage default. [Responses storage policy](docs/backend-plugins/operator.md#responses-storage-policy)
 
 The built-in `openai-responses` backend forwards `truncation: "auto"` and
 `"disabled"`. Routes without automatic truncation support receive the full
@@ -169,6 +150,6 @@ will resolve its response IDs.
 
 ## Open core, MIT licensed
 
-AIProxer is free and open-source software under the MIT licence. It is complete and useful on its own for individuals and single operators, and it will never be deliberately limited to sell an upgrade. AIProxer Enterprise adds what organisations need on top: governance, cost control, and compliance.
+AIProxer is free and open-source software under the MIT licence. This repository is the complete open-source core and is useful on its own for individuals and single operators. AIProxer Enterprise is a separate commercial edition for organisations.
 
 Found a bug or missing a provider or agent? [Open an issue](https://github.com/aiproxer/aiproxer/issues). Alpha feedback directly shapes what we build next.

@@ -4,6 +4,7 @@ import (
 	"context"
 
 	coremetering "github.com/aiproxer/aiproxer/internal/core/metering"
+	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols/streamjson"
 	"github.com/anthropics/anthropic-sdk-go"
 )
 
@@ -13,11 +14,11 @@ const anthropicPreparedInputMethod = "adapter:anthropicmessages.final_provider_p
 // adapter has already normalized roles, merged messages, decoded no payloads,
 // and applied its defaults at this point.  Reading the tree directly keeps
 // accounting bounded and avoids a payload-sized marshal/copy.
-func observePreparedInput(ctx context.Context, params anthropic.MessageNewParams) {
+func observePreparedInput(ctx context.Context, params anthropic.MessageNewParams, fragments streamjson.Fragments) {
 	if !coremetering.PreparedInputObservationEnabled(ctx) {
 		return
 	}
-	builder := coremetering.NewPreparedInputSummaryBuilder(anthropicPreparedInputMethod)
+	builder := streamjson.NewInputSummary(anthropicPreparedInputMethod, fragments)
 	for _, block := range params.System {
 		builder.AddText(block.Text)
 	}
@@ -38,7 +39,7 @@ func observePreparedInput(ctx context.Context, params anthropic.MessageNewParams
 	coremetering.ObservePreparedInput(ctx, builder.Build())
 }
 
-func observeAnthropicContentBlock(builder *coremetering.PreparedInputSummaryBuilder, block anthropic.ContentBlockParamUnion) {
+func observeAnthropicContentBlock(builder *streamjson.InputSummary, block anthropic.ContentBlockParamUnion) {
 	if builder == nil {
 		return
 	}
@@ -67,7 +68,7 @@ func observeAnthropicContentBlock(builder *coremetering.PreparedInputSummaryBuil
 	}
 }
 
-func observeAnthropicToolResultContent(builder *coremetering.PreparedInputSummaryBuilder, content anthropic.ToolResultBlockParamContentUnion) {
+func observeAnthropicToolResultContent(builder *streamjson.InputSummary, content anthropic.ToolResultBlockParamContentUnion) {
 	if builder == nil {
 		return
 	}
@@ -86,7 +87,7 @@ func observeAnthropicToolResultContent(builder *coremetering.PreparedInputSummar
 	}
 }
 
-func observeAnthropicDocumentContent(builder *coremetering.PreparedInputSummaryBuilder, source *anthropic.ContentBlockSourceParam) {
+func observeAnthropicDocumentContent(builder *streamjson.InputSummary, source *anthropic.ContentBlockSourceParam) {
 	if builder == nil || source == nil {
 		return
 	}

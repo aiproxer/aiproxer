@@ -124,6 +124,17 @@ func (e *ModelNotFoundError) Error() string {
 // ResolveNamedModel leaves inline selectors and unnamed defaults with their
 // existing authority. It resolves bare names only for generation-bound traffic.
 func (p PrefixSet) ResolveNamedModel(ctx context.Context, model, defaultRoute string) ResolvedRoute {
+	return p.resolveNamedModel(ctx, model, defaultRoute, false)
+}
+
+// ResolveNativeNamedModel resolves the registry destination without replacing
+// the client's native wire model with a canonical identifier. The caller
+// must verify the planned wire model against the original request.
+func (p PrefixSet) ResolveNativeNamedModel(ctx context.Context, model, defaultRoute string) ResolvedRoute {
+	return p.resolveNamedModel(ctx, model, defaultRoute, true)
+}
+
+func (p PrefixSet) resolveNamedModel(ctx context.Context, model, defaultRoute string, native bool) ResolvedRoute {
 	model = strings.TrimSpace(model)
 	route := p.ResolveInlineOrDefault(model, defaultRoute)
 	if ctx == nil || model == "" || route.Origin == RouteOriginExplicit {
@@ -139,6 +150,9 @@ func (p PrefixSet) ResolveNamedModel(ctx context.Context, model, defaultRoute st
 	case match.Ambiguous:
 		route.ModelFallback = ModelFallback{Requested: model, Reason: ModelFallbackAmbiguous}
 	case match.BackendID != "":
+		if native {
+			match.CanonicalID = model
+		}
 		if selector := match.ExactSelector(); selector != "" {
 			return ResolvedRoute{Selector: selector, Origin: RouteOriginNamedModel, RegistryModel: model}
 		}

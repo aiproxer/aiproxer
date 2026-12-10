@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"strings"
 	"time"
@@ -77,11 +78,11 @@ func (a *attemptSession) callerEvidenceHandled() bool {
 // nothing yields no event, and BF104's pending-evidence path remains in charge.
 // It runs only for the client-close command and stays bounded; the caller's
 // cancel owner supplies the deadline and its close-on-timeout unblocks the read.
-func (a *attemptSession) drainClosedTurnProviderUsage(ctx context.Context, cmd sdkterminal.Command, inner aipapi.ManagedEventStream) error {
-	if cmd != sdkterminal.CommandClose || a == nil || inner == nil {
+func (a *attemptSession) drainClosedTurnProviderUsage(ctx context.Context, cmd sdkterminal.Command, slot *innerStreamSlot) error {
+	if cmd != sdkterminal.CommandClose || a == nil || slot == nil {
 		return nil
 	}
-	return a.drainProviderEvidence(ctx, inner)
+	return a.drainProviderEvidence(ctx, slot)
 }
 
 // drainCallerGoneProviderUsageOnCancel runs the receive-loop caller-cancel
@@ -166,7 +167,7 @@ func (a *attemptSession) evidenceLogger() *slog.Logger {
 	return a.finalStreamObs.Log
 }
 
-func (a *attemptSession) drainProviderEvidence(ctx context.Context, inner aipapi.ManagedEventStream) error {
+func (a *attemptSession) drainProviderEvidence(ctx context.Context, slot *innerStreamSlot) error {
 	// The caller-gone evidence read already spent the one budget for this
 	// attempt. A close or receive-loop drain must not open a second window on
 	// the same provider stream.
@@ -180,7 +181,7 @@ func (a *attemptSession) drainProviderEvidence(ctx context.Context, inner aipapi
 		return nil
 	}
 	defer a.recvMu.Unlock()
-	_, err := a.drainProviderEvidenceLocked(ctx, time.Time{}, inner)
+	_, err := a.drainProviderEvidenceLocked(ctx, time.Time{}, slot)
 	return err
 }
 
@@ -188,7 +189,11 @@ func (a *attemptSession) drainProviderEvidence(ctx context.Context, inner aipapi
 // holds recvMu. A zero deadline keeps the existing one-second budget; otherwise
 // the deadline is the cancellation observer's 1 s window, measured from the
 // observer's own start, so a late read cannot extend the transport's life.
-func (a *attemptSession) drainProviderEvidenceLocked(ctx context.Context, deadline time.Time, inner aipapi.ManagedEventStream) (int, error) {
+func (a *attemptSession) drainProviderEvidenceLocked(ctx context.Context, deadline time.Time, slot *innerStreamSlot) (int, error) {
+	if slot == nil || slot.stream == nil {
+		return 0, nil
+	}
+	inner := slot.stream
 	readCtx, cancel := context.WithTimeout(ctx, cancelProviderEvidenceBudget)
 	if !deadline.IsZero() {
 		cancel()
@@ -197,12 +202,25 @@ func (a *attemptSession) drainProviderEvidenceLocked(ctx context.Context, deadli
 	defer cancel()
 	captured := 0
 	for range cancelProviderEvidenceMaxEvents {
+		// An ended backend is never read again: a stream that already
+		// returned io.EOF to the receive loop (or to an earlier drain) has
+		// no provider frame left to capture. The EOF fact lives on the
+		// stream's slot, retained through detach, so it covers the detached
+		// stream cleanup was handed and cannot end a replacement's slot;
+		// the drain's own bounds still cap reads of a detached stream it
+		// was handed.
+		if slot.hasEnded() {
+			break
+		}
 		ev, err := safety.CallValue(safety.BoundaryBackend, "backend_recv", func() (aipapi.Event, error) {
 			return inner.Recv(readCtx)
 		})
 		if err != nil {
 			if backendReceivePanic(err) {
 				return captured, err
+			}
+			if errors.Is(err, io.EOF) {
+				slot.markEnded()
 			}
 			break
 		}

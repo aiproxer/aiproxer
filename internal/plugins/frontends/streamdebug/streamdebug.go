@@ -2,7 +2,6 @@ package streamdebug
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/core/diag"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // Enabled reports whether verbose local turn diagnostics are enabled.
@@ -30,7 +30,7 @@ func LogCall(ctx context.Context, log *slog.Logger, frontend string, call *aipap
 		ctx, "aip.debug.frontend_call",
 		"frontend", frontend,
 		"call_id", call.ID,
-		"trace_id", diag.StableCallID(call),
+		"trace_id", callTraceID(ctx, call),
 		"a_leg_id", strings.TrimSpace(call.Session.ALegID),
 		"operation", string(call.Invocation.Operation),
 		"route_selector", selector,
@@ -80,10 +80,17 @@ func LogExecuteOpened(ctx context.Context, log *slog.Logger, frontend string, ca
 		ctx, "aip.debug.frontend_execute_opened",
 		"frontend", frontend,
 		"call_id", call.ID,
-		"trace_id", diag.StableCallID(call),
+		"trace_id", callTraceID(ctx, call),
 		"a_leg_id", strings.TrimSpace(call.Session.ALegID),
 		"duration_ms", time.Since(start).Milliseconds(),
 	)
+}
+
+func callTraceID(ctx context.Context, call *aipapi.Call) string {
+	if id := strings.TrimSpace(call.ID); id != "" {
+		return id
+	}
+	return diag.TraceID(ctx)
 }
 
 // Wrap logs stream progress and terminal state while preserving EventStream semantics.
@@ -96,7 +103,7 @@ func Wrap(ctx context.Context, log *slog.Logger, frontend string, call *aipapi.C
 	}
 	traceID := diag.TraceID(ctx)
 	if traceID == "" {
-		traceID = diag.StableCallID(call)
+		traceID = strings.TrimSpace(call.ID)
 	}
 	aLegID := diag.ALegID(ctx)
 	if aLegID == "" {
@@ -132,6 +139,13 @@ type stream struct {
 	terminalLogged bool
 }
 
+func (s *stream) traceAttrID() string {
+	if id := strings.TrimSpace(s.call.ID); id != "" {
+		return id
+	}
+	return s.traceID
+}
+
 func (s *stream) Recv(ctx context.Context) (aipapi.Event, error) {
 	ev, err := s.inner.Recv(ctx)
 	if err != nil {
@@ -159,7 +173,7 @@ func (s *stream) Recv(ctx context.Context) (aipapi.Event, error) {
 			ctx, "aip.debug.stream_first_event",
 			"frontend", s.frontend,
 			"call_id", s.call.ID,
-			"trace_id", diag.StableCallID(s.call),
+			"trace_id", s.traceAttrID(),
 			"a_leg_id", strings.TrimSpace(s.call.Session.ALegID),
 			"event_kind", string(ev.Kind),
 			"duration_ms", time.Since(s.start).Milliseconds(),
@@ -170,7 +184,7 @@ func (s *stream) Recv(ctx context.Context) (aipapi.Event, error) {
 			ctx, "aip.debug.stream_event",
 			"frontend", s.frontend,
 			"call_id", s.call.ID,
-			"trace_id", diag.StableCallID(s.call),
+			"trace_id", s.traceAttrID(),
 			"event_index", s.count,
 			"event_kind", string(ev.Kind),
 			"tool_call_id", ev.ToolCallID,
@@ -208,7 +222,7 @@ func (s *stream) logTerminal(ctx context.Context, err error) {
 		ctx, "aip.debug.stream_terminal",
 		"frontend", s.frontend,
 		"call_id", s.call.ID,
-		"trace_id", diag.StableCallID(s.call),
+		"trace_id", s.traceAttrID(),
 		"a_leg_id", strings.TrimSpace(s.call.Session.ALegID),
 		"status", status,
 		"error", errString(err),
@@ -225,7 +239,7 @@ func (s *stream) logContentFirst(ctx context.Context, kind aipapi.EventKind, del
 		ctx, "aip.debug.stream_first_content_event",
 		"frontend", s.frontend,
 		"call_id", s.call.ID,
-		"trace_id", diag.StableCallID(s.call),
+		"trace_id", s.traceAttrID(),
 		"a_leg_id", strings.TrimSpace(s.call.Session.ALegID),
 		"event_kind", string(kind),
 		"delta_bytes", len(delta),
@@ -267,9 +281,9 @@ type bodySummary struct {
 }
 
 func summarizeBody(body []byte) bodySummary {
-	out := bodySummary{valid: json.Valid(body)}
-	var top map[string]json.RawMessage
-	if json.Unmarshal(body, &top) != nil {
+	out := bodySummary{valid: jsoncodec.Valid(body)}
+	var top map[string]jsoncodec.RawMessage
+	if jsoncodec.Unmarshal(body, &top) != nil {
 		return out
 	}
 	keys := make([]string, 0, len(top))
@@ -278,21 +292,21 @@ func summarizeBody(body []byte) bodySummary {
 	}
 	out.keys = stableStrings(keys)
 	if raw := top["model"]; len(raw) > 0 {
-		_ = json.Unmarshal(raw, &out.model)
+		_ = jsoncodec.Unmarshal(raw, &out.model)
 	}
 	if raw := top["messages"]; len(raw) > 0 {
-		var msgs []json.RawMessage
-		if json.Unmarshal(raw, &msgs) == nil {
+		var msgs []jsoncodec.RawMessage
+		if jsoncodec.Unmarshal(raw, &msgs) == nil {
 			out.messages = len(msgs)
 		}
 	}
 	if raw := top["input"]; len(raw) > 0 {
-		var items []json.RawMessage
-		if json.Unmarshal(raw, &items) == nil {
+		var items []jsoncodec.RawMessage
+		if jsoncodec.Unmarshal(raw, &items) == nil {
 			out.inputItems = len(items)
 		} else {
 			var text string
-			if json.Unmarshal(raw, &text) == nil && text != "" {
+			if jsoncodec.Unmarshal(raw, &text) == nil && text != "" {
 				out.inputItems = 1
 			}
 		}

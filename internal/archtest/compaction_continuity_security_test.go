@@ -157,8 +157,15 @@ func TestCompactionContinuitySecurity_ExtractorEgressIsSanitizedAndContentBounde
 	if req.SessionMode != auxiliary.SessionModeDetached || req.Call == nil || req.Call.ToolChoice.Mode != aipapi.ToolChoiceNone {
 		t.Fatalf("child request lost detached/no-tools policy: %+v", req)
 	}
-	if len(req.Call.Messages) != 2 {
-		t.Fatalf("extractor must build one fixed system prompt plus one data prompt, got %d messages", len(req.Call.Messages))
+	if req.Call.Messages != nil || len(req.Call.Instructions) != 1 || len(req.Call.Items) != 1 {
+		t.Fatalf("extractor must build nil Messages, one fixed instruction and one user item: %+v", req.Call)
+	}
+	instruction, item := req.Call.Instructions[0], req.Call.Items[0]
+	if instruction.Role != aipapi.RoleSystem || !reflect.DeepEqual(instruction.Parts, []aipapi.Part{aipapi.TextPart(extractor.SystemPrompt)}) {
+		t.Fatalf("extractor fixed system instruction changed: %+v", instruction)
+	}
+	if item.Kind != aipapi.ItemKindMessage || item.Role != aipapi.RoleUser || len(item.Content) != 1 || item.Content[0].Kind != aipapi.ContentPartText {
+		t.Fatalf("extractor data prompt must be one typed user text item: %+v", item)
 	}
 	rawCall, err := json.Marshal(req.Call)
 	if err != nil {

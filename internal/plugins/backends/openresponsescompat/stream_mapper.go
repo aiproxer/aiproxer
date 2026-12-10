@@ -2,12 +2,13 @@ package openresponsescompat
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	proto "github.com/aiproxer/aiproxer/internal/plugins/protocols/openresponses"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // remoteStreamEvent is the decoded body of one remote SSE event. The outer
@@ -34,7 +35,7 @@ func decodeRemoteStreamEvent(id string, rec sseRecord) (*remoteStreamEvent, erro
 		return nil, fmt.Errorf("%s: %w: SSE event %q carries no data payload", id, ErrMalformedResponse, rec.eventType)
 	}
 	var ev remoteStreamEvent
-	if err := json.Unmarshal(data, &ev); err != nil {
+	if err := jsoncodec.Unmarshal(data, &ev); err != nil {
 		return nil, fmt.Errorf("%s: %w: malformed SSE event body: %v", id, ErrMalformedResponse, err)
 	}
 	if strings.TrimSpace(ev.Type) == "" {
@@ -100,6 +101,9 @@ func (m *streamMapper) Native() NativeEvidence {
 // slice means the record produced no canonical events (extension/error
 // carriers, item metadata, or [DONE]).
 func (m *streamMapper) mapRecord(rec sseRecord) ([]aipapi.Event, error) {
+	if !utf8.Valid(rec.data) {
+		return nil, m.malformed("SSE data contains invalid UTF-8")
+	}
 	if isDONESeRecord(rec.data) {
 		if m.sawDone {
 			return nil, m.malformed("duplicate [DONE]")
@@ -583,13 +587,13 @@ func (m *streamMapper) mapTerminal(ev *remoteStreamEvent, status string) ([]aipa
 	return events, nil
 }
 
-func (m *streamMapper) parseErrorPayload(raw json.RawMessage) (*proto.WireErrorDetails, error) {
+func (m *streamMapper) parseErrorPayload(raw jsoncodec.RawMessage) (*proto.WireErrorDetails, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || string(trimmed) == "null" {
 		return nil, nil
 	}
 	var details proto.WireErrorDetails
-	if err := json.Unmarshal(trimmed, &details); err != nil {
+	if err := jsoncodec.Unmarshal(trimmed, &details); err != nil {
 		return nil, m.malformed("malformed error payload: %v", err)
 	}
 	return &details, nil

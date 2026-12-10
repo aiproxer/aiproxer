@@ -10,12 +10,12 @@ package proxymemoryhttp
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 
 	"github.com/aiproxer/aiproxer/internal/plugins/features/proxymemory"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // settingsSegment is the settings resource's path segment under the memory
@@ -163,7 +163,7 @@ func (h *handler) handleSettingsDelete(w http.ResponseWriter, r *http.Request, p
 // or any other member the resource does not own.
 func decodeSettingsBody(body []byte) (proxymemory.OwnerOverrides, error) {
 	var in *settingsBodyJSON
-	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder := jsoncodec.NewDecoder(bytes.NewReader(body))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&in); err != nil {
 		return proxymemory.OwnerOverrides{}, err

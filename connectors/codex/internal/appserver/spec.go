@@ -2,11 +2,12 @@ package appserver
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/connector-support/acp"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
@@ -86,7 +87,7 @@ func extractReasoningEffort(call *aipapi.Call) string {
 	for _, key := range []string{"reasoning_effort", "codex.reasoning_effort"} {
 		if raw, ok := call.Extensions[key]; ok {
 			var s string
-			if json.Unmarshal(raw, &s) == nil && strings.TrimSpace(s) != "" {
+			if jsoncodec.Unmarshal(raw, &s) == nil && strings.TrimSpace(s) != "" {
 				return strings.TrimSpace(s)
 			}
 		}
@@ -99,7 +100,7 @@ func extractReasoningEffort(call *aipapi.Call) string {
 // literals and panic on error), this function takes caller-supplied params
 // and therefore propagates the json.Marshal error normally.
 func buildTurnStartRequest(params map[string]any, rpcID int64) ([]byte, error) {
-	pb, err := json.Marshal(params)
+	pb, err := jsoncodec.Marshal(params)
 	if err != nil {
 		return nil, err
 	}
@@ -107,9 +108,9 @@ func buildTurnStartRequest(params map[string]any, rpcID int64) ([]byte, error) {
 		"jsonrpc": "2.0",
 		"id":      rpcID,
 		"method":  "turn/start",
-		"params":  json.RawMessage(pb),
+		"params":  jsoncodec.RawMessage(pb),
 	}
-	return json.Marshal(req)
+	return jsoncodec.Marshal(req)
 }
 
 // mustMarshalJSON encodes v as JSON and panics on error. Reserved for
@@ -121,7 +122,7 @@ func buildTurnStartRequest(params map[string]any, rpcID int64) ([]byte, error) {
 // "Returned errors MUST always be checked — NEVER discard with `_`"). The
 // %T in the panic message names the offending value type for faster triage.
 func mustMarshalJSON(v any) []byte {
-	b, err := json.Marshal(v)
+	b, err := jsoncodec.Marshal(v)
 	if err != nil {
 		panic(fmt.Sprintf("codex app-server: mustMarshalJSON(%T): %v", v, err))
 	}
@@ -154,7 +155,7 @@ func runCodexHandshake(ctx context.Context, cli *codexClient, transport acp.Tran
 		"jsonrpc": "2.0",
 		"id":      initID,
 		"method":  "initialize",
-		"params":  json.RawMessage(initParams),
+		"params":  jsoncodec.RawMessage(initParams),
 	})
 	initResp, err := transport.CallUnary(ctx, initReq, 0)
 	if err != nil {
@@ -188,7 +189,7 @@ func runCodexHandshake(ctx context.Context, cli *codexClient, transport acp.Tran
 		"jsonrpc": "2.0",
 		"id":      threadID,
 		"method":  "thread/start",
-		"params":  json.RawMessage(tpb),
+		"params":  jsoncodec.RawMessage(tpb),
 	})
 	threadResp, err := transport.CallUnary(ctx, threadReq, 0)
 	if err != nil {
@@ -207,7 +208,7 @@ func runCodexHandshake(ctx context.Context, cli *codexClient, transport acp.Tran
 			} `json:"thread"`
 		} `json:"result"`
 	}
-	if err := json.Unmarshal(threadResp, &resp); err != nil {
+	if err := jsoncodec.Unmarshal(threadResp, &resp); err != nil {
 		return "", fmt.Errorf("thread/start: decode result: %w", err)
 	}
 	tid := resp.Result.ID
@@ -227,7 +228,7 @@ func checkRPCError(raw []byte, method string) error {
 			Code int `json:"code"`
 		} `json:"error"`
 	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
+	if err := jsoncodec.Unmarshal(raw, &resp); err != nil {
 		return fmt.Errorf("%s: decode response: %w", method, err)
 	}
 	if resp.Error != nil {

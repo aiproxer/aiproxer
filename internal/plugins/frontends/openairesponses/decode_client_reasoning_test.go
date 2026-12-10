@@ -29,16 +29,16 @@ func TestDecodeCreate_CodexReasoningHistoryRequiresReplay(t *testing.T) {
 		t.Fatalf("decode: %v", err)
 	}
 	found := false
-	for _, m := range d.Call.Messages {
-		for _, p := range m.Parts {
-			if p.Kind == aipapi.PartReasoning && p.Reasoning != nil &&
-				p.Reasoning.Dialect == aipapi.ReasoningDialectOpenAIResponsesItemV1 {
+	for _, item := range d.Call.Items {
+		for _, part := range item.Content {
+			if part.Kind == aipapi.ContentPartReasoning && part.Reasoning != nil &&
+				part.Reasoning.Dialect == aipapi.ReasoningDialectOpenAIResponsesItemV1 {
 				found = true
 			}
 		}
 	}
 	if !found {
-		t.Fatalf("decoded history must carry responses-dialect PartReasoning: %+v", d.Call.Messages)
+		t.Fatalf("decoded history must carry responses-dialect reasoning: %+v", d.Call.Items)
 	}
 	if !slices.Contains(aipapi.RequiredCapabilities(*d.Call), aipapi.CapabilityReasoningReplay) {
 		t.Fatal("decoded history must require reasoning_replay")

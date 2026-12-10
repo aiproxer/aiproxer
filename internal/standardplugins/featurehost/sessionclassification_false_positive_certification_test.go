@@ -28,12 +28,11 @@ package featurehost
 //     store instance. A row with an empty or otherwise non-positive kind is
 //     reported as a row that must not exist.
 //
-// Nothing here re-implements a classification rule, a tool category, a store, or
-// a wire profile. Requirements 1.2, 3.2, 3.4-3.8, 12.2 and 12.3 are certified
+// Nothing here re-implements a classification rule, a tool category, or a
+// store. Requirements 1.2, 3.2, 3.4-3.8, 12.2 and 12.3 are certified
 // against the real composed surfaces: a real featurehost process, a real compiled
 // generation whose classifier is the production one, the real generic-core
-// executor on both the canonical and the large-payload wire lane, and the
-// production durable SQLite store.
+// executor, and the production durable SQLite store.
 //
 // The remote half of requirement 6.8 (a below-threshold or failed remote decision
 // must not persist a negative classification) needs a hermetic decider, so it lives
@@ -54,7 +53,6 @@ import (
 	"testing"
 
 	"github.com/aiproxer/aiproxer/internal/core/extensions"
-	"github.com/aiproxer/aiproxer/internal/core/largebody"
 	"github.com/aiproxer/aiproxer/internal/core/runtime"
 	featurestate "github.com/aiproxer/aiproxer/internal/plugins/features/sessionclassification"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
@@ -819,9 +817,8 @@ func falsePositiveAssertRowAbsent(tb testing.TB, database *bun.DB, sessionID, wh
 // ---------------------------------------------------------------------------
 
 // falsePositiveRig is one compiled generation's serving surfaces: the canonical
-// executor (with the observing consumer and the delivery recorder) plus the wire
-// executor, both bound to the same durable database and the same process-owned
-// classification state.
+// executor (with the observing consumer and the delivery recorder), bound to the
+// durable database and the process-owned classification state.
 type falsePositiveRig struct {
 	database  *bun.DB
 	workspace *crossHarnessWorkspaceResolver
@@ -830,8 +827,6 @@ type falsePositiveRig struct {
 
 	canonical     *runtime.Executor
 	canonicalOpen *atomic.Int32
-	wire          *runtime.Executor
-	wireOpen      *atomic.Int32
 }
 
 // falsePositiveHarness is a real featurehost process with TWO started compiled
@@ -901,10 +896,7 @@ func newFalsePositiveRig(
 	generation.start(tb)
 	canonical, canonicalOpen := certificationExecutorWithWorkspace(tb, database,
 		certificationPlanesWithConsumer(tb, generation.planes, consumer), workspace, delivery)
-	// The wire lane gets the unmodified plane set: adding the observing consumer
-	// would occupy a canonical-required plane and statically block the wire lane,
 	// which is the condition task 7.3 recorded.
-	wire, wireOpen := certificationExecutorWithWorkspace(tb, database, generation.planes, workspace)
 	return &falsePositiveRig{
 		database:      database,
 		workspace:     workspace,
@@ -912,8 +904,6 @@ func newFalsePositiveRig(
 		delivery:      delivery,
 		canonical:     canonical,
 		canonicalOpen: canonicalOpen,
-		wire:          wire,
-		wireOpen:      wireOpen,
 	}
 }
 
@@ -1095,52 +1085,6 @@ func (rig *falsePositiveRig) serveFalsePositiveTurn(
 	return turn
 }
 
-// serveFalsePositiveWire runs one wire turn carrying the fixture's bounded proof
-// evidence. The wire proof deliberately carries no prompt material
-// (requirements 5.2, 5.5), so a prompt-only fixture's wire parity is about the
-// absent evidence staying unknown rather than about the prompt.
-func (rig *falsePositiveRig) serveFalsePositiveWire(
-	t *testing.T,
-	clientSessionID string,
-	c falsePositiveCase,
-	decisive *decisiveRule,
-) crossHarnessOutcome {
-	t.Helper()
-	rig.workspace.set(falsePositiveMarkers(c, decisive))
-	categories := sdkclassification.ToolCategorySet(0)
-	for _, tool := range falsePositiveToolDefs(c, decisive) {
-		categories = categories.AddToolName(tool.Name)
-	}
-	evidence := sdkclassification.Evidence{
-		Operation:       aipapi.OperationOpenAIChatCompletions,
-		ClientUserAgent: falsePositiveIdentity(c, decisive),
-		ToolCategories:  categories,
-	}
-	source := certificationNewWireSource(t, crossHarnessWireBody)
-	assessment := certificationWireAssessment(t, source)
-	proof := largebody.Proof{
-		ProfileID:              "openai-chat",
-		Operation:              aipapi.OperationOpenAIChatCompletions,
-		Delivery:               aipapi.DeliveryModeStreaming,
-		Identity:               largebody.NewIdentityDigest([32]byte{0x70, 0x70, 0x70, 0x70}),
-		Session:                certificationNewWireSession(clientSessionID),
-		ClassificationEvidence: evidence,
-	}
-	ctx := largebody.ContextWithWireProof(context.Background(), proof, "req-"+clientSessionID)
-	result, err := rig.wire.ExecuteLargeBody(ctx, assessment, source)
-	if err != nil {
-		t.Fatalf("wire turn for %q: ExecuteLargeBody: %v", c.ID, err)
-	}
-	if _, err := aipapi.Collect(context.Background(), result.Stream); err != nil {
-		t.Fatalf("wire turn for %q: collect: %v", c.ID, err)
-	}
-	if rig.wireOpen.Load() == 0 {
-		t.Fatalf("wire turn for %q never opened the backend", c.ID)
-	}
-	record, found := certificationLoadRow(t, rig.database, result.Session.AuthoritativeSessionID)
-	return crossHarnessOutcome{Durable: record.Classification, DurableSet: found}
-}
-
 // ---------------------------------------------------------------------------
 // Delivered-evidence census
 // ---------------------------------------------------------------------------
@@ -1277,7 +1221,7 @@ func falsePositiveAssertNoDecisiveRuleFired(tb testing.TB, decision featurestate
 
 // TestFalsePositiveMatrixKeepsTechnicalChatAndAmbiguousClientsUnknown is the
 // load-bearing 10.2 suite. Every fixture is served through the real canonical
-// stage and the real wire stage, and each is required to:
+// stage, and each is required to:
 //
 //   - project the exact zero-value unknown to a downstream consumer;
 //   - create NO durable row at all, verified per session through an independent
@@ -1312,14 +1256,6 @@ func TestFalsePositiveMatrixKeepsTechnicalChatAndAmbiguousClientsUnknown(t *test
 		falsePositiveAssertNoDecisiveRuleFired(t,
 			falsePositiveEvaluateLocal(c, turn.Delivered, falsePositiveMarkers(c, nil)), c.ID)
 		falsePositiveAssertRowAbsent(t, rig.database, sessionID, fmt.Sprintf("fixture %q", c.ID))
-
-		// Wire parity: the same bounded evidence must leave the wire lane unknown
-		// with no committed row either (requirements 5.3, 5.4, 12.7).
-		wire := rig.serveFalsePositiveWire(t, clientSessionID+"-wire", c, nil)
-		if wire.DurableSet || wire.Durable.IsCodingAgent() {
-			t.Errorf("fixture %q: wire lane committed %+v (set=%t), want unknown with no row",
-				c.ID, wire.Durable, wire.DurableSet)
-		}
 
 		t.Logf("  %-42s %-36s %-12s ua=%-46q tools=%-28v markers=%v -> %s/%s durable=%t streamed=%t %s",
 			c.ID, c.Shape, c.Covers, turn.Delivered.UserAgent, turn.Delivered.ToolNames,

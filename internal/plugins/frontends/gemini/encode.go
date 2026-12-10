@@ -2,13 +2,13 @@ package gemini
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/execerr"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/internal/core/stream"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/frontendpipe"
@@ -129,9 +129,9 @@ type gemCandPart struct {
 }
 
 type gemFuncCallWire struct {
-	ID   string          `json:"id,omitempty"`
-	Name string          `json:"name"`
-	Args json.RawMessage `json:"args"`
+	ID   string               `json:"id,omitempty"`
+	Name string               `json:"name"`
+	Args jsoncodec.RawMessage `json:"args"`
 }
 
 type gemUsageStreamWire struct {
@@ -254,7 +254,7 @@ func WriteNonStreamJSON(ctx context.Context, w http.ResponseWriter, call *aipapi
 	sessionwire.WriteResponseCarriers(w, call)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	return json.NewEncoder(w).Encode(resp)
+	return jsoncodec.NewEncoder(w).Encode(resp)
 }
 
 // WriteStreamSSE emits Gemini stream chunks incrementally from the canonical stream.
@@ -350,11 +350,6 @@ func WriteStreamSSE(ctx context.Context, w http.ResponseWriter, call *aipapi.Cal
 		}
 		return false, nil
 	}, func(err error) error {
-		status, message, rpcStatus := frontendpipe.MapGeminiExecuteError(execerr.ClassifyExecute(err))
-		var failure wireAPIError
-		failure.Error.Code = status
-		failure.Error.Message = message
-		failure.Error.Status = rpcStatus
-		return stream.FlushSSEDataJSON(w, fl, failure)
+		return stream.FlushSSEDataJSON(w, fl, executeAPIError(execerr.ClassifyExecute(err)))
 	})
 }

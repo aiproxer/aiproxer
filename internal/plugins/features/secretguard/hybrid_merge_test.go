@@ -393,38 +393,13 @@ func TestScanCall_RetainsExactPrivateOccurrencesAlongsideSDKFindings(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	call := &aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("prefix " + testkit.SyntheticOpenAIAPIKey)}}}}
+	call := &aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "prefix " + testkit.SyntheticOpenAIAPIKey}}}}}
 	out, err := scanCall(t.Context(), call, engine.AsMatcher(engine.NewMatcher(cat)), modeScan, 1024, &GenerationServices{betterLeaksEnabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(out.Findings) != 1 || len(out.exactPrivateFindings) != 1 || len(out.exactPrivateFindings[0].occurrences) != 1 {
 		t.Fatalf("scan output lost private exact occurrence: findings=%#v private=%#v", out.Findings, out.exactPrivateFindings)
-	}
-}
-
-func TestScanCall_HybridMergeDistinguishesToolResultTextAndJSONFields(t *testing.T) {
-	t.Parallel()
-
-	cat, err := engine.BuildCatalog([]engine.CatalogInput{{
-		Name: "API_KEY", Value: "123456789", SourceCategory: sdk.SourceCategoryProxyEnv,
-	}}, 8)
-	if err != nil {
-		t.Fatal(err)
-	}
-	call := &aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleTool, Parts: []aipapi.Part{{
-		Kind: aipapi.PartToolResult, ToolCallID: "call-1", Text: "123456789", Content: json.RawMessage(`123456789`),
-	}}}}}
-	out, err := scanCall(t.Context(), call, engine.AsMatcher(engine.NewMatcher(cat)), modeScan, 1024, &GenerationServices{betterLeaksEnabled: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := mergeHybridFindings(out.exactPrivateFindings, nil, DetectorFacts{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(got) != 1 || got[0].OccurrenceCount != 2 {
-		t.Fatalf("same-location tool-result fields were merged: sdk=%+v merged=%+v", out.Findings, got)
 	}
 }
 
@@ -437,8 +412,8 @@ func TestScanCall_HybridMergePreservesEscapedJSONCardinality(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	call := &aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{
-		Kind: aipapi.PartJSON, Content: json.RawMessage(`["abcdefgh9","a\u0062cdefgh9"]`),
+	call := &aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{
+		Kind: aipapi.ContentPartJSON, Text: `["abcdefgh9","a\u0062cdefgh9"]`,
 	}}}}}
 	out, err := scanCall(t.Context(), call, engine.AsMatcher(engine.NewMatcher(cat)), modeScan, 1024, &GenerationServices{betterLeaksEnabled: true})
 	if err != nil {
@@ -462,9 +437,9 @@ func TestScanCall_HybridMergeDeduplicatesEscapedBetterLeaksOccurrence(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	call := &aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{
-		Kind:    aipapi.PartJSON,
-		Content: json.RawMessage(`{"token":"\u0067hp_aB3dE5fG7hI9jK1mN3pQ5rS7tU9vW1xY3zA5"}`),
+	call := &aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{
+		Kind: aipapi.ContentPartJSON,
+		Text: `{"token":"\u0067` + adapterGitHubToken[1:] + `"}`,
 	}}}}}
 	out, err := scanCall(t.Context(), call, engine.AsMatcher(engine.NewMatcher(cat)), modeScan, 1024, &GenerationServices{betterLeaksEnabled: true})
 	if err != nil {
@@ -501,9 +476,9 @@ func TestScanCall_HybridMergeNumericEscapedExactOccurrenceCardinality(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	call := &aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{
-		Kind:    aipapi.PartJSON,
-		Content: json.RawMessage(`["123456789","\u003123456789"]`),
+	call := &aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{
+		Kind: aipapi.ContentPartJSON,
+		Text: `["123456789","\u003123456789"]`,
 	}}}}}
 	out, err := scanCall(t.Context(), call, engine.AsMatcher(engine.NewMatcher(cat)), modeScan, 1024, &GenerationServices{betterLeaksEnabled: true})
 	if err != nil {
@@ -527,9 +502,9 @@ func TestScanCall_HybridMergeEscapedJSONKeyWithBetterLeaksProvenance(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	call := &aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{
-		Kind:    aipapi.PartJSON,
-		Content: json.RawMessage(`{"\u0067hp_aB3dE5fG7hI9jK1mN3pQ5rS7tU9vW1xY3zA5":"value"}`),
+	call := &aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{
+		Kind: aipapi.ContentPartJSON,
+		Text: `{"\u0067` + adapterGitHubToken[1:] + `":"value"}`,
 	}}}}}
 	out, err := scanCall(t.Context(), call, engine.AsMatcher(engine.NewMatcher(cat)), modeScan, 1024, &GenerationServices{betterLeaksEnabled: true})
 	if err != nil {
@@ -566,9 +541,9 @@ func TestScanCall_RedactJSONShortCircuitDoesNotCollectUnvisitedTokens(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	call := &aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{
-		Kind:    aipapi.PartJSON,
-		Content: json.RawMessage(`{"first":123456789,"later":"123456789"}`),
+	call := &aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{
+		Kind: aipapi.ContentPartJSON,
+		Text: `{"first":123456789,"later":"123456789"}`,
 	}}}}}
 	out, err := scanCall(t.Context(), call, engine.AsMatcher(engine.NewMatcher(cat)), modeRedact, 1024, &GenerationServices{betterLeaksEnabled: true, redaction: engine.MatcherOptions{MaskByte: '*'}})
 	if err == nil {
@@ -603,9 +578,9 @@ func TestScanCall_ExactJSONSemanticTokenMappingMatchesCanonicalTraversal(t *test
 			if err != nil {
 				t.Fatal(err)
 			}
-			call := &aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{
-				Kind:    aipapi.PartJSON,
-				Content: json.RawMessage(tc.raw),
+			call := &aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{
+				Kind: aipapi.ContentPartJSON,
+				Text: tc.raw,
 			}}}}}
 			out, err := scanCall(t.Context(), call, engine.AsMatcher(engine.NewMatcher(cat)), modeScan, 1024, &GenerationServices{betterLeaksEnabled: true})
 			if err != nil {
@@ -645,8 +620,8 @@ func TestScanCall_ExactJSONSemanticTokenMappingCanonicalEdgeFixtures(t *testing.
 			if err != nil {
 				t.Fatal(err)
 			}
-			call := &aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{
-				Kind: aipapi.PartJSON, Content: json.RawMessage(tc.raw),
+			call := &aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{
+				Kind: aipapi.ContentPartJSON, Text: tc.raw,
 			}}}}}
 			out, err := scanCall(t.Context(), call, engine.AsMatcher(engine.NewMatcher(cat)), modeScan, 1024, &GenerationServices{betterLeaksEnabled: true})
 			if err != nil {

@@ -85,7 +85,7 @@ func TestParallelRoundReducer_CanceledWinnerKeepsObservedProviderCost(t *testing
 	cancel()
 
 	reducer := newParallelRoundReducer(ex, req, entries, candidates, nil)
-	opened, err := reducer.Reduce(ctx, []parallelArmOutcome{winner})
+	opened, err := reducer.Reduce(ctx, nil, []parallelArmOutcome{winner})
 	require.ErrorIs(t, err, context.Canceled, "a canceled request must not publish the unserved winner")
 	require.Nil(t, opened.ready)
 
@@ -145,7 +145,7 @@ func TestParallelRoundReducer_PostDecisionFailureKeepsWinnerObservedCost(t *test
 	}
 
 	reducer := newParallelRoundReducer(ex, req, entries, candidates, nil)
-	opened, err := reducer.Reduce(context.Background(), []parallelArmOutcome{winner})
+	opened, err := reducer.Reduce(context.Background(), nil, []parallelArmOutcome{winner})
 	require.Error(t, err, "the post-decision state write must fail")
 	require.Nil(t, opened.ready)
 

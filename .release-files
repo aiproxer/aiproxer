@@ -1,54 +1,29 @@
-# Comments and blank lines are ignored by scripts/check-release-clean.sh.
-# Release file manifest. Defines approved path patterns and exact files in the repository.
-# Non-release metadata (Kiro SDD specs, agent skills, docs, github workflows) use pattern wildcards.
-
-# Root-level configuration, metadata and documentation
-.coderabbit.yaml
+# Source distribution file patterns. Comments and blank lines are ignored.
+#
+# This manifest describes the published tree only. Development metadata that the
+# export omits (delivery workflows, lint and secret-scan configuration, agent
+# workspaces, and the private README/AGENTS/Makefile variants) is deliberately
+# absent: every entry below names a file or tree a reader of the distribution
+# receives.
 .gitattributes
 .gitignore
-.gitleaks.toml
-.golangci.yml
 .goreleaser.yaml
 .release-files
 AGENTS.md
 CLAUDE.md
-VISION.md
+LICENSE
 Makefile
 README.md
-LICENSE
 config.yaml
 go.mod
 go.sum
-skills-lock.json
-
-# Tooling, workflows, and workspace configurations
 .github/**
-.githooks/**
-.jules/**
-.cursor/**
-.vscode/**
-
-# Kiro SDD specifications, steering, and history
-.kiro/**
-
-# Agent skills, rules, and workspace configurations
-.agents/**
-.codex/**
-.opencode/**
-.pi/**
-
-# Project documentation and specifications
-docs/**
-archived/**
-specs/**
-
-# Core source code, components, plugins, connectors, scripts, and test assets
 api/**
 cmd/**
 config/**
 connector-support/**
 connectors/**
-enterprise/**
+docs/**
 internal/**
 pkg/**
 scripts/**

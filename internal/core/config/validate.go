@@ -9,6 +9,7 @@ import (
 	"unicode"
 
 	"github.com/aiproxer/aiproxer/internal/core/identity"
+	"github.com/aiproxer/aiproxer/internal/core/spill"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
@@ -51,6 +52,15 @@ func ValidateWithCapabilities(cfg *Config, capabilities CapabilitySet) error {
 		return err
 	}
 	if err := validateContinuityStores(cfg); err != nil {
+		return err
+	}
+	if err := cfg.ValidateLiveVisibility(); err != nil {
+		return err
+	}
+	if err := validateAdminBlocks(cfg); err != nil {
+		return err
+	}
+	if err := validateBackendOverrides(cfg); err != nil {
 		return err
 	}
 	if err := validateLogging(cfg); err != nil {
@@ -107,7 +117,7 @@ func ValidateWithCapabilities(cfg *Config, capabilities CapabilitySet) error {
 	if err := validateEnterpriseOnlyAccountingKeys(cfg, capabilities); err != nil {
 		return err
 	}
-	if err := validateNativeAPIs(cfg, capabilities); err != nil {
+	if err := validateEnterpriseOpaqueConfig(cfg, capabilities); err != nil {
 		return err
 	}
 	if err := validateAccounting(cfg); err != nil {
@@ -298,7 +308,10 @@ func validateServer(cfg *Config) error {
 	if s.MaxInflightDecodeBytes < s.EffectiveMaxRequestBodyBytesForBudget() {
 		return fmt.Errorf("server.max_inflight_decode_bytes: must be >= max single request body (%d bytes)", s.EffectiveMaxRequestBodyBytesForBudget())
 	}
-	if err := validateLargePayloadFastPath(s); err != nil {
+	if err := s.PrefixReuse.Validate(); err != nil {
+		return err
+	}
+	if err := validateServerSpill(s.Spill); err != nil {
 		return err
 	}
 	for _, chk := range []struct {
@@ -315,6 +328,25 @@ func validateServer(cfg *Config) error {
 		if err := parsePositiveDurationOptional("server."+chk.name, chk.val); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// validateServerSpill checks the process-wide spill settings. The ledger admits
+// whole slabs, so a positive budget below one slab would silently disable
+// spilling and is rejected instead.
+func validateServerSpill(s SpillConfig) error {
+	if s.ThresholdBytes < 0 {
+		return fmt.Errorf("server.spill.threshold_bytes: must be >= 0")
+	}
+	if s.BudgetBytes < 0 {
+		return fmt.Errorf("server.spill.budget_bytes: must be >= 0")
+	}
+	if s.BudgetBytes > 0 && s.BudgetBytes < spill.SlabSize {
+		return fmt.Errorf("server.spill.budget_bytes: must admit at least one %d-byte slab", spill.SlabSize)
+	}
+	if s.EffectiveThresholdBytes() > s.EffectiveBudgetBytes() {
+		return fmt.Errorf("server.spill.threshold_bytes: must be <= budget_bytes")
 	}
 	return nil
 }

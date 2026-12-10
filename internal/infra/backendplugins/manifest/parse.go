@@ -2,7 +2,6 @@ package manifest
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"io"
 	"path"
@@ -12,6 +11,7 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin"
 	sdkmanifest "github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin/manifest"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // ParseStrict decodes a closed manifest document with optional per-export v2
@@ -29,7 +29,7 @@ func ParseStrict(r io.Reader) (sdkmanifest.Manifest, error) {
 	if err := rejectForbiddenKeys(raw); err != nil {
 		return sdkmanifest.Manifest{}, err
 	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec := jsoncodec.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	var wire wireManifest
 	if err := dec.Decode(&wire); err != nil {
@@ -64,8 +64,8 @@ var forbiddenKeys = []string{
 }
 
 func rejectForbiddenKeys(raw []byte) error {
-	var top map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &top); err != nil {
+	var top map[string]jsoncodec.RawMessage
+	if err := jsoncodec.Unmarshal(raw, &top); err != nil {
 		return fmt.Errorf("%w: %v", sdkmanifest.ErrInvalidManifest, err)
 	}
 	for k := range top {

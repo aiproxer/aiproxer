@@ -27,7 +27,7 @@ func decodeAnthropicMedia(t *testing.T, content string) *aipapi.Call {
 	raw := []byte(`{"model":"fixture","max_tokens":64,"messages":[{"role":"user","content":[` + content + `]}]}`)
 	decoded, err := frontanthropic.DecodeMessageRequest(raw, frontanthropic.DecodeOptions{RouteSelector: "backend:fixture"})
 	require.NoError(t, err)
-	return decoded.Call
+	return legacyAnthropicCall(t, decoded.Call)
 }
 
 func TestAnthropicURLMedia_NativeSources(t *testing.T) {

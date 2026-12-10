@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"maps"
 
+	"github.com/aiproxer/aiproxer/internal/blobread"
+	"github.com/aiproxer/aiproxer/internal/core/conversationprojection"
 	"github.com/aiproxer/aiproxer/internal/core/execctx"
 	"github.com/aiproxer/aiproxer/internal/core/safety"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	aipfeature "github.com/aiproxer/aiproxer/pkg/aipsdk/feature"
 	sdk "github.com/aiproxer/aiproxer/pkg/aipsdk/hooks"
 )
 
@@ -40,13 +43,25 @@ func (b *Bus) RunSubmit(ctx context.Context, call *aipapi.Call, meta *sdk.Submit
 		if execctx.IsSuppressedPluginID(ctx, h.ID()) {
 			continue
 		}
+		restore, err := blobread.PrepareConsumer(call, h, false, blobread.MaterializeDiag{Log: diagnosticsLoggerFromContext(ctx), Stage: aipfeature.StageIDSubmit})
+		if err != nil {
+			return fmt.Errorf("submit hook %q: %w", h.ID(), err)
+		}
 		var annotationsBefore map[string]string
 		if submitEvidence != nil {
 			annotationsBefore = maps.Clone(meta.Annotations)
 		}
+		invokeCtx, capture := conversationprojection.BeginDirectiveMutation(ctx, *call)
 		dec, err := safety.CallValue(safety.BoundaryExtension, "submit_hook", func() (sdk.SubmitDecision, error) {
-			return h.Handle(ctx, call, meta)
+			return h.Handle(invokeCtx, call, meta)
 		})
+		restore()
+		if err == nil {
+			capture.Commit(ctx, *call)
+		} else {
+			capture.Discard()
+			conversationprojection.DirectiveStateFromContext(ctx).Invalidate(*call)
+		}
 		if submitEvidence != nil {
 			diff := submitAnnotationsDiff(meta.Annotations, annotationsBefore)
 			// Skip the seam call for pure no-op hooks (no reject, no error, no added

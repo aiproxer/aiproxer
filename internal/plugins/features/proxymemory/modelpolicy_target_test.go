@@ -70,6 +70,11 @@ func TestCompiledTargetAcceptsThePermittedTarget(t *testing.T) {
 	cfg := modelPolicyTestConfig(permittedPolicy(), permittedPolicy())
 	cfg.TargetCompiler = &stubTargetCompiler{backend: "openai", model: "gpt-5", effort: "low", caps: reasoningCaps()}
 	call := &aipapi.Call{
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "extract memory"}},
+		}},
 		Route:   aipapi.RouteIntent{Selector: "openai:gpt-5"},
 		Options: aipapi.GenerationOptions{ReasoningEffort: "low"},
 	}
@@ -345,28 +350,42 @@ func TestPhaseRefusesAnOutOfInventoryTargetBeforeDispatch(t *testing.T) {
 // the actual target cannot carry the effort, so the effort is never
 // silently downgraded.
 func TestPhaseRefusesAnUnsupportedEffortBeforeDispatch(t *testing.T) {
-	cfg := modelPolicyTestConfig(permittedPolicy(), permittedPolicy())
-	cfg.TargetCompiler = &stubTargetCompiler{
-		backend: "openai",
-		model:   "gpt-5",
-		effort:  "low",
-		caps:    aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityStructuredOutputs),
-	}
-	h := newWorkerTestHarness(t, cfg)
-	h.store.sessions = []ClaimedSession{workerClaimedSession(workerTestALeg1, h.base)}
+	for _, tc := range []struct {
+		name    string
+		ordered bool
+	}{
+		{name: "legacy"},
+		{name: "ordered", ordered: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			caps := aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityStructuredOutputs)
+			if tc.ordered {
+				caps[aipapi.CapabilityOrderedItems] = struct{}{}
+			}
+			cfg := modelPolicyTestConfig(permittedPolicy(), permittedPolicy())
+			cfg.TargetCompiler = &stubTargetCompiler{
+				backend: "openai",
+				model:   "gpt-5",
+				effort:  "low",
+				caps:    caps,
+			}
+			h := newWorkerTestHarness(t, cfg)
+			h.store.sessions = []ClaimedSession{workerClaimedSession(workerTestALeg1, h.base)}
 
-	h.worker.Tick(context.Background())
+			h.worker.Tick(context.Background())
 
-	if submits := h.aux.submitCalls(); len(submits) != 0 {
-		t.Fatalf("auxiliary submissions = %d, want 0", len(submits))
-	}
-	if got := len(h.store.sessionFailCalls()); got != 1 {
-		t.Fatalf("FailSession calls = %d, want 1", got)
-	}
-	if got := captureCounter(t, h.metrics, EventPhase1Failed); got != 1 {
-		t.Fatalf("phase1_failed = %v, want 1", got)
-	}
-	if got := captureCounter(t, h.metrics, EventModelPolicyRefusedReasoning); got != 1 {
-		t.Fatalf("model-policy capability refusals = %v, want 1", got)
+			if submits := h.aux.submitCalls(); len(submits) != 0 {
+				t.Fatalf("auxiliary submissions = %d, want 0", len(submits))
+			}
+			if got := len(h.store.sessionFailCalls()); got != 1 {
+				t.Fatalf("FailSession calls = %d, want 1", got)
+			}
+			if got := captureCounter(t, h.metrics, EventPhase1Failed); got != 1 {
+				t.Fatalf("phase1_failed = %v, want 1", got)
+			}
+			if got := captureCounter(t, h.metrics, EventModelPolicyRefusedReasoning); got != 1 {
+				t.Fatalf("model-policy capability refusals = %v, want 1", got)
+			}
+		})
 	}
 }

@@ -2,7 +2,6 @@ package openairesponsestream
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"sort"
@@ -11,6 +10,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols/mediaurl"
 	"github.com/aiproxer/aiproxer/internal/plugins/protocols/openairesponsesitem"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 	"github.com/openai/openai-go/v3/responses"
 )
 
@@ -40,9 +40,9 @@ type reasoningDraft struct {
 	// status (in_progress/incomplete). It must be cleared by response.completed via
 	// upgrade-to-ready or explicit abandon; otherwise finalize/EOF fail closed.
 	awaitingCompleted bool
-	opaque            json.RawMessage
+	opaque            jsoncodec.RawMessage
 
-	seedRaw         json.RawMessage
+	seedRaw         jsoncodec.RawMessage
 	summaryParts    map[int64]*textPartDraft
 	contentParts    map[int64]*textPartDraft
 	contentObserved bool
@@ -214,7 +214,7 @@ func (m *Mapper) ReasoningOutputItemAdded(outputIndex int64, item responses.Resp
 	}
 	if raw != "" {
 		prev := len(d.seedRaw)
-		d.seedRaw = append(json.RawMessage(nil), raw...)
+		d.seedRaw = append(jsoncodec.RawMessage(nil), raw...)
 		if _, err := openairesponsesitem.ParseIncompleteFields(d.seedRaw); err != nil {
 			return err
 		}
@@ -534,7 +534,7 @@ func (m *Mapper) emitReasoningDraft(d *reasoningDraft) error {
 	var probe struct {
 		ID string `json:"id"`
 	}
-	if err := json.Unmarshal(opaque, &probe); err != nil || probe.ID == "" {
+	if err := jsoncodec.Unmarshal(opaque, &probe); err != nil || probe.ID == "" {
 		return reasoningItemError("invalid id")
 	}
 	if existing, ok := m.reasoningByID[probe.ID]; ok && existing.emitted {
@@ -555,7 +555,7 @@ func (m *Mapper) emitReasoningDraft(d *reasoningDraft) error {
 	}
 	part := &aipapi.ReasoningPart{
 		Dialect: aipapi.ReasoningDialectOpenAIResponsesItemV1,
-		Opaque:  append(json.RawMessage(nil), opaque...),
+		Opaque:  append(jsoncodec.RawMessage(nil), opaque...),
 	}
 	if err := m.pending.Push(aipapi.Event{Kind: aipapi.EventReasoningPart, Reasoning: part}); err != nil {
 		return err
@@ -563,24 +563,24 @@ func (m *Mapper) emitReasoningDraft(d *reasoningDraft) error {
 	d.emitted = true
 	d.ready = false
 	d.open = false
-	d.opaque = append(json.RawMessage(nil), opaque...)
+	d.opaque = append(jsoncodec.RawMessage(nil), opaque...)
 	d.id = probe.ID
 	m.reasoningByID[probe.ID] = d
 	m.reasoningByIndex[d.outputIndex] = d
 	return nil
 }
 
-func buildReasoningOpaque(d *reasoningDraft, item responses.ResponseOutputItemUnion) (json.RawMessage, error) {
+func buildReasoningOpaque(d *reasoningDraft, item responses.ResponseOutputItemUnion) (jsoncodec.RawMessage, error) {
 	raw := item.RawJSON()
 	if raw == "" {
 		raw = item.AsReasoning().RawJSON()
 	}
 
-	var fields map[string]json.RawMessage
+	var fields map[string]jsoncodec.RawMessage
 	switch {
 	case len(bytes.TrimSpace([]byte(raw))) == 0:
 		// No authoritative done raw: assembly/seed may supply allowlisted fields only.
-		fields = map[string]json.RawMessage{}
+		fields = map[string]jsoncodec.RawMessage{}
 	default:
 		parsed, err := openairesponsesitem.ParseIncompleteFields([]byte(raw))
 		if err != nil {
@@ -620,7 +620,7 @@ func buildReasoningOpaque(d *reasoningDraft, item responses.ResponseOutputItemUn
 
 	if idRaw, ok := fields["id"]; !ok || len(bytes.TrimSpace(idRaw)) == 0 {
 		if d != nil && d.id != "" {
-			idBytes, err := json.Marshal(d.id)
+			idBytes, err := jsoncodec.Marshal(d.id)
 			if err != nil {
 				return nil, reasoningItemError("invalid id")
 			}
@@ -636,7 +636,7 @@ func buildReasoningOpaque(d *reasoningDraft, item responses.ResponseOutputItemUn
 	return openairesponsesitem.CanonizeReasoningItemOpaque(rawOrdered)
 }
 
-func (d *reasoningDraft) assembledSummaryJSON() (json.RawMessage, bool) {
+func (d *reasoningDraft) assembledSummaryJSON() (jsoncodec.RawMessage, bool) {
 	if d == nil || len(d.summaryParts) == 0 {
 		return nil, false
 	}
@@ -656,14 +656,14 @@ func (d *reasoningDraft) assembledSummaryJSON() (json.RawMessage, bool) {
 	if len(parts) == 0 {
 		return nil, false
 	}
-	b, err := json.Marshal(parts)
+	b, err := jsoncodec.Marshal(parts)
 	if err != nil {
 		return nil, false
 	}
-	return json.RawMessage(b), true
+	return jsoncodec.RawMessage(b), true
 }
 
-func (d *reasoningDraft) assembledContentJSON() (json.RawMessage, bool) {
+func (d *reasoningDraft) assembledContentJSON() (jsoncodec.RawMessage, bool) {
 	if d == nil || len(d.contentParts) == 0 {
 		return nil, false
 	}
@@ -683,17 +683,17 @@ func (d *reasoningDraft) assembledContentJSON() (json.RawMessage, bool) {
 	if len(parts) == 0 {
 		return nil, false
 	}
-	b, err := json.Marshal(parts)
+	b, err := jsoncodec.Marshal(parts)
 	if err != nil {
 		return nil, false
 	}
-	return json.RawMessage(b), true
+	return jsoncodec.RawMessage(b), true
 }
 
 // reasoningOpaqueSemanticallyEqual treats status-only upgrades
 // (absent/in_progress -> completed) as non-conflicting when other allowlisted
 // fields match. Other status changes and field differences remain conflicts.
-func reasoningOpaqueSemanticallyEqual(a, b json.RawMessage) bool {
+func reasoningOpaqueSemanticallyEqual(a, b jsoncodec.RawMessage) bool {
 	if bytes.Equal(a, b) {
 		return true
 	}
@@ -724,13 +724,13 @@ func reasoningOpaqueSemanticallyEqual(a, b json.RawMessage) bool {
 	return true
 }
 
-func statusFromFields(fields map[string]json.RawMessage) string {
+func statusFromFields(fields map[string]jsoncodec.RawMessage) string {
 	raw, ok := fields["status"]
 	if !ok {
 		return ""
 	}
 	var status string
-	if err := json.Unmarshal(raw, &status); err != nil {
+	if err := jsoncodec.Unmarshal(raw, &status); err != nil {
 		return ""
 	}
 	return status
@@ -758,7 +758,7 @@ func reasoningItemID(item responses.ResponseOutputItemUnion) string {
 	var probe struct {
 		ID string `json:"id"`
 	}
-	if err := json.Unmarshal([]byte(raw), &probe); err != nil {
+	if err := jsoncodec.Unmarshal([]byte(raw), &probe); err != nil {
 		return ""
 	}
 	return probe.ID
@@ -779,7 +779,7 @@ func reasoningItemStatus(item responses.ResponseOutputItemUnion) string {
 	var probe struct {
 		Status string `json:"status"`
 	}
-	_ = json.Unmarshal([]byte(raw), &probe)
+	_ = jsoncodec.Unmarshal([]byte(raw), &probe)
 	return probe.Status
 }
 
@@ -817,11 +817,11 @@ func emitOutputMediaFromMessage(m *Mapper, item responses.ResponseOutputItemUnio
 			continue
 		}
 		var probe struct {
-			Type     string          `json:"type"`
-			ImageURL json.RawMessage `json:"image_url"`
-			FileID   string          `json:"file_id"`
+			Type     string               `json:"type"`
+			ImageURL jsoncodec.RawMessage `json:"image_url"`
+			FileID   string               `json:"file_id"`
 		}
-		if err := json.Unmarshal([]byte(raw), &probe); err != nil {
+		if err := jsoncodec.Unmarshal([]byte(raw), &probe); err != nil {
 			continue
 		}
 		switch probe.Type {

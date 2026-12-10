@@ -45,7 +45,7 @@ func ResolveClientIP(r *http.Request, cfg ResolverConfig) (netip.Addr, error) {
 	if source == "" {
 		source = SourceDirect
 	}
-	if source == SourceDirect || !isTrusted(direct, cfg.TrustedProxies) {
+	if source == SourceDirect || !IsTrusted(direct, cfg.TrustedProxies) {
 		return direct, nil
 	}
 	var values []string
@@ -72,20 +72,28 @@ func parseRemoteAddr(raw string) (netip.Addr, error) {
 	if raw == "" {
 		return netip.Addr{}, fmt.Errorf("empty RemoteAddr")
 	}
-	if addr, err := netip.ParseAddr(raw); err == nil {
-		return addr.Unmap(), nil
+	if addr, err := parseLiteralIP(raw); err == nil {
+		return addr, nil
 	}
 	if host, _, err := net.SplitHostPort(raw); err == nil {
-		if addr, err := netip.ParseAddr(host); err == nil {
-			return addr.Unmap(), nil
+		if addr, err := parseLiteralIP(host); err == nil {
+			return addr, nil
 		}
 	}
 	if strings.HasPrefix(raw, "[") && strings.HasSuffix(raw, "]") {
-		if addr, err := netip.ParseAddr(strings.TrimSuffix(strings.TrimPrefix(raw, "["), "]")); err == nil {
-			return addr.Unmap(), nil
+		if addr, err := parseLiteralIP(strings.TrimSuffix(strings.TrimPrefix(raw, "["), "]")); err == nil {
+			return addr, nil
 		}
 	}
 	return netip.Addr{}, fmt.Errorf("invalid literal address %q", raw)
+}
+
+func parseLiteralIP(raw string) (netip.Addr, error) {
+	addr, err := netip.ParseAddr(raw)
+	if err == nil && addr.Is4In6() && addr.Zone() != "" {
+		return netip.Addr{}, fmt.Errorf("zone on mapped IPv4 address")
+	}
+	return addr.Unmap(), err
 }
 
 func aggregateHeaderValues(values []string) (string, error) {
@@ -139,14 +147,15 @@ func resolveForwarded(raw string, trusted []netip.Prefix) (netip.Addr, error) {
 
 func firstUntrustedHop(hops []netip.Addr, trusted []netip.Prefix) (netip.Addr, error) {
 	for _, hop := range slices.Backward(hops) {
-		if !isTrusted(hop, trusted) {
+		if !IsTrusted(hop, trusted) {
 			return hop, nil
 		}
 	}
 	return netip.Addr{}, fmt.Errorf("geoip: forwarding chain contains no untrusted client hop")
 }
 
-func isTrusted(addr netip.Addr, trusted []netip.Prefix) bool {
+// IsTrusted uses the resolver's normalization for an immediate peer or forwarding hop.
+func IsTrusted(addr netip.Addr, trusted []netip.Prefix) bool {
 	addr = addr.Unmap()
 	for _, prefix := range trusted {
 		prefixAddr := prefix.Addr()
@@ -170,21 +179,21 @@ func parseAddressToken(raw string) (netip.Addr, error) {
 	if raw == "" {
 		return netip.Addr{}, fmt.Errorf("empty address")
 	}
-	if addr, err := netip.ParseAddr(raw); err == nil {
-		return addr.Unmap(), nil
+	if addr, err := parseLiteralIP(raw); err == nil {
+		return addr, nil
 	}
 	if strings.HasPrefix(raw, "[") {
 		end := strings.IndexByte(raw, ']')
 		if end < 0 || (len(raw) > end+1 && raw[end+1] != ':') {
 			return netip.Addr{}, fmt.Errorf("invalid bracketed address %q", raw)
 		}
-		if addr, err := netip.ParseAddr(raw[1:end]); err == nil {
-			return addr.Unmap(), nil
+		if addr, err := parseLiteralIP(raw[1:end]); err == nil {
+			return addr, nil
 		}
 	}
 	if host, _, err := net.SplitHostPort(raw); err == nil {
-		if addr, err := netip.ParseAddr(host); err == nil {
-			return addr.Unmap(), nil
+		if addr, err := parseLiteralIP(host); err == nil {
+			return addr, nil
 		}
 	}
 	return netip.Addr{}, fmt.Errorf("invalid literal address %q", raw)
@@ -196,6 +205,7 @@ func parseForwardedElement(raw string) (netip.Addr, error) {
 		return netip.Addr{}, err
 	}
 	var value string
+	var forSeen bool
 	for _, part := range parts {
 		part = strings.TrimSpace(part)
 		key, rawValue, ok := strings.Cut(part, "=")
@@ -203,9 +213,10 @@ func parseForwardedElement(raw string) (netip.Addr, error) {
 			return netip.Addr{}, fmt.Errorf("malformed parameter")
 		}
 		if strings.EqualFold(strings.TrimSpace(key), "for") {
-			if value != "" {
+			if forSeen {
 				return netip.Addr{}, fmt.Errorf("duplicate for parameter")
 			}
+			forSeen = true
 			value, err = unquoteForwardedValue(strings.TrimSpace(rawValue))
 			if err != nil {
 				return netip.Addr{}, err

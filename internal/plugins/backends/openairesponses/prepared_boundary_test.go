@@ -6,6 +6,7 @@ import (
 
 	coremetering "github.com/aiproxer/aiproxer/internal/core/metering"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
+	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols/streamjson"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
@@ -27,7 +28,7 @@ func TestObservePreparedInputUsesFinalResponsesPayloadFields(t *testing.T) {
 	ctx := coremetering.WithPreparedInputObserver(context.Background(), func(summary coremetering.PreparedInputSummary) {
 		observed = summary
 	})
-	observePreparedInput(ctx, params)
+	observePreparedInput(ctx, params, streamjson.Fragments{})
 	if observed.MethodRef != openAIResponsesPreparedInputMethod {
 		t.Fatalf("method=%q, want %q", observed.MethodRef, openAIResponsesPreparedInputMethod)
 	}

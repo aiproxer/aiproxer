@@ -1,11 +1,11 @@
 package codexclientcompat
 
 import (
-	"encoding/json"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/agentfacts"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // hermesIdentitySentence is the exact upstream Hermes Agent identity sentence.
@@ -35,11 +35,11 @@ func hermesAgentMatch(in compatInput) bool {
 }
 
 func hermesPromptMatch(in compatInput) bool {
-	return strings.Contains(strings.ToLower(in.prompt), strings.ToLower(hermesIdentitySentence))
+	return in.prompt.folded[strings.ToLower(hermesIdentitySentence)]
 }
 
-func isHermesBridgeText(text string) bool {
-	return strings.Contains(text, hermesBridgeMarker)
+func isHermesBridgeText(text compatText) bool {
+	return text.exact[hermesBridgeMarker]
 }
 
 func buildHermesBridge() string {
@@ -56,12 +56,12 @@ func buildHermesBridge() string {
 		"(b) Never emit textual tool-call syntax (`to=functions.<name>`, Harmony calls) in assistant content; use structured tool calls only."
 }
 
-func applyHermesToolStrict(call *aipapi.Call) {
+func applyHermesToolStrict(call *aipapi.Call) error {
 	if call.Extensions == nil {
-		call.Extensions = map[string]json.RawMessage{}
+		call.Extensions = map[string]jsoncodec.RawMessage{}
 	}
-	if _, ok := call.Extensions[extCodexToolStrictKey]; ok {
-		return
+	if _, ok := call.Extensions[extCodexToolStrictKey]; !ok {
+		call.Extensions[extCodexToolStrictKey] = jsoncodec.RawMessage("false")
 	}
-	call.Extensions[extCodexToolStrictKey] = json.RawMessage("false")
+	return nil
 }

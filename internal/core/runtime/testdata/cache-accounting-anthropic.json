@@ -1,0 +1,83 @@
+{
+  "Wire": "{\"model\":\"claude-sonnet-4-6\",\"max_tokens\":32,\"system\":\"be brief\",\"messages\":[{\"role\":\"user\",\"content\":\"question\"}]}",
+  "Call": {
+    "ID": "accounting-transition",
+    "Session": {
+      "ClientSessionID": "",
+      "ContinuityKey": "",
+      "ALegID": "",
+      "ResumeToken": ""
+    },
+    "Route": {
+      "Selector": "anthropic:claude-sonnet-4-6"
+    },
+    "Instructions": [
+      {
+        "Role": "system",
+        "Parts": [
+          {
+            "Kind": "text",
+            "Text": "be brief",
+            "ImageRef": "",
+            "ImageMIME": "",
+            "FileRef": "",
+            "FileMIME": "",
+            "FileName": "",
+            "ToolCallID": "",
+            "ToolName": "",
+            "Content": null,
+            "Reasoning": null
+          }
+        ]
+      }
+    ],
+    "Messages": null,
+    "Items": [
+      {
+        "kind": "message",
+        "id": "anthropic-item-0-0",
+        "status": "completed",
+        "role": "user",
+        "content": [
+          {
+            "kind": "text",
+            "text": "question"
+          }
+        ],
+        "message_envelope": {
+          "group_id": "anthropic-message-v1:182eb5a3ecd228081eb26f0d5571d3de2f1ce437bd8e9ae4401e1c6fa8ef0b64",
+          "index": 0,
+          "count": 1,
+          "origin": "messages",
+          "role": "user"
+        }
+      }
+    ],
+    "PreviousResponseID": "",
+    "PromptCacheKey": "",
+    "SemanticExtensions": null,
+    "Tools": null,
+    "ToolChoice": {
+      "Mode": "auto",
+      "Name": "",
+      "AllowedTools": null
+    },
+    "Options": {
+      "Temperature": null,
+      "MaxOutputTokens": 32,
+      "TopP": null,
+      "ReasoningEffort": "",
+      "Verbosity": "",
+      "ResponseMIMEType": "",
+      "ParallelToolCalls": null
+    },
+    "Extensions": {
+      "anthropic.model": "claude-sonnet-4-6"
+    }
+  },
+  "Invocation": {
+    "Operation": "anthropic.messages",
+    "DeliveryMode": "non_streaming",
+    "TransportMode": ""
+  }
+}

@@ -30,11 +30,8 @@ package featurehost
 //     It exists so an observation can be attributed to a session in the census,
 //     which is what makes "this fired on the first turn" a measurable claim.
 //
-// The gate is registered on PlanePreRequestHandlers, which is a
-// PlaneAccessCanonicalRequired plane: a consumer there statically blocks the
-// large-payload wire lane. That is why the wire executor in the harness is always
-// built from the unmodified plane set (task 7.3's finding), and why the harness
-// serves one wire turn.
+// The gate is registered on PlanePreRequestHandlers, the production
+// pre-request plane.
 
 import (
 	"context"

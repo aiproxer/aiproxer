@@ -444,7 +444,10 @@ func TestDeriveProject(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got, ok := DeriveProject(tc.call)
+			got, ok, err := DeriveProject(tc.call)
+			if err != nil {
+				t.Fatal(err)
+			}
 			if ok != tc.wantOK {
 				t.Fatalf("DeriveProject() ok = %v (project %+v), want %v", ok, got, tc.wantOK)
 			}
@@ -471,19 +474,19 @@ func TestDeriveProject(t *testing.T) {
 func TestDeriveProject_ClaudeCWDSharesProjectWithCodexEnvironment(t *testing.T) {
 	t.Parallel()
 
-	codex, ok := DeriveProject(&aipapi.Call{Messages: []aipapi.Message{
+	codex, ok, err := DeriveProject(&aipapi.Call{Messages: []aipapi.Message{
 		textMessage(aipapi.RoleUser, "<environment_context>\n<cwd>/r</cwd>\n</environment_context>"),
 	}})
-	if !ok {
+	if err != nil || !ok {
 		t.Fatal("DeriveProject did not derive the Codex environment project")
 	}
-	claude, ok := DeriveProject(&aipapi.Call{Instructions: []aipapi.Message{{
+	claude, ok, err := DeriveProject(&aipapi.Call{Instructions: []aipapi.Message{{
 		Role: aipapi.RoleSystem,
 		Parts: []aipapi.Part{
 			{Kind: aipapi.PartText, Text: "CWD: /r\nDate: 2026-11-04"},
 		},
 	}}})
-	if !ok {
+	if err != nil || !ok {
 		t.Fatal("DeriveProject did not derive the Claude Code CWD project")
 	}
 	if claude != codex {

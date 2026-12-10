@@ -6,8 +6,10 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/aiproxer/aiproxer/internal/testkit/blobfixture"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
@@ -1249,7 +1251,7 @@ func projectionShapeCall() aipapi.Call {
 				},
 			},
 			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: make([]aipapi.ContentPart, 0, 4)},
-			{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{CallID: "call-1", Name: "client_tool", Arguments: json.RawMessage{}}},
+			{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{CallID: "call-1", Name: "client_tool", Arguments: ""}},
 			{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{CallID: "call-1", Name: "client_tool", Parts: make([]aipapi.ContentPart, 0, 4)}},
 			{Kind: aipapi.ItemKindCompaction, Compaction: &aipapi.CompactionItem{EncapsulatedID: "cmp-1", Opaque: json.RawMessage{}}},
 			{Kind: aipapi.ItemKindExtension, Extension: &aipapi.OpaqueExtension{Namespace: "acme", Type: "state", Data: json.RawMessage{}}},
@@ -1317,7 +1319,7 @@ func TestCloneForProjectionPreservesNilAndEmptyShapes(t *testing.T) {
 	out.Items[0].Content[0].Annotation.Data = append(out.Items[0].Content[0].Annotation.Data, 'x')
 	out.Items[0].Content[0].Extension.Data = append(out.Items[0].Content[0].Extension.Data, 'x')
 	out.Items[1].Content = append(out.Items[1].Content, aipapi.ContentPart{Text: "leak"})
-	out.Items[2].ToolCall.Arguments = append(out.Items[2].ToolCall.Arguments, 'x')
+	out.Items[2].ToolCall.Arguments += "x"
 	out.Items[3].ToolResult.Parts = append(out.Items[3].ToolResult.Parts, aipapi.ContentPart{Text: "leak"})
 	out.Items[4].Compaction.Opaque = append(out.Items[4].Compaction.Opaque, 'x')
 	out.Items[5].Extension.Data = append(out.Items[5].Extension.Data, 'x')
@@ -1861,6 +1863,28 @@ func TestReassertRestoresMissingControlItemForEmptyContinuation(t *testing.T) {
 // as ambiguous ownership rather than adopting it or duplicating it. A
 // role/text/metadata look-alike stays ordinary client data, and a look-alike in
 // the later trajectory is not a trusted match either.
+func TestProjectStaysInactiveOnSpilledClientControlInstruction(t *testing.T) {
+	t.Parallel()
+	spec := validSpec()
+	spec.Instruction.Text = strings.Repeat("i", MaxInstructionBytes)
+	blob, _ := blobfixture.New(t, spec.Instruction.Text)
+	messageCall := projectionMessageCall()
+	messageCall.Instructions = append(messageCall.Instructions, aipapi.Message{
+		Role: spec.Instruction.Role, Parts: []aipapi.Part{{Kind: aipapi.PartText, TextBlob: blob}},
+	})
+	itemCall := projectionItemCall()
+	itemCall.Items = append(itemCall.Items, aipapi.Item{
+		Kind: aipapi.ItemKindMessage, Role: spec.Instruction.Role,
+		Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, TextBlob: blob}},
+	})
+	for _, call := range []aipapi.Call{messageCall, itemCall} {
+		_, p, err := Project(call, spec, projectionToolsCaps())
+		if err != nil || p.Active() || p.Reason() != ReasonInstructionCollision {
+			t.Fatalf("item authority=%t: active=%t reason=%q err=%v", call.HasItemAuthority(), p.Active(), p.Reason(), err)
+		}
+	}
+}
+
 func TestProjectStaysInactiveOnExactClientControlInstruction(t *testing.T) {
 	t.Parallel()
 	spec := validSpec()
@@ -1876,6 +1900,14 @@ func TestProjectStaysInactiveOnExactClientControlInstruction(t *testing.T) {
 			mutate: func(call aipapi.Call, spec Spec) aipapi.Call {
 				instructions := append([]aipapi.Message(nil), call.Instructions...)
 				call.Instructions = append(instructions, controlMessageOf(spec))
+				return call
+			},
+		},
+		{
+			name: "item authority envelope already declares the exact control instruction",
+			call: projectionItemCall(),
+			mutate: func(call aipapi.Call, spec Spec) aipapi.Call {
+				call.Instructions = []aipapi.Message{controlMessageOf(spec)}
 				return call
 			},
 		},

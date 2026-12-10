@@ -302,7 +302,8 @@ func (h *proxyMemoryTestHarness) compileGeneration(t *testing.T, registrations [
 // accepted call and returns the derived project.
 func (h *proxyMemoryTestHarness) seedAcceptedSummary(t *testing.T, accepted *aipapi.Call) proxymemory.Project {
 	t.Helper()
-	project, ok := proxymemory.DeriveProject(accepted)
+	project, ok, err := proxymemory.DeriveProject(accepted)
+	require.NoError(t, err)
 	require.True(t, ok)
 	seedALegID := h.createALeg(t)
 	seedProxyMemorySummary(t, h.memory, proxymemory.Owner{
@@ -1148,7 +1149,8 @@ func newProxyMemoryBackendFixture(t *testing.T) *proxyMemoryBackendFixture {
 // store, so the next first turn has a published summary to recall.
 func (f *proxyMemoryBackendFixture) publishBank(t *testing.T, summary string) {
 	t.Helper()
-	project, ok := proxymemory.DeriveProject(sentinelCodexTurn("proxy-memory-seed"))
+	project, ok, err := proxymemory.DeriveProject(sentinelCodexTurn("proxy-memory-seed"))
+	require.NoError(t, err)
 	require.True(t, ok)
 	leg, err := f.continuity.CreateALeg(context.Background(), "")
 	require.NoError(t, err)
@@ -1320,7 +1322,8 @@ func TestProxyMemoryBackendBoundFirstTurnDecisionEligibility(t *testing.T) {
 func TestProxyMemoryCapture_LogHygiene(t *testing.T) {
 	h := newProxyMemoryTestHarness(t)
 	call := proxyMemoryTestAcceptedCall()
-	project, ok := proxymemory.DeriveProject(call)
+	project, ok, err := proxymemory.DeriveProject(call)
+	require.NoError(t, err)
 	require.True(t, ok)
 	failure := errors.New("private admission sentinel")
 	proxyMemoryInstallCompositionStore(t, func(store proxymemory.Store) proxymemory.Store {

@@ -2,10 +2,11 @@ package acp
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // CancelProfile configures the ordered cancellation notification methods and
@@ -47,12 +48,12 @@ func (c *client) cancelSession(ctx context.Context, cp CancelProfile, sessionID 
 		if cp.IncludeMessageID && strings.TrimSpace(messageID) != "" {
 			params["messageId"] = messageID
 		}
-		pb, err := json.Marshal(params)
+		pb, err := jsoncodec.Marshal(params)
 		if err != nil {
 			return fmt.Errorf("acp: cancel marshal params: %w", err)
 		}
 		req := rpcRequest{JSONRPC: "2.0", Method: method, Params: pb}
-		body, err := json.Marshal(req)
+		body, err := jsoncodec.Marshal(req)
 		if err != nil {
 			return fmt.Errorf("acp: cancel marshal request: %w", err)
 		}

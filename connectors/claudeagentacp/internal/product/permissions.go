@@ -2,8 +2,9 @@ package product
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/connector-support/acp"
 )
@@ -14,7 +15,7 @@ type PermissionHandler struct {
 	bypass bool
 }
 
-func (h PermissionHandler) HandleServerRequest(_ context.Context, method string, _ json.RawMessage, params json.RawMessage) (any, error) {
+func (h PermissionHandler) HandleServerRequest(_ context.Context, method string, _ jsoncodec.RawMessage, params jsoncodec.RawMessage) (any, error) {
 	if method != "session/request_permission" {
 		return nil, errors.New("claudeagentacp: method not found")
 	}
@@ -28,7 +29,7 @@ func (h PermissionHandler) HandleServerRequest(_ context.Context, method string,
 			Kind string `json:"kind"`
 		} `json:"options"`
 	}
-	if err := json.Unmarshal(params, &request); err != nil {
+	if err := jsoncodec.Unmarshal(params, &request); err != nil {
 		return map[string]any{"outcome": outcome}, nil
 	}
 	// An ambiguous ID could select an allow option at the agent. Fail closed.

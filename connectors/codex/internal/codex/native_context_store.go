@@ -78,6 +78,17 @@ type nativeCheckpointEntry struct {
 	elem       *list.Element
 }
 
+type nativeHistorySnapshot struct {
+	digests   []nativeItemDigest
+	bytes     int
+	expiresAt time.Time
+	elem      *list.Element
+}
+
+// Limit retained history independently of checkpoint state, even when the
+// configured checkpoint entry count or byte limit is large.
+const maxHistoryMemoBytes = maxNativeHistoryBytes
+
 type nativeCheckpointStore struct {
 	mu            sync.Mutex
 	ttl           time.Duration
@@ -90,6 +101,9 @@ type nativeCheckpointStore struct {
 	cooldowns     map[CheckpointKey]time.Time
 	closed        bool
 	onEvict       func()
+	histories     map[CheckpointKey]nativeHistorySnapshot
+	historyOrder  *list.List
+	historyBytes  int
 }
 
 func (s *nativeCheckpointStore) setEvictionHook(onEvict func()) {
@@ -142,6 +156,8 @@ func newNativeCheckpointStoreWithClock(ttl time.Duration, maxEntries, maxEntryBy
 		order:        list.New(),
 		reservations: make(map[CheckpointKey]Reservation),
 		cooldowns:    make(map[CheckpointKey]time.Time),
+		histories:    make(map[CheckpointKey]nativeHistorySnapshot),
+		historyOrder: list.New(),
 	}
 }
 
@@ -174,6 +190,76 @@ func safeCheckpointDimension(value string) bool {
 		}
 	}
 	return true
+}
+
+// History snapshots are disposable, byte-verified hash reuse, never checkpoint
+// authority. Each key retains a prefix within the configured entry byte limit;
+// the entry count and independent aggregate digest budget bound the cache.
+func (s *nativeCheckpointStore) previousHistory(key CheckpointKey) []nativeItemDigest {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || !validCheckpointKey(key) {
+		return nil
+	}
+	entry, ok := s.histories[key]
+	if !ok {
+		return nil
+	}
+	if !entry.expiresAt.After(s.clockNow()) {
+		s.removeHistoryLocked(key)
+		return nil
+	}
+	return entry.digests
+}
+
+func (s *nativeCheckpointStore) rememberHistory(key CheckpointKey, history NativeHistory) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || !validCheckpointKey(key) {
+		return
+	}
+	now := s.clockNow()
+	s.removeHistoryLocked(key)
+	limit := min(s.maxEntryBytes, maxHistoryMemoBytes)
+	bytes, count := 0, 0
+	for _, digest := range history.itemDigests {
+		// Include backing bytes, digest struct and its hex fingerprint.
+		itemBytes := cap(digest.body) + 128
+		if itemBytes > limit-bytes {
+			break
+		}
+		bytes += itemBytes
+		count++
+	}
+	if count == 0 {
+		return
+	}
+	for oldest := s.historyOrder.Front(); oldest != nil; oldest = s.historyOrder.Front() {
+		oldKey, ok := oldest.Value.(CheckpointKey)
+		if !ok {
+			return
+		}
+		if s.histories[oldKey].expiresAt.After(now) && len(s.histories) < s.maxEntries && bytes <= maxHistoryMemoBytes-s.historyBytes {
+			break
+		}
+		s.removeHistoryLocked(oldKey)
+	}
+	// Copy the retained prefix so it cannot pin the discarded suffix.
+	digests := make([]nativeItemDigest, count)
+	copy(digests, history.itemDigests)
+	s.histories[key] = nativeHistorySnapshot{
+		digests: digests, bytes: bytes, expiresAt: now.Add(s.ttl),
+		elem: s.historyOrder.PushBack(key),
+	}
+	s.historyBytes += bytes
+}
+
+func (s *nativeCheckpointStore) removeHistoryLocked(key CheckpointKey) {
+	if entry, ok := s.histories[key]; ok {
+		s.historyBytes -= entry.bytes
+		s.historyOrder.Remove(entry.elem)
+		delete(s.histories, key)
+	}
 }
 
 func (s *nativeCheckpointStore) Get(key CheckpointKey) (NativeCheckpoint, bool) {
@@ -344,6 +430,7 @@ func (s *nativeCheckpointStore) Invalidate(key CheckpointKey) {
 		s.mu.Unlock()
 		return
 	}
+	s.removeHistoryLocked(key)
 	removed := s.removeEntryLocked(key)
 	delete(s.cooldowns, key)
 	s.mu.Unlock()
@@ -362,6 +449,9 @@ func (s *nativeCheckpointStore) Close() {
 		return
 	}
 	s.closed = true
+	s.histories = nil
+	s.historyOrder = nil
+	s.historyBytes = 0
 	s.entries = make(map[CheckpointKey]nativeCheckpointEntry)
 	s.reservations = make(map[CheckpointKey]Reservation)
 	s.cooldowns = make(map[CheckpointKey]time.Time)

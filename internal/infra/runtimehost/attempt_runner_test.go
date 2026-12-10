@@ -978,6 +978,29 @@ func TestAttemptRunner_RetriesFailedDiscardBeforeCompilingAgain(t *testing.T) {
 	}
 }
 
+func TestAttemptRunner_RolledBackPublicationRetainsFailedCleanupOnce(t *testing.T) {
+	var plane *runnerFakePlane
+	compiler := &runnerControllableCompiler{onPlane: func(p *runnerFakePlane) {
+		plane = p
+		p.closeErr = errors.New("close-failed")
+	}}
+	r := newTestRunner(t, nil, nil, nil, compiler, nil)
+	r.mgr.SetPublicationAcceptance(publicationFake{accept: func(context.Context, PublicationRequest) (PublicationReceipt, error) {
+		return PublicationReceipt{Outcome: PublicationRolledBack}, nil
+	}})
+	out := r.Run(t.Context(), attemptInput{AttemptID: 1, ActiveGeneration: 1})
+	if out.Result.ReasonCategory != "publication-unavailable" || r.mgr.Active().ID() != 1 {
+		t.Fatalf("rollback changed active publication: %+v", out.Result)
+	}
+	if plane.closeCalls.Load() != 1 || r.mgr.RetainedCount() != 1 {
+		t.Fatalf("rollback must retain failed cleanup once: closes=%d retained=%d", plane.closeCalls.Load(), r.mgr.RetainedCount())
+	}
+	plane.closeErr = nil
+	if err := r.mgr.retryDiscardedCandidates(t.Context()); err != nil || plane.closeCalls.Load() != 2 || r.mgr.RetainedCount() != 0 {
+		t.Fatalf("retry failed cleanup: err=%v closes=%d retained=%d", err, plane.closeCalls.Load(), r.mgr.RetainedCount())
+	}
+}
+
 func TestAttemptRunner_NoPlaneCloseAfterTransferOrPublication(t *testing.T) {
 	t.Parallel()
 	mgr := NewManager(8, nil)

@@ -2,8 +2,9 @@ package product
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/connector-support/acp"
 )
@@ -15,7 +16,7 @@ type codebuddyServerRequestHandler struct {
 	autoAccept bool
 }
 
-func (h *codebuddyServerRequestHandler) HandleServerRequest(_ context.Context, method string, _ json.RawMessage, params json.RawMessage) (any, error) {
+func (h *codebuddyServerRequestHandler) HandleServerRequest(_ context.Context, method string, _ jsoncodec.RawMessage, params jsoncodec.RawMessage) (any, error) {
 	switch method {
 	case "session/request_permission":
 		return respondToPermissionRequest(params, h.autoAccept), nil
@@ -24,7 +25,7 @@ func (h *codebuddyServerRequestHandler) HandleServerRequest(_ context.Context, m
 	}
 }
 
-func respondToPermissionRequest(params json.RawMessage, autoAccept bool) any {
+func respondToPermissionRequest(params jsoncodec.RawMessage, autoAccept bool) any {
 	cancelled := map[string]any{"outcome": map[string]any{"outcome": "cancelled"}}
 	var request struct {
 		Options []struct {
@@ -32,7 +33,7 @@ func respondToPermissionRequest(params json.RawMessage, autoAccept bool) any {
 			Kind string `json:"kind"`
 		} `json:"options"`
 	}
-	if json.Unmarshal(params, &request) != nil {
+	if jsoncodec.Unmarshal(params, &request) != nil {
 		return cancelled
 	}
 	kind := "reject_once"

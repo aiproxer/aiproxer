@@ -38,7 +38,7 @@ func trustedContext(labels map[string]string) context.Context {
 
 func TestResolve_DefaultsWinWithoutOverride(t *testing.T) {
 	t.Parallel()
-	got, err := policy.Resolve(context.Background(), baseDefaults(), baseMaxima())
+	got, err := policy.Resolve(context.Background(), baseDefaults(), baseMaxima(), session.SessionView{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,8 +51,8 @@ func TestResolve_GlobalHardDisableCannotBeEnabledBySession(t *testing.T) {
 	t.Parallel()
 	max := baseMaxima()
 	max.Enabled = false
-	ctx := policy.WithTrustedOverride(trustedContext(nil), policy.Override{Enabled: new(true)})
-	got, err := policy.Resolve(ctx, baseDefaults(), max)
+	ctx := policy.WithTrustedOverride(trustedContext(nil), policy.Override{Enabled: policy.SomeBool(true)})
+	got, err := policy.Resolve(ctx, baseDefaults(), max, session.SessionView{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,8 +65,8 @@ func TestResolve_DefaultDisabledCannotBeEnabledByTrustedSession(t *testing.T) {
 	t.Parallel()
 	defaults := baseDefaults()
 	defaults.Enabled = false
-	ctx := policy.WithTrustedOverride(trustedContext(nil), policy.Override{Enabled: new(true)})
-	got, err := policy.Resolve(ctx, defaults, baseMaxima())
+	ctx := policy.WithTrustedOverride(trustedContext(nil), policy.Override{Enabled: policy.SomeBool(true)})
+	got, err := policy.Resolve(ctx, defaults, baseMaxima(), session.SessionView{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,8 +78,8 @@ func TestResolve_DefaultDisabledCannotBeEnabledByTrustedSession(t *testing.T) {
 func TestResolve_TrustedSessionCanDisableEnabledFeature(t *testing.T) {
 	t.Parallel()
 	defaults := baseDefaults()
-	ctx := policy.WithTrustedOverride(trustedContext(nil), policy.Override{Enabled: new(false)})
-	got, err := policy.Resolve(ctx, defaults, baseMaxima())
+	ctx := policy.WithTrustedOverride(trustedContext(nil), policy.Override{Enabled: policy.SomeBool(false)})
+	got, err := policy.Resolve(ctx, defaults, baseMaxima(), session.SessionView{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,8 +90,8 @@ func TestResolve_TrustedSessionCanDisableEnabledFeature(t *testing.T) {
 
 func TestResolve_UntrustedContextCannotApplyTypedOverride(t *testing.T) {
 	t.Parallel()
-	ctx := policy.WithTrustedOverride(context.Background(), policy.Override{Enabled: new(false), Route: "route:approved", RouteSet: true})
-	got, err := policy.Resolve(ctx, baseDefaults(), baseMaxima())
+	ctx := policy.WithTrustedOverride(context.Background(), policy.Override{Enabled: policy.SomeBool(false), Route: "route:approved", RouteSet: true})
+	got, err := policy.Resolve(ctx, baseDefaults(), baseMaxima(), session.SessionView{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,8 +103,8 @@ func TestResolve_UntrustedContextCannotApplyTypedOverride(t *testing.T) {
 func TestResolve_TrustedCategoriesCanTighten(t *testing.T) {
 	t.Parallel()
 	categories := policy.Categories{Plan: true, UserDecisions: false, Constraints: false, Rationale: false, RejectedAlternatives: false}
-	ctx := policy.WithTrustedOverride(trustedContext(nil), policy.Override{Preserve: &categories})
-	got, err := policy.Resolve(ctx, baseDefaults(), baseMaxima())
+	ctx := policy.WithTrustedOverride(trustedContext(nil), policy.Override{Preserve: policy.SomeCategories(categories)})
+	got, err := policy.Resolve(ctx, baseDefaults(), baseMaxima(), session.SessionView{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,8 +118,8 @@ func TestResolve_TrustedCategoriesCannotWidenHardMaximum(t *testing.T) {
 	max := baseMaxima()
 	max.Preserve.Rationale = false
 	categories := policy.Categories{Rationale: true}
-	ctx := policy.WithTrustedOverride(trustedContext(nil), policy.Override{Preserve: &categories})
-	got, err := policy.Resolve(ctx, baseDefaults(), max)
+	ctx := policy.WithTrustedOverride(trustedContext(nil), policy.Override{Preserve: policy.SomeCategories(categories)})
+	got, err := policy.Resolve(ctx, baseDefaults(), max, session.SessionView{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +131,7 @@ func TestResolve_TrustedCategoriesCannotWidenHardMaximum(t *testing.T) {
 func TestResolve_ApprovedRouteOverride(t *testing.T) {
 	t.Parallel()
 	ctx := policy.WithTrustedOverride(trustedContext(nil), policy.Override{Route: "route:approved", RouteSet: true})
-	got, err := policy.Resolve(ctx, baseDefaults(), baseMaxima())
+	got, err := policy.Resolve(ctx, baseDefaults(), baseMaxima(), session.SessionView{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +143,7 @@ func TestResolve_ApprovedRouteOverride(t *testing.T) {
 func TestResolve_UnapprovedRouteIsIgnored(t *testing.T) {
 	t.Parallel()
 	ctx := policy.WithTrustedOverride(trustedContext(nil), policy.Override{Route: "route:attacker", RouteSet: true})
-	got, err := policy.Resolve(ctx, baseDefaults(), baseMaxima())
+	got, err := policy.Resolve(ctx, baseDefaults(), baseMaxima(), session.SessionView{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +156,7 @@ func TestResolve_DefaultRouteMustBeApproved(t *testing.T) {
 	t.Parallel()
 	max := baseMaxima()
 	max.ApprovedRoutes = []string{"route:approved"}
-	if _, err := policy.Resolve(context.Background(), baseDefaults(), max); err == nil {
+	if _, err := policy.Resolve(context.Background(), baseDefaults(), max, session.SessionView{}); err == nil {
 		t.Fatal("unapproved default route was accepted")
 	}
 }
@@ -166,7 +166,7 @@ func TestResolve_TrustedApprovedRouteCanReplaceUnapprovedDefault(t *testing.T) {
 	max := baseMaxima()
 	max.ApprovedRoutes = []string{"route:approved"}
 	ctx := policy.WithTrustedOverride(trustedContext(nil), policy.Override{Route: "route:approved", RouteSet: true})
-	got, err := policy.Resolve(ctx, baseDefaults(), max)
+	got, err := policy.Resolve(ctx, baseDefaults(), max, session.SessionView{})
 	if err != nil || got.Extractor.Route != "route:approved" {
 		t.Fatalf("trusted approved route did not replace default: got=%+v err=%v", got, err)
 	}
@@ -174,9 +174,9 @@ func TestResolve_TrustedApprovedRouteCanReplaceUnapprovedDefault(t *testing.T) {
 
 func TestResolve_TighterNumericLimitsApply(t *testing.T) {
 	t.Parallel()
-	o := policy.Override{Limits: policy.LimitOverride{MaxInputTokens: new(6000), MaxOutputTokens: new(1000), CapsuleMaxTokens: new(1000)}}
+	o := policy.Override{Limits: policy.LimitOverride{MaxInputTokens: policy.SomeInt(6000), MaxOutputTokens: policy.SomeInt(1000), CapsuleMaxTokens: policy.SomeInt(1000)}}
 	ctx := policy.WithTrustedOverride(trustedContext(nil), o)
-	got, err := policy.Resolve(ctx, baseDefaults(), baseMaxima())
+	got, err := policy.Resolve(ctx, baseDefaults(), baseMaxima(), session.SessionView{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,9 +187,9 @@ func TestResolve_TighterNumericLimitsApply(t *testing.T) {
 
 func TestResolve_LooserNumericLimitsAreIgnored(t *testing.T) {
 	t.Parallel()
-	o := policy.Override{Limits: policy.LimitOverride{MaxInputTokens: new(15000), MaxOutputTokens: new(3000), CapsuleMaxTokens: new(5000)}}
+	o := policy.Override{Limits: policy.LimitOverride{MaxInputTokens: policy.SomeInt(15000), MaxOutputTokens: policy.SomeInt(3000), CapsuleMaxTokens: policy.SomeInt(5000)}}
 	ctx := policy.WithTrustedOverride(trustedContext(nil), o)
-	got, err := policy.Resolve(ctx, baseDefaults(), baseMaxima())
+	got, err := policy.Resolve(ctx, baseDefaults(), baseMaxima(), session.SessionView{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +204,7 @@ func TestResolve_HardMaximumClampsGlobalValues(t *testing.T) {
 	max := baseMaxima()
 	max.Limits.MaxInputTokens = 9000
 	max.Limits.CapsuleMaxTokens = 1500
-	got, err := policy.Resolve(context.Background(), baseDefaults(), max)
+	got, err := policy.Resolve(context.Background(), baseDefaults(), max, session.SessionView{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,9 +215,9 @@ func TestResolve_HardMaximumClampsGlobalValues(t *testing.T) {
 
 func TestResolve_DurationLimitsApplyAndClamp(t *testing.T) {
 	t.Parallel()
-	o := policy.Override{Limits: policy.LimitOverride{Timeout: new(3 * time.Second), BarrierTimeout: new(time.Second)}}
+	o := policy.Override{Limits: policy.LimitOverride{Timeout: policy.SomeDuration(3 * time.Second), BarrierTimeout: policy.SomeDuration(time.Second)}}
 	ctx := policy.WithTrustedOverride(trustedContext(nil), o)
-	got, err := policy.Resolve(ctx, baseDefaults(), baseMaxima())
+	got, err := policy.Resolve(ctx, baseDefaults(), baseMaxima(), session.SessionView{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,17 +245,17 @@ func TestResolve_ZeroDefaultsAcceptTighterPositiveOverrides(t *testing.T) {
 	max := baseMaxima()
 	max.Limits = policy.Limits{}
 	ctx := policy.WithTrustedOverride(trustedContext(nil), policy.Override{Limits: policy.LimitOverride{
-		Timeout:          new(3 * time.Second),
-		MaxInputTokens:   new(6000),
-		MaxOutputTokens:  new(1000),
-		BarrierTimeout:   new(time.Second),
-		CapsuleMaxTokens: new(1000),
-		CapsuleMaxBytes:  new(1000),
-		SourceMaxBytes:   new(1000),
-		ResultMaxBytes:   new(1000),
-		ResultMaxCount:   new(1),
+		Timeout:          policy.SomeDuration(3 * time.Second),
+		MaxInputTokens:   policy.SomeInt(6000),
+		MaxOutputTokens:  policy.SomeInt(1000),
+		BarrierTimeout:   policy.SomeDuration(time.Second),
+		CapsuleMaxTokens: policy.SomeInt(1000),
+		CapsuleMaxBytes:  policy.SomeInt(1000),
+		SourceMaxBytes:   policy.SomeInt(1000),
+		ResultMaxBytes:   policy.SomeInt(1000),
+		ResultMaxCount:   policy.SomeInt(1),
 	}})
-	got, err := policy.Resolve(ctx, defaults, max)
+	got, err := policy.Resolve(ctx, defaults, max, session.SessionView{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -270,7 +270,7 @@ func TestResolve_ZeroDefaultsAcceptTighterPositiveOverrides(t *testing.T) {
 func TestResolve_LabelOverrideIsTrustedOnlyWithAuthoritativeSession(t *testing.T) {
 	t.Parallel()
 	labels := map[string]string{policy.LabelEnabled: "false", policy.LabelRoute: "route:approved", policy.LabelMaxInputTokens: "6000", policy.LabelPlan: "false"}
-	got, err := policy.Resolve(trustedContext(labels), baseDefaults(), baseMaxima())
+	got, err := policy.Resolve(trustedContext(labels), baseDefaults(), baseMaxima(), session.SessionView{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -281,7 +281,7 @@ func TestResolve_LabelOverrideIsTrustedOnlyWithAuthoritativeSession(t *testing.T
 		t.Fatalf("partial category label did not preserve omitted values: %+v", got.Preserve)
 	}
 
-	got, err = policy.Resolve(session.WithSessionView(context.Background(), session.SessionView{ClientSessionHint: "client", Labels: labels}), baseDefaults(), baseMaxima())
+	got, err = policy.Resolve(session.WithSessionView(context.Background(), session.SessionView{ClientSessionHint: "client", Labels: labels}), baseDefaults(), baseMaxima(), session.SessionView{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -293,7 +293,7 @@ func TestResolve_LabelOverrideIsTrustedOnlyWithAuthoritativeSession(t *testing.T
 func TestResolve_InvalidLabelValuesAreIgnored(t *testing.T) {
 	t.Parallel()
 	labels := map[string]string{policy.LabelEnabled: "maybe", policy.LabelRoute: "route:attacker", policy.LabelMaxInputTokens: "not-an-int"}
-	got, err := policy.Resolve(trustedContext(labels), baseDefaults(), baseMaxima())
+	got, err := policy.Resolve(trustedContext(labels), baseDefaults(), baseMaxima(), session.SessionView{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -305,7 +305,7 @@ func TestResolve_InvalidLabelValuesAreIgnored(t *testing.T) {
 func TestResolve_TranscriptRequiresTrustedTurnAndPolicy(t *testing.T) {
 	t.Parallel()
 	max := baseMaxima()
-	got, err := policy.Resolve(trustedContext(nil), baseDefaults(), max)
+	got, err := policy.Resolve(trustedContext(nil), baseDefaults(), max, session.SessionView{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,7 +317,7 @@ func TestResolve_TranscriptRequiresTrustedTurnAndPolicy(t *testing.T) {
 func TestResolve_TranscriptDisabledCannotAcquireHiddenTranscript(t *testing.T) {
 	t.Parallel()
 	ctx := policy.WithSecureTurn(trustedContext(nil), false)
-	got, err := policy.Resolve(ctx, baseDefaults(), baseMaxima())
+	got, err := policy.Resolve(ctx, baseDefaults(), baseMaxima(), session.SessionView{})
 	if err != nil {
 		t.Fatal(err)
 	}

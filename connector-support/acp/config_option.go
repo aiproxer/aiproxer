@@ -2,9 +2,10 @@ package acp
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 func (c *client) setSessionConfigOption(ctx context.Context, sessionID, configID, value string) error {
@@ -12,19 +13,19 @@ func (c *client) setSessionConfigOption(ctx context.Context, sessionID, configID
 	return err
 }
 
-func (c *client) setSessionConfigOptionResult(ctx context.Context, sessionID, configID, value string) (json.RawMessage, error) {
+func (c *client) setSessionConfigOptionResult(ctx context.Context, sessionID, configID, value string) (jsoncodec.RawMessage, error) {
 	id := c.rpcID()
 	params := map[string]any{
 		"sessionId": sessionID,
 		"configId":  configID,
 		"value":     value,
 	}
-	pb, err := json.Marshal(params)
+	pb, err := jsoncodec.Marshal(params)
 	if err != nil {
 		return nil, fmt.Errorf("acp: session/set_config_option marshal params: %w", err)
 	}
 	req := rpcRequest{JSONRPC: "2.0", ID: jsonRPCNumericID(id), Method: "session/set_config_option", Params: pb}
-	body, err := json.Marshal(req)
+	body, err := jsoncodec.Marshal(req)
 	if err != nil {
 		return nil, fmt.Errorf("acp: session/set_config_option marshal request: %w", err)
 	}
@@ -33,7 +34,7 @@ func (c *client) setSessionConfigOptionResult(ctx context.Context, sessionID, co
 		return nil, fmt.Errorf("acp: session/set_config_option call: %w", err)
 	}
 	var res rpcResponse
-	if err := json.Unmarshal(raw, &res); err != nil {
+	if err := jsoncodec.Unmarshal(raw, &res); err != nil {
 		return nil, fmt.Errorf("acp: session/set_config_option decode: %w", err)
 	}
 	if err := rpcErrFromBody("session/set_config_option", res.Error); err != nil {

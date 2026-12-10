@@ -2,10 +2,12 @@ package proxymemory
 
 import (
 	"bytes"
-	"encoding/json"
+	"slices"
 	"strings"
 
+	"github.com/aiproxer/aiproxer/internal/blobread"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // minTranscriptBytes is the encoded length of "[]", the smallest representable
@@ -55,29 +57,117 @@ type Entry struct {
 // AGENTS.md instruction and skill fragments are dropped, and a message left
 // with no text and no tool entries is not emitted.
 func RenderHistory(call *aipapi.Call) []Entry {
+	history, _ := renderHistory(call, 0)
+	return history.entries
+}
+
+type capturedHistory struct {
+	entries         []Entry
+	truncated       bool
+	oversizedNewest bool
+}
+
+// renderHistory keeps the newest suffix whose sanitized representation fits.
+// An oversized newest entry is reduced before it can enter the capture queue.
+func renderHistory(call *aipapi.Call, maxBytes int) (capturedHistory, error) {
 	if call == nil {
-		return nil
+		return capturedHistory{}, nil
 	}
-	var entries []Entry
-	for _, msg := range call.Messages {
-		entries = append(entries, renderMessage(msg.Role, msg.Parts)...)
+	var reader historyBlobReader
+	var history capturedHistory
+	remaining := max(maxBytes, minTranscriptBytes) - minTranscriptBytes
+	add := func(group []Entry) (bool, error) {
+		if reader.err != nil {
+			return false, reader.err
+		}
+		for _, entry := range slices.Backward(group) {
+			if maxBytes > 0 {
+				entry = sanitizeEntry(entry)
+				encoded, err := jsoncodec.Marshal(entry)
+				if err != nil {
+					return false, err
+				}
+				size := len(encoded)
+				if len(history.entries) > 0 {
+					size++
+				}
+				if size > remaining {
+					history.truncated = true
+					if len(history.entries) == 0 {
+						// If the response adds newer entries, this oversized history entry
+						// would be dropped before the encoder considers any field reduction.
+						history.oversizedNewest = true
+						budget := max(maxBytes, minTranscriptBytes)
+						bounded, err := fitTranscript([]Entry{entry}, budget)
+						if err != nil {
+							return false, err
+						}
+						return false, jsoncodec.Unmarshal([]byte(bounded), &history.entries)
+					}
+					return false, nil
+				}
+				remaining -= size
+			}
+			history.entries = append(history.entries, entry)
+		}
+		return true, nil
 	}
 	if call.HasItemAuthority() {
-		for _, item := range call.Items {
-			entries = append(entries, renderItem(item)...)
+		for _, item := range slices.Backward(call.Items) {
+			if more, err := add(reader.renderItem(item)); !more {
+				slices.Reverse(history.entries)
+				return history, err
+			}
 		}
 	}
-	return entries
+	for _, msg := range slices.Backward(call.Messages) {
+		if more, err := add(reader.renderMessage(msg.Role, msg.Parts)); !more {
+			slices.Reverse(history.entries)
+			return history, err
+		}
+	}
+	slices.Reverse(history.entries)
+	return history, nil
+}
+
+type historyBlobReader struct{ err error }
+
+func (r *historyBlobReader) read(inline string, blob *aipapi.ContentBlob) string {
+	if blob == nil {
+		return inline
+	}
+	if r.err != nil {
+		return ""
+	}
+	text, err := blobread.ReadText(blob, aipapi.MaxPartTextBytes)
+	r.err = err
+	return text
+}
+
+func (r *historyBlobReader) legacyToolResult(part aipapi.Part) Entry {
+	raw := part.Content
+	if part.ContentBlob != nil {
+		var err error
+		raw, err = blobread.Read(part.ContentBlob, aipapi.MaxPartJSONBytes)
+		if err != nil && r.err == nil {
+			r.err = err
+		}
+	}
+	text := part.Text
+	if len(raw) == 0 {
+		text = r.read(text, part.TextBlob)
+	}
+	return toolResultEntry(part.ToolCallID, part.ToolName, raw, text)
 }
 
 // renderMessage renders one legacy message. Only user, assistant and tool
 // messages contribute entries.
-func renderMessage(role aipapi.Role, parts []aipapi.Part) []Entry {
+func (r *historyBlobReader) renderMessage(role aipapi.Role, parts []aipapi.Part) []Entry {
 	if role == aipapi.RoleTool {
 		var outputs []Entry
 		for _, part := range parts {
 			if part.Kind == aipapi.PartToolResult {
-				outputs = append(outputs, toolResultEntry(part.ToolCallID, part.ToolName, part.Content, part.Text))
+				outputs = append(outputs, r.legacyToolResult(part))
 			}
 		}
 		return outputs
@@ -91,10 +181,11 @@ func renderMessage(role aipapi.Role, parts []aipapi.Part) []Entry {
 	for _, part := range parts {
 		switch part.Kind {
 		case aipapi.PartText:
-			if part.Text == "" || (userRole && isInstructionFragment(part.Text)) {
+			text := r.read(part.Text, part.TextBlob)
+			if text == "" || (userRole && isInstructionFragment(text)) {
 				continue
 			}
-			pieces = append(pieces, part.Text)
+			pieces = append(pieces, text)
 		case aipapi.PartImageRef:
 			pieces = append(pieces, imageOmitted)
 		case aipapi.PartFileRef:
@@ -109,7 +200,7 @@ func renderMessage(role aipapi.Role, parts []aipapi.Part) []Entry {
 				})
 			}
 		case aipapi.PartToolResult:
-			toolEntries = append(toolEntries, toolResultEntry(part.ToolCallID, part.ToolName, part.Content, part.Text))
+			toolEntries = append(toolEntries, r.legacyToolResult(part))
 		}
 	}
 	var entries []Entry
@@ -125,10 +216,10 @@ func renderMessage(role aipapi.Role, parts []aipapi.Part) []Entry {
 
 // renderItem renders one canonical item. Only message items with a user or
 // assistant role, tool_call items and tool_result items contribute entries.
-func renderItem(item aipapi.Item) []Entry {
+func (r *historyBlobReader) renderItem(item aipapi.Item) []Entry {
 	switch item.Kind {
 	case aipapi.ItemKindMessage:
-		return renderItemMessage(item)
+		return r.renderItemMessage(item)
 	case aipapi.ItemKindToolCall:
 		if item.ToolCall == nil {
 			return nil
@@ -143,9 +234,9 @@ func renderItem(item aipapi.Item) []Entry {
 		if item.ToolResult == nil {
 			return nil
 		}
-		output := item.ToolResult.Output
+		output := r.read(item.ToolResult.Output, item.ToolResult.OutputBlob)
 		if output == "" {
-			output = toolResultPartsText(item.ToolResult.Parts)
+			output = r.toolResultPartsText(item.ToolResult.Parts)
 		}
 		return []Entry{{
 			Type:   entryTypeFunctionCallOutput,
@@ -160,7 +251,7 @@ func renderItem(item aipapi.Item) []Entry {
 	}
 }
 
-func renderItemMessage(item aipapi.Item) []Entry {
+func (r *historyBlobReader) renderItemMessage(item aipapi.Item) []Entry {
 	if item.Role != aipapi.RoleUser && item.Role != aipapi.RoleAssistant {
 		return nil
 	}
@@ -169,10 +260,11 @@ func renderItemMessage(item aipapi.Item) []Entry {
 	for _, part := range item.Content {
 		switch part.Kind {
 		case aipapi.ContentPartText:
-			if part.Text == "" || (userRole && isInstructionFragment(part.Text)) {
+			text := r.read(part.Text, part.TextBlob)
+			if text == "" || (userRole && isInstructionFragment(text)) {
 				continue
 			}
-			pieces = append(pieces, part.Text)
+			pieces = append(pieces, text)
 		case aipapi.ContentPartImageRef:
 			pieces = append(pieces, imageOmitted)
 		case aipapi.ContentPartFileRef:
@@ -196,7 +288,7 @@ func renderItemMessage(item aipapi.Item) []Entry {
 // A part that carries its payload only in Text (the plain-text canonical
 // carrier used by Anthropic-shaped tool results) falls back to that text, so a
 // captured tool output is never dropped solely because of its carrier.
-func toolResultEntry(callID, name string, content json.RawMessage, text string) Entry {
+func toolResultEntry(callID, name string, content jsoncodec.RawMessage, text string) Entry {
 	return Entry{
 		Type:   entryTypeFunctionCallOutput,
 		Name:   name,
@@ -213,7 +305,7 @@ func toolResultEntry(callID, name string, content json.RawMessage, text string) 
 // results) falls back to that text, so a captured tool output is never dropped
 // solely because of its carrier. An explicitly empty JSON string stays
 // authoritative over Text.
-func toolResultOutput(content json.RawMessage, text string) string {
+func toolResultOutput(content jsoncodec.RawMessage, text string) string {
 	if len(content) > 0 {
 		trimmed := bytes.TrimLeft(content, " \t\r\n")
 		if len(trimmed) > 0 {
@@ -221,7 +313,7 @@ func toolResultOutput(content json.RawMessage, text string) string {
 			// other value kinds: unmarshalling null into a string succeeds
 			// without touching it and would silently fabricate an empty output.
 			var decoded any
-			if err := json.Unmarshal(trimmed, &decoded); err == nil {
+			if err := jsoncodec.Unmarshal(trimmed, &decoded); err == nil {
 				if value, ok := decoded.(string); ok {
 					return value
 				}
@@ -234,11 +326,13 @@ func toolResultOutput(content json.RawMessage, text string) string {
 
 // toolResultPartsText renders the text of tool result content parts, joined
 // with a newline (design §5).
-func toolResultPartsText(parts []aipapi.ContentPart) string {
+func (r *historyBlobReader) toolResultPartsText(parts []aipapi.ContentPart) string {
 	var pieces []string
 	for _, part := range parts {
-		if part.Kind == aipapi.ContentPartText && part.Text != "" {
-			pieces = append(pieces, part.Text)
+		if part.Kind == aipapi.ContentPartText {
+			if text := r.read(part.Text, part.TextBlob); text != "" {
+				pieces = append(pieces, text)
+			}
 		}
 	}
 	return strings.Join(pieces, entryTextSeparator)
@@ -331,7 +425,7 @@ func (a *AssistantAccumulator) Observe(ev aipapi.Event) {
 		call := a.openCall(ev.Item.ToolCall.CallID, ev.Item.ToolCall.Name)
 		call.name = ev.Item.ToolCall.Name
 		call.arguments.Reset()
-		call.arguments.Write(ev.Item.ToolCall.Arguments)
+		call.arguments.WriteString(ev.Item.ToolCall.Arguments)
 	}
 }
 
@@ -388,14 +482,19 @@ func (a *AssistantAccumulator) Entries() []Entry {
 // array; a budget below minTranscriptBytes (the empty array) is treated as
 // that value.
 func EncodeTranscript(entries []Entry, maxBytes int) (string, bool, error) {
+	return encodeTranscript(entries, maxBytes, 0)
+}
+
+func encodeTranscript(entries []Entry, maxBytes, cleanPrefix int) (string, bool, error) {
 	if maxBytes < minTranscriptBytes {
 		maxBytes = minTranscriptBytes
 	}
 	cleaned := make([]Entry, len(entries))
-	for i, entry := range entries {
-		cleaned[i] = sanitizeEntry(entry)
+	copy(cleaned[:cleanPrefix], entries[:cleanPrefix])
+	for i := cleanPrefix; i < len(entries); i++ {
+		cleaned[i] = sanitizeEntry(entries[i])
 	}
-	data, err := json.Marshal(cleaned)
+	data, err := jsoncodec.Marshal(cleaned)
 	if err != nil {
 		return "[]", false, err
 	}
@@ -462,7 +561,7 @@ func fitTranscript(entries []Entry, maxBytes int) (string, error) {
 		total += len(entries) - 1 // separating commas
 	}
 	for i, entry := range entries {
-		data, err := json.Marshal(entry)
+		data, err := jsoncodec.Marshal(entry)
 		if err != nil {
 			return "", err
 		}
@@ -519,7 +618,7 @@ func fitEncodedTranscript(entries []Entry, maxBytes int) (string, error) {
 	maxPasses := len(entries) + 64
 	for pass := 0; ; pass++ {
 		entries = sanitizeEntries(entries)
-		data, err := json.Marshal(entries)
+		data, err := jsoncodec.Marshal(entries)
 		if err != nil {
 			return "", err
 		}

@@ -1,25 +1,30 @@
 package openairesponses
 
 import (
-	"encoding/json"
+	"bytes"
 	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
+	"github.com/aiproxer/aiproxer/internal/core/diag"
 	"github.com/aiproxer/aiproxer/internal/core/jsonpresence"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/identitywire"
 	frontendlimits "github.com/aiproxer/aiproxer/internal/plugins/frontends/limits"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/openaiwire"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/routeselect"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/sessionwire"
+	"github.com/aiproxer/aiproxer/internal/plugins/frontends/toolprovenance"
 	"github.com/aiproxer/aiproxer/internal/plugins/openrouterwire"
 	"github.com/aiproxer/aiproxer/internal/plugins/protocols/appmetadata"
 	"github.com/aiproxer/aiproxer/internal/plugins/protocols/openaicontrols"
 	"github.com/aiproxer/aiproxer/internal/plugins/protocols/openairesponsesitem"
+	"github.com/aiproxer/aiproxer/internal/prefixreuse"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // errSkipMalformedHistory marks replayed garbage (empty-name function_call /
@@ -70,19 +75,19 @@ func isHostedWebSearchDeclarationCandidate(typ string) bool {
 
 // hasHostedWebSearchDeclaration scans raw top-level tools bytes for a hosted
 // web-search declaration without calling parseTools.
-func hasHostedWebSearchDeclaration(raw json.RawMessage) bool {
+func hasHostedWebSearchDeclaration(raw jsoncodec.RawMessage) bool {
 	if jsonpresence.IsAbsentOrJSONNull(raw) {
 		return false
 	}
-	var items []json.RawMessage
-	if err := json.Unmarshal(raw, &items); err != nil {
+	var items []jsoncodec.RawMessage
+	if err := jsoncodec.UnmarshalValidated(raw, &items); err != nil {
 		return false
 	}
 	for _, item := range items {
 		var probe struct {
 			Type string `json:"type"`
 		}
-		if err := json.Unmarshal(item, &probe); err != nil {
+		if err := jsoncodec.UnmarshalValidated(item, &probe); err != nil {
 			continue
 		}
 		if isHostedWebSearchDeclarationCandidate(probe.Type) {
@@ -106,13 +111,28 @@ type DecodeOptions struct {
 	NamespaceTools    string
 	StrictTruncation  bool
 	AllowContinuation bool
+	StatelessCodex    bool
+	// storeFalseByDefault reports that the operator enabled
+	// stateless_by_default for an authenticated request, so decode treats
+	// an omitted or null store (without previous_response_id) like explicit
+	// store:false for the stateless_codex projection. Retention itself is
+	// still decided in prepareContinuation.
+	storeFalseByDefault bool
+	// storeTrueWithoutPrincipal reports that an unauthenticated explicit
+	// store:true will be degraded to store:false (strict_store off), so the
+	// same projection applies.
+	storeTrueWithoutPrincipal bool
+	// syntaxValidated marks body as the unchanged bytes of a completed ingress
+	// scan, so decode can skip validating them again.
+	syntaxValidated bool
 }
 
 // DecodedCreate is the result of decoding POST /v1/responses JSON.
 type DecodedCreate struct {
-	Call   *aipapi.Call
-	Stream bool
-	Model  string
+	DirectiveSourceMappingComplete bool
+	Call                           *aipapi.Call
+	Stream                         bool
+	Model                          string
 	// namespaceTools is the per-request reversible projection built from the
 	// request's namespace declarations. It is consumed by the same handler's
 	// response encoder and never persisted or sent upstream.
@@ -120,19 +140,21 @@ type DecodedCreate struct {
 	previousResponseID string
 	store              *bool
 	continuation       *continuationTurn
+	degradations       []diag.ProtocolDegradation
+	statelessCodex     bool
 }
 
 type wireCreate struct {
-	Stream        bool            `json:"stream"`
-	Input         json.RawMessage `json:"input"`
-	Instructions  json.RawMessage `json:"instructions"`
-	Tools         json.RawMessage `json:"tools"`
-	ToolChoice    json.RawMessage `json:"tool_choice"`
-	ParallelTools *bool           `json:"parallel_tool_calls"`
-	Temperature   *float64        `json:"temperature"`
-	TopP          *float64        `json:"top_p"`
-	MaxOut        *int            `json:"max_output_tokens"`
-	Text          json.RawMessage `json:"text"`
+	Stream        bool                 `json:"stream"`
+	Input         jsoncodec.RawMessage `json:"input"`
+	Instructions  jsoncodec.RawMessage `json:"instructions"`
+	Tools         jsoncodec.RawMessage `json:"tools"`
+	ToolChoice    jsoncodec.RawMessage `json:"tool_choice"`
+	ParallelTools *bool                `json:"parallel_tool_calls"`
+	Temperature   *float64             `json:"temperature"`
+	TopP          *float64             `json:"top_p"`
+	MaxOut        *int                 `json:"max_output_tokens"`
+	Text          jsoncodec.RawMessage `json:"text"`
 	// Metadata may include AIProxer session keys ([sessionwire.MetaKeyAuthoritativeSessionID]).
 	Metadata           map[string]string `json:"metadata,omitempty"`
 	PromptCacheKey     string            `json:"prompt_cache_key"`
@@ -147,7 +169,7 @@ func (e unsupportedControlError) Error() string { return string(e) }
 
 // Leave reasoning out until the retained-body proof can carry the effort.
 var responsesKnownBodyKeys = map[string]bool{
-	"model": true, "stream": true, "input": true, "instructions": true,
+	"model": true, "stream": true, "background": true, "input": true, "instructions": true,
 	"tools": true, "tool_choice": true, "parallel_tool_calls": true,
 	"temperature": true, "top_p": true, "max_output_tokens": true, "metadata": true,
 	"text":                 true,
@@ -155,15 +177,66 @@ var responsesKnownBodyKeys = map[string]bool{
 	"prompt_cache_key": true,
 }
 
+// The raw field map keeps only the last value for each key.
+func rejectDuplicateBackground(body []byte) error {
+	decoder := jsoncodec.NewDecoder(bytes.NewReader(body))
+	if _, err := decoder.Token(); err != nil {
+		return fmt.Errorf("openairesponses: invalid json: %w", err)
+	}
+	var value jsoncodec.RawMessage
+	seen := false
+	for decoder.More() {
+		key, err := decoder.Token()
+		if err != nil {
+			return fmt.Errorf("openairesponses: invalid json: %w", err)
+		}
+		if key == "background" {
+			if seen {
+				return unsupportedControlError("duplicate background control")
+			}
+			seen = true
+		}
+		if err := decoder.Decode(&value); err != nil {
+			return fmt.Errorf("openairesponses: invalid json: %w", err)
+		}
+	}
+	return nil
+}
+
 // DecodeCreateRequest maps an OpenAI Responses create JSON body into a canonical call.
 func DecodeCreateRequest(body []byte, opts DecodeOptions) (*DecodedCreate, error) {
+	decoded, _, err := decodeCreateRequest(body, opts, nil, func() bool { return toolprovenance.ValidCarrier(body) })
+	return decoded, err
+}
+
+func decodeCreateRequest(body []byte, opts DecodeOptions, prefix *prefixreuse.VerifiedPrefix, validCarrier func() bool) (*DecodedCreate, []prefixreuse.DecodedItem, error) {
 	sel := strings.TrimSpace(opts.RouteSelector)
 	if sel == "" {
-		return nil, errors.New("openairesponses: route selector is required: send a model with a route prefix (for example \"backend:model\")")
+		return nil, nil, errors.New("openairesponses: route selector is required: send a model with a route prefix (for example \"backend:model\")")
 	}
 	var w wireCreate
-	if err := json.Unmarshal(body, &w); err != nil {
-		return nil, fmt.Errorf("openairesponses: invalid json: %w", err)
+	unmarshal := jsoncodec.Unmarshal
+	if opts.syntaxValidated {
+		unmarshal = jsoncodec.UnmarshalValidated
+	}
+	if err := unmarshal(body, &w); err != nil {
+		return nil, nil, fmt.Errorf("openairesponses: invalid json: %w", err)
+	}
+	var rawBody map[string]jsoncodec.RawMessage
+	if err := unmarshal(body, &rawBody); err != nil {
+		return nil, nil, fmt.Errorf("openairesponses: invalid json: %w", err)
+	}
+	if raw, present := rawBody["background"]; present {
+		var background bool
+		if err := jsoncodec.UnmarshalValidated(raw, &background); err != nil {
+			return nil, nil, fmt.Errorf("openairesponses: invalid json: background: %w", err)
+		}
+		if background {
+			return nil, nil, unsupportedControlError("background execution mode is unsupported")
+		}
+		if err := rejectDuplicateBackground(body); err != nil {
+			return nil, nil, err
+		}
 	}
 	truncation := ""
 	if w.Truncation != nil {
@@ -172,89 +245,100 @@ func DecodeCreateRequest(body []byte, opts DecodeOptions) (*DecodedCreate, error
 	autoTruncation := truncation == "auto"
 	switch {
 	case w.PreviousResponseID != nil && (!opts.AllowContinuation):
-		return nil, unsupportedControlError("previous_response_id is not supported by openai-responses; send the full conversation in input or use a client configured for the openresponses frontend")
+		return nil, nil, unsupportedControlError("previous_response_id is not supported by openai-responses; send the full conversation in input or use a client configured for the openresponses frontend")
 	case w.PreviousResponseID != nil && strings.TrimSpace(*w.PreviousResponseID) == "":
-		return nil, unsupportedControlError("previous_response_id must be non-empty")
+		return nil, nil, unsupportedControlError("previous_response_id must be non-empty")
 	case w.Store != nil && *w.Store && !opts.AllowContinuation:
-		return nil, unsupportedControlError("store=true is not supported by openai-responses; omit store to use the backend default")
+		return nil, nil, unsupportedControlError("store=true is not supported by openai-responses; omit store to use the backend default")
 	case w.Truncation != nil && truncation != "disabled" && !autoTruncation:
-		return nil, unsupportedControlError("truncation must be auto or disabled")
+		return nil, nil, unsupportedControlError("truncation must be auto or disabled")
 	}
-	var rawBody map[string]json.RawMessage
-	rawBodyErr := json.Unmarshal(body, &rawBody)
 	model, err := routeselect.ModelFromFields(rawBody)
 	if err != nil {
-		return nil, fmt.Errorf("openairesponses: invalid json: %w", err)
+		return nil, nil, fmt.Errorf("openairesponses: invalid json: %w", err)
 	}
 	if model == "" {
-		return nil, errors.New("openairesponses: model is required")
+		return nil, nil, errors.New("openairesponses: model is required")
 	}
 	if len(w.Input) == 0 {
-		return nil, errors.New("openairesponses: input is required")
+		return nil, nil, errors.New("openairesponses: input is required")
 	}
 	namespacePolicy, err := normalizeNamespaceToolPolicy(opts.NamespaceTools)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := frontendlimits.Count("metadata", len(w.Metadata), frontendlimits.MaxMetadata); err != nil {
-		return nil, fmt.Errorf("openairesponses: %w", err)
+		return nil, nil, fmt.Errorf("openairesponses: %w", err)
 	}
 
 	instructions, err := parseInstructions(w.Instructions)
 	if err != nil {
-		return nil, fmt.Errorf("openairesponses: instructions: %w", err)
+		return nil, nil, fmt.Errorf("openairesponses: instructions: %w", err)
 	}
 	parsedToolSet, err := parseTools(w.Tools, namespacePolicy)
 	if err != nil {
-		return nil, fmt.Errorf("openairesponses: tools: %w", err)
+		return nil, nil, fmt.Errorf("openairesponses: tools: %w", err)
 	}
-	msgs, err := parseInput(w.Input, parsedToolSet.Namespace, namespacePolicy)
+	if len(parsedToolSet.Tools) > 0 && !validCarrier() {
+		toolprovenance.InvalidateCarrier(parsedToolSet.Tools)
+	}
+	canResume := prefix != nil && w.PreviousResponseID == nil
+	items, recorded, sourceComplete, err := parseInputRecorded(w.Input, parsedToolSet.Namespace, namespacePolicy, prefix, canResume)
 	if err != nil {
-		return nil, fmt.Errorf("openairesponses: input: %w", err)
+		return nil, nil, fmt.Errorf("openairesponses: input: %w", err)
 	}
 	toolChoice, err := parseToolChoice(w.ToolChoice, parsedToolSet.Namespace)
 	if err != nil {
-		return nil, fmt.Errorf("openairesponses: tool_choice: %w", err)
+		return nil, nil, fmt.Errorf("openairesponses: tool_choice: %w", err)
 	}
 	verbosity, remainingText, err := parseTextConfig(w.Text)
 	if err != nil {
-		return nil, fmt.Errorf("openairesponses: text: %w", err)
+		return nil, nil, fmt.Errorf("openairesponses: text: %w", err)
 	}
 
-	modelRaw, err := json.Marshal(model)
+	modelRaw, err := jsoncodec.Marshal(model)
 	if err != nil {
-		return nil, fmt.Errorf("openairesponses: marshal model extension: %w", err)
+		return nil, nil, fmt.Errorf("openairesponses: marshal model extension: %w", err)
 	}
-	ext := map[string]json.RawMessage{extModelJSONKey: modelRaw}
+	ext := map[string]jsoncodec.RawMessage{extModelJSONKey: modelRaw}
 	if w.Store != nil && !*w.Store {
-		ext[openaicontrols.ResponsesStore] = json.RawMessage("false")
+		ext[openaicontrols.ResponsesStore] = jsoncodec.RawMessage("false")
 	}
 	if w.Truncation != nil {
 		key := openaicontrols.ResponsesTruncation
 		if opts.StrictTruncation && autoTruncation {
 			key = openaicontrols.RequiredResponsesTruncation
 		}
-		ext[key] = json.RawMessage(strconv.Quote(truncation))
+		ext[key] = jsoncodec.RawMessage(strconv.Quote(truncation))
 	}
-	if b, err := json.Marshal(openrouterwire.FlavorResponses); err == nil {
+	if b, err := jsoncodec.Marshal(openrouterwire.FlavorResponses); err == nil {
 		ext[openrouterwire.ExtUpstreamFlavor] = b
 	}
 	if len(remainingText) > 0 {
 		ext[openrouterwire.ExtraBodyExtPrefix+"text"] = remainingText
 	}
 	if len(parsedToolSet.WebSearchDeclarations) > 0 {
-		carrier, err := json.Marshal(parsedToolSet.WebSearchDeclarations)
+		carrier, err := jsoncodec.Marshal(parsedToolSet.WebSearchDeclarations)
 		if err != nil {
-			return nil, fmt.Errorf("openairesponses: marshal web-search declarations: %w", err)
+			return nil, nil, fmt.Errorf("openairesponses: marshal web-search declarations: %w", err)
 		}
 		ext[extWebSearchDeclarationsKey] = carrier
 	}
 
-	if rawBodyErr == nil {
-		openrouterwire.CaptureBodyFields(rawBody, ext)
-		openaicontrols.CaptureLogprobs(rawBody, ext, false)
-		openrouterwire.CaptureExtraBodyFields(rawBody, ext, responsesKnownBodyKeys)
+	var degradations []diag.ProtocolDegradation
+	previousResponse := w.PreviousResponseID != nil && *w.PreviousResponseID != ""
+	synthesizedStoreFalse := (opts.storeFalseByDefault && w.Store == nil && !previousResponse) ||
+		(opts.storeTrueWithoutPrincipal && w.Store != nil && *w.Store)
+	statelessCodex := opts.StatelessCodex && ((w.Store != nil && !*w.Store) || synthesizedStoreFalse)
+	if statelessCodex {
+		degradations, err = projectStatelessCodexControls(rawBody, &w)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
+	openrouterwire.CaptureBodyFields(rawBody, ext)
+	openaicontrols.CaptureLogprobs(rawBody, ext, false)
+	openrouterwire.CaptureExtraBodyFields(rawBody, ext, responsesKnownBodyKeys)
 	if opts.Headers != nil {
 		openrouterwire.CaptureHeaders(opts.Headers, ext)
 	}
@@ -262,7 +346,7 @@ func DecodeCreateRequest(body []byte, opts DecodeOptions) (*DecodedCreate, error
 	call := &aipapi.Call{
 		Route:          aipapi.RouteIntent{Selector: sel},
 		Instructions:   instructions,
-		Messages:       msgs,
+		Items:          items,
 		Tools:          parsedToolSet.Tools,
 		ToolChoice:     toolChoice,
 		Extensions:     ext,
@@ -282,31 +366,42 @@ func DecodeCreateRequest(body []byte, opts DecodeOptions) (*DecodedCreate, error
 	}
 	appmetadata.Capture(ext, appmetadata.Responses, w.Metadata)
 	if err := sessionwire.ApplyRequestSession(&call.Session, opts.Headers, opts.HTTPHeaders, w.Metadata, opts.AllowBodySessionMetadata); err != nil {
-		return nil, fmt.Errorf("openairesponses: %w", err)
+		return nil, nil, fmt.Errorf("openairesponses: %w", err)
 	}
 	if opts.Headers != nil {
 		identitywire.CaptureClientUserAgent(&call.Invocation, opts.Headers)
 	}
 	if err := sessionwire.ApplyWorkspaceHint(call, opts.Headers, opts.HTTPHeaders); err != nil {
-		return nil, fmt.Errorf("openairesponses: %w", err)
+		return nil, nil, fmt.Errorf("openairesponses: %w", err)
 	}
-	decoded := &DecodedCreate{Call: call, Stream: w.Stream, Model: model, namespaceTools: parsedToolSet.Namespace, store: w.Store}
+	decoded := &DecodedCreate{DirectiveSourceMappingComplete: sourceComplete, Call: call, Stream: w.Stream, Model: model, namespaceTools: parsedToolSet.Namespace, store: w.Store, degradations: degradations, statelessCodex: statelessCodex}
 	if w.PreviousResponseID != nil {
 		decoded.previousResponseID = *w.PreviousResponseID
+		call.PreviousResponseID = *w.PreviousResponseID
 	}
-	return decoded, nil
+	return decoded, recorded, nil
 }
 
-func parseReasoningEffort(raw json.RawMessage) string {
+func orderedInputItems(route aipapi.RouteIntent, messages []aipapi.Message) ([]aipapi.Item, error) {
+	if len(messages) == 0 {
+		return []aipapi.Item{}, nil
+	}
+	items, _, err := aipapi.ProjectLegacyToOrderedItems(aipapi.Call{
+		Route: route, Messages: messages,
+	}, aipapi.DefaultOrderedItemProjectionTarget())
+	return items, err
+}
+
+func parseReasoningEffort(raw jsoncodec.RawMessage) string {
 	if jsonpresence.IsAbsentOrJSONNull(raw) {
 		return ""
 	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &fields); err != nil {
+	var fields map[string]jsoncodec.RawMessage
+	if err := jsoncodec.UnmarshalValidated(raw, &fields); err != nil {
 		return ""
 	}
 	var effort string
-	if err := json.Unmarshal(fields["effort"], &effort); err != nil {
+	if err := jsoncodec.UnmarshalValidated(fields["effort"], &effort); err != nil {
 		return ""
 	}
 	switch effort {
@@ -319,12 +414,12 @@ func parseReasoningEffort(raw json.RawMessage) string {
 
 // parseTextConfig extracts the canonical Responses text verbosity while
 // returning any other text configuration for provider-specific passthrough.
-func parseTextConfig(raw json.RawMessage) (aipapi.VerbosityLevel, json.RawMessage, error) {
+func parseTextConfig(raw jsoncodec.RawMessage) (aipapi.VerbosityLevel, jsoncodec.RawMessage, error) {
 	if jsonpresence.IsAbsentOrJSONNull(raw) {
 		return "", nil, nil
 	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+	var fields map[string]jsoncodec.RawMessage
+	if err := jsoncodec.UnmarshalValidated(raw, &fields); err != nil || fields == nil {
 		if err == nil {
 			err = errors.New("must be a JSON object")
 		}
@@ -334,7 +429,7 @@ func parseTextConfig(raw json.RawMessage) (aipapi.VerbosityLevel, json.RawMessag
 	if rawVerbosity, ok := fields["verbosity"]; ok {
 		if jsonpresence.IsPresentNonNullJSON(rawVerbosity) {
 			var value string
-			if err := json.Unmarshal(rawVerbosity, &value); err != nil {
+			if err := jsoncodec.UnmarshalValidated(rawVerbosity, &value); err != nil {
 				return "", nil, fmt.Errorf("verbosity must be a string: %w", err)
 			}
 			parsed, err := aipapi.ParseVerbosityLevel(value)
@@ -348,21 +443,21 @@ func parseTextConfig(raw json.RawMessage) (aipapi.VerbosityLevel, json.RawMessag
 	if len(fields) == 0 {
 		return verbosity, nil, nil
 	}
-	remaining, err := json.Marshal(fields)
+	remaining, err := jsoncodec.Marshal(fields)
 	if err != nil {
 		return "", nil, fmt.Errorf("preserve fields: %w", err)
 	}
 	return verbosity, remaining, nil
 }
 
-func parseInstructions(raw json.RawMessage) ([]aipapi.Message, error) {
+func parseInstructions(raw jsoncodec.RawMessage) ([]aipapi.Message, error) {
 	if jsonpresence.IsAbsentOrJSONNull(raw) {
 		return []aipapi.Message{}, nil
 	}
 	// String instructions -> single system message.
 	if raw[0] == '"' {
 		var s string
-		if err := json.Unmarshal(raw, &s); err != nil {
+		if err := jsoncodec.UnmarshalValidated(raw, &s); err != nil {
 			return nil, fmt.Errorf("openairesponses: instructions: %w", err)
 		}
 		s = strings.TrimSpace(s)
@@ -377,73 +472,53 @@ func parseInstructions(raw json.RawMessage) ([]aipapi.Message, error) {
 	return nil, errors.New("openairesponses: instructions must be a JSON string in this adapter")
 }
 
-func parseInput(raw json.RawMessage, namespaceTools *namespaceToolMapping, policy string) ([]aipapi.Message, error) {
-	if len(raw) == 0 {
-		return nil, errors.New("openairesponses: input is empty")
-	}
-	switch raw[0] {
-	case '"':
-		var s string
-		if err := json.Unmarshal(raw, &s); err != nil {
-			return nil, fmt.Errorf("openairesponses: input string: %w", err)
-		}
-		s = strings.TrimSpace(s)
-		if s == "" {
-			return nil, errors.New("openairesponses: input string is empty")
-		}
-		return []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart(s)},
-		}}, nil
-	case '[':
-		var items []json.RawMessage
-		if err := json.Unmarshal(raw, &items); err != nil {
-			return nil, fmt.Errorf("openairesponses: input array: %w", err)
-		}
-		if err := frontendlimits.Count("input", len(items), frontendlimits.MaxMessages); err != nil {
-			return nil, err
-		}
-		out := make([]aipapi.Message, 0, len(items))
-		for i, it := range items {
-			m, err := parseInputItem(it, namespaceTools, policy)
-			if err != nil {
-				if errors.Is(err, errSkipMalformedHistory) {
-					continue
-				}
-				return nil, fmt.Errorf("openairesponses: input[%d]: %w", i, err)
-			}
-			out = append(out, m)
-		}
-		return out, nil
-	default:
-		return nil, errors.New("openairesponses: input must be a string or array")
-	}
-}
-
-func parseInputItem(raw json.RawMessage, namespaceTools *namespaceToolMapping, policy string) (aipapi.Message, error) {
+func parseOrderedInputItem(raw jsoncodec.RawMessage, namespaceTools *namespaceToolMapping, policy string) ([]aipapi.Item, prefixreuse.NamespaceReplay, error) {
 	var probe struct {
 		Type string `json:"type"`
 	}
-	if err := json.Unmarshal(raw, &probe); err != nil {
-		return aipapi.Message{}, fmt.Errorf("openairesponses: input item json: %w", err)
+	if err := jsoncodec.UnmarshalValidated(raw, &probe); err != nil {
+		return nil, prefixreuse.NamespaceReplay{}, err
+	}
+	if strings.TrimSpace(probe.Type) == "function_call" {
+		item, replay, err := parseFunctionCallInputItem(raw, namespaceTools, policy)
+		if err != nil {
+			return nil, replay, err
+		}
+		return []aipapi.Item{item}, replay, nil
+	}
+	message, replay, err := parseInputItem(raw, namespaceTools, policy)
+	if err != nil {
+		return nil, replay, err
+	}
+	items, err := orderedInputItems(aipapi.RouteIntent{Selector: "input"}, []aipapi.Message{message})
+	return items, replay, err
+}
+
+func parseInputItem(raw jsoncodec.RawMessage, namespaceTools *namespaceToolMapping, policy string) (aipapi.Message, prefixreuse.NamespaceReplay, error) {
+	var probe struct {
+		Type string `json:"type"`
+	}
+	if err := jsoncodec.UnmarshalValidated(raw, &probe); err != nil {
+		return aipapi.Message{}, prefixreuse.NamespaceReplay{}, fmt.Errorf("openairesponses: input item json: %w", err)
 	}
 	switch strings.TrimSpace(probe.Type) {
 	case "custom_tool_call", "custom_tool_call_output":
-		return parseCustomToolInputItem(raw, strings.TrimSpace(probe.Type))
+		message, err := parseCustomToolInputItem(raw, strings.TrimSpace(probe.Type))
+		return message, prefixreuse.NamespaceReplay{}, err
 	case "function_call_output":
 		return parseFunctionCallOutputItem(raw, policy)
-	case "function_call":
-		return parseFunctionCallInputItem(raw, namespaceTools, policy)
 	case "reasoning":
-		return parseReasoningInputItem(raw)
+		message, err := parseReasoningInputItem(raw)
+		return message, prefixreuse.NamespaceReplay{}, err
 	case "", "message":
-		return parseMessageInputItem(raw)
+		message, err := parseMessageInputItem(raw)
+		return message, prefixreuse.NamespaceReplay{}, err
 	default:
-		return aipapi.Message{}, fmt.Errorf("openairesponses: unsupported input item type %q", probe.Type)
+		return aipapi.Message{}, prefixreuse.NamespaceReplay{}, fmt.Errorf("openairesponses: unsupported input item type %q", probe.Type)
 	}
 }
 
-func parseReasoningInputItem(raw json.RawMessage) (aipapi.Message, error) {
+func parseReasoningInputItem(raw jsoncodec.RawMessage) (aipapi.Message, error) {
 	if err := frontendlimits.Bytes("reasoning", len(raw), aipapi.MaxReasoningOpaqueBytes); err != nil {
 		return aipapi.Message{}, err
 	}
@@ -452,9 +527,9 @@ func parseReasoningInputItem(raw json.RawMessage) (aipapi.Message, error) {
 		return aipapi.Message{}, err
 	}
 	var wire struct {
-		Summary json.RawMessage `json:"summary"`
+		Summary jsoncodec.RawMessage `json:"summary"`
 	}
-	if err := json.Unmarshal(canon, &wire); err != nil {
+	if err := jsoncodec.UnmarshalValidated(canon, &wire); err != nil {
 		return aipapi.Message{}, fmt.Errorf("openairesponses: invalid reasoning item")
 	}
 	return aipapi.Message{
@@ -464,13 +539,13 @@ func parseReasoningInputItem(raw json.RawMessage) (aipapi.Message, error) {
 			Reasoning: &aipapi.ReasoningPart{
 				Dialect: aipapi.ReasoningDialectOpenAIResponsesItemV1,
 				Text:    reasoningSummaryText(wire.Summary),
-				Opaque:  append(json.RawMessage(nil), canon...),
+				Opaque:  append(jsoncodec.RawMessage(nil), canon...),
 			},
 		}},
 	}, nil
 }
 
-func reasoningSummaryText(summary json.RawMessage) string {
+func reasoningSummaryText(summary jsoncodec.RawMessage) string {
 	if !jsonpresence.IsPresentNonNullJSON(summary) {
 		return ""
 	}
@@ -478,7 +553,7 @@ func reasoningSummaryText(summary json.RawMessage) string {
 		Type string `json:"type"`
 		Text string `json:"text"`
 	}
-	if err := json.Unmarshal(summary, &items); err != nil {
+	if err := jsoncodec.UnmarshalValidated(summary, &items); err != nil {
 		return ""
 	}
 	var b strings.Builder
@@ -493,12 +568,12 @@ func reasoningSummaryText(summary json.RawMessage) string {
 	return b.String()
 }
 
-func parseMessageInputItem(raw json.RawMessage) (aipapi.Message, error) {
+func parseMessageInputItem(raw jsoncodec.RawMessage) (aipapi.Message, error) {
 	var m struct {
-		Role    string          `json:"role"`
-		Content json.RawMessage `json:"content"`
+		Role    string               `json:"role"`
+		Content jsoncodec.RawMessage `json:"content"`
 	}
-	if err := json.Unmarshal(raw, &m); err != nil {
+	if err := jsoncodec.UnmarshalValidated(raw, &m); err != nil {
 		return aipapi.Message{}, fmt.Errorf("openairesponses: message input json: %w", err)
 	}
 	role, err := mapRole(m.Role)
@@ -512,145 +587,125 @@ func parseMessageInputItem(raw json.RawMessage) (aipapi.Message, error) {
 	return aipapi.Message{Role: role, Parts: parts}, nil
 }
 
-func parseFunctionCallInputItem(raw json.RawMessage, namespaceTools *namespaceToolMapping, policy string) (aipapi.Message, error) {
+func parseFunctionCallInputItem(raw jsoncodec.RawMessage, namespaceTools *namespaceToolMapping, policy string) (aipapi.Item, prefixreuse.NamespaceReplay, error) {
+	var replay prefixreuse.NamespaceReplay
 	var v struct {
-		CallID    string          `json:"call_id"`
-		Name      string          `json:"name"`
-		Namespace string          `json:"namespace"`
-		Arguments json.RawMessage `json:"arguments"`
+		CallID    string               `json:"call_id"`
+		Name      string               `json:"name"`
+		Namespace string               `json:"namespace"`
+		Arguments jsoncodec.RawMessage `json:"arguments"`
 	}
-	if err := json.Unmarshal(raw, &v); err != nil {
-		return aipapi.Message{}, fmt.Errorf("openairesponses: function_call json: %w", err)
+	if err := jsoncodec.UnmarshalValidated(raw, &v); err != nil {
+		return aipapi.Item{}, replay, fmt.Errorf("openairesponses: function_call json: %w", err)
 	}
 	callID := strings.TrimSpace(v.CallID)
 	if callID == "" {
-		return aipapi.Message{}, errors.New("openairesponses: function_call requires call_id")
+		return aipapi.Item{}, replay, errors.New("openairesponses: function_call requires call_id")
 	}
 	name := strings.TrimSpace(v.Name)
 	namespace := strings.TrimSpace(v.Namespace)
 	if namespace != "" {
 		if policy == namespaceToolPolicyReject {
-			return aipapi.Message{}, fmt.Errorf("openairesponses: namespaced function_call is refused by namespace_tools=%s", namespaceToolPolicyReject)
+			return aipapi.Item{}, replay, fmt.Errorf("openairesponses: namespaced function_call is refused by namespace_tools=%s", namespaceToolPolicyReject)
 		}
 		if name == "" {
-			return aipapi.Message{}, errors.New("openairesponses: namespaced function_call requires a name")
+			return aipapi.Item{}, replay, errors.New("openairesponses: namespaced function_call requires a name")
 		}
 		projected, err := namespaceTools.mapHistory(namespace, name)
 		if err != nil {
-			return aipapi.Message{}, fmt.Errorf("openairesponses: namespaced function_call: %w", err)
+			return aipapi.Item{}, replay, fmt.Errorf("openairesponses: namespaced function_call: %w", err)
 		}
+		replay = prefixreuse.NamespaceReplay{Kind: prefixreuse.NamespaceReplayProjected, Namespace: namespace, Name: name}
 		name = projected
 	} else if name != "" {
 		// An ordinary flat history name is not projected, but it must still
 		// register its wire identity so a later namespaced history pair cannot
 		// collapse onto it (and vice versa).
 		if err := namespaceTools.mapFlatHistory(name); err != nil {
-			return aipapi.Message{}, fmt.Errorf("openairesponses: function_call: %w", err)
+			return aipapi.Item{}, replay, fmt.Errorf("openairesponses: function_call: %w", err)
 		}
+		replay = prefixreuse.NamespaceReplay{Kind: prefixreuse.NamespaceReplayFlat, Name: name}
 	}
 	if name == "" {
-		return aipapi.Message{}, errSkipMalformedHistory
+		return aipapi.Item{}, replay, errSkipMalformedHistory
 	}
-	arguments, err := canonicalFunctionCallArguments(v.Arguments)
-	if err != nil {
-		return aipapi.Message{}, err
+	if !utf8.Valid(v.Arguments) {
+		return aipapi.Item{}, replay, &aipapi.ValidationError{Field: "input.function_call.arguments", Message: "arguments must be valid UTF-8"}
 	}
-	return aipapi.Message{
-		Role: aipapi.RoleAssistant,
-		Parts: []aipapi.Part{{
-			Kind:       aipapi.PartJSON,
-			ToolCallID: callID,
-			ToolName:   name,
-			Content:    arguments,
-		}},
-	}, nil
+	arguments := ""
+	if !jsonpresence.IsAbsentOrJSONNull(v.Arguments) {
+		arguments = string(v.Arguments)
+		if v.Arguments[0] == '"' {
+			if err := jsoncodec.UnmarshalValidated(v.Arguments, &arguments); err != nil {
+				return aipapi.Item{}, replay, fmt.Errorf("openairesponses: function_call arguments: %w", err)
+			}
+		}
+	}
+	if len(arguments) > aipapi.MaxToolParametersBytes {
+		return aipapi.Item{}, replay, &aipapi.ValidationError{Field: "input.function_call.arguments", Message: fmt.Sprintf("exceeds %d bytes", aipapi.MaxToolParametersBytes)}
+	}
+	return aipapi.Item{
+		Kind: aipapi.ItemKindToolCall, Status: aipapi.ItemStatusCompleted,
+		ToolCall: &aipapi.ToolCallItem{CallID: callID, Name: name, Arguments: arguments},
+	}, replay, nil
 }
 
-// canonicalFunctionCallArguments maps the Responses wire argument carrier to
-// the canonical tool-call argument document. The Responses API sends a JSON
-// string holding the document; some clients send the document directly.
-// Valid documents keep their exact bytes, including a JSON string document
-// that is its own argument text. Non-JSON text is stored as a JSON string, the
-// only valid canonical representation, and absent, null, or whitespace-only
-// arguments become the established empty-object document used by the other
-// frontends and openaiwire, because an empty string is not a valid argument
-// document. The Responses item id is a separate identifier and never becomes
-// call authority.
-func canonicalFunctionCallArguments(raw json.RawMessage) (json.RawMessage, error) {
-	if !jsonpresence.IsPresentNonNullJSON(raw) {
-		return json.RawMessage(`{}`), nil
-	}
-	if err := frontendlimits.Bytes("function_call.arguments", len(raw), frontendlimits.MaxRawJSONPayload); err != nil {
-		return nil, err
-	}
-	if raw[0] == '"' {
-		var s string
-		if err := json.Unmarshal(raw, &s); err != nil {
-			return nil, fmt.Errorf("openairesponses: function_call arguments: %w", err)
-		}
-		trimmed := strings.TrimSpace(s)
-		if trimmed == "" {
-			return json.RawMessage(`{}`), nil
-		}
-		if json.Valid([]byte(s)) {
-			return append(json.RawMessage(nil), s...), nil
-		}
-		encoded, err := json.Marshal(s)
-		if err != nil {
-			return nil, fmt.Errorf("openairesponses: function_call arguments: %w", err)
-		}
-		return encoded, nil
-	}
-	if !json.Valid(raw) {
-		return nil, errors.New("openairesponses: function_call arguments must be JSON")
-	}
-	return append(json.RawMessage(nil), raw...), nil
-}
-
-func parseFunctionCallOutputItem(raw json.RawMessage, policy string) (aipapi.Message, error) {
+func parseFunctionCallOutputItem(raw jsoncodec.RawMessage, policy string) (aipapi.Message, prefixreuse.NamespaceReplay, error) {
+	var replay prefixreuse.NamespaceReplay
 	var v struct {
-		CallID    string          `json:"call_id"`
-		Namespace string          `json:"namespace"`
-		Output    json.RawMessage `json:"output"`
+		CallID    string               `json:"call_id"`
+		Namespace string               `json:"namespace"`
+		Output    jsoncodec.RawMessage `json:"output"`
 	}
-	if err := json.Unmarshal(raw, &v); err != nil {
-		return aipapi.Message{}, fmt.Errorf("openairesponses: function_call_output json: %w", err)
+	if err := jsoncodec.UnmarshalValidated(raw, &v); err != nil {
+		return aipapi.Message{}, replay, fmt.Errorf("openairesponses: function_call_output json: %w", err)
 	}
 	if strings.TrimSpace(v.CallID) == "" {
-		return aipapi.Message{}, errSkipMalformedHistory
+		return aipapi.Message{}, replay, errSkipMalformedHistory
 	}
-	if strings.TrimSpace(v.Namespace) != "" && policy == namespaceToolPolicyReject {
-		return aipapi.Message{}, fmt.Errorf("openairesponses: namespaced function_call_output is refused by namespace_tools=%s", namespaceToolPolicyReject)
+	if namespace := strings.TrimSpace(v.Namespace); namespace != "" {
+		if policy == namespaceToolPolicyReject {
+			return aipapi.Message{}, replay, fmt.Errorf("openairesponses: namespaced function_call_output is refused by namespace_tools=%s", namespaceToolPolicyReject)
+		}
+		replay = prefixreuse.NamespaceReplay{Kind: prefixreuse.NamespaceReplayResult, Namespace: namespace}
 	}
 	out := v.Output
 	if jsonpresence.IsAbsentOrJSONNull(out) {
-		return aipapi.Message{}, errors.New("openairesponses: function_call_output requires output")
+		return aipapi.Message{}, replay, errors.New("openairesponses: function_call_output requires output")
 	}
 	if err := frontendlimits.Bytes("function_call_output.output", len(out), frontendlimits.MaxRawJSONPayload); err != nil {
-		return aipapi.Message{}, err
+		return aipapi.Message{}, replay, err
 	}
 	if out[0] == '"' {
+		// A Responses string output is text, not a raw JSON document: carry
+		// the decoded string so ordered projection yields plain Output
+		// instead of RawOutput holding the quoted wire bytes.
 		var s string
-		if err := json.Unmarshal(out, &s); err != nil {
-			return aipapi.Message{}, fmt.Errorf("openairesponses: function_call_output string: %w", err)
+		if err := jsoncodec.UnmarshalValidated(out, &s); err != nil {
+			return aipapi.Message{}, replay, fmt.Errorf("openairesponses: function_call_output string: %w", err)
 		}
-		var err error
-		out, err = json.Marshal(s)
-		if err != nil {
-			return aipapi.Message{}, fmt.Errorf("openairesponses: function_call_output re-marshal: %w", err)
-		}
+		return aipapi.Message{
+			Role: aipapi.RoleTool,
+			Parts: []aipapi.Part{{
+				Kind:       aipapi.PartToolResult,
+				ToolCallID: strings.TrimSpace(v.CallID),
+				Text:       s,
+			}},
+		}, replay, nil
 	}
-	if !json.Valid(out) {
-		return aipapi.Message{}, errors.New("openairesponses: function_call_output output must be JSON")
+	if !jsoncodec.Valid(out) {
+		return aipapi.Message{}, replay, errors.New("openairesponses: function_call_output output must be JSON")
 	}
+	// Non-string JSON output keeps its exact bytes as raw content; ordered
+	// projection marks it RawOutput, preserving type and presence (#2749).
 	return aipapi.Message{
 		Role: aipapi.RoleTool,
 		Parts: []aipapi.Part{{
 			Kind:       aipapi.PartToolResult,
 			ToolCallID: strings.TrimSpace(v.CallID),
-			Content:    append(json.RawMessage(nil), out...),
+			Content:    append(jsoncodec.RawMessage(nil), out...),
 		}},
-	}, nil
+	}, replay, nil
 }
 
 func mapRole(r string) (aipapi.Role, error) {
@@ -670,13 +725,13 @@ func mapRole(r string) (aipapi.Role, error) {
 	}
 }
 
-func parseContent(raw json.RawMessage, role aipapi.Role) ([]aipapi.Part, error) {
+func parseContent(raw jsoncodec.RawMessage, role aipapi.Role) ([]aipapi.Part, error) {
 	if jsonpresence.IsAbsentOrJSONNull(raw) {
 		return nil, errors.New("message content is required")
 	}
 	if raw[0] == '"' {
 		var s string
-		if err := json.Unmarshal(raw, &s); err != nil {
+		if err := jsoncodec.UnmarshalValidated(raw, &s); err != nil {
 			return nil, fmt.Errorf("openairesponses: message content string: %w", err)
 		}
 		trimmed := strings.TrimSpace(s)
@@ -691,8 +746,8 @@ func parseContent(raw json.RawMessage, role aipapi.Role) ([]aipapi.Part, error) 
 	if raw[0] != '[' {
 		return nil, errors.New("message content must be a string or array")
 	}
-	var blocks []map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &blocks); err != nil {
+	var blocks []map[string]jsoncodec.RawMessage
+	if err := jsoncodec.UnmarshalValidated(raw, &blocks); err != nil {
 		return nil, fmt.Errorf("openairesponses: message content array: %w", err)
 	}
 	if err := frontendlimits.Count("content", len(blocks), frontendlimits.MaxParts); err != nil {
@@ -709,13 +764,13 @@ func parseContent(raw json.RawMessage, role aipapi.Role) ([]aipapi.Part, error) 
 	return parts, nil
 }
 
-func parseContentBlock(blk map[string]json.RawMessage, role aipapi.Role) (aipapi.Part, error) {
+func parseContentBlock(blk map[string]jsoncodec.RawMessage, role aipapi.Role) (aipapi.Part, error) {
 	tRaw, ok := blk["type"]
 	if !ok {
 		return aipapi.Part{}, errors.New("content block missing type")
 	}
 	var typ string
-	if err := json.Unmarshal(tRaw, &typ); err != nil {
+	if err := jsoncodec.UnmarshalValidated(tRaw, &typ); err != nil {
 		return aipapi.Part{}, fmt.Errorf("openairesponses: content block type: %w", err)
 	}
 	typ = strings.TrimSpace(typ)
@@ -731,7 +786,7 @@ func parseContentBlock(blk map[string]json.RawMessage, role aipapi.Role) (aipapi
 		if err != nil {
 			return aipapi.Part{}, fmt.Errorf("openairesponses: input_text wire: %w", err)
 		}
-		if err := json.Unmarshal(raw, &s); err != nil {
+		if err := jsoncodec.UnmarshalValidated(raw, &s); err != nil {
 			return aipapi.Part{}, fmt.Errorf("openairesponses: input_text json: %w", err)
 		}
 		if strings.TrimSpace(s.Text) == "" {
@@ -746,7 +801,7 @@ func parseContentBlock(blk map[string]json.RawMessage, role aipapi.Role) (aipapi
 		if err != nil {
 			return aipapi.Part{}, fmt.Errorf("openairesponses: input_image wire: %w", err)
 		}
-		if err := json.Unmarshal(raw, &s); err != nil {
+		if err := jsoncodec.UnmarshalValidated(raw, &s); err != nil {
 			return aipapi.Part{}, fmt.Errorf("openairesponses: input_image json: %w", err)
 		}
 		if strings.TrimSpace(s.ImageURL) == "" {
@@ -762,7 +817,7 @@ func parseContentBlock(blk map[string]json.RawMessage, role aipapi.Role) (aipapi
 		if err != nil {
 			return aipapi.Part{}, fmt.Errorf("openairesponses: input_file wire: %w", err)
 		}
-		if err := json.Unmarshal(raw, &s); err != nil {
+		if err := jsoncodec.UnmarshalValidated(raw, &s); err != nil {
 			return aipapi.Part{}, fmt.Errorf("openairesponses: input_file json: %w", err)
 		}
 		if strings.TrimSpace(s.FileData) == "" {
@@ -786,13 +841,13 @@ type parsedTools struct {
 	Namespace             *namespaceToolMapping
 }
 
-func parseTools(raw json.RawMessage, policy string) (parsedTools, error) {
+func parseTools(raw jsoncodec.RawMessage, policy string) (parsedTools, error) {
 	mapping := newNamespaceToolMapping()
 	if jsonpresence.IsAbsentOrJSONNull(raw) {
 		return parsedTools{Tools: []aipapi.ToolDef{}, Namespace: mapping}, nil
 	}
-	var items []json.RawMessage
-	if err := json.Unmarshal(raw, &items); err != nil {
+	var items []jsoncodec.RawMessage
+	if err := jsoncodec.UnmarshalValidated(raw, &items); err != nil {
 		return parsedTools{}, fmt.Errorf("openairesponses: tools: %w", err)
 	}
 	if err := frontendlimits.Count("tools", len(items), frontendlimits.MaxTools); err != nil {
@@ -800,10 +855,11 @@ func parseTools(raw json.RawMessage, policy string) (parsedTools, error) {
 	}
 	out := parsedTools{Tools: make([]aipapi.ToolDef, 0, len(items)), Namespace: mapping}
 	for i, it := range items {
+		original := toolprovenance.Capture(it)
 		var probe struct {
 			Type string `json:"type"`
 		}
-		if err := json.Unmarshal(it, &probe); err != nil {
+		if err := jsoncodec.UnmarshalValidated(it, &probe); err != nil {
 			return parsedTools{}, fmt.Errorf("openairesponses: tools[%d]: %w", i, err)
 		}
 		typ := strings.TrimSpace(probe.Type)
@@ -817,7 +873,7 @@ func parseTools(raw json.RawMessage, policy string) (parsedTools, error) {
 				return parsedTools{}, fmt.Errorf("openairesponses: tools[%d]: function name is required", i)
 			}
 			if len(params) == 0 {
-				params = json.RawMessage(`{}`)
+				params = jsoncodec.RawMessage(`{}`)
 			}
 			if err := frontendlimits.Bytes("tool parameters", len(params), frontendlimits.MaxToolSchema); err != nil {
 				return parsedTools{}, fmt.Errorf("openairesponses: tools[%d]: %w", i, err)
@@ -826,9 +882,10 @@ func parseTools(raw json.RawMessage, policy string) (parsedTools, error) {
 				return parsedTools{}, fmt.Errorf("openairesponses: tools[%d]: %w", i, err)
 			}
 			out.Tools = append(out.Tools, aipapi.ToolDef{
-				Name:        name,
-				Description: desc,
-				Parameters:  params,
+				Name:                name,
+				Description:         desc,
+				Parameters:          params,
+				OriginalDeclaration: original.Function(true, true, "parameters"),
 			})
 		case typ == "custom":
 			tool, err := parseCustomToolDeclaration(it)
@@ -855,7 +912,7 @@ func parseTools(raw json.RawMessage, policy string) (parsedTools, error) {
 		}
 	}
 	if len(out.WebSearchDeclarations) > 0 {
-		carrier, err := json.Marshal(out.WebSearchDeclarations)
+		carrier, err := jsoncodec.Marshal(out.WebSearchDeclarations)
 		if err != nil {
 			return parsedTools{}, fmt.Errorf("openairesponses: marshal web-search declarations: %w", err)
 		}
@@ -866,13 +923,13 @@ func parseTools(raw json.RawMessage, policy string) (parsedTools, error) {
 	return out, nil
 }
 
-func parseToolChoice(raw json.RawMessage, namespaceTools *namespaceToolMapping) (aipapi.ToolChoice, error) {
+func parseToolChoice(raw jsoncodec.RawMessage, namespaceTools *namespaceToolMapping) (aipapi.ToolChoice, error) {
 	if jsonpresence.IsAbsentOrJSONNull(raw) {
 		return aipapi.ToolChoice{Mode: aipapi.ToolChoiceAuto}, nil
 	}
 	if raw[0] == '"' {
 		var s string
-		if err := json.Unmarshal(raw, &s); err != nil {
+		if err := jsoncodec.UnmarshalValidated(raw, &s); err != nil {
 			return aipapi.ToolChoice{}, fmt.Errorf("openairesponses: tool_choice string json: %w", err)
 		}
 		switch strings.TrimSpace(strings.ToLower(s)) {
@@ -893,7 +950,7 @@ func parseToolChoice(raw json.RawMessage, namespaceTools *namespaceToolMapping) 
 			Name string `json:"name"`
 		} `json:"function"`
 	}
-	if err := json.Unmarshal(raw, &obj); err != nil {
+	if err := jsoncodec.UnmarshalValidated(raw, &obj); err != nil {
 		return aipapi.ToolChoice{}, fmt.Errorf("openairesponses: tool_choice: %w", err)
 	}
 	switch strings.TrimSpace(obj.Type) {

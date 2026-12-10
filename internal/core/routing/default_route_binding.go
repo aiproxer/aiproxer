@@ -77,10 +77,7 @@ func DefaultRouteBindingsFromContext(ctx context.Context) (DefaultRouteBindings,
 // for explicit routes: a remapped canonical id resolves to its current native
 // id, and a canonical id that moved to another backend is rejected.
 //
-// A nil inner resolver answers with no binding for every model the frozen
-// bindings do not own. The wire lane uses that form: it binds only the models
-// the derived default route names and leaves every other route's model
-// identity untouched.
+
 type FrozenDefaultModelResolver struct {
 	inner    NativeModelResolver
 	bindings DefaultRouteBindings
@@ -128,19 +125,4 @@ func DefaultRouteModelResolver(ctx context.Context, inner NativeModelResolver) N
 		return inner
 	}
 	return NewFrozenDefaultModelResolver(inner, bindings)
-}
-
-// FrozenDefaultRouteModelResolver returns the resolver the wire lane uses for
-// a derived default route: the generation's frozen bindings, and no other
-// binding.
-//
-// The wire lane resolves a route without the request-bound registry, so the
-// only model identity it may add is the one the generation's own default route
-// needs. Every other route keeps the model identity the lane resolved on its
-// own.
-func FrozenDefaultRouteModelResolver(bindings DefaultRouteBindings) NativeModelResolver {
-	if len(bindings) == 0 {
-		return nil
-	}
-	return NewFrozenDefaultModelResolver(nil, bindings)
 }

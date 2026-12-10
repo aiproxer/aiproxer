@@ -18,15 +18,13 @@ const ExtensionPlanesBaselineRelPath = "testdata/architecture/extension_planes_b
 
 // ExtensionPlaneManifestStatus captures declaration count, plane IDs, and generated-output currency.
 type ExtensionPlaneManifestStatus struct {
-	PlaneCount                   int               `json:"plane_count"`
-	PlaneIDs                     []string          `json:"plane_ids"`
-	PlaneMultiplicities          map[string]string `json:"-"`
-	GeneratedOutputCurrency      string            `json:"generated_output_currency"`
-	IsGeneratedUpToDate          bool              `json:"is_generated_up_to_date"`
-	ManifestPath                 string            `json:"manifest_path"`
-	GeneratedPath                string            `json:"generated_path"`
-	EligibilityGeneratedPath     string            `json:"eligibility_generated_path"`
-	EligibilityGeneratedCurrency string            `json:"eligibility_generated_currency"`
+	PlaneCount              int               `json:"plane_count"`
+	PlaneIDs                []string          `json:"plane_ids"`
+	PlaneMultiplicities     map[string]string `json:"-"`
+	GeneratedOutputCurrency string            `json:"generated_output_currency"`
+	IsGeneratedUpToDate     bool              `json:"is_generated_up_to_date"`
+	ManifestPath            string            `json:"manifest_path"`
+	GeneratedPath           string            `json:"generated_path"`
 }
 
 // WaveMirrorFamily contains measured mirror metrics for one migration wave family.
@@ -88,7 +86,6 @@ func StandardExtensionPlanePaths() ExtensionPlanePathManifest {
 	return ExtensionPlanePathManifest{
 		Generated: []ExtensionPlanePathEntry{
 			{Path: "pkg/aipsdk/feature/plane_generated.go", Category: "generated", Role: "Generated typed storage, hook projection, dispatch, and metadata adapters", Description: "Emitted by generate-feature-planes.go from plane_manifest.go; zero reflection/unsafe"},
-			{Path: "internal/core/largebody/plane_catalog_generated.go", Category: "generated", Role: "Generated core-local wire eligibility catalog", Description: "Emitted by generate-feature-planes.go from plane_manifest.go; ordered IDs and access classes"},
 		},
 		HandAuthored: []ExtensionPlanePathEntry{
 			{Path: "pkg/aipsdk/feature/plane.go", Category: "hand_authored", Role: "Plane[T] contracts and descriptors", Description: "Core generic plane types, multiplicity, nil policy, and diagnostics descriptors"},
@@ -111,9 +108,7 @@ func StandardExtensionPlanePaths() ExtensionPlanePathManifest {
 // MeasureManifestStatus parses plane_manifest.go and checks generated output currency.
 func MeasureManifestStatus(root string) (ExtensionPlaneManifestStatus, error) {
 	manifestRel, generatedRel := filepath.Join("pkg", "aipsdk", "feature", "plane_manifest.go"), filepath.Join("pkg", "aipsdk", "feature", "plane_generated.go")
-	eligibilityRel := filepath.Join("internal", "core", "largebody", "plane_catalog_generated.go")
 	manifestAbs, generatedAbs := filepath.Join(root, manifestRel), filepath.Join(root, generatedRel)
-	eligibilityAbs := filepath.Join(root, eligibilityRel)
 
 	manifestBytes, err := os.ReadFile(manifestAbs)
 	if err != nil {
@@ -196,42 +191,10 @@ func MeasureManifestStatus(root string) (ExtensionPlaneManifestStatus, error) {
 		sdkCurrency = fmt.Sprintf("read error: %v", err)
 	}
 
-	eligibilityBytes, err := os.ReadFile(eligibilityAbs)
-	var eligibilityUpToDate bool
-	var eligibilityCurrency string
-	if err == nil {
-		expectedEligibility, genErr := GenerateWireEligibilityCode(manifestBytes)
-		if genErr != nil {
-			eligibilityCurrency = fmt.Sprintf("generation error: %v", genErr)
-		} else if bytes.Equal(eligibilityBytes, expectedEligibility) {
-			eligibilityUpToDate, eligibilityCurrency = true, "up to date (in sync with manifest)"
-		} else {
-			eligibilityCurrency = "stale (core generated output differs from manifest)"
-		}
-	} else if os.IsNotExist(err) {
-		eligibilityCurrency = "missing (plane_catalog_generated.go not found)"
-	} else {
-		eligibilityCurrency = fmt.Sprintf("read error: %v", err)
-	}
-
-	var isUpToDate bool
-	var currencyStr string
-	switch {
-	case sdkUpToDate && eligibilityUpToDate:
-		isUpToDate, currencyStr = true, "up to date (in sync with manifest)"
-	case !sdkUpToDate && !eligibilityUpToDate:
-		currencyStr = fmt.Sprintf("stale (sdk: %s; core: %s)", sdkCurrency, eligibilityCurrency)
-	case !sdkUpToDate:
-		currencyStr = sdkCurrency
-	default:
-		currencyStr = eligibilityCurrency
-	}
-
 	return ExtensionPlaneManifestStatus{
 		PlaneCount: len(planeIDs), PlaneIDs: planeIDs, PlaneMultiplicities: planeMultiplicities,
-		GeneratedOutputCurrency: currencyStr, IsGeneratedUpToDate: isUpToDate,
+		GeneratedOutputCurrency: sdkCurrency, IsGeneratedUpToDate: sdkUpToDate,
 		ManifestPath: filepath.ToSlash(manifestRel), GeneratedPath: filepath.ToSlash(generatedRel),
-		EligibilityGeneratedPath: filepath.ToSlash(eligibilityRel), EligibilityGeneratedCurrency: eligibilityCurrency,
 	}, nil
 }
 
@@ -278,7 +241,6 @@ func FormatExtensionPlanesManifestSection(root string) (string, error) {
 	fmt.Fprintf(&b, "- Canonical declaration manifest: `%s`\n", status.ManifestPath)
 	fmt.Fprintf(&b, "- Declared extension planes: **%d planes**\n", status.PlaneCount)
 	fmt.Fprintf(&b, "- Generated typed adapters: `%s`\n", status.GeneratedPath)
-	fmt.Fprintf(&b, "- Generated wire eligibility catalog: `%s`\n", status.EligibilityGeneratedPath)
 	fmt.Fprintf(&b, "- Generated-output currency: **%s**\n", status.GeneratedOutputCurrency)
 	fmt.Fprintln(&b)
 	fmt.Fprintln(&b, "| Plane ID | Wave Family | Multiplicity |")

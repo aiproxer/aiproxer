@@ -22,12 +22,23 @@ type BoundRequest struct {
 
 // BoundRequester sends only allowed operations to the frozen API origin.
 type BoundRequester struct {
-	client *http.Client
-	base   *url.URL
-	allows func(method, path string) bool
+	client    *http.Client
+	base      *url.URL
+	allows    func(method, path string) bool
+	transport *nativeBoundTransport
 }
 
 func NewBoundRequester(client *http.Client, origin endpoint.Descriptor, inject BoundAuthInjector, allows func(method, path string) bool, scopeHeaders ...string) (*BoundRequester, error) {
+	return newBoundRequester(client, origin, inject, allows, false, scopeHeaders...)
+}
+
+// NewOpaqueBoundRequester permits the same checked opaque identifier grammar
+// for the requester and transport, fixed before publication.
+func NewOpaqueBoundRequester(client *http.Client, origin endpoint.Descriptor, inject BoundAuthInjector, allows func(method, path string) bool, scopeHeaders ...string) (*BoundRequester, error) {
+	return newBoundRequester(client, origin, inject, allows, true, scopeHeaders...)
+}
+
+func newBoundRequester(client *http.Client, origin endpoint.Descriptor, inject BoundAuthInjector, allows func(method, path string) bool, opaqueLabels bool, scopeHeaders ...string) (*BoundRequester, error) {
 	if allows == nil {
 		return nil, ErrBoundBindingUnproven
 	}
@@ -35,17 +46,38 @@ func NewBoundRequester(client *http.Client, origin endpoint.Descriptor, inject B
 	if err != nil {
 		return nil, err
 	}
-	return &BoundRequester{client: bound, base: base, allows: allows}, nil
+	transport, ok := bound.Transport.(*nativeBoundTransport)
+	if !ok {
+		return nil, ErrBoundBindingUnproven
+	}
+	transport.opaqueLabels = opaqueLabels
+	return &BoundRequester{client: bound, base: base, allows: allows, transport: transport}, nil
 }
 
 func (r *BoundRequester) Do(ctx context.Context, in BoundRequest) (*http.Response, error) {
-	if in.Path == "" || strings.HasPrefix(in.Path, "/") || strings.ContainsAny(in.Path, "%?#:\\") ||
-		!BoundPathAllowed("/"+in.Path, "") || !r.allows(in.Method, in.Path) {
+	if in.Path == "" || strings.HasPrefix(in.Path, "/") || strings.ContainsAny(in.Path, "?#\\") ||
+		!validBoundActionPath(in.Path) || !boundPathMatches("/"+in.Path, "", r.transport.opaqueLabels) ||
+		!r.allows(in.Method, in.Path) {
 		return nil, ErrBoundRequestRefused
 	}
+	prefix, escapedPrefix := strings.TrimSuffix(r.base.Path, "/"), strings.TrimSuffix(r.base.EscapedPath(), "/")
 	dest := *r.base
-	dest.Path = strings.TrimSuffix(dest.Path, "/") + "/" + in.Path
-	dest.RawPath = ""
+	if r.transport.opaqueLabels && strings.Contains(in.Path, "%") {
+		decoded, err := url.PathUnescape(in.Path)
+		if err != nil {
+			return nil, ErrBoundRequestRefused
+		}
+		dest.Path = prefix + "/" + decoded
+		dest.RawPath = escapedPrefix + "/" + in.Path
+		// EscapedPath() proves Path and RawPath agree, so the request line is
+		// exactly the encoded form the prefix check validated.
+		if dest.EscapedPath() != dest.RawPath {
+			return nil, ErrBoundRequestRefused
+		}
+	} else {
+		dest.Path = prefix + "/" + in.Path
+		dest.RawPath = ""
+	}
 	dest.RawQuery = in.Query.Encode()
 	req, err := http.NewRequestWithContext(ctx, in.Method, dest.String(), in.Body)
 	if err != nil {
@@ -68,4 +100,15 @@ func (r *BoundRequester) Do(ctx context.Context, in BoundRequest) (*http.Respons
 	}
 	resp.Request = nil
 	return resp, nil
+}
+
+// A custom method may suffix the final resource segment, but never be
+// confused with an absolute URI scheme or a colon in an intermediate segment.
+func validBoundActionPath(path string) bool {
+	colon := strings.IndexByte(path, ':')
+	if colon < 0 {
+		return true
+	}
+	slash := strings.LastIndexByte(path, '/')
+	return slash >= 0 && colon > slash+1 && colon < len(path)-1 && !strings.Contains(path[colon+1:], ":")
 }

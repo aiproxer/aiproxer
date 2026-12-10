@@ -2,12 +2,43 @@ package dbmigrate
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/aiproxer/aiproxer/internal/infra/db"
+	"github.com/aiproxer/aiproxer/internal/infra/liveinventory"
+	"github.com/aiproxer/aiproxer/internal/testkit/sqlitefixture"
+	"github.com/stretchr/testify/require"
+	_ "modernc.org/sqlite"
+
 	"github.com/uptrace/bun"
 )
+
+func TestLiveInventory_AdminComponentLifecycle(t *testing.T) {
+	dsn, err := sqlitefixture.FileDSN(filepath.Join(t.TempDir(), "migration.db"))
+	require.NoError(t, err)
+	raw, err := sql.Open("sqlite", dsn)
+	require.NoError(t, err)
+	raw.SetMaxOpenConns(1)
+	d, err := db.NewBunDB(raw, db.DialectSQLite)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, d.Close()) })
+	names, err := ParseComponents("live-inventory,live-inventory")
+	require.NoError(t, err)
+	require.Equal(t, []string{"live-inventory"}, names)
+	_, err = liveinventory.OpenStore(t.Context(), d)
+	require.ErrorIs(t, err, liveinventory.ErrUnavailable)
+	require.NoError(t, MigrateComponents(t.Context(), d, names))
+	require.NoError(t, migrateAndVerifyComponents(t.Context(), d, names, LookupPostgresComponent))
+	store, err := liveinventory.OpenStore(t.Context(), d)
+	require.NoError(t, err)
+	p, err := store.Publish(t.Context(), "cli-test", "00000000000000000000000000000001", 1, []byte("{}"))
+	require.NoError(t, err)
+	require.Equal(t, 1, p.Slot)
+}
 
 func TestParseComponents(t *testing.T) {
 	t.Parallel()
@@ -19,12 +50,12 @@ func TestParseComponents(t *testing.T) {
 	}{
 		{
 			name: "empty defaults to all",
-			want: []string{ComponentConcurrency, ComponentMetering},
+			want: []string{ComponentBackendOverrides, ComponentConcurrency, ComponentMetering, "admin-blocks", "live-inventory"},
 		},
 		{
 			name: "whitespace defaults to all",
 			raw:  "  \t  ",
-			want: []string{ComponentConcurrency, ComponentMetering},
+			want: []string{ComponentBackendOverrides, ComponentConcurrency, ComponentMetering, "admin-blocks", "live-inventory"},
 		},
 		{
 			name: "selected preserves order",
@@ -65,8 +96,8 @@ func TestParseComponents(t *testing.T) {
 			wantErr: `unknown component "usage-authority"`,
 		},
 		{
-			// The billing component left with the billing store (task 6.3);
-			// aipstd-enterprise migrate applies its schema.
+			// A component owned by a different composition is not in this
+			// catalog, so naming it fails closed.
 			name:    "retired billing component fails closed",
 			raw:     "billing",
 			wantErr: `unknown component "billing"`,

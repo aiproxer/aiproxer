@@ -1,10 +1,10 @@
 package configreload
 
 import (
-	"encoding/json"
 	"net/http"
 
 	sdkreload "github.com/aiproxer/aiproxer/pkg/aipsdk/configreload"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // ResultDTO is the secret-safe JSON reload outcome (req 12.8, 12.10).
@@ -94,7 +94,7 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Del("Access-Control-Allow-Headers")
 	w.Header().Del("Access-Control-Allow-Methods")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	_ = jsoncodec.NewEncoder(w).Encode(v)
 }
 
 func writeCategory(w http.ResponseWriter, status int, category string) {

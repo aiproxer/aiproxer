@@ -3,12 +3,12 @@ package bedrock
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
 
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
@@ -16,6 +16,7 @@ import (
 	bedrockdoc "github.com/aws/aws-sdk-go-v2/service/bedrockruntime/document"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime/types"
 
+	"github.com/aiproxer/aiproxer/internal/blobread"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols/mediaurl"
@@ -92,7 +93,7 @@ func resolveModelID(cand routing.AttemptCandidate, call aipapi.Call) string {
 		raw, ok := call.Extensions[extModelJSONKey]
 		if ok && len(raw) > 0 {
 			var s string
-			if json.Unmarshal(raw, &s) == nil {
+			if jsoncodec.Unmarshal(raw, &s) == nil {
 				return strings.TrimSpace(s)
 			}
 		}
@@ -113,6 +114,12 @@ func ConverseStreamInputForCall(call *aipapi.Call, cand routing.AttemptCandidate
 	if modelID == "" {
 		return nil, fmt.Errorf("bedrock: model id is required (route candidate or %s extension)", extModelJSONKey)
 	}
+
+	inline, err := blobread.MaterializeLegacyCall(*call)
+	if err != nil {
+		return nil, fmt.Errorf("bedrock: materialize request: %w", err)
+	}
+	call = &inline
 
 	messages, leadingInstructions, err := protocols.SplitLeadingSystemInstructions(call.Messages)
 	if err != nil {
@@ -238,7 +245,7 @@ func assistantPartsToContentBlocks(parts []aipapi.Part) ([]types.ContentBlock, e
 			out = append(out, &types.ContentBlockMemberText{Value: p.Text})
 		case aipapi.PartJSON:
 			var payload map[string]any
-			if err := json.Unmarshal(p.Content, &payload); err != nil {
+			if err := jsoncodec.Unmarshal(p.Content, &payload); err != nil {
 				return nil, fmt.Errorf("bedrock: assistant json part: %w", err)
 			}
 			toolUseID, okID := payload["tool_use_id"].(string)
@@ -378,7 +385,7 @@ func buildToolConfig(call *aipapi.Call) (*types.ToolConfiguration, error) {
 	for _, t := range call.Tools {
 		var schema any
 		if len(t.Parameters) > 0 {
-			if err := json.Unmarshal(t.Parameters, &schema); err != nil {
+			if err := jsoncodec.Unmarshal(t.Parameters, &schema); err != nil {
 				return nil, fmt.Errorf("bedrock: tool %q parameters: %w", t.Name, err)
 			}
 		} else {

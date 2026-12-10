@@ -41,11 +41,12 @@ type GRPCServer struct {
 }
 
 type trackedInstance struct {
-	inst          ConfiguredInstance
-	negotiation   Negotiation
-	leases        int
-	isClosing     bool
-	closeInFlight bool
+	inst             ConfiguredInstance
+	negotiation      Negotiation
+	clientFrameBytes uint64
+	leases           int
+	isClosing        bool
+	closeInFlight    bool
 }
 
 // NewGRPCServer constructs a registration/dispatch adapter around svc.
@@ -153,7 +154,11 @@ func (s *GRPCServer) Configure(ctx context.Context, req *backendpluginv1.Configu
 		_ = inst.Close(ctx)
 		return nil, status.Error(codes.AlreadyExists, ErrInstanceExists.Error())
 	}
-	s.instances[cfg.InstanceID] = &trackedInstance{inst: inst, negotiation: neg}
+	s.instances[cfg.InstanceID] = &trackedInstance{
+		inst:             inst,
+		negotiation:      neg,
+		clientFrameBytes: cfg.RuntimePolicy.ClientFrameCeiling(),
+	}
 	return &backendpluginv1.ConfigureResponse{InstanceId: cfg.InstanceID}, nil
 }
 
@@ -376,9 +381,6 @@ func (s *GRPCServer) Execute(stream backendpluginv1.BackendPlugin_ExecuteServer)
 	if err != nil {
 		return status.Error(codes.InvalidArgument, err.Error())
 	}
-	if err := ValidateClientFrameBounds(frame); err != nil {
-		return status.Error(codes.InvalidArgument, err.Error())
-	}
 	if frame.Kind != ClientFrameStart || frame.Invocation == nil {
 		return status.Error(codes.InvalidArgument, fmt.Sprintf("%v: execute requires start frame", ErrInvalidFrame))
 	}
@@ -387,17 +389,28 @@ func (s *GRPCServer) Execute(stream backendpluginv1.BackendPlugin_ExecuteServer)
 		return err
 	}
 	defer release()
-	call, err := CallFromInvocation(*frame.Invocation)
+	ceiling, err := s.clientFrameCeiling(frame.InstanceID)
 	if err != nil {
+		return err
+	}
+	adapter := &grpcExecuteStream{ctx: stream.Context(), stream: stream, negotiation: neg, clientFrameBytes: ceiling}
+	if err := validateExecuteStart(adapter, frame); err != nil {
+		if errors.Is(err, ErrStreamedBlobUnsupported) {
+			return status.Error(codes.FailedPrecondition, err.Error())
+		}
 		return status.Error(codes.InvalidArgument, err.Error())
 	}
-	if strings.TrimSpace(call.Session.AuthoritativeSessionID) != "" && !ProxyOwnedSessionIDSupported(neg) {
+	start, err := prepareExecuteStart(adapter, frame)
+	if err != nil {
+		return connectorRPCError(err, "connector invocation admission failed")
+	}
+	if strings.TrimSpace(start.call.Session.AuthoritativeSessionID) != "" && !ProxyOwnedSessionIDSupported(neg) {
 		return status.Error(codes.FailedPrecondition, ErrProxyOwnedSessionUnsupported.Error())
 	}
-	if err := RequireExactOpenResponsesABISupport(neg, call); err != nil {
+	if err := RequireExactOpenResponsesABISupport(neg, start.call); err != nil {
 		return status.Error(codes.FailedPrecondition, err.Error())
 	}
-	adapter := &grpcExecuteStream{ctx: stream.Context(), stream: stream, pending: &frame, negotiation: neg}
+	adapter.pending = &start
 	return connectorRPCError(inst.Execute(adapter), "connector execution failed")
 }
 
@@ -454,6 +467,18 @@ func (s *GRPCServer) acquire(id string) (ConfiguredInstance, func(), Negotiation
 	}, tr.negotiation, nil
 }
 
+// clientFrameCeiling reports the client-frame bound one configured instance
+// declared, so execute admission follows policy rather than a process constant.
+func (s *GRPCServer) clientFrameCeiling(id string) (uint64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tr, ok := s.instances[id]
+	if !ok {
+		return 0, status.Error(codes.InvalidArgument, fmt.Sprintf("%v: instance %q", ErrInvalidInvocation, id))
+	}
+	return tr.clientFrameBytes, nil
+}
+
 func mintNegotiationToken() (string, error) {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -470,19 +495,25 @@ func isMalformedNegotiateErr(err error) bool {
 }
 
 type grpcExecuteStream struct {
-	ctx         context.Context
-	stream      backendpluginv1.BackendPlugin_ExecuteServer
-	pending     *ClientFrame
-	negotiation Negotiation
+	ctx              context.Context
+	stream           backendpluginv1.BackendPlugin_ExecuteServer
+	pending          *admittedExecuteStart
+	negotiation      Negotiation
+	clientFrameBytes uint64
 }
 
 func (g *grpcExecuteStream) Context() context.Context { return g.ctx }
 
+// ClientFrameCeiling reports the configured policy bound to shared helpers such
+// as ForwardExecute, so a policy-admitted start frame is not re-bounded by the
+// ABI stream-frame default.
+func (g *grpcExecuteStream) ClientFrameCeiling() uint64 { return g.clientFrameBytes }
+
 func (g *grpcExecuteStream) Recv() (ClientFrame, error) {
 	if g.pending != nil {
-		f := *g.pending
+		frame := g.pending.frame
 		g.pending = nil
-		return f, nil
+		return frame, nil
 	}
 	msg, err := g.stream.Recv()
 	if err != nil {
@@ -492,7 +523,7 @@ func (g *grpcExecuteStream) Recv() (ClientFrame, error) {
 	if err != nil {
 		return ClientFrame{}, err
 	}
-	if err := ValidateClientFrameBounds(frame); err != nil {
+	if err := ValidateClientFrameSize(frame, g.clientFrameBytes); err != nil {
 		return ClientFrame{}, err
 	}
 	return frame, nil

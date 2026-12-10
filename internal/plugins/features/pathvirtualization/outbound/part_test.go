@@ -160,7 +160,7 @@ func TestRequestPartHookCatchesARealPathIntroducedAfterTheFirstPass(t *testing.T
 		Kind: aipapi.ItemKindToolCall, ID: "item_call_late", Status: aipapi.ItemStatusCompleted,
 		ToolCall: &aipapi.ToolCallItem{
 			CallID: "call_late", Name: attemptTool,
-			Arguments: json.RawMessage(`{"file_path":"` + attemptRoot + "/" + lateSuffix + `","limit":10}`),
+			Arguments: string(`{"file_path":"` + attemptRoot + "/" + lateSuffix + `","limit":10}`),
 		},
 	})
 	if err := call.Validate(); err != nil {
@@ -199,7 +199,7 @@ func TestRequestPartHookCatchesARealPathIntroducedAfterTheFirstPass(t *testing.T
 	}
 	// The payload-concept sibling of the first surface is still real-root text and must
 	// stay that way: requirement 2.4's refusal is not a function of which pass runs.
-	if !strings.Contains(attemptMarshal(t, *call), `"content":"literal `+attemptRoot+` text"`) {
+	if !strings.Contains(attemptMarshal(t, *call), `\"content\":\"literal `+attemptRoot+` text\"`) {
 		t.Fatalf("requirements.md 2.4 - an unselected payload-concept field must survive both passes unchanged")
 	}
 }
@@ -673,7 +673,7 @@ func TestRequestPartHookLeavesAnUnreadablePayloadUntouched(t *testing.T) {
 	hook := partRewriteHook(t, outbound.WithHookReporter(rec.record))
 	truncated := json.RawMessage(`{"file_path":"` + attemptTarget + `",`)
 	call := attemptItemCall(attemptPathArguments)
-	call.Items[1].ToolCall.Arguments = truncated
+	call.Items[1].ToolCall.Arguments = string(truncated)
 
 	if err := hook.HandleRequestParts(partPinnedWorkspace(attemptRoot), call, partMeta); err != nil {
 		t.Fatalf("requirements.md 8.2 - an unreadable payload must fail open rather than surface an error: %v", err)
@@ -735,28 +735,27 @@ func TestRequestPartHookLeavesAForeignReservedAliasUntouched(t *testing.T) {
 // document.
 func TestRequestPartHookDoesNotMutateTheCallerOwnedInput(t *testing.T) {
 	t.Parallel()
-
 	call := attemptItemCall(attemptPathArguments)
-	// shared aliases the argument document's backing array, so an in-place splice into
-	// the caller's buffer is still observable after the pass replaces the call's own
-	// value. A deep clone could not observe that: nothing else holds a reference to it.
-	shared := call.Items[1].ToolCall.Arguments
-	sharedBefore := string(shared)
+	shared := call.Items[1].ToolCall
+	sharedBefore := *shared
 
 	hook := partRewriteHook(t)
 	if err := hook.HandleRequestParts(partPinnedWorkspace(attemptRoot), call, partMeta); err != nil {
 		t.Fatalf("the late outbound pass must not surface an error: %v", err)
 	}
-
-	if got := string(shared); got != sharedBefore {
-		t.Fatalf("requirements.md 2.8 - the pass must not write through a payload byte the caller still owns")
+	if *shared != sharedBefore {
+		t.Fatal("the pass mutated a tool item still owned by the caller")
 	}
-	published := call.Items[1].ToolCall.Arguments
-	if string(published) == sharedBefore {
-		t.Fatalf("fixture: the pass must have published a rewritten argument document")
+	published := call.Items[1].ToolCall
+	if published.Arguments == sharedBefore.Arguments {
+		t.Fatal("fixture: the pass must publish a rewritten argument document")
 	}
-	if &published[0] == &shared[0] {
-		t.Fatalf("requirements.md 2.8 - the published document must not alias the caller's own bytes")
+	if published == shared {
+		t.Fatal("the published tool item aliases the caller's mutable item")
+	}
+	published.Name = "changed"
+	if shared.Name != sharedBefore.Name {
+		t.Fatal("published item mutation reached caller")
 	}
 }
 
@@ -821,4 +820,8 @@ func assertNoContentLeak(t *testing.T, report outbound.Report) {
 			t.Fatalf("requirements.md 7.7 - the bounded report leaked content-bearing text")
 		}
 	}
+}
+
+func toolCallFixture(callID, name string, arguments []byte) *aipapi.ToolCallItem {
+	return &aipapi.ToolCallItem{CallID: callID, Name: name, Arguments: string(arguments)}
 }

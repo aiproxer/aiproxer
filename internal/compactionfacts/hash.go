@@ -6,6 +6,7 @@ import (
 	"io"
 	"strconv"
 
+	"github.com/aiproxer/aiproxer/internal/blobread"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
@@ -37,32 +38,122 @@ func WriteFieldTrailer(w io.Writer) {
 // WriteItemCanonical streams the deterministic canonical representation of an Item
 // directly into w, matching the exact format required for semantic hashing without
 // allocating intermediate strings.Builder payload copies.
-func WriteItemCanonical(w io.Writer, it aipapi.Item) {
-	WriteField(w, "kind", string(it.Kind))
-	WriteField(w, "role", string(it.Role))
-	for _, cp := range it.Content {
-		WriteField(w, "content.kind", string(cp.Kind))
-		WriteField(w, "content.text", cp.Text)
-		WriteField(w, "content.refusal", cp.Refusal)
-		WriteField(w, "content.summary", cp.Summary)
+func WriteItemCanonical(w io.Writer, it aipapi.Item) error {
+	return writeItemCanonical(w, it, nil)
+}
+
+func writeItemCanonical(w io.Writer, it aipapi.Item, b *Builder) error {
+	if w != nil {
+		WriteField(w, "kind", string(it.Kind))
+		WriteField(w, "role", string(it.Role))
 	}
-	if it.ToolCall != nil {
+	for _, cp := range it.Content {
+		if w != nil {
+			WriteField(w, "content.kind", string(cp.Kind))
+		}
+		if err := writeContentFacts(w, b, cp); err != nil {
+			return err
+		}
+	}
+	if w != nil && it.ToolCall != nil {
 		WriteField(w, "tool_call", "present")
 		WriteField(w, "tool_call.name", it.ToolCall.Name)
 	}
 	if it.ToolResult != nil {
-		WriteField(w, "tool_result", "present")
-		WriteField(w, "tool_result.output", it.ToolResult.Output)
+		if w != nil {
+			WriteField(w, "tool_result", "present")
+		}
+		if err := writeTextFact(w, b, "tool_result.output", it.ToolResult.Output, it.ToolResult.OutputBlob); err != nil {
+			return err
+		}
+		if b != nil {
+			for _, cp := range it.ToolResult.Parts {
+				if err := writeContentFacts(nil, b, cp); err != nil {
+					return err
+				}
+			}
+		}
 	}
+	if b != nil && it.Reasoning != nil && it.Reasoning.Reasoning != nil {
+		b.FeedField(it.Reasoning.Reasoning.Text)
+	}
+	return nil
 }
 
-// HashItem computes the SHA-256 semantic hash of a single canonical aipapi.Item.
+func writeContentFacts(w io.Writer, b *Builder, cp aipapi.ContentPart) error {
+	if err := writeTextFact(w, b, "content.text", cp.Text, cp.TextBlob); err != nil {
+		return err
+	}
+	if err := writeTextFact(w, b, "content.refusal", cp.Refusal, cp.RefusalBlob); err != nil {
+		return err
+	}
+	if w != nil {
+		WriteField(w, "content.summary", cp.Summary)
+	}
+	if b != nil {
+		b.FeedField(cp.Summary)
+		if cp.Reasoning != nil {
+			b.FeedField(cp.Reasoning.Text)
+		}
+	}
+	return nil
+}
+
+func writeTextFact(w io.Writer, b *Builder, name, text string, blob *aipapi.ContentBlob) error {
+	if blob == nil {
+		if w != nil {
+			WriteField(w, name, text)
+		}
+		if b != nil {
+			b.FeedField(text)
+		}
+		return nil
+	}
+	r, err := blob.Open()
+	if err != nil {
+		return err
+	}
+	// The semantic hash commits to the length-prefixed raw bytes, not a nested
+	// content hash. Substituting blob.SHA256() would change inline fingerprints.
+	if w != nil {
+		_, _ = io.WriteString(w, name+"="+strconv.FormatInt(blob.Len(), 10)+":")
+	}
+	var buf [32 * 1024]byte
+	remaining := blob.Len()
+	for remaining > 0 {
+		n, err := blobread.ReadFull(r, buf[:min(int64(len(buf)), remaining)])
+		if err != nil {
+			_ = r.Close()
+			return aipapi.ErrContentBlobRead
+		}
+		if w != nil {
+			_, _ = w.Write(buf[:n])
+		}
+		if b != nil {
+			b.FeedTextChunkBytes(buf[:n])
+		}
+		remaining -= int64(n)
+	}
+	n, end := blobread.ReadFull(r, buf[:1])
+	if closeErr := r.Close(); n != 0 || end != io.EOF || closeErr != nil {
+		return aipapi.ErrContentBlobRead
+	}
+	if w != nil {
+		WriteFieldTrailer(w)
+	}
+	if b != nil && blob.Len() > 0 {
+		b.EndField()
+	}
+	return nil
+}
+
+// HashItem computes the SHA-256 semantic hash, or zero if its source fails.
 func HashItem(it aipapi.Item) [32]byte {
 	h := sha256.New()
-	WriteItemCanonical(h, it)
-	var out [32]byte
-	copy(out[:], h.Sum(nil))
-	return out
+	if err := WriteItemCanonical(h, it); err != nil {
+		return [32]byte{}
+	}
+	return [32]byte(h.Sum(nil))
 }
 
 // ItemHasher computes an item hash incrementally by streaming fields and chunks.

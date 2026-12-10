@@ -5,13 +5,15 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"hash"
 	"io"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	aipcont "github.com/aiproxer/aiproxer/pkg/aipsdk/continuation"
@@ -78,7 +80,7 @@ func (r ToolResult) Content() (string, error) {
 	if len(r.JSON) > 0 {
 		trimmed := bytes.TrimSpace(r.JSON)
 		var text string
-		if err := json.Unmarshal(trimmed, &text); err == nil {
+		if err := jsoncodec.Unmarshal(trimmed, &text); err == nil {
 			return text, nil
 		}
 		canonical, err := canonicalJSON(trimmed)
@@ -138,7 +140,10 @@ func ToolResults(call aipapi.Call) []ToolResult {
 // It is the "before" state for a turn that may emit a tool call.
 func VisiblePrefixDigest(call aipapi.Call) ([32]byte, error) {
 	if call.HasItemAuthority() {
-		var out [32]byte
+		out, err := messagePrefix(call, 0)
+		if err != nil {
+			return [32]byte{}, err
+		}
 		for _, item := range call.Items {
 			next, err := chainItem(out, item)
 			if err != nil {
@@ -148,6 +153,10 @@ func VisiblePrefixDigest(call aipapi.Call) ([32]byte, error) {
 		}
 		return out, nil
 	}
+	return messagePrefix(call, len(call.Messages))
+}
+
+func messagePrefix(call aipapi.Call, end int) ([32]byte, error) {
 	var out [32]byte
 	for _, message := range call.Instructions {
 		next, err := chainInstruction(out, message)
@@ -157,7 +166,7 @@ func VisiblePrefixDigest(call aipapi.Call) ([32]byte, error) {
 		out = next
 	}
 	syntheticPrefix := geminiSyntheticToolIDPrefix(call)
-	for _, message := range call.Messages {
+	for _, message := range call.Messages[:end] {
 		next, err := chainMessage(out, message, syntheticPrefix)
 		if err != nil {
 			return [32]byte{}, err
@@ -185,24 +194,16 @@ func VisiblePrefixThroughCall(call aipapi.Call, callID string) ([32]byte, bool, 
 	if call.Messages[messageIndex].Role != aipapi.RoleAssistant {
 		return [32]byte{}, false, nil
 	}
-	var out [32]byte
-	for _, message := range call.Instructions {
-		next, err := chainInstruction(out, message)
-		if err != nil {
-			return [32]byte{}, false, err
-		}
-		out = next
+	out, err := messagePrefix(call, messageIndex)
+	if err != nil {
+		return [32]byte{}, false, err
 	}
-	syntheticPrefix := geminiSyntheticToolIDPrefix(call)
-	for _, message := range call.Messages[:messageIndex] {
-		next, err := chainMessage(out, message, syntheticPrefix)
-		if err != nil {
-			return [32]byte{}, false, err
-		}
-		out = next
-	}
+	return messagePrefixThroughPart(out, call.Messages[messageIndex], partIndex)
+}
+
+func messagePrefixThroughPart(out [32]byte, message aipapi.Message, partIndex int) ([32]byte, bool, error) {
 	var text strings.Builder
-	for _, part := range call.Messages[messageIndex].Parts[:partIndex] {
+	for _, part := range message.Parts[:partIndex] {
 		if part.Kind != aipapi.PartText {
 			return [32]byte{}, false, nil
 		}
@@ -215,7 +216,7 @@ func VisiblePrefixThroughCall(call aipapi.Call, callID string) ([32]byte, bool, 
 		}
 		out = next
 	}
-	callPart := call.Messages[messageIndex].Parts[partIndex]
+	callPart := message.Parts[partIndex]
 	callID, name, args := ToolCallFields(callPart)
 	out, err := chainToolCall(out, callID, name, args)
 	if err != nil {
@@ -243,11 +244,21 @@ func HasItemReferences(call aipapi.Call) bool {
 // the one tool-call item that carries callID. Item references are refused
 // because their target content is not available to the connector.
 func visibleItemPrefixThroughCall(call aipapi.Call, callID string) ([32]byte, bool, error) {
+	prefix, _, found, err := itemPrefixThroughCall(call, callID)
+	return prefix, found, err
+}
+
+// itemPrefixThroughCall returns the digest through the selected call item plus
+// the items that follow it. A caller that also needs the whole-transcript digest
+// extends that prefix instead of hashing the earlier items a second time; the
+// chained digest is identical to digesting the full item list from the same
+// instruction-envelope seed.
+func itemPrefixThroughCall(call aipapi.Call, callID string) ([32]byte, []aipapi.Item, bool, error) {
 	if HasItemReferences(call) {
-		return [32]byte{}, false, continuationError(CodeHistoryUnavailable, "the request contains an unresolved item reference")
+		return [32]byte{}, nil, false, continuationError(CodeHistoryUnavailable, "the request contains an unresolved item reference")
 	}
 	if strings.TrimSpace(callID) == "" {
-		return [32]byte{}, false, nil
+		return [32]byte{}, nil, false, nil
 	}
 	callIndex := -1
 	for i, item := range call.Items {
@@ -257,27 +268,43 @@ func visibleItemPrefixThroughCall(call aipapi.Call, callID string) ([32]byte, bo
 		if callIndex >= 0 {
 			// Two occurrences of the same opaque call id cannot establish one
 			// authority; visible content could move between them.
-			return [32]byte{}, false, nil
+			return [32]byte{}, nil, false, nil
 		}
 		callIndex = i
 	}
 	if callIndex < 0 {
-		return [32]byte{}, false, nil
+		return [32]byte{}, nil, false, nil
 	}
-	var prefix [32]byte
+	prefix, err := messagePrefix(call, 0)
+	if err != nil {
+		return [32]byte{}, nil, false, err
+	}
 	for _, item := range call.Items[:callIndex] {
 		next, err := chainItem(prefix, item)
 		if err != nil {
-			return [32]byte{}, false, err
+			return [32]byte{}, nil, false, err
 		}
 		prefix = next
 	}
 	item := call.Items[callIndex]
-	out, err := chainToolCall(prefix, item.ToolCall.CallID, item.ToolCall.Name, item.ToolCall.Arguments)
+	out, err := chainToolCall(prefix, item.ToolCall.CallID, item.ToolCall.Name, []byte(item.ToolCall.Arguments))
 	if err != nil {
-		return [32]byte{}, false, err
+		return [32]byte{}, nil, false, err
 	}
-	return out, true, nil
+	return out, call.Items[callIndex+1:], true, nil
+}
+
+// chainItems extends one ordered item digest over the remaining items.
+func chainItems(prefix [32]byte, items []aipapi.Item) ([32]byte, error) {
+	out := prefix
+	for _, item := range items {
+		next, err := chainItem(out, item)
+		if err != nil {
+			return [32]byte{}, err
+		}
+		out = next
+	}
+	return out, nil
 }
 
 // extendItemPrefixWithCall appends the client-visible item representation of an
@@ -312,29 +339,14 @@ func argsDigest(args []byte) ([32]byte, error) {
 	return sha256.Sum256(canonical), nil
 }
 
-// canonicalToolArguments normalizes the canonical tool-call argument value. Some
-// frontends preserve the wire's JSON-string encoding of an argument document
-// (OpenAI Responses function_call.arguments); others decode it to the object.
-// Both describe the same exact call, so the correlation fingerprint uses the
-// inner document. A bare non-document string keeps its original value.
 func canonicalToolArguments(raw []byte) ([]byte, error) {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
-		return []byte("{}"), nil
+	if !utf8.Valid(raw) {
+		return nil, continuationError(CodeContinuationMismatch, "the tool arguments are not valid UTF-8")
 	}
-	if trimmed[0] == '"' {
-		var encoded string
-		if err := json.Unmarshal(trimmed, &encoded); err == nil {
-			inner := bytes.TrimSpace([]byte(encoded))
-			if len(inner) == 0 {
-				return canonicalJSON([]byte("{}"))
-			}
-			if json.Valid(inner) {
-				return canonicalJSON(inner)
-			}
-		}
+	if jsoncodec.Valid(raw) {
+		return canonicalJSON(raw)
 	}
-	return canonicalJSON(trimmed)
+	return raw, nil
 }
 
 // ContinuationProof is the validated exact-ID/user-item identity of one
@@ -343,6 +355,9 @@ func canonicalToolArguments(raw []byte) ([]byte, error) {
 type ContinuationProof struct {
 	Prefix     [32]byte
 	ArgsDigest [32]byte
+	// TranscriptPrefix preserves the actual client-visible order for the next turn.
+	// It is not the parked-call release authority in Prefix.
+	TranscriptPrefix [32]byte
 }
 
 // NameProof is the selected name-only call occurrence plus the exact ordered
@@ -351,6 +366,34 @@ type NameProof struct {
 	Name       string
 	Prefix     [32]byte
 	ArgsDigest [32]byte
+
+	// base and messageIndex retain the digest state at the selected call's
+	// message so a later transcript digest can continue from it. They are only
+	// set for a selected candidate and never weaken the exported proof.
+	base         [32]byte
+	messageIndex int
+	selected     bool
+}
+
+// Transcript digests the whole client-visible transcript of the request this
+// proof was selected from. It continues from the proof's already-computed prefix
+// state, so the history before the selected call is not hashed again; the result
+// is identical to VisiblePrefixDigest(call). A proof without a selected
+// occurrence falls back to the full digest.
+func (p NameProof) Transcript(call aipapi.Call) ([32]byte, error) {
+	if !p.selected || call.HasItemAuthority() || p.messageIndex < 0 || p.messageIndex >= len(call.Messages) {
+		return VisiblePrefixDigest(call)
+	}
+	syntheticPrefix := geminiSyntheticToolIDPrefix(call)
+	out := p.base
+	for _, message := range call.Messages[p.messageIndex:] {
+		next, err := chainMessage(out, message, syntheticPrefix)
+		if err != nil {
+			return [32]byte{}, err
+		}
+		out = next
+	}
+	return out, nil
 }
 
 // MatchPendingContinuation proves that call's visible history reproduces the
@@ -360,9 +403,10 @@ func MatchPendingContinuation(call aipapi.Call, pending *PendingCall, result Too
 	if pending == nil {
 		return ContinuationProof{}, continuationError(CodeContinuationMismatch, "there is no pending native call")
 	}
-	if pending.ItemAuthority {
-		return matchItemPending(call, pending, result)
-	}
+	// Name-only matching precedes the item-authority exact-ID path: a Gemini
+	// item call parks with ItemAuthority set, but its result carries only a
+	// synthetic frontend id, so exact-ID matching can never release it. The
+	// name proof (ordered item prefix plus argument digest) is its authority.
 	if IsNameOnlyResult(call, result) {
 		name := strings.TrimSpace(result.Name)
 		if name == "" {
@@ -385,19 +429,24 @@ func MatchPendingContinuation(call aipapi.Call, pending *PendingCall, result Too
 		if err := MatchNamePending(pending, proof); err != nil {
 			return ContinuationProof{}, err
 		}
-		return ContinuationProof{Prefix: proof.Prefix, ArgsDigest: proof.ArgsDigest}, nil
+		transcript, err := proof.Transcript(call)
+		if err != nil {
+			return ContinuationProof{}, err
+		}
+		return ContinuationProof{Prefix: proof.Prefix, ArgsDigest: proof.ArgsDigest, TranscriptPrefix: transcript}, nil
+	}
+	if pending.ItemAuthority {
+		return matchItemPending(call, pending, result)
 	}
 	return matchExactPending(call, pending, result)
 }
 
-const syntheticToolIDPrefixExtension = "aip.internal.gemini.synthetic_tool_id_prefix.v1"
-
 func geminiSyntheticToolIDPrefix(call aipapi.Call) string {
-	if call.HasItemAuthority() || call.Invocation.Operation != aipapi.OperationGeminiGenerateContent {
+	if call.Invocation.Operation != aipapi.OperationGeminiGenerateContent {
 		return ""
 	}
 	var prefix string
-	if json.Unmarshal(call.Extensions[syntheticToolIDPrefixExtension], &prefix) != nil {
+	if jsoncodec.Unmarshal(call.Extensions[aipapi.GeminiSyntheticToolIDPrefixExtension], &prefix) != nil {
 		return ""
 	}
 	return prefix
@@ -430,7 +479,10 @@ func matchItemPending(call aipapi.Call, pending *PendingCall, result ToolResult)
 	if callID != pending.CallID {
 		return ContinuationProof{}, continuationError(CodeContinuationMismatch, "the tool result does not match the pending native call")
 	}
-	prefix, found, err := VisiblePrefixThroughCall(call, pending.CallID)
+	prefix, rest, found, err := itemPrefixThroughCall(call, pending.CallID)
+	if !call.HasItemAuthority() {
+		prefix, found, err = VisiblePrefixThroughCall(call, pending.CallID)
+	}
 	if err != nil {
 		return ContinuationProof{}, err
 	}
@@ -440,19 +492,44 @@ func matchItemPending(call aipapi.Call, pending *PendingCall, result ToolResult)
 		}
 		return ContinuationProof{}, continuationError(CodeContinuationMismatch, "the request history does not carry the committed assistant tool call")
 	}
-	if !PrefixesEqual(prefix, pending.Prefix) {
+	if !PrefixesEqual(prefix, pending.Prefix) &&
+		(pending.ItemAuthority || pending.PrefixSeparateText == ([32]byte{}) || !PrefixesEqual(prefix, pending.PrefixSeparateText)) {
 		return ContinuationProof{}, continuationError(CodeContinuationMismatch, "the request history does not match the committed tool-call prefix")
 	}
-	// Prefix equality already binds the exact arguments from the history.
-	return ContinuationProof{Prefix: prefix, ArgsDigest: pending.ArgsDigest}, nil
+	// Prefix equality already binds the exact arguments from the history. The
+	// transcript continues over the trailing items from that same prefix.
+	var transcript [32]byte
+	if call.HasItemAuthority() {
+		transcript, err = chainItems(prefix, rest)
+	} else {
+		transcript, err = VisiblePrefixDigest(call)
+	}
+	if err != nil {
+		return ContinuationProof{}, err
+	}
+	return ContinuationProof{Prefix: prefix, ArgsDigest: pending.ArgsDigest, TranscriptPrefix: transcript}, nil
 }
 
 func matchExactPending(call aipapi.Call, pending *PendingCall, result ToolResult) (ContinuationProof, error) {
+	if call.HasItemAuthority() {
+		return matchItemPending(call, pending, result)
+	}
 	callID := strings.TrimSpace(result.CallID)
 	if callID != pending.CallID {
 		return ContinuationProof{}, continuationError(CodeContinuationMismatch, "the tool result does not match the pending native call")
 	}
-	prefix, found, err := VisiblePrefixThroughCall(call, pending.CallID)
+	messageIndex, partIndex, unique := singleCallOccurrence(call, pending.CallID)
+	if !unique || call.Messages[messageIndex].Role != aipapi.RoleAssistant {
+		if previousResponseEvidence(call) {
+			return ContinuationProof{}, continuationError(CodeHistoryUnavailable, "previous_response_id did not materialize the committed assistant tool call")
+		}
+		return ContinuationProof{}, continuationError(CodeContinuationMismatch, "the request history does not carry the committed assistant tool call")
+	}
+	base, err := messagePrefix(call, messageIndex)
+	if err != nil {
+		return ContinuationProof{}, err
+	}
+	prefix, found, err := messagePrefixThroughPart(base, call.Messages[messageIndex], partIndex)
 	if err != nil {
 		return ContinuationProof{}, err
 	}
@@ -464,24 +541,33 @@ func matchExactPending(call aipapi.Call, pending *PendingCall, result ToolResult
 	}
 	// A call-then-text request carries an assistant suffix after the call. That
 	// suffix is only safe when the exact alternate text-plus-call digest
-	// reproduces the parked prefix. Require it before the ordinary/separate-text
-	// early returns so an unproven suffix can never be masked by a matching
+	// reproduces the parked prefix. Require it before ordinary/separate-text
+	// acceptance so an unproven suffix can never be masked by a matching
 	// pre-call prefix.
-	alternate, callThenText, alternateErr := VisiblePrefixCallThenText(call, pending.CallID)
-	if alternateErr != nil {
-		return ContinuationProof{}, alternateErr
-	}
+	text, callThenText := callThenTextSuffix(call, messageIndex, partIndex, pending.CallID)
 	if callThenText {
+		callID, name, args := ToolCallFields(call.Messages[messageIndex].Parts[partIndex])
+		alternate, err := ExtendPrefixWithCall(base, text, callID, name, args)
+		if err != nil {
+			return ContinuationProof{}, err
+		}
 		if !PrefixesEqual(alternate, pending.Prefix) {
 			return ContinuationProof{}, continuationError(CodeContinuationMismatch, "the assistant text after the committed tool call does not match the parked turn")
 		}
-		return ContinuationProof{Prefix: alternate, ArgsDigest: pending.ArgsDigest}, nil
+		prefix = alternate
+	} else if !PrefixesEqual(prefix, pending.Prefix) &&
+		(pending.PrefixSeparateText == ([32]byte{}) || !PrefixesEqual(prefix, pending.PrefixSeparateText)) {
+		return ContinuationProof{}, continuationError(CodeContinuationMismatch, "the request history does not match the committed tool-call prefix")
 	}
-	if PrefixesEqual(prefix, pending.Prefix) ||
-		(pending.PrefixSeparateText != ([32]byte{}) && PrefixesEqual(prefix, pending.PrefixSeparateText)) {
-		return ContinuationProof{Prefix: prefix, ArgsDigest: pending.ArgsDigest}, nil
+	transcript := base
+	syntheticPrefix := geminiSyntheticToolIDPrefix(call)
+	for _, message := range call.Messages[messageIndex:] {
+		transcript, err = chainMessage(transcript, message, syntheticPrefix)
+		if err != nil {
+			return ContinuationProof{}, err
+		}
 	}
-	return ContinuationProof{}, continuationError(CodeContinuationMismatch, "the request history does not match the committed tool-call prefix")
+	return ContinuationProof{Prefix: prefix, ArgsDigest: pending.ArgsDigest, TranscriptPrefix: transcript}, nil
 }
 
 // MatchNamePending verifies that one selected name-only occurrence is exactly
@@ -494,10 +580,11 @@ func MatchNamePending(pending *PendingCall, proof NameProof) error {
 	if strings.TrimSpace(proof.Name) != pending.Name {
 		return continuationError(CodeContinuationMismatch, "the tool result name does not match the pending native call")
 	}
-	if proof.Prefix == ([32]byte{}) || pending.PrefixByName == ([32]byte{}) {
+	if proof.Prefix == ([32]byte{}) ||
+		(pending.PrefixByName == ([32]byte{}) && pending.PrefixByNameSeparateText == ([32]byte{})) {
 		return continuationError(CodeContinuationMismatch, "the name-only continuation proof is unavailable")
 	}
-	if !PrefixesEqual(pending.PrefixByName, proof.Prefix) {
+	if !pending.namePrefixMatches(proof.Prefix) {
 		return continuationError(CodeContinuationMismatch, "the request history does not match the committed name-only tool-call prefix")
 	}
 	if pending.ArgsDigest != proof.ArgsDigest {
@@ -513,7 +600,10 @@ func MatchNamePending(pending *PendingCall, proof NameProof) error {
 func NameContinuation(call aipapi.Call, name string) (NameProof, ContinuationShape, error) {
 	name = strings.TrimSpace(name)
 	proof := NameProof{Name: name}
-	if call.HasItemAuthority() || len(call.Messages) == 0 || name == "" {
+	if call.HasItemAuthority() {
+		return nameContinuationItems(call, name)
+	}
+	if len(call.Messages) == 0 || name == "" {
 		return proof, ContinuationNoCall, nil
 	}
 	last := len(call.Messages) - 1
@@ -640,7 +730,142 @@ func nameCallCandidateAt(call aipapi.Call, messageIndex, partIndex int, name, sy
 	if err != nil {
 		return NameProof{}, err
 	}
-	return NameProof{Name: name, Prefix: prefix, ArgsDigest: digest}, nil
+	return NameProof{Name: name, Prefix: prefix, ArgsDigest: digest, base: base, messageIndex: messageIndex, selected: true}, nil
+}
+
+// nameContinuationItems is the item-authority equivalent of the legacy
+// name-only selection above: the trailing result run must name the pending
+// tool, exactly one visible tool-call item (identified by the result's
+// synthetic frontend id, or by an empty/name id for older producers) must
+// reach that run with no other content between, and its proof hashes the
+// name in the call-identity slot over the ordered item prefix. Tool-call
+// items carry no role, so the legacy wrong-role shape has no item analogue;
+// a call replayed under a user message item hashes a different prefix and
+// fails proof matching instead.
+func nameContinuationItems(call aipapi.Call, name string) (NameProof, ContinuationShape, error) {
+	proof := NameProof{Name: name}
+	if len(call.Items) == 0 || name == "" {
+		return proof, ContinuationNoCall, nil
+	}
+	if HasItemReferences(call) {
+		return proof, ContinuationHistoryUnavailable, nil
+	}
+	runStart := len(call.Items)
+	for runStart > 0 && call.Items[runStart-1].Kind == aipapi.ItemKindToolResult {
+		runStart--
+	}
+	if runStart == len(call.Items) {
+		return proof, ContinuationNoCall, nil
+	}
+	syntheticPrefix := geminiSyntheticToolIDPrefix(call)
+	resultID := ""
+	hasResult := false
+	for _, item := range call.Items[runStart:] {
+		if item.ToolResult == nil {
+			return proof, ContinuationMixed, nil
+		}
+		if syntheticPrefix != "" && !hasResult {
+			if !strings.HasPrefix(strings.TrimSpace(item.ToolResult.CallID), syntheticPrefix) {
+				return proof, ContinuationMixed, nil
+			}
+			resultID = strings.TrimSpace(item.ToolResult.CallID)
+		}
+		if !nameItemResultMatches(item.ToolResult, name, resultID) {
+			return proof, ContinuationMixed, nil
+		}
+		hasResult = true
+	}
+	if !hasResult {
+		return proof, ContinuationNoCall, nil
+	}
+
+	var clean []NameProof
+	sawCall := false
+	for i, item := range call.Items {
+		if item.Kind != aipapi.ItemKindToolCall || item.ToolCall == nil ||
+			strings.TrimSpace(item.ToolCall.CallID) != resultID || item.ToolCall.Name != name {
+			continue
+		}
+		sawCall = true
+		if !cleanItemNameSuffix(call, i, name, resultID, runStart) {
+			continue
+		}
+		candidate, err := nameItemCallCandidateAt(call, i, name)
+		if err != nil {
+			return proof, ContinuationMixed, err
+		}
+		clean = append(clean, candidate)
+	}
+	switch len(clean) {
+	case 1:
+		return clean[0], ContinuationReady, nil
+	case 0:
+		if sawCall {
+			return proof, ContinuationMixed, nil
+		}
+		return proof, ContinuationNoCall, nil
+	default:
+		return proof, ContinuationAmbiguous, nil
+	}
+}
+
+func nameItemResultMatches(result *aipapi.ToolResultItem, name, resultID string) bool {
+	callID := strings.TrimSpace(result.CallID)
+	if resultID != "" {
+		return callID == resultID && result.Name == name
+	}
+	if callID == name {
+		return result.Name == "" || result.Name == name
+	}
+	return callID == "" && result.Name == name
+}
+
+// cleanItemNameSuffix reports whether the only content after the selected
+// call item is the trailing name-result run (empty-text message items are the
+// legacy tolerance carried over). Any other item makes the occurrence
+// ineligible.
+func cleanItemNameSuffix(call aipapi.Call, callIndex int, name, resultID string, runStart int) bool {
+	found := false
+	for i := callIndex + 1; i < len(call.Items); i++ {
+		item := call.Items[i]
+		switch item.Kind {
+		case aipapi.ItemKindToolResult:
+			if i < runStart || item.ToolResult == nil || !nameItemResultMatches(item.ToolResult, name, resultID) {
+				return false
+			}
+			found = true
+		case aipapi.ItemKindMessage:
+			for _, part := range item.Content {
+				if part.Text != "" || (part.Kind != aipapi.ContentPartText && part.Kind != "") {
+					return false
+				}
+			}
+		default:
+			return false
+		}
+	}
+	return found
+}
+
+func nameItemCallCandidateAt(call aipapi.Call, callIndex int, name string) (NameProof, error) {
+	var base [32]byte
+	for _, item := range call.Items[:callIndex] {
+		next, err := chainItem(base, item)
+		if err != nil {
+			return NameProof{}, err
+		}
+		base = next
+	}
+	toolCall := call.Items[callIndex].ToolCall
+	prefix, err := chainToolCall(base, name, name, []byte(toolCall.Arguments))
+	if err != nil {
+		return NameProof{}, err
+	}
+	digest, err := argsDigest([]byte(toolCall.Arguments))
+	if err != nil {
+		return NameProof{}, err
+	}
+	return NameProof{Name: name, Prefix: prefix, ArgsDigest: digest, base: base, messageIndex: callIndex, selected: true}, nil
 }
 
 // ExtendPrefixWithCall appends the assistant message that carries one emitted
@@ -714,7 +939,7 @@ func writeItemFields(h hash.Hash, item aipapi.Item) error {
 		flush()
 	case aipapi.ItemKindToolCall:
 		if item.ToolCall != nil {
-			return writeToolCall(h, item.ToolCall.CallID, item.ToolCall.Name, item.ToolCall.Arguments)
+			return writeToolCall(h, item.ToolCall.CallID, item.ToolCall.Name, []byte(item.ToolCall.Arguments))
 		}
 	case aipapi.ItemKindToolResult:
 		if item.ToolResult != nil {
@@ -886,7 +1111,7 @@ func resultDigestText(text string, content []byte) (string, error) {
 		return "", nil
 	}
 	var value string
-	if err := json.Unmarshal(trimmed, &value); err == nil {
+	if err := jsoncodec.Unmarshal(trimmed, &value); err == nil {
 		return value, nil
 	}
 	canonical, err := canonicalJSON(trimmed)
@@ -923,7 +1148,7 @@ func canonicalJSON(raw []byte) ([]byte, error) {
 	if len(trimmed) == 0 {
 		return []byte("{}"), nil
 	}
-	decoder := json.NewDecoder(bytes.NewReader(trimmed))
+	decoder := jsoncodec.NewDecoder(bytes.NewReader(trimmed))
 	decoder.UseNumber()
 	var value any
 	if err := decoder.Decode(&value); err != nil {
@@ -933,7 +1158,7 @@ func canonicalJSON(raw []byte) ([]byte, error) {
 	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
 		return nil, errors.New("trailing JSON content")
 	}
-	return json.Marshal(value)
+	return jsoncodec.Marshal(value)
 }
 
 // ContinuationShape classifies the request's trailing result group against the
@@ -1010,57 +1235,6 @@ func callThenTextSuffix(call aipapi.Call, messageIndex, partIndex int, callID st
 		return "", false
 	}
 	return text.String(), true
-}
-
-// VisiblePrefixCallThenText computes the parked-prefix digest for the client
-// serialization Codex uses when a turn carried assistant text and a tool call:
-// the call comes first and the exact text follows as its own assistant message.
-// The digest is the same canonical text-then-call digest the connector parked,
-// built by re-inserting that exact text before the call. It reports false for
-// every other order or any extra content, so it is a proof variant, not a
-// weaker match.
-func VisiblePrefixCallThenText(call aipapi.Call, callID string) ([32]byte, bool, error) {
-	if call.HasItemAuthority() {
-		return [32]byte{}, false, nil
-	}
-	messageIndex, partIndex, unique := singleCallOccurrence(call, callID)
-	if !unique {
-		return [32]byte{}, false, nil
-	}
-	if call.Messages[messageIndex].Role != aipapi.RoleAssistant {
-		return [32]byte{}, false, nil
-	}
-	text, ok := callThenTextSuffix(call, messageIndex, partIndex, callID)
-	if !ok {
-		return [32]byte{}, false, nil
-	}
-	var out [32]byte
-	for _, message := range call.Instructions {
-		next, err := chainInstruction(out, message)
-		if err != nil {
-			return [32]byte{}, false, err
-		}
-		out = next
-	}
-	syntheticPrefix := geminiSyntheticToolIDPrefix(call)
-	for _, message := range call.Messages[:messageIndex] {
-		next, err := chainMessage(out, message, syntheticPrefix)
-		if err != nil {
-			return [32]byte{}, false, err
-		}
-		out = next
-	}
-	next, err := chainText(out, text)
-	if err != nil {
-		return [32]byte{}, false, err
-	}
-	callPart := call.Messages[messageIndex].Parts[partIndex]
-	callID, name, args := ToolCallFields(callPart)
-	out, err = chainToolCall(next, callID, name, args)
-	if err != nil {
-		return [32]byte{}, false, err
-	}
-	return out, true, nil
 }
 
 // TrailingResults returns the tool results in the request's final message. It
@@ -1272,7 +1446,7 @@ func classifyItemContinuation(call aipapi.Call, callID string) ContinuationShape
 // the top-level fields empty; recovering those exact fields keeps continuations
 // captured from older builds faithful without changing the public canonical
 // contract.
-func ToolCallFields(part aipapi.Part) (callID, name string, args json.RawMessage) {
+func ToolCallFields(part aipapi.Part) (callID, name string, args jsoncodec.RawMessage) {
 	if part.Kind != aipapi.PartJSON {
 		return "", "", nil
 	}
@@ -1283,12 +1457,12 @@ func ToolCallFields(part aipapi.Part) (callID, name string, args json.RawMessage
 		return "", "", nil
 	}
 	var wire struct {
-		Type      string          `json:"type"`
-		CallID    string          `json:"call_id"`
-		Name      string          `json:"name"`
-		Arguments json.RawMessage `json:"arguments"`
+		Type      string               `json:"type"`
+		CallID    string               `json:"call_id"`
+		Name      string               `json:"name"`
+		Arguments jsoncodec.RawMessage `json:"arguments"`
 	}
-	if err := json.Unmarshal(part.Content, &wire); err != nil || wire.Type != "function_call" || wire.Name == "" {
+	if err := jsoncodec.Unmarshal(part.Content, &wire); err != nil || wire.Type != "function_call" || wire.Name == "" {
 		return "", "", part.Content
 	}
 	// The Responses item id is a different identifier. Only the opaque tool
@@ -1298,8 +1472,12 @@ func ToolCallFields(part aipapi.Part) (callID, name string, args json.RawMessage
 	if callID == "" {
 		return "", "", nil
 	}
-	if len(wire.Arguments) == 0 {
-		wire.Arguments = json.RawMessage(`{}`)
+	if len(wire.Arguments) > 0 && wire.Arguments[0] == '"' {
+		var text string
+		if err := jsoncodec.Unmarshal(wire.Arguments, &text); err != nil {
+			return "", "", nil
+		}
+		wire.Arguments = []byte(text)
 	}
 	return callID, wire.Name, wire.Arguments
 }
@@ -1314,6 +1492,15 @@ func nameResultMatches(part aipapi.Part, name, resultID string) bool {
 	return part.ToolCallID == "" && part.ToolName == name
 }
 
+// namePrefixMatches reports whether prefix reproduces either accepted
+// name-only proof form (inline text or separate text message).
+func (p *PendingCall) namePrefixMatches(prefix [32]byte) bool {
+	if p.PrefixByName != ([32]byte{}) && PrefixesEqual(p.PrefixByName, prefix) {
+		return true
+	}
+	return p.PrefixByNameSeparateText != ([32]byte{}) && PrefixesEqual(p.PrefixByNameSeparateText, prefix)
+}
+
 // PendingCall is one committed native tool call whose result has not been
 // released yet. A pending call is created from PreToolUse evidence and is
 // released exactly once.
@@ -1321,18 +1508,23 @@ type PendingCall struct {
 	CallID     string
 	Name       string
 	NativeName string
-	Args       json.RawMessage
+	Args       jsoncodec.RawMessage
 	Prefix     [32]byte
 	// PrefixSeparateText is the item-projected message form of the same emitted
 	// assistant text. A host that projects an item continuation to legacy
 	// messages places the text in its own message, which hashes differently.
 	PrefixSeparateText [32]byte
 	PrefixByName       [32]byte
-	ArgsDigest         [32]byte
-	Model              string
-	Effort             string
-	CatalogDigest      [32]byte
-	ToolCount          int
+	// PrefixByNameSeparateText is the name-only proof in the separate-text
+	// message form, mirroring PrefixSeparateText: a host that projects an item
+	// trajectory to legacy messages places the assistant text in its own
+	// message instead of inline with the call.
+	PrefixByNameSeparateText [32]byte
+	ArgsDigest               [32]byte
+	Model                    string
+	Effort                   string
+	CatalogDigest            [32]byte
+	ToolCount                int
 	// ItemAuthority records whether the parked request used ordered items. The
 	// extension of the visible prefix for a subsequent call differs from the
 	// legacy inline-text form.

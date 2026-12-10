@@ -188,10 +188,8 @@ type RequestControlReduction struct {
 	// a non-empty string, so no canonical value could be derived.
 	EffortNotForwarded int
 	// FieldsNotForwarded counts `output_config` values this frontend does not
-	// model: `format`, unknown siblings, or a value that is not an object.
+	// model, including malformed formats and unknown siblings.
 	FieldsNotForwarded int
-
-	formatDropped bool
 }
 
 // Applied reports whether any request-level control was not forwarded.

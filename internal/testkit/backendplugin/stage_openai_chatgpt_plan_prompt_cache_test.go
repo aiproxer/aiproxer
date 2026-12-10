@@ -154,7 +154,7 @@ func TestHostIntegration_OpenAIChatGPTPlanPromptCacheKeyIsOmittedNotForwarded(t 
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	stream, err := backend.Open(ctx, call, planPromptCacheCandidate("plan-prompt-cache"))
+	stream, err := openPlanConnector(ctx, t, backend, call, planPromptCacheCandidate("plan-prompt-cache"))
 	if err != nil {
 		t.Fatalf("the negotiated semantic carrier must let the prompt-cache hint reach the SIWC policy, got: %v", err)
 	}
@@ -212,7 +212,7 @@ func TestHostIntegration_OpenAIChatGPTPlanStrictPromptCacheKeyRefusalStopsBefore
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	stream, err := backend.Open(ctx, call, planPromptCacheCandidate("plan-prompt-cache-strict"))
+	stream, err := openPlanConnector(ctx, t, backend, call, planPromptCacheCandidate("plan-prompt-cache-strict"))
 	if err != nil {
 		t.Fatalf("the ABI must accept the semantic carrier before the policy decides: %v", err)
 	}
@@ -239,10 +239,11 @@ func TestHostIntegration_OpenAIChatGPTPlanStrictPromptCacheKeyRefusalStopsBefore
 }
 
 // TestHostIntegration_OpenAIChatGPTPlanUnknownSemanticExtensionFailsClosed
-// proves the other half of advertising the bounded residual carrier: only the
-// recognized prompt-cache alias may be omitted. Any other semantic residual has
-// no public carrier, so the connector must refuse it before provider I/O instead
-// of dropping it, and the refusal must not echo the extension's value.
+// proves the ABI boundary is defense in depth, not the first line of defense:
+// core's projection already refuses a semantic residual with no projection
+// authority, so this test injects the unknown residual only after production
+// adaptation and shows the connector still refuses it before provider I/O
+// instead of dropping it, without echoing the extension's value.
 func TestHostIntegration_OpenAIChatGPTPlanUnknownSemanticExtensionFailsClosed(t *testing.T) {
 	t.Parallel()
 	reference := newPlanHostReference(t)
@@ -252,21 +253,31 @@ func TestHostIntegration_OpenAIChatGPTPlanUnknownSemanticExtensionFailsClosed(t 
 	call := *decoded.Call
 	call.Invocation.Operation = aipapi.OperationOpenAIResponses
 	call.Invocation.DeliveryMode = aipapi.DeliveryModeNonStreaming
-	call.SemanticExtensions = append(call.SemanticExtensions, aipapi.SemanticExtension{
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	adapted := adaptPlanCallToConnector(ctx, t, backend, call, planPromptCacheCandidate("plan-prompt-cache-unknown"))
+	unknown := aipapi.SemanticExtension{
 		Namespace:   "acme",
 		Type:        "beta",
 		Implementor: "acme",
 		Direction:   aipapi.SemanticExtensionDirectionRequest,
 		Presence:    aipapi.SemanticExtensionValue,
 		Data:        json.RawMessage(`{"marker":"` + unknownSemanticMarker + `"}`),
-	})
-	if err := call.Validate(); err != nil {
-		t.Fatalf("the unknown-semantic fixture must be a valid canonical call: %v", err)
+	}
+	adapted.SemanticExtensions = append(adapted.SemanticExtensions, unknown)
+	if err := adapted.Validate(); err != nil {
+		t.Fatalf("the unknown-semantic ABI fixture must be a valid canonical call: %v", err)
+	}
+	callWithUnknown := *decoded.Call
+	callWithUnknown.Invocation.Operation = aipapi.OperationOpenAIResponses
+	callWithUnknown.Invocation.DeliveryMode = aipapi.DeliveryModeNonStreaming
+	callWithUnknown.SemanticExtensions = append(append([]aipapi.SemanticExtension(nil), callWithUnknown.SemanticExtensions...), unknown)
+	if _, err := aipapi.AdaptCallForCandidate(aipapi.CloneCall(callWithUnknown), planConnectorProjectionTarget(ctx, t, backend, callWithUnknown, planPromptCacheCandidate("plan-prompt-cache-unknown"))); err == nil {
+		t.Fatal("core projection must reject an unrepresentable semantic residual before the ABI carries it")
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	stream, err := backend.Open(ctx, call, planPromptCacheCandidate("plan-prompt-cache-unknown"))
+	stream, err := backend.Open(ctx, adapted, planPromptCacheCandidate("plan-prompt-cache-unknown"))
 	if err != nil {
 		t.Fatalf("the ABI must carry the residual semantic so the connector can decide: %v", err)
 	}

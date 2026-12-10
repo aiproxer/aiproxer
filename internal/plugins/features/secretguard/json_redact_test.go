@@ -3,7 +3,6 @@ package secretguard
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"reflect"
 	"strings"
@@ -112,9 +111,10 @@ func TestGuard_JSONTokens_blockAndLog(t *testing.T) {
 			m.scanHits[tc.token] = findingForRef(tc.ref)
 			g := NewGuard(mustCfg(t, tc.action))
 			call := aipapi.Call{
-				Messages: []aipapi.Message{{
-					Role:  aipapi.RoleUser,
-					Parts: []aipapi.Part{{Kind: aipapi.PartJSON, Content: json.RawMessage(tc.raw)}},
+				Items: []aipapi.Item{{
+					Kind:    aipapi.ItemKindMessage,
+					Role:    aipapi.RoleUser,
+					Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartJSON, Text: tc.raw}},
 				}},
 			}
 			before := aipapi.CloneCall(call)
@@ -189,9 +189,10 @@ func TestGuard_redactUnsupportedJSONTokenBlocksAtomically(t *testing.T) {
 	m.scanHits[blockedKey] = findingForRef("KEY_SECRET")
 	g := NewGuard(mustCfg(t, ActionRedact))
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{{Kind: aipapi.PartJSON, Content: json.RawMessage(`{"a":"` + secret + `","` + blockedKey + `":"safe"}`)}},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartJSON, Text: `{"a":"` + secret + `","` + blockedKey + `":"safe"}`}},
 		}},
 	}
 	before := aipapi.CloneCall(call)

@@ -1,7 +1,6 @@
 package openailegacy
 
 import (
-	"encoding/json"
 	"errors"
 	"slices"
 
@@ -9,13 +8,14 @@ import (
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/frontendpipe"
 	frontendlimits "github.com/aiproxer/aiproxer/internal/plugins/frontends/limits"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 var errRefusalRequiresCanonicalDecode = errors.New("assistant refusal requires canonical decode")
 
-func refusalPart(raw json.RawMessage, field string) (aipapi.Part, error) {
+func refusalPart(raw jsoncodec.RawMessage, field string) (aipapi.Part, error) {
 	var value *string
-	if err := json.Unmarshal(raw, &value); err != nil || value == nil {
+	if err := jsoncodec.UnmarshalValidated(raw, &value); err != nil || value == nil {
 		return aipapi.Part{}, frontendpipe.DecodeFieldError(field + " must be a string")
 	}
 	if len(*value) > aipapi.MaxPartTextBytes {
@@ -24,7 +24,7 @@ func refusalPart(raw json.RawMessage, field string) (aipapi.Part, error) {
 	return aipapi.Part{Kind: aipapi.PartRefusal, Text: *value}, nil
 }
 
-func topLevelAssistantRefusal(raw, content json.RawMessage) (*aipapi.Part, error) {
+func topLevelAssistantRefusal(raw, content jsoncodec.RawMessage) (*aipapi.Part, error) {
 	if jsonpresence.IsAbsentOrJSONNull(raw) {
 		return nil, nil
 	}
@@ -47,10 +47,10 @@ func topLevelAssistantRefusal(raw, content json.RawMessage) (*aipapi.Part, error
 	return &part, nil
 }
 
-func parseAssistantContent(raw json.RawMessage, topRefusal *aipapi.Part) ([]aipapi.Part, error) {
+func parseAssistantContent(raw jsoncodec.RawMessage, topRefusal *aipapi.Part) ([]aipapi.Part, error) {
 	if topRefusal != nil && topRefusal.ChatRefusalContent == aipapi.ChatRefusalContentText {
 		var text string
-		if err := json.Unmarshal(raw, &text); err != nil {
+		if err := jsoncodec.UnmarshalValidated(raw, &text); err != nil {
 			return nil, frontendpipe.DecodeFieldError("assistant content must be a string")
 		}
 		if err := frontendlimits.StringBytes("assistant content", text, aipapi.MaxPartTextBytes); err != nil {

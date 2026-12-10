@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"errors"
+	"iter"
 	"log/slog"
 	"strings"
 
@@ -17,14 +18,13 @@ import (
 // offered asks the assembler to steer the turn back through ActionSteer. Before
 // anything is withheld, core answers one bounded question - may this attempt's
 // call be corrected at all? - in the fixed order below. The rails only ever
-// fail open: every decline delivers the call exactly as it would have been
-// delivered without the feature, so an unsafe or impossible correction can
-// never make the response worse.
+// fail open for advisory requests. Required steering instead returns policy
+// denial when admission or publication fails; its held output is never replayed.
 //
 // Every decision emits exactly one bounded diagnostic record. Later outcomes of
-// an accepted correction (a withheld-output overflow, or a follow-up that could
-// not be published) add a second record through
-// [responsePipeline.logToolNameCorrection] with outcome delivered.
+// an accepted correction (a withheld-output overflow or a follow-up that could
+// not be published) add a second
+// record through [responsePipeline.logToolNameCorrection] with outcome delivered.
 
 const (
 	// toolNameCorrectionLogMessage is this feature's decision-record message.
@@ -111,12 +111,25 @@ func (p *responsePipeline) toolNameCorrectionGate(ctx context.Context, facts rec
 	return func(name, triggerReason string, req toolcall.SteerRequest) bool {
 		trigger := normalizeSteerTrigger(triggerReason)
 		if reason := p.admitToolCorrection(ctx, facts, terminal, attempt, decidedCallID, name, trigger, req); reason != "" {
-			p.logToolNameCorrection(ctx, facts, attempt, name, trigger, toolNameCorrectionOutcomeDelivered, reason)
+			outcome := toolNameCorrectionOutcomeDelivered
+			if req.Required {
+				outcome, reason = "denied", "required_steer_denied"
+			} else if attempt.requiredSteer() {
+				outcome = "withheld"
+			}
+			p.logToolNameCorrection(ctx, facts, attempt, name, trigger, outcome, reason)
 			return false
 		}
 		terminal.acceptToolCorrection()
 		attempt.markWithholding(name, trigger, req.Instruction)
-		p.logToolNameCorrection(ctx, facts, attempt, name, trigger, toolNameCorrectionOutcomeCorrected, trigger)
+		attempt.withholdMu.Lock()
+		attempt.withheld.required = req.Required
+		attempt.withholdMu.Unlock()
+		outcome := toolNameCorrectionOutcomeCorrected
+		if req.Required {
+			outcome = "withheld"
+		}
+		p.logToolNameCorrection(ctx, facts, attempt, name, trigger, outcome, trigger)
 		return true
 	}
 }
@@ -155,7 +168,7 @@ func (p *responsePipeline) admitToolCorrection(ctx context.Context, facts recvTu
 	// known shell tool used again with an invalid command, which is exactly what
 	// the feature exists to correct, so only that trigger skips this rail. Every
 	// other rail still applies to it.
-	if trigger != steerTriggerPowerShellHeredoc && toolNameInIngressHistory(facts.ingressCall, name) {
+	if trigger != steerTriggerPowerShellHeredoc && facts.hasIngressToolName(name) {
 		return toolNameCorrectionReasonHistoryRepeat
 	}
 	if terminal == nil || !terminal.supportsContinuation || terminal.isInterleavedThinker() || len(p.completionGatesFromContext(ctx)) > 0 {
@@ -167,37 +180,52 @@ func (p *responsePipeline) admitToolCorrection(ctx context.Context, facts recvTu
 	return ""
 }
 
+func (f recvTurnFacts) hasIngressToolName(name string) bool {
+	if f.ingressHistoryIndexed {
+		_, ok := f.ingressToolNames[name]
+		return ok
+	}
+	return toolNameInIngressHistory(f.ingressCall, name)
+}
+
+func ingressToolNames(ingress aipapi.Call) map[string]struct{} {
+	var names map[string]struct{}
+	for name := range ingressHistoricalToolNames(ingress) {
+		if names == nil {
+			names = make(map[string]struct{})
+		}
+		names[name] = struct{}{}
+	}
+	return names
+}
+
 // toolNameInIngressHistory reports whether the client's original request already
 // contains a tool call with exactly this name. A repeat means the client has
 // seen this call before, so delivering it unchanged is the only safe outcome.
 //
-// Item-authority calls carry prior calls as ItemKindToolCall items. Message-
-// authority calls (chat-completions) carry them as PartJSON parts with ToolName
-// on assistant messages, the shape the frontends write and
-// aipapi.ProjectLegacyToOrderedItems reads back as tool calls.
+// Item-authority calls carry prior calls as ItemKindToolCall items.
 func toolNameInIngressHistory(ingress aipapi.Call, name string) bool {
 	if name == "" {
 		return false
 	}
-	for _, item := range aipapi.NormalizedItems(ingress) {
-		if item.Kind == aipapi.ItemKindToolCall && item.ToolCall != nil && item.ToolCall.Name == name {
+	for prior := range ingressHistoricalToolNames(ingress) {
+		if prior == name {
 			return true
 		}
 	}
-	if ingress.HasItemAuthority() {
-		return false
-	}
-	for _, msg := range ingress.Messages {
-		if msg.Role != aipapi.RoleAssistant {
-			continue
-		}
-		for _, p := range msg.Parts {
-			if p.Kind == aipapi.PartJSON && p.ToolName == name {
-				return true
+	return false
+}
+
+func ingressHistoricalToolNames(ingress aipapi.Call) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		if ingress.HasItemAuthority() {
+			for _, item := range ingress.Items {
+				if item.Kind == aipapi.ItemKindToolCall && item.ToolCall != nil && item.ToolCall.Name != "" && !yield(item.ToolCall.Name) {
+					return
+				}
 			}
 		}
 	}
-	return false
 }
 
 // AttemptWithhold: an accepted correction holds the attempt's would-be client
@@ -217,6 +245,7 @@ func toolNameInIngressHistory(ingress aipapi.Call, name string) bool {
 // instruction, kept only so the follow-up continuation can carry it. None of
 // them is ever recorded raw.
 type withheldQueue struct {
+	required     bool
 	name         string
 	trigger      string
 	instruction  string
@@ -254,9 +283,18 @@ func (a *attemptSession) enqueueWithheld(ev aipapi.Event) bool {
 // dispatchClientFacingEvent exactly once, so recording, gates, and the finish
 // authority all run on the normal routes. It returns the steered name and the
 // bounded trigger the withhold was accepted for, so the caller can record the
-// outcome that ended it, or empty strings when nothing was withheld.
+// outcome that ended it, or empty strings when nothing was withheld. Required
+// output is discarded and the existing assembler error drain carries denial.
 func releaseWithheld(attempt *attemptSession, tail ...aipapi.Event) (name, trigger string) {
 	if attempt == nil {
+		return "", ""
+	}
+	if attempt.requiredSteer() {
+		attempt.discardWithheld()
+		if assembler := attempt.toolCallAssembler(); assembler != nil {
+			assembler.drain = nil
+			assembler.drainErr = requiredSteerDenied()
+		}
 		return "", ""
 	}
 	attempt.withholdMu.Lock()
@@ -285,6 +323,11 @@ func (p *responsePipeline) divertWithheld(ctx context.Context, facts recvTurnFac
 	if attempt.enqueueWithheld(ev) {
 		return true
 	}
+	if attempt.requiredSteer() {
+		p.logToolNameCorrection(ctx, facts, attempt, "", "", "denied", "required_steer_denied")
+		releaseWithheld(attempt)
+		return true
+	}
 	name, trigger := releaseWithheld(attempt, ev)
 	p.logToolNameCorrection(ctx, facts, attempt, name, trigger, toolNameCorrectionOutcomeDelivered, toolNameCorrectionReasonWithholdOverflow)
 	return true
@@ -309,6 +352,7 @@ func runToolCorrection(ctx context.Context, t *turnTerminal, s *retryRecvStream,
 		return nil
 	}
 	name, instruction, trigger := attempt.withheldSteer()
+	required := attempt.requiredSteer()
 	intent := terminaldecision.ContinuationIntent{
 		TrajectoryRef: strings.TrimSpace(attempt.bleg.BLegID),
 		Instruction:   instruction,
@@ -325,7 +369,11 @@ func runToolCorrection(ctx context.Context, t *turnTerminal, s *retryRecvStream,
 		// correction message, and the response-end transition removes it. A
 		// post-publication settlement diagnostic cannot reopen the response;
 		// B2 stays published exactly as the transaction left it.
-		t.publishToolNameCorrectionOverlay(s.facts.aLegID, s.facts.traceID)
+		facts := receiveRequestFacts(s)
+		t.publishToolNameCorrectionOverlay(facts.aLegID, facts.traceID)
+		if required {
+			s.responsePipeline.logToolNameCorrection(ctx, facts, attempt, name, trigger, toolNameCorrectionOutcomeCorrected, trigger)
+		}
 		attempt.discardWithheld()
 		return nil
 	}
@@ -337,8 +385,13 @@ func runToolCorrection(ctx context.Context, t *turnTerminal, s *retryRecvStream,
 		attempt.discardWithheld()
 		return err
 	}
+	if required {
+		s.responsePipeline.logToolNameCorrection(ctx, receiveRequestFacts(s), attempt, name, trigger, "denied", "required_steer_denied")
+		attempt.discardWithheld()
+		return requiredSteerDenied()
+	}
 	releaseWithheld(attempt, finish)
-	s.responsePipeline.logToolNameCorrection(ctx, s.facts, attempt, name, trigger, toolNameCorrectionOutcomeDelivered, toolNameCorrectionReasonFollowupFailed)
+	s.responsePipeline.logToolNameCorrection(ctx, receiveRequestFacts(s), attempt, name, trigger, toolNameCorrectionOutcomeDelivered, toolNameCorrectionReasonFollowupFailed)
 	return nil
 }
 

@@ -2,12 +2,43 @@ package geminigenerate
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	coremetering "github.com/aiproxer/aiproxer/internal/core/metering"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
+	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols/streamjson"
+	"github.com/aiproxer/aiproxer/internal/testkit/blobfixture"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
+
+func TestObservePreparedInputCountsProjectedSpilledText(t *testing.T) {
+	t.Parallel()
+	text := strings.Repeat("α", 2048)
+	blob, _ := blobfixture.New(t, text)
+	call := aipapi.Call{
+		Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("system")}}},
+		Messages:     []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, TextBlob: blob}}}},
+	}
+	projected, fragments, err := streamjson.ProjectJoinedInstructions(t.Context(), call, streamjson.GeminiToolResult)
+	if err != nil {
+		t.Fatalf("ProjectJoinedInstructions: %v", err)
+	}
+	params, err := StreamParamsForCall(&projected, routing.AttemptCandidate{Primary: routing.Primary{Model: "gemini-test"}})
+	if err != nil {
+		t.Fatalf("StreamParamsForCall: %v", err)
+	}
+
+	var observed coremetering.PreparedInputSummary
+	ctx := coremetering.WithPreparedInputObserver(context.Background(), func(summary coremetering.PreparedInputSummary) {
+		observed = summary
+	})
+	observePreparedInput(ctx, params, fragments)
+	canonical := coremetering.PreparedInputSummaryFromCall(call)
+	if observed.TextBytes != canonical.TextBytes {
+		t.Fatalf("prepared text bytes = %d, canonical = %d", observed.TextBytes, canonical.TextBytes)
+	}
+}
 
 func TestObservePreparedInputUsesDecodedGeminiProviderRepresentation(t *testing.T) {
 	t.Parallel()

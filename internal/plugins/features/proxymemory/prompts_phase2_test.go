@@ -40,17 +40,20 @@ func phase2TestExtraction(seq int, generatedMS int64, slug string) Extraction {
 // phase2TestUser returns the user-message text of one built phase 2 request.
 func phase2TestUser(t *testing.T, req auxiliary.Request) string {
 	t.Helper()
-	if req.Call == nil || len(req.Call.Messages) != 2 {
-		t.Fatalf("phase 2 request has %d messages, want 2 (system, user)", len(req.Call.Messages))
+	if req.Call == nil {
+		t.Fatal("phase 2 request has no call")
 	}
-	user := req.Call.Messages[1]
+	if len(req.Call.Items) != 1 {
+		t.Fatalf("phase 2 request has %d items, want 1 (user)", len(req.Call.Items))
+	}
+	user := req.Call.Items[0]
 	if user.Role != aipapi.RoleUser {
-		t.Fatalf("Messages[1].Role = %q, want %q", user.Role, aipapi.RoleUser)
+		t.Fatalf("Items[0].Role = %q, want %q", user.Role, aipapi.RoleUser)
 	}
-	if len(user.Parts) != 1 || user.Parts[0].Kind != aipapi.PartText {
-		t.Fatalf("Messages[1].Parts = %#v, want one text part", user.Parts)
+	if len(user.Content) != 1 || user.Content[0].Kind != aipapi.ContentPartText {
+		t.Fatalf("Items[0].Content = %#v, want one text part", user.Content)
 	}
-	return user.Parts[0].Text
+	return user.Content[0].Text
 }
 
 func TestPhase2BuildRequestEnvelope(t *testing.T) {
@@ -67,6 +70,15 @@ func TestPhase2BuildRequestEnvelope(t *testing.T) {
 	}
 	if req.Call == nil {
 		t.Fatalf("BuildPhase2Request returned a nil call")
+	}
+	if req.Call.Messages != nil || len(req.Call.Items) != 1 || len(req.Call.Instructions) != 1 {
+		t.Fatalf("phase 2 requires Items-only conversation and separate Instructions: %#v", req.Call)
+	}
+	if instruction := req.Call.Instructions[0]; instruction.Role != aipapi.RoleSystem || len(instruction.Parts) != 1 || instruction.Parts[0].Kind != aipapi.PartText {
+		t.Fatalf("phase 2 instructions = %#v", instruction)
+	}
+	if item := req.Call.Items[0]; item.Kind != aipapi.ItemKindMessage || item.Role != aipapi.RoleUser || len(item.Content) != 1 || item.Content[0].Kind != aipapi.ContentPartText {
+		t.Fatalf("phase 2 prompt item = %#v", item)
 	}
 	if got, want := req.Role, "proxy_memory_phase2"; got != want {
 		t.Errorf("Role = %q, want %q", got, want)
@@ -163,7 +175,7 @@ func TestPhase2BuildRequestSystemMessage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildPhase2Request: %v", err)
 	}
-	system := req.Call.Messages[0].Parts[0].Text
+	system := req.Call.Instructions[0].Parts[0].Text
 	if !strings.HasPrefix(system, string(header)) {
 		t.Errorf("system text does not start with the embedded %s", proxyPhase2HeaderTemplate)
 	}

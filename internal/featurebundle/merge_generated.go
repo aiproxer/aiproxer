@@ -46,10 +46,11 @@ func ContributeHost(cs *aipfeature.ContributionSet, host HostContributions) erro
 // generated typed plane adapters. It holds an immutable FrozenPlaneSet containing all declared
 // plane values, and a separate Lifecycles slice side-channel (lifecycles are not an extension plane).
 type GeneratedMergeSurface struct {
-	Frozen             aipfeature.FrozenPlaneSet
-	Lifecycles         []aipplugin.Lifecycle
-	set                *aipfeature.ContributionSet
-	featureDiagnostics []FeatureDiagnosticProjection
+	Frozen               aipfeature.FrozenPlaneSet
+	GenerationValidators []GenerationValidator
+	Lifecycles           []aipplugin.Lifecycle
+	set                  *aipfeature.ContributionSet
+	featureDiagnostics   []FeatureDiagnosticProjection
 }
 
 // FeatureDiagnosticProjection contains one feature instance's immutable diagnostic projections.
@@ -104,10 +105,11 @@ func (g GeneratedMergeSurface) BindStreamObserverFactories(contributorID string,
 		return GeneratedMergeSurface{}, err
 	}
 	return GeneratedMergeSurface{
-		Frozen:             working.Freeze(),
-		Lifecycles:         slices.Clone(g.Lifecycles),
-		set:                working,
-		featureDiagnostics: g.featureDiagnostics,
+		Frozen:               working.Freeze(),
+		GenerationValidators: slices.Clone(g.GenerationValidators),
+		Lifecycles:           slices.Clone(g.Lifecycles),
+		set:                  working,
+		featureDiagnostics:   g.featureDiagnostics,
 	}, nil
 }
 
@@ -120,10 +122,11 @@ func (g GeneratedMergeSurface) BindAttemptTransforms(contributorID string, trans
 		return GeneratedMergeSurface{}, err
 	}
 	return GeneratedMergeSurface{
-		Frozen:             working.Freeze(),
-		Lifecycles:         slices.Clone(g.Lifecycles),
-		set:                working,
-		featureDiagnostics: g.featureDiagnostics,
+		Frozen:               working.Freeze(),
+		GenerationValidators: slices.Clone(g.GenerationValidators),
+		Lifecycles:           slices.Clone(g.Lifecycles),
+		set:                  working,
+		featureDiagnostics:   g.featureDiagnostics,
 	}, nil
 }
 
@@ -136,10 +139,11 @@ func (g GeneratedMergeSurface) BindCompactionPreservers(contributorID string, pr
 		return GeneratedMergeSurface{}, err
 	}
 	return GeneratedMergeSurface{
-		Frozen:             working.Freeze(),
-		Lifecycles:         slices.Clone(g.Lifecycles),
-		set:                working,
-		featureDiagnostics: g.featureDiagnostics,
+		Frozen:               working.Freeze(),
+		GenerationValidators: slices.Clone(g.GenerationValidators),
+		Lifecycles:           slices.Clone(g.Lifecycles),
+		set:                  working,
+		featureDiagnostics:   g.featureDiagnostics,
 	}, nil
 }
 
@@ -155,10 +159,11 @@ func (g GeneratedMergeSurface) MergeCandidatePlanes(cand aipfeature.FrozenPlaneS
 		return GeneratedMergeSurface{}, err
 	}
 	return GeneratedMergeSurface{
-		Frozen:             working.Freeze(),
-		Lifecycles:         slices.Clone(g.Lifecycles),
-		set:                working,
-		featureDiagnostics: g.featureDiagnostics,
+		Frozen:               working.Freeze(),
+		GenerationValidators: slices.Clone(g.GenerationValidators),
+		Lifecycles:           slices.Clone(g.Lifecycles),
+		set:                  working,
+		featureDiagnostics:   g.featureDiagnostics,
 	}, nil
 }
 
@@ -202,6 +207,7 @@ func FreezeBundle(b aipfeature.FeatureBundle, pluginID string) (aipfeature.Froze
 func MergeBundlesGenerated(bundles ...aipfeature.FeatureBundle) (GeneratedMergeSurface, error) {
 	cs := aipfeature.NewContributionSet()
 	var lifecycles []aipplugin.Lifecycle
+	var validators []GenerationValidator
 	diagnostics := make([]FeatureDiagnosticProjection, 0, len(bundles))
 	for i, b := range bundles {
 		pluginID := fmt.Sprintf("bundle-%d", i)
@@ -212,16 +218,20 @@ func MergeBundlesGenerated(bundles ...aipfeature.FeatureBundle) (GeneratedMergeS
 			return GeneratedMergeSurface{}, err
 		}
 		lifecycles = appendLifecycles(lifecycles, b.Lifecycles)
+		if b.ValidateGeneration != nil {
+			validators = append(validators, GenerationValidator{InstanceID: pluginID, Validate: b.ValidateGeneration})
+		}
 		diagnostics = append(diagnostics, FeatureDiagnosticProjection{
 			InstanceID:  pluginID,
 			Projections: cloneDiagnosticPlaneProjections(aipfeature.ProjectDiagnostics(b.PlaneSet)),
 		})
 	}
 	return GeneratedMergeSurface{
-		Frozen:             cs.Freeze(),
-		Lifecycles:         lifecycles,
-		set:                cs,
-		featureDiagnostics: diagnostics,
+		GenerationValidators: validators,
+		Frozen:               cs.Freeze(),
+		Lifecycles:           lifecycles,
+		set:                  cs,
+		featureDiagnostics:   diagnostics,
 	}, nil
 }
 

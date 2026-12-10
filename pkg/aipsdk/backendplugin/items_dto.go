@@ -132,7 +132,7 @@ type InvocationReasoningPart struct {
 type InvocationToolCall struct {
 	CallID    string
 	Name      string
-	Arguments RawJSON
+	Arguments string
 }
 
 // InvocationToolResult carries tool result payload on the plugin ABI.

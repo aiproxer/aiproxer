@@ -1,10 +1,11 @@
 package codex
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 const (
@@ -71,7 +72,7 @@ func (p downgradePolicy) retryBody(originalModel string, alreadyRetried bool, st
 		return nil, false, nil
 	}
 	payload.Model = p.target
-	out, err := json.Marshal(payload)
+	out, err := jsoncodec.Marshal(payload)
 	if err != nil {
 		return nil, false, fmt.Errorf("%s: marshal downgrade payload: %w", ID, err)
 	}

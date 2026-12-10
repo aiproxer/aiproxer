@@ -1,11 +1,14 @@
 package runtime
 
 import (
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/aiproxer/aiproxer/internal/core/spill"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
@@ -83,6 +86,40 @@ func TestSeamItemDigests_Deterministic(t *testing.T) {
 // TestSeamItemDigests_DifferentKeysDiffer proves the keying: the same prompt
 // under different process keys yields different digests, so an offline
 // dictionary built without the key cannot match them.
+func TestSeamItemDigests_SpillMatchesTheKeyedInlineEncoding(t *testing.T) {
+	t.Parallel()
+	text := strings.Repeat("sample", spill.Threshold/3) + "\n<é>"
+	session := spill.NewSession(spill.NewLedger(), nil)
+	t.Cleanup(session.Close)
+	src, err := session.Store(strings.NewReader(text), int64(len(text)))
+	if err != nil || src == nil {
+		t.Fatalf("store: source present=%v, error=%v", src != nil, err)
+	}
+	blob, err := aipapi.NewContentBlob(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spilled := seamTestCall("")
+	spilled.Messages[0].Parts[0].TextBlob = blob
+	inline := aipapi.NormalizedItemsCapped(seamTestCall(text), 1)[0]
+	inline.ID, inline.Status = "", ""
+	raw, err := json.Marshal(inline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := seamTestKey()
+	mac := hmac.New(sha256.New, key[:])
+	_, _ = mac.Write(raw)
+	want := [][32]byte{[32]byte(mac.Sum(nil))}
+	if got := seamItemDigests(spilled, key); !slices.Equal(got, want) {
+		t.Fatalf("spilled item produced %d digests; want one matching the existing keyed JSON format", len(got))
+	}
+	session.Close()
+	if got := seamItemDigests(spilled, key); len(got) != 0 {
+		t.Fatal("an unreadable spill must emit no diagnostic attribution")
+	}
+}
+
 func TestSeamItemDigests_DifferentKeysDiffer(t *testing.T) {
 	t.Parallel()
 	call := seamTestCall("low-entropy", "prompt")

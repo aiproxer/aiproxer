@@ -239,15 +239,23 @@ func TestResponsePipeline_gatedObservationBeforeEmit(t *testing.T) {
 	root := repoRoot(t)
 	recv := parseRuntimeFunction(t, root, "executor_recv_loop.go", "Recv")
 	gate := parseRuntimeFunction(t, root, "response_pipeline_observations.go", "applyCompletionGates")
+	recordFinish := parseRuntimeFunction(t, root, "omit_terminal.go", "recordPublishableFinish")
 	observe := parseRuntimeFunction(t, root, "response_pipeline_observations.go", "observeClientFacing")
 	gatePos := firstCallPos(gate.Body, func(_, name string, _ *ast.CallExpr) bool { return name == "completionGatedEmit" })
-	preflightPos := firstCallPos(gate.Body, func(_, name string, _ *ast.CallExpr) bool { return name == "recordClientFacing" })
+	// #2751 moved the recording preflight behind recordPublishableFinish
+	// (omit-terminal assessment first); the delegate must still reach the
+	// recorder, and the call must still happen after gate resolution.
+	recordPos := firstCallPos(gate.Body, func(_, name string, _ *ast.CallExpr) bool { return name == "recordPublishableFinish" })
+	delegatePos := firstCallPos(recordFinish.Body, func(_, name string, _ *ast.CallExpr) bool { return name == "recordClientFacing" })
 	assertResponseObservationOrder(t, observe)
 	if gatePos == 0 {
 		t.Fatal("applyCompletionGates must resolve gates before client observation")
 	}
-	if preflightPos == 0 || gatePos >= preflightPos {
-		t.Fatalf("want gate-resolution < gate preflight; gate=%d preflight=%d", gatePos, preflightPos)
+	if recordPos == 0 || gatePos >= recordPos {
+		t.Fatalf("want gate-resolution < finish recording; gate=%d record=%d", gatePos, recordPos)
+	}
+	if delegatePos == 0 {
+		t.Fatal("recordPublishableFinish must delegate to recordClientFacing")
 	}
 	if err := validateRecvDispatchOrder(recv, recvDispatchSpec{
 		owner: dispatchClientFacingEventName,

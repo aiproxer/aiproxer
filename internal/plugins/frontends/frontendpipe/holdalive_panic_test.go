@@ -11,10 +11,10 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
-	"github.com/aiproxer/aiproxer/internal/core/largebody"
 	"github.com/aiproxer/aiproxer/internal/core/safety"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/execerr"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/frontendpipe"
@@ -23,7 +23,7 @@ import (
 )
 
 type panicKeepaliveExecutor struct {
-	testAssessorExecutor
+	retentionExecutor
 	canonical func() (aipapi.EventStream, error)
 }
 
@@ -46,29 +46,27 @@ func (w *panicKeepaliveWriter) WriteHeader(status int) {
 
 func TestHoldaliveProducerPanic(t *testing.T) {
 	const child = "AIP_TEST_HOLDALIVE_PANIC"
-	for _, wire := range []bool{false, true} {
-		for _, after102 := range []bool{false, true} {
-			name := fmt.Sprintf("wire=%t/after102=%t", wire, after102)
-			t.Run(name, func(t *testing.T) {
-				if os.Getenv(child) == name {
-					testHoldaliveProducerPanic(t, wire, after102)
-					return
-				}
-				ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-				defer cancel()
-				cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestHoldaliveProducerPanic$/^"+strings.ReplaceAll(name, "/", "$/^")+"$", "-test.count=1")
-				cmd.Env = append(os.Environ(), child+"="+name)
-				if out, err := cmd.CombinedOutput(); err != nil {
-					t.Fatalf("producer panic child failed: %v\n%s", err, out)
-				} else if strings.Contains(string(out), "private-holdalive-panic-payload") {
-					t.Fatalf("panic payload escaped into child diagnostics: %s", out)
-				}
-			})
-		}
+	for _, after102 := range []bool{false, true} {
+		name := fmt.Sprintf("after102=%t", after102)
+		t.Run(name, func(t *testing.T) {
+			if os.Getenv(child) == name {
+				testHoldaliveProducerPanic(t, after102)
+				return
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestHoldaliveProducerPanic$/^"+strings.ReplaceAll(name, "/", "$/^")+"$", "-test.count=1")
+			cmd.Env = append(os.Environ(), child+"="+name)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("producer panic child failed: %v\n%s", err, out)
+			} else if strings.Contains(string(out), "private-holdalive-panic-payload") {
+				t.Fatalf("panic payload escaped into child diagnostics: %s", out)
+			}
+		})
 	}
 }
 
-func testHoldaliveProducerPanic(t *testing.T, wire, after102 bool) {
+func testHoldaliveProducerPanic(t *testing.T, after102 bool) {
 	const payload = "private-holdalive-panic-payload"
 	gate := make(chan struct{})
 	w := &panicKeepaliveWriter{}
@@ -79,7 +77,7 @@ func testHoldaliveProducerPanic(t *testing.T, wire, after102 bool) {
 	} else {
 		close(gate)
 	}
-	canonicalCalls, wireCalls := 0, 0
+	canonicalCalls := 0
 	run := func() (aipapi.EventStream, error) {
 		<-gate
 		panic(payload)
@@ -89,27 +87,8 @@ func testHoldaliveProducerPanic(t *testing.T, wire, after102 bool) {
 		canonicalCalls++
 		return run()
 	}
-	e.assessFunc = func(_ context.Context, proof largebody.Proof) (largebody.Assessment, error) {
-		return makeAcceptedAssessment(proof)
-	}
-	var spilled bool
-	e.executeLargeFunc = func(_ context.Context, _ largebody.Assessment, src largebody.Source) (largebody.ExecutionResult, error) {
-		wireCalls++
-		completed, _ := src.(*largebody.CompletedSource)
-		spilled = completed != nil && completed.HasSpilled()
-		stream, err := run()
-		return largebody.ExecutionResult{Stream: stream}, err
-	}
-	spec := newKeepaliveTestSpec(keepaliveSpecOptions{
-		streamMode:          true,
-		preRequestKeepalive: aipsdk.FrontendKeepaliveConfig{Enabled: true, Interval: interval},
-		exec:                e,
-	})
-	dir := t.TempDir()
-	spec.LargePayload.SpoolDir = dir
-	spec.LargePayload.MemorySpoolBytes = 256
-	spec.LargePayload.Enabled = wire
-	spec.LargePayload.ThresholdBytes = 1024
+	spec := retentionSpec(e)
+	spec.PreRequestKeepalive = aipsdk.FrontendKeepaliveConfig{Enabled: true, Interval: interval}
 	var got execerr.Outcome
 	spec.ClassifyExecute = func(err error) execerr.Outcome {
 		got = execerr.ClassifyExecute(err)
@@ -135,21 +114,80 @@ func testHoldaliveProducerPanic(t *testing.T, wire, after102 bool) {
 		w.FlushCount() != 0 || strings.Contains(w.BodyString(), payload) {
 		t.Fatalf("invalid response: statuses=%v flushes=%d body=%q", statuses, w.FlushCount(), w.BodyString())
 	}
-	if (wire && (wireCalls != 1 || canonicalCalls != 0)) || (!wire && (canonicalCalls != 1 || wireCalls != 0)) {
-		t.Fatalf("unexpected execution count: canonical=%d wire=%d", canonicalCalls, wireCalls)
+	if canonicalCalls != 1 {
+		t.Fatalf("execute calls = %d, want 1", canonicalCalls)
 	}
-	if wire && !spilled {
-		t.Fatal("accepted wire request did not exercise disk spool ownership")
-	}
-	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
-		t.Fatalf("spool not reclaimed: %v, %v", entries, err)
-	}
-
-	spec.LargePayload.Enabled = false
 	e.canonical = func() (aipapi.EventStream, error) { return aipapi.NewFixedEventStream(nil), nil }
 	ok := httptest.NewRecorder()
 	request(ok)
 	if ok.Code != http.StatusOK || ok.Body.String() != "stream-canonical-ok" {
 		t.Fatalf("unrelated request failed: %d %q", ok.Code, ok.Body.String())
 	}
+}
+
+type keepaliveStatusWriter struct {
+	mu       sync.Mutex
+	header   http.Header
+	statuses []int
+	flushes  int
+	body     bytes.Buffer
+}
+
+func (w *keepaliveStatusWriter) Header() http.Header {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.header == nil {
+		w.header = make(http.Header)
+	}
+	return w.header
+}
+
+func (w *keepaliveStatusWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.body.Write(p)
+}
+
+func (w *keepaliveStatusWriter) WriteHeader(s int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.statuses = append(w.statuses, s)
+}
+
+func (w *keepaliveStatusWriter) Flush() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.flushes++
+}
+
+func (w *keepaliveStatusWriter) count(status int) int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	n := 0
+	for _, s := range w.statuses {
+		if s == status {
+			n++
+		}
+	}
+	return n
+}
+
+func (w *keepaliveStatusWriter) Statuses() []int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	cp := make([]int, len(w.statuses))
+	copy(cp, w.statuses)
+	return cp
+}
+
+func (w *keepaliveStatusWriter) FlushCount() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.flushes
+}
+
+func (w *keepaliveStatusWriter) BodyString() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.body.String()
 }

@@ -152,7 +152,7 @@ Safe diagnostics expose backend kind/instance, bridge/SDK versions, discovery st
 
 ## Live tests (opt-in)
 
-Live and platform verification now runs in the standalone plugin repository. See its documented commands there; host `make test-cursor-sdk-*` targets and the former host platform workflow have been retired.
+Live and platform verification now runs in the standalone plugin repository. See the plugin repository's documented verification commands.
 
 Rules:
 

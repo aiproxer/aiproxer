@@ -14,7 +14,6 @@ package standardplugins
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"testing"
 
@@ -292,7 +291,7 @@ func pathVirtualizationPathCall() *aipapi.Call {
 			ToolCall: &aipapi.ToolCallItem{
 				CallID:    "call_7f3a",
 				Name:      "read_file",
-				Arguments: json.RawMessage(`{"file_path":"` + pathVirtualizationRoot + "/" + pathVirtualizationSuffix + `"}`),
+				Arguments: string(`{"file_path":"` + pathVirtualizationRoot + "/" + pathVirtualizationSuffix + `"}`),
 			},
 		}},
 	}

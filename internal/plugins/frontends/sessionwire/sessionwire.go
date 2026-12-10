@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/aiproxer/aiproxer/internal/core/largebody"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
 )
@@ -126,25 +125,15 @@ func WithoutSensitiveToken(s, rawToken string) string {
 	return strings.ReplaceAll(s, rawToken, "[REDACTED]")
 }
 
-// WriteSessionResponseCarrier sets AIProxer session response headers from largebody.SessionResponseCarrier
-// when fields are non-empty. It reveals the sensitive resume token only into the designated response
-// header at the frontend transport boundary (Requirements 14.6, 18.2, 22.3).
-func WriteSessionResponseCarrier(w http.ResponseWriter, carrier largebody.SessionResponseCarrier) {
-	if w == nil {
-		return
-	}
-	WriteSessionResponseCarrierHeaders(w.Header(), carrier)
-}
-
-// WriteSessionResponseCarrierHeaders sets AIProxer session response headers on h from carrier when fields are non-empty.
-func WriteSessionResponseCarrierHeaders(h http.Header, carrier largebody.SessionResponseCarrier) {
+// writeSessionResponseCarrierHeaders sets AIProxer session response headers on h from carrier when fields are non-empty.
+func writeSessionResponseCarrierHeaders(h http.Header, carrier aipapi.SessionRef) {
 	if h == nil {
 		return
 	}
 	if sid := strings.TrimSpace(carrier.AuthoritativeSessionID); sid != "" {
 		h.Set(HeaderAuthoritativeSessionID, sid)
 	}
-	if tok := strings.TrimSpace(carrier.ResumeToken.Reveal()); tok != "" {
+	if tok := strings.TrimSpace(carrier.ResumeToken); tok != "" {
 		h.Set(HeaderResumeToken, tok)
 	}
 	if aLegID := strings.TrimSpace(carrier.ALegID); aLegID != "" {
@@ -157,9 +146,5 @@ func WriteResponseCarriers(w http.ResponseWriter, call *aipapi.Call) {
 	if w == nil || call == nil {
 		return
 	}
-	WriteSessionResponseCarrierHeaders(w.Header(), largebody.SessionResponseCarrier{
-		AuthoritativeSessionID: call.Session.AuthoritativeSessionID,
-		ALegID:                 call.Session.ALegID,
-		ResumeToken:            largebody.NewSensitiveString(call.Session.ResumeToken),
-	})
+	writeSessionResponseCarrierHeaders(w.Header(), call.Session)
 }

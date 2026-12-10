@@ -58,6 +58,30 @@ func (b *Bus) HookChainLengths() (submit, requestParts, responseParts, tools int
 	return len(b.submit), len(b.requestParts), len(b.responseParts), len(b.tools)
 }
 
+// OutputParticipants reports the actual bound, sorted response chains, including
+// a caller-supplied bus rather than a reconstruction from feature registration.
+func (b *Bus) OutputParticipants() []aipfeature.GenerationParticipant {
+	if b == nil {
+		return nil
+	}
+	var out []aipfeature.GenerationParticipant
+	for i, p := range b.tools {
+		out = append(out, outputParticipant("tool_reactor", i, p))
+	}
+	for i, p := range b.responseParts {
+		out = append(out, outputParticipant("response_part", i, p))
+	}
+	return out
+}
+
+func outputParticipant(surface string, index int, p chainParticipant) aipfeature.GenerationParticipant {
+	fact := aipfeature.GenerationParticipant{Surface: surface, ID: p.ID(), Order: p.Order(), Index: index}
+	if d, ok := p.(interface{ PreservesToolOutput() bool }); ok {
+		fact.PreservesToolOutput = d.PreservesToolOutput()
+	}
+	return fact
+}
+
 // NativeRequestSafe reports whether skipped request hooks certify that they do nothing.
 func (b *Bus) NativeRequestSafe() bool {
 	return b == nil || (nativeNoops(b.submit) && nativeNoops(b.requestParts))

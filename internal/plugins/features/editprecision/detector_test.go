@@ -206,26 +206,17 @@ func TestDetect_MalformedStructuredContent(t *testing.T) {
 	}{
 		{
 			name: "unterminated JSON object",
-			call: aipapi.Call{Messages: []aipapi.Message{{
-				Role:  aipapi.RoleTool,
-				Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "c1", Content: []byte(`{"output": "apply_patch`)}},
-			}}},
+			call: aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{CallID: "c1", RawOutput: true, Output: `{"output": "apply_patch`}}}},
 			want: "",
 		},
 		{
 			name: "raw non JSON content carrying a signature",
-			call: aipapi.Call{Messages: []aipapi.Message{{
-				Role:  aipapi.RoleTool,
-				Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "c1", Content: []byte(`apply_patch verification failed`)}},
-			}}},
+			call: aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{CallID: "c1", RawOutput: true, Output: `apply_patch verification failed`}}}},
 			want: SignatureOpenCodeApplyPatchVerify,
 		},
 		{
 			name: "structured content carrying a signature",
-			call: aipapi.Call{Messages: []aipapi.Message{{
-				Role:  aipapi.RoleTool,
-				Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "c1", Content: []byte(`{"error":"Failed to edit, 0 occurrences found"}`)}},
-			}}},
+			call: aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{CallID: "c1", RawOutput: true, Output: `{"error":"Failed to edit, 0 occurrences found"}`}}}},
 			want: SignatureGeminiZeroOccurrences,
 		},
 		{
@@ -240,7 +231,7 @@ func TestDetect_MalformedStructuredContent(t *testing.T) {
 		},
 		{
 			name: "tool message without parts",
-			call: aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleTool}}},
+			call: aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleTool}}},
 			want: "",
 		},
 		{
@@ -359,9 +350,9 @@ func mustDetector(t *testing.T, limits Limits) *Detector {
 	return detector
 }
 
-// messageCall builds a message-authority call whose trajectory is msgs.
+// messageCall builds an item-authority call whose trajectory is msgs.
 func messageCall(msgs ...aipapi.Message) aipapi.Call {
-	return aipapi.Call{Messages: msgs}
+	return aipapi.Call{Items: aipapi.NormalizedItems(aipapi.Call{Messages: msgs})}
 }
 
 // toolMessage builds one RoleTool message carrying one tool result.

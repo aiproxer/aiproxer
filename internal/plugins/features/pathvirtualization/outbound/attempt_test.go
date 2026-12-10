@@ -137,7 +137,7 @@ func attemptItemCall(arguments string) *aipapi.Call {
 			}},
 			{
 				Kind: aipapi.ItemKindToolCall, ID: "item_call", Status: aipapi.ItemStatusCompleted,
-				ToolCall: &aipapi.ToolCallItem{CallID: attemptCallID, Name: attemptTool, Arguments: json.RawMessage(arguments)},
+				ToolCall: toolCallFixture(attemptCallID, attemptTool, json.RawMessage(arguments)),
 			},
 			{
 				Kind: aipapi.ItemKindToolResult, ID: "item_result", Status: aipapi.ItemStatusCompleted,
@@ -379,13 +379,19 @@ func TestAttemptTransformRewritesOutgoingCandidateCallOverBothAuthorities(t *tes
 			if !strings.Contains(published, attemptVirtual) {
 				t.Fatalf("published call must carry the virtual alias on the selected path-bearing field")
 			}
-			if strings.Contains(published, `"file_path":"`+attemptTarget+`"`) {
+			field := func(fragment string) string {
+				if call.HasItemAuthority() {
+					return strings.ReplaceAll(fragment, `"`, `\"`)
+				}
+				return fragment
+			}
+			if strings.Contains(published, field(`"file_path":"`+attemptTarget+`"`)) {
 				t.Fatalf("the selected path-bearing field still carries the real root after rewrite")
 			}
-			if !strings.Contains(published, `"content":"literal `+attemptRoot+` text"`) {
+			if !strings.Contains(published, field(`"content":"literal `+attemptRoot+` text"`)) {
 				t.Fatalf("a payload-concept sibling no profile claims must keep its bytes (requirements.md 2.4)")
 			}
-			if !strings.Contains(published, `"limit":10`) || !strings.Contains(published, `"empty":null`) {
+			if !strings.Contains(published, field(`"limit":10`)) || !strings.Contains(published, field(`"empty":null`)) {
 				t.Fatalf("non-path argument values must survive byte-for-byte (requirements.md 2.8)")
 			}
 			// The opaque tool-result payload names a real path but no shipped profile

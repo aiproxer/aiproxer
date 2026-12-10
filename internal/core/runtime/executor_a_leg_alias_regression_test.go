@@ -100,6 +100,9 @@ func TestRuntime_SecureAuthoritativeDoesNotAliasHintLifecycle(t *testing.T) {
 	if err := prep.aScope.Cancel(context.Background(), leglifecycle.CancelCause{Kind: leglifecycle.CancelExplicit}); err != nil {
 		t.Fatal(err)
 	}
+	if err := ex.lifecycleCoordinator().StartALeg(prep.identity.aLeg.ALegID).Err(); err != leglifecycle.ErrALegCanceled {
+		t.Fatalf("ordinary execution did not share cancellation authority: %v", err)
+	}
 	if got := childBLeg.calls; !reflect.DeepEqual(got, []string{"cancel:explicit", "close"}) {
 		t.Fatalf("child calls = %v want [cancel:explicit close]", got)
 	}

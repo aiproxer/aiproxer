@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiproxer/aiproxer/internal/core/execctx"
 	"github.com/aiproxer/aiproxer/internal/core/ingressdefense"
 	"github.com/aiproxer/aiproxer/internal/stdhttp/auth"
-	httpcontract "github.com/aiproxer/aiproxer/internal/stdhttp/contract"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/execview"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/transport/httpauth"
 )
@@ -65,7 +65,7 @@ func gatedRequest(t *testing.T, addr string) *http.Request {
 	req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
 	req.Header.Set("X-Forwarded-For", "203.0.113.9")
 	if addr != "" {
-		req = req.WithContext(httpcontract.WithSourceAddr(req.Context(), netip.MustParseAddr(addr)))
+		req = req.WithContext(execctx.WithSourceAddr(req.Context(), netip.MustParseAddr(addr)))
 	}
 	return req
 }

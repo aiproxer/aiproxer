@@ -42,7 +42,7 @@ func TestOperator_GuideCoversRequiredTopics(t *testing.T) {
 		"uninstall",
 		"troubleshooting",
 		"not a malicious-code sandbox",
-		"ADR 0008",
+		"installed manifests",
 		"make package-minimal",
 		"make package-full",
 		"backend_discovery",
@@ -125,7 +125,7 @@ func TestOperator_GuideCommandsAndPathsAreCurrent(t *testing.T) {
 func TestOperator_FencedYAMLJSONExamplesParse(t *testing.T) {
 	t.Parallel()
 	body := read(t, "operator.md")
-	re := regexp.MustCompile("(?s)```(yaml|yml|json)\\n(.*?)```")
+	re := regexp.MustCompile("(?s)```(yaml|yml|json)\\r?\\n(.*?)```")
 	matches := re.FindAllStringSubmatch(body, -1)
 	if len(matches) < 3 {
 		t.Fatalf("expected fenced yaml/json examples in operator.md, got %d", len(matches))
@@ -147,9 +147,18 @@ func TestOperator_FencedYAMLJSONExamplesParse(t *testing.T) {
 	}
 }
 
+// The development Makefile validates every example through its own target.
+// The published distribution ships the samples without a Makefile target for
+// them, so this check belongs to the development tree only.
 func TestOperator_MakefileExampleConfigCheckTarget(t *testing.T) {
 	t.Parallel()
 	root := repoRootFromDocs(t)
+	// The published distribution ships Makefile.public, which has no
+	// example-config-check target. Detect it by the development tree the
+	// export omits, because a docs test must not import root internal/.
+	if _, err := os.Stat(filepath.Join(root, ".kiro")); os.IsNotExist(err) {
+		t.Skip("the published distribution ships Makefile.public, which has no example-config-check target")
+	}
 	mk := readAbs(t, filepath.Join(root, "Makefile"))
 	if !strings.Contains(mk, "example-config-check:") {
 		t.Fatal("Makefile missing example-config-check target")

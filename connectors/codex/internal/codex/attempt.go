@@ -2,13 +2,14 @@ package codex
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/connectors/codex/internal/routingstub"
 	"github.com/aiproxer/aiproxer/connectors/codex/internal/streampeek"
@@ -23,6 +24,7 @@ type codexOpenEnv struct {
 	turnKey           string
 	turnNo            int
 	inputFingerprints []string
+	staticFP          *payloadStaticFingerprints
 	client            *http.Client
 	endpoint          string
 	downgrade         downgradePolicy
@@ -79,7 +81,7 @@ func prepareCodexOpenEnv(ctx context.Context, cfg *Config, call aipapi.Call, can
 		isTurnReserved:    reserved,
 		markerEligible:    markerEligible,
 		nativeOriginal:    nativeOriginal,
-		nativeOriginalFP:  append([]string(nil), inputFingerprints...),
+		nativeOriginalFP:  fingerprintInputItemsReusing(nativeOriginal.Input, payload.Input, inputFingerprints),
 	}, nil
 }
 
@@ -100,16 +102,17 @@ func (env *codexOpenEnv) prepareNativeContext(ctx context.Context, cfg *Config, 
 	// Never carry provider usage evidence from the losing account into the next
 	// account's surfaced stream.
 	env.nativeUsage = nil
+	staticFP := env.staticFingerprints()
 	prepared, err := coordinator.Prepare(ctx, NativeContextPrepareInput{
 		Call: call, Payload: env.payload, Account: *cfg, Model: model,
 		MarkerEligible: env.markerEligible, ClientFamily: continuationClientFamily(call), ConversationID: env.convID,
-		OnCheckpointCommit: onCommit,
+		OnCheckpointCommit: onCommit, staticFP: &staticFP,
 	})
 	if err != nil {
 		return err
 	}
 	env.payload = prepared.Payload
-	env.inputFingerprints = fingerprintInputItems(env.payload.Input)
+	env.inputFingerprints = fingerprintInputItemsReusing(env.payload.Input, env.nativeOriginal.Input, env.nativeOriginalFP)
 	// A normal-request/account retry may reuse a checkpoint after a previous
 	// compaction already completed. Keep that pending billable evidence until a
 	// successful normal stream can publish it; reuse itself is not a new charge.
@@ -117,6 +120,14 @@ func (env *codexOpenEnv) prepareNativeContext(ctx context.Context, cfg *Config, 
 		env.nativeUsage = cloneUsageEvidence(prepared.CompactionUsage)
 	}
 	return nil
+}
+
+func (env *codexOpenEnv) staticFingerprints() payloadStaticFingerprints {
+	if env.staticFP == nil {
+		fp := fingerprintPayloadStatic(env.payload)
+		env.staticFP = &fp
+	}
+	return *env.staticFP
 }
 
 func cloneUsageEvidence(src *NativeUsageEvidence) *NativeUsageEvidence {
@@ -290,7 +301,7 @@ func (env *codexOpenEnv) commitVerbosityTurn() {
 
 func (env *codexOpenEnv) marshalWithModel(model string) ([]byte, error) {
 	env.payload.Model = model
-	body, err := json.Marshal(env.payload)
+	body, err := jsoncodec.Marshal(env.payload)
 	if err != nil {
 		return nil, fmt.Errorf("%s: marshal payload: %w", ID, err)
 	}

@@ -3,7 +3,6 @@ package secretguard
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -248,8 +247,8 @@ func TestBetterLeaksBenchmarkNegativeControls(t *testing.T) {
 	}
 
 	withoutCapStimulus := bounded
-	withoutCapStimulus.call.Messages = append([]aipapi.Message(nil), bounded.call.Messages[:1]...)
-	withoutCapStimulus.payloadBytes = len(bounded.call.Messages[0].Parts[0].Text)
+	withoutCapStimulus.call.Items = append([]aipapi.Item(nil), bounded.call.Items[:1]...)
+	withoutCapStimulus.payloadBytes = len(bounded.call.Items[0].Content[0].Text)
 	if err := runBetterLeaksBenchmarkCase(withoutCapStimulus); err == nil || errors.Is(err, errBetterLeaksFindingCap) || !strings.Contains(err.Error(), "did not return the finding-cap error") {
 		t.Fatalf("cap stimulus removal was not rejected by the benchmark harness: %v", err)
 	}
@@ -468,25 +467,25 @@ func benchmarkSizedBytes(size int, marker []byte, hit bool) []byte {
 func genericHeavyBenchmarkCall(size int) (aipapi.Call, int) {
 	const candidateCount = DefaultBetterLeaksMaxFindings + 1
 	candidate := "api_token = \"" + testkit.SyntheticGenericDetectorAPIKey + "\" GITHUB_TOKEN=" + testkit.SyntheticGitHubPAT + "\n"
-	messages := make([]aipapi.Message, candidateCount)
+	items := make([]aipapi.Item, candidateCount)
 	bytesAdmitted := 0
-	for i := range messages {
+	for i := range items {
 		text := candidate
 		if i == 0 && len(text) < size {
 			text += string(bytes.Repeat([]byte{'x'}, size-len(text)))
 		}
-		messages[i] = aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: text}}}
+		items[i] = aipapi.Item{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: text}}}
 		bytesAdmitted += len(text)
 	}
-	return aipapi.Call{Messages: messages}, bytesAdmitted
+	return aipapi.Call{Items: items}, bytesAdmitted
 }
 
 func benchmarkCall(kind FragmentKind, payload []byte) aipapi.Call {
-	part := aipapi.Part{Kind: aipapi.PartText, Text: string(payload)}
+	part := aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: string(payload)}
 	if kind == FragmentJSON {
-		part = aipapi.Part{Kind: aipapi.PartJSON, Content: json.RawMessage(bytes.Clone(payload))}
+		part = aipapi.ContentPart{Kind: aipapi.ContentPartJSON, Text: string(bytes.Clone(payload))}
 	}
-	return aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{part}}}}
+	return aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{part}}}}
 }
 
 func benchmarkKindName(kind FragmentKind) string {

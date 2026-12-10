@@ -518,6 +518,10 @@ const (
 	ClientFrameKind_CLIENT_FRAME_KIND_START       ClientFrameKind = 1
 	ClientFrameKind_CLIENT_FRAME_KIND_CANCEL      ClientFrameKind = 2
 	ClientFrameKind_CLIENT_FRAME_KIND_CLOSE_INPUT ClientFrameKind = 3
+	// CLIENT_FRAME_KIND_BLOB_CHUNK carries one bounded chunk of a spilled
+	// invocation blob after the start frame. It is legal only when the peer
+	// negotiated streaming_blobs_v1.
+	ClientFrameKind_CLIENT_FRAME_KIND_BLOB_CHUNK ClientFrameKind = 4
 )
 
 // Enum value maps for ClientFrameKind.
@@ -527,12 +531,14 @@ var (
 		1: "CLIENT_FRAME_KIND_START",
 		2: "CLIENT_FRAME_KIND_CANCEL",
 		3: "CLIENT_FRAME_KIND_CLOSE_INPUT",
+		4: "CLIENT_FRAME_KIND_BLOB_CHUNK",
 	}
 	ClientFrameKind_value = map[string]int32{
 		"CLIENT_FRAME_KIND_UNSPECIFIED": 0,
 		"CLIENT_FRAME_KIND_START":       1,
 		"CLIENT_FRAME_KIND_CANCEL":      2,
 		"CLIENT_FRAME_KIND_CLOSE_INPUT": 3,
+		"CLIENT_FRAME_KIND_BLOB_CHUNK":  4,
 	}
 )
 
@@ -561,6 +567,125 @@ func (x ClientFrameKind) Number() protoreflect.EnumNumber {
 // Deprecated: Use ClientFrameKind.Descriptor instead.
 func (ClientFrameKind) EnumDescriptor() ([]byte, []int) {
 	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{8}
+}
+
+// InvocationBlobPlane identifies which invocation collection owns a streamed
+// blob slot.
+type InvocationBlobPlane int32
+
+const (
+	InvocationBlobPlane_INVOCATION_BLOB_PLANE_UNSPECIFIED             InvocationBlobPlane = 0
+	InvocationBlobPlane_INVOCATION_BLOB_PLANE_INSTRUCTION             InvocationBlobPlane = 1
+	InvocationBlobPlane_INVOCATION_BLOB_PLANE_MESSAGE                 InvocationBlobPlane = 2
+	InvocationBlobPlane_INVOCATION_BLOB_PLANE_ITEM_CONTENT            InvocationBlobPlane = 3
+	InvocationBlobPlane_INVOCATION_BLOB_PLANE_ITEM_TOOL_RESULT_OUTPUT InvocationBlobPlane = 4
+	InvocationBlobPlane_INVOCATION_BLOB_PLANE_ITEM_TOOL_RESULT_PART   InvocationBlobPlane = 5
+)
+
+// Enum value maps for InvocationBlobPlane.
+var (
+	InvocationBlobPlane_name = map[int32]string{
+		0: "INVOCATION_BLOB_PLANE_UNSPECIFIED",
+		1: "INVOCATION_BLOB_PLANE_INSTRUCTION",
+		2: "INVOCATION_BLOB_PLANE_MESSAGE",
+		3: "INVOCATION_BLOB_PLANE_ITEM_CONTENT",
+		4: "INVOCATION_BLOB_PLANE_ITEM_TOOL_RESULT_OUTPUT",
+		5: "INVOCATION_BLOB_PLANE_ITEM_TOOL_RESULT_PART",
+	}
+	InvocationBlobPlane_value = map[string]int32{
+		"INVOCATION_BLOB_PLANE_UNSPECIFIED":             0,
+		"INVOCATION_BLOB_PLANE_INSTRUCTION":             1,
+		"INVOCATION_BLOB_PLANE_MESSAGE":                 2,
+		"INVOCATION_BLOB_PLANE_ITEM_CONTENT":            3,
+		"INVOCATION_BLOB_PLANE_ITEM_TOOL_RESULT_OUTPUT": 4,
+		"INVOCATION_BLOB_PLANE_ITEM_TOOL_RESULT_PART":   5,
+	}
+)
+
+func (x InvocationBlobPlane) Enum() *InvocationBlobPlane {
+	p := new(InvocationBlobPlane)
+	*p = x
+	return p
+}
+
+func (x InvocationBlobPlane) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (InvocationBlobPlane) Descriptor() protoreflect.EnumDescriptor {
+	return file_backendplugin_v1_backend_proto_enumTypes[9].Descriptor()
+}
+
+func (InvocationBlobPlane) Type() protoreflect.EnumType {
+	return &file_backendplugin_v1_backend_proto_enumTypes[9]
+}
+
+func (x InvocationBlobPlane) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use InvocationBlobPlane.Descriptor instead.
+func (InvocationBlobPlane) EnumDescriptor() ([]byte, []int) {
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{9}
+}
+
+// InvocationBlobField identifies the canonical field inside a blob slot.
+type InvocationBlobField int32
+
+const (
+	InvocationBlobField_INVOCATION_BLOB_FIELD_UNSPECIFIED    InvocationBlobField = 0
+	InvocationBlobField_INVOCATION_BLOB_FIELD_TEXT           InvocationBlobField = 1
+	InvocationBlobField_INVOCATION_BLOB_FIELD_REFUSAL        InvocationBlobField = 2
+	InvocationBlobField_INVOCATION_BLOB_FIELD_FILE_DATA      InvocationBlobField = 3
+	InvocationBlobField_INVOCATION_BLOB_FIELD_OUTPUT         InvocationBlobField = 4
+	InvocationBlobField_INVOCATION_BLOB_FIELD_TOOL_ARGS_JSON InvocationBlobField = 5
+)
+
+// Enum value maps for InvocationBlobField.
+var (
+	InvocationBlobField_name = map[int32]string{
+		0: "INVOCATION_BLOB_FIELD_UNSPECIFIED",
+		1: "INVOCATION_BLOB_FIELD_TEXT",
+		2: "INVOCATION_BLOB_FIELD_REFUSAL",
+		3: "INVOCATION_BLOB_FIELD_FILE_DATA",
+		4: "INVOCATION_BLOB_FIELD_OUTPUT",
+		5: "INVOCATION_BLOB_FIELD_TOOL_ARGS_JSON",
+	}
+	InvocationBlobField_value = map[string]int32{
+		"INVOCATION_BLOB_FIELD_UNSPECIFIED":    0,
+		"INVOCATION_BLOB_FIELD_TEXT":           1,
+		"INVOCATION_BLOB_FIELD_REFUSAL":        2,
+		"INVOCATION_BLOB_FIELD_FILE_DATA":      3,
+		"INVOCATION_BLOB_FIELD_OUTPUT":         4,
+		"INVOCATION_BLOB_FIELD_TOOL_ARGS_JSON": 5,
+	}
+)
+
+func (x InvocationBlobField) Enum() *InvocationBlobField {
+	p := new(InvocationBlobField)
+	*p = x
+	return p
+}
+
+func (x InvocationBlobField) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (InvocationBlobField) Descriptor() protoreflect.EnumDescriptor {
+	return file_backendplugin_v1_backend_proto_enumTypes[10].Descriptor()
+}
+
+func (InvocationBlobField) Type() protoreflect.EnumType {
+	return &file_backendplugin_v1_backend_proto_enumTypes[10]
+}
+
+func (x InvocationBlobField) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use InvocationBlobField.Descriptor instead.
+func (InvocationBlobField) EnumDescriptor() ([]byte, []int) {
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{10}
 }
 
 type ServerFrameKind int32
@@ -613,11 +738,11 @@ func (x ServerFrameKind) String() string {
 }
 
 func (ServerFrameKind) Descriptor() protoreflect.EnumDescriptor {
-	return file_backendplugin_v1_backend_proto_enumTypes[9].Descriptor()
+	return file_backendplugin_v1_backend_proto_enumTypes[11].Descriptor()
 }
 
 func (ServerFrameKind) Type() protoreflect.EnumType {
-	return &file_backendplugin_v1_backend_proto_enumTypes[9]
+	return &file_backendplugin_v1_backend_proto_enumTypes[11]
 }
 
 func (x ServerFrameKind) Number() protoreflect.EnumNumber {
@@ -626,7 +751,7 @@ func (x ServerFrameKind) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use ServerFrameKind.Descriptor instead.
 func (ServerFrameKind) EnumDescriptor() ([]byte, []int) {
-	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{9}
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{11}
 }
 
 type AccountingSource int32
@@ -668,11 +793,11 @@ func (x AccountingSource) String() string {
 }
 
 func (AccountingSource) Descriptor() protoreflect.EnumDescriptor {
-	return file_backendplugin_v1_backend_proto_enumTypes[10].Descriptor()
+	return file_backendplugin_v1_backend_proto_enumTypes[12].Descriptor()
 }
 
 func (AccountingSource) Type() protoreflect.EnumType {
-	return &file_backendplugin_v1_backend_proto_enumTypes[10]
+	return &file_backendplugin_v1_backend_proto_enumTypes[12]
 }
 
 func (x AccountingSource) Number() protoreflect.EnumNumber {
@@ -681,7 +806,7 @@ func (x AccountingSource) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use AccountingSource.Descriptor instead.
 func (AccountingSource) EnumDescriptor() ([]byte, []int) {
-	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{10}
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{12}
 }
 
 type AccountingAuthority int32
@@ -723,11 +848,11 @@ func (x AccountingAuthority) String() string {
 }
 
 func (AccountingAuthority) Descriptor() protoreflect.EnumDescriptor {
-	return file_backendplugin_v1_backend_proto_enumTypes[11].Descriptor()
+	return file_backendplugin_v1_backend_proto_enumTypes[13].Descriptor()
 }
 
 func (AccountingAuthority) Type() protoreflect.EnumType {
-	return &file_backendplugin_v1_backend_proto_enumTypes[11]
+	return &file_backendplugin_v1_backend_proto_enumTypes[13]
 }
 
 func (x AccountingAuthority) Number() protoreflect.EnumNumber {
@@ -736,7 +861,7 @@ func (x AccountingAuthority) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use AccountingAuthority.Descriptor instead.
 func (AccountingAuthority) EnumDescriptor() ([]byte, []int) {
-	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{11}
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{13}
 }
 
 type AccountingPlane int32
@@ -769,11 +894,11 @@ func (x AccountingPlane) String() string {
 }
 
 func (AccountingPlane) Descriptor() protoreflect.EnumDescriptor {
-	return file_backendplugin_v1_backend_proto_enumTypes[12].Descriptor()
+	return file_backendplugin_v1_backend_proto_enumTypes[14].Descriptor()
 }
 
 func (AccountingPlane) Type() protoreflect.EnumType {
-	return &file_backendplugin_v1_backend_proto_enumTypes[12]
+	return &file_backendplugin_v1_backend_proto_enumTypes[14]
 }
 
 func (x AccountingPlane) Number() protoreflect.EnumNumber {
@@ -782,7 +907,7 @@ func (x AccountingPlane) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use AccountingPlane.Descriptor instead.
 func (AccountingPlane) EnumDescriptor() ([]byte, []int) {
-	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{12}
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{14}
 }
 
 type EventKind int32
@@ -860,11 +985,11 @@ func (x EventKind) String() string {
 }
 
 func (EventKind) Descriptor() protoreflect.EnumDescriptor {
-	return file_backendplugin_v1_backend_proto_enumTypes[13].Descriptor()
+	return file_backendplugin_v1_backend_proto_enumTypes[15].Descriptor()
 }
 
 func (EventKind) Type() protoreflect.EnumType {
-	return &file_backendplugin_v1_backend_proto_enumTypes[13]
+	return &file_backendplugin_v1_backend_proto_enumTypes[15]
 }
 
 func (x EventKind) Number() protoreflect.EnumNumber {
@@ -873,7 +998,7 @@ func (x EventKind) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use EventKind.Descriptor instead.
 func (EventKind) EnumDescriptor() ([]byte, []int) {
-	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{13}
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{15}
 }
 
 type TerminalStatus int32
@@ -912,11 +1037,11 @@ func (x TerminalStatus) String() string {
 }
 
 func (TerminalStatus) Descriptor() protoreflect.EnumDescriptor {
-	return file_backendplugin_v1_backend_proto_enumTypes[14].Descriptor()
+	return file_backendplugin_v1_backend_proto_enumTypes[16].Descriptor()
 }
 
 func (TerminalStatus) Type() protoreflect.EnumType {
-	return &file_backendplugin_v1_backend_proto_enumTypes[14]
+	return &file_backendplugin_v1_backend_proto_enumTypes[16]
 }
 
 func (x TerminalStatus) Number() protoreflect.EnumNumber {
@@ -925,7 +1050,7 @@ func (x TerminalStatus) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use TerminalStatus.Descriptor instead.
 func (TerminalStatus) EnumDescriptor() ([]byte, []int) {
-	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{14}
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{16}
 }
 
 type PromptCacheLifecycle int32
@@ -970,11 +1095,11 @@ func (x PromptCacheLifecycle) String() string {
 }
 
 func (PromptCacheLifecycle) Descriptor() protoreflect.EnumDescriptor {
-	return file_backendplugin_v1_backend_proto_enumTypes[15].Descriptor()
+	return file_backendplugin_v1_backend_proto_enumTypes[17].Descriptor()
 }
 
 func (PromptCacheLifecycle) Type() protoreflect.EnumType {
-	return &file_backendplugin_v1_backend_proto_enumTypes[15]
+	return &file_backendplugin_v1_backend_proto_enumTypes[17]
 }
 
 func (x PromptCacheLifecycle) Number() protoreflect.EnumNumber {
@@ -983,7 +1108,7 @@ func (x PromptCacheLifecycle) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use PromptCacheLifecycle.Descriptor instead.
 func (PromptCacheLifecycle) EnumDescriptor() ([]byte, []int) {
-	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{15}
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{17}
 }
 
 type PromptCacheRenewStatus int32
@@ -1031,11 +1156,11 @@ func (x PromptCacheRenewStatus) String() string {
 }
 
 func (PromptCacheRenewStatus) Descriptor() protoreflect.EnumDescriptor {
-	return file_backendplugin_v1_backend_proto_enumTypes[16].Descriptor()
+	return file_backendplugin_v1_backend_proto_enumTypes[18].Descriptor()
 }
 
 func (PromptCacheRenewStatus) Type() protoreflect.EnumType {
-	return &file_backendplugin_v1_backend_proto_enumTypes[16]
+	return &file_backendplugin_v1_backend_proto_enumTypes[18]
 }
 
 func (x PromptCacheRenewStatus) Number() protoreflect.EnumNumber {
@@ -1044,7 +1169,7 @@ func (x PromptCacheRenewStatus) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use PromptCacheRenewStatus.Descriptor instead.
 func (PromptCacheRenewStatus) EnumDescriptor() ([]byte, []int) {
-	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{16}
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{18}
 }
 
 type SemanticExtensionWire_Presence int32
@@ -1080,11 +1205,11 @@ func (x SemanticExtensionWire_Presence) String() string {
 }
 
 func (SemanticExtensionWire_Presence) Descriptor() protoreflect.EnumDescriptor {
-	return file_backendplugin_v1_backend_proto_enumTypes[17].Descriptor()
+	return file_backendplugin_v1_backend_proto_enumTypes[19].Descriptor()
 }
 
 func (SemanticExtensionWire_Presence) Type() protoreflect.EnumType {
-	return &file_backendplugin_v1_backend_proto_enumTypes[17]
+	return &file_backendplugin_v1_backend_proto_enumTypes[19]
 }
 
 func (x SemanticExtensionWire_Presence) Number() protoreflect.EnumNumber {
@@ -1093,7 +1218,7 @@ func (x SemanticExtensionWire_Presence) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use SemanticExtensionWire_Presence.Descriptor instead.
 func (SemanticExtensionWire_Presence) EnumDescriptor() ([]byte, []int) {
-	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{39, 0}
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{42, 0}
 }
 
 type Feature struct {
@@ -3992,8 +4117,12 @@ type Invocation struct {
 	// secure-session state. It is not client-provided metadata.
 	ProxyOwnedSessionId string                   `protobuf:"bytes,20,opt,name=proxy_owned_session_id,json=proxyOwnedSessionId,proto3" json:"proxy_owned_session_id,omitempty"`
 	SemanticExtensions  []*SemanticExtensionWire `protobuf:"bytes,21,rep,name=semantic_extensions,json=semanticExtensions,proto3" json:"semantic_extensions,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	// blobs declares spill-backed payloads streamed after this start frame as
+	// CLIENT_FRAME_KIND_BLOB_CHUNK frames. Legal only when the peer negotiated
+	// streaming_blobs_v1; the corresponding slot stays empty in this message.
+	Blobs         []*InvocationBlob `protobuf:"bytes,22,rep,name=blobs,proto3" json:"blobs,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Invocation) Reset() {
@@ -4173,6 +4302,240 @@ func (x *Invocation) GetSemanticExtensions() []*SemanticExtensionWire {
 	return nil
 }
 
+func (x *Invocation) GetBlobs() []*InvocationBlob {
+	if x != nil {
+		return x.Blobs
+	}
+	return nil
+}
+
+// InvocationBlob describes one spilled payload streamed after the start frame.
+type InvocationBlob struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// id is unique within the invocation and matches every chunk frame id.
+	Id string `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	// length is the exact plaintext byte length.
+	Length uint64 `protobuf:"varint,2,opt,name=length,proto3" json:"length,omitempty"`
+	// sha256 is the digest over the exact plaintext bytes (32 bytes).
+	Sha256 []byte `protobuf:"bytes,3,opt,name=sha256,proto3" json:"sha256,omitempty"`
+	// slot names the canonical invocation field that receives the payload.
+	Slot          *InvocationBlobSlot `protobuf:"bytes,4,opt,name=slot,proto3" json:"slot,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *InvocationBlob) Reset() {
+	*x = InvocationBlob{}
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[39]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *InvocationBlob) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*InvocationBlob) ProtoMessage() {}
+
+func (x *InvocationBlob) ProtoReflect() protoreflect.Message {
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[39]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use InvocationBlob.ProtoReflect.Descriptor instead.
+func (*InvocationBlob) Descriptor() ([]byte, []int) {
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{39}
+}
+
+func (x *InvocationBlob) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *InvocationBlob) GetLength() uint64 {
+	if x != nil {
+		return x.Length
+	}
+	return 0
+}
+
+func (x *InvocationBlob) GetSha256() []byte {
+	if x != nil {
+		return x.Sha256
+	}
+	return nil
+}
+
+func (x *InvocationBlob) GetSlot() *InvocationBlobSlot {
+	if x != nil {
+		return x.Slot
+	}
+	return nil
+}
+
+// InvocationBlobSlot identifies the exact invocation field for one blob.
+type InvocationBlobSlot struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Plane InvocationBlobPlane    `protobuf:"varint,1,opt,name=plane,proto3,enum=aiproxer.backendplugin.v1.InvocationBlobPlane" json:"plane,omitempty"`
+	// item_index is the message or item index for the owning plane.
+	ItemIndex uint32 `protobuf:"varint,2,opt,name=item_index,json=itemIndex,proto3" json:"item_index,omitempty"`
+	// part_index is the content-part index for planes that carry parts.
+	PartIndex     uint32              `protobuf:"varint,3,opt,name=part_index,json=partIndex,proto3" json:"part_index,omitempty"`
+	Field         InvocationBlobField `protobuf:"varint,4,opt,name=field,proto3,enum=aiproxer.backendplugin.v1.InvocationBlobField" json:"field,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *InvocationBlobSlot) Reset() {
+	*x = InvocationBlobSlot{}
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[40]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *InvocationBlobSlot) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*InvocationBlobSlot) ProtoMessage() {}
+
+func (x *InvocationBlobSlot) ProtoReflect() protoreflect.Message {
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[40]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use InvocationBlobSlot.ProtoReflect.Descriptor instead.
+func (*InvocationBlobSlot) Descriptor() ([]byte, []int) {
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{40}
+}
+
+func (x *InvocationBlobSlot) GetPlane() InvocationBlobPlane {
+	if x != nil {
+		return x.Plane
+	}
+	return InvocationBlobPlane_INVOCATION_BLOB_PLANE_UNSPECIFIED
+}
+
+func (x *InvocationBlobSlot) GetItemIndex() uint32 {
+	if x != nil {
+		return x.ItemIndex
+	}
+	return 0
+}
+
+func (x *InvocationBlobSlot) GetPartIndex() uint32 {
+	if x != nil {
+		return x.PartIndex
+	}
+	return 0
+}
+
+func (x *InvocationBlobSlot) GetField() InvocationBlobField {
+	if x != nil {
+		return x.Field
+	}
+	return InvocationBlobField_INVOCATION_BLOB_FIELD_UNSPECIFIED
+}
+
+// InvocationBlobChunk is one bounded chunk of a streamed invocation blob.
+type InvocationBlobChunk struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// id is the InvocationBlob id this chunk belongs to.
+	Id string `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	// offset is the byte offset of data within the blob.
+	Offset uint64 `protobuf:"varint,2,opt,name=offset,proto3" json:"offset,omitempty"`
+	// data is a bounded plaintext chunk.
+	Data []byte `protobuf:"bytes,3,opt,name=data,proto3" json:"data,omitempty"`
+	// final marks the last chunk; data may be empty for a zero-length blob.
+	Final bool `protobuf:"varint,4,opt,name=final,proto3" json:"final,omitempty"`
+	// abort aborts the transfer without exposing a reason string. data is empty
+	// when abort is true.
+	Abort         bool `protobuf:"varint,5,opt,name=abort,proto3" json:"abort,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *InvocationBlobChunk) Reset() {
+	*x = InvocationBlobChunk{}
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[41]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *InvocationBlobChunk) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*InvocationBlobChunk) ProtoMessage() {}
+
+func (x *InvocationBlobChunk) ProtoReflect() protoreflect.Message {
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[41]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use InvocationBlobChunk.ProtoReflect.Descriptor instead.
+func (*InvocationBlobChunk) Descriptor() ([]byte, []int) {
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{41}
+}
+
+func (x *InvocationBlobChunk) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *InvocationBlobChunk) GetOffset() uint64 {
+	if x != nil {
+		return x.Offset
+	}
+	return 0
+}
+
+func (x *InvocationBlobChunk) GetData() []byte {
+	if x != nil {
+		return x.Data
+	}
+	return nil
+}
+
+func (x *InvocationBlobChunk) GetFinal() bool {
+	if x != nil {
+		return x.Final
+	}
+	return false
+}
+
+func (x *InvocationBlobChunk) GetAbort() bool {
+	if x != nil {
+		return x.Abort
+	}
+	return false
+}
+
 // SemanticExtensionWire carries one bounded residual canonical semantic. It is
 // not a complete request/response tunnel; identity participates in admission.
 type SemanticExtensionWire struct {
@@ -4189,7 +4552,7 @@ type SemanticExtensionWire struct {
 
 func (x *SemanticExtensionWire) Reset() {
 	*x = SemanticExtensionWire{}
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[39]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4201,7 +4564,7 @@ func (x *SemanticExtensionWire) String() string {
 func (*SemanticExtensionWire) ProtoMessage() {}
 
 func (x *SemanticExtensionWire) ProtoReflect() protoreflect.Message {
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[39]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4214,7 +4577,7 @@ func (x *SemanticExtensionWire) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SemanticExtensionWire.ProtoReflect.Descriptor instead.
 func (*SemanticExtensionWire) Descriptor() ([]byte, []int) {
-	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{39}
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *SemanticExtensionWire) GetNamespace() string {
@@ -4272,7 +4635,7 @@ type ProtocolRequirementsWire struct {
 
 func (x *ProtocolRequirementsWire) Reset() {
 	*x = ProtocolRequirementsWire{}
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[40]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4284,7 +4647,7 @@ func (x *ProtocolRequirementsWire) String() string {
 func (*ProtocolRequirementsWire) ProtoMessage() {}
 
 func (x *ProtocolRequirementsWire) ProtoReflect() protoreflect.Message {
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[40]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4297,7 +4660,7 @@ func (x *ProtocolRequirementsWire) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProtocolRequirementsWire.ProtoReflect.Descriptor instead.
 func (*ProtocolRequirementsWire) Descriptor() ([]byte, []int) {
-	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{40}
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *ProtocolRequirementsWire) GetCapabilities() []string {
@@ -4346,7 +4709,7 @@ type DialectRequirementWire struct {
 
 func (x *DialectRequirementWire) Reset() {
 	*x = DialectRequirementWire{}
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[41]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4358,7 +4721,7 @@ func (x *DialectRequirementWire) String() string {
 func (*DialectRequirementWire) ProtoMessage() {}
 
 func (x *DialectRequirementWire) ProtoReflect() protoreflect.Message {
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[41]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4371,7 +4734,7 @@ func (x *DialectRequirementWire) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DialectRequirementWire.ProtoReflect.Descriptor instead.
 func (*DialectRequirementWire) Descriptor() ([]byte, []int) {
-	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{41}
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *DialectRequirementWire) GetKind() string {
@@ -4406,7 +4769,7 @@ type ExtensionRequirementWire struct {
 
 func (x *ExtensionRequirementWire) Reset() {
 	*x = ExtensionRequirementWire{}
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[42]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4418,7 +4781,7 @@ func (x *ExtensionRequirementWire) String() string {
 func (*ExtensionRequirementWire) ProtoMessage() {}
 
 func (x *ExtensionRequirementWire) ProtoReflect() protoreflect.Message {
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[42]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4431,7 +4794,7 @@ func (x *ExtensionRequirementWire) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExtensionRequirementWire.ProtoReflect.Descriptor instead.
 func (*ExtensionRequirementWire) Descriptor() ([]byte, []int) {
-	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{42}
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *ExtensionRequirementWire) GetNamespace() string {
@@ -4475,7 +4838,7 @@ type InvocationItem struct {
 
 func (x *InvocationItem) Reset() {
 	*x = InvocationItem{}
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[43]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4487,7 +4850,7 @@ func (x *InvocationItem) String() string {
 func (*InvocationItem) ProtoMessage() {}
 
 func (x *InvocationItem) ProtoReflect() protoreflect.Message {
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[43]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4500,7 +4863,7 @@ func (x *InvocationItem) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InvocationItem.ProtoReflect.Descriptor instead.
 func (*InvocationItem) Descriptor() ([]byte, []int) {
-	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{43}
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *InvocationItem) GetKind() string {
@@ -4596,7 +4959,7 @@ type InvocationItemReference struct {
 
 func (x *InvocationItemReference) Reset() {
 	*x = InvocationItemReference{}
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[44]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4608,7 +4971,7 @@ func (x *InvocationItemReference) String() string {
 func (*InvocationItemReference) ProtoMessage() {}
 
 func (x *InvocationItemReference) ProtoReflect() protoreflect.Message {
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[44]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4621,7 +4984,7 @@ func (x *InvocationItemReference) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InvocationItemReference.ProtoReflect.Descriptor instead.
 func (*InvocationItemReference) Descriptor() ([]byte, []int) {
-	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{44}
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *InvocationItemReference) GetId() string {
@@ -4648,7 +5011,7 @@ type InvocationReasoningItem struct {
 
 func (x *InvocationReasoningItem) Reset() {
 	*x = InvocationReasoningItem{}
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[45]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4660,7 +5023,7 @@ func (x *InvocationReasoningItem) String() string {
 func (*InvocationReasoningItem) ProtoMessage() {}
 
 func (x *InvocationReasoningItem) ProtoReflect() protoreflect.Message {
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[45]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4673,7 +5036,7 @@ func (x *InvocationReasoningItem) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InvocationReasoningItem.ProtoReflect.Descriptor instead.
 func (*InvocationReasoningItem) Descriptor() ([]byte, []int) {
-	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{45}
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *InvocationReasoningItem) GetDialect() string {
@@ -4739,7 +5102,7 @@ type InvocationCompactionItem struct {
 
 func (x *InvocationCompactionItem) Reset() {
 	*x = InvocationCompactionItem{}
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[46]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4751,7 +5114,7 @@ func (x *InvocationCompactionItem) String() string {
 func (*InvocationCompactionItem) ProtoMessage() {}
 
 func (x *InvocationCompactionItem) ProtoReflect() protoreflect.Message {
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[46]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4764,7 +5127,7 @@ func (x *InvocationCompactionItem) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InvocationCompactionItem.ProtoReflect.Descriptor instead.
 func (*InvocationCompactionItem) Descriptor() ([]byte, []int) {
-	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{46}
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *InvocationCompactionItem) GetDialect() string {
@@ -4815,7 +5178,7 @@ type InvocationExtensionItem struct {
 
 func (x *InvocationExtensionItem) Reset() {
 	*x = InvocationExtensionItem{}
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[47]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4827,7 +5190,7 @@ func (x *InvocationExtensionItem) String() string {
 func (*InvocationExtensionItem) ProtoMessage() {}
 
 func (x *InvocationExtensionItem) ProtoReflect() protoreflect.Message {
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[47]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4840,7 +5203,7 @@ func (x *InvocationExtensionItem) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InvocationExtensionItem.ProtoReflect.Descriptor instead.
 func (*InvocationExtensionItem) Descriptor() ([]byte, []int) {
-	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{47}
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *InvocationExtensionItem) GetNamespace() string {
@@ -4916,7 +5279,7 @@ type InvocationContentPart struct {
 
 func (x *InvocationContentPart) Reset() {
 	*x = InvocationContentPart{}
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[48]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4928,7 +5291,7 @@ func (x *InvocationContentPart) String() string {
 func (*InvocationContentPart) ProtoMessage() {}
 
 func (x *InvocationContentPart) ProtoReflect() protoreflect.Message {
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[48]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4941,7 +5304,7 @@ func (x *InvocationContentPart) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InvocationContentPart.ProtoReflect.Descriptor instead.
 func (*InvocationContentPart) Descriptor() ([]byte, []int) {
-	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{48}
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *InvocationContentPart) GetKind() PartKind {
@@ -5130,14 +5493,14 @@ type InvocationToolCall struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	CallId        string                 `protobuf:"bytes,1,opt,name=call_id,json=callId,proto3" json:"call_id,omitempty"`
 	Name          string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
-	Arguments     *RawJSONValue          `protobuf:"bytes,3,opt,name=arguments,proto3" json:"arguments,omitempty"`
+	Arguments     string                 `protobuf:"bytes,3,opt,name=arguments,proto3" json:"arguments,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *InvocationToolCall) Reset() {
 	*x = InvocationToolCall{}
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[49]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5149,7 +5512,7 @@ func (x *InvocationToolCall) String() string {
 func (*InvocationToolCall) ProtoMessage() {}
 
 func (x *InvocationToolCall) ProtoReflect() protoreflect.Message {
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[49]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5162,7 +5525,7 @@ func (x *InvocationToolCall) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InvocationToolCall.ProtoReflect.Descriptor instead.
 func (*InvocationToolCall) Descriptor() ([]byte, []int) {
-	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{49}
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *InvocationToolCall) GetCallId() string {
@@ -5179,11 +5542,11 @@ func (x *InvocationToolCall) GetName() string {
 	return ""
 }
 
-func (x *InvocationToolCall) GetArguments() *RawJSONValue {
+func (x *InvocationToolCall) GetArguments() string {
 	if x != nil {
 		return x.Arguments
 	}
-	return nil
+	return ""
 }
 
 type InvocationToolResult struct {
@@ -5198,7 +5561,7 @@ type InvocationToolResult struct {
 
 func (x *InvocationToolResult) Reset() {
 	*x = InvocationToolResult{}
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[50]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5210,7 +5573,7 @@ func (x *InvocationToolResult) String() string {
 func (*InvocationToolResult) ProtoMessage() {}
 
 func (x *InvocationToolResult) ProtoReflect() protoreflect.Message {
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[50]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5223,7 +5586,7 @@ func (x *InvocationToolResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InvocationToolResult.ProtoReflect.Descriptor instead.
 func (*InvocationToolResult) Descriptor() ([]byte, []int) {
-	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{50}
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *InvocationToolResult) GetCallId() string {
@@ -5264,7 +5627,7 @@ type Message struct {
 
 func (x *Message) Reset() {
 	*x = Message{}
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[51]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5276,7 +5639,7 @@ func (x *Message) String() string {
 func (*Message) ProtoMessage() {}
 
 func (x *Message) ProtoReflect() protoreflect.Message {
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[51]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5289,7 +5652,7 @@ func (x *Message) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Message.ProtoReflect.Descriptor instead.
 func (*Message) Descriptor() ([]byte, []int) {
-	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{51}
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *Message) GetRole() Role {
@@ -5329,7 +5692,7 @@ type Part struct {
 
 func (x *Part) Reset() {
 	*x = Part{}
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[52]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5341,7 +5704,7 @@ func (x *Part) String() string {
 func (*Part) ProtoMessage() {}
 
 func (x *Part) ProtoReflect() protoreflect.Message {
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[52]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5354,7 +5717,7 @@ func (x *Part) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Part.ProtoReflect.Descriptor instead.
 func (*Part) Descriptor() ([]byte, []int) {
-	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{52}
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *Part) GetKind() PartKind {
@@ -5459,7 +5822,7 @@ type ToolDef struct {
 
 func (x *ToolDef) Reset() {
 	*x = ToolDef{}
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[53]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5471,7 +5834,7 @@ func (x *ToolDef) String() string {
 func (*ToolDef) ProtoMessage() {}
 
 func (x *ToolDef) ProtoReflect() protoreflect.Message {
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[53]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5484,7 +5847,7 @@ func (x *ToolDef) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ToolDef.ProtoReflect.Descriptor instead.
 func (*ToolDef) Descriptor() ([]byte, []int) {
-	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{53}
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{56}
 }
 
 func (x *ToolDef) GetName() string {
@@ -5522,7 +5885,7 @@ type GenerationOptions struct {
 
 func (x *GenerationOptions) Reset() {
 	*x = GenerationOptions{}
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[54]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[57]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5534,7 +5897,7 @@ func (x *GenerationOptions) String() string {
 func (*GenerationOptions) ProtoMessage() {}
 
 func (x *GenerationOptions) ProtoReflect() protoreflect.Message {
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[54]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[57]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5547,7 +5910,7 @@ func (x *GenerationOptions) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GenerationOptions.ProtoReflect.Descriptor instead.
 func (*GenerationOptions) Descriptor() ([]byte, []int) {
-	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{54}
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{57}
 }
 
 func (x *GenerationOptions) GetMaxOutputTokens() uint32 {
@@ -5600,13 +5963,15 @@ type ExecuteClientFrame struct {
 	Invocation           *Invocation            `protobuf:"bytes,4,opt,name=invocation,proto3" json:"invocation,omitempty"`
 	CancelReason         CancelReason           `protobuf:"varint,5,opt,name=cancel_reason,json=cancelReason,proto3,enum=aiproxer.backendplugin.v1.CancelReason" json:"cancel_reason,omitempty"`
 	CancelDeadlineUnixMs int64                  `protobuf:"varint,6,opt,name=cancel_deadline_unix_ms,json=cancelDeadlineUnixMs,proto3" json:"cancel_deadline_unix_ms,omitempty"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
+	// blob_chunk carries one streamed invocation blob chunk (kind BLOB_CHUNK).
+	BlobChunk     *InvocationBlobChunk `protobuf:"bytes,7,opt,name=blob_chunk,json=blobChunk,proto3" json:"blob_chunk,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ExecuteClientFrame) Reset() {
 	*x = ExecuteClientFrame{}
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[55]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[58]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5618,7 +5983,7 @@ func (x *ExecuteClientFrame) String() string {
 func (*ExecuteClientFrame) ProtoMessage() {}
 
 func (x *ExecuteClientFrame) ProtoReflect() protoreflect.Message {
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[55]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[58]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5631,7 +5996,7 @@ func (x *ExecuteClientFrame) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExecuteClientFrame.ProtoReflect.Descriptor instead.
 func (*ExecuteClientFrame) Descriptor() ([]byte, []int) {
-	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{55}
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{58}
 }
 
 func (x *ExecuteClientFrame) GetKind() ClientFrameKind {
@@ -5676,6 +6041,13 @@ func (x *ExecuteClientFrame) GetCancelDeadlineUnixMs() int64 {
 	return 0
 }
 
+func (x *ExecuteClientFrame) GetBlobChunk() *InvocationBlobChunk {
+	if x != nil {
+		return x.BlobChunk
+	}
+	return nil
+}
+
 type AccountingEvidence struct {
 	state            protoimpl.MessageState `protogen:"open.v1"`
 	InputTokens      *int64                 `protobuf:"varint,1,opt,name=input_tokens,json=inputTokens,proto3,oneof" json:"input_tokens,omitempty"`
@@ -5707,7 +6079,7 @@ type AccountingEvidence struct {
 
 func (x *AccountingEvidence) Reset() {
 	*x = AccountingEvidence{}
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[56]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[59]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5719,7 +6091,7 @@ func (x *AccountingEvidence) String() string {
 func (*AccountingEvidence) ProtoMessage() {}
 
 func (x *AccountingEvidence) ProtoReflect() protoreflect.Message {
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[56]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[59]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5732,7 +6104,7 @@ func (x *AccountingEvidence) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AccountingEvidence.ProtoReflect.Descriptor instead.
 func (*AccountingEvidence) Descriptor() ([]byte, []int) {
-	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{56}
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{59}
 }
 
 func (x *AccountingEvidence) GetInputTokens() int64 {
@@ -5861,7 +6233,7 @@ type CanonicalEvent struct {
 
 func (x *CanonicalEvent) Reset() {
 	*x = CanonicalEvent{}
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[57]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[60]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5873,7 +6245,7 @@ func (x *CanonicalEvent) String() string {
 func (*CanonicalEvent) ProtoMessage() {}
 
 func (x *CanonicalEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[57]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[60]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5886,7 +6258,7 @@ func (x *CanonicalEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CanonicalEvent.ProtoReflect.Descriptor instead.
 func (*CanonicalEvent) Descriptor() ([]byte, []int) {
-	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{57}
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{60}
 }
 
 func (x *CanonicalEvent) GetKind() EventKind {
@@ -6032,7 +6404,7 @@ type Terminal struct {
 
 func (x *Terminal) Reset() {
 	*x = Terminal{}
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[58]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[61]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6044,7 +6416,7 @@ func (x *Terminal) String() string {
 func (*Terminal) ProtoMessage() {}
 
 func (x *Terminal) ProtoReflect() protoreflect.Message {
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[58]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[61]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6057,7 +6429,7 @@ func (x *Terminal) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Terminal.ProtoReflect.Descriptor instead.
 func (*Terminal) Descriptor() ([]byte, []int) {
-	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{58}
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{61}
 }
 
 func (x *Terminal) GetStatus() TerminalStatus {
@@ -6086,7 +6458,7 @@ type CancelOutcome struct {
 
 func (x *CancelOutcome) Reset() {
 	*x = CancelOutcome{}
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[59]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[62]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6098,7 +6470,7 @@ func (x *CancelOutcome) String() string {
 func (*CancelOutcome) ProtoMessage() {}
 
 func (x *CancelOutcome) ProtoReflect() protoreflect.Message {
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[59]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[62]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6111,7 +6483,7 @@ func (x *CancelOutcome) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelOutcome.ProtoReflect.Descriptor instead.
 func (*CancelOutcome) Descriptor() ([]byte, []int) {
-	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{59}
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{62}
 }
 
 func (x *CancelOutcome) GetAcknowledged() bool {
@@ -6162,7 +6534,7 @@ type ExecuteServerFrame struct {
 
 func (x *ExecuteServerFrame) Reset() {
 	*x = ExecuteServerFrame{}
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[60]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[63]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6174,7 +6546,7 @@ func (x *ExecuteServerFrame) String() string {
 func (*ExecuteServerFrame) ProtoMessage() {}
 
 func (x *ExecuteServerFrame) ProtoReflect() protoreflect.Message {
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[60]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[63]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6187,7 +6559,7 @@ func (x *ExecuteServerFrame) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExecuteServerFrame.ProtoReflect.Descriptor instead.
 func (*ExecuteServerFrame) Descriptor() ([]byte, []int) {
-	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{60}
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{63}
 }
 
 func (x *ExecuteServerFrame) GetKind() ServerFrameKind {
@@ -6265,7 +6637,7 @@ type PluginError struct {
 
 func (x *PluginError) Reset() {
 	*x = PluginError{}
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[61]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[64]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6277,7 +6649,7 @@ func (x *PluginError) String() string {
 func (*PluginError) ProtoMessage() {}
 
 func (x *PluginError) ProtoReflect() protoreflect.Message {
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[61]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[64]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6290,7 +6662,7 @@ func (x *PluginError) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PluginError.ProtoReflect.Descriptor instead.
 func (*PluginError) Descriptor() ([]byte, []int) {
-	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{61}
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{64}
 }
 
 func (x *PluginError) GetCode() ErrorCode {
@@ -6329,7 +6701,7 @@ type HealthRequest struct {
 
 func (x *HealthRequest) Reset() {
 	*x = HealthRequest{}
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[62]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[65]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6341,7 +6713,7 @@ func (x *HealthRequest) String() string {
 func (*HealthRequest) ProtoMessage() {}
 
 func (x *HealthRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[62]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[65]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6354,7 +6726,7 @@ func (x *HealthRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HealthRequest.ProtoReflect.Descriptor instead.
 func (*HealthRequest) Descriptor() ([]byte, []int) {
-	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{62}
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{65}
 }
 
 type HealthResponse struct {
@@ -6367,7 +6739,7 @@ type HealthResponse struct {
 
 func (x *HealthResponse) Reset() {
 	*x = HealthResponse{}
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[63]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[66]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6379,7 +6751,7 @@ func (x *HealthResponse) String() string {
 func (*HealthResponse) ProtoMessage() {}
 
 func (x *HealthResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[63]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[66]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6392,7 +6764,7 @@ func (x *HealthResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HealthResponse.ProtoReflect.Descriptor instead.
 func (*HealthResponse) Descriptor() ([]byte, []int) {
-	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{63}
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{66}
 }
 
 func (x *HealthResponse) GetServing() bool {
@@ -6418,7 +6790,7 @@ type GracefulShutdownRequest struct {
 
 func (x *GracefulShutdownRequest) Reset() {
 	*x = GracefulShutdownRequest{}
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[64]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[67]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6430,7 +6802,7 @@ func (x *GracefulShutdownRequest) String() string {
 func (*GracefulShutdownRequest) ProtoMessage() {}
 
 func (x *GracefulShutdownRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[64]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[67]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6443,7 +6815,7 @@ func (x *GracefulShutdownRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GracefulShutdownRequest.ProtoReflect.Descriptor instead.
 func (*GracefulShutdownRequest) Descriptor() ([]byte, []int) {
-	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{64}
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{67}
 }
 
 func (x *GracefulShutdownRequest) GetDrainTimeoutMs() int64 {
@@ -6462,7 +6834,7 @@ type GracefulShutdownResponse struct {
 
 func (x *GracefulShutdownResponse) Reset() {
 	*x = GracefulShutdownResponse{}
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[65]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[68]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6474,7 +6846,7 @@ func (x *GracefulShutdownResponse) String() string {
 func (*GracefulShutdownResponse) ProtoMessage() {}
 
 func (x *GracefulShutdownResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[65]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[68]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6487,7 +6859,7 @@ func (x *GracefulShutdownResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GracefulShutdownResponse.ProtoReflect.Descriptor instead.
 func (*GracefulShutdownResponse) Descriptor() ([]byte, []int) {
-	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{65}
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{68}
 }
 
 func (x *GracefulShutdownResponse) GetAccepted() bool {
@@ -6512,7 +6884,7 @@ type AccountingEvidenceV2 struct {
 
 func (x *AccountingEvidenceV2) Reset() {
 	*x = AccountingEvidenceV2{}
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[66]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[69]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6524,7 +6896,7 @@ func (x *AccountingEvidenceV2) String() string {
 func (*AccountingEvidenceV2) ProtoMessage() {}
 
 func (x *AccountingEvidenceV2) ProtoReflect() protoreflect.Message {
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[66]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[69]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6537,7 +6909,7 @@ func (x *AccountingEvidenceV2) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AccountingEvidenceV2.ProtoReflect.Descriptor instead.
 func (*AccountingEvidenceV2) Descriptor() ([]byte, []int) {
-	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{66}
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{69}
 }
 
 func (x *AccountingEvidenceV2) GetObservation() *EconomicObservationV2 {
@@ -6572,7 +6944,7 @@ type EconomicDecimalV2 struct {
 
 func (x *EconomicDecimalV2) Reset() {
 	*x = EconomicDecimalV2{}
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[67]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[70]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6584,7 +6956,7 @@ func (x *EconomicDecimalV2) String() string {
 func (*EconomicDecimalV2) ProtoMessage() {}
 
 func (x *EconomicDecimalV2) ProtoReflect() protoreflect.Message {
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[67]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[70]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6597,7 +6969,7 @@ func (x *EconomicDecimalV2) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EconomicDecimalV2.ProtoReflect.Descriptor instead.
 func (*EconomicDecimalV2) Descriptor() ([]byte, []int) {
-	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{67}
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{70}
 }
 
 func (x *EconomicDecimalV2) GetCoefficient() string {
@@ -6624,7 +6996,7 @@ type EconomicDimensionV2 struct {
 
 func (x *EconomicDimensionV2) Reset() {
 	*x = EconomicDimensionV2{}
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[68]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[71]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6636,7 +7008,7 @@ func (x *EconomicDimensionV2) String() string {
 func (*EconomicDimensionV2) ProtoMessage() {}
 
 func (x *EconomicDimensionV2) ProtoReflect() protoreflect.Message {
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[68]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[71]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6649,7 +7021,7 @@ func (x *EconomicDimensionV2) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EconomicDimensionV2.ProtoReflect.Descriptor instead.
 func (*EconomicDimensionV2) Descriptor() ([]byte, []int) {
-	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{68}
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{71}
 }
 
 func (x *EconomicDimensionV2) GetName() string {
@@ -6679,7 +7051,7 @@ type EconomicComponentKeyV2 struct {
 
 func (x *EconomicComponentKeyV2) Reset() {
 	*x = EconomicComponentKeyV2{}
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[69]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[72]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6691,7 +7063,7 @@ func (x *EconomicComponentKeyV2) String() string {
 func (*EconomicComponentKeyV2) ProtoMessage() {}
 
 func (x *EconomicComponentKeyV2) ProtoReflect() protoreflect.Message {
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[69]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[72]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6704,7 +7076,7 @@ func (x *EconomicComponentKeyV2) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EconomicComponentKeyV2.ProtoReflect.Descriptor instead.
 func (*EconomicComponentKeyV2) Descriptor() ([]byte, []int) {
-	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{69}
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{72}
 }
 
 func (x *EconomicComponentKeyV2) GetDirection() string {
@@ -6756,7 +7128,7 @@ type EconomicMeasureV2 struct {
 
 func (x *EconomicMeasureV2) Reset() {
 	*x = EconomicMeasureV2{}
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[70]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[73]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6768,7 +7140,7 @@ func (x *EconomicMeasureV2) String() string {
 func (*EconomicMeasureV2) ProtoMessage() {}
 
 func (x *EconomicMeasureV2) ProtoReflect() protoreflect.Message {
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[70]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[73]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6781,7 +7153,7 @@ func (x *EconomicMeasureV2) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EconomicMeasureV2.ProtoReflect.Descriptor instead.
 func (*EconomicMeasureV2) Descriptor() ([]byte, []int) {
-	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{70}
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{73}
 }
 
 func (x *EconomicMeasureV2) GetKey() *EconomicComponentKeyV2 {
@@ -6851,7 +7223,7 @@ type EconomicSubjectV2 struct {
 
 func (x *EconomicSubjectV2) Reset() {
 	*x = EconomicSubjectV2{}
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[71]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[74]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6863,7 +7235,7 @@ func (x *EconomicSubjectV2) String() string {
 func (*EconomicSubjectV2) ProtoMessage() {}
 
 func (x *EconomicSubjectV2) ProtoReflect() protoreflect.Message {
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[71]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[74]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6876,7 +7248,7 @@ func (x *EconomicSubjectV2) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EconomicSubjectV2.ProtoReflect.Descriptor instead.
 func (*EconomicSubjectV2) Descriptor() ([]byte, []int) {
-	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{71}
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{74}
 }
 
 func (x *EconomicSubjectV2) GetKind() string {
@@ -7071,7 +7443,7 @@ type EconomicCorrelationV2 struct {
 
 func (x *EconomicCorrelationV2) Reset() {
 	*x = EconomicCorrelationV2{}
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[72]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[75]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7083,7 +7455,7 @@ func (x *EconomicCorrelationV2) String() string {
 func (*EconomicCorrelationV2) ProtoMessage() {}
 
 func (x *EconomicCorrelationV2) ProtoReflect() protoreflect.Message {
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[72]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[75]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7096,7 +7468,7 @@ func (x *EconomicCorrelationV2) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EconomicCorrelationV2.ProtoReflect.Descriptor instead.
 func (*EconomicCorrelationV2) Descriptor() ([]byte, []int) {
-	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{72}
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{75}
 }
 
 func (x *EconomicCorrelationV2) GetStoreId() string {
@@ -7222,7 +7594,7 @@ type EconomicScopeValueV2 struct {
 
 func (x *EconomicScopeValueV2) Reset() {
 	*x = EconomicScopeValueV2{}
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[73]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[76]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7234,7 +7606,7 @@ func (x *EconomicScopeValueV2) String() string {
 func (*EconomicScopeValueV2) ProtoMessage() {}
 
 func (x *EconomicScopeValueV2) ProtoReflect() protoreflect.Message {
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[73]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[76]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7247,7 +7619,7 @@ func (x *EconomicScopeValueV2) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EconomicScopeValueV2.ProtoReflect.Descriptor instead.
 func (*EconomicScopeValueV2) Descriptor() ([]byte, []int) {
-	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{73}
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{76}
 }
 
 func (x *EconomicScopeValueV2) GetKnown() bool {
@@ -7288,7 +7660,7 @@ type EconomicScopeV2 struct {
 
 func (x *EconomicScopeV2) Reset() {
 	*x = EconomicScopeV2{}
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[74]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[77]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7300,7 +7672,7 @@ func (x *EconomicScopeV2) String() string {
 func (*EconomicScopeV2) ProtoMessage() {}
 
 func (x *EconomicScopeV2) ProtoReflect() protoreflect.Message {
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[74]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[77]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7313,7 +7685,7 @@ func (x *EconomicScopeV2) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EconomicScopeV2.ProtoReflect.Descriptor instead.
 func (*EconomicScopeV2) Descriptor() ([]byte, []int) {
-	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{74}
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{77}
 }
 
 func (x *EconomicScopeV2) GetSubjectKind() string {
@@ -7440,7 +7812,7 @@ type EconomicChargeRefV2 struct {
 
 func (x *EconomicChargeRefV2) Reset() {
 	*x = EconomicChargeRefV2{}
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[75]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[78]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7452,7 +7824,7 @@ func (x *EconomicChargeRefV2) String() string {
 func (*EconomicChargeRefV2) ProtoMessage() {}
 
 func (x *EconomicChargeRefV2) ProtoReflect() protoreflect.Message {
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[75]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[78]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7465,7 +7837,7 @@ func (x *EconomicChargeRefV2) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EconomicChargeRefV2.ProtoReflect.Descriptor instead.
 func (*EconomicChargeRefV2) Descriptor() ([]byte, []int) {
-	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{75}
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{78}
 }
 
 func (x *EconomicChargeRefV2) GetStoreId() string {
@@ -7506,7 +7878,7 @@ type EconomicCoverageV2 struct {
 
 func (x *EconomicCoverageV2) Reset() {
 	*x = EconomicCoverageV2{}
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[76]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[79]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7518,7 +7890,7 @@ func (x *EconomicCoverageV2) String() string {
 func (*EconomicCoverageV2) ProtoMessage() {}
 
 func (x *EconomicCoverageV2) ProtoReflect() protoreflect.Message {
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[76]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[79]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7531,7 +7903,7 @@ func (x *EconomicCoverageV2) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EconomicCoverageV2.ProtoReflect.Descriptor instead.
 func (*EconomicCoverageV2) Descriptor() ([]byte, []int) {
-	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{76}
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{79}
 }
 
 func (x *EconomicCoverageV2) GetRef() *EconomicChargeRefV2 {
@@ -7558,7 +7930,7 @@ type EconomicPaymentPartyV2 struct {
 
 func (x *EconomicPaymentPartyV2) Reset() {
 	*x = EconomicPaymentPartyV2{}
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[77]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[80]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7570,7 +7942,7 @@ func (x *EconomicPaymentPartyV2) String() string {
 func (*EconomicPaymentPartyV2) ProtoMessage() {}
 
 func (x *EconomicPaymentPartyV2) ProtoReflect() protoreflect.Message {
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[77]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[80]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7583,7 +7955,7 @@ func (x *EconomicPaymentPartyV2) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EconomicPaymentPartyV2.ProtoReflect.Descriptor instead.
 func (*EconomicPaymentPartyV2) Descriptor() ([]byte, []int) {
-	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{77}
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{80}
 }
 
 func (x *EconomicPaymentPartyV2) GetKind() string {
@@ -7615,7 +7987,7 @@ type EconomicChargeV2 struct {
 
 func (x *EconomicChargeV2) Reset() {
 	*x = EconomicChargeV2{}
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[78]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[81]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7627,7 +7999,7 @@ func (x *EconomicChargeV2) String() string {
 func (*EconomicChargeV2) ProtoMessage() {}
 
 func (x *EconomicChargeV2) ProtoReflect() protoreflect.Message {
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[78]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[81]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7640,7 +8012,7 @@ func (x *EconomicChargeV2) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EconomicChargeV2.ProtoReflect.Descriptor instead.
 func (*EconomicChargeV2) Descriptor() ([]byte, []int) {
-	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{78}
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{81}
 }
 
 func (x *EconomicChargeV2) GetChargeItemId() string {
@@ -7704,7 +8076,7 @@ type EconomicObservationRefV2 struct {
 
 func (x *EconomicObservationRefV2) Reset() {
 	*x = EconomicObservationRefV2{}
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[79]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[82]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7716,7 +8088,7 @@ func (x *EconomicObservationRefV2) String() string {
 func (*EconomicObservationRefV2) ProtoMessage() {}
 
 func (x *EconomicObservationRefV2) ProtoReflect() protoreflect.Message {
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[79]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[82]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7729,7 +8101,7 @@ func (x *EconomicObservationRefV2) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EconomicObservationRefV2.ProtoReflect.Descriptor instead.
 func (*EconomicObservationRefV2) Descriptor() ([]byte, []int) {
-	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{79}
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{82}
 }
 
 func (x *EconomicObservationRefV2) GetStoreId() string {
@@ -7775,7 +8147,7 @@ type EconomicEvidenceFieldV2 struct {
 
 func (x *EconomicEvidenceFieldV2) Reset() {
 	*x = EconomicEvidenceFieldV2{}
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[80]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[83]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7787,7 +8159,7 @@ func (x *EconomicEvidenceFieldV2) String() string {
 func (*EconomicEvidenceFieldV2) ProtoMessage() {}
 
 func (x *EconomicEvidenceFieldV2) ProtoReflect() protoreflect.Message {
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[80]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[83]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7800,7 +8172,7 @@ func (x *EconomicEvidenceFieldV2) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EconomicEvidenceFieldV2.ProtoReflect.Descriptor instead.
 func (*EconomicEvidenceFieldV2) Descriptor() ([]byte, []int) {
-	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{80}
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{83}
 }
 
 func (x *EconomicEvidenceFieldV2) GetPath() string {
@@ -7886,7 +8258,7 @@ type EconomicObservationV2 struct {
 
 func (x *EconomicObservationV2) Reset() {
 	*x = EconomicObservationV2{}
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[81]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[84]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7898,7 +8270,7 @@ func (x *EconomicObservationV2) String() string {
 func (*EconomicObservationV2) ProtoMessage() {}
 
 func (x *EconomicObservationV2) ProtoReflect() protoreflect.Message {
-	mi := &file_backendplugin_v1_backend_proto_msgTypes[81]
+	mi := &file_backendplugin_v1_backend_proto_msgTypes[84]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7911,7 +8283,7 @@ func (x *EconomicObservationV2) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EconomicObservationV2.ProtoReflect.Descriptor instead.
 func (*EconomicObservationV2) Descriptor() ([]byte, []int) {
-	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{81}
+	return file_backendplugin_v1_backend_proto_rawDescGZIP(), []int{84}
 }
 
 func (x *EconomicObservationV2) GetVersion() uint32 {
@@ -8356,7 +8728,7 @@ const file_backendplugin_v1_backend_proto_rawDesc = "" +
 	"\fRawJSONValue\x12\x19\n" +
 	"\ais_null\x18\x01 \x01(\bH\x00R\x06isNull\x12\x14\n" +
 	"\x04json\x18\x02 \x01(\fH\x00R\x04jsonB\a\n" +
-	"\x05state\"\xb1\t\n" +
+	"\x05state\"\xf2\t\n" +
 	"\n" +
 	"Invocation\x12\x1d\n" +
 	"\n" +
@@ -8383,11 +8755,30 @@ const file_backendplugin_v1_backend_proto_rawDesc = "" +
 	"\x15protocol_requirements\x18\x12 \x01(\v23.aiproxer.backendplugin.v1.ProtocolRequirementsWireR\x14protocolRequirements\x12(\n" +
 	"\x10prompt_cache_key\x18\x13 \x01(\tR\x0epromptCacheKey\x123\n" +
 	"\x16proxy_owned_session_id\x18\x14 \x01(\tR\x13proxyOwnedSessionId\x12a\n" +
-	"\x13semantic_extensions\x18\x15 \x03(\v20.aiproxer.backendplugin.v1.SemanticExtensionWireR\x12semanticExtensions\x1a?\n" +
+	"\x13semantic_extensions\x18\x15 \x03(\v20.aiproxer.backendplugin.v1.SemanticExtensionWireR\x12semanticExtensions\x12?\n" +
+	"\x05blobs\x18\x16 \x03(\v2).aiproxer.backendplugin.v1.InvocationBlobR\x05blobs\x1a?\n" +
 	"\x11SafeMetadataEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\x0e\n" +
-	"\f_tool_choice\"\xc1\x02\n" +
+	"\f_tool_choice\"\x93\x01\n" +
+	"\x0eInvocationBlob\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x16\n" +
+	"\x06length\x18\x02 \x01(\x04R\x06length\x12\x16\n" +
+	"\x06sha256\x18\x03 \x01(\fR\x06sha256\x12A\n" +
+	"\x04slot\x18\x04 \x01(\v2-.aiproxer.backendplugin.v1.InvocationBlobSlotR\x04slot\"\xde\x01\n" +
+	"\x12InvocationBlobSlot\x12D\n" +
+	"\x05plane\x18\x01 \x01(\x0e2..aiproxer.backendplugin.v1.InvocationBlobPlaneR\x05plane\x12\x1d\n" +
+	"\n" +
+	"item_index\x18\x02 \x01(\rR\titemIndex\x12\x1d\n" +
+	"\n" +
+	"part_index\x18\x03 \x01(\rR\tpartIndex\x12D\n" +
+	"\x05field\x18\x04 \x01(\x0e2..aiproxer.backendplugin.v1.InvocationBlobFieldR\x05field\"}\n" +
+	"\x13InvocationBlobChunk\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x16\n" +
+	"\x06offset\x18\x02 \x01(\x04R\x06offset\x12\x12\n" +
+	"\x04data\x18\x03 \x01(\fR\x04data\x12\x14\n" +
+	"\x05final\x18\x04 \x01(\bR\x05final\x12\x14\n" +
+	"\x05abort\x18\x05 \x01(\bR\x05abort\"\xc1\x02\n" +
 	"\x15SemanticExtensionWire\x12\x1c\n" +
 	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x12\x12\n" +
 	"\x04type\x18\x02 \x01(\tR\x04type\x12 \n" +
@@ -8517,11 +8908,11 @@ const file_backendplugin_v1_backend_proto_rawDesc = "" +
 	"_file_dataB\x11\n" +
 	"\x0f_extension_typeB\x16\n" +
 	"\x14_extension_namespaceB\x18\n" +
-	"\x16_extension_implementor\"\x88\x01\n" +
+	"\x16_extension_implementor\"_\n" +
 	"\x12InvocationToolCall\x12\x17\n" +
 	"\acall_id\x18\x01 \x01(\tR\x06callId\x12\x12\n" +
-	"\x04name\x18\x02 \x01(\tR\x04name\x12E\n" +
-	"\targuments\x18\x03 \x01(\v2'.aiproxer.backendplugin.v1.RawJSONValueR\targuments\"\xc8\x01\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\x12\x1c\n" +
+	"\targuments\x18\x03 \x01(\tR\targuments\"\xc8\x01\n" +
 	"\x14InvocationToolResult\x12\x17\n" +
 	"\acall_id\x18\x01 \x01(\tR\x06callId\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x1b\n" +
@@ -8571,7 +8962,7 @@ const file_backendplugin_v1_backend_proto_rawDesc = "" +
 	"\x13_temperature_millisB\x13\n" +
 	"\x11_reasoning_effortB\x16\n" +
 	"\x14_parallel_tool_callsB\x15\n" +
-	"\x13_response_mime_type\"\xdd\x02\n" +
+	"\x13_response_mime_type\"\xac\x03\n" +
 	"\x12ExecuteClientFrame\x12>\n" +
 	"\x04kind\x18\x01 \x01(\x0e2*.aiproxer.backendplugin.v1.ClientFrameKindR\x04kind\x12\x1a\n" +
 	"\bsequence\x18\x02 \x01(\x04R\bsequence\x12\x1f\n" +
@@ -8581,7 +8972,9 @@ const file_backendplugin_v1_backend_proto_rawDesc = "" +
 	"invocation\x18\x04 \x01(\v2%.aiproxer.backendplugin.v1.InvocationR\n" +
 	"invocation\x12L\n" +
 	"\rcancel_reason\x18\x05 \x01(\x0e2'.aiproxer.backendplugin.v1.CancelReasonR\fcancelReason\x125\n" +
-	"\x17cancel_deadline_unix_ms\x18\x06 \x01(\x03R\x14cancelDeadlineUnixMs\"\xe0\x06\n" +
+	"\x17cancel_deadline_unix_ms\x18\x06 \x01(\x03R\x14cancelDeadlineUnixMs\x12M\n" +
+	"\n" +
+	"blob_chunk\x18\a \x01(\v2..aiproxer.backendplugin.v1.InvocationBlobChunkR\tblobChunk\"\xe0\x06\n" +
 	"\x12AccountingEvidence\x12&\n" +
 	"\finput_tokens\x18\x01 \x01(\x03H\x00R\vinputTokens\x88\x01\x01\x12(\n" +
 	"\routput_tokens\x18\x02 \x01(\x03H\x01R\foutputTokens\x88\x01\x01\x12/\n" +
@@ -8910,12 +9303,27 @@ const file_backendplugin_v1_backend_proto_rawDesc = "" +
 	"\x10CANCEL_MODE_NONE\x10\x01\x12\x18\n" +
 	"\x14CANCEL_MODE_PROVIDER\x10\x02\x12\x19\n" +
 	"\x15CANCEL_MODE_TRANSPORT\x10\x03\x12\x1a\n" +
-	"\x16CANCEL_MODE_CLOSE_ONLY\x10\x04*\x92\x01\n" +
+	"\x16CANCEL_MODE_CLOSE_ONLY\x10\x04*\xb4\x01\n" +
 	"\x0fClientFrameKind\x12!\n" +
 	"\x1dCLIENT_FRAME_KIND_UNSPECIFIED\x10\x00\x12\x1b\n" +
 	"\x17CLIENT_FRAME_KIND_START\x10\x01\x12\x1c\n" +
 	"\x18CLIENT_FRAME_KIND_CANCEL\x10\x02\x12!\n" +
-	"\x1dCLIENT_FRAME_KIND_CLOSE_INPUT\x10\x03*\xb4\x02\n" +
+	"\x1dCLIENT_FRAME_KIND_CLOSE_INPUT\x10\x03\x12 \n" +
+	"\x1cCLIENT_FRAME_KIND_BLOB_CHUNK\x10\x04*\x92\x02\n" +
+	"\x13InvocationBlobPlane\x12%\n" +
+	"!INVOCATION_BLOB_PLANE_UNSPECIFIED\x10\x00\x12%\n" +
+	"!INVOCATION_BLOB_PLANE_INSTRUCTION\x10\x01\x12!\n" +
+	"\x1dINVOCATION_BLOB_PLANE_MESSAGE\x10\x02\x12&\n" +
+	"\"INVOCATION_BLOB_PLANE_ITEM_CONTENT\x10\x03\x121\n" +
+	"-INVOCATION_BLOB_PLANE_ITEM_TOOL_RESULT_OUTPUT\x10\x04\x12/\n" +
+	"+INVOCATION_BLOB_PLANE_ITEM_TOOL_RESULT_PART\x10\x05*\xf0\x01\n" +
+	"\x13InvocationBlobField\x12%\n" +
+	"!INVOCATION_BLOB_FIELD_UNSPECIFIED\x10\x00\x12\x1e\n" +
+	"\x1aINVOCATION_BLOB_FIELD_TEXT\x10\x01\x12!\n" +
+	"\x1dINVOCATION_BLOB_FIELD_REFUSAL\x10\x02\x12#\n" +
+	"\x1fINVOCATION_BLOB_FIELD_FILE_DATA\x10\x03\x12 \n" +
+	"\x1cINVOCATION_BLOB_FIELD_OUTPUT\x10\x04\x12(\n" +
+	"$INVOCATION_BLOB_FIELD_TOOL_ARGS_JSON\x10\x05*\xb4\x02\n" +
 	"\x0fServerFrameKind\x12!\n" +
 	"\x1dSERVER_FRAME_KIND_UNSPECIFIED\x10\x00\x12\x1e\n" +
 	"\x1aSERVER_FRAME_KIND_ACCEPTED\x10\x01\x12\x1b\n" +
@@ -9007,8 +9415,8 @@ func file_backendplugin_v1_backend_proto_rawDescGZIP() []byte {
 	return file_backendplugin_v1_backend_proto_rawDescData
 }
 
-var file_backendplugin_v1_backend_proto_enumTypes = make([]protoimpl.EnumInfo, 18)
-var file_backendplugin_v1_backend_proto_msgTypes = make([]protoimpl.MessageInfo, 86)
+var file_backendplugin_v1_backend_proto_enumTypes = make([]protoimpl.EnumInfo, 20)
+var file_backendplugin_v1_backend_proto_msgTypes = make([]protoimpl.MessageInfo, 89)
 var file_backendplugin_v1_backend_proto_goTypes = []any{
 	(CredentialMode)(0),                 // 0: aiproxer.backendplugin.v1.CredentialMode
 	(AccessScope)(0),                    // 1: aiproxer.backendplugin.v1.AccessScope
@@ -9019,273 +9427,282 @@ var file_backendplugin_v1_backend_proto_goTypes = []any{
 	(CancelReason)(0),                   // 6: aiproxer.backendplugin.v1.CancelReason
 	(CancelMode)(0),                     // 7: aiproxer.backendplugin.v1.CancelMode
 	(ClientFrameKind)(0),                // 8: aiproxer.backendplugin.v1.ClientFrameKind
-	(ServerFrameKind)(0),                // 9: aiproxer.backendplugin.v1.ServerFrameKind
-	(AccountingSource)(0),               // 10: aiproxer.backendplugin.v1.AccountingSource
-	(AccountingAuthority)(0),            // 11: aiproxer.backendplugin.v1.AccountingAuthority
-	(AccountingPlane)(0),                // 12: aiproxer.backendplugin.v1.AccountingPlane
-	(EventKind)(0),                      // 13: aiproxer.backendplugin.v1.EventKind
-	(TerminalStatus)(0),                 // 14: aiproxer.backendplugin.v1.TerminalStatus
-	(PromptCacheLifecycle)(0),           // 15: aiproxer.backendplugin.v1.PromptCacheLifecycle
-	(PromptCacheRenewStatus)(0),         // 16: aiproxer.backendplugin.v1.PromptCacheRenewStatus
-	(SemanticExtensionWire_Presence)(0), // 17: aiproxer.backendplugin.v1.SemanticExtensionWire.Presence
-	(*Feature)(nil),                     // 18: aiproxer.backendplugin.v1.Feature
-	(*NegotiateRequest)(nil),            // 19: aiproxer.backendplugin.v1.NegotiateRequest
-	(*NegotiateResponse)(nil),           // 20: aiproxer.backendplugin.v1.NegotiateResponse
-	(*DescribeRequest)(nil),             // 21: aiproxer.backendplugin.v1.DescribeRequest
-	(*DescribeResponse)(nil),            // 22: aiproxer.backendplugin.v1.DescribeResponse
-	(*PluginDescriptor)(nil),            // 23: aiproxer.backendplugin.v1.PluginDescriptor
-	(*FactoryDescriptor)(nil),           // 24: aiproxer.backendplugin.v1.FactoryDescriptor
-	(*CapabilitySummary)(nil),           // 25: aiproxer.backendplugin.v1.CapabilitySummary
-	(*DialectSupportWire)(nil),          // 26: aiproxer.backendplugin.v1.DialectSupportWire
-	(*TransportCapabilitySummary)(nil),  // 27: aiproxer.backendplugin.v1.TransportCapabilitySummary
-	(*SecretBundle)(nil),                // 28: aiproxer.backendplugin.v1.SecretBundle
-	(*RuntimePolicy)(nil),               // 29: aiproxer.backendplugin.v1.RuntimePolicy
-	(*ConfigureRequest)(nil),            // 30: aiproxer.backendplugin.v1.ConfigureRequest
-	(*ConfigureResponse)(nil),           // 31: aiproxer.backendplugin.v1.ConfigureResponse
-	(*CloseInstanceRequest)(nil),        // 32: aiproxer.backendplugin.v1.CloseInstanceRequest
-	(*CloseInstanceResponse)(nil),       // 33: aiproxer.backendplugin.v1.CloseInstanceResponse
-	(*ResolveProfileRequest)(nil),       // 34: aiproxer.backendplugin.v1.ResolveProfileRequest
-	(*ResolveProfileResponse)(nil),      // 35: aiproxer.backendplugin.v1.ResolveProfileResponse
-	(*ResolvedProfile)(nil),             // 36: aiproxer.backendplugin.v1.ResolvedProfile
-	(*ReasoningEffortValuesV1)(nil),     // 37: aiproxer.backendplugin.v1.ReasoningEffortValuesV1
-	(*PromptCacheProfile)(nil),          // 38: aiproxer.backendplugin.v1.PromptCacheProfile
-	(*PromptCacheTiming)(nil),           // 39: aiproxer.backendplugin.v1.PromptCacheTiming
-	(*PromptCacheEvidence)(nil),         // 40: aiproxer.backendplugin.v1.PromptCacheEvidence
-	(*PromptCacheObservation)(nil),      // 41: aiproxer.backendplugin.v1.PromptCacheObservation
-	(*RenewPromptCacheRequest)(nil),     // 42: aiproxer.backendplugin.v1.RenewPromptCacheRequest
-	(*RenewPromptCacheResponse)(nil),    // 43: aiproxer.backendplugin.v1.RenewPromptCacheResponse
-	(*ReleasePromptCacheRequest)(nil),   // 44: aiproxer.backendplugin.v1.ReleasePromptCacheRequest
-	(*ReleasePromptCacheResponse)(nil),  // 45: aiproxer.backendplugin.v1.ReleasePromptCacheResponse
-	(*ListModelsRequest)(nil),           // 46: aiproxer.backendplugin.v1.ListModelsRequest
-	(*ListModelsResponse)(nil),          // 47: aiproxer.backendplugin.v1.ListModelsResponse
-	(*ModelDescriptor)(nil),             // 48: aiproxer.backendplugin.v1.ModelDescriptor
-	(*CountTokensRequest)(nil),          // 49: aiproxer.backendplugin.v1.CountTokensRequest
-	(*CountTokensResponse)(nil),         // 50: aiproxer.backendplugin.v1.CountTokensResponse
-	(*FinalizeBillingRequest)(nil),      // 51: aiproxer.backendplugin.v1.FinalizeBillingRequest
-	(*FinalizeBillingResponse)(nil),     // 52: aiproxer.backendplugin.v1.FinalizeBillingResponse
-	(*UsagePresence)(nil),               // 53: aiproxer.backendplugin.v1.UsagePresence
-	(*UsageEvidence)(nil),               // 54: aiproxer.backendplugin.v1.UsageEvidence
-	(*RawJSONValue)(nil),                // 55: aiproxer.backendplugin.v1.RawJSONValue
-	(*Invocation)(nil),                  // 56: aiproxer.backendplugin.v1.Invocation
-	(*SemanticExtensionWire)(nil),       // 57: aiproxer.backendplugin.v1.SemanticExtensionWire
-	(*ProtocolRequirementsWire)(nil),    // 58: aiproxer.backendplugin.v1.ProtocolRequirementsWire
-	(*DialectRequirementWire)(nil),      // 59: aiproxer.backendplugin.v1.DialectRequirementWire
-	(*ExtensionRequirementWire)(nil),    // 60: aiproxer.backendplugin.v1.ExtensionRequirementWire
-	(*InvocationItem)(nil),              // 61: aiproxer.backendplugin.v1.InvocationItem
-	(*InvocationItemReference)(nil),     // 62: aiproxer.backendplugin.v1.InvocationItemReference
-	(*InvocationReasoningItem)(nil),     // 63: aiproxer.backendplugin.v1.InvocationReasoningItem
-	(*InvocationCompactionItem)(nil),    // 64: aiproxer.backendplugin.v1.InvocationCompactionItem
-	(*InvocationExtensionItem)(nil),     // 65: aiproxer.backendplugin.v1.InvocationExtensionItem
-	(*InvocationContentPart)(nil),       // 66: aiproxer.backendplugin.v1.InvocationContentPart
-	(*InvocationToolCall)(nil),          // 67: aiproxer.backendplugin.v1.InvocationToolCall
-	(*InvocationToolResult)(nil),        // 68: aiproxer.backendplugin.v1.InvocationToolResult
-	(*Message)(nil),                     // 69: aiproxer.backendplugin.v1.Message
-	(*Part)(nil),                        // 70: aiproxer.backendplugin.v1.Part
-	(*ToolDef)(nil),                     // 71: aiproxer.backendplugin.v1.ToolDef
-	(*GenerationOptions)(nil),           // 72: aiproxer.backendplugin.v1.GenerationOptions
-	(*ExecuteClientFrame)(nil),          // 73: aiproxer.backendplugin.v1.ExecuteClientFrame
-	(*AccountingEvidence)(nil),          // 74: aiproxer.backendplugin.v1.AccountingEvidence
-	(*CanonicalEvent)(nil),              // 75: aiproxer.backendplugin.v1.CanonicalEvent
-	(*Terminal)(nil),                    // 76: aiproxer.backendplugin.v1.Terminal
-	(*CancelOutcome)(nil),               // 77: aiproxer.backendplugin.v1.CancelOutcome
-	(*ExecuteServerFrame)(nil),          // 78: aiproxer.backendplugin.v1.ExecuteServerFrame
-	(*PluginError)(nil),                 // 79: aiproxer.backendplugin.v1.PluginError
-	(*HealthRequest)(nil),               // 80: aiproxer.backendplugin.v1.HealthRequest
-	(*HealthResponse)(nil),              // 81: aiproxer.backendplugin.v1.HealthResponse
-	(*GracefulShutdownRequest)(nil),     // 82: aiproxer.backendplugin.v1.GracefulShutdownRequest
-	(*GracefulShutdownResponse)(nil),    // 83: aiproxer.backendplugin.v1.GracefulShutdownResponse
-	(*AccountingEvidenceV2)(nil),        // 84: aiproxer.backendplugin.v1.AccountingEvidenceV2
-	(*EconomicDecimalV2)(nil),           // 85: aiproxer.backendplugin.v1.EconomicDecimalV2
-	(*EconomicDimensionV2)(nil),         // 86: aiproxer.backendplugin.v1.EconomicDimensionV2
-	(*EconomicComponentKeyV2)(nil),      // 87: aiproxer.backendplugin.v1.EconomicComponentKeyV2
-	(*EconomicMeasureV2)(nil),           // 88: aiproxer.backendplugin.v1.EconomicMeasureV2
-	(*EconomicSubjectV2)(nil),           // 89: aiproxer.backendplugin.v1.EconomicSubjectV2
-	(*EconomicCorrelationV2)(nil),       // 90: aiproxer.backendplugin.v1.EconomicCorrelationV2
-	(*EconomicScopeValueV2)(nil),        // 91: aiproxer.backendplugin.v1.EconomicScopeValueV2
-	(*EconomicScopeV2)(nil),             // 92: aiproxer.backendplugin.v1.EconomicScopeV2
-	(*EconomicChargeRefV2)(nil),         // 93: aiproxer.backendplugin.v1.EconomicChargeRefV2
-	(*EconomicCoverageV2)(nil),          // 94: aiproxer.backendplugin.v1.EconomicCoverageV2
-	(*EconomicPaymentPartyV2)(nil),      // 95: aiproxer.backendplugin.v1.EconomicPaymentPartyV2
-	(*EconomicChargeV2)(nil),            // 96: aiproxer.backendplugin.v1.EconomicChargeV2
-	(*EconomicObservationRefV2)(nil),    // 97: aiproxer.backendplugin.v1.EconomicObservationRefV2
-	(*EconomicEvidenceFieldV2)(nil),     // 98: aiproxer.backendplugin.v1.EconomicEvidenceFieldV2
-	(*EconomicObservationV2)(nil),       // 99: aiproxer.backendplugin.v1.EconomicObservationV2
-	nil,                                 // 100: aiproxer.backendplugin.v1.SecretBundle.ValuesEntry
-	nil,                                 // 101: aiproxer.backendplugin.v1.Invocation.SafeMetadataEntry
-	nil,                                 // 102: aiproxer.backendplugin.v1.EconomicScopeV2.SafeClaimsEntry
-	nil,                                 // 103: aiproxer.backendplugin.v1.EconomicScopeV2.PolicyLabelsEntry
+	(InvocationBlobPlane)(0),            // 9: aiproxer.backendplugin.v1.InvocationBlobPlane
+	(InvocationBlobField)(0),            // 10: aiproxer.backendplugin.v1.InvocationBlobField
+	(ServerFrameKind)(0),                // 11: aiproxer.backendplugin.v1.ServerFrameKind
+	(AccountingSource)(0),               // 12: aiproxer.backendplugin.v1.AccountingSource
+	(AccountingAuthority)(0),            // 13: aiproxer.backendplugin.v1.AccountingAuthority
+	(AccountingPlane)(0),                // 14: aiproxer.backendplugin.v1.AccountingPlane
+	(EventKind)(0),                      // 15: aiproxer.backendplugin.v1.EventKind
+	(TerminalStatus)(0),                 // 16: aiproxer.backendplugin.v1.TerminalStatus
+	(PromptCacheLifecycle)(0),           // 17: aiproxer.backendplugin.v1.PromptCacheLifecycle
+	(PromptCacheRenewStatus)(0),         // 18: aiproxer.backendplugin.v1.PromptCacheRenewStatus
+	(SemanticExtensionWire_Presence)(0), // 19: aiproxer.backendplugin.v1.SemanticExtensionWire.Presence
+	(*Feature)(nil),                     // 20: aiproxer.backendplugin.v1.Feature
+	(*NegotiateRequest)(nil),            // 21: aiproxer.backendplugin.v1.NegotiateRequest
+	(*NegotiateResponse)(nil),           // 22: aiproxer.backendplugin.v1.NegotiateResponse
+	(*DescribeRequest)(nil),             // 23: aiproxer.backendplugin.v1.DescribeRequest
+	(*DescribeResponse)(nil),            // 24: aiproxer.backendplugin.v1.DescribeResponse
+	(*PluginDescriptor)(nil),            // 25: aiproxer.backendplugin.v1.PluginDescriptor
+	(*FactoryDescriptor)(nil),           // 26: aiproxer.backendplugin.v1.FactoryDescriptor
+	(*CapabilitySummary)(nil),           // 27: aiproxer.backendplugin.v1.CapabilitySummary
+	(*DialectSupportWire)(nil),          // 28: aiproxer.backendplugin.v1.DialectSupportWire
+	(*TransportCapabilitySummary)(nil),  // 29: aiproxer.backendplugin.v1.TransportCapabilitySummary
+	(*SecretBundle)(nil),                // 30: aiproxer.backendplugin.v1.SecretBundle
+	(*RuntimePolicy)(nil),               // 31: aiproxer.backendplugin.v1.RuntimePolicy
+	(*ConfigureRequest)(nil),            // 32: aiproxer.backendplugin.v1.ConfigureRequest
+	(*ConfigureResponse)(nil),           // 33: aiproxer.backendplugin.v1.ConfigureResponse
+	(*CloseInstanceRequest)(nil),        // 34: aiproxer.backendplugin.v1.CloseInstanceRequest
+	(*CloseInstanceResponse)(nil),       // 35: aiproxer.backendplugin.v1.CloseInstanceResponse
+	(*ResolveProfileRequest)(nil),       // 36: aiproxer.backendplugin.v1.ResolveProfileRequest
+	(*ResolveProfileResponse)(nil),      // 37: aiproxer.backendplugin.v1.ResolveProfileResponse
+	(*ResolvedProfile)(nil),             // 38: aiproxer.backendplugin.v1.ResolvedProfile
+	(*ReasoningEffortValuesV1)(nil),     // 39: aiproxer.backendplugin.v1.ReasoningEffortValuesV1
+	(*PromptCacheProfile)(nil),          // 40: aiproxer.backendplugin.v1.PromptCacheProfile
+	(*PromptCacheTiming)(nil),           // 41: aiproxer.backendplugin.v1.PromptCacheTiming
+	(*PromptCacheEvidence)(nil),         // 42: aiproxer.backendplugin.v1.PromptCacheEvidence
+	(*PromptCacheObservation)(nil),      // 43: aiproxer.backendplugin.v1.PromptCacheObservation
+	(*RenewPromptCacheRequest)(nil),     // 44: aiproxer.backendplugin.v1.RenewPromptCacheRequest
+	(*RenewPromptCacheResponse)(nil),    // 45: aiproxer.backendplugin.v1.RenewPromptCacheResponse
+	(*ReleasePromptCacheRequest)(nil),   // 46: aiproxer.backendplugin.v1.ReleasePromptCacheRequest
+	(*ReleasePromptCacheResponse)(nil),  // 47: aiproxer.backendplugin.v1.ReleasePromptCacheResponse
+	(*ListModelsRequest)(nil),           // 48: aiproxer.backendplugin.v1.ListModelsRequest
+	(*ListModelsResponse)(nil),          // 49: aiproxer.backendplugin.v1.ListModelsResponse
+	(*ModelDescriptor)(nil),             // 50: aiproxer.backendplugin.v1.ModelDescriptor
+	(*CountTokensRequest)(nil),          // 51: aiproxer.backendplugin.v1.CountTokensRequest
+	(*CountTokensResponse)(nil),         // 52: aiproxer.backendplugin.v1.CountTokensResponse
+	(*FinalizeBillingRequest)(nil),      // 53: aiproxer.backendplugin.v1.FinalizeBillingRequest
+	(*FinalizeBillingResponse)(nil),     // 54: aiproxer.backendplugin.v1.FinalizeBillingResponse
+	(*UsagePresence)(nil),               // 55: aiproxer.backendplugin.v1.UsagePresence
+	(*UsageEvidence)(nil),               // 56: aiproxer.backendplugin.v1.UsageEvidence
+	(*RawJSONValue)(nil),                // 57: aiproxer.backendplugin.v1.RawJSONValue
+	(*Invocation)(nil),                  // 58: aiproxer.backendplugin.v1.Invocation
+	(*InvocationBlob)(nil),              // 59: aiproxer.backendplugin.v1.InvocationBlob
+	(*InvocationBlobSlot)(nil),          // 60: aiproxer.backendplugin.v1.InvocationBlobSlot
+	(*InvocationBlobChunk)(nil),         // 61: aiproxer.backendplugin.v1.InvocationBlobChunk
+	(*SemanticExtensionWire)(nil),       // 62: aiproxer.backendplugin.v1.SemanticExtensionWire
+	(*ProtocolRequirementsWire)(nil),    // 63: aiproxer.backendplugin.v1.ProtocolRequirementsWire
+	(*DialectRequirementWire)(nil),      // 64: aiproxer.backendplugin.v1.DialectRequirementWire
+	(*ExtensionRequirementWire)(nil),    // 65: aiproxer.backendplugin.v1.ExtensionRequirementWire
+	(*InvocationItem)(nil),              // 66: aiproxer.backendplugin.v1.InvocationItem
+	(*InvocationItemReference)(nil),     // 67: aiproxer.backendplugin.v1.InvocationItemReference
+	(*InvocationReasoningItem)(nil),     // 68: aiproxer.backendplugin.v1.InvocationReasoningItem
+	(*InvocationCompactionItem)(nil),    // 69: aiproxer.backendplugin.v1.InvocationCompactionItem
+	(*InvocationExtensionItem)(nil),     // 70: aiproxer.backendplugin.v1.InvocationExtensionItem
+	(*InvocationContentPart)(nil),       // 71: aiproxer.backendplugin.v1.InvocationContentPart
+	(*InvocationToolCall)(nil),          // 72: aiproxer.backendplugin.v1.InvocationToolCall
+	(*InvocationToolResult)(nil),        // 73: aiproxer.backendplugin.v1.InvocationToolResult
+	(*Message)(nil),                     // 74: aiproxer.backendplugin.v1.Message
+	(*Part)(nil),                        // 75: aiproxer.backendplugin.v1.Part
+	(*ToolDef)(nil),                     // 76: aiproxer.backendplugin.v1.ToolDef
+	(*GenerationOptions)(nil),           // 77: aiproxer.backendplugin.v1.GenerationOptions
+	(*ExecuteClientFrame)(nil),          // 78: aiproxer.backendplugin.v1.ExecuteClientFrame
+	(*AccountingEvidence)(nil),          // 79: aiproxer.backendplugin.v1.AccountingEvidence
+	(*CanonicalEvent)(nil),              // 80: aiproxer.backendplugin.v1.CanonicalEvent
+	(*Terminal)(nil),                    // 81: aiproxer.backendplugin.v1.Terminal
+	(*CancelOutcome)(nil),               // 82: aiproxer.backendplugin.v1.CancelOutcome
+	(*ExecuteServerFrame)(nil),          // 83: aiproxer.backendplugin.v1.ExecuteServerFrame
+	(*PluginError)(nil),                 // 84: aiproxer.backendplugin.v1.PluginError
+	(*HealthRequest)(nil),               // 85: aiproxer.backendplugin.v1.HealthRequest
+	(*HealthResponse)(nil),              // 86: aiproxer.backendplugin.v1.HealthResponse
+	(*GracefulShutdownRequest)(nil),     // 87: aiproxer.backendplugin.v1.GracefulShutdownRequest
+	(*GracefulShutdownResponse)(nil),    // 88: aiproxer.backendplugin.v1.GracefulShutdownResponse
+	(*AccountingEvidenceV2)(nil),        // 89: aiproxer.backendplugin.v1.AccountingEvidenceV2
+	(*EconomicDecimalV2)(nil),           // 90: aiproxer.backendplugin.v1.EconomicDecimalV2
+	(*EconomicDimensionV2)(nil),         // 91: aiproxer.backendplugin.v1.EconomicDimensionV2
+	(*EconomicComponentKeyV2)(nil),      // 92: aiproxer.backendplugin.v1.EconomicComponentKeyV2
+	(*EconomicMeasureV2)(nil),           // 93: aiproxer.backendplugin.v1.EconomicMeasureV2
+	(*EconomicSubjectV2)(nil),           // 94: aiproxer.backendplugin.v1.EconomicSubjectV2
+	(*EconomicCorrelationV2)(nil),       // 95: aiproxer.backendplugin.v1.EconomicCorrelationV2
+	(*EconomicScopeValueV2)(nil),        // 96: aiproxer.backendplugin.v1.EconomicScopeValueV2
+	(*EconomicScopeV2)(nil),             // 97: aiproxer.backendplugin.v1.EconomicScopeV2
+	(*EconomicChargeRefV2)(nil),         // 98: aiproxer.backendplugin.v1.EconomicChargeRefV2
+	(*EconomicCoverageV2)(nil),          // 99: aiproxer.backendplugin.v1.EconomicCoverageV2
+	(*EconomicPaymentPartyV2)(nil),      // 100: aiproxer.backendplugin.v1.EconomicPaymentPartyV2
+	(*EconomicChargeV2)(nil),            // 101: aiproxer.backendplugin.v1.EconomicChargeV2
+	(*EconomicObservationRefV2)(nil),    // 102: aiproxer.backendplugin.v1.EconomicObservationRefV2
+	(*EconomicEvidenceFieldV2)(nil),     // 103: aiproxer.backendplugin.v1.EconomicEvidenceFieldV2
+	(*EconomicObservationV2)(nil),       // 104: aiproxer.backendplugin.v1.EconomicObservationV2
+	nil,                                 // 105: aiproxer.backendplugin.v1.SecretBundle.ValuesEntry
+	nil,                                 // 106: aiproxer.backendplugin.v1.Invocation.SafeMetadataEntry
+	nil,                                 // 107: aiproxer.backendplugin.v1.EconomicScopeV2.SafeClaimsEntry
+	nil,                                 // 108: aiproxer.backendplugin.v1.EconomicScopeV2.PolicyLabelsEntry
 }
 var file_backendplugin_v1_backend_proto_depIdxs = []int32{
-	18,  // 0: aiproxer.backendplugin.v1.NegotiateRequest.host_features:type_name -> aiproxer.backendplugin.v1.Feature
-	18,  // 1: aiproxer.backendplugin.v1.NegotiateResponse.plugin_features:type_name -> aiproxer.backendplugin.v1.Feature
-	23,  // 2: aiproxer.backendplugin.v1.DescribeResponse.descriptor:type_name -> aiproxer.backendplugin.v1.PluginDescriptor
-	18,  // 3: aiproxer.backendplugin.v1.PluginDescriptor.features:type_name -> aiproxer.backendplugin.v1.Feature
-	24,  // 4: aiproxer.backendplugin.v1.PluginDescriptor.factories:type_name -> aiproxer.backendplugin.v1.FactoryDescriptor
+	20,  // 0: aiproxer.backendplugin.v1.NegotiateRequest.host_features:type_name -> aiproxer.backendplugin.v1.Feature
+	20,  // 1: aiproxer.backendplugin.v1.NegotiateResponse.plugin_features:type_name -> aiproxer.backendplugin.v1.Feature
+	25,  // 2: aiproxer.backendplugin.v1.DescribeResponse.descriptor:type_name -> aiproxer.backendplugin.v1.PluginDescriptor
+	20,  // 3: aiproxer.backendplugin.v1.PluginDescriptor.features:type_name -> aiproxer.backendplugin.v1.Feature
+	26,  // 4: aiproxer.backendplugin.v1.PluginDescriptor.factories:type_name -> aiproxer.backendplugin.v1.FactoryDescriptor
 	0,   // 5: aiproxer.backendplugin.v1.FactoryDescriptor.credential_mode:type_name -> aiproxer.backendplugin.v1.CredentialMode
 	1,   // 6: aiproxer.backendplugin.v1.FactoryDescriptor.access_scope:type_name -> aiproxer.backendplugin.v1.AccessScope
 	2,   // 7: aiproxer.backendplugin.v1.FactoryDescriptor.process_sharing:type_name -> aiproxer.backendplugin.v1.ProcessSharing
-	25,  // 8: aiproxer.backendplugin.v1.FactoryDescriptor.static_capabilities:type_name -> aiproxer.backendplugin.v1.CapabilitySummary
-	27,  // 9: aiproxer.backendplugin.v1.FactoryDescriptor.transport_capabilities:type_name -> aiproxer.backendplugin.v1.TransportCapabilitySummary
-	59,  // 10: aiproxer.backendplugin.v1.DialectSupportWire.item_dialects:type_name -> aiproxer.backendplugin.v1.DialectRequirementWire
-	59,  // 11: aiproxer.backendplugin.v1.DialectSupportWire.reasoning_dialects:type_name -> aiproxer.backendplugin.v1.DialectRequirementWire
-	59,  // 12: aiproxer.backendplugin.v1.DialectSupportWire.compaction_dialects:type_name -> aiproxer.backendplugin.v1.DialectRequirementWire
-	60,  // 13: aiproxer.backendplugin.v1.DialectSupportWire.extension_types:type_name -> aiproxer.backendplugin.v1.ExtensionRequirementWire
-	100, // 14: aiproxer.backendplugin.v1.SecretBundle.values:type_name -> aiproxer.backendplugin.v1.SecretBundle.ValuesEntry
-	28,  // 15: aiproxer.backendplugin.v1.ConfigureRequest.secrets:type_name -> aiproxer.backendplugin.v1.SecretBundle
-	29,  // 16: aiproxer.backendplugin.v1.ConfigureRequest.runtime_policy:type_name -> aiproxer.backendplugin.v1.RuntimePolicy
-	36,  // 17: aiproxer.backendplugin.v1.ResolveProfileResponse.profile:type_name -> aiproxer.backendplugin.v1.ResolvedProfile
-	25,  // 18: aiproxer.backendplugin.v1.ResolvedProfile.capabilities:type_name -> aiproxer.backendplugin.v1.CapabilitySummary
-	27,  // 19: aiproxer.backendplugin.v1.ResolvedProfile.transport_capabilities:type_name -> aiproxer.backendplugin.v1.TransportCapabilitySummary
-	26,  // 20: aiproxer.backendplugin.v1.ResolvedProfile.dialect_support:type_name -> aiproxer.backendplugin.v1.DialectSupportWire
-	38,  // 21: aiproxer.backendplugin.v1.ResolvedProfile.prompt_cache_profile:type_name -> aiproxer.backendplugin.v1.PromptCacheProfile
-	37,  // 22: aiproxer.backendplugin.v1.ResolvedProfile.reasoning_effort_values:type_name -> aiproxer.backendplugin.v1.ReasoningEffortValuesV1
-	15,  // 23: aiproxer.backendplugin.v1.PromptCacheProfile.lifecycle_kinds:type_name -> aiproxer.backendplugin.v1.PromptCacheLifecycle
-	15,  // 24: aiproxer.backendplugin.v1.PromptCacheObservation.lifecycle:type_name -> aiproxer.backendplugin.v1.PromptCacheLifecycle
-	39,  // 25: aiproxer.backendplugin.v1.PromptCacheObservation.timing:type_name -> aiproxer.backendplugin.v1.PromptCacheTiming
-	40,  // 26: aiproxer.backendplugin.v1.PromptCacheObservation.evidence:type_name -> aiproxer.backendplugin.v1.PromptCacheEvidence
-	16,  // 27: aiproxer.backendplugin.v1.RenewPromptCacheResponse.status:type_name -> aiproxer.backendplugin.v1.PromptCacheRenewStatus
-	41,  // 28: aiproxer.backendplugin.v1.RenewPromptCacheResponse.observation:type_name -> aiproxer.backendplugin.v1.PromptCacheObservation
-	40,  // 29: aiproxer.backendplugin.v1.RenewPromptCacheResponse.evidence:type_name -> aiproxer.backendplugin.v1.PromptCacheEvidence
-	74,  // 30: aiproxer.backendplugin.v1.RenewPromptCacheResponse.accounting:type_name -> aiproxer.backendplugin.v1.AccountingEvidence
-	48,  // 31: aiproxer.backendplugin.v1.ListModelsResponse.models:type_name -> aiproxer.backendplugin.v1.ModelDescriptor
-	25,  // 32: aiproxer.backendplugin.v1.ModelDescriptor.capabilities:type_name -> aiproxer.backendplugin.v1.CapabilitySummary
-	56,  // 33: aiproxer.backendplugin.v1.CountTokensRequest.invocation:type_name -> aiproxer.backendplugin.v1.Invocation
-	53,  // 34: aiproxer.backendplugin.v1.CountTokensResponse.presence:type_name -> aiproxer.backendplugin.v1.UsagePresence
-	54,  // 35: aiproxer.backendplugin.v1.FinalizeBillingResponse.usage:type_name -> aiproxer.backendplugin.v1.UsageEvidence
-	84,  // 36: aiproxer.backendplugin.v1.FinalizeBillingResponse.accounting_evidence_v2:type_name -> aiproxer.backendplugin.v1.AccountingEvidenceV2
-	53,  // 37: aiproxer.backendplugin.v1.UsageEvidence.presence:type_name -> aiproxer.backendplugin.v1.UsagePresence
-	55,  // 38: aiproxer.backendplugin.v1.UsageEvidence.raw_usage_json:type_name -> aiproxer.backendplugin.v1.RawJSONValue
-	69,  // 39: aiproxer.backendplugin.v1.Invocation.instructions:type_name -> aiproxer.backendplugin.v1.Message
-	69,  // 40: aiproxer.backendplugin.v1.Invocation.messages:type_name -> aiproxer.backendplugin.v1.Message
-	71,  // 41: aiproxer.backendplugin.v1.Invocation.tools:type_name -> aiproxer.backendplugin.v1.ToolDef
-	72,  // 42: aiproxer.backendplugin.v1.Invocation.options:type_name -> aiproxer.backendplugin.v1.GenerationOptions
-	101, // 43: aiproxer.backendplugin.v1.Invocation.safe_metadata:type_name -> aiproxer.backendplugin.v1.Invocation.SafeMetadataEntry
-	61,  // 44: aiproxer.backendplugin.v1.Invocation.items:type_name -> aiproxer.backendplugin.v1.InvocationItem
-	58,  // 45: aiproxer.backendplugin.v1.Invocation.protocol_requirements:type_name -> aiproxer.backendplugin.v1.ProtocolRequirementsWire
-	57,  // 46: aiproxer.backendplugin.v1.Invocation.semantic_extensions:type_name -> aiproxer.backendplugin.v1.SemanticExtensionWire
-	17,  // 47: aiproxer.backendplugin.v1.SemanticExtensionWire.presence:type_name -> aiproxer.backendplugin.v1.SemanticExtensionWire.Presence
-	59,  // 48: aiproxer.backendplugin.v1.ProtocolRequirementsWire.item_dialects:type_name -> aiproxer.backendplugin.v1.DialectRequirementWire
-	59,  // 49: aiproxer.backendplugin.v1.ProtocolRequirementsWire.reasoning_dialects:type_name -> aiproxer.backendplugin.v1.DialectRequirementWire
-	59,  // 50: aiproxer.backendplugin.v1.ProtocolRequirementsWire.compaction_dialects:type_name -> aiproxer.backendplugin.v1.DialectRequirementWire
-	60,  // 51: aiproxer.backendplugin.v1.ProtocolRequirementsWire.extension_types:type_name -> aiproxer.backendplugin.v1.ExtensionRequirementWire
-	3,   // 52: aiproxer.backendplugin.v1.InvocationItem.role:type_name -> aiproxer.backendplugin.v1.Role
-	66,  // 53: aiproxer.backendplugin.v1.InvocationItem.content:type_name -> aiproxer.backendplugin.v1.InvocationContentPart
-	67,  // 54: aiproxer.backendplugin.v1.InvocationItem.tool_call:type_name -> aiproxer.backendplugin.v1.InvocationToolCall
-	68,  // 55: aiproxer.backendplugin.v1.InvocationItem.tool_result:type_name -> aiproxer.backendplugin.v1.InvocationToolResult
-	62,  // 56: aiproxer.backendplugin.v1.InvocationItem.item_reference:type_name -> aiproxer.backendplugin.v1.InvocationItemReference
-	63,  // 57: aiproxer.backendplugin.v1.InvocationItem.reasoning:type_name -> aiproxer.backendplugin.v1.InvocationReasoningItem
-	64,  // 58: aiproxer.backendplugin.v1.InvocationItem.compaction:type_name -> aiproxer.backendplugin.v1.InvocationCompactionItem
-	65,  // 59: aiproxer.backendplugin.v1.InvocationItem.extension:type_name -> aiproxer.backendplugin.v1.InvocationExtensionItem
-	55,  // 60: aiproxer.backendplugin.v1.InvocationReasoningItem.opaque:type_name -> aiproxer.backendplugin.v1.RawJSONValue
-	55,  // 61: aiproxer.backendplugin.v1.InvocationReasoningItem.summary:type_name -> aiproxer.backendplugin.v1.RawJSONValue
-	55,  // 62: aiproxer.backendplugin.v1.InvocationReasoningItem.content:type_name -> aiproxer.backendplugin.v1.RawJSONValue
-	55,  // 63: aiproxer.backendplugin.v1.InvocationReasoningItem.encrypted_content:type_name -> aiproxer.backendplugin.v1.RawJSONValue
-	55,  // 64: aiproxer.backendplugin.v1.InvocationCompactionItem.opaque:type_name -> aiproxer.backendplugin.v1.RawJSONValue
-	55,  // 65: aiproxer.backendplugin.v1.InvocationExtensionItem.opaque:type_name -> aiproxer.backendplugin.v1.RawJSONValue
-	4,   // 66: aiproxer.backendplugin.v1.InvocationContentPart.kind:type_name -> aiproxer.backendplugin.v1.PartKind
-	55,  // 67: aiproxer.backendplugin.v1.InvocationContentPart.reasoning_opaque:type_name -> aiproxer.backendplugin.v1.RawJSONValue
-	55,  // 68: aiproxer.backendplugin.v1.InvocationContentPart.annotation_data:type_name -> aiproxer.backendplugin.v1.RawJSONValue
-	55,  // 69: aiproxer.backendplugin.v1.InvocationContentPart.extension_data:type_name -> aiproxer.backendplugin.v1.RawJSONValue
-	55,  // 70: aiproxer.backendplugin.v1.InvocationContentPart.reasoning_summary:type_name -> aiproxer.backendplugin.v1.RawJSONValue
-	55,  // 71: aiproxer.backendplugin.v1.InvocationContentPart.reasoning_content:type_name -> aiproxer.backendplugin.v1.RawJSONValue
-	55,  // 72: aiproxer.backendplugin.v1.InvocationContentPart.reasoning_encrypted_content:type_name -> aiproxer.backendplugin.v1.RawJSONValue
-	55,  // 73: aiproxer.backendplugin.v1.InvocationToolCall.arguments:type_name -> aiproxer.backendplugin.v1.RawJSONValue
-	66,  // 74: aiproxer.backendplugin.v1.InvocationToolResult.structured_parts:type_name -> aiproxer.backendplugin.v1.InvocationContentPart
-	3,   // 75: aiproxer.backendplugin.v1.Message.role:type_name -> aiproxer.backendplugin.v1.Role
-	70,  // 76: aiproxer.backendplugin.v1.Message.parts:type_name -> aiproxer.backendplugin.v1.Part
-	4,   // 77: aiproxer.backendplugin.v1.Part.kind:type_name -> aiproxer.backendplugin.v1.PartKind
-	55,  // 78: aiproxer.backendplugin.v1.Part.tool_args_json:type_name -> aiproxer.backendplugin.v1.RawJSONValue
-	55,  // 79: aiproxer.backendplugin.v1.Part.reasoning_opaque:type_name -> aiproxer.backendplugin.v1.RawJSONValue
-	55,  // 80: aiproxer.backendplugin.v1.Part.reasoning_summary:type_name -> aiproxer.backendplugin.v1.RawJSONValue
-	55,  // 81: aiproxer.backendplugin.v1.Part.reasoning_content:type_name -> aiproxer.backendplugin.v1.RawJSONValue
-	55,  // 82: aiproxer.backendplugin.v1.Part.reasoning_encrypted_content:type_name -> aiproxer.backendplugin.v1.RawJSONValue
-	55,  // 83: aiproxer.backendplugin.v1.ToolDef.parameters_json:type_name -> aiproxer.backendplugin.v1.RawJSONValue
-	55,  // 84: aiproxer.backendplugin.v1.GenerationOptions.response_schema_json:type_name -> aiproxer.backendplugin.v1.RawJSONValue
-	8,   // 85: aiproxer.backendplugin.v1.ExecuteClientFrame.kind:type_name -> aiproxer.backendplugin.v1.ClientFrameKind
-	56,  // 86: aiproxer.backendplugin.v1.ExecuteClientFrame.invocation:type_name -> aiproxer.backendplugin.v1.Invocation
-	6,   // 87: aiproxer.backendplugin.v1.ExecuteClientFrame.cancel_reason:type_name -> aiproxer.backendplugin.v1.CancelReason
-	53,  // 88: aiproxer.backendplugin.v1.AccountingEvidence.presence:type_name -> aiproxer.backendplugin.v1.UsagePresence
-	10,  // 89: aiproxer.backendplugin.v1.AccountingEvidence.source:type_name -> aiproxer.backendplugin.v1.AccountingSource
-	11,  // 90: aiproxer.backendplugin.v1.AccountingEvidence.authority:type_name -> aiproxer.backendplugin.v1.AccountingAuthority
-	12,  // 91: aiproxer.backendplugin.v1.AccountingEvidence.plane:type_name -> aiproxer.backendplugin.v1.AccountingPlane
-	13,  // 92: aiproxer.backendplugin.v1.CanonicalEvent.kind:type_name -> aiproxer.backendplugin.v1.EventKind
-	54,  // 93: aiproxer.backendplugin.v1.CanonicalEvent.usage:type_name -> aiproxer.backendplugin.v1.UsageEvidence
-	79,  // 94: aiproxer.backendplugin.v1.CanonicalEvent.error:type_name -> aiproxer.backendplugin.v1.PluginError
-	55,  // 95: aiproxer.backendplugin.v1.CanonicalEvent.reasoning_summary:type_name -> aiproxer.backendplugin.v1.RawJSONValue
-	55,  // 96: aiproxer.backendplugin.v1.CanonicalEvent.reasoning_content:type_name -> aiproxer.backendplugin.v1.RawJSONValue
-	55,  // 97: aiproxer.backendplugin.v1.CanonicalEvent.reasoning_encrypted_content:type_name -> aiproxer.backendplugin.v1.RawJSONValue
-	14,  // 98: aiproxer.backendplugin.v1.Terminal.status:type_name -> aiproxer.backendplugin.v1.TerminalStatus
-	79,  // 99: aiproxer.backendplugin.v1.Terminal.error:type_name -> aiproxer.backendplugin.v1.PluginError
-	6,   // 100: aiproxer.backendplugin.v1.CancelOutcome.reason:type_name -> aiproxer.backendplugin.v1.CancelReason
-	7,   // 101: aiproxer.backendplugin.v1.CancelOutcome.mode:type_name -> aiproxer.backendplugin.v1.CancelMode
-	9,   // 102: aiproxer.backendplugin.v1.ExecuteServerFrame.kind:type_name -> aiproxer.backendplugin.v1.ServerFrameKind
-	75,  // 103: aiproxer.backendplugin.v1.ExecuteServerFrame.event:type_name -> aiproxer.backendplugin.v1.CanonicalEvent
-	77,  // 104: aiproxer.backendplugin.v1.ExecuteServerFrame.cancel_outcome:type_name -> aiproxer.backendplugin.v1.CancelOutcome
-	76,  // 105: aiproxer.backendplugin.v1.ExecuteServerFrame.terminal:type_name -> aiproxer.backendplugin.v1.Terminal
-	74,  // 106: aiproxer.backendplugin.v1.ExecuteServerFrame.accounting_evidence:type_name -> aiproxer.backendplugin.v1.AccountingEvidence
-	41,  // 107: aiproxer.backendplugin.v1.ExecuteServerFrame.prompt_cache_observation:type_name -> aiproxer.backendplugin.v1.PromptCacheObservation
-	84,  // 108: aiproxer.backendplugin.v1.ExecuteServerFrame.accounting_evidence_v2:type_name -> aiproxer.backendplugin.v1.AccountingEvidenceV2
-	5,   // 109: aiproxer.backendplugin.v1.PluginError.code:type_name -> aiproxer.backendplugin.v1.ErrorCode
-	99,  // 110: aiproxer.backendplugin.v1.AccountingEvidenceV2.observation:type_name -> aiproxer.backendplugin.v1.EconomicObservationV2
-	86,  // 111: aiproxer.backendplugin.v1.EconomicComponentKeyV2.dimensions:type_name -> aiproxer.backendplugin.v1.EconomicDimensionV2
-	87,  // 112: aiproxer.backendplugin.v1.EconomicMeasureV2.key:type_name -> aiproxer.backendplugin.v1.EconomicComponentKeyV2
-	85,  // 113: aiproxer.backendplugin.v1.EconomicMeasureV2.value:type_name -> aiproxer.backendplugin.v1.EconomicDecimalV2
-	91,  // 114: aiproxer.backendplugin.v1.EconomicScopeV2.principal_id:type_name -> aiproxer.backendplugin.v1.EconomicScopeValueV2
-	91,  // 115: aiproxer.backendplugin.v1.EconomicScopeV2.display_name:type_name -> aiproxer.backendplugin.v1.EconomicScopeValueV2
-	91,  // 116: aiproxer.backendplugin.v1.EconomicScopeV2.auth_method:type_name -> aiproxer.backendplugin.v1.EconomicScopeValueV2
-	91,  // 117: aiproxer.backendplugin.v1.EconomicScopeV2.credential_id:type_name -> aiproxer.backendplugin.v1.EconomicScopeValueV2
-	102, // 118: aiproxer.backendplugin.v1.EconomicScopeV2.safe_claims:type_name -> aiproxer.backendplugin.v1.EconomicScopeV2.SafeClaimsEntry
-	91,  // 119: aiproxer.backendplugin.v1.EconomicScopeV2.tenant_id:type_name -> aiproxer.backendplugin.v1.EconomicScopeValueV2
-	91,  // 120: aiproxer.backendplugin.v1.EconomicScopeV2.organization_id:type_name -> aiproxer.backendplugin.v1.EconomicScopeValueV2
-	91,  // 121: aiproxer.backendplugin.v1.EconomicScopeV2.workspace_id:type_name -> aiproxer.backendplugin.v1.EconomicScopeValueV2
-	91,  // 122: aiproxer.backendplugin.v1.EconomicScopeV2.project_id:type_name -> aiproxer.backendplugin.v1.EconomicScopeValueV2
-	91,  // 123: aiproxer.backendplugin.v1.EconomicScopeV2.department_id:type_name -> aiproxer.backendplugin.v1.EconomicScopeValueV2
-	91,  // 124: aiproxer.backendplugin.v1.EconomicScopeV2.cost_center_id:type_name -> aiproxer.backendplugin.v1.EconomicScopeValueV2
-	103, // 125: aiproxer.backendplugin.v1.EconomicScopeV2.policy_labels:type_name -> aiproxer.backendplugin.v1.EconomicScopeV2.PolicyLabelsEntry
-	91,  // 126: aiproxer.backendplugin.v1.EconomicScopeV2.parent_trace_id:type_name -> aiproxer.backendplugin.v1.EconomicScopeValueV2
-	93,  // 127: aiproxer.backendplugin.v1.EconomicCoverageV2.ref:type_name -> aiproxer.backendplugin.v1.EconomicChargeRefV2
-	87,  // 128: aiproxer.backendplugin.v1.EconomicChargeV2.component:type_name -> aiproxer.backendplugin.v1.EconomicComponentKeyV2
-	85,  // 129: aiproxer.backendplugin.v1.EconomicChargeV2.amount:type_name -> aiproxer.backendplugin.v1.EconomicDecimalV2
-	95,  // 130: aiproxer.backendplugin.v1.EconomicChargeV2.payer:type_name -> aiproxer.backendplugin.v1.EconomicPaymentPartyV2
-	94,  // 131: aiproxer.backendplugin.v1.EconomicChargeV2.covers:type_name -> aiproxer.backendplugin.v1.EconomicCoverageV2
-	89,  // 132: aiproxer.backendplugin.v1.EconomicObservationV2.subject:type_name -> aiproxer.backendplugin.v1.EconomicSubjectV2
-	90,  // 133: aiproxer.backendplugin.v1.EconomicObservationV2.correlation:type_name -> aiproxer.backendplugin.v1.EconomicCorrelationV2
-	92,  // 134: aiproxer.backendplugin.v1.EconomicObservationV2.scope:type_name -> aiproxer.backendplugin.v1.EconomicScopeV2
-	88,  // 135: aiproxer.backendplugin.v1.EconomicObservationV2.measures:type_name -> aiproxer.backendplugin.v1.EconomicMeasureV2
-	96,  // 136: aiproxer.backendplugin.v1.EconomicObservationV2.charges:type_name -> aiproxer.backendplugin.v1.EconomicChargeV2
-	97,  // 137: aiproxer.backendplugin.v1.EconomicObservationV2.supersedes:type_name -> aiproxer.backendplugin.v1.EconomicObservationRefV2
-	98,  // 138: aiproxer.backendplugin.v1.EconomicObservationV2.evidence:type_name -> aiproxer.backendplugin.v1.EconomicEvidenceFieldV2
-	19,  // 139: aiproxer.backendplugin.v1.BackendPlugin.Negotiate:input_type -> aiproxer.backendplugin.v1.NegotiateRequest
-	21,  // 140: aiproxer.backendplugin.v1.BackendPlugin.Describe:input_type -> aiproxer.backendplugin.v1.DescribeRequest
-	30,  // 141: aiproxer.backendplugin.v1.BackendPlugin.Configure:input_type -> aiproxer.backendplugin.v1.ConfigureRequest
-	32,  // 142: aiproxer.backendplugin.v1.BackendPlugin.CloseInstance:input_type -> aiproxer.backendplugin.v1.CloseInstanceRequest
-	34,  // 143: aiproxer.backendplugin.v1.BackendPlugin.ResolveProfile:input_type -> aiproxer.backendplugin.v1.ResolveProfileRequest
-	46,  // 144: aiproxer.backendplugin.v1.BackendPlugin.ListModels:input_type -> aiproxer.backendplugin.v1.ListModelsRequest
-	49,  // 145: aiproxer.backendplugin.v1.BackendPlugin.CountTokens:input_type -> aiproxer.backendplugin.v1.CountTokensRequest
-	51,  // 146: aiproxer.backendplugin.v1.BackendPlugin.FinalizeBilling:input_type -> aiproxer.backendplugin.v1.FinalizeBillingRequest
-	42,  // 147: aiproxer.backendplugin.v1.BackendPlugin.RenewPromptCache:input_type -> aiproxer.backendplugin.v1.RenewPromptCacheRequest
-	44,  // 148: aiproxer.backendplugin.v1.BackendPlugin.ReleasePromptCache:input_type -> aiproxer.backendplugin.v1.ReleasePromptCacheRequest
-	73,  // 149: aiproxer.backendplugin.v1.BackendPlugin.Execute:input_type -> aiproxer.backendplugin.v1.ExecuteClientFrame
-	80,  // 150: aiproxer.backendplugin.v1.BackendPlugin.Health:input_type -> aiproxer.backendplugin.v1.HealthRequest
-	82,  // 151: aiproxer.backendplugin.v1.BackendPlugin.GracefulShutdown:input_type -> aiproxer.backendplugin.v1.GracefulShutdownRequest
-	20,  // 152: aiproxer.backendplugin.v1.BackendPlugin.Negotiate:output_type -> aiproxer.backendplugin.v1.NegotiateResponse
-	22,  // 153: aiproxer.backendplugin.v1.BackendPlugin.Describe:output_type -> aiproxer.backendplugin.v1.DescribeResponse
-	31,  // 154: aiproxer.backendplugin.v1.BackendPlugin.Configure:output_type -> aiproxer.backendplugin.v1.ConfigureResponse
-	33,  // 155: aiproxer.backendplugin.v1.BackendPlugin.CloseInstance:output_type -> aiproxer.backendplugin.v1.CloseInstanceResponse
-	35,  // 156: aiproxer.backendplugin.v1.BackendPlugin.ResolveProfile:output_type -> aiproxer.backendplugin.v1.ResolveProfileResponse
-	47,  // 157: aiproxer.backendplugin.v1.BackendPlugin.ListModels:output_type -> aiproxer.backendplugin.v1.ListModelsResponse
-	50,  // 158: aiproxer.backendplugin.v1.BackendPlugin.CountTokens:output_type -> aiproxer.backendplugin.v1.CountTokensResponse
-	52,  // 159: aiproxer.backendplugin.v1.BackendPlugin.FinalizeBilling:output_type -> aiproxer.backendplugin.v1.FinalizeBillingResponse
-	43,  // 160: aiproxer.backendplugin.v1.BackendPlugin.RenewPromptCache:output_type -> aiproxer.backendplugin.v1.RenewPromptCacheResponse
-	45,  // 161: aiproxer.backendplugin.v1.BackendPlugin.ReleasePromptCache:output_type -> aiproxer.backendplugin.v1.ReleasePromptCacheResponse
-	78,  // 162: aiproxer.backendplugin.v1.BackendPlugin.Execute:output_type -> aiproxer.backendplugin.v1.ExecuteServerFrame
-	81,  // 163: aiproxer.backendplugin.v1.BackendPlugin.Health:output_type -> aiproxer.backendplugin.v1.HealthResponse
-	83,  // 164: aiproxer.backendplugin.v1.BackendPlugin.GracefulShutdown:output_type -> aiproxer.backendplugin.v1.GracefulShutdownResponse
-	152, // [152:165] is the sub-list for method output_type
-	139, // [139:152] is the sub-list for method input_type
-	139, // [139:139] is the sub-list for extension type_name
-	139, // [139:139] is the sub-list for extension extendee
-	0,   // [0:139] is the sub-list for field type_name
+	27,  // 8: aiproxer.backendplugin.v1.FactoryDescriptor.static_capabilities:type_name -> aiproxer.backendplugin.v1.CapabilitySummary
+	29,  // 9: aiproxer.backendplugin.v1.FactoryDescriptor.transport_capabilities:type_name -> aiproxer.backendplugin.v1.TransportCapabilitySummary
+	64,  // 10: aiproxer.backendplugin.v1.DialectSupportWire.item_dialects:type_name -> aiproxer.backendplugin.v1.DialectRequirementWire
+	64,  // 11: aiproxer.backendplugin.v1.DialectSupportWire.reasoning_dialects:type_name -> aiproxer.backendplugin.v1.DialectRequirementWire
+	64,  // 12: aiproxer.backendplugin.v1.DialectSupportWire.compaction_dialects:type_name -> aiproxer.backendplugin.v1.DialectRequirementWire
+	65,  // 13: aiproxer.backendplugin.v1.DialectSupportWire.extension_types:type_name -> aiproxer.backendplugin.v1.ExtensionRequirementWire
+	105, // 14: aiproxer.backendplugin.v1.SecretBundle.values:type_name -> aiproxer.backendplugin.v1.SecretBundle.ValuesEntry
+	30,  // 15: aiproxer.backendplugin.v1.ConfigureRequest.secrets:type_name -> aiproxer.backendplugin.v1.SecretBundle
+	31,  // 16: aiproxer.backendplugin.v1.ConfigureRequest.runtime_policy:type_name -> aiproxer.backendplugin.v1.RuntimePolicy
+	38,  // 17: aiproxer.backendplugin.v1.ResolveProfileResponse.profile:type_name -> aiproxer.backendplugin.v1.ResolvedProfile
+	27,  // 18: aiproxer.backendplugin.v1.ResolvedProfile.capabilities:type_name -> aiproxer.backendplugin.v1.CapabilitySummary
+	29,  // 19: aiproxer.backendplugin.v1.ResolvedProfile.transport_capabilities:type_name -> aiproxer.backendplugin.v1.TransportCapabilitySummary
+	28,  // 20: aiproxer.backendplugin.v1.ResolvedProfile.dialect_support:type_name -> aiproxer.backendplugin.v1.DialectSupportWire
+	40,  // 21: aiproxer.backendplugin.v1.ResolvedProfile.prompt_cache_profile:type_name -> aiproxer.backendplugin.v1.PromptCacheProfile
+	39,  // 22: aiproxer.backendplugin.v1.ResolvedProfile.reasoning_effort_values:type_name -> aiproxer.backendplugin.v1.ReasoningEffortValuesV1
+	17,  // 23: aiproxer.backendplugin.v1.PromptCacheProfile.lifecycle_kinds:type_name -> aiproxer.backendplugin.v1.PromptCacheLifecycle
+	17,  // 24: aiproxer.backendplugin.v1.PromptCacheObservation.lifecycle:type_name -> aiproxer.backendplugin.v1.PromptCacheLifecycle
+	41,  // 25: aiproxer.backendplugin.v1.PromptCacheObservation.timing:type_name -> aiproxer.backendplugin.v1.PromptCacheTiming
+	42,  // 26: aiproxer.backendplugin.v1.PromptCacheObservation.evidence:type_name -> aiproxer.backendplugin.v1.PromptCacheEvidence
+	18,  // 27: aiproxer.backendplugin.v1.RenewPromptCacheResponse.status:type_name -> aiproxer.backendplugin.v1.PromptCacheRenewStatus
+	43,  // 28: aiproxer.backendplugin.v1.RenewPromptCacheResponse.observation:type_name -> aiproxer.backendplugin.v1.PromptCacheObservation
+	42,  // 29: aiproxer.backendplugin.v1.RenewPromptCacheResponse.evidence:type_name -> aiproxer.backendplugin.v1.PromptCacheEvidence
+	79,  // 30: aiproxer.backendplugin.v1.RenewPromptCacheResponse.accounting:type_name -> aiproxer.backendplugin.v1.AccountingEvidence
+	50,  // 31: aiproxer.backendplugin.v1.ListModelsResponse.models:type_name -> aiproxer.backendplugin.v1.ModelDescriptor
+	27,  // 32: aiproxer.backendplugin.v1.ModelDescriptor.capabilities:type_name -> aiproxer.backendplugin.v1.CapabilitySummary
+	58,  // 33: aiproxer.backendplugin.v1.CountTokensRequest.invocation:type_name -> aiproxer.backendplugin.v1.Invocation
+	55,  // 34: aiproxer.backendplugin.v1.CountTokensResponse.presence:type_name -> aiproxer.backendplugin.v1.UsagePresence
+	56,  // 35: aiproxer.backendplugin.v1.FinalizeBillingResponse.usage:type_name -> aiproxer.backendplugin.v1.UsageEvidence
+	89,  // 36: aiproxer.backendplugin.v1.FinalizeBillingResponse.accounting_evidence_v2:type_name -> aiproxer.backendplugin.v1.AccountingEvidenceV2
+	55,  // 37: aiproxer.backendplugin.v1.UsageEvidence.presence:type_name -> aiproxer.backendplugin.v1.UsagePresence
+	57,  // 38: aiproxer.backendplugin.v1.UsageEvidence.raw_usage_json:type_name -> aiproxer.backendplugin.v1.RawJSONValue
+	74,  // 39: aiproxer.backendplugin.v1.Invocation.instructions:type_name -> aiproxer.backendplugin.v1.Message
+	74,  // 40: aiproxer.backendplugin.v1.Invocation.messages:type_name -> aiproxer.backendplugin.v1.Message
+	76,  // 41: aiproxer.backendplugin.v1.Invocation.tools:type_name -> aiproxer.backendplugin.v1.ToolDef
+	77,  // 42: aiproxer.backendplugin.v1.Invocation.options:type_name -> aiproxer.backendplugin.v1.GenerationOptions
+	106, // 43: aiproxer.backendplugin.v1.Invocation.safe_metadata:type_name -> aiproxer.backendplugin.v1.Invocation.SafeMetadataEntry
+	66,  // 44: aiproxer.backendplugin.v1.Invocation.items:type_name -> aiproxer.backendplugin.v1.InvocationItem
+	63,  // 45: aiproxer.backendplugin.v1.Invocation.protocol_requirements:type_name -> aiproxer.backendplugin.v1.ProtocolRequirementsWire
+	62,  // 46: aiproxer.backendplugin.v1.Invocation.semantic_extensions:type_name -> aiproxer.backendplugin.v1.SemanticExtensionWire
+	59,  // 47: aiproxer.backendplugin.v1.Invocation.blobs:type_name -> aiproxer.backendplugin.v1.InvocationBlob
+	60,  // 48: aiproxer.backendplugin.v1.InvocationBlob.slot:type_name -> aiproxer.backendplugin.v1.InvocationBlobSlot
+	9,   // 49: aiproxer.backendplugin.v1.InvocationBlobSlot.plane:type_name -> aiproxer.backendplugin.v1.InvocationBlobPlane
+	10,  // 50: aiproxer.backendplugin.v1.InvocationBlobSlot.field:type_name -> aiproxer.backendplugin.v1.InvocationBlobField
+	19,  // 51: aiproxer.backendplugin.v1.SemanticExtensionWire.presence:type_name -> aiproxer.backendplugin.v1.SemanticExtensionWire.Presence
+	64,  // 52: aiproxer.backendplugin.v1.ProtocolRequirementsWire.item_dialects:type_name -> aiproxer.backendplugin.v1.DialectRequirementWire
+	64,  // 53: aiproxer.backendplugin.v1.ProtocolRequirementsWire.reasoning_dialects:type_name -> aiproxer.backendplugin.v1.DialectRequirementWire
+	64,  // 54: aiproxer.backendplugin.v1.ProtocolRequirementsWire.compaction_dialects:type_name -> aiproxer.backendplugin.v1.DialectRequirementWire
+	65,  // 55: aiproxer.backendplugin.v1.ProtocolRequirementsWire.extension_types:type_name -> aiproxer.backendplugin.v1.ExtensionRequirementWire
+	3,   // 56: aiproxer.backendplugin.v1.InvocationItem.role:type_name -> aiproxer.backendplugin.v1.Role
+	71,  // 57: aiproxer.backendplugin.v1.InvocationItem.content:type_name -> aiproxer.backendplugin.v1.InvocationContentPart
+	72,  // 58: aiproxer.backendplugin.v1.InvocationItem.tool_call:type_name -> aiproxer.backendplugin.v1.InvocationToolCall
+	73,  // 59: aiproxer.backendplugin.v1.InvocationItem.tool_result:type_name -> aiproxer.backendplugin.v1.InvocationToolResult
+	67,  // 60: aiproxer.backendplugin.v1.InvocationItem.item_reference:type_name -> aiproxer.backendplugin.v1.InvocationItemReference
+	68,  // 61: aiproxer.backendplugin.v1.InvocationItem.reasoning:type_name -> aiproxer.backendplugin.v1.InvocationReasoningItem
+	69,  // 62: aiproxer.backendplugin.v1.InvocationItem.compaction:type_name -> aiproxer.backendplugin.v1.InvocationCompactionItem
+	70,  // 63: aiproxer.backendplugin.v1.InvocationItem.extension:type_name -> aiproxer.backendplugin.v1.InvocationExtensionItem
+	57,  // 64: aiproxer.backendplugin.v1.InvocationReasoningItem.opaque:type_name -> aiproxer.backendplugin.v1.RawJSONValue
+	57,  // 65: aiproxer.backendplugin.v1.InvocationReasoningItem.summary:type_name -> aiproxer.backendplugin.v1.RawJSONValue
+	57,  // 66: aiproxer.backendplugin.v1.InvocationReasoningItem.content:type_name -> aiproxer.backendplugin.v1.RawJSONValue
+	57,  // 67: aiproxer.backendplugin.v1.InvocationReasoningItem.encrypted_content:type_name -> aiproxer.backendplugin.v1.RawJSONValue
+	57,  // 68: aiproxer.backendplugin.v1.InvocationCompactionItem.opaque:type_name -> aiproxer.backendplugin.v1.RawJSONValue
+	57,  // 69: aiproxer.backendplugin.v1.InvocationExtensionItem.opaque:type_name -> aiproxer.backendplugin.v1.RawJSONValue
+	4,   // 70: aiproxer.backendplugin.v1.InvocationContentPart.kind:type_name -> aiproxer.backendplugin.v1.PartKind
+	57,  // 71: aiproxer.backendplugin.v1.InvocationContentPart.reasoning_opaque:type_name -> aiproxer.backendplugin.v1.RawJSONValue
+	57,  // 72: aiproxer.backendplugin.v1.InvocationContentPart.annotation_data:type_name -> aiproxer.backendplugin.v1.RawJSONValue
+	57,  // 73: aiproxer.backendplugin.v1.InvocationContentPart.extension_data:type_name -> aiproxer.backendplugin.v1.RawJSONValue
+	57,  // 74: aiproxer.backendplugin.v1.InvocationContentPart.reasoning_summary:type_name -> aiproxer.backendplugin.v1.RawJSONValue
+	57,  // 75: aiproxer.backendplugin.v1.InvocationContentPart.reasoning_content:type_name -> aiproxer.backendplugin.v1.RawJSONValue
+	57,  // 76: aiproxer.backendplugin.v1.InvocationContentPart.reasoning_encrypted_content:type_name -> aiproxer.backendplugin.v1.RawJSONValue
+	71,  // 77: aiproxer.backendplugin.v1.InvocationToolResult.structured_parts:type_name -> aiproxer.backendplugin.v1.InvocationContentPart
+	3,   // 78: aiproxer.backendplugin.v1.Message.role:type_name -> aiproxer.backendplugin.v1.Role
+	75,  // 79: aiproxer.backendplugin.v1.Message.parts:type_name -> aiproxer.backendplugin.v1.Part
+	4,   // 80: aiproxer.backendplugin.v1.Part.kind:type_name -> aiproxer.backendplugin.v1.PartKind
+	57,  // 81: aiproxer.backendplugin.v1.Part.tool_args_json:type_name -> aiproxer.backendplugin.v1.RawJSONValue
+	57,  // 82: aiproxer.backendplugin.v1.Part.reasoning_opaque:type_name -> aiproxer.backendplugin.v1.RawJSONValue
+	57,  // 83: aiproxer.backendplugin.v1.Part.reasoning_summary:type_name -> aiproxer.backendplugin.v1.RawJSONValue
+	57,  // 84: aiproxer.backendplugin.v1.Part.reasoning_content:type_name -> aiproxer.backendplugin.v1.RawJSONValue
+	57,  // 85: aiproxer.backendplugin.v1.Part.reasoning_encrypted_content:type_name -> aiproxer.backendplugin.v1.RawJSONValue
+	57,  // 86: aiproxer.backendplugin.v1.ToolDef.parameters_json:type_name -> aiproxer.backendplugin.v1.RawJSONValue
+	57,  // 87: aiproxer.backendplugin.v1.GenerationOptions.response_schema_json:type_name -> aiproxer.backendplugin.v1.RawJSONValue
+	8,   // 88: aiproxer.backendplugin.v1.ExecuteClientFrame.kind:type_name -> aiproxer.backendplugin.v1.ClientFrameKind
+	58,  // 89: aiproxer.backendplugin.v1.ExecuteClientFrame.invocation:type_name -> aiproxer.backendplugin.v1.Invocation
+	6,   // 90: aiproxer.backendplugin.v1.ExecuteClientFrame.cancel_reason:type_name -> aiproxer.backendplugin.v1.CancelReason
+	61,  // 91: aiproxer.backendplugin.v1.ExecuteClientFrame.blob_chunk:type_name -> aiproxer.backendplugin.v1.InvocationBlobChunk
+	55,  // 92: aiproxer.backendplugin.v1.AccountingEvidence.presence:type_name -> aiproxer.backendplugin.v1.UsagePresence
+	12,  // 93: aiproxer.backendplugin.v1.AccountingEvidence.source:type_name -> aiproxer.backendplugin.v1.AccountingSource
+	13,  // 94: aiproxer.backendplugin.v1.AccountingEvidence.authority:type_name -> aiproxer.backendplugin.v1.AccountingAuthority
+	14,  // 95: aiproxer.backendplugin.v1.AccountingEvidence.plane:type_name -> aiproxer.backendplugin.v1.AccountingPlane
+	15,  // 96: aiproxer.backendplugin.v1.CanonicalEvent.kind:type_name -> aiproxer.backendplugin.v1.EventKind
+	56,  // 97: aiproxer.backendplugin.v1.CanonicalEvent.usage:type_name -> aiproxer.backendplugin.v1.UsageEvidence
+	84,  // 98: aiproxer.backendplugin.v1.CanonicalEvent.error:type_name -> aiproxer.backendplugin.v1.PluginError
+	57,  // 99: aiproxer.backendplugin.v1.CanonicalEvent.reasoning_summary:type_name -> aiproxer.backendplugin.v1.RawJSONValue
+	57,  // 100: aiproxer.backendplugin.v1.CanonicalEvent.reasoning_content:type_name -> aiproxer.backendplugin.v1.RawJSONValue
+	57,  // 101: aiproxer.backendplugin.v1.CanonicalEvent.reasoning_encrypted_content:type_name -> aiproxer.backendplugin.v1.RawJSONValue
+	16,  // 102: aiproxer.backendplugin.v1.Terminal.status:type_name -> aiproxer.backendplugin.v1.TerminalStatus
+	84,  // 103: aiproxer.backendplugin.v1.Terminal.error:type_name -> aiproxer.backendplugin.v1.PluginError
+	6,   // 104: aiproxer.backendplugin.v1.CancelOutcome.reason:type_name -> aiproxer.backendplugin.v1.CancelReason
+	7,   // 105: aiproxer.backendplugin.v1.CancelOutcome.mode:type_name -> aiproxer.backendplugin.v1.CancelMode
+	11,  // 106: aiproxer.backendplugin.v1.ExecuteServerFrame.kind:type_name -> aiproxer.backendplugin.v1.ServerFrameKind
+	80,  // 107: aiproxer.backendplugin.v1.ExecuteServerFrame.event:type_name -> aiproxer.backendplugin.v1.CanonicalEvent
+	82,  // 108: aiproxer.backendplugin.v1.ExecuteServerFrame.cancel_outcome:type_name -> aiproxer.backendplugin.v1.CancelOutcome
+	81,  // 109: aiproxer.backendplugin.v1.ExecuteServerFrame.terminal:type_name -> aiproxer.backendplugin.v1.Terminal
+	79,  // 110: aiproxer.backendplugin.v1.ExecuteServerFrame.accounting_evidence:type_name -> aiproxer.backendplugin.v1.AccountingEvidence
+	43,  // 111: aiproxer.backendplugin.v1.ExecuteServerFrame.prompt_cache_observation:type_name -> aiproxer.backendplugin.v1.PromptCacheObservation
+	89,  // 112: aiproxer.backendplugin.v1.ExecuteServerFrame.accounting_evidence_v2:type_name -> aiproxer.backendplugin.v1.AccountingEvidenceV2
+	5,   // 113: aiproxer.backendplugin.v1.PluginError.code:type_name -> aiproxer.backendplugin.v1.ErrorCode
+	104, // 114: aiproxer.backendplugin.v1.AccountingEvidenceV2.observation:type_name -> aiproxer.backendplugin.v1.EconomicObservationV2
+	91,  // 115: aiproxer.backendplugin.v1.EconomicComponentKeyV2.dimensions:type_name -> aiproxer.backendplugin.v1.EconomicDimensionV2
+	92,  // 116: aiproxer.backendplugin.v1.EconomicMeasureV2.key:type_name -> aiproxer.backendplugin.v1.EconomicComponentKeyV2
+	90,  // 117: aiproxer.backendplugin.v1.EconomicMeasureV2.value:type_name -> aiproxer.backendplugin.v1.EconomicDecimalV2
+	96,  // 118: aiproxer.backendplugin.v1.EconomicScopeV2.principal_id:type_name -> aiproxer.backendplugin.v1.EconomicScopeValueV2
+	96,  // 119: aiproxer.backendplugin.v1.EconomicScopeV2.display_name:type_name -> aiproxer.backendplugin.v1.EconomicScopeValueV2
+	96,  // 120: aiproxer.backendplugin.v1.EconomicScopeV2.auth_method:type_name -> aiproxer.backendplugin.v1.EconomicScopeValueV2
+	96,  // 121: aiproxer.backendplugin.v1.EconomicScopeV2.credential_id:type_name -> aiproxer.backendplugin.v1.EconomicScopeValueV2
+	107, // 122: aiproxer.backendplugin.v1.EconomicScopeV2.safe_claims:type_name -> aiproxer.backendplugin.v1.EconomicScopeV2.SafeClaimsEntry
+	96,  // 123: aiproxer.backendplugin.v1.EconomicScopeV2.tenant_id:type_name -> aiproxer.backendplugin.v1.EconomicScopeValueV2
+	96,  // 124: aiproxer.backendplugin.v1.EconomicScopeV2.organization_id:type_name -> aiproxer.backendplugin.v1.EconomicScopeValueV2
+	96,  // 125: aiproxer.backendplugin.v1.EconomicScopeV2.workspace_id:type_name -> aiproxer.backendplugin.v1.EconomicScopeValueV2
+	96,  // 126: aiproxer.backendplugin.v1.EconomicScopeV2.project_id:type_name -> aiproxer.backendplugin.v1.EconomicScopeValueV2
+	96,  // 127: aiproxer.backendplugin.v1.EconomicScopeV2.department_id:type_name -> aiproxer.backendplugin.v1.EconomicScopeValueV2
+	96,  // 128: aiproxer.backendplugin.v1.EconomicScopeV2.cost_center_id:type_name -> aiproxer.backendplugin.v1.EconomicScopeValueV2
+	108, // 129: aiproxer.backendplugin.v1.EconomicScopeV2.policy_labels:type_name -> aiproxer.backendplugin.v1.EconomicScopeV2.PolicyLabelsEntry
+	96,  // 130: aiproxer.backendplugin.v1.EconomicScopeV2.parent_trace_id:type_name -> aiproxer.backendplugin.v1.EconomicScopeValueV2
+	98,  // 131: aiproxer.backendplugin.v1.EconomicCoverageV2.ref:type_name -> aiproxer.backendplugin.v1.EconomicChargeRefV2
+	92,  // 132: aiproxer.backendplugin.v1.EconomicChargeV2.component:type_name -> aiproxer.backendplugin.v1.EconomicComponentKeyV2
+	90,  // 133: aiproxer.backendplugin.v1.EconomicChargeV2.amount:type_name -> aiproxer.backendplugin.v1.EconomicDecimalV2
+	100, // 134: aiproxer.backendplugin.v1.EconomicChargeV2.payer:type_name -> aiproxer.backendplugin.v1.EconomicPaymentPartyV2
+	99,  // 135: aiproxer.backendplugin.v1.EconomicChargeV2.covers:type_name -> aiproxer.backendplugin.v1.EconomicCoverageV2
+	94,  // 136: aiproxer.backendplugin.v1.EconomicObservationV2.subject:type_name -> aiproxer.backendplugin.v1.EconomicSubjectV2
+	95,  // 137: aiproxer.backendplugin.v1.EconomicObservationV2.correlation:type_name -> aiproxer.backendplugin.v1.EconomicCorrelationV2
+	97,  // 138: aiproxer.backendplugin.v1.EconomicObservationV2.scope:type_name -> aiproxer.backendplugin.v1.EconomicScopeV2
+	93,  // 139: aiproxer.backendplugin.v1.EconomicObservationV2.measures:type_name -> aiproxer.backendplugin.v1.EconomicMeasureV2
+	101, // 140: aiproxer.backendplugin.v1.EconomicObservationV2.charges:type_name -> aiproxer.backendplugin.v1.EconomicChargeV2
+	102, // 141: aiproxer.backendplugin.v1.EconomicObservationV2.supersedes:type_name -> aiproxer.backendplugin.v1.EconomicObservationRefV2
+	103, // 142: aiproxer.backendplugin.v1.EconomicObservationV2.evidence:type_name -> aiproxer.backendplugin.v1.EconomicEvidenceFieldV2
+	21,  // 143: aiproxer.backendplugin.v1.BackendPlugin.Negotiate:input_type -> aiproxer.backendplugin.v1.NegotiateRequest
+	23,  // 144: aiproxer.backendplugin.v1.BackendPlugin.Describe:input_type -> aiproxer.backendplugin.v1.DescribeRequest
+	32,  // 145: aiproxer.backendplugin.v1.BackendPlugin.Configure:input_type -> aiproxer.backendplugin.v1.ConfigureRequest
+	34,  // 146: aiproxer.backendplugin.v1.BackendPlugin.CloseInstance:input_type -> aiproxer.backendplugin.v1.CloseInstanceRequest
+	36,  // 147: aiproxer.backendplugin.v1.BackendPlugin.ResolveProfile:input_type -> aiproxer.backendplugin.v1.ResolveProfileRequest
+	48,  // 148: aiproxer.backendplugin.v1.BackendPlugin.ListModels:input_type -> aiproxer.backendplugin.v1.ListModelsRequest
+	51,  // 149: aiproxer.backendplugin.v1.BackendPlugin.CountTokens:input_type -> aiproxer.backendplugin.v1.CountTokensRequest
+	53,  // 150: aiproxer.backendplugin.v1.BackendPlugin.FinalizeBilling:input_type -> aiproxer.backendplugin.v1.FinalizeBillingRequest
+	44,  // 151: aiproxer.backendplugin.v1.BackendPlugin.RenewPromptCache:input_type -> aiproxer.backendplugin.v1.RenewPromptCacheRequest
+	46,  // 152: aiproxer.backendplugin.v1.BackendPlugin.ReleasePromptCache:input_type -> aiproxer.backendplugin.v1.ReleasePromptCacheRequest
+	78,  // 153: aiproxer.backendplugin.v1.BackendPlugin.Execute:input_type -> aiproxer.backendplugin.v1.ExecuteClientFrame
+	85,  // 154: aiproxer.backendplugin.v1.BackendPlugin.Health:input_type -> aiproxer.backendplugin.v1.HealthRequest
+	87,  // 155: aiproxer.backendplugin.v1.BackendPlugin.GracefulShutdown:input_type -> aiproxer.backendplugin.v1.GracefulShutdownRequest
+	22,  // 156: aiproxer.backendplugin.v1.BackendPlugin.Negotiate:output_type -> aiproxer.backendplugin.v1.NegotiateResponse
+	24,  // 157: aiproxer.backendplugin.v1.BackendPlugin.Describe:output_type -> aiproxer.backendplugin.v1.DescribeResponse
+	33,  // 158: aiproxer.backendplugin.v1.BackendPlugin.Configure:output_type -> aiproxer.backendplugin.v1.ConfigureResponse
+	35,  // 159: aiproxer.backendplugin.v1.BackendPlugin.CloseInstance:output_type -> aiproxer.backendplugin.v1.CloseInstanceResponse
+	37,  // 160: aiproxer.backendplugin.v1.BackendPlugin.ResolveProfile:output_type -> aiproxer.backendplugin.v1.ResolveProfileResponse
+	49,  // 161: aiproxer.backendplugin.v1.BackendPlugin.ListModels:output_type -> aiproxer.backendplugin.v1.ListModelsResponse
+	52,  // 162: aiproxer.backendplugin.v1.BackendPlugin.CountTokens:output_type -> aiproxer.backendplugin.v1.CountTokensResponse
+	54,  // 163: aiproxer.backendplugin.v1.BackendPlugin.FinalizeBilling:output_type -> aiproxer.backendplugin.v1.FinalizeBillingResponse
+	45,  // 164: aiproxer.backendplugin.v1.BackendPlugin.RenewPromptCache:output_type -> aiproxer.backendplugin.v1.RenewPromptCacheResponse
+	47,  // 165: aiproxer.backendplugin.v1.BackendPlugin.ReleasePromptCache:output_type -> aiproxer.backendplugin.v1.ReleasePromptCacheResponse
+	83,  // 166: aiproxer.backendplugin.v1.BackendPlugin.Execute:output_type -> aiproxer.backendplugin.v1.ExecuteServerFrame
+	86,  // 167: aiproxer.backendplugin.v1.BackendPlugin.Health:output_type -> aiproxer.backendplugin.v1.HealthResponse
+	88,  // 168: aiproxer.backendplugin.v1.BackendPlugin.GracefulShutdown:output_type -> aiproxer.backendplugin.v1.GracefulShutdownResponse
+	156, // [156:169] is the sub-list for method output_type
+	143, // [143:156] is the sub-list for method input_type
+	143, // [143:143] is the sub-list for extension type_name
+	143, // [143:143] is the sub-list for extension extendee
+	0,   // [0:143] is the sub-list for field type_name
 }
 
 func init() { file_backendplugin_v1_backend_proto_init() }
@@ -9305,22 +9722,22 @@ func file_backendplugin_v1_backend_proto_init() {
 		(*RawJSONValue_Json)(nil),
 	}
 	file_backendplugin_v1_backend_proto_msgTypes[38].OneofWrappers = []any{}
-	file_backendplugin_v1_backend_proto_msgTypes[45].OneofWrappers = []any{}
-	file_backendplugin_v1_backend_proto_msgTypes[46].OneofWrappers = []any{}
-	file_backendplugin_v1_backend_proto_msgTypes[47].OneofWrappers = []any{}
 	file_backendplugin_v1_backend_proto_msgTypes[48].OneofWrappers = []any{}
+	file_backendplugin_v1_backend_proto_msgTypes[49].OneofWrappers = []any{}
 	file_backendplugin_v1_backend_proto_msgTypes[50].OneofWrappers = []any{}
-	file_backendplugin_v1_backend_proto_msgTypes[52].OneofWrappers = []any{}
-	file_backendplugin_v1_backend_proto_msgTypes[54].OneofWrappers = []any{}
-	file_backendplugin_v1_backend_proto_msgTypes[56].OneofWrappers = []any{}
+	file_backendplugin_v1_backend_proto_msgTypes[51].OneofWrappers = []any{}
+	file_backendplugin_v1_backend_proto_msgTypes[53].OneofWrappers = []any{}
+	file_backendplugin_v1_backend_proto_msgTypes[55].OneofWrappers = []any{}
 	file_backendplugin_v1_backend_proto_msgTypes[57].OneofWrappers = []any{}
+	file_backendplugin_v1_backend_proto_msgTypes[59].OneofWrappers = []any{}
+	file_backendplugin_v1_backend_proto_msgTypes[60].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_backendplugin_v1_backend_proto_rawDesc), len(file_backendplugin_v1_backend_proto_rawDesc)),
-			NumEnums:      18,
-			NumMessages:   86,
+			NumEnums:      20,
+			NumMessages:   89,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

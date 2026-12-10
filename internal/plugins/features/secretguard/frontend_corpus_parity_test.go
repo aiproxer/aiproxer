@@ -64,6 +64,7 @@ func TestSyntheticSecretGuardCorpus_FrontendParityMatrix(t *testing.T) {
 		{name: "openai", value: testkit.SyntheticOpenAIDetectorKey, wantRule: "openai-api-key", material: textMaterial},
 		{name: "anthropic", value: testkit.SyntheticAnthropicDetectorKey, wantRule: "anthropic-api-key", material: textMaterial},
 		{name: "github", value: testkit.SyntheticGitHubPAT, wantRule: "github-pat", material: textMaterial},
+		{name: "github-fine-grained", value: testkit.SyntheticGitHubFineGrainedPAT, wantRule: "github-fine-grained-pat", material: textMaterial},
 		{name: "slack", value: testkit.SyntheticSlackBotToken, wantRule: "slack-bot-token", material: textMaterial},
 		{name: "stripe", value: testkit.SyntheticStripeTestKey, wantRule: "stripe-access-token", material: textMaterial},
 		{name: "aws-multipart", value: testkit.SyntheticAWSAccessKeyID, wantRule: "aws-access-token", material: func(value string) string {
@@ -105,6 +106,7 @@ func TestSyntheticSecretGuardCorpus_FrontendParityMatrix(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, frontendID := range frontends {
 				t.Run(frontendID, func(t *testing.T) {
+					t.Parallel()
 					call, err := decodeCorpusFrontendCall(frontendID, tc, tc.material(tc.value))
 					if err != nil {
 						failSafeError(t, "frontend decode failed", err)
@@ -372,7 +374,7 @@ func corpusServices() (*secretguard.GenerationServices, error) {
 }
 
 func corpusCall(material string) aipapi.Call {
-	return aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: material}}}}}
+	return aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: material}}}}}
 }
 
 func decodeCorpusFrontendCall(frontendID string, tc corpusFrontendCase, material string) (*aipapi.Call, error) {
@@ -408,13 +410,13 @@ func decodeCorpusJSONContext(frontendID, value string) (*aipapi.Call, error) {
 	case "openresponses":
 		return decodeCorpusBody(frontendID, []byte(`{"model":"gpt-4o-mini","input":[{"type":"function_call","id":"fc_1","call_id":"call_1","name":"lookup","arguments":"{}"},{"type":"function_call_output","call_id":"call_1","output":`+mustJSONQuote(`{"github_token":`+quoted+`}`)+`}]}`))
 	case "openai-responses":
-		return decodeCorpusBody(frontendID, []byte(`{"model":"gpt-4o-mini","input":[{"type":"function_call_output","call_id":"call_1","output":{"github_token":`+quoted+`}}]}`))
+		return decodeCorpusBody(frontendID, []byte(`{"model":"gpt-4o-mini","input":[{"type":"function_call","call_id":"call_1","name":"lookup","arguments":"{}"},{"type":"function_call_output","call_id":"call_1","output":{"github_token":`+quoted+`}}]}`))
 	case "openai-legacy":
 		return decodeCorpusBody(frontendID, []byte(`{"model":"gpt-4o-mini","messages":[{"role":"tool","tool_call_id":"call_1","content":{"github_token":`+quoted+`}}]}`))
 	case "anthropic":
 		return decodeCorpusBody(frontendID, []byte(`{"model":"claude-3-5-haiku-20241022","max_tokens":64,"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"tu_1","name":"lookup","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_1","content":[{"type":"text","text":`+mustJSONQuote(`{"github_token":`+quoted+`}`)+`}]}]}]}`))
 	case "gemini":
-		return decodeCorpusBody(frontendID, []byte(`{"contents":[{"role":"user","parts":[{"functionResponse":{"name":"lookup","response":{"github_token":`+quoted+`}}}]}]}`))
+		return decodeCorpusBody(frontendID, []byte(`{"contents":[{"role":"model","parts":[{"functionCall":{"name":"lookup","args":{}}}]},{"role":"user","parts":[{"functionResponse":{"name":"lookup","response":{"github_token":`+quoted+`}}}]}]}`))
 	default:
 		return nil, fmt.Errorf("unknown frontend %s", frontendID)
 	}
@@ -444,13 +446,13 @@ func decodeCorpusToolResult(frontendID, value string) (*aipapi.Call, error) {
 	case "openresponses":
 		return decodeCorpusBody(frontendID, []byte(`{"model":"gpt-4o-mini","input":[{"type":"function_call","id":"fc_1","call_id":"call_1","name":"lookup","arguments":"{}"},{"type":"function_call_output","call_id":"call_1","output":`+quoted+`}]}`))
 	case "openai-responses":
-		return decodeCorpusBody(frontendID, []byte(`{"model":"gpt-4o-mini","input":[{"type":"function_call_output","call_id":"call_1","output":`+quoted+`}]}`))
+		return decodeCorpusBody(frontendID, []byte(`{"model":"gpt-4o-mini","input":[{"type":"function_call","call_id":"call_1","name":"lookup","arguments":"{}"},{"type":"function_call_output","call_id":"call_1","output":`+quoted+`}]}`))
 	case "openai-legacy":
 		return decodeCorpusBody(frontendID, []byte(`{"model":"gpt-4o-mini","messages":[{"role":"tool","tool_call_id":"call_1","content":`+quoted+`}]}`))
 	case "anthropic":
 		return decodeCorpusBody(frontendID, []byte(`{"model":"claude-3-5-haiku-20241022","max_tokens":64,"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_1","content":`+quoted+`}]}]}`))
 	case "gemini":
-		return decodeCorpusBody(frontendID, []byte(`{"contents":[{"role":"user","parts":[{"functionResponse":{"name":"lookup","response":`+quoted+`}}]}]}`))
+		return decodeCorpusBody(frontendID, []byte(`{"contents":[{"role":"model","parts":[{"functionCall":{"name":"lookup","args":{}}}]},{"role":"user","parts":[{"functionResponse":{"name":"lookup","response":`+quoted+`}}]}]}`))
 	default:
 		return nil, fmt.Errorf("unknown frontend %s", frontendID)
 	}
@@ -586,7 +588,7 @@ func corpusCallHasJSON(call *aipapi.Call) bool {
 				}
 			}
 		case aipapi.ItemKindToolCall:
-			if item.ToolCall != nil && json.Valid(item.ToolCall.Arguments) {
+			if item.ToolCall != nil && json.Valid([]byte(item.ToolCall.Arguments)) {
 				return true
 			}
 		case aipapi.ItemKindToolResult:

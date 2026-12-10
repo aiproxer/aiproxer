@@ -1024,3 +1024,73 @@ func TestScanner_StringWriterResolver(t *testing.T) {
 		t.Errorf("captured string mismatch:\ngot:  %q\nwant: %q", capturedInput.String(), expectedString)
 	}
 }
+
+// Raw-value scanners keep quoted bytes verbatim, so member names are only
+// decoded for escapes. WithKeyEvents opts such a scan into reporting them.
+func TestScanner_RawValueKeyEvents(t *testing.T) {
+	t.Parallel()
+
+	scanKeys := func(doc string, opts ...jsonshape.Option) []string {
+		t.Helper()
+		var keys []string
+		handler := jsonshape.EventHandlerFunc(func(e jsonshape.Event) error {
+			if e.Type != jsonshape.EventKey {
+				return nil
+			}
+			if e.Path != nil {
+				t.Errorf("raw key event carries a path: %v", e.Path)
+			}
+			keys = append(keys, e.Key)
+			return nil
+		})
+		s := jsonshape.NewRawValueScanner(append([]jsonshape.Option{jsonshape.WithEventHandler(handler)}, opts...)...)
+		if err := s.Feed([]byte(doc)); err != nil {
+			t.Fatalf("Feed failed: %v", err)
+		}
+		if _, err := s.Finish(); err != nil {
+			t.Fatalf("Finish failed: %v", err)
+		}
+		return keys
+	}
+
+	doc := `{"b":{"c":1},"a":[{"z":0}],"b":2,"\u0064":3}`
+	if keys := scanKeys(doc); keys != nil {
+		t.Fatalf("raw scan without key events reported %v", keys)
+	}
+	want := []string{"b", "c", "a", "z", "b", "d"}
+	if got := scanKeys(doc, jsonshape.WithKeyEvents()); !slices.Equal(got, want) {
+		t.Fatalf("key events = %v, want %v", got, want)
+	}
+	invalid := scanKeys("{\"\xff\":1}", jsonshape.WithKeyEvents())
+	if len(invalid) != 1 || invalid[0] != "\xff" {
+		t.Fatalf("raw member name = %q, want verbatim bytes", invalid)
+	}
+}
+
+// WithKeyBytes reports decoded member names in place, without an Event.Key
+// allocation, and keeps raw invalid UTF-8 verbatim.
+func TestScanner_RawValueKeyBytes(t *testing.T) {
+	t.Parallel()
+
+	var keys []string
+	handler := jsonshape.EventHandlerFunc(func(e jsonshape.Event) error {
+		if e.Type != jsonshape.EventKey {
+			return nil
+		}
+		if e.Key != "" {
+			t.Errorf("key bytes event built a string %q", e.Key)
+		}
+		keys = append(keys, string(e.KeyBytes))
+		return nil
+	})
+	scanner := jsonshape.NewRawValueScanner(jsonshape.WithEventHandler(handler), jsonshape.WithKeyBytes())
+	if err := scanner.Feed([]byte("{\"b\":1,\"\\u0064\":2,\"\xff\":3}")); err != nil {
+		t.Fatalf("Feed failed: %v", err)
+	}
+	if _, err := scanner.Finish(); err != nil {
+		t.Fatalf("Finish failed: %v", err)
+	}
+	if want := []string{"b", "d", "\xff"}; !slices.Equal(keys, want) {
+		t.Fatalf("key bytes = %q, want %q", keys, want)
+	}
+}

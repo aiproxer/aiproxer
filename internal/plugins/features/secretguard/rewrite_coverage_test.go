@@ -37,7 +37,7 @@ func TestBetterLeaksRedactionCoverageBlocksUnrelatedSuccessfulMutation(t *testin
 	if decision.Outcome != sdk.OutcomeBlock || decision.FailureKind != FailureKindUnrewritableDetectedSecret || decision.MutationCount != 0 {
 		t.Fatalf("outcome=%s failure=%s mutations=%d", decision.Outcome, decision.FailureKind, decision.MutationCount)
 	}
-	if call.Messages[0].Parts[0].Text != text {
+	if call.Items[0].Content[0].Text != text {
 		t.Fatal("failed rewrite changed the original call")
 	}
 }

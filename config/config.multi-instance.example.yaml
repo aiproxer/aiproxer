@@ -46,6 +46,15 @@ continuity:
   in_memory: true
   store: memory
 
+# Optional durable backend administration (replace memory continuity above with
+# sqlite + sqlite_path, or shared postgres + postgres_dsn):
+# backend_overrides:
+#   scope: production-inference
+#   instance_id: proxy-slot-01
+# Scope is an explicit sharing domain, not fleet inventory. Instance ID must be
+# stable across restarts and unique among live processes; do not use a generated
+# pod/process ID. Changing either identity requires restart and intentional enrollment.
+
 hooks:
   tool_reactor_error_policy: fail_open
 

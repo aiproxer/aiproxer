@@ -7,6 +7,7 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/core/conversationprojection"
 	"github.com/aiproxer/aiproxer/internal/core/diag"
+	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
 	coreterm "github.com/aiproxer/aiproxer/internal/core/terminal"
 	"github.com/aiproxer/aiproxer/internal/core/usageevidence"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
@@ -87,11 +88,11 @@ func continuationTransactionWithOverlay(ctx context.Context, t *turnTerminal, s 
 	if b1 == nil {
 		return false, failure("missing current attempt", nil)
 	}
-	if err := continuationContextError(ctx, t); err != nil {
+	if err := continuationContextError(ctx, t, b1); err != nil {
 		return false, failure("canceled before preparation", err)
 	}
 
-	aLegID := s.facts.aLegID
+	facts := receiveRequestFacts(s)
 	if t.steeringWriterFactory == nil {
 		return false, failure("steering unavailable", nil)
 	}
@@ -100,19 +101,16 @@ func continuationTransactionWithOverlay(ctx context.Context, t *turnTerminal, s 
 	}
 
 	resolver := func(rctx context.Context) (aipapi.Call, conversationprojection.Snapshot, error) {
-		snap := s.facts.conversationSnapshot
+		facts := receiveRequestFacts(s)
+		snap := facts.conversationSnapshot
 		if snap.StateRevision == 0 && t.conversationReader != nil {
-			if current, err := t.conversationReader.Snapshot(rctx, aLegID); err == nil {
+			if current, err := t.conversationReader.Snapshot(rctx, facts.aLegID); err == nil {
 				snap = current
 			}
 		}
-		ingress := s.facts.ingressCall
-		if len(ingress.Items) == 0 && len(ingress.Messages) == 0 {
-			ingress = s.facts.baseline
-		}
-		return ingress, snap, nil
+		return aipapi.CloneCall(continuationIngress(facts)), cloneSnapshot(snap), nil
 	}
-	writer, err := t.steeringWriterFactory(ctx, aLegID, resolver)
+	writer, err := t.steeringWriterFactory(ctx, facts.aLegID, resolver)
 	if err != nil {
 		return false, failure("steering unavailable", err)
 	}
@@ -134,35 +132,50 @@ func continuationTransactionWithOverlay(ctx context.Context, t *turnTerminal, s 
 	if reader == nil {
 		return false, failure("conversation reader unavailable", nil)
 	}
-	snapN1, err := reader.Snapshot(ctx, aLegID)
+	snapN1, err := reader.Snapshot(ctx, facts.aLegID)
 	if err != nil {
 		return false, failure("conversation snapshot failed", err)
 	}
-	ingress := s.facts.ingressCall
-	if len(ingress.Items) == 0 && len(ingress.Messages) == 0 {
-		ingress = s.facts.baseline
+	ingress := continuationIngress(facts)
+	identityMemo, releaseIdentityMemo, hasIdentityMemo := prefixIdentityMemoForSnap(ctx, snapN1)
+	if hasIdentityMemo {
+		defer releaseIdentityMemo()
 	}
-	projectedBaseline, projection, err := conversationprojection.Project(ingress, snapN1)
+	var projectedBaseline aipapi.Call
+	var projection *conversationprojection.ProjectionEvidence
+	if hasIdentityMemo {
+		projectedBaseline, projection, err = conversationprojection.ProjectWithMemo(identityMemo, ingress, snapN1)
+	} else {
+		projectedBaseline, projection, err = conversationprojection.Project(ingress, snapN1)
+	}
 	if err != nil {
 		if observer := t.conversationObserver; observer != nil {
 			safeObserver{obs: observer}.OnProjectionFailure(conversationprojection.StageEarly)
 		}
 		return false, failure("conversation materialization failed", err)
 	}
-	filteredBaseline, err := conversationprojection.FilterNeverBackend(ingress, snapN1)
+	var filteredBaseline aipapi.Call
+	if hasIdentityMemo {
+		filteredBaseline, err = conversationprojection.FilterNeverBackendWithMemo(identityMemo, ingress, snapN1)
+	} else {
+		filteredBaseline, err = conversationprojection.FilterNeverBackend(ingress, snapN1)
+	}
 	if err != nil {
 		return false, failure("conversation materialization failed", err)
 	}
-	newFacts := s.facts.clone()
+	newFacts := facts
+	directives := conversationprojection.DirectiveStateFromSnapshot(facts.directiveSnapshot)
+	directiveCtx := conversationprojection.WithDirectiveState(ctx, directives)
+	conversationprojection.ApplyDirectiveProjection(directiveCtx, facts.baseline, projectedBaseline, projection, true)
+	newFacts.directiveSnapshot = directives.Snapshot()
 	newFacts.baseline = projectedBaseline
 	newFacts.conversationSnapshot = snapN1
 	if projection != nil {
 		newFacts.conversationProvenance = projection.Provenance
 	}
 	newFacts.conversationFilteredBaseline = filteredBaseline
-	newFacts.ingressCall = s.facts.ingressCall
-	newFacts.continuationIntent = continuationIntentFactsFor(policy.lineage, s.facts, b1, intent)
-	if err := continuationContextError(ctx, t); err != nil {
+	newFacts.continuationIntent = continuationIntentFactsFor(policy.lineage, facts, b1, intent)
+	if err := continuationContextError(ctx, t, b1); err != nil {
 		return false, failure("canceled before admission", err)
 	}
 
@@ -191,7 +204,7 @@ func continuationTransactionWithOverlay(ctx context.Context, t *turnTerminal, s 
 			return false, failure("continuation preparation failed", err)
 		}
 	}
-	if err := continuationContextError(ctx, t); err != nil {
+	if err := continuationContextError(ctx, t, b1); err != nil {
 		ready.Dispose(ctx, err)
 		return false, failure("canceled before publication", err)
 	}
@@ -206,12 +219,14 @@ func continuationTransactionWithOverlay(ctx context.Context, t *turnTerminal, s 
 	s.responsePipeline.markContinuationLifecyclePending()
 
 	// The slot is now irrevocably B2. Publish the new view before touching B1.
+	s.terminal.requestFactsMu.Lock()
 	s.facts.conversationSnapshot = snapN1
 	if projection != nil {
 		s.facts.conversationProvenance = projection.Provenance
 	}
-	s.facts.conversationFilteredBaseline = filteredBaseline
+	s.facts.conversationFilteredBaseline = aipapi.Call{}
 	s.facts.continuationIntent = newFacts.continuationIntent
+	s.terminal.requestFactsMu.Unlock()
 	t.markCommitted(b1)
 	settled := b1.TerminalizeAttempt(ctx, IntentSwallowedFailure, attemptEvidence{
 		Command:       sdkterminal.CommandSwallowedAttempt,
@@ -229,11 +244,16 @@ func continuationTransactionWithOverlay(ctx context.Context, t *turnTerminal, s 
 	return true, nil
 }
 
+func continuationIngress(f recvTurnFacts) aipapi.Call {
+	if len(f.ingressCall.Items) == 0 && len(f.ingressCall.Messages) == 0 {
+		return f.baseline
+	}
+	return f.ingressCall
+}
+
 // continuationIntentFactsFor applies the policy's lineage rule to the published
-// B2. The advance rule is today's terminal-decision behaviour: the intent's own
-// references plus the next attempt number. The preserve rule makes the
-// correction continuation inherit B1's lineage, so a terminal-decision provider
-// evaluates B2's finish exactly as it would have evaluated B1's.
+// B2. Correction preserves B1's lineage; a provider's own continuation advances
+// it using the provider's validated references.
 func continuationIntentFactsFor(policy continuationLineagePolicy, facts recvTurnFacts, b1 *attemptSession, intent terminaldecision.ContinuationIntent) continuationIntentFacts {
 	if policy != continuationLineagePreserved {
 		return nextContinuationIntentFacts(facts.continuationIntent, b1, intent)
@@ -277,12 +297,18 @@ func continuationSettlementSucceeded(attempt *attemptSession) bool {
 // and persistence details are useful for logs at their owning boundary, but
 // must not become a continuation control-plane payload.
 func continuationPrePublicationFailureWithOverlay(ctx context.Context, t *turnTerminal, s *retryRecvStream, stage string, cause error, policy continuationPolicy) error {
+	facts := receiveRequestFacts(s)
 	if policy.overlayID == toolNameCorrectionOverlayID {
-		if err := deactivateSteeringOverlay(ctx, t, s.facts.aLegID, policy.overlayID); err != nil {
-			diag.LogError(diag.EnsureCallDiag(ctx, s.facts.traceID, s.facts.aLegID), t.log, "tool_name_correction_overlay_deactivate_failed", diag.AttrOpts{}, err)
+		if err := deactivateSteeringOverlay(ctx, t, facts.aLegID, policy.overlayID); err != nil {
+			diag.LogError(diag.EnsureCallDiag(ctx, facts.traceID, facts.aLegID), t.log, "tool_name_correction_overlay_deactivate_failed", diag.AttrOpts{}, err)
 		}
 	} else {
-		_ = deactivateSteeringOverlay(ctx, t, s.facts.aLegID, policy.overlayID)
+		_ = deactivateSteeringOverlay(ctx, t, facts.aLegID, policy.overlayID)
+	}
+	if errors.Is(t.executionErr(s.attempt.snapshot()), leglifecycle.ErrOperatorTerminated) {
+		t.terminalizeCancellation(ctx, facts.terminalFacts(), s.attempt.snapshot(), s.responsePipeline, "operator_terminate", false)
+		t.endALeg(aLegEndBase)
+		return leglifecycle.ErrOperatorTerminated
 	}
 	if policy.failure == continuationFailureFailOpen && !continuationCancellationCause(ctx, cause) {
 		// A correction whose follow-up cannot be published fails open: the
@@ -294,7 +320,7 @@ func continuationPrePublicationFailureWithOverlay(ctx context.Context, t *turnTe
 	if errors.Is(cause, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
 		cmd = sdkterminal.CommandCancel
 	}
-	request := s.facts.terminalFacts()
+	request := facts.terminalFacts()
 	requestResult := t.claimRequestTerminal(ctx, cmd, coreterm.NewAccumulatorSnapshot(nil, t.committed()), func(cctx context.Context, _ coreterm.Outcome) error {
 		t.settleOrReleaseRequestAuthority(cctx, s.responsePipeline, request)
 		handoffErr := t.handoffBillingTurn(cctx, request, cmd)
@@ -343,11 +369,14 @@ func deactivateSteeringOverlay(ctx context.Context, t *turnTerminal, aLegID, ove
 	return err
 }
 
-func continuationContextError(ctx context.Context, t *turnTerminal) error {
+func continuationContextError(ctx context.Context, t *turnTerminal, prior *attemptSession) error {
+	if err := t.executionErr(prior); err != nil {
+		return err
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if t.finished() || (t.hasALeg() && t.aLegErr() != nil) {
+	if t.finished() {
 		return errors.New("continuation terminal closed")
 	}
 	return nil

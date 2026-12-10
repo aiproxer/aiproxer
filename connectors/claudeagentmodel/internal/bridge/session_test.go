@@ -314,7 +314,32 @@ func TestToolLoop_MismatchedResultDoesNotRelease(t *testing.T) {
 
 func TestToolLoop_ExpiredPendingIsTyped(t *testing.T) {
 	t.Parallel()
+	// Negative control: an ordinary non-expiring parked turn on its own manager
+	// stays live for the whole expiry window, so observing the expiring
+	// manager reach zero live runtimes proves selective retirement rather
+	// than a counter that reads zero regardless.
+	control := NewManager(nil, time.Minute, time.Minute, 5*time.Second, time.Now)
+	defer func() {
+		if err := control.Close(); err != nil {
+			t.Errorf("close control manager: %v", err)
+		}
+	}()
+	controlTurn, err := control.Start(context.Background(), toolTestLocation(t), toolTestRuntime(t, ""), TurnRequest{
+		RequestID: "ctl-expired", Prompt: "read the file", Catalog: toolTestCatalog(t, "Read"),
+		Prefix: firstTextPrefix(t, freshCall("read the file")), PendingTTL: time.Minute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := drainTurn(t, controlTurn); err != nil {
+		t.Fatal(err)
+	}
+	_ = controlTurn.Close()
+	if control.LiveRuntimes() != 1 {
+		t.Fatalf("control live=%d, want the non-expiring turn pinned", control.LiveRuntimes())
+	}
 	m := NewManager(nil, 80*time.Millisecond, time.Minute, 5*time.Second, time.Now)
+	defer func() { _ = m.Close() }()
 	catalog := toolTestCatalog(t, "Read")
 	turn, err := m.Start(context.Background(), toolTestLocation(t), toolTestRuntime(t, ""), TurnRequest{
 		RequestID: "req-1", Prompt: "read the file", Catalog: catalog,
@@ -357,8 +382,31 @@ func TestToolLoop_ExpiredPendingIsTyped(t *testing.T) {
 	if !errors.As(err2, &continuationErr) || continuationErr.Code != CodeContinuationExpired {
 		t.Fatalf("err=%v", err2)
 	}
-	if m.LiveRuntimes() != 0 {
-		t.Fatalf("live=%d", m.LiveRuntimes())
+	if control.LiveRuntimes() != 1 {
+		t.Fatalf("control live=%d after expiry was observed, want the non-expiring turn still pinned", control.LiveRuntimes())
+	}
+	// The tombstone is published before retire() finishes: expire marks the
+	// call expired (fail-closed for a late result) and only then closes the
+	// real sidecar subprocess and unregisters the session. That teardown
+	// latency varies by OS and load, so ownership discharge is bounded-waited
+	// rather than sampled at the first tombstone sighting. The bound exceeds
+	// the subprocess shutdown grace plus its process-group wait.
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	liveDeadline := time.NewTimer(10 * time.Second)
+	defer liveDeadline.Stop()
+	for m.LiveRuntimes() != 0 {
+		select {
+		case <-ticker.C:
+		case <-liveDeadline.C:
+			t.Fatalf("live=%d, expired runtime was not retired within 10s", m.LiveRuntimes())
+		}
+	}
+	if control.LiveRuntimes() != 1 {
+		t.Fatalf("control live=%d after the expired runtime retired, want the non-expiring turn still pinned", control.LiveRuntimes())
+	}
+	if _, err := control.Lookup("toolu_01ABC", ""); err != nil {
+		t.Fatalf("non-expiring control turn was lost: %v", err)
 	}
 }
 
@@ -541,6 +589,14 @@ func TestToolLoop_SecondCallInTheSameNativeTurn(t *testing.T) {
 func TestToolLoop_ConcurrentSessionsNeverCrossResume(t *testing.T) {
 	t.Parallel()
 	m := NewManager(nil, 5*time.Second, time.Minute, 5*time.Second, time.Now)
+	// Session B stays parked when this test ends. Retire it before TempDir
+	// cleanup runs: on Windows its sidecar still holds the workspace directory
+	// as its working directory, so removing that directory would fail.
+	defer func() {
+		if err := m.Close(); err != nil {
+			t.Errorf("close manager: %v", err)
+		}
+	}()
 	catalog := toolTestCatalog(t, "Read")
 	start := func(key, prompt string) *Turn {
 		turn, err := m.Start(context.Background(), toolTestLocation(t), toolTestRuntime(t, ""), TurnRequest{
@@ -598,11 +654,13 @@ type countingAdmission struct {
 	live  int
 }
 
+var errAdmissionCapacity = errors.New("claudeagentmodel: capacity exhausted")
+
 func (a *countingAdmission) Acquire(context.Context, time.Duration) (Release, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.live >= a.limit {
-		return nil, errors.New("claudeagentmodel: capacity exhausted")
+		return nil, errAdmissionCapacity
 	}
 	a.live++
 	return releaseFunc(func() {
@@ -614,6 +672,12 @@ func (a *countingAdmission) Acquire(context.Context, time.Duration) (Release, er
 	}), nil
 }
 
+func (a *countingAdmission) liveCount() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.live
+}
+
 type releaseFunc func()
 
 func (f releaseFunc) Release() { f() }
@@ -622,16 +686,29 @@ func TestManager_AdmissionIsHeldUntilRetirement(t *testing.T) {
 	t.Parallel()
 	admission := &countingAdmission{limit: 1}
 	m := NewManager(admission, 5*time.Second, time.Minute, 5*time.Second, time.Now)
+	// The catalog is load-bearing: without tools the fake sidecar finishes the
+	// turn before its slow-mode stall, so the slot frees itself by retirement.
 	first, err := m.Start(context.Background(), toolTestLocation(t), toolTestRuntime(t, "slow"), TurnRequest{
-		RequestID: "req-1", Prompt: "hi", Prefix: firstTextPrefix(t, freshCall("hi")),
+		RequestID: "req-1", Prompt: "hi", Catalog: toolTestCatalog(t, "Read"), Prefix: firstTextPrefix(t, freshCall("hi")),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Pin the first turn as live and still holding its admission slot before
+	// the second start attempts to acquire.
+	if _, err := first.Recv(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if m.LiveRuntimes() != 1 {
+		t.Fatalf("live runtimes=%d, want the first turn pinned", m.LiveRuntimes())
+	}
+	if got := admission.liveCount(); got != 1 {
+		t.Fatalf("admitted=%d, want the first turn's slot held", got)
+	}
 	if _, err := m.Start(context.Background(), toolTestLocation(t), toolTestRuntime(t, ""), TurnRequest{
 		RequestID: "req-2", Prompt: "hi", Prefix: firstTextPrefix(t, freshCall("hi")),
-	}); err == nil {
-		t.Fatal("a second sidecar was admitted beyond the bound")
+	}); !errors.Is(err, errAdmissionCapacity) {
+		t.Fatalf("second start err=%v, want capacity exhaustion", err)
 	}
 	_ = first.Cancel(context.Background(), aipapi.CancelCause{Kind: aipapi.CancelExplicit})
 	if m.LiveRuntimes() != 0 {
@@ -664,7 +741,7 @@ func TestToolLoop_ProcessDeathAndShutdownRetireTheParkedTurn(t *testing.T) {
 		m := NewManager(nil, 5*time.Second, time.Minute, 5*time.Second, time.Now)
 		turn, err := m.Start(context.Background(), toolTestLocation(t), toolTestRuntime(t, mode), TurnRequest{
 			RequestID: "req-1", Prompt: "read the file", Catalog: toolTestCatalog(t, "Read"),
-			Prefix: firstTextPrefix(t, freshCall("read the file")), PendingTTL: 5 * time.Second,
+			Prefix: firstTextPrefix(t, freshCall("read the file")), PendingTTL: time.Minute,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -679,7 +756,46 @@ func TestToolLoop_ProcessDeathAndShutdownRetireTheParkedTurn(t *testing.T) {
 	t.Run("process death", func(t *testing.T) {
 		t.Parallel()
 		m, _ := park(t, "die_after_park")
-		time.Sleep(80 * time.Millisecond)
+		defer func() { _ = m.Close() }()
+		session, err := m.Lookup("toolu_01ABC", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The parked reader has already exited, so nothing retires the session
+		// when the sidecar dies: death is observable on the process itself, and
+		// Resume's failed send is what retires it. Wait bounded on that
+		// observable instead of assuming the sidecar's exit timer fired within
+		// a fixed sleep, whose latency varies by OS and load. The park TTL
+		// exceeds this bound, so expiry cannot substitute for death.
+		deadline := time.NewTimer(10 * time.Second)
+		defer deadline.Stop()
+		select {
+		case <-session.proc.exited:
+		case <-deadline.C:
+			t.Fatalf("sidecar did not exit within 10s, live=%d", m.LiveRuntimes())
+		}
+		continuation := continuationCall("read the file", "let me look", "toolu_01ABC", "Read", `{"file_path":"x"}`, "contents")
+		prefix, _, err := VisiblePrefixThroughCall(continuation, "toolu_01ABC")
+		if err != nil {
+			t.Fatal(err)
+		}
+		resumed, err := session.Resume(context.Background(), ResumeSpec{
+			CallID: "toolu_01ABC", CatalogDigest: toolTestCatalog(t, "Read").Digest(), Prefix: prefix,
+			Result: ToolResult{CallID: "toolu_01ABC", Text: "contents"},
+		}, "req-2")
+		if err == nil {
+			_ = resumed.Close()
+			t.Fatal("a dead sidecar must not accept a release")
+		}
+		if m.LiveRuntimes() != 0 {
+			t.Fatalf("live=%d", m.LiveRuntimes())
+		}
+	})
+
+	t.Run("live sidecar accepts release", func(t *testing.T) {
+		t.Parallel()
+		m, _ := park(t, "")
+		defer func() { _ = m.Close() }()
 		session, err := m.Lookup("toolu_01ABC", "")
 		if err != nil {
 			t.Fatal(err)
@@ -689,15 +805,17 @@ func TestToolLoop_ProcessDeathAndShutdownRetireTheParkedTurn(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := session.Resume(context.Background(), ResumeSpec{
+		resumed, err := session.Resume(context.Background(), ResumeSpec{
 			CallID: "toolu_01ABC", CatalogDigest: toolTestCatalog(t, "Read").Digest(), Prefix: prefix,
 			Result: ToolResult{CallID: "toolu_01ABC", Text: "contents"},
-		}, "req-2"); err == nil {
-			t.Fatal("a dead sidecar must not accept a release")
+		}, "req-2")
+		if err != nil {
+			t.Fatalf("live sidecar must accept a release: %v", err)
 		}
-		if m.LiveRuntimes() != 0 {
-			t.Fatalf("live=%d", m.LiveRuntimes())
+		if _, err := drainTurn(t, resumed); err != nil {
+			t.Fatal(err)
 		}
+		_ = resumed.Close()
 	})
 
 	t.Run("shutdown", func(t *testing.T) {

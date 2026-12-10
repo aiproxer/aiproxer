@@ -1,9 +1,10 @@
 package openaicompat
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -51,7 +52,7 @@ func buildRequestBody(call aipapi.Call, model string, flavor Flavor, stream bool
 			}
 			if len(t.Parameters) > 0 {
 				var params any
-				if err := json.Unmarshal(t.Parameters, &params); err == nil {
+				if err := jsoncodec.Unmarshal(t.Parameters, &params); err == nil {
 					fn["parameters"] = params
 				}
 			}
@@ -65,7 +66,7 @@ func buildRequestBody(call aipapi.Call, model string, flavor Flavor, stream bool
 			continue
 		}
 		var v any
-		if err := json.Unmarshal(raw, &v); err != nil {
+		if err := jsoncodec.Unmarshal(raw, &v); err != nil {
 			return nil, fmt.Errorf("openaicompat: extra body %q: %w", k, err)
 		}
 		body[k] = v
@@ -75,7 +76,7 @@ func buildRequestBody(call aipapi.Call, model string, flavor Flavor, stream bool
 			return nil, err
 		}
 	}
-	out, err := json.Marshal(body)
+	out, err := jsoncodec.Marshal(body)
 	if err != nil {
 		return nil, fmt.Errorf("openaicompat: marshal body: %w", err)
 	}

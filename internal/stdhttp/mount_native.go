@@ -12,24 +12,24 @@ import (
 
 const nativeUnsupportedEndpointJSON = `{"error":{"message":"Native API is not supported by this build","type":"invalid_request_error","param":null,"code":"unsupported_endpoint"}}` + "\n"
 
-// nativeUnsupportedEndpoint is the inert OpenAI-shaped refusal served when no
-// Enterprise adapter contributed native routes. It is mounted on the data-plane
-// mux only, so no upstream call can reach it through an unsupported path.
-func nativeUnsupportedEndpoint(w http.ResponseWriter, _ *http.Request) {
+const nativeUnsupportedAnthropicBatchJSON = `{"type":"error","error":{"type":"not_found_error","message":"Native API is not supported by this build"}}` + "\n"
+
+// nativeUnsupportedGeminiJSON is the Google REST envelope the native Gemini
+// surface answers with when this build has no Enterprise contribution.
+const nativeUnsupportedGeminiJSON = `{"error":{"code":404,"message":"Native API is not supported by this build","status":"NOT_FOUND"}}` + "\n"
+
+// nativeUnsupportedEndpoint serves a protocol-specific refusal for an
+// unsupported native route without calling an upstream.
+func nativeUnsupportedEndpoint(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusNotFound)
-	_, _ = io.WriteString(w, nativeUnsupportedEndpointJSON)
-}
-
-// validatedNativeRoutes resolves the routes this generation will install. It
-// runs before any mux mutation so malformed, admin-plane, and overlapping
-// contributions fail the candidate atomically.
-func validatedNativeRoutes(fe HTTPFrontendInput) ([]httpcontract.ValidatedNativeRoute, error) {
-	routes, err := httpcontract.NativeRoutesForMount(fe.NativeRoutes, http.HandlerFunc(nativeUnsupportedEndpoint))
-	if err != nil {
-		return nil, fmt.Errorf("stdhttp: native routes: %w", err)
+	body := nativeUnsupportedEndpointJSON
+	if r.URL != nil && httpcontract.IsNativeGeminiSurfacePath(r.URL.Path) {
+		body = nativeUnsupportedGeminiJSON
+	} else if strings.HasPrefix(r.URL.Path, httpcontract.NativeAnthropicBatchBasePath) {
+		body = nativeUnsupportedAnthropicBatchJSON
 	}
-	return routes, nil
+	_, _ = io.WriteString(w, body)
 }
 
 func nativeHostPatterns(cfg *config.Config, ops HTTPOperationsInput) []string {
@@ -61,14 +61,62 @@ func mountNativeRoutes(mux *http.ServeMux, routes []httpcontract.ValidatedNative
 			if maxBody <= 0 {
 				maxBody = fe.MaxRequestBodyBytes
 			}
-			mux.HandleFunc(route.ServePattern(), func(w http.ResponseWriter, r *http.Request) {
+			var handler http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if maxBody > 0 && r.Body != nil {
 					r.Body = http.MaxBytesReader(w, r.Body, maxBody)
 				}
 				ctx := bindRoute(r.Context(), fe.HTTPHeaders.RouteSelector(r.Header))
 				route.Handler.ServeHTTP(w, r.WithContext(ctx))
 			})
+			delegate := http.NotFoundHandler()
+			if route.DelegatePattern != "" {
+				var err error
+				delegate, err = resolveFrontendHandler(mux, route.DelegatePattern)
+				if err != nil {
+					return err
+				}
+			}
+			if route.Match != nil {
+				handler = dispatchNativeOrFrontend(route.Match, handler, delegate)
+			} else if httpcontract.IsControlRoute(route.Handler, nil) {
+				handler = httpcontract.ControlRoute(handler)
+			}
+			mux.Handle(route.ServePattern(), handler)
 		}
 		return nil
+	})
+}
+
+// resolveFrontendHandler returns the handler the mux already mounted for the
+// frontend prefix a native route shadows. It runs before any native route is
+// registered, so the lookup can only see the frontend.
+func resolveFrontendHandler(mux *http.ServeMux, pattern string) (http.Handler, error) {
+	method, mount := "", pattern
+	if i := strings.IndexAny(pattern, " \t"); i >= 0 {
+		method, mount = pattern[:i], strings.TrimLeft(pattern[i:], " \t")
+	}
+	if method == "" {
+		method = http.MethodGet
+	}
+	probe, err := http.NewRequest(method, mount, nil)
+	if err != nil {
+		return nil, fmt.Errorf("%w: native delegation target %q: %w", ErrRouteConflict, pattern, err)
+	}
+	handler, matched := mux.Handler(probe)
+	if handler == nil || matched != mount {
+		return nil, fmt.Errorf("%w: native delegation target %q is not mounted", ErrRouteConflict, pattern)
+	}
+	return handler, nil
+}
+
+// dispatchNativeOrFrontend composes the native predicate with its frontend
+// delegate (or not-found handler). An unmatched request reaches it untouched.
+func dispatchNativeOrFrontend(match func(*http.Request) bool, native, frontend http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if match(r) {
+			native.ServeHTTP(w, r)
+			return
+		}
+		frontend.ServeHTTP(w, r)
 	})
 }

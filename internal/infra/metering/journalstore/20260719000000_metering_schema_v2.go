@@ -2,11 +2,11 @@ package journalstore
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 	"github.com/uptrace/bun"
 	"github.com/uptrace/bun/dialect"
 )
@@ -237,7 +237,7 @@ VALUES (?,?,?,?)`
 	}
 	for _, r := range rows {
 		var fact metering.Fact
-		if uerr := json.Unmarshal([]byte(r.Payload), &fact); uerr != nil {
+		if uerr := jsoncodec.Unmarshal([]byte(r.Payload), &fact); uerr != nil {
 			return fmt.Errorf("metering schema v2 supersession backfill decode: %w", uerr)
 		}
 		from := strings.TrimSpace(fact.FactID)

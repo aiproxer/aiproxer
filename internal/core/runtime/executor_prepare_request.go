@@ -22,6 +22,7 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/compaction"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/execview"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/scope"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/session"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/submission"
@@ -82,17 +83,16 @@ func (prep *preparedRequest) ensureRecvTurnFacts(ctx context.Context) {
 		}
 		var filtered aipapi.Call
 		if prep.conversationFilteredBaseline != nil {
-			filtered = aipapi.CloneCall(*prep.conversationFilteredBaseline)
+			filtered = *prep.conversationFilteredBaseline
 		} else if prep.identity != nil && prep.identity.conversationFilteredBaseline != nil {
-			filtered = aipapi.CloneCall(*prep.identity.conversationFilteredBaseline)
+			filtered = *prep.identity.conversationFilteredBaseline
 		}
 		var ingress aipapi.Call
 		if prep.identity != nil && prep.identity.ingressCall != nil {
-			ingress = aipapi.CloneCall(*prep.identity.ingressCall)
+			ingress = *prep.identity.ingressCall
 		} else if prep.call != nil {
-			ingress = aipapi.CloneCall(*prep.call)
+			ingress = *prep.call
 		}
-		savedWP := prep.recvTurnFacts.wirePayload //nolint:staticcheck // explicit recvTurnFacts qualification keeps request-attempt AST ratchet counts stable
 		prep.recvTurnFacts = newRecvTurnFacts(ctx, withBillingStoreID(recvTurnFactsInput{
 			baseline:                     *prep.call,
 			traceID:                      prep.identity.traceID,
@@ -104,10 +104,9 @@ func (prep *preparedRequest) ensureRecvTurnFacts(ctx context.Context) {
 			submissionID:                 submissionIDForBilling(prep.submission),
 			conversationSnapshot:         cloneSnapshot(snap),
 			conversationProvenance:       slices.Clone(prov),
-			conversationFilteredBaseline: aipapi.CloneCall(filtered),
+			conversationFilteredBaseline: filtered,
 			ingressCall:                  ingress,
 		}, prep.billingStoreID, prep.billingStoreIDStamped))
-		prep.recvTurnFacts.wirePayload = savedWP //nolint:staticcheck // explicit recvTurnFacts qualification keeps request-attempt AST ratchet counts stable
 	}
 }
 
@@ -167,6 +166,7 @@ func (e *Executor) prepareRequest(ctx context.Context, call *aipapi.Call) (_ *pr
 			guard.Close()
 		}
 	}()
+	originalInvocation := call.Invocation
 	ibt, workingCall, prepCtx, err := e.prepareIdentity(prepCtx, bus, call, &guard.releaseSecureTurn)
 	if err != nil {
 		return nil, nil, noop, fmt.Errorf("executor: prepare submit: %w", err)
@@ -175,6 +175,7 @@ func (e *Executor) prepareRequest(ctx context.Context, call *aipapi.Call) (_ *pr
 	guard.requestAuthorityAdmitted = true
 	prepCtx = ibt.projectContext(prepCtx)
 	pr.identity = ibt
+	live := e.liveFacts(prepCtx, ibt.scope, originalInvocation)
 	pr.call = workingCall
 	pr.submission, err = bindSubmissionAuthority(prepCtx, ibt, workingCall)
 	if err != nil {
@@ -191,10 +192,7 @@ func (e *Executor) prepareRequest(ctx context.Context, call *aipapi.Call) (_ *pr
 		pr.conversationSnapshot = ibt.conversationSnapshot
 		pr.conversationEvidence = ibt.conversationEvidence
 		pr.conversationSummary = ibt.conversationSummary
-		if ibt.conversationFilteredBaseline != nil {
-			fb := aipapi.CloneCall(*ibt.conversationFilteredBaseline)
-			pr.conversationFilteredBaseline = &fb
-		}
+		pr.conversationFilteredBaseline = ibt.conversationFilteredBaseline
 	}
 	switch pr.identity.ingressCall {
 	case nil:
@@ -211,10 +209,7 @@ func (e *Executor) prepareRequest(ctx context.Context, call *aipapi.Call) (_ *pr
 		pr.conversationEvidence = ibt.conversationEvidence
 		pr.conversationSnapshot = ibt.conversationSnapshot
 		pr.conversationSummary = ibt.conversationSummary
-		if ibt.conversationFilteredBaseline != nil {
-			fb := aipapi.CloneCall(*ibt.conversationFilteredBaseline)
-			pr.conversationFilteredBaseline = &fb
-		}
+		pr.conversationFilteredBaseline = ibt.conversationFilteredBaseline
 	}
 
 	// Consume the pre-snapshot selection; do not match or reread the view here.
@@ -224,7 +219,28 @@ func (e *Executor) prepareRequest(ctx context.Context, call *aipapi.Call) (_ *pr
 			if tagger == nil {
 				return nil, nil, noop, fmt.Errorf("executor: conversation view tagger not available for localturn")
 			}
-			out, err := e.runLocalTurnStage(prepCtx, *pr.identity.ingressCall, pr.conversationSnapshot, pr.identity.localSelection, tagger, pr.identity.aLeg.ALegID)
+			observation := e.lifecycleCoordinator().ObserveLocalCall(ibt.aLeg.ALegID, live)
+			if observation == nil {
+				e.finishBlockedSessionTurn(prepCtx, ibt.secureTurn)
+				return nil, nil, noop, e.sessionBlockDenied(prepCtx, ibt.aLeg.ALegID)
+			}
+			defer func() {
+				if !prepared {
+					observation.End()
+				}
+			}()
+			localCtx, cancel := context.WithCancel(prepCtx)
+			stop := observation.OnOperatorTermination(cancel)
+			defer cancel()
+			defer stop()
+			out, err := e.runLocalTurnStage(localCtx, *pr.identity.ingressCall, pr.conversationSnapshot, pr.identity.localSelection, tagger, pr.identity.aLeg.ALegID)
+			if opErr := observation.Err(); opErr != nil {
+				if out.stream != nil {
+					_ = out.stream.Close()
+				}
+				e.finishBlockedSessionTurn(prepCtx, ibt.secureTurn)
+				return nil, nil, noop, opErr
+			}
 			if err != nil {
 				return nil, nil, noop, err
 			}
@@ -238,9 +254,11 @@ func (e *Executor) prepareRequest(ctx context.Context, call *aipapi.Call) (_ *pr
 				pr.submission = localSubmissionResult(ibt.scope, ibt.aLeg.ALegID, workingCall.ID)
 				// Release prior concurrency authority deterministically; no billing/route/B-leg.
 				guard.Close()
+				pr.localStream = &liveLocalStream{EventStream: out.stream, observation: observation}
 				prepared = true
 				return pr, prepCtx, guard.Close, nil
 			}
+			observation.End()
 		}
 	}
 
@@ -267,12 +285,13 @@ func (e *Executor) prepareRequest(ctx context.Context, call *aipapi.Call) (_ *pr
 	if pr.submission.Trusted() {
 		prepCtx = submission.WithAuthority(prepCtx, pr.submission.Authority)
 	}
-	lifecycle := e.lifecycleCoordinator()
+	pr.aScope, err = e.startLiveCall(prepCtx, pr.identity.aLeg.ALegID, live, turnCancellation != nil && ibt.secureTurnOK)
+	if err != nil {
+		e.finishBlockedSessionTurn(prepCtx, ibt.secureTurn)
+		return nil, nil, noop, err
+	}
 	if turnCancellation != nil && ibt.secureTurnOK {
-		pr.aScope = lifecycle.StartTurnALeg(pr.identity.aLeg.ALegID)
 		pr.turnCancellation = turnCancellation
-	} else {
-		pr.aScope = lifecycle.StartALeg(pr.identity.aLeg.ALegID)
 	}
 	guard.aScope = pr.aScope
 
@@ -280,6 +299,7 @@ func (e *Executor) prepareRequest(ctx context.Context, call *aipapi.Call) (_ *pr
 	var recvViewsOK bool
 	if v, ok := execctx.FromContext(prepCtx); ok {
 		recvViews = v
+		recvViews.PolicyTurn = ibt.policyTurn
 		recvViewsOK = true
 	}
 	boundReg, boundRegOK := modelregistry.BoundViewFromContext(prepCtx)
@@ -301,15 +321,15 @@ func (e *Executor) prepareRequest(ctx context.Context, call *aipapi.Call) (_ *pr
 	}
 	var filtered aipapi.Call
 	if pr.conversationFilteredBaseline != nil {
-		filtered = aipapi.CloneCall(*pr.conversationFilteredBaseline)
+		filtered = *pr.conversationFilteredBaseline
 	} else if ibt.conversationFilteredBaseline != nil {
-		filtered = aipapi.CloneCall(*ibt.conversationFilteredBaseline)
+		filtered = *ibt.conversationFilteredBaseline
 	}
 	var ingress aipapi.Call
 	if ibt.ingressCall != nil {
-		ingress = aipapi.CloneCall(*ibt.ingressCall)
+		ingress = *ibt.ingressCall
 	} else {
-		ingress = aipapi.CloneCall(*workingCall)
+		ingress = *workingCall
 	}
 	pr.recvTurnFacts = newRecvTurnFacts(prepCtx, withBillingStoreID(recvTurnFactsInput{
 		baseline:                     *workingCall,
@@ -341,6 +361,7 @@ func (e *Executor) prepareRequest(ctx context.Context, call *aipapi.Call) (_ *pr
 		conversationProvenance:       slices.Clone(prov),
 		conversationFilteredBaseline: filtered,
 		ingressCall:                  ingress,
+		detachedCustomerIngress:      ibt.detachedCustomerIngress,
 	}, pr.billingStoreID, pr.billingStoreIDStamped))
 	pr.nativeResolver = routing.DefaultRouteModelResolver(prepCtx, pr.nativeResolver)
 	prepared = true
@@ -356,18 +377,21 @@ func (p *preparedRequest) finalize(err error) {
 }
 
 type identityBoundTurn struct {
-	traceID      string
-	call         *aipapi.Call
-	ingressCall  *aipapi.Call
-	principal    execview.PrincipalView
-	scope        scope.PrincipalScopeView
-	hasPrincipal bool
-	workspace    aipworkspace.WorkspaceView
-	aLeg         b2bua.ALegRecord
-	routeAuth    routeAuthoritySnapshot
-	secureTurn   execctx.SecureSessionTurn
-	secureTurnOK bool
-	preSession   session.SessionView
+	traceID                 string
+	call                    *aipapi.Call
+	ingressCall             *aipapi.Call
+	detachedCustomerIngress *aipapi.Call
+	compaction              *compactionTurnBinding
+	principal               execview.PrincipalView
+	scope                   scope.PrincipalScopeView
+	hasPrincipal            bool
+	workspace               aipworkspace.WorkspaceView
+	aLeg                    b2bua.ALegRecord
+	routeAuth               routeAuthoritySnapshot
+	secureTurn              execctx.SecureSessionTurn
+	secureTurnOK            bool
+	policyTurn              *policydecision.Turn
+	preSession              session.SessionView
 	// Task 3.2 frozen view carried from 3.1 seam.
 	conversationSnapshot         conversationprojection.Snapshot
 	conversationEvidence         *conversationprojection.ProjectionEvidence
@@ -407,6 +431,7 @@ func (t *identityBoundTurn) projectContext(ctx context.Context) context.Context 
 	if t == nil {
 		return ctx
 	}
+	ctx = policydecision.WithTurn(ctx, t.policyTurn)
 	if t.hasPrincipal {
 		ctx = scope.WithScope(execview.WithPrincipal(ctx, t.principal), t.scope)
 	}

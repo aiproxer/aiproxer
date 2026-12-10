@@ -1,7 +1,7 @@
 package openailegacy
 
 import (
-	"encoding/json"
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -11,9 +11,11 @@ import (
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/openaicaps"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols/mediaurl"
+	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols/streamjson"
 	"github.com/aiproxer/aiproxer/internal/plugins/protocols/appmetadata"
 	"github.com/aiproxer/aiproxer/internal/plugins/protocols/openaicontrols"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/packages/param"
 	"github.com/openai/openai-go/v3/shared"
@@ -34,7 +36,7 @@ func resolveModel(cand routing.AttemptCandidate, call aipapi.Call) string {
 		raw, ok := call.Extensions[extModelJSONKey]
 		if ok && len(raw) > 0 {
 			var s string
-			if json.Unmarshal(raw, &s) == nil {
+			if jsoncodec.Unmarshal(raw, &s) == nil {
 				return strings.TrimSpace(s)
 			}
 		}
@@ -97,6 +99,20 @@ func ParamsForCall(call *aipapi.Call, cand routing.AttemptCandidate) (openai.Cha
 		Metadata: appmetadata.Read(call.Extensions, appmetadata.ChatCompletions),
 		Messages: msgs,
 	}
+	if raw := call.Extensions[openaicontrols.Logprobs]; len(raw) != 0 {
+		var enabled bool
+		if err := jsoncodec.Unmarshal(raw, &enabled); err != nil {
+			return p, fmt.Errorf("openailegacy: logprobs: %w", err)
+		}
+		p.Logprobs = openai.Bool(enabled)
+	}
+	if raw := call.Extensions[openaicontrols.TopLogprobs]; call.Invocation.Operation == aipapi.OperationOpenAIChatCompletions && len(raw) != 0 {
+		var count int64
+		if err := jsoncodec.Unmarshal(raw, &count); err != nil {
+			return p, fmt.Errorf("openailegacy: top_logprobs: %w", err)
+		}
+		p.TopLogprobs = openai.Int(count)
+	}
 	if len(call.Options.StopSequences) == 1 && string(call.Extensions[openaicontrols.ChatScalarStop]) == "true" {
 		p.Stop.OfString = openai.String(call.Options.StopSequences[0])
 	} else {
@@ -123,7 +139,9 @@ func ParamsForCall(call *aipapi.Call, cand routing.AttemptCandidate) (openai.Cha
 	}
 
 	if len(call.Tools) > 0 {
-		tools, err := buildChatTools(call.Tools)
+		fromMessages := call.Invocation.Operation == aipapi.OperationAnthropicMessages
+		strictTools := requestedMessagesToolStrictness(*call)
+		tools, err := buildChatTools(call.Tools, !fromMessages, strictTools, model)
 		if err != nil {
 			return openai.ChatCompletionNewParams{}, fmt.Errorf("openailegacy: build chat tools: %w", err)
 		}
@@ -192,29 +210,25 @@ func paramsForFinancialProfile(p openai.ChatCompletionNewParams, profile *Financ
 	return p, nil
 }
 
-func joinInstructionText(insts []aipapi.Message) string {
-	var b strings.Builder
-	for _, m := range insts {
-		for _, p := range m.Parts {
-			if p.Kind != aipapi.PartText {
-				continue
-			}
-			if strings.TrimSpace(p.Text) == "" {
-				continue
-			}
-			if b.Len() > 0 {
-				b.WriteString("\n\n")
-			}
-			b.WriteString(p.Text)
-		}
+// ProjectCall leaves named instruction messages as individual provider blocks.
+func ProjectCall(ctx context.Context, call aipapi.Call) (aipapi.Call, streamjson.Fragments, error) {
+	if hasNamedInstructions(call.Instructions) {
+		return streamjson.Project(ctx, call, streamjson.ChatToolResult)
 	}
-	return strings.TrimSpace(b.String())
+	return streamjson.ProjectJoinedInstructions(ctx, call, streamjson.ChatToolResult)
+}
+
+func hasNamedInstructions(instructions []aipapi.Message) bool {
+	return slices.ContainsFunc(instructions, func(m aipapi.Message) bool { return m.Name != nil })
 }
 
 func buildChatMessages(call *aipapi.Call) ([]openai.ChatCompletionMessageParamUnion, error) {
+	if call.HasItemAuthority() {
+		return buildOrderedChatMessages(call)
+	}
 	out := make([]openai.ChatCompletionMessageParamUnion, 0, len(call.Messages)+1)
 
-	if slices.ContainsFunc(call.Instructions, func(m aipapi.Message) bool { return m.Name != nil }) {
+	if hasNamedInstructions(call.Instructions) {
 		for _, m := range call.Instructions {
 			u, err := messageToChatParam(m)
 			if err != nil {
@@ -222,7 +236,7 @@ func buildChatMessages(call *aipapi.Call) ([]openai.ChatCompletionMessageParamUn
 			}
 			out = append(out, u)
 		}
-	} else if inst := joinInstructionText(call.Instructions); inst != "" {
+	} else if inst := aipapi.JoinInstructionText(call.Instructions); inst != "" {
 		out = append(out, openai.SystemMessage(inst))
 	}
 
@@ -263,9 +277,12 @@ func messageToChatParam(m aipapi.Message) (openai.ChatCompletionMessageParamUnio
 }
 
 func assistantChatMessage(m aipapi.Message) (openai.ChatCompletionMessageParamUnion, error) {
+	return assistantChatMessageWithCalls(m, nil)
+}
+
+func assistantChatMessageWithCalls(m aipapi.Message, toolCalls []openai.ChatCompletionMessageToolCallUnionParam) (openai.ChatCompletionMessageParamUnion, error) {
 	var textParts []string
 	var reasoningText string
-	var toolCalls []openai.ChatCompletionMessageToolCallUnionParam
 	var legacyCall *legacyFunctionCallText
 	var refusal, contentRefusal *aipapi.Part
 	hasRefusal := slices.ContainsFunc(m.Parts, func(p aipapi.Part) bool { return p.Kind == aipapi.PartRefusal })
@@ -367,10 +384,10 @@ func assistantPartJSONToToolCall(p aipapi.Part) (openai.ChatCompletionMessageToo
 	if p.CustomTool {
 		id, name = p.ToolCallID, p.ToolName
 		var input *string
-		if err := json.Unmarshal(p.Content, &input); err != nil || input == nil {
+		if err := jsoncodec.Unmarshal(p.Content, &input); err != nil || input == nil {
 			return openai.ChatCompletionMessageToolCallUnionParam{}, fmt.Errorf("openailegacy: custom tool requires string input")
 		}
-		wrapped, err := json.Marshal(customToolInput{Input: *input})
+		wrapped, err := jsoncodec.Marshal(customToolInput{Input: *input})
 		if err != nil {
 			return openai.ChatCompletionMessageToolCallUnionParam{}, err
 		}
@@ -380,11 +397,11 @@ func assistantPartJSONToToolCall(p aipapi.Part) (openai.ChatCompletionMessageToo
 			ID       string `json:"id"`
 			Type     string `json:"type"`
 			Function struct {
-				Name      string          `json:"name"`
-				Arguments json.RawMessage `json:"arguments"`
+				Name      string               `json:"name"`
+				Arguments jsoncodec.RawMessage `json:"arguments"`
 			} `json:"function"`
 		}
-		if err := json.Unmarshal(p.Content, &wire); err == nil && (wire.ID != "" || wire.Function.Name != "" || len(wire.Function.Arguments) > 0) {
+		if err := jsoncodec.Unmarshal(p.Content, &wire); err == nil && (wire.ID != "" || wire.Function.Name != "" || len(wire.Function.Arguments) > 0) {
 			if id == "" {
 				id = strings.TrimSpace(wire.ID)
 			}
@@ -395,18 +412,18 @@ func assistantPartJSONToToolCall(p aipapi.Part) (openai.ChatCompletionMessageToo
 				switch wire.Function.Arguments[0] {
 				case '"':
 					var s string
-					if err := json.Unmarshal(wire.Function.Arguments, &s); err != nil {
+					if err := jsoncodec.Unmarshal(wire.Function.Arguments, &s); err != nil {
 						return openai.ChatCompletionMessageToolCallUnionParam{}, fmt.Errorf("openailegacy: tool_calls.arguments: %w", err)
 					}
 					args = s
 				default:
-					if !json.Valid(wire.Function.Arguments) {
+					if !jsoncodec.Valid(wire.Function.Arguments) {
 						return openai.ChatCompletionMessageToolCallUnionParam{}, fmt.Errorf("openailegacy: tool_calls.arguments invalid json")
 					}
 					args = string(wire.Function.Arguments)
 				}
 			}
-		} else if json.Valid(p.Content) {
+		} else if jsoncodec.Valid(p.Content) {
 			args = string(p.Content)
 		} else {
 			return openai.ChatCompletionMessageToolCallUnionParam{}, fmt.Errorf("openailegacy: assistant tool part content invalid")
@@ -435,12 +452,12 @@ func isLegacyFunctionCallPart(p aipapi.Part) bool {
 		return false
 	}
 	var probe struct {
-		ID       json.RawMessage `json:"id"`
-		CallID   json.RawMessage `json:"call_id"`
-		Type     json.RawMessage `json:"type"`
-		Function json.RawMessage `json:"function"`
+		ID       jsoncodec.RawMessage `json:"id"`
+		CallID   jsoncodec.RawMessage `json:"call_id"`
+		Type     jsoncodec.RawMessage `json:"type"`
+		Function jsoncodec.RawMessage `json:"function"`
 	}
-	if err := json.Unmarshal(p.Content, &probe); err != nil {
+	if err := jsoncodec.Unmarshal(p.Content, &probe); err != nil {
 		return false
 	}
 	return len(probe.ID) == 0 && len(probe.CallID) == 0 && len(probe.Type) == 0 && len(probe.Function) == 0
@@ -457,10 +474,10 @@ type legacyFunctionCallText struct {
 // legacy field has no call id, so none is invented.
 func assistantPartLegacyFunctionCall(p aipapi.Part) (legacyFunctionCallText, error) {
 	var wire struct {
-		Name      string          `json:"name"`
-		Arguments json.RawMessage `json:"arguments"`
+		Name      string               `json:"name"`
+		Arguments jsoncodec.RawMessage `json:"arguments"`
 	}
-	if err := json.Unmarshal(p.Content, &wire); err != nil {
+	if err := jsoncodec.Unmarshal(p.Content, &wire); err != nil {
 		return legacyFunctionCallText{}, fmt.Errorf("openailegacy: function_call: %w", err)
 	}
 	name := strings.TrimSpace(p.ToolName)
@@ -474,12 +491,12 @@ func assistantPartLegacyFunctionCall(p aipapi.Part) (legacyFunctionCallText, err
 	if jsonpresence.IsPresentNonNullJSON(wire.Arguments) {
 		if wire.Arguments[0] == '"' {
 			var s string
-			if err := json.Unmarshal(wire.Arguments, &s); err != nil {
+			if err := jsoncodec.Unmarshal(wire.Arguments, &s); err != nil {
 				return legacyFunctionCallText{}, fmt.Errorf("openailegacy: function_call.arguments: %w", err)
 			}
 			args = s
 		} else {
-			if !json.Valid(wire.Arguments) {
+			if !jsoncodec.Valid(wire.Arguments) {
 				return legacyFunctionCallText{}, fmt.Errorf("openailegacy: function_call.arguments invalid json")
 			}
 			args = string(wire.Arguments)
@@ -574,7 +591,7 @@ func toolResultString(p aipapi.Part) string {
 		return p.Text
 	}
 	var s string
-	if err := json.Unmarshal(p.Content, &s); err == nil {
+	if err := jsoncodec.Unmarshal(p.Content, &s); err == nil {
 		return s
 	}
 	return string(p.Content)
@@ -613,14 +630,14 @@ func stripDataURLBase64(dataURL string) (mime, b64 string, ok bool) {
 	return mime, encBody, true
 }
 
-func buildChatTools(tools []aipapi.ToolDef) ([]openai.ChatCompletionToolUnionParam, error) {
+func buildChatTools(tools []aipapi.ToolDef, strictByDefault bool, strictTools []string, model string) ([]openai.ChatCompletionToolUnionParam, error) {
 	out := make([]openai.ChatCompletionToolUnionParam, 0, len(tools))
 	for _, t := range tools {
 		var schema map[string]any
 		if t.Custom != nil {
 			schema = customToolInputSchema()
 		} else if len(t.Parameters) > 0 {
-			if err := json.Unmarshal(t.Parameters, &schema); err != nil {
+			if err := jsoncodec.Unmarshal(t.Parameters, &schema); err != nil {
 				return nil, fmt.Errorf("openailegacy: tool %q parameters: %w", t.Name, err)
 			}
 		}
@@ -630,7 +647,7 @@ func buildChatTools(tools []aipapi.ToolDef) ([]openai.ChatCompletionToolUnionPar
 		fn := shared.FunctionDefinitionParam{
 			Name:       t.Name,
 			Parameters: schema,
-			Strict:     param.NewOpt(true),
+			Strict:     param.NewOpt(strictByDefault || (slices.Contains(strictTools, t.Name) && chatStrictToolSchema(schema, model))),
 		}
 		if strings.TrimSpace(t.Description) != "" {
 			fn.Description = param.NewOpt(t.Description)

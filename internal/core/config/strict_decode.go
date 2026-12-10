@@ -46,7 +46,11 @@ func StrictDecode(raw []byte) (*Config, LoadCategory, error) {
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	dec.KnownFields(true)
 
-	var cfg Config
+	cfg := Config{Server: ServerConfig{PrefixReuse: PrefixReuseConfig{
+		MemoryBudgetBytes: 512 << 20,
+		MaxEntries:        128,
+		IdleTTL:           "1m",
+	}}}
 	if err := dec.Decode(&cfg); err != nil {
 		msg := err.Error()
 		switch {

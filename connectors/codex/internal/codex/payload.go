@@ -1,9 +1,10 @@
 package codex
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/connectors/codex/internal/routingstub"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
@@ -139,7 +140,7 @@ func extensionBool(call *aipapi.Call, key string) (bool, bool) {
 		return false, false
 	}
 	var b bool
-	if err := json.Unmarshal(raw, &b); err != nil {
+	if err := jsoncodec.Unmarshal(raw, &b); err != nil {
 		return false, false
 	}
 	return b, true

@@ -1021,7 +1021,7 @@ func TestMultipartProjectionRepair_RealScannerTruncationBlocksClonePublication(t
 		t.Fatal("fixture did not trigger pinned scanner component truncation")
 	}
 	call := betterLeaksTextCall(text.String())
-	call.Messages[0].Parts = append(call.Messages[0].Parts, aipapi.TextPart(adapterGitHubToken))
+	call.Items[0].Content = append(call.Items[0].Content, aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: adapterGitHubToken})
 	// The unrelated candidate would successfully redact on its own.
 	services.MatcherResolver = staticResolver{m: newExactStub(adapterGitHubToken, "REQUEST_CREDENTIAL", sdk.SourceCategoryRequestCred)}
 	before := aipapi.CloneCall(call)
@@ -1053,9 +1053,9 @@ func TestMultipartProjectionRepair_LogFailureRetainsIndependentFindingsAndLimit(
 				guard, services := newBetterLeaksActionGuard(t, ActionLog, limit, 1)
 				services.MatcherResolver = staticResolver{m: newExactStub("independent-secret", "EXACT_CANARY", category)}
 				call := betterLeaksTextCall(text)
-				call.Messages[0].Parts = append(call.Messages[0].Parts, aipapi.TextPart(text))
+				call.Items[0].Content = append(call.Items[0].Content, aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: text})
 				if limited {
-					call.Messages[0].Parts = append(call.Messages[0].Parts, aipapi.TextPart(strings.Repeat("x", 20)))
+					call.Items[0].Content = append(call.Items[0].Content, aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: strings.Repeat("x", 20)})
 				}
 				before := aipapi.CloneCall(call)
 				decision, err := guard.Evaluate(context.Background(), &call, sdk.Meta{}, services)

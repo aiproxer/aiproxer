@@ -1,9 +1,13 @@
 package runtimebundle
 
 import (
+	"context"
 	"slices"
 
 	"github.com/aiproxer/aiproxer/internal/core/conversationprojection"
+	"github.com/aiproxer/aiproxer/internal/core/extensions"
+	"github.com/aiproxer/aiproxer/internal/core/runtime"
+	"github.com/aiproxer/aiproxer/internal/infra/runtimehost"
 	"github.com/aiproxer/aiproxer/internal/standardplugins/featurehost"
 	aipplugin "github.com/aiproxer/aiproxer/pkg/aipsdk/plugin"
 )
@@ -42,14 +46,6 @@ func mergeCandidateBuildOptions(process *BuildOptions, overlay *BuildOptions) *B
 		}
 	}
 	// Always keep process factory catalog / infra / testing / production / auth.
-	out.PluginRegistry = process.PluginRegistry
-	out.Startup = process.Startup
-	out.Infra = process.Infra
-	out.Auth = process.Auth
-	out.Policy = process.Policy
-	out.Diagnostics = process.Diagnostics
-	out.Testing = process.Testing
-	out.Production = process.Production
 	out.ReplaceCandidateSurface = false
 	return &out
 }
@@ -82,4 +78,47 @@ func resolveCandidateConvReader(ports featurehost.CorePorts, sf *featurehost.Run
 func isSameConversationReader(a, b conversationprojection.Reader) bool {
 	defer func() { _ = recover() }()
 	return a == b
+}
+
+// compactionConsumersBound reports whether the candidate's frozen request plane
+// binds a compaction observer or preserver. Core runs compaction detection only
+// to feed a bound consumer, so a generation without one publishes no detector
+// port and the request path performs no detection work at all (#2551).
+func compactionConsumersBound(snap *extensions.RequestRuntimeSnapshot) bool {
+	if snap == nil {
+		return false
+	}
+	return runtime.CompactionConsumersBound(snap.CompactionObservers(), snap.CompactionPreservers())
+}
+
+func registerCompactionPublication(ledger *ResourceLedger, in GenerationCompileInput) {
+	if sf := in.Process.StandardFeatures; in.Compose != nil && sf != nil {
+		ledger.AddAction("compaction-detector-bootstrap-release", PhasePublish, func(context.Context) error {
+			sf.ReleaseInitialCompactionDetector()
+			return nil
+		}, nil)
+	}
+}
+
+// candidateCompactionDetector resolves the executor's compaction detector port.
+// Only consecutive observed generations share history. A new detector after a
+// disabled publication is private to the candidate until it becomes active;
+// old pinned generations can never write to the new observation epoch.
+func candidateCompactionDetector(ps *ProcessServices, snap *extensions.RequestRuntimeSnapshot, manager *runtimehost.Manager) runtime.CompactionDetector {
+	if !compactionConsumersBound(snap) || ps.StandardFeatures == nil {
+		return nil
+	}
+	if manager != nil {
+		// The reload coordinator serializes compilation and publication.
+		if previous, ok := manager.Active().RequestPlane().(*GenerationBundle); ok {
+			if detector := previous.execution.executor.CompactionDetector; detector != nil {
+				return detector
+			}
+			return ps.StandardFeatures.NewCompactionObservationEpoch()
+		}
+	}
+	if detector := ps.StandardFeatures.CompactionDetector(); detector != nil {
+		return detector
+	}
+	return ps.StandardFeatures.NewCompactionObservationEpoch()
 }

@@ -31,6 +31,11 @@ type Record struct {
 	BackendAttempted   bool                     `json:"backend_attempted"`
 	EvaluationTimeout  time.Duration            `json:"evaluation_timeout,omitempty"`
 	EvaluationDeadline time.Time                `json:"evaluation_deadline,omitzero"`
+	// DecisionKey distinguishes multiple decisions with the same provider,
+	// stage, reason and attempt. Providers set a content-free identity that is
+	// stable on replay (for example a rule ID); empty preserves the default
+	// single-decision identity.
+	DecisionKey string `json:"decision_key,omitempty"`
 }
 
 // Clone returns a deep copy of the record so callers and observers cannot mutate

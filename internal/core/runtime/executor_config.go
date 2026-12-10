@@ -20,7 +20,6 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
 	"github.com/aiproxer/aiproxer/internal/core/extensions"
 	"github.com/aiproxer/aiproxer/internal/core/hooks"
-	"github.com/aiproxer/aiproxer/internal/core/largebody"
 	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
 	"github.com/aiproxer/aiproxer/internal/core/modelregistry"
 	"github.com/aiproxer/aiproxer/internal/core/policy"
@@ -132,12 +131,6 @@ type BillingIdentity struct {
 	// WireAccountID optionally resolves an account identity directly from bounded scope
 	// without constructing or inspecting a aipapi.Call.
 	WireAccountID func(context.Context, scope.PrincipalScopeView) string
-
-	// WireCustomerPricingRef optionally resolves the customer pricing snapshot ref from bounded facts.
-	WireCustomerPricingRef func(context.Context) usageevidence.VersionRef
-
-	// WireChargePolicyRef optionally resolves the charge policy snapshot ref from bounded facts.
-	WireChargePolicyRef func(context.Context) usageevidence.VersionRef
 }
 
 // HasCustomCallCallbacks reports whether BillingIdentity has Call-shaped callbacks
@@ -178,12 +171,6 @@ type CoreRuntime struct {
 	ConversationViewTagger ConversationViewTagger
 	// SteeringWriterFactory constructs an authoritative steering writer for a given A-leg.
 	SteeringWriterFactory SteeringWriterFactory
-	// LargeBodyAssessor evaluates frontend proof for candidate fast-path execution.
-	LargeBodyAssessor largebody.LargeBodyAssessor
-	// LargeBodyGenerationID is the optional generation identity for largebody execution validation.
-	LargeBodyGenerationID string
-	// LargeBodyCandidateDomainGeneration is the optional generation identity for late-route proof validation.
-	LargeBodyCandidateDomainGeneration string
 	// BoundRegistry is the generation's frozen model-registry publication.
 	// A request that carries its own bound view uses that one; a request the
 	// generation starts itself — an auxiliary background request — has no
@@ -290,6 +277,7 @@ type RoutingRuntime struct {
 	EligibilityResolver     EligibilityResolver
 	RequestTokenEstimator   RequestTokenEstimator
 	CandidateHealth         policy.CandidateHealth
+	AdminExclusions         func() routing.AdminExclusions
 	RouteObserver           aipsdk.RouteObserver
 	AffinityStore           affinity.Store
 	NativeHintKey           affinity.NativeHintKey
@@ -490,7 +478,7 @@ func NewExecutor(cfg ExecutorConfig) *Executor {
 			return c, ok
 		})
 	}
-	return &Executor{
+	e := &Executor{
 		CoreRuntime:          cfg.Core,
 		BillingRuntime:       cfg.Billing,
 		RoutingRuntime:       cfg.Routing,
@@ -500,4 +488,7 @@ func NewExecutor(cfg ExecutorConfig) *Executor {
 		ExtensionRuntime:     cfg.Extension,
 		CompactionRuntime:    cfg.Compaction,
 	}
+	e.prefixReuseEligible = e.canProbePrefixReuse()
+	e.prefixReuseDerivedEligible = e.canDerivePrefixReuse()
+	return e
 }

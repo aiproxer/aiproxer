@@ -1,9 +1,13 @@
 package selfdefense
 
 import (
+	"log/slog"
 	"net/http"
+	"net/netip"
 	"time"
 
+	"github.com/aiproxer/aiproxer/internal/core/execctx"
+	coregeoip "github.com/aiproxer/aiproxer/internal/core/geoip"
 	"github.com/aiproxer/aiproxer/internal/core/ingressdefense"
 	httpcontract "github.com/aiproxer/aiproxer/internal/stdhttp/contract"
 	geoipingress "github.com/aiproxer/aiproxer/internal/stdhttp/geoip"
@@ -41,10 +45,12 @@ type CredentialProbe func(r *http.Request) bool
 // [ingressdefense.State] capability shared by every generation, and Policy is the
 // immutable reloadable policy of this generation.
 type Input struct {
-	// Policy is the immutable generation policy. A nil or disabled policy is a
-	// structural fast path: the wrapper is absent and no request performs any
-	// self-defense work at all.
-	Policy *ingressdefense.Policy
+	// Policy is the immutable adaptive generation policy. Admin IP blocks
+	// remain enforced independently of this policy.
+	Policy          *ingressdefense.Policy
+	IPBlocks        *coregeoip.IPBlocks
+	IPBlockObserver Observer
+	Log             *slog.Logger
 	// State is the process-owned bounded adaptive state. A nil State means the
 	// process resource was not projected: deterministic impossible-path
 	// rejection still runs and adaptive state is simply not consulted.
@@ -89,9 +95,10 @@ type Input struct {
 // Middleware returns the early ingress self-defense gate.
 //
 // Per request the order is normative:
-//  1. resolve the source address with the existing GeoIP resolver semantics; a
-//     resolver failure returns a generic 403 and stops;
-//  2. attach the normalized source address to the request context;
+//  1. resolve the source address with the existing GeoIP resolver semantics;
+//  2. attach the normalized source address to the request context; deny matching
+//     admin blocks (including unresolved sources with active blocks), then
+//     skip adaptive enforcement when disabled; otherwise reject unresolved sources;
 //  3. when impossible-path matching is enabled and the path matches and is not a
 //     route this generation publishes, record one probe offense for a
 //     non-adaptively-exempt source, record finite metrics and return a generic
@@ -108,7 +115,8 @@ type Input struct {
 // impossible-path refusal.
 func Middleware(in Input, next http.Handler) http.Handler {
 	policy := in.Policy
-	if policy == nil || !policy.Enabled {
+	adaptive := policy != nil && policy.Enabled
+	if !adaptive && in.IPBlocks == nil {
 		return next
 	}
 	now := in.Now
@@ -119,13 +127,34 @@ func Middleware(in Input, next http.Handler) http.Handler {
 	// slice comparison with no normalization and no allocation.
 	owned := NewOwnedRoutes(in.OwnedRoutes)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		addr, err := geoipingress.ResolveClientIP(r, in.Resolver)
-		if err != nil {
+		addr, ok := execctx.SourceAddr(r.Context())
+		if !ok {
+			var err error
+			addr, err = geoipingress.ResolveClientIP(r, in.Resolver)
+			if err == nil {
+				r = r.WithContext(execctx.WithSourceAddr(r.Context(), addr))
+			} else {
+				addr = netip.Addr{}
+			}
+		}
+		if in.IPBlocks.Denied(addr) {
+			recordDenial(in.IPBlockObserver, ingressdefense.ReasonAdminIPBlock)
+			count := in.IPBlocks.RecordDenial()
+			if in.Log != nil && count%128 == 1 {
+				in.Log.Warn("admin IP block denied ingress", "denials", count)
+			}
+			forbidden(w)
+			return
+		}
+		if !adaptive {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if !addr.IsValid() {
 			recordDenial(in.Observer, ingressdefense.ReasonClientIPError)
 			forbidden(w)
 			return
 		}
-		r = r.WithContext(httpcontract.WithSourceAddr(r.Context(), addr))
 		exempt := policy.AdaptiveExempt(addr)
 
 		if in.ImpossiblePaths && r.URL != nil && ImpossiblePathExcept(r.URL.Path, r.Method, owned) {

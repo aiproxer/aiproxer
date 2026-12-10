@@ -2,10 +2,10 @@ package openaiwire
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // Finish reason vocabulary shared across the bundled frontends. The values are
@@ -111,21 +111,21 @@ func (t *TerminalTee) IsOutputLimitTerminal(col aipapi.Collected) bool {
 // verbatim under a "value" key so the client still sees what arrived. An empty
 // argument string becomes an empty object, matching a provider that returned no
 // arguments at all.
-func ToolArgsRawJSON(raw string) json.RawMessage {
+func ToolArgsRawJSON(raw string) jsoncodec.RawMessage {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return json.RawMessage("{}")
+		return jsoncodec.RawMessage("{}")
 	}
-	if !json.Valid([]byte(raw)) {
-		wrapped, err := json.Marshal(struct {
+	if !jsoncodec.Valid([]byte(raw)) {
+		wrapped, err := jsoncodec.Marshal(struct {
 			Value string `json:"value"`
 		}{Value: raw})
 		if err != nil {
 			// A string always marshals; fall back to the empty object rather
 			// than propagating an impossible marshal failure.
-			return json.RawMessage("{}")
+			return jsoncodec.RawMessage("{}")
 		}
 		return wrapped
 	}
-	return json.RawMessage(raw)
+	return jsoncodec.RawMessage(raw)
 }

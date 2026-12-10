@@ -2,12 +2,13 @@ package openresponses
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/aiproxer/aiproxer/internal/core/jsonpresence"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // Standard item type discriminators in official OpenResponses 2026-04-24.
@@ -133,10 +134,17 @@ func DecodeItem(wire WireItem, limits Limits) (aipapi.Item, error) {
 		if callID == "" {
 			callID = wire.ID
 		}
+		var arguments string
+		if len(wire.Arguments) > 0 {
+			if !utf8.Valid(wire.Arguments) {
+				return aipapi.Item{}, fmt.Errorf("%w: function_call arguments contain invalid UTF-8", ErrDecodeFailed)
+			}
+			if err := jsoncodec.Unmarshal(wire.Arguments, &arguments); err != nil {
+				return aipapi.Item{}, fmt.Errorf("%w: function_call arguments must be a string: %v", ErrDecodeFailed, err)
+			}
+		}
 		item.ToolCall = &aipapi.ToolCallItem{
-			CallID:    callID,
-			Name:      wire.Name,
-			Arguments: cloneBytes(wire.Arguments),
+			CallID: callID, Name: wire.Name, Arguments: arguments,
 		}
 
 	case "function_call_output", "function_output":
@@ -158,7 +166,7 @@ func DecodeItem(wire WireItem, limits Limits) (aipapi.Item, error) {
 			trimmed := bytes.TrimSpace(wire.Output)
 			if len(trimmed) > 0 && trimmed[0] == '"' {
 				var outStr string
-				if err := json.Unmarshal(trimmed, &outStr); err == nil {
+				if err := jsoncodec.UnmarshalValidated(trimmed, &outStr); err == nil {
 					tr.Output = outStr
 				} else {
 					// A malformed JSON string is not raw text. Reject it rather than
@@ -172,7 +180,7 @@ func DecodeItem(wire WireItem, limits Limits) (aipapi.Item, error) {
 				}
 				tr.Parts = parts
 			} else {
-				if json.Valid(trimmed) {
+				if jsoncodec.Valid(trimmed) {
 					return aipapi.Item{}, fmt.Errorf("%w: tool_result output cannot be a non-string JSON primitive", ErrDecodeFailed)
 				}
 				if len(trimmed) > 0 && trimmed[0] == '{' {
@@ -230,7 +238,7 @@ func DecodeItem(wire WireItem, limits Limits) (aipapi.Item, error) {
 			trimmed := bytes.TrimSpace(wire.Content)
 			if len(trimmed) > 0 && trimmed[0] == '"' {
 				var cStr string
-				if err := json.Unmarshal(trimmed, &cStr); err != nil {
+				if err := jsoncodec.UnmarshalValidated(trimmed, &cStr); err != nil {
 					return aipapi.Item{}, fmt.Errorf("%w: reasoning content is not a string union", ErrDecodeFailed)
 				}
 				rItem.Reasoning.Text = cStr
@@ -248,7 +256,7 @@ func DecodeItem(wire WireItem, limits Limits) (aipapi.Item, error) {
 				}
 				rItem.Reasoning.Text = sb.String()
 			} else {
-				if json.Valid(trimmed) {
+				if jsoncodec.Valid(trimmed) {
 					return aipapi.Item{}, fmt.Errorf("%w: reasoning content cannot be a non-string JSON primitive", ErrDecodeFailed)
 				}
 				return aipapi.Item{}, fmt.Errorf("%w: reasoning content must be a string or content array", ErrDecodeFailed)
@@ -276,28 +284,28 @@ func DecodeItem(wire WireItem, limits Limits) (aipapi.Item, error) {
 	return item, nil
 }
 
-func decodeReasoningPayload(raw []byte) (text, signature string, opaque json.RawMessage, err error) {
+func decodeReasoningPayload(raw []byte) (text, signature string, opaque jsoncodec.RawMessage, err error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) > 0 && trimmed[0] == '"' {
-		if err := json.Unmarshal(trimmed, &text); err != nil {
+		if err := jsoncodec.UnmarshalValidated(trimmed, &text); err != nil {
 			return "", "", nil, fmt.Errorf("%w: reasoning must be a valid string", ErrDecodeFailed)
 		}
 		return text, "", nil, nil
 	}
 	var obj struct {
-		Text      string            `json:"text"`
-		Signature string            `json:"signature"`
-		Opaque    json.RawMessage   `json:"opaque"`
-		Summary   []WireContentPart `json:"summary"`
-		Content   []WireContentPart `json:"content"`
-		Encrypted string            `json:"encrypted_content"`
+		Text      string               `json:"text"`
+		Signature string               `json:"signature"`
+		Opaque    jsoncodec.RawMessage `json:"opaque"`
+		Summary   []WireContentPart    `json:"summary"`
+		Content   []WireContentPart    `json:"content"`
+		Encrypted string               `json:"encrypted_content"`
 	}
-	if !json.Valid(trimmed) {
+	if !jsoncodec.Valid(trimmed) {
 		// Older OpenResponses adapters carried plain reasoning text in the raw
 		// field. Preserve that established compatibility form.
 		return string(trimmed), "", nil, nil
 	}
-	if err := json.Unmarshal(trimmed, &obj); err != nil {
+	if err := jsoncodec.UnmarshalValidated(trimmed, &obj); err != nil {
 		return "", "", nil, fmt.Errorf("%w: reasoning must be a valid string or object", ErrDecodeFailed)
 	}
 	text, signature, opaque = obj.Text, obj.Signature, cloneBytes(obj.Opaque)
@@ -311,7 +319,7 @@ func decodeReasoningPayload(raw []byte) (text, signature string, opaque json.Raw
 		text += part.Text
 	}
 	if len(opaque) == 0 && obj.Encrypted != "" {
-		opaque, _ = json.Marshal(obj.Encrypted)
+		opaque, _ = jsoncodec.Marshal(obj.Encrypted)
 	}
 	return text, signature, opaque, nil
 }

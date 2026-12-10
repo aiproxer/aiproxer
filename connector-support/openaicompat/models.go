@@ -2,11 +2,12 @@ package openaicompat
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -52,7 +53,7 @@ func (c *Client) ListModels(ctx context.Context, limit uint32) ([]Model, error) 
 			OwnedBy string `json:"owned_by"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(raw, &payload); err != nil {
+	if err := jsoncodec.Unmarshal(raw, &payload); err != nil {
 		return nil, fmt.Errorf("openaicompat: list models json: %w", err)
 	}
 	out := make([]Model, 0, len(payload.Data))

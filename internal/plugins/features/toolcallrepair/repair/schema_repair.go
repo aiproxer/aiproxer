@@ -3,12 +3,12 @@ package repair
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
 
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/toolcall"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 const maxRepairDepth = 64
@@ -48,7 +48,7 @@ func checkRepairWithContext(ctx context.Context) error {
 	return nil
 }
 
-func repairArgsJSON(ctx context.Context, args []byte, schema json.RawMessage, maxArgsBytes int, schemaLimits SchemaLimits) (out []byte, reason string, err error) {
+func repairArgsJSON(ctx context.Context, args []byte, schema jsoncodec.RawMessage, maxArgsBytes int, schemaLimits SchemaLimits) (out []byte, reason string, err error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -74,7 +74,7 @@ func repairArgsJSON(ctx context.Context, args []byte, schema json.RawMessage, ma
 // repairPreflightedArgsJSON materializes and repairs args/schema that have already
 // passed preflightArgsJSON / preflightSchemaJSON (or schema cache compile) under
 // the caller's effective policy. Callers must not skip those guards.
-func repairPreflightedArgsJSON(ctx context.Context, args []byte, schema json.RawMessage) (out []byte, reason string, err error) {
+func repairPreflightedArgsJSON(ctx context.Context, args []byte, schema jsoncodec.RawMessage) (out []byte, reason string, err error) {
 	schemaDoc, err := parseOrderedJSON(schema)
 	if err != nil {
 		return nil, "", &repairError{reason: toolcall.ReasonSchemaInvalid}
@@ -107,7 +107,7 @@ func repairPreflightedArgsJSONDocument(ctx context.Context, args []byte, schemaD
 	if !st.changed {
 		return args, "", nil
 	}
-	encoded, err := json.Marshal(repaired)
+	encoded, err := jsoncodec.Marshal(repaired)
 	if err != nil {
 		return nil, "", &repairError{reason: toolcall.ReasonUnrepairable}
 	}
@@ -302,12 +302,12 @@ func schemasJSONEqual(schemas []any) (bool, error) {
 	if len(schemas) < 2 {
 		return true, nil
 	}
-	first, err := json.Marshal(schemas[0])
+	first, err := jsoncodec.Marshal(schemas[0])
 	if err != nil {
 		return false, err
 	}
 	for i := 1; i < len(schemas); i++ {
-		next, err := json.Marshal(schemas[i])
+		next, err := jsoncodec.Marshal(schemas[i])
 		if err != nil {
 			return false, err
 		}
@@ -397,16 +397,16 @@ func hasKey(m map[string]any, key string) bool {
 
 func materializeFillValue(v any) (any, error) {
 	switch v.(type) {
-	case orderedObject, []any, string, bool, nil, json.Number, float64:
+	case orderedObject, []any, string, bool, nil, jsoncodec.Number, float64:
 		return v, nil
 	case map[string]any:
-		b, err := json.Marshal(v)
+		b, err := jsoncodec.Marshal(v)
 		if err != nil {
 			return nil, err
 		}
 		return parseOrderedJSON(b)
 	default:
-		b, err := json.Marshal(v)
+		b, err := jsoncodec.Marshal(v)
 		if err != nil {
 			return nil, err
 		}
@@ -597,7 +597,7 @@ func valueMatchesType(v any, want string) bool {
 		return ok
 	case "integer", "number":
 		switch v.(type) {
-		case json.Number, float64:
+		case jsoncodec.Number, float64:
 			return true
 		default:
 			return false
@@ -638,7 +638,7 @@ func coercionWouldBeRequired(v any, types []string) bool {
 
 func isJSONScalar(v any) bool {
 	switch v.(type) {
-	case string, bool, json.Number, float64, nil:
+	case string, bool, jsoncodec.Number, float64, nil:
 		return true
 	default:
 		return false

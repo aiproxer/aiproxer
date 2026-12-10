@@ -33,14 +33,17 @@ func TestInventory_Completeness(t *testing.T) {
 	t.Parallel()
 
 	inv := dbparity.DefaultInventory()
-	if len(inv.Components) != 8 {
-		t.Fatalf("expected exactly 8 candidate components, got %d", len(inv.Components))
+	if len(inv.Components) != 11 {
+		t.Fatalf("expected exactly 11 candidate components, got %d", len(inv.Components))
 	}
 
 	expectedIDs := []string{
+		"admin-blocks",
+		"backend-overrides",
 		"concurrency-authority",
 		"continuity",
 		"control-plane-ledger",
+		"live-inventory",
 		"metering-journal",
 		"proxy-memory",
 		"secure-sessions",

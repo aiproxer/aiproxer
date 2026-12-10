@@ -20,9 +20,12 @@ import (
 
 // Options configures adapter deadlines and stream bounds.
 type Options struct {
-	MetadataTimeout      time.Duration
-	MaxPendingEvents     int
-	MaxStreamFrame       int
+	MetadataTimeout  time.Duration
+	MaxPendingEvents int
+	MaxStreamFrame   int
+	// MaxInvocationBytes bounds the start frame that carries the whole
+	// invocation. Peers must negotiate larger frames to exceed the ABI default.
+	MaxInvocationBytes   int
 	MaxStderrBytes       int
 	CancelTimeout        time.Duration
 	DisableGRPCRetry     bool

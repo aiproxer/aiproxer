@@ -1,7 +1,6 @@
 package openresponsescompat
 
 import (
-	"encoding/json"
 	"maps"
 	"math"
 	"strings"
@@ -10,6 +9,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/usagecost"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	sdkmetering "github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // providerEvidenceDraft maps the generic OpenResponses usage object without
@@ -150,17 +150,17 @@ func mapCapacityHint(base, extra int) int {
 	return base + extra
 }
 
-func decodeUsageFields(raw string) (map[string]json.RawMessage, map[string]map[string]json.RawMessage) {
-	var root map[string]json.RawMessage
-	if strings.TrimSpace(raw) == "" || json.Unmarshal([]byte(raw), &root) != nil {
+func decodeUsageFields(raw string) (map[string]jsoncodec.RawMessage, map[string]map[string]jsoncodec.RawMessage) {
+	var root map[string]jsoncodec.RawMessage
+	if strings.TrimSpace(raw) == "" || jsoncodec.Unmarshal([]byte(raw), &root) != nil {
 		return nil, nil
 	}
-	fields := make(map[string]json.RawMessage, mapCapacityHint(len(root), 8))
-	details := make(map[string]map[string]json.RawMessage, 4)
+	fields := make(map[string]jsoncodec.RawMessage, mapCapacityHint(len(root), 8))
+	details := make(map[string]map[string]jsoncodec.RawMessage, 4)
 	maps.Copy(fields, root)
 	for _, nested := range []string{"prompt_tokens_details", "input_tokens_details", "completion_tokens_details", "output_tokens_details"} {
-		var child map[string]json.RawMessage
-		if value, ok := root[nested]; ok && json.Unmarshal(value, &child) == nil {
+		var child map[string]jsoncodec.RawMessage
+		if value, ok := root[nested]; ok && jsoncodec.Unmarshal(value, &child) == nil {
 			details[nested] = child
 			for key, value := range child {
 				if _, exists := fields[key]; !exists {
@@ -172,19 +172,19 @@ func decodeUsageFields(raw string) (map[string]json.RawMessage, map[string]map[s
 	return fields, details
 }
 
-func usageField(fields map[string]json.RawMessage, details map[string]map[string]json.RawMessage, spec nativeUsageField) (json.RawMessage, bool) {
+func usageField(fields map[string]jsoncodec.RawMessage, details map[string]map[string]jsoncodec.RawMessage, spec nativeUsageField) (jsoncodec.RawMessage, bool) {
 	value, _, ok := usageFieldWithKey(fields, details, spec)
 	return value, ok
 }
 
-func usageFieldWithKey(fields map[string]json.RawMessage, details map[string]map[string]json.RawMessage, spec nativeUsageField) (json.RawMessage, string, bool) {
+func usageFieldWithKey(fields map[string]jsoncodec.RawMessage, details map[string]map[string]jsoncodec.RawMessage, spec nativeUsageField) (jsoncodec.RawMessage, string, bool) {
 	if spec.nested != "" {
 		return firstUsageFieldWithKey(details[spec.nested], spec.keys)
 	}
 	return firstUsageFieldWithKey(fields, spec.keys)
 }
 
-func firstUsageFieldWithKey(fields map[string]json.RawMessage, keys []string) (json.RawMessage, string, bool) {
+func firstUsageFieldWithKey(fields map[string]jsoncodec.RawMessage, keys []string) (jsoncodec.RawMessage, string, bool) {
 	for _, key := range keys {
 		value, ok := fields[key]
 		if !ok || strings.TrimSpace(string(value)) == "" || strings.TrimSpace(string(value)) == "null" {

@@ -1,5 +1,7 @@
 package testkit
 
+import "github.com/aiproxer/aiproxer/internal/testkit/credentialfixture"
+
 // Synthetic secret fixtures for secrets-guard acceptance and contract tests.
 // These are not production or customer credentials. Tests must never print these
 // values (or meaningful substrings) in failure messages, logs, or error strings.
@@ -39,7 +41,6 @@ const (
 	// Provider-shaped detector fixtures use documented token syntax with synthetic values.
 	SyntheticOpenAIDetectorKey    = "sk-" + "aB3dE5fG7hI9jK1mN3pQT3BlbkFJzX8cV6bN4mL2qR0sYtUv"                                                     // #nosec G101 -- synthetic fixture only.
 	SyntheticAnthropicDetectorKey = "sk-ant-api03-abc123xyz-456def789ghij-klmnopqrstuvwx-3456yza789bcde-1234fghijklmnopby56aaaogaopaaaabc123xyzAA" // #nosec G101 -- synthetic fixture only.
-	SyntheticGitHubPAT            = "ghp_aB3dE5fG7hI9jK1mN3pQ5rS7tU9vW1xY3zA5"                                                                     // #nosec G101 -- synthetic fixture only.
 	SyntheticSlackBotToken        = "xoxb-" + "781236542736-2364535789652-GkwFDQoHqzXDVsC6GzqYUypD"                                                // #nosec G101 -- synthetic fixture only.
 	SyntheticStripeTestKey        = "sk_test_51qA7bC9dE2fG4hJ6kL8mN0pR2sT4uV6wX8yZ0aB2cD4"                                                         // #nosec G101 -- synthetic fixture only.
 
@@ -52,6 +53,12 @@ const (
 	SyntheticCredentialURISecret   = "q9V7nB2K4xL8"                                                                                                                                       // #nosec G101 -- synthetic fixture only.
 	SyntheticPrivateKey            = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQDAC4AWkdwKYSd8\nKs14IReLcYgADhoXk56ZzXI=\n-----END PRIVATE KEY-----" // #nosec G101 -- synthetic fixture only.
 )
+
+// SyntheticGitHubPAT is a synthetic classic GitHub token.
+const SyntheticGitHubPAT = credentialfixture.GitHubPAT
+
+// SyntheticGitHubFineGrainedPAT is a synthetic fine-grained GitHub token.
+const SyntheticGitHubFineGrainedPAT = credentialfixture.GitHubFineGrainedPAT
 
 // SyntheticSecretGuardCorpusEntry describes a detector acceptance fixture.
 // Material is test input only and must never be included in a failure message.
@@ -69,6 +76,7 @@ func SyntheticSecretGuardCorpus() []SyntheticSecretGuardCorpusEntry {
 		{Name: "openai", Value: SyntheticOpenAIDetectorKey, Material: "OPENAI_API_KEY=" + SyntheticOpenAIDetectorKey, RuleID: "openai-api-key"},
 		{Name: "anthropic", Value: SyntheticAnthropicDetectorKey, Material: "ANTHROPIC_API_KEY=" + SyntheticAnthropicDetectorKey, RuleID: "anthropic-api-key"},
 		{Name: "github", Value: SyntheticGitHubPAT, Material: "GITHUB_TOKEN=" + SyntheticGitHubPAT, RuleID: "github-pat"},
+		{Name: "github-fine-grained", Value: SyntheticGitHubFineGrainedPAT, Material: "GITHUB_TOKEN=" + SyntheticGitHubFineGrainedPAT, RuleID: "github-fine-grained-pat"},
 		{Name: "slack", Value: SyntheticSlackBotToken, Material: "SLACK_BOT_TOKEN=" + SyntheticSlackBotToken, RuleID: "slack-bot-token"},
 		{Name: "stripe", Value: SyntheticStripeTestKey, Material: "STRIPE_SECRET_KEY=" + SyntheticStripeTestKey, RuleID: "stripe-access-token"},
 		{Name: "aws-multipart", Value: SyntheticAWSAccessKeyID, Material: "aws_token = \"" + SyntheticAWSAccessKeyID + "\" aws_secret_access_key = \"" + SyntheticAWSSecretAccessKey + "\"", RuleID: "aws-access-token"},
@@ -108,6 +116,7 @@ func AllSyntheticSecretGuardValues() []string {
 		SyntheticOpenAIDetectorKey,
 		SyntheticAnthropicDetectorKey,
 		SyntheticGitHubPAT,
+		SyntheticGitHubFineGrainedPAT,
 		SyntheticSlackBotToken,
 		SyntheticStripeTestKey,
 		SyntheticAWSAccessKeyID,
@@ -136,6 +145,7 @@ func AllSyntheticSecretGuardNeedles() []string {
 		"T3BlbkFJ",
 		"sk-ant-api03",
 		"ghp_aB3dE5fG7hI9jK1mN3pQ5rS7tU9vW1xY3zA5",
+		"mQvmaTor2lLXuf8VV7GjwR",
 		"xoxb-781236542736",
 		"sk_test_51qA7bC9dE2fG4hJ6kL8mN0pR2sT4uV6wX8yZ0aB2cD4",
 		"AKIALALEMEL33243OLIA",

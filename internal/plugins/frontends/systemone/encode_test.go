@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aiproxer/aiproxer/internal/core/authoritycoord"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
@@ -69,6 +70,7 @@ func TestError_ProtocolEnvelopes(t *testing.T) {
 		detail any
 	}{
 		{&aipapi.DecisionRejectError{Field: "body.questions", Message: "invalid questions"}, 422, []any{map[string]any{"loc": []any{"body", "questions"}, "msg": "invalid questions", "type": "value_error"}}},
+		{&authoritycoord.UnavailableError{Err: &aipapi.DecisionRejectError{Field: "private-field", Message: "private-diagnostic-message"}}, 500, "internal error"},
 		{aipapi.NewPolicyDeniedError("secret_guard", "guard", "denied", "policy", "denied", nil), 403, "denied"},
 		{&aipapi.RejectError{Reason: "no eligible backend"}, 400, "no eligible backend"},
 		{errors.New("private upstream content"), 500, "internal error"},

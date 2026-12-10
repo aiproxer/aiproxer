@@ -66,8 +66,11 @@ func TestVerifierBuildsBoundedDetachedPrivateRequest(t *testing.T) {
 	if len(req.DisablePlugins) != 1 || req.DisablePlugins[0] != RecursionPluginID {
 		t.Fatalf("disabled plugins = %#v, want only recursion suppression", req.DisablePlugins)
 	}
-	if req.Call == nil || len(req.Call.Messages) != 1 {
-		t.Fatalf("request call/messages = %#v, want one prompt message", req.Call)
+	if req.Call == nil || req.Call.Messages != nil || len(req.Call.Items) != 1 || len(req.Call.Instructions) != 0 {
+		t.Fatalf("verifier requires one user Item, nil Messages, no Instructions: %#v", req.Call)
+	}
+	if item := req.Call.Items[0]; item.Kind != aipapi.ItemKindMessage || item.Role != aipapi.RoleUser || len(item.Content) != 1 || item.Content[0].Kind != aipapi.ContentPartText {
+		t.Fatalf("verifier prompt item = %#v", item)
 	}
 	if len(req.Call.Tools) != 0 || req.Call.ToolChoice.Mode != "" || req.Call.ToolChoice.Name != "" || len(req.Call.ToolChoice.AllowedTools) != 0 {
 		t.Fatal("verifier request must expose no tools or tool choice")
@@ -75,7 +78,7 @@ func TestVerifierBuildsBoundedDetachedPrivateRequest(t *testing.T) {
 	if _, ok := collector.ctx.Deadline(); !ok {
 		t.Fatal("verifier collector context has no bounded deadline")
 	}
-	if !strings.Contains(req.Call.Messages[0].Parts[0].Text, "COMPLETE|INCOMPLETE|UNCERTAIN") {
+	if !strings.Contains(req.Call.Items[0].Content[0].Text, "COMPLETE|INCOMPLETE|UNCERTAIN") {
 		t.Fatal("verifier prompt omitted strict result contract")
 	}
 }

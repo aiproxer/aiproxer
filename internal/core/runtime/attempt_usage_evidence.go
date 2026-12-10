@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -19,6 +18,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/usageevidence"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 const (
@@ -663,23 +663,49 @@ func (a *attemptSession) finalizeBillingResult(ctx context.Context, state *billi
 	return execbackend.BillingFinalizationResult{Usage: ev}, ok
 }
 
-func (a *attemptSession) aggregatedUsageEvidence() aipapi.Event {
+type prefetchedUsageEvidenceSource interface {
+	prefetchedUsageEvidence() []aipapi.Event
+}
+
+func (a *attemptSession) aggregatedUsageEvidence(primary ...aipapi.Event) aipapi.Event {
 	if a == nil {
 		return aipapi.Event{}
 	}
 	a.usageMu.Lock()
-	if len(a.accumulatedUsage) == 0 {
-		a.usageMu.Unlock()
-		return aipapi.Event{}
-	}
-	events := append([]aipapi.Event(nil), a.accumulatedUsage...)
+	captured := append([]aipapi.Event(nil), a.accumulatedUsage...)
 	a.usageMu.Unlock()
+	if len(primary) == 0 {
+		return authorityUsageEvent(captured)
+	}
+	primary = parallelProviderUsageEvents(primary)
+	captured = parallelProviderUsageEvents(captured)
+	// The arm read this raw prefix before session replay. Exact source/payload
+	// matches are replay, not new usage; unmatched session evidence follows the
+	// prefix so an actual later correction keeps its existing precedence.
+	type sourcePayload struct{ key, hash string }
+	seen := make(map[sourcePayload]struct{}, len(primary))
+	events := append([]aipapi.Event(nil), primary...)
+	for _, ev := range primary {
+		seen[sourcePayload{ev.Accounting.DedupeKey, eventEvidenceFingerprint(ev)}] = struct{}{}
+	}
+	for _, ev := range captured {
+		if _, replay := seen[sourcePayload{ev.Accounting.DedupeKey, eventEvidenceFingerprint(ev)}]; !replay {
+			events = append(events, ev)
+		}
+	}
 	return authorityUsageEvent(events)
 }
 
 func (a *attemptSession) drainStreamUsageEvidence(inner aipapi.ManagedEventStream) error {
 	if a == nil || inner == nil {
 		return nil
+	}
+	if source, ok := inner.(prefetchedUsageEvidenceSource); ok {
+		for _, ev := range source.prefetchedUsageEvidence() {
+			if ev.Kind == aipapi.EventUsageDelta && a.rememberUsageEvidenceOnceAs(ev, billingEvidenceRoleStream) {
+				a.observeAccountingUsage(ev)
+			}
+		}
 	}
 	var drainErr error
 	if source, ok := inner.(execbackend.EconomicEvidenceSource); ok {
@@ -1262,7 +1288,7 @@ func billingObservationMeasures(event aipapi.Event, authority string) []metering
 }
 
 func eventEvidenceFingerprint(event aipapi.Event) string {
-	payload, err := json.Marshal(projectBillingEvidenceEvent(event))
+	payload, err := jsoncodec.Marshal(projectBillingEvidenceEvent(event))
 	if err != nil {
 		return fmt.Sprintf("invalid:%v", err)
 	}

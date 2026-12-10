@@ -4,9 +4,7 @@ Operator-facing map of AIProxer: streaming-first control plane, standard `aipstd
 
 The durable source of truth is split by purpose:
 
-- `AGENTS.md` - agent and repository guardrails.
-- `.kiro/steering/*.md` - enduring product, API, routing, structure, tech, and testing memory.
-- `.kiro/specs/{feature}/` - active spec artifacts. Finished and superseded specs live under `.kiro/specs/archive/`.
+- `AGENTS.md` - instructions for an agent that installs, configures, or operates the proxy.
 - `README.md` - current runnable distribution, configuration, security, and QA overview.
 - `docs/dogfood-local.md` - canonical **no-key** stub workflow (`aipstd check-config`, `routes`, `inventory`, `serve`) aligned with `config/examples/*.yaml`.
 - `docs/runtime-config-reload.md` - explicit SIGHUP/management-API runtime config reload (no watcher; atomic source replace; generation publication).
@@ -19,7 +17,7 @@ The durable source of truth is split by purpose:
 
 The Go proxy is a streaming-first control plane between multiple client-facing APIs and multiple backend API families. Frontend adapters decode wire protocols to `pkg/aipapi` canonical calls. Backend adapters translate canonical calls to provider or emulator calls and return canonical event streams. Core orchestration stays provider-agnostic.
 
-The standard distribution (`cmd/aipstd`) wires essential plugins through `internal/standardplugins`, `internal/featurebundle`, `internal/infra/runtimebundle`, and `internal/stdhttp`, and may discover optional **executable** backend connectors from trusted roots. Hybrid composition is recorded in [`docs/adr/0008-hybrid-backend-connector-plugins.md`](adr/0008-hybrid-backend-connector-plugins.md). Core packages do not import concrete optional connectors or provider SDKs.
+The standard distribution (`cmd/aipstd`) wires essential plugins through `internal/standardplugins`, `internal/featurebundle`, `internal/infra/runtimebundle`, and `internal/stdhttp`, and may discover optional **executable** backend connectors from trusted roots. See the [connector operator guide](backend-plugins/operator.md) for installing optional backends. Core packages do not import concrete optional connectors or provider SDKs.
 
 ## Runtime flow
 
@@ -73,7 +71,7 @@ One owner reports each recovery. Use a classified error on wire and persisted fa
 
 An observer failure may be dropped only when that observer has no authority over the result, policy, accounting, or resource ownership, and cannot strand a waiter. Document the owner and why the drop is safe. Emit a bounded diagnostic where a sink exists. Compaction observers receive ordered, metadata-only notifications. The runtime reports panics through the host logger and carries only the active span IDs for correlation. One log call may be in flight per host across reloads. The runtime drops further reports while the slot is occupied, so a stalled sink cannot delay later observers or request completion. The call has a one-second context deadline for cooperative sinks and holds no request or generation resources. Standalone SDK dispatch has no sink, and ordinary observer errors follow the existing fail-open behavior.
 
-Boundary tests should inject sensitive panic values, including an error or Stringer, and a separate failure in cleanup or reporting. Assert the actual terminal outcome, safe diagnostics and persisted error text, continued independent work, and cleanup or durable handoff. Use deterministic synchronization and verify normal error behavior. The [server-crash-isolation design](../.kiro/specs/archive/server-crash-isolation/design.md) describes the original boundaries. The [operations limits](operations-limits.md) describe failures outside application panic recovery.
+Boundary tests should inject sensitive panic values, including an error or Stringer, and a separate failure in cleanup or reporting. Assert the actual terminal outcome, safe diagnostics and persisted error text, continued independent work, and cleanup or durable handoff. Use deterministic synchronization and verify normal error behavior. The [operations limits](operations-limits.md) describe failures outside application panic recovery.
 
 ## Plugin-owned behavior
 
@@ -115,7 +113,7 @@ This distribution has exactly four converged ownership surfaces:
 
 **True unpublished validation:** `runtimebundle.ValidateDistribution` (CLI `aipstd check-config`) compiles through the same generation compiler in dry-run mode and **always rolls back** — it never publishes or retains a generation (no fake check-config publication).
 
-Public `pkg/aipruntime.Runtime` is a thin facade over that one host. Supported public methods: `Build`, `Serve`, `ExecutorView`, `Ready`, `Capabilities`, `MeteringQuerier`, `ReadinessReport`, `RefreshSnapshots`, `Reload`, `ReloadStatus`, `ReloadControl`, `Close`. Public `aipruntime.Options` carries the canonical non-money registrations (`RequestRegistrations`, `AttemptRegistrations`, `ConcurrencyRegistration`) plus the optional attachment seams (`UsageLimits`, `AdminMounts`, `EnterpriseCapabilities`, `MeteringObservationSink`). A monetary host attaches exactly one explicit binding through `aipruntime.BuildWithBilling`; rating and settlement are not runtime-composition concerns. The final ownership split is not done: the legacy in-tree money composition is still part of this tree and still backs the stock composition, which declares the billing capability, while the usage-authority implementation is still physically in this tree pending relocation and backs no stock composition — usage limits are enforced only through an injected port. Deleted dual-bootstrap / legacy-options paths are not part of the current architecture.
+Public `pkg/aipruntime.Runtime` is a thin facade over that one host. Supported public methods: `Build`, `Serve`, `ExecutorView`, `Ready`, `Capabilities`, `MeteringQuerier`, `ReadinessReport`, `RefreshSnapshots`, `Reload`, `ReloadStatus`, `ReloadControl`, `Close`. Public `aipruntime.Options` carries the canonical non-money registrations (`RequestRegistrations`, `AttemptRegistrations`, `ConcurrencyRegistration`) plus the optional attachment seams (`UsageLimits`, `AdminMounts`, `EnterpriseCapabilities`, `MeteringObservationSink`). A monetary host attaches exactly one explicit binding through `aipruntime.BuildWithBilling`; rating and settlement are not runtime-composition concerns. The stock composition declares no money implementation, so usage limits are enforced only through an injected port. Deleted dual-bootstrap and legacy-options paths are not part of the current architecture.
 
 ## Composition and startup
 
@@ -135,7 +133,7 @@ Public `pkg/aipruntime.Runtime` is a thin facade over that one host. Supported p
 
 `cmd/aipstd serve` then serves data-plane HTTP through a generation dispatcher; optional management reload HTTP binds only when `AIP_RELOAD_MANAGEMENT_ADDRESS` is set. Unix `SIGHUP` invokes the same coordinator. Any startup failure rolls back everything `BuildHost` acquired internally and returns a nil `Host` — no partial ownership escapes to the caller.
 
-The registry is composition-root state, not core global state. Essential static tables live under `internal/standardplugins`; optional backends attach as discovered executable plugins ([ADR 0008 hybrid connectors](adr/0008-hybrid-backend-connector-plugins.md)); feature merge is `internal/featurebundle`; hook bus construction stays in `internal/infra/runtimebundle`. Startup remains explicit — no package-level mutable registries and no Go native `plugin`. Runtime reload publishes a new immutable generation for new admissions without replacing the data-plane listener; see [`runtime-config-reload.md`](runtime-config-reload.md) and [ADR 0008 versioned reload](adr/0008-versioned-runtime-config-reload.md).
+The registry is composition-root state, not core global state. Essential static tables live under `internal/standardplugins`; optional backends attach as discovered executable plugins; feature merge is `internal/featurebundle`; hook bus construction stays in `internal/infra/runtimebundle`. Startup remains explicit — no package-level mutable registries and no Go native `plugin`. Runtime reload publishes a new immutable generation for new admissions without replacing the data-plane listener; see [`runtime-config-reload.md`](runtime-config-reload.md).
 
 ## Diagnostics and operations
 
@@ -165,9 +163,9 @@ Permanent rules:
 - Core, `pkg/aipapi`, and `pkg/aipsdk` do not import provider SDKs.
 - Protocol adapters translate only protocol-to-canonical or canonical-to-protocol; no pairwise translators.
 - Non-streaming behavior is a collector over canonical event streams.
-- Capability mismatches are handled explicitly, interoperability first: the default is a logged, attempt-local downgrade; an operator-selected strict policy rejects instead ([`VISION.md`](../VISION.md)).
+- Capability mismatches are handled explicitly, interoperability first: the default is a logged, attempt-local downgrade; an operator-selected strict policy rejects instead.
 - Advanced request, response, tool, capture, memory, verifier, and safety features use SDK seams before core logic changes.
 
-Architecture tests under `internal/archtest` and related package tests enforce many of these boundaries. Run `make arch-report` for a deterministic snapshot of package sizes, import fan-out, and hexagonal baseline classifications. Enterprise attach seams: [`docs/enterprise-extension-boundaries.md`](enterprise-extension-boundaries.md).
+Architecture tests under `internal/archtest` and related package tests enforce many of these boundaries. Run `go test ./internal/archtest/` to check the source-level boundaries. Extension attach seams are the public `pkg/aipsdk` contracts described in [`docs/extension-points.md`](extension-points.md).
 
-**Single-module layout:** the repository intentionally ships one `go.mod`. Boundary tests enforce SDK isolation and dependency direction; a module split is deferred until concrete distribution pain appears.
+**Module layout:** the root `go.mod` carries the proxy, its public SDK, and the standard distribution. Optional connectors and their support packages ship as nested modules under `connectors/` and `connector-support/`, so an installed optional backend never enlarges the core dependency graph. Boundary tests enforce SDK isolation and dependency direction. The published `make test` runs the root suite and every shipped nested module, while `make build` and `make vet` cover the root module and `make fmt` checks all source.

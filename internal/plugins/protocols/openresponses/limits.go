@@ -24,7 +24,7 @@ type Limits struct {
 // DefaultLimits returns the standard bounded limits for production OpenResponses operations.
 func DefaultLimits() Limits {
 	return Limits{
-		MaxRequestSizeBytes:         8 * 1024 * 1024,  // 8 MiB max request payload
+		MaxRequestSizeBytes:         32 * 1024 * 1024, // 32 MiB max request payload
 		MaxResourceSizeBytes:        16 * 1024 * 1024, // 16 MiB max resource payload
 		MaxEventCount:               10000,            // 10,000 max stream events
 		MaxItemCount:                1000,             // 1,000 max items per request/resource
@@ -57,6 +57,19 @@ func (e *LimitExceededError) Unwrap() error {
 		return e.Err
 	}
 	return ErrLimitExceeded
+}
+
+// LimitsForRequestCap returns the documented defaults with the inbound request
+// cap applied, so an operator-configured server.max_request_body_bytes (and not
+// a compiled-in protocol constant) bounds OpenResponses request decoding. A
+// non-positive cap keeps the documented default.
+func LimitsForRequestCap(maxBodyBytes int64) Limits {
+	limits := DefaultLimits()
+	if maxBodyBytes > 0 {
+		const maxInt = int(^uint(0) >> 1)
+		limits.MaxRequestSizeBytes = int(min(maxBodyBytes, int64(maxInt)))
+	}
+	return limits
 }
 
 // ValidateRequestBytes checks payload size before JSON unmarshal to prevent allocation amplification.

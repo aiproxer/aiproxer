@@ -16,6 +16,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"go.uber.org/goleak"
 
+	"github.com/aiproxer/aiproxer/internal/core/spill"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	sdkhooks "github.com/aiproxer/aiproxer/pkg/aipsdk/hooks"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/request"
@@ -276,9 +277,9 @@ func captureTestCall(t *testing.T) *aipapi.Call {
 	t.Helper()
 	return &aipapi.Call{
 		Extensions: map[string]json.RawMessage{"workspace_path": rawExtension(t, captureTestProject)},
-		Messages: []aipapi.Message{
-			textMessage(aipapi.RoleSystem, "system text"),
-			textMessage(aipapi.RoleUser, captureTestUserText),
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleSystem, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "system text"}}},
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: captureTestUserText}}},
 		},
 	}
 }
@@ -424,7 +425,7 @@ func TestCaptureIneligibleOrProjectlessLeavesNoTrace(t *testing.T) {
 	ineligible.PrincipalID = scope.Known("eve-outsider")
 	ineligibleMeta := captureTestMeta("trace-1", captureTestALeg)
 	ineligibleMeta.Scope = ineligible
-	projectless := &aipapi.Call{Messages: []aipapi.Message{textMessage(aipapi.RoleUser, "no project here")}}
+	projectless := &aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "no project here"}}}}}
 	projectlessMeta := captureTestMeta("trace-1", captureTestALeg)
 	projectlessMeta.Session.AuthoritativeFirstTurn = true
 
@@ -1312,5 +1313,40 @@ func TestServiceForgetEvictsCachedDecisionBeforeStoreCall(t *testing.T) {
 	}
 	if _, status := cache.GetStatus(job.Principal, job.ALegID); status != DecisionAbsent {
 		t.Fatal("Forget retained the cached first-turn decision")
+	}
+}
+
+func TestCapture_UnreadableWorkspaceDoesNotAuthorizeRecall(t *testing.T) {
+	h := newCaptureTestHarness(t, captureTestConfig())
+	call := captureTestCall(t)
+	call.Extensions = nil
+	session := spill.NewSession(spill.NewLedger(), nil)
+	text := strings.Repeat("x", spill.Threshold)
+	src, err := session.Store(strings.NewReader(text), int64(len(text)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	blob, err := aipapi.NewContentBlob(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session.Close()
+	call.Items[0].Content = []aipapi.ContentPart{{Kind: aipapi.ContentPartText, TextBlob: blob}}
+	meta := captureTestMeta("trace", captureTestALeg)
+	meta.Session.AuthoritativeFirstTurn = true
+	if err := h.capture.Handle(t.Context(), call, meta, request.Services{}); err != nil {
+		t.Fatal(err)
+	}
+	if h.store.seq != 0 {
+		t.Fatal("unreadable context must not be admitted as an absent project")
+	}
+	if got := captureCounter(t, h.metrics, EventInjectDecisionUnavailable); got != 1 {
+		t.Fatalf("unavailable decision counter = %v, want 1", got)
+	}
+	if got := captureCounter(t, h.metrics, EventInjectError); got != 1 {
+		t.Fatalf("injection error counter = %v, want 1", got)
+	}
+	if len(h.logs.warnRecords()) != 1 {
+		t.Fatal("workspace inference failure was not logged")
 	}
 }

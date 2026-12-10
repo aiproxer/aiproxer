@@ -1715,8 +1715,9 @@ func TestConnectorTerminalSemantics_Completeness(t *testing.T) {
 // TestConnectorTerminalSemantics_Matrix executes every registered cell,
 // resolving sameAs delegation to the essential protocol-family row. na cells
 // skip with their explicit reason so the blocked/deferred V1 state stays
-// visible. Subtests run sequentially: family cells use t.Setenv for
-// compatible kinds, which cannot run under t.Parallel.
+// visible. Each staged cell launches its own connector process and origin
+// server, so executable cells run under t.Parallel; sameAs and na branches stay
+// sequential because delegated family cells may use t.Setenv.
 func TestConnectorTerminalSemantics_Matrix(t *testing.T) {
 	var subjects []string
 	for s := range connectorTerminalMatrix {
@@ -1729,6 +1730,7 @@ func TestConnectorTerminalSemantics_Matrix(t *testing.T) {
 			switch {
 			case cell.run != nil:
 				t.Run(subject+"/"+string(c), func(t *testing.T) {
+					t.Parallel()
 					cell.run(t)
 				})
 			case strings.TrimSpace(cell.sameAs) != "":

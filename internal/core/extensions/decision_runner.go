@@ -6,6 +6,10 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/aiproxer/aiproxer/internal/core/conversationprojection"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
+
+	"github.com/aiproxer/aiproxer/internal/blobread"
 	"github.com/aiproxer/aiproxer/internal/core/safety"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	sdkhooks "github.com/aiproxer/aiproxer/pkg/aipsdk/hooks"
@@ -34,39 +38,84 @@ type boundedProviderResult[T any] struct {
 	GuardRejected        bool
 }
 
-// runBoundedCall centralizes timeout orchestration for mutable stage runners that
-// operate on the canonical call (pre-request, request transform, tool catalog). Zero
-// timeout preserves the legacy synchronous path: run is invoked directly against the
-// live call with no child context, no goroutine, no clone, and no deadline. Non-zero
-// timeout clones the call synchronously before launching the bounded goroutine and
-// commits the clone back only if the provider returns before timeout or parent
-// cancellation (requirements 6.1, 6.3, 6.4, 6.5).
-func runBoundedCall[T any](ctx context.Context, ev *DecisionEvidence, stage, providerID string, call *aipapi.Call, run func(context.Context, *aipapi.Call) (T, error)) boundedProviderResult[T] {
-	timeout, deadline := stageTimeoutFor(ev, stage, providerID)
-	if timeout <= 0 {
-		v, err := run(ctx, call)
-		return boundedProviderResult[T]{IterCtx: ctx, Value: v, Err: err}
+type callExecution uint8
+
+const (
+	legacyCall callExecution = iota
+	isolatedBinding
+	isolatedObservation
+)
+
+// runBoundedCall preserves the synchronous live-call path for legacy stages
+// without an evaluation timeout.
+func runBoundedCall[T any](ctx context.Context, log *slog.Logger, ev *DecisionEvidence, stage string, provider interface{ ID() string }, call *aipapi.Call, run func(context.Context, *aipapi.Call) (T, error)) (boundedProviderResult[T], error) {
+	return runBoundedCallPolicy(ctx, log, ev, stage, provider.ID(), provider, call, legacyCall, run)
+}
+
+func runBoundedCallPolicy[T any](ctx context.Context, log *slog.Logger, ev *DecisionEvidence, stage, providerID string, consumer any, call *aipapi.Call, execution callExecution, run func(context.Context, *aipapi.Call) (T, error)) (boundedProviderResult[T], error) {
+	state := conversationprojection.DirectiveStateFromContext(ctx)
+	if state != nil {
+		ctx = policydecision.WithDirectiveOwnership(ctx, state.Facts(*call))
 	}
-	guard := providerTimeoutGuard(ev)
-	// Snapshot mutable state synchronously in the caller goroutine before the bounded
-	// goroutine is launched, so a late timed-out provider can only touch this snapshot.
-	clone := aipapi.CloneCall(*call)
-	res := RunDecisionProviderWithDeadlineGuarded(ctx, deadline, guard, stage, providerID, func(c context.Context) (T, error) {
-		return run(c, &clone)
+	var capture *conversationprojection.DirectiveCapture
+	if execution != isolatedObservation {
+		ctx, capture = conversationprojection.BeginDirectiveMutation(ctx, *call)
+	}
+	if capture != nil {
+		defer capture.Discard()
+	}
+	timeout, _ := stageTimeoutFor(ev, stage, providerID)
+	isolated := execution != legacyCall
+	target := call
+	if isolated || timeout > 0 {
+		clone := aipapi.CloneCall(*call)
+		target = &clone
+	}
+	restore, err := blobread.PrepareConsumer(target, consumer, timeout > 0, blobread.MaterializeDiag{Log: log, Stage: stage})
+	if err != nil {
+		return boundedProviderResult[T]{}, err
+	}
+	var deadline time.Time
+	if timeout > 0 {
+		deadline = time.Now().Add(timeout)
+	}
+	result := runProviderAt(ctx, ev, stage, providerID, timeout, deadline, isolated, func(c context.Context) (T, error) {
+		return run(c, target)
 	})
-	out := boundedProviderResult[T]{
-		IterCtx:              ctx,
-		Value:                res.Value,
+	if execution != isolatedObservation && !result.TimedOut && !result.ParentCanceled && (!isolated || result.Err == nil) {
+		restore()
+		*call = *target
+		if capture != nil {
+			if result.Err == nil {
+				capture.Commit(ctx, *call)
+			} else if state != nil {
+				state.Invalidate(*call)
+			}
+		}
+	}
+	return result, nil
+}
+
+func runScopedDecisionWithDeadline[T any](ctx context.Context, deadline time.Time, guard *ProviderTimeoutGuard, stage, providerID string, invoke func(context.Context) (T, error)) TimeoutResult[T] {
+	type completion struct {
+		value T
+		err   error
+		late  bool
+	}
+	res := RunDecisionProviderWithDeadlineGuarded(ctx, deadline, guard, stage, providerID, func(child context.Context) (completion, error) {
+		due, _ := child.Deadline()
+		value, err := invoke(child)
+		return completion{value: value, err: err, late: !time.Now().Before(due)}, nil
+	})
+	out := TimeoutResult[T]{
 		Err:                  res.Err,
-		TimedOut:             res.TimedOut,
+		TimedOut:             res.TimedOut || res.Value.late,
 		ParentCanceled:       res.ParentCanceled,
-		UsedTimeout:          true,
-		Deadline:             deadline,
 		ProviderStillRunning: res.ProviderStillRunning,
 		GuardRejected:        res.GuardRejected,
 	}
-	if !res.TimedOut && !res.ParentCanceled {
-		*call = clone
+	if !out.TimedOut && !out.ParentCanceled && out.Err == nil {
+		out.Value, out.Err = res.Value.value, res.Value.err
 	}
 	return out
 }
@@ -75,13 +124,31 @@ func runBoundedCall[T any](ctx context.Context, ev *DecisionEvidence, stage, pro
 // (route hints, tool policy, completion gates). Zero timeout invokes run directly with
 // no child context, no goroutine, and no deadline.
 func runBoundedProvider[T any](ctx context.Context, ev *DecisionEvidence, stage, providerID string, call func(context.Context) (T, error)) boundedProviderResult[T] {
+	return runBoundedProviderPolicy(ctx, ev, stage, providerID, false, call)
+}
+
+func runBoundedProviderPolicy[T any](ctx context.Context, ev *DecisionEvidence, stage, providerID string, strict bool, call func(context.Context) (T, error)) boundedProviderResult[T] {
 	timeout, deadline := stageTimeoutFor(ev, stage, providerID)
+	return runProviderAt(ctx, ev, stage, providerID, timeout, deadline, strict, call)
+}
+
+func runProviderAt[T any](ctx context.Context, ev *DecisionEvidence, stage, providerID string, timeout time.Duration, deadline time.Time, strict bool, call func(context.Context) (T, error)) boundedProviderResult[T] {
 	if timeout <= 0 {
+		if strict && ctx.Err() != nil {
+			return boundedProviderResult[T]{IterCtx: ctx, Err: ctx.Err(), ParentCanceled: true}
+		}
 		v, err := call(ctx)
+		if strict && ctx.Err() != nil {
+			return boundedProviderResult[T]{IterCtx: ctx, Err: ctx.Err(), ParentCanceled: true}
+		}
 		return boundedProviderResult[T]{IterCtx: ctx, Value: v, Err: err}
 	}
 	guard := providerTimeoutGuard(ev)
-	res := RunDecisionProviderWithDeadlineGuarded(ctx, deadline, guard, stage, providerID, call)
+	run := RunDecisionProviderWithDeadlineGuarded[T]
+	if strict {
+		run = runScopedDecisionWithDeadline[T]
+	}
+	res := run(ctx, deadline, guard, stage, providerID, call)
 	return boundedProviderResult[T]{
 		IterCtx:              ctx,
 		Value:                res.Value,
@@ -191,6 +258,10 @@ func handleProviderFailure(ctx context.Context, log *slog.Logger, obs StageMetri
 	if IsContextCancellation(ctx, err) {
 		return false, err
 	}
+	return handleActiveProviderFailure(ctx, log, obs, ev, cfg, iterCtx, providerID, deadline, mode, err)
+}
+
+func handleActiveProviderFailure(ctx context.Context, log *slog.Logger, obs StageMetrics, ev *DecisionEvidence, cfg stageFailureConfig, iterCtx context.Context, providerID string, deadline time.Time, mode sdkhooks.FailureMode, err error) (cont bool, retErr error) { //nolint:revive // context-as-argument: iterCtx is the evidence-emission iteration context, threaded at the seam.
 	if cfg.EmitFailure != nil {
 		cfg.EmitFailure(iterCtx, ev, providerID, err, deadline, mode)
 	}

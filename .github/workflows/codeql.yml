@@ -1,9 +1,7 @@
 name: CodeQL
 
-# CodeQL analysis is disabled: it produced noise and no actionable findings.
-# The `Analyze (Go)` job is kept as an instant no-op only so a required status
-# check of that name keeps reporting success on pull requests. Delete this file
-# together with the branch-protection entry to remove it entirely.
+# CodeQL analysis is disabled for this repository. The job remains an instant
+# no-op so the check name stays stable and reports success.
 on:
   pull_request:
     branches: [main]

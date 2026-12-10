@@ -54,8 +54,13 @@ func TestCompressorBilling_PromptExcludesControlPlane(t *testing.T) {
 	require.Equal(t, "reasoning_preservation_compressor", req.Role)
 	require.Equal(t, "private", req.Visibility)
 	var modelBlob strings.Builder
-	for _, m := range req.Call.Messages {
+	for _, m := range req.Call.Instructions {
 		for _, p := range m.Parts {
+			modelBlob.WriteString(p.Text)
+		}
+	}
+	for _, item := range req.Call.Items {
+		for _, p := range item.Content {
 			modelBlob.WriteString(p.Text)
 		}
 	}

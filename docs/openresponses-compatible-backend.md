@@ -30,6 +30,12 @@ Config surface: `backend_prefix`, `profile`, `base_url`,
 (OpenRouter attribution, routing, billing, provider-specific request controls)
 are rejected at load time.
 
+Set `request_limits.max_request_bytes` in the backend instance's `config` to
+match the endpoint's total encoded request limit. It defaults to 32 MiB and
+accepts values from 1 through 2,147,483,647 bytes. The cap applies to create and
+compact requests independently of the server's ingress limit. Per-item and
+other request limits still apply.
+
 ## Capability surface
 
 The `capabilities` list is the honest, portable feature claim for the pinned

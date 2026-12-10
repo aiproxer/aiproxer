@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/response"
 )
@@ -78,17 +79,45 @@ func (s *retryRecvStream) Recv(ctx context.Context) (ev aipapi.Event, err error)
 	if ctx == nil {
 		return aipapi.Event{}, aipapi.ErrNilContext
 	}
-	facts := s.facts
+	facts := receiveRequestFacts(s)
 	slot := &s.attempt
 	p := s.responsePipeline
 	terminal := s.terminal
+	p.toolRelease.current = nil
 	recovery := s.recovery
 	// The one client-release seam of this stream: every explicit return below
 	// assigns these results before the deferred latch observes them, so an
 	// event that never became a released frame can never latch.
 	defer func() {
-		if err == nil && terminal != nil {
+		if terminal == nil {
+			return
+		}
+		if errors.Is(terminal.executionErr(slot.snapshot()), leglifecycle.ErrOperatorTerminated) {
+			p.withdrawPendingCompletion(slot.snapshot())
+			if !terminal.finished() {
+				if attempt := slot.snapshot(); attempt != nil {
+					terminal.terminalizeCancellation(ctx, facts.terminalFacts(), attempt, p, "a-leg canceled", false)
+				}
+				terminal.endALeg(aLegEndBase)
+			}
+			ev, err = aipapi.Event{}, leglifecycle.ErrOperatorTerminated
+		}
+		if err == nil {
 			terminal.noteReleasedClientFrame(ev)
+		} else {
+			outcome := response.OutcomeFailed
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				outcome = response.OutcomeCancelled
+			}
+			p.finishFinalStreamObservation(ctx, slot.snapshot(), outcome)
+		}
+		if terminal.finished() {
+			terminal.operatorRecv.close()
+		}
+		if terminal.finished() && !terminal.isInterleavedThinker() {
+			releaseClosedBaselines(s)
+		} else if err == nil && aipapi.OutputCommitted(ev) && terminal.committed() {
+			releaseCommittedBaselines(s, slot.snapshot())
 		}
 	}()
 	// pendingExpectedFence is the ONE lexical publication fence for this receive
@@ -130,7 +159,7 @@ func (s *retryRecvStream) Recv(ctx context.Context) (ev aipapi.Event, err error)
 		if slot.snapshot() != origin {
 			return false
 		}
-		if terminal != nil && terminal.hasALeg() && terminal.aLegErr() != nil {
+		if terminal != nil && terminal.executionErr(origin) != nil {
 			return false
 		}
 		return true
@@ -179,9 +208,11 @@ func (s *retryRecvStream) Recv(ctx context.Context) (ev aipapi.Event, err error)
 		// because the raw finish was recorded and finalized without being released.
 		// They run on delivery only, never while staging, and the event is consumed
 		// above so a requeued finish is never observed twice.
-		origin.observeAccountingClientEvent(p.nowTime(), ev)
-		if recovery != nil && recovery.recoverPolicy != nil {
-			recovery.recoverPolicy.ObserveClientEvent(ev, p.nowTime())
+		if origin.toolValidation == nil {
+			origin.observeAccountingClientEvent(p.nowTime(), ev)
+			if recovery != nil && recovery.recoverPolicy != nil {
+				recovery.recoverPolicy.ObserveClientEvent(ev, p.nowTime())
+			}
 		}
 
 		// Release tail: the effects that must run exactly once per DELIVERED event.
@@ -282,6 +313,9 @@ func (s *retryRecvStream) Recv(ctx context.Context) (ev aipapi.Event, err error)
 					return aipapi.Event{}, true, nil
 				}
 				if err != nil {
+					if aipapi.IsPolicyDenied(err) {
+						terminal.finishResponse(p, attempt)
+					}
 					return aipapi.Event{}, false, err
 				}
 				if p.pendingPublicationActive() {
@@ -296,38 +330,29 @@ func (s *retryRecvStream) Recv(ctx context.Context) (ev aipapi.Event, err error)
 					return emitted, false, emitErr
 				}
 			}
-			if aipapi.OutputCommitted(ev) {
-				terminal.markCommitted(slot.snapshot())
-			}
-			if ev.Kind == aipapi.EventResponseFinished {
-				if p != nil {
-					attempt.recordAttemptLogged(ctx, recordAttemptParams{ALegID: facts.aLegID, BLeg: attempt.bleg, Cand: attempt.cand, Outcome: aipapi.AttemptSuccess}, facts.attemptDiagAttrs(attempt))
+			if attempt.toolValidation == nil {
+				attempt.observeAccountingClientEvent(p.nowTime(), ev)
+				if recovery != nil && recovery.recoverPolicy != nil {
+					recovery.recoverPolicy.ObserveClientEvent(ev, p.nowTime())
 				}
-				terminal.finishResponseAtBoundary(p, attempt, false)
 			}
-			attempt.observeAccountingClientEvent(p.nowTime(), ev)
-			if recovery != nil && recovery.recoverPolicy != nil {
-				recovery.recoverPolicy.ObserveClientEvent(ev, p.nowTime())
-			}
-			if gated.finishPreflight {
-				out, _, err := p.observeClientFacing(ctx, ev, responseEventInput{facts: facts, attempt: attempt, recovery: recovery, pm: transformed.partMeta, committed: terminal.committed(), now: p.nowTime(), recorded: true, finishAfterRemember: true})
-				if err != nil {
-					if terminal.partialFailure(ctx, p, facts.terminalFacts(), attempt, false, err) {
-						return aipapi.Event{}, true, nil
-					}
-					return aipapi.Event{}, false, err
-				}
-				if out.Kind == aipapi.EventResponseFinished {
-					p.commitSuccessfulTurn(facts, attempt, terminal.committed())
-				}
-				return out, false, nil
-			}
-			out, recording, err := p.observeClientFacing(ctx, ev, responseEventInput{facts: facts, attempt: attempt, recovery: recovery, pm: transformed.partMeta, committed: terminal.committed(), now: p.nowTime(), finishBeforeRelease: true})
+			out, recording, err := p.observeClientFacing(ctx, ev, responseEventInput{
+				facts: facts, attempt: attempt, recovery: recovery, pm: transformed.partMeta,
+				committed: terminal.committed(), now: p.nowTime(), recorded: gated.finishPreflight,
+			})
 			if err != nil {
 				if terminal.partialFailure(ctx, p, facts.terminalFacts(), attempt, recording.mandatory(), err) {
 					return aipapi.Event{}, true, nil
 				}
 				return aipapi.Event{}, false, err
+			}
+			if aipapi.OutputCommitted(out) {
+				terminal.markOutputCommittedForAttempt(out, attempt, recovery)
+			}
+			if out.Kind == aipapi.EventResponseFinished {
+				attempt.recordAttemptLogged(ctx, recordAttemptParams{ALegID: facts.aLegID, BLeg: attempt.bleg, Cand: attempt.cand, Outcome: aipapi.AttemptSuccess}, facts.attemptDiagAttrs(attempt))
+				p.commitSuccessfulTurn(facts, attempt, terminal.committed())
+				terminal.finishResponseAtBoundary(p, attempt, false)
 			}
 			return out, false, nil
 		}
@@ -353,7 +378,7 @@ func (s *retryRecvStream) Recv(ctx context.Context) (ev aipapi.Event, err error)
 			// it and the chain is never evaluated a second time.
 			ev = pendingOrdinaryHead(ev, prep.ordinary)
 		}
-		if !pendingOwned {
+		if !pendingOwned && attempt.toolValidation == nil {
 			attempt.observeAccountingClientEvent(p.nowTime(), ev)
 			if recovery != nil && recovery.recoverPolicy != nil {
 				recovery.recoverPolicy.ObserveClientEvent(ev, p.nowTime())
@@ -362,7 +387,7 @@ func (s *retryRecvStream) Recv(ctx context.Context) (ev aipapi.Event, err error)
 		if ev.Kind == aipapi.EventResponseFinished {
 			recording := responseRecordingResult{}
 			if !prep.prepared.holds() {
-				recording = p.recordClientFacing(ctx, facts, attempt, ev, terminal.committed())
+				ev, recording = p.recordPublishableFinish(ctx, facts, attempt, ev, terminal.committed())
 				if recording.mandatory() {
 					if terminal.partialFailure(ctx, p, facts.terminalFacts(), attempt, true, recording.err) {
 						return aipapi.Event{}, true, nil
@@ -378,33 +403,30 @@ func (s *retryRecvStream) Recv(ctx context.Context) (ev aipapi.Event, err error)
 				return aipapi.Event{}, true, nil
 			}
 			if err != nil {
-				if !terminal.finished() {
-					terminal.finishResponse(p, attempt)
-				}
+				terminal.finishResponse(p, attempt)
 				return aipapi.Event{}, false, err
 			}
 			if p.pendingPublicationActive() {
 				return drainPendingFinish(hooks.expectedPrepared, attempt)
 			}
 			if ok {
-				p.rememberClientEvent(ev)
 				p.prependRecoveryDrain(ev)
 				emitted, emitErr := terminal.emitSynthesizedUsage(ctx, usageEv, facts.terminalFacts(), attempt, p)
 				return emitted, false, emitErr
 			}
-			attempt.recordAttemptLogged(ctx, recordAttemptParams{ALegID: facts.aLegID, BLeg: attempt.bleg, Cand: attempt.cand, Outcome: aipapi.AttemptSuccess}, facts.attemptDiagAttrs(attempt))
-			p.commitSuccessfulTurn(facts, attempt, terminal.committed())
-			terminal.finishResponseAtBoundary(p, attempt, true)
-			out, _, err := p.observeClientFacing(ctx, ev, responseEventInput{facts: facts, attempt: attempt, recovery: recovery, pm: transformed.partMeta, committed: terminal.committed(), now: p.nowTime(), recorded: true, finishAfterRemember: true})
+			out, _, err := p.observeClientFacing(ctx, ev, responseEventInput{facts: facts, attempt: attempt, recovery: recovery, pm: transformed.partMeta, committed: terminal.committed(), now: p.nowTime(), recorded: true})
 			if err != nil {
 				if terminal.partialFailure(ctx, p, facts.terminalFacts(), attempt, false, err) {
 					return aipapi.Event{}, true, nil
 				}
 				return aipapi.Event{}, false, err
 			}
+			attempt.recordAttemptLogged(ctx, recordAttemptParams{ALegID: facts.aLegID, BLeg: attempt.bleg, Cand: attempt.cand, Outcome: aipapi.AttemptSuccess}, facts.attemptDiagAttrs(attempt))
+			p.commitSuccessfulTurn(facts, attempt, terminal.committed())
+			terminal.finishResponseAtBoundary(p, attempt, true)
 			return out, false, nil
 		}
-		out, recording, err := p.observeClientFacing(ctx, ev, responseEventInput{facts: facts, attempt: attempt, recovery: recovery, pm: transformed.partMeta, committed: terminal.committed(), now: p.nowTime(), finishBeforeRelease: true})
+		out, recording, err := p.observeClientFacing(ctx, ev, responseEventInput{facts: facts, attempt: attempt, recovery: recovery, pm: transformed.partMeta, committed: terminal.committed(), now: p.nowTime()})
 		if err != nil {
 			if terminal.partialFailure(ctx, p, facts.terminalFacts(), attempt, recording.mandatory(), err) {
 				return aipapi.Event{}, true, nil
@@ -438,6 +460,9 @@ func (s *retryRecvStream) Recv(ctx context.Context) (ev aipapi.Event, err error)
 		}
 		if assembler := attempt.toolCallAssembler(); assembler != nil {
 			if err := assembler.completionError(); err != nil {
+				if assembler.binding != "" {
+					err = assembler.bindingFailure(ctx, nil)
+				}
 				terminal.partialFailure(ctx, p, facts.terminalFacts(), attempt, false, err)
 				return aipapi.Event{}, false, err
 			}
@@ -501,9 +526,7 @@ func (s *retryRecvStream) Recv(ctx context.Context) (ev aipapi.Event, err error)
 		if terminal.terminalizeEOF(ctx, facts.terminalFacts(), attempt, p) {
 			return aipapi.Event{}, true, nil
 		}
-		if !terminal.finished() {
-			terminal.finishResponse(p, attempt)
-		}
+		terminal.finishResponse(p, attempt)
 		terminal.endALeg(aLegEndBase)
 		return aipapi.Event{}, false, io.EOF
 	}
@@ -623,6 +646,7 @@ func (s *retryRecvStream) Recv(ctx context.Context) (ev aipapi.Event, err error)
 		recovery.exclude(attempt.cand.Key)
 		return aipapi.Event{}, true, nil
 	}
+	ctx = p.withDecisionEvidence(p.projectedRecvContext(ctx, facts), terminal)
 	// The private publication drains completely before the stream may report EOF,
 	// so an accepted result, its refreshed customer usage, and its finish are never
 	// stranded. The first drain of this receive ALWAYS selects the retained
@@ -630,6 +654,9 @@ func (s *retryRecvStream) Recv(ctx context.Context) (ev aipapi.Event, err error)
 	// its frozen origin as one pair under the response-state lock. Every live fence
 	// is applied by the drain itself: a withdrawn drain discards its remainder and
 	// lets the existing end-of-stream behavior stand.
+	if errors.Is(terminal.executionErr(slot.snapshot()), leglifecycle.ErrOperatorTerminated) {
+		return aipapi.Event{}, leglifecycle.ErrOperatorTerminated
+	}
 	if expected, expectedOrigin := p.pendingPublicationExpectation(); expected != nil {
 		if ev, more, derr := drainPending(expected, expectedOrigin); derr != nil {
 			return aipapi.Event{}, derr
@@ -641,7 +668,6 @@ func (s *retryRecvStream) Recv(ctx context.Context) (ev aipapi.Event, err error)
 		return aipapi.Event{}, io.EOF
 	}
 	attempt := slot.require()
-	ctx = p.withDecisionEvidence(p.projectedRecvContext(ctx, facts), terminal)
 	if err := ctx.Err(); err != nil {
 		if terminal.finished() {
 			return aipapi.Event{}, err
@@ -670,7 +696,7 @@ func (s *retryRecvStream) Recv(ctx context.Context) (ev aipapi.Event, err error)
 			}
 			recording := responseRecordingResult{}
 			if !prep.prepared.holds() {
-				recording = p.recordClientFacing(ctx, facts, attempt, ev, terminal.committed())
+				ev, recording = p.recordPublishableFinish(ctx, facts, attempt, ev, terminal.committed())
 				if recording.mandatory() {
 					terminal.partialFailure(ctx, p, facts.terminalFacts(), attempt, true, recording.err)
 					return aipapi.Event{}, recording.err
@@ -710,14 +736,14 @@ func (s *retryRecvStream) Recv(ctx context.Context) (ev aipapi.Event, err error)
 		out, recording, emitErr := p.observeClientFacing(ctx, ev, responseEventInput{
 			facts: facts, attempt: attempt, recovery: recovery,
 			pm: pm, committed: terminal.committed(), now: p.nowTime(), recorded: ev.Kind == aipapi.EventResponseFinished,
-			finishBeforeRelease: true,
 		})
 		if emitErr != nil {
 			terminal.partialFailure(ctx, p, facts.terminalFacts(), attempt, recording.mandatory(), emitErr)
 		}
-		if emitErr == nil && ev.Kind == aipapi.EventResponseFinished {
-			terminal.noteAcceptedLogicalCompletion()
-			terminal.finishResponse(p, attempt)
+		if emitErr == nil && out.Kind == aipapi.EventResponseFinished {
+			attempt.recordAttemptLogged(ctx, recordAttemptParams{ALegID: facts.aLegID, BLeg: attempt.bleg, Cand: attempt.cand, Outcome: aipapi.AttemptSuccess}, facts.attemptDiagAttrs(attempt))
+			p.commitSuccessfulTurn(facts, attempt, terminal.committed())
+			terminal.finishResponseAtBoundary(p, attempt, true)
 		}
 		if emitErr == nil && aipapi.OutputCommitted(out) {
 			terminal.markOutputCommittedForAttempt(out, attempt, recovery)
@@ -732,7 +758,7 @@ func (s *retryRecvStream) Recv(ctx context.Context) (ev aipapi.Event, err error)
 		attempt = slot.require()
 		// A continuation published inside this Recv also updates immutable request
 		// facts. Its next candidate must use the same current lineage as its attempt.
-		facts = s.facts
+		facts = receiveRequestFacts(s)
 		if ev, more, drainErr := drainPending(p.pendingPreparedSnapshot(), attempt); drainErr != nil {
 			return aipapi.Event{}, drainErr
 		} else if more {
@@ -748,6 +774,11 @@ func (s *retryRecvStream) Recv(ctx context.Context) (ev aipapi.Event, err error)
 		// later drain or deferred consumption can revive them. It guards only the
 		// hold's release/drain: ordinary dispatch and a gate-off turn are
 		// unchanged.
+		if errors.Is(terminal.executionErr(attempt), leglifecycle.ErrOperatorTerminated) {
+			terminal.terminalizeCancellation(ctx, facts.terminalFacts(), attempt, p, "a-leg canceled", false)
+			terminal.endALeg(aLegEndBase)
+			return aipapi.Event{}, leglifecycle.ErrOperatorTerminated
+		}
 		if attempt.correctionHoldOpen() {
 			if terminal.hasALeg() {
 				if scopeErr := terminal.aLegErr(); terminal.isALegCanceled(scopeErr) {
@@ -787,7 +818,7 @@ func (s *retryRecvStream) Recv(ctx context.Context) (ev aipapi.Event, err error)
 			continue
 		}
 		if toolFinal := attempt.toolCallAssembler(); toolFinal != nil {
-			if ev, ok := toolFinal.popDrain(); ok {
+			if ev, receipt, ok := toolFinal.popCertifiedDrain(); ok {
 				// A withheld attempt's released lifecycle is held in its queue
 				// rather than dispatched here; only a released queue reaches the
 				// client path, and then through the same dispatcher.
@@ -797,10 +828,10 @@ func (s *retryRecvStream) Recv(ctx context.Context) (ev aipapi.Event, err error)
 				// Produced tool-call output dissolves the empty-visible-turn
 				// hold first: the held prefix is released in order, followed by
 				// this frame, so the client sees exactly the gate-off sequence.
-				if attempt.routeCorrectionHeldFrame(recvEventPreparation{event: ev}) {
+				if attempt.routeCorrectionHeldFrame(recvEventPreparation{event: ev, receipt: receipt}) {
 					continue
 				}
-				out, cont, err := dispatchClientFacingEvent(ev, recvEventPreparation{event: ev})
+				out, cont, err := dispatchClientFacingEvent(ev, recvEventPreparation{event: ev, receipt: receipt})
 				if cont {
 					continue
 				}
@@ -835,7 +866,7 @@ func (s *retryRecvStream) Recv(ctx context.Context) (ev aipapi.Event, err error)
 				}
 				recording := responseRecordingResult{}
 				if !prep.prepared.holds() {
-					recording = p.recordClientFacing(ctx, facts, attempt, ev, terminal.committed())
+					ev, recording = p.recordPublishableFinish(ctx, facts, attempt, ev, terminal.committed())
 					if recording.mandatory() {
 						terminal.partialFailure(ctx, p, facts.terminalFacts(), attempt, true, recording.err)
 						return aipapi.Event{}, recording.err
@@ -849,9 +880,7 @@ func (s *retryRecvStream) Recv(ctx context.Context) (ev aipapi.Event, err error)
 					continue
 				}
 				if err != nil {
-					if !terminal.finished() {
-						terminal.finishResponse(p, attempt)
-					}
+					terminal.finishResponse(p, attempt)
 					return aipapi.Event{}, err
 				}
 				if p.pendingPublicationActive() {
@@ -871,29 +900,24 @@ func (s *retryRecvStream) Recv(ctx context.Context) (ev aipapi.Event, err error)
 					return emitted, emitErr
 				}
 			}
-			if aipapi.OutputCommitted(ev) {
-				terminal.markCommitted(slot.snapshot())
+			if attempt.toolValidation == nil {
+				attempt.observeAccountingClientEvent(p.nowTime(), ev)
 			}
-			if ev.Kind == aipapi.EventResponseFinished {
-				if p != nil {
-					attempt.recordAttemptLogged(ctx, recordAttemptParams{
-						ALegID: facts.aLegID, BLeg: attempt.bleg, Cand: attempt.cand, Outcome: aipapi.AttemptSuccess,
-					}, facts.attemptDiagAttrs(attempt))
-				}
-				terminal.finishResponseAtBoundary(p, attempt, false)
-			}
-			attempt.observeAccountingClientEvent(p.nowTime(), ev)
 			pm := facts.partMeta(attempt.bleg, attempt.cand)
 			out, recording, emitErr := p.observeClientFacing(ctx, ev, responseEventInput{
 				facts: facts, attempt: attempt, recovery: recovery,
 				pm: pm, committed: terminal.committed(), now: p.nowTime(), recorded: ev.Kind == aipapi.EventResponseFinished,
-				finishBeforeRelease: true,
 			})
 			if emitErr != nil {
 				terminal.partialFailure(ctx, p, facts.terminalFacts(), attempt, recording.mandatory(), emitErr)
 			}
 			if emitErr == nil && aipapi.OutputCommitted(out) {
 				terminal.markOutputCommittedForAttempt(out, attempt, recovery)
+			}
+			if emitErr == nil && out.Kind == aipapi.EventResponseFinished {
+				attempt.recordAttemptLogged(ctx, recordAttemptParams{ALegID: facts.aLegID, BLeg: attempt.bleg, Cand: attempt.cand, Outcome: aipapi.AttemptSuccess}, facts.attemptDiagAttrs(attempt))
+				p.commitSuccessfulTurn(facts, attempt, terminal.committed())
+				terminal.finishResponseAtBoundary(p, attempt, false)
 			}
 			return out, emitErr
 		}
@@ -915,7 +939,7 @@ func (s *retryRecvStream) Recv(ctx context.Context) (ev aipapi.Event, err error)
 				return aipapi.Event{}, io.EOF
 			}
 			if terminal != nil && terminal.hasALeg() {
-				if scopeErr := terminal.aLegErr(); terminal.isALegCanceled(scopeErr) {
+				if scopeErr := terminal.executionErr(attempt); terminal.isALegCanceled(scopeErr) {
 					// Same finalization before the existing A-leg cancellation
 					// claim: the candidate's single `failed` record is never
 					// lost, and no fabricated upstream failure replaces the
@@ -953,18 +977,17 @@ func (s *retryRecvStream) Recv(ctx context.Context) (ev aipapi.Event, err error)
 				return p.keepaliveEvent(), nil
 			}
 			ready := plan.next
-			if err := ready.Prepare(ctx, facts, p, terminal.committed()); err != nil {
-				if corrective {
-					return aipapi.Event{}, terminal.failCorrectiveEmptyVisibleTurnRetry(ctx, s, attempt, err)
-				}
-				terminal.terminalizeReplacementFailure(ctx, facts.terminalFacts(), attempt, p, nil)
-				terminal.endALeg(aLegEndBase)
-				return aipapi.Event{}, err
+			err = ready.Prepare(ctx, facts, p, terminal.committed())
+			if err == nil {
+				err = terminal.registerReplacement(ctx, plan.open, ready)
 			}
-			if err := terminal.registerReplacement(ctx, plan.open, ready); err != nil {
+			if err != nil {
 				ready.Dispose(ctx, err)
 				if corrective {
 					return aipapi.Event{}, terminal.failCorrectiveEmptyVisibleTurnRetry(ctx, s, attempt, err)
+				}
+				if recovery.skipWithdrawnReady(ctx, ready) {
+					return p.keepaliveEvent(), nil
 				}
 				terminal.terminalizeReplacementFailure(ctx, facts.terminalFacts(), attempt, p, nil)
 				terminal.endALeg(aLegEndBase)
@@ -979,6 +1002,7 @@ func (s *retryRecvStream) Recv(ctx context.Context) (ev aipapi.Event, err error)
 				if corrective {
 					return aipapi.Event{}, terminal.failCorrectiveEmptyVisibleTurnRetry(ctx, s, attempt, errPublicationClosed)
 				}
+				recovery.skipWithdrawnReady(ctx, ready)
 				return p.keepaliveEvent(), nil
 			}
 
@@ -999,7 +1023,7 @@ func (s *retryRecvStream) Recv(ctx context.Context) (ev aipapi.Event, err error)
 		// The empty-visible-turn prefix hold is armed once per attempt, before
 		// its first backend read, so no produced frame of a correctable turn can
 		// reach the client before the correction decision.
-		armCorrectionHoldForAttempt(ctx, terminal, facts, p, attempt)
+		armCorrectionHoldForAttempt(ctx, terminal, p, attempt)
 		// Connector sideband frames can arrive after Open returns. Drain immediately
 		// before each receive so pre-first-event evidence is accounted even when the
 		// transport reports its first read error or cancellation.
@@ -1034,11 +1058,11 @@ func (s *retryRecvStream) Recv(ctx context.Context) (ev aipapi.Event, err error)
 				return ev, err
 			}
 		}
-		recvCtx := ctx
+		recvCtx := terminal.operatorRecv.bind(ctx, terminal.aLegScope(), attempt.launchPermit.Load())
 		var cancelRecv context.CancelFunc = func() {}
 		ttftDeadline := ttftContextDeadline{}
 		if !terminal.committed() && recovery != nil && recovery.ttft != nil {
-			recvCtx, cancelRecv, ttftDeadline = recovery.ttft.scopedContext(ctx, p.nowTime(), attempt.cand.Key, attempt.cand.Primary.TTFTTimeout)
+			recvCtx, cancelRecv, ttftDeadline = recovery.ttft.scopedContext(recvCtx, p.nowTime(), attempt.cand.Key, attempt.cand.Primary.TTFTTimeout)
 		}
 		recvCtx, cancelRecv, idleDeadline := recovery.scopedIdleContext(recvCtx, cancelRecv, p.nowTime())
 		ev, err := attempt.receive(recvCtx, terminal.committed())
@@ -1046,6 +1070,11 @@ func (s *retryRecvStream) Recv(ctx context.Context) (ev aipapi.Event, err error)
 		// Evidence may be published during the receive itself. Drain after the
 		// call so a final event, EOF, or error cannot discard that evidence.
 		attempt.drainSidebandEvidence(ctx, facts, p)
+		if scopeErr := terminal.executionErr(attempt); terminal.isALegCanceled(scopeErr) && (err != nil || errors.Is(scopeErr, leglifecycle.ErrOperatorTerminated)) {
+			terminal.terminalizeCancellation(ctx, facts.terminalFacts(), attempt, p, "a-leg canceled", false)
+			terminal.endALeg(aLegEndBase)
+			return aipapi.Event{}, scopeErr
+		}
 		// Close/cancel may have terminalized while we were blocked. Do not run
 		// NormalFinish (or surface bare context.Canceled) after that owner won.
 		if terminal.finished() {
@@ -1056,13 +1085,6 @@ func (s *retryRecvStream) Recv(ctx context.Context) (ev aipapi.Event, err error)
 			}
 			return aipapi.Event{}, io.EOF
 		}
-		if err != nil && terminal != nil && terminal.hasALeg() {
-			if scopeErr := terminal.aLegErr(); terminal.isALegCanceled(scopeErr) {
-				terminal.terminalizeCancellation(ctx, facts.terminalFacts(), attempt, p, "a-leg canceled", false)
-				terminal.endALeg(aLegEndBase)
-				return aipapi.Event{}, scopeErr
-			}
-		}
 		if err == nil {
 			if p.consumeContinuationLifecycleMarker(ev) {
 				continue
@@ -1072,6 +1094,15 @@ func (s *retryRecvStream) Recv(ctx context.Context) (ev aipapi.Event, err error)
 			steerGate := p.toolNameCorrectionGateForEvent(ctx, facts, terminal, attempt, ev)
 			prepared := p.prepareRecvEvent(ctx, facts, attempt, ev, steerGate)
 			if prepared.err != nil {
+				if attempt.requiredSteer() {
+					attempt.discardWithheld()
+					// Cancellation or deadline still wins over the refusal,
+					// matching the assembler's ingest defer; only a
+					// non-context failure becomes the required-steer denial.
+					if ctx.Err() == nil && !errors.Is(prepared.err, context.Canceled) && !errors.Is(prepared.err, context.DeadlineExceeded) {
+						prepared.err = requiredSteerDenied()
+					}
+				}
 				if ev.Kind == aipapi.EventResponseFinished && (attempt.isWithholding() || attempt.correctionHoldOpen()) {
 					// A withheld attempt's output must reach the client before
 					// the assembly boundary's own completion failure ends the
@@ -1125,6 +1156,9 @@ func (s *retryRecvStream) Recv(ctx context.Context) (ev aipapi.Event, err error)
 			// the finish never enters the withhold queue.
 			if attempt.isWithholding() && ev.Kind == aipapi.EventResponseFinished {
 				if correctionErr := runToolCorrection(ctx, terminal, s, attempt, prepared.event); correctionErr != nil {
+					if aipapi.IsPolicyDenied(correctionErr) && !terminal.finished() {
+						terminal.partialFailure(ctx, p, facts.terminalFacts(), attempt, false, correctionErr)
+					}
 					return aipapi.Event{}, correctionErr
 				}
 				continue

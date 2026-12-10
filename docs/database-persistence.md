@@ -67,7 +67,7 @@ Relevant fields:
 Notes:
 
 - When any managed path selects `store: postgres`, `database.max_open_conns` must be greater than zero (fail-closed; unlimited driver defaults are rejected).
-- `connection_mode` and `schema_mode` configure only the managed authority, concurrency, and metering runtime stores. Continuity, secure-session, control-plane, and financial-ledger PostgreSQL paths retain their existing owning lifecycle.
+- `connection_mode` and `schema_mode` configure the managed authority, concurrency, and metering runtime stores. Continuity in direct mode, secure-session, control-plane, and financial-ledger PostgreSQL paths retain their existing owning lifecycle. Continuity in transaction-pool mode requires a schema already prepared through a direct connection; startup verifies its migration history without applying migrations.
 - `transaction_pool` requires `verify_only`; `transaction_pool` plus `auto_migrate` is rejected during validation.
 - For the managed authority, concurrency, and metering stores sharing one registry pool, size `max_open_conns` for peak concurrent transactions; watch `aip_postgres_pool_in_use_connections` vs `aip_postgres_pool_max_open_connections` and wait rates.
 - Other omitted or zero pool fields still use driver defaults.
@@ -100,30 +100,10 @@ secure_session:
 - The proxy does not silently fall back to another backend if the selected durable store cannot open.
 - Sample config comments in `config/config.yaml` mirror these fields.
 
-## Maintainer guide: dual-dialect parity & enforcement
+## Checking database access
 
-All production persistence components in this repository supporting SQLite and PostgreSQL must maintain logical contract, transactional invariant, and migration parity across both engines.
-
-### Parity catalog & discovery
-
-- The authoritative list of dual-dialect persistence components is defined in package [`internal/testkit/dbparity`](../internal/testkit/dbparity/catalog.go) via [`dbparity.DefaultCatalog()`](../internal/testkit/dbparity/catalog.go). It captures the production component families of this tree, including `continuity`, `secure-sessions`, `session-classification`, `control-plane-ledger`, `concurrency-authority`, `metering-journal`, `proxy-memory`, and `terminal-work`. The catalog still registers the billing and usage-authority families as well: their implementations have not been relocated to the Enterprise tree yet.
-- Architecture guardrails (`internal/archtest/database_parity_test.go`) discover versioned migration roots and deterministic dialect-sensitive indicators across packages, asserting explicit ownership against `internal/testkit/dbparity` and failing closed if any unregistered versioned migration root or package containing discovered deterministic dialect-sensitive indicators is introduced.
-
-### Verification commands
-
-- `make test-db-parity-sqlite` — Runs canonical SQLite parity tests across all registered components.
-- `make test-db-parity-postgres-direct` — Runs fail-closed direct PostgreSQL parity tests (requires direct `AIP_TEST_POSTGRES_DSN` with runner fallback to `AIP_TEST_POSTGRES_ADMIN_DSN`; Make sets `AIP_REQUIRE_POSTGRES=1`).
-- `make test-db-parity` — Runs SQLite and direct PostgreSQL parity for the whole repository; the two backends run concurrently, each backend's packages in order.
-
-### CI enforcement
-
-- Every test-relevant pull request executes `make test-db-parity` against an ephemeral direct PostgreSQL service container (`postgres:17-alpine`) in `.github/workflows/ci.yml`.
-- The `db-parity` job result feeds directly into the required `repo-hygiene` aggregate status check (`if: always() && needs.db-parity.result != 'success'`).
-- Changes classified as non-test-relevant by `scripts/ci-scope.sh` report an explicit bypass while satisfying the required `repo-hygiene` aggregate status check.
-
-### Rules for adding or modifying persistence code
-
-1. **Dual-Dialect Support**: When adding a new durable store or modifying an existing one, ensure equivalent logical contracts and schema invariants are satisfied on both SQLite and PostgreSQL.
-2. **Stable Entry Points**: Each registered test package must provide stable `TestDBParity_SQLite` and `TestDBParity_PostgresDirect` test entry points executing the component's shared contract.
-3. **Migration Parity**: Versioned migrations must be applied from empty on both engines, prove idempotency on rerun, and assert logical schema invariants (tables, columns, nullability, unique keys, and correctness-critical indexes).
-4. **No Operator Impact**: The parity catalog and test runner are test-side infrastructure only. Operator runtime configuration remains strictly defined by the fields documented above in `config/config.yaml`.
+Validate the configuration before starting the proxy. Use a database account
+with only the permissions required for the selected persistence components,
+and take backups before upgrades. PostgreSQL must be reachable directly from
+the proxy; transaction-pooling intermediaries are not supported for all
+migration and advisory-lock operations.

@@ -1,9 +1,10 @@
 package aipapi
 
 import (
-	"encoding/json"
 	"slices"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // ReasoningDialect identifies a provider-neutral replay payload shape for historical reasoning.
@@ -52,19 +53,19 @@ type ReasoningPart struct {
 	Dialect   ReasoningDialect
 	Text      string
 	Signature string
-	Opaque    json.RawMessage
+	Opaque    jsoncodec.RawMessage
 
 	// Summary and Content preserve the official OpenResponses reasoning-item
 	// arrays when the canonical adapter can carry them without flattening.
 	// They remain raw JSON because their element vocabulary is protocol-owned.
-	Summary        json.RawMessage
+	Summary        jsoncodec.RawMessage
 	SummaryPresent bool
-	Content        json.RawMessage
+	Content        jsoncodec.RawMessage
 	ContentPresent bool
 	// EncryptedContent preserves the official encrypted_content value,
 	// including JSON null. EncryptedContentPresent distinguishes an omitted
 	// field from an explicitly present null value.
-	EncryptedContent        json.RawMessage
+	EncryptedContent        jsoncodec.RawMessage
 	EncryptedContentPresent bool
 }
 

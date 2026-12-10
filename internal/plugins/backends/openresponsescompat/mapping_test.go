@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/aiproxer/aiproxer/internal/core/routing"
+	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols/streamjson"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
@@ -58,7 +59,7 @@ func itemAuthorityCreateCall() aipapi.Call {
 				ToolCall: &aipapi.ToolCallItem{
 					CallID:    "call_1",
 					Name:      "get_weather",
-					Arguments: json.RawMessage(`{"location":"Paris"}`),
+					Arguments: string(`{"location":"Paris"}`),
 				},
 			},
 			{
@@ -83,6 +84,29 @@ func itemAuthorityCreateCall() aipapi.Call {
 				}},
 			},
 		},
+	}
+}
+
+func TestBuildCreateRequest_ItemAuthorityInstructionEnvelope(t *testing.T) {
+	call := itemAuthorityCreateCall()
+	call.Instructions = []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("active instruction")}}}
+	body, err := buildCreateRequest("my-or", testSpec(), call, routing.AttemptCandidate{Primary: routing.Primary{Model: "model-x"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal(body, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if string(payload["instructions"]) != `"active instruction"` {
+		t.Fatalf("instructions = %s", payload["instructions"])
+	}
+	var input []map[string]json.RawMessage
+	if err := json.Unmarshal(payload["input"], &input); err != nil {
+		t.Fatal(err)
+	}
+	if len(input) != 4 || string(input[0]["role"]) != `"user"` {
+		t.Fatalf("instructions duplicated into history: %s", payload["input"])
 	}
 }
 
@@ -403,6 +427,62 @@ func TestBuildCreateRequest_RequestLimitsEnforced(t *testing.T) {
 	}
 }
 
+func TestBuildCreateRequest_EndpointAggregateLimit(t *testing.T) {
+	t.Parallel()
+
+	call := itemAuthorityCreateCall()
+	item := call.Items[0]
+	item.Content[0].Text = strings.Repeat("x", 768<<10)
+	// Every item stays below the 1 MiB per-item cap; the aggregate body is what
+	// crosses the configured endpoint limit. Keep the fixture small enough for
+	// ordinary iteration: the limit check is independent of the absolute byte
+	// count, and the production default (32 MiB) is pinned by TestConfig_Defaults.
+	call.Items = make([]aipapi.Item, 3)
+	for i := range call.Items {
+		call.Items[i] = item
+	}
+	candidate := routing.AttemptCandidate{Primary: routing.Primary{Model: "model-x"}}
+
+	for _, tc := range []struct {
+		name       string
+		configYAML string
+		wantLimit  bool
+		acceptMin  int64
+		acceptMax  int64
+	}{
+		{name: "aggregate limit rejects", configYAML: minimalYAML + "request_limits:\n  max_request_bytes: 1048576\n", wantLimit: true},
+		{name: "larger endpoint accepts", configYAML: minimalYAML + "request_limits:\n  max_request_bytes: 4194304\n", acceptMin: 1 << 20, acceptMax: 4 << 20},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := testSpec()
+			spec.RequestLimits = mustConfig(t, spec.ID, tc.configYAML).RequestLimits
+			assertBody := func(t *testing.T, size int64, err error) {
+				t.Helper()
+				if tc.wantLimit {
+					if err == nil || !strings.Contains(err.Error(), "request_size") {
+						t.Fatalf("expected aggregate limit error, got %v", err)
+					}
+				} else if err != nil || size <= tc.acceptMin || size > tc.acceptMax {
+					t.Fatalf("encoded body = %d bytes, error = %v", size, err)
+				}
+			}
+			t.Run("buffered", func(t *testing.T) {
+				body, err := buildCreateRequestBody(spec.ID, spec, call, candidate, false)
+				assertBody(t, int64(len(body)), err)
+			})
+			t.Run("prepared", func(t *testing.T) {
+				body, err := prepareCreateRequest(t.Context(), spec.ID, spec, call, candidate, true, streamjson.Fragments{})
+				var size int64
+				if body != nil {
+					defer body.Close()
+					size = body.Len()
+				}
+				assertBody(t, size, err)
+			})
+		})
+	}
+}
+
 func TestMapping_ReasoningAndExtensionItems(t *testing.T) {
 	t.Parallel()
 	spec := testSpec()
@@ -462,56 +542,26 @@ func TestMapping_UnsupportedDialectRejected(t *testing.T) {
 	}
 }
 
-func TestMapping_WireToolArguments_Normalization(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		in   string
-		want string
-	}{
-		{name: "plain_object_wrapped", in: `{"location":"Paris"}`, want: `"{\"location\":\"Paris\"}"`},
-		{name: "json_string_kept", in: `"{\"location\":\"Paris\"}"`, want: `"{\"location\":\"Paris\"}"`},
-		{name: "whitespace_document_preserved", in: ` { "location" : "Paris" } `, want: `" { \"location\" : \"Paris\" } "`},
-		{name: "empty_absent", in: ``, want: ``},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			got, err := wireToolArguments([]byte(tc.in))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if string(got) != tc.want {
-				t.Fatalf("wireToolArguments(%q) = %q, want %q", tc.in, string(got), tc.want)
-			}
-		})
-	}
-}
-
-// TestMapping_WireMessageToolArguments_WrapsExactlyOnce proves the legacy
-// message-authority conversion always wraps the document once, including a JSON
-// string document, so the upstream decodes the exact argument text.
-func TestMapping_WireMessageToolArguments_WrapsExactlyOnce(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		in   string
-		want string
-	}{
-		{name: "object", in: `{"location":"Paris"}`, want: `"{\"location\":\"Paris\"}"`},
-		{name: "string document", in: `"hello"`, want: `"\"hello\""`},
-		{name: "whitespace preserved", in: ` { "a" : 1 } `, want: `" { \"a\" : 1 } "`},
-		{name: "empty_absent", in: ``, want: ``},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			got, err := wireMessageToolArguments([]byte(tc.in))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if string(got) != tc.want {
-				t.Fatalf("wireMessageToolArguments(%q) = %q, want %q", tc.in, string(got), tc.want)
-			}
-		})
+// OpenResponses 2026-04-24 function_call.arguments is a string.
+func TestMapping_ArgumentTextReachesProviderExactly(t *testing.T) {
+	for _, arguments := range []string{"", " \t\r\n", "opaque {", `"hello"`, ` {"location":"Paris"} `, "null"} {
+		call := itemAuthorityCreateCall()
+		call.Items = []aipapi.Item{{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{CallID: "c", Name: "f", Arguments: arguments}}}
+		body, err := buildCreateRequest("test", testSpec(), call, routing.AttemptCandidate{Primary: routing.Primary{Model: "model-x"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var request struct {
+			Input []struct {
+				Arguments string `json:"arguments"`
+			} `json:"input"`
+		}
+		if err := json.Unmarshal(body, &request); err != nil {
+			t.Fatal(err)
+		}
+		if len(request.Input) != 1 || request.Input[0].Arguments != arguments {
+			t.Fatalf("argument text changed: %s", body)
+		}
 	}
 }
 
@@ -532,4 +582,27 @@ func TestMapping_ResolveCreateEndpoint_PathTraversalRejected(t *testing.T) {
 			t.Fatalf("expected traversal rejection for %q", base)
 		}
 	}
+}
+
+func TestParseResource_RejectsInvalidUTF8Arguments(t *testing.T) {
+	raw := []byte(`{"object":"response","status":"completed","output":[{"type":"function_call","id":"f","call_id":"c","name":"f","arguments":"`)
+	raw = append(raw, 0xff)
+	raw = append(raw, []byte(`"}]}`)...)
+	if _, _, err := parseResource("utf8", raw, defaultResponseLimits()); err == nil {
+		t.Fatal("provider resource with invalid UTF-8 must be rejected")
+	}
+}
+
+func TestStreamMapper_RejectsInvalidUTF8ArgumentDelta(t *testing.T) {
+	m := newStreamMapper("utf8", defaultResponseLimits())
+	for _, rec := range []sseRecord{
+		{eventType: "response.created", data: []byte(`{"type":"response.created"}`)},
+		{eventType: "response.output_item.added", data: []byte(`{"type":"response.output_item.added","item":{"type":"function_call","id":"f","call_id":"c","name":"f","arguments":""}}`)},
+		{eventType: "response.function_call_arguments.delta", data: append(append([]byte(`{"type":"response.function_call_arguments.delta","delta":"`), 0xff), []byte(`"}`)...)},
+	} {
+		if _, err := m.mapRecord(rec); err != nil {
+			return
+		}
+	}
+	t.Fatal("streamed invalid UTF-8 argument delta must be rejected")
 }

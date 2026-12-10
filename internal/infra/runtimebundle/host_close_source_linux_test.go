@@ -5,6 +5,7 @@ package runtimebundle
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
@@ -41,6 +42,50 @@ func loadHostCloseSource(path string) (*configsource.ActiveSourceVersion, *confi
 	}
 	version, slot := snapshot.TakeBaseline()
 	return version, slot, source, nil
+}
+
+func TestHost_EarlyCriticalFailurePreservesSourceRollback(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("accepted"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	version, slot, _, err := loadHostCloseSource(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := slot.Take()
+	defer func() {
+		if err := owner.Close(context.Background()); err != nil {
+			t.Error(err)
+		}
+	}()
+	slot = configsource.NewSourceOwnerSlot(owner)
+	if version.HandleIdentity.Scheme != "linux-ext4-dev-ino-lease-v1" {
+		t.Skip("requires supported ext4")
+	}
+	failure := &hostCriticalFailure{signal: make(chan struct{})}
+	failure.fail()
+	manager := runtimehost.NewManager(4, nil)
+	defer func() {
+		if err := manager.ShutdownDetached(context.Background()); err != nil {
+			t.Error(err)
+		}
+	}()
+	host, err := bindHost(path, bindHostInput{
+		Manager: manager, Process: &ProcessServices{critical: failure},
+		Compose: stubHandlerComposer, Logger: slog.New(slog.DiscardHandler),
+		ActiveSource: version, ActiveSourceOwner: slot,
+	})
+	if host != nil || !errors.Is(err, errHostCritical) || !manager.ShuttingDown() {
+		t.Fatalf("early failure: host=%p error=%v fenced=%t", host, err, manager.ShuttingDown())
+	}
+	if err := slot.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if borrow, err := version.Borrow(); err == nil {
+		borrow.Release()
+		t.Fatal("early failure lost accepted source owner before outer rollback")
+	}
 }
 
 func TestHostCloseLiveSourceDeadlineAndFinalRelease(t *testing.T) {

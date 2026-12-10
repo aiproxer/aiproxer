@@ -190,7 +190,7 @@ func TestHostIntegration_OpenAIChatGPTPlanRuntimeProfileAdmitsHostedWebSearchCar
 
 	// 4. The interoperable posture serves the call. The provider sees no hosted
 	// declaration of any kind, and every authored history item survives.
-	stream, err := backend.Open(ctx, call, cand)
+	stream, err := openPlanConnector(ctx, t, backend, call, cand)
 	if err != nil {
 		t.Fatalf("open the staged connector: %v", err)
 	}
@@ -309,7 +309,7 @@ func TestHostIntegration_OpenAIChatGPTPlanStrictWebSearchRefusalStopsBeforeProvi
 	call.Invocation.Operation = aipapi.OperationOpenAIResponses
 	call.Invocation.DeliveryMode = aipapi.DeliveryModeNonStreaming
 
-	stream, err := backend.Open(ctx, call, planWebSearchCandidate(instanceID))
+	stream, err := openPlanConnector(ctx, t, backend, call, planWebSearchCandidate(instanceID))
 	if err != nil {
 		t.Fatalf("open the strict staged connector: %v", err)
 	}

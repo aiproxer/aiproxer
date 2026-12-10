@@ -41,16 +41,7 @@ func NewConcurrencyAuthorityHandler(opts ConcurrencyOptions) http.Handler {
 		maxPageSize = 100
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/leases/status", func(w http.ResponseWriter, r *http.Request) {
-		if provider == nil && svc == nil {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "disabled"})
-			return
-		}
-		if r.Method != http.MethodGet {
-			w.Header().Set("Allow", http.MethodGet)
-			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
-			return
-		}
+	mux.HandleFunc("/leases/status", queryGET(provider != nil || svc != nil, func(w http.ResponseWriter, r *http.Request) {
 		status := cp.ConcurrencyAuthorityStatus{
 			State:          cp.ConcurrencyAuthorityReady,
 			EvidenceState:  cp.EvidenceRecorded,
@@ -67,17 +58,8 @@ func NewConcurrencyAuthorityHandler(opts ConcurrencyOptions) http.Handler {
 			status.Reason = ready.Reason
 		}
 		writeJSON(w, http.StatusOK, status)
-	})
-	mux.HandleFunc("/leases", func(w http.ResponseWriter, r *http.Request) {
-		if provider == nil {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "disabled"})
-			return
-		}
-		if r.Method != http.MethodGet {
-			w.Header().Set("Allow", http.MethodGet)
-			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
-			return
-		}
+	}))
+	mux.HandleFunc("/leases", queryGET(provider != nil, func(w http.ResponseWriter, r *http.Request) {
 		if raw := strings.TrimSpace(r.URL.Query().Get("from")); raw != "" {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unsupported_filter", "filter": "from"})
 			return
@@ -138,24 +120,15 @@ func NewConcurrencyAuthorityHandler(opts ConcurrencyOptions) http.Handler {
 			})
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"state": "ready", "page": out})
-	})
-	mux.HandleFunc("/leases/capacity", func(w http.ResponseWriter, r *http.Request) {
-		if svc == nil {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "disabled"})
-			return
-		}
-		if r.Method != http.MethodGet {
-			w.Header().Set("Allow", http.MethodGet)
-			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
-			return
-		}
+	}))
+	mux.HandleFunc("/leases/capacity", queryGET(svc != nil, func(w http.ResponseWriter, r *http.Request) {
 		rows, err := capacityRows(r.Context(), svc)
 		if err != nil {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "unavailable"})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"state": "ready", "rows": rows})
-	})
+	}))
 	return mux
 }
 

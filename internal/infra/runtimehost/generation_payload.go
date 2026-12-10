@@ -4,7 +4,7 @@ import "net/http"
 
 // AttachOwned binds generation-owned resources once while preparing/prepared.
 // Lifecycle validation and payload mutation share payloadMu with
-// assignPublish/Discard so a binding cannot commit after publication or after
+// reservePublication/Discard so a binding cannot commit after reservation or after
 // discard has claimed an empty payload.
 func (g *Generation) AttachOwned(owned OwnedCloser) error {
 	if g == nil {

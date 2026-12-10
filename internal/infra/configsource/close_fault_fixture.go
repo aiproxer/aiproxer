@@ -7,6 +7,16 @@ import (
 	"os"
 )
 
+// SetCloseFault injects the physical closer on a fault-lane snapshot before
+// its owner is transferred to a reload reservation.
+func (s *SourceSnapshot) SetCloseFault(closer func(*os.File) error) {
+	if s != nil && s.ownerSlot != nil {
+		if owner := s.ownerSlot.owner.Load(); owner != nil {
+			owner.core.closeFile = closer
+		}
+	}
+}
+
 // LoadCloseFaultBaseline is available only to the mandatory lifecycle fault
 // test lane. It injects the closer on the accepted pin after the normal read
 // and target validation have completed, without changing runtime APIs.

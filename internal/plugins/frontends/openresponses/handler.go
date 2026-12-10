@@ -2,11 +2,10 @@ package openresponses
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"log/slog"
 	"mime"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -14,6 +13,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/execerr"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/frontendpipe"
 	proto "github.com/aiproxer/aiproxer/internal/plugins/protocols/openresponses"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
@@ -55,10 +55,11 @@ type HandlerConfig struct {
 	// RecorderFactory is the narrow seam for incremental terminal recording.
 	// A nil factory uses the standard core recorder.
 	RecorderFactory ContinuationRecorderFactory
-	// Profile optionally enables large-payload fast-path candidate evaluation (Task 17).
-	Profile frontendpipe.FrontendProfile
-	// LargePayload configures the large-payload fast-path candidate limits (Task 17).
-	LargePayload frontendpipe.LargePayloadConfig
+	// NativeResponsesSeam is the optional Enterprise Responses lifecycle
+	// delegate. When set, a provider-owned background create is served through
+	// it after authentication and the JSON check, before canonical decode; a nil
+	// value leaves every request on the ordinary path.
+	NativeResponsesSeam aipsdk.NativeResponsesSeamCarrier
 	// Log is the logger the frontend reports its internal failures through.
 	// A nil value leaves the frontend on the standard library default logger.
 	Log *slog.Logger
@@ -111,7 +112,32 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	r = r.WithContext(contextWithAuthDecision(r.Context(), dec))
+	defer frontendpipe.ReleaseNativeResponsesProbe(r)
+	if h.serveNativeBackground(w, r) {
+		return
+	}
 	frontendpipe.ServeHTTP(h.spec(), w, r)
+}
+
+// serveNativeBackground hands a provider-owned background create to the
+// Enterprise delegate. It runs after authentication and the JSON check and
+// before canonical decode; a nil seam, an unclassified body, or an ordinary
+// create returns false so the owner proceeds exactly as it would without the
+// seam. This frontend declares no OpenAI-specific cancel route, so cancellation
+// of a background response reaches the Enterprise native route instead.
+func (h *Handler) serveNativeBackground(w http.ResponseWriter, r *http.Request) bool {
+	seam := h.cfg.NativeResponsesSeam
+	if seam == nil || !isCreatePath(r.URL.Path) {
+		return false
+	}
+	return h.spec().ServeNativeResponsesCreate(w, r, seam, func(probed *http.Request) bool {
+		return seam.ServeNativeResponses(probed.Context(), w, probed, aipsdk.NativeResponsesSeamRequest{
+			Operation:            aipsdk.NativeResponsesSeamOperationCreate,
+			DefaultRouteSelector: h.cfg.DefaultRouteSelector,
+			RoutePrefixes:        slices.Clone(h.cfg.RoutePrefixes),
+			MaxBodyBytes:         frontendpipe.MaxBodyLimit(h.cfg.MaxRequestBodyBytes),
+		})
+	})
 }
 
 func (h *Handler) authorizeCreate(w http.ResponseWriter, r *http.Request) (sdkauth.Decision, bool) {
@@ -129,7 +155,7 @@ func (h *Handler) authorizeCreate(w http.ResponseWriter, r *http.Request) (sdkau
 		if err != nil || dec.Outcome != sdkauth.OutcomeAllow {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusUnauthorized)
-			_ = json.NewEncoder(w).Encode(proto.WireErrorEnvelope{
+			_ = jsoncodec.NewEncoder(w).Encode(proto.WireErrorEnvelope{
 				Error: proto.WireErrorDetails{
 					Message: "Authentication required",
 					Type:    "authentication_error",
@@ -203,34 +229,14 @@ func safeCanonicalErrorMessage(message string) string {
 	}
 }
 
-// classifyExecutionError maps a failed execution or stream-collect error to the
-// OpenResponses wire envelope. Wire-specific branches stay here: a canonical
-// stream failure carries the upstream error code through
-// classifyCanonicalEventError, and client cancel/timeout keep their fixed
-// codes. Every other error is classified by the shared execerr.ClassifyExecute
-// contract and mapped by mapExecuteOutcome, so executor failures keep the same
-// status, message, and kind grouping as every other frontend.
-func classifyExecutionError(err error) (status int, typ, code, message string) {
-	if streamErr, ok := errors.AsType[*aipapi.StreamError](err); ok {
-		return classifyCanonicalEventError(aipapi.Event{
-			Kind:         aipapi.EventError,
-			ErrorCode:    streamErr.Code,
-			ErrorMessage: streamErr.Message,
-		})
-	}
-	if errors.Is(err, context.Canceled) {
-		return http.StatusBadRequest, "invalid_request_error", "client_closed_request", "Request canceled"
-	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return http.StatusGatewayTimeout, "timeout_error", "timeout", "Request timed out"
-	}
-	return mapExecuteOutcome(execerr.ClassifyExecute(err))
+func writeExecutionError(w http.ResponseWriter, err error) error {
+	return (WireErrors{}).WriteExecuteError(w, execerr.ClassifyExecute(err))
 }
 
 func writeWireError(w http.ResponseWriter, status int, typ, code, message string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(proto.WireErrorEnvelope{
+	_ = jsoncodec.NewEncoder(w).Encode(proto.WireErrorEnvelope{
 		Error: proto.WireErrorDetails{Message: message, Type: typ, Code: code},
 	})
 }
@@ -267,9 +273,7 @@ func (h *Handler) writeCompact(ctx context.Context, w http.ResponseWriter, es ai
 		if ctx.Err() != nil {
 			return nil
 		}
-		status, typ, code, message := classifyExecutionError(collectErr)
-		writeWireError(w, status, typ, code, message)
-		return nil
+		return writeExecutionError(w, collectErr)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)

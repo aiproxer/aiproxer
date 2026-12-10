@@ -6,13 +6,14 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/json"
 	"errors"
 	"math"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // The ID-token validation.
@@ -347,15 +348,15 @@ type jwtHeader struct {
 type jwtClaims struct {
 	Issuer    memberValue[string]
 	Subject   memberValue[string]
-	Audience  memberValue[json.RawMessage]
-	Expiry    memberValue[json.Number]
-	NotBefore memberValue[json.Number]
+	Audience  memberValue[jsoncodec.RawMessage]
+	Expiry    memberValue[jsoncodec.Number]
+	NotBefore memberValue[jsoncodec.Number]
 	Nonce     memberValue[string]
 	Email     memberValue[string]
 }
 
 // readJWTHeader reads the header of a JWT by exact member name.
-func readJWTHeader(members map[string]json.RawMessage) jwtHeader {
+func readJWTHeader(members map[string]jsoncodec.RawMessage) jwtHeader {
 	return jwtHeader{
 		Algorithm: memberString(members, "alg"),
 		KeyID:     memberString(members, "kid"),
@@ -363,7 +364,7 @@ func readJWTHeader(members map[string]json.RawMessage) jwtHeader {
 }
 
 // readJWTClaims reads the claims of a JWT by exact member name.
-func readJWTClaims(members map[string]json.RawMessage) jwtClaims {
+func readJWTClaims(members map[string]jsoncodec.RawMessage) jwtClaims {
 	return jwtClaims{
 		Issuer:    memberString(members, "iss"),
 		Subject:   memberString(members, "sub"),
@@ -390,41 +391,41 @@ func readJWTClaims(members map[string]json.RawMessage) jwtClaims {
 //
 // A WHOLE null member stays an ABSENCE: the JSON null is the document's
 // explicit "no value", and it says what an omitted member says.
-func readAudience(members map[string]json.RawMessage) memberValue[json.RawMessage] {
+func readAudience(members map[string]jsoncodec.RawMessage) memberValue[jsoncodec.RawMessage] {
 	audience := memberRaw(members, "aud")
 	if audience.State != memberUsable {
 		return audience
 	}
 	trimmed := strings.TrimSpace(string(audience.Value))
 	if trimmed == "" {
-		return memberValue[json.RawMessage]{State: memberInvalid}
+		return memberValue[jsoncodec.RawMessage]{State: memberInvalid}
 	}
 	switch trimmed[0] {
 	case '"':
 		var single string
-		if err := json.Unmarshal(audience.Value, &single); err != nil {
-			return memberValue[json.RawMessage]{State: memberInvalid}
+		if err := jsoncodec.Unmarshal(audience.Value, &single); err != nil {
+			return memberValue[jsoncodec.RawMessage]{State: memberInvalid}
 		}
 	case '[':
-		var elements []json.RawMessage
-		if err := json.Unmarshal(audience.Value, &elements); err != nil {
-			return memberValue[json.RawMessage]{State: memberInvalid}
+		var elements []jsoncodec.RawMessage
+		if err := jsoncodec.Unmarshal(audience.Value, &elements); err != nil {
+			return memberValue[jsoncodec.RawMessage]{State: memberInvalid}
 		}
 		if elements == nil {
-			return memberValue[json.RawMessage]{State: memberInvalid}
+			return memberValue[jsoncodec.RawMessage]{State: memberInvalid}
 		}
 		for _, element := range elements {
 			elementText := strings.TrimSpace(string(element))
 			if len(elementText) == 0 || elementText[0] != '"' {
-				return memberValue[json.RawMessage]{State: memberInvalid}
+				return memberValue[jsoncodec.RawMessage]{State: memberInvalid}
 			}
 			var single string
-			if err := json.Unmarshal(element, &single); err != nil {
-				return memberValue[json.RawMessage]{State: memberInvalid}
+			if err := jsoncodec.Unmarshal(element, &single); err != nil {
+				return memberValue[jsoncodec.RawMessage]{State: memberInvalid}
 			}
 		}
 	default:
-		return memberValue[json.RawMessage]{State: memberInvalid}
+		return memberValue[jsoncodec.RawMessage]{State: memberInvalid}
 	}
 	return audience
 }
@@ -507,7 +508,7 @@ func verifyRS256(key *rsa.PublicKey, parts jwtParts) error {
 // and both shapes are read. A claim of another shape names no audience at
 // all, and a token whose audience names nothing is a token of another
 // audience.
-func audienceContains(raw json.RawMessage, expected string) bool {
+func audienceContains(raw jsoncodec.RawMessage, expected string) bool {
 	trimmed := strings.TrimSpace(string(raw))
 	if trimmed == "" {
 		return false
@@ -515,13 +516,13 @@ func audienceContains(raw json.RawMessage, expected string) bool {
 	switch trimmed[0] {
 	case '"':
 		var single string
-		if err := json.Unmarshal(raw, &single); err != nil {
+		if err := jsoncodec.Unmarshal(raw, &single); err != nil {
 			return false
 		}
 		return single == expected
 	case '[':
 		var many []string
-		if err := json.Unmarshal(raw, &many); err != nil {
+		if err := jsoncodec.Unmarshal(raw, &many); err != nil {
 			return false
 		}
 		return slices.Contains(many, expected)
@@ -545,7 +546,7 @@ func audienceContains(raw json.RawMessage, expected string) bool {
 // The state is the member's own state for an absent member, and INVALID
 // for a value that is not a date this connector can read. A claim that
 // ARRIVED and cannot be read is never read as though it had not arrived.
-func numericDate(value memberValue[json.Number]) (float64, memberState) {
+func numericDate(value memberValue[jsoncodec.Number]) (float64, memberState) {
 	if value.State != memberUsable {
 		return 0, value.State
 	}

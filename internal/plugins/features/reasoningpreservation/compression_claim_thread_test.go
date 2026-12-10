@@ -161,7 +161,7 @@ func TestCompression_ClaimLifecycle_ProductionStages(t *testing.T) {
 	decoderStage := reasoningpreservation.NewDecoderAdoptionStage(cfg, cs, svc, tel)
 	xform := reasoningpreservation.NewAttemptTransformWithCompanionPolicyServicesAndStage(cfg, cs, svc, reasoningpreservation.CompanionPolicy{}, decoderStage, tel)
 
-	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("visible answer")}}}}
+	call := itemsCallOf(t, aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("visible answer")}})
 	dec, err := xform.HandleAttempt(context.Background(), &call, request.AttemptMeta{
 		BackendID:     "be",
 		Model:         "m",

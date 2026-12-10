@@ -2,12 +2,12 @@ package auth
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"strings"
 
 	sdkauth "github.com/aiproxer/aiproxer/pkg/aipsdk/auth"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/transport/httpauth"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // DefaultAuthErrorRenderer maps authentication denials and challenges to generic, safe JSON
@@ -49,7 +49,7 @@ func (DefaultAuthErrorRenderer) RenderAuthError(
 		}
 	}
 	wire := authErrorWire{Error: &authErrorPayload{Code: code, Message: msg}}
-	b, err := json.Marshal(&wire)
+	b, err := jsoncodec.Marshal(&wire)
 	if err != nil || len(b) == 0 {
 		b = []byte(`{"error":{"code":"auth_failed","message":"unauthorized"}}`)
 	}

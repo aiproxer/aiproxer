@@ -4,8 +4,12 @@ import (
 	"context"
 	"log/slog"
 	"strings"
+	"time"
 
+	"github.com/aiproxer/aiproxer/internal/core/safety"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/feature"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
+	"golang.org/x/sync/semaphore"
 )
 
 // EvidenceEmitter delivers bounded, normalized policy decision records to the
@@ -94,6 +98,51 @@ func (e *EvidenceEmitter) Emit(ctx context.Context, record policydecision.Record
 			slog.Bool("backend_attempted", normalized.BackendAttempted),
 		)
 	}
+}
+
+// BoundStreamPolicyObserver isolates observer failures and gives final-stream
+// delivery its own budget. Construct once per observer at process composition;
+// the slot remains occupied until a late callback actually returns.
+func BoundStreamPolicyObserver(observer policydecision.Observer, log *slog.Logger) policydecision.Observer {
+	if observer == nil {
+		return nil
+	}
+	return &boundedStreamPolicyObserver{observer: observer, log: log, gate: semaphore.NewWeighted(1)}
+}
+
+type boundedStreamPolicyObserver struct {
+	observer policydecision.Observer
+	log      *slog.Logger
+	gate     *semaphore.Weighted
+}
+
+func (o *boundedStreamPolicyObserver) OnPolicyDecision(ctx context.Context, record policydecision.Record) error {
+	deliver := func(c context.Context) error {
+		return safety.Call(safety.BoundaryExtension, "policy_observer", func() error {
+			return o.observer.OnPolicyDecision(c, record)
+		})
+	}
+	if record.Stage != feature.StageIDFinalStreamObservation {
+		return deliver(ctx)
+	}
+	timeout := 50 * time.Millisecond
+	if record.EvaluationTimeout > 0 {
+		timeout = min(timeout, record.EvaluationTimeout)
+	}
+	result := RunDecisionProviderWithDeadline(ctx, time.Now().Add(timeout), func(c context.Context) (struct{}, error) {
+		if err := o.gate.Acquire(c, 1); err != nil {
+			return struct{}{}, err
+		}
+		defer o.gate.Release(1)
+		if err := c.Err(); err != nil {
+			return struct{}{}, err
+		}
+		return struct{}{}, deliver(c)
+	})
+	if o.log != nil && (result.TimedOut || result.ParentCanceled || result.Err != nil) {
+		o.log.WarnContext(ctx, "policy_observer_delivery_unavailable", "stage", record.Stage)
+	}
+	return nil
 }
 
 // DiagnosticsEnabled reports whether privileged-visibility records may leave the

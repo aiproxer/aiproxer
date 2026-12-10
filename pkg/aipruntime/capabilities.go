@@ -2,9 +2,7 @@ package aipruntime
 
 import "github.com/aiproxer/aiproxer/internal/infra/runtimebundle"
 
-// EnterpriseCapability names a capability that only an Enterprise composition
-// provides: billing admits accounting.pricing and accounting.billing
-// configuration, usage-limits admits accounting.authority.rules.
+// EnterpriseCapability gates Enterprise accounting.pricing, accounting.billing, and accounting.authority.rules configuration.
 type EnterpriseCapability string
 
 const (
@@ -12,8 +10,11 @@ const (
 	CapabilityBilling EnterpriseCapability = "billing"
 	// CapabilityUsageLimits is the budget and limit enforcement capability.
 	CapabilityUsageLimits EnterpriseCapability = "usage-limits"
+	CapabilityLiveLimits  EnterpriseCapability = "live-limits"
 )
 
-// AdminMount is one operator handler for a protected admin path: a public
-// alias of the runtimebundle seam (mounted by task 4.2).
+// AdminMount is an operator handler for a protected admin path.
 type AdminMount = runtimebundle.AdminMount
+
+// AdminGeneration is the narrow generation-owned protected mount projection.
+type AdminGeneration = runtimebundle.AdminGeneration

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
+	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
 	"github.com/aiproxer/aiproxer/internal/core/metering/checkpoint"
 	"github.com/aiproxer/aiproxer/internal/core/terminal"
 	terminalworkapp "github.com/aiproxer/aiproxer/internal/core/terminalwork/app"
@@ -34,7 +35,7 @@ import (
 // request settle/release. Settlement uses a non-canceled context so post-output
 // accounting completes after client cancellation (requirement 11.7).
 func (t *turnTerminal) persistCancellationBilling(ctx context.Context, attempt *attemptSession, reason string, request requestTerminalFacts, p *responsePipeline) {
-	ctx = request.toRecvTurnFacts(ctx).projectContext(ctx, nil)
+	ctx = request.projectContext(ctx, nil)
 	if t == nil || attempt == nil {
 		return
 	}
@@ -158,7 +159,7 @@ func (t *turnTerminal) finalizeTokenAccounting(ctx context.Context, attempt *att
 	result, err := p.streamUsage.Reconstruct(ctx, accountingstream.Input{
 		Backend:    strings.TrimSpace(attempt.cand.Primary.Backend),
 		Model:      strings.TrimSpace(attempt.cand.Primary.Model),
-		Call:       request.call,
+		Call:       aipapi.CloneCall(request.call),
 		OutputText: p.releasedOutputText(),
 		Events:     events,
 	})
@@ -285,7 +286,34 @@ func (t *turnTerminal) finalizeResponseFinishedAuthority(ctx context.Context, ev
 		return aipapi.Event{}, false, nil
 	}
 	snapshot := p.accumulatorSnapshot()
-	decision := t.sharedTerminalDecision(ctx, t.terminalDecisionProvider, t.terminalDecisionEvalInput(sdkterminal.CommandNormalFinish, request, attempt, p, snapshot))
+	decision := t.evaluateTerminalCandidate(ctx, sdkterminal.CommandNormalFinish, request, attempt, p, snapshot)
+	if errors.Is(t.executionErr(attempt), leglifecycle.ErrOperatorTerminated) {
+		p.discardPendingCompletion()
+		t.terminalizeCancellation(ctx, request, attempt, p, "operator_terminate", false)
+		t.endALeg(aLegEndBase)
+		return aipapi.Event{}, false, leglifecycle.ErrOperatorTerminated
+	}
+	omitOutcome := assessOmittedFinish(attempt, p, ev, hooks.expectedPrepared)
+	if omitOutcome == omitFinishMeaningfulText {
+		normalizeOmittedTextOnlyFinish(&ev)
+		if hooks.expectedPrepared != nil {
+			normalizeOmittedTextOnlyFinish(&hooks.expectedPrepared.finish)
+		}
+	}
+	// A blank turn left by omission settles as a surfaced failure whether or
+	// not a terminal-decision provider already chose that kind: the provider
+	// already incurred usage for this attempt, so accounting finalization,
+	// authority settlement, and the billing handoff must run exactly like
+	// every other failed terminal instead of being dropped at this
+	// chokepoint. The policy-denied error is returned after the winner
+	// effects below complete (blankOmit), so the turn can never publish as
+	// an empty successful finish. A provider-chosen surface failure keeps
+	// its own reason code; an overridden kind takes the denial's.
+	blankOmit := omitOutcome == omitFinishBlank
+	if blankOmit && decision.Decision.Kind != terminaldecision.DecisionSurfaceFailure {
+		decision.Decision.Kind = terminaldecision.DecisionSurfaceFailure
+		decision.Decision.ReasonCode = "tool_validation_denied"
+	}
 	if decision.Decision.Kind == terminaldecision.DecisionContinue {
 		// A continuation retires this attempt's private candidate BEFORE the
 		// existing transaction runs, so the replacement B-leg can never publish the
@@ -376,6 +404,12 @@ func (t *turnTerminal) finalizeResponseFinishedAuthority(ctx context.Context, ev
 		// accepted owner is untouched here: it retains its candidate until the
 		// physical finish.
 		p.discardPendingCompletion()
+	}
+	if !attempt.launchPermit.Load().TryFinish() {
+		p.discardPendingCompletion()
+		t.terminalizeCancellation(ctx, request, attempt, p, "operator_terminate", false)
+		t.endALeg(aLegEndBase)
+		return aipapi.Event{}, false, leglifecycle.ErrOperatorTerminated
 	}
 	resOuter := attempt.TerminalizeAttempt(ctx, terminalIntent, evidence)
 	if !resOuter.Result.Won {
@@ -538,7 +572,13 @@ func (t *turnTerminal) finalizeResponseFinishedAuthority(ctx context.Context, ev
 	}
 	if r.Err != nil {
 		t.abandonDeferredFinalObservation(p, attempt)
+		if blankOmit {
+			return aipapi.Event{}, false, errors.Join(omittedToolPolicyDenied(), r.Err)
+		}
 		return preparedUsageEv, preparedOK, r.Err
+	}
+	if blankOmit {
+		return aipapi.Event{}, false, omittedToolPolicyDenied()
 	}
 	if terminalIntent == IntentSuccess && !t.isInterleavedThinker() {
 		// The surviving attempt's clean terminal won here. A clean terminal with
@@ -720,13 +760,16 @@ func (t *turnTerminal) settleRequestAuthorityWithCustomerOverride(
 	if t.emitFrontendEgress != nil {
 		fact, persisted = t.emitFrontendEgressMeteringFact(ctx, request.traceID, customerEv)
 	}
-	if persisted {
+	if persisted || fact.FactID != "" {
 		egressFacts = []metering.Fact{fact}
-	} else if t.meteringRecorderPresent {
-		// Required settlement evidence was not persisted. Keep request authority
-		// open so a later terminal/reconciliation attempt can retry the append.
+	}
+	if !persisted && t.meteringRecorderPresent {
 		p.unmarkCustomerSettled()
-		return fmt.Errorf("%w: frontend egress fact not persisted", terminalworkapp.ErrDurableIntentRejected)
+		var localErr error
+		if t.settleLocalAuthority != nil {
+			localErr = t.settleLocalAuthority(ctx, egressFacts)
+		}
+		return errors.Join(fmt.Errorf("%w: frontend egress fact not persisted", terminalworkapp.ErrDurableIntentRejected), localErr)
 	}
 	if t.settleRequestAuthority == nil {
 		return nil
@@ -758,11 +801,15 @@ func reconstructCustomerUsageForResponse(ctx context.Context, streamUsage *accou
 		backend = strings.TrimSpace(attempt.cand.Primary.Backend)
 		model = strings.TrimSpace(attempt.cand.Primary.Model)
 	}
-	if holder := facts.metering; holder != nil && holder.FrontendIngress != nil && holder.FrontendIngress.Call.ID != "" {
-		call = holder.FrontendIngress.Call
+	if usesCustomerIngressForStreamUsage(facts.metering) {
+		if facts.detachedCustomerIngress != nil {
+			call = checkpoint.SanitizeCall(*facts.detachedCustomerIngress)
+		} else if facts.ingressCall.ID != "" {
+			call = checkpoint.SanitizeCall(facts.ingressCall)
+		}
 	}
 	result, err := streamUsage.Reconstruct(ctx, accountingstream.Input{
-		Backend: backend, Model: model, Call: call, OutputText: text, Events: events,
+		Backend: backend, Model: model, Call: aipapi.CloneCall(call), OutputText: text, Events: events,
 	})
 	if err != nil && log != nil {
 		log.DebugContext(ctx, "customer stream usage reconstruction", "error", err)
@@ -772,6 +819,10 @@ func reconstructCustomerUsageForResponse(ctx context.Context, streamUsage *accou
 		return aipapi.Event{}
 	}
 	return applyFrontendIngressInput(facts.metering, out)
+}
+
+func usesCustomerIngressForStreamUsage(holder *checkpoint.RequestHolder) bool {
+	return holder != nil && holder.FrontendIngress != nil
 }
 
 func applyFrontendIngressInput(holder *checkpoint.RequestHolder, ev aipapi.Event) aipapi.Event {

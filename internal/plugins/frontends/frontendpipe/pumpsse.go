@@ -22,6 +22,8 @@ func PumpSSE(ctx context.Context, w http.ResponseWriter, es aipapi.EventStream, 
 // emits a second terminal for a Close failure after successful completion.
 func PumpSSEWithFailure(ctx context.Context, w http.ResponseWriter, es aipapi.EventStream, eofWithoutDone error, handle func(aipapi.Event) (done bool, err error), failure func(error) error) (err error) {
 	completed := false
+	terminalStatus := ""
+	terminalSuccess := false
 	var owned aipapi.EventStream
 	// Register cleanup first so failure delivery runs before this potentially
 	// blocking Close. Cleanup stays synchronous and has exactly one owner.
@@ -30,6 +32,9 @@ func PumpSSEWithFailure(ctx context.Context, w http.ResponseWriter, es aipapi.Ev
 			if cerr := owned.Close(); cerr != nil {
 				err = errors.Join(err, fmt.Errorf("stream: close event stream: %w", cerr))
 			}
+		}
+		if err == nil && completed && terminalSuccess {
+			NotePrefixConsumption(ctx, terminalStatus)
 		}
 	}()
 	defer func() {
@@ -41,7 +46,7 @@ func PumpSSEWithFailure(ctx context.Context, w http.ResponseWriter, es aipapi.Ev
 	if err != nil {
 		return err
 	}
-	es = ka
+	es = ObserveIngressAcceptance(ctx, ka)
 	owned = es
 
 	fl, ok := w.(http.Flusher)
@@ -74,6 +79,8 @@ func PumpSSEWithFailure(ctx context.Context, w http.ResponseWriter, es aipapi.Ev
 		var done bool
 		done, err = handle(ev)
 		completed = done && err == nil
+		terminalSuccess = completed && ev.Kind == aipapi.EventResponseFinished
+		terminalStatus = ev.ResponseStatus
 		if done || err != nil {
 			return err
 		}

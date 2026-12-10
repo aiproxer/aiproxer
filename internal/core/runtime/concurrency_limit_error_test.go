@@ -9,24 +9,17 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/authority"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/scope"
+	"github.com/stretchr/testify/require"
 )
 
 func TestMapRequestAuthorityError_ConcurrencyLimitIsClientSafe(t *testing.T) {
 	t.Parallel()
-	err := mapRequestAuthorityError(&authoritycoord.DeniedError{ProviderID: "concurrency"})
-	if !aipapi.IsPolicyDenied(err) {
-		t.Fatalf("want policy denied, got %T %v", err, err)
-	}
-	var pol *aipapi.PolicyDecisionError
-	if !errors.As(err, &pol) {
-		t.Fatal("expected PolicyDecisionError")
-	}
-	if pol.ReasonCode != "concurrency_limit" || pol.ClientCategory != "concurrency_limit" {
-		t.Fatalf("reason/category = %q/%q", pol.ReasonCode, pol.ClientCategory)
-	}
-	if pol.ClientMessage == "" || containsInsensitive(pol.ClientMessage, "cls_") {
-		t.Fatalf("client message must stay lease-id free: %q", pol.ClientMessage)
-	}
+	err := mapRequestAuthorityError(&authoritycoord.DeniedError{
+		ProviderID: "concurrency",
+		Decision:   authority.Decision{Kind: authority.DecisionDeny, Stage: authority.StageLeaseAdmit},
+	})
+	requireLimitDenial(t, err, aipapi.LimitDenialDetails{Class: aipapi.LimitClassCaller, Reason: aipapi.LimitReasonConcurrency, Metric: aipapi.LimitMetricActiveRequests, Unit: aipapi.LimitUnitActiveRequests})
+	require.EqualError(t, err, "active request limit reached")
 }
 
 func TestMapRequestAuthorityError_PreservesUnavailableProviderDecision(t *testing.T) {
@@ -98,34 +91,88 @@ func (denyConcurrency) QueryLeases(context.Context, authority.LeaseQuery) (autho
 	return authority.LeasePage{}, nil
 }
 
-func containsInsensitive(s, sub string) bool {
-	return len(sub) > 0 && (s == sub || len(s) >= len(sub) && stringContainsFold(s, sub))
+func TestMapRequestAuthorityError_UnavailableWrapsDenial(t *testing.T) {
+	input := &authoritycoord.UnavailableError{ProviderID: "quota", Err: &authoritycoord.DeniedError{
+		ProviderID: "concurrency",
+		Decision:   authority.Decision{Kind: authority.DecisionDeny, Stage: authority.StageLeaseAdmit},
+	}}
+	require.ErrorIs(t, mapRequestAuthorityError(input), input)
 }
 
-func stringContainsFold(s, sub string) bool {
-	for i := 0; i+len(sub) <= len(s); i++ {
-		if equalFoldASCII(s[i:i+len(sub)], sub) {
-			return true
-		}
-	}
-	return false
+type limitLeaseProvider struct {
+	recordingConcurrency
+	decision authority.LeaseDecision
+	err      error
 }
 
-func equalFoldASCII(a, b string) bool {
-	if len(a) != len(b) {
-		return false
+func (p *limitLeaseProvider) AdmitLease(context.Context, authority.LeaseAdmission) (authority.LeaseDecision, error) {
+	p.admitCount.Add(1)
+	return p.decision, p.err
+}
+
+func TestExecute_ConcurrencyLeaseLimitDenial(t *testing.T) {
+	coarse := aipapi.LimitDenialDetails{Class: aipapi.LimitClassCaller, Reason: aipapi.LimitReasonConcurrency, Metric: aipapi.LimitMetricActiveRequests, Unit: aipapi.LimitUnitActiveRequests}
+	rich := coarse
+	rich.Disclosure, rich.PublicLimitID, rich.Scope = aipapi.LimitDisclosureScoped, "concurrent-user", aipapi.LimitScopeUser
+	rich.Threshold, rich.ThresholdPresent = 1, true
+	refusal, err := aipapi.NewLimitDenialError(rich)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name      string
+		details   *aipapi.LimitDenialDetails
+		err       error
+		hold      string
+		setID     string
+		readiness authority.Readiness
+		want      aipapi.LimitDenialDetails
+	}{
+		{name: "legacy empty", want: coarse},
+		{name: "selected detail", details: &rich, want: rich},
+		{name: "provider error", details: &rich, err: refusal},
+		{name: "malformed lease denial", details: &rich, hold: "private-claimed"},
+		{name: "malformed set-only denial", details: &rich, setID: "private-set"},
+		{name: "unavailable readiness", readiness: authority.ReadinessUnavailable},
+		{name: "disabled readiness with stale detail", details: &rich, readiness: authority.ReadinessDisabled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lease := &limitLeaseProvider{decision: authority.LeaseDecision{
+				Kind: authority.LeaseDeny, LeaseID: tc.hold, SetID: tc.setID, Readiness: tc.readiness,
+				Evidence: authority.SafeEvidence{RuleID: "cls_private", Message: "private tenant", LimitDenial: tc.details},
+			}, err: tc.err}
+			ex, backend, _ := newAuthorityRuntimeTestExecutor(t, nil)
+			ex.RequestCoordinator = &authoritycoord.RequestCoordinator{Concurrency: lease}
+			stream, err := ex.Execute(t.Context(), limitTestCall(aipapi.DeliveryModeNonStreaming))
+			require.Nil(t, stream)
+			require.Error(t, err)
+			require.NotContains(t, err.Error(), "cls_private")
+			require.NotContains(t, err.Error(), "private tenant")
+			require.NotContains(t, err.Error(), "private-set")
+			if tc.want.Class != "" {
+				requireLimitDenial(t, err, tc.want)
+			} else {
+				require.True(t, aipapi.IsPolicyFailure(err), "got %v", err)
+				require.ErrorContains(t, err, "concurrency authority unavailable")
+				if tc.err != nil {
+					require.ErrorIs(t, err, tc.err)
+					var unavailable *authoritycoord.UnavailableError
+					require.ErrorAs(t, err, &unavailable)
+				} else {
+					_, isLimit := errors.AsType[*aipapi.LimitDenialError](err)
+					require.False(t, isLimit)
+					require.NotErrorIs(t, err, aipapi.ErrPolicyDenied)
+				}
+				if tc.setID != "" {
+					var unavailable *authoritycoord.UnavailableError
+					require.ErrorAs(t, err, &unavailable)
+				}
+			}
+			require.Zero(t, backend.openCalls.Load())
+			require.EqualValues(t, 1, lease.admitCount.Load())
+			if tc.hold != "" {
+				require.EqualValues(t, 1, lease.released.Load())
+			} else {
+				require.Zero(t, lease.released.Load())
+			}
+		})
 	}
-	for i := 0; i < len(a); i++ {
-		ca, cb := a[i], b[i]
-		if ca >= 'A' && ca <= 'Z' {
-			ca += 'a' - 'A'
-		}
-		if cb >= 'A' && cb <= 'Z' {
-			cb += 'a' - 'A'
-		}
-		if ca != cb {
-			return false
-		}
-	}
-	return true
 }

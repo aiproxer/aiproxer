@@ -25,14 +25,9 @@ package featurehost
 // would fail. The task's status report records the mutation proofs that break
 // Rule A and Rules B/C separately and shows which group fails in each case.
 //
-// The wire lane runs every row too. Per task 7.3 the wire stage deliberately
-// discards its same-turn projection because every requirement-4.2 consumer is
-// canonical-required, so wire parity is asserted on the DURABLE, observable
-// outcome rather than on a same-turn wire view (requirements 5.3, 12.7).
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"path/filepath"
@@ -44,14 +39,12 @@ import (
 	"testing"
 
 	"github.com/aiproxer/aiproxer/internal/agentfacts"
-	"github.com/aiproxer/aiproxer/internal/core/largebody"
 	"github.com/aiproxer/aiproxer/internal/core/runtime"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/sessionclassification/testfixtures"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	sdkhooks "github.com/aiproxer/aiproxer/pkg/aipsdk/hooks"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/prerequest"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/session"
-	sdkclassification "github.com/aiproxer/aiproxer/pkg/aipsdk/sessionclassification"
 	aipworkspace "github.com/aiproxer/aiproxer/pkg/aipsdk/workspace"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/uptrace/bun"
@@ -134,11 +127,9 @@ func crossHarnessGroupOf(fixture testfixtures.EvidenceFixture) (crossHarnessGrou
 	}
 }
 
-// crossHarnessOutcome is what one lane actually produced for one row.
+// crossHarnessOutcome is what one execution produced for one row.
 type crossHarnessOutcome struct {
 	// Projected is the same-turn classification a downstream consumer received.
-	// The wire lane deliberately has no same-turn consumer (task 7.3), so it is
-	// left zero there and wire parity is asserted on Durable instead.
 	Projected session.Classification
 	// Durable is the committed store value, read back through an INDEPENDENT
 	// store instance so a process cache cannot stand in for committed state.
@@ -151,7 +142,6 @@ type crossHarnessResult struct {
 	Fixture   testfixtures.EvidenceFixture
 	Group     crossHarnessGroup
 	Canonical crossHarnessOutcome
-	Wire      crossHarnessOutcome
 	Err       error
 }
 
@@ -380,10 +370,9 @@ func (c *crossHarnessCensusConsumer) total() int {
 	return c.runs
 }
 
-// crossHarnessRig is one compiled generation's serving surfaces over the shared
-// process state: the canonical executor (with the observing consumer) and the
-// wire executor, both bound to the same durable database and the same
-// process-owned classification state.
+// crossHarnessRig is one compiled generation's serving surface over the shared
+// process state: the canonical executor (with the observing consumer), bound to
+// the durable database and the process-owned classification state.
 type crossHarnessRig struct {
 	database  *bun.DB
 	workspace *crossHarnessWorkspaceResolver
@@ -391,8 +380,6 @@ type crossHarnessRig struct {
 
 	canonical     *runtime.Executor
 	canonicalOpen *atomic.Int32
-	wire          *runtime.Executor
-	wireOpen      *atomic.Int32
 }
 
 // crossHarnessHarness is a real featurehost process with TWO started compiled
@@ -498,18 +485,13 @@ func newCrossHarnessRig(
 	generation.start(tb)
 	canonical, canonicalOpen := certificationExecutorWithWorkspace(tb, database,
 		certificationPlanesWithConsumer(tb, generation.planes, consumer), workspace)
-	// The wire lane gets the unmodified plane set: adding the observing consumer
-	// would occupy a canonical-required plane and statically block the wire lane,
 	// which is exactly the condition task 7.3 recorded.
-	wire, wireOpen := certificationExecutorWithWorkspace(tb, database, generation.planes, workspace)
 	return &crossHarnessRig{
 		database:      database,
 		workspace:     workspace,
 		consumer:      consumer,
 		canonical:     canonical,
 		canonicalOpen: canonicalOpen,
-		wire:          wire,
-		wireOpen:      wireOpen,
 	}
 }
 
@@ -535,24 +517,6 @@ func crossHarnessToolDefs(fixture testfixtures.EvidenceFixture) []aipapi.ToolDef
 	}
 	return defs
 }
-
-// crossHarnessWireEvidence compiles the bounded evidence a certified frontend
-// proof carries for the same request: the accepted client identity plus the fixed
-// tool-category bits. It deliberately holds no tool list, description or prompt
-// material (requirements 5.2, 5.5).
-func crossHarnessWireEvidence(fixture testfixtures.EvidenceFixture) sdkclassification.Evidence {
-	categories := sdkclassification.ToolCategorySet(0)
-	for _, tool := range fixture.ToolEvidence {
-		categories = categories.AddToolName(tool.Name)
-	}
-	return sdkclassification.Evidence{
-		Operation:       aipapi.OperationOpenAIChatCompletions,
-		ClientUserAgent: fixture.IdentityValue,
-		ToolCategories:  categories,
-	}
-}
-
-const crossHarnessWireBody = `{"model":"gpt-4o","messages":[{"role":"user","content":"continue"}]}`
 
 // crossHarnessDefaultPrompt is delivered only when a matrix row declares no
 // weakPrompt. A row with a declared prompt always gets that prompt, so a
@@ -602,60 +566,6 @@ func (rig *crossHarnessRig) serveCanonical(
 	}
 	record, found := certificationLoadRow(t, rig.database, sessionID)
 	return crossHarnessOutcome{Projected: projected, Durable: record.Classification, DurableSet: found}
-}
-
-// serveWireTurn runs one committed large-payload wire turn carrying the given
-// bounded proof evidence and returns the proxy-owned authority carrier the lane
-// bound.
-func (rig *crossHarnessRig) serveWireTurn(
-	t *testing.T,
-	sessionInput largebody.SessionInput,
-	evidence sdkclassification.Evidence,
-	requestID string,
-) largebody.SessionResponseCarrier {
-	t.Helper()
-	source := certificationNewWireSource(t, crossHarnessWireBody)
-	assessment := certificationWireAssessment(t, source)
-	proof := largebody.Proof{
-		ProfileID:              "openai-chat",
-		Operation:              aipapi.OperationOpenAIChatCompletions,
-		Delivery:               aipapi.DeliveryModeStreaming,
-		Identity:               largebody.NewIdentityDigest([32]byte{0x64, 0x64, 0x64, 0x64}),
-		Session:                sessionInput,
-		ClassificationEvidence: evidence,
-	}
-	ctx := largebody.ContextWithWireProof(context.Background(), proof, requestID)
-	result, err := rig.wire.ExecuteLargeBody(ctx, assessment, source)
-	if err != nil {
-		t.Fatalf("ExecuteLargeBody for %q: %v", requestID, err)
-	}
-	if _, err := aipapi.Collect(context.Background(), result.Stream); err != nil {
-		t.Fatalf("collect wire turn %q: %v", requestID, err)
-	}
-	if result.Session.AuthoritativeSessionID == "" {
-		t.Fatalf("wire turn %q committed without a proxy-owned authoritative session", requestID)
-	}
-	if rig.wireOpen.Load() == 0 {
-		t.Fatalf("wire turn %q never opened the backend, so no classification outcome was served", requestID)
-	}
-	return result.Session
-}
-
-// serveWire runs one wire turn for a brand-new wire session and reports the
-// committed durable outcome plus the authority carrier the lane bound. The wire
-// lane has no same-turn SessionView consumer, so only the durable outcome is
-// observable there (task 7.3).
-func (rig *crossHarnessRig) serveWire(
-	t *testing.T,
-	clientSessionID string,
-	fixture testfixtures.EvidenceFixture,
-	evidence sdkclassification.Evidence,
-) (crossHarnessOutcome, largebody.SessionResponseCarrier) {
-	t.Helper()
-	rig.workspace.set(fixture.ProjectMarkers)
-	carrier := rig.serveWireTurn(t, certificationNewWireSession(clientSessionID), evidence, "req-"+clientSessionID)
-	record, found := certificationLoadRow(t, rig.database, carrier.AuthoritativeSessionID)
-	return crossHarnessOutcome{Durable: record.Classification, DurableSet: found}, carrier
 }
 
 // ---------------------------------------------------------------------------
@@ -762,7 +672,7 @@ type crossHarnessRun struct {
 
 // crossHarnessCheckRow asserts one row's composed outcome against the frozen
 // expectation. Every channel the row can be observed on is checked: the canonical
-// same-turn projection, the canonical durable row, and the wire durable row.
+// same-turn projection and durable row.
 func crossHarnessCheckRow(result *crossHarnessResult) {
 	// A lane that could not even establish the row's premise (a prior-positive
 	// row's establishing turn, for example) reports that specific failure; the
@@ -772,7 +682,7 @@ func crossHarnessCheckRow(result *crossHarnessResult) {
 	}
 	fixture := result.Fixture
 	code := crossHarnessExpectedCode(fixture)
-	canonical, wire := result.Canonical, result.Wire
+	canonical := result.Canonical
 
 	if fixture.ExpectedClassification != testfixtures.ClassificationCodingAgent {
 		if canonical.Projected.IsCodingAgent() {
@@ -781,10 +691,6 @@ func crossHarnessCheckRow(result *crossHarnessResult) {
 		}
 		if canonical.DurableSet {
 			result.Err = fmt.Errorf("unknown row persisted a durable classification %+v", canonical.Durable)
-			return
-		}
-		if wire.DurableSet {
-			result.Err = fmt.Errorf("wire lane persisted a durable classification %+v for an unknown row", wire.Durable)
 			return
 		}
 		return
@@ -824,16 +730,9 @@ func crossHarnessCheckRow(result *crossHarnessResult) {
 			canonical.Projected.Revision)
 		return
 	}
-	// Requirement 12.7: the same bounded evidence must produce the same outcome on
-	// both lanes. The wire lane publishes no same-turn view, so the comparison is
-	// against committed durable state, the outcome it does own.
-	if !wire.DurableSet || wire.Durable != canonical.Projected {
-		result.Err = fmt.Errorf("wire durable row = %+v (set=%t), want the canonical outcome %+v",
-			wire.Durable, wire.DurableSet, canonical.Projected)
-	}
 }
 
-// runMatrix serves every selected row through both lanes and returns the results
+// runMatrix serves every selected row through the canonical executor and returns the results
 // plus the completeness verdict. Per-row problems are collected rather than fatal
 // so the whole matrix still runs and the full result table can be reported.
 func (h *crossHarnessHarness) runMatrix(
@@ -862,7 +761,6 @@ func (h *crossHarnessHarness) runMatrix(
 			sessionID, resumeToken := certificationResumableSession(t, rig.canonical, clientSessionID)
 			result.Canonical = rig.serveCanonical(t, clientSessionID, sessionID, resumeToken, fixture,
 				fixture.IdentityValue, crossHarnessToolDefs(fixture))
-			result.Wire, _ = rig.serveWire(t, clientSessionID+"-wire", fixture, crossHarnessWireEvidence(fixture))
 		}
 		crossHarnessCheckRow(&result)
 		if result.Err != nil {
@@ -912,30 +810,6 @@ func (h *crossHarnessHarness) servePriorPositive(t *testing.T, result *crossHarn
 			result.Canonical.Durable, established.Durable)
 		return
 	}
-
-	// Wire lane: the same two-turn shape on the wire executors, so the lane's
-	// durable outcome is a preserved positive too and parity stays meaningful.
-	wireClientSessionID := clientSessionID + "-wire"
-	evidence := crossHarnessWireEvidence(fixture)
-	establishedWire, carrier := h.stock.serveWire(t, wireClientSessionID+"-establish", fixture, evidence)
-	if !establishedWire.DurableSet || !establishedWire.Durable.IsCodingAgent() {
-		result.Err = fmt.Errorf("wire lane could not establish the row's prior positive: durable %+v (set=%t)",
-			establishedWire.Durable, establishedWire.DurableSet)
-		return
-	}
-	wireResumeToken := carrier.ResumeToken.Reveal()
-	if wireResumeToken == "" {
-		result.Err = errors.New("the establishing wire turn issued no resume token, so no turn could continue its session")
-		return
-	}
-	h.exclude.workspace.set(fixture.ProjectMarkers)
-	preserved := h.exclude.serveWireTurn(t, largebody.SessionInput{
-		AuthoritativeSessionID: carrier.AuthoritativeSessionID,
-		ClientSessionID:        wireClientSessionID + "-establish",
-		ResumeToken:            largebody.NewSensitiveString(wireResumeToken),
-	}, evidence, "req-"+wireClientSessionID+"-preserve")
-	record, found := certificationLoadRow(t, h.exclude.database, preserved.AuthoritativeSessionID)
-	result.Wire = crossHarnessOutcome{Durable: record.Classification, DurableSet: found}
 }
 
 // ---------------------------------------------------------------------------
@@ -943,10 +817,10 @@ func (h *crossHarnessHarness) servePriorPositive(t *testing.T, result *crossHarn
 // ---------------------------------------------------------------------------
 
 // TestCrossHarnessEvidenceMatrixCertification is the load-bearing 10.1 suite:
-// every row of the frozen matrix is served through the real canonical stage and
-// the real wire stage, and each row's composed outcome is compared with the
-// frozen expectation. The census proves every row ran exactly once, so a row can
-// neither be skipped nor silently duplicated.
+// every row of the frozen matrix is served through the real canonical stage, and
+// each row's composed outcome is compared with the frozen expectation. The
+// census proves every row ran exactly once, so a row can neither be skipped nor
+// silently duplicated.
 func TestCrossHarnessEvidenceMatrixCertification(t *testing.T) {
 	t.Parallel()
 
@@ -960,12 +834,11 @@ func TestCrossHarnessEvidenceMatrixCertification(t *testing.T) {
 		crossHarnessGroupSize(matrix, crossHarnessNegative))
 	for _, result := range run.Results {
 		code := crossHarnessExpectedCode(result.Fixture)
-		t.Logf("  %-46s %-9s want=%-13s/%-30q canonical=%-13s/%-30q wire=%-13s/%-30q %s",
+		t.Logf("  %-46s %-9s want=%-13s/%-30q canonical=%-13s/%-30q %s",
 			result.Fixture.ID,
 			result.Group,
 			result.Fixture.ExpectedClassification, string(code),
 			crossHarnessKind(result.Canonical.Projected), string(result.Canonical.Projected.Evidence),
-			crossHarnessKind(result.Wire.Durable), string(result.Wire.Durable.Evidence),
 			result.verdict())
 	}
 	if run.Err != nil {

@@ -149,9 +149,9 @@ func TestHostOfferNegotiatesHostBoundEconomicEvidenceV2(t *testing.T) {
 	if major != 1 {
 		t.Fatalf("host offered major %d, want 1", major)
 	}
-	if minor != backendplugin.ProtocolMinorReasoningEffortValues {
+	if minor != backendplugin.ProtocolMinorStreamingBlobs {
 		t.Fatalf("host offered minor %d, want %d: the latest contract is unreachable for every peer",
-			minor, backendplugin.ProtocolMinorReasoningEffortValues)
+			minor, backendplugin.ProtocolMinorStreamingBlobs)
 	}
 	if !slices.Contains(features, backendplugin.FeatureHostBoundEconomicEvidenceV2) {
 		t.Fatalf("host offer does not advertise %s: %v",

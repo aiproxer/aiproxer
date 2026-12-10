@@ -276,7 +276,11 @@ func TestStagedAcceptance_FrontendToolLoop(t *testing.T) {
 		}
 		wrongRole := strings.Replace(geminiContinuationWire(prompt, result, "Read"), `"role":"model"`, `"role":"user"`, 1)
 		status, body := doPostJSON(t, client, endpoint, wrongRole, nil)
-		if status != http.StatusBadRequest || !strings.Contains(body, "capability rejected") {
+		// The wrong-role call is rejected before the connector can apply the
+		// name-only proof: either the frontend invalid-request rejection or
+		// the connector capability rejection satisfies the property, as long
+		// as the parked turn is not released (asserted below).
+		if status != http.StatusBadRequest || (!strings.Contains(body, "capability rejected") && !strings.Contains(body, "invalid request")) {
 			t.Errorf("wrong-role explicit ID: status=%d body=%s", status, body)
 		}
 		response := postJSON(t, client, endpoint, geminiContinuationWire(prompt, result, ""), nil)

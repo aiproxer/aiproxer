@@ -240,14 +240,16 @@ func newRealSecretGuardHarness(t *testing.T, action, ownerID string) *realSecret
 
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "openai-only:gpt-4"},
-		Messages: []aipapi.Message{
+		Items: []aipapi.Item{
 			{
-				Role:  aipapi.RoleUser,
-				Parts: []aipapi.Part{aipapi.TextPart(first)},
+				Kind:    aipapi.ItemKindMessage,
+				Role:    aipapi.RoleUser,
+				Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: first}},
 			},
 			{
-				Role:  aipapi.RoleUser,
-				Parts: []aipapi.Part{aipapi.TextPart(strings.Repeat("z", 16))},
+				Kind:    aipapi.ItemKindMessage,
+				Role:    aipapi.RoleUser,
+				Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: strings.Repeat("z", 16)}},
 			},
 		},
 	}

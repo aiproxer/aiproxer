@@ -117,8 +117,8 @@ func TestDecodeMessage_contentSystemControlsReported(t *testing.T) {
 			if got := d.ContentSystemControls.Classes(); !equalClasses(got, tc.wantClasses) {
 				t.Fatalf("classes = %v, want %v", got, tc.wantClasses)
 			}
-			if len(d.Call.Messages) != 2 || len(d.Call.Messages[1].Parts) != tc.wantMsgParts {
-				t.Fatalf("history changed: %+v", d.Call.Messages)
+			if len(d.Call.Items) != 2 || len(d.Call.Items[1].Content) != tc.wantMsgParts {
+				t.Fatalf("history changed: %+v", d.Call.Items)
 			}
 			if d.Call.Options.ReasoningEffort != "" {
 				t.Fatalf("per-message effort leaked into generation options: %q", d.Call.Options.ReasoningEffort)

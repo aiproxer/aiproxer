@@ -82,6 +82,8 @@ func NewSessionUnlockTransform(cfg Config) request.Transform {
 	return sessionUnlockRtx{order: o}
 }
 
+func (sessionUnlockRtx) AcceptsContentBlobs() bool { return true }
+
 func (r sessionUnlockRtx) ID() string                   { return ID + "-unlock" }
 func (r sessionUnlockRtx) Order() int                   { return r.order }
 func (r sessionUnlockRtx) FailureMode() sdk.FailureMode { return sdk.FailOpen }
@@ -109,6 +111,8 @@ func NewCatalogFilter(cfg Config) toolcatalog.Filter {
 	}
 	return catalogGate{order: o}
 }
+
+func (catalogGate) AcceptsContentBlobs() bool { return true }
 
 func (f catalogGate) ID() string                   { return ID + "-catalog" }
 func (f catalogGate) Order() int                   { return f.order }

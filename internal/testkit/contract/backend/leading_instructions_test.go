@@ -31,7 +31,9 @@ func TestOpenAILeadingInstructions_Chat(t *testing.T) {
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "fixture"}}
 
 	t.Run("Anthropic", func(t *testing.T) {
-		params, err := anthropic.ParamsForCall(decoded.Call, cand)
+		legacy, err := aipapi.AdaptCallForCandidate(*decoded.Call, aipapi.DefaultLegacyProjectionTarget(nil, aipapi.ReasoningReplaySupport{}))
+		require.NoError(t, err)
+		params, err := anthropic.ParamsForCall(&legacy, cand)
 		require.NoError(t, err)
 		require.Len(t, params.System, 2)
 		assert.Equal(t, " First\n", params.System[0].Text)
@@ -44,7 +46,9 @@ func TestOpenAILeadingInstructions_Chat(t *testing.T) {
 	})
 
 	t.Run("Gemini", func(t *testing.T) {
-		params, err := gemini.StreamParamsForCall(decoded.Call, cand)
+		legacy, err := aipapi.AdaptCallForCandidate(*decoded.Call, aipapi.DefaultLegacyProjectionTarget(nil, aipapi.ReasoningReplaySupport{}))
+		require.NoError(t, err)
+		params, err := gemini.StreamParamsForCall(&legacy, cand)
 		require.NoError(t, err)
 		require.NotNil(t, params.Config.SystemInstruction)
 		require.Len(t, params.Config.SystemInstruction.Parts, 2)
@@ -78,6 +82,11 @@ func TestOpenAILeadingInstructions_Responses(t *testing.T) {
 		]
 	}`), frontresponses.DecodeOptions{RouteSelector: "backend:fixture"})
 	require.NoError(t, err)
+	view, err := aipapi.ProjectItemsToLegacyView(*decoded.Call, aipapi.DefaultLegacyProjectionTarget(nil, aipapi.ReasoningReplaySupport{}))
+	require.NoError(t, err)
+	legacy := *decoded.Call
+	legacy.Items, legacy.Instructions, legacy.Messages = nil, view.Instructions, view.Messages
+	decoded.Call = &legacy
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "fixture"}}
 
 	t.Run("Anthropic", func(t *testing.T) {

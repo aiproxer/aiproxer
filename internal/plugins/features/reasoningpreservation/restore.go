@@ -38,7 +38,7 @@ func RestoreMissingReasoning(in RestoreInput) (RestoreResult, error) {
 		if err := validateArtifacts(artifacts); err != nil {
 			return RestoreResult{ReasonCode: "state_error", Outcomes: []SafeOutcome{OutcomeStateError}}, nil
 		}
-		classified, err := ClassifyAssistantTurns(in.Call.Messages, artifacts)
+		classified, err := classifyCallAssistantTurns(in.Call, artifacts)
 		if err != nil {
 			return RestoreResult{ReasonCode: "state_error", Outcomes: []SafeOutcome{OutcomeStateError}}, nil
 		}
@@ -71,27 +71,52 @@ func restoreWithCandidates(in RestoreInput, classified []ClassifiedTurn, candida
 	restoredCount := 0
 	restoredBytes := 0
 	restoredIDs := map[string]struct{}{}
-	for _, c := range candidates {
-		msg := work.Messages[c.MsgIndex]
-		newParts, bytes, err := insertPlacements(msg.Parts, c.Artifact.Reasoning)
-		if err != nil {
-			return applyStateErrorPolicy(in.OnStateError)
+	if work.HasItemAuthority() {
+		for i := len(candidates) - 1; i >= 0; i-- {
+			c := candidates[i]
+			items, bytes, err := insertItemPlacements(work.Items, c, c.Artifact.Reasoning)
+			if err != nil {
+				return applyStateErrorPolicy(in.OnStateError)
+			}
+			work.Items = items
+			restoredCount++
+			restoredBytes += bytes
+			restoredIDs[c.Artifact.ID] = struct{}{}
 		}
-		work.Messages[c.MsgIndex].Parts = newParts
-		restoredCount++
-		restoredBytes += bytes
-		restoredIDs[c.Artifact.ID] = struct{}{}
+	} else {
+		for _, c := range candidates {
+			msg := work.Messages[c.MsgIndex]
+			newParts, bytes, err := insertPlacements(msg.Parts, c.Artifact.Reasoning)
+			if err != nil {
+				return applyStateErrorPolicy(in.OnStateError)
+			}
+			work.Messages[c.MsgIndex].Parts = newParts
+			restoredCount++
+			restoredBytes += bytes
+			restoredIDs[c.Artifact.ID] = struct{}{}
+		}
 	}
 	if err := work.Validate(); err != nil {
 		return applyStateErrorPolicy(in.OnStateError)
 	}
-	in.Call.Messages = work.Messages
+	if work.HasItemAuthority() {
+		in.Call.Items = work.Items
+	} else {
+		in.Call.Messages = work.Messages
+	}
 	return RestoreResult{
 		Mutated:       true,
 		RestoredCount: restoredCount,
 		RestoredBytes: restoredBytes,
 		Outcomes:      outcomesFromClassifications(classified, restoredIDs),
 	}, nil
+}
+
+func classifyCallAssistantTurns(call *aipapi.Call, artifacts []TurnArtifact) ([]ClassifiedTurn, error) {
+	if !call.HasItemAuthority() {
+		return ClassifyAssistantTurns(call.Messages, artifacts)
+	}
+	return classifyItemTurns(assistantItemTurns(call.Items), artifacts)
 }
 
 func outcomesFromClassifications(classified []ClassifiedTurn, restoredIDs map[string]struct{}) []SafeOutcome {

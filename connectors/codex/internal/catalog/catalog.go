@@ -1,10 +1,11 @@
 package catalog
 
 import (
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // defaultReasoningEffort is the global default reasoning effort. It is a
@@ -128,19 +129,19 @@ type wireLevel struct {
 
 // wireModel is a single model entry in the `codex debug models` payload.
 type wireModel struct {
-	Slug                     string          `json:"slug"`
-	DefaultReasoningLevel    string          `json:"default_reasoning_level"`
-	SupportedReasoningLevels []wireLevel     `json:"supported_reasoning_levels"`
-	Visibility               string          `json:"visibility"`
-	SupportedInAPI           *bool           `json:"supported_in_api"`
-	ContextWindow            json.RawMessage `json:"context_window"`
-	MaxContextWindow         json.RawMessage `json:"max_context_window"`
-	AutoCompactTokenLimit    json.RawMessage `json:"auto_compact_token_limit"`
-	CompHash                 json.RawMessage `json:"comp_hash"`
+	Slug                     string               `json:"slug"`
+	DefaultReasoningLevel    string               `json:"default_reasoning_level"`
+	SupportedReasoningLevels []wireLevel          `json:"supported_reasoning_levels"`
+	Visibility               string               `json:"visibility"`
+	SupportedInAPI           *bool                `json:"supported_in_api"`
+	ContextWindow            jsoncodec.RawMessage `json:"context_window"`
+	MaxContextWindow         jsoncodec.RawMessage `json:"max_context_window"`
+	AutoCompactTokenLimit    jsoncodec.RawMessage `json:"auto_compact_token_limit"`
+	CompHash                 jsoncodec.RawMessage `json:"comp_hash"`
 }
 
 type wireCatalog struct {
-	Models []json.RawMessage `json:"models"`
+	Models []jsoncodec.RawMessage `json:"models"`
 }
 
 // Parse parses raw `codex debug models` JSON into a *Catalog. Entries missing
@@ -149,7 +150,7 @@ type wireCatalog struct {
 // supported_reasoning_levels.
 func Parse(raw []byte) (*Catalog, error) {
 	var wire wireCatalog
-	if err := json.Unmarshal(raw, &wire); err != nil {
+	if err := jsoncodec.Unmarshal(raw, &wire); err != nil {
 		return nil, fmt.Errorf("codexcatalog: parse: %w", err)
 	}
 	profiles := make(map[string]Profile, len(wire.Models))
@@ -158,7 +159,7 @@ func Parse(raw []byte) (*Catalog, error) {
 	var widest []string
 	for _, modelRaw := range wire.Models {
 		var m wireModel
-		if err := json.Unmarshal(modelRaw, &m); err != nil {
+		if err := jsoncodec.Unmarshal(modelRaw, &m); err != nil {
 			continue // skip malformed model entries
 		}
 		slug := strings.TrimSpace(m.Slug)
@@ -224,7 +225,7 @@ func Parse(raw []byte) (*Catalog, error) {
 	}, nil
 }
 
-func parseNonNegativeInt(raw json.RawMessage) int {
+func parseNonNegativeInt(raw jsoncodec.RawMessage) int {
 	v := parseNonNegativeInt64(raw)
 	if v > int64(^uint(0)>>1) {
 		return 0
@@ -232,17 +233,17 @@ func parseNonNegativeInt(raw json.RawMessage) int {
 	return int(v)
 }
 
-func parseNonNegativeInt64(raw json.RawMessage) int64 {
+func parseNonNegativeInt64(raw jsoncodec.RawMessage) int64 {
 	var v int64
-	if len(raw) == 0 || json.Unmarshal(raw, &v) != nil || v < 0 {
+	if len(raw) == 0 || jsoncodec.Unmarshal(raw, &v) != nil || v < 0 {
 		return 0
 	}
 	return v
 }
 
-func parseString(raw json.RawMessage) string {
+func parseString(raw jsoncodec.RawMessage) string {
 	var value string
-	if len(raw) == 0 || json.Unmarshal(raw, &value) != nil {
+	if len(raw) == 0 || jsoncodec.Unmarshal(raw, &value) != nil {
 		return ""
 	}
 	return value

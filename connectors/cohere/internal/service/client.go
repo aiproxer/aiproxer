@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin"
@@ -59,7 +60,7 @@ type cohereMessageContent struct {
 
 func (mc *cohereMessageContent) UnmarshalJSON(data []byte) error {
 	var str string
-	if err := json.Unmarshal(data, &str); err == nil {
+	if err := jsoncodec.Unmarshal(data, &str); err == nil {
 		mc.Text = str
 		return nil
 	}
@@ -67,7 +68,7 @@ func (mc *cohereMessageContent) UnmarshalJSON(data []byte) error {
 		Type string `json:"type"`
 		Text string `json:"text"`
 	}
-	if err := json.Unmarshal(data, &arr); err == nil {
+	if err := jsoncodec.Unmarshal(data, &arr); err == nil {
 		var sb strings.Builder
 		for _, p := range arr {
 			sb.WriteString(p.Text)
@@ -182,7 +183,7 @@ func (c *Client) Open(ctx context.Context, call aipapi.Call, targetModel string)
 	}
 	chatReq.ToolChoice = toolChoice
 
-	bodyBytes, err := json.Marshal(chatReq)
+	bodyBytes, err := jsoncodec.Marshal(chatReq)
 	if err != nil {
 		return nil, fmt.Errorf("cohere: marshal chat request: %w", err)
 	}
@@ -236,7 +237,7 @@ func (c *Client) Open(ctx context.Context, call aipapi.Call, targetModel string)
 	}
 
 	var cr cohereChatResponse
-	if err := json.Unmarshal(respBody, &cr); err != nil {
+	if err := jsoncodec.Unmarshal(respBody, &cr); err != nil {
 		return nil, fmt.Errorf("cohere: unmarshal chat response: %w", err)
 	}
 
@@ -380,15 +381,15 @@ func (s *sseChatStream) Recv(ctx context.Context) (aipapi.Event, error) {
 					Content struct {
 						Text string `json:"text"`
 					} `json:"content"`
-					ToolPlan  string          `json:"tool_plan"`
-					ToolCalls json.RawMessage `json:"tool_calls"`
+					ToolPlan  string               `json:"tool_plan"`
+					ToolCalls jsoncodec.RawMessage `json:"tool_calls"`
 				} `json:"message"`
 				Text         string `json:"text"`
 				FinishReason string `json:"finish_reason"`
 			} `json:"delta"`
 			Text string `json:"text"`
 		}
-		if err := json.Unmarshal([]byte(data), &ev); err != nil {
+		if err := jsoncodec.Unmarshal([]byte(data), &ev); err != nil {
 			continue
 		}
 		s.handleStreamEvent(ev.Type, ev.Index, ev.Delta.Message.Content.Text, ev.Delta.Message.ToolPlan,
@@ -436,7 +437,7 @@ func (s *sseChatStream) handleStreamEvent(
 	eventType string,
 	index int,
 	contentText, toolPlan string,
-	toolCalls json.RawMessage,
+	toolCalls jsoncodec.RawMessage,
 	deltaText, text, finishReason string,
 ) {
 	switch normalizeCohereStreamType(eventType) {
@@ -578,7 +579,7 @@ func (c *Client) ListModels(ctx context.Context, limit uint32) (backendplugin.Li
 	}
 
 	var lmResp cohereListModelsResponse
-	if err := json.Unmarshal(bodyBytes, &lmResp); err != nil {
+	if err := jsoncodec.Unmarshal(bodyBytes, &lmResp); err != nil {
 		return backendplugin.ListModelsResponse{}, fmt.Errorf("cohere: unmarshal list models response: %w", err)
 	}
 

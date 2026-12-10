@@ -15,6 +15,7 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/traffic"
 )
 
+// Anthropic documents HTTP 413 as request_too_large: https://platform.claude.com/docs/en/api/errors#request-size-limits
 func TestHandler_requestBodyTooLarge_returns413(t *testing.T) {
 	t.Parallel()
 	exec := &recordingExecutor{}
@@ -28,6 +29,9 @@ func TestHandler_requestBodyTooLarge_returns413(t *testing.T) {
 	h.ServeHTTP(rr, req)
 	if rr.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("status: %d body: %s", rr.Code, rr.Body.String())
+	}
+	if _, typ := decodeAnthropicAPIError(t, rr.Body.Bytes()); typ != "request_too_large" {
+		t.Fatalf("error.type=%q, want request_too_large", typ)
 	}
 	if exec.called {
 		t.Fatal("executor was called for oversized body")

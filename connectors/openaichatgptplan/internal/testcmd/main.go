@@ -7,59 +7,43 @@
 // has no endpoint key at all (ParseConfigYAML refuses responses_base_url), so
 // production execution always sends to the documented public resource.
 //
-// The reference base URL reaches this binary out of band, through a file beside
-// the executable that only the host test staging helper writes. The ABI
-// serving, the descriptor and the connector service are the production ones;
-// only the endpoint the staged host integration is built to observe differs.
+// The reference base URL is linked into this binary at build time
+// (-ldflags -X main.referenceBaseURL=...) by the host test staging helper,
+// which validates that it is a loopback endpoint before building. Baking the
+// endpoint into the executable means it travels with the binary alone when
+// the trust layer stages a digest-named copy elsewhere: no file beside the
+// executable is read, and nothing is written into a staging directory after
+// verification. A build without the -X value fails closed below instead of
+// silently calling the public provider, which is exactly what a staged test
+// must never do. The ABI serving, the descriptor and the connector service
+// are the production ones; only the endpoint the staged host integration is
+// built to observe differs.
 package main
 
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/connectors/openaichatgptplan/internal/service"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin"
 )
 
-// referenceBaseURLFileName names the file beside the staged executable that
-// carries this test command's reference base URL. The production command never
-// reads it.
-const referenceBaseURLFileName = "responses-reference-base-url"
+// referenceBaseURL is the loopback reference endpoint linked into this
+// test-only binary by the fixture staging helper (-X main.referenceBaseURL).
+// It is empty in every other build, including the shipped command, which
+// never links this package.
+var referenceBaseURL string
 
 func main() {
-	baseURL, err := referenceBaseURL()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "openai-chatgpt-plan test connector: %v\n", err)
+	if strings.TrimSpace(referenceBaseURL) == "" {
+		fmt.Fprint(os.Stderr, "openai-chatgpt-plan test connector: built without a reference endpoint (link with -ldflags -X main.referenceBaseURL=<loopback URL>)\n")
 		os.Exit(1)
 	}
-	connector, err := service.NewWithReferenceEndpoint(baseURL)
+	connector, err := service.NewWithReferenceEndpoint(referenceBaseURL)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "openai-chatgpt-plan test connector: %v\n", err)
 		os.Exit(1)
 	}
 	backendplugin.Main("aip-backend-openaichatgptplan", connector)
-}
-
-// referenceBaseURL reads the reference endpoint the staging helper wrote beside
-// this executable.
-//
-// There is no fallback: a test connector without its reference endpoint would
-// silently call the public provider, which is exactly what a staged test must
-// never do.
-func referenceBaseURL() (string, error) {
-	executable, err := os.Executable()
-	if err != nil {
-		return "", fmt.Errorf("resolve the staged test executable: %w", err)
-	}
-	raw, err := os.ReadFile(filepath.Join(filepath.Dir(executable), referenceBaseURLFileName))
-	if err != nil {
-		return "", fmt.Errorf("read the reference endpoint beside the staged test executable: %w", err)
-	}
-	baseURL := strings.TrimSpace(string(raw))
-	if baseURL == "" {
-		return "", fmt.Errorf("the reference endpoint beside the staged test executable is empty")
-	}
-	return baseURL, nil
 }

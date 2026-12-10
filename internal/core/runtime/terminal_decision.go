@@ -43,8 +43,12 @@ type terminalDecisionFlight struct {
 // callers; Continue is discarded so a future continuation candidate can be
 // evaluated afresh by Task 4.
 func (t *turnTerminal) sharedTerminalDecision(ctx context.Context, provider terminaldecision.Provider, input terminaldecision.Input) terminalDecisionOutcome {
+	return t.sharedTerminalDecisionWithProjection(ctx, provider, input, nil)
+}
+
+func (t *turnTerminal) sharedTerminalDecisionWithProjection(ctx context.Context, provider terminaldecision.Provider, input terminaldecision.Input, projectionErr error) terminalDecisionOutcome {
 	if t == nil {
-		return evaluateTerminalDecision(ctx, provider, input)
+		return evaluateTerminalDecisionWithLogger(ctx, provider, input, nil)
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -62,7 +66,7 @@ func (t *turnTerminal) sharedTerminalDecision(ctx context.Context, provider term
 		t.terminalDecisionMu.Unlock()
 		cancel()
 		providerID, providerHasID := t.terminalDecisionProviderIdentity()
-		return evaluateTerminalDecisionWithFrozenIdentity(ctx, provider, providerID, providerHasID, input, t.log)
+		return evaluateTerminalDecisionWithFrozenIdentity(ctx, provider, providerID, providerHasID, input, t.log, projectionErr)
 	}
 	key := terminalDecisionKey{
 		cause:               input.Candidate.Cause,
@@ -118,7 +122,7 @@ func (t *turnTerminal) sharedTerminalDecision(ctx context.Context, provider term
 		t.terminalDecisionMu.Unlock()
 
 		providerID, providerHasID := t.terminalDecisionProviderIdentity()
-		outcome := evaluateTerminalDecisionWithFrozenIdentity(sharedCtx, provider, providerID, providerHasID, input, t.log)
+		outcome := evaluateTerminalDecisionWithFrozenIdentity(sharedCtx, provider, providerID, providerHasID, input, t.log, projectionErr)
 		cancel()
 		t.terminalDecisionMu.Lock()
 		flight.outcome = outcome
@@ -150,6 +154,14 @@ const (
 	terminalDecisionReasonCanceled        = "context_canceled"
 )
 
+func terminalDecisionAttemptInBudget(policy terminaldecision.PolicySnapshot, attempt uint8) bool {
+	maxAttempts := policy.MaxContinuationAttempts
+	if maxAttempts == 0 {
+		maxAttempts = defaultTerminalDecisionMaxContinuationAttempts
+	}
+	return attempt < maxAttempts
+}
+
 // evaluateTerminalDecision invokes one optional provider for one candidate.
 // The nil-provider fast path intentionally does not inspect input: callers
 // that have not yet projected a provider input must retain the old no-provider
@@ -167,7 +179,7 @@ func evaluateTerminalDecisionWithLogger(ctx context.Context, provider terminalde
 			hasProviderID = true
 		}
 	}
-	return evaluateTerminalDecisionWithFrozenIdentity(ctx, provider, providerID, hasProviderID, input, observationLogger)
+	return evaluateTerminalDecisionWithFrozenIdentity(ctx, provider, providerID, hasProviderID, input, observationLogger, nil)
 }
 
 func evaluateTerminalDecisionWithFrozenIdentity(
@@ -177,6 +189,7 @@ func evaluateTerminalDecisionWithFrozenIdentity(
 	hasProviderID bool,
 	input terminaldecision.Input,
 	observationLogger *slog.Logger,
+	projectionErr error,
 ) (out terminalDecisionOutcome) {
 	out.OutputCommitted = input.Candidate.OutputCommitted
 	out.Decision = allowStopDecision("no_provider")
@@ -208,15 +221,11 @@ func evaluateTerminalDecisionWithFrozenIdentity(
 		return out
 	}
 	providerLabel = providerID
-	if err := input.Validate(); err != nil {
+	if projectionErr != nil || input.Validate() != nil {
 		out.Decision = allowStopDecision(terminalDecisionReasonInvalidInput)
 		return out
 	}
-	maxAttempts := input.Policy.MaxContinuationAttempts
-	if maxAttempts == 0 {
-		maxAttempts = defaultTerminalDecisionMaxContinuationAttempts
-	}
-	if input.Continuation.Attempt >= maxAttempts {
+	if !terminalDecisionAttemptInBudget(input.Policy, input.Continuation.Attempt) {
 		out.Decision = allowStopDecision("continuation_budget_exhausted")
 		return out
 	}

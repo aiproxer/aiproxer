@@ -33,6 +33,10 @@ type Session struct {
 	conn       *grpc.ClientConn
 	instanceID string
 
+	// maxClientFrameBytes is the configured ceiling, capped at the legacy
+	// frame limit if the peer did not negotiate larger invocations.
+	maxClientFrameBytes uint64
+
 	negotiation backendplugin.Negotiation
 	// execMu serializes Execute calls on one session: a pooled session is
 	// shared across retained old-generation and new-generation execution, so
@@ -163,7 +167,7 @@ func DialConfiguredSession(ctx context.Context, conn net.Conn, instanceID, facto
 	}()
 	client := backendpluginv1.NewBackendPluginClient(gc)
 	offer := backendplugin.ProtocolOffer{
-		Major: 1, Minor: backendplugin.ProtocolMinorReasoningEffortValues,
+		Major: 1, Minor: backendplugin.ProtocolMinorStreamingBlobs,
 		Features: []backendplugin.Feature{
 			{Name: backendplugin.FeatureExactReasoningParts},
 			{Name: backendplugin.FeatureOrderedItems},
@@ -175,6 +179,8 @@ func DialConfiguredSession(ctx context.Context, conn net.Conn, instanceID, facto
 			{Name: backendplugin.FeaturePromptCacheResidency},
 			{Name: backendplugin.FeatureCancellationHandshake},
 			{Name: backendplugin.FeatureReasoningEffortValues},
+			{Name: backendplugin.FeatureStreamingBlobs},
+			{Name: backendplugin.FeatureConfiguredInvocationFrames},
 			// The host-bound economic evidence contract is additive and never
 			// required: a peer that predates it keeps negotiating the older
 			// minor, and only a peer that opts in has its claim bound into the
@@ -183,27 +189,11 @@ func DialConfiguredSession(ctx context.Context, conn net.Conn, instanceID, facto
 		},
 		DisableTransportRetries: true,
 	}
-	neg, err := client.Negotiate(ctx, &backendpluginv1.NegotiateRequest{
-		HostMajor: 1, HostMinor: offer.Minor,
-		HostFeatures: []*backendpluginv1.Feature{
-			{Name: backendplugin.FeatureExactReasoningParts},
-			{Name: backendplugin.FeatureOrderedItems},
-			{Name: backendplugin.FeatureExactOpenResponsesFields},
-			{Name: backendplugin.FeatureProxyOwnedSessionID},
-			{Name: backendplugin.FeatureAccountingEvidence},
-			{Name: backendplugin.FeatureAccountingEvidenceV2},
-			{Name: backendplugin.FeatureSemanticExtensions},
-			{Name: backendplugin.FeaturePromptCacheResidency},
-			{Name: backendplugin.FeatureCancellationHandshake},
-			{Name: backendplugin.FeatureReasoningEffortValues},
-			// The requested feature set must mirror the offer exactly: the
-			// negotiated feature set is the intersection of the host's and the
-			// plugin's features, so a feature the host does not request is
-			// never enabled and the contract stays unreachable.
-			{Name: backendplugin.FeatureHostBoundEconomicEvidenceV2},
-		},
-		DisableTransportRetries: true,
-	})
+	negotiateRequest, err := backendplugin.ProtocolOfferToNegotiateRequest(offer)
+	if err != nil {
+		return nil, backendplugin.ResolvedProfile{}, fmt.Errorf("host: negotiation offer: %w", err)
+	}
+	neg, err := client.Negotiate(ctx, negotiateRequest)
 	if err != nil {
 		return nil, backendplugin.ResolvedProfile{}, fmt.Errorf("host: negotiate: %w", err)
 	}
@@ -226,7 +216,11 @@ func DialConfiguredSession(ctx context.Context, conn net.Conn, instanceID, facto
 	}
 	negotiatedEnabled := append([]string(nil), negotiated.EnabledFeatures...)
 	slices.Sort(negotiatedEnabled)
-	s := &Session{client: client, conn: gc, instanceID: instanceID, lifecycle: newSessionLifecycle(), negotiation: backendplugin.Negotiation{
+	frameCeiling := policy.ClientFrameCeiling()
+	if !slices.Contains(negotiatedEnabled, backendplugin.FeatureConfiguredInvocationFrames) {
+		frameCeiling = min(frameCeiling, backendplugin.DefaultMaxStreamFrameBytes)
+	}
+	s := &Session{client: client, conn: gc, instanceID: instanceID, maxClientFrameBytes: frameCeiling, lifecycle: newSessionLifecycle(), negotiation: backendplugin.Negotiation{
 		Compatible: negotiated.Compatible, NegotiatedMinor: negotiated.NegotiatedMinor,
 		EnabledFeatures: negotiatedEnabled, PluginMajor: negotiated.PluginMajor,
 		PluginMinor: negotiated.PluginMinor, PluginFeatures: negotiated.PluginFeatures, TransportPolicy: negotiated.TransportPolicy,
@@ -391,7 +385,7 @@ func (s *Session) Execute(stream backendplugin.ExecuteStream) (err error) {
 	pumpDone := make(chan struct{})
 	go func() {
 		defer close(pumpDone)
-		report(pumpExecuteInput(ctx, stream, send))
+		report(pumpExecuteInput(ctx, s.clientFrameLimit(), stream, send))
 		report(closeSend())
 	}()
 	closePump := sync.OnceFunc(func() {
@@ -582,12 +576,21 @@ func recoverExecutePanic(operation string, err *error) {
 	}
 }
 
-func pumpExecuteInput(ctx context.Context, stream backendplugin.ExecuteStream, send func(*backendpluginv1.ExecuteClientFrame) error) (err error) {
+// clientFrameLimit resolves the declared client-frame ceiling. A session built
+// without a configured policy (tests, legacy callers) keeps the ABI default.
+func (s *Session) clientFrameLimit() uint64 {
+	if s == nil || s.maxClientFrameBytes == 0 {
+		return backendplugin.DefaultMaxMessageBytes
+	}
+	return s.maxClientFrameBytes
+}
+
+func pumpExecuteInput(ctx context.Context, maxClientFrameBytes uint64, stream backendplugin.ExecuteStream, send func(*backendpluginv1.ExecuteClientFrame) error) (err error) {
 	defer recoverExecutePanic("execute_input", &err)
 	for ctx.Err() == nil {
 		frame, err := stream.Recv()
 		if err == nil {
-			err = backendplugin.ValidateClientFrameBounds(frame)
+			err = backendplugin.ValidateClientFrameSize(frame, maxClientFrameBytes)
 		}
 		if err == nil {
 			var msg *backendpluginv1.ExecuteClientFrame

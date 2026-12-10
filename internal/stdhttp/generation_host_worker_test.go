@@ -3,8 +3,11 @@ package stdhttp
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -19,6 +22,120 @@ import (
 // instead of tearing the host down directly under accepted handlers. The
 // compatibility wrapper RunWithGenerationHost is a consumer of this seam and
 // its behavior stays pinned by the existing serve tests.
+
+type criticalServeHost struct {
+	*serveHostStub
+	critical chan struct{}
+	cause    error
+}
+
+func (h *criticalServeHost) CriticalFailure() <-chan struct{} { return h.critical }
+func (h *criticalServeHost) CriticalFailureError() error {
+	select {
+	case <-h.critical:
+		return h.cause
+	default:
+		return nil
+	}
+}
+
+func (h *criticalServeHost) BeginShutdown() {
+	h.serveHostStub.BeginShutdown()
+	panic("private gate cleanup payload")
+}
+
+func TestRunWithGenerationHost_CriticalFailureWakesExistingWaitAndSurvivesCleanupPanic(t *testing.T) {
+	withRunningAsAdmin(t, func() (bool, error) { return false, nil })
+	for _, retained := range []bool{false, true} {
+		t.Run(map[bool]string{false: "live", true: "retained"}[retained], func(t *testing.T) {
+			log := &serveOrderLog{}
+			host := &criticalServeHost{serveHostStub: newServeHostStub(log), critical: make(chan struct{}), cause: errors.New("safe critical failure")}
+			ready := make(chan string, 1)
+			orig := listenAndServe
+			listenAndServe = func(srv *http.Server) error {
+				ln, err := net.Listen("tcp", "127.0.0.1:0")
+				if err != nil {
+					return err
+				}
+				ready <- ln.Addr().String()
+				return srv.Serve(ln)
+			}
+			t.Cleanup(func() { listenAndServe = orig })
+			if retained {
+				close(host.critical)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				done <- RunWithGenerationHost(ctx, GenerationHostInput{Config: serveTestConfig(), Log: serveTestLogger(), Host: host})
+			}()
+			addr := <-ready
+			if !retained {
+				client := &http.Client{Timeout: time.Second}
+				resp, err := client.Get("http://" + addr + "/healthy")
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, _ = io.Copy(io.Discard, resp.Body)
+				_ = resp.Body.Close()
+				client.CloseIdleConnections()
+				close(host.critical)
+			}
+			select {
+			case err := <-done:
+				if !errors.Is(err, host.cause) || strings.Contains(err.Error(), "private gate cleanup payload") {
+					t.Fatalf("lost safe cause or leaked cleanup payload: %v", err)
+				}
+			case <-time.After(5 * time.Second):
+				cancel()
+				<-done
+				t.Fatal("critical notification did not wake the existing serve wait")
+			}
+			if ctx.Err() != nil || host.closes.Load() != 1 || host.begins.Load() != 1 {
+				t.Fatalf("wrong external shutdown owner: context=%v closes=%d begins=%d", ctx.Err(), host.closes.Load(), host.begins.Load())
+			}
+		})
+	}
+}
+
+// TestStartGenerationHostWorker_InputFailureBeginShutdownPanicStillClosesHost
+// pins the production startup-failure path directly: when validation fails
+// and the host's BeginShutdown panics during cleanup, the panic is isolated
+// (its payload never reaches the returned error), cleanup still closes the
+// host exactly once, and the retained worker reports the host closed.
+func TestStartGenerationHostWorker_InputFailureBeginShutdownPanicStillClosesHost(t *testing.T) {
+	t.Parallel()
+	log := &serveOrderLog{}
+	host := &criticalServeHost{serveHostStub: newServeHostStub(log), critical: make(chan struct{})}
+
+	worker, err := StartGenerationHostWorker(context.Background(), GenerationHostInput{
+		Log:             serveTestLogger(),
+		Host:            host,
+		ShutdownTimeout: time.Second,
+	})
+	if err == nil || !strings.Contains(err.Error(), "nil config") {
+		t.Fatalf("err=%v want the nil-config validation failure", err)
+	}
+	if strings.Contains(err.Error(), "private gate cleanup payload") {
+		t.Fatalf("err=%v leaked the BeginShutdown panic payload", err)
+	}
+	if !strings.Contains(err.Error(), "generation_host_begin_shutdown") {
+		t.Fatalf("err=%v want the isolated BeginShutdown panic", err)
+	}
+	if worker == nil {
+		t.Fatal("input failure must return the retained cleanup worker, not nil")
+	}
+	if got := host.begins.Load(); got != 1 {
+		t.Fatalf("BeginShutdown calls=%d want 1", got)
+	}
+	if got := host.closes.Load(); got != 1 {
+		t.Fatalf("Host.Close calls=%d want 1 cleanup attempt", got)
+	}
+	if !worker.HostClosed() {
+		t.Fatal("HostClosed must report the successful cleanup close")
+	}
+}
 
 // workerServeStub replaces the listener and drain with test-controlled
 // barriers while recording the ordered events in the shared serve order log.

@@ -201,11 +201,8 @@ func (tc auditSavingsCase) buildCall(t *testing.T) *aipapi.Call {
 		for i := range tc.occurrences {
 			items = append(items, aipapi.Item{
 				Kind: aipapi.ItemKindToolCall, ID: fmt.Sprintf("item_call_%02d", i),
-				Status: aipapi.ItemStatusCompleted,
-				ToolCall: &aipapi.ToolCallItem{
-					CallID: fmt.Sprintf("call_%02d", i), Name: auditSavingsTool,
-					Arguments: json.RawMessage(auditSavingsArguments(t, tc.sampleValue(i))),
-				},
+				Status:   aipapi.ItemStatusCompleted,
+				ToolCall: toolCallFixture(fmt.Sprintf("call_%02d", i), auditSavingsTool, json.RawMessage(auditSavingsArguments(t, tc.sampleValue(i)))),
 			})
 		}
 		call.Items = items
@@ -411,17 +408,16 @@ func auditSavingsRender(t *testing.T, call *aipapi.Call) string {
 	return string(encoded)
 }
 
-// auditSavingsBacking returns the address of the first byte of every argument
-// document the fixture selected, in fixture order.
-func auditSavingsBacking(t *testing.T, call *aipapi.Call) []*byte {
+// auditSavingsBacking tracks mutable item payloads and legacy document buffers.
+func auditSavingsBacking(t *testing.T, call *aipapi.Call) []any {
 	t.Helper()
-	var out []*byte
+	var out []any
 	for i := range call.Items {
 		item := &call.Items[i]
 		if item.ToolCall == nil || len(item.ToolCall.Arguments) == 0 {
 			continue
 		}
-		out = append(out, &item.ToolCall.Arguments[0])
+		out = append(out, item.ToolCall)
 	}
 	for m := range call.Messages {
 		for p := range call.Messages[m].Parts {
@@ -439,7 +435,7 @@ func auditSavingsBacking(t *testing.T, call *aipapi.Call) []*byte {
 }
 
 // sameBackingPointers reports whether two address lists are element-wise identical.
-func sameBackingPointers(before, after []*byte) bool {
+func sameBackingPointers(before, after []any) bool {
 	if len(before) != len(after) {
 		return false
 	}
@@ -1308,11 +1304,8 @@ func auditSavingsPrivateCall(t *testing.T, target string) *aipapi.Call {
 		}},
 		Items: []aipapi.Item{{
 			Kind: aipapi.ItemKindToolCall, ID: "item_private", Status: aipapi.ItemStatusCompleted,
-			ToolCall: &aipapi.ToolCallItem{
-				CallID: auditSavingsPrivateCallID, Name: auditSavingsPrivateTool,
-				Arguments: json.RawMessage(`{"payload":{"secret_path":"` + target +
-					`"},"note":"` + auditSavingsPrivateRoot + `/README.md"}`),
-			},
+			ToolCall: toolCallFixture(auditSavingsPrivateCallID, auditSavingsPrivateTool, json.RawMessage(`{"payload":{"secret_path":"`+target+
+				`"},"note":"`+auditSavingsPrivateRoot+`/README.md"}`)),
 		}},
 	}
 }
@@ -1501,4 +1494,8 @@ func auditSavingsReasonCount(s telemetry.Snapshot, label string) int64 {
 		}
 	}
 	return counted
+}
+
+func toolCallFixture(callID, name string, arguments []byte) *aipapi.ToolCallItem {
+	return &aipapi.ToolCallItem{CallID: callID, Name: name, Arguments: string(arguments)}
 }

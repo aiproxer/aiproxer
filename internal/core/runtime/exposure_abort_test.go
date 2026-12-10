@@ -21,7 +21,7 @@ func TestExposureAbort_RecordsOnceWithLegsAllocatedAtAbort(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := newBillingCallState(callID)
-	abort := ex.wireExposureAbort(billingport.CallExposure{AccountID: "acct-1"}, callID, "a-1", "s-1", state)
+	abort := &exposureAbort{e: ex, state: state, args: exposureAbortArgs{Exposure: billingport.CallExposure{AccountID: "acct-1"}, BillingCallID: callID, ALegID: "a-1", SessionID: "s-1"}}
 	state.noteAllocatedBLeg("b-1", 1)
 
 	abort.Abort(context.Background())
@@ -37,7 +37,7 @@ func TestExposureAbort_RecordsOnceWithLegsAllocatedAtAbort(t *testing.T) {
 	if !slices.Equal(rec.ExpectedBLegIDs, []string{"b-1"}) {
 		t.Fatalf("ExpectedBLegIDs=%v want [b-1]", rec.ExpectedBLegIDs)
 	}
-	if ex.wireExposureAbort(billingport.CallExposure{}, callID, "a-1", "s-1", state) != nil {
+	if ex.canonicalExposureAbort(t.Context(), &preparedRequest{}) != nil {
 		t.Fatal("no admitted account must mean no abort exit")
 	}
 }

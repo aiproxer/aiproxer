@@ -1,7 +1,6 @@
 package openaiusage
 
 import (
-	"encoding/json"
 	"strconv"
 	"strings"
 
@@ -9,6 +8,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/safecast"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	sdkmetering "github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/packages/respjson"
 	"github.com/openai/openai-go/v3/responses"
@@ -97,7 +97,7 @@ func rawJSON(raw string, usage any) string {
 	if raw != "" {
 		return raw
 	}
-	b, err := json.Marshal(usage)
+	b, err := jsoncodec.Marshal(usage)
 	if err != nil {
 		return ""
 	}
@@ -141,8 +141,8 @@ func detailsJSONHasMember(raw, key string) bool {
 	if raw == "" {
 		return false
 	}
-	var probe map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(raw), &probe); err != nil {
+	var probe map[string]jsoncodec.RawMessage
+	if err := jsoncodec.Unmarshal([]byte(raw), &probe); err != nil {
 		return false
 	}
 	value, ok := probe[key]
@@ -158,8 +158,8 @@ func cacheWriteFromDetailsJSON(raw string) (int, bool) {
 	if raw == "" {
 		return 0, false
 	}
-	var probe map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(raw), &probe); err != nil {
+	var probe map[string]jsoncodec.RawMessage
+	if err := jsoncodec.Unmarshal([]byte(raw), &probe); err != nil {
 		return 0, false
 	}
 	value, ok := probe[aipCacheWriteTokensKey]

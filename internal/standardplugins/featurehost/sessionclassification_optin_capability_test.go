@@ -19,12 +19,6 @@ package featurehost
 // generic-core executor, the production pre-request plane, and the production
 // durable SQLite store.
 //
-// The wire lane is served by the SAME generation but with the UNMODIFIED plane
-// set, because PlanePreRequestHandlers is canonical-required and a consumer there
-// statically blocks the large-payload lane (task 7.3). The harness serves a wire
-// turn, so "the test-only consumer does not take the wire lane down with it" is
-// measured rather than asserted in a comment.
-
 import (
 	"context"
 	"fmt"
@@ -32,11 +26,9 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/aiproxer/aiproxer/internal/core/largebody"
 	"github.com/aiproxer/aiproxer/internal/core/runtime"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/session"
-	sdkclassification "github.com/aiproxer/aiproxer/pkg/aipsdk/sessionclassification"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/uptrace/bun"
 )
@@ -53,9 +45,7 @@ const optInAmbiguousUserAgent = "OpenAI/JS 4.70.0"
 // available and still decided from the snapshot alone.
 const optInTurnPrompt = "Refactor the parser and run the tests."
 
-// optInRig is one compiled generation's serving surfaces over the shared process
-// state. The canonical executor carries the test-only opt-in consumer; the wire
-// executor deliberately does not.
+// optInRig exercises the compiled generation with the test-only consumer.
 type optInRig struct {
 	database  *bun.DB
 	registry  *prometheus.Registry
@@ -63,8 +53,6 @@ type optInRig struct {
 	canonical *runtime.Executor
 
 	canonicalOpen *atomic.Int32
-	wire          *runtime.Executor
-	wireOpen      *atomic.Int32
 }
 
 // newOptInRig composes one started generation. enabled selects whether the
@@ -87,11 +75,6 @@ func newOptInRig(tb testing.TB, name string, enabled bool) *optInRig {
 	consumer := newOptInCodingAgentGate("opt-in-coding-agent-gate")
 	canonical, canonicalOpen := certificationExecutor(tb, database,
 		certificationPlanesWithConsumer(tb, generation.planes, consumer))
-	// The wire lane gets the unmodified plane set. PlanePreRequestHandlers is
-	// canonical-required, so adding the consumer there statically blocks the wire
-	// lane; that is the condition task 7.3 recorded and it is why this split
-	// exists rather than sharing one plane set.
-	wire, wireOpen := certificationExecutor(tb, database, generation.planes)
 
 	return &optInRig{
 		database:      database,
@@ -99,8 +82,6 @@ func newOptInRig(tb testing.TB, name string, enabled bool) *optInRig {
 		consumer:      consumer,
 		canonical:     canonical,
 		canonicalOpen: canonicalOpen,
-		wire:          wire,
-		wireOpen:      wireOpen,
 	}
 }
 
@@ -124,9 +105,7 @@ func newOptInRig(tb testing.TB, name string, enabled bool) *optInRig {
 //     structurally by TestOptInConsumerDecidesFromTheSnapshotAlone.
 //
 // The control session carries a generic SDK identity and is neither gated nor
-// refused, which is what makes the gate's engagement meaningful. One wire turn is
-// then served from the same generation, proving the canonical-only consumer did
-// not take the large-payload lane down with it.
+// refused, which is what makes the gate's engagement meaningful.
 func TestOptInConsumerGatesOnTheFirstTurnPositiveFromTheSnapshotAlone(t *testing.T) {
 	t.Parallel()
 
@@ -239,17 +218,13 @@ func TestOptInConsumerGatesOnTheFirstTurnPositiveFromTheSnapshotAlone(t *testing
 		t.Error("the control session owns a durable positive; a generic SDK identity must not classify")
 	}
 
-	// The wire lane, served by the same generation with the consumer-free plane
-	// set, still routes and streams.
-	optInServeWire(t, rig, "opt-in-wire")
-
 	if got := rig.consumer.gated(); got != 1 {
 		t.Errorf("the consumer gated %d times over 2 turns, want exactly 1", got)
 	}
 	if got := rig.consumer.total(); got != 2 {
 		t.Errorf("the consumer ran %d times, want 2", got)
 	}
-	t.Logf("first-turn gate: %+v denied before routing; control %q served normally; wire lane served",
+	t.Logf("first-turn gate: %+v denied before routing; control %q served normally",
 		first.Snapshot, optInAmbiguousUserAgent)
 }
 
@@ -275,40 +250,6 @@ func optInRemoteObservations(tb testing.TB, registry *prometheus.Registry) map[s
 		}
 	}
 	return observed
-}
-
-// optInServeWire serves one large-payload wire turn from the consumer-free plane
-// set and requires it to route and stream. It is the measurement behind "a
-// canonical-only test consumer does not take the wire lane down with it".
-func optInServeWire(t *testing.T, rig *optInRig, clientSessionID string) {
-	t.Helper()
-	before := rig.wireOpen.Load()
-	source := certificationNewWireSource(t, crossHarnessWireBody)
-	assessment := certificationWireAssessment(t, source)
-	proof := largebody.Proof{
-		ProfileID: "openai-chat",
-		Operation: aipapi.OperationOpenAIChatCompletions,
-		Delivery:  aipapi.DeliveryModeStreaming,
-		Identity:  largebody.NewIdentityDigest([32]byte{0x6f, 0x70, 0x74, 0x69}),
-		Session:   certificationNewWireSession(clientSessionID),
-		ClassificationEvidence: sdkclassification.Evidence{
-			Operation: aipapi.OperationOpenAIChatCompletions,
-		},
-	}
-	ctx := largebody.ContextWithWireProof(context.Background(), proof, "req-"+clientSessionID)
-	result, err := rig.wire.ExecuteLargeBody(ctx, assessment, source)
-	if err != nil {
-		t.Fatalf("wire turn %q: ExecuteLargeBody: %v", clientSessionID, err)
-	}
-	if _, err := aipapi.Collect(context.Background(), result.Stream); err != nil {
-		t.Fatalf("collect wire turn %q: %v", clientSessionID, err)
-	}
-	if got := rig.wireOpen.Load() - before; got != 1 {
-		t.Errorf("wire turn %q opened the backend %d times, want exactly 1", clientSessionID, got)
-	}
-	if result.Session.AuthoritativeSessionID == "" {
-		t.Errorf("wire turn %q committed without a proxy-owned authoritative session", clientSessionID)
-	}
 }
 
 // TestOptInConsumerStaysInertWhileTheFeatureIsAbsent is requirement 11.7 as it
@@ -367,8 +308,6 @@ func TestOptInConsumerStaysInertWhileTheFeatureIsAbsent(t *testing.T) {
 			observed)
 	}
 
-	// The wire lane is unaffected too.
-	optInServeWire(t, rig, "opt-in-absent-wire")
 	t.Logf("absent plane: consumer ran and stayed inert, backend opened once, stream %v, no schema, no observations",
 		recorder.kinds)
 }

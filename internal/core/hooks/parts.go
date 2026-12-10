@@ -4,8 +4,11 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/aiproxer/aiproxer/internal/blobread"
+	"github.com/aiproxer/aiproxer/internal/core/conversationprojection"
 	"github.com/aiproxer/aiproxer/internal/core/safety"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	aipfeature "github.com/aiproxer/aiproxer/pkg/aipsdk/feature"
 	sdk "github.com/aiproxer/aiproxer/pkg/aipsdk/hooks"
 )
 
@@ -22,9 +25,21 @@ func (b *Bus) RunRequestPartHooks(ctx context.Context, call *aipapi.Call, meta s
 		reqParts = b.requestParts
 	}
 	for _, h := range reqParts {
-		err := safety.Call(safety.BoundaryExtension, "request_part_hook", func() error {
-			return h.HandleRequestParts(ctx, call, meta)
+		restore, err := blobread.PrepareConsumer(call, h, false, blobread.MaterializeDiag{Log: diagnosticsLoggerFromContext(ctx), Stage: aipfeature.StageIDRequestWide})
+		if err != nil {
+			return fmt.Errorf("request part hook %q: %w", h.ID(), err)
+		}
+		invokeCtx, capture := conversationprojection.BeginDirectiveMutation(ctx, *call)
+		err = safety.Call(safety.BoundaryExtension, "request_part_hook", func() error {
+			return h.HandleRequestParts(invokeCtx, call, meta)
 		})
+		restore()
+		if err == nil {
+			capture.Commit(ctx, *call)
+		} else {
+			capture.Discard()
+			conversationprojection.DirectiveStateFromContext(ctx).Invalidate(*call)
+		}
 		if err != nil {
 			if h.FailureMode() == sdk.FailOpen {
 				logFailOpenHookPanic(ctx, "request_part_hook", h.ID(), err)

@@ -3,13 +3,13 @@ package journalstore
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 	"github.com/uptrace/bun"
 )
 
@@ -395,7 +395,7 @@ func (s *DurableStore) decodeObservationOutboxRow(row observationOutboxRow) (Obs
 // compared. It returns the canonical observation.
 func decodeValidatedStoredObservation(storeID, detail, storedPayloadJSON, storedFingerprint, wantObservationID string, wantRevision int64) (metering.Observation, error) {
 	var stored metering.Observation
-	if err := json.Unmarshal([]byte(storedPayloadJSON), &stored); err != nil {
+	if err := jsoncodec.Unmarshal([]byte(storedPayloadJSON), &stored); err != nil {
 		return metering.Observation{}, fmt.Errorf("metering/journalstore: %s: corrupt stored observation payload: %w: %v", detail, metering.ErrInvalidObservation, err)
 	}
 	canonical, err := stored.Canonical()

@@ -133,7 +133,7 @@ func (m *SelfDefenseProm) QuarantineTransition(reason ingressdefense.Reason, _ i
 }
 
 // selfDefenseReasonLabel maps a reason onto the closed metric vocabulary. Only
-// the four members of the closed set are named; everything else, including any
+// the members of the closed set are named; everything else, including any
 // string that leaked in from request data, collapses into the constant
 // "unknown" bucket, so the label set is bounded by construction.
 func selfDefenseReasonLabel(reason ingressdefense.Reason) string {
@@ -141,7 +141,8 @@ func selfDefenseReasonLabel(reason ingressdefense.Reason) string {
 	case ingressdefense.ReasonImpossiblePath,
 		ingressdefense.ReasonAuthFailureThreshold,
 		ingressdefense.ReasonActiveQuarantine,
-		ingressdefense.ReasonClientIPError:
+		ingressdefense.ReasonClientIPError,
+		ingressdefense.ReasonAdminIPBlock:
 		return string(reason)
 	default:
 		return unknownSelfDefenseReason

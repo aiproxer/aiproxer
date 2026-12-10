@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/aiproxer/aiproxer/internal/core/diag"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/anthropic"
 	"github.com/aiproxer/aiproxer/internal/testkit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
@@ -86,14 +85,14 @@ func TestWriteNonStreamJSONUsesClientVisibleScopedUsage(t *testing.T) {
 	}
 }
 
-func TestWriteNonStreamJSON_defaultsAreDeterministic(t *testing.T) {
+func TestWriteNonStreamJSON_defaultsUseOpaqueID(t *testing.T) {
 	t.Parallel()
-	es := aipapi.NewFixedEventStream([]aipapi.Event{
+	events := []aipapi.Event{
 		{Kind: aipapi.EventResponseStarted},
 		{Kind: aipapi.EventMessageStarted},
 		{Kind: aipapi.EventTextDelta, Delta: "stable"},
 		{Kind: aipapi.EventResponseFinished},
-	})
+	}
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "x:y"},
 		Messages: []aipapi.Message{{
@@ -102,7 +101,7 @@ func TestWriteNonStreamJSON_defaultsAreDeterministic(t *testing.T) {
 		Extensions: mustModelExt(t, "claude-3-5-haiku-20241022"),
 	}
 	rec := httptest.NewRecorder()
-	if err := anthropic.WriteNonStreamJSON(context.Background(), rec, call, es, anthropic.EncodeOptions{}); err != nil {
+	if err := anthropic.WriteNonStreamJSON(context.Background(), rec, call, aipapi.NewFixedEventStream(events), anthropic.EncodeOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	var v struct {
@@ -112,12 +111,24 @@ func TestWriteNonStreamJSON_defaultsAreDeterministic(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &v); err != nil {
 		t.Fatal(err)
 	}
-	wantID := "msg_" + diag.StableCallToken(call)
-	if v.ID != wantID {
-		t.Fatalf("message id %q, want %q", v.ID, wantID)
+	if !strings.HasPrefix(v.ID, "msg_") || len(v.ID) == len("msg_") {
+		t.Fatalf("message id %q, want nonempty opaque ID", v.ID)
 	}
 	if v.StopReason != "end_turn" {
 		t.Fatalf("stop_reason %q", v.StopReason)
+	}
+	second := httptest.NewRecorder()
+	if err := anthropic.WriteNonStreamJSON(context.Background(), second, call, aipapi.NewFixedEventStream(events), anthropic.EncodeOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	var next struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(second.Body.Bytes(), &next); err != nil {
+		t.Fatal(err)
+	}
+	if next.ID == "" || next.ID == v.ID {
+		t.Fatalf("separate responses have same or missing ID: %q, %q", v.ID, next.ID)
 	}
 }
 
@@ -605,7 +616,7 @@ func parseThinkingTransition(t *testing.T, frames []testkit.SSEFrame) (thinkStar
 			}
 		}
 	}
-	return
+	return thinkStartFrame, thinkStopFrame, nextStartFrame, thinkIdx, nextIdx
 }
 
 func TestWriteStreamSSE_thinkingBlockThenTool(t *testing.T) {

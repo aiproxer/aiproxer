@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -28,12 +30,23 @@ func slugModels(prefix string) catalog.MapModels {
 
 // servingCodexBinary returns a CodexBinaryPath whose `debug models` output is
 // the current content of servedPath, so tests can change discovery results
-// between LoadModels calls.
+// between LoadModels calls. The binary is the native Go fixture in
+// ../../testdata/fakecodex built by "go build" (a real .exe on Windows);
+// production discovery executes it directly, so no shell interprets the
+// executable path or the served-catalog path, which travels in a sidecar
+// file next to the binary.
 func servingCodexBinary(t *testing.T, servedPath string) string {
 	t.Helper()
-	bin := filepath.Join(t.TempDir(), "codex")
-	script := "#!/bin/sh\ncat \"" + servedPath + "\"\n"
-	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+	suffix := ""
+	if runtime.GOOS == "windows" {
+		suffix = ".exe"
+	}
+	bin := filepath.Join(t.TempDir(), "codex"+suffix)
+	cmd := exec.Command("go", "build", "-o", bin, "../../testdata/fakecodex")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build fakecodex fixture: %v\n%s", err, out)
+	}
+	if err := os.WriteFile(bin+".served-path", []byte(servedPath), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return bin

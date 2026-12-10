@@ -1,9 +1,10 @@
 package aipapi
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // SemanticExtensionPresence distinguishes explicit JSON states.
@@ -36,7 +37,7 @@ type SemanticExtension struct {
 	Implementor string
 	Direction   string
 	Presence    SemanticExtensionPresence
-	Data        json.RawMessage
+	Data        jsoncodec.RawMessage
 }
 
 // PromptCacheKeyValue returns the one effective prompt-cache value. The legacy
@@ -52,7 +53,7 @@ func (c Call) PromptCacheKeyValue() (string, error) {
 			return "", &ValidationError{Field: fmt.Sprintf("SemanticExtensions[%d]", i), Message: "prompt_cache_key must carry a JSON string value"}
 		}
 		var value string
-		if err := json.Unmarshal(ext.Data, &value); err != nil {
+		if err := jsoncodec.Unmarshal(ext.Data, &value); err != nil {
 			return "", &ValidationError{Field: fmt.Sprintf("SemanticExtensions[%d].Data", i), Message: "prompt_cache_key must carry a JSON string value"}
 		}
 		carrier = strings.TrimSpace(value)
@@ -101,7 +102,7 @@ func (e SemanticExtension) validate(field string) error {
 		if len(e.Data) == 0 || len(e.Data) > MaxSemanticExtensionDataBytes {
 			return &ValidationError{Field: field + ".Data", Message: fmt.Sprintf("value data must be 1..%d bytes", MaxSemanticExtensionDataBytes)}
 		}
-		if !json.Valid(e.Data) {
+		if !jsoncodec.Valid(e.Data) {
 			return &ValidationError{Field: field + ".Data", Message: "value data must be valid JSON"}
 		}
 		if err := validateJSONDepth(e.Data, MaxJSONDepth); err != nil {
@@ -139,7 +140,7 @@ func validSemanticExtensionToken(value string) bool {
 
 func validateSemanticExtensionData(data []byte) error {
 	var value any
-	if err := json.Unmarshal(data, &value); err != nil {
+	if err := jsoncodec.Unmarshal(data, &value); err != nil {
 		return fmt.Errorf("value data must be a JSON value: %w", err)
 	}
 	return rejectSemanticEnvelope(value)

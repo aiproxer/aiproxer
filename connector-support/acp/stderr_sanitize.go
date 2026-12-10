@@ -8,10 +8,8 @@ import (
 // MaxBoundStderrBytes caps stderr folded into inventory command errors.
 const MaxBoundStderrBytes = 8192
 
-// SanitizeBoundStderr sanitizes subprocess stderr for error wrapping: truncates
-// to MaxBoundStderrBytes, strips invalid UTF-8 and non-printable runes
-// (keeps tab/newline/carriage return), then trims space. Operates on a view of
-// b without requiring a defensive clone when the caller already owns a capped buffer.
+// SanitizeBoundStderr cleans and bounds text but does not redact credentials.
+// Do not use it to make untrusted stderr safe to emit in errors or logs.
 func SanitizeBoundStderr(b []byte) string {
 	if len(b) > MaxBoundStderrBytes {
 		b = b[:MaxBoundStderrBytes]

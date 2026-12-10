@@ -14,7 +14,8 @@
     "Default base path /openresponses/v1 to prevent route collisions with /v1/responses",
     "No OpenAI-specific cancel route: OpenResponses omits POST /v1/responses/{id}/cancel",
     "WebSocket maximum connection age capped at 60 minutes with connection-local store:false state",
-    "Context compaction standalone endpoint POST /responses/compact exposed as a protocol-neutral operation"
+    "Context compaction standalone endpoint POST /responses/compact exposed as a protocol-neutral operation",
+    "OpenResponses HTTP create only: legacy untyped user/assistant/system messages with string content and optional id/status are accepted as message items; compact and WebSocket remain strict (tracking #2436)"
   ],
   "artifacts": [
     {

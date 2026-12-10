@@ -1,15 +1,14 @@
 package checkpoint
 
 import (
-	"bytes"
 	"crypto/sha256"
-	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"hash"
 	"strconv"
-	"strings"
 
+	"github.com/aiproxer/aiproxer/internal/blobread"
+	"github.com/aiproxer/aiproxer/internal/core/diag"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
@@ -18,12 +17,7 @@ import (
 // instead of materializing a second copy of the whole agent history.
 const fingerprintBufferBytes = 512
 
-// fingerprintWriter streams the exact billable preimage into SHA-256 through a
-// fixed scratch buffer. The preimage is bounded only by request limits, so
-// building it in a strings.Builder made each attempt allocate several times the
-// history size (geometric builder growth plus the final []byte copy). Every
-// write below keeps the same byte order as the former builder so existing
-// fingerprints stay stable.
+// fingerprintWriter streams versioned, framed values into SHA-256 with bounded scratch.
 type fingerprintWriter struct {
 	h   hash.Hash
 	buf [fingerprintBufferBytes]byte
@@ -68,44 +62,88 @@ func (w *fingerprintWriter) flush() {
 	w.n = 0
 }
 
-func (w *fingerprintWriter) hexDigest() []byte {
-	w.flush()
-	sum := w.h.Sum(nil)
-	out := make([]byte, hex.EncodedLen(len(sum)))
-	hex.Encode(out, sum)
-	return out
+func (w *fingerprintWriter) writeCount(n int64) {
+	w.writeString(strconv.FormatInt(n, 10))
+	w.writeByte(':')
 }
 
-// BillableFingerprint is a stable encoding of billable call content used to
-// detect unmeasured widening after an authorized backend-ingress freeze.
-// It avoids json.Marshal of json.RawMessage fields (tool Parameters) so invalid
-// or non-JSON parameter bytes do not fail Open.
+func (w *fingerprintWriter) writeLeaf(size int64, sum [32]byte) {
+	w.writeCount(size)
+	w.writeBytes(sum[:])
+}
+
+// BillableFingerprint returns the hex encoding of the billable content digest.
 func BillableFingerprint(c aipapi.Call) ([]byte, error) {
-	var w fingerprintWriter
-	w.h = sha256.New()
-	writeMessages(&w, "I", c.Instructions)
-	writeMessages(&w, "M", c.Messages)
-	for i, tool := range c.Tools {
-		w.writeString("|T")
-		w.writeString(strconv.Itoa(i))
-		w.writeByte('=')
-		w.writeString(tool.Name)
-		w.writeByte(':')
-		w.writeBytes(tool.Parameters)
+	return billableFingerprintHex(c, nil)
+}
+
+// BillableFingerprintWithMemo is BillableFingerprint with an optional
+// exact-leaf memo. A nil memo is the ordinary cold computation and produces
+// a bit-identical fingerprint; outer framing is always recomputed fresh
+// from the current call.
+func BillableFingerprintWithMemo(c aipapi.Call, memo *BillableLeafMemo) ([]byte, error) {
+	return billableFingerprintHex(c, memo)
+}
+
+func billableFingerprintHex(c aipapi.Call, memo *BillableLeafMemo) ([]byte, error) {
+	sum, err := billableSum(c, memo)
+	if err != nil {
+		return nil, err
 	}
-	w.writeString("|TC=")
-	w.writeString(string(c.ToolChoice.Mode))
-	// MaxOutputTokens is compared separately so authority clamps may narrow the
-	// bound after freeze without failing the no-widening invariant (req 7.5).
-	if c.Options.Temperature != nil {
-		w.writeString("|TP=")
-		w.writeString(strconv.FormatFloat(*c.Options.Temperature, 'g', -1, 64))
+	out := make([]byte, hex.EncodedLen(len(sum)))
+	hex.Encode(out, sum[:])
+	return out, nil
+}
+
+// BillableFingerprintVersion identifies the in-process v2 logical-field digest.
+// It is not a durable or provider-facing identity.
+const BillableFingerprintVersion uint8 = 2
+
+func billableSum(c aipapi.Call, memo *BillableLeafMemo) ([32]byte, error) {
+	w := fingerprintWriter{h: sha256.New()}
+	leaves := &billableLeafState{memo: memo}
+	w.writeString("aip.billable.v2\x00")
+	if err := writeMessages(&w, c.Instructions, leaves); err != nil {
+		return [32]byte{}, err
 	}
-	if c.Options.TopP != nil {
-		w.writeString("|P=")
-		w.writeString(strconv.FormatFloat(*c.Options.TopP, 'g', -1, 64))
+	if err := writeMessages(&w, c.Messages, leaves); err != nil {
+		return [32]byte{}, err
 	}
-	return w.hexDigest(), nil
+	if c.HasItemAuthority() || c.PreviousResponseID != "" {
+		w.writeByte(1)
+		var sum [32]byte
+		var ok bool
+		if memo != nil && memo.ordered != nil {
+			sum, ok = diag.OrderedMeteringSumWithMemo(c.Items, c.PreviousResponseID, memo.ordered)
+		} else {
+			sum, ok = diag.OrderedMeteringSum(c.Items, c.PreviousResponseID)
+		}
+		if !ok {
+			return [32]byte{}, fmt.Errorf("metering/checkpoint: cannot fingerprint ordered call content")
+		}
+		w.writeBytes(sum[:])
+	} else {
+		w.writeByte(0)
+	}
+	w.writeCount(int64(len(c.Tools)))
+	for _, tool := range c.Tools {
+		writeLenFrame(&w, tool.Name)
+		writeLenFrameBytes(&w, tool.Parameters)
+	}
+	writeLenFrame(&w, string(c.ToolChoice.Mode))
+	// MaxOutputTokens is separately compared, so authorized bounds can narrow.
+	for _, option := range []*float64{c.Options.Temperature, c.Options.TopP} {
+		if option == nil {
+			w.writeByte(0)
+		} else {
+			w.writeByte(1)
+			writeLenFrame(&w, strconv.FormatFloat(*option, 'g', -1, 64))
+		}
+	}
+	w.flush()
+	var sum [32]byte
+	w.h.Sum(sum[:0])
+	return sum, nil
 }
 
 func maxOutputTokensOrNeg(c aipapi.Call) int {
@@ -115,62 +153,45 @@ func maxOutputTokensOrNeg(c aipapi.Call) int {
 	return *c.Options.MaxOutputTokens
 }
 
-func writeMessages(w *fingerprintWriter, tag string, msgs []aipapi.Message) {
-	for i, m := range msgs {
-		w.writeString("|")
-		w.writeString(tag)
-		w.writeString(strconv.Itoa(i))
-		w.writeByte('=')
-		w.writeString(string(m.Role))
-		for j, p := range m.Parts {
-			w.writeByte('#')
-			w.writeString(strconv.Itoa(j))
-			w.writeByte(':')
-			w.writeString(string(p.Kind))
-			w.writeByte(':')
-			w.writeString(p.Text)
+func writeMessages(w *fingerprintWriter, msgs []aipapi.Message, leaves *billableLeafState) error {
+	w.writeCount(int64(len(msgs)))
+	for _, m := range msgs {
+		writeLenFrame(w, string(m.Role))
+		w.writeCount(int64(len(m.Parts)))
+		for _, p := range m.Parts {
+			writeLenFrame(w, string(p.Kind))
+			textLen, textSum, err := leaves.textLeaf(p)
+			if err != nil {
+				return err
+			}
+			w.writeLeaf(textLen, textSum)
 			if p.Kind == aipapi.PartReasoning && p.Reasoning != nil {
-				w.writeString(":R")
+				w.writeByte(1)
 				writeLenFrame(w, string(p.Reasoning.Dialect))
 				writeLenFrame(w, p.Reasoning.Text)
 				writeLenFrame(w, p.Reasoning.Signature)
 				writeLenFrameBytes(w, p.Reasoning.Opaque)
+			} else {
+				w.writeByte(0)
 			}
-			if len(p.Content) > 0 {
-				w.writeByte(':')
-				w.writeBytes(p.Content)
+			contentLen, contentSum, err := leaves.contentLeaf(p)
+			if err != nil {
+				return err
 			}
+			w.writeLeaf(contentLen, contentSum)
 		}
 	}
+	return nil
 }
 
 func writeLenFrame(w *fingerprintWriter, s string) {
-	w.writeString(strconv.Itoa(len(s)))
-	w.writeByte(':')
+	w.writeCount(int64(len(s)))
 	w.writeString(s)
 }
 
 func writeLenFrameBytes(w *fingerprintWriter, p []byte) {
-	w.writeString(strconv.Itoa(len(p)))
-	w.writeByte(':')
+	w.writeCount(int64(len(p)))
 	w.writeBytes(p)
-}
-
-// MaxOutputTokensWidened reports whether curMO widens authMO.
-// A nil pointer represents an unbounded (infinite) max output token limit.
-// Lowering MaxOutputTokens is narrowing, not widening.
-// Raising MaxOutputTokens or removing an authorized bound (making it nil/unbounded) is widening.
-// Introducing a bound when authorized had none (nil -> non-nil) is narrowing, not widening.
-func MaxOutputTokensWidened(authMO, curMO *int) bool {
-	authVal := -1
-	if authMO != nil {
-		authVal = *authMO
-	}
-	curVal := -1
-	if curMO != nil {
-		curVal = *curMO
-	}
-	return maxOutputTokensIntWidened(authVal, curVal)
 }
 
 func maxOutputTokensIntWidened(authVal, curVal int) bool {
@@ -191,25 +212,122 @@ func maxOutputTokensIntWidened(authVal, curVal int) bool {
 	}
 }
 
-// BillableWidened reports whether current has billable content beyond authorized.
-// Lowering MaxOutputTokens (authority/preflight clamp) is narrowing, not widening.
-// Raising MaxOutputTokens or removing an authorized bound is widening; introducing
-// a bound when the freeze had none is narrowing, not widening.
-func BillableWidened(authorized, current aipapi.Call) (bool, error) {
-	a, err := BillableFingerprint(authorized)
+// ValidateBillableContent preserves the shape and read checks of FreezeBillable
+// when the caller needs validation but not a comparison fingerprint.
+func ValidateBillableContent(c aipapi.Call) error {
+	return validateIngressContent(c, hasOrderedBillableContent(c))
+}
+
+func hasOrderedBillableContent(c aipapi.Call) bool {
+	return c.HasItemAuthority() || c.PreviousResponseID != ""
+}
+
+// hasContentBlob reports whether any canonical field is backed by a content
+// blob whose bytes and reader-bound proof have not been validated upstream.
+func hasContentBlob(c aipapi.Call) bool {
+	found := false
+	_ = aipapi.WalkBlobSlots(&c, func(slot aipapi.BlobSlotValue) error {
+		if slot.Blob != nil && *slot.Blob != nil {
+			found = true
+		}
+		return nil
+	})
+	return found
+}
+
+// validateLegacyBlobs performs only the content-read validation that
+// writeMessages needs for a legacy call: the exact message/instruction blob
+// fields and their reader-bound proofs. The unused comparison digest is not
+// computed, and inline text, tools, and outer framing are never hashed.
+func validateLegacyBlobs(c aipapi.Call) error {
+	if err := validateMessageBlobs(c.Instructions); err != nil {
+		return err
+	}
+	return validateMessageBlobs(c.Messages)
+}
+
+// validateIngressContent performs the shape and read checks FreezeBillable
+// would perform for a call that has no comparison consumer. Ordered content
+// keeps its canonical grammar and blob reads without producing the outer
+// preimage or comparison digest. Inline legacy content needs no read.
+func validateIngressContent(c aipapi.Call, ordered bool) error {
+	if err := validateLegacyBlobs(c); err != nil {
+		return err
+	}
+	if !ordered {
+		return nil
+	}
+	if !diag.ValidateOrderedMetering(c.Items, c.PreviousResponseID) {
+		return fmt.Errorf("metering/checkpoint: cannot fingerprint ordered call content")
+	}
+	return nil
+}
+
+func validateMessageBlobs(msgs []aipapi.Message) error {
+	for _, m := range msgs {
+		for _, p := range m.Parts {
+			if p.TextBlob != nil {
+				if _, err := blobread.Digest(p.TextBlob); err != nil {
+					return err
+				}
+			}
+			if p.ContentBlob != nil {
+				if _, err := blobread.Digest(p.ContentBlob); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// BillableFreeze is the payload-free evidence captured before admission.
+// The output bound is separate from the digest so narrowing remains legal.
+type BillableFreeze struct {
+	Fingerprint [32]byte
+	Version     uint8
+	maxOutput   int
+}
+
+// FreezeBillable captures the billable content fingerprint and output bound.
+func FreezeBillable(call aipapi.Call) (BillableFreeze, error) {
+	return FreezeBillableWithMemo(call, nil)
+}
+
+// FreezeBillableWithMemo is FreezeBillable with an optional exact-leaf memo.
+// A nil memo is the ordinary cold computation. The memo supplies per-part
+// leaf values only; counts, roles, kinds, reasoning fields, tools, options
+// and the ordered-region sum are framed fresh from the current call, and
+// the output bound is always read from the current call.
+func FreezeBillableWithMemo(call aipapi.Call, memo *BillableLeafMemo) (BillableFreeze, error) {
+	sum, err := billableSum(call, memo)
 	if err != nil {
-		return false, err
+		return BillableFreeze{}, err
 	}
-	b, err := BillableFingerprint(current)
+	return BillableFreeze{Fingerprint: sum, Version: BillableFingerprintVersion, maxOutput: maxOutputTokensOrNeg(call)}, nil
+}
+
+func (f BillableFreeze) widenedBy(next BillableFreeze) bool {
+	return f.Version != next.Version || f.Fingerprint != next.Fingerprint || maxOutputTokensIntWidened(f.maxOutput, next.maxOutput)
+}
+
+// AssertNotWidened rejects unmeasured changes since the freeze.
+func (f BillableFreeze) AssertNotWidened(current aipapi.Call) error {
+	_, err := f.CheckNotWidened(current)
+	return err
+}
+
+// CheckNotWidened verifies current against the freeze and returns its own freeze
+// so a caller that still owns the unchanged call can reuse the evidence.
+func (f BillableFreeze) CheckNotWidened(current aipapi.Call) (BillableFreeze, error) {
+	next, err := FreezeBillable(current)
 	if err != nil {
-		return false, err
+		return BillableFreeze{}, err
 	}
-	if !bytes.Equal(a, b) {
-		return true, nil
+	if f.widenedBy(next) {
+		return BillableFreeze{}, ErrUnmeasuredWidening
 	}
-	authMO := maxOutputTokensOrNeg(authorized)
-	curMO := maxOutputTokensOrNeg(current)
-	return maxOutputTokensIntWidened(authMO, curMO), nil
+	return next, nil
 }
 
 // ErrUnmeasuredWidening is returned when a call changes billable content after
@@ -218,85 +336,9 @@ var ErrUnmeasuredWidening = fmt.Errorf("metering/checkpoint: unmeasured post-aut
 
 // AssertNotWidened returns ErrUnmeasuredWidening when current differs from authorized.
 func AssertNotWidened(authorized, current aipapi.Call) error {
-	widened, err := BillableWidened(authorized, current)
+	freeze, err := FreezeBillable(authorized)
 	if err != nil {
 		return err
 	}
-	if widened {
-		return ErrUnmeasuredWidening
-	}
-	return nil
-}
-
-// WireAttemptEvidence captures bounded cryptographic and quantity evidence
-// for an attempt on the wire path, used to assert integrity and detect widening
-// without retaining or re-reading prompt trees (Requirements 10, 15.3, 19).
-type WireAttemptEvidence struct {
-	SourceDigest    [32]byte
-	RewriteDigest   [32]byte
-	AttemptDigest   [32]byte
-	Model           string
-	MaxOutputTokens *int
-}
-
-// ComputeAttemptDigest derives a deterministic attempt digest from the source digest,
-// rewrite digest, and effective model name (Requirements 10, 15.3, 19).
-func ComputeAttemptDigest(sourceDigest, rewriteDigest [32]byte, model string) [32]byte {
-	h := sha256.New()
-	h.Write(sourceDigest[:])
-	h.Write(rewriteDigest[:])
-	h.Write([]byte(strings.TrimSpace(model)))
-	var sum [32]byte
-	copy(sum[:], h.Sum(nil))
-	return sum
-}
-
-// ComputeRewriteDigest derives a deterministic rewrite digest for a model replacement
-// token and span, or returns a zero digest if there is no rewrite (Requirements 9, 15.3).
-func ComputeRewriteDigest(offset, length int64, replacementToken string) [32]byte {
-	if length <= 0 && replacementToken == "" {
-		return [32]byte{}
-	}
-	h := sha256.New()
-	var buf [16]byte
-	binary.BigEndian.PutUint64(buf[0:8], uint64(offset))
-	binary.BigEndian.PutUint64(buf[8:16], uint64(length))
-	h.Write(buf[:])
-	h.Write([]byte(replacementToken))
-	var sum [32]byte
-	copy(sum[:], h.Sum(nil))
-	return sum
-}
-
-// BillableWireWidened reports whether current wire attempt evidence has widened beyond authorized.
-func BillableWireWidened(authorized, current WireAttemptEvidence) (bool, error) {
-	if authorized.SourceDigest != current.SourceDigest {
-		return true, nil
-	}
-	if authorized.RewriteDigest != current.RewriteDigest {
-		return true, nil
-	}
-	if authorized.AttemptDigest != current.AttemptDigest {
-		return true, nil
-	}
-	if strings.TrimSpace(authorized.Model) != strings.TrimSpace(current.Model) {
-		return true, nil
-	}
-	if MaxOutputTokensWidened(authorized.MaxOutputTokens, current.MaxOutputTokens) {
-		return true, nil
-	}
-	return false, nil
-}
-
-// AssertWireNotWidened returns ErrUnmeasuredWidening when current wire attempt evidence
-// differs from authorized or has widened max output tokens (Requirements 10, 15.3, 19).
-func AssertWireNotWidened(authorized, current WireAttemptEvidence) error {
-	widened, err := BillableWireWidened(authorized, current)
-	if err != nil {
-		return err
-	}
-	if widened {
-		return ErrUnmeasuredWidening
-	}
-	return nil
+	return freeze.AssertNotWidened(current)
 }

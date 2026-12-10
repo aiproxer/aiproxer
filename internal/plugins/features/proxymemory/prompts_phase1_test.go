@@ -26,6 +26,15 @@ func TestPhase1BuildRequestEnvelope(t *testing.T) {
 	if req.Call == nil {
 		t.Fatalf("BuildPhase1Request returned a nil call")
 	}
+	if req.Call.Messages != nil || len(req.Call.Items) != 1 || len(req.Call.Instructions) != 1 {
+		t.Fatalf("phase 1 requires Items-only conversation and separate Instructions: %#v", req.Call)
+	}
+	if instruction := req.Call.Instructions[0]; instruction.Role != aipapi.RoleSystem || len(instruction.Parts) != 1 || instruction.Parts[0].Kind != aipapi.PartText {
+		t.Fatalf("phase 1 instructions = %#v", instruction)
+	}
+	if item := req.Call.Items[0]; item.Kind != aipapi.ItemKindMessage || item.Role != aipapi.RoleUser || len(item.Content) != 1 || item.Content[0].Kind != aipapi.ContentPartText {
+		t.Fatalf("phase 1 prompt item = %#v", item)
+	}
 	if got, want := req.Role, "proxy_memory_phase1"; got != want {
 		t.Errorf("Role = %q, want %q", got, want)
 	}
@@ -82,15 +91,15 @@ func TestPhase1BuildRequestSystemMessageIsTheVendoredTemplate(t *testing.T) {
 	if req.Call == nil {
 		t.Fatalf("BuildPhase1Request returned a nil call")
 	}
-	if len(req.Call.Messages) != 2 {
-		t.Fatalf("Messages = %d, want 2 (system, user)", len(req.Call.Messages))
+	if len(req.Call.Instructions) != 1 || len(req.Call.Items) != 1 {
+		t.Fatalf("Instructions/Items = %d/%d, want 1/1", len(req.Call.Instructions), len(req.Call.Items))
 	}
-	systemMessage := req.Call.Messages[0]
+	systemMessage := req.Call.Instructions[0]
 	if systemMessage.Role != aipapi.RoleSystem {
-		t.Fatalf("Messages[0].Role = %q, want %q", systemMessage.Role, aipapi.RoleSystem)
+		t.Fatalf("Instructions[0].Role = %q, want %q", systemMessage.Role, aipapi.RoleSystem)
 	}
 	if len(systemMessage.Parts) != 1 || systemMessage.Parts[0].Kind != aipapi.PartText {
-		t.Fatalf("Messages[0].Parts = %#v, want one text part", systemMessage.Parts)
+		t.Fatalf("Instructions[0].Parts = %#v, want one text part", systemMessage.Parts)
 	}
 	if got := systemMessage.Parts[0].Text; got != string(system) {
 		t.Errorf("system text differs from the embedded %s:\n got: %q\nwant: %q", stageOneSystemTemplate, got, string(system))
@@ -153,17 +162,17 @@ func TestPhase1BuildRequestUserMessageSubstitutesInputs(t *testing.T) {
 	if req.Call == nil {
 		t.Fatalf("BuildPhase1Request returned a nil call")
 	}
-	if len(req.Call.Messages) != 2 {
-		t.Fatalf("Messages = %d, want 2 (system, user)", len(req.Call.Messages))
+	if len(req.Call.Instructions) != 1 || len(req.Call.Items) != 1 {
+		t.Fatalf("Instructions/Items = %d/%d, want 1/1", len(req.Call.Instructions), len(req.Call.Items))
 	}
-	user := req.Call.Messages[1]
+	user := req.Call.Items[0]
 	if user.Role != aipapi.RoleUser {
-		t.Fatalf("Messages[1].Role = %q, want %q", user.Role, aipapi.RoleUser)
+		t.Fatalf("Items[0].Role = %q, want %q", user.Role, aipapi.RoleUser)
 	}
-	if len(user.Parts) != 1 || user.Parts[0].Kind != aipapi.PartText {
-		t.Fatalf("Messages[1].Parts = %#v, want one text part", user.Parts)
+	if len(user.Content) != 1 || user.Content[0].Kind != aipapi.ContentPartText {
+		t.Fatalf("Items[0].Content = %#v, want one text part", user.Content)
 	}
-	text := user.Parts[0].Text
+	text := user.Content[0].Text
 	for _, want := range []string{"session-0123456789ab", "/w/project-sentinel", transcript} {
 		if !strings.Contains(text, want) {
 			t.Errorf("user text does not contain %q:\n%s", want, text)
@@ -219,7 +228,7 @@ func TestPhase1BuildRequestTranscriptBudget(t *testing.T) {
 			if req.Call == nil {
 				t.Fatalf("BuildPhase1Request returned a nil call")
 			}
-			text := req.Call.Messages[1].Parts[0].Text
+			text := req.Call.Items[0].Content[0].Text
 			if got := strings.Contains(text, "tokens truncated"); got != tc.wantMarker {
 				t.Errorf("truncation marker present = %v, want %v", got, tc.wantMarker)
 			}
@@ -237,6 +246,39 @@ func TestPhase1BuildRequestTranscriptBudget(t *testing.T) {
 				t.Errorf("user text does not contain TruncateTokens(transcript, %d)", tc.tokens)
 			}
 		})
+	}
+}
+
+func TestPhase1BuildRequestScopesPEMRedactionToTranscriptFields(t *testing.T) {
+	t.Parallel()
+
+	const begin = "-----BEGIN PRIVATE KEY-----"
+	const end = "-----END PRIVATE KEY-----"
+	entries := []Entry{
+		{Type: "message", Role: "user", Text: "Quote the start marker " + begin},
+		{Type: "message", Role: "assistant", Text: "Also keep this unrelated turn."},
+		{Type: "message", Role: "user", Text: "Quote the end marker " + end},
+		{Type: "message", Role: "assistant", Text: "Example embedded key " + begin + "\nsynthetic-pem-body\n" + end + " with trailing prose"},
+	}
+	// A transcript persisted before capture started masking PEM blocks.
+	transcript, err := json.Marshal(entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries[3].Text = "Example embedded key [REDACTED_SECRET] with trailing prose"
+	want, err := json.Marshal(entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	req, err := BuildPhase1Request(Config{ExtractRoute: "route-extract", Phase1InputTokens: 10000}, Phase1Input{
+		Transcript: string(transcript),
+	})
+	if err != nil {
+		t.Fatalf("BuildPhase1Request: %v", err)
+	}
+	if user := req.Call.Items[0].Content[0].Text; !strings.Contains(user, string(want)) {
+		t.Fatal("Phase 1 did not preserve the transcript structure and mask the complete PEM block")
 	}
 }
 
@@ -403,7 +445,7 @@ func TestPhase1ParseSanitizes(t *testing.T) {
 		},
 		{
 			name: "a secret in the slug is redacted after normalization",
-			in:   `{"raw_memory":"raw","rollout_summary":"summary","rollout_slug":"SK-ABCDEFGHIJKLMNOPQRSTUVWX"}`,
+			in:   `{"raw_memory":"raw","rollout_summary":"summary","rollout_slug":"sk ABCDEFGHIJKLMNOPQRSTUVWX"}`,
 			want: Phase1Output{RawMemory: "raw", RolloutSummary: "summary", RolloutSlug: "[REDACTED_SECRET]"},
 		},
 		{
@@ -596,13 +638,13 @@ func TestPhase1BuildRequestTranscriptCutRedaction(t *testing.T) {
 		if err != nil {
 			t.Fatalf("BuildPhase1Request: %v", err)
 		}
-		if req.Call == nil || len(req.Call.Messages) != 2 || len(req.Call.Messages[1].Parts) != 1 {
+		if req.Call == nil || len(req.Call.Items) != 1 || len(req.Call.Items[0].Content) != 1 {
 			t.Fatalf("BuildPhase1Request returned an unexpected call: %#v", req.Call)
 		}
 		if err := req.Call.Validate(); err != nil {
 			t.Fatalf("Call.Validate() = %v, want nil", err)
 		}
-		user := req.Call.Messages[1].Parts[0].Text
+		user := req.Call.Items[0].Content[0].Text
 		if !strings.Contains(user, "tokens truncated") {
 			t.Fatalf("fixture premise: the transcript was not cut, no truncation marker in the user message")
 		}
@@ -640,13 +682,13 @@ func TestPhase1BuildRequestTranscriptCutRedaction(t *testing.T) {
 		if err != nil {
 			t.Fatalf("BuildPhase1Request: %v", err)
 		}
-		if req.Call == nil || len(req.Call.Messages) != 2 || len(req.Call.Messages[1].Parts) != 1 {
+		if req.Call == nil || len(req.Call.Items) != 1 || len(req.Call.Items[0].Content) != 1 {
 			t.Fatalf("BuildPhase1Request returned an unexpected call: %#v", req.Call)
 		}
 		if err := req.Call.Validate(); err != nil {
 			t.Fatalf("Call.Validate() = %v, want nil", err)
 		}
-		user := req.Call.Messages[1].Parts[0].Text
+		user := req.Call.Items[0].Content[0].Text
 		if !strings.Contains(user, "tokens truncated") {
 			t.Fatalf("fixture premise: the transcript was not cut, no truncation marker in the user message")
 		}

@@ -2,7 +2,8 @@ package codex
 
 import (
 	"bytes"
-	"encoding/json"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -25,7 +26,7 @@ func consumeNativeContinuityMarker(call *aipapi.Call) bool {
 		Eligible bool   `json:"eligible"`
 		Dialect  string `json:"dialect"`
 	}
-	if err := json.Unmarshal(raw, &posture); err != nil {
+	if err := jsoncodec.Unmarshal(raw, &posture); err != nil {
 		return false
 	}
 	return posture.Eligible && posture.Dialect == string(aipapi.ReasoningDialectOpenAIResponsesItemV1)
@@ -43,7 +44,7 @@ func peekNativeContinuityMarker(call *aipapi.Call) bool {
 		Eligible bool   `json:"eligible"`
 		Dialect  string `json:"dialect"`
 	}
-	if json.Unmarshal(raw, &posture) != nil {
+	if jsoncodec.Unmarshal(raw, &posture) != nil {
 		return false
 	}
 	return posture.Eligible && posture.Dialect == string(aipapi.ReasoningDialectOpenAIResponsesItemV1)

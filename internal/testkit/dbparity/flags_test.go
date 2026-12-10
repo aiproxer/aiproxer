@@ -97,8 +97,8 @@ func TestParseFlagWords_Success(t *testing.T) {
 		},
 		{
 			name:     "Windows path outside quotes",
-			input:    `-dir=C:\Users\Mateusz\source\repos`,
-			expected: []string{`-dir=C:\Users\Mateusz\source\repos`},
+			input:    `-dir=C:\Users\example\source\repos`,
+			expected: []string{`-dir=C:\Users\example\source\repos`},
 		},
 		{
 			name:     "quoted path ending separator using single quotes",

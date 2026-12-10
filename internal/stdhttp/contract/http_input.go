@@ -1,8 +1,5 @@
-// Package contract defines the cycle-neutral HTTP composition input value
-// types shared by runtimebundle (canonical construction) and stdhttp
-// (canonical and transitional composition). It owns no lifecycle, imports no
-// runtimebundle, and imports no root stdhttp (task 3.4 dependency-direction
-// contract).
+// Package contract defines cycle-neutral HTTP composition values shared by
+// runtimebundle and stdhttp; it owns no lifecycle and imports neither root.
 package contract
 
 import (
@@ -13,12 +10,16 @@ import (
 	"slices"
 	"time"
 
+	coreauth "github.com/aiproxer/aiproxer/internal/core/auth"
+
 	"github.com/aiproxer/aiproxer/internal/core/config"
 	"github.com/aiproxer/aiproxer/internal/core/diag"
 	coregeoip "github.com/aiproxer/aiproxer/internal/core/geoip"
 	"github.com/aiproxer/aiproxer/internal/core/modelcatalog"
 	"github.com/aiproxer/aiproxer/internal/core/modelregistry"
 	ssessiondiag "github.com/aiproxer/aiproxer/internal/core/securesession/adapters/diag"
+	"github.com/aiproxer/aiproxer/internal/core/spill"
+	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/internal/infra/metrics"
 	"github.com/aiproxer/aiproxer/internal/pluginreg"
 	cpadmin "github.com/aiproxer/aiproxer/internal/stdhttp/admin/controlplane"
@@ -27,6 +28,9 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/authority"
 	aipcp "github.com/aiproxer/aiproxer/pkg/aipsdk/controlplane"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/feature"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/scope"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/traffic"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/transport/httpauth"
 	"gopkg.in/yaml.v3"
@@ -34,11 +38,12 @@ import (
 
 // StandardHTTPInput is the focused, lifecycle-free HTTP composition projection.
 type StandardHTTPInput struct {
-	Core       HTTPCoreInput
-	Security   HTTPSecurityInput
-	Operations HTTPOperationsInput
-	Models     HTTPModelInput
-	Frontends  HTTPFrontendInput
+	HostAdmission func(http.Handler) http.Handler
+	Core          HTTPCoreInput
+	Security      HTTPSecurityInput
+	Operations    HTTPOperationsInput
+	Models        HTTPModelInput
+	Frontends     HTTPFrontendInput
 }
 
 type HTTPCoreInput struct {
@@ -49,11 +54,15 @@ type HTTPCoreInput struct {
 // HTTPSecurityInput uses adapter-owned narrow interfaces (no root core app imports).
 type HTTPSecurityInput struct {
 	HTTPAuthProviders    []httpauth.Provider
+	IngressAdmission     usagelimit.IngressAdmission
+	IdentityBlocks       *coreauth.BlockSet
 	SecureSessionStore   ssessiondiag.Store
 	UsageAuthority       cpadmin.AccountingAuthorityQueries
 	ConcurrencyAuthority cpadmin.ConcurrencyAuthorityQueries
 	GeoIP                GeoIPSecurityInput
 	SelfDefense          SelfDefenseSecurityInput
+	IPBlocks             *coregeoip.IPBlocks
+	IPBlockObserver      SelfDefenseObserver
 }
 
 // GeoIPResolverConfig carries only generation-scoped address-source policy.
@@ -77,14 +86,10 @@ type GeoIPSecurityInput struct {
 	Observer GeoIPObserver
 }
 
-// HTTPOperationsInput carries the generation's operation surfaces. Billing
-// admin surfaces do not appear here: they are registered as protected
-// [AdminMount] values instead (task 4.2), so the HTTP layer never imports the
-// billing domain.
+// HTTPOperationsInput carries generation operation surfaces; billing uses
+// protected [AdminMount] values without importing the billing domain here.
 type HTTPOperationsInput struct {
-	// AdminMounts are caller-registered operator handlers. Each is mounted
-	// under /admin/ behind the diagnostics shared-secret protection; the
-	// registered literal paths are validated before any handler is mounted.
+	// AdminMounts are validated, shared-secret-protected operator routes.
 	AdminMounts []AdminMount
 	Metrics     *metrics.Bundle
 	// RouteTrace is the composition-root-owned ring the route-trace mount serves.
@@ -106,19 +111,23 @@ type HTTPOperationsInput struct {
 	ProxyMemory http.Handler
 }
 
-// AdminMount is one operator handler the standard HTTP layer mounts behind
-// the existing admin authentication.
-//
-// Path must be a literal absolute path below /admin/ (no ServeMux method/host
-// pattern, wildcard, backslash, percent escape, query or fragment, control or
-// whitespace character, dot segment, or empty segment). The HTTP layer owns
-// that validation, rejects duplicate, nested, built-in, and
-// configured-path-colliding registrations at build time, and mounts the
-// handler with the mount path prefix stripped behind the diagnostics
-// shared-secret wrapper; an empty shared secret mounts nothing.
+// AdminMount is a protected operator handler at a literal path below /admin/.
+// HTTP composition rejects nonliteral, duplicate, nested, reserved and conflicting
+// paths and strips the mount prefix. By default it mounts nothing without a shared secret.
 type AdminMount struct {
 	Path    string
 	Handler http.Handler
+	// ScopeAuthenticated opts into tenant-bound management grant provenance; the mounted handler authorizes roles.
+	ScopeAuthenticated bool
+	// BindGeneration materializes a protected handler instead of Handler for this generation.
+	BindGeneration func(AdminGeneration) http.Handler
+}
+
+// AdminGeneration supplies generation policy facts and exact target verification.
+type AdminGeneration struct {
+	Planes            feature.FrozenPlaneSet
+	WireCanonicalOnly bool
+	VerifyTarget      func(context.Context, scope.PrincipalScopeView, string) (policydecision.TurnFacts, bool)
 }
 
 type HTTPModelInput struct {
@@ -127,6 +136,8 @@ type HTTPModelInput struct {
 }
 
 type HTTPFrontendInput struct {
+	frontendEgressInput
+
 	Executor             aipsdk.ExecutorView
 	Registry             *pluginreg.Registry
 	DefaultRouteSelector string
@@ -150,9 +161,14 @@ type HTTPFrontendInput struct {
 	ContinuationWiringFactory aipsdk.ContinuationMountWiringFactory
 	// NativeRoutes are data-plane route contributions from an Enterprise
 	// composition. They are validated against frontend and host ownership and
-	// mounted inside the standard ingress stack. An empty slice mounts inert
-	// OpenAI Files/Batch error stubs only where ownership is known and free.
+	// mounted inside the standard ingress stack. Anthropic stubs cover unclaimed
+	// batch routes, and OpenAI stubs mount only when this slice is empty.
 	NativeRoutes []NativeRoute
+	// NativeResponsesSeam is the optional Responses lifecycle delegate an
+	// Enterprise composition attaches with CapabilityNativeBatch. It reaches
+	// every Responses owner through the mount options before decode; nil leaves
+	// ordinary Responses behaviour untouched.
+	NativeResponsesSeam aipsdk.NativeResponsesSeamCarrier
 	// FrontendRouteClaims optionally maps a frontend factory id to a provider
 	// that computes the normalized owner-aware route claims for one frontend
 	// instance. When set, [stdhttp.MountBundledFrontends] validates route
@@ -162,9 +178,8 @@ type HTTPFrontendInput struct {
 	// A frontend without a claims provider can mount, but cannot share a
 	// generation with native routes because its ownership is unknown.
 	FrontendRouteClaims map[string]FrontendRouteClaims
-	// LargePayload carries optional large-payload fast-path candidate configuration
-	// for supported frontends.
-	LargePayload LargePayloadInput
+	PrefixReuse         PrefixReuse
+	SpillLedger         *spill.Ledger
 	// Log is the host logger handed to every mounted frontend.
 	Log *slog.Logger
 }
@@ -229,13 +244,8 @@ func CloneHTTPAuthProviders(in []httpauth.Provider) []httpauth.Provider {
 	return append([]httpauth.Provider(nil), in...)
 }
 
-// CloneAdminMounts returns a defensive copy of registered admin mounts so a
-// caller mutating its slice after projection cannot change what a generation
-// serves.
+// CloneAdminMounts isolates a generation's mount registrations.
 func CloneAdminMounts(in []AdminMount) []AdminMount {
-	if in == nil {
-		return nil
-	}
 	return append([]AdminMount(nil), in...)
 }
 

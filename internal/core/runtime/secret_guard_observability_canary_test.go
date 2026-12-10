@@ -511,11 +511,11 @@ func canaryMetricsText(t *testing.T, registry *prometheus.Registry) string {
 }
 
 func canaryTextCall(text string) aipapi.Call {
-	return aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(text)}}}}
+	return aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: text}}}}}
 }
 
 func canaryJSONCall(raw []byte) aipapi.Call {
-	return aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartJSON, Content: append([]byte(nil), raw...)}}}}}
+	return aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartJSON, Text: string(append([]byte(nil), raw...))}}}}}
 }
 
 func mustJSON(t *testing.T, value any) []byte {

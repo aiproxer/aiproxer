@@ -8,12 +8,15 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aiproxer/aiproxer/internal/plugins/backends/streampeek"
+
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/checkcfg"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/credpool"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/openaicaps"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/openaicred"
+	"github.com/aiproxer/aiproxer/internal/plugins/backends/openailegacy"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/codexclientcompat"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/modelinventory"
@@ -72,11 +75,13 @@ func NewBackend(spec BackendSpec) execbackend.Backend {
 	be := execbackend.Backend{
 		Caps:          openaicaps.HostedFull,
 		ReplaySupport: aipapi.ReasoningReplaySupport{},
-		ResolveGenerationControlSupport: func(_ context.Context, call aipapi.Call, _ routing.AttemptCandidate) execbackend.GenerationControlSupport {
+		ResolveGenerationControlSupport: func(_ context.Context, call aipapi.Call, cand routing.AttemptCandidate) execbackend.GenerationControlSupport {
 			if resolveFlavor(spec, call) == FlavorResponses {
 				return execbackend.GenerationControlSupport{}
 			}
-			return openaicaps.ChatGenerationControlSupport("", call.Options)
+			support := openaicaps.ChatGenerationControlSupport("", call.Options)
+			support.ChatToolStrictnessLoss = openailegacy.MessagesToolStrictnessLoss(call, resolveModel(spec, cand, call))
+			return support
 		},
 		ResolveReplaySupport: func(_ context.Context, call aipapi.Call, cand routing.AttemptCandidate) aipapi.ReasoningReplaySupport {
 			model := resolveModel(spec, cand, call)
@@ -96,18 +101,6 @@ func NewBackend(spec BackendSpec) execbackend.Backend {
 			if resolveFlavor(spec, call) == FlavorChat {
 				caps = maps.Clone(caps)
 				caps[aipapi.CapabilityAssistantRefusal] = struct{}{}
-			}
-			return caps
-		},
-		ResolveWireCaps: func(_ context.Context, cand routing.AttemptCandidate) aipapi.BackendCaps {
-			caps := openaicaps.ForHostedModelCompatibleReplay(cand.Primary.Model, prefixes)
-			if spec.Flavor == FlavorResponses {
-				out := aipapi.NewBackendCaps()
-				for c := range caps {
-					out[c] = struct{}{}
-				}
-				out[aipapi.CapabilityOrderedItems] = struct{}{}
-				return out
 			}
 			return caps
 		},
@@ -146,11 +139,7 @@ func NewBackend(spec BackendSpec) execbackend.Backend {
 			})
 		},
 	}
-	targetPool := pool
-	if noAuth {
-		targetPool = nil
-	}
-	return attachWireProof(be, spec, targetPool, spec.Inventory)
+	return be
 }
 
 func buildCompatibleOrRequiredPool(spec BackendSpec) (*credpool.Pool, bool, error) {
@@ -218,7 +207,7 @@ func openOnce(ctx context.Context, spec BackendSpec, req InvokeRequest, call aip
 	if openErr != nil {
 		return nil, openErr
 	}
-	return PeekFirstEvent(ctx, es)
+	return streampeek.PeekFirst(ctx, es)
 }
 
 func newConfigErrorBackend(id string, err error) execbackend.Backend {

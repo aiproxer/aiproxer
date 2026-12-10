@@ -13,7 +13,7 @@ import (
 const cacheControlTestRoute = "stub:claude-3-5-haiku-20241022"
 
 func cacheControlRequest(extra string) []byte {
-	return []byte(fmt.Sprintf(`{"model":"claude-3-5-haiku-20241022","max_tokens":64,"messages":[{"role":"user","content":"ping"}]%s}`, extra))
+	return fmt.Appendf(nil, `{"model":"claude-3-5-haiku-20241022","max_tokens":64,"messages":[{"role":"user","content":"ping"}]%s}`, extra)
 }
 
 func TestDecodeConfig_CacheControlPolicyIsBounded(t *testing.T) {
@@ -132,7 +132,7 @@ func cacheControlBlockBody(location, nested string) []byte {
 	case "nested_tool_result":
 		messages = `,"messages":[{"role":"user","content":[{"type":"` + nested + `","tool_use_id":"call-1","content":[{"type":"text","text":"result","cache_control":{"type":"ephemeral"}}]}]}]`
 	}
-	return []byte(fmt.Sprintf(`{"model":"claude-3-5-haiku-20241022","max_tokens":64%s%s%s}`, system, tools, messages))
+	return fmt.Appendf(nil, `{"model":"claude-3-5-haiku-20241022","max_tokens":64%s%s%s}`, system, tools, messages)
 }
 
 func TestDecodeMessageRequest_ClassifiesOnlyStructuralCacheControlBreakpoints(t *testing.T) {
@@ -266,11 +266,11 @@ func TestDecodeMessageRequest_ServeKeepsTopLevelDirectiveAndBlockBreakpoints(t *
 	if err != nil || !ok || ttl != aipapi.AutomaticCacheTTL5m {
 		t.Fatalf("automatic directive = (%q,%v,%v), want five minutes", ttl, ok, err)
 	}
-	if len(d.Call.Messages) != 1 || len(d.Call.Messages[0].Parts) != 2 {
-		t.Fatalf("message content changed: %+v", d.Call.Messages)
+	if len(projectAnthropicHistory(t, d.Call)) != 1 || len(projectAnthropicHistory(t, d.Call)[0].Parts) != 2 {
+		t.Fatalf("message content changed: %+v", projectAnthropicHistory(t, d.Call))
 	}
-	if d.Call.Messages[0].Parts[0].Text != "first" || d.Call.Messages[0].Parts[1].Text != "second" {
-		t.Fatalf("content order changed: %+v", d.Call.Messages[0].Parts)
+	if projectAnthropicHistory(t, d.Call)[0].Parts[0].Text != "first" || projectAnthropicHistory(t, d.Call)[0].Parts[1].Text != "second" {
+		t.Fatalf("content order changed: %+v", projectAnthropicHistory(t, d.Call)[0].Parts)
 	}
 	anchors, present, err := d.Call.OrderedCacheBreakpoints()
 	if err != nil || !present || len(anchors) != 2 {

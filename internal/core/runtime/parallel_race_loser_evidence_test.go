@@ -76,7 +76,7 @@ func TestParallelRoundReducer_ReadyLoserKeepsObservedProviderCost(t *testing.T) 
 	}
 
 	reducer := newParallelRoundReducer(ex, req, entries, candidates, nil)
-	opened, err := reducer.Reduce(context.Background(), []parallelArmOutcome{winner, loser})
+	opened, err := reducer.Reduce(context.Background(), nil, []parallelArmOutcome{winner, loser})
 	require.NoError(t, err, "the race must still be decided for the earliest ready arm")
 	require.Equal(t, winnerSession, opened.ready.session)
 

@@ -2,12 +2,12 @@ package diag
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
 
 	"github.com/aiproxer/aiproxer/internal/core/config"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // InventorySnapshot is a JSON-serializable view of configured plugins for operators.
@@ -110,7 +110,7 @@ func InventoryHandler(cfg *config.Config, extras *InventoryExtras) (http.Handler
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		enc := json.NewEncoder(w)
+		enc := jsoncodec.NewEncoder(w)
 		enc.SetEscapeHTML(true)
 		if err := enc.Encode(snap); err != nil {
 			slog.ErrorContext(r.Context(), "diag: inventory encode", "error", err)

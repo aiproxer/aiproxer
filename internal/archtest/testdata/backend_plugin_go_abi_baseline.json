@@ -126,6 +126,11 @@
   },
   {
     "category": "const",
+    "name": "ClientFrameBlobChunk",
+    "detail": "ClientFrameBlobChunk backendplugin.ClientFrameKind = \"blob_chunk\""
+  },
+  {
+    "category": "const",
     "name": "ClientFrameCancel",
     "detail": "ClientFrameCancel backendplugin.ClientFrameKind = \"cancel\""
   },
@@ -276,6 +281,26 @@
   },
   {
     "category": "const",
+    "name": "DefaultMaxStreamedBlobBytes",
+    "detail": "DefaultMaxStreamedBlobBytes uint64 = 67108864"
+  },
+  {
+    "category": "const",
+    "name": "DefaultMaxStreamedBlobsPerInvocation",
+    "detail": "DefaultMaxStreamedBlobsPerInvocation untyped int = 4096"
+  },
+  {
+    "category": "const",
+    "name": "DefaultMaxStreamedInvocationBytes",
+    "detail": "DefaultMaxStreamedInvocationBytes uint64 = 67108864"
+  },
+  {
+    "category": "const",
+    "name": "DefaultStreamedBlobChunkBytes",
+    "detail": "DefaultStreamedBlobChunkBytes uint64 = 262144"
+  },
+  {
+    "category": "const",
     "name": "EnvChannelFD",
     "detail": "EnvChannelFD untyped string = \"AIP_PLUGIN_CHANNEL_FD\""
   },
@@ -283,6 +308,11 @@
     "category": "const",
     "name": "EnvChannelPipe",
     "detail": "EnvChannelPipe untyped string = \"AIP_PLUGIN_CHANNEL_PIPE\""
+  },
+  {
+    "category": "const",
+    "name": "EnvMaxFrameBytes",
+    "detail": "EnvMaxFrameBytes untyped string = \"AIP_PLUGIN_MAX_FRAME_BYTES\""
   },
   {
     "category": "const",
@@ -471,6 +501,11 @@
   },
   {
     "category": "const",
+    "name": "FeatureConfiguredInvocationFrames",
+    "detail": "FeatureConfiguredInvocationFrames untyped string = \"configured_invocation_frames\""
+  },
+  {
+    "category": "const",
     "name": "FeatureEconomicEvidenceV2",
     "detail": "FeatureEconomicEvidenceV2 untyped string = \"accounting_evidence_v2\""
   },
@@ -518,6 +553,71 @@
     "category": "const",
     "name": "FeatureSemanticExtensions",
     "detail": "FeatureSemanticExtensions untyped string = \"semantic_extensions_v1\""
+  },
+  {
+    "category": "const",
+    "name": "FeatureStreamingBlobs",
+    "detail": "FeatureStreamingBlobs untyped string = \"streaming_blobs_v1\""
+  },
+  {
+    "category": "const",
+    "name": "InvocationBlobFieldFileData",
+    "detail": "InvocationBlobFieldFileData backendplugin.InvocationBlobField = \"file_data\""
+  },
+  {
+    "category": "const",
+    "name": "InvocationBlobFieldOutput",
+    "detail": "InvocationBlobFieldOutput backendplugin.InvocationBlobField = \"output\""
+  },
+  {
+    "category": "const",
+    "name": "InvocationBlobFieldRefusal",
+    "detail": "InvocationBlobFieldRefusal backendplugin.InvocationBlobField = \"refusal\""
+  },
+  {
+    "category": "const",
+    "name": "InvocationBlobFieldText",
+    "detail": "InvocationBlobFieldText backendplugin.InvocationBlobField = \"text\""
+  },
+  {
+    "category": "const",
+    "name": "InvocationBlobFieldToolArgsJSON",
+    "detail": "InvocationBlobFieldToolArgsJSON backendplugin.InvocationBlobField = \"tool_args_json\""
+  },
+  {
+    "category": "const",
+    "name": "InvocationBlobFieldUnspecified",
+    "detail": "InvocationBlobFieldUnspecified backendplugin.InvocationBlobField = \"\""
+  },
+  {
+    "category": "const",
+    "name": "InvocationBlobPlaneInstruction",
+    "detail": "InvocationBlobPlaneInstruction backendplugin.InvocationBlobPlane = \"instruction\""
+  },
+  {
+    "category": "const",
+    "name": "InvocationBlobPlaneItemContent",
+    "detail": "InvocationBlobPlaneItemContent backendplugin.InvocationBlobPlane = \"item_content\""
+  },
+  {
+    "category": "const",
+    "name": "InvocationBlobPlaneItemToolResultOut",
+    "detail": "InvocationBlobPlaneItemToolResultOut backendplugin.InvocationBlobPlane = \"item_tool_result_output\""
+  },
+  {
+    "category": "const",
+    "name": "InvocationBlobPlaneItemToolResultPart",
+    "detail": "InvocationBlobPlaneItemToolResultPart backendplugin.InvocationBlobPlane = \"item_tool_result_part\""
+  },
+  {
+    "category": "const",
+    "name": "InvocationBlobPlaneMessage",
+    "detail": "InvocationBlobPlaneMessage backendplugin.InvocationBlobPlane = \"message\""
+  },
+  {
+    "category": "const",
+    "name": "InvocationBlobPlaneUnspecified",
+    "detail": "InvocationBlobPlaneUnspecified backendplugin.InvocationBlobPlane = \"\""
   },
   {
     "category": "const",
@@ -733,6 +833,11 @@
     "category": "const",
     "name": "ProtocolMinorSemanticExtensions",
     "detail": "ProtocolMinorSemanticExtensions uint32 = 6"
+  },
+  {
+    "category": "const",
+    "name": "ProtocolMinorStreamingBlobs",
+    "detail": "ProtocolMinorStreamingBlobs uint32 = 12"
   },
   {
     "category": "const",
@@ -1071,6 +1176,10 @@
   },
   {
     "category": "field",
+    "name": "ClientFrame.BlobChunk"
+  },
+  {
+    "category": "field",
     "name": "ClientFrame.CancelDeadlineUnixMS"
   },
   {
@@ -1383,6 +1492,10 @@
   },
   {
     "category": "field",
+    "name": "Invocation.Blobs"
+  },
+  {
+    "category": "field",
     "name": "Invocation.CanonicalModelID"
   },
   {
@@ -1452,6 +1565,62 @@
   {
     "category": "field",
     "name": "Invocation.TransportMode"
+  },
+  {
+    "category": "field",
+    "name": "InvocationBlob.ID"
+  },
+  {
+    "category": "field",
+    "name": "InvocationBlob.Length"
+  },
+  {
+    "category": "field",
+    "name": "InvocationBlob.SHA256"
+  },
+  {
+    "category": "field",
+    "name": "InvocationBlob.Slot"
+  },
+  {
+    "category": "field",
+    "name": "InvocationBlob.Source"
+  },
+  {
+    "category": "field",
+    "name": "InvocationBlobChunk.Abort"
+  },
+  {
+    "category": "field",
+    "name": "InvocationBlobChunk.Data"
+  },
+  {
+    "category": "field",
+    "name": "InvocationBlobChunk.Final"
+  },
+  {
+    "category": "field",
+    "name": "InvocationBlobChunk.ID"
+  },
+  {
+    "category": "field",
+    "name": "InvocationBlobChunk.Offset"
+  },
+  {
+    "category": "field",
+    "name": "InvocationBlobSlot.Field"
+  },
+  {
+    "category": "field",
+    "name": "InvocationBlobSlot.ItemIndex"
+  },
+  {
+    "category": "field",
+    "name": "InvocationBlobSlot.PartIndex"
+  },
+  {
+    "category": "field",
+    "name": "InvocationBlobSlot.Plane"
   },
   {
     "category": "field",
@@ -2330,6 +2499,11 @@
   },
   {
     "category": "func",
+    "name": "BlobStreamingNegotiated",
+    "detail": "func BlobStreamingNegotiated(neg Negotiation) bool"
+  },
+  {
+    "category": "func",
     "name": "CallFromInvocation",
     "detail": "func CallFromInvocation(inv Invocation) (aipapi.Call, error)"
   },
@@ -2422,6 +2596,11 @@
     "category": "func",
     "name": "CredentialModeFromAipsdk",
     "detail": "func CredentialModeFromAipsdk(m aipsdk.BackendCredentialMode) (CredentialMode, error)"
+  },
+  {
+    "category": "func",
+    "name": "DeclaredMaxFrameBytes",
+    "detail": "func DeclaredMaxFrameBytes() uint64"
   },
   {
     "category": "func",
@@ -2630,6 +2809,11 @@
   },
   {
     "category": "func",
+    "name": "PlanBlobTransfer",
+    "detail": "func PlanBlobTransfer(neg Negotiation, call aipapi.Call) []InvocationBlob"
+  },
+  {
+    "category": "func",
     "name": "PluginDescriptorFromProto",
     "detail": "func PluginDescriptorFromProto(p *backendpluginv1.PluginDescriptor) (PluginDescriptor, error)"
   },
@@ -2790,6 +2974,11 @@
   },
   {
     "category": "func",
+    "name": "ResolveStreamedInvocation",
+    "detail": "func ResolveStreamedInvocation(stream ExecuteStream, inv *Invocation) error"
+  },
+  {
+    "category": "func",
     "name": "ResolvedProfileFromProto",
     "detail": "func ResolvedProfileFromProto(p *backendpluginv1.ResolvedProfile) (ResolvedProfile, error)"
   },
@@ -2865,6 +3054,11 @@
   },
   {
     "category": "func",
+    "name": "TransportServerOptions",
+    "detail": "func TransportServerOptions(maxFrameBytes uint64) []grpc.ServerOption"
+  },
+  {
+    "category": "func",
     "name": "UsageEvidenceFromProto",
     "detail": "func UsageEvidenceFromProto(p *backendpluginv1.UsageEvidence) (UsageEvidence, error)"
   },
@@ -2902,6 +3096,11 @@
     "category": "func",
     "name": "ValidateClientFrameBounds",
     "detail": "func ValidateClientFrameBounds(f ClientFrame) error"
+  },
+  {
+    "category": "func",
+    "name": "ValidateClientFrameSize",
+    "detail": "func ValidateClientFrameSize(f ClientFrame, limit uint64) error"
   },
   {
     "category": "func",
@@ -3094,6 +3293,10 @@
   },
   {
     "category": "method",
+    "name": "OptionalClientFrameCeiling.ClientFrameCeiling"
+  },
+  {
+    "category": "method",
     "name": "OptionalExecuteStreamCloser.Close"
   },
   {
@@ -3137,6 +3340,11 @@
     "category": "method",
     "name": "ReasoningEffortValuesV1.Validate",
     "detail": "func (v *ReasoningEffortValuesV1) Validate() error"
+  },
+  {
+    "category": "method",
+    "name": "RuntimePolicy.ClientFrameCeiling",
+    "detail": "func (p RuntimePolicy) ClientFrameCeiling() uint64"
   },
   {
     "category": "method",
@@ -3196,6 +3404,16 @@
   },
   {
     "category": "method",
+    "name": "blobTransferCanceled.Error",
+    "detail": "func (blobTransferCanceled) Error() string"
+  },
+  {
+    "category": "method",
+    "name": "blobTransferCanceled.Unwrap",
+    "detail": "func (blobTransferCanceled) Unwrap() error"
+  },
+  {
+    "category": "method",
     "name": "frameSequencer.Err",
     "detail": "func (s *frameSequencer) Err() error"
   },
@@ -3208,6 +3426,11 @@
     "category": "method",
     "name": "frameSequencer.TerminalSent",
     "detail": "func (s *frameSequencer) TerminalSent() bool"
+  },
+  {
+    "category": "method",
+    "name": "grpcExecuteStream.ClientFrameCeiling",
+    "detail": "func (g *grpcExecuteStream) ClientFrameCeiling() uint64"
   },
   {
     "category": "method",
@@ -3272,7 +3495,7 @@
   {
     "category": "struct",
     "name": "ClientFrame",
-    "detail": "ClientFrame struct {\n\tKind                 ClientFrameKind\n\tSequence             uint64\n\tInstanceID           string\n\tInvocation           *Invocation\n\tCancelReason         CancelReason\n\tCancelDeadlineUnixMS int64\n}"
+    "detail": "ClientFrame struct {\n\tKind                 ClientFrameKind\n\tSequence             uint64\n\tInstanceID           string\n\tInvocation           *Invocation\n\tCancelReason         CancelReason\n\tCancelDeadlineUnixMS int64\n\n\tBlobChunk *InvocationBlobChunk\n}"
   },
   {
     "category": "struct",
@@ -3357,7 +3580,22 @@
   {
     "category": "struct",
     "name": "Invocation",
-    "detail": "Invocation struct {\n\tRequestID        string\n\tAttemptID        string\n\tALegID           string\n\tBLegID           string\n\tCanonicalModelID string\n\tNativeModelID    string\n\tInstructions     []Message\n\tMessages         []Message\n\tTools            []ToolDef\n\tToolChoice       *string\n\tOptions          GenerationOptions\n\tSafeMetadata     map[string]string\n\n\tProxyOwnedSessionID string\n\n\tPromptCacheKey     string\n\tSemanticExtensions []SemanticExtension\n\n\tOperation            string\n\tDeliveryMode         string\n\tTransportMode        string\n\tItemAuthority        bool\n\tItems                []InvocationItem\n\tProtocolRequirements ProtocolRequirements\n}"
+    "detail": "Invocation struct {\n\tRequestID        string\n\tAttemptID        string\n\tALegID           string\n\tBLegID           string\n\tCanonicalModelID string\n\tNativeModelID    string\n\tInstructions     []Message\n\tMessages         []Message\n\tTools            []ToolDef\n\tToolChoice       *string\n\tOptions          GenerationOptions\n\tSafeMetadata     map[string]string\n\n\tProxyOwnedSessionID string\n\n\tPromptCacheKey     string\n\tSemanticExtensions []SemanticExtension\n\n\tOperation            string\n\tDeliveryMode         string\n\tTransportMode        string\n\tItemAuthority        bool\n\tItems                []InvocationItem\n\tProtocolRequirements ProtocolRequirements\n\n\tBlobs []InvocationBlob\n}"
+  },
+  {
+    "category": "struct",
+    "name": "InvocationBlob",
+    "detail": "InvocationBlob struct {\n\tID     string\n\tLength uint64\n\tSHA256 [32]byte\n\tSlot   InvocationBlobSlot\n\n\tSource *aipapi.ContentBlob\n}"
+  },
+  {
+    "category": "struct",
+    "name": "InvocationBlobChunk",
+    "detail": "InvocationBlobChunk struct {\n\tID     string\n\tOffset uint64\n\tData   []byte\n\tFinal  bool\n\tAbort  bool\n}"
+  },
+  {
+    "category": "struct",
+    "name": "InvocationBlobSlot",
+    "detail": "InvocationBlobSlot struct {\n\tPlane     InvocationBlobPlane\n\tItemIndex uint32\n\tPartIndex uint32\n\tField     InvocationBlobField\n}"
   },
   {
     "category": "struct",
@@ -3397,7 +3635,7 @@
   {
     "category": "struct",
     "name": "InvocationToolCall",
-    "detail": "InvocationToolCall struct {\n\tCallID    string\n\tName      string\n\tArguments RawJSON\n}"
+    "detail": "InvocationToolCall struct {\n\tCallID    string\n\tName      string\n\tArguments string\n}"
   },
   {
     "category": "struct",
@@ -3656,8 +3894,23 @@
   },
   {
     "category": "type",
+    "name": "InvocationBlobField",
+    "detail": "InvocationBlobField string"
+  },
+  {
+    "category": "type",
+    "name": "InvocationBlobPlane",
+    "detail": "InvocationBlobPlane string"
+  },
+  {
+    "category": "type",
     "name": "OpenManagedStream",
     "detail": "OpenManagedStream func(ctx context.Context, inv Invocation, call aipapi.Call) (aipapi.ManagedEventStream, error)"
+  },
+  {
+    "category": "type",
+    "name": "OptionalClientFrameCeiling",
+    "detail": "OptionalClientFrameCeiling interface {\n\tClientFrameCeiling() uint64\n}"
   },
   {
     "category": "type",
@@ -3873,6 +4126,21 @@
     "category": "var",
     "name": "ErrSequenceGap",
     "detail": "ErrSequenceGap"
+  },
+  {
+    "category": "var",
+    "name": "ErrStreamedBlobCorrupt",
+    "detail": "ErrStreamedBlobCorrupt"
+  },
+  {
+    "category": "var",
+    "name": "ErrStreamedBlobTransfer",
+    "detail": "ErrStreamedBlobTransfer"
+  },
+  {
+    "category": "var",
+    "name": "ErrStreamedBlobUnsupported",
+    "detail": "ErrStreamedBlobUnsupported"
   },
   {
     "category": "var",

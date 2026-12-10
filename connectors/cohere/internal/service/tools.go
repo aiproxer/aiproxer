@@ -1,9 +1,10 @@
 package service
 
 import (
-	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -56,7 +57,7 @@ func buildCohereTools(tools []aipapi.ToolDef) ([]cohereToolDef, error) {
 		params := map[string]any{"type": "object"}
 		if len(t.Parameters) > 0 {
 			var schema map[string]any
-			if err := json.Unmarshal(t.Parameters, &schema); err != nil {
+			if err := jsoncodec.Unmarshal(t.Parameters, &schema); err != nil {
 				return nil, fmt.Errorf("cohere: tool %q parameters: %w", name, err)
 			}
 			if schema == nil {
@@ -169,11 +170,11 @@ func cohereToolCallFromPart(p aipapi.Part) (cohereToolCall, error) {
 			ID       string `json:"id"`
 			Type     string `json:"type"`
 			Function *struct {
-				Name      string          `json:"name"`
-				Arguments json.RawMessage `json:"arguments"`
+				Name      string               `json:"name"`
+				Arguments jsoncodec.RawMessage `json:"arguments"`
 			} `json:"function"`
 		}
-		if err := json.Unmarshal(p.Content, &env); err == nil && env.Type == "function" && env.Function != nil &&
+		if err := jsoncodec.Unmarshal(p.Content, &env); err == nil && env.Type == "function" && env.Function != nil &&
 			(env.ID != "" || env.Function.Name != "" || len(env.Function.Arguments) > 0) {
 			if id == "" {
 				id = strings.TrimSpace(env.ID)
@@ -188,7 +189,7 @@ func cohereToolCallFromPart(p aipapi.Part) (cohereToolCall, error) {
 				}
 				args = a
 			}
-		} else if json.Valid(p.Content) {
+		} else if jsoncodec.Valid(p.Content) {
 			// Canonical message authority stores the argument document itself,
 			// including a JSON string document. Keep those bytes as the wire
 			// argument text instead of decoding the document a second time.
@@ -213,30 +214,30 @@ func cohereToolCallFromPart(p aipapi.Part) (cohereToolCall, error) {
 // cohereArgumentsString renders raw arguments JSON as the arguments string the
 // Cohere v2 wire format carries, unwrapping one layer of JSON string encoding
 // when the arguments were double-encoded.
-func cohereArgumentsString(raw json.RawMessage) (string, error) {
+func cohereArgumentsString(raw jsoncodec.RawMessage) (string, error) {
 	if len(raw) == 0 {
 		return "", nil
 	}
 	trimmed := strings.TrimSpace(string(raw))
 	if strings.HasPrefix(trimmed, `"`) {
 		var s string
-		if err := json.Unmarshal(raw, &s); err != nil {
+		if err := jsoncodec.Unmarshal(raw, &s); err != nil {
 			return "", err
 		}
 		return s, nil
 	}
-	if !json.Valid(raw) {
+	if !jsoncodec.Valid(raw) {
 		return "", fmt.Errorf("invalid JSON")
 	}
 	return compactJSON(raw), nil
 }
 
-func compactJSON(raw json.RawMessage) string {
+func compactJSON(raw jsoncodec.RawMessage) string {
 	var v any
-	if err := json.Unmarshal(raw, &v); err != nil {
+	if err := jsoncodec.Unmarshal(raw, &v); err != nil {
 		return string(raw)
 	}
-	out, err := json.Marshal(v)
+	out, err := jsoncodec.Marshal(v)
 	if err != nil {
 		return string(raw)
 	}
@@ -274,7 +275,7 @@ func buildToolMessages(msg aipapi.Message) ([]cohereMessage, error) {
 func cohereToolResultContent(p aipapi.Part) string {
 	if len(p.Content) > 0 {
 		var s string
-		if err := json.Unmarshal(p.Content, &s); err == nil {
+		if err := jsoncodec.Unmarshal(p.Content, &s); err == nil {
 			return s
 		}
 		return string(p.Content)
@@ -324,17 +325,17 @@ func cohereResponseEvents(text, toolPlan string, toolCalls []cohereToolCall, fin
 
 // parseCohereStreamToolCalls parses the tool_calls payload of a Cohere v2
 // stream delta, which carries a single tool_call object per event.
-func parseCohereStreamToolCalls(raw json.RawMessage) []cohereToolCall {
+func parseCohereStreamToolCalls(raw jsoncodec.RawMessage) []cohereToolCall {
 	if len(raw) == 0 || string(raw) == "null" {
 		return nil
 	}
 	var single cohereToolCall
-	if err := json.Unmarshal(raw, &single); err == nil &&
+	if err := jsoncodec.Unmarshal(raw, &single); err == nil &&
 		(single.ID != "" || single.Function.Name != "" || single.Function.Arguments != "") {
 		return []cohereToolCall{single}
 	}
 	var multi []cohereToolCall
-	if err := json.Unmarshal(raw, &multi); err == nil {
+	if err := jsoncodec.Unmarshal(raw, &multi); err == nil {
 		return multi
 	}
 	return nil

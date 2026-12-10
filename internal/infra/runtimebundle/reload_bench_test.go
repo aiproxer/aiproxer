@@ -194,7 +194,7 @@ func localStubVersionBody(b *testing.B, base, replacement string) string {
 	return strings.Replace(base, localStubTextOriginal, replacement, 1)
 }
 
-func atomicReplaceFile(b *testing.B, path, body string) {
+func atomicReplaceFile(b testing.TB, path, body string) {
 	b.Helper()
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, []byte(body), 0o600); err != nil {

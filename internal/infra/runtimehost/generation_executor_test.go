@@ -13,6 +13,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/infra/runtimehost"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
 )
 
 type recordingExec struct {
@@ -144,6 +145,38 @@ func TestGenerationExecutor_PreReloadFacadeRoutesNewCallsAfterPublish(t *testing
 	}
 }
 
+type directiveIngressExec struct {
+	recordingExec
+	received []bool
+}
+
+func (e *directiveIngressExec) ExecuteWithDirectiveIngress(ctx context.Context, call *aipapi.Call, complete bool) (aipapi.EventStream, error) {
+	e.received = append(e.received, complete)
+	return e.Execute(ctx, call)
+}
+
+func TestGenerationExecutor_DirectiveIngressFollowsSelectedGeneration(t *testing.T) {
+	m := runtimehost.NewManager(4, nil)
+	oldExec, newExec := &directiveIngressExec{}, &directiveIngressExec{}
+	publishExecGen(t, m, "g1", oldExec)
+	facade := runtimehost.NewGenerationExecutor(m)
+	call := &aipapi.Call{}
+	stream, err := policydecision.ExecuteWithDirectiveIngress(t.Context(), facade, call, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = stream.Close()
+	publishExecGen(t, m, "g2", newExec)
+	stream, err = policydecision.ExecuteWithDirectiveIngress(t.Context(), facade, call, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = stream.Close()
+	if len(oldExec.received) != 1 || !oldExec.received[0] || len(newExec.received) != 1 || newExec.received[0] {
+		t.Fatalf("old=%v new=%v", oldExec.received, newExec.received)
+	}
+}
+
 type panickingGenerationExecutor struct{ recordingExec }
 
 func (*panickingGenerationExecutor) Execute(context.Context, *aipapi.Call) (aipapi.EventStream, error) {
@@ -263,6 +296,17 @@ func TestGenerationExecutor_CancelALegReachesAcrossGenerations(t *testing.T) {
 	}
 	if newExec.cancels.Load() != 1 {
 		t.Fatalf("cancels=%d", newExec.cancels.Load())
+	}
+}
+
+func TestGenerationExecutor_MissingExecutorReleasesLease(t *testing.T) {
+	t.Parallel()
+	m := runtimehost.NewManager(2, nil)
+	gen := publishExecGen(t, m, "no-executor", nil)
+	facade := runtimehost.NewGenerationExecutor(m)
+	stream, err := facade.Execute(t.Context(), &aipapi.Call{})
+	if stream != nil || !errors.Is(err, runtimehost.ErrNoActiveExecutor) || gen.Refs() != 0 {
+		t.Fatalf("stream=%v err=%v refs=%d", stream, err, gen.Refs())
 	}
 }
 

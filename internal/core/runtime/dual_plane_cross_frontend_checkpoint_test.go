@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/b2bua"
+	"github.com/aiproxer/aiproxer/internal/core/diag"
 	"github.com/aiproxer/aiproxer/internal/core/extensions"
 	"github.com/aiproxer/aiproxer/internal/core/hooks"
 	"github.com/aiproxer/aiproxer/internal/core/securesession/adapters/memory"
@@ -52,7 +53,6 @@ func TestSharedCheckpointAcrossFrontendOperations(t *testing.T) {
 
 			ctx := execview.WithPrincipal(context.Background(), execview.PrincipalView{ID: "user-cross-fe"})
 			call := &aipapi.Call{
-				ID: "req-" + tc.name,
 				Invocation: aipapi.Invocation{
 					Operation: tc.op,
 				},
@@ -61,19 +61,42 @@ func TestSharedCheckpointAcrossFrontendOperations(t *testing.T) {
 					Parts: []aipapi.Part{aipapi.TextPart("cross-fe")},
 				}},
 			}
-			_, _, _, _, outCtx, err := ex.prepareSubmitAndALeg(ctx, ex.Bus, call)
-			if err != nil {
-				t.Fatal(err)
-			}
-			holder := meteringHolderFrom(outCtx)
-			if holder == nil || holder.FrontendIngress == nil {
-				t.Fatal("expected frontend ingress checkpoint on context")
-			}
-			if holder.FrontendIngress.Public.Boundary != metering.BoundaryFrontendIngress {
-				t.Fatalf("boundary=%q want %q", holder.FrontendIngress.Public.Boundary, metering.BoundaryFrontendIngress)
-			}
-			if holder.FrontendIngress.Public.Lifecycle != metering.LifecycleLogicalRequest {
-				t.Fatalf("lifecycle=%q", holder.FrontendIngress.Public.Lifecycle)
+			for _, detached := range []bool{false, true} {
+				seen := map[string]bool{}
+				for _, explicit := range []string{"", "", "req-" + tc.name} {
+					fresh := aipapi.CloneCall(*call)
+					fresh.ID = explicit
+					var outCtx context.Context
+					var traceID string
+					if detached {
+						ibt, _, childCtx, err := ex.prepareSubmitAndALegDetached(ctx, ex.Bus, &fresh)
+						if err != nil {
+							t.Fatal(err)
+						}
+						traceID, outCtx = ibt.traceID, childCtx
+					} else {
+						var err error
+						traceID, _, _, _, outCtx, err = ex.prepareSubmitAndALeg(ctx, ex.Bus, &fresh)
+						if err != nil {
+							t.Fatal(err)
+						}
+					}
+					if traceID == "" || seen[traceID] || fresh.ID != traceID || diag.TraceID(outCtx) != traceID || (explicit != "" && explicit != traceID) {
+						t.Fatalf("detached=%t call ID=%q trace=%q context trace=%q explicit=%q seen=%v", detached, fresh.ID, traceID, diag.TraceID(outCtx), explicit, seen)
+					}
+					seen[traceID] = true
+					holder := meteringHolderFrom(outCtx)
+					if holder == nil || holder.FrontendIngress == nil {
+						t.Fatal("expected frontend ingress checkpoint on context")
+					}
+					pub := holder.FrontendIngress.Public
+					if pub.Boundary != metering.BoundaryFrontendIngress || pub.Lifecycle != metering.LifecycleLogicalRequest {
+						t.Fatalf("boundary=%q lifecycle=%q", pub.Boundary, pub.Lifecycle)
+					}
+					if pub.Correlation.RequestID != traceID || pub.Correlation.TraceID != traceID {
+						t.Fatalf("checkpoint correlation=%+v, want request and trace ID %q", pub.Correlation, traceID)
+					}
+				}
 			}
 		})
 	}

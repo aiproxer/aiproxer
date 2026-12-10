@@ -126,3 +126,19 @@ func TestWebSocketStress_VirtualOneHourAgeTerminatesBackdatedSession(t *testing.
 		t.Fatalf("counters after virtual age: %+v (want AgeExpired=1)", snap)
 	}
 }
+
+func TestWebSocketHandler_ReconcilesExplicitQueueWithMountedMessageLimit(t *testing.T) {
+	t.Parallel()
+	for _, capBytes := range []int64{8 << 20, 32 << 20} {
+		h := NewWebSocketHandler(WebSocketHandlerConfig{
+			Config:          Config{WebSocket: WebSocketConfig{MaxQueuedBytes: 8 << 20}},
+			MaxMessageBytes: capBytes,
+		})
+		if got := h.bounds.maxMessageBytes; got != capBytes {
+			t.Errorf("message bound = %d, want %d", got, capBytes)
+		}
+		if got, want := h.bounds.maxQueuedBytes, capBytes+4096; got != want {
+			t.Errorf("queue bound for message cap %d = %d, want %d", capBytes, got, want)
+		}
+	}
+}

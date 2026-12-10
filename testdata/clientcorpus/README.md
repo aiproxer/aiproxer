@@ -47,7 +47,7 @@ suites.
 The Claude Code capture retains the original `thinking` and
 `context_management` controls. The producer currently leaves both out of the
 canonical call. The golden records that gap, and the original input stays
-available for [#2215](https://github.com/aiproxer/aiproxer-enterprise/issues/2215).
+available for the follow-up corpus work.
 See the vendor documentation for the controls' effects.
 [Thinking](https://platform.claude.com/docs/en/build-with-claude/thinking) ·
 [Context editing](https://platform.claude.com/docs/en/build-with-claude/context-editing)

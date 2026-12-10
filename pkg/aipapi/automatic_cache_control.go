@@ -1,8 +1,9 @@
 package aipapi
 
 import (
-	"encoding/json"
 	"fmt"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // AutomaticCacheTTL is the closed set of client-owned automatic cache TTLs.
@@ -84,7 +85,7 @@ func (c Call) AutomaticCacheControl() (AutomaticCacheTTL, bool, error) {
 		}
 	}
 	var value string
-	if err := json.Unmarshal(found.Data, &value); err != nil {
+	if err := jsoncodec.Unmarshal(found.Data, &value); err != nil {
 		return "", false, &ValidationError{
 			Field:   "SemanticExtensions.Data",
 			Message: "automatic cache control must carry a bounded JSON string",

@@ -281,8 +281,13 @@ func TestSubmitStage_SuccessfulBindState(t *testing.T) {
 	assert.Contains(t, fake.lastReq.DisablePlugins, "reasoning-output-preservation")
 	// prompt sanitized: must contain segment text, not lineage
 	var blob strings.Builder
-	for _, m := range fake.lastReq.Call.Messages {
+	for _, m := range fake.lastReq.Call.Instructions {
 		for _, pt := range m.Parts {
+			blob.WriteString(pt.Text)
+		}
+	}
+	for _, item := range fake.lastReq.Call.Items {
+		for _, pt := range item.Content {
 			blob.WriteString(pt.Text)
 		}
 	}

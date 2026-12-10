@@ -21,9 +21,7 @@ var errBackendResourceIdentityIncomplete = errors.New("runtimebundle: incomplete
 // package-private and update the explicit identity projection when a new
 // configure-time or launch-time input is added.
 //
-// ArtifactDigest, ProcessModel, and RuntimePolicy are currently startup-fixed
-// for discovered factories. They remain in this physical identity so that a
-// future lifetime change cannot silently make distinct resources reusable.
+// RuntimePolicy includes the candidate generation's connector frame budget.
 type backendResourcePhysicalInput struct {
 	InstanceID     string
 	FactoryKind    string
@@ -49,8 +47,7 @@ type backendResourcePhysicalInput struct {
 	// revision effective at capture (scan bound and quota-switch threshold).
 	CredentialPolicyRevision string
 	// ConnectorEvidencePolicy is the host policy for connector economic
-	// evidence the host cannot admit. It is startup-fixed, like the runtime
-	// policy, and therefore part of the physical identity.
+	// evidence the host cannot admit. It is startup-fixed.
 	ConnectorEvidencePolicy execbackend.ConnectorEconomicEvidencePolicy
 }
 

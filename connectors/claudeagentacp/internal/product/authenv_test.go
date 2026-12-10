@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -52,7 +53,7 @@ func TestAuthEnv_SourceIsolationAndProcessCleanup(t *testing.T) {
 				want["HOME"], want["CLAUDE_CONFIG_DIR"] = home, config
 			} else {
 				info, err := os.Stat(filepath.Dir(env["HOME"]))
-				if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+				if err != nil || !info.IsDir() || (runtime.GOOS != "windows" && info.Mode().Perm() != 0o700) {
 					t.Fatalf("process root must be a 0700 directory: %v", err)
 				}
 				for _, key := range []string{"HOME", "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME", "ANTHROPIC_CONFIG_DIR"} {
@@ -61,7 +62,7 @@ func TestAuthEnv_SourceIsolationAndProcessCleanup(t *testing.T) {
 						t.Fatalf("unowned %s", key)
 					}
 					info, err := os.Stat(path)
-					if err != nil || info.Mode().Perm() != 0o700 {
+					if err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != 0o700) {
 						t.Fatalf("directory %s: %v", key, err)
 					}
 					want[key] = path
@@ -560,9 +561,20 @@ func TestAuthEnv_ExistingPoolOwnsReapReplacementAndClose(t *testing.T) {
 			pool.SetProcess(key, proc, nil, "session", "", "adapter")
 			switch action {
 			case "reap":
-				_, err = pool.Acquire(key)
-				// The idle reap retires the process in a pool-owned goroutine:
-				// the owned root is released when the cleanup is confirmed.
+				// Re-acquire until the reap fires: idle expiry is elapsed-time
+				// based, and a coarse clock can make the first Acquire observe
+				// less than the 1ns timeout since publication.
+				deadline := time.Now().Add(2 * time.Second)
+				for {
+					_, err = pool.Acquire(key)
+					if entries, readErr := os.ReadDir(state); readErr == nil && len(entries) == 0 {
+						break
+					}
+					if time.Now().After(deadline) {
+						break // waitForRootGone reports the surviving root
+					}
+					time.Sleep(5 * time.Millisecond)
+				}
 				waitForRootGone(t, state)
 			case "replacement":
 				err = pool.KillRuntime(key)

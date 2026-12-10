@@ -22,11 +22,12 @@
 package responses
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -238,7 +239,7 @@ func ProjectCall(in ProjectInput) (WireRequest, error) {
 	if err != nil {
 		return WireRequest{}, err
 	}
-	body, err := json.Marshal(wireRequestDocument{
+	body, err := jsoncodec.Marshal(wireRequestDocument{
 		Model:        in.Model,
 		Instructions: instructions,
 		Input:        input,

@@ -20,7 +20,7 @@ frame followed by `[DONE]`, Anthropic sends `event: error`, OpenAI Responses
 sends `response.failed` with the response ID and sequence number, and Gemini
 sends a Google-shaped error chunk. The original error is returned to the
 pipeline for error-level logging. This applies before content, after lifecycle
-or usage events, and after partial output, including the OpenAI wire lane.
+or usage events, and after partial output.
 
 No successful finish is fabricated on failure. Disconnected/cancelled clients
 and failed transport writes cannot be guaranteed delivery of an error frame.

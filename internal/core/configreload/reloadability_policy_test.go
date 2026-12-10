@@ -296,12 +296,108 @@ func TestReloadabilityClassify_SecretBearingKeysOnly_ReloadableNoValues(t *testi
 
 func TestReloadabilityClassify_NativeEnrollmentChanges(t *testing.T) {
 	t.Parallel()
+	parse := func(body string) yaml.Node {
+		t.Helper()
+		var doc yaml.Node
+		if err := yaml.Unmarshal([]byte(body), &doc); err != nil {
+			t.Fatal(err)
+		}
+		return *doc.Content[0]
+	}
 	active, candidate := baseConfig(), baseConfig()
-	active.NativeAPIs = yaml.Node{Kind: yaml.ScalarNode, Value: "old"}
-	candidate.NativeAPIs = yaml.Node{Kind: yaml.ScalarNode, Value: "new"}
+	active.NativeAPIs = parse("openai_batch: {enabled: true, data_dir: first, enrollments: {backend: old}}")
+	candidate.NativeAPIs = parse("openai_batch: {enrollments: {backend: new}, data_dir: first, enabled: true}")
 	changes, err := configreload.Classify(active, candidate)
 	if err != nil || len(changes) != 1 || !containsChange(changes, "native_apis", configreload.ChangeReloadable) {
 		t.Fatalf("changes = %v, err = %v; want only native_apis reloadable", changes, err)
+	}
+
+	for _, pair := range [][2]string{
+		{"{}", "openai_batch: {enabled: false, enrollments: {backend: new}}"},
+		{"openai_batch: {enabled: false, enrollments: {backend: old}}", "{}"},
+		{"openai_batch: {}", "openai_batch: {enabled: false, enrollments: {backend: new}}"},
+		{"openai_batch: {poll: {workers: 1, initial: 30s}}", "openai_batch: {poll: {initial: 30s, workers: 1}, enrollments: {backend: new}}"},
+	} {
+		a, c := baseConfig(), baseConfig()
+		a.NativeAPIs, c.NativeAPIs = parse(pair[0]), parse(pair[1])
+		changes, err := configreload.Classify(a, c)
+		if err != nil || len(changes) != 1 || !containsChange(changes, "native_apis", configreload.ChangeReloadable) {
+			t.Fatalf("changes = %v, err = %v; want enrollment reload", changes, err)
+		}
+	}
+	for _, settings := range []string{
+		"openai_batch: {enabled: false, data_dir: first, enrollments: {backend: new}}",
+		"openai_batch: {enabled: true, data_dir: second, enrollments: {backend: new}}",
+		"openai_batch: {enabled: true, data_dir: first, max_items: 10}",
+		"openai_batch: {enabled: true, data_dir: first, max_file_bytes: 10}",
+		"openai_batch: {enabled: true, data_dir: first, max_line_bytes: 10}",
+		"openai_batch: {enabled: true, data_dir: first, poll: {workers: 1}}",
+		"openai_batch: {enabled: true, data_dir: first, unapplied_feature_policy: strict}",
+		"openai_batch: {<<: &batch {enabled: true, data_dir: first}, data_dir: second}",
+		"{}",
+	} {
+		candidate.NativeAPIs = parse(settings)
+		changes, err := configreload.Classify(active, candidate)
+		var restart *configreload.RestartRequiredError
+		if !errors.As(err, &restart) || len(changes) != 0 ||
+			!slices.Equal(restart.RestartRequiredFields, []string{"native_apis.openai_batch"}) {
+			t.Fatalf("changes = %v, err = %v; want bounded process restart field", changes, err)
+		}
+	}
+}
+
+func TestReloadabilityClassify_NativeDrainConfigurationRequiresRestart(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		raw  string
+		want []string
+	}{
+		{"openai_batch: {}", []string{"native_apis.openai_batch"}},
+		{"openai_batch: {enabled: false}", []string{"native_apis.openai_batch"}},
+		{"openai_batch: null", []string{"native_apis.openai_batch"}},
+		{"future_surface: {private-value: true}", []string{"native_apis.future_surface"}},
+		{"bedrock_batch: {enabled: true}", []string{"native_apis.bedrock_batch"}},
+		{"bedrock_batch: {enabled: true}\nopenai_batch: {enabled: true}", []string{"native_apis.bedrock_batch", "native_apis.openai_batch"}},
+	} {
+		var doc yaml.Node
+		if err := yaml.Unmarshal([]byte(tc.raw), &doc); err != nil {
+			t.Fatal(err)
+		}
+		active, candidate := baseConfig(), baseConfig()
+		candidate.NativeAPIs = *doc.Content[0]
+		for range 2 {
+			changes, err := configreload.Classify(active, candidate)
+			var restart *configreload.RestartRequiredError
+			if !errors.As(err, &restart) || len(changes) != 0 ||
+				!slices.Equal(restart.RestartRequiredFields, tc.want) {
+				t.Fatalf("%s: changes = %v, err = %v; want restart fields %v", tc.raw, changes, err, tc.want)
+			}
+			active, candidate = candidate, active
+		}
+	}
+}
+
+func TestReloadabilityClassify_LiveVisibilityEffectiveNamespaceStartupOnly(t *testing.T) {
+	active, candidate := baseConfig(), baseConfig()
+	candidate.LiveVisibility = &config.LiveVisibilityConfig{}
+	if changes, err := configreload.Classify(active, candidate); err != nil || len(changes) != 0 {
+		t.Fatalf("empty local spelling is not effective change: %v %v", changes, err)
+	}
+	candidate.LiveVisibility.ClusterScope = "production"
+	_, err := configreload.Classify(active, candidate)
+	var rr *configreload.RestartRequiredError
+	if !errors.As(err, &rr) || !containsPath(rr.RestartRequiredFields, "live_visibility.cluster_scope") {
+		t.Fatalf("namespace enabled without restart: %v", err)
+	}
+	active.LiveVisibility = &config.LiveVisibilityConfig{ClusterScope: "production"}
+	candidate.LiveVisibility.ClusterScope = "other"
+	_, err = configreload.Classify(active, candidate)
+	if !errors.As(err, &rr) || active.LiveVisibility.ClusterScope != "production" {
+		t.Fatalf("retarget mutated active process: %v", err)
+	}
+	candidate.LiveVisibility = nil
+	if _, err = configreload.Classify(active, candidate); err == nil {
+		t.Fatal("disable allowed without restart")
 	}
 }
 

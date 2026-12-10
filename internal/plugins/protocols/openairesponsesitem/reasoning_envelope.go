@@ -2,13 +2,13 @@ package openairesponsesitem
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 var envelopeKeyOrder = [...]string{
@@ -39,7 +39,7 @@ func itemError(reason string) error {
 // performs final validation after merge.
 //
 // The returned map is a new caller-owned copy.
-func ParseIncompleteFields(raw []byte) (map[string]json.RawMessage, error) {
+func ParseIncompleteFields(raw []byte) (map[string]jsoncodec.RawMessage, error) {
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return nil, itemError("empty")
 	}
@@ -49,16 +49,16 @@ func ParseIncompleteFields(raw []byte) (map[string]json.RawMessage, error) {
 	if err := rejectDuplicateJSONObjectKeys(raw); err != nil {
 		return nil, err
 	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec := jsoncodec.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
-	var obj map[string]json.RawMessage
+	var obj map[string]jsoncodec.RawMessage
 	if err := dec.Decode(&obj); err != nil {
 		return nil, itemError("malformed")
 	}
 	if obj == nil {
 		return nil, itemError("malformed")
 	}
-	var trailing json.RawMessage
+	var trailing jsoncodec.RawMessage
 	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
 		return nil, itemError("malformed")
 	}
@@ -67,9 +67,9 @@ func ParseIncompleteFields(raw []byte) (map[string]json.RawMessage, error) {
 			return nil, itemError("unknown field")
 		}
 	}
-	out := make(map[string]json.RawMessage, len(obj))
+	out := make(map[string]jsoncodec.RawMessage, len(obj))
 	for k, v := range obj {
-		out[k] = append(json.RawMessage(nil), v...)
+		out[k] = append(jsoncodec.RawMessage(nil), v...)
 	}
 	return out, nil
 }
@@ -78,7 +78,7 @@ func ParseIncompleteFields(raw []byte) (map[string]json.RawMessage, error) {
 // against the exact Opaque allowlist and returns a presence-preserving canonical form.
 //
 // type may be absent on input; it is always emitted as "reasoning" (required semantically).
-func CanonizeReasoningItemOpaque(raw []byte) (json.RawMessage, error) {
+func CanonizeReasoningItemOpaque(raw []byte) (jsoncodec.RawMessage, error) {
 	obj, err := ParseIncompleteFields(raw)
 	if err != nil {
 		return nil, err
@@ -89,7 +89,7 @@ func CanonizeReasoningItemOpaque(raw []byte) (json.RawMessage, error) {
 		return nil, itemError("missing id")
 	}
 	var id string
-	if err := json.Unmarshal(idRaw, &id); err != nil {
+	if err := jsoncodec.Unmarshal(idRaw, &id); err != nil {
 		return nil, itemError("invalid id")
 	}
 	if strings.TrimSpace(id) == "" {
@@ -105,18 +105,18 @@ func CanonizeReasoningItemOpaque(raw []byte) (json.RawMessage, error) {
 		return nil, err
 	}
 
-	out := make(map[string]json.RawMessage, 6)
-	idBytes, err := json.Marshal(id)
+	out := make(map[string]jsoncodec.RawMessage, 6)
+	idBytes, err := jsoncodec.Marshal(id)
 	if err != nil {
 		return nil, itemError("invalid id")
 	}
 	out["id"] = idBytes
-	out["type"] = json.RawMessage(`"reasoning"`)
+	out["type"] = jsoncodec.RawMessage(`"reasoning"`)
 	out["summary"] = sumCanon
 
 	if typRaw, ok := obj["type"]; ok {
 		var typ string
-		if err := json.Unmarshal(typRaw, &typ); err != nil || typ != "reasoning" {
+		if err := jsoncodec.Unmarshal(typRaw, &typ); err != nil || typ != "reasoning" {
 			return nil, itemError("invalid type")
 		}
 	}
@@ -134,13 +134,13 @@ func CanonizeReasoningItemOpaque(raw []byte) (json.RawMessage, error) {
 
 	if encRaw, ok := obj["encrypted_content"]; ok {
 		if isJSONNull(encRaw) {
-			out["encrypted_content"] = json.RawMessage("null")
+			out["encrypted_content"] = jsoncodec.RawMessage("null")
 		} else {
 			var enc string
-			if err := json.Unmarshal(encRaw, &enc); err != nil {
+			if err := jsoncodec.Unmarshal(encRaw, &enc); err != nil {
 				return nil, itemError("invalid encrypted_content")
 			}
-			encBytes, err := json.Marshal(enc)
+			encBytes, err := jsoncodec.Marshal(enc)
 			if err != nil {
 				return nil, itemError("invalid encrypted_content")
 			}
@@ -150,12 +150,12 @@ func CanonizeReasoningItemOpaque(raw []byte) (json.RawMessage, error) {
 
 	if statusRaw, ok := obj["status"]; ok {
 		var status string
-		if err := json.Unmarshal(statusRaw, &status); err != nil {
+		if err := jsoncodec.Unmarshal(statusRaw, &status); err != nil {
 			return nil, itemError("invalid status")
 		}
 		switch status {
 		case "in_progress", "completed", "incomplete":
-			statusBytes, err := json.Marshal(status)
+			statusBytes, err := jsoncodec.Marshal(status)
 			if err != nil {
 				return nil, itemError("invalid status")
 			}
@@ -172,11 +172,11 @@ func CanonizeReasoningItemOpaque(raw []byte) (json.RawMessage, error) {
 	if len(canon) > aipapi.MaxReasoningOpaqueBytes {
 		return nil, itemError("oversize")
 	}
-	return json.RawMessage(canon), nil
+	return jsoncodec.RawMessage(canon), nil
 }
 
 // MarshalEnvelope writes allowlisted fields in deterministic envelope key order.
-func MarshalEnvelope(fields map[string]json.RawMessage) ([]byte, error) {
+func MarshalEnvelope(fields map[string]jsoncodec.RawMessage) ([]byte, error) {
 	var b bytes.Buffer
 	b.WriteByte('{')
 	first := true
@@ -189,7 +189,7 @@ func MarshalEnvelope(fields map[string]json.RawMessage) ([]byte, error) {
 			b.WriteByte(',')
 		}
 		first = false
-		kb, err := json.Marshal(key)
+		kb, err := jsoncodec.Marshal(key)
 		if err != nil {
 			return nil, err
 		}
@@ -201,24 +201,24 @@ func MarshalEnvelope(fields map[string]json.RawMessage) ([]byte, error) {
 	return b.Bytes(), nil
 }
 
-func requireJSONArray(raw json.RawMessage) error {
+func requireJSONArray(raw jsoncodec.RawMessage) error {
 	trim := bytes.TrimSpace(raw)
 	if len(trim) == 0 || trim[0] != '[' {
 		return errors.New("not array")
 	}
-	var arr []json.RawMessage
-	if err := json.Unmarshal(trim, &arr); err != nil {
+	var arr []jsoncodec.RawMessage
+	if err := jsoncodec.Unmarshal(trim, &arr); err != nil {
 		return err
 	}
 	return nil
 }
 
-func canonizeReasoningTextArray(raw json.RawMessage, wantType, errReason string) (json.RawMessage, error) {
+func canonizeReasoningTextArray(raw jsoncodec.RawMessage, wantType, errReason string) (jsoncodec.RawMessage, error) {
 	if err := requireJSONArray(raw); err != nil {
 		return nil, itemError(errReason)
 	}
-	var elems []json.RawMessage
-	if err := json.Unmarshal(bytes.TrimSpace(raw), &elems); err != nil {
+	var elems []jsoncodec.RawMessage
+	if err := jsoncodec.Unmarshal(bytes.TrimSpace(raw), &elems); err != nil {
 		return nil, itemError(errReason)
 	}
 	out := make([]map[string]string, 0, len(elems))
@@ -229,14 +229,14 @@ func canonizeReasoningTextArray(raw json.RawMessage, wantType, errReason string)
 		}
 		out = append(out, item)
 	}
-	b, err := json.Marshal(out)
+	b, err := jsoncodec.Marshal(out)
 	if err != nil {
 		return nil, itemError(errReason)
 	}
-	return json.RawMessage(b), nil
+	return jsoncodec.RawMessage(b), nil
 }
 
-func canonizeReasoningTextElement(raw json.RawMessage, wantType, errReason string) (map[string]string, error) {
+func canonizeReasoningTextElement(raw jsoncodec.RawMessage, wantType, errReason string) (map[string]string, error) {
 	trim := bytes.TrimSpace(raw)
 	if len(trim) == 0 || trim[0] != '{' {
 		return nil, itemError(errReason)
@@ -244,13 +244,13 @@ func canonizeReasoningTextElement(raw json.RawMessage, wantType, errReason strin
 	if err := rejectDuplicateJSONObjectKeys(trim); err != nil {
 		return nil, itemError(errReason)
 	}
-	dec := json.NewDecoder(bytes.NewReader(trim))
+	dec := jsoncodec.NewDecoder(bytes.NewReader(trim))
 	dec.UseNumber()
-	var obj map[string]json.RawMessage
+	var obj map[string]jsoncodec.RawMessage
 	if err := dec.Decode(&obj); err != nil || obj == nil {
 		return nil, itemError(errReason)
 	}
-	var trailing json.RawMessage
+	var trailing jsoncodec.RawMessage
 	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
 		return nil, itemError(errReason)
 	}
@@ -265,7 +265,7 @@ func canonizeReasoningTextElement(raw json.RawMessage, wantType, errReason strin
 		return nil, itemError(errReason)
 	}
 	var typ string
-	if err := json.Unmarshal(typRaw, &typ); err != nil || typ != wantType {
+	if err := jsoncodec.Unmarshal(typRaw, &typ); err != nil || typ != wantType {
 		return nil, itemError(errReason)
 	}
 	textRaw, ok := obj["text"]
@@ -273,24 +273,24 @@ func canonizeReasoningTextElement(raw json.RawMessage, wantType, errReason strin
 		return nil, itemError(errReason)
 	}
 	var text string
-	if err := json.Unmarshal(textRaw, &text); err != nil {
+	if err := jsoncodec.Unmarshal(textRaw, &text); err != nil {
 		return nil, itemError(errReason)
 	}
 	return map[string]string{"type": wantType, "text": text}, nil
 }
 
-func isJSONNull(raw json.RawMessage) bool {
+func isJSONNull(raw jsoncodec.RawMessage) bool {
 	return bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
 }
 
 func rejectDuplicateJSONObjectKeys(raw []byte) error {
-	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec := jsoncodec.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	tok, err := dec.Token()
 	if err != nil {
 		return itemError("malformed")
 	}
-	delim, ok := tok.(json.Delim)
+	delim, ok := tok.(jsoncodec.Delim)
 	if !ok || delim != '{' {
 		return itemError("malformed")
 	}
@@ -300,7 +300,7 @@ func rejectDuplicateJSONObjectKeys(raw []byte) error {
 	return nil
 }
 
-func rejectDuplicateKeysInObject(dec *json.Decoder) error {
+func rejectDuplicateKeysInObject(dec *jsoncodec.Decoder) error {
 	seen := make(map[string]struct{})
 	for dec.More() {
 		keyTok, err := dec.Token()
@@ -323,19 +323,19 @@ func rejectDuplicateKeysInObject(dec *json.Decoder) error {
 	if err != nil {
 		return itemError("malformed")
 	}
-	delim, ok := tok.(json.Delim)
+	delim, ok := tok.(jsoncodec.Delim)
 	if !ok || delim != '}' {
 		return itemError("malformed")
 	}
 	return nil
 }
 
-func skipJSONValueRejectingDuplicateKeys(dec *json.Decoder) error {
+func skipJSONValueRejectingDuplicateKeys(dec *jsoncodec.Decoder) error {
 	tok, err := dec.Token()
 	if err != nil {
 		return itemError("malformed")
 	}
-	if delim, ok := tok.(json.Delim); ok {
+	if delim, ok := tok.(jsoncodec.Delim); ok {
 		switch delim {
 		case '{':
 			return rejectDuplicateKeysInObject(dec)
@@ -349,7 +349,7 @@ func skipJSONValueRejectingDuplicateKeys(dec *json.Decoder) error {
 			if err != nil {
 				return itemError("malformed")
 			}
-			ed, ok := end.(json.Delim)
+			ed, ok := end.(jsoncodec.Delim)
 			if !ok || ed != ']' {
 				return itemError("malformed")
 			}

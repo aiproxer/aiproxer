@@ -3,6 +3,7 @@ package frontend
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiproxer/aiproxer/internal/core/diag"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/anthropic"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/gemini"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/openailegacy"
@@ -80,6 +82,55 @@ func TestBundledFrontends_CertifyIndependentlyWithCapturingExecutor(t *testing.T
 			}
 			if err := cert.ValidateReleaseReady(); err != nil {
 				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestBundledFrontends_UniqueRequestTrace(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, path string
+		mount      funcFrontendMount
+	}{
+		{"openai-responses", "/v1/responses", openairesponses.Mount},
+		{"openresponses", "/openresponses/v1/responses", openresponses.Mount},
+		{"openai-legacy", "/v1/chat/completions", openailegacy.Mount},
+		{"anthropic", "/v1/messages", anthropic.Mount},
+		{"gemini", "/v1beta/models/m:streamGenerateContent?alt=sse", gemini.Mount},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var traceID string
+			executor := &CapturingExecutor{Script: EventScript{Stream: func(ctx context.Context) aipapi.EventStream {
+				traceID = diag.TraceID(ctx)
+				return aipapi.NewFixedEventStream([]aipapi.Event{
+					{Kind: aipapi.EventResponseStarted},
+					{Kind: aipapi.EventMessageStarted},
+					{Kind: aipapi.EventTextDelta, Delta: "ok"},
+					{Kind: aipapi.EventResponseFinished},
+				})
+			}}}
+			h := &MountedHarness{Descriptor: semantic.SubjectDescriptor{ID: tc.name}, Mount: tc.mount, ExecutorBoundary: executor, AuthProvider: allowFrontendTCKAuth{}, ContinuationStore: aipcont.NewMemoryStore()}
+			if err := h.Reset(); err != nil {
+				t.Fatal(err)
+			}
+			seen := map[string]bool{}
+			for i := range 2 {
+				req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(frontendScenarioBody(tc.name, "text-streaming")))
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("X-AIP-Session-ID", "frontend-tck-trace")
+				rec := httptest.NewRecorder()
+				h.Handler.ServeHTTP(rec, req)
+				if rec.Code != http.StatusOK || len(executor.Calls) != i+1 {
+					t.Fatalf("status=%d calls=%d body=%s", rec.Code, len(executor.Calls), rec.Body.String())
+				}
+				id := executor.Calls[i].ID
+				suffix, ok := strings.CutPrefix(id, "call_")
+				if _, err := hex.DecodeString(suffix); !ok || len(suffix) != 16 || err != nil || traceID != id || seen[id] {
+					t.Fatalf("call ID=%q context trace=%q seen=%v", id, traceID, seen)
+				}
+				seen[id] = true
 			}
 		})
 	}

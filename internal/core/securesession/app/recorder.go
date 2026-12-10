@@ -2,13 +2,13 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/securesession/domain"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 const (
@@ -72,7 +72,7 @@ func (r *Recorder) RecordClientTurnAfterGate(ctx context.Context, in ClientTurnR
 		if in.NativeSessionGroup != "" {
 			fields["native_session_group"] = in.NativeSessionGroup
 		}
-		payload, err := json.Marshal(fields)
+		payload, err := jsoncodec.Marshal(fields)
 		if err != nil {
 			return err
 		}
@@ -104,7 +104,7 @@ func (r *Recorder) recordTranscriptDisabledMeta(ctx context.Context, in ClientTu
 			"parts":   ln.Parts,
 		})
 	}
-	res, err := json.Marshal(map[string]any{
+	res, err := jsoncodec.Marshal(map[string]any{
 		"transcript_enabled": false,
 		"redaction_profile":  strings.TrimSpace(pol.RedactionProfile),
 		"audit_mode":         strings.TrimSpace(pol.AuditMode),
@@ -206,12 +206,12 @@ func (r *Recorder) RecordPostHookStreamEvent(ctx context.Context, in StreamEvent
 			"redaction_profile":  strings.TrimSpace(pol.RedactionProfile),
 		}
 		if strings.TrimSpace(in.EventPayloadJSON) != "" {
-			payload["event"] = json.RawMessage(in.EventPayloadJSON)
+			payload["event"] = jsoncodec.RawMessage(in.EventPayloadJSON)
 		}
 		if strings.TrimSpace(in.ProviderCorrelationJSON) != "" {
-			payload["provider_correlation"] = json.RawMessage(in.ProviderCorrelationJSON)
+			payload["provider_correlation"] = jsoncodec.RawMessage(in.ProviderCorrelationJSON)
 		}
-		b, err := json.Marshal(payload)
+		b, err := jsoncodec.Marshal(payload)
 		if err != nil {
 			return err
 		}
@@ -253,19 +253,19 @@ func (r *Recorder) appendStreamAudit(ctx context.Context, in StreamEventRecordIn
 		"raw_payload_denied": !RawAuditAllowed(pol),
 	}
 	if RawAuditAllowed(pol) && strings.TrimSpace(in.EventPayloadJSON) != "" {
-		env["event"] = json.RawMessage(in.EventPayloadJSON)
+		env["event"] = jsoncodec.RawMessage(in.EventPayloadJSON)
 	} else if strings.TrimSpace(in.EventPayloadJSON) != "" {
 		env["event_digest"] = DigestJSONFields(in.EventPayloadJSON, pol)
 	}
 	if pc := strings.TrimSpace(in.ProviderCorrelationJSON); pc != "" {
 		rc := RedactCorrelationJSON(pc, pol)
-		if json.Valid([]byte(rc)) {
-			env["provider_correlation"] = json.RawMessage([]byte(rc))
+		if jsoncodec.Valid([]byte(rc)) {
+			env["provider_correlation"] = jsoncodec.RawMessage([]byte(rc))
 		} else {
 			env["provider_correlation"] = rc
 		}
 	}
-	b, err := json.Marshal(env)
+	b, err := jsoncodec.Marshal(env)
 	if err != nil {
 		return err
 	}

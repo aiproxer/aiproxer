@@ -26,8 +26,8 @@ func StageOpenCode(tb testing.TB) (pluginRoot string) {
   "protocol_max_minor":0,
   "platforms":[{"os":%q,"arch":%q}],
   "exports":[
-    {"kind":"opencode-go","credential_mode":"static","access_scope":"any","process_sharing":"per_instance","credential_contract":{"version":2,"class":"api_key","source":"host_env","env_root":"OPENCODE_GO_API_KEY","slot":"api_key","selection":"quota_pre_output","quota_domain":"opencode-go"}},
-    {"kind":"opencode-zen","credential_mode":"static","access_scope":"any","process_sharing":"per_instance","credential_contract":{"version":2,"class":"api_key","source":"host_env","env_root":"OPENCODE_ZEN_API_KEY","slot":"api_key","selection":"quota_pre_output","quota_domain":"opencode-zen"}}
+    {"kind":"opencode-go","credential_mode":"static","access_scope":"any","process_sharing":"per_instance","execution_class":"inference","credential_contract":{"version":2,"class":"api_key","source":"host_env","env_root":"OPENCODE_GO_API_KEY","slot":"api_key","selection":"quota_pre_output","quota_domain":"opencode-go"}},
+    {"kind":"opencode-zen","credential_mode":"static","access_scope":"any","process_sharing":"per_instance","execution_class":"inference","credential_contract":{"version":2,"class":"api_key","source":"host_env","env_root":"OPENCODE_ZEN_API_KEY","slot":"api_key","selection":"quota_pre_output","quota_domain":"opencode-zen"}}
   ]
 }`, rel, digest, runtime.GOOS, runtime.GOARCH)
 	if err := os.WriteFile(filepath.Join(root, "plugin.backendplugin.json"), []byte(body), 0o600); err != nil {

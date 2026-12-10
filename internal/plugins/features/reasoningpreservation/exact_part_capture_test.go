@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -404,7 +405,7 @@ func TestRestoreMissingReasoning_exactResponsesPositionAndOpaque(t *testing.T) {
 	artifacts := []reasoningpreservation.TurnArtifact{
 		turnArtifact("art-exact", anchor, placedReasoning(1, stored)),
 	}
-	call := aipapi.Call{Messages: []aipapi.Message{assistantMsg(visible...)}}
+	call := itemsCallOf(t, assistantMsg(visible...))
 	got := restoreMissing(t, reasoningpreservation.RestoreInput{
 		Action:        reasoningpreservation.ActionRestore,
 		Call:          &call,
@@ -418,14 +419,13 @@ func TestRestoreMissingReasoning_exactResponsesPositionAndOpaque(t *testing.T) {
 	if got.RestoredBytes != aipapi.ReasoningPayloadBytes(stored.Reasoning) {
 		t.Fatalf("restored bytes = %d, want %d", got.RestoredBytes, aipapi.ReasoningPayloadBytes(stored.Reasoning))
 	}
-	parts := call.Messages[0].Parts
-	if len(parts) != 3 {
-		t.Fatalf("parts=%d want 3", len(parts))
+	if len(call.Items) != 3 {
+		t.Fatalf("items=%d want 3", len(call.Items))
 	}
-	if parts[0].Kind != aipapi.PartText || parts[1].Kind != aipapi.PartReasoning || parts[2].Kind != aipapi.PartJSON {
-		t.Fatalf("exact part must inject at recorded position among neighbors: %+v", parts)
+	if call.Items[0].Kind != aipapi.ItemKindMessage || call.Items[1].Kind != aipapi.ItemKindReasoning || call.Items[2].Kind != aipapi.ItemKindToolCall {
+		t.Fatalf("exact part must inject at recorded position among neighbors: %+v", call.Items)
 	}
-	if !bytes.Equal(parts[1].Reasoning.Opaque, opaque) {
+	if !bytes.Equal(call.Items[1].Reasoning.Reasoning.Opaque, opaque) {
 		t.Fatal("restored opaque must match stored bytes")
 	}
 }
@@ -443,7 +443,7 @@ func TestRestoreMissingReasoning_exactDialectMismatchPolicies(t *testing.T) {
 	}
 	t.Run("reject", func(t *testing.T) {
 		t.Parallel()
-		call := aipapi.Call{Messages: []aipapi.Message{assistantMsg(visible...)}}
+		call := itemsCallOf(t, assistantMsg(visible...))
 		before := cloneCall(t, call)
 		got := restoreMissing(t, reasoningpreservation.RestoreInput{
 			Action:            reasoningpreservation.ActionRestore,
@@ -456,14 +456,14 @@ func TestRestoreMissingReasoning_exactDialectMismatchPolicies(t *testing.T) {
 		if got.Mutated || !got.Exclude {
 			t.Fatalf("reject mismatch want exclude no mutate, got=%+v", got)
 		}
-		if !bytes.Equal([]byte(before.Messages[0].Parts[0].Text), []byte(call.Messages[0].Parts[0].Text)) {
+		if !reflect.DeepEqual(before.Items, call.Items) {
 			t.Fatal("no partial submit")
 		}
 		assertNoSecretLeak(t, got.ReasonCode)
 	})
 	t.Run("log_skip", func(t *testing.T) {
 		t.Parallel()
-		call := aipapi.Call{Messages: []aipapi.Message{assistantMsg(visible...)}}
+		call := itemsCallOf(t, assistantMsg(visible...))
 		got := restoreMissing(t, reasoningpreservation.RestoreInput{
 			Action:            reasoningpreservation.ActionRestore,
 			OnUnrepresentable: reasoningpreservation.PolicyLogSkip,
@@ -495,7 +495,7 @@ func TestRestoreMissingReasoning_invalidStoredExactEnvelope_stateError(t *testin
 	for _, policy := range []string{reasoningpreservation.PolicyReject, reasoningpreservation.PolicyLogSkip} {
 		t.Run(policy, func(t *testing.T) {
 			t.Parallel()
-			call := aipapi.Call{Messages: []aipapi.Message{assistantMsg(visible...)}}
+			call := itemsCallOf(t, assistantMsg(visible...))
 			before := cloneCall(t, call)
 			got, err := reasoningpreservation.RestoreMissingReasoning(reasoningpreservation.RestoreInput{
 				Action:        reasoningpreservation.ActionRestore,
@@ -520,7 +520,7 @@ func TestRestoreMissingReasoning_invalidStoredExactEnvelope_stateError(t *testin
 			if policy == reasoningpreservation.PolicyLogSkip && got.Exclude {
 				t.Fatal("log_skip must not exclude")
 			}
-			if len(call.Messages[0].Parts) != len(before.Messages[0].Parts) {
+			if len(call.Items) != len(before.Items) {
 				t.Fatal("no partial submit on state_error")
 			}
 			assertNoSecretLeak(t, got.ReasonCode)
@@ -614,7 +614,7 @@ func TestStreamObserver_exactReasoningPart_encryptedPresenceRoundTrip(t *testing
 			if !bytes.Equal(snap[0].Reasoning[0].Part.Reasoning.Opaque, opaque) {
 				t.Fatalf("capture/store must keep bytes-equivalent opaque for %s", tc.name)
 			}
-			call := aipapi.Call{Messages: []aipapi.Message{assistantMsg(aipapi.TextPart("visible"))}}
+			call := itemsCallOf(t, assistantMsg(aipapi.TextPart("visible")))
 			got := restoreMissing(t, reasoningpreservation.RestoreInput{
 				Action:        reasoningpreservation.ActionRestore,
 				Call:          &call,
@@ -625,7 +625,7 @@ func TestStreamObserver_exactReasoningPart_encryptedPresenceRoundTrip(t *testing
 			if !got.Mutated || got.RestoredCount != 1 {
 				t.Fatalf("restore: %+v", got)
 			}
-			if !bytes.Equal(call.Messages[0].Parts[0].Reasoning.Opaque, opaque) {
+			if call.Items[0].Kind != aipapi.ItemKindReasoning || call.Items[0].Reasoning == nil || call.Items[0].Reasoning.Reasoning == nil || !bytes.Equal(call.Items[0].Reasoning.Reasoning.Opaque, opaque) {
 				t.Fatalf("restore must keep bytes-equivalent opaque for %s", tc.name)
 			}
 		})
@@ -696,7 +696,7 @@ func TestRestoreMissingReasoning_exactMultipleLayout(t *testing.T) {
 	artifacts := []reasoningpreservation.TurnArtifact{
 		turnArtifact("art-multi", anchor, placedReasoning(0, ra), placedReasoning(2, rb)),
 	}
-	call := aipapi.Call{Messages: []aipapi.Message{assistantMsg(visible...)}}
+	call := itemsCallOf(t, assistantMsg(visible...))
 	got := restoreMissing(t, reasoningpreservation.RestoreInput{
 		Action:        reasoningpreservation.ActionRestore,
 		Call:          &call,
@@ -707,15 +707,14 @@ func TestRestoreMissingReasoning_exactMultipleLayout(t *testing.T) {
 	if !got.Mutated {
 		t.Fatalf("expected restore, got=%+v", got)
 	}
-	parts := call.Messages[0].Parts
-	if len(parts) != 4 {
-		t.Fatalf("parts=%d want 4 layout [rs_a,text,tool,rs_b]", len(parts))
+	if len(call.Items) != 4 {
+		t.Fatalf("items=%d want 4 layout [rs_a,text,tool,rs_b]", len(call.Items))
 	}
-	if parts[0].Kind != aipapi.PartReasoning || parts[1].Kind != aipapi.PartText ||
-		parts[2].Kind != aipapi.PartJSON || parts[3].Kind != aipapi.PartReasoning {
-		t.Fatalf("unexpected layout: %+v", parts)
+	if call.Items[0].Kind != aipapi.ItemKindReasoning || call.Items[1].Kind != aipapi.ItemKindMessage ||
+		call.Items[2].Kind != aipapi.ItemKindToolCall || call.Items[3].Kind != aipapi.ItemKindReasoning {
+		t.Fatalf("unexpected layout: %+v", call.Items)
 	}
-	if !bytes.Contains(parts[0].Reasoning.Opaque, []byte(`"rs_a"`)) || !bytes.Contains(parts[3].Reasoning.Opaque, []byte(`"rs_b"`)) {
+	if !bytes.Contains(call.Items[0].Reasoning.Reasoning.Opaque, []byte(`"rs_a"`)) || !bytes.Contains(call.Items[3].Reasoning.Reasoning.Opaque, []byte(`"rs_b"`)) {
 		t.Fatal("exact opaque order/layout mismatch")
 	}
 }

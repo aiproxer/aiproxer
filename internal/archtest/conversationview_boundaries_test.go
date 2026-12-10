@@ -330,8 +330,10 @@ func TestConversationViewChangedGoFileCountUnderGate(t *testing.T) {
 	changed, err := countChangedGoFiles(root)
 	if err != nil {
 		// Keep explicit local-base policy errors and broken Git repositories
-		// fail closed. A fresh public export may lack the default remote base.
+		// fail closed. A fresh public export may lack the default remote base,
+		// or carry no Git directory at all.
 		if _, explicit := os.LookupEnv("DEV_BASE"); !explicit && opensource.IsOpenSourceTree(root) {
+			skipWithoutGitDirectory(t, root)
 			if _, headErr := runCmd(root, "git", "rev-parse", "--verify", "HEAD^{commit}"); headErr == nil {
 				skipMissingPublicBaseline(t, root, "origin/main")
 			}

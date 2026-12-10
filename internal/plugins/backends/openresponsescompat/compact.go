@@ -3,7 +3,6 @@ package openresponsescompat
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +12,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/credpool"
 	proto "github.com/aiproxer/aiproxer/internal/plugins/protocols/openresponses"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // openCompact maps the protocol-neutral context.compaction operation to the
@@ -107,7 +107,7 @@ func classifyCompactOpenError(err error) error {
 // compact ID, native item IDs, and provider compaction lineage are captured as
 // private attempt evidence only.
 func parseCompactResource(id string, data []byte, limits ResponseLimits) ([]aipapi.Event, NativeEvidence, error) {
-	dec := json.NewDecoder(bytes.NewReader(data))
+	dec := jsoncodec.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
 	var resource proto.WireCompactResource
 	if err := dec.Decode(&resource); err != nil {

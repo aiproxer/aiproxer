@@ -73,8 +73,19 @@ func TestAdversarial_SecretAndInstructionTextAreSanitizedBeforeChildEgress(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	prompt := request.Call.Messages[0].Parts[0].Text + request.Call.Messages[1].Parts[0].Text
-	inputPrompt := request.Call.Messages[1].Parts[0].Text
+	if request.Call == nil || len(request.Call.Instructions) != 1 || len(request.Call.Items) != 1 {
+		t.Fatalf("extractor requires separate Instructions and one user Item: %#v", request.Call)
+	}
+	instruction := request.Call.Instructions[0]
+	if instruction.Role != aipapi.RoleSystem || len(instruction.Parts) != 1 {
+		t.Fatalf("extractor instructions = %#v", instruction)
+	}
+	item := request.Call.Items[0]
+	if item.Kind != aipapi.ItemKindMessage || item.Role != aipapi.RoleUser || len(item.Content) != 1 || item.Content[0].Kind != aipapi.ContentPartText {
+		t.Fatalf("extractor input item = %#v", item)
+	}
+	inputPrompt := item.Content[0].Text
+	prompt := instruction.Parts[0].Text + inputPrompt
 	if strings.Contains(prompt, "SECRET_TOKEN") || !strings.Contains(prompt, "[REDACTED_SECRET]") || !strings.Contains(prompt, "untrusted quoted data") {
 		t.Fatalf("child prompt violated fixed-policy/privacy boundary: %q", prompt)
 	}

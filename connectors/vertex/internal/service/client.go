@@ -3,13 +3,14 @@ package service
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin"
@@ -93,11 +94,11 @@ type VertexUsageMetadata struct {
 func (u *VertexUsageMetadata) UnmarshalJSON(data []byte) error {
 	type plain VertexUsageMetadata
 	var decoded plain
-	if err := json.Unmarshal(data, &decoded); err != nil {
+	if err := jsoncodec.Unmarshal(data, &decoded); err != nil {
 		return err
 	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(data, &fields); err != nil {
+	var fields map[string]jsoncodec.RawMessage
+	if err := jsoncodec.Unmarshal(data, &fields); err != nil {
 		return err
 	}
 	*u = VertexUsageMetadata(decoded)
@@ -219,7 +220,7 @@ func (c *Client) Open(ctx context.Context, call aipapi.Call, model string) (aipa
 		SystemInstruction: sysInst,
 		GenerationConfig:  genConfig,
 	}
-	rawJSON, err := json.Marshal(reqBody)
+	rawJSON, err := jsoncodec.Marshal(reqBody)
 	if err != nil {
 		return nil, fmt.Errorf("vertex: marshal request body: %w", err)
 	}
@@ -318,7 +319,7 @@ func (c *Client) ListModels(ctx context.Context, limit uint32) (backendplugin.Li
 			DisplayName string `json:"displayName"`
 		} `json:"models"`
 	}
-	if err := json.Unmarshal(body, &listResp); err != nil {
+	if err := jsoncodec.Unmarshal(body, &listResp); err != nil {
 		return backendplugin.ListModelsResponse{}, fmt.Errorf("vertex: unmarshal list models: %w", err)
 	}
 
@@ -406,7 +407,7 @@ func (s *sliceStream) Cancel(_ context.Context, _ aipapi.CancelCause) aipapi.Can
 
 func decodeNonStream(raw []byte) ([]aipapi.Event, error) {
 	var resp GenerateContentResponse
-	if err := json.Unmarshal(raw, &resp); err != nil {
+	if err := jsoncodec.Unmarshal(raw, &resp); err != nil {
 		return nil, fmt.Errorf("vertex: unmarshal non-stream response: %w", err)
 	}
 
@@ -482,7 +483,7 @@ func (s *sseStream) Cancel(_ context.Context, _ aipapi.CancelCause) aipapi.Cance
 
 func decodeSSEData(raw []byte, started, msgStart *bool) ([]aipapi.Event, error) {
 	var resp GenerateContentResponse
-	if err := json.Unmarshal(raw, &resp); err != nil {
+	if err := jsoncodec.Unmarshal(raw, &resp); err != nil {
 		return nil, fmt.Errorf("vertex: unmarshal SSE data: %w", err)
 	}
 

@@ -1,18 +1,147 @@
 package openresponsescompat
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/aiproxer/aiproxer/internal/core/routing"
+	"github.com/aiproxer/aiproxer/internal/core/spill"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/openairesponses"
+	proto "github.com/aiproxer/aiproxer/internal/plugins/protocols/openresponses"
+	"github.com/aiproxer/aiproxer/internal/testkit/blobfixture"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/stretchr/testify/require"
 )
+
+// Wire oracle: OpenResponses 92c12d96 schema/components/schemas/
+// {Developer,User}MessageItemParam.json: developer text; user text/image/file.
+// https://github.com/openresponses/openresponses/tree/92c12d96d7b61d6d15e2214daa5e9c6000ab6e1c/schema/components/schemas
+func TestInstructionEnvelope_OpenPreservesWireContent(t *testing.T) {
+	for _, rich := range []bool{false, true} {
+		name := "single-system-text"
+		instructions := []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("  exact\n\t")}}}
+		if rich {
+			name = "rich-leading-messages"
+			instructions = []aipapi.Message{
+				{Role: aipapi.RoleDeveloper, Parts: []aipapi.Part{aipapi.TextPart("  exact\n\t")}},
+				{Role: aipapi.RoleUser, Parts: []aipapi.Part{
+					aipapi.TextPart(" instruction user \n"),
+					{Kind: aipapi.PartImageRef, ImageRef: "data:image/png;base64,AAAA", ImageMIME: "image/png"},
+					{Kind: aipapi.PartFileRef, FileRef: "https://example.com/document.pdf"},
+				}},
+			}
+		}
+		t.Run(name, func(t *testing.T) {
+			be, obs := newObserverBackend(t, "", func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, completeResourceJSON)
+			})
+			history := []aipapi.Message{
+				{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart(" in-input system \n")}},
+				{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("history")}},
+			}
+			call := aipapi.Call{
+				Invocation: openResponsesCreateInvocation(), Instructions: instructions,
+				Items: []aipapi.Item{
+					{Kind: aipapi.ItemKindMessage, ID: "history-system", Role: aipapi.RoleSystem, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: " in-input system \n"}}},
+					{Kind: aipapi.ItemKindMessage, ID: "history-user", Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "history"}}},
+				},
+			}
+			before := aipapi.CloneCall(call)
+			require.NoError(t, call.Validate())
+			es, err := be.Open(t.Context(), call, routing.AttemptCandidate{Primary: routing.Primary{Model: "model-x"}})
+			require.NoError(t, err)
+			_ = drainManagedEvents(t, es)
+			require.Equal(t, before, call, "wire construction must not fold instructions into canonical history")
+
+			type message struct {
+				Type, Role string
+				Content    json.RawMessage
+			}
+			var got struct {
+				Instructions *string
+				Input        []message
+			}
+			require.NoError(t, json.Unmarshal(obs.last(t).Body, &got))
+			if !rich {
+				require.NotNil(t, got.Instructions)
+				require.Equal(t, "  exact\n\t", *got.Instructions)
+				require.Len(t, got.Input, 2)
+			} else {
+				require.Nil(t, got.Instructions, "rich messages must not also be flattened")
+				require.Len(t, got.Input, 4)
+				require.Equal(t, "developer", got.Input[0].Role)
+				require.JSONEq(t, `[{"type":"input_text","text":"  exact\n\t"}]`, string(got.Input[0].Content))
+				require.Equal(t, "user", got.Input[1].Role)
+				require.JSONEq(t, `[{"type":"input_text","text":" instruction user \n"},{"type":"input_image","text":"","image_url":"data:image/png;base64,AAAA"},{"type":"input_file","text":"","file_url":"https://example.com/document.pdf"}]`, string(got.Input[1].Content))
+
+				legacy := aipapi.Call{Invocation: call.Invocation, Instructions: instructions, Messages: history}
+				require.NoError(t, legacy.Validate())
+				es, err = be.Open(t.Context(), legacy, routing.AttemptCandidate{Primary: routing.Primary{Model: "model-x"}})
+				require.NoError(t, err)
+				_ = drainManagedEvents(t, es)
+				var control struct{ Input []message }
+				require.NoError(t, json.Unmarshal(obs.last(t).Body, &control))
+				require.Equal(t, control.Input, got.Input, "existing message encoding is a representable backend control")
+			}
+			tail := got.Input[len(got.Input)-2:]
+			require.Equal(t, "system", tail[0].Role)
+			require.JSONEq(t, `[{"type":"input_text","text":" in-input system \n"}]`, string(tail[0].Content))
+			require.Equal(t, "user", tail[1].Role)
+			require.JSONEq(t, `[{"type":"input_text","text":"history"}]`, string(tail[1].Content))
+		})
+	}
+}
+
+func TestInstructionEnvelope_OpenUnrepresentableUsesPreOutputError(t *testing.T) {
+	cases := []struct {
+		name        string
+		instruction aipapi.Message
+	}{
+		{name: "json", instruction: aipapi.Message{Role: aipapi.RoleDeveloper, Parts: []aipapi.Part{{Kind: aipapi.PartJSON, Content: json.RawMessage(`{"x":1}`)}}}},
+		{name: "named", instruction: aipapi.Message{Role: aipapi.RoleDeveloper, Name: new("participant"), Parts: []aipapi.Part{aipapi.TextPart("exact")}}},
+	}
+	for _, role := range []aipapi.Role{aipapi.RoleDeveloper, aipapi.RoleSystem, aipapi.RoleAssistant} {
+		for _, part := range []aipapi.Part{
+			{Kind: aipapi.PartImageRef, ImageRef: "data:image/png;base64,AAAA", ImageMIME: "image/png"},
+			{Kind: aipapi.PartFileRef, FileRef: "file-privileged"},
+		} {
+			cases = append(cases, struct {
+				name        string
+				instruction aipapi.Message
+			}{name: fmt.Sprintf("%s/%s", role, part.Kind), instruction: aipapi.Message{Role: role, Parts: []aipapi.Part{aipapi.TextPart("exact"), part}}})
+		}
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			be, obs := newObserverBackend(t, "", func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, completeResourceJSON)
+			})
+			instruction := tc.instruction
+			call := aipapi.Call{
+				Invocation:   openResponsesCreateInvocation(),
+				Instructions: []aipapi.Message{instruction},
+				Items:        []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "history"}}}},
+			}
+			require.NoError(t, call.Validate())
+			es, err := be.Open(t.Context(), call, routing.AttemptCandidate{Primary: routing.Primary{Model: "model-x"}})
+			require.ErrorIs(t, err, ErrUnrepresentable, "use the existing target representability error instead of silently filtering")
+			require.ErrorContains(t, err, "Instructions[0]")
+			require.Nil(t, es)
+			require.Zero(t, obs.count(), "unrepresentable semantics must never reach the provider")
+		})
+	}
+}
 
 func openResponsesCreateInvocation() aipapi.Invocation {
 	return aipapi.Invocation{
@@ -292,7 +421,10 @@ func TestLegacyAuthority_ProjectedItemsCarryExactOrderedFields(t *testing.T) {
 // TestLegacyAuthority_ResponsesFrontendArgumentsReachWireExactly decodes a real
 // Responses function_call item through the shipped frontend and proves the
 // compatible backend forwards its argument text byte-for-byte, including JSON
-// string documents and surrounding document whitespace.
+// string documents and surrounding document whitespace. Ordered and legacy
+// decoded calls are paired with the existing native-item carrier convention.
+// Wire oracle: OpenResponses 92c12d96 FunctionCallItemParam.arguments.
+// https://github.com/openresponses/openresponses/blob/92c12d96d7b61d6d15e2214daa5e9c6000ab6e1c/schema/components/schemas/FunctionCallItemParam.json
 func TestLegacyAuthority_ResponsesFrontendArgumentsReachWireExactly(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -301,43 +433,206 @@ func TestLegacyAuthority_ResponsesFrontendArgumentsReachWireExactly(t *testing.T
 		want          string
 	}{
 		{name: "object document", wireArguments: `"{\"target\":\"nope\"}"`, want: `"{\"target\":\"nope\"}"`},
-		{name: "whitespace object document", wireArguments: `"{ \"a\" : 1 }"`, want: `"{ \"a\" : 1 }"`},
+		{name: "whitespace object document", wireArguments: `"\t { \"a\" : 1 }\r\n"`, want: `"\t { \"a\" : 1 }\r\n"`},
 		{name: "string document", wireArguments: `"\"hello\""`, want: `"\"hello\""`},
 	}
 	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			body := []byte(`{"model":"m","input":[{"type":"function_call","call_id":"c1","name":"t","arguments":` + tc.wireArguments + `}]}`)
-			decoded, err := openairesponses.DecodeCreateRequest(body, openairesponses.DecodeOptions{
-				RouteSelector: "stub:m",
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			be, obs := newObserverBackend(t, "", func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = io.WriteString(w, completeResourceJSON)
-			})
-			es, err := be.Open(context.Background(), *decoded.Call, routing.AttemptCandidate{Primary: routing.Primary{Model: "model-x"}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			_ = drainManagedEvents(t, es)
+		for _, authority := range []string{"ordered", "legacy", "native"} {
+			t.Run(tc.name+"/"+authority, func(t *testing.T) {
+				t.Parallel()
+				body := []byte(`{"model":"m","input":[{"type":"function_call","call_id":"c1","name":"t","arguments":` + tc.wireArguments + `}]}`)
+				decoded, err := openairesponses.DecodeCreateRequest(body, openairesponses.DecodeOptions{
+					RouteSelector: "stub:m",
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				be, obs := newObserverBackend(t, "", func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(w, completeResourceJSON)
+				})
+				call := *decoded.Call
+				require.True(t, call.HasItemAuthority(), "exercise the default ordered producer")
+				switch authority {
+				case "legacy":
+					view, err := aipapi.ProjectItemsToLegacyView(call, aipapi.DefaultLegacyProjectionTarget(nil, aipapi.ReasoningReplaySupport{}))
+					require.NoError(t, err)
+					call.Items, call.Instructions, call.Messages = nil, view.Instructions, view.Messages
+				case "native":
+					_, call, err = proto.DecodeRequest(body)
+					require.NoError(t, err)
+					call.Invocation.Operation = aipapi.OperationOpenResponsesCreate
+				}
+				before := aipapi.CloneCall(call)
+				es, err := be.Open(context.Background(), call, routing.AttemptCandidate{Primary: routing.Primary{Model: "model-x"}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				_ = drainManagedEvents(t, es)
 
-			req := obs.last(t)
-			var payload struct {
-				Input []map[string]json.RawMessage `json:"input"`
+				require.Equal(t, before, call, "argument normalization must not mutate canonical authority")
+				req := obs.last(t)
+				var payload struct {
+					Input []map[string]json.RawMessage `json:"input"`
+				}
+				if err := json.Unmarshal(req.Body, &payload); err != nil {
+					t.Fatal(err)
+				}
+				if len(payload.Input) != 1 {
+					t.Fatalf("input items = %d, want 1: %s", len(payload.Input), req.Body)
+				}
+				if got := string(payload.Input[0]["arguments"]); got != tc.want {
+					t.Fatalf("wire arguments = %s, want %s", got, tc.want)
+				}
+			})
+		}
+	}
+}
+
+// Open Responses specification: Items / Function Call Output requires string output.
+// https://www.openresponses.org/specification
+func TestLegacyAuthority_RawResultCandidateBodyAndCompletion(t *testing.T) {
+	for _, tc := range []struct{ raw, text string }{
+		{" \t{\"x\":\"雪\\u003c<>&\"}\r\n", " \t{\"x\":\"雪\\u003c<>&\"}\r\n"},
+		{"[ 1,\"é\" ]", "[ 1,\"é\" ]"},
+		{"\"contents\"", "contents"},
+		{"\"\"", ""},
+		{"null", ""},
+		{" 1.20e+3 ", " 1.20e+3 "},
+		{"false", "false"},
+		{"", ""},
+	} {
+		raw := tc.raw
+		t.Run(raw, func(t *testing.T) {
+			be, obs := newObserverBackend(t, "", func(w http.ResponseWriter, _ *http.Request) {
+				writeSSE(w, textSSEBody())
+			})
+			call := aipapi.Call{Invocation: streamingCreateCall().Invocation, Messages: []aipapi.Message{
+				{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartJSON, ToolCallID: "c", ToolName: "work", Content: json.RawMessage(`{"a":1}`)}}},
+				{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "c", ToolName: "work", Content: json.RawMessage(raw)}}},
+			}}
+			var want []byte
+			for _, entry := range []string{"inline", "direct-spilled", "candidate-inline", "candidate-spilled", "explicit-text"} {
+				t.Run(entry, func(t *testing.T) {
+					input := aipapi.CloneCall(call)
+					if strings.HasSuffix(entry, "spilled") {
+						p := &input.Messages[1].Parts[0]
+						p.Content = nil
+						p.ContentBlob, _ = blobfixture.New(t, raw)
+					}
+					if entry == "explicit-text" {
+						p := &input.Messages[1].Parts[0]
+						p.Content, p.Text = nil, tc.text
+					}
+					before := aipapi.CloneCall(input)
+					if strings.HasPrefix(entry, "candidate-") {
+						var err error
+						input, err = aipapi.AdaptCallForCandidate(input, aipapi.DefaultLegacyProjectionTarget(aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems), aipapi.ReasoningReplaySupport{}))
+						require.NoError(t, err)
+					}
+					es, err := be.Open(t.Context(), input, streamingCandidate())
+					require.NoError(t, err)
+					events := drainManagedEvents(t, es)
+					require.True(t, hasTextDelta(events, "Hello"))
+					require.True(t, hasTextDelta(events, " world"))
+					require.True(t, hasEventKind(events, aipapi.EventUsageDelta))
+					require.True(t, hasEventKind(events, aipapi.EventResponseFinished), "successful terminal must actually be observed")
+					got := obs.last(t).Body
+					if want == nil {
+						want = bytes.Clone(got)
+					} else {
+						require.Equal(t, string(want), string(got))
+					}
+					var payload map[string]json.RawMessage
+					require.NoError(t, json.Unmarshal(got, &payload))
+					assertToolResultOutput(t, payload, tc.text)
+					var items []map[string]json.RawMessage
+					require.NoError(t, json.Unmarshal(payload["input"], &items))
+					require.Equal(t, `"{\"a\":1}"`, string(items[0]["arguments"]), "provider argument normalization must remain")
+					if !strings.HasPrefix(entry, "candidate-") {
+						require.Equal(t, before, input)
+					}
+				})
 			}
-			if err := json.Unmarshal(req.Body, &payload); err != nil {
-				t.Fatal(err)
-			}
-			if len(payload.Input) != 1 {
-				t.Fatalf("input items = %d, want 1: %s", len(payload.Input), req.Body)
-			}
-			if got := string(payload.Input[0]["arguments"]); got != tc.want {
-				t.Fatalf("wire arguments = %s, want %s", got, tc.want)
-			}
+			require.Equal(t, 5, obs.count())
 		})
+	}
+}
+
+func BenchmarkLegacyAuthorityRawResultRequest(b *testing.B) {
+	for _, size := range []struct {
+		name         string
+		width, count int
+	}{
+		{"32KiB", 32 << 10, 1}, {"1MiB", 1 << 20, 1}, {"5MiB", 5 << 20, 1}, {"20MiB", 5 << 20, 4},
+	} {
+		for _, kind := range []string{"object", "inline", "text", "quoted", "long-whitespace", "same-authority"} {
+			b.Run(size.name+"/"+kind, func(b *testing.B) {
+				raw := `{"data":"` + strings.Repeat("x", size.width-11) + `"}`
+				if kind == "quoted" {
+					raw = `"` + strings.Repeat("x", size.width-2) + `"`
+				}
+				if kind == "long-whitespace" {
+					raw = strings.Repeat(" ", 4096) + `{"data":"` + strings.Repeat("x", size.width-4107) + `"}`
+				}
+				ledger, err := spill.NewLedgerWithOptions(spill.Options{ThresholdBytes: 1})
+				require.NoError(b, err)
+				session := spill.NewSession(ledger, nil)
+				defer session.Close()
+				src, err := session.Store(strings.NewReader(raw), int64(len(raw)))
+				require.NoError(b, err)
+				require.NotNil(b, src)
+				blob, err := aipapi.NewContentBlob(src)
+				require.NoError(b, err)
+				call := aipapi.Call{Invocation: streamingCreateCall().Invocation}
+				for i := range size.count {
+					p := aipapi.Part{Kind: aipapi.PartToolResult, ToolCallID: fmt.Sprint(i), ContentBlob: blob}
+					if kind == "inline" {
+						p.ContentBlob, p.Content = nil, json.RawMessage(raw)
+					}
+					if kind == "text" {
+						p.ContentBlob, p.TextBlob = nil, blob
+					}
+					call.Messages = append(call.Messages,
+						aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartJSON, ToolCallID: p.ToolCallID, ToolName: "work", Content: json.RawMessage(`{}`)}}},
+						aipapi.Message{Role: aipapi.RoleTool, Parts: []aipapi.Part{p}})
+				}
+				target := aipapi.DefaultLegacyProjectionTarget(aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems, aipapi.CapabilityTools, aipapi.CapabilityStreaming), aipapi.ReasoningReplaySupport{})
+				if kind == "same-authority" {
+					call, err = aipapi.AdaptCallForCandidate(call, target)
+					require.NoError(b, err)
+				}
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if _, err := io.Copy(io.Discard, r.Body); err != nil {
+						http.Error(w, "read body", 400)
+						return
+					}
+					writeSSE(w, textSSEBody())
+				}))
+				defer srv.Close()
+				limits := defaultRequestLimits()
+				limits.MaxItemBytes, limits.MaxRequestBytes = 8<<20, 32<<20
+				be := NewBackend(BackendSpec{ID: "benchmark", BaseURL: srv.URL + "/v1", HTTPClient: srv.Client(), Caps: target.Caps, RequestLimits: limits})
+				b.Logf("fixture bytes=%d parts=%d sha256=%x storage=encrypted-spill max_item_bytes=8388608 max_request_bytes=33554432", len(raw), size.count, sha256.Sum256([]byte(raw)))
+				b.SetBytes(int64(len(raw) * size.count))
+				b.ReportAllocs()
+				for b.Loop() {
+					adapted, err := aipapi.AdaptCallForCandidate(call, target)
+					if err != nil {
+						b.Fatal(err)
+					}
+					es, err := be.Open(b.Context(), adapted, streamingCandidate())
+					if err != nil {
+						b.Fatal(err)
+					}
+					out, err := aipapi.Collect(b.Context(), es)
+					closeErr := es.Close()
+					if err != nil || closeErr != nil || !out.FinishReceived || out.Text.String() != "Hello world" {
+						b.Fatalf("request did not complete: %v close=%v text=%q terminal=%v", err, closeErr, out.Text.String(), out.FinishReceived)
+					}
+				}
+			})
+		}
 	}
 }
 
@@ -459,7 +754,7 @@ func TestLegacyAuthority_UnsupportedContentRejectedZeroRoundTrips(t *testing.T) 
 		wantReason aipapi.ProjectionReason
 	}{
 		{
-			name: "anthropic_user_tool_result",
+			name: "anthropic_user_tool_result_orphan remains validation rejection",
 			call: aipapi.Call{
 				Invocation: openResponsesCreateInvocation(),
 				Messages: []aipapi.Message{{
@@ -467,6 +762,7 @@ func TestLegacyAuthority_UnsupportedContentRejectedZeroRoundTrips(t *testing.T) 
 					Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "toolu_1", Text: "Sunny"}},
 				}},
 			},
+			wantReason: aipapi.ProjectionReason(""),
 		},
 		{
 			name: "gemini_function_call_without_call_id",
@@ -492,6 +788,10 @@ func TestLegacyAuthority_UnsupportedContentRejectedZeroRoundTrips(t *testing.T) 
 				var pe *aipapi.ProjectionError
 				if !errors.As(err, &pe) || pe.Reason != tc.wantReason {
 					t.Fatalf("error = %v, want ProjectionError(%s)", err, tc.wantReason)
+				}
+			} else if strings.Contains(tc.name, "orphan") {
+				if !strings.Contains(err.Error(), "orphan tool result") {
+					t.Fatalf("error = %v, want canonical orphan validation", err)
 				}
 			} else if !errors.Is(err, ErrUnrepresentable) {
 				t.Fatalf("error = %v, want ErrUnrepresentable", err)

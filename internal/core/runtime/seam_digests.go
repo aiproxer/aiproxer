@@ -4,8 +4,9 @@ import (
 	"crypto/hmac"
 	crand "crypto/rand"
 	"crypto/sha256"
-	"encoding/json"
+	"hash"
 
+	"github.com/aiproxer/aiproxer/internal/canonicaljson"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
@@ -46,6 +47,10 @@ const seamDigestMaxItems = 128
 // bookkeeping. An empty trajectory yields no digests; a marshal failure
 // yields no digests rather than a fabricated attribution.
 //
+// Each entry is the same [itemSemanticLeaf] the ordered instruction identity
+// computes for its own records, so one leaf can serve both feeds when they
+// agree on the key and the trajectory prefix.
+//
 // The key is the process-stable secret borrowed from the process service:
 // the same prompt hashed under the same process yields the same digests
 // (stable across generation rebuilds), while different processes yield
@@ -62,12 +67,10 @@ const seamDigestMaxItems = 128
 //
 // Cost: one bounded hash pass over the model-bound request. Only the first
 // seamDigestMaxItems entries are projected and marshaled, so a huge
-// trajectory pays only for the retained prefix; each selected entry still
-// costs O(entry bytes) to marshal and hash, with the marshaled JSON held
-// transiently per entry and only 32 bytes retained per entry. Callers gate
+// trajectory pays only for the retained prefix. JSON encoding streams into
+// the HMAC and retains only 32 bytes per entry. Callers gate
 // it behind the seam-digests enable switch (off by default), and only for
-// the request the backend actually receives, per B-leg. The wire/large-body
-// path carries no canonical call and feeds no digests. No per-request state
+// the request the backend actually receives, per B-leg. No per-request state
 // is cached: every B-leg hashes its own provider-bound call.
 //
 // Privacy: the digests are HMAC-SHA256 under a process-stable secret that is
@@ -83,17 +86,46 @@ func seamItemDigests(call aipapi.Call, key SeamDigestKey) [][32]byte {
 		return nil
 	}
 	out := make([][32]byte, len(items))
+	hasher := newItemLeafHasher(key)
 	for i := range items {
-		item := items[i]
-		item.ID = ""
-		item.Status = ""
-		raw, err := json.Marshal(item)
-		if err != nil {
+		leaf, ok := hasher.leaf(items[i])
+		if !ok {
 			return nil
 		}
-		mac := hmac.New(sha256.New, key[:])
-		mac.Write(raw)
-		copy(out[i][:], mac.Sum(nil))
+		out[i] = leaf
 	}
 	return out
+}
+
+// itemSemanticLeaf returns the keyed semantic leaf of one normalized
+// trajectory item: HMAC-SHA256 under key over the canonical item encoding with
+// proxy-owned traceability (item ID and status) stripped. It is the single
+// definition both diagnostic feeds use, so a leaf the seam feed computed is
+// interchangeable with one the ordered instruction identity computes itself.
+// It reports false when the item cannot be encoded as one canonical value; the
+// caller then publishes no digest rather than a fabricated one.
+func itemSemanticLeaf(item aipapi.Item, key SeamDigestKey) ([32]byte, bool) {
+	return newItemLeafHasher(key).leaf(item)
+}
+
+// itemLeafHasher computes item semantic leaves under one key. It keeps one
+// keyed HMAC and resets it per item, so hashing a trajectory does not allocate
+// a fresh MAC (and its key pads) for every entry. It is not safe for concurrent
+// use; each feed run owns its instance.
+type itemLeafHasher struct {
+	mac hash.Hash
+}
+
+func newItemLeafHasher(key SeamDigestKey) *itemLeafHasher {
+	return &itemLeafHasher{mac: hmac.New(sha256.New, key[:])}
+}
+
+func (h *itemLeafHasher) leaf(item aipapi.Item) ([32]byte, bool) {
+	h.mac.Reset()
+	if _, err := canonicaljson.WriteItemJSON(h.mac, providerInstructionItem(item)); err != nil {
+		return [32]byte{}, false
+	}
+	var leaf [32]byte
+	h.mac.Sum(leaf[:0])
+	return leaf, true
 }

@@ -497,10 +497,18 @@ func TestPhase83_auxiliaryInheritSkipsSecondAdmit(t *testing.T) {
 	if conc.admitCount.Load() != 1 {
 		t.Fatalf("inherit must not re-admit; count=%d", conc.admitCount.Load())
 	}
-	if requestAuthorityFrom(childCtx) != requestAuthorityFrom(parentCtx) {
-		t.Fatal("inherit must reuse parent authority state")
+	parent, child := requestAuthorityFrom(parentCtx), requestAuthorityFrom(childCtx)
+	if child == nil || child == parent || child.LeaseID != parent.LeaseID || len(child.Decision.Stack.Entries()) != 0 {
+		t.Fatal("inherit must borrow occupancy without owning parent reservations")
+	}
+	_ = ex.releaseRequestAuthority(childCtx)
+	if conc.released.Load() != 0 {
+		t.Fatal("child must not release inherited occupancy")
 	}
 	_ = ex.releaseRequestAuthority(parentCtx)
+	if conc.released.Load() != 1 {
+		t.Fatal("parent must release its own occupancy")
+	}
 }
 
 func TestPhase83_uncommittedReleaseFreesLease(t *testing.T) {

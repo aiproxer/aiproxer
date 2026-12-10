@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"hash"
 	"slices"
 	"strings"
 
@@ -50,35 +51,33 @@ func (h *TranscriptHistoryCoordinator) ComputeHistoryAndUserMessage(
 	messages []aipapi.Message,
 	state historyState,
 ) TranscriptResult {
+	return h.computeHistoryAndUserMessage(messages, state, sha256.New())
+}
+
+func (h *TranscriptHistoryCoordinator) computeHistoryAndUserMessage(messages []aipapi.Message, state historyState, digest hash.Hash) TranscriptResult {
 	n := state.messageCount
-
-	// Fresh process: no prior history.
 	if n == 0 || state.prefixHash == "" {
+		appendMessageHash(digest, messages)
 		return TranscriptResult{
 			UserMessage:  serializeTranscript(messages),
-			HistoryState: newHistoryState(messages),
+			HistoryState: historyState{messageCount: len(messages), prefixHash: hex.EncodeToString(digest.Sum(nil))},
 		}
 	}
 
-	// Check for divergence: hash the first n messages and compare.
-	currentPrefixHash := hashMessagesPrefix(messages, min(n, len(messages)))
-	if currentPrefixHash != state.prefixHash || len(messages) < n {
-		// History diverged or shrank — caller must reset the agent process.
-		// We return the full transcript; the caller is responsible for
-		// killing/respawning the process before sending it.
-		return TranscriptResult{
-			UserMessage:  serializeTranscript(messages),
-			HistoryState: newHistoryState(messages),
-			ResetNeeded:  true,
-		}
+	prefixEnd := min(n, len(messages))
+	if prefixEnd < 0 {
+		prefixEnd = len(messages)
 	}
-
-	// Same message list as last turn (e.g. client retry).
-	if len(messages) == n {
-		return TranscriptResult{
-			UserMessage:  extractLastUserMessage(messages),
-			HistoryState: state,
-		}
+	appendMessageHash(digest, messages[:prefixEnd])
+	currentPrefixHash := hex.EncodeToString(digest.Sum(nil))
+	reset := currentPrefixHash != state.prefixHash || len(messages) < n
+	if !reset && len(messages) == n {
+		return TranscriptResult{UserMessage: extractLastUserMessage(messages), HistoryState: state}
+	}
+	appendMessageHash(digest, messages[prefixEnd:])
+	next := historyState{messageCount: len(messages), prefixHash: hex.EncodeToString(digest.Sum(nil))}
+	if reset {
+		return TranscriptResult{UserMessage: serializeTranscript(messages), HistoryState: next, ResetNeeded: true}
 	}
 
 	// Append-only: serialize from n to end.
@@ -88,7 +87,7 @@ func (h *TranscriptHistoryCoordinator) ComputeHistoryAndUserMessage(
 	}
 	return TranscriptResult{
 		UserMessage:  tail,
-		HistoryState: newHistoryState(messages),
+		HistoryState: next,
 	}
 }
 
@@ -227,15 +226,8 @@ func extractLastUserMessage(messages []aipapi.Message) string {
 	return ""
 }
 
-// hashMessagesPrefix computes a stable SHA-256 hash of the first endExclusive
-// messages, used for conversation-prefix divergence detection.
-func hashMessagesPrefix(messages []aipapi.Message, endExclusive int) string {
-	if endExclusive <= 0 || endExclusive > len(messages) {
-		endExclusive = len(messages)
-	}
-	h := sha256.New()
-	for i := range endExclusive {
-		m := messages[i]
+func appendMessageHash(h hash.Hash, messages []aipapi.Message) {
+	for _, m := range messages {
 		_, _ = fmt.Fprintf(h, "%s|", m.Role)
 		for _, p := range m.Parts {
 			switch p.Kind {
@@ -248,14 +240,5 @@ func hashMessagesPrefix(messages []aipapi.Message, endExclusive int) string {
 			}
 		}
 		h.Write([]byte{'\n'})
-	}
-	return hex.EncodeToString(h.Sum(nil))
-}
-
-// newHistoryState creates a history state from the full message list.
-func newHistoryState(messages []aipapi.Message) historyState {
-	return historyState{
-		messageCount: len(messages),
-		prefixHash:   hashMessagesPrefix(messages, len(messages)),
 	}
 }

@@ -2,10 +2,11 @@ package siwc
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"io"
 	"math"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // The strict JSON reading of this package.
@@ -59,9 +60,9 @@ var errJSONNotAnObject = errors.New("siwc: the JSON document is not an object")
 // The failure is a CONSTANT: a document is untrusted input, and a
 // diagnostic that repeated a part of it would put unvetted text into an
 // operator- or support-facing error.
-func jsonMembers(data []byte) (map[string]json.RawMessage, error) {
-	var members map[string]json.RawMessage
-	if err := json.Unmarshal(data, &members); err != nil {
+func jsonMembers(data []byte) (map[string]jsoncodec.RawMessage, error) {
+	var members map[string]jsoncodec.RawMessage
+	if err := jsoncodec.Unmarshal(data, &members); err != nil {
 		return nil, errMalformedDocument
 	}
 	if members == nil {
@@ -118,19 +119,19 @@ func (v memberValue[T]) usable() bool { return v.State == memberUsable }
 // A member that is absent, or that carries the JSON null, is absent. A
 // member that carries a value is returned with its bytes, and the CALLER
 // decides whether the shape of that value is one it can use.
-func memberRaw(members map[string]json.RawMessage, name string) memberValue[json.RawMessage] {
+func memberRaw(members map[string]jsoncodec.RawMessage, name string) memberValue[jsoncodec.RawMessage] {
 	raw, ok := members[name]
 	if !ok || len(raw) == 0 {
-		return memberValue[json.RawMessage]{State: memberAbsent}
+		return memberValue[jsoncodec.RawMessage]{State: memberAbsent}
 	}
 	if isJSONNull(raw) {
-		return memberValue[json.RawMessage]{State: memberAbsent}
+		return memberValue[jsoncodec.RawMessage]{State: memberAbsent}
 	}
-	return memberValue[json.RawMessage]{Value: raw, State: memberUsable}
+	return memberValue[jsoncodec.RawMessage]{Value: raw, State: memberUsable}
 }
 
 // isJSONNull reports whether a member's value is the JSON null.
-func isJSONNull(raw json.RawMessage) bool {
+func isJSONNull(raw jsoncodec.RawMessage) bool {
 	return bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
 }
 
@@ -139,13 +140,13 @@ func isJSONNull(raw json.RawMessage) bool {
 // A member that carries a value of another shape is INVALID: it ARRIVED,
 // and the connector cannot read it. It is not an omission, and the caller
 // must not treat it as one.
-func memberString(members map[string]json.RawMessage, name string) memberValue[string] {
+func memberString(members map[string]jsoncodec.RawMessage, name string) memberValue[string] {
 	raw := memberRaw(members, name)
 	if raw.State != memberUsable {
 		return memberValue[string]{State: raw.State}
 	}
 	var value string
-	if err := json.Unmarshal(raw.Value, &value); err != nil {
+	if err := jsoncodec.Unmarshal(raw.Value, &value); err != nil {
 		return memberValue[string]{State: memberInvalid}
 	}
 	return memberValue[string]{Value: value, State: memberUsable}
@@ -160,20 +161,20 @@ func memberString(members map[string]json.RawMessage, name string) memberValue[s
 //
 // A member that carries a value of another shape is INVALID: it ARRIVED,
 // and the connector cannot read it.
-func memberNumber(members map[string]json.RawMessage, name string) memberValue[json.Number] {
+func memberNumber(members map[string]jsoncodec.RawMessage, name string) memberValue[jsoncodec.Number] {
 	raw := memberRaw(members, name)
 	if raw.State != memberUsable {
-		return memberValue[json.Number]{State: raw.State}
+		return memberValue[jsoncodec.Number]{State: raw.State}
 	}
 	trimmed := bytes.TrimSpace(raw.Value)
 	if len(trimmed) == 0 || trimmed[0] == '"' {
-		return memberValue[json.Number]{State: memberInvalid}
+		return memberValue[jsoncodec.Number]{State: memberInvalid}
 	}
-	var value json.Number
-	if err := json.Unmarshal(raw.Value, &value); err != nil {
-		return memberValue[json.Number]{State: memberInvalid}
+	var value jsoncodec.Number
+	if err := jsoncodec.Unmarshal(raw.Value, &value); err != nil {
+		return memberValue[jsoncodec.Number]{State: memberInvalid}
 	}
-	return memberValue[json.Number]{Value: value, State: memberUsable}
+	return memberValue[jsoncodec.Number]{Value: value, State: memberUsable}
 }
 
 // memberArray returns one member's elements and the state of its presence.
@@ -183,19 +184,19 @@ func memberNumber(members map[string]json.RawMessage, name string) memberValue[j
 //
 // A member that carries a value of another shape is INVALID: it ARRIVED,
 // and the connector cannot read it.
-func memberArray(members map[string]json.RawMessage, name string) memberValue[[]json.RawMessage] {
+func memberArray(members map[string]jsoncodec.RawMessage, name string) memberValue[[]jsoncodec.RawMessage] {
 	raw := memberRaw(members, name)
 	if raw.State != memberUsable {
-		return memberValue[[]json.RawMessage]{State: raw.State}
+		return memberValue[[]jsoncodec.RawMessage]{State: raw.State}
 	}
-	var values []json.RawMessage
-	if err := json.Unmarshal(raw.Value, &values); err != nil {
-		return memberValue[[]json.RawMessage]{State: memberInvalid}
+	var values []jsoncodec.RawMessage
+	if err := jsoncodec.Unmarshal(raw.Value, &values); err != nil {
+		return memberValue[[]jsoncodec.RawMessage]{State: memberInvalid}
 	}
 	if values == nil {
-		return memberValue[[]json.RawMessage]{State: memberInvalid}
+		return memberValue[[]jsoncodec.RawMessage]{State: memberInvalid}
 	}
-	return memberValue[[]json.RawMessage]{Value: values, State: memberUsable}
+	return memberValue[[]jsoncodec.RawMessage]{Value: values, State: memberUsable}
 }
 
 // documentString reads one member of a document that carries a string.
@@ -208,7 +209,7 @@ func memberArray(members map[string]json.RawMessage, name string) memberValue[[]
 // state - it enables a fallback, skips a check, or keeps a superseded
 // authority alive - and a value that arrived and cannot be read must not
 // become one.
-func documentString(members map[string]json.RawMessage, name string) (string, error) {
+func documentString(members map[string]jsoncodec.RawMessage, name string) (string, error) {
 	value := memberString(members, name)
 	switch value.State {
 	case memberAbsent:
@@ -235,7 +236,7 @@ func documentString(members map[string]json.RawMessage, name string) (string, er
 // fraction, and there the fraction is honoured (numericDate keeps it and
 // the comparison happens in seconds). A provider's OAuth response is not a
 // JWT, and its lifetime and its earliest refresh time are whole seconds.
-func documentNumber(members map[string]json.RawMessage, name string) (int64, error) {
+func documentNumber(members map[string]jsoncodec.RawMessage, name string) (int64, error) {
 	value := memberNumber(members, name)
 	switch value.State {
 	case memberAbsent:
@@ -259,7 +260,7 @@ func documentNumber(members map[string]json.RawMessage, name string) (int64, err
 // offset, so a document that carries credential material in an unexpected
 // place cannot put that material into a classified cause.
 func rejectDuplicateJSONKeys(data []byte) error {
-	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder := jsoncodec.NewDecoder(bytes.NewReader(data))
 	decoder.UseNumber()
 	if err := scanJSONValue(decoder); err != nil {
 		return err
@@ -274,12 +275,12 @@ func rejectDuplicateJSONKeys(data []byte) error {
 }
 
 // scanJSONValue reads one JSON value and refuses a repeated key inside it.
-func scanJSONValue(decoder *json.Decoder) error {
+func scanJSONValue(decoder *jsoncodec.Decoder) error {
 	token, err := decoder.Token()
 	if err != nil {
 		return err
 	}
-	delim, ok := token.(json.Delim)
+	delim, ok := token.(jsoncodec.Delim)
 	if !ok {
 		return nil
 	}

@@ -3,6 +3,7 @@ package featurehost
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/aiproxer/aiproxer/internal/core/conversationprojection"
 	"github.com/aiproxer/aiproxer/internal/infra/conversationview"
@@ -36,22 +37,40 @@ func (s *autoRegisteringConversationStore) TagNeverBackend(ctx context.Context, 
 	if s.inner == nil {
 		return conversationview.TagResult{}, errors.New("featurehost: conversation store is nil")
 	}
-	if creator, ok := s.inner.(interface {
-		CreateALeg(context.Context, string) error
-	}); ok {
-		_ = creator.CreateALeg(ctx, aLegID)
+	if err := s.registerALeg(ctx, aLegID); err != nil {
+		return conversationview.TagResult{}, err
 	}
 	return s.inner.TagNeverBackend(ctx, aLegID, tags)
+}
+
+// registerALeg materializes the A-leg row before the first overlay write. The
+// composition is not best-effort: TagNeverBackend and PutSteering exist to
+// persist state for a real A-leg, so a refused registration is reported instead
+// of being replaced by a later, less faithful ErrALegNotFound. Wrapping keeps
+// the store's own classification (including cancellation) reachable through
+// errors.Is/errors.As while naming the step that failed.
+func (s *autoRegisteringConversationStore) registerALeg(ctx context.Context, aLegID string) error {
+	creator, ok := s.inner.(interface {
+		CreateALeg(context.Context, string) error
+	})
+	if !ok {
+		return nil
+	}
+	if err := creator.CreateALeg(ctx, aLegID); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		return fmt.Errorf("featurehost: register A-leg: %w", err)
+	}
+	return nil
 }
 
 func (s *autoRegisteringConversationStore) PutSteering(ctx context.Context, aLegID string, req conversationview.PutSteeringRequest) (conversationview.SteeringState, error) {
 	if s.inner == nil {
 		return conversationview.SteeringState{}, errors.New("featurehost: conversation store is nil")
 	}
-	if creator, ok := s.inner.(interface {
-		CreateALeg(context.Context, string) error
-	}); ok {
-		_ = creator.CreateALeg(ctx, aLegID)
+	if err := s.registerALeg(ctx, aLegID); err != nil {
+		return conversationview.SteeringState{}, err
 	}
 	return s.inner.PutSteering(ctx, aLegID, req)
 }

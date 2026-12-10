@@ -60,19 +60,7 @@ func (c *proxyMemoryPhase2AuxClient) requestsCarrying(needle string) int {
 		if req.Call == nil {
 			continue
 		}
-		found := false
-		for _, msg := range req.Call.Messages {
-			for _, part := range msg.Parts {
-				if strings.Contains(part.Text, needle) {
-					found = true
-					break
-				}
-			}
-			if found {
-				break
-			}
-		}
-		if found {
+		if proxyMemoryCallCarriesMemory(*req.Call, needle) {
 			count++
 		}
 	}

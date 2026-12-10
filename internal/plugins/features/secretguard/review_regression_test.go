@@ -17,15 +17,12 @@ import (
 func TestGuard_CleanJSONPreservesCanonicalBytes(t *testing.T) {
 	generation := newProvenanceBetterLeaksServices(t)
 	for _, detector := range []string{"exact", "hybrid"} {
-		for _, authority := range []string{"messages", "items"} {
+		for _, authority := range []string{"items"} {
 			for _, raw := range []string{` {"b": 2, "a": 1} `, `{"a":1,"a":2}`, `{"s":"\u0061\/b"}`} {
 				t.Run(detector+authority+raw, func(t *testing.T) {
 					call := baseCall()
-					call.Messages[0].Parts = []aipapi.Part{{Kind: aipapi.PartJSON, Content: json.RawMessage(raw)}}
-					if authority == "items" {
-						call.Messages, call.Instructions = nil, nil
-						call.Items = []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartJSON, Text: raw}}}}
-					}
+					call.Instructions = nil
+					call.Items = []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartJSON, Text: raw}}}}
 					before := aipapi.CloneCall(call)
 					d, err := NewGuard(mustCfg(t, ActionRedact)).Evaluate(t.Context(), &call, sdk.Meta{}, provenanceServices(detector, newExactStub("not-present", "SECRET", sdk.SourceCategoryProxyEnv), generation))
 					if err != nil || d.Outcome != sdk.OutcomePass || d.MutationCount != 0 || len(d.Findings) != 0 || d.Validate() != nil || !reflect.DeepEqual(call, before) {
@@ -35,16 +32,12 @@ func TestGuard_CleanJSONPreservesCanonicalBytes(t *testing.T) {
 					if err != nil || block != nil || !reflect.DeepEqual(call, before) {
 						t.Fatal("clean JSON must pass runtime decision validation unchanged")
 					}
-					if authority == "items" {
-						call.Items[0].Content = append(call.Items[0].Content, aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: "not-present"})
-					} else {
-						call.Messages[0].Parts = append(call.Messages[0].Parts, aipapi.TextPart("not-present"))
-					}
+					call.Items[0].Content = append(call.Items[0].Content, aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: "not-present"})
 					d, err = NewGuard(mustCfg(t, ActionRedact)).Evaluate(t.Context(), &call, sdk.Meta{}, provenanceServices(detector, newExactStub("not-present", "SECRET", sdk.SourceCategoryProxyEnv), generation))
 					if err != nil || d.Outcome != sdk.OutcomeRedacted || d.MutationCount != 1 || d.Validate() != nil {
 						t.Fatal("redaction in another fragment normalized clean JSON")
 					}
-					if authority == "items" && call.Items[0].Content[0].Text != raw || authority == "messages" && string(call.Messages[0].Parts[0].Content) != raw {
+					if call.Items[0].Content[0].Text != raw {
 						t.Fatal("clean JSON bytes changed during another fragment's redaction")
 					}
 				})
@@ -97,22 +90,28 @@ func TestGuard_JSONMirrorRedactionSurvivesCheckpoint(t *testing.T) {
 	if err != nil || d.Outcome != sdk.OutcomeRedacted || d.Validate() != nil {
 		t.Fatalf("redaction failed: decision=%+v err=%v", d, err)
 	}
-	snap, err := checkpoint.CaptureFrontendIngress(checkpoint.FrontendIngressInput{CheckpointID: "post-guard", Call: call})
+	freeze, err := checkpoint.FreezeBillable(call)
 	if err != nil {
 		t.Fatal(err)
 	}
-	part := snap.Call.Items[0].Content[0]
+	part := call.Items[0].Content[0]
 	if part.Text != `{"value":"*********"}` || string(part.Annotation.Data) != part.Text {
-		t.Fatal("checkpoint retained an unredacted JSON mirror")
+		t.Fatal("guard left an unredacted JSON mirror")
+	}
+	if err := freeze.AssertNotWidened(call); err != nil {
+		t.Fatalf("checkpoint did not capture the redacted call: %v", err)
 	}
 	before := aipapi.CloneCall(call)
 	call.Items[0].Content[0].Annotation.Data = json.RawMessage(`{"value":"different"}`)
+	if err := freeze.AssertNotWidened(call); !errors.Is(err, checkpoint.ErrUnmeasuredWidening) {
+		t.Fatalf("checkpoint did not reject a changed JSON mirror: %v", err)
+	}
 	inconsistent := aipapi.CloneCall(call)
 	_, err = NewGuard(mustCfg(t, ActionRedact)).Evaluate(t.Context(), &call, sdk.Meta{}, servicesWith(newExactStub("different", "SECRET", sdk.SourceCategoryProxyEnv)))
 	if err == nil || strings.Contains(err.Error(), "different") || !reflect.DeepEqual(call, inconsistent) {
 		t.Fatal("inconsistent mirror must fail safely without mutation")
 	}
 	if string(before.Items[0].Content[0].Annotation.Data) != before.Items[0].Content[0].Text {
-		t.Fatal("checkpoint and canonical clones must own their mirrors")
+		t.Fatal("canonical clone must own its mirror")
 	}
 }

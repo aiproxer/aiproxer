@@ -1,0 +1,91 @@
+name: Private source verification
+
+on:
+  workflow_call:
+    inputs:
+      lane:
+        required: true
+        type: string
+      runner:
+        default: ubuntu-latest
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: github.repository == 'aiproxer/aiproxer' && github.ref == 'refs/heads/main'
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ (inputs.lane == 'soak' || inputs.lane == 'release-gates') && 360 || (inputs.lane == 'race-billing' || inputs.lane == 'race-billingstore') && 75 || 90 }}
+    environment: oss-export-source
+    steps:
+      - name: Set up Go without public caches
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: '1.26.11'
+          cache: false
+
+      - name: Fetch and verify trusted Enterprise main privately
+        shell: bash
+        env:
+          ENTERPRISE_READ_TOKEN: ${{ secrets.OSS_EXPORT_ENTERPRISE_READ_TOKEN }}
+          VERIFY_LANE: ${{ inputs.lane }}
+        run: |
+          set -euo pipefail
+          umask 077
+          scratch=$(mktemp -d "$RUNNER_TEMP/enterprise-check.XXXXXX")
+          trap 'rm -rf -- "$scratch" >/dev/null 2>&1' EXIT
+          set +e
+          (
+            set -euo pipefail
+            : "${ENTERPRISE_READ_TOKEN:?Configure the environment Contents-read token}"
+            upstream=https://github.com/aiproxer/aiproxer-enterprise.git
+            git_auth=$(printf 'x-access-token:%s' "$ENTERPRISE_READ_TOKEN" | base64 | tr -d '\n')
+            unset ENTERPRISE_READ_TOKEN
+            enterprise_git() {
+              GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=1 \
+                GIT_CONFIG_KEY_0="http.$upstream.extraheader" \
+                GIT_CONFIG_VALUE_0="Authorization: Basic $git_auth" git "$@"
+            }
+            ref=$(enterprise_git ls-remote --exit-code "$upstream" refs/heads/main)
+            read -r revision branch <<< "$ref"
+            [[ "$revision" =~ ^[0-9a-f]{40}$ && "$branch" == refs/heads/main ]]
+            source="$scratch/source"
+            mkdir -p "$source" "$scratch/home/AppData/Roaming" "$scratch/home/AppData/Local" "$scratch/tmp" "$scratch/cache" "$scratch/modules"
+            cd "$source"
+            git init --quiet
+            git remote add origin "$upstream"
+            # Full ancestry is needed by archived architecture contracts.
+            enterprise_git fetch --quiet "$upstream" "$revision"
+            [[ "$(git rev-parse FETCH_HEAD)" == "$revision" ]]
+            git -c advice.detachedHead=false checkout --quiet --detach FETCH_HEAD
+            git update-ref refs/remotes/origin/main "$revision"
+            unset git_auth
+            unset -f enterprise_git
+            native_scratch="$scratch"
+            if [[ "$RUNNER_OS" == Windows ]]; then native_scratch=$(cygpath -w "$scratch"); fi
+            # No Actions file commands, cache credentials or source token reach private commands.
+            env -i PATH="$PATH" HOME="$native_scratch/home" USERPROFILE="$native_scratch/home" \
+              APPDATA="$native_scratch/home/AppData/Roaming" LOCALAPPDATA="$native_scratch/home/AppData/Local" \
+              SystemRoot="${SYSTEMROOT:-${SystemRoot:-}}" WINDIR="${WINDIR:-${windir:-}}" \
+              SystemDrive="${SYSTEMDRIVE:-${SystemDrive:-}}" \
+              ComSpec="${COMSPEC:-${ComSpec:-}}" PATHEXT="${PATHEXT:-}" \
+              CI=true GITHUB_ACTIONS=true RUNNER_OS="$RUNNER_OS" \
+              GITHUB_REPOSITORY=aiproxer/aiproxer-enterprise GITHUB_SHA="$revision" \
+              GITHUB_REF=refs/heads/main GITHUB_REF_NAME=main \
+              GITHUB_EVENT_NAME="${GITHUB_EVENT_NAME:-workflow_dispatch}" \
+              GOWORK=off GOCACHE="$native_scratch/cache" GOPATH="$native_scratch/modules" \
+              GOMODCACHE="$native_scratch/modules/pkg/mod" \
+              TMPDIR="$native_scratch/tmp" TEMP="$native_scratch/tmp" TMP="$native_scratch/tmp" \
+              AIP_SCHEDULED_SCRATCH="$native_scratch" \
+              bash "$source/scripts/scheduled-verification.sh" "$VERIFY_LANE"
+          ) >"$scratch/private.log" 2>&1
+          result=$?
+          set -e
+          if [[ "$result" != 0 ]]; then
+            echo 'Enterprise verification failed. Reproduce in a private workspace; raw diagnostics are ephemeral.' >> "$GITHUB_STEP_SUMMARY"
+            echo '::error::Enterprise verification failed; no private diagnostics are published.'
+            exit 1
+          fi
+          echo 'Enterprise verification passed on pinned trusted main. No private diagnostics or caches were published.' >> "$GITHUB_STEP_SUMMARY"

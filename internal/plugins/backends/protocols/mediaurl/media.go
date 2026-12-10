@@ -2,10 +2,10 @@
 package mediaurl
 
 import (
-	"encoding/json"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/core/jsonpresence"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // IsHTTP recognizes the HTTP or HTTPS carrier of a media reference.
@@ -14,18 +14,18 @@ func IsHTTP(ref string) bool {
 	return ok && (strings.EqualFold(scheme, "http") || strings.EqualFold(scheme, "https"))
 }
 
-func ExtractImageURL(raw json.RawMessage) string {
+func ExtractImageURL(raw jsoncodec.RawMessage) string {
 	if jsonpresence.IsAbsentOrJSONNull(raw) {
 		return ""
 	}
 	var s string
-	if json.Unmarshal(raw, &s) == nil && s != "" {
+	if jsoncodec.Unmarshal(raw, &s) == nil && s != "" {
 		return s
 	}
 	var obj struct {
 		URL string `json:"url"`
 	}
-	if json.Unmarshal(raw, &obj) == nil && obj.URL != "" {
+	if jsoncodec.Unmarshal(raw, &obj) == nil && obj.URL != "" {
 		return obj.URL
 	}
 	return ""

@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "name": "hold-1hz-v1",
+  "scenario": "paced",
+  "workload": "cold",
+  "frontend": "openai-legacy",
+  "model": "capacity-model",
+  "max_request_body_bytes": 1048576,
+  "shapes": [
+    {
+      "name": "hold-small",
+      "body_bytes": 8192,
+      "history_messages": 2,
+      "system_bytes": 512,
+      "tool_result_bytes": 0,
+      "tool_count": 1
+    }
+  ],
+  "mix": [
+    {
+      "shape": "hold-small",
+      "weight": 1
+    }
+  ],
+  "output": {
+    "tokens": 600,
+    "chunk_events": 600,
+    "ttft_ms": 10,
+    "between_events_ms": 1000
+  },
+  "paced": {
+    "event_interval_ms": 1000,
+    "delta_text_bytes": 40
+  },
+  "load": {
+    "concurrency": [100, 1000, 10000],
+    "warmup_seconds": 0,
+    "duration_seconds": 600,
+    "drain_seconds": 10,
+    "request_timeout_seconds": 0
+  },
+  "notes": [
+    "HOLD per #2555: every stream is held live simultaneously and emits one sequenced 40-byte delta per second for 600 events (derived stream lifetime 600.01s), then final + [DONE].",
+    "Tiers escalate 100 -> 1000 -> 10000 streams and stop at the first tier whose verdict is not measured; each tier is followed by a direct-to-upstream control phase of the same duration, so a full campaign is long by design. Copy this plan outside the repo and trim concurrency/chunk_events for a smoke run.",
+    "The small request body is deliberate: HOLD measures per-held-stream and per-event cost, not large-body preparation (the closed-loop reference plans cover that)."
+  ]
+}

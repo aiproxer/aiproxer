@@ -28,3 +28,37 @@ func TestIsOpenSourceTree_RequiresAbsentEnterprise(t *testing.T) {
 		t.Fatal("stat errors other than absence must keep private checks enabled")
 	}
 }
+
+// The published distribution omits the development memory; a private checkout
+// that carries it must not be mistaken for a published one.
+func TestIsDevelopmentTree_RequiresDevelopmentMemory(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	if IsDevelopmentTree(root) {
+		t.Fatal("a tree without the Kiro workspace or agent skills is a published tree")
+	}
+	if err := os.Mkdir(filepath.Join(root, ".kiro"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !IsDevelopmentTree(root) {
+		t.Fatal("the Kiro workspace marks a development tree")
+	}
+	if err := os.Remove(filepath.Join(root, ".kiro")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, ".agents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !IsDevelopmentTree(root) {
+		t.Fatal("the agent skill tree marks a development tree")
+	}
+	if err := os.Remove(filepath.Join(root, ".agents")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "enterprise"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !IsDevelopmentTree(root) {
+		t.Fatal("private checks must remain enabled even if development memory was deleted")
+	}
+}

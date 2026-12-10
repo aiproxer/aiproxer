@@ -1,7 +1,6 @@
 package aipapi_test
 
 import (
-	"encoding/json"
 	"testing"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
@@ -46,7 +45,7 @@ func TestIsExplicitCompletionItem_ValidAndMalformed(t *testing.T) {
 		ToolCall: &aipapi.ToolCallItem{
 			CallID:    "call-1",
 			Name:      "attempt_completion",
-			Arguments: json.RawMessage(`{"result":"done"}`),
+			Arguments: `{"result":"done"}`,
 		},
 	}
 	assert.True(t, aipapi.IsExplicitCompletionItem(valid), "valid explicit name should be true (name-only predicate)")
@@ -65,7 +64,7 @@ func TestIsExplicitCompletionItem_ValidAndMalformed(t *testing.T) {
 		ToolCall: &aipapi.ToolCallItem{
 			CallID:    "call-1",
 			Name:      "attempt_completion",
-			Arguments: json.RawMessage(`{invalid json`),
+			Arguments: `{invalid json`,
 		},
 	}
 	assert.False(t, aipapi.IsExplicitCompletionItem(malformedArgs), "invalid JSON args is malformed -> false")
@@ -105,13 +104,13 @@ func TestHasExplicitCompletion_RequiresCorrelatedResult(t *testing.T) {
 	t.Parallel()
 	// Call only -> false (no executed evidence)
 	callOnly := []aipapi.Item{
-		{Kind: aipapi.ItemKindToolCall, Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "c1", Name: "attempt_completion", Arguments: json.RawMessage(`{}`)}},
+		{Kind: aipapi.ItemKindToolCall, Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "c1", Name: "attempt_completion", Arguments: `{}`}},
 	}
 	assert.False(t, aipapi.HasExplicitCompletion(callOnly), "call without matching result must be false")
 
 	// Matching completed result -> true
 	correlated := []aipapi.Item{
-		{Kind: aipapi.ItemKindToolCall, Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "c1", Name: "attempt_completion", Arguments: json.RawMessage(`{"result":"done"}`)}},
+		{Kind: aipapi.ItemKindToolCall, Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "c1", Name: "attempt_completion", Arguments: `{"result":"done"}`}},
 		{Kind: aipapi.ItemKindToolResult, Status: aipapi.ItemStatusCompleted, ToolResult: &aipapi.ToolResultItem{CallID: "c1", Name: "attempt_completion", Output: "ok"}},
 	}
 	assert.True(t, aipapi.HasExplicitCompletion(correlated), "correlated completed call+result must be true")
@@ -163,7 +162,7 @@ func TestHasExplicitCompletion_MalformedFallsBack(t *testing.T) {
 	assert.False(t, aipapi.HasExplicitCompletion(malformed), "malformed/absent explicit signal falls back to false")
 
 	invalidJSON := []aipapi.Item{
-		{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{CallID: "c1", Name: "attempt_completion", Arguments: json.RawMessage(`not json`)}},
+		{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{CallID: "c1", Name: "attempt_completion", Arguments: `not json`}},
 		{Kind: aipapi.ItemKindToolResult, Status: aipapi.ItemStatusCompleted, ToolResult: &aipapi.ToolResultItem{CallID: "c1", Name: "attempt_completion", Output: "ok"}},
 	}
 	assert.False(t, aipapi.HasExplicitCompletion(invalidJSON))
