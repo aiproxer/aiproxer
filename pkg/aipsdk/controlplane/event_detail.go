@@ -1,8 +1,9 @@
 package controlplane
 
 import (
-	"encoding/json"
 	"fmt"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // EventDetail is the sum-type marker carried by [Event]. Exactly one non-nil
@@ -71,18 +72,18 @@ func (e Event) Lifecycle() *LifecycleDetail {
 }
 
 type eventWire struct {
-	ID             EventID         `json:"id"`
-	SourceEventKey string          `json:"source_event_key,omitempty"`
-	Category       Category        `json:"category"`
-	OccurredAt     json.RawMessage `json:"occurred_at"`
-	RecordedAt     json.RawMessage `json:"recorded_at"`
-	Correlation    Correlation     `json:"correlation"`
-	Scope          ScopeSnapshot   `json:"scope"`
-	Source         SourceRef       `json:"source"`
-	Visibility     Visibility      `json:"visibility"`
-	EvidenceState  EvidenceState   `json:"evidence_state"`
-	RedactionState RedactionState  `json:"redaction_state"`
-	Summary        string          `json:"summary,omitempty"`
+	ID             EventID              `json:"id"`
+	SourceEventKey string               `json:"source_event_key,omitempty"`
+	Category       Category             `json:"category"`
+	OccurredAt     jsoncodec.RawMessage `json:"occurred_at"`
+	RecordedAt     jsoncodec.RawMessage `json:"recorded_at"`
+	Correlation    Correlation          `json:"correlation"`
+	Scope          ScopeSnapshot        `json:"scope"`
+	Source         SourceRef            `json:"source"`
+	Visibility     Visibility           `json:"visibility"`
+	EvidenceState  EvidenceState        `json:"evidence_state"`
+	RedactionState RedactionState       `json:"redaction_state"`
+	Summary        string               `json:"summary,omitempty"`
 
 	Auth                *AuthDetail                `json:"auth,omitempty"`
 	Session             *SessionDetail             `json:"session,omitempty"`
@@ -109,10 +110,10 @@ func (e Event) MarshalJSON() ([]byte, error) {
 		Summary:        e.Summary,
 	}
 	var err error
-	if wire.OccurredAt, err = json.Marshal(e.OccurredAt); err != nil {
+	if wire.OccurredAt, err = jsoncodec.Marshal(e.OccurredAt); err != nil {
 		return nil, err
 	}
-	if wire.RecordedAt, err = json.Marshal(e.RecordedAt); err != nil {
+	if wire.RecordedAt, err = jsoncodec.Marshal(e.RecordedAt); err != nil {
 		return nil, err
 	}
 	switch d := e.Detail.(type) {
@@ -136,19 +137,19 @@ func (e Event) MarshalJSON() ([]byte, error) {
 	default:
 		return nil, fmt.Errorf("controlplane event: unsupported detail type %T", e.Detail)
 	}
-	return json.Marshal(wire)
+	return jsoncodec.Marshal(wire)
 }
 
 // UnmarshalJSON decodes the historical wire shape into Detail by construction.
 func (e *Event) UnmarshalJSON(data []byte) error {
 	var wire eventWire
-	if err := json.Unmarshal(data, &wire); err != nil {
+	if err := jsoncodec.Unmarshal(data, &wire); err != nil {
 		return err
 	}
-	if err := json.Unmarshal(wire.OccurredAt, &e.OccurredAt); err != nil {
+	if err := jsoncodec.Unmarshal(wire.OccurredAt, &e.OccurredAt); err != nil {
 		return err
 	}
-	if err := json.Unmarshal(wire.RecordedAt, &e.RecordedAt); err != nil {
+	if err := jsoncodec.Unmarshal(wire.RecordedAt, &e.RecordedAt); err != nil {
 		return err
 	}
 	e.ID = wire.ID

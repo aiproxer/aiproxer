@@ -2,13 +2,13 @@ package openresponses
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // StreamEvent represents an OpenResponses event on the wire (SSE/WebSocket).
@@ -28,8 +28,8 @@ type StreamEvent struct {
 	Summary        string                `json:"summary,omitempty"`
 	Arguments      string                `json:"arguments,omitempty"`
 	Signature      string                `json:"signature,omitempty"`
-	Opaque         json.RawMessage       `json:"opaque,omitempty"`
-	Error          json.RawMessage       `json:"error,omitempty"`
+	Opaque         jsoncodec.RawMessage  `json:"opaque,omitempty"`
+	Error          jsoncodec.RawMessage  `json:"error,omitempty"`
 }
 
 // FormatSSEEvent formats a StreamEvent into SSE wire bytes:
@@ -40,7 +40,7 @@ func FormatSSEEvent(evt StreamEvent) ([]byte, error) {
 		return nil, fmt.Errorf("%w: invalid or unsafe event type", ErrEncodeFailed)
 	}
 
-	dataBytes, err := json.Marshal(evt)
+	dataBytes, err := jsoncodec.Marshal(evt)
 	if err != nil {
 		return nil, fmt.Errorf("%w: failed to marshal stream event: %v", ErrEncodeFailed, err)
 	}
@@ -171,14 +171,14 @@ func isTerminalEventType(t string) bool {
 }
 
 // StreamErrorToRawMessage converts a aipapi.StreamError into raw JSON bytes for event.error payloads.
-func StreamErrorToRawMessage(err *aipapi.StreamError) json.RawMessage {
+func StreamErrorToRawMessage(err *aipapi.StreamError) jsoncodec.RawMessage {
 	if err == nil {
-		return json.RawMessage("null")
+		return jsoncodec.RawMessage("null")
 	}
 	m := map[string]string{
 		"code":    err.Code,
 		"message": sanitizeErrorMessage(err.Message),
 	}
-	b, _ := json.Marshal(m)
+	b, _ := jsoncodec.Marshal(m)
 	return b
 }

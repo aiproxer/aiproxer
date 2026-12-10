@@ -3,7 +3,6 @@ package codex
 import (
 	"context"
 	"crypto/tls"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/connectors/codex/internal/routingstub"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
@@ -123,6 +124,7 @@ type wsOpenAttemptPayload struct {
 	continuation        *wsContinuationStore
 	fullPayload         Payload
 	fullInputFP         []string
+	staticFP            payloadStaticFingerprints
 	continuationApplied bool
 }
 
@@ -130,6 +132,7 @@ func newWSOpenAttemptPayload(ctx context.Context, env *codexOpenEnv, cfg *Config
 	env.payload.Model = model
 	fullPayload := env.payload
 	fullInputFP := append([]string(nil), env.inputFingerprints...)
+	staticFP := env.staticFingerprints()
 	return wsOpenAttemptPayload{
 		env:                 env,
 		cfg:                 cfg,
@@ -137,7 +140,8 @@ func newWSOpenAttemptPayload(ctx context.Context, env *codexOpenEnv, cfg *Config
 		continuation:        continuation,
 		fullPayload:         fullPayload,
 		fullInputFP:         fullInputFP,
-		continuationApplied: state.allowContinuation && continuation.prepareWithFingerprints(ctx, cfg, call, &env.payload, fullInputFP),
+		staticFP:            staticFP,
+		continuationApplied: state.allowContinuation && continuation.prepareWithFingerprints(ctx, cfg, call, &env.payload, fullInputFP, staticFP),
 	}
 }
 
@@ -257,7 +261,7 @@ func openWSPreparedAttemptOnce(ctx context.Context, env *codexOpenEnv, cfg *Conf
 		attemptPayload.rollback()
 		return nil, nil, rawFirst, wsOpenNoRetry, wsPreFirstEventFailure(rerr)
 	}
-	managed = newCodexContinuationRecordingStream(managed, cfg, call, attemptPayload.fullPayload, attemptPayload.fullInputFP, mapper, continuation)
+	managed = newCodexContinuationRecordingStream(managed, cfg, call, attemptPayload.fullPayload, attemptPayload.fullInputFP, attemptPayload.staticFP, mapper, continuation)
 	// The opening boundary has been reached: strict websocket mode returns after
 	// the first canonical event, while auto mode waits until output is committed
 	// or terminal. Clear the deadline so subsequent streaming reads are governed
@@ -364,6 +368,7 @@ type codexContinuationRecordingStream struct {
 	call     aipapi.Call
 	payload  Payload
 	inputFP  []string
+	staticFP payloadStaticFingerprints
 	mapper   *codexEventMapper
 	store    *wsContinuationStore
 	once     sync.Once
@@ -371,15 +376,16 @@ type codexContinuationRecordingStream struct {
 	recorded bool
 }
 
-func newCodexContinuationRecordingStream(inner aipapi.ManagedEventStream, cfg *Config, call aipapi.Call, payload Payload, inputFingerprints []string, mapper *codexEventMapper, store *wsContinuationStore) aipapi.ManagedEventStream {
+func newCodexContinuationRecordingStream(inner aipapi.ManagedEventStream, cfg *Config, call aipapi.Call, payload Payload, inputFingerprints []string, staticFP payloadStaticFingerprints, mapper *codexEventMapper, store *wsContinuationStore) aipapi.ManagedEventStream {
 	return &codexContinuationRecordingStream{
-		inner:   inner,
-		cfg:     cfg,
-		call:    call,
-		payload: payload,
-		inputFP: append([]string(nil), inputFingerprints...),
-		mapper:  mapper,
-		store:   store,
+		inner:    inner,
+		cfg:      cfg,
+		call:     call,
+		payload:  payload,
+		inputFP:  append([]string(nil), inputFingerprints...),
+		staticFP: staticFP,
+		mapper:   mapper,
+		store:    store,
 	}
 }
 
@@ -425,7 +431,7 @@ func (s *codexContinuationRecordingStream) record() {
 		s.mu.Lock()
 		s.recorded = true
 		s.mu.Unlock()
-		s.store.recordWithFingerprints(s.cfg, s.call, s.payload, s.inputFP, s.mapper.responseID, s.mapper.outputItems...)
+		s.store.recordWithFingerprints(s.cfg, s.call, s.payload, s.inputFP, s.staticFP, s.mapper.responseID, s.mapper.outputItems...)
 	})
 }
 
@@ -464,7 +470,7 @@ func readFirstNonEmptyWSMessage(ctx context.Context, conn *websocket.Conn, timeo
 	}
 }
 
-func writeWSResponseCreate(ctx context.Context, conn *websocket.Conn, frame json.RawMessage) error {
+func writeWSResponseCreate(ctx context.Context, conn *websocket.Conn, frame jsoncodec.RawMessage) error {
 	if wsFirstEventTimeout > 0 {
 		_ = conn.SetWriteDeadline(time.Now().Add(wsFirstEventTimeout))
 	}
@@ -497,7 +503,7 @@ func isWSFreePlanRejection(rawFrame []byte, policy downgradePolicy, originalMode
 			Message string `json:"message"`
 		} `json:"error"`
 	}
-	if err := json.Unmarshal(rawFrame, &probe); err != nil {
+	if err := jsoncodec.Unmarshal(rawFrame, &probe); err != nil {
 		return false
 	}
 	if probe.Type != "error" || probe.Error == nil {
@@ -530,13 +536,13 @@ type wsResponseCreateFrame struct {
 
 // payloadToWSResponseCreate builds a WebSocket response.create frame from a Codex
 // HTTPS payload: same fields with stream omitted and type set explicitly.
-func payloadToWSResponseCreate(p Payload) (json.RawMessage, error) {
+func payloadToWSResponseCreate(p Payload) (jsoncodec.RawMessage, error) {
 	p.Stream = false
 	frame := wsResponseCreateFrame{
 		Type:    wsFrameTypeResponseCreate,
 		Payload: p,
 	}
-	out, err := json.Marshal(frame)
+	out, err := jsoncodec.Marshal(frame)
 	if err != nil {
 		return nil, fmt.Errorf("%s: marshal ws frame: %w", ID, err)
 	}

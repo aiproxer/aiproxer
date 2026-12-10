@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aiproxer/aiproxer/internal/core/diag"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/frontendpipe"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -34,6 +33,7 @@ func TestBuildEncodeOptsOpaqueIdentityAndClock(t *testing.T) {
 		for cname, call := range calls {
 			t.Run(hname+"/"+cname, func(t *testing.T) {
 				t.Parallel()
+				before := time.Now().Unix()
 				opts := h.Spec().BuildEncodeOpts(&frontendpipe.Decoded{Call: call})
 				if !strings.HasPrefix(opts.ResponseID, transientResponsePrefix) {
 					t.Fatalf("ResponseID = %q", opts.ResponseID)
@@ -41,12 +41,13 @@ func TestBuildEncodeOptsOpaqueIdentityAndClock(t *testing.T) {
 				if opts.MessageID != "msg_"+opts.ResponseID {
 					t.Fatalf("MessageID = %q, want %q", opts.MessageID, "msg_"+opts.ResponseID)
 				}
-				wantCreated := diag.StableUnix(call)
+				low, high := before, time.Now().Unix()
 				if clk := h.Exec.WallClock(); clk != nil {
-					wantCreated = clk().Unix()
+					low = clk().Unix()
+					high = low
 				}
-				if opts.CreatedAt != wantCreated {
-					t.Fatalf("CreatedAt = %d, want %d", opts.CreatedAt, wantCreated)
+				if opts.CreatedAt < low || opts.CreatedAt > high {
+					t.Fatalf("CreatedAt = %d, want [%d,%d]", opts.CreatedAt, low, high)
 				}
 			})
 		}

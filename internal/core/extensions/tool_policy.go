@@ -12,6 +12,7 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/feature"
 	sdkhooks "github.com/aiproxer/aiproxer/pkg/aipsdk/hooks"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/toolpolicy"
 	"go.opentelemetry.io/otel/attribute"
 )
@@ -70,34 +71,27 @@ func RunToolPolicyStage(in ToolPolicyStageInput) (err error) {
 		if mode == sdkhooks.FailureModeUnspecified {
 			mode = sdkhooks.FailClosed
 		}
-		res := runBoundedProvider(ctx, ev, feature.StageIDToolEventReaction, p.ID(), func(c context.Context) (toolpolicy.Decision, error) {
-			return safety.CallValue(safety.BoundaryExtension, "tool_policy", func() (toolpolicy.Decision, error) {
-				return p.Handle(c, event, meta, svc)
+		stage := prepareTurnStage(ctx, p, mode)
+		res := boundedProviderResult[toolpolicy.Decision]{IterCtx: stage.ctx, Err: stage.err}
+		if stage.err == nil {
+			res = runBoundedProviderPolicy(stage.ctx, ev, feature.StageIDToolEventReaction, p.ID(), stage.participant != nil, func(c context.Context) (toolpolicy.Decision, error) {
+				return safety.CallValue(safety.BoundaryExtension, "tool_policy", func() (toolpolicy.Decision, error) {
+					return p.Handle(c, event, cloneReleaseMeta(meta), svc)
+				})
 			})
-		})
-		deadline := res.Deadline
-		if res.ParentCanceled {
-			outcome = "error"
-			return res.Err
 		}
-		if res.TimedOut {
-			cont, terr := handleProviderTimeout(ctx, log, obs, ev, toolPolicyFailureCfg, res.IterCtx, p.ID(), deadline, mode)
-			if cont {
-				continue
+		if failed, err := finishTurnStage(ctx, log, obs, ev, toolPolicyFailureCfg, p.ID(), stage, res); failed {
+			if err != nil {
+				outcome = "error"
+				return err
 			}
-			outcome = "error"
-			return terr
+			continue
 		}
-		decision, hErr := res.Value, res.Err
-		if hErr != nil {
-			cont, ferr := handleProviderFailure(ctx, log, obs, ev, toolPolicyFailureCfg, res.IterCtx, p.ID(), deadline, mode, hErr)
-			if cont {
-				continue
-			}
-			outcome = "error"
-			return ferr
+		decision := res.Value
+		if stage.discardBindingResult(ev, feature.StageIDToolEventReaction, p.ID(), res.Deadline, decision == toolpolicy.DecisionDeny) {
+			continue
 		}
-		emitToolPolicyDecisionEvidence(res.IterCtx, ev, p.ID(), decision, deadline)
+		acceptToolPolicyDecision(res.IterCtx, ev, p, meta, decision, res.Deadline)
 		switch decision {
 		case toolpolicy.DecisionAllow, toolpolicy.DecisionUnspecified:
 			continue
@@ -110,6 +104,19 @@ func RunToolPolicyStage(in ToolPolicyStageInput) (err error) {
 		}
 	}
 	return nil
+}
+
+func acceptToolPolicyDecision(ctx context.Context, ev *DecisionEvidence, p toolpolicy.Policy, meta toolpolicy.Meta, decision toolpolicy.Decision, deadline time.Time) {
+	if decision == toolpolicy.DecisionAllow || decision == toolpolicy.DecisionUnspecified {
+		if _, release := p.(toolpolicy.ReleasePolicy); release && meta.Approval != nil {
+			return
+		}
+		if _, reports := p.(policydecision.DecisionReporter); reports {
+			reportAccepted(ctx, ev, feature.StageIDToolEventReaction, p.ID(), deadline, p, policydecision.AcceptedDecision{Outcome: policydecision.OutcomeAllow, Effect: policydecision.EffectNone, ReasonCode: ReasonToolPolicyAllow})
+			return
+		}
+	}
+	emitToolPolicyDecisionEvidence(ctx, ev, p.ID(), decision, deadline)
 }
 
 // toolPolicyFailureCfg is the shared per-stage naming/evidence config for the

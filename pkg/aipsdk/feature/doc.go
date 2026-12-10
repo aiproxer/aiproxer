@@ -116,8 +116,9 @@
 //     its rules or combiner) does not redefine the plane; production contribution always executes
 //     the canonical generated policy. If an altered copy has a modified plane ID, contribution is
 //     rejected with [ErrUngeneratedPlane].
-//   - Adding a new extension plane requires an upstream manifest and platform change: declaring
-//     the plane in plane_manifest.go and regenerating code via scripts/generate-feature-planes.go.
+//   - Adding a new extension plane is an upstream AIProxer SDK/runtime platform change. It
+//     requires a new SDK/runtime version that declares the plane in plane_manifest.go and
+//     ships its generated binding; a consumer cannot add one to an installed version.
 //
 // # Generated-File Policy
 //
@@ -127,14 +128,8 @@
 //     plane declarations.
 //
 //   - pkg/aipsdk/feature/plane_generated.go is checked in and must not be edited manually.
-//
-//   - After modifying or adding plane declarations, run:
-//
-//     go run ./scripts/generate-feature-planes.go
-//
-//   - Verify that generated files are up to date with:
-//
-//     go run ./scripts/generate-feature-planes.go -check
+//     The upstream SDK build generates it from plane_manifest.go and ships both files in the
+//     same release, so a checkout uses them as published.
 //
 // The generator produces typed storage and ordinal dispatch adapters that eliminate runtime
 // reflection, unsafe type conversions, and request-path key lookup.

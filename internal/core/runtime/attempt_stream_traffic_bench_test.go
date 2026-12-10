@@ -74,7 +74,9 @@ func BenchmarkEmitTrafficPTC_jsonMarshal(b *testing.B) {
 	b.ReportAllocs()
 
 	for b.Loop() {
-		_, _ = s.responsePipeline.emitTrafficPTCFinal(ctx, s.facts, s.attempt.snapshot(), ev, pm)
+		if _, _, err := s.responsePipeline.emitTrafficPTCFinal(ctx, s.facts.responseEvidence(), s.attempt.snapshot(), ev, pm, false); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
 

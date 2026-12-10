@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/openailegacy"
-	"github.com/aiproxer/aiproxer/internal/plugins/frontends/frontendpipe"
 	front "github.com/aiproxer/aiproxer/internal/plugins/frontends/openailegacy"
 	"github.com/aiproxer/aiproxer/internal/plugins/openrouterwire"
 	refbackend "github.com/aiproxer/aiproxer/internal/refbackend/openaichat"
@@ -27,8 +26,7 @@ import (
 // https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create
 // JSON object member names are compared as exact strings.
 // https://www.rfc-editor.org/rfc/rfc8259#section-8.3
-// Issue #2216 tracks AIProxer's interactive single-choice limit.
-// https://github.com/aiproxer/aiproxer-enterprise/issues/2216
+// AIProxer accepts only a single choice interactively. https://github.com/aiproxer/aiproxer/issues/868
 // The parameter-specific HTTP 400 uses the existing OpenAI error envelope.
 // https://developers.openai.com/api/docs/guides/error-codes
 func TestMountedChat_MultipleChoicePolicy(t *testing.T) {
@@ -49,59 +47,35 @@ func TestMountedChat_MultipleChoicePolicy(t *testing.T) {
 
 	for _, tc := range []struct {
 		name, control, errorCode, uppercase string
-		stream, retained                    bool
+		stream                              bool
 	}{
 		{name: "omitted"},
 		{name: "ordinary null", control: `,"n":null`},
-		{name: "retained null", control: `,"n":null`, stream: true, retained: true},
 		{name: "ordinary single", control: `,"n":1`, stream: true},
-		{name: "retained single", control: `,"n":1`, stream: true, retained: true},
 		{name: "ordinary multiple", control: `,"n":2`, errorCode: "unsupported_parameter"},
-		{name: "retained multiple", control: `,"n":2`, stream: true, retained: true, errorCode: "unsupported_parameter"},
 		{name: "ordinary case shadow", control: `,"n":2,"N":1`, errorCode: "unsupported_parameter"},
-		{name: "retained case shadow", control: `,"n":2,"N":1`, stream: true, retained: true, errorCode: "unsupported_parameter"},
 		{name: "ordinary custom uppercase", control: `,"N":2`, uppercase: "2"},
-		{name: "retained custom uppercase", control: `,"N":2`, stream: true, retained: true, uppercase: "2"},
 		{name: "ordinary decimal", control: `,"n":2.0`, errorCode: "invalid_value"},
-		{name: "retained decimal", control: `,"n":2.0`, stream: true, retained: true, errorCode: "invalid_value"},
 		{name: "ordinary exponent", control: `,"n":2e0`, errorCode: "invalid_value"},
-		{name: "retained exponent", control: `,"n":2e0`, stream: true, retained: true, errorCode: "invalid_value"},
 		{name: "ordinary overflow", control: `,"n":9223372036854775808`, errorCode: "invalid_value"},
-		{name: "retained overflow", control: `,"n":9223372036854775808`, stream: true, retained: true, errorCode: "invalid_value"},
 		{name: "nonpositive", control: `,"n":0`, errorCode: "invalid_value"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var uppercase string
-			exec := &lane2TestAssessorExecutor{canonicalExecFunc: func(ctx context.Context, call *aipapi.Call) (aipapi.EventStream, error) {
+			exec := &lane2CreateExecutor{canonicalExecFunc: func(ctx context.Context, call *aipapi.Call) (aipapi.EventStream, error) {
 				uppercase = string(call.Extensions[openrouterwire.ExtraBodyExtPrefix+"N"])
 				return ex.Execute(ctx, call)
 			}}
 			mux := http.NewServeMux()
 			require.NoError(t, front.Mount(mux, aipsdk.FrontendMountOptions{
 				Exec: exec, DefaultRoute: "stub:gpt-4o",
-				LargePayload: frontendpipe.LargePayloadConfig{Enabled: tc.retained, ThresholdBytes: 20},
 			}))
 			body := fmt.Sprintf(`{"model":"gpt-4o","messages":[{"role":"user","content":"preserve my message"}],"stream":%t%s}`, tc.stream, tc.control)
 			req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
 			req.Header.Set("Content-Type", "application/json")
-			var proofErr error
-			if tc.retained {
-				handler, _ := mux.Handler(req)
-				mounted, ok := handler.(*front.Handler)
-				require.True(t, ok, "mounted handler type %T", handler)
-				mounted.Spec().OnCandidateProof = func(_ *http.Request, res frontendpipe.CandidateProofResult) {
-					proofErr = res.Err
-				}
-			}
-
 			before := upstreamCalls.Load()
 			rr := httptest.NewRecorder()
 			mux.ServeHTTP(rr, req)
-			if tc.retained {
-				require.ErrorContains(t, proofErr, "unsupported or unknown body key")
-				assert.Zero(t, exec.assessCalls.Load())
-				assert.Zero(t, exec.executeLargeCalls.Load())
-			}
 			if tc.errorCode != "" {
 				assert.Equal(t, http.StatusBadRequest, rr.Code, "%s", rr.Body)
 				assert.Equal(t, before, upstreamCalls.Load(), "rejected request reached upstream")
@@ -146,7 +120,18 @@ func TestDecodeChatRequest_NativeMultipleChoiceFacts(t *testing.T) {
 			decoded, err := front.DecodeChatRequest([]byte(payload), front.DecodeOptions{RouteSelector: "stub:gpt-4o"})
 			require.NoError(t, err)
 			assert.Equal(t, "gpt-4o", decoded.Model)
-			assert.Equal(t, []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("native batch")}}}, decoded.Call.Messages)
+			require.Len(t, decoded.Call.Items, 1)
+			assert.Equal(t, aipapi.RoleUser, decoded.Call.Items[0].Role)
+			assert.Equal(t, []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "native batch"}}, decoded.Call.Items[0].Content)
+			assert.Empty(t, decoded.Call.Messages)
 		})
 	}
 }
+
+const (
+	testChatSSEPayloadChunk1 = "data: {\"id\":\"chatcmpl-test\",\"object\":\"chat.completion.chunk\",\"created\":1726000000,\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"},\"finish_reason\":null}]}\n\n"
+	testChatSSEPayloadChunk2 = "data: {\"id\":\"chatcmpl-test\",\"object\":\"chat.completion.chunk\",\"created\":1726000000,\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hello from lane-2 wire E2E\"},\"finish_reason\":null}]}\n\n"
+	testChatSSEPayloadChunk3 = "data: {\"id\":\"chatcmpl-test\",\"object\":\"chat.completion.chunk\",\"created\":1726000000,\"model\":\"gpt-4o\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n"
+	testChatSSEPayloadDone   = "data: [DONE]\n\n"
+	testChatSSEPayloadStream = testChatSSEPayloadChunk1 + testChatSSEPayloadChunk2 + testChatSSEPayloadChunk3 + testChatSSEPayloadDone
+)

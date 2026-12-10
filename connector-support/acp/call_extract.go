@@ -2,8 +2,9 @@ package acp
 
 import (
 	"crypto/rand"
-	"encoding/json"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -29,7 +30,7 @@ func CallRouteModel(call *aipapi.Call, modelExtKey string) string {
 	if call.Extensions != nil {
 		if raw, ok := call.Extensions[modelExtKey]; ok {
 			var s string
-			if json.Unmarshal(raw, &s) == nil {
+			if jsoncodec.Unmarshal(raw, &s) == nil {
 				return strings.TrimSpace(s)
 			}
 		}
@@ -56,7 +57,7 @@ func CallClientSession(call *aipapi.Call) string {
 	if call.Extensions != nil {
 		if raw, ok := call.Extensions["session.id"]; ok {
 			var s string
-			if err := json.Unmarshal(raw, &s); err == nil {
+			if err := jsoncodec.Unmarshal(raw, &s); err == nil {
 				if sid := strings.TrimSpace(s); sid != "" {
 					return sid
 				}

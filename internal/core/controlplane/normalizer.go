@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aiproxer/aiproxer/internal/credentialshape"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/auth"
 	cp "github.com/aiproxer/aiproxer/pkg/aipsdk/controlplane"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
@@ -540,6 +541,9 @@ func (n *Normalizer) baseEvent(in eventBaseInput) (cp.Event, error) {
 // the normalizer and the validator agree on what is unsafe.
 func rejectUnsafeFreeText(fields ...string) error {
 	for _, f := range fields {
+		if credentialshape.ContainsGitHub(f) {
+			return fmt.Errorf("free-text field contains a GitHub token shape")
+		}
 		low := strings.ToLower(f)
 		for _, bad := range unsafeSummarySubstrings {
 			if strings.Contains(low, bad) {
@@ -566,7 +570,11 @@ func usageSourceKey(ev usage.Event) string {
 }
 
 func policySourceKey(rec policydecision.Record) string {
-	return joinKey("policy", rec.TraceID, rec.Stage, rec.Provider.ID, rec.ALegID, rec.BLegID, strconv.Itoa(rec.AttemptSeq), rec.ReasonCode)
+	key := joinKey("policy", rec.TraceID, rec.Stage, rec.Provider.ID, rec.ALegID, rec.BLegID, strconv.Itoa(rec.AttemptSeq), rec.ReasonCode)
+	if rec.DecisionKey != "" {
+		key += ":decision:" + rec.DecisionKey
+	}
+	return key
 }
 
 func joinKey(parts ...string) string {

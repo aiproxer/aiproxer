@@ -244,10 +244,7 @@ func TestAdversarialOutboundInputs(t *testing.T) {
 					Items: []aipapi.Item{
 						{
 							Kind: aipapi.ItemKindToolCall, ID: "item_call", Status: aipapi.ItemStatusCompleted,
-							ToolCall: &aipapi.ToolCallItem{
-								CallID: attemptCallID, Name: attemptTool,
-								Arguments: json.RawMessage(`{"file_path": "unterminated`),
-							},
+							ToolCall: toolCallFixture(attemptCallID, attemptTool, json.RawMessage(`{"file_path": "unterminated`)),
 						},
 					},
 				}

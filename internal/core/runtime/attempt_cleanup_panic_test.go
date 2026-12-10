@@ -85,7 +85,7 @@ func TestAttemptSession_CleanupPanicRetainsUsageAndTerminalOwner(t *testing.T) {
 				}
 			}}
 			sess.financial = financial
-			result := sess.terminalizeForCancel(t.Context(), aipapi.CancelCause{Kind: aipapi.CancelClientGone}, sdkterminal.CommandClose, "", "")
+			result := sess.terminalizeForCancel(t.Context(), aipapi.CancelCause{Kind: aipapi.CancelClientGone}, sdkterminal.CommandClose, "", "", aipapi.Event{})
 			var isolated *safety.PanicError
 			if !errors.As(result.Cancellation.Err, &isolated) || isolated.Operation() != op ||
 				strings.Contains(result.Cancellation.Err.Error(), attemptCleanupPrivatePayload) {

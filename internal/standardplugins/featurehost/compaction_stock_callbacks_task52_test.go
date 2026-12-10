@@ -85,7 +85,7 @@ func TestCompactionStockCallbacksRetainInjectionWithoutTurnAuthority(t *testing.
 		call.Items = append(call.Items, aipapi.Item{
 			Kind: aipapi.ItemKindToolCall, ID: id, ToolCall: &aipapi.ToolCallItem{
 				Name: "update_plan", CallID: id,
-				Arguments: []byte(`{"plan":[{"step":"inspect bounded state","status":"in_progress"}]}`),
+				Arguments: string(`{"plan":[{"step":"inspect bounded state","status":"in_progress"}]}`),
 			},
 		})
 		return call

@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/aiproxer/aiproxer/internal/infra/adminblocks"
+	"github.com/aiproxer/aiproxer/internal/infra/backendoverrides"
 	"github.com/aiproxer/aiproxer/internal/infra/concurrencyauthority/leasestore"
 	"github.com/aiproxer/aiproxer/internal/infra/db"
+	"github.com/aiproxer/aiproxer/internal/infra/liveinventory"
 	"github.com/aiproxer/aiproxer/internal/infra/metering/journalstore"
 	"github.com/uptrace/bun"
 )
@@ -28,17 +31,16 @@ func PostgresComponents(ctx context.Context, dsn string, components []string) er
 	return errors.Join(migrateErr, closeErr)
 }
 
-// The open-source migration catalog holds the components whose schema the
-// open-source distribution owns. The usage-authority component moved to the
-// Enterprise tree with task 6.1 Slice A: the Enterprise composition migrates
-// and verifies that schema itself. The open-source CLI has no Enterprise
-// branch, so `aipstd migrate --components usage-authority` now fails closed
-// with `unknown component "usage-authority"`. The billing component left the
-// same way with task 6.3: `aipstd-enterprise migrate` applies the billing
-// store schema, and `aipstd migrate --components billing` fails closed.
+// The migration catalog holds the components whose schema this distribution
+// owns. A component owned by a different composition is not in the catalog, so
+// naming it fails closed with an unknown-component error instead of applying a
+// schema this build does not own.
 const (
-	ComponentConcurrency = "concurrency"
-	ComponentMetering    = "metering"
+	ComponentLiveInventory    = "live-inventory"
+	ComponentAdminBlocks      = "admin-blocks"
+	ComponentBackendOverrides = "backend-overrides"
+	ComponentConcurrency      = "concurrency"
+	ComponentMetering         = "metering"
 )
 
 type postgresComponentDefinition struct {
@@ -48,8 +50,11 @@ type postgresComponentDefinition struct {
 }
 
 var postgresComponentCatalog = []postgresComponentDefinition{
+	{name: ComponentBackendOverrides, migrate: backendoverrides.Migrate, verify: backendoverrides.VerifySchema},
 	{name: ComponentConcurrency, migrate: leasestore.Migrate, verify: leasestore.VerifySchema},
 	{name: ComponentMetering, migrate: journalstore.Migrate, verify: journalstore.VerifySchema},
+	{name: ComponentAdminBlocks, migrate: adminblocks.Migrate, verify: adminblocks.VerifySchema},
+	{name: ComponentLiveInventory, migrate: liveinventory.Migrate, verify: liveinventory.VerifySchema},
 }
 
 // ComponentLookup resolves a component name to its migrate and verify

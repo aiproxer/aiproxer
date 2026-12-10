@@ -2,7 +2,6 @@ package state
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"math"
 	"strconv"
@@ -11,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	aipstate "github.com/aiproxer/aiproxer/pkg/aipsdk/state"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 type branchCapture struct {
@@ -413,8 +413,8 @@ func (r *branchRegistry) writeSlot(ctx context.Context, slot int, record *regist
 	return nil
 }
 
-func validRegistryPayload(raw json.RawMessage) bool {
-	return len(raw) == 0 || json.Valid(raw)
+func validRegistryPayload(raw jsoncodec.RawMessage) bool {
+	return len(raw) == 0 || jsoncodec.Valid(raw)
 }
 
 // JSON replaces malformed UTF-8 in strings. Opaque payload bytes use separate

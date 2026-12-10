@@ -13,7 +13,7 @@ import (
 // Execute stream messages would break the negotiated wire contract, the
 // generated Go API, and every executable connector, so api/buf.yaml must
 // carry these exceptions explicitly instead of drifting unobserved.
-// See https://github.com/aiproxer/aiproxer-enterprise/issues/715.
+// The exceptions below are the frozen set the policy check accepts.
 var frozenBufLintExceptions = []string{
 	"PACKAGE_DIRECTORY_MATCH",
 	"SERVICE_SUFFIX",

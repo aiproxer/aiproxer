@@ -98,11 +98,14 @@ func newBetterLeaksRuntimeHarness(t *testing.T, action string) *betterLeaksRunti
 			Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming),
 			Open: func(_ context.Context, call aipapi.Call, _ routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
 				h.backendOpens.Add(1)
-				for _, message := range call.Messages {
-					for _, part := range message.Parts {
-						if strings.Contains(part.Text, syntheticBetterLeaksRuntimeGitHubToken) {
+				for _, item := range aipapi.NormalizedItems(call) {
+					for _, cp := range item.Content {
+						if strings.Contains(cp.Text, syntheticBetterLeaksRuntimeGitHubToken) {
 							h.sawSecret.Store(true)
 						}
+					}
+					if item.ToolResult != nil && strings.Contains(item.ToolResult.Output, syntheticBetterLeaksRuntimeGitHubToken) {
+						h.sawSecret.Store(true)
 					}
 				}
 				return aipapi.NewFixedEventStream([]aipapi.Event{{Kind: aipapi.EventResponseFinished}}), nil
@@ -112,10 +115,7 @@ func newBetterLeaksRuntimeHarness(t *testing.T, action string) *betterLeaksRunti
 	h.exec = ex
 	h.call = &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("GITHUB_TOKEN=" + syntheticBetterLeaksRuntimeGitHubToken)},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "GITHUB_TOKEN=" + syntheticBetterLeaksRuntimeGitHubToken}}}},
 	}
 	return h
 }

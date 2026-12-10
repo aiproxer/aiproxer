@@ -12,10 +12,12 @@ import (
 	"testing"
 
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/openresponses"
+	proto "github.com/aiproxer/aiproxer/internal/plugins/protocols/openresponses"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	sdkauth "github.com/aiproxer/aiproxer/pkg/aipsdk/auth"
 	aipcont "github.com/aiproxer/aiproxer/pkg/aipsdk/continuation"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/execview"
+	"github.com/stretchr/testify/require"
 )
 
 type mockAuthorizer struct {
@@ -670,6 +672,49 @@ func TestCompact_UsesNormalExecutorStreamPort(t *testing.T) {
 	}
 	if exec.lastCall == nil || exec.lastCall.Invocation.Operation != aipapi.OperationContextCompaction {
 		t.Fatalf("executor did not receive compaction call: %+v", exec.lastCall)
+	}
+}
+
+func TestHTTPCreateLegacyPlainMessageMatchesTypedItem(t *testing.T) {
+	for _, role := range []string{"user", "assistant", "system"} {
+		t.Run(role, func(t *testing.T) {
+			const prefix = `{"model":"gpt-4o","input":[{`
+			item := `"role":"` + role + `","content":"fixture  \n","id":"msg_fixture","status":"completed"}]}`
+			plain, err := openresponses.AuthenticateAndDecodeCreate(t.Context(), []byte(prefix+item), openresponses.DecodeCreateOptions{})
+			require.NoError(t, err)
+			typed, err := openresponses.AuthenticateAndDecodeCreate(t.Context(), []byte(prefix+`"type":"message",`+item), openresponses.DecodeCreateOptions{})
+			require.NoError(t, err)
+			require.Len(t, plain.Call.Items, 1)
+			require.Equal(t, typed.Call.Items, plain.Call.Items)
+			require.Equal(t, "fixture  \n", plain.Call.Items[0].Content[0].Text)
+		})
+	}
+}
+
+func TestHTTPCreateLegacyPlainMessageKeepsTypedAndCompactDecodersStrict(t *testing.T) {
+	const plain = `{"model":"gpt-4o","input":[{"role":"user","content":"fixture"}]}`
+	limits := proto.DefaultLimits()
+	limits.MaxRequestSizeBytes = len(plain) - 1
+	_, err := openresponses.AuthenticateAndDecodeCreate(t.Context(), []byte(plain), openresponses.DecodeCreateOptions{Limits: limits})
+	require.ErrorIs(t, err, proto.ErrLimitExceeded)
+	_, err = openresponses.DecodeCompactRequest(t.Context(), []byte(plain), openresponses.DecodeCompactOptions{})
+	require.ErrorContains(t, err, "missing type discriminator")
+	_, _, err = proto.DecodeRequest([]byte(plain))
+	require.ErrorContains(t, err, "missing type discriminator")
+	for _, input := range []string{
+		`{"type":null,"role":"user","content":"fixture"}`,
+		`{"type":"","role":"user","content":"fixture"}`,
+		`{"type":"bogus","role":"user","content":"fixture"}`,
+		`{"role":"user","content":[{"type":"input_text","text":"fixture"}]}`,
+		`{"role":"tool","content":"fixture"}`,
+		`{"role":"user","content":"fixture","call_id":"call_a"}`,
+		`{"role":"assistant","role":"user","content":"fixture"}`,
+	} {
+		t.Run(input, func(t *testing.T) {
+			body := []byte(`{"model":"gpt-4o","input":[` + input + `]}`)
+			_, err := openresponses.AuthenticateAndDecodeCreate(t.Context(), body, openresponses.DecodeCreateOptions{})
+			require.Error(t, err)
+		})
 	}
 }
 

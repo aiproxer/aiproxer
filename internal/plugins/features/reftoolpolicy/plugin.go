@@ -27,6 +27,8 @@ func NewToolCatalogFilter(cfg Config) toolcatalog.Filter {
 	return toolFilter{policy: newPolicy(cfg), order: o, id: ID + "-filter"}
 }
 
+func (toolFilter) AcceptsContentBlobs() bool { return true }
+
 func (f toolFilter) ID() string                   { return f.id }
 func (f toolFilter) Order() int                   { return f.order }
 func (f toolFilter) FailureMode() sdk.FailureMode { return sdk.FailOpen }

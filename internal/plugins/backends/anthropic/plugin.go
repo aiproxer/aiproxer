@@ -50,6 +50,13 @@ type Config struct {
 const (
 	DefaultBaseURL = "https://api.anthropic.com"
 	APIVersion     = "2023-06-01"
+	// NativeMessagesEndpoint is the path a native-plan-certified Messages
+	// backend dispatches to. Native planning matches it exactly.
+	NativeMessagesEndpoint = "/v1/messages"
+	// nativeMessagesProtocol names the certified Anthropic Messages protocol
+	// family. It is distinct from other families so a plan for one never
+	// resolves a backend certified only for another.
+	nativeMessagesProtocol = "anthropic"
 )
 
 // New returns a runtime backend that invokes the Anthropic Messages API using anthropic-sdk-go.
@@ -61,7 +68,7 @@ func New(cfg Config) execbackend.Backend {
 	if id == "" {
 		id = ID
 	}
-	return anthropicmessages.NewBackend(anthropicmessages.Config{
+	be := anthropicmessages.NewBackend(anthropicmessages.Config{
 		BackendID:            id,
 		BaseURL:              cfg.BaseURL,
 		APIKey:               cfg.APIKey,
@@ -74,7 +81,10 @@ func New(cfg Config) execbackend.Backend {
 		// Native Anthropic accepts the request-level `output_config.effort`.
 		// Compatible upstreams are not guaranteed to, so they keep the field
 		// off and let capability negotiation strip the canonical effort.
-		ForwardEffort:                         !cfg.CompatibleModeAuth,
+		ForwardEffort:       !cfg.CompatibleModeAuth,
+		ForwardOutputFormat: !cfg.CompatibleModeAuth,
+		// Native Messages has no API-level response store.
+		SupportsResponsesStoreOptOut:          !cfg.CompatibleModeAuth,
 		CacheEnrollment:                       string(cfg.CacheEnrollment),
 		CacheTTL:                              cfg.CacheTTL,
 		SupportsClientAutomaticCacheControl:   supportsClientAutomaticCacheControl(cfg),
@@ -91,16 +101,34 @@ func New(cfg Config) execbackend.Backend {
 			CompatibleModeAuth:   cfg.CompatibleModeAuth,
 		},
 	})
+	// Native planning resolves admission facts locally and then releases them
+	// behind a frozen credential binding, so only a stock-origin instance may
+	// declare the family. A compatible-auth or custom-origin instance speaks
+	// the Messages protocol but is not certified for that binding.
+	if supportsNativePlanning(cfg) {
+		be.NativePlanProtocol = nativeMessagesProtocol
+		be.NativePlanEndpoint = NativeMessagesEndpoint
+		be.NativePlanOrigin = DefaultBaseURL
+	}
+	return be
+}
+
+// supportsNativePlanning is an explicit stock-origin fact, independent of
+// cache behavior: a native Messages backend is certified only when it targets
+// the provider's own origin through the official SDK path.
+func supportsNativePlanning(cfg Config) bool {
+	return !cfg.CompatibleModeAuth && isStockAnthropicOrigin(cfg.BaseURL)
 }
 
 // supportsClientAutomaticCacheControl is an explicit stock-origin fact. A
 // custom base URL or compatible-auth instance is not certified to accept the
 // client's top-level directive, even when it speaks the Messages protocol.
 func supportsClientAutomaticCacheControl(cfg Config) bool {
-	if cfg.CompatibleModeAuth {
-		return false
-	}
-	base := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
+	return !cfg.CompatibleModeAuth && isStockAnthropicOrigin(cfg.BaseURL)
+}
+
+func isStockAnthropicOrigin(baseURL string) bool {
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	return base == "" || base == DefaultBaseURL
 }
 

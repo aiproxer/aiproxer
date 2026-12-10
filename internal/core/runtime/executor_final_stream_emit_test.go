@@ -241,7 +241,7 @@ func TestEmitClientFacingObserved_RemembersAfterSuccessfulRecording(t *testing.T
 	attempt := rs.attempt.require()
 	out, recording, err := rs.responsePipeline.observeClientFacing(context.Background(), aipapi.Event{Kind: aipapi.EventTextDelta, Delta: "hello"}, responseEventInput{
 		facts: rs.facts, attempt: attempt, recovery: rs.recovery,
-		pm: sdkhooks.PartMeta{}, committed: rs.terminal.committed(), now: rs.responsePipeline.nowTime(), finishBeforeRelease: true,
+		pm: sdkhooks.PartMeta{}, committed: rs.terminal.committed(), now: rs.responsePipeline.nowTime(),
 	})
 	if err != nil {
 		cmd := sdkterminal.CommandPartialError
@@ -292,7 +292,7 @@ func TestEmitClientFacingObserved_MandatoryFailureDoesNotRemember(t *testing.T) 
 	attempt := rs.attempt.require()
 	out, recording, err := rs.responsePipeline.observeClientFacing(context.Background(), aipapi.Event{Kind: aipapi.EventTextDelta, Delta: "undelivered"}, responseEventInput{
 		facts: rs.facts, attempt: attempt, recovery: rs.recovery,
-		pm: sdkhooks.PartMeta{}, committed: rs.terminal.committed(), now: rs.responsePipeline.nowTime(), finishBeforeRelease: true,
+		pm: sdkhooks.PartMeta{}, committed: rs.terminal.committed(), now: rs.responsePipeline.nowTime(),
 	})
 	if err != nil {
 		cmd := sdkterminal.CommandPartialError

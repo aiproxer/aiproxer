@@ -328,11 +328,11 @@ func TestRunCompactionPreserverBeforeResponseRelease_nestedItemRollbackPreserves
 			build: func() aipapi.Event {
 				return aipapi.Event{Kind: aipapi.EventItem, Item: &aipapi.Item{
 					Kind:     aipapi.ItemKindToolCall,
-					ToolCall: &aipapi.ToolCallItem{CallID: "call-1", Name: "tool", Arguments: json.RawMessage{}},
+					ToolCall: &aipapi.ToolCallItem{CallID: "call-1", Name: "tool", Arguments: ""},
 				}}
 			},
 			mutate: func(ev *aipapi.Event) {
-				ev.Item.ToolCall.Arguments = json.RawMessage(`{"changed":true}`)
+				ev.Item.ToolCall.Arguments = string(`{"changed":true}`)
 			},
 		},
 	}

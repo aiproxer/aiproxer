@@ -31,7 +31,7 @@ func missingRestoreFixture(t *testing.T) (aipapi.Call, []reasoningpreservation.T
 	artifacts := []reasoningpreservation.TurnArtifact{
 		turnArtifact("art-1", anchor, placedReasoning(0, stored)),
 	}
-	call := aipapi.Call{Messages: []aipapi.Message{assistantMsg(visible...)}}
+	call := itemsCallOf(t, assistantMsg(visible...))
 	return call, artifacts
 }
 
@@ -49,8 +49,8 @@ func TestRestoreMissingReasoning_observeNeverMutates(t *testing.T) {
 	if got.Mutated {
 		t.Fatal("observe must not mutate call")
 	}
-	if !reflect.DeepEqual(before.Messages, call.Messages) {
-		t.Fatal("observe must leave messages unchanged")
+	if !reflect.DeepEqual(before.Items, call.Items) {
+		t.Fatal("observe must leave items unchanged")
 	}
 }
 
@@ -67,9 +67,8 @@ func TestRestoreMissingReasoning_restoresOnlyMissingEligibleDialects(t *testing.
 	if !got.Mutated || got.RestoredCount != 1 {
 		t.Fatalf("expected one restored turn, got=%+v", got)
 	}
-	parts := call.Messages[0].Parts
-	if len(parts) < 2 || parts[0].Kind != aipapi.PartReasoning {
-		t.Fatalf("restored reasoning must be prepended at recorded placement, parts=%+v", parts)
+	if len(call.Items) < 2 || call.Items[0].Kind != aipapi.ItemKindReasoning || call.Items[0].Reasoning == nil || call.Items[0].Reasoning.Reasoning == nil || call.Items[0].Reasoning.Reasoning.Text != "stored-thought" {
+		t.Fatalf("restored reasoning must be prepended at recorded placement, items=%+v", call.Items)
 	}
 }
 
@@ -110,8 +109,8 @@ func TestRestoreMissingReasoning_idempotent(t *testing.T) {
 	if second.Mutated || second.RestoredCount != 0 {
 		t.Fatalf("second restore must be idempotent, got=%+v", second)
 	}
-	if !reflect.DeepEqual(afterFirst.Messages, call.Messages) {
-		t.Fatal("idempotent second pass must not change messages further")
+	if !reflect.DeepEqual(afterFirst.Items, call.Items) {
+		t.Fatal("idempotent second pass must not change items further")
 	}
 }
 
@@ -125,10 +124,11 @@ func TestRestoreMissingReasoning_atomicNoPartialOnValidationFailure(t *testing.T
 		turnArtifact("art-bad", anchorFor(t, aipapi.TextPart("other turn")), placedReasoning(0,
 			reasoningPart(aipapi.ReasoningDialectAnthropicThinkingV1, "needs-signature", "", nil))),
 	}
-	call := aipapi.Call{Messages: []aipapi.Message{
+	call := itemsCallOf(t,
 		assistantMsg(visible...),
+		aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("continue")}},
 		assistantMsg(aipapi.TextPart("other turn")),
-	}}
+	)
 	before := cloneCall(t, call)
 	got := restoreMissing(t, reasoningpreservation.RestoreInput{
 		Action:            reasoningpreservation.ActionRestore,
@@ -143,7 +143,7 @@ func TestRestoreMissingReasoning_atomicNoPartialOnValidationFailure(t *testing.T
 	if got.Mutated {
 		t.Fatal("reject policy with unrepresentable dialect must not partially mutate")
 	}
-	if !reflect.DeepEqual(before.Messages, call.Messages) {
+	if !reflect.DeepEqual(before.Items, call.Items) {
 		t.Fatal("partial restoration is forbidden")
 	}
 	if !got.Exclude {
@@ -220,7 +220,7 @@ func TestRestoreMissingReasoning_stateErrorPolicies(t *testing.T) {
 			if got.Mutated {
 				t.Fatalf("state error log_skip must not mutate, got=%+v", got)
 			}
-			if !reflect.DeepEqual(before.Messages, call.Messages) {
+			if !reflect.DeepEqual(before.Items, call.Items) {
 				t.Fatal("state error log_skip must leave call unchanged")
 			}
 		}
@@ -235,7 +235,7 @@ func TestRestoreMissingReasoning_conflictingNeverOverwritten(t *testing.T) {
 		turnArtifact("art-1", anchor, placedReasoning(0, stored)),
 	}
 	clientReasoning := reasoningPart(aipapi.ReasoningDialectOpenAIChatTextV1, "client-thought", "", nil)
-	call := aipapi.Call{Messages: []aipapi.Message{assistantMsg(clientReasoning, aipapi.TextPart("visible answer"))}}
+	call := itemsCallOf(t, assistantMsg(clientReasoning, aipapi.TextPart("visible answer")))
 	before := cloneCall(t, call)
 	got := restoreMissing(t, reasoningpreservation.RestoreInput{
 		Action:        reasoningpreservation.ActionRestore,
@@ -247,7 +247,7 @@ func TestRestoreMissingReasoning_conflictingNeverOverwritten(t *testing.T) {
 	if got.Mutated || got.RestoredCount != 0 {
 		t.Fatalf("conflicting reasoning must not be overwritten, got=%+v", got)
 	}
-	if !reflect.DeepEqual(before.Messages[0].Parts[0].Reasoning.Text, call.Messages[0].Parts[0].Reasoning.Text) {
+	if !reflect.DeepEqual(before.Items[0].Content[0].Reasoning.Text, call.Items[0].Content[0].Reasoning.Text) {
 		t.Fatal("client reasoning text changed")
 	}
 }

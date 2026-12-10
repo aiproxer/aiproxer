@@ -7,9 +7,10 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
+	"github.com/aiproxer/aiproxer/internal/plugins/frontends/execerr"
 	proto "github.com/aiproxer/aiproxer/internal/plugins/protocols/openresponses"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
-	aipcont "github.com/aiproxer/aiproxer/pkg/aipsdk/continuation"
 )
 
 const maxStreamingEvents = 100_000
@@ -63,41 +64,37 @@ func (s *sseResponseWriter) Flush() {
 	}
 }
 
-func (h *Handler) serveStreaming(ctx context.Context, w http.ResponseWriter, stream aipapi.EventStream, decoded *DecodedCreate, responseID string, store aipcont.Store, scope aipcont.Scope, isReserved bool, owner continuationReservationOwner) {
+func (h *Handler) serveStreaming(ctx context.Context, w http.ResponseWriter, stream aipapi.EventStream, decoded *DecodedCreate, responseID string, custody *reservationCustody) {
 	fallbackModel := ""
 	if decoded != nil {
 		fallbackModel = decoded.Model
 	}
-	h.serveStreamingWithModel(ctx, w, stream, decoded, fallbackModel, responseID, store, scope, isReserved, owner)
+	h.serveStreamingWithModel(ctx, w, stream, decoded, fallbackModel, responseID, custody)
 }
 
-func (h *Handler) serveStreamingWithModel(ctx context.Context, w http.ResponseWriter, stream aipapi.EventStream, decoded *DecodedCreate, fallbackModel string, responseID string, store aipcont.Store, scope aipcont.Scope, isReserved bool, owner continuationReservationOwner, extraOpts ...aipapi.GenerationOptions) {
+func (h *Handler) serveStreamingWithModel(ctx context.Context, w http.ResponseWriter, stream aipapi.EventStream, decoded *DecodedCreate, fallbackModel string, responseID string, custody *reservationCustody, extraOpts ...aipapi.GenerationOptions) {
 	if stream == nil {
-		if isReserved && store != nil {
-			cleanupContinuationReservation(store, scope, responseID)
-		}
+		custody.abandon()
 		writeWireError(w, http.StatusBadGateway, "server_error", "backend_error", "Backend execution failed")
 		return
 	}
 	var sm *proto.StateMachine
 	terminalSuccess := false
 	cleanupConsumed := false
+	var owner continuationReservationOwner
+	if custody != nil {
+		owner = custody.owner
+	}
 	defer func() { _ = stream.Close() }()
 	defer func() {
-		if terminalSuccess || cleanupConsumed {
+		if cleanupConsumed {
 			return
 		}
-		if isReserved && store != nil {
-			// Frontend-owned reservations are released on every non-terminal
-			// exit, including validation/state-machine failures.
-			cleanupContinuationReservation(store, scope, responseID)
+		if terminalSuccess {
+			custody.settle()
 			return
 		}
-		if owner != nil {
-			// Recorder ownership was transferred, but no successful terminal
-			// record exists. Release the reservation exactly once.
-			safeReleaseContinuationReservation(owner)
-		}
+		custody.abandon()
 	}()
 
 	if responseID == "" {
@@ -159,10 +156,7 @@ func (h *Handler) serveStreamingWithModel(ctx context.Context, w http.ResponseWr
 	}
 
 	failUncommitted := func() {
-		if isReserved && store != nil {
-			cleanupContinuationReservation(store, scope, responseID)
-			isReserved = false
-		}
+		custody.abandon()
 		writeWireError(w, http.StatusBadGateway, "server_error", "backend_error", "Backend execution failed")
 	}
 
@@ -193,7 +187,7 @@ func (h *Handler) serveStreamingWithModel(ctx context.Context, w http.ResponseWr
 		if !committed() {
 			failUncommitted()
 		} else {
-			_ = emitStreamFailure(sse, sm, flush)
+			_ = emitStreamFailure(sse, sm, flush, err)
 		}
 		return
 	}
@@ -206,7 +200,7 @@ func (h *Handler) serveStreamingWithModel(ctx context.Context, w http.ResponseWr
 				terminalSuccess = true
 			} else {
 				if !safeCleanupConsumed(owner) {
-					safeReleaseContinuationReservation(owner)
+					custody.abandon()
 				}
 				cleanupConsumed = true
 			}
@@ -214,27 +208,15 @@ func (h *Handler) serveStreamingWithModel(ctx context.Context, w http.ResponseWr
 		return
 	}
 	if committed() {
-		_ = emitStreamFailure(sse, sm, flush)
+		_ = emitStreamFailure(sse, sm, flush, err)
 		return
 	}
 	if errors.Is(err, errDriveInvalidEnvelope) || errors.Is(err, errDriveTooManyEvents) {
 		failUncommitted()
 		return
 	}
-	status, typ, code, message := classifyExecutionError(err)
-	if status == http.StatusBadGateway && typ == "server_error" {
-		if isReserved && store != nil {
-			cleanupContinuationReservation(store, scope, responseID)
-			isReserved = false
-		}
-		writeWireError(w, status, typ, code, message)
-		return
-	}
-	if isReserved && store != nil {
-		cleanupContinuationReservation(store, scope, responseID)
-		isReserved = false
-	}
-	writeWireError(w, status, typ, code, message)
+	custody.abandon()
+	_ = writeExecutionError(w, err)
 }
 
 func classifyCanonicalEventError(ev aipapi.Event) (int, string, string, string) {
@@ -257,8 +239,19 @@ func classifyCanonicalEventError(ev aipapi.Event) (int, string, string, string) 
 	}
 }
 
-func emitStreamFailure(sse *proto.SSEWriter, sm *proto.StateMachine, flush func()) (err error) {
-	doneAttempted := false
+func streamFailureEvents(sm *proto.StateMachine, cause error) ([]proto.StreamEvent, error) {
+	if errors.Is(cause, leglifecycle.ErrOperatorTerminated) {
+		return sm.EmitOperatorTerminalFailure()
+	}
+	if out := execerr.ClassifyExecute(cause); out.Kind == execerr.KindLimitDenied {
+		return sm.EmitLimitTerminalFailure(out.LimitDenial, out.Message)
+	}
+	return sm.ProcessCanonicalEvent(aipapi.Event{Kind: aipapi.EventError, ErrorCode: "backend_error", ErrorMessage: "Backend execution failed"})
+}
+
+func emitStreamFailure(sse *proto.SSEWriter, sm *proto.StateMachine, flush func(), cause error) (err error) {
+	operator := errors.Is(cause, leglifecycle.ErrOperatorTerminated)
+	doneAttempted := operator
 	defer func() {
 		if doneAttempted {
 			return
@@ -274,6 +267,9 @@ func emitStreamFailure(sse *proto.SSEWriter, sm *proto.StateMachine, flush func(
 	}()
 
 	if sm.State() == proto.StateTerminal {
+		if operator {
+			return nil
+		}
 		doneAttempted = true
 		err = sse.WriteDONE()
 		if err == nil {
@@ -281,11 +277,7 @@ func emitStreamFailure(sse *proto.SSEWriter, sm *proto.StateMachine, flush func(
 		}
 		return err
 	}
-	events, err := sm.ProcessCanonicalEvent(aipapi.Event{
-		Kind:         aipapi.EventError,
-		ErrorCode:    "backend_error",
-		ErrorMessage: "Backend execution failed",
-	})
+	events, err := streamFailureEvents(sm, cause)
 	if err != nil {
 		return err
 	}

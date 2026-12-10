@@ -11,6 +11,20 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
+func TestNewBundleDoesNotExposeRetiredLargePayloadMetrics(t *testing.T) {
+	t.Parallel()
+	b := NewBundle(&config.Config{}, nil, nil)
+	families, err := b.Registry.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, family := range families {
+		if strings.HasPrefix(family.GetName(), "aip_large_payload_") {
+			t.Errorf("retired metric %s is still exposed", family.GetName())
+		}
+	}
+}
+
 func TestNewBundle_executorSink(t *testing.T) {
 	t.Parallel()
 	cfg := &config.Config{

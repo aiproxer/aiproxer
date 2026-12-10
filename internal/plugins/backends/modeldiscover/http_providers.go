@@ -2,7 +2,6 @@ package modeldiscover
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -12,6 +11,7 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/credpool"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/modelinventory"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 const (
@@ -377,7 +377,7 @@ func getJSON(ctx context.Context, client *http.Client, endpoint string, headers 
 		}
 		return failure
 	}
-	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+	if err := jsoncodec.NewDecoder(resp.Body).Decode(out); err != nil {
 		return fmt.Errorf("model discovery decode: %w", err)
 	}
 	return nil

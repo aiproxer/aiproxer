@@ -46,20 +46,18 @@ func hasPiUserAgentMarker(candidate string) bool {
 }
 
 func piPromptMatch(in compatInput) bool {
-	lower := strings.ToLower(in.prompt)
 	hits := 0
 	for _, marker := range piPromptMarkers {
-		if strings.Contains(lower, marker) {
+		if in.prompt.folded[marker] {
 			hits++
 		}
 	}
 	return hits >= 2
 }
 
-func isPiHarnessText(text string) bool {
-	lower := strings.ToLower(text)
+func isPiHarnessText(text compatText) bool {
 	for _, marker := range piPromptMarkers {
-		if strings.Contains(lower, marker) {
+		if text.folded[marker] {
 			return true
 		}
 	}

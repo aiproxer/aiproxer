@@ -74,14 +74,10 @@ func passCall(t *testing.T) *aipapi.Call {
 	call := &aipapi.Call{
 		ID: "call_pass_dimension",
 		Items: []aipapi.Item{{
-			Kind:   aipapi.ItemKindToolCall,
-			ID:     "item_call",
-			Status: aipapi.ItemStatusCompleted,
-			ToolCall: &aipapi.ToolCallItem{
-				CallID:    "call_pass_dimension",
-				Name:      "read_file",
-				Arguments: json.RawMessage(`{"file_path":"` + passRoot + `/pkg/file.go"}`),
-			},
+			Kind:     aipapi.ItemKindToolCall,
+			ID:       "item_call",
+			Status:   aipapi.ItemStatusCompleted,
+			ToolCall: toolCallFixture("call_pass_dimension", "read_file", json.RawMessage(`{"file_path":"`+passRoot+`/pkg/file.go"}`)),
 		}},
 	}
 	if err := call.Validate(); err != nil {

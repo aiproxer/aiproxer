@@ -89,10 +89,26 @@ type ProjectionEvidence struct {
 // never carries a placement forward across an identity drift; only the final
 // reassertion seam may do that, and only through projectWithLineage.
 func Project(call aipapi.Call, snap Snapshot) (aipapi.Call, *ProjectionEvidence, error) {
+	return ProjectWithMemo(nil, call, snap)
+}
+
+// ProjectWithMemo is Project with memo-backed atom identity derivation. The
+// memo supplies identity bytes only for exactly framed current atoms; every
+// snapshot, exclusion, steering and reassertion decision is evaluated fresh
+// from call and snap. An empty NeverBackend and Steering view keeps the
+// unhashed validation path and never consults the memo.
+func ProjectWithMemo(m *IdentityMemo, call aipapi.Call, snap Snapshot) (aipapi.Call, *ProjectionEvidence, error) {
+	// An empty never_backend set cannot exclude anything, and a snapshot without
+	// steering has no anchor to resolve, so no phase of this projection can read a
+	// trajectory identity. Validate the same normalized atoms without emitting
+	// identity bytes where serialization cannot fail.
+	if len(snap.NeverBackend) == 0 && len(snap.Steering) == 0 {
+		return projectWithLineage(call, validateCall(call), snap, nil)
+	}
 	// Derive every trajectory identity once for the whole projection. Exclusion,
 	// anchor resolution and the carried-anchor pass all consult the same
 	// trajectory, so one derivation per element serves the entire projection.
-	return projectWithLineage(call, identifyCall(call), snap, nil)
+	return projectWithLineage(call, identifyCallWithMemo(call, m), snap, nil)
 }
 
 // projectWithLineage is Project with an optional request-local set of carried
@@ -110,6 +126,11 @@ func projectWithLineage(call aipapi.Call, in projectionInput, snap Snapshot, car
 	return projectLegacy(call, in.legacy, snap, carried)
 }
 
+type identityDeriver struct {
+	message func(aipapi.Message) (MessageIdentity, error)
+	item    func(aipapi.Item) (MessageIdentity, error)
+}
+
 // ResolveAfterIngressTailAnchor resolves the terminal forwardable user message
 // in call (filtered by snap exclusions) to a MessageAnchor.
 // It rejects if the terminal message is absent, not user, or not safe.
@@ -117,162 +138,116 @@ func projectWithLineage(call aipapi.Call, in projectionInput, snap Snapshot, car
 // and rejects if that terminal's identity is in snapshot exclusions (never falls
 // back to an earlier forwardable user).
 func ResolveAfterIngressTailAnchor(call aipapi.Call, snap Snapshot) (MessageAnchor, error) {
+	return resolveAfterIngressTailAnchor(call, snap, identityDeriver{message: MessageIdentityOf, item: ItemIdentityOf})
+}
+
+func resolveAfterIngressTailAnchor(call aipapi.Call, snap Snapshot, identify identityDeriver) (MessageAnchor, error) {
 	exclusion := make(map[MessageIdentity]struct{}, len(snap.NeverBackend))
 	for _, t := range snap.NeverBackend {
 		exclusion[t.Identity] = struct{}{}
 	}
 	if call.HasItemAuthority() {
-		// Establish concrete terminal message boundary before filtering.
-		termIdx := -1
-		for i, item := range slices.Backward(call.Items) {
-			if item.Kind == aipapi.ItemKindMessage {
-				termIdx = i
-				break
-			}
-		}
-		if termIdx < 0 {
-			return MessageAnchor{}, fmt.Errorf("%w: no forwardable message", ErrTerminalUserNotFound)
-		}
-		terminal := call.Items[termIdx]
-		termID, err := ItemIdentityOf(terminal)
-		if err != nil {
-			return MessageAnchor{}, fmt.Errorf("%w: %w", ErrProjectionFailed, err)
-		}
-		if _, excluded := exclusion[termID]; excluded {
-			return MessageAnchor{}, fmt.Errorf("%w: terminal message is never_backend", ErrTerminalUserNotFound)
-		}
-		if terminal.Role != aipapi.RoleUser {
-			return MessageAnchor{}, fmt.Errorf("%w: terminal is %q", ErrTerminalNotUser, terminal.Role)
-		}
-		// Derive the surviving (backend-effective) trajectory with the same
-		// semantics as projection: excluded complete messages are removed and
-		// item_reference entries targeting removed message IDs are dropped.
-		// The FINAL surviving item must be the terminal complete user message;
-		// any surviving non-message item after it makes the boundary unsafe.
-		removedIDs := make(map[string]struct{})
-		for _, it := range call.Items {
-			if it.Kind != aipapi.ItemKindMessage {
-				continue
-			}
-			id, err := ItemIdentityOf(it)
-			if err != nil {
-				return MessageAnchor{}, fmt.Errorf("%w: %w", ErrProjectionFailed, err)
-			}
-			if _, excluded := exclusion[id]; excluded && it.ID != "" {
-				removedIDs[it.ID] = struct{}{}
-			}
-		}
-		lastSurvivorIdx := -1
-		occ := uint32(0)
-		for i, it := range call.Items {
-			if it.Kind == aipapi.ItemKindMessage {
-				id, err := ItemIdentityOf(it)
-				if err != nil {
-					return MessageAnchor{}, fmt.Errorf("%w: %w", ErrProjectionFailed, err)
-				}
-				if _, excluded := exclusion[id]; excluded {
-					continue
-				}
-				lastSurvivorIdx = i
-				if id == termID {
-					occ++
-				}
-				continue
-			}
-			if it.Kind == aipapi.ItemKindItemReference && it.Reference != nil {
-				if _, removed := removedIDs[it.Reference.ID]; removed {
-					continue
-				}
-			}
-			lastSurvivorIdx = i
-		}
-		if lastSurvivorIdx < 0 {
-			return MessageAnchor{}, fmt.Errorf("%w: no forwardable message", ErrTerminalUserNotFound)
-		}
-		if lastSurvivorIdx != termIdx {
-			surviving := call.Items[lastSurvivorIdx]
-			detail := string(surviving.Kind)
-			if surviving.Kind == aipapi.ItemKindMessage {
-				detail = string(surviving.Role)
-			}
-			return MessageAnchor{}, fmt.Errorf("%w: terminal %q item is not a safe user-message boundary", ErrTerminalNotUser, detail)
-		}
-		anchor := MessageAnchor{Identity: termID, Occurrence: occ}
-		if err := anchor.Validate(); err != nil {
-			return MessageAnchor{}, err
-		}
-		return anchor, nil
+		return resolveItemTailAnchor(call.Items, exclusion, identify.item)
 	}
-	// Legacy authority: establish concrete terminal boundary over original trajectory.
-	origCombined := append(append([]aipapi.Message(nil), call.Instructions...), call.Messages...)
-	if len(origCombined) == 0 {
-		return MessageAnchor{}, fmt.Errorf("%w: empty forwardable trajectory", ErrTerminalUserNotFound)
-	}
-	origLast := origCombined[len(origCombined)-1]
-	origID, err := MessageIdentityOf(origLast)
-	if err != nil {
-		return MessageAnchor{}, fmt.Errorf("%w: %w", ErrProjectionFailed, err)
-	}
-	if _, excluded := exclusion[origID]; excluded {
-		return MessageAnchor{}, fmt.Errorf("%w: terminal message is never_backend", ErrTerminalUserNotFound)
-	}
-	if origLast.Role != aipapi.RoleUser {
-		return MessageAnchor{}, fmt.Errorf("%w: terminal is %q", ErrTerminalNotUser, origLast.Role)
-	}
-	var fwdInstr []aipapi.Message
-	var fwdMsgs []aipapi.Message
-	for _, m := range call.Instructions {
-		id, err := MessageIdentityOf(m)
-		if err != nil {
-			return MessageAnchor{}, fmt.Errorf("%w: %w", ErrProjectionFailed, err)
-		}
-		if _, excluded := exclusion[id]; excluded {
-			continue
-		}
-		fwdInstr = append(fwdInstr, m)
-	}
-	for _, m := range call.Messages {
-		id, err := MessageIdentityOf(m)
-		if err != nil {
-			return MessageAnchor{}, fmt.Errorf("%w: %w", ErrProjectionFailed, err)
-		}
-		if _, excluded := exclusion[id]; excluded {
-			continue
-		}
-		fwdMsgs = append(fwdMsgs, m)
-	}
-	// Combined trajectory for occurrence counting.
-	combined := append(append([]aipapi.Message(nil), fwdInstr...), fwdMsgs...)
-	if len(combined) == 0 {
-		return MessageAnchor{}, fmt.Errorf("%w: empty forwardable trajectory", ErrTerminalUserNotFound)
-	}
-	// Check if any forwardable user exists.
-	hasUser := false
-	for _, m := range combined {
-		if m.Role == aipapi.RoleUser {
-			hasUser = true
+	return resolveLegacyTailAnchor(call, exclusion, identify.message)
+}
+
+func resolveItemTailAnchor(items []aipapi.Item, exclusion map[MessageIdentity]struct{}, identify func(aipapi.Item) (MessageIdentity, error)) (MessageAnchor, error) {
+	termIdx := -1
+	for i, item := range slices.Backward(items) {
+		if item.Kind == aipapi.ItemKindMessage {
+			termIdx = i
 			break
 		}
 	}
-	if !hasUser {
-		return MessageAnchor{}, fmt.Errorf("%w: no forwardable user message", ErrTerminalUserNotFound)
+	if termIdx < 0 {
+		return MessageAnchor{}, fmt.Errorf("%w: no forwardable message", ErrTerminalUserNotFound)
 	}
-	last := combined[len(combined)-1]
-	if last.Role != aipapi.RoleUser {
-		return MessageAnchor{}, fmt.Errorf("%w: terminal is %q", ErrTerminalNotUser, last.Role)
-	}
-	id, err := MessageIdentityOf(last)
+	terminal := items[termIdx]
+	termID, err := identify(terminal)
 	if err != nil {
-		return MessageAnchor{}, err
+		return MessageAnchor{}, fmt.Errorf("%w: %w", ErrProjectionFailed, err)
 	}
-	var occ uint32
-	for _, m := range combined {
-		cid, _ := MessageIdentityOf(m)
-		if cid == id {
+	if _, excluded := exclusion[termID]; excluded {
+		return MessageAnchor{}, fmt.Errorf("%w: terminal message is never_backend", ErrTerminalUserNotFound)
+	}
+	if terminal.Role != aipapi.RoleUser {
+		return MessageAnchor{}, fmt.Errorf("%w: terminal is %q", ErrTerminalNotUser, terminal.Role)
+	}
+
+	removedIDs := make(map[string]struct{})
+	occ := uint32(1)
+	for _, it := range items[:termIdx] {
+		if it.Kind != aipapi.ItemKindMessage {
+			continue
+		}
+		id, err := identify(it)
+		if err != nil {
+			return MessageAnchor{}, fmt.Errorf("%w: %w", ErrProjectionFailed, err)
+		}
+		if _, excluded := exclusion[id]; excluded {
+			if it.ID != "" {
+				removedIDs[it.ID] = struct{}{}
+			}
+			continue
+		}
+		if id == termID {
 			occ++
 		}
 	}
-	anchor := MessageAnchor{Identity: id, Occurrence: occ}
+	// The terminal is the last complete message and is not excluded. Only a
+	// surviving non-message after it can invalidate the boundary.
+	for _, it := range slices.Backward(items[termIdx+1:]) {
+		if it.Kind == aipapi.ItemKindItemReference && it.Reference != nil {
+			if _, removed := removedIDs[it.Reference.ID]; removed {
+				continue
+			}
+		}
+		return MessageAnchor{}, fmt.Errorf("%w: terminal %q item is not a safe user-message boundary", ErrTerminalNotUser, it.Kind)
+	}
+	anchor := MessageAnchor{Identity: termID, Occurrence: occ}
+	if err := anchor.Validate(); err != nil {
+		return MessageAnchor{}, err
+	}
+	return anchor, nil
+}
+
+func resolveLegacyTailAnchor(call aipapi.Call, exclusion map[MessageIdentity]struct{}, identify func(aipapi.Message) (MessageIdentity, error)) (MessageAnchor, error) {
+	instructions, messages := call.Instructions, call.Messages
+	var terminal aipapi.Message
+	switch {
+	case len(messages) > 0:
+		terminal = messages[len(messages)-1]
+		messages = messages[:len(messages)-1]
+	case len(instructions) > 0:
+		terminal = instructions[len(instructions)-1]
+		instructions = instructions[:len(instructions)-1]
+	default:
+		return MessageAnchor{}, fmt.Errorf("%w: empty forwardable trajectory", ErrTerminalUserNotFound)
+	}
+	termID, err := identify(terminal)
+	if err != nil {
+		return MessageAnchor{}, fmt.Errorf("%w: %w", ErrProjectionFailed, err)
+	}
+	if _, excluded := exclusion[termID]; excluded {
+		return MessageAnchor{}, fmt.Errorf("%w: terminal message is never_backend", ErrTerminalUserNotFound)
+	}
+	if terminal.Role != aipapi.RoleUser {
+		return MessageAnchor{}, fmt.Errorf("%w: terminal is %q", ErrTerminalNotUser, terminal.Role)
+	}
+	occ := uint32(1)
+	for _, region := range [][]aipapi.Message{instructions, messages} {
+		for _, m := range region {
+			id, err := identify(m)
+			if err != nil {
+				return MessageAnchor{}, fmt.Errorf("%w: %w", ErrProjectionFailed, err)
+			}
+			if id == termID {
+				occ++
+			}
+		}
+	}
+	anchor := MessageAnchor{Identity: termID, Occurrence: occ}
 	if err := anchor.Validate(); err != nil {
 		return MessageAnchor{}, err
 	}
@@ -292,37 +267,80 @@ func projectItems(call aipapi.Call, in itemTrajectory, snap Snapshot, carried ca
 }
 
 func excludeItems(in itemTrajectory, tags []Tag) (itemTrajectory, int, error) {
+	instructions, instructionCount, err := excludeLegacy(legacyTrajectory{instr: in.instr}, tags)
+	if err != nil {
+		return itemTrajectory{}, 0, err
+	}
+	in.instr = instructions.instr
+	if len(tags) == 0 {
+		// Nothing can match an empty exclusion set, so the scan has no identity to
+		// read; it still reports the first message item whose atom validation fails,
+		// exactly where the identity scan reported it.
+		if err := firstMessageErr(in); err != nil {
+			return itemTrajectory{}, 0, fmt.Errorf("%w: invalid message item: %w", ErrProjectionFailed, err)
+		}
+		return in, 0, nil
+	}
 	exclusion := make(map[MessageIdentity]struct{}, len(tags))
 	for _, t := range tags {
 		exclusion[t.Identity] = struct{}{}
 	}
-	// Phase 1: exclusion of complete messages. Identities come from the
-	// trajectory table derived once by the caller, so this and every later pass
-	// of the projection reuse one derivation per item instead of re-hashing it.
+	if err := firstMessageErr(in); err != nil {
+		return itemTrajectory{}, 0, fmt.Errorf("%w: invalid message item: %w", ErrProjectionFailed, err)
+	}
+	filtered, count, err := excludeItemHistory(in, exclusion)
+	return filtered, instructionCount + count, err
+}
+
+// excludeItemHistory shares atomic source-message exclusion and reference
+// cleanup with final reassertion. Native items retain their individual domain.
+func excludeItemHistory(in itemTrajectory, exclusion map[MessageIdentity]struct{}) (itemTrajectory, int, error) {
+	originals, err := originalMessageIdentities(in.elems)
+	if err != nil {
+		return itemTrajectory{}, 0, fmt.Errorf("%w: %w", ErrProjectionFailed, err)
+	}
 	filteredCount := 0
 	removedIDs := make(map[string]struct{})
+	removedCalls := make(map[string]struct{})
 	kept := make([]bool, in.len())
-	for i := range in.elems {
-		it := &in.elems[i]
-		if it.Kind != aipapi.ItemKindMessage {
-			kept[i] = true
-			continue
-		}
-		id, err := in.identity(i)
-		if err != nil {
-			return itemTrajectory{}, 0, fmt.Errorf("%w: invalid message item: %w", ErrProjectionFailed, err)
-		}
-		if _, excluded := exclusion[id]; excluded {
-			filteredCount++
-			if it.ID != "" {
-				removedIDs[it.ID] = struct{}{}
-			}
-			continue
-		}
+	for i, it := range in.elems {
 		kept[i] = true
+		start := i
+		var id MessageIdentity
+		if envelope := it.MessageEnvelope; envelope != nil {
+			var ok bool
+			id, ok = originals[i]
+			if !ok {
+				continue
+			}
+			start = i + 1 - envelope.Count
+		} else {
+			if it.Kind != aipapi.ItemKindMessage {
+				continue
+			}
+			var err error
+			id, err = in.identity(i)
+			if err != nil {
+				continue
+			}
+		}
+		if _, excluded := exclusion[id]; !excluded {
+			continue
+		}
+		filteredCount++
+		for j := start; j <= i; j++ {
+			kept[j] = false
+			if id := in.elems[j].ID; id != "" {
+				removedIDs[id] = struct{}{}
+			}
+			if call := in.elems[j].ToolCall; in.elems[j].Kind == aipapi.ItemKindToolCall && call != nil {
+				removedCalls[call.CallID] = struct{}{}
+			}
+		}
 	}
 	// Phase 2: dependency cleanup – drop item_reference targeting removed concrete IDs.
 	filtered := in.retained(kept)
+	invalidateUncorrelatedToolResults(filtered.elems, removedCalls)
 	keptRef := make([]bool, filtered.len())
 	for i := range filtered.elems {
 		it := &filtered.elems[i]
@@ -334,6 +352,38 @@ func excludeItems(in itemTrajectory, tags []Tag) (itemTrajectory, int, error) {
 		}
 	}
 	return filtered.retained(keptRef), filteredCount, nil
+}
+
+// Removing a call withdraws correlation evidence from surviving sourced
+// result groups, and so does a result whose call never appears in the
+// surviving trajectory at all (mirroring ingress ordered decode, which
+// marks a group unavailable when its result does not follow exactly one
+// call): correlation that cannot be established must be marked
+// unavailable instead of surfacing later as an orphan validation failure.
+// retained owns the item slice after a removal; envelope pointers still
+// belong to the input and must be copied before changing the group-wide flag.
+func invalidateUncorrelatedToolResults(items []aipapi.Item, removedCalls map[string]struct{}) {
+	survivingCalls := make(map[string]int)
+	for _, item := range items {
+		if item.Kind == aipapi.ItemKindToolCall && item.ToolCall != nil {
+			survivingCalls[item.ToolCall.CallID]++
+		}
+	}
+	for i, item := range items {
+		envelope := item.MessageEnvelope
+		if item.Kind != aipapi.ItemKindToolResult || item.ToolResult == nil || envelope == nil || envelope.ToolCorrelationUnavailable {
+			continue
+		}
+		if _, removed := removedCalls[item.ToolResult.CallID]; !removed && survivingCalls[item.ToolResult.CallID] == 1 {
+			continue
+		}
+		start := i - envelope.Index
+		for j := start; j < start+envelope.Count; j++ {
+			updated := *items[j].MessageEnvelope
+			updated.ToolCorrelationUnavailable = true
+			items[j].MessageEnvelope = &updated
+		}
+	}
 }
 
 func renderItems(call aipapi.Call, filtered itemTrajectory, filteredCount int, snap Snapshot, carried carriedAnchors, ownTrajectory bool) (aipapi.Call, *ProjectionEvidence, error) {
@@ -368,8 +418,12 @@ func renderItems(call aipapi.Call, filtered itemTrajectory, filteredCount int, s
 	var fallbacks []FallbackEvidence
 	// Anchors resolve by lookup against the identities derived above, so each
 	// overlay costs one map probe instead of a full re-derivation of the
-	// trajectory.
-	anchors := newItemAnchorIndex(filtered)
+	// trajectory. The index is pure lookup state, so it is only built when an
+	// after-message overlay can query it.
+	var anchors anchorIndex
+	if len(after) > 0 {
+		anchors = newItemViewAnchorIndex(filtered)
+	}
 	for _, ov := range after {
 		if ov.Placement.Anchor == nil {
 			return aipapi.Call{}, nil, fmt.Errorf("%w: overlay %s missing anchor", ErrProjectionFailed, ov.OverlayID)
@@ -407,10 +461,9 @@ func renderItems(call aipapi.Call, filtered itemTrajectory, filteredCount int, s
 				return aipapi.Call{}, nil, fmt.Errorf("%w: unknown policy for overlay %s", ErrProjectionFailed, ov.OverlayID)
 			}
 		} else {
-			// No tool-adjacency adjustment exists here by construction: an item
-			// message cannot carry tool calls (calls and results are their own item
-			// kinds), so a message-bound insertion can never split a call/result
-			// pair. Legacy messages can carry calls; projectLegacy owns that case.
+			if idx >= filtered.instr.len() {
+				idx = filtered.instr.len() + afterOriginalMessageToolResultIndex(filtered.elems, idx-filtered.instr.len())
+			}
 			resolvedAnchors = append(resolvedAnchors, resolved{ov: ov, idx: idx, anchor: effective})
 		}
 	}
@@ -427,6 +480,7 @@ func renderItems(call aipapi.Call, filtered itemTrajectory, filteredCount int, s
 		return resolvedAnchors[i].ov.SlotOrdinal < resolvedAnchors[j].ov.SlotOrdinal
 	})
 
+	envelopeLen := filtered.instr.len()
 	leading := leadingInstructionItemCount(filtered.elems)
 	// Build map from idx to list of overlays (in order)
 	afterByIdx := make(map[int][]Overlay)
@@ -447,10 +501,22 @@ func renderItems(call aipapi.Call, filtered itemTrajectory, filteredCount int, s
 	}
 	final := make([]aipapi.Item, 0, finalCapacity)
 	provIndex := make(map[string]int, provenanceCapacity)
+	instructionProvIndex := make(map[string]int)
+	var finalInstr []aipapi.Message
+	if envelopeLen > 0 {
+		finalInstr = make([]aipapi.Message, 0, envelopeLen)
+	}
+	for i, msg := range filtered.instr.elems {
+		finalInstr = append(finalInstr, msg)
+		for _, ov := range afterByIdx[i] {
+			instructionProvIndex[ov.OverlayID] = len(finalInstr)
+			finalInstr = append(finalInstr, overlayToMessage(ov))
+		}
+	}
 	// prefix region with interleaved after anchors that fall inside prefix
 	for i := range leading {
 		final = append(final, filtered.elems[i])
-		if ovs, ok := afterByIdx[i]; ok {
+		if ovs, ok := afterByIdx[envelopeLen+i]; ok {
 			for _, ov := range ovs {
 				provIndex[ov.OverlayID] = len(final)
 				final = append(final, overlayToItem(ov))
@@ -465,7 +531,7 @@ func renderItems(call aipapi.Call, filtered itemTrajectory, filteredCount int, s
 	// history region with after injections
 	for i := leading; i < filtered.len(); i++ {
 		final = append(final, filtered.elems[i])
-		if ovs, ok := afterByIdx[i]; ok {
+		if ovs, ok := afterByIdx[envelopeLen+i]; ok {
 			for _, ov := range ovs {
 				provIndex[ov.OverlayID] = len(final)
 				final = append(final, overlayToItem(ov))
@@ -473,6 +539,7 @@ func renderItems(call aipapi.Call, filtered itemTrajectory, filteredCount int, s
 		}
 	}
 
+	call.Instructions = finalInstr
 	var out aipapi.Call
 	if ownTrajectory {
 		call.Items = final
@@ -505,7 +572,7 @@ func renderItems(call aipapi.Call, filtered itemTrajectory, filteredCount int, s
 			InjectedIdentity:        overlayInjectedIdentity(ov),
 			InjectedAuthority:       "item",
 			InjectedItemIndex:       idx,
-			InjectedTrajectoryIndex: idx,
+			InjectedTrajectoryIndex: len(finalInstr) + idx,
 		})
 	}
 	for _, r := range resolvedAnchors {
@@ -518,7 +585,7 @@ func renderItems(call aipapi.Call, filtered itemTrajectory, filteredCount int, s
 			tmp := *r.anchor
 			cp = &tmp
 		}
-		provenance = append(provenance, OverlayProvenance{
+		p := OverlayProvenance{
 			OverlayID:               r.ov.OverlayID,
 			Revision:                r.ov.Revision,
 			SlotOrdinal:             r.ov.SlotOrdinal,
@@ -527,8 +594,16 @@ func renderItems(call aipapi.Call, filtered itemTrajectory, filteredCount int, s
 			InjectedIdentity:        overlayInjectedIdentity(r.ov),
 			InjectedAuthority:       "item",
 			InjectedItemIndex:       idx,
-			InjectedTrajectoryIndex: idx,
-		})
+			InjectedTrajectoryIndex: len(finalInstr) + idx,
+		}
+		if instructionIdx, ok := instructionProvIndex[r.ov.OverlayID]; ok {
+			p.InjectedAuthority = "legacy"
+			p.InjectedItemIndex = 0
+			p.InjectedLegacyIsInstruction = boolPtr(true)
+			p.InjectedLegacyIndex = intPtr(instructionIdx)
+			p.InjectedTrajectoryIndex = instructionIdx
+		}
+		provenance = append(provenance, p)
 	}
 	sort.Slice(provenance, func(i, j int) bool { return provenance[i].SlotOrdinal < provenance[j].SlotOrdinal })
 	evidence := &ProjectionEvidence{
@@ -553,6 +628,18 @@ func projectLegacy(call aipapi.Call, in legacyTrajectory, snap Snapshot, carried
 }
 
 func excludeLegacy(in legacyTrajectory, tags []Tag) (legacyTrajectory, int, error) {
+	if len(tags) == 0 {
+		// Nothing can match an empty exclusion set, so the scan has no identity to
+		// read; it still reports the first failing element in the
+		// instruction-then-message order the identity scan used.
+		if err := in.instr.firstErr(); err != nil {
+			return legacyTrajectory{}, 0, fmt.Errorf("%w: invalid instruction message: %w", ErrProjectionFailed, err)
+		}
+		if err := in.msgs.firstErr(); err != nil {
+			return legacyTrajectory{}, 0, fmt.Errorf("%w: invalid message: %w", ErrProjectionFailed, err)
+		}
+		return in, 0, nil
+	}
 	exclusion := make(map[MessageIdentity]struct{}, len(tags))
 	for _, t := range tags {
 		exclusion[t.Identity] = struct{}{}
@@ -620,8 +707,13 @@ func renderLegacy(call aipapi.Call, filtered legacyTrajectory, filteredCount int
 	var fallbacks []FallbackEvidence
 	// Anchors resolve by lookup against the identities derived above. A legacy
 	// trajectory keeps instructions and messages as separate regions, so the
-	// index spans instructions first and answers with the region as well.
-	anchors := newLegacyAnchorIndex(filteredInstr, filteredMsgs)
+	// index spans instructions first and answers with the region as well. The
+	// index is pure lookup state, so it is only built when an after-message
+	// overlay can query it.
+	var anchors anchorIndex
+	if len(after) > 0 {
+		anchors = newLegacyAnchorIndex(filteredInstr, filteredMsgs)
+	}
 	for _, ov := range after {
 		if ov.Placement.Anchor == nil {
 			return aipapi.Call{}, nil, fmt.Errorf("%w: overlay %s missing anchor", ErrProjectionFailed, ov.OverlayID)
@@ -806,8 +898,9 @@ func renderLegacy(call aipapi.Call, filtered legacyTrajectory, filteredCount int
 		out.Instructions = preserveMessagePresence(finalInstr, out.Instructions)
 		out.Messages = preserveMessagePresence(finalMsgs, out.Messages)
 	} else {
+		call.Instructions = finalInstr
 		out = aipapi.CloneCall(call)
-		out.Instructions = finalInstr
+		out.Instructions = preserveMessagePresence(finalInstr, out.Instructions)
 		out.Messages = finalMsgs
 	}
 
@@ -1055,11 +1148,21 @@ func resolveAnchorLegacy(instr []aipapi.Message, msgs []aipapi.Message, anchor M
 // (including dangling item_reference cleanup) but without injecting steering.
 // It is used to derive the filtered baseline for placement-aware reassertion.
 func FilterNeverBackend(call aipapi.Call, snap Snapshot) (aipapi.Call, error) {
+	return filterNeverBackend(nil, call, snap)
+}
+
+// FilterNeverBackendWithMemo is FilterNeverBackend with memo-backed atom
+// identity derivation, under the same fresh-snapshot contract as ProjectWithMemo.
+func FilterNeverBackendWithMemo(m *IdentityMemo, call aipapi.Call, snap Snapshot) (aipapi.Call, error) {
+	return filterNeverBackend(m, call, snap)
+}
+
+func filterNeverBackend(m *IdentityMemo, call aipapi.Call, snap Snapshot) (aipapi.Call, error) {
 	filteredSnap := Snapshot{
 		StateRevision: snap.StateRevision,
 		NeverBackend:  snap.NeverBackend,
 		Steering:      nil,
 	}
-	out, _, err := Project(call, filteredSnap)
+	out, _, err := ProjectWithMemo(m, call, filteredSnap)
 	return out, err
 }

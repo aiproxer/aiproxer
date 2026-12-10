@@ -82,7 +82,8 @@ func TestPackageDoc_RequiredContractAnchors(t *testing.T) {
 		"Contributing through an ungenerated or unbound plane fails immediately before candidate mutation with [ErrUngeneratedPlane]",
 		"Canonical generated-policy authority: Exported [Plane] descriptors (such as [PlaneSubmitHooks]) act as typed descriptors and identifiers",
 		"Copying or mutating exported fields on a [Plane] descriptor (e.g. copying PlaneX and changing its rules or combiner) does not redefine the plane",
-		"Adding a new extension plane requires an upstream manifest and platform change",
+		"Adding a new extension plane is an upstream AIProxer SDK/runtime platform change",
+		"requires a new SDK/runtime version that declares the plane in plane_manifest.go",
 		"Feature plugins own their configuration decoding and bundle construction via a feature-owned constructor or factory",
 		"neither internal/core nor internal/infra/runtimebundle imports concrete feature packages",
 	}
@@ -95,25 +96,19 @@ func TestPackageDoc_RequiredContractAnchors(t *testing.T) {
 		})
 	}
 
-	// Distinct command line checks to prevent substring false proof
+	// The published package documentation must describe the shipped generation
+	// contract, not a development generator that a distribution does not carry.
 	lines := strings.Split(docText, "\n")
-	var hasGenerateCmd, hasCheckCmd bool
+	var hasGeneratorCommand bool
 	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "go run ./scripts/generate-feature-planes.go" {
-			hasGenerateCmd = true
-		}
-		if trimmed == "go run ./scripts/generate-feature-planes.go -check" {
-			hasCheckCmd = true
+		if strings.Contains(line, "generate-feature-planes.go") {
+			hasGeneratorCommand = true
 		}
 	}
 
-	t.Run("go run ./scripts/generate-feature-planes.go", func(t *testing.T) {
+	t.Run("no unpublished generator command", func(t *testing.T) {
 		t.Parallel()
-		assert.True(t, hasGenerateCmd, "package documentation missing distinct generate command line")
-	})
-	t.Run("go run ./scripts/generate-feature-planes.go -check", func(t *testing.T) {
-		t.Parallel()
-		assert.True(t, hasCheckCmd, "package documentation missing distinct generate check command line")
+		assert.False(t, hasGeneratorCommand,
+			"package documentation must not instruct readers to run a generator the distribution does not publish")
 	})
 }

@@ -9,4 +9,6 @@ require (
 	go.uber.org/goleak v1.3.0
 )
 
+require github.com/goccy/go-json v0.12.0 // indirect
+
 replace github.com/aiproxer/aiproxer => ../..

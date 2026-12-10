@@ -3,9 +3,10 @@ package product
 import (
 	"bytes"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"io"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/connector-support/acp"
 )
@@ -28,7 +29,7 @@ func (*ClaudeSpec) PromptAdmissionMetadataKey() string { return "aipIdentity" }
 
 // ValidatePromptAdmission is deliberately private-wire validation, not a CLI
 // credential reader. The previous observation belongs to this transport only.
-func (s *ClaudeSpec) ValidatePromptAdmission(sessionID, checkpointID string, previous, response json.RawMessage) error {
+func (s *ClaudeSpec) ValidatePromptAdmission(sessionID, checkpointID string, previous, response jsoncodec.RawMessage) error {
 	refuse := errors.New("claudeagentacp: effective query identity refused")
 	current, err := decodeEffectiveIdentity(response)
 	if err != nil || current.SessionID != sessionID || current.CheckpointID != checkpointID || current.CredentialSource != string(s.auth.source) {
@@ -43,7 +44,7 @@ func (s *ClaudeSpec) ValidatePromptAdmission(sessionID, checkpointID string, pre
 	return nil
 }
 
-func decodeEffectiveIdentity(raw json.RawMessage) (effectiveIdentity, error) {
+func decodeEffectiveIdentity(raw jsoncodec.RawMessage) (effectiveIdentity, error) {
 	refuse := errors.New("invalid effective identity tuple")
 	var result effectiveIdentity
 	if len(raw) > 2048 {
@@ -51,9 +52,9 @@ func decodeEffectiveIdentity(raw json.RawMessage) (effectiveIdentity, error) {
 	}
 	// Decode keys explicitly: encoding/json's usual struct decoder accepts
 	// duplicates and case-insensitive names, neither belongs to this exact wire.
-	d := json.NewDecoder(bytes.NewReader(raw))
+	d := jsoncodec.NewDecoder(bytes.NewReader(raw))
 	start, err := d.Token()
-	if err != nil || start != json.Delim('{') {
+	if err != nil || start != jsoncodec.Delim('{') {
 		return result, refuse
 	}
 	fields := map[string]any{
@@ -73,7 +74,7 @@ func decodeEffectiveIdentity(raw json.RawMessage) (effectiveIdentity, error) {
 			return result, refuse
 		}
 	}
-	if end, err := d.Token(); err != nil || end != json.Delim('}') || len(seen) != len(fields) {
+	if end, err := d.Token(); err != nil || end != jsoncodec.Delim('}') || len(seen) != len(fields) {
 		return result, refuse
 	}
 	if _, err := d.Token(); !errors.Is(err, io.EOF) {

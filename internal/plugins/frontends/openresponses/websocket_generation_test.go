@@ -1,9 +1,12 @@
 package openresponses_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -432,6 +435,143 @@ websocket:
 	cancel()
 	wsReadUntilError(t, conn, 3*time.Second)
 	_ = conn.Close()
+}
+
+func TestMount_WebSocketMessageLimitClampIsReported(t *testing.T) {
+	t.Parallel()
+	const ceiling = (256 << 20) - 4096
+	for _, tc := range []struct {
+		name    string
+		limit   int64
+		enabled bool
+		wantLog bool
+	}{
+		{name: "default", enabled: true},
+		{name: "at ceiling", limit: ceiling, enabled: true},
+		{name: "above ceiling", limit: ceiling + 1, enabled: true, wantLog: true},
+		{name: "disabled", limit: ceiling + 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var logs bytes.Buffer
+			logger := slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
+			config := "base_path: /openresponses/v1\nwebsocket:\n  enabled: false\n"
+			if tc.enabled {
+				config = "base_path: /openresponses/v1\nwebsocket:\n  enabled: true\n"
+			}
+			if err := openresponses.Mount(http.NewServeMux(), aipsdk.FrontendMountOptions{
+				AllowUnauthenticated: true,
+				PluginCfg:            wsMountYAMLNode(t, config),
+				FrontendInstanceID:   "or-test",
+				MaxRequestBodyBytes:  tc.limit,
+				Log:                  logger,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if !tc.wantLog {
+				if logs.Len() != 0 {
+					t.Fatalf("unexpected warning: %s", logs.String())
+				}
+				return
+			}
+			var record struct {
+				Level      string `json:"level"`
+				Configured int64  `json:"configured_max_message_bytes"`
+				Effective  int64  `json:"effective_max_message_bytes"`
+			}
+			if err := json.Unmarshal(logs.Bytes(), &record); err != nil {
+				t.Fatalf("expected one structured warning: %v, log=%q", err, logs.String())
+			}
+			if record.Level != "WARN" || record.Configured != tc.limit || record.Effective != ceiling {
+				t.Fatalf("clamp warning missing effective or configured limit: %s", logs.String())
+			}
+		})
+	}
+}
+
+func TestMount_WebSocketExplicitQueueAdjustmentIsReported(t *testing.T) {
+	t.Parallel()
+	const messageLimit = 16 << 20
+	const minimumQueue = messageLimit + 4096
+	for _, tc := range []struct {
+		name    string
+		queue   int64
+		wantLog bool
+	}{
+		{name: "adjusted", queue: 8 << 20, wantLog: true},
+		{name: "exact minimum", queue: minimumQueue},
+		{name: "larger than minimum", queue: 32 << 20},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var logs bytes.Buffer
+			logger := slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
+			config := fmt.Sprintf("base_path: /openresponses/v1\nwebsocket:\n  enabled: true\n  max_queued_bytes: %d\n", tc.queue)
+			if err := openresponses.Mount(http.NewServeMux(), aipsdk.FrontendMountOptions{
+				AllowUnauthenticated: true,
+				PluginCfg:            wsMountYAMLNode(t, config),
+				MaxRequestBodyBytes:  messageLimit,
+				Log:                  logger,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if !tc.wantLog {
+				if logs.Len() != 0 {
+					t.Fatalf("unexpected warning: %s", logs.String())
+				}
+				return
+			}
+			var record struct {
+				Level      string `json:"level"`
+				Configured int64  `json:"configured_max_queued_bytes"`
+				Effective  int64  `json:"effective_max_queued_bytes"`
+			}
+			if err := json.Unmarshal(logs.Bytes(), &record); err != nil {
+				t.Fatalf("expected one structured queue warning: %v, log=%q", err, logs.String())
+			}
+			if record.Level != "WARN" || record.Configured != tc.queue || record.Effective != minimumQueue {
+				t.Fatalf("queue warning missing configured or effective bytes: %s", logs.String())
+			}
+		})
+	}
+}
+
+func TestMount_WebSocketMessageLimitCountsReceivedEnvelope(t *testing.T) {
+	const limit = 512
+	exec := &wsTurnExecutor{streams: []aipapi.EventStream{successStream("accepted")}}
+	mux := http.NewServeMux()
+	if err := openresponses.Mount(mux, aipsdk.FrontendMountOptions{
+		AllowUnauthenticated: true,
+		PluginCfg:            wsMountYAMLNode(t, "base_path: /openresponses/v1\nwebsocket:\n  enabled: true\n"),
+		Exec:                 aipsdkExecutorAdapter{ExecutorView: exec},
+		DefaultRoute:         "gpt-4o",
+		MaxRequestBodyBytes:  limit,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	conn := wsDialPath(t, srv, "/openresponses/v1/responses", nil)
+	t.Cleanup(func() { _ = conn.Close() })
+
+	const prefix = `{"type":"response.create","model":"gpt-4o","input":"`
+	const suffix = `"}`
+	text := strings.Repeat("<&>", 100) + strings.Repeat("x", limit-len(prefix)-len(suffix)-300)
+	wsText(t, conn, prefix+text+suffix)
+	frames := wsReadUntilTerminal(t, conn, 3*time.Second)
+	if !containsDelta(frames, "accepted") {
+		t.Fatalf("turn at the wire limit did not complete: %s", frames[len(frames)-1].raw)
+	}
+	if call := exec.callAt(0); call == nil || len(call.Items) != 1 ||
+		len(call.Items[0].Content) != 1 || call.Items[0].Content[0].Text != text {
+		t.Fatal("executor did not receive the original markup")
+	}
+
+	wsText(t, conn, prefix+text+"x"+suffix)
+	frame := wsReadTextFrame(t, conn, 3*time.Second)
+	if frame.data["status"] != float64(http.StatusRequestEntityTooLarge) || exec.count() != 1 {
+		t.Fatalf("oversized envelope reached the executor or missed the wire limit: %s", frame.raw)
+	}
 }
 
 func TestWebSocketLifecycle_NoGoroutineLeak(t *testing.T) {

@@ -10,6 +10,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/credpool"
+	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols/streamjson"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/promptcache"
 )
@@ -99,7 +100,7 @@ func (r *cacheRuntime) eligible(call aipapi.Call, params anthropic.MessageNewPar
 	return !r.thinkingFromEffort || strings.TrimSpace(call.Options.ReasoningEffort) == ""
 }
 
-func (r *cacheRuntime) state(ctx context.Context, call aipapi.Call, params anthropic.MessageNewParams, candidate routing.AttemptCandidate, backendID string) *cacheStreamState {
+func (r *cacheRuntime) state(ctx context.Context, call aipapi.Call, params anthropic.MessageNewParams, candidate routing.AttemptCandidate, backendID string, fragments ...streamjson.Fragments) *cacheStreamState {
 	if r == nil || r.hook == nil || !r.eligible(call, params) {
 		return nil
 	}
@@ -108,6 +109,15 @@ func (r *cacheRuntime) state(ctx context.Context, call aipapi.Call, params anthr
 		return nil
 	}
 	snapshot := renewalSnapshotFromParams(params)
+	if len(fragments) != 0 && fragments[0].Present() && len(snapshot.RawRequest) != 0 {
+		limit := defaultMaxTargetBytes
+		if r.controller != nil {
+			limit = r.controller.maxBodyBytes
+		}
+		// The cache owner only retains eligible bounded snapshots, never a
+		// source or replay closure tied to the foreground request.
+		snapshot.RawRequest, _ = fragments[0].Capture(ctx, snapshot.RawRequest, limit)
+	}
 	if len(snapshot.RawRequest) == 0 {
 		return nil
 	}

@@ -2,11 +2,14 @@ package reasoningpreservation_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/aiproxer/aiproxer/internal/core/spill"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/reasoningpreservation"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -57,6 +60,47 @@ func TestComputeAnchor_assistantOnlyExcludesReasoningPreservesOrder(t *testing.T
 	)
 	if computeAnchor(t, base) == computeAnchor(t, reordered) {
 		t.Fatal("non-reasoning order must affect anchor")
+	}
+}
+
+func TestComputeAnchor_SpilledAssistantHistoryMatchesInline(t *testing.T) {
+	t.Parallel()
+	text := strings.Repeat("sample", spill.Threshold/3)
+	session := spill.NewSession(spill.NewLedger(), nil)
+	t.Cleanup(session.Close)
+	src, err := session.Store(strings.NewReader(text), int64(len(text)))
+	if err != nil || src == nil {
+		t.Fatalf("store: source present=%v, error=%v", src != nil, err)
+	}
+	blob, err := aipapi.NewContentBlob(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []aipapi.PartKind{aipapi.PartText, aipapi.PartRefusal} {
+		inline := assistantMsg(aipapi.Part{Kind: kind, Text: text})
+		spilled := assistantMsg(aipapi.Part{Kind: kind, TextBlob: blob})
+		if computeAnchor(t, inline) != computeAnchor(t, spilled) {
+			t.Errorf("%s anchor changed with storage representation", kind)
+		}
+	}
+	raw := `"` + text + `"`
+	src, err = session.Store(strings.NewReader(raw), int64(len(raw)))
+	if err != nil || src == nil {
+		t.Fatalf("store: source present=%v, error=%v", src != nil, err)
+	}
+	rawBlob, err := aipapi.NewContentBlob(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inline := assistantMsg(aipapi.Part{Kind: aipapi.PartToolResult, Content: json.RawMessage(raw)})
+	spilled := assistantMsg(aipapi.Part{Kind: aipapi.PartToolResult, ContentBlob: rawBlob})
+	if computeAnchor(t, inline) != computeAnchor(t, spilled) {
+		t.Error("structured tool result anchor changed with storage representation")
+	}
+	session.Close()
+	_, err = reasoningpreservation.ComputeAnchor(assistantMsg(aipapi.Part{Kind: aipapi.PartText, TextBlob: blob}))
+	if !errors.Is(err, aipapi.ErrContentBlobRead) {
+		t.Fatalf("closed spill = %v, want the read error", err)
 	}
 }
 

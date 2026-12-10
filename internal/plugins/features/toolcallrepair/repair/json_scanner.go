@@ -2,9 +2,10 @@ package repair
 
 import (
 	"context"
-	"encoding/json"
 	"slices"
 	"unicode/utf8"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 const maxJSONScanDepth = 256
@@ -20,7 +21,7 @@ func CompleteJSONSuffix(in []byte) ([]byte, bool) {
 	if len(in) == 0 {
 		return nil, false
 	}
-	if json.Valid(in) {
+	if jsoncodec.Valid(in) {
 		if !utf8.Valid(in) {
 			return nil, false
 		}
@@ -83,7 +84,7 @@ func CompleteJSONSuffix(in []byte) ([]byte, bool) {
 	out := make([]byte, len(in)+len(suffix))
 	copy(out, in)
 	copy(out[len(in):], suffix)
-	if !json.Valid(out) || !utf8.Valid(out) {
+	if !jsoncodec.Valid(out) || !utf8.Valid(out) {
 		return nil, false
 	}
 	return out, true

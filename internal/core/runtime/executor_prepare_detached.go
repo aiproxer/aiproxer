@@ -16,6 +16,7 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/execview"
 	sdkhooks "github.com/aiproxer/aiproxer/pkg/aipsdk/hooks"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/scope"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/session"
 	aipworkspace "github.com/aiproxer/aiproxer/pkg/aipsdk/workspace"
@@ -40,13 +41,16 @@ func (e *Executor) prepareSubmitAndALegDetached(
 	frontendSelector := strings.TrimSpace(call.Route.Selector)
 	traceID := strings.TrimSpace(work.ID)
 	if traceID == "" {
-		traceID = diag.StableCallID(&work)
+		traceID = diag.RequestCallID(work.ID)
 	}
 	work.ID, call.ID, outCtx = traceID, traceID, ctx
 
 	var principal execview.PrincipalView
 	var reqScope scope.PrincipalScopeView
 	hasPrincipal := false
+	// ok means a scope is present, not that a principal is. An unattributed
+	// auxiliary turn still carries the internal origin and an empty identity
+	// projection so policy can treat it as trusted internal traffic.
 	if s, p, ok := e.resolveRequestScope(ctx); ok {
 		reqScope, principal, hasPrincipal, outCtx = s, p, true, scope.WithScope(execview.WithPrincipal(outCtx, p), s)
 	}
@@ -75,6 +79,9 @@ func (e *Executor) prepareSubmitAndALegDetached(
 	if err != nil {
 		return nil, nil, outCtx, fmt.Errorf("executor: prepare detached a-leg: %w", err)
 	}
+	if e.lifecycleCoordinator().SessionBlockedFor(aLeg.ALegID, reqScope) {
+		return nil, nil, outCtx, e.sessionBlockDenied(outCtx, aLeg.ALegID)
+	}
 	work.Session = aipapi.SessionRef{ALegID: aLeg.ALegID}
 
 	preSession := session.SessionView{
@@ -87,11 +94,13 @@ func (e *Executor) prepareSubmitAndALegDetached(
 	if err != nil {
 		return nil, nil, outCtx, fmt.Errorf("executor: create identity bound turn: %w", err)
 	}
+	ibt.policyTurn = policydecision.NewTurn(policydecision.TurnFacts{Scope: ibt.scope, SessionKnown: true})
+	outCtx = policydecision.WithTurn(outCtx, ibt.policyTurn)
 	workingCall = &work
 	// Establish private child views before any submit/local selection can read
 	// the inherited context. General identity projection preserves view labels,
 	// so it must never be given the parent's session/attempt/annotations here.
-	outCtx = execctx.WithViews(outCtx, execctx.Views{
+	views := execctx.Views{
 		Principal: ibt.principal,
 		Scope:     ibt.scope,
 		Session:   ibt.preSession,
@@ -99,7 +108,8 @@ func (e *Executor) prepareSubmitAndALegDetached(
 		Annotations: map[string]string{
 			"execution_mode": "detached",
 		},
-	})
+	}
+	outCtx = execctx.WithViews(outCtx, views)
 
 	if e.Log != nil {
 		outCtx = corehooks.WithDiagnosticsLogger(outCtx, e.Log)
@@ -111,11 +121,17 @@ func (e *Executor) prepareSubmitAndALegDetached(
 	if outCtx, _, err = captureFrontendIngressBeforeSubmit(outCtx, *workingCall, ibt.scope, e.now()); err != nil {
 		return nil, nil, outCtx, err
 	}
-	if outCtx, err = e.admitRequestAuthorityOnce(outCtx, workingCall.ID, ibt.aLeg.ALegID, ibt.traceID, ibt.scope); err != nil {
+	if outCtx, err = e.admitRequestAuthority(outCtx, workingCall.ID, ibt.aLeg.ALegID, ibt.traceID, ibt.scope, workingCall); err != nil {
 		return nil, nil, outCtx, err
 	}
 	guard := &preStreamGuard{executor: e, ctx: outCtx, requestAuthorityAdmitted: true}
 	defer guard.Close()
+	// Detached local selection uses the submitted call. If hooks can change it,
+	// customer stream accounting still needs the original input for the selected model.
+	if submit, _, _, _ := bus.HookChainLengths(); e.StreamUsage != nil && submit > 0 {
+		customerIngress := aipapi.CloneCall(*workingCall)
+		ibt.detachedCustomerIngress = &customerIngress
+	}
 	submitMeta := &sdkhooks.SubmitMeta{TraceID: ibt.traceID, Annotations: map[string]string{}}
 	if err := bus.RunSubmit(outCtx, workingCall, submitMeta); err != nil {
 		return nil, nil, outCtx, err
@@ -128,9 +144,8 @@ func (e *Executor) prepareSubmitAndALegDetached(
 	if err := e.selectLocalAndBootstrap(outCtx, ibt, workingCall, frontendSelector); err != nil {
 		return nil, nil, outCtx, err
 	}
-	backendClone := aipapi.CloneCall(*workingCall)
-	originalForFilter := aipapi.CloneCall(backendClone)
-	snapView, projEv, projected, perr := e.snapshotAndProject(outCtx, ibt.aLeg.ALegID, backendClone)
+	viewInput := aipapi.CloneCall(*workingCall)
+	snapView, projEv, projected, perr := e.snapshotAndProject(outCtx, ibt.aLeg.ALegID, viewInput)
 	if perr != nil {
 		return nil, nil, outCtx, perr
 	}
@@ -138,25 +153,19 @@ func (e *Executor) prepareSubmitAndALegDetached(
 	ibt.conversationEvidence = projEv
 	ibt.conversationSummary = newConversationProjectionSummary(snapView, projEv)
 	ibt.convSnapshotSet = true
-	if filtered, ferr := conversationprojection.FilterNeverBackend(originalForFilter, snapView); ferr == nil {
+	if filtered, ferr := conversationprojection.FilterNeverBackend(viewInput, snapView); ferr == nil {
 		ibt.conversationFilteredBaseline = &filtered
 	} else {
 		return nil, nil, outCtx, ferr
 	}
-	backendClone = projected
-	workingCall = &backendClone
+	conversationprojection.ApplyDirectiveProjection(outCtx, *workingCall, projected, projEv, false)
+	workingCall = &projected
 	// Submit hooks may enrich canonical calls, but cannot turn detached
 	workingCall.Session.AuthoritativeSessionID, workingCall.Session.ClientSessionID = "", ""
 	workingCall.Session.ALegID = ibt.aLeg.ALegID
 	workingCall.Session.ContinuityKey, workingCall.Session.ResumeToken, workingCall.Session.Metadata = "", "", nil
 
-	*workingCall = aipapi.CloneCall(*workingCall)
 	call.Session = workingCall.Session
-	// Ensure backend is distinct from preserved ingress (deep clone isolation).
-	if ibt.ingressCall != nil && ibt.ingressCall == workingCall {
-		bk := aipapi.CloneCall(*ibt.ingressCall)
-		workingCall = &bk
-	}
 	outCtx = diag.EnsureCallDiag(outCtx, ibt.traceID, ibt.aLeg.ALegID)
 	// A submit hook that rewrote the route replaces the frontend's origin: the
 	// route belongs to the hook's authority, so it uses the current

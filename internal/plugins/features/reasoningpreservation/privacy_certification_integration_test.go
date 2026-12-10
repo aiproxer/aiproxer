@@ -24,7 +24,7 @@ type certFakeBackground struct {
 	submits  int
 	lastReq  auxiliary.Request
 	err      error
-	captured []string // sanitized texts seen via request Call.Messages
+	captured []string // sanitized texts seen via request Instructions and Items
 }
 
 func (c *certFakeBackground) SubmitCollect(_ context.Context, req auxiliary.Request, _ auxiliary.SubmitOptions) (auxiliary.JobID, error) {
@@ -33,8 +33,13 @@ func (c *certFakeBackground) SubmitCollect(_ context.Context, req auxiliary.Requ
 	c.submits++
 	c.lastReq = req
 	if req.Call != nil {
-		for _, m := range req.Call.Messages {
+		for _, m := range req.Call.Instructions {
 			for _, p := range m.Parts {
+				c.captured = append(c.captured, p.Text)
+			}
+		}
+		for _, item := range req.Call.Items {
+			for _, p := range item.Content {
 				c.captured = append(c.captured, p.Text)
 			}
 		}
@@ -69,8 +74,13 @@ func (c *certFakeBackground) promptBlob() string {
 	}
 	// also walk lastReq.Call for full prompt
 	if c.lastReq.Call != nil {
-		for _, m := range c.lastReq.Call.Messages {
+		for _, m := range c.lastReq.Call.Instructions {
 			for _, p := range m.Parts {
+				b.WriteString(p.Text)
+			}
+		}
+		for _, item := range c.lastReq.Call.Items {
+			for _, p := range item.Content {
 				b.WriteString(p.Text)
 			}
 		}
@@ -456,8 +466,13 @@ func TestCertify_ModelPrompt_Telemetry_LogErrors_ContentFree(t *testing.T) {
 	assert.Equal(t, "reasoning_preservation_compressor", req.Role)
 	assert.Equal(t, "trace-content-free", req.ParentTraceID)
 	var blob strings.Builder
-	for _, m := range req.Call.Messages {
+	for _, m := range req.Call.Instructions {
 		for _, p := range m.Parts {
+			blob.WriteString(p.Text)
+		}
+	}
+	for _, item := range req.Call.Items {
+		for _, p := range item.Content {
 			blob.WriteString(p.Text)
 		}
 	}
@@ -582,6 +597,6 @@ func TestCertify_ControlPlaneScope_RemainsEnvelopeContextOnly(t *testing.T) {
 		}
 		assert.NotContains(t, prompt, marker, "control-plane %q leaked into prompt", marker)
 	}
-	// also verify PostAppendCorrelation used for context propagation is not model-visible: check compressor request Call.Messages does not contain session/account identifiers
+	// also verify PostAppendCorrelation used for context propagation is not model-visible: check compressor request Instructions and Items does not contain session/account identifiers
 	// Already proven via prompt check plus BuildCompressorAuxRequest envelope separation
 }

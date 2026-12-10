@@ -9,13 +9,27 @@ import (
 )
 
 // Validate reports whether the invocation is well-formed and within bounds.
-// It uses the same mapper as [CallFromInvocation].
+// It uses the same mapper as [CallFromInvocation]. An invocation that still
+// carries unresolved streamed blob descriptors validates its wire shape and
+// descriptor slots; the payload-bearing call validation runs after
+// [ResolveStreamedInvocation] clears the descriptors.
 func (inv Invocation) Validate() error {
+	if len(inv.Blobs) > 0 {
+		return inv.validateWireWithBlobs()
+	}
 	_, err := CallFromInvocation(inv)
 	return err
 }
 
-func (inv Invocation) validateDTO() error {
+func (inv Invocation) validateWireWithBlobs() error {
+	pending, err := invocationBlobIndexFor(inv)
+	if err != nil {
+		return err
+	}
+	return inv.validateDTO(pending)
+}
+
+func (inv Invocation) validateDTO(pending invocationBlobIndex) error {
 	if strings.TrimSpace(inv.RequestID) == "" ||
 		strings.TrimSpace(inv.AttemptID) == "" ||
 		strings.TrimSpace(inv.ALegID) == "" ||
@@ -57,5 +71,5 @@ func (inv Invocation) validateDTO() error {
 			}
 		}
 	}
-	return validateInvocationWire(inv)
+	return validateInvocationWire(inv, pending)
 }

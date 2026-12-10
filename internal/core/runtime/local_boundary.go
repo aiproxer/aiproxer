@@ -19,14 +19,9 @@ func (e *Executor) localBoundaryCaptureEnabled() bool {
 	return e.MeteringRecorder != nil || atomicObservationSinkConfigured(e.MeteringObservationSink) || e.BillingLegObserver != nil || e.TerminalUsageSink != nil
 }
 
-// localBoundaryCaptureRequired reports whether the canonical path must retain
-// final-boundary evidence before a provider fast lane may commit bytes.
+// localBoundaryCaptureRequired reports whether attempt open must retain
+// final-boundary evidence for durable metering.
 func (e *Executor) localBoundaryCaptureRequired() bool {
-	// The durable Phase 3 recorder and V2 observation sink are explicit required
-	// local-evidence capabilities. Terminal billing sinks remain compatible with
-	// the wire lane; their attempt-owned records receive local observations when
-	// available, while the optional observer/no-op test sink must not alter
-	// eligibility.
 	return e != nil && (e.MeteringRecorder != nil || atomicObservationSinkConfigured(e.MeteringObservationSink))
 }
 

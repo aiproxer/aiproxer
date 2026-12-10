@@ -1,10 +1,11 @@
 package aipapi
 
 import (
-	"encoding/json"
 	"maps"
 	"slices"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // CloneCollected returns a deep copy of a collected event aggregation.
@@ -84,7 +85,7 @@ func CloneCollectedInto(dst, src *Collected) {
 		for i := range src.AssistantMedia {
 			dst.AssistantMedia[i] = src.AssistantMedia[i]
 			if src.AssistantMedia[i].Content != nil {
-				dst.AssistantMedia[i].Content = append(json.RawMessage(nil), src.AssistantMedia[i].Content...)
+				dst.AssistantMedia[i].Content = append(jsoncodec.RawMessage(nil), src.AssistantMedia[i].Content...)
 			}
 			dst.AssistantMedia[i].Reasoning = cloneReasoningPart(src.AssistantMedia[i].Reasoning)
 		}

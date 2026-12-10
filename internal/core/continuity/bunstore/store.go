@@ -4,10 +4,10 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +16,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/interleavedstate"
 	"github.com/aiproxer/aiproxer/internal/core/routeoverride"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 	"github.com/uptrace/bun"
 	"github.com/uptrace/bun/dialect"
 )
@@ -65,6 +66,28 @@ func NewWithContext(ctx context.Context, db *bun.DB) (*Store, error) {
 		return nil, opErr("new", err)
 	}
 	return s, nil
+}
+
+// OpenPrepared borrows db after read-only migration readiness verification.
+// The pool owner, not the returned Store, owns physical cleanup.
+func OpenPrepared(ctx context.Context, db *bun.DB) (*Store, error) {
+	if ctx == nil || db == nil {
+		return nil, fmt.Errorf("bunstore: invalid prepared store")
+	}
+	registerContinuityBaselineMigration()
+	expected := make([]string, 0, len(continuityMigrations.Sorted()))
+	for _, m := range continuityMigrations.Sorted() {
+		expected = append(expected, m.Name)
+	}
+	slices.Sort(expected)
+	var actual []string
+	if err := db.NewRaw("SELECT name FROM bun_continuity_migrations ORDER BY name LIMIT ?", len(expected)+1).Scan(ctx, &actual); err != nil {
+		return nil, opErr("prepared schema", err)
+	}
+	if !slices.Equal(expected, actual) {
+		return nil, fmt.Errorf("bunstore: prepared schema version mismatch")
+	}
+	return &Store{db: db}, nil
 }
 
 // Close releases the database handle.
@@ -485,18 +508,18 @@ FROM attempts WHERE a_leg_id = ? ORDER BY seq ASC
 // executing feature algorithms in core.
 type LegacyInterleavedStateRowDTO struct {
 	Cycle   interleavedstate.CycleState `json:"cycle"`
-	MemoRef json.RawMessage             `json:"memo_ref,omitempty"`
+	MemoRef jsoncodec.RawMessage        `json:"memo_ref,omitempty"`
 }
 
 // DecodeInterleavedStateRow decodes an encoded database string (which may be a legacy row
 // with memo_ref or a current row with cycle only) into the compatibility DTO, then projects
 // only cycle values into core state and memo values outward.
-func DecodeInterleavedStateRow(encoded string) (interleavedstate.State, json.RawMessage, error) {
+func DecodeInterleavedStateRow(encoded string) (interleavedstate.State, jsoncodec.RawMessage, error) {
 	if encoded == "" {
 		return interleavedstate.State{}, nil, nil
 	}
 	var dto LegacyInterleavedStateRowDTO
-	if err := json.Unmarshal([]byte(encoded), &dto); err != nil {
+	if err := jsoncodec.Unmarshal([]byte(encoded), &dto); err != nil {
 		return interleavedstate.State{}, nil, err
 	}
 	state := interleavedstate.State{
@@ -511,7 +534,7 @@ func EncodeInterleavedStateRow(dto LegacyInterleavedStateRowDTO) (string, error)
 	if dto.Cycle.IsEmpty() && len(bytes.TrimSpace(dto.MemoRef)) == 0 {
 		return "", nil
 	}
-	b, err := json.Marshal(dto)
+	b, err := jsoncodec.Marshal(dto)
 	if err != nil {
 		return "", err
 	}
@@ -568,7 +591,7 @@ func (s *Store) SetInterleavedState(ctx context.Context, aLegID string, state in
 		if err != nil {
 			return opErr("set interleaved state select existing", err)
 		}
-		var memoRef json.RawMessage
+		var memoRef jsoncodec.RawMessage
 		if encoded != "" {
 			_, memoRef, err = DecodeInterleavedStateRow(encoded)
 			if err != nil {
@@ -617,7 +640,7 @@ func (s *Store) FetchInterleavedRow(ctx context.Context, aLegID string) (LegacyI
 		return LegacyInterleavedStateRowDTO{}, nil
 	}
 	var dto LegacyInterleavedStateRowDTO
-	if err := json.Unmarshal([]byte(encoded), &dto); err != nil {
+	if err := jsoncodec.Unmarshal([]byte(encoded), &dto); err != nil {
 		return LegacyInterleavedStateRowDTO{}, opErr("fetch interleaved row decode", err)
 	}
 	if _, err := s.db.NewRaw(`UPDATE a_legs SET last_seen_at_unix = ? WHERE a_leg_id = ?`, time.Now().UnixNano(), aLegID).Exec(ctx); err != nil {
@@ -628,7 +651,7 @@ func (s *Store) FetchInterleavedRow(ctx context.Context, aLegID string) (LegacyI
 
 // FetchInterleavedStateRow returns the projected core cycle state and the raw memo_ref
 // payload outward from durable storage.
-func (s *Store) FetchInterleavedStateRow(ctx context.Context, aLegID string) (interleavedstate.State, json.RawMessage, error) {
+func (s *Store) FetchInterleavedStateRow(ctx context.Context, aLegID string) (interleavedstate.State, jsoncodec.RawMessage, error) {
 	dto, err := s.FetchInterleavedRow(ctx, aLegID)
 	if err != nil {
 		return interleavedstate.State{}, nil, err

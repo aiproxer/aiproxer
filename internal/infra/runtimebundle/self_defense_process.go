@@ -2,8 +2,10 @@ package runtimebundle
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/config"
+	coregeoip "github.com/aiproxer/aiproxer/internal/core/geoip"
 	"github.com/aiproxer/aiproxer/internal/core/ingressdefense"
 )
 
@@ -37,6 +39,7 @@ func configureSelfDefenseProcessService(ps *ProcessServices, cfg *config.Config)
 		return fmt.Errorf("runtimebundle: ingress self-defense state: %w", err)
 	}
 	ps.IngressDefense = state
+	ps.IPBlocks = coregeoip.NewIPBlocks(time.Now)
 	return nil
 }
 

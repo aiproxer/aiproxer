@@ -23,12 +23,14 @@ import (
 )
 
 func TestPhase7_OpenRouterExternalViaBuildHost(t *testing.T) {
-	t.Parallel()
+	// The connector forbids inline api_key config; the host delivers the
+	// credential from OPENROUTER_API_KEY as a Configure secret.
+	t.Setenv("OPENROUTER_API_KEY", "test-key")
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 
 	emu := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+		if r.Header.Get("Authorization") != "Bearer test-key" {
 			http.Error(w, `{"error":{"message":"auth"}}`, http.StatusUnauthorized)
 			return
 		}
@@ -125,8 +127,7 @@ func writeOpenRouterDiscoveryConfig(t *testing.T, pluginRoot, baseURL string, en
       id: or1
       enabled: true
       config:
-        base_url: %q
-        api_key: test-key`, baseURL)
+        base_url: %q`, baseURL)
 	}
 	cfg := fmt.Sprintf(`server:
   address: "127.0.0.1:0"
@@ -151,6 +152,9 @@ plugins:
     paths:
       - %q
     development_mode: true
+    instances:
+      or1:
+        kind: openrouter
   frontends:
     - id: openai-responses
       enabled: true

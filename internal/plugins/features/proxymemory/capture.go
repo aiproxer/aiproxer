@@ -37,25 +37,29 @@ func capturePendingKey(traceID, aLegID string) string { return traceID + "\x00" 
 // pendingTurn is the request history of one turn awaiting a released
 // response, plus the owner and activity identity it carries into the writer.
 type pendingTurn struct {
-	owner        Owner
-	label        string
-	aLegID       string
-	entries      []Entry
-	at           time.Time
-	sourceSeq    int64
-	erasureEpoch int64
+	owner            Owner
+	label            string
+	aLegID           string
+	entries          []Entry
+	historyTruncated bool
+	historyOversized bool
+	at               time.Time
+	sourceSeq        int64
+	erasureEpoch     int64
 }
 
 // captureJob is one released turn queued for the writer: the pending history
 // concatenated with the released assistant output, and the activity time.
 type captureJob struct {
-	owner        Owner
-	label        string
-	aLegID       string
-	entries      []Entry
-	activityMS   int64
-	sourceSeq    int64
-	erasureEpoch int64
+	owner            Owner
+	label            string
+	aLegID           string
+	entries          []Entry
+	historyTruncated bool
+	cleanPrefix      int
+	activityMS       int64
+	sourceSeq        int64
+	erasureEpoch     int64
 }
 
 type writerJob struct {
@@ -146,6 +150,8 @@ func (c *Capture) ObserverFactory() response.StreamObserverFactory { return c }
 
 // ID is the capture handler identity, shared by both planes so a phase 1 or
 // phase 2 auxiliary request can suppress capture exactly (design §7.2).
+func (*Capture) AcceptsContentBlobs() bool { return true }
+
 func (c *Capture) ID() string { return CaptureHandlerID }
 
 // Order places capture after the canonical content stages (design §9).
@@ -180,7 +186,18 @@ func (c *Capture) Handle(ctx context.Context, call *aipapi.Call, meta request.Re
 	firstTurn := meta.Session.AuthoritativeFirstTurn
 	candidate := Project{}
 	if firstTurn {
-		candidate, _ = DeriveProject(call)
+		var err error
+		candidate, _, err = DeriveProject(call)
+		if err != nil {
+			c.decisions.Put(FirstTurnJob{
+				Principal: principal, ALegID: meta.Session.ALegID,
+				Decision: FirstTurnDecision{Outcome: FirstTurnUnavailable},
+			})
+			c.metrics.Inc(EventInjectDecisionUnavailable)
+			c.metrics.Inc(EventInjectError)
+			c.warn("proxy-memory workspace context unreadable", "event", EventInjectError)
+			return nil
+		}
 	}
 	cached, cacheStatus := c.decisions.GetStatus(principal, meta.Session.ALegID)
 	cacheFound := cacheStatus != DecisionAbsent
@@ -296,16 +313,24 @@ func (c *Capture) Handle(ctx context.Context, call *aipapi.Call, meta request.Re
 		c.warn("proxy-memory capture admission failed", "event", EventCaptureError, "error_kind", "invalid_sequence")
 		return nil
 	}
+	history, err := renderHistory(call, c.cfg.MaxTranscriptBytes)
+	if err != nil {
+		c.metrics.Inc(EventCaptureError)
+		c.warn("proxy-memory capture admission failed", "event", EventCaptureError, "error_kind", "spill_capture_unavailable")
+		return nil
+	}
 	seq := max(int64(1), snapshot.NextBSeq+1)
 	owner := Owner{TenantID: principal.TenantID, PrincipalID: principal.PrincipalID, ProjectKey: project.Key}
 	c.storePending(capturePendingKey(meta.TraceID, meta.Session.ALegID), pendingTurn{
-		owner:        owner,
-		sourceSeq:    seq,
-		label:        project.Label,
-		aLegID:       meta.Session.ALegID,
-		entries:      RenderHistory(call),
-		at:           c.now(),
-		erasureEpoch: snapshot.ErasureEpoch,
+		owner:            owner,
+		sourceSeq:        seq,
+		label:            project.Label,
+		aLegID:           meta.Session.ALegID,
+		entries:          history.entries,
+		historyTruncated: history.truncated,
+		historyOversized: history.oversizedNewest,
+		at:               c.now(),
+		erasureEpoch:     snapshot.ErasureEpoch,
 	})
 	return nil
 }
@@ -673,22 +698,22 @@ func captureWriteDeadline(budget context.Context) time.Time {
 	return deadline
 }
 
-// write encodes one queued job and upserts it, counting the outcome. Encoding
-// (redaction, NUL removal and newest-first truncation) happens here, off the
-// request path (design §9); logs carry bounded counts and kinds only. budget
+// write encodes one queued job and upserts it, counting the outcome. History
+// arrives sanitized and bounded. The writer sanitizes released response entries
+// and applies the total transcript limit. Logs carry bounded counts and kinds only. budget
 // is nil while running — the write gets the five-second per-write limit — or
 // the stop ctx while draining, which clips the write's absolute deadline to
 // the stop deadline. A job whose write context is already dead before any
 // store I/O is refused as a whole: the store is never invoked with an expired
 // context, and nothing is counted because no write started.
 func (c *Capture) write(ctx context.Context, budget context.Context, job captureJob) {
-	transcript, truncated, err := EncodeTranscript(job.entries, c.cfg.MaxTranscriptBytes)
+	transcript, truncated, err := encodeTranscript(job.entries, c.cfg.MaxTranscriptBytes, job.cleanPrefix)
 	if err != nil {
 		c.metrics.Inc(EventCaptureError)
 		c.warn("proxy-memory capture failed", "event", EventCaptureError, "error_kind", captureErrorKind(err))
 		return
 	}
-	if truncated {
+	if truncated || job.historyTruncated {
 		c.metrics.Inc(EventCaptureTruncated)
 		c.warn("proxy-memory capture truncated",
 			"event", EventCaptureTruncated,
@@ -846,14 +871,19 @@ func (o *captureObserver) Finish(_ context.Context, outcome response.StreamOutco
 // without blocking. The entries hold string references only, so this costs
 // O(entries) (design §9).
 func (c *Capture) record(key string, turn pendingTurn, assistant []Entry) {
+	if turn.historyOversized && len(assistant) > 0 {
+		turn.entries = nil
+	}
 	job := captureJob{
-		owner:        turn.owner,
-		label:        turn.label,
-		aLegID:       turn.aLegID,
-		entries:      slices.Concat(turn.entries, assistant),
-		activityMS:   c.now().UnixMilli(),
-		sourceSeq:    turn.sourceSeq,
-		erasureEpoch: turn.erasureEpoch,
+		owner:            turn.owner,
+		label:            turn.label,
+		aLegID:           turn.aLegID,
+		entries:          slices.Concat(turn.entries, assistant),
+		historyTruncated: turn.historyTruncated,
+		cleanPrefix:      len(turn.entries),
+		activityMS:       c.now().UnixMilli(),
+		sourceSeq:        turn.sourceSeq,
+		erasureEpoch:     turn.erasureEpoch,
 	}
 	c.mu.Lock()
 	c.deletePendingLocked(key)

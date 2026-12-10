@@ -204,7 +204,7 @@ func TestScanner_Differential_Escapes(t *testing.T) {
 	}{
 		// Standard escapes
 		{name: "quote_escape", json: `{"quote": "\""}`},
-		{name: "backslash_escape", json: `{"path": "C:\\Users\\Mateusz\\file.txt"}`},
+		{name: "backslash_escape", json: `{"path": "C:\\Users\\example\\file.txt"}`},
 		{name: "slash_escape", json: `{"url": "https:\/\/example.com\/"}`},
 		{name: "control_escapes", json: `{"escapes": "\b\f\n\r\t"}`},
 		{name: "escapes_in_key", json: `{"line\nbreak": true, "tab\tkey": 1, "quote\"key": 2}`},

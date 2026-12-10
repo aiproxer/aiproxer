@@ -3,10 +3,11 @@ package repair
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"math"
 	"slices"
 	"unicode/utf8"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 type tailRepairKind uint8
@@ -305,7 +306,7 @@ func consumeJSONString(ctx context.Context, in []byte, i int) (int, string, bool
 		return i, "", false
 	}
 	var value string
-	if err := json.Unmarshal(in[i:end], &value); err != nil {
+	if err := jsoncodec.Unmarshal(in[i:end], &value); err != nil {
 		return i, "", false
 	}
 	return end, value, true
@@ -332,11 +333,11 @@ func consumePrimitive(ctx context.Context, in []byte, i int) (int, bool) {
 	if bytes.Equal(token, []byte("true")) || bytes.Equal(token, []byte("false")) || bytes.Equal(token, []byte("null")) {
 		return i, true
 	}
-	if !json.Valid(token) {
+	if !jsoncodec.Valid(token) {
 		return i, false
 	}
 	var v any
-	if err := json.Unmarshal(token, &v); err != nil {
+	if err := jsoncodec.Unmarshal(token, &v); err != nil {
 		return i, false
 	}
 	switch v.(type) {
@@ -368,7 +369,7 @@ func assembleCandidate(maxBytes int, prefix, value, closers []byte) ([]byte, boo
 	out = append(out, prefix...)
 	out = append(out, value...)
 	out = append(out, closers...)
-	if !json.Valid(out) || !utf8.Valid(out) {
+	if !jsoncodec.Valid(out) || !utf8.Valid(out) {
 		return nil, false
 	}
 	return out, true

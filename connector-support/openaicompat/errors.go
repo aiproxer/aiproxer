@@ -1,11 +1,12 @@
 package openaicompat
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // HTTPError is a bounded upstream HTTP failure.
@@ -37,7 +38,7 @@ func readHTTPError(resp *http.Response, maxBody int64) error {
 			Type    string `json:"type"`
 		} `json:"error"`
 	}
-	if json.Unmarshal(raw, &payload) == nil {
+	if jsoncodec.Unmarshal(raw, &payload) == nil {
 		if payload.Error.Message != "" {
 			err.Message = payload.Error.Message
 		}

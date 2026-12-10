@@ -49,6 +49,21 @@ func requestedChatControls(call aipapi.Call) chatControlFields {
 			}
 		}
 	}
+	for _, item := range call.Items {
+		envelope := item.MessageEnvelope
+		if envelope == nil || envelope.Name == nil {
+			continue
+		}
+		role := envelope.Role
+		if role == "" {
+			role = item.Role
+		}
+		if role == aipapi.RoleTool {
+			fields |= chatToolName
+		} else {
+			fields |= chatParticipantName
+		}
+	}
 	return fields
 }
 
@@ -91,6 +106,7 @@ func (fields chatControlFields) dropFrom(call *aipapi.Call) {
 		clientChat := call.Invocation.Operation == aipapi.OperationOpenAIChatCompletions
 		call.Instructions = fields.dropNames(call.Instructions, clientChat)
 		call.Messages = fields.dropNames(call.Messages, clientChat)
+		call.Items = fields.dropItemEnvelopeNames(call.Items, clientChat)
 	}
 }
 
@@ -117,6 +133,47 @@ func (fields chatControlFields) dropNames(messages []aipapi.Message, clientChat 
 	}
 	if projected == nil {
 		return messages
+	}
+	return projected
+}
+
+// dropItemEnvelopeNames clears participant/tool names carried on item
+// message envelopes, mirroring dropNames on the legacy authority. Every
+// fragment of an enveloped group carries the name, so every fragment is
+// cleared (and its envelope cloned) to keep the group consistent.
+func (fields chatControlFields) dropItemEnvelopeNames(items []aipapi.Item, clientChat bool) []aipapi.Item {
+	var projected []aipapi.Item
+	for i, item := range items {
+		envelope := item.MessageEnvelope
+		if envelope == nil || envelope.Name == nil {
+			continue
+		}
+		role := envelope.Role
+		if role == "" {
+			role = item.Role
+		}
+		field := chatParticipantName
+		if role == aipapi.RoleTool {
+			field = chatToolName
+		}
+		if fields&field == 0 {
+			continue
+		}
+		if projected == nil {
+			projected = slices.Clone(items)
+		}
+		owned := *envelope
+		owned.Name = nil
+		if clientChat && role == aipapi.RoleDeveloper {
+			owned.Role = aipapi.RoleSystem
+			if projected[i].Kind == aipapi.ItemKindMessage {
+				projected[i].Role = aipapi.RoleSystem
+			}
+		}
+		projected[i].MessageEnvelope = &owned
+	}
+	if projected == nil {
+		return items
 	}
 	return projected
 }

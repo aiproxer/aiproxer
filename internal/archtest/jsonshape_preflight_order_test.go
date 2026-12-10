@@ -12,7 +12,8 @@ import (
 
 // TestFrontendServeHTTPPreflightBeforeDecode locks shared create-pipeline call order by
 // source position (not CFG dominance): request-body read (reqbody.ReadAll or
-// raw.readRequest) -> jsonguard.PreflightWithContext ->
+// raw.readRequest) -> shared JSON preflight (jsonguard.PreflightWithContext or the
+// frontendpipe preflight helper that runs the same buffered scan) ->
 // decodeqos.TryAdmit -> decode (via spec.Decode inside decodeqos.Guard).
 //
 // A body-dependent route extraction is a full-body JSON parse, so it is decode-admission
@@ -59,7 +60,7 @@ func TestFrontendServeHTTPPreflightBeforeDecode(t *testing.T) {
 		switch {
 		case pkg == "reqbody" && cname == "ReadAll", pkg == "raw" && cname == "readRequest":
 			bodyReadPos = max(bodyReadPos, call.Pos())
-		case pkg == "jsonguard" && cname == "PreflightWithContext":
+		case pkg == "jsonguard" && cname == "PreflightWithContext", cname == "preflightBody", cname == "preflightModelSpan":
 			if preflightPos == 0 {
 				preflightPos = call.Pos()
 			}
@@ -86,11 +87,11 @@ func TestFrontendServeHTTPPreflightBeforeDecode(t *testing.T) {
 		return true
 	})
 	if bodyReadPos == 0 || preflightPos == 0 || tryAdmitPos == 0 || decodeGuardPos == 0 {
-		t.Fatalf("frontendpipe ServeHTTP: missing body read (%v) PreflightWithContext(%v) TryAdmit(%v) decodeqos.Guard(%v)",
+		t.Fatalf("frontendpipe ServeHTTP: missing body read (%v) preflight (%v) TryAdmit(%v) decodeqos.Guard(%v)",
 			bodyReadPos != 0, preflightPos != 0, tryAdmitPos != 0, decodeGuardPos != 0)
 	}
 	if bodyReadPos >= preflightPos || preflightPos >= tryAdmitPos || tryAdmitPos >= decodeGuardPos {
-		t.Fatalf("frontendpipe ServeHTTP: want body read < PreflightWithContext < TryAdmit < decodeqos.Guard; positions %d %d %d %d",
+		t.Fatalf("frontendpipe ServeHTTP: want body read < preflight < TryAdmit < decodeqos.Guard; positions %d %d %d %d",
 			bodyReadPos, preflightPos, tryAdmitPos, decodeGuardPos)
 	}
 	if len(preAdmissionRouteCalls) == 0 {

@@ -210,6 +210,11 @@ func InvocationFromProto(p *backendpluginv1.Invocation) (Invocation, error) {
 		}
 		inv.Tools = append(inv.Tools, td)
 	}
+	blobs, err := invocationBlobsFromProto(p.GetBlobs())
+	if err != nil {
+		return Invocation{}, err
+	}
+	inv.Blobs = blobs
 	if err := invocationWireFromProto(p, &inv); err != nil {
 		return Invocation{}, err
 	}
@@ -275,5 +280,10 @@ func InvocationToProto(inv Invocation) (*backendpluginv1.Invocation, error) {
 	if err := invocationWireToProto(inv, out); err != nil {
 		return nil, err
 	}
+	blobs, err := invocationBlobsToProto(inv.Blobs)
+	if err != nil {
+		return nil, err
+	}
+	out.Blobs = blobs
 	return out, nil
 }

@@ -10,9 +10,11 @@ import (
 	"testing"
 
 	"github.com/aiproxer/aiproxer/internal/testkit/dbparity"
+	"github.com/aiproxer/aiproxer/internal/testkit/opensource"
 )
 
 func TestMakefile_AuthorityPostgresPooledUsesNormalParallelism(t *testing.T) {
+	requireDevelopmentMakefile(t)
 	root := moduleRoot(t)
 	body, err := os.ReadFile(filepath.Join(root, "Makefile"))
 	if err != nil {
@@ -54,6 +56,7 @@ func TestMakefile_AuthorityPostgresPooledUsesNormalParallelism(t *testing.T) {
 }
 
 func TestMakefile_AuthorityPostgresDirectSkipsPooled(t *testing.T) {
+	requireDevelopmentMakefile(t)
 	root := moduleRoot(t)
 	body, err := os.ReadFile(filepath.Join(root, "Makefile"))
 	if err != nil {
@@ -81,6 +84,7 @@ func TestMakefile_AuthorityPostgresDirectSkipsPooled(t *testing.T) {
 }
 
 func TestMakefile_DBParityTargetsDelegation(t *testing.T) {
+	requireDevelopmentMakefile(t)
 	root := moduleRoot(t)
 	body, err := os.ReadFile(filepath.Join(root, "Makefile"))
 	if err != nil {
@@ -199,6 +203,7 @@ func TestMakefile_DBParityTargetsDelegation(t *testing.T) {
 }
 
 func TestMakefile_ExportGoTestFlagsPropagation(t *testing.T) {
+	requireDevelopmentMakefile(t)
 	root := moduleRoot(t)
 	body, err := os.ReadFile(filepath.Join(root, "Makefile"))
 	if err != nil {
@@ -329,6 +334,7 @@ func TestMakefile_ExportGoTestFlagsPropagation(t *testing.T) {
 }
 
 func TestMakefile_DBParityHelpDistinction(t *testing.T) {
+	requireDevelopmentMakefile(t)
 	root := moduleRoot(t)
 	body, err := os.ReadFile(filepath.Join(root, "Makefile"))
 	if err != nil {
@@ -434,5 +440,15 @@ func moduleRoot(t *testing.T) string {
 			t.Fatal("go.mod not found")
 		}
 		dir = parent
+	}
+}
+
+// requireDevelopmentMakefile skips a Makefile contract check in the published
+// distribution, which ships its own standalone Makefile and no development
+// targets.
+func requireDevelopmentMakefile(t *testing.T) {
+	t.Helper()
+	if !opensource.IsDevelopmentTree(moduleRoot(t)) {
+		t.Skip("the published distribution ships Makefile.public, not the development Makefile")
 	}
 }

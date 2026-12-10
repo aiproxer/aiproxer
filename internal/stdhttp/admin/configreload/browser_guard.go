@@ -8,8 +8,14 @@ import (
 // posture before coordinator invocation (req 12.7). statusRead permits
 // Sec-Fetch-Site: none for direct user-agent navigation on read-only status.
 func (h *Handler) browserGuard(w http.ResponseWriter, r *http.Request, statusRead bool) bool {
+	return BrowserGuard(w, r, statusRead, h.opts.AllowOrigins)
+}
+
+// BrowserGuard enforces the existing non-browser management posture for
+// protected control handlers. No allowed origins means CLI/non-browser only.
+func BrowserGuard(w http.ResponseWriter, r *http.Request, statusRead bool, allowOrigins map[string]struct{}) bool {
 	if origin := r.Header.Get("Origin"); origin != "" {
-		if _, ok := h.opts.AllowOrigins[origin]; !ok {
+		if _, ok := allowOrigins[origin]; !ok {
 			writeCategory(w, http.StatusForbidden, "browser-origin-rejected")
 			return false
 		}
@@ -23,7 +29,7 @@ func (h *Handler) browserGuard(w http.ResponseWriter, r *http.Request, statusRea
 			writeCategory(w, http.StatusForbidden, "fetch-metadata-rejected")
 			return false
 		}
-		if _, ok := h.opts.AllowOrigins[r.Header.Get("Origin")]; !ok {
+		if _, ok := allowOrigins[r.Header.Get("Origin")]; !ok {
 			writeCategory(w, http.StatusForbidden, "browser-origin-rejected")
 			return false
 		}

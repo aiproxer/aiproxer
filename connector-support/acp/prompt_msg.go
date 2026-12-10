@@ -1,25 +1,25 @@
 package acp
 
 import (
-	"encoding/json"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
 func messageIDForCall(call *aipapi.Call) string {
-	if call == nil || call.Extensions == nil {
-		return "msg_" + stableCallToken(call)
+	return messageIDForCallWithToken(call, stableCallToken)
+}
+
+func messageIDForCallWithToken(call *aipapi.Call, token func(*aipapi.Call) string) string {
+	if call != nil {
+		var id string
+		if jsoncodec.Unmarshal(call.Extensions[extMessageIDJSONKey], &id) == nil && strings.TrimSpace(id) != "" {
+			return strings.TrimSpace(id)
+		}
 	}
-	raw, ok := call.Extensions[extMessageIDJSONKey]
-	if !ok || len(raw) == 0 {
-		return "msg_" + stableCallToken(call)
-	}
-	var s string
-	if json.Unmarshal(raw, &s) != nil || strings.TrimSpace(s) == "" {
-		return "msg_" + stableCallToken(call)
-	}
-	return strings.TrimSpace(s)
+	return "msg_" + token(call)
 }
 
 func buildPromptParams(sessionID string, blocks []map[string]any, messageID string) map[string]any {

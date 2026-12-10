@@ -118,6 +118,8 @@ func (r *Reconstructor) localUsage(ctx context.Context, input Input) (*aipapi.Sc
 	})
 	if err != nil {
 		usage := localUsageFromResults(callResult, app.CountResult{})
+		usage.UsagePresence.OutputTokens = false
+		usage.UsagePresence.TotalTokens = false
 		return &usage, []Warning{warningForCountError(WarningOutputCountUnavailable, "output token count unavailable", err)}, err
 	}
 
@@ -151,7 +153,12 @@ func localUsageFromResults(callResult, outputResult app.CountResult) aipapi.Scop
 		ReasoningTokens:  outputResult.ReasoningTokens,
 		Accounting:       mergeAccounting(callResult.Accounting, outputResult.Accounting, aipapi.UsagePlaneClientVisible),
 	}
-	usage.TotalTokens = totalTokens(usage, callResult.TotalTokens, outputResult.TotalTokens)
+	usage.TotalTokens = totalTokens(usage, callResult, outputResult)
+	usage.UsagePresence = aipapi.UsagePresence{
+		InputTokens: true, OutputTokens: true, TotalTokens: true,
+		CacheReadTokens: usage.CacheReadTokens != 0, CacheWriteTokens: usage.CacheWriteTokens != 0,
+		ReasoningTokens: usage.ReasoningTokens != 0,
+	}
 	return usage
 }
 
@@ -191,13 +198,15 @@ func mergeAccounting(input, output aipapi.UsageAccountingMetadata, plane aipapi.
 	return accounting
 }
 
-func totalTokens(usage aipapi.ScopedUsageDelta, inputTotal, outputTotal int) int {
-	if inputTotal > 0 || outputTotal > 0 {
-		return inputTotal + outputTotal
+func totalTokens(usage aipapi.ScopedUsageDelta, input, output app.CountResult) int {
+	inputTotal, outputTotal := usage.InputTokens, usage.OutputTokens
+	if input.TotalTokensPresent || input.TotalTokens > 0 {
+		inputTotal = input.TotalTokens
 	}
-	// Default inclusion schema: cache ⊂ input, reasoning ⊂ output.
-	// Do not re-add subcomponents into the inferred total.
-	return usage.InputTokens + usage.OutputTokens
+	if output.TotalTokensPresent || output.TotalTokens > 0 {
+		outputTotal = output.TotalTokens
+	}
+	return inputTotal + outputTotal
 }
 
 func warningForCountError(code WarningCode, message string, err error) Warning {

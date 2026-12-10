@@ -1,6 +1,6 @@
 # Executable backend plugin threat model
 
-Dedicated threat model for hybrid optional connectors ([ADR 0008](../adr/0008-hybrid-backend-connector-plugins.md); spec task 9.3). Operator install guidance remains in [`operator.md`](operator.md).
+Dedicated threat model for hybrid optional connectors. Operator install guidance remains in [`operator.md`](operator.md).
 
 ## Trust equivalence
 
@@ -111,15 +111,17 @@ failure, and a generation that was already served reports the reason when
 its activation is cleaned up instead of reducing it to a transport death. A
 replacement generation under the same ownership key never inherits or
 overwrites the cause. Operator-facing presentation of the reason (log line,
-metric, structured event) stays with #1320 and #1321.
+metric, structured event) is a separate operator-facing surface; until it
+ships, read the reason from the generation's invalidation and cleanup
+events.
 
 ## Verification
 
 ```bash
 make backend-plugin-security-checks
 # practical Windows companions (do not claim race green on Windows):
-make test-fuzz
-make test-race   # skips race detector on Windows; CI Linux is authoritative
+make test-fuzz FUZZ_PACKAGE=./internal/infra/backendplugins/manifest FUZZ_TARGET=FuzzManifest
+make test-race   # requires a race-supported platform and a C compiler
 ```
 
 Adversarial coverage lives under `internal/infra/backendplugins/` (trust, processhost, adapter, discovery, security), `internal/infra/diagredact/`, `internal/infra/runtimebundle/` (TM-10 security_policy), and `pkg/aipsdk/backendplugin/` (frame/event validation + fuzz).

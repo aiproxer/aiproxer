@@ -4,13 +4,14 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 const digestDomain = "aip.compaction-continuity.capsule.v1\x00"
@@ -85,7 +86,7 @@ func Parse(data []byte) (Envelope, error) {
 	if len(bytes.TrimSpace(data)) == 0 {
 		return Envelope{}, fmt.Errorf("%w: empty JSON", ErrInvalidCapsule)
 	}
-	dec := json.NewDecoder(bytes.NewReader(data))
+	dec := jsoncodec.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	var e Envelope
 	if err := dec.Decode(&e); err != nil {
@@ -312,7 +313,7 @@ func validAuthority(a Authority) bool {
 	return a == AuthorityUserExplicit || a == AuthorityUserAcceptance || a == AuthorityStructured || a == AuthoritySemantic
 }
 
-func marshalCanonical(value any) ([]byte, error) { return json.Marshal(value) }
+func marshalCanonical(value any) ([]byte, error) { return jsoncodec.Marshal(value) }
 
 func uniqueSorted(values []string) []string {
 	set := make(map[string]struct{}, len(values))

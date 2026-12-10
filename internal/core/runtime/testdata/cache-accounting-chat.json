@@ -1,0 +1,154 @@
+{
+  "Call": {
+    "ID": "accounting-transition",
+    "Session": {
+      "ClientSessionID": "",
+      "ContinuityKey": "",
+      "ALegID": "",
+      "ResumeToken": ""
+    },
+    "Route": {
+      "Selector": "anthropic:claude-sonnet-4-6"
+    },
+    "Instructions": null,
+    "Messages": null,
+    "Items": [
+      {
+        "kind": "message",
+        "id": "chat-item-0-0",
+        "status": "completed",
+        "role": "user",
+        "content": [
+          {
+            "kind": "text",
+            "text": "question"
+          }
+        ],
+        "message_envelope": {
+          "group_id": "chat-message-v1:182eb5a3ecd228081eb26f0d5571d3de2f1ce437bd8e9ae4401e1c6fa8ef0b64",
+          "index": 0,
+          "count": 1,
+          "origin": "messages",
+          "role": "user"
+        }
+      },
+      {
+        "kind": "message",
+        "id": "chat-item-1-0",
+        "status": "completed",
+        "role": "assistant",
+        "content": [
+          {
+            "kind": "text",
+            "text": "before"
+          }
+        ],
+        "message_envelope": {
+          "group_id": "chat-message-v1:096756ea58e06a7b8faf2e4b0ad8490020aad6336eee46aafded827ad3f989c2",
+          "index": 0,
+          "count": 3,
+          "origin": "messages",
+          "role": "assistant"
+        }
+      },
+      {
+        "kind": "tool_call",
+        "id": "chat-item-1-1",
+        "status": "completed",
+        "tool_call": {
+          "call_id": "c1",
+          "name": "lookup",
+          "arguments": "{}"
+        },
+        "message_envelope": {
+          "group_id": "chat-message-v1:096756ea58e06a7b8faf2e4b0ad8490020aad6336eee46aafded827ad3f989c2",
+          "index": 1,
+          "count": 3,
+          "origin": "messages",
+          "role": "assistant"
+        }
+      },
+      {
+        "kind": "tool_call",
+        "id": "chat-item-1-2",
+        "status": "completed",
+        "tool_call": {
+          "call_id": "c2",
+          "name": "lookup",
+          "arguments": "{}"
+        },
+        "message_envelope": {
+          "group_id": "chat-message-v1:096756ea58e06a7b8faf2e4b0ad8490020aad6336eee46aafded827ad3f989c2",
+          "index": 2,
+          "count": 3,
+          "origin": "messages",
+          "role": "assistant"
+        }
+      },
+      {
+        "kind": "tool_result",
+        "id": "chat-item-2-0",
+        "status": "completed",
+        "tool_result": {
+          "call_id": "c1",
+          "name": "",
+          "output": "\"answer\"",
+          "raw_output": true
+        },
+        "message_envelope": {
+          "group_id": "chat-message-v1:af0d3314eeb9de50998b257df4df014eec6f70b903a8a033c0ce2d057293b576",
+          "index": 0,
+          "count": 1,
+          "origin": "messages",
+          "role": "tool"
+        }
+      },
+      {
+        "kind": "tool_result",
+        "id": "chat-item-3-0",
+        "status": "completed",
+        "tool_result": {
+          "call_id": "c2",
+          "name": "",
+          "output": "\"null\"",
+          "raw_output": true
+        },
+        "message_envelope": {
+          "group_id": "chat-message-v1:ad0deabd4b055e87cd204051fd7421af5ea686f8ca7d9ee210dbe1cfeef85f10",
+          "index": 0,
+          "count": 1,
+          "origin": "messages",
+          "role": "tool"
+        }
+      }
+    ],
+    "PreviousResponseID": "",
+    "PromptCacheKey": "",
+    "SemanticExtensions": null,
+    "Tools": [],
+    "ToolChoice": {
+      "Mode": "auto",
+      "Name": "",
+      "AllowedTools": null
+    },
+    "Options": {
+      "Temperature": null,
+      "MaxOutputTokens": 32,
+      "TopP": null,
+      "ReasoningEffort": "",
+      "Verbosity": "",
+      "ResponseMIMEType": "",
+      "ParallelToolCalls": null
+    },
+    "Extensions": {
+      "openailegacy.model": "claude-sonnet-4-6",
+      "openrouter.upstream_flavor": "chat"
+    }
+  },
+  "Invocation": {
+    "Operation": "openai.chat_completions",
+    "DeliveryMode": "non_streaming",
+    "TransportMode": ""
+  },
+  "Wire": "{\"model\":\"claude-sonnet-4-6\",\"max_tokens\":32,\"messages\":[\n\t{\"role\":\"user\",\"content\":\"question\"},{\"role\":\"assistant\",\"content\":\"before\",\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"arguments\":\"{}\"}},{\"id\":\"c2\",\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"arguments\":\"{}\"}}]},\n\t{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"answer\"},{\"role\":\"tool\",\"tool_call_id\":\"c2\",\"content\":\"null\"}]}"
+}

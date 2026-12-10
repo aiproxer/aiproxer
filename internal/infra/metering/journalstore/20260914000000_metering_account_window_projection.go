@@ -2,11 +2,11 @@ package journalstore
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"math"
 
 	aipsdkmetering "github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 	"github.com/uptrace/bun"
 	"github.com/uptrace/bun/dialect"
 )
@@ -171,7 +171,7 @@ func accountWindowProjectionBackfillValuesFromRow(row accountWindowProjectionBac
 	// subject so ordinary V1 facts remain untouched.
 	if row.PayloadKind == "observation" {
 		var observation aipsdkmetering.Observation
-		if err := json.Unmarshal([]byte(row.Payload), &observation); err != nil {
+		if err := jsoncodec.Unmarshal([]byte(row.Payload), &observation); err != nil {
 			return accountWindowProjectionBackfillValues{}, false, fmt.Errorf("metering account-window projection backfill row %d: decode canonical observation: %w", row.ID, err)
 		}
 		if err := observation.Validate(); err != nil {
@@ -191,7 +191,7 @@ func accountWindowProjectionBackfillValuesFromRow(row accountWindowProjectionBac
 			Kind aipsdkmetering.SubjectKind `json:"kind"`
 		} `json:"subject"`
 	}
-	if err := json.Unmarshal([]byte(row.Payload), &envelope); err != nil {
+	if err := jsoncodec.Unmarshal([]byte(row.Payload), &envelope); err != nil {
 		if row.ObservationSubjectKind == string(aipsdkmetering.SubjectAccountWindow) {
 			return accountWindowProjectionBackfillValues{}, false, fmt.Errorf("metering account-window projection backfill row %d: invalid canonical account-window JSON: %w", row.ID, err)
 		}
@@ -205,7 +205,7 @@ func accountWindowProjectionBackfillValuesFromRow(row accountWindowProjectionBac
 	}
 
 	var observation aipsdkmetering.Observation
-	if err := json.Unmarshal([]byte(row.Payload), &observation); err != nil {
+	if err := jsoncodec.Unmarshal([]byte(row.Payload), &observation); err != nil {
 		return accountWindowProjectionBackfillValues{}, false, fmt.Errorf("metering account-window projection backfill row %d: decode canonical observation: %w", row.ID, err)
 	}
 	return accountWindowProjectionBackfillValuesFromObservation(row, observation)

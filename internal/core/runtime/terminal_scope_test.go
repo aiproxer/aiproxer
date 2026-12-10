@@ -132,7 +132,7 @@ func TestHandoffBillingTurnPreservesFrozenScopeOnBackground(t *testing.T) {
 			gotCtx = ctx
 			return nil
 		},
-		billingWorkload: func(context.Context, string) usageevidence.WorkloadIdentity { return usageevidence.WorkloadIdentity{} },
+		billingWorkload: func(context.Context) usageevidence.WorkloadIdentity { return usageevidence.WorkloadIdentity{} },
 	}
 	facts := requestTerminalFacts{
 		billingCallID:   callID,

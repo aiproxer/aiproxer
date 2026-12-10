@@ -103,25 +103,25 @@ func TestDecodeCreate_NamespaceHistoryPreserved(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if len(d.Call.Messages) != 4 {
-		t.Fatalf("history messages = %d, want 4 (no item lost or reordered)", len(d.Call.Messages))
+	if len(d.Call.Items) != 4 {
+		t.Fatalf("history messages = %d, want 4 (no item lost or reordered)", len(d.Call.Items))
 	}
-	callPart := d.Call.Messages[1].Parts[0]
-	if d.Call.Messages[1].Role != aipapi.RoleAssistant || callPart.Kind != aipapi.PartJSON {
-		t.Fatalf("history call message = %+v", d.Call.Messages[1])
+	callPart := d.Call.Items[1].ToolCall
+	if d.Call.Items[1].Kind != aipapi.ItemKindToolCall || callPart == nil {
+		t.Fatalf("history call message = %+v", d.Call.Items[1])
 	}
-	if callPart.ToolCallID != "c1" || callPart.ToolName != "multi_agent_v1__close_agent" {
-		t.Fatalf("history call identity = id %q name %q", callPart.ToolCallID, callPart.ToolName)
+	if callPart.CallID != "c1" || callPart.Name != "multi_agent_v1__close_agent" {
+		t.Fatalf("history call identity = id %q name %q", callPart.CallID, callPart.Name)
 	}
-	if string(callPart.Content) != `{"target":"nope"}` {
-		t.Fatalf("history call arguments = %s", callPart.Content)
+	if string(callPart.Arguments) != `{"target":"nope"}` {
+		t.Fatalf("history call arguments = %s", callPart.Arguments)
 	}
-	resultPart := d.Call.Messages[2].Parts[0]
-	if d.Call.Messages[2].Role != aipapi.RoleTool || resultPart.Kind != aipapi.PartToolResult || resultPart.ToolCallID != "c1" {
-		t.Fatalf("history result = %+v / %+v", d.Call.Messages[2], resultPart)
+	resultPart := d.Call.Items[2].ToolResult
+	if d.Call.Items[2].Kind != aipapi.ItemKindToolResult || resultPart == nil || resultPart.CallID != "c1" {
+		t.Fatalf("history result = %+v / %+v", d.Call.Items[2], resultPart)
 	}
-	if string(resultPart.Content) != `"err"` {
-		t.Fatalf("history result content = %s", resultPart.Content)
+	if resultPart.Output != "err" {
+		t.Fatalf("history result content = %s", resultPart.Output)
 	}
 }
 
@@ -144,9 +144,9 @@ func TestDecodeCreate_NamespaceHistoryUndeclaredPreserved(t *testing.T) {
 			if err != nil {
 				t.Fatalf("undeclared namespaced history must be preserved, got %v", err)
 			}
-			part := d.Call.Messages[0].Parts[0]
-			if part.ToolCallID != "c1" || part.ToolName != tc.want {
-				t.Fatalf("history call = id %q name %q, want id c1 name %q", part.ToolCallID, part.ToolName, tc.want)
+			part := d.Call.Items[0].ToolCall
+			if part.CallID != "c1" || part.Name != tc.want {
+				t.Fatalf("history call = id %q name %q, want id c1 name %q", part.CallID, part.Name, tc.want)
 			}
 		})
 	}
@@ -204,11 +204,11 @@ func TestDecodeCreate_NamespaceFlatHistoryIdentityPreserved(t *testing.T) {
 		t.Fatalf("distinct history identities must decode: %v", err)
 	}
 	want := []string{"run", "run", "a__run"}
-	if len(d.Call.Messages) != len(want) {
-		t.Fatalf("history messages = %d, want %d", len(d.Call.Messages), len(want))
+	if len(d.Call.Items) != len(want) {
+		t.Fatalf("history messages = %d, want %d", len(d.Call.Items), len(want))
 	}
 	for i, name := range want {
-		if got := d.Call.Messages[i].Parts[0].ToolName; got != name {
+		if got := d.Call.Items[i].ToolCall.Name; got != name {
 			t.Fatalf("history call %d name = %q, want %q", i, got, name)
 		}
 	}
@@ -231,9 +231,9 @@ func TestDecodeCreate_NamespaceHistoryWithoutNamespaceStaysFlat(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	part := d.Call.Messages[0].Parts[0]
-	if part.ToolName != "ordinary" {
-		t.Fatalf("a flat history call must keep its authored name, got %q", part.ToolName)
+	part := d.Call.Items[0].ToolCall
+	if part.Name != "ordinary" {
+		t.Fatalf("a flat history call must keep its authored name, got %q", part.Name)
 	}
 }
 

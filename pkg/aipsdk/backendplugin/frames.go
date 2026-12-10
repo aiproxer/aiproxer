@@ -74,7 +74,7 @@ func (f ClientFrame) ValidateShape() error {
 	}
 	switch f.Kind {
 	case ClientFrameStart:
-		if f.Invocation == nil || f.InstanceID == "" {
+		if f.Invocation == nil || f.InstanceID == "" || f.BlobChunk != nil {
 			return ErrInvalidFrame
 		}
 		if f.CancelReason != CancelReasonUnspecified || f.CancelDeadlineUnixMS != 0 {
@@ -82,7 +82,7 @@ func (f ClientFrame) ValidateShape() error {
 		}
 		return f.Invocation.Validate()
 	case ClientFrameCancel:
-		if f.InstanceID == "" || f.Invocation != nil {
+		if f.InstanceID == "" || f.Invocation != nil || f.BlobChunk != nil {
 			return ErrInvalidFrame
 		}
 		if f.CancelReason == CancelReasonUnspecified {
@@ -90,13 +90,21 @@ func (f ClientFrame) ValidateShape() error {
 		}
 		return nil
 	case ClientFrameCloseInput:
-		if f.InstanceID == "" || f.Invocation != nil {
+		if f.InstanceID == "" || f.Invocation != nil || f.BlobChunk != nil {
 			return ErrInvalidFrame
 		}
 		if f.CancelReason != CancelReasonUnspecified || f.CancelDeadlineUnixMS != 0 {
 			return ErrInvalidFrame
 		}
 		return nil
+	case ClientFrameBlobChunk:
+		if f.InstanceID == "" || f.Invocation != nil || f.BlobChunk == nil {
+			return ErrInvalidFrame
+		}
+		if f.CancelReason != CancelReasonUnspecified || f.CancelDeadlineUnixMS != 0 {
+			return ErrInvalidFrame
+		}
+		return validateBlobChunk(*f.BlobChunk)
 	default:
 		return ErrUnknownFrameKind
 	}
@@ -179,8 +187,15 @@ func accountingEvidenceV2Bytes(e *AccountingEvidenceV2) uint64 {
 	return uint64(len(b) + len(e.CoverageReason) + 64)
 }
 
-// ValidateClientFrameBounds enforces client-frame wire size using protobuf encoding size.
+// ValidateClientFrameBounds enforces client-frame wire size using the default frame ceiling.
 func ValidateClientFrameBounds(f ClientFrame) error {
+	return ValidateClientFrameSize(f, DefaultMaxStreamFrameBytes)
+}
+
+// ValidateClientFrameSize enforces client-frame shape plus full-frame size
+// against limit. Hosts and plugins pass the ceiling declared by the configured
+// [RuntimePolicy] to bound the encoded invocation.
+func ValidateClientFrameSize(f ClientFrame, limit uint64) error {
 	if err := f.ValidateShape(); err != nil {
 		return err
 	}
@@ -188,7 +203,7 @@ func ValidateClientFrameBounds(f ClientFrame) error {
 	if err != nil {
 		return err
 	}
-	return ValidateSize(uint64(proto.Size(msg)), DefaultMaxStreamFrameBytes)
+	return ValidateSize(uint64(proto.Size(msg)), limit)
 }
 
 // eventPayloadBytes returns a conservative payload size for pre-marshal oversize checks.
@@ -240,4 +255,13 @@ func eventPayloadBytes(e *CanonicalEvent) uint64 {
 		n += uint64(len(e.ReasoningEncryptedContent.Bytes()))
 	}
 	return n
+}
+
+// clientFrameCeiling resolves the declared client-frame bound a stream carries,
+// falling back to the ABI stream-frame default for legacy streams.
+func clientFrameCeiling(stream ExecuteStream) uint64 {
+	if c, ok := stream.(OptionalClientFrameCeiling); ok {
+		return c.ClientFrameCeiling()
+	}
+	return DefaultMaxStreamFrameBytes
 }

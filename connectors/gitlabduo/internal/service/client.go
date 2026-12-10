@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin"
@@ -175,7 +176,7 @@ func (c *Client) resolveRootNamespaceID(ctx context.Context, token string) (stri
 				ID int64 `json:"id"`
 			} `json:"namespace"`
 		}
-		if err := json.NewDecoder(resp.Body).Decode(&proj); err != nil {
+		if err := jsoncodec.NewDecoder(resp.Body).Decode(&proj); err != nil {
 			return "", false, fmt.Errorf("gitlab-duo: decode project response: %w", err)
 		}
 		if proj.Namespace.ID == 0 {
@@ -216,7 +217,7 @@ func (c *Client) discoverModels(ctx context.Context) ([]backendplugin.ModelDescr
 			"rootNamespaceId": rootNs,
 		},
 	}
-	reqBytes, err := json.Marshal(gqlReq)
+	reqBytes, err := jsoncodec.Marshal(gqlReq)
 	if err != nil {
 		return nil, err
 	}
@@ -241,7 +242,7 @@ func (c *Client) discoverModels(ctx context.Context) ([]backendplugin.ModelDescr
 	}
 
 	var gqlResp graphQLResponse
-	if err := json.NewDecoder(resp.Body).Decode(&gqlResp); err != nil {
+	if err := jsoncodec.NewDecoder(resp.Body).Decode(&gqlResp); err != nil {
 		return nil, fmt.Errorf("gitlab-duo: decode discovery response: %w", err)
 	}
 
@@ -460,7 +461,7 @@ func (c *Client) executeAnthropic(ctx context.Context, da DirectAccessToken, bac
 		reqPayload["system"] = systemPrompt
 	}
 
-	bodyBytes, err := json.Marshal(reqPayload)
+	bodyBytes, err := jsoncodec.Marshal(reqPayload)
 	if err != nil {
 		return nil, err
 	}
@@ -549,7 +550,7 @@ func (c *Client) executeOpenAI(ctx context.Context, da DirectAccessToken, backen
 		"stream":     isStreaming,
 	}
 
-	bodyBytes, err := json.Marshal(reqPayload)
+	bodyBytes, err := jsoncodec.Marshal(reqPayload)
 	if err != nil {
 		return nil, err
 	}
@@ -738,7 +739,7 @@ func (s *anthropicManagedSSEStream) Recv(ctx context.Context) (aipapi.Event, err
 			continue
 		}
 		var p anthropicSSEPayload
-		if err := json.Unmarshal([]byte(data), &p); err != nil {
+		if err := jsoncodec.Unmarshal([]byte(data), &p); err != nil {
 			continue
 		}
 		p.usagePresent = strings.Contains(data, `"usage"`)
@@ -911,7 +912,7 @@ func newUnaryAnthropicStream(resp *http.Response) (aipapi.ManagedEventStream, er
 		StopReason string               `json:"stop_reason"`
 		Usage      anthropicUsageFields `json:"usage"`
 	}
-	if err := json.Unmarshal(body, &res); err != nil {
+	if err := jsoncodec.Unmarshal(body, &res); err != nil {
 		return nil, fmt.Errorf("gitlab-duo: decode unary anthropic response: %w", err)
 	}
 
@@ -1014,7 +1015,7 @@ func (s *openAIManagedSSEStream) Recv(ctx context.Context) (aipapi.Event, error)
 			} `json:"choices"`
 			Usage *openAIUsageFields `json:"usage"`
 		}
-		if err := json.Unmarshal([]byte(data), &p); err != nil {
+		if err := jsoncodec.Unmarshal([]byte(data), &p); err != nil {
 			continue
 		}
 		if !s.started {
@@ -1092,7 +1093,7 @@ func newUnaryOpenAIStream(resp *http.Response) (aipapi.ManagedEventStream, error
 		} `json:"choices"`
 		Usage *openAIUsageFields `json:"usage"`
 	}
-	if err := json.Unmarshal(body, &res); err != nil {
+	if err := jsoncodec.Unmarshal(body, &res); err != nil {
 		return nil, fmt.Errorf("gitlab-duo: decode unary openai response: %w", err)
 	}
 

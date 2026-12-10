@@ -18,7 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aiproxer/aiproxer/internal/core/largebody"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	coreruntime "github.com/aiproxer/aiproxer/internal/core/runtime"
 	"github.com/aiproxer/aiproxer/internal/infra/conversationview"
@@ -44,9 +43,9 @@ func (promptContinuationAuth) Authenticate(context.Context, sdkauth.InboundCallM
 	return sdkauth.Decision{Outcome: sdkauth.OutcomeAllow, Principal: execview.PrincipalView{ID: "local-dev"}, Scope: &scope.PrincipalScopeView{Origin: scope.OriginClient, SubjectKind: scope.SubjectLocal, PrincipalID: scope.Known("local-dev")}}, nil
 }
 
-// Exercise real HTTP admission, generation publication and backend Open/OpenWire,
-// not just the static census: steering must win before first-turn wire execution.
-func TestModelSystemPrompt_HostReloadFrozenDecisionsAndWireFallback(t *testing.T) {
+// Exercise real HTTP admission, generation publication and backend Open, not
+// just the static census: steering must win before the first canonical execution.
+func TestModelSystemPrompt_HostReloadFrozenDecisions(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/models" {
 			w.Header().Set("Content-Type", "application/json")
@@ -75,13 +74,6 @@ func TestModelSystemPrompt_HostReloadFrozenDecisionsAndWireFallback(t *testing.T
 	defer upstream.Close()
 	base := fmt.Sprintf(`server:
   address: "127.0.0.1:0"
-  large_payload_fast_path:
-    enabled: true
-    threshold_bytes: 1024
-    memory_spool_bytes: 32768
-    max_inflight_spool_bytes: 1048576
-    max_semantic_fact_bytes: 16384
-    spool_dir: %q
 routing:
   max_attempts: 3
   default_route: "wire-backend:gpt-4o"
@@ -111,13 +103,13 @@ plugins:
   features:
     - id: tool-call-repair
       enabled: false
-`, t.TempDir(), upstream.URL+"/v1")
+`, upstream.URL+"/v1")
 	feature := func(pattern, text string) string {
 		return fmt.Sprintf("    - id: model-system-prompt\n      enabled: true\n      config:\n        rules:\n          - id: first\n            model_pattern: %q\n            append: %q\n", pattern, text)
 	}
 	path := filepath.Join(t.TempDir(), "host.yaml")
 	require.NoError(t, os.WriteFile(path, []byte(base), 0o600))
-	var wire, canonical atomic.Int32
+	var canonical atomic.Int32
 	var captured atomic.Pointer[aipapi.Call]
 	var normalLogs syncLogBuffer
 	host, err := runtimebundle.BuildHost(t.Context(), runtimebundle.BuildHostInput{
@@ -130,16 +122,12 @@ plugins:
 					if err != nil {
 						return res, err
 					}
-					open, openWire := res.Backend.Open, res.Backend.OpenWire
+					open := res.Backend.Open
 					res.Backend.Open = func(ctx context.Context, call aipapi.Call, candidate routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
 						canonical.Add(1)
 						clone := aipapi.CloneCall(call)
 						captured.Store(&clone)
 						return open(ctx, call, candidate)
-					}
-					res.Backend.OpenWire = func(ctx context.Context, req largebody.WireOpenRequest) (aipapi.ManagedEventStream, error) {
-						wire.Add(1)
-						return openWire(ctx, req)
 					}
 					return res, nil
 				}
@@ -239,7 +227,6 @@ plugins:
 		})
 	}
 	matched := send("gpt-4o", leg{}, true)
-	require.Zero(t, wire.Load(), "enabled bootstrap must prevent first-turn wire bypass")
 	require.Equal(t, int32(2), canonical.Load(), "one canonical fallback Open")
 	require.Equal(t, int32(1), resolves.Load(), "one atomic decision callback on fallback")
 	assertInstructions("PRIVATE-735-generation-one-e8c1f")
@@ -334,17 +321,11 @@ plugins:
 	require.Equal(t, sdkreload.ResultPublished, reload(base).Category)
 	removed := hostActiveExecutor(t, host)
 	require.Nil(t, removed.ConversationBootstrap)
-	assessor, ok := removed.LargeBodyAssessor.(*coreruntime.ProductionLargeBodyAssessor)
-	require.True(t, ok)
-	require.False(t, assessor.AuthorityGate.Census.Ports.SteeringWriterFactoryOccupied)
 	checkFrozen()
-	require.Zero(t, wire.Load(), "persisted resumed authority still blocks wire after producer removal")
 	send("gpt-4o", leg{}, true)
-	require.Equal(t, int32(1), wire.Load(), "fresh baseline remains wire-live after removal")
 	// Removal must preserve empty markers too, even across re-enablement.
 	require.Equal(t, sdkreload.ResultPublished, reload(base+feature(".*", "generation three")).Category)
 	checkFrozen()
-	require.Equal(t, int32(1), wire.Load())
 	require.NotContains(t, normalLogs.String(), "PRIVATE-735-")
 	require.NotContains(t, normalLogs.String(), "CLIENT-735-REQUEST-")
 	require.NotContains(t, normalLogs.String(), "CONTINUATION-735-client-")

@@ -3,7 +3,6 @@ package verifier
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +13,7 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/auxiliary"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/terminaldecision"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 const (
@@ -108,9 +108,10 @@ func (a *Adapter) Verify(ctx context.Context, in terminaldecision.Input) (Verdic
 			RecursionPluginID,
 		},
 		Call: &aipapi.Call{
-			Messages: []aipapi.Message{{
-				Role:  aipapi.RoleUser,
-				Parts: []aipapi.Part{aipapi.TextPart(buildPrompt(in))},
+			Items: []aipapi.Item{{
+				Kind:    aipapi.ItemKindMessage,
+				Role:    aipapi.RoleUser,
+				Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: buildPrompt(in)}},
 			}},
 		},
 	}
@@ -212,12 +213,12 @@ func Parse(text string) (Verdict, error) {
 	if raw[0] != '{' {
 		return Verdict{}, &ParseError{Kind: ParseErrorMalformed}
 	}
-	decoder := json.NewDecoder(strings.NewReader(raw))
+	decoder := jsoncodec.NewDecoder(strings.NewReader(raw))
 	first, err := decoder.Token()
-	if err != nil || first != json.Delim('{') {
+	if err != nil || first != jsoncodec.Delim('{') {
 		return Verdict{}, &ParseError{Kind: ParseErrorMalformed}
 	}
-	fields := make(map[string]json.RawMessage, 3)
+	fields := make(map[string]jsoncodec.RawMessage, 3)
 	for decoder.More() {
 		keyToken, err := decoder.Token()
 		key, ok := keyToken.(string)
@@ -232,17 +233,17 @@ func Parse(text string) (Verdict, error) {
 		if _, exists := fields[key]; exists {
 			return Verdict{}, &ParseError{Kind: ParseErrorDuplicateField}
 		}
-		var value json.RawMessage
+		var value jsoncodec.RawMessage
 		if err := decoder.Decode(&value); err != nil {
 			return Verdict{}, &ParseError{Kind: ParseErrorMalformed}
 		}
 		fields[key] = value
 	}
 	closing, err := decoder.Token()
-	if err != nil || closing != json.Delim('}') {
+	if err != nil || closing != jsoncodec.Delim('}') {
 		return Verdict{}, &ParseError{Kind: ParseErrorMalformed}
 	}
-	var extra json.RawMessage
+	var extra jsoncodec.RawMessage
 	switch err := decoder.Decode(&extra); {
 	case errors.Is(err, io.EOF):
 	case err == nil:
@@ -276,7 +277,7 @@ func Parse(text string) (Verdict, error) {
 	return Verdict{Kind: kind, Reason: boundText(reasonText, MaxReasonBytes), Objective: objective}, nil
 }
 
-func parseStringField(fields map[string]json.RawMessage, name string) (string, error) {
+func parseStringField(fields map[string]jsoncodec.RawMessage, name string) (string, error) {
 	field, ok := fields[name]
 	if !ok {
 		return "", &ParseError{Kind: ParseErrorMalformed}
@@ -284,7 +285,7 @@ func parseStringField(fields map[string]json.RawMessage, name string) (string, e
 	return decodeString(field)
 }
 
-func parseOptionalStringField(fields map[string]json.RawMessage, name string) (string, error) {
+func parseOptionalStringField(fields map[string]jsoncodec.RawMessage, name string) (string, error) {
 	field, ok := fields[name]
 	if !ok {
 		return "", nil
@@ -292,13 +293,13 @@ func parseOptionalStringField(fields map[string]json.RawMessage, name string) (s
 	return decodeString(field)
 }
 
-func decodeString(field json.RawMessage) (string, error) {
+func decodeString(field jsoncodec.RawMessage) (string, error) {
 	field = bytes.TrimSpace(field)
 	if len(field) == 0 || field[0] != '"' {
 		return "", &ParseError{Kind: ParseErrorMalformed}
 	}
 	var value string
-	if err := json.Unmarshal(field, &value); err != nil {
+	if err := jsoncodec.Unmarshal(field, &value); err != nil {
 		return "", &ParseError{Kind: ParseErrorMalformed}
 	}
 	return value, nil

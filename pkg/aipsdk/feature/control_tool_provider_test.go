@@ -93,7 +93,6 @@ func TestPlaneControlToolProvider_Declaration(t *testing.T) {
 	assert.Equal(t, feature.CombUnsupported, feature.PlaneControlToolProvider.Rules.Host)
 	assert.Equal(t, feature.CombUnsupported, feature.PlaneControlToolProvider.Rules.GenerationBinder)
 	assert.Equal(t, feature.NilReject, feature.PlaneControlToolProvider.NilPolicy)
-	assert.Equal(t, feature.RequestBodyCanonicalRequired, feature.PlaneControlToolProvider.RequestAccess)
 	assert.Equal(t, feature.ErrControlToolProviderConflict, feature.PlaneControlToolProvider.ExclusiveConflictError)
 	assert.NotNil(t, feature.PlaneControlToolProvider.Identity)
 	assert.NotNil(t, feature.PlaneControlToolProvider.ValidateIdentity)

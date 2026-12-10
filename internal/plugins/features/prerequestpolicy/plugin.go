@@ -2,7 +2,6 @@ package prerequestpolicy
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"regexp"
 
@@ -85,6 +84,8 @@ func NewHandler(cfg HandlerConfig) (prerequest.Handler, error) {
 	}, nil
 }
 
+func (*handler) AcceptsContentBlobs() bool { return true }
+
 func (h *handler) ID() string { return h.id }
 
 func (h *handler) Order() int { return h.order }
@@ -132,7 +133,7 @@ func (h *handler) buildAuxCall(call *aipapi.Call) (*aipapi.Call, error) {
 	}
 	safe := aipapi.CloneCall(*call)
 	safe.Session.ResumeToken = ""
-	payload, err := json.Marshal(safe)
+	payload, err := aipapi.MarshalCallJSON(&safe)
 	if err != nil {
 		return nil, fmt.Errorf("%s: marshal canonical call: %w", ID, err)
 	}
@@ -143,9 +144,10 @@ func (h *handler) buildAuxCall(call *aipapi.Call) (*aipapi.Call, error) {
 			Role:  aipapi.RoleSystem,
 			Parts: []aipapi.Part{aipapi.TextPart(h.prompt)},
 		}},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart(string(payload))},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: string(payload)}},
 		}},
 	}, nil
 }

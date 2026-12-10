@@ -145,8 +145,8 @@ func TestWireErrorCharacterization_unsupportedContentFields(t *testing.T) {
 	t.Parallel()
 	// OpenAI Create chat completion, messages and content part variants.
 	// https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create
-	// AIProxer content and role gaps are tracked in
-	// https://github.com/aiproxer/aiproxer-enterprise/issues/2221.
+	// AIProxer does not accept every content and role shape the vendor does,
+	// so those vendor errors are not reproduced. https://github.com/aiproxer/aiproxer/issues/869
 	for name, tc := range map[string]struct {
 		message string
 		want    string

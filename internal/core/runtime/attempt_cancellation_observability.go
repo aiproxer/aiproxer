@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/core/diag"
+	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
@@ -45,6 +46,13 @@ func deriveAttemptCancellation(intent attemptTerminalIntent, evidence attemptEvi
 		cause = aipapi.CancelCause{Kind: aipapi.CancelContextDone}
 	}
 	return isCancel, cause
+}
+
+func (a *attemptSession) deriveCancellation(intent attemptTerminalIntent, evidence attemptEvidence, contextsCanceled bool) (bool, aipapi.CancelCause) {
+	if err := a.launchPermit.Load().Err(); errors.Is(err, leglifecycle.ErrBLegWithdrawn) || errors.Is(err, leglifecycle.ErrOperatorTerminated) {
+		return true, leglifecycle.OperatorCancelCause()
+	}
+	return deriveAttemptCancellation(intent, evidence, a.pendingCancelCause.Load(), contextsCanceled)
 }
 
 func (a *attemptSession) recordCancellationTelemetry(cause aipapi.CancelCause, res aipapi.CancelResult, innerStream aipapi.ManagedEventStream, requested bool) CancellationObservation {

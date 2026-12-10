@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,6 +10,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
+
+	"github.com/aiproxer/aiproxer/connector-support/oauthcred"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin"
 )
 
@@ -111,7 +113,7 @@ func (p *OAuthTokenProvider) exchange(ctx context.Context) (string, time.Time, e
 	}
 
 	var tr oauthTokenResponse
-	if err := json.Unmarshal(body, &tr); err != nil {
+	if err := jsoncodec.Unmarshal(body, &tr); err != nil {
 		return "", time.Time{}, fmt.Errorf("sapaicore: unmarshal oauth token response: %w", err)
 	}
 	tok := strings.TrimSpace(tr.AccessToken)
@@ -119,13 +121,10 @@ func (p *OAuthTokenProvider) exchange(ctx context.Context) (string, time.Time, e
 		return "", time.Time{}, fmt.Errorf("sapaicore: oauth token response missing access_token")
 	}
 
-	now := time.Now()
-	var expiresAt time.Time
-	if tr.ExpiresIn > 0 {
-		expiresAt = now.Add(time.Duration(tr.ExpiresIn) * time.Second)
-	} else {
-		expiresAt = now.Add(1 * time.Hour)
-	}
+	// expires_in is vendor-controlled JSON: TokenExpiry clamps a lifetime a
+	// time.Duration cannot carry instead of wrapping it into a past expiry, and
+	// keeps this connector's documented one-hour default when it is absent.
+	expiresAt := oauthcred.TokenExpiry(time.Now(), tr.ExpiresIn, time.Hour)
 
 	return tok, expiresAt, nil
 }

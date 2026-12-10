@@ -13,7 +13,21 @@ type responseObservationKey struct{}
 // ResponseObservation defers reporting until the outer recovery boundary knows
 // the final outcome. Only middleware reached by the request registers observers.
 type ResponseObservation struct {
-	observers []func(status int, aborted bool)
+	observers      []func(status int, aborted bool)
+	ingressRefused bool
+}
+
+// MarkIngressRefusal records a refusal already observed by the admission owner.
+// It is used only on the synchronous HTTP path before response commit.
+func MarkIngressRefusal(ctx context.Context) {
+	if o, ok := ctx.Value(responseObservationKey{}).(*ResponseObservation); ok {
+		o.ingressRefused = true
+	}
+}
+
+func IngressRefused(ctx context.Context) bool {
+	o, ok := ctx.Value(responseObservationKey{}).(*ResponseObservation)
+	return ok && o.ingressRefused
 }
 
 func (o *ResponseObservation) Attach(r *http.Request) *http.Request {

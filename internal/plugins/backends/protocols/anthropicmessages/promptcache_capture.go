@@ -1,15 +1,14 @@
 package anthropicmessages
 
 import (
-	"encoding/json"
-
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 	"github.com/anthropics/anthropic-sdk-go"
 )
 
 // renewalSnapshotFromParams captures the same typed request used for streaming.
 // A failed capture has no raw body and is ineligible for renewal.
 func renewalSnapshotFromParams(p anthropic.MessageNewParams) RenewalSnapshot {
-	body, err := json.Marshal(p)
+	body, err := jsoncodec.Marshal(p)
 	if err != nil {
 		return RenewalSnapshot{}
 	}

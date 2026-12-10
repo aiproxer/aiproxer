@@ -47,9 +47,10 @@ func FuzzGuard_scanNoPanic(f *testing.F) {
 	f.Add("prefix-" + secret + "-suffix")
 	f.Fuzz(func(t *testing.T, text string) {
 		call := aipapi.Call{
-			Messages: []aipapi.Message{{
-				Role:  aipapi.RoleUser,
-				Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: text}},
+			Items: []aipapi.Item{{
+				Kind:    aipapi.ItemKindMessage,
+				Role:    aipapi.RoleUser,
+				Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: text}},
 			}},
 		}
 		d, err := g.Evaluate(t.Context(), &call, sdk.Meta{}, servicesWith(m))

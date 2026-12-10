@@ -63,6 +63,9 @@ func (rr *ResponseStatusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) 
 	return conn, rw, err
 }
 
+// Unwrap permits ResponseController operations on the underlying writer.
+func (rr *ResponseStatusRecorder) Unwrap() nethttp.ResponseWriter { return rr.ResponseWriter }
+
 // Push forwards to the underlying [net/http.Pusher] when supported.
 func (rr *ResponseStatusRecorder) Push(target string, opts *nethttp.PushOptions) error {
 	p, ok := rr.ResponseWriter.(nethttp.Pusher)

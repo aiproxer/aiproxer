@@ -4,7 +4,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+
+	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
 func TestWriteErrorJSON(t *testing.T) {
@@ -88,5 +91,41 @@ func TestWriteErrorJSON(t *testing.T) {
 				t.Errorf("expected JSON status %q, got %q", tt.expectedStatus, got.Error.Status)
 			}
 		})
+	}
+}
+
+func TestLimitRPCDetailsNamesModelScope(t *testing.T) {
+	t.Parallel()
+	denial, err := aipapi.NewLimitDenialError(aipapi.LimitDenialDetails{
+		Class: aipapi.LimitClassCaller, Reason: aipapi.LimitReasonQuota, Disclosure: aipapi.LimitDisclosureScoped,
+		PublicLimitID: "opus-tokens", Metric: aipapi.LimitMetricTokens, Unit: aipapi.LimitUnitTotalTokens,
+		Scope: aipapi.LimitScopeUser, ModelScope: "opus", Origin: aipapi.LimitOriginTenantTier,
+		CalendarPeriod: aipapi.LimitCalendarMonth, Timezone: "UTC", Threshold: 100, ThresholdPresent: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	details := limitRPCDetails(denial.Details(), "usage quota exceeded")
+	if len(details) != 2 {
+		t.Fatalf("details = %d, want quota failure and error info", len(details))
+	}
+	info, ok := details[1].(limitErrorInfo)
+	if !ok {
+		t.Fatalf("second detail = %T, want limitErrorInfo", details[1])
+	}
+	if info.Metadata.ModelScope != "opus" {
+		t.Fatalf("model_scope = %q, want opus", info.Metadata.ModelScope)
+	}
+	encoded, err := json.Marshal(details)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(encoded), `"model_scope":"opus"`) {
+		t.Fatalf("wire details omit model scope: %s", encoded)
+	}
+	for _, private := range []string{"alice-private", "tenant-secret"} {
+		if strings.Contains(string(encoded), private) {
+			t.Fatalf("wire details leak %q: %s", private, encoded)
+		}
 	}
 }

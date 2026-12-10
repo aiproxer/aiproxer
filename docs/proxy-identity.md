@@ -194,7 +194,7 @@ identity:
 Committed reconstruction fixture:
 [`testdata/identity/global_openrouter_override.yaml`](../testdata/identity/global_openrouter_override.yaml).
 
-## Implementation notes (vs early #147 plan sketch)
+## Implementation notes (vs the early plan sketch)
 
 These shapes are intentional and locked by tests:
 

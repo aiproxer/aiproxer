@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 
 // Requirements 2.1/2.6: config validation and consent precede runtime exec.
 func TestConfigure_ValidationAndConsentBeforeExecution(t *testing.T) {
+	workspace := filepath.ToSlash(t.TempDir())
 	for _, tc := range []struct{ name, yaml, want string }{
 		{"malformed", "[", "invalid configuration"},
 		{"literal", "api_key: private-test-value", "invalid configuration"},
@@ -25,7 +27,7 @@ func TestConfigure_ValidationAndConsentBeforeExecution(t *testing.T) {
 		{"missing", "credential_source: subscription_token", "claude_oauth_token"},
 		{"removed policy", "permission_policy: allow", "permission_policy must be bypass or deny"},
 		{"unsafe environment", "env_allowlist: [ANTHROPIC_BASE_URL]", "env_allowlist"},
-		{"refuse", "default_workspace: /workspace", "admin_policy: honor"},
+		{"refuse", "default_workspace: " + workspace, "admin_policy: honor"},
 		{"gateway without endpoint", "credential_source: gateway", "gateway base_url"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -155,7 +157,7 @@ func TestConfigure_GatewayPolicyAndSecretRefs(t *testing.T) {
 // never resolve a partial configuration.
 func TestConfigure_GatewayMissingHeaderSecretRefFailsClosed(t *testing.T) {
 	svc, _, _, _ := serviceFixture(t, "gateway")
-	body := fmt.Sprintf("default_workspace: %s\ngateway:\n  base_url: https://gw.example.com\n  headers:\n    - name: X-Route\n", t.TempDir())
+	body := fmt.Sprintf("default_workspace: %q\ngateway:\n  base_url: https://gw.example.com\n  headers:\n    - name: X-Route\n", t.TempDir())
 	_, err := svc.Configure(t.Context(), backendplugin.ConfigureRequest{ConfigYAML: []byte(body), Secrets: backendplugin.SecretBundle{Values: map[string][]byte{}}})
 	if err == nil || strings.Contains(err.Error(), "private-") {
 		t.Fatalf("expected missing-secret rejection: %v", err)

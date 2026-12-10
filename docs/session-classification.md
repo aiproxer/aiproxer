@@ -591,37 +591,6 @@ A reload changes policy, never process state or durable rows.
   project the previously persisted positive again, subject to the configured
   state-retention policy.
 
-## Large-body (wire) compatibility
-
-The classifier plane is declared `metadata_only` — the
-`session_classifier` plane's request-access class carries bounded session,
-workspace, and intent metadata only, never the canonical request body. That
-matters for the large-payload fast path:
-
-- The stock classifier's presence alone does **not** make an otherwise
-  wire-eligible large request canonical-required, so operators do not lose the
-  low-copy wire path by enabling this feature.
-- A certified frontend proof compiles only the bounded evidence the classifier
-  needs: the accepted client identity and a fixed-width tool-category presence
-  summary, plus the operation. It carries no raw header bag, no tool-name list,
-  no transcript, and no prompt text. Proof accounting charges the client-identity
-  length plus the fixed category-bitset width, so the cost never scales with body
-  size or tool count.
-- After the one-way wire commit, the stage runs after secure-session, A-leg, and
-  workspace binding and before the route and request consumers. It calls the same
-  generic runner as the canonical lane, so monotonicity, prior-positive
-  preservation, absent-plane no-op, and fail-open behave identically on both
-  paths.
-- On the wire lane the returned projection is deliberately discarded: every
-  same-turn consumer that would read it is a canonical-required plane, and an
-  occupied canonical-required plane already blocks the wire lane before it
-  starts. The load-bearing effect is the monotonic session-state transition,
-  which later turns observe.
-- Insufficient or absent wire evidence simply leaves the session `unknown` or
-  defers promotion. Classification never forces full request materialization, and
-  on the committed wire lane a classification failure never requests a
-  post-commit canonical fallback or starts a second ordinary execution.
-
 ## Privacy and data minimization
 
 The feature is designed to reveal as little session content as possible, and it
@@ -774,11 +743,11 @@ it acquires no classification schema and no network dependency.
 ## Future explanation surfaces
 
 An operator-visible session/request explanation surface will consume this feature
-as a read-only projection. That surface is a future consumer, tracked as issue
-#456 and not a prerequisite for this feature: the classifier, its state, and this
-metric surface ship independently of it, and nothing in this guide waits for it.
+as a read-only projection. That surface is a future consumer and not a
+prerequisite for this feature: the classifier, its state, and this metric
+surface ship independently of it, and nothing in this guide waits for it.
 
-When issue #456 lands it reads `SessionView.Classification` — kind, source,
+When that surface lands it reads `SessionView.Classification` — kind, source,
 confidence band, evidence code, and revision — and never reaches into
 feature-private classifier state, the shared store, or the coordinator. The same
 projection is available without a request at all: the bounded transition

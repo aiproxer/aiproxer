@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"io"
 	"strings"
@@ -16,6 +15,7 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/genpin"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/scope"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/submission"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // ExecutorRunner is satisfied by [*runtime.Executor] for auxiliary delegation.
@@ -120,7 +120,7 @@ func (c Client) streamWithRunnerReceipt(ctx context.Context, req auxiliary.Reque
 	work := aipapi.CloneCall(*req.Call)
 	work.ID = childAuxTraceID(req.ParentTraceID)
 	if work.Extensions == nil {
-		work.Extensions = map[string]json.RawMessage{}
+		work.Extensions = map[string]jsoncodec.RawMessage{}
 	}
 	encodeLineage(&work, req)
 
@@ -263,7 +263,7 @@ func encodeLineage(call *aipapi.Call, req auxiliary.Request) {
 		ParentALegID:  req.ParentALegID,
 		ParentBLegID:  req.ParentBLegID,
 	}
-	raw, err := json.Marshal(ln)
+	raw, err := jsoncodec.Marshal(ln)
 	if err != nil {
 		return
 	}

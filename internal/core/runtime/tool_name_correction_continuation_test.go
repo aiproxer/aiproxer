@@ -753,7 +753,7 @@ func tccShellIngress() aipapi.Call {
 		ID: "request-tcc",
 		Items: []aipapi.Item{
 			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "list the files"}}},
-			{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{CallID: "prev-1", Name: tccShellTool, Arguments: []byte(`{"command":"dir"}`)}},
+			{Kind: aipapi.ItemKindToolCall, ToolCall: toolCallFixture("prev-1", tccShellTool, []byte(`{"command":"dir"}`))},
 			{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{CallID: "prev-1", Name: tccShellTool, Output: "a.txt"}},
 			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "fix the failing test"}}},
 		},

@@ -57,6 +57,34 @@ func TestParseModelIDs(t *testing.T) {
 	}
 }
 
+func TestCatalogParsers_preserveProjectionSemantics(t *testing.T) {
+	t.Parallel()
+	raw := []byte(`{" p ":{"models":[{"id":" z ","tool_call":true},{"id":"a"},{"id":"z","tool_call":false},{"id":" "}]}," ":{"models":[{"id":"ignored"}]}}`)
+	ids, err := modelsdev.ParseModelIDs(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"p/a", "p/z", "p/z"}; !reflect.DeepEqual(ids, want) {
+		t.Fatalf("ids = %v, want %v", ids, want)
+	}
+	snap, err := modelsdev.ParseSnapshot(raw, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	facts, ok := snap.Index.FactsByCatalogModelID("p/z")
+	if !ok || facts.Tools != modelcatalog.CapabilityUnsupported {
+		t.Fatalf("last duplicate: got %+v, present=%v", facts, ok)
+	}
+	if _, ok := snap.Index.FactsByCatalogModelID("p/a"); !ok {
+		t.Fatal("missing p/a")
+	}
+	for _, id := range []string{"p/", "/ignored"} {
+		if _, ok := snap.Index.FactsByCatalogModelID(id); ok {
+			t.Fatalf("unexpected catalog ID %q", id)
+		}
+	}
+}
+
 func TestParseModelIDs_EdgeCases(t *testing.T) {
 	t.Parallel()
 

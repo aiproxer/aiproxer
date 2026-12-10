@@ -100,12 +100,10 @@ func TestProjectItemsToLegacyView_rejectsStructuredToolOutput(t *testing.T) {
 	call := aipapi.Call{
 		Items: []aipapi.Item{
 			{
-				Kind:   aipapi.ItemKindToolCall,
-				ID:     "tc-1",
-				Status: aipapi.ItemStatusCompleted,
-				ToolCall: &aipapi.ToolCallItem{
-					CallID: "c1", Name: "fn", Arguments: json.RawMessage(`{}`),
-				},
+				Kind:     aipapi.ItemKindToolCall,
+				ID:       "tc-1",
+				Status:   aipapi.ItemStatusCompleted,
+				ToolCall: toolCallWithArguments("c1", "fn", json.RawMessage(`{}`)),
 			},
 			{
 				Kind:   aipapi.ItemKindToolResult,

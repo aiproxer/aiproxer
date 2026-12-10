@@ -9,6 +9,20 @@ import (
 	aipsdkmetering "github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
 )
 
+func TestPreparedInputSummary_ItemInstructionEnvelope(t *testing.T) {
+	t.Parallel()
+	instruction := aipapi.Message{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("directive")}}
+	user := aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}
+	legacy := PreparedInputSummaryFromCall(aipapi.Call{Instructions: []aipapi.Message{instruction}, Messages: []aipapi.Message{user}})
+	ordered := PreparedInputSummaryFromCall(aipapi.Call{Instructions: []aipapi.Message{instruction}, Items: []aipapi.Item{{
+		Kind: aipapi.ItemKindMessage, ID: "u", Role: aipapi.RoleUser,
+		Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}},
+	}}})
+	if !ordered.TextBytesPresent || ordered.TextBytes != 14 || !reflect.DeepEqual(legacy, ordered) {
+		t.Fatalf("complete prompt summary = %#v, legacy %#v", ordered, legacy)
+	}
+}
+
 func TestPhase6BoundaryPreparedInputUsesAdapterFinalRepresentation(t *testing.T) {
 	t.Parallel()
 	acc := NewBoundaryAccumulator(BoundaryConfig{MaxTextBytes: 64, MaxMediaEntries: 8})

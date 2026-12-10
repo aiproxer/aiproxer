@@ -1,6 +1,9 @@
 package source
 
-import "strings"
+import (
+	"bytes"
+	"strings"
+)
 
 // EligibilitySignal explains the bounded, local reason a semantic call may
 // add information. It is diagnostic classification, never accepted intent.
@@ -89,39 +92,38 @@ func EvaluateEligibility(in EligibilityInput) Eligibility {
 	return Eligibility{CandidateCount: count}
 }
 
+var decisionPatterns = []string{
+	"i choose ", "we choose ", "i decided ", "we decided ", "we'll use ", "we will use ", "let's use ",
+	"go with ", "must ", "require ", "constraint:", "the requirement is ", "prefer ", "avoid ",
+	"instead ", "change ", "switch ", "correction:", "actually,", "do not ", "don't ", "never ",
+	"approved", "looks good", "go ahead", "proceed with ", "yes, ", "yes ", "correct, ",
+}
+
+var decisionPrefixes = []string{"use ", "keep ", "change ", "switch "}
+
+var planningPatterns = []string{
+	"plan:", "implementation plan", "make a plan", "plan to ", "next steps", "proposal:", "propose ", "we will ", "we'll ",
+	"milestone", "trade-off", "tradeoff", "constraint", "architecture", "decision record", "open question",
+	"todo", "in progress", "remaining work", "acceptance criteria",
+}
+
 func explicitDecision(text string) bool {
 	lower := strings.ToLower(strings.TrimSpace(text))
-	if lower == "" {
-		return false
-	}
-	patterns := []string{
-		"i choose ", "we choose ", "i decided ", "we decided ", "we'll use ", "we will use ", "let's use ",
-		"go with ", "must ", "require ", "constraint:", "the requirement is ", "prefer ", "avoid ",
-		"instead ", "change ", "switch ", "correction:", "actually,", "do not ", "don't ", "never ",
-		"approved", "looks good", "go ahead", "proceed with ", "yes, ", "yes ", "correct, ",
-	}
-	for _, pattern := range patterns {
-		if strings.Contains(lower, pattern) {
-			return true
-		}
-	}
-	for _, prefix := range []string{"use ", "keep ", "change ", "switch "} {
+	for _, prefix := range decisionPrefixes {
 		if strings.HasPrefix(lower, prefix) {
 			return true
 		}
 	}
-	return false
+	return containsSourceSignal([]byte(lower), decisionPatterns)
 }
 
 func planningSignal(text string) bool {
-	lower := strings.ToLower(text)
-	patterns := []string{
-		"plan:", "implementation plan", "make a plan", "plan to ", "next steps", "proposal:", "propose ", "we will ", "we'll ",
-		"milestone", "trade-off", "tradeoff", "constraint", "architecture", "decision record", "open question",
-		"todo", "in progress", "remaining work", "acceptance criteria",
-	}
+	return containsSourceSignal([]byte(strings.ToLower(text)), planningPatterns)
+}
+
+func containsSourceSignal(text []byte, patterns []string) bool {
 	for _, pattern := range patterns {
-		if strings.Contains(lower, pattern) {
+		if bytes.Contains(text, []byte(pattern)) {
 			return true
 		}
 	}

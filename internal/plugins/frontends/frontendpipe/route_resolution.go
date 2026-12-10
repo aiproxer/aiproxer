@@ -34,8 +34,9 @@ func resolvePreAdmissionRoute[Opts any](spec *Spec[Opts], headers http.Header, p
 
 // resolveDecodeRoute runs under the admission permit. Frontend hooks own plan
 // selection when configured. A bare model may resolve against the bound inventory
-// once the frontend has allowed it to supply the route.
-func resolveDecodeRoute[Opts any](ctx context.Context, spec *Spec[Opts], current routing.ResolvedRoute, pm PathMatch, body []byte) routing.ResolvedRoute {
+// once the frontend has allowed it to supply the route. model carries the value
+// the ingress scan recorded for the request's top-level model member.
+func resolveDecodeRoute[Opts any](ctx context.Context, spec *Spec[Opts], current routing.ResolvedRoute, pm PathMatch, body []byte, model bodyModel) routing.ResolvedRoute {
 	switch {
 	case spec.ResolveBodyRoute != nil:
 		resolved := spec.ResolveBodyRoute(body, pm)
@@ -46,18 +47,18 @@ func resolveDecodeRoute[Opts any](ctx context.Context, spec *Spec[Opts], current
 	case current.Origin != routing.RouteOriginExplicit && pm.Model != "":
 		return spec.RoutePrefixes.ResolveNamedModel(ctx, pm.Model, spec.DefaultRouteSelector)
 	default:
-		return resolveBodyModelRoute(ctx, spec, current, body)
+		return resolveBodyModelRoute(ctx, spec, current, body, model)
 	}
 }
 
 // resolveBodyModelRoute resolves the route from the body model when the request
 // does not already name one. It must run under the decode-admission permit,
 // together with the protocol decode it prepares.
-func resolveBodyModelRoute[Opts any](ctx context.Context, spec *Spec[Opts], current routing.ResolvedRoute, body []byte) routing.ResolvedRoute {
+func resolveBodyModelRoute[Opts any](ctx context.Context, spec *Spec[Opts], current routing.ResolvedRoute, body []byte, model bodyModel) routing.ResolvedRoute {
 	if current.Selector != "" || !spec.RouteFromBodyModel {
 		return current
 	}
-	return spec.RoutePrefixes.ResolveNamedModelFromBody(ctx, body, spec.DefaultRouteSelector)
+	return namedModelRoute(ctx, spec, body, model)
 }
 
 // bindDecodedRoute installs the final route after frontend decode and continuation hooks.

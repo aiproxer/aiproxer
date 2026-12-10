@@ -1,17 +1,21 @@
 package anthropicmessages
 
 import (
-	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
+	"time"
 
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 	"github.com/anthropics/anthropic-sdk-go"
 	"github.com/anthropics/anthropic-sdk-go/option"
 	"github.com/anthropics/anthropic-sdk-go/packages/param"
 
+	"github.com/aiproxer/aiproxer/internal/blobread"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols/mediaurl"
+	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols/streamjson"
 	"github.com/aiproxer/aiproxer/internal/plugins/protocols/appmetadata"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -39,6 +43,27 @@ func newSDKClientForSecret(cfg Config, apiSecret string) anthropic.Client {
 	return anthropic.NewClient(opts...)
 }
 
+type bodySender func(*http.Request) (*http.Response, error)
+
+func (s bodySender) Do(req *http.Request) (*http.Response, error) { return s(req) }
+
+func spillHTTPClient(hc *http.Client, fragments streamjson.Fragments) bodySender {
+	if hc == nil {
+		// Match the pinned SDK's default without enrolling a custom credential
+		// middleware. Do not mutate the process-wide transport.
+		transport := http.DefaultTransport
+		if base, ok := transport.(*http.Transport); ok {
+			clone := base.Clone()
+			clone.ResponseHeaderTimeout = 10 * time.Minute
+			transport = clone
+		}
+		hc = &http.Client{Transport: transport}
+	}
+	return func(req *http.Request) (*http.Response, error) {
+		return fragments.Middleware(req, hc.Do)
+	}
+}
+
 func resolveModel(cand routing.AttemptCandidate, call aipapi.Call) string {
 	m := strings.TrimSpace(cand.Primary.Model)
 	if m != "" {
@@ -48,7 +73,7 @@ func resolveModel(cand routing.AttemptCandidate, call aipapi.Call) string {
 		raw, ok := call.Extensions[extModelJSONKey]
 		if ok && len(raw) > 0 {
 			var s string
-			if json.Unmarshal(raw, &s) == nil {
+			if jsoncodec.Unmarshal(raw, &s) == nil {
 				return strings.TrimSpace(s)
 			}
 		}
@@ -56,8 +81,11 @@ func resolveModel(cand routing.AttemptCandidate, call aipapi.Call) string {
 	return ""
 }
 
-// ParamsForCall builds a canonical call into a native Anthropic Messages payload.
+// ParamsForCall builds a native Anthropic Messages payload from inline or projected content.
 func ParamsForCall(call *aipapi.Call, cand routing.AttemptCandidate) (anthropic.MessageNewParams, error) {
+	if call != nil && blobread.HasLegacyBlobs(*call) {
+		return anthropic.MessageNewParams{}, aipapi.ErrUnmaterializedContentBlob
+	}
 	return paramsForCall(call, cand, false, nil)
 }
 
@@ -69,9 +97,14 @@ func paramsForCall(call *aipapi.Call, cand routing.AttemptCandidate, compatibleS
 // adapter fact rechecked at serialization; a carrier on an unsupported adapter
 // is a local error, never a silent strip.
 func paramsForCallWithOrdered(call *aipapi.Call, cand routing.AttemptCandidate, compatibleSystemPlacement bool, normalizeModel func(string) string, orderedSupport bool) (anthropic.MessageNewParams, error) {
-	if call == nil {
-		return anthropic.MessageNewParams{}, fmt.Errorf("anthropic: nil call")
+	marks, err := resolveOrderedCacheMarks(call, orderedSupport)
+	if err != nil {
+		return anthropic.MessageNewParams{}, err
 	}
+	return paramsForCallWithCache(call, cand, compatibleSystemPlacement, normalizeModel, marks)
+}
+
+func paramsForCallWithCache(call *aipapi.Call, cand routing.AttemptCandidate, compatibleSystemPlacement bool, normalizeModel func(string) string, marks orderedCacheMarks) (anthropic.MessageNewParams, error) {
 	model := resolveModel(cand, *call)
 	if normalizeModel != nil {
 		model = normalizeModel(model)
@@ -80,13 +113,16 @@ func paramsForCallWithOrdered(call *aipapi.Call, cand routing.AttemptCandidate, 
 		return anthropic.MessageNewParams{}, fmt.Errorf("anthropic: model is required (route candidate or %s extension)", extModelJSONKey)
 	}
 
-	marks, orderedPresent, err := resolveOrderedCacheMarks(call, orderedSupport)
-	if err != nil {
-		return anthropic.MessageNewParams{}, err
+	orderedPresent := marks.count != 0
+	if orderedPresent {
+		if err := aipapi.ValidateOrderedCacheBreakpoints(*call); err != nil {
+			return anthropic.MessageNewParams{}, fmt.Errorf("anthropic: ordered cache breakpoint layout: %w", err)
+		}
 	}
 
 	messages := call.Messages
 	var leadingInstructions []string
+	var err error
 	if !orderedPresent {
 		if compatibleSystemPlacement {
 			messages, leadingInstructions, err = protocols.SplitLeadingSystemInstructions(call.Messages)
@@ -411,7 +447,7 @@ func assistantMessageParamWithCache(m aipapi.Message, marks map[int]anthropic.Ca
 			}
 			var input any
 			if len(p.Content) > 0 {
-				if err := json.Unmarshal(p.Content, &input); err != nil {
+				if err := jsoncodec.Unmarshal(p.Content, &input); err != nil {
 					return anthropic.MessageParam{}, fmt.Errorf("anthropic: tool_use input: %w", err)
 				}
 			} else {
@@ -444,7 +480,7 @@ func reasoningPartToAnthropicBlock(p aipapi.Part) (anthropic.ContentBlockParamUn
 				Type string `json:"type"`
 				Data string `json:"data"`
 			}
-			if err := json.Unmarshal(p.Reasoning.Opaque, &opaque); err != nil {
+			if err := jsoncodec.Unmarshal(p.Reasoning.Opaque, &opaque); err != nil {
 				return anthropic.ContentBlockParamUnion{}, fmt.Errorf("anthropic: redacted_thinking opaque: %w", err)
 			}
 			data = opaque.Data
@@ -508,7 +544,7 @@ func toolResultBlockFromPart(p aipapi.Part) (anthropic.ContentBlockParamUnion, e
 	if content == "" && len(p.Content) > 0 {
 		content = string(p.Content)
 		var text *string
-		if err := json.Unmarshal(p.Content, &text); err == nil && text != nil {
+		if err := jsoncodec.Unmarshal(p.Content, &text); err == nil && text != nil {
 			content = *text
 		}
 	}
@@ -599,7 +635,7 @@ func toolInputSchema(t aipapi.ToolDef) (anthropic.ToolInputSchemaParam, error) {
 		}, nil
 	}
 	var s anthropic.ToolInputSchemaParam
-	if err := json.Unmarshal(t.Parameters, &s); err != nil {
+	if err := jsoncodec.Unmarshal(t.Parameters, &s); err != nil {
 		return anthropic.ToolInputSchemaParam{}, fmt.Errorf("anthropic: tool %q parameters: %w", t.Name, err)
 	}
 	return s, nil

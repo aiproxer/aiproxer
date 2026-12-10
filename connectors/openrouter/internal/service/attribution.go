@@ -1,10 +1,11 @@
 package service
 
 import (
-	"encoding/json"
 	"net/url"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -87,13 +88,13 @@ func extString(call aipapi.Call, key string) string {
 		return ""
 	}
 	var s string
-	if json.Unmarshal(raw, &s) == nil {
+	if jsoncodec.Unmarshal(raw, &s) == nil {
 		return s
 	}
 	return strings.Trim(string(raw), `"`)
 }
 
-func extRaw(call aipapi.Call, key string) json.RawMessage {
+func extRaw(call aipapi.Call, key string) jsoncodec.RawMessage {
 	if call.Extensions == nil {
 		return nil
 	}

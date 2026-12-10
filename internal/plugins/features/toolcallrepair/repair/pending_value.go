@@ -1,9 +1,8 @@
 package repair
 
 import (
-	"encoding/json"
-
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/toolcall"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // deterministicRootPendingValue resolves only an exact root properties entry.
@@ -36,7 +35,7 @@ func deterministicRootPendingValue(compiled *CompiledSchema, property string) ([
 	if !ok {
 		return nil, "", false, nil
 	}
-	encoded, err := json.Marshal(value)
+	encoded, err := jsoncodec.Marshal(value)
 	if err != nil {
 		return nil, "", false, &repairError{reason: toolcall.ReasonUnrepairable}
 	}

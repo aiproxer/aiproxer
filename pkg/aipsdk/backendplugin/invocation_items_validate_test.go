@@ -8,6 +8,44 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin"
 )
 
+func TestInvocationItemsValidate_ResultNameOptionalCallNameRequired(t *testing.T) {
+	base := backendplugin.Invocation{
+		RequestID: "req", AttemptID: "att", ALegID: "a", BLegID: "b", CanonicalModelID: "m",
+		ItemAuthority: true,
+		Items: []backendplugin.InvocationItem{
+			{ID: "call", Kind: "tool_call", ToolCall: &backendplugin.InvocationToolCall{CallID: "c", Name: "read"}},
+			{ID: "result", Kind: "tool_result", ToolResult: &backendplugin.InvocationToolResult{CallID: "c", Output: new("")}},
+		},
+	}
+	if err := base.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		mutate func(*backendplugin.Invocation)
+	}{
+		{"missing result id", func(inv *backendplugin.Invocation) { inv.Items[1].ToolResult.CallID = "" }},
+		{"result name whitespace", func(inv *backendplugin.Invocation) { inv.Items[1].ToolResult.Name = " read " }},
+		{"missing call name", func(inv *backendplugin.Invocation) { inv.Items[0].ToolCall.Name = "" }},
+		{"missing output", func(inv *backendplugin.Invocation) { inv.Items[1].ToolResult.Output = nil }},
+		{"both output and parts", func(inv *backendplugin.Invocation) {
+			inv.Items[1].ToolResult.StructuredParts = []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: new("x")}}
+		}},
+		{"orphan result", func(inv *backendplugin.Invocation) { inv.Items[1].ToolResult.CallID = "other" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inv := base
+			inv.Items = append([]backendplugin.InvocationItem(nil), base.Items...)
+			call, result := *base.Items[0].ToolCall, *base.Items[1].ToolResult
+			inv.Items[0].ToolCall, inv.Items[1].ToolResult = &call, &result
+			tc.mutate(&inv)
+			if err := inv.Validate(); err == nil {
+				t.Fatal("invalid invocation accepted")
+			}
+		})
+	}
+}
+
 func TestInvocationItemsValidate_rejectsUnknownKind(t *testing.T) {
 	t.Parallel()
 	inv := backendplugin.Invocation{
@@ -39,20 +77,21 @@ func TestInvocationItemsValidate_rejectsConflictingContentPayload(t *testing.T) 
 	}
 }
 
-func TestInvocationItemsValidate_rejectsInvalidRawJSON(t *testing.T) {
+func TestInvocationItemsValidate_acceptsOpaqueArgumentText(t *testing.T) {
 	t.Parallel()
 	inv := backendplugin.Invocation{
+		RequestID: "req", AttemptID: "att", ALegID: "a", BLegID: "b", CanonicalModelID: "m",
 		ItemAuthority: true,
 		Items: []backendplugin.InvocationItem{{
 			Kind: "tool_call", ID: "tc1", Status: "completed",
 			ToolCall: &backendplugin.InvocationToolCall{
 				CallID: "c1", Name: "fn",
-				Arguments: backendplugin.RawJSONFromBytes([]byte("{")),
+				Arguments: "{",
 			},
 		}},
 	}
-	if err := inv.Validate(); err == nil {
-		t.Fatal("expected error")
+	if err := inv.Validate(); err != nil {
+		t.Fatalf("argument text is opaque, not JSON: %v", err)
 	}
 }
 
@@ -156,20 +195,39 @@ func TestInvocationToProto_roundTripsSpecializedItemFields(t *testing.T) {
 	}
 }
 
-func TestInvocationItemsValidate_rejectsDeepJSON(t *testing.T) {
+func TestInvocationItemsValidate_acceptsDeepArgumentText(t *testing.T) {
 	t.Parallel()
 	deep := strings.Repeat(`{"a":`, 70) + "1" + strings.Repeat("}", 70)
 	inv := backendplugin.Invocation{
+		RequestID: "req", AttemptID: "att", ALegID: "a", BLegID: "b", CanonicalModelID: "m",
 		ItemAuthority: true,
 		Items: []backendplugin.InvocationItem{{
 			Kind: "tool_call", ID: "tc1", Status: "completed",
 			ToolCall: &backendplugin.InvocationToolCall{
 				CallID: "c1", Name: "fn",
-				Arguments: backendplugin.RawJSONFromBytes([]byte(deep)),
+				Arguments: deep,
 			},
 		}},
 	}
+	if err := inv.Validate(); err != nil {
+		t.Fatalf("argument text is not parsed as JSON: %v", err)
+	}
+}
+
+func TestInvocationItemsValidate_rejectsMalformedJSONOpaqueField(t *testing.T) {
+	t.Parallel()
+	inv := backendplugin.Invocation{
+		RequestID: "req", AttemptID: "att", ALegID: "a", BLegID: "b", CanonicalModelID: "m",
+		ItemAuthority: true,
+		Options: backendplugin.GenerationOptions{
+			ResponseSchemaJSON: backendplugin.RawJSONFromBytes([]byte("{")),
+		},
+		Items: []backendplugin.InvocationItem{{
+			Kind: "tool_call", ID: "tc1", Status: "completed",
+			ToolCall: &backendplugin.InvocationToolCall{CallID: "c1", Name: "fn", Arguments: "{}"},
+		}},
+	}
 	if err := inv.Validate(); err == nil {
-		t.Fatal("expected error")
+		t.Fatal("malformed JSON fields must still be rejected")
 	}
 }

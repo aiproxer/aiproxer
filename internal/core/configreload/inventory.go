@@ -36,10 +36,10 @@ type FieldClass struct {
 func RequiredTopLevelPaths() []string {
 	return []string{
 		"server", "access", "auth", "logging", "diagnostics", "observability",
-		"http_client", "http_headers", "database", "routing", "continuity", "secure_session",
+		"http_client", "http_headers", "database", "routing", "continuity", "admin_blocks", "live_visibility", "secure_session",
 		"stream_recovery", "empty_visible_turn_retry", "hooks", "accounting", "interleaved", "plugins",
 		"model_aliases", "model_catalog", "model_inventory",
-		"control_plane", "metering", "identity", "upstream_credentials", "native_apis",
+		"control_plane", "metering", "identity", "upstream_credentials", "native_apis", "host_admission", "backend_overrides", "enterprise_limits",
 	}
 }
 
@@ -88,7 +88,7 @@ func MissingClassifications(declared, inventoried []string) []string {
 }
 
 var inventoryTable = []FieldClass{
-	{Path: "server", Disposition: DispositionMixed, Notes: "listener/timeouts/decode budgets/inflight spool limit startup-only; request limits reloadable"},
+	{Path: "server", Disposition: DispositionMixed, Notes: "listener/timeouts/decode budgets/inflight spool limit/prefix reuse (memory, retained, entries, ttl) startup-only; request limits reloadable"},
 	{Path: "access", Disposition: DispositionStartupOnly, Notes: "access mode startup-only (req 7.3)"},
 	{Path: "auth", Disposition: DispositionMixed, SecretBearing: true, Notes: "handler class startup-only; local_api_keys reloadable"},
 	{Path: "logging", Disposition: DispositionStartupOnly, Notes: "logger sink/format process-owned"},
@@ -99,6 +99,9 @@ var inventoryTable = []FieldClass{
 	{Path: "database", Disposition: DispositionStartupOnly, Notes: "pool topology startup-only"},
 	{Path: "routing", Disposition: DispositionMixed, Notes: "affinity store startup-only; selectors/health reloadable"},
 	{Path: "continuity", Disposition: DispositionStartupOnly, SecretBearing: true, Notes: "store type/path/DSN process-owned"},
+	{Path: "admin_blocks", Disposition: DispositionStartupOnly, Notes: "block sharing namespace process-owned"},
+	{Path: "live_visibility", Disposition: DispositionStartupOnly, Notes: "advisory cluster namespace process-owned"},
+	{Path: "backend_overrides", Disposition: DispositionStartupOnly, Notes: "explicit durable sharing scope and stable instance owner"},
 	{Path: "secure_session", Disposition: DispositionMixed, SecretBearing: true, Notes: "store/DSN/fingerprint startup-only; policy reloadable"},
 	{Path: "stream_recovery", Disposition: DispositionReloadable, Notes: "request/stream policy; CLI/env overrides fixed"},
 	{Path: "empty_visible_turn_retry", Disposition: DispositionReloadable, Notes: "generation-owned corrective retry gate; pinned per in-flight turn"},
@@ -112,7 +115,9 @@ var inventoryTable = []FieldClass{
 	{Path: "control_plane", Disposition: DispositionMixed, SecretBearing: true, Notes: "store topology and async_optional_usage startup-only; enabled requires restart when async is configured; query policy reloadable"},
 	{Path: "metering", Disposition: DispositionMixed, SecretBearing: true, Notes: "journal topology startup-only; enablement reloadable"},
 	{Path: "identity", Disposition: DispositionReloadable, Notes: "generation identity projection"},
-	{Path: "native_apis", Disposition: DispositionReloadable, SecretBearing: true, Notes: "native bindings reverified during candidate preparation"},
+	{Path: "native_apis", Disposition: DispositionMixed, SecretBearing: true, Notes: "native batch process configuration is startup-only; enrollment bindings are reloadable"},
+	{Path: "host_admission", Disposition: DispositionStartupOnly, Notes: "process counters, policy and client-IP trust snapshot"},
+	{Path: "enterprise_limits", Disposition: DispositionConditional, SecretBearing: true, Notes: "opaque process policy; attachment validates fixed settings"},
 	{Path: "upstream_credentials", Disposition: DispositionReloadable, Notes: "numbered-env scan bound and quota-switch threshold; re-resolved per candidate"},
 
 	{Path: "override.cli.config", Disposition: DispositionStartupOnly, Notes: "fixed source path"},

@@ -1,11 +1,11 @@
 package diag
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 
 	sdkreload "github.com/aiproxer/aiproxer/pkg/aipsdk/configreload"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // ReloadStatusSource is the query seam for protected reload diagnostics (req 14.1, 14.7).
@@ -27,7 +27,7 @@ func ReloadStatusHandler(src ReloadStatusSource) (http.Handler, error) {
 		st := src.ReloadStatus()
 		out := reloadStatusDTO(st)
 		w.Header().Set("Content-Type", "application/json")
-		enc := json.NewEncoder(w)
+		enc := jsoncodec.NewEncoder(w)
 		enc.SetEscapeHTML(true)
 		_ = enc.Encode(out)
 	}), nil

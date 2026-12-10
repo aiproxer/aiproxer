@@ -4,6 +4,7 @@ import (
 	"context"
 
 	coremetering "github.com/aiproxer/aiproxer/internal/core/metering"
+	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols/streamjson"
 	"github.com/openai/openai-go/v3/responses"
 )
 
@@ -12,11 +13,11 @@ const openAIResponsesPreparedInputMethod = "adapter:openairesponses.final_provid
 // observePreparedInput walks the already-built Responses SDK parameter tree at
 // the final adapter boundary. It includes adapter defaults and transforms by
 // reading provider fields directly, without marshaling or retaining payloads.
-func observePreparedInput(ctx context.Context, params responses.ResponseNewParams) {
+func observePreparedInput(ctx context.Context, params responses.ResponseNewParams, fragments streamjson.Fragments) {
 	if !coremetering.PreparedInputObservationEnabled(ctx) {
 		return
 	}
-	builder := coremetering.NewPreparedInputSummaryBuilder(openAIResponsesPreparedInputMethod)
+	builder := streamjson.NewInputSummary(openAIResponsesPreparedInputMethod, fragments)
 	if params.Instructions.Valid() {
 		builder.AddText(params.Instructions.Value)
 	}
@@ -40,7 +41,7 @@ func observePreparedInput(ctx context.Context, params responses.ResponseNewParam
 	coremetering.ObservePreparedInput(ctx, builder.Build())
 }
 
-func observeResponseInputItem(builder *coremetering.PreparedInputSummaryBuilder, item responses.ResponseInputItemUnionParam) {
+func observeResponseInputItem(builder *streamjson.InputSummary, item responses.ResponseInputItemUnionParam) {
 	if builder == nil {
 		return
 	}
@@ -86,7 +87,7 @@ func observeResponseInputItem(builder *coremetering.PreparedInputSummaryBuilder,
 	// replay envelope is present in the SDK params.
 }
 
-func observeResponseInputContent(builder *coremetering.PreparedInputSummaryBuilder, content responses.ResponseInputContentUnionParam) {
+func observeResponseInputContent(builder *streamjson.InputSummary, content responses.ResponseInputContentUnionParam) {
 	if builder == nil {
 		return
 	}

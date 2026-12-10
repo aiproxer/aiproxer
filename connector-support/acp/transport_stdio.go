@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +11,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // Process abstracts a subprocess for stdio JSON-RPC transport. Tests inject
@@ -76,7 +77,7 @@ type stdioTransport struct {
 }
 
 // pendingKey trims whitespace from a JSON-RPC id for map key comparison.
-func pendingKey(id json.RawMessage) string {
+func pendingKey(id jsoncodec.RawMessage) string {
 	return string(bytes.TrimSpace(id))
 }
 
@@ -137,13 +138,13 @@ func (t *stdioTransport) readLoop() {
 // routeLine classifies one JSON-RPC line and dispatches it.
 func (t *stdioTransport) routeLine(line []byte) error {
 	var probe struct {
-		ID     json.RawMessage `json:"id,omitempty"`
-		Method string          `json:"method,omitempty"`
-		Params json.RawMessage `json:"params,omitempty"`
-		Result json.RawMessage `json:"result,omitempty"`
-		Error  *rpcErrorBody   `json:"error,omitempty"`
+		ID     jsoncodec.RawMessage `json:"id,omitempty"`
+		Method string               `json:"method,omitempty"`
+		Params jsoncodec.RawMessage `json:"params,omitempty"`
+		Result jsoncodec.RawMessage `json:"result,omitempty"`
+		Error  *rpcErrorBody        `json:"error,omitempty"`
 	}
-	dec := json.NewDecoder(bytes.NewReader(line))
+	dec := jsoncodec.NewDecoder(bytes.NewReader(line))
 	dec.UseNumber()
 	if err := dec.Decode(&probe); err != nil {
 		return fmt.Errorf("acp: decode stdio line: %w", err)
@@ -326,9 +327,9 @@ func (t *stdioTransport) writeStdinContext(ctx context.Context, data []byte) err
 // parameter is ignored (stdio has no HTTP status).
 func (t *stdioTransport) CallUnary(ctx context.Context, body []byte, _ int) ([]byte, error) {
 	var req struct {
-		ID json.RawMessage `json:"id"`
+		ID jsoncodec.RawMessage `json:"id"`
 	}
-	if err := json.Unmarshal(body, &req); err != nil {
+	if err := jsoncodec.Unmarshal(body, &req); err != nil {
 		return nil, fmt.Errorf("acp: stdio unary: decode request: %w", err)
 	}
 	key := pendingKey(req.ID)
@@ -390,9 +391,9 @@ func (t *stdioTransport) CallUnary(ctx context.Context, body []byte, _ int) ([]b
 // stdout. Only one prompt stream may be active at a time per transport.
 func (t *stdioTransport) CallPromptStream(ctx context.Context, body []byte) (io.ReadCloser, error) {
 	var req struct {
-		ID json.RawMessage `json:"id"`
+		ID jsoncodec.RawMessage `json:"id"`
 	}
-	if err := json.Unmarshal(body, &req); err != nil {
+	if err := jsoncodec.Unmarshal(body, &req); err != nil {
 		return nil, fmt.Errorf("acp: stdio prompt: decode request: %w", err)
 	}
 	key := pendingKey(req.ID)

@@ -18,13 +18,13 @@ type Project struct {
 const projectKeyNamespace = "proxy-memory/v1\x00"
 
 // DeriveProject derives an opaque identity without accessing the filesystem.
-func DeriveProject(call *aipapi.Call) (Project, bool) {
-	raw, ok := workspacecontext.Derive(call)
-	if !ok {
-		return Project{}, false
+func DeriveProject(call *aipapi.Call) (Project, bool, error) {
+	raw, ok, err := workspacecontext.Derive(call)
+	if !ok || err != nil {
+		return Project{}, false, err
 	}
 	label := NormalizePath(raw)
-	return Project{Key: ProjectKey(label), Label: label}, true
+	return Project{Key: ProjectKey(label), Label: label}, true, nil
 }
 
 // NormalizePath applies the design §3 normalization: trim, backslashes to

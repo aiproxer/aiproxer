@@ -269,13 +269,18 @@ func keepwarmAccountingHooks(observer billingport.ProviderMaintenanceUsageObserv
 
 // maintenanceAccountingLogReason returns a stable, constant diagnostic
 // category for an observer failure without echoing the untrusted message.
+//
+// Classification goes through errors.Is: the observer's error may be wrapped or
+// joined on the way out, and a canceled or expired context must still be
+// reported as such instead of the generic accounting failure. The message text
+// is never rendered, so the bounded category stays the only thing that travels.
 func maintenanceAccountingLogReason(err error) string {
-	switch err {
-	case nil:
+	switch {
+	case err == nil:
 		return ""
-	case context.Canceled:
+	case errors.Is(err, context.Canceled):
 		return "canceled"
-	case context.DeadlineExceeded:
+	case errors.Is(err, context.DeadlineExceeded):
 		return "deadline_exceeded"
 	default:
 		return "accounting_failed"

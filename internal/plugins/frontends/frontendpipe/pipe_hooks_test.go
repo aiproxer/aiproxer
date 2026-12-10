@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiproxer/aiproxer/internal/core/diag"
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/decodeqos"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/execerr"
@@ -74,13 +75,16 @@ func (w *hookWire) WriteHookError(rw http.ResponseWriter, err error) error {
 }
 
 type hookExec struct {
-	err    error
-	called bool
-	stream aipapi.EventStream
+	err     error
+	called  bool
+	stream  aipapi.EventStream
+	callID  string
+	traceID string
 }
 
-func (e *hookExec) Execute(context.Context, *aipapi.Call) (aipapi.EventStream, error) {
+func (e *hookExec) Execute(ctx context.Context, call *aipapi.Call) (aipapi.EventStream, error) {
 	e.called = true
+	e.callID, e.traceID = call.ID, diag.TraceID(ctx)
 	if e.err != nil {
 		return nil, e.err
 	}
@@ -134,6 +138,40 @@ func testSpec(exec *hookExec, wire *hookWire) frontendpipe.Spec[struct{}] {
 			_, _ = io.WriteString(w, `{"ok":true}`)
 			return nil
 		},
+	}
+}
+
+func TestServeHTTP_AssignsUniqueFallbackCallIDAfterDecode(t *testing.T) {
+	t.Parallel()
+	for _, explicit := range []string{"", "explicit-call-id"} {
+		ids := make([]string, 0, 2)
+		for range 2 {
+			exec := &hookExec{}
+			spec := testSpec(exec, &hookWire{})
+			call := validCall()
+			call.ID = explicit
+			call.Messages[0].Parts[0].Text = "changed by after-decode"
+			spec.AfterDecode = func(_ context.Context, decoded *frontendpipe.Decoded) error {
+				decoded.Call = call
+				return nil
+			}
+			req := httptest.NewRequest(http.MethodPost, "/v1/x", strings.NewReader(`{}`))
+			rec := httptest.NewRecorder()
+			frontendpipe.ServeHTTP(&spec, rec, req)
+			if rec.Code != http.StatusOK || exec.callID == "" || exec.callID != exec.traceID {
+				t.Fatalf("status=%d call/trace IDs=%q/%q", rec.Code, exec.callID, exec.traceID)
+			}
+			if explicit != "" && exec.callID != explicit {
+				t.Fatalf("explicit ID changed: got %q", exec.callID)
+			}
+			if explicit == "" && (!strings.HasPrefix(exec.callID, "call_") || len(exec.callID) != len("call_")+16) {
+				t.Fatalf("unexpected fallback ID shape: %q", exec.callID)
+			}
+			ids = append(ids, exec.callID)
+		}
+		if explicit == "" && ids[0] == ids[1] {
+			t.Fatal("identical requests reused a trace ID")
+		}
 	}
 }
 

@@ -2,13 +2,13 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/core/terminalwork"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/authority"
 	sdk "github.com/aiproxer/aiproxer/pkg/aipsdk/terminal"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // AuthorityRequestEffectConfig wires a aipsdk RequestProvider as a terminal-work
@@ -95,7 +95,7 @@ func DecodeHandlesPayload(payload []byte) ([]string, error) {
 	var body struct {
 		Handles []string `json:"handles"`
 	}
-	if err := json.Unmarshal(payload, &body); err != nil {
+	if err := jsoncodec.Unmarshal(payload, &body); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidPayload, err)
 	}
 	out := cleanHandles(body.Handles)

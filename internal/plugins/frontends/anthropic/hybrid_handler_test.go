@@ -2,11 +2,13 @@ package anthropic
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
@@ -116,8 +118,10 @@ type hybridRoundTrip func(*http.Request) (*http.Response, error)
 
 func (f hybridRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
+// Body-size and malformed-body errors follow https://platform.claude.com/docs/en/api/errors.
+// Local generation retirement follows the canonical frontend's WireErrors.WritePreflightCanceled.
 func TestHybrid_RefusalsAndRetirement(t *testing.T) {
-	for _, kind := range []string{"remote", "host", "query", "absolute", "credentials", "duplicate-auth", "blank-bearer", "connection-nomination", "oversize", "duplicate-model", "model-case", "model-case-first", "escaped-model-case", "retired"} {
+	for _, kind := range []string{"remote", "host", "query", "absolute", "credentials", "duplicate-auth", "blank-bearer", "connection-nomination", "oversize", "unreadable", "duplicate-model", "model-case", "model-case-first", "escaped-model-case", "retired"} {
 		t.Run(kind, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
@@ -151,6 +155,8 @@ func TestHybrid_RefusalsAndRetirement(t *testing.T) {
 				r.Header.Set("Connection", "Authorization")
 			case "oversize":
 				r.Body = io.NopCloser(strings.NewReader(strings.Repeat(" ", 129)))
+			case "unreadable":
+				r.Body = io.NopCloser(iotest.ErrReader(io.ErrUnexpectedEOF))
 			case "duplicate-model":
 				r.Body = io.NopCloser(strings.NewReader(`{"model":"claude-test","model":"other"}`))
 			case "model-case":
@@ -164,6 +170,14 @@ func TestHybrid_RefusalsAndRetirement(t *testing.T) {
 			}
 			w := httptest.NewRecorder()
 			h.ServeHTTP(w, r)
+			switch kind {
+			case "oversize":
+				assertHybridError(t, w, http.StatusRequestEntityTooLarge, "request_too_large")
+			case "unreadable":
+				assertHybridError(t, w, http.StatusBadRequest, "invalid_request_error")
+			case "retired":
+				assertHybridError(t, w, http.StatusServiceUnavailable, "api_error")
+			}
 			if strings.Contains(kind, "model-case") && w.Code != http.StatusBadRequest {
 				t.Fatalf("ambiguous model must return HTTP 400: %d", w.Code)
 			}
@@ -171,6 +185,22 @@ func TestHybrid_RefusalsAndRetirement(t *testing.T) {
 				t.Fatalf("status=%d upstream=%d", w.Code, calls)
 			}
 		})
+	}
+}
+
+func assertHybridError(t *testing.T, w *httptest.ResponseRecorder, wantStatus int, wantType string) {
+	t.Helper()
+	var envelope struct {
+		Type  string `json:"type"`
+		Error struct {
+			Type string `json:"type"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &envelope); err != nil {
+		t.Fatal(err)
+	}
+	if w.Code != wantStatus || envelope.Type != "error" || envelope.Error.Type != wantType {
+		t.Fatalf("status=%d, body=%s, want %d/%s", w.Code, w.Body.String(), wantStatus, wantType)
 	}
 }
 
@@ -201,12 +231,13 @@ func TestHybrid_ConfigStrictAndDisabled(t *testing.T) {
 type unblockingPanicBody struct {
 	reading chan struct{}
 	closed  chan struct{}
+	readErr error
 }
 
 func (b unblockingPanicBody) Read([]byte) (int, error) {
 	close(b.reading)
 	<-b.closed
-	return 0, io.EOF
+	return 0, b.readErr
 }
 
 func (b unblockingPanicBody) Close() error {
@@ -216,24 +247,26 @@ func (b unblockingPanicBody) Close() error {
 
 func TestHybrid_CancelBodyClosePanicStaysInRequest(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		h := newHybridHandler(nil, hybridConfig{Enabled: true}, aipsdk.FrontendMountOptions{})
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		body := unblockingPanicBody{reading: make(chan struct{}), closed: make(chan struct{})}
-		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/messages", body)
-		req.RemoteAddr = "127.0.0.1:1234"
-		req.Host = "127.0.0.1"
-		req.Header.Set("User-Agent", "claude-cli/test")
-		req.Header.Set("x-app", "cli")
-		req.Header.Set("Authorization", "Bearer test")
-		rec := httptest.NewRecorder()
-		go h.ServeHTTP(rec, req)
-		<-body.reading
-		cancel()
-		synctest.Wait()
-		if rec.Code != http.StatusServiceUnavailable {
-			t.Fatalf("canceled hybrid request: status %d, want 503", rec.Code)
-		}
-	})
+	for _, readErr := range []error{io.EOF, io.ErrUnexpectedEOF} {
+		t.Run(readErr.Error(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newHybridHandler(nil, hybridConfig{Enabled: true}, aipsdk.FrontendMountOptions{})
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				body := unblockingPanicBody{reading: make(chan struct{}), closed: make(chan struct{}), readErr: readErr}
+				req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/messages", body)
+				req.RemoteAddr = "127.0.0.1:1234"
+				req.Host = "127.0.0.1"
+				req.Header.Set("User-Agent", "claude-cli/test")
+				req.Header.Set("x-app", "cli")
+				req.Header.Set("Authorization", "Bearer test")
+				rec := httptest.NewRecorder()
+				go h.ServeHTTP(rec, req)
+				<-body.reading
+				cancel()
+				synctest.Wait()
+				assertHybridError(t, rec, http.StatusServiceUnavailable, "api_error")
+			})
+		})
+	}
 }

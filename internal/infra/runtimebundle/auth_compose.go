@@ -2,6 +2,7 @@ package runtimebundle
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -45,6 +46,17 @@ func mergeAuthErrorRenderersByFrontend(reg *pluginreg.Registry, opts *BuildOptio
 	return out
 }
 
+// ErrRemoteDeciderEndpointMismatch refuses a build whose injected decider
+// is bound to a different auth.remote.endpoint than the served snapshot
+// names, so presented credentials can never be redirected to another
+// identity service by a config change between composition and host load.
+var ErrRemoteDeciderEndpointMismatch = errors.New("runtimebundle: remote decider is bound to a different endpoint than the served configuration")
+
+// endpointBinding is implemented by deciders constructed for one specific
+// endpoint (the Enterprise HTTP decider). Unbound deciders keep the plain
+// presence contract above.
+type endpointBinding interface{ Endpoint() string }
+
 func needsInjectedRemoteDecider(h sdkauth.HandlerKind, rl sdkauth.RequiredLevel) bool {
 	if rl == sdkauth.LevelAPIKeySSO {
 		return true
@@ -54,10 +66,21 @@ func needsInjectedRemoteDecider(h sdkauth.HandlerKind, rl sdkauth.RequiredLevel)
 
 func resolveHTTPAuthProviders(cfg *config.Config, log *slog.Logger, opts *BuildOptions, authEvents *coreauth.EventDispatcher, sap coreauth.SessionAuditPolicy) ([]httpauth.Provider, error) {
 	// Non-empty override with only nil entries must not bypass composed config auth (security).
+	var chain []httpauth.Provider
 	if opts != nil && httpAuthProvidersHasNonNil(opts.Auth.HTTPAuthProviders) {
-		return slices.Clone(opts.Auth.HTTPAuthProviders), nil
+		chain = slices.Clone(opts.Auth.HTTPAuthProviders)
+	} else {
+		composed, err := composeHTTPAuthProviders(cfg, log, opts, authEvents, sap)
+		if err != nil {
+			return nil, err
+		}
+		chain = composed
 	}
-	return composeHTTPAuthProviders(cfg, log, opts, authEvents, sap)
+	// Native surface authenticators lead the chain and end it only with a terminal principal.
+	if opts != nil && httpAuthProvidersHasNonNil(opts.Production.NativeAuthProviders) {
+		chain = append(append(make([]httpauth.Provider, 0, len(chain)+len(opts.Production.NativeAuthProviders)), opts.Production.NativeAuthProviders...), chain...)
+	}
+	return chain, nil
 }
 
 // httpAuthProvidersHasNonNil reports whether providers contains at least one non-nil entry.
@@ -72,8 +95,14 @@ func composeHTTPAuthProviders(cfg *config.Config, log *slog.Logger, opts *BuildO
 	if opts == nil {
 		return nil, fmt.Errorf("runtimebundle: nil BuildOptions")
 	}
-	if needsInjectedRemoteDecider(sap.HandlerKind, sap.RequiredLevel) && opts.Auth.RemoteDecider == nil {
-		return nil, fmt.Errorf("%w", ErrRemoteDeciderRequired)
+	if needsInjectedRemoteDecider(sap.HandlerKind, sap.RequiredLevel) {
+		if opts.Auth.RemoteDecider == nil {
+			return nil, fmt.Errorf("%w", ErrRemoteDeciderRequired)
+		}
+		if bound, ok := opts.Auth.RemoteDecider.(endpointBinding); ok &&
+			strings.TrimSpace(cfg.Auth.Remote.Endpoint) != strings.TrimSpace(bound.Endpoint()) {
+			return nil, fmt.Errorf("%w: remote decider endpoint does not match the served auth.remote.endpoint", ErrRemoteDeciderEndpointMismatch)
+		}
 	}
 
 	pa := coreauth.PolicyAuthenticator{

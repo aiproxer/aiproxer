@@ -2,7 +2,6 @@ package keepwarm
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
@@ -11,6 +10,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/jsonbody"
 	keepwarm "github.com/aiproxer/aiproxer/internal/plugins/features/keepwarm"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/promptcache"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 type Service interface {
@@ -222,5 +222,5 @@ func writeError(w http.ResponseWriter, status int, code string) {
 func writeJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("content-type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(value)
+	_ = jsoncodec.NewEncoder(w).Encode(value)
 }

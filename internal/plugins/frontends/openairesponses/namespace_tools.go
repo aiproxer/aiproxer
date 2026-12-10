@@ -1,12 +1,13 @@
 package openairesponses
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 
+	"github.com/aiproxer/aiproxer/internal/plugins/frontends/toolprovenance"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // Operator policy for OpenAI Responses namespace tool declarations.
@@ -77,6 +78,33 @@ func newNamespaceToolMapping() *namespaceToolMapping {
 		bareMembers:    make(map[string][]string),
 		seenNamespaces: make(map[string]struct{}),
 	}
+}
+
+// clone copies the mapping so a prefix-replay attempt can be abandoned
+// without disturbing the caller's mapping when any operation cannot be
+// proven equivalent under current declarations.
+func (m *namespaceToolMapping) clone() *namespaceToolMapping {
+	if m == nil {
+		return nil
+	}
+	out := newNamespaceToolMapping()
+	out.namespaceCount, out.memberCount, out.historyMembers = m.namespaceCount, m.memberCount, m.historyMembers
+	for k, v := range m.byProjected {
+		out.byProjected[k] = v
+	}
+	for k, v := range m.byOrigin {
+		out.byOrigin[k] = v
+	}
+	for k := range m.declared {
+		out.declared[k] = struct{}{}
+	}
+	for k, v := range m.bareMembers {
+		out.bareMembers[k] = append([]string(nil), v...)
+	}
+	for k := range m.seenNamespaces {
+		out.seenNamespaces[k] = struct{}{}
+	}
+	return out
 }
 
 // addTopLevel records an ordinary function tool. Duplicate top-level names
@@ -232,18 +260,18 @@ func restoreNamespaceToolName(m *namespaceToolMapping, projected string) (string
 // by both top-level function tools and namespace members.
 type functionToolWire struct {
 	Function struct {
-		Name        string          `json:"name"`
-		Description string          `json:"description"`
-		Parameters  json.RawMessage `json:"parameters"`
+		Name        string               `json:"name"`
+		Description string               `json:"description"`
+		Parameters  jsoncodec.RawMessage `json:"parameters"`
 	} `json:"function"`
-	Name        string          `json:"name"`
-	Description string          `json:"description"`
-	Parameters  json.RawMessage `json:"parameters"`
+	Name        string               `json:"name"`
+	Description string               `json:"description"`
+	Parameters  jsoncodec.RawMessage `json:"parameters"`
 }
 
-func parseFunctionToolWire(raw json.RawMessage) (name, description string, parameters json.RawMessage, err error) {
+func parseFunctionToolWire(raw jsoncodec.RawMessage) (name, description string, parameters jsoncodec.RawMessage, err error) {
 	var w functionToolWire
-	if err := json.Unmarshal(raw, &w); err != nil {
+	if err := jsoncodec.UnmarshalValidated(raw, &w); err != nil {
 		return "", "", nil, err
 	}
 	name = strings.TrimSpace(w.Function.Name)
@@ -265,9 +293,9 @@ func parseFunctionToolWire(raw json.RawMessage) (name, description string, param
 // are decoded one at a time so a hostile member cannot turn the whole body into
 // one unbounded allocation.
 type namespaceToolWire struct {
-	Name        string            `json:"name"`
-	Description string            `json:"description"`
-	Tools       []json.RawMessage `json:"tools"`
+	Name        string                 `json:"name"`
+	Description string                 `json:"description"`
+	Tools       []jsoncodec.RawMessage `json:"tools"`
 }
 
 func foldNamespaceToolDescription(namespaceDescription, memberDescription string) string {
@@ -283,19 +311,19 @@ func foldNamespaceToolDescription(namespaceDescription, memberDescription string
 // hasNamespaceToolDeclaration scans raw top-level tools bytes for a namespace
 // declaration without calling parseTools. The proof pass uses it to decline
 // before a raw namespace shape can reach a wire backend.
-func hasNamespaceToolDeclaration(raw json.RawMessage) bool {
+func hasNamespaceToolDeclaration(raw jsoncodec.RawMessage) bool {
 	if len(raw) == 0 || string(raw) == "null" {
 		return false
 	}
-	var items []json.RawMessage
-	if err := json.Unmarshal(raw, &items); err != nil {
+	var items []jsoncodec.RawMessage
+	if err := jsoncodec.UnmarshalValidated(raw, &items); err != nil {
 		return false
 	}
 	for _, item := range items {
 		var probe struct {
 			Type string `json:"type"`
 		}
-		if err := json.Unmarshal(item, &probe); err != nil {
+		if err := jsoncodec.UnmarshalValidated(item, &probe); err != nil {
 			continue
 		}
 		if strings.TrimSpace(probe.Type) == "namespace" {
@@ -308,9 +336,10 @@ func hasNamespaceToolDeclaration(raw json.RawMessage) bool {
 // expandNamespaceTool parses one namespace declaration into canonical flat
 // function tools. Members keep declaration order and arguments, and each member
 // description carries the namespace description.
-func expandNamespaceTool(raw json.RawMessage, index int, mapping *namespaceToolMapping, tools *[]aipapi.ToolDef) error {
+func expandNamespaceTool(raw jsoncodec.RawMessage, index int, mapping *namespaceToolMapping, tools *[]aipapi.ToolDef) error {
+	originalNamespace := toolprovenance.Capture(raw)
 	var ns namespaceToolWire
-	if err := json.Unmarshal(raw, &ns); err != nil {
+	if err := jsoncodec.UnmarshalValidated(raw, &ns); err != nil {
 		return fmt.Errorf("openairesponses: tools[%d]: %w", index, err)
 	}
 	namespace := strings.TrimSpace(ns.Name)
@@ -324,11 +353,12 @@ func expandNamespaceTool(raw json.RawMessage, index int, mapping *namespaceToolM
 		return fmt.Errorf("openairesponses: tools[%d].tools has %d entries; maximum is %d", index, len(ns.Tools), aipapi.MaxTools)
 	}
 	for memberIndex, memberRaw := range ns.Tools {
+		originalMember := toolprovenance.Capture(memberRaw)
 		field := fmt.Sprintf("tools[%d].tools[%d]", index, memberIndex)
 		var probe struct {
 			Type string `json:"type"`
 		}
-		if err := json.Unmarshal(memberRaw, &probe); err != nil {
+		if err := jsoncodec.UnmarshalValidated(memberRaw, &probe); err != nil {
 			return fmt.Errorf("openairesponses: %s: %w", field, err)
 		}
 		if typ := strings.TrimSpace(probe.Type); typ != "" && typ != "function" {
@@ -353,7 +383,7 @@ func expandNamespaceTool(raw json.RawMessage, index int, mapping *namespaceToolM
 			return fmt.Errorf("openairesponses: %s: folded description has %d bytes; maximum is %d", field, len(description), aipapi.MaxToolDescriptionBytes)
 		}
 		if len(parameters) == 0 {
-			parameters = json.RawMessage(`{}`)
+			parameters = jsoncodec.RawMessage(`{}`)
 		}
 		if len(parameters) > aipapi.MaxToolParametersBytes {
 			return fmt.Errorf("openairesponses: %s: tool parameters have %d bytes; maximum is %d", field, len(parameters), aipapi.MaxToolParametersBytes)
@@ -362,9 +392,10 @@ func expandNamespaceTool(raw json.RawMessage, index int, mapping *namespaceToolM
 			return fmt.Errorf("openairesponses: tools has %d entries after namespace expansion; maximum is %d", len(*tools)+1, aipapi.MaxTools)
 		}
 		*tools = append(*tools, aipapi.ToolDef{
-			Name:        projected,
-			Description: description,
-			Parameters:  parameters,
+			Name:                projected,
+			Description:         description,
+			Parameters:          parameters,
+			OriginalDeclaration: originalNamespace.NamespaceMember(originalMember),
 		})
 	}
 	return nil

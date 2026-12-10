@@ -23,7 +23,7 @@ func TestTerminalDecisionEvidence_ContinuationSeesAttemptLocalCandidateText(t *t
 	p := stream.responsePipeline
 
 	p.rememberClientEvent(aipapi.Event{Kind: aipapi.EventTextDelta, Delta: "Still working."})
-	first := projectTerminalDecisionEvidence(stream.facts.terminalFacts(), b1, p)
+	first := mustProjectTerminalDecisionEvidence(t, stream.facts.terminalFacts(), b1, p)
 	if first.CandidateText != "Still working." {
 		t.Fatalf("B1 candidate text = %q, want the attempt's own answer", first.CandidateText)
 	}
@@ -39,7 +39,7 @@ func TestTerminalDecisionEvidence_ContinuationSeesAttemptLocalCandidateText(t *t
 
 	// The new attempt emits the identical answer.
 	p.rememberClientEvent(aipapi.Event{Kind: aipapi.EventTextDelta, Delta: "Still working."})
-	second := projectTerminalDecisionEvidence(stream.facts.terminalFacts(), b2, p)
+	second := mustProjectTerminalDecisionEvidence(t, stream.facts.terminalFacts(), b2, p)
 	if second.CandidateText != first.CandidateText {
 		t.Fatalf("B2 candidate text = %q, want the attempt-local answer %q, not the cumulative stream", second.CandidateText, first.CandidateText)
 	}
@@ -62,7 +62,7 @@ func TestTerminalDecisionEvidence_ContinuationSeesNewAttemptText(t *testing.T) {
 	p := stream.responsePipeline
 
 	p.rememberClientEvent(aipapi.Event{Kind: aipapi.EventTextDelta, Delta: "Still working."})
-	first := projectTerminalDecisionEvidence(stream.facts.terminalFacts(), b1, p)
+	first := mustProjectTerminalDecisionEvidence(t, stream.facts.terminalFacts(), b1, p)
 
 	published, err := runContinuationTransaction(context.Background(), terminal, stream, continuationIntent())
 	if err != nil || !published {
@@ -71,7 +71,7 @@ func TestTerminalDecisionEvidence_ContinuationSeesNewAttemptText(t *testing.T) {
 	b2 := stream.attempt.snapshot()
 
 	p.rememberClientEvent(aipapi.Event{Kind: aipapi.EventTextDelta, Delta: "Backfill verified."})
-	second := projectTerminalDecisionEvidence(stream.facts.terminalFacts(), b2, p)
+	second := mustProjectTerminalDecisionEvidence(t, stream.facts.terminalFacts(), b2, p)
 	if second.CandidateText != "Backfill verified." {
 		t.Fatalf("B2 candidate text = %q, want only the new attempt's answer", second.CandidateText)
 	}

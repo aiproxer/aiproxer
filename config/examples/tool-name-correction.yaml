@@ -1,4 +1,4 @@
-# NO-KEY LOCAL STUB — exercises opt-in tool-name correction (issue #997).
+# NO-KEY LOCAL STUB — exercises opt-in tool-name correction.
 # local-stub proves the opt-in wiring loads; it streams assistant text before its
 # tool call, so the correction rails deliver that call unchanged. Point the route
 # at a tool-only model response to exercise an actual correction.

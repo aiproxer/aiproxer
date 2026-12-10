@@ -35,5 +35,9 @@ func backendGemini(n yaml.Node, upstream *http.Client, keys UpstreamAPIKeys, idC
 		HTTPClient:           httpClient,
 		QuotaSwitchThreshold: keys.QuotaSwitchThreshold,
 	}
-	return applyConfiguredModelInventory(gemini.New(cfg), y.Models)
+	be := gemini.New(cfg)
+	if be.NativePlanProtocol != "" {
+		be.NativeCredentialRoot = geminiCredentialRoot
+	}
+	return applyConfiguredModelInventory(be, y.Models)
 }

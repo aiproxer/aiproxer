@@ -4,9 +4,13 @@ import (
 	"net/http"
 
 	"github.com/aiproxer/aiproxer/internal/core/diag"
+	"github.com/aiproxer/aiproxer/internal/plugins/frontends/frontendpipe"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/routeselect"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/toolcall"
 )
+
+func (*Handler) PreservesToolOutput() bool { return true }
 
 // Mount registers the Anthropic Messages API handler on mux.
 func Mount(mux *http.ServeMux, opts aipsdk.FrontendMountOptions) error {
@@ -45,7 +49,11 @@ func Mount(mux *http.ServeMux, opts aipsdk.FrontendMountOptions) error {
 			hybrid.external = external
 			handler = hybrid
 		}
-		mux.Handle(claim.ServePattern, handler)
+		if opts.ReportEgress != nil {
+			egress, _ := handler.(toolcall.OutputPreserver)
+			opts.ReportEgress(egress)
+		}
+		mux.Handle(claim.ServePattern, frontendpipe.WithInferenceAdmission(handler, WireErrors{}, nil))
 	}
 	return nil
 }

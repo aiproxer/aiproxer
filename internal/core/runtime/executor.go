@@ -42,6 +42,12 @@ type Executor struct {
 	ExtensionRuntime
 	CompactionRuntime
 
+	prefixReuseEligible bool
+	// prefixReuseDerivedEligible is the broader post-decode derived-value
+	// class: it holds exactly when the shared scope infrastructure below is
+	// present, even when strict wire decoder-resume eligibility is not.
+	prefixReuseDerivedEligible bool
+
 	lifecycleMu     sync.Mutex
 	rngOnce         sync.Once
 	lockedRand      routing.Rng
@@ -50,7 +56,8 @@ type Executor struct {
 	// secret-guard quarantine write (or SessionID invariant) failure. While latched,
 	// AssertActive-before-open denies further backend dispatch on this executor until
 	// process restart/reconcile. See docs/secrets-guard.md incident response.
-	quarantinePersistenceFault atomic.Bool
+	quarantinePersistenceFault   atomic.Bool
+	parallelCleanupPanicInFlight atomic.Bool
 }
 
 func (e *Executor) capsForAttempt(
@@ -144,6 +151,13 @@ func (e *Executor) ExecuteWithReceipt(ctx context.Context, call *aipapi.Call) (_
 }
 
 func (e *Executor) execute(ctx context.Context, call *aipapi.Call) (stream aipapi.EventStream, receipt execctx.ExecutionReceipt, err error) {
+	prefixReuseStart(ctx, e, call)
+	defer func() {
+		if err != nil {
+			prefixReuseInvalidate(ctx)
+		}
+	}()
+	ctx = e.beginDirectiveEvidence(ctx, call)
 	ctx = e.stampSystemPromptLaunchSeq(ctx)
 	prep, prepCtx, cleanup, perr := e.prepareRequest(ctx, call)
 	if perr != nil {
@@ -198,27 +212,13 @@ func (e *Executor) execute(ctx context.Context, call *aipapi.Call) (stream aipap
 	// the one pre-open point where the host identity is complete enough to
 	// publish. Pre-admission failures above return an unavailable receipt.
 	receipt = executionReceipt(prepCtx, prep)
-	out, err := attemptOpenOwner{e}.openInitial(prepCtx, prep, plan)
+	stream, err = e.openInitialStream(prepCtx, prep, plan)
 	if err != nil {
-		exposure.Abort(prepCtx)
-		if out.ready == nil {
-			e.notifyCompactionOpenFailed(prepCtx, prep)
-		}
-		return nil, receipt, err
-	}
-	defer func() {
-		if !handedOff {
-			out.ready.Dispose(prepCtx, err)
-		}
-	}()
-	prep.compactionOpenMeta = e.observeCompactionOpened(prepCtx, prep, out)
-	stream, err = streamAssembler{e}.assemble(prepCtx, prep, plan, out)
-	if err != nil {
-		e.appendPostOpenFallback(prepCtx, prep.billingCallState, prep.identity.aLeg.ALegID, out)
 		exposure.Abort(prepCtx)
 		return nil, receipt, err
 	}
 	e.bindTurnCancellation(prep.turnCancellation, prep.aScope, principalRefFromScope(prep.identity.principal, prep.identity.scope), prep.identity.scope.Origin)
 	handedOff = true
+	prefixReuseConfirm(prepCtx, e, prep, plan)
 	return stream, receipt, nil
 }

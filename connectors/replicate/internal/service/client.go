@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin"
@@ -186,7 +187,7 @@ func (c *Client) Open(ctx context.Context, call aipapi.Call, targetModel string)
 		createReq.Input.MaxTokens = &mt
 	}
 
-	bodyBytes, err := json.Marshal(createReq)
+	bodyBytes, err := jsoncodec.Marshal(createReq)
 	if err != nil {
 		return nil, fmt.Errorf("replicate: marshal prediction request: %w", err)
 	}
@@ -225,7 +226,7 @@ func (c *Client) Open(ctx context.Context, call aipapi.Call, targetModel string)
 	}
 
 	var pred replicatePrediction
-	if err := json.Unmarshal(respBody, &pred); err != nil {
+	if err := jsoncodec.Unmarshal(respBody, &pred); err != nil {
 		return nil, fmt.Errorf("replicate: unmarshal prediction response: %w", err)
 	}
 
@@ -317,7 +318,7 @@ func (c *Client) Open(ctx context.Context, call aipapi.Call, targetModel string)
 			}
 		}
 
-		if err := json.Unmarshal(pBody, &pred); err != nil {
+		if err := jsoncodec.Unmarshal(pBody, &pred); err != nil {
 			cancelPrediction(httpClient, cancelURL, tok)
 			return nil, fmt.Errorf("replicate: unmarshal poll response: %w", err)
 		}
@@ -454,7 +455,7 @@ func (s *ssePredictionStream) Recv(ctx context.Context) (aipapi.Event, error) {
 				delta := evData
 				if strings.HasPrefix(delta, "\"") && strings.HasSuffix(delta, "\"") {
 					var unquoted string
-					if err := json.Unmarshal([]byte(delta), &unquoted); err == nil {
+					if err := jsoncodec.Unmarshal([]byte(delta), &unquoted); err == nil {
 						delta = unquoted
 					}
 				}
@@ -494,7 +495,7 @@ func (s *ssePredictionStream) Recv(ctx context.Context) (aipapi.Event, error) {
 			delta := evData
 			if strings.HasPrefix(delta, "\"") && strings.HasSuffix(delta, "\"") {
 				var unquoted string
-				if err := json.Unmarshal([]byte(delta), &unquoted); err == nil {
+				if err := jsoncodec.Unmarshal([]byte(delta), &unquoted); err == nil {
 					delta = unquoted
 				}
 			}

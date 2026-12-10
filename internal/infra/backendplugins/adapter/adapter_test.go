@@ -12,6 +12,7 @@ import (
 	accountingapp "github.com/aiproxer/aiproxer/internal/core/tokenaccounting/app"
 	"github.com/aiproxer/aiproxer/internal/infra/backendplugins/adapter"
 	testkit "github.com/aiproxer/aiproxer/internal/testkit/backendplugin"
+	"github.com/aiproxer/aiproxer/internal/testkit/blobfixture"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin"
 )
@@ -182,6 +183,32 @@ func TestProviderCounterCountCall_CarriesCallerPayload(t *testing.T) {
 	}
 	if len(inv.Tools) != 1 || inv.Tools[0].Name != "weather" {
 		t.Fatalf("tools lost: %+v", inv.Tools)
+	}
+}
+
+func TestProviderCounterCountCall_MaterializesBlobWithStreamingNegotiation(t *testing.T) {
+	t.Parallel()
+	blob, withdraw := blobfixture.New(t, "count this spilled text")
+	defer withdraw()
+	call := testCall()
+	call.Messages[0].Parts[0] = aipapi.Part{Kind: aipapi.PartText, TextBlob: blob}
+	capture := &capturingCounterSession{}
+	br := adapter.Build(capture, backendplugin.ResolvedProfile{SupportsCountTokens: true}, adapter.Options{
+		InstanceID: "count-blob", Negotiation: backendplugin.Negotiation{
+			Compatible: true, NegotiatedMinor: backendplugin.ProtocolMinorStreamingBlobs,
+			EnabledFeatures: []string{backendplugin.FeatureStreamingBlobs},
+		},
+	})
+	t.Cleanup(func() { _ = br.Cleanup() })
+	if _, err := br.Backend.ProviderCounter.CountCall(t.Context(), accountingapp.CountCallInput{Backend: "fake", Model: "fake-model", Call: call}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := backendplugin.CallFromInvocation(capture.request.Invocation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text := got.Messages[0].Parts[0].Text; text != "count this spilled text" {
+		t.Fatalf("count received %q", text)
 	}
 }
 

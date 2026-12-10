@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"net/netip"
 
-	"github.com/aiproxer/aiproxer/internal/stdhttp/contract"
+	"github.com/aiproxer/aiproxer/internal/core/execctx"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/transport/httpauth"
 )
 
@@ -46,7 +46,7 @@ func (h SelfDefenseHooks) recordPrePrincipalFailure(ctx context.Context, hadPrin
 	if h.RecordAuthFailure == nil || hadPrincipal || res.EffectiveStatus() != http.StatusUnauthorized {
 		return
 	}
-	if addr, ok := contract.SourceAddr(ctx); ok {
+	if addr, ok := execctx.SourceAddr(ctx); ok {
 		h.RecordAuthFailure(addr)
 	}
 }
@@ -58,7 +58,7 @@ func (h SelfDefenseHooks) clearSource(ctx context.Context) {
 	if h.ClearSource == nil {
 		return
 	}
-	if addr, ok := contract.SourceAddr(ctx); ok {
+	if addr, ok := execctx.SourceAddr(ctx); ok {
 		h.ClearSource(addr)
 	}
 }

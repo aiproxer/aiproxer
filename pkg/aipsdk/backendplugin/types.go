@@ -1,6 +1,9 @@
 package backendplugin
 
-import "github.com/aiproxer/aiproxer/pkg/aipsdk/promptcache"
+import (
+	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/promptcache"
+)
 
 // UsageEvidence is canonical usage/billing evidence with explicit presence.
 type UsageEvidence struct {
@@ -124,6 +127,18 @@ type RuntimePolicy struct {
 	QuotaSwitchRetryAfterMS int64
 }
 
+// ClientFrameCeiling returns the whole-frame byte ceiling this policy declares
+// for host-to-plugin Execute frames. The start frame carries the entire
+// invocation, so a declared MaxRequestBytes bounds it; an unset cap keeps
+// [DefaultMaxMessageBytes]. MaxStreamFrameBytes bounds event frames and never
+// lowers the start-frame ceiling.
+func (p RuntimePolicy) ClientFrameCeiling() uint64 {
+	if p.MaxRequestBytes > 0 {
+		return p.MaxRequestBytes
+	}
+	return DefaultMaxMessageBytes
+}
+
 // ConfigureRequest configures one backend instance after negotiation and peer auth.
 // External plugin configure receives only opaque ConfigYAML, Secrets, RuntimePolicy,
 // and negotiation metadata — never *http.Client, internal identity, or a registry.
@@ -215,6 +230,55 @@ type Invocation struct {
 	ItemAuthority        bool
 	Items                []InvocationItem
 	ProtocolRequirements ProtocolRequirements
+
+	// Blobs declares spilled payloads carried as chunk frames after the start
+	// frame (protocol minor >= ProtocolMinorStreamingBlobs). The corresponding
+	// inline slots stay empty. BlobStreamingNegotiated gates emission and
+	// acceptance; peers without it never see this field.
+	Blobs []InvocationBlob
+}
+
+// InvocationBlob is the descriptor half of one streamed spilled payload.
+type InvocationBlob struct {
+	ID     string
+	Length uint64
+	SHA256 [32]byte
+	Slot   InvocationBlobSlot
+	// Source is host-local and never serialized: the adapter streams it after
+	// the start frame. Connector-side descriptors leave it nil.
+	Source *aipapi.ContentBlob
+}
+
+// InvocationBlobPlane identifies the invocation collection owning a slot.
+type InvocationBlobPlane string
+
+const (
+	InvocationBlobPlaneUnspecified        InvocationBlobPlane = ""
+	InvocationBlobPlaneInstruction        InvocationBlobPlane = "instruction"
+	InvocationBlobPlaneMessage            InvocationBlobPlane = "message"
+	InvocationBlobPlaneItemContent        InvocationBlobPlane = "item_content"
+	InvocationBlobPlaneItemToolResultOut  InvocationBlobPlane = "item_tool_result_output"
+	InvocationBlobPlaneItemToolResultPart InvocationBlobPlane = "item_tool_result_part"
+)
+
+// InvocationBlobField identifies the canonical field inside a blob slot.
+type InvocationBlobField string
+
+const (
+	InvocationBlobFieldUnspecified  InvocationBlobField = ""
+	InvocationBlobFieldText         InvocationBlobField = "text"
+	InvocationBlobFieldRefusal      InvocationBlobField = "refusal"
+	InvocationBlobFieldFileData     InvocationBlobField = "file_data"
+	InvocationBlobFieldOutput       InvocationBlobField = "output"
+	InvocationBlobFieldToolArgsJSON InvocationBlobField = "tool_args_json"
+)
+
+// InvocationBlobSlot names the exact invocation field that receives a blob.
+type InvocationBlobSlot struct {
+	Plane     InvocationBlobPlane
+	ItemIndex uint32
+	PartIndex uint32
+	Field     InvocationBlobField
 }
 
 // SemanticExtension is the SDK form of aipapi.SemanticExtension.
@@ -374,6 +438,17 @@ type ClientFrame struct {
 	Invocation           *Invocation
 	CancelReason         CancelReason
 	CancelDeadlineUnixMS int64
+	// BlobChunk carries one InvocationBlob chunk (ClientFrameBlobChunk).
+	BlobChunk *InvocationBlobChunk
+}
+
+// InvocationBlobChunk is one bounded chunk of a streamed invocation blob.
+type InvocationBlobChunk struct {
+	ID     string
+	Offset uint64
+	Data   []byte
+	Final  bool
+	Abort  bool
 }
 
 // ServerFrame is a plugin-to-host Execute frame.

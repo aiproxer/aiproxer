@@ -1,12 +1,12 @@
 package openairesponsestream
 
 import (
-	"encoding/json"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/core/stream"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols/mediaurl"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 	"github.com/openai/openai-go/v3/responses"
 )
 
@@ -380,11 +380,11 @@ func EmitOutputMediaFromResponse(m *Mapper, resp responses.Response) error {
 				continue
 			}
 			var probe struct {
-				Type     string          `json:"type"`
-				ImageURL json.RawMessage `json:"image_url"`
-				FileID   string          `json:"file_id"`
+				Type     string               `json:"type"`
+				ImageURL jsoncodec.RawMessage `json:"image_url"`
+				FileID   string               `json:"file_id"`
 			}
-			if err := json.Unmarshal([]byte(raw), &probe); err != nil {
+			if err := jsoncodec.Unmarshal([]byte(raw), &probe); err != nil {
 				continue
 			}
 			switch probe.Type {

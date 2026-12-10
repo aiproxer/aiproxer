@@ -54,14 +54,10 @@ func TestEncode_AllItemKinds(t *testing.T) {
 			},
 		},
 		{
-			Kind:   aipapi.ItemKindToolCall,
-			ID:     "call_item_1",
-			Status: aipapi.ItemStatusCompleted,
-			ToolCall: &aipapi.ToolCallItem{
-				CallID:    "call_123",
-				Name:      "calc",
-				Arguments: []byte(`{"expr":"1+1"}`),
-			},
+			Kind:     aipapi.ItemKindToolCall,
+			ID:       "call_item_1",
+			Status:   aipapi.ItemStatusCompleted,
+			ToolCall: toolCallFixture("call_123", "calc", []byte(`{"expr":"1+1"}`)),
 		},
 		{
 			Kind:   aipapi.ItemKindToolResult,
@@ -352,12 +348,8 @@ func TestStateMachine_DeepCloningAndSnapshotRestore(t *testing.T) {
 	// Test cloneItems with all item kinds
 	items := []aipapi.Item{
 		{
-			Kind: aipapi.ItemKindToolCall,
-			ToolCall: &aipapi.ToolCallItem{
-				CallID:    "c1",
-				Name:      "fn",
-				Arguments: []byte(`{"a":1}`),
-			},
+			Kind:     aipapi.ItemKindToolCall,
+			ToolCall: toolCallFixture("c1", "fn", []byte(`{"a":1}`)),
 		},
 		{
 			Kind: aipapi.ItemKindToolResult,

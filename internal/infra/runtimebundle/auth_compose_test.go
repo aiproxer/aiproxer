@@ -610,3 +610,58 @@ func TestBuild_remoteStub_challengeTerminates(t *testing.T) {
 		t.Fatalf("expected non-200, got %d", rec.Code)
 	}
 }
+
+// endpointBoundRemoteDecider mimics an endpoint-bound HTTP decider (the
+// Enterprise remoteauth.Decider shape): it reports the one endpoint it was
+// constructed for.
+type endpointBoundRemoteDecider struct{ endpoint string }
+
+func (d endpointBoundRemoteDecider) Decide(_ context.Context, _ sdkauth.InboundCallMeta) (sdkauth.Decision, error) {
+	return sdkauth.Decision{
+		Outcome:   sdkauth.OutcomeAllow,
+		Principal: execview.PrincipalView{ID: "remote-allow-p"},
+	}, nil
+}
+
+func (d endpointBoundRemoteDecider) Endpoint() string { return d.endpoint }
+
+func TestBuild_remoteDeciderBoundToAnotherEndpointRefuses(t *testing.T) {
+	t.Parallel()
+	reg := pluginreg.NewRegistry()
+	if err := standardplugins.InstallStandardBackendsOn(reg, standardplugins.UpstreamAPIKeys{}); err != nil {
+		t.Fatal(err)
+	}
+	var empty yaml.Node
+	if err := yaml.Unmarshal([]byte(testOpenAIBackendYAML()), &empty); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{
+		Access:     config.AccessConfig{Mode: "single_user"},
+		Server:     config.ServerConfig{Address: "127.0.0.1:8080", AuthMode: config.AuthModeExternal},
+		Auth:       config.AuthConfig{Handler: "remote", RequiredLevel: "api_key", Remote: config.AuthRemoteConfig{Endpoint: "https://auth-b.example.invalid/v1/decide"}},
+		Routing:    config.RoutingConfig{MaxAttempts: 3},
+		Continuity: config.ContinuityConfig{InMemory: true},
+		Plugins: config.PluginsConfig{
+			Backends: []config.PluginConfig{{
+				Kind: "openai-responses", ID: "be", Enabled: true, Config: empty,
+			}},
+		},
+	}
+	if err := config.Validate(cfg); err != nil {
+		t.Fatal(err)
+	}
+	decider := endpointBoundRemoteDecider{endpoint: "https://auth-a.example.invalid/v1/decide"}
+	opts := &runtimebundle.BuildOptions{
+		PluginRegistry: reg,
+		Auth:           runtimebundle.AuthOptions{RemoteDecider: decider},
+	}
+	_, _, err := processAndCandidateErr(t, cfg, opts)
+	if err == nil {
+		t.Fatal("a decider bound to a different endpoint than the served configuration must refuse the build")
+	}
+	if !strings.Contains(err.Error(), "endpoint") {
+		t.Fatalf("refusal must name the endpoint binding, got %v", err)
+	}
+	cfg.Auth.Remote.Endpoint = decider.endpoint
+	mustProcessAndCandidate(t, cfg, opts)
+}

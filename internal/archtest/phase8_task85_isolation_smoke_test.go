@@ -5,11 +5,16 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/aiproxer/aiproxer/internal/testkit/opensource"
 )
 
 func TestPhase85_IsolatedRootExclusionsAreStructural(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
+	if !opensource.IsDevelopmentTree(root) {
+		t.Skip("isolated-root development tooling is excluded from the distribution")
+	}
 	tool := filepath.Join(root, "tools", "backendplugin", "isolated_root_qa", "main.go")
 	raw, err := os.ReadFile(tool)
 	if err != nil {

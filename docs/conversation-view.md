@@ -2,7 +2,7 @@
 
 Canonical A-leg/B-leg visibility for proxy-owned content. One authoritative A-leg snapshot determines the model-visible B-leg trajectory, with no client-writable visibility flag.
 
-Spec: `.kiro/specs/non-forwardable-conversation-content/` (requirements, design, tasks, final-review). SDK: `pkg/aipsdk/nonforwardable`, `pkg/aipsdk/steering`, `pkg/aipsdk/localturn`. Kernel projection: `internal/core/conversationprojection` (pure identity/exclusion/projection/reassertion/anchors). Steering state and persistence: `internal/infra/conversationview` (+ `sdkadapter`). Memory/durable stores: `internal/core/b2bua` (Memory) and `internal/core/continuity/bunstore` (SQLite/PostgreSQL). Runtime seams: `internal/core/runtime` (early projection, final reassertion, local-turn), `internal/core/localstream` (canonical local streams), `internal/infra/metrics` (bounded observability). Standard composition of the state services is owned by `internal/standardplugins/featurehost`.
+SDK: `pkg/aipsdk/nonforwardable`, `pkg/aipsdk/steering`, `pkg/aipsdk/localturn`. Kernel projection: `internal/core/conversationprojection` (pure identity/exclusion/projection/reassertion/anchors). Steering state and persistence: `internal/infra/conversationview` (+ `sdkadapter`). Memory/durable stores: `internal/core/b2bua` (Memory) and `internal/core/continuity/bunstore` (SQLite/PostgreSQL). Runtime seams: `internal/core/runtime` (early projection, final reassertion, local-turn), `internal/core/localstream` (canonical local streams), `internal/infra/metrics` (bounded observability). Standard composition of the state services is owned by `internal/standardplugins/featurehost`.
 
 ## Both directions
 
@@ -143,8 +143,5 @@ Bounded Prometheus series `aip_conversation_view_*_total` with labels `stage` (`
 
 ## References
 
-* Design invariants and sequence: `.kiro/specs/non-forwardable-conversation-content/design.md`
-* Requirements: `.kiro/specs/non-forwardable-conversation-content/requirements.md` (Req 13.7–13.18 quality gates)
-* Validation evidence: `.kiro/specs/non-forwardable-conversation-content/final-review.md` (skips, gate outputs, traceability)
 * Runtime flow: `docs/runtime-flow.md` (executor flow) and `docs/architecture.md` (ownership map)
 * SDK contracts: `pkg/aipsdk/nonforwardable`, `pkg/aipsdk/steering`, `pkg/aipsdk/localturn`, `pkg/aipsdk/feature` (`PlaneLocalTurnHandlers` in `FeatureBundle`)

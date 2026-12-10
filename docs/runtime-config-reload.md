@@ -45,8 +45,8 @@ Each trigger produces one terminal category (management JSON `category`; HTTP ma
 
 | Category | HTTP | Meaning |
 | --- | --- | --- |
-| `published` | 200 | New generation published for **new** admissions. |
-| `no-op` | 200 | Effective config unchanged; generation ID unchanged. |
+| `published` | 200 | New generation for **new** admissions, or accepted process-only attachment publication (`reason_category: process_policy`, generation ID unchanged). |
+| `no-op` | 200 | Effective config unchanged, or equal process-policy command; generation ID unchanged. |
 | `restart-required` | 409 | Startup-only field(s) changed; active generation unchanged. |
 | `retention-blocked` | 409 | Retained-generation budget exhausted; active unchanged; pinned streams not killed. |
 | `busy` | 409 | Another attempt in flight / coalesced. |
@@ -54,7 +54,7 @@ Each trigger produces one terminal category (management JSON `category`; HTTP ma
 | `source-integrity-failed` | 422 | Missing, oversize, unstable, non-atomic, unsupported type, etc. |
 | `canceled` / `preparation-failed` / `internal-failed` | 503 | Host cancel, compile/lifecycle failure, or internal error. |
 
-**Last-good rollback:** any pre-publication failure leaves the active generation and in-flight work unchanged. Correct the candidate on disk (atomic replace), then send **another** explicit trigger. Failures are never retried automatically.
+**Last-good rollback:** a definite pre-publication rejection leaves the active generation and in-flight work unchanged. Correct the candidate on disk (atomic replace), then send **another** explicit trigger. Rejected attempts are never replayed automatically. With durable backend overrides, a lost acceptance acknowledgement returns 503 with `reason_category: publication-unknown` while the attempt remains busy. The process resolves that same acceptance without replaying it; status records the final published or rejected result once resolved. Durable acceptance is irrevocable, so an unavailable acknowledgement is not proof of rejection.
 
 **Mixed changes:** reloadable + restart-required in one candidate → whole transaction rejected as `restart-required` (no partial apply).
 
@@ -62,17 +62,15 @@ Each trigger produces one terminal category (management JSON `category`; HTTP ma
 
 Authoritative classifiers live in `internal/core/configreload.Classify`. High-level:
 
-**Startup-only (restart-required examples):** `access`, `server.address` / server timeouts / decode admission caps, `logging.*`, `diagnostics`, `observability`, `database`, `continuity` store topology, `auth.remote` / auth-handler class, affinity **store**, secure-session store/DSN/enable topology, metering **journal** / accounting **ledger|authority|concurrency** store topology, model-catalog/inventory **external refresh** toggles, management listener/auth (process-owned; not YAML-swapped mid-flight).
+**Startup-only (restart-required examples):** `access`, `server.address` / server timeouts / decode admission caps / `server.spill`, `logging.*`, `diagnostics`, `observability`, `database`, `continuity` store topology, `auth.remote` / auth-handler class, affinity **store**, secure-session store/DSN/enable topology, metering **journal** / accounting **ledger|authority|concurrency** store topology, model-catalog/inventory **external refresh** toggles, management listener/auth (process-owned; not YAML-swapped mid-flight).
 
 **Reloadable examples:** `plugins.frontends|backends|features` rows, `routing.default_route` / `max_attempts` / health policy (store unchanged), `model_aliases`, `identity`, generation-owned `http_client.*`, many request-plane limits (`server.max_request_body_bytes`, `max_pending_wire_events`), local API keys within a fixed auth mode, request-plane metering/control-plane **policy** knobs that do not change store topology.
-
-`server.large_payload_fast_path.max_inflight_spool_bytes` sizes the process-owned spool ledger and requires restart when its effective value changes. Spelling out the existing default does not require restart. A candidate that also changes reloadable fields is rejected as a whole; the running generation and spool budget remain unchanged.
 
 `restart-required` responses expose a sorted, bounded list of safe field paths (`restart_required_fields`, max 32) plus `restart_required_field_count` — never old/new secret values.
 
 ## Generations, models, retention
 
-- Startup publishes **generation 1**. Only a successful material publish allocates the next monotonic process-local configuration generation ID.
+- Startup publishes **generation 1**. Only a successful generation publication allocates the next monotonic process-local configuration generation ID. An explicitly attached process-policy publication uses the same attempt/publication exclusion without compiling or retiring a generation. It returns `published` with `reason_category: process_policy`, the same active/previous generation IDs, and `candidate_generation: 0` in history; the model-generation label is unchanged. A semantically equal file policy with a changed effective digest may use this outcome to adopt the file baseline without changing the policy version.
 - In-flight requests and streams keep the generation they acquired until completion; reload does not migrate or force-close them.
 - `model_generation` on status is a subordinate model/policy snapshot label, distinct from the config generation ID.
 - Default retained-generation budget: **8** (`DefaultMaxRetainedGenerations`). Exhaustion → `retention-blocked` / `retention_pressure`; old streams continue until they drain.
@@ -106,7 +104,7 @@ Paths (management listener only, not the data-plane mux):
 - `POST /admin/config/reload`
 - `GET /admin/config/status`
 
-Status includes `active_generation`, last success/failure, `retained_generations`, `retention_pressure`, `model_generation`, `busy`, and (on the management surface) `fixed_source_path`. The public `pkg/aipruntime` status DTO **omits** filesystem paths and secrets.
+Status includes `active_generation`, last success/failure, `retained_generations`, `retention_pressure`, `model_generation`, `busy`, and (on the management surface) `fixed_source_path`. The public `pkg/aipruntime` status DTO **omits** filesystem paths and secrets. Source integrity is restored only by an accepted, validated fixed-file outcome (including a stable atomic no-op). An optional process-policy API command does not read or adopt the fixed file: its successful publication or no-op records the actual result without healing failed source posture, clearing the prior failure marker or implying persistence. A validated file publication restores integrity but retains the historical failure marker; a subsequent validated file no-op can clear that degradation. Readiness of admitted inference remains independent.
 
 Client disconnect after an accepted reload does **not** cancel the host-owned attempt (default timeout 1 minute).
 
@@ -180,8 +178,6 @@ Responses, logs, and metrics must not include raw YAML, credentials, DSNs, priva
 
 ## Related
 
-- Spec: `.kiro/specs/archive/versioned-runtime-reloadable-proxy-configuration/`
-- ADR: [adr/0008-versioned-runtime-config-reload.md](adr/0008-versioned-runtime-config-reload.md)
 - Dogfood workflow: [dogfood-local.md](dogfood-local.md)
 - Architecture: [architecture.md](architecture.md), [runtime-flow.md](runtime-flow.md)
 - Release gates: [release-gates.md](release-gates.md)

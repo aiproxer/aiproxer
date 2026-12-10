@@ -40,7 +40,7 @@ func TestTerminalDecisionEvalInputSkipsEvidenceWithoutProvider(t *testing.T) {
 	p := newResponsePipeline()
 	snap := coreterm.NewAccumulatorSnapshot(nil, true)
 
-	got := turn.terminalDecisionEvalInput(sdkterminal.CommandNormalFinish, req, nil, p, snap)
+	got := mustTerminalDecisionEvalInput(t, turn, sdkterminal.CommandNormalFinish, req, nil, p, snap)
 	if got.Evidence.Objective != "" || got.Evidence.RecentText != "" || got.Evidence.CandidateText != "" {
 		t.Fatalf("nil-provider evidence body = %+v, want empty body", got.Evidence)
 	}
@@ -66,7 +66,7 @@ func TestTerminalDecisionEvalInputSkipsEvidenceWithoutProvider(t *testing.T) {
 
 	// The skipped input decides exactly like the projected one: allow-stop
 	// without a provider, independent of the evidence payload.
-	full := turn.terminalDecisionInput(sdkterminal.CommandNormalFinish, req, nil, p, snap)
+	full := mustTerminalDecisionInput(t, turn, sdkterminal.CommandNormalFinish, req, nil, p, snap)
 	if full.Evidence.RecentText == "" {
 		t.Fatal("projected evidence recent text is empty, want history text")
 	}
@@ -92,7 +92,7 @@ func TestTerminalDecisionEvalInputProjectsEvidenceWithProvider(t *testing.T) {
 	p := newResponsePipeline()
 	snap := coreterm.NewAccumulatorSnapshot(nil, false)
 
-	got := turn.terminalDecisionEvalInput(sdkterminal.CommandNormalFinish, req, nil, p, snap)
+	got := mustTerminalDecisionEvalInput(t, turn, sdkterminal.CommandNormalFinish, req, nil, p, snap)
 	if !strings.Contains(got.Evidence.RecentText, "first question") || !strings.Contains(got.Evidence.RecentText, "second question") {
 		t.Fatalf("provider evidence recent text = %q, want history text", got.Evidence.RecentText)
 	}

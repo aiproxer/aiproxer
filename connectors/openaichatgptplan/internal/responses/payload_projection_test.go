@@ -255,10 +255,10 @@ func TestInputPreservesCanonicalToolChronology(t *testing.T) {
 		call := aipapi.Call{
 			Items: []aipapi.Item{
 				{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "start"}}},
-				{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{CallID: "call_a", Name: "get_weather", Arguments: json.RawMessage(`{"city":"Paris"}`)}},
+				{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{CallID: "call_a", Name: "get_weather", Arguments: string(`{"city":"Paris"}`)}},
 				{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{CallID: "call_a", Name: "get_weather", Output: "sunny"}},
 				{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "done"}}},
-				{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{CallID: "call_b", Name: "ping", Arguments: json.RawMessage(`{}`)}},
+				{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{CallID: "call_b", Name: "ping", Arguments: string(`{}`)}},
 				{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{CallID: "call_b", Name: "ping", Output: `{"ok":true}`}},
 				{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "next"}}},
 			},
@@ -308,9 +308,9 @@ func TestProjectedItemAuthorityMessageAndToolContent(t *testing.T) {
 				{Kind: aipapi.ContentPartFileRef, FileData: "JVBERi0xLjQK", FileMIME: "application/pdf", FileName: "report.pdf"},
 			}},
 			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "Let me check."}}},
-			{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{CallID: "call_1", Name: "get_weather", Arguments: json.RawMessage(`{"city":"Paris"}`)}},
+			{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{CallID: "call_1", Name: "get_weather", Arguments: string(`{"city":"Paris"}`)}},
 			{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{CallID: "call_1", Name: "get_weather", Output: "sunny"}},
-			{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{CallID: "call_2", Name: "ping", Arguments: json.RawMessage(`{}`)}},
+			{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{CallID: "call_2", Name: "ping", Arguments: string(`{}`)}},
 			{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{CallID: "call_2", Output: `{"ok":true}`}},
 		},
 	}
@@ -448,7 +448,7 @@ func TestProjectedToolResultCarrierSelection(t *testing.T) {
 				{Kind: aipapi.ContentPartText, Text: "What is in the box?"},
 			}},
 			{Kind: aipapi.ItemKindToolCall, ID: "fc_item", ToolCall: &aipapi.ToolCallItem{
-				CallID: "call_1", Name: "inspect_box", Arguments: json.RawMessage(`{"box":"A"}`),
+				CallID: "call_1", Name: "inspect_box", Arguments: string(`{"box":"A"}`),
 			}},
 			{Kind: aipapi.ItemKindToolResult, ID: "result_item", ToolResult: &aipapi.ToolResultItem{
 				CallID: "call_1", Name: "inspect_box", Output: output,
@@ -575,7 +575,7 @@ func TestProjectedStableJoinKeyThroughRealLegacyProjection(t *testing.T) {
 			{Kind: aipapi.ContentPartText, Text: "What is in the box?"},
 		}},
 		{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{
-			CallID: joinKey, Name: "inspect_box", Arguments: json.RawMessage(`{"box":"A"}`),
+			CallID: joinKey, Name: "inspect_box", Arguments: string(`{"box":"A"}`),
 		}},
 		{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{
 			CallID: joinKey, Name: "inspect_box", Output: "packing peanuts",
@@ -1341,4 +1341,8 @@ func TestProjectionRefusesUnrepresentableContent(t *testing.T) {
 			}
 		})
 	}
+}
+
+func toolCallItem(callID, name string, args []byte) *aipapi.ToolCallItem {
+	return &aipapi.ToolCallItem{CallID: callID, Name: name, Arguments: string(args)}
 }

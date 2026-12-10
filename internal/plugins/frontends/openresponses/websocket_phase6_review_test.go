@@ -112,8 +112,11 @@ func TestWebSocketConfig_QueuedByteBoundValidation(t *testing.T) {
 		t.Fatalf("default max_queued_bytes=%d, want %d", cfg.WebSocket.MaxQueuedBytes, openresponses.DefaultMaxQueuedBytes)
 	}
 
+	// Previously accepted queue sizes stay valid across a request-body default change.
 	valid := []string{
-		`websocket: { max_queued_bytes: 16777216 }`,
+		`websocket: { max_queued_bytes: 8388608 }`,
+		`websocket: { enabled: false, max_queued_bytes: 8388608 }`,
+		`websocket: { max_queued_bytes: 33554432 }`,
 		`websocket: { max_queued_bytes: 268435456 }`,
 	}
 	for _, y := range valid {
@@ -133,7 +136,7 @@ func TestWebSocketConfig_QueuedByteBoundValidation(t *testing.T) {
 	rejected := []string{
 		`websocket: { max_queued_bytes: 0 }`,
 		`websocket: { max_queued_bytes: -4 }`,
-		`websocket: { max_queued_bytes: 1048576 }`,
+		`websocket: { max_queued_bytes: 8388607 }`,
 		`websocket: { max_queued_bytes: 300000000 }`,
 	}
 	for _, y := range rejected {

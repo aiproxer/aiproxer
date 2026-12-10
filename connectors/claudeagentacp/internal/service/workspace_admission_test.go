@@ -3,6 +3,8 @@ package service
 import (
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -303,8 +305,10 @@ func mustMarshal(t *testing.T, s string) json.RawMessage {
 // with escape overhead must not reject merely for raw size.
 func TestValidateWorkspacePathExtension_Bounds(t *testing.T) {
 	t.Parallel()
-	atCap := "/" + strings.Repeat("a", 4095)
-	escaped := "/" + strings.Repeat("<", 4095)
+	absRoot := filepath.VolumeName(os.TempDir()) + string(filepath.Separator)
+	atCap := absRoot + strings.Repeat("a", maxWorkspacePathDecodedBytes-len(absRoot))
+	escaped := absRoot + strings.Repeat("<", maxWorkspacePathDecodedBytes-len(absRoot))
+	validAbs := absRoot + "tmp" + string(filepath.Separator) + "a"
 	rawAt := mustMarshal(t, atCap)
 	rawEscaped := mustMarshal(t, escaped)
 	if len(atCap) != maxWorkspacePathDecodedBytes || len(escaped) != maxWorkspacePathDecodedBytes {
@@ -332,8 +336,8 @@ func TestValidateWorkspacePathExtension_Bounds(t *testing.T) {
 		{"empty raw", json.RawMessage{}, true},
 		{"blank", json.RawMessage(`""`), true},
 		{"whitespace", json.RawMessage(`"   "`), true},
-		{"valid abs", json.RawMessage(`"/tmp/a"`), true},
-		{"padded abs", json.RawMessage(`"  /tmp/a  "`), true},
+		{"valid abs", mustMarshal(t, validAbs), true},
+		{"padded abs", mustMarshal(t, "  "+validAbs+"  "), true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

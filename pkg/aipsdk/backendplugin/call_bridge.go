@@ -1,10 +1,11 @@
 package backendplugin
 
 import (
-	"encoding/json"
 	"fmt"
 	"math"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -13,7 +14,10 @@ import (
 // for connector-local protocol engines (ACP support, OpenAI-compat mappers, etc.).
 // Validate uses this same mapper so ABI gates cannot accept a shape production rejects.
 func CallFromInvocation(inv Invocation) (aipapi.Call, error) {
-	if err := inv.validateDTO(); err != nil {
+	if len(inv.Blobs) > 0 {
+		return aipapi.Call{}, fmt.Errorf("%w: resolve streamed blobs before mapping", ErrInvalidInvocation)
+	}
+	if err := inv.validateDTO(nil); err != nil {
 		return aipapi.Call{}, err
 	}
 	return mapInvocationToCall(inv)
@@ -83,7 +87,7 @@ func reconcilePromptCacheKey(call *aipapi.Call) error {
 		if ext.Presence != aipapi.SemanticExtensionValue {
 			return fmt.Errorf("prompt_cache_key semantic carrier must have a value")
 		}
-		if err := json.Unmarshal(ext.Data, &carrier); err != nil {
+		if err := jsoncodec.Unmarshal(ext.Data, &carrier); err != nil {
 			return fmt.Errorf("prompt_cache_key semantic carrier: %w", err)
 		}
 		carrier = strings.TrimSpace(carrier)

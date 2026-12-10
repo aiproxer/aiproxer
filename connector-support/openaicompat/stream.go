@@ -3,12 +3,13 @@ package openaicompat
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"sync"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin/ssestream"
@@ -178,7 +179,7 @@ func decodeChatSSE(raw []byte, started, msgStart *bool, tools *chatToolTrack, te
 			CompletionTokens int `json:"completion_tokens"`
 		} `json:"usage"`
 	}
-	if err := json.Unmarshal(raw, &chunk); err != nil {
+	if err := jsoncodec.Unmarshal(raw, &chunk); err != nil {
 		return nil, fmt.Errorf("openaicompat: chat sse: %w", err)
 	}
 	if tools == nil {
@@ -304,11 +305,11 @@ func (rt *responsesToolTrack) finish(out *[]aipapi.Event) {
 
 func decodeResponsesSSE(raw []byte, started, msgStart *bool, respTerm *responsesTerminal, tools *responsesToolTrack) ([]aipapi.Event, error) {
 	var envelope struct {
-		Type        string          `json:"type"`
-		Delta       json.RawMessage `json:"delta"`
-		Text        string          `json:"text"`
-		OutputIndex int             `json:"output_index"`
-		ItemID      string          `json:"item_id"`
+		Type        string               `json:"type"`
+		Delta       jsoncodec.RawMessage `json:"delta"`
+		Text        string               `json:"text"`
+		OutputIndex int                  `json:"output_index"`
+		ItemID      string               `json:"item_id"`
 		Item        *struct {
 			Type      string `json:"type"`
 			ID        string `json:"id"`
@@ -327,7 +328,7 @@ func decodeResponsesSSE(raw []byte, started, msgStart *bool, respTerm *responses
 			} `json:"usage"`
 		} `json:"response"`
 	}
-	if err := json.Unmarshal(raw, &envelope); err != nil {
+	if err := jsoncodec.Unmarshal(raw, &envelope); err != nil {
 		return nil, fmt.Errorf("openaicompat: responses sse: %w", err)
 	}
 	var out []aipapi.Event
@@ -348,7 +349,7 @@ func decodeResponsesSSE(raw []byte, started, msgStart *bool, respTerm *responses
 		}
 		text := envelope.Text
 		if text == "" && len(envelope.Delta) > 0 {
-			_ = json.Unmarshal(envelope.Delta, &text)
+			_ = jsoncodec.Unmarshal(envelope.Delta, &text)
 			if text == "" {
 				text = string(bytes.Trim(envelope.Delta, `"`))
 			}
@@ -390,7 +391,7 @@ func decodeResponsesSSE(raw []byte, started, msgStart *bool, respTerm *responses
 	case envelope.Type == "response.function_call_arguments.delta":
 		delta := envelope.Text
 		if delta == "" && len(envelope.Delta) > 0 {
-			_ = json.Unmarshal(envelope.Delta, &delta)
+			_ = jsoncodec.Unmarshal(envelope.Delta, &delta)
 			if delta == "" {
 				delta = string(bytes.Trim(envelope.Delta, `"`))
 			}
@@ -477,7 +478,7 @@ func decodeNonStream(raw []byte, flavor Flavor) ([]aipapi.Event, error) {
 				OutputTokens int `json:"output_tokens"`
 			} `json:"usage"`
 		}
-		if err := json.Unmarshal(raw, &resp); err != nil {
+		if err := jsoncodec.Unmarshal(raw, &resp); err != nil {
 			return nil, fmt.Errorf("openaicompat: responses json: %w", err)
 		}
 		out := []aipapi.Event{{Kind: aipapi.EventResponseStarted}, {Kind: aipapi.EventMessageStarted}}
@@ -547,7 +548,7 @@ func decodeNonStream(raw []byte, flavor Flavor) ([]aipapi.Event, error) {
 				CompletionTokens int `json:"completion_tokens"`
 			} `json:"usage"`
 		}
-		if err := json.Unmarshal(raw, &comp); err != nil {
+		if err := jsoncodec.Unmarshal(raw, &comp); err != nil {
 			return nil, fmt.Errorf("openaicompat: chat json: %w", err)
 		}
 		_ = started

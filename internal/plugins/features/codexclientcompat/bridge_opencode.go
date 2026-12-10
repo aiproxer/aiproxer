@@ -1,11 +1,13 @@
 package codexclientcompat
 
 import (
-	"encoding/json"
+	"math"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/agentfacts"
+	"github.com/aiproxer/aiproxer/internal/blobread"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 func openCodeAgentMatch(in compatInput) bool {
@@ -23,22 +25,12 @@ func openCodeAgentMatch(in compatInput) bool {
 }
 
 func openCodePromptMatch(in compatInput) bool {
-	lower := strings.ToLower(in.prompt)
-	if strings.Contains(lower, "opencode") {
-		if strings.Contains(lower, "compatibility") || strings.Contains(lower, "harness") || strings.Contains(lower, "tool") {
-			return true
-		}
-	}
-	return false
+	found := in.prompt.folded
+	return found["opencode"] && (found["compatibility"] || found["harness"] || found["tool"])
 }
 
-func isOpenCodeHarnessText(text string) bool {
-	lower := strings.ToLower(text)
-	return strings.Contains(lower, "opencode") && strings.Contains(lower, "tool")
-}
-
-func applyOpenCodeToolHistoryCompat(call *aipapi.Call) {
-	convertOrphanedToolResults(call)
+func isOpenCodeHarnessText(text compatText) bool {
+	return text.folded["opencode"] && text.folded["tool"]
 }
 
 func hasStructuredToolTranscript(msgs []aipapi.Message) bool {
@@ -96,7 +88,7 @@ func parseFunctionCallID(p aipapi.Part) (id, name string, ok bool) {
 			Name string `json:"name"`
 		} `json:"function"`
 	}
-	if json.Unmarshal(p.Content, &fc) != nil {
+	if jsoncodec.Unmarshal(p.Content, &fc) != nil {
 		return "", "", false
 	}
 	if !strings.EqualFold(fc.Type, "function_call") && !strings.EqualFold(fc.Type, "function") {
@@ -115,7 +107,7 @@ func isFunctionCallPart(p aipapi.Part) bool {
 	return ok && id != "" && name != ""
 }
 
-func convertOrphanedToolResults(call *aipapi.Call) {
+func convertOrphanedToolResults(call *aipapi.Call) error {
 	known := collectKnownToolCallIDs(call.Messages)
 	out := make([]aipapi.Message, 0, len(call.Messages))
 	for _, m := range call.Messages {
@@ -146,12 +138,17 @@ func convertOrphanedToolResults(call *aipapi.Call) {
 					continue
 				}
 			}
+			converted, err := convertOrphanedToolResult(p)
+			if err != nil {
+				return err
+			}
 			flushKept()
-			out = append(out, convertOrphanedToolResult(p))
+			out = append(out, converted)
 		}
 		flushKept()
 	}
 	call.Messages = out
+	return nil
 }
 
 func collectKnownToolCallIDs(msgs []aipapi.Message) map[string]struct{} {
@@ -178,10 +175,147 @@ func collectKnownToolCallIDs(msgs []aipapi.Message) map[string]struct{} {
 	return known
 }
 
-func convertOrphanedToolResult(p aipapi.Part) aipapi.Message {
-	rendered := string(p.Content)
-	if len(p.Content) == 0 {
-		rendered = ""
+func hasStructuredToolTranscriptItems(items []aipapi.Item) bool {
+	for _, item := range items {
+		switch item.Kind {
+		case aipapi.ItemKindToolResult:
+			if item.ToolResult != nil {
+				return true
+			}
+		case aipapi.ItemKindToolCall:
+			if item.ToolCall != nil && strings.TrimSpace(item.ToolCall.CallID) != "" && strings.TrimSpace(item.ToolCall.Name) != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func collectKnownToolCallIDsItems(items []aipapi.Item) map[string]struct{} {
+	known := make(map[string]struct{})
+	for _, item := range items {
+		if item.Kind != aipapi.ItemKindToolCall || item.ToolCall == nil {
+			continue
+		}
+		if id := strings.TrimSpace(item.ToolCall.CallID); id != "" {
+			known[id] = struct{}{}
+		}
+	}
+	return known
+}
+
+// convertOrphanedToolResultsItems replaces orphaned tool-result items with
+// system message items in place, mirroring convertOrphanedToolResults on the
+// legacy authority: converted results stay at their original relative
+// position and known results are kept untouched.
+func convertOrphanedToolResultsItems(call *aipapi.Call) error {
+	known := collectKnownToolCallIDsItems(call.Items)
+	orphan := func(item aipapi.Item) bool {
+		if item.Kind != aipapi.ItemKindToolResult || item.ToolResult == nil {
+			return false
+		}
+		id := strings.TrimSpace(item.ToolResult.CallID)
+		if id == "" {
+			return true
+		}
+		_, found := known[id]
+		return !found
+	}
+	// A converted item drops its envelope; siblings sharing a multi-item
+	// envelope group would be left inconsistent, so they drop theirs too and
+	// stand as bare items (kinds and roles already carry their meaning).
+	strippedGroups := make(map[string]struct{})
+	for _, item := range call.Items {
+		if orphan(item) && item.MessageEnvelope != nil && item.MessageEnvelope.Count > 1 {
+			strippedGroups[item.MessageEnvelope.GroupID] = struct{}{}
+		}
+	}
+	out := make([]aipapi.Item, 0, len(call.Items))
+	for _, item := range call.Items {
+		if orphan(item) {
+			converted, err := convertOrphanedToolResultItem(item)
+			if err != nil {
+				return err
+			}
+			out = append(out, converted)
+			continue
+		}
+		if item.MessageEnvelope != nil {
+			if _, stripped := strippedGroups[item.MessageEnvelope.GroupID]; stripped {
+				item.MessageEnvelope = nil
+			}
+		}
+		out = append(out, item)
+	}
+	call.Items = out
+	return nil
+}
+
+func convertOrphanedToolResultItem(item aipapi.Item) (aipapi.Item, error) {
+	rendered, err := toolResultItemText(item.ToolResult)
+	if err != nil {
+		return aipapi.Item{}, err
+	}
+	header := "Prior tool output (original tool call reference unavailable)."
+	if id := strings.TrimSpace(item.ToolResult.CallID); id != "" {
+		header += " call_id=" + id + "."
+	}
+	return aipapi.Item{
+		Kind:   aipapi.ItemKindMessage,
+		Role:   aipapi.RoleSystem,
+		Status: aipapi.ItemStatusCompleted,
+		Content: []aipapi.ContentPart{{
+			Kind: aipapi.ContentPartText,
+			Text: header + "\n" + rendered,
+		}},
+	}, nil
+}
+
+func toolResultItemText(tr *aipapi.ToolResultItem) (string, error) {
+	if tr == nil {
+		return "", nil
+	}
+	if tr.CustomOutputLen() > 0 {
+		if tr.CustomOutputBlob != nil {
+			return blobread.ReadText(tr.CustomOutputBlob, math.MaxInt)
+		}
+		return string(tr.CustomOutput), nil
+	}
+	if tr.OutputLen() > 0 {
+		if tr.OutputBlob != nil {
+			return blobread.ReadText(tr.OutputBlob, math.MaxInt)
+		}
+		return tr.Output, nil
+	}
+	var rendered strings.Builder
+	for _, p := range tr.Parts {
+		if p.Kind != aipapi.ContentPartText && p.Kind != aipapi.ContentPartToolResult {
+			continue
+		}
+		text := p.Text
+		if p.TextBlob != nil {
+			var err error
+			text, err = blobread.ReadText(p.TextBlob, math.MaxInt)
+			if err != nil {
+				return "", err
+			}
+		}
+		rendered.WriteString(text)
+	}
+	return rendered.String(), nil
+}
+
+func convertOrphanedToolResult(p aipapi.Part) (aipapi.Message, error) {
+	rendered, blob := p.Text, p.TextBlob
+	if p.ContentLen() > 0 {
+		rendered, blob = string(p.Content), p.ContentBlob
+	}
+	if blob != nil {
+		var err error
+		rendered, err = blobread.ReadText(blob, math.MaxInt)
+		if err != nil {
+			return aipapi.Message{}, err
+		}
 	}
 	header := "Prior tool output (original tool call reference unavailable)."
 	if id := strings.TrimSpace(p.ToolCallID); id != "" {
@@ -190,7 +324,7 @@ func convertOrphanedToolResult(p aipapi.Part) aipapi.Message {
 	return aipapi.Message{
 		Role:  aipapi.RoleSystem,
 		Parts: []aipapi.Part{aipapi.TextPart(header + "\n" + rendered)},
-	}
+	}, nil
 }
 
 func buildOpenCodeBridge(hasTools bool) string {

@@ -28,6 +28,9 @@ func accessLogMiddleware(cfg *config.Config, log *slog.Logger, next http.Handler
 		}
 		start := time.Now()
 		corehttp.ObserveResponse(w, r, next, func(status int, aborted bool) {
+			if !aborted && (status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable) && corehttp.IngressRefused(r.Context()) {
+				return
+			}
 			attrs := []slog.Attr{
 				slog.String("method", r.Method),
 				slog.String("route_group", corehttp.CoarsePathGroup(path)),

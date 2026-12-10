@@ -6,6 +6,7 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/core/diag"
 	"github.com/aiproxer/aiproxer/internal/core/routeoverride"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
 )
 
 const (
@@ -22,6 +23,13 @@ type routeAuthoritySnapshot struct {
 
 func (s routeAuthoritySnapshot) active() bool {
 	return s.State.Active
+}
+
+func (s routeAuthoritySnapshot) policyBinding() (string, policydecision.RouteProvenance) {
+	if s.active() {
+		return s.State.Selector, policydecision.RouteAuthorizedALegOverride
+	}
+	return "", policydecision.RouteUnverified
 }
 
 func (e *Executor) snapshotRouteOverride(ctx context.Context, aLegID string) (routeAuthoritySnapshot, error) {

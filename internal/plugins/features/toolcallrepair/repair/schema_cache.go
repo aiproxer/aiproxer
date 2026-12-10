@@ -1,18 +1,20 @@
 package repair
 
 import (
+	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/json"
+	"hash/maphash"
+	"slices"
 	"sync"
 
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 	"golang.org/x/sync/singleflight"
 )
 
 type cacheEntry struct {
-	key    string
+	key    uint64
+	raw    []byte
 	schema *CompiledSchema
-	bytes  int
 	prev   *cacheEntry
 	next   *cacheEntry
 }
@@ -20,20 +22,24 @@ type cacheEntry struct {
 type SchemaCache struct {
 	mu      sync.Mutex
 	limits  SchemaLimits
-	entries map[string]*cacheEntry
+	entries map[uint64][]*cacheEntry
+	count   int
 	head    *cacheEntry
 	tail    *cacheEntry
 	bytes   int
 	group   singleflight.Group
+	hash    func([]byte) uint64
 	// compile is the schema compiler seam. Production constructs it with
 	// compileSchema; tests replace it to hold one shared flight open.
-	compile func(context.Context, json.RawMessage, SchemaLimits) (*CompiledSchema, error)
+	compile func(context.Context, jsoncodec.RawMessage, SchemaLimits) (*CompiledSchema, error)
 }
 
 func NewSchemaCache(limits SchemaLimits) *SchemaCache {
+	seed := maphash.MakeSeed()
 	return &SchemaCache{
 		limits:  limits.normalized(),
-		entries: make(map[string]*cacheEntry),
+		entries: make(map[uint64][]*cacheEntry),
+		hash:    func(raw []byte) uint64 { return maphash.Bytes(seed, raw) },
 		compile: compileSchema,
 	}
 }
@@ -46,11 +52,11 @@ func (c *SchemaCache) Limits() SchemaLimits {
 	return c.limits
 }
 
-func (c *SchemaCache) GetOrCompile(schema json.RawMessage) (*CompiledSchema, error) {
+func (c *SchemaCache) GetOrCompile(schema jsoncodec.RawMessage) (*CompiledSchema, error) {
 	return c.GetOrCompileWithContext(context.Background(), schema)
 }
 
-func (c *SchemaCache) GetOrCompileWithContext(ctx context.Context, schema json.RawMessage) (cs *CompiledSchema, err error) {
+func (c *SchemaCache) GetOrCompileWithContext(ctx context.Context, schema jsoncodec.RawMessage) (cs *CompiledSchema, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			cs = nil
@@ -63,16 +69,13 @@ func (c *SchemaCache) GetOrCompileWithContext(ctx context.Context, schema json.R
 	if err := ctx.Err(); err != nil {
 		return nil, schemaErr(SchemaKindInvalid, ReasonCanceled, "")
 	}
-	digest := schemaDigest(schema)
-
-	c.mu.Lock()
-	if e, ok := c.entries[digest]; ok {
-		c.moveToFrontLocked(e)
-		out := e.schema
-		c.mu.Unlock()
-		return out, nil
+	if len(schema) > c.limits.MaxSchemaBytes {
+		return nil, schemaErr(SchemaKindLimitExceeded, ReasonSchemaTooLarge, "")
 	}
-	c.mu.Unlock()
+	digest := c.hash(schema)
+	if cached := c.lookup(digest, schema); cached != nil {
+		return cached, nil
+	}
 
 	// One shared compile serves every concurrent caller, so it must not
 	// inherit any single caller's cancellation: a request that disconnects
@@ -81,7 +84,10 @@ func (c *SchemaCache) GetOrCompileWithContext(ctx context.Context, schema json.R
 	// its own context below. DoChan, rather than Do, makes that wait
 	// cancelable instead of blocking until the shared compile finishes.
 	compileCtx := context.WithoutCancel(ctx)
-	resultCh := c.group.DoChan(digest, func() (v any, err error) {
+	// A flight shares both success and error, so its key must be the exact
+	// schema, not the bucket hash. Own the bytes before the caller can cancel.
+	key := string(schema)
+	resultCh := c.group.DoChan(key, func() (v any, err error) {
 		// DoChan runs the shared function on its own goroutine, where a raw
 		// panic would terminate the process instead of reaching the
 		// caller-facing recovery. Keep that boundary here.
@@ -91,29 +97,19 @@ func (c *SchemaCache) GetOrCompileWithContext(ctx context.Context, schema json.R
 				err = schemaErr(SchemaKindInvalid, ReasonCompilePanic, "")
 			}
 		}()
-		c.mu.Lock()
-		if e, ok := c.entries[digest]; ok {
-			c.moveToFrontLocked(e)
-			out := e.schema
-			c.mu.Unlock()
-			return out, nil
+		raw := jsoncodec.RawMessage(key)
+		if cached := c.lookup(digest, raw); cached != nil {
+			return cached, nil
 		}
-		c.mu.Unlock()
 
-		compiled, err := c.compileShared(compileCtx, schema)
+		compiled, err := c.compileShared(compileCtx, raw)
 		if err != nil {
 			return nil, err
 		}
-		compiled.digest = digest
-		compiled.bytes = len(schema)
 
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		if e, ok := c.entries[digest]; ok {
-			c.moveToFrontLocked(e)
-			return e.schema, nil
-		}
-		c.addLocked(digest, compiled)
+		c.addLocked(digest, raw, compiled)
 		return compiled, nil
 	})
 
@@ -137,23 +133,36 @@ func (c *SchemaCache) GetOrCompileWithContext(ctx context.Context, schema json.R
 // compileShared runs one compile through the production compiler or the test
 // seam. Its caller owns the panic boundary because it runs on the singleflight
 // goroutine.
-func (c *SchemaCache) compileShared(ctx context.Context, schema json.RawMessage) (*CompiledSchema, error) {
+func (c *SchemaCache) compileShared(ctx context.Context, schema jsoncodec.RawMessage) (*CompiledSchema, error) {
 	if c.compile != nil {
 		return c.compile(ctx, schema, c.limits)
 	}
 	return compileSchema(ctx, schema, c.limits)
 }
 
-func (c *SchemaCache) addLocked(digest string, compiled *CompiledSchema) {
-	approx := compiled.bytes
-	for (len(c.entries) >= c.limits.MaxCacheEntries || c.bytes+approx > c.limits.MaxCacheBytes) && c.tail != nil {
+func (c *SchemaCache) lookup(digest uint64, raw []byte) *CompiledSchema {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, e := range c.entries[digest] {
+		if bytes.Equal(e.raw, raw) {
+			c.moveToFrontLocked(e)
+			return e.schema
+		}
+	}
+	return nil
+}
+
+func (c *SchemaCache) addLocked(digest uint64, raw []byte, compiled *CompiledSchema) {
+	approx := len(raw)
+	for (c.count >= c.limits.MaxCacheEntries || c.bytes+approx > c.limits.MaxCacheBytes) && c.tail != nil {
 		c.evictTailLocked()
 	}
 	if approx > c.limits.MaxCacheBytes {
 		return
 	}
-	e := &cacheEntry{key: digest, schema: compiled, bytes: approx}
-	c.entries[digest] = e
+	e := &cacheEntry{key: digest, raw: raw, schema: compiled}
+	c.entries[digest] = append(c.entries[digest], e)
+	c.count++
 	c.bytes += approx
 	c.pushFrontLocked(e)
 }
@@ -163,8 +172,14 @@ func (c *SchemaCache) evictTailLocked() {
 	if e == nil {
 		return
 	}
-	delete(c.entries, e.key)
-	c.bytes -= e.bytes
+	bucket := slices.DeleteFunc(c.entries[e.key], func(entry *cacheEntry) bool { return entry == e })
+	if len(bucket) == 0 {
+		delete(c.entries, e.key)
+	} else {
+		c.entries[e.key] = bucket
+	}
+	c.count--
+	c.bytes -= len(e.raw)
 	if e.prev != nil {
 		e.prev.next = nil
 	} else {
@@ -208,10 +223,6 @@ func (c *SchemaCache) moveToFrontLocked(e *cacheEntry) {
 	if c.tail == nil {
 		c.tail = e
 	}
-}
-
-func sha256Sum(b []byte) [sha256.Size]byte {
-	return sha256.Sum256(b)
 }
 
 var packageSchemaCache = sync.OnceValue(func() *SchemaCache {

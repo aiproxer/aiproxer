@@ -116,6 +116,7 @@ func TestNormalizeRecordBoundsAndTrims(t *testing.T) {
 		Stage:          "   " + feature.StageIDPreRequest + "   ",
 		Provider:       policydecision.ProviderRef{ID: longID, Stage: feature.StageIDPreRequest},
 		TraceID:        "  trace-1  ",
+		DecisionKey:    "  canary-1  ",
 		Outcome:        policydecision.OutcomeDeny,
 		Effect:         policydecision.EffectNone,
 		ReasonCode:     "  Policy_Denied.42 ",
@@ -132,6 +133,9 @@ func TestNormalizeRecordBoundsAndTrims(t *testing.T) {
 	if got.TraceID != "trace-1" {
 		t.Fatalf("trace id not trimmed: %q", got.TraceID)
 	}
+	if got.DecisionKey != "canary-1" {
+		t.Fatalf("decision key not trimmed: %q", got.DecisionKey)
+	}
 	if got.ReasonCode != "policy_denied.42" {
 		t.Fatalf("reason code not normalized: %q", got.ReasonCode)
 	}
@@ -140,6 +144,15 @@ func TestNormalizeRecordBoundsAndTrims(t *testing.T) {
 	}
 	if got.ClientMessage != "hello world" {
 		t.Fatalf("client message not normalized: %q", got.ClientMessage)
+	}
+}
+
+func TestNormalizeRecordBoundsDecisionKey(t *testing.T) {
+	t.Parallel()
+	longKey := strings.Repeat("k", policydecision.MaxIdentifierBytes+20)
+	got := policydecision.NormalizeRecord(policydecision.Record{DecisionKey: "  " + longKey + "  "})
+	if got.DecisionKey != longKey[:policydecision.MaxIdentifierBytes] {
+		t.Fatalf("decision key not bounded: len=%d", len(got.DecisionKey))
 	}
 }
 

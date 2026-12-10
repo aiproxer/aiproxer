@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -11,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/connector-support/acp"
 	"github.com/aiproxer/aiproxer/connectors/claudeagentacp/internal/product"
@@ -319,7 +320,7 @@ func (e *engine) discoverModels(ctx context.Context) (err error) {
 // client/session stack. Never retain peer messages, data or decoder diagnostics.
 func discoveryRPC(ctx context.Context, transport acp.Transport, id int, method string, params any, result any) error {
 	invalid := func() error { return errors.New("claudeagentacp: invalid model discovery response") }
-	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+	body, err := jsoncodec.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params})
 	if err != nil {
 		return invalid()
 	}
@@ -331,24 +332,24 @@ func discoveryRPC(ctx context.Context, transport acp.Transport, id int, method s
 		return errors.New("claudeagentacp: model discovery transport failed")
 	}
 	var response struct {
-		JSONRPC string          `json:"jsonrpc"`
-		ID      int             `json:"id"`
-		Result  json.RawMessage `json:"result"`
-		Error   json.RawMessage `json:"error"`
+		JSONRPC string               `json:"jsonrpc"`
+		ID      int                  `json:"id"`
+		Result  jsoncodec.RawMessage `json:"result"`
+		Error   jsoncodec.RawMessage `json:"error"`
 	}
-	if len(raw) > 8<<20 || json.Unmarshal(raw, &response) != nil || response.JSONRPC != "2.0" || response.ID != id {
+	if len(raw) > 8<<20 || jsoncodec.Unmarshal(raw, &response) != nil || response.JSONRPC != "2.0" || response.ID != id {
 		return invalid()
 	}
 	if len(response.Error) > 0 {
 		var rpc struct {
 			Code *int64 `json:"code"`
 		}
-		if len(response.Result) > 0 || json.Unmarshal(response.Error, &rpc) != nil || rpc.Code == nil {
+		if len(response.Result) > 0 || jsoncodec.Unmarshal(response.Error, &rpc) != nil || rpc.Code == nil {
 			return invalid()
 		}
 		return &acp.RPCError{Method: method, Code: *rpc.Code, ErrorKind: acp.ErrorKindFromData(response.Error)}
 	}
-	if len(response.Result) == 0 || string(response.Result) == "null" || json.Unmarshal(response.Result, result) != nil {
+	if len(response.Result) == 0 || string(response.Result) == "null" || jsoncodec.Unmarshal(response.Result, result) != nil {
 		return invalid()
 	}
 	return nil

@@ -2,12 +2,13 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin"
@@ -105,7 +106,7 @@ func ListModels(ctx context.Context, cfg Config, tp TokenProvider, hc *http.Clie
 	}
 
 	var parsed modelsPayload
-	if err := json.Unmarshal(body, &parsed); err != nil {
+	if err := jsoncodec.Unmarshal(body, &parsed); err != nil {
 		return backendplugin.ListModelsResponse{}, fmt.Errorf("xai-oauth: decode models response: %w", err)
 	}
 

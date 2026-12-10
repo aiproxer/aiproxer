@@ -105,7 +105,7 @@ func TestRunCandidateAttemptTransformStage_continueMutatesAndValidates(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Excluded {
+	if res.Excluded() {
 		t.Fatal("want continue")
 	}
 	if len(call.Instructions) == 0 {
@@ -124,7 +124,7 @@ func TestRunCandidateAttemptTransformStage_excludeCandidate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !res.Excluded || res.ReasonCode != "unrepresentable_replay" || res.ProviderID != "x" {
+	if !res.Excluded() || res.ReasonCode != "unrepresentable_replay" || res.ProviderID != "x" {
 		t.Fatalf("res=%+v", res)
 	}
 }
@@ -155,7 +155,7 @@ func TestRunCandidateAttemptTransformStage_failOpenContinues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Excluded || len(call.Instructions) == 0 {
+	if res.Excluded() || len(call.Instructions) == 0 {
 		t.Fatalf("fail-open must continue to mutate; res=%+v instr=%d", res, len(call.Instructions))
 	}
 }
@@ -174,7 +174,7 @@ func TestRunCandidateAttemptTransformStage_failOpenDiscardsPartialMutation(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Excluded {
+	if res.Excluded() {
 		t.Fatal("want continue")
 	}
 	for _, msg := range call.Instructions {
@@ -219,7 +219,7 @@ func TestRunCandidateAttemptTransformStage_timeoutDiscardsPartialMutation(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Excluded {
+	if res.Excluded() {
 		t.Fatal("want continue after fail-open timeout")
 	}
 	for _, msg := range call.Instructions {
@@ -248,7 +248,7 @@ func TestRunCandidateAttemptTransformStage_nonZeroTimeoutErrorDiscardsPartialMut
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Excluded {
+	if res.Excluded() {
 		t.Fatal("want continue")
 	}
 	for _, msg := range call.Instructions {

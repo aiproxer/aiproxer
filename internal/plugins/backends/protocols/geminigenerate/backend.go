@@ -67,7 +67,7 @@ func NewBackend(cfg Config) execbackend.Backend {
 			if ctx == nil {
 				return nil, fmt.Errorf("%s: %w", id, aipapi.ErrNilContext)
 			}
-			sp, err := StreamParamsForCall(&call, cand)
+			sp, fragments, err := prepareStreamParams(ctx, call, cand)
 			if err != nil {
 				return nil, err
 			}
@@ -94,12 +94,10 @@ func NewBackend(cfg Config) execbackend.Backend {
 					return credpool.FailureNeutral, ""
 				}
 			}, func(ctx context.Context, cred credpool.Credential) (aipapi.ManagedEventStream, error) {
-				cli, cerr := newGenaiClient(ctx, cfg, cred.Secret)
+				seq, cerr := generateContentStream(ctx, cfg, cred.Secret, sp, fragments)
 				if cerr != nil {
 					return nil, fmt.Errorf("%s: client: %w", id, cerr)
 				}
-				observePreparedInput(ctx, sp)
-				seq := cli.Models.GenerateContentStream(ctx, sp.Model, sp.Contents, sp.Config)
 				es := newGenaiStream(seq, id, call.MaxPendingWireEvents)
 				ev, rerr := es.Recv(ctx)
 				if rerr == nil {

@@ -49,6 +49,8 @@ func NewAttemptTransformWithCompanionPolicyServicesAndStage(cfg Config, store Tu
 	return t
 }
 
+func (*AttemptTransform) AcceptsContentBlobs() bool { return true }
+
 func (t *AttemptTransform) ID() string { return t.id }
 func (t *AttemptTransform) Order() int { return t.order }
 func (t *AttemptTransform) FailureMode() sdkhooks.FailureMode {

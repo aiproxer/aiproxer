@@ -5,11 +5,11 @@ package openrouterwire
 
 import (
 	"bytes"
-	"encoding/json"
 	"net/http"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/core/identity"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // Extension keys stored in aipapi.Call.Extensions by frontend decoders.
@@ -63,11 +63,11 @@ var bodyFieldPassthrough = []passthroughBodyField{
 	{jsonKey: "reasoning", extKey: ExtReasoning},
 }
 
-var rawJSONNull = json.RawMessage("null")
+var rawJSONNull = jsoncodec.RawMessage("null")
 
 // CaptureBodyFields reads OpenRouter-specific top-level fields from a decoded JSON body
 // and stores them as json.RawMessage entries in extensions. Existing keys are overwritten.
-func CaptureBodyFields(body map[string]json.RawMessage, ext map[string]json.RawMessage) {
+func CaptureBodyFields(body map[string]jsoncodec.RawMessage, ext map[string]jsoncodec.RawMessage) {
 	for _, field := range bodyFieldPassthrough {
 		raw, ok := body[field.jsonKey]
 		isMissing := !ok
@@ -82,9 +82,9 @@ func CaptureBodyFields(body map[string]json.RawMessage, ext map[string]json.RawM
 
 // CaptureHeaders reads OpenRouter-specific HTTP headers and stores them as quoted JSON strings
 // in extensions. Invalid or over-bound HTTP-Referer / title values are omitted (not rejected).
-func CaptureHeaders(h http.Header, ext map[string]json.RawMessage) {
-	marshalString := func(v string) (json.RawMessage, bool) {
-		b, err := json.Marshal(v)
+func CaptureHeaders(h http.Header, ext map[string]jsoncodec.RawMessage) {
+	marshalString := func(v string) (jsoncodec.RawMessage, bool) {
+		b, err := jsoncodec.Marshal(v)
 		if err != nil {
 			return nil, false
 		}
@@ -141,7 +141,7 @@ const (
 // CaptureExtraBodyFields stores unrecognized top-level JSON body fields as extensions
 // under the ExtraBodyExtPrefix prefix. Fields present in knownKeys or in the
 // OpenRouter bodyFieldPassthrough table are skipped. Null and empty values are skipped.
-func CaptureExtraBodyFields(body map[string]json.RawMessage, ext map[string]json.RawMessage, knownKeys map[string]bool) {
+func CaptureExtraBodyFields(body map[string]jsoncodec.RawMessage, ext map[string]jsoncodec.RawMessage, knownKeys map[string]bool) {
 	if ext == nil {
 		return
 	}
@@ -180,7 +180,7 @@ func ValidExtraBodyFieldName(name string) bool {
 }
 
 // ExtraBodyValueWithinBounds reports whether raw is non-empty, non-null, and bounded for passthrough.
-func ExtraBodyValueWithinBounds(raw json.RawMessage) bool {
+func ExtraBodyValueWithinBounds(raw jsoncodec.RawMessage) bool {
 	return len(raw) > 0 && len(raw) <= MaxExtraBodyFieldValueBytes && !bytes.Equal(raw, rawJSONNull)
 }
 
@@ -194,20 +194,20 @@ func isPassthroughField(key string) bool {
 }
 
 // GetString reads a JSON-quoted string from ext[key] or returns "".
-func GetString(ext map[string]json.RawMessage, key string) string {
+func GetString(ext map[string]jsoncodec.RawMessage, key string) string {
 	raw, ok := ext[key]
 	if !ok || len(raw) == 0 {
 		return ""
 	}
 	var s string
-	if json.Unmarshal(raw, &s) != nil {
+	if jsoncodec.Unmarshal(raw, &s) != nil {
 		return ""
 	}
 	return s
 }
 
 // GetRaw returns the raw JSON value from ext[key] or nil.
-func GetRaw(ext map[string]json.RawMessage, key string) json.RawMessage {
+func GetRaw(ext map[string]jsoncodec.RawMessage, key string) jsoncodec.RawMessage {
 	raw, ok := ext[key]
 	if !ok || len(raw) == 0 {
 		return nil

@@ -3,12 +3,12 @@ package systemone
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 func writeResponse(ctx context.Context, w http.ResponseWriter, call *aipapi.Call, stream aipapi.EventStream) error {
@@ -26,7 +26,7 @@ func writeResponse(ctx context.Context, w http.ResponseWriter, call *aipapi.Call
 			if a.Kind == aipapi.DecisionKindChoice {
 				key = question.Options[j].Name
 			}
-			raw, err := json.Marshal(probability)
+			raw, err := jsoncodec.Marshal(probability)
 			if err != nil {
 				return err
 			}
@@ -50,27 +50,27 @@ func writeResponse(ctx context.Context, w http.ResponseWriter, call *aipapi.Call
 		if a.Kind != aipapi.DecisionKindNoul && a.Confidence != nil {
 			value["confidence"] = *a.Confidence
 		}
-		raw, err := json.Marshal(value)
+		raw, err := jsoncodec.Marshal(value)
 		if err != nil {
 			return err
 		}
 		answers[i] = orderedMember{name: a.QuestionID, raw: raw}
 	}
 	return writeJSON(w, http.StatusOK, struct {
-		Model   string          `json:"model"`
-		Answers json.RawMessage `json:"answers"`
-		Usage   map[string]int  `json:"usage"`
+		Model   string               `json:"model"`
+		Answers jsoncodec.RawMessage `json:"answers"`
+		Usage   map[string]int       `json:"usage"`
 	}{Model: result.Model, Answers: encodeOrderedObject(answers), Usage: map[string]int{"input_tokens": usage.InputTokens, "output_tokens": usage.OutputTokens}})
 }
 
-func encodeOrderedObject(members []orderedMember) json.RawMessage {
+func encodeOrderedObject(members []orderedMember) jsoncodec.RawMessage {
 	var out bytes.Buffer
 	out.WriteByte('{')
 	for i, member := range members {
 		if i > 0 {
 			out.WriteByte(',')
 		}
-		key, _ := json.Marshal(member.name)
+		key, _ := jsoncodec.Marshal(member.name)
 		out.Write(key)
 		out.WriteByte(':')
 		out.Write(member.raw)

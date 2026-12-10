@@ -2,9 +2,10 @@ package stream
 
 import (
 	"bytes"
-	"encoding/json"
 	"io"
 	"sync"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // Flusher is the flush-only surface SSE writers need from an HTTP response
@@ -15,17 +16,17 @@ type Flusher interface {
 
 const maxPooledSSEBufferCap = 4 << 20 // drop oversized buffers instead of pooling them
 
-// sseJSONBuf pairs a buffer with a long-lived json.Encoder so hot SSE flushes avoid
-// per-frame json.NewEncoder allocations (encoder always writes to the same buffer).
+// sseJSONBuf pairs a buffer with a long-lived JSON encoder so hot SSE flushes avoid
+// per-frame encoder allocations (the encoder always writes to the same buffer).
 type sseJSONBuf struct {
 	buf *bytes.Buffer
-	enc *json.Encoder
+	enc *jsoncodec.Encoder
 }
 
 var sseJSONPool = sync.Pool{
 	New: func() any {
 		buf := new(bytes.Buffer)
-		enc := json.NewEncoder(buf)
+		enc := jsoncodec.NewEncoder(buf)
 		enc.SetEscapeHTML(false)
 		return &sseJSONBuf{buf: buf, enc: enc}
 	},
@@ -49,7 +50,7 @@ func acquireSSEJSONBuf() *sseJSONBuf {
 		return s
 	}
 	buf := new(bytes.Buffer)
-	enc := json.NewEncoder(buf)
+	enc := jsoncodec.NewEncoder(buf)
 	enc.SetEscapeHTML(false)
 	return &sseJSONBuf{buf: buf, enc: enc}
 }

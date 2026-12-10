@@ -127,12 +127,8 @@ func invocationItemFromProto(p *backendpluginv1.InvocationItem) (InvocationItem,
 		item.Content = append(item.Content, part)
 	}
 	if tc := p.GetToolCall(); tc != nil {
-		args, err := RawJSONFromProto(tc.GetArguments())
-		if err != nil {
-			return InvocationItem{}, err
-		}
 		item.ToolCall = &InvocationToolCall{
-			CallID: tc.GetCallId(), Name: tc.GetName(), Arguments: args,
+			CallID: tc.GetCallId(), Name: tc.GetName(), Arguments: tc.GetArguments(),
 		}
 	}
 	if tr := p.GetToolResult(); tr != nil {
@@ -206,7 +202,7 @@ func invocationItemToProto(item InvocationItem) (*backendpluginv1.InvocationItem
 	}
 	if item.ToolCall != nil {
 		out.ToolCall = &backendpluginv1.InvocationToolCall{
-			CallId: item.ToolCall.CallID, Name: item.ToolCall.Name, Arguments: RawJSONToProto(item.ToolCall.Arguments),
+			CallId: item.ToolCall.CallID, Name: item.ToolCall.Name, Arguments: item.ToolCall.Arguments,
 		}
 	}
 	if item.ToolResult != nil {

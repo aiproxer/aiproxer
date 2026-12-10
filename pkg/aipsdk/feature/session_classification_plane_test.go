@@ -33,7 +33,6 @@ func TestSessionClassifierPlane_DeclarationAndGeneratedAccessors(t *testing.T) {
 
 	plane := feature.PlaneSessionClassifier
 	require.Equal(t, "session_classifier", plane.ID)
-	require.Equal(t, feature.RequestBodyMetadataOnly, plane.RequestAccess)
 	require.Equal(t, feature.MultExclusive, plane.Multiplicity)
 	require.Equal(t, feature.CombExclusive, plane.Rules.Feature)
 	require.Equal(t, feature.NilReject, plane.NilPolicy)

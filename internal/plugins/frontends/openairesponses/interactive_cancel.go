@@ -2,7 +2,6 @@ package openairesponses
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -11,6 +10,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
 	"github.com/aiproxer/aiproxer/internal/core/securesession/domain"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/openaiwire"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 type activeResponse struct {
@@ -56,7 +56,7 @@ func (h *Handler) serveCancel(ctx context.Context, w http.ResponseWriter, respon
 	resource.Status = "cancelled"
 	resource.Output = active.output()
 	w.Header().Set("Content-Type", "application/json")
-	h.logWriteJSONErr(ctx, "write cancelled response failed", json.NewEncoder(w).Encode(resource))
+	h.logWriteJSONErr(ctx, "write cancelled response failed", jsoncodec.NewEncoder(w).Encode(resource))
 }
 
 func (h *Handler) writeCancelFailure(ctx context.Context, w http.ResponseWriter, err error) {

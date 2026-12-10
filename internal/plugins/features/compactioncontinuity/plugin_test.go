@@ -280,9 +280,9 @@ func openFixture(t *testing.T) (*Plugin, *openParentFake, *openBackgroundFake) {
 }
 
 func openCall() aipapi.Call {
-	return aipapi.Call{Messages: []aipapi.Message{
-		{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("Plan: retain the bounded continuity state before the next turn.")}},
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("I choose the bounded mode and require continuity.")}},
+	return aipapi.Call{Items: []aipapi.Item{
+		{Kind: aipapi.ItemKindMessage, ID: "msg-0", Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "Plan: retain the bounded continuity state before the next turn."}}},
+		{Kind: aipapi.ItemKindMessage, ID: "msg-1", Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "I choose the bounded mode and require continuity."}}},
 	}}
 }
 
@@ -335,7 +335,14 @@ func TestRequestOpened_commitsParentBeforeSubmitAndUsesParentIdentity(t *testing
 	if got := background.options[0].Timeout; got != 137*time.Millisecond {
 		t.Fatalf("timeout=%v", got)
 	}
-	if text := req.Call.Messages[1].Parts[0].Text; strings.Contains(text, parent.branch.Binding) || strings.Contains(text, parent.branch.ALegID) || strings.Contains(text, "parent-session") {
+	if len(req.Call.Items) != 1 {
+		t.Fatalf("extractor input items = %#v", req.Call.Items)
+	}
+	item := req.Call.Items[0]
+	if item.Kind != aipapi.ItemKindMessage || item.Role != aipapi.RoleUser || len(item.Content) != 1 || item.Content[0].Kind != aipapi.ContentPartText {
+		t.Fatalf("extractor input item = %#v", item)
+	}
+	if text := item.Content[0].Text; strings.Contains(text, parent.branch.Binding) || strings.Contains(text, parent.branch.ALegID) || strings.Contains(text, "parent-session") {
 		t.Fatalf("raw parent identity in extractor prompt: %q", text)
 	}
 }
@@ -352,7 +359,7 @@ func TestRequestOpened_deterministicCarrierDoesNotSubmit(t *testing.T) {
 	}
 	call := aipapi.Call{Items: []aipapi.Item{
 		{Kind: aipapi.ItemKindMessage, ID: "u1", Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "ordinary request"}}},
-		{Kind: aipapi.ItemKindToolCall, ID: "tc1", ToolCall: &aipapi.ToolCallItem{Name: "update_plan", CallID: "call-1", Arguments: []byte(`{"plan":[{"step":"inspect bounded state","status":"in_progress"}]}`)}},
+		{Kind: aipapi.ItemKindToolCall, ID: "tc1", ToolCall: toolCallFixture("call-1", "update_plan", []byte(`{"plan":[{"step":"inspect bounded state","status":"in_progress"}]}`))},
 	}}
 	_ = plugin.RequestOpened(context.Background(), call, openEvent(), openMeta(), compaction.Services{BackgroundAux: background})
 	if len(background.submits) != 0 {
@@ -405,7 +412,7 @@ func TestRequestOpened_planCarrierDoesNotSuppressRequestedSemanticCategories(t *
 		t.Fatal(err)
 	}
 	call := aipapi.Call{Items: []aipapi.Item{
-		{Kind: aipapi.ItemKindToolCall, ID: "tc1", ToolCall: &aipapi.ToolCallItem{Name: "update_plan", CallID: "call-1", Arguments: []byte(`{"plan":[{"step":"inspect bounded state","status":"in_progress"}]}`)}},
+		{Kind: aipapi.ItemKindToolCall, ID: "tc1", ToolCall: toolCallFixture("call-1", "update_plan", []byte(`{"plan":[{"step":"inspect bounded state","status":"in_progress"}]}`))},
 		{Kind: aipapi.ItemKindMessage, ID: "choice", Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "I choose the bounded mode."}}},
 	}}
 	_ = plugin.RequestOpened(context.Background(), call, openEvent(), openMeta(), compaction.Services{BackgroundAux: background})
@@ -438,7 +445,7 @@ func TestRequestOpened_sourceOmitsUnrelatedToolDumpAndRawParentIdentifiers(t *te
 	t.Parallel()
 	plugin, parent, background := openFixture(t)
 	call := aipapi.Call{Items: []aipapi.Item{
-		{Kind: aipapi.ItemKindToolCall, ID: "tool-call", ToolCall: &aipapi.ToolCallItem{Name: "shell", CallID: "shell-1", Arguments: []byte(`{"command":"cat secrets"}`)}},
+		{Kind: aipapi.ItemKindToolCall, ID: "tool-call", ToolCall: toolCallFixture("shell-1", "shell", []byte(`{"command":"cat secrets"}`))},
 		{Kind: aipapi.ItemKindToolResult, ID: "tool-result", ToolResult: &aipapi.ToolResultItem{Name: "shell", CallID: "shell-1", Output: `{"rows":["raw-dump-secret"]}`}},
 		{Kind: aipapi.ItemKindMessage, ID: "user-choice", Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "I choose the bounded mode."}}},
 	}}
@@ -446,7 +453,15 @@ func TestRequestOpened_sourceOmitsUnrelatedToolDumpAndRawParentIdentifiers(t *te
 	if len(background.submits) != 1 {
 		t.Fatalf("submits=%d want 1", len(background.submits))
 	}
-	prompt := background.submits[0].Call.Messages[1].Parts[0].Text
+	child := background.submits[0].Call
+	if child == nil || len(child.Items) != 1 {
+		t.Fatalf("extractor child call = %#v", child)
+	}
+	item := child.Items[0]
+	if item.Kind != aipapi.ItemKindMessage || item.Role != aipapi.RoleUser || len(item.Content) != 1 || item.Content[0].Kind != aipapi.ContentPartText {
+		t.Fatalf("extractor input item = %#v", item)
+	}
+	prompt := item.Content[0].Text
 	for _, forbidden := range []string{"raw-dump-secret", "cat secrets", parent.branch.Binding, parent.branch.ALegID, "parent-session"} {
 		if strings.Contains(prompt, forbidden) {
 			t.Fatalf("prompt contains forbidden %q: %s", forbidden, prompt)
@@ -613,14 +628,14 @@ func TestBeforeRequest_completionPreviewStoresIntentInjectsWithoutSubmit(t *test
 	if parent.state.PendingInjection == nil || parent.state.PendingInjection.BoundaryKey != "preview-boundary-1" {
 		t.Fatalf("pending injection not prepared: %+v", parent.state)
 	}
-	if reflect.DeepEqual(call, before) || len(call.Instructions) != 1 {
+	if reflect.DeepEqual(call, before) || len(call.Items) != 3 {
 		t.Fatalf("deterministic capsule was not injected: before=%+v after=%+v", before, call)
 	}
 	_ = plugin.BeforeRequest(context.Background(), &call, compaction.RequestPreview{
 		Kind: compaction.PreviewCompletionCandidate, BoundaryFingerprint: "preview-boundary-1",
 	}, openMeta(), compaction.Services{BackgroundAux: background})
-	if len(call.Instructions) != 1 {
-		t.Fatalf("retry/failover duplicated call-local projection: %d", len(call.Instructions))
+	if len(call.Items) != 3 {
+		t.Fatalf("retry/failover duplicated call-local projection: %d", len(call.Items))
 	}
 }
 

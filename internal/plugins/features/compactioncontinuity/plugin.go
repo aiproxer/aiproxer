@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/aiproxer/aiproxer/internal/blobread"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/compactioncontinuity/capsule"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/compactioncontinuity/carriers"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/compactioncontinuity/extractor"
@@ -132,6 +133,8 @@ func FeatureBundleWithPortAndObservability(cfg Config, parent ParentPort, sink o
 func FeatureBundle(_ Config) aipfeature.FeatureBundle {
 	return aipfeature.FeatureBundle{SchemaVersion: aipfeature.SchemaVersionV1}
 }
+
+func (*Plugin) AcceptsContentBlobs() bool { return true }
 
 func (p *Plugin) ID() string { return ID }
 
@@ -309,7 +312,12 @@ func (p *Plugin) RequestOpened(ctx context.Context, call aipapi.Call, events []c
 		return nil
 	}
 
-	prepared, err := source.Prepare(ctx, source.Input{
+	// Post-open continuity is the proven boundary for watermark midstate
+	// reuse: the lookup attached to ctx acquires the request memo only
+	// under current authoritative scope, and Prepare still verifies the
+	// persisted watermark before trusting retained state. Pre-open preview
+	// preparation stays cold.
+	prepareInput := source.Input{
 		Call:       call,
 		Existing:   sourceWindow,
 		Previous:   sourceWindow.HighWatermark,
@@ -317,7 +325,27 @@ func (p *Plugin) RequestOpened(ctx context.Context, call aipapi.Call, events []c
 		Config: source.Config{
 			MaxBytes: stateBound(cfg.Source.MaxBytes, source.DefaultConfig().MaxBytes),
 		},
-	})
+	}
+	if lookup, ok := source.WatermarkMemoLookupFromContext(ctx); ok {
+		memo := source.NewWatermarkMemo(ctx, lookup, true)
+		defer memo.Close()
+		prepareInput.WatermarkMemo = memo
+		// Collect at this actual post-open invocation: the harvested
+		// midstates ride the turn's single decoded candidate at publish
+		// time through the runtime collector registry, never a competing
+		// derived-only candidate.
+		blobread.RegisterWatermarkCollector(ctx, func() []blobread.CollectedWatermarkItem {
+			items := memo.DerivedItems()
+			out := make([]blobread.CollectedWatermarkItem, len(items))
+			for i, item := range items {
+				out[i] = blobread.CollectedWatermarkItem{
+					Frame: item.Frame, State: item.State, Sum: item.Sum, HasWatermark: item.HasWatermark,
+				}
+			}
+			return out
+		})
+	}
+	prepared, err := source.Prepare(ctx, prepareInput)
 	if err != nil {
 		p.observeError(observability.StageCallback, err, event.TransactionID)
 		return nil

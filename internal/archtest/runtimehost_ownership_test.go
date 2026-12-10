@@ -72,31 +72,31 @@ func runtimehostOwnershipInvariants() []callerInvariant {
 			},
 		},
 		{
-			name: "attemptRunner.Run only from Coordinator.Reload",
+			name: "attemptRunner.Run only from Coordinator.runAttempts",
 			target: func(t *testing.T, pkg *packages.Package) types.Object {
 				t.Helper()
 				return lookupNamedMethod(pkg, "attemptRunner", "Run")
 			},
 			wantSites: 1,
-			allow:     coordinatorMethod("coordinator.go", "Reload"),
+			allow:     coordinatorMethod("coordinator.go", "runAttempts"),
 		},
 		{
-			name: "ReloadState.ActiveInput only from Coordinator.Reload",
+			name: "ReloadState.ActiveInput only from Coordinator.runAttempts",
 			target: func(t *testing.T, pkg *packages.Package) types.Object {
 				t.Helper()
 				return lookupNamedMethod(pkg, "ReloadState", "ActiveInput")
 			},
 			wantSites: 1,
-			allow:     coordinatorMethod("coordinator.go", "Reload"),
+			allow:     coordinatorMethod("coordinator.go", "runAttempts"),
 		},
 		{
-			name: "ReloadState.Apply only from Coordinator.Reload",
+			name: "ReloadState.Apply only from Coordinator.finishAttempt",
 			target: func(t *testing.T, pkg *packages.Package) types.Object {
 				t.Helper()
 				return lookupNamedMethod(pkg, "ReloadState", "Apply")
 			},
 			wantSites: 1,
-			allow:     coordinatorMethod("coordinator.go", "Reload"),
+			allow:     coordinatorMethod("coordinator.go", "finishAttempt"),
 		},
 		{
 			name: "ReloadState.Snapshot only from Coordinator.Status",
@@ -108,30 +108,41 @@ func runtimehostOwnershipInvariants() []callerInvariant {
 			allow:     coordinatorMethod("coordinator.go", "Status"),
 		},
 		{
-			name: "attemptGate.TryStart only from Coordinator.Reload",
+			name: "attemptGate.TryStart only from Coordinator.submit",
 			target: func(t *testing.T, pkg *packages.Package) types.Object {
 				t.Helper()
 				return lookupNamedMethod(pkg, "attemptGate", "TryStart")
 			},
 			wantSites: 1,
-			allow:     coordinatorMethod("coordinator.go", "Reload"),
+			allow:     coordinatorMethod("coordinator.go", "submit"),
 		},
 		{
-			name: "attemptLease.Complete only from Coordinator.Reload",
+			name: "Coordinator.submit only from Reload and PolicyCommand",
+			target: func(t *testing.T, pkg *packages.Package) types.Object {
+				t.Helper()
+				return lookupNamedMethod(pkg, "Coordinator", "submit")
+			},
+			wantSites: 2,
+			allow: func(site string) bool {
+				return site == "coordinator.go:Reload" || site == "coordinator.go:PolicyCommand"
+			},
+		},
+		{
+			name: "attemptLease.Complete only from Coordinator.advanceAttempt",
 			target: func(t *testing.T, pkg *packages.Package) types.Object {
 				t.Helper()
 				return lookupNamedMethod(pkg, "attemptLease", "Complete")
 			},
 			wantSites: 1,
-			allow:     coordinatorMethod("coordinator.go", "Reload"),
+			allow:     coordinatorMethod("coordinator.go", "advanceAttempt"),
 		},
 		{
-			name: "attemptLease.Abandon only from Coordinator.Reload",
+			name: "attemptLease.Abandon only from Coordinator reload owners",
 			target: func(t *testing.T, pkg *packages.Package) types.Object {
 				t.Helper()
 				return lookupNamedMethod(pkg, "attemptLease", "Abandon")
 			},
-			wantSites: 1,
+			wantSites: 2,
 			allow:     coordinatorReloadLiteral,
 		},
 		{
@@ -160,7 +171,7 @@ func runtimehostOwnershipInvariants() []callerInvariant {
 			},
 			wantSites: 2,
 			allow: func(site string) bool {
-				return site == "coordinator.go:BeginShutdown" || site == "coordinator.go:Reload"
+				return site == "coordinator.go:BeginShutdown" || site == "coordinator.go:advanceAttempt"
 			},
 		},
 	}
@@ -290,7 +301,7 @@ func lookupNamedMethod(pkg *packages.Package, typeName, methodName string) *type
 	if !ok {
 		return nil
 	}
-	m := types.NewMethodSet(types.NewPointer(named)).Lookup(nil, methodName)
+	m := types.NewMethodSet(types.NewPointer(named)).Lookup(pkg.Types, methodName)
 	if m == nil {
 		return nil
 	}

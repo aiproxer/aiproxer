@@ -45,6 +45,23 @@ func TestBackend_HostedWebSearchDeclarationRejectedBeforeNetwork(t *testing.T) {
 	_, err = be.Open(context.Background(), call, routing.AttemptCandidate{
 		Primary: routing.Primary{Model: "model-x"},
 	})
+	if !errors.Is(err, ErrUnrepresentable) {
+		t.Fatalf("ordered hosted declaration must be refused as unrepresentable, got %v", err)
+	}
+	if obs.count() != 0 {
+		t.Fatalf("ordered refusal caused %d upstream request(s), want 0", obs.count())
+	}
+
+	target := aipapi.DefaultLegacyProjectionTarget(nil, aipapi.ReasoningReplaySupport{})
+	target.SupportedExtensions = []aipapi.ExtensionRequirement{{Namespace: "call", Type: "openairesponses.web_search_declarations"}}
+	view, err := aipapi.ProjectItemsToLegacyView(call, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call.Items, call.Instructions, call.Messages = nil, view.Instructions, view.Messages
+	_, err = be.Open(context.Background(), call, routing.AttemptCandidate{
+		Primary: routing.Primary{Model: "model-x"},
+	})
 	if err == nil {
 		t.Fatal("a backend without the exact hosted-declaration extension must reject the call")
 	}

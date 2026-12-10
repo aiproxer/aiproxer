@@ -12,6 +12,7 @@ import (
 
 	coreauth "github.com/aiproxer/aiproxer/internal/core/auth"
 	"github.com/aiproxer/aiproxer/internal/core/diag"
+	httpcontract "github.com/aiproxer/aiproxer/internal/stdhttp/contract"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/auth"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/scope"
@@ -63,6 +64,10 @@ func DefaultFrontendIDFromRequest(r *http.Request) string {
 	}
 	p := r.URL.Path
 	switch {
+	case httpcontract.IsNativeGeminiSurfacePath(p):
+		// The native batch, file, upload, and download paths belong to the
+		// Gemini wire surface, while :generateContent stays inference.
+		return "gemini"
 	case strings.HasPrefix(p, "/v1beta/") || strings.HasPrefix(p, "/v1beta1/"):
 		return "gemini"
 	case strings.HasPrefix(p, "/v1/messages"), strings.HasPrefix(p, "/anthropic/"):

@@ -509,10 +509,10 @@ func TestDecodeEncodeRoundTrip_reasoningItemJSON(t *testing.T) {
 
 func findReasoningPart(t *testing.T, call *aipapi.Call) *aipapi.ReasoningPart {
 	t.Helper()
-	for _, m := range call.Messages {
-		for i := range m.Parts {
-			if m.Parts[i].Kind == aipapi.PartReasoning && m.Parts[i].Reasoning != nil {
-				return m.Parts[i].Reasoning
+	for _, item := range call.Items {
+		for _, part := range item.Content {
+			if part.Kind == aipapi.ContentPartReasoning && part.Reasoning != nil {
+				return part.Reasoning
 			}
 		}
 	}

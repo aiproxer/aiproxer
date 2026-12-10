@@ -1,8 +1,9 @@
 package continuation
 
 import (
-	"encoding/json"
+	"fmt"
 	"time"
+	"unicode/utf8"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -80,19 +81,17 @@ type ContinuationRecord struct {
 }
 
 // CloneItems returns defensive copies of trajectory slices, including nested JSON.
+//
+// It reuses the canonical deep copy in [aipapi.CloneCall] instead of an
+// encoding/json round trip: [aipapi.ContentBlob.MarshalJSON] deliberately fails
+// for a spill-backed part, so a JSON round trip silently returned no items at
+// all and a stored parent lost the history it was recorded for. Blob handles
+// are immutable, so the copies share them rather than reopening the source.
 func CloneItems(in []aipapi.Item) []aipapi.Item {
 	if in == nil {
 		return nil
 	}
-	data, err := json.Marshal(in)
-	if err != nil {
-		return nil
-	}
-	var out []aipapi.Item
-	if err := json.Unmarshal(data, &out); err != nil {
-		return nil
-	}
-	return out
+	return aipapi.CloneCall(aipapi.Call{Items: in}).Items
 }
 
 // CloneRequirements returns an independent requirements value.
@@ -131,14 +130,29 @@ func EffectiveStatus(record ContinuationRecord) RecordStatus {
 	return record.Status
 }
 
+// ValidateArgumentText rejects non-text arguments before a record is serialized.
+// Input and output are checked separately because either may be a partial trajectory.
+func (r ContinuationRecord) ValidateArgumentText() error {
+	for _, section := range []struct {
+		name  string
+		items []aipapi.Item
+	}{{"InputItems", r.InputItems}, {"OutputItems", r.OutputItems}} {
+		for i, item := range section.items {
+			if item.ToolCall == nil {
+				continue
+			}
+			if !utf8.ValidString(item.ToolCall.Arguments) {
+				return &aipapi.ValidationError{Field: fmt.Sprintf("%s[%d].ToolCall.Arguments", section.name, i), Message: "arguments must be valid UTF-8"}
+			}
+			if err := item.ToolCall.ValidateCustomArgumentJSON(); err != nil {
+				return &aipapi.ValidationError{Field: fmt.Sprintf("%s[%d].ToolCall.CustomArgumentJSON", section.name, i), Message: err.Error()}
+			}
+		}
+	}
+	return nil
+}
+
 // RecordSize returns a conservative serialized size for storage accounting.
 func RecordSize(record ContinuationRecord) int64 {
-	data, err := json.Marshal(record)
-	if err != nil {
-		return 1<<63 - 1
-	}
-	if n := int64(len(data)); n > record.MaterializedBytes {
-		return n
-	}
-	return record.MaterializedBytes
+	return max(jsonSize(record), record.MaterializedBytes)
 }

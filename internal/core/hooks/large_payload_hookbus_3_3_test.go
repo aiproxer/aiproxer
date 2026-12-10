@@ -9,20 +9,6 @@ import (
 	sdk "github.com/aiproxer/aiproxer/pkg/aipsdk/hooks"
 )
 
-// Task 3.3 freeze: separate hook-bus occupancy/access classes (Requirements 5, 13;
-// Design section 7 "Separate hook bus"). hooks.Bus is NOT a typed plane: its
-// inventory is the four sorted Bus chains (submit, requestParts, responseParts,
-// tools) observed via HookChainLengths, never the 26-plane manifest. Occupied
-// submit/request-part/tool chains that can inspect or mutate canonical request
-// state are canonical-required unless given an explicit typed wire contract
-// (Requirement 5.7). Response-only chains may remain active only with tests
-// proving no request-content dependency (Requirement 13.6). Test-only freeze on
-// top of Tasks 3.1/3.2; no eligibility engine here (Task 3.5 owns the summary).
-
-// TestLargePayload33_HookBusOwnsExactlyFourChainsSeparateFromPlanes pins that
-// the Bus inventory is exactly four chains and is counted via HookChainLengths,
-// not via the plane manifest. One occupied hook per chain projects 1:1 into
-// the bus (cf. Task 1.9 section 4 projection rule, now frozen at Bus level).
 func TestLargePayload33_HookBusOwnsExactlyFourChainsSeparateFromPlanes(t *testing.T) {
 	t.Parallel()
 
@@ -233,60 +219,5 @@ func TestLargePayload33_ResponseChainProvesNoRequestContentDependency(t *testing
 	}
 	if got := requestB.Messages[0].Parts[0].Text; got != "request-content-B-with-different-bytes" {
 		t.Fatalf("response-only chain must not mutate request content, got %q", got)
-	}
-}
-
-// TestLargePayload33_NoHookChainCarriesWireContractInV1 pins the V1 closed
-// world: no Bus chain exposes a wire-contract accessor or certification flag.
-// Within the Bus, request-mutating means submit + requestParts + tools (every
-// chain that can alter request/tool-lifecycle outcome); responseParts is the
-// sole response-only candidate and still needs the proof above. A future wire
-// contract requires its own explicit certification change, never a silent
-// reclassification. Requirements 5.7, 13.3, 13.6; Design section 7.
-func TestLargePayload33_NoHookChainCarriesWireContractInV1(t *testing.T) {
-	t.Parallel()
-
-	// Bus/Config surface is chains plus the tool error policy only: there is
-	// no per-chain wire-contract field to set, so every constructed bus stays
-	// in the no-contract posture by construction.
-	bus := corehooks.New(corehooks.Config{
-		SubmitHooks:       []sdk.SubmitHook{&stubSubmit{id: "lp33-s", order: 1}},
-		RequestPartHooks:  []sdk.RequestPartHook{&stubReqPart{id: "lp33-r", order: 1, fn: func(context.Context, *aipapi.Call, sdk.PartMeta) error { return nil }}},
-		ResponsePartHooks: []sdk.ResponsePartHook{&stubRespPart{id: "lp33-rp", order: 1, fn: func(context.Context, *aipapi.Event, sdk.PartMeta) error { return nil }}},
-		ToolReactors: []sdk.ToolReactor{&stubTool{id: "lp33-t", order: 1, fn: func(context.Context, aipapi.ToolEvent, sdk.ToolMeta) (sdk.ToolDecision, aipapi.ToolEvent, error) {
-			return sdk.ToolPass, aipapi.ToolEvent{}, nil
-		}}},
-		ToolReactorErrorPolicy: sdk.ToolReactorErrorsFailOpen,
-	})
-	s, r, resp, tl := bus.HookChainLengths()
-	if s != 1 || r != 1 || resp != 1 || tl != 1 {
-		t.Fatalf("full bus occupancy: got (%d,%d,%d,%d) want (1,1,1,1)", s, r, resp, tl)
-	}
-
-	// Frozen V1 verdict table for the Bus (kept separate from the plane
-	// RequestBodyAccess registry owned by Tasks 3.1/3.2): occupied
-	// submit/request-part/tool chains block; the response-part chain is
-	// response-only only with the no-request-content proof above. No chain is
-	// wire-contracted.
-	const (
-		lp33CanonicalRequired = "canonical_required_when_occupied"
-		lp33ResponseOnly      = "response_only_iff_proven"
-	)
-	verdicts := map[string]string{
-		"submit":        lp33CanonicalRequired,
-		"requestParts":  lp33CanonicalRequired,
-		"tools":         lp33CanonicalRequired,
-		"responseParts": lp33ResponseOnly,
-	}
-	if len(verdicts) != 4 {
-		t.Fatalf("bus verdict table must cover exactly the four bus chains, got %d", len(verdicts))
-	}
-	for chain, verdict := range verdicts {
-		if verdict != lp33CanonicalRequired && verdict != lp33ResponseOnly {
-			t.Fatalf("chain %s has unexpected verdict %q: no wire contract exists in V1", chain, verdict)
-		}
-		if verdict == lp33ResponseOnly && chain != "responseParts" {
-			t.Fatalf("only the responseParts chain may claim response-only, got %s", chain)
-		}
 	}
 }

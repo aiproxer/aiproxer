@@ -5,7 +5,6 @@ package terminalpolicy
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"mime"
@@ -14,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/aiproxer/aiproxer/internal/standardplugins/featurehost/sessionpolicy"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 const defaultMaxBodyBytes int64 = 64 << 10
@@ -257,12 +257,12 @@ type putBody struct {
 }
 
 func (b *putBody) UnmarshalJSON(data []byte) error {
-	dec := json.NewDecoder(bytes.NewReader(data))
+	dec := jsoncodec.NewDecoder(bytes.NewReader(data))
 	start, err := dec.Token()
 	if err != nil {
 		return err
 	}
-	if delim, ok := start.(json.Delim); !ok || delim != '{' {
+	if delim, ok := start.(jsoncodec.Delim); !ok || delim != '{' {
 		return errors.New("object required")
 	}
 	seen := false
@@ -286,7 +286,7 @@ func (b *putBody) UnmarshalJSON(data []byte) error {
 	if err != nil {
 		return err
 	}
-	if delim, ok := end.(json.Delim); !ok || delim != '}' || !seen {
+	if delim, ok := end.(jsoncodec.Delim); !ok || delim != '}' || !seen {
 		return errors.New("exact enabled field required")
 	}
 	return nil
@@ -307,7 +307,7 @@ func decodePut(w http.ResponseWriter, r *http.Request, maxBytes int64) (*bool, b
 		writeError(w, http.StatusUnsupportedMediaType, "unsupported_media_type")
 		return nil, false
 	}
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBytes))
+	dec := jsoncodec.NewDecoder(http.MaxBytesReader(w, r.Body, maxBytes))
 	dec.DisallowUnknownFields()
 	var body putBody
 	if err := dec.Decode(&body); err != nil || body.Enabled == nil {
@@ -380,7 +380,7 @@ func writeError(w http.ResponseWriter, status int, code string) {
 func writeJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(value)
+	_ = jsoncodec.NewEncoder(w).Encode(value)
 }
 
 var _ http.Handler = (*handler)(nil)

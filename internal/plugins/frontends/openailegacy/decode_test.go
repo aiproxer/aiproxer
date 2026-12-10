@@ -25,6 +25,18 @@ func readGolden(t *testing.T, name string) []byte {
 	return b
 }
 
+func TestDecodeChatPreservesNonblankMessageBoundaryWhitespace(t *testing.T) {
+	const text = "\n  a user message\t \n"
+	body := []byte(`{"model":"gpt-6.2-astra","messages":[{"role":"user","content":"\n  a user message\t \n"}]}`)
+	decoded, err := openailegacy.DecodeChatRequest(body, openailegacy.DecodeOptions{RouteSelector: "openai:gpt-6.2-astra"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := decoded.Call.Items[0].Content[0].Text; got != text {
+		t.Fatalf("decoded text = %q, want %q", got, text)
+	}
+}
+
 func TestDecodeChatOutputCap(t *testing.T) {
 	for _, tc := range []struct {
 		name, fields     string
@@ -83,14 +95,14 @@ func TestDecodeChat_textNonStream(t *testing.T) {
 	if got := d.Call.Route.Selector; got != "stub:gpt-4o-mini" {
 		t.Fatalf("route %q", got)
 	}
-	if len(d.Call.Messages) != 1 || d.Call.Messages[0].Role != aipapi.RoleUser {
-		t.Fatalf("messages: %+v", d.Call.Messages)
+	if len(d.Call.Items) != 1 || d.Call.Items[0].Role != aipapi.RoleUser {
+		t.Fatalf("messages: %+v", d.Call.Items)
 	}
-	if len(d.Call.Messages[0].Parts) != 1 || d.Call.Messages[0].Parts[0].Kind != aipapi.PartText {
-		t.Fatalf("parts: %+v", d.Call.Messages[0].Parts)
+	if len(d.Call.Items[0].Content) != 1 || d.Call.Items[0].Content[0].Kind != aipapi.ContentPartText {
+		t.Fatalf("parts: %+v", d.Call.Items[0].Content)
 	}
-	if d.Call.Messages[0].Parts[0].Text != "ping" {
-		t.Fatalf("text %q", d.Call.Messages[0].Parts[0].Text)
+	if d.Call.Items[0].Content[0].Text != "ping" {
+		t.Fatalf("text %q", d.Call.Items[0].Content[0].Text)
 	}
 	if d.Call.Tools == nil {
 		t.Fatal("expected empty tools slice, got nil")
@@ -207,20 +219,20 @@ func TestDecodeChat_multimodal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	parts := d.Call.Messages[0].Parts
+	parts := d.Call.Items[0].Content
 	if len(parts) != 3 {
 		t.Fatalf("want 3 parts, got %d", len(parts))
 	}
-	if parts[0].Kind != aipapi.PartText || parts[0].Text != "describe attachments" {
+	if parts[0].Kind != aipapi.ContentPartText || parts[0].Text != "describe attachments" {
 		t.Fatalf("part0: %+v", parts[0])
 	}
-	if parts[1].Kind != aipapi.PartImageRef || !strings.Contains(parts[1].ImageRef, "base64,") {
+	if parts[1].Kind != aipapi.ContentPartImageRef || !strings.Contains(parts[1].ImageRef, "base64,") {
 		t.Fatalf("part1: %+v", parts[1])
 	}
 	if parts[1].ImageMIME != "image/png" {
 		t.Fatalf("image mime %q", parts[1].ImageMIME)
 	}
-	if parts[2].Kind != aipapi.PartFileRef || parts[2].FileMIME != "application/pdf" {
+	if parts[2].Kind != aipapi.ContentPartFileRef || parts[2].FileMIME != "application/pdf" {
 		t.Fatalf("part2: %+v", parts[2])
 	}
 	if err := d.Call.Validate(); err != nil {
@@ -336,11 +348,11 @@ func TestDecodeChat_assistantToolCalls(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(d.Call.Messages) != 1 || len(d.Call.Messages[0].Parts) != 1 {
-		t.Fatalf("parts: %#v", d.Call.Messages)
+	if len(d.Call.Items) != 1 || d.Call.Items[0].ToolCall == nil {
+		t.Fatalf("parts: %#v", d.Call.Items)
 	}
-	if d.Call.Messages[0].Parts[0].Kind != aipapi.PartJSON {
-		t.Fatalf("want PartJSON, got %#v", d.Call.Messages[0].Parts[0])
+	if d.Call.Items[0].Kind != aipapi.ItemKindToolCall {
+		t.Fatalf("want tool call, got %#v", d.Call.Items[0])
 	}
 	if err := d.Call.Validate(); err != nil {
 		t.Fatal(err)
@@ -363,11 +375,11 @@ func TestDecodeChat_assistantToolCallsEmptyContentString(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if len(d.Call.Messages) != 1 || len(d.Call.Messages[0].Parts) != 1 {
-		t.Fatalf("parts: %#v", d.Call.Messages)
+	if len(d.Call.Items) != 1 || d.Call.Items[0].ToolCall == nil {
+		t.Fatalf("parts: %#v", d.Call.Items)
 	}
-	if d.Call.Messages[0].Parts[0].Kind != aipapi.PartJSON {
-		t.Fatalf("want PartJSON, got %#v", d.Call.Messages[0].Parts[0])
+	if d.Call.Items[0].Kind != aipapi.ItemKindToolCall {
+		t.Fatalf("want tool call, got %#v", d.Call.Items[0])
 	}
 	if err := d.Call.Validate(); err != nil {
 		t.Fatal(err)
@@ -390,12 +402,12 @@ func TestDecodeChat_emptyAssistantMessageIsSkipped(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if got := len(d.Call.Messages); got != 2 {
+	if got := len(d.Call.Items); got != 2 {
 		t.Fatalf("messages = %d, want 2", got)
 	}
-	for _, m := range d.Call.Messages {
+	for _, m := range d.Call.Items {
 		if m.Role == aipapi.RoleAssistant {
-			t.Fatalf("empty assistant message was not skipped: %#v", d.Call.Messages)
+			t.Fatalf("empty assistant message was not skipped: %#v", d.Call.Items)
 		}
 	}
 	if err := d.Call.Validate(); err != nil {
@@ -436,8 +448,8 @@ func TestDecodeChat_assistantFunctionCallLegacy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(d.Call.Messages[0].Parts) != 2 {
-		t.Fatalf("parts: %d", len(d.Call.Messages[0].Parts))
+	if len(d.Call.Items) != 2 || d.Call.Items[1].ToolCall == nil {
+		t.Fatalf("items: %+v", d.Call.Items)
 	}
 	if err := d.Call.Validate(); err != nil {
 		t.Fatal(err)
@@ -461,15 +473,12 @@ func TestDecodeChat_assistantFunctionCallNamesPart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	parts := d.Call.Messages[0].Parts
-	if len(parts) != 1 || parts[0].Kind != aipapi.PartJSON {
-		t.Fatalf("parts = %+v, want one PartJSON", parts)
+	if len(d.Call.Items) != 1 || d.Call.Items[0].ToolCall == nil {
+		t.Fatalf("want one modern tool call, got %+v", d.Call.Items)
 	}
-	if parts[0].ToolName != "legacy_fn" {
-		t.Fatalf("ToolName = %q, want %q", parts[0].ToolName, "legacy_fn")
-	}
-	if parts[0].ToolCallID != "" {
-		t.Fatalf("ToolCallID = %q, want empty (function_call has no wire id)", parts[0].ToolCallID)
+	call := d.Call.Items[0].ToolCall
+	if call.Name != "legacy_fn" || call.CallID != "chat-function-0" || call.Arguments != `{"q":"x"}` {
+		t.Fatalf("normalized function_call: %+v", call)
 	}
 }
 
@@ -486,15 +495,15 @@ func TestDecodeChat_toolRoleMessage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(d.Call.Messages) != 2 {
-		t.Fatalf("messages: %+v", d.Call.Messages)
+	if len(d.Call.Items) != 2 {
+		t.Fatalf("messages: %+v", d.Call.Items)
 	}
-	tm := d.Call.Messages[1]
-	if tm.Role != aipapi.RoleTool || len(tm.Parts) != 1 || tm.Parts[0].Kind != aipapi.PartToolResult {
+	tm := d.Call.Items[1]
+	if tm.Kind != aipapi.ItemKindToolResult || tm.ToolResult == nil {
 		t.Fatalf("tool message: %+v", tm)
 	}
-	if tm.Parts[0].ToolCallID != "call_abc" {
-		t.Fatalf("tool_call_id: %+v", tm.Parts[0])
+	if tm.ToolResult.CallID != "call_abc" {
+		t.Fatalf("tool_call_id: %+v", tm.ToolResult)
 	}
 	if err := d.Call.Validate(); err != nil {
 		t.Fatal(err)
@@ -514,14 +523,11 @@ func TestDecodeChat_toolRoleMessageArrayContent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tm := d.Call.Messages[1]
-	if len(tm.Parts) != 1 {
-		t.Fatalf("tool message parts: %+v", tm.Parts)
+	tm := d.Call.Items[1]
+	if tm.Kind != aipapi.ItemKindToolResult || tm.ToolResult == nil || !tm.ToolResult.RawOutput {
+		t.Fatalf("want raw tool result, got %+v", tm)
 	}
-	if tm.Parts[0].Kind != aipapi.PartToolResult {
-		t.Fatalf("want tool_result part, got %v", tm.Parts[0].Kind)
-	}
-	testkit.AssertJSONEqual(t, []byte(`[{"type":"text","text":"ok"}]`), []byte(tm.Parts[0].Content))
+	testkit.AssertJSONEqual(t, []byte(`[{"type":"text","text":"ok"}]`), []byte(tm.ToolResult.Output))
 }
 
 func TestDecodeChat_toolRoleMessageEmptyContent(t *testing.T) {
@@ -591,8 +597,8 @@ func TestDecodeChat_developerRoleMapsToSystem(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(d.Call.Messages) != 1 || d.Call.Messages[0].Role != aipapi.RoleSystem {
-		t.Fatalf("messages: %+v", d.Call.Messages)
+	if len(d.Call.Items) != 1 || d.Call.Items[0].Role != aipapi.RoleSystem {
+		t.Fatalf("messages: %+v", d.Call.Items)
 	}
 	if err := d.Call.Validate(); err != nil {
 		t.Fatal(err)
@@ -811,28 +817,16 @@ func TestDecodeChat_skipsEmptyNamedToolCallFragments(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(d.Call.Messages) != 3 {
-		t.Fatalf("messages len=%d want 3 (user+assistant+tool); got %+v", len(d.Call.Messages), d.Call.Messages)
+	if len(d.Call.Items) != 3 {
+		t.Fatalf("messages len=%d want 3 (user+assistant+tool); got %+v", len(d.Call.Items), d.Call.Items)
 	}
-	asst := d.Call.Messages[1]
-	if asst.Role != aipapi.RoleAssistant {
-		t.Fatalf("message[1] role=%q", asst.Role)
+	asst := d.Call.Items[1]
+	if asst.Kind != aipapi.ItemKindToolCall || asst.ToolCall == nil || asst.ToolCall.CallID != "call_good" || asst.ToolCall.Name != "web_search" {
+		t.Fatalf("kept assistant call: %+v", asst)
 	}
-	var toolParts []aipapi.Part
-	for _, p := range asst.Parts {
-		if p.Kind == aipapi.PartJSON && p.ToolName != "" {
-			toolParts = append(toolParts, p)
-		}
-	}
-	if len(toolParts) != 1 {
-		t.Fatalf("assistant tool parts=%d want 1; parts=%+v", len(toolParts), asst.Parts)
-	}
-	if toolParts[0].ToolCallID != "call_good" || toolParts[0].ToolName != "web_search" {
-		t.Fatalf("kept tool part: %+v", toolParts[0])
-	}
-	tool := d.Call.Messages[2]
-	if tool.Role != aipapi.RoleTool || len(tool.Parts) != 1 || tool.Parts[0].ToolCallID != "call_good" {
-		t.Fatalf("tool message: %+v", tool)
+	tool := d.Call.Items[2]
+	if tool.Kind != aipapi.ItemKindToolResult || tool.ToolResult == nil || tool.ToolResult.CallID != "call_good" {
+		t.Fatalf("tool result: %+v", tool)
 	}
 	if err := d.Call.Validate(); err != nil {
 		t.Fatal(err)

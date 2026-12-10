@@ -20,6 +20,25 @@ import (
 
 // helpers for ephemeral view tests
 
+func ephemeralCall(parts []aipapi.Part) aipapi.Call {
+	return aipapi.Call{Items: aipapi.NormalizedItems(aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: parts}}})}
+}
+
+func ephemeralReasoningTexts(call aipapi.Call) []string {
+	var out []string
+	for _, item := range call.Items {
+		if item.Kind == aipapi.ItemKindReasoning && item.Reasoning != nil && item.Reasoning.Reasoning != nil {
+			out = append(out, item.Reasoning.Reasoning.Text)
+		}
+		for _, cp := range item.Content {
+			if cp.Kind == aipapi.ContentPartReasoning && cp.Reasoning != nil {
+				out = append(out, cp.Reasoning.Text)
+			}
+		}
+	}
+	return out
+}
+
 func ephemeralSemanticPart(text string) aipapi.Part {
 	return aipapi.Part{Kind: aipapi.PartReasoning, Reasoning: &aipapi.ReasoningPart{Dialect: aipapi.ReasoningDialectOpenAIChatTextV1, Text: text}}
 }
@@ -224,15 +243,29 @@ func TestBuildEphemeralArtifact_StoreSnapshotUnchangedAfterCallAndMutation(t *te
 		Compression:       cfg,
 	}
 	xform := NewAttemptTransformWithCompanionPolicyServicesAndStage(cfgActive, store, CompressionServices{EgressPolicy: fakeAllowPolicy{version: cfg.EgressPolicyRef}, Sanitizer: fakeSan{}}, CompanionPolicy{}, nil)
-	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: visible}}}
+	call := ephemeralCall(visible)
 	meta := request.AttemptMeta{BackendID: "be", Model: "m", Session: session.SessionView{AuthoritativeSessionID: "sess-store-unchanged"}, ReplaySupport: aipapi.ReasoningReplaySupport{Dialects: []aipapi.ReasoningDialect{aipapi.ReasoningDialectOpenAIChatTextV1}}, Scope: scope.PrincipalScopeView{PrincipalID: scope.Known("user-1")}}
 	_, err := xform.HandleAttempt(context.Background(), &call, meta, request.Services{})
 	if err != nil {
 		t.Fatalf("handle: %v", err)
 	}
 	// Mutate call after handle
-	if len(call.Messages[0].Parts) > 0 && call.Messages[0].Parts[0].Reasoning != nil {
-		call.Messages[0].Parts[0].Reasoning.Text = "post-mutate"
+	for i := range call.Items {
+		if call.Items[i].Kind == aipapi.ItemKindReasoning && call.Items[i].Reasoning != nil && call.Items[i].Reasoning.Reasoning != nil {
+			call.Items[i].Reasoning.Reasoning.Text = "post-mutate"
+			break
+		}
+		mutated := false
+		for j := range call.Items[i].Content {
+			if call.Items[i].Content[j].Kind == aipapi.ContentPartReasoning && call.Items[i].Content[j].Reasoning != nil {
+				call.Items[i].Content[j].Reasoning.Text = "post-mutate"
+				mutated = true
+				break
+			}
+		}
+		if mutated {
+			break
+		}
 	}
 	snapAfterHandle, _ := store.Snapshot(context.Background(), partition)
 	if snapAfterHandle[0].Reasoning[0].Part.Reasoning.Text == "post-mutate" {
@@ -418,10 +451,8 @@ func TestBuildEphemeralArtifact_ToolsOrdinaryCallUnchanged(t *testing.T) {
 	// Build call with tools, files, media, ordinary text
 	toolDef := aipapi.ToolDef{Name: "my_tool", Description: "desc", Parameters: json.RawMessage(`{"type":"object"}`)}
 	// Call is missing reasoning, but has tools and visible text
-	call := aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("visible answer"), filePart, imagePart}}},
-		Tools:    []aipapi.ToolDef{toolDef},
-	}
+	call := ephemeralCall([]aipapi.Part{aipapi.TextPart("visible answer"), filePart, imagePart})
+	call.Tools = []aipapi.ToolDef{toolDef}
 	cfgActive := Config{
 		Action: ActionRestore, OnUnrepresentable: PolicyReject, OnStateError: PolicyLogSkip, OnAmbiguous: PolicyLogSkip,
 		State:       StateConfig{TTL: time.Hour, MaxTurnsPerSession: 10, MaxReasoningBytesPerTurn: 4096, MaxSessionBytes: 100000},
@@ -431,7 +462,6 @@ func TestBuildEphemeralArtifact_ToolsOrdinaryCallUnchanged(t *testing.T) {
 	xform := NewAttemptTransformWithCompanionPolicyServicesAndStage(cfgActive, store, CompressionServices{EgressPolicy: fakeAllowPolicy{version: cfg.EgressPolicyRef}, Sanitizer: fakeSan{}}, CompanionPolicy{}, nil)
 	meta := request.AttemptMeta{BackendID: "be", Model: "m", Session: session.SessionView{AuthoritativeSessionID: "sess-tools"}, ReplaySupport: aipapi.ReasoningReplaySupport{Dialects: []aipapi.ReasoningDialect{aipapi.ReasoningDialectOpenAIChatTextV1}}, Scope: scope.PrincipalScopeView{PrincipalID: scope.Known("user-1")}}
 	origTools := append([]aipapi.ToolDef(nil), call.Tools...)
-	origParts := append([]aipapi.Part(nil), call.Messages[0].Parts...)
 	_, err := xform.HandleAttempt(context.Background(), &call, meta, request.Services{})
 	if err != nil {
 		t.Fatalf("handle: %v", err)
@@ -444,48 +474,49 @@ func TestBuildEphemeralArtifact_ToolsOrdinaryCallUnchanged(t *testing.T) {
 	foundVisible := false
 	foundFile := false
 	foundImage := false
-	for _, p := range call.Messages[0].Parts {
-		if p.Kind == aipapi.PartText && p.Text == "visible answer" {
-			foundVisible = true
-		}
-		if p.Kind == aipapi.PartFileRef && p.FileRef == "file-ref" {
-			foundFile = true
-		}
-		if p.Kind == aipapi.PartImageRef && p.ImageRef == "img-ref" {
-			foundImage = true
+	for _, item := range call.Items {
+		for _, cp := range item.Content {
+			if cp.Kind == aipapi.ContentPartText && cp.Text == "visible answer" {
+				foundVisible = true
+			}
+			if cp.Kind == aipapi.ContentPartFileRef && cp.FileRef == "file-ref" {
+				foundFile = true
+			}
+			if cp.Kind == aipapi.ContentPartImageRef && cp.ImageRef == "img-ref" {
+				foundImage = true
+			}
 		}
 	}
 	if !foundVisible || !foundFile || !foundImage {
-		t.Fatalf("ordinary parts not preserved: visible %v file %v image %v parts %+v", foundVisible, foundFile, foundImage, call.Messages[0].Parts)
+		t.Fatalf("ordinary parts not preserved: visible %v file %v image %v items %+v", foundVisible, foundFile, foundImage, call.Items)
 	}
 	// Reasoning should be surrogate text, not original
 	foundSurrogate := false
-	for _, p := range call.Messages[0].Parts {
-		if p.Kind == aipapi.PartReasoning && p.Reasoning.Text == "compressed" {
+	for _, text := range ephemeralReasoningTexts(call) {
+		if text == "compressed" {
 			foundSurrogate = true
 		}
 	}
 	if !foundSurrogate {
-		t.Fatalf("surrogate reasoning not found in call parts %+v", call.Messages[0].Parts)
+		t.Fatalf("surrogate reasoning not found in call items %+v", call.Items)
 	}
 	// Ordinary call with no missing (client preserved) should not be overwritten
 	preservedPart := ephemeralSemanticPart(strings.Repeat("a", 20))
-	call2 := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{preservedPart, aipapi.TextPart("visible answer"), filePart, imagePart}}}}
+	call2 := ephemeralCall([]aipapi.Part{preservedPart, aipapi.TextPart("visible answer"), filePart, imagePart})
 	_, err = xform.HandleAttempt(context.Background(), &call2, meta, request.Services{})
 	if err != nil {
 		t.Fatalf("handle2: %v", err)
 	}
 	// Ensure client thought preserved, not overwritten with surrogate
-	if call2.Messages[0].Parts[0].Reasoning.Text != strings.Repeat("a", 20) {
-		t.Fatalf("client preserved should not be overwritten, got %q", call2.Messages[0].Parts[0].Reasoning.Text)
+	if texts := ephemeralReasoningTexts(call2); len(texts) == 0 || texts[0] != strings.Repeat("a", 20) {
+		t.Fatalf("client preserved should not be overwritten, got %q", texts)
 	}
 	// No surrogate should have been injected (still original)
-	for _, p := range call2.Messages[0].Parts {
-		if p.Kind == aipapi.PartReasoning && p.Reasoning.Text == "compressed" {
+	for _, text := range ephemeralReasoningTexts(call2) {
+		if text == "compressed" {
 			t.Fatalf("preserved call should not get surrogate")
 		}
 	}
-	_ = origParts
 }
 
 func TestBuildEphemeralArtifact_Idempotence(t *testing.T) {
@@ -538,20 +569,20 @@ func TestBuildEphemeralArtifact_Idempotence(t *testing.T) {
 		Compression: cfg,
 	}
 	xform := NewAttemptTransformWithCompanionPolicyServicesAndStage(cfgActive, store, CompressionServices{EgressPolicy: fakeAllowPolicy{version: cfg.EgressPolicyRef}, Sanitizer: fakeSan{}}, CompanionPolicy{}, nil)
-	call1 := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: visible}}}
+	call1 := ephemeralCall(visible)
 	meta := request.AttemptMeta{BackendID: "be", Model: "m", Session: session.SessionView{AuthoritativeSessionID: "sess-idem"}, ReplaySupport: aipapi.ReasoningReplaySupport{Dialects: []aipapi.ReasoningDialect{aipapi.ReasoningDialectOpenAIChatTextV1}}, Scope: scope.PrincipalScopeView{PrincipalID: scope.Known("user-1")}}
 	_, err := xform.HandleAttempt(context.Background(), &call1, meta, request.Services{})
 	if err != nil {
 		t.Fatalf("handle1: %v", err)
 	}
 	// Clone call1 to call2 for second attempt with same missing input (fresh call missing reasoning)
-	call2 := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: visible}}}
+	call2 := ephemeralCall(visible)
 	_, err = xform.HandleAttempt(context.Background(), &call2, meta, request.Services{})
 	if err != nil {
 		t.Fatalf("handle2: %v", err)
 	}
-	if !reflect.DeepEqual(call1.Messages, call2.Messages) {
-		t.Fatalf("idempotent handle: first %+v second %+v", call1.Messages, call2.Messages)
+	if !reflect.DeepEqual(call1.Items, call2.Items) {
+		t.Fatalf("idempotent handle: first %+v second %+v", call1.Items, call2.Items)
 	}
 	// Also verify that calling BuildEphemeralArtifacts twice yields same
 	decisions := map[string]ReasoningViewResult{snapArt.ID: {Kind: ViewSurrogate}}
@@ -609,26 +640,26 @@ func TestEphemeralView_ShadowAlwaysOriginal(t *testing.T) {
 		Compression: cfg,
 	}
 	xform := NewAttemptTransformWithCompanionPolicyServicesAndStage(cfgShadow, store, CompressionServices{EgressPolicy: fakeAllowPolicy{version: cfg.EgressPolicyRef}, Sanitizer: fakeSan{}}, CompanionPolicy{}, nil)
-	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: visible}}}
+	call := ephemeralCall(visible)
 	meta := request.AttemptMeta{BackendID: "be", Model: "m", Session: session.SessionView{AuthoritativeSessionID: "sess-shadow-ephemeral"}, ReplaySupport: aipapi.ReasoningReplaySupport{Dialects: []aipapi.ReasoningDialect{aipapi.ReasoningDialectOpenAIChatTextV1}}, Scope: scope.PrincipalScopeView{PrincipalID: scope.Known("user-1")}}
 	_, err := xform.HandleAttempt(context.Background(), &call, meta, request.Services{})
 	if err != nil {
 		t.Fatalf("handle shadow: %v", err)
 	}
 	// Shadow must not contain surrogated text "compressed"
-	for _, p := range call.Messages[0].Parts {
-		if p.Reasoning != nil && p.Reasoning.Text == "compressed" {
+	for _, text := range ephemeralReasoningTexts(call) {
+		if text == "compressed" {
 			t.Fatalf("shadow must remain original, got surrogate")
 		}
 	}
 	foundOriginal := false
-	for _, p := range call.Messages[0].Parts {
-		if p.Reasoning != nil && p.Reasoning.Text == strings.Repeat("a", 20) {
+	for _, text := range ephemeralReasoningTexts(call) {
+		if text == strings.Repeat("a", 20) {
 			foundOriginal = true
 		}
 	}
 	if !foundOriginal {
-		t.Fatalf("shadow should have original reasoning, got %+v", call.Messages[0].Parts)
+		t.Fatalf("shadow should have original reasoning, got %+v", call.Items)
 	}
 }
 

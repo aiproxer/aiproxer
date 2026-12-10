@@ -154,8 +154,8 @@ func TestWireErrorCharacterization_mediaSourceErrors(t *testing.T) {
 	// Claude Messages defines the source unions and Claude API errors defines the envelope.
 	// https://platform.claude.com/docs/en/api/messages
 	// https://platform.claude.com/docs/en/api/errors
-	// AIProxer file ID and text/content source gaps are tracked in
-	// https://github.com/aiproxer/aiproxer-enterprise/issues/2221.
+	// AIProxer does not accept the file ID and text/content sources here, so
+	// the vendor error for them is not reproduced. https://github.com/aiproxer/aiproxer/issues/869
 	for name, tc := range map[string]struct {
 		block string
 		want  string

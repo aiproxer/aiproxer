@@ -3,7 +3,6 @@ package openresponses
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/core/routing"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/routeselect"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/sessionwire"
@@ -41,9 +41,10 @@ type DecodeCompactOptions struct {
 
 // DecodedCompact holds the outcome of authenticated compact request decoding.
 type DecodedCompact struct {
-	Call          *aipapi.Call
-	Requirements  aipapi.ProtocolRequirements
-	RouteSelector string
+	DirectiveSourceMappingComplete bool
+	Call                           *aipapi.Call
+	Requirements                   aipapi.ProtocolRequirements
+	RouteSelector                  string
 	// RouteOrigin names why the route was chosen: the client named it, or the
 	// proxy chose its default route.
 	RouteOrigin   routing.RouteOrigin
@@ -69,10 +70,11 @@ type DecodeCreateOptions struct {
 
 // DecodedCreate holds the outcome of authenticated create request decoding.
 type DecodedCreate struct {
-	Call          *aipapi.Call
-	Requirements  aipapi.ProtocolRequirements
-	Stream        bool
-	RouteSelector string
+	DirectiveSourceMappingComplete bool
+	Call                           *aipapi.Call
+	Requirements                   aipapi.ProtocolRequirements
+	Stream                         bool
+	RouteSelector                  string
 	// RouteOrigin names why the route was chosen: the client named it, the
 	// proxy chose its default route, or the route stays absent for a
 	// continuation to restore from its parent lineage.
@@ -84,6 +86,9 @@ type DecodedCreate struct {
 	Store              bool
 	ExplicitStore      *bool
 	AuthDecision       sdkauth.Decision
+	// spill owns transport-decoded spill content until the request finishes.
+	// HTTP create owns its session in frontendpipe; only the WebSocket turn sets it.
+	spill io.Closer
 }
 
 // Authorizer performs request-path authentication checks before body parsing or continuation store work.
@@ -162,7 +167,14 @@ func decodeCreateBody(ctx context.Context, body []byte, opts DecodeCreateOptions
 	if limits == (proto.Limits{}) {
 		limits = proto.DefaultLimits()
 	}
-	wireParam, canonicalCall, err := proto.DecodeRequest(body, limits)
+	var wireParam *proto.WireResponseParam
+	var canonicalCall aipapi.Call
+	var err error
+	if kind == createDecodeHTTP {
+		wireParam, canonicalCall, err = proto.DecodeHTTPCreateRequest(body, limits)
+	} else {
+		wireParam, canonicalCall, err = proto.DecodeRequest(body, limits)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", proto.ErrDecodeFailed, err)
 	}
@@ -232,39 +244,40 @@ func decodeCreateBody(ctx context.Context, body []byte, opts DecodeCreateOptions
 		return nil, fmt.Errorf("%w: %w", proto.ErrDecodeFailed, err)
 	}
 
-	if err := canonicalCall.Validate(); err != nil {
+	if err := canonicalCall.ValidateForAssembly(); err != nil {
 		return nil, fmt.Errorf("%w: canonical request: %w", proto.ErrDecodeFailed, err)
 	}
 
 	return &DecodedCreate{
-		Call:               &canonicalCall,
-		Requirements:       aipapi.DeriveProtocolRequirements(canonicalCall),
-		Stream:             stream || kind == createDecodeWebSocket,
-		RouteSelector:      modelStr,
-		RouteOrigin:        route.Origin,
-		ModelFallback:      route.ModelFallback,
-		registryModelRoute: route,
-		Model:              clientModel,
-		PreviousResponseID: prevID,
-		Store:              store,
-		ExplicitStore:      explicitStore,
+		DirectiveSourceMappingComplete: wireParam.DirectiveSourceMappingComplete && prevID == "",
+		Call:                           &canonicalCall,
+		Requirements:                   aipapi.DeriveProtocolRequirements(canonicalCall),
+		Stream:                         stream || kind == createDecodeWebSocket,
+		RouteSelector:                  modelStr,
+		RouteOrigin:                    route.Origin,
+		ModelFallback:                  route.ModelFallback,
+		registryModelRoute:             route,
+		Model:                          clientModel,
+		PreviousResponseID:             prevID,
+		Store:                          store,
+		ExplicitStore:                  explicitStore,
 	}, nil
 }
 
 func splitStreamControl(body []byte) ([]byte, bool, error) {
-	dec := json.NewDecoder(bytes.NewReader(body))
+	dec := jsoncodec.NewDecoder(bytes.NewReader(body))
 	dec.UseNumber()
 	tok, err := dec.Token()
 	if err != nil {
 		return nil, false, fmt.Errorf("%w: invalid stream control", proto.ErrDecodeFailed)
 	}
-	delim, ok := tok.(json.Delim)
+	delim, ok := tok.(jsoncodec.Delim)
 	if !ok || delim != '{' {
 		return nil, false, fmt.Errorf("%w: request must be an object", proto.ErrDecodeFailed)
 	}
 	type field struct {
 		key      string
-		raw      json.RawMessage
+		raw      jsoncodec.RawMessage
 		keyStart int
 		valueEnd int
 	}
@@ -280,7 +293,7 @@ func splitStreamControl(body []byte) ([]byte, bool, error) {
 			return nil, false, fmt.Errorf("%w: duplicate request field %q", proto.ErrDecodeFailed, key)
 		}
 		keyEnd := int(dec.InputOffset())
-		var raw json.RawMessage
+		var raw jsoncodec.RawMessage
 		if err := dec.Decode(&raw); err != nil {
 			return nil, false, fmt.Errorf("%w: invalid request field %q", proto.ErrDecodeFailed, key)
 		}
@@ -299,7 +312,7 @@ func splitStreamControl(body []byte) ([]byte, bool, error) {
 		return nil, false, fmt.Errorf("%w: trailing request data", proto.ErrDecodeFailed)
 	}
 	streamIndex := -1
-	var streamRaw json.RawMessage
+	var streamRaw jsoncodec.RawMessage
 	for i, item := range fields {
 		if item.key == "stream" {
 			streamIndex = i
@@ -311,7 +324,7 @@ func splitStreamControl(body []byte) ([]byte, bool, error) {
 		return body, false, nil
 	}
 	var stream bool
-	if err := json.Unmarshal(streamRaw, &stream); err != nil {
+	if err := jsoncodec.UnmarshalValidated(streamRaw, &stream); err != nil {
 		return nil, false, fmt.Errorf("%w: stream must be a boolean", proto.ErrDecodeFailed)
 	}
 	start := fields[streamIndex].keyStart
@@ -378,12 +391,12 @@ func commaAfter(data []byte, end int) int {
 	return end
 }
 
-func decodeMetadata(raw json.RawMessage) (map[string]string, error) {
+func decodeMetadata(raw jsoncodec.RawMessage) (map[string]string, error) {
 	if len(strings.TrimSpace(string(raw))) == 0 || strings.TrimSpace(string(raw)) == "null" {
 		return nil, nil
 	}
 	var metadata map[string]string
-	if err := json.Unmarshal(raw, &metadata); err != nil {
+	if err := jsoncodec.UnmarshalValidated(raw, &metadata); err != nil {
 		return nil, err
 	}
 	return metadata, nil
@@ -418,29 +431,29 @@ var createUnsupportedControls = []unsupportedControl{
 	{"max_tool_calls", func(p *proto.WireResponseParam) bool { return p.MaxToolCalls != nil }},
 }
 
-func supportedTextFormat(raw json.RawMessage) bool {
+func supportedTextFormat(raw jsoncodec.RawMessage) bool {
 	if !isPresentNonNullJSON(raw) {
 		return true
 	}
 	var text struct {
-		Format json.RawMessage `json:"format"`
+		Format jsoncodec.RawMessage `json:"format"`
 	}
-	if json.Unmarshal(raw, &text) != nil {
+	if jsoncodec.UnmarshalValidated(raw, &text) != nil {
 		return false
 	}
 	if len(text.Format) == 0 || bytes.Equal(bytes.TrimSpace(text.Format), []byte("null")) {
-		var fields map[string]json.RawMessage
-		if json.Unmarshal(raw, &fields) != nil {
+		var fields map[string]jsoncodec.RawMessage
+		if jsoncodec.UnmarshalValidated(raw, &fields) != nil {
 			return false
 		}
 		return len(fields) == 0 || (len(fields) == 1 && fields["format"] != nil)
 	}
-	var f map[string]json.RawMessage
-	if json.Unmarshal(text.Format, &f) != nil || len(f) != 1 {
+	var f map[string]jsoncodec.RawMessage
+	if jsoncodec.UnmarshalValidated(text.Format, &f) != nil || len(f) != 1 {
 		return false
 	}
 	var typ string
-	if json.Unmarshal(f["type"], &typ) != nil {
+	if jsoncodec.UnmarshalValidated(f["type"], &typ) != nil {
 		return false
 	}
 	return typ == "text" || typ == "json_object"
@@ -537,8 +550,8 @@ func AuthenticateAndDecodeCompact(ctx context.Context, body []byte, opts DecodeC
 	}
 
 	// 2. Reject forbidden compact fields (stream, store, previous_response_id, background)
-	var rawMap map[string]json.RawMessage
-	if err := json.Unmarshal(body, &rawMap); err != nil {
+	var rawMap map[string]jsoncodec.RawMessage
+	if err := jsoncodec.Unmarshal(body, &rawMap); err != nil {
 		return nil, fmt.Errorf("%w: %w", proto.ErrDecodeFailed, err)
 	}
 	for _, forbidden := range []string{"stream", "store", "previous_response_id", "background"} {
@@ -625,12 +638,13 @@ func AuthenticateAndDecodeCompact(ctx context.Context, body []byte, opts DecodeC
 	}
 
 	return &DecodedCompact{
-		Call:          &canonicalCall,
-		Requirements:  requirements,
-		RouteSelector: modelStr,
-		RouteOrigin:   route.Origin,
-		ModelFallback: route.ModelFallback,
-		Model:         clientModel,
-		AuthDecision:  decision,
+		DirectiveSourceMappingComplete: wireParam.DirectiveSourceMappingComplete,
+		Call:                           &canonicalCall,
+		Requirements:                   requirements,
+		RouteSelector:                  modelStr,
+		RouteOrigin:                    route.Origin,
+		ModelFallback:                  route.ModelFallback,
+		Model:                          clientModel,
+		AuthDecision:                   decision,
 	}, nil
 }

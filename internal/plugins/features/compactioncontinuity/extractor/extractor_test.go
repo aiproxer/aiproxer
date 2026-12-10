@@ -49,6 +49,15 @@ func TestBuildRequestDetachedNoToolsIndependentRouteAndNoBranchExposure(t *testi
 	if request.Call == nil {
 		t.Fatal("nil child call")
 	}
+	if request.Call.Messages != nil || len(request.Call.Items) != 1 || len(request.Call.Instructions) != 1 {
+		t.Fatalf("extractor requires Items-only conversation and separate Instructions: %#v", request.Call)
+	}
+	if instruction := request.Call.Instructions[0]; instruction.Role != aipapi.RoleSystem || len(instruction.Parts) != 1 || instruction.Parts[0].Text != SystemPrompt {
+		t.Fatalf("extractor instructions = %#v", instruction)
+	}
+	if item := request.Call.Items[0]; item.Kind != aipapi.ItemKindMessage || item.Role != aipapi.RoleUser || len(item.Content) != 1 || item.Content[0].Kind != aipapi.ContentPartText {
+		t.Fatalf("extractor prompt item = %#v", item)
+	}
 	if request.Call.Route.Selector != "extractor:model-small" {
 		t.Fatalf("route = %q", request.Call.Route.Selector)
 	}
@@ -67,7 +76,7 @@ func TestBuildRequestDetachedNoToolsIndependentRouteAndNoBranchExposure(t *testi
 	if request.Call.Invocation.DeliveryMode != aipapi.DeliveryModeNonStreaming {
 		t.Fatalf("extractor child delivery mode = %q", request.Call.Invocation.DeliveryMode)
 	}
-	prompt := request.Call.Messages[0].Parts[0].Text + request.Call.Messages[1].Parts[0].Text
+	prompt := request.Call.Instructions[0].Parts[0].Text + request.Call.Items[0].Content[0].Text
 	if strings.Contains(prompt, branch) || strings.Contains(prompt, "session-parent") || strings.Contains(prompt, "a-parent") {
 		t.Fatalf("raw branch/lineage leaked into prompt: %q", prompt)
 	}

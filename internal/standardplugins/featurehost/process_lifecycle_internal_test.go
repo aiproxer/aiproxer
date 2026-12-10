@@ -10,23 +10,126 @@ package featurehost
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"net/netip"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/config"
+	coregeoip "github.com/aiproxer/aiproxer/internal/core/geoip"
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 	corestate "github.com/aiproxer/aiproxer/internal/core/state"
 	compactiondetect "github.com/aiproxer/aiproxer/internal/infra/compactiondetect"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/compactioncontinuity/state"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/interleavedthinking"
+	"github.com/aiproxer/aiproxer/internal/plugins/features/policyautomation"
 	"github.com/aiproxer/aiproxer/internal/standardplugins/featurehost/compaction"
 	"github.com/aiproxer/aiproxer/internal/standardplugins/featurehost/sessionpolicy"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/management"
 	aipstate "github.com/aiproxer/aiproxer/pkg/aipsdk/state"
 	"gopkg.in/yaml.v3"
 )
+
+func TestProcess_AdmissionPublisherReachesOwnerBeforeCriticalNotification(t *testing.T) {
+	t.Parallel()
+	owner := coregeoip.NewIPBlocks(time.Now)
+	manual := netip.MustParsePrefix("192.0.2.0/24")
+	if _, err := owner.Put(manual, 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(time.Hour)
+	automatic, err := coregeoip.PrepareAutomaticIPBlocks([]coregeoip.IPBlock{{Prefix: netip.MustParsePrefix("198.51.100.1/32"), ExpiresAt: &deadline}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner.InstallAutomatic(automatic)
+	installs, failures := 0, 0
+	ordered := false
+	r, err := NewProcess(context.Background(), ProcessInput{
+		Logger: slog.New(slog.DiscardHandler),
+		InstallAutomaticIPBlocks: func(prepared coregeoip.PreparedIPBlocks) {
+			installs++
+			owner.InstallAutomatic(prepared)
+			panic("after real install")
+		},
+		CriticalFailure: func() {
+			failures++
+			ordered = owner.Denied(netip.MustParseAddr("192.0.2.1")) && !owner.Denied(netip.MustParseAddr("198.51.100.1"))
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := r.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	def := policyautomation.SourceDefinition{URL: "https://feed.invalid/list", Mode: "reputation", RefreshInterval: time.Minute, MaxStale: time.Minute}
+	// The initial empty publication faults synchronously, before any HTTPS worker starts.
+	if _, err := r.policyAutomation.PutSource(context.Background(), "first", def, management.Grant{Actor: "management-api"}); !errors.Is(err, policyautomation.ErrCritical) {
+		t.Fatalf("uncertain publication: %v", err)
+	}
+	if _, err := r.policyAutomation.PutSource(context.Background(), "late", def, management.Grant{Actor: "management-api"}); !errors.Is(err, policyautomation.ErrClosed) {
+		t.Fatalf("terminal service accepted mutation: %v", err)
+	}
+	if installs != 1 || failures != 1 || !ordered || r.policyAutomation.Snapshot().Outcome != "publication_uncertain" {
+		t.Fatalf("owner callback not consumed: installs=%d failures=%d ordered=%v", installs, failures, ordered)
+	}
+}
+
+func TestProcess_AdmissionOwnerConstructionIsInertAndRollbackClosesAutomation(t *testing.T) {
+	t.Parallel()
+	for _, fail := range []bool{false, true} {
+		t.Run(fmt.Sprint("rollback=", fail), func(t *testing.T) {
+			owner := coregeoip.NewIPBlocks(time.Now)
+			installs, failures := 0, 0
+			var service *policyautomation.Service
+			fault := errors.New("later construction failed")
+			r, err := NewProcess(context.Background(), ProcessInput{
+				Logger: slog.New(slog.DiscardHandler),
+				InstallAutomaticIPBlocks: func(prepared coregeoip.PreparedIPBlocks) {
+					installs++
+					owner.InstallAutomatic(prepared)
+				},
+				CriticalFailure: func() { failures++ },
+				buildSteps: []constructionStep{{Name: "after admission owner", Construct: func(r *Runtime) error {
+					service = r.policyAutomation
+					if fail {
+						return fault
+					}
+					return nil
+				}}},
+			})
+			if fail {
+				if r != nil || !errors.Is(err, fault) {
+					t.Fatalf("rollback: runtime=%p error=%v", r, err)
+				}
+			} else {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := r.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if service == nil || !service.Snapshot().Closed {
+				t.Fatal("constructed service escaped its registered close owner")
+			}
+			def := policyautomation.SourceDefinition{URL: "https://feed.invalid/list", Mode: "reputation", RefreshInterval: time.Minute, MaxStale: time.Minute}
+			if _, err := service.PutSource(context.Background(), "late", def, management.Grant{Actor: "management-api"}); !errors.Is(err, policyautomation.ErrClosed) {
+				t.Fatalf("closed service accepted mutation: %v", err)
+			}
+			if installs != 0 || failures != 0 {
+				t.Fatalf("inert construction/close mutated owner: installs=%d critical=%d", installs, failures)
+			}
+		})
+	}
+}
 
 func TestProcess_CloseIdempotencyCounting(t *testing.T) {
 	t.Parallel()
@@ -64,14 +167,15 @@ func TestProcess_PartialConstructionRollback(t *testing.T) {
 
 	ctx := context.Background()
 	var order []string
+	cleanupErr := errors.New("step1 close error")
 
 	step1Close := func() error {
 		order = append(order, "step1")
-		return nil
+		return cleanupErr
 	}
 	step2Close := func() error {
 		order = append(order, "step2")
-		return errors.New("step2 close error")
+		panic("step2 close panic")
 	}
 
 	expectedErr := errors.New("construction step 3 failed")
@@ -106,8 +210,12 @@ func TestProcess_PartialConstructionRollback(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected construction error")
 	}
-	if !errors.Is(err, expectedErr) {
-		t.Fatalf("expected error containing %v, got %v", expectedErr, err)
+	if !errors.Is(err, expectedErr) || !errors.Is(err, cleanupErr) {
+		t.Fatalf("expected construction and cleanup errors, got %v", err)
+	}
+	var panicErr *safety.PanicError
+	if !errors.As(err, &panicErr) || panicErr.Boundary() != safety.BoundaryWorker {
+		t.Fatalf("expected a worker panic in the rollback error, got %v", err)
 	}
 
 	// Unwind must be in reverse order: step2 before step1

@@ -34,7 +34,7 @@ func TestCloneCollected_DeepIndependence(t *testing.T) {
 	out.TerminalError.Opaque[0] = 'X'
 	out.TerminalError.Reasoning.Opaque[0] = 'X'
 	out.TerminalError.Item.Content[0].Annotation.Data[0] = 'X'
-	out.TerminalError.Item.ToolCall.Arguments[0] = 'X'
+	out.TerminalError.Item.ToolCall.Arguments = "changed"
 	out.TerminalError.UsageScopes[0] = ScopedUsageDelta{InputTokens: 99}
 	out.AssistantMedia[0].Content[0] = 'X'
 	out.AssistantMedia[0].Reasoning.Opaque[0] = 'X'
@@ -140,7 +140,7 @@ func populatedCollectedFixture() Collected {
 		},
 		Item: &Item{
 			Kind:     ItemKindToolCall,
-			ToolCall: &ToolCallItem{CallID: "call", Name: "lookup", Arguments: json.RawMessage(`{}`)},
+			ToolCall: &ToolCallItem{CallID: "call", Name: "lookup", Arguments: `{}`},
 			Content:  []ContentPart{{Kind: ContentPartAnnotation, Annotation: &AnnotationPart{Data: json.RawMessage(`annotation`)}}},
 		},
 		UsageScopes: []ScopedUsageDelta{{InputTokens: 1}},

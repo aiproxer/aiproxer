@@ -118,7 +118,7 @@ func itemContentRequiresExactOpenResponses(parts []aipapi.ContentPart) bool {
 		case aipapi.ContentPartExtension:
 			return true
 		case aipapi.ContentPartFileRef:
-			if cp.FileData != "" {
+			if cp.FileDataLen() > 0 {
 				return true
 			}
 		case aipapi.ContentPartReasoning:

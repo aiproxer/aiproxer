@@ -96,7 +96,7 @@ func TestBundle_OptionalTelemetryDoesNotChangeDecisions(t *testing.T) {
 		if err := aipfeature.Get(b.PlaneSet, aipfeature.PlaneRequestPartHooks)[0].HandleRequestParts(pinnedWorkspace(fixtureRoot), call, hooks.PartMeta{}); err != nil {
 			t.Fatal(err)
 		}
-		res, err := aipfeature.Get(b.PlaneSet, aipfeature.PlaneToolCallFinalizers)[0].Finalize(t.Context(), toolcall.CompletedCall{ToolName: fixtureTool, ArgsJSON: call.Items[0].ToolCall.Arguments}, call.Tools[0], call.Tools, toolcall.Meta{Workspace: meta.Workspace})
+		res, err := aipfeature.Get(b.PlaneSet, aipfeature.PlaneToolCallFinalizers)[0].Finalize(t.Context(), toolcall.CompletedCall{ToolName: fixtureTool, ArgsJSON: []byte(call.Items[0].ToolCall.Arguments)}, call.Tools[0], call.Tools, toolcall.Meta{Workspace: meta.Workspace})
 		if err != nil {
 			t.Fatal(err)
 		}

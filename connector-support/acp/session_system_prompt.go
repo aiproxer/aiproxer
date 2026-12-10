@@ -2,8 +2,9 @@ package acp
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -76,7 +77,7 @@ func validSessionSystemPrompt(text string) bool {
 // preserving the connector-owned base meta. The object form keeps the
 // agent's preset while appending operator instructions; a corrupt base falls
 // back to a minimal object rather than failing session creation.
-func mergeSessionSystemPrompt(base json.RawMessage, appendText string) json.RawMessage {
+func mergeSessionSystemPrompt(base jsoncodec.RawMessage, appendText string) jsoncodec.RawMessage {
 	meta := map[string]any{}
 	if len(base) > 0 {
 		var decoded map[string]any
@@ -84,14 +85,14 @@ func mergeSessionSystemPrompt(base json.RawMessage, appendText string) json.RawM
 		// fresh variable keeps the initialized map as the decode target, so the
 		// assignment below writes into an owned map instead of panicking on a
 		// nil one. A corrupt object still falls back to the minimal object.
-		if err := json.Unmarshal(base, &decoded); err == nil && decoded != nil {
+		if err := jsoncodec.Unmarshal(base, &decoded); err == nil && decoded != nil {
 			meta = decoded
 		}
 	}
 	meta["systemPrompt"] = map[string]any{"append": appendText}
-	merged, err := json.Marshal(meta)
+	merged, err := jsoncodec.Marshal(meta)
 	if err != nil {
-		return json.RawMessage(`{"systemPrompt":{"append":` + quoteJSONString(appendText) + `}}`)
+		return jsoncodec.RawMessage(`{"systemPrompt":{"append":` + quoteJSONString(appendText) + `}}`)
 	}
 	return merged
 }

@@ -2,7 +2,6 @@ package runtime
 
 import (
 	"context"
-	"encoding/json"
 	"log/slog"
 	"slices"
 	"strings"
@@ -539,22 +538,17 @@ func TestToolNameCorrection_FinalizerSeesBackendTools(t *testing.T) {
 // Chat-completions clients carry prior tool calls as PartJSON parts on assistant
 // messages (message authority), not as ItemKindToolCall items. The history-repeat
 // rail must see them, or it lets a repeated invented call be corrected.
-func TestToolNameCorrection_LegacyHistoryRepeat(t *testing.T) {
+func TestToolNameCorrection_HistoryRepeat(t *testing.T) {
 	t.Parallel()
-	// legacyHistory builds the message-authority shape the openai-legacy frontend
-	// produces for an assistant tool_calls entry: ToolCallID and ToolName set,
-	// Content holding the arguments JSON.
-	legacyHistory := func(name string) aipapi.Call {
-		return aipapi.Call{Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("weather?")}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{
-				Kind:       aipapi.PartJSON,
-				ToolCallID: "call_h1",
-				ToolName:   name,
-				Content:    json.RawMessage(`{"q":"x"}`),
-			}}},
-			{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "call_h1", Text: "ok"}}},
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("again?")}},
+	// itemHistory builds the item-authority shape the frontends now produce for
+	// an assistant tool call: a ToolCall item carrying the call ID, name, and
+	// arguments JSON, followed by its correlated ToolResult item.
+	itemHistory := func(name string) aipapi.Call {
+		return aipapi.Call{Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "weather?"}}},
+			{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{CallID: "call_h1", Name: name, Arguments: `{"q":"x"}`}},
+			{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{CallID: "call_h1", Output: "ok"}},
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "again?"}}},
 		}}
 	}
 	cases := []struct {
@@ -562,8 +556,8 @@ func TestToolNameCorrection_LegacyHistoryRepeat(t *testing.T) {
 		ingress    aipapi.Call
 		wantReason string
 	}{
-		{name: "prior call repeats the invented name", ingress: legacyHistory(correctionName), wantReason: toolNameCorrectionReasonHistoryRepeat},
-		{name: "prior call names a different tool", ingress: legacyHistory("get_weather"), wantReason: ""},
+		{name: "prior call repeats the invented name", ingress: itemHistory(correctionName), wantReason: toolNameCorrectionReasonHistoryRepeat},
+		{name: "prior call names a different tool", ingress: itemHistory("get_weather"), wantReason: ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

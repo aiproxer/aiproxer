@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/aiproxer/aiproxer/internal/core/b2bua"
+	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
 	"github.com/aiproxer/aiproxer/internal/infra/conversationview"
 	"github.com/aiproxer/aiproxer/internal/infra/conversationview/sdkadapter"
 	schedulekit "github.com/aiproxer/aiproxer/internal/testkit/terminaldecision"
@@ -165,6 +166,49 @@ func TestContinuationTransactionPrePublicationFailureLeavesB1UnsettledAndFinaliz
 				t.Fatalf("opener calls = %d, want %d", got, tc.wantOpens)
 			}
 		})
+	}
+}
+
+func TestSelectedWithdrawal_UnpublishedContinuationFinalizesOriginal(t *testing.T) {
+	terminal, stream, b1, authority, store := newContinuationRedHarness(t, nil)
+	coord := leglifecycle.NewCoordinator(leglifecycle.CoordinatorConfig{})
+	a := coord.StartObservedALeg(b1.bleg.ALegID, false, leglifecycle.LiveFacts{})
+	defer a.End()
+	terminal.aLegEndAuthority = &aLegEndAuthority{scope: a, mode: aLegEndBase}
+	b1.aScope = a
+	_, permit, err := a.BeginBLegLaunch(t.Context(), b1.bleg.BLegID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b1.bindLaunchPermit(permit)
+	if _, err := permit.Commit(b1.lifecycleHandle()); err != nil || !permit.TryMarkBridged() {
+		t.Fatalf("original bridge: %v", err)
+	}
+	var opens int
+	stream.recovery.opener = func(ctx context.Context, _ replacementOpenRequest) (replacementOpenResult, error) {
+		opens++
+		out := continuationOpenResult(t, b1)
+		b2 := out.ready.boundSess
+		b2.aScope = a
+		_, permit, err := a.BeginBLegLaunch(ctx, b2.bleg.BLegID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b2.bindLaunchPermit(permit)
+		if _, err := permit.Commit(out.ready.lifecycleHandle()); err != nil {
+			t.Fatal(err)
+		}
+		out.registered = true
+		result, err := coord.TerminateBLeg(ctx, b2.bleg.ALegID, b2.bleg.BLegID)
+		if err != nil || !result.Accepted {
+			t.Fatalf("withdraw unpublished continuation: %+v %v", result, err)
+		}
+		return out, nil
+	}
+	published, err := runContinuationTransaction(t.Context(), terminal, stream, continuationIntent())
+	assertPrePublicationFailure(t, published, err, "withdrawn B2", terminal, stream, b1, authority, store)
+	if opens != 1 || a.Err() != nil {
+		t.Fatalf("continuation opens=%d shared A-leg=%v", opens, a.Err())
 	}
 }
 

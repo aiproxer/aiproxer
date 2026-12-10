@@ -439,7 +439,7 @@ func TestParamsForCall_decodedHistoryReplaysExactStringDocument(t *testing.T) {
 		t.Fatal(err)
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "gpt-4o-mini"}}
-	p, err := backend.ParamsForCall(decoded.Call, cand)
+	p, err := backend.ParamsForCall(legacyResponseCall(t, decoded.Call), cand)
 	if err != nil {
 		t.Fatal(err)
 	}

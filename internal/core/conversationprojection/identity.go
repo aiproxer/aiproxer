@@ -4,9 +4,14 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
+	"io"
+	"math"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/internal/blobread"
+	"github.com/aiproxer/aiproxer/internal/canonicaljson"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -99,28 +104,28 @@ const (
 
 // NormalizedAnnotation holds deterministic annotation data.
 type NormalizedAnnotation struct {
-	Type string          `json:"type,omitempty"`
-	Data json.RawMessage `json:"data,omitempty"`
+	Type string               `json:"type,omitempty"`
+	Data jsoncodec.RawMessage `json:"data,omitempty"`
 }
 
 // NormalizedExtension carries vendor-prefixed custom content parts.
 type NormalizedExtension struct {
-	Namespace   string          `json:"namespace,omitempty"`
-	Type        string          `json:"type"`
-	Implementor string          `json:"implementor,omitempty"`
-	Data        json.RawMessage `json:"data,omitempty"`
+	Namespace   string               `json:"namespace,omitempty"`
+	Type        string               `json:"type"`
+	Implementor string               `json:"implementor,omitempty"`
+	Data        jsoncodec.RawMessage `json:"data,omitempty"`
 }
 
 // NormalizedReasoning holds normalized reasoning metadata and payload.
 type NormalizedReasoning struct {
-	Dialect                 string          `json:"dialect,omitempty"`
-	Text                    string          `json:"text,omitempty"`
-	Signature               string          `json:"signature,omitempty"`
-	Opaque                  json.RawMessage `json:"opaque,omitempty"`
-	Summary                 json.RawMessage `json:"summary,omitempty"`
-	Content                 json.RawMessage `json:"content,omitempty"`
-	EncryptedContent        json.RawMessage `json:"encrypted_content,omitempty"`
-	EncryptedContentPresent bool            `json:"encrypted_content_present,omitempty"`
+	Dialect                 string               `json:"dialect,omitempty"`
+	Text                    string               `json:"text,omitempty"`
+	Signature               string               `json:"signature,omitempty"`
+	Opaque                  jsoncodec.RawMessage `json:"opaque,omitempty"`
+	Summary                 jsoncodec.RawMessage `json:"summary,omitempty"`
+	Content                 jsoncodec.RawMessage `json:"content,omitempty"`
+	EncryptedContent        jsoncodec.RawMessage `json:"encrypted_content,omitempty"`
+	EncryptedContentPresent bool                 `json:"encrypted_content_present,omitempty"`
 }
 
 // NormalizedContent is one ordered semantic content fragment in a message atom.
@@ -151,9 +156,11 @@ type NormalizedContent struct {
 
 	AssistantRef string `json:"assistant_ref,omitempty"`
 
-	JSON json.RawMessage `json:"json,omitempty"`
+	JSON jsoncodec.RawMessage `json:"json,omitempty"`
 
 	Extension *NormalizedExtension `json:"extension,omitempty"`
+
+	blob *aipapi.ContentBlob
 }
 
 // MessageAtomV1 is the internal representation-neutral projection of a complete message.
@@ -181,6 +188,7 @@ func ItemIdentityOf(item aipapi.Item) (MessageIdentity, error) {
 }
 
 // AtomOfMessage projects a legacy message to its normalized MessageAtomV1.
+// Streamable blob fields remain backed by their source until serialization.
 func AtomOfMessage(msg aipapi.Message) (MessageAtomV1, error) {
 	role := aipapi.Role(strings.TrimSpace(string(msg.Role)))
 	if role == "" {
@@ -253,31 +261,146 @@ func AtomOfItem(item aipapi.Item) (MessageAtomV1, error) {
 
 // HashAtom returns the versioned MessageIdentity for atom.
 func HashAtom(atom MessageAtomV1) (MessageIdentity, error) {
-	b, err := CanonicalAtomBytes(atom)
-	if err != nil {
+	h := sha256.New()
+	if err := writeAtom(h, atom); err != nil {
 		return "", err
 	}
-	sum := sha256.Sum256(b)
-	return MessageIdentity(IdentityVersion1 + ":" + hex.EncodeToString(sum[:])), nil
+	return MessageIdentity(IdentityVersion1 + ":" + hex.EncodeToString(h.Sum(nil))), nil
 }
 
 // CanonicalAtomBytes returns the deterministic JSON bytes for atom.
 func CanonicalAtomBytes(atom MessageAtomV1) ([]byte, error) {
-	return json.Marshal(atom)
+	var buf bytes.Buffer
+	if err := writeAtom(&buf, atom); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func (atom MessageAtomV1) MarshalJSON() ([]byte, error) {
+	return CanonicalAtomBytes(atom)
+}
+
+func writeAtom(w io.Writer, atom MessageAtomV1) error {
+	role, err := jsoncodec.Marshal(atom.Role)
+	if err != nil {
+		return err
+	}
+	// The only writers are bytes.Buffer and hash.Hash, whose writes cannot fail.
+	_, _ = io.WriteString(w, `{"role":`)
+	_, _ = w.Write(role)
+	if atom.Content == nil {
+		_, _ = io.WriteString(w, `,"content":null}`)
+		return nil
+	}
+	_, _ = io.WriteString(w, `,"content":[`)
+	for i, part := range atom.Content {
+		if i > 0 {
+			_, _ = io.WriteString(w, ",")
+		}
+		if err := writeAtomPart(w, part); err != nil {
+			return err
+		}
+	}
+	_, _ = io.WriteString(w, `]}`)
+	return nil
+}
+
+// validateAtom operates on an already normalized atom. Its role and scalar
+// fields are strings, which JSON marshaling cannot reject (even invalid UTF-8).
+// Preserve the serialization path for blobs and JSON-bearing fields, including
+// any marshal errors after normalization and every source read/close failure.
+func validateAtom(atom MessageAtomV1) error {
+	for _, part := range atom.Content {
+		if part.blob == nil && part.Reasoning == nil && part.Annotation == nil && part.Extension == nil && len(part.JSON) == 0 {
+			continue
+		}
+		if err := writeAtomPart(io.Discard, part); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func writeAtomPart(w io.Writer, part NormalizedContent) error {
+	blob := part.blob
+	if blob == nil || blob.Len() == 0 {
+		if blob != nil {
+			if err := canonicaljson.WriteNormalizedBlobString(io.Discard, blob); err != nil {
+				return err
+			}
+		}
+		b, err := jsoncodec.Marshal(part)
+		if err != nil {
+			return err
+		}
+		_, _ = w.Write(b)
+		return nil
+	}
+	if blob.Len() > int64(math.MaxInt) {
+		return blobread.ErrLimit
+	}
+	if part.Kind == ContentKindJSON {
+		return writeJSONAtomPart(w, part)
+	}
+	var marker string
+	write := canonicaljson.WriteNormalizedBlobString
+	switch part.Kind {
+	case ContentKindRefusal:
+		part.Refusal, marker = "x", `,"refusal":"x"`
+	case ContentKindFileRef:
+		part.FileData, marker = "x", `,"file_data":"x"`
+		write = canonicaljson.WriteBlobString
+	default:
+		part.Text, marker = "x", `,"text":"x"`
+	}
+	b, err := jsoncodec.Marshal(part)
+	if err != nil {
+		return err
+	}
+	prefix, suffix, ok := bytes.Cut(b, []byte(marker))
+	if !ok {
+		return fmt.Errorf("missing streamed content field in normalized atom")
+	}
+	_, _ = w.Write(prefix)
+	_, _ = io.WriteString(w, marker[:len(marker)-3])
+	if err := write(w, blob); err != nil {
+		return err
+	}
+	_, _ = w.Write(suffix)
+	return nil
+}
+
+func writeJSONAtomPart(w io.Writer, part NormalizedContent) error {
+	part.Text, part.JSON = "x", jsoncodec.RawMessage("0")
+	shape, err := jsoncodec.Marshal(part)
+	if err != nil {
+		return err
+	}
+	prefix, rest, ok := bytes.Cut(shape, []byte(`,"text":"x"`))
+	last := bytes.LastIndex(rest, []byte(`,"json":0`))
+	if !ok || last < 0 {
+		return fmt.Errorf("missing streamed JSON fields in normalized atom")
+	}
+	return canonicaljson.WithSortedJSONBlob(part.blob, func(write func(io.Writer, bool) error) error {
+		_, _ = w.Write(prefix)
+		_, _ = io.WriteString(w, `,"text":`)
+		if err := write(w, true); err != nil {
+			return err
+		}
+		end := last + len(`,"json":`)
+		_, _ = w.Write(rest[:end])
+		if err := write(w, false); err != nil {
+			return err
+		}
+		_, _ = w.Write(rest[end+1:])
+		return nil
+	})
 }
 
 // CanonicalJSON recursively parses raw JSON and re-encodes it with sorted map keys and no insignificant whitespace.
 func CanonicalJSON(raw []byte) ([]byte, error) {
-	if len(raw) == 0 {
-		return nil, nil
-	}
-	var v any
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	if err := dec.Decode(&v); err != nil {
-		return nil, fmt.Errorf("canonical json decode error: %w", err)
-	}
-	return json.Marshal(v)
+	return canonicaljson.SortedJSON(raw)
 }
 
 func normalizeLineEndings(s string) string {
@@ -366,15 +489,20 @@ func normalizeExtension(ep *aipapi.ExtensionContentPart) (*NormalizedExtension, 
 }
 
 func partToNormalized(p aipapi.Part) (NormalizedContent, error) {
+	if p.TextBlob != nil {
+		p.Text = ""
+	}
 	switch p.Kind {
 	case aipapi.PartText:
 		return NormalizedContent{
 			Kind: ContentKindText,
 			Text: normalizeLineEndings(p.Text),
+			blob: p.TextBlob,
 		}, nil
 	case aipapi.PartRefusal:
 		return NormalizedContent{
 			Kind: ContentKindRefusal, Refusal: normalizeLineEndings(p.Text), ChatRefusalContent: p.ChatRefusalContent,
+			blob: p.TextBlob,
 		}, nil
 	case aipapi.PartImageRef:
 		var ann *NormalizedAnnotation
@@ -402,6 +530,7 @@ func partToNormalized(p aipapi.Part) (NormalizedContent, error) {
 		return NormalizedContent{
 			Kind: ContentKindToolResult,
 			Text: normalizeLineEndings(p.Text),
+			blob: p.TextBlob,
 		}, nil
 	case aipapi.PartJSON:
 		canon, err := CanonicalJSON(p.Content)
@@ -430,11 +559,21 @@ func partToNormalized(p aipapi.Part) (NormalizedContent, error) {
 }
 
 func contentPartToNormalized(cp aipapi.ContentPart) (NormalizedContent, error) {
+	if cp.TextBlob != nil {
+		cp.Text = ""
+	}
+	if cp.RefusalBlob != nil {
+		cp.Refusal = ""
+	}
+	if cp.FileDataBlob != nil {
+		cp.FileData = ""
+	}
 	switch cp.Kind {
 	case aipapi.ContentPartText:
 		return NormalizedContent{
 			Kind: ContentKindText,
 			Text: normalizeLineEndings(cp.Text),
+			blob: cp.TextBlob,
 		}, nil
 	case aipapi.ContentPartImageRef:
 		ann, err := normalizeAnnotation(cp.Annotation)
@@ -452,6 +591,7 @@ func contentPartToNormalized(cp aipapi.ContentPart) (NormalizedContent, error) {
 			Kind:     ContentKindFileRef,
 			FileRef:  cp.FileRef,
 			FileData: cp.FileData,
+			blob:     cp.FileDataBlob,
 			FileMIME: cp.FileMIME,
 			FileName: cp.FileName,
 		}, nil
@@ -463,8 +603,9 @@ func contentPartToNormalized(cp aipapi.ContentPart) (NormalizedContent, error) {
 		}, nil
 	case aipapi.ContentPartRefusal:
 		return NormalizedContent{
-			Kind:    ContentKindRefusal,
-			Refusal: normalizeLineEndings(cp.Refusal),
+			Kind: ContentKindRefusal, Refusal: normalizeLineEndings(cp.Refusal),
+			ChatRefusalContent: cp.ChatRefusalContent,
+			blob:               cp.RefusalBlob,
 		}, nil
 	case aipapi.ContentPartReasoning:
 		nr, err := normalizeReasoning(cp.Reasoning)
@@ -508,11 +649,13 @@ func contentPartToNormalized(cp aipapi.ContentPart) (NormalizedContent, error) {
 			Text:       string(canon),
 			Annotation: ann,
 			JSON:       canon,
+			blob:       cp.TextBlob,
 		}, nil
 	case aipapi.ContentPartToolResult:
 		return NormalizedContent{
 			Kind: ContentKindToolResult,
 			Text: normalizeLineEndings(cp.Text),
+			blob: cp.TextBlob,
 		}, nil
 	case aipapi.ContentPartExtension:
 		ext, err := normalizeExtension(cp.Extension)

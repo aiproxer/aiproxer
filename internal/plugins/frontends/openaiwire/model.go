@@ -1,10 +1,10 @@
 package openaiwire
 
 import (
-	"encoding/json"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // ModelFromExtensions returns the wire model string stored under extKey during decode.
@@ -17,7 +17,7 @@ func ModelFromExtensions(c *aipapi.Call, extKey string) string {
 		return ""
 	}
 	var s string
-	if json.Unmarshal(raw, &s) == nil {
+	if jsoncodec.Unmarshal(raw, &s) == nil {
 		return strings.TrimSpace(s)
 	}
 	return ""

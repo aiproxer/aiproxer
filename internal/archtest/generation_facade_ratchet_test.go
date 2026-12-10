@@ -92,12 +92,14 @@ func scanFeaturehostRefs(rel string, src []byte) ([]string, error) {
 // BuildSecretGuardRuntime, ...) fails loudly here instead of reopening a
 // per-feature channel beside the facade.
 var allowedRuntimeMethods = map[string]bool{
-	"CompileGeneration":  true,
-	"Close":              true,
-	"Closed":             true,
-	"CompactionDetector": true,
-	"ConversationReader": true,
-	"ConversationStore":  true,
+	"CompileGeneration":                true,
+	"Close":                            true,
+	"Closed":                           true,
+	"CompactionDetector":               true,
+	"NewCompactionObservationEpoch":    true,
+	"ReleaseInitialCompactionDetector": true,
+	"ConversationReader":               true,
+	"ConversationStore":                true,
 }
 
 // splitRuntimeMethodCall splits sel into its receiver expression and final

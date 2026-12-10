@@ -391,7 +391,7 @@ func (r *recoveryController) openInterleavedAttempt(
 	}
 	out, err := r.opener(ctx, replacementOpenRequest{
 		facts:               facts.terminalFacts(),
-		pinnedFacts:         facts.clone(),
+		pinnedFacts:         facts,
 		recovery:            r.openSnapshot(),
 		prior:               priorAttemptOutcome{retired: true},
 		isRetryPath:         false,
@@ -523,6 +523,17 @@ func (r *recoveryController) persistAffinity(ctx context.Context, binding affini
 		}
 		return false
 	}
+	return true
+}
+
+// skipWithdrawnReady retires a non-bridged attempt without consuming the rest
+// of the route. The bound session retains the candidate even after disposal.
+func (r *recoveryController) skipWithdrawnReady(ctx context.Context, ready *readyAttempt) bool {
+	if !errors.Is(ready.launchError(), leglifecycle.ErrBLegWithdrawn) {
+		return false
+	}
+	ready.Dispose(ctx, leglifecycle.ErrBLegWithdrawn)
+	r.excluded[ready.boundSess.cand.Key] = struct{}{}
 	return true
 }
 

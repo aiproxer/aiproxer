@@ -2,13 +2,13 @@ package anthropic
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
 
+	"github.com/aiproxer/aiproxer/internal/capabilityfacts"
 	"github.com/aiproxer/aiproxer/internal/core/jsonpresence"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/frontendpipe"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/identitywire"
@@ -16,9 +16,11 @@ import (
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/openaiwire"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/routeselect"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/sessionwire"
+	"github.com/aiproxer/aiproxer/internal/plugins/frontends/toolprovenance"
 	"github.com/aiproxer/aiproxer/internal/plugins/protocols/appmetadata"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // Extension keys for round-trip metadata on the canonical call.
@@ -29,8 +31,7 @@ const (
 	emptyContentBlocksMessage = "anthropic: content blocks are empty"
 	// messageOutputConfigKey is the per-message `output_config` key on an inline
 	// system message. The request-level field is decoded separately: its `effort`
-	// maps onto canonical generation options, and its other fields are reported
-	// rather than silently dropped.
+	// maps onto canonical generation options and its JSON schema format is carried for route negotiation.
 	messageOutputConfigKey = "output_config"
 
 	cacheControlWireKey       = "cache_control"
@@ -68,6 +69,9 @@ type DecodeOptions struct {
 	// HTTPHeaders carries configured header aliases; zero value uses defaults.
 	HTTPHeaders              aipsdk.HTTPHeaders
 	AllowBodySessionMetadata bool
+	// syntaxValidated marks body as the unchanged bytes of a completed ingress
+	// scan, so decode can skip validating them again.
+	syntaxValidated bool
 	// EmptySystemMessages is the operator policy for an inline `role: system`
 	// message whose content array is empty. Empty means [EmptySystemMessagesServe].
 	EmptySystemMessages string
@@ -82,9 +86,10 @@ type DecodeOptions struct {
 
 // DecodedMessage is the result of decoding POST /v1/messages JSON.
 type DecodedMessage struct {
-	Call   *aipapi.Call
-	Stream bool
-	Model  string
+	DirectiveSourceMappingComplete bool
+	Call                           *aipapi.Call
+	Stream                         bool
+	Model                          string
 	// EmptySystemCarrier records how contentless inline system carriers were
 	// handled, including every semantic the canonical call could not carry.
 	EmptySystemCarrier EmptySystemCarrierReduction
@@ -129,38 +134,50 @@ func (r CacheControlBlockReduction) ClassCounts() []ReductionClassCount {
 }
 
 type wireCreate struct {
-	Model         json.RawMessage   `json:"model"`
-	MaxTokens     int               `json:"max_tokens"`
-	Messages      []json.RawMessage `json:"messages"`
-	Stream        bool              `json:"stream"`
-	System        json.RawMessage   `json:"system"`
-	Metadata      json.RawMessage   `json:"metadata"`
-	Temperature   *float64          `json:"temperature"`
-	TopP          *float64          `json:"top_p"`
-	TopK          json.RawMessage   `json:"top_k"`
-	StopSequences []string          `json:"stop_sequences"`
-	Thinking      *wireThinking     `json:"thinking"`
-	Tools         json.RawMessage   `json:"tools"`
-	ToolChoice    json.RawMessage   `json:"tool_choice"`
-	OutputConfig  json.RawMessage   `json:"output_config"`
-	CacheControl  wireCacheControl  `json:"cache_control"`
+	Model         jsoncodec.RawMessage   `json:"model"`
+	MaxTokens     int                    `json:"max_tokens"`
+	Messages      []jsoncodec.RawMessage `json:"messages"`
+	Stream        bool                   `json:"stream"`
+	System        jsoncodec.RawMessage   `json:"system"`
+	Metadata      jsoncodec.RawMessage   `json:"metadata"`
+	Temperature   *float64               `json:"temperature"`
+	TopP          *float64               `json:"top_p"`
+	TopK          jsoncodec.RawMessage   `json:"top_k"`
+	StopSequences []string               `json:"stop_sequences"`
+	Thinking      *wireThinking          `json:"thinking"`
+	Tools         jsoncodec.RawMessage   `json:"tools"`
+	ToolChoice    jsoncodec.RawMessage   `json:"tool_choice"`
+	OutputConfig  jsoncodec.RawMessage   `json:"output_config"`
+	CacheControl  wireCacheControl       `json:"cache_control"`
 }
 
 // DecodeMessageRequest maps Anthropic Messages JSON into a canonical call.
 func DecodeMessageRequest(body []byte, opts DecodeOptions) (*DecodedMessage, error) {
+	return decodeMessageRequest(body, opts, func() bool { return toolprovenance.ValidCarrier(body) })
+}
+
+func decodeMessageRequest(body []byte, opts DecodeOptions, validCarrier func() bool) (*DecodedMessage, error) {
 	sel := strings.TrimSpace(opts.RouteSelector)
 	if sel == "" {
 		return nil, errors.New("anthropic: route selector is required: send a model with a route prefix (for example \"backend:model\")")
 	}
 	var w wireCreate
-	if err := json.Unmarshal(body, &w); err != nil {
+	unmarshal := jsoncodec.Unmarshal
+	if opts.syntaxValidated {
+		unmarshal = jsoncodec.UnmarshalValidated
+	}
+	if err := unmarshal(body, &w); err != nil {
 		return nil, fmt.Errorf("anthropic: invalid json: %w", err)
 	}
 	topK, thinking, err := parseGenerationControls(w, opts.AnthropicVersion)
 	if err != nil {
 		return nil, err
 	}
-	model, err := routeselect.ModelFromBody(body)
+	modelBody := routeselect.ModelFromBody
+	if opts.syntaxValidated {
+		modelBody = routeselect.ModelFromValidatedBody
+	}
+	model, err := modelBody(body)
 	if err != nil {
 		return nil, fmt.Errorf("anthropic: invalid json: %w", err)
 	}
@@ -193,11 +210,11 @@ func DecodeMessageRequest(body []byte, opts DecodeOptions) (*DecodedMessage, err
 	if err != nil {
 		return nil, err
 	}
-	msgs, messageIndex, reduction, contentControls, err := parseAnthropicMessages(w.Messages, emptyPolicy == EmptySystemMessagesServe, perMessagePolicy == PerMessageControlsReject)
+	items, messageIndex, reduction, contentControls, sourceComplete, err := parseAnthropicItems(w.Messages, emptyPolicy == EmptySystemMessagesServe, perMessagePolicy == PerMessageControlsReject)
 	if err != nil {
 		return nil, fmt.Errorf("anthropic: messages: %w", err)
 	}
-	tools, err := parseTools(w.Tools)
+	tools, strictTools, err := parseTools(w.Tools)
 	if err != nil {
 		return nil, fmt.Errorf("anthropic: tools: %w", err)
 	}
@@ -205,7 +222,10 @@ func DecodeMessageRequest(body []byte, opts DecodeOptions) (*DecodedMessage, err
 	if err != nil {
 		return nil, fmt.Errorf("anthropic: tool_choice: %w", err)
 	}
-	anchors, blocks, err := extractOrderedCacheBreakpoints(w, instructions, msgs, tools, messageIndex)
+	if len(tools) > 0 && !validCarrier() {
+		toolprovenance.InvalidateCarrier(tools)
+	}
+	anchors, blocks, err := extractOrderedCacheBreakpoints(w, instructions, tools, messageIndex)
 	if err != nil {
 		return nil, err
 	}
@@ -213,17 +233,24 @@ func DecodeMessageRequest(body []byte, opts DecodeOptions) (*DecodedMessage, err
 		return nil, errCacheControlBlock
 	}
 
-	modelRaw, err := json.Marshal(model)
+	modelRaw, err := jsoncodec.Marshal(model)
 	if err != nil {
 		return nil, fmt.Errorf("anthropic: marshal model extension: %w", err)
 	}
-	ext := map[string]json.RawMessage{extModelJSONKey: modelRaw}
+	ext := map[string]jsoncodec.RawMessage{extModelJSONKey: modelRaw}
+	if len(strictTools) != 0 {
+		raw, err := jsoncodec.Marshal(strictTools)
+		if err != nil {
+			return nil, err
+		}
+		ext[capabilityfacts.AnthropicStrictTools] = raw
+	}
 
 	maxOut := w.MaxTokens
 	call := &aipapi.Call{
 		Route:        aipapi.RouteIntent{Selector: sel},
 		Instructions: instructions,
-		Messages:     msgs,
+		Items:        items,
 		Tools:        tools,
 		ToolChoice:   toolChoice,
 		Extensions:   ext,
@@ -240,10 +267,10 @@ func DecodeMessageRequest(body []byte, opts DecodeOptions) (*DecodedMessage, err
 			MaxOutputTokens: &maxOut,
 		},
 	}
-	requestControls := applyRequestOutputConfig(w.OutputConfig, &call.Options)
+	requestControls := applyRequestOutputConfig(w.OutputConfig, call)
 	var metadata map[string]string
 	if jsonpresence.IsPresentNonNullJSON(w.Metadata) {
-		if err := json.Unmarshal(w.Metadata, &metadata); err != nil {
+		if err := jsoncodec.UnmarshalValidated(w.Metadata, &metadata); err != nil {
 			metadata = nil
 		}
 	}
@@ -278,7 +305,7 @@ func DecodeMessageRequest(body []byte, opts DecodeOptions) (*DecodedMessage, err
 		}
 	}
 	return &DecodedMessage{
-		Call:                  call,
+		DirectiveSourceMappingComplete: sourceComplete, Call: call,
 		Stream:                w.Stream,
 		Model:                 model,
 		EmptySystemCarrier:    reduction,
@@ -305,22 +332,22 @@ func (w *wireCacheControl) UnmarshalJSON(raw []byte) error {
 	return err
 }
 
-func parseAutomaticCacheControl(raw json.RawMessage) (aipapi.AutomaticCacheTTL, error) {
+func parseAutomaticCacheControl(raw jsoncodec.RawMessage) (aipapi.AutomaticCacheTTL, error) {
 	if jsonpresence.IsAbsentOrJSONNull(raw) {
 		return "", nil
 	}
 	if err := frontendlimits.Bytes("cache_control", len(raw), frontendlimits.MaxRawJSONPayload); err != nil {
 		return "", fmt.Errorf("anthropic: %w", err)
 	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec := jsoncodec.NewDecoder(bytes.NewReader(raw))
 	token, err := dec.Token()
 	if err != nil {
 		return "", errors.New("anthropic: cache_control must be an object")
 	}
-	if delim, ok := token.(json.Delim); !ok || delim != '{' {
+	if delim, ok := token.(jsoncodec.Delim); !ok || delim != '{' {
 		return "", errors.New("anthropic: cache_control must be an object")
 	}
-	fields := make(map[string]json.RawMessage, 2)
+	fields := make(map[string]jsoncodec.RawMessage, 2)
 	for dec.More() {
 		token, err = dec.Token()
 		if err != nil {
@@ -336,7 +363,7 @@ func parseAutomaticCacheControl(raw json.RawMessage) (aipapi.AutomaticCacheTTL, 
 		if _, duplicate := fields[key]; duplicate {
 			return "", fmt.Errorf("anthropic: cache_control.%s is duplicated", key)
 		}
-		var value json.RawMessage
+		var value jsoncodec.RawMessage
 		if err := dec.Decode(&value); err != nil {
 			return "", errors.New("anthropic: cache_control has an invalid field")
 		}
@@ -347,7 +374,7 @@ func parseAutomaticCacheControl(raw json.RawMessage) (aipapi.AutomaticCacheTTL, 
 		return "", errors.New("anthropic: cache_control.type is required")
 	}
 	var directiveType string
-	if json.Unmarshal(typeRaw, &directiveType) != nil || directiveType != cacheControlTypeEphemeral {
+	if jsoncodec.UnmarshalValidated(typeRaw, &directiveType) != nil || directiveType != cacheControlTypeEphemeral {
 		return "", errors.New("anthropic: cache_control.type must be ephemeral")
 	}
 	ttlRaw, ok := fields[cacheControlTTLField]
@@ -358,7 +385,7 @@ func parseAutomaticCacheControl(raw json.RawMessage) (aipapi.AutomaticCacheTTL, 
 		return "", errors.New("anthropic: cache_control.ttl is invalid")
 	}
 	var ttl string
-	if json.Unmarshal(ttlRaw, &ttl) != nil {
+	if jsoncodec.UnmarshalValidated(ttlRaw, &ttl) != nil {
 		return "", errors.New("anthropic: cache_control.ttl is invalid")
 	}
 	switch aipapi.AutomaticCacheTTL(ttl) {
@@ -369,21 +396,21 @@ func parseAutomaticCacheControl(raw json.RawMessage) (aipapi.AutomaticCacheTTL, 
 	}
 }
 
-func parseSystem(raw json.RawMessage) ([]aipapi.Message, error) {
+func parseSystem(raw jsoncodec.RawMessage) ([]aipapi.Message, error) {
 	if jsonpresence.IsAbsentOrJSONNull(raw) {
 		return nil, nil
 	}
 	// Plain string system prompt.
 	var s string
-	if err := json.Unmarshal(raw, &s); err == nil && strings.TrimSpace(s) != "" {
+	if err := jsoncodec.UnmarshalValidated(raw, &s); err == nil && strings.TrimSpace(s) != "" {
 		return []aipapi.Message{{
 			Role:  aipapi.RoleSystem,
 			Parts: []aipapi.Part{aipapi.TextPart(s)},
 		}}, nil
 	}
 	// Array of content blocks (text only for v1 subset).
-	var blocks []json.RawMessage
-	if err := json.Unmarshal(raw, &blocks); err != nil {
+	var blocks []jsoncodec.RawMessage
+	if err := jsoncodec.UnmarshalValidated(raw, &blocks); err != nil {
 		return nil, fmt.Errorf("anthropic: system: %w", err)
 	}
 	if err := frontendlimits.Count("system", len(blocks), frontendlimits.MaxParts); err != nil {
@@ -403,115 +430,18 @@ func parseSystem(raw json.RawMessage) ([]aipapi.Message, error) {
 	return []aipapi.Message{{Role: aipapi.RoleSystem, Parts: parts}}, nil
 }
 
-func parseAnthropicMessages(raw []json.RawMessage, serveEmptySystem, rejectControls bool) ([]aipapi.Message, []int, EmptySystemCarrierReduction, ContentSystemControlReduction, error) {
-	out := make([]aipapi.Message, 0, len(raw))
-	// Served empty system carriers are removed from out; a raw wire index is
-	// not a canonical message index. Keep the mapping so block breakpoints
-	// bind to the canonical content they were authored on.
-	messageIndex := make([]int, len(raw))
-	for i := range messageIndex {
-		messageIndex[i] = -1
-	}
-	var reduction EmptySystemCarrierReduction
-	var contentControls ContentSystemControlReduction
-	firstCarrier := 0
-	for i, it := range raw {
-		m, facts, err := parseAnthropicMessage(it)
-		if err != nil {
-			if errors.Is(err, errEmptySystemCarrier) && serveEmptySystem {
-				// Serving the turn requires removing the carrier. The message
-				// holds no instruction text, but any per-turn control it declares
-				// is real semantics this frontend does not forward, so each class
-				// is counted instead of being called loss-free.
-				if rejectControls && facts.declaresAny() {
-					return nil, nil, EmptySystemCarrierReduction{}, ContentSystemControlReduction{}, fmt.Errorf("anthropic: messages[%d]: %w", i, errPerMessageControls)
-				}
-				if reduction.EmptyContent == 0 {
-					firstCarrier = i
-				}
-				reduction.EmptyContent++
-				if facts.perTurnEffort {
-					reduction.PerTurnEffort++
-					reduction.perTurnEffortDropped = reduction.perTurnEffortDropped || facts.knownPerTurnEffort
-				}
-				if facts.otherFields {
-					reduction.MessageFields++
-				}
-				continue
-			}
-			return nil, nil, EmptySystemCarrierReduction{}, ContentSystemControlReduction{}, fmt.Errorf("anthropic: messages[%d]: %w", i, err)
-		}
-		if m.Role == aipapi.RoleSystem && facts.declaresAny() {
-			if rejectControls {
-				return nil, nil, EmptySystemCarrierReduction{}, ContentSystemControlReduction{}, fmt.Errorf("anthropic: messages[%d]: %w", i, errPerMessageControls)
-			}
-			if facts.perTurnEffort {
-				contentControls.PerTurnEffort++
-				contentControls.perTurnEffortDropped = contentControls.perTurnEffortDropped || facts.knownPerTurnEffort
-			}
-			if facts.otherFields {
-				contentControls.MessageFields++
-				contentControls.clearAtDropped = contentControls.clearAtDropped || facts.clearAtEligible
-			}
-		}
-		messageIndex[i] = len(out)
-		out = append(out, m)
-	}
-	if len(out) == 0 {
-		// Removing contentless carriers cannot leave a request with no
-		// content-bearing turn; keep the historical refusal for that
-		// pathological body instead of inventing a turn.
-		return nil, nil, EmptySystemCarrierReduction{}, ContentSystemControlReduction{}, fmt.Errorf("anthropic: messages[%d]: %w", firstCarrier, errEmptyContentBlocks)
-	}
-	return out, messageIndex, reduction, contentControls, nil
-}
-
-func parseAnthropicMessage(raw json.RawMessage) (aipapi.Message, inlineSystemControlFacts, error) {
-	var probe struct {
-		Role    string          `json:"role"`
-		Content json.RawMessage `json:"content"`
-	}
-	if err := json.Unmarshal(raw, &probe); err != nil {
-		return aipapi.Message{}, inlineSystemControlFacts{}, err
-	}
-	role, err := mapAnthropicRole(probe.Role)
-	if err != nil {
-		return aipapi.Message{}, inlineSystemControlFacts{}, err
-	}
-	parts, err := parseMessageContent(probe.Content)
-	if err != nil {
-		if role == aipapi.RoleSystem && errors.Is(err, errEmptyContentBlocks) {
-			// The role is the only fact that distinguishes a contentless
-			// instruction carrier from an empty conversation turn. Only the
-			// former has a defined reduction, and the facts it declares are
-			// what make that reduction explicit instead of silent.
-			facts, ferr := emptySystemCarrierDeclaredFacts(raw)
-			if ferr != nil {
-				return aipapi.Message{}, inlineSystemControlFacts{}, ferr
-			}
-			return aipapi.Message{}, facts, errEmptySystemCarrier
-		}
-		return aipapi.Message{}, inlineSystemControlFacts{}, err
-	}
-	var facts inlineSystemControlFacts
-	if role == aipapi.RoleSystem {
-		facts = declaredInlineSystemControls(raw)
-	}
-	return aipapi.Message{Role: role, Parts: parts}, facts, nil
-}
-
 // emptySystemCarrierDeclaredFacts reports which per-message controls a
 // contentless inline system message declares. It keeps the historical refusal
 // for a carrier whose `output_config` is not an object; a served content-bearing
 // message must never gain that refusal, so it uses declaredInlineSystemControls.
-func emptySystemCarrierDeclaredFacts(raw json.RawMessage) (inlineSystemControlFacts, error) {
-	var probe map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &probe); err != nil {
+func emptySystemCarrierDeclaredFacts(raw jsoncodec.RawMessage) (inlineSystemControlFacts, error) {
+	var probe map[string]jsoncodec.RawMessage
+	if err := jsoncodec.UnmarshalValidated(raw, &probe); err != nil {
 		return inlineSystemControlFacts{}, err
 	}
 	if rawOutputConfig, ok := probe[messageOutputConfigKey]; ok && !jsonpresence.IsAbsentOrJSONNull(rawOutputConfig) {
-		var fields map[string]json.RawMessage
-		if err := json.Unmarshal(rawOutputConfig, &fields); err != nil {
+		var fields map[string]jsoncodec.RawMessage
+		if err := jsoncodec.UnmarshalValidated(rawOutputConfig, &fields); err != nil {
 			return inlineSystemControlFacts{}, fmt.Errorf("anthropic: output_config: %w", err)
 		}
 	}
@@ -522,14 +452,14 @@ func emptySystemCarrierDeclaredFacts(raw json.RawMessage) (inlineSystemControlFa
 // system message declares. Only presence is retained: no effort value, no other
 // field value, and no client text leaves this function. A malformed
 // `output_config` is itself an unmodelled field, never a refusal.
-func declaredInlineSystemControls(raw json.RawMessage) inlineSystemControlFacts {
-	var probe map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &probe); err != nil {
+func declaredInlineSystemControls(raw jsoncodec.RawMessage) inlineSystemControlFacts {
+	var probe map[string]jsoncodec.RawMessage
+	if err := jsoncodec.UnmarshalValidated(raw, &probe); err != nil {
 		return inlineSystemControlFacts{otherFields: true}
 	}
 	var facts inlineSystemControlFacts
 	var clearAt string
-	turnScoped := json.Unmarshal(probe["clear_at"], &clearAt) == nil && clearAt == "next_user_message"
+	turnScoped := jsoncodec.UnmarshalValidated(probe["clear_at"], &clearAt) == nil && clearAt == "next_user_message"
 	rawOutputConfig, hasOutputConfig := probe[messageOutputConfigKey]
 	facts.clearAtEligible = turnScoped && !hasOutputConfig && isTurnScopedSystemContent(probe[fieldContent])
 	for key := range probe {
@@ -544,8 +474,8 @@ func declaredInlineSystemControls(raw json.RawMessage) inlineSystemControlFacts 
 	if jsonpresence.IsAbsentOrJSONNull(rawOutputConfig) {
 		return facts
 	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(rawOutputConfig, &fields); err != nil {
+	var fields map[string]jsoncodec.RawMessage
+	if err := jsoncodec.UnmarshalValidated(rawOutputConfig, &fields); err != nil {
 		facts.otherFields = true
 		return facts
 	}
@@ -560,7 +490,7 @@ func declaredInlineSystemControls(raw json.RawMessage) inlineSystemControlFacts 
 	}
 	if raw, ok := fields[perTurnEffortFieldKey]; ok && !jsonpresence.IsAbsentOrJSONNull(raw) {
 		var effort string
-		if json.Unmarshal(raw, &effort) != nil {
+		if jsoncodec.UnmarshalValidated(raw, &effort) != nil {
 			facts.otherFields = true
 			return facts
 		}
@@ -575,7 +505,7 @@ func declaredInlineSystemControls(raw json.RawMessage) inlineSystemControlFacts 
 	return facts
 }
 
-func isTurnScopedSystemContent(raw json.RawMessage) bool {
+func isTurnScopedSystemContent(raw jsoncodec.RawMessage) bool {
 	if isNonemptyText(raw) {
 		return true
 	}
@@ -592,21 +522,21 @@ func isTurnScopedSystemContent(raw json.RawMessage) bool {
 	return len(blocks) > 0
 }
 
-func isNonemptyText(raw json.RawMessage) bool {
+func isNonemptyText(raw jsoncodec.RawMessage) bool {
 	var text string
-	return json.Unmarshal(raw, &text) == nil && strings.TrimSpace(text) != ""
+	return jsoncodec.UnmarshalValidated(raw, &text) == nil && strings.TrimSpace(text) != ""
 }
 
 // applyRequestOutputConfig carries `output_config.effort` onto the canonical
 // generation options and reports every request-level control it cannot carry.
 // It never fails: a malformed value is reported, not rejected, so a body the
 // baseline served stays served.
-func applyRequestOutputConfig(raw json.RawMessage, opts *aipapi.GenerationOptions) RequestControlReduction {
+func applyRequestOutputConfig(raw jsoncodec.RawMessage, call *aipapi.Call) RequestControlReduction {
 	if jsonpresence.IsAbsentOrJSONNull(raw) {
 		return RequestControlReduction{}
 	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &fields); err != nil {
+	var fields map[string]jsoncodec.RawMessage
+	if err := jsoncodec.UnmarshalValidated(raw, &fields); err != nil {
 		return RequestControlReduction{FieldsNotForwarded: 1}
 	}
 	var reduction RequestControlReduction
@@ -615,9 +545,12 @@ func applyRequestOutputConfig(raw json.RawMessage, opts *aipapi.GenerationOption
 			if key == "format" {
 				format, err := decodeObjectFields(value)
 				var formatType string
-				reduction.formatDropped = err == nil && json.Unmarshal(format["type"], &formatType) == nil &&
+				if err == nil && jsoncodec.UnmarshalValidated(format["type"], &formatType) == nil &&
 					formatType == "json_schema" &&
-					bytes.HasPrefix(bytes.TrimSpace(format["schema"]), []byte("{"))
+					bytes.HasPrefix(bytes.TrimSpace(format["schema"]), []byte("{")) {
+					call.Extensions[capabilityfacts.AnthropicOutputFormat] = value
+					continue
+				}
 			}
 			reduction.FieldsNotForwarded++
 			continue
@@ -626,11 +559,11 @@ func applyRequestOutputConfig(raw json.RawMessage, opts *aipapi.GenerationOption
 			continue
 		}
 		var effort string
-		if err := json.Unmarshal(value, &effort); err != nil || strings.TrimSpace(effort) == "" {
+		if err := jsoncodec.UnmarshalValidated(value, &effort); err != nil || strings.TrimSpace(effort) == "" {
 			reduction.EffortNotForwarded++
 			continue
 		}
-		opts.ReasoningEffort = strings.TrimSpace(effort)
+		call.Options.ReasoningEffort = strings.TrimSpace(effort)
 	}
 	return reduction
 }
@@ -650,115 +583,7 @@ func mapAnthropicRole(r string) (aipapi.Role, error) {
 	}
 }
 
-func parseMessageContent(raw json.RawMessage) ([]aipapi.Part, error) {
-	if jsonpresence.IsAbsentOrJSONNull(raw) {
-		return nil, errors.New("anthropic: message content is required")
-	}
-	// Shorthand string content.
-	var s string
-	if err := json.Unmarshal(raw, &s); err == nil {
-		s = strings.TrimSpace(s)
-		if s == "" {
-			return nil, errors.New("anthropic: empty text content")
-		}
-		return []aipapi.Part{aipapi.TextPart(s)}, nil
-	}
-	var blocks []json.RawMessage
-	if err := json.Unmarshal(raw, &blocks); err != nil {
-		return nil, fmt.Errorf("anthropic: content: %w", err)
-	}
-	if err := frontendlimits.Count("content", len(blocks), frontendlimits.MaxParts); err != nil {
-		return nil, err
-	}
-	out := make([]aipapi.Part, 0, len(blocks))
-	for i, blk := range blocks {
-		p, err := parseContentBlock(blk)
-		if err != nil {
-			return nil, fmt.Errorf("anthropic: content[%d]: %w", i, err)
-		}
-		out = append(out, p)
-	}
-	if len(out) == 0 {
-		return nil, errEmptyContentBlocks
-	}
-	return out, nil
-}
-
-func parseToolResultBlock(blk json.RawMessage) (aipapi.Part, error) {
-	var w struct {
-		ToolUseID string          `json:"tool_use_id"`
-		Content   json.RawMessage `json:"content"`
-	}
-	if err := json.Unmarshal(blk, &w); err != nil {
-		return aipapi.Part{}, err
-	}
-	if strings.TrimSpace(w.ToolUseID) == "" {
-		return aipapi.Part{}, errors.New("anthropic: tool_result requires tool_use_id")
-	}
-	// Content may be a string or array of text blocks; flatten to plain text.
-	var resultText string
-	if jsonpresence.IsPresentNonNullJSON(w.Content) {
-		if err := frontendlimits.Bytes("tool_result.content", len(w.Content), frontendlimits.MaxRawJSONPayload); err != nil {
-			return aipapi.Part{}, err
-		}
-		var s string
-		if err := json.Unmarshal(w.Content, &s); err == nil {
-			resultText = s
-		} else {
-			var blocks []json.RawMessage
-			if err := json.Unmarshal(w.Content, &blocks); err == nil {
-				var sb strings.Builder
-				for _, b := range blocks {
-					var tb struct {
-						Type string `json:"type"`
-						Text string `json:"text"`
-					}
-					if err := json.Unmarshal(b, &tb); err == nil && tb.Type == "text" {
-						sb.WriteString(tb.Text)
-					}
-				}
-				resultText = sb.String()
-			}
-		}
-	}
-	return aipapi.Part{
-		Kind:       aipapi.PartToolResult,
-		ToolCallID: w.ToolUseID,
-		Text:       resultText,
-	}, nil
-}
-
-func parseToolUseBlock(blk json.RawMessage) (aipapi.Part, error) {
-	var w struct {
-		ID    string          `json:"id"`
-		Name  string          `json:"name"`
-		Input json.RawMessage `json:"input"`
-	}
-	if err := json.Unmarshal(blk, &w); err != nil {
-		return aipapi.Part{}, err
-	}
-	if strings.TrimSpace(w.ID) == "" {
-		return aipapi.Part{}, errors.New("anthropic: tool_use requires id")
-	}
-	if strings.TrimSpace(w.Name) == "" {
-		return aipapi.Part{}, errors.New("anthropic: tool_use requires name")
-	}
-	input := w.Input
-	if len(input) == 0 {
-		input = json.RawMessage(`{}`)
-	}
-	if err := frontendlimits.Bytes("tool_use.input", len(input), frontendlimits.MaxRawJSONPayload); err != nil {
-		return aipapi.Part{}, err
-	}
-	return aipapi.Part{
-		Kind:       aipapi.PartJSON,
-		ToolCallID: w.ID,
-		ToolName:   w.Name,
-		Content:    input,
-	}, nil
-}
-
-func parseMediaBlock(blk json.RawMessage, kind string) (aipapi.Part, error) {
+func parseMediaBlock(blk jsoncodec.RawMessage, kind string) (aipapi.Part, error) {
 	var wire struct {
 		Source struct {
 			Type      string `json:"type"`
@@ -767,7 +592,7 @@ func parseMediaBlock(blk json.RawMessage, kind string) (aipapi.Part, error) {
 			URL       string `json:"url"`
 		} `json:"source"`
 	}
-	if err := json.Unmarshal(blk, &wire); err != nil {
+	if err := jsoncodec.UnmarshalValidated(blk, &wire); err != nil {
 		return aipapi.Part{}, err
 	}
 	source := wire.Source
@@ -812,11 +637,11 @@ func parseMediaBlock(blk json.RawMessage, kind string) (aipapi.Part, error) {
 	}
 }
 
-func parseTextBlock(blk json.RawMessage) (aipapi.Part, error) {
+func parseTextBlock(blk jsoncodec.RawMessage) (aipapi.Part, error) {
 	var s struct {
 		Text string `json:"text"`
 	}
-	if err := json.Unmarshal(blk, &s); err != nil {
+	if err := jsoncodec.UnmarshalValidated(blk, &s); err != nil {
 		return aipapi.Part{}, err
 	}
 	t := strings.TrimSpace(s.Text)
@@ -826,11 +651,11 @@ func parseTextBlock(blk json.RawMessage) (aipapi.Part, error) {
 	return aipapi.TextPart(t), nil
 }
 
-func parseContentBlock(blk json.RawMessage) (aipapi.Part, error) {
+func parseContentBlock(blk jsoncodec.RawMessage) (aipapi.Part, error) {
 	var probe struct {
 		Type string `json:"type"`
 	}
-	if err := json.Unmarshal(blk, &probe); err != nil {
+	if err := jsoncodec.UnmarshalValidated(blk, &probe); err != nil {
 		return aipapi.Part{}, err
 	}
 	switch probe.Type {
@@ -841,9 +666,17 @@ func parseContentBlock(blk json.RawMessage) (aipapi.Part, error) {
 	case "document":
 		return parseMediaBlock(blk, "document")
 	case "tool_use":
-		return parseToolUseBlock(blk)
+		call, err := parseToolUseItem(blk)
+		if err != nil {
+			return aipapi.Part{}, err
+		}
+		return aipapi.Part{Kind: aipapi.PartJSON, ToolCallID: call.CallID, ToolName: call.Name, Content: jsoncodec.RawMessage(call.Arguments)}, nil
 	case "tool_result":
-		return parseToolResultBlock(blk)
+		result, err := parseToolResultItem(blk)
+		if err != nil {
+			return aipapi.Part{}, err
+		}
+		return aipapi.Part{Kind: aipapi.PartToolResult, ToolCallID: result.CallID, Text: result.Output}, nil
 	case "thinking":
 		return parseThinkingBlock(blk)
 	case "redacted_thinking":
@@ -853,12 +686,12 @@ func parseContentBlock(blk json.RawMessage) (aipapi.Part, error) {
 	}
 }
 
-func parseThinkingBlock(blk json.RawMessage) (aipapi.Part, error) {
+func parseThinkingBlock(blk jsoncodec.RawMessage) (aipapi.Part, error) {
 	var w struct {
 		Thinking  string `json:"thinking"`
 		Signature string `json:"signature"`
 	}
-	if err := json.Unmarshal(blk, &w); err != nil {
+	if err := jsoncodec.UnmarshalValidated(blk, &w); err != nil {
 		return aipapi.Part{}, err
 	}
 	thinking := w.Thinking
@@ -881,17 +714,17 @@ func parseThinkingBlock(blk json.RawMessage) (aipapi.Part, error) {
 	}, nil
 }
 
-func parseRedactedThinkingBlock(blk json.RawMessage) (aipapi.Part, error) {
+func parseRedactedThinkingBlock(blk jsoncodec.RawMessage) (aipapi.Part, error) {
 	var w struct {
 		Data string `json:"data"`
 	}
-	if err := json.Unmarshal(blk, &w); err != nil {
+	if err := jsoncodec.UnmarshalValidated(blk, &w); err != nil {
 		return aipapi.Part{}, err
 	}
 	if err := frontendlimits.StringBytes("redacted_thinking.data", w.Data, aipapi.MaxReasoningOpaqueBytes); err != nil {
 		return aipapi.Part{}, err
 	}
-	opaque, err := json.Marshal(map[string]string{
+	opaque, err := jsoncodec.Marshal(map[string]string{
 		"type": "redacted_thinking",
 		"data": w.Data,
 	})
@@ -907,52 +740,59 @@ func parseRedactedThinkingBlock(blk json.RawMessage) (aipapi.Part, error) {
 	}, nil
 }
 
-func parseTools(raw json.RawMessage) ([]aipapi.ToolDef, error) {
+func parseTools(raw jsoncodec.RawMessage) ([]aipapi.ToolDef, []string, error) {
 	if jsonpresence.IsAbsentOrJSONNull(raw) {
-		return nil, nil
+		return nil, nil, nil
 	}
-	var items []json.RawMessage
-	if err := json.Unmarshal(raw, &items); err != nil {
-		return nil, fmt.Errorf("anthropic: tools: %w", err)
+	var items []jsoncodec.RawMessage
+	if err := jsoncodec.UnmarshalValidated(raw, &items); err != nil {
+		return nil, nil, fmt.Errorf("anthropic: tools: %w", err)
 	}
 	if err := frontendlimits.Count("tools", len(items), frontendlimits.MaxTools); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	out := make([]aipapi.ToolDef, 0, len(items))
+	var strict []string
 	for i, it := range items {
+		original := toolprovenance.Capture(it)
 		var w struct {
-			Name        string          `json:"name"`
-			Description string          `json:"description"`
-			InputSchema json.RawMessage `json:"input_schema"`
+			Strict      bool                 `json:"strict"`
+			Name        string               `json:"name"`
+			Description string               `json:"description"`
+			InputSchema jsoncodec.RawMessage `json:"input_schema"`
 		}
-		if err := json.Unmarshal(it, &w); err != nil {
-			return nil, fmt.Errorf("anthropic: tools[%d]: %w", i, err)
+		if err := jsoncodec.UnmarshalValidated(it, &w); err != nil {
+			return nil, nil, fmt.Errorf("anthropic: tools[%d]: %w", i, err)
 		}
 		if strings.TrimSpace(w.Name) == "" {
-			return nil, fmt.Errorf("anthropic: tools[%d]: name is required", i)
+			return nil, nil, fmt.Errorf("anthropic: tools[%d]: name is required", i)
 		}
 		params := w.InputSchema
 		if len(params) == 0 {
-			params = json.RawMessage(`{}`)
+			params = jsoncodec.RawMessage(`{}`)
 		}
 		if err := frontendlimits.Bytes("input_schema", len(params), frontendlimits.MaxToolSchema); err != nil {
-			return nil, fmt.Errorf("anthropic: tools[%d]: %w", i, err)
+			return nil, nil, fmt.Errorf("anthropic: tools[%d]: %w", i, err)
+		}
+		if w.Strict {
+			strict = append(strict, w.Name)
 		}
 		out = append(out, aipapi.ToolDef{
-			Name:        w.Name,
-			Description: w.Description,
-			Parameters:  params,
+			Name:                w.Name,
+			Description:         w.Description,
+			Parameters:          params,
+			OriginalDeclaration: original.Function(false, false, "input_schema"),
 		})
 	}
-	return out, nil
+	return out, strict, nil
 }
 
-func parseToolChoice(raw json.RawMessage) (aipapi.ToolChoice, error) {
+func parseToolChoice(raw jsoncodec.RawMessage) (aipapi.ToolChoice, error) {
 	if jsonpresence.IsAbsentOrJSONNull(raw) {
 		return aipapi.ToolChoice{Mode: aipapi.ToolChoiceAuto}, nil
 	}
 	var s string
-	if err := json.Unmarshal(raw, &s); err == nil {
+	if err := jsoncodec.UnmarshalValidated(raw, &s); err == nil {
 		switch strings.TrimSpace(s) {
 		case "", "auto":
 			return aipapi.ToolChoice{Mode: aipapi.ToolChoiceAuto}, nil
@@ -968,7 +808,7 @@ func parseToolChoice(raw json.RawMessage) (aipapi.ToolChoice, error) {
 		Type string `json:"type"`
 		Name string `json:"name"`
 	}
-	if err := json.Unmarshal(raw, &obj); err != nil {
+	if err := jsoncodec.UnmarshalValidated(raw, &obj); err != nil {
 		return aipapi.ToolChoice{}, fmt.Errorf("anthropic: tool_choice: %w", err)
 	}
 	switch obj.Type {

@@ -9,7 +9,6 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/authorityattribution"
 	"github.com/aiproxer/aiproxer/internal/core/authoritycoord"
 	"github.com/aiproxer/aiproxer/internal/core/b2bua"
-	compatibleadmission "github.com/aiproxer/aiproxer/internal/core/concurrencyauthority/compatible"
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/core/snapshotgen"
@@ -66,6 +65,9 @@ func (e *Executor) admitAttemptAuthority(
 	admissionInput := attemptAuthorityAdmissionInput(ctx, traceID, aLegID, bleg, call, c, decision, estimateOnly)
 	result, err := svc.Admit(ctx, admissionInput)
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(err, ctxErr) {
+			return attemptAuthorityState{}, ctxErr
+		}
 		// Cancellation must not be converted into an unrelated accounting denial
 		// (requirement 10.4): propagate the canceled error verbatim so the
 		// runtime can distinguish it from enforcement outcomes.
@@ -137,9 +139,12 @@ func attemptAuthorityAdmissionInput(
 	if requestAuthorityFrom(ctx) != nil {
 		admissionInput.RequestCount = usagelimit.Amount{Unit: usagelimit.AmountUnitRequests, Value: 0}
 	}
-	if !estimateOnly {
-		admissionInput.LifecycleScope = metering.LifecycleBackendAttempt
-	}
+	// The estimate-only precheck evaluates attempt-plane quantities, so it must
+	// declare the attempt lifecycle too. Leaving it empty meant "no stage
+	// declared", which let a request-plane rule (an explicitly
+	// logical_request logical-request quota) be evaluated and deny an admission
+	// the request stage owns (#2681).
+	admissionInput.LifecycleScope = metering.LifecycleBackendAttempt
 	return admissionInput
 }
 
@@ -215,17 +220,10 @@ func (e *Executor) admitAttemptViaCoordinator(
 	}
 	d, err := attemptCoord.Admit(withBuiltinAttemptAdmission(ctx, builtin), in)
 	if err != nil {
-		if errors.Is(err, context.Canceled) {
-			return attemptAuthorityState{}, err
+		if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(err, ctxErr) {
+			return attemptAuthorityState{}, ctxErr
 		}
-		if mapped := mapAttemptAuthorityCoordinatorError(err); mapped != nil {
-			return attemptAuthorityState{}, mapped
-		}
-		outcome := usagelimit.DecisionOutcomeDeny
-		if !authoritycoord.IsDenied(err) {
-			outcome = usagelimit.DecisionOutcomeUnavailable
-		}
-		return attemptAuthorityState{}, attemptAuthorityAdmissionError(usagelimit.AdmissionResult{Outcome: outcome}, err)
+		return attemptAuthorityState{}, mapAttemptAuthorityCoordinatorError(err)
 	}
 	entries := d.Stack.Entries()
 	handles := d.Stack.Handles()
@@ -533,21 +531,17 @@ func attemptAuthorityRuleID(state attemptAuthorityState) string {
 }
 
 func mapAttemptAuthorityCoordinatorError(err error) error {
-	var denied *authoritycoord.DeniedError
-	if !errors.As(err, &denied) || denied == nil {
-		return nil
+	if errors.Is(err, context.Canceled) {
+		return err
 	}
-	if denied.ProviderID == compatibleadmission.ProviderID || denied.Decision.Evidence.Category == "concurrency_limit" {
-		return aipapi.NewPolicyDeniedError(
-			"compatible_backend_attempt",
-			"",
-			"concurrency_limit",
-			"concurrency_limit",
-			"compatible backend concurrent request limit reached",
-			nil,
-		)
+	if denial := coordinatorLimitDenial(err, authority.StageAttemptAdmit); denial != nil {
+		return denial
 	}
-	return nil
+	outcome := usagelimit.DecisionOutcomeUnavailable
+	if _, unavailable := errors.AsType[*authoritycoord.UnavailableError](err); !unavailable && authoritycoord.IsDenied(err) {
+		outcome = usagelimit.DecisionOutcomeDeny
+	}
+	return attemptAuthorityAdmissionError(usagelimit.AdmissionResult{Outcome: outcome}, err)
 }
 
 func attemptAuthorityAdmissionError(result usagelimit.AdmissionResult, err error) error {
@@ -559,6 +553,11 @@ func attemptAuthorityAdmissionError(result usagelimit.AdmissionResult, err error
 	case usagelimit.DecisionOutcomeUnavailable, usagelimit.DecisionOutcomeError:
 		return aipapi.NewPolicyFailureError("usage_authority_admission", "", reasonCode, "accounting_authority", "usage authority unavailable", err)
 	case usagelimit.DecisionOutcomeDeny:
+		if err == nil {
+			if denial := usageLimitDenial(result); denial != nil {
+				return denial
+			}
+		}
 		return aipapi.NewPolicyDeniedError("usage_authority_admission", "", reasonCode, "accounting_authority", "request denied by usage authority", err)
 	default:
 		if !result.Allowed {

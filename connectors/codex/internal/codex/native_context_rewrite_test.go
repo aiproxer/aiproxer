@@ -6,16 +6,10 @@ import (
 )
 
 func rewriteTestHistory(items ...inputItem) NativeHistory {
-	history := NativeHistory{Items: cloneInputItems(items)}
-	history.Fingerprints = make([]string, 0, len(items))
-	for _, item := range history.Items {
-		fp, err := fingerprintNativeItem(item)
-		if err != nil {
-			panic(err)
-		}
-		history.Fingerprints = append(history.Fingerprints, fp)
+	history, err := buildNativeHistoryFromItems(items)
+	if err != nil {
+		panic(err)
 	}
-	history.Boundaries = nativeTrajectoryBoundaries(history.Items)
 	return history
 }
 
@@ -149,7 +143,7 @@ func TestRewriteNativeHistoryWithKey_RejectsAuthorityAndStaticIdentityDrift(t *t
 	} {
 		candidate := key
 		mutate(&candidate)
-		_, applied, err := rewriteNativeHistoryWithKey(history, candidate, checkpoint)
+		_, applied, err := rewriteNativeHistoryWithKey(history, candidate, checkpoint, nil)
 		if err != nil || applied {
 			t.Fatalf("identity drift applied checkpoint: applied=%v err=%v", applied, err)
 		}

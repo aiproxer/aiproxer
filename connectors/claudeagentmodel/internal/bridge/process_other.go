@@ -1,4 +1,4 @@
-//go:build !linux
+//go:build !linux && !windows
 
 package bridge
 
@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// Windows/macOS certification is deferred. The fallback kills only the direct
+// macOS certification is deferred. The fallback kills only the direct
 // child; the connector still refuses to run outside its certified Linux profile.
 func configureProcessGroup(*exec.Cmd) {}
 

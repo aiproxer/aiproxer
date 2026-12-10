@@ -31,27 +31,21 @@
         ]
       }
     ],
-    "Messages": [
+    "Messages": null,
+    "Items": [
       {
-        "Role": "user",
-        "Parts": [
+        "kind": "message",
+        "id": "msg-0",
+        "status": "completed",
+        "role": "user",
+        "content": [
           {
-            "Kind": "text",
-            "Text": "Reply with the word ready.",
-            "ImageRef": "",
-            "ImageMIME": "",
-            "FileRef": "",
-            "FileMIME": "",
-            "FileName": "",
-            "ToolCallID": "",
-            "ToolName": "",
-            "Content": null,
-            "Reasoning": null
+            "kind": "text",
+            "text": "Reply with the word ready."
           }
         ]
       }
     ],
-    "Items": null,
     "PreviousResponseID": "",
     "PromptCacheKey": "",
     "SemanticExtensions": null,

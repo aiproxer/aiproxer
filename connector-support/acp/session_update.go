@@ -2,10 +2,11 @@ package acp
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -164,7 +165,7 @@ func modeProgressLine(upd map[string]any) string {
 // [json.Number] and very large integer "id" values (beyond float53 precision) match [jsonRPCIDEqual]
 // against int64 prompt ids.
 func decodeProbeLine(line string) (map[string]any, error) {
-	dec := json.NewDecoder(strings.NewReader(line))
+	dec := jsoncodec.NewDecoder(strings.NewReader(line))
 	dec.UseNumber()
 	var probe map[string]any
 	if err := dec.Decode(&probe); err != nil {
@@ -182,7 +183,7 @@ func jsonRPCIDEqual(id any, want int64) bool {
 	}
 	wantStr := strconv.FormatInt(want, 10)
 	switch v := id.(type) {
-	case json.Number:
+	case jsoncodec.Number:
 		if strings.TrimSpace(v.String()) == wantStr {
 			return true
 		}
@@ -246,7 +247,7 @@ func parseNDJSONLine(ctx context.Context, o SessionUpdateMapperOptions, line str
 			var response struct {
 				Error *rpcErrorBody `json:"error"`
 			}
-			if err := json.Unmarshal([]byte(line), &response); err != nil {
+			if err := jsoncodec.Unmarshal([]byte(line), &response); err != nil {
 				return nil, err
 			}
 			rpc := &RPCError{Method: "session/prompt", Code: int64(response.Error.Code), ErrorKind: errorKindFromBody(response.Error)}

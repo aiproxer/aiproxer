@@ -280,9 +280,8 @@ func (m *Manager) beginNew(ctx context.Context, in BeginInput, retention TurnRet
 		return zero, err
 	}
 
-	rec = withEffectivePolicy(rec, effective)
 	return BeginResult{
-		Record:          rec,
+		Record:          withEffectivePolicy(rec, effective),
 		TurnID:          tid,
 		IsNew:           true,
 		EffectivePolicy: effective,
@@ -296,41 +295,9 @@ func (m *Manager) beginNew(ctx context.Context, in BeginInput, retention TurnRet
 
 func (m *Manager) beginResume(ctx context.Context, in BeginInput, retention TurnRetentionStore) (result BeginResult, err error) {
 	var zero BeginResult
-	fp := FingerprintResumeToken(m.cfg.FingerprintKey, domain.ResumeToken(strings.TrimSpace(in.Session.ResumeToken)), m.materialForResumeFingerprint(in))
-
-	rec, err := m.store.LoadByResumeFingerprint(ctx, fp)
+	rec, err := m.loadValidatedResumeRecord(ctx, in)
 	if err != nil {
 		return zero, err
-	}
-
-	if hint := strings.TrimSpace(in.Session.SessionID); hint != "" && hint != string(rec.SessionID) {
-		return zero, domain.ErrInvalidResumeToken
-	}
-
-	if !ownersMatch(rec.Owner, in.Principal) {
-		return zero, domain.ErrOwnerMismatch
-	}
-
-	if hint := strings.TrimSpace(in.Session.ALegID); hint != "" && hint != rec.ALegID {
-		return zero, domain.ErrSessionNotFound
-	}
-
-	if in.WorkspaceMatchRequired && strings.TrimSpace(in.Workspace.ID) == "" {
-		return zero, domain.ErrPolicyUnavailable
-	}
-	if strings.TrimSpace(rec.Workspace.ID) != "" && strings.TrimSpace(in.Workspace.ID) != strings.TrimSpace(rec.Workspace.ID) {
-		return zero, domain.ErrWorkspaceDenied
-	}
-
-	if rec.Status.IsQuarantined() {
-		return zero, domain.ErrSessionQuarantined
-	}
-
-	if !rec.ResumeEligible {
-		return zero, domain.ErrResumeExpired
-	}
-	if m.cfg.ResumeWindow > 0 && in.Now.Sub(rec.LastActivityAt) > m.cfg.ResumeWindow {
-		return zero, domain.ErrResumeExpired
 	}
 
 	effective := mergePolicies(in.GlobalPolicy, rec.Policy)
@@ -364,9 +331,8 @@ func (m *Manager) beginResume(ctx context.Context, in BeginInput, retention Turn
 		return zero, err
 	}
 
-	rec2 := withEffectivePolicy(rec, effective)
 	return BeginResult{
-		Record:          rec2,
+		Record:          withEffectivePolicy(rec, effective),
 		TurnID:          tid,
 		IsNew:           false,
 		EffectivePolicy: effective,

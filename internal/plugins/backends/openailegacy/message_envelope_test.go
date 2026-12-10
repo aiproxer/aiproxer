@@ -1,0 +1,115 @@
+package openailegacy_test
+
+import (
+	"encoding/json"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/aiproxer/aiproxer/internal/core/routing"
+	backend "github.com/aiproxer/aiproxer/internal/plugins/backends/openailegacy"
+	frontend "github.com/aiproxer/aiproxer/internal/plugins/frontends/openailegacy"
+	refbackend "github.com/aiproxer/aiproxer/internal/refbackend/openaichat"
+	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/stretchr/testify/require"
+)
+
+func TestMessageEnvelopeChatCandidateRecordedBody(t *testing.T) {
+	for _, explicit := range []bool{false, true} {
+		t.Run(map[bool]string{false: "inline only", true: "request and inline"}[explicit], func(t *testing.T) {
+			call := aipapi.Call{Messages: []aipapi.Message{
+				{Role: aipapi.RoleDeveloper, Name: new(""), Parts: []aipapi.Part{aipapi.TextPart("inline")}},
+				{Role: aipapi.RoleUser, Name: new("user"), Parts: []aipapi.Part{aipapi.TextPart("question")}},
+				{Role: aipapi.RoleAssistant, Name: new("agent"), Metadata: map[string]string{"proxy-private": "must-not-leak"}, Parts: []aipapi.Part{
+					aipapi.TextPart("before"),
+					{Kind: aipapi.PartJSON, ToolCallID: "a", ToolName: "first", Content: []byte(`{}`)},
+					{Kind: aipapi.PartJSON, ToolCallID: "b", ToolName: "second", Content: []byte(`[]`)},
+					aipapi.TextPart("after"),
+				}},
+				{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "a", Text: "one"}}},
+				{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "b", Text: "two"}}},
+				{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("same")}},
+				{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("same")}},
+			}}
+			if explicit {
+				call.Instructions = []aipapi.Message{{Role: aipapi.RoleSystem, Name: new("guide"), Parts: []aipapi.Part{aipapi.TextPart("request")}}}
+			}
+			blob, err := aipapi.NewContentBlob(spilledText("before"))
+			require.NoError(t, err)
+			call.Messages[2].Parts[0] = aipapi.Part{Kind: aipapi.PartText, TextBlob: blob}
+			var bodies [][]byte
+			srv := httptest.NewServer(refbackend.NewHandler(refbackend.Config{OnRequestBody: func(body []byte) {
+				bodies = append(bodies, append([]byte(nil), body...))
+			}}))
+			t.Cleanup(srv.Close)
+			be := backend.New(backend.Config{BaseURL: srv.URL + "/v1", APIKey: "sk-test"})
+			orderedTarget := aipapi.DefaultLegacyProjectionTarget(aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems), aipapi.ReasoningReplaySupport{})
+			ordered, err := aipapi.AdaptCallForCandidate(call, orderedTarget)
+			require.NoError(t, err)
+			materialized, err := aipapi.MaterializeBlobs(ordered)
+			require.NoError(t, err)
+			restored, err := aipapi.AdaptCallForCandidate(materialized, aipapi.DefaultLegacyProjectionTarget(be.Caps, be.ReplaySupport))
+			require.NoError(t, err)
+			for _, input := range []aipapi.Call{call, restored} {
+				stream, err := be.Open(t.Context(), input, routing.AttemptCandidate{Primary: routing.Primary{Model: "gpt-4o-mini"}})
+				require.NoError(t, err)
+				collected, err := aipapi.Collect(t.Context(), stream)
+				require.NoError(t, err)
+				require.Contains(t, collected.Text.String(), "stream-ok")
+			}
+			require.Len(t, bodies, 2)
+			require.Equal(t, bodies[0], bodies[1], "candidate conversion must not change provider body bytes")
+			require.NotContains(t, string(bodies[1]), "must-not-leak")
+			require.NotContains(t, string(bodies[1]), "message_envelope")
+			var body struct {
+				Messages []map[string]json.RawMessage `json:"messages"`
+			}
+			require.NoError(t, json.Unmarshal(bodies[1], &body))
+			offset := 0
+			if explicit {
+				offset = 1
+			}
+			require.Len(t, body.Messages, 7+offset)
+			require.JSONEq(t, `""`, string(body.Messages[offset]["name"]))
+			require.JSONEq(t, `"agent"`, string(body.Messages[2+offset]["name"]))
+			require.JSONEq(t, `"beforeafter"`, string(body.Messages[2+offset]["content"]))
+			var calls []json.RawMessage
+			require.NoError(t, json.Unmarshal(body.Messages[2+offset]["tool_calls"], &calls))
+			require.Len(t, calls, 2)
+		})
+	}
+}
+
+func TestMessageEnvelopeChatDecodedNames(t *testing.T) {
+	for _, tc := range []struct {
+		name, field string
+		want        *string
+	}{
+		{"absent", "", nil},
+		{"null", `,"name":null`, nil},
+		{"empty", `,"name":""`, new("")},
+		{"named", `,"name":"participant"`, new("participant")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			decoded, err := frontend.DecodeChatRequest([]byte(`{"model":"gpt-4o-mini","messages":[{"role":"user","content":"question"`+tc.field+`}]}`), frontend.DecodeOptions{RouteSelector: "openai:gpt-4o-mini"})
+			require.NoError(t, err)
+			require.Equal(t, tc.want, decoded.Call.Items[0].MessageEnvelope.Name)
+			ordered, err := aipapi.AdaptCallForCandidate(*decoded.Call, aipapi.DefaultLegacyProjectionTarget(aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems), aipapi.ReasoningReplaySupport{}))
+			require.NoError(t, err)
+			restored, err := aipapi.AdaptCallForCandidate(ordered, aipapi.DefaultLegacyProjectionTarget(nil, aipapi.ReasoningReplaySupport{}))
+			require.NoError(t, err)
+			require.Equal(t, tc.want, restored.Messages[0].Name)
+			p, err := backend.ParamsForCall(&restored, routing.AttemptCandidate{Primary: routing.Primary{Model: "gpt-4o-mini"}})
+			require.NoError(t, err)
+			wire, err := json.Marshal(p.Messages[0])
+			require.NoError(t, err)
+			if tc.want == nil {
+				require.False(t, strings.Contains(string(wire), `"name"`))
+			} else {
+				var message map[string]any
+				require.NoError(t, json.Unmarshal(wire, &message))
+				require.Equal(t, *tc.want, message["name"])
+			}
+		})
+	}
+}

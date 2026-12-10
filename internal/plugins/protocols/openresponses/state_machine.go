@@ -1,11 +1,11 @@
 package openresponses
 
 import (
-	"encoding/json"
 	"strconv"
 	"unicode/utf8"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 type StateMachineState string
@@ -34,9 +34,10 @@ type StateMachine struct {
 	resourceBytes int
 	limits        Limits
 
-	trajectory []aipapi.Item
-	usage      UsageStats
-	streamErr  *aipapi.StreamError
+	trajectory           []aipapi.Item
+	usage                UsageStats
+	streamErr            *aipapi.StreamError
+	localTerminalMessage string
 
 	// Track active items/parts for stream emission
 	activeItemIdx     int
@@ -336,7 +337,7 @@ func (sm *StateMachine) materializeItem(index int) {
 		item.Reasoning.Reasoning.Text = builder.String()
 	}
 	if builder := sm.toolArgBuilders[index]; builder != nil && item.ToolCall != nil {
-		item.ToolCall.Arguments = []byte(builder.String())
+		item.ToolCall.Arguments = builder.String()
 	}
 }
 
@@ -455,7 +456,7 @@ func (sm *StateMachine) reserveItemBytes(item aipapi.Item) error {
 	if err != nil {
 		return err
 	}
-	encoded, err := json.Marshal(wire)
+	encoded, err := jsoncodec.Marshal(wire)
 	if err != nil {
 		return err
 	}
@@ -678,7 +679,7 @@ func (sm *StateMachine) snapshotResource(status string) (*WireResponseResource, 
 	sm.materializeAll()
 	env := sm.envelope
 	env.Status = status
-	return BuildResponseResource(env, sm.trajectory, sm.usage, sm.options, sm.streamErr)
+	return buildResponseResource(env, sm.trajectory, sm.usage, sm.options, sm.streamErr, sm.localTerminalMessage)
 }
 
 // AccumulateResource returns the accumulated WireResponseResource and JSON bytes.
@@ -732,10 +733,6 @@ func cloneItem(item aipapi.Item) aipapi.Item {
 	}
 	if item.ToolCall != nil {
 		tc := *item.ToolCall
-		if item.ToolCall.Arguments != nil {
-			tc.Arguments = make([]byte, len(item.ToolCall.Arguments))
-			copy(tc.Arguments, item.ToolCall.Arguments)
-		}
 		cp.ToolCall = &tc
 	}
 	if item.ToolResult != nil {

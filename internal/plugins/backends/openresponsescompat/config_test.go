@@ -70,14 +70,20 @@ func TestConfig_Defaults(t *testing.T) {
 	if len(cfg.Dialects.Compaction) != 1 || cfg.Dialects.Compaction[0].Dialect != DefaultCompactionDialect {
 		t.Fatalf("compaction dialects = %+v, want [%s]", cfg.Dialects.Compaction, DefaultCompactionDialect)
 	}
-	if cfg.RequestLimits.MaxItems != DefaultMaxRequestItems {
-		t.Fatalf("request_limits.max_items = %d, want %d", cfg.RequestLimits.MaxItems, DefaultMaxRequestItems)
+	if cfg.RequestLimits.MaxItems != 256 {
+		t.Fatalf("request_limits.max_items = %d, want %d", cfg.RequestLimits.MaxItems, 256)
 	}
-	if cfg.ResponseLimits.MaxEventBytes != DefaultMaxResponseEventBytes {
-		t.Fatalf("response_limits.max_event_bytes = %d, want %d", cfg.ResponseLimits.MaxEventBytes, DefaultMaxResponseEventBytes)
+	if cfg.RequestLimits.MaxRequestBytes != 32<<20 {
+		t.Fatalf("request_limits.max_request_bytes = %d, want %d", cfg.RequestLimits.MaxRequestBytes, 32<<20)
 	}
-	if cfg.ResponseLimits.MaxResourceBytes != DefaultMaxResponseResourceBytes {
-		t.Fatalf("response_limits.max_resource_bytes = %d, want %d", cfg.ResponseLimits.MaxResourceBytes, DefaultMaxResponseResourceBytes)
+	if cfg.RequestLimits.MaxItemBytes != 1<<20 {
+		t.Fatalf("request_limits.max_item_bytes = %d, want %d", cfg.RequestLimits.MaxItemBytes, 1<<20)
+	}
+	if cfg.ResponseLimits.MaxEventBytes != 1<<20 {
+		t.Fatalf("response_limits.max_event_bytes = %d, want %d", cfg.ResponseLimits.MaxEventBytes, 1<<20)
+	}
+	if cfg.ResponseLimits.MaxResourceBytes != 16<<20 {
+		t.Fatalf("response_limits.max_resource_bytes = %d, want %d", cfg.ResponseLimits.MaxResourceBytes, 16<<20)
 	}
 }
 

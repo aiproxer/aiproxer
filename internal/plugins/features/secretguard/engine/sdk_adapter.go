@@ -28,6 +28,25 @@ func (a matcherAdapter) ScanString(ctx context.Context, input string) ([]sdk.Fin
 	return a.m.ScanString(input), nil
 }
 
+// NewSecretProbe reports whether the exact catalog occurs in a stream of
+// adjacent chunks. It shares the automaton's state across chunk boundaries.
+func (a matcherAdapter) NewSecretProbe() func([]byte) bool {
+	ac := a.m.ac
+	if ac == nil {
+		return func([]byte) bool { return false }
+	}
+	state := 0
+	return func(chunk []byte) bool {
+		for _, c := range chunk {
+			state = ac.transition(state, c)
+			if len(ac.nodes[state].out) > 0 {
+				return true
+			}
+		}
+		return false
+	}
+}
+
 // ScanOccurrences is the neutral positional extension. It accepts only actual
 // request content and converts the engine's safe attribution to the SDK shape;
 // no catalog value crosses this adapter.

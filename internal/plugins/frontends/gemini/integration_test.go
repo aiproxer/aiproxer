@@ -94,6 +94,7 @@ func TestIntegration_refclientMultimodalCanonicalParts(t *testing.T) {
 		aipapi.CapabilityStreaming,
 		aipapi.CapabilityVision,
 		aipapi.CapabilityDocuments,
+		aipapi.CapabilityOrderedItems,
 	)
 	ex := testkit.NewStubExecutor(t, caps, "seen", &capture)
 	h := &front.Handler{Exec: ex, DefaultRouteSelector: "stub:gemini-2.0-flash"}
@@ -130,15 +131,18 @@ func TestIntegration_refclientMultimodalCanonicalParts(t *testing.T) {
 		t.Fatal("expected captured call")
 	}
 	call := testkit.MustAIPCall(t, v)
-	parts := call.Messages[0].Parts
-	if len(parts) < 3 {
-		t.Fatalf("parts: %+v", parts)
+	if len(call.Messages) != 0 || len(call.Items) != 1 || call.Items[0].Kind != aipapi.ItemKindMessage {
+		t.Fatalf("expected one message item and no legacy messages, got items=%+v messages=%+v", call.Items, call.Messages)
 	}
-	if parts[1].Kind != aipapi.PartImageRef {
-		t.Fatalf("want image part, got %+v", parts[1])
+	content := call.Items[0].Content
+	if len(content) < 3 {
+		t.Fatalf("content: %+v", content)
 	}
-	if parts[2].Kind != aipapi.PartFileRef || parts[2].FileMIME != "application/pdf" {
-		t.Fatalf("want pdf file part, got %+v", parts[2])
+	if content[1].Kind != aipapi.ContentPartImageRef {
+		t.Fatalf("want image part, got %+v", content[1])
+	}
+	if content[2].Kind != aipapi.ContentPartFileRef || content[2].FileMIME != "application/pdf" {
+		t.Fatalf("want pdf file part, got %+v", content[2])
 	}
 }
 
@@ -413,5 +417,51 @@ func TestIntegration_modelRouteSelectorUsedWhenHeaderAbsent(t *testing.T) {
 	call := testkit.MustAIPCall(t, v)
 	if call.Route.Selector != "stub:model-from-path" {
 		t.Fatalf("route selector %q", call.Route.Selector)
+	}
+}
+
+// Item authority rejects trajectories legacy messages accepted: a standalone
+// or forward function response has no earlier call, and explicit call IDs
+// must be unique. The executor must never be called for these bodies.
+// Orphan/duplicate tool correlation is accepted at ingress with
+// ToolCorrelationUnavailable envelope marking (#2797 semantics, matching
+// the Chat producer's tolerated-history policy); providers still reject
+// invalid wire downstream.
+func TestIntegration_itemAuthorityAcceptsOrphanAndDuplicateToolIDs(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, body string }{
+		{"orphan_response", `{"contents":[{"role":"user","parts":[{"functionResponse":{"name":"lookup","response":{"result":"ok"}}}]}]}`},
+		{"response_before_call", `{"contents":[{"role":"user","parts":[{"functionResponse":{"id":"c1","name":"f","response":{"r":1}}}]},{"role":"model","parts":[{"functionCall":{"id":"c1","name":"f","args":{}}}]}]}`},
+		{"duplicate_call_ids", `{"contents":[{"role":"model","parts":[{"functionCall":{"id":"c1","name":"f","args":{}}},{"functionCall":{"id":"c1","name":"g","args":{}}}]}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var capture sync.Map
+			ex := testkit.NewStubExecutor(t, aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools, aipapi.CapabilityOrderedItems), "ok", &capture)
+			h := &front.Handler{Exec: ex, DefaultRouteSelector: "stub:gemini-2.0-flash"}
+			mux := http.NewServeMux()
+			mux.Handle("/", h)
+			srv := httptest.NewServer(mux)
+			t.Cleanup(srv.Close)
+
+			u := srv.URL + "/v1beta/models/gemini-2.0-flash:generateContent"
+			req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, u, strings.NewReader(tc.body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Content-Type", "application/json")
+			res, err := testkit.IntegrationHTTPClient(nil).Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = res.Body.Close() }()
+			if res.StatusCode != http.StatusOK {
+				b, _ := io.ReadAll(res.Body)
+				t.Fatalf("status %d body %s", res.StatusCode, string(b))
+			}
+			if _, called := capture.Load("last"); !called {
+				t.Fatal("executor must be called for unavailable-correlation trajectories")
+			}
+		})
 	}
 }

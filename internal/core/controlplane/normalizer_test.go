@@ -166,7 +166,7 @@ func TestNormalizeAttemptDistinguishesSurfacedFromLostRace(t *testing.T) {
 		ALegID:       "aleg-a",
 		BLegID:       "bleg-a",
 		AttemptSeq:   2,
-		BackendID:    "openai",
+		BackendID:    "ghp_proxy",
 		Model:        "gpt-4o",
 		RouteOutcome: "primary",
 		Surfaced:     cp.AttemptSurfacedSwallowed,
@@ -187,7 +187,7 @@ func TestNormalizeAttemptDistinguishesSurfacedFromLostRace(t *testing.T) {
 	if got.Correlation.BLegID != "bleg-a" || got.Correlation.AttemptSeq != 2 {
 		t.Fatalf("attempt correlation lost: %#v", got.Correlation)
 	}
-	if got.Attempt().BackendID != "openai" || got.Attempt().Model != "gpt-4o" {
+	if got.Attempt().BackendID != "ghp_proxy" || got.Attempt().Model != "gpt-4o" {
 		t.Fatalf("backend/model attribution lost: %#v", got.Attempt())
 	}
 }
@@ -310,6 +310,42 @@ func TestNormalizePolicyDecisionPreservesOutcomeButDoesNotChangeIt(t *testing.T)
 	}
 	if got.Correlation.TraceID != "trace-p" {
 		t.Fatalf("correlation lost: %#v", got.Correlation)
+	}
+}
+
+func TestPolicyDecisionSourceKeyDistinguishesDecisionKeys(t *testing.T) {
+	t.Parallel()
+	n := newTestNormalizer(t)
+	base := policydecision.Record{
+		TraceID:    "trace-p",
+		ALegID:     "aleg-p",
+		BLegID:     "bleg-p",
+		AttemptSeq: 1,
+		Stage:      "final_stream_observation",
+		Provider:   policydecision.ProviderRef{ID: "agent-shield", Stage: "final_stream_observation"},
+		Outcome:    policydecision.OutcomeAllow,
+		Effect:     policydecision.EffectAnnotate,
+		ReasonCode: "agent_shield_tripwire_hit",
+	}
+	keys := make(map[string]string)
+	for _, decisionKey := range []string{"canary-1", "canary-2", "pattern:one"} {
+		rec := base
+		rec.DecisionKey = decisionKey
+		ev, err := n.FromPolicyDecision(rec)
+		if err != nil {
+			t.Fatalf("FromPolicyDecision(%q): %v", decisionKey, err)
+		}
+		if previous, ok := keys[ev.SourceEventKey]; ok {
+			t.Fatalf("decision keys %q and %q share source key %q", previous, decisionKey, ev.SourceEventKey)
+		}
+		keys[ev.SourceEventKey] = decisionKey
+	}
+	repeat, err := n.FromPolicyDecision(base)
+	if err != nil {
+		t.Fatalf("FromPolicyDecision(base): %v", err)
+	}
+	if _, ok := keys[repeat.SourceEventKey]; ok {
+		t.Fatalf("record without a decision key collided with a keyed record: %q", repeat.SourceEventKey)
 	}
 }
 
@@ -498,7 +534,7 @@ func TestNormalizeUsageRecordUsesExplicitSourceKeyAndDropsRawJSON(t *testing.T) 
 		SessionID:      "sess-1",
 		BLegID:         "bleg-1",
 		AttemptSeq:     1,
-		BackendID:      "openai",
+		BackendID:      "ghp_proxy",
 		Model:          "gpt-4o",
 		InputTokens:    100,
 		OutputTokens:   50,

@@ -479,7 +479,7 @@ func (t *turnTerminal) recordBillingLegForAttempt(ctx context.Context, request r
 	streamEv = attempt.augmentBillingUsage(streamEv, aipapi.Event{})
 	evidenceEvents, evidenceConflicts := attempt.billingEvidenceDrain()
 	localObservations := attempt.drainLocalBoundaryObservations(now)
-	workloadCtx := request.toRecvTurnFacts(ctx).projectContext(ctx, nil)
+	workloadCtx := request.projectContext(ctx, nil)
 	finalizeEv := t.finalizeBillingEvidence(ctx, request, evidence, billingState, "record_leg", streamEv, attempt)
 	if err := attempt.flushEconomicCheckpointsAtTerminal(ctx); err != nil && t.logBillingAppendFailure != nil {
 		t.logBillingAppendFailure(ctx, "economic_checkpoint_append_critical", "economic checkpoint append failed", err)
@@ -506,7 +506,7 @@ func (t *turnTerminal) recordBillingLegForAttempt(ctx context.Context, request r
 		economicOrdinaryConflicts: economicOrdinaryConflicts,
 		localObservations:         localObservations,
 		operatorRateRef:           t.operatorRateRef(workloadCtx, evidence.candidate.Primary),
-		workload:                  t.billingWorkload(workloadCtx, request.aLegID),
+		workload:                  t.billingWorkload(workloadCtx),
 	})
 	if t.observeBillingLeg != nil {
 		t.observeBillingLeg(ctx, legRecord)
@@ -759,7 +759,7 @@ func (e *Executor) appendIndependentTerminalLegWithObservations(ctx context.Cont
 		StartedAt: started, FinishedAt: finished, Outcome: outcome, Surfaced: usageevidence.SurfacedNo,
 		Evidence:        usageevidence.FinalBillingEvidence{Source: usageevidence.EvidenceSourceUnavailable, Authority: usageevidence.EvidenceAuthorityUnavailable},
 		OperatorRateRef: e.operatorRateRef(ctx, primary),
-		Workload:        e.billingWorkloadIdentityForALeg(ctx, aLegID),
+		Workload:        e.billingWorkloadIdentity(ctx),
 	}
 	if len(localObservations) != 0 {
 		submissionID := billingSubmissionID(state)
@@ -870,7 +870,7 @@ func (e *Executor) recordParallelBillingLeg(ctx context.Context, leg *parallelLe
 		stream:          fallback,
 		evidenceEvents:  []capturedBillingEvidence{{event: usage, role: billingEvidenceRoleStream}},
 		operatorRateRef: e.operatorRateRef(ctx, leg.cand.Primary),
-		workload:        e.billingWorkloadIdentityForALeg(ctx, leg.bleg.ALegID),
+		workload:        e.billingWorkloadIdentity(ctx),
 	})
 	e.observeBillingLeg(ctx, legRecord)
 	if leg.billingCallState != nil {

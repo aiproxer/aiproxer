@@ -5,13 +5,13 @@ package carriers
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/plugins/features/compactioncontinuity/capsule"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 const (
@@ -34,8 +34,8 @@ func Extract(data []byte) (update Update, matched bool, err error) {
 	if len(bytes.TrimSpace(data)) == 0 {
 		return Update{}, false, fmt.Errorf("%w: empty JSON", ErrMalformedCarrier)
 	}
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(data, &raw); err != nil {
+	var raw map[string]jsoncodec.RawMessage
+	if err := jsoncodec.Unmarshal(data, &raw); err != nil {
 		return Update{}, false, fmt.Errorf("%w: invalid JSON: %v", ErrMalformedCarrier, err)
 	}
 	name, payload, explicit := toolPayload(raw)
@@ -47,7 +47,7 @@ func Extract(data []byte) (update Update, matched bool, err error) {
 			name, payload, explicit = "todowrite", value, true
 		}
 		if value, ok := raw["task_progress"]; ok {
-			name, payload, explicit = "task_progress", json.RawMessage(`{"task_progress":`+string(value)+`}`), true
+			name, payload, explicit = "task_progress", jsoncodec.RawMessage(`{"task_progress":`+string(value)+`}`), true
 		}
 	}
 	if !explicit {
@@ -88,13 +88,13 @@ func Apply(previous capsule.Envelope, update Update) (capsule.Envelope, error) {
 	})
 }
 
-func toolPayload(raw map[string]json.RawMessage) (name string, payload json.RawMessage, explicit bool) {
+func toolPayload(raw map[string]jsoncodec.RawMessage) (name string, payload jsoncodec.RawMessage, explicit bool) {
 	// Canonical function-call records may use name/tool/tool_name. We only
 	// accept payloads when one of those fields explicitly identifies a catalog
 	// rule; arbitrary objects containing "plan" are not inferred as carriers.
 	for _, key := range []string{"name", "tool", "tool_name"} {
 		var candidate string
-		if value, ok := raw[key]; ok && json.Unmarshal(value, &candidate) == nil && strings.TrimSpace(candidate) != "" {
+		if value, ok := raw[key]; ok && jsoncodec.Unmarshal(value, &candidate) == nil && strings.TrimSpace(candidate) != "" {
 			if value, ok := raw["arguments"]; ok {
 				return candidate, decodeArgumentString(value), true
 			}
@@ -109,18 +109,18 @@ func toolPayload(raw map[string]json.RawMessage) (name string, payload json.RawM
 	}
 	// Some canonical item envelopes put the function call under item.
 	if item, ok := raw["item"]; ok {
-		var nested map[string]json.RawMessage
-		if json.Unmarshal(item, &nested) == nil {
+		var nested map[string]jsoncodec.RawMessage
+		if jsoncodec.Unmarshal(item, &nested) == nil {
 			return toolPayload(nested)
 		}
 	}
 	return "", nil, false
 }
 
-func decodeArgumentString(raw json.RawMessage) json.RawMessage {
+func decodeArgumentString(raw jsoncodec.RawMessage) jsoncodec.RawMessage {
 	var text string
-	if json.Unmarshal(raw, &text) == nil {
-		return json.RawMessage(text)
+	if jsoncodec.Unmarshal(raw, &text) == nil {
+		return jsoncodec.RawMessage(text)
 	}
 	return raw
 }
@@ -269,8 +269,8 @@ func cleanText(value string) string {
 }
 
 func requireArrayField(data []byte, field string) error {
-	var object map[string]json.RawMessage
-	if err := json.Unmarshal(data, &object); err != nil {
+	var object map[string]jsoncodec.RawMessage
+	if err := jsoncodec.Unmarshal(data, &object); err != nil {
 		return err
 	}
 	raw, ok := object[field]
@@ -285,7 +285,7 @@ func requireArrayField(data []byte, field string) error {
 }
 
 func decodeStrict(data []byte, target any) error {
-	dec := json.NewDecoder(bytes.NewReader(data))
+	dec := jsoncodec.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(target); err != nil {
 		return err

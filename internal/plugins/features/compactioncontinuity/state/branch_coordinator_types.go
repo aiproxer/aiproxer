@@ -3,7 +3,6 @@ package state
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -12,6 +11,7 @@ import (
 
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/auxiliary"
 	aipstate "github.com/aiproxer/aiproxer/pkg/aipsdk/state"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 const (
@@ -156,19 +156,19 @@ type InjectionWatermark struct {
 // BranchState is the bounded opaque coordinator state. Capsule/source bytes
 // are intentionally not interpreted here.
 type BranchState struct {
-	Revision                  uint64              `json:"revision"`
-	CapsuleJSON               json.RawMessage     `json:"capsule_json,omitempty"`
-	CapsuleDigest             [32]byte            `json:"capsule_digest,omitempty"`
-	SourceHighWatermark       string              `json:"source_high_watermark,omitempty"`
-	SanitizedSourceJSON       json.RawMessage     `json:"sanitized_source_json,omitempty"`
-	PendingPreviewIntent      *PreviewIntent      `json:"pending_preview_intent,omitempty"`
-	PendingJobID              auxiliary.JobID     `json:"pending_job_id,omitempty"`
-	PendingJobTargetRevision  uint64              `json:"pending_job_target_revision,omitempty"`
-	PendingJobBranchBinding   string              `json:"pending_job_branch_binding,omitempty"`
-	PendingInjection          *InjectionTarget    `json:"pending_injection,omitempty"`
-	LastReleasedInjection     *InjectionWatermark `json:"last_released_injection,omitempty"`
-	LastCompactionTransaction string              `json:"last_compaction_transaction,omitempty"`
-	UpdatedAt                 time.Time           `json:"updated_at"`
+	Revision                  uint64               `json:"revision"`
+	CapsuleJSON               jsoncodec.RawMessage `json:"capsule_json,omitempty"`
+	CapsuleDigest             [32]byte             `json:"capsule_digest,omitempty"`
+	SourceHighWatermark       string               `json:"source_high_watermark,omitempty"`
+	SanitizedSourceJSON       jsoncodec.RawMessage `json:"sanitized_source_json,omitempty"`
+	PendingPreviewIntent      *PreviewIntent       `json:"pending_preview_intent,omitempty"`
+	PendingJobID              auxiliary.JobID      `json:"pending_job_id,omitempty"`
+	PendingJobTargetRevision  uint64               `json:"pending_job_target_revision,omitempty"`
+	PendingJobBranchBinding   string               `json:"pending_job_branch_binding,omitempty"`
+	PendingInjection          *InjectionTarget     `json:"pending_injection,omitempty"`
+	LastReleasedInjection     *InjectionWatermark  `json:"last_released_injection,omitempty"`
+	LastCompactionTransaction string               `json:"last_compaction_transaction,omitempty"`
+	UpdatedAt                 time.Time            `json:"updated_at"`
 }
 
 // Config bounds process state and optionally supplies the process ExtensionState

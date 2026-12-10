@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aiproxer/aiproxer/internal/blobread"
 	"github.com/aiproxer/aiproxer/internal/core/execctx"
 	"github.com/aiproxer/aiproxer/internal/core/safety"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
@@ -38,9 +39,22 @@ func RunRouteHintStage(ctx context.Context, log *slog.Logger, providers []routeh
 		if mode == sdkhooks.FailureModeUnspecified {
 			mode = sdkhooks.FailOpen
 		}
-		r := runBoundedProvider(ctx, ev, feature.StageIDRouteHinting, p.ID(), func(c context.Context) (routehint.Result, error) {
+		timeout, _ := stageTimeoutFor(ev, feature.StageIDRouteHinting, p.ID())
+		input := meta
+		if meta.Call != nil {
+			ready, err := blobread.ForConsumer(*meta.Call, p, timeout > 0, blobread.MaterializeDiag{Log: log, Stage: feature.StageIDRouteHinting})
+			if err != nil {
+				return nil, err
+			}
+			input.Call = &ready
+		}
+		var deadline time.Time
+		if timeout > 0 {
+			deadline = time.Now().Add(timeout)
+		}
+		r := runProviderAt(ctx, ev, feature.StageIDRouteHinting, p.ID(), timeout, deadline, false, func(c context.Context) (routehint.Result, error) {
 			return safety.CallValue(safety.BoundaryExtension, "route_hint_provider", func() (routehint.Result, error) {
-				return p.Hint(c, meta)
+				return p.Hint(c, input)
 			})
 		})
 		if r.ParentCanceled {
@@ -54,7 +68,6 @@ func RunRouteHintStage(ctx context.Context, log *slog.Logger, providers []routeh
 			return nil, terr
 		}
 		iterCtx := r.IterCtx
-		deadline := r.Deadline
 		res, err := r.Value, r.Err
 		if err != nil {
 			cont, ferr := handleProviderFailure(ctx, log, nil, ev, routeHintFailureCfg, iterCtx, p.ID(), deadline, mode, err)

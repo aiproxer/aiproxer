@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/aiproxer/aiproxer/internal/plugins/features/reasoningpreservation"
+	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/auxiliary"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -114,6 +115,18 @@ func TestCompressorRequest_Hardened_PrivateDetachedEnvelope(t *testing.T) {
 		MaxOutputTokens:     100,
 	})
 	require.NoError(t, err)
+	require.NotNil(t, req.Call)
+	require.Nil(t, req.Call.Messages)
+	require.Len(t, req.Call.Items, 1)
+	require.Len(t, req.Call.Instructions, 1)
+	assert.Equal(t, aipapi.RoleSystem, req.Call.Instructions[0].Role)
+	require.Len(t, req.Call.Instructions[0].Parts, 1)
+	assert.Equal(t, reasoningpreservation.CompressorSystemPrompt, req.Call.Instructions[0].Parts[0].Text)
+	item := req.Call.Items[0]
+	assert.Equal(t, aipapi.ItemKindMessage, item.Kind)
+	assert.Equal(t, aipapi.RoleUser, item.Role)
+	require.Len(t, item.Content, 1)
+	assert.Equal(t, aipapi.ContentPartText, item.Content[0].Kind)
 	assert.Equal(t, "reasoning_preservation_compressor", req.Role)
 	assert.Equal(t, "private", req.Visibility)
 	assert.Equal(t, auxiliary.SessionModeDetached, req.SessionMode)
@@ -141,11 +154,17 @@ func TestCompressorRequest_Hardened_OneCallMultiSegment(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.NotNil(t, req.Call)
-	require.Len(t, req.Call.Messages, 2)
+	require.Len(t, req.Call.Instructions, 1)
+	require.Len(t, req.Call.Items, 1)
 	// user payload must contain all segments exactly once and index matches
 	var payload strings.Builder
-	for _, m := range req.Call.Messages {
+	for _, m := range req.Call.Instructions {
 		for _, p := range m.Parts {
+			payload.WriteString(p.Text)
+		}
+	}
+	for _, item := range req.Call.Items {
+		for _, p := range item.Content {
 			payload.WriteString(p.Text)
 		}
 	}
@@ -176,10 +195,15 @@ func TestCompressorRequest_Hardened_PromptEnvelopeSeparation(t *testing.T) {
 	})
 	require.NoError(t, err)
 	var modelBlob strings.Builder
-	for _, m := range req.Call.Messages {
+	for _, m := range req.Call.Instructions {
 		for _, p := range m.Parts {
 			modelBlob.WriteString(p.Text)
 			modelBlob.WriteString(string(p.Content))
+		}
+	}
+	for _, item := range req.Call.Items {
+		for _, p := range item.Content {
+			modelBlob.WriteString(p.Text)
 		}
 	}
 	// sanitized text must be present as quoted JSON

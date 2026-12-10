@@ -3,17 +3,14 @@ package openairesponses_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
 
-	"github.com/aiproxer/aiproxer/internal/core/largebody"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	backend "github.com/aiproxer/aiproxer/internal/plugins/backends/openairesponses"
-	"github.com/aiproxer/aiproxer/internal/plugins/frontends/frontendpipe"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/openairesponses"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/sessionwire"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
@@ -90,7 +87,7 @@ func TestApplicationMetadata_ReservedFieldsReplayWithMountPolicy(t *testing.T) {
 			t.Parallel()
 			body := `{"model":"gpt-4o","input":"message long enough for retained capture","metadata":{"campaign":"spring","aip_session_id":"body-session","aip_resume_token":"body-token"}}`
 			var session aipapi.SessionRef
-			exec := &lane1TestAssessorExecutor{
+			exec := &lane1CreateExecutor{
 				canonicalExecFunc: func(_ context.Context, call *aipapi.Call) (aipapi.EventStream, error) {
 					session = call.Session
 					return aipapi.NewFixedEventStream([]aipapi.Event{{Kind: aipapi.EventResponseStarted}, {Kind: aipapi.EventResponseFinished}}), nil
@@ -104,7 +101,6 @@ func TestApplicationMetadata_ReservedFieldsReplayWithMountPolicy(t *testing.T) {
 			if err := openairesponses.Mount(mux, aipsdk.FrontendMountOptions{
 				Exec:         exec,
 				DefaultRoute: "stub:gpt-4o",
-				LargePayload: frontendpipe.LargePayloadConfig{Enabled: true, ThresholdBytes: 1},
 				PluginCfg:    pluginConfig,
 			}); err != nil {
 				t.Fatal(err)
@@ -114,48 +110,6 @@ func TestApplicationMetadata_ReservedFieldsReplayWithMountPolicy(t *testing.T) {
 			if w.Code != http.StatusOK || session.AuthoritativeSessionID != tc.wantID || session.ResumeToken != tc.wantToken {
 				t.Fatalf("status=%d session=%+v body=%s", w.Code, session, w.Body.String())
 			}
-			if exec.executeLargeCalls.Load() != 0 {
-				t.Fatal("retained body with reserved metadata was sent directly")
-			}
 		})
-	}
-}
-
-func TestApplicationMetadata_RetainedProofUsesNamedHeadersAndCanonicalIdentity(t *testing.T) {
-	t.Parallel()
-	profile := openairesponses.NewProfile()
-	const body = `{"model":"gpt-4o","input":"hello","metadata":{"campaign":"spring"}}`
-	const route = "stub:gpt-4o"
-	headerNames := aipsdk.HTTPHeaders{
-		SessionID:   []string{"X-Operator-Session"},
-		ResumeToken: []string{"X-Operator-Resume"},
-	}
-	h := http.Header{}
-	h.Set("X-Operator-Session", "session-header")
-	h.Set("X-Operator-Resume", "resume-header")
-	input := defaultProofInput([]byte(body), route, h)
-	input.HTTPHeaders = headerNames
-	proof, err := profile.CompileProof(t.Context(), input)
-	if err != nil {
-		t.Fatal(err)
-	}
-	session := proof.Proof().Session
-	if session.AuthoritativeSessionID != "session-header" || session.ResumeToken.Reveal() != "resume-header" {
-		t.Fatalf("retained proof missed named headers: %+v", session)
-	}
-	decoded, err := openairesponses.DecodeCreateRequest([]byte(body), openairesponses.DecodeOptions{
-		RouteSelector: route, Headers: h, HTTPHeaders: headerNames,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if proof.Proof().Identity.Sum() != largebody.CanonicalCallIdentity(decoded.Call).Sum() {
-		t.Fatal("application metadata changed canonical and retained identity differently")
-	}
-
-	reserved := defaultProofInput([]byte(`{"model":"gpt-4o","input":"hello","metadata":{"aip_unused":""}}`), route, nil)
-	_, err = profile.CompileProof(t.Context(), reserved)
-	if !errors.Is(err, largebody.ErrBodySessionMetadataRejected) {
-		t.Fatalf("proof accepted an empty reserved field: %v", err)
 	}
 }

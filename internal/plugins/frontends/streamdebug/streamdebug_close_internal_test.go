@@ -90,8 +90,8 @@ func TestClose_LogsTerminalWithCapturedCallDiag(t *testing.T) {
 			rec.traceID, rec.aLegID)
 	}
 	// Attr keys must stay exactly as before.
-	if rec.attrs["trace_id"] != diag.StableCallID(call) {
-		t.Fatalf("trace_id attr = %q, want %q", rec.attrs["trace_id"], diag.StableCallID(call))
+	if rec.attrs["trace_id"] != call.ID {
+		t.Fatalf("trace_id attr = %q, want %q", rec.attrs["trace_id"], call.ID)
 	}
 	if rec.attrs["call_id"] != "call-1" {
 		t.Fatalf("call_id attr = %q", rec.attrs["call_id"])
@@ -101,7 +101,21 @@ func TestClose_LogsTerminalWithCapturedCallDiag(t *testing.T) {
 	}
 }
 
-func TestClose_FallsBackToCallDerivedDiag(t *testing.T) {
+func TestClose_UsesCapturedTraceWhenCallHasNoID(t *testing.T) {
+	t.Parallel()
+	h := &ctxCorrHandler{}
+	ctx := diag.EnsureCallDiag(t.Context(), "trace-wrap", "")
+	wrapped := Wrap(ctx, slog.New(h), "test", &aipapi.Call{}, &testStream{}, time.Now())
+	if err := wrapped.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rec, ok := h.terminal()
+	if !ok || rec.attrs["trace_id"] != "trace-wrap" {
+		t.Fatalf("terminal log did not reuse captured trace: %+v", rec)
+	}
+}
+
+func TestClose_FallsBackToAssignedCallDiag(t *testing.T) {
 	t.Parallel()
 	h := &ctxCorrHandler{}
 	log := slog.New(h)
@@ -117,8 +131,8 @@ func TestClose_FallsBackToCallDerivedDiag(t *testing.T) {
 	if !ok {
 		t.Fatal("Close did not emit aip.debug.stream_terminal")
 	}
-	if rec.traceID != diag.StableCallID(call) {
-		t.Fatalf("fallback traceID = %q, want %q", rec.traceID, diag.StableCallID(call))
+	if rec.traceID != call.ID {
+		t.Fatalf("fallback traceID = %q, want %q", rec.traceID, call.ID)
 	}
 	if rec.aLegID != strings.TrimSpace(call.Session.ALegID) {
 		t.Fatalf("fallback aLegID = %q, want trimmed call A-leg", rec.aLegID)

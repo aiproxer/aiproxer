@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/execview"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/scope"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/session"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/workspace"
@@ -27,6 +28,8 @@ type Views struct {
 	Workspace          workspace.WorkspaceView
 	Annotations        map[string]string
 	NativeSessionGroup string
+	// PolicyTurn is carried only by the frozen receive view, never serialized.
+	PolicyTurn *policydecision.Turn `json:"-"`
 }
 
 // WithViews returns a child context carrying v. String maps are copied so later mutation

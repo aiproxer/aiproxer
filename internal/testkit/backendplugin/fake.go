@@ -347,16 +347,15 @@ func (f *fakeInstance) Execute(stream backendplugin.ExecuteStream) error {
 	if start.Kind != backendplugin.ClientFrameStart || start.Invocation == nil {
 		return fmt.Errorf("%w: expected start", backendplugin.ErrInvalidFrame)
 	}
-	if err := backendplugin.ValidateClientFrameBounds(start); err != nil {
+	call, err := backendplugin.CallFromInvocation(*start.Invocation)
+	if err != nil {
 		return err
 	}
 	if f.svc != nil {
 		f.svc.ExecuteCount.Add(1)
 		invCopy := *start.Invocation
 		f.svc.LastStartInvocation = &invCopy
-		if call, err := backendplugin.CallFromInvocation(*start.Invocation); err == nil {
-			f.svc.LastStartCall = &call
-		}
+		f.svc.LastStartCall = &call
 	}
 	if err := stream.Send(backendplugin.ServerFrame{Kind: backendplugin.ServerFrameAccepted}); err != nil {
 		return err

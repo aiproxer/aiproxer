@@ -52,11 +52,6 @@ const ReasoningSemanticCompressionOverlayMax = 366
 // The measured overlay is 597 lines; retain 25 lines of headroom.
 const TerminalDecisionFeatureExtensionOverlayMax = 622
 
-// LargePayloadHostCompositionOverlayMax is the measured large-payload streaming
-// fast-path host-composition overlay. Keep 25 lines of ratchet headroom over
-// the measured 266-line overlay.
-const LargePayloadHostCompositionOverlayMax = 291
-
 // IngressSelfDefenseOverlayMax ratchets the ingress self-defense request-side
 // classification (the fixed impossible-path matcher, the early gate, the
 // cycle-neutral request-context source-address helper, and the transport-auth
@@ -143,21 +138,6 @@ const IngressSelfDefenseOverlayMax = 1610
 // convergence delta is unchanged at the -791 floor.
 const ProxyMemoryOverlayMax = 1264
 
-// UsageEconomicsOverlayMax caps the extensible usage-economics reconciliation
-// growth allowance: only lines above each allowlisted file's locked baseline enter
-// the allowance, so pre-existing baseline code can never enter. Seven files are new
-// (baseline 0); production_options.go and process_billing.go carry approved economics
-// composition growth above their merge-base lines. PR #659 adversarial repair
-// (R1-R10) extends observation_economic_bridge.go; the allowance re-measured
-// 1,396 lines, reset to 1,421 with 25 headroom. PR #659 CodeRabbit durable
-// candidate-budget backoff/logging (commit 652b9773) grows the same bridge; the
-// allowance re-measured 1,494 lines, reset to 1,519 with 25 headroom. The 5.1
-// Enterprise binding seam (temporary typed reporting-store declaration that makes
-// the 4.2 health mount reachable through the public build, removed with that mount
-// in 5.4) adds 38 lines to external_billing.go and 7 to process_billing.go; the
-// allowance re-measured 1,563 lines, reset to 1,588 with 25 headroom.
-const UsageEconomicsOverlayMax = 1588
-
 var genericCompatibleBackendOverlayPathMarkers = []string{
 	"/core/concurrencyauthority/compatible/",
 	"/compatible_admission.go",
@@ -204,11 +184,6 @@ var terminalDecisionFeatureExtensionOverlayPathMarkers = []string{
 	"/stdhttp/contract/terminal_decision_policy_input.go",
 }
 
-var largePayloadHostCompositionOverlayPathMarkers = []string{
-	"/runtimebundle/build_large_body_assessor.go",
-	"/stdhttp/contract/large_payload_input.go",
-}
-
 // ingressSelfDefenseOverlayPathMarkers selects the new production files the
 // ingress self-defense HTTP driving adapter adds to the convergence surfaces.
 // Tasks 5.1 and 5.2 add the cycle-neutral projection, the credential-disposition
@@ -243,125 +218,11 @@ var proxyMemoryOverlayPathMarkers = []string{
 	"/runtimebundle/proxy_memory_guard.go",
 }
 
-// usageEconomicsGrowthFile is one allowlisted production file with its locked
-// merge-base line count. Only lines above the baseline enter the allowance;
-// baseline lines can never enter, and deletions only shrink the credit.
-type usageEconomicsGrowthFile struct {
-	path     string
-	baseline int
-}
-
-// usageEconomicsGrowthFiles is the single allowlist of economics growth surfaces.
-// All paths live inside the Req 11.5 convergence surfaces and outside every other
-// overlay; the drift test caps this table above, so broadening requires an
-// explicit table edit that review must approve.
-var usageEconomicsGrowthFiles = []usageEconomicsGrowthFile{
-	{path: "internal/infra/runtimebundle/accounting_recovery.go", baseline: 0},
-	{path: "internal/infra/runtimebundle/external_billing.go", baseline: 0},
-	{path: "internal/infra/runtimebundle/observation_economic_bridge.go", baseline: 0},
-	{path: "internal/infra/runtimebundle/operator_reports.go", baseline: 0},
-	{path: "internal/infra/runtimebundle/shadow_v2_compose.go", baseline: 0},
-	{path: "internal/stdhttp/admin/billing/operator.go", baseline: 0},
-	{path: "pkg/aipruntime/billing.go", baseline: 0},
-	{path: "internal/infra/runtimebundle/production_options.go", baseline: 80},
-	{path: "internal/infra/runtimebundle/process_billing.go", baseline: 75},
-}
-
-// measureUsageEconomicsGrowthOverlay credits only per-file growth above the locked
-// baselines. Files already claimed by another overlay are skipped (never double
-// counted; the disjointness test flags any such overlap loudly). Missing files
-// credit zero, so deletions always pass.
-func measureUsageEconomicsGrowthOverlay(root string, exclude map[string]struct{}) (OverlayMeasurement, error) {
-	m := OverlayMeasurement{Name: "Usage economics", Max: UsageEconomicsOverlayMax}
-	for _, f := range usageEconomicsGrowthFiles {
-		if _, skip := exclude[f.path]; skip {
-			continue
-		}
-		n, err := countTreeFileLines(filepath.Join(root, filepath.FromSlash(f.path)))
-		if err != nil {
-			if os.IsNotExist(err) {
-				continue
-			}
-			return OverlayMeasurement{}, err
-		}
-		if credit := n - f.baseline; credit > 0 {
-			m.Lines += credit
-			m.Files = append(m.Files, f.path)
-		}
-	}
-	sort.Strings(m.Files)
-	m.Pass = m.Lines <= m.Max
-	return m, nil
-}
-
-// CredentialCompositionGrowthBaselineSHA identifies the immutable pre-task-2 tree
-// (task 1 commit) used for the credential-contract composition per-file
-// baselines. Task-2 changes are uncommitted, so HEAD equals this tree.
-const CredentialCompositionGrowthBaselineSHA = "70992f12f45b9f697ea9af871abe43abc28c94b3"
-
-// APIKeyCredentialCompositionOverlayMax ratchets the api-key-backend-credential-
-// contract composition growth independently from the legacy convergence delta.
-// Only lines above each allowlisted file's locked baseline enter the allowance,
-// so pre-existing baseline code can never enter. Task 2 (policy-driven host
-// resolver via authorized candidate snapshot) measures 18 lines of growth
-// (5 + 12 + 1 across the three files below); the cap keeps the usual 25 lines
-// of ratchet headroom plus 32 lines reserved for task 4's static-inference
-// provisioning-lane growth in the same composition files. Tasks 5 and 8 touch
-// only uncounted surfaces (pkg/credpool, largebody wire, openaicompat), so they
-// need no allowance here.
-const APIKeyCredentialCompositionOverlayMax = 75
-
-// apiKeyCredentialGrowthFile is one allowlisted production file with its line
-// count locked at the pre-task-2 tree. Only lines above the baseline enter the
-// allowance; baseline lines can never enter, and deletions only shrink the
-// credit.
-type apiKeyCredentialGrowthFile struct {
-	path     string
-	baseline int
-}
-
-// apiKeyCredentialGrowthFiles is the single allowlist of credential-contract
-// composition growth surfaces. All paths live inside the Req 11.5 convergence
-// surfaces and outside every other overlay; the drift test caps this table
-// above, so broadening requires an explicit table edit that review must
-// approve.
-var apiKeyCredentialGrowthFiles = []apiKeyCredentialGrowthFile{
-	{path: "internal/infra/runtimebundle/build_context.go", baseline: 34},
-	{path: "internal/infra/runtimebundle/build_model.go", baseline: 278},
-	{path: "internal/infra/runtimebundle/candidate_compile.go", baseline: 288},
-}
-
-// measureAPIKeyCredentialCompositionOverlay credits only per-file growth above
-// the locked baselines. Files already claimed by another overlay are skipped
-// (never double counted; the disjointness test flags any such overlap loudly).
-// Missing files credit zero, so deletions always pass.
-func measureAPIKeyCredentialCompositionOverlay(root string, exclude map[string]struct{}) (OverlayMeasurement, error) {
-	m := OverlayMeasurement{Name: "API-key credential composition", Max: APIKeyCredentialCompositionOverlayMax}
-	for _, f := range apiKeyCredentialGrowthFiles {
-		if _, skip := exclude[f.path]; skip {
-			continue
-		}
-		n, err := countTreeFileLines(filepath.Join(root, filepath.FromSlash(f.path)))
-		if err != nil {
-			if os.IsNotExist(err) {
-				continue
-			}
-			return OverlayMeasurement{}, err
-		}
-		if credit := n - f.baseline; credit > 0 {
-			m.Lines += credit
-			m.Files = append(m.Files, f.path)
-		}
-	}
-	sort.Strings(m.Files)
-	m.Pass = m.Lines <= m.Max
-	return m, nil
-}
-
-// NativePlanningOverlayMax ratchets the three new native planning and binding
-// files at their measured phase 1 PR A size. Changes to existing host wiring
-// remain charged to the legacy convergence budget.
-const NativePlanningOverlayMax = 377
+// NativePlanningOverlayMax credits the measured native planning/binding files,
+// including the new 99-line native signer from the Bedrock control-plane slice.
+// The five previously claimed files measure 550 lines; the new file was absent
+// before #2521. No reserve or existing host-wiring credit is added.
+const NativePlanningOverlayMax = 649
 
 type pathMarkerOverlaySpec struct {
 	name       string
@@ -387,7 +248,6 @@ var pathMarkerOverlaySpecs = []pathMarkerOverlaySpec{
 	{name: "GeoIP ingress", max: GeoIPIngressOverlayMax, markers: geoIPIngressOverlayPathMarkers},
 	{name: "Reasoning semantic compression", max: ReasoningSemanticCompressionOverlayMax, markers: reasoningSemanticCompressionOverlayPathMarkers},
 	{name: "Terminal decision feature extension", max: TerminalDecisionFeatureExtensionOverlayMax, markers: terminalDecisionFeatureExtensionOverlayPathMarkers},
-	{name: "Large payload host composition", max: LargePayloadHostCompositionOverlayMax, markers: largePayloadHostCompositionOverlayPathMarkers},
 	{name: "Ingress self-defense", max: IngressSelfDefenseOverlayMax, markers: ingressSelfDefenseOverlayPathMarkers},
 	{name: "Proxy memory", max: ProxyMemoryOverlayMax, markers: proxyMemoryOverlayPathMarkers},
 	{
@@ -396,6 +256,9 @@ var pathMarkerOverlaySpecs = []pathMarkerOverlaySpec{
 			"internal/infra/runtimebundle/native_enrollment.go",
 			"internal/infra/runtimebundle/native_plan.go",
 			"internal/infra/runtimebundle/native_requester.go",
+			"internal/infra/runtimebundle/native_responses_seam.go",
+			"internal/infra/runtimebundle/native_signer.go",
+			"pkg/aipruntime/native_responses.go",
 		},
 	},
 }

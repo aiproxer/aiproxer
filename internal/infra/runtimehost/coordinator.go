@@ -3,10 +3,12 @@ package runtimehost
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"sync/atomic"
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/configreload"
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 	"github.com/aiproxer/aiproxer/internal/infra/configsource"
 	sdkreload "github.com/aiproxer/aiproxer/pkg/aipsdk/configreload"
 )
@@ -88,14 +90,15 @@ func NewCoordinator(deps CoordinatorDeps) (*Coordinator, error) {
 	}
 	c.state = newReloadState(initial)
 	c.runner = newAttemptRunner(attemptRunnerDeps{
-		Source:   deps.Source,
-		Loader:   deps.Loader,
-		Classify: deps.Classify,
-		Compile:  deps.Compile,
-		Manager:  deps.Manager,
-		Observer: deps.Observer,
-		Gate:     gate,
-		State:    c.state,
+		Source:        deps.Source,
+		Loader:        deps.Loader,
+		Classify:      deps.Classify,
+		Compile:       deps.Compile,
+		Manager:       deps.Manager,
+		Observer:      deps.Observer,
+		Gate:          gate,
+		State:         c.state,
+		PreparePolicy: deps.PreparePolicy,
 	})
 	gate.SetShutdownFinalizer(c.state.requestCloseActiveSource)
 	gate.SetShutdownWaiter(c.state.waitForSourceClose)
@@ -167,6 +170,19 @@ func (c *Coordinator) Status() sdkreload.Status {
 // active; SIGHUP coalesces into at most one pending follow-up (req 11.4-11.6).
 // The attempt uses a host-owned timeout independent of API client cancel (req 12.9).
 func (c *Coordinator) Reload(ctx context.Context, trigger sdkreload.Trigger) sdkreload.Result {
+	return c.submit(ctx, trigger, nil)
+}
+
+// PolicyCommand shares the admitted attempt, publication and shutdown owners
+// of Reload but never reads or adopts a file.
+func (c *Coordinator) PolicyCommand(ctx context.Context, prepare func(context.Context) (func(), error)) (sdkreload.Result, error) {
+	if c == nil || c.runner == nil || c.runner.preparePolicy == nil || prepare == nil {
+		return sdkreload.Result{}, fmt.Errorf("runtimehost: process policy unavailable")
+	}
+	return c.submit(ctx, sdkreload.Trigger{Kind: sdkreload.TriggerAPI, AcceptedAt: time.Now().UTC(), SafeActor: "policy-command"}, prepare), nil
+}
+
+func (c *Coordinator) submit(ctx context.Context, trigger sdkreload.Trigger, prepare func(context.Context) (func(), error)) sdkreload.Result {
 	if c == nil {
 		return sdkreload.Result{Category: sdkreload.ResultInternalFailed, ReasonCategory: "nil-coordinator"}
 	}
@@ -216,63 +232,79 @@ func (c *Coordinator) Reload(ctx context.Context, trigger sdkreload.Trigger) sdk
 			ReasonCategory: "nil-lease",
 		})
 	}
-	// Gate-owned cleanup: abandon the current lease variable on any exit path
-	// (including panic outside runner.Run). After Complete advances to a
-	// follow-up, lease is reassigned so this defer targets the active token.
-	// After a normal final Complete, Abandon is an idempotent no-op.
-	defer func() { lease.Abandon() }()
+	return c.runAttempts(lease, trigger, 0, prepare)
+}
 
-	hostCtx, cancel := context.WithTimeout(lease.Context(), c.timeout)
-	start := time.Now()
-	outcome := c.runner.Run(hostCtx, c.state.ActiveInput(trigger, c.attempts.Add(1), c.activeGenerationID()))
-	cancel()
-	first := c.state.Apply(outcome, reloadTerminalMeta{
-		Trigger:    trigger,
-		Duration:   time.Since(start),
-		RecordedAt: time.Now().UTC(),
+func (c *Coordinator) runAttempts(lease *attemptLease, trigger sdkreload.Trigger, coalesced int64, prepare func(context.Context) (func(), error)) sdkreload.Result {
+	defer func() { lease.Abandon() }()
+	var first sdkreload.Result
+	for {
+		ctx, cancel := context.WithTimeout(lease.Context(), c.timeout)
+		start := time.Now()
+		in := c.state.ActiveInput(trigger, c.attempts.Add(1), c.activeGenerationID())
+		in.lease, in.command = lease, prepare
+		outcome := c.runner.Run(ctx, in)
+		prepare = nil // A coalesced HUP always reads the fixed file.
+		cancel()
+		outcome.Result.CoalescedSignals = coalesced
+		result := c.finishAttempt(outcome, trigger, start)
+		if first.Category == "" {
+			first = result
+		}
+		if outcome.Pending != nil {
+			held := lease
+			lease = nil
+			outcome.Pending.handoff(func(terminal PublicationOutcome) {
+				c.resumeAttempts(held, func() { c.finishAttempt(outcome.resolved(terminal), trigger, start) })
+			})
+			return first
+		}
+		fin := c.advanceAttempt(lease)
+		if fin.FollowUpLease == nil {
+			return first
+		}
+		lease, trigger, coalesced = fin.FollowUpLease, coalescedTrigger(), fin.CoalescedSignals
+	}
+}
+
+func (c *Coordinator) resumeAttempts(lease *attemptLease, finish func()) {
+	go func() {
+		if err := safety.Call(safety.BoundaryWorker, "reload_resume", func() error {
+			defer lease.Abandon()
+			finish()
+			fin := c.advanceAttempt(lease)
+			if fin.FollowUpLease != nil {
+				c.runAttempts(fin.FollowUpLease, coalescedTrigger(), fin.CoalescedSignals, nil)
+			}
+			return nil
+		}); err != nil {
+			c.BeginShutdown()
+			slog.Error("resolved reload continuation failed; host quiesced")
+		}
+	}()
+}
+
+func (c *Coordinator) advanceAttempt(lease *attemptLease) attemptFinishOutcome {
+	if c.mgr != nil && c.mgr.ShuttingDown() {
+		c.gate.BeginShutdown()
+	}
+	return lease.Complete()
+}
+
+func coalescedTrigger() sdkreload.Trigger {
+	return sdkreload.Trigger{Kind: sdkreload.TriggerSIGHUP, AcceptedAt: time.Now().UTC(), SafeActor: "coalesced-sighup"}
+}
+
+func (c *Coordinator) finishAttempt(outcome attemptOutcome, trigger sdkreload.Trigger, start time.Time) sdkreload.Result {
+	result := c.state.Apply(outcome, reloadTerminalMeta{
+		Trigger: trigger, Duration: time.Since(start), RecordedAt: time.Now().UTC(),
 	})
 	closeUnusedSourceOwner(outcome.SourceOwnerSlot)
-	c.refreshGauges()
-
-	for {
-		// Manager-only shutdown must fold into the gate so Complete clears
-		// pending follow-up and rejects further progression.
-		if c.mgr != nil && c.mgr.ShuttingDown() {
-			c.gate.BeginShutdown()
-		}
-		fin := lease.Complete()
-		switch fin.Kind {
-		case finishReleasedIdle, finishAlreadyCompleted:
-			return first
-		case finishFollowUpClaimed:
-			if fin.FollowUpLease == nil {
-				return first
-			}
-			lease = fin.FollowUpLease
-			followCtx, followCancel := context.WithTimeout(lease.Context(), c.timeout)
-			followTrigger := sdkreload.Trigger{
-				Kind:       sdkreload.TriggerSIGHUP,
-				AcceptedAt: time.Now().UTC(),
-				SafeActor:  "coalesced-sighup",
-			}
-			followStart := time.Now()
-			followOutcome := c.runner.Run(followCtx, c.state.ActiveInput(followTrigger, c.attempts.Add(1), c.activeGenerationID()))
-			followCancel()
-			// CoalescedSignals must be set on the result before Apply so the
-			// terminal state and its history entry agree (req 6.8).
-			followOutcome.Result.CoalescedSignals = fin.CoalescedSignals
-			c.state.Apply(followOutcome, reloadTerminalMeta{
-				Trigger:    followTrigger,
-				Duration:   time.Since(followStart),
-				RecordedAt: time.Now().UTC(),
-			})
-			closeUnusedSourceOwner(followOutcome.SourceOwnerSlot)
-			c.refreshGauges()
-			// loop: another SIGHUP may have reserved pending during follow-up
-		default:
-			return first
-		}
+	if outcome.Pending == nil && outcome.endAttempt != nil {
+		outcome.endAttempt(result)
 	}
+	c.refreshGauges()
+	return result
 }
 
 // refreshGauges invokes observer/Manager side effects strictly after the

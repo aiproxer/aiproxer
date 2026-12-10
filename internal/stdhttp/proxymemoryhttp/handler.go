@@ -10,7 +10,6 @@
 package proxymemoryhttp
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -18,6 +17,7 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/plugins/features/proxymemory"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/transport/httpauth"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // Route templates of design §11.2, mounted verbatim by the standard HTTP
@@ -243,5 +243,5 @@ func writeError(w http.ResponseWriter, status int, code string) {
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	_ = jsoncodec.NewEncoder(w).Encode(v)
 }

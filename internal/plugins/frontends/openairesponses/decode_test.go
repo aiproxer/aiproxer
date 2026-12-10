@@ -2,6 +2,7 @@ package openairesponses_test
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -9,10 +10,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aiproxer/aiproxer/internal/core/conversationprojection"
+	"github.com/aiproxer/aiproxer/internal/core/routing"
+	"github.com/aiproxer/aiproxer/internal/infra/backendplugins/adapter"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/openairesponses"
 	"github.com/aiproxer/aiproxer/internal/plugins/openrouterwire"
 	"github.com/aiproxer/aiproxer/internal/refclient/refclienttest"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin"
 )
 
 func readGolden(t *testing.T, name string) []byte {
@@ -23,6 +28,79 @@ func readGolden(t *testing.T, name string) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+func TestDecodeCreate_EmptyFunctionOutputSurvivesOrderedPreparation(t *testing.T) {
+	for _, output := range []string{"", "ok"} {
+		t.Run(fmt.Sprintf("output=%q", output), func(t *testing.T) {
+			body := fmt.Appendf(nil, `{"model":"m","input":[{"type":"function_call","call_id":"c","name":"read","arguments":"{}"},{"type":"function_call_output","call_id":"c","output":%q}]}`, output)
+			decoded, err := openairesponses.DecodeCreateRequest(body, openairesponses.DecodeOptions{RouteSelector: "stub:m"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			call := *decoded.Call
+			if err := call.Validate(); err != nil {
+				t.Fatalf("supported decoded input must validate: %v", err)
+			}
+			if !call.HasItemAuthority() {
+				items, _, err := aipapi.ProjectLegacyToOrderedItems(aipapi.Call{
+					Route: call.Route, Instructions: call.Instructions, Messages: call.Messages,
+				}, aipapi.DefaultOrderedItemProjectionTarget())
+				if err != nil {
+					t.Fatal(err)
+				}
+				call.Items, call.Messages, call.Instructions = items, nil, nil
+			}
+			if len(call.Items) != 2 || call.Items[0].Kind != aipapi.ItemKindToolCall ||
+				call.Items[1].Kind != aipapi.ItemKindToolResult || call.Items[1].ToolResult == nil {
+				t.Fatalf("call/result history changed: %+v", call.Items)
+			}
+			result := call.Items[1].ToolResult
+			if result.CallID != "c" || result.Output != output || len(result.Parts) != 0 {
+				t.Fatalf("function result must retain its exact output without fabricated parts: %+v", result)
+			}
+			if err := call.Validate(); err != nil {
+				t.Fatalf("ordered preparation must preserve the supported function result: %v", err)
+			}
+		})
+	}
+}
+
+func TestDecodeCreate_OrderedFunctionResultReachesConnector(t *testing.T) {
+	decoded, err := openairesponses.DecodeCreateRequest([]byte(`{"model":"m","input":[{"type":"function_call","call_id":"c","name":"read","arguments":"{}"},{"type":"function_call_output","call_id":"c","output":"ok"}]}`), openairesponses.DecodeOptions{RouteSelector: "stub:m"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := *decoded.Call
+	if err := call.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	neg := backendplugin.Negotiation{
+		Compatible: true, NegotiatedMinor: backendplugin.ProtocolMinorOrderedItems,
+		EnabledFeatures: []string{backendplugin.FeatureOrderedItems},
+	}
+	if _, err := adapter.InvocationFromCall(call, routing.AttemptCandidate{}, neg); err != nil {
+		t.Fatalf("existing decoded history must reach the connector: %v", err)
+	}
+	if !call.HasItemAuthority() {
+		items, _, err := aipapi.ProjectLegacyToOrderedItems(aipapi.Call{
+			Route: call.Route, Messages: call.Messages,
+		}, aipapi.DefaultOrderedItemProjectionTarget())
+		if err != nil {
+			t.Fatal(err)
+		}
+		call.Items, call.Messages = items, nil
+	}
+	if err := call.Validate(); err != nil {
+		t.Fatalf("ordered history must validate: %v", err)
+	}
+	inv, err := adapter.InvocationFromCall(call, routing.AttemptCandidate{}, neg)
+	if err != nil {
+		t.Fatalf("producer authority move must retain connector support: %v", err)
+	}
+	if len(inv.Items) != 2 || inv.Items[1].ToolResult == nil || inv.Items[1].ToolResult.CallID != "c" || inv.Items[1].ToolResult.Output == nil || *inv.Items[1].ToolResult.Output != "ok" {
+		t.Fatalf("connector history changed: %+v", inv.Items)
+	}
 }
 
 func TestDecodeCreate_textNonStream(t *testing.T) {
@@ -46,14 +124,14 @@ func TestDecodeCreate_textNonStream(t *testing.T) {
 	if got := d.Call.Route.Selector; got != "stub:gpt-4o-mini" {
 		t.Fatalf("route %q", got)
 	}
-	if len(d.Call.Messages) != 1 || d.Call.Messages[0].Role != aipapi.RoleUser {
-		t.Fatalf("messages: %+v", d.Call.Messages)
+	if d.Call.Messages != nil || len(d.Call.Items) != 1 || d.Call.Items[0].Role != aipapi.RoleUser {
+		t.Fatalf("messages: %+v", d.Call.Items)
 	}
-	if len(d.Call.Messages[0].Parts) != 1 || d.Call.Messages[0].Parts[0].Kind != aipapi.PartText {
-		t.Fatalf("parts: %+v", d.Call.Messages[0].Parts)
+	if len(d.Call.Items[0].Content) != 1 || d.Call.Items[0].Content[0].Kind != aipapi.ContentPartText {
+		t.Fatalf("parts: %+v", d.Call.Items[0].Content)
 	}
-	if d.Call.Messages[0].Parts[0].Text != "ping" {
-		t.Fatalf("text %q", d.Call.Messages[0].Parts[0].Text)
+	if d.Call.Items[0].Content[0].Text != "ping" {
+		t.Fatalf("text %q", d.Call.Items[0].Content[0].Text)
 	}
 	if d.Call.Tools == nil {
 		t.Fatal("expected empty tools slice, got nil")
@@ -249,20 +327,23 @@ func TestDecodeCreate_multimodal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	parts := d.Call.Messages[0].Parts
+	if len(d.Call.Items) != 1 || d.Call.Items[0].Kind != aipapi.ItemKindMessage || d.Call.Messages != nil {
+		t.Fatalf("ordered message: %+v", d.Call)
+	}
+	parts := d.Call.Items[0].Content
 	if len(parts) != 3 {
 		t.Fatalf("want 3 parts, got %d", len(parts))
 	}
-	if parts[0].Kind != aipapi.PartText || parts[0].Text != "describe attachments" {
+	if parts[0].Kind != aipapi.ContentPartText || parts[0].Text != "describe attachments" {
 		t.Fatalf("part0: %+v", parts[0])
 	}
-	if parts[1].Kind != aipapi.PartImageRef || !strings.Contains(parts[1].ImageRef, "base64,") {
+	if parts[1].Kind != aipapi.ContentPartImageRef || !strings.Contains(parts[1].ImageRef, "base64,") {
 		t.Fatalf("part1: %+v", parts[1])
 	}
 	if parts[1].ImageMIME != "image/png" {
 		t.Fatalf("image mime %q", parts[1].ImageMIME)
 	}
-	if parts[2].Kind != aipapi.PartFileRef || parts[2].FileMIME != "application/pdf" {
+	if parts[2].Kind != aipapi.ContentPartFileRef || parts[2].FileMIME != "application/pdf" {
 		t.Fatalf("part2: %+v", parts[2])
 	}
 	if err := d.Call.Validate(); err != nil {
@@ -298,18 +379,14 @@ func TestDecodeCreate_functionCallInputItem(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(d.Call.Messages) != 1 {
-		t.Fatalf("messages: %d", len(d.Call.Messages))
+	if len(d.Call.Items) != 1 || d.Call.Items[0].Kind != aipapi.ItemKindToolCall || d.Call.Items[0].ToolCall == nil || d.Call.Messages != nil {
+		t.Fatalf("ordered call: %+v", d.Call)
 	}
-	m := d.Call.Messages[0]
-	if m.Role != aipapi.RoleAssistant || len(m.Parts) != 1 || m.Parts[0].Kind != aipapi.PartJSON {
-		t.Fatalf("unexpected message: %+v", m)
+	tool := d.Call.Items[0].ToolCall
+	if tool.CallID != "c" || tool.Name != "n" {
+		t.Fatalf("tool identity: %+v", tool)
 	}
-	part := m.Parts[0]
-	if part.ToolCallID != "c" || part.ToolName != "n" {
-		t.Fatalf("tool identity: call_id=%q name=%q", part.ToolCallID, part.ToolName)
-	}
-	if got := string(part.Content); got != `{"a":1}` {
+	if got := string(tool.Arguments); got != `{"a":1}` {
 		t.Fatalf("arguments = %s, want the exact argument document", got)
 	}
 	if err := d.Call.Validate(); err != nil {
@@ -331,7 +408,7 @@ func TestDecodeCreate_functionCallHistoryPreservesOrderAndExactArguments(t *test
     {"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]},
     {"type":"function_call","id":"fc_1","call_id":"call_1","name":"close_agent","arguments":"{\"target\":\"nope\",\"nested\":{\"b\":2,\"a\":1}}"},
     {"type":"function_call_output","call_id":"call_1","output":"err"},
-    {"type":"function_call","id":"fc_2","call_id":"call_2","name":"exec_command","arguments":{"cmd":"echo hi"}},
+    {"type":"function_call","id":"fc_2","call_id":"call_2","name":"exec_command","arguments":"{\"cmd\":\"echo hi\"}"},
     {"type":"function_call_output","call_id":"call_2","output":"hi"}
   ]
 }`
@@ -344,39 +421,16 @@ func TestDecodeCreate_functionCallHistoryPreservesOrderAndExactArguments(t *test
 	if err := d.Call.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	wantRoles := []aipapi.Role{aipapi.RoleUser, aipapi.RoleAssistant, aipapi.RoleTool, aipapi.RoleAssistant, aipapi.RoleTool}
-	if len(d.Call.Messages) != len(wantRoles) {
-		t.Fatalf("messages = %d, want %d: %+v", len(d.Call.Messages), len(wantRoles), d.Call.Messages)
-	}
-	for i, want := range wantRoles {
-		if d.Call.Messages[i].Role != want {
-			t.Fatalf("Messages[%d].Role = %q, want %q", i, d.Call.Messages[i].Role, want)
-		}
-	}
 	wantCalls := []struct {
 		callID, name, arguments string
 	}{
 		{"call_1", "close_agent", `{"target":"nope","nested":{"b":2,"a":1}}`},
 		{"call_2", "exec_command", `{"cmd":"echo hi"}`},
 	}
-	for i, want := range wantCalls {
-		part := d.Call.Messages[1+i*2].Parts[0]
-		if part.Kind != aipapi.PartJSON || part.ToolCallID != want.callID || part.ToolName != want.name {
-			t.Fatalf("call %d part identity: %+v", i, part)
-		}
-		if got := string(part.Content); got != want.arguments {
-			t.Fatalf("call %d arguments = %s, want %s", i, got, want.arguments)
-		}
-		result := d.Call.Messages[2+i*2].Parts[0]
-		if result.Kind != aipapi.PartToolResult || result.ToolCallID != want.callID {
-			t.Fatalf("call %d result: %+v", i, result)
-		}
+	if d.Call.Messages != nil {
+		t.Fatalf("legacy history retained: %+v", d.Call.Messages)
 	}
-
-	items, _, err := aipapi.ProjectLegacyToOrderedItems(*d.Call, aipapi.DefaultOrderedItemProjectionTarget())
-	if err != nil {
-		t.Fatalf("ordered projection: %v", err)
-	}
+	items := d.Call.Items
 	wantKinds := []aipapi.ItemKind{
 		aipapi.ItemKindMessage,
 		aipapi.ItemKindToolCall,
@@ -392,7 +446,14 @@ func TestDecodeCreate_functionCallHistoryPreservesOrderAndExactArguments(t *test
 			t.Fatalf("Items[%d].Kind = %q, want %q", i, items[i].Kind, want)
 		}
 	}
+	if items[0].Role != aipapi.RoleUser || len(items[0].Content) != 1 || items[0].Content[0].Text != "hi" {
+		t.Fatalf("first user message: %+v", items[0])
+	}
 	for i, want := range wantCalls {
+		result := items[2+i*2].ToolResult
+		if result == nil || result.CallID != want.callID || result.Output != []string{"err", "hi"}[i] {
+			t.Fatalf("result %d: %+v", i, result)
+		}
 		toolCall := items[1+i*2].ToolCall
 		if toolCall == nil || toolCall.CallID != want.callID || toolCall.Name != want.name {
 			t.Fatalf("item call %d identity: %+v", i, toolCall)
@@ -404,8 +465,27 @@ func TestDecodeCreate_functionCallHistoryPreservesOrderAndExactArguments(t *test
 }
 
 // TestDecodeCreate_functionCallArgumentForms pins how the Responses wire
-// argument carrier (a JSON string or a JSON document) becomes one canonical
-// argument document without dropping or inventing content.
+// argument string is decoded once without parsing its text as a document.
+func TestDecodeCreate_functionCallArgumentSemanticByteLimit(t *testing.T) {
+	for _, text := range []string{strings.Repeat("\n", aipapi.MaxToolParametersBytes), strings.Repeat("雪", 87381) + "x"} {
+		encoded, err := json.Marshal(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(encoded) <= aipapi.MaxToolParametersBytes {
+			t.Fatal("control must distinguish wire bytes from semantic bytes")
+		}
+		body := `{"model":"m","input":[{"type":"function_call","call_id":"c","name":"work","arguments":` + string(encoded) + `}]}`
+		decoded, err := openairesponses.DecodeCreateRequest([]byte(body), openairesponses.DecodeOptions{RouteSelector: "stub:m"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if decoded.Call.Items[0].ToolCall.Arguments != text {
+			t.Fatal("semantic text at 262144 bytes changed")
+		}
+	}
+}
+
 func TestDecodeCreate_functionCallArgumentForms(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -414,13 +494,15 @@ func TestDecodeCreate_functionCallArgumentForms(t *testing.T) {
 		want          string
 	}{
 		{name: "string object document", argumentsJSON: `"{\"a\": 1}"`, want: `{"a": 1}`},
-		{name: "object document", argumentsJSON: `{"a": 1}`, want: `{"a": 1}`},
+		{name: "literal object document", argumentsJSON: `{"a": 1}`, want: `{"a": 1}`},
 		{name: "array string", argumentsJSON: `"[1,2]"`, want: `[1,2]`},
 		{name: "string document keeps its quoted argument text", argumentsJSON: `"\"hello\""`, want: `"hello"`},
-		{name: "absent", argumentsJSON: ``, want: `{}`},
-		{name: "null", argumentsJSON: `null`, want: `{}`},
-		{name: "empty string normalizes to the empty object document", argumentsJSON: `""`, want: `{}`},
-		{name: "non-json string", argumentsJSON: `"not json"`, want: `"not json"`},
+		{name: "absent", argumentsJSON: ``, want: ""},
+		{name: "null", argumentsJSON: `null`, want: ""},
+		{name: "empty string", argumentsJSON: `""`, want: ""},
+		{name: "whitespace", argumentsJSON: `" \t\r\n"`, want: " \t\r\n"},
+		{name: "non-json string", argumentsJSON: `"not json"`, want: "not json"},
+		{name: "null document", argumentsJSON: `" null "`, want: " null "},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -436,8 +518,10 @@ func TestDecodeCreate_functionCallArgumentForms(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			part := d.Call.Messages[0].Parts[0]
-			if got := string(part.Content); got != tc.want {
+			if len(d.Call.Items) != 1 || d.Call.Items[0].ToolCall == nil {
+				t.Fatalf("ordered call: %+v", d.Call.Items)
+			}
+			if got := string(d.Call.Items[0].ToolCall.Arguments); got != tc.want {
 				t.Fatalf("arguments = %s, want %s", got, tc.want)
 			}
 			if err := d.Call.Validate(); err != nil {
@@ -465,20 +549,13 @@ func TestDecodeCreate_skipsEmptyNamedFunctionCallFragments(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(d.Call.Messages) != 3 {
-		t.Fatalf("messages len=%d want 3; got %+v", len(d.Call.Messages), d.Call.Messages)
+	if len(d.Call.Items) != 3 {
+		t.Fatalf("items len=%d want 3; got %+v", len(d.Call.Items), d.Call.Items)
 	}
-	if d.Call.Messages[0].Role != aipapi.RoleUser {
-		t.Fatalf("msg0 role=%q", d.Call.Messages[0].Role)
-	}
-	if d.Call.Messages[1].Role != aipapi.RoleAssistant {
-		t.Fatalf("msg1 role=%q", d.Call.Messages[1].Role)
-	}
-	if d.Call.Messages[2].Role != aipapi.RoleTool {
-		t.Fatalf("msg2 role=%q", d.Call.Messages[2].Role)
-	}
-	if d.Call.Messages[2].Parts[0].ToolCallID != "call_good" {
-		t.Fatalf("tool result call_id=%q", d.Call.Messages[2].Parts[0].ToolCallID)
+	if d.Call.Items[0].Kind != aipapi.ItemKindMessage || d.Call.Items[0].Role != aipapi.RoleUser ||
+		d.Call.Items[1].Kind != aipapi.ItemKindToolCall || d.Call.Items[1].ToolCall == nil || d.Call.Items[1].ToolCall.CallID != "call_good" ||
+		d.Call.Items[2].Kind != aipapi.ItemKindToolResult || d.Call.Items[2].ToolResult == nil || d.Call.Items[2].ToolResult.CallID != "call_good" {
+		t.Fatalf("ordered user/call/result: %+v", d.Call.Items)
 	}
 	if err := d.Call.Validate(); err != nil {
 		t.Fatal(err)
@@ -494,20 +571,12 @@ func TestDecodeCreate_reasoningInputItem_RED(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RED: reasoning input item must decode: %v", err)
 	}
-	var reasoning *aipapi.Part
-	for _, m := range d.Call.Messages {
-		if m.Role != aipapi.RoleAssistant {
-			continue
-		}
-		for i := range m.Parts {
-			if m.Parts[i].Kind == aipapi.PartReasoning {
-				reasoning = &m.Parts[i]
-				break
-			}
-		}
+	if len(d.Call.Items) != 1 || d.Call.Items[0].Kind != aipapi.ItemKindMessage || len(d.Call.Items[0].Content) != 1 {
+		t.Fatalf("ordered reasoning message: %+v", d.Call.Items)
 	}
-	if reasoning == nil || reasoning.Reasoning == nil {
-		t.Fatalf("RED: expected PartReasoning for reasoning input item, got messages: %+v", d.Call.Messages)
+	reasoning := &d.Call.Items[0].Content[0]
+	if reasoning.Kind != aipapi.ContentPartReasoning || reasoning.Reasoning == nil || d.Call.Items[0].Role != aipapi.RoleAssistant {
+		t.Fatalf("reasoning content: %+v", reasoning)
 	}
 	if reasoning.Reasoning.Dialect != aipapi.ReasoningDialectOpenAIResponsesItemV1 {
 		t.Fatalf("RED: dialect = %q, want %q", reasoning.Reasoning.Dialect, aipapi.ReasoningDialectOpenAIResponsesItemV1)
@@ -552,11 +621,11 @@ func TestDecodeCreate_inputString(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(d.Call.Messages) != 1 || d.Call.Messages[0].Role != aipapi.RoleUser {
-		t.Fatalf("messages: %+v", d.Call.Messages)
+	if len(d.Call.Items) != 1 || d.Call.Items[0].Role != aipapi.RoleUser {
+		t.Fatalf("messages: %+v", d.Call.Items)
 	}
-	if len(d.Call.Messages[0].Parts) != 1 || d.Call.Messages[0].Parts[0].Text != "plain user string" {
-		t.Fatalf("parts: %+v", d.Call.Messages[0].Parts)
+	if len(d.Call.Items[0].Content) != 1 || d.Call.Items[0].Content[0].Text != "plain user string" {
+		t.Fatalf("parts: %+v", d.Call.Items[0].Content)
 	}
 	if err := d.Call.Validate(); err != nil {
 		t.Fatal(err)
@@ -742,8 +811,8 @@ func TestDecodeCreate_developerRoleMapsToSystem(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(d.Call.Messages) != 1 || d.Call.Messages[0].Role != aipapi.RoleSystem {
-		t.Fatalf("messages: %+v", d.Call.Messages)
+	if len(d.Call.Items) != 1 || d.Call.Items[0].Role != aipapi.RoleSystem {
+		t.Fatalf("messages: %+v", d.Call.Items)
 	}
 	if err := d.Call.Validate(); err != nil {
 		t.Fatal(err)
@@ -763,11 +832,20 @@ func TestDecodeCreate_functionCallOutputItem(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(d.Call.Messages) != 1 || d.Call.Messages[0].Role != aipapi.RoleTool {
-		t.Fatalf("messages: %+v", d.Call.Messages)
+	if len(d.Call.Items) != 1 || d.Call.Items[0].Kind != aipapi.ItemKindToolResult || d.Call.Items[0].ToolResult == nil ||
+		d.Call.Items[0].ToolResult.CallID != "call_1" || d.Call.Items[0].ToolResult.Output != `{"ok":true}` {
+		t.Fatalf("result suffix: %+v", d.Call.Items)
 	}
-	if err := d.Call.Validate(); err != nil {
-		t.Fatal(err)
+	if err := d.Call.Validate(); err == nil {
+		t.Fatal("standalone orphan result must not be executable before assembly")
+	}
+	if err := d.Call.ValidateForAssembly(); err == nil {
+		t.Fatal("orphan result without a parent must not pass assembly validation")
+	}
+	suffix := *d.Call
+	suffix.PreviousResponseID = "resp_parent"
+	if err := suffix.ValidateForAssembly(); err != nil {
+		t.Fatalf("bounded result suffix with a parent must await assembly: %v", err)
 	}
 }
 
@@ -847,14 +925,285 @@ func TestDecodeCreate_instructionsPlusMessagesTurn(t *testing.T) {
 	if len(d.Call.Instructions) != 1 || d.Call.Instructions[0].Parts[0].Text != "You are concise." {
 		t.Fatalf("instructions: %+v", d.Call.Instructions)
 	}
-	if len(d.Call.Messages) != 3 {
-		t.Fatalf("messages count %d", len(d.Call.Messages))
+	if len(d.Call.Items) != 3 {
+		t.Fatalf("messages count %d", len(d.Call.Items))
 	}
-	if d.Call.Messages[0].Role != aipapi.RoleUser || d.Call.Messages[1].Role != aipapi.RoleAssistant {
-		t.Fatalf("roles: %+v / %+v", d.Call.Messages[0].Role, d.Call.Messages[1].Role)
+	if d.Call.Items[0].Role != aipapi.RoleUser || d.Call.Items[1].Role != aipapi.RoleAssistant {
+		t.Fatalf("roles: %+v / %+v", d.Call.Items[0].Role, d.Call.Items[1].Role)
 	}
 	if err := d.Call.Validate(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The wire shape is the existing create_text_nonstream.json corpus plus the
+// instructions/input-message combination pinned by instructionsPlusMessagesTurn.
+// The snapshot uses the pre-envelope v1 role/content atom, not a runtime-generated anchor.
+const pinnedV1InstructionSnapshot = `{"state_revision":1,"never_backend":[],"steering":[{"overlay_id":"steer","revision":1,"slot_ordinal":1,"active":true,"message":{"role":"system","text":"steering"},"placement":{"kind":"after_message","anchor":{"identity":"v1:426acae3ed09c79038f72a7394ed6b4c24da2b311c7da56f84dfbb04032312fb","occurrence":1}},"anchor_missing_policy":"fail_closed"}]}`
+
+func TestDecodeCreate_PinnedV1InstructionAnchorProjection(t *testing.T) {
+	t.Parallel()
+	const stored = pinnedV1InstructionSnapshot
+	for _, tc := range []struct {
+		name       string
+		embed      bool
+		duplicate  bool
+		occurrence uint32
+	}{
+		{name: "embedded_control", embed: true, occurrence: 1},
+		{name: "envelope_only", occurrence: 1},
+		{name: "duplicate_envelope_occurrence", duplicate: true, occurrence: 1},
+		{name: "duplicate_history_occurrence", duplicate: true, occurrence: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := `{"type":"message","role":"user","content":"hello"}`
+			if tc.duplicate {
+				input = `{"type":"message","role":"system","content":"You are concise."},` + input
+			}
+			body := []byte(`{"model":"m","instructions":"You are concise.","input":[` + input + `]}`)
+			decoded, err := openairesponses.DecodeCreateRequest(body, openairesponses.DecodeOptions{RouteSelector: "stub:m"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			call := *decoded.Call
+			if !call.HasItemAuthority() || len(call.Instructions) != 1 {
+				t.Fatalf("fixture requires current decoded envelope/item authority: %+v", call)
+			}
+			anchors, err := conversationprojection.ComputeCallAnchors(call)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(anchors) == 0 || anchors[0] != (conversationprojection.MessageAnchor{Identity: "v1:426acae3ed09c79038f72a7394ed6b4c24da2b311c7da56f84dfbb04032312fb", Occurrence: 1}) {
+				t.Fatalf("decoded envelope lost its pinned v1 anchor: %+v", anchors)
+			}
+			if tc.embed {
+				call.Items = aipapi.NormalizedItems(call)
+				call.Instructions = nil
+			}
+			pinned := strings.Replace(stored, `"occurrence":1`, fmt.Sprintf(`"occurrence":%d`, tc.occurrence), 1)
+			var snap conversationprojection.Snapshot
+			if err := json.Unmarshal([]byte(pinned), &snap); err != nil {
+				t.Fatal(err)
+			}
+			state := conversationprojection.NewDirectiveState(call, true)
+			ctx := conversationprojection.WithDirectiveState(t.Context(), state)
+			projected, evidence, err := conversationprojection.Project(call, snap)
+			if err != nil {
+				t.Fatalf("pinned v1 instruction anchor must project without fallback: %v", err)
+			}
+			if len(evidence.Provenance) != 1 || len(evidence.Fallbacks) != 0 {
+				t.Fatalf("expected one exact injection, no fallback: %+v", evidence)
+			}
+			if tc.embed || tc.occurrence == 2 {
+				if len(projected.Items) < 2 || projected.Items[1].Content[0].Text != "steering" {
+					t.Fatalf("overlay must follow its pinned history occurrence: %+v", projected.Items)
+				}
+			} else if len(projected.Instructions) != 2 || projected.Instructions[1].Parts[0].Text != "steering" {
+				t.Fatalf("overlay must follow the envelope occurrence, not an inline duplicate: instructions=%+v items=%+v", projected.Instructions, projected.Items)
+			}
+			conversationprojection.ApplyDirectiveProjection(ctx, call, projected, evidence, false)
+			reasserted, finalEvidence, err := conversationprojection.Reassert(projected, snap, evidence.Provenance, call)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := conversationprojection.VerifyAdaptationPreservesProjection(reasserted, reasserted, snap, finalEvidence.Provenance); err != nil {
+				t.Fatal(err)
+			}
+			conversationprojection.ApplyDirectiveProjection(ctx, projected, reasserted, finalEvidence, true)
+			target := aipapi.DefaultLegacyProjectionTarget(nil, aipapi.ReasoningReplaySupport{})
+			adapted, destinations, err := aipapi.AdaptCallForCandidateWithPositions(reasserted, target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			verified, err := conversationprojection.VerifyAdaptationPreservesProjectionWithPositions(reasserted, adapted, snap, finalEvidence.Provenance)
+			if err != nil || len(verified) != 1 || verified[0].TrajectoryIndex != int(tc.occurrence) {
+				t.Fatalf("exact decoded projection must verify after real adaptation: positions=%+v err=%v", verified, err)
+			}
+			conversationprojection.ApplyDirectiveAdaptation(ctx, reasserted, adapted, destinations, verified)
+			facts := state.Facts(adapted)
+			if !facts.Complete || !facts.SourceMappingComplete || len(facts.Owned) != 1 {
+				t.Fatalf("one-to-one adaptation must retain only the projected directive: %+v", facts)
+			}
+			after, err := json.Marshal(snap)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(after) != pinned {
+				t.Fatalf("stored snapshot changed: got %s want %s", after, pinned)
+			}
+		})
+	}
+}
+
+func TestDecodeCreate_EnvelopeAnchorAdaptationVerification(t *testing.T) {
+	t.Parallel()
+	decoded, err := openairesponses.DecodeCreateRequest([]byte(`{"model":"m","instructions":"You are concise.","input":[{"type":"message","role":"user","content":"hello"}]}`), openairesponses.DecodeOptions{RouteSelector: "stub:m"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	current := *decoded.Call
+	view, err := aipapi.ProjectItemsToLegacyView(current, aipapi.DefaultLegacyProjectionTarget(nil, aipapi.ReasoningReplaySupport{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := aipapi.Call{Instructions: view.Instructions, Messages: view.Messages}
+	anchor := conversationprojection.MessageAnchor{Identity: "v1:426acae3ed09c79038f72a7394ed6b4c24da2b311c7da56f84dfbb04032312fb", Occurrence: 1}
+	snap := conversationprojection.Snapshot{Steering: []conversationprojection.Overlay{{
+		OverlayID: "steer", Revision: 1, SlotOrdinal: 1, Active: true,
+		Message:             conversationprojection.OverlayMessage{Role: aipapi.RoleSystem, Text: "steering"},
+		Placement:           conversationprojection.Placement{Kind: conversationprojection.PlacementAfterMessage, Anchor: &anchor},
+		AnchorMissingPolicy: conversationprojection.AnchorFailClosed,
+	}}}
+	projected, evidence, err := conversationprojection.Project(legacy, snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(projected.Instructions) != 2 || len(evidence.Provenance) != 1 {
+		t.Fatalf("legacy control must inject after the envelope instruction: %+v / %+v", projected, evidence)
+	}
+	if err := conversationprojection.VerifyAdaptationPreservesProjection(projected, projected, snap, evidence.Provenance); err != nil {
+		t.Fatalf("legacy control must verify: %v", err)
+	}
+	// Adapt only the history to the decoded current authority; both calls retain
+	// the exact same projected envelope, so its placement is already proven.
+	adapted := aipapi.CloneCall(current)
+	adapted.Instructions = aipapi.CloneCall(projected).Instructions
+	if err := adapted.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	positions, err := conversationprojection.VerifyAdaptationPreservesProjectionWithPositions(projected, adapted, snap, evidence.Provenance)
+	if err != nil {
+		t.Fatalf("unchanged projected envelope must verify across history authority adaptation: %v", err)
+	}
+	if len(positions) != 1 || positions[0].TrajectoryIndex != 1 {
+		t.Fatalf("projected envelope directive must remain at logical index 1: %+v", positions)
+	}
+}
+
+func TestDecodeCreate_EnvelopeProjectionIsolationAndExclusion(t *testing.T) {
+	t.Parallel()
+	for _, paired := range []bool{false, true} {
+		t.Run(fmt.Sprintf("paired=%t", paired), func(t *testing.T) {
+			decoded, err := openairesponses.DecodeCreateRequest([]byte(`{"model":"m","instructions":"You are concise.","input":[{"type":"message","role":"user","content":"hello"}]}`), openairesponses.DecodeOptions{RouteSelector: "stub:m"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			call := *decoded.Call
+			call.Instructions[0].Metadata = map[string]string{"source": "client"}
+			private := aipapi.Message{Role: aipapi.RoleDeveloper, Parts: []aipapi.Part{aipapi.TextPart("private directive")}}
+			call.Instructions = append(call.Instructions, private)
+			var snap conversationprojection.Snapshot
+			if err := json.Unmarshal([]byte(pinnedV1InstructionSnapshot), &snap); err != nil {
+				t.Fatal(err)
+			}
+			snap.NeverBackend = []conversationprojection.Tag{{Identity: "v1:dbc8f91ab81d227565b77ef6124f483556a7fb25ca087844e28d46031cc948ac"}}
+			var projected, baseline aipapi.Call
+			var evidence *conversationprojection.ProjectionEvidence
+			if paired {
+				var baselineErr error
+				projected, evidence, baseline, baselineErr, err = conversationprojection.ProjectWithFilteredBaseline(call, snap)
+				if baselineErr != nil {
+					t.Fatal(baselineErr)
+				}
+			} else {
+				projected, evidence, err = conversationprojection.Project(call, snap)
+				if err != nil {
+					t.Fatal(err)
+				}
+				baseline, err = conversationprojection.FilterNeverBackend(call, snap)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if evidence.FilteredCount != 1 || len(projected.Instructions) != 2 || projected.Instructions[1].Parts[0].Text != "steering" || len(baseline.Instructions) != 1 {
+				t.Fatalf("exclude only the private envelope directive before exact injection: %+v / %+v", projected, evidence)
+			}
+			sibling, _, err := conversationprojection.Project(call, snap)
+			if err != nil {
+				t.Fatal(err)
+			}
+			late := aipapi.CloneCall(projected)
+			late.Instructions = append(late.Instructions, private)
+			reasserted, finalEvidence, err := conversationprojection.Reassert(late, snap, evidence.Provenance, baseline)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(reasserted.Instructions) != 2 || reasserted.Instructions[1].Parts[0].Text != "steering" {
+				t.Fatalf("reassert must exclude the reintroduced instruction without duplicating steering: %+v", reasserted.Instructions)
+			}
+			target := aipapi.DefaultLegacyProjectionTarget(nil, aipapi.ReasoningReplaySupport{})
+			adapted, _, err := aipapi.AdaptCallForCandidateWithPositions(reasserted, target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			adaptedSibling, _, err := aipapi.AdaptCallForCandidateWithPositions(reasserted, target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := conversationprojection.VerifyAdaptationPreservesProjection(reasserted, adapted, snap, finalEvidence.Provenance); err != nil {
+				t.Fatal(err)
+			}
+			forbidden := aipapi.CloneCall(adapted)
+			forbidden.Instructions = append(forbidden.Instructions, private)
+			if err := conversationprojection.VerifyAdaptationPreservesProjection(reasserted, forbidden, snap, finalEvidence.Provenance); err == nil {
+				t.Fatal("adaptation must reject a reintroduced never_backend envelope instruction")
+			}
+			projected.Instructions[0].Parts[0].Text = "projected mutation"
+			projected.Instructions[0].Metadata["source"] = "projected"
+			adapted.Instructions[0].Parts[0].Text = "adapted mutation"
+			adapted.Instructions[0].Metadata["source"] = "adapted"
+			for _, isolated := range []aipapi.Call{call, sibling, baseline, reasserted, adaptedSibling} {
+				if isolated.Instructions[0].Parts[0].Text != "You are concise." || isolated.Instructions[0].Metadata["source"] != "client" {
+					t.Fatalf("envelope mutation leaked across a clone boundary: %+v", isolated.Instructions)
+				}
+			}
+		})
+	}
+}
+
+func TestDecodeCreate_EnvelopeAnchorExpandedAdaptationUnavailable(t *testing.T) {
+	t.Parallel()
+	decoded, err := openairesponses.DecodeCreateRequest([]byte(`{"model":"m","instructions":"You are concise.","input":[{"type":"message","role":"user","content":"hello"}]}`), openairesponses.DecodeOptions{RouteSelector: "stub:m"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	call, _, err := aipapi.AdaptCallForCandidateWithPositions(*decoded.Call, aipapi.DefaultLegacyProjectionTarget(nil, aipapi.ReasoningReplaySupport{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := aipapi.Part{Kind: aipapi.PartToolResult, ToolCallID: "c", Content: []byte(`{"ok":true}`)}
+	call.Messages = append(call.Messages, aipapi.Message{Role: aipapi.RoleTool, Parts: []aipapi.Part{raw, raw}})
+	var snap conversationprojection.Snapshot
+	if err := json.Unmarshal([]byte(pinnedV1InstructionSnapshot), &snap); err != nil {
+		t.Fatal(err)
+	}
+	state := conversationprojection.NewDirectiveState(call, true)
+	ctx := conversationprojection.WithDirectiveState(t.Context(), state)
+	projected, evidence, err := conversationprojection.Project(call, snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conversationprojection.ApplyDirectiveProjection(ctx, call, projected, evidence, false)
+	target := aipapi.DefaultLegacyProjectionTarget(aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems), aipapi.ReasoningReplaySupport{})
+	adapted, destinations, err := aipapi.AdaptCallForCandidateWithPositions(projected, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if destinations != nil {
+		t.Fatal("expanded tool results must not invent occurrence correspondence")
+	}
+	verified, err := conversationprojection.VerifyAdaptationPreservesProjectionWithPositions(projected, adapted, snap, evidence.Provenance)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conversationprojection.ApplyDirectiveAdaptation(ctx, projected, adapted, destinations, verified)
+	if facts := state.Facts(adapted); facts.Complete || facts.SourceMappingComplete || len(facts.Owned) != 0 {
+		t.Fatalf("matching envelope text must not invent directive coverage after expansion: %+v", facts)
+	}
+	drifted := aipapi.CloneCall(*decoded.Call)
+	drifted.Instructions[0].Parts[0].Text = "You are concise!"
+	if _, _, err := conversationprojection.Project(drifted, snap); !errors.Is(err, conversationprojection.ErrAnchorMissing) {
+		t.Fatalf("similar envelope text must report the missing pinned anchor: %v", err)
 	}
 }
 
@@ -1114,5 +1463,19 @@ func TestDecodeCreate_invalidUserAgentDropped(t *testing.T) {
 	}
 	if d.Call.Invocation.ClientUserAgent != "" {
 		t.Fatalf("invalid UA should be dropped, got %q", d.Call.Invocation.ClientUserAgent)
+	}
+}
+
+func TestDecodeCreate_RejectsInvalidUTF8Arguments(t *testing.T) {
+	for _, tc := range []struct{ kind, field string }{
+		{"custom_tool_call", "input"},
+		{"function_call", "arguments"},
+	} {
+		body := []byte(`{"model":"m","input":[{"type":"` + tc.kind + `","call_id":"c","name":"f","` + tc.field + `":"`)
+		body = append(body, 0xff)
+		body = append(body, []byte(`"}]}`)...)
+		if _, err := openairesponses.DecodeCreateRequest(body, openairesponses.DecodeOptions{RouteSelector: "stub:m"}); err == nil {
+			t.Fatalf("%s invalid UTF-8 must be rejected before canonical text", tc.kind)
+		}
 	}
 }

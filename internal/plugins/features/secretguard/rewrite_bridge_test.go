@@ -388,7 +388,7 @@ func TestGuard_BetterLeaksExactOverlapUsesOneCanonicalFinding(t *testing.T) {
 	if decision.Findings[0].DetectorID != sdk.DetectorIDExact || decision.Findings[0].OccurrenceCount != 1 {
 		t.Fatalf("overlap finding invariants: exact=%t occurrences=%d", decision.Findings[0].DetectorID == sdk.DetectorIDExact, decision.Findings[0].OccurrenceCount)
 	}
-	if bytes.Contains([]byte(call.Messages[0].Parts[0].Text), []byte(token)) {
+	if bytes.Contains([]byte(call.Items[0].Content[0].Text), []byte(token)) {
 		t.Fatal("overlapping token survived redaction")
 	}
 }
@@ -415,7 +415,7 @@ func TestGuard_BetterLeaksMultipartLiteralComponentsReachRewriteBridge(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := call.Messages[0].Parts[0].Text
+	got := call.Items[0].Content[0].Text
 	if decision.Outcome != sdk.OutcomeRedacted || decision.MutationCount == 0 {
 		t.Fatalf("multipart decision invariants: redacted=%t mutations=%d", decision.Outcome == sdk.OutcomeRedacted, decision.MutationCount)
 	}

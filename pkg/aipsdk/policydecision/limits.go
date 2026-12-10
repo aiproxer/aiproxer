@@ -53,6 +53,7 @@ func NormalizeRecord(record Record) Record {
 	out.TraceID = trimSpaceBound(record.TraceID, MaxIdentifierBytes)
 	out.ALegID = trimSpaceBound(record.ALegID, MaxIdentifierBytes)
 	out.BLegID = trimSpaceBound(record.BLegID, MaxIdentifierBytes)
+	out.DecisionKey = trimSpaceBound(record.DecisionKey, MaxIdentifierBytes)
 	out.ReasonCode = normalizeSafeToken(record.ReasonCode, MaxReasonCodeBytes)
 	out.ClientCategory = normalizeSafeToken(record.ClientCategory, MaxClientCategoryBytes)
 	out.ClientMessage = normalizeClientMessage(record.ClientMessage)

@@ -12,45 +12,47 @@
       "Selector": "stub"
     },
     "Instructions": null,
-    "Messages": [
+    "Messages": null,
+    "Items": [
       {
-        "Role": "system",
-        "Parts": [
+        "kind": "message",
+        "id": "chat-item-0-0",
+        "status": "completed",
+        "role": "system",
+        "content": [
           {
-            "Kind": "text",
-            "Text": "Fixture system message 1.",
-            "ImageRef": "",
-            "ImageMIME": "",
-            "FileRef": "",
-            "FileMIME": "",
-            "FileName": "",
-            "ToolCallID": "",
-            "ToolName": "",
-            "Content": null,
-            "Reasoning": null
+            "kind": "text",
+            "text": "Fixture system message 1."
           }
-        ]
+        ],
+        "message_envelope": {
+          "group_id": "chat-message-v1:98e84b33965f9c2c3b6460a73ee76306b91758f9fad12b5e1826cef70f9eae02",
+          "index": 0,
+          "count": 1,
+          "origin": "messages",
+          "role": "system"
+        }
       },
       {
-        "Role": "user",
-        "Parts": [
+        "kind": "message",
+        "id": "chat-item-1-0",
+        "status": "completed",
+        "role": "user",
+        "content": [
           {
-            "Kind": "text",
-            "Text": "Fixture user message 2.",
-            "ImageRef": "",
-            "ImageMIME": "",
-            "FileRef": "",
-            "FileMIME": "",
-            "FileName": "",
-            "ToolCallID": "",
-            "ToolName": "",
-            "Content": null,
-            "Reasoning": null
+            "kind": "text",
+            "text": "Fixture user message 2."
           }
-        ]
+        ],
+        "message_envelope": {
+          "group_id": "chat-message-v1:ce27edf99887afcc544e6f87bcde09e41261a4376c8560710b8bb527a49e66ed",
+          "index": 0,
+          "count": 1,
+          "origin": "messages",
+          "role": "user"
+        }
       }
     ],
-    "Items": null,
     "PreviousResponseID": "",
     "PromptCacheKey": "",
     "SemanticExtensions": null,

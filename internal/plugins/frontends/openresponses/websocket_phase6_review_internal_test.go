@@ -317,9 +317,14 @@ func TestWebSocketSession_QueuedByteBoundHolds(t *testing.T) {
 	if got := runner.callCount(); got != 4 {
 		t.Fatalf("runner calls=%d, want 4", got)
 	}
-	if got := session.byteBudget.buffered(); got != 0 {
-		t.Fatalf("buffered=%d after drain, want 0", got)
-	}
+	// Turns are released by dispatch's deferred budget.release, which runs after
+	// HandleMessage returns. callCount() increments on entry, so observing four
+	// calls does not by itself prove the fourth turn's bytes are back: a loaded
+	// runner sampled this window and read 4000 (nightly race-fuzz broad lane, run
+	// 47272022397, websocket_phase6_review_internal_test.go:321). Wait for the
+	// drain to settle instead of sampling that transient window; the assertion
+	// still fails if any reserved byte is never returned.
+	eventuallyInternal(t, 3*time.Second, func() bool { return session.byteBudget.buffered() == 0 })
 
 	// The queue is drained but the session stays alive (long idle timeout);
 	// closing the client terminates it.

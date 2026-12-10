@@ -14,6 +14,7 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/feature"
 	sdkhooks "github.com/aiproxer/aiproxer/pkg/aipsdk/hooks"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/response"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/codes"
@@ -27,19 +28,30 @@ type finalStreamObserverSlot struct {
 	obs  response.StreamObserver
 }
 
+type finalStreamObserverFinish struct {
+	slots   []finalStreamObserverSlot
+	outcome response.StreamOutcome
+}
+
+func finishStreamObserverBatches(ctx context.Context, log *slog.Logger, metrics StageMetrics, batches []finalStreamObserverFinish) {
+	for _, batch := range batches {
+		finishStreamObserverSlots(ctx, log, metrics, batch.slots, batch.outcome)
+	}
+}
+
 type FinalStreamObservationSession struct {
-	mu                                            sync.Mutex
-	cond                                          *sync.Cond
-	Log                                           *slog.Logger
-	Metrics                                       StageMetrics
-	slots                                         []finalStreamObserverSlot
-	finished, opening, pendingFinish, hasDeferred bool
+	mu                               sync.Mutex
+	cond                             *sync.Cond
+	Log                              *slog.Logger
+	Metrics                          StageMetrics
+	slots                            []finalStreamObserverSlot
+	finished, opening, pendingFinish bool
 	// openingGen identifies the call that currently owns the opening gate, so a
 	// deferred release can never clear a gate a later Open has taken.
-	openingGen                      uint64
-	observeInFlight                 int
-	pendingOutcome, deferredOutcome response.StreamOutcome
-	deferredSlots                   []finalStreamObserverSlot
+	openingGen      uint64
+	observeInFlight int
+	pendingOutcome  response.StreamOutcome
+	deferred        []finalStreamObserverFinish
 }
 
 func (s *FinalStreamObservationSession) condLocked() *sync.Cond {
@@ -61,6 +73,13 @@ func finishStreamObserverSlots(parentCtx context.Context, log *slog.Logger, metr
 				return slot.obs.Finish(c, outcome)
 			})
 		})
+		if _, released := slot.obs.(response.ReleaseObserver); released && res.Err != nil {
+			if reporter, ok := slot.obs.(policydecision.StreamDecisionObserver); ok {
+				publishAcceptedDecision(ctx, DecisionEvidenceFromContext(ctx), feature.StageIDFinalStreamObservation, slot.id, res.Deadline, func(d policydecision.Context) {
+					reporter.ObservationUnavailable(ctx, d)
+				})
+			}
+		}
 		isolateFinalStreamErr(ctx, log, metrics, slot.id, res.Err, "final_stream_finish")
 	}
 }
@@ -111,13 +130,13 @@ func (s *FinalStreamObservationSession) releaseOpening(gen uint64) {
 	s.mu.Unlock()
 }
 
-func (s *FinalStreamObservationSession) takeDeferredLocked() ([]finalStreamObserverSlot, response.StreamOutcome, bool) {
-	if !s.hasDeferred || s.observeInFlight > 0 {
-		return nil, "", false
+func (s *FinalStreamObservationSession) takeDeferredLocked() []finalStreamObserverFinish {
+	if s.observeInFlight > 0 {
+		return nil
 	}
-	slots, outcome := s.deferredSlots, s.deferredOutcome
-	s.hasDeferred, s.deferredSlots = false, nil
-	return slots, outcome, true
+	batches := s.deferred
+	s.deferred = nil
+	return batches
 }
 
 func (s *FinalStreamObservationSession) Open(ctx context.Context, factories []response.StreamObserverFactory, meta response.StreamMeta, svc response.Services) error {
@@ -143,18 +162,14 @@ func (s *FinalStreamObservationSession) Open(ctx context.Context, factories []re
 	// including an unexpected unwind from provider code, so a contained panic can
 	// never leave a later Open waiting on a gate whose owner is already gone.
 	defer s.releaseOpening(gen)
-	var prior []finalStreamObserverSlot
-	var priorOutcome response.StreamOutcome
-	if slots, outcome, ok := s.takeDeferredLocked(); ok {
-		prior, priorOutcome = slots, outcome
-	} else if !s.finished && len(s.slots) > 0 {
-		prior, priorOutcome = slices.Clone(s.slots), response.OutcomeReplaced
+	prior := s.takeDeferredLocked()
+	if !s.finished && len(s.slots) > 0 {
+		prior = append(prior, finalStreamObserverFinish{slices.Clone(s.slots), response.OutcomeReplaced})
 	}
 	s.slots, s.finished, s.pendingFinish, s.pendingOutcome = nil, false, false, ""
-	s.hasDeferred, s.deferredSlots = false, nil
 	log, metrics := s.Log, s.Metrics
 	s.mu.Unlock()
-	finishStreamObserverSlots(ctx, log, metrics, prior, priorOutcome)
+	finishStreamObserverBatches(ctx, log, metrics, prior)
 
 	var opened []finalStreamObserverSlot
 	var openErr error
@@ -163,6 +178,9 @@ func (s *FinalStreamObservationSession) Open(ctx context.Context, factories []re
 			continue
 		}
 		mode := f.FailureMode()
+		if _, releaseOnly := f.(response.ReleaseObserver); releaseOnly {
+			mode = sdkhooks.FailOpen
+		}
 		if mode == sdkhooks.FailureModeUnspecified {
 			mode = sdkhooks.FailOpen
 		}
@@ -204,6 +222,16 @@ func (s *FinalStreamObservationSession) Open(ctx context.Context, factories []re
 }
 
 func (s *FinalStreamObservationSession) Finish(parentCtx context.Context, outcome response.StreamOutcome) {
+	s.finish(parentCtx, outcome, false)
+}
+
+// FinishAtTerminal preserves legacy terminal callbacks. When releasePending is
+// true, opt-in release observers remain until the receive owner finishes or aborts.
+func (s *FinalStreamObservationSession) FinishAtTerminal(parentCtx context.Context, outcome response.StreamOutcome, releasePending bool) {
+	s.finish(parentCtx, outcome, releasePending)
+}
+
+func (s *FinalStreamObservationSession) finish(parentCtx context.Context, outcome response.StreamOutcome, keepRelease bool) {
 	if s == nil {
 		return
 	}
@@ -220,11 +248,23 @@ func (s *FinalStreamObservationSession) Finish(parentCtx context.Context, outcom
 		s.mu.Unlock()
 		return
 	}
-	s.finished = true
-	run := slices.Clone(s.slots)
-	s.slots = nil
+	var run, retained []finalStreamObserverSlot
+	for _, slot := range s.slots {
+		_, releaseOnly := slot.obs.(response.ReleaseObserver)
+		if keepRelease && releaseOnly {
+			retained = append(retained, slot)
+		} else {
+			run = append(run, slot)
+		}
+	}
+	s.slots = retained
+	s.finished = len(retained) == 0
+	if len(run) == 0 {
+		s.mu.Unlock()
+		return
+	}
 	if s.observeInFlight > 0 {
-		s.hasDeferred, s.deferredSlots, s.deferredOutcome = true, run, outcome
+		s.deferred = append(s.deferred, finalStreamObserverFinish{run, outcome})
 		s.mu.Unlock()
 		return
 	}
@@ -234,6 +274,15 @@ func (s *FinalStreamObservationSession) Finish(parentCtx context.Context, outcom
 }
 
 func RunFinalStreamObservationStage(ctx context.Context, log *slog.Logger, obs StageMetrics, session *FinalStreamObservationSession, ev aipapi.Event, committed bool) error {
+	return runStreamObservation(ctx, log, obs, session, ev, committed, false)
+}
+
+// RunReleasedStreamObservationStage observes committed canonical delivery only.
+func RunReleasedStreamObservationStage(ctx context.Context, log *slog.Logger, obs StageMetrics, session *FinalStreamObservationSession, ev aipapi.Event) error {
+	return runStreamObservation(ctx, log, obs, session, ev, true, true)
+}
+
+func runStreamObservation(ctx context.Context, log *slog.Logger, obs StageMetrics, session *FinalStreamObservationSession, ev aipapi.Event, committed, released bool) error {
 	if session == nil {
 		return nil
 	}
@@ -251,15 +300,13 @@ func RunFinalStreamObservationStage(ctx context.Context, log *slog.Logger, obs S
 	defer func() {
 		session.mu.Lock()
 		session.observeInFlight--
-		flush, flushOutcome, ok := session.takeDeferredLocked()
+		flush := session.takeDeferredLocked()
 		flog, fmetrics := session.Log, session.Metrics
 		if session.observeInFlight == 0 {
 			session.condLocked().Broadcast()
 		}
 		session.mu.Unlock()
-		if ok {
-			finishStreamObserverSlots(ctx, flog, fmetrics, flush, flushOutcome)
-		}
+		finishStreamObserverBatches(ctx, flog, fmetrics, flush)
 	}()
 
 	start, stageOutcome := time.Now(), "ok"
@@ -276,6 +323,13 @@ func RunFinalStreamObservationStage(ctx context.Context, log *slog.Logger, obs S
 	ev.UsageScopes = slices.Clone(ev.UsageScopes)
 	evidence := DecisionEvidenceFromContext(ctx)
 	for _, slot := range slots {
+		_, releaseOnly := slot.obs.(response.ReleaseObserver)
+		if releaseOnly != released {
+			continue
+		}
+		if released {
+			slot.mode = sdkhooks.FailOpen
+		}
 		res := observeFinalStreamSlot(ctx, evidence, slot, ev)
 		if res.ParentCanceled {
 			if committed {
@@ -284,6 +338,19 @@ func RunFinalStreamObservationStage(ctx context.Context, log *slog.Logger, obs S
 			}
 			stageOutcome = "error"
 			return res.Err
+		}
+		if reporter, ok := slot.obs.(policydecision.StreamDecisionObserver); ok {
+			if res.TimedOut || res.Err != nil {
+				publishAcceptedDecision(res.IterCtx, evidence, feature.StageIDFinalStreamObservation, slot.id, res.Deadline, func(d policydecision.Context) {
+					d.OutputCommitted = committed
+					reporter.ObservationUnavailable(res.IterCtx, d)
+				})
+			} else if res.Value != nil {
+				publishAcceptedDecision(res.IterCtx, evidence, feature.StageIDFinalStreamObservation, slot.id, res.Deadline, func(d policydecision.Context) {
+					d.OutputCommitted = committed
+					res.Value(res.IterCtx, d)
+				})
+			}
 		}
 		if res.TimedOut {
 			cont, terr := handleProviderTimeout(ctx, log, obs, evidence, finalStreamObserveFailureCfg, res.IterCtx, slot.id, res.Deadline, slot.mode)
@@ -315,9 +382,21 @@ func RunFinalStreamObservationStage(ctx context.Context, log *slog.Logger, obs S
 // canonical event to the heap on every delivered event, including the common
 // attempt with no registered stream observers, where the stage returns before
 // any observer runs.
-func observeFinalStreamSlot(ctx context.Context, evidence *DecisionEvidence, slot finalStreamObserverSlot, ev aipapi.Event) boundedProviderResult[struct{}] {
-	return runBoundedProvider(ctx, evidence, feature.StageIDFinalStreamObservation, slot.id, func(c context.Context) (struct{}, error) {
-		return struct{}{}, safety.Call(safety.BoundaryExtension, "final_stream_observe", func() error {
+func observeFinalStreamSlot(ctx context.Context, evidence *DecisionEvidence, slot finalStreamObserverSlot, ev aipapi.Event) boundedProviderResult[func(context.Context, policydecision.Context)] {
+	observer, scoped := slot.obs.(policydecision.StreamDecisionObserver)
+	if _, releaseOnly := slot.obs.(response.ReleaseObserver); releaseOnly {
+		if ev.PayloadBytes() > aipapi.MaxEventDeltaBytes {
+			return boundedProviderResult[func(context.Context, policydecision.Context)]{IterCtx: ctx, Err: errors.New("released observation payload bound exceeded")}
+		}
+		ev = ev.Clone()
+	}
+	return runBoundedProviderPolicy(ctx, evidence, feature.StageIDFinalStreamObservation, slot.id, scoped, func(c context.Context) (func(context.Context, policydecision.Context), error) {
+		if scoped {
+			return safety.CallValue(safety.BoundaryExtension, "final_stream_observe", func() (func(context.Context, policydecision.Context), error) {
+				return observer.ObserveDecision(c, ev)
+			})
+		}
+		return nil, safety.Call(safety.BoundaryExtension, "final_stream_observe", func() error {
 			return slot.obs.Observe(c, ev)
 		})
 	})

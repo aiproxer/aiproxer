@@ -12,15 +12,19 @@ func TestOmitClientSystemPrompt_OnlyUnchangedClientContent(t *testing.T) {
 	sys := func(text string) aipapi.Message {
 		return aipapi.Message{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart(text)}}
 	}
-	user := aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("task")}}
-	assistant := aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("response")}}
+	sysItem := func(text string) aipapi.Item {
+		return aipapi.Item{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleSystem, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: text}}}
+	}
+	user := aipapi.Item{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "task"}}}
+	assistant := aipapi.Item{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "response"}}}
 	developer := aipapi.Message{Role: aipapi.RoleDeveloper, Parts: []aipapi.Part{aipapi.TextPart("developer")}}
 	proxy := sys("proxy instruction")
+	proxyItem := sysItem("proxy instruction")
 	ambiguous := sys("duplicated by a transform")
 	annotated := sys("annotated by a transform")
 	call := aipapi.Call{
 		Instructions: []aipapi.Message{sys("client instruction"), ambiguous, annotated, developer},
-		Messages:     []aipapi.Message{sys("inline client instruction"), user, assistant},
+		Items:        []aipapi.Item{sysItem("inline client instruction"), user, assistant},
 	}
 	e := Executor{}
 	e.Backends = map[string]execbackend.Backend{"agent": {OmitClientSystemPrompt: true}}
@@ -29,17 +33,17 @@ func TestOmitClientSystemPrompt_OnlyUnchangedClientContent(t *testing.T) {
 	attempt.Instructions[2].Metadata = map[string]string{"proxy": "owned"}
 	annotated = attempt.Instructions[2]
 	attempt.Instructions = append(attempt.Instructions, proxy, ambiguous)
-	attempt.Messages = append(attempt.Messages, proxy)
+	attempt.Items = append(attempt.Items, proxyItem)
 	if !omitClientSystemPrompt(&attempt, clientSystemPromptFrom(ctx)) {
 		t.Fatal("no client system prompt omitted")
 	}
 	if want := []aipapi.Message{ambiguous, annotated, developer, proxy, ambiguous}; !reflect.DeepEqual(attempt.Instructions, want) {
 		t.Fatalf("instructions = %+v; want %+v", attempt.Instructions, want)
 	}
-	if want := []aipapi.Message{user, assistant, proxy}; !reflect.DeepEqual(attempt.Messages, want) {
-		t.Fatalf("messages = %+v; want %+v", attempt.Messages, want)
+	if want := []aipapi.Item{user, assistant, proxyItem}; !reflect.DeepEqual(attempt.Items, want) {
+		t.Fatalf("items = %+v; want %+v", attempt.Items, want)
 	}
-	if len(call.Instructions) != 4 || len(call.Messages) != 3 {
+	if len(call.Instructions) != 4 || len(call.Items) != 3 {
 		t.Fatal("omission mutated the original call")
 	}
 }

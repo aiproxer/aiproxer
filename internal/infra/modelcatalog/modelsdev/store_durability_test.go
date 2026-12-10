@@ -134,8 +134,8 @@ func TestFileSnapshotStoreReleasesTempFileAfterSyncPanic(t *testing.T) {
 		}()
 		_ = store.Save(t.Context(), wireSnapshot())
 	}()
-	if _, err := temp.Stat(); !errors.Is(err, os.ErrClosed) {
-		t.Errorf("temporary file stat error = %v, want os.ErrClosed", err)
+	if _, err := temp.Stat(); !isClosedHandleError(err) {
+		t.Errorf("temporary file stat error = %v, want the OS closed-handle error", err)
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil || len(entries) != 0 {

@@ -12,7 +12,6 @@
 package controlplane
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
@@ -23,6 +22,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/controlplane"
 	cp "github.com/aiproxer/aiproxer/pkg/aipsdk/controlplane"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/scope"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // Options configures a protected control-plane HTTP handler.
@@ -52,41 +52,89 @@ func NewHandler(opts Options) http.Handler {
 		defaultVisibility = cp.VisibilityDefault
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/" {
-			http.NotFound(w, r)
-			return
-		}
-		if queries == nil {
-			writeControlPlaneError(w, http.StatusNotFound, cp.ErrCodeDisabled)
-			return
-		}
-		if r.Method != http.MethodGet {
-			w.Header().Set("Allow", http.MethodGet)
-			writeControlPlaneError(w, http.StatusMethodNotAllowed, cp.ErrCodeMethodNotAllowed)
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
-	})
-	mux.HandleFunc("/status", func(w http.ResponseWriter, r *http.Request) {
-		if queries == nil {
-			writeControlPlaneError(w, http.StatusNotFound, cp.ErrCodeDisabled)
-			return
-		}
-		if r.Method != http.MethodGet {
-			w.Header().Set("Allow", http.MethodGet)
-			writeControlPlaneError(w, http.StatusMethodNotAllowed, cp.ErrCodeMethodNotAllowed)
-			return
-		}
+	mux.HandleFunc("/", queryRoot(queries != nil))
+	mux.HandleFunc("/status", queryGET(queries != nil, func(w http.ResponseWriter, r *http.Request) {
 		status, err := queries.Status(r.Context())
 		if err != nil {
 			writeQueryError(w, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, status)
-	})
-	mux.HandleFunc("/readiness", func(w http.ResponseWriter, r *http.Request) {
-		if readiness == nil {
+	}))
+	mux.HandleFunc("/readiness", queryGET(readiness != nil, func(w http.ResponseWriter, r *http.Request) {
+		report, err := readiness.Report(r.Context())
+		if err != nil {
+			writeQueryError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, report)
+	}))
+	mux.HandleFunc("/sessions", pageHandler(queries, defaultVisibility, func(r *http.Request, vis cp.Visibility, common cp.CommonFilters, limit int, cursor cp.Cursor) (any, error) {
+		return queries.Sessions(r.Context(), cp.SessionQuery{
+			Common:     common,
+			Limit:      limit,
+			Cursor:     cursor,
+			Visibility: vis,
+		})
+	}))
+	mux.HandleFunc("/attempts", pageHandler(queries, defaultVisibility, func(r *http.Request, vis cp.Visibility, common cp.CommonFilters, limit int, cursor cp.Cursor) (any, error) {
+		q := cp.AttemptQuery{
+			Common:     common,
+			Surfaced:   strings.TrimSpace(r.URL.Query().Get("surfaced")),
+			Limit:      limit,
+			Cursor:     cursor,
+			Visibility: vis,
+		}
+		return queries.Attempts(r.Context(), q)
+	}))
+	mux.HandleFunc("/usage/aggregate", pageHandler(queries, defaultVisibility, func(r *http.Request, vis cp.Visibility, common cp.CommonFilters, limit int, cursor cp.Cursor) (any, error) {
+		q := cp.UsageAggregateQuery{
+			Common:     common,
+			GroupBy:    parseCSV(r.URL.Query().Get("group_by")),
+			Limit:      limit,
+			Cursor:     cursor,
+			Visibility: vis,
+		}
+		return queries.UsageAggregate(r.Context(), q)
+	}))
+	mux.HandleFunc("/usage", pageHandler(queries, defaultVisibility, func(r *http.Request, vis cp.Visibility, common cp.CommonFilters, limit int, cursor cp.Cursor) (any, error) {
+		q := cp.UsageQuery{
+			Common:       common,
+			Plane:        strings.TrimSpace(r.URL.Query().Get("plane")),
+			Availability: strings.TrimSpace(r.URL.Query().Get("availability")),
+			Limit:        limit,
+			Cursor:       cursor,
+			Visibility:   vis,
+		}
+		return queries.Usage(r.Context(), q)
+	}))
+	mux.HandleFunc("/policy-audit", pageHandler(queries, defaultVisibility, func(r *http.Request, vis cp.Visibility, common cp.CommonFilters, limit int, cursor cp.Cursor) (any, error) {
+		q := cp.EvidenceQuery{
+			Common:     common,
+			Effect:     strings.TrimSpace(r.URL.Query().Get("effect")),
+			Category:   cp.Category(strings.TrimSpace(r.URL.Query().Get("category"))),
+			Limit:      limit,
+			Cursor:     cursor,
+			Visibility: vis,
+		}
+		return queries.PolicyAudit(r.Context(), q)
+	}))
+	mux.HandleFunc("/events", pageHandler(queries, defaultVisibility, func(r *http.Request, vis cp.Visibility, common cp.CommonFilters, limit int, cursor cp.Cursor) (any, error) {
+		q := cp.EventQuery{
+			Common:     common,
+			Category:   cp.Category(strings.TrimSpace(r.URL.Query().Get("category"))),
+			Limit:      limit,
+			Cursor:     cursor,
+			Visibility: vis,
+		}
+		return queries.Events(r.Context(), q)
+	}))
+	return mux
+}
+
+func queryGET(available bool, serve http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !available {
 			writeControlPlaneError(w, http.StatusNotFound, cp.ErrCodeDisabled)
 			return
 		}
@@ -95,118 +143,46 @@ func NewHandler(opts Options) http.Handler {
 			writeControlPlaneError(w, http.StatusMethodNotAllowed, cp.ErrCodeMethodNotAllowed)
 			return
 		}
-		report, err := readiness.Report(r.Context())
+		serve(w, r)
+	}
+}
+
+func queryRoot(available bool) http.HandlerFunc {
+	root := queryGET(available, func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			http.NotFound(w, r)
+			return
+		}
+		root(w, r)
+	}
+}
+
+// pageCaller is the adapter closure that builds and issues one bounded query.
+type pageCaller func(r *http.Request, vis cp.Visibility, common cp.CommonFilters, limit int, cursor cp.Cursor) (any, error)
+
+// pageHandler parses shared query parameters, issues the query, and writes a
+// bounded JSON page or a stable error classification (requirement 2.6, 2.7,
+// 2.9, 7.4, 9.4).
+func pageHandler(queries cp.Queries, defaultVisibility cp.Visibility, call pageCaller) http.HandlerFunc {
+	return queryGET(queries != nil, func(w http.ResponseWriter, r *http.Request) {
+		limit, err := parseLimit(r)
+		if err != nil {
+			writeControlPlaneError(w, http.StatusBadRequest, cp.ErrCodeInvalidQuery)
+			return
+		}
+		cursor := cp.Cursor{Token: strings.TrimSpace(r.URL.Query().Get("cursor"))}
+		visibility := parseVisibility(r, defaultVisibility)
+		common := parseCommonFilters(r)
+		result, err := call(r, visibility, common, limit, cursor)
 		if err != nil {
 			writeQueryError(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, report)
+		writeJSON(w, http.StatusOK, result)
 	})
-	mux.HandleFunc("/sessions", func(w http.ResponseWriter, r *http.Request) {
-		servePage(w, r, queries, defaultVisibility, func(vis cp.Visibility, common cp.CommonFilters, limit int, cursor cp.Cursor) (any, error) {
-			return queries.Sessions(r.Context(), cp.SessionQuery{
-				Common:     common,
-				Limit:      limit,
-				Cursor:     cursor,
-				Visibility: vis,
-			})
-		})
-	})
-	mux.HandleFunc("/attempts", func(w http.ResponseWriter, r *http.Request) {
-		servePage(w, r, queries, defaultVisibility, func(vis cp.Visibility, common cp.CommonFilters, limit int, cursor cp.Cursor) (any, error) {
-			q := cp.AttemptQuery{
-				Common:     common,
-				Surfaced:   strings.TrimSpace(r.URL.Query().Get("surfaced")),
-				Limit:      limit,
-				Cursor:     cursor,
-				Visibility: vis,
-			}
-			return queries.Attempts(r.Context(), q)
-		})
-	})
-	mux.HandleFunc("/usage/aggregate", func(w http.ResponseWriter, r *http.Request) {
-		servePage(w, r, queries, defaultVisibility, func(vis cp.Visibility, common cp.CommonFilters, limit int, cursor cp.Cursor) (any, error) {
-			q := cp.UsageAggregateQuery{
-				Common:     common,
-				GroupBy:    parseCSV(r.URL.Query().Get("group_by")),
-				Limit:      limit,
-				Cursor:     cursor,
-				Visibility: vis,
-			}
-			return queries.UsageAggregate(r.Context(), q)
-		})
-	})
-	mux.HandleFunc("/usage", func(w http.ResponseWriter, r *http.Request) {
-		servePage(w, r, queries, defaultVisibility, func(vis cp.Visibility, common cp.CommonFilters, limit int, cursor cp.Cursor) (any, error) {
-			q := cp.UsageQuery{
-				Common:       common,
-				Plane:        strings.TrimSpace(r.URL.Query().Get("plane")),
-				Availability: strings.TrimSpace(r.URL.Query().Get("availability")),
-				Limit:        limit,
-				Cursor:       cursor,
-				Visibility:   vis,
-			}
-			return queries.Usage(r.Context(), q)
-		})
-	})
-	mux.HandleFunc("/policy-audit", func(w http.ResponseWriter, r *http.Request) {
-		servePage(w, r, queries, defaultVisibility, func(vis cp.Visibility, common cp.CommonFilters, limit int, cursor cp.Cursor) (any, error) {
-			q := cp.EvidenceQuery{
-				Common:     common,
-				Effect:     strings.TrimSpace(r.URL.Query().Get("effect")),
-				Category:   cp.Category(strings.TrimSpace(r.URL.Query().Get("category"))),
-				Limit:      limit,
-				Cursor:     cursor,
-				Visibility: vis,
-			}
-			return queries.PolicyAudit(r.Context(), q)
-		})
-	})
-	mux.HandleFunc("/events", func(w http.ResponseWriter, r *http.Request) {
-		servePage(w, r, queries, defaultVisibility, func(vis cp.Visibility, common cp.CommonFilters, limit int, cursor cp.Cursor) (any, error) {
-			q := cp.EventQuery{
-				Common:     common,
-				Category:   cp.Category(strings.TrimSpace(r.URL.Query().Get("category"))),
-				Limit:      limit,
-				Cursor:     cursor,
-				Visibility: vis,
-			}
-			return queries.Events(r.Context(), q)
-		})
-	})
-	return mux
-}
-
-// pageCaller is the adapter closure that builds and issues one bounded query.
-type pageCaller func(vis cp.Visibility, common cp.CommonFilters, limit int, cursor cp.Cursor) (any, error)
-
-// servePage parses shared query parameters, issues the query, and writes a
-// bounded JSON page or a stable error classification (requirement 2.6, 2.7,
-// 2.9, 7.4, 9.4).
-func servePage(w http.ResponseWriter, r *http.Request, queries cp.Queries, defaultVisibility cp.Visibility, call pageCaller) {
-	if queries == nil {
-		writeControlPlaneError(w, http.StatusNotFound, cp.ErrCodeDisabled)
-		return
-	}
-	if r.Method != http.MethodGet {
-		w.Header().Set("Allow", http.MethodGet)
-		writeControlPlaneError(w, http.StatusMethodNotAllowed, cp.ErrCodeMethodNotAllowed)
-		return
-	}
-	limit, err := parseLimit(r)
-	if err != nil {
-		writeControlPlaneError(w, http.StatusBadRequest, cp.ErrCodeInvalidQuery)
-		return
-	}
-	cursor := cp.Cursor{Token: strings.TrimSpace(r.URL.Query().Get("cursor"))}
-	visibility := parseVisibility(r, defaultVisibility)
-	common := parseCommonFilters(r)
-	result, err := call(visibility, common, limit, cursor)
-	if err != nil {
-		writeQueryError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, result)
 }
 
 // parseLimit parses the optional limit query parameter. Zero means "use the
@@ -335,5 +311,5 @@ func writeControlPlaneError(w http.ResponseWriter, status int, code cp.ErrorCode
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	_ = jsoncodec.NewEncoder(w).Encode(v)
 }

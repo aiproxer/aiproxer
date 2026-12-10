@@ -2,7 +2,6 @@ package product
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +12,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/connector-support/acp"
 )
@@ -153,16 +154,16 @@ func NewAuthEnv(cfg AuthConfig, secrets map[string]string, host []string) (*Auth
 // validates it against a session process tree the connector controls
 // entirely.
 func (a *AuthEnv) HandshakeProfile() acp.HandshakeProfile {
-	capabilities := json.RawMessage(`{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}`)
-	skip, params := true, json.RawMessage(nil)
-	meta := json.RawMessage(`{"claudeCode":{"options":{"agents":{},"allowDangerouslySkipPermissions":false,"disallowedTools":["Agent","Task","TaskOutput","TaskStop"],"managedSettings":{"allowManagedPermissionRulesOnly":true,"allowedProviders":["anthropic"],"disableAllHooks":true,"permissions":{"disableBypassPermissionsMode":"disable"}},"mcpServers":{},"permissionMode":"default","plugins":[],"settingSources":[],"settings":{"apiKeyHelper":"","env":{},"hooks":{},"permissions":{"allow":[],"deny":[],"ask":[]},"plugins":[]},"skills":[],"strictMcpConfig":true,"tools":[]}}}`)
+	capabilities := jsoncodec.RawMessage(`{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}`)
+	skip, params := true, jsoncodec.RawMessage(nil)
+	meta := jsoncodec.RawMessage(`{"claudeCode":{"options":{"agents":{},"allowDangerouslySkipPermissions":false,"disallowedTools":["Agent","Task","TaskOutput","TaskStop"],"managedSettings":{"allowManagedPermissionRulesOnly":true,"allowedProviders":["anthropic"],"disableAllHooks":true,"permissions":{"disableBypassPermissionsMode":"disable"}},"mcpServers":{},"permissionMode":"default","plugins":[],"settingSources":[],"settings":{"apiKeyHelper":"","env":{},"hooks":{},"permissions":{"allow":[],"deny":[],"ask":[]},"plugins":[]},"skills":[],"strictMcpConfig":true,"tools":[]}}}`)
 	if a.source == "gateway" {
 		var err error
 		if capabilities, err = withGatewayCapability(capabilities); err != nil {
 			// The deny shape is a compile-time constant; this cannot fail for a
 			// constructed profile. Fail closed to the first-party shape on any
 			// surprise, refusing the gateway handshake instead.
-			capabilities = json.RawMessage(`{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}`)
+			capabilities = jsoncodec.RawMessage(`{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}`)
 		}
 		if payload, err := a.gatewayAuthenticateParams(); err == nil {
 			skip, params = false, payload
@@ -174,14 +175,14 @@ func (a *AuthEnv) HandshakeProfile() acp.HandshakeProfile {
 		SkipAuthenticate:     skip,
 		ClientCapabilities:   capabilities,
 		AuthenticateParams:   params,
-		SessionNewMCPServers: json.RawMessage(`[]`),
+		SessionNewMCPServers: jsoncodec.RawMessage(`[]`),
 		SessionNewMeta:       meta,
 	}
 	if a.policy != "bypass" {
 		return profile
 	}
 	var options map[string]any
-	if err := json.Unmarshal(profile.SessionNewMeta, &options); err != nil {
+	if err := jsoncodec.Unmarshal(profile.SessionNewMeta, &options); err != nil {
 		// The deny shape is a compile-time constant; this cannot fail for a
 		// constructed profile. Fail closed to the deny shape on any surprise.
 		return profile
@@ -204,7 +205,7 @@ func (a *AuthEnv) HandshakeProfile() acp.HandshakeProfile {
 			inner["disallowedTools"] = []string{"AskUserQuestion"}
 		}
 	}
-	merged, err := json.Marshal(options)
+	merged, err := jsoncodec.Marshal(options)
 	if err != nil {
 		return profile
 	}
@@ -218,9 +219,9 @@ func (a *AuthEnv) HandshakeProfile() acp.HandshakeProfile {
 // override as a provider the managed list does not pin. Every other
 // managed restriction (hooks lock, bypass-mode disable, empty settings)
 // stays byte-identical to the first-party posture.
-func gatewaySessionNewMeta(meta json.RawMessage) json.RawMessage {
+func gatewaySessionNewMeta(meta jsoncodec.RawMessage) jsoncodec.RawMessage {
 	var options map[string]any
-	if err := json.Unmarshal(meta, &options); err != nil {
+	if err := jsoncodec.Unmarshal(meta, &options); err != nil {
 		return meta
 	}
 	code, ok := options["claudeCode"].(map[string]any)
@@ -236,23 +237,23 @@ func gatewaySessionNewMeta(meta json.RawMessage) json.RawMessage {
 		return meta
 	}
 	delete(managed, "allowedProviders")
-	merged, err := json.Marshal(options)
+	merged, err := jsoncodec.Marshal(options)
 	if err != nil {
 		return meta
 	}
 	return merged
 }
 
-func withGatewayCapability(capabilities json.RawMessage) (json.RawMessage, error) {
+func withGatewayCapability(capabilities jsoncodec.RawMessage) (jsoncodec.RawMessage, error) {
 	var mapping map[string]any
-	if err := json.Unmarshal(capabilities, &mapping); err != nil {
+	if err := jsoncodec.Unmarshal(capabilities, &mapping); err != nil {
 		return nil, err
 	}
 	if mapping == nil {
 		return nil, errors.New("claudeagentacp: gateway capabilities must be a JSON object")
 	}
 	mapping["auth"] = map[string]any{"_meta": map[string]any{"gateway": true}}
-	merged, err := json.Marshal(mapping)
+	merged, err := jsoncodec.Marshal(mapping)
 	if err != nil {
 		return nil, err
 	}
@@ -262,10 +263,10 @@ func withGatewayCapability(capabilities json.RawMessage) (json.RawMessage, error
 // gatewayAuthenticateParams serializes the wire-exact gateway payload. The
 // values come from the connector-owned URL and secrets, never argv or logs;
 // a header value stays only inside this RPC body.
-func (a *AuthEnv) gatewayAuthenticateParams() (json.RawMessage, error) {
+func (a *AuthEnv) gatewayAuthenticateParams() (jsoncodec.RawMessage, error) {
 	headers := map[string]string{}
 	maps.Copy(headers, a.headerMap)
-	body, err := json.Marshal(map[string]any{
+	body, err := jsoncodec.Marshal(map[string]any{
 		"methodId": "gateway",
 		"_meta":    map[string]any{"gateway": map[string]any{"baseUrl": a.gateway.BaseURL, "headers": headers}},
 	})

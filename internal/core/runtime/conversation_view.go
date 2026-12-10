@@ -101,7 +101,14 @@ func (e *Executor) snapshotAndProjectViews(ctx context.Context, aLegID string, c
 	var out aipapi.Call
 	var ev *conversationprojection.ProjectionEvidence
 	var baselineErr error
-	if baseline == nil {
+	if im, release, ok := prefixIdentityMemoForSnap(ctx, snap); ok {
+		if baseline == nil {
+			out, ev, err = conversationprojection.ProjectWithMemo(im, call, snap)
+		} else {
+			out, ev, *baseline, baselineErr, err = conversationprojection.ProjectWithFilteredBaselineWithMemo(im, call, snap)
+		}
+		release()
+	} else if baseline == nil {
 		out, ev, err = conversationprojection.Project(call, snap)
 	} else {
 		out, ev, *baseline, baselineErr, err = conversationprojection.ProjectWithFilteredBaseline(call, snap)
@@ -127,6 +134,48 @@ func (e *Executor) snapshotAndProjectViews(ctx context.Context, aLegID string, c
 	}
 	// Evidence already bounded: counts, revisions, placement classes, no plaintext
 	return snap, ev, out, baselineErr
+}
+
+// reassertConversationView uses the frozen turn snapshot and baseline at the
+// candidate-open boundary; it does not reread the conversation store.
+func (e *Executor) reassertConversationView(ctx context.Context, facts *requestFacts, call aipapi.Call) (aipapi.Call, []conversationprojection.OverlayProvenance, error) {
+	if !facts.conversationViewNeedsReassertion() {
+		return call, facts.conversationProvenance, nil
+	}
+	var reasserted aipapi.Call
+	var ev *conversationprojection.ProjectionEvidence
+	var err error
+	if im, release, ok := prefixIdentityMemo(ctx); ok {
+		reasserted, ev, err = conversationprojection.ReassertWithMemo(im, call, facts.conversationSnapshot, facts.conversationProvenance, facts.conversationFilteredBaseline)
+		release()
+	} else {
+		reasserted, ev, err = conversationprojection.Reassert(call, facts.conversationSnapshot, facts.conversationProvenance, facts.conversationFilteredBaseline)
+	}
+	if err != nil {
+		if obs := e.conversationViewObserver(); obs != nil {
+			safe := safeObserver{obs: obs}
+			safe.OnProjectionFailure(conversationprojection.StageFinal)
+			if errors.Is(err, conversationprojection.ErrAnchorMissing) || errors.Is(err, conversationprojection.ErrAnchorNotFound) {
+				safe.OnAnchorFailure(conversationprojection.AnchorFailClosed)
+			}
+		}
+		return aipapi.Call{}, nil, err
+	}
+	conversationprojection.ApplyDirectiveProjection(ctx, call, reasserted, ev, true)
+	if obs := e.conversationViewObserver(); obs != nil {
+		safe := safeObserver{obs: obs}
+		summary := conversationprojection.NewProjectionSummary(facts.conversationSnapshot, ev)
+		safe.OnProjection(conversationprojection.StageFinal, summary)
+		if ev != nil {
+			for range ev.Fallbacks {
+				safe.OnAnchorFallback(conversationprojection.StageFinal, conversationprojection.AnchorStablePrefixFallback)
+			}
+		}
+	}
+	if ev != nil && len(ev.Provenance) > 0 {
+		return reasserted, ev.Provenance, nil
+	}
+	return reasserted, facts.conversationProvenance, nil
 }
 
 // conversationViewObserver returns the optional narrow observer (nil is no-op).

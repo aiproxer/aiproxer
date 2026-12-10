@@ -33,6 +33,25 @@ func TestValidate_serverLimitsDefaultsApplied(t *testing.T) {
 	}
 }
 
+func TestValidate_serverImplicitBodyLimitFitsDecodeBudget(t *testing.T) {
+	t.Parallel()
+
+	const budget = 16 << 20
+	cfg := &config.Config{
+		Server:  config.ServerConfig{MaxInflightDecodeBytes: budget},
+		Plugins: validServerLimitsPlugins(),
+	}
+	if err := config.Validate(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Server.EffectiveMaxRequestBodyBytes(); got != budget {
+		t.Fatalf("effective frontend body limit = %d, want %d", got, budget)
+	}
+	if got := cfg.Server.EffectiveMaxRequestBodyBytesForBudget(); got != budget {
+		t.Fatalf("effective budget body limit = %d, want %d", got, budget)
+	}
+}
+
 func TestValidate_serverInflightDecodeBytesBelowBodyLimitRejected(t *testing.T) {
 	t.Parallel()
 
@@ -103,7 +122,7 @@ func TestServerConfig_effectiveLimitsBeforeValidate(t *testing.T) {
 	if got := s.EffectiveMaxPendingWireEvents(); got != 0 {
 		t.Fatalf("EffectiveMaxPendingWireEvents() = %d, want 0 (unlimited)", got)
 	}
-	if got := s.EffectiveMaxRequestBodyBytesForBudget(); got != 8<<20 {
-		t.Fatalf("EffectiveMaxRequestBodyBytesForBudget() = %d, want %d", got, 8<<20)
+	if got := s.EffectiveMaxRequestBodyBytesForBudget(); got != 32<<20 {
+		t.Fatalf("EffectiveMaxRequestBodyBytesForBudget() = %d, want %d", got, 32<<20)
 	}
 }

@@ -150,17 +150,17 @@
     "translation_sites": [
       "internal/core/runtime/executor_route_plan.go:Executor.buildRoutePlan"
     ],
-    "direct_field_copy_assignments": 371,
-    "context_business_state_rereads": 16,
-    "pre_handoff_cleanup_sites": 19
+    "direct_field_copy_assignments": 360,
+    "context_business_state_rereads": 18,
+    "pre_handoff_cleanup_sites": 17
   },
   "target": {
     "attempt_open_params_deleted": true,
     "max_pointer_out_fields": 0,
     "max_route_progress_duplicates": 0,
     "max_translation_sites": 1,
-    "max_direct_field_copy_assignments": 372,
-    "max_context_business_state_rereads": 16,
-    "max_pre_handoff_cleanup_sites": 19
+    "max_direct_field_copy_assignments": 360,
+    "max_context_business_state_rereads": 18,
+    "max_pre_handoff_cleanup_sites": 17
   }
 }

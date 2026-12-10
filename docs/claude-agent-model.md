@@ -49,6 +49,8 @@ Packaging does not ship `node_modules`. The operator installs the locked closure
 
 `npm ci` is the only supported install command: it consumes the checked-in lock instead of resolving new ranges. Re-run certification after any lock, SDK, CLI or Node upgrade. The root `aipstd` module never depends on Node, the connector or the Claude SDK.
 
+The sidecar `package.json` carries an `overrides` block for transitive libraries whose pinned upstream range still selects a version with a published advisory. Overrides change the closure, so the committed approved identity has to be re-recorded with the new lock; an override never substitutes for that re-record.
+
 ## Configuration
 
 Use the disabled example in [`config/examples/claude-agent-model.yaml`](../config/examples/claude-agent-model.yaml). The connector accepts only this typed subtree:
@@ -326,12 +328,11 @@ completed their own tool/result loops over their natural frontend protocols.
 This is not a harness-by-frontend Cartesian certification or stock-default tool
 parity. A separate private real-account text smoke completed normally.
 
-Live acceptance ran on the #1698 merge head. Current `main` differs by the
-#1702 advisory lint modernization, the #1713 Go toolchain pin and the #1714
-root `x/crypto` removal; no new live tool-loop run was performed on this exact
-head. A fresh candidate was recorded from `f1266f3b6` on 2026-11-03, verified
-against the exact installed bundle, and approved as the committed oracle in
-#1715 (merged as `f9a42bf9f`). That approval binds artifact/runtime/closure
+Live acceptance ran on a merge head that has since advanced by an advisory
+lint modernization, a Go toolchain pin, and a root `x/crypto` removal; no new
+live tool-loop run was performed on the current head. A fresh candidate was
+recorded on 2026-11-03, verified against the exact installed bundle, and
+approved as the committed oracle. That approval binds artifact/runtime/closure
 identity; it does not re-run the live matrix.
 
 The maintainer legal/policy sign-off is recorded below. It is a policy decision

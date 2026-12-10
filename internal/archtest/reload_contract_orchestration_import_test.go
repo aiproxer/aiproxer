@@ -55,6 +55,7 @@ var reloadPolicySelectors = map[string]bool{
 	"RestartRequiredError":     true,
 	"Classify":                 true,
 	"ClassifyEffective":        true,
+	"OpaqueNodeEqual":          true,
 	"StatusHistory":            true,
 	"NewStatusHistory":         true,
 	"DefaultStatusHistoryCap":  true,
@@ -142,6 +143,7 @@ func f() {
 	_ = configreload.StagePublish
 	_ = configreload.SanitizePanicValue("x")
 	_ = configreload.ClassifyEffective
+	_ = configreload.OpaqueNodeEqual
 	var _ []configreload.SafeChange
 	var _ *configreload.RestartRequiredError
 }

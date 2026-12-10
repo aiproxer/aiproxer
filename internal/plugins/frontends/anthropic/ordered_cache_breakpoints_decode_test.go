@@ -148,10 +148,10 @@ func TestDecodeMessageRequest_OrderedBreakpointAfterDroppedEmptySystem(t *testin
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			body := []byte(fmt.Sprintf(`{"model":"claude-3-5-haiku-20241022","max_tokens":64,"messages":[
+			body := fmt.Appendf(nil, `{"model":"claude-3-5-haiku-20241022","max_tokens":64,"messages":[
 				{"role":"system","content":[]},
 				{"role":"user","content":[{"type":"text","text":"marked","cache_control":{"type":"ephemeral"}}]}%s
-			]}`, tc.tail))
+			]}`, tc.tail)
 			d, err := anthropic.DecodeMessageRequest(body, anthropic.DecodeOptions{RouteSelector: cacheControlTestRoute})
 			if err != nil {
 				t.Fatalf("dropped empty-system carrier made the request invalid: %v", err)

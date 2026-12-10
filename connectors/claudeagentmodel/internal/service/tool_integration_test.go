@@ -82,7 +82,7 @@ func anthropicContinuationCall(prompt, assistantText, callID, resultText string)
 // toolEngine builds an engine whose private sidecar is the SDK-shaped tool
 // fixture. It proves the canonical event envelope and the parked/resume loop
 // without a token or a real SDK process.
-func toolEngine(t *testing.T, mode string) *engine {
+func toolEngine(t testing.TB, mode string) *engine {
 	t.Helper()
 	deps := testDeps(t)
 	deps.sidecar.Script = toolScript(t)
@@ -96,7 +96,7 @@ func toolEngine(t *testing.T, mode string) *engine {
 	return built
 }
 
-func toolScript(t *testing.T) string {
+func toolScript(t testing.TB) string {
 	t.Helper()
 	path, err := filepath.Abs(filepath.Join("..", "bridge", "testdata", "tool-sidecar.mjs"))
 	if err != nil {
@@ -105,7 +105,7 @@ func toolScript(t *testing.T) string {
 	return path
 }
 
-func drainEvents(t *testing.T, stream aipapi.ManagedEventStream) ([]aipapi.Event, error) {
+func drainEvents(t testing.TB, stream aipapi.ManagedEventStream) ([]aipapi.Event, error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()

@@ -1,7 +1,6 @@
 package siwc
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -10,6 +9,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // fileSync and dirSync are the durability primitives the publication and the
@@ -156,7 +157,7 @@ func (f *protectedFile) loadDocument(dir, name string, v any) error {
 	if err != nil {
 		return fmt.Errorf("siwc: read %s: %w", name, err)
 	}
-	if err := json.Unmarshal(data, v); err != nil {
+	if err := jsoncodec.Unmarshal(data, v); err != nil {
 		return fmt.Errorf("siwc: invalid %s JSON: %s", name, safeJSONCause(err))
 	}
 	return nil
@@ -179,10 +180,10 @@ func (f *protectedFile) loadDocument(dir, name string, v any) error {
 // type, but the same rule applies to it: a document that was read from the
 // local disk is never quoted back into an error.
 func safeJSONCause(err error) string {
-	if syntax, ok := errors.AsType[*json.SyntaxError](err); ok {
+	if syntax, ok := errors.AsType[*jsoncodec.SyntaxError](err); ok {
 		return fmt.Sprintf("the document is malformed at byte offset %d", syntax.Offset)
 	}
-	if typeErr, ok := errors.AsType[*json.UnmarshalTypeError](err); ok {
+	if typeErr, ok := errors.AsType[*jsoncodec.UnmarshalTypeError](err); ok {
 		if typeErr.Field == "" {
 			return "the document does not hold the expected type"
 		}
@@ -191,7 +192,7 @@ func safeJSONCause(err error) string {
 	if _, ok := errors.AsType[*time.ParseError](err); ok {
 		return "a timestamp field does not hold a valid timestamp"
 	}
-	if _, ok := errors.AsType[*json.UnsupportedTypeError](err); ok {
+	if _, ok := errors.AsType[*jsoncodec.UnsupportedTypeError](err); ok {
 		return "the document holds a value of an unsupported type"
 	}
 	return "the document does not match the expected shape"
@@ -231,7 +232,7 @@ func (f *protectedFile) replace(dir, name string, v any) error {
 	if err := checkTrustedStateDir(dir); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(v, "", "  ")
+	data, err := jsoncodec.MarshalIndent(v, "", "  ")
 	if err != nil {
 		// The encoder's own message can quote the value it cannot
 		// represent, so the failure is reported without a cause.
@@ -318,7 +319,7 @@ func (f *protectedFile) publishExclusive(loc recordLocation, v any) (bool, error
 	if err := checkTrustedStateDir(loc.dir); err != nil {
 		return false, err
 	}
-	data, err := json.MarshalIndent(v, "", "  ")
+	data, err := jsoncodec.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return false, fmt.Errorf("siwc: marshal %s: %w", loc.name, err)
 	}

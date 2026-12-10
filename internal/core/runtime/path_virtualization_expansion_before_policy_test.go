@@ -295,7 +295,7 @@ func expMeasureDocuments(call aipapi.Call, alias, realRoot string) expMeasure {
 		if item.ToolCall == nil || len(item.ToolCall.Arguments) == 0 {
 			continue
 		}
-		documents = append(documents, item.ToolCall.Arguments)
+		documents = append(documents, []byte(item.ToolCall.Arguments))
 	}
 	out.documents = len(documents)
 	for _, doc := range documents {
@@ -851,6 +851,7 @@ func expIngressCall(t *testing.T, realRoot string) *aipapi.Call {
 		t.Fatalf("fixture: the ingress history argument document must be one complete JSON value: bytes=%d", len(document))
 	}
 	return &aipapi.Call{
+		ID:    "expansion-fixture-call",
 		Route: aipapi.RouteIntent{Selector: expSelector},
 		Tools: []aipapi.ToolDef{{
 			Name: expToolName,
@@ -858,15 +859,12 @@ func expIngressCall(t *testing.T, realRoot string) *aipapi.Call {
 				`":{"type":"string"},"limit":{"type":"integer"}}}`),
 		}},
 		ToolChoice: aipapi.ToolChoice{Mode: aipapi.ToolChoiceAuto},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(expAnchorText)}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{
-				Kind:       aipapi.PartJSON,
-				ToolCallID: expHistoryID,
-				ToolName:   expToolName,
-				Content:    json.RawMessage(document),
-			}}},
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(expTailText)}},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: expAnchorText}}},
+			{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{
+				CallID: expHistoryID, Name: expToolName, Arguments: document,
+			}},
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: expTailText}}},
 		},
 	}
 }
@@ -1139,7 +1137,7 @@ func expFirstSelectedPath(call aipapi.Call) string {
 		if item.ToolCall == nil || len(item.ToolCall.Arguments) == 0 {
 			continue
 		}
-		if selected, ok := expSelectedPathOf(item.ToolCall.Arguments); ok {
+		if selected, ok := expSelectedPathOf([]byte(item.ToolCall.Arguments)); ok {
 			return selected
 		}
 	}

@@ -51,7 +51,7 @@ func TestTDD_RawGuard_OversizeIntegration_ClearsAndForgets_OriginalRemains_Decod
 	}
 	// Original must remain (shadow): call must still have restoration logic result, but not surrogate; basic check is call still has reasoning or is unchanged vs missing restore
 	// For this fixture, HandleAttempt restores missing reasoning (original) – ensure it didn't lose reasoning and didn't use surrogate
-	require.NotEmpty(t, call.Messages[0].Parts)
+	require.True(t, callHasReasoning(call))
 	// Ensure original restored byte equivalent: cloned call before had no reasoning, after HandleAttempt it should be restored via normal path (since pending cleared, original fallback)
 	// Compare that callCopy vs call after: call should have one more reasoning part due to restore (original)
 	_ = callCopy

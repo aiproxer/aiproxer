@@ -15,11 +15,13 @@ import (
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/openaicaps"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/openaicred"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/openaiusage"
+	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols/streamjson"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/streampeek"
 	"github.com/aiproxer/aiproxer/internal/plugins/features/codexclientcompat"
 	"github.com/aiproxer/aiproxer/internal/plugins/protocols/openaicontrols"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/modelinventory"
+	"github.com/openai/openai-go/v3/option"
 )
 
 // Config configures the OpenAI Responses backend connector (official SDK).
@@ -98,7 +100,12 @@ func New(cfg Config) execbackend.Backend {
 		},
 		ResolveEffortSupport: resolveEffortSupport(cfg),
 		ResolveGenerationControlSupport: func(_ context.Context, call aipapi.Call, cand routing.AttemptCandidate) execbackend.GenerationControlSupport {
-			return openaicaps.ResponsesGenerationControlSupport(resolveModel(cand, call), call.Options)
+			model := resolveModel(cand, call)
+			support := openaicaps.ResponsesGenerationControlSupport(model, call.Options)
+			if official && openaicaps.IsGPT62(model) {
+				support.Rejection = openaicaps.GPT62LogprobsRejection(call)
+			}
+			return support
 		},
 		Open: func(ctx context.Context, call aipapi.Call, cand routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
 			if ctx == nil {
@@ -107,15 +114,20 @@ func New(cfg Config) execbackend.Backend {
 			if call.Options.Verbosity == "" {
 				call.Options.Verbosity = cfg.DefaultVerbosity
 			}
-			p, err := paramsForEndpoint(&call, cand, official)
+			projected, fragments, err := streamjson.ProjectJoinedInstructions(ctx, call, streamjson.ResponsesToolResult)
 			if err != nil {
 				return nil, err
 			}
+			p, err := paramsForEndpoint(&projected, cand, official)
+			if err != nil {
+				return nil, err
+			}
+			sendOption := option.WithMiddleware(fragments.Middleware)
 			return openaicred.ExecuteWithCredentialPool(ctx, ID, pool, cfg.QuotaSwitchThreshold, func(ctx context.Context, cred credpool.Credential) (aipapi.ManagedEventStream, error) {
 				cli := openaicred.NewClient(cfg.BaseURL, cred.Secret, cfg.HTTPClient, cfg.SDKMaxRetries)
 				if call.Invocation.TransportMode == aipapi.TransportModeNonStreaming {
-					observePreparedInput(ctx, p)
-					resp, nerr := cli.Responses.New(ctx, p)
+					observePreparedInput(ctx, p, fragments)
+					resp, nerr := cli.Responses.New(ctx, p, sendOption)
 					if nerr != nil {
 						return nil, nerr
 					}
@@ -128,8 +140,8 @@ func New(cfg Config) execbackend.Backend {
 					}
 					return openaiusage.NewProviderEvidenceStream(events, "openai.responses.v2"), nil
 				}
-				observePreparedInput(ctx, p)
-				raw := cli.Responses.NewStreaming(ctx, p)
+				observePreparedInput(ctx, p, fragments)
+				raw := cli.Responses.NewStreaming(ctx, p, sendOption)
 				es := newSDKStream(raw, call.MaxPendingWireEvents, official)
 				return streampeek.PeekFirst(ctx, es)
 			})

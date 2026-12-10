@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	corehooks "github.com/aiproxer/aiproxer/internal/core/hooks"
+	"github.com/aiproxer/aiproxer/internal/testkit/blobfixture"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	sdk "github.com/aiproxer/aiproxer/pkg/aipsdk/hooks"
 )
@@ -54,6 +55,33 @@ func TestRunSubmit_rejectsInvalidCallAfterHooks(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "submit hooks") {
 		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestRunSubmit_InlinePolicySeesSpilledContentAndUnreadableInputCannotSkipPolicy(t *testing.T) {
+	t.Parallel()
+	const text = "denied fixture"
+	blob, unlink := blobfixture.New(t, text)
+	c := testCall()
+	c.Messages[0].Parts[0] = aipapi.Part{Kind: aipapi.PartText, TextBlob: blob}
+	policyCalls := 0
+	bus := corehooks.New(corehooks.Config{SubmitHooks: []sdk.SubmitHook{&stubSubmit{
+		id: "inline-policy", explicitMode: true, mode: sdk.FailOpen,
+		handle: func(_ context.Context, call *aipapi.Call, _ *sdk.SubmitMeta) (sdk.SubmitDecision, error) {
+			policyCalls++
+			return sdk.SubmitDecision{Reject: call.Messages[0].Parts[0].Text == text}, nil
+		},
+	}}})
+	ready := aipapi.CloneCall(*c)
+	if err := bus.RunSubmit(t.Context(), &ready, nil); !sdk.IsSubmitReject(err) || policyCalls != 1 {
+		t.Fatalf("inline policy did not reject readable spill: calls=%d, err=%v", policyCalls, err)
+	}
+	if ready.Messages[0].Parts[0].TextBlob != blob || ready.Messages[0].Parts[0].Text != "" {
+		t.Fatal("unchanged policy input lost its backing")
+	}
+	unlink()
+	if err := bus.RunSubmit(t.Context(), c, nil); !errors.Is(err, aipapi.ErrContentBlobRead) || policyCalls != 1 {
+		t.Fatalf("unreadable spill did not fail before policy: calls=%d, err=%v", policyCalls, err)
 	}
 }
 

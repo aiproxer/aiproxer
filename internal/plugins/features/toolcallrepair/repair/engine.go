@@ -3,11 +3,11 @@ package repair
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/toolcall"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 type OutcomeKind int
@@ -110,7 +110,7 @@ func (e *Engine) RepairWithContext(ctx context.Context, in Input) (Outcome, erro
 	if cache == nil {
 		cache = packageSchemaCache()
 	}
-	if !json.Valid(args) {
+	if !jsoncodec.Valid(args) {
 		repaired, ok := CompleteJSONSuffix(args)
 		if ok && len(repaired) <= maxBytes {
 			args = repaired
@@ -297,7 +297,7 @@ func mapEngineSchemaReason(err error) string {
 	}
 }
 
-func isEmptySchema(schema json.RawMessage) bool {
+func isEmptySchema(schema jsoncodec.RawMessage) bool {
 	if len(schema) == 0 {
 		return true
 	}

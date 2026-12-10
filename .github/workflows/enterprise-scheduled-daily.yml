@@ -1,0 +1,35 @@
+name: Enterprise daily verification
+
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: enterprise-daily
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.repository == 'aiproxer/aiproxer' && github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [root-heavy, root-rest, root-rest-2, modules, lint, architecture, owner-gate, race-broad, race-runtime, race-architecture, fuzz, backend-security, codex-race, pool-race, contracts, parity, slimming-race, soak, node, db-parity, source-certification]
+    uses: ./.github/workflows/enterprise-verification.yml
+    with:
+      lane: ${{ matrix.lane }}
+
+  native:
+    if: github.repository == 'aiproxer/aiproxer' && github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    uses: ./.github/workflows/enterprise-verification.yml
+    with:
+      lane: native
+      runner: ${{ matrix.os == 'macos-latest' && 'macos-15-intel' || matrix.os }}

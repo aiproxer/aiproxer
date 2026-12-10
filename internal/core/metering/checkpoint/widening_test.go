@@ -12,7 +12,7 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
 )
 
-func TestBillableWidened_DetectsAddedMessage(t *testing.T) {
+func TestAssertNotWidened_DetectsAddedMessage(t *testing.T) {
 	t.Parallel()
 	base := aipapi.Call{
 		ID: "r",
@@ -26,10 +26,6 @@ func TestBillableWidened_DetectsAddedMessage(t *testing.T) {
 		Role:  aipapi.RoleUser,
 		Parts: []aipapi.Part{aipapi.TextPart("extra")},
 	})
-	ok, err := checkpoint.BillableWidened(base, wide)
-	if err != nil || !ok {
-		t.Fatalf("widened=%v err=%v", ok, err)
-	}
 	if err := checkpoint.AssertNotWidened(base, wide); !errors.Is(err, checkpoint.ErrUnmeasuredWidening) {
 		t.Fatalf("err=%v", err)
 	}
@@ -39,7 +35,7 @@ func TestBillableWidened_DetectsAddedMessage(t *testing.T) {
 	}
 }
 
-func TestBillableWidened_AllowsMaxOutputNarrowing(t *testing.T) {
+func TestAssertNotWidened_AllowsMaxOutputNarrowing(t *testing.T) {
 	t.Parallel()
 	limit := 100
 	base := aipapi.Call{
@@ -61,6 +57,46 @@ func TestBillableWidened_AllowsMaxOutputNarrowing(t *testing.T) {
 	raised.Options.MaxOutputTokens = &higher
 	if err := checkpoint.AssertNotWidened(base, raised); !errors.Is(err, checkpoint.ErrUnmeasuredWidening) {
 		t.Fatalf("raising MaxOutputTokens must widen: %v", err)
+	}
+}
+
+func TestCheckNotWidenedKeepsNarrowedBound(t *testing.T) {
+	t.Parallel()
+	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("same")}}}}
+	before, err := checkpoint.FreezeBillable(call)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call.Options.MaxOutputTokens = new(42)
+	after, err := before.CheckNotWidened(call)
+	if err != nil || after.Fingerprint != before.Fingerprint {
+		t.Fatalf("unchanged content should have the same fingerprint after narrowing: %v", err)
+	}
+	call.Options.MaxOutputTokens = nil
+	if err := after.AssertNotWidened(call); !errors.Is(err, checkpoint.ErrUnmeasuredWidening) {
+		t.Fatalf("removing the newly authorized bound: %v", err)
+	}
+}
+
+func TestCheckNotWidenedRejectsOrderedChangeAfterNarrowing(t *testing.T) {
+	t.Parallel()
+	call := aipapi.Call{Options: aipapi.GenerationOptions{MaxOutputTokens: new(100)}, Items: []aipapi.Item{{
+		Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser,
+		Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "authorized"}},
+	}}}
+	before, err := checkpoint.FreezeBillable(call)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call.Options.MaxOutputTokens = new(40)
+	after, err := before.CheckNotWidened(call)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call.Options.MaxOutputTokens = new(20)
+	call.Items[0].Content[0].Text = "modified"
+	if _, err := after.CheckNotWidened(call); !errors.Is(err, checkpoint.ErrUnmeasuredWidening) {
+		t.Fatalf("ordered change must be rejected despite further narrowing: %v", err)
 	}
 }
 

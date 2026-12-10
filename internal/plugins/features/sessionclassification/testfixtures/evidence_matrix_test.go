@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aiproxer/aiproxer/internal/testkit/opensource"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
@@ -26,6 +27,9 @@ func TestEvidenceMatrixIntegrity(t *testing.T) {
 	}
 
 	root := repositoryRoot(t)
+	// The matrix cites specification evidence that the published distribution
+	// does not carry; the shipped behavior is proved by the fixture tests.
+	development := opensource.IsDevelopmentTree(root)
 	sources := make(map[string]Source, len(matrix.Sources))
 	for _, source := range matrix.Sources {
 		if source.ID == "" || source.Reference == "" || source.Description == "" {
@@ -35,6 +39,9 @@ func TestEvidenceMatrixIntegrity(t *testing.T) {
 			t.Fatalf("duplicate source ID %q", source.ID)
 		}
 		sources[source.ID] = source
+		if !development {
+			continue
+		}
 		if err := validateSourceReference(root, source.Reference); err != nil {
 			t.Errorf("source %q: %v", source.ID, err)
 		}

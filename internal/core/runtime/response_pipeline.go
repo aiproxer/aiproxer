@@ -2,7 +2,6 @@ package runtime
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"reflect"
@@ -21,6 +20,7 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/compaction"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/completion"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // responsePipeline owns mutable evidence and client-event state for one logical
@@ -44,10 +44,8 @@ type responsePipeline struct {
 	secureSessionMetrics     SecureSessionMetrics
 	secureRecordingMandatory bool
 	backends                 map[string]execbackend.Backend
-	detector                 CompactionDetector
-	compactionObservers      []compaction.Observer
+	compaction               compactionResponseState
 	observerPanicReports     *ObserverPanicReports
-	compactionPreservers     []compaction.Preserver
 	compactionServices       compaction.Services
 	promptCacheMaintenance   PromptCacheMaintenance
 	completionBufferLimits   completion.BufferLimits
@@ -56,9 +54,10 @@ type responsePipeline struct {
 	seenEvents  []aipapi.Event
 	visibleText strings.Builder
 
-	gateBuf   []aipapi.Event
-	gateDrain []aipapi.Event
-	gateLive  bool
+	toolRelease toolReleaseState
+	gateBuf     []queuedReleaseEvent
+	gateDrain   []queuedReleaseEvent
+	gateLive    bool
 
 	recoverDrain []aipapi.Event
 
@@ -174,6 +173,14 @@ func newResponsePipeline(openMeta ...compaction.PreservationMeta) *responsePipel
 }
 
 func newResponsePipelineForExecutor(executor *Executor, openMeta ...compaction.PreservationMeta) *responsePipeline {
+	return newResponsePipelineWithCompaction(executor, newCompactionResponseState(executor), openMeta...)
+}
+
+// newResponsePipelineWithCompaction builds a pipeline from an explicit
+// compaction selection: the frozen per-turn binding for a normal turn, the
+// executor-level consumers for a legacy caller, or the inheriting selection
+// for an interleaved continuation.
+func newResponsePipelineWithCompaction(executor *Executor, state compactionResponseState, openMeta ...compaction.PreservationMeta) *responsePipeline {
 	p := newResponsePipeline(openMeta...)
 	if executor == nil {
 		return p
@@ -190,17 +197,51 @@ func newResponsePipelineForExecutor(executor *Executor, openMeta ...compaction.P
 	p.secureSessionMetrics = executor.SecureSessionMetrics
 	p.secureRecordingMandatory = executor.SecureSessionRecordingMandatory
 	p.backends = executor.Backends
-	p.detector = executor.CompactionDetector
+	p.compaction = state
 	p.observerPanicReports = executor.ObserverPanicReports
 	if executor.RuntimeSnapshot != nil {
-		p.compactionObservers = executor.RuntimeSnapshot.CompactionObservers()
-		p.compactionPreservers = executor.RuntimeSnapshot.CompactionPreservers()
 		p.compactionServices.State = executor.RuntimeSnapshot.State()
 	}
 	p.compactionServices.BackgroundAux = executor.BackgroundAux
 	p.promptCacheMaintenance = executor.PromptCacheMaintenance
 	p.completionBufferLimits = executor.CompletionBufferLimits
 	return p
+}
+
+// compactionResponseState is the cohesive per-response compaction selection.
+// An inactive response (no detector) skips compaction work entirely; the zero
+// value is exactly that, so a directly constructed pipeline needs no ceremony.
+type compactionResponseState struct {
+	detector   CompactionDetector
+	preservers []compaction.Preserver
+	observers  []compaction.Observer
+}
+
+func newCompactionResponseState(executor *Executor) compactionResponseState {
+	if executor == nil {
+		return compactionResponseState{}
+	}
+	st := compactionResponseState{detector: executor.CompactionDetector}
+	if executor.RuntimeSnapshot != nil {
+		st.preservers = executor.RuntimeSnapshot.CompactionPreservers()
+		st.observers = executor.RuntimeSnapshot.CompactionObservers()
+	}
+	return st
+}
+
+// compactionResponseStateForBinding narrows a per-turn binding to the response
+// selection. A nil or inactive binding yields the inactive zero state, so an
+// unadmitted turn copies no consumer slices at all.
+func compactionResponseStateForBinding(b *compactionTurnBinding) compactionResponseState {
+	if b == nil {
+		return compactionResponseState{}
+	}
+	return compactionResponseState{detector: b.detector, preservers: b.preservers, observers: b.observers}
+}
+
+// compactionActive reports whether this response has a frozen active binding.
+func (p *responsePipeline) compactionActive() bool {
+	return p != nil && p.compaction.detector != nil
 }
 
 func completionBufferLimitsFor(p *responsePipeline) completion.BufferLimits {
@@ -533,7 +574,7 @@ func (p *responsePipeline) resolveCustomerUsageForTerminal(ctx context.Context, 
 	}
 	if p.streamUsage != nil {
 		result, err := p.streamUsage.Reconstruct(ctx, accountingstream.Input{
-			Call: request.call, OutputText: p.releasedOutputText(), Events: p.contentEvents(),
+			Call: aipapi.CloneCall(request.call), OutputText: p.releasedOutputText(), Events: p.contentEvents(),
 		})
 		if err != nil && p.log != nil {
 			p.log.DebugContext(ctx, "customer stream usage reconstruction", "error", err)
@@ -644,11 +685,12 @@ func (p *responsePipeline) billingEvidenceFallback() aipapi.Event {
 }
 
 type responseGateInput struct {
-	meta      completion.Meta
-	services  completion.Services
-	stageLog  *slog.Logger
-	committed bool
-	limits    completion.BufferLimits
+	meta             completion.Meta
+	services         completion.Services
+	stageLog         *slog.Logger
+	committed        bool
+	limits           completion.BufferLimits
+	releasePreflight func(aipapi.Event, *toolReleaseFragment) error
 }
 
 // completionGatedEmit owns gate buffers and drain state. It returns a gate
@@ -679,9 +721,9 @@ func (p *responsePipeline) completionGatedEmit(
 			maxEv = completion.DefaultBufferLimits().MaxEvents
 		}
 		const prealloc = 64
-		p.gateBuf = make([]aipapi.Event, 0, min(prealloc, maxEv))
+		p.gateBuf = make([]queuedReleaseEvent, 0, min(prealloc, maxEv))
 	}
-	p.gateBuf = append(p.gateBuf, ev)
+	p.gateBuf = append(p.gateBuf, queuedReleaseEvent{event: ev, receipt: p.toolRelease.current})
 	if extensions.CompletionGateBufferExceeded(limits, len(p.gateBuf)) {
 		p.gateLive = true
 		p.gateDrain = slices.Clone(p.gateBuf)
@@ -690,16 +732,16 @@ func (p *responsePipeline) completionGatedEmit(
 			p.eventsMu.Unlock()
 			return aipapi.Event{}, false, errors.New("runtime: completion gate overflow with empty buffer")
 		}
-		first := p.gateDrain[0]
-		p.gateDrain = p.gateDrain[1:]
+		first := popReleaseEvent(&p.gateDrain)
+		p.toolRelease.current = first.receipt
 		p.eventsMu.Unlock()
-		return first, false, nil
+		return first.event, false, nil
 	}
 	if ev.Kind != aipapi.EventResponseFinished {
 		p.eventsMu.Unlock()
 		return aipapi.Event{}, false, errGateContinueInner
 	}
-	buffered := slices.Clone(p.gateBuf)
+	buffered, receipts := snapshotReleaseEvents(p.gateBuf)
 	p.eventsMu.Unlock()
 
 	gateResult, err := p.runCompletionGateChain(ctx, gates, buffered, in)
@@ -725,11 +767,24 @@ func (p *responsePipeline) completionGatedEmit(
 		p.eventsMu.Unlock()
 		return aipapi.Event{}, false, errCompletionGateEmptyStream
 	}
+	if gateResult.EffectiveReplacement {
+		receipts = nil
+	}
+	if in.releasePreflight != nil {
+		for i, event := range out {
+			if err := in.releasePreflight(event, receiptAt(receipts, i)); err != nil {
+				p.releaseCompletionGateBuffers(true)
+				return aipapi.Event{}, false, err
+			}
+		}
+	}
 	p.eventsMu.Lock()
 	p.gateBuf = nil
-	p.gateDrain = slices.Clone(out[1:])
+	p.gateDrain = queueReleaseEvents(out, receipts)
+	first := popReleaseEvent(&p.gateDrain)
+	p.toolRelease.current = first.receipt
 	p.eventsMu.Unlock()
-	return out[0], gateResult.Replaced, nil
+	return first.event, gateResult.Replaced, nil
 }
 
 // errCompletionGateEmptyStream is the bounded failure for a completion-gate
@@ -758,13 +813,14 @@ func (p *responsePipeline) runCompletionGateChain(
 // completion-gate buffer and whether that buffer already failed open to live
 // passthrough. It never appends, so preparing a private candidate cannot overflow
 // the existing bounds or expose it early.
-func (p *responsePipeline) gateBufferSnapshot() ([]aipapi.Event, bool) {
+func (p *responsePipeline) gateBufferSnapshot() ([]aipapi.Event, []*toolReleaseFragment, bool) {
 	if p == nil {
-		return nil, false
+		return nil, nil, false
 	}
 	p.eventsMu.Lock()
 	defer p.eventsMu.Unlock()
-	return slices.Clone(p.gateBuf), p.gateLive
+	events, receipts := snapshotReleaseEvents(p.gateBuf)
+	return events, receipts, p.gateLive
 }
 
 func (p *responsePipeline) popGateDrainHead() (aipapi.Event, bool) {
@@ -776,9 +832,9 @@ func (p *responsePipeline) popGateDrainHead() (aipapi.Event, bool) {
 	if len(p.gateDrain) == 0 {
 		return aipapi.Event{}, false
 	}
-	ev := p.gateDrain[0]
-	p.gateDrain = p.gateDrain[1:]
-	return ev, true
+	head := popReleaseEvent(&p.gateDrain)
+	p.toolRelease.current = head.receipt
+	return head.event, true
 }
 
 type accumulatorSnapWire struct {
@@ -819,8 +875,14 @@ func (p *responsePipeline) accumulatorSnapshot(flags ...bool) coreterm.Accumulat
 	} else {
 		w.Text = p.visibleText.String()
 	}
-	raw, _ := json.Marshal(w)
+	raw, _ := jsoncodec.Marshal(w)
 	return coreterm.NewAccumulatorSnapshot(raw, committed)
+}
+
+func (p *responsePipeline) setGateDrainWithReceipts(events []aipapi.Event, receipts []*toolReleaseFragment) {
+	p.eventsMu.Lock()
+	defer p.eventsMu.Unlock()
+	p.setGateDrainLocked(events, receipts)
 }
 
 func (p *responsePipeline) setGateDrain(events []aipapi.Event) {
@@ -829,13 +891,13 @@ func (p *responsePipeline) setGateDrain(events []aipapi.Event) {
 	}
 	p.eventsMu.Lock()
 	defer p.eventsMu.Unlock()
-	p.setGateDrainLocked(events)
+	p.setGateDrainLocked(events, nil)
 }
 
 // setGateDrainLocked is the one owner of the gate-drain value. The caller must
 // hold [responsePipeline.eventsMu].
-func (p *responsePipeline) setGateDrainLocked(events []aipapi.Event) {
-	p.gateDrain = slices.Clone(events)
+func (p *responsePipeline) setGateDrainLocked(events []aipapi.Event, receipts []*toolReleaseFragment) {
+	p.gateDrain = queueReleaseEvents(events, receipts)
 }
 
 func (p *responsePipeline) popGateDrain() (aipapi.Event, bool) {
@@ -860,12 +922,12 @@ func (p *responsePipeline) releaseCompletionGateBuffers(all bool) {
 	}
 	p.eventsMu.Lock()
 	defer p.eventsMu.Unlock()
-	release := all || (!p.gateLive && !extensions.StreamFinished(p.gateBuf))
-	if release {
+	finished := len(p.gateBuf) > 0 && p.gateBuf[len(p.gateBuf)-1].event.Kind == aipapi.EventResponseFinished
+	if all || (!p.gateLive && !finished) {
 		p.gateBuf = nil
 	}
 	if all {
-		p.setGateDrainLocked(nil)
+		p.setGateDrainLocked(nil, nil)
 	}
 }
 

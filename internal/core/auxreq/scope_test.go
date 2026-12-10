@@ -7,6 +7,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/auxreq"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/auxiliary"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/execview"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/scope"
 )
 
@@ -86,5 +87,39 @@ func TestClient_Stream_noParentScopeNoDerivedScope(t *testing.T) {
 	}
 	if _, ok := scope.ScopeFromContext(r.got); ok {
 		t.Fatal("expected no scope on auxiliary context when parent had none")
+	}
+}
+
+func TestBackgroundScheduler_CapturesLegacyAttributionBeforeWorker(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		ctx       context.Context
+		principal string
+	}{
+		{"unknown", t.Context(), ""},
+		{"legacy", execview.WithPrincipal(t.Context(), execview.PrincipalView{ID: "legacy"}), "legacy"},
+		{"scope", scope.WithScope(execview.WithPrincipal(t.Context(), execview.PrincipalView{ID: "legacy"}), scope.PrincipalScopeView{PrincipalID: scope.Known("scope")}), "scope"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			observed := make(chan scope.PrincipalScopeView, 1)
+			s := newBackground(t.Context(), t, func() auxreq.ExecutorRunner {
+				return backgroundRunner(func(ctx context.Context, _ *aipapi.Call) (aipapi.EventStream, error) {
+					view, _ := scope.ScopeFromContext(ctx)
+					observed <- view
+					return finishedStream(), nil
+				})
+			}, auxreq.SchedulerConfig{})
+			id, err := s.SubmitCollect(tc.ctx, backgroundRequest(), auxiliary.SubmitOptions{CoalesceKey: "scope/test"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = s.Await(t.Context(), id); err != nil {
+				t.Fatal(err)
+			}
+			got := <-observed
+			if got.PrincipalID.String() != tc.principal || tc.principal != "" && got.Origin != scope.OriginInternal {
+				t.Fatalf("worker scope %+v", got)
+			}
+		})
 	}
 }

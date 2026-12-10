@@ -2,15 +2,16 @@ package extractor
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 func requireFields(data []byte, fields []string) error {
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(data, &raw); err != nil {
+	var raw map[string]jsoncodec.RawMessage
+	if err := jsoncodec.Unmarshal(data, &raw); err != nil {
 		return fmt.Errorf("%w: malformed object: %v", ErrInvalidResult, err)
 	}
 	for _, field := range fields {
@@ -53,14 +54,14 @@ func checkDepth(data []byte, max int) error {
 }
 
 func rejectDuplicateKeys(data []byte) error {
-	dec := json.NewDecoder(bytes.NewReader(data))
+	dec := jsoncodec.NewDecoder(bytes.NewReader(data))
 	var walk func() error
 	walk = func() error {
 		token, err := dec.Token()
 		if err != nil {
 			return err
 		}
-		delim, isDelim := token.(json.Delim)
+		delim, isDelim := token.(jsoncodec.Delim)
 		if !isDelim {
 			return nil
 		}

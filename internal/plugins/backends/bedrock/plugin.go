@@ -85,7 +85,30 @@ func NewWithContext(ctx context.Context, cfg Config) execbackend.Backend {
 			Credential: fmt.Sprintf("%x", sha256.Sum256([]byte("bedrock:static-access-key\x00"+cfg.AccessKeyID))),
 		}
 	}
+	// A static pair is the only AWS identity this proxy can prove it owns, so
+	// only a backend configured with one publishes a cloud control plane. The
+	// signer closure owns the credential; no getter is added, so key material
+	// cannot leave this package.
+	signerFn, cloudRegion, signed := newNativeSigner(cfg)
+	var cloud *execbackend.NativeCloudFacts
+	if signed {
+		cloud = &execbackend.NativeCloudFacts{
+			Region:        cloudRegion,
+			Origin:        ControlPlaneOriginFor(cloudRegion, cfg.BaseEndpoint),
+			Service:       SigV4Service,
+			CredentialRef: NativeCredentialRef(cfg),
+			Sign:          signerFn,
+			Allows:        AllowsControlPlaneOperation,
+		}
+	}
+	var nativeProtocol, nativeEndpoint string
+	if cloud != nil {
+		nativeProtocol, nativeEndpoint = NativeBatchProtocol, NativeBatchEndpoint
+	}
 	return execbackend.Backend{
+		NativePlanProtocol:                   nativeProtocol,
+		NativePlanEndpoint:                   nativeEndpoint,
+		NativeCloud:                          cloud,
 		Caps:                                 defaultBackendCaps(),
 		BackendPrefixes:                      []string{ID},
 		EnforcesMaxOutputTokens:              true,

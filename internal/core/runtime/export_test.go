@@ -190,7 +190,7 @@ func ToolFinalActiveCountForTest(stream aipapi.EventStream) (active, passThrough
 // SafeCompactionRequestOpenedForTest exposes safeCompactionRequestOpened for characterization tests.
 // fail-open: detector panics isolated with nil log/metrics for test harness.
 func SafeCompactionRequestOpenedForTest(d CompactionDetector, meta compaction.PreservationMeta, call aipapi.Call) []compaction.Event {
-	return safeCompactionRequestOpened(context.Background(), nil, nil, d, meta, call)
+	return safeCompactionRequestOpened(context.Background(), nil, nil, d, meta, call, nil)
 }
 
 // SafeCompactionResponseReleasedForTest exposes safeCompactionResponseReleased for characterization tests.
@@ -202,7 +202,7 @@ func SafeCompactionResponseReleasedForTest(d CompactionDetector, meta compaction
 // SafeCompactionPreviewRequestForTest exposes safeCompactionPreviewRequest for characterization tests.
 // fail-open: detector panics isolated with nil log/metrics for test harness.
 func SafeCompactionPreviewRequestForTest(d CompactionDetector, meta compaction.PreservationMeta, call aipapi.Call) compaction.RequestPreview {
-	return safeCompactionPreviewRequest(context.Background(), nil, nil, d, meta, call)
+	return safeCompactionPreviewRequest(context.Background(), nil, nil, d, meta, call).preview
 }
 
 // SafeCompactionPreviewResponseForTest exposes safeCompactionPreviewResponse for characterization tests.

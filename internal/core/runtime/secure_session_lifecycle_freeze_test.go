@@ -30,21 +30,6 @@ package runtime
 //     suites (continuity/bunstore routeoverride_capability_test.go,
 //     dbparity_test.go); this file does not reopen a database to stay hermetic.
 //
-// What this explicitly does NOT claim (out of scope, needs future tasks):
-//   - AssessLargeBody / ExecuteLargeBody / OpenWire do not exist yet (1.1
-//     baseline grep for those symbols is zero). No test simulates a
-//     nonexistent production assessment; all phased counts go through the real
-//     canonical Execute/prepareIdentity path that future wire execution must
-//     preserve.
-//   - Future wire-native token counting, billing exposure facts, and
-//     source/digest contracts are not constructed here; this freeze only proves
-//     the current canonical lifecycle counts that Assess must not perturb and
-//     Execute must reuse inside the already-certified route domain.
-//   - Detached execution stays canonical-only; no detached wire path is
-//     characterized.
-//
-// Test-only, no production diff, no feature flag.
-
 import (
 	"context"
 	"errors"

@@ -96,14 +96,14 @@ func FuzzWebSocketDecodeTurn(f *testing.F) {
 			}
 			return
 		}
-		if decoded == nil || decoded.call == nil {
+		if decoded == nil || decoded.Call == nil {
 			t.Fatal("successful decode returned a nil turn")
 		}
-		if err := decoded.call.Validate(); err != nil {
+		if err := decoded.Call.Validate(); err != nil {
 			t.Fatalf("decoded call failed canonical validation: %v", err)
 		}
 		// Raw previous_response_id extraction must never panic on the same bytes.
-		_ = extractWSPreviousResponseID(data)
+		_ = wsPreviousResponseIDFromFrame(data)
 		// The no-prefix route resolution path must never panic either.
 		if _, err := decodeWSCreateEnvelope(t.Context(), data, wsTurnDecodeOptions{DefaultRouteSelector: "gpt-4o"}); err != nil && (err.status < 400 || err.status > 599) {
 			t.Fatalf("no-prefix decode classified error with invalid status %d", err.status)
@@ -114,7 +114,8 @@ func FuzzWebSocketDecodeTurn(f *testing.F) {
 // FuzzWebSocketParseObject fuzzes the strict single-object parser shared by the
 // WebSocket turn decode path and the HTTP decode path: duplicate keys, trailing
 // data, non-object roots, and malformed nesting must all fail cleanly and the
-// returned field map must always round-trip through json.Marshal.
+// returned field map must always round-trip through json.Marshal. Rejection
+// extraction must agree on the bounded parent reference.
 func FuzzWebSocketParseObject(f *testing.F) {
 	seeds := [][]byte{
 		[]byte(`{}`),
@@ -127,6 +128,11 @@ func FuzzWebSocketParseObject(f *testing.F) {
 		[]byte(`{`),
 		[]byte(`{"a":1}` + " " + `{"b":2}`),
 		[]byte("\xFF\xFE"),
+		[]byte(`{"previous_response_id":"resp_AAAAAAAAAAAAAAAAAAAAAAAA","input":"hi"}`),
+		[]byte(`{"previous_response_\u0069d":"\tresp_AAAAAAAAAAAAAAAAAAAAAAAA\u2003","input":{"a":1,"a":2}}`),
+		[]byte(`{"previous_response_id":"resp_AAAAAAAAAAAAAAAAAAAAAAAA","a":1,"\u0061":2}`),
+		[]byte(`{"previous_response_id":"resp_AAAAAAAAAAAAAAAAAAAAAAAA"} trailing`),
+		[]byte("{\"previous_response_id\":\"\xff\xfe\"}"),
 	}
 	for _, seed := range seeds {
 		f.Add(seed)
@@ -135,9 +141,20 @@ func FuzzWebSocketParseObject(f *testing.F) {
 		if len(data) > 64<<10 {
 			return
 		}
+		parent := wsPreviousResponseIDFromFrame(data)
 		fields, err := parseWSTurnObject(data)
 		if err != nil {
+			if parent != "" {
+				t.Fatalf("malformed frame extracted parent %q", parent)
+			}
 			return
+		}
+		wantParent := wsPreviousResponseIDFromFields(fields)
+		if len(wantParent) > aipcont.MaxResponseIDLength {
+			wantParent = ""
+		}
+		if parent != wantParent {
+			t.Fatalf("rejection parent = %q, strict parser parent = %q", parent, wantParent)
 		}
 		if _, err := json.Marshal(fields); err != nil {
 			t.Fatalf("parsed field map failed to re-marshal: %v", err)

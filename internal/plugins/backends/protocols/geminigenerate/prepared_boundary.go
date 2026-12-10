@@ -6,38 +6,51 @@ import (
 	"strings"
 
 	coremetering "github.com/aiproxer/aiproxer/internal/core/metering"
+	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols/streamjson"
 	"google.golang.org/genai"
 )
 
 const geminiPreparedInputMethod = "adapter:geminigenerate.final_provider_payload.v1"
 
+type preparedInputBuilder interface {
+	AddText(string)
+	AddMedia(coremetering.MediaSummary)
+	Build() coremetering.PreparedInputSummary
+}
+
 // observePreparedInput walks the final genai parameter tree after canonical
 // translation (including base64 decoding and role/default insertion).  It
 // records bounded properties directly and never marshals the provider body.
-func observePreparedInput(ctx context.Context, params StreamParams) {
+// Fragments keep projected markers counted at their true spilled byte length.
+func observePreparedInput(ctx context.Context, params StreamParams, fragments ...streamjson.Fragments) {
 	if !coremetering.PreparedInputObservationEnabled(ctx) {
 		return
 	}
 	builder := coremetering.NewPreparedInputSummaryBuilder(geminiPreparedInputMethod)
+	var prepared preparedInputBuilder = &builder
+	if len(fragments) > 0 && fragments[0].Present() {
+		summary := streamjson.NewInputSummary(geminiPreparedInputMethod, fragments[0])
+		prepared = &summary
+	}
 	if params.Config != nil {
-		observeGenAIContent(&builder, params.Config.SystemInstruction)
+		observeGenAIContent(prepared, params.Config.SystemInstruction)
 		for _, tool := range params.Config.Tools {
 			for _, declaration := range tool.FunctionDeclarations {
 				if declaration == nil {
 					continue
 				}
-				builder.AddText(declaration.Name)
-				builder.AddText(declaration.Description)
+				prepared.AddText(declaration.Name)
+				prepared.AddText(declaration.Description)
 			}
 		}
 	}
 	for _, content := range params.Contents {
-		observeGenAIContent(&builder, content)
+		observeGenAIContent(prepared, content)
 	}
-	coremetering.ObservePreparedInput(ctx, builder.Build())
+	coremetering.ObservePreparedInput(ctx, prepared.Build())
 }
 
-func observeGenAIContent(builder *coremetering.PreparedInputSummaryBuilder, content *genai.Content) {
+func observeGenAIContent(builder preparedInputBuilder, content *genai.Content) {
 	if builder == nil || content == nil {
 		return
 	}
@@ -46,7 +59,7 @@ func observeGenAIContent(builder *coremetering.PreparedInputSummaryBuilder, cont
 	}
 }
 
-func observeGenAIPart(builder *coremetering.PreparedInputSummaryBuilder, part *genai.Part) {
+func observeGenAIPart(builder preparedInputBuilder, part *genai.Part) {
 	if builder == nil || part == nil {
 		return
 	}

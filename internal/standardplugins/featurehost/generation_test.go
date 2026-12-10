@@ -169,16 +169,20 @@ func TestCompileGeneration_ZeroProcessResourceConstruction(t *testing.T) {
 		t.Fatal("expected non-nil CompactionDetector on Runtime")
 	}
 
-	// Compile generation multiple times: CorePorts must receive the process-owned
-	// detector and must NOT construct new process resources.
+	// Compile generation multiple times: a generation with no compaction
+	// consumer publishes no detector port (#2551), and compilation must NOT
+	// construct or replace process resources.
 	for range 3 {
 		out, err := rt.CompileGeneration(ctx, featurehost.GenerationInput{})
 		if err != nil {
 			t.Fatalf("CompileGeneration: %v", err)
 		}
-		if out.CorePorts.CompactionDetector != detector {
-			t.Fatal("CompileGeneration returned different CompactionDetector instance; must share process-owned detector")
+		if out.CorePorts.CompactionDetector != nil {
+			t.Fatal("generation without a compaction consumer must not publish the detector port")
 		}
+	}
+	if rt.CompactionDetector() != detector {
+		t.Fatal("compilation must not replace the process-owned detector")
 	}
 }
 

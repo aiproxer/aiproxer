@@ -59,15 +59,12 @@ func TestBillingWorkloadIdentitySurvivesBareTerminalContextAndMatchesClosure(t *
 	trusted := withRequestAuthority(execctx.WithDetachedSession(base, execctx.DetachedSession{
 		AuxiliaryRole: string(usageevidence.WorkloadRoleCompactionContinuityExtractor),
 	}), parentAuthority)
-	// The request-authority carrier is what a bare Recv context retains. The
-	// inherited child keeps the parent lease state and only records workload in
-	// its per-A-leg side map.
 	ctx, err := ex.admitRequestAuthorityOnce(trusted, "child-request", "child-a", "child-trace", scope.PrincipalScopeView{Origin: scope.OriginInternal})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if requestAuthorityFrom(ctx) != parentAuthority {
-		t.Fatal("inherited auxiliary workload changed parent authority state identity")
+	if childAuthority := requestAuthorityFrom(ctx); childAuthority == nil || childAuthority == parentAuthority || childAuthority.Workload != want || !parentAuthority.Workload.IsZero() {
+		t.Fatal("child workload must be carried independently of parent authority")
 	}
 	// Simulate a frontend Recv callback that supplies a bare context: detached
 	// metadata is gone, while the request-authority carrier remains attached by

@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"crypto/rand"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +10,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/connector-support/oauthcred"
 )
@@ -131,7 +132,7 @@ func (r *MiniMaxOAuthRefresher) Refresh(ctx context.Context, refreshToken string
 		} `json:"base_resp"`
 	}
 
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+	if err := jsoncodec.NewDecoder(resp.Body).Decode(&payload); err != nil {
 		return "", "", time.Time{}, fmt.Errorf("minimax-oauth: decode refresh response JSON: %w", err)
 	}
 
@@ -213,7 +214,7 @@ func RequestUserCode(ctx context.Context, client *http.Client, portalBaseURL, cl
 		Interval        any    `json:"interval"`
 	}
 
-	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
+	if err := jsoncodec.NewDecoder(resp.Body).Decode(&raw); err != nil {
 		return UserCodeResponse{}, fmt.Errorf("minimax-oauth: decode user code response: %w", err)
 	}
 
@@ -294,7 +295,7 @@ func PollToken(ctx context.Context, client *http.Client, portalBaseURL, clientID
 			} `json:"base_resp"`
 		}
 
-		err = json.NewDecoder(resp.Body).Decode(&payload)
+		err = jsoncodec.NewDecoder(resp.Body).Decode(&payload)
 		_ = resp.Body.Close()
 		if err != nil {
 			return oauthcred.TokenRecord{}, fmt.Errorf("minimax-oauth: decode token response: %w", err)
@@ -338,10 +339,10 @@ func ResolveTokenExpiryUnix(expiredIn int64, now time.Time) time.Time {
 	if expiredIn > (nowMs / 2) {
 		return time.UnixMilli(expiredIn)
 	}
-	if expiredIn <= 0 {
-		expiredIn = 3600
-	}
-	return now.Add(time.Duration(expiredIn) * time.Second)
+	// expired_in is portal-controlled JSON: TokenExpiry clamps a TTL a
+	// time.Duration cannot carry instead of wrapping it into a past expiry, and
+	// keeps the documented one-hour default when it is absent.
+	return oauthcred.TokenExpiry(now, expiredIn, time.Hour)
 }
 
 func parseExpiredIn(v any) int64 {
@@ -352,7 +353,7 @@ func parseExpiredIn(v any) int64 {
 		return n
 	case int:
 		return int64(n)
-	case json.Number:
+	case jsoncodec.Number:
 		if i, err := n.Int64(); err == nil {
 			return i
 		}

@@ -420,7 +420,14 @@ type First struct{}
 
 func TestLoadGitCommitFSContext_CancellationAndCacheRecovery(t *testing.T) {
 	t.Parallel()
-	root := repoRoot(t)
+	// Loader behaviour is asserted against an isolated Git fixture so the
+	// contract does not depend on the caller's history.
+	fixture := newGitFixture(t)
+	fixture.write(t, "go.mod", "module fixture.example/tree\n")
+	fixture.write(t, "tree.go", "package tree\n")
+	fixture.git(t, "add", ".")
+	fixture.git(t, "commit", "-qm", "fixture tree")
+	root := fixture.root
 
 	// Cancellation test: pre-canceled context must fail immediately
 	ctx, cancel := context.WithCancel(context.Background())

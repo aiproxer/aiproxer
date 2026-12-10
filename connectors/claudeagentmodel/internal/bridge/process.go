@@ -3,15 +3,17 @@ package bridge
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // MaxFrameBytes bounds one NDJSON message in either direction. The host already
@@ -193,7 +195,7 @@ func (p *Process) AwaitHello(ctx context.Context) (Hello, error) {
 		return Hello{}, p.startupError(err)
 	}
 	var hello Hello
-	if err := json.Unmarshal(line, &hello); err != nil || hello.Kind != "hello" {
+	if err := jsoncodec.Unmarshal(line, &hello); err != nil || hello.Kind != "hello" {
 		return Hello{}, errors.New("claudeagentmodel: sidecar did not greet with a valid hello")
 	}
 	if hello.SDKVersion == "" || hello.Protocol == "" {
@@ -225,7 +227,7 @@ func (p *Process) SendContext(ctx context.Context, value any) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	data, err := json.Marshal(value)
+	data, err := jsoncodec.Marshal(value)
 	if err != nil {
 		return err
 	}
@@ -353,7 +355,7 @@ func (p *Process) Close() error {
 // sendWithin makes one bounded best-effort control write. The absolute deadline
 // bounds both enqueueing behind an existing blocked write and the write itself.
 func (p *Process) sendWithin(value any, deadline time.Time) {
-	data, err := json.Marshal(value)
+	data, err := jsoncodec.Marshal(value)
 	if err != nil {
 		return
 	}
@@ -475,7 +477,11 @@ func (b *stderrBuffer) String() string {
 	return fmt.Sprintf("sidecar stderr: %d bytes received; raw content withheld", b.total)
 }
 
-var bearerPrefixes = []string{"Bearer ", "bearer ", "sk-ant-", "sk-", "CLAUDE_CODE_OAUTH_TOKEN=", "ANTHROPIC_API_KEY="}
+var githubTokenPattern = regexp.MustCompile(`(?i)(?:ghs_[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|github_pat_[A-Za-z0-9_]{20,}|gh[pousr]_[A-Za-z0-9]{20,})`)
+
+var bearerPrefixes = []string{
+	"Bearer ", "bearer ", "sk-ant-", "sk-", "CLAUDE_CODE_OAUTH_TOKEN=", "ANTHROPIC_API_KEY=",
+}
 
 // redact removes explicit secret values and common bearer shapes from
 // diagnostics. It is deliberately conservative: a false positive costs a
@@ -487,6 +493,7 @@ func redact(text string, secrets ...string) string {
 		}
 		text = strings.ReplaceAll(text, secret, "[redacted]")
 	}
+	text = githubTokenPattern.ReplaceAllLiteralString(text, "[redacted]")
 	for _, prefix := range bearerPrefixes {
 		for {
 			index := strings.Index(text, prefix)

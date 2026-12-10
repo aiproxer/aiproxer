@@ -6,12 +6,14 @@ import (
 	"sync"
 	"sync/atomic"
 
+	coreauth "github.com/aiproxer/aiproxer/internal/core/auth"
+
 	"github.com/aiproxer/aiproxer/internal/core/affinity"
 	"github.com/aiproxer/aiproxer/internal/core/b2bua"
 	concurrencyapp "github.com/aiproxer/aiproxer/internal/core/concurrencyauthority/app"
 	"github.com/aiproxer/aiproxer/internal/core/config"
+	coregeoip "github.com/aiproxer/aiproxer/internal/core/geoip"
 	"github.com/aiproxer/aiproxer/internal/core/ingressdefense"
-	"github.com/aiproxer/aiproxer/internal/core/largebody"
 	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
 	coremetering "github.com/aiproxer/aiproxer/internal/core/metering"
 	"github.com/aiproxer/aiproxer/internal/core/policy"
@@ -19,6 +21,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/runtime"
 	ssessionapp "github.com/aiproxer/aiproxer/internal/core/securesession/app"
 	"github.com/aiproxer/aiproxer/internal/core/snapshotgen"
+	"github.com/aiproxer/aiproxer/internal/core/spill"
 	terminalworkapp "github.com/aiproxer/aiproxer/internal/core/terminalwork/app"
 	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/internal/infra/backendplugins/processhost"
@@ -28,11 +31,13 @@ import (
 	"github.com/aiproxer/aiproxer/internal/infra/metrics"
 	modelregistryfile "github.com/aiproxer/aiproxer/internal/infra/modelregistry/filestore"
 	"github.com/aiproxer/aiproxer/internal/pluginreg"
+	"github.com/aiproxer/aiproxer/internal/prefixreuse"
 	"github.com/aiproxer/aiproxer/internal/standardplugins/featurehost"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
 	aipstate "github.com/aiproxer/aiproxer/pkg/aipsdk/state"
+	"golang.org/x/sync/semaphore"
 )
 
 // ProcessTracing holds process-owned tracing shutdown and outbound-propagation state.
@@ -56,28 +61,36 @@ type ProcessServices struct {
 	// needs no closer.
 	SystemPromptLaunchSeq *runtime.RequestLaunchSequence
 	GeoIP                 *geoip.Service
+	IdentityBlocks        *coreauth.BlockSet
+	AdminBlocks           *adminBlockMutations
 	// IngressDefense is the single process-lifetime bounded adaptive state for
 	// ingress self-defense. It is sized once from the startup-fixed
 	// max_entries/state_ttl, survives policy-only generation reloads, and is
 	// disposed only with this ProcessServices. A generation borrows it and can
 	// never close or resize it.
-	IngressDefense     *ingressdefense.State
-	DatabasePools      *db.PoolRegistry
-	Continuity         b2bua.Store
-	RouteOverrideStore routeoverride.Store
-	SecureSessions     ssessionapp.Store
-	DecodeAdmission    aipsdk.DecodeAdmission
-	SpoolLedger        *largebody.SpoolLedger
-	ALegLifecycle      *leglifecycle.Coordinator
-	AffinityStore      affinity.Store
-	CandidateHealth    policy.CandidateHealth
-	ExtensionState     aipstate.Store
-	MeteringRecorder   metering.Recorder
-	UsageAuthority     usagelimit.Authority
-	Concurrency        *concurrencyapp.Service
-	SnapshotGeneration *snapshotgen.Publisher
-	SnapshotController *SnapshotController
-	MeteringQuerier    metering.Querier
+	IngressDefense        *ingressdefense.State
+	IPBlocks              *coregeoip.IPBlocks
+	DatabasePools         *db.PoolRegistry
+	Continuity            b2bua.Store
+	RouteOverrideStore    routeoverride.Store
+	SecureSessions        ssessionapp.Store
+	DecodeAdmission       aipsdk.DecodeAdmission
+	SpillLedger           *spill.Ledger
+	prefixReuseBudget     *prefixreuse.Budget
+	prefixRetainedLedger  *spill.Ledger
+	prefixReusePolicy     config.PrefixReuseConfig
+	prefixReuseGeneration atomic.Uint64
+	ALegLifecycle         *leglifecycle.Coordinator
+	AffinityStore         affinity.Store
+	CandidateHealth       policy.CandidateHealth
+	ExtensionState        aipstate.Store
+	MeteringRecorder      metering.Recorder
+	UsageAuthority        usagelimit.Authority
+	ingressAdmission      usagelimit.IngressAdmission
+	Concurrency           *concurrencyapp.Service
+	SnapshotGeneration    *snapshotgen.Publisher
+	SnapshotController    *SnapshotController
+	MeteringQuerier       metering.Querier
 
 	TerminalWorkProcessor *terminalworkapp.Processor
 	TerminalWorkRegistry  *terminalworkapp.Registry
@@ -87,6 +100,7 @@ type ProcessServices struct {
 
 	// StandardFeatures owns the single standard-distribution feature host handle (Task 2.3).
 	StandardFeatures *featurehost.Runtime
+	critical         *hostCriticalFailure
 
 	// Internal handles required by candidate compilation (non-API).
 	modelInventoryCache modelregistryfile.WriteAuthority
@@ -97,9 +111,12 @@ type ProcessServices struct {
 	dualPlaneMigrator   *dualPlaneMigrator
 	policyObs           policydecision.Observer
 	sharedMutable       *sharedMutableRuntime
+	backendRuntime      *BackendRuntime
 	accountingStores    *processAccountingStores
 	meteringRT          *meteringRuntime
+	visibility          *visibilityReplica
 
+	nativeGzipReplayBudget  *semaphore.Weighted
 	individualLeaseRecovery *runtime.IndividualLeaseRecovery
 	observerPanicReports    *runtime.ObserverPanicReports
 	// observationFence is the process-owned accepted-producer fence over the

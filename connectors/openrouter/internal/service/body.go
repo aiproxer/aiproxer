@@ -1,8 +1,9 @@
 package service
 
 import (
-	"encoding/json"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -27,7 +28,7 @@ func applyOpenRouterBody(body map[string]any, call aipapi.Call) error {
 	for _, p := range passthrough {
 		if raw := extRaw(call, p.extKey); len(raw) > 0 {
 			var v any
-			if err := json.Unmarshal(raw, &v); err == nil {
+			if err := jsoncodec.Unmarshal(raw, &v); err == nil {
 				body[p.jsonKey] = v
 			}
 		}
@@ -41,7 +42,7 @@ func applyOpenRouterBody(body map[string]any, call aipapi.Call) error {
 			continue
 		}
 		var v any
-		if err := json.Unmarshal(raw, &v); err == nil {
+		if err := jsoncodec.Unmarshal(raw, &v); err == nil {
 			body[field] = v
 		}
 	}

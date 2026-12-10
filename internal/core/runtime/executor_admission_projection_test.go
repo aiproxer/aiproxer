@@ -202,7 +202,7 @@ func TestExecutor_itemAuthorityLegacyProjectionDeliveredAtOpen_NoNetwork(t *test
 			},
 			{
 				Kind: aipapi.ItemKindToolCall, ID: "tc1", Status: aipapi.ItemStatusCompleted,
-				ToolCall: &aipapi.ToolCallItem{CallID: "c1", Name: "weather", Arguments: []byte(`{"city":"SF"}`)},
+				ToolCall: toolCallFixture("c1", "weather", []byte(`{"city":"SF"}`)),
 			},
 		},
 	}

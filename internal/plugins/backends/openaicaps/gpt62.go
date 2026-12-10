@@ -1,7 +1,6 @@
 package openaicaps
 
 import (
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -9,6 +8,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/plugins/openrouterwire"
 	"github.com/aiproxer/aiproxer/internal/plugins/protocols/openaicontrols"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 const OfficialBaseURL = "https://api.openai.com/v1"
@@ -51,7 +51,7 @@ func ResolveGPT62Controls(call aipapi.Call, flavor string) (GPT62Controls, error
 		effortField = "reasoning.effort"
 		if raw := call.Extensions[openrouterwire.ExtReasoning]; controls.Effort == "" && len(raw) != 0 {
 			var reasoning struct{ Effort string }
-			if json.Unmarshal(raw, &reasoning) != nil {
+			if jsoncodec.Unmarshal(raw, &reasoning) != nil {
 				return GPT62Controls{}, rejectGPT62("reasoning")
 			}
 			controls.Effort = strings.TrimSpace(reasoning.Effort)
@@ -61,7 +61,7 @@ func ResolveGPT62Controls(call aipapi.Call, flavor string) (GPT62Controls, error
 		return GPT62Controls{}, rejectGPT62(effortField)
 	}
 	if raw := call.Extensions[openrouterwire.ExtServiceTier]; len(raw) != 0 {
-		if json.Unmarshal(raw, &controls.ServiceTier) != nil || controls.ServiceTier == "flex" {
+		if jsoncodec.Unmarshal(raw, &controls.ServiceTier) != nil || controls.ServiceTier == "flex" {
 			return GPT62Controls{}, rejectGPT62("service_tier")
 		}
 	}
@@ -74,11 +74,9 @@ func unsupportedGPT62Field(call aipapi.Call, flavor string) string {
 		return "temperature"
 	case call.Options.TopP != nil:
 		return "top_p"
-	case len(call.Extensions[openaicontrols.TopLogprobs]) != 0,
-		len(call.Extensions[openrouterwire.ExtraBodyExtPrefix+"top_logprobs"]) != 0:
-		return "top_logprobs"
-	case len(call.Extensions[openaicontrols.Logprobs]) != 0:
-		return "logprobs"
+	}
+	if field := gpt62UnsupportedLogprobsField(call); field != "" {
+		return field
 	}
 	if flavor == FlavorChat {
 		if field := unsupportedGPT62ChatField(call); field != "" {
@@ -87,7 +85,7 @@ func unsupportedGPT62Field(call aipapi.Call, flavor string) string {
 	}
 	if raw := call.Extensions[openrouterwire.ExtInclude]; len(raw) != 0 {
 		var include []string
-		if json.Unmarshal(raw, &include) != nil {
+		if jsoncodec.Unmarshal(raw, &include) != nil {
 			return "include"
 		}
 		if slices.Contains(include, "message.output_text.logprobs") {
@@ -95,6 +93,25 @@ func unsupportedGPT62Field(call aipapi.Call, flavor string) string {
 		}
 	}
 	return ""
+}
+
+func GPT62LogprobsRejection(call aipapi.Call) error {
+	if field := gpt62UnsupportedLogprobsField(call); field != "" {
+		return rejectGPT62(field)
+	}
+	return nil
+}
+
+func gpt62UnsupportedLogprobsField(call aipapi.Call) string {
+	switch {
+	case len(call.Extensions[openaicontrols.TopLogprobs]) != 0,
+		len(call.Extensions[openrouterwire.ExtraBodyExtPrefix+"top_logprobs"]) != 0:
+		return "top_logprobs"
+	case len(call.Extensions[openaicontrols.Logprobs]) != 0:
+		return "logprobs"
+	default:
+		return ""
+	}
 }
 
 func unsupportedGPT62ChatField(call aipapi.Call) string {

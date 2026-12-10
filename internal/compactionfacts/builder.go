@@ -3,6 +3,7 @@ package compactionfacts
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -51,6 +52,7 @@ func init() {
 	for i, m := range knownStartMarkers {
 		knownStartMarkersBytes[i] = []byte(m)
 	}
+	startMarkerAutomaton = newMarkerAutomaton(knownStartMarkersBytes)
 }
 
 // foldRune applies canonical strings.ToLower Unicode mapping and folding.
@@ -153,6 +155,27 @@ func (tm *TextMatcher) feed(chunkBytes []byte, chunkStr string, isStr bool) int 
 	raw := tm.scratch
 	runes := 0
 	for len(raw) > 0 {
+		if len(raw) >= 8 {
+			word := binary.LittleEndian.Uint64(raw)
+			if word&0x8080808080808080 == 0 {
+				// ASCII additions cannot carry between bytes. The high bit
+				// differs between the two sums only for bytes in A..Z.
+				upper := ((word + 0x3f3f3f3f3f3f3f3f) ^ (word + 0x2525252525252525)) & 0x8080808080808080
+				tm.buf = binary.LittleEndian.AppendUint64(tm.buf, word|upper>>2)
+				raw = raw[8:]
+				runes += 8
+				continue
+			}
+		}
+		if c := raw[0]; c < utf8.RuneSelf {
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			tm.buf = append(tm.buf, c)
+			raw = raw[1:]
+			runes++
+			continue
+		}
 		r, size := utf8.DecodeRune(raw)
 		raw = raw[size:]
 		runes++
@@ -166,13 +189,7 @@ func (tm *TextMatcher) feed(chunkBytes []byte, chunkStr string, isStr bool) int 
 		}
 	}
 
-	// Search for any un-found markers in tm.buf
-	for i, m := range knownStartMarkersBytes {
-		markerStr := knownStartMarkers[i]
-		if !tm.found[markerStr] && bytes.Contains(tm.buf, m) {
-			tm.found[markerStr] = true
-		}
-	}
+	tm.markerSearches(tm.buf)
 
 	if len(tm.buf) > maxMarkerLen {
 		copy(tm.tailOverlap[:], tm.buf[len(tm.buf)-maxMarkerLen:])
@@ -228,12 +245,7 @@ func (tm *TextMatcher) flushPendingUTF8() int {
 		}
 	}
 
-	for i, m := range knownStartMarkersBytes {
-		markerStr := knownStartMarkers[i]
-		if !tm.found[markerStr] && bytes.Contains(tm.buf, m) {
-			tm.found[markerStr] = true
-		}
-	}
+	tm.markerSearches(tm.buf)
 
 	if len(tm.buf) > maxMarkerLen {
 		copy(tm.tailOverlap[:], tm.buf[len(tm.buf)-maxMarkerLen:])
@@ -259,12 +271,7 @@ func (tm *TextMatcher) EndField() int {
 	}
 	tm.buf = append(tm.buf, '\n')
 
-	for i, m := range knownStartMarkersBytes {
-		markerStr := knownStartMarkers[i]
-		if !tm.found[markerStr] && bytes.Contains(tm.buf, m) {
-			tm.found[markerStr] = true
-		}
-	}
+	tm.markerSearches(tm.buf)
 
 	if len(tm.buf) > maxMarkerLen {
 		copy(tm.tailOverlap[:], tm.buf[len(tm.buf)-maxMarkerLen:])
@@ -388,7 +395,11 @@ func (b *Builder) FeedField(text string) {
 	if b.err != nil || text == "" {
 		return
 	}
-	b.FeedTextChunk(text)
+	for len(text) > 0 {
+		n := min(len(text), 32*1024)
+		b.FeedTextChunk(text[:n])
+		text = text[n:]
+	}
 	b.EndField()
 }
 
@@ -419,48 +430,16 @@ func (b *Builder) AddItem(it aipapi.Item) error {
 		b.err = ErrFactBudgetExceeded
 		return b.err
 	}
-	h := HashItem(it)
-	if err := b.AddItemHash(h); err != nil {
+	h := sha256.New()
+	if err := writeItemCanonical(h, it, b); err != nil {
+		b.err = err
+		return err
+	}
+	if err := b.AddItemHash([32]byte(h.Sum(nil))); err != nil {
 		return err
 	}
 	if it.ToolCall != nil {
 		b.toolCount++
-	}
-	for _, cp := range it.Content {
-		if cp.Text != "" {
-			b.FeedField(cp.Text)
-		}
-		if cp.Refusal != "" {
-			b.FeedField(cp.Refusal)
-		}
-		if cp.Summary != "" {
-			b.FeedField(cp.Summary)
-		}
-		if cp.Reasoning != nil && cp.Reasoning.Text != "" {
-			b.FeedField(cp.Reasoning.Text)
-		}
-	}
-	if it.ToolResult != nil {
-		if it.ToolResult.Output != "" {
-			b.FeedField(it.ToolResult.Output)
-		}
-		for _, cp := range it.ToolResult.Parts {
-			if cp.Text != "" {
-				b.FeedField(cp.Text)
-			}
-			if cp.Refusal != "" {
-				b.FeedField(cp.Refusal)
-			}
-			if cp.Summary != "" {
-				b.FeedField(cp.Summary)
-			}
-			if cp.Reasoning != nil && cp.Reasoning.Text != "" {
-				b.FeedField(cp.Reasoning.Text)
-			}
-		}
-	}
-	if it.Reasoning != nil && it.Reasoning.Reasoning != nil && it.Reasoning.Reasoning.Text != "" {
-		b.FeedField(it.Reasoning.Reasoning.Text)
 	}
 	return nil
 }
@@ -511,64 +490,24 @@ func (b *Builder) Build() (RequestFacts, error) {
 // It preserves ALL WalkCallTexts sources with canonical '\n' field boundaries,
 // and retains full exact semantics for arbitrary item counts without silent truncation.
 func ExtractFactsFromCall(call aipapi.Call) RequestFacts {
-	items := aipapi.NormalizedItems(call)
-	toolCount := len(call.Tools)
-	hashes := make([][32]byte, 0, len(items))
-	for _, it := range items {
-		if it.ToolCall != nil {
-			toolCount++
-		}
-		hashes = append(hashes, HashItem(it))
-	}
-
-	matcher := NewTextMatcher()
-	totalRunes := 0
-	_ = aipapi.WalkCallTexts(call, func(_ string, text string) error {
-		if text == "" {
-			return nil
-		}
-		totalRunes += utf8.RuneCountInString(text)
-		matcher.FeedField(text)
-		return nil
-	})
-
-	facts := RequestFacts{
-		Operation:       call.Invocation.Operation,
-		ToolCount:       toolCount,
-		EstimatedTokens: totalRunes / 4,
-		ItemCount:       len(items),
-		ItemHashes:      hashes,
-	}
-
-	nTail := min(len(hashes), HeuristicTailItems)
-	for i := range nTail {
-		facts.TailHashes[i] = hashes[len(hashes)-nTail+i]
-	}
-	facts.TailLen = nTail
-
-	nPrefix := min(len(hashes), HeuristicPrefixItems)
-	var prefix []byte
-	for i := range nPrefix {
-		prefix = append(prefix, hashes[i][:]...)
-	}
-	facts.PrefixHash = sha256.Sum256(prefix)
-	facts.PrefixItems = nPrefix
-
-	rule, matched := MatchStartRule(call.Invocation.Operation, toolCount, matcher.HasText)
-	facts.StartRuleMatched = matched
-	facts.StartRuleID = rule.ID
-	facts.StartRuleMode = rule.Mode
-	facts.StartRuleEvidence = rule.Evidence
-
+	facts, _ := ReadFactsFromCall(call)
 	return facts
+}
+
+// ReadFactsFromCall extracts canonical facts without materializing blob fields.
+// If a source fails, no partial facts are returned.
+func ReadFactsFromCall(call aipapi.Call) (RequestFacts, error) {
+	b := NewBuilder(call.Invocation.Operation, 0)
+	b.AddToolCount(len(call.Tools))
+	for _, it := range aipapi.NormalizedItems(call) {
+		if err := b.AddItem(it); err != nil {
+			return RequestFacts{}, err
+		}
+	}
+	return b.Build()
 }
 
 // EstimateTokens calculates characters/4 from all WalkCallTexts sources.
 func EstimateTokens(call aipapi.Call) int {
-	total := 0
-	_ = aipapi.WalkCallTexts(call, func(_ string, text string) error {
-		total += utf8.RuneCountInString(text)
-		return nil
-	})
-	return total / 4
+	return ExtractFactsFromCall(call).EstimatedTokens
 }

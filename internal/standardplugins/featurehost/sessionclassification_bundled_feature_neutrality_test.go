@@ -323,8 +323,6 @@ func bundledExecutor(
 		aipfeature.Get(planes, aipfeature.PlaneToolCallFinalizationMaxArgsBytes),
 	)
 	ex.Rand = routing.NewSeededRng(3)
-	ex.LargeBodyGenerationID = "bundled-neutrality-generation-1"
-	ex.LargeBodyCandidateDomainGeneration = "bundled-neutrality-domain-1"
 	ex.DefaultBackend = bundledNeutralityBackendID
 	ex.Backends = map[string]execbackend.Backend{
 		bundledNeutralityBackendID: {

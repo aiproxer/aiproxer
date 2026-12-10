@@ -1,6 +1,7 @@
 package runtimebundle
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -8,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/infra/endpoint"
@@ -100,6 +102,59 @@ func TestHostNativeOperation_ResolvesBindingPerOperation(t *testing.T) {
 			t.Fatalf("%s: error = %v, sends = %d", tc.name, err, sends.Load())
 		}
 	}
+}
+
+func TestNativeAdmission_PublishesOnlyAfterDurableIntent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const backend, ref = "backend", "scope-a"
+		var written bool
+		manager := runtimehost.NewGuardedManager(4, nativeBindingPublicationCheck(func(_ context.Context, available func(string, string) bool) error {
+			if written && !available(backend, ref) {
+				return ErrNativeBindingGone
+			}
+			return nil
+		}, nil), nil)
+		ctx := t.Context()
+		host := &Host{manager: manager}
+		bundle := newGenerationBundle(generationBundleInput{nativeBindings: map[string]nativeBinding{
+			backend: {ref: ref, expires: time.Now().Add(time.Hour), requester: &httpclient.BoundRequester{}},
+		}})
+		original := manager.PrepareRequestPlane("original", bundle)
+		if err := manager.PublishContext(ctx, original); err != nil {
+			t.Fatal(err)
+		}
+
+		started, persist := make(chan struct{}), make(chan struct{})
+		admitted := make(chan error, 1)
+		go func() {
+			admitted <- host.WithNativeAdmission(ctx, backend, ref, func() error {
+				close(started)
+				<-persist
+				written = true
+				return nil
+			})
+		}()
+		<-started
+
+		candidate := manager.PrepareRequestPlane("orphaning", newGenerationBundle(generationBundleInput{}))
+		publication := make(chan error, 1)
+		go func() { publication <- manager.PublishContext(ctx, candidate) }()
+		synctest.Wait()
+		select {
+		case err := <-publication:
+			close(persist)
+			t.Fatalf("reload decided before the intent write: %v", err)
+		default:
+		}
+		close(persist)
+
+		if err := <-admitted; err != nil {
+			t.Fatal(err)
+		}
+		if err := <-publication; !errors.Is(err, ErrNativeBindingGone) || manager.Active() != original {
+			t.Fatalf("candidate orphaned the just-written native intent: %v", err)
+		}
+	})
 }
 
 func TestNativeOperationBody_RetainsUntilClose(t *testing.T) {

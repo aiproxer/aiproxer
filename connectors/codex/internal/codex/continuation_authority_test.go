@@ -3,6 +3,7 @@ package codex
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -86,5 +87,33 @@ func TestWSContinuation_ClientOnlySessionHintCannotPartitionResponseID(t *testin
 	next.Input = append(cloneInputItems(payload.Input), textMessageItem{Type: "message", Role: "user", Content: "next"})
 	if store.prepare(context.Background(), nil, call, &next) {
 		t.Fatal("client-only session hint enabled response-id continuation")
+	}
+}
+
+type countedSchemaJSON struct{ calls *int }
+
+func (v countedSchemaJSON) MarshalJSON() ([]byte, error) {
+	*v.calls++
+	return []byte(`{"type":"string"}`), nil
+}
+
+func TestContinuationAndNativeKeyShareStaticFingerprints(t *testing.T) {
+	calls := 0
+	env := codexOpenEnv{payload: Payload{Model: "model", PromptCacheKey: "cache", Instructions: "system", Tools: []toolPayload{{Type: "function", Name: "tool", Parameters: map[string]any{"value": countedSchemaJSON{calls: &calls}}}}, Input: []inputItem{textMessageItem{Type: "message", Role: "user", Content: "old"}}}}
+	cfg := Config{AccountID: "account"}
+	call := aipapi.Call{Session: aipapi.SessionRef{AuthoritativeSessionID: "session"}}
+	coord := NativeContextCoordinator{instanceID: "instance"}
+	store := newWSContinuationStore(time.Hour, 2)
+	fp := env.staticFingerprints()
+	key := coord.keyFor(NativeContextPrepareInput{Call: call, Payload: env.payload, Account: cfg, staticFP: &fp}, "comp")
+	inputFP := fingerprintInputItems(env.payload.Input)
+	store.recordWithFingerprints(&cfg, call, env.payload, inputFP, env.staticFingerprints(), "response-old")
+	payload := env.payload
+	payload.Input = append(cloneInputItems(payload.Input), textMessageItem{Type: "message", Role: "user", Content: "next"})
+	if !store.prepareWithFingerprints(t.Context(), &cfg, call, &payload, fingerprintInputItems(payload.Input), env.staticFingerprints()) || payload.PreviousResponseID != "response-old" {
+		t.Fatal("continuation not reused")
+	}
+	if calls != 1 || key.InstructionsFP != fp.instructions || key.ToolsFP != fp.tools {
+		t.Fatalf("schema marshals=%d; static identities inconsistent", calls)
 	}
 }

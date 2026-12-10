@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +9,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/connector-support/oauthcred"
 )
@@ -145,7 +146,7 @@ func (r *QwenOAuthRefresher) Refresh(ctx context.Context, refreshToken string) (
 
 	if resp.StatusCode >= 400 {
 		var errResp qwenTokenResponse
-		_ = json.Unmarshal(bodyBytes, &errResp)
+		_ = jsoncodec.Unmarshal(bodyBytes, &errResp)
 		errDesc := errResp.ErrorDesc
 		if errDesc == "" {
 			errDesc = errResp.Error
@@ -167,7 +168,7 @@ func (r *QwenOAuthRefresher) Refresh(ctx context.Context, refreshToken string) (
 	}
 
 	var tokResp qwenTokenResponse
-	if err := json.Unmarshal(bodyBytes, &tokResp); err != nil {
+	if err := jsoncodec.Unmarshal(bodyBytes, &tokResp); err != nil {
 		return "", "", time.Time{}, fmt.Errorf("qwen-oauth: decode token response: %w", err)
 	}
 
@@ -180,11 +181,10 @@ func (r *QwenOAuthRefresher) Refresh(ctx context.Context, refreshToken string) (
 		newRefresh = refreshToken
 	}
 
-	expiresIn := tokResp.ExpiresIn
-	if expiresIn <= 0 {
-		expiresIn = 3600
-	}
-	expiry := time.Now().Add(time.Duration(expiresIn) * time.Second)
+	// expires_in is vendor-controlled JSON: TokenExpiry clamps a lifetime a
+	// time.Duration cannot carry instead of wrapping it into a past expiry, and
+	// keeps this connector's documented one-hour default when it is absent.
+	expiry := oauthcred.TokenExpiry(time.Now(), tokResp.ExpiresIn, time.Hour)
 
 	return tokResp.AccessToken, newRefresh, expiry, nil
 }

@@ -10,16 +10,14 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/b2bua"
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
 	"github.com/aiproxer/aiproxer/internal/core/hooks"
-	"github.com/aiproxer/aiproxer/internal/core/largebody"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/billing"
-	"github.com/aiproxer/aiproxer/pkg/aipsdk/execview"
 )
 
-// TestTTFTLifetime_CanonicalCommittedWinnerOutlivesTTFTBudget is the canonical
-// counterpart: the open is not on the large-body wire lane, so the backend is
-// opened under the executor's open-attempt context.
+// TestTTFTLifetime_CanonicalCommittedWinnerOutlivesTTFTBudget proves the
+// committed winner outlives the TTFT budget when the backend is opened under
+// the executor's open-attempt context.
 func TestTTFTLifetime_CanonicalCommittedWinnerOutlivesTTFTBudget(t *testing.T) {
 	st, err := b2bua.NewMemoryStore(b2bua.MemoryStoreOptions{})
 	if err != nil {
@@ -79,68 +77,6 @@ func TestTTFTLifetime_CanonicalCommittedWinnerOutlivesTTFTBudget(t *testing.T) {
 		t.Fatalf("winner transport context ended after commit: %v", err)
 	}
 	ev2, err := stream.Recv(ctx)
-	if err != nil {
-		t.Fatalf("Recv 2 (post-budget, committed winner) failed: %v", err)
-	}
-	if ev2.Delta != "token-2" {
-		t.Fatalf("ev2.Delta = %q, want token-2", ev2.Delta)
-	}
-}
-
-// TestTTFTLifetime_CommittedWinnerOutlivesTTFTBudget proves that the TTFT
-// budget bounds only the wait for the first output. Once the first output is
-// committed, the winner's transport must not die when the budget's deadline
-// passes: the stream was opened under a context that carried that deadline.
-func TestTTFTLifetime_CommittedWinnerOutlivesTTFTBudget(t *testing.T) {
-	ex, _, _ := setupTestExecutor(t)
-	ex.Now = time.Now
-	src := newTestSource(`{"model":"gpt-4o","messages":[{"role":"user","content":"ttft-lifetime"}]}`)
-	acc := makeTestAcceptedAssessment(t, "gen-1", "openai-chat", src, true)
-	acc.WireRequest.CandidateModel = "{ttft_timeout=1}b1:m1"
-
-	var openCtx context.Context
-	ex.Backends = map[string]execbackend.Backend{
-		"b1": {
-			OpenWire: func(ctx context.Context, req largebody.WireOpenRequest) (aipapi.ManagedEventStream, error) {
-				openCtx = ctx
-				return &ctxBoundStream{
-					openCtx: ctx,
-					events: []aipapi.Event{
-						{Kind: aipapi.EventTextDelta, Delta: "token-1"},
-						{Kind: aipapi.EventTextDelta, Delta: "token-2"},
-						{Kind: aipapi.EventResponseFinished},
-					},
-				}, nil
-			},
-		},
-	}
-
-	ctx := execview.WithPrincipal(context.Background(), execview.PrincipalView{ID: "usr-ttft-life"})
-	ctx = largebody.WithWireIdentity(ctx, "req-ttft-life", "trace-ttft-life")
-
-	res, err := ex.ExecuteLargeBody(ctx, acc, src)
-	if err != nil {
-		t.Fatalf("ExecuteLargeBody failed: %v", err)
-	}
-	defer func() { _ = res.Stream.Close() }()
-
-	ev1, err := res.Stream.Recv(ctx)
-	if err != nil {
-		t.Fatalf("Recv 1 (first output) failed: %v", err)
-	}
-	if ev1.Delta != "token-1" {
-		t.Fatalf("ev1.Delta = %q, want token-1", ev1.Delta)
-	}
-
-	// The first output is committed. Outlive the one-second TTFT budget.
-	time.Sleep(1500 * time.Millisecond)
-	if openCtx == nil {
-		t.Fatal("backend Open was never reached")
-	}
-	if err := openCtx.Err(); err != nil {
-		t.Fatalf("winner transport context ended after commit: %v", err)
-	}
-	ev2, err := res.Stream.Recv(ctx)
 	if err != nil {
 		t.Fatalf("Recv 2 (post-budget, committed winner) failed: %v", err)
 	}
@@ -315,9 +251,9 @@ func TestTTFTLifetime_FinancialControlPreCommitStallStillTimesOut(t *testing.T) 
 
 // TestTTFTLifetime_FinancialControlFreezeReachesHandedOffStream proves the new
 // FS1 transport cancel edge: a registered freeze must reach a handed-off
-// canonical stream, mirroring the large-body wire lane. The owner's TTFT child
-// is not the transport's ancestor, so the freeze uses the dedicated transport
-// cancel instead of relying on the budget.
+// canonical stream. The owner's TTFT child is not the transport's ancestor, so
+// the freeze uses the dedicated transport cancel instead of relying on the
+// budget.
 func TestTTFTLifetime_FinancialControlFreezeReachesHandedOffStream(t *testing.T) {
 	control := &bf402Control{}
 	rig := newBF402Rig(t, control)

@@ -3,6 +3,7 @@ package configreload
 import (
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -68,11 +69,22 @@ func Classify(active, candidate *config.Config) ([]SafeChange, error) {
 	restart := func(path string) { blocked = append(blocked, path) }
 
 	classifyAccess(active, candidate, reload, restart)
+	classifyHostAdmission(active, candidate, restart)
+	if active.RuntimePolicyConfigured() != candidate.RuntimePolicyConfigured() {
+		restart("enterprise_limits")
+	} else if active.RuntimePolicyConfigured() && !OpaqueNodeEqual(&active.RuntimePolicy, &candidate.RuntimePolicy) {
+		reload("enterprise_limits")
+	}
 	classifyLogging(active, candidate, restart)
 	classifyDiagnostics(active, candidate, restart)
 	classifyObservability(active, candidate, restart)
 	classifyDatabase(active, candidate, restart)
 	classifyContinuity(active, candidate, restart)
+	classifyAdminBlocks(active, candidate, restart)
+	if active.LiveVisibilityScope() != candidate.LiveVisibilityScope() {
+		restart("live_visibility.cluster_scope")
+	}
+	classifyBackendOverrides(active, candidate, restart)
 	classifyHTTPClient(active, candidate, reload)
 	classifyHTTPHeaders(active, candidate, reload)
 	classifyStreamRecovery(active, candidate, reload)
@@ -80,9 +92,7 @@ func Classify(active, candidate *config.Config) ([]SafeChange, error) {
 	classifyHooks(active, candidate, reload)
 	classifyInterleaved(active, candidate, reload)
 	classifyUpstreamCredentials(active, candidate, reload)
-	if !opaqueNodeEqual(&active.NativeAPIs, &candidate.NativeAPIs) {
-		reload("native_apis")
-	}
+	classifyNativeAPIs(&active.NativeAPIs, &candidate.NativeAPIs, reload, restart)
 	classifyModelAliases(active, candidate, reload)
 	classifyIdentity(active, candidate, reload)
 	classifyServer(active, candidate, reload, restart)
@@ -125,6 +135,107 @@ func ClassifyEffective(active, candidate *config.EffectiveConfig) ([]SafeChange,
 		return nil, fmt.Errorf("configreload: active and candidate effective configs are required")
 	}
 	return Classify(active.Config, candidate.Config)
+}
+
+func classifyHostAdmission(active, candidate *config.Config, restart noteFn) {
+	if (active.HostAdmissionConfigured() || candidate.HostAdmissionConfigured()) &&
+		!OpaqueNodeEqual(&active.HostAdmission, &candidate.HostAdmission) {
+		restart("host_admission")
+	}
+}
+
+func classifyNativeAPIs(active, candidate *yaml.Node, reload, restart noteFn) {
+	if active.Kind == 0 && candidate.Kind == 0 {
+		return
+	}
+	a, activeEnrollmentOnly, activeOK := nativeProcessSettings(active)
+	c, candidateEnrollmentOnly, candidateOK := nativeProcessSettings(candidate)
+	// A default-off enrollment-only configuration may be added or removed
+	// independently of the process. The generation verifier owns those bindings.
+	enrollmentOnlyChange := activeEnrollmentOnly && len(c) == 0 || candidateEnrollmentOnly && len(a) == 0
+	if !activeOK || !candidateOK || (!enrollmentOnlyChange && !maps.EqualFunc(a, c, reflect.DeepEqual)) {
+		// Name the member that actually changed, content-free: a
+		// bedrock_batch edit must not send the operator to restart the
+		// OpenAI surface. An undecodable side or an unsafe key falls back
+		// to the whole subtree.
+		var members []string
+		if activeOK && candidateOK {
+			members = changedNativeAPIMembers(a, c)
+		}
+		if len(members) == 0 {
+			restart("native_apis")
+			return
+		}
+		for _, member := range members {
+			restart("native_apis." + member)
+		}
+		return
+	}
+	if !OpaqueNodeEqual(active, candidate) {
+		reload("native_apis")
+	}
+}
+
+// changedNativeAPIMembers lists the top-level native_apis members whose
+// decoded values differ between the two sides, sorted. It returns nil when
+// no member can be named safely (an undecodable side, no difference, or a
+// key outside [A-Za-z0-9_-]), leaving the caller to report the whole subtree.
+// Only keys are inspected: values never leave this function.
+func changedNativeAPIMembers(a, c map[string]any) []string {
+	// A nil map is a legitimately absent side (the caller has already
+	// excluded undecodable nodes); ranging it yields no keys.
+	changed := make([]string, 0, 2)
+	for key := range a {
+		if !safeNativeAPIMember(key) {
+			return nil
+		}
+		if v, present := c[key]; !present || !reflect.DeepEqual(a[key], v) {
+			changed = append(changed, key)
+		}
+	}
+	for key := range c {
+		if !safeNativeAPIMember(key) {
+			return nil
+		}
+		if _, shared := a[key]; !shared {
+			changed = append(changed, key)
+		}
+	}
+	slices.Sort(changed)
+	return changed
+}
+
+func safeNativeAPIMember(key string) bool {
+	if key == "" {
+		return false
+	}
+	for _, r := range key {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '_', r == '-':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func nativeProcessSettings(node *yaml.Node) (settings map[string]any, enrollmentOnly, ok bool) {
+	if node.Kind == 0 || node.Kind == yaml.ScalarNode && node.Tag == "!!null" {
+		return nil, false, true
+	}
+	if node.Kind != yaml.MappingNode || node.Decode(&settings) != nil {
+		return nil, false, false
+	}
+	batch, ok := settings["openai_batch"].(map[string]any)
+	if !ok {
+		return settings, false, true
+	}
+	_, hasEnrollments := batch["enrollments"]
+	delete(batch, "enrollments")
+	if enabled, isBool := batch["enabled"].(bool); isBool && !enabled {
+		delete(batch, "enabled")
+	}
+	return settings, hasEnrollments && len(settings) == 1 && len(batch) == 0, true
 }
 
 func classifyAccess(active, candidate *config.Config, reload, restart noteFn) {
@@ -200,8 +311,12 @@ func classifyGeoIP(active, candidate *config.Config, restart, reload noteFn) {
 	diffStrSlice(reload, "access.geoip.allow.cidrs", a.Allow.CIDRs, c.Allow.CIDRs)
 	diffStrSlice(reload, "access.geoip.deny.countries", a.Deny.Countries, c.Deny.Countries)
 	diffStrSlice(reload, "access.geoip.deny.cidrs", a.Deny.CIDRs, c.Deny.CIDRs)
-	diffStr(reload, "access.geoip.client_ip.source", string(a.ClientIP.Source), string(c.ClientIP.Source))
-	diffStrSlice(reload, "access.geoip.client_ip.trusted_proxies", a.ClientIP.TrustedProxies, c.ClientIP.TrustedProxies)
+	clientIPChanged := reload
+	if active.HostAdmissionConfigured() || candidate.HostAdmissionConfigured() || active.RuntimePolicyConfigured() || candidate.RuntimePolicyConfigured() {
+		clientIPChanged = restart
+	}
+	diffStr(clientIPChanged, "access.geoip.client_ip.source", string(a.ClientIP.Source), string(c.ClientIP.Source))
+	diffStrSlice(clientIPChanged, "access.geoip.client_ip.trusted_proxies", a.ClientIP.TrustedProxies, c.ClientIP.TrustedProxies)
 	diffStr(restart, "access.geoip.database.source", string(a.Database.Source), string(c.Database.Source))
 	diffStr(restart, "access.geoip.database.edition", a.Database.Edition, c.Database.Edition)
 	diffStr(restart, "access.geoip.database.directory", a.Database.Directory, c.Database.Directory)
@@ -283,12 +398,31 @@ func classifyDatabase(active, candidate *config.Config, restart noteFn) {
 	}
 }
 
+func classifyAdminBlocks(active, candidate *config.Config, restart noteFn) {
+	a, c := active.AdminBlocks, candidate.AdminBlocks
+	if (a == nil) != (c == nil) || (a != nil && c != nil && a.Scope != c.Scope) {
+		restart("admin_blocks.scope")
+	}
+}
+
 func classifyContinuity(active, candidate *config.Config, restart noteFn) {
 	a, c := active.Continuity, candidate.Continuity
 	if a.InMemory != c.InMemory || a.Store != c.Store || a.SQLitePath != c.SQLitePath ||
 		a.PostgresDSN != c.PostgresDSN || a.TTL != c.TTL || a.MaxLegs != c.MaxLegs {
 		restart("continuity")
 	}
+}
+
+func classifyBackendOverrides(active, candidate *config.Config, restart noteFn) {
+	a, c := active.BackendOverrides, candidate.BackendOverrides
+	if a == nil || c == nil {
+		if a != c {
+			restart("backend_overrides")
+		}
+		return
+	}
+	diffStr(restart, "backend_overrides.scope", a.Scope, c.Scope)
+	diffStr(restart, "backend_overrides.instance_id", a.InstanceID, c.InstanceID)
 }
 
 func classifyHTTPClient(active, candidate *config.Config, reload noteFn) {
@@ -400,10 +534,6 @@ func classifyServer(active, candidate *config.Config, reload, restart noteFn) {
 	if a.MaxInflightDecodeBytes != c.MaxInflightDecodeBytes {
 		restart("server.max_inflight_decode_bytes")
 	}
-	// The spool ledger retains this effective limit for the process lifetime.
-	if a.LargePayloadFastPath.EffectiveMaxInflightSpoolBytes() != c.LargePayloadFastPath.EffectiveMaxInflightSpoolBytes() {
-		restart("server.large_payload_fast_path.max_inflight_spool_bytes")
-	}
 	if a.MaxRequestBodyBytes != c.MaxRequestBodyBytes {
 		reload("server.max_request_body_bytes")
 	}
@@ -413,6 +543,29 @@ func classifyServer(active, candidate *config.Config, reload, restart noteFn) {
 	if a.PreRequestKeepalive.Enabled != c.PreRequestKeepalive.Enabled ||
 		a.PreRequestKeepalive.Interval != c.PreRequestKeepalive.Interval {
 		reload("server.pre_request_keepalive")
+	}
+	// The spill ledger is process-owned and built once at startup, so every
+	// effective policy change is restart-required. Comparing effective values
+	// keeps spelling the documented defaults out identical to omitting them.
+	if a.PrefixReuse.MemoryBudgetBytes != c.PrefixReuse.MemoryBudgetBytes {
+		restart("server.prefix_reuse.memory_budget_bytes")
+	}
+	if a.PrefixReuse.RetainedBudgetBytes != c.PrefixReuse.RetainedBudgetBytes {
+		restart("server.prefix_reuse.retained_budget_bytes")
+	}
+	if a.PrefixReuse.MaxEntries != c.PrefixReuse.MaxEntries {
+		restart("server.prefix_reuse.max_entries")
+	}
+	aTTL, _ := a.PrefixReuse.TTL()
+	cTTL, _ := c.PrefixReuse.TTL()
+	if aTTL != cTTL {
+		restart("server.prefix_reuse.idle_ttl")
+	}
+	if a.Spill.EffectiveThresholdBytes() != c.Spill.EffectiveThresholdBytes() {
+		restart("server.spill.threshold_bytes")
+	}
+	if a.Spill.EffectiveBudgetBytes() != c.Spill.EffectiveBudgetBytes() {
+		restart("server.spill.budget_bytes")
 	}
 }
 
@@ -831,15 +984,16 @@ func equalPluginRows(a, b []config.PluginConfig) bool {
 	}
 	for i := range a {
 		if a[i].Kind != b[i].Kind || a[i].ID != b[i].ID || a[i].Enabled != b[i].Enabled ||
-			!opaqueNodeEqual(&a[i].Config, &b[i].Config) {
+			!OpaqueNodeEqual(&a[i].Config, &b[i].Config) {
 			return false
 		}
 	}
 	return true
 }
 
-// opaqueNodeEqual compares plugin-private yaml.Node trees by typed node fields.
-func opaqueNodeEqual(a, b *yaml.Node) bool {
+// OpaqueNodeEqual compares YAML trees by kind, tag, value, ordered content
+// and alias targets, ignoring presentation such as comments and source positions.
+func OpaqueNodeEqual(a, b *yaml.Node) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
@@ -849,14 +1003,14 @@ func opaqueNodeEqual(a, b *yaml.Node) bool {
 	if (a.Alias == nil) != (b.Alias == nil) {
 		return false
 	}
-	if a.Alias != nil && !opaqueNodeEqual(a.Alias, b.Alias) {
+	if a.Alias != nil && !OpaqueNodeEqual(a.Alias, b.Alias) {
 		return false
 	}
 	if len(a.Content) != len(b.Content) {
 		return false
 	}
 	for i := range a.Content {
-		if !opaqueNodeEqual(a.Content[i], b.Content[i]) {
+		if !OpaqueNodeEqual(a.Content[i], b.Content[i]) {
 			return false
 		}
 	}

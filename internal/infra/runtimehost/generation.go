@@ -20,6 +20,7 @@ const (
 	GenClosing
 	GenClosed
 	GenFailed
+	GenReserved // publication owns the candidate until acceptance is resolved
 )
 
 type PinKind uint8
@@ -239,40 +240,18 @@ func (g *Generation) casLifecycle(from, to GenLifecycle) error {
 	}
 }
 
-func (g *Generation) assignPublish(id, prev int64, publishedAt time.Time) error {
+func (g *Generation) reservePublication() error {
 	g.payloadMu.Lock()
 	defer g.payloadMu.Unlock()
-	for {
-		cur := g.word.Load()
-		st, refs := unpackLease(cur)
-		if st != GenPrepared {
-			if st == GenActive || st == GenRetiring || st == GenQuiescing ||
-				st == GenQuiesced || st == GenDrained || st == GenClosing || st == GenClosed {
-				return ErrAlreadyPublished
-			}
-			return ErrNotPrepared
-		}
-		if !g.word.CompareAndSwap(cur, packLease(GenActive, refs)) {
-			continue
-		}
-		break
-	}
-	g.id.Store(id)
-	g.metaMu.Lock()
-	g.meta.ID = id
-	g.meta.PreviousID = prev
-	g.meta.PublishedAt = publishedAt
-	g.meta.Label = g.label
-	g.metaMu.Unlock()
-	return nil
+	return g.casLifecycle(GenPrepared, GenReserved)
 }
 
-func (g *Generation) assignPublishWithInstance(id, prev int64, instanceID string, publishedAt time.Time) error {
-	if err := g.assignPublish(id, prev, publishedAt); err != nil {
-		return err
-	}
+// Only the reservation owner may complete or discard a reserved generation.
+func (g *Generation) commitReserved(id, prev int64, instanceID string, publishedAt time.Time) {
+	g.id.Store(id)
 	g.metaMu.Lock()
-	g.meta.InstanceID = instanceID
+	g.meta.ID, g.meta.PreviousID, g.meta.InstanceID = id, prev, instanceID
+	g.meta.PublishedAt = publishedAt
 	g.metaMu.Unlock()
-	return nil
+	g.word.Store(packLease(GenActive, 0))
 }

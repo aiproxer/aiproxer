@@ -2,13 +2,13 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/core/terminalwork"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/authority"
 	sdk "github.com/aiproxer/aiproxer/pkg/aipsdk/terminal"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // LeaseSetEffectConfig wires concurrency release for terminal lease-set work.
@@ -81,7 +81,7 @@ func DecodeLeaseSetPayload(rec terminalwork.WorkRecord) (setID, reason string, e
 			SetID  string `json:"set_id"`
 			Reason string `json:"reason"`
 		}
-		if uerr := json.Unmarshal(rec.Payload, &body); uerr != nil {
+		if uerr := jsoncodec.Unmarshal(rec.Payload, &body); uerr != nil {
 			return "", "", fmt.Errorf("%w: %v", ErrInvalidPayload, uerr)
 		}
 		setID = strings.TrimSpace(body.SetID)
@@ -90,7 +90,7 @@ func DecodeLeaseSetPayload(rec terminalwork.WorkRecord) (setID, reason string, e
 		var body struct {
 			Reason string `json:"reason"`
 		}
-		_ = json.Unmarshal(rec.Payload, &body)
+		_ = jsoncodec.Unmarshal(rec.Payload, &body)
 		reason = strings.TrimSpace(body.Reason)
 	}
 	if setID == "" {

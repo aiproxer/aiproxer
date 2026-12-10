@@ -3,7 +3,6 @@ package leasestore
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -12,6 +11,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/concurrencyauthority/app"
 	"github.com/aiproxer/aiproxer/internal/core/concurrencyauthority/domain"
 	dbinfra "github.com/aiproxer/aiproxer/internal/infra/db"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 	"github.com/uptrace/bun"
 	"github.com/uptrace/bun/dialect"
 	_ "modernc.org/sqlite" // register sqlite driver for durable lease stores
@@ -247,7 +247,7 @@ type leaseRow struct {
 }
 
 func leaseToRow(storeID string, lease domain.Lease, dimKey string) (leaseRow, error) {
-	raw, err := json.Marshal(lease.Dimensions)
+	raw, err := jsoncodec.Marshal(lease.Dimensions)
 	if err != nil {
 		return leaseRow{}, err
 	}
@@ -284,7 +284,7 @@ func leaseToRow(storeID string, lease domain.Lease, dimKey string) (leaseRow, er
 func rowToLease(row leaseRow) (domain.Lease, error) {
 	var dims domain.Dimensions
 	if row.DimensionsJSON != "" {
-		if err := json.Unmarshal([]byte(row.DimensionsJSON), &dims); err != nil {
+		if err := jsoncodec.Unmarshal([]byte(row.DimensionsJSON), &dims); err != nil {
 			return domain.Lease{}, err
 		}
 	}

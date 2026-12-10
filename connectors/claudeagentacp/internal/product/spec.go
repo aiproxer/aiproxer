@@ -2,7 +2,6 @@ package product
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -12,6 +11,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/connector-support/acp"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
@@ -43,10 +44,10 @@ type ModelDiscovery struct {
 }
 
 type DiscoveredModel struct {
-	NativeID     string                     `json:"nativeId"`
-	DisplayName  string                     `json:"displayName"`
-	Description  string                     `json:"description"`
-	Capabilities map[string]json.RawMessage `json:"capabilities"`
+	NativeID     string                          `json:"nativeId"`
+	DisplayName  string                          `json:"displayName"`
+	Description  string                          `json:"description"`
+	Capabilities map[string]jsoncodec.RawMessage `json:"capabilities"`
 }
 
 type modelSnapshot struct {
@@ -90,22 +91,22 @@ func (s *ClaudeSpec) PublishModels(discovery ModelDiscovery, fetchedAt time.Time
 		seen[canonical] = true
 		current = current || row.NativeID == next.current
 		copied := row
-		copied.Capabilities = make(map[string]json.RawMessage, len(row.Capabilities))
+		copied.Capabilities = make(map[string]jsoncodec.RawMessage, len(row.Capabilities))
 		size := 0
 		for name, value := range row.Capabilities {
 			size += len(name) + len(value)
-			if !json.Valid(value) || size > 16384 || len(name) > 256 || !validModelText(name) {
+			if !jsoncodec.Valid(value) || size > 16384 || len(name) > 256 || !validModelText(name) {
 				return invalid()
 			}
 			if strings.HasPrefix(name, "supports") {
 				var flag *bool
-				if json.Unmarshal(value, &flag) != nil || flag == nil {
+				if jsoncodec.Unmarshal(value, &flag) != nil || flag == nil {
 					return invalid()
 				}
 			}
 			if name == "supportedEffortLevels" {
 				var levels []string
-				if json.Unmarshal(value, &levels) != nil || levels == nil {
+				if jsoncodec.Unmarshal(value, &levels) != nil || levels == nil {
 					return invalid()
 				}
 				seenLevels := make(map[string]bool, len(levels))
@@ -257,7 +258,7 @@ func (s *ClaudeSpec) GradedEffortLevels(model string) ([]string, bool) {
 		// graded list: never publish the contradiction as verified support.
 		if flag, ok := row.Capabilities["supportsEffort"]; ok {
 			var supported *bool
-			if json.Unmarshal(flag, &supported) != nil || supported == nil || !*supported {
+			if jsoncodec.Unmarshal(flag, &supported) != nil || supported == nil || !*supported {
 				return nil, false
 			}
 		}
@@ -266,7 +267,7 @@ func (s *ClaudeSpec) GradedEffortLevels(model string) ([]string, bool) {
 			return nil, false
 		}
 		var levels []string
-		if err := json.Unmarshal(raw, &levels); err != nil || len(levels) == 0 {
+		if err := jsoncodec.Unmarshal(raw, &levels); err != nil || len(levels) == 0 {
 			return nil, false
 		}
 		seen := make(map[string]struct{}, len(levels))

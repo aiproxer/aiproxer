@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/aiproxer/aiproxer/connector-support/oauthcred"
 )
 
 // The refresh of a saved registration.
@@ -1225,7 +1227,11 @@ func tokenExpiry(now time.Time, expiresIn int64) time.Time {
 	if expiresIn <= 0 {
 		return time.Time{}
 	}
-	return now.Add(time.Duration(expiresIn) * time.Second)
+	// expires_in is vendor-controlled JSON: TokenExpiry clamps a lifetime a
+	// time.Duration cannot carry. Without that clamp the multiplication wrapped
+	// to a negative duration, and this expiry landed in the PAST — so a token
+	// that had just been issued looked expired and was renewed immediately.
+	return oauthcred.TokenExpiry(now, expiresIn, 0)
 }
 
 // parseScopeSet parses a scope string into the SET of granted scopes.

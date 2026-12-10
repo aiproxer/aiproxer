@@ -45,9 +45,10 @@ func TestMetadataSeparation_ControlPlaneNotInModelMessages(t *testing.T) {
 	require.Contains(t, req.DisablePlugins, "reasoning-output-preservation")
 	// model content must contain only sanitized segments
 	require.NotNil(t, req.Call)
-	require.NotEmpty(t, req.Call.Messages)
+	require.NotEmpty(t, req.Call.Items)
+	require.NotEmpty(t, req.Call.Instructions)
 	var modelBlob strings.Builder
-	for _, m := range req.Call.Messages {
+	for _, m := range req.Call.Instructions {
 		for _, p := range m.Parts {
 			modelBlob.WriteString(p.Text)
 			modelBlob.WriteString(string(p.Content))
@@ -55,9 +56,14 @@ func TestMetadataSeparation_ControlPlaneNotInModelMessages(t *testing.T) {
 				modelBlob.WriteString(p.Reasoning.Text)
 			}
 		}
-		// also check Items if used
-		for _, it := range req.Call.Items {
-			modelBlob.WriteString(it.ID)
+	}
+	for _, item := range req.Call.Items {
+		modelBlob.WriteString(item.ID)
+		for _, p := range item.Content {
+			modelBlob.WriteString(p.Text)
+			if p.Reasoning != nil {
+				modelBlob.WriteString(p.Reasoning.Text)
+			}
 		}
 	}
 	blob := modelBlob.String()
@@ -74,9 +80,9 @@ func TestMetadataSeparation_ControlPlaneNotInModelMessages(t *testing.T) {
 		branch,
 		"principal-sensitive",
 	} {
-		assert.NotContains(t, blob, marker, "control-plane marker %q leaked into Call.Messages", marker)
+		assert.NotContains(t, blob, marker, "control-plane marker %q leaked into Instructions and Items", marker)
 	}
-	// also envelope Call.Messages must not contain role/visibility strings as content
+	// also envelope Instructions and Items must not contain role/visibility strings as content
 }
 
 func TestMetadataSeparation_EnvelopeRetainsButPromptClean(t *testing.T) {
@@ -93,11 +99,16 @@ func TestMetadataSeparation_EnvelopeRetainsButPromptClean(t *testing.T) {
 	require.NoError(t, err)
 	// envelope fields
 	assert.Equal(t, "reasoning_preservation_compressor", req.Role)
-	// prompt inspection: Call.Messages serialized must not contain envelope values
+	// prompt inspection: Instructions and Items serialized must not contain envelope values
 	// collect all message texts
 	var prompt strings.Builder
-	for _, m := range req.Call.Messages {
+	for _, m := range req.Call.Instructions {
 		for _, p := range m.Parts {
+			prompt.WriteString(p.Text)
+		}
+	}
+	for _, item := range req.Call.Items {
+		for _, p := range item.Content {
 			prompt.WriteString(p.Text)
 		}
 	}

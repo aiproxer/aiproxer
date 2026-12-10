@@ -3,35 +3,36 @@ package openairesponses
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
+	"github.com/aiproxer/aiproxer/internal/canonicaljson"
 	"github.com/aiproxer/aiproxer/internal/core/diag"
 	"github.com/aiproxer/aiproxer/internal/core/safety"
-	"github.com/aiproxer/aiproxer/internal/plugins/frontends/frontendpipe"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/openaiwire"
 	"github.com/aiproxer/aiproxer/internal/plugins/protocols/openaicontrols"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	aipcont "github.com/aiproxer/aiproxer/pkg/aipsdk/continuation"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/scope"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
-type continuationProfile struct{ frontendpipe.FrontendProfile }
-
-func (p continuationProfile) CompileProof(ctx context.Context, in frontendpipe.ProofInput) (frontendpipe.ProofOutput, error) {
-	if _, ok := responseOwner(ctx); ok {
-		return frontendpipe.ProofOutput{}, errors.New("openairesponses: stored responses require canonical execution")
-	}
-	return p.FrontendProfile.CompileProof(ctx, in)
-}
+const ProfileID = "openai_responses_v1"
 
 func responseOwner(ctx context.Context) (aipcont.Scope, bool) {
 	view, ok := scope.ScopeFromContext(ctx)
 	owner := aipcont.Scope{TenantID: view.TenantID.String(), PrincipalID: view.PrincipalID.String()}
 	return owner, ok && owner.PrincipalID != ""
+}
+
+func (h *Handler) synthesizedStoreFalseDefaults(ctx context.Context) (storeFalseByDefault, storeTrueWithoutPrincipal bool) {
+	_, owned := responseOwner(ctx)
+	return owned && h.Config.StatelessByDefault, !owned && !h.Config.StrictStore
 }
 
 type responseControlError struct {
@@ -71,9 +72,17 @@ func (h *Handler) prepareContinuation(ctx context.Context, dec *DecodedCreate) e
 		}
 		notStored := false
 		dec.store = &notStored
-		dec.Call.Extensions[openaicontrols.ResponsesStore] = json.RawMessage("false")
+		dec.Call.Extensions[openaicontrols.ResponsesStore] = jsoncodec.RawMessage("false")
 		observer, _ := h.Exec.(diag.ProtocolDegradationObserver)
 		diag.ReportProtocolDegradation(ctx, h.logger(), observer, diag.DegradedResponsesStoreWithoutPrincipal)
+		return nil
+	}
+	if owned && dec.store == nil && dec.previousResponseID == "" && h.Config.StatelessByDefault {
+		notStored := false
+		dec.store = &notStored
+		dec.Call.Extensions[openaicontrols.ResponsesStore] = jsoncodec.RawMessage("false")
+		observer, _ := h.Exec.(diag.ProtocolDegradationObserver)
+		diag.ReportProtocolDegradation(ctx, h.logger(), observer, diag.DegradedResponsesStoreStatelessByDefault)
 		return nil
 	}
 	store := owned && (dec.store == nil || *dec.store)
@@ -81,25 +90,18 @@ func (h *Handler) prepareContinuation(ctx context.Context, dec *DecodedCreate) e
 		return nil
 	}
 
-	newItems, err := continuationItems(dec.Call.Route, nil, dec.Call.Messages)
-	if err != nil {
-		if dec.store == nil && dec.previousResponseID == "" {
-			h.logger().WarnContext(ctx, "openairesponses: input could not be retained for continuation")
-			notStored := false
-			dec.store = &notStored
-			return nil
-		}
-		return responseControlError{http.StatusBadRequest, "unsupported_parameter", "input", "Input cannot be retained for continuation"}
+	// A record owns only the input suffix, never the active instruction envelope.
+	// Clone before clearing IDs; the decoded call and its restored spill handles
+	// are still live at the preparation boundary.
+	newItems := aipapi.CloneCall(aipapi.Call{Items: dec.Call.Items}).Items
+	for i := range newItems {
+		newItems[i].ID = ""
 	}
 	parentID := storedResponseID(dec.previousResponseID)
 	depth := 1
 	if dec.previousResponseID != "" {
-		withInstructions, err := continuationItems(dec.Call.Route, dec.Call.Instructions, dec.Call.Messages)
-		if err != nil {
-			return responseControlError{http.StatusBadRequest, "unsupported_parameter", "input", "Input cannot be materialized for continuation"}
-		}
 		trajectory, err := aipcont.Materialize(ctx, aipcont.MaterializeInput{
-			Store: h.ContinuationStore, Scope: owner, StartID: parentID, NewInput: newItems,
+			Store: h.ContinuationStore, Scope: owner, StartID: parentID,
 		})
 		if err != nil {
 			if errors.Is(err, aipcont.ErrStorageFailure) {
@@ -110,10 +112,22 @@ func (h *Handler) prepareContinuation(ctx context.Context, dec *DecodedCreate) e
 		if trajectory.Lineage.ProfileID != ProfileID {
 			return missingPreviousResponse()
 		}
-		instructionCount := len(dec.Call.Instructions)
+		// The continuation SDK clones stored records through JSON. The new input
+		// is already owned by this request, and can keep its spill handles.
+		bounds := aipcont.DefaultBounds()
+		if len(newItems) > bounds.MaxMaterializedItems-len(trajectory.Items) {
+			return missingPreviousResponse()
+		}
+		remaining := bounds.MaxMaterializedBytes - trajectory.TotalBytes
+		for _, item := range newItems {
+			size, err := canonicaljson.WriteItemJSON(io.Discard, item)
+			if err != nil || size > remaining {
+				return missingPreviousResponse()
+			}
+			remaining -= size
+		}
 		call := dec.Call
-		call.Items = append(withInstructions[:instructionCount:instructionCount], trajectory.Items...)
-		call.Instructions = nil
+		call.Items = append(trajectory.Items, newItems...)
 		call.Messages = nil
 		aipcont.MarkMaterialized(call)
 		if err := call.Validate(); err != nil {
@@ -123,6 +137,9 @@ func (h *Handler) prepareContinuation(ctx context.Context, dec *DecodedCreate) e
 		if strings.HasPrefix(dec.previousResponseID, interactiveResponsePrefix) {
 			dec.previousResponseID = storedWireResponseID(parentID)
 		}
+	}
+	if err := dec.Call.Validate(); err != nil {
+		return responseControlError{http.StatusBadRequest, "unsupported_parameter", "input", "Input is not a complete response trajectory"}
 	}
 	if !store {
 		return nil
@@ -150,19 +167,6 @@ func (h *Handler) prepareContinuation(ctx context.Context, dec *DecodedCreate) e
 	return nil
 }
 
-func continuationItems(route aipapi.RouteIntent, instructions, messages []aipapi.Message) ([]aipapi.Item, error) {
-	if len(instructions) == 0 && len(messages) == 0 {
-		return nil, nil
-	}
-	items, _, err := aipapi.ProjectLegacyToOrderedItems(aipapi.Call{
-		Route: route, Instructions: instructions, Messages: messages,
-	}, aipapi.DefaultOrderedItemProjectionTarget())
-	for i := range items {
-		items[i].ID = ""
-	}
-	return items, err
-}
-
 func (h *Handler) discardContinuation(ctx context.Context, turn *continuationTurn) {
 	if turn == nil || turn.saved {
 		return
@@ -181,22 +185,35 @@ func (h *Handler) discardContinuation(ctx context.Context, turn *continuationTur
 }
 
 func (turn *continuationTurn) finish(ctx context.Context, opts EncodeOptions, out []any, status string) error {
-	messages := make([]aipapi.Message, 0, len(out))
 	for _, item := range out {
-		raw, err := json.Marshal(item)
-		if err != nil {
-			return err
+		if m, ok := item.(map[string]any); ok {
+			for _, field := range []string{"arguments", "input"} {
+				if text, ok := m[field].(string); ok && !utf8.ValidString(text) {
+					return fmt.Errorf("openairesponses: output %s text is not valid UTF-8", field)
+				}
+			}
 		}
-		message, err := parseInputItem(raw, opts.namespaceTools, "")
-		if err != nil {
-			return err
-		}
-		messages = append(messages, message)
 	}
-	items, err := continuationItems(aipapi.RouteIntent{Selector: "continuation"}, nil, messages)
+	items := make([]aipapi.Item, 0, len(out))
+	for _, item := range out {
+		raw, err := jsoncodec.Marshal(item)
+		if err != nil {
+			return err
+		}
+		parsed, _, err := parseOrderedInputItem(raw, opts.namespaceTools, "")
+		if err != nil {
+			return err
+		}
+		for _, item := range parsed {
+			item.ID = ""
+			items = append(items, item)
+		}
+	}
+	input, err := aipapi.MaterializeBlobs(aipapi.Call{Items: turn.record.InputItems})
 	if err != nil {
 		return err
 	}
+	turn.record.InputItems = input.Items
 	turn.record.OutputItems = items
 	turn.record.Terminal = true
 	turn.record.Status = aipcont.RecordStatus(status)
@@ -244,7 +261,7 @@ func storedResponseID(responseID string) aipcont.ResponseID {
 	var data struct {
 		StoredID aipcont.ResponseID `json:"c"`
 	}
-	if json.Unmarshal(raw, &data) != nil {
+	if jsoncodec.Unmarshal(raw, &data) != nil {
 		return ""
 	}
 	return data.StoredID

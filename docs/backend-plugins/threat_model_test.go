@@ -34,7 +34,7 @@ func TestThreatModel_CoversRequiredControls(t *testing.T) {
 		"canonical events",
 		"diagredact",
 		"[redacted]",
-		"ADR 0008",
+		"hybrid optional connectors",
 	} {
 		if !strings.Contains(body, want) && !strings.Contains(strings.ToLower(body), strings.ToLower(want)) {
 			t.Errorf("threat-model.md missing %q", want)

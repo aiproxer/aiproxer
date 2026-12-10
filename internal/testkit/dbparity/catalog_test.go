@@ -13,14 +13,17 @@ func TestCatalog_Completeness(t *testing.T) {
 	t.Parallel()
 
 	cat := dbparity.DefaultCatalog()
-	if len(cat.Components) != 8 {
-		t.Fatalf("expected exactly 8 candidate components, got %d", len(cat.Components))
+	if len(cat.Components) != 11 {
+		t.Fatalf("expected exactly 11 candidate components, got %d", len(cat.Components))
 	}
 
 	expectedIDs := []string{
+		"admin-blocks",
+		"backend-overrides",
 		"concurrency-authority",
 		"continuity",
 		"control-plane-ledger",
+		"live-inventory",
 		"metering-journal",
 		"proxy-memory",
 		"secure-sessions",

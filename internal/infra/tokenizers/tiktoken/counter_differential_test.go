@@ -9,76 +9,19 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
-// Differential tests justify the spec-owned normalized walker change in
-// countCallTokens (Task 1.3 normalized item trajectory): the item-authority
-// walker must produce the exact same estimate for a legacy-message-authority
-// call and its equivalent item-authority call across text, tool, JSON, and
-// multimodal content shapes. Both authority forms flow through the single
-// aipapi.NormalizedItems traversal, so a legacy call and its hand-built item
-// equivalent must count identically (no authority-dependent drift).
-
-// legacyEquivalentItemCall builds the item-authority call that mirrors legacy's
-// Instructions + Messages content parts and the shared Tools/ToolChoice surface.
-func legacyEquivalentItemCall(legacy aipapi.Call) aipapi.Call {
-	var items []aipapi.Item
-	for i, msg := range legacy.Instructions {
-		role := msg.Role
-		if role == "" {
-			role = aipapi.RoleSystem
-		}
-		items = append(items, aipapi.Item{
-			Kind:    aipapi.ItemKindMessage,
-			ID:      "inst-" + string(rune('0'+i)),
-			Status:  aipapi.ItemStatusCompleted,
-			Role:    role,
-			Content: partsToContentPartsForTest(msg.Parts),
-		})
-	}
-	for i, msg := range legacy.Messages {
-		items = append(items, aipapi.Item{
-			Kind:    aipapi.ItemKindMessage,
-			ID:      "msg-" + string(rune('0'+i)),
-			Status:  aipapi.ItemStatusCompleted,
-			Role:    msg.Role,
-			Content: partsToContentPartsForTest(msg.Parts),
-		})
+// Plain content and the shared tool catalog retain their estimator counts
+// through the real converter; typed tool histories have separate framing.
+func legacyEquivalentItemCall(t *testing.T, legacy aipapi.Call) aipapi.Call {
+	t.Helper()
+	conversation := legacy
+	conversation.Instructions = nil
+	items, _, err := aipapi.ProjectLegacyToOrderedItems(conversation, aipapi.DefaultOrderedItemProjectionTarget())
+	if err != nil {
+		t.Fatal(err)
 	}
 	item := legacy
-	item.Items = items
+	item.Messages, item.Items = nil, items
 	return item
-}
-
-// partsToContentPartsForTest mirrors aipapi.partsToContentParts for the content
-// shapes the local counter can estimate (text, JSON, image ref).
-func partsToContentPartsForTest(parts []aipapi.Part) []aipapi.ContentPart {
-	var out []aipapi.ContentPart
-	for _, p := range parts {
-		switch p.Kind {
-		case aipapi.PartText:
-			out = append(out, aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: p.Text})
-		case aipapi.PartJSON:
-			out = append(out, aipapi.ContentPart{
-				Kind: aipapi.ContentPartJSON,
-				Text: string(p.Content),
-				Annotation: &aipapi.AnnotationPart{
-					Type: "json_content",
-					Data: p.Content,
-				},
-			})
-		case aipapi.PartImageRef:
-			var ann *aipapi.AnnotationPart
-			if len(p.Content) > 0 {
-				ann = &aipapi.AnnotationPart{Type: "image_detail", Data: p.Content}
-			}
-			out = append(out, aipapi.ContentPart{
-				Kind:       aipapi.ContentPartImageRef,
-				ImageRef:   p.ImageRef,
-				ImageMIME:  p.ImageMIME,
-				Annotation: ann,
-			})
-		}
-	}
-	return out
 }
 
 func assertLegacyItemDifferential(t *testing.T, legacy aipapi.Call) {
@@ -87,7 +30,16 @@ func assertLegacyItemDifferential(t *testing.T, legacy aipapi.Call) {
 	if err != nil {
 		t.Fatalf("NewCounter() error = %v", err)
 	}
-	item := legacyEquivalentItemCall(legacy)
+	item := legacyEquivalentItemCall(t, legacy)
+	if err := legacy.Validate(); err != nil {
+		t.Fatalf("legacy fixture: %v", err)
+	}
+	if err := item.Validate(); err != nil {
+		t.Fatalf("ordered fixture: %v", err)
+	}
+	if len(item.Instructions) != len(legacy.Instructions) {
+		t.Fatal("differential conversion moved the independent instruction envelope")
+	}
 	if !item.HasItemAuthority() {
 		t.Fatal("equivalent item call does not use item authority")
 	}

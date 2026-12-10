@@ -500,7 +500,7 @@ func barrierExecutorStream(t *testing.T, rig *barrierRig) *retryRecvStream {
 }
 
 // TestEmptyVisibleTurnRetryLoop_UncorrectableTurnsNeverArm pins the arm-time
-// rails: a large-body/wire turn and a completion-gate turn can never be
+// rails: a completion-gate turn can never be
 // corrected, so the receive loop must not buffer a prefix it would only
 // release again. The hold phase is sampled on the attempt's first backend read
 // - after the per-attempt arm decision - and the script must reach the client
@@ -517,13 +517,6 @@ func TestEmptyVisibleTurnRetryLoop_UncorrectableTurnsNeverArm(t *testing.T) {
 		ctx   context.Context
 		setup func(*retryRecvStream)
 	}{
-		{
-			name: "wire path",
-			ctx:  context.Background(),
-			setup: func(s *retryRecvStream) {
-				s.facts.wirePayload = &wireAttemptPayload{}
-			},
-		},
 		{name: "completion gates", ctx: completionGateContext(), setup: func(*retryRecvStream) {}},
 	}
 	for _, tc := range cases {

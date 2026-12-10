@@ -6,12 +6,38 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
-	"github.com/aiproxer/aiproxer/internal/core/diag"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/openailegacy"
+	"github.com/aiproxer/aiproxer/internal/plugins/protocols/openaicontrols"
 	"github.com/aiproxer/aiproxer/internal/testkit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/stretchr/testify/require"
 )
+
+func TestWriteNonStreamJSONMergesChatLogprobs(t *testing.T) {
+	t.Parallel()
+	es := aipapi.NewFixedEventStream([]aipapi.Event{
+		{Kind: aipapi.EventResponseStarted},
+		{Kind: aipapi.EventMessageStarted},
+		{Kind: aipapi.EventTextDelta, Delta: "a"},
+		openaicontrols.ChatLogprobsEvent(`{"content":[{"token":"a","logprob":-0.5}],"refusal":null}`),
+		{Kind: aipapi.EventTextDelta, Delta: "b"},
+		openaicontrols.ChatLogprobsEvent(`{"content":[{"token":"b","logprob":-0.25}],"refusal":[]}`),
+		{Kind: aipapi.EventResponseFinished},
+	})
+	rec := httptest.NewRecorder()
+	call := &aipapi.Call{Extensions: mustModelExt(t, "gpt-4o-mini")}
+	require.NoError(t, openailegacy.WriteNonStreamJSON(t.Context(), rec, call, es, openailegacy.EncodeOptions{}))
+	var response struct {
+		Choices []struct {
+			Logprobs json.RawMessage `json:"logprobs"`
+		} `json:"choices"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
+	require.Len(t, response.Choices, 1)
+	require.JSONEq(t, `{"content":[{"token":"a","logprob":-0.5},{"token":"b","logprob":-0.25}],"refusal":[]}`, string(response.Choices[0].Logprobs))
+}
 
 func TestWriteNonStreamJSON_matchesGolden(t *testing.T) {
 	t.Parallel()
@@ -79,14 +105,14 @@ func TestWriteNonStreamJSONUsesClientVisibleScopedUsage(t *testing.T) {
 	}
 }
 
-func TestWriteNonStreamJSON_defaultsAreDeterministic(t *testing.T) {
+func TestWriteNonStreamJSON_defaultsUseOpaqueID(t *testing.T) {
 	t.Parallel()
-	es := aipapi.NewFixedEventStream([]aipapi.Event{
+	events := []aipapi.Event{
 		{Kind: aipapi.EventResponseStarted},
 		{Kind: aipapi.EventMessageStarted},
 		{Kind: aipapi.EventTextDelta, Delta: "stable"},
 		{Kind: aipapi.EventResponseFinished},
-	})
+	}
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "x:y"},
 		Messages: []aipapi.Message{{
@@ -94,8 +120,9 @@ func TestWriteNonStreamJSON_defaultsAreDeterministic(t *testing.T) {
 		}},
 		Extensions: mustModelExt(t, "gpt-4o-mini"),
 	}
+	before := time.Now().Unix()
 	rec := httptest.NewRecorder()
-	if err := openailegacy.WriteNonStreamJSON(t.Context(), rec, call, es, openailegacy.EncodeOptions{}); err != nil {
+	if err := openailegacy.WriteNonStreamJSON(t.Context(), rec, call, aipapi.NewFixedEventStream(events), openailegacy.EncodeOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	var v struct {
@@ -110,12 +137,11 @@ func TestWriteNonStreamJSON_defaultsAreDeterministic(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &v); err != nil {
 		t.Fatal(err)
 	}
-	wantID := "chatcmpl_" + diag.StableCallToken(call)
-	if v.ID != wantID {
-		t.Fatalf("completion id %q, want %q", v.ID, wantID)
+	if !strings.HasPrefix(v.ID, "chatcmpl_") || len(v.ID) == len("chatcmpl_") {
+		t.Fatalf("completion id %q, want nonempty opaque ID", v.ID)
 	}
-	if v.Created != diag.StableUnix(call) {
-		t.Fatalf("created %d, want %d", v.Created, diag.StableUnix(call))
+	if v.Created < before || v.Created > time.Now().Unix() {
+		t.Fatalf("created %d, outside wall clock window", v.Created)
 	}
 	var content string
 	if err := json.Unmarshal(v.Choices[0].Message.Content, &content); err != nil {
@@ -123,6 +149,19 @@ func TestWriteNonStreamJSON_defaultsAreDeterministic(t *testing.T) {
 	}
 	if len(v.Choices) != 1 || content != "stable" {
 		t.Fatalf("choices: %+v content=%q", v.Choices, content)
+	}
+	second := httptest.NewRecorder()
+	if err := openailegacy.WriteNonStreamJSON(t.Context(), second, call, aipapi.NewFixedEventStream(events), openailegacy.EncodeOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	var next struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(second.Body.Bytes(), &next); err != nil {
+		t.Fatal(err)
+	}
+	if next.ID == "" || next.ID == v.ID {
+		t.Fatalf("separate responses have same or missing ID: %q, %q", v.ID, next.ID)
 	}
 }
 

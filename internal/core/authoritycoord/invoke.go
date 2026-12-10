@@ -19,6 +19,20 @@ func invokeAdmitRequest(ctx context.Context, p authority.RequestProvider, in aut
 	return p.AdmitRequest(ctx, in)
 }
 
+// UsesRequestModel reports whether any slot declares model-scoped policy.
+// The need is registration-time slot data, so no provider code runs here.
+func (c *RequestCoordinator) UsesRequestModel() bool {
+	if c == nil {
+		return false
+	}
+	for _, slot := range c.Slots {
+		if slot.NeedsRequestModel {
+			return true
+		}
+	}
+	return false
+}
+
 func invokeAdmitAttempt(ctx context.Context, p authority.AttemptProvider, in authority.AttemptAdmission) (d authority.Decision, err error) {
 	if p == nil {
 		return authority.Decision{Kind: authority.DecisionAllow}, nil

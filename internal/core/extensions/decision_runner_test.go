@@ -10,6 +10,18 @@ import (
 	sdkhooks "github.com/aiproxer/aiproxer/pkg/aipsdk/hooks"
 )
 
+type runnerProviderID string
+
+func (p runnerProviderID) ID() string { return string(p) }
+
+func runTestBoundedCall[T any](ctx context.Context, ev *DecisionEvidence, stage, provider string, call *aipapi.Call, run func(context.Context, *aipapi.Call) (T, error)) boundedProviderResult[T] {
+	res, err := runBoundedCall(ctx, nil, ev, stage, runnerProviderID(provider), call, run)
+	if err != nil {
+		res.Err = err
+	}
+	return res
+}
+
 func runnerTestCall(text string) *aipapi.Call {
 	return &aipapi.Call{
 		Messages: []aipapi.Message{{
@@ -43,7 +55,7 @@ func TestRunBoundedCall_CloneSnapshotSurvivesLateTimedOutProvider(t *testing.T) 
 
 	result := make(chan boundedProviderResult[struct{}], 1)
 	go func() {
-		result <- runBoundedCall(t.Context(), ev, "stage", "prov", call, func(ctx context.Context, target *aipapi.Call) (struct{}, error) {
+		result <- runTestBoundedCall(t.Context(), ev, "stage", "prov", call, func(ctx context.Context, target *aipapi.Call) (struct{}, error) {
 			<-release
 			observed <- runnerTestText(target)
 			return struct{}{}, ctx.Err()
@@ -73,7 +85,7 @@ func TestRunBoundedCall_CommitOnlyOnSuccessAndNotOnTimeout(t *testing.T) {
 		t.Parallel()
 		ev := &DecisionEvidence{TimeoutBudget: StaticTimeoutBudgetSource{Budget: 5 * time.Second}}
 		call := runnerTestCall("before")
-		res := runBoundedCall(t.Context(), ev, "stage", "prov", call, func(_ context.Context, target *aipapi.Call) (struct{}, error) {
+		res := runTestBoundedCall(t.Context(), ev, "stage", "prov", call, func(_ context.Context, target *aipapi.Call) (struct{}, error) {
 			setRunnerTestText(target, "bounded")
 			return struct{}{}, nil
 		})
@@ -90,7 +102,7 @@ func TestRunBoundedCall_CommitOnlyOnSuccessAndNotOnTimeout(t *testing.T) {
 		ev := &DecisionEvidence{TimeoutBudget: StaticTimeoutBudgetSource{Budget: 20 * time.Millisecond}}
 		call := runnerTestCall("before")
 		release := make(chan struct{})
-		res := runBoundedCall(t.Context(), ev, "stage", "prov", call, func(ctx context.Context, target *aipapi.Call) (struct{}, error) {
+		res := runTestBoundedCall(t.Context(), ev, "stage", "prov", call, func(ctx context.Context, target *aipapi.Call) (struct{}, error) {
 			<-release
 			setRunnerTestText(target, "late")
 			return struct{}{}, ctx.Err()
@@ -110,7 +122,7 @@ func TestRunBoundedCall_CommitOnlyOnSuccessAndNotOnTimeout(t *testing.T) {
 		parent, cancel := context.WithCancel(t.Context())
 		cancel()
 		call := runnerTestCall("before")
-		res := runBoundedCall(parent, ev, "stage", "prov", call, func(ctx context.Context, target *aipapi.Call) (struct{}, error) {
+		res := runTestBoundedCall(parent, ev, "stage", "prov", call, func(ctx context.Context, target *aipapi.Call) (struct{}, error) {
 			<-ctx.Done()
 			setRunnerTestText(target, "canceled")
 			return struct{}{}, ctx.Err()
@@ -158,7 +170,7 @@ func TestRunBoundedCall_ZeroTimeoutSkipsCloneAndDeadline(t *testing.T) {
 	ev := &DecisionEvidence{TimeoutBudget: DefaultTimeoutBudgetSource{}}
 	call := runnerTestCall("before")
 	var directCtx context.Context
-	res := runBoundedCall(t.Context(), ev, "stage", "prov", call, func(ctx context.Context, target *aipapi.Call) (struct{}, error) {
+	res := runTestBoundedCall(t.Context(), ev, "stage", "prov", call, func(ctx context.Context, target *aipapi.Call) (struct{}, error) {
 		directCtx = ctx
 		if target != call {
 			t.Fatal("zero-timeout path must run against live call")

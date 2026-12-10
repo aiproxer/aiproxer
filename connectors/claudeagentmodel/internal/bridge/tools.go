@@ -4,11 +4,12 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -48,9 +49,9 @@ type ToolSpec struct {
 	// MCPName is the short name published by the transient MCP server.
 	MCPName string `json:"mcp_name"`
 	// NativeName is the model-visible mcp__aiproxer__<short> name.
-	NativeName  string          `json:"native_name"`
-	Description string          `json:"description,omitempty"`
-	Parameters  json.RawMessage `json:"parameters"`
+	NativeName  string               `json:"native_name"`
+	Description string               `json:"description,omitempty"`
+	Parameters  jsoncodec.RawMessage `json:"parameters"`
 }
 
 // Catalog is one deterministic, bounded tool snapshot for a single SDK step.
@@ -177,7 +178,7 @@ func BuildCatalog(tools []aipapi.ToolDef, choice aipapi.ToolChoice, strict bool)
 			MCPName:     mcpName,
 			NativeName:  native,
 			Description: tool.Description,
-			Parameters:  append(json.RawMessage(nil), tool.Parameters...),
+			Parameters:  append(jsoncodec.RawMessage(nil), tool.Parameters...),
 		}
 		specs = append(specs, spec)
 		byMCP[mcpName] = spec
@@ -231,7 +232,7 @@ func validateToolDef(tool aipapi.ToolDef) error {
 		return fmt.Errorf("%w: parameters for %q are not valid UTF-8", errToolCatalog, name)
 	}
 	var probe any
-	if err := json.Unmarshal(params, &probe); err != nil {
+	if err := jsoncodec.Unmarshal(params, &probe); err != nil {
 		return fmt.Errorf("%w: parameters for %q are not valid JSON", errToolCatalog, name)
 	}
 	schema, ok := probe.(map[string]any)
@@ -498,7 +499,7 @@ func schemaNumber(value any) (float64, bool) {
 		return float64(typed), true
 	case int64:
 		return float64(typed), true
-	case json.Number:
+	case jsoncodec.Number:
 		parsed, err := typed.Float64()
 		if err != nil {
 			return 0, false
@@ -510,7 +511,7 @@ func schemaNumber(value any) (float64, bool) {
 
 func isJSONNumber(value any) bool {
 	switch value.(type) {
-	case float64, float32, int, int64, json.Number:
+	case float64, float32, int, int64, jsoncodec.Number:
 		return true
 	}
 	return false
@@ -527,7 +528,7 @@ func schemaInteger(value any) (int64, bool) {
 		return int64(typed), true
 	case int64:
 		return typed, true
-	case json.Number:
+	case jsoncodec.Number:
 		parsed, err := typed.Int64()
 		if err != nil {
 			return 0, false

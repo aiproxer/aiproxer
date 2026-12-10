@@ -78,14 +78,14 @@ func NormalizeLimits(limits Limits) Limits {
 	return jsonshape.NormalizeLimits(limits)
 }
 
-// Preflight validates JSON size and shape using streaming decoder tokens.
+// Preflight validates JSON size and shape without buffering scalar tokens.
 func Preflight(data []byte, limits Limits) (Result, error) {
 	return PreflightWithContext(context.Background(), data, limits)
 }
 
-// PreflightWithContext is Preflight with request-cancellation checks at token boundaries.
+// PreflightWithContext is Preflight with request-cancellation checks as it scans.
 func PreflightWithContext(ctx context.Context, data []byte, limits Limits) (Result, error) {
-	result, err := jsonshape.PreflightWithContext(ctx, data, limits)
+	result, err := jsonshape.ScanPreflight(ctx, data, limits)
 	return result, mapError(err)
 }
 

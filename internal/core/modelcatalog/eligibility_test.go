@@ -136,7 +136,7 @@ func TestEligibilityResolver_itemAuthorityCountsToolResult(t *testing.T) {
 		},
 		{
 			Kind: aipapi.ItemKindToolCall, ID: "tc-1", Status: aipapi.ItemStatusCompleted,
-			ToolCall: &aipapi.ToolCallItem{CallID: "call-1", Name: "lookup", Arguments: json.RawMessage(`{"q":"widget"}`)},
+			ToolCall: toolCallFixture("call-1", "lookup", json.RawMessage(`{"q":"widget"}`)),
 		},
 		{
 			Kind: aipapi.ItemKindToolResult, ID: "tr-1", Status: aipapi.ItemStatusCompleted,

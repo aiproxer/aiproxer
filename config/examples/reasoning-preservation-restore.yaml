@@ -1,4 +1,4 @@
-# NO-KEY LOCAL STUB — config-validation dogfood only (issue #157).
+# NO-KEY LOCAL STUB — config-validation dogfood only.
 # action: restore — wiring proves check-config/routes/inventory; stub has no reasoning stream.
 # Behavioral E2E: TestPhase5_* (internal/core/runtime, reasoningpreservation).
 # Operator guide: docs/reasoning-output-preservation.md

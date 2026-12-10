@@ -3,16 +3,18 @@ package geminigenerate
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"net/url"
 	"strings"
 
+	"github.com/aiproxer/aiproxer/internal/blobread"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols/mediaurl"
+	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols/streamjson"
 	"github.com/aiproxer/aiproxer/internal/safecast"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 	"google.golang.org/genai"
 )
 
@@ -53,7 +55,7 @@ func resolveModel(cand routing.AttemptCandidate, call aipapi.Call) string {
 		raw, ok := call.Extensions[extModelJSONKey]
 		if ok && len(raw) > 0 {
 			var s string
-			if json.Unmarshal(raw, &s) == nil {
+			if jsoncodec.Unmarshal(raw, &s) == nil {
 				return strings.TrimSpace(s)
 			}
 		}
@@ -70,25 +72,22 @@ func StreamParamsForCall(call *aipapi.Call, cand routing.AttemptCandidate) (Stre
 	if err := call.Validate(); err != nil {
 		return StreamParams{}, fmt.Errorf("gemini: validate call: %w", err)
 	}
+	return streamParamsForCall(call, cand)
+}
+
+func streamParamsForCall(call *aipapi.Call, cand routing.AttemptCandidate) (StreamParams, error) {
 	model := resolveModel(cand, *call)
 	if model == "" {
 		return StreamParams{}, fmt.Errorf("gemini: model is required (route candidate or %s extension)", extModelJSONKey)
 	}
 
-	messages, leadingInstructions, err := protocols.SplitOpenAILeadingInstructions(call)
+	inputs, err := generateInputsForCall(*call, model)
 	if err != nil {
 		return StreamParams{}, err
-	}
-	if err := checkExternalMediaForModel(model, messages); err != nil {
-		return StreamParams{}, err
-	}
-	contents, err := buildContents(messages)
-	if err != nil {
-		return StreamParams{}, fmt.Errorf("gemini: build contents: %w", err)
 	}
 
 	cfg := &genai.GenerateContentConfig{
-		SystemInstruction: buildSystemInstruction(call.Instructions, leadingInstructions),
+		SystemInstruction: inputs.SystemInstruction,
 	}
 
 	o := call.Options
@@ -130,7 +129,67 @@ func StreamParamsForCall(call *aipapi.Call, cand routing.AttemptCandidate) (Stre
 		cfg.ToolConfig = toolConfigFromChoice(call.ToolChoice, len(call.Tools))
 	}
 
-	return StreamParams{Model: model, Contents: contents, Config: cfg}, nil
+	return StreamParams{Model: model, Contents: inputs.Contents, Config: cfg}, nil
+}
+
+type generateInputs struct {
+	Contents          []*genai.Content
+	SystemInstruction *genai.Content
+}
+
+// prepareStreamParams validates the canonical call before text blobs become
+// markers, then projects spilled text for streaming splices. Tool-result
+// payloads keep the adapter's FunctionResponse mapping and are materialized.
+func prepareStreamParams(ctx context.Context, call aipapi.Call, cand routing.AttemptCandidate) (StreamParams, streamjson.Fragments, error) {
+	if err := call.Validate(); err != nil {
+		return StreamParams{}, streamjson.Fragments{}, fmt.Errorf("gemini: validate call: %w", err)
+	}
+	projected, fragments, err := streamjson.ProjectJoinedInstructions(ctx, call, streamjson.GeminiToolResult)
+	if err != nil {
+		return StreamParams{}, streamjson.Fragments{}, err
+	}
+	if aipapi.HasContentBlobs(projected) {
+		projected, err = aipapi.MaterializeBlobs(projected)
+		if err != nil {
+			return StreamParams{}, streamjson.Fragments{}, fmt.Errorf("gemini: materialize request: %w", err)
+		}
+	}
+	sp, err := streamParamsForCall(&projected, cand)
+	return sp, fragments, err
+}
+
+func generateInputsForCall(call aipapi.Call, model string) (generateInputs, error) {
+	inline := call
+	if blobread.HasLegacyBlobs(call) {
+		var err error
+		inline, err = blobread.MaterializeLegacyCall(call)
+		if err != nil {
+			return generateInputs{}, fmt.Errorf("gemini: materialize request: %w", err)
+		}
+	}
+	messages, leadingInstructions, err := protocols.SplitOpenAILeadingInstructions(&inline)
+	if err != nil {
+		return generateInputs{}, err
+	}
+	if inline.Invocation.Operation == aipapi.OperationOpenAIChatCompletions {
+		// Direct Chat decode keeps developer messages in-input with their
+		// role (legacy decode mapped them to system at the edge, where
+		// the split above could hoist them). Gemini has no developer wire
+		// role, so hoist the contiguous leading developer/system prefix
+		// into the system instruction exactly as the legacy split did.
+		messages, leadingInstructions, err = hoistLeadingDeveloperMessages(messages, leadingInstructions)
+		if err != nil {
+			return generateInputs{}, err
+		}
+	}
+	if err := checkExternalMediaForModel(model, messages); err != nil {
+		return generateInputs{}, err
+	}
+	contents, err := buildContents(messages)
+	if err != nil {
+		return generateInputs{}, fmt.Errorf("gemini: build contents: %w", err)
+	}
+	return generateInputs{Contents: contents, SystemInstruction: buildSystemInstruction(inline.Instructions, leadingInstructions)}, nil
 }
 
 func checkExternalMediaForModel(model string, messages []aipapi.Message) error {
@@ -173,6 +232,26 @@ func isExternalMediaURL(ref string) bool {
 	})
 }
 
+// hoistLeadingDeveloperMessages moves the contiguous leading
+// developer/system prefix of messages into leadingInstructions as text
+// parts, mirroring SplitLeadingSystemInstructions' text-only rule.
+func hoistLeadingDeveloperMessages(messages []aipapi.Message, leadingInstructions []string) ([]aipapi.Message, []string, error) {
+	for i, message := range messages {
+		if message.Role != aipapi.RoleDeveloper && message.Role != aipapi.RoleSystem {
+			return messages[i:], leadingInstructions, nil
+		}
+		for _, part := range message.Parts {
+			if part.Kind != aipapi.PartText {
+				return nil, nil, &aipapi.RejectError{Reason: "leading system message supports text parts only"}
+			}
+			if part.Text != "" {
+				leadingInstructions = append(leadingInstructions, part.Text)
+			}
+		}
+	}
+	return nil, nil, &aipapi.RejectError{Reason: "conversation requires at least one non-system message"}
+}
+
 func buildSystemInstruction(instructions []aipapi.Message, leadingInstructions []string) *genai.Content {
 	var parts []*genai.Part
 	if text := aipapi.JoinInstructionText(instructions); text != "" {
@@ -200,7 +279,25 @@ func buildContents(messages []aipapi.Message) ([]*genai.Content, error) {
 	if len(out) == 0 {
 		return nil, fmt.Errorf("gemini: no contents")
 	}
-	return out, nil
+	return mergeConsecutiveSameRoleContents(out), nil
+}
+
+// mergeConsecutiveSameRoleContents folds adjacent contents with the same wire
+// role into one, preserving part order. Gemini requires strict user/model
+// alternation and rejects consecutive same-role turns, which reverse
+// projection of split items (one message per parallel call or result) would
+// otherwise produce. This mirrors mergeConsecutiveAnthropicMessages.
+func mergeConsecutiveSameRoleContents(contents []*genai.Content) []*genai.Content {
+	merged := make([]*genai.Content, 0, len(contents))
+	for _, c := range contents {
+		if len(merged) > 0 && merged[len(merged)-1].Role == c.Role {
+			prev := merged[len(merged)-1]
+			prev.Parts = append(prev.Parts, c.Parts...)
+			continue
+		}
+		merged = append(merged, c)
+	}
+	return merged
 }
 
 func messageToContent(m aipapi.Message, toolNames map[string]string) (*genai.Content, error) {
@@ -368,7 +465,7 @@ func buildTools(tools []aipapi.ToolDef) ([]*genai.Tool, error) {
 		}
 		if len(t.Parameters) > 0 {
 			var raw any
-			if err := json.Unmarshal(t.Parameters, &raw); err != nil {
+			if err := jsoncodec.Unmarshal(t.Parameters, &raw); err != nil {
 				return nil, fmt.Errorf("gemini: tool %q parameters: %w", t.Name, err)
 			}
 			fd.ParametersJsonSchema = raw

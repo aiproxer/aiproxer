@@ -1,8 +1,9 @@
 package aipapi
 
 import (
-	"encoding/json"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // explicitCompletionNames is the minimal conservative canonical contract for
@@ -52,7 +53,7 @@ func IsExplicitCompletionItem(item Item) bool {
 	if !IsExplicitCompletionToolName(item.ToolCall.Name) {
 		return false
 	}
-	if len(item.ToolCall.Arguments) > 0 && !json.Valid(item.ToolCall.Arguments) {
+	if len(item.ToolCall.Arguments) > 0 && !jsoncodec.Valid([]byte(item.ToolCall.Arguments)) {
 		return false
 	}
 	return true
@@ -100,7 +101,7 @@ func HasExplicitCompletion(items []Item) bool {
 		}
 		// ToolResult must be well-formed (validated elsewhere) and present.
 		// Require at least output or parts to count as executed evidence.
-		if it.ToolResult.Output == "" && len(it.ToolResult.Parts) == 0 {
+		if it.ToolResult.OutputLen() == 0 && len(it.ToolResult.Parts) == 0 {
 			continue
 		}
 		return true

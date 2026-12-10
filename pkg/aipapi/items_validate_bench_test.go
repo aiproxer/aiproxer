@@ -27,13 +27,9 @@ func benchValidateItemHistoryCall(items int) aipapi.Call {
 			})
 		case 1:
 			out = append(out, aipapi.Item{
-				ID:   id,
-				Kind: aipapi.ItemKindToolCall,
-				ToolCall: &aipapi.ToolCallItem{
-					CallID:    fmt.Sprintf("call_%d", i),
-					Name:      "search",
-					Arguments: []byte("{\"q\":\"needle\"}"),
-				},
+				ID:       id,
+				Kind:     aipapi.ItemKindToolCall,
+				ToolCall: toolCallWithArguments(fmt.Sprintf("call_%d", i), "search", []byte("{\"q\":\"needle\"}")),
 			})
 		case 2:
 			out = append(out, aipapi.Item{

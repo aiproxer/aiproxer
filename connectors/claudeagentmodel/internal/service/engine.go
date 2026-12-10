@@ -636,13 +636,15 @@ func (e *engine) Open(ctx context.Context, call *aipapi.Call) (aipapi.ManagedEve
 			Detail: "one request may return at most one new tool result in this connector slice",
 		})
 	case len(trailing) == 1 && hasTrailing:
-		nameOnly := bridge.IsNameOnlyResult(*call, trailing[0])
 		shape := bridge.ClassifyContinuation(*call, trailing[0].CallID)
-		if nameOnly {
-			_, shape, err = bridge.NameContinuation(*call, trailing[0].Name)
+		var nameProof *bridge.NameProof
+		if bridge.IsNameOnlyResult(*call, trailing[0]) {
+			proof, nameShape, err := bridge.NameContinuation(*call, trailing[0].Name)
 			if err != nil {
 				return nil, classifyEngineError(err)
 			}
+			shape = nameShape
+			nameProof = &proof
 		}
 		switch shape {
 		case bridge.ContinuationReady, bridge.ContinuationNoCall, bridge.ContinuationCallThenText:
@@ -652,7 +654,7 @@ func (e *engine) Open(ctx context.Context, call *aipapi.Call) (aipapi.ManagedEve
 					Detail: "previous_response_id does not carry the committed assistant tool call",
 				})
 			}
-			stream, err := e.continueTurn(ctx, call, model, effort, catalog, warnings, requestID, trailing[0])
+			stream, err := e.continueTurn(ctx, call, model, effort, catalog, warnings, requestID, trailing[0], nameProof)
 			if err == nil {
 				return stream, nil
 			}
@@ -748,9 +750,9 @@ func (e *engine) startTurn(ctx context.Context, call *aipapi.Call, model, effort
 	return wrapStream(turn, allWarnings), nil
 }
 
-func (e *engine) continueTurn(ctx context.Context, call *aipapi.Call, model, effort string, catalog *bridge.Catalog, warnings []aipapi.Event, requestID string, result bridge.ToolResult) (aipapi.ManagedEventStream, error) {
+func (e *engine) continueTurn(ctx context.Context, call *aipapi.Call, model, effort string, catalog *bridge.Catalog, warnings []aipapi.Event, requestID string, result bridge.ToolResult, nameProof *bridge.NameProof) (aipapi.ManagedEventStream, error) {
 	sessionKey := strings.TrimSpace(call.Session.AuthoritativeSessionID)
-	nameOnly := bridge.IsNameOnlyResult(*call, result)
+	nameOnly := nameProof != nil
 	var (
 		session *bridge.Session
 		pending bridge.PendingCall
@@ -758,24 +760,7 @@ func (e *engine) continueTurn(ctx context.Context, call *aipapi.Call, model, eff
 		err     error
 	)
 	if nameOnly {
-		nameProof, shape, nameErr := bridge.NameContinuation(*call, result.Name)
-		if nameErr != nil {
-			return nil, classifyEngineError(nameErr)
-		}
-		switch shape {
-		case bridge.ContinuationReady, bridge.ContinuationNoCall:
-		case bridge.ContinuationAmbiguous:
-			return nil, classifyEngineError(&bridge.ContinuationError{
-				Code:   bridge.CodeAmbiguousContinuation,
-				Detail: "more than one visible name-only tool call could be the committed one",
-			})
-		default:
-			return nil, classifyEngineError(&bridge.ContinuationError{
-				Code:   bridge.CodeContinuationMismatch,
-				Detail: "the request history does not select one committed name-only tool call",
-			})
-		}
-		session, err = e.sessions.LookupName(nameProof, sessionKey)
+		session, err = e.sessions.LookupName(*nameProof, sessionKey)
 		if errors.Is(err, bridge.ErrNoPending) {
 			return nil, bridge.ErrNoPending
 		}
@@ -790,10 +775,14 @@ func (e *engine) continueTurn(ctx context.Context, call *aipapi.Call, model, eff
 			})
 		}
 		pending = snapshot
-		if err := bridge.MatchNamePending(&pending, nameProof); err != nil {
+		if err := bridge.MatchNamePending(&pending, *nameProof); err != nil {
 			return nil, classifyEngineError(err)
 		}
 		proof = bridge.ContinuationProof{Prefix: nameProof.Prefix, ArgsDigest: nameProof.ArgsDigest}
+		proof.TranscriptPrefix, err = nameProof.Transcript(*call)
+		if err != nil {
+			return nil, classifyEngineError(err)
+		}
 	} else {
 		session, err = e.sessions.Lookup(result.CallID, sessionKey)
 		if errors.Is(err, bridge.ErrNoPending) {
@@ -833,10 +822,6 @@ func (e *engine) continueTurn(ctx context.Context, call *aipapi.Call, model, eff
 			WarningMessage: "the continuation request omitted its tool definitions; the parked tool snapshot was retained so the native turn can finish",
 		})
 	}
-	transcript, err := bridge.VisiblePrefixDigest(*call)
-	if err != nil {
-		return nil, classifyEngineError(err)
-	}
 	turn, err := session.Resume(ctx, bridge.ResumeSpec{
 		CallID:           pending.CallID,
 		NameOnly:         nameOnly,
@@ -848,7 +833,7 @@ func (e *engine) continueTurn(ctx context.Context, call *aipapi.Call, model, eff
 		Effort:           effort,
 		Result:           result,
 		ItemAuthority:    call.HasItemAuthority(),
-		TranscriptPrefix: transcript,
+		TranscriptPrefix: proof.TranscriptPrefix,
 	}, requestID)
 	if err != nil {
 		return nil, classifyEngineError(err)

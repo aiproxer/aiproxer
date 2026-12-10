@@ -4,10 +4,75 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
+
+func TestArgumentTextProjection_ExactDocumentsAndHonestOpaqueRefusal(t *testing.T) {
+	for _, text := range []string{` {"x": 1} `, `"{\"x\":1}"`, " null ", `{"x":"` + strings.Repeat("x", 262136) + `"}`} {
+		legacy := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartJSON, ToolCallID: "c", ToolName: "work", Content: []byte(text)}}}}}
+		items, _, err := aipapi.ProjectLegacyToOrderedItems(legacy, aipapi.DefaultOrderedItemProjectionTarget())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(items) != 1 || items[0].ToolCall.Arguments != text {
+			t.Fatal("legacy document spelling changed")
+		}
+		call := aipapi.Call{Items: items}
+		view, err := aipapi.ProjectItemsToLegacyView(call, aipapi.DefaultLegacyProjectionTarget(nil, aipapi.ReasoningReplaySupport{}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(view.Messages[0].Parts[0].Content) != text {
+			t.Fatal("reverse document spelling changed")
+		}
+		view.Messages[0].Parts[0].Content[0] = 'x'
+		if call.Items[0].ToolCall.Arguments != text || string(legacy.Messages[0].Parts[0].Content) != text {
+			t.Fatal("projection must isolate enclosing mutable surfaces")
+		}
+	}
+	for _, text := range []string{"", " \t\r\n", "not JSON {"} {
+		call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{CallID: "c", Name: "work", Arguments: text}}}}
+		if err := call.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := aipapi.ProjectItemsToLegacyView(call, aipapi.DefaultLegacyProjectionTarget(nil, aipapi.ReasoningReplaySupport{})); err == nil {
+			t.Fatal("opaque ordinary text must not be silently quoted as a document")
+		}
+		call.Items[0].ToolCall.CustomTool = true
+		view, err := aipapi.ProjectItemsToLegacyView(call, aipapi.DefaultLegacyProjectionTarget(nil, aipapi.ReasoningReplaySupport{}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !view.Messages[0].Parts[0].CustomTool {
+			t.Fatal("custom kind changed")
+		}
+		var got string
+		if err := json.Unmarshal(view.Messages[0].Parts[0].Content, &got); err != nil || got != text {
+			t.Fatalf("custom text changed: %v", err)
+		}
+	}
+}
+
+func TestProjectItemsToLegacyView_ExplicitEmptyFunctionResult(t *testing.T) {
+	call := aipapi.Call{Items: []aipapi.Item{
+		{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{CallID: "c", Name: "read", Arguments: "{}"}},
+		{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{CallID: "c"}},
+	}}
+	view, err := aipapi.ProjectItemsToLegacyView(call, aipapi.DefaultLegacyProjectionTarget(nil, aipapi.ReasoningReplaySupport{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(view.Messages) != 2 || view.Messages[1].Role != aipapi.RoleTool || len(view.Messages[1].Parts) != 1 {
+		t.Fatalf("result disappeared: %+v", view.Messages)
+	}
+	part := view.Messages[1].Parts[0]
+	if part.Kind != aipapi.PartToolResult || part.ToolCallID != "c" || part.ToolName != "" || part.Text != "" || len(part.Content) != 0 {
+		t.Fatalf("explicit empty result changed: %+v", part)
+	}
+}
 
 func TestProjectItemsToLegacyView_portableMessageTrajectory(t *testing.T) {
 	t.Parallel()
@@ -39,7 +104,7 @@ func TestProjectItemsToLegacyView_portableMessageTrajectory(t *testing.T) {
 				ToolCall: &aipapi.ToolCallItem{
 					CallID:    "call_abc",
 					Name:      "weather",
-					Arguments: json.RawMessage(`{"city":"SF"}`),
+					Arguments: `{"city":"SF"}`,
 				},
 			},
 			{
@@ -73,6 +138,30 @@ func TestProjectItemsToLegacyView_portableMessageTrajectory(t *testing.T) {
 	}
 	if got.Messages[2].Role != aipapi.RoleTool {
 		t.Fatalf("tool result projection=%#v", got.Messages[2])
+	}
+
+	adapted, positions, err := aipapi.AdaptCallForCandidateWithPositions(call, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []aipapi.AuthorityPosition{
+		{Region: aipapi.AuthorityInstructions, Index: 0},
+		{Region: aipapi.AuthorityMessages, Index: 0},
+		{Region: aipapi.AuthorityMessages, Index: 1},
+		{Region: aipapi.AuthorityMessages, Index: 2},
+	}
+	if !slices.Equal(positions, want) {
+		t.Fatalf("positions=%v want=%v", positions, want)
+	}
+	for i, entry := range aipapi.AuthorityOccurrences(adapted) {
+		if entry.Position != want[i] || entry.Kind != aipapi.ItemKindMessage {
+			t.Fatalf("adapted occurrence[%d]=%+v", i, entry)
+		}
+	}
+	itemTarget := aipapi.DefaultLegacyProjectionTarget(aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems, aipapi.CapabilityTools), aipapi.ReasoningReplaySupport{})
+	_, positions, err = aipapi.AdaptCallForCandidateWithPositions(adapted, itemTarget)
+	if err != nil || positions != nil {
+		t.Fatalf("non-message conversion positions=%v err=%v", positions, err)
 	}
 }
 
@@ -205,8 +294,8 @@ func TestProjectLegacyToOrderedItems_preservesStructuredToolResultContent(t *tes
 		want    string
 	}{
 		{name: "object", content: json.RawMessage(`{"ok":true,"error":null}`), want: `{"ok":true,"error":null}`},
-		{name: "json string", content: json.RawMessage(`"contents"`), want: `contents`},
-		{name: "json number string", content: json.RawMessage(`"42"`), want: `42`},
+		{name: "json string", content: json.RawMessage(`"contents"`), want: `"contents"`},
+		{name: "json number string", content: json.RawMessage(`"42"`), want: `"42"`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -720,4 +809,51 @@ func TestProjectItemsToLegacyView_developerPlacementAndOrderPreservation(t *test
 			t.Errorf("messages[2] mismatch: %#v", proj.Messages[2])
 		}
 	})
+}
+
+func TestProjectLegacyToOrderedItems_RejectsInvalidUTF8CustomText(t *testing.T) {
+	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{
+		Kind: aipapi.PartJSON, CustomTool: true, ToolCallID: "c", ToolName: "f", Content: []byte("\"\xff\""),
+	}}}}}
+	if _, _, err := aipapi.ProjectLegacyToOrderedItems(call, aipapi.DefaultOrderedItemProjectionTarget()); err == nil {
+		t.Fatal("custom argument content with invalid UTF-8 must be rejected before text projection")
+	}
+}
+
+func TestLegacyPartJSONRejectsInvalidUTF8Arguments(t *testing.T) {
+	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{
+		Kind: aipapi.PartJSON, ToolCallID: "c", ToolName: "f", Content: []byte("\"\xff\""),
+	}}}}}
+	if err := call.Validate(); err == nil {
+		t.Fatal("legacy argument document with invalid UTF-8 must fail public validation")
+	}
+	if _, _, err := aipapi.ProjectLegacyToOrderedItems(call, aipapi.DefaultOrderedItemProjectionTarget()); err == nil {
+		t.Fatal("legacy argument document with invalid UTF-8 must fail projection")
+	}
+}
+
+func TestDeepLegacyArgumentDocumentRoundTrip(t *testing.T) {
+	deep := strings.Repeat(`{"a":`, 70) + "1" + strings.Repeat("}", 70)
+	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{
+		Kind: aipapi.PartJSON, ToolCallID: "c", ToolName: "f", Content: []byte(deep),
+	}}}}}
+	if err := call.Validate(); err != nil {
+		t.Fatalf("valid legacy document rejected: %v", err)
+	}
+	items, _, err := aipapi.ProjectLegacyToOrderedItems(call, aipapi.DefaultOrderedItemProjectionTarget())
+	if err != nil {
+		t.Fatalf("forward projection failed: %v", err)
+	}
+	view, err := aipapi.ProjectItemsToLegacyView(aipapi.Call{Items: items}, aipapi.DefaultLegacyProjectionTarget(nil, aipapi.ReasoningReplaySupport{}))
+	if err != nil {
+		t.Fatalf("reverse projection failed: %v", err)
+	}
+	for _, message := range view.Messages {
+		for _, part := range message.Parts {
+			if part.Kind == aipapi.PartJSON && string(part.Content) == deep {
+				return
+			}
+		}
+	}
+	t.Fatal("reverse projection did not preserve the deep legacy document")
 }

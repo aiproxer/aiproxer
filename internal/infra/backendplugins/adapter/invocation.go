@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/aiproxer/aiproxer/internal/blobread"
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
@@ -15,6 +16,15 @@ import (
 
 // InvocationFromCall maps a core call into the public plugin Invocation DTO.
 func InvocationFromCall(call aipapi.Call, cand routing.AttemptCandidate, neg backendplugin.Negotiation) (backendplugin.Invocation, error) {
+	return invocationFromCall(call, cand, neg, nil)
+}
+
+// InvocationForExecute prepares the invocation and its optional blob transfer.
+func InvocationForExecute(call aipapi.Call, cand routing.AttemptCandidate, neg backendplugin.Negotiation) (backendplugin.Invocation, error) {
+	return invocationFromCall(call, cand, neg, backendplugin.PlanBlobTransfer(neg, call))
+}
+
+func invocationFromCall(call aipapi.Call, cand routing.AttemptCandidate, neg backendplugin.Negotiation, blobs []backendplugin.InvocationBlob) (backendplugin.Invocation, error) {
 	if call.Decision != nil {
 		return backendplugin.Invocation{}, &aipapi.RejectError{Missing: []aipapi.Capability{aipapi.CapabilityDecisions}, Reason: "executable connectors do not support decision requests"}
 	}
@@ -47,6 +57,13 @@ func InvocationFromCall(call aipapi.Call, cand routing.AttemptCandidate, neg bac
 	if model == "" {
 		model = "model"
 	}
+	if len(blobs) == 0 {
+		materialized, err := blobread.MaterializeLegacyCall(call)
+		if err != nil {
+			return backendplugin.Invocation{}, fmt.Errorf("connector: materialize request: %w", err)
+		}
+		call = materialized
+	}
 	instructions, err := mapMessages(call.Instructions)
 	if err != nil {
 		return backendplugin.Invocation{}, err
@@ -67,6 +84,7 @@ func InvocationFromCall(call aipapi.Call, cand routing.AttemptCandidate, neg bac
 		Tools:            mapTools(call.Tools),
 		ToolChoice:       backendplugin.ToolChoiceToWire(call.ToolChoice),
 		Options:          mapOptions(call.Options),
+		Blobs:            blobs,
 	}
 	routeParams := map[string]string{}
 	if cand.Primary.Params != nil {

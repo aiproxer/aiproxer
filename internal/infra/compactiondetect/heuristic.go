@@ -71,7 +71,13 @@ func estimateTokens(call aipapi.Call) int {
 // older-history disappearance/replacement (requirements 5.1-5.3). Ambiguous
 // transitions return false.
 func heuristicMatch(prev, cur requestFingerprint, curHashes [][32]byte) bool {
-	if prev.ItemCount == 0 || cur.ItemCount == 0 {
+	return heuristicReductionCandidate(prev, cur) && tailPreserved(prev, curHashes)
+}
+
+// heuristicReductionCandidate contains all checks that do not consume the
+// full current hash list. A false result cannot become a tail match.
+func heuristicReductionCandidate(prev, cur requestFingerprint) bool {
+	if prev.ItemCount == 0 || cur.ItemCount == 0 || prev.TailLen < heuristicTailItems {
 		return false
 	}
 	if prev.EstimatedTokens < heuristicPriorTokens {
@@ -82,9 +88,6 @@ func heuristicMatch(prev, cur requestFingerprint, curHashes [][32]byte) bool {
 		return false
 	}
 	if reduction < int(float64(prev.EstimatedTokens)*heuristicRelativeReduction) {
-		return false
-	}
-	if !tailPreserved(prev, curHashes) {
 		return false
 	}
 	// Meaningful older-history disappearance/replacement: either the request

@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -15,6 +14,7 @@ import (
 
 	dbinfra "github.com/aiproxer/aiproxer/internal/infra/db"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 	"github.com/uptrace/bun"
 	"github.com/uptrace/bun/dialect"
 )
@@ -543,7 +543,7 @@ func (s *DurableStore) mayHaveLegacyObservationKeys(ctx context.Context, q bun.I
 // the caller still validates replay identity and fingerprints.
 func storedObservationPreimage(storeID, payloadJSON string) (string, error) {
 	var stored metering.Observation
-	if err := json.Unmarshal([]byte(payloadJSON), &stored); err != nil {
+	if err := jsoncodec.Unmarshal([]byte(payloadJSON), &stored); err != nil {
 		return "", fmt.Errorf("metering/journalstore: corrupt stored observation payload: %w: %v", metering.ErrInvalidObservation, err)
 	}
 	canonical, err := stored.Canonical()
@@ -685,7 +685,7 @@ func insertObservationComponents(ctx context.Context, q bun.IDB, storeID string,
 		if charge.Covers != nil {
 			coverage = append(coverage, charge.Covers...)
 		}
-		coverageJSON, err := json.Marshal(coverage)
+		coverageJSON, err := jsoncodec.Marshal(coverage)
 		if err != nil {
 			return fmt.Errorf("metering/journalstore: charge coverage JSON: %w", err)
 		}
@@ -834,7 +834,7 @@ func subjectQueryValues(kind metering.SubjectKind, id string, subject *metering.
 }
 
 func validComponentFilter(key, hash string) error {
-	if key != "" && !json.Valid([]byte(key)) {
+	if key != "" && !jsoncodec.Valid([]byte(key)) {
 		return fmt.Errorf("%w: component key is not canonical JSON", ErrQueryOutOfScope)
 	}
 	if hash != "" {
@@ -847,13 +847,13 @@ func validComponentFilter(key, hash string) error {
 }
 
 func filterHash(value any) string {
-	b, _ := json.Marshal(value)
+	b, _ := jsoncodec.Marshal(value)
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
 
 func encodeObservationCursor(cursor observationCursor) string {
-	b, _ := json.Marshal(cursor)
+	b, _ := jsoncodec.Marshal(cursor)
 	return v2CursorPrefix + base64.RawURLEncoding.EncodeToString(b)
 }
 
@@ -869,7 +869,7 @@ func decodeObservationCursor(raw, kind, storeID, hash string) (observationCursor
 		return observationCursor{}, fmt.Errorf("%w: base64", ErrInvalidCursor)
 	}
 	var cursor observationCursor
-	if err := json.Unmarshal(b, &cursor); err != nil {
+	if err := jsoncodec.Unmarshal(b, &cursor); err != nil {
 		return observationCursor{}, fmt.Errorf("%w: JSON", ErrInvalidCursor)
 	}
 	if cursor.Version != v2CursorVersion || cursor.Kind != kind || cursor.StoreID != storeID || cursor.FilterHash != hash || cursor.RowID <= 0 || cursor.Revision <= 0 || cursor.Sequence < 0 || cursor.StreamID == "" || cursor.ObservationID == "" {

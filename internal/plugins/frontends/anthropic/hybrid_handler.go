@@ -3,8 +3,8 @@ package anthropic
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -13,8 +13,10 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/core/diag"
 	"github.com/aiproxer/aiproxer/internal/core/safety"
+	"github.com/aiproxer/aiproxer/internal/plugins/frontends/reqbody"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 type hybridHandler struct {
@@ -31,7 +33,7 @@ type hybridHandler struct {
 func newHybridHandler(next http.Handler, cfg hybridConfig, opts aipsdk.FrontendMountOptions) *hybridHandler {
 	h := &hybridHandler{next: next, models: make(map[string]hybridModel), native: newHybridNativeClient(), maxBody: opts.MaxRequestBodyBytes, headers: opts.HTTPHeaders.OrDefault(), generation: opts.GenerationContext, log: diag.LoggerOrDefault(opts.Log)}
 	if h.maxBody <= 0 {
-		h.maxBody = 8 << 20
+		h.maxBody = reqbody.DefaultMaxBytes
 	}
 	h.external = next
 	for _, m := range cfg.ExternalModels {
@@ -47,9 +49,11 @@ func isClaudeCodeCLI(h http.Header) bool {
 }
 
 func hybridError(w http.ResponseWriter, status int, message string) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]any{"type": "error", "error": map[string]string{"type": "invalid_request_error", "message": message}})
+	errType := "invalid_request_error"
+	if status == http.StatusServiceUnavailable {
+		errType = "api_error"
+	}
+	_ = WriteErrorJSON(w, status, message, errType)
 }
 
 func (h *hybridHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -118,7 +122,16 @@ func (h *hybridHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// their own HTTP server timeouts, as for the ordinary frontend.
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, h.maxBody))
 	if err != nil {
-		hybridError(w, 413, "hybrid request body exceeds limit or cannot be read")
+		_, tooLarge := errors.AsType[*http.MaxBytesError](err)
+		wire := WireErrors{}
+		switch {
+		case tooLarge:
+			_ = wire.WriteBodyTooLarge(w)
+		case ctx.Err() != nil:
+			hybridError(w, 503, "hybrid request cancelled or generation retired")
+		default:
+			_ = wire.WriteReadBodyFailed(w)
+		}
 		return
 	}
 	if ctx.Err() != nil {
@@ -164,38 +177,28 @@ func hybridLoopbackHost(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// Anthropic places tool results in user content; canonical backends consume
-// each as a tool-role message. Split at the existing block boundaries without
-// reordering any content or inventing model-authored turns. Native bytes and
-// the normal (non-hybrid) decoder are untouched.
-func hybridToolResultMessages(messages []aipapi.Message) []aipapi.Message {
-	var out []aipapi.Message
-	for _, m := range messages {
-		if m.Role != aipapi.RoleUser {
-			out = append(out, m)
+// The decoder already separates contiguous ordinary content from tool results.
+// Split only user envelopes at those boundaries; retain assistant grouping and
+// every item's content and position. Derived group IDs commit to the source
+// message and fragment index so separate source messages cannot coalesce.
+func hybridToolResultItems(items []aipapi.Item) {
+	for i := range items {
+		item := &items[i]
+		envelope := item.MessageEnvelope
+		if envelope == nil || envelope.Role != aipapi.RoleUser {
 			continue
 		}
-		start := 0
-		for i, p := range m.Parts {
-			if p.Kind != aipapi.PartToolResult {
-				continue
-			}
-			if start < i {
-				out = append(out, aipapi.Message{Role: aipapi.RoleUser, Parts: m.Parts[start:i]})
-			}
-			// Legacy canonical consumers read the tool result's JSON Content;
-			// Anthropic's decoder also retains its plain-text projection in Text.
-			if len(p.Content) == 0 {
-				p.Content, _ = json.Marshal(p.Text)
-			}
-			out = append(out, aipapi.Message{Role: aipapi.RoleTool, Parts: []aipapi.Part{p}})
-			start = i + 1
+		if envelope.Count == 1 && item.Kind != aipapi.ItemKindToolResult {
+			continue
 		}
-		if start < len(m.Parts) {
-			out = append(out, aipapi.Message{Role: m.Role, Parts: m.Parts[start:]})
+		split := *envelope
+		split.GroupID = fmt.Sprintf("%s/hybrid-%d", envelope.GroupID, envelope.Index)
+		split.Index, split.Count = 0, 1
+		if item.Kind == aipapi.ItemKindToolResult {
+			split.Role = aipapi.RoleTool
 		}
+		item.MessageEnvelope = &split
 	}
-	return out
 }
 
 func validHybridCredential(h http.Header) bool {
@@ -224,9 +227,9 @@ func hybridSubagent(h http.Header) bool {
 // model case-insensitively, so only its exact lowercase spelling is admitted.
 // Never interpret prompts.
 func hybridModelFromJSON(body []byte) (string, bool) {
-	d := json.NewDecoder(bytes.NewReader(body))
+	d := jsoncodec.NewDecoder(bytes.NewReader(body))
 	t, err := d.Token()
-	if err != nil || t != json.Delim('{') {
+	if err != nil || t != jsoncodec.Delim('{') {
 		return "", false
 	}
 	seen := map[string]bool{}
@@ -241,12 +244,12 @@ func hybridModelFromJSON(body []byte) (string, bool) {
 			return "", false
 		}
 		seen[key] = true
-		var raw json.RawMessage
+		var raw jsoncodec.RawMessage
 		if d.Decode(&raw) != nil {
 			return "", false
 		}
 		if key == "model" {
-			if json.Unmarshal(raw, &model) != nil {
+			if jsoncodec.UnmarshalValidated(raw, &model) != nil {
 				return "", false
 			}
 		}

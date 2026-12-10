@@ -128,6 +128,14 @@ func TestReloadState_ActiveInputClonesSource(t *testing.T) {
 // 3. Publish Apply updates effective/source, last success, posture, model
 // fingerprint, history.
 
+func verifiedFile(id int64, source *configsource.ActiveSourceVersion) attemptProof {
+	return attemptProof{kind: fileValidated, id: id, source: cloneActiveSource(source)}
+}
+
+func verifiedAtomicNoop(id int64, source *configsource.ActiveSourceVersion) attemptProof {
+	return attemptProof{kind: fileAtomicNoop, id: id, source: cloneActiveSource(source)}
+}
+
 func TestReloadState_ApplyPublishUpdatesActiveAndHistory(t *testing.T) {
 	t.Parallel()
 	s := newReloadState(reloadStateInitial{
@@ -140,6 +148,7 @@ func TestReloadState_ApplyPublishUpdatesActiveAndHistory(t *testing.T) {
 		Result:          sdkreload.Result{Category: sdkreload.ResultPublished, AttemptID: 1, ActiveGeneration: 2},
 		EffectiveUpdate: newEff,
 		SourceUpdate:    newSrc,
+		proof:           verifiedFile(1, newSrc),
 	}, reloadTerminalMeta{
 		Trigger:    sdkreload.Trigger{Kind: sdkreload.TriggerAPI, SafeActor: "api-actor"},
 		Duration:   250 * time.Millisecond,
@@ -193,8 +202,8 @@ func TestReloadState_ApplyPublishEmptyFingerprintPreservesPriorModelGen(t *testi
 	s := newReloadState(reloadStateInitial{ModelGeneration: "fp-prior"})
 	emptyFPEff := &config.EffectiveConfig{Config: &config.Config{}, Identity: config.EffectiveIdentity{}}
 	s.Apply(attemptOutcome{
-		Result:          sdkreload.Result{Category: sdkreload.ResultPublished, ActiveGeneration: 2},
-		EffectiveUpdate: emptyFPEff,
+		Result:          sdkreload.Result{Category: sdkreload.ResultPublished, ActiveGeneration: 2, AttemptID: 1},
+		EffectiveUpdate: emptyFPEff, SourceUpdate: stateActiveSource(1), proof: verifiedFile(1, stateActiveSource(1)),
 	}, reloadTerminalMeta{})
 	st := s.Snapshot(reloadStatusInput{})
 	if st.ModelGeneration != "fp-prior" {
@@ -214,7 +223,7 @@ func TestReloadState_ApplyEffectiveNoopUpdatesSourceOnly(t *testing.T) {
 	newSrc := stateActiveSource(5)
 	s.Apply(attemptOutcome{
 		Result:       sdkreload.Result{Category: sdkreload.ResultNoop, AttemptID: 2, ActiveGeneration: 1},
-		SourceUpdate: newSrc,
+		SourceUpdate: newSrc, proof: verifiedFile(2, newSrc),
 	}, reloadTerminalMeta{Trigger: sdkreload.Trigger{Kind: sdkreload.TriggerAPI}})
 
 	in := s.ActiveInput(sdkreload.Trigger{}, 3, 1)
@@ -247,7 +256,7 @@ func TestReloadState_EffectiveNoopReplayPreservesAdoptedOwner(t *testing.T) {
 	defer func() { _ = state.closeActiveSource(context.Background()) }()
 	outcome := attemptOutcome{
 		Result:       sdkreload.Result{Category: sdkreload.ResultNoop, AttemptID: 1},
-		SourceUpdate: version, SourceOwnerSlot: owner,
+		SourceUpdate: version, SourceOwnerSlot: owner, proof: verifiedFile(1, version),
 	}
 	first := state.Apply(outcome, reloadTerminalMeta{})
 	second := state.Apply(outcome, reloadTerminalMeta{})
@@ -280,7 +289,7 @@ func TestReloadState_MismatchedSourceOwnerPairDoesNotMutateState(t *testing.T) {
 	state := newReloadState(reloadStateInitial{})
 	res := state.Apply(attemptOutcome{
 		Result:       sdkreload.Result{Category: sdkreload.ResultNoop, AttemptID: 2},
-		SourceUpdate: versionB, SourceOwnerSlot: ownerA,
+		SourceUpdate: versionB, SourceOwnerSlot: ownerA, proof: verifiedFile(2, versionB),
 	}, reloadTerminalMeta{})
 	if res.Category != sdkreload.ResultInternalFailed {
 		t.Fatalf("mismatched owner/source pair category=%q want internal-failed", res.Category)
@@ -319,7 +328,7 @@ func TestReloadState_ApplyAtomicNoopNoActiveUpdateStillRecordsHistory(t *testing
 	s := newReloadState(reloadStateInitial{ActiveEffective: eff, ActiveSource: src})
 
 	s.Apply(attemptOutcome{
-		Result: sdkreload.Result{Category: sdkreload.ResultNoop, AttemptID: 4, ActiveGeneration: 1},
+		Result: sdkreload.Result{Category: sdkreload.ResultNoop, AttemptID: 4, ActiveGeneration: 1}, proof: verifiedAtomicNoop(4, src),
 	}, reloadTerminalMeta{Trigger: sdkreload.Trigger{Kind: sdkreload.TriggerAPI}})
 
 	in := s.ActiveInput(sdkreload.Trigger{}, 5, 1)
@@ -363,7 +372,7 @@ func TestReloadState_ApplyFailureClasses(t *testing.T) {
 			src := stateActiveSource(1)
 			s := newReloadState(reloadStateInitial{ActiveEffective: eff, ActiveSource: src})
 			s.Apply(attemptOutcome{
-				Result: sdkreload.Result{Category: tc.category, AttemptID: 9, ActiveGeneration: 1},
+				Result: sdkreload.Result{Category: tc.category, AttemptID: 9, ActiveGeneration: 1}, proof: attemptProof{kind: fixedFile, id: 9},
 			}, reloadTerminalMeta{Trigger: sdkreload.Trigger{Kind: sdkreload.TriggerAPI}})
 
 			in := s.ActiveInput(sdkreload.Trigger{}, 10, 1)
@@ -636,17 +645,49 @@ func TestReloadState_HistorySanitizationPolicyParity(t *testing.T) {
 
 // 8. Last-success and last-failure across sequences.
 
+func TestReloadStateUnvalidatedNoopCannotHealFile(t *testing.T) {
+	s := newReloadState(reloadStateInitial{})
+	s.Apply(attemptOutcome{Result: sdkreload.Result{Category: sdkreload.ResultSourceIntegrity, AttemptID: 1}, proof: attemptProof{kind: fixedFile, id: 1}}, reloadTerminalMeta{})
+	s.Apply(attemptOutcome{Result: sdkreload.Result{Category: sdkreload.ResultNoop, AttemptID: 2}}, reloadTerminalMeta{})
+	st := s.Snapshot(reloadStatusInput{})
+	if st.SourceIntegrity != "failed" || !st.ControlDegraded || st.LastFailure.AttemptID != 1 {
+		t.Fatalf("unvalidated noop healed failure: %+v", st)
+	}
+}
+
+func TestReloadStatePolicySuccessPreservesControlDegradation(t *testing.T) {
+	for _, failure := range []sdkreload.ResultCategory{sdkreload.ResultInvalid, sdkreload.ResultSourceIntegrity} {
+		t.Run(string(failure), func(t *testing.T) {
+			s := newReloadState(reloadStateInitial{})
+			s.Apply(attemptOutcome{Result: sdkreload.Result{Category: failure, AttemptID: 1}, proof: attemptProof{kind: fixedFile, id: 1}}, reloadTerminalMeta{})
+			before := s.Snapshot(reloadStatusInput{})
+			for i, success := range []sdkreload.ResultCategory{sdkreload.ResultPublished, sdkreload.ResultNoop} {
+				id := int64(i + 2)
+				s.Apply(attemptOutcome{Result: sdkreload.Result{Category: success, AttemptID: id}, proof: attemptProof{kind: policyAPI, id: id}}, reloadTerminalMeta{})
+				st := s.Snapshot(reloadStatusInput{})
+				if st.SourceIntegrity != before.SourceIntegrity || !st.ControlDegraded || st.LastFailure.AttemptID != 1 || st.LastResult.AttemptID != id {
+					t.Fatalf("policy success changed fixed-file posture: %+v", st)
+				}
+			}
+			s.Apply(attemptOutcome{Result: sdkreload.Result{Category: sdkreload.ResultNoop, AttemptID: 4}, proof: verifiedAtomicNoop(4, nil)}, reloadTerminalMeta{})
+			if st := s.Snapshot(reloadStatusInput{}); st.SourceIntegrity != "ok" || st.ControlDegraded {
+				t.Fatalf("validated noop did not restore posture: %+v", st)
+			}
+		})
+	}
+}
+
 func TestReloadState_LastSuccessAndFailureAcrossSequence(t *testing.T) {
 	t.Parallel()
 	s := newReloadState(reloadStateInitial{})
 	s.Apply(attemptOutcome{
 		Result:          sdkreload.Result{Category: sdkreload.ResultPublished, AttemptID: 1, ActiveGeneration: 1},
-		EffectiveUpdate: stateEffective("fp-1", 1),
+		EffectiveUpdate: stateEffective("fp-1", 1), SourceUpdate: stateActiveSource(1), proof: verifiedFile(1, stateActiveSource(1)),
 	}, reloadTerminalMeta{})
-	s.Apply(attemptOutcome{Result: sdkreload.Result{Category: sdkreload.ResultSourceIntegrity, AttemptID: 2, ActiveGeneration: 1}}, reloadTerminalMeta{})
+	s.Apply(attemptOutcome{Result: sdkreload.Result{Category: sdkreload.ResultSourceIntegrity, AttemptID: 2, ActiveGeneration: 1}, proof: attemptProof{kind: fixedFile, id: 2}}, reloadTerminalMeta{})
 	s.Apply(attemptOutcome{
 		Result:          sdkreload.Result{Category: sdkreload.ResultPublished, AttemptID: 3, ActiveGeneration: 2},
-		EffectiveUpdate: stateEffective("fp-2", 2),
+		EffectiveUpdate: stateEffective("fp-2", 2), SourceUpdate: stateActiveSource(2), proof: verifiedFile(3, stateActiveSource(2)),
 	}, reloadTerminalMeta{})
 
 	st := s.Snapshot(reloadStatusInput{})
@@ -899,7 +940,7 @@ func TestReloadState_DefensiveCopies(t *testing.T) {
 	// SourceUpdate must be cloned before storing.
 	s3 := newReloadState(reloadStateInitial{})
 	src := stateActiveSource(3)
-	s3.Apply(attemptOutcome{Result: sdkreload.Result{Category: sdkreload.ResultNoop, AttemptID: 1}, SourceUpdate: src}, reloadTerminalMeta{})
+	s3.Apply(attemptOutcome{Result: sdkreload.Result{Category: sdkreload.ResultNoop, AttemptID: 1}, SourceUpdate: src, proof: verifiedFile(1, src)}, reloadTerminalMeta{})
 	src.PrivateDigest[0] = 0xEE
 	in := s3.ActiveInput(sdkreload.Trigger{}, 2, 1)
 	if in.ActiveSource.PrivateDigest[0] == 0xEE {
@@ -937,7 +978,7 @@ func TestReloadState_ConcurrentAccessRace(t *testing.T) {
 			s.Apply(attemptOutcome{
 				Result:          sdkreload.Result{Category: cat, AttemptID: i, ActiveGeneration: i},
 				EffectiveUpdate: eff,
-				SourceUpdate:    stateActiveSource(byte(i)),
+				SourceUpdate:    stateActiveSource(byte(i)), proof: verifiedFile(i, stateActiveSource(byte(i))),
 			}, reloadTerminalMeta{Trigger: sdkreload.Trigger{Kind: sdkreload.TriggerAPI}, RecordedAt: time.Now().UTC()})
 		}
 	}()

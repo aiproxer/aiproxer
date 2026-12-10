@@ -1,5 +1,5 @@
 # NO-KEY LOCAL STUB — exercises the opt-in empty-visible-turn corrective retry
-# (issue #1197): with the gate enabled, a clean completion that produced no
+# (opt-in): with the gate enabled, a clean completion that produced no
 # visible output is replaced once by a corrective attempt before anything
 # reaches the client. The local stub always streams its text before the finish,
 # so this config proves the opt-in wiring loads; it does not by itself produce

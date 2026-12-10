@@ -139,13 +139,6 @@ func TestChatRequestControlsPolicy(t *testing.T) {
 			cfg := fmt.Sprintf(`
 server:
   address: "127.0.0.1:0"
-  large_payload_fast_path:
-    enabled: true
-    threshold_bytes: 4096
-    memory_spool_bytes: 32768
-    max_inflight_spool_bytes: 1048576
-    max_semantic_fact_bytes: 65536
-    spool_dir: %q
 routing:
   max_attempts: 1
   default_route: "openai-legacy:gpt-4o"
@@ -168,7 +161,7 @@ plugins:
       enabled: true
       config:
         base_url: %q
-`, t.TempDir(), policy, upstream.URL+"/v1")
+`, policy, upstream.URL+"/v1")
 			path := filepath.Join(t.TempDir(), "chat-controls.yaml")
 			require.NoError(t, os.WriteFile(path, []byte(cfg), 0o600))
 			stack := startDogfoodHarness(t, path)

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/aiproxer/aiproxer/internal/blobread"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
@@ -119,15 +120,26 @@ func NewDetector(limits Limits) (*Detector, error) {
 // for an empty item slice. Messages and Items are never read as two histories.
 // Instructions are never read.
 func (d *Detector) Detect(call aipapi.Call) Detection {
+	detection, _ := d.detect(call)
+	return detection
+}
+
+func (d *Detector) detect(call aipapi.Call) (Detection, error) {
 	b := budget{
 		limits: d.limits,
 		total:  d.limits.MaxTotalScanBytes,
 		entry:  d.limits.MaxScanBytesPerResult,
 	}
+	var detection Detection
 	if call.HasItemAuthority() {
-		return d.scanItems(&b, call.Items)
+		detection = d.scanItems(&b, call.Items)
+	} else {
+		detection = d.scanMessages(&b, call.Messages)
 	}
-	return d.scanMessages(&b, call.Messages)
+	if b.err != nil {
+		return Detection{}, b.err
+	}
+	return detection, nil
 }
 
 // scanMessages applies the window to message authority.
@@ -160,18 +172,14 @@ func (d *Detector) scanMessages(b *budget, msgs []aipapi.Message) Detection {
 func (d *Detector) scanParts(b *budget, parts []aipapi.Part) string {
 	for _, p := range parts {
 		switch p.Kind {
-		case aipapi.PartToolResult:
-			if id := d.scanText(b, p.Text); id != "" {
+		case aipapi.PartToolResult, aipapi.PartText:
+			if id := d.scanPayload(b, p.Text, p.TextBlob); id != "" {
 				return id
 			}
-			if len(p.Content) > 0 {
-				if id := d.scanText(b, string(p.Content)); id != "" {
+			if p.Kind == aipapi.PartToolResult {
+				if id := d.scanPayload(b, string(p.Content), p.ContentBlob); id != "" {
 					return id
 				}
-			}
-		case aipapi.PartText:
-			if id := d.scanText(b, p.Text); id != "" {
-				return id
 			}
 		}
 	}
@@ -209,14 +217,14 @@ func (d *Detector) scanItems(b *budget, items []aipapi.Item) Detection {
 // continues with the next entry rather than failing the request.
 func (d *Detector) scanItem(b *budget, it aipapi.Item) string {
 	if tr := it.ToolResult; tr != nil {
-		if id := d.scanText(b, tr.Output); id != "" {
+		if id := d.scanPayload(b, tr.Output, tr.OutputBlob); id != "" {
 			return id
 		}
 		for _, cp := range tr.Parts {
 			if cp.Kind != aipapi.ContentPartText {
 				continue
 			}
-			if id := d.scanText(b, cp.Text); id != "" {
+			if id := d.scanPayload(b, cp.Text, cp.TextBlob); id != "" {
 				return id
 			}
 		}
@@ -225,7 +233,7 @@ func (d *Detector) scanItem(b *budget, it aipapi.Item) string {
 	for _, cp := range it.Content {
 		switch cp.Kind {
 		case aipapi.ContentPartText, aipapi.ContentPartToolResult:
-			if id := d.scanText(b, cp.Text); id != "" {
+			if id := d.scanPayload(b, cp.Text, cp.TextBlob); id != "" {
 				return id
 			}
 		}
@@ -248,6 +256,43 @@ func isToolResultItem(it aipapi.Item) bool {
 
 func isUserMessageItem(it aipapi.Item) bool {
 	return it.Kind == aipapi.ItemKindMessage && it.Role == aipapi.RoleUser
+}
+
+func (d *Detector) scanPayload(b *budget, inline string, blob *aipapi.ContentBlob) string {
+	if b.err != nil {
+		return ""
+	}
+	if blob == nil {
+		return d.scanText(b, inline)
+	}
+	allow := min(b.entry, b.total)
+	size := blob.Len()
+	if size == 0 {
+		return ""
+	}
+	if allow == 0 {
+		b.limitReached = true
+		return ""
+	}
+	skip := max(0, size-int64(allow))
+	truncated := skip > 0
+	var tail strings.Builder
+	tail.Grow(int(size - skip))
+	b.err = blobread.Walk(blob, func(p []byte) error {
+		drop := min(skip, int64(len(p)))
+		skip -= drop
+		tail.Write(p[drop:])
+		return nil
+	})
+	if b.err != nil {
+		return ""
+	}
+	text := tail.String()
+	if truncated {
+		b.limitReached = true
+		text = trimToRuneStart(text)
+	}
+	return d.scanText(b, text)
 }
 
 // scanText charges text against the scan budget and matches it against the
@@ -278,6 +323,7 @@ type budget struct {
 	total        int
 	entry        int
 	limitReached bool
+	err          error
 	// fences is non-nil only while a run of text is user-authored prose, where
 	// fenced code blocks are not read. It carries the open-fence state across
 	// the text-bearing payloads of one terminal user message.

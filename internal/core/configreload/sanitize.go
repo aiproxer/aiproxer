@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/aiproxer/aiproxer/internal/credentialshape"
 	"gopkg.in/yaml.v3"
 )
 
@@ -37,7 +38,7 @@ func SanitizeConfigKey(key string) string {
 }
 
 func sanitizePathSegment(s string) string {
-	if skTokenRe.MatchString(s) || bearerRe.MatchString(s) {
+	if skTokenRe.MatchString(s) || bearerRe.MatchString(s) || credentialshape.ContainsGitHub(s) {
 		return RedactedPlaceholder
 	}
 	var b strings.Builder
@@ -157,7 +158,8 @@ func SanitizeFailure(err error) string {
 }
 
 func scrubSecretSubstrings(s string) string {
-	out := bearerRe.ReplaceAllString(s, "Bearer "+RedactedPlaceholder)
+	out := credentialshape.RedactGitHub(s, RedactedPlaceholder)
+	out = bearerRe.ReplaceAllString(out, "Bearer "+RedactedPlaceholder)
 	out = skTokenRe.ReplaceAllString(out, RedactedPlaceholder)
 	out = secretAssignRe.ReplaceAllString(out, "${1}${2}"+RedactedPlaceholder)
 	out = urlPasswordRe.ReplaceAllString(out, "${1}"+RedactedPlaceholder+"${3}")
@@ -171,5 +173,5 @@ func looksSecret(s string) bool {
 		strings.Contains(low, "token") || strings.Contains(low, "bearer") {
 		return true
 	}
-	return skTokenRe.MatchString(s) || bearerRe.MatchString(s)
+	return skTokenRe.MatchString(s) || bearerRe.MatchString(s) || credentialshape.ContainsGitHub(s)
 }

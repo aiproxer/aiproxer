@@ -77,6 +77,26 @@ const (
 // forgotten ID.
 const controlClaimedIDCapacity = 16
 
+const controlClaimedIDRawLimit = 64
+
+type controlClaimedIDKey struct {
+	data [controlClaimedIDRawLimit]byte
+	size uint8 // Raw byte length, or controlClaimedIDRawLimit+1 for a SHA-256 digest.
+}
+
+func controlClaimKey(id string) controlClaimedIDKey {
+	var key controlClaimedIDKey
+	if len(id) <= controlClaimedIDRawLimit {
+		key.size = uint8(len(id))
+		copy(key.data[:], id)
+	} else {
+		key.size = controlClaimedIDRawLimit + 1
+		sum := sha256.Sum256([]byte(id))
+		copy(key.data[:], sum[:])
+	}
+	return key
+}
+
 // controlCallMaxJSONDepth is the canonical JSON depth bound a completed control
 // call's arguments must respect.
 const controlCallMaxJSONDepth = aipapi.MaxJSONDepth
@@ -132,10 +152,9 @@ type controlCallCapture struct {
 	toolName string
 	maxArgs  int
 
-	// claimed is the bounded correlation set. Only fixed-size SHA-256 digests of
-	// claimed call IDs are kept, so an oversized opaque ID still gets correlation
-	// for its later name-less fragments while no raw oversized ID is retained.
-	claimed  [controlClaimedIDCapacity][sha256.Size]byte
+	// claimed is the bounded correlation set. Short IDs are copied exactly;
+	// longer IDs retain only a SHA-256 digest for later name-less fragments.
+	claimed  [controlClaimedIDCapacity]controlClaimedIDKey
 	claimedN int
 	// fatalErr is sticky. Once correlation cannot be preserved, every further
 	// control event reports it so the owner can abort safely.
@@ -387,7 +406,7 @@ func (c *controlCallCapture) observeItemPayloads(call *aipapi.ToolCallItem, resu
 // rejectMixedControlItem settles a control-owned tool call that shares its
 // carrier with a tool result. The call ID is still recorded as a bounded
 // correlation key first, so that ID's later name-less fragments stay private,
-// but no raw identity is stored, no argument byte is buffered, and the
+// but no live call identity is opened, no argument byte is buffered, and the
 // invocation is never handed off. A full correlation window yields the static
 // fatal verdict instead.
 func (c *controlCallCapture) rejectMixedControlItem(call *aipapi.ToolCallItem) controlCallObservation {
@@ -425,7 +444,7 @@ func (c *controlCallCapture) completeItemCall(call *aipapi.ToolCallItem) control
 	if !controlCallIDUsable(call.CallID) {
 		return c.swallow(controlReasonIDInvalid)
 	}
-	if !controlArgsWellFormed(call.Arguments, c.maxArgs) {
+	if !controlArgsWellFormed([]byte(call.Arguments), c.maxArgs) {
 		return c.swallow(controlReasonArgsMalformed)
 	}
 	// The arguments are copied into a buffer sized to exactly the validated length
@@ -493,10 +512,7 @@ func (c *controlCallCapture) reasonCode() string {
 }
 
 // correlates reports whether id is one of the control call IDs this response
-// claimed. The live call answers by exact string comparison; every other claim
-// costs one bounded digest lookup, so a name-less fragment can never be
-// attributed to an ordinary tool and an ordinary ID can never be attributed to
-// the control protocol.
+// claimed. Short IDs compare exactly; longer IDs use SHA-256 to bound storage.
 func (c *controlCallCapture) correlates(id string) bool {
 	if c == nil {
 		return false
@@ -507,7 +523,7 @@ func (c *controlCallCapture) correlates(id string) bool {
 	if c.claimedN == 0 {
 		return false
 	}
-	key := sha256.Sum256([]byte(id))
+	key := controlClaimKey(id)
 	for i := range c.claimedKeys() {
 		if c.claimed[i] == key {
 			return true
@@ -524,7 +540,7 @@ func (c *controlCallCapture) claimID(id string) (already bool, fatal error) {
 	if c.fatalErr != nil {
 		return false, c.fatalErr
 	}
-	key := sha256.Sum256([]byte(id))
+	key := controlClaimKey(id)
 	for i := range c.claimedKeys() {
 		if c.claimed[i] == key {
 			return true, nil
@@ -539,7 +555,7 @@ func (c *controlCallCapture) claimID(id string) (already bool, fatal error) {
 	return false, nil
 }
 
-func (c *controlCallCapture) claimedKeys() [][sha256.Size]byte {
+func (c *controlCallCapture) claimedKeys() []controlClaimedIDKey {
 	return c.claimed[:c.claimedN]
 }
 
@@ -580,7 +596,7 @@ func (c *controlCallCapture) swallow(reason string) controlCallObservation {
 
 // release drops the private argument bytes and the exact raw call ID. A handed
 // off CompletedCall owns the buffer from that moment, and an invalidated call
-// keeps no argument bytes at all; only the fixed-size correlation digest stays.
+// keeps no argument bytes at all; only the bounded correlation keys stay.
 func (c *controlCallCapture) release() {
 	c.args = nil
 	c.callID = ""

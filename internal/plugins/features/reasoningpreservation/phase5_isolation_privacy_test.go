@@ -363,5 +363,15 @@ func callHasReasoning(call aipapi.Call) bool {
 			}
 		}
 	}
+	for _, item := range call.Items {
+		if item.Kind == aipapi.ItemKindReasoning && item.Reasoning != nil && item.Reasoning.Reasoning != nil && item.Reasoning.Reasoning.Text != "" {
+			return true
+		}
+		for _, cp := range item.Content {
+			if cp.Kind == aipapi.ContentPartReasoning && cp.Reasoning != nil && cp.Reasoning.Text != "" {
+				return true
+			}
+		}
+	}
 	return false
 }

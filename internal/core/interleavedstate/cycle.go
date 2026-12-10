@@ -7,9 +7,10 @@
 package interleavedstate
 
 import (
-	"encoding/json"
 	"fmt"
 	"slices"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // Role labels a cycle entry or routing candidate as thinker, executor, or none.
@@ -108,7 +109,7 @@ func MarshalStateText(state State) (string, error) {
 	if state.IsEmpty() {
 		return "", nil
 	}
-	b, err := json.Marshal(state)
+	b, err := jsoncodec.Marshal(state)
 	if err != nil {
 		return "", err
 	}
@@ -122,7 +123,7 @@ func UnmarshalStateText(encoded string) (State, error) {
 		return State{}, nil
 	}
 	var state State
-	if err := json.Unmarshal([]byte(encoded), &state); err != nil {
+	if err := jsoncodec.Unmarshal([]byte(encoded), &state); err != nil {
 		return State{}, err
 	}
 	return state, nil
@@ -136,5 +137,5 @@ func (c CycleState) MarshalJSON() ([]byte, error) {
 	if out.Sequence == nil {
 		out.Sequence = []CycleEntry{}
 	}
-	return json.Marshal(out)
+	return jsoncodec.Marshal(out)
 }

@@ -31,7 +31,7 @@ func TestContinuationCarriesProviderIntentMetadataToB2TerminalDecisionInput(t *t
 		t.Fatal("B2 pinned facts did not retain provider continuation metadata")
 	}
 
-	input := terminalOwner.terminalDecisionInput(
+	input := mustTerminalDecisionInput(t, terminalOwner,
 		sdkterminal.CommandNormalFinish,
 		pinned,
 		b2,

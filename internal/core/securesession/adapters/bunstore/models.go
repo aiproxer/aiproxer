@@ -2,12 +2,12 @@ package bunstore
 
 import (
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/securesession/domain"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 type sessionScanRow interface {
@@ -80,13 +80,13 @@ func scanRecord(row sessionScanRow) (domain.Record, error) {
 	if quarantinedAtUnix != 0 || domain.SessionStatus(status).IsQuarantined() {
 		rec.QuarantinedAt = time.Unix(0, quarantinedAtUnix)
 	}
-	if err := json.Unmarshal([]byte(traceJ), &rec.LatestAttemptTrace); err != nil {
+	if err := jsoncodec.Unmarshal([]byte(traceJ), &rec.LatestAttemptTrace); err != nil {
 		return domain.Record{}, opErr("decode trace json", err)
 	}
-	if err := json.Unmarshal([]byte(outcomeJ), &rec.LatestAttemptOutcome); err != nil {
+	if err := jsoncodec.Unmarshal([]byte(outcomeJ), &rec.LatestAttemptOutcome); err != nil {
 		return domain.Record{}, opErr("decode outcome json", err)
 	}
-	if err := json.Unmarshal([]byte(acctJ), &rec.LatestAttemptAccounting); err != nil {
+	if err := jsoncodec.Unmarshal([]byte(acctJ), &rec.LatestAttemptAccounting); err != nil {
 		return domain.Record{}, opErr("decode accounting json", err)
 	}
 	_ = usageIn

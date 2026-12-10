@@ -60,11 +60,15 @@ func RunSecretGuardStage(ctx context.Context, log *slog.Logger, obs StageMetrics
 		if mode == sdkhooks.FailureModeUnspecified {
 			mode = sdkhooks.FailClosed
 		}
-		r := runBoundedCall(ctx, ev, feature.StageIDSecretGuard, guard.ID(), call, func(c context.Context, target *aipapi.Call) (secretguard.Decision, error) {
+		r, err := runBoundedCall(ctx, log, ev, feature.StageIDSecretGuard, guard, call, func(c context.Context, target *aipapi.Call) (secretguard.Decision, error) {
 			return safety.CallValue(safety.BoundaryExtension, "secret_guard", func() (secretguard.Decision, error) {
 				return guard.Evaluate(c, target, meta, svc)
 			})
 		})
+		if err != nil {
+			outcome = "error"
+			return nil, err
+		}
 		iterCtx := r.IterCtx
 		deadline := r.Deadline
 		if r.ParentCanceled {

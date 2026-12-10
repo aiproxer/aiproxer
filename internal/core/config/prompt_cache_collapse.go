@@ -72,8 +72,7 @@ type PromptCacheCollapseConfig struct {
 	// seam index. When true the proxy hashes the model-bound request that
 	// actually reaches the backend (at most 128 SHA-256 item digests per
 	// leg) and the diagnostic reports the first divergent item index on
-	// a collapse episode. The wire/large-body path carries no canonical
-	// call and feeds no digests. The executor additionally requires
+	// a collapse episode. The executor additionally requires
 	// observability.metrics.enabled, so the flag alone never pays hashing
 	// when no detector runs.
 	SeamDigestsEnabled bool `yaml:"seam_digests_enabled"`

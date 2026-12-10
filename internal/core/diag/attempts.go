@@ -2,7 +2,6 @@ package diag
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -10,6 +9,7 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/core/b2bua"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // AttemptLoader is the query-style seam for diagnostics reads (hexagonal task 5.4): implementations
@@ -59,7 +59,7 @@ func AttemptsHandler(store AttemptLoader) (http.Handler, error) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		enc := json.NewEncoder(w)
+		enc := jsoncodec.NewEncoder(w)
 		enc.SetEscapeHTML(true)
 		if err := enc.Encode(rows); err != nil {
 			slog.ErrorContext(r.Context(), "diag: attempts encode", "error", err)

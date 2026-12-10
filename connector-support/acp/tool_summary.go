@@ -3,12 +3,13 @@ package acp
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -309,7 +310,7 @@ func estimateJSONSize(v any) int {
 	if v == nil {
 		return 0
 	}
-	b, err := json.Marshal(v)
+	b, err := jsoncodec.Marshal(v)
 	if err != nil {
 		return 0
 	}
@@ -364,12 +365,12 @@ func formatToolArguments(input any) string {
 	var rendered string
 	if raw, ok := input.(string); ok {
 		var compact bytes.Buffer
-		if err := json.Compact(&compact, []byte(raw)); err == nil {
+		if err := jsoncodec.Compact(&compact, []byte(raw)); err == nil {
 			rendered = compact.String()
 		} else {
 			rendered = raw
 		}
-	} else if encoded, err := json.Marshal(input); err == nil {
+	} else if encoded, err := jsoncodec.Marshal(input); err == nil {
 		rendered = string(encoded)
 	} else {
 		rendered = fmt.Sprint(input)

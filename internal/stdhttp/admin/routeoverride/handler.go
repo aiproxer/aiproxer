@@ -2,7 +2,6 @@ package routeoverride
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -17,6 +16,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/diag"
 	"github.com/aiproxer/aiproxer/internal/core/routeoverride"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // Options configures the GET/PUT/DELETE handler.
@@ -138,7 +138,7 @@ func (h *Handler) handlePut(w http.ResponseWriter, r *http.Request, aLegID strin
 		return
 	}
 	body := http.MaxBytesReader(w, r.Body, h.maxBodyBytes)
-	dec := json.NewDecoder(body)
+	dec := jsoncodec.NewDecoder(body)
 	dec.DisallowUnknownFields()
 	var put PutBody
 	if err := dec.Decode(&put); err != nil {
@@ -262,5 +262,5 @@ func writeJSONBodyError(w http.ResponseWriter, err error) {
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	_ = jsoncodec.NewEncoder(w).Encode(v)
 }

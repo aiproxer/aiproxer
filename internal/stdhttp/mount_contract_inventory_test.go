@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/aiproxer/aiproxer/internal/testkit/opensource"
 )
 
 // mountContractInventory is the Task 3.1 deterministic table of production mount
@@ -25,6 +27,11 @@ var mountContractInventory = []mountInventoryRow{
 		Helper: "mountDiagnostics", File: "mount_diagnostics.go", Input: "mountDiagnosticsInput",
 		BuiltFields: []string{"Store", "SecretGuardInventory"}, DesiredGroups: []string{"Operations", "Core"},
 		Lifecycle: "none", BehaviorTests: []string{"TestStandardMiddlewareMountParity_ComposeStandardHTTPRouteSetAndStack"},
+	},
+	{
+		Helper: "mountAdmissionProbes", File: "host_admission.go", Input: "",
+		BuiltFields: nil, DesiredGroups: []string{"HostAdmission"},
+		Lifecycle: "none", BehaviorTests: []string{"TestHostAdmission_ControlOnlyUsesMountedRoute", "TestHostAdmission_DisabledReturnsOriginalHandler"},
 	},
 	{
 		Helper: "mountModelCatalogDiagnostics", File: "mount_diagnostics.go", Input: "diagnosticsMount",
@@ -135,6 +142,7 @@ type mountInventoryRow struct {
 var expectedProductionMountHelpers = map[string]bool{
 	"mountMetrics":                   true,
 	"mountDiagnostics":               true,
+	"mountAdmissionProbes":           true,
 	"mountModelCatalogDiagnostics":   true,
 	"mountModelInventoryDiagnostics": true,
 	"mountSecureSessionDiagnostics":  true,
@@ -269,6 +277,12 @@ func TestMountContract_InventoryComplete(t *testing.T) {
 			break
 		}
 		root = filepath.Dir(root)
+	}
+	// The recorded inventory is development evidence the published
+	// distribution omits. The table above still has to match the production
+	// mount helpers, which is the part that guards drift.
+	if !opensource.IsDevelopmentTree(root) {
+		return
 	}
 	mdPath := filepath.Join(root, filepath.FromSlash(mountDependencyInventoryRel))
 	raw, err := os.ReadFile(mdPath)

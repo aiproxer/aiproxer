@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -23,7 +24,6 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/core/runtime"
-	"github.com/aiproxer/aiproxer/internal/plugins/frontends/frontendpipe"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/openairesponses"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/sessionwire"
 	"github.com/aiproxer/aiproxer/internal/testkit"
@@ -153,7 +153,7 @@ func testResponseCancel(t *testing.T, injectPanic bool) {
 			status    int
 		}{
 			{previousID, "owner", http.StatusNotFound},
-			{frontendpipe.FormatOpenAICancellationCarrier(aLegID, sessionID), "owner", http.StatusNotFound},
+			{`resp_aip_` + base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf(`{"a":%q,"s":%q}`, aLegID, sessionID))), "owner", http.StatusNotFound},
 			{"resp_nativeproviderid", "owner", http.StatusNotFound},
 			{responseID, "another-owner", http.StatusNotFound},
 			{responseID, "owner-other-tenant", http.StatusNotFound},

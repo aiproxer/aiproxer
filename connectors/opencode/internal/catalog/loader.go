@@ -2,7 +2,6 @@ package catalog
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/connectors/opencode/internal/catalog/vendor"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/modelinventory"
@@ -182,7 +183,7 @@ func getJSON(ctx context.Context, client *http.Client, endpoint string, headers 
 	if err != nil {
 		return nil, fmt.Errorf("opencode: model discovery read: %w", err)
 	}
-	if !json.Valid(body) {
+	if !jsoncodec.Valid(body) {
 		return nil, fmt.Errorf("opencode: model discovery decode: invalid JSON")
 	}
 	return body, nil

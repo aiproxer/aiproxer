@@ -14,7 +14,6 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/hooks"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/core/runtime"
-	"github.com/aiproxer/aiproxer/internal/core/usageevidence"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/scope"
 )
@@ -242,8 +241,8 @@ func TestCanonicalWireAdmissionScopeParity(t *testing.T) {
 		TenantID:    scope.Known("tenant-parity"),
 		Origin:      scope.OriginClient,
 	}
-	var canonical, wire runtime.BillingExposureAdmissionInput
-	var canonicalCalls, wireCalls atomic.Int32
+	var canonical runtime.BillingExposureAdmissionInput
+	var canonicalCalls atomic.Int32
 	identity := runtime.BillingIdentity{
 		AccountID:     func(context.Context, aipapi.Call) string { return "acct-1" },
 		WireAccountID: func(context.Context, scope.PrincipalScopeView) string { return "acct-1" },
@@ -287,37 +286,10 @@ func TestCanonicalWireAdmissionScopeParity(t *testing.T) {
 		t.Fatalf("canonical admissions = %d, want 1", canonicalCalls.Load())
 	}
 
-	callID, err := usageevidence.NewBillingCallID()
-	if err != nil {
-		t.Fatal(err)
-	}
-	wireArgs := runtime.WireBillingExposureArgs{
-		BillingCallID:   callID,
-		Scope:           trusted,
-		MaxOutputTokens: &maxOut,
-	}
-	wireEx, wireErr := newExecutor(&wire, &wireCalls).AuthorizeWireBilling(sctx, wireArgs)
-	if wireErr != nil {
-		t.Fatalf("wire authorize: %v", wireErr)
-	}
-	if wireCalls.Load() != 1 {
-		t.Fatalf("wire admissions = %d, want 1", wireCalls.Load())
-	}
-	if wireEx.AccountID != "acct-1" {
-		t.Fatalf("wire exposure account = %q, want credited acct-1", wireEx.AccountID)
-	}
-
 	if !canonical.Scope.PrincipalID.Equal(trusted.PrincipalID) {
 		t.Fatalf("canonical scope = %+v, want trusted request scope", canonical.Scope.PrincipalID)
 	}
 	if canonical.AccountID != "acct-1" {
 		t.Fatalf("canonical account = %q, want credited acct-1", canonical.AccountID)
-	}
-	if !wire.Scope.PrincipalID.Equal(trusted.PrincipalID) || wire.AccountID != "acct-1" {
-		t.Fatalf("wire scope/account = %+v/%q, want trusted/credited", wire.Scope.PrincipalID, wire.AccountID)
-	}
-	if canonical.Scope.PrincipalID != wire.Scope.PrincipalID || canonical.AccountID != wire.AccountID {
-		t.Fatalf("canonical (%+v/%q) and wire (%+v/%q) admission identity must match",
-			canonical.Scope.PrincipalID, canonical.AccountID, wire.Scope.PrincipalID, wire.AccountID)
 	}
 }

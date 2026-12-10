@@ -34,8 +34,12 @@ func TestNew_nonOfficialOriginsDoNotAdvertiseAutomaticCacheControl(t *testing.T)
 		if _, ok := be.Caps[aipapi.CapabilityAutomaticCacheControl]; ok {
 			t.Fatalf("config %+v: non-official adapter must not advertise automatic cache control", cfg)
 		}
-		if len(be.DialectSupport.ExtensionTypes) != 0 {
-			t.Fatalf("config %+v: dialect support = %+v, want empty", cfg, be.DialectSupport.ExtensionTypes)
+		for _, cacheControl := range []aipapi.ExtensionRequirement{
+			aipapi.AutomaticCacheControlRequirement(), aipapi.OrderedCacheBreakpointRequirement(),
+		} {
+			if slices.Contains(be.DialectSupport.ExtensionTypes, cacheControl) {
+				t.Fatalf("config %+v: dialect support unexpectedly includes %+v", cfg, cacheControl)
+			}
 		}
 	}
 }

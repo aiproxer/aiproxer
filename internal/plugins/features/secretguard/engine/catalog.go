@@ -2,7 +2,7 @@ package engine
 
 import (
 	"cmp"
-	"crypto/sha256"
+	"hash/maphash"
 	"slices"
 
 	sdk "github.com/aiproxer/aiproxer/pkg/aipsdk/secretguard"
@@ -38,6 +38,11 @@ type Catalog struct {
 // Identical values are deduplicated: primary ref is the lexicographically first name;
 // remaining names become sorted aliases.
 func BuildCatalog(raw []CatalogInput, minSecretBytes int) (*Catalog, error) {
+	seed := maphash.MakeSeed()
+	return buildCatalog(raw, minSecretBytes, func(value []byte) uint64 { return maphash.Bytes(seed, value) })
+}
+
+func buildCatalog(raw []CatalogInput, minSecretBytes int, hash func([]byte) uint64) (*Catalog, error) {
 	if minSecretBytes <= 0 {
 		minSecretBytes = defaultMinSecretBytes
 	}
@@ -48,7 +53,7 @@ func BuildCatalog(raw []CatalogInput, minSecretBytes int) (*Catalog, error) {
 		names             map[string]struct{}
 		nameCategory      map[string]sdk.SourceCategory
 	}
-	byHash := make(map[[32]byte][]*accum, len(raw))
+	byHash := make(map[uint64][]*accum, len(raw))
 
 	for i := range raw {
 		in := &raw[i]
@@ -62,7 +67,7 @@ func BuildCatalog(raw []CatalogInput, minSecretBytes int) (*Catalog, error) {
 
 		val := make([]byte, len(in.Value))
 		copy(val, in.Value)
-		sum := sha256.Sum256(val)
+		sum := hash(val)
 		var a *accum
 		for _, existing := range byHash[sum] {
 			if slices.Equal(existing.value, val) {

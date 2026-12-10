@@ -12,10 +12,10 @@ import (
 
 func TestShrinkage_SourceOwnershipBaselinesArePinnedAndDisjoint(t *testing.T) {
 	t.Parallel()
-	if SourceOwnershipOverlayMax > 750 {
-		t.Fatal("source ownership cap exceeds recorded ceiling 750")
+	if SourceOwnershipOverlayMax != 906 {
+		t.Fatal("source ownership cap differs from measured allowance 906")
 	}
-	want := []sourceOwnershipGrowthFile{
+	want := []growthFile{
 		{"internal/infra/runtimebundle/bootstrap_effective.go", 95},
 		{"internal/infra/runtimebundle/reload_host.go", 284},
 		{"internal/infra/runtimebundle/resource_ledger.go", 424},
@@ -25,8 +25,10 @@ func TestShrinkage_SourceOwnershipBaselinesArePinnedAndDisjoint(t *testing.T) {
 		{"internal/infra/runtimehost/manager.go", 370},
 		{"internal/infra/runtimehost/reload_ports.go", 67},
 		{"internal/infra/runtimehost/reload_state.go", 214},
+		{"internal/infra/runtimehost/publication_acceptance.go", 0},
 	}
-	if len(sourceOwnershipGrowthFiles) > len(want) {
+	spec := growthSpec(t, "Config-source ownership")
+	if len(spec.files) > len(want) {
 		t.Fatal("source ownership allowlist exceeds recorded ceiling")
 	}
 	root := repoRoot(t)
@@ -34,19 +36,9 @@ func TestShrinkage_SourceOwnershipBaselinesArePinnedAndDisjoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	claimed := make(map[string]string)
-	for _, o := range append([]OverlayMeasurement{m.Connector, m.Growth}, m.PathOverlays...) {
-		for _, path := range o.Files {
-			claimed[path] = o.Name
-		}
-	}
-	// Check the entire economics allowlist too, including currently missing or
-	// reduced files; exclusions in the measurement must not hide an overlap.
-	for _, f := range usageEconomicsGrowthFiles {
-		claimed[f.path] = "Usage economics allowlist"
-	}
+	claimed := claimedFilesExcept(m, "Config-source ownership")
 	seen := make(map[string]bool)
-	for i, f := range sourceOwnershipGrowthFiles {
+	for i, f := range spec.files {
 		if f.path != want[i].path || seen[f.path] {
 			t.Fatalf("allowlist entry drift/duplicate: %+v", f)
 		}
@@ -71,8 +63,14 @@ func TestShrinkage_SourceOwnershipBaselinesArePinnedAndDisjoint(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, f := range sourceOwnershipGrowthFiles {
+		for _, f := range spec.files {
 			src, err := baseline.ReadFile(f.path)
+			if f.baseline == 0 {
+				if err == nil {
+					t.Fatalf("new file %s existed at baseline", f.path)
+				}
+				continue
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -89,12 +87,14 @@ func TestShrinkage_SourceOwnershipBaselinesArePinnedAndDisjoint(t *testing.T) {
 			}
 		}
 	})
-	t.Logf("source ownership actual=%d cap=%d; raw=%+d convergence=%+d required=%+d", m.SourceOwnership.Lines, m.SourceOwnership.Max, m.Delta, m.ConvergenceDelta, m.RequiredMax)
+	measured := overlayByName(t, m, "Config-source ownership")
+	t.Logf("source ownership actual=%d cap=%d; raw=%+d convergence=%+d required=%+d", measured.Lines, measured.Max, m.Delta, m.ConvergenceDelta, m.RequiredMax)
 }
 
 func TestShrinkage_SourceOwnershipGrowthBoundaries(t *testing.T) {
 	t.Parallel()
-	f := sourceOwnershipGrowthFiles[0]
+	spec := growthSpec(t, "Config-source ownership")
+	f := spec.files[0]
 	for _, tc := range []struct {
 		name    string
 		growth  int
@@ -137,11 +137,11 @@ func TestShrinkage_SourceOwnershipGrowthBoundaries(t *testing.T) {
 			if tc.claimed {
 				claimed[f.path] = struct{}{}
 			}
-			m, err := measureSourceOwnershipGrowthOverlay(root, claimed)
+			m, err := measureGrowthOverlay(root, claimed, spec)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if m.Name != "Config-source ownership" || m.Max != 750 || m.Lines != tc.want || m.Pass != tc.pass {
+			if m.Name != "Config-source ownership" || m.Max != 906 || m.Lines != tc.want || m.Pass != tc.pass {
 				t.Fatalf("measurement=%+v want lines=%d pass=%v", m, tc.want, tc.pass)
 			}
 			if !tc.claimed {

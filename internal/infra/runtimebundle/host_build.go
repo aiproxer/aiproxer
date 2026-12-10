@@ -12,7 +12,9 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/core/accessmode"
 	"github.com/aiproxer/aiproxer/internal/core/config"
+	"github.com/aiproxer/aiproxer/internal/core/extensions"
 	coremetering "github.com/aiproxer/aiproxer/internal/core/metering"
+	"github.com/aiproxer/aiproxer/internal/core/safety"
 	"github.com/aiproxer/aiproxer/internal/infra/backendplugins/processhost"
 	"github.com/aiproxer/aiproxer/internal/infra/backendplugins/trust"
 	"github.com/aiproxer/aiproxer/internal/infra/logging"
@@ -21,7 +23,9 @@ import (
 	"github.com/aiproxer/aiproxer/internal/infra/tracing"
 	"github.com/aiproxer/aiproxer/internal/pluginreg"
 	"github.com/aiproxer/aiproxer/internal/standardplugins/featurehost"
+	"github.com/aiproxer/aiproxer/pkg/aipruntime/hostadmission"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/feature"
 )
 
 type BuildHostInput struct {
@@ -30,6 +34,7 @@ type BuildHostInput struct {
 	LogWriter               io.Writer
 	StreamRecoveryOverrides config.StreamRecoveryOverrides
 	HandlerComposer         HandlerComposer
+	HostAdmission           hostadmission.Factory
 	Production              ProductionOptions
 	// EnterpriseCapabilities declares provided capabilities; nil fails closed.
 	EnterpriseCapabilities  config.CapabilitySet
@@ -84,6 +89,17 @@ func buildHost(ctx context.Context, in hostBuildInput, ops hostBuildOps, hostEnv
 	// validation and every reload read this copy, so caller mutation cannot
 	// widen admission and concurrent reads never race the caller's map.
 	capabilities := cloneCapabilitySet(in.EnterpriseCapabilities)
+	if in.HostAdmission != nil {
+		if capabilities == nil {
+			capabilities = make(config.CapabilitySet)
+		}
+		capabilities[config.CapabilityHostAdmission] = true
+	} else if capabilities.Has(config.CapabilityHostAdmission) {
+		return nil, fmt.Errorf("runtimebundle: host-admission capability requires a host admission factory")
+	}
+	if capabilities.Has(config.CapabilityLiveLimits) && in.HostAdmission == nil {
+		return nil, fmt.Errorf("runtimebundle: live-limits capability requires a host admission factory")
+	}
 	// D0: a declared usage-limits capability requires a usable port. Typed-nil
 	// is reported as typed-nil first; the pairing refusal otherwise. This is the
 	// single chokepoint used by both pkg/aipruntime and cmd/aipstd.
@@ -149,6 +165,8 @@ func buildHost(ctx context.Context, in hostBuildInput, ops hostBuildOps, hostEnv
 		return nil, joinInitialFailureCleanup(ctx, fmt.Errorf("runtimebundle: logger init: %w", err), nil, nil, shutTracing)
 	}
 
+	logging.LogCryptoStartup(ctx, logger)
+
 	reg, _, err := installRegistryAndRegistrations(cfg, in.Mandatory)
 	if err != nil {
 		return nil, joinInitialFailureCleanup(ctx, err, nil, nil, shutTracing)
@@ -180,6 +198,11 @@ func buildHost(ctx context.Context, in hostBuildInput, ops hostBuildOps, hostEnv
 		ps.Tracing.Active = true
 	}
 	closeProcess := ps.Close
+	admission, err := prepareHostAdmission(cfg, logger, ps, in.HostAdmission, capabilities.Has(config.CapabilityLiveLimits))
+	if err != nil {
+		return nil, joinInitialFailureCleanup(ctx, err, nil, closeProcess, shutTracing)
+	}
+	in.HandlerComposer = withHostAdmission(in.HandlerComposer, admission.HTTP)
 
 	bundle, err := ops.compile(ctx, ps, cfg, in.HandlerComposer)
 	if err != nil {
@@ -194,9 +217,11 @@ func buildHost(ctx context.Context, in hostBuildInput, ops hostBuildOps, hostEnv
 	}
 
 	host, err := bindHost(path, bindHostInput{
-		Manager:                mgr,
-		Process:                ps,
-		Compose:                in.HandlerComposer,
+		Manager:           mgr,
+		Process:           ps,
+		Compose:           in.HandlerComposer,
+		AdmissionListener: admission.Listener,
+		PreparePolicy:     admission.PreparePolicy, BindPolicyCommands: admission.BindPolicyCommands,
 		Logger:                 logger,
 		Config:                 cfg,
 		Effective:              effective,
@@ -228,6 +253,7 @@ func buildHost(ctx context.Context, in hostBuildInput, ops hostBuildOps, hostEnv
 			return mgr.ShutdownDetached(context.WithoutCancel(ctx))
 		}, closeProcess, shutTracing)
 	}
+	ps.visibility.start()
 	ownerTransferred = true
 	return host, nil
 }
@@ -298,6 +324,7 @@ func buildProcessServicesOp(ctx context.Context, in processBuildInput) (*Process
 			PluginRegistry: in.Registry,
 			Infra:          InfraOptions{OutboundTracing: in.Tracing.Active, ProcessTracing: in.Tracing},
 			Production:     in.Production,
+			Auth:           AuthOptions{RemoteDecider: in.Production.RemoteDecider},
 		},
 		HostEnv:            in.HostEnv,
 		Tracing:            in.Tracing,
@@ -312,6 +339,50 @@ func compileInitialGenerationOp(ctx context.Context, ps *ProcessServices, cfg *c
 	return CompileGeneration(ctx, GenerationCompileInput{Process: ps, Candidate: cfg, Compose: compose})
 }
 
+// NativeBindingRequirements checks that the candidate retains all durable native bindings.
+type NativeBindingRequirements func(ctx context.Context, available func(backendID, credentialRef string) bool) error
+
+func nativeBindingPublicationCheck(check NativeBindingRequirements, log *slog.Logger) func(context.Context, runtimehost.PublishedRequestPlane) error {
+	return func(ctx context.Context, plane runtimehost.PublishedRequestPlane) error {
+		bundle, _ := plane.(*GenerationBundle)
+		available := func(backendID, ref string) bool {
+			if ref == "" && bundle != nil {
+				ref = bundle.execution.nativeBindings[backendID].ref
+			}
+			return bundle.hasNativeBinding(backendID, ref)
+		}
+		if err := check(ctx, available); err != nil {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if log != nil {
+				log.WarnContext(ctx, "generation publication refused: native API support requires a verified binding")
+			}
+			return ErrNativeBindingGone
+		}
+		return nil
+	}
+}
+
+func (b *GenerationBundle) hasNativeBinding(backendID, ref string) bool {
+	return b != nil && b.execution.nativeBindings[backendID].valid(ref, time.Now())
+}
+
+// WithNativeAdmission keeps the active binding available through the write of
+// a new durable native intent. Planning may have used an older generation.
+func (h *Host) WithNativeAdmission(ctx context.Context, backendID, ref string, writeIntent func() error) error {
+	if h == nil || h.manager == nil || ctx == nil || writeIntent == nil {
+		return ErrNativeBindingGone
+	}
+	return extensions.FinishNativeBatchPlanning(ctx, h.manager.WithActivePublication(ctx, func(plane runtimehost.PublishedRequestPlane) error {
+		bundle, _ := plane.(*GenerationBundle)
+		if !bundle.hasNativeBinding(backendID, ref) || !extensions.NativeBatchPlanMatches(ctx, bundle) {
+			return ErrNativeBindingGone
+		}
+		return writeIntent()
+	}))
+}
+
 func publishStartupGenerationOp(ctx context.Context, in initialPublishInput) (*runtimehost.Manager, *runtimehost.Generation, error) {
 	if in.Process == nil {
 		return nil, nil, fmt.Errorf("runtimebundle: nil ProcessServices")
@@ -319,7 +390,17 @@ func publishStartupGenerationOp(ctx context.Context, in initialPublishInput) (*r
 	if in.Bundle == nil {
 		return nil, nil, fmt.Errorf("runtimebundle: nil generation bundle")
 	}
-	mgr := runtimehost.NewManager(DefaultMaxRetainedGenerations, nil)
+	var check func(context.Context, runtimehost.PublishedRequestPlane) error
+	if in.Process.opts != nil {
+		if requirements := in.Process.opts.Production.NativeBindingRequirements; requirements != nil {
+			check = nativeBindingPublicationCheck(requirements, in.Process.Logger)
+		}
+	}
+	acceptance := backendAdminAcceptance(in.Process)
+	if in.Process.opts != nil && in.Process.opts.Production.OnGenerationPublished != nil {
+		acceptance = generationDiagnosticAcceptance{acceptance: acceptance, observe: in.Process.opts.Production.OnGenerationPublished, log: in.Process.Logger}
+	}
+	mgr := runtimehost.NewGuardedManager(DefaultMaxRetainedGenerations, check, acceptance)
 	gen := mgr.PrepareRequestPlane("startup", in.Bundle)
 	hints := runtimehost.MetaHints{TriggerKind: "startup", LoadedAt: time.Now().UTC()}
 	if in.Effective != nil {
@@ -329,18 +410,94 @@ func publishStartupGenerationOp(ctx context.Context, in initialPublishInput) (*r
 		}
 	}
 	gen.SetMetaHints(hints)
-	if err := mgr.Publish(gen); err != nil {
-		_ = gen.Discard()
-		return nil, nil, fmt.Errorf("runtimebundle: publish initial generation: %w", err)
+	if err := mgr.PublishContext(ctx, gen); err != nil {
+		if errors.Is(err, runtimehost.ErrPublicationUnknown) {
+			resolveCtx, cancel := context.WithTimeout(ctx, backendOperationTimeout)
+			err = mgr.ResolvePublication(resolveCtx)
+			cancel()
+			if gen.Lifecycle() != runtimehost.GenActive {
+				mgr.BeginShutdown()
+				_ = mgr.ClosePendingPublication(context.WithoutCancel(ctx))
+				err = errors.Join(runtimehost.ErrPublicationUnknown, err)
+			}
+		}
+		if err != nil {
+			_ = gen.Discard()
+			return nil, nil, fmt.Errorf("runtimebundle: publish initial generation: %w", err)
+		}
 	}
 	if gen.ID() != 1 {
 		_ = mgr.ShutdownDetached(context.WithoutCancel(ctx))
 		return nil, nil, fmt.Errorf("runtimebundle: initial generation id=%d want 1", gen.ID())
 	}
+	if in.Process.backendRuntime != nil {
+		in.Process.backendRuntime.start(mgr)
+	}
 	if in.Process.terminalWorkRT != nil {
 		in.Process.terminalWorkRT.BindGenerationManager(mgr)
 	}
 	return mgr, gen, nil
+}
+
+type generationDiagnosticAcceptance struct {
+	acceptance runtimehost.PublicationAcceptance
+	observe    func(feature.FrozenPlaneSet)
+	log        *slog.Logger
+}
+
+func (a generationDiagnosticAcceptance) Accept(ctx context.Context, req runtimehost.PublicationRequest) (runtimehost.PublicationReceipt, error) {
+	receipt := runtimehost.PublicationReceipt{Outcome: runtimehost.PublicationCommitted}
+	var err error
+	if a.acceptance != nil {
+		receipt, err = a.acceptance.Accept(ctx, req)
+	}
+	return a.withDiagnostic(ctx, receipt), err
+}
+
+func (a generationDiagnosticAcceptance) Resolve(ctx context.Context, op string) (runtimehost.PublicationReceipt, error) {
+	if a.acceptance == nil {
+		// No authority retained this operation; do not claim a committed publication.
+		return runtimehost.PublicationReceipt{Outcome: runtimehost.PublicationRolledBack}, nil
+	}
+	receipt, err := a.acceptance.Resolve(ctx, op)
+	return a.withDiagnostic(ctx, receipt), err
+}
+
+func (a generationDiagnosticAcceptance) withDiagnostic(ctx context.Context, receipt runtimehost.PublicationReceipt) runtimehost.PublicationReceipt {
+	if receipt.Outcome != runtimehost.PublicationCommitted {
+		return receipt
+	}
+	commit, afterCommit := receipt.Commit, receipt.AfterCommit
+	var frozen feature.FrozenPlaneSet
+	var diagnostic bool
+	// Resolve receipts carry no plane; Manager supplies the actual candidate at commit.
+	receipt.Commit = func(plane runtimehost.PublishedRequestPlane) func() {
+		if bundle, ok := plane.(*GenerationBundle); ok && bundle != nil {
+			frozen, diagnostic = bundle.operations.Frozen, true
+		}
+		if commit != nil {
+			return commit(plane)
+		}
+		return nil
+	}
+	receipt.AfterCommit = func() {
+		defer func() {
+			if !diagnostic {
+				return
+			}
+			err := safety.Call(safety.BoundaryExtension, "generation_published_diagnostic", func() error {
+				a.observe(frozen)
+				return nil
+			})
+			if pe, ok := errors.AsType[*safety.PanicError](err); ok {
+				safety.LogPanic(ctx, a.log, "runtimebundle: generation publication diagnostic failed", pe)
+			}
+		}()
+		if afterCommit != nil {
+			afterCommit()
+		}
+	}
+	return receipt
 }
 
 func installRegistryOp(cfg *config.Config, mandatory []aipsdk.Requirement) (*pluginreg.Registry, []aipsdk.Registration, error) {

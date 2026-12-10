@@ -2,7 +2,6 @@ package product
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -13,6 +12,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/connector-support/acp"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
@@ -100,21 +101,21 @@ func (s *codebuddySpec) HandshakeProfile() acp.HandshakeProfile {
 		ProtocolVersion:          1,
 		SkipAuthenticate:         true,
 		SessionNewCwd:            s.cfg.DefaultWorkspace,
-		SessionNewMCPServers:     json.RawMessage(`[]`),
-		ClientCapabilities:       json.RawMessage(`{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}`),
-		ClientInfo:               json.RawMessage(`{"name":"aiproxer","version":"dev"}`),
+		SessionNewMCPServers:     jsoncodec.RawMessage(`[]`),
+		ClientCapabilities:       jsoncodec.RawMessage(`{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}`),
+		ClientInfo:               jsoncodec.RawMessage(`{"name":"aiproxer","version":"dev"}`),
 		ValidateInitializeResult: validateInitialize,
 	}
 }
 
-func validateInitialize(result json.RawMessage) error {
+func validateInitialize(result jsoncodec.RawMessage) error {
 	var init struct {
 		ProtocolVersion   int
 		AgentCapabilities struct {
 			MultitaskSupport bool
 		}
 	}
-	if err := json.Unmarshal(result, &init); err != nil || init.ProtocolVersion != 1 {
+	if err := jsoncodec.Unmarshal(result, &init); err != nil || init.ProtocolVersion != 1 {
 		return errors.New("codebuddycliacp: CLI did not negotiate ACP v1")
 	}
 	if init.AgentCapabilities.MultitaskSupport {
@@ -407,16 +408,16 @@ func withDefaultWorkspace(call *aipapi.Call, workspace string) *aipapi.Call {
 	}
 	cp := *call
 	if cp.Extensions == nil {
-		cp.Extensions = map[string]json.RawMessage{}
+		cp.Extensions = map[string]jsoncodec.RawMessage{}
 	} else {
-		ext := make(map[string]json.RawMessage, len(cp.Extensions)+1)
+		ext := make(map[string]jsoncodec.RawMessage, len(cp.Extensions)+1)
 		maps.Copy(ext, cp.Extensions)
 		cp.Extensions = ext
 	}
 	if _, ok := cp.Extensions["acp.cwd"]; ok {
 		return &cp
 	}
-	raw, _ := json.Marshal(workspace)
+	raw, _ := jsoncodec.Marshal(workspace)
 	cp.Extensions["acp.cwd"] = raw
 	return &cp
 }

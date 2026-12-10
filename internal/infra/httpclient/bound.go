@@ -31,6 +31,10 @@ type nativeBoundTransport struct {
 	inject       BoundAuthInjector
 	inner        http.RoundTripper
 	scopeHeaders []string
+	// opaqueLabels admits a path whose identifier travels as one percent-
+	// encoded label, which is how the AWS SDK addresses a job ARN. It is off
+	// unless a binding explicitly opts in.
+	opaqueLabels bool
 }
 
 // NewBoundClient returns a client that applies credentials only after checking
@@ -85,11 +89,11 @@ func (t *nativeBoundTransport) RoundTrip(req *http.Request) (*http.Response, err
 	clone := req.Clone(req.Context())
 	clone.URL.Scheme = t.origin.scheme
 	clone.URL.Host = t.origin.authority
+	if err := t.inject(clone); err != nil {
+		return rejectBoundRequest(clone, fmt.Errorf("runtimebundle: native binding injection failed: %w", err))
+	}
 	if !nativeReplayableMethod(clone.Method) {
 		clone.GetBody = nil
-	}
-	if err := t.inject(clone); err != nil {
-		return rejectBoundRequest(req, fmt.Errorf("runtimebundle: native binding injection failed: %w", err))
 	}
 
 	resp, err := t.inner.RoundTrip(clone)
@@ -148,14 +152,95 @@ func (t *nativeBoundTransport) check(req *http.Request) error {
 			}
 		}
 	}
-	if !BoundPathAllowed(u.EscapedPath(), t.origin.prefix) {
+	if !boundPathMatches(u.EscapedPath(), t.origin.prefix, t.opaqueLabels) {
 		return fmt.Errorf("%w: path escapes pinned origin prefix", ErrBoundRequestRefused)
 	}
 	return nil
 }
 
 func BoundPathAllowed(path, prefix string) bool {
+	return boundPathMatches(path, prefix, false)
+}
+
+// boundPathMatches is the single grammar every bound path must satisfy. The
+// default refuses a percent outright, so an encoded separator can never become
+// a new segment. With opaque labels the encoded form is admitted only when the
+// escapes are complete and the decoded path still satisfies the raw grammar.
+func boundPathMatches(escaped, prefix string, opaqueLabels bool) bool {
+	if !strings.Contains(escaped, "%") {
+		return rawBoundPathAllowed(escaped) && pathUnderPrefix(escaped, prefix)
+	}
+	return opaqueLabels && opaqueBoundPathAllowed(escaped) && pathUnderPrefix(escaped, prefix)
+}
+
+// opaqueBoundPathAllowed admits a path whose identifiers travel as one
+// percent-encoded label, which is how the AWS SDK addresses a job ARN. The raw
+// form must still be a sequence of non-empty, non-dot labels with complete
+// escapes; the decoded form must still be a sequence of valid segments. A
+// '..' hidden inside a label is therefore refused, and an encoded '?' or '#'
+// cannot appear at all because the caller's path already rejects them.
+func opaqueBoundPathAllowed(escaped string) bool {
+	if strings.ContainsAny(escaped, "\\\x00") {
+		return false
+	}
+	for i, segment := range strings.Split(escaped, "/") {
+		if i == 0 {
+			// The caller's path is absolute, so its first element is empty.
+			if segment != "" {
+				return false
+			}
+			continue
+		}
+		if segment == "" || segment == "." || segment == ".." {
+			return false
+		}
+		for j := 0; j < len(segment); j++ {
+			if segment[j] != '%' {
+				continue
+			}
+			if j+2 >= len(segment) || !isHexDigit(segment[j+1]) || !isHexDigit(segment[j+2]) {
+				return false
+			}
+			j += 2
+		}
+	}
+	decoded, err := url.PathUnescape(escaped)
+	if err != nil {
+		return false
+	}
+	segments := strings.Split(decoded, "/")
+	for i, segment := range segments {
+		if i == 0 {
+			if segment != "" {
+				return false
+			}
+			continue
+		}
+		if segment == "" || segment == "." || segment == ".." || strings.ContainsAny(segment, "\\\x00") {
+			return false
+		}
+	}
+	return true
+}
+
+func isHexDigit(b byte) bool {
+	return '0' <= b && b <= '9' || 'a' <= b && b <= 'f' || 'A' <= b && b <= 'F'
+}
+
+func pathUnderPrefix(path, prefix string) bool {
 	if path == "" || path[0] != '/' || strings.Contains(path, "\\") {
+		return false
+	}
+	return prefix == "" || path == prefix || strings.HasPrefix(path, prefix+"/")
+}
+
+// rawBoundPathAllowed checks a path whose segments never span a '/', so no
+// encoded separator is admitted. This is the grammar every binding has always
+// enforced, and the only one a default binding uses. The leading slash is part
+// of the frozen-origin path, so it is required only when a caller supplies one:
+// the requester validates a relative path the same way it always has.
+func rawBoundPathAllowed(path string) bool {
+	if strings.ContainsAny(path, "\\\x00") {
 		return false
 	}
 	segments := strings.Split(path, "/")
@@ -177,7 +262,7 @@ func BoundPathAllowed(path, prefix string) bool {
 			return false
 		}
 	}
-	return prefix == "" || path == prefix || strings.HasPrefix(path, prefix+"/")
+	return true
 }
 
 func nativeReplayableMethod(method string) bool {

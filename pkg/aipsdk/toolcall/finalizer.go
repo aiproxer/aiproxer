@@ -84,6 +84,8 @@ type Meta struct {
 }
 
 type Result struct {
+	// Decision is optional accepted-decision evidence; runtime owns publication.
+	Decision   *ValidationEvidence
 	Action     Action
 	ToolName   string
 	ArgsJSON   []byte
@@ -94,7 +96,8 @@ type Result struct {
 	// [ActionSteer]; a non-nil Steer on any other action makes the whole
 	// result unusable - core takes its pre-existing unusable-result fallback -
 	// exactly as an [ActionSteer] whose request does not validate does. See
-	// [Result.UsableSteer].
+	// [Result.UsableSteer]. An explicit Steer.Required overrides this fallback:
+	// malformed or declined required results cause policy denial, never replay.
 	Steer *SteerRequest
 }
 

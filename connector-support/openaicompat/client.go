@@ -3,11 +3,12 @@ package openaicompat
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -43,7 +44,7 @@ type RequestHooks struct {
 	// MutateBody may alter the decoded request object before marshal.
 	MutateBody func(body map[string]any, call aipapi.Call, model string, flavor Flavor) error
 	// ExtraBody merges raw JSON fields into the request body (caller-validated).
-	ExtraBody map[string]json.RawMessage
+	ExtraBody map[string]jsoncodec.RawMessage
 }
 
 // Client talks to an OpenAI-compatible HTTP API. HTTPClient is required.

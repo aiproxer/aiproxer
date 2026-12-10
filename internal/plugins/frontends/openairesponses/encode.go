@@ -2,12 +2,12 @@ package openairesponses
 
 import (
 	"context"
+	"crypto/rand"
 	"log/slog"
 	"net/http"
+	"time"
 
-	"github.com/aiproxer/aiproxer/internal/core/diag"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/openaiwire"
-	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
 // EncodeOptions controls wire identifiers for encoded Responses payloads.
@@ -39,15 +39,15 @@ func (opts EncodeOptions) finishContinuation(ctx context.Context, response *wire
 	response.Store = &opts.continuation.saved
 }
 
-func defaultEncodeOptions(call *aipapi.Call, opts EncodeOptions) EncodeOptions {
+func defaultEncodeOptions(opts EncodeOptions) EncodeOptions {
 	if opts.ResponseID == "" {
-		opts.ResponseID = "resp_" + diag.StableCallToken(call)
+		opts.ResponseID = transientResponsePrefix + rand.Text()
 	}
 	if opts.MessageID == "" {
 		opts.MessageID = "msg_" + opts.ResponseID
 	}
 	if opts.CreatedAt == 0 {
-		opts.CreatedAt = diag.StableUnix(call)
+		opts.CreatedAt = time.Now().Unix()
 	}
 	return opts
 }

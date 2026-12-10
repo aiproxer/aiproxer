@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/aiproxer/aiproxer/internal/testkit/credentialfixture"
 )
 
 // Task 16.3A RED contract: economic safe-evidence screening. Only canonical
@@ -31,7 +33,6 @@ func TestSafeEvidenceRejectsSecretLexemes(t *testing.T) {
 		{name: "provider key", lexeme: "sk-ant-api03-s3cr3t-v4lue"},
 		{name: "openai key", lexeme: "sk-proj-abcdef123456"},
 		{name: "slack token", lexeme: "xoxb-1234-secret-token"},
-		{name: "github token", lexeme: "ghp_deadbeefcafe1234567890"},
 		{name: "google key", lexeme: "AIzaSyD-secret-value"},
 		{name: "aws key id", lexeme: "AKIAIOSFODNN7EXAMPLE"},
 		{name: "pem block", lexeme: "-----BEGIN PRIVATE KEY-----"},
@@ -45,6 +46,19 @@ func TestSafeEvidenceRejectsSecretLexemes(t *testing.T) {
 			field := sanitizeTestField("$.usage.input_tokens", tc.lexeme)
 			if err := field.Validate(); err == nil {
 				t.Fatalf("secret-bearing lexeme %q was accepted", tc.lexeme)
+			}
+		})
+	}
+}
+
+func TestSafeEvidenceRejectsGitHubPrefixesInIdentifiers(t *testing.T) {
+	t.Parallel()
+	for _, tc := range append(credentialfixture.GitHub(), credentialfixture.Token{Name: "bare mixed-case prefix", Value: "GhP_"}) {
+		t.Run(tc.Name, func(t *testing.T) {
+			field := sanitizeTestField("$.charge.id", tc.Value)
+			err := field.Validate()
+			if err == nil || !strings.Contains(err.Error(), "secret-shaped material") {
+				t.Fatal("charge ID was not rejected by the credential-shape check")
 			}
 		})
 	}

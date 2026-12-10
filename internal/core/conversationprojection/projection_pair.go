@@ -1,15 +1,24 @@
 package conversationprojection
 
 import (
-	"encoding/json"
-
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // ProjectWithFilteredBaseline derives the two early views from one trajectory.
 // The last two results distinguish projected-view failure from baseline failure.
 func ProjectWithFilteredBaseline(call aipapi.Call, snap Snapshot) (projected aipapi.Call, evidence *ProjectionEvidence, baseline aipapi.Call, baselineErr, err error) {
-	in := identifyCall(call)
+	return projectWithFilteredBaseline(nil, call, snap)
+}
+
+// ProjectWithFilteredBaselineWithMemo is ProjectWithFilteredBaseline with
+// memo-backed atom identity derivation over the single shared trajectory.
+func ProjectWithFilteredBaselineWithMemo(m *IdentityMemo, call aipapi.Call, snap Snapshot) (projected aipapi.Call, evidence *ProjectionEvidence, baseline aipapi.Call, baselineErr, err error) {
+	return projectWithFilteredBaseline(m, call, snap)
+}
+
+func projectWithFilteredBaseline(m *IdentityMemo, call aipapi.Call, snap Snapshot) (projected aipapi.Call, evidence *ProjectionEvidence, baseline aipapi.Call, baselineErr, err error) {
+	in := identifyCallWithMemo(call, m)
 	if in.itemAuthority {
 		filtered, count, err := excludeItems(in.items, snap.NeverBackend)
 		if err != nil {
@@ -37,7 +46,7 @@ func renderProjectionPair[T any](call aipapi.Call, snap Snapshot, filtered T, co
 func cloneProjectionView(call aipapi.Call) aipapi.Call {
 	out := aipapi.CloneCall(call)
 	if out.Extensions != nil && len(out.Extensions) == 0 {
-		out.Extensions = make(map[string]json.RawMessage)
+		out.Extensions = make(map[string]jsoncodec.RawMessage)
 	}
 	if len(out.SemanticExtensions) == 0 {
 		out.SemanticExtensions = out.SemanticExtensions[:0:0]
@@ -60,7 +69,7 @@ func preserveMessagePresence(original, cloned []aipapi.Message) []aipapi.Message
 		}
 		for j, part := range cloned[i].Parts {
 			if part.Content != nil && len(part.Content) == 0 {
-				cloned[i].Parts[j].Content = json.RawMessage{}
+				cloned[i].Parts[j].Content = jsoncodec.RawMessage{}
 			}
 		}
 	}

@@ -245,6 +245,7 @@ type recordingAuthorityService struct {
 
 	admitResult   usagelimit.AdmissionResult
 	admitErr      error
+	admitFn       func(usagelimit.AdmissionInput) (usagelimit.AdmissionResult, error)
 	settleErr     error
 	releaseErr    error
 	applyUsageErr error
@@ -271,6 +272,9 @@ func (s *recordingAuthorityService) Admit(_ context.Context, in usagelimit.Admis
 	s.admitInputsV = append(s.admitInputsV, in)
 	s.admitMu.Unlock()
 	s.lastAdmitInput.Store(in)
+	if s.admitFn != nil {
+		return s.admitFn(in)
+	}
 	return s.admitResult, s.admitErr
 }
 

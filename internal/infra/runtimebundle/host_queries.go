@@ -4,15 +4,33 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/aiproxer/aiproxer/internal/core/largebody"
 	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
 	"github.com/aiproxer/aiproxer/internal/core/runtime"
 	"github.com/aiproxer/aiproxer/internal/core/snapshotgen"
 	"github.com/aiproxer/aiproxer/internal/infra/runtimehost"
+	mgmtreload "github.com/aiproxer/aiproxer/internal/stdhttp/admin/configreload"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/controlplane"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/economics"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
 )
+
+func (b *GenerationBundle) PolicyAutomation() mgmtreload.PolicyAutomationHandler {
+	if b == nil {
+		return nil
+	}
+	return b.operations.policyAutomation
+}
+
+func (h *Host) PolicyAutomation() mgmtreload.PolicyAutomationHandler {
+	if g := h.activeGen(); g != nil {
+		if p, ok := g.RequestPlane().(interface {
+			PolicyAutomation() mgmtreload.PolicyAutomationHandler
+		}); ok {
+			return p.PolicyAutomation()
+		}
+	}
+	return nil
+}
 
 // Host query helpers expose generation, capability, and metering views.
 func (h *Host) Ready() bool {
@@ -57,6 +75,64 @@ func (h *Host) StartALeg(id string) *leglifecycle.ALeg {
 		return nil
 	}
 	return h.process.ALegLifecycle.StartALeg(id)
+}
+
+func (h *Host) LiveCalls() []leglifecycle.LiveCall {
+	if h == nil || h.process == nil {
+		return nil
+	}
+	return h.process.ALegLifecycle.Snapshot()
+}
+
+// ClusterVisibilityConfigured reports the immutable process visibility mode.
+func (h *Host) ClusterVisibilityConfigured() bool {
+	return h != nil && h.process != nil && h.process.visibility != nil
+}
+
+// CallVisibility returns read-only values, never the active control inventory.
+func (h *Host) CallVisibility(ctx context.Context, cluster bool) (leglifecycle.VisibilityView, error) {
+	if cluster {
+		if h.ClusterVisibilityConfigured() {
+			return h.process.visibility.view(ctx)
+		}
+		return leglifecycle.VisibilityView{}, leglifecycle.ErrVisibilityClusterNotConfigured
+	}
+	var coordinator *leglifecycle.Coordinator
+	if h != nil && h.process != nil {
+		coordinator = h.process.ALegLifecycle
+	}
+	return coordinator.Visibility(ctx)
+}
+
+func (h *Host) TerminateLineage(ctx context.Context, id string, onAccept func() error) (leglifecycle.TerminationResult, error) {
+	if h == nil || h.process == nil {
+		return leglifecycle.TerminationResult{}, nil
+	}
+	return h.process.ALegLifecycle.TerminateLineage(ctx, id, onAccept)
+}
+
+func (h *Host) TerminateExecutions(ctx context.Context, match func(leglifecycle.LiveCall) bool) (leglifecycle.TerminationResult, error) {
+	if h == nil || h.process == nil {
+		return leglifecycle.TerminationResult{}, nil
+	}
+	return h.process.ALegLifecycle.TerminateExecutions(ctx, match)
+}
+
+func (h *Host) TerminateBLeg(ctx context.Context, aLegID, bLegID string) (leglifecycle.BLegTerminationResult, error) {
+	if h == nil || h.process == nil {
+		return leglifecycle.BLegTerminationResult{}, nil
+	}
+	return h.process.ALegLifecycle.TerminateBLeg(ctx, aLegID, bLegID)
+}
+
+// TerminateBLegQualified forwards the narrow qualified selected withdrawal
+// into the LOCAL coordinator only, exactly like the other termination
+// operations: cluster or read-replica inventory never grants remote control.
+func (h *Host) TerminateBLegQualified(ctx context.Context, aLegID, bLegID string, match func(leglifecycle.LiveCall) bool) (leglifecycle.BLegTerminationResult, error) {
+	if h == nil || h.process == nil {
+		return leglifecycle.BLegTerminationResult{}, nil
+	}
+	return h.process.ALegLifecycle.TerminateBLegQualified(ctx, aLegID, bLegID, match)
 }
 
 func (h *Host) Capabilities() controlplane.HostCapabilities {
@@ -156,20 +232,4 @@ func (h *Host) currentExecutable() *snapshotgen.ExecutableGeneration {
 		return h.process.SnapshotGeneration.CurrentExecutable()
 	}
 	return nil
-}
-
-// SpoolLedger returns the process-owned large-payload spool ledger, or nil if unconfigured.
-func (h *Host) SpoolLedger() *largebody.SpoolLedger {
-	if h == nil || h.process == nil {
-		return nil
-	}
-	return h.process.SpoolLedger
-}
-
-// LargePayloadDiagnostics returns the process-owned diagnostics observer.
-func (h *Host) LargePayloadDiagnostics() largebody.DiagnosticsObserver {
-	if h == nil || h.process == nil || h.process.Metrics == nil {
-		return largebody.NoopDiagnosticsObserver{}
-	}
-	return h.process.Metrics.LargePayloadDiagnostics()
 }

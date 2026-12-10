@@ -188,6 +188,27 @@ func BenchmarkReassert_64Overlays(b *testing.B) {
 	}
 }
 
+// BenchmarkReassert_64OverlaysDerivedBaseline covers the fallback path that
+// derives the filtered baseline on the fly instead of receiving the frozen one.
+func BenchmarkReassert_64OverlaysDerivedBaseline(b *testing.B) {
+	base := benchCallWithMessages(20)
+	snap := benchSnapshot64Overlays256KiB()
+	projected, ev, err := conversationprojection.Project(base, snap)
+	if err != nil {
+		b.Fatalf("project setup: %v", err)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		out, _, err := conversationprojection.Reassert(projected, snap, ev.Provenance, aipapi.Call{})
+		if err != nil {
+			b.Fatalf("reassert: %v", err)
+		}
+		if len(out.Instructions) == 0 {
+			b.Fatalf("no instructions")
+		}
+	}
+}
+
 func BenchmarkSnapshotAndProject_OneSnapshotPerTurn(b *testing.B) {
 	snap := benchSnapshot64Overlays256KiB()
 	reader := &countingBenchReader{snap: snap}
@@ -216,6 +237,48 @@ func BenchmarkSnapshotAndProject_OneSnapshotPerTurn(b *testing.B) {
 func BenchmarkFilterNeverBackend_4096Tags(b *testing.B) {
 	call := benchCallWithMessages(20)
 	snap := benchSnapshot4096Tags()
+	b.ReportAllocs()
+	for b.Loop() {
+		_, err := conversationprojection.FilterNeverBackend(call, snap)
+		if err != nil {
+			b.Fatalf("filter: %v", err)
+		}
+	}
+}
+
+// benchCallWithSizedMessages builds the ordinary empty-view fixture: one 2 KiB
+// directive plus n inline 4 KiB messages, so atom normalization dominates.
+func benchCallWithSizedMessages(n, size int) aipapi.Call {
+	instructions := []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: strings.Repeat("s", 2048)}}}}
+	messages := make([]aipapi.Message, 0, n)
+	for i := range n {
+		role := aipapi.RoleAssistant
+		if i%2 == 0 {
+			role = aipapi.RoleUser
+		}
+		text := fmt.Sprintf("%04d-", i) + strings.Repeat("m", size)
+		messages = append(messages, aipapi.Message{Role: role, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: text}}})
+	}
+	return aipapi.Call{Instructions: instructions, Messages: messages}
+}
+
+func BenchmarkFilterNeverBackend_EmptyTags(b *testing.B) {
+	call := benchCallWithSizedMessages(20, 4096)
+	b.ReportAllocs()
+	for b.Loop() {
+		_, err := conversationprojection.FilterNeverBackend(call, conversationprojection.Snapshot{})
+		if err != nil {
+			b.Fatalf("filter: %v", err)
+		}
+	}
+}
+
+func BenchmarkFilterNeverBackend_OneTag(b *testing.B) {
+	call := benchCallWithSizedMessages(20, 4096)
+	snap := conversationprojection.Snapshot{NeverBackend: []conversationprojection.Tag{{
+		Identity: conversationprojection.MessageIdentity("v1:" + strings.Repeat("0", 64)),
+		Reason:   "bench-unrelated",
+	}}}
 	b.ReportAllocs()
 	for b.Loop() {
 		_, err := conversationprojection.FilterNeverBackend(call, snap)

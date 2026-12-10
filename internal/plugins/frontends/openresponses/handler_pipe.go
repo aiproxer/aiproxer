@@ -4,9 +4,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sync"
 	"time"
-
-	"github.com/aiproxer/aiproxer/internal/core/routing"
 
 	"github.com/aiproxer/aiproxer/internal/core/diag"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/frontendpipe"
@@ -43,9 +42,70 @@ type CreateEncodeState struct {
 	responseID string
 	store      aipcont.Store
 	scope      aipcont.Scope
-	isReserved bool
-	owner      continuationReservationOwner
+	custody    *reservationCustody
+}
+
+// reservationCustody owns one request's continuation reservation and recorder.
+// Copies of createEncodeState share the pointer, so every release goes through
+// the same sync.Once: whichever layer releases first settles the whole custody,
+// and the pipeline's deferred release still covers a value the encode owner never
+// took over.
+type reservationCustody struct {
+	once       sync.Once
+	store      aipcont.Store
+	scope      aipcont.Scope
+	responseID string
 	observer   aipcont.StreamObserver
+	owner      continuationReservationOwner
+	held       bool
+}
+
+// abandon releases the reservation unless the recorder already consumed it, and
+// closes the recorder while this custody still holds it. Repeated calls and a nil
+// receiver are no-ops.
+func (c *reservationCustody) abandon() {
+	if c == nil {
+		return
+	}
+	c.once.Do(func() {
+		owner := c.owner
+		if owner == nil {
+			if candidate, ok := c.observer.(continuationReservationOwner); ok && safeOwnsContinuationReservation(candidate) {
+				owner = candidate
+			}
+		}
+		if owner != nil {
+			safeReleaseContinuationReservation(owner)
+			c.held = false
+		}
+		safeCloseObserverFrontend(c.observer)
+		c.observer = nil
+		if c.held && c.store != nil && c.responseID != "" {
+			cleanupContinuationReservation(c.store, c.scope, c.responseID)
+		}
+		c.held = false
+		c.owner = nil
+	})
+}
+
+// detachObserver hands the recorder to the stream that now closes it.
+func (c *reservationCustody) detachObserver() {
+	if c != nil {
+		c.observer = nil
+	}
+}
+
+// settle records that the encoder owns the terminal outcome, so a later abandon
+// cannot delete a completed response.
+func (c *reservationCustody) settle() {
+	if c == nil {
+		return
+	}
+	c.once.Do(func() {
+		c.held = false
+		c.owner = nil
+		c.observer = nil
+	})
 }
 
 type createEncodeState = CreateEncodeState
@@ -78,6 +138,13 @@ func (h *Handler) spec() *frontendpipe.Spec[createEncodeState] {
 }
 
 func (h *Handler) buildPipe() {
+	protocolLimits := h.cfg.ProtocolLimits
+	spillLimit := func(limits proto.Limits) int64 {
+		if limits.MaxRequestSizeBytes <= 0 {
+			return int64(proto.DefaultLimits().MaxRequestSizeBytes)
+		}
+		return int64(limits.MaxRequestSizeBytes)
+	}
 	h.pipe = frontendpipe.Spec[createEncodeState]{
 		Config: frontendpipe.Config{
 			Exec:                    adaptExecutor(h.cfg.Executor),
@@ -91,14 +158,17 @@ func (h *Handler) buildPipe() {
 			FrontendID:              ID,
 			HTTPHeaders:             h.cfg.HTTPHeaders,
 			StreamKeepaliveInterval: h.cfg.StreamKeepaliveInterval,
-			LargePayload:            h.cfg.LargePayload,
 		},
-		Wire:               WireErrors{},
-		Profile:            h.cfg.Profile,
+		Wire: WireErrors{},
+
 		RouteFromBodyModel: true,
+		SpillFields:        createSpillFields,
 		MatchPath: func(path string) (frontendpipe.PathMatch, bool) {
-			if isCompactPath(path) || isCreatePath(path) {
-				return frontendpipe.PathMatch{}, true
+			if isCompactPath(path) {
+				return frontendpipe.PathMatch{SpillDecodeMaxBytes: spillLimit(protocolLimits)}, true
+			}
+			if isCreatePath(path) {
+				return frontendpipe.PathMatch{SpillDecodeMaxBytes: spillLimit(protocolLimits)}, true
 			}
 			return frontendpipe.PathMatch{}, false
 		},
@@ -116,7 +186,7 @@ func (h *Handler) buildPipe() {
 					Method:               http.MethodPost,
 					Path:                 dctx.URLPath,
 					MaxBodyBytes:         maxBytes,
-					Limits:               h.cfg.ProtocolLimits,
+					Limits:               protocolLimits,
 					HTTPHeaders:          h.cfg.HTTPHeaders,
 				})
 				if err != nil {
@@ -124,12 +194,13 @@ func (h *Handler) buildPipe() {
 				}
 				decoded.AuthDecision = authDecisionFromContext(dctx.Ctx)
 				return &frontendpipe.Decoded{
-					Call:          decoded.Call,
-					Stream:        false,
-					RouteSelector: decoded.RouteSelector,
-					RouteOrigin:   decoded.RouteOrigin,
-					ModelFallback: decoded.ModelFallback,
-					Extra:         decoded,
+					DirectiveSourceMappingComplete: decoded.DirectiveSourceMappingComplete,
+					Call:                           decoded.Call,
+					Stream:                         false,
+					RouteSelector:                  decoded.RouteSelector,
+					RouteOrigin:                    decoded.RouteOrigin,
+					ModelFallback:                  decoded.ModelFallback,
+					Extra:                          decoded,
 				}, nil
 			}
 			decoded, err := AuthenticateAndDecodeCreate(dctx.Ctx, dctx.Body, DecodeCreateOptions{
@@ -140,21 +211,14 @@ func (h *Handler) buildPipe() {
 				Method:               http.MethodPost,
 				Path:                 dctx.URLPath,
 				MaxBodyBytes:         maxBytes,
-				Limits:               h.cfg.ProtocolLimits,
+				Limits:               protocolLimits,
 				HTTPHeaders:          h.cfg.HTTPHeaders,
 			})
 			if err != nil {
 				return nil, err
 			}
 			decoded.AuthDecision = authDecisionFromContext(dctx.Ctx)
-			return &frontendpipe.Decoded{
-				Call:          decoded.Call,
-				Stream:        decoded.Stream,
-				RouteSelector: decoded.RouteSelector,
-				RouteOrigin:   decoded.RouteOrigin,
-				ModelFallback: decoded.ModelFallback,
-				Extra:         decoded,
-			}, nil
+			return decodedCreateFrame(decoded), nil
 		},
 		AfterDecode: func(ctx context.Context, decoded *frontendpipe.Decoded) error {
 			if decoded.Call != nil && decoded.Call.Invocation.Operation == aipapi.OperationContextCompaction {
@@ -182,48 +246,36 @@ func (h *Handler) buildPipe() {
 			decoded.ModelFallback = create.ModelFallback
 			return nil
 		},
-		WrapStream: func(_ context.Context, decoded *frontendpipe.Decoded, inner aipapi.EventStream) (aipapi.EventStream, error) {
+		ReleaseDecoded: func(_ context.Context, decoded *frontendpipe.Decoded) {
+			state, _ := decoded.Extra.(*createEncodeState)
+			if state == nil {
+				return
+			}
+			state.custody.abandon()
+		},
+		WrapStream: func(ctx context.Context, decoded *frontendpipe.Decoded, inner aipapi.EventStream) (aipapi.EventStream, error) {
 			state, _ := decoded.Extra.(*createEncodeState)
 			if state == nil {
 				return inner, nil
 			}
 			if inner == nil {
-				if owner, ok := state.observer.(continuationReservationOwner); ok && owner.OwnsContinuationReservation() {
-					safeReleaseContinuationReservation(owner)
-				}
-				safeCloseObserverFrontend(state.observer)
-				if state.isReserved && state.store != nil {
-					cleanupContinuationReservation(state.store, state.scope, state.responseID)
-					state.isReserved = false
-				}
+				h.pipe.ReleaseDecoded(ctx, decoded)
 				return nil, nil
 			}
-			stream := newAllowedToolsStream(decoded.Call, inner)
-			if state.observer != nil {
-				stream = &observedEventStream{EventStream: stream, observer: state.observer}
-				if candidate, ok := state.observer.(continuationReservationOwner); ok && candidate.OwnsContinuationReservation() {
-					state.owner = candidate
-					state.isReserved = false
-				}
-			}
+			stream := observeCreateStream(decoded.Call, state, inner)
+			state.custody.detachObserver()
 			return stream, nil
 		},
-		OnExecuteError: func(_ context.Context, decoded *frontendpipe.Decoded, _ error) {
-			state, _ := decoded.Extra.(*createEncodeState)
-			if state == nil || !state.isReserved || state.store == nil {
-				return
-			}
-			cleanupContinuationReservation(state.store, state.scope, state.responseID)
-			state.isReserved = false
-		},
 		BuildEncodeOpts: func(decoded *frontendpipe.Decoded) createEncodeState {
-			if state, ok := decoded.Extra.(*createEncodeState); ok && state != nil {
-				return *state
+			state, _ := decoded.Extra.(*createEncodeState)
+			if state == nil {
+				return createEncodeState{}
 			}
-			return createEncodeState{}
+			opts := *state
+			return opts
 		},
 		WriteStream: func(ctx context.Context, w http.ResponseWriter, _ *aipapi.Call, es aipapi.EventStream, opts createEncodeState) error {
-			h.serveStreaming(ctx, w, es, opts.decoded, opts.responseID, opts.store, opts.scope, opts.isReserved, opts.owner)
+			h.serveStreaming(ctx, w, frontendpipe.ObserveIngressAcceptance(ctx, es), opts.decoded, opts.responseID, opts.custody)
 			return nil
 		},
 		WriteNonStream: func(ctx context.Context, w http.ResponseWriter, _ *aipapi.Call, es aipapi.EventStream, opts createEncodeState) error {
@@ -235,9 +287,7 @@ func (h *Handler) buildPipe() {
 				return nil
 			}
 			if es == nil {
-				if opts.isReserved && opts.store != nil {
-					cleanupContinuationReservation(opts.store, opts.scope, opts.responseID)
-				}
+				opts.custody.abandon()
 				writeWireError(w, http.StatusBadGateway, "server_error", "backend_error", "Backend execution failed")
 				return nil
 			}
@@ -247,108 +297,47 @@ func (h *Handler) buildPipe() {
 			}
 			resource, collectErr := collectNonStreaming(ctx, es, nonStreamingEnvelope(opts.decoded, opts.responseID, clock.Now()), opts.decoded.Call.Options, h.cfg.ProtocolLimits)
 			if collectErr != nil {
-				if opts.isReserved && opts.store != nil {
-					cleanupContinuationReservation(opts.store, opts.scope, opts.responseID)
-				}
+				opts.custody.abandon()
 				if ctx.Err() != nil {
 					return nil
 				}
-				status, typ, code, message := classifyExecutionError(collectErr)
-				writeWireError(w, status, typ, code, message)
-				return nil
+				return writeExecutionError(w, collectErr)
 			}
+			opts.custody.settle()
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write(resource)
 			return nil
 		},
-		WireWrapStream: func(_ context.Context, rc frontendpipe.ResponseContext, inner aipapi.EventStream) (aipapi.EventStream, error) {
-			if extra, ok := rc.Extra().(wireExtraState); ok {
-				return newAllowedToolsStreamFromChoice(extra.ToolChoice, inner), nil
-			}
-			return inner, nil
-		},
-		WireWriteStream: func(ctx context.Context, w http.ResponseWriter, rc frontendpipe.ResponseContext, es aipapi.EventStream) error {
-			rc.WriteSessionHeaders(w)
-			model := rc.ClientModel()
-			if model == "" {
-				model = rc.EffectiveModel()
-			}
-			// Frontend-owned response ID: fresh resp_* per wire response via the same
-			// ResponseIDSource semantics as canonical no-store. Internal RequestID
-			// (rc.CallID(), deterministic call_*) stays a distinct concept and must
-			// never surface as response.id. Generated once here and carried
-			// consistently through created/deltas/completed by serveStreamingWithModel.
-			ids := h.cfg.ResponseIDSource
-			if ids == nil {
-				ids = systemResponseIDSource{}
-			}
-			responseID := ids.NewResponseID()
-			var opts aipapi.GenerationOptions
-			if extra, ok := rc.Extra().(wireExtraState); ok {
-				opts = extra.Options
-			}
-			h.serveStreamingWithModel(ctx, w, es, nil, model, responseID, nil, aipcont.Scope{}, false, nil, opts)
-			return nil
-		},
-		WireWriteNonStream: func(ctx context.Context, w http.ResponseWriter, rc frontendpipe.ResponseContext, es aipapi.EventStream) error {
-			return h.writeWireNonStream(ctx, w, rc, es)
-		},
 	}
 }
 
-func (h *Handler) writeWireNonStream(ctx context.Context, w http.ResponseWriter, rc frontendpipe.ResponseContext, es aipapi.EventStream) error {
-	rc.WriteSessionHeaders(w)
-	clock := h.cfg.ResponseClock
-	if clock == nil {
-		clock = systemResponseClock{}
-	}
-	now := clock.Now()
-	storeVal := false
-	model := rc.ClientModel()
-	if model == "" {
-		model = rc.EffectiveModel()
-	}
-	// Same frontend-owned boundary as WireWriteStream: fresh resp_* per response,
-	// never the deterministic internal RequestID.
-	ids := h.cfg.ResponseIDSource
-	if ids == nil {
-		ids = systemResponseIDSource{}
-	}
-	meta := proto.EnvelopeMetadata{
-		ResponseID:  ids.NewResponseID(),
-		CreatedAt:   now,
-		CompletedAt: &now,
-		Model:       model,
-		Store:       &storeVal,
-	}
-	var opts aipapi.GenerationOptions
-	if extra, ok := rc.Extra().(wireExtraState); ok {
-		opts = extra.Options
-	}
-	resource, collectErr := collectNonStreaming(ctx, es, meta, opts, h.cfg.ProtocolLimits)
-	if collectErr != nil {
-		if ctx.Err() != nil {
-			return nil
-		}
-		status, typ, code, message := classifyExecutionError(collectErr)
-		writeWireError(w, status, typ, code, message)
+var createSpillFields = frontendpipe.FragmentPaths([][]string{
+	{"input"}, {"instructions"}, {"input", "content"}, {"input", "output"},
+}, nil,
+	[]string{"input", "content", "text"}, []string{"input", "content", "refusal"}, []string{"input", "content", "file_data"},
+	[]string{"input", "output", "text"}, []string{"input", "output", "refusal"}, []string{"input", "output", "file_data"},
+)
+
+func decodedCreateFrame(decoded *DecodedCreate) *frontendpipe.Decoded {
+	if decoded == nil {
 		return nil
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(resource)
-	return nil
+	return &frontendpipe.Decoded{
+		DirectiveSourceMappingComplete: decoded.DirectiveSourceMappingComplete,
+		Call:                           decoded.Call,
+		Stream:                         decoded.Stream,
+		RouteSelector:                  decoded.RouteSelector,
+		RouteOrigin:                    decoded.RouteOrigin,
+		ModelFallback:                  decoded.ModelFallback,
+		Extra:                          decoded,
+	}
 }
 
 // IsEligibleNoStoreCreate reports whether the decoded request belongs to the
-// certified bounded no-store subset (Task 17.1, Requirement 17.4):
-//   - HTTP create (not compaction)
-//   - explicit store: false (ExplicitStore != nil && !*ExplicitStore)
-//   - no previous_response_id (PreviousResponseID == "")
-//
-// Missing store field returns false because current decode defaults store=true,
-// requiring canonical storage/reservation processing.
+// certified bounded no-store subset (Task 17.1, Requirement 17.4): HTTP create,
+// explicit store:false, and no parent. An omitted store defaults true and stays
+// on the canonical storage path.
 func IsEligibleNoStoreCreate(decoded *DecodedCreate) bool {
 	if decoded == nil {
 		return false
@@ -362,128 +351,16 @@ func IsEligibleNoStoreCreate(decoded *DecodedCreate) bool {
 	return true
 }
 
-// prepareNoStoreState prepares the bounded, side-effect-free state for an
-// explicit store:false create request with no previous_response_id (Task 17.1).
-// It performs zero store reservations, zero parent lookups, and attaches zero
-// recorder observers, guaranteeing that no AfterDecode side effect or error
-// exists that could move after wire commit.
-func (h *Handler) prepareNoStoreState(decoded *DecodedCreate) *createEncodeState {
-	ids := h.cfg.ResponseIDSource
-	if ids == nil {
-		ids = systemResponseIDSource{}
-	}
-	return &createEncodeState{
-		decoded:    decoded,
-		responseID: ids.NewResponseID(),
-		store:      nil,
-		scope:      aipcont.Scope{},
-		isReserved: false,
-		observer:   nil,
-	}
-}
-
 func (h *Handler) prepareCreateState(ctx context.Context, decoded *DecodedCreate) (*createEncodeState, error) {
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-	if IsEligibleNoStoreCreate(decoded) {
-		return h.prepareNoStoreState(decoded), nil
-	}
-
-	var (
-		store       = h.getStore()
-		parent      aipcont.ContinuationRecord
-		responseID  string
-		isReserved  bool
-		recordInput = decoded.Call.Items
-		scope       = continuationScope(decoded)
-	)
-	if decoded.PreviousResponseID != "" {
-		resolver := continuationResolverFor(h.cfg.ContinuationResolver, store, aipcont.Bounds{
+	return prepareCreateTurnState(ctx, decoded, createStateConfig{
+		store:    h.getStore(),
+		resolver: h.cfg.ContinuationResolver,
+		bounds: aipcont.Bounds{
 			MaxChainDepth:        h.cfg.Config.Continuation.MaxChainDepth,
 			MaxMaterializedBytes: h.cfg.Config.Continuation.MaxMaterializedBytes,
-		})
-		if resolver == nil {
-			return nil, &frontendpipe.StatusError{
-				Status: http.StatusBadRequest, Type: "invalid_request_error",
-				Code: "previous_response_not_found", Message: "Previous response was not found",
-			}
-		}
-		materialized, parentRecord, err := resolver.ResolveParent(ctx, scope, decoded.PreviousResponseID, *decoded.Call)
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			if errors.Is(err, aipcont.ErrStorageFailure) || errors.Is(err, context.DeadlineExceeded) {
-				return nil, &frontendpipe.StatusError{
-					Status: http.StatusInternalServerError, Type: "server_error",
-					Code: "storage_error", Message: "Continuation storage is unavailable",
-				}
-			}
-			return nil, &frontendpipe.StatusError{
-				Status: http.StatusBadRequest, Type: "invalid_request_error",
-				Code: "previous_response_not_found", Message: "Previous response was not found",
-			}
-		}
-		parent = parentRecord
-		decoded.Call = &materialized
-		if origin := applyParentLineage(&decoded.Model, decoded.Call, &decoded.PreviousResponseID, parent); origin != routing.RouteOriginUnset {
-			decoded.RouteOrigin = origin
-		}
-	}
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-	if decoded.Store && store != nil {
-		policy := h.storagePolicy()
-		reserved, err := store.Reserve(ctx, scope, policy)
-		if err != nil {
-			return nil, &frontendpipe.StatusError{
-				Status: http.StatusInternalServerError, Type: "server_error",
-				Code: "storage_error", Message: "Failed to prepare response storage",
-			}
-		}
-		responseID = reserved.String()
-		isReserved = true
-	}
-	if responseID == "" {
-		ids := h.cfg.ResponseIDSource
-		if ids == nil {
-			ids = systemResponseIDSource{}
-		}
-		responseID = ids.NewResponseID()
-	}
-
-	var observer aipcont.StreamObserver
-	if decoded.Store && store != nil {
-		lineage := aipcont.Lineage{
-			ProfileID: DefaultProfile, Model: decoded.Model, RouteSelector: decoded.Call.Route.Selector,
-			ResolvedModelRoute: decoded.RouteOrigin == routing.RouteOriginNamedModel,
-		}
-		previous := aipcont.ResponseID(decoded.PreviousResponseID)
-		depth := parent.ChainDepth + 1
-		recorderFactory := h.cfg.RecorderFactory
-		if recorderFactory == nil {
-			recorderFactory = defaultContinuationRecorderFactory()
-		}
-		observer = recorderFactory.NewRecorder(store, aipcont.ContinuationRecord{
-			ID:           aipcont.ResponseID(responseID),
-			Scope:        scope,
-			PreviousID:   previous,
-			ProfileID:    DefaultProfile,
-			Lineage:      lineage,
-			InputItems:   aipcont.CloneItems(recordInput),
-			Requirements: aipapi.DeriveProtocolRequirements(*decoded.Call),
-			Policy:       h.storagePolicy(),
-			ChainDepth:   depth,
-		})
-	}
-	return &createEncodeState{
-		decoded:    decoded,
-		responseID: responseID,
-		store:      store,
-		scope:      scope,
-		isReserved: isReserved,
-		observer:   observer,
-	}, nil
+		},
+		policy:           h.storagePolicy(),
+		responseIDSource: h.cfg.ResponseIDSource,
+		recorderFactory:  h.cfg.RecorderFactory,
+	})
 }

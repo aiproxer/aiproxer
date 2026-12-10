@@ -3,7 +3,8 @@ package acp
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
+
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
@@ -25,7 +26,7 @@ func stableCallToken(call *aipapi.Call) string {
 	}
 	cp := *call
 	cp.ID = ""
-	b, err := json.Marshal(cp)
+	b, err := jsoncodec.Marshal(cp)
 	if err != nil {
 		return hex.EncodeToString(make([]byte, 8))
 	}

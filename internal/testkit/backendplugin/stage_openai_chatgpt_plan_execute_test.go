@@ -34,8 +34,8 @@ import (
 // The connector binary is its TEST-ONLY reference executable: the production
 // configuration surface has no endpoint key (the bearer credential is only
 // ever sent to the documented public Responses resource), so the local endpoint
-// is supplied out of band by the staging helper. The ABI, the descriptor, the
-// manifest and the connector service are the production ones.
+// is linked into the test-only binary by the staging helper. The ABI, the
+// descriptor, the manifest and the connector service are the production ones.
 //
 // Nothing here adds a provider non-stream path: the downstream mode is carried
 // on the invocation, the connector does not read it, and the local reference

@@ -115,7 +115,7 @@ func cacheWireRequest(t *testing.T, backends map[string]execbackend.Backend, sel
 	e.SyntheticLocalPrincipal = true
 	var cfgNode yaml.Node
 	if policy != "serve" {
-		if err := yaml.Unmarshal([]byte(fmt.Sprintf("cache_control_policy: %q\n", policy)), &cfgNode); err != nil {
+		if err := yaml.Unmarshal(fmt.Appendf(nil, "cache_control_policy: %q\n", policy), &cfgNode); err != nil {
 			t.Fatal(err)
 		}
 	}

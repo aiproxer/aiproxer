@@ -1,12 +1,13 @@
 package workspacecontext
 
 import (
-	"encoding/json"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/aiproxer/aiproxer/internal/blobread"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 const (
@@ -64,60 +65,45 @@ const claudeEnvironmentAnchor = "# Environment\nYou have been invoked in the fol
 // environment block puts in front of every fact.
 const listBulletPrefix = "- "
 
-// claudeEnvironmentFacts returns the contiguous list-item run that follows the
-// anchor of a start-anchored Claude environment block, and reports whether the
+// claudeEnvironmentFacts returns the text following the lead line of the
+// start-anchored Claude environment block, and reports whether the
 // part is such a block. The anchor must end its own line: only spaces or tabs
 // may follow the lead line's colon, then exactly one line break starts the fact
-// run. The run ends at the first blank line, so a blank line directly after the
+// run. The scanner stops at the first blank line, so a blank line directly after the
 // lead line means the block has no facts — a transcript below it is prose, and
 // a bulleted line there never names a project.
 func claudeEnvironmentFacts(text string) (string, bool) {
 	trimmed := strings.TrimSpace(text)
-	// A Windows client writes CRLF; the anchor and its fact run are line
-	// structure, so line endings are normalized before matching.
-	if strings.Contains(trimmed, "\r\n") {
-		trimmed = strings.ReplaceAll(trimmed, "\r\n", "\n")
-	}
-	if !strings.HasPrefix(trimmed, claudeEnvironmentAnchor) {
+	first, rest, newline := strings.Cut(trimmed, "\n")
+	anchorFirst, anchorRest, _ := strings.Cut(claudeEnvironmentAnchor, "\n")
+	if !newline || strings.TrimSuffix(first, "\r") != anchorFirst {
 		return "", false
 	}
-	rest := trimmed[len(claudeEnvironmentAnchor):]
-	lineEnd := strings.TrimLeft(rest, " \t")
-	if !strings.HasPrefix(lineEnd, "\n") {
-		// The lead line continues with other text, so this is prose that
-		// mentions the preamble, not the machine block itself.
+	lead, after, newline := strings.Cut(rest, "\n")
+	if !newline || strings.TrimRight(strings.TrimSuffix(lead, "\r"), " \t") != anchorRest {
 		return "", false
 	}
-	after := lineEnd[1:]
-	var facts strings.Builder
-	for line := range strings.SplitSeq(after, "\n") {
-		if strings.TrimSpace(line) == "" {
-			break
-		}
-		facts.WriteString(line)
-		facts.WriteString("\n")
-	}
-	return facts.String(), true
+	return after, true
 }
 
 // Derive identifies a request workspace from its structured harness context.
-func Derive(call *aipapi.Call) (path string, ok bool) {
+func Derive(call *aipapi.Call) (path string, ok bool, err error) {
 	if call == nil {
-		return "", false
+		return "", false, nil
 	}
 	if path, ok = projectFromExtensions(call.Extensions); ok {
-		return path, true
+		return path, true, nil
 	}
 	return Infer(call)
 }
 
 // Infer reads harness context without interpreting explicit workspace hints.
-func Infer(call *aipapi.Call) (string, bool) {
+func Infer(call *aipapi.Call) (string, bool, error) {
 	if call == nil {
-		return "", false
+		return "", false, nil
 	}
-	if path, ok := projectFromInstructions(call); ok {
-		return path, true
+	if path, ok, err := projectFromInstructions(call); ok || err != nil {
+		return path, ok, err
 	}
 	return projectFromEnvironmentContext(call)
 }
@@ -125,14 +111,14 @@ func Infer(call *aipapi.Call) (string, bool) {
 // projectFromExtensions scans the canonical workspace hint keys in priority
 // order. Keys that are absent, empty, non-string or unusable are skipped so
 // that the next candidate, and finally the next source, is tried.
-func projectFromExtensions(ext map[string]json.RawMessage) (string, bool) {
+func projectFromExtensions(ext map[string]jsoncodec.RawMessage) (string, bool) {
 	for _, key := range workspaceExtensionKeys {
 		raw, ok := ext[key]
 		if !ok || len(raw) == 0 {
 			continue
 		}
 		var value string
-		if err := json.Unmarshal(raw, &value); err != nil {
+		if err := jsoncodec.Unmarshal(raw, &value); err != nil {
 			continue
 		}
 		if strings.TrimSpace(value) == "" {
@@ -148,29 +134,29 @@ func projectFromExtensions(ext map[string]json.RawMessage) (string, bool) {
 // projectFromInstructions scans the instruction line sources in order:
 // call.Instructions, then system/developer messages, then system/developer
 // message items.
-func projectFromInstructions(call *aipapi.Call) (string, bool) {
+func projectFromInstructions(call *aipapi.Call) (string, bool, error) {
 	for _, message := range call.Instructions {
-		if label, ok := instructionLabelFromMessage(message); ok {
-			return label, true
+		if label, ok, err := instructionLabelFromMessage(message); ok || err != nil {
+			return label, ok, err
 		}
 	}
 	for _, message := range call.Messages {
 		if !isInstructionRole(message.Role) {
 			continue
 		}
-		if label, ok := instructionLabelFromMessage(message); ok {
-			return label, true
+		if label, ok, err := instructionLabelFromMessage(message); ok || err != nil {
+			return label, ok, err
 		}
 	}
 	for _, item := range call.Items {
 		if item.Kind != aipapi.ItemKindMessage || !isInstructionRole(item.Role) {
 			continue
 		}
-		if label, ok := instructionLabelFromContent(item.Content); ok {
-			return label, true
+		if label, ok, err := instructionLabelFromContent(item.Content); ok || err != nil {
+			return label, ok, err
 		}
 	}
-	return "", false
+	return "", false, nil
 }
 
 // isInstructionRole reports whether a role may supply a working-directory line.
@@ -179,29 +165,47 @@ func isInstructionRole(role aipapi.Role) bool {
 }
 
 // instructionLabelFromMessage scans one message's text parts.
-func instructionLabelFromMessage(message aipapi.Message) (string, bool) {
+func instructionLabelFromMessage(message aipapi.Message) (string, bool, error) {
 	for _, part := range message.Parts {
 		if part.Kind != aipapi.PartText {
 			continue
 		}
-		if label, ok := instructionLabelFromText(part.Text); ok {
-			return label, true
+		if label, ok, err := labelFromPart(part.Text, part.TextBlob, instructionLabelFromText); ok || err != nil {
+			return label, ok, err
 		}
 	}
-	return "", false
+	return "", false, nil
 }
 
 // instructionLabelFromContent scans one message item's text content parts.
-func instructionLabelFromContent(content []aipapi.ContentPart) (string, bool) {
+func instructionLabelFromContent(content []aipapi.ContentPart) (string, bool, error) {
 	for _, part := range content {
 		if part.Kind != aipapi.ContentPartText {
 			continue
 		}
-		if label, ok := instructionLabelFromText(part.Text); ok {
-			return label, true
+		if label, ok, err := labelFromPart(part.Text, part.TextBlob, instructionLabelFromText); ok || err != nil {
+			return label, ok, err
 		}
 	}
-	return "", false
+	return "", false, nil
+}
+
+// labelFromPart uses the spill reader's borrowed view during synchronous
+// scanning. Other sources use the canonical text-size-bounded buffered fallback.
+func labelFromPart(text string, blob *aipapi.ContentBlob, parse func(string) (string, bool)) (label string, ok bool, err error) {
+	if blob == nil {
+		label, ok = parse(text)
+		return label, ok, nil
+	}
+	err = blobread.WithText(blob, aipapi.MaxPartTextBytes, func(view string, _ []byte) error {
+		label, ok = parse(view)
+		label = strings.Clone(label)
+		return nil
+	})
+	if err != nil {
+		return "", false, err
+	}
+	return label, ok, nil
 }
 
 // instructionLabelFromText scans one text part line by line and returns the
@@ -223,9 +227,12 @@ func instructionLabelFromText(text string) (string, bool) {
 }
 
 func trailingCWD(text string) (string, bool) {
-	text = "\n" + strings.ReplaceAll(strings.TrimSpace(text), "\r\n", "\n")
-	_, body, ok := strings.Cut(text, "\n<cwd>\n")
-	if !ok || strings.Contains(body, "\n<cwd>\n") {
+	text = strings.TrimSpace(text)
+	body, ok := cutLineOpening(text, "<cwd>", true)
+	if !ok {
+		return "", false
+	}
+	if _, duplicate := cutLineOpening(body, "<cwd>", false); duplicate {
 		return "", false
 	}
 	path, suffix, ok := strings.Cut(body, "\n</cwd>")
@@ -235,7 +242,7 @@ func trailingCWD(text string) (string, bool) {
 	// Pi appends its workspace block after the built-in prompt, but system
 	// extensions can append their own sections afterwards.
 	remaining := strings.TrimSpace(suffix)
-	if remaining != "" && !strings.HasPrefix(remaining, "<agent_memory>\n") && !strings.HasPrefix(remaining, "<mcp_servers>\n") {
+	if remaining != "" && !startsLineOpening(remaining, "<agent_memory>") && !startsLineOpening(remaining, "<mcp_servers>") {
 		return "", false
 	}
 	path = strings.TrimSpace(path)
@@ -245,6 +252,33 @@ func trailingCWD(text string) (string, bool) {
 	return normalizeLabel(path)
 }
 
+// cutLineOpening finds the same whole opening line under LF and CRLF.
+func cutLineOpening(text, tag string, includeStart bool) (string, bool) {
+	if includeStart && startsLineOpening(text, tag) {
+		_, after, _ := strings.Cut(text, "\n")
+		return after, true
+	}
+	needle := "\n" + tag
+	for {
+		_, rest, ok := strings.Cut(text, needle)
+		if !ok {
+			return "", false
+		}
+		if strings.HasPrefix(rest, "\n") {
+			return rest[1:], true
+		}
+		if strings.HasPrefix(rest, "\r\n") {
+			return rest[2:], true
+		}
+		text = rest
+	}
+}
+
+func startsLineOpening(text, tag string) bool {
+	rest, ok := strings.CutPrefix(text, tag)
+	return ok && (strings.HasPrefix(rest, "\n") || strings.HasPrefix(rest, "\r\n"))
+}
+
 // scanInstructionLines scans one line set for a working-directory prefix,
 // optionally accepting the one list bullet that the Claude environment block
 // renders its facts with. The plain, unbulleted form is always accepted, so the
@@ -252,6 +286,9 @@ func trailingCWD(text string) (string, bool) {
 func scanInstructionLines(text string, allowBullet bool) (string, bool) {
 	for line := range strings.SplitSeq(text, "\n") {
 		trimmed := strings.TrimSpace(line)
+		if allowBullet && trimmed == "" {
+			break
+		}
 		for _, candidate := range instructionPrefixes {
 			value, matched := cutInstructionPrefix(trimmed, candidate.prefix)
 			if !matched && allowBullet && candidate.bulleted {
@@ -321,7 +358,7 @@ func isAbsolutePathSyntax(p string) bool {
 // then user message items. Only a part whose trimmed text starts with the
 // Codex environment-context tag is considered, so rendered transcripts that
 // merely embed the tag are not mistaken for a live environment block.
-func projectFromEnvironmentContext(call *aipapi.Call) (string, bool) {
+func projectFromEnvironmentContext(call *aipapi.Call) (string, bool, error) {
 	for _, message := range call.Messages {
 		if message.Role != aipapi.RoleUser {
 			continue
@@ -330,8 +367,8 @@ func projectFromEnvironmentContext(call *aipapi.Call) (string, bool) {
 			if part.Kind != aipapi.PartText {
 				continue
 			}
-			if label, ok := environmentContextLabel(part.Text); ok {
-				return label, true
+			if label, ok, err := labelFromPart(part.Text, part.TextBlob, environmentContextLabel); ok || err != nil {
+				return label, ok, err
 			}
 		}
 	}
@@ -343,12 +380,12 @@ func projectFromEnvironmentContext(call *aipapi.Call) (string, bool) {
 			if part.Kind != aipapi.ContentPartText {
 				continue
 			}
-			if label, ok := environmentContextLabel(part.Text); ok {
-				return label, true
+			if label, ok, err := labelFromPart(part.Text, part.TextBlob, environmentContextLabel); ok || err != nil {
+				return label, ok, err
 			}
 		}
 	}
-	return "", false
+	return "", false, nil
 }
 
 // environmentContextLabel extracts the first <cwd>…</cwd> value inside a

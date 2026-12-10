@@ -46,6 +46,7 @@ archives:
       {{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}
     files:
       - README.md
+      - LICENSE
       - .github/SECURITY.md
 
 checksum:

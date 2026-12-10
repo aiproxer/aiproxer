@@ -171,6 +171,7 @@ func ClientFrameFromProto(p *backendpluginv1.ExecuteClientFrame) (ClientFrame, e
 		}
 		frame.Invocation = &inv
 	}
+	frame.BlobChunk = blobChunkFromProto(p.GetBlobChunk())
 	if err := frame.ValidateShape(); err != nil {
 		return ClientFrame{}, err
 	}
@@ -206,6 +207,7 @@ func ClientFrameToProto(f ClientFrame) (*backendpluginv1.ExecuteClientFrame, err
 		}
 		out.Invocation = inv
 	}
+	out.BlobChunk = blobChunkToProto(f.BlobChunk)
 	return out, nil
 }
 
@@ -328,12 +330,17 @@ func ConfigureRequestToProto(r ConfigureRequest) *backendpluginv1.ConfigureReque
 			secrets.Values[k] = append([]byte(nil), v...)
 		}
 	}
+	policy := r.RuntimePolicy
+	if policy.MaxRequestBytes > 0 && policy.MaxRequestBytes < DefaultMaxStreamFrameBytes && policy.MaxStreamFrameBytes == 0 {
+		// Older receivers use the full default for an omitted stream frame bound.
+		policy.MaxStreamFrameBytes = policy.MaxRequestBytes
+	}
 	return &backendpluginv1.ConfigureRequest{
 		InstanceId:       r.InstanceID,
 		FactoryKind:      r.FactoryKind,
 		ConfigYaml:       append([]byte(nil), r.ConfigYAML...),
 		Secrets:          secrets,
-		RuntimePolicy:    RuntimePolicyToProto(r.RuntimePolicy),
+		RuntimePolicy:    RuntimePolicyToProto(policy),
 		NegotiationToken: r.NegotiationToken,
 	}
 }
@@ -347,11 +354,17 @@ func CountTokensRequestFromProto(p *backendpluginv1.CountTokensRequest) (CountTo
 	if err != nil {
 		return CountTokensRequest{}, err
 	}
+	if len(inv.Blobs) != 0 {
+		return CountTokensRequest{}, ErrStreamedBlobUnsupported
+	}
 	return CountTokensRequest{InstanceID: p.GetInstanceId(), ModelID: p.GetModelId(), Invocation: inv}, nil
 }
 
 // CountTokensRequestToProto encodes count requests.
 func CountTokensRequestToProto(r CountTokensRequest) (*backendpluginv1.CountTokensRequest, error) {
+	if len(r.Invocation.Blobs) != 0 {
+		return nil, ErrStreamedBlobUnsupported
+	}
 	inv, err := InvocationToProto(r.Invocation)
 	if err != nil {
 		return nil, err

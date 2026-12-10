@@ -9,10 +9,10 @@ import (
 // prefix is present at the start of the current exact history. A mismatch is a
 // normal optimization miss, so callers retain the original history.
 func rewriteNativeHistory(history NativeHistory, checkpoint NativeCheckpoint) (NativeHistory, bool, error) {
-	return rewriteNativeHistoryAt(history, checkpoint, time.Now())
+	return rewriteNativeHistoryAt(history, checkpoint, time.Now(), nil)
 }
 
-func rewriteNativeHistoryAt(history NativeHistory, checkpoint NativeCheckpoint, now time.Time) (NativeHistory, bool, error) {
+func rewriteNativeHistoryAt(history NativeHistory, checkpoint NativeCheckpoint, now time.Time, prior []nativeItemDigest) (NativeHistory, bool, error) {
 	if !validStoredCheckpoint(checkpoint) {
 		return NativeHistory{}, false, ErrCheckpointInvalid
 	}
@@ -32,7 +32,10 @@ func rewriteNativeHistoryAt(history NativeHistory, checkpoint NativeCheckpoint, 
 		}
 	}
 	items := append(cloneInputItems(checkpoint.Replacement), cloneInputItems(history.Items[prefixLen:])...)
-	rewritten, err := buildNativeHistoryFromItems(items)
+	if prior == nil {
+		prior = history.tailItemDigests(prefixLen, len(checkpoint.Replacement))
+	}
+	rewritten, err := buildNativeHistoryFromItemsWithPrior(items, prior)
 	if err != nil {
 		return NativeHistory{}, false, ErrCheckpointInvalid
 	}
@@ -46,7 +49,7 @@ func nativeHistoryMetadataMatches(history NativeHistory) bool {
 	if history.OpaqueMetadataTokens != nil && len(history.OpaqueMetadataTokens) != len(history.Items) {
 		return false
 	}
-	expected, err := buildNativeHistoryFromItems(history.Items)
+	expected, err := buildNativeHistoryFromItemsWithPrior(history.Items, history.itemDigests)
 	if err != nil {
 		return false
 	}
@@ -56,23 +59,24 @@ func nativeHistoryMetadataMatches(history NativeHistory) bool {
 // rewriteNativeHistoryWithKey includes the static identity check used by the
 // coordinator before prefix matching. It prevents a valid prefix from another
 // account, model, or request shape being treated as reusable state.
-func rewriteNativeHistoryWithKey(history NativeHistory, key CheckpointKey, checkpoint NativeCheckpoint) (NativeHistory, bool, error) {
+func rewriteNativeHistoryWithKey(history NativeHistory, key CheckpointKey, checkpoint NativeCheckpoint, prior []nativeItemDigest) (NativeHistory, bool, error) {
 	if !validCheckpointKey(key) || checkpoint.Key != key {
 		return cloneNativeHistory(history), false, nil
 	}
-	return rewriteNativeHistory(history, checkpoint)
+	return rewriteNativeHistoryAt(history, checkpoint, time.Now(), prior)
 }
 
 func buildNativeHistoryFromItems(items []inputItem) (NativeHistory, error) {
+	return buildNativeHistoryFromItemsWithPrior(items, nil)
+}
+
+func buildNativeHistoryFromItemsWithPrior(items []inputItem, prior []nativeItemDigest) (NativeHistory, error) {
 	result := NativeHistory{Items: cloneInputItems(items)}
-	result.Fingerprints = make([]string, 0, len(result.Items))
-	for _, item := range result.Items {
-		fp, err := fingerprintNativeItem(item)
-		if err != nil {
-			return NativeHistory{}, err
-		}
-		result.Fingerprints = append(result.Fingerprints, fp)
+	digests, _, err := fingerprintNativeItems(result.Items, prior, hashNativeItem)
+	if err != nil {
+		return NativeHistory{}, err
 	}
+	result.setItemDigests(digests)
 	result.Boundaries = nativeTrajectoryBoundaries(result.Items)
 	return result, nil
 }
@@ -80,6 +84,7 @@ func buildNativeHistoryFromItems(items []inputItem) (NativeHistory, error) {
 func cloneNativeHistory(history NativeHistory) NativeHistory {
 	return NativeHistory{
 		Items:                cloneInputItems(history.Items),
+		itemDigests:          append([]nativeItemDigest(nil), history.itemDigests...),
 		Fingerprints:         append([]string(nil), history.Fingerprints...),
 		Boundaries:           append([]TrajectoryBoundary(nil), history.Boundaries...),
 		OpaqueMetadataTokens: append([]int64(nil), history.OpaqueMetadataTokens...),

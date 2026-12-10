@@ -120,9 +120,9 @@ func rpReasoningPart(text string) aipapi.Part {
 func rpMissingReasoningCall(selector string) *aipapi.Call {
 	return &aipapi.Call{
 		ID: "rp-baseline", Route: aipapi.RouteIntent{Selector: selector},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("visible answer")}},
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("follow-up")}},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "visible answer"}}},
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "follow-up"}}},
 		},
 		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions, DeliveryMode: aipapi.DeliveryModeNonStreaming},
 	}
@@ -130,7 +130,7 @@ func rpMissingReasoningCall(selector string) *aipapi.Call {
 
 func rpClientReasoningCall(selector, clientThought string) *aipapi.Call {
 	call := rpMissingReasoningCall(selector)
-	call.Messages[0].Parts = append([]aipapi.Part{rpReasoningPart(clientThought)}, call.Messages[0].Parts...)
+	call.Items[0].Content = append([]aipapi.ContentPart{{Kind: aipapi.ContentPartReasoning, Reasoning: rpReasoningPart(clientThought).Reasoning}}, call.Items[0].Content...)
 	return call
 }
 
@@ -140,9 +140,19 @@ func rpReasoningTexts(call *aipapi.Call) []string {
 	}
 	var out []string
 	for _, msg := range call.Messages {
-		for _, p := range msg.Parts {
-			if p.Kind == aipapi.PartReasoning && p.Reasoning != nil {
-				out = append(out, p.Reasoning.Text)
+		for _, part := range msg.Parts {
+			if part.Kind == aipapi.PartReasoning && part.Reasoning != nil {
+				out = append(out, part.Reasoning.Text)
+			}
+		}
+	}
+	for _, item := range call.Items {
+		if item.Kind == aipapi.ItemKindReasoning && item.Reasoning != nil && item.Reasoning.Reasoning != nil {
+			out = append(out, item.Reasoning.Reasoning.Text)
+		}
+		for _, cp := range item.Content {
+			if cp.Kind == aipapi.ContentPartReasoning && cp.Reasoning != nil {
+				out = append(out, cp.Reasoning.Text)
 			}
 		}
 	}
