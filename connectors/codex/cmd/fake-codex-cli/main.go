@@ -18,7 +18,8 @@ func main() {
 	// Self-spawned sleeper grandchild: native on every OS, no shell.
 	for _, a := range os.Args[1:] {
 		if a == "--fake-sleep" {
-			select {}
+			time.Sleep(2 * time.Minute)
+			return
 		}
 	}
 	pidFile := strings.TrimSpace(os.Getenv("FAKE_CODEX_PID_FILE"))

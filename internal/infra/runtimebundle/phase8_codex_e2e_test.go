@@ -108,6 +108,9 @@ func TestPhase8_CodexHTTPExternalViaBuildHost(t *testing.T) {
 	waitFile(t, childPIDFile, 8*time.Second)
 	cliPID := readPIDFile(t, pidFile)
 	childPID := readPIDFile(t, childPIDFile)
+	if !processAlive(childPID) {
+		t.Fatalf("grandchild %d exited before cancellation", childPID)
+	}
 	_ = appStream.Cancel(ctx, aipapi.CancelCause{Kind: aipapi.CancelExplicit, Detail: "e2e"})
 	_ = appStream.Close()
 	waitGone(t, cliPID, 10*time.Second)
