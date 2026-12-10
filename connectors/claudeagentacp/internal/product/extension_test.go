@@ -303,8 +303,12 @@ func TestCertifiedNodeExecutable_ReportsBytesWithoutPinningThem(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a regular executable was refused: %v", err)
 	}
-	if resolved != node {
-		t.Fatalf("resolved = %q, want %q", resolved, node)
+	wantPath, err := filepath.EvalSymlinks(node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved != wantPath {
+		t.Fatalf("resolved = %q, want %q", resolved, wantPath)
 	}
 	if want := fmt.Sprintf("%x", sha256.Sum256(body)); digest != want {
 		t.Fatalf("digest = %q, want the observed bytes %q", digest, want)

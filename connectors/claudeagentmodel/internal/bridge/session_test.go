@@ -606,11 +606,13 @@ type countingAdmission struct {
 	live  int
 }
 
+var errAdmissionCapacity = errors.New("claudeagentmodel: capacity exhausted")
+
 func (a *countingAdmission) Acquire(context.Context, time.Duration) (Release, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.live >= a.limit {
-		return nil, errors.New("claudeagentmodel: capacity exhausted")
+		return nil, errAdmissionCapacity
 	}
 	a.live++
 	return releaseFunc(func() {
@@ -622,6 +624,12 @@ func (a *countingAdmission) Acquire(context.Context, time.Duration) (Release, er
 	}), nil
 }
 
+func (a *countingAdmission) liveCount() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.live
+}
+
 type releaseFunc func()
 
 func (f releaseFunc) Release() { f() }
@@ -630,16 +638,29 @@ func TestManager_AdmissionIsHeldUntilRetirement(t *testing.T) {
 	t.Parallel()
 	admission := &countingAdmission{limit: 1}
 	m := NewManager(admission, 5*time.Second, time.Minute, 5*time.Second, time.Now)
+	// The catalog is load-bearing: without tools the fake sidecar finishes the
+	// turn before its slow-mode stall, so the slot frees itself by retirement.
 	first, err := m.Start(context.Background(), toolTestLocation(t), toolTestRuntime(t, "slow"), TurnRequest{
-		RequestID: "req-1", Prompt: "hi", Prefix: firstTextPrefix(t, freshCall("hi")),
+		RequestID: "req-1", Prompt: "hi", Catalog: toolTestCatalog(t, "Read"), Prefix: firstTextPrefix(t, freshCall("hi")),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Pin the first turn as live and still holding its admission slot before
+	// the second start attempts to acquire.
+	if _, err := first.Recv(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if m.LiveRuntimes() != 1 {
+		t.Fatalf("live runtimes=%d, want the first turn pinned", m.LiveRuntimes())
+	}
+	if got := admission.liveCount(); got != 1 {
+		t.Fatalf("admitted=%d, want the first turn's slot held", got)
+	}
 	if _, err := m.Start(context.Background(), toolTestLocation(t), toolTestRuntime(t, ""), TurnRequest{
 		RequestID: "req-2", Prompt: "hi", Prefix: firstTextPrefix(t, freshCall("hi")),
-	}); err == nil {
-		t.Fatal("a second sidecar was admitted beyond the bound")
+	}); !errors.Is(err, errAdmissionCapacity) {
+		t.Fatalf("second start err=%v, want capacity exhaustion", err)
 	}
 	_ = first.Cancel(context.Background(), aipapi.CancelCause{Kind: aipapi.CancelExplicit})
 	if m.LiveRuntimes() != 0 {
