@@ -1,5 +1,5 @@
 // Command runrestricted is the fixed-purpose launcher for the public
-// snapshot's Windows unit-test step: it runs `make test` in its own working
+// snapshot's Windows unit-test step: it runs `make -k test` in its own working
 // directory with a 40m bound, streaming output. The child token is
 // restricted only when this process is elevated; a process that is already
 // non-admin launches the child directly instead of nesting a restricted
@@ -52,7 +52,7 @@ func run() int {
 
 func snapshotRequest(dir string, restrictAdmin bool, stdout, stderr io.Writer) taskrunner.Request {
 	return taskrunner.Request{
-		Argv:            []string{"make", "test", `TEST_FLAGS=-count=1 -mod=readonly`},
+		Argv:            []string{"make", "-k", "test", `TEST_FLAGS=-count=1 -mod=readonly`},
 		Dir:             dir,
 		Timeout:         snapshotTimeout,
 		Output:          taskrunner.Stream,

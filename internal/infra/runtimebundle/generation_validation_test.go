@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/config"
 	corehooks "github.com/aiproxer/aiproxer/internal/core/hooks"
@@ -286,6 +287,18 @@ func TestCompileGeneration_UsesBoundParticipantsAndSelectedEgress(t *testing.T) 
 	}
 }
 
+type validationLife struct {
+	overlapLife
+	stopped chan struct{}
+}
+
+func (l *validationLife) Stop(context.Context) error {
+	if l.stops.Add(1) == 1 {
+		close(l.stopped)
+	}
+	return nil
+}
+
 func TestGenerationValidation_StartupReloadRollbackAndPinnedRetirement(t *testing.T) {
 	const base = `server: {address: "127.0.0.1:0"}
 continuity: {in_memory: true, store: memory}
@@ -302,14 +315,14 @@ plugins:
     - {id: ref-tool-prefix, enabled: %t}
 `
 	var calls atomic.Int32
-	var lives []*overlapLife
+	var lives []*validationLife
 	var proofs []feature.GenerationView
 	setup := func(reg *pluginreg.Registry) error {
 		if err := localstubreg.RegisterInProcess(reg); err != nil {
 			return err
 		}
 		return reg.RegisterFeature("host-validation", func(yaml.Node) (feature.FeatureBundle, error) {
-			life := &overlapLife{}
+			life := &validationLife{stopped: make(chan struct{})}
 			lives = append(lives, life)
 			b := feature.BundleFromPlanes(feature.FrozenPlaneSet{}, []aipplugin.Lifecycle{life})
 			b.ValidateGeneration = func(view feature.GenerationView) error {
@@ -380,6 +393,11 @@ plugins:
 		t.Fatal("candidate changed the old proof")
 	}
 	old.Release()
+	select {
+	case <-lives[1].stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("released generation did not retire")
+	}
 	if lives[1].stops.Load() != 1 {
 		t.Fatal("retired generation retained resources")
 	}

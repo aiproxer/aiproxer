@@ -18,7 +18,7 @@ func TestSnapshotRequest_FixedMakeTestInvocation(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			request := snapshotRequest(`C:\work`, restrict, &stdout, &stderr)
 
-			wantArgv := []string{"make", "test", `TEST_FLAGS=-count=1 -mod=readonly`}
+			wantArgv := []string{"make", "-k", "test", `TEST_FLAGS=-count=1 -mod=readonly`}
 			if fmt.Sprint(request.Argv) != fmt.Sprint(wantArgv) {
 				t.Fatalf("argv = %q, want %q", request.Argv, wantArgv)
 			}
