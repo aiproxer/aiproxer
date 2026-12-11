@@ -139,16 +139,16 @@ func TestFinancialSafetyBF105(t *testing.T) {
 
 		selector := "[thinker]thinker-be:m^exec-be:m"
 		first := &aipapi.Call{
-			Session:  aipapi.SessionRef{AuthoritativeSessionID: "sess-bf105", ContinuityKey: "sess-bf105"},
-			Route:    aipapi.RouteIntent{Selector: selector},
-			Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+			Session: aipapi.SessionRef{AuthoritativeSessionID: "sess-bf105", ContinuityKey: "sess-bf105"},
+			Route:   aipapi.RouteIntent{Selector: selector},
+			Items:   []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 		}
 		bf105ServeCall(t, ex, first)
 
 		second := &aipapi.Call{
-			Session:  aipapi.SessionRef{AuthoritativeSessionID: "sess-bf105", ContinuityKey: "sess-bf105"},
-			Route:    aipapi.RouteIntent{Selector: selector},
-			Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("again")}}},
+			Session: aipapi.SessionRef{AuthoritativeSessionID: "sess-bf105", ContinuityKey: "sess-bf105"},
+			Route:   aipapi.RouteIntent{Selector: selector},
+			Items:   []aipapi.Item{textMessageItem(aipapi.RoleUser, "again")},
 		}
 		resumeTestInterleavedCall(first, second)
 		bf105ServeCall(t, ex, second)
@@ -249,9 +249,9 @@ func TestFinancialSafetyBF105(t *testing.T) {
 		bf105WireBilling(ex, ledger)
 
 		bf105ServeCall(t, ex, &aipapi.Call{
-			Session:  aipapi.SessionRef{AuthoritativeSessionID: "sess-bf105-visible", ContinuityKey: "sess-bf105-visible"},
-			Route:    aipapi.RouteIntent{Selector: "be:m"},
-			Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+			Session: aipapi.SessionRef{AuthoritativeSessionID: "sess-bf105-visible", ContinuityKey: "sess-bf105-visible"},
+			Route:   aipapi.RouteIntent{Selector: "be:m"},
+			Items:   []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 		})
 
 		closures, legs := ledger.snapshot()

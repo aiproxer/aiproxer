@@ -100,7 +100,7 @@ func hybridParallelBackends(t *testing.T) (map[string]execbackend.Backend, *atom
 	t.Helper()
 	slowRelease := make(chan struct{})
 	t.Cleanup(func() { close(slowRelease) })
-	caps := aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools)
+	caps := aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools, aipapi.CapabilityOrderedItems)
 	var slowOpens, fastOpens atomic.Int32
 	backends := map[string]execbackend.Backend{
 		"thinker-be": *interleavedBackendWithStream(caps, nil, func() aipapi.ManagedEventStream {
@@ -320,7 +320,7 @@ func TestExecutor_HybridParallelMemoBudgetCommittedOnlyForWinner(t *testing.T) {
 			return executorTextStream("fast-wins"), nil
 		}
 	}
-	caps := aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools)
+	caps := aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools, aipapi.CapabilityOrderedItems)
 	transport := aipapi.NewBackendTransportCaps(aipapi.OperationTransportSupport{
 		Operation: aipapi.OperationOpenAIChatCompletions,
 		Modes:     []aipapi.TransportMode{aipapi.TransportModeStreaming, aipapi.TransportModeNonStreaming},
@@ -392,7 +392,7 @@ func TestParallelRace_CommitMemoInjectionFailureCleansUpStreams(t *testing.T) {
 	slowRelease := make(chan struct{})
 	defer close(slowRelease)
 	var fastOpens atomic.Int32
-	caps := aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools)
+	caps := aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools, aipapi.CapabilityOrderedItems)
 	transport := aipapi.NewBackendTransportCaps(aipapi.OperationTransportSupport{
 		Operation: aipapi.OperationOpenAIChatCompletions,
 		Modes:     []aipapi.TransportMode{aipapi.TransportModeStreaming, aipapi.TransportModeNonStreaming},
@@ -528,8 +528,8 @@ func callContainsText(call aipapi.Call, want string) bool {
 			return true
 		}
 	}
-	for _, m := range call.Messages {
-		if strings.Contains(textOf(m), want) {
+	for _, item := range call.Items {
+		if strings.Contains(itemTextOf(item), want) {
 			return true
 		}
 	}

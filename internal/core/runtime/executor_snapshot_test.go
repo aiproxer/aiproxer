@@ -49,10 +49,7 @@ func TestExecute_publishesRuntimeSnapshotOnContext(t *testing.T) {
 	ex.Rand = routing.NewSeededRng(1)
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 	stream, err := ex.Execute(context.Background(), call)
 	if err != nil {

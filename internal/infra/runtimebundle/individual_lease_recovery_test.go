@@ -84,9 +84,9 @@ func startIndividualLeaseRecovery(t *testing.T, provider *individualReleaseProvi
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	stream, err := candidate.Executor().Execute(ctx, &aipapi.Call{
-		ID:       "individual-lease",
-		Route:    aipapi.RouteIntent{Selector: "stub:test-model"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+		ID:    "individual-lease",
+		Route: aipapi.RouteIntent{Selector: "stub:test-model"},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 	})
 	require.NoError(t, err)
 	_, err = aipapi.Collect(ctx, stream)

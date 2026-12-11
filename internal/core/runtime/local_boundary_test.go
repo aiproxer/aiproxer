@@ -17,7 +17,7 @@ import (
 func TestPhase6LocalBoundaryTerminalDrainIsAttemptOwned(t *testing.T) {
 	callID := usageevidence.BillingCallID("bc_0123456789abcdef0123456789abcdef")
 	boundary := coremetering.NewBoundaryAccumulator()
-	boundary.PrepareCall(aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("payload")}}}})
+	boundary.PrepareCall(aipapi.Call{Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "payload")}})
 	boundary.MarkAttempted()
 	boundary.MarkAccepted(true)
 	session := &attemptSession{
@@ -45,7 +45,7 @@ func TestPhase6LocalBoundaryTerminalDrainIsAttemptOwned(t *testing.T) {
 func TestPhase6LocalBoundaryBillingRecordRetainsSeparateObservations(t *testing.T) {
 	callID := usageevidence.BillingCallID("bc_0123456789abcdef0123456789abcdef")
 	boundary := coremetering.NewBoundaryAccumulator()
-	boundary.PrepareCall(aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("payload")}}}})
+	boundary.PrepareCall(aipapi.Call{Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "payload")}})
 	boundary.MarkAttempted()
 	boundary.MarkAccepted(true)
 	observations := boundary.Observations(coremetering.ObservationIdentity{
@@ -96,10 +96,7 @@ func TestPhase6LocalBoundaryDisabledDoesNotAllocateCapture(t *testing.T) {
 
 func TestPhase6LocalBoundaryDisabledHotPathHasNoCaptureAllocationOrCallback(t *testing.T) {
 	executor := &Executor{}
-	call := aipapi.Call{Messages: []aipapi.Message{{
-		Role:  aipapi.RoleUser,
-		Parts: []aipapi.Part{aipapi.TextPart("disabled hot path")},
-	}}}
+	call := aipapi.Call{Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "disabled hot path")}}
 	ctx := context.Background()
 	callbackCalls := 0
 	var captureEnabled bool
@@ -124,10 +121,7 @@ func TestPhase6LocalBoundaryDisabledHotPathHasNoCaptureAllocationOrCallback(t *t
 func TestPhase6ParallelNoTxSessionPreservesLocalBoundaryOwnership(t *testing.T) {
 	callID := usageevidence.BillingCallID("bc_abcdef0123456789abcdef0123456789")
 	boundary := coremetering.NewBoundaryAccumulator()
-	boundary.PrepareCall(aipapi.Call{Messages: []aipapi.Message{{
-		Role:  aipapi.RoleUser,
-		Parts: []aipapi.Part{aipapi.TextPart("already observed")},
-	}}})
+	boundary.PrepareCall(aipapi.Call{Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "already observed")}})
 	principal := scope.PrincipalScopeView{PrincipalID: scope.Known("principal-phase6")}
 	leg := &parallelLeg{
 		storeID:       "store-phase6",

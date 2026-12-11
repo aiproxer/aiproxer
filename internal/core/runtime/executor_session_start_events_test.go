@@ -71,10 +71,7 @@ func TestExecutor_prepareSubmitAndALeg_sessionStart_newSecureSession_emitsOnce(t
 	)
 	call := &aipapi.Call{
 		Session: aipapi.SessionRef{ClientSessionID: "client-hint-6-1"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 	}
 	traceID, _, aLeg, _, _, err := ex.prepareSubmitAndALeg(ctx, ex.Bus, call)
 	if err != nil {
@@ -135,10 +132,7 @@ func TestExecutor_prepareSubmitAndALeg_sessionStart_proxySessionIDNotRawClientHi
 	const clientHint = "client-controlled-hint-id"
 	call := &aipapi.Call{
 		Session: aipapi.SessionRef{ClientSessionID: clientHint},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 	}
 	_, _, _, _, _, err = ex.prepareSubmitAndALeg(ctx, ex.Bus, call)
 	if err != nil {
@@ -180,10 +174,7 @@ func TestExecutor_prepareSubmitAndALeg_sessionStart_resumeDoesNotDuplicate(t *te
 	ctx := execview.WithPrincipal(context.Background(), execview.PrincipalView{ID: "user-b"})
 	call1 := &aipapi.Call{
 		Session: aipapi.SessionRef{ClientSessionID: "resume-hint"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 	}
 	_, _, _, _, _, err = ex.prepareSubmitAndALeg(ctx, ex.Bus, call1)
 	if err != nil {
@@ -202,10 +193,7 @@ func TestExecutor_prepareSubmitAndALeg_sessionStart_resumeDoesNotDuplicate(t *te
 			AuthoritativeSessionID: call1.Session.AuthoritativeSessionID,
 			ResumeToken:            resumeTok,
 		},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("again")},
-		}},
+		Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "again")},
 	}
 	_, _, _, _, _, err = ex.prepareSubmitAndALeg(ctx, ex.Bus, call2)
 	if err != nil {
@@ -244,10 +232,7 @@ func TestExecutor_prepareSubmitAndALeg_sessionStart_resumeTokenNotLeakedIntoEven
 			ClientSessionID: "ok-hint",
 			ResumeToken:     secretMarker, // invalid resume; still test redaction path on new session path only if we used new - invalid resume fails prepare
 		},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 	}
 	_, _, _, _, _, err = ex.prepareSubmitAndALeg(ctx, ex.Bus, call)
 	if err == nil {
@@ -260,10 +245,7 @@ func TestExecutor_prepareSubmitAndALeg_sessionStart_resumeTokenNotLeakedIntoEven
 	// New session: client hint contains secret-like material; event must carry digest only.
 	call2 := &aipapi.Call{
 		Session: aipapi.SessionRef{ClientSessionID: "prefix-" + secretMarker + "-suffix"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 	}
 	_, _, _, _, _, err = ex.prepareSubmitAndALeg(ctx, ex.Bus, call2)
 	if err != nil {
@@ -314,10 +296,7 @@ func TestExecutor_prepareSubmitAndALeg_sessionStart_syntheticPrincipal_emitsPart
 	ex.SyntheticLocalPrincipal = true
 	call := &aipapi.Call{
 		Session: aipapi.SessionRef{ClientSessionID: "synth-hint"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 	}
 	_, _, _, _, _, err = ex.prepareSubmitAndALeg(context.Background(), ex.Bus, call)
 	if err != nil {
@@ -362,10 +341,7 @@ func TestExecutor_prepareSubmitAndALeg_sessionStart_failClosed_propagates(t *tes
 	ctx := execview.WithPrincipal(context.Background(), execview.PrincipalView{ID: "user-fc"})
 	call := &aipapi.Call{
 		Session: aipapi.SessionRef{ClientSessionID: "fc-hint"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 	}
 	_, _, _, _, _, err = ex.prepareSubmitAndALeg(ctx, ex.Bus, call)
 	if err == nil {

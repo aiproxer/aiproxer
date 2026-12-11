@@ -7,11 +7,32 @@ import (
 )
 
 func detectCompatInput(call *aipapi.Call) compatInput {
-	text, err := readCompatText(call.Instructions, call.Messages)
+	text, err := readCompatText(call.Instructions)
 	if err != nil {
 		panic(err)
 	}
+	itemsText, err := readCompatTextItems(call.Items)
+	if err != nil {
+		panic(err)
+	}
+	text.merge(itemsText)
 	return compatInput{agents: collectAgentCandidates(call), prompt: text}
+}
+
+func orderedFixtureItems(messages []aipapi.Message) []aipapi.Item {
+	items, _, err := aipapi.ProjectLegacyToOrderedItems(aipapi.Call{Messages: messages}, aipapi.DefaultOrderedItemProjectionTarget())
+	if err != nil {
+		panic(err)
+	}
+	return items
+}
+
+func fixtureMessages(call *aipapi.Call) []aipapi.Message {
+	view, err := aipapi.ProjectItemsToLegacyView(*call, aipapi.DefaultLegacyProjectionTarget(nil, aipapi.ReasoningReplaySupport{}))
+	if err != nil {
+		panic(err)
+	}
+	return view.Messages
 }
 
 func messageText(m aipapi.Message) string {

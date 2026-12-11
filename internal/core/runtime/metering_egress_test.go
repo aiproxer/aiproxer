@@ -105,8 +105,8 @@ func TestEmitEgressFacts_OrderedViaRecorder(t *testing.T) {
 	}
 	_, err = holder.StoreBackendIngress(checkpoint.BackendIngressInput{
 		Call: aipapi.Call{
-			ID:       "req-eg",
-			Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("x")}}},
+			ID:    "req-eg",
+			Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "x")},
 		},
 		AttemptID:    "b-leg-1",
 		BLegID:       "b-leg-1",
@@ -157,8 +157,8 @@ func TestEmitBackendEgress_LoserFailedCanceledOutcomes(t *testing.T) {
 	}
 	_, err = holder.StoreBackendIngress(checkpoint.BackendIngressInput{
 		Call: aipapi.Call{
-			ID:       "req-out",
-			Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("x")}}},
+			ID:    "req-out",
+			Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "x")},
 		},
 		AttemptID:    "b-leg-out",
 		BLegID:       "b-leg-out",

@@ -67,7 +67,7 @@ func TestBufconn_RealServerExecuteWithInvocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	br := adapter.Build(sess, profile, adapter.Options{InstanceID: "buf1", RoutePrefixes: []string{"fake"}})
-	stream, err := br.Backend.Open(context.Background(), testCall(), testCand())
+	stream, err := openCandidate(context.Background(), br.Backend, testCall(), testCand())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -257,7 +257,7 @@ func TestDialConfiguredSession_ProviderCountReachesConnectorWithPayload(t *testi
 		t.Fatal("expected provider counter")
 	}
 
-	call := countPayloadCall()
+	call := legacyCountPayloadCall()
 	res, err := counter.CountCall(context.Background(), app.CountCallInput{
 		Backend: "fake", Model: "fake-model", CallID: call.ID, Call: call,
 	})
@@ -384,9 +384,9 @@ func TestBufconn_FullAdapterBridgeExecuteStream_TerminalFramePumpShutdown(t *tes
 		ID:         "req-full",
 		Session:    aipapi.SessionRef{ALegID: "aleg-full"},
 		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenResponsesCreate},
-		Messages:   []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 	}
-	stream, err := br.Backend.Open(context.Background(), call, testCand())
+	stream, err := openCandidate(context.Background(), br.Backend, call, testCand())
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -442,8 +442,8 @@ func TestBufconn_LegacyConnectorKeepsServingAfterOversizedInvocation(t *testing.
 		InvalidateGeneration: func() { invalidated <- struct{}{} },
 	})
 	large := testCall()
-	large.Messages[0].Parts[0] = aipapi.TextPart(strings.Repeat("x", 1<<20))
-	stream, err := br.Backend.Open(t.Context(), large, testCand())
+	large.Items[0].Content[0] = aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: strings.Repeat("x", 1<<20)}
+	stream, err := openCandidate(t.Context(), br.Backend, large, testCand())
 	var classified *adapter.ClassifiedError
 	if !errors.As(err, &classified) || classified.Code != "oversized_frame" {
 		t.Errorf("oversized legacy invocation must fail before Execute, got %v", err)
@@ -453,7 +453,7 @@ func TestBufconn_LegacyConnectorKeepsServingAfterOversizedInvocation(t *testing.
 		}
 	}
 
-	stream, err = br.Backend.Open(t.Context(), testCall(), testCand())
+	stream, err = openCandidate(t.Context(), br.Backend, testCall(), testCand())
 	if err != nil {
 		t.Fatal(err)
 	}

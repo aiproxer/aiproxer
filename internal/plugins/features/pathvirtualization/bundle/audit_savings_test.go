@@ -21,8 +21,8 @@ package bundle_test
 //	7.3  AUDIT MEASURES WHAT REWRITE WOULD DO, EXACTLY. For one identical input, the
 //	     audit-mode snapshot and the rewrite-mode snapshot carry the same eligible
 //	     count, the same replacement count, the same decoded byte totals, and the
-//	     same byte saving - equality, not proximity - across both canonical
-//	     authorities, several occurrence counts, three path flavors, and a case with
+//	     same byte saving - equality, not proximity - across native and projected
+//	     ordered fixtures, several occurrence counts, three path flavors, and a case with
 //	     no eligible leaf at all.
 //	7.3  AUDIT PUBLISHES NOTHING. The call each pass was handed comes back
 //	     byte-identical, on the same backing arrays, with the attempt decision
@@ -140,9 +140,8 @@ type auditSavingsCase struct {
 	flavor auditSavingsFlavor
 	// occurrences is how many path-bearing tool calls the fixture carries.
 	occurrences int
-	// legacy selects the canonical authority: false for ordered items, true for
-	// legacy message parts. The rewriter walks exactly one of the two per call, and
-	// requirement 7.3's equality has to hold on both.
+	// legacy selects fixture provenance: message-part fixtures are projected to
+	// ordered items before entering the feature. Both rows exercise ordered authority.
 	legacy bool
 	// eligible is false for the fixtures whose selected leaves carry no workspace
 	// path at all. Those are the cases where both modes report zero, and the
@@ -167,7 +166,7 @@ func (tc auditSavingsCase) sampleValue(index int) string {
 // authority.
 func (tc auditSavingsCase) authority() string {
 	if tc.legacy {
-		return "messages"
+		return "projected_messages"
 	}
 	return "items"
 }
@@ -195,7 +194,12 @@ func (tc auditSavingsCase) buildCall(t *testing.T) *aipapi.Call {
 				Content:  json.RawMessage(auditSavingsArguments(t, tc.sampleValue(i))),
 			})
 		}
-		call.Messages = []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: parts}}
+		legacy := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: parts}}}
+		items, _, err := aipapi.ProjectLegacyToOrderedItems(legacy, aipapi.OrderedItemProjectionTarget{})
+		if err != nil {
+			t.Fatal("fixture projection failed")
+		}
+		call.Items = items
 	} else {
 		items := make([]aipapi.Item, 0, tc.occurrences)
 		for i := range tc.occurrences {
@@ -237,7 +241,7 @@ func auditSavingsArguments(t *testing.T, value string) string {
 // auditSavingsCorpus returns every fixture the parity matrix runs, in a stable order.
 //
 // The cross product is the point: one axis alone would let a detector that handled
-// only one authority, one magnitude, or one flavor pass. The no-eligible-leaf cases
+// only one fixture shape, one magnitude, or one flavor pass. The no-eligible-leaf cases
 // are added per flavor rather than once, so the zero case is also shown to be
 // flavor-independent.
 func auditSavingsCorpus() []auditSavingsCase {
@@ -265,8 +269,7 @@ func auditSavingsCorpus() []auditSavingsCase {
 			})
 		}
 	}
-	// The authority is part of the NAME rather than an unlabelled loop variable, so a
-	// failing subtest identifies which of the two canonical surfaces it was driving.
+	// The fixture provenance is named so a failure identifies the input shape.
 	for i := range cases {
 		cases[i].name = fmt.Sprintf("%s_%s", cases[i].authority(), cases[i].name)
 	}

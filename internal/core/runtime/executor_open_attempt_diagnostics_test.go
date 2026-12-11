@@ -49,10 +49,7 @@ func TestExecutor_decisionLog_backendAttemptOpened_includesInvocationMetadata(t 
 
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "stub:gpt-4o-mini"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 		Invocation: aipapi.Invocation{
 			Operation:    aipapi.OperationOpenAIChatCompletions,
 			DeliveryMode: aipapi.DeliveryModeNonStreaming,
@@ -113,10 +110,7 @@ func TestExecutor_decisionLog_backendAttemptOpened_streamingDelivery(t *testing.
 
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "stub:o3-mini"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 		Invocation: aipapi.Invocation{
 			Operation:    aipapi.OperationOpenAIResponses,
 			DeliveryMode: aipapi.DeliveryModeStreaming,

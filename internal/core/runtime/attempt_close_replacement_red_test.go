@@ -108,7 +108,7 @@ func TestRetryRecvStreamCloseDuringReplacementOpenDoesNotPublishAttempt(t *testi
 			Operation:    aipapi.OperationOpenAIChatCompletions,
 			DeliveryMode: aipapi.DeliveryModeStreaming,
 		},
-		Messages: testMinimalUserMessages(),
+		Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 	}
 	sel, err := routing.Parse("backend-1:model-1")
 	if err != nil {
@@ -290,7 +290,7 @@ func TestRetryRecvStreamCloseDuringReplacementOpen_AppendsReplacementLegExactlyO
 			Operation:    aipapi.OperationOpenAIChatCompletions,
 			DeliveryMode: aipapi.DeliveryModeStreaming,
 		},
-		Messages: testMinimalUserMessages(),
+		Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 	}
 	sel, err := routing.Parse("backend-1:model-1")
 	if err != nil {

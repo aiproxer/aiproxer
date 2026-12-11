@@ -51,10 +51,7 @@ func TestExecutor_weightedFirstBranch_persistsConsumed(t *testing.T) {
 	call := &aipapi.Call{
 		Session: aipapi.SessionRef{ContinuityKey: "wf-first"},
 		Route:   aipapi.RouteIntent{Selector: "[first]cheap:m^[weight=100]expensive:m"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	stream, err := ex.Execute(context.Background(), call)
 	if err != nil {
@@ -113,10 +110,7 @@ func TestExecutor_recordAttempt_usesWithoutCancelOnCanceledRequestCtx(t *testing
 	call := &aipapi.Call{
 		Session: aipapi.SessionRef{ContinuityKey: "wc-sess"},
 		Route:   aipapi.RouteIntent{Selector: "slow:m"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	stream, err := ex.Execute(ctx, call)
 	if err != nil {
@@ -174,10 +168,7 @@ func TestExecutor_plan_candidate_observedAndTraced(t *testing.T) {
 	}
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	stream, err := ex.Execute(context.Background(), call)
 	if err != nil {

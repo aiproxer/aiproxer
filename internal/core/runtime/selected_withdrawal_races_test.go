@@ -66,7 +66,7 @@ func TestSelectedWithdrawal_AssemblyRecovers(t *testing.T) {
 	}
 	done := make(chan outcome, 1)
 	go func() {
-		s, err := ex.Execute(ctx, &aipapi.Call{Route: aipapi.RouteIntent{Selector: "primary:model|fallback:model"}, Messages: testMinimalUserMessages()})
+		s, err := ex.Execute(ctx, &aipapi.Call{Route: aipapi.RouteIntent{Selector: "primary:model|fallback:model"}, Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")}})
 		done <- outcome{s, err}
 	}()
 	select {

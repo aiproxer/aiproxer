@@ -60,14 +60,15 @@ func TestAdversarial_PluginStderrNeverReachesClientSurface(t *testing.T) {
 		ID:         "stderr-req",
 		Session:    aipapi.SessionRef{ALegID: "aleg"},
 		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIResponses},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	cand := routing.AttemptCandidate{
 		Primary: routing.Primary{Backend: "fake", Model: "fake-model"},
 		Key:     "fake:fake-model",
+	}
+	call, err = aipapi.AdaptCallForCandidate(call, aipapi.DefaultLegacyProjectionTarget(nil, aipapi.ReasoningReplaySupport{}))
+	if err != nil {
+		t.Fatal(err)
 	}
 	stream, err := br.Backend.Open(context.Background(), call, cand)
 	if err != nil {

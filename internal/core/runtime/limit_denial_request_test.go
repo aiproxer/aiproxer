@@ -21,7 +21,7 @@ func limitTestCall(mode aipapi.DeliveryMode) *aipapi.Call {
 	return &aipapi.Call{
 		ID: "request-limit", Route: aipapi.RouteIntent{Selector: "backend-1:model-1"},
 		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions, DeliveryMode: mode},
-		Messages:   testMinimalUserMessages(),
+		Items:      []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 	}
 }
 

@@ -55,10 +55,7 @@ func TestExecutor_circuitBreakerSkipsAfterFailures(t *testing.T) {
 	call := &aipapi.Call{
 		Session: aipapi.SessionRef{ContinuityKey: "cb-skip"},
 		Route:   aipapi.RouteIntent{Selector: "bad:m|ok:m"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	s, err := ex.Execute(context.Background(), call)
 	if err != nil {
@@ -72,10 +69,7 @@ func TestExecutor_circuitBreakerSkipsAfterFailures(t *testing.T) {
 	call2 := &aipapi.Call{
 		Session: aipapi.SessionRef{ContinuityKey: "cb-skip-2"},
 		Route:   aipapi.RouteIntent{Selector: "bad:m|ok:m"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	s2, err := ex.Execute(context.Background(), call2)
 	if err != nil {

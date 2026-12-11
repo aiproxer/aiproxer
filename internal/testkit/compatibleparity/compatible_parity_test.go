@@ -18,7 +18,7 @@ func TestCompatibleParity_fixtureMatrixCoversFamiliesAndScenarios(t *testing.T) 
 	}
 	seen := map[string]bool{}
 	for _, fx := range fxs {
-		if fx.Name == "" || fx.Call.Messages == nil {
+		if fx.Name == "" || !fx.Call.HasItemAuthority() || fx.Call.Messages != nil {
 			t.Fatalf("incomplete fixture %#v", fx)
 		}
 		if seen[fx.Name] {

@@ -25,7 +25,7 @@ func TestAdversarial_UnknownPluginEventKindRejected(t *testing.T) {
 	}
 	profile, _ := inst.Resolve(context.Background(), nil)
 	br := adapter.Build(inst, profile, adapter.Options{InstanceID: "unk"})
-	stream, err := br.Backend.Open(context.Background(), testCall(), testCand())
+	stream, err := openCandidate(context.Background(), br.Backend, testCall(), testCand())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +56,7 @@ func TestAdversarial_PluginTerminalErrorRedactsSecrets(t *testing.T) {
 	}
 	profile, _ := inst.Resolve(context.Background(), nil)
 	br := adapter.Build(inst, profile, adapter.Options{InstanceID: "sec"})
-	stream, err := br.Backend.Open(context.Background(), testCall(), testCand())
+	stream, err := openCandidate(context.Background(), br.Backend, testCall(), testCand())
 	if err != nil {
 		t.Fatal(err)
 	}

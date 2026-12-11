@@ -174,11 +174,12 @@ func fixtureFor(family Family, scenario Scenario) Fixture {
 			aipapi.EventResponseFinished,
 		}
 		base.WantText = "parity-vision-ok"
-		base.Call.Messages = []aipapi.Message{{
+		base.Call.Items = []aipapi.Item{{
+			Kind: aipapi.ItemKindMessage,
 			Role: aipapi.RoleUser,
-			Parts: []aipapi.Part{
-				aipapi.TextPart("describe"),
-				{Kind: aipapi.PartImageRef, ImageRef: "https://cdn.example/parity.png", ImageMIME: "image/png"},
+			Content: []aipapi.ContentPart{
+				{Kind: aipapi.ContentPartText, Text: "describe"},
+				{Kind: aipapi.ContentPartImageRef, ImageRef: "https://cdn.example/parity.png", ImageMIME: "image/png"},
 			},
 		}}
 	case ScenarioUsage:
@@ -288,9 +289,10 @@ func operationFor(family Family) aipapi.Operation {
 func baseCall(op aipapi.Operation, scenario Scenario) aipapi.Call {
 	call := aipapi.Call{
 		ID: "compatible-parity",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}},
 		}},
 		Invocation: aipapi.Invocation{
 			Operation: op,

@@ -608,7 +608,7 @@ func TestRequestPartHookPreservesCanonicalValidation(t *testing.T) {
 		call *aipapi.Call
 	}{
 		{name: "item_authority", call: attemptItemCall(attemptPathArguments)},
-		{name: "legacy_authority", call: attemptLegacyCall(attemptPathArguments)},
+		{name: "structured_result_parts", call: attemptStructuredResultCall(attemptPathArguments)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

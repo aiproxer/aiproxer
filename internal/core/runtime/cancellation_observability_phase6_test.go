@@ -166,9 +166,7 @@ func TestPhase6_Runtime_EmitsBoundedCancellationMetrics(t *testing.T) {
 		Session: aipapi.SessionRef{
 			ALegID: "aleg-obs-metrics-test",
 		},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi " + secretKey)},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi " + secretKey}}}},
 	}
 
 	streamRes, err := ex.Execute(context.Background(), call)
@@ -293,9 +291,7 @@ func TestPhase6_Observability_DiagnosticLogs(t *testing.T) {
 		Session: aipapi.SessionRef{
 			ALegID: "aleg-diag-logs-test",
 		},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(rawPrompt)},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: rawPrompt}}}},
 	}
 
 	streamRes, err := ex.Execute(context.Background(), call)
@@ -501,9 +497,7 @@ func TestPhase6_Observability_ActualModesAndCauses_TableDriven(t *testing.T) {
 				ID:      "call-" + tc.name,
 				Route:   aipapi.RouteIntent{Selector: "primary:m"},
 				Session: aipapi.SessionRef{ALegID: fmt.Sprintf("aleg-%s", tc.name)},
-				Messages: []aipapi.Message{{
-					Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")},
-				}},
+				Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 			}
 
 			streamRes, err := ex.Execute(context.Background(), call)
@@ -624,9 +618,7 @@ func TestPhase6_Observability_NoDuplicatePhaseEvents(t *testing.T) {
 		ID:      "call-no-dup",
 		Route:   aipapi.RouteIntent{Selector: "primary:m"},
 		Session: aipapi.SessionRef{ALegID: "aleg-no-dup-phases"},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 
 	streamRes, err := ex.Execute(context.Background(), call)

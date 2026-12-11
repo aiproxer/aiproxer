@@ -90,9 +90,9 @@ func TestStockHost_BehavioralDifferential_ConversationViewReader(t *testing.T) {
 
 	origCall := aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "gpt-4o"},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleSystem, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "you are a helpful assistant"}}},
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "hello world"}}},
+		Items: []aipapi.Item{
+			textMessageItem(aipapi.RoleSystem, "you are a helpful assistant"),
+			textMessageItem(aipapi.RoleUser, "hello world"),
 		},
 	}
 
@@ -105,12 +105,13 @@ func TestStockHost_BehavioralDifferential_ConversationViewReader(t *testing.T) {
 	if ev.FilteredCount != 0 || ev.InjectedCount != 0 {
 		t.Fatalf("expected 0 filtered and 0 injected turns on clean baseline, got filtered=%d injected=%d", ev.FilteredCount, ev.InjectedCount)
 	}
-	if len(projectedCall.Messages) != len(origCall.Messages) {
-		t.Fatalf("projected call messages altered: got %d want %d", len(projectedCall.Messages), len(origCall.Messages))
+	if len(projectedCall.Items) != len(origCall.Items) {
+		t.Fatalf("projected call items altered: got %d want %d", len(projectedCall.Items), len(origCall.Items))
 	}
-	for i := range origCall.Messages {
-		if projectedCall.Messages[i].Parts[0].Text != origCall.Messages[i].Parts[0].Text {
-			t.Fatalf("message %d content changed: got %q want %q", i, projectedCall.Messages[i].Parts[0].Text, origCall.Messages[i].Parts[0].Text)
+	for i := range origCall.Items {
+		if projectedCall.Items[i].Kind != origCall.Items[i].Kind || projectedCall.Items[i].Role != origCall.Items[i].Role ||
+			len(projectedCall.Items[i].Content) != 1 || projectedCall.Items[i].Content[0].Text != origCall.Items[i].Content[0].Text {
+			t.Fatalf("item %d changed: got %+v want %+v", i, projectedCall.Items[i], origCall.Items[i])
 		}
 	}
 	if snap.StateRevision != 1 {
@@ -120,13 +121,10 @@ func TestStockHost_BehavioralDifferential_ConversationViewReader(t *testing.T) {
 	// 2. Mutating snapshot decoy: when NeverBackend contains turns, canonical projects
 	// and drops them, proving why wire execution (which cannot drop turns from a wire stream)
 	// must decline when mutating planes are active.
-	msgToDrop := aipapi.Message{
-		Role:  aipapi.RoleUser,
-		Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "local turn content to drop"}},
-	}
-	tagID, err := conversationprojection.MessageIdentityOf(msgToDrop)
+	itemToDrop := textMessageItem(aipapi.RoleUser, "local turn content to drop")
+	tagID, err := conversationprojection.ItemIdentityOf(itemToDrop)
 	if err != nil {
-		t.Fatalf("MessageIdentityOf: %v", err)
+		t.Fatalf("ItemIdentityOf: %v", err)
 	}
 
 	mutatingReader := &stubConversationReader{
@@ -143,9 +141,9 @@ func TestStockHost_BehavioralDifferential_ConversationViewReader(t *testing.T) {
 	}
 	callWithNB := aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "gpt-4o"},
-		Messages: []aipapi.Message{
-			msgToDrop,
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "backend content"}}},
+		Items: []aipapi.Item{
+			itemToDrop,
+			textMessageItem(aipapi.RoleUser, "backend content"),
 		},
 	}
 	_, mutEv, mutCall, mutErr := exMutating.snapshotAndProject(ctx, "a-leg-1", callWithNB)
@@ -155,8 +153,8 @@ func TestStockHost_BehavioralDifferential_ConversationViewReader(t *testing.T) {
 	if mutEv.FilteredCount != 1 {
 		t.Fatalf("expected 1 filtered turn, got %d", mutEv.FilteredCount)
 	}
-	if len(mutCall.Messages) != 1 || mutCall.Messages[0].Parts[0].Text != "backend content" {
-		t.Fatalf("expected only backend content to remain, got %+v", mutCall.Messages)
+	if len(mutCall.Items) != 1 || len(mutCall.Items[0].Content) != 1 || mutCall.Items[0].Content[0].Text != "backend content" {
+		t.Fatalf("expected only backend content to remain, got %+v", mutCall.Items)
 	}
 }
 

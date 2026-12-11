@@ -100,8 +100,8 @@ func TestCandidateAdmission_ConnectorResolvesOncePerPhase(t *testing.T) {
 			ex.CapsResolver = backendSupportResolver(ex.Backends)
 
 			call := &aipapi.Call{
-				Route:    aipapi.RouteIntent{Selector: "connector:native"},
-				Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+				Route: aipapi.RouteIntent{Selector: "connector:native"},
+				Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 			}
 			ctx := t.Context()
 			if tc.strictCount {

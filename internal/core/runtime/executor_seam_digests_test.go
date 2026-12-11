@@ -38,7 +38,7 @@ func (c *captureSeamDigests) OnUsage(_ context.Context, ev usage.Event) error {
 
 func seamTestBackend(opened *aipapi.Call) execbackend.Backend {
 	return execbackend.Backend{
-		Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming),
+		Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityOrderedItems),
 		Open: func(_ context.Context, call aipapi.Call, _ routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
 			if opened != nil {
 				*opened = call
@@ -54,10 +54,7 @@ func seamTestBackend(opened *aipapi.Call) execbackend.Backend {
 func seamTestCall() *aipapi.Call {
 	return &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 }
 
@@ -189,7 +186,7 @@ func TestExecutor_SeamDigestsPerModelBoundMessage(t *testing.T) {
 	ex.Backends = map[string]execbackend.Backend{"openai": seamTestBackend(nil)}
 	ex.Rand = routing.NewSeededRng(1)
 	call := seamTestCall()
-	call.Messages = append(call.Messages, aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("second")}})
+	call.Items = append(call.Items, runtimeTextItem(aipapi.RoleUser, "second"))
 	stream, err := ex.Execute(context.Background(), call)
 	if err != nil {
 		t.Fatal(err)
@@ -211,10 +208,10 @@ func (h lateSeamHook) ID() string                        { return "test-late-sea
 func (h lateSeamHook) Order() int                        { return 0 }
 func (h lateSeamHook) FailureMode() sdkhooks.FailureMode { return sdkhooks.FailOpen }
 func (h lateSeamHook) HandleRequestParts(_ context.Context, call *aipapi.Call, _ sdkhooks.PartMeta) error {
-	for i := range call.Messages {
-		for j := range call.Messages[i].Parts {
-			if call.Messages[i].Parts[j].Text != "" {
-				call.Messages[i].Parts[j].Text = h.text
+	for i := range call.Items {
+		for j := range call.Items[i].Content {
+			if call.Items[i].Content[j].Text != "" {
+				call.Items[i].Content[j].Text = h.text
 			}
 		}
 	}
@@ -251,7 +248,7 @@ func TestExecutor_SeamDigestsCapturedAtFinalBoundary(t *testing.T) {
 		if len(obs.events) != 1 {
 			t.Fatalf("usage events %d want 1", len(obs.events))
 		}
-		if got := opened.Messages[0].Parts[0].Text; hookText != "" && got != hookText {
+		if got := opened.Items[0].Content[0].Text; hookText != "" && got != hookText {
 			t.Fatalf("opened text=%q want %q", got, hookText)
 		}
 		return obs.events[0].SeamDigests
@@ -284,10 +281,7 @@ func TestExecutor_SeamDigestsPerRequestExecution(t *testing.T) {
 	mk := func(text string) *aipapi.Call {
 		return &aipapi.Call{
 			Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-			Messages: []aipapi.Message{{
-				Role:  aipapi.RoleUser,
-				Parts: []aipapi.Part{aipapi.TextPart(text)},
-			}},
+			Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, text)},
 		}
 	}
 	for _, text := range []string{"first", "second"} {
@@ -356,7 +350,7 @@ func TestExecutor_SeamDigestsEndToEndCollapse(t *testing.T) {
 		e.SeamDigestKey = seamExecutorTestKey()
 		e.Backends = map[string]execbackend.Backend{
 			"openai": {
-				Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming),
+				Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityOrderedItems),
 				Open: func(_ context.Context, _ aipapi.Call, _ routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
 					n := calls.Add(1)
 					cacheRead := 0
@@ -376,10 +370,7 @@ func TestExecutor_SeamDigestsEndToEndCollapse(t *testing.T) {
 	mk := func(second string) *aipapi.Call {
 		return &aipapi.Call{
 			Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-			Messages: []aipapi.Message{
-				{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("sys")}},
-				{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(second)}},
-			},
+			Items: []aipapi.Item{runtimeTextItem(aipapi.RoleSystem, "sys"), runtimeTextItem(aipapi.RoleUser, second)},
 		}
 	}
 	texts := []string{"user", "ELIDED-tool-output", "ELIDED-tool-output", "ELIDED-tool-output", "ELIDED-tool-output", "ELIDED-tool-output"}
@@ -548,7 +539,7 @@ func TestExecutor_SeamDigestsDoNotLeakKey(t *testing.T) {
 	ex.SeamDigestKey = key
 	ex.Backends = map[string]execbackend.Backend{
 		"openai": {
-			Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming),
+			Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityOrderedItems),
 			Open: func(_ context.Context, _ aipapi.Call, _ routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
 				n := calls.Add(1)
 				cacheRead := 0
@@ -566,10 +557,7 @@ func TestExecutor_SeamDigestsDoNotLeakKey(t *testing.T) {
 	mk := func(second string) *aipapi.Call {
 		return &aipapi.Call{
 			Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-			Messages: []aipapi.Message{
-				{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("sys")}},
-				{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(second)}},
-			},
+			Items: []aipapi.Item{runtimeTextItem(aipapi.RoleSystem, "sys"), runtimeTextItem(aipapi.RoleUser, second)},
 		}
 	}
 	texts := []string{"user", "MUTATED-tool-output", "MUTATED-tool-output", "MUTATED-tool-output", "MUTATED-tool-output", "MUTATED-tool-output"}

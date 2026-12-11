@@ -28,7 +28,7 @@ func TestInvocationForExecute_StreamedBlobHostHeapIsBounded(t *testing.T) {
 	payload := strings.Repeat("s", 6<<20)
 	blob, withdraw := blobfixture.New(t, payload)
 	defer withdraw()
-	call := testCall()
+	call := legacyTestCall()
 	call.Messages[0].Parts[0].Text = ""
 	call.Messages[0].Parts[0].TextBlob = blob
 
@@ -58,7 +58,7 @@ func TestBufconn_StreamedBlobRoundTripMatchesMaterializedBaseline(t *testing.T) 
 	payload := strings.Repeat("streamed-", 700_000)
 	blob, withdraw := blobfixture.New(t, payload)
 	defer withdraw()
-	call := testCall()
+	call := legacyTestCall()
 	call.Messages[0].Parts[0].Text = ""
 	call.Messages[0].Parts[0].TextBlob = blob
 
@@ -99,7 +99,7 @@ func TestBufconn_NonNegotiatingConnectorKeepsMaterializedPath(t *testing.T) {
 	payload := strings.Repeat("materialized-", 20_000)
 	blob, withdraw := blobfixture.New(t, payload)
 	defer withdraw()
-	call := testCall()
+	call := legacyTestCall()
 	call.Messages[0].Parts[0].Text = ""
 	call.Messages[0].Parts[0].TextBlob = blob
 
@@ -148,7 +148,7 @@ func (closeFailureReader) Close() error { return errors.New("close failed") }
 
 func assertBlobTransferFailure(t *testing.T, blob *aipapi.ContentBlob) {
 	t.Helper()
-	call := testCall()
+	call := legacyTestCall()
 	call.Messages[0].Parts[0].Text = ""
 	call.Messages[0].Parts[0].TextBlob = blob
 

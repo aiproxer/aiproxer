@@ -25,7 +25,7 @@ func TestRequestCredentialHybridOverlapUsesConcreteOccurrences(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	call := &aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(strings.Repeat("GITHUB_TOKEN="+token+" ", 2))}}}}
+	call := &aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: strings.Repeat("GITHUB_TOKEN="+token+" ", 2)}}}}}
 	decision, err := feature.NewGuard(feature.Config{Action: feature.ActionBlock, ScanMaxBytes: feature.DefaultScanMaxBytes}).Evaluate(t.Context(), call, sdk.Meta{}, sdk.Services{
 		MatcherResolver: credentialTestResolver{m}, Capability: generation,
 	})
@@ -75,11 +75,11 @@ func TestGenerationRedactionPolicyAcrossAccessModesAndDetectors(t *testing.T) {
 								}
 							}
 							text := "GITHUB_TOKEN=" + token
-							part := aipapi.TextPart(text)
+							part := aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: text}
 							if jsonContent {
-								part = aipapi.Part{Kind: aipapi.PartJSON, Content: []byte(`{"value":"` + text + `"}`)}
+								part = aipapi.ContentPart{Kind: aipapi.ContentPartJSON, Text: `{"value":"` + text + `"}`}
 							}
-							call := &aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{part}}}}
+							call := &aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{part}}}}
 							decision, err := feature.NewGuard(feature.Config{Action: feature.ActionRedact, ScanMaxBytes: feature.DefaultScanMaxBytes}).Evaluate(t.Context(), call, sdk.Meta{}, sdk.Services{MatcherResolver: credentialTestResolver{matcher}, Capability: composed.Services})
 							if err != nil {
 								t.Fatal(err)
@@ -91,11 +91,8 @@ func TestGenerationRedactionPolicyAcrossAccessModesAndDetectors(t *testing.T) {
 							if preserve {
 								want = "ghp_" + strings.Repeat(string(mask), len(token)-4)
 							}
-							result := call.Messages[0].Parts[0]
+							result := call.Items[0].Content[0]
 							got := result.Text
-							if jsonContent {
-								got = string(result.Content)
-							}
 							if !strings.Contains(got, want) || strings.Contains(got, token) {
 								t.Fatal("generation redaction policy was not applied")
 							}

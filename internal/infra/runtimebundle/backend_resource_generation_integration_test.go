@@ -319,7 +319,7 @@ func (b execBackendForGeneration) Open(ctx context.Context, call aipapi.Call, ca
 	if b.backend.Open == nil {
 		return nil, fmt.Errorf("backend Open is nil")
 	}
-	return b.backend.Open(ctx, call, candidate)
+	return openCompositionCandidate(ctx, b.backend, call, candidate)
 }
 
 func (b execBackendForGeneration) Query(ctx context.Context) error {
@@ -337,12 +337,22 @@ func assertGenerationBackendQuery(t *testing.T, backend execBackendForGeneration
 	}
 }
 
+func TestCompositionFixtures_DefaultToItemAuthority(t *testing.T) {
+	call := backendResourceCall("probe")
+	if !call.HasItemAuthority() || call.Messages != nil {
+		t.Fatalf("ordinary resource fixture must use only ordered authority: %+v", call)
+	}
+	if len(call.Items) != 1 || call.Items[0].Kind != aipapi.ItemKindMessage || call.Items[0].Role != aipapi.RoleUser || len(call.Items[0].Content) != 1 || call.Items[0].Content[0].Text != "retained" {
+		t.Fatalf("resource prompt changed: %+v", call.Items)
+	}
+}
+
 func backendResourceCall(id string) aipapi.Call {
 	return aipapi.Call{
 		ID:         id,
 		Session:    aipapi.SessionRef{ALegID: id + "-aleg"},
 		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIResponses},
-		Messages:   []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("retained")}}},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "retained"}}}},
 	}
 }
 

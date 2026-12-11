@@ -162,9 +162,9 @@ func TestReasoningPreservationCompressor_BillingAttribution_ScopeAndLegIsolation
 		Origin:      scope.OriginClient,
 	})
 	primaryCall := &aipapi.Call{
-		Session:  aipapi.SessionRef{ClientSessionID: "client-reasoning", ContinuityKey: "branch-primary"},
-		Route:    aipapi.RouteIntent{Selector: "backend:primary-model"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("primary request")}}},
+		Session: aipapi.SessionRef{ClientSessionID: "client-reasoning", ContinuityKey: "branch-primary"},
+		Route:   aipapi.RouteIntent{Selector: "backend:primary-model"},
+		Items:   []aipapi.Item{textMessageItem(aipapi.RoleUser, "primary request")},
 	}
 	primaryStream, err := ex.Execute(rootCtx, primaryCall)
 	if err != nil {
@@ -184,9 +184,9 @@ func TestReasoningPreservationCompressor_BillingAttribution_ScopeAndLegIsolation
 		ParentALegID:  primaryCall.Session.ALegID,
 		Call: &aipapi.Call{
 			Route: aipapi.RouteIntent{Selector: "backend:reasoning-compressor-model"},
-			Messages: []aipapi.Message{
-				{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("You are the AIProxer reasoning semantic compressor.")}},
-				{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(`{"schema_version":1,"segments":[{"index":0,"text":"sanitized reasoning"}]}`)}},
+			Items: []aipapi.Item{
+				textMessageItem(aipapi.RoleSystem, "You are the AIProxer reasoning semantic compressor."),
+				textMessageItem(aipapi.RoleUser, `{"schema_version":1,"segments":[{"index":0,"text":"sanitized reasoning"}]}`),
 			},
 			ToolChoice: aipapi.ToolChoice{Mode: aipapi.ToolChoiceNone},
 		},
@@ -195,8 +195,8 @@ func TestReasoningPreservationCompressor_BillingAttribution_ScopeAndLegIsolation
 
 	// ensure control-plane metadata not in model prompt
 	var promptBlob strings.Builder
-	for _, m := range compressorReq.Call.Messages {
-		for _, p := range m.Parts {
+	for _, item := range compressorReq.Call.Items {
+		for _, p := range item.Content {
 			promptBlob.WriteString(p.Text)
 		}
 	}
@@ -341,8 +341,8 @@ func TestReasoningPreservationCompressor_BillingAdmission_PreSubmitRejectionNoPr
 		Visibility:  "private",
 		SessionMode: auxiliary.SessionModeDetached,
 		Call: &aipapi.Call{
-			Route:    aipapi.RouteIntent{Selector: "backend:reasoning-compressor-model"},
-			Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("text")}}},
+			Route: aipapi.RouteIntent{Selector: "backend:reasoning-compressor-model"},
+			Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "text")},
 		},
 	}
 	_, err := auxreq.NewClient(func() auxreq.ExecutorRunner { return ex }).Stream(rootCtx, req)
@@ -407,8 +407,8 @@ func TestReasoningPreservationCompressor_BillingAccountability_SubmittedStillBil
 				Visibility:  "private",
 				SessionMode: auxiliary.SessionModeDetached,
 				Call: &aipapi.Call{
-					Route:    aipapi.RouteIntent{Selector: "backend:reasoning-compressor-model"},
-					Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("source reasoning text for compression")}}},
+					Route: aipapi.RouteIntent{Selector: "backend:reasoning-compressor-model"},
+					Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "source reasoning text for compression")},
 				},
 			}
 			stream, err := auxreq.NewClient(func() auxreq.ExecutorRunner { return ex }).Stream(rootCtx, req)
@@ -497,8 +497,8 @@ func TestReasoningPreservationCompressor_BackgroundScheduler_WorkloadAndScope(t 
 		SessionMode:   auxiliary.SessionModeDetached,
 		ParentTraceID: "trace-bg",
 		Call: &aipapi.Call{
-			Route:    aipapi.RouteIntent{Selector: "backend:reasoning-compressor-model"},
-			Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("bg reasoning text")}}},
+			Route: aipapi.RouteIntent{Selector: "backend:reasoning-compressor-model"},
+			Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "bg reasoning text")},
 		},
 	}
 	jobID, err := sched.SubmitCollect(rootCtx, req, auxiliary.SubmitOptions{CoalesceKey: "bg-reasoning-compressor-key"})

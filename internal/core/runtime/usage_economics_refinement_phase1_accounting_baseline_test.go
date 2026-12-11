@@ -123,10 +123,7 @@ func accountingBaselineExecutor(tb testing.TB, enabled bool, capture *accounting
 func accountingBaselineCall() *aipapi.Call {
 	return &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "accounting-backend:model"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("accounting baseline")},
-		}},
+		Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "accounting baseline")},
 	}
 }
 

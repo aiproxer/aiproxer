@@ -86,8 +86,8 @@ func TestGenerationControlsRespectFinalOutputClamp(t *testing.T) {
 			}
 			maxOutput := 2048
 			call := &aipapi.Call{
-				Route:    aipapi.RouteIntent{Selector: "target:claude-sonnet-4-6"},
-				Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("fixture prompt")}}},
+				Route: aipapi.RouteIntent{Selector: "target:claude-sonnet-4-6"},
+				Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "fixture prompt")},
 				Options: aipapi.GenerationOptions{
 					MaxOutputTokens: &maxOutput,
 					Thinking:        &aipapi.ThinkingControl{Mode: aipapi.ThinkingEnabled, BudgetTokens: 1024},

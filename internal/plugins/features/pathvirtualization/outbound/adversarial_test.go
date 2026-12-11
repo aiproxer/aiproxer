@@ -195,11 +195,11 @@ func TestAdversarialOutboundInputs(t *testing.T) {
 			wantLegacyAuthorityUntouched: true,
 		},
 		{
-			name: "legacy_tool_result_carrying_opaque_text",
+			name: "ordered_tool_result_carrying_opaque_text",
 			root: attemptRoot,
 			build: func(t *testing.T) *aipapi.Call {
 				t.Helper()
-				call := attemptLegacyCall(attemptPathArguments)
+				call := attemptStructuredResultCall(attemptPathArguments)
 				if err := call.Validate(); err != nil {
 					t.Fatalf("fixture call must be canonical: %v", err)
 				}

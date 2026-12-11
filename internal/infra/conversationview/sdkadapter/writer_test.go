@@ -180,11 +180,11 @@ func TestWriter_Put_AfterIngressTailSuccess(t *testing.T) {
 	aLeg := "a_after_success"
 	require.NoError(t, store.CreateALeg(ctx, aLeg))
 
-	u1 := textMessage(aipapi.RoleUser, "hello tail")
-	u2 := textMessage(aipapi.RoleUser, "second tail")
+	u1 := textItem(aipapi.RoleUser, "", "hello tail")
+	u2 := textItem(aipapi.RoleUser, "", "second tail")
 	call := aipapi.Call{
 		Instructions: []aipapi.Message{textMessage(aipapi.RoleSystem, "sys")},
-		Messages:     []aipapi.Message{u1, u2},
+		Items:        []aipapi.Item{u1, u2},
 	}
 	snap := conversationview.Snapshot{
 		StateRevision: 0,
@@ -213,7 +213,7 @@ func TestWriter_Put_AfterIngressTailSuccess(t *testing.T) {
 	ov, err := store.GetOverlay(ctx, aLeg, "ov-after")
 	require.NoError(t, err)
 	require.NotNil(t, ov.Placement.Anchor)
-	expectedID, _ := conversationview.MessageIdentityOf(u2)
+	expectedID, _ := conversationview.ItemIdentityOf(u2)
 	assert.Equal(t, expectedID, ov.Placement.Anchor.Identity)
 	assert.Equal(t, uint32(1), ov.Placement.Anchor.Occurrence)
 	assert.Equal(t, conversationview.PlacementAfterMessage, ov.Placement.Kind)
@@ -235,9 +235,9 @@ func TestWriter_Put_AfterIngressTailRejections(t *testing.T) {
 	// 1) never_backend terminal: snapshot marks terminal as excluded -> ErrTerminalUserNotFound
 	t.Run("never_backend terminal", func(t *testing.T) {
 		t.Parallel()
-		u1 := textMessage(aipapi.RoleUser, "hello never")
-		id, _ := conversationview.MessageIdentityOf(u1)
-		call := aipapi.Call{Instructions: []aipapi.Message{textMessage(aipapi.RoleSystem, "sys")}, Messages: []aipapi.Message{u1}}
+		u1 := textItem(aipapi.RoleUser, "", "hello never")
+		id, _ := conversationview.ItemIdentityOf(u1)
+		call := aipapi.Call{Instructions: []aipapi.Message{textMessage(aipapi.RoleSystem, "sys")}, Items: []aipapi.Item{u1}}
 		snap := conversationview.Snapshot{NeverBackend: []conversationview.Tag{{Identity: id, Reason: "r"}}}
 		resolver := func(context.Context) (aipapi.Call, conversationview.Snapshot, error) { return call, snap, nil }
 		w, _ := sdkadapter.NewWriter(store, aLegBase+"_never", resolver)
@@ -258,7 +258,7 @@ func TestWriter_Put_AfterIngressTailRejections(t *testing.T) {
 	// 2) absent terminal: no user message
 	t.Run("absent terminal", func(t *testing.T) {
 		t.Parallel()
-		call := aipapi.Call{Instructions: []aipapi.Message{textMessage(aipapi.RoleSystem, "sys")}, Messages: []aipapi.Message{textMessage(aipapi.RoleAssistant, "assistant only")}}
+		call := aipapi.Call{Instructions: []aipapi.Message{textMessage(aipapi.RoleSystem, "sys")}, Items: []aipapi.Item{textItem(aipapi.RoleAssistant, "", "assistant only")}}
 		snap := conversationview.Snapshot{}
 		resolver := func(context.Context) (aipapi.Call, conversationview.Snapshot, error) { return call, snap, nil }
 		w, _ := sdkadapter.NewWriter(store, aLegBase+"_absent", resolver)
@@ -277,9 +277,9 @@ func TestWriter_Put_AfterIngressTailRejections(t *testing.T) {
 	// 3) unsafe anchor: terminal not user (assistant at tail)
 	t.Run("terminal not user", func(t *testing.T) {
 		t.Parallel()
-		u1 := textMessage(aipapi.RoleUser, "user")
-		a1 := textMessage(aipapi.RoleAssistant, "assistant tail")
-		call := aipapi.Call{Instructions: []aipapi.Message{textMessage(aipapi.RoleSystem, "sys")}, Messages: []aipapi.Message{u1, a1}}
+		u1 := textItem(aipapi.RoleUser, "", "user")
+		a1 := textItem(aipapi.RoleAssistant, "", "assistant tail")
+		call := aipapi.Call{Instructions: []aipapi.Message{textMessage(aipapi.RoleSystem, "sys")}, Items: []aipapi.Item{u1, a1}}
 		snap := conversationview.Snapshot{}
 		resolver := func(context.Context) (aipapi.Call, conversationview.Snapshot, error) { return call, snap, nil }
 		w, _ := sdkadapter.NewWriter(store, aLegBase+"_unsafe", resolver)
@@ -397,10 +397,10 @@ func TestWriter_Put_ConcurrentTagBeforePersistRejects(t *testing.T) {
 	aLeg := "a_toctou_tag_before_put"
 	require.NoError(t, store.CreateALeg(ctx, aLeg))
 
-	u1 := textMessage(aipapi.RoleUser, "turn one")
+	u1 := textItem(aipapi.RoleUser, "", "turn one")
 	call := aipapi.Call{
 		Instructions: []aipapi.Message{textMessage(aipapi.RoleSystem, "sys")},
-		Messages:     []aipapi.Message{u1},
+		Items:        []aipapi.Item{u1},
 	}
 	anchor, err := conversationview.ResolveAfterIngressTailAnchor(call, conversationview.Snapshot{})
 	require.NoError(t, err)
@@ -495,10 +495,10 @@ func TestWriter_Put_NoPlaintextInErrors(t *testing.T) {
 	w, _ := sdkadapter.NewWriter(store, aLeg, nil)
 	secret := "SUPER_SECRET_STEERING_PAYLOAD_123"
 	// Fill to trigger limit: we will use a failing after_ingress_tail with secret text but error should not leak
-	u1 := textMessage(aipapi.RoleUser, "hello")
-	call := aipapi.Call{Instructions: []aipapi.Message{textMessage(aipapi.RoleSystem, "sys")}, Messages: []aipapi.Message{u1}}
+	u1 := textItem(aipapi.RoleUser, "", "hello")
+	call := aipapi.Call{Instructions: []aipapi.Message{textMessage(aipapi.RoleSystem, "sys")}, Items: []aipapi.Item{u1}}
 	// snapshot marks terminal as never_backend to cause rejection after already having secret in request
-	id, _ := conversationview.MessageIdentityOf(u1)
+	id, _ := conversationview.ItemIdentityOf(u1)
 	snap := conversationview.Snapshot{NeverBackend: []conversationview.Tag{{Identity: id, Reason: "r"}}}
 	resolver := func(context.Context) (aipapi.Call, conversationview.Snapshot, error) { return call, snap, nil }
 	w2, _ := sdkadapter.NewWriter(store, aLeg, resolver)

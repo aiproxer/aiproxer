@@ -18,7 +18,7 @@ func cacheControlAdmissionCall(t *testing.T) aipapi.Call {
 		t.Fatal(err)
 	}
 	return aipapi.Call{
-		Messages:           []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+		Items:              []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 		SemanticExtensions: []aipapi.SemanticExtension{ext},
 	}
 }
@@ -76,7 +76,7 @@ func TestRestoreAutomaticCacheControlFromBaseline_ReassertsOriginalClientValue(t
 
 func TestRestoreAutomaticCacheControlFromBaseline_RemovesHookAddedDirective(t *testing.T) {
 	t.Parallel()
-	baseline := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}}}
+	baseline := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}}}
 	ext, err := aipapi.NewAutomaticCacheControl(aipapi.AutomaticCacheTTL5m)
 	if err != nil {
 		t.Fatal(err)

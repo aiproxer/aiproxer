@@ -52,7 +52,7 @@ const f4CallID = usageevidence.BillingCallID("bc_0123456789abcdef0123456789abcde
 // boundary accumulator and a toggleable durable observation sink.
 func f4LocalBoundaryAttempt(sink metering.ObservationSink) (*attemptSession, *coremetering.BoundaryAccumulator) {
 	boundary := coremetering.NewBoundaryAccumulator()
-	boundary.PrepareCall(aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("input")}}}})
+	boundary.PrepareCall(aipapi.Call{Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "input")}})
 	boundary.MarkAttempted()
 	boundary.MarkAccepted(true)
 	session := &attemptSession{

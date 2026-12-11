@@ -90,7 +90,7 @@ func slice01Base(selector string) *aipapi.Call {
 	}
 }
 
-// slice01InlineCase is a 100 KiB legacy history distributed over many parts,
+// slice01InlineCase is a 100 KiB ordered history distributed over many parts,
 // not one large carrier.
 func slice01InlineCase(tb testing.TB) *aipapi.Call {
 	tb.Helper()
@@ -98,10 +98,7 @@ func slice01InlineCase(tb testing.TB) *aipapi.Call {
 	const partBytes = slice01InlineHistoryBytes / messages
 	call := slice01Base("slice01:inline")
 	for range messages {
-		call.Messages = append(call.Messages, aipapi.Message{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart(slice01Text(partBytes))},
-		})
+		call.Items = append(call.Items, runtimeTextItem(aipapi.RoleUser, slice01Text(partBytes)))
 	}
 	if err := call.Validate(); err != nil {
 		tb.Fatalf("inline fixture: %v", err)
@@ -126,12 +123,9 @@ func slice01SpillCase(tb testing.TB) *aipapi.Call {
 		tb.Fatalf("spill blob: %v", err)
 	}
 	call := slice01Base("slice01:spill")
-	call.Messages = []aipapi.Message{{
-		Role: aipapi.RoleUser,
-		Parts: []aipapi.Part{{
-			Kind:     aipapi.PartText,
-			TextBlob: blob,
-		}},
+	call.Items = []aipapi.Item{{
+		Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Status: aipapi.ItemStatusCompleted,
+		Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, TextBlob: blob}},
 	}}
 	if err := call.Validate(); err != nil {
 		tb.Fatalf("spill fixture: %v", err)
@@ -152,7 +146,7 @@ func slice01SchemaCase(tb testing.TB) *aipapi.Call {
 	tb.Helper()
 	template := slice01SchemaJSON(slice01SchemaToolBytes)
 	call := slice01Base("slice01:schema")
-	call.Messages = []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("schema")}}}
+	call.Items = []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "schema")}
 	for i := range slice01SchemaToolCount {
 		raw := append([]byte(nil), template...)
 		raw[len(raw)/2] = 'A' + byte(i)

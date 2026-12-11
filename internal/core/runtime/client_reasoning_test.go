@@ -74,9 +74,15 @@ func TestStripDowngradedReasoningReplay_RecordsSkipOnce(t *testing.T) {
 	if got, _ := sink.backend.Load().(string); got != "profile" {
 		t.Fatalf("skip must be labelled by backend, got %q", got)
 	}
-	for _, m := range attempt.Messages {
-		for _, p := range m.Parts {
-			if p.Kind == aipapi.PartReasoning {
+	if len(attempt.Items) != 5 {
+		t.Fatalf("stripped clone must keep all five non-reasoning items, got %d", len(attempt.Items))
+	}
+	for _, item := range attempt.Items {
+		if item.Kind == aipapi.ItemKindReasoning {
+			t.Fatal("attempt clone must be stripped")
+		}
+		for _, part := range item.Content {
+			if part.Kind == aipapi.ContentPartReasoning {
 				t.Fatal("attempt clone must be stripped")
 			}
 		}

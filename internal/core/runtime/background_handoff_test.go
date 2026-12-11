@@ -127,8 +127,8 @@ func TestTerminalHandoffReadinessIsConsultedAtDispatch(t *testing.T) {
 				Visibility:  "private",
 				SessionMode: auxiliary.SessionModeDetached,
 				Call: &aipapi.Call{
-					Route:    aipapi.RouteIntent{Selector: "backend:aux-model"},
-					Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("auxiliary request")}}},
+					Route: aipapi.RouteIntent{Selector: "backend:aux-model"},
+					Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "auxiliary request"}}}},
 				},
 			})
 			if tc.admitted {
@@ -202,8 +202,8 @@ func TestTerminalHandoffReadinessRejectsATypedNilHolder(t *testing.T) {
 		Visibility:  "private",
 		SessionMode: auxiliary.SessionModeDetached,
 		Call: &aipapi.Call{
-			Route:    aipapi.RouteIntent{Selector: "backend:aux-model"},
-			Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("auxiliary request")}}},
+			Route: aipapi.RouteIntent{Selector: "backend:aux-model"},
+			Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "auxiliary request"}}}},
 		},
 	})
 	if err == nil {

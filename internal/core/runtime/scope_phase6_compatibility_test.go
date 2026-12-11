@@ -25,7 +25,7 @@ import (
 // from the non-streaming collection path (aipapi.Collect).
 func phase6BackendOpenCapture(openCtx *context.Context, opens *atomic.Int32) execbackend.Backend {
 	return execbackend.Backend{
-		Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming),
+		Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityOrderedItems),
 		Open: func(ctx context.Context, call aipapi.Call, cand routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
 			opens.Add(1)
 			*openCtx = ctx
@@ -78,8 +78,8 @@ func TestPhase6_streamingAndNonStreamingCarrySameScope(t *testing.T) {
 	}
 	ctx := scope.WithScope(context.Background(), trusted)
 	stream, err := ex.Execute(ctx, &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -121,8 +121,8 @@ func TestPhase6_missingOptionalScopeDoesNotChangeRoutingOrAttempts(t *testing.T)
 		ex := phase6ExecutorWithObservers(t, nil, nil, &openCtx, &opens)
 		ctx := scope.WithScope(context.Background(), sc)
 		stream, err := ex.Execute(ctx, &aipapi.Call{
-			Route:    aipapi.RouteIntent{Selector: "openai:gpt-4"},
-			Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+			Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
+			Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -181,8 +181,8 @@ func TestPhase6_canonicalRequestShapeUnchangedByScope(t *testing.T) {
 			})
 		}
 		stream, err := ex.Execute(ctx, &aipapi.Call{
-			Route:    aipapi.RouteIntent{Selector: "openai:gpt-4"},
-			Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+			Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
+			Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -215,11 +215,11 @@ func TestPhase6_canonicalRequestShapeUnchangedByScope(t *testing.T) {
 	if withoutScope.Route.Selector != withScope.Route.Selector {
 		t.Fatalf("Route.Selector changed by scope: %q vs %q", withoutScope.Route.Selector, withScope.Route.Selector)
 	}
-	if len(withoutScope.Messages) != len(withScope.Messages) {
-		t.Fatalf("Messages length changed by scope: %d vs %d", len(withoutScope.Messages), len(withScope.Messages))
+	if len(withoutScope.Items) != len(withScope.Items) {
+		t.Fatalf("Items length changed by scope: %d vs %d", len(withoutScope.Items), len(withScope.Items))
 	}
-	if withoutScope.Messages[0].Parts[0].Text != withScope.Messages[0].Parts[0].Text {
-		t.Fatalf("message text changed by scope: %q vs %q", withoutScope.Messages[0].Parts[0].Text, withScope.Messages[0].Parts[0].Text)
+	if withoutScope.Items[0].Content[0].Text != withScope.Items[0].Content[0].Text {
+		t.Fatalf("message text changed by scope: %q vs %q", withoutScope.Items[0].Content[0].Text, withScope.Items[0].Content[0].Text)
 	}
 	if withoutScope.Tools != nil || withScope.Tools != nil {
 		t.Fatalf("Tools changed by scope: without=%v with=%v", withoutScope.Tools, withScope.Tools)

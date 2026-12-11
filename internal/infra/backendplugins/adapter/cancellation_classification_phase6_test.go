@@ -41,7 +41,7 @@ func TestPhase6_LegacyCancel_ClassifiedAsCanceledNotTransportDeath(t *testing.T)
 		Negotiation:          neg,
 		InvalidateGeneration: func() { invalidated = true },
 	})
-	stream, err := br.Backend.Open(context.Background(), testCall(), testCand())
+	stream, err := openCandidate(context.Background(), br.Backend, testCall(), testCand())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +149,7 @@ func TestPhase6_ForcedAbort_ClassifiedAsCanceledNotTransportDeath(t *testing.T) 
 		CancelTimeout:        10 * time.Millisecond,
 		InvalidateGeneration: func() { invalidated = true },
 	})
-	stream, err := br.Backend.Open(context.Background(), testCall(), testCand())
+	stream, err := openCandidate(context.Background(), br.Backend, testCall(), testCand())
 	if err != nil {
 		t.Fatal(err)
 	}

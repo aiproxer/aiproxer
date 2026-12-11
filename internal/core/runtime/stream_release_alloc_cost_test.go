@@ -51,10 +51,7 @@ func streamReleaseCall() *aipapi.Call {
 	return &aipapi.Call{
 		ID:    "stream-release-cost-call",
 		Route: aipapi.RouteIntent{Selector: "stub:m"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("bench")},
-		}},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "bench")},
 	}
 }
 

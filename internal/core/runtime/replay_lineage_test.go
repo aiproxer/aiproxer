@@ -51,10 +51,7 @@ func TestReplayLineage_recvFailoverIncrementsBLegs(t *testing.T) {
 	call := &aipapi.Call{
 		Session: aipapi.SessionRef{ContinuityKey: "lineage-recv"},
 		Route:   aipapi.RouteIntent{Selector: "bad:m|ok:m"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 	s, err := ex.Execute(context.Background(), call)
 	if err != nil {

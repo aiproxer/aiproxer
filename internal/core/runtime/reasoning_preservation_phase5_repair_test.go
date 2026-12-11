@@ -203,13 +203,13 @@ func TestPhase5_winnerRestoredReasoningPrepended(t *testing.T) {
 	restore.Session.ResumeToken = observe.Session.ResumeToken
 	restore.Session.AuthoritativeSessionID = observe.Session.AuthoritativeSessionID
 	p5Collect(t, ex, restore)
-	if len(got.Messages) == 0 || len(got.Messages[0].Parts) < 2 {
+	if len(got.Messages) < 2 || len(got.Messages[0].Parts) == 0 || len(got.Messages[1].Parts) == 0 {
 		t.Fatalf("restored parts=%v", got.Messages)
 	}
-	if got.Messages[0].Parts[0].Kind != aipapi.PartReasoning || got.Messages[0].Parts[0].Reasoning.Text != p5Thought {
-		t.Fatal("winner restore must prepend reasoning before non-reasoning parts")
+	if got.Messages[0].Role != aipapi.RoleAssistant || got.Messages[0].Parts[0].Kind != aipapi.PartReasoning || got.Messages[0].Parts[0].Reasoning.Text != p5Thought {
+		t.Fatal("winner restore must prepend reasoning before non-reasoning content")
 	}
-	if got.Messages[0].Parts[1].Kind != aipapi.PartText || got.Messages[0].Parts[1].Text != p5Visible {
+	if got.Messages[1].Role != aipapi.RoleAssistant || got.Messages[1].Parts[0].Kind != aipapi.PartText || got.Messages[1].Parts[0].Text != p5Visible {
 		t.Fatal("visible non-reasoning content must follow prepended reasoning")
 	}
 }

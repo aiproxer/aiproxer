@@ -292,7 +292,7 @@ func TestRefinement41PreTerminalCheckpointIsQueryableFromDurableStore(t *testing
 func TestRefinement41LocalBoundaryCheckpointIsDurablyVisibleBeforeTerminal(t *testing.T) {
 	t.Parallel()
 	boundary := coremetering.NewBoundaryAccumulator()
-	boundary.PrepareCall(aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("input")}}}})
+	boundary.PrepareCall(aipapi.Call{Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "input")}})
 	boundary.MarkAttempted()
 	boundary.MarkAccepted(true)
 	source := &refinement41ObservationSource{}
@@ -581,7 +581,7 @@ func TestRefinement41CheckpointCapacityRejectionLogsOnceThroughRuntimeDiagnostic
 func TestRefinement41LocalCumulativeHeadWaitsForBoundedQueueAdmission(t *testing.T) {
 	t.Parallel()
 	boundary := coremetering.NewBoundaryAccumulator()
-	boundary.PrepareCall(aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("input")}}}})
+	boundary.PrepareCall(aipapi.Call{Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "input")}})
 	boundary.MarkAttempted()
 	boundary.MarkAccepted(true)
 	sink := &refinement41ObservationSink{err: errors.New("journal unavailable")}

@@ -95,9 +95,9 @@ func TestPhase6_sessionStartEvidenceDerivedFromScopeAndSecretFree(t *testing.T) 
 	ctx := scope.WithScope(context.Background(), trusted)
 	ctx = execview.WithFrontendID(ctx, "anthropic")
 	stream, err := ex.Execute(ctx, &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Session:  aipapi.SessionRef{ClientSessionID: "client-hint-phase6"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Route:   aipapi.RouteIntent{Selector: "openai:gpt-4"},
+		Session: aipapi.SessionRef{ClientSessionID: "client-hint-phase6"},
+		Items:   []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -137,8 +137,8 @@ func TestPhase6_observerEventScopeIsCopy(t *testing.T) {
 	}
 	ctx := scope.WithScope(context.Background(), trusted)
 	stream, err := ex.Execute(ctx, &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -70,12 +70,12 @@ func TestRequestPreviewReuseRequiresSameBlobHandle(t *testing.T) {
 	require.NoError(t, err)
 	b, err := aipapi.NewContentBlob(src)
 	require.NoError(t, err)
-	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, TextBlob: a}}}}}
+	call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, TextBlob: a}}}}}
 	d := New(Config{})
 	meta := reqMeta("distinct-blob")
 	_, open := d.PreviewRequestWithReuse(meta, call)
 	require.NotNil(t, open)
-	call.Messages[0].Parts[0].TextBlob = b
+	call.Items[0].Content[0].TextBlob = b
 	require.Empty(t, open(meta, call))
 	require.Equal(t, 2, src.opens)
 }

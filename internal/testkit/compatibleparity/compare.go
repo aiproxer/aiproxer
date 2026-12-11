@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"testing"
-	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
@@ -75,28 +74,7 @@ func AssertTerminalLast(t *testing.T, events []aipapi.Event) {
 // OpenAndCollect opens a backend for fx and drains events.
 func OpenAndCollect(t *testing.T, be execbackend.Backend, fx Fixture) ([]aipapi.Event, error) {
 	t.Helper()
-	if fx.CancelAfterOpen {
-		return openAndCancel(t, be, fx)
-	}
-	es, err := be.Open(context.Background(), fx.Call, CandidateFor(fx))
-	if err != nil {
-		return nil, err
-	}
-	return DrainEvents(t, es)
-}
-
-func openAndCancel(t *testing.T, be execbackend.Backend, fx Fixture) ([]aipapi.Event, error) {
-	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	// Cancel while Open is still negotiating the first event.
-	time.AfterFunc(25*time.Millisecond, cancel)
-	es, err := be.Open(ctx, fx.Call, CandidateFor(fx))
-	if err != nil {
-		return nil, err
-	}
-	return drainEventsWithContext(ctx, es)
+	return OpenAndCollectWithCall(t, be, fx, fx.Call)
 }
 
 // TextFromEvents concatenates text deltas.

@@ -81,13 +81,40 @@ func policySecureExecutor(t *testing.T, backends map[string]execbackend.Backend,
 	return ex, st
 }
 
+func TestRuntimeBatch34ExternalFixtures_DefaultToItemAuthority(t *testing.T) {
+	for name, tc := range map[string]struct {
+		call *aipapi.Call
+		text string
+	}{
+		"parallel":       {parallelCall("test:m"), "hello"},
+		"policy":         {pdBaseCall("test:m"), "hi"},
+		"post hook":      {postHookBaseCall("test:m"), "hello"},
+		"route lifetime": {routePlanLifetimeCall("test:m", "probe"), "hi"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if !tc.call.HasItemAuthority() || tc.call.Messages != nil {
+				t.Fatal("ordinary fixture must use Items without a Messages mirror")
+			}
+			if len(tc.call.Items) != 1 || tc.call.Items[0].Kind != aipapi.ItemKindMessage ||
+				tc.call.Items[0].Role != aipapi.RoleUser || len(tc.call.Items[0].Content) != 1 ||
+				tc.call.Items[0].Content[0].Text != tc.text {
+				t.Fatal("ordinary fixture lost its user text")
+			}
+		})
+	}
+}
+
 func pdBaseCall(selector string) *aipapi.Call {
 	return &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: selector},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
+	}
+}
+
+func pdLegacyBoundaryCall(selector string) *aipapi.Call {
+	return &aipapi.Call{
+		Route:    aipapi.RouteIntent{Selector: selector},
+		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
 	}
 }
 
@@ -126,7 +153,7 @@ func (pdMutateRtx) ID() string                        { return "pd-mutate-rtx" }
 func (pdMutateRtx) Order() int                        { return 0 }
 func (pdMutateRtx) FailureMode() sdkhooks.FailureMode { return sdkhooks.FailClosed }
 func (pdMutateRtx) Handle(_ context.Context, call *aipapi.Call, _ request.RequestMeta, _ request.Services) error {
-	call.Messages[0].Parts[0].Text = "shaped:" + call.Messages[0].Parts[0].Text
+	call.Items[0].Content[0].Text = "shaped:" + call.Items[0].Content[0].Text
 	return nil
 }
 

@@ -18,7 +18,7 @@ func TestInvocationFromCall_MaterializesLegacyBlobPayloads(t *testing.T) {
 	const raw = ` { "x" : [1, true] } `
 	textBlob, withdraw := blobfixture.New(t, text)
 	rawBlob, _ := blobfixture.New(t, raw)
-	inline := testCall()
+	inline := legacyTestCall()
 	inline.Instructions = []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart(text)}}}
 	inline.Messages = append(inline.Messages, aipapi.Message{Role: aipapi.RoleTool, Parts: []aipapi.Part{{
 		Kind: aipapi.PartToolResult, ToolCallID: "call_1", ToolName: "lookup", Text: text, Content: json.RawMessage(raw),

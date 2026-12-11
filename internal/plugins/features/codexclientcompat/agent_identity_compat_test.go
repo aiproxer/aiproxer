@@ -82,10 +82,10 @@ func TestApplyCompatLeavesCallsWithSharedOnlyPiVersionPrefixesUnchanged(t *testi
 					Role:  aipapi.RoleSystem,
 					Parts: []aipapi.Part{aipapi.TextPart("Ordinary base instructions")},
 				}},
-				Messages: []aipapi.Message{{
+				Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions}, Items: orderedFixtureItems([]aipapi.Message{{
 					Role:  aipapi.RoleUser,
 					Parts: []aipapi.Part{aipapi.TextPart("Read the project status")},
-				}},
+				}}),
 				Tools: []aipapi.ToolDef{{Name: "read_file"}},
 				Extensions: map[string]json.RawMessage{
 					extUserAgentKey: identity,

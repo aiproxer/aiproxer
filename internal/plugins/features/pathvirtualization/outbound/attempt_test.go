@@ -86,41 +86,7 @@ func attemptRewriteTransform(t *testing.T, opts ...outbound.Option) *outbound.At
 	return outbound.NewAttemptTransform(rewrite.ModeRewrite, attemptResolver(t), opts...)
 }
 
-// attemptLegacyCall builds the legacy message-part authority: one historical
-// path-bearing tool call plus an opaque tool result that no shipped profile
-// marks path-oriented.
-func attemptLegacyCall(arguments string) *aipapi.Call {
-	return &aipapi.Call{
-		ID:             "call_attempt",
-		Route:          aipapi.RouteIntent{Selector: "attempt:m"},
-		PromptCacheKey: "attempt-cache-key",
-		Tools: []aipapi.ToolDef{{
-			Name:       attemptTool,
-			Parameters: []byte(`{"type":"object","properties":{"file_path":{"type":"string"}}}`),
-		}},
-		ToolChoice: aipapi.ToolChoice{Mode: aipapi.ToolChoiceAuto},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("open " + attemptTarget)}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{
-				Kind:       aipapi.PartJSON,
-				ToolCallID: attemptCallID,
-				ToolName:   attemptTool,
-				Content:    json.RawMessage(arguments),
-			}}},
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{{
-				Kind:       aipapi.PartToolResult,
-				ToolCallID: attemptCallID,
-				ToolName:   attemptTool,
-				Content:    json.RawMessage(`{"paths":["` + attemptTarget + `"]}`),
-				Text:       "read " + attemptTarget,
-			}}},
-		},
-	}
-}
-
-// attemptItemCall builds the item authority carrying the same historical tool call
-// plus the same opaque tool result, so both authorities are exercised over the same
-// two surface kinds.
+// attemptItemCall carries ordered tool history with an opaque tool result.
 func attemptItemCall(arguments string) *aipapi.Call {
 	return &aipapi.Call{
 		ID:             "call_attempt",
@@ -145,6 +111,18 @@ func attemptItemCall(arguments string) *aipapi.Call {
 			},
 		},
 	}
+}
+
+// attemptStructuredResultCall carries the same ordered history with structured
+// and text result parts that the policy must preserve.
+func attemptStructuredResultCall(arguments string) *aipapi.Call {
+	call := attemptItemCall(arguments)
+	call.Items[2].ToolResult.Output = ""
+	call.Items[2].ToolResult.Parts = []aipapi.ContentPart{
+		{Kind: aipapi.ContentPartJSON, Text: `{"paths":["` + attemptTarget + `"]}`},
+		{Kind: aipapi.ContentPartText, Text: "read " + attemptTarget},
+	}
+	return call
 }
 
 // attemptPathArguments is one selected path-bearing argument document with a
@@ -224,42 +202,6 @@ func attemptEnvelopeUnchanged(t *testing.T, before, after aipapi.Call) {
 	}
 }
 
-// attemptMessagesUnchangedExcept proves that every legacy message part other than
-// the named tool-call argument documents kept every byte it arrived with.
-func attemptMessagesUnchangedExcept(t *testing.T, before, after aipapi.Call, selected map[[2]int]bool) {
-	t.Helper()
-	if len(before.Messages) != len(after.Messages) {
-		t.Fatalf("message count changed: %d -> %d", len(before.Messages), len(after.Messages))
-	}
-	for i := range before.Messages {
-		if before.Messages[i].Role != after.Messages[i].Role {
-			t.Errorf("messages[%d] role changed: %q -> %q", i, before.Messages[i].Role, after.Messages[i].Role)
-		}
-		if len(before.Messages[i].Parts) != len(after.Messages[i].Parts) {
-			t.Fatalf("messages[%d] part count changed: %d -> %d", i, len(before.Messages[i].Parts), len(after.Messages[i].Parts))
-		}
-		for j := range before.Messages[i].Parts {
-			part := before.Messages[i].Parts[j]
-			got := after.Messages[i].Parts[j]
-			if selected[[2]int{i, j}] {
-				continue
-			}
-			if part.Kind != got.Kind {
-				t.Errorf("messages[%d][%d] kind changed: %q -> %q", i, j, part.Kind, got.Kind)
-			}
-			if part.Text != got.Text {
-				t.Errorf("messages[%d][%d] text changed", i, j)
-			}
-			if part.ToolCallID != got.ToolCallID || part.ToolName != got.ToolName {
-				t.Errorf("messages[%d][%d] tool identity changed", i, j)
-			}
-			if !reflect.DeepEqual(part.Content, got.Content) {
-				t.Errorf("messages[%d][%d] content changed", i, j)
-			}
-		}
-	}
-}
-
 // TestAttemptTransformIdentifiesItselfForTheCandidateAttemptStage pins the stable
 // plugin identity, the stage order, and the fail-open failure mode of the pass.
 // The identity and the order are written out literally because they are the stable
@@ -318,12 +260,10 @@ func attemptItemsUnchangedExcept(t *testing.T, before, after aipapi.Call, select
 	}
 }
 
-// TestAttemptTransformRewritesOutgoingCandidateCallOverBothAuthorities proves the
-// pass virtualizes the path-bearing tool history of one outgoing candidate before
-// candidate sizing observes it (requirements.md 5.3), over both canonical
-// authorities, while every byte it did not select survives (requirements.md 2.8)
-// and the call stays canonically valid (requirements.md 8.5).
-func TestAttemptTransformRewritesOutgoingCandidateCallOverBothAuthorities(t *testing.T) {
+// TestAttemptTransformRewritesOutgoingCandidateCallOverOrderedHistory proves the
+// pass virtualizes ordered tool history before candidate sizing (requirements.md
+// 5.3), preserving unselected bytes (2.8) and canonical validity (8.5).
+func TestAttemptTransformRewritesOutgoingCandidateCallOverOrderedHistory(t *testing.T) {
 	t.Parallel()
 
 	for _, authority := range []struct {
@@ -331,13 +271,13 @@ func TestAttemptTransformRewritesOutgoingCandidateCallOverBothAuthorities(t *tes
 		call *aipapi.Call
 		// wantRealRootOccurrences counts the places the fixture deliberately leaves
 		// naming the real root: the ordinary user message, the payload-concept
-		// argument sibling, the opaque tool result, and - for the legacy authority -
+		// argument sibling, the opaque tool result, and, for the structured result row,
 		// the structured result payload no selector claims. Anything more would mean
 		// the pass published a replacement it should not have.
 		wantRealRootOccurrences int
 	}{
 		{name: "item_authority", call: attemptItemCall(attemptPathArguments), wantRealRootOccurrences: 3},
-		{name: "legacy_message_parts", call: attemptLegacyCall(attemptPathArguments), wantRealRootOccurrences: 4},
+		{name: "structured_result_parts", call: attemptStructuredResultCall(attemptPathArguments), wantRealRootOccurrences: 4},
 	} {
 		t.Run(authority.name, func(t *testing.T) {
 			t.Parallel()
@@ -406,11 +346,7 @@ func TestAttemptTransformRewritesOutgoingCandidateCallOverBothAuthorities(t *tes
 			}
 
 			attemptEnvelopeUnchanged(t, before, *call)
-			if authority.call.HasItemAuthority() {
-				attemptItemsUnchangedExcept(t, before, *call, map[int]bool{1: true})
-			} else {
-				attemptMessagesUnchangedExcept(t, before, *call, map[[2]int]bool{{1, 0}: true})
-			}
+			attemptItemsUnchangedExcept(t, before, *call, map[int]bool{1: true})
 		})
 	}
 }

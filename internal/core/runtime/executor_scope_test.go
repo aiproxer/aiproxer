@@ -58,8 +58,8 @@ func TestExecutor_OpenContext_carriesTrustedScopeInViews(t *testing.T) {
 	// Legacy principal in context must NOT override the trusted scope (req 2.2).
 	ctx = execview.WithPrincipal(ctx, execview.PrincipalView{ID: "legacy-loses"})
 	stream, err := ex.Execute(ctx, &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -100,8 +100,8 @@ func TestExecutor_OpenContext_legacyPrincipalDerivesScope(t *testing.T) {
 	ex.Rand = routing.NewSeededRng(3)
 	ctx := execview.WithPrincipal(context.Background(), execview.PrincipalView{ID: "transport-user"})
 	stream, err := ex.Execute(ctx, &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -164,8 +164,8 @@ func TestExecutor_MultiAttempt_sharesRequestScope(t *testing.T) {
 	}
 	ctx := scope.WithScope(context.Background(), trusted)
 	stream, err := ex.Execute(ctx, &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "fail:gpt-4|ok:gpt-4"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Route: aipapi.RouteIntent{Selector: "fail:gpt-4|ok:gpt-4"},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -223,8 +223,8 @@ func TestExecutor_MultiAttempt_recoversOnPreOutputError(t *testing.T) {
 	}
 	ex.Rand = routing.NewSeededRng(2)
 	stream, err := ex.Execute(context.Background(), &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "fail:gpt-4|ok:gpt-4"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Route: aipapi.RouteIntent{Selector: "fail:gpt-4|ok:gpt-4"},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -52,7 +52,7 @@ func TestExecutor_HiddenInterleavedEndToEnd(t *testing.T) {
 		opensMu.Unlock()
 	}
 
-	caps := aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools)
+	caps := aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools, aipapi.CapabilityOrderedItems)
 	backends := map[string]execbackend.Backend{
 		"exec-be": *interleavedBackendWithStream(caps, func(c aipapi.Call) {
 			recordOpen("exec-be", c)
@@ -167,7 +167,7 @@ func TestExecutor_HiddenInterleavedEndToEnd(t *testing.T) {
 	if steeringMsg == nil {
 		t.Fatal("executor continuation: memo steering overlay must be projected into the call")
 	}
-	injected := textOf(*steeringMsg)
+	injected := itemTextOf(*steeringMsg)
 	if !strings.Contains(injected, memoBody) {
 		t.Fatalf("executor continuation: memo not injected: %q", injected)
 	}
@@ -273,7 +273,7 @@ func TestExecutor_VisibleInterleavedEndToEnd(t *testing.T) {
 		opensMu.Unlock()
 	}
 
-	caps := aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools)
+	caps := aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools, aipapi.CapabilityOrderedItems)
 	backends := map[string]execbackend.Backend{
 		"exec-be": *interleavedBackendWithStream(caps, func(c aipapi.Call) {
 			recordOpen("exec-be", c)
@@ -406,8 +406,8 @@ func TestExecutor_VisibleInterleavedEndToEnd(t *testing.T) {
 	if len(continuationExec.call.Tools) != 1 {
 		t.Fatalf("executor continuation: must keep tools, got %d", len(continuationExec.call.Tools))
 	}
-	for _, msg := range continuationExec.call.Messages {
-		txt := textOf(msg)
+	for _, msg := range continuationExec.call.Items {
+		txt := itemTextOf(msg)
 		if strings.Contains(txt, memoBody) || strings.Contains(txt, interleavedthinking.SessionSteeringGuidanceHeader) {
 			t.Fatalf("executor continuation: visible memo must not be re-injected: %q", txt)
 		}
@@ -488,7 +488,7 @@ func TestExecutor_VisibleMemoReinjectsOnLaterNormalExecutorTurn(t *testing.T) {
 		opensMu.Unlock()
 	}
 
-	caps := aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools)
+	caps := aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools, aipapi.CapabilityOrderedItems)
 	openWithCapture := func(backend string, newStream func() aipapi.ManagedEventStream) execbackend.Backend {
 		return execbackend.Backend{
 			Caps: caps,
@@ -582,8 +582,8 @@ func TestExecutor_VisibleMemoReinjectsOnLaterNormalExecutorTurn(t *testing.T) {
 	if continuationExec == nil {
 		t.Fatal("visible turn: continuation executor open missing")
 	}
-	for _, msg := range continuationExec.call.Messages {
-		txt := textOf(msg)
+	for _, msg := range continuationExec.call.Items {
+		txt := itemTextOf(msg)
 		if strings.Contains(txt, interleavedthinking.SessionSteeringGuidanceHeader) || strings.Contains(txt, memoBody) {
 			t.Fatalf("immediate continuation executor must not inject visible memo: %q", txt)
 		}
@@ -606,14 +606,14 @@ func TestExecutor_VisibleMemoReinjectsOnLaterNormalExecutorTurn(t *testing.T) {
 	if laterExec == nil {
 		t.Fatal("later normal turn: executor open missing")
 	}
-	if len(laterExec.call.Messages) == 0 {
+	if len(laterExec.call.Items) == 0 {
 		t.Fatal("later normal executor must carry conversation messages")
 	}
 	steeringMsg := findMemoSteeringMessage(t, laterExec.call)
 	if steeringMsg == nil {
 		t.Fatal("later normal executor must project the memo steering overlay")
 	}
-	projected := textOf(*steeringMsg)
+	projected := itemTextOf(*steeringMsg)
 	if !strings.Contains(projected, interleavedthinking.SessionSteeringGuidanceHeader) {
 		t.Fatalf("later normal executor steering must carry guidance header: %q", projected)
 	}
@@ -639,11 +639,11 @@ func TestExecutor_VisibleMemoReinjectsOnLaterNormalExecutorTurn(t *testing.T) {
 
 // findMemoSteeringMessage returns the projected synthetic steering user message
 // in an opened backend call (#391), or nil when absent.
-func findMemoSteeringMessage(t *testing.T, call aipapi.Call) *aipapi.Message {
+func findMemoSteeringMessage(t *testing.T, call aipapi.Call) *aipapi.Item {
 	t.Helper()
-	for i := range call.Messages {
-		m := &call.Messages[i]
-		if strings.Contains(textOf(*m), interleavedthinking.SessionSteeringGuidanceHeader) {
+	for i := range call.Items {
+		m := &call.Items[i]
+		if strings.Contains(itemTextOf(*m), interleavedthinking.SessionSteeringGuidanceHeader) {
 			if m.Role != aipapi.RoleUser {
 				t.Fatalf("memo steering must project as a standalone user message, got role %q", m.Role)
 			}
@@ -658,8 +658,8 @@ func findMemoSteeringMessage(t *testing.T, call aipapi.Call) *aipapi.Message {
 func countMemoSteeringMessages(t *testing.T, call aipapi.Call) int {
 	t.Helper()
 	count := 0
-	for _, m := range call.Messages {
-		if strings.Contains(textOf(m), interleavedthinking.SessionSteeringGuidanceHeader) {
+	for _, m := range call.Items {
+		if strings.Contains(itemTextOf(m), interleavedthinking.SessionSteeringGuidanceHeader) {
 			count++
 		}
 	}
@@ -668,15 +668,15 @@ func countMemoSteeringMessages(t *testing.T, call aipapi.Call) int {
 
 func assertStandaloneMemoSteering(t *testing.T, call aipapi.Call, memo string) {
 	t.Helper()
-	if len(call.Messages) < 2 {
-		t.Fatalf("memo projection must add a standalone message: %+v", call.Messages)
+	if len(call.Items) < 2 {
+		t.Fatalf("memo projection must add a standalone message: %+v", call.Items)
 	}
-	wantOriginal := interleavedBaseCall(call.Route.Selector).Messages
-	if len(wantOriginal) != 1 || textOf(call.Messages[0]) != textOf(wantOriginal[0]) || call.Messages[0].Role != wantOriginal[0].Role {
-		t.Fatalf("memo projection mutated ingress message: got %+v want %+v", call.Messages[0], wantOriginal[0])
+	wantOriginal := interleavedBaseCall(call.Route.Selector).Items
+	if len(wantOriginal) != 1 || itemTextOf(call.Items[0]) != itemTextOf(wantOriginal[0]) || call.Items[0].Role != wantOriginal[0].Role {
+		t.Fatalf("memo projection mutated ingress message: got %+v want %+v", call.Items[0], wantOriginal[0])
 	}
 	steering := findMemoSteeringMessage(t, call)
-	if steering == nil || steering.Role != aipapi.RoleUser || !strings.Contains(textOf(*steering), memo) {
-		t.Fatalf("memo projection missing standalone user steering: %+v", call.Messages)
+	if steering == nil || steering.Role != aipapi.RoleUser || !strings.Contains(itemTextOf(*steering), memo) {
+		t.Fatalf("memo projection missing standalone user steering: %+v", call.Items)
 	}
 }

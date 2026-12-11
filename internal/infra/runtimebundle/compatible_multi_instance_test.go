@@ -113,7 +113,7 @@ func multiInstanceCall(family compatibleparity.Family) aipapi.Call {
 		op = ""
 	}
 	return aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("iso")}}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "iso"}}}},
 		Invocation: aipapi.Invocation{
 			Operation:     op,
 			DeliveryMode:  aipapi.DeliveryModeNonStreaming,
@@ -350,10 +350,7 @@ func hostActiveCompatibleBackendsExecutor(t *testing.T, host *runtimebundle.Host
 func collectExecutorText(ctx context.Context, ex *coreruntime.Executor, selector string) (string, error) {
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: selector},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("route-test")},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "route-test"}}}},
 		Invocation: aipapi.Invocation{
 			Operation:     aipapi.OperationOpenAIChatCompletions,
 			DeliveryMode:  aipapi.DeliveryModeNonStreaming,

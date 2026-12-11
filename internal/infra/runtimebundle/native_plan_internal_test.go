@@ -109,8 +109,8 @@ func TestPlanNativeCandidate_MatchesInteractiveContextLimit(t *testing.T) {
 	ctx := bundle.BindModelViews(t.Context())
 	in := NativePlanRequest{Endpoint: "/v1/chat/completions", Selector: "be:openai/gpt-a", Protocol: "openai"}
 	in.Call = aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: in.Selector},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(strings.Repeat("long prompt ", 100))}}},
+		Route: aipapi.RouteIntent{Selector: in.Selector},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: strings.Repeat("long prompt ", 100)}}}},
 	}
 	call := aipapi.CloneCall(in.Call)
 	stream, err := ex.Execute(ctx, &call)

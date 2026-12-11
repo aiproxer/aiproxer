@@ -188,9 +188,21 @@ func parseAnthropicItemContent(raw jsoncodec.RawMessage, role aipapi.Role) ([]ai
 	return items, nil
 }
 
-// Only ordinary content uses the established Part converter.
 func anthropicContentItem(role aipapi.Role, parts []aipapi.Part) aipapi.Item {
-	return aipapi.NormalizedItems(aipapi.Call{Messages: []aipapi.Message{{Role: role, Parts: parts}}})[0]
+	content := make([]aipapi.ContentPart, 0, len(parts))
+	for _, part := range parts {
+		switch part.Kind {
+		case aipapi.PartText:
+			content = append(content, aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: part.Text, TextBlob: part.TextBlob})
+		case aipapi.PartReasoning:
+			content = append(content, aipapi.ContentPart{Kind: aipapi.ContentPartReasoning, Reasoning: part.Reasoning})
+		case aipapi.PartImageRef:
+			content = append(content, aipapi.ContentPart{Kind: aipapi.ContentPartImageRef, ImageRef: part.ImageRef, ImageMIME: part.ImageMIME})
+		case aipapi.PartFileRef:
+			content = append(content, aipapi.ContentPart{Kind: aipapi.ContentPartFileRef, FileRef: part.FileRef, FileMIME: part.FileMIME, FileName: part.FileName})
+		}
+	}
+	return aipapi.Item{Kind: aipapi.ItemKindMessage, Role: role, Content: content}
 }
 
 func parseToolUseItem(raw jsoncodec.RawMessage) (*aipapi.ToolCallItem, error) {

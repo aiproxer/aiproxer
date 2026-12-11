@@ -93,10 +93,7 @@ func TestExecutor_secretGuardBlock_decisionEventRequiredFields(t *testing.T) {
 	call := &aipapi.Call{
 		ID:    "trace-audit-fields",
 		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("leak=" + testkit.SyntheticOpenAIAPIKey)},
-		}},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "leak="+testkit.SyntheticOpenAIAPIKey)},
 	}
 	stream, execErr := ex.Execute(ctx, call)
 	if stream != nil {

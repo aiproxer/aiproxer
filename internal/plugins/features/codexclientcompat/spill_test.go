@@ -30,44 +30,43 @@ func TestCompatSpillMatchesInlineWithoutChangingKeptContent(t *testing.T) {
 	harness := strings.Repeat("x", spill.Threshold-4) + "OpenCode tools"
 	kept := padding + "\nactual user message"
 	raw := `{"out":"` + padding + `"}`
-	call := aipapi.Call{Messages: []aipapi.Message{
-		{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart(harness)}},
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(kept)}},
-		{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "orphan", Content: json.RawMessage(raw)}}},
+	call := aipapi.Call{Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions}, Items: []aipapi.Item{
+		itemsTextItem(aipapi.RoleSystem, harness),
+		itemsTextItem(aipapi.RoleUser, kept),
+		{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{CallID: "orphan", Output: raw, RawOutput: true}},
 	}}
 	spilled := aipapi.CloneCall(call)
 	for i, s := range []string{harness, kept} {
-		spilled.Messages[i].Parts[0] = aipapi.Part{Kind: aipapi.PartText, TextBlob: store(s)}
+		spilled.Items[i].Content[0] = aipapi.ContentPart{Kind: aipapi.ContentPartText, TextBlob: store(s)}
 	}
-	keptBlob := spilled.Messages[1].Parts[0].TextBlob
-	spilled.Messages[2].Parts[0].Content, spilled.Messages[2].Parts[0].ContentBlob = nil, store(raw)
+	keptBlob := spilled.Items[1].Content[0].TextBlob
+	spilled.Items[2].ToolResult.Output, spilled.Items[2].ToolResult.OutputBlob = "", store(raw)
 	broken := aipapi.CloneCall(spilled)
 	hook := NewRequestPartHook(Config{})
 	for _, c := range []*aipapi.Call{&call, &spilled} {
 		if err := hook.HandleRequestParts(t.Context(), c, sdk.PartMeta{BackendID: targetBackendID}); err != nil {
 			t.Fatal(err)
 		}
-		if len(c.Messages) != 3 || c.Messages[1].Role != aipapi.RoleUser || !strings.HasSuffix(c.Messages[2].Parts[0].Text, "\n"+raw) || !strings.Contains(c.Messages[0].Parts[0].Text, openCodeBridgeMarker) {
+		if len(c.Items) != 3 || c.Items[1].Role != aipapi.RoleUser || !strings.HasSuffix(itemText(c.Items[2]), "\n"+raw) || !strings.Contains(itemText(c.Items[0]), openCodeBridgeMarker) || c.Messages != nil {
 			t.Fatal("bridge lost the tail marker, history shape, or raw orphan result")
 		}
 	}
-	if spilled.Messages[1].Parts[0].TextBlob != keptBlob {
+	if spilled.Items[1].Content[0].TextBlob != keptBlob {
 		t.Fatal("bridge materialized an unchanged user part")
 	}
-	ordinary, err := convertOrphanedToolResult(aipapi.Part{Kind: aipapi.PartToolResult, TextBlob: keptBlob})
-	if err != nil || len(ordinary.Parts) != 1 || !strings.HasSuffix(ordinary.Parts[0].Text, "\n"+kept) {
-		t.Fatalf("bridge did not preserve the ordinary orphan result: %v", err)
+	ordinary, err := convertOrphanedToolResultItem(aipapi.Item{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{OutputBlob: keptBlob}})
+	if err != nil || !strings.HasSuffix(itemText(ordinary), "\n"+kept) {
+		t.Fatalf("ordinary orphan result: %v", err)
 	}
-	// Use a known harness and keep the only unreadable field in the orphan.
 	broken.Extensions = map[string]json.RawMessage{extAgentKey: json.RawMessage(`"opencode"`)}
-	broken.Messages[0].Parts[0] = aipapi.TextPart(harness)
-	broken.Messages[1].Parts[0] = aipapi.TextPart(kept)
-	original := broken.Messages[2].Parts[0].ContentBlob
+	broken.Items[0] = itemsTextItem(aipapi.RoleSystem, harness)
+	broken.Items[1] = itemsTextItem(aipapi.RoleUser, kept)
+	original := broken.Items[2].ToolResult.OutputBlob
 	session.Close()
 	if err := hook.HandleRequestParts(t.Context(), &broken, sdk.PartMeta{BackendID: targetBackendID}); !errors.Is(err, aipapi.ErrContentBlobRead) {
 		t.Fatalf("unreadable orphan result: %v", err)
 	}
-	if len(broken.Messages) != 3 || broken.Messages[2].Role != aipapi.RoleTool || broken.Messages[2].Parts[0].ContentBlob != original || IgnoresClampViaCodexUnsupportedGenParams(broken) {
+	if len(broken.Items) != 3 || broken.Items[2].Kind != aipapi.ItemKindToolResult || broken.Items[2].ToolResult.OutputBlob != original || IgnoresClampViaCodexUnsupportedGenParams(broken) {
 		t.Fatal("failed conversion changed the original call")
 	}
 }

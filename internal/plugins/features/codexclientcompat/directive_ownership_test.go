@@ -17,10 +17,10 @@ func TestDirectiveOwnership_CompatReportsOnlyActualConstruction(t *testing.T) {
 			msg := func(text string) aipapi.Message {
 				return aipapi.Message{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart(text)}}
 			}
-			call := aipapi.Call{Instructions: []aipapi.Message{msg("Base instructions")}, Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}}, Tools: []aipapi.ToolDef{{Name: "Read"}}, Extensions: map[string]json.RawMessage{extUserAgentKey: json.RawMessage(`"@mariozechner/pi-coding-agent/0.55.3"`)}}
+			call := aipapi.Call{Instructions: []aipapi.Message{msg("Base instructions")}, Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions}, Items: orderedFixtureItems([]aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}}), Tools: []aipapi.ToolDef{{Name: "Read"}}, Extensions: map[string]json.RawMessage{extUserAgentKey: json.RawMessage(`"@mariozechner/pi-coding-agent/0.55.3"`)}}
 			if copied {
 				call.Instructions = []aipapi.Message{msg(piBridgeMarker)}
-				call.Messages = append(call.Messages, msg(piBridgeMarker))
+				call.Items = append(call.Items, itemsTextItem(aipapi.RoleSystem, piBridgeMarker))
 			}
 			state := conversationprojection.NewDirectiveState(call, true)
 			ctx := conversationprojection.WithDirectiveState(policydecision.WithTurn(t.Context(), policydecision.NewTurn(policydecision.TurnFacts{})), state)
@@ -45,7 +45,7 @@ func TestDirectiveOwnership_CompatReportsOnlyActualConstruction(t *testing.T) {
 				for _, owned := range facts.Owned {
 					positions[owned.Position] = true
 				}
-				if !positions[policydecision.DirectivePosition{Region: policydecision.DirectiveRegionInstructions, Index: 1}] || !positions[policydecision.DirectivePosition{Region: policydecision.DirectiveRegionMessages, Index: 0}] {
+				if !positions[policydecision.DirectivePosition{Region: policydecision.DirectiveRegionInstructions, Index: 1}] || !positions[policydecision.DirectivePosition{Region: policydecision.DirectiveRegionItems, Index: 0}] {
 					t.Fatalf("wrong occurrence positions: %+v", facts)
 				}
 			}

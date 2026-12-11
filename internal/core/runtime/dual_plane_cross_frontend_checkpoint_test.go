@@ -56,10 +56,7 @@ func TestSharedCheckpointAcrossFrontendOperations(t *testing.T) {
 				Invocation: aipapi.Invocation{
 					Operation: tc.op,
 				},
-				Messages: []aipapi.Message{{
-					Role:  aipapi.RoleUser,
-					Parts: []aipapi.Part{aipapi.TextPart("cross-fe")},
-				}},
+				Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "cross-fe"}}}},
 			}
 			for _, detached := range []bool{false, true} {
 				seen := map[string]bool{}

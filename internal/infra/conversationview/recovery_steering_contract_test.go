@@ -31,10 +31,10 @@ func runRecoverySteeringStoreLifecycle(t *testing.T, store conversationview.Stee
 	require.True(t, ok, "store must implement conversationview.Reader")
 
 	// Accepted user ingress call ending in RoleUser
-	userMsg := aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("user initial prompt")}}
+	userMsg := aipapi.Item{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "user initial prompt"}}}
 	userCall := aipapi.Call{
 		Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("sys")}}},
-		Messages:     []aipapi.Message{userMsg},
+		Items:        []aipapi.Item{userMsg},
 	}
 
 	resolver := func(ctx context.Context) (aipapi.Call, conversationview.Snapshot, error) {

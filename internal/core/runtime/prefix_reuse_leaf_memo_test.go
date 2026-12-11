@@ -94,7 +94,7 @@ func TestPrefixReuse_BillableLeafMemoThreadedIntoFreeze(t *testing.T) {
 		t.Fatal(err)
 	}
 	collect := checkpoint.NewBillableLeafMemo(ctx1, nil, true)
-	if _, err := checkpoint.FreezeBillableWithMemo(*prefixCall(f.session, prefixReferenceSelector), collect); err != nil {
+	if _, err := checkpoint.FreezeBillableWithMemo(prefixLegacyBillableCall(f.session), collect); err != nil {
 		t.Fatal(err)
 	}
 	items := collect.DerivedItems()
@@ -113,11 +113,11 @@ func TestPrefixReuse_BillableLeafMemoThreadedIntoFreeze(t *testing.T) {
 		t.Fatal("turn-2 metering leaf memos refused")
 	}
 	defer release()
-	got, err := checkpoint.FreezeBillableWithMemo(*prefixCall(f.session, prefixReferenceSelector), bm)
+	got, err := checkpoint.FreezeBillableWithMemo(prefixLegacyBillableCall(f.session), bm)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, err := checkpoint.FreezeBillable(*prefixCall(f.session, prefixReferenceSelector))
+	want, err := checkpoint.FreezeBillable(prefixLegacyBillableCall(f.session))
 	if err != nil {
 		t.Fatal(err)
 	}

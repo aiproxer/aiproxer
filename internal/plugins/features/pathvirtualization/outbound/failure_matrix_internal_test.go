@@ -124,8 +124,8 @@ func matrixCases() []matrixCase {
 // matrixSurfaceCount is how many canonical surfaces every row in this file drives.
 //
 // It is a constant rather than a value read back from a fixture so that a row cannot pass by
-// driving fewer surfaces than the claim needs: the count is what makes "the outbound
-// DIRECTION fails open" a statement about both authorities.
+// driving fewer surfaces than the claim needs: adjacent and separated ordered
+// tool calls must both fail open.
 const matrixSurfaceCount = 2
 
 // matrixRecording binds one shipped pass to its own report sink.
@@ -210,11 +210,8 @@ func matrixAssertUntouched(t *testing.T, tc matrixCase, surface string, before [
 	}
 }
 
-// matrixSurfaces is one canonical call per authority, with its pre-pass rendering.
-//
-// Both authorities are driven because design.md "4. Canonical Outbound Rewriter"
-// discriminates on them, and a fail-open claim that holds on one and not the other is not a
-// claim about the direction.
+// matrixSurfaces holds adjacent and separated ordered histories with their
+// pre-pass renderings.
 func matrixSurfaces(t *testing.T) []struct {
 	surface string
 	call    *aipapi.Call
@@ -226,7 +223,7 @@ func matrixSurfaces(t *testing.T) []struct {
 		call    *aipapi.Call
 	}{
 		{"item_authority", matrixItemCall()},
-		{"legacy_authority", matrixLegacyCall()},
+		{"separated_tool_calls", matrixSeparatedCall()},
 	}
 	out := make([]struct {
 		surface string
@@ -355,14 +352,6 @@ func matrixPartialPublication(call *aipapi.Call) (*aipapi.Call, rewrite.Stats, e
 			partial.Items[i].ToolCall.Arguments = string(`{"file_path":"` + matrixVirtualPath + `"}`)
 		}
 	}
-	for mi := range partial.Messages {
-		for pi := range partial.Messages[mi].Parts {
-			part := &partial.Messages[mi].Parts[pi]
-			if part.Kind == aipapi.PartJSON && len(part.Content) > 0 {
-				part.Content = json.RawMessage(`{"file_path":"` + matrixVirtualPath + `"}`)
-			}
-		}
-	}
 	return &partial, rewrite.Stats{Eligible: 9, Rewritten: 9, BytesBefore: 999, BytesAfter: 1}, errUnexpected
 }
 
@@ -396,27 +385,17 @@ func matrixItemCall() *aipapi.Call {
 	}
 }
 
-// matrixLegacyCall is the same two path-bearing surfaces in legacy message authority.
-func matrixLegacyCall() *aipapi.Call {
-	return &aipapi.Call{
-		Route: aipapi.RouteIntent{Selector: "matrix:m"},
-		Tools: []aipapi.ToolDef{{Name: "read_file", Parameters: []byte(`{"type":"object"}`)}},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{
-				Kind:       aipapi.PartJSON,
-				ToolCallID: "matrix_legacy_one",
-				ToolName:   "read_file",
-				Content:    json.RawMessage(`{"file_path":"` + internalTarget + `"}`),
-			}}},
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("matrix-legacy-answer")}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{
-				Kind:       aipapi.PartJSON,
-				ToolCallID: "matrix_legacy_two",
-				ToolName:   "read_file",
-				Content:    json.RawMessage(`{"file_path":"` + internalTarget + `.bak"}`),
-			}}},
-		},
+// matrixSeparatedCall separates the two ordered tool calls with a user message.
+func matrixSeparatedCall() *aipapi.Call {
+	call := matrixItemCall()
+	call.Items = []aipapi.Item{
+		call.Items[0],
+		{Kind: aipapi.ItemKindMessage, ID: "matrix_user", Role: aipapi.RoleUser, Content: []aipapi.ContentPart{
+			{Kind: aipapi.ContentPartText, Text: "matrix-answer"},
+		}},
+		call.Items[1],
 	}
+	return call
 }
 
 // TestOutboundPassFailureMatrixRowsUnreachableFromATurn drives this half of the

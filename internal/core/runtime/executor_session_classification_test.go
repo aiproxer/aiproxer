@@ -181,11 +181,11 @@ func classificationExec(t *testing.T) *Executor {
 
 func classificationCall() *aipapi.Call {
 	return &aipapi.Call{
-		Session:      aipapi.SessionRef{ClientSessionID: "c-classification"},
-		Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("SENTINEL_INSTRUCTION_BODY")}}},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("SENTINEL_USER_MESSAGE_BODY"), aipapi.TextPart("refactor src/main.go please")}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("SENTINEL_ASSISTANT_MESSAGE_BODY")}},
+		Session: aipapi.SessionRef{ClientSessionID: "c-classification"},
+		Items: []aipapi.Item{
+			textMessageItem(aipapi.RoleSystem, "SENTINEL_INSTRUCTION_BODY"),
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Status: aipapi.ItemStatusCompleted, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "SENTINEL_USER_MESSAGE_BODY"}, {Kind: aipapi.ContentPartText, Text: "refactor src/main.go please"}}},
+			textMessageItem(aipapi.RoleAssistant, "SENTINEL_ASSISTANT_MESSAGE_BODY"),
 		},
 		Tools: []aipapi.ToolDef{
 			{Name: "read_file", Description: "SENTINEL_TOOL_DESCRIPTION", Parameters: []byte(`{"sentinel":"SENTINEL_TOOL_PARAMETERS"}`)},

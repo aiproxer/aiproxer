@@ -701,7 +701,7 @@ func algControlIneligibleMatrix() []algControlIneligibleCase {
 		return call
 	}
 	bare := func(selector string) *aipapi.Call {
-		call := pdBaseCall(selector)
+		call := pdLegacyBoundaryCall(selector)
 		call.ID = "control-ineligible"
 		return call
 	}

@@ -59,10 +59,7 @@ func (r *recordingAttemptTransform) HandleAttempt(_ context.Context, call *aipap
 		}
 	case "mutate_marker":
 		if call != nil {
-			call.Instructions = append(call.Instructions, aipapi.Message{
-				Role:  aipapi.RoleSystem,
-				Parts: []aipapi.Part{aipapi.TextPart(attemptTransformMarker)},
-			})
+			call.Items = append([]aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleSystem, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: attemptTransformMarker}}}}, call.Items...)
 		}
 	case "mutate_tool_after_shape":
 		if call != nil {
@@ -84,10 +81,7 @@ func attemptTransformBaseCall(selector string) *aipapi.Call {
 	return &aipapi.Call{
 		ID:    "baseline-immutable",
 		Route: aipapi.RouteIntent{Selector: selector},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hello")},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 		Invocation: aipapi.Invocation{
 			Operation:    aipapi.OperationOpenAIChatCompletions,
 			DeliveryMode: aipapi.DeliveryModeNonStreaming,

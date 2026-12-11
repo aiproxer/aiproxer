@@ -102,14 +102,11 @@ func TestDiscovered_InstallUnknownKindAndInvokeOpen(t *testing.T) {
 		t.Fatalf("config yaml = %q, want opaque payload", gotYAML)
 	}
 
-	stream, err := res.Backend.Open(context.Background(), aipapi.Call{
+	stream, err := openCompositionCandidate(context.Background(), res.Backend, aipapi.Call{
 		ID:         "req-syn",
 		Session:    aipapi.SessionRef{ALegID: "aleg"},
 		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIResponses},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}, routing.AttemptCandidate{
 		Primary: routing.Primary{Backend: "inst-syn-1", Model: "fake-model"},
 		Key:     "inst-syn-1:fake-model",
@@ -423,10 +420,10 @@ func TestDiscovered_SharedGenerationInvalidation(t *testing.T) {
 	if launcher.Launches.Load() != 1 {
 		t.Fatalf("shared process launches=%d want 1", launcher.Launches.Load())
 	}
-	stream, err := resA.Backend.Open(context.Background(), aipapi.Call{
+	stream, err := openCompositionCandidate(context.Background(), resA.Backend, aipapi.Call{
 		ID: "inv", Session: aipapi.SessionRef{ALegID: "a"},
 		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIResponses},
-		Messages:   []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}, routing.AttemptCandidate{Primary: routing.Primary{Backend: "inst-a", Model: "m"}, Key: "inst-a:m"})
 	if err != nil {
 		t.Fatal(err)

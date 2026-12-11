@@ -71,7 +71,7 @@ func trafficTestExecutor(tb testing.TB, tobs sdktraffic.Observer) *runtime.Execu
 	ex.RuntimeSnapshot = snap
 	ex.Backends = map[string]execbackend.Backend{
 		"mock": {
-			Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming),
+			Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityOrderedItems),
 			Open: func(context.Context, aipapi.Call, routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
 				return aipapi.NewFixedEventStream([]aipapi.Event{
 					{Kind: aipapi.EventResponseStarted},
@@ -93,9 +93,7 @@ func TestExecutor_Traffic_DisabledSkipsPayloadMarshal(t *testing.T) {
 	ex := trafficTestExecutor(t, nil)
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "mock:model-1"},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello world")}},
-		},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hello world")},
 	}
 	stream, err := ex.Execute(context.Background(), call)
 	if err != nil {
@@ -118,9 +116,7 @@ func TestExecutor_Traffic_EnabledEmitsCTPAndPTB(t *testing.T) {
 	ex := trafficTestExecutor(t, recorder)
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "mock:model-1"},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello world")}},
-		},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hello world")},
 	}
 	stream, err := ex.Execute(context.Background(), call)
 	if err != nil {
@@ -139,8 +135,8 @@ func TestExecutor_Traffic_EnabledEmitsCTPAndPTB(t *testing.T) {
 	if err := json.Unmarshal(ctpObs[0].Body, &ctpCall); err != nil {
 		t.Fatalf("failed to unmarshal CTP body: %v", err)
 	}
-	if len(ctpCall.Messages) != 1 {
-		t.Fatalf("expected 1 message in CTP body, got %d", len(ctpCall.Messages))
+	if len(ctpCall.Items) != 1 {
+		t.Fatalf("expected 1 message in CTP body, got %d", len(ctpCall.Items))
 	}
 
 	ptbObs := recorder.observationsFor(sdktraffic.LegPTB)
@@ -154,8 +150,8 @@ func TestExecutor_Traffic_EnabledEmitsCTPAndPTB(t *testing.T) {
 	if err := json.Unmarshal(ptbObs[0].Body, &ptbCall); err != nil {
 		t.Fatalf("failed to unmarshal PTB body: %v", err)
 	}
-	if len(ptbCall.Messages) != 1 {
-		t.Fatalf("expected 1 message in PTB body, got %d", len(ptbCall.Messages))
+	if len(ptbCall.Items) != 1 {
+		t.Fatalf("expected 1 message in PTB body, got %d", len(ptbCall.Items))
 	}
 }
 
@@ -164,9 +160,7 @@ func BenchmarkExecutor_TrafficDisabled(b *testing.B) {
 	ex := trafficTestExecutor(b, nil)
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "mock:model-1"},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello world from benchmark prompt with realistic payload size")}},
-		},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hello world from benchmark prompt with realistic payload size")},
 	}
 	ctx := b.Context()
 	b.ReportAllocs()
@@ -186,9 +180,7 @@ func BenchmarkExecutor_TrafficEnabled(b *testing.B) {
 	ex := trafficTestExecutor(b, benchDiscardTrafficObserver{})
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "mock:model-1"},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello world from benchmark prompt with realistic payload size")}},
-		},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hello world from benchmark prompt with realistic payload size")},
 	}
 	ctx := b.Context()
 	b.ReportAllocs()

@@ -102,8 +102,8 @@ func guardAuxiliaryRequestFor(role, selector string) auxiliary.Request {
 		Visibility:  "private",
 		SessionMode: auxiliary.SessionModeDetached,
 		Call: &aipapi.Call{
-			Route:    aipapi.RouteIntent{Selector: selector},
-			Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("auxiliary request")}}},
+			Route: aipapi.RouteIntent{Selector: selector},
+			Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "auxiliary request")},
 		},
 	}
 }
@@ -238,10 +238,7 @@ func TestAuxiliaryPhaseGuardSeesTheFrozenRoleInTheContinuationLeg(t *testing.T) 
 			Operation:    aipapi.OperationOpenAIChatCompletions,
 			DeliveryMode: aipapi.DeliveryModeStreaming,
 		},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hello")},
-		}},
+		Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "hello")},
 	}
 	ibt, err := newIdentityBoundTurn(
 		"guard-role-continuation",

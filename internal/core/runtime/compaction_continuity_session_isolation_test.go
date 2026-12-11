@@ -108,11 +108,11 @@ func isoCtx() context.Context {
 }
 
 func isoParent() *aipapi.Call {
-	return &aipapi.Call{Session: aipapi.SessionRef{ClientSessionID: "client", ContinuityKey: "parent"}, Route: aipapi.RouteIntent{Selector: "primary:m"}, Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("p")}}}}
+	return &aipapi.Call{Session: aipapi.SessionRef{ClientSessionID: "client", ContinuityKey: "parent"}, Route: aipapi.RouteIntent{Selector: "primary:m"}, Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "p"}}}}}
 }
 
 func isoChild(p *aipapi.Call, sel string) auxiliary.Request {
-	return auxiliary.Request{Call: &aipapi.Call{Session: p.Session, Route: aipapi.RouteIntent{Selector: sel}, Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("extract")}}}}, Role: "compaction_continuity_extractor", Visibility: "private", ParentTraceID: "trace", ParentALegID: p.Session.ALegID, ParentBranchBinding: "branch", SessionMode: auxiliary.SessionModeDetached}
+	return auxiliary.Request{Call: &aipapi.Call{Session: p.Session, Route: aipapi.RouteIntent{Selector: sel}, Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "extract"}}}}}, Role: "compaction_continuity_extractor", Visibility: "private", ParentTraceID: "trace", ParentALegID: p.Session.ALegID, ParentBranchBinding: "branch", SessionMode: auxiliary.SessionModeDetached}
 }
 
 func TestCompactionContinuityDetachedConcurrentSessionIsolation(t *testing.T) {

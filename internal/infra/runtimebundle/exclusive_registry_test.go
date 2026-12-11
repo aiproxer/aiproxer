@@ -66,8 +66,8 @@ func TestBuild_backendConstructionUsesInjectedRegistryNotDefault(t *testing.T) {
 		t.Fatal("expected backend instance")
 	}
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("x")}}},
-		Route:    aipapi.RouteIntent{Selector: "only-instance:model"},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}}}},
+		Route: aipapi.RouteIntent{Selector: "only-instance:model"},
 	}
 	_, err := be.Open(context.Background(), call, routing.AttemptCandidate{})
 	if err == nil || !strings.Contains(err.Error(), "exclusive-registry-probe") {

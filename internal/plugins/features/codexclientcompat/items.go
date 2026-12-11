@@ -5,10 +5,6 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/policydecision"
 )
 
-// compatItemsEnabled gates the ordered-items port to Chat-origin calls. The
-// port exists to serve the Chat frontend flip; Responses- and Gemini-origin
-// item calls keep today's behavior (no bridge, filter, or repair) until the
-// orchestrator deliberately widens the gate.
 func compatItemsEnabled(call *aipapi.Call) bool {
 	return call != nil && call.HasItemAuthority() &&
 		call.Invocation.Operation == aipapi.OperationOpenAIChatCompletions
@@ -28,7 +24,7 @@ func fallbackCompatBridgeItems(call *aipapi.Call) *compatBridge {
 
 // filterHarnessItems drops system message items whose text matches the harness
 // filter. Enveloped groups are judged as one original message and dropped
-// whole, mirroring filterHarnessMessages on the legacy authority.
+// whole, like harness instructions.
 func filterHarnessItems(items []aipapi.Item, isHarness func(compatText) bool) ([]aipapi.Item, error) {
 	if len(items) == 0 {
 		return items, nil
@@ -71,15 +67,10 @@ func allMessageItems(items []aipapi.Item) bool {
 	return len(items) > 0
 }
 
-// applyCompatItems is the ordered-items counterpart of the legacy mutation in
-// applyCompatWithContext. Instructions keep the exact legacy handling (the
-// field is authority-independent); the messages-side bridge emission becomes
-// a leading system message item and harness filtering / orphan repair operate
-// on items. Receipt positions use the items region for item occurrences.
 func applyCompatItems(out *aipapi.Call, bridge *compatBridge, receipt *policydecision.DirectiveMutation) error {
 	origInstructions, origItems := len(out.Instructions), len(out.Items)
 	var err error
-	out.Instructions, err = filterHarnessMessages(out.Instructions, bridge.filter)
+	out.Instructions, err = filterHarnessInstructions(out.Instructions, bridge.filter)
 	if err != nil {
 		return err
 	}
@@ -94,7 +85,7 @@ func applyCompatItems(out *aipapi.Call, bridge *compatBridge, receipt *policydec
 	if bridge.beforeApply != nil {
 		receipt.PreservesExisting = false
 		receipt.PreservesSourceMapping = false
-		if err := applyBridgeBeforeApplyItems(out, bridge); err != nil {
+		if err := bridge.beforeApply(out); err != nil {
 			return err
 		}
 	}
@@ -144,17 +135,6 @@ func applyCompatItems(out *aipapi.Call, bridge *compatBridge, receipt *policydec
 		}
 	}
 	return nil
-}
-
-func applyBridgeBeforeApplyItems(call *aipapi.Call, bridge *compatBridge) error {
-	switch bridge.marker {
-	case openCodeBridgeMarker:
-		return convertOrphanedToolResultsItems(call)
-	case hermesBridgeMarker:
-		return applyHermesToolStrict(call)
-	default:
-		return bridge.beforeApply(call)
-	}
 }
 
 // bridgeInsertIndex returns the first position that is not part of a leading

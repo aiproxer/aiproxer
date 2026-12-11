@@ -61,7 +61,7 @@ func TestCompatibleAdmission_PermitOverloadMapsToConcurrencyLimit(t *testing.T) 
 		},
 	}}
 	newCall := func() *aipapi.Call {
-		return &aipapi.Call{Route: aipapi.RouteIntent{Selector: "be:model"}, Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}}}
+		return &aipapi.Call{Route: aipapi.RouteIntent{Selector: "be:model"}, Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}}}
 	}
 	for range 2 {
 		stream, err := ex.Execute(t.Context(), newCall())

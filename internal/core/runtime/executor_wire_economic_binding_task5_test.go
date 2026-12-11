@@ -85,10 +85,7 @@ func TestTask5CanonicalOpenBindsTrustedLineageOnce(t *testing.T) {
 	stream, err := ex.Execute(ctx, &aipapi.Call{
 		ID:    "call-task5-canonical-9",
 		Route: aipapi.RouteIntent{Selector: "default:gpt-4o"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("canonical binding proof")},
-		}},
+		Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "canonical binding proof")},
 		Invocation: aipapi.Invocation{
 			Operation:    aipapi.OperationOpenAIChatCompletions,
 			DeliveryMode: aipapi.DeliveryModeStreaming,
@@ -229,10 +226,7 @@ func TestTask5CanonicalOpenErrorDoesNotBind(t *testing.T) {
 			if _, err := ex.Execute(ctx, &aipapi.Call{
 				ID:    "call-task5-canonical-err",
 				Route: aipapi.RouteIntent{Selector: "default:gpt-4o"},
-				Messages: []aipapi.Message{{
-					Role:  aipapi.RoleUser,
-					Parts: []aipapi.Part{aipapi.TextPart("canonical open failure")},
-				}},
+				Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "canonical open failure")},
 				Invocation: aipapi.Invocation{
 					Operation:    aipapi.OperationOpenAIChatCompletions,
 					DeliveryMode: aipapi.DeliveryModeStreaming,
@@ -293,10 +287,7 @@ func TestTask5CanonicalOpenBindsOnlyTheAdmittedAccount(t *testing.T) {
 			stream, err := ex.Execute(ctx, &aipapi.Call{
 				ID:    "call-task5-canonical-account",
 				Route: aipapi.RouteIntent{Selector: "default:gpt-4o"},
-				Messages: []aipapi.Message{{
-					Role:  aipapi.RoleUser,
-					Parts: []aipapi.Part{aipapi.TextPart("admitted account binding")},
-				}},
+				Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "admitted account binding")},
 				Invocation: aipapi.Invocation{
 					Operation:    aipapi.OperationOpenAIChatCompletions,
 					DeliveryMode: aipapi.DeliveryModeStreaming,

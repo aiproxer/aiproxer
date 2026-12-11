@@ -94,10 +94,7 @@ func TestExecutor_prepareSubmitAndALeg_preRequestRunsBeforeRouteHint(t *testing.
 	ctx := execview.WithPrincipal(context.Background(), execview.PrincipalView{ID: "user-pre-route"})
 	call := &aipapi.Call{
 		Session: aipapi.SessionRef{ClientSessionID: "pre-route-hint"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 	}
 	_, baseline, _, _, _, err := ex.prepareSubmitAndALeg(ctx, bus, call)
 	if err != nil {
@@ -140,10 +137,7 @@ func TestExecutor_prepareSubmitAndALeg_requestMetaSession_propagatesIsNewForNewT
 	ctx := execview.WithPrincipal(context.Background(), execview.PrincipalView{ID: "user-meta-new"})
 	call := &aipapi.Call{
 		Session: aipapi.SessionRef{ClientSessionID: "meta-new-hint"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 	}
 	_, _, _, _, _, err = ex.prepareSubmitAndALeg(ctx, bus, call)
 	if err != nil {
@@ -193,10 +187,7 @@ func TestExecutor_prepareSubmitAndALeg_requestMetaSession_resumeTurnIsNotNew(t *
 	ctx := execview.WithPrincipal(context.Background(), execview.PrincipalView{ID: "user-meta-resume"})
 	call1 := &aipapi.Call{
 		Session: aipapi.SessionRef{ClientSessionID: "meta-resume-hint"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("first")},
-		}},
+		Items:   []aipapi.Item{textMessageItem(aipapi.RoleUser, "first")},
 	}
 	_, _, _, _, _, err = ex.prepareSubmitAndALeg(ctx, bus, call1)
 	if err != nil {
@@ -216,10 +207,7 @@ func TestExecutor_prepareSubmitAndALeg_requestMetaSession_resumeTurnIsNotNew(t *
 			AuthoritativeSessionID: call1.Session.AuthoritativeSessionID,
 			ResumeToken:            resumeTok,
 		},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("second")},
-		}},
+		Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "second")},
 	}
 	_, _, _, _, _, err = ex.prepareSubmitAndALeg(ctx, bus, call2)
 	if err != nil {

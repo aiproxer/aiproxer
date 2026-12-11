@@ -39,7 +39,7 @@ func TestV1Matrix_submitHook_receivesTraceID(t *testing.T) {
 	ex.Rand = routing.NewSeededRng(4)
 	ex.Backends = map[string]execbackend.Backend{
 		"openai": {
-			Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming),
+			Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityOrderedItems),
 			Open: func(context.Context, aipapi.Call, routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
 				return aipapi.NewFixedEventStream([]aipapi.Event{{Kind: aipapi.EventResponseFinished}}), nil
 			},
@@ -48,10 +48,7 @@ func TestV1Matrix_submitHook_receivesTraceID(t *testing.T) {
 	call := &aipapi.Call{
 		ID:    "trace-submit-1",
 		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 	if _, err := ex.Execute(context.Background(), call); err != nil {
 		t.Fatal(err)
@@ -95,7 +92,7 @@ func TestV1Matrix_requestHook_metaChangesOnRecvReplacementBLeg(t *testing.T) {
 	ex.Rand = routing.NewSeededRng(1)
 	ex.Backends = map[string]execbackend.Backend{
 		"bad": {
-			Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming),
+			Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityOrderedItems),
 			Open: func(context.Context, aipapi.Call, routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
 				return &flakyThenEOFStream{
 					first: []aipapi.Event{{Kind: aipapi.EventResponseStarted}},
@@ -104,7 +101,7 @@ func TestV1Matrix_requestHook_metaChangesOnRecvReplacementBLeg(t *testing.T) {
 			},
 		},
 		"ok": {
-			Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming),
+			Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityOrderedItems),
 			Open: func(context.Context, aipapi.Call, routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
 				return aipapi.NewFixedEventStream([]aipapi.Event{
 					{Kind: aipapi.EventResponseStarted},
@@ -116,10 +113,7 @@ func TestV1Matrix_requestHook_metaChangesOnRecvReplacementBLeg(t *testing.T) {
 	call := &aipapi.Call{
 		Session: aipapi.SessionRef{ContinuityKey: "matrix-bleg-switch"},
 		Route:   aipapi.RouteIntent{Selector: "bad:m|ok:m"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 	s, err := ex.Execute(context.Background(), call)
 	if err != nil {
@@ -192,10 +186,10 @@ func TestV1Matrix_requestHookMutationNotCompoundedAcrossRecvFailover(t *testing.
 	reqHook := &executorTestReqPart{
 		id: "append-once", order: 0,
 		fn: func(_ context.Context, call *aipapi.Call, _ sdk.PartMeta) error {
-			if len(call.Messages) == 0 || len(call.Messages[0].Parts) == 0 {
+			if len(call.Items) == 0 || len(call.Items[0].Content) == 0 {
 				return nil
 			}
-			call.Messages[0].Parts = append(call.Messages[0].Parts, aipapi.TextPart("[hook]"))
+			call.Items[0].Content = append(call.Items[0].Content, aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: "[hook]"})
 			return nil
 		},
 	}
@@ -206,9 +200,9 @@ func TestV1Matrix_requestHookMutationNotCompoundedAcrossRecvFailover(t *testing.
 	ex.Rand = routing.NewSeededRng(1)
 	ex.Backends = map[string]execbackend.Backend{
 		"bad": {
-			Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming),
+			Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityOrderedItems),
 			Open: func(_ context.Context, call aipapi.Call, _ routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
-				partLens = append(partLens, len(call.Messages[0].Parts))
+				partLens = append(partLens, len(call.Items[0].Content))
 				return &flakyThenEOFStream{
 					first: []aipapi.Event{{Kind: aipapi.EventResponseStarted}},
 					then:  aipapi.RecoverablePreOutputError(errors.New("recv fail")),
@@ -216,9 +210,9 @@ func TestV1Matrix_requestHookMutationNotCompoundedAcrossRecvFailover(t *testing.
 			},
 		},
 		"ok": {
-			Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming),
+			Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityOrderedItems),
 			Open: func(_ context.Context, call aipapi.Call, _ routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
-				partLens = append(partLens, len(call.Messages[0].Parts))
+				partLens = append(partLens, len(call.Items[0].Content))
 				return aipapi.NewFixedEventStream([]aipapi.Event{
 					{Kind: aipapi.EventResponseStarted},
 					{Kind: aipapi.EventResponseFinished},
@@ -229,10 +223,7 @@ func TestV1Matrix_requestHookMutationNotCompoundedAcrossRecvFailover(t *testing.
 	call := &aipapi.Call{
 		Session: aipapi.SessionRef{ContinuityKey: "matrix-no-compound"},
 		Route:   aipapi.RouteIntent{Selector: "bad:m|ok:m"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 	s, err := ex.Execute(context.Background(), call)
 	if err != nil {

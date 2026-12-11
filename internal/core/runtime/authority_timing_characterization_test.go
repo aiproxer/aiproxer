@@ -141,7 +141,7 @@ func TestAuthorityTiming_failoverIssuesAuthoritativeAdmitPerAttempt(t *testing.T
 	}
 
 	budget := &attemptBudget{max: 5}
-	req := authorityOpenRequest(t, aLegID, budget)
+	req := orderedAuthorityOpenRequest(t, aLegID, budget)
 	plan := candidatePlan{
 		cand: authorityCandidate(),
 	}
@@ -239,7 +239,7 @@ func TestAuthorityTiming_parallelRaceIssuesAuthoritativeAdmitPerLeg(t *testing.T
 	}
 
 	budget := &attemptBudget{max: 10}
-	req := authorityOpenRequest(t, aLegID, budget)
+	req := orderedAuthorityOpenRequest(t, aLegID, budget)
 	req.reqFacts.aScope = aScope
 	req.reqFacts.baseline.Route.Selector = "backend-1:model-1!backend-2:model-2"
 	candidates := []routing.AttemptCandidate{
@@ -304,7 +304,7 @@ func TestAuthorityTiming_loserReleaseAfterOpenSetsBackendAttempted(t *testing.T)
 	}
 
 	budget := &attemptBudget{max: 10}
-	req := authorityOpenRequest(t, aLegID, budget)
+	req := orderedAuthorityOpenRequest(t, aLegID, budget)
 	req.reqFacts.aScope = aScope
 	candidates := []routing.AttemptCandidate{
 		{Primary: routing.Primary{Backend: "loser", Model: "m"}, Key: "loser:m"},
@@ -388,10 +388,7 @@ func TestAuthorityTiming_requestHookMutatesBeforeAuthoritativeAdmit(t *testing.T
 					}
 					hookRan.Store(true)
 					call.Options.MaxOutputTokens = &mutatedMax
-					call.Messages = append(call.Messages, aipapi.Message{
-						Role:  aipapi.RoleUser,
-						Parts: []aipapi.Part{aipapi.TextPart("pre-admit mutation")},
-					})
+					call.Items = append(call.Items, textMessageItem(aipapi.RoleUser, "pre-admit mutation"))
 					return nil
 				},
 			},
@@ -399,12 +396,9 @@ func TestAuthorityTiming_requestHookMutatesBeforeAuthoritativeAdmit(t *testing.T
 	})
 
 	budget := &attemptBudget{max: 3}
-	req := authorityOpenRequest(t, aLegID, budget)
+	req := orderedAuthorityOpenRequest(t, aLegID, budget)
 	req.reqFacts.bus = bus
-	req.reqFacts.baseline.Messages = []aipapi.Message{{
-		Role:  aipapi.RoleUser,
-		Parts: []aipapi.Part{aipapi.TextPart("hello")},
-	}}
+	req.reqFacts.baseline.Items = []aipapi.Item{textMessageItem(aipapi.RoleUser, "hello")}
 	plan := candidatePlan{
 		cand: authorityCandidate(),
 	}

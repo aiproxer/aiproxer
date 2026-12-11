@@ -15,13 +15,23 @@ func testDetector(t *testing.T) *Detector {
 	return New(Config{Now: func() time.Time { return time.Unix(100, 0).UTC() }})
 }
 
+func TestCompositionFixtures_DefaultToItemAuthority(t *testing.T) {
+	call := textCall("detector prompt", 2)
+	if !call.HasItemAuthority() || call.Messages != nil {
+		t.Fatalf("ordinary detector fixture must use only ordered authority: %+v", call)
+	}
+	if len(call.Items) != 1 || call.Items[0].Kind != aipapi.ItemKindMessage || call.Items[0].Role != aipapi.RoleUser || len(call.Items[0].Content) != 1 || call.Items[0].Content[0].Text != "detector prompt" || len(call.Tools) != 2 {
+		t.Fatalf("detector input changed: %+v", call)
+	}
+}
+
 // textCall builds a canonical request carrying the given text plus an
 // optional number of declared tools.
 func textCall(text string, tools int) aipapi.Call {
 	call := aipapi.Call{
 		ID:         "call-" + fmt.Sprintf("%d", len(text)),
 		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions, DeliveryMode: aipapi.DeliveryModeStreaming},
-		Messages:   []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(text)}}},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: text}}}},
 	}
 	for i := range tools {
 		call.Tools = append(call.Tools, aipapi.ToolDef{Name: fmt.Sprintf("tool-%d", i)})

@@ -55,10 +55,7 @@ func TestExecutor_happyPath_collectNonStreaming(t *testing.T) {
 	ex.Rand = routing.NewSeededRng(3)
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 	stream, err := ex.Execute(context.Background(), call)
 	if err != nil {
@@ -98,13 +95,9 @@ func TestExecutor_capabilityRejectBeforeBackendOpen(t *testing.T) {
 	ex.Rand = routing.NewSeededRng(1)
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "nope:g"},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser,
-			Parts: []aipapi.Part{{
-				Kind:      aipapi.PartImageRef,
-				ImageRef:  "https://example.com/x.png",
-				ImageMIME: "image/png",
-			}},
+		Items: []aipapi.Item{{
+			Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Status: aipapi.ItemStatusCompleted,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartImageRef, ImageRef: "https://example.com/x.png", ImageMIME: "image/png"}},
 		}},
 	}
 	_, err = ex.Execute(context.Background(), call)
@@ -152,10 +145,7 @@ func TestExecutor_preOutputRecoverableSwallowsAndLineage(t *testing.T) {
 	call := &aipapi.Call{
 		Session: aipapi.SessionRef{ContinuityKey: "sess-7.2"},
 		Route:   aipapi.RouteIntent{Selector: "bad:m|ok:m"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 	s, err := ex.Execute(context.Background(), call)
 	if err != nil {
@@ -235,10 +225,7 @@ func TestExecutor_preOutputMultiOpenFailuresThenSuccess(t *testing.T) {
 	}
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "bad:m|bad2:m|ok:m"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 	stream, err := ex.Execute(context.Background(), call)
 	if err != nil {
@@ -286,10 +273,7 @@ func TestExecutor_postOutputNoSecondBackendOpen(t *testing.T) {
 	}
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "one:m|two:m"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 	stream, err := ex.Execute(context.Background(), call)
 	if err != nil {
@@ -367,10 +351,7 @@ func TestExecutor_cancellationRecordsAttempt(t *testing.T) {
 	call := &aipapi.Call{
 		Session: aipapi.SessionRef{ContinuityKey: "cancel-sess"},
 		Route:   aipapi.RouteIntent{Selector: "slow:m"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 	stream, err := ex.Execute(ctx, call)
 	if err != nil {
@@ -449,11 +430,8 @@ func TestExecutor_applyNegotiatedDowngradesReasoning(t *testing.T) {
 		},
 	}
 	call := &aipapi.Call{
-		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Route:   aipapi.RouteIntent{Selector: "openai:gpt-4"},
+		Items:   []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 		Options: aipapi.GenerationOptions{ReasoningEffort: "high"},
 	}
 	stream, err := ex.Execute(context.Background(), call)
@@ -482,7 +460,7 @@ func TestExecutor_nativeAgentDoesNotReceiveClientToolsOrSystemPrompt(t *testing.
 	workspace := t.TempDir()
 	ex.Backends = map[string]execbackend.Backend{
 		"agent": {
-			Caps:                      aipapi.NewBackendCaps(aipapi.CapabilityStreaming),
+			Caps:                      aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityOrderedItems),
 			IgnoreOptionalClientTools: true,
 			OmitClientSystemPrompt:    true,
 			UseContextWorkspace:       true,
@@ -492,7 +470,7 @@ func TestExecutor_nativeAgentDoesNotReceiveClientToolsOrSystemPrompt(t *testing.
 				if err := json.Unmarshal(call.Extensions["workspace_path"], &gotWorkspace); err != nil || gotWorkspace != workspace {
 					t.Errorf("backend workspace = %q, %v; want %q", gotWorkspace, err, workspace)
 				}
-				if len(call.Tools) != 0 || call.ToolChoice.Mode != "" || len(call.Instructions) != 0 || len(call.Messages) != 1 || call.Messages[0].Parts[0].Text != "edit the file" {
+				if len(call.Tools) != 0 || call.ToolChoice.Mode != "" || len(call.Instructions) != 0 || len(call.Messages) != 0 || len(call.Items) != 1 || call.Items[0].Role != aipapi.RoleUser || call.Items[0].Content[0].Text != "edit the file" {
 					t.Errorf("unexpected native agent call: %+v", call)
 				}
 				return aipapi.NewFixedEventStream([]aipapi.Event{
@@ -516,11 +494,13 @@ func TestExecutor_nativeAgentDoesNotReceiveClientToolsOrSystemPrompt(t *testing.
 		t.Fatal(err)
 	}
 	call := &aipapi.Call{
-		Route:        aipapi.RouteIntent{Selector: "agent:m"},
-		Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{{Kind: aipapi.PartText, TextBlob: blob}}}},
-		Messages:     []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("edit the file")}}},
-		Tools:        []aipapi.ToolDef{{Name: "edit"}},
-		ToolChoice:   aipapi.ToolChoice{Mode: aipapi.ToolChoiceAuto},
+		Route: aipapi.RouteIntent{Selector: "agent:m"},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleSystem, Status: aipapi.ItemStatusCompleted, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, TextBlob: blob}}},
+			runtimeTextItem(aipapi.RoleUser, "edit the file"),
+		},
+		Tools:      []aipapi.ToolDef{{Name: "edit"}},
+		ToolChoice: aipapi.ToolChoice{Mode: aipapi.ToolChoiceAuto},
 	}
 	stream, err := ex.Execute(t.Context(), call)
 	if err != nil {
@@ -529,7 +509,7 @@ func TestExecutor_nativeAgentDoesNotReceiveClientToolsOrSystemPrompt(t *testing.
 	if _, err := aipapi.Collect(t.Context(), stream); err != nil {
 		t.Fatal(err)
 	}
-	if !opened || len(call.Tools) != 1 || len(call.Instructions) != 1 || call.ToolChoice.Mode != aipapi.ToolChoiceAuto {
+	if !opened || len(call.Tools) != 1 || len(call.Items) != 2 || call.Items[0].Role != aipapi.RoleSystem || call.Items[0].Content[0].TextBlob != blob || call.ToolChoice.Mode != aipapi.ToolChoiceAuto {
 		t.Fatal("only the backend attempt should omit client tools and the client system prompt")
 	}
 }
@@ -562,10 +542,7 @@ func TestExecutor_backendOpen_contextCarriesTraceAndALeg(t *testing.T) {
 	}
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 	stream, err := ex.Execute(context.Background(), call)
 	if err != nil {
@@ -607,10 +584,7 @@ func TestExecutor_traceUsesCallIDWhenPresent(t *testing.T) {
 	call := &aipapi.Call{
 		ID:    "client-req-42",
 		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 	stream, err := ex.Execute(context.Background(), call)
 	if err != nil {
@@ -649,10 +623,7 @@ func TestExecutor_decisionLog_backendOpened(t *testing.T) {
 	}
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 	stream, err := ex.Execute(context.Background(), call)
 	if err != nil {
@@ -708,10 +679,7 @@ func TestExecutor_routeQueryMergesIntoGenerationOptions(t *testing.T) {
 	}
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "openai:gpt-4?temperature=0.2&reasoning_effort=high"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 	stream, err := ex.Execute(context.Background(), call)
 	if err != nil {
@@ -759,10 +727,7 @@ func TestExecutor_routeQueryOverridesExplicitCallOptions(t *testing.T) {
 		Options: aipapi.GenerationOptions{
 			Temperature: &temp,
 		},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 	stream, err := ex.Execute(context.Background(), call)
 	if err != nil {
@@ -807,10 +772,7 @@ func TestExecutor_callID_preservesLogicalIngressIdentity(t *testing.T) {
 	call := aipapi.Call{
 		Session: aipapi.SessionRef{ClientSessionID: uniqueSessionID(t)},
 		Route:   aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 	submit := func(current *aipapi.Call) metering.Fact {
 		t.Helper()
@@ -898,10 +860,7 @@ func TestExecutor_requestPartHook_metaIncludesBLeg(t *testing.T) {
 	}
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 	if _, err := ex.Execute(context.Background(), call); err != nil {
 		t.Fatal(err)
@@ -962,10 +921,7 @@ func TestExecutor_responsePartHook_and_toolReactor_metaOnRecv(t *testing.T) {
 	}
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 	stream, err := ex.Execute(context.Background(), call)
 	if err != nil {
@@ -1031,10 +987,7 @@ func TestExecutor_downgradeNotStickyAcrossRetries(t *testing.T) {
 	call := &aipapi.Call{
 		Session: aipapi.SessionRef{ContinuityKey: "sess-downgrade"},
 		Route:   aipapi.RouteIntent{Selector: "bad:m|ok:m"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 		Options: aipapi.GenerationOptions{ReasoningEffort: "high"},
 	}
 	s, err := ex.Execute(context.Background(), call)
@@ -1083,10 +1036,7 @@ func TestExecutor_maxAttemptsBlocksFurtherBLegs(t *testing.T) {
 	call := &aipapi.Call{
 		Session: aipapi.SessionRef{ContinuityKey: "sess-max"},
 		Route:   aipapi.RouteIntent{Selector: "a:m|b:m|c:m"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 	_, err = ex.Execute(context.Background(), call)
 	if err == nil {
@@ -1120,10 +1070,7 @@ func TestExecutor_modelOnlySelectorUsesDefaultBackend(t *testing.T) {
 	}
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "gpt-4o-mini"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 	s, err := ex.Execute(context.Background(), call)
 	if err != nil {
@@ -1155,10 +1102,7 @@ func TestExecutor_execute_nilContext(t *testing.T) {
 	}
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "x:m"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 	_, err = ex.Execute(nil, call) //nolint:staticcheck // deliberate nil ctx; expect aipapi.ErrNilContext
 	if !errors.Is(err, aipapi.ErrNilContext) {
@@ -1186,10 +1130,7 @@ func TestExecutor_Execute_nilHookBus(t *testing.T) {
 	}
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "x:m"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 	_, err = ex.Execute(context.Background(), call)
 	if err == nil {

@@ -68,7 +68,7 @@ func TestCompactionObservationEpochAcrossPublications(t *testing.T) {
 	call := aipapi.Call{
 		ID:         "compact",
 		Invocation: aipapi.Invocation{Operation: aipapi.OperationContextCompaction},
-		Messages:   []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("synthetic")}}},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "synthetic"}}}},
 	}
 	terminal := aipapi.Event{Kind: aipapi.EventResponseFinished, ResponseStatus: "completed"}
 	starts := old.RequestOpened(meta, call)

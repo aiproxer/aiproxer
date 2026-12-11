@@ -162,7 +162,7 @@ func algSeamExecutor(t *testing.T, backends map[string]execbackend.Backend, plan
 }
 
 func algSeamCall(selector, id string) *aipapi.Call {
-	call := pdBaseCall(selector)
+	call := pdLegacyBoundaryCall(selector)
 	call.ID = id
 	call.Messages = append(call.Messages, algNeverBackendMessage())
 	return call

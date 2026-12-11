@@ -58,8 +58,8 @@ func TestPreOutputAuthFailure_OnlyExplicitRouteCanReachAlternate(t *testing.T) {
 				},
 			}
 			stream, err := executor.Execute(t.Context(), &aipapi.Call{
-				Route:    aipapi.RouteIntent{Selector: tc.selector},
-				Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+				Route: aipapi.RouteIntent{Selector: tc.selector},
+				Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 			})
 			var text string
 			if err == nil {

@@ -11,8 +11,7 @@ import (
 func TestProviderInstructionsChanged_ItemInstructionEnvelope(t *testing.T) {
 	t.Parallel()
 	before := instructionCall("first", "hello")
-	before.Items = aipapi.NormalizedItems(aipapi.Call{Messages: append([]aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("in-input directive")}}}, before.Messages...)})
-	before.Messages = nil
+	before.Items = append([]aipapi.Item{textMessageItem(aipapi.RoleSystem, "in-input directive")}, before.Items...)
 	after := aipapi.CloneCall(before)
 	after.Instructions[0].Parts[0].Text = "other"
 	require.Len(t, providerInstructions(before), 2)

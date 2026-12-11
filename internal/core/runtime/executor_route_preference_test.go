@@ -53,8 +53,8 @@ func TestExecutor_execute_routePreferenceDrivesPlanner(t *testing.T) {
 	}
 	ex.Rand = routing.NewSeededRng(1)
 	call := &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "preferred:m|other:m"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Route: aipapi.RouteIntent{Selector: "preferred:m|other:m"},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 	// Inject route preference for "preferred" backend.
 	ctx := execctx.WithRouteCandidatePreferences(context.Background(), []string{"preferred"})

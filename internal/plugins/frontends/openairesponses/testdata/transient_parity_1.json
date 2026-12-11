@@ -1,0 +1,46 @@
+{
+  "Instructions": [],
+  "Items": [
+    {
+      "kind": "tool_call",
+      "id": "tool_call-0",
+      "status": "completed",
+      "tool_call": {
+        "call_id": "c",
+        "name": "code",
+        "arguments": "a\n b",
+        "custom_argument_json": "\"a\\n b\"",
+        "custom_tool": true,
+        "provider_item_id": "ct"
+      }
+    },
+    {
+      "kind": "tool_result",
+      "id": "tool_result-1",
+      "status": "completed",
+      "tool_result": {
+        "call_id": "c",
+        "name": "",
+        "custom_output": [
+          {
+            "type": "text",
+            "text": "ok"
+          }
+        ],
+        "provider_item_id": "out"
+      }
+    },
+    {
+      "kind": "message",
+      "id": "msg-2",
+      "status": "completed",
+      "role": "system",
+      "content": [
+        {
+          "kind": "text",
+          "text": "rules"
+        }
+      ]
+    }
+  ]
+}

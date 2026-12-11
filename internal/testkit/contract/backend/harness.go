@@ -51,7 +51,15 @@ func (v ExecBackendView) Open(ctx context.Context, call *aipapi.Call) (aipapi.Ev
 	if call == nil || v.Backend.Open == nil {
 		return nil, errors.New("backend TCK: nil call/open")
 	}
-	return v.Backend.Open(ctx, *call, v.Candidate)
+	caps := execbackend.EffectiveCaps(ctx, v.Backend, *call, v.Candidate)
+	replay, dialect := execbackend.EffectiveReplayDialectSupport(ctx, v.Backend, *call, v.Candidate)
+	target := aipapi.LegacyProjectionTargetFromCaps(caps, replay)
+	target.SupportedExtensions = append([]aipapi.ExtensionRequirement(nil), dialect.ExtensionTypes...)
+	adapted, err := aipapi.AdaptCallForCandidate(aipapi.CloneCall(*call), target)
+	if err != nil {
+		return nil, err
+	}
+	return v.Backend.Open(ctx, adapted, v.Candidate)
 }
 
 // TCKExecutesBoundary marks this adapter as executing Open itself during Probe.
@@ -180,19 +188,16 @@ func hasUsage(events []aipapi.Event) bool {
 }
 
 func backendScenarioCall(s semantic.ScenarioDescriptor, inv aipapi.Invocation) aipapi.Call {
-	call := aipapi.Call{ID: string(s.ID), Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "hello"}}}}, Tools: toolsForScenario(s), Invocation: inv}
+	call := aipapi.Call{ID: string(s.ID), Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "item-1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}}, Tools: toolsForScenario(s), Invocation: inv}
 	switch s.Feature {
 	case semantic.FeatureVision:
-		call.Messages[0].Parts = append(call.Messages[0].Parts, aipapi.Part{Kind: aipapi.PartImageRef, ImageRef: "data:image/png;base64,aW1hZ2U=", ImageMIME: "image/png"})
+		call.Items[0].Content = append(call.Items[0].Content, aipapi.ContentPart{Kind: aipapi.ContentPartImageRef, ImageRef: "data:image/png;base64,aW1hZ2U=", ImageMIME: "image/png"})
 	case semantic.FeatureDocuments:
-		call.Messages[0].Parts = append(call.Messages[0].Parts, aipapi.Part{Kind: aipapi.PartFileRef, FileRef: "data:text/plain;base64,SGVsbG8=", FileMIME: "text/plain"})
+		call.Items[0].Content = append(call.Items[0].Content, aipapi.ContentPart{Kind: aipapi.ContentPartFileRef, FileRef: "data:text/plain;base64,SGVsbG8=", FileMIME: "text/plain"})
 	case semantic.FeatureStructuredOutput:
 		call.Options.ResponseMIMEType = "application/json"
 	case semantic.FeatureReasoning, semantic.FeatureReasoningReplay:
 		call.Options.ReasoningEffort = "medium"
-	case semantic.FeatureOrderedItems, semantic.FeatureItemReferences:
-		call.Items = []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "item-1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}}
-		call.Messages = nil
 	case semantic.FeatureCompaction:
 		call.Invocation.Operation = aipapi.OperationContextCompaction
 	case semantic.FeatureExtensions:

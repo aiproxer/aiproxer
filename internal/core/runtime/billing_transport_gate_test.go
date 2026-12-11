@@ -77,10 +77,7 @@ func runProviderTransportGateCase(t *testing.T, mode string) {
 	stream, err := ex.Execute(ctx, &aipapi.Call{
 		Session: aipapi.SessionRef{ContinuityKey: "transport-gate"},
 		Route:   aipapi.RouteIntent{Selector: "b:m"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	})
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)

@@ -83,8 +83,8 @@ func newRecvLogSafetyStream(t *testing.T, logger *slog.Logger) *retryRecvStream 
 	s := &retryRecvStream{
 		facts: testRecvTurnFacts(recvTurnFacts{
 			baseline: aipapi.Call{
-				Route:    aipapi.RouteIntent{Selector: "openai:gpt-4"},
-				Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("x")}}},
+				Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
+				Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "x")},
 			},
 			aLegID:  "a-recv-log-safety",
 			traceID: "t-recv-log-safety",

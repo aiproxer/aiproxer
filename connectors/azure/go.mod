@@ -2,7 +2,7 @@ module github.com/aiproxer/aiproxer/connectors/azure
 
 go 1.26.6
 
-toolchain go1.26.11
+toolchain go1.26.12
 
 replace github.com/aiproxer/aiproxer => ../..
 
@@ -27,8 +27,8 @@ require (
 	github.com/kr/text v0.2.0 // indirect
 	github.com/kylelemons/godebug v1.1.0 // indirect
 	github.com/pkg/browser v0.0.0-20240102092130-5ac0b6a4141c // indirect
-	golang.org/x/crypto v0.59.0 // indirect
-	golang.org/x/net v0.63.0 // indirect
+	golang.org/x/crypto v0.60.0 // indirect
+	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/text v0.44.0 // indirect

@@ -65,7 +65,7 @@ func TestRecv_StressCancel(t *testing.T) {
 		InvalidateGeneration: func() { invalidated++ },
 	})
 	ctx, cancel := context.WithCancel(context.Background())
-	stream, err := br.Backend.Open(ctx, testCall(), testCand())
+	stream, err := openCandidate(ctx, br.Backend, testCall(), testCand())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +124,7 @@ func openFakeStream(t *testing.T, fake *testkit.FakeService, id string) aipapi.M
 	}
 	profile, _ := inst.Resolve(context.Background(), nil)
 	br := adapter.Build(inst, profile, adapter.Options{InstanceID: id})
-	stream, err := br.Backend.Open(context.Background(), testCall(), testCand())
+	stream, err := openCandidate(context.Background(), br.Backend, testCall(), testCand())
 	if err != nil {
 		t.Fatal(err)
 	}

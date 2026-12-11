@@ -46,10 +46,7 @@ func TestExecutor_candidateHealthSkipsUnhealthyKey(t *testing.T) {
 	call := &aipapi.Call{
 		Session: aipapi.SessionRef{ContinuityKey: "health-skip"},
 		Route:   aipapi.RouteIntent{Selector: "bad:m|ok:m"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 	s, err := ex.Execute(context.Background(), call)
 	if err != nil {
@@ -76,10 +73,7 @@ func TestExecutor_allCandidatesUnhealthy_returnsErrNoEligibleCandidate(t *testin
 	call := &aipapi.Call{
 		Session: aipapi.SessionRef{ContinuityKey: "no-eligible"},
 		Route:   aipapi.RouteIntent{Selector: "arm1:m|arm2:m"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 	_, err = ex.Execute(context.Background(), call)
 	if err == nil {

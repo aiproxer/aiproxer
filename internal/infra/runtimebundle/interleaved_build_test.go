@@ -124,7 +124,7 @@ func TestBuild_interleavedEnabled_loadsInstructionsFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	shaped, err := turn.ShapeThinker(aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -398,9 +398,7 @@ plugins:
 	}
 
 	dummyCall := aipapi.Call{
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}},
-		},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 	}
 	shapedOld, err := turnOld.ShapeThinker(dummyCall)
 	if err != nil {

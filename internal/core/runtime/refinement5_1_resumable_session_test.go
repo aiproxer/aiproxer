@@ -40,10 +40,7 @@ func TestRefinement51SequentialCallsKeepLocalClosureAndALegContinuity(t *testing
 			ContinuityKey:          "refinement5-1-session",
 		},
 		Route: aipapi.RouteIntent{Selector: "bad1:model!bad2:model|ok:model"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("call one")},
-		}},
+		Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "call one")},
 	}
 
 	firstStream, err := ex.Execute(context.Background(), firstCall)
@@ -191,10 +188,7 @@ func TestRefinement51SequentialCallsKeepLocalClosureAndALegContinuity(t *testing
 			ALegID:                 firstALegID,
 		},
 		Route: aipapi.RouteIntent{Selector: "ok:model"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("call two")},
-		}},
+		Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "call two")},
 	}
 
 	secondStream, err := ex.Execute(context.Background(), secondCall)
@@ -1606,10 +1600,7 @@ func refinement51Call(session aipapi.SessionRef, selector, text string) *aipapi.
 	return &aipapi.Call{
 		Session: session,
 		Route:   aipapi.RouteIntent{Selector: selector},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart(text)},
-		}},
+		Items:   []aipapi.Item{textMessageItem(aipapi.RoleUser, text)},
 	}
 }
 

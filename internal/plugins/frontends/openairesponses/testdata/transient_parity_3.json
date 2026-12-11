@@ -1,0 +1,48 @@
+{
+  "Instructions": [
+    {
+      "Role": "system",
+      "Parts": [
+        {
+          "Kind": "text",
+          "Text": " policy ",
+          "ImageRef": "",
+          "ImageMIME": "",
+          "FileRef": "",
+          "FileMIME": "",
+          "FileName": "",
+          "ToolCallID": "",
+          "ToolName": "",
+          "Content": null,
+          "Reasoning": null
+        }
+      ]
+    }
+  ],
+  "Items": [
+    {
+      "kind": "message",
+      "id": "msg-0",
+      "status": "completed",
+      "role": "user",
+      "content": [
+        {
+          "kind": "text",
+          "text": " x "
+        }
+      ]
+    },
+    {
+      "kind": "message",
+      "id": "msg-1",
+      "status": "completed",
+      "role": "system",
+      "content": [
+        {
+          "kind": "text",
+          "text": " rules "
+        }
+      ]
+    }
+  ]
+}

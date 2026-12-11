@@ -42,10 +42,10 @@ func TestExecutor_backendSeamRegression(t *testing.T) {
 		}
 		call := &aipapi.Call{
 			Route: aipapi.RouteIntent{Selector: "nope:g"},
-			Messages: []aipapi.Message{{
-				Role: aipapi.RoleUser,
-				Parts: []aipapi.Part{{
-					Kind:      aipapi.PartImageRef,
+			Items: []aipapi.Item{{
+				Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser,
+				Content: []aipapi.ContentPart{{
+					Kind:      aipapi.ContentPartImageRef,
 					ImageRef:  "https://example.com/x.png",
 					ImageMIME: "image/png",
 				}},
@@ -93,10 +93,7 @@ func TestExecutor_backendSeamRegression(t *testing.T) {
 		}
 		call := &aipapi.Call{
 			Route: aipapi.RouteIntent{Selector: "bad:m|ok:m"},
-			Messages: []aipapi.Message{{
-				Role:  aipapi.RoleUser,
-				Parts: []aipapi.Part{aipapi.TextPart("hi")},
-			}},
+			Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 		}
 		s, err := ex.Execute(context.Background(), call)
 		if err != nil {
@@ -140,10 +137,7 @@ func TestExecutor_backendSeamRegression(t *testing.T) {
 		}
 		call := &aipapi.Call{
 			Route: aipapi.RouteIntent{Selector: "one:m|two:m"},
-			Messages: []aipapi.Message{{
-				Role:  aipapi.RoleUser,
-				Parts: []aipapi.Part{aipapi.TextPart("hi")},
-			}},
+			Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 		}
 		stream, err := ex.Execute(context.Background(), call)
 		if err != nil {

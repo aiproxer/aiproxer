@@ -17,7 +17,27 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin"
 )
 
+func TestCompositionFixtures_DefaultToItemAuthority(t *testing.T) {
+	call := testCall()
+	if !call.HasItemAuthority() || call.Messages != nil {
+		t.Fatalf("ordinary connector fixture must use only ordered authority: %+v", call)
+	}
+	if len(call.Items) != 1 || call.Items[0].Kind != aipapi.ItemKindMessage || call.Items[0].Role != aipapi.RoleUser || len(call.Items[0].Content) != 1 || call.Items[0].Content[0].Text != "hi" {
+		t.Fatalf("connector prompt changed: %+v", call.Items)
+	}
+}
+
 func testCall() aipapi.Call {
+	return aipapi.Call{
+		ID:         "req-1",
+		Session:    aipapi.SessionRef{ALegID: "aleg-1"},
+		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIResponses},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
+	}
+}
+
+// legacyTestCall is the independent input for legacy ABI mapping/count proofs.
+func legacyTestCall() aipapi.Call {
 	return aipapi.Call{
 		ID:         "req-1",
 		Session:    aipapi.SessionRef{ALegID: "aleg-1"},
@@ -78,7 +98,7 @@ func TestCapabilityInventoryCountFinalize(t *testing.T) {
 		t.Fatal("expected billing")
 	}
 	count, err := be.ProviderCounter.CountCall(context.Background(), accountingapp.CountCallInput{
-		Backend: "fake", Model: "fake-model", CallID: "req-1", Call: testCall(),
+		Backend: "fake", Model: "fake-model", CallID: "req-1", Call: legacyTestCall(),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -93,11 +113,11 @@ func TestCapabilityInventoryCountFinalize(t *testing.T) {
 	_ = br.Cleanup()
 }
 
-// countPayloadCall is a canonical call whose payload is large enough that an
+// legacyCountPayloadCall is a canonical call whose payload is large enough that an
 // empty invocation cannot be mistaken for it: instructions, three messages and
 // a tool definition.
-func countPayloadCall() aipapi.Call {
-	call := testCall()
+func legacyCountPayloadCall() aipapi.Call {
+	call := legacyTestCall()
 	call.Instructions = []aipapi.Message{{
 		Role:  aipapi.RoleSystem,
 		Parts: []aipapi.Part{aipapi.TextPart("be brief")},
@@ -116,7 +136,7 @@ func countPayloadCall() aipapi.Call {
 // capturing session proves instructions/tools/model reach the connector too.
 func TestProviderCounterCountCall_CarriesCallerPayload(t *testing.T) {
 	t.Parallel()
-	call := countPayloadCall()
+	call := legacyCountPayloadCall()
 
 	fake := &testkit.FakeService{Mode: testkit.ModeValid}
 	inst, err := fake.Configure(context.Background(), backendplugin.ConfigureRequest{
@@ -190,7 +210,7 @@ func TestProviderCounterCountCall_MaterializesBlobWithStreamingNegotiation(t *te
 	t.Parallel()
 	blob, withdraw := blobfixture.New(t, "count this spilled text")
 	defer withdraw()
-	call := testCall()
+	call := legacyTestCall()
 	call.Messages[0].Parts[0] = aipapi.Part{Kind: aipapi.PartText, TextBlob: blob}
 	capture := &capturingCounterSession{}
 	br := adapter.Build(capture, backendplugin.ResolvedProfile{SupportsCountTokens: true}, adapter.Options{
@@ -225,7 +245,7 @@ func TestProviderCounterCountCall_RespectsCallerDeadline(t *testing.T) {
 	}, adapter.Options{InstanceID: "count-deadline", MetadataTimeout: 5 * time.Second})
 	t.Cleanup(func() { _ = br.Cleanup() })
 	counter := br.Backend.ProviderCounter
-	call := countPayloadCall()
+	call := legacyCountPayloadCall()
 
 	count := func(ctx context.Context) {
 		t.Helper()
@@ -361,7 +381,7 @@ func TestStream_AcceptedDoesNotCommit_PrePostOutput(t *testing.T) {
 	}
 	profile, _ := inst.Resolve(context.Background(), nil)
 	br := adapter.Build(inst, profile, adapter.Options{InstanceID: "i2"})
-	stream, err := br.Backend.Open(context.Background(), testCall(), testCand())
+	stream, err := openCandidate(context.Background(), br.Backend, testCall(), testCand())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -421,7 +441,7 @@ func TestPostOutput_NoReplay(t *testing.T) {
 		InstanceID:           "i3",
 		InvalidateGeneration: func() { invalidated = true },
 	})
-	stream, err := br.Backend.Open(context.Background(), testCall(), testCand())
+	stream, err := openCandidate(context.Background(), br.Backend, testCall(), testCand())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -502,7 +522,7 @@ func TestBuild_PooledLifecycleCallbacksRemainNil(t *testing.T) {
 
 func TestInvocationFromCall_Validates(t *testing.T) {
 	t.Parallel()
-	inv, err := adapter.InvocationFromCall(testCall(), testCand(), backendplugin.Negotiation{})
+	inv, err := adapter.InvocationFromCall(legacyTestCall(), testCand(), backendplugin.Negotiation{})
 	if err != nil {
 		t.Fatal(err)
 	}

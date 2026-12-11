@@ -29,9 +29,7 @@ func TestRuntimeCorrelation_FEAndBEIngressEgressShareIdentities(t *testing.T) {
 	call := aipapi.Call{
 		ID:      traceID,
 		Session: aipapi.SessionRef{ALegID: aLeg},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("original-prompt")},
-		}},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "original-prompt"}}}},
 	}
 	ctx := execview.WithFrontendID(context.Background(), frontendID)
 	ctx, holder, err := captureFrontendIngressBeforeSubmit(ctx, call, scope.PrincipalScopeView{}, time.Unix(1, 0).UTC())
@@ -52,7 +50,7 @@ func TestRuntimeCorrelation_FEAndBEIngressEgressShareIdentities(t *testing.T) {
 
 	// Hook/route mutation after immutable capture must not rewrite FE ingress
 	// public evidence. A skipped proof stays fail-closed rather than passing.
-	call.Messages[0].Parts[0].Text = "mutated-after-capture"
+	call.Items[0].Content[0].Text = "mutated-after-capture"
 	call.Session.ALegID = "mutated-aleg"
 	if err := holder.FrontendIngress.Billable.AssertNotWidened(call); err != checkpoint.ErrUnmeasuredWidening {
 		t.Fatalf("changed call: got %v, want widening rejection", err)
@@ -70,7 +68,7 @@ func TestRuntimeCorrelation_FEAndBEIngressEgressShareIdentities(t *testing.T) {
 	_, err = holder.StoreBackendIngress(checkpoint.BackendIngressInput{
 		Call: aipapi.Call{
 			ID: traceID, Session: aipapi.SessionRef{ALegID: aLeg},
-			Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("x")}}},
+			Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}}}},
 		},
 		AttemptID: bLeg, BLegID: bLeg, ALegID: aLeg,
 		BackendID: backendID, Model: modelID,

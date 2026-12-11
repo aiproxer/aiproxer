@@ -144,9 +144,9 @@ func testCompactionReopenJob(t *testing.T) {
 		})
 	}
 	input := func() aipapi.Call {
-		return aipapi.Call{Messages: []aipapi.Message{
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("Plan: retain the bounded continuity state before the next turn.")}},
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("I choose the bounded mode and require continuity.")}},
+		return aipapi.Call{Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, ID: "msg-0", Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "Plan: retain the bounded continuity state before the next turn."}}},
+			{Kind: aipapi.ItemKindMessage, ID: "msg-1", Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "I choose the bounded mode and require continuity."}}},
 		}}
 	}
 	observe := func(c context.Context, plugin *featurecontinuity.Plugin, m sdkcompaction.PreservationMeta, commits []sdkcompaction.Event) {

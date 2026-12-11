@@ -380,13 +380,11 @@ func itemHasPayload(item Item) bool {
 		item.Reference != nil || item.Compaction != nil || item.Extension != nil {
 		return true
 	}
-	// A reasoning item whose payload was stripped above dissolves.
-	if item.Kind == ItemKindReasoning {
+	if item.Kind == ItemKindReasoning || item.Kind == ItemKindMessage {
 		return false
 	}
-	// Structural items (message/tool_call/tool_result shells) keep their
-	// identity even when their content list emptied; the backend adapters
-	// already tolerate empty content lists on those kinds.
+	// Tool-call/tool-result shells keep their identity even when their
+	// content list emptied; the backend adapters tolerate those shells.
 	return true
 }
 

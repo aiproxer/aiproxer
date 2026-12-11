@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -43,7 +44,7 @@ func (*digestWorkloadTransform) FailureMode() sdkhooks.FailureMode { return sdkh
 func (x *digestWorkloadTransform) HandleAttempt(_ context.Context, call *aipapi.Call, meta request.AttemptMeta, _ request.Services) (request.AttemptDecision, error) {
 	n := x.attempts.Add(1)
 	if x.change && (meta.BackendID == "b" || x.retry && n > 1) {
-		call.Instructions = append(call.Instructions, aipapi.Message{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("candidate instruction")}})
+		call.Items = slices.Insert(call.Items, 1, aipapi.Item{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleSystem, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "candidate instruction"}}})
 	}
 	return request.AttemptDecision{Kind: request.AttemptContinue}, nil
 }
@@ -173,7 +174,7 @@ func newDigestWorkload(tb testing.TB, size int, scenario string, changed, enable
 	case "failover":
 		selector = "a:m|b:m"
 	}
-	call := &aipapi.Call{Route: aipapi.RouteIntent{Selector: selector}, Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions, DeliveryMode: aipapi.DeliveryModeStreaming}, Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart(strings.Repeat("s", size/2))}}}, Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(strings.Repeat("u", size/2))}}}}
+	call := &aipapi.Call{Route: aipapi.RouteIntent{Selector: selector}, Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions, DeliveryMode: aipapi.DeliveryModeStreaming}, Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleSystem, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: strings.Repeat("s", size/2)}}}, {Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: strings.Repeat("u", size/2)}}}}}
 
 	return func() {
 		ctx, cancel := context.WithTimeout(scope.WithScope(affinity.WithNativeHint(tb.Context(), affinity.NewNativeHint("test", "hint")), nativeAffinityScope("tenant", "issuer", "principal")), 15*time.Second)
@@ -214,7 +215,7 @@ func newDigestWorkload(tb testing.TB, size int, scenario string, changed, enable
 func BenchmarkDiagnosticDigestComponents(b *testing.B) {
 	key := seamExecutorTestKey()
 	for _, size := range []int{512, 1 << 19} {
-		item := aipapi.NormalizedItemsCapped(aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(strings.Repeat("u", size))}}}}, 128)[0]
+		item := aipapi.NormalizedItemsCapped(aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: strings.Repeat("u", size)}}}}}, 128)[0]
 		item.ID, item.Status = "", ""
 		var preimage bytes.Buffer
 		_, err := canonicaljson.WriteItemJSON(&preimage, item)

@@ -130,10 +130,10 @@ func TestMixed_ConfiguredExternalActivatesExactlyOnce(t *testing.T) {
 	if launcher.Launches.Load() != 1 {
 		t.Fatalf("activates=%d want 1", launcher.Launches.Load())
 	}
-	stream, err := res.Backend.Open(context.Background(), aipapi.Call{
+	stream, err := openCompositionCandidate(context.Background(), res.Backend, aipapi.Call{
 		ID: "mixed", Session: aipapi.SessionRef{ALegID: "a"},
 		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIResponses},
-		Messages:   []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}, routing.AttemptCandidate{Primary: routing.Primary{Backend: "ext-1", Model: "m"}, Key: "ext-1:m"})
 	if err != nil {
 		t.Fatal(err)

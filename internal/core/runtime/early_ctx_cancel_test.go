@@ -53,7 +53,7 @@ func TestRecv_earlyCtxCancel_nilExecutorWithInner_noPanic(t *testing.T) {
 	rs := &retryRecvStream{
 		responsePipeline: &responsePipeline{bus: hooks.New(hooks.Config{})},
 		facts: testRecvTurnFacts(recvTurnFacts{
-			baseline: aipapi.Call{ID: "nil-exec", Messages: testMinimalUserMessages()},
+			baseline: aipapi.Call{ID: "nil-exec", Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")}},
 			aLegID:   "a1",
 			traceID:  "t1",
 		}),
@@ -114,7 +114,7 @@ func TestRecv_earlyCtxCancel_nilInner_cancelledOutcomeAndAuthorityOnce(t *testin
 	cand := routing.AttemptCandidate{Key: "initial", Primary: routing.Primary{Backend: "initial", Model: "initial"}}
 	rs := &retryRecvStream{
 		facts: testRecvTurnFacts(recvTurnFacts{
-			baseline: aipapi.Call{ID: "early-nil-inner", Messages: testMinimalUserMessages(), Route: aipapi.RouteIntent{Selector: "backend-1:model-1"}},
+			baseline: aipapi.Call{ID: "early-nil-inner", Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")}, Route: aipapi.RouteIntent{Selector: "backend-1:model-1"}},
 			aLegID:   aLegID,
 			traceID:  "t-early",
 		}),
@@ -194,7 +194,7 @@ func TestRecv_earlyCtxCancel_nilInner_deadlineCancelledOutcome(t *testing.T) {
 	rs := &retryRecvStream{
 		responsePipeline: &responsePipeline{bus: hooks.New(hooks.Config{})},
 		facts: testRecvTurnFacts(recvTurnFacts{
-			baseline: aipapi.Call{ID: "dl", Messages: testMinimalUserMessages()},
+			baseline: aipapi.Call{ID: "dl", Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")}},
 			aLegID:   aLegID,
 			traceID:  "t-dl",
 		}),

@@ -361,10 +361,7 @@ func TestParallelRace_CoordinatorPanicAfterDecisionServesWinner(t *testing.T) {
 	ctx := withParallelCrashPanic(t.Context(), panicOnceAt(parallelCrashCoordinatorDecided, "cs04 after decision"))
 	stream, err := ex.Execute(ctx, &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "bfpa1-winner:m!bfpa1-slow:m"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hello")},
-		}},
+		Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "hello")},
 	})
 	require.NoError(t, err, "a panic after the decision must not abort the published winner")
 	collected, err := aipapi.Collect(t.Context(), stream)
@@ -456,10 +453,7 @@ func TestParallelRace_HealthyRequestCompletesWhileAnotherCoordinatorPanics(t *te
 	call := func() *aipapi.Call {
 		return &aipapi.Call{
 			Route: aipapi.RouteIntent{Selector: "bfpa1-winner:m!bfpa1-slow:m"},
-			Messages: []aipapi.Message{{
-				Role:  aipapi.RoleUser,
-				Parts: []aipapi.Part{aipapi.TextPart("hello")},
-			}},
+			Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "hello")},
 		}
 	}
 	run := func(ctx context.Context) (string, error) {

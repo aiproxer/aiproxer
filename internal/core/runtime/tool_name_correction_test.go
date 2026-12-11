@@ -507,10 +507,7 @@ func TestToolNameCorrection_FinalizerSeesBackendTools(t *testing.T) {
 			}
 			call := &aipapi.Call{
 				Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-				Messages: []aipapi.Message{{
-					Role:  aipapi.RoleUser,
-					Parts: []aipapi.Part{aipapi.TextPart("hi")},
-				}},
+				Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 				Tools: baselineTools,
 				Invocation: aipapi.Invocation{
 					Operation:    aipapi.OperationOpenAIChatCompletions,

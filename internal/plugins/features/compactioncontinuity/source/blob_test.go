@@ -29,15 +29,15 @@ func TestPrepareSpillMatchesInlineAtCanonicalCaps(t *testing.T) {
 			require.NoError(t, err)
 			tailBlob, err := aipapi.NewContentBlob(fixtureTextSpill(tc.tail))
 			require.NoError(t, err)
-			parts := make([]aipapi.Part, tc.parts)
+			parts := make([]aipapi.ContentPart, tc.parts)
 			for i := range parts {
-				parts[i] = aipapi.TextPart(tc.tail)
+				parts[i] = aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: tc.tail}
 			}
-			parts[0] = aipapi.TextPart(tc.text)
-			inline := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: parts}}}
+			parts[0] = aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: tc.text}
+			inline := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: parts}}}
 			spilled := aipapi.CloneCall(inline)
-			spilled.Messages[0].Parts[0] = aipapi.Part{Kind: aipapi.PartText, TextBlob: blob}
-			spilled.Messages[0].Parts[1] = aipapi.Part{Kind: aipapi.PartText, TextBlob: tailBlob}
+			spilled.Items[0].Content[0] = aipapi.ContentPart{Kind: aipapi.ContentPartText, TextBlob: blob}
+			spilled.Items[0].Content[1] = aipapi.ContentPart{Kind: aipapi.ContentPartText, TextBlob: tailBlob}
 			require.NoError(t, inline.Validate())
 			require.NoError(t, spilled.Validate())
 			want, err := Prepare(t.Context(), Input{Call: inline})
@@ -106,8 +106,8 @@ func TestPrepareSpillMatchesInlineWatermarkAndDelta(t *testing.T) {
 	require.NoError(t, err)
 	blob, err := aipapi.NewContentBlob(src)
 	require.NoError(t, err)
-	inline := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: text}}}}}
-	spilled := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, TextBlob: blob}}}}}
+	inline := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: text}}}}}
+	spilled := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, TextBlob: blob}}}}}
 	want, err := Prepare(t.Context(), Input{Call: inline})
 	require.NoError(t, err)
 	require.NotEmpty(t, want.HighWatermark.Digest)
@@ -116,7 +116,7 @@ func TestPrepareSpillMatchesInlineWatermarkAndDelta(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, want, got)
 
-	spilled.Messages = append(spilled.Messages, aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("Decision: retain a second sample.")}})
+	spilled.Items = append(spilled.Items, textItem("", aipapi.RoleUser, "Decision: retain a second sample."))
 	resumed, err := Prepare(t.Context(), Input{Call: spilled, Existing: want.Envelope})
 	require.NoError(t, err)
 	require.Len(t, resumed.Envelope.Entries, 2)
@@ -170,14 +170,14 @@ func TestPrepareSpilledAttachmentHasBoundedAllocations(t *testing.T) {
 
 func TestPrepareSpilledMessageBoundsExtractionAndClassifiesItsTail(t *testing.T) {
 	text := strings.Repeat("ordinary material ", 400000) + "\n\n\nwe decided to change the approach"
-	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(text)}}}}
+	call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: text}}}}}
 	want, err := Prepare(t.Context(), Input{Call: call})
 	require.NoError(t, err)
 	require.Len(t, want.NewEntries, 1)
 	require.Equal(t, EntryUserDecision, want.NewEntries[0].Kind)
 	blob, err := aipapi.NewContentBlob(fixtureTextSpill(text))
 	require.NoError(t, err)
-	call.Messages[0].Parts[0] = aipapi.Part{Kind: aipapi.PartText, TextBlob: blob}
+	call.Items[0].Content[0] = aipapi.ContentPart{Kind: aipapi.ContentPartText, TextBlob: blob}
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
 	got, err := Prepare(t.Context(), Input{Call: call})
