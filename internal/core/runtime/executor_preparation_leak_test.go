@@ -30,10 +30,7 @@ func TestExecutor_PrepareRequest_LeakOnBillingIDFailure(t *testing.T) {
 	call := &aipapi.Call{
 		ID:      "request-leak-test",
 		Session: aipapi.SessionRef{AuthoritativeSessionID: "session-leak-test"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 	}
 
 	ctx := context.WithValue(context.Background(), testInjectBillingErrorKey{}, true)

@@ -92,9 +92,9 @@ func ttftTestExecutor(t *testing.T, backends map[string]execbackend.Backend) *Ex
 
 func ttftTestCall(selector string) *aipapi.Call {
 	return &aipapi.Call{
-		Session:  aipapi.SessionRef{ContinuityKey: "ttft-test"},
-		Route:    aipapi.RouteIntent{Selector: selector},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Session: aipapi.SessionRef{ContinuityKey: "ttft-test"},
+		Route:   aipapi.RouteIntent{Selector: selector},
+		Items:   []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 	}
 }
 

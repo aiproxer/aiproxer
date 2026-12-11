@@ -243,7 +243,7 @@ func TestPhase6_Certification_RealParallelBackendOpenRunsConcurrently(t *testing
 						Operation:    aipapi.OperationOpenAIChatCompletions,
 						DeliveryMode: aipapi.DeliveryModeStreaming,
 					},
-					Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+					Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "hello")},
 				},
 			},
 			bus: ex.Bus,

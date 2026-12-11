@@ -63,7 +63,7 @@ func newEmptyVisibleTurnRetryComposedStream(t *testing.T, ex *Executor, aLegID s
 				ID:         "request-empty-visible-turn-retry",
 				Route:      aipapi.RouteIntent{Selector: "backend-1:model-1"},
 				Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions, DeliveryMode: aipapi.DeliveryModeStreaming},
-				Messages:   testMinimalUserMessages(),
+				Items:      []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 			},
 			aLegID:  aLegID,
 			traceID: "trace-empty-visible-turn-retry",

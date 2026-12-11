@@ -2,7 +2,7 @@ module github.com/aiproxer/aiproxer/connectors/opencode
 
 go 1.26.6
 
-toolchain go1.26.11
+toolchain go1.26.12
 
 require (
 	github.com/aiproxer/aiproxer v0.0.0
@@ -15,7 +15,7 @@ require (
 	github.com/goccy/go-json v0.12.0 // indirect
 	github.com/kr/pretty v0.3.1 // indirect
 	github.com/rogpeppe/go-internal v1.14.1 // indirect
-	golang.org/x/net v0.63.0 // indirect
+	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261202194610-22e8acf14972 // indirect

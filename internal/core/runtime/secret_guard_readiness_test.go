@@ -77,10 +77,7 @@ func TestReadinessReport_secretGuardQuarantineFaultWithoutSecretMaterial(t *test
 	ctx := execview.WithPrincipal(t.Context(), execview.PrincipalView{ID: "user-rd"})
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart(testkit.SyntheticOpenAIAPIKey)},
-		}},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, testkit.SyntheticOpenAIAPIKey)},
 	}
 	_, _ = ex.Execute(ctx, call)
 

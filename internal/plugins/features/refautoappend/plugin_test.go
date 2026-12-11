@@ -34,10 +34,10 @@ func TestRequestTransform_appendsOnNewSessionWithLabel(t *testing.T) {
 	t.Parallel()
 	rtx := refautoappend.NewRequestTransform(refautoappend.Config{FileText: " FROM_FILE"})
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser,
-			Parts: []aipapi.Part{{
-				Kind: aipapi.PartText,
+		Items: []aipapi.Item{{
+			Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{
+				Kind: aipapi.ContentPartText,
 				Text: "hello",
 			}},
 		}},
@@ -53,8 +53,8 @@ func TestRequestTransform_appendsOnNewSessionWithLabel(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if call.Messages[0].Parts[0].Text != "hello FROM_FILE" {
-		t.Fatalf("got %q", call.Messages[0].Parts[0].Text)
+	if call.Items[0].Content[0].Text != "hello FROM_FILE" {
+		t.Fatalf("got %q", call.Items[0].Content[0].Text)
 	}
 }
 
@@ -62,9 +62,10 @@ func TestRequestTransform_noOpWhenNotNew(t *testing.T) {
 	t.Parallel()
 	rtx := refautoappend.NewRequestTransform(refautoappend.Config{FileText: "X"})
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "hi"}},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}},
 		}},
 	}
 	// Session opener may upsert pending on every request; IsNew from secure-session distinguishes
@@ -80,8 +81,8 @@ func TestRequestTransform_noOpWhenNotNew(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if call.Messages[0].Parts[0].Text != "hi" {
-		t.Fatalf("mutated: %q", call.Messages[0].Parts[0].Text)
+	if call.Items[0].Content[0].Text != "hi" {
+		t.Fatalf("mutated: %q", call.Items[0].Content[0].Text)
 	}
 }
 
@@ -89,9 +90,10 @@ func TestRequestTransform_noOpWhenLabelMissing(t *testing.T) {
 	t.Parallel()
 	rtx := refautoappend.NewRequestTransform(refautoappend.Config{FileText: "X"})
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "hi"}},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}},
 		}},
 	}
 	meta := request.RequestMeta{Session: session.SessionView{IsNew: true, Labels: map[string]string{}}}
@@ -100,7 +102,7 @@ func TestRequestTransform_noOpWhenLabelMissing(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if call.Messages[0].Parts[0].Text != "hi" {
-		t.Fatalf("mutated: %q", call.Messages[0].Parts[0].Text)
+	if call.Items[0].Content[0].Text != "hi" {
+		t.Fatalf("mutated: %q", call.Items[0].Content[0].Text)
 	}
 }

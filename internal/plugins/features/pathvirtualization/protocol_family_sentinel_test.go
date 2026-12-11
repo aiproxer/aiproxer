@@ -25,20 +25,17 @@ package pathvirtualization_test
 //
 //   - openresponses            the item-authoritative family, through its own request
 //                              encoder and its own decoder;
-//   - openresponses via the canonical authority bridge
-//                              the SAME family reached from a legacy message-authority
-//                              history through aipapi.ProjectLegacyToOrderedItems, which is
-//                              the bridge an item-authoritative backend applies to an A-leg
-//                              that speaks a message-authority dialect. This is a bridge,
-//                              not a pairing: no frontend and no backend is crossed with
-//                              any other;
+//   - openresponses via a projected fixture
+//                              the SAME family with an opaque tool result, projected to
+//                              ordered Items before the feature runs. This test-only fixture
+//                              projection is not a feature fallback or a runtime ingress claim;
 //   - anthropic-messages       one additional family sentinel, chosen because it is the
 //                              most structurally DIFFERENT legacy-chat adapter available: it
 //                              wraps tool calls in typed content blocks rather than raw
 //                              argument JSON and folds a tool result into a user message.
 //
 // Two families with the same canonical authority form are NOT both instantiated. That is
-// the point: the mutation is a canonical one, so one representative per authority form plus
+// the point: the mutation is a canonical one, so ordered payload variants plus
 // one structurally-different sentinel certifies adapter neutrality for all of them.
 //
 // WHAT IS ASSERTED, AND WHY IT IS NOT VACUOUS
@@ -365,36 +362,6 @@ func famOpaqueResolver(t *testing.T) *pathvirtualization.Resolver {
 type famSurface struct {
 	label    string
 	document func(call aipapi.Call) ([]byte, bool)
-}
-
-// famLegacySurfaces are the two path-bearing surfaces of the legacy chat fixture.
-var famLegacySurfaces = []famSurface{
-	{
-		label: "legacy_tool_call_argument",
-		document: func(call aipapi.Call) ([]byte, bool) {
-			for _, msg := range call.Messages {
-				for _, part := range msg.Parts {
-					if part.Kind == aipapi.PartJSON && part.ToolCallID == famCallID {
-						return part.Content, len(part.Content) > 0
-					}
-				}
-			}
-			return nil, false
-		},
-	},
-	{
-		label: "legacy_tool_result_opaque_text",
-		document: func(call aipapi.Call) ([]byte, bool) {
-			for _, msg := range call.Messages {
-				for _, part := range msg.Parts {
-					if part.Kind == aipapi.PartToolResult && part.ToolCallID == famCallID {
-						return []byte(part.Text), part.Text != ""
-					}
-				}
-			}
-			return nil, false
-		},
-	},
 }
 
 // famItemSurfaces are the two path-bearing surfaces of an item-authoritative trajectory,
@@ -890,7 +857,14 @@ func famOrderedItems(t *testing.T, call aipapi.Call) aipapi.Call {
 // own serialized output, which is the surface requirement 5.2 is about.
 func famAnthropicBody(t *testing.T, call aipapi.Call) ([]byte, error) {
 	t.Helper()
-	params, err := anmessages.ParamsForCall(&call, routing.AttemptCandidate{
+	projected, err := aipapi.AdaptCallForCandidate(call, aipapi.DefaultLegacyProjectionTarget(
+		aipapi.NewBackendCaps(aipapi.CapabilityTools, aipapi.CapabilityStreaming),
+		aipapi.ReasoningReplaySupport{},
+	))
+	if err != nil {
+		return nil, err
+	}
+	params, err := anmessages.ParamsForCall(&projected, routing.AttemptCandidate{
 		Primary: routing.Primary{Model: famModel},
 	})
 	if err != nil {
@@ -907,11 +881,8 @@ func famAnthropicBody(t *testing.T, call aipapi.Call) ([]byte, error) {
 //
 //   - openresponses_item_authority: the item-authoritative family's own encoder and decoder
 //     over the item-authoritative fixture.
-//   - openresponses_via_the_authority_bridge: the SAME family reached from a legacy
-//     message-authority history through the canonical legacy -> ordered-items bridge, which
-//     is the composition an item-authoritative backend performs on an A-leg that speaks a
-//     message-authority dialect. It proves the mutation is not lost at the authority
-//     boundary.
+//   - openresponses_projected_fixture: the SAME family over a test-only projected
+//     ordered fixture carrying an opaque tool result.
 //   - anthropic_messages: one additional family sentinel, chosen because it is the most
 //     structurally different legacy-chat adapter available (typed tool_use blocks, a tool
 //     result folded into a user message). It proves adapter neutrality is a property of the
@@ -951,29 +922,23 @@ func TestProtocolFamilies_CarryTheCanonicalMutationUnchanged(t *testing.T) {
 		}
 	})
 
-	t.Run("openresponses_via_the_authority_bridge", func(t *testing.T) {
+	t.Run("openresponses_projected_fixture", func(t *testing.T) {
 		t.Parallel()
 
-		const label = "openresponses_via_the_authority_bridge"
-		ingress := famLegacyCall()
-		// The rewrite runs under the call's OWN authority, before the bridge. That is the
-		// runtime order requirements.md 5.2 fixes: virtualization precedes candidate
-		// adaptation, and the bridge is part of adaptation.
+		const label = "openresponses_projected_fixture"
+		ordered := famOrderedItems(t, *famLegacyCall())
+		ingress := &ordered
 		rewritten, stats := famRewrite(t, famOpaqueResolver(t), ingress)
 		alias := famAlias(t)
 		famAssertRewroteBothSurfaces(t, label, stats, 2)
 
-		ingressProjected := famOrderedItems(t, *ingress)
-		rewrittenProjected := famOrderedItems(t, *rewritten)
-		_, decoded := famOpenResponsesRoundTrip(t, rewrittenProjected)
-		surface, measured := famPickFirstSurface(t, label, ingressProjected, decoded, famItemSurfaces, alias)
+		_, decoded := famOpenResponsesRoundTrip(t, *rewritten)
+		surface, measured := famPickFirstSurface(t, label, *ingress, decoded, famItemSurfaces, alias)
 		famAssertSurface(t, label, surface, measured, alias)
 		famAssertToolIdentity(t, label, decoded)
 
-		// The withdrawn-rewrite counterpart goes through the same bridge, so the only
-		// variable is the rewrite.
-		_, withheldDecoded := famOpenResponsesRoundTrip(t, famOrderedItems(t, *famWithheld(t, ingress)))
-		_, withheld := famPickFirstSurface(t, label, ingressProjected, withheldDecoded, famItemSurfaces, alias)
+		_, withheldDecoded := famOpenResponsesRoundTrip(t, *famWithheld(t, ingress))
+		_, withheld := famPickFirstSurface(t, label, *ingress, withheldDecoded, famItemSurfaces, alias)
 		famAssertWithheld(t, label, surface, withheld, alias)
 	})
 
@@ -981,7 +946,8 @@ func TestProtocolFamilies_CarryTheCanonicalMutationUnchanged(t *testing.T) {
 		t.Parallel()
 
 		const label = "anthropic_messages"
-		ingress := famLegacyCall()
+		ordered := famOrderedItems(t, *famLegacyCall())
+		ingress := &ordered
 		rewritten, stats := famRewrite(t, famOpaqueResolver(t), ingress)
 		alias := famAlias(t)
 		famAssertRewroteBothSurfaces(t, label, stats, 2)
@@ -1005,7 +971,7 @@ func TestProtocolFamilies_CarryTheCanonicalMutationUnchanged(t *testing.T) {
 		// opaque surface in a text block folded into a user message. That choice of envelope
 		// is not a change to the payload, which is exactly why the wire measurement recovers
 		// the payload from the serialized body rather than expecting a canonical shape there.
-		for _, surface := range famLegacySurfaces {
+		for _, surface := range famItemSurfaces {
 			ingressDoc, ok := surface.document(*ingress)
 			if !ok {
 				t.Fatalf("fixture: the ingress call must carry the %s surface: family=%s surface=%s",

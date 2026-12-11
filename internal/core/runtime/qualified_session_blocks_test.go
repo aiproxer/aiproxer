@@ -162,10 +162,6 @@ func testQualifiedSessionRegistration(t *testing.T, automatic bool) {
 					ctx = execctx.WithDetachedSession(ctx, execctx.DetachedSession{ParentALegID: "a", ParentSessionID: "dept"})
 				}
 				call := freezeCall("ok:m", "a")
-				if local != nil {
-					call.Items = aipapi.NormalizedItems(*call)
-					call.Messages = nil
-				}
 				call.Session.Metadata = map[string]string{"tenant": "a", "department": "dept"}
 				stream, err := ex.Execute(ctx, call)
 				if stream != nil {

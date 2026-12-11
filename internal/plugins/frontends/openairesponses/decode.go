@@ -382,16 +382,6 @@ func decodeCreateRequest(body []byte, opts DecodeOptions, prefix *prefixreuse.Ve
 	return decoded, recorded, nil
 }
 
-func orderedInputItems(route aipapi.RouteIntent, messages []aipapi.Message) ([]aipapi.Item, error) {
-	if len(messages) == 0 {
-		return []aipapi.Item{}, nil
-	}
-	items, _, err := aipapi.ProjectLegacyToOrderedItems(aipapi.Call{
-		Route: route, Messages: messages,
-	}, aipapi.DefaultOrderedItemProjectionTarget())
-	return items, err
-}
-
 func parseReasoningEffort(raw jsoncodec.RawMessage) string {
 	if jsonpresence.IsAbsentOrJSONNull(raw) {
 		return ""
@@ -460,8 +450,7 @@ func parseInstructions(raw jsoncodec.RawMessage) ([]aipapi.Message, error) {
 		if err := jsoncodec.UnmarshalValidated(raw, &s); err != nil {
 			return nil, fmt.Errorf("openairesponses: instructions: %w", err)
 		}
-		s = strings.TrimSpace(s)
-		if s == "" {
+		if strings.TrimSpace(s) == "" {
 			return []aipapi.Message{}, nil
 		}
 		return []aipapi.Message{{
@@ -490,7 +479,7 @@ func parseOrderedInputItem(raw jsoncodec.RawMessage, namespaceTools *namespaceTo
 	if err != nil {
 		return nil, replay, err
 	}
-	items, err := orderedInputItems(aipapi.RouteIntent{Selector: "input"}, []aipapi.Message{message})
+	items, err := inputMessageItems(message)
 	return items, replay, err
 }
 
@@ -734,12 +723,8 @@ func parseContent(raw jsoncodec.RawMessage, role aipapi.Role) ([]aipapi.Part, er
 		if err := jsoncodec.UnmarshalValidated(raw, &s); err != nil {
 			return nil, fmt.Errorf("openairesponses: message content string: %w", err)
 		}
-		trimmed := strings.TrimSpace(s)
-		if trimmed == "" {
+		if strings.TrimSpace(s) == "" {
 			return nil, errors.New("message content string is empty")
-		}
-		if role != aipapi.RoleAssistant {
-			s = trimmed
 		}
 		return []aipapi.Part{aipapi.TextPart(s)}, nil
 	}

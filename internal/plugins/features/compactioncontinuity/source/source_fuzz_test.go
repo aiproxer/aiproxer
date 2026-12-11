@@ -19,7 +19,7 @@ func FuzzPrepareBoundedAndDeterministic(f *testing.F) {
 		cfg := DefaultConfig()
 		cfg.MaxBytes = 256
 		cfg.MaxEntryBytes = 64
-		call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(text)}}}}
+		call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: text}}}}}
 		first, err := Prepare(t.Context(), Input{Call: call, Config: cfg})
 		if err != nil {
 			t.Fatal(err)

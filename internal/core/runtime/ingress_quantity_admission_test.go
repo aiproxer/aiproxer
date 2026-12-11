@@ -113,8 +113,8 @@ func TestRequestAdmit_ReceivesFrontendIngressInputToken(t *testing.T) {
 		accountingapp.ServiceConfig{Mode: accountingapp.ModeLocalOnly},
 		nil,
 		localCountCallOnly{fn: func(_ context.Context, in accountingapp.CountCallInput) (accountingapp.CountResult, error) {
-			if len(in.Call.Messages) == 0 {
-				t.Fatal("count must use frozen FE call messages")
+			if len(in.Call.Items) == 0 {
+				t.Fatal("count must use frozen FE call items")
 			}
 			return accountingapp.CountResult{InputTokens: 123, TotalTokens: 123, TotalTokensPresent: true}, nil
 		}},
@@ -123,11 +123,8 @@ func TestRequestAdmit_ReceivesFrontendIngressInputToken(t *testing.T) {
 	holder := &checkpoint.RequestHolder{}
 	maxOut := 64
 	ingress := aipapi.Call{
-		ID: "req-fe-qty",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("count me")},
-		}},
+		ID:      "req-fe-qty",
+		Items:   []aipapi.Item{textMessageItem(aipapi.RoleUser, "count me")},
 		Options: aipapi.GenerationOptions{MaxOutputTokens: &maxOut},
 	}
 	_, err := holder.CaptureOrReuseFrontendIngress(checkpoint.FrontendIngressInput{
@@ -177,8 +174,8 @@ func TestAttemptAdmit_ReceivesBackendIngressQuantitiesBeforeOpen(t *testing.T) {
 	ex.Preflight = accountingpreflight.NewChecker(authorityAdmissionCountFunc(func(_ context.Context, in accountingapp.CountCallInput) (accountingapp.CountResult, error) {
 		// Distinctive post-hook count: only the final BE-shaped call includes the hook marker.
 		input := 1
-		for _, m := range in.Call.Messages {
-			for _, part := range m.Parts {
+		for _, item := range in.Call.Items {
+			for _, part := range item.Content {
 				if part.Text == "hook-added" {
 					input = 777
 				}
@@ -190,10 +187,7 @@ func TestAttemptAdmit_ReceivesBackendIngressQuantitiesBeforeOpen(t *testing.T) {
 	bus := hooks.New(hooks.Config{
 		RequestPartHooks: []sdk.RequestPartHook{
 			&ingressQtyPartHook{fn: func(_ context.Context, call *aipapi.Call, _ sdk.PartMeta) error {
-				call.Messages = append(call.Messages, aipapi.Message{
-					Role:  aipapi.RoleSystem,
-					Parts: []aipapi.Part{aipapi.TextPart("hook-added")},
-				})
+				call.Items = append(call.Items, textMessageItem(aipapi.RoleSystem, "hook-added"))
 				return nil
 			}},
 		},
@@ -231,10 +225,7 @@ func TestAttemptAdmit_ReceivesBackendIngressQuantitiesBeforeOpen(t *testing.T) {
 						Operation:    aipapi.OperationOpenAIChatCompletions,
 						DeliveryMode: aipapi.DeliveryModeStreaming,
 					},
-					Messages: []aipapi.Message{{
-						Role:  aipapi.RoleUser,
-						Parts: []aipapi.Part{aipapi.TextPart("be basis")},
-					}},
+					Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "be basis")},
 				},
 				metering:         holder,
 				billingCallID:    usageevidence.BillingCallID("bc_ffffffffffffffffffffffffffffffff"),
@@ -283,7 +274,7 @@ func TestAttemptAdmit_ReceivesBackendIngressQuantitiesBeforeOpen(t *testing.T) {
 		t.Fatalf("stored BE quantities input=%d ok=%v", beIn, ok)
 	}
 	postHook := aipapi.CloneCall(req.reqFacts.baseline)
-	postHook.Messages = append(postHook.Messages, aipapi.Message{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("hook-added")}})
+	postHook.Items = append(postHook.Items, textMessageItem(aipapi.RoleSystem, "hook-added"))
 	if err := be.Billable.AssertNotWidened(postHook); err != nil {
 		t.Fatalf("BE freeze must include post-hook messages: %v", err)
 	}

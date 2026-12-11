@@ -54,8 +54,8 @@ func TestExecutorStrictRoutePlanExposureDenialOpensNoProvider(t *testing.T) {
 		},
 	}
 	_, err = ex.Execute(context.Background(), &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "backend:m1|backend:m2"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Route: aipapi.RouteIntent{Selector: "backend:m1|backend:m2"},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	})
 	if !errors.Is(err, runtime.ErrBillingAdmissionDenied) {
 		t.Fatalf("error = %v, want ErrBillingAdmissionDenied", err)

@@ -45,7 +45,7 @@ func runProofAttempt(t *testing.T, call aipapi.Call, exposed bool) proofAttemptR
 		aipapi.CapabilityOrderedItems,
 	)
 	ex.Backends["backend-1"] = be
-	req := authorityOpenRequest(t, leg, &attemptBudget{max: 1})
+	req := orderedAuthorityOpenRequest(t, leg, &attemptBudget{max: 1})
 	holder := &checkpoint.RequestHolder{}
 	req.reqFacts.metering = holder
 	base := req.reqFacts.baseline
@@ -85,10 +85,7 @@ func inlineAttemptCall(text string) aipapi.Call {
 	return aipapi.Call{
 		ID:      "req-attempt-inline",
 		Options: aipapi.GenerationOptions{MaxOutputTokens: &max},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart(text)},
-		}},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: text}}}},
 	}
 }
 
@@ -121,7 +118,7 @@ func TestBackendIngressProof_ExposedInlineKeepsFreezeAndRejectsMutation(t *testi
 		t.Fatalf("exposed attempt lost its content proof: %+v", res.snap)
 	}
 	mutated := inlineAttemptCall("inline history")
-	mutated.Messages[0].Parts[0].Text = "mutated after freeze"
+	mutated.Items[0].Content[0].Text = "mutated after freeze"
 	if err := res.snap.Billable.AssertNotWidened(mutated); !errors.Is(err, checkpoint.ErrUnmeasuredWidening) {
 		t.Fatalf("exposed proof accepted a mutation: %v", err)
 	}
@@ -134,7 +131,7 @@ func TestBackendIngressProof_UnexposedBlobReadFailureStillRejected(t *testing.T)
 		t.Fatal(err)
 	}
 	call := inlineAttemptCall("")
-	call.Messages[0].Parts = []aipapi.Part{{Kind: aipapi.PartText, TextBlob: blob}}
+	call.Items[0].Content = []aipapi.ContentPart{{Kind: aipapi.ContentPartText, TextBlob: blob}}
 	res := runProofAttempt(t, call, false)
 	if res.err == nil {
 		t.Fatal("unexposed unreadable blob was accepted")
@@ -242,7 +239,7 @@ func TestBackendIngressProof_UnexposedMixedBlobValidatesWithoutFreeze(t *testing
 		t.Fatal(err)
 	}
 	call := inlineAttemptCall(strings.Repeat("inline history\n", 100<<10/len("inline history\n")+1))
-	call.Messages[0].Parts = append(call.Messages[0].Parts, aipapi.Part{Kind: aipapi.PartText, TextBlob: blob})
+	call.Items[0].Content = append(call.Items[0].Content, aipapi.ContentPart{Kind: aipapi.ContentPartText, TextBlob: blob})
 	res := runProofAttempt(t, call, false)
 	if res.err != nil {
 		t.Fatal(res.err)

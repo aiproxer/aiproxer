@@ -1,0 +1,17 @@
+{
+  "Instructions": [],
+  "Items": [
+    {
+      "kind": "message",
+      "id": "msg-0",
+      "status": "completed",
+      "role": "user",
+      "content": [
+        {
+          "kind": "text",
+          "text": " x "
+        }
+      ]
+    }
+  ]
+}

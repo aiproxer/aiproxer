@@ -154,10 +154,10 @@ func wireClassesBinding(quoter economics.Quoter, admission sdkbilling.ExposureAd
 func wireClassesCall(id string) *aipapi.Call {
 	maxOut := 2048
 	return &aipapi.Call{
-		ID:       id,
-		Route:    aipapi.RouteIntent{Selector: "backend:model"},
-		Options:  aipapi.GenerationOptions{MaxOutputTokens: &maxOut},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+		ID:      id,
+		Route:   aipapi.RouteIntent{Selector: "backend:model"},
+		Options: aipapi.GenerationOptions{MaxOutputTokens: &maxOut},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 	}
 }
 

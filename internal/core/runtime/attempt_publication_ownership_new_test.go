@@ -306,7 +306,7 @@ func TestReplacementPriorIsTerminalBeforeOpenerAndTerminalEffectsRunOnce(t *test
 					Operation:    aipapi.OperationOpenAIChatCompletions,
 					DeliveryMode: aipapi.DeliveryModeStreaming,
 				},
-				Messages: testMinimalUserMessages(),
+				Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 			},
 			aLegID:  aLegID,
 			traceID: "trace-1",

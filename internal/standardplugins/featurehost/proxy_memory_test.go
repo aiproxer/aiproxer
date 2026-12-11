@@ -171,10 +171,13 @@ const (
 // proxyMemoryTestAcceptedCall is a canonical admitted call whose instructions
 // carry a working-directory line, so DeriveProject yields the test project.
 func proxyMemoryTestAcceptedCall() *aipapi.Call {
-	return &aipapi.Call{Instructions: []aipapi.Message{{
-		Role:  aipapi.RoleSystem,
-		Parts: []aipapi.Part{aipapi.TextPart("Working directory: " + proxyMemoryTestLabel)},
-	}}}
+	return &aipapi.Call{
+		Instructions: []aipapi.Message{{
+			Role:  aipapi.RoleSystem,
+			Parts: []aipapi.Part{aipapi.TextPart("Working directory: " + proxyMemoryTestLabel)},
+		}},
+		Items: []aipapi.Item{},
+	}
 }
 
 // proxyMemoryTestScope is an eligible principal scope for the test principal.
@@ -636,9 +639,9 @@ func TestProxyMemoryCaptureOrderIsIndependentOfCompletionClock(t *testing.T) {
 			cfg.Principals = []string{proxyMemoryTestPrincipal}
 			capture := proxymemory.NewCapture(cfg, h.memory, h.rt.proxyMemoryMetrics, func() time.Time { return h.now }, slog.Default(), nil)
 			old := proxyMemoryTestAcceptedCall()
-			old.Messages = []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("old snapshot")}}}
+			old.Items = []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "old snapshot"}}}}
 			newer := proxyMemoryTestAcceptedCall()
-			newer.Messages = append(old.Messages, aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("new conversation state")}})
+			newer.Items = append(aipapi.CloneCall(*old).Items, aipapi.Item{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "new conversation state"}}})
 			observers := make([]response.StreamObserver, 0, 2)
 			for i, call := range []*aipapi.Call{old, newer} {
 				trace := []string{"old", "new"}[i]
@@ -741,9 +744,9 @@ func TestProxyMemoryFirstTurnDecisionReplaysAcrossGenerationReload(t *testing.T)
 	require.NoError(t, firstCapture.Handle(context.Background(), firstCall, request.RequestMeta{
 		TraceID: "first-turn", Scope: proxyMemoryTestScope(), Session: firstSession,
 	}, request.Services{}))
-	require.NotEmpty(t, firstCall.Instructions[0].Parts[0].Text)
-	require.Contains(t, firstCall.Instructions[0].Parts[0].Text, proxyMemoryTestSummary)
-	require.Contains(t, firstCall.Instructions[0].Parts[0].Text, project.Key)
+	require.NotEmpty(t, firstCall.Items[0].Content[0].Text)
+	require.Contains(t, firstCall.Items[0].Content[0].Text, proxyMemoryTestSummary)
+	require.Contains(t, firstCall.Items[0].Content[0].Text, project.Key)
 
 	// The first generation has not started its writer, so the first-turn decision
 	// is queued but not durable. The bank moves on to a different summary before
@@ -771,9 +774,9 @@ func TestProxyMemoryFirstTurnDecisionReplaysAcrossGenerationReload(t *testing.T)
 	require.NoError(t, secondCapture.Handle(context.Background(), resumedCall, request.RequestMeta{
 		TraceID: "resumed-turn", Scope: proxyMemoryTestScope(), Session: resumedSession,
 	}, request.Services{}))
-	require.Equal(t, firstCall.Instructions[0], resumedCall.Instructions[0],
+	require.Equal(t, firstCall.Items[0], resumedCall.Items[0],
 		"a generation reload must preserve the exact first-turn injection")
-	require.NotContains(t, resumedCall.Instructions[0].Parts[0].Text, newerSummary,
+	require.NotContains(t, resumedCall.Items[0].Content[0].Text, newerSummary,
 		"the resumed request must replay the frozen decision, not the newer bank snapshot")
 }
 
@@ -803,8 +806,8 @@ func TestProxyMemoryGeneration_RequestTransformRecallsPublishedSummary(t *testin
 		TraceID: "first-turn", Scope: proxyMemoryTestScope(), Session: turn,
 	}, request.Services{}))
 
-	require.Contains(t, call.Instructions[0].Parts[0].Text, proxyMemoryTestSummary)
-	require.Contains(t, call.Instructions[0].Parts[0].Text, project.Key)
+	require.Contains(t, call.Items[0].Content[0].Text, proxyMemoryTestSummary)
+	require.Contains(t, call.Items[0].Content[0].Text, project.Key)
 	require.Empty(t, h.steering(t, aLegID), "recall must not persist a conversation overlay")
 	require.Equal(t, 0, h.bootstrapRows(t, aLegID, proxymemory.ID))
 	require.Equal(t, 1.0, h.counter(t, proxymemory.EventInjectMatched))
@@ -838,7 +841,7 @@ func TestProxyMemoryGeneration_ComposesWithModelSystemPrompt(t *testing.T) {
 	require.NoError(t, capture.Handle(context.Background(), call, request.RequestMeta{
 		TraceID: "first-turn", Scope: proxyMemoryTestScope(), Session: turn,
 	}, request.Services{}))
-	require.Contains(t, call.Instructions[0].Parts[0].Text, proxyMemoryTestSummary,
+	require.Contains(t, call.Items[0].Content[0].Text, proxyMemoryTestSummary,
 		"request-transform recall remains separate from stored bootstrap overlays")
 	require.Len(t, h.steering(t, aLegID), 2)
 	require.Equal(t, 1.0, h.counter(t, proxymemory.EventInjectMatched))
@@ -864,7 +867,7 @@ func TestProxyMemoryGeneration_RequestTransformSkipsResumedSessionWithoutDecisio
 	require.NoError(t, capture.Handle(context.Background(), call, request.RequestMeta{
 		TraceID: "resumed-turn", Scope: proxyMemoryTestScope(), Session: proxyMemoryTestSession(aLegID),
 	}, request.Services{}))
-	require.NotContains(t, call.Instructions[0].Parts[0].Text, proxyMemoryTestSummary,
+	require.False(t, proxyMemoryCallCarriesMemory(*call, proxyMemoryTestSummary),
 		"a resumed session without a frozen decision must not recall memory")
 }
 
@@ -990,7 +993,7 @@ func TestProxyMemoryDroppedFirstTurnDecisionNeverReachesTheRequest(t *testing.T)
 		TraceID: "first-turn", Scope: proxyMemoryTestScope(), Session: turn,
 	}, request.Services{}))
 
-	require.NotContains(t, call.Instructions[0].Parts[0].Text, proxyMemoryTestSummary,
+	require.False(t, proxyMemoryCallCarriesMemory(*call, proxyMemoryTestSummary),
 		"a dropped decision must not reach the model request")
 	require.Equal(t, 0.0, h.counter(t, proxymemory.EventInjectMatched),
 		"a dropped decision must not count an injection")
@@ -1032,7 +1035,7 @@ func TestProxyMemoryFailedFirstTurnWriteIsNeverReplayedOnAResumedTurn(t *testing
 			}, request.Services{}))
 			// The decision was admitted to the queue, so the first turn may use
 			// it before its durable write completes.
-			require.Contains(t, call.Instructions[0].Parts[0].Text, proxyMemoryTestSummary)
+			require.Contains(t, call.Items[0].Content[0].Text, proxyMemoryTestSummary)
 			require.Equal(t, 1.0, h.counter(t, proxymemory.EventInjectMatched))
 
 			// The writer fails the durable write. The drain completes before
@@ -1341,7 +1344,7 @@ func TestProxyMemoryCapture_LogHygiene(t *testing.T) {
 	}, request.Services{}), "an admission read failure must fail open")
 	require.Equal(t, 1.0, h.counter(t, proxymemory.EventInjectError))
 	require.Equal(t, 1.0, h.counter(t, proxymemory.EventStoreUnavailable))
-	require.NotContains(t, call.Instructions[0].Parts[0].Text, proxyMemoryTestSummary)
+	require.False(t, proxyMemoryCallCarriesMemory(*call, proxyMemoryTestSummary))
 
 	records := h.logs.snapshot()
 	require.NotEmpty(t, records, "the admission failure must leave an observable diagnostic")

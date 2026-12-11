@@ -174,10 +174,10 @@ func assertProviderReceivedRedactedRequest(t *testing.T, providerCall, before ai
 	if reflect.DeepEqual(providerCall, before) {
 		t.Fatal("provider received the original canonical request")
 	}
-	if len(providerCall.Messages) == 0 || len(providerCall.Messages[0].Parts) == 0 {
+	if len(providerCall.Items) == 0 || len(providerCall.Items[0].Content) == 0 {
 		t.Fatal("provider request lost its user message")
 	}
-	if strings.Contains(providerCall.Messages[0].Parts[0].Text, syntheticBetterLeaksRuntimeGitHubToken) {
+	if strings.Contains(providerCall.Items[0].Content[0].Text, syntheticBetterLeaksRuntimeGitHubToken) {
 		t.Fatal("provider received the unredacted request secret")
 	}
 }

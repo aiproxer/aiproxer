@@ -297,9 +297,7 @@ func newRealClassificationClassifier(t *testing.T, authority featurestate.StateA
 func codingHarnessCall(clientSessionID, text string) *aipapi.Call {
 	return &aipapi.Call{
 		Session: aipapi.SessionRef{ClientSessionID: clientSessionID},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(text)}},
-		},
+		Items:   []aipapi.Item{textMessageItem(aipapi.RoleUser, text)},
 		Tools: []aipapi.ToolDef{
 			{Name: "read_file"},
 			{Name: "edit_file"},

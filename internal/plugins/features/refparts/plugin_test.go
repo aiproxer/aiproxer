@@ -11,11 +11,11 @@ import (
 func TestRequestHook_appendsSuffixToFirstUserText(t *testing.T) {
 	t.Parallel()
 	h := NewRequestPartHook(Config{Suffix: " [x]"})
-	call := &aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "hi"}}}}}
+	call := &aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}}}
 	if err := h.HandleRequestParts(context.Background(), call, sdk.PartMeta{}); err != nil {
 		t.Fatal(err)
 	}
-	if got := call.Messages[0].Parts[0].Text; got != "hi [x]" {
+	if got := call.Items[0].Content[0].Text; got != "hi [x]" {
 		t.Fatalf("text %q", got)
 	}
 }

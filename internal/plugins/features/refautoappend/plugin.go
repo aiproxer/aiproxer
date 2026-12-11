@@ -3,6 +3,7 @@ package refautoappend
 import (
 	"context"
 
+	"github.com/aiproxer/aiproxer/internal/blobread"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	sdk "github.com/aiproxer/aiproxer/pkg/aipsdk/hooks"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/request"
@@ -70,15 +71,26 @@ func (t transform) Handle(_ context.Context, call *aipapi.Call, meta request.Req
 	if t.appends == "" {
 		return nil
 	}
-	for i := range call.Messages {
-		if call.Messages[i].Role != aipapi.RoleUser {
+	for i := range call.Items {
+		item := &call.Items[i]
+		if item.Kind != aipapi.ItemKindMessage || item.Role != aipapi.RoleUser {
 			continue
 		}
-		for j := range call.Messages[i].Parts {
-			if call.Messages[i].Parts[j].Kind == aipapi.PartText {
-				call.Messages[i].Parts[j].Text += t.appends
-				return nil
+		for j := range item.Content {
+			part := &item.Content[j]
+			if part.Kind != aipapi.ContentPartText {
+				continue
 			}
+			text := part.Text
+			if part.TextBlob != nil {
+				var err error
+				text, err = blobread.ReadText(part.TextBlob, aipapi.MaxPartTextBytes)
+				if err != nil {
+					return err
+				}
+			}
+			part.Text, part.TextBlob = text+t.appends, nil
+			return nil
 		}
 	}
 	return nil

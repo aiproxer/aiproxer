@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -138,8 +139,8 @@ func p5ObserveCall() *aipapi.Call {
 	return &aipapi.Call{
 		ID:    "p5-observe",
 		Route: aipapi.RouteIntent{Selector: "be:m"},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("ask")}},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "ask"}}},
 		},
 		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions, DeliveryMode: aipapi.DeliveryModeNonStreaming},
 	}
@@ -149,9 +150,9 @@ func p5RestoreCall(selector string) *aipapi.Call {
 	return &aipapi.Call{
 		ID:    "p5-restore",
 		Route: aipapi.RouteIntent{Selector: selector},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart(p5Visible)}},
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("follow-up")}},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: p5Visible}}},
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "follow-up"}}},
 		},
 		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions, DeliveryMode: aipapi.DeliveryModeNonStreaming},
 	}
@@ -754,8 +755,8 @@ func TestPhase5_disabledNonInterferenceNoFeatureTelemetry(t *testing.T) {
 		t.Fatalf("opens=%d", opened.Load())
 	}
 	p5AssertNoReasoningParticipants(t, ex.RuntimeSnapshot)
-	if !reflectDeepEqualCallMessages(baseline.Messages, call.Messages) {
-		t.Fatal("disabled path must not mutate call messages")
+	if !reflect.DeepEqual(baseline.Items, call.Items) {
+		t.Fatal("disabled path must not mutate call items")
 	}
 	inv := reasoningpreservation.BuildSafeInventory(reasoningpreservation.Config{}, nil)
 	if inv.Enabled || len(inv.AggregateCounters) != 0 {
@@ -850,23 +851,6 @@ func (o *countingFinishObserver) Observe(context.Context, aipapi.Event) error { 
 func (o *countingFinishObserver) Finish(context.Context, response.StreamOutcome) error {
 	o.once.Do(func() { o.finishes.Add(1) })
 	return nil
-}
-
-func reflectDeepEqualCallMessages(a, b []aipapi.Message) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i].Role != b[i].Role || len(a[i].Parts) != len(b[i].Parts) {
-			return false
-		}
-		for j := range a[i].Parts {
-			if a[i].Parts[j].Kind != b[i].Parts[j].Kind || a[i].Parts[j].Text != b[i].Parts[j].Text {
-				return false
-			}
-		}
-	}
-	return true
 }
 
 var (

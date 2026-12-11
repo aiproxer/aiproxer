@@ -138,8 +138,8 @@ func TestTask32TerminalEconomics_OldAttemptCallbackMetersOnlyOldBLeg(t *testing.
 	for _, blegID := range []string{"b-old-meter", "b-next-meter"} {
 		if _, err := holder.StoreBackendIngress(checkpoint.BackendIngressInput{
 			Call: aipapi.Call{
-				ID:       "request-meter",
-				Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+				ID:    "request-meter",
+				Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "hello")},
 			},
 			AttemptID:    blegID,
 			BLegID:       blegID,

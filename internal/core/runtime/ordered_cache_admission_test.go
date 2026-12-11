@@ -24,8 +24,10 @@ func orderedCacheRuntimeCall(t *testing.T) aipapi.Call {
 	if err != nil {
 		t.Fatal(err)
 	}
+	item := textMessageItem(aipapi.RoleUser, "hello")
+	item.MessageEnvelope = &aipapi.MessageEnvelope{GroupID: "cache-message", Count: 1, Origin: aipapi.MessageOriginMessages, Role: aipapi.RoleUser}
 	return aipapi.Call{
-		Messages:           []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+		Items:              []aipapi.Item{item},
 		SemanticExtensions: []aipapi.SemanticExtension{ext},
 	}
 }

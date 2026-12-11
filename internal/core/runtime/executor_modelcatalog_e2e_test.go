@@ -63,10 +63,7 @@ func TestExecutor_catalogNoMatch_opensWithBackendCapabilities(t *testing.T) {
 	}
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "be:some-model"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 	s, err := ex.Execute(context.Background(), call)
 	if err != nil {
@@ -124,10 +121,7 @@ func TestExecutor_sequentialExecutes_seeNewCatalogGenerations(t *testing.T) {
 	}
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "be:m1"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("a")},
-		}},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "a")},
 	}
 	s1, err := ex.Execute(context.Background(), call)
 	_, _ = aipapi.Collect(context.Background(), mustStream(t, s1, err))

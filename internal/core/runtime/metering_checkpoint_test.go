@@ -39,7 +39,9 @@ func (mutateSubmitHook) ID() string                        { return "mutate_subm
 func (mutateSubmitHook) Order() int                        { return 0 }
 func (mutateSubmitHook) FailureMode() sdkhooks.FailureMode { return sdkhooks.FailClosed }
 func (mutateSubmitHook) Handle(_ context.Context, call *aipapi.Call, _ *sdkhooks.SubmitMeta) (sdkhooks.SubmitDecision, error) {
-	if call != nil && len(call.Messages) > 0 && len(call.Messages[0].Parts) > 0 {
+	if call != nil && len(call.Items) > 0 && len(call.Items[0].Content) > 0 {
+		call.Items[0].Content[0].Text = "after-submit"
+	} else if call != nil && len(call.Messages) > 0 && len(call.Messages[0].Parts) > 0 {
 		call.Messages[0].Parts[0].Text = "after-submit"
 	} else if call != nil && call.HasItemAuthority() {
 		call.Items = append(call.Items, aipapi.Item{
@@ -70,11 +72,8 @@ func TestPrepareSubmitAndALeg_capturesFrontendIngressBeforeSubmit(t *testing.T) 
 
 	ctx := execview.WithPrincipal(context.Background(), execview.PrincipalView{ID: "user-z"})
 	call := &aipapi.Call{
-		ID: "req-fe-ingress",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("before-submit")},
-		}},
+		ID:    "req-fe-ingress",
+		Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "before-submit")},
 	}
 	beforeSubmit := aipapi.CloneCall(*call)
 	_, baseline, _, _, outCtx, err := ex.prepareSubmitAndALeg(ctx, ex.Bus, call)
@@ -98,8 +97,8 @@ func TestPrepareSubmitAndALeg_capturesFrontendIngressBeforeSubmit(t *testing.T) 
 	if fe.Billable != (checkpoint.BillableFreeze{}) {
 		t.Fatalf("inline frontend capture must not compute an unconsumed proof: %+v", fe.Billable)
 	}
-	if baseline.Messages[0].Parts[0].Text != "after-submit" {
-		t.Fatalf("post-submit baseline=%q want after-submit", baseline.Messages[0].Parts[0].Text)
+	if baseline.Items[0].Content[0].Text != "after-submit" {
+		t.Fatalf("post-submit baseline=%q want after-submit", baseline.Items[0].Content[0].Text)
 	}
 }
 
@@ -169,7 +168,7 @@ func TestMeteringCheckpoint_OrderedReasoningRemainsExecutable(t *testing.T) {
 type checkpointCustomerCounter struct{ stubStreamCounter }
 
 func (c checkpointCustomerCounter) CountCall(_ context.Context, in accountingapp.CountCallInput) (accountingapp.CountResult, error) {
-	if len(in.Call.Messages) > 0 && in.Call.Messages[0].Parts[0].Text == "before-submit" {
+	if len(in.Call.Items) > 0 && in.Call.Items[0].Content[0].Text == "before-submit" {
 		return accountingapp.CountResult{InputTokens: 71}, nil
 	}
 	if in.Call.PreviousResponseID == "parent" && len(in.Call.Items) == 0 && len(in.Call.Messages) == 0 {
@@ -243,8 +242,8 @@ func TestMeteringCheckpoint_DetachedCustomerUsageRemainsPreSubmit(t *testing.T) 
 	rec := &recordingMeter{}
 	ex.MeteringRecorder = rec
 	ex.Backends = map[string]execbackend.Backend{
-		"test": {Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming), Open: func(_ context.Context, call aipapi.Call, _ routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
-			if got := call.Messages[0].Parts[0].Text; got != "after-submit" {
+		"test": {Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityOrderedItems), Open: func(_ context.Context, call aipapi.Call, _ routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
+			if got := call.Items[0].Content[0].Text; got != "after-submit" {
 				t.Errorf("backend got %q; want post-submit call", got)
 			}
 			return aipapi.NewFixedEventStream([]aipapi.Event{
@@ -258,7 +257,7 @@ func TestMeteringCheckpoint_DetachedCustomerUsageRemainsPreSubmit(t *testing.T) 
 	ctx := execctx.WithDetachedSession(t.Context(), execctx.DetachedSession{})
 	stream, err := ex.Execute(ctx, &aipapi.Call{
 		ID: "test-detached-metering", Route: aipapi.RouteIntent{Selector: "test:model"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("before-submit")}}},
+		Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "before-submit")},
 	})
 	if err != nil {
 		t.Fatal(err)

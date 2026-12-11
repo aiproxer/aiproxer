@@ -39,10 +39,10 @@ func TestDetectPiFromPromptMarkers(t *testing.T) {
 	t.Parallel()
 	prompt := "You are an expert coding assistant operating inside pi, a coding agent harness.\nAvailable tools:\n- bash: Execute bash commands\nGuidelines:\nbe concise"
 	in := detectCompatInput(&aipapi.Call{
-		Messages: []aipapi.Message{{
+		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions}, Items: orderedFixtureItems([]aipapi.Message{{
 			Role:  aipapi.RoleSystem,
 			Parts: []aipapi.Part{aipapi.TextPart(prompt)},
-		}},
+		}}),
 	})
 	if !piPromptMatch(in) {
 		t.Fatal("expected Pi detection from prompt markers")
@@ -70,10 +70,10 @@ func TestApplyCompat_openCodeWinsOverDroidTools(t *testing.T) {
 			Role:  aipapi.RoleSystem,
 			Parts: []aipapi.Part{aipapi.TextPart("Base instructions")},
 		}},
-		Messages: []aipapi.Message{{
+		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions}, Items: orderedFixtureItems([]aipapi.Message{{
 			Role:  aipapi.RoleUser,
 			Parts: []aipapi.Part{aipapi.TextPart("hello")},
-		}},
+		}}),
 		Tools: []aipapi.ToolDef{
 			{Name: "Read"},
 			{Name: "Execute"},
@@ -101,10 +101,10 @@ func TestApplyCompat_piWinsOverDroidTools(t *testing.T) {
 			Role:  aipapi.RoleSystem,
 			Parts: []aipapi.Part{aipapi.TextPart("Base instructions")},
 		}},
-		Messages: []aipapi.Message{{
+		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions}, Items: orderedFixtureItems([]aipapi.Message{{
 			Role:  aipapi.RoleUser,
 			Parts: []aipapi.Part{aipapi.TextPart("hello")},
-		}},
+		}}),
 		Tools: []aipapi.ToolDef{
 			{Name: "Read"},
 			{Name: "Execute"},
@@ -128,13 +128,13 @@ func TestApplyCompat_piWinsOverDroidTools(t *testing.T) {
 			Role:  aipapi.RoleSystem,
 			Parts: []aipapi.Part{aipapi.TextPart("Base instructions")},
 		}},
-		Messages: []aipapi.Message{{
+		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions}, Items: orderedFixtureItems([]aipapi.Message{{
 			Role:  aipapi.RoleSystem,
 			Parts: []aipapi.Part{aipapi.TextPart(piPrompt)},
 		}, {
 			Role:  aipapi.RoleUser,
 			Parts: []aipapi.Part{aipapi.TextPart("hello")},
-		}},
+		}}),
 		Tools: []aipapi.ToolDef{
 			{Name: "Read"},
 			{Name: "Execute"},
@@ -158,10 +158,10 @@ func TestApplyCompat_genericToolsDoNotTriggerDroid(t *testing.T) {
 			Role:  aipapi.RoleSystem,
 			Parts: []aipapi.Part{aipapi.TextPart("Base instructions")},
 		}},
-		Messages: []aipapi.Message{{
+		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions}, Items: orderedFixtureItems([]aipapi.Message{{
 			Role:  aipapi.RoleUser,
 			Parts: []aipapi.Part{aipapi.TextPart("hello")},
-		}},
+		}}),
 		Tools: []aipapi.ToolDef{
 			{Name: "Read"},
 			{Name: "Execute"},
@@ -189,10 +189,10 @@ func TestRequestPartHook_noopWhenBackendNotOpenAICodex(t *testing.T) {
 			Role:  aipapi.RoleSystem,
 			Parts: []aipapi.Part{aipapi.TextPart("Base instructions")},
 		}},
-		Messages: []aipapi.Message{{
+		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions}, Items: orderedFixtureItems([]aipapi.Message{{
 			Role:  aipapi.RoleUser,
 			Parts: []aipapi.Part{aipapi.TextPart("hello")},
-		}},
+		}}),
 		Tools: []aipapi.ToolDef{{Name: "bash"}},
 		Extensions: map[string]json.RawMessage{
 			extAgentKey: json.RawMessage(`"opencode"`),
@@ -203,7 +203,7 @@ func TestRequestPartHook_noopWhenBackendNotOpenAICodex(t *testing.T) {
 	if after := joinInstructionText(call.Instructions); after != before {
 		t.Fatalf("instructions changed for non-codex backend: before=%q after=%q", before, after)
 	}
-	if strings.Contains(joinInstructionText(call.Messages), "OpenCode compatibility mode") {
+	if strings.Contains(joinInstructionText(fixtureMessages(call)), "OpenCode compatibility mode") {
 		t.Fatal("expected no bridge message for non-codex backend")
 	}
 }
@@ -215,10 +215,10 @@ func TestRequestPartHook_mutatesWhenBackendIsOpenAICodex(t *testing.T) {
 			Role:  aipapi.RoleSystem,
 			Parts: []aipapi.Part{aipapi.TextPart("Base instructions")},
 		}},
-		Messages: []aipapi.Message{{
+		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions}, Items: orderedFixtureItems([]aipapi.Message{{
 			Role:  aipapi.RoleUser,
 			Parts: []aipapi.Part{aipapi.TextPart("hello")},
-		}},
+		}}),
 		Tools: []aipapi.ToolDef{{Name: "bash"}},
 		Extensions: map[string]json.RawMessage{
 			extAgentKey: json.RawMessage(`"opencode"`),
@@ -241,7 +241,7 @@ func TestApplyOpenCodeCompat_dedupBridgeOrphanToolOutput(t *testing.T) {
 			Role:  aipapi.RoleSystem,
 			Parts: []aipapi.Part{aipapi.TextPart("Base instructions")},
 		}},
-		Messages: []aipapi.Message{
+		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions}, Items: orderedFixtureItems([]aipapi.Message{
 			{
 				Role:  aipapi.RoleSystem,
 				Parts: []aipapi.Part{aipapi.TextPart("OpenCode tool environment prompt for bash and edit tools")},
@@ -258,7 +258,7 @@ func TestApplyOpenCodeCompat_dedupBridgeOrphanToolOutput(t *testing.T) {
 				Role:  aipapi.RoleUser,
 				Parts: []aipapi.Part{aipapi.TextPart("hello")},
 			},
-		},
+		}),
 		Tools: []aipapi.ToolDef{{Name: "bash"}},
 		Extensions: map[string]json.RawMessage{
 			extAgentKey: json.RawMessage(`"opencode"`),
@@ -277,11 +277,11 @@ func TestApplyOpenCodeCompat_dedupBridgeOrphanToolOutput(t *testing.T) {
 	if strings.Count(instructions, "OpenCode compatibility mode") != 1 {
 		t.Fatalf("instructions: %q", instructions)
 	}
-	if call.Messages[0].Role != aipapi.RoleSystem || !strings.Contains(messageText(call.Messages[0]), "OpenCode compatibility mode") {
-		t.Fatalf("expected bridge system message first: %#v", call.Messages[0])
+	if fixtureMessages(call)[0].Role != aipapi.RoleSystem || !strings.Contains(messageText(fixtureMessages(call)[0]), "OpenCode compatibility mode") {
+		t.Fatalf("expected bridge system message first: %#v", fixtureMessages(call)[0])
 	}
 	foundOrphan := false
-	for _, m := range call.Messages {
+	for _, m := range fixtureMessages(call) {
 		if strings.Contains(messageText(m), "Prior tool output") {
 			foundOrphan = true
 		}
@@ -316,19 +316,19 @@ func TestApplyOpenCodeCompat_keepsToolResultForChatCompletionsToolCall(t *testin
 			Role:  aipapi.RoleSystem,
 			Parts: []aipapi.Part{aipapi.TextPart("Base instructions")},
 		}},
-		Messages: []aipapi.Message{
+		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions}, Items: orderedFixtureItems([]aipapi.Message{
 			{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("OpenCode tool environment prompt for bash and edit tools")}},
 			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("run it")}},
 			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{
-				Kind:    aipapi.PartJSON,
-				Content: json.RawMessage(`{"id":"call_abc","type":"function","function":{"name":"bash","arguments":"{\"command\":\"echo pong\"}"}}`),
+				Kind:       aipapi.PartJSON,
+				ToolCallID: "call_abc", ToolName: "bash", Content: json.RawMessage(`{"command":"echo pong"}`),
 			}}},
 			{Role: aipapi.RoleTool, Parts: []aipapi.Part{{
 				Kind:       aipapi.PartToolResult,
 				ToolCallID: "call_abc",
 				Content:    json.RawMessage(`{"status":"ok"}`),
 			}}},
-		},
+		}),
 		Tools: []aipapi.ToolDef{{Name: "bash"}},
 		Extensions: map[string]json.RawMessage{
 			extAgentKey: json.RawMessage(`"opencode"`),
@@ -337,7 +337,7 @@ func TestApplyOpenCodeCompat_keepsToolResultForChatCompletionsToolCall(t *testin
 	runHook(t, call, targetBackendID)
 
 	preserved := false
-	for _, m := range call.Messages {
+	for _, m := range fixtureMessages(call) {
 		if m.Role != aipapi.RoleTool {
 			continue
 		}
@@ -348,11 +348,11 @@ func TestApplyOpenCodeCompat_keepsToolResultForChatCompletionsToolCall(t *testin
 		}
 	}
 	if !preserved {
-		t.Fatalf("expected tool result for call_abc preserved as RoleTool: %#v", call.Messages)
+		t.Fatalf("expected tool result for call_abc preserved as RoleTool: %#v", fixtureMessages(call))
 	}
-	for _, m := range call.Messages {
+	for _, m := range fixtureMessages(call) {
 		if strings.Contains(messageText(m), "Prior tool output") {
-			t.Fatalf("tool result matching a chat-completions tool call must not be treated as orphaned: %#v", call.Messages)
+			t.Fatalf("tool result matching a chat-completions tool call must not be treated as orphaned: %#v", fixtureMessages(call))
 		}
 	}
 }
@@ -368,11 +368,11 @@ func TestApplyOpenCodeCompat_preservesMatchedToolProtocolWithTools(t *testing.T)
 			Role:  aipapi.RoleSystem,
 			Parts: []aipapi.Part{aipapi.TextPart("Base instructions")},
 		}},
-		Messages: []aipapi.Message{
+		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions}, Items: orderedFixtureItems([]aipapi.Message{
 			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("old request")}},
 			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{
-				Kind:    aipapi.PartJSON,
-				Content: json.RawMessage(`{"id":"old_call","type":"function","function":{"name":"grep","arguments":"{\"pattern\":\"old\"}"}}`),
+				Kind:       aipapi.PartJSON,
+				ToolCallID: "old_call", ToolName: "grep", Content: json.RawMessage(`{"pattern":"old"}`),
 			}}},
 			{Role: aipapi.RoleTool, Parts: []aipapi.Part{{
 				Kind:       aipapi.PartToolResult,
@@ -381,15 +381,15 @@ func TestApplyOpenCodeCompat_preservesMatchedToolProtocolWithTools(t *testing.T)
 			}}},
 			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("current request")}},
 			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{
-				Kind:    aipapi.PartJSON,
-				Content: json.RawMessage(`{"id":"active_call","type":"function","function":{"name":"grep","arguments":"{\"pattern\":\"active\"}"}}`),
+				Kind:       aipapi.PartJSON,
+				ToolCallID: "active_call", ToolName: "grep", Content: json.RawMessage(`{"pattern":"active"}`),
 			}}},
 			{Role: aipapi.RoleTool, Parts: []aipapi.Part{{
 				Kind:       aipapi.PartToolResult,
 				ToolCallID: "active_call",
 				Content:    json.RawMessage(`{"active":true}`),
 			}}},
-		},
+		}),
 		Tools: []aipapi.ToolDef{{Name: "grep"}},
 		Extensions: map[string]json.RawMessage{
 			extAgentKey: json.RawMessage(`"opencode"`),
@@ -397,10 +397,10 @@ func TestApplyOpenCodeCompat_preservesMatchedToolProtocolWithTools(t *testing.T)
 	}
 	runHook(t, call, targetBackendID)
 
-	for _, m := range call.Messages {
+	for _, m := range fixtureMessages(call) {
 		if m.Role == aipapi.RoleAssistant {
 			for _, p := range m.Parts {
-				if p.Kind == aipapi.PartJSON && strings.Contains(string(p.Content), `"type":"function"`) {
+				if p.Kind == aipapi.PartJSON && p.ToolCallID != "" && p.ToolName != "" {
 					return
 				}
 			}
@@ -421,18 +421,18 @@ func TestApplyOpenCodeCompat_flattensNoToolsToolHistoryAsConversation(t *testing
 			Role:  aipapi.RoleSystem,
 			Parts: []aipapi.Part{aipapi.TextPart("Base instructions")},
 		}},
-		Messages: []aipapi.Message{
+		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions}, Items: orderedFixtureItems([]aipapi.Message{
 			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("inspect logs")}},
 			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{
-				Kind:    aipapi.PartJSON,
-				Content: json.RawMessage(`{"id":"call_abc","type":"function","function":{"name":"grep","arguments":"{\"pattern\":\"error\"}"}}`),
+				Kind:       aipapi.PartJSON,
+				ToolCallID: "call_abc", ToolName: "grep", Content: json.RawMessage(`{"pattern":"error"}`),
 			}}},
 			{Role: aipapi.RoleTool, Parts: []aipapi.Part{{
 				Kind:       aipapi.PartToolResult,
 				ToolCallID: "call_abc",
 				Content:    json.RawMessage(`{"matches":100}`),
 			}}},
-		},
+		}),
 		Extensions: map[string]json.RawMessage{
 			extAgentKey: json.RawMessage(`"opencode"`),
 		},
@@ -443,7 +443,7 @@ func TestApplyOpenCodeCompat_flattensNoToolsToolHistoryAsConversation(t *testing
 	if !strings.Contains(instructions, openCodeBridgeMarker) {
 		t.Fatalf("expected OpenCode bridge in instructions: %q", instructions)
 	}
-	for _, m := range call.Messages {
+	for _, m := range fixtureMessages(call) {
 		if m.Role == aipapi.RoleAssistant {
 			for _, p := range m.Parts {
 				if p.Kind == aipapi.PartJSON {
@@ -462,18 +462,18 @@ func TestApplyOpenCodeCompat_noToolsAddsTextualToolCallGuard(t *testing.T) {
 			Role:  aipapi.RoleSystem,
 			Parts: []aipapi.Part{aipapi.TextPart("Base instructions")},
 		}},
-		Messages: []aipapi.Message{
+		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions}, Items: orderedFixtureItems([]aipapi.Message{
 			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("inspect logs")}},
 			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{
-				Kind:    aipapi.PartJSON,
-				Content: json.RawMessage(`{"id":"call_abc","type":"function","function":{"name":"grep","arguments":"{\"pattern\":\"error\"}"}}`),
+				Kind:       aipapi.PartJSON,
+				ToolCallID: "call_abc", ToolName: "grep", Content: json.RawMessage(`{"pattern":"error"}`),
 			}}},
 			{Role: aipapi.RoleTool, Parts: []aipapi.Part{{
 				Kind:       aipapi.PartToolResult,
 				ToolCallID: "call_abc",
 				Content:    json.RawMessage(`{"matches":100}`),
 			}}},
-		},
+		}),
 		Extensions: map[string]json.RawMessage{
 			extAgentKey: json.RawMessage(`"opencode"`),
 		},
@@ -491,8 +491,8 @@ func TestApplyOpenCodeCompat_noToolsAddsTextualToolCallGuard(t *testing.T) {
 			t.Fatalf("instructions missing %q: %q", want, instructions)
 		}
 	}
-	if call.Messages[0].Role != aipapi.RoleSystem || !strings.Contains(messageText(call.Messages[0]), openCodeBridgeMarker) {
-		t.Fatalf("expected bridge system message first: %#v", call.Messages[0])
+	if fixtureMessages(call)[0].Role != aipapi.RoleSystem || !strings.Contains(messageText(fixtureMessages(call)[0]), openCodeBridgeMarker) {
+		t.Fatalf("expected bridge system message first: %#v", fixtureMessages(call)[0])
 	}
 }
 
@@ -503,18 +503,18 @@ func TestApplyCompat_noMarkerNoToolsToolHistoryAddsTextualToolCallGuard(t *testi
 			Role:  aipapi.RoleSystem,
 			Parts: []aipapi.Part{aipapi.TextPart("Base instructions")},
 		}},
-		Messages: []aipapi.Message{
+		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions}, Items: orderedFixtureItems([]aipapi.Message{
 			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("inspect logs")}},
 			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{
-				Kind:    aipapi.PartJSON,
-				Content: json.RawMessage(`{"id":"call_abc","type":"function","function":{"name":"grep","arguments":"{\"pattern\":\"error\"}"}}`),
+				Kind:       aipapi.PartJSON,
+				ToolCallID: "call_abc", ToolName: "grep", Content: json.RawMessage(`{"pattern":"error"}`),
 			}}},
 			{Role: aipapi.RoleTool, Parts: []aipapi.Part{{
 				Kind:       aipapi.PartToolResult,
 				ToolCallID: "call_abc",
 				Content:    json.RawMessage(`{"matches":100}`),
 			}}},
-		},
+		}),
 	}
 	runHook(t, call, targetBackendID)
 
@@ -537,10 +537,10 @@ func TestApplyCompat_noMarkerNoToolsPlainChatDoesNotAddOpenCodeGuard(t *testing.
 			Role:  aipapi.RoleSystem,
 			Parts: []aipapi.Part{aipapi.TextPart("Base instructions")},
 		}},
-		Messages: []aipapi.Message{{
+		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions}, Items: orderedFixtureItems([]aipapi.Message{{
 			Role:  aipapi.RoleUser,
 			Parts: []aipapi.Part{aipapi.TextPart("hello")},
-		}},
+		}}),
 	}
 	runHook(t, call, targetBackendID)
 	if instructions := joinInstructionText(call.Instructions); strings.Contains(instructions, openCodeBridgeMarker) {
@@ -556,7 +556,7 @@ func TestApplyPiCompat_dedupBridgeNotDuplicated(t *testing.T) {
 			Role:  aipapi.RoleSystem,
 			Parts: []aipapi.Part{aipapi.TextPart("Base instructions")},
 		}},
-		Messages: []aipapi.Message{
+		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions}, Items: orderedFixtureItems([]aipapi.Message{
 			{
 				Role:  aipapi.RoleSystem,
 				Parts: []aipapi.Part{aipapi.TextPart(piPrompt)},
@@ -565,7 +565,7 @@ func TestApplyPiCompat_dedupBridgeNotDuplicated(t *testing.T) {
 				Role:  aipapi.RoleUser,
 				Parts: []aipapi.Part{aipapi.TextPart("hello")},
 			},
-		},
+		}),
 		Tools: []aipapi.ToolDef{{Name: "bash"}, {Name: "read"}},
 	}
 	runHook(t, call, targetBackendID)
@@ -599,7 +599,7 @@ func TestApplyDroidCompat_bridgeFromTools(t *testing.T) {
 			Role:  aipapi.RoleSystem,
 			Parts: []aipapi.Part{aipapi.TextPart("Base instructions")},
 		}},
-		Messages: []aipapi.Message{
+		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions}, Items: orderedFixtureItems([]aipapi.Message{
 			{
 				Role:  aipapi.RoleSystem,
 				Parts: []aipapi.Part{aipapi.TextPart("You are Factory Droid. Use Execute and TodoWrite for tasks.")},
@@ -608,7 +608,7 @@ func TestApplyDroidCompat_bridgeFromTools(t *testing.T) {
 				Role:  aipapi.RoleUser,
 				Parts: []aipapi.Part{aipapi.TextPart("hello")},
 			},
-		},
+		}),
 		Tools: []aipapi.ToolDef{{Name: "Read"}, {Name: "Execute"}},
 	}
 	runHook(t, call, targetBackendID)
@@ -640,10 +640,10 @@ func TestRequestPartHook_openCodeCompatPayloadShape(t *testing.T) {
 	t.Parallel()
 	call := aipapi.Call{
 		Extensions: map[string]json.RawMessage{extAgentKey: json.RawMessage(`"opencode"`)},
-		Messages: []aipapi.Message{{
+		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions}, Items: orderedFixtureItems([]aipapi.Message{{
 			Role:  aipapi.RoleUser,
 			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		}}),
 		Tools: []aipapi.ToolDef{{Name: "bash"}},
 	}
 	runHook(t, &call, targetBackendID)
@@ -658,10 +658,10 @@ func TestApplyCompat_setsIgnoreUnsupportedGenParamsExt(t *testing.T) {
 	maxTok := 512
 	call := &aipapi.Call{
 		Extensions: map[string]json.RawMessage{extAgentKey: json.RawMessage(`"opencode"`)},
-		Messages: []aipapi.Message{{
+		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions}, Items: orderedFixtureItems([]aipapi.Message{{
 			Role:  aipapi.RoleUser,
 			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		}}),
 		Options: aipapi.GenerationOptions{MaxOutputTokens: &maxTok},
 	}
 	runHook(t, call, targetBackendID)
@@ -679,10 +679,10 @@ func TestRequestPartHook_codexBackendSetsIgnoreUnsupportedGenParamsWithoutClient
 	t.Parallel()
 	maxTok := 512
 	call := &aipapi.Call{
-		Messages: []aipapi.Message{{
+		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions}, Items: orderedFixtureItems([]aipapi.Message{{
 			Role:  aipapi.RoleUser,
 			Parts: []aipapi.Part{aipapi.TextPart("summarize prior context")},
-		}},
+		}}),
 		Options: aipapi.GenerationOptions{MaxOutputTokens: &maxTok},
 	}
 	runHook(t, call, targetBackendID)
@@ -700,10 +700,10 @@ func TestRequestPartHook_nonCodexBackendDoesNotSetIgnoreUnsupportedGenParamsWith
 	t.Parallel()
 	maxTok := 512
 	call := &aipapi.Call{
-		Messages: []aipapi.Message{{
+		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions}, Items: orderedFixtureItems([]aipapi.Message{{
 			Role:  aipapi.RoleUser,
 			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		}}),
 		Options: aipapi.GenerationOptions{MaxOutputTokens: &maxTok},
 	}
 	runHook(t, call, "openai-responses")
@@ -728,10 +728,10 @@ func TestDetectHermesFromExactIdentityPrompt(t *testing.T) {
 	t.Parallel()
 	identity := "You are Hermes Agent, an intelligent AI assistant created by Nous Research."
 	in := detectCompatInput(&aipapi.Call{
-		Messages: []aipapi.Message{{
+		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions}, Items: orderedFixtureItems([]aipapi.Message{{
 			Role:  aipapi.RoleSystem,
 			Parts: []aipapi.Part{aipapi.TextPart(identity + " Be helpful.")},
-		}},
+		}}),
 	})
 	if !hermesPromptMatch(in) {
 		t.Fatal("expected Hermes detection from exact identity prompt")
@@ -741,10 +741,10 @@ func TestDetectHermesFromExactIdentityPrompt(t *testing.T) {
 func TestDetectHermesIgnoresGenericMention(t *testing.T) {
 	t.Parallel()
 	in := detectCompatInput(&aipapi.Call{
-		Messages: []aipapi.Message{{
+		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions}, Items: orderedFixtureItems([]aipapi.Message{{
 			Role:  aipapi.RoleSystem,
 			Parts: []aipapi.Part{aipapi.TextPart("You are a helpful assistant. Mention Hermes in your reply.")},
-		}},
+		}}),
 	})
 	if hermesAgentMatch(in) || hermesPromptMatch(in) {
 		t.Fatal("generic Hermes mention must not trigger detection")
@@ -758,10 +758,10 @@ func TestRequestPartHook_noopForHermesOnNonCodexBackend(t *testing.T) {
 			Role:  aipapi.RoleSystem,
 			Parts: []aipapi.Part{aipapi.TextPart("Base instructions")},
 		}},
-		Messages: []aipapi.Message{{
+		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions}, Items: orderedFixtureItems([]aipapi.Message{{
 			Role:  aipapi.RoleUser,
 			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		}}),
 		Tools: []aipapi.ToolDef{{Name: "bash"}},
 		Extensions: map[string]json.RawMessage{
 			extAgentKey: json.RawMessage(`"hermes-agent/1.0"`),
@@ -775,7 +775,7 @@ func TestRequestPartHook_noopForHermesOnNonCodexBackend(t *testing.T) {
 	if _, ok := call.Extensions[extCodexToolStrictKey]; ok {
 		t.Fatal("tool_strict extension must not be set for non-codex backend")
 	}
-	if strings.Contains(joinInstructionText(call.Messages), hermesBridgeMarker) {
+	if strings.Contains(joinInstructionText(fixtureMessages(call)), hermesBridgeMarker) {
 		t.Fatal("expected no Hermes bridge message for non-codex backend")
 	}
 }
@@ -788,13 +788,13 @@ func TestApplyHermesCompat_idempotentBridgeCountOne(t *testing.T) {
 			Role:  aipapi.RoleSystem,
 			Parts: []aipapi.Part{aipapi.TextPart("Base instructions")},
 		}},
-		Messages: []aipapi.Message{{
+		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions}, Items: orderedFixtureItems([]aipapi.Message{{
 			Role:  aipapi.RoleSystem,
 			Parts: []aipapi.Part{aipapi.TextPart(identity)},
 		}, {
 			Role:  aipapi.RoleUser,
 			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		}}),
 		Tools: []aipapi.ToolDef{{Name: "bash"}},
 		Extensions: map[string]json.RawMessage{
 			extAgentKey: json.RawMessage(`"hermes-agent/1.0"`),
@@ -807,7 +807,7 @@ func TestApplyHermesCompat_idempotentBridgeCountOne(t *testing.T) {
 	if strings.Count(instructions, hermesBridgeMarker) != 1 {
 		t.Fatalf("expected exactly one Hermes bridge, instructions: %q", instructions)
 	}
-	for _, m := range call.Messages {
+	for _, m := range fixtureMessages(call) {
 		if strings.Contains(messageText(m), identity) {
 			return
 		}
@@ -823,10 +823,10 @@ func TestApplyHermesCompat_preservesInstructionIdentity(t *testing.T) {
 			Role:  aipapi.RoleSystem,
 			Parts: []aipapi.Part{aipapi.TextPart(identity)},
 		}},
-		Messages: []aipapi.Message{{
+		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions}, Items: orderedFixtureItems([]aipapi.Message{{
 			Role:  aipapi.RoleUser,
 			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		}}),
 		Tools: []aipapi.ToolDef{{Name: "bash"}},
 	}
 	runHook(t, call, targetBackendID)
@@ -848,10 +848,10 @@ func TestApplyHermesCompat_payloadShapeIncludesBridgeAndToolStrictFalse(t *testi
 			Role:  aipapi.RoleSystem,
 			Parts: []aipapi.Part{aipapi.TextPart("Base instructions")},
 		}},
-		Messages: []aipapi.Message{{
+		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions}, Items: orderedFixtureItems([]aipapi.Message{{
 			Role:  aipapi.RoleUser,
 			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		}}),
 		Tools: []aipapi.ToolDef{{Name: "bash"}},
 		Extensions: map[string]json.RawMessage{
 			extAgentKey: json.RawMessage(`"hermes-agent/1.0"`),

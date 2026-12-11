@@ -21,11 +21,8 @@ import (
 func TestFreezeBackendIngress_RejectsWidening(t *testing.T) {
 	t.Parallel()
 	authorized := aipapi.Call{
-		ID: "r",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("ok")},
-		}},
+		ID:    "r",
+		Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "ok")},
 	}
 	snap, err := checkpoint.CaptureBackendIngress(checkpoint.BackendIngressInput{
 		Call:         authorized,
@@ -38,7 +35,7 @@ func TestFreezeBackendIngress_RejectsWidening(t *testing.T) {
 		t.Fatal(err)
 	}
 	wide := aipapi.CloneCall(authorized)
-	wide.Messages[0].Parts[0].Text = "widened"
+	wide.Items[0].Content[0].Text = "widened"
 	if err := snap.Billable.AssertNotWidened(wide); !errors.Is(err, checkpoint.ErrUnmeasuredWidening) {
 		t.Fatalf("got %v", err)
 	}
@@ -69,23 +66,23 @@ func TestMeteringCheckpoint_NormalOpenVersions(t *testing.T) {
 						}
 					}
 					if mutate {
-						in.Call.Messages[0].Parts[0].Text = "after-ingress"
+						in.Call.Items[0].Content[0].Text = "after-ingress"
 					}
 				}
 				return accountingapp.CountResult{InputTokens: 3}, nil
 			}), accountingpreflight.Config{Enabled: true, Mode: accountingpreflight.ModeStrict})
 			opened := false
 			ex.Backends = map[string]execbackend.Backend{
-				"test": {Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming), Open: func(_ context.Context, call aipapi.Call, _ routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
+				"test": {Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityOrderedItems), Open: func(_ context.Context, call aipapi.Call, _ routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
 					opened = true
-					if got := call.Messages[0].Parts[0].Text; got != "after-submit" {
+					if got := call.Items[0].Content[0].Text; got != "after-submit" {
 						t.Errorf("backend text = %q", got)
 					}
 					return aipapi.NewFixedEventStream([]aipapi.Event{{Kind: aipapi.EventResponseStarted}, {Kind: aipapi.EventResponseFinished}}), nil
 				}},
 			}
 			ctx := withMeteringHolder(execctx.WithDetachedSession(t.Context(), execctx.DetachedSession{}), holder)
-			stream, err := ex.Execute(ctx, &aipapi.Call{Route: aipapi.RouteIntent{Selector: "test:model"}, Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("before-submit")}}}})
+			stream, err := ex.Execute(ctx, &aipapi.Call{Route: aipapi.RouteIntent{Selector: "test:model"}, Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "before-submit")}})
 			if err == nil {
 				_, err = aipapi.Collect(ctx, stream)
 			}
@@ -114,11 +111,8 @@ func TestMeteringCheckpoint_NormalOpenVersions(t *testing.T) {
 func TestOpenPathWidening_IndependentFingerprint(t *testing.T) {
 	t.Parallel()
 	openCall := aipapi.Call{
-		ID: "r",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("ok")},
-		}},
+		ID:    "r",
+		Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "ok")},
 	}
 	holder := &checkpoint.RequestHolder{}
 	snap, err := holder.StoreBackendIngress(checkpoint.BackendIngressInput{
@@ -134,7 +128,7 @@ func TestOpenPathWidening_IndependentFingerprint(t *testing.T) {
 	if err := snap.Billable.AssertNotWidened(openCall); err != nil {
 		t.Fatalf("pre-mutation: %v", err)
 	}
-	openCall.Messages[0].Parts[0].Text = "widened after freeze"
+	openCall.Items[0].Content[0].Text = "widened after freeze"
 	if err := holder.BackendIngressFor("b1").Billable.AssertNotWidened(openCall); !errors.Is(err, checkpoint.ErrUnmeasuredWidening) {
 		t.Fatalf("post-mutation got %v", err)
 	}

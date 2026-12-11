@@ -78,10 +78,8 @@ func TestPhase33_FrontendIngress_RestartReconstructionNoContentLeak(t *testing.T
 	secret := "PROMPT-SECRET-DO-NOT-JOURNAL"
 	trusted := scope.PrincipalScopeView{PrincipalID: scope.Known("restart-prin")}
 	ctx, holder, err := captureFrontendIngressBeforeSubmit(context.Background(), aipapi.Call{
-		ID: "req-fe-restart",
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(secret)},
-		}},
+		ID:    "req-fe-restart",
+		Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, secret)},
 	}, trusted, time.Unix(1, 0).UTC())
 	if err != nil {
 		t.Fatal(err)
@@ -132,7 +130,7 @@ func TestPhase33_FrontendIngress_ReplayIdempotent(t *testing.T) {
 			ID: "quota", Class: authoritycoord.PriorityQuotaBudgetRate, Provider: &phase33RequestProvider{id: "quota"}, Strength: authority.StrengthRequired,
 		}},
 	}
-	call := aipapi.Call{ID: "req-replay", Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("x")}}}}
+	call := aipapi.Call{ID: "req-replay", Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "x")}}
 	ctx, _, err := captureFrontendIngressBeforeSubmit(context.Background(), call, scope.PrincipalScopeView{}, time.Unix(1, 0).UTC())
 	if err != nil {
 		t.Fatal(err)
@@ -164,7 +162,7 @@ func TestPhase33_BackendIngress_OperatorAttemptStream_AndRestart(t *testing.T) {
 	ex.Now = func() time.Time { return time.Unix(50, 0).UTC() }
 	holder := &checkpoint.RequestHolder{}
 	_, err = holder.StoreBackendIngress(checkpoint.BackendIngressInput{
-		Call:      aipapi.Call{ID: "req-be-33", Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("final")}}}},
+		Call:      aipapi.Call{ID: "req-be-33", Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "final")}},
 		AttemptID: "att-1", BLegID: "att-1", CheckpointID: "operator-attempt:att-1", StreamID: "operator-attempt:att-1",
 		Scope: scope.PrincipalScopeView{PrincipalID: scope.Known("op-prin")},
 		Now:   time.Unix(2, 0).UTC(),
@@ -195,7 +193,7 @@ func TestPhase33_BackendIngress_OperatorAttemptStream_AndRestart(t *testing.T) {
 	}
 	// Distinct second attempt stream.
 	_, err = holder.StoreBackendIngress(checkpoint.BackendIngressInput{
-		Call:      aipapi.Call{ID: "req-be-33", Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("final2")}}}},
+		Call:      aipapi.Call{ID: "req-be-33", Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "final2")}},
 		AttemptID: "att-2", BLegID: "att-2", CheckpointID: "operator-attempt:att-2", StreamID: "operator-attempt:att-2",
 		Now: time.Unix(3, 0).UTC(),
 	})
@@ -259,7 +257,7 @@ func TestPhase33_BuiltInAttemptAuthority_FactRefsAndTrustedScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = holder.StoreBackendIngress(checkpoint.BackendIngressInput{
-		Call:      aipapi.Call{ID: "req-ua-33", Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("x")}}}},
+		Call:      aipapi.Call{ID: "req-ua-33", Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "x")}},
 		AttemptID: "att-ua", BLegID: "att-ua", CheckpointID: "operator-attempt:att-ua", StreamID: "operator-attempt:att-ua",
 		Scope: trusted, Now: time.Unix(2, 0).UTC(),
 	})
@@ -434,7 +432,7 @@ func TestPhase33_BackendIngress_AppendFailureFailClosedBeforeAuthority(t *testin
 		Invocation: aipapi.Invocation{
 			Operation: aipapi.OperationOpenAIChatCompletions, DeliveryMode: aipapi.DeliveryModeStreaming,
 		},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 	}
 	plan := candidatePlan{
 		cand: authorityCandidate(),

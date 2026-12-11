@@ -238,10 +238,10 @@ func TestBillingReferenceFactsReachRuntimeTerminalRecord(t *testing.T) {
 			ctx := scope.WithScope(context.Background(), factsE2EScope())
 			maxOut := 2048
 			call := &aipapi.Call{
-				ID:       factsE2ECall,
-				Route:    aipapi.RouteIntent{Selector: "backend:model"},
-				Options:  aipapi.GenerationOptions{MaxOutputTokens: &maxOut},
-				Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+				ID:      factsE2ECall,
+				Route:   aipapi.RouteIntent{Selector: "backend:model"},
+				Options: aipapi.GenerationOptions{MaxOutputTokens: &maxOut},
+				Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 			}
 			stream, err := executor.Execute(ctx, call)
 			if err != nil {

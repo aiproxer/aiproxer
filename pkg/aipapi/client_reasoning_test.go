@@ -106,6 +106,9 @@ func TestStripReasoningForAttempt_ItemAuthorityDissolvesReasoningItems(t *testin
 			{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}},
 			{Kind: aipapi.ItemKindReasoning, ID: "rs-1", Status: aipapi.ItemStatusCompleted, Reasoning: &aipapi.ReasoningItem{Reasoning: &aipapi.ReasoningPart{Dialect: aipapi.ReasoningDialectOpenAIResponsesItemV1, Text: "t"}}},
 			{Kind: aipapi.ItemKindToolCall, ID: "tc1", Status: aipapi.ItemStatusCompleted, ToolCall: toolCallWithArguments("c1", "w", []byte(`{}`))},
+			{Kind: aipapi.ItemKindMessage, ID: "reasoning-only", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{
+				{Kind: aipapi.ContentPartReasoning, Reasoning: &aipapi.ReasoningPart{Dialect: aipapi.ReasoningDialectOpenAIResponsesItemV1, Text: "drop", Opaque: json.RawMessage(`{"id":"rs_2"}`)}},
+			}},
 			{Kind: aipapi.ItemKindMessage, ID: "m2", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{
 				{Kind: aipapi.ContentPartText, Text: "keep"},
 				{Kind: aipapi.ContentPartReasoning, Reasoning: &aipapi.ReasoningPart{Dialect: aipapi.ReasoningDialectOpenAIResponsesItemV1, Text: "drop"}},
@@ -120,7 +123,7 @@ func TestStripReasoningForAttempt_ItemAuthorityDissolvesReasoningItems(t *testin
 		t.Fatal("strip must report true when reasoning parts were removed")
 	}
 	if len(call.Items) != 4 {
-		t.Fatalf("items must drop only the reasoning item, got %d", len(call.Items))
+		t.Fatalf("items must drop the reasoning item and emptied message, got %d", len(call.Items))
 	}
 	if call.Items[0].ID != "m1" || call.Items[1].ID != "tc1" || call.Items[2].ID != "m2" || call.Items[3].ID != "tr1" {
 		t.Fatalf("item order must be preserved: %+v", call.Items)

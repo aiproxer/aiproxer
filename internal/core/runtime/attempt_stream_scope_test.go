@@ -94,8 +94,8 @@ func TestRuntime_usageEvidence_carriesScope(t *testing.T) {
 	}
 	ctx := scope.WithScope(context.Background(), trusted)
 	stream, err := ex.Execute(ctx, &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -133,8 +133,8 @@ func TestRuntime_trafficEvidence_carriesScope(t *testing.T) {
 	}
 	ctx := scope.WithScope(context.Background(), trusted)
 	stream, err := ex.Execute(ctx, &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -178,8 +178,8 @@ func TestRuntime_trafficEvidence_backendPayloadDoesNotLeakScope(t *testing.T) {
 	}
 	ctx := scope.WithScope(context.Background(), trusted)
 	stream, err := ex.Execute(ctx, &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -215,8 +215,8 @@ func TestRuntime_trafficEvidence_allLegsPrincipalIDMatchesScope(t *testing.T) {
 	}
 	ctx := scope.WithScope(context.Background(), trusted)
 	stream, err := ex.Execute(ctx, &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -255,8 +255,8 @@ func TestRuntime_usageEvidence_syntheticLocalScopeMatchesPrincipal(t *testing.T)
 	uobs := &scopeCaptureUsage{}
 	ex := scopeEmissionExecutor(t, uobs, nil)
 	stream, err := ex.Execute(context.Background(), &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -304,8 +304,8 @@ func TestRuntime_usageEvidence_recoveryDrainCarriesScope(t *testing.T) {
 		TenantID:    scope.Known("t-recovery"),
 	}
 	stream, err := ex.Execute(scope.WithScope(context.Background(), trusted), &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	})
 	if err != nil {
 		t.Fatal(err)

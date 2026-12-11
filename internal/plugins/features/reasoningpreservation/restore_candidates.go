@@ -9,9 +9,8 @@ import (
 // restoreCandidate is the shared classification result used by both restore and poll.
 // It preserves exact restore semantics: missing artifact ID is a state error,
 // unsupported dialect is flagged for unrepresentable policy, and classification
-// is performed once via ClassifyAssistantTurns (or its ordered-item equivalent).
+// is performed once over ordered assistant turns.
 type restoreCandidate struct {
-	MsgIndex       int
 	ItemStart      int
 	ItemEnd        int
 	ItemBoundaries []int
@@ -51,49 +50,7 @@ func collectRestoreCandidates(call *aipapi.Call, artifacts []TurnArtifact, suppo
 	if err := validateArtifacts(artifactsCloned); err != nil {
 		return nil, nil, err
 	}
-	if call.HasItemAuthority() {
-		return collectItemRestoreCandidates(call, artifactsCloned, support)
-	}
-	return collectMessageRestoreCandidates(call, artifactsCloned, support)
-}
-
-func collectMessageRestoreCandidates(call *aipapi.Call, artifacts []TurnArtifact, support aipapi.ReasoningReplaySupport) ([]ClassifiedTurn, []restoreCandidate, error) {
-	classified, err := ClassifyAssistantTurns(call.Messages, artifacts)
-	if err != nil {
-		return nil, nil, err
-	}
-	byID := make(map[string]TurnArtifact, len(artifacts))
-	for _, a := range artifacts {
-		byID[a.ID] = a
-	}
-	supported := dialectSet(support.Dialects)
-	assistantIdx := 0
-	var candidates []restoreCandidate
-	for i, m := range call.Messages {
-		if m.Role != aipapi.RoleAssistant {
-			continue
-		}
-		if assistantIdx >= len(classified) {
-			return nil, nil, fmt.Errorf("%s: classified length mismatch", ID)
-		}
-		c := classified[assistantIdx]
-		assistantIdx++
-		if c.Classification != ClassMissing {
-			continue
-		}
-		art, ok := byID[c.ArtifactID]
-		if !ok {
-			return nil, nil, fmt.Errorf("%s: missing artifact %q", ID, c.ArtifactID)
-		}
-		candidates = append(candidates, restoreCandidate{
-			MsgIndex:       i,
-			Artifact:       art,
-			ArtifactID:     c.ArtifactID,
-			Classification: c.Classification,
-			Unsupported:    artifactUnsupported(art, supported),
-		})
-	}
-	return classified, candidates, nil
+	return collectItemRestoreCandidates(call, artifactsCloned, support)
 }
 
 func artifactUnsupported(artifact TurnArtifact, supported map[aipapi.ReasoningDialect]struct{}) bool {

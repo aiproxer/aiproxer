@@ -9,7 +9,6 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/blobread"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
-	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // FragmentKind identifies the canonical representation supplied to a detector.
@@ -244,18 +243,6 @@ func walkLogicalFragments(call *aipapi.Call, budget *scanBudget) []LogicalFragme
 			},
 		})
 	}
-	appendRawJSON := func(location string, value *jsoncodec.RawMessage, slot **aipapi.ContentBlob) bool {
-		raw := []byte(*value)
-		if *slot != nil {
-			if !budget.admitBlob(*slot) {
-				return budget.limitHit
-			}
-		} else if !budget.admit(len(raw)) {
-			return budget.limitHit
-		}
-		appendJSON(location, raw, nil, slot, func(raw []byte) { *value = bytes.Clone(raw) })
-		return false
-	}
 	appendContentPart := func(location string, part *aipapi.ContentPart) bool {
 		if part == nil {
 			return false
@@ -290,87 +277,46 @@ func walkLogicalFragments(call *aipapi.Call, budget *scanBudget) []LogicalFragme
 			return false
 		}
 	}
-	appendMessage := func(messages []aipapi.Message, prefix string) bool {
-		for i := range messages {
-			if messages[i].Role != aipapi.RoleUser && messages[i].Role != aipapi.RoleTool {
+	for i := range call.Items {
+		item := &call.Items[i]
+		switch item.Kind {
+		case aipapi.ItemKindMessage:
+			if item.Role != aipapi.RoleUser && item.Role != aipapi.RoleTool {
 				continue
 			}
-			for j := range messages[i].Parts {
-				loc := fmt.Sprintf("%s[%d].parts[%d]", prefix, i, j)
-				part := &messages[i].Parts[j]
-				switch part.Kind {
-				case aipapi.PartText:
-					if appendText(loc, &part.Text, &part.TextBlob) {
-						return true
-					}
-				case aipapi.PartJSON:
-					if appendRawJSON(loc, &part.Content, &part.ContentBlob) {
-						return true
-					}
-				case aipapi.PartToolResult:
-					if appendText(loc, &part.Text, &part.TextBlob) {
-						return true
-					}
-					if appendRawJSON(loc, &part.Content, &part.ContentBlob) {
-						return true
-					}
+			for j := range item.Content {
+				if appendContentPart(fmt.Sprintf("items[%d].content[%d]", i, j), &item.Content[j]) {
+					return fragments
+				}
+			}
+		case aipapi.ItemKindToolResult:
+			if item.ToolResult == nil {
+				continue
+			}
+			result := item.ToolResult
+			location := fmt.Sprintf("items[%d].tool_result.output", i)
+			if result.RawOutput {
+				var admitted bool
+				if result.OutputBlob != nil {
+					admitted = budget.admitBlob(result.OutputBlob)
+				} else {
+					admitted = budget.admit(len(result.Output))
+				}
+				if budget.limitHit {
+					return fragments
+				}
+				if admitted {
+					appendJSON(location, []byte(result.Output), nil, &result.OutputBlob, func(raw []byte) { result.Output = string(raw) })
+				}
+			} else if appendText(location, &result.Output, &result.OutputBlob) {
+				return fragments
+			}
+			for j := range item.ToolResult.Parts {
+				if appendContentPart(fmt.Sprintf("items[%d].tool_result.parts[%d]", i, j), &item.ToolResult.Parts[j]) {
+					return fragments
 				}
 			}
 		}
-		return false
-	}
-
-	appendItems := func(items []aipapi.Item) bool {
-		for i := range items {
-			item := &items[i]
-			switch item.Kind {
-			case aipapi.ItemKindMessage:
-				if item.Role != aipapi.RoleUser && item.Role != aipapi.RoleTool {
-					continue
-				}
-				for j := range item.Content {
-					if appendContentPart(fmt.Sprintf("items[%d].content[%d]", i, j), &item.Content[j]) {
-						return true
-					}
-				}
-			case aipapi.ItemKindToolResult:
-				if item.ToolResult == nil {
-					continue
-				}
-				result := item.ToolResult
-				location := fmt.Sprintf("items[%d].tool_result.output", i)
-				if result.RawOutput {
-					var admitted bool
-					if result.OutputBlob != nil {
-						admitted = budget.admitBlob(result.OutputBlob)
-					} else {
-						admitted = budget.admit(len(result.Output))
-					}
-					if budget.limitHit {
-						return true
-					}
-					if admitted {
-						appendJSON(location, []byte(result.Output), nil, &result.OutputBlob, func(raw []byte) { result.Output = string(raw) })
-					}
-				} else if appendText(location, &result.Output, &result.OutputBlob) {
-					return true
-				}
-				for j := range item.ToolResult.Parts {
-					if appendContentPart(fmt.Sprintf("items[%d].tool_result.parts[%d]", i, j), &item.ToolResult.Parts[j]) {
-						return true
-					}
-				}
-			}
-		}
-		return false
-	}
-
-	if call.HasItemAuthority() {
-		if appendItems(call.Items) {
-			return fragments
-		}
-	} else if appendMessage(call.Messages, "messages") {
-		return fragments
 	}
 	return fragments
 }

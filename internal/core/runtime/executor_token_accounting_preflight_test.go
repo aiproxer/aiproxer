@@ -71,8 +71,8 @@ func TestExecutorRequiredPreflightRejectsBeforeBackendOpen(t *testing.T) {
 		},
 	}
 	_, err = ex.Execute(context.Background(), &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "openai:gpt-4o-mini"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Route: aipapi.RouteIntent{Selector: "openai:gpt-4o-mini"},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	})
 	if err == nil {
 		t.Fatal("expected preflight error")
@@ -106,8 +106,8 @@ func TestExecutorAdvisoryPreflightUnavailableProceeds(t *testing.T) {
 		},
 	}
 	stream, err := ex.Execute(context.Background(), &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "openai:gpt-4o-mini"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Route: aipapi.RouteIntent{Selector: "openai:gpt-4o-mini"},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -154,9 +154,9 @@ func TestExecutorPreflightOutputClampAppliesBeforeBackendOpen(t *testing.T) {
 	}
 	requestedMaxOutput := 20
 	stream, err := ex.Execute(context.Background(), &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "openai:gpt-4o-mini"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
-		Options:  aipapi.GenerationOptions{MaxOutputTokens: &requestedMaxOutput},
+		Route:   aipapi.RouteIntent{Selector: "openai:gpt-4o-mini"},
+		Items:   []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
+		Options: aipapi.GenerationOptions{MaxOutputTokens: &requestedMaxOutput},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -205,8 +205,8 @@ func TestExecutorRequestSizeRoutingUsesTokenAccountingPreflightWhenEnabled(t *te
 		},
 	}
 	stream, err := ex.Execute(context.Background(), &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "[max_context=10]small:gpt-4o-mini|[max_context=100]large:gpt-4o-mini"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(strings.Repeat("x", 100))}}},
+		Route: aipapi.RouteIntent{Selector: "[max_context=10]small:gpt-4o-mini|[max_context=100]large:gpt-4o-mini"},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, strings.Repeat("x", 100))},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -258,8 +258,8 @@ func TestExecutorRequestSizePreflightUsesHybridParallelLeaf(t *testing.T) {
 		},
 	}
 	stream, err := ex.Execute(context.Background(), &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "[max_context=100]exec-a:small![max_context=100]exec-b:large^[thinker]thinker:plan"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Route: aipapi.RouteIntent{Selector: "[max_context=100]exec-a:small![max_context=100]exec-b:large^[thinker]thinker:plan"},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	})
 	if err != nil {
 		t.Fatal(err)

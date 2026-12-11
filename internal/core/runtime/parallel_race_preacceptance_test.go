@@ -259,8 +259,8 @@ func TestSelectedWithdrawal_ContenderKeepsObservedProviderUsage(t *testing.T) {
 			mu.Unlock()
 		})
 		stream, err := ex.Execute(ctx, &aipapi.Call{
-			Route:    aipapi.RouteIntent{Selector: "selected:m!other:m"},
-			Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+			Route: aipapi.RouteIntent{Selector: "selected:m!other:m"},
+			Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "hello")},
 		})
 		require.NoError(t, err)
 		defer func() { require.NoError(t, stream.Close()) }()

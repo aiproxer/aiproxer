@@ -403,7 +403,7 @@ func (p algToolReactorProbe) HandleToolEvent(_ context.Context, te aipapi.ToolEv
 }
 
 func algWeatherCall(selector string) *aipapi.Call {
-	call := pdBaseCall(selector)
+	call := pdLegacyBoundaryCall(selector)
 	call.Tools = []aipapi.ToolDef{{
 		Name:       "get_weather",
 		Parameters: []byte(`{"type":"object"}`),

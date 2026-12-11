@@ -96,7 +96,7 @@ func TestStrictCacheControl_DoesNotUseByteEstimateForTokenLimit(t *testing.T) {
 	}), accountingpreflight.Config{Enabled: true, Mode: accountingpreflight.ModeAdvisory})
 	ex.RequestTokenEstimator = modelcatalog.DefaultSizeEstimator{}
 	call := cacheControlAdmissionCall(t)
-	call.Messages = []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(strings.Repeat("hello ", 17))}}}
+	call.Items = []aipapi.Item{textMessageItem(aipapi.RoleUser, strings.Repeat("hello ", 17))}
 	call.Route.Selector = "first:m|[max_context=100]preferred:m|last:m"
 	served := executeStrictCacheControlRequest(t, ex, &call)
 	if served != "preferred" {

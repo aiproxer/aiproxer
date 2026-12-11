@@ -38,7 +38,7 @@ func TestSessionBlock_DeniesRealResumeButNotFreshSession(t *testing.T) {
 		return &aipapi.Call{Session: aipapi.SessionRef{
 			ClientSessionID: "freeze-hint-block", AuthoritativeSessionID: first.Session.AuthoritativeSessionID,
 			ALegID: id, ResumeToken: first.Session.ResumeToken,
-		}, Route: first.Route, Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("resume")}}}}
+		}, Route: first.Route, Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "resume")}}
 	}
 	failedTurns := func() int {
 		t.Helper()

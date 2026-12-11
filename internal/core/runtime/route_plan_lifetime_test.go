@@ -38,10 +38,7 @@ func routePlanLifetimeCall(selector, continuity string) *aipapi.Call {
 	return &aipapi.Call{
 		Session: aipapi.SessionRef{ContinuityKey: continuity},
 		Route:   aipapi.RouteIntent{Selector: selector},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 }
 

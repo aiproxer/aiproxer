@@ -241,10 +241,7 @@ func TestPrepareSecureSession_CanonicalParity(t *testing.T) {
 			ClientSessionID: "client-parity-hint",
 			ContinuityKey:   "cont-key-1",
 		},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hello")},
-		}},
+		Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "hello")},
 	}
 
 	// Prepare through fact-based helper.

@@ -147,7 +147,7 @@ func TestApplyCompatItems_nonChatOriginsUnchanged(t *testing.T) {
 			if !reflect.DeepEqual(call.Items, before.Items) {
 				t.Fatalf("items mutated for operation %q (gate must keep today's behavior): %#v", op, call.Items)
 			}
-			if len(call.Messages) != 0 || len(call.Instructions) != 0 {
+			if call.Messages != nil || len(call.Instructions) != 0 {
 				t.Fatalf("legacy fields mutated for operation %q: messages=%#v instructions=%#v", op, call.Messages, call.Instructions)
 			}
 			if call.Items[4].Kind != aipapi.ItemKindToolResult {
@@ -183,18 +183,18 @@ func legacyRender(msgs []aipapi.Message) []string {
 	return out
 }
 
-func TestApplyCompatItems_chatOriginMatchesLegacyAfterAdaptation(t *testing.T) {
+func TestApplyCompatItems_chatOriginMatchesGroupedFixtureAfterAdaptation(t *testing.T) {
 	t.Parallel()
 
 	legacy := &aipapi.Call{
-		Messages: []aipapi.Message{
+		Items: orderedFixtureItems([]aipapi.Message{
 			{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart(itemsHarnessText)}},
 			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("run ls")}},
 			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartJSON, ToolCallID: "c1", ToolName: "bash", Content: json.RawMessage(`{"command":"ls"}`)}}},
 			{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "c1", ToolName: "bash", Text: "file.txt"}}},
 			{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "orphan1", ToolName: "bash", Text: "stale output"}}},
 			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("thanks")}},
-		},
+		}),
 		Tools: []aipapi.ToolDef{{Name: "bash"}},
 		Extensions: map[string]json.RawMessage{
 			extAgentKey: json.RawMessage(`"opencode/1.2.26"`),
@@ -220,7 +220,7 @@ func TestApplyCompatItems_chatOriginMatchesLegacyAfterAdaptation(t *testing.T) {
 	if got, want := legacyRender(adapted.Instructions), legacyRender(legacy.Instructions); !reflect.DeepEqual(got, want) {
 		t.Fatalf("instructions after adaptation differ from legacy path:\n got %q\nwant %q", got, want)
 	}
-	if got, want := legacyRender(adapted.Messages), legacyRender(legacy.Messages); !reflect.DeepEqual(got, want) {
+	if got, want := legacyRender(adapted.Messages), legacyRender(fixtureMessages(legacy)); !reflect.DeepEqual(got, want) {
 		t.Fatalf("messages after adaptation differ from legacy path:\n got %q\nwant %q", got, want)
 	}
 }

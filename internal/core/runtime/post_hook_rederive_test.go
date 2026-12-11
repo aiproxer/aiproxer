@@ -39,21 +39,15 @@ func (h postHookMutator) HandleRequestParts(_ context.Context, call *aipapi.Call
 	}
 	switch h.mode {
 	case "invalid":
-		call.Messages = nil
+		call.Items = nil
 	case "tools":
 		call.Tools = append(call.Tools, aipapi.ToolDef{Name: "need-tools", Description: "x"})
 	case "transport":
 		call.Invocation.DeliveryMode = aipapi.DeliveryModeStreaming
 	case "context":
-		call.Messages = append(call.Messages, aipapi.Message{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart(strings.Repeat("z", 200))},
-		})
+		call.Items = append(call.Items, runtimeTextItem(aipapi.RoleUser, strings.Repeat("z", 200)))
 	case "preflight":
-		call.Messages = append(call.Messages, aipapi.Message{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart(strings.Repeat("p", 64))},
-		})
+		call.Items = append(call.Items, runtimeTextItem(aipapi.RoleUser, strings.Repeat("p", 64)))
 	case "route":
 		call.Route.Selector = "hijacked:evil-model"
 	}
@@ -64,10 +58,7 @@ func postHookBaseCall(sel string) *aipapi.Call {
 	return &aipapi.Call{
 		ID:    "post-hook-base",
 		Route: aipapi.RouteIntent{Selector: sel},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hello")},
-		}},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hello")},
 		Invocation: aipapi.Invocation{
 			Operation:    aipapi.OperationOpenAIChatCompletions,
 			DeliveryMode: aipapi.DeliveryModeNonStreaming,

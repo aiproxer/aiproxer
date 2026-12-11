@@ -122,10 +122,7 @@ func TestExecutor_prepareSubmitAndALeg_secure_newSession_replacesForgedALeg(t *t
 			ClientSessionID: "hint",
 			ALegID:          "forged-aleg-should-not-stick",
 		},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 	}
 	_, baseline, aLeg, _, outCtx, err := ex.prepareSubmitAndALeg(ctx, ex.Bus, call)
 	if err != nil {
@@ -187,10 +184,7 @@ func TestExecutor_prepareSubmitAndALeg_secure_requireWorkspaceID_denies(t *testi
 	ctx := execview.WithPrincipal(context.Background(), execview.PrincipalView{ID: "user-z"})
 	call := &aipapi.Call{
 		Session: aipapi.SessionRef{ClientSessionID: "hint"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 	}
 	_, _, _, _, _, err = ex.prepareSubmitAndALeg(ctx, ex.Bus, call)
 	if err == nil {
@@ -228,10 +222,7 @@ func TestExecutor_prepareSubmitAndALeg_secure_workspaceFailClosed_skipsSubmitHoo
 	ctx := execview.WithPrincipal(context.Background(), execview.PrincipalView{ID: "user-z"})
 	call := &aipapi.Call{
 		Session: aipapi.SessionRef{ClientSessionID: "hint"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 	}
 	_, _, _, _, _, err = ex.prepareSubmitAndALeg(ctx, ex.Bus, call)
 	if err == nil {
@@ -268,10 +259,7 @@ func TestExecutor_prepareSubmitAndALeg_secure_invalidResumeIsDenial(t *testing.T
 			ClientSessionID: "hint",
 			ResumeToken:     "not-a-valid-resume-token",
 		},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 	}
 	_, _, _, _, _, err = ex.prepareSubmitAndALeg(ctx, ex.Bus, call)
 	if err == nil {
@@ -327,10 +315,7 @@ func TestExecutor_secureSession_failoverTwoOpens_memoryLatestTraceReflectsSecond
 	call := &aipapi.Call{
 		Session: aipapi.SessionRef{ClientSessionID: "hint-trace-2"},
 		Route:   aipapi.RouteIntent{Selector: "bad:g1|ok:g2"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 	}
 	stream, err := ex.Execute(ctx, call)
 	if err != nil {
@@ -392,10 +377,7 @@ func TestExecutor_secureSession_Open_recordsOutcomeMemory(t *testing.T) {
 	call := &aipapi.Call{
 		Session: aipapi.SessionRef{ClientSessionID: "hint-o"},
 		Route:   aipapi.RouteIntent{Selector: "ok:model-x"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 	}
 	stream, err := ex.Execute(ctx, call)
 	if err != nil {
@@ -440,10 +422,7 @@ func TestExecutor_prepareSubmitAndALeg_syntheticLocalPrincipalWhenEnabled(t *tes
 			ALegID:          "forged-aleg",
 			ContinuityKey:   "forged-ck",
 		},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 	}
 	_, _, _, _, outCtx, err := ex.prepareSubmitAndALeg(context.Background(), ex.Bus, call)
 	if err != nil {
@@ -484,10 +463,7 @@ func TestExecutor_prepareSubmitAndALeg_missingPrincipalWithoutSynthetic(t *testi
 	ex.Now = func() time.Time { return time.Unix(2210, 0) }
 	call := &aipapi.Call{
 		Session: aipapi.SessionRef{ClientSessionID: "c1"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 	}
 	_, _, _, _, _, err = ex.prepareSubmitAndALeg(context.Background(), ex.Bus, call)
 	if err == nil {
@@ -535,10 +511,7 @@ func TestExecutor_Execute_unauthenticatedSyntheticPrincipal_reachesBackend(t *te
 	call := &aipapi.Call{
 		Session: aipapi.SessionRef{ClientSessionID: "unsynth"},
 		Route:   aipapi.RouteIntent{Selector: "ok:g"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 	}
 	stream, err := ex.Execute(ctx, call)
 	if err != nil {
@@ -588,10 +561,7 @@ func TestExecutor_Execute_unauthenticatedNoSynthetic_deniedWithoutBackendOpen(t 
 	call := &aipapi.Call{
 		Session: aipapi.SessionRef{ClientSessionID: "nosynth"},
 		Route:   aipapi.RouteIntent{Selector: "ok:g"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 	}
 	_, err = ex.Execute(ctx, call)
 	if err == nil {

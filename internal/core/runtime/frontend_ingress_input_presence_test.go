@@ -15,8 +15,8 @@ func frontendIngressHolderForInput(t *testing.T, inputTokens *int64) *checkpoint
 	holder := &checkpoint.RequestHolder{}
 	if _, err := holder.CaptureOrReuseFrontendIngress(checkpoint.FrontendIngressInput{
 		Call: aipapi.Call{
-			ID:       "req-ingress-presence",
-			Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+			ID:    "req-ingress-presence",
+			Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 		},
 		CheckpointID: "customer-request:req-ingress-presence",
 		StreamID:     "customer-request:req-ingress-presence",

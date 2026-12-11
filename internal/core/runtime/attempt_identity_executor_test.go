@@ -63,8 +63,8 @@ func TestExecutor_AttemptIdentityIsUniquePerAttempt(t *testing.T) {
 	ex.Backends = map[string]execbackend.Backend{"first": first, "second": second}
 
 	call := &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "first:m|second:m"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Route: aipapi.RouteIntent{Selector: "first:m|second:m"},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	stream, err := ex.Execute(context.Background(), call)
 	if err != nil {

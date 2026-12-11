@@ -773,8 +773,8 @@ func TestExecutorConfiguredUsageRetainsSharedBaselines(t *testing.T) {
 				ID:         "configured-usage-lifetime",
 				Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions, DeliveryMode: aipapi.DeliveryModeStreaming},
 				Route:      aipapi.RouteIntent{Selector: "backend-1:model-1"},
-				Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{
-					aipapi.TextPart("before-submit"), {Kind: aipapi.PartText, TextBlob: blob},
+				Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Status: aipapi.ItemStatusCompleted, Content: []aipapi.ContentPart{
+					{Kind: aipapi.ContentPartText, Text: "before-submit"}, {Kind: aipapi.ContentPartText, TextBlob: blob},
 				}}},
 			}
 			stream, err := ex.Execute(ctx, call)
@@ -792,18 +792,18 @@ func TestExecutorConfiguredUsageRetainsSharedBaselines(t *testing.T) {
 				t.Fatal("CountCall ran before terminal accounting")
 			}
 			facts := receiveRequestFacts(rs)
-			if len(facts.baseline.Messages) != 1 || facts.detachedCustomerIngress == nil || len(facts.detachedCustomerIngress.Messages) != 1 {
+			if len(facts.baseline.Items) != 1 || facts.detachedCustomerIngress == nil || len(facts.detachedCustomerIngress.Items) != 1 {
 				t.Fatal("configured reconstruction lost its two input perspectives at commitment")
 			}
-			prepared := facts.baseline.Messages[0].Parts
-			customer := facts.detachedCustomerIngress.Messages[0].Parts
+			prepared := facts.baseline.Items[0].Content
+			customer := facts.detachedCustomerIngress.Items[0].Content
 			terminalFacts := facts.terminalFacts()
-			if &prepared[0] != &before.baseline.Messages[0].Parts[0] || &prepared[0] != &terminalFacts.call.Messages[0].Parts[0] ||
+			if &prepared[0] != &before.baseline.Items[0].Content[0] || &prepared[0] != &terminalFacts.call.Items[0].Content[0] ||
 				facts.detachedCustomerIngress != before.detachedCustomerIngress ||
 				prepared[0].Text != "after-submit" || customer[0].Text != "before-submit" || prepared[1].TextBlob != blob || customer[1].TextBlob != blob {
 				t.Fatal("runtime replaced the exact shared spill-backed perspectives at commitment")
 			}
-			if len(facts.ingressCall.Messages) != 0 || len(facts.conversationFilteredBaseline.Messages) != 0 {
+			if len(facts.ingressCall.Items) != 0 || len(facts.conversationFilteredBaseline.Items) != 0 {
 				t.Fatal("runtime kept retry/continuation views with only configured accounting armed")
 			}
 			if closeEarly {
@@ -847,12 +847,19 @@ type payloadLifetimeCounter struct {
 
 func (c *payloadLifetimeCounter) CountCall(_ context.Context, in accountingapp.CountCallInput) (accountingapp.CountResult, error) {
 	c.calls++
-	if len(in.Call.Messages) != 1 || len(in.Call.Messages[0].Parts) != 2 || in.Call.Messages[0].Parts[1].TextBlob != c.blob {
+	var text *string
+	if in.Call.HasItemAuthority() {
+		if len(in.Call.Items) == 1 && len(in.Call.Items[0].Content) == 2 && in.Call.Items[0].Content[1].TextBlob == c.blob {
+			text = &in.Call.Items[0].Content[0].Text
+		}
+	} else if len(in.Call.Messages) == 1 && len(in.Call.Messages[0].Parts) == 2 && in.Call.Messages[0].Parts[1].TextBlob == c.blob {
+		text = &in.Call.Messages[0].Parts[0].Text
+	}
+	if text == nil {
 		c.invalid = true
 		return accountingapp.CountResult{}, nil
 	}
-	parts := in.Call.Messages[0].Parts
-	switch parts[0].Text {
+	switch *text {
 	case "after-submit":
 		c.prepared = true
 	case "before-submit":
@@ -860,7 +867,7 @@ func (c *payloadLifetimeCounter) CountCall(_ context.Context, in accountingapp.C
 	default:
 		c.invalid = true
 	}
-	parts[0].Text = "counter mutation"
+	*text = "counter mutation"
 	return accountingapp.CountResult{InputTokens: 4}, nil
 }
 
@@ -972,8 +979,7 @@ func TestInterleavedCloseDuringHandoffAfterEmptyMemoReleasesBaselines(t *testing
 	blob, err := aipapi.NewContentBlob(source)
 	requireNoError(t, err, "bind spilled prompt")
 	facts := &rig.from.facts
-	facts.baseline.Items = nil
-	facts.baseline.Messages = []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, TextBlob: blob}}}}
+	facts.baseline.Items = []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Status: aipapi.ItemStatusCompleted, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, TextBlob: blob}}}}
 	facts.ingressCall = facts.baseline
 
 	rig.execOpenGate.arm()
@@ -1016,8 +1022,7 @@ func TestInterleavedCloseDuringHandoffBeforeMemoClaimReleasesBaselines(t *testin
 	blob, err := aipapi.NewContentBlob(source)
 	requireNoError(t, err, "bind spilled prompt")
 	facts := &rig.from.facts
-	facts.baseline.Items = nil
-	facts.baseline.Messages = []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, TextBlob: blob}}}}
+	facts.baseline.Items = []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Status: aipapi.ItemStatusCompleted, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, TextBlob: blob}}}}
 	facts.ingressCall = facts.baseline
 	for _, ev := range barrierThinkerPrefix() {
 		_, err := rig.stream.observeThinkerEvent(t.Context(), ev)

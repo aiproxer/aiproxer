@@ -379,7 +379,7 @@ func projectLegacyToOrderedItems(call Call, target OrderedItemProjectionTarget, 
 			return nil, ProtocolRequirements{}, err
 		}
 		if options.preserveMessageEnvelopes {
-			setMessageEnvelopes(items[start:], msg, MessageOriginInstructions)
+			SetMessageEnvelopes(items[start:], msg, MessageOriginInstructions)
 		}
 	}
 	for mi, msg := range call.Messages {
@@ -487,7 +487,7 @@ func projectLegacyToOrderedItems(call Call, target OrderedItemProjectionTarget, 
 			groupUnavailable = groupUnavailable || unavailable
 		}
 		if options.preserveMessageEnvelopes {
-			setMessageEnvelopes(items[start:], msg, MessageOriginMessages)
+			SetMessageEnvelopes(items[start:], msg, MessageOriginMessages)
 			if groupUnavailable {
 				for j := start; j < len(items); j++ {
 					items[j].MessageEnvelope.ToolCorrelationUnavailable = true

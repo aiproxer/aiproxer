@@ -30,32 +30,21 @@ model_rules:
 // editPrecisionFailureCall carries one fresh failed file-edit tool result, the
 // only input that can trigger the feature.
 func editPrecisionFailureCall() aipapi.Call {
-	return aipapi.Call{Messages: []aipapi.Message{
-		{
-			Role: aipapi.RoleAssistant,
-			Parts: []aipapi.Part{{
-				Kind:       aipapi.PartJSON,
-				ToolCallID: "call-1",
-				ToolName:   "apply_patch",
-				Content:    []byte(`{"input":"x"}`),
-			}},
-		},
-		{
-			Role: aipapi.RoleTool,
-			Parts: []aipapi.Part{{
-				Kind:       aipapi.PartToolResult,
-				ToolCallID: "call-1",
-				ToolName:   "apply_patch",
-				Text:       "apply_patch verification failed: Failed to find expected lines in src/main.go",
-			}},
-		},
+	return aipapi.Call{Items: []aipapi.Item{
+		{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{
+			CallID: "call-1", Name: "apply_patch", Arguments: `{"input":"x"}`,
+		}},
+		{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{
+			CallID: "call-1", Name: "apply_patch",
+			Output: "apply_patch verification failed: Failed to find expected lines in src/main.go",
+		}},
 	}}
 }
 
 // editPrecisionQuietCall carries the same trajectory without a failure.
 func editPrecisionQuietCall() aipapi.Call {
 	call := editPrecisionFailureCall()
-	call.Messages[1].Parts[0].Text = "patch applied"
+	call.Items[1].ToolResult.Output = "patch applied"
 	return call
 }
 

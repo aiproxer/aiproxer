@@ -178,10 +178,7 @@ func observerBaseCall(selector string) *aipapi.Call {
 	return &aipapi.Call{
 		ID:    "obs-call",
 		Route: aipapi.RouteIntent{Selector: selector},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hello")},
-		}},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hello")},
 		Invocation: aipapi.Invocation{
 			Operation:    aipapi.OperationOpenAIChatCompletions,
 			DeliveryMode: aipapi.DeliveryModeNonStreaming,

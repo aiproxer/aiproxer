@@ -183,7 +183,7 @@ func newEmptyVisibleTurnRetryGateOffFixture(t *testing.T, ex *Executor, aLegID s
 			baseline: aipapi.Call{
 				ID:         "request-empty-visible-turn-retry-gate-off",
 				Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions},
-				Messages:   testMinimalUserMessages(),
+				Items:      []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 			},
 			aLegID:  aLegID,
 			traceID: "trace-empty-visible-turn-retry-gate-off",

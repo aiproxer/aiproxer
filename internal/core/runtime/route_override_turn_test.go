@@ -62,10 +62,7 @@ func resumeOverrideCall(prev *aipapi.Call, selector string) *aipapi.Call {
 			ALegID:                 prev.Session.ALegID,
 		},
 		Route: aipapi.RouteIntent{Selector: selector},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("next")},
-		}},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "next")},
 	}
 }
 

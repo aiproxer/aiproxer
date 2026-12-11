@@ -47,12 +47,9 @@ func TestPreviewClampBillableFreeze(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			call := aipapi.Call{ID: "req", Messages: []aipapi.Message{{
-				Role:  aipapi.RoleUser,
-				Parts: []aipapi.Part{{Kind: aipapi.PartText, TextBlob: blob}, aipapi.TextPart("original")},
-			}}}
+			call := aipapi.Call{ID: "req", Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, TextBlob: blob}, {Kind: aipapi.ContentPartText, Text: "original"}}}}}
 			inline := aipapi.CloneCall(call)
-			inline.Messages[0].Parts[0] = aipapi.TextPart(source.text)
+			inline.Items[0].Content[0] = aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: source.text}
 			provider := &previewClampProvider{id: "clamp", clampValue: 42}
 			e := clampPreviewExecutor(provider)
 			if tc.counted {
@@ -94,10 +91,7 @@ func TestPreviewClampRejectsCountedContentMutation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	call := aipapi.Call{ID: "req", Messages: []aipapi.Message{{
-		Role:  aipapi.RoleUser,
-		Parts: []aipapi.Part{{Kind: aipapi.PartText, TextBlob: blob}, aipapi.TextPart("original")},
-	}}}
+	call := aipapi.Call{ID: "req", Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, TextBlob: blob}, {Kind: aipapi.ContentPartText, Text: "original"}}}}}
 	provider := &previewClampProvider{id: "clamp", clampValue: 42}
 	e := clampPreviewExecutor(provider)
 	var calls int
@@ -105,7 +99,7 @@ func TestPreviewClampRejectsCountedContentMutation(t *testing.T) {
 		localCountCallOnly{fn: func(_ context.Context, in accountingapp.CountCallInput) (accountingapp.CountResult, error) {
 			calls++
 			if calls == 2 {
-				in.Call.Messages[0].Parts[1].Text = "changed by counter"
+				in.Call.Items[0].Content[1].Text = "changed by counter"
 			}
 			return accountingapp.CountResult{InputTokens: 10}, nil
 		}})
@@ -230,9 +224,7 @@ func TestPreviewClampRequiredValidationFailsClosed(t *testing.T) {
 		name string
 		call aipapi.Call
 	}{
-		{name: "unreadable blob", call: aipapi.Call{ID: "req", Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, TextBlob: unreadable}},
-		}}}},
+		{name: "unreadable blob", call: aipapi.Call{ID: "req", Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, TextBlob: unreadable}}}}}},
 		{name: "invalid ordered shape", call: aipapi.Call{ID: "req", Items: []aipapi.Item{{
 			Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser,
 			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "body", TextBlob: unreadable}},
@@ -323,15 +315,13 @@ func BenchmarkPreviewClampFourIterations(b *testing.B) {
 				unit := "The quick brown fox jumps over the lazy dog; func main() { fmt.Println(42) }\n"
 				per := size / n
 				text := strings.Repeat(unit, (per+len(unit)-1)/len(unit))[:per]
-				base := aipapi.Call{ID: "req", Options: aipapi.GenerationOptions{MaxOutputTokens: new(100)}, Instructions: []aipapi.Message{{
-					Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("You are a coding agent.")},
-				}}}
+				base := aipapi.Call{ID: "req", Options: aipapi.GenerationOptions{MaxOutputTokens: new(100)}, Items: []aipapi.Item{textMessageItem(aipapi.RoleSystem, "You are a coding agent.")}}
 				for i := range n {
 					role := aipapi.RoleUser
 					if i%2 == 1 {
 						role = aipapi.RoleAssistant
 					}
-					base.Messages = append(base.Messages, aipapi.Message{Role: role, Parts: []aipapi.Part{aipapi.TextPart(text)}})
+					base.Items = append(base.Items, textMessageItem(role, text))
 				}
 				provider := &stagedClampProvider{previewClampProvider: previewClampProvider{id: "clamp"}}
 				e := clampPreviewExecutor(provider)
@@ -361,7 +351,7 @@ func BenchmarkPreviewClampFourIterations(b *testing.B) {
 func TestBackendIngressBillableFreezeRejectsPreflightMutation(t *testing.T) {
 	t.Parallel()
 	e, _, backend, aLegID := newAuthorityRuntimeTestExecutorWithStore(t, nil)
-	req := authorityOpenRequest(t, aLegID, &attemptBudget{max: 1})
+	req := orderedAuthorityOpenRequest(t, aLegID, &attemptBudget{max: 1})
 	holder := &checkpoint.RequestHolder{}
 	req.reqFacts.metering = holder
 	source := &clampFingerprintSource{text: "readable billable content"}
@@ -369,10 +359,10 @@ func TestBackendIngressBillableFreezeRejectsPreflightMutation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.reqFacts.baseline.Messages[0].Parts[0] = aipapi.Part{Kind: aipapi.PartText, TextBlob: blob}
+	req.reqFacts.baseline.Items[0].Content[0] = aipapi.ContentPart{Kind: aipapi.ContentPartText, TextBlob: blob}
 	e.Preflight = accountingpreflight.NewChecker(authorityAdmissionCountFunc(func(_ context.Context, in accountingapp.CountCallInput) (accountingapp.CountResult, error) {
 		if len(holder.BackendIngress) != 0 {
-			in.Call.Messages[0].Parts = append(in.Call.Messages[0].Parts, aipapi.TextPart("not authorized"))
+			in.Call.Items[0].Content = append(in.Call.Items[0].Content, aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: "not authorized"})
 		}
 		return accountingapp.CountResult{InputTokens: 10}, nil
 	}), accountingpreflight.Config{Enabled: true, Mode: accountingpreflight.ModeAdvisory})
@@ -384,14 +374,14 @@ func TestBackendIngressBillableFreezeRejectsPreflightMutation(t *testing.T) {
 
 func TestBackendIngressOwnedCallRequiresOnlyOneBillableRead(t *testing.T) {
 	e, _, backend, aLegID := newAuthorityRuntimeTestExecutorWithStore(t, nil)
-	req := authorityOpenRequest(t, aLegID, &attemptBudget{max: 1})
+	req := orderedAuthorityOpenRequest(t, aLegID, &attemptBudget{max: 1})
 	req.reqFacts.metering = &checkpoint.RequestHolder{}
 	source := &clampFingerprintSource{text: "readable billable content"}
 	blob, err := aipapi.NewContentBlob(source)
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.reqFacts.baseline.Messages[0].Parts[0] = aipapi.Part{Kind: aipapi.PartText, TextBlob: blob}
+	req.reqFacts.baseline.Items[0].Content[0] = aipapi.ContentPart{Kind: aipapi.ContentPartText, TextBlob: blob}
 	out, err := e.evaluateAndOpenCandidate(t.Context(), req, candidatePlan{cand: authorityCandidate()})
 	if err != nil || backend.openCalls.Load() != 1 || out.ready == nil {
 		t.Fatalf("open calls=%d err=%v", backend.openCalls.Load(), err)
@@ -404,7 +394,7 @@ func TestBackendIngressOwnedCallRequiresOnlyOneBillableRead(t *testing.T) {
 
 func TestBackendIngressBillableFreezeRejectsClampCallbackMutation(t *testing.T) {
 	e, _, backend, aLegID := newAuthorityRuntimeTestExecutorWithStore(t, nil)
-	req := authorityOpenRequest(t, aLegID, &attemptBudget{max: 1})
+	req := orderedAuthorityOpenRequest(t, aLegID, &attemptBudget{max: 1})
 	holder := &checkpoint.RequestHolder{}
 	req.reqFacts.metering = holder
 	provider := &previewClampProvider{id: "clamp", clampValue: 42}
@@ -414,7 +404,7 @@ func TestBackendIngressBillableFreezeRejectsClampCallbackMutation(t *testing.T) 
 	be := e.Backends["backend-1"]
 	be.IgnoresAuthorityMaxOutputTokensClamp = func(call aipapi.Call) bool {
 		if len(holder.BackendIngress) != 0 {
-			call.Messages[0].Parts[0].Text = "unexpected rewrite"
+			call.Items[0].Content[0].Text = "unexpected rewrite"
 		}
 		return false
 	}

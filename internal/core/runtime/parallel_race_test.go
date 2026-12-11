@@ -149,10 +149,7 @@ func errorBackend(err error) execbackend.Backend {
 func parallelCall(selector string) *aipapi.Call {
 	return &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: selector},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hello")},
-		}},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hello")},
 	}
 }
 
@@ -951,10 +948,7 @@ func TestParallelRace_RecordsLoserAttemptLineage(t *testing.T) {
 	call := &aipapi.Call{
 		Session: aipapi.SessionRef{ContinuityKey: "parallel-lineage"},
 		Route:   aipapi.RouteIntent{Selector: "winner:model!loser:model"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hello")},
-		}},
+		Items:   []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hello")},
 	}
 	s, err := ex.Execute(t.Context(), call)
 	if err != nil {

@@ -297,10 +297,7 @@ func affinityTestCall(route, sessionID string) *aipapi.Call {
 	return &aipapi.Call{
 		Session: aipapi.SessionRef{ClientSessionID: sessionID},
 		Route:   aipapi.RouteIntent{Selector: route},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 }
 

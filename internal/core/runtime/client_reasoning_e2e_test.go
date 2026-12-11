@@ -25,8 +25,8 @@ import (
 // requirements.md 1.1, 1.2, 1.5, 2.1, 4.1, 4.2.
 
 func clientReasoningHistoryCall(selector string) *aipapi.Call {
-	toolCall := func(id string) aipapi.Part {
-		return aipapi.Part{Kind: aipapi.PartJSON, ToolCallID: id, ToolName: "w", Content: []byte(`{"type":"function_call","call_id":"` + id + `"}`)}
+	toolCall := func(id string) aipapi.Item {
+		return aipapi.Item{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{CallID: id, Name: "w"}}
 	}
 	return &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: selector},
@@ -34,15 +34,13 @@ func clientReasoningHistoryCall(selector string) *aipapi.Call {
 			Operation:    aipapi.OperationOpenAIChatCompletions,
 			DeliveryMode: aipapi.DeliveryModeNonStreaming,
 		},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("start")}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{toolCall("cA")}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-				{Kind: aipapi.PartReasoning, Reasoning: &aipapi.ReasoningPart{Dialect: aipapi.ReasoningDialectOpenAIResponsesItemV1, Text: "client-thought", Opaque: json.RawMessage(`{"id":"rs_1"}`)}},
-			}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{toolCall("cB")}},
-			{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "cA", Content: []byte(`"ok-a"`)}}},
-			{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "cB", Content: []byte(`"ok-b"`)}}},
+		Items: []aipapi.Item{
+			textMessageItem(aipapi.RoleUser, "start"),
+			toolCall("cA"),
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartReasoning, Reasoning: &aipapi.ReasoningPart{Dialect: aipapi.ReasoningDialectOpenAIResponsesItemV1, Text: "client-thought", Opaque: json.RawMessage(`{"id":"rs_1"}`)}}}},
+			toolCall("cB"),
+			{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{CallID: "cA", Output: `"ok-a"`, RawOutput: true}},
+			{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{CallID: "cB", Output: `"ok-b"`, RawOutput: true}},
 		},
 		Tools: []aipapi.ToolDef{{Name: "w", Parameters: []byte(`{}`)}},
 	}
@@ -74,7 +72,7 @@ func clientReasoningExecutor(t *testing.T, lossless, profile *capturedBackend) *
 	ex.Bus = hooks.New(hooks.Config{})
 	ex.Backends = map[string]execbackend.Backend{
 		"lossless": {
-			Caps:          aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools, aipapi.CapabilityReasoningReplay),
+			Caps:          aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools, aipapi.CapabilityReasoningReplay, aipapi.CapabilityOrderedItems),
 			ReplaySupport: aipapi.ReasoningReplaySupport{Dialects: []aipapi.ReasoningDialect{aipapi.ReasoningDialectOpenAIResponsesItemV1}},
 			DialectSupport: aipapi.DialectSupport{
 				ReasoningDialects: []aipapi.DialectRequirement{{Kind: "reasoning", Dialect: string(aipapi.ReasoningDialectOpenAIResponsesItemV1)}},
@@ -83,7 +81,7 @@ func clientReasoningExecutor(t *testing.T, lossless, profile *capturedBackend) *
 			Open:          lossless.open,
 		},
 		"profile": {
-			Caps:          aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools),
+			Caps:          aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools, aipapi.CapabilityOrderedItems),
 			TransportCaps: transport,
 			Open:          profile.open,
 		},
@@ -110,17 +108,17 @@ func TestExecute_ClientReasoningStripsOnlyNonReplayingCandidate(t *testing.T) {
 		t.Fatalf("lossless backend must open once, got %d", lossless.calls.Load())
 	}
 	foundExact := false
-	for _, m := range lossless.got.Messages {
-		for _, p := range m.Parts {
-			if p.Kind == aipapi.PartReasoning && p.Reasoning != nil &&
-				p.Reasoning.Dialect == aipapi.ReasoningDialectOpenAIResponsesItemV1 &&
-				string(p.Reasoning.Opaque) == `{"id":"rs_1"}` {
+	for _, item := range lossless.got.Items {
+		for _, part := range item.Content {
+			if part.Kind == aipapi.ContentPartReasoning && part.Reasoning != nil &&
+				part.Reasoning.Dialect == aipapi.ReasoningDialectOpenAIResponsesItemV1 &&
+				part.Reasoning.Text == "client-thought" && string(part.Reasoning.Opaque) == `{"id":"rs_1"}` {
 				foundExact = true
 			}
 		}
 	}
 	if !foundExact {
-		t.Fatalf("lossless candidate must receive the exact reasoning item: %+v", lossless.got.Messages)
+		t.Fatalf("lossless candidate must receive the exact reasoning item: %+v", lossless.got.Items)
 	}
 	if sink.skips.Load() != 0 {
 		t.Fatal("lossless candidate must record no skip")
@@ -134,18 +132,21 @@ func TestExecute_ClientReasoningStripsOnlyNonReplayingCandidate(t *testing.T) {
 	if profile.calls.Load() != 1 {
 		t.Fatalf("profile backend must open once, got %d", profile.calls.Load())
 	}
-	if len(profile.got.Messages) != 5 {
-		t.Fatalf("profile candidate must receive the stripped clone (5 messages), got %d", len(profile.got.Messages))
+	if len(profile.got.Items) != 5 {
+		t.Fatalf("profile candidate must receive the stripped clone (5 items), got %d", len(profile.got.Items))
 	}
 	var gotCalls []string
-	for _, m := range profile.got.Messages {
-		for _, p := range m.Parts {
-			if p.Kind == aipapi.PartReasoning {
-				t.Fatalf("profile candidate must not receive reasoning: %+v", m)
+	for _, item := range profile.got.Items {
+		if item.Kind == aipapi.ItemKindReasoning {
+			t.Fatalf("profile candidate must not receive reasoning: %+v", item)
+		}
+		for _, part := range item.Content {
+			if part.Kind == aipapi.ContentPartReasoning {
+				t.Fatalf("profile candidate must not receive reasoning: %+v", part)
 			}
-			if p.Kind == aipapi.PartJSON && p.ToolCallID != "" {
-				gotCalls = append(gotCalls, p.ToolCallID)
-			}
+		}
+		if item.Kind == aipapi.ItemKindToolCall && item.ToolCall != nil {
+			gotCalls = append(gotCalls, item.ToolCall.CallID)
 		}
 	}
 	if len(gotCalls) != 2 || gotCalls[0] != "cA" || gotCalls[1] != "cB" {

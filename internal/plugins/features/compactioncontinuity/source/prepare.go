@@ -22,7 +22,7 @@ func Prepare(ctx context.Context, in Input) (Prepared, error) {
 		ctx = context.TODO()
 	}
 	cfg := in.Config.normalized()
-	items := aipapi.NormalizedItems(in.Call)
+	items := aipapi.NormalizedItems(aipapi.Call{Instructions: in.Call.Instructions, Items: in.Call.Items})
 	previous := in.Previous
 	if isZeroWatermark(previous) {
 		previous = in.Existing.HighWatermark

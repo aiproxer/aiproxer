@@ -67,8 +67,8 @@ func TestProxyMemoryAuxiliaryRoleAuthoritySeam(t *testing.T) {
 				Visibility:  "private",
 				SessionMode: auxiliary.SessionModeDetached,
 				Call: &aipapi.Call{
-					Route:    aipapi.RouteIntent{Selector: "backend:aux-model"},
-					Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("auxiliary request")}}},
+					Route: aipapi.RouteIntent{Selector: "backend:aux-model"},
+					Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "auxiliary request")},
 				},
 			})
 			if tc.admitted {

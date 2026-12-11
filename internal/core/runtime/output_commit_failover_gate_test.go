@@ -46,10 +46,7 @@ func (*failAfterCommittedStream) Cancel(context.Context, aipapi.CancelCause) aip
 func commitGateBaseCall(selector string) *aipapi.Call {
 	return &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: selector},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 }
 

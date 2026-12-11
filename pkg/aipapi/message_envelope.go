@@ -53,7 +53,11 @@ func cloneMessageEnvelope(in *MessageEnvelope) *MessageEnvelope {
 	return &out
 }
 
-func setMessageEnvelopes(items []Item, msg Message, origin MessageOrigin) {
+// SetMessageEnvelopes stamps a contiguous ordered expansion of msg with its
+// content-committing group identity and original attributes. Each item receives
+// an independent envelope, including copies of Name and Metadata. Empty items
+// are a no-op; this does not validate the expansion or infer tool correlation.
+func SetMessageEnvelopes(items []Item, msg Message, origin MessageOrigin) {
 	if len(items) == 0 {
 		return
 	}

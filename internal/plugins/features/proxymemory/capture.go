@@ -396,20 +396,12 @@ func (c *Capture) applyDecision(call *aipapi.Call, decision FirstTurnDecision, f
 }
 
 func injectMemory(call *aipapi.Call, injection string) {
-	if call.HasItemAuthority() {
-		memoryItem := aipapi.Item{
-			Kind:    aipapi.ItemKindMessage,
-			Role:    aipapi.RoleSystem,
-			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: injection}},
-		}
-		call.Items = append([]aipapi.Item{memoryItem}, call.Items...)
-		return
+	memoryItem := aipapi.Item{
+		Kind:    aipapi.ItemKindMessage,
+		Role:    aipapi.RoleSystem,
+		Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: injection}},
 	}
-	memoryInstruction := aipapi.Message{
-		Role:  aipapi.RoleSystem,
-		Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: injection}},
-	}
-	call.Instructions = append([]aipapi.Message{memoryInstruction}, call.Instructions...)
+	call.Items = append([]aipapi.Item{memoryItem}, call.Items...)
 }
 
 func (c *Capture) unavailableDecision(err error) {

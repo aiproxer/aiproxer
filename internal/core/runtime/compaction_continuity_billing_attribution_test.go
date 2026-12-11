@@ -159,9 +159,7 @@ func TestCompactionContinuityBillingAttributesDetachedChildToOriginatingAccount(
 	primaryCall := &aipapi.Call{
 		Session: aipapi.SessionRef{ClientSessionID: "client-compaction", ContinuityKey: "parent-branch"},
 		Route:   aipapi.RouteIntent{Selector: "backend:primary"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{
-			aipapi.TextPart("primary request"),
-		}}},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "primary request"}}}},
 	}
 	primaryStream, err := ex.Execute(ctx, primaryCall)
 	if err != nil {
@@ -175,9 +173,7 @@ func TestCompactionContinuityBillingAttributesDetachedChildToOriginatingAccount(
 	childReq := auxiliary.Request{
 		Call: &aipapi.Call{
 			Route: aipapi.RouteIntent{Selector: "backend:extractor|backend:fallback"},
-			Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{
-				aipapi.TextPart("bounded continuity extraction input"),
-			}}},
+			Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "bounded continuity extraction input"}}}},
 		},
 		Role:          "compaction_continuity_extractor",
 		Visibility:    "private",

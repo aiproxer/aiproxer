@@ -46,13 +46,12 @@ func parseInputRecorded(raw jsoncodec.RawMessage, namespaceTools *namespaceToolM
 		if err := jsoncodec.UnmarshalValidated(raw, &s); err != nil {
 			return nil, nil, false, fmt.Errorf("openairesponses: input string: %w", err)
 		}
-		s = strings.TrimSpace(s)
-		if s == "" {
+		if strings.TrimSpace(s) == "" {
 			return nil, nil, false, errors.New("openairesponses: input string is empty")
 		}
-		items, err := orderedInputItems(aipapi.RouteIntent{Selector: "input"}, []aipapi.Message{{
+		items, err := inputMessageItems(aipapi.Message{
 			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(s)},
-		}})
+		})
 		return items, nil, true, err
 	case '[':
 		var rawItems []jsoncodec.RawMessage

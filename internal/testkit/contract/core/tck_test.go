@@ -17,6 +17,9 @@ func (runtimeCoreView) DeriveRequirements(call *aipapi.Call) (aipapi.ProtocolReq
 	if call == nil {
 		return aipapi.ProtocolRequirements{}, errors.New("nil call")
 	}
+	if !call.HasItemAuthority() || call.Messages != nil {
+		return aipapi.ProtocolRequirements{}, errors.New("core default must use Items without a Messages mirror")
+	}
 	return aipapi.DeriveProtocolRequirements(*call), nil
 }
 
@@ -28,7 +31,7 @@ func (runtimeCoreView) Probe(ctx context.Context, scenario semantic.ScenarioDesc
 	if err := ctx.Err(); err != nil {
 		return semantic.ExecutionEvidence{}, err
 	}
-	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "t"}}}}}
+	call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "t"}}}}}
 	req, err := runtimeCoreView{}.DeriveRequirements(&call)
 	if err != nil {
 		return semantic.ExecutionEvidence{}, err
@@ -67,6 +70,20 @@ func TestCanonicalCoreTCK_UsesRealCanonicalOperations(t *testing.T) {
 	}
 	if len(cert.ExecutedScenarioIDs) == 0 || cert.HarnessCalls <= len(cert.ExecutedScenarioIDs) {
 		t.Fatalf("missing core execution evidence: %+v", cert)
+	}
+}
+
+func TestCanonicalCoreTCK_DefaultsUseItemAuthority(t *testing.T) {
+	hooks := DefaultSemanticInvariantHooks()
+	derive := hooks.Derive
+	hooks.Derive = func(call aipapi.Call) aipapi.ProtocolRequirements {
+		if !call.HasItemAuthority() || call.Messages != nil {
+			t.Errorf("semantic default must use Items without a Messages mirror: %+v", call)
+		}
+		return derive(call)
+	}
+	if err := RunSemanticInvariantSuite(hooks); err != nil {
+		t.Fatal(err)
 	}
 }
 

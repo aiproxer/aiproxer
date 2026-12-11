@@ -378,11 +378,8 @@ func interceptActivation(t *testing.T, provider controltool.Provider, maxArgs in
 	spec := interceptSpec(maxArgs)
 	require.NoError(t, controltool.ValidateSpec(spec), "the interception fixture must be a valid control spec")
 	call := aipapi.Call{
-		ID: "intercept-attempt",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("do the work")},
-		}},
+		ID:    "intercept-attempt",
+		Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "do the work")},
 		Tools: []aipapi.ToolDef{{
 			Name:       interceptOrdinary,
 			Parameters: json.RawMessage(`{"type":"object"}`),

@@ -365,10 +365,7 @@ func TestExecutor_PreparationOrderCharacterization(t *testing.T) {
 		Session: aipapi.SessionRef{
 			ClientSessionID: "c-order",
 		},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 	}
 
 	// Intercept rand.Reader for billing ID generation

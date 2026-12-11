@@ -46,11 +46,8 @@ func TestExecutor_backendReceivesInvocationMetadata(t *testing.T) {
 	}
 
 	call := &aipapi.Call{
-		Route: aipapi.RouteIntent{Selector: "stub:gpt-4o-mini"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Route:      aipapi.RouteIntent{Selector: "stub:gpt-4o-mini"},
+		Items:      []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 		Invocation: want,
 	}
 

@@ -68,8 +68,8 @@ func TestExecutor_ExecutionCompositionSafety(t *testing.T) {
 	t.Run("safe_direct_acp_allowed", func(t *testing.T) {
 		ex := newExec(config.ExecutionCompositionSafe)
 		call := &aipapi.Call{
-			Route:    aipapi.RouteIntent{Selector: "acp:claude-3-7-sonnet"},
-			Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+			Route: aipapi.RouteIntent{Selector: "acp:claude-3-7-sonnet"},
+			Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 		}
 		stream, err := ex.Execute(context.Background(), call)
 		if err != nil {
@@ -93,8 +93,8 @@ func TestExecutor_ExecutionCompositionSafety(t *testing.T) {
 		for _, tc := range tests {
 			t.Run(tc.name, func(t *testing.T) {
 				call := &aipapi.Call{
-					Route:    aipapi.RouteIntent{Selector: tc.selector},
-					Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+					Route: aipapi.RouteIntent{Selector: tc.selector},
+					Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 				}
 				stream, err := ex.Execute(context.Background(), call)
 				if stream != nil {
@@ -116,8 +116,8 @@ func TestExecutor_ExecutionCompositionSafety(t *testing.T) {
 	t.Run("safe_composite_pure_inference_allowed", func(t *testing.T) {
 		ex := newExec(config.ExecutionCompositionSafe)
 		call := &aipapi.Call{
-			Route:    aipapi.RouteIntent{Selector: "openai:gpt-4o|anthropic:claude-3-5-sonnet"},
-			Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+			Route: aipapi.RouteIntent{Selector: "openai:gpt-4o|anthropic:claude-3-5-sonnet"},
+			Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 		}
 		stream, err := ex.Execute(context.Background(), call)
 		if err != nil {
@@ -130,8 +130,8 @@ func TestExecutor_ExecutionCompositionSafety(t *testing.T) {
 		ex := newExec(config.ExecutionCompositionSafe)
 		// "unconfigured" is not in backends map or resolver map
 		call := &aipapi.Call{
-			Route:    aipapi.RouteIntent{Selector: "openai:gpt-4o|unconfigured:model"},
-			Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+			Route: aipapi.RouteIntent{Selector: "openai:gpt-4o|unconfigured:model"},
+			Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 		}
 		stream, err := ex.Execute(context.Background(), call)
 		if stream != nil {
@@ -148,8 +148,8 @@ func TestExecutor_ExecutionCompositionSafety(t *testing.T) {
 		call := &aipapi.RouteIntent{Selector: "openai:gpt-4o|acp:claude-3-7-sonnet"}
 		_ = call
 		callMsg := &aipapi.Call{
-			Route:    aipapi.RouteIntent{Selector: "openai:gpt-4o|acp:claude-3-7-sonnet"},
-			Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+			Route: aipapi.RouteIntent{Selector: "openai:gpt-4o|acp:claude-3-7-sonnet"},
+			Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 		}
 		stream, err := ex.Execute(context.Background(), callMsg)
 		if err != nil {

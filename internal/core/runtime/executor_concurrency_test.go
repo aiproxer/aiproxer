@@ -47,10 +47,7 @@ func TestExecutor_concurrentExecute_sharedEmptyHooksBus(t *testing.T) {
 		wg.Go(func() {
 			call := &aipapi.Call{
 				Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-				Messages: []aipapi.Message{{
-					Role:  aipapi.RoleUser,
-					Parts: []aipapi.Part{aipapi.TextPart("hi")},
-				}},
+				Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 			}
 			_, err := ex.Execute(context.Background(), call)
 			if err != nil {
@@ -98,10 +95,7 @@ func TestExecutor_concurrentExecute_sharedRand_weighted(t *testing.T) {
 		wg.Go(func() {
 			call := &aipapi.Call{
 				Route: aipapi.RouteIntent{Selector: sel},
-				Messages: []aipapi.Message{{
-					Role:  aipapi.RoleUser,
-					Parts: []aipapi.Part{aipapi.TextPart("hi")},
-				}},
+				Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 			}
 			_, err := ex.Execute(context.Background(), call)
 			if err != nil {

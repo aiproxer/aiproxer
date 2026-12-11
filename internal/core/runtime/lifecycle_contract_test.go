@@ -44,10 +44,7 @@ func TestExecutor_AlegCancellationCancelsManagedBLegBeforeClose(t *testing.T) {
 	call := &aipapi.Call{
 		Session: aipapi.SessionRef{ContinuityKey: "managed-cancel"},
 		Route:   aipapi.RouteIntent{Selector: "managed:m"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 	stream, err := ex.Execute(ctx, call)
 	if err != nil {
@@ -108,10 +105,7 @@ func TestExecutor_AlegCancellationPersistsAuthoritativeFinalBilling(t *testing.T
 	call := &aipapi.Call{
 		Session: aipapi.SessionRef{ContinuityKey: "managed-final-billing-cancel"},
 		Route:   aipapi.RouteIntent{Selector: "managed:m"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 	stream, err := ex.Execute(ctx, call)
 	if err != nil {
@@ -173,10 +167,7 @@ func TestExecutor_AlegCancellationBlocksRecvPhaseReplacementBeforeOpen(t *testin
 	call := &aipapi.Call{
 		Session: aipapi.SessionRef{ContinuityKey: "cancel-before-replacement"},
 		Route:   aipapi.RouteIntent{Selector: "bad:m|waste:m"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 	stream, err := ex.Execute(context.Background(), call)
 	if err != nil {
@@ -224,10 +215,7 @@ func TestExecutor_RegisterBLegFailureDoesNotDoubleCancelStream(t *testing.T) {
 	_, err = ex.Execute(context.Background(), &aipapi.Call{
 		Session: aipapi.SessionRef{ContinuityKey: "register-cancel-once"},
 		Route:   aipapi.RouteIntent{Selector: "managed:m"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	})
 	if !errors.Is(err, leglifecycle.ErrALegCanceled) {
 		t.Fatalf("Execute err = %v want ErrALegCanceled", err)

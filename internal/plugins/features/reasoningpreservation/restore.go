@@ -71,39 +71,21 @@ func restoreWithCandidates(in RestoreInput, classified []ClassifiedTurn, candida
 	restoredCount := 0
 	restoredBytes := 0
 	restoredIDs := map[string]struct{}{}
-	if work.HasItemAuthority() {
-		for i := len(candidates) - 1; i >= 0; i-- {
-			c := candidates[i]
-			items, bytes, err := insertItemPlacements(work.Items, c, c.Artifact.Reasoning)
-			if err != nil {
-				return applyStateErrorPolicy(in.OnStateError)
-			}
-			work.Items = items
-			restoredCount++
-			restoredBytes += bytes
-			restoredIDs[c.Artifact.ID] = struct{}{}
+	for i := len(candidates) - 1; i >= 0; i-- {
+		c := candidates[i]
+		items, bytes, err := insertItemPlacements(work.Items, c, c.Artifact.Reasoning)
+		if err != nil {
+			return applyStateErrorPolicy(in.OnStateError)
 		}
-	} else {
-		for _, c := range candidates {
-			msg := work.Messages[c.MsgIndex]
-			newParts, bytes, err := insertPlacements(msg.Parts, c.Artifact.Reasoning)
-			if err != nil {
-				return applyStateErrorPolicy(in.OnStateError)
-			}
-			work.Messages[c.MsgIndex].Parts = newParts
-			restoredCount++
-			restoredBytes += bytes
-			restoredIDs[c.Artifact.ID] = struct{}{}
-		}
+		work.Items = items
+		restoredCount++
+		restoredBytes += bytes
+		restoredIDs[c.Artifact.ID] = struct{}{}
 	}
 	if err := work.Validate(); err != nil {
 		return applyStateErrorPolicy(in.OnStateError)
 	}
-	if work.HasItemAuthority() {
-		in.Call.Items = work.Items
-	} else {
-		in.Call.Messages = work.Messages
-	}
+	in.Call.Items = work.Items
 	return RestoreResult{
 		Mutated:       true,
 		RestoredCount: restoredCount,
@@ -113,9 +95,6 @@ func restoreWithCandidates(in RestoreInput, classified []ClassifiedTurn, candida
 }
 
 func classifyCallAssistantTurns(call *aipapi.Call, artifacts []TurnArtifact) ([]ClassifiedTurn, error) {
-	if !call.HasItemAuthority() {
-		return ClassifyAssistantTurns(call.Messages, artifacts)
-	}
 	return classifyItemTurns(assistantItemTurns(call.Items), artifacts)
 }
 
@@ -170,36 +149,4 @@ func dialectSet(dialects []aipapi.ReasoningDialect) map[aipapi.ReasoningDialect]
 		out[d] = struct{}{}
 	}
 	return out
-}
-
-func insertPlacements(parts []aipapi.Part, placements []PlacedReasoning) ([]aipapi.Part, int, error) {
-	nonReasoning := make([]aipapi.Part, 0, len(parts))
-	for _, p := range parts {
-		if p.Kind == aipapi.PartReasoning {
-			continue
-		}
-		nonReasoning = append(nonReasoning, clonePart(p))
-	}
-	n := len(nonReasoning)
-	byIndex := make(map[int][]aipapi.Part)
-	bytes := 0
-	for _, pr := range placements {
-		if pr.BeforeNonReasoningPart < 0 || pr.BeforeNonReasoningPart > n {
-			return nil, 0, fmt.Errorf("%s: placement out of range", ID)
-		}
-		if pr.Part.Kind != aipapi.PartReasoning || pr.Part.Reasoning == nil {
-			return nil, 0, fmt.Errorf("%s: invalid placed reasoning", ID)
-		}
-		cp := clonePart(pr.Part)
-		byIndex[pr.BeforeNonReasoningPart] = append(byIndex[pr.BeforeNonReasoningPart], cp)
-		bytes += aipapi.ReasoningPayloadBytes(cp.Reasoning)
-	}
-	out := make([]aipapi.Part, 0, len(nonReasoning)+len(placements))
-	for i := 0; i <= n; i++ {
-		out = append(out, byIndex[i]...)
-		if i < n {
-			out = append(out, nonReasoning[i])
-		}
-	}
-	return out, bytes, nil
 }

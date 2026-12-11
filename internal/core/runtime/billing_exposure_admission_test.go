@@ -62,7 +62,7 @@ func TestExecutorAuthoritativeExposureAdmissionUsesCallIDWithoutHold(t *testing.
 			},
 		},
 	}
-	stream, err := ex.Execute(context.Background(), &aipapi.Call{Route: aipapi.RouteIntent{Selector: "backend:model"}, Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}}})
+	stream, err := ex.Execute(context.Background(), &aipapi.Call{Route: aipapi.RouteIntent{Selector: "backend:model"}, Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +93,7 @@ func TestExecutorAuthoritativeExposureAdmissionDenialDoesNotOpenProvider(t *test
 		opens.Add(1)
 		return nil, nil
 	}}}
-	_, err = ex.Execute(context.Background(), &aipapi.Call{Route: aipapi.RouteIntent{Selector: "backend:model"}, Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}}})
+	_, err = ex.Execute(context.Background(), &aipapi.Call{Route: aipapi.RouteIntent{Selector: "backend:model"}, Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}}})
 	if !errors.Is(err, runtime.ErrBillingAdmissionDenied) {
 		t.Fatalf("error = %v, want ErrBillingAdmissionDenied", err)
 	}
@@ -135,8 +135,8 @@ func TestExecutorBillingAdmissionUsesTokenEstimateWithoutRouteSizeConstraints(t 
 		},
 	}
 	stream, err := ex.Execute(context.Background(), &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "backend:model"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Route: aipapi.RouteIntent{Selector: "backend:model"},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	})
 	if err != nil {
 		t.Fatal(err)

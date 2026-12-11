@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	"github.com/aiproxer/aiproxer/internal/blobread"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	sdk "github.com/aiproxer/aiproxer/pkg/aipsdk/hooks"
 )
@@ -39,15 +40,26 @@ func (h hook) HandleRequestParts(_ context.Context, call *aipapi.Call, _ sdk.Par
 	if call == nil {
 		return nil
 	}
-	for i := range call.Messages {
-		if call.Messages[i].Role != aipapi.RoleUser {
+	for i := range call.Items {
+		item := &call.Items[i]
+		if item.Kind != aipapi.ItemKindMessage || item.Role != aipapi.RoleUser {
 			continue
 		}
-		for j := range call.Messages[i].Parts {
-			if call.Messages[i].Parts[j].Kind == aipapi.PartText {
-				call.Messages[i].Parts[j].Text += h.suffix
-				return nil
+		for j := range item.Content {
+			part := &item.Content[j]
+			if part.Kind != aipapi.ContentPartText {
+				continue
 			}
+			text := part.Text
+			if part.TextBlob != nil {
+				var err error
+				text, err = blobread.ReadText(part.TextBlob, aipapi.MaxPartTextBytes)
+				if err != nil {
+					return err
+				}
+			}
+			part.Text, part.TextBlob = text+h.suffix, nil
+			return nil
 		}
 	}
 	return nil

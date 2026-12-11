@@ -248,38 +248,30 @@ func editPrecisionRuntimeCall(selector string, delivery aipapi.DeliveryMode) *ai
 			Operation:    aipapi.OperationOpenAIChatCompletions,
 			DeliveryMode: delivery,
 		},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("please update the function signature")}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{
-				Kind:       aipapi.PartJSON,
-				ToolCallID: "call-1",
-				ToolName:   "apply_patch",
-				Content:    json.RawMessage(`{"input":"x"}`),
-			}}},
-			{Role: aipapi.RoleTool, Parts: []aipapi.Part{{
-				Kind:       aipapi.PartToolResult,
-				ToolCallID: "call-1",
-				ToolName:   "apply_patch",
-				Text:       "apply_patch verification failed: Failed to find expected lines in src/main.go",
-			}}},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{
+				{Kind: aipapi.ContentPartText, Text: "please update the function signature"},
+			}},
+			{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{
+				CallID: "call-1", Name: "apply_patch", Arguments: `{"input":"x"}`,
+			}},
+			{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{
+				CallID: "call-1", Name: "apply_patch",
+				Output: "apply_patch verification failed: Failed to find expected lines in src/main.go",
+			}},
 		},
 	}
 }
 
 // editPrecisionCodexRuntimeCall is the Codex trajectory: it carries a tool
-// schema and a tool result in the production shape the frontend decoders build
-// (JSON in Part.Content), so the Codex payload builder emits a structured
-// function_call/function_call_output pair.
+// schema and an ordered tool result, so the Codex payload builder emits a
+// structured function_call/function_call_output pair.
 func editPrecisionCodexRuntimeCall() *aipapi.Call {
 	call := editPrecisionRuntimeCall("openai-codex:gpt-5.6-codex", aipapi.DeliveryModeNonStreaming)
 	call.ID = "edit-precision-runtime-codex"
 	call.Tools = []aipapi.ToolDef{{Name: "apply_patch", Description: "apply a patch"}}
-	call.Messages[2].Parts[0] = aipapi.Part{
-		Kind:       aipapi.PartToolResult,
-		ToolCallID: "call-1",
-		ToolName:   "apply_patch",
-		Content:    json.RawMessage(strconv.Quote("apply_patch verification failed: Failed to find expected lines in src/main.go")),
-	}
+	call.Items[2].ToolResult.RawOutput = true
+	call.Items[2].ToolResult.Output = strconv.Quote(call.Items[2].ToolResult.Output)
 	return call
 }
 
@@ -300,9 +292,9 @@ func responsesItemInput() []any {
 func editPrecisionSupersededCall(selector string, delivery aipapi.DeliveryMode) *aipapi.Call {
 	call := editPrecisionRuntimeCall(selector, delivery)
 	call.ID = "edit-precision-runtime-superseded"
-	call.Messages = append(call.Messages,
-		aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("The patch was applied.")}},
-		aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("please continue with the tests")}},
+	call.Items = append(call.Items,
+		aipapi.Item{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "The patch was applied."}}},
+		aipapi.Item{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "please continue with the tests"}}},
 	)
 	return call
 }

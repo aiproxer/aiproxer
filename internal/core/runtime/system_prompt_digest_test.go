@@ -12,21 +12,19 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// instructionCall builds a legacy call with one system instruction and the
+// instructionCall builds an ordered call with one explicit system instruction and the
 // supplied user turns. The instruction is deliberately first so a change to
 // the conversation cannot be mistaken for an instruction change.
 func instructionCall(system string, userTurns ...string) aipapi.Call {
 	call := aipapi.Call{
+		Items: make([]aipapi.Item, 0, len(userTurns)),
 		Instructions: []aipapi.Message{{
 			Role:  aipapi.RoleSystem,
 			Parts: []aipapi.Part{aipapi.TextPart(system)},
 		}},
 	}
 	for _, text := range userTurns {
-		call.Messages = append(call.Messages, aipapi.Message{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart(text)},
-		})
+		call.Items = append(call.Items, textMessageItem(aipapi.RoleUser, text))
 	}
 	return call
 }
@@ -173,10 +171,7 @@ func TestSystemPromptDigest_ExcludesProxyTraceability(t *testing.T) {
 func TestSystemPromptDigest_EmptyInstructionsIsAnIdentity(t *testing.T) {
 	t.Parallel()
 	key := seamTestKey()
-	empty := aipapi.Call{Messages: []aipapi.Message{{
-		Role:  aipapi.RoleUser,
-		Parts: []aipapi.Part{aipapi.TextPart("hi")},
-	}}}
+	empty := aipapi.Call{Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")}}
 	first, ok := digestWithoutProjectionEvidence(empty, key)
 	if !ok {
 		t.Fatal("digest must be computable")
@@ -319,16 +314,10 @@ func TestSystemPromptDigest_DetectsLateInstructionChange(t *testing.T) {
 func TestSystemPromptDigest_LargeConversationWithoutInstructions(t *testing.T) {
 	t.Parallel()
 	key := seamTestKey()
-	small := aipapi.Call{Messages: []aipapi.Message{{
-		Role:  aipapi.RoleUser,
-		Parts: []aipapi.Part{aipapi.TextPart("hi")},
-	}}}
-	large := aipapi.Call{Messages: make([]aipapi.Message, 0, aipapi.MaxMessages)}
-	for range aipapi.MaxMessages {
-		large.Messages = append(large.Messages, aipapi.Message{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		})
+	small := aipapi.Call{Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")}}
+	large := aipapi.Call{Items: make([]aipapi.Item, 0, aipapi.MaxItems)}
+	for range aipapi.MaxItems {
+		large.Items = append(large.Items, textMessageItem(aipapi.RoleUser, "hi"))
 	}
 	smallDigest, ok := digestWithoutProjectionEvidence(small, key)
 	if !ok {

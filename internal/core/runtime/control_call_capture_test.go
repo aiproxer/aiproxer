@@ -73,11 +73,8 @@ func captureActivation(t *testing.T, maxArgs int) *controlToolActivation {
 	spec := captureSpec(maxArgs)
 	require.NoError(t, controltool.ValidateSpec(spec), "the capture fixture must be a valid control spec")
 	call := aipapi.Call{
-		ID: "capture-attempt",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("do the work")},
-		}},
+		ID:    "capture-attempt",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "do the work"}}}},
 		Tools: []aipapi.ToolDef{{
 			Name:       captureOrdinaryTool,
 			Parameters: json.RawMessage(`{"type":"object"}`),

@@ -86,9 +86,7 @@ func TestExecutor_downgrade_noEligibility_routeTraceUsesPostDowngradeFacts(t *te
 		Options: aipapi.GenerationOptions{
 			ReasoningEffort: "low",
 		},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 	s, err := ex.Execute(context.Background(), call)
 	if err != nil {

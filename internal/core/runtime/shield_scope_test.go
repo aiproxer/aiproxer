@@ -98,7 +98,7 @@ func TestPolicyTurn_FactsPrecedeCatalogAndSurviveReplacement(t *testing.T) {
 	}
 	ctx := scope.WithScope(t.Context(), clientScope)
 	makeCall := func() *aipapi.Call {
-		return &aipapi.Call{Session: aipapi.SessionRef{ClientSessionID: "untrusted-session"}, Route: aipapi.RouteIntent{Selector: "client-alias"}, Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}}}
+		return &aipapi.Call{Session: aipapi.SessionRef{ClientSessionID: "untrusted-session"}, Route: aipapi.RouteIntent{Selector: "client-alias"}, Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")}}
 	}
 	prep, _, cleanup, err := ex.prepareRequest(ctx, makeCall())
 	if err != nil {

@@ -94,10 +94,7 @@ func BenchmarkParallelRaceLegsAuthority(b *testing.B) {
 									Operation:    aipapi.OperationOpenAIChatCompletions,
 									DeliveryMode: aipapi.DeliveryModeStreaming,
 								},
-								Messages: []aipapi.Message{{
-									Role:  aipapi.RoleUser,
-									Parts: []aipapi.Part{aipapi.TextPart("benchmark")},
-								}},
+								Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "benchmark")},
 							},
 						},
 						bus: hooks.New(hooks.Config{}),

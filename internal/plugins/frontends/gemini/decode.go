@@ -121,19 +121,10 @@ func DecodeGenerateContentRequest(body []byte, opts DecodeOptions) (*DecodedGene
 		aipapi.GeminiSyntheticToolIDPrefixExtension: jsoncodec.RawMessage(strconv.Quote(idPrefix)),
 	}
 
-	// Convert once at decode through candidate adaptation so split items
-	// retain their original message envelopes (grouping, role, name) for
-	// identity/anchor consumers. The strict public projector folds
-	// Instructions into its items, so convert the messages alone and
-	// retain Instructions on the call exactly as decoded, avoiding a
-	// duplicated instruction.
-	orderedTarget := aipapi.DefaultLegacyProjectionTarget(
-		aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems), aipapi.ReasoningReplaySupport{})
-	adapted, err := aipapi.AdaptCallForCandidate(aipapi.Call{Messages: msgs}, orderedTarget)
+	items, err := contentItems(msgs)
 	if err != nil {
 		return nil, fmt.Errorf("gemini: contents: %w", err)
 	}
-	items := adapted.Items
 
 	call := &aipapi.Call{
 		Route:        aipapi.RouteIntent{Selector: sel},
@@ -348,8 +339,7 @@ func parsePart(raw jsoncodec.RawMessage) (aipapi.Part, error) {
 		if err := jsoncodec.UnmarshalValidated(t, &s); err != nil {
 			return aipapi.Part{}, err
 		}
-		s = strings.TrimSpace(s)
-		if s == "" {
+		if strings.TrimSpace(s) == "" {
 			return aipapi.Part{}, errors.New("text part requires non-empty text")
 		}
 		return aipapi.TextPart(s), nil

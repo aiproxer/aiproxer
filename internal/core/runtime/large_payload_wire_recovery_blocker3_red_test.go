@@ -87,10 +87,7 @@ func TestBlocker3_PreOutputRecoverableFailover(t *testing.T) {
 
 		call := &aipapi.Call{
 			Route: aipapi.RouteIntent{Selector: "backend-a:gpt-4o|backend-b:gpt-4o"},
-			Messages: []aipapi.Message{{
-				Role:  aipapi.RoleUser,
-				Parts: []aipapi.Part{aipapi.TextPart("hello")},
-			}},
+			Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "hello")},
 		}
 
 		ctx := execview.WithPrincipal(context.Background(), execview.PrincipalView{ID: "usr-canonical"})

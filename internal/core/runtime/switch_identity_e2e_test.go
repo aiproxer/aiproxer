@@ -151,8 +151,8 @@ func TestSwitchIdentity_EndToEnd(t *testing.T) {
 			}
 			ex.Rand = routing.NewSeededRng(1)
 			first := &aipapi.Call{
-				Route:    aipapi.RouteIntent{Selector: "openai:gpt-4"},
-				Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+				Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
+				Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 			}
 			call := first
 			for i := range tc.targets {

@@ -121,7 +121,7 @@ func TestOpenInitialAttempt_ContextCanceledBeforeRegisterBLeg_DeterministicClean
 			Operation:    aipapi.OperationOpenAIChatCompletions,
 			DeliveryMode: aipapi.DeliveryModeStreaming,
 		},
-		Messages: testMinimalUserMessages(),
+		Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 	}
 	preSession := session.SessionView{
 		ALegID: aLegID,
@@ -309,10 +309,7 @@ func TestExecutor_Execute_ContextCanceledBeforeRegisterBLeg_Serial_DisposesStrea
 	_, err = ex.Execute(ctx, &aipapi.Call{
 		Session: aipapi.SessionRef{ContinuityKey: "serial-ctx-cancel"},
 		Route:   aipapi.RouteIntent{Selector: "managed:m"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 	})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("Execute err = %v, want context.Canceled", err)

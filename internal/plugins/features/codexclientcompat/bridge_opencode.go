@@ -7,7 +7,6 @@ import (
 	"github.com/aiproxer/aiproxer/internal/agentfacts"
 	"github.com/aiproxer/aiproxer/internal/blobread"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
-	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 func openCodeAgentMatch(in compatInput) bool {
@@ -31,148 +30,6 @@ func openCodePromptMatch(in compatInput) bool {
 
 func isOpenCodeHarnessText(text compatText) bool {
 	return text.folded["opencode"] && text.folded["tool"]
-}
-
-func hasStructuredToolTranscript(msgs []aipapi.Message) bool {
-	for _, m := range msgs {
-		if m.Role == aipapi.RoleTool {
-			for _, p := range m.Parts {
-				if p.Kind == aipapi.PartToolResult {
-					return true
-				}
-			}
-		}
-		if m.Role != aipapi.RoleAssistant {
-			continue
-		}
-		for _, p := range m.Parts {
-			if p.Kind != aipapi.PartJSON {
-				continue
-			}
-			if isFunctionCallPart(p) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// parseFunctionCallID extracts the call id and tool name from an assistant
-// function-call part. It accepts both Responses-style ("function_call") and
-// Chat Completions-style ("function") type tags so the accepted variants stay
-// in sync across callers. ok is true when the part is a recognized function-call
-// part; id and name are trimmed and may be empty.
-func parseFunctionCallID(p aipapi.Part) (id, name string, ok bool) {
-	if p.Kind != aipapi.PartJSON {
-		return "", "", false
-	}
-	// Canonical parts carry the tool identity at the top level and Content is
-	// the argument document.
-	if id = strings.TrimSpace(p.ToolCallID); id != "" {
-		return id, strings.TrimSpace(p.ToolName), true
-	}
-	if name = strings.TrimSpace(p.ToolName); name != "" {
-		return "", name, true
-	}
-	// Legacy envelope continuation: an older frontend kept the Responses
-	// function_call object inside Content and left the top-level identity empty.
-	if len(p.Content) == 0 {
-		return "", "", false
-	}
-	var fc struct {
-		Type     string `json:"type"`
-		CallID   string `json:"call_id"`
-		ID       string `json:"id"`
-		Name     string `json:"name"`
-		Function *struct {
-			Name string `json:"name"`
-		} `json:"function"`
-	}
-	if jsoncodec.Unmarshal(p.Content, &fc) != nil {
-		return "", "", false
-	}
-	if !strings.EqualFold(fc.Type, "function_call") && !strings.EqualFold(fc.Type, "function") {
-		return "", "", false
-	}
-	id = strings.TrimSpace(firstNonEmpty(fc.CallID, fc.ID))
-	name = strings.TrimSpace(fc.Name)
-	if name == "" && fc.Function != nil {
-		name = strings.TrimSpace(fc.Function.Name)
-	}
-	return id, name, true
-}
-
-func isFunctionCallPart(p aipapi.Part) bool {
-	id, name, ok := parseFunctionCallID(p)
-	return ok && id != "" && name != ""
-}
-
-func convertOrphanedToolResults(call *aipapi.Call) error {
-	known := collectKnownToolCallIDs(call.Messages)
-	out := make([]aipapi.Message, 0, len(call.Messages))
-	for _, m := range call.Messages {
-		if m.Role != aipapi.RoleTool {
-			out = append(out, m)
-			continue
-		}
-		// Flush kept tool parts in place so converted orphaned results are emitted
-		// in the same relative order they appear in the original message. Buffering
-		// kept parts until the loop ends would move orphaned (now System) results
-		// ahead of earlier known results and misrepresent tool/result ordering.
-		var kept []aipapi.Part
-		flushKept := func() {
-			if len(kept) > 0 {
-				out = append(out, aipapi.Message{Role: aipapi.RoleTool, Parts: kept})
-				kept = nil
-			}
-		}
-		for _, p := range m.Parts {
-			if p.Kind != aipapi.PartToolResult {
-				kept = append(kept, p)
-				continue
-			}
-			callID := strings.TrimSpace(p.ToolCallID)
-			if callID != "" {
-				if _, ok := known[callID]; ok {
-					kept = append(kept, p)
-					continue
-				}
-			}
-			converted, err := convertOrphanedToolResult(p)
-			if err != nil {
-				return err
-			}
-			flushKept()
-			out = append(out, converted)
-		}
-		flushKept()
-	}
-	call.Messages = out
-	return nil
-}
-
-func collectKnownToolCallIDs(msgs []aipapi.Message) map[string]struct{} {
-	known := make(map[string]struct{})
-	for _, m := range msgs {
-		if m.Role != aipapi.RoleAssistant {
-			continue
-		}
-		for _, p := range m.Parts {
-			if p.Kind != aipapi.PartJSON {
-				continue
-			}
-			// Accept Responses-style ("function_call") and Chat Completions-style
-			// ("function") assistant tool calls so matching tool results are preserved.
-			id, _, ok := parseFunctionCallID(p)
-			if !ok {
-				continue
-			}
-			if id != "" {
-				known[id] = struct{}{}
-			}
-		}
-	}
-	return known
 }
 
 func hasStructuredToolTranscriptItems(items []aipapi.Item) bool {
@@ -303,28 +160,6 @@ func toolResultItemText(tr *aipapi.ToolResultItem) (string, error) {
 		rendered.WriteString(text)
 	}
 	return rendered.String(), nil
-}
-
-func convertOrphanedToolResult(p aipapi.Part) (aipapi.Message, error) {
-	rendered, blob := p.Text, p.TextBlob
-	if p.ContentLen() > 0 {
-		rendered, blob = string(p.Content), p.ContentBlob
-	}
-	if blob != nil {
-		var err error
-		rendered, err = blobread.ReadText(blob, math.MaxInt)
-		if err != nil {
-			return aipapi.Message{}, err
-		}
-	}
-	header := "Prior tool output (original tool call reference unavailable)."
-	if id := strings.TrimSpace(p.ToolCallID); id != "" {
-		header += " call_id=" + id + "."
-	}
-	return aipapi.Message{
-		Role:  aipapi.RoleSystem,
-		Parts: []aipapi.Part{aipapi.TextPart(header + "\n" + rendered)},
-	}, nil
 }
 
 func buildOpenCodeBridge(hasTools bool) string {

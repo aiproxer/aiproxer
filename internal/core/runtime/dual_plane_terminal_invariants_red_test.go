@@ -172,10 +172,8 @@ func TestDualPlaneTerminalInvariants_CompressionIngressPlanesAndDeliveredEgressO
 	holder := &checkpoint.RequestHolder{}
 	_, err := holder.CaptureOrReuseFrontendIngress(checkpoint.FrontendIngressInput{
 		Call: aipapi.Call{
-			ID: "req-compress",
-			Messages: []aipapi.Message{{
-				Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("original long prompt")},
-			}},
+			ID:    "req-compress",
+			Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "original long prompt"}}}},
 		},
 		CheckpointID: "fe", StreamID: "fe-stream", Now: time.Unix(1, 0).UTC(),
 	})
@@ -187,10 +185,8 @@ func TestDualPlaneTerminalInvariants_CompressionIngressPlanesAndDeliveredEgressO
 	})
 	_, err = holder.StoreBackendIngress(checkpoint.BackendIngressInput{
 		Call: aipapi.Call{
-			ID: "req-compress",
-			Messages: []aipapi.Message{{
-				Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("compressed")},
-			}},
+			ID:    "req-compress",
+			Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "compressed"}}}},
 		},
 		AttemptID: "b-1", BLegID: "b-1", ALegID: "a-1",
 		BackendID: "backend-1", Model: "model-1",
@@ -295,7 +291,7 @@ func TestDualPlaneTerminalInvariants_ResponseFilteringCustomerOutputFromDelivere
 		t.Fatal(err)
 	}
 	_, err = holder.StoreBackendIngress(checkpoint.BackendIngressInput{
-		Call:      aipapi.Call{ID: "req-filter", Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("x")}}}},
+		Call:      aipapi.Call{ID: "req-filter", Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}}}}},
 		AttemptID: "b-1", BLegID: "b-1", CheckpointID: "be", StreamID: "be-stream",
 		Now: time.Unix(2, 0).UTC(),
 	})
@@ -382,7 +378,7 @@ func TestDualPlaneTerminalInvariants_ExplicitZeroCostOperatorPresentCustomerAbse
 		t.Fatal(err)
 	}
 	_, err = holder.StoreBackendIngress(checkpoint.BackendIngressInput{
-		Call:      aipapi.Call{ID: "req-zero", Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("x")}}}},
+		Call:      aipapi.Call{ID: "req-zero", Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}}}}},
 		AttemptID: "b-1", BLegID: "b-1", CheckpointID: "be", StreamID: "be-stream",
 		Now: time.Unix(2, 0).UTC(),
 	})
@@ -528,7 +524,7 @@ func TestDualPlaneTerminalInvariants_ParallelLoserOperatorSettlePerIncurredAttem
 	}
 	for _, id := range []string{"b-loser", "b-winner"} {
 		_, err = holder.StoreBackendIngress(checkpoint.BackendIngressInput{
-			Call:      aipapi.Call{ID: "req-parallel", Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(id)}}}},
+			Call:      aipapi.Call{ID: "req-parallel", Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: id}}}}},
 			AttemptID: id, BLegID: id, CheckpointID: "be-" + id, StreamID: "be-" + id,
 			Now: time.Unix(2, 0).UTC(),
 		})
@@ -650,7 +646,7 @@ func TestDualPlaneTerminalInvariants_SwallowedFinalizeRetainsSeenUsage(t *testin
 		t.Fatal(err)
 	}
 	_, err = holder.StoreBackendIngress(checkpoint.BackendIngressInput{
-		Call:      aipapi.Call{ID: "req-swallow", Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("x")}}}},
+		Call:      aipapi.Call{ID: "req-swallow", Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}}}}},
 		AttemptID: "b-sw", BLegID: "b-sw", CheckpointID: "be-sw", StreamID: "be-sw", Now: time.Unix(2, 0).UTC(),
 	})
 	if err != nil {
@@ -718,7 +714,7 @@ func TestDualPlaneTerminalInvariants_UnobservedIncurredKeepsEmptyShell(t *testin
 	ex.Now = func() time.Time { return time.Unix(100, 0).UTC() }
 	holder := &checkpoint.RequestHolder{}
 	_, err := holder.StoreBackendIngress(checkpoint.BackendIngressInput{
-		Call:      aipapi.Call{ID: "req-empty", Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("x")}}}},
+		Call:      aipapi.Call{ID: "req-empty", Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}}}}},
 		AttemptID: "b-empty", BLegID: "b-empty", CheckpointID: "be-empty", StreamID: "be-empty", Now: time.Unix(2, 0).UTC(),
 	})
 	if err != nil {
@@ -795,9 +791,7 @@ func TestDualPlaneTerminalInvariants_AuxiliaryCallParentScopeSeparatesPlanes(t *
 	ctx := scope.WithScope(context.Background(), parent)
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("aux")},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "aux"}}}},
 	}
 	stream, err := snap.Aux().Stream(ctx, auxiliary.Request{
 		ParentTraceID: "trace-parent",
@@ -870,7 +864,7 @@ func TestDualPlaneTerminalInvariants_CaptureFrontendIngressPropagatesCallIDAsTra
 	_, err = holder.StoreBackendIngress(checkpoint.BackendIngressInput{
 		Call: aipapi.Call{
 			ID: traceID, Session: aipapi.SessionRef{ALegID: "a-leg-corr"},
-			Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("x")}}},
+			Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}}}},
 		},
 		AttemptID: "b-1", BLegID: "b-1", ALegID: "a-leg-corr",
 		BackendID: "backend-1", Model: "model-1",

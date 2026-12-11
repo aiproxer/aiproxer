@@ -119,10 +119,7 @@ func TestExecutor_prepareSubmitAndALeg_sessionOpenHintsNotTrustedAsAuthority(t *
 			ContinuityKey:   "ck-2",
 			ALegID:          "client-forged-aleg",
 		},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hello")},
-		}},
+		Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "hello")},
 	}
 	ctx := execview.WithPrincipal(context.Background(), execview.PrincipalView{ID: "u2"})
 	traceID, _, aLeg, _, outCtx, err := ex.prepareSubmitAndALeg(ctx, bus, call)
@@ -258,8 +255,8 @@ func TestExecutor_identityBoundTurn_isFrozen(t *testing.T) {
 	ex.Now = func() time.Time { return time.Date(2026, 4, 22, 12, 0, 0, 0, time.UTC) }
 
 	call := &aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
-		Route:    aipapi.RouteIntent{Selector: "original-selector"},
+		Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "hello")},
+		Route: aipapi.RouteIntent{Selector: "original-selector"},
 		Session: aipapi.SessionRef{
 			ClientSessionID: "client-1",
 			ContinuityKey:   "ck-1",
@@ -472,7 +469,7 @@ func TestExecutor_prepareIdentity_sessionMetadataCharacterization(t *testing.T) 
 	ex.Now = func() time.Time { return time.Date(2026, 4, 22, 12, 0, 0, 0, time.UTC) }
 
 	call := &aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+		Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "hello")},
 		Session: aipapi.SessionRef{
 			ClientSessionID: "client-metadata",
 			ContinuityKey:   "ck-metadata",

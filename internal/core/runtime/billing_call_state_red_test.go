@@ -34,10 +34,7 @@ func TestBillingCallState_OwnershipAndBillingCallID(t *testing.T) {
 	call1 := &aipapi.Call{
 		ID:      "call-1",
 		Session: aipapi.SessionRef{AuthoritativeSessionID: "session-1"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	prep1, _, cleanup1, err := executor.prepareRequest(context.Background(), call1)
 	if err != nil {
@@ -52,10 +49,7 @@ func TestBillingCallState_OwnershipAndBillingCallID(t *testing.T) {
 	call2 := &aipapi.Call{
 		ID:      "call-2",
 		Session: aipapi.SessionRef{AuthoritativeSessionID: "session-1"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	prep2, _, cleanup2, err := executor.prepareRequest(context.Background(), call2)
 	if err != nil {

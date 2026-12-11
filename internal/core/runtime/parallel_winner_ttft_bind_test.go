@@ -86,10 +86,7 @@ func TestExecutor_ParallelWinnerRejectedAfterTTFTBound(t *testing.T) {
 
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "{ttft_timeout=1}late:m!silent:m"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("plan this")},
-		}},
+		Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "plan this")},
 		Invocation: aipapi.Invocation{
 			Operation:    aipapi.OperationOpenAIChatCompletions,
 			DeliveryMode: aipapi.DeliveryModeStreaming,

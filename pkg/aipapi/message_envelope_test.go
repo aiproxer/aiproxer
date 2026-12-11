@@ -10,6 +10,28 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestSetMessageEnvelopes_StableIdentityAndOwnedAttributes(t *testing.T) {
+	message := aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("x")}, Metadata: map[string]string{"trace": "private"}}
+	items := make([]aipapi.Item, 2)
+	aipapi.SetMessageEnvelopes(items, message, aipapi.MessageOriginMessages)
+	for i, item := range items {
+		require.Equal(t, &aipapi.MessageEnvelope{
+			GroupID: "message-v1:24010930b788a4b681eb0de8bf0ed127db927d4eeeb2953059110a7276aee4f8",
+			Index:   i, Count: 2, Origin: aipapi.MessageOriginMessages, Role: aipapi.RoleUser,
+			Metadata: map[string]string{"trace": "private"},
+		}, item.MessageEnvelope)
+	}
+	message.Name = new("speaker")
+	aipapi.SetMessageEnvelopes(items, message, aipapi.MessageOriginInstructions)
+	*message.Name = "changed"
+	message.Metadata["trace"] = "changed"
+	*items[0].MessageEnvelope.Name = "fragment"
+	items[0].MessageEnvelope.Metadata["trace"] = "fragment"
+	require.Equal(t, "speaker", *items[1].MessageEnvelope.Name)
+	require.Equal(t, "private", items[1].MessageEnvelope.Metadata["trace"])
+	require.Equal(t, aipapi.MessageOriginInstructions, items[1].MessageEnvelope.Origin)
+}
+
 func envelopeTarget(ordered bool) aipapi.LegacyProjectionTarget {
 	caps := aipapi.NewBackendCaps(aipapi.CapabilityStreaming)
 	if ordered {

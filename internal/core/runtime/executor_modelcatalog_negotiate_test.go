@@ -91,13 +91,9 @@ func TestExecutor_catalogNarrowsCaps_firstCandidateRejected_secondOpens(t *testi
 	}
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "narrow:gpt-4o|wide:gpt-4o"},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser,
-			Parts: []aipapi.Part{{
-				Kind:      aipapi.PartImageRef,
-				ImageRef:  "https://example.com/x.png",
-				ImageMIME: "image/png",
-			}},
+		Items: []aipapi.Item{{
+			Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Status: aipapi.ItemStatusCompleted,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartImageRef, ImageRef: "https://example.com/x.png", ImageMIME: "image/png"}},
 		}},
 	}
 	s, err := ex.Execute(context.Background(), call)
@@ -158,13 +154,9 @@ func TestExecutor_catalogDisabled_noResolver_usesBackendCaps(t *testing.T) {
 	}
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "only:gpt-4o"},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser,
-			Parts: []aipapi.Part{{
-				Kind:      aipapi.PartImageRef,
-				ImageRef:  "https://example.com/x.png",
-				ImageMIME: "image/png",
-			}},
+		Items: []aipapi.Item{{
+			Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Status: aipapi.ItemStatusCompleted,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartImageRef, ImageRef: "https://example.com/x.png", ImageMIME: "image/png"}},
 		}},
 	}
 	s, err := ex.Execute(context.Background(), call)

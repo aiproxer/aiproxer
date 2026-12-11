@@ -1,7 +1,7 @@
 package rewrite
 
 // This file implements the call walk of design.md 231-252: the one pure step that
-// both outbound passes share, over both canonical authorities.
+// both outbound passes share, over ordered canonical items.
 //
 // The walk is driven by the canonical surface shape, never by a flag a caller sets,
 // and it reads the input while writing a published copy. That is what makes the step
@@ -100,7 +100,7 @@ func (r *Rewriter) RewriteCall(call *aipapi.Call) (*aipapi.Call, Stats, error) {
 	}
 	stats := walk.acc.stats()
 	// All surface handlers build the same candidate. Only this boundary can
-	// publish it, including wrapped arguments and legacy envelopes.
+	// publish it, including wrapped arguments.
 	if walk.out == nil || !walk.publishes() {
 		return call, stats, nil
 	}
@@ -149,11 +149,7 @@ func (w *callWalker) working() *aipapi.Call {
 	return w.out
 }
 
-// run walks the call's authoritative surface once.
-//
-// The two authorities are exclusive by construction: canonical validation refuses a
-// call that carries both ordered items and raw message parts, so the item authority
-// is taken from the call itself and otherwise the legacy message parts are walked.
+// run walks the ordered trajectory once.
 func (w *callWalker) run() {
 	if w.rewriter.mapping.VirtualRoot == "" {
 		// Requirement 1.4: an alias that does not shorten the root leaves outbound
@@ -162,11 +158,7 @@ func (w *callWalker) run() {
 		w.acc.skip(SkipReasonMappingInactive)
 		return
 	}
-	if w.in.HasItemAuthority() {
-		w.rewriteItems()
-		return
-	}
-	w.rewriteMessages()
+	w.rewriteItems()
 }
 
 // rewriteItems walks ordered item authority.
@@ -195,40 +187,6 @@ func (w *callWalker) rewriteItems() {
 	}
 }
 
-// rewriteMessages walks legacy message-part authority.
-//
-// Message role is deliberately not consulted. Anthropic delivers tool results inside
-// a user message and Gemini function calls with no call ID, so role is not a
-// reliable discriminator across dialects, while the part kind plus the canonical tool
-// name is exactly what every frontend that produces these parts sets.
-func (w *callWalker) rewriteMessages() {
-	for i := range w.in.Messages {
-		parts := w.in.Messages[i].Parts
-		for j := range parts {
-			if w.err != nil {
-				return
-			}
-			part := parts[j]
-			switch part.Kind {
-			case aipapi.PartJSON:
-				if part.ToolName == "" {
-					// A supported tool-call envelope carries its own tool
-					// identity and argument bytes inside the content; anything
-					// else is assistant content or a reasoning payload, not a
-					// tool call, and is left alone without a reason
-					// (requirement 2.7).
-					w.rewriteEnvelopePart(i, j, part)
-					continue
-				}
-				w.rewriteToolCall(part.ToolName, part.Content,
-					func(raw []byte) { w.working().Messages[i].Parts[j].Content = raw })
-			case aipapi.PartToolResult:
-				w.rewriteLegacyToolResult(i, j, part)
-			}
-		}
-	}
-}
-
 // rewriteToolCall resolves one tool's policy and rewrites its argument payload.
 func (w *callWalker) rewriteToolCall(toolName string, arguments []byte, assign func([]byte)) {
 	// Only an argument surface offers its declared schema to the inference step: it
@@ -238,107 +196,6 @@ func (w *callWalker) rewriteToolCall(toolName string, arguments []byte, assign f
 	// schema re-walked once per occurrence (requirements.md 9.3, 9.4).
 	resolved := w.resolveToolCall(toolName)
 	w.rewritePayload(arguments, resolved.ArgPointers, assign)
-}
-
-// isFunctionCallEnvelopeKey reports whether a key may appear in a supported
-// legacy tool-call envelope. Anything else is ordinary content that merely
-// resembles an envelope, and reaching into it would violate requirement 2.7.
-//
-// It is a function rather than a package-level set because this feature
-// declares no package-level mutable state: a set literal would be one more
-// place a prior-root dictionary could hide.
-func isFunctionCallEnvelopeKey(key string) bool {
-	switch key {
-	case "type", "id", "call_id", "name", "arguments":
-		return true
-	default:
-		return false
-	}
-}
-
-// functionCallEnvelope is the canonical tool-call envelope a frontend decoder
-// produces for a wire function call: the part carries no tool name or call ID
-// of its own, and the envelope's arguments spell the wire's JSON-string form.
-type functionCallEnvelope struct {
-	Type      string               `json:"type"`
-	ID        string               `json:"id,omitempty"`
-	CallID    string               `json:"call_id"`
-	Name      string               `json:"name"`
-	Arguments jsoncodec.RawMessage `json:"arguments"`
-}
-
-// decodeFunctionCallEnvelope reports whether content is a supported tool-call
-// envelope and, when it is, the tool identity and argument bytes it carries.
-//
-// The shape test is deliberately narrow - an object, the function_call
-// discriminator, no unknown keys, a non-empty name and call ID, and present
-// arguments - because this is the one place the walker reads a tool name out
-// of a payload rather than off the part. A near-miss stays ordinary content.
-func decodeFunctionCallEnvelope(content []byte) (functionCallEnvelope, bool) {
-	var env functionCallEnvelope
-	trimmed := bytes.TrimSpace(content)
-	if len(trimmed) == 0 || trimmed[0] != '{' {
-		return env, false
-	}
-	var keys map[string]jsoncodec.RawMessage
-	if err := jsoncodec.Unmarshal(trimmed, &keys); err != nil {
-		return env, false
-	}
-	for key := range keys {
-		if !isFunctionCallEnvelopeKey(key) {
-			return env, false
-		}
-	}
-	if err := jsoncodec.Unmarshal(trimmed, &env); err != nil {
-		return env, false
-	}
-	if env.Type != "function_call" || env.Name == "" || env.CallID == "" {
-		return env, false
-	}
-	if _, wrapped := unwrapJSONString(env.Arguments); !wrapped {
-		return env, false
-	}
-	return env, true
-}
-
-// rewriteEnvelopePart rewrites one legacy tool-call envelope's arguments.
-//
-// The envelope's arguments spell the wire's JSON-string form, so they are
-// unwrapped once before selector resolution, and the
-// rewritten document is re-wrapped into the envelope's string slot. The
-// envelope keeps its shape - the part still carries no tool name of its own -
-// and an envelope the rewrite leaves unchanged keeps its original bytes.
-func (w *callWalker) rewriteEnvelopePart(message, part int, value aipapi.Part) {
-	if w.err != nil {
-		return
-	}
-	env, ok := decodeFunctionCallEnvelope(value.Content)
-	if !ok {
-		return
-	}
-	inner, _ := unwrapJSONString(env.Arguments)
-	resolved := w.resolveToolCall(env.Name)
-	rewritten, changed, err := w.rewriter.rewriteDocument(inner, resolved.ArgPointers, &w.acc)
-	if err != nil {
-		w.err = err
-		return
-	}
-	if !changed {
-		return
-	}
-	// Splice only the arguments string; keep outer whitespace, member order,
-	// escaping, and unrelated identity literals exactly as received.
-	selector, _ := pathvirtualization.ParseSelector("/arguments")
-	out, pass, err := ApplySelectedValues(value.Content, pathvirtualization.SelectorSet{selector}, func(string) ValueDecision {
-		return ValueDecision{Replacement: string(rewritten), Eligible: true}
-	})
-	if err != nil {
-		w.err = err
-		return
-	}
-	if pass.Changed && !pass.Refused {
-		w.working().Messages[message].Parts[part].Content = out
-	}
 }
 
 // unwrapJSONString reports whether raw is a JSON string and, when it is, the
@@ -360,8 +217,7 @@ func unwrapJSONString(raw []byte) ([]byte, bool) {
 // toolNameForCallID resolves an unnamed result's tool through the historical
 // call carrying its call ID.
 //
-// The index is built lazily from this walk's own input - item tool calls,
-// legacy tool-call parts, and supported tool-call envelopes - so it can never
+// The index is built lazily from this walk's own tool-call items, so it can never
 // disagree with the trajectory being rewritten. A call ID claimed by two
 // different tool names is ambiguous and resolves to nothing, and an unknown
 // call ID resolves to nothing: both keep the result's pass-through rather
@@ -409,21 +265,6 @@ func (w *callWalker) buildCallIDIndex() {
 		item := &w.in.Items[i]
 		if item.Kind == aipapi.ItemKindToolCall && item.ToolCall != nil {
 			claim(item.ToolCall.CallID, item.ToolCall.Name)
-		}
-	}
-	for i := range w.in.Messages {
-		for j := range w.in.Messages[i].Parts {
-			part := &w.in.Messages[i].Parts[j]
-			if part.Kind != aipapi.PartJSON {
-				continue
-			}
-			if part.ToolName != "" {
-				claim(part.ToolCallID, part.ToolName)
-				continue
-			}
-			if env, ok := decodeFunctionCallEnvelope(part.Content); ok {
-				claim(env.CallID, env.Name)
-			}
 		}
 	}
 }
@@ -489,40 +330,12 @@ func (w *callWalker) rewriteToolResult(index int, result *aipapi.ToolResultItem)
 	}
 }
 
-// rewriteLegacyToolResult handles the legacy result part surfaces.
-//
-// The part's Content is the structured result JSON a frontend decoded from a wire
-// result object, so it is the structured surface this feature may rewrite, and its
-// Text is an opaque payload a client or provider spelled as prose.
-func (w *callWalker) rewriteLegacyToolResult(message, part int, value aipapi.Part) {
-	if w.err != nil {
-		return
-	}
-	name := value.ToolName
-	if name == "" {
-		name, _ = w.toolNameForCallID(value.ToolCallID)
-	}
-	resolved := w.resolveToolResult(name)
-	if value.ContentBlob != nil || !isAbsentOrNullPayload(value.Content) {
-		w.rewriteResultJSON(value.Content, value.ContentBlob, resolved.ResultJSONPointers,
-			true, func(raw []byte) {
-				part := &w.working().Messages[message].Parts[part]
-				part.Content, part.ContentBlob = raw, nil
-			})
-	}
-	w.rewriteResultText(value.Text, value.TextBlob, resolved.OpaqueResultMode,
-		func(raw string) {
-			part := &w.working().Messages[message].Parts[part]
-			part.Text, part.TextBlob = raw, nil
-		})
-}
-
-func (w *callWalker) rewriteResultJSON(inline []byte, blob *aipapi.ContentBlob, pointers pathvirtualization.SelectorSet, legacy bool, assign func([]byte)) {
+func (w *callWalker) rewriteResultJSON(inline []byte, blob *aipapi.ContentBlob, pointers pathvirtualization.SelectorSet, nullIsAbsent bool, assign func([]byte)) {
 	if w.err != nil {
 		return
 	}
 	if blob != nil {
-		if legacy && blob.Len() == 0 {
+		if nullIsAbsent && blob.Len() == 0 {
 			return
 		}
 		if len(pointers) == 0 {
@@ -530,12 +343,12 @@ func (w *callWalker) rewriteResultJSON(inline []byte, blob *aipapi.ContentBlob, 
 			return
 		}
 		var inspected bool
-		inspected, w.err = w.inspectResultJSON(blob, pointers, legacy)
+		inspected, w.err = w.inspectResultJSON(blob, pointers, nullIsAbsent)
 		if inspected || w.err != nil {
 			return
 		}
 		inline, w.err = blobread.Read(blob, aipapi.MaxPartJSONBytes)
-		if w.err != nil || (legacy && isAbsentOrNullPayload(inline)) {
+		if w.err != nil || (nullIsAbsent && isAbsentOrNullPayload(inline)) {
 			return
 		}
 	}
@@ -730,7 +543,7 @@ func visitResultJSON(blob *aipapi.ContentBlob, root *resultSelector, shape bool,
 // inspectResultJSON records the existing selector outcome in bounded space.
 // Replay the original document only when an eligible path needs byte splicing
 // or the stricter streaming JSON scanner cannot represent the raw carrier.
-func (w *callWalker) inspectResultJSON(blob *aipapi.ContentBlob, pointers pathvirtualization.SelectorSet, legacy bool) (bool, error) {
+func (w *callWalker) inspectResultJSON(blob *aipapi.ContentBlob, pointers pathvirtualization.SelectorSet, nullIsAbsent bool) (bool, error) {
 	if blob.Len() > aipapi.MaxPartJSONBytes {
 		return false, blobread.ErrLimit
 	}
@@ -758,7 +571,7 @@ func (w *callWalker) inspectResultJSON(blob *aipapi.ContentBlob, pointers pathvi
 		return false, nil
 	}
 	if root.kind == blobread.JSONNull && blob.Len() == 4 {
-		if !legacy {
+		if !nullIsAbsent {
 			w.acc.skip(SkipReasonPayloadAbsent)
 		}
 		return true, nil

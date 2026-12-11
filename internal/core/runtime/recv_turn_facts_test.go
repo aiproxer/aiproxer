@@ -27,14 +27,14 @@ func (recvFactsTestResolver) ResolveModelBinding(string, string) routing.ModelBi
 func TestRecvTurnFacts_ClonesMutableRequestFacts(t *testing.T) {
 	t.Parallel()
 
-	rawPart := json.RawMessage(`{"part":"original"}`)
+	rawPart := json.RawMessage(`{"type":"test:payload","part":"original"}`)
 	rawTool := json.RawMessage(`{"type":"object"}`)
 	rawExtension := json.RawMessage(`{"extension":"original"}`)
 	call := aipapi.Call{
 		ID: "request-facts",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{{Kind: aipapi.PartJSON, Content: rawPart}},
+		Items: []aipapi.Item{{
+			Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartExtension, Extension: &aipapi.ExtensionContentPart{Type: "test:payload", Data: rawPart}}},
 		}},
 		Tools:      []aipapi.ToolDef{{Name: "tool", Parameters: rawTool}},
 		ToolChoice: aipapi.ToolChoice{AllowedTools: []string{"tool-original"}},
@@ -57,7 +57,7 @@ func TestRecvTurnFacts_ClonesMutableRequestFacts(t *testing.T) {
 	rawPart[0] = 'X'
 	rawTool[0] = 'X'
 	rawExtension[0] = 'X'
-	call.Messages[0].Parts[0].Content[0] = 'X'
+	call.Items[0].Content[0].Extension.Data[0] = 'X'
 	call.Tools[0].Parameters[0] = 'X'
 	call.Extensions["ext"][0] = 'X'
 	call.Session.Metadata["session"] = "changed"
@@ -65,7 +65,7 @@ func TestRecvTurnFacts_ClonesMutableRequestFacts(t *testing.T) {
 	prefs[0] = "backend-changed:model"
 	views.Session.Labels["label"] = "changed"
 
-	if got := string(facts.baseline.Messages[0].Parts[0].Content); got != `{"part":"original"}` {
+	if got := string(facts.baseline.Items[0].Content[0].Extension.Data); got != `{"type":"test:payload","part":"original"}` {
 		t.Fatalf("baseline message content = %q, want original clone", got)
 	}
 	if got := string(facts.baseline.Tools[0].Parameters); got != `{"type":"object"}` {
@@ -91,21 +91,21 @@ func TestRecvTurnFacts_ClonesMutableRequestFacts(t *testing.T) {
 func TestRequestTerminalFacts_ToRecvTurnFactsDeepCopiesEveryCall(t *testing.T) {
 	t.Parallel()
 
-	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("original")}}}}
+	call := aipapi.Call{Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "original")}}
 	facts := requestTerminalFacts{call: call, ingressCall: call, conversationFilteredBaseline: call}
 	converted := facts.toRecvTurnFacts(context.Background())
 
-	converted.baseline.Messages[0].Parts[0].Text = "baseline"
-	converted.ingressCall.Messages[0].Parts[0].Text = "ingress"
-	converted.conversationFilteredBaseline.Messages[0].Parts[0].Text = "filtered"
-	if facts.call.Messages[0].Parts[0].Text != "original" ||
-		facts.ingressCall.Messages[0].Parts[0].Text != "original" ||
-		facts.conversationFilteredBaseline.Messages[0].Parts[0].Text != "original" {
+	converted.baseline.Items[0].Content[0].Text = "baseline"
+	converted.ingressCall.Items[0].Content[0].Text = "ingress"
+	converted.conversationFilteredBaseline.Items[0].Content[0].Text = "filtered"
+	if facts.call.Items[0].Content[0].Text != "original" ||
+		facts.ingressCall.Items[0].Content[0].Text != "original" ||
+		facts.conversationFilteredBaseline.Items[0].Content[0].Text != "original" {
 		t.Fatal("converted facts mutated their frozen inputs")
 	}
-	if converted.baseline.Messages[0].Parts[0].Text != "baseline" ||
-		converted.ingressCall.Messages[0].Parts[0].Text != "ingress" ||
-		converted.conversationFilteredBaseline.Messages[0].Parts[0].Text != "filtered" {
+	if converted.baseline.Items[0].Content[0].Text != "baseline" ||
+		converted.ingressCall.Items[0].Content[0].Text != "ingress" ||
+		converted.conversationFilteredBaseline.Items[0].Content[0].Text != "filtered" {
 		t.Fatal("converted calls share storage")
 	}
 }

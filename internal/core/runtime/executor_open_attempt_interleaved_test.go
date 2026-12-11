@@ -68,7 +68,7 @@ func interleavedBackend(caps aipapi.BackendCaps, capture func(aipapi.Call)) *exe
 
 func recoverableInterleavedBackend(capture func(aipapi.Call)) execbackend.Backend {
 	return execbackend.Backend{
-		Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools),
+		Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools, aipapi.CapabilityOrderedItems),
 		TransportCaps: aipapi.NewBackendTransportCaps(aipapi.OperationTransportSupport{
 			Operation: aipapi.OperationOpenAIChatCompletions,
 			Modes:     []aipapi.TransportMode{aipapi.TransportModeStreaming, aipapi.TransportModeNonStreaming},
@@ -82,15 +82,51 @@ func recoverableInterleavedBackend(capture func(aipapi.Call)) execbackend.Backen
 	}
 }
 
+func runtimeTextItem(role aipapi.Role, text string) aipapi.Item {
+	return aipapi.Item{
+		Kind: aipapi.ItemKindMessage, Role: role, Status: aipapi.ItemStatusCompleted,
+		Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: text}},
+	}
+}
+
+func TestRuntimeBatch2Fixtures_DefaultToItemAuthority(t *testing.T) {
+	for name, tc := range map[string]struct {
+		call  *aipapi.Call
+		texts []string
+	}{
+		"interleaved":   {interleavedBaseCall("test:model"), []string{"plan this"}},
+		"seam digest":   {seamTestCall(), []string{"hi"}},
+		"prompt digest": {promptDigestCall("policy", "question"), []string{"policy", "question"}},
+		"context limit": {&aipapi.Call{Items: longUserMessage(3)}, []string{"xxx"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			call := tc.call
+			if !call.HasItemAuthority() || len(call.Messages) != 0 || len(call.Instructions) != 0 {
+				t.Fatalf("ordinary fixture must use only ordered authority: %+v", call)
+			}
+			if len(call.Items) != len(tc.texts) {
+				t.Fatalf("items=%+v want text sequence %q", call.Items, tc.texts)
+			}
+			for i, want := range tc.texts {
+				item := call.Items[i]
+				role := aipapi.RoleUser
+				if name == "prompt digest" && i == 0 {
+					role = aipapi.RoleSystem
+				}
+				if item.Kind != aipapi.ItemKindMessage || item.Role != role || len(item.Content) != 1 || item.Content[0].Kind != aipapi.ContentPartText || item.Content[0].Text != want {
+					t.Fatalf("item %d=%+v want role=%s text=%q", i, item, role, want)
+				}
+			}
+		})
+	}
+}
+
 func interleavedBaseCall(selector string) *aipapi.Call {
 	return &aipapi.Call{
 		Route:      aipapi.RouteIntent{Selector: selector},
 		Tools:      []aipapi.ToolDef{{Name: "search", Description: "search the web"}},
 		ToolChoice: aipapi.ToolChoice{Mode: aipapi.ToolChoiceAuto},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("plan this")},
-		}},
+		Items:      []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "plan this")},
 		Invocation: aipapi.Invocation{
 			Operation:    aipapi.OperationOpenAIChatCompletions,
 			DeliveryMode: aipapi.DeliveryModeNonStreaming,
@@ -124,7 +160,7 @@ func TestExecutor_OpenAttempt_ShapesThinkerCallBeforeOpen(t *testing.T) {
 	ex.Rand = routing.NewSeededRng(2)
 	ex.Backends = map[string]execbackend.Backend{
 		"thinker-be": *interleavedBackend(
-			aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools),
+			aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools, aipapi.CapabilityOrderedItems),
 			capture,
 		),
 		"unused-exec": recoverableInterleavedBackend(nil),
@@ -200,7 +236,7 @@ func TestExecutor_OpenAttempt_InjectorCallReceivesMemoBeforeOpen(t *testing.T) {
 	ex.Rand = routing.NewSeededRng(2)
 	ex.Backends = map[string]execbackend.Backend{
 		"exec-be": *interleavedBackend(
-			aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools),
+			aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools, aipapi.CapabilityOrderedItems),
 			capture,
 		),
 	}
@@ -291,29 +327,29 @@ func TestExecutor_OpenAttempt_InjectorCallReceivesMemoBeforeOpen(t *testing.T) {
 	shaped := gotCall
 	gotMu.Unlock()
 
-	if len(shaped.Messages) == 0 {
+	if len(shaped.Items) == 0 {
 		t.Fatal("executor call must reach backend Open with conversation messages")
 	}
 	// #391: the memo must arrive as a standalone synthetic user message
 	// projected from the steering overlay; the original messages stay intact.
-	var steeringMsgs []aipapi.Message
-	for _, m := range shaped.Messages {
-		if strings.Contains(textOf(m), interleavedthinking.SessionSteeringGuidanceHeader) {
+	var steeringMsgs []aipapi.Item
+	for _, m := range shaped.Items {
+		if strings.Contains(itemTextOf(m), interleavedthinking.SessionSteeringGuidanceHeader) {
 			steeringMsgs = append(steeringMsgs, m)
 		}
 	}
 	if len(steeringMsgs) != 1 {
-		t.Fatalf("executor call must carry exactly one projected steering message, got %d (requested a-leg %q, resolved a-leg %q): %+v", len(steeringMsgs), aLegID, second.Session.ALegID, shaped.Messages)
+		t.Fatalf("executor call must carry exactly one projected steering message, got %d (requested a-leg %q, resolved a-leg %q): %+v", len(steeringMsgs), aLegID, second.Session.ALegID, shaped.Items)
 	}
 	if steeringMsgs[0].Role != aipapi.RoleUser {
 		t.Fatalf("projected steering must be a user message, got %q", steeringMsgs[0].Role)
 	}
-	if !strings.Contains(textOf(steeringMsgs[0]), "plan: do the thing") {
+	if !strings.Contains(itemTextOf(steeringMsgs[0]), "plan: do the thing") {
 		t.Fatalf("projected steering missing memo body: %+v", steeringMsgs[0])
 	}
-	if strings.Contains(textOf(shaped.Messages[len(shaped.Messages)-1]), "plan this\n[") ||
-		len(shaped.Messages[len(shaped.Messages)-1].Parts) != 1 {
-		t.Fatalf("original ingress tail must stay byte-identical: %+v", shaped.Messages[len(shaped.Messages)-1])
+	if strings.Contains(itemTextOf(shaped.Items[len(shaped.Items)-1]), "plan this\n[") ||
+		len(shaped.Items[len(shaped.Items)-1].Content) != 1 {
+		t.Fatalf("original ingress tail must stay byte-identical: %+v", shaped.Items[len(shaped.Items)-1])
 	}
 	if len(shaped.Tools) != 1 {
 		t.Fatalf("executor call must keep tools, got %d", len(shaped.Tools))
@@ -361,11 +397,11 @@ func TestExecutor_OpenAttempt_ThinkerCycleCursorAdvancesAfterSuccessfulOpen(t *t
 	ex.Backends = map[string]execbackend.Backend{
 		"bad": recoverableInterleavedBackend(capture("bad")),
 		"ok": *interleavedBackend(
-			aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools),
+			aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools, aipapi.CapabilityOrderedItems),
 			capture("ok"),
 		),
 		"thinker-be": *interleavedBackend(
-			aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools),
+			aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools, aipapi.CapabilityOrderedItems),
 			func(aipapi.Call) {},
 		),
 	}
@@ -446,11 +482,11 @@ func TestExecutor_OpenAttempt_MemoCommitWaitsForSuccessfulOpen(t *testing.T) {
 	ex.Backends = map[string]execbackend.Backend{
 		"bad": recoverableInterleavedBackend(nil),
 		"ok": *interleavedBackend(
-			aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools),
+			aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools, aipapi.CapabilityOrderedItems),
 			capture("ok"),
 		),
 		"thinker-be": *interleavedBackend(
-			aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools),
+			aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools, aipapi.CapabilityOrderedItems),
 			func(aipapi.Call) {},
 		),
 	}
@@ -516,8 +552,8 @@ func TestExecutor_OpenAttempt_MemoCommitWaitsForSuccessfulOpen(t *testing.T) {
 	if len(openedCopy) != 1 || openedCopy[0] != "ok" {
 		t.Fatalf("expected only successful backend to open, got %+v", openedCopy)
 	}
-	if msg := findMemoSteeringMessage(t, shaped); msg == nil || !strings.Contains(textOf(*msg), "memo survives failed open") {
-		t.Fatalf("successful backend must receive memo after failed candidate, got %+v", shaped.Messages)
+	if msg := findMemoSteeringMessage(t, shaped); msg == nil || !strings.Contains(itemTextOf(*msg), "memo survives failed open") {
+		t.Fatalf("successful backend must receive memo after failed candidate, got %+v", shaped.Items)
 	}
 	stored, ok, err := memoStore.Latest(context.Background(), interleavedthinking.Scope(aLegID))
 	if err != nil || !ok {
@@ -554,7 +590,7 @@ func TestExecutor_OpenAttempt_NonThinkerSelectorInert(t *testing.T) {
 	ex.Rand = routing.NewSeededRng(2)
 	ex.Backends = map[string]execbackend.Backend{
 		"stub": *interleavedBackend(
-			aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools),
+			aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools, aipapi.CapabilityOrderedItems),
 			capture,
 		),
 	}
@@ -619,7 +655,7 @@ func TestExecutor_OpenAttempt_DisabledConfigInertForTools(t *testing.T) {
 	ex.Rand = routing.NewSeededRng(2)
 	ex.Backends = map[string]execbackend.Backend{
 		"thinker-be": *interleavedBackend(
-			aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools),
+			aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools, aipapi.CapabilityOrderedItems),
 			capture,
 		),
 		"unused-exec": recoverableInterleavedBackend(nil),
@@ -654,6 +690,16 @@ func TestExecutor_OpenAttempt_DisabledConfigInertForTools(t *testing.T) {
 	}
 }
 
+func itemTextOf(item aipapi.Item) string {
+	var b strings.Builder
+	for _, part := range item.Content {
+		if part.Kind == aipapi.ContentPartText {
+			b.WriteString(part.Text)
+		}
+	}
+	return b.String()
+}
+
 func textOf(m aipapi.Message) string {
 	var b strings.Builder
 	for _, p := range m.Parts {
@@ -683,8 +729,8 @@ func (r oaRtx) Handle(_ context.Context, call *aipapi.Call, _ request.RequestMet
 		*r.order = append(*r.order, "rtx")
 		r.orderMu.Unlock()
 	}
-	if r.marker != "" && len(call.Messages) > 0 && len(call.Messages[0].Parts) > 0 {
-		call.Messages[0].Parts[0].Text = r.marker + call.Messages[0].Parts[0].Text
+	if r.marker != "" && len(call.Items) > 0 && len(call.Items[0].Content) > 0 {
+		call.Items[0].Content[0].Text = r.marker + call.Items[0].Content[0].Text
 	}
 	return nil
 }
@@ -759,7 +805,7 @@ func TestExecutor_OpenAttempt_InterleavedShapingRunsAfterTransformsBeforeComplet
 	ex.Rand = routing.NewSeededRng(2)
 	ex.Backends = map[string]execbackend.Backend{
 		"thinker-be": *interleavedBackend(
-			aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools),
+			aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools, aipapi.CapabilityOrderedItems),
 			capture,
 		),
 		"unused-exec": recoverableInterleavedBackend(nil),
@@ -793,7 +839,7 @@ func TestExecutor_OpenAttempt_InterleavedShapingRunsAfterTransformsBeforeComplet
 	shaped := gotCall
 	gotMu.Unlock()
 
-	if got := textOf(shaped.Messages[0]); got != "rtx:plan this" {
+	if got := itemTextOf(shaped.Items[0]); got != "rtx:plan this" {
 		t.Fatalf("backend open must see request-transform mutation, got user text %q", got)
 	}
 	if len(shaped.Tools) != 0 {
