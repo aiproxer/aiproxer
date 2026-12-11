@@ -74,10 +74,7 @@ func TestExecutor_secretGuardBlock_quarantinesSession(t *testing.T) {
 	ctx := execview.WithPrincipal(t.Context(), execview.PrincipalView{ID: "user-q"})
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("x=" + testkit.SyntheticOpenAIAPIKey)},
-		}},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "x="+testkit.SyntheticOpenAIAPIKey)},
 	}
 	stream, execErr := ex.Execute(ctx, call)
 	if stream != nil {
@@ -157,10 +154,7 @@ func TestExecutor_quarantinePersistenceFailure_failClosed(t *testing.T) {
 	ctx := execview.WithPrincipal(t.Context(), execview.PrincipalView{ID: "user-qf"})
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart(testkit.SyntheticOpenAIAPIKey)},
-		}},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, testkit.SyntheticOpenAIAPIKey)},
 	}
 	stream, execErr := ex.Execute(ctx, call)
 	if stream != nil {
@@ -227,10 +221,7 @@ func TestExecutor_secretGuardBlock_emptySessionID_failClosed(t *testing.T) {
 
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart(testkit.SyntheticOpenAIAPIKey)},
-		}},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, testkit.SyntheticOpenAIAPIKey)},
 	}
 	execErr := ex.RunSecretGuardStageForTest(t.Context(), call, runtime.SecretGuardStageInputForTest{
 		TraceID:   "trace-empty-sid",

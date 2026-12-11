@@ -141,9 +141,9 @@ func TestAssembleAbortAfterOpenAppendsTerminalLegForJoin(t *testing.T) {
 		},
 	}
 	call := &aipapi.Call{
-		Session:  aipapi.SessionRef{AuthoritativeSessionID: "sess-assemble-abort", ContinuityKey: "sess-assemble-abort"},
-		Route:    aipapi.RouteIntent{Selector: "ok:m"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Session: aipapi.SessionRef{AuthoritativeSessionID: "sess-assemble-abort", ContinuityKey: "sess-assemble-abort"},
+		Route:   aipapi.RouteIntent{Selector: "ok:m"},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	_, err = ex.Execute(context.Background(), call)
 	if err == nil {
@@ -185,9 +185,9 @@ func TestOpenInitialRegisterBLegFailureAppendsTerminalLegForJoin(t *testing.T) {
 		},
 	}
 	call := &aipapi.Call{
-		Session:  aipapi.SessionRef{AuthoritativeSessionID: "sess-register-abort", ContinuityKey: "sess-register-abort"},
-		Route:    aipapi.RouteIntent{Selector: "ok:m"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Session: aipapi.SessionRef{AuthoritativeSessionID: "sess-register-abort", ContinuityKey: "sess-register-abort"},
+		Route:   aipapi.RouteIntent{Selector: "ok:m"},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	_, err = ex.Execute(context.Background(), call)
 	if err == nil {
@@ -215,7 +215,7 @@ func TestParallelRegisterBLegFailureAppendsTerminalLegForJoin(t *testing.T) {
 	}
 
 	budget := &attemptBudget{max: 10}
-	req := authorityOpenRequest(t, aLegID, budget)
+	req := orderedAuthorityOpenRequest(t, aLegID, budget)
 	req.reqFacts.aScope = aScope
 	req.reqFacts.billingCallID = callID
 	req.reqFacts.billingCallState = newBillingCallState(callID)
@@ -341,9 +341,9 @@ func TestRequestPartHookFailureAfterNextBLegDoesNotFreezeGhostBLeg(t *testing.T)
 		},
 	}
 	call := &aipapi.Call{
-		Session:  aipapi.SessionRef{AuthoritativeSessionID: "sess-hook-abort", ContinuityKey: "sess-hook-abort"},
-		Route:    aipapi.RouteIntent{Selector: "ok:m"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Session: aipapi.SessionRef{AuthoritativeSessionID: "sess-hook-abort", ContinuityKey: "sess-hook-abort"},
+		Route:   aipapi.RouteIntent{Selector: "ok:m"},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	_, err = ex.Execute(context.Background(), call)
 	if err == nil {
@@ -394,10 +394,10 @@ func TestPostHookExcludeAfterNextBLegDoesNotFreezeExcludedCandidate(t *testing.T
 		},
 	}
 	call := &aipapi.Call{
-		ID:       "exclude-ghost",
-		Session:  aipapi.SessionRef{AuthoritativeSessionID: "sess-exclude-ghost", ContinuityKey: "sess-exclude-ghost"},
-		Route:    aipapi.RouteIntent{Selector: "[first]a:m^b:m"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+		ID:      "exclude-ghost",
+		Session: aipapi.SessionRef{AuthoritativeSessionID: "sess-exclude-ghost", ContinuityKey: "sess-exclude-ghost"},
+		Route:   aipapi.RouteIntent{Selector: "[first]a:m^b:m"},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 		Invocation: aipapi.Invocation{
 			Operation:    aipapi.OperationOpenAIChatCompletions,
 			DeliveryMode: aipapi.DeliveryModeStreaming,
@@ -443,9 +443,9 @@ func TestAuthorityAdmitFailureAfterNextBLegDoesNotFreezeGhostBLeg(t *testing.T) 
 		},
 	}
 	call := &aipapi.Call{
-		Session:  aipapi.SessionRef{AuthoritativeSessionID: "sess-admit-abort", ContinuityKey: "sess-admit-abort"},
-		Route:    aipapi.RouteIntent{Selector: "ok:m"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Session: aipapi.SessionRef{AuthoritativeSessionID: "sess-admit-abort", ContinuityKey: "sess-admit-abort"},
+		Route:   aipapi.RouteIntent{Selector: "ok:m"},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	_, err = ex.Execute(context.Background(), call)
 	if err == nil {

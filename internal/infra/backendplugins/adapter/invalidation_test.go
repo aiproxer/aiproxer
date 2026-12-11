@@ -67,7 +67,7 @@ func TestInvalidation_BufconnTransportDeath(t *testing.T) {
 		InstanceID:           "death",
 		InvalidateGeneration: func() { invalidated.Add(1) },
 	})
-	stream, err := br.Backend.Open(context.Background(), testCall(), testCand())
+	stream, err := openCandidate(context.Background(), br.Backend, testCall(), testCand())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +108,7 @@ func TestInvalidation_ProtocolViolationDuplicateTerminal(t *testing.T) {
 		InstanceID:           "dup-inv",
 		InvalidateGeneration: func() { invalidated.Add(1) },
 	})
-	stream, err := br.Backend.Open(context.Background(), testCall(), testCand())
+	stream, err := openCandidate(context.Background(), br.Backend, testCall(), testCand())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +153,7 @@ func TestInvalidation_MalformedFrameViaBufconn(t *testing.T) {
 		InstanceID:           "mal",
 		InvalidateGeneration: func() { invalidated.Add(1) },
 	})
-	stream, err := br.Backend.Open(context.Background(), testCall(), testCand())
+	stream, err := openCandidate(context.Background(), br.Backend, testCall(), testCand())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +185,7 @@ func TestInvalidation_ContextCancelDoesNotInvalidate(t *testing.T) {
 		InvalidateGeneration: func() { invalidated.Add(1) },
 	})
 	ctx, cancel := context.WithCancel(context.Background())
-	stream, err := br.Backend.Open(ctx, testCall(), testCand())
+	stream, err := openCandidate(ctx, br.Backend, testCall(), testCand())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -295,7 +295,7 @@ func TestStream_OversizeOpaqueToolDiagnostic(t *testing.T) {
 				InstanceID: "osz-" + tc.name, MaxStreamFrame: 64,
 				InvalidateGeneration: func() { invalidated.Add(1) },
 			})
-			stream, err := br.Backend.Open(context.Background(), testCall(), testCand())
+			stream, err := openCandidate(context.Background(), br.Backend, testCall(), testCand())
 			if err != nil {
 				t.Fatal(err)
 			}

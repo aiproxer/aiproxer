@@ -223,7 +223,7 @@ func newPendingRealStream(t *testing.T, opts pendingRealOptions) *pendingRealStr
 		auth.settleErr = opts.settleErr
 	}
 	ex, _, aLegID := newAuthorityRuntimeTestExecutor(t, auth)
-	baseline := aipapi.Call{ID: "request-pending-real", Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions, DeliveryMode: aipapi.DeliveryModeStreaming}, Messages: testMinimalUserMessages()}
+	baseline := aipapi.Call{ID: "request-pending-real", Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions, DeliveryMode: aipapi.DeliveryModeStreaming}, Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")}}
 	if opts.call != nil {
 		baseline = *opts.call
 		if baseline.Session.ALegID != "" {

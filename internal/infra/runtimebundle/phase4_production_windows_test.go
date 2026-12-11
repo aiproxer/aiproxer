@@ -62,10 +62,10 @@ func TestProduction_UnknownKindViaBuildHost(t *testing.T) {
 		t.Fatalf("registry missing discovered kind %q", kind)
 	}
 
-	stream, err := be.Open(ctx, aipapi.Call{
+	stream, err := openCompositionCandidate(ctx, be, aipapi.Call{
 		ID: "prod-e2e", Session: aipapi.SessionRef{ALegID: "a"},
 		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIResponses},
-		Messages:   []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}, routing.AttemptCandidate{
 		Primary: routing.Primary{Backend: "ext-prod-1", Model: "fake-model"},
 		Key:     "ext-prod-1:fake-model",

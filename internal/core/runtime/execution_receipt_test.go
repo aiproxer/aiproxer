@@ -38,8 +38,8 @@ func receiptTestExecutor(t *testing.T) (*Executor, *int) {
 
 func receiptTestCall() *aipapi.Call {
 	return &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "backend:aux-model"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("auxiliary request")}}},
+		Route: aipapi.RouteIntent{Selector: "backend:aux-model"},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "auxiliary request"}}}},
 	}
 }
 

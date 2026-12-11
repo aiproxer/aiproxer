@@ -631,7 +631,7 @@ func TestTDD_ParallelLoserSchedule(t *testing.T) {
 		recvTurnFacts: recvTurnFacts{
 			traceID:          "trace-parallel-tdd",
 			aLegID:           aLegID,
-			baseline:         aipapi.Call{ID: "req-1", Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions, DeliveryMode: aipapi.DeliveryModeStreaming}, Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "hi"}}}}},
+			baseline:         aipapi.Call{ID: "req-1", Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions, DeliveryMode: aipapi.DeliveryModeStreaming}, Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")}},
 			billingCallID:    usageevidence.BillingCallID("call-1"),
 			billingCallState: &billingCallState{},
 		},
@@ -807,7 +807,7 @@ func TestTDD_ParallelRaceRollbackOnCancellation(t *testing.T) {
 		recvTurnFacts: recvTurnFacts{
 			traceID:          "trace-cancel-tdd",
 			aLegID:           aLegID,
-			baseline:         aipapi.Call{ID: "req-1", Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions, DeliveryMode: aipapi.DeliveryModeStreaming}, Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "hi"}}}}},
+			baseline:         aipapi.Call{ID: "req-1", Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions, DeliveryMode: aipapi.DeliveryModeStreaming}, Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")}},
 			billingCallID:    usageevidence.BillingCallID("call-1"),
 			billingCallState: &billingCallState{},
 		},
@@ -946,7 +946,7 @@ func TestTDD_ParallelPostRequestHookExclusion_ProvesNoNilStreamRecvPanicAndExclu
 		recvTurnFacts: recvTurnFacts{
 			traceID:          "trace-parallel-post-hook",
 			aLegID:           aLegID,
-			baseline:         aipapi.Call{ID: "req-1", Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions, DeliveryMode: aipapi.DeliveryModeStreaming}, Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "hi"}}}}},
+			baseline:         aipapi.Call{ID: "req-1", Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions, DeliveryMode: aipapi.DeliveryModeStreaming}, Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")}},
 			billingCallID:    usageevidence.BillingCallID("call-1"),
 			billingCallState: &billingCallState{},
 		},
@@ -1051,7 +1051,7 @@ func TestTDD_ParallelPostRequestHookExclusion_Precedence(t *testing.T) {
 		recvTurnFacts: recvTurnFacts{
 			traceID:          "trace-parallel-prec",
 			aLegID:           aLegID,
-			baseline:         aipapi.Call{ID: "req-1", Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions, DeliveryMode: aipapi.DeliveryModeStreaming}, Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "hi"}}}}},
+			baseline:         aipapi.Call{ID: "req-1", Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions, DeliveryMode: aipapi.DeliveryModeStreaming}, Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")}},
 			billingCallID:    usageevidence.BillingCallID("call-1"),
 			billingCallState: &billingCallState{},
 		},

@@ -268,8 +268,8 @@ func TestBackgroundFundingGate(t *testing.T) {
 			}
 			client := auxreq.NewClient(func() auxreq.ExecutorRunner { return ex })
 			call := &aipapi.Call{
-				Route:    aipapi.RouteIntent{Selector: "backend:aux-model"},
-				Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("auxiliary request")}}},
+				Route: aipapi.RouteIntent{Selector: "backend:aux-model"},
+				Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "auxiliary request"}}}},
 			}
 			if len(tc.callExtensions) > 0 {
 				call.Extensions = map[string]json.RawMessage{}

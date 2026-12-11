@@ -309,7 +309,7 @@ func TestAttemptTransformRunsAgainstTheFullFixtureCorpus(t *testing.T) {
 					build func(string) *aipapi.Call
 				}{
 					{name: "item_authority", build: attemptItemCall},
-					{name: "legacy_message_parts", build: attemptLegacyCall},
+					{name: "structured_result_parts", build: attemptStructuredResultCall},
 				} {
 					transform := outbound.NewAttemptTransform(mode, attemptResolver(t))
 					call := authority.build(string(encoded))

@@ -175,10 +175,7 @@ func TestTryReplacementIterationInstallsFreshAttemptResources(t *testing.T) {
 	stream, err := ex.Execute(context.Background(), &aipapi.Call{
 		ID:    "attempt-resource-replacement",
 		Route: aipapi.RouteIntent{Selector: "old:model|new:model"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hello")},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 		Tools: []aipapi.ToolDef{{Name: "tool"}},
 		Invocation: aipapi.Invocation{
 			Operation:    aipapi.OperationOpenAIChatCompletions,
@@ -350,8 +347,8 @@ func activeControlToolActivation(t *testing.T, toolName string) *controlToolActi
 		MaxArgsBytes: controltool.DefaultMaxArgsBytes,
 	}
 	_, projection, err := controltool.Project(aipapi.Call{
-		ID:       "attempt-session-replacement",
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("work")}}},
+		ID:    "attempt-session-replacement",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "work"}}}},
 	}, spec, aipapi.NewBackendCaps(aipapi.CapabilityTools))
 	if err != nil {
 		t.Fatalf("project generic control spec: %v", err)

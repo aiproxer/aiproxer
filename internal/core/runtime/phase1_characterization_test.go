@@ -288,9 +288,9 @@ func TestPhase1_1_ObserverStartupFailure_Initial(t *testing.T) {
 		},
 	}
 	call := &aipapi.Call{
-		Session:  aipapi.SessionRef{AuthoritativeSessionID: "sess-obs-initial-abort", ContinuityKey: "sess-obs-initial-abort"},
-		Route:    aipapi.RouteIntent{Selector: "ok:m"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Session: aipapi.SessionRef{AuthoritativeSessionID: "sess-obs-initial-abort", ContinuityKey: "sess-obs-initial-abort"},
+		Route:   aipapi.RouteIntent{Selector: "ok:m"},
+		Items:   []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 	}
 
 	_, err = ex.Execute(context.Background(), call)
@@ -333,7 +333,7 @@ func TestPhase1_1_ObserverStartupFailure_Replacement(t *testing.T) {
 		ID:         "request-1",
 		Route:      aipapi.RouteIntent{Selector: "backend-1:model-1"},
 		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions, DeliveryMode: aipapi.DeliveryModeStreaming},
-		Messages:   testMinimalUserMessages(),
+		Items:      []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 	}
 	sel, _ := routing.Parse("backend-1:model-1")
 
@@ -433,7 +433,7 @@ func TestPhase1_2_FreezeReplacementCloseAndRaces(t *testing.T) {
 			ID:         "request-1",
 			Route:      aipapi.RouteIntent{Selector: "backend-1:model-1"},
 			Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions, DeliveryMode: aipapi.DeliveryModeStreaming},
-			Messages:   testMinimalUserMessages(),
+			Items:      []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 		}
 		sel, _ := routing.Parse("backend-1:model-1")
 

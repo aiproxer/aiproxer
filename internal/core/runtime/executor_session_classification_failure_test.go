@@ -608,9 +608,7 @@ func TestSessionClassificationFailureDoesNotRejectOrReclassifyAfterAdmission(t *
 func ordinaryTechnicalChatCall(clientSessionID string) *aipapi.Call {
 	return &aipapi.Call{
 		Session: aipapi.SessionRef{ClientSessionID: clientSessionID},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("explain this code fence")}},
-		},
+		Items:   []aipapi.Item{textMessageItem(aipapi.RoleUser, "explain this code fence")},
 		Invocation: aipapi.Invocation{
 			Operation:       aipapi.OperationOpenAIResponses,
 			ClientUserAgent: "OpenAI/JS 4.0.0",
@@ -757,10 +755,7 @@ func (*classificationFailAfterCommittedStream) Cancel(context.Context, aipapi.Ca
 func classificationCommitGateCall(selector string) *aipapi.Call {
 	return &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: selector},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 	}
 }
 

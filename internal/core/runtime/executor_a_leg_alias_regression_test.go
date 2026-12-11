@@ -69,7 +69,7 @@ func TestRuntime_SecureAuthoritativeDoesNotAliasHintLifecycle(t *testing.T) {
 			ClientSessionID: "hint",
 			ALegID:          parentID,
 		},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi-secure")}}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi-secure"}}}},
 	}
 
 	prep, _, cleanup, err := ex.prepareRequest(context.Background(), call)
@@ -161,7 +161,7 @@ func TestRuntime_DetachedPrivateChildLifecycleIsolatedFromParentHint(t *testing.
 			AuthoritativeSessionID: "should-not-leak",
 			ClientSessionID:        "should-not-leak-client",
 		},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("child")}}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "child"}}}},
 	}
 
 	prep, _, cleanup, err := ex.prepareRequest(detachedCtx, detachedCall)

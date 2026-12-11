@@ -122,10 +122,7 @@ func TestTurnRecvDomainReplacementPreservesProviderEvidenceAndObserver(t *testin
 	call := &aipapi.Call{
 		Session: aipapi.SessionRef{AuthoritativeSessionID: "session-domain", ContinuityKey: "session-domain"},
 		Route:   aipapi.RouteIntent{Selector: "first:model|second:model"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hello")},
-		}},
+		Items:   []aipapi.Item{textMessageItem(aipapi.RoleUser, "hello")},
 	}
 	stream, err := ex.Execute(context.Background(), call)
 	if err != nil {

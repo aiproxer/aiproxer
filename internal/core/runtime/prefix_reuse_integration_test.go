@@ -88,7 +88,7 @@ func TestPrefixReuse_ProductionDerivedHitsUnifiedPublish(t *testing.T) {
 			// The production authorized-freeze entry point (the prefix
 			// fixture runs no counter service, so the open-attempt freeze
 			// is invoked at its real entry rather than through billing).
-			if _, err := f.e.freezeBillableWithLeafMemo(ctx1, *prefixCall(f.session, prefixReferenceSelector)); err != nil {
+			if _, err := f.e.freezeBillableWithLeafMemo(ctx1, prefixLegacyBillableCall(f.session)); err != nil {
 				t.Fatal(err)
 			}
 			// Item-authority freeze: the ordered-region sum is consumed only
@@ -149,9 +149,9 @@ func TestPrefixReuse_ProductionDerivedHitsUnifiedPublish(t *testing.T) {
 			bm, om, releaseMemos, ok := prefixMeteringLeafMemos(ctx2)
 			require.True(t, ok, "turn-2 metering memos refused")
 			defer releaseMemos()
-			gotFreeze, err := checkpoint.FreezeBillableWithMemo(*prefixCall(f.session, prefixReferenceSelector), bm)
+			gotFreeze, err := checkpoint.FreezeBillableWithMemo(prefixLegacyBillableCall(f.session), bm)
 			require.NoError(t, err)
-			wantFreeze, err := checkpoint.FreezeBillable(*prefixCall(f.session, prefixReferenceSelector))
+			wantFreeze, err := checkpoint.FreezeBillable(prefixLegacyBillableCall(f.session))
 			require.NoError(t, err)
 			require.Equal(t, wantFreeze, gotFreeze)
 			gotSum, ok := diag.OrderedMeteringSumWithMemo(leafOrderedCall(f.session).Items, "", om)
@@ -168,7 +168,7 @@ func TestPrefixReuse_ProductionDerivedHitsUnifiedPublish(t *testing.T) {
 // counting detector proving the memo boundary was actually taken.
 func TestPrefixReuse_ProductionCompactionHitsUnifiedPublish(t *testing.T) {
 	cf := newCompactionMemoFixture(t, false)
-	text := compactionMemoCall(cf.f.session, "synthetic").Messages[0].Parts[0].Text
+	text := compactionMemoCall(cf.f.session, "synthetic").Items[0].Content[0].Text
 
 	ctx1 := cf.execute(t, text)
 	src, ok := prefixreuse.DerivedItemsFromContext(ctx1)

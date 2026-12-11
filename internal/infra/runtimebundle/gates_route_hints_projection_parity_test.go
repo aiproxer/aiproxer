@@ -372,9 +372,7 @@ func TestCompileGeneration_GatesAndRouteHintsExecution(t *testing.T) {
 
 	inputCall := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "stub-backend:default"},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "prompt text"}}},
-		},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "prompt text"}}}},
 	}
 
 	stream, execErr := ex.Execute(context.Background(), inputCall)
@@ -482,9 +480,7 @@ func TestCompileGeneration_RouteHintErrorEvidence_FailOpen(t *testing.T) {
 
 	inputCall := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "stub-backend:default"},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "prompt"}}},
-		},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "prompt"}}}},
 	}
 
 	// Execution succeeds because route hint is FailOpen
@@ -605,9 +601,7 @@ func TestCompileGeneration_CandidateFeaturePlanesOverlayGatesAndRouteHints(t *te
 
 	inputCall := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "stub-backend:default"},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "candidate input"}}},
-		},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "candidate input"}}}},
 	}
 
 	stream, execErr := ex.Execute(context.Background(), inputCall)
@@ -856,9 +850,7 @@ func TestCompileGeneration_MultiRouteHintProvidersExecutionAndEvidenceOrder(t *t
 
 	inputCall := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "stub-backend:default"},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "multi hint input"}}},
-		},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "multi hint input"}}}},
 	}
 
 	stream, execErr := ex.Execute(context.Background(), inputCall)
@@ -968,9 +960,7 @@ func TestCompileGeneration_RouteHintErrorEvidence_FailClosed_RequestFailsBackend
 
 	inputCall := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "stub-backend:default"},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "prompt"}}},
-		},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "prompt"}}}},
 	}
 
 	// Execution must FAIL because route hint is FailClosed

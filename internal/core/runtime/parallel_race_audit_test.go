@@ -251,10 +251,38 @@ func parallelStoreForAudit(t *testing.T) b2bua.Store {
 	return st
 }
 
+func TestRuntimeBatch34Fixtures_DefaultToItemAuthority(t *testing.T) {
+	for name, tc := range map[string]struct {
+		call *aipapi.Call
+		text string
+	}{
+		"audit":                {auditCall("test:m"), "hello"},
+		"ttft":                 {ttftTestCall("test:m"), "hi"},
+		"instruction envelope": {func() *aipapi.Call { c := instructionCall("policy", "question"); return &c }(), "question"},
+		"prefix":               {prefixCall(aipapi.SessionRef{}, "test:m"), "synthetic"},
+		"compaction":           {compactionMemoCall(aipapi.SessionRef{}, "synthetic"), "synthetic"},
+		"freeze":               {freezeCall("test:m", "hint"), "freeze-lifecycle-prompt"},
+		"accounting":           {accountingBaselineCall(), "accounting baseline"},
+		"panic":                {canonicalPanicCall("probe", "test:m"), "panic probe"},
+		"completion":           {func() *aipapi.Call { c := expectClientCall(); return &c }(), "finish the migration"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if !tc.call.HasItemAuthority() || tc.call.Messages != nil {
+				t.Fatal("ordinary fixture must use Items without a Messages mirror")
+			}
+			if len(tc.call.Items) != 1 || tc.call.Items[0].Kind != aipapi.ItemKindMessage ||
+				tc.call.Items[0].Role != aipapi.RoleUser || len(tc.call.Items[0].Content) != 1 ||
+				tc.call.Items[0].Content[0].Text != tc.text {
+				t.Fatal("ordinary fixture lost its user text")
+			}
+		})
+	}
+}
+
 func auditCall(selector string) *aipapi.Call {
 	return &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: selector},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+		Route: aipapi.RouteIntent{Selector: selector},
+		Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "hello")},
 	}
 }
 

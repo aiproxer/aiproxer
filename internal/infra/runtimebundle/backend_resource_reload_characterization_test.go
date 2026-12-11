@@ -455,9 +455,9 @@ func TestBackendResourceDiscoveredInvalidationDetachesExactIncarnation(t *testin
 		ID:         "invalidation-call",
 		Session:    aipapi.SessionRef{ALegID: "invalidation-aleg"},
 		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIResponses},
-		Messages:   []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("trigger")}}},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "trigger"}}}},
 	}
-	stream, err := first.Backend.Open(context.Background(), call, routing.AttemptCandidate{
+	stream, err := openCompositionCandidate(context.Background(), first.Backend, call, routing.AttemptCandidate{
 		Primary: routing.Primary{Backend: instanceID, Model: "fake-model"},
 		Key:     instanceID + ":fake-model",
 	})
@@ -501,7 +501,7 @@ func TestBackendResourceDiscoveredInvalidationDetachesExactIncarnation(t *testin
 
 	// Replaying the old adapter failure is a delayed stale callback. It must
 	// leave the newer current incarnation acquirable.
-	staleStream, err := first.Backend.Open(context.Background(), call, routing.AttemptCandidate{
+	staleStream, err := openCompositionCandidate(context.Background(), first.Backend, call, routing.AttemptCandidate{
 		Primary: routing.Primary{Backend: instanceID, Model: "fake-model"},
 		Key:     instanceID + ":fake-model",
 	})

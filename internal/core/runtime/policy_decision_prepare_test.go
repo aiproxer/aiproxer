@@ -81,11 +81,11 @@ func TestPrepareRequestTransformMutationEvidence(t *testing.T) {
 	backendStream := pdFinishingStream()
 	backends := map[string]execbackend.Backend{
 		"openai": {
-			Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming),
+			Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityOrderedItems),
 			Open: func(_ context.Context, call aipapi.Call, _ routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
 				opens.Add(1)
-				if len(call.Messages) > 0 {
-					seenText = textOf(call.Messages[0])
+				if len(call.Items) > 0 {
+					seenText = itemTextOf(call.Items[0])
 				}
 				return backendStream, nil
 			},

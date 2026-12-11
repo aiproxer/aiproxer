@@ -45,10 +45,7 @@ func TestExecutor_CancelALegCancelsActiveBLeg(t *testing.T) {
 	call := &aipapi.Call{
 		Session: aipapi.SessionRef{ContinuityKey: "explicit-cancel"},
 		Route:   aipapi.RouteIntent{Selector: "managed:m"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 	stream, err := ex.Execute(context.Background(), call)
 	if err != nil {
@@ -103,10 +100,7 @@ func TestExecutor_CancelALegCancelsActiveBLegWithDefaultLifecycle(t *testing.T) 
 	call := &aipapi.Call{
 		Session: aipapi.SessionRef{ContinuityKey: "default-lifecycle-cancel"},
 		Route:   aipapi.RouteIntent{Selector: "managed:m"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 	stream, err := ex.Execute(context.Background(), call)
 	if err != nil {
@@ -200,8 +194,8 @@ func TestExecutor_SecureSessionRetainedUntilStreamClose(t *testing.T) {
 		},
 	}
 	call := &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "managed:m"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Route: aipapi.RouteIntent{Selector: "managed:m"},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 	stream, err := ex.Execute(ctx, call)
 	if err != nil {
@@ -223,8 +217,8 @@ func TestExecutor_SecureSessionRetainedUntilStreamClose(t *testing.T) {
 	}
 
 	rejected := aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "absent:m"},
-		Messages: call.Messages,
+		Route: aipapi.RouteIntent{Selector: "absent:m"},
+		Items: call.Items,
 	}
 	if unexpected, err := ex.Execute(ctx, &rejected); err == nil {
 		_ = unexpected.Close()

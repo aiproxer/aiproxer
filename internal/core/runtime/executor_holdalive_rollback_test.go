@@ -46,9 +46,9 @@ func testCanonicalOpenObservationPanic(t *testing.T, openErr error, dispatches i
 		},
 	}}
 	call := &aipapi.Call{
-		Session:  aipapi.SessionRef{AuthoritativeSessionID: "canonical-rollback", ContinuityKey: "canonical-rollback"},
-		Route:    aipapi.RouteIntent{Selector: "default:model-x"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Session: aipapi.SessionRef{AuthoritativeSessionID: "canonical-rollback", ContinuityKey: "canonical-rollback"},
+		Route:   aipapi.RouteIntent{Selector: "default:model-x"},
+		Items:   []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 	}
 	got, err := safety.CallValue(safety.BoundaryWorker, "test_execute", func() (aipapi.EventStream, error) {
 		return ex.Execute(execview.WithPrincipal(t.Context(), execview.PrincipalView{ID: "usr-canonical-rollback"}), call)

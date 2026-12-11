@@ -227,10 +227,7 @@ func freezeCall(selector, clientHint string) *aipapi.Call {
 	return &aipapi.Call{
 		Session: aipapi.SessionRef{ClientSessionID: clientHint},
 		Route:   aipapi.RouteIntent{Selector: selector},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("freeze-lifecycle-prompt")},
-		}},
+		Items:   []aipapi.Item{textMessageItem(aipapi.RoleUser, "freeze-lifecycle-prompt")},
 	}
 }
 
@@ -341,10 +338,7 @@ func TestLifecycleFreeze_ResumeNextTurnReusesSession(t *testing.T) {
 			ResumeToken:            token,
 		},
 		Route: first.Route,
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("second turn")},
-		}},
+		Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "second turn")},
 	}
 	stream2, err := h.ex.Execute(ctx, second)
 	if err != nil {
@@ -606,10 +600,7 @@ func TestLifecycleFreeze_DetachedStaysCanonicalOnly(t *testing.T) {
 			ResumeToken:            parent.Session.ResumeToken,
 		},
 		Route: aipapi.RouteIntent{Selector: "ok:m"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("extract")},
-		}},
+		Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "extract")},
 	}
 	childCtx := execctx.WithDetachedSession(parentCtx, execctx.DetachedSession{
 		ParentSessionID:     parentSID,

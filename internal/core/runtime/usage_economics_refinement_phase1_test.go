@@ -115,10 +115,7 @@ func TestRefinementContinuationAfterDoneUsesFreshCallState(t *testing.T) {
 		return &aipapi.Call{
 			Session: aipapi.SessionRef{AuthoritativeSessionID: "sess-phase1", ContinuityKey: "sess-phase1"},
 			Route:   aipapi.RouteIntent{Selector: "backend:model"},
-			Messages: []aipapi.Message{{
-				Role:  aipapi.RoleUser,
-				Parts: []aipapi.Part{aipapi.TextPart(text)},
-			}},
+			Items:   []aipapi.Item{textMessageItem(aipapi.RoleUser, text)},
 		}
 	}
 	receiveLeg := func(label string) usageevidence.CallLegUsageRecord {

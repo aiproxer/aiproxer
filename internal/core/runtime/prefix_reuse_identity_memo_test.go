@@ -112,13 +112,14 @@ func TestPrefixReuse_IdentityMemoThreadedIntoProjection(t *testing.T) {
 	if wantErr != nil {
 		t.Fatal(wantErr)
 	}
-	if got.Messages == nil || len(got.Messages) != len(want.Messages) {
-		t.Fatalf("threaded projection messages=%v want %v", got.Messages, want.Messages)
+	if got.Items == nil || len(got.Items) != len(want.Items) {
+		t.Fatalf("threaded projection items=%v want %v", got.Items, want.Items)
 	}
-	for i := range want.Messages {
-		if got.Messages[i].Role != want.Messages[i].Role || len(got.Messages[i].Parts) != len(want.Messages[i].Parts) ||
-			got.Messages[i].Parts[0].Text != want.Messages[i].Parts[0].Text {
-			t.Fatalf("threaded projection differs at %d: %+v vs %+v", i, got.Messages[i], want.Messages[i])
+	for i := range want.Items {
+		if got.Items[i].Kind != want.Items[i].Kind || got.Items[i].Role != want.Items[i].Role ||
+			len(got.Items[i].Content) != len(want.Items[i].Content) ||
+			got.Items[i].Content[0].Text != want.Items[i].Content[0].Text {
+			t.Fatalf("threaded projection differs at %d: %+v vs %+v", i, got.Items[i], want.Items[i])
 		}
 	}
 }

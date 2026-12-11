@@ -181,7 +181,7 @@ func controlFacts() recvTurnFacts {
 				Operation:    aipapi.OperationOpenAIChatCompletions,
 				DeliveryMode: aipapi.DeliveryModeStreaming,
 			},
-			Messages: testMinimalUserMessages(),
+			Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 		},
 	})
 }

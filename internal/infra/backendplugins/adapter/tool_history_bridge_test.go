@@ -19,14 +19,14 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 )
 
-// toolHistoryCall is the two-turn assistant-call/tool-result trajectory that a
+// legacyToolHistoryCall is the two-turn assistant-call/tool-result trajectory that a
 // coding harness replays on its second turn.
 //
 // The two carriers under proof are independent canonical forms:
 //   - the assistant's JSON tool call keeps its call id and tool name, and
 //   - the tool result keeps its literal text alongside its structured content.
-func toolHistoryCall() aipapi.Call {
-	call := testCall()
+func legacyToolHistoryCall() aipapi.Call {
+	call := legacyTestCall()
 	call.Messages = []aipapi.Message{
 		{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("find the widget")}},
 		{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{
@@ -54,7 +54,7 @@ func toolHistoryCall() aipapi.Call {
 // acknowledges the request while dropping either carrier cannot pass.
 func TestToolHistoryBridge_PreservesCallIdentityAndResultText(t *testing.T) {
 	t.Parallel()
-	inv, err := adapter.InvocationFromCall(toolHistoryCall(), testCand(), backendplugin.Negotiation{})
+	inv, err := adapter.InvocationFromCall(legacyToolHistoryCall(), testCand(), backendplugin.Negotiation{})
 	if err != nil {
 		t.Fatalf("canonical->ABI: %v", err)
 	}
@@ -171,7 +171,7 @@ func TestToolHistoryBridge_PreservesCanonicalPartMatrix(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			call := toolHistoryCall()
+			call := legacyToolHistoryCall()
 			call.Messages = tc.messages
 			if err := call.Validate(); err != nil {
 				t.Fatalf("fixture is not canonical-valid: %v", err)
@@ -236,7 +236,7 @@ func TestToolHistoryBridge_ReachesARealGRPCSession(t *testing.T) {
 		_ = sess.Close(closeCtx)
 	})
 	br := adapter.Build(sess, profile, adapter.Options{InstanceID: "tool-history"})
-	stream, err := br.Backend.Open(ctx, toolHistoryCall(), testCand())
+	stream, err := br.Backend.Open(ctx, legacyToolHistoryCall(), testCand())
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -297,7 +297,7 @@ func TestToolHistoryBridge_OversizedToolResultRejectedBeforeExecute(t *testing.T
 	}
 	br := adapter.Build(inst, profile, adapter.Options{InstanceID: "tool-history-oversized"})
 	t.Cleanup(func() { _ = br.Cleanup() })
-	call := testCall()
+	call := legacyTestCall()
 	call.Messages = append(call.Messages, aipapi.Message{Role: aipapi.RoleTool, Parts: []aipapi.Part{{
 		Kind:       aipapi.PartToolResult,
 		ToolCallID: "call_oversized",

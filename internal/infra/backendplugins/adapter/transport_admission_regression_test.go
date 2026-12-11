@@ -55,10 +55,7 @@ func TestAdapter_TransportNegotiation_StreamingConnector(t *testing.T) {
 			Operation:    aipapi.OperationOpenAIChatCompletions,
 			DeliveryMode: aipapi.DeliveryModeStreaming,
 		},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hello streaming")},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello streaming"}}}},
 	}
 	capsStream := be.ResolveTransportCaps(context.Background(), callStreaming, cand)
 	if !capsStream.Supports(aipapi.OperationOpenAIChatCompletions, aipapi.TransportModeStreaming) {
@@ -82,7 +79,7 @@ func TestAdapter_TransportNegotiation_StreamingConnector(t *testing.T) {
 	}
 
 	// Execute streaming call through host adapter
-	stream, err := be.Open(context.Background(), callStreaming, cand)
+	stream, err := openCandidate(context.Background(), be, callStreaming, cand)
 	if err != nil {
 		t.Fatalf("be.Open streaming failed: %v", err)
 	}
@@ -114,10 +111,7 @@ func TestAdapter_TransportNegotiation_StreamingConnector(t *testing.T) {
 			Operation:    aipapi.OperationOpenAIChatCompletions,
 			DeliveryMode: aipapi.DeliveryModeNonStreaming,
 		},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hello non-streaming")},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello non-streaming"}}}},
 	}
 	capsNonStream := be.ResolveTransportCaps(context.Background(), callNonStreaming, cand)
 	admitNonStream := aipapi.AdmitCandidate(aipapi.CandidateAdmissionInput{
@@ -135,7 +129,7 @@ func TestAdapter_TransportNegotiation_StreamingConnector(t *testing.T) {
 	}
 
 	// Execute non-streaming call through host adapter (collecting canonical stream)
-	streamNS, err := be.Open(context.Background(), callNonStreaming, cand)
+	streamNS, err := openCandidate(context.Background(), be, callNonStreaming, cand)
 	if err != nil {
 		t.Fatalf("be.Open non-streaming failed: %v", err)
 	}

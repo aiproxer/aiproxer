@@ -158,9 +158,9 @@ func r5c2aExecutorWithObserver(t *testing.T, capture *abortJoinCapture, newStrea
 
 func r5c2aCall() *aipapi.Call {
 	return &aipapi.Call{
-		Session:  aipapi.SessionRef{AuthoritativeSessionID: "sess-r5c2a-postopen", ContinuityKey: "sess-r5c2a-postopen"},
-		Route:    aipapi.RouteIntent{Selector: "ok:m"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Session: aipapi.SessionRef{AuthoritativeSessionID: "sess-r5c2a-postopen", ContinuityKey: "sess-r5c2a-postopen"},
+		Route:   aipapi.RouteIntent{Selector: "ok:m"},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 }
 

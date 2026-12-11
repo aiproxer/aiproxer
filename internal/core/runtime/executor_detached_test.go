@@ -57,9 +57,7 @@ func TestExecutor_detachedExecuteUsesChildBLegFailoverAndTerminalLineage(t *test
 	call := &aipapi.Call{
 		Session: aipapi.SessionRef{AuthoritativeSessionID: "parent-session", ALegID: "parent-a-leg"},
 		Route:   aipapi.RouteIntent{Selector: "fail:model^good:model"},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("extract")},
-		}},
+		Items:   []aipapi.Item{textMessageItem(aipapi.RoleUser, "extract")},
 	}
 	stream, err := ex.Execute(ctx, call)
 	if err != nil {
@@ -112,7 +110,7 @@ func TestExecutor_detachedPrepareUsesPrivateChildALegAndSkipsPrimarySessionAutho
 
 	parentCall := &aipapi.Call{Session: aipapi.SessionRef{
 		ClientSessionID: "client", ContinuityKey: "parent-branch",
-	}, Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("parent")}}}}
+	}, Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "parent")}}
 	parentCtx := context.Background()
 	_, _, parentALeg, _, parentCtx, err := ex.prepareSubmitAndALeg(parentCtx, ex.Bus, parentCall)
 	if err != nil {
@@ -134,8 +132,8 @@ func TestExecutor_detachedPrepareUsesPrivateChildALegAndSkipsPrimarySessionAutho
 			ContinuityKey:          "client-branch-hint",
 			ResumeToken:            "parent-resume-token",
 		},
-		Route:    aipapi.RouteIntent{Selector: "extractor:model"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("extract")}}},
+		Route: aipapi.RouteIntent{Selector: "extractor:model"},
+		Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "extract")},
 	}
 	childCtx := execctx.WithDetachedSession(parentCtx, execctx.DetachedSession{
 		ParentSessionID:     string(parentRecord.SessionID),
@@ -232,9 +230,7 @@ func TestExecutor_detachedPrepareAlwaysAllocatesPrivateChildALeg(t *testing.T) {
 			call := &aipapi.Call{
 				ID:      "detached-" + tc.name,
 				Session: aipapi.SessionRef{ALegID: tc.inputALegID},
-				Messages: []aipapi.Message{{
-					Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("extract")},
-				}},
+				Items:   []aipapi.Item{textMessageItem(aipapi.RoleUser, "extract")},
 			}
 
 			_, _, childALeg, _, _, err := ex.prepareSubmitAndALeg(ctx, ex.Bus, call)

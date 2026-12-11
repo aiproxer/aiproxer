@@ -118,10 +118,7 @@ func TestExecutor_applySecretGuardBlock_precedenceAndCounts(t *testing.T) {
 	)
 	baseCall := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("token=" + testkit.SyntheticOpenAIAPIKey)},
-		}},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "token="+testkit.SyntheticOpenAIAPIKey)},
 	}
 	block := &extensions.SecretGuardBlockInfo{
 		GuardID: "secrets-guard",
@@ -408,10 +405,7 @@ func TestExecutor_applySecretGuardBlock_cancelDuringQuarantineStillCancelsALeg(t
 
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("token=" + testkit.SyntheticOpenAIAPIKey)},
-		}},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "token="+testkit.SyntheticOpenAIAPIKey)},
 	}
 	err = ex.ApplySecretGuardBlockForTest(ctx, call, runtime.SecretGuardStageInputForTest{
 		TraceID:   "trace-cleanup",

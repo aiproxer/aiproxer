@@ -89,10 +89,7 @@ func TestExecutor_openAIResponses_candidateKeyStable_singleVsMultiKey(t *testing
 		call := &aipapi.Call{
 			Session: aipapi.SessionRef{ContinuityKey: continuityKey},
 			Route:   aipapi.RouteIntent{Selector: selector},
-			Messages: []aipapi.Message{{
-				Role:  aipapi.RoleUser,
-				Parts: []aipapi.Part{aipapi.TextPart("hi")},
-			}},
+			Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 		}
 		stream, err := ex.Execute(context.Background(), call)
 		if err != nil {
@@ -166,10 +163,7 @@ func TestExecutor_openAIResponses_attemptLineageOmitsCredentialMaterial(t *testi
 	call := &aipapi.Call{
 		Session: aipapi.SessionRef{ContinuityKey: continuityKey},
 		Route:   aipapi.RouteIntent{Selector: selector},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	stream, err := ex.Execute(context.Background(), call)
 	if err != nil {
@@ -287,10 +281,7 @@ func TestExecutor_openAIResponses_multiKeyPostOutputTruncatedStream_noThirdUpstr
 	call := &aipapi.Call{
 		Session: aipapi.SessionRef{ContinuityKey: continuityKey},
 		Route:   aipapi.RouteIntent{Selector: selector},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	stream, err := ex.Execute(context.Background(), call)
 	if err != nil {

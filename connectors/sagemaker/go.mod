@@ -2,7 +2,7 @@ module github.com/aiproxer/aiproxer/connectors/sagemaker
 
 go 1.26.6
 
-toolchain go1.26.11
+toolchain go1.26.12
 
 replace github.com/aiproxer/aiproxer => ../..
 
@@ -31,7 +31,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/sts v1.54.0 // indirect
 	github.com/aws/smithy-go v1.28.11 // indirect
 	github.com/goccy/go-json v0.12.0 // indirect
-	golang.org/x/net v0.63.0 // indirect
+	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261202194610-22e8acf14972 // indirect

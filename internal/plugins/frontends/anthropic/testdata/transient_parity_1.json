@@ -1,0 +1,112 @@
+{
+  "Instructions": null,
+  "Items": [
+    {
+      "kind": "tool_result",
+      "id": "anthropic-item-0-0",
+      "status": "completed",
+      "tool_result": {
+        "call_id": "past",
+        "name": ""
+      },
+      "message_envelope": {
+        "group_id": "anthropic-message-v1:550d034f356ee45973f924f9555b8bf98ec771cbe1feed11f83ff201f1e26940",
+        "index": 0,
+        "count": 2,
+        "origin": "messages",
+        "role": "user",
+        "tool_correlation_unavailable": true
+      }
+    },
+    {
+      "kind": "message",
+      "id": "anthropic-item-0-1",
+      "status": "completed",
+      "role": "user",
+      "content": [
+        {
+          "kind": "text",
+          "text": "next"
+        }
+      ],
+      "message_envelope": {
+        "group_id": "anthropic-message-v1:550d034f356ee45973f924f9555b8bf98ec771cbe1feed11f83ff201f1e26940",
+        "index": 1,
+        "count": 2,
+        "origin": "messages",
+        "role": "user",
+        "tool_correlation_unavailable": true
+      }
+    },
+    {
+      "kind": "message",
+      "id": "anthropic-item-1-0",
+      "status": "completed",
+      "role": "assistant",
+      "content": [
+        {
+          "kind": "reasoning",
+          "reasoning": {
+            "Dialect": "anthropic.redacted_thinking.v1",
+            "Text": "",
+            "Signature": "",
+            "Opaque": {
+              "data": "opaque",
+              "type": "redacted_thinking"
+            },
+            "Summary": null,
+            "SummaryPresent": false,
+            "Content": null,
+            "ContentPresent": false,
+            "EncryptedContent": null,
+            "EncryptedContentPresent": false
+          }
+        }
+      ],
+      "message_envelope": {
+        "group_id": "anthropic-message-v1:cac5a74c862bc7ec37eb90e9d8089429eb98923057c7eba7278b6b5258545ef9",
+        "index": 0,
+        "count": 3,
+        "origin": "messages",
+        "role": "assistant",
+        "tool_correlation_unavailable": true
+      }
+    },
+    {
+      "kind": "tool_call",
+      "id": "anthropic-item-1-1",
+      "status": "completed",
+      "tool_call": {
+        "call_id": "c",
+        "name": "f",
+        "arguments": "{}"
+      },
+      "message_envelope": {
+        "group_id": "anthropic-message-v1:cac5a74c862bc7ec37eb90e9d8089429eb98923057c7eba7278b6b5258545ef9",
+        "index": 1,
+        "count": 3,
+        "origin": "messages",
+        "role": "assistant",
+        "tool_correlation_unavailable": true
+      }
+    },
+    {
+      "kind": "tool_call",
+      "id": "anthropic-item-1-2",
+      "status": "completed",
+      "tool_call": {
+        "call_id": "c",
+        "name": "f",
+        "arguments": "{}"
+      },
+      "message_envelope": {
+        "group_id": "anthropic-message-v1:cac5a74c862bc7ec37eb90e9d8089429eb98923057c7eba7278b6b5258545ef9",
+        "index": 2,
+        "count": 3,
+        "origin": "messages",
+        "role": "assistant",
+        "tool_correlation_unavailable": true
+      }
+    }
+  ]
+}

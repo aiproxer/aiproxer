@@ -70,7 +70,6 @@ func RunSemanticInvariantSuite(h SemanticInvariantHooks) error {
 	text := "hello"
 	call := aipapi.Call{
 		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: text}}}},
-		Messages:   []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: text}}}},
 		Tools:      []aipapi.ToolDef{{Name: "weather", Parameters: []byte(`{"type":"object"}`)}},
 		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions, DeliveryMode: aipapi.DeliveryModeStreaming, TransportMode: aipapi.TransportModeStreaming},
 	}
@@ -156,7 +155,7 @@ func CertifyCore(ctx context.Context, h CoreHarness) (semantic.Certification, er
 		}
 		return semantic.Certification{}, fmt.Errorf("core TCK: derivation boundary failed: %w", err)
 	}
-	call := &aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser}}}
+	call := &aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser}}}
 	derived, err := view.DeriveRequirements(call)
 	if err != nil {
 		return semantic.Certification{}, fmt.Errorf("core TCK: derive requirements: %w", err)

@@ -44,12 +44,16 @@ func TestOpenStream_UsesTheHostAttemptIdentity(t *testing.T) {
 	t.Parallel()
 	session := &attemptCaptureSession{invs: make(chan backendplugin.Invocation, 3)}
 	call := aipapi.Call{
-		ID:       "req-1",
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		ID:    "req-1",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	cand := routing.AttemptCandidate{
 		Primary: routing.Primary{Backend: "fake", Model: "m"},
 		Key:     "fake:m",
+	}
+	call, err := aipapi.AdaptCallForCandidate(call, aipapi.DefaultLegacyProjectionTarget(nil, aipapi.ReasoningReplaySupport{}))
+	if err != nil {
+		t.Fatal(err)
 	}
 	open := func(ctx context.Context) backendplugin.Invocation {
 		t.Helper()

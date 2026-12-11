@@ -42,9 +42,9 @@ func (h *parityTestLTHandler) FailureMode() sdkhooks.FailureMode { return sdkhoo
 
 func (h *parityTestLTHandler) Match(_ context.Context, call aipapi.Call, meta localturn.Meta) (localturn.MatchResult, error) {
 	h.matchCalls.Add(1)
-	if h.matchText != "" && len(call.Messages) > 0 {
-		for i, m := range call.Messages {
-			if len(m.Parts) > 0 && m.Parts[0].Text == h.matchText {
+	if h.matchText != "" {
+		for i, item := range call.Items {
+			if len(item.Content) > 0 && item.Content[0].Text == h.matchText {
 				return localturn.MatchResult{Claimed: true, Indexes: []int{i}, Reason: "matched"}, nil
 			}
 		}
@@ -373,14 +373,7 @@ func TestLocalTurnProjection_BindingTimeSensitivity_MatchDeclinedLeavesHandleZer
 	// Execute call with text matching trigger-h2 (so h1 Match declines, h2 Match claims)
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "stub-backend:default"},
-		Messages: []aipapi.Message{
-			{
-				Role: aipapi.RoleUser,
-				Parts: []aipapi.Part{
-					{Kind: aipapi.PartText, Text: "trigger-h2"},
-				},
-			},
-		},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "trigger-h2"}}}},
 	}
 
 	stream, execErr := ex.Execute(context.Background(), call)

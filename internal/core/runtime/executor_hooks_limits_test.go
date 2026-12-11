@@ -41,8 +41,8 @@ func (submitInflateUserText) FailureMode() sdkhooks.FailureMode { return sdkhook
 func (submitInflateUserText) Handle(ctx context.Context, call *aipapi.Call, meta *sdkhooks.SubmitMeta) (sdkhooks.SubmitDecision, error) {
 	_ = ctx
 	_ = meta
-	if len(call.Messages) > 0 && len(call.Messages[0].Parts) > 0 {
-		call.Messages[0].Parts[0].Text = strings.Repeat("z", aipapi.MaxPartTextBytes+1)
+	if len(call.Items) > 0 && len(call.Items[0].Content) > 0 {
+		call.Items[0].Content[0].Text = strings.Repeat("z", aipapi.MaxPartTextBytes+1)
 	}
 	return sdkhooks.SubmitDecision{}, nil
 }
@@ -90,10 +90,7 @@ func TestExecutor_submitHook_routeSelector_usedForPlanning(t *testing.T) {
 	}
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "backendA:old"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 	stream, err := ex.Execute(context.Background(), call)
 	if err != nil {
@@ -152,10 +149,7 @@ func TestExecutor_selectorAlias_opensMappedBackend(t *testing.T) {
 	}
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "incoming"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 	stream, err := ex.Execute(context.Background(), call)
 	if err != nil {
@@ -195,10 +189,7 @@ func TestExecutor_submitHook_oversizedCall_rejectedBeforeBackendOpen(t *testing.
 	}
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 	_, err = ex.Execute(context.Background(), call)
 	if err == nil {

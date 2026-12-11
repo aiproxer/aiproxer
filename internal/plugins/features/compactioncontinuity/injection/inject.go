@@ -186,13 +186,11 @@ func Inject(in Input) (Outcome, error) {
 	}
 
 	mutated := cloneCallPreservingPresence(in.Call)
-	if mutated.HasItemAuthority() {
-		mutated.Items = append(mutated.Items, aipapi.Item{
-			Kind:    aipapi.ItemKindMessage,
-			Role:    aipapi.RoleDeveloper,
-			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: string(block)}},
-		})
-	}
+	mutated.Items = append(mutated.Items, aipapi.Item{
+		Kind:    aipapi.ItemKindMessage,
+		Role:    aipapi.RoleDeveloper,
+		Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: string(block)}},
+	})
 	if err := mutated.Validate(); err != nil {
 		return out, fmt.Errorf("%w: %v", ErrProjectionInvalid, err)
 	}
@@ -216,17 +214,14 @@ func HasProjection(call aipapi.Call, e capsule.Envelope, expectedBranch string, 
 	if err != nil {
 		return false
 	}
-	if call.HasItemAuthority() {
-		if len(call.Items) == 0 {
-			return false
-		}
-		item := call.Items[len(call.Items)-1]
-		if item.Kind != aipapi.ItemKindMessage || len(item.Content) != 1 || item.Content[0].Kind != aipapi.ContentPartText {
-			return false
-		}
-		return item.Role == aipapi.RoleDeveloper && item.Content[0].Text == string(block) || item.Role == aipapi.RoleSystem && item.Content[0].Text == string(block)
+	if len(call.Items) == 0 {
+		return false
 	}
-	return false
+	item := call.Items[len(call.Items)-1]
+	if item.Kind != aipapi.ItemKindMessage || len(item.Content) != 1 || item.Content[0].Kind != aipapi.ContentPartText {
+		return false
+	}
+	return (item.Role == aipapi.RoleDeveloper || item.Role == aipapi.RoleSystem) && item.Content[0].Text == string(block)
 }
 
 func validateLimits(limits ProjectionLimits) error {
@@ -274,9 +269,6 @@ func cloneCallPreservingPresence(in aipapi.Call) aipapi.Call {
 	out := aipapi.CloneCall(in)
 	if in.Instructions != nil && out.Instructions == nil {
 		out.Instructions = make([]aipapi.Message, 0)
-	}
-	if in.Messages != nil && out.Messages == nil {
-		out.Messages = make([]aipapi.Message, 0)
 	}
 	if in.Items != nil && out.Items == nil {
 		out.Items = make([]aipapi.Item, 0)

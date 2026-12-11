@@ -45,10 +45,7 @@ func TestExecutor_executeSpan_recordsErrorWhenOpenPanicExhaustsCandidates(t *tes
 	call := &aipapi.Call{
 		Session: aipapi.SessionRef{ContinuityKey: "span-panic-open"},
 		Route:   aipapi.RouteIntent{Selector: "only:model-x"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 	}
 	_, err = ex.Execute(context.Background(), call)
 	if err == nil {
@@ -99,9 +96,9 @@ func TestExecuteClosesUnreturnedStreamWhenSpanEndPanics(t *testing.T) {
 		},
 	}}
 	call := &aipapi.Call{
-		Session:  aipapi.SessionRef{AuthoritativeSessionID: "span-panic-handoff", ContinuityKey: "span-panic-handoff"},
-		Route:    aipapi.RouteIntent{Selector: "only:model-x"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Session: aipapi.SessionRef{AuthoritativeSessionID: "span-panic-handoff", ContinuityKey: "span-panic-handoff"},
+		Route:   aipapi.RouteIntent{Selector: "only:model-x"},
+		Items:   []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 	}
 	got, err := safety.CallValue(safety.BoundaryWorker, "test_execute", func() (aipapi.EventStream, error) {
 		return ex.Execute(context.Background(), call)

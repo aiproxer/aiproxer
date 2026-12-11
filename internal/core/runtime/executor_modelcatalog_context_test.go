@@ -85,12 +85,8 @@ func (contextLimitCatalogResolver) Resolve(ctx context.Context, cand routing.Att
 	}
 }
 
-func longUserMessage(n int) []aipapi.Message {
-	text := strings.Repeat("x", n)
-	return []aipapi.Message{{
-		Role:  aipapi.RoleUser,
-		Parts: []aipapi.Part{aipapi.TextPart(text)},
-	}}
+func longUserMessage(n int) []aipapi.Item {
+	return []aipapi.Item{runtimeTextItem(aipapi.RoleUser, strings.Repeat("x", n))}
 }
 
 func TestExecutor_contextLimit_failoverToLargerLimitBackend(t *testing.T) {
@@ -125,8 +121,8 @@ func TestExecutor_contextLimit_failoverToLargerLimitBackend(t *testing.T) {
 		},
 	}
 	call := &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "smallctx:m|bigctx:m"},
-		Messages: longUserMessage(100),
+		Route: aipapi.RouteIntent{Selector: "smallctx:m|bigctx:m"},
+		Items: longUserMessage(100),
 	}
 	s, err := ex.Execute(context.Background(), call)
 	if err != nil {
@@ -168,8 +164,8 @@ func TestExecutor_requestSizeConstraints_failoverToEligibleBackend(t *testing.T)
 		},
 	}
 	call := &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "[max_context=10]smallctx:m|[min_context=10]bigctx:m"},
-		Messages: longUserMessage(5),
+		Route: aipapi.RouteIntent{Selector: "[max_context=10]smallctx:m|[min_context=10]bigctx:m"},
+		Items: longUserMessage(5),
 	}
 	s, err := ex.Execute(context.Background(), call)
 	if err != nil {
@@ -211,8 +207,8 @@ func TestExecutor_requestSizeConstraints_supportsSuffixes(t *testing.T) {
 		},
 	}
 	call := &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "[max_context=250K]smallctx:m|bigctx:m"},
-		Messages: longUserMessage(5),
+		Route: aipapi.RouteIntent{Selector: "[max_context=250K]smallctx:m|bigctx:m"},
+		Items: longUserMessage(5),
 	}
 	s, err := ex.Execute(context.Background(), call)
 	if err != nil {
@@ -254,8 +250,8 @@ func TestExecutor_requestSizeConstraints_failOpenWhenEstimateUnavailable(t *test
 		},
 	}
 	call := &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "[max_context=10]smallctx:m|bigctx:m"},
-		Messages: longUserMessage(5),
+		Route: aipapi.RouteIntent{Selector: "[max_context=10]smallctx:m|bigctx:m"},
+		Items: longUserMessage(5),
 	}
 	s, err := ex.Execute(context.Background(), call)
 	if err != nil {
@@ -305,8 +301,8 @@ func TestExecutor_requestSizeConstraints_preservedDuringRecvReplacement(t *testi
 		},
 	}
 	call := &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "[max_context=10]smallctx:m|bigctx:m"},
-		Messages: longUserMessage(5),
+		Route: aipapi.RouteIntent{Selector: "[max_context=10]smallctx:m|bigctx:m"},
+		Items: longUserMessage(5),
 	}
 	s, err := ex.Execute(context.Background(), call)
 	if err != nil {
@@ -346,8 +342,8 @@ func TestExecutor_contextLimit_allCandidatesExcluded_returnsSentinel(t *testing.
 		},
 	}
 	call := &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "smallctx:a|smallctx:b"},
-		Messages: longUserMessage(200),
+		Route: aipapi.RouteIntent{Selector: "smallctx:a|smallctx:b"},
+		Items: longUserMessage(200),
 	}
 	_, err = ex.Execute(context.Background(), call)
 	if err == nil {
@@ -418,11 +414,8 @@ func TestExecutor_downgrade_reResolvesCatalogFactsBeforeEligibility(t *testing.T
 		},
 	}
 	call := &aipapi.Call{
-		Route: aipapi.RouteIntent{Selector: "only:m"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart(strings.Repeat("x", 50))},
-		}},
+		Route:   aipapi.RouteIntent{Selector: "only:m"},
+		Items:   []aipapi.Item{runtimeTextItem(aipapi.RoleUser, strings.Repeat("x", 50))},
 		Options: aipapi.GenerationOptions{ReasoningEffort: "high"},
 	}
 	s, err := ex.Execute(context.Background(), call)

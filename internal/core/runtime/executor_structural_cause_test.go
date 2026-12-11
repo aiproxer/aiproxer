@@ -67,10 +67,7 @@ func TestExecutor_structuralCauseReachesUsageEvent(t *testing.T) {
 	ex.Rand = routing.NewSeededRng(1)
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 	stream, err := ex.Execute(context.Background(), call)
 	if err != nil {
@@ -98,11 +95,9 @@ func (h undoStructuralChangeHook) Order() int                        { return 0 
 func (h undoStructuralChangeHook) FailureMode() sdkhooks.FailureMode { return sdkhooks.FailOpen }
 func (h undoStructuralChangeHook) HandleRequestParts(_ context.Context, call *aipapi.Call, _ sdkhooks.PartMeta) error {
 	call.StructuralCause = ""
-	for i := range call.Messages {
-		for j := range call.Messages[i].Parts {
-			if call.Messages[i].Parts[j].Text == "[proxy omitted duplicate tool output]" {
-				call.Messages[i].Parts[j].Text = h.original
-			}
+	for i := range call.Items {
+		if result := call.Items[i].ToolResult; result != nil && result.Output == "[proxy omitted duplicate tool output]" {
+			result.Output = h.original
 		}
 	}
 	return nil
@@ -145,9 +140,10 @@ func TestExecutor_structuralCauseClearedByLateMutation(t *testing.T) {
 	ex.Rand = routing.NewSeededRng(1)
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}},
-			{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "call_1", ToolName: "read", Text: "[proxy omitted duplicate tool output]"}}},
+		Items: []aipapi.Item{
+			runtimeTextItem(aipapi.RoleUser, "hi"),
+			{Kind: aipapi.ItemKindToolCall, Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "call_1", Name: "read", Arguments: `{}`}},
+			{Kind: aipapi.ItemKindToolResult, Status: aipapi.ItemStatusCompleted, ToolResult: &aipapi.ToolResultItem{CallID: "call_1", Name: "read", Output: "[proxy omitted duplicate tool output]"}},
 		},
 	}
 	stream, err := ex.Execute(context.Background(), call)
@@ -195,10 +191,7 @@ func TestExecutor_withoutStructuralCauseCarriesNone(t *testing.T) {
 	ex.Rand = routing.NewSeededRng(1)
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 	stream, err := ex.Execute(context.Background(), call)
 	if err != nil {
@@ -251,10 +244,7 @@ func TestExecutor_structuralCausePublishedPerRequestExecution(t *testing.T) {
 	for i := range 2 {
 		call := &aipapi.Call{
 			Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-			Messages: []aipapi.Message{{
-				Role:  aipapi.RoleUser,
-				Parts: []aipapi.Part{aipapi.TextPart("hi")},
-			}},
+			Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 		}
 		stream, err := ex.Execute(context.Background(), call)
 		if err != nil {
@@ -309,14 +299,10 @@ func executedSwitchIdentity(t *testing.T, ex *runtime.Executor, obs *captureUsag
 	}
 }
 
-func continuedStructuralCall(first *aipapi.Call, selector string, instructions []aipapi.Message) *aipapi.Call {
+func continuedStructuralCall(first *aipapi.Call, selector string, instructions []aipapi.Item) *aipapi.Call {
 	return &aipapi.Call{
-		Route:        aipapi.RouteIntent{Selector: selector},
-		Instructions: instructions,
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("continue")},
-		}},
+		Route: aipapi.RouteIntent{Selector: selector},
+		Items: append(instructions, runtimeTextItem(aipapi.RoleUser, "continue")),
 		Session: aipapi.SessionRef{
 			AuthoritativeSessionID: first.Session.AuthoritativeSessionID,
 			ContinuityKey:          first.Session.ContinuityKey,
@@ -384,8 +370,8 @@ func TestExecutor_SwitchIdentityReachesUsageEvent(t *testing.T) {
 		return fixedUsageStream(), nil
 	})
 	call := &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 	got := executedSwitchIdentity(t, ex, obs, call)
 	var none [32]byte
@@ -404,8 +390,8 @@ func TestExecutor_NoAdapterIdentityStillCarriesAffinity(t *testing.T) {
 		return fixedUsageStream(), nil
 	})
 	call := &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 	got := executedSwitchIdentity(t, ex, obs, call)
 	var none [32]byte
@@ -425,8 +411,8 @@ func TestExecutor_GenerationParamsDoNotChangeSwitchIdentity(t *testing.T) {
 		return fixedUsageStreamWithAccount("account-a"), nil
 	})
 	first := &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "openai:gpt-4?temperature=0.2&unused=one"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Route: aipapi.RouteIntent{Selector: "openai:gpt-4?temperature=0.2&unused=one"},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 	firstIdentity := executedSwitchIdentity(t, ex, obs, first)
 	second := continuedStructuralCall(first, "openai:gpt-4?temperature=0.9&unused=two", nil)
@@ -445,8 +431,8 @@ func TestExecutor_CacheTargetChangesSwitchIdentity(t *testing.T) {
 		return fixedUsageStream(), nil
 	})
 	first := &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 	firstIdentity := executedSwitchIdentity(t, ex, obs, first)
 	target = "cache-b"
@@ -472,8 +458,8 @@ func TestExecutor_CredentialChangesSwitchIdentity(t *testing.T) {
 		return fixedUsageStream(), nil
 	})
 	first := &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 	firstIdentity := executedSwitchIdentity(t, ex, obs, first)
 	credential = "cred-b"
@@ -496,8 +482,8 @@ func TestExecutor_ProviderAccountChangesCredentialDigest(t *testing.T) {
 		return fixedUsageStreamWithAccount(account), nil
 	})
 	first := &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 	firstIdentity := executedSwitchIdentity(t, ex, obs, first)
 	account = "account-b"
@@ -539,8 +525,8 @@ func TestExecutor_DisabledSwitchIdentityFeedPublishesNothing(t *testing.T) {
 	}
 	newCall := func() *aipapi.Call {
 		return &aipapi.Call{
-			Route:    aipapi.RouteIntent{Selector: "openai:gpt-4"},
-			Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+			Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
+			Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 		}
 	}
 	// Positive control: the same fixture publishes every component while the
@@ -568,8 +554,8 @@ func TestExecutor_KeylessSwitchIdentityPublishesNothing(t *testing.T) {
 	ex.SystemPromptDigestEnabled = true
 	ex.SystemPromptDigestKey = runtime.SeamDigestKey{}
 	call := &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 	got := executedSwitchIdentity(t, ex, obs, call)
 	if got != (capturedSwitchEvidence{}) {

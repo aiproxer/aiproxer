@@ -24,9 +24,9 @@ func evidenceSkipRequest() requestTerminalFacts {
 		traceID: "trace-skip",
 		aLegID:  "a-leg-skip",
 		call: aipapi.Call{
-			Messages: []aipapi.Message{
-				{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("first question")}},
-				{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("second question")}},
+			Items: []aipapi.Item{
+				textMessageItem(aipapi.RoleUser, "first question"),
+				textMessageItem(aipapi.RoleUser, "second question"),
 			},
 		},
 	}

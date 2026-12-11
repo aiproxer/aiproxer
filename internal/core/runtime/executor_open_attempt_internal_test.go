@@ -65,7 +65,7 @@ func TestOpenPlannedCandidate_MaxAttemptsDoesNotPersistCycle(t *testing.T) {
 			recvTurnFacts: recvTurnFacts{
 				traceID:  "cycle-budget-test",
 				aLegID:   aLeg.ALegID,
-				baseline: aipapi.Call{Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions}, Messages: testMinimalUserMessages()},
+				baseline: aipapi.Call{Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions}, Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")}},
 
 				billingCallID:    usageevidence.BillingCallID("bc_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
 				billingCallState: newBillingCallState(usageevidence.BillingCallID("bc_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")),
@@ -159,7 +159,7 @@ func TestTryPlanOpenOnce_ParallelAllLegsFailPreservesInterleavedState(t *testing
 			recvTurnFacts: recvTurnFacts{
 				traceID:  "parallel-fail-state",
 				aLegID:   aLeg.ALegID,
-				baseline: aipapi.Call{Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions, DeliveryMode: aipapi.DeliveryModeStreaming}, Messages: testMinimalUserMessages()},
+				baseline: aipapi.Call{Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions, DeliveryMode: aipapi.DeliveryModeStreaming}, Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")}},
 
 				billingCallID:    usageevidence.BillingCallID("bc_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
 				billingCallState: newBillingCallState(usageevidence.BillingCallID("bc_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")),
@@ -267,7 +267,7 @@ func TestTryPlanOpenOnce_ParallelAllLegsFailFailoverToPrimaryInSamePass(t *testi
 			recvTurnFacts: recvTurnFacts{
 				traceID:  "parallel-failover-primary",
 				aLegID:   aLeg.ALegID,
-				baseline: aipapi.Call{Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions, DeliveryMode: aipapi.DeliveryModeStreaming}, Messages: testMinimalUserMessages()},
+				baseline: aipapi.Call{Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions, DeliveryMode: aipapi.DeliveryModeStreaming}, Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")}},
 
 				billingCallID:    usageevidence.BillingCallID("bc_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
 				billingCallState: newBillingCallState(usageevidence.BillingCallID("bc_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")),
@@ -393,10 +393,7 @@ func TestTryPlanOpenOnce_ThinkerRecoverableOpenFailureDoesNotPersistCycleAdvance
 				traceID: "thinker-open-fail-cycle",
 				aLegID:  aLeg.ALegID,
 				baseline: aipapi.Call{
-					Messages: []aipapi.Message{{
-						Role:  aipapi.RoleUser,
-						Parts: []aipapi.Part{aipapi.TextPart("plan this")},
-					}},
+					Items:      []aipapi.Item{textMessageItem(aipapi.RoleUser, "plan this")},
 					Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions, DeliveryMode: aipapi.DeliveryModeStreaming},
 				},
 
@@ -499,7 +496,7 @@ func TestTryPlanOpenOnce_InterleavedCyclePersistFailureFailsClosed(t *testing.T)
 			recvTurnFacts: recvTurnFacts{
 				traceID:  "persist-fail",
 				aLegID:   aLeg.ALegID,
-				baseline: aipapi.Call{Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions}, Messages: testMinimalUserMessages()},
+				baseline: aipapi.Call{Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions}, Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")}},
 
 				billingCallID:    usageevidence.BillingCallID("bc_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
 				billingCallState: newBillingCallState(usageevidence.BillingCallID("bc_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")),
@@ -598,7 +595,7 @@ func TestTryPlanOpenOnce_ParallelBudgetRejectsAllPreservesCycle(t *testing.T) {
 			recvTurnFacts: recvTurnFacts{
 				traceID:  "parallel-budget-cycle",
 				aLegID:   aLeg.ALegID,
-				baseline: aipapi.Call{Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions, DeliveryMode: aipapi.DeliveryModeStreaming}, Messages: testMinimalUserMessages()},
+				baseline: aipapi.Call{Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions, DeliveryMode: aipapi.DeliveryModeStreaming}, Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")}},
 
 				billingCallID:    usageevidence.BillingCallID("bc_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
 				billingCallState: newBillingCallState(usageevidence.BillingCallID("bc_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")),

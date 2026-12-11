@@ -33,7 +33,7 @@ func (r niRtx) Handle(_ context.Context, call *aipapi.Call, _ request.RequestMet
 	if r.prefix == "" {
 		return nil
 	}
-	call.Messages[0].Parts[0].Text = r.prefix + call.Messages[0].Parts[0].Text
+	call.Items[0].Content[0].Text = r.prefix + call.Items[0].Content[0].Text
 	return nil
 }
 
@@ -46,7 +46,7 @@ func (p niPreReq) Order() int                        { return 20 }
 func (p niPreReq) FailureMode() sdkhooks.FailureMode { return sdkhooks.FailClosed }
 func (p niPreReq) Handle(_ context.Context, call *aipapi.Call, _ prerequest.Meta, _ prerequest.Services) (prerequest.Decision, error) {
 	if p.prefix != "" {
-		call.Messages[0].Parts[0].Text = p.prefix + call.Messages[0].Parts[0].Text
+		call.Items[0].Content[0].Text = p.prefix + call.Items[0].Content[0].Text
 	}
 	return prerequest.Decision{}, nil
 }
@@ -102,10 +102,10 @@ func niTextStream() aipapi.ManagedEventStream {
 }
 
 func niUserText(c aipapi.Call) string {
-	if len(c.Messages) == 0 {
+	if len(c.Items) == 0 {
 		return ""
 	}
-	return textOf(c.Messages[0])
+	return itemTextOf(c.Items[0])
 }
 
 func TestExecutor_DisabledInterleavedPreservesRouteKinds(t *testing.T) {
@@ -156,7 +156,7 @@ func TestExecutor_DisabledInterleavedPreservesRouteKinds(t *testing.T) {
 					return niTextStream(), nil
 				}
 			}
-			caps := aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools)
+			caps := aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools, aipapi.CapabilityOrderedItems)
 			backends := map[string]execbackend.Backend{
 				"a": {Caps: caps, Open: record("a")},
 				"b": {Caps: caps, Open: record("b")},
@@ -179,10 +179,7 @@ func TestExecutor_DisabledInterleavedPreservesRouteKinds(t *testing.T) {
 			call := &aipapi.Call{
 				Session: aipapi.SessionRef{ContinuityKey: tc.continuity},
 				Route:   aipapi.RouteIntent{Selector: tc.selector},
-				Messages: []aipapi.Message{{
-					Role:  aipapi.RoleUser,
-					Parts: []aipapi.Part{aipapi.TextPart("hi")},
-				}},
+				Items:   []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 			}
 			stream, err := ex.Execute(context.Background(), call)
 			if err != nil {
@@ -263,7 +260,7 @@ func TestExecutor_EnabledInterleavedNonThinkerRoutesPreserveBehavior(t *testing.
 					return niTextStream(), nil
 				}
 			}
-			caps := aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools)
+			caps := aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools, aipapi.CapabilityOrderedItems)
 			backends := map[string]execbackend.Backend{
 				"a": {Caps: caps, Open: record("a")},
 				"b": {Caps: caps, Open: record("b")},
@@ -312,7 +309,7 @@ func TestExecutor_EnabledInterleavedNonThinkerRoutesPreserveBehavior(t *testing.
 
 func TestExecutor_InterleavedExtensionOrdering_transformBeforeThinkerShaping(t *testing.T) {
 	t.Parallel()
-	caps := aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools)
+	caps := aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools, aipapi.CapabilityOrderedItems)
 	var gotMu sync.Mutex
 	var gotCall aipapi.Call
 	var thinkerOpens int
@@ -385,7 +382,7 @@ func TestExecutor_InterleavedExtensionOrdering_nonThinkerPreservesExtensionsOnly
 	}
 	backends := map[string]execbackend.Backend{
 		"stub": *interleavedBackend(
-			aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools),
+			aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools, aipapi.CapabilityOrderedItems),
 			capture,
 		),
 	}

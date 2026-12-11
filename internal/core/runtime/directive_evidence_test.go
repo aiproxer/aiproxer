@@ -53,7 +53,7 @@ func TestDirectiveEvidence_EntryClearsParentAndIsolatesMetadataPanic(t *testing.
 				t.Fatal(err)
 			}
 			ex := &Executor{ExtensionRuntime: ExtensionRuntime{RuntimeSnapshot: extensions.NewRequestRuntimeSnapshot(corehooks.New(corehooks.Config{}), extensions.SnapshotOptions{FeaturePlanes: set.Freeze()})}}
-			call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}}}
+			call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}}}
 			ctx := policydecision.WithTurn(t.Context(), policydecision.NewTurn(policydecision.TurnFacts{}))
 			ctx = policydecision.WithDirectiveOwnership(ctx, policydecision.DirectiveOwnership{Complete: true, SourceMappingComplete: true})
 			ctx = conversationprojection.WithDirectiveState(ctx, conversationprojection.NewDirectiveState(call, true))

@@ -93,7 +93,7 @@ func TestInjectPreservesNonNilEmptyAuthoritySlices(t *testing.T) {
 	t.Parallel()
 	e := testCapsule(t)
 	itemCall := aipapi.Call{Items: []aipapi.Item{}, PreviousResponseID: "resp-previous"}
-	legacyCall := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("x")}}}, Instructions: []aipapi.Message{}}
+	instructionCall := aipapi.Call{Items: []aipapi.Item{}, PreviousResponseID: "parent", Instructions: []aipapi.Message{}}
 
 	itemOut, err := Inject(Input{Call: itemCall, Capsule: e, ExpectedBranchBinding: e.BranchBinding, BoundaryKey: "item"})
 	if err != nil {
@@ -102,12 +102,12 @@ func TestInjectPreservesNonNilEmptyAuthoritySlices(t *testing.T) {
 	if itemOut.Call.Items == nil || itemOut.Call.Messages != nil || itemOut.Call.Instructions != nil {
 		t.Fatalf("item authority nilness changed: %#v", itemOut.Call)
 	}
-	legacyOut, err := Inject(Input{Call: legacyCall, Capsule: e, ExpectedBranchBinding: e.BranchBinding, BoundaryKey: "legacy"})
+	instructionOut, err := Inject(Input{Call: instructionCall, Capsule: e, ExpectedBranchBinding: e.BranchBinding, BoundaryKey: "instructions"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if legacyOut.Call.Items != nil || legacyOut.Call.Messages == nil || legacyOut.Call.Instructions == nil {
-		t.Fatalf("legacy authority nilness changed: %#v", legacyOut.Call)
+	if len(instructionOut.Call.Items) != 1 || instructionOut.Call.Messages != nil || instructionOut.Call.Instructions == nil {
+		t.Fatalf("instruction slice presence changed: %#v", instructionOut.Call)
 	}
 }
 

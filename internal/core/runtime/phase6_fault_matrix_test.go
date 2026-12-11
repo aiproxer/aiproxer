@@ -300,9 +300,9 @@ func TestPhase6_FaultMatrix_AcquisitionAndReadiness(t *testing.T) {
 		}
 
 		call := &aipapi.Call{
-			Session:  aipapi.SessionRef{AuthoritativeSessionID: "sess-obs-fault", ContinuityKey: "sess-obs-fault"},
-			Route:    aipapi.RouteIntent{Selector: "ok:m"},
-			Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+			Session: aipapi.SessionRef{AuthoritativeSessionID: "sess-obs-fault", ContinuityKey: "sess-obs-fault"},
+			Route:   aipapi.RouteIntent{Selector: "ok:m"},
+			Items:   []aipapi.Item{textMessageItem(aipapi.RoleUser, "hello")},
 		}
 
 		_, err = ex.Execute(context.Background(), call)
@@ -962,10 +962,7 @@ func TestPhase6_FaultMatrix_PostOutputFailure_ProhibitsRetry(t *testing.T) {
 
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "backend-1:m,backend-2:m"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("prompt")},
-		}},
+		Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "prompt")},
 	}
 
 	stream, err := ex.Execute(context.Background(), call)

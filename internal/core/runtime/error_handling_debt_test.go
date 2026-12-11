@@ -243,8 +243,8 @@ func TestPrepareDetached_FetchALegFailureIsNotMasked(t *testing.T) {
 	ex := TestExecutor()
 	ex.Store = store
 	call := &aipapi.Call{
-		Session:  aipapi.SessionRef{ALegID: "existing-a-leg"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("detached")}}},
+		Session: aipapi.SessionRef{ALegID: "existing-a-leg"},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "detached"}}}},
 	}
 
 	_, _, _, err = ex.prepareSubmitAndALegDetached(context.Background(), nil, call)

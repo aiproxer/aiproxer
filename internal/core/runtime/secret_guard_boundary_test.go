@@ -72,7 +72,7 @@ func TestExecutor_secretGuardDisabled_noninterference(t *testing.T) {
 	ex.Now = func() time.Time { return time.Unix(1801, 0) }
 	ex.Backends = map[string]execbackend.Backend{
 		"openai": {
-			Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming),
+			Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityOrderedItems),
 			Open: func(context.Context, aipapi.Call, routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
 				backendOpens.Add(1)
 				return aipapi.NewFixedEventStream([]aipapi.Event{{Kind: aipapi.EventResponseFinished}}), nil
@@ -84,10 +84,7 @@ func TestExecutor_secretGuardDisabled_noninterference(t *testing.T) {
 	ctx := execview.WithPrincipal(t.Context(), execview.PrincipalView{ID: "user-sg2"})
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("token=" + testkit.SyntheticOpenAIAPIKey)},
-		}},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "token="+testkit.SyntheticOpenAIAPIKey)},
 	}
 	stream, execErr := ex.Execute(ctx, call)
 	if execErr != nil {
@@ -116,10 +113,10 @@ func (g *redactingSecretGuard) Evaluate(_ context.Context, call *aipapi.Call, _ 
 	needle := testkit.SyntheticOpenAIAPIKey
 	mask := strings.Repeat("*", len(needle))
 	mutated := 0
-	for i := range call.Messages {
-		for j := range call.Messages[i].Parts {
-			if strings.Contains(call.Messages[i].Parts[j].Text, needle) {
-				call.Messages[i].Parts[j].Text = strings.ReplaceAll(call.Messages[i].Parts[j].Text, needle, mask)
+	for i := range call.Items {
+		for j := range call.Items[i].Content {
+			if strings.Contains(call.Items[i].Content[j].Text, needle) {
+				call.Items[i].Content[j].Text = strings.ReplaceAll(call.Items[i].Content[j].Text, needle, mask)
 				mutated++
 			}
 		}
@@ -208,11 +205,11 @@ func TestExecutor_secretGuardRedact_checkpointAndBackendSanitized(t *testing.T) 
 	ex.Now = func() time.Time { return time.Unix(1802, 0) }
 	ex.Backends = map[string]execbackend.Backend{
 		"openai": {
-			Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming),
+			Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityOrderedItems),
 			Open: func(_ context.Context, call aipapi.Call, _ routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
 				backendOpens.Add(1)
-				for _, msg := range call.Messages {
-					for _, p := range msg.Parts {
+				for _, item := range call.Items {
+					for _, p := range item.Content {
 						if strings.Contains(p.Text, testkit.SyntheticOpenAIAPIKey) {
 							sawSecret.Store(true)
 						}
@@ -227,10 +224,7 @@ func TestExecutor_secretGuardRedact_checkpointAndBackendSanitized(t *testing.T) 
 	ctx := execview.WithPrincipal(t.Context(), execview.PrincipalView{ID: "user-sg-redact"})
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("token=" + testkit.SyntheticOpenAIAPIKey)},
-		}},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "token="+testkit.SyntheticOpenAIAPIKey)},
 	}
 	stream, execErr := ex.Execute(ctx, call)
 	if execErr != nil {
@@ -290,7 +284,7 @@ func TestExecutor_secretGuardLog_scanLimitContinuesToBackend(t *testing.T) {
 	ex.Now = func() time.Time { return time.Unix(1803, 0) }
 	ex.Backends = map[string]execbackend.Backend{
 		"openai": {
-			Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming),
+			Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityOrderedItems),
 			Open: func(context.Context, aipapi.Call, routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
 				backendOpens.Add(1)
 				return aipapi.NewFixedEventStream([]aipapi.Event{{Kind: aipapi.EventResponseFinished}}), nil
@@ -302,10 +296,7 @@ func TestExecutor_secretGuardLog_scanLimitContinuesToBackend(t *testing.T) {
 	ctx := execview.WithPrincipal(t.Context(), execview.PrincipalView{ID: "user-sg-log-limit"})
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("token=" + testkit.SyntheticOpenAIAPIKey)},
-		}},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "token="+testkit.SyntheticOpenAIAPIKey)},
 	}
 	stream, execErr := ex.Execute(ctx, call)
 	if execErr != nil {

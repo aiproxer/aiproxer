@@ -33,7 +33,7 @@ func TestBackpressure_SlowConsumerBoundedPending(t *testing.T) {
 	br := adapter.Build(inst, profile, adapter.Options{
 		InstanceID: "bp", MaxPendingEvents: 1,
 	})
-	stream, err := br.Backend.Open(context.Background(), testCall(), testCand())
+	stream, err := openCandidate(context.Background(), br.Backend, testCall(), testCand())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +78,7 @@ func TestTerminal_DuplicateRejected(t *testing.T) {
 	}
 	profile, _ := inst.Resolve(context.Background(), nil)
 	br := adapter.Build(inst, profile, adapter.Options{InstanceID: "dup"})
-	stream, err := br.Backend.Open(context.Background(), testCall(), testCand())
+	stream, err := openCandidate(context.Background(), br.Backend, testCall(), testCand())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +104,7 @@ func TestStream_FrameBoundOversizeRejected(t *testing.T) {
 	br := adapter.Build(inst, profile, adapter.Options{
 		InstanceID: "osz", MaxStreamFrame: 64,
 	})
-	stream, err := br.Backend.Open(context.Background(), testCall(), testCand())
+	stream, err := openCandidate(context.Background(), br.Backend, testCall(), testCand())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +130,7 @@ func TestStream_CancelTimeoutHardStops(t *testing.T) {
 	br := adapter.Build(inst, profile, adapter.Options{
 		InstanceID: "cto", CancelTimeout: 20 * time.Millisecond,
 	})
-	stream, err := br.Backend.Open(context.Background(), testCall(), testCand())
+	stream, err := openCandidate(context.Background(), br.Backend, testCall(), testCand())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -360,7 +360,7 @@ func TestStream_ExactReasoningEventPreservedAtMinor3(t *testing.T) {
 	}
 	profile, _ := inst.Resolve(context.Background(), nil)
 	br := adapter.Build(inst, profile, adapter.Options{InstanceID: "exact3", Negotiation: neg})
-	stream, err := br.Backend.Open(context.Background(), testCall(), testCand())
+	stream, err := openCandidate(context.Background(), br.Backend, testCall(), testCand())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -398,7 +398,7 @@ func TestStream_ExactReasoningEventRejectedAtOldMinor(t *testing.T) {
 	}
 	profile, _ := inst.Resolve(context.Background(), nil)
 	br := adapter.Build(inst, profile, adapter.Options{InstanceID: "exact-old", Negotiation: neg})
-	stream, err := br.Backend.Open(context.Background(), testCall(), testCand())
+	stream, err := openCandidate(context.Background(), br.Backend, testCall(), testCand())
 	if err != nil {
 		t.Fatal(err)
 	}

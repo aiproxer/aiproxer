@@ -1,0 +1,120 @@
+{
+  "Instructions": null,
+  "Items": [
+    {
+      "kind": "message",
+      "id": "chat-item-0-0",
+      "status": "completed",
+      "role": "developer",
+      "content": [
+        {
+          "kind": "text",
+          "text": "rules"
+        }
+      ],
+      "message_envelope": {
+        "group_id": "chat-message-v1:8a8fcb6b473c86ae1b960fd216c9765790b4dad0e46aeb9f03a6c4eee457e10a",
+        "index": 0,
+        "count": 1,
+        "origin": "messages",
+        "role": "developer",
+        "name": "policy"
+      }
+    },
+    {
+      "kind": "message",
+      "id": "chat-item-1-0",
+      "status": "completed",
+      "role": "assistant",
+      "content": [
+        {
+          "kind": "reasoning",
+          "reasoning": {
+            "Dialect": "openai.chat.reasoning_text.v1",
+            "Text": "think",
+            "Signature": "",
+            "Opaque": null,
+            "Summary": null,
+            "SummaryPresent": false,
+            "Content": null,
+            "ContentPresent": false,
+            "EncryptedContent": null,
+            "EncryptedContentPresent": false
+          }
+        },
+        {
+          "kind": "refusal",
+          "refusal": "no",
+          "chat_refusal_content": "null"
+        }
+      ],
+      "message_envelope": {
+        "group_id": "chat-message-v1:baa980cd2b58cba79a6646bbb75ed6c3ec6a437a5af42541ff6a5801ebee31ae",
+        "index": 0,
+        "count": 2,
+        "origin": "messages",
+        "role": "assistant",
+        "name": "helper"
+      }
+    },
+    {
+      "kind": "tool_call",
+      "id": "chat-item-1-1",
+      "status": "completed",
+      "tool_call": {
+        "call_id": "c",
+        "name": "f",
+        "arguments": " { \"n\": 1.20e+3 } "
+      },
+      "message_envelope": {
+        "group_id": "chat-message-v1:baa980cd2b58cba79a6646bbb75ed6c3ec6a437a5af42541ff6a5801ebee31ae",
+        "index": 1,
+        "count": 2,
+        "origin": "messages",
+        "role": "assistant",
+        "name": "helper"
+      }
+    },
+    {
+      "kind": "tool_result",
+      "id": "chat-item-2-0",
+      "status": "completed",
+      "tool_result": {
+        "call_id": "c",
+        "name": "",
+        "output": "{\"ok\":[true,null]}",
+        "raw_output": true
+      },
+      "message_envelope": {
+        "group_id": "chat-message-v1:9dfe0774eac410f016a7dcaae3e7fcb7bf38d0de5a7d0405dd81bc1e4e77091f",
+        "index": 0,
+        "count": 1,
+        "origin": "messages",
+        "role": "tool"
+      }
+    },
+    {
+      "kind": "message",
+      "id": "chat-item-3-0",
+      "status": "completed",
+      "role": "user",
+      "content": [
+        {
+          "kind": "image_ref",
+          "image_ref": "https://example.test/a.png"
+        },
+        {
+          "kind": "text",
+          "text": "next"
+        }
+      ],
+      "message_envelope": {
+        "group_id": "chat-message-v1:5ad578f6841e884d7a315d31a7d970b0cd02c1d7e75cbeb6a5e440e174a400f0",
+        "index": 0,
+        "count": 1,
+        "origin": "messages",
+        "role": "user"
+      }
+    }
+  ]
+}

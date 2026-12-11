@@ -51,10 +51,7 @@ func TestTTFTLifetime_CanonicalCommittedWinnerOutlivesTTFTBudget(t *testing.T) {
 	stream, err := ex.Execute(ctx, &aipapi.Call{
 		Session: aipapi.SessionRef{ContinuityKey: "ttft-lifetime-canonical"},
 		Route:   aipapi.RouteIntent{Selector: "{ttft_timeout=1}ttft:m"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 	})
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)
@@ -130,10 +127,7 @@ func TestTTFTLifetime_CanonicalPreCommitStallStillTimesOut(t *testing.T) {
 		stream, execErr := ex.Execute(ctx, &aipapi.Call{
 			Session: aipapi.SessionRef{ContinuityKey: "ttft-stall-canonical"},
 			Route:   aipapi.RouteIntent{Selector: "{ttft_timeout=1}ttft:m"},
-			Messages: []aipapi.Message{{
-				Role:  aipapi.RoleUser,
-				Parts: []aipapi.Part{aipapi.TextPart("hi")},
-			}},
+			Items:   []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 		})
 		if execErr == nil {
 			_, execErr = stream.Recv(ctx)
@@ -370,10 +364,7 @@ func TestTTFTLifetime_ParallelCommittedWinnerOutlivesTTFTBudget(t *testing.T) {
 	stream, err := ex.Execute(ctx, &aipapi.Call{
 		Session: aipapi.SessionRef{ContinuityKey: "ttft-lifetime-parallel"},
 		Route:   aipapi.RouteIntent{Selector: "[ttft_timeout=1]winner:m![ttft_timeout=1]stalled:m"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 	})
 	if err != nil {
 		t.Fatalf("Execute failed: %v", err)

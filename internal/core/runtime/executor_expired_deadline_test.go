@@ -73,10 +73,7 @@ func TestExecutor_ExpiredDeadlineDoesNotOpenBackend(t *testing.T) {
 	_, err = ex.Execute(ctx, &aipapi.Call{
 		Session: aipapi.SessionRef{ContinuityKey: "expired-deadline"},
 		Route:   aipapi.RouteIntent{Selector: "expired:m"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 	})
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("Execute err = %v, want context.DeadlineExceeded", err)
@@ -147,10 +144,7 @@ func TestExecutor_ExpiredTTFTBudgetDoesNotOpenBackend(t *testing.T) {
 		_, execErr := ex.Execute(ctx, &aipapi.Call{
 			Session: aipapi.SessionRef{ContinuityKey: "expired-ttft-budget"},
 			Route:   aipapi.RouteIntent{Selector: "{ttft_timeout=1}ttft:m"},
-			Messages: []aipapi.Message{{
-				Role:  aipapi.RoleUser,
-				Parts: []aipapi.Part{aipapi.TextPart("hi")},
-			}},
+			Items:   []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 		})
 		done <- execErr
 	}()
@@ -206,10 +200,7 @@ func TestExecutor_ExpiredDeadlineDuringTrafficObservationDoesNotOpenBackend(t *t
 		_, execErr := ex.Execute(ctx, &aipapi.Call{
 			Session: aipapi.SessionRef{ContinuityKey: "expired-during-observation"},
 			Route:   aipapi.RouteIntent{Selector: "expired:m"},
-			Messages: []aipapi.Message{{
-				Role:  aipapi.RoleUser,
-				Parts: []aipapi.Part{aipapi.TextPart("hi")},
-			}},
+			Items:   []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 		})
 		done <- execErr
 	}()

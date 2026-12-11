@@ -67,9 +67,7 @@ func TestBoundModel_WrongBackendCanonicalRejectsRoutePlan(t *testing.T) {
 	ex.Rand = routing.NewSeededRng(1)
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "backend-b:vendor/canonical-a"},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	_, err = ex.Execute(ctx, call)
 	if !errors.Is(err, routing.ErrWrongBackendCanonical) {
@@ -167,9 +165,7 @@ func TestBoundModel_LogicalCatalogSeesCanonicalBackendGetsNative(t *testing.T) {
 
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "backend-a:openai/gpt-canonical"},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	stream, err := ex.Execute(ctx, call)
 	if err != nil {
@@ -292,9 +288,7 @@ func TestBoundModel_RecvFailoverKeepsBoundCatalogAfterRefresh(t *testing.T) {
 		Route: aipapi.RouteIntent{
 			Selector: "backend-a:openai/gpt-a|backend-b:openai/gpt-a",
 		},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	stream, err := ex.Execute(ctx, call)
 	if err != nil {
@@ -435,9 +429,7 @@ func TestBoundModel_ParallelRecvFailoverKeepsBoundView(t *testing.T) {
 	go func() {
 		call := &aipapi.Call{
 			Route: aipapi.RouteIntent{Selector: "backend-a:openai/gpt-a!backend-b:openai/gpt-a"},
-			Messages: []aipapi.Message{{
-				Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")},
-			}},
+			Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 		}
 		stream, err := ex.Execute(ctx, call)
 		if err != nil {

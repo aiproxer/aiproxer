@@ -18,9 +18,10 @@ func groupedHistoryFixture(t *testing.T) (aipapi.Call, Envelope) {
 		Envelope Envelope    `json:"envelope"`
 	}
 	require.NoError(t, json.Unmarshal(b, &pin))
-	original, err := Prepare(t.Context(), Input{Call: pin.Call})
+	predecessorItems := aipapi.NormalizedItems(pin.Call)
+	digest, err := digestItems(predecessorItems)
 	require.NoError(t, err)
-	require.Equal(t, pin.Envelope.HighWatermark, original.HighWatermark)
+	require.Equal(t, pin.Envelope.HighWatermark, HighWatermark{ItemCount: len(predecessorItems), Digest: digest})
 	require.Equal(t, HighWatermark{ItemCount: 6, Digest: "3c2bb93df3852a1f7f1c5cd101bf4f66654cdb396498730918133e2affb39fc9"}, pin.Envelope.HighWatermark)
 	ordered, err := aipapi.AdaptCallForCandidate(pin.Call, aipapi.DefaultLegacyProjectionTarget(aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems), aipapi.ReasoningReplaySupport{}))
 	require.NoError(t, err)

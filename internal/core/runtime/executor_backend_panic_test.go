@@ -56,10 +56,7 @@ func TestExecutor_capabilityNegotiatePanic_excludesCandidateThenOpensNext(t *tes
 	call := &aipapi.Call{
 		Session: aipapi.SessionRef{ContinuityKey: "cap-panic-failover"},
 		Route:   aipapi.RouteIntent{Selector: "panicaps:m|good:m"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	s, err := ex.Execute(context.Background(), call)
 	if err != nil {
@@ -105,10 +102,7 @@ func TestExecutor_openPanic_preOutput_swallowedFailoverToSecondBackend(t *testin
 	call := &aipapi.Call{
 		Session: aipapi.SessionRef{ContinuityKey: "open-panic-failover"},
 		Route:   aipapi.RouteIntent{Selector: "badopen:m|good:m"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	s, err := ex.Execute(context.Background(), call)
 	if err != nil {
@@ -190,10 +184,7 @@ func TestExecutor_recvPanic_preOutput_failoverToSecondBackend(t *testing.T) {
 	call := &aipapi.Call{
 		Session: aipapi.SessionRef{ContinuityKey: "recv-panic-failover"},
 		Route:   aipapi.RouteIntent{Selector: "badrecv:m|good:m"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	s, err := ex.Execute(context.Background(), call)
 	if err != nil {
@@ -273,10 +264,7 @@ func TestExecutor_recvPanic_postOutput_notRecoverable(t *testing.T) {
 	call := &aipapi.Call{
 		Session: aipapi.SessionRef{ContinuityKey: "recv-panic-post"},
 		Route:   aipapi.RouteIntent{Selector: "sole:m"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	s, err := ex.Execute(context.Background(), call)
 	if err != nil {
@@ -341,10 +329,7 @@ func TestExecutor_streamClosePanic_returnsNil(t *testing.T) {
 	call := &aipapi.Call{
 		Session: aipapi.SessionRef{ContinuityKey: "close-panic"},
 		Route:   aipapi.RouteIntent{Selector: "sole:m"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	s, err := ex.Execute(context.Background(), call)
 	if err != nil {
@@ -382,10 +367,7 @@ func TestExecutor_streamClosePanic_logsIsolatedCrashDiagnosticsAtDebug(t *testin
 	call := &aipapi.Call{
 		Session: aipapi.SessionRef{ContinuityKey: "close-panic-diag"},
 		Route:   aipapi.RouteIntent{Selector: "sole:m"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	s, err := ex.Execute(context.Background(), call)
 	if err != nil {

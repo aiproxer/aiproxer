@@ -40,8 +40,8 @@ func (g *blockingSecretGuard) Evaluate(_ context.Context, call *aipapi.Call, _ s
 		g.evals.Add(1)
 	}
 	needleLen := len(testkit.SyntheticOpenAIAPIKey)
-	for _, msg := range call.Messages {
-		for _, p := range msg.Parts {
+	for _, item := range call.Items {
+		for _, p := range item.Content {
 			if len(p.Text) >= needleLen && strings.Contains(p.Text, testkit.SyntheticOpenAIAPIKey) {
 				return secretguard.Decision{
 					Outcome: secretguard.OutcomeBlock,
@@ -72,8 +72,8 @@ func (g *unsupportedJSONTokenBlockGuard) Evaluate(_ context.Context, call *aipap
 	if g.evals != nil {
 		g.evals.Add(1)
 	}
-	for _, msg := range call.Messages {
-		for _, p := range msg.Parts {
+	for _, item := range call.Items {
+		for _, p := range item.Content {
 			if strings.Contains(p.Text, testkit.SyntheticOpenAIAPIKey) {
 				return secretguard.Decision{
 					Outcome:       secretguard.OutcomeBlock,
@@ -182,10 +182,7 @@ func TestExecutor_secretGuardBlock_zeroDispatch(t *testing.T) {
 	ctx := execview.WithPrincipal(t.Context(), execview.PrincipalView{ID: "user-sg"})
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("token=" + testkit.SyntheticOpenAIAPIKey)},
-		}},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "token="+testkit.SyntheticOpenAIAPIKey)},
 	}
 
 	stream, execErr := ex.Execute(ctx, call)
@@ -278,10 +275,7 @@ func TestExecutor_secretGuardUnsupportedJSONTokenBlock_zeroDispatch(t *testing.T
 	ctx := execview.WithPrincipal(t.Context(), execview.PrincipalView{ID: "user-sg-unsupported"})
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("token=" + testkit.SyntheticOpenAIAPIKey)},
-		}},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "token="+testkit.SyntheticOpenAIAPIKey)},
 	}
 
 	stream, execErr := ex.Execute(ctx, call)

@@ -15,7 +15,7 @@ import (
 // invocation with its payload intact, never be silently dropped.
 func TestInvocationFromCall_JSONPartMapped(t *testing.T) {
 	t.Parallel()
-	call := testCall()
+	call := legacyTestCall()
 	call.Messages[0].Parts = append(call.Messages[0].Parts, aipapi.Part{
 		Kind:    aipapi.PartJSON,
 		Content: json.RawMessage(`{"key":"value"}`),
@@ -38,14 +38,14 @@ func TestInvocationFromCall_JSONPartMapped(t *testing.T) {
 
 func TestInvocationFromCall_DecisionRejectedWithoutDroppingSemantics(t *testing.T) {
 	t.Parallel()
-	call := testCall()
+	call := legacyTestCall()
 	call.Messages = nil
 	call.Decision = &aipapi.DecisionRequest{Evidence: json.RawMessage(`"data"`), Questions: []aipapi.DecisionQuestion{{ID: "q", Kind: aipapi.DecisionKindNoul}}}
 	_, err := adapter.InvocationFromCall(call, testCand(), backendplugin.Negotiation{})
 	if !aipapi.IsReject(err) {
 		t.Fatalf("decision must fail with capability reject, got %v", err)
 	}
-	call = testCall()
+	call = legacyTestCall()
 	inv, err := adapter.InvocationFromCall(call, testCand(), backendplugin.Negotiation{})
 	if err != nil {
 		t.Fatal(err)
@@ -60,7 +60,7 @@ func TestInvocationFromCall_DecisionRejectedWithoutDroppingSemantics(t *testing.
 func TestInvocationFromCall_JSONPartGoldenRoundTrip(t *testing.T) {
 	t.Parallel()
 	payload := json.RawMessage(`{"schema":{"type":"object","properties":{"a":{"type":"string"}}},"nested":[1,2,3]}`)
-	call := testCall()
+	call := legacyTestCall()
 	call.Messages[0].Parts = append(call.Messages[0].Parts, aipapi.Part{
 		Kind:    aipapi.PartJSON,
 		Content: payload,
@@ -97,7 +97,7 @@ func TestInvocationFromCall_ExactReasoningGoldenRoundTrip(t *testing.T) {
 	t.Parallel()
 
 	opaque := json.RawMessage(`{"id":"rs_1","type":"reasoning","summary":[],"encrypted_content":"encrypted-state"}`)
-	call := testCall()
+	call := legacyTestCall()
 	call.Messages[0].Role = aipapi.RoleAssistant
 	call.Messages[0].Parts = []aipapi.Part{{
 		Kind: aipapi.PartReasoning,
@@ -134,7 +134,7 @@ func TestInvocationFromCall_ExactReasoningGoldenRoundTrip(t *testing.T) {
 // Empty canonical json parts must fail host-side mapping, matching reverse bridge rules.
 func TestInvocationFromCall_JSONPartEmptyContentFails(t *testing.T) {
 	t.Parallel()
-	call := testCall()
+	call := legacyTestCall()
 	call.Messages[0].Parts = append(call.Messages[0].Parts, aipapi.Part{
 		Kind: aipapi.PartJSON,
 	})
@@ -154,7 +154,7 @@ func TestInvocationFromCall_JSONPartEmptyContentFails(t *testing.T) {
 // instead of being silently dropped from the plugin invocation.
 func TestInvocationFromCall_UnsupportedPartKindFailsClosed(t *testing.T) {
 	t.Parallel()
-	call := testCall()
+	call := legacyTestCall()
 	call.Messages[0].Parts = append(call.Messages[0].Parts, aipapi.Part{Kind: aipapi.PartKind("bogus")})
 	_, err := adapter.InvocationFromCall(call, testCand(), backendplugin.Negotiation{})
 	if err == nil {

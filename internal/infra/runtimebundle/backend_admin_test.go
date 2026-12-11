@@ -340,7 +340,7 @@ func TestBackendAdmin_AutomaticPlannerFinalOpenAndDrain(t *testing.T) {
 	}
 	ex.Backends["stub"] = be
 	call := func() *aipapi.Call {
-		return &aipapi.Call{Route: aipapi.RouteIntent{Selector: "stub:m"}, Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}}}
+		return &aipapi.Call{Route: aipapi.RouteIntent{Selector: "stub:m"}, Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}}}
 	}
 	held, err := ex.Execute(t.Context(), call())
 	require.NoError(t, err)

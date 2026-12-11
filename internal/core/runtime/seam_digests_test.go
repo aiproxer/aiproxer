@@ -13,11 +13,11 @@ import (
 )
 
 func seamTestCall(texts ...string) aipapi.Call {
-	msgs := make([]aipapi.Message, len(texts))
+	items := make([]aipapi.Item, len(texts))
 	for i, text := range texts {
-		msgs[i] = aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(text)}}
+		items[i] = textMessageItem(aipapi.RoleUser, text)
 	}
-	return aipapi.Call{Messages: msgs}
+	return aipapi.Call{Items: items}
 }
 
 // seamTestKey returns a fixed non-zero process key for deterministic tests.
@@ -100,7 +100,7 @@ func TestSeamItemDigests_SpillMatchesTheKeyedInlineEncoding(t *testing.T) {
 		t.Fatal(err)
 	}
 	spilled := seamTestCall("")
-	spilled.Messages[0].Parts[0].TextBlob = blob
+	spilled.Items[0].Content[0].TextBlob = blob
 	inline := aipapi.NormalizedItemsCapped(seamTestCall(text), 1)[0]
 	inline.ID, inline.Status = "", ""
 	raw, err := json.Marshal(inline)

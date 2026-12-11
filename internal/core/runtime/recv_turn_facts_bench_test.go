@@ -8,15 +8,15 @@ import (
 )
 
 func recvTurnFactsBenchCall() aipapi.Call {
-	parts := make([]aipapi.Part, 20)
+	parts := make([]aipapi.ContentPart, 20)
 	for i := range parts {
-		parts[i] = aipapi.TextPart("history part with representative payload text")
+		parts[i] = aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: "history part with representative payload text"}
 	}
-	msgs := make([]aipapi.Message, 100)
-	for i := range msgs {
-		msgs[i] = aipapi.Message{Role: aipapi.RoleUser, Parts: parts}
+	items := make([]aipapi.Item, 100)
+	for i := range items {
+		items[i] = aipapi.Item{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: parts}
 	}
-	return aipapi.Call{Route: aipapi.RouteIntent{Selector: "stub:m"}, Messages: msgs}
+	return aipapi.Call{Route: aipapi.RouteIntent{Selector: "stub:m"}, Items: items}
 }
 
 // BenchmarkRequestTerminalFactsToRecvTurnFactsLargeHistory proves the conversion
@@ -28,7 +28,7 @@ func BenchmarkRequestTerminalFactsToRecvTurnFactsLargeHistory(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
 		got := facts.toRecvTurnFacts(context.Background())
-		if len(got.baseline.Messages) != 100 || len(got.ingressCall.Messages) != 100 || len(got.conversationFilteredBaseline.Messages) != 100 {
+		if len(got.baseline.Items) != 100 || len(got.ingressCall.Items) != 100 || len(got.conversationFilteredBaseline.Items) != 100 {
 			b.Fatal("terminal facts lost the large history")
 		}
 	}

@@ -105,7 +105,7 @@ func TestExecutor_InterleavedSecureSession_AuthorizedResumePreservesMemo(t *test
 		execCapture = c
 		captureMu.Unlock()
 	}
-	caps := aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools)
+	caps := aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools, aipapi.CapabilityOrderedItems)
 	backends := map[string]execbackend.Backend{
 		"exec-be": *interleavedBackendWithStream(caps, captureExec, func() aipapi.ManagedEventStream {
 			return executorTextStream("exec answer")
@@ -139,8 +139,8 @@ func TestExecutor_InterleavedSecureSession_AuthorizedResumePreservesMemo(t *test
 	captureMu.Lock()
 	captured := execCapture
 	captureMu.Unlock()
-	if len(captured.Messages) == 0 || !strings.Contains(textOf(captured.Messages[len(captured.Messages)-1]), memoBody) {
-		t.Fatalf("authorized resume must inject stored memo at the tail, got messages %+v", captured.Messages)
+	if len(captured.Items) == 0 || !strings.Contains(itemTextOf(captured.Items[len(captured.Items)-1]), memoBody) {
+		t.Fatalf("authorized resume must inject stored memo at the tail, got messages %+v", captured.Items)
 	}
 	memoStore, ok := runtime.GetTestMemoStore(ex).(*interleavedthinking.InMemoryMemoStore)
 	if !ok {
@@ -163,7 +163,7 @@ func TestExecutor_InterleavedSecureSession_DeniedResumeDoesNotApplyMemo(t *testi
 	)
 
 	var opens atomic.Int32
-	caps := aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools)
+	caps := aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools, aipapi.CapabilityOrderedItems)
 	recordOpen := func(_ aipapi.Call) { opens.Add(1) }
 	backends := map[string]execbackend.Backend{
 		"exec-be": *interleavedBackendWithStream(caps, recordOpen, func() aipapi.ManagedEventStream {
@@ -243,7 +243,7 @@ func TestExecutor_InterleavedSessionIsolation_UnrelatedSessionDoesNotInjectMemo(
 	}
 
 	thinkerBody := memoA
-	caps := aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools)
+	caps := aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools, aipapi.CapabilityOrderedItems)
 	backends := map[string]execbackend.Backend{
 		"exec-be": *interleavedBackendWithStream(caps, recordCalls, func() aipapi.ManagedEventStream {
 			return executorTextStream("exec answer")
@@ -300,8 +300,8 @@ func TestExecutor_InterleavedSessionIsolation_UnrelatedSessionDoesNotInjectMemo(
 	calls := append([]aipapi.Call(nil), sessionBCalls...)
 	opensMu.Unlock()
 	for i, call := range calls {
-		for _, msg := range call.Messages {
-			txt := textOf(msg)
+		for _, msg := range call.Items {
+			txt := itemTextOf(msg)
 			if strings.Contains(txt, memoA) {
 				t.Fatalf("session B call[%d] leaked session A memo: %q", i, txt)
 			}
@@ -309,8 +309,8 @@ func TestExecutor_InterleavedSessionIsolation_UnrelatedSessionDoesNotInjectMemo(
 	}
 	injectedB := false
 	for _, call := range calls {
-		for _, msg := range call.Messages {
-			if strings.Contains(textOf(msg), memoB) {
+		for _, msg := range call.Items {
+			if strings.Contains(itemTextOf(msg), memoB) {
 				injectedB = true
 			}
 		}
@@ -341,7 +341,7 @@ func TestExecutor_InterleavedStaleSelectorResetPreservesMemo(t *testing.T) {
 	var gotCall aipapi.Call
 	capture := func(c aipapi.Call) { gotCall = c }
 
-	caps := aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools)
+	caps := aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools, aipapi.CapabilityOrderedItems)
 	ex := runtime.TestExecutor()
 	ex.Store = st
 	ex.Bus = hooks.New(hooks.Config{})
@@ -419,8 +419,8 @@ func TestExecutor_InterleavedStaleSelectorResetPreservesMemo(t *testing.T) {
 		t.Fatalf("collect: %v", err)
 	}
 
-	if msg := findMemoSteeringMessage(t, gotCall); msg == nil || !strings.Contains(textOf(*msg), memoBody) {
-		t.Fatalf("stale cycle reset must still project memo steering: %+v", gotCall.Messages)
+	if msg := findMemoSteeringMessage(t, gotCall); msg == nil || !strings.Contains(itemTextOf(*msg), memoBody) {
+		t.Fatalf("stale cycle reset must still project memo steering: %+v", gotCall.Items)
 	}
 
 	postState, err := st.FetchInterleavedState(context.Background(), aLegID)

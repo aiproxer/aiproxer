@@ -74,9 +74,7 @@ func TestPreOutput_ClassifiedErrorFailsoverOnce(t *testing.T) {
 	}
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "bad:m|ok:m"},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 	stream, err := ex.Execute(context.Background(), call)
 	if err != nil {
@@ -131,9 +129,7 @@ func TestPostOutput_NoReplayAfterCommit(t *testing.T) {
 	}
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "one:m|two:m"},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 	stream, err := ex.Execute(context.Background(), call)
 	if err != nil {
@@ -191,9 +187,7 @@ func TestCrash_PreOutputInvalidatesOnlyThatAttempt(t *testing.T) {
 	}
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "crash:m|ok:m"},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 	stream, err := ex.Execute(context.Background(), call)
 	if err != nil {

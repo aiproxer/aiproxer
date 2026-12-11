@@ -122,9 +122,7 @@ func (h *matrixCompressHook) Order() int                   { return 1 }
 func (h *matrixCompressHook) FailureMode() sdk.FailureMode { return sdk.FailClosed }
 func (h *matrixCompressHook) HandleRequestParts(_ context.Context, call *aipapi.Call, _ sdk.PartMeta) error {
 	h.ran.Store(true)
-	call.Messages = []aipapi.Message{{
-		Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("compressed")},
-	}}
+	call.Items = []aipapi.Item{textMessageItem(aipapi.RoleUser, "compressed")}
 	return nil
 }
 
@@ -163,7 +161,7 @@ func TestDualPlaneMatrix_SequentialFailoverIncurredSettlesViaOpen(t *testing.T) 
 		t.Fatal(err)
 	}
 	budget := &attemptBudget{max: 5}
-	openReq := authorityOpenRequest(t, aLegID, budget)
+	openReq := orderedAuthorityOpenRequest(t, aLegID, budget)
 	openReq.routeFacts.sel = sel
 	openReq.reqFacts.baseline.Route.Selector = "backend-1:model-1|backend-2:model-2"
 	openReq.reqFacts.baseline.ID = "req-seq"
@@ -276,7 +274,7 @@ func TestDualPlaneMatrix_ParallelLoserIncurredSettlesViaRace(t *testing.T) {
 	}
 	ctx = withMeteringHolder(ctx, holder)
 	budget := &attemptBudget{max: 10}
-	openReq := authorityOpenRequest(t, aLegID, budget)
+	openReq := orderedAuthorityOpenRequest(t, aLegID, budget)
 	openReq.reqFacts.metering = holder
 	openReq.reqFacts.requestAuth = requestAuthorityFrom(ctx)
 	openReq.reqFacts.aScope = aScope
@@ -380,7 +378,7 @@ func TestDualPlaneMatrix_NoRetryAfterClientVisibleOutput(t *testing.T) {
 	}
 
 	budget := &attemptBudget{max: 5}
-	req := authorityOpenRequest(t, aLegID, budget)
+	req := orderedAuthorityOpenRequest(t, aLegID, budget)
 	plan := candidatePlan{
 		cand: authorityCandidate(),
 	}
@@ -439,7 +437,7 @@ func TestDualPlaneMatrix_CancellationSettlesIncurredAttempt(t *testing.T) {
 		t.Fatalf("admit request: %v", err)
 	}
 	budget := &attemptBudget{max: 3}
-	openReq := authorityOpenRequest(t, aLegID, budget)
+	openReq := orderedAuthorityOpenRequest(t, aLegID, budget)
 	plan := candidatePlan{
 		cand: authorityCandidate(),
 	}
@@ -539,9 +537,7 @@ func TestDualPlaneMatrix_FilteringProviderVsDeliveredViaExecute(t *testing.T) {
 	call := &aipapi.Call{
 		ID:    "req-filter",
 		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	stream, err := ex.Execute(context.Background(), call)
 	if err != nil {
@@ -666,9 +662,7 @@ func TestDualPlaneMatrix_AuxiliaryCallParentScopeSeparatesPlanes(t *testing.T) {
 	ctx := scope.WithScope(context.Background(), parent)
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("aux")},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "aux"}}}},
 	}
 	stream, err := snap.Aux().Stream(ctx, auxiliary.Request{
 		ParentTraceID: "trace-parent",
@@ -785,10 +779,8 @@ func TestMeteringCheckpoints_CompressionPlanesSettleFromOwnEvidence(t *testing.T
 		t.Fatal(err)
 	}
 	orig := aipapi.Call{
-		ID: "req-comp",
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, TextBlob: blob}},
-		}},
+		ID:    "req-comp",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, TextBlob: blob}}}},
 	}
 	_, err = holder.CaptureOrReuseFrontendIngress(checkpoint.FrontendIngressInput{
 		Call: orig, CheckpointID: "fe", StreamID: "fe-stream", Now: time.Unix(1, 0).UTC(),
@@ -805,7 +797,7 @@ func TestMeteringCheckpoints_CompressionPlanesSettleFromOwnEvidence(t *testing.T
 		t.Fatal(err)
 	}
 	budget := &attemptBudget{max: 3}
-	req := authorityOpenRequest(t, aLegID, budget)
+	req := orderedAuthorityOpenRequest(t, aLegID, budget)
 	req.reqFacts.metering = holder
 	req.reqFacts.requestAuth = requestAuthorityFrom(ctx)
 	req.reqFacts.bus = bus

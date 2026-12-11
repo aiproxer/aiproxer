@@ -53,9 +53,9 @@ func expectSpec(maxArgs int) controltool.Spec {
 // protocol may legitimately be projected onto.
 func expectClientCall() aipapi.Call {
 	return aipapi.Call{
-		ID:       "expect-attempt",
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("finish the migration")}}},
-		Tools:    []aipapi.ToolDef{{Name: interceptOrdinary, Parameters: json.RawMessage(`{"type":"object"}`)}},
+		ID:    "expect-attempt",
+		Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "finish the migration")},
+		Tools: []aipapi.ToolDef{{Name: interceptOrdinary, Parameters: json.RawMessage(`{"type":"object"}`)}},
 	}
 }
 

@@ -364,10 +364,7 @@ func TestTerminalUsageSinkIncludesNeverOpenedNextBLegAtRequestTerminal(t *testin
 	call := &aipapi.Call{
 		Session: aipapi.SessionRef{AuthoritativeSessionID: "sess-nextbleg", ContinuityKey: "sess-nextbleg"},
 		Route:   aipapi.RouteIntent{Selector: "bad:m|ok:m"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	stream, err := ex.Execute(context.Background(), call)
 	if err != nil {
@@ -667,10 +664,7 @@ func TestExecutor_InterleavedHandoffAborted_ClosureSealed(t *testing.T) {
 	first := &aipapi.Call{
 		Session: aipapi.SessionRef{AuthoritativeSessionID: "sess-handoff-abort", ContinuityKey: "sess-handoff-abort"},
 		Route:   aipapi.RouteIntent{Selector: selector},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	firstStream, err := ex.Execute(ctx, first)
 	if err != nil {
@@ -683,10 +677,7 @@ func TestExecutor_InterleavedHandoffAborted_ClosureSealed(t *testing.T) {
 	second := &aipapi.Call{
 		Session: aipapi.SessionRef{AuthoritativeSessionID: "sess-handoff-abort", ContinuityKey: "sess-handoff-abort"},
 		Route:   aipapi.RouteIntent{Selector: selector},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	resumeTestInterleavedCall(first, second)
 	stream, err := ex.Execute(ctx, second)
@@ -776,10 +767,7 @@ func TestExecutor_InterleavedCancelDuringTransition_ClosureSealed(t *testing.T) 
 	first := &aipapi.Call{
 		Session: aipapi.SessionRef{AuthoritativeSessionID: "sess-cancel-trans", ContinuityKey: "sess-cancel-trans"},
 		Route:   aipapi.RouteIntent{Selector: selector},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	firstStream, err := ex.Execute(context.Background(), first)
 	if err != nil {
@@ -792,10 +780,7 @@ func TestExecutor_InterleavedCancelDuringTransition_ClosureSealed(t *testing.T) 
 	second := &aipapi.Call{
 		Session: aipapi.SessionRef{AuthoritativeSessionID: "sess-cancel-trans", ContinuityKey: "sess-cancel-trans"},
 		Route:   aipapi.RouteIntent{Selector: selector},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	resumeTestInterleavedCall(first, second)
 	secondStream, err := ex.Execute(context.Background(), second)
@@ -884,10 +869,7 @@ func TestExecutor_InterleavedCloseDuringTransition_ClosureSealed(t *testing.T) {
 	first := &aipapi.Call{
 		Session: aipapi.SessionRef{AuthoritativeSessionID: "sess-close-trans", ContinuityKey: "sess-close-trans"},
 		Route:   aipapi.RouteIntent{Selector: selector},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	firstStream, err := ex.Execute(context.Background(), first)
 	if err != nil {
@@ -900,10 +882,7 @@ func TestExecutor_InterleavedCloseDuringTransition_ClosureSealed(t *testing.T) {
 	second := &aipapi.Call{
 		Session: aipapi.SessionRef{AuthoritativeSessionID: "sess-close-trans", ContinuityKey: "sess-close-trans"},
 		Route:   aipapi.RouteIntent{Selector: selector},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	resumeTestInterleavedCall(first, second)
 	secondStream, err := ex.Execute(context.Background(), second)
@@ -986,10 +965,7 @@ func TestExecutor_InterleavedOpenFailureDuringTransition_ClosureSealed(t *testin
 	first := &aipapi.Call{
 		Session: aipapi.SessionRef{AuthoritativeSessionID: "sess-open-fail", ContinuityKey: "sess-open-fail"},
 		Route:   aipapi.RouteIntent{Selector: selector},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	firstStream, err := ex.Execute(context.Background(), first)
 	if err != nil {
@@ -1002,10 +978,7 @@ func TestExecutor_InterleavedOpenFailureDuringTransition_ClosureSealed(t *testin
 	second := &aipapi.Call{
 		Session: aipapi.SessionRef{AuthoritativeSessionID: "sess-open-fail", ContinuityKey: "sess-open-fail"},
 		Route:   aipapi.RouteIntent{Selector: selector},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	resumeTestInterleavedCall(first, second)
 	stream, err := ex.Execute(context.Background(), second)
@@ -1084,10 +1057,7 @@ func TestExecutor_InterleavedThinkerError_ClosureSealed(t *testing.T) {
 	first := &aipapi.Call{
 		Session: aipapi.SessionRef{AuthoritativeSessionID: "sess-thinker-err", ContinuityKey: "sess-thinker-err"},
 		Route:   aipapi.RouteIntent{Selector: selector},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	firstStream, err := ex.Execute(context.Background(), first)
 	if err != nil {
@@ -1100,10 +1070,7 @@ func TestExecutor_InterleavedThinkerError_ClosureSealed(t *testing.T) {
 	second := &aipapi.Call{
 		Session: aipapi.SessionRef{AuthoritativeSessionID: "sess-thinker-err", ContinuityKey: "sess-thinker-err"},
 		Route:   aipapi.RouteIntent{Selector: selector},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	resumeTestInterleavedCall(first, second)
 	secondStream, err := ex.Execute(context.Background(), second)

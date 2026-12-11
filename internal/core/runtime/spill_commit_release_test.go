@@ -104,7 +104,7 @@ func TestExecutorReleasesSpillSessionAtFirstVisibleCommit(t *testing.T) {
 		ID:         "spill-commit-release",
 		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions, DeliveryMode: aipapi.DeliveryModeStreaming},
 		Route:      aipapi.RouteIntent{Selector: "backend-1:model-1"},
-		Messages:   []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, TextBlob: blob}}}},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, TextBlob: blob}}}},
 	}
 	stream, err := ex.Execute(ctx, call)
 	if err != nil {
@@ -140,8 +140,8 @@ func TestExecutorRetainsSpillSessionWithConfiguredUsageUntilClose(t *testing.T) 
 		ID:         "spill-usage-retention",
 		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions, DeliveryMode: aipapi.DeliveryModeStreaming},
 		Route:      aipapi.RouteIntent{Selector: "backend-1:model-1"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{
-			aipapi.TextPart("before-submit"), {Kind: aipapi.PartText, TextBlob: blob},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{
+			{Kind: aipapi.ContentPartText, Text: "before-submit"}, {Kind: aipapi.ContentPartText, TextBlob: blob},
 		}}},
 	}
 	stream, err := ex.Execute(ctx, call)

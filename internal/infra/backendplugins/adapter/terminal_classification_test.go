@@ -45,7 +45,7 @@ func TestPluginTerminalProviderTransientMapsAtTheAdapter(t *testing.T) {
 	}
 	br := adapter.Build(inst, profile, adapter.Options{InstanceID: "terminal-classification"})
 	t.Cleanup(func() { _ = br.Cleanup() })
-	stream, err := br.Backend.Open(context.Background(), testCall(), testCand())
+	stream, err := openCandidate(context.Background(), br.Backend, testCall(), testCand())
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -96,7 +96,7 @@ func TestPluginTerminalPermissionDeniedMapsToClientReject(t *testing.T) {
 	}
 	br := adapter.Build(inst, profile, adapter.Options{InstanceID: "terminal-permission"})
 	t.Cleanup(func() { _ = br.Cleanup() })
-	stream, err := br.Backend.Open(context.Background(), testCall(), testCand())
+	stream, err := openCandidate(context.Background(), br.Backend, testCall(), testCand())
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}

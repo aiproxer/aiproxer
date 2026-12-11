@@ -219,7 +219,7 @@ func isolationCall(family compatibleparity.Family) aipapi.Call {
 		op = ""
 	}
 	return aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("iso")}}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "iso"}}}},
 		Invocation: aipapi.Invocation{
 			Operation:     op,
 			DeliveryMode:  aipapi.DeliveryModeNonStreaming,
@@ -230,7 +230,16 @@ func isolationCall(family compatibleparity.Family) aipapi.Call {
 
 func openCollect(t *testing.T, be execbackend.Backend, call aipapi.Call, cand routing.AttemptCandidate) {
 	t.Helper()
-	es, err := be.Open(context.Background(), call, cand)
+	ctx := context.Background()
+	caps := execbackend.EffectiveCaps(ctx, be, call, cand)
+	replay, dialect := execbackend.EffectiveReplayDialectSupport(ctx, be, call, cand)
+	target := aipapi.LegacyProjectionTargetFromCaps(caps, replay)
+	target.SupportedExtensions = append([]aipapi.ExtensionRequirement(nil), dialect.ExtensionTypes...)
+	adapted, err := aipapi.AdaptCallForCandidate(aipapi.CloneCall(call), target)
+	if err != nil {
+		t.Fatalf("AdaptCallForCandidate: %v", err)
+	}
+	es, err := be.Open(ctx, adapted, cand)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}

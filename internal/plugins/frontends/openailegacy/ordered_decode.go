@@ -208,9 +208,27 @@ func parseChatMessageItems(raw jsoncodec.RawMessage, source int) ([]aipapi.Item,
 	return items, nil
 }
 
-// Only ordinary content uses the existing Part converter; function text never does.
 func chatContentItem(role aipapi.Role, parts []aipapi.Part) aipapi.Item {
-	return aipapi.NormalizedItems(aipapi.Call{Messages: []aipapi.Message{{Role: role, Parts: parts}}})[0]
+	content := make([]aipapi.ContentPart, 0, len(parts))
+	for _, part := range parts {
+		switch part.Kind {
+		case aipapi.PartText:
+			content = append(content, aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: part.Text, TextBlob: part.TextBlob})
+		case aipapi.PartRefusal:
+			content = append(content, aipapi.ContentPart{Kind: aipapi.ContentPartRefusal, Refusal: part.Text, RefusalBlob: part.TextBlob, ChatRefusalContent: part.ChatRefusalContent})
+		case aipapi.PartReasoning:
+			content = append(content, aipapi.ContentPart{Kind: aipapi.ContentPartReasoning, Reasoning: part.Reasoning})
+		case aipapi.PartImageRef:
+			var annotation *aipapi.AnnotationPart
+			if len(part.Content) > 0 {
+				annotation = &aipapi.AnnotationPart{Type: "image_detail", Data: part.Content}
+			}
+			content = append(content, aipapi.ContentPart{Kind: aipapi.ContentPartImageRef, ImageRef: part.ImageRef, ImageMIME: part.ImageMIME, Annotation: annotation})
+		case aipapi.PartFileRef:
+			content = append(content, aipapi.ContentPart{Kind: aipapi.ContentPartFileRef, FileRef: part.FileRef, FileMIME: part.FileMIME, FileName: part.FileName})
+		}
+	}
+	return aipapi.Item{Kind: aipapi.ItemKindMessage, Role: role, Content: content}
 }
 
 func parseAssistantMessageContent(content jsoncodec.RawMessage, reasoningContent, reasoningAlias *string, refusal *aipapi.Part) ([]aipapi.Part, error) {

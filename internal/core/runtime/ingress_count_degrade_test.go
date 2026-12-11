@@ -89,8 +89,8 @@ func (h ingressCountTestExecutor) run(call *aipapi.Call) error {
 
 func ingressCountTextCall() *aipapi.Call {
 	return &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "openai:gpt-4o-mini"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Route: aipapi.RouteIntent{Selector: "openai:gpt-4o-mini"},
+		Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 	}
 }
 
@@ -179,9 +179,9 @@ func TestExecutorIngressUnsupportedFileRefServes(t *testing.T) {
 	h := newIngressCountTestExecutor(t, real)
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "openai:gpt-4o-mini"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.FilePart("file-1", "application/pdf", "doc.pdf")},
+		Items: []aipapi.Item{{
+			Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Status: aipapi.ItemStatusCompleted,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartFileRef, FileRef: "file-1", FileMIME: "application/pdf", FileName: "doc.pdf"}},
 		}},
 	}
 	if err := h.run(call); err != nil {

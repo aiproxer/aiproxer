@@ -85,7 +85,7 @@ func TestConfiguredConcurrencyRemainsScopedWithAdditionalRequestRegistration(t *
 	_, built := mustProcessAndCandidate(t, cfg, opts)
 	open := func(user, request string) (aipapi.EventStream, error) {
 		ctx := scope.WithScope(t.Context(), scope.PrincipalScopeView{PrincipalID: scope.Known(user), SubjectKind: scope.SubjectHuman, Origin: scope.OriginClient})
-		return built.Executor().Execute(ctx, &aipapi.Call{ID: request, Route: aipapi.RouteIntent{Selector: "stub:test-model"}, Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}}})
+		return built.Executor().Execute(ctx, &aipapi.Call{ID: request, Route: aipapi.RouteIntent{Selector: "stub:test-model"}, Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}}})
 	}
 	alice, err := open("alice", "alice-one")
 	require.NoError(t, err)

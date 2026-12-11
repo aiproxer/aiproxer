@@ -211,7 +211,7 @@ func newCompactionMemoFixture(t *testing.T, withPreserver bool) *compactionMemoF
 func compactionMemoCall(s aipapi.SessionRef, text string) *aipapi.Call {
 	return &aipapi.Call{
 		Session: s, Route: aipapi.RouteIntent{Selector: prefixReferenceSelector},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(text)}}},
+		Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, text)},
 	}
 }
 

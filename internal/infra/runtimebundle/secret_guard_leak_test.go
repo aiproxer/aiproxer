@@ -112,10 +112,11 @@ func TestBuild_secretGuardBlock_noSyntheticSecretLeakageInLogsOrErrors(t *testin
 
 	ctx := execview.WithPrincipal(t.Context(), execview.PrincipalView{ID: "user-sg-leak"})
 	call := &aipapi.Call{
-		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("token=" + secret)},
+		Route: aipapi.RouteIntent{Selector: "openai-only:gpt-4"},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "token=" + secret}},
 		}},
 	}
 	stream, execErr := b.Executor().Execute(ctx, call)

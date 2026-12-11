@@ -1,0 +1,83 @@
+{
+  "Instructions": null,
+  "Items": [
+    {
+      "kind": "tool_call",
+      "id": "tool-call-0",
+      "status": "completed",
+      "tool_call": {
+        "call_id": "c",
+        "name": "f",
+        "arguments": "{}"
+      },
+      "message_envelope": {
+        "group_id": "message-v1:93fefcf33626e4d6c780815a5b2e6cfc80f79e90e81b532cf95f2fc3cb01f24a",
+        "index": 0,
+        "count": 2,
+        "origin": "messages",
+        "role": "assistant",
+        "tool_correlation_unavailable": true
+      }
+    },
+    {
+      "kind": "tool_call",
+      "id": "tool-call-1",
+      "status": "completed",
+      "tool_call": {
+        "call_id": "c",
+        "name": "f",
+        "arguments": "{}"
+      },
+      "message_envelope": {
+        "group_id": "message-v1:93fefcf33626e4d6c780815a5b2e6cfc80f79e90e81b532cf95f2fc3cb01f24a",
+        "index": 1,
+        "count": 2,
+        "origin": "messages",
+        "role": "assistant",
+        "tool_correlation_unavailable": true
+      }
+    },
+    {
+      "kind": "message",
+      "id": "msg-2",
+      "status": "completed",
+      "role": "user",
+      "content": [
+        {
+          "kind": "json",
+          "text": "false",
+          "annotation": {
+            "type": "json_content",
+            "data": false
+          }
+        }
+      ],
+      "message_envelope": {
+        "group_id": "message-v1:4b6be8254a4d67376dcc1d34a6132665e92b7e808daf5921aeb0434565b5574e",
+        "index": 0,
+        "count": 2,
+        "origin": "messages",
+        "role": "user",
+        "tool_correlation_unavailable": true
+      }
+    },
+    {
+      "kind": "tool_result",
+      "id": "tool-result-3",
+      "status": "completed",
+      "tool_result": {
+        "call_id": "c",
+        "name": "f",
+        "output": "\"\""
+      },
+      "message_envelope": {
+        "group_id": "message-v1:4b6be8254a4d67376dcc1d34a6132665e92b7e808daf5921aeb0434565b5574e",
+        "index": 1,
+        "count": 2,
+        "origin": "messages",
+        "role": "user",
+        "tool_correlation_unavailable": true
+      }
+    }
+  ]
+}

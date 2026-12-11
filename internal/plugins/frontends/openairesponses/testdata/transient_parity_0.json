@@ -1,0 +1,117 @@
+{
+  "Instructions": [
+    {
+      "Role": "system",
+      "Parts": [
+        {
+          "Kind": "text",
+          "Text": "policy",
+          "ImageRef": "",
+          "ImageMIME": "",
+          "FileRef": "",
+          "FileMIME": "",
+          "FileName": "",
+          "ToolCallID": "",
+          "ToolName": "",
+          "Content": null,
+          "Reasoning": null
+        }
+      ]
+    }
+  ],
+  "Items": [
+    {
+      "kind": "message",
+      "id": "msg-0",
+      "status": "completed",
+      "role": "assistant",
+      "content": [
+        {
+          "kind": "text",
+          "text": " before "
+        }
+      ]
+    },
+    {
+      "kind": "tool_call",
+      "id": "tool_call-1",
+      "status": "completed",
+      "tool_call": {
+        "call_id": "c",
+        "name": "f",
+        "arguments": " { \"n\": 1.20e+3 } "
+      }
+    },
+    {
+      "kind": "tool_result",
+      "id": "tool_result-2",
+      "status": "completed",
+      "tool_result": {
+        "call_id": "c",
+        "name": "",
+        "output": "{\"ok\":[true,null]}",
+        "raw_output": true
+      }
+    },
+    {
+      "kind": "message",
+      "id": "msg-3",
+      "status": "completed",
+      "role": "assistant",
+      "content": [
+        {
+          "kind": "reasoning",
+          "reasoning": {
+            "Dialect": "openai.responses.reasoning_item.v1",
+            "Text": "think",
+            "Signature": "",
+            "Opaque": {
+              "id": "r",
+              "type": "reasoning",
+              "summary": [
+                {
+                  "text": "think",
+                  "type": "summary_text"
+                }
+              ],
+              "encrypted_content": "opaque"
+            },
+            "Summary": null,
+            "SummaryPresent": false,
+            "Content": null,
+            "ContentPresent": false,
+            "EncryptedContent": null,
+            "EncryptedContentPresent": false
+          }
+        }
+      ]
+    },
+    {
+      "kind": "message",
+      "id": "msg-4",
+      "status": "completed",
+      "role": "user",
+      "content": [
+        {
+          "kind": "image_ref",
+          "image_ref": "https://example.test/a.png"
+        },
+        {
+          "kind": "file_ref",
+          "file_ref": "data:application/pdf;base64,eA==",
+          "file_mime": "application/pdf",
+          "file_name": "x.pdf"
+        }
+      ]
+    },
+    {
+      "kind": "tool_result",
+      "id": "tool_result-5",
+      "status": "completed",
+      "tool_result": {
+        "call_id": "c",
+        "name": ""
+      }
+    }
+  ]
+}

@@ -98,10 +98,7 @@ func TestExecutor_secretGuardEvaluateOnce_underFailover(t *testing.T) {
 	ctx := execview.WithPrincipal(t.Context(), execview.PrincipalView{ID: "user-eval-once"})
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "a:m|b:m"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hello")},
-		}},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hello")},
 	}
 	stream, execErr := ex.Execute(ctx, call)
 	if execErr != nil {

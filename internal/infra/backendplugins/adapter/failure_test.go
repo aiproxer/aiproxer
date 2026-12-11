@@ -29,7 +29,7 @@ func TestPreOutput_ClassifiedRetryable(t *testing.T) {
 		InstanceID:           "pre",
 		InvalidateGeneration: func() { invalidated = true },
 	})
-	stream, err := br.Backend.Open(context.Background(), testCall(), testCand())
+	stream, err := openCandidate(context.Background(), br.Backend, testCall(), testCand())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +120,7 @@ func TestCancel_ProviderVsTransport(t *testing.T) {
 		profile, _ := inst.Resolve(context.Background(), nil)
 		br := adapter.Build(inst, profile, adapter.Options{InstanceID: "cancel-transport", Negotiation: neg})
 		ctx, cancel := context.WithCancel(context.Background())
-		stream, err := br.Backend.Open(ctx, testCall(), testCand())
+		stream, err := openCandidate(ctx, br.Backend, testCall(), testCand())
 		if err != nil {
 			cancel()
 			t.Fatal(err)
@@ -141,7 +141,7 @@ func TestCancel_ProviderVsTransport(t *testing.T) {
 			EnabledFeatures: []string{backendplugin.FeatureCancellationHandshake},
 		}
 		br := adapter.Build(inst, backendplugin.ResolvedProfile{}, adapter.Options{InstanceID: "cancel-provider", Negotiation: neg})
-		stream, err := br.Backend.Open(context.Background(), testCall(), testCand())
+		stream, err := openCandidate(context.Background(), br.Backend, testCall(), testCand())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -166,7 +166,7 @@ func TestPostOutput_DiagnosticAndUsageDoNotCommit(t *testing.T) {
 	}
 	profile, _ := inst.Resolve(context.Background(), nil)
 	br := adapter.Build(inst, profile, adapter.Options{InstanceID: "diag"})
-	stream, err := br.Backend.Open(context.Background(), testCall(), testCand())
+	stream, err := openCandidate(context.Background(), br.Backend, testCall(), testCand())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -100,7 +100,7 @@ func TestExecutor_realSecretGuardScanLimitBlockAndRedactQuarantine(t *testing.T)
 			if strings.Contains(execErr.Error(), testkit.SyntheticOpenAIAPIKey) {
 				t.Fatal("client denial must not leak secret value")
 			}
-			if !reflect.DeepEqual(h.call.Messages, h.before.Messages) {
+			if !reflect.DeepEqual(h.call.Items, h.before.Items) {
 				t.Fatal("scan-limit block path must leave the message payload unchanged")
 			}
 			sessionID := latestStoredSessionID(ctx, t, h.memSS, h.ownerID)
@@ -131,7 +131,7 @@ func TestExecutor_realSecretGuardLogScanLimitContinues(t *testing.T) {
 		t.Fatal("traffic observer must run on log scan-limit")
 	}
 	assertAuditEvent(t, h.singleAuditEvent(t), "log", sdk.OutcomeLog, sdk.QuarantineResultNA, false)
-	if !reflect.DeepEqual(h.call.Messages, h.before.Messages) {
+	if !reflect.DeepEqual(h.call.Items, h.before.Items) {
 		t.Fatal("log scan-limit must not mutate the message payload")
 	}
 	sessionID := latestStoredSessionID(ctx, t, h.memSS, h.ownerID)

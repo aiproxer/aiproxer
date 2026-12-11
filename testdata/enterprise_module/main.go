@@ -373,8 +373,8 @@ func run(ctx context.Context) error {
 	}
 	view := rt.ExecutorView()
 	stream, err := view.Execute(ctx, &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: enterpriseRoute},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("ping")}}},
+		Route: aipapi.RouteIntent{Selector: enterpriseRoute},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "ping"}}}},
 	})
 	if err != nil {
 		return fmt.Errorf("ExecutorView.Execute: %w", err)

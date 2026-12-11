@@ -116,9 +116,7 @@ func NewDetector(limits Limits) (*Detector, error) {
 // results, because tool output is the feedback channel and a harness that
 // wrapped its output in a fence would otherwise lose every detection.
 //
-// Item authority wins whenever call.HasItemAuthority() reports true, including
-// for an empty item slice. Messages and Items are never read as two histories.
-// Instructions are never read.
+// Only ordered items are read. Instructions are never read.
 func (d *Detector) Detect(call aipapi.Call) Detection {
 	detection, _ := d.detect(call)
 	return detection
@@ -130,60 +128,11 @@ func (d *Detector) detect(call aipapi.Call) (Detection, error) {
 		total:  d.limits.MaxTotalScanBytes,
 		entry:  d.limits.MaxScanBytesPerResult,
 	}
-	var detection Detection
-	if call.HasItemAuthority() {
-		detection = d.scanItems(&b, call.Items)
-	} else {
-		detection = d.scanMessages(&b, call.Messages)
-	}
+	detection := d.scanItems(&b, call.Items)
 	if b.err != nil {
 		return Detection{}, b.err
 	}
 	return detection, nil
-}
-
-// scanMessages applies the window to message authority.
-func (d *Detector) scanMessages(b *budget, msgs []aipapi.Message) Detection {
-	last := len(msgs) - 1
-	if last >= 0 && msgs[last].Role == aipapi.RoleUser {
-		b.readProse()
-		id := d.scanParts(b, msgs[last].Parts)
-		return Detection{PatternID: id, ScanLimitReached: b.limitReached}
-	}
-	entries := 0
-	for i := last; i >= 0; i-- {
-		if msgs[i].Role != aipapi.RoleTool {
-			break
-		}
-		if entries == d.limits.MaxRecentItems {
-			b.limitReached = true
-			break
-		}
-		entries++
-		b.startEntry()
-		if id := d.scanParts(b, msgs[i].Parts); id != "" {
-			return Detection{PatternID: id, ScanLimitReached: b.limitReached}
-		}
-	}
-	return Detection{ScanLimitReached: b.limitReached}
-}
-
-// scanParts scans the text-bearing parts of one feedback entry.
-func (d *Detector) scanParts(b *budget, parts []aipapi.Part) string {
-	for _, p := range parts {
-		switch p.Kind {
-		case aipapi.PartToolResult, aipapi.PartText:
-			if id := d.scanPayload(b, p.Text, p.TextBlob); id != "" {
-				return id
-			}
-			if p.Kind == aipapi.PartToolResult {
-				if id := d.scanPayload(b, string(p.Content), p.ContentBlob); id != "" {
-					return id
-				}
-			}
-		}
-	}
-	return ""
 }
 
 // scanItems applies the window to item authority.

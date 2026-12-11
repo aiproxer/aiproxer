@@ -496,7 +496,7 @@ func TestFrozenFacts_StartAttemptTx_IgnoresPoisonedContext(t *testing.T) {
 		recvTurnFacts: recvTurnFacts{
 			traceID:          "trace-poison",
 			aLegID:           aLeg.ALegID,
-			baseline:         aipapi.Call{ID: "req-poison", Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions}, Messages: testMinimalUserMessages()},
+			baseline:         aipapi.Call{ID: "req-poison", Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions}, Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")}},
 			recvViews:        frozenViews,
 			recvViewsOK:      frozenViewsOK,
 			metering:         frozenHolder,

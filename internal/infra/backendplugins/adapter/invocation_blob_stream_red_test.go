@@ -18,7 +18,7 @@ func TestInvocationForExecute_NegotiatedStreamingDoesNotMaterializeLegacyBlob(t 
 	const text = "streamed legacy payload"
 	blob, withdraw := blobfixture.New(t, text)
 	defer withdraw()
-	call := testCall()
+	call := legacyTestCall()
 	call.Messages[0].Parts[0].Text = ""
 	call.Messages[0].Parts[0].TextBlob = blob
 

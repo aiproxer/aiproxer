@@ -14,8 +14,8 @@ import (
 
 // deterministic concurrency tests: no sleeps, barrier via channels, race detector will catch data races.
 
-func testMessage(text string) aipapi.Message {
-	return aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: text}}}
+func testMessage(text string) aipapi.Item {
+	return aipapi.Item{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: text}}}
 }
 
 func TestConcurrent_TagVsSnapshot_Deterministic(t *testing.T) {
@@ -41,7 +41,7 @@ func TestConcurrent_TagVsSnapshot_Deterministic(t *testing.T) {
 			<-start
 			for i := range tagsPerGoroutine {
 				msg := testMessage(fmt.Sprintf("tag-g%d-i%d", gid, i))
-				id, err := conversationview.MessageIdentityOf(msg)
+				id, err := conversationview.ItemIdentityOf(msg)
 				if err != nil {
 					errCh <- err
 					return
@@ -179,11 +179,11 @@ func TestConcurrent_MixedMutationsVsSnapshot_ProjectIsPure(t *testing.T) {
 
 	// Seed with some state.
 	msg0 := testMessage("seed-user")
-	id0, _ := conversationview.MessageIdentityOf(msg0)
+	id0, _ := conversationview.ItemIdentityOf(msg0)
 	_, err := store.TagNeverBackend(ctx, aLeg, []conversationview.TagRequest{{Identity: id0, Reason: "seed"}})
 	require.NoError(t, err)
 	u1 := testMessage("anchor-user")
-	callForAnchor := aipapi.Call{Messages: []aipapi.Message{u1}}
+	callForAnchor := aipapi.Call{Items: []aipapi.Item{u1}}
 	snapSeed, _ := store.Snapshot(ctx, aLeg)
 	anchor, _ := conversationview.ResolveAfterIngressTailAnchor(callForAnchor, snapSeed)
 	_, err = store.PutSteering(ctx, aLeg, conversationview.PutSteeringRequest{
@@ -202,7 +202,7 @@ func TestConcurrent_MixedMutationsVsSnapshot_ProjectIsPure(t *testing.T) {
 		<-start
 		for i := range 20 {
 			m := testMessage(fmt.Sprintf("writer-msg-%d", i))
-			id, _ := conversationview.MessageIdentityOf(m)
+			id, _ := conversationview.ItemIdentityOf(m)
 			if _, err := store.TagNeverBackend(ctx, aLeg, []conversationview.TagRequest{{Identity: id, Reason: "writer"}}); err != nil {
 				errCh <- err
 				return
@@ -228,7 +228,7 @@ func TestConcurrent_MixedMutationsVsSnapshot_ProjectIsPure(t *testing.T) {
 				errCh <- err
 				return
 			}
-			call := aipapi.Call{Messages: []aipapi.Message{testMessage("hi"), testMessage(fmt.Sprintf("iter-%d", i))}}
+			call := aipapi.Call{Items: []aipapi.Item{testMessage("hi"), testMessage(fmt.Sprintf("iter-%d", i))}}
 			out, ev, err := conversationview.Project(call, snap)
 			if err != nil {
 				// Projection may fail closed on anchor missing (fail_closed) - acceptable only if snap has such overlay.
@@ -239,7 +239,7 @@ func TestConcurrent_MixedMutationsVsSnapshot_ProjectIsPure(t *testing.T) {
 			}
 			// Verify Project is pure: second projection with same inputs yields identical out/ev.
 			out2, ev2, _ := conversationview.Project(call, snap)
-			if len(out.Messages) != len(out2.Messages) || ev.FilteredCount != ev2.FilteredCount || ev.InjectedCount != ev2.InjectedCount {
+			if len(out.Items) != len(out2.Items) || ev.FilteredCount != ev2.FilteredCount || ev.InjectedCount != ev2.InjectedCount {
 				errCh <- fmt.Errorf("project not deterministic")
 				return
 			}
@@ -253,7 +253,7 @@ func TestConcurrent_MixedMutationsVsSnapshot_ProjectIsPure(t *testing.T) {
 		<-start
 		// Take a frozen snapshot at start of this reader.
 		snapFrozen, _ := store.Snapshot(ctx, aLeg)
-		base := aipapi.Call{Messages: []aipapi.Message{u1}}
+		base := aipapi.Call{Items: []aipapi.Item{u1}}
 		projected, ev, err := conversationview.Project(base, snapFrozen)
 		if err != nil {
 			errCh <- err
@@ -287,7 +287,7 @@ func TestConcurrent_SnapshotIsIsolatedFromMutation(t *testing.T) {
 
 	// Seed.
 	msg := testMessage("initial")
-	id, _ := conversationview.MessageIdentityOf(msg)
+	id, _ := conversationview.ItemIdentityOf(msg)
 	_, err := store.TagNeverBackend(ctx, aLeg, []conversationview.TagRequest{{Identity: id, Reason: "seed"}})
 	require.NoError(t, err)
 
@@ -300,7 +300,7 @@ func TestConcurrent_SnapshotIsIsolatedFromMutation(t *testing.T) {
 	mutDone := make(chan struct{})
 	go func() {
 		m2 := testMessage("concurrent-mut")
-		id2, _ := conversationview.MessageIdentityOf(m2)
+		id2, _ := conversationview.ItemIdentityOf(m2)
 		_, _ = store.TagNeverBackend(context.Background(), aLeg, []conversationview.TagRequest{{Identity: id2, Reason: "concurrent"}})
 		close(mutDone)
 	}()
@@ -347,7 +347,7 @@ func TestConcurrent_ProjectAndReassert_StablePrefixInvariant(t *testing.T) {
 			<-start
 			call := aipapi.Call{
 				Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "sys"}}}},
-				Messages:     []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "user"}}}},
+				Items:        []aipapi.Item{testMessage("user")},
 			}
 			out, _, err := conversationview.Project(call, snap)
 			if err != nil {
@@ -360,9 +360,9 @@ func TestConcurrent_ProjectAndReassert_StablePrefixInvariant(t *testing.T) {
 					traj = append(traj, m.Parts[0].Text)
 				}
 			}
-			for _, m := range out.Messages {
-				if len(m.Parts) > 0 {
-					traj = append(traj, m.Parts[0].Text)
+			for _, m := range out.Items {
+				if len(m.Content) > 0 {
+					traj = append(traj, m.Content[0].Text)
 				}
 			}
 			results[idx] = traj

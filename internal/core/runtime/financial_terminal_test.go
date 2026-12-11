@@ -155,8 +155,8 @@ func bf701NonMoney(t *testing.T) {
 	}
 
 	call := &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "backend-bf701:model-bf701"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Route: aipapi.RouteIntent{Selector: "backend-bf701:model-bf701"},
+		Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 	}
 	stream, err := ex.Execute(context.Background(), call)
 	if err != nil {
@@ -499,8 +499,8 @@ func bf701AttemptFailure(t *testing.T) {
 	}
 
 	call := &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "backend-bf701:model-bf701"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Route: aipapi.RouteIntent{Selector: "backend-bf701:model-bf701"},
+		Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 	}
 	stream, err := ex.Execute(context.Background(), call)
 	if err != nil {
@@ -628,8 +628,8 @@ func bf701AttemptFailureLeg(t *testing.T) {
 			}
 
 			call := &aipapi.Call{
-				Route:    aipapi.RouteIntent{Selector: "backend-bf701:model-bf701"},
-				Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+				Route: aipapi.RouteIntent{Selector: "backend-bf701:model-bf701"},
+				Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")},
 			}
 			stream, err := ex.Execute(context.Background(), call)
 			if err != nil {

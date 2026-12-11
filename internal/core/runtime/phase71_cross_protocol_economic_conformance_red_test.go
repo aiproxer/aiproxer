@@ -80,10 +80,7 @@ func TestPhase71_FrontendIngressQuantitiesIdenticalAcrossFrontends(t *testing.T)
 	call := aipapi.Call{
 		ID:      "req-phase71-ingress",
 		Session: aipapi.SessionRef{ALegID: "a-phase71"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("phase71 shared canonical body")},
-		}},
+		Items:   []aipapi.Item{textMessageItem(aipapi.RoleUser, "phase71 shared canonical body")},
 	}
 	type row struct {
 		fe string
@@ -202,10 +199,7 @@ func phase71SettleCustomerFE(t *testing.T, frontendID string, released bool, wan
 	call := aipapi.Call{
 		ID:      reqID,
 		Session: aipapi.SessionRef{ALegID: "a-" + frontendID},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("phase71 shared canonical body")},
-		}},
+		Items:   []aipapi.Item{textMessageItem(aipapi.RoleUser, "phase71 shared canonical body")},
 	}
 	ctx := execview.WithFrontendID(context.Background(), frontendID)
 	ctx, holder, err := captureFrontendIngressBeforeSubmit(ctx, call, scope.PrincipalScopeView{}, time.Unix(71, 0).UTC())

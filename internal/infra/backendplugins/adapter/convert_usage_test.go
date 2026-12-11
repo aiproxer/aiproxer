@@ -350,7 +350,7 @@ func hostUsageExecute(t *testing.T, s hostUsageScenario, reconstruct bool) (host
 		t.Fatalf("ordinary event carries a cache-exclusion declaration: %+v", text.Accounting)
 	}
 	output := []aipapi.Event{{Kind: aipapi.EventResponseStarted}, {Kind: aipapi.EventMessageStarted}, text, hostEventFromNormalStream(t, s), {Kind: aipapi.EventResponseFinished, FinishReason: "stop"}}
-	call := &aipapi.Call{ID: "host-usage-executor", Route: aipapi.RouteIntent{Selector: "connector:model-x"}, Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}}}
+	call := &aipapi.Call{ID: "host-usage-executor", Route: aipapi.RouteIntent{Selector: "connector:model-x"}, Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}}}
 	stream, err := hostUsageExecutor(t, output, reconstruct).Execute(context.Background(), call)
 	hostUsageMust(t, err, "execute")
 	defer func() { _ = stream.Close() }()

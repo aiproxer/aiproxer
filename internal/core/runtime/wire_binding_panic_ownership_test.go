@@ -76,10 +76,7 @@ func canonicalPanicCall(id, selector string) *aipapi.Call {
 	return &aipapi.Call{
 		ID:    id,
 		Route: aipapi.RouteIntent{Selector: selector},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("panic probe")},
-		}},
+		Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "panic probe")},
 		Invocation: aipapi.Invocation{
 			Operation:    aipapi.OperationOpenAIChatCompletions,
 			DeliveryMode: aipapi.DeliveryModeStreaming,

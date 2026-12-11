@@ -71,10 +71,7 @@ func TestExecutor_toolCatalogFilter_beforeBackendOpen(t *testing.T) {
 	ex.Rand = routing.NewSeededRng(1)
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 		Tools: []aipapi.ToolDef{
 			{Name: "a", Parameters: []byte(`{}`)},
 			{Name: "b", Parameters: []byte(`{}`)},
@@ -146,12 +143,9 @@ func TestExecutor_toolPolicy_recvHydratesMetaFromExecctx(t *testing.T) {
 	}
 	ex.Rand = routing.NewSeededRng(1)
 	call := &aipapi.Call{
-		Session: aipapi.SessionRef{ClientSessionID: "client-hint-1"},
-		Route:   aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Session:    aipapi.SessionRef{ClientSessionID: "client-hint-1"},
+		Route:      aipapi.RouteIntent{Selector: "openai:gpt-4"},
+		Items:      []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 		Tools:      []aipapi.ToolDef{{Name: "t", Parameters: []byte(`{}`)}},
 		ToolChoice: aipapi.ToolChoice{Mode: aipapi.ToolChoiceAuto},
 	}
@@ -210,12 +204,9 @@ func TestExecutor_toolPolicy_deniesStreamToolCall(t *testing.T) {
 	}
 	ex.Rand = routing.NewSeededRng(1)
 	call := &aipapi.Call{
-		Session: aipapi.SessionRef{ContinuityKey: "ck-tool-policy-deny-lineage"},
-		Route:   aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Session:    aipapi.SessionRef{ContinuityKey: "ck-tool-policy-deny-lineage"},
+		Route:      aipapi.RouteIntent{Selector: "openai:gpt-4"},
+		Items:      []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 		Tools:      []aipapi.ToolDef{{Name: "blocked", Parameters: []byte(`{}`)}},
 		ToolChoice: aipapi.ToolChoice{Mode: aipapi.ToolChoiceAuto},
 	}
@@ -277,11 +268,8 @@ func TestExecutor_reftoolpolicy_proofBundle_deniesEmittedBlockedTool(t *testing.
 	}
 	ex.Rand = routing.NewSeededRng(1)
 	call := &aipapi.Call{
-		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Route:      aipapi.RouteIntent{Selector: "openai:gpt-4"},
+		Items:      []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 		Tools:      []aipapi.ToolDef{{Name: "allowed", Parameters: []byte(`{}`)}},
 		ToolChoice: aipapi.ToolChoice{Mode: aipapi.ToolChoiceAuto},
 	}
@@ -341,10 +329,7 @@ func TestExecutor_usageObserverReceivesUsageDeltas(t *testing.T) {
 	ex.Rand = routing.NewSeededRng(1)
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 	stream, err := ex.Execute(context.Background(), call)
 	if err != nil {
@@ -392,10 +377,7 @@ func TestExecutor_reftraffictranscript_usageLedgerCapturesAttemptLineage(t *test
 	ex.Rand = routing.NewSeededRng(1)
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")},
 	}
 	stream, err := ex.Execute(context.Background(), call)
 	if err != nil {

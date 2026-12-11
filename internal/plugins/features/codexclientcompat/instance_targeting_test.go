@@ -60,10 +60,10 @@ func TestRequestPartHook_targetsConfiguredInstanceNameNotConnectorKind(t *testin
 					Role:  aipapi.RoleSystem,
 					Parts: []aipapi.Part{aipapi.TextPart("Base instructions")},
 				}},
-				Messages: []aipapi.Message{{
+				Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions}, Items: orderedFixtureItems([]aipapi.Message{{
 					Role:  aipapi.RoleUser,
 					Parts: []aipapi.Part{aipapi.TextPart("List the files in this repository.")},
-				}},
+				}}),
 				Tools: []aipapi.ToolDef{{Name: "bash"}},
 				Extensions: map[string]json.RawMessage{
 					extAgentKey: json.RawMessage(`"opencode/1.2.26"`),
@@ -90,8 +90,8 @@ func TestRequestPartHook_targetsConfiguredInstanceNameNotConnectorKind(t *testin
 			if !strings.Contains(instructions, openCodeBridgeMarker) {
 				t.Fatalf("targeted instance %q did not receive the OpenCode bridge: %q", tc.backendID, instructions)
 			}
-			if len(call.Messages) == 0 || !strings.Contains(messageText(call.Messages[0]), openCodeBridgeMarker) {
-				t.Fatalf("targeted instance %q did not receive the bridge message first: %#v", tc.backendID, call.Messages)
+			if len(fixtureMessages(call)) == 0 || !strings.Contains(messageText(fixtureMessages(call)[0]), openCodeBridgeMarker) {
+				t.Fatalf("targeted instance %q did not receive the bridge message first: %#v", tc.backendID, fixtureMessages(call))
 			}
 			raw, ok := call.Extensions[CodexIgnoreUnsupportedGenParamsExt]
 			if !ok || string(raw) != "true" {

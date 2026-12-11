@@ -95,10 +95,10 @@ func newBetterLeaksRuntimeHarness(t *testing.T, action string) *betterLeaksRunti
 	ex.Rand = routing.NewSeededRng(1)
 	ex.Backends = map[string]execbackend.Backend{
 		"openai": {
-			Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming),
+			Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityOrderedItems),
 			Open: func(_ context.Context, call aipapi.Call, _ routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
 				h.backendOpens.Add(1)
-				for _, item := range aipapi.NormalizedItems(call) {
+				for _, item := range call.Items {
 					for _, cp := range item.Content {
 						if strings.Contains(cp.Text, syntheticBetterLeaksRuntimeGitHubToken) {
 							h.sawSecret.Store(true)

@@ -82,11 +82,8 @@ func TestExecutor_HiddenInterleavedThinkerLegIsNotTheSurfacedTurn(t *testing.T) 
 	ex.TerminalUsageSink = testTerminalSink{appendCall: func(context.Context, usageevidence.CallUsageRecord) error { return nil }}
 
 	first := &aipapi.Call{
-		Route: aipapi.RouteIntent{Selector: selector},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("plan this")},
-		}},
+		Route:      aipapi.RouteIntent{Selector: selector},
+		Items:      []aipapi.Item{textMessageItem(aipapi.RoleUser, "plan this")},
 		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions, DeliveryMode: aipapi.DeliveryModeNonStreaming},
 		Session:    aipapi.SessionRef{AuthoritativeSessionID: "sess-billing-thinker", ContinuityKey: "sess-billing-thinker"},
 	}
@@ -101,11 +98,8 @@ func TestExecutor_HiddenInterleavedThinkerLegIsNotTheSurfacedTurn(t *testing.T) 
 	// The second turn resumes the same A-leg, so the persisted thinker cycle
 	// advances to the thinker branch and continues hidden into its executor.
 	second := &aipapi.Call{
-		Route: aipapi.RouteIntent{Selector: selector},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("plan this")},
-		}},
+		Route:      aipapi.RouteIntent{Selector: selector},
+		Items:      []aipapi.Item{textMessageItem(aipapi.RoleUser, "plan this")},
 		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions, DeliveryMode: aipapi.DeliveryModeNonStreaming},
 	}
 	resumeTestInterleavedCall(first, second)

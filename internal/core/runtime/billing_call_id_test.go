@@ -240,10 +240,7 @@ func TestExecuteFailoverBLegsShareOneBillingCallID(t *testing.T) {
 	call := &aipapi.Call{
 		Session: aipapi.SessionRef{AuthoritativeSessionID: "sess-shared", ContinuityKey: "sess-shared"},
 		Route:   aipapi.RouteIntent{Selector: "bad:m|ok:m"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	stream, err := ex.Execute(context.Background(), call)
 	if err != nil {
@@ -300,10 +297,7 @@ func TestExecuteReusesSessionButAllocatesDistinctBillingCallIDs(t *testing.T) {
 		return &aipapi.Call{
 			Session: aipapi.SessionRef{AuthoritativeSessionID: "sess-reuse", ContinuityKey: "sess-reuse"},
 			Route:   aipapi.RouteIntent{Selector: "openai:gpt-4"},
-			Messages: []aipapi.Message{{
-				Role:  aipapi.RoleUser,
-				Parts: []aipapi.Part{aipapi.TextPart("hi")},
-			}},
+			Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 		}
 	}
 	firstStream, err := ex.Execute(context.Background(), newCall())
@@ -361,10 +355,7 @@ func TestExecuteResumeSameALegAllocatesDistinctBillingCallIDs(t *testing.T) {
 	firstCall := &aipapi.Call{
 		Session: aipapi.SessionRef{AuthoritativeSessionID: "sess-resume-aleg", ContinuityKey: "sess-resume-aleg"},
 		Route:   aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("first")},
-		}},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "first"}}}},
 	}
 	firstStream, err := ex.Execute(context.Background(), firstCall)
 	if err != nil {
@@ -392,10 +383,7 @@ func TestExecuteResumeSameALegAllocatesDistinctBillingCallIDs(t *testing.T) {
 			ALegID:                 firstALeg,
 		},
 		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("second")},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "second"}}}},
 	}
 	secondStream, err := ex.Execute(context.Background(), secondCall)
 	if err != nil {

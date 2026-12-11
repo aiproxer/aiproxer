@@ -31,15 +31,15 @@ func benchEvents(nDeltas int) []aipapi.Event {
 // benchmarkHistoryCall builds a call with a large, content-realistic history so
 // history-proportional per-delta work is visible in -benchmem.
 func benchmarkHistoryCall(messages, partsPerMessage int) *aipapi.Call {
-	msgs := make([]aipapi.Message, 0, messages)
+	items := make([]aipapi.Item, 0, messages)
 	for range messages {
-		parts := make([]aipapi.Part, 0, partsPerMessage)
+		parts := make([]aipapi.ContentPart, 0, partsPerMessage)
 		for range partsPerMessage {
-			parts = append(parts, aipapi.TextPart("history part with representative payload text"))
+			parts = append(parts, aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: "history part with representative payload text"})
 		}
-		msgs = append(msgs, aipapi.Message{Role: aipapi.RoleUser, Parts: parts})
+		items = append(items, aipapi.Item{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: parts})
 	}
-	return &aipapi.Call{Route: aipapi.RouteIntent{Selector: "stub:m"}, Messages: msgs}
+	return &aipapi.Call{Route: aipapi.RouteIntent{Selector: "stub:m"}, Items: items}
 }
 
 // BenchmarkExecutorExecuteAndDrain32DeltasLargeHistory guards the streaming hot path
@@ -108,10 +108,7 @@ func BenchmarkExecutorExecuteAndDrain32Deltas(b *testing.B) {
 	}
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "stub:m"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("bench")},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "bench"}}}},
 	}
 	ctx := b.Context()
 	b.ReportAllocs()

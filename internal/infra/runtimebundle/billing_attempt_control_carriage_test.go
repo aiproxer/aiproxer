@@ -207,11 +207,8 @@ func bf802rExecute(t *testing.T, ex *coreruntime.Executor) error {
 		Origin:      scope.OriginClient,
 	})
 	stream, err := ex.Execute(ctx, &aipapi.Call{
-		Route: aipapi.RouteIntent{Selector: bf802rBackendID + ":" + bf802rModelID},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("carriage probe")},
-		}},
+		Route:      aipapi.RouteIntent{Selector: bf802rBackendID + ":" + bf802rModelID},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "carriage probe"}}}},
 		Options:    aipapi.GenerationOptions{MaxOutputTokens: &maxOut},
 		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions, DeliveryMode: aipapi.DeliveryModeStreaming},
 	})

@@ -125,9 +125,9 @@ func TestBlocker3_PublishedClose_SingleCancelAndClose(t *testing.T) {
 	}
 
 	call := &aipapi.Call{
-		Session:  aipapi.SessionRef{ContinuityKey: "blocker3-close"},
-		Route:    aipapi.RouteIntent{Selector: "backend:m"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Session: aipapi.SessionRef{ContinuityKey: "blocker3-close"},
+		Route:   aipapi.RouteIntent{Selector: "backend:m"},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 
 	stream, err := ex.Execute(context.Background(), call)
@@ -198,9 +198,9 @@ func TestBlocker3_ALegCancellation_SingleCancelAndClose(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	call := &aipapi.Call{
-		Session:  aipapi.SessionRef{ContinuityKey: "blocker3-aleg-cancel"},
-		Route:    aipapi.RouteIntent{Selector: "backend:m"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Session: aipapi.SessionRef{ContinuityKey: "blocker3-aleg-cancel"},
+		Route:   aipapi.RouteIntent{Selector: "backend:m"},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 
 	stream, err := ex.Execute(ctx, call)
@@ -271,9 +271,9 @@ func TestBlocker3_ConcurrentCloseAndRecv_SingleTerminalWinner(t *testing.T) {
 		}
 
 		call := &aipapi.Call{
-			Session:  aipapi.SessionRef{ContinuityKey: fmt.Sprintf("blocker3-concurrent-%d", iter)},
-			Route:    aipapi.RouteIntent{Selector: "backend:m"},
-			Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+			Session: aipapi.SessionRef{ContinuityKey: fmt.Sprintf("blocker3-concurrent-%d", iter)},
+			Route:   aipapi.RouteIntent{Selector: "backend:m"},
+			Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 		}
 
 		stream, err := ex.Execute(context.Background(), call)
@@ -355,9 +355,9 @@ func TestBlocker3_IdleFinish_SingleCancelAndClose(t *testing.T) {
 	}
 
 	call := &aipapi.Call{
-		Session:  aipapi.SessionRef{ContinuityKey: "blocker3-idle-finish"},
-		Route:    aipapi.RouteIntent{Selector: "backend:m"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Session: aipapi.SessionRef{ContinuityKey: "blocker3-idle-finish"},
+		Route:   aipapi.RouteIntent{Selector: "backend:m"},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 
 	stream, err := ex.Execute(context.Background(), call)
@@ -442,9 +442,9 @@ func TestBlocker3_RegistrationError_SingleCleanupAndLogicalSettle(t *testing.T) 
 	}
 
 	call := &aipapi.Call{
-		Session:  aipapi.SessionRef{ContinuityKey: "blocker3-reg-err"},
-		Route:    aipapi.RouteIntent{Selector: "backend:m"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Session: aipapi.SessionRef{ContinuityKey: "blocker3-reg-err"},
+		Route:   aipapi.RouteIntent{Selector: "backend:m"},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 
 	_, err = ex.Execute(context.Background(), call)

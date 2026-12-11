@@ -17,7 +17,7 @@ func BenchmarkRequestFacts2413(b *testing.B) {
 		if i%2 == 1 {
 			role = aipapi.RoleAssistant
 		}
-		call.Messages = append(call.Messages, aipapi.Message{Role: role, Parts: []aipapi.Part{aipapi.TextPart(text)}})
+		call.Items = append(call.Items, aipapi.Item{Kind: aipapi.ItemKindMessage, Role: role, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: text}}})
 	}
 	meta := reqMeta("benchmark")
 	b.Run("before", func(b *testing.B) {

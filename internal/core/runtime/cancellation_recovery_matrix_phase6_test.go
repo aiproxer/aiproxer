@@ -111,9 +111,7 @@ func TestPhase6_OpenCancel_NoRecoverableFailover_Serial(t *testing.T) {
 		Session: aipapi.SessionRef{
 			ALegID: "aleg-cancel-open-test",
 		},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 
 	execDone := make(chan error, 1)
@@ -216,9 +214,7 @@ func TestPhase6_RecvCancel_NoRecoverableFailover_Serial(t *testing.T) {
 		Session: aipapi.SessionRef{
 			ALegID: "aleg-cancel-recv-test",
 		},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 
 	stream, err := ex.Execute(context.Background(), call)
@@ -332,9 +328,7 @@ func TestPhase6_ParallelRace_Cancel_NoFailoverOrNewBLegs(t *testing.T) {
 		Session: aipapi.SessionRef{
 			ALegID: "aleg-parallel-cancel-test",
 		},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 
 	execDone := make(chan error, 1)
@@ -434,9 +428,7 @@ func TestPhase6_PostCommit_CancelPreservesNoRetry(t *testing.T) {
 	call := &aipapi.Call{
 		ID:    "call-4",
 		Route: aipapi.RouteIntent{Selector: "first:m|second:m"},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 
 	stream, err := ex.Execute(context.Background(), call)
@@ -513,9 +505,7 @@ func TestPhase6_RequestContextCancel_NoRecoverableFailover(t *testing.T) {
 	call := &aipapi.Call{
 		ID:    "call-ctx-cancel",
 		Route: aipapi.RouteIntent{Selector: "bad:m|ok:m"},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 
 	reqCtx, reqCancel := context.WithCancel(context.Background())
@@ -600,9 +590,7 @@ func TestPhase6_DeadlineExpired_NoRecoverableFailover(t *testing.T) {
 	call := &aipapi.Call{
 		ID:    "call-deadline",
 		Route: aipapi.RouteIntent{Selector: "bad:m|ok:m"},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 
 	reqCtx, reqCancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
@@ -695,9 +683,7 @@ func TestPhase6_ParallelRace_LoserCancellation_NotRetried(t *testing.T) {
 	call := &aipapi.Call{
 		ID:    "call-parallel-loser",
 		Route: aipapi.RouteIntent{Selector: "p1:m!p2:m"},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 
 	stream, err := ex.Execute(context.Background(), call)

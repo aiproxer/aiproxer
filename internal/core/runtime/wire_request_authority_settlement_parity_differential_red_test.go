@@ -147,10 +147,7 @@ func TestRequestAuthority_SettlesAndClosesCompletedCall(t *testing.T) {
 	canonicalCtx := execview.WithPrincipal(context.Background(), principal)
 	canonicalCall := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "default:gpt-4o"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hello parity test")},
-		}},
+		Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "hello parity test")},
 	}
 
 	cStream, err := exCanonical.Execute(canonicalCtx, canonicalCall)

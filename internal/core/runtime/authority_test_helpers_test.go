@@ -63,11 +63,41 @@ func newAuthorityRuntimeTestExecutorWithStore(t *testing.T, authority UsageAutho
 	return ex, store, backend, leg.ALegID
 }
 
+func TestRuntimeFixtureHelpers_DefaultToItemAuthority(t *testing.T) {
+	for name, call := range map[string]aipapi.Call{
+		"authority":       orderedAuthorityOpenRequest(t, "a-leg", &attemptBudget{max: 3}).reqFacts.baseline,
+		"cache admission": cacheControlAdmissionCall(t),
+		"backend ingress": inlineAttemptCall("hi"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if !call.HasItemAuthority() || len(call.Messages) != 0 || len(call.Instructions) != 0 {
+				t.Fatalf("ordinary fixture must use only ordered authority: %+v", call)
+			}
+			if len(call.Items) != 1 || call.Items[0].Kind != aipapi.ItemKindMessage || call.Items[0].Role != aipapi.RoleUser || len(call.Items[0].Content) != 1 || call.Items[0].Content[0].Text == "" {
+				t.Fatalf("fixture lost its user text: %+v", call.Items)
+			}
+		})
+	}
+}
+
 // authorityOpenRequest builds the standard openNextRequest used by admission
 // denial tests that exercise evaluateAndOpenCandidate directly.
 // It populates typed requestFacts explicitly; no context fallback is used.
 func authorityOpenRequest(t *testing.T, aLegID string, budget *attemptBudget) openNextRequest {
 	t.Helper()
+	return authorityOpenRequestWithHistory(t, aLegID, budget, aipapi.Call{Messages: testMinimalUserMessages()})
+}
+
+func orderedAuthorityOpenRequest(t *testing.T, aLegID string, budget *attemptBudget) openNextRequest {
+	t.Helper()
+	return authorityOpenRequestWithHistory(t, aLegID, budget, aipapi.Call{Items: []aipapi.Item{textMessageItem(aipapi.RoleUser, "hi")}})
+}
+
+func authorityOpenRequestWithHistory(t *testing.T, aLegID string, budget *attemptBudget, baseline aipapi.Call) openNextRequest {
+	t.Helper()
+	baseline.ID = "request-1"
+	baseline.Route = aipapi.RouteIntent{Selector: "backend-1:model-1"}
+	baseline.Invocation = aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions, DeliveryMode: aipapi.DeliveryModeStreaming}
 	failures := budget.getFailures()
 	progress := &recoveryController{
 		budget:   budget,
@@ -78,17 +108,9 @@ func authorityOpenRequest(t *testing.T, aLegID string, budget *attemptBudget) op
 	return openNextRequest{
 		reqFacts: requestFacts{
 			recvTurnFacts: recvTurnFacts{
-				traceID: "trace-1",
-				aLegID:  aLegID,
-				baseline: aipapi.Call{
-					ID:    "request-1",
-					Route: aipapi.RouteIntent{Selector: "backend-1:model-1"},
-					Invocation: aipapi.Invocation{
-						Operation:    aipapi.OperationOpenAIChatCompletions,
-						DeliveryMode: aipapi.DeliveryModeStreaming,
-					},
-					Messages: testMinimalUserMessages(),
-				},
+				traceID:          "trace-1",
+				aLegID:           aLegID,
+				baseline:         baseline,
 				recvViews:        execctx.Views{},
 				recvViewsOK:      false,
 				billingCallID:    usageevidence.BillingCallID("bc_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
@@ -145,7 +167,7 @@ func newAuthorityRuntimeTestExecutor(t *testing.T, authority UsageAuthorityServi
 func openAuthorityCandidate(t *testing.T, ex *Executor, aLegID string) (openedAttempt, error) {
 	t.Helper()
 	budget := &attemptBudget{max: 10}
-	req := authorityOpenRequest(t, aLegID, budget)
+	req := orderedAuthorityOpenRequest(t, aLegID, budget)
 	plan := candidatePlan{
 		cand: authorityCandidate(),
 	}

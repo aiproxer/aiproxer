@@ -54,14 +54,7 @@ func CollectOutcome(t *testing.T, be execbackend.Backend, fx Fixture, ws *WireSe
 
 func openAndCollectFixture(t *testing.T, be execbackend.Backend, fx Fixture) ([]aipapi.Event, error) {
 	t.Helper()
-	if fx.CancelAfterOpen {
-		return openAndCancelWithCall(t, be, fx, fx.Call)
-	}
-	es, err := be.Open(context.Background(), fx.Call, CandidateFor(fx))
-	if err != nil {
-		return nil, err
-	}
-	return DrainEvents(t, es)
+	return OpenAndCollectWithCall(t, be, fx, fx.Call)
 }
 
 func snapshotFrom(events []aipapi.Event, err error, httpRequests int) OutcomeSnapshot {
@@ -418,22 +411,23 @@ func (fx Fixture) ExpectFailure() bool {
 // OpenAndCollectWithCall opens using an explicit call (for delivery-mode variants).
 func OpenAndCollectWithCall(t *testing.T, be execbackend.Backend, fx Fixture, call aipapi.Call) ([]aipapi.Event, error) {
 	t.Helper()
-	if fx.CancelAfterOpen {
-		return openAndCancelWithCall(t, be, fx, call)
-	}
-	es, err := be.Open(context.Background(), call, CandidateFor(fx))
+	ctx := context.Background()
+	candidate := CandidateFor(fx)
+	caps := execbackend.EffectiveCaps(ctx, be, call, candidate)
+	replay, dialect := execbackend.EffectiveReplayDialectSupport(ctx, be, call, candidate)
+	target := aipapi.LegacyProjectionTargetFromCaps(caps, replay)
+	target.SupportedExtensions = append([]aipapi.ExtensionRequirement(nil), dialect.ExtensionTypes...)
+	adapted, err := aipapi.AdaptCallForCandidate(aipapi.CloneCall(call), target)
 	if err != nil {
 		return nil, err
 	}
-	return DrainEvents(t, es)
-}
-
-func openAndCancelWithCall(t *testing.T, be execbackend.Backend, fx Fixture, call aipapi.Call) ([]aipapi.Event, error) {
-	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	time.AfterFunc(25*time.Millisecond, cancel)
-	es, err := be.Open(ctx, call, CandidateFor(fx))
+	if fx.CancelAfterOpen {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		defer cancel()
+		time.AfterFunc(25*time.Millisecond, cancel)
+	}
+	es, err := be.Open(ctx, adapted, candidate)
 	if err != nil {
 		return nil, err
 	}

@@ -23,10 +23,10 @@ func TestApplyCompat_emptyInstructionsUsesLegacyCodexIdentity(t *testing.T) {
 	}
 
 	call := &aipapi.Call{
-		Messages: []aipapi.Message{{
+		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions}, Items: orderedFixtureItems([]aipapi.Message{{
 			Role:  aipapi.RoleUser,
 			Parts: []aipapi.Part{aipapi.TextPart("List the files in this repository.")},
-		}},
+		}}),
 		Tools: []aipapi.ToolDef{{Name: "bash"}},
 		Extensions: map[string]json.RawMessage{
 			extAgentKey: json.RawMessage(`"opencode/1.2.26"`),
@@ -42,8 +42,8 @@ func TestApplyCompat_emptyInstructionsUsesLegacyCodexIdentity(t *testing.T) {
 	if !strings.Contains(instructions, openCodeBridgeMarker) {
 		t.Fatalf("instructions do not carry the selected bridge: %q", instructions)
 	}
-	if len(call.Messages) == 0 || !strings.Contains(messageText(call.Messages[0]), openCodeBridgeMarker) {
-		t.Fatalf("expected the bridge message first: %#v", call.Messages)
+	if len(fixtureMessages(call)) == 0 || !strings.Contains(messageText(fixtureMessages(call)[0]), openCodeBridgeMarker) {
+		t.Fatalf("expected the bridge message first: %#v", fixtureMessages(call))
 	}
 }
 
@@ -123,7 +123,7 @@ func TestApplyCompat_piDroidAndHermesBridgesRequireTools(t *testing.T) {
 					Role:  aipapi.RoleSystem,
 					Parts: []aipapi.Part{aipapi.TextPart("Base instructions")},
 				}},
-				Messages: []aipapi.Message{
+				Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions}, Items: orderedFixtureItems([]aipapi.Message{
 					{
 						Role:  aipapi.RoleSystem,
 						Parts: []aipapi.Part{aipapi.TextPart(tc.harnessPrompt)},
@@ -132,7 +132,7 @@ func TestApplyCompat_piDroidAndHermesBridgesRequireTools(t *testing.T) {
 						Role:  aipapi.RoleUser,
 						Parts: []aipapi.Part{aipapi.TextPart("hello")},
 					},
-				},
+				}),
 				Extensions: map[string]json.RawMessage{extAgentKey: agent},
 			}
 
@@ -141,11 +141,11 @@ func TestApplyCompat_piDroidAndHermesBridgesRequireTools(t *testing.T) {
 			if strings.Contains(joinInstructionText(call.Instructions), tc.marker) {
 				t.Fatalf("no-tools request received the %s bridge in instructions", tc.name)
 			}
-			if strings.Contains(joinInstructionText(call.Messages), tc.marker) {
+			if strings.Contains(joinInstructionText(fixtureMessages(call)), tc.marker) {
 				t.Fatalf("no-tools request received the %s bridge message", tc.name)
 			}
-			if got := strings.Contains(joinInstructionText(call.Messages), tc.harnessPrompt); got != tc.preservesHarnessPrompt {
-				t.Fatalf("harness prompt preserved = %t, want %t: %#v", got, tc.preservesHarnessPrompt, call.Messages)
+			if got := strings.Contains(joinInstructionText(fixtureMessages(call)), tc.harnessPrompt); got != tc.preservesHarnessPrompt {
+				t.Fatalf("harness prompt preserved = %t, want %t: %#v", got, tc.preservesHarnessPrompt, fixtureMessages(call))
 			}
 			if tc.wantToolStrict {
 				raw, ok := call.Extensions[extCodexToolStrictKey]

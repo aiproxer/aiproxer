@@ -231,13 +231,10 @@ func TestParallelLoser_Strengthened(t *testing.T) {
 
 	// Budget and request
 	budget := &attemptBudget{max: 10}
-	req := authorityOpenRequest(t, aLegID, budget)
+	req := orderedAuthorityOpenRequest(t, aLegID, budget)
 	req.reqFacts.aScope = aScope
 	req.interleaved = interleavedstate.State{}
-	req.reqFacts.baseline.Messages = []aipapi.Message{{
-		Role:  aipapi.RoleUser,
-		Parts: []aipapi.Part{aipapi.TextPart("hello")},
-	}}
+	req.reqFacts.baseline.Items = []aipapi.Item{textMessageItem(aipapi.RoleUser, "hello")}
 
 	clampedMax := 500
 	req.reqFacts.baseline.Options.MaxOutputTokens = &clampedMax
@@ -441,7 +438,7 @@ func TestParallelLoser_SingleOwnerTerminalization_ExactOnce(t *testing.T) {
 	}
 
 	budget := &attemptBudget{max: 10}
-	req := authorityOpenRequest(t, aLegID, budget)
+	req := orderedAuthorityOpenRequest(t, aLegID, budget)
 	req.reqFacts.aScope = aScope
 
 	ctx := context.Background()

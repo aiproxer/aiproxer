@@ -244,9 +244,9 @@ func sentinelCodexTurn(clientSessionID string) *aipapi.Call {
 		Invocation: aipapi.Invocation{
 			Operation: aipapi.OperationOpenAIResponses,
 		},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("<environment_context><cwd>" + sentinelProjectPath + "</cwd><shell>bash</shell></environment_context>")},
+		Items: []aipapi.Item{{
+			Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "<environment_context><cwd>" + sentinelProjectPath + "</cwd><shell>bash</shell></environment_context>"}},
 		}},
 	}
 }
@@ -264,33 +264,24 @@ func sentinelClaudeTurn(clientSessionID string) *aipapi.Call {
 			Role:  aipapi.RoleSystem,
 			Parts: []aipapi.Part{aipapi.TextPart("Working directory: " + sentinelProjectPath)},
 		}},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("continue")},
+		Items: []aipapi.Item{{
+			Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "continue"}},
 		}},
 	}
 }
 
 // sentinelCallCarries reports whether any text part of the backend-bound call
-// (instructions or messages) contains needle.
+// contains needle, including projected memory items.
 func sentinelCallCarries(call aipapi.Call, needle string) bool {
-	messages := make([]aipapi.Message, 0, len(call.Instructions)+len(call.Messages))
-	messages = append(messages, call.Instructions...)
-	messages = append(messages, call.Messages...)
-	for _, message := range messages {
-		for _, part := range message.Parts {
-			if part.Kind == aipapi.PartText && strings.Contains(part.Text, needle) {
-				return true
-			}
-		}
-	}
-	return false
+	return proxyMemoryCallCarriesMemory(call, needle)
 }
 
-// sentinelInstructionOverlay returns the first system instruction message of
-// the backend-bound call whose text contains needle.
+// sentinelInstructionOverlay finds the system memory message after candidate
+// projection to this sentinel's legacy backend.
 func sentinelInstructionOverlay(call aipapi.Call, needle string) (aipapi.Message, bool) {
-	for _, message := range call.Instructions {
+	messages := append(append([]aipapi.Message{}, call.Instructions...), call.Messages...)
+	for _, message := range messages {
 		if message.Role != aipapi.RoleSystem {
 			continue
 		}
@@ -626,7 +617,7 @@ func runProxyMemorySentinelCrossPrincipalIsolationAndForget(t *testing.T, contin
 	require.True(t, sentinelCallCarries(claudeBound, sentinelSummary),
 		"a new eligible A session must receive the published summary as the memory overlay")
 	overlay, ok := sentinelInstructionOverlay(claudeBound, sentinelSummary)
-	require.True(t, ok, "the overlay must be a system instruction message")
+	require.True(t, ok, "the projected overlay must be a system message")
 	require.Equal(t, aipapi.RoleSystem, overlay.Role)
 	require.True(t, sentinelCallCarries(claudeBound, projectKey),
 		"the overlay must carry the opaque project scope identifier")

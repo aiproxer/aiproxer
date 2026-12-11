@@ -48,14 +48,10 @@ func promptDigestExecutor(obs usage.Observer, enabled bool) *runtime.Executor {
 func promptDigestCall(system, user string) *aipapi.Call {
 	return &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Instructions: []aipapi.Message{{
-			Role:  aipapi.RoleSystem,
-			Parts: []aipapi.Part{aipapi.TextPart(system)},
-		}},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart(user)},
-		}},
+		Items: []aipapi.Item{
+			runtimeTextItem(aipapi.RoleSystem, system),
+			runtimeTextItem(aipapi.RoleUser, user),
+		},
 	}
 }
 
@@ -194,7 +190,7 @@ func TestExecutor_SystemPromptDigestEndToEndCollapse(t *testing.T) {
 	ex.Store = st
 	ex.Backends = map[string]execbackend.Backend{
 		"openai": {
-			Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming),
+			Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityOrderedItems),
 			Open: func(_ context.Context, _ aipapi.Call, _ routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
 				n := calls.Add(1)
 				cacheRead := 0
@@ -304,10 +300,7 @@ func (t *conditionalSystemInstructionTransform) HandleAttempt(_ context.Context,
 	if t.enabled.Load() && call != nil {
 		// Mirrors the interleaved thinker shaping: the candidate-specific
 		// instruction is prepended without touching the request baseline.
-		call.Instructions = append([]aipapi.Message{{
-			Role:  aipapi.RoleSystem,
-			Parts: []aipapi.Part{aipapi.TextPart(t.marker)},
-		}}, call.Instructions...)
+		call.Items = append([]aipapi.Item{runtimeTextItem(aipapi.RoleSystem, t.marker)}, call.Items...)
 	}
 	return request.AttemptDecision{Kind: request.AttemptContinue}, nil
 }
@@ -363,7 +356,7 @@ func TestExecutor_SystemPromptDigestTracksCandidateOnlySystemInstruction(t *test
 	var opened []aipapi.Call
 	ex.Backends = map[string]execbackend.Backend{
 		"openai": {
-			Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming),
+			Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityOrderedItems),
 			Open: func(_ context.Context, call aipapi.Call, _ routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
 				openedMu.Lock()
 				opened = append(opened, call)
@@ -399,14 +392,11 @@ func TestExecutor_SystemPromptDigestTracksCandidateOnlySystemInstruction(t *test
 	xform.enabled.Store(false)
 	direct := run(&aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Instructions: []aipapi.Message{
-			{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart(promptDigestCandidateMarker)}},
-			{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("be terse")}},
+		Items: []aipapi.Item{
+			runtimeTextItem(aipapi.RoleSystem, promptDigestCandidateMarker),
+			runtimeTextItem(aipapi.RoleSystem, "be terse"),
+			runtimeTextItem(aipapi.RoleUser, "hi"),
 		},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
 	})
 
 	if baseline == transformed {
@@ -424,8 +414,8 @@ func TestExecutor_SystemPromptDigestTracksCandidateOnlySystemInstruction(t *test
 		t.Fatalf("backend opens=%d want 4", len(opened))
 	}
 	hasMarker := func(call aipapi.Call) bool {
-		for _, msg := range call.Instructions {
-			if strings.Contains(textOf(msg), promptDigestCandidateMarker) {
+		for _, item := range call.Items {
+			if item.Role == aipapi.RoleSystem && strings.Contains(itemTextOf(item), promptDigestCandidateMarker) {
 				return true
 			}
 		}

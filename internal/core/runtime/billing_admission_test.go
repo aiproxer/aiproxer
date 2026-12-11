@@ -41,8 +41,8 @@ func TestExecutorCheapCreditScreenDeniesBeforeRoutePlanning(t *testing.T) {
 		return billingport.ErrCreditScreenDenied
 	})
 	_, err = ex.Execute(context.Background(), &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "backend:model"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Route: aipapi.RouteIntent{Selector: "backend:model"},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	})
 	if !errors.Is(err, runtime.ErrBillingCreditScreenDenied) {
 		t.Fatalf("error = %v, want ErrBillingCreditScreenDenied", err)
@@ -69,8 +69,8 @@ func TestExecutorCheapCreditUnavailableDoesNotClassifyAsDenied(t *testing.T) {
 		return billingport.ErrCreditScreenUnavailable
 	})
 	_, err = ex.Execute(context.Background(), &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "backend:model"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Route: aipapi.RouteIntent{Selector: "backend:model"},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	})
 	if !errors.Is(err, runtime.ErrBillingAdmissionDenied) {
 		t.Fatalf("error = %v, want ErrBillingAdmissionDenied", err)
@@ -103,8 +103,8 @@ func TestExecutorAuthoritativeWithoutCreditGateDeniesBeforeProviderOpen(t *testi
 		},
 	}
 	_, err = ex.Execute(context.Background(), &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "backend:model"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Route: aipapi.RouteIntent{Selector: "backend:model"},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	})
 	if errors.Is(err, runtime.ErrBillingAdmissionDenied) || opens.Load() != 1 {
 		t.Fatalf("stock runtime must not infer billing from absent ports: error=%v provider_opens=%d", err, opens.Load())
@@ -131,8 +131,8 @@ func TestExecutorAuthoritativeExposureIsRequiredBeforeProviderOpen(t *testing.T)
 		},
 	}
 	_, err = ex.Execute(context.Background(), &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "backend:model"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Route: aipapi.RouteIntent{Selector: "backend:model"},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	})
 	if errors.Is(err, runtime.ErrBillingAdmissionDenied) || opens.Load() != 1 {
 		t.Fatalf("stock runtime must not infer billing from absent ports: error=%v provider_opens=%d", err, opens.Load())
@@ -162,8 +162,8 @@ func TestExecutorExposureAdmissionDenialDoesNotOpenProvider(t *testing.T) {
 		},
 	}}
 	_, err = ex.Execute(context.Background(), &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "backend:model"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Route: aipapi.RouteIntent{Selector: "backend:model"},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	})
 	if !errors.Is(err, runtime.ErrBillingAdmissionDenied) || opens.Load() != 0 {
 		t.Fatalf("error=%v provider_opens=%d", err, opens.Load())
@@ -205,8 +205,8 @@ func TestExecutorDegradedCreditFailsClosedBeforeProviderOpen(t *testing.T) {
 		},
 	}
 	_, err = ex.Execute(context.Background(), &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "backend:model"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Route: aipapi.RouteIntent{Selector: "backend:model"},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	})
 	if !errors.Is(err, runtime.ErrBillingAdmissionDenied) {
 		t.Fatalf("error = %v, want ErrBillingAdmissionDenied", err)
@@ -273,9 +273,9 @@ func TestCanonicalWireAdmissionScopeParity(t *testing.T) {
 
 	maxOut := 64
 	call := &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "backend:model"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
-		Options:  aipapi.GenerationOptions{MaxOutputTokens: &maxOut},
+		Route:   aipapi.RouteIntent{Selector: "backend:model"},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
+		Options: aipapi.GenerationOptions{MaxOutputTokens: &maxOut},
 	}
 	sctx := scope.WithScope(context.Background(), trusted)
 	_, err = newExecutor(&canonical, &canonicalCalls).Execute(sctx, call)

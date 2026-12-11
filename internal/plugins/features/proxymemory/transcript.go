@@ -1,7 +1,6 @@
 package proxymemory
 
 import (
-	"bytes"
 	"slices"
 	"strings"
 
@@ -51,8 +50,7 @@ type Entry struct {
 // RenderHistory renders the transcript entries of one request history
 // (design §5, Requirements 3.1 and 3.2). It never mutates call.
 //
-// Message authority renders call.Messages in order; item authority renders
-// call.Items. Instructions, system and developer content, reasoning, and
+// Ordered items are rendered in order. Instructions, system and developer content, reasoning, and
 // compaction, extension and item-reference items are skipped entirely. User
 // AGENTS.md instruction and skill fragments are dropped, and a message left
 // with no text and no tool entries is not emitted.
@@ -112,16 +110,8 @@ func renderHistory(call *aipapi.Call, maxBytes int) (capturedHistory, error) {
 		}
 		return true, nil
 	}
-	if call.HasItemAuthority() {
-		for _, item := range slices.Backward(call.Items) {
-			if more, err := add(reader.renderItem(item)); !more {
-				slices.Reverse(history.entries)
-				return history, err
-			}
-		}
-	}
-	for _, msg := range slices.Backward(call.Messages) {
-		if more, err := add(reader.renderMessage(msg.Role, msg.Parts)); !more {
+	for _, item := range slices.Backward(call.Items) {
+		if more, err := add(reader.renderItem(item)); !more {
 			slices.Reverse(history.entries)
 			return history, err
 		}
@@ -142,76 +132,6 @@ func (r *historyBlobReader) read(inline string, blob *aipapi.ContentBlob) string
 	text, err := blobread.ReadText(blob, aipapi.MaxPartTextBytes)
 	r.err = err
 	return text
-}
-
-func (r *historyBlobReader) legacyToolResult(part aipapi.Part) Entry {
-	raw := part.Content
-	if part.ContentBlob != nil {
-		var err error
-		raw, err = blobread.Read(part.ContentBlob, aipapi.MaxPartJSONBytes)
-		if err != nil && r.err == nil {
-			r.err = err
-		}
-	}
-	text := part.Text
-	if len(raw) == 0 {
-		text = r.read(text, part.TextBlob)
-	}
-	return toolResultEntry(part.ToolCallID, part.ToolName, raw, text)
-}
-
-// renderMessage renders one legacy message. Only user, assistant and tool
-// messages contribute entries.
-func (r *historyBlobReader) renderMessage(role aipapi.Role, parts []aipapi.Part) []Entry {
-	if role == aipapi.RoleTool {
-		var outputs []Entry
-		for _, part := range parts {
-			if part.Kind == aipapi.PartToolResult {
-				outputs = append(outputs, r.legacyToolResult(part))
-			}
-		}
-		return outputs
-	}
-	if role != aipapi.RoleUser && role != aipapi.RoleAssistant {
-		return nil
-	}
-	userRole := role == aipapi.RoleUser
-	var pieces []string
-	var toolEntries []Entry
-	for _, part := range parts {
-		switch part.Kind {
-		case aipapi.PartText:
-			text := r.read(part.Text, part.TextBlob)
-			if text == "" || (userRole && isInstructionFragment(text)) {
-				continue
-			}
-			pieces = append(pieces, text)
-		case aipapi.PartImageRef:
-			pieces = append(pieces, imageOmitted)
-		case aipapi.PartFileRef:
-			pieces = append(pieces, fileOmitted)
-		case aipapi.PartJSON:
-			if part.ToolCallID != "" {
-				toolEntries = append(toolEntries, Entry{
-					Type:      entryTypeFunctionCall,
-					Name:      part.ToolName,
-					CallID:    part.ToolCallID,
-					Arguments: string(part.Content),
-				})
-			}
-		case aipapi.PartToolResult:
-			toolEntries = append(toolEntries, r.legacyToolResult(part))
-		}
-	}
-	var entries []Entry
-	if len(pieces) > 0 {
-		entries = append(entries, Entry{
-			Type: entryTypeMessage,
-			Role: string(role),
-			Text: strings.Join(pieces, entryTextSeparator),
-		})
-	}
-	return append(entries, toolEntries...)
 }
 
 // renderItem renders one canonical item. Only message items with a user or
@@ -281,47 +201,6 @@ func (r *historyBlobReader) renderItemMessage(item aipapi.Item) []Entry {
 		Role: string(item.Role),
 		Text: strings.Join(pieces, entryTextSeparator),
 	}}
-}
-
-// toolResultEntry renders a legacy tool result part. Output is the JSON string
-// value when Content is a JSON string, else the raw content text (design §5).
-// A part that carries its payload only in Text (the plain-text canonical
-// carrier used by Anthropic-shaped tool results) falls back to that text, so a
-// captured tool output is never dropped solely because of its carrier.
-func toolResultEntry(callID, name string, content jsoncodec.RawMessage, text string) Entry {
-	return Entry{
-		Type:   entryTypeFunctionCallOutput,
-		Name:   name,
-		CallID: callID,
-		Output: toolResultOutput(content, text),
-	}
-}
-
-// toolResultOutput renders tool result content as the output text. When the
-// content decodes to a JSON string — after any amount of legal JSON whitespace
-// — the string value is rendered without its quotes or escapes; every other
-// value keeps the raw JSON text (design §5). A part that carries its payload
-// only in Text (the plain-text canonical carrier used by Anthropic-shaped tool
-// results) falls back to that text, so a captured tool output is never dropped
-// solely because of its carrier. An explicitly empty JSON string stays
-// authoritative over Text.
-func toolResultOutput(content jsoncodec.RawMessage, text string) string {
-	if len(content) > 0 {
-		trimmed := bytes.TrimLeft(content, " \t\r\n")
-		if len(trimmed) > 0 {
-			// Decoding into any distinguishes a JSON string from null and the
-			// other value kinds: unmarshalling null into a string succeeds
-			// without touching it and would silently fabricate an empty output.
-			var decoded any
-			if err := jsoncodec.Unmarshal(trimmed, &decoded); err == nil {
-				if value, ok := decoded.(string); ok {
-					return value
-				}
-			}
-		}
-		return string(content)
-	}
-	return text
 }
 
 // toolResultPartsText renders the text of tool result content parts, joined

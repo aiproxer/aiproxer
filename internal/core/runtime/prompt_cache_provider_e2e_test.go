@@ -169,8 +169,8 @@ func TestPromptCacheEconomics_ProviderEvidence(t *testing.T) {
 			ex.Backends = map[string]execbackend.Backend{provider: be}
 			ctx := scope.WithScope(t.Context(), factsE2EScope())
 			first := &aipapi.Call{
-				Route:    aipapi.RouteIntent{Selector: tc.selector},
-				Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("start")}}},
+				Route: aipapi.RouteIntent{Selector: tc.selector},
+				Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "start")},
 			}
 			call := first
 			for turn := range 2 {
@@ -278,8 +278,8 @@ func TestBedrockCacheUsage_BillingProjection(t *testing.T) {
 			})
 			ctx := scope.WithScope(t.Context(), factsE2EScope())
 			stream, err := ex.Execute(ctx, &aipapi.Call{
-				Route:    aipapi.RouteIntent{Selector: "bedrock:us.anthropic.claude-sonnet-4-6"},
-				Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+				Route: aipapi.RouteIntent{Selector: "bedrock:us.anthropic.claude-sonnet-4-6"},
+				Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hello")},
 			})
 			if err != nil {
 				t.Fatal(err)

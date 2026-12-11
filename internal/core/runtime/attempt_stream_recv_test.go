@@ -91,8 +91,8 @@ func TestRetryRecvStream_Close_concurrentWhileRecvBlocked(t *testing.T) {
 	s := &retryRecvStream{
 		facts: testRecvTurnFacts(recvTurnFacts{
 			baseline: aipapi.Call{
-				Route:    aipapi.RouteIntent{Selector: "openai:gpt-4"},
-				Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("x")}}},
+				Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
+				Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}}}},
 			},
 			aLegID:  "a1",
 			traceID: "t1",

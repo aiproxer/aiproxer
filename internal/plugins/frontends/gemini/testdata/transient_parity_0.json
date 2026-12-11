@@ -1,0 +1,216 @@
+{
+  "Instructions": [
+    {
+      "Role": "system",
+      "Parts": [
+        {
+          "Kind": "text",
+          "Text": "policy",
+          "ImageRef": "",
+          "ImageMIME": "",
+          "FileRef": "",
+          "FileMIME": "",
+          "FileName": "",
+          "ToolCallID": "",
+          "ToolName": "",
+          "Content": null,
+          "Reasoning": null
+        }
+      ]
+    }
+  ],
+  "Items": [
+    {
+      "kind": "message",
+      "id": "msg-0",
+      "status": "completed",
+      "role": "assistant",
+      "content": [
+        {
+          "kind": "text",
+          "text": " before "
+        }
+      ],
+      "message_envelope": {
+        "group_id": "message-v1:2dbd1a891919fea42087b5e8854395fc6bf9279e6ed5cb308ed1138bd1d4efe4",
+        "index": 0,
+        "count": 3,
+        "origin": "messages",
+        "role": "assistant"
+      }
+    },
+    {
+      "kind": "tool_call",
+      "id": "tool-call-1",
+      "status": "completed",
+      "tool_call": {
+        "call_id": "gemini-call-1",
+        "name": "f",
+        "arguments": "{ \"n\": 1.20e+3 }"
+      },
+      "message_envelope": {
+        "group_id": "message-v1:2dbd1a891919fea42087b5e8854395fc6bf9279e6ed5cb308ed1138bd1d4efe4",
+        "index": 1,
+        "count": 3,
+        "origin": "messages",
+        "role": "assistant"
+      }
+    },
+    {
+      "kind": "message",
+      "id": "msg-2",
+      "status": "completed",
+      "role": "assistant",
+      "content": [
+        {
+          "kind": "text",
+          "text": "after"
+        }
+      ],
+      "message_envelope": {
+        "group_id": "message-v1:2dbd1a891919fea42087b5e8854395fc6bf9279e6ed5cb308ed1138bd1d4efe4",
+        "index": 2,
+        "count": 3,
+        "origin": "messages",
+        "role": "assistant"
+      }
+    },
+    {
+      "kind": "message",
+      "id": "msg-3",
+      "status": "completed",
+      "role": "user",
+      "content": [
+        {
+          "kind": "text",
+          "text": "prefix"
+        }
+      ],
+      "message_envelope": {
+        "group_id": "message-v1:696295754b56a3888c02f2ff28dc314298001e78ef167bb9363ab479182ae160",
+        "index": 0,
+        "count": 5,
+        "origin": "messages",
+        "role": "user",
+        "tool_correlation_unavailable": true
+      }
+    },
+    {
+      "kind": "tool_result",
+      "id": "tool-result-4",
+      "status": "completed",
+      "tool_result": {
+        "call_id": "gemini-call-1",
+        "name": "f",
+        "output": "{\"ok\":true}"
+      },
+      "message_envelope": {
+        "group_id": "message-v1:696295754b56a3888c02f2ff28dc314298001e78ef167bb9363ab479182ae160",
+        "index": 1,
+        "count": 5,
+        "origin": "messages",
+        "role": "user",
+        "tool_correlation_unavailable": true
+      }
+    },
+    {
+      "kind": "message",
+      "id": "msg-5",
+      "status": "completed",
+      "role": "user",
+      "content": [
+        {
+          "kind": "image_ref",
+          "image_ref": "data:image/png;base64,eA==",
+          "image_mime": "image/png"
+        }
+      ],
+      "message_envelope": {
+        "group_id": "message-v1:696295754b56a3888c02f2ff28dc314298001e78ef167bb9363ab479182ae160",
+        "index": 2,
+        "count": 5,
+        "origin": "messages",
+        "role": "user",
+        "tool_correlation_unavailable": true
+      }
+    },
+    {
+      "kind": "tool_result",
+      "id": "tool-result-6",
+      "status": "completed",
+      "tool_result": {
+        "call_id": "orphan",
+        "name": "orphan",
+        "output": "null"
+      },
+      "message_envelope": {
+        "group_id": "message-v1:696295754b56a3888c02f2ff28dc314298001e78ef167bb9363ab479182ae160",
+        "index": 3,
+        "count": 5,
+        "origin": "messages",
+        "role": "user",
+        "tool_correlation_unavailable": true
+      }
+    },
+    {
+      "kind": "message",
+      "id": "msg-7",
+      "status": "completed",
+      "role": "user",
+      "content": [
+        {
+          "kind": "text",
+          "text": "suffix"
+        }
+      ],
+      "message_envelope": {
+        "group_id": "message-v1:696295754b56a3888c02f2ff28dc314298001e78ef167bb9363ab479182ae160",
+        "index": 4,
+        "count": 5,
+        "origin": "messages",
+        "role": "user",
+        "tool_correlation_unavailable": true
+      }
+    },
+    {
+      "kind": "tool_result",
+      "id": "tool-result-8",
+      "status": "completed",
+      "tool_result": {
+        "call_id": "gemini-call-2",
+        "name": "orphan",
+        "output": "[]"
+      },
+      "message_envelope": {
+        "group_id": "message-v1:cd50c1e52ae12e6c8da6654734c116d9d364a9733210cee79bb69fd9255dbf55",
+        "index": 0,
+        "count": 2,
+        "origin": "messages",
+        "role": "assistant",
+        "tool_correlation_unavailable": true
+      }
+    },
+    {
+      "kind": "message",
+      "id": "msg-9",
+      "status": "completed",
+      "role": "assistant",
+      "content": [
+        {
+          "kind": "file_ref",
+          "file_ref": "data:application/pdf;base64,eA==",
+          "file_mime": "application/pdf",
+          "file_name": "document.pdf"
+        }
+      ],
+      "message_envelope": {
+        "group_id": "message-v1:cd50c1e52ae12e6c8da6654734c116d9d364a9733210cee79bb69fd9255dbf55",
+        "index": 1,
+        "count": 2,
+        "origin": "messages",
+        "role": "assistant",
+        "tool_correlation_unavailable": true
+      }
+    }
+  ]
+}

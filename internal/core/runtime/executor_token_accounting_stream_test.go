@@ -634,7 +634,7 @@ func localAccountingMeta() aipapi.UsageAccountingMetadata {
 }
 
 func accountingCall(id, selector string) *aipapi.Call {
-	return &aipapi.Call{ID: id, Route: aipapi.RouteIntent{Selector: selector}, Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}}}
+	return &aipapi.Call{ID: id, Route: aipapi.RouteIntent{Selector: selector}, Items: []aipapi.Item{runtimeTextItem(aipapi.RoleUser, "hi")}}
 }
 
 func drainEvents(t *testing.T, stream aipapi.EventStream) []aipapi.Event {

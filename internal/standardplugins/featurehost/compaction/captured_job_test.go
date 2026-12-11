@@ -54,9 +54,9 @@ func TestCapturedParentRetirementDuringAwaitKeepsSuccessorJob(t *testing.T) {
 	release := sync.OnceFunc(func() { close(background.released) })
 	t.Cleanup(release)
 	services := compaction.Services{BackgroundAux: background}
-	call := aipapi.Call{Messages: []aipapi.Message{
-		{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("Plan: retain the bounded continuity state before the next turn.")}},
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("I choose the bounded mode and require continuity.")}},
+	call := aipapi.Call{Items: []aipapi.Item{
+		{Kind: aipapi.ItemKindMessage, ID: "msg-0", Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "Plan: retain the bounded continuity state before the next turn."}}},
+		{Kind: aipapi.ItemKindMessage, ID: "msg-1", Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "I choose the bounded mode and require continuity."}}},
 	}}
 	if err := plugin.RequestOpened(ctx, call, []compaction.Event{{
 		Phase: compaction.PhaseStarted, TransactionID: "transaction", BLegID: "primary-b",

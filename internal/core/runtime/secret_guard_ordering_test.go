@@ -54,8 +54,8 @@ func TestSecretGuardOrdering_BeforeLocalTurn(t *testing.T) {
 	ex.Bus = hooks.New(hooks.Config{})
 
 	call := &aipapi.Call{
-		Session:  aipapi.SessionRef{ClientSessionID: "c-secret-order"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+		Session: aipapi.SessionRef{ClientSessionID: "c-secret-order"},
+		Items:   []aipapi.Item{textMessageItem(aipapi.RoleUser, "hello")},
 	}
 	// Use prepareRequest which includes both secret guard and local-turn ordering.
 	pr, prepCtx, cleanup, err := ex.prepareRequest(ctx, call)
