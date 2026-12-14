@@ -8,12 +8,10 @@ import (
 
 func testCallWithTools(tools []aipapi.ToolDef, tc aipapi.ToolChoice) *aipapi.Call {
 	return &aipapi.Call{
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser,
-			Parts: []aipapi.Part{{
-				Kind: aipapi.PartText,
-				Text: "hi",
-			}},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}},
 		}},
 		Tools:      tools,
 		ToolChoice: tc,

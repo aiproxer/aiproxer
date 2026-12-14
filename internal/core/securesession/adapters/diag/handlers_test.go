@@ -592,3 +592,130 @@ func TestHandler_latestAttemptSurvivesOutOfOrderCompletion(t *testing.T) {
 		}
 	}
 }
+
+func TestHandler_transcriptAndAudit_boundaryRows(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := memory.New(memory.Options{})
+	pol := domain.PolicyMetadata{TranscriptEnabled: true, RedactionProfile: "standard", AuditMode: "best_effort"}
+	seedSession(ctx, t, st, "sess-boundary", "u1", "a1", pol)
+	rec, err := app.NewRecorder(st, app.WithStreamRecordingMode(app.StreamRecordingBoundary))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{"full ", "answer"} {
+		if err := rec.RecordPostHookStreamEvent(ctx, app.StreamEventRecordInput{
+			Now: time.Unix(50, 0), SessionID: "sess-boundary", TurnID: "t1", BLegID: "b1", BackendID: "be",
+			Policy: pol, EventKind: "text_delta",
+			EventPayloadJSON: `{"delta":"` + d + `","kind":"text_delta","message_index":0}`,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := rec.RecordPostHookStreamEvent(ctx, app.StreamEventRecordInput{
+		Now: time.Unix(60, 0), SessionID: "sess-boundary", TurnID: "t1", BLegID: "b1", BackendID: "be",
+		Policy: pol, EventKind: "response_finished", IsUsageEvent: true,
+		EventPayloadJSON: `{"finish_reason":"stop","kind":"response_finished","message_index":0}`,
+		AccumulatedText:  "full answer",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h := testDiagHandler(t, st)
+
+	req := httptest.NewRequest(http.MethodGet, "/debug/sessions/sess-boundary/transcript", nil)
+	trec := httptest.NewRecorder()
+	h.ServeHTTP(trec, req)
+	if trec.Code != http.StatusOK {
+		t.Fatalf("transcript status %d: %s", trec.Code, trec.Body.String())
+	}
+	var tenv struct {
+		Items []struct {
+			PayloadRef string `json:"payload_ref"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(trec.Body.Bytes(), &tenv); err != nil || len(tenv.Items) != 1 {
+		t.Fatalf("transcript items: err=%v body=%s", err, trec.Body.String())
+	}
+	if !strings.Contains(tenv.Items[0].PayloadRef, `"accumulated_text":"full answer"`) {
+		t.Fatalf("transcript payload missing boundary accumulated text: %s", tenv.Items[0].PayloadRef)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/debug/sessions/sess-boundary/audit", nil)
+	arec := httptest.NewRecorder()
+	h.ServeHTTP(arec, req)
+	if arec.Code != http.StatusOK {
+		t.Fatalf("audit status %d: %s", arec.Code, arec.Body.String())
+	}
+	if strings.Contains(arec.Body.String(), "full answer") {
+		t.Fatalf("audit leaked accumulated text in digest mode: %s", arec.Body.String())
+	}
+	if !strings.Contains(arec.Body.String(), `"event_digest"`) {
+		t.Fatalf("audit missing event_digest: %s", arec.Body.String())
+	}
+}
+
+// TestHandler_auditDigestModeStripsAccumulatedFields pins the read-path
+// redactor contract directly: a stored audit row in full-mode shape
+// (accumulated_* keys present) must not leak accumulated content when the
+// read is digest mode, even if the write gate and read gate ever diverge.
+// Full mode passes the row through unchanged.
+func TestHandler_auditDigestModeStripsAccumulatedFields(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fullShaped := `{"accumulated_reasoning":"REASON-SECRET","accumulated_text":"TEXT-SECRET","accumulated_tool_args":"ARGS-SECRET","audit_mode":"full","event":{"delta":"TEXT-SECRET","kind":"text_delta"},"kind":"response_finished","ok":true}`
+	secrets := []string{"TEXT-SECRET", "REASON-SECRET", "ARGS-SECRET", "accumulated_text", "accumulated_reasoning", "accumulated_tool_args"}
+
+	getAuditResult := func(t *testing.T, pol domain.PolicyMetadata, sid domain.SessionID) string {
+		t.Helper()
+		st := memory.New(memory.Options{})
+		seedSession(ctx, t, st, sid, "u1", "a1", pol)
+		seq, _ := st.NextAuditSeq(ctx, sid)
+		if err := st.AppendAudit(ctx, domain.AuditItem{
+			SessionID: sid, TurnID: "t1", Seq: seq, Action: "stream_post_hook",
+			Result: fullShaped, CreatedAt: time.Unix(70, 0),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodGet, "/debug/sessions/"+string(sid)+"/audit", nil)
+		rec := httptest.NewRecorder()
+		testDiagHandler(t, st).ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("audit status %d: %s", rec.Code, rec.Body.String())
+		}
+		var env struct {
+			Items []struct {
+				Result json.RawMessage `json:"result"`
+			} `json:"items"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil || len(env.Items) != 1 {
+			t.Fatalf("audit items: err=%v body=%s", err, rec.Body.String())
+		}
+		return string(env.Items[0].Result)
+	}
+
+	t.Run("digest mode strips accumulated fields", func(t *testing.T) {
+		t.Parallel()
+		res := getAuditResult(t, domain.PolicyMetadata{TranscriptEnabled: false, RedactionProfile: "standard", AuditMode: "best_effort"}, "sess-aud-accum-digest")
+		for _, secret := range secrets {
+			if strings.Contains(res, secret) {
+				t.Fatalf("digest mode leaked %q: %s", secret, res)
+			}
+		}
+		if !strings.Contains(res, `"event_digest"`) {
+			t.Fatalf("digest mode missing event_digest: %s", res)
+		}
+		if !strings.Contains(res, `"ok":true`) {
+			t.Fatalf("digest mode dropped unrelated field: %s", res)
+		}
+	})
+
+	t.Run("full mode unchanged", func(t *testing.T) {
+		t.Parallel()
+		res := getAuditResult(t, domain.PolicyMetadata{TranscriptEnabled: false, RedactionProfile: "standard", AuditMode: "full"}, "sess-aud-accum-full")
+		for _, secret := range []string{"TEXT-SECRET", "REASON-SECRET", "ARGS-SECRET", `"accumulated_text"`} {
+			if !strings.Contains(res, secret) {
+				t.Fatalf("full mode missing %q: %s", secret, res)
+			}
+		}
+	})
+}

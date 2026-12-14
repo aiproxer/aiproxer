@@ -85,8 +85,8 @@ func TestNewNormalizesNestedAlibabaModelAndMapsThinking(t *testing.T) {
 			zero := 0
 			be := backend.New(backend.Config{BaseURL: srv.URL, APIKey: "env-key", HTTPClient: srv.Client(), SDKMaxRetries: &zero})
 			call := aipapi.Call{
-				Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("question")}}},
-				Options:  aipapi.GenerationOptions{ReasoningEffort: tc.effort},
+				Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "question"}}}},
+				Options: aipapi.GenerationOptions{ReasoningEffort: tc.effort},
 			}
 			cand := routing.AttemptCandidate{Primary: routing.Primary{Backend: backend.ID, Model: "alibaba/qwen3.8-max-preview"}}
 			stream, err := be.Open(context.Background(), call, cand)
@@ -157,7 +157,7 @@ func TestNewForwardsThinkingEventsAsReasoning(t *testing.T) {
 
 	zero := 0
 	be := backend.New(backend.Config{BaseURL: srv.URL, APIKey: "env-key", HTTPClient: srv.Client(), SDKMaxRetries: &zero})
-	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("question")}}}}
+	call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "question"}}}}}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Backend: backend.ID, Model: "qwen3.7-plus"}}
 	stream, err := be.Open(context.Background(), call, cand)
 	if err != nil {
@@ -193,10 +193,7 @@ func TestNewPreservesStructuredToolHistoryAndOmitsToolChoice(t *testing.T) {
 	zero := 0
 	be := backend.New(backend.Config{BaseURL: srv.URL, APIKey: "env-key", HTTPClient: srv.Client(), SDKMaxRetries: &zero})
 	call := aipapi.Call{
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartJSON, ToolCallID: "call_1", ToolName: "bash", Content: json.RawMessage(`{"command":"git status"}`)}}},
-			{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "call_1", Text: "clean"}}},
-		},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindToolCall, ID: "m1", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "call_1", Name: "bash", Arguments: string(json.RawMessage(`{"command":"git status"}`))}}, {Kind: aipapi.ItemKindToolResult, ID: "m2", Status: aipapi.ItemStatusCompleted, ToolResult: &aipapi.ToolResultItem{CallID: "call_1", Output: "clean"}}},
 		Tools:      []aipapi.ToolDef{{Name: "bash", Description: "Run shell", Parameters: json.RawMessage(`{"type":"object"}`)}},
 		ToolChoice: aipapi.ToolChoice{Mode: aipapi.ToolChoiceAny},
 	}
@@ -238,13 +235,7 @@ func TestNewPreservesInlineSystemAndAssistantHistory(t *testing.T) {
 
 	zero := 0
 	be := backend.New(backend.Config{BaseURL: srv.URL, APIKey: "env-key", HTTPClient: srv.Client(), SDKMaxRetries: &zero})
-	call := aipapi.Call{Messages: []aipapi.Message{
-		{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("rules")}},
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("first question")}},
-		{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("history")}},
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("next question")}},
-		{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("inline instruction")}},
-	}}
+	call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleSystem, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "rules"}}}, {Kind: aipapi.ItemKindMessage, ID: "m2", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "first question"}}}, {Kind: aipapi.ItemKindMessage, ID: "m3", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "history"}}}, {Kind: aipapi.ItemKindMessage, ID: "m4", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "next question"}}}, {Kind: aipapi.ItemKindMessage, ID: "m5", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleSystem, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "inline instruction"}}}}}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Backend: backend.ID, Model: "qwen3.7-plus"}}
 	stream, err := be.Open(context.Background(), call, cand)
 	if err != nil {
@@ -289,10 +280,7 @@ func TestNewPreservesUnrelatedBadRequestWithInlineSystem(t *testing.T) {
 
 	zero := 0
 	be := backend.New(backend.Config{BaseURL: srv.URL, APIKey: "fixture-key", HTTPClient: srv.Client(), SDKMaxRetries: &zero})
-	call := aipapi.Call{Messages: []aipapi.Message{
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("question")}},
-		{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("inline instruction")}},
-	}}
+	call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "question"}}}, {Kind: aipapi.ItemKindMessage, ID: "m2", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleSystem, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "inline instruction"}}}}}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Backend: backend.ID, Model: "qwen3.7-plus"}}
 	_, err := be.Open(t.Context(), call, cand)
 	if reject, ok := errors.AsType[*aipapi.RejectError](err); ok {
@@ -321,15 +309,7 @@ func TestNewMergesMultipleToolResults(t *testing.T) {
 	zero := 0
 	be := backend.New(backend.Config{BaseURL: srv.URL, APIKey: "env-key", HTTPClient: srv.Client(), SDKMaxRetries: &zero})
 	call := aipapi.Call{
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("run commands")}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-				{Kind: aipapi.PartJSON, ToolCallID: "call_1", ToolName: "bash", Content: json.RawMessage(`{"command":"git status"}`)},
-				{Kind: aipapi.PartJSON, ToolCallID: "call_2", ToolName: "bash", Content: json.RawMessage(`{"command":"git diff"}`)},
-			}},
-			{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "call_1", Text: "clean"}}},
-			{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "call_2", Text: "diff clean"}}},
-		},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "run commands"}}}, {Kind: aipapi.ItemKindToolCall, ID: "m2", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "call_1", Name: "bash", Arguments: string(json.RawMessage(`{"command":"git status"}`))}}, {Kind: aipapi.ItemKindToolCall, ID: "m3", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "call_2", Name: "bash", Arguments: string(json.RawMessage(`{"command":"git diff"}`))}}, {Kind: aipapi.ItemKindToolResult, ID: "m4", Status: aipapi.ItemStatusCompleted, ToolResult: &aipapi.ToolResultItem{CallID: "call_1", Output: "clean"}}, {Kind: aipapi.ItemKindToolResult, ID: "m5", Status: aipapi.ItemStatusCompleted, ToolResult: &aipapi.ToolResultItem{CallID: "call_2", Output: "diff clean"}}},
 		Tools: []aipapi.ToolDef{{Name: "bash", Description: "Run shell", Parameters: json.RawMessage(`{"type":"object"}`)}},
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Backend: backend.ID, Model: "qwen3.7-plus"}}

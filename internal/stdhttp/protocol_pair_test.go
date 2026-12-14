@@ -1,8 +1,10 @@
 package stdhttp_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,6 +17,7 @@ import (
 	refgemini "github.com/aiproxer/aiproxer/internal/refbackend/gemini"
 	refchat "github.com/aiproxer/aiproxer/internal/refbackend/openaichat"
 	refresponses "github.com/aiproxer/aiproxer/internal/refbackend/openairesponses"
+	refor "github.com/aiproxer/aiproxer/internal/refbackend/openresponses"
 	"github.com/aiproxer/aiproxer/internal/refbackend/wire"
 	"github.com/stretchr/testify/require"
 )
@@ -86,6 +89,13 @@ var pairBackends = []pairBackend{
 		return wire.ValidateMessages(body, false)
 	}},
 	{name: "gemini", kind: "gemini", validate: wire.ValidateGenerateContent},
+	{name: "openresponses", kind: "custom-openresponses-compatible", validate: func(body []byte) (map[string]any, error) {
+		var decoded map[string]any
+		if err := json.Unmarshal(body, &decoded); err != nil {
+			return nil, err
+		}
+		return decoded, nil
+	}},
 }
 
 // The upstream objects follow these vendor contracts, using their named
@@ -116,7 +126,7 @@ func TestProtocolPairs(t *testing.T) {
 					require.Len(t, got, 1)
 					assertPairTextRequest(t, backend, pairRequestBody(t, got[0]), requests.lastPath.Load(), frontend.name)
 
-					t.Run("OpaqueUpstreamError", func(t *testing.T) {
+					t.Run("DeviationOpaqueUpstreamError", func(t *testing.T) {
 						// Intentional deviation from upstream 400 per the proxy's opaque
 						// error contract, as exercised by TestAnthropicFrontendUpstream400WithoutInlineSystem_Unchanged.
 						start := len(failedRequests.Requests())
@@ -140,7 +150,7 @@ func TestProtocolPairs(t *testing.T) {
 func TestProtocolPairReasoningEffort(t *testing.T) {
 	t.Parallel()
 	for _, backend := range pairBackends {
-		if backend.name == "gemini" {
+		if backend.name == "gemini" || backend.name == "openresponses" {
 			continue
 		}
 		t.Run(backend.name, func(t *testing.T) {
@@ -204,6 +214,22 @@ func startPairStackWithDefaultModel(t *testing.T, backend pairBackend, scenario 
 	}
 	upstream := httptest.NewServer(handler)
 	t.Cleanup(upstream.Close)
+	backendEntry := fmt.Sprintf("    - id: %s\n      enabled: true\n      config:\n        base_url: %q\n", backend.kind, upstream.URL+backend.base)
+	if backend.name == "openresponses" {
+		backendEntry = fmt.Sprintf(`    - id: custom-openresponses-compatible
+      enabled: true
+      config:
+        backend_prefix: custom-openresponses-compatible
+        base_url: %q
+        models:
+          source: inline
+          items:
+            - canonical_id: custom-openresponses-compatible/%s
+              native_id: %s
+            - canonical_id: custom-openresponses-compatible/%s
+              native_id: %s
+`, upstream.URL, defaultModel, defaultModel, pairModel, pairModel)
+	}
 	config := fmt.Sprintf(`
 server:
   address: "127.0.0.1:0"
@@ -231,12 +257,10 @@ plugins:
       enabled: true
     - id: gemini
       enabled: true
-  backends:
-    - id: %s
+    - id: openresponses
       enabled: true
-      config:
-        base_url: %q
-`, backend.kind+":"+defaultModel, backend.kind, upstream.URL+backend.base)
+  backends:
+%s`, backend.kind+":"+defaultModel, backendEntry)
 	path := filepath.Join(t.TempDir(), "protocol-pair.yaml")
 	require.NoError(t, os.WriteFile(path, []byte(config), 0o600))
 	return startDogfoodHarness(t, path), capture
@@ -295,9 +319,92 @@ func pairReferenceBackend(name string, scenario pairScenario) pairServer {
 			StreamSSE: geminiSSE, ForcedHTTPStatus: status,
 			ForcedErrorJSON: `{"error":{"code":400,"status":"INVALID_ARGUMENT","message":"` + pairPrivateError + `"}}`,
 		})
+	case "openresponses":
+		return pairOpenResponsesBackend(scenario)
 	default:
 		panic("unknown reference backend: " + name)
 	}
+}
+
+// pairORAdapter adapts the independent OpenResponses reference emulator to
+// the pairServer surface shared by the other reference backends. The proxy
+// drives this backend streaming for streaming clients and non-streaming for
+// collected clients, so the adapter selects the script matching the
+// request's stream flag (the emulator serves one mode per script).
+type pairORAdapter struct {
+	server *refor.Server
+	jsonID string
+	sseID  string
+}
+
+func (a *pairORAdapter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if a.jsonID != a.sseID {
+		body, err := io.ReadAll(r.Body)
+		if err == nil {
+			_ = r.Body.Close()
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			r.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body)), nil }
+			var probe struct {
+				Stream bool `json:"stream"`
+			}
+			_ = json.Unmarshal(body, &probe)
+			id := a.sseID
+			if !probe.Stream {
+				id = a.jsonID
+			}
+			_ = a.server.Select(id)
+		}
+	}
+	a.server.Handler().ServeHTTP(w, r)
+}
+
+func (a *pairORAdapter) Requests() []refbackend.Request {
+	var out []refbackend.Request
+	for _, obs := range a.server.Capture().Observations() {
+		if obs.Method != http.MethodPost {
+			continue
+		}
+		out = append(out, refbackend.Request{Body: obs.Body, Header: obs.Headers})
+	}
+	return out
+}
+
+func pairOpenResponsesBackend(scenario pairScenario) pairServer {
+	server := refor.NewServer(refor.Options{AllowMissingBearer: true})
+	usage := refor.Usage{InputTokens: 3, OutputTokens: 7, TotalTokens: 10}
+	text := refor.NewResource("resp_pair", pairModel, 1715620000,
+		[]refor.Item{refor.NewMessageItem("assistant", "output_text", pairAnswer)}).WithUsage(usage)
+	adapter := &pairORAdapter{server: server}
+	register := func(script *refor.Script) {
+		if err := server.Register(script); err != nil {
+			panic(err)
+		}
+	}
+	bothModes := func(id string, resource *refor.Resource) {
+		register(&refor.Script{ID: id + "-json", Description: "pair " + id + " json", Mode: refor.ModeJSON, Resource: resource})
+		register(&refor.Script{ID: id + "-sse", Description: "pair " + id + " sse", Mode: refor.ModeSSE, Resource: resource})
+		adapter.jsonID = id + "-json"
+		adapter.sseID = id + "-sse"
+	}
+	switch scenario {
+	case pairError:
+		register(&refor.Script{
+			ID: "pair-error", Description: "pair upstream error", Mode: refor.ModeJSON, Resource: text,
+			Error: &refor.ErrorStep{Status: http.StatusBadRequest, Type: "invalid_request_error", Code: "invalid_request", Message: pairPrivateError},
+		})
+		adapter.jsonID = "pair-error"
+		adapter.sseID = "pair-error"
+	case pairTools:
+		tool := refor.NewResource("resp_pair_tool", pairModel, 1715620000,
+			[]refor.Item{refor.NewFunctionCallItem("fc_pair_tool", pairToolID, pairToolName, pairToolArgs)}).WithUsage(usage)
+		bothModes("pair-tool", tool)
+	default:
+		bothModes("pair-text", text)
+	}
+	if err := server.Select(adapter.sseID); err != nil {
+		panic(err)
+	}
+	return adapter
 }
 
 func assertPairTextRequest(t *testing.T, backend pairBackend, body map[string]any, path *string, frontend string) {
@@ -336,6 +443,19 @@ func assertPairTextRequest(t *testing.T, backend pairBackend, body map[string]an
 		require.Equal(t, float64(pairMaxTokens), body["max_tokens"])
 		require.Equal(t, pairInstruction, pairContentText(t, body["system"]))
 		assertPairHistory(t, pairObjects(t, body["messages"]), "assistant")
+	case "openresponses":
+		require.Equal(t, pairTemperature, body["temperature"])
+		require.Equal(t, float64(pairMaxTokens), body["max_output_tokens"])
+		items := pairObjects(t, body["input"])
+		if instructions, ok := body["instructions"].(string); ok && instructions != "" {
+			require.Equal(t, pairInstruction, instructions)
+		} else {
+			require.NotEmpty(t, items)
+			require.Contains(t, []string{"system", "developer"}, items[0]["role"])
+			require.Equal(t, pairInstruction, pairContentText(t, items[0]["content"]))
+			items = items[1:]
+		}
+		assertPairHistory(t, items, "assistant")
 	case "gemini":
 		cfg := pairObject(t, body["generationConfig"])
 		require.Equal(t, pairTemperature, cfg["temperature"])

@@ -84,7 +84,7 @@ func TestHandleUnion_completed_emitsAssistantMediaAfterText(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &u); err != nil {
 		t.Fatal(err)
 	}
-	s := &sdkStream{}
+	s := &responsesStream{}
 	if err := s.handleUnion(u); err != nil {
 		t.Fatal(err)
 	}

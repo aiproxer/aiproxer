@@ -5,6 +5,8 @@ package productsmoke
 import (
 	"strings"
 	"testing"
+
+	"github.com/aiproxer/aiproxer/internal/testkit/capacity"
 )
 
 func TestCapacityPrefixConfigRenderedIdentity(t *testing.T) {
@@ -13,14 +15,14 @@ func TestCapacityPrefixConfigRenderedIdentity(t *testing.T) {
 	if strings.Contains(baseline, "prefix_reuse") {
 		t.Fatal("old baseline received unsupported prefix_reuse section")
 	}
-	base, err := CapacityConfigIdentity([]byte(baseline))
+	base, err := capacity.CapacityConfigIdentity([]byte(baseline))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if base.PrefixReuse != nil {
 		t.Fatalf("baseline target evidence = %+v", base.PrefixReuse)
 	}
-	cfg, err := ParseCapacityPrefixReuse(`{"memory_budget_bytes":1048576,"max_entries":16,"idle_ttl":"1m"}`)
+	cfg, err := capacity.ParseCapacityPrefixReuse(`{"memory_budget_bytes":1048576,"max_entries":16,"idle_ttl":"1m"}`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,7 +31,7 @@ func TestCapacityPrefixConfigRenderedIdentity(t *testing.T) {
 	if !strings.Contains(candidate, "  prefix_reuse:\n    memory_budget_bytes: 1048576\n    max_entries: 16\n    idle_ttl: \"1m\"\n") {
 		t.Fatalf("requested typed target not rendered: %s", candidate)
 	}
-	actual, err := CapacityConfigIdentity([]byte(candidate))
+	actual, err := capacity.CapacityConfigIdentity([]byte(candidate))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +45,7 @@ func TestCapacityPrefixConfigRenderedIdentity(t *testing.T) {
 	} {
 		changed := render
 		mutate(&changed)
-		identity, err := CapacityConfigIdentity([]byte(changed.render()))
+		identity, err := capacity.CapacityConfigIdentity([]byte(changed.render()))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -53,7 +55,7 @@ func TestCapacityPrefixConfigRenderedIdentity(t *testing.T) {
 	}
 	// Dynamic ports are the only existing address exception, on both identities.
 	render.addr = "127.0.0.1:52001"
-	ports, err := CapacityConfigIdentity([]byte(render.render()))
+	ports, err := capacity.CapacityConfigIdentity([]byte(render.render()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +65,7 @@ func TestCapacityPrefixConfigRenderedIdentity(t *testing.T) {
 }
 
 func TestCapacityPrefixConfigRetainedDeltaIdentity(t *testing.T) {
-	cfg, err := ParseCapacityPrefixReuse(`{"memory_budget_bytes":1048576,"max_entries":16,"idle_ttl":"1m","retained_budget_bytes":2097152}`)
+	cfg, err := capacity.ParseCapacityPrefixReuse(`{"memory_budget_bytes":1048576,"max_entries":16,"idle_ttl":"1m","retained_budget_bytes":2097152}`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +76,7 @@ func TestCapacityPrefixConfigRetainedDeltaIdentity(t *testing.T) {
 		`{"memory_budget_bytes":1048576,"max_entries":16,"idle_ttl":"1m","retained_budget_bytes":-1}`:  true,
 		`{"memory_budget_bytes":1048576,"max_entries":16,"idle_ttl":"1m","retained_budget_bytes":1.5}`: true,
 	} {
-		if _, err := ParseCapacityPrefixReuse(raw); err == nil {
+		if _, err := capacity.ParseCapacityPrefixReuse(raw); err == nil {
 			t.Fatalf("invalid retained declaration accepted: %s", raw)
 		}
 	}
@@ -84,7 +86,7 @@ func TestCapacityPrefixConfigRetainedDeltaIdentity(t *testing.T) {
 	base := *cfg
 	base.RetainedBudgetBytes = &zero
 	render.prefixReuse = &base
-	baseID, err := CapacityConfigIdentity([]byte(render.render()))
+	baseID, err := capacity.CapacityConfigIdentity([]byte(render.render()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +97,7 @@ func TestCapacityPrefixConfigRetainedDeltaIdentity(t *testing.T) {
 	if !strings.Contains(render.render(), "retained_budget_bytes: 2097152") {
 		t.Fatalf("retained budget not rendered: %s", render.render())
 	}
-	candID, err := CapacityConfigIdentity([]byte(render.render()))
+	candID, err := capacity.CapacityConfigIdentity([]byte(render.render()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +115,7 @@ func TestCapacityPrefixConfigRetainedDeltaIdentity(t *testing.T) {
 	changed := *cfg
 	changed.MemoryBudgetBytes++
 	render.prefixReuse = &changed
-	changedID, err := CapacityConfigIdentity([]byte(render.render()))
+	changedID, err := capacity.CapacityConfigIdentity([]byte(render.render()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +134,7 @@ func TestCapacityConfigRejectsMalformedRenderedTarget(t *testing.T) {
 		strings.Replace(target, "max_entries: 16", "max_entries: 16.0", 1),
 		strings.Replace(target, "idle_ttl: 1m", "idle_ttl: 0s", 1),
 	} {
-		if _, err := CapacityConfigIdentity([]byte(raw)); err == nil {
+		if _, err := capacity.CapacityConfigIdentity([]byte(raw)); err == nil {
 			t.Fatalf("malformed rendered YAML accepted: %s", raw)
 		}
 	}

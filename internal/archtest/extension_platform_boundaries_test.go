@@ -3,21 +3,8 @@ package archtest
 import (
 	"bytes"
 	"encoding/json"
-	"strings"
 	"testing"
 )
-
-type goListPackage struct {
-	ImportPath string   `json:"ImportPath"`
-	Standard   bool     `json:"Standard"`
-	Imports    []string `json:"Imports"`
-}
-
-// forbiddenDep is a substring match against ImportPath from `go list -deps -test=false`.
-type forbiddenDep struct {
-	Substr string
-	ErrMsg string
-}
 
 // publicContractVendorSDKDeps: official provider SDKs must not appear in pkg/aipapi or pkg/aipsdk
 // (extension platform + hexagonal public-contract rules).
@@ -321,30 +308,6 @@ func TestInternalCoreRuntimeDoesNotImportNetHTTP(t *testing.T) {
 					"found direct import in %s",
 				pkg.ImportPath,
 			)
-		}
-	}
-}
-
-func assertDepsExcludeForbidden(t *testing.T, patterns []string, rules []forbiddenDep) {
-	t.Helper()
-	args := append([]string{"-deps", "-test=false", "-json"}, patterns...)
-	out, err := cachedGoList(t, args...)
-	if err != nil {
-		t.Fatalf("go list: %v", err)
-	}
-	dec := json.NewDecoder(bytes.NewReader(out))
-	for dec.More() {
-		var pkg goListPackage
-		if err := dec.Decode(&pkg); err != nil {
-			t.Fatalf("decode: %v", err)
-		}
-		if pkg.Standard {
-			continue
-		}
-		for _, r := range rules {
-			if strings.Contains(pkg.ImportPath, r.Substr) {
-				t.Fatalf("%s: %s", r.ErrMsg, pkg.ImportPath)
-			}
 		}
 	}
 }

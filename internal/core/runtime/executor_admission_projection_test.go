@@ -139,12 +139,12 @@ func TestExecutor_legacyProjectionDeliveredAtOpen_NoNetwork(t *testing.T) {
 			Operation:    aipapi.OperationOpenAIChatCompletions,
 			DeliveryMode: aipapi.DeliveryModeNonStreaming,
 		},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{
+		Items: runtimeEnvelopedItems(
+			aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}},
+			aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{
 				Kind: aipapi.PartJSON, ToolCallID: "call_1", ToolName: "weather", Content: []byte(`{"city":"SF"}`),
 			}}},
-		},
+		),
 	}
 	stream, err := ex.Execute(context.Background(), call)
 	if err != nil {
@@ -152,74 +152,11 @@ func TestExecutor_legacyProjectionDeliveredAtOpen_NoNetwork(t *testing.T) {
 	}
 	if stream != nil {
 		_, _ = aipapi.Collect(context.Background(), stream)
-	}
-	if len(gotCall.Messages) != 0 {
-		t.Fatalf("expected ordered view at Open, still has messages=%#v", gotCall.Messages)
 	}
 	if len(gotCall.Items) != 2 {
 		t.Fatalf("projected items=%#v", gotCall.Items)
 	}
 	if gotCall.Items[1].Kind != aipapi.ItemKindToolCall || gotCall.Items[1].ToolCall.CallID != "call_1" {
 		t.Fatalf("projected items=%#v", gotCall.Items)
-	}
-}
-
-func TestExecutor_itemAuthorityLegacyProjectionDeliveredAtOpen_NoNetwork(t *testing.T) {
-	t.Parallel()
-
-	st, err := b2bua.NewMemoryStore(b2bua.MemoryStoreOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var gotCall aipapi.Call
-	ex := TestExecutor()
-	ex.Store = st
-	ex.Bus = hooks.New(hooks.Config{})
-	ex.Backends = map[string]execbackend.Backend{
-		"legacy": {
-			Caps: aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityTools),
-			TransportCaps: aipapi.NewBackendTransportCaps(aipapi.OperationTransportSupport{
-				Operation: aipapi.OperationOpenAIChatCompletions,
-				Modes:     []aipapi.TransportMode{aipapi.TransportModeStreaming, aipapi.TransportModeNonStreaming},
-			}),
-			Open: func(_ context.Context, call aipapi.Call, _ routing.AttemptCandidate) (aipapi.ManagedEventStream, error) {
-				gotCall = call
-				return aipapi.NewFixedEventStream([]aipapi.Event{{Kind: aipapi.EventResponseFinished}}), nil
-			},
-		},
-	}
-	ex.Rand = routing.NewSeededRng(1)
-	call := &aipapi.Call{
-		Route: aipapi.RouteIntent{Selector: "legacy:g"},
-		Invocation: aipapi.Invocation{
-			Operation:    aipapi.OperationOpenAIChatCompletions,
-			DeliveryMode: aipapi.DeliveryModeNonStreaming,
-		},
-		Items: []aipapi.Item{
-			{
-				Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser,
-				Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}},
-			},
-			{
-				Kind: aipapi.ItemKindToolCall, ID: "tc1", Status: aipapi.ItemStatusCompleted,
-				ToolCall: toolCallFixture("c1", "weather", []byte(`{"city":"SF"}`)),
-			},
-		},
-	}
-	stream, err := ex.Execute(context.Background(), call)
-	if err != nil {
-		t.Fatalf("execute: %v", err)
-	}
-	if stream != nil {
-		_, _ = aipapi.Collect(context.Background(), stream)
-	}
-	if len(gotCall.Items) != 0 {
-		t.Fatalf("expected legacy messages at Open, still has items=%#v", gotCall.Items)
-	}
-	if len(gotCall.Messages) != 2 {
-		t.Fatalf("projected messages=%#v", gotCall.Messages)
-	}
-	if gotCall.Messages[1].Parts[0].ToolCallID != "c1" {
-		t.Fatalf("projected tool call=%#v", gotCall.Messages[1].Parts[0])
 	}
 }

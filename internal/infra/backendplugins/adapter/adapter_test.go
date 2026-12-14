@@ -19,7 +19,7 @@ import (
 
 func TestCompositionFixtures_DefaultToItemAuthority(t *testing.T) {
 	call := testCall()
-	if !call.HasItemAuthority() || call.Messages != nil {
+	if !call.HasItemAuthority() {
 		t.Fatalf("ordinary connector fixture must use only ordered authority: %+v", call)
 	}
 	if len(call.Items) != 1 || call.Items[0].Kind != aipapi.ItemKindMessage || call.Items[0].Role != aipapi.RoleUser || len(call.Items[0].Content) != 1 || call.Items[0].Content[0].Text != "hi" {
@@ -32,20 +32,7 @@ func testCall() aipapi.Call {
 		ID:         "req-1",
 		Session:    aipapi.SessionRef{ALegID: "aleg-1"},
 		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIResponses},
-		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
-	}
-}
-
-// legacyTestCall is the independent input for legacy ABI mapping/count proofs.
-func legacyTestCall() aipapi.Call {
-	return aipapi.Call{
-		ID:         "req-1",
-		Session:    aipapi.SessionRef{ALegID: "aleg-1"},
-		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIResponses},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 }
 
@@ -61,7 +48,7 @@ func TestCapabilityInventoryCountFinalize(t *testing.T) {
 	fake := &testkit.FakeService{Mode: testkit.ModeValid}
 	inst, err := fake.Configure(context.Background(), backendplugin.ConfigureRequest{
 		InstanceID: "i1", FactoryKind: "fake",
-		Negotiation:   backendplugin.Negotiation{Compatible: true},
+		Negotiation:   backendplugin.Negotiation{Compatible: true, NegotiatedMajor: backendplugin.ProtocolMajorV2, PluginMajor: backendplugin.ProtocolMajorV2, NegotiatedMinor: backendplugin.ProtocolMinorOrderedItems, EnabledFeatures: []string{backendplugin.FeatureOrderedItems}},
 		RuntimePolicy: backendplugin.RuntimePolicy{DisableTransportRetries: true, MaxPendingEvents: 8},
 	})
 	if err != nil {
@@ -98,7 +85,7 @@ func TestCapabilityInventoryCountFinalize(t *testing.T) {
 		t.Fatal("expected billing")
 	}
 	count, err := be.ProviderCounter.CountCall(context.Background(), accountingapp.CountCallInput{
-		Backend: "fake", Model: "fake-model", CallID: "req-1", Call: legacyTestCall(),
+		Backend: "fake", Model: "fake-model", CallID: "req-1", Call: partsItemCall(),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -113,21 +100,24 @@ func TestCapabilityInventoryCountFinalize(t *testing.T) {
 	_ = br.Cleanup()
 }
 
-// legacyCountPayloadCall is a canonical call whose payload is large enough that an
-// empty invocation cannot be mistaken for it: instructions, three messages and
-// a tool definition.
-func legacyCountPayloadCall() aipapi.Call {
-	call := legacyTestCall()
-	call.Instructions = []aipapi.Message{{
-		Role:  aipapi.RoleSystem,
-		Parts: []aipapi.Part{aipapi.TextPart("be brief")},
-	}}
-	call.Messages = append(call.Messages,
-		aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("hello")}},
-		aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("and now?")}},
-	)
-	call.Tools = []aipapi.ToolDef{{Name: "weather", Parameters: []byte(`{"type":"object"}`)}}
-	return call
+// countPayloadCall is a canonical item-authority call whose payload is large
+// enough that an empty invocation cannot be mistaken for it: instructions,
+// three messages and a tool definition.
+func countPayloadCall() aipapi.Call {
+	return aipapi.Call{
+		ID: "req-1", Session: aipapi.SessionRef{ALegID: "aleg-1"},
+		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIResponses},
+		Instructions: []aipapi.Message{{
+			Role:  aipapi.RoleSystem,
+			Parts: []aipapi.Part{aipapi.TextPart("be brief")},
+		}},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, ID: "msg-1", Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}},
+			{Kind: aipapi.ItemKindMessage, ID: "msg-2", Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}},
+			{Kind: aipapi.ItemKindMessage, ID: "msg-3", Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "and now?"}}},
+		},
+		Tools: []aipapi.ToolDef{{Name: "weather", Parameters: []byte(`{"type":"object"}`)}},
+	}
 }
 
 // TestProviderCounterCountCall_CarriesCallerPayload is the regression for a
@@ -136,12 +126,12 @@ func legacyCountPayloadCall() aipapi.Call {
 // capturing session proves instructions/tools/model reach the connector too.
 func TestProviderCounterCountCall_CarriesCallerPayload(t *testing.T) {
 	t.Parallel()
-	call := legacyCountPayloadCall()
+	call := countPayloadCall()
 
 	fake := &testkit.FakeService{Mode: testkit.ModeValid}
 	inst, err := fake.Configure(context.Background(), backendplugin.ConfigureRequest{
 		InstanceID: "count-payload", FactoryKind: "fake",
-		Negotiation:   backendplugin.Negotiation{Compatible: true},
+		Negotiation:   backendplugin.Negotiation{Compatible: true, NegotiatedMajor: backendplugin.ProtocolMajorV2, PluginMajor: backendplugin.ProtocolMajorV2, NegotiatedMinor: backendplugin.ProtocolMinorOrderedItems, EnabledFeatures: []string{backendplugin.FeatureOrderedItems}},
 		RuntimePolicy: backendplugin.RuntimePolicy{DisableTransportRetries: true, MaxPendingEvents: 8},
 	})
 	if err != nil {
@@ -152,7 +142,7 @@ func TestProviderCounterCountCall_CarriesCallerPayload(t *testing.T) {
 		t.Fatal(err)
 	}
 	br := adapter.Build(inst, profile, adapter.Options{
-		InstanceID: "count-payload", Negotiation: backendplugin.Negotiation{Compatible: true},
+		InstanceID: "count-payload", Negotiation: backendplugin.Negotiation{Compatible: true, NegotiatedMajor: backendplugin.ProtocolMajorV2, PluginMajor: backendplugin.ProtocolMajorV2, NegotiatedMinor: backendplugin.ProtocolMinorOrderedItems, EnabledFeatures: []string{backendplugin.FeatureOrderedItems}},
 	})
 	t.Cleanup(func() { _ = br.Cleanup() })
 
@@ -173,7 +163,7 @@ func TestProviderCounterCountCall_CarriesCallerPayload(t *testing.T) {
 	captured := adapter.Build(capture, backendplugin.ResolvedProfile{
 		Capabilities:        backendplugin.CapabilitySummary{Streaming: true},
 		SupportsCountTokens: true,
-	}, adapter.Options{InstanceID: "count-shape"})
+	}, adapter.Options{InstanceID: "count-shape", Negotiation: orderedNegotiation()})
 	t.Cleanup(func() { _ = captured.Cleanup() })
 
 	if _, err := captured.Backend.ProviderCounter.CountCall(context.Background(), accountingapp.CountCallInput{
@@ -198,8 +188,8 @@ func TestProviderCounterCountCall_CarriesCallerPayload(t *testing.T) {
 	if len(inv.Instructions) != 1 || inv.Instructions[0].Parts[0].Text == nil || *inv.Instructions[0].Parts[0].Text != "be brief" {
 		t.Fatalf("instructions lost: %+v", inv.Instructions)
 	}
-	if len(inv.Messages) != 3 {
-		t.Fatalf("Messages=%d want 3", len(inv.Messages))
+	if len(inv.Items) != 3 {
+		t.Fatalf("Items=%d want 3", len(inv.Items))
 	}
 	if len(inv.Tools) != 1 || inv.Tools[0].Name != "weather" {
 		t.Fatalf("tools lost: %+v", inv.Tools)
@@ -210,13 +200,13 @@ func TestProviderCounterCountCall_MaterializesBlobWithStreamingNegotiation(t *te
 	t.Parallel()
 	blob, withdraw := blobfixture.New(t, "count this spilled text")
 	defer withdraw()
-	call := legacyTestCall()
-	call.Messages[0].Parts[0] = aipapi.Part{Kind: aipapi.PartText, TextBlob: blob}
+	call := partsItemCall()
+	call.Items[0].Content[0] = aipapi.ContentPart{Kind: aipapi.ContentPartText, TextBlob: blob}
 	capture := &capturingCounterSession{}
 	br := adapter.Build(capture, backendplugin.ResolvedProfile{SupportsCountTokens: true}, adapter.Options{
 		InstanceID: "count-blob", Negotiation: backendplugin.Negotiation{
-			Compatible: true, NegotiatedMinor: backendplugin.ProtocolMinorStreamingBlobs,
-			EnabledFeatures: []string{backendplugin.FeatureStreamingBlobs},
+			Compatible: true, NegotiatedMajor: backendplugin.ProtocolMajorV2, PluginMajor: backendplugin.ProtocolMajorV2, NegotiatedMinor: backendplugin.ProtocolMinorStreamingBlobs,
+			EnabledFeatures: []string{backendplugin.FeatureOrderedItems, backendplugin.FeatureStreamingBlobs},
 		},
 	})
 	t.Cleanup(func() { _ = br.Cleanup() })
@@ -227,7 +217,7 @@ func TestProviderCounterCountCall_MaterializesBlobWithStreamingNegotiation(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	if text := got.Messages[0].Parts[0].Text; text != "count this spilled text" {
+	if text := got.Items[0].Content[0].Text; text != "count this spilled text" {
 		t.Fatalf("count received %q", text)
 	}
 }
@@ -242,10 +232,10 @@ func TestProviderCounterCountCall_RespectsCallerDeadline(t *testing.T) {
 	br := adapter.Build(capture, backendplugin.ResolvedProfile{
 		Capabilities:        backendplugin.CapabilitySummary{Streaming: true},
 		SupportsCountTokens: true,
-	}, adapter.Options{InstanceID: "count-deadline", MetadataTimeout: 5 * time.Second})
+	}, adapter.Options{InstanceID: "count-deadline", MetadataTimeout: 5 * time.Second, Negotiation: orderedNegotiation()})
 	t.Cleanup(func() { _ = br.Cleanup() })
 	counter := br.Backend.ProviderCounter
-	call := legacyCountPayloadCall()
+	call := countPayloadCall()
 
 	count := func(ctx context.Context) {
 		t.Helper()
@@ -297,7 +287,7 @@ func TestProviderCounter_NonCallKindsAreExplicitlyUnsupported(t *testing.T) {
 	fake := &testkit.FakeService{Mode: testkit.ModeValid}
 	inst, err := fake.Configure(context.Background(), backendplugin.ConfigureRequest{
 		InstanceID: "count-kinds", FactoryKind: "fake",
-		Negotiation:   backendplugin.Negotiation{Compatible: true},
+		Negotiation:   backendplugin.Negotiation{Compatible: true, NegotiatedMajor: backendplugin.ProtocolMajorV2, PluginMajor: backendplugin.ProtocolMajorV2, NegotiatedMinor: backendplugin.ProtocolMinorOrderedItems, EnabledFeatures: []string{backendplugin.FeatureOrderedItems}},
 		RuntimePolicy: backendplugin.RuntimePolicy{DisableTransportRetries: true, MaxPendingEvents: 8},
 	})
 	if err != nil {
@@ -373,7 +363,7 @@ func TestStream_AcceptedDoesNotCommit_PrePostOutput(t *testing.T) {
 	fake := &testkit.FakeService{Mode: testkit.ModeValid}
 	inst, err := fake.Configure(context.Background(), backendplugin.ConfigureRequest{
 		InstanceID: "i2", FactoryKind: "fake",
-		Negotiation:   backendplugin.Negotiation{Compatible: true},
+		Negotiation:   backendplugin.Negotiation{Compatible: true, NegotiatedMajor: backendplugin.ProtocolMajorV2, PluginMajor: backendplugin.ProtocolMajorV2, EnabledFeatures: []string{backendplugin.FeatureOrderedItems}},
 		RuntimePolicy: backendplugin.RuntimePolicy{DisableTransportRetries: true, MaxPendingEvents: 8},
 	})
 	if err != nil {
@@ -429,7 +419,7 @@ func TestPostOutput_NoReplay(t *testing.T) {
 	fake := &testkit.FakeService{Mode: testkit.ModeCommitThenFail}
 	inst, err := fake.Configure(context.Background(), backendplugin.ConfigureRequest{
 		InstanceID: "i3", FactoryKind: "fake",
-		Negotiation:   backendplugin.Negotiation{Compatible: true},
+		Negotiation:   backendplugin.Negotiation{Compatible: true, NegotiatedMajor: backendplugin.ProtocolMajorV2, PluginMajor: backendplugin.ProtocolMajorV2, EnabledFeatures: []string{backendplugin.FeatureOrderedItems}},
 		RuntimePolicy: backendplugin.RuntimePolicy{DisableTransportRetries: true},
 	})
 	if err != nil {
@@ -522,63 +512,39 @@ func TestBuild_PooledLifecycleCallbacksRemainNil(t *testing.T) {
 
 func TestInvocationFromCall_Validates(t *testing.T) {
 	t.Parallel()
-	inv, err := adapter.InvocationFromCall(legacyTestCall(), testCand(), backendplugin.Negotiation{})
+	inv, err := adapter.InvocationFromCall(partsItemCall(), testCand(), orderedNegotiation())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if inv.CanonicalModelID != "fake-model" || inv.BLegID != "fake:fake-model" {
 		t.Fatalf("%+v", inv)
 	}
-	if len(inv.Messages) != 1 || inv.Messages[0].Parts[0].Text == nil {
+	if len(inv.Items) != 1 || inv.Items[0].Content[0].Text == nil {
 		t.Fatalf("%+v", inv)
 	}
 }
 
-func TestOrderedItemAuthorityCapabilityNoNetwork_rejectsOldMinorBeforeExecute(t *testing.T) {
+func TestOrderedItemAuthorityCapabilityNoNetwork_rejectsMajor1BeforeConfigure(t *testing.T) {
 	t.Parallel()
 
-	call := aipapi.Call{
-		ID:         "req-ordered",
-		Session:    aipapi.SessionRef{ALegID: "aleg-1"},
-		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenResponsesCreate},
-		Items: []aipapi.Item{{
-			Kind:    aipapi.ItemKindMessage,
-			ID:      "msg-1",
-			Status:  aipapi.ItemStatusCompleted,
-			Role:    aipapi.RoleUser,
-			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}},
-		}},
-	}
 	fake := &testkit.FakeService{Mode: testkit.ModeValid}
 	inst, err := fake.Configure(context.Background(), backendplugin.ConfigureRequest{
 		InstanceID: "ord-old", FactoryKind: "fake",
 		Negotiation: backendplugin.Negotiation{
-			Compatible: true, NegotiatedMinor: backendplugin.ProtocolMinorOrderedItems,
+			Compatible: true, NegotiatedMajor: 1, PluginMajor: 1, NegotiatedMinor: 1,
 			EnabledFeatures: []string{backendplugin.FeatureOrderedItems},
 		},
 		RuntimePolicy: backendplugin.RuntimePolicy{DisableTransportRetries: true, MaxPendingEvents: 8},
 	})
-	if err != nil {
-		t.Fatal(err)
+	if inst != nil {
+		t.Fatalf("major-1 configure must create no instance: %#v", inst)
 	}
-	profile, err := inst.Resolve(context.Background(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	br := adapter.Build(inst, profile, adapter.Options{
-		InstanceID: "ord-old",
-		Negotiation: backendplugin.Negotiation{
-			Compatible: true, NegotiatedMinor: 0,
-		},
-	})
-	_, err = br.Backend.Open(context.Background(), call, testCand())
-	if err == nil {
-		t.Fatal("expected ABI rejection before Execute")
+	if !errors.Is(err, backendplugin.ErrIncompatibleMajor) {
+		t.Fatalf("configure err=%v, want typed ErrIncompatibleMajor", err)
 	}
 	if fake.ExecuteCount.Load() != 0 {
 		t.Fatalf("ExecuteCount=%d want 0", fake.ExecuteCount.Load())
 	}
-	_ = br.Cleanup()
 }
 
 func TestOrderedItemAuthorityCapabilityNoNetwork_executesViaAdapterSession(t *testing.T) {
@@ -604,7 +570,7 @@ func TestOrderedItemAuthorityCapabilityNoNetwork_executesViaAdapterSession(t *te
 	}
 	fake := &testkit.FakeService{Mode: testkit.ModeValid}
 	neg := backendplugin.Negotiation{
-		Compatible: true, NegotiatedMinor: backendplugin.ProtocolMinorOrderedItems,
+		Compatible: true, NegotiatedMajor: backendplugin.ProtocolMajorV2, PluginMajor: backendplugin.ProtocolMajorV2, NegotiatedMinor: backendplugin.ProtocolMinorOrderedItems,
 		EnabledFeatures: []string{backendplugin.FeatureOrderedItems},
 	}
 	inst, err := fake.Configure(context.Background(), backendplugin.ConfigureRequest{
@@ -644,7 +610,7 @@ func TestOrderedItemAuthorityCapabilityNoNetwork_executesViaAdapterSession(t *te
 	if !sawText {
 		t.Fatal("expected text delta from fake Execute path")
 	}
-	if fake.LastStartInvocation == nil || !fake.LastStartInvocation.ItemAuthority {
+	if fake.LastStartInvocation == nil || len(fake.LastStartInvocation.Items) == 0 {
 		t.Fatal("expected ordered item invocation at Execute")
 	}
 	if fake.LastStartCall == nil || len(fake.LastStartCall.Items) != 3 {
@@ -653,48 +619,27 @@ func TestOrderedItemAuthorityCapabilityNoNetwork_executesViaAdapterSession(t *te
 	_ = br.Cleanup()
 }
 
-func TestOrderedItemAuthorityCapabilityNoNetwork_rejectsMinor2WithoutFeature(t *testing.T) {
+func TestOrderedItemAuthorityCapabilityNoNetwork_rejectsWithoutOrderedFeature(t *testing.T) {
 	t.Parallel()
 
-	call := aipapi.Call{
-		ID:         "req-ordered",
-		Session:    aipapi.SessionRef{ALegID: "aleg-1"},
-		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenResponsesCreate},
-		Items: []aipapi.Item{{
-			Kind: aipapi.ItemKindMessage, ID: "msg-1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser,
-			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}},
-		}},
-	}
 	fake := &testkit.FakeService{Mode: testkit.ModeValid}
 	inst, err := fake.Configure(context.Background(), backendplugin.ConfigureRequest{
 		InstanceID: "ord-m2", FactoryKind: "fake",
 		Negotiation: backendplugin.Negotiation{
-			Compatible: true, NegotiatedMinor: backendplugin.ProtocolMinorOrderedItems,
-			EnabledFeatures: nil,
+			Compatible: true, NegotiatedMajor: backendplugin.ProtocolMajorV2, PluginMajor: backendplugin.ProtocolMajorV2,
+			NegotiatedMinor: backendplugin.ProtocolMinorOrderedItems,
 		},
 		RuntimePolicy: backendplugin.RuntimePolicy{DisableTransportRetries: true, MaxPendingEvents: 8},
 	})
-	if err != nil {
-		t.Fatal(err)
+	if inst != nil {
+		t.Fatalf("v2-without-ordered configure must create no instance: %#v", inst)
 	}
-	profile, err := inst.Resolve(context.Background(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	br := adapter.Build(inst, profile, adapter.Options{
-		InstanceID: "ord-m2",
-		Negotiation: backendplugin.Negotiation{
-			Compatible: true, NegotiatedMinor: backendplugin.ProtocolMinorOrderedItems,
-		},
-	})
-	_, err = br.Backend.Open(context.Background(), call, testCand())
-	if err == nil {
-		t.Fatal("expected ABI rejection before Execute")
+	if !errors.Is(err, backendplugin.ErrMajor2OrderedItemsRequired) {
+		t.Fatalf("configure err=%v, want ErrMajor2OrderedItemsRequired", err)
 	}
 	if fake.ExecuteCount.Load() != 0 {
 		t.Fatalf("ExecuteCount=%d want 0", fake.ExecuteCount.Load())
 	}
-	_ = br.Cleanup()
 }
 
 type minimalSession struct{}
@@ -723,7 +668,7 @@ func (s *capturingCounterSession) CountTokens(ctx context.Context, req backendpl
 	s.request = req
 	s.calls++
 	s.deadline, s.hasDeadline = ctx.Deadline()
-	n := int64(len(req.Invocation.Messages))
+	n := int64(len(req.Invocation.Items))
 	return backendplugin.CountTokensResponse{
 		InputTokens: &n,
 		Presence:    backendplugin.UsagePresence{InputTokens: true},

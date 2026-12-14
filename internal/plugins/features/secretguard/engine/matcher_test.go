@@ -500,3 +500,129 @@ func findingCount(findings []sdk.Finding) int {
 	}
 	return findings[0].OccurrenceCount
 }
+
+func TestMatcher_SuffixSecretViaFailLinkIsScannedAndRedacted(t *testing.T) {
+	t.Parallel()
+	cat, err := engine.BuildCatalog([]engine.CatalogInput{
+		{Name: "PREFIX_SECRET", Value: "bcdef", SourceCategory: sdk.SourceCategoryOperatorEnv},
+		{Name: "SUFFIX_SECRET", Value: "cde", SourceCategory: sdk.SourceCategoryOperatorEnv},
+	}, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := engine.NewMatcher(cat)
+	findings := m.ScanString("xbcde")
+	if len(findings) != 1 || findings[0].SecretRefName != "SUFFIX_SECRET" {
+		t.Fatalf("findings=%+v want one SUFFIX_SECRET finding for the suffix-embedded secret", findings)
+	}
+	redacted, _ := m.RedactString("xbcde")
+	if redacted != "xb***" {
+		t.Fatalf("redacted=%q want xb*** (suffix secret masked inside a longer prefix)", redacted)
+	}
+}
+
+func TestSecretProbe_ChunkBoundaryCompletionAndNegatives(t *testing.T) {
+	t.Parallel()
+	secret := testkit.SyntheticOpenAIAPIKey
+	m := engine.NewMatcher(mustCatalog(t, []engine.CatalogInput{{
+		Name:           "OPENAI_API_KEY",
+		Value:          secret,
+		SourceCategory: sdk.SourceCategoryProxyEnv,
+	}}))
+	adapter := engine.AsMatcher(m)
+	factory, ok := adapter.(interface{ NewSecretProbe() func([]byte) bool })
+	if !ok {
+		t.Fatal("matcher adapter must expose NewSecretProbe")
+	}
+	probe := factory.NewSecretProbe()
+	chunks := []string{"pre " + secret[:5], secret[5:11], secret[11:] + " post"}
+	for i, chunk := range chunks {
+		got := probe([]byte(chunk))
+		want := i == len(chunks)-1
+		if got != want {
+			t.Fatalf("chunk %d probe=%v want %v (secret split across chunks completes only at the final chunk)", i, got, want)
+		}
+	}
+	clean := factory.NewSecretProbe()
+	if clean([]byte("nothing secret here")) {
+		t.Fatal("probe matched chunk without any catalog secret")
+	}
+	if clean([]byte(secret[:6])) {
+		t.Fatal("probe matched a strict prefix of a secret")
+	}
+}
+
+func TestSecretProbe_SuffixCompletionViaFailLink(t *testing.T) {
+	t.Parallel()
+	cat, err := engine.BuildCatalog([]engine.CatalogInput{
+		{Name: "PREFIX_SECRET", Value: "bcdef", SourceCategory: sdk.SourceCategoryOperatorEnv},
+		{Name: "SUFFIX_SECRET", Value: "cde", SourceCategory: sdk.SourceCategoryOperatorEnv},
+	}, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	factory, ok := engine.AsMatcher(engine.NewMatcher(cat)).(interface{ NewSecretProbe() func([]byte) bool })
+	if !ok {
+		t.Fatal("matcher adapter must expose NewSecretProbe")
+	}
+	probe := factory.NewSecretProbe()
+	if probe([]byte("xb")) {
+		t.Fatal("probe matched before any secret completed")
+	}
+	if !probe([]byte("cde")) {
+		t.Fatal("probe missed suffix secret completed through a fail link across chunks")
+	}
+}
+
+func TestSecretProbe_EmptyMatcherNeverMatches(t *testing.T) {
+	t.Parallel()
+	factory, ok := engine.AsMatcher(nil).(interface{ NewSecretProbe() func([]byte) bool })
+	if !ok {
+		t.Fatal("matcher adapter must expose NewSecretProbe")
+	}
+	probe := factory.NewSecretProbe()
+	if probe([]byte(testkit.SyntheticOpenAIAPIKey)) {
+		t.Fatal("empty matcher probe must never match")
+	}
+}
+
+func TestAdapterScanOccurrences_NoMatchNilAndExactSpan(t *testing.T) {
+	t.Parallel()
+	secret := testkit.SyntheticOpenAIAPIKey
+	m := engine.NewMatcher(mustCatalog(t, []engine.CatalogInput{{
+		Name:           "OPENAI_API_KEY",
+		Aliases:        []string{"API_KEY"},
+		Value:          secret,
+		SourceCategory: sdk.SourceCategoryProxyEnv,
+	}}))
+	positional, ok := engine.AsMatcher(m).(sdk.PositionalMatcher)
+	if !ok {
+		t.Fatal("matcher adapter must implement PositionalMatcher")
+	}
+	if occs := positional.ScanOccurrences([]byte("clean input")); occs != nil {
+		t.Fatalf("no-match occurrences=%v want nil", occs)
+	}
+	input := []byte("before " + secret + " after")
+	occs := positional.ScanOccurrences(input)
+	if len(occs) != 1 {
+		t.Fatalf("occurrences=%d want 1", len(occs))
+	}
+	occ := occs[0]
+	if occ.Start != len("before ") || occ.End != len("before ")+len(secret) {
+		t.Fatalf("span=%d..%d want %d..%d", occ.Start, occ.End, len("before "), len("before ")+len(secret))
+	}
+	if occ.Finding.OccurrenceCount != 1 {
+		t.Fatalf("OccurrenceCount=%d want 1", occ.Finding.OccurrenceCount)
+	}
+	if occ.Finding.SecretRefName != "API_KEY" {
+		t.Fatalf("SecretRefName=%q want API_KEY (lexicographically first name)", occ.Finding.SecretRefName)
+	}
+	if len(occ.Finding.Aliases) != 1 || occ.Finding.Aliases[0] != "OPENAI_API_KEY" {
+		t.Fatalf("aliases=%v want [OPENAI_API_KEY]", occ.Finding.Aliases)
+	}
+	occ.Finding.Aliases[0] = "MUTATED"
+	again := positional.ScanOccurrences(input)
+	if len(again) != 1 || len(again[0].Finding.Aliases) != 1 || again[0].Finding.Aliases[0] != "OPENAI_API_KEY" {
+		t.Fatalf("returned aliases alias catalog state: %+v", again)
+	}
+}

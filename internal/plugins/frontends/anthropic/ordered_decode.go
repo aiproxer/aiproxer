@@ -1,7 +1,6 @@
 package anthropic
 
 import (
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"strings"
@@ -112,7 +111,7 @@ func parseAnthropicItemMessage(raw jsoncodec.RawMessage, source int) ([]aipapi.I
 	if role == aipapi.RoleSystem {
 		facts = declaredInlineSystemControls(raw)
 	}
-	groupID := fmt.Sprintf("anthropic-message-v1:%x", sha256.Sum256(raw))
+	groupID := fmt.Sprintf("anthropic-message-v2:%x", aipapi.GroupIDHash128(raw))
 	for i := range items {
 		items[i].ID = fmt.Sprintf("anthropic-item-%d-%d", source, i)
 		items[i].Status = aipapi.ItemStatusCompleted
@@ -127,8 +126,7 @@ func parseAnthropicItemContent(raw jsoncodec.RawMessage, role aipapi.Role) ([]ai
 	}
 	var text string
 	if err := jsoncodec.UnmarshalValidated(raw, &text); err == nil {
-		text = strings.TrimSpace(text)
-		if text == "" {
+		if strings.TrimSpace(text) == "" {
 			return nil, errors.New("anthropic: empty text content")
 		}
 		return []aipapi.Item{anthropicContentItem(role, []aipapi.Part{aipapi.TextPart(text)})}, nil

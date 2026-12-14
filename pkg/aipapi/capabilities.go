@@ -121,31 +121,10 @@ func RequiredCapabilities(c Call) []Capability {
 		out = append(out, capability)
 	}
 
-	scanMessageParts := func(msgs []Message) {
-		for _, m := range msgs {
-			for _, p := range m.Parts {
-				if p.Kind == PartRefusal {
-					add(CapabilityAssistantRefusal)
-				}
-				if p.CustomTool {
-					add(CapabilityCustomTools)
-				}
-				if p.Kind == PartImageRef {
-					add(CapabilityVision)
-				}
-				if p.Kind == PartFileRef {
-					add(CapabilityDocuments)
-				}
-				if p.Kind == PartReasoning {
-					add(CapabilityReasoningReplay)
-				}
-			}
-		}
-	}
 	if c.Decision != nil {
 		add(CapabilityDecisions)
 	}
-	if c.HasItemAuthority() {
+	if c.Decision == nil {
 		for _, item := range NormalizedItems(c) {
 			scanParts := func(parts []ContentPart) {
 				for _, cp := range parts {
@@ -178,25 +157,8 @@ func RequiredCapabilities(c Call) []Capability {
 				add(CapabilityTools)
 			}
 		}
-		add(CapabilityOrderedItems)
-	} else {
-		scanMessageParts(c.Instructions)
-		scanMessageParts(c.Messages)
-		for _, m := range c.Messages {
-			if m.Role == RoleAssistant {
-				for _, p := range m.Parts {
-					if p.Kind == PartJSON && p.ToolCallID != "" {
-						add(CapabilityTools)
-					}
-				}
-			}
-			if m.Role == RoleTool {
-				for _, p := range m.Parts {
-					if p.Kind == PartToolResult {
-						add(CapabilityTools)
-					}
-				}
-			}
+		if c.HasItemAuthority() {
+			add(CapabilityOrderedItems)
 		}
 	}
 	if len(c.Tools) > 0 {
@@ -342,8 +304,6 @@ func StripReasoningForAttempt(c *Call) bool {
 			c.Items[i] = Item{}
 		}
 		c.Items = kept
-	} else {
-		c.Messages = stripMessageReasoning(c.Messages, &stripped)
 	}
 	return stripped
 }

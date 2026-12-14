@@ -286,10 +286,7 @@ func TestProxyMemoryFrozenReplay_PostgresDirect(t *testing.T) {
 		Route:      aipapi.RouteIntent{Selector: "only:model"},
 		Session:    aipapi.SessionRef{ClientSessionID: proxyMemoryReplayNoProject},
 		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIResponses},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hello there")},
-		}},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello there"}}}},
 	}
 	noProjectBound := sentinelServe(t, ex3, sentinelScope(sentinelPrincipalA), noProjectCall, backend3)
 	require.False(t, sentinelCallCarries(noProjectBound, proxyMemoryReplayV1Summary))

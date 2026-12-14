@@ -61,23 +61,6 @@ func distinctText(prefix string, i, size int) string {
 	return b.String()[:size]
 }
 
-func legacyTailCall(n, messageBytes int) (aipapi.Call, int) {
-	instructions := []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: distinctText("sys", 0, messageBytes)}}}}
-	messages := make([]aipapi.Message, 0, n)
-	payload := 0
-	for i := range n {
-		role := aipapi.RoleAssistant
-		if i%2 == 0 || i == n-1 {
-			role = aipapi.RoleUser
-		}
-		text := distinctText("msg", i, messageBytes)
-		payload += len(text)
-		messages = append(messages, aipapi.Message{Role: role, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: text}}})
-	}
-	payload += len(instructions[0].Parts[0].Text)
-	return aipapi.Call{Instructions: instructions, Messages: messages}, payload
-}
-
 func itemTailCall(n, partBytes int) (aipapi.Call, int) {
 	items := make([]aipapi.Item, 0, n)
 	payload := 0
@@ -106,26 +89,6 @@ func assertSingleDerivation(t *testing.T, gotCalls, wantCalls, preimage, payload
 	}
 }
 
-func TestResolveAfterIngressTailAnchor_DerivesEachIdentityOnce_Legacy(t *testing.T) {
-	t.Parallel()
-	call, payload := legacyTailCall(200, 5120)
-	wantElements := len(call.Instructions) + len(call.Messages)
-
-	var counter derivationCounter
-	anchor, err := resolveAfterIngressTailAnchor(call, Snapshot{}, counter.deriver())
-	if err != nil {
-		t.Fatalf("resolve: %v", err)
-	}
-	canonical, err := ResolveAfterIngressTailAnchor(call, Snapshot{})
-	if err != nil {
-		t.Fatalf("canonical resolve: %v", err)
-	}
-	if anchor != canonical {
-		t.Fatalf("anchor %s differs from canonical %s", anchor, canonical)
-	}
-	assertSingleDerivation(t, counter.calls, wantElements, counter.preimageBytes, payload)
-}
-
 func TestResolveAfterIngressTailAnchor_DerivesEachIdentityOnce_Items(t *testing.T) {
 	t.Parallel()
 	call, payload := itemTailCall(200, 5120)
@@ -151,7 +114,7 @@ func TestResolveAfterIngressTailAnchor_DerivesEachIdentityOnce_Items(t *testing.
 // the same check a canonical derivation would.
 func TestResolveAfterIngressTailAnchor_DeriverPropagatesErrors(t *testing.T) {
 	t.Parallel()
-	call, _ := legacyTailCall(4, 64)
+	call := aipapi.Call{Instructions: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "x"}}}}}
 	sentinel := fmt.Errorf("derivation failed")
 	identify := identityDeriver{message: MessageIdentityOf, item: ItemIdentityOf}
 	identify.message = func(aipapi.Message) (MessageIdentity, error) { return "", sentinel }
@@ -163,28 +126,16 @@ func TestResolveAfterIngressTailAnchor_DeriverPropagatesErrors(t *testing.T) {
 
 func TestResolveAfterIngressTailAnchor_RejectsTerminalBeforeHistory(t *testing.T) {
 	t.Parallel()
-	legacy, _ := legacyTailCall(4, 64)
-	legacy.Messages[len(legacy.Messages)-1].Role = aipapi.RoleAssistant
+	instructionsOnly := aipapi.Call{Instructions: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "x"}}}}}
 	items, _ := itemTailCall(4, 64)
 	items.Items[len(items.Items)-1].Role = aipapi.RoleAssistant
-	for _, call := range []aipapi.Call{legacy, items} {
+	for _, call := range []aipapi.Call{instructionsOnly, items} {
 		var counter derivationCounter
 		if _, err := resolveAfterIngressTailAnchor(call, Snapshot{}, counter.deriver()); err == nil {
 			t.Fatal("accepted non-user terminal")
 		}
 		if counter.calls != 1 {
 			t.Fatalf("terminal rejection hashed %d elements, want only the terminal", counter.calls)
-		}
-	}
-}
-
-func BenchmarkResolveAfterIngressTailAnchor_Legacy1MiB(b *testing.B) {
-	call, payload := legacyTailCall(200, 5120)
-	b.SetBytes(int64(payload))
-	b.ReportAllocs()
-	for b.Loop() {
-		if _, err := ResolveAfterIngressTailAnchor(call, Snapshot{}); err != nil {
-			b.Fatalf("resolve: %v", err)
 		}
 	}
 }

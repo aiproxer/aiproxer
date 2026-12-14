@@ -28,18 +28,15 @@ func ApplyCallWireMetadata(inv *Invocation, call aipapi.Call, routeParams map[st
 	if inv != nil && len(inv.Blobs) > 0 {
 		return ErrStreamedBlobUnsupported
 	}
-	return applyCallWireMetadata(inv, call, routeParams)
+	return applyCallWireMetadata(inv, call, routeParams, Negotiation{})
 }
 
-// ApplyCallWireMetadataWithNegotiation projects wire metadata and enforces ordered-item and
+// ApplyCallWireMetadataWithNegotiation projects wire metadata and enforces
 // exact OpenResponses ABI gates. An Execute invocation may already carry a
 // negotiated blob plan; otherwise ordered payloads are materialized.
 func ApplyCallWireMetadataWithNegotiation(inv *Invocation, call aipapi.Call, routeParams map[string]string, neg Negotiation) error {
 	if inv == nil {
 		return ErrInvalidInvocation
-	}
-	if err := RequireOrderedItemABISupport(neg, call); err != nil {
-		return err
 	}
 	if err := RequireExactOpenResponsesABISupport(neg, call); err != nil {
 		return err
@@ -57,7 +54,7 @@ func ApplyCallWireMetadataWithNegotiation(inv *Invocation, call aipapi.Call, rou
 	if len(inv.Blobs) > 0 && !BlobStreamingNegotiated(neg) {
 		return ErrStreamedBlobUnsupported
 	}
-	if err := applyCallWireMetadata(inv, call, routeParams); err != nil {
+	if err := applyCallWireMetadata(inv, call, routeParams, neg); err != nil {
 		return err
 	}
 	if ProxyOwnedSemanticExtensionsSupported(neg) {
@@ -74,11 +71,11 @@ func ApplyCallWireMetadataWithNegotiation(inv *Invocation, call aipapi.Call, rou
 	return nil
 }
 
-func applyCallWireMetadata(inv *Invocation, call aipapi.Call, routeParams map[string]string) error {
+func applyCallWireMetadata(inv *Invocation, call aipapi.Call, routeParams map[string]string, neg Negotiation) error {
 	if inv == nil {
 		return nil
 	}
-	if err := checkOrderedItemContentABIRepresentable(call.Items); err != nil {
+	if err := checkOrderedItemContentABIRepresentable(call.Items, neg); err != nil {
 		return err
 	}
 	if len(inv.Blobs) == 0 && slices.ContainsFunc(call.Items, itemHasBlob) {

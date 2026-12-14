@@ -20,9 +20,9 @@ type effortValuesService struct {
 
 func (s effortValuesService) Describe(context.Context) (backendplugin.PluginDescriptor, error) {
 	return backendplugin.PluginDescriptor{
-		ProtocolMajor: 1, ProtocolMinor: backendplugin.ProtocolMinorReasoningEffortValues,
+		ProtocolMajor: backendplugin.ProtocolMajorV2, ProtocolMinor: backendplugin.ProtocolMinorReasoningEffortValues,
 		PluginID: "effort-probe", Version: "v1",
-		Features:  []backendplugin.Feature{{Name: backendplugin.FeatureReasoningEffortValues}},
+		Features:  []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}, {Name: backendplugin.FeatureReasoningEffortValues}},
 		Factories: []backendplugin.FactoryDescriptor{{Kind: "fake", StaticCapabilities: backendplugin.CapabilitySummary{Streaming: true}}},
 	}, nil
 }
@@ -86,9 +86,9 @@ func dialEffortProbe(t *testing.T, pluginOffer backendplugin.ProtocolOffer, svc 
 func TestEffortValuesHostRoundTrip(t *testing.T) {
 	t.Parallel()
 	pluginOffer := backendplugin.ProtocolOffer{
-		Major: 1, Minor: backendplugin.ProtocolMinorReasoningEffortValues,
+		Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorReasoningEffortValues,
 		DisableTransportRetries: true,
-		Features:                []backendplugin.Feature{{Name: backendplugin.FeatureReasoningEffortValues}},
+		Features:                []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}, {Name: backendplugin.FeatureReasoningEffortValues}},
 	}
 	svc := effortValuesService{profile: backendplugin.ResolvedProfile{
 		Capabilities:          backendplugin.CapabilitySummary{Streaming: true},
@@ -130,9 +130,9 @@ func TestEffortValuesLegacyPeerStaysUnknown(t *testing.T) {
 	// service misbehaves and returns facts, the server suppresses and the
 	// host strips them, so the caller sees Unknown with normal inference.
 	pluginOffer := backendplugin.ProtocolOffer{
-		Major: 1, Minor: backendplugin.ProtocolMinorHostBoundEconomicEvidenceV2,
+		Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorHostBoundEconomicEvidenceV2,
 		DisableTransportRetries: true,
-		Features:                []backendplugin.Feature{{Name: backendplugin.FeatureHostBoundEconomicEvidenceV2}},
+		Features:                []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}, {Name: backendplugin.FeatureHostBoundEconomicEvidenceV2}},
 	}
 	svc := effortValuesService{profile: backendplugin.ResolvedProfile{
 		Capabilities:          backendplugin.CapabilitySummary{Streaming: true},
@@ -159,9 +159,9 @@ func TestEffortValuesLegacyPeerStaysUnknown(t *testing.T) {
 func TestEffortValuesInvalidServiceRejected(t *testing.T) {
 	t.Parallel()
 	pluginOffer := backendplugin.ProtocolOffer{
-		Major: 1, Minor: backendplugin.ProtocolMinorReasoningEffortValues,
+		Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorReasoningEffortValues,
 		DisableTransportRetries: true,
-		Features:                []backendplugin.Feature{{Name: backendplugin.FeatureReasoningEffortValues}},
+		Features:                []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}, {Name: backendplugin.FeatureReasoningEffortValues}},
 	}
 	svc := effortValuesService{profile: backendplugin.ResolvedProfile{
 		Capabilities:          backendplugin.CapabilitySummary{Streaming: true},
@@ -231,8 +231,8 @@ func TestEffortValuesUnnegotiatedMalformedStrippedBeforeDecode(t *testing.T) {
 	// Positive control: the same wire bytes are malformed when negotiated,
 	// so the failure is the strip, not an accidentally valid fixture.
 	negotiated := backendplugin.Negotiation{
-		Compatible: true, NegotiatedMinor: backendplugin.ProtocolMinorReasoningEffortValues,
-		EnabledFeatures: []string{backendplugin.FeatureReasoningEffortValues},
+		Compatible: true, NegotiatedMajor: backendplugin.ProtocolMajorV2, PluginMajor: backendplugin.ProtocolMajorV2, NegotiatedMinor: backendplugin.ProtocolMinorReasoningEffortValues,
+		EnabledFeatures: []string{backendplugin.FeatureOrderedItems, backendplugin.FeatureReasoningEffortValues},
 	}
 	sessNeg := host.NewSessionForTesting(&rawMisbehavingPeerClient{wire: malformedFor()}, nil, "raw-peer", negotiated)
 	if _, err := sessNeg.Resolve(context.Background(), &model); err == nil {

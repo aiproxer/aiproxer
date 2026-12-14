@@ -146,7 +146,14 @@ func newDigestWorkload(tb testing.TB, size int, scenario string, changed, enable
 		if changed && (c.Primary.Backend == "b" || scenario == "empty-retry" && n == 2) {
 			wantInstructions++
 		}
-		if len(bound.Instructions) != wantInstructions {
+		providerInstructions := len(bound.Instructions)
+		for _, item := range bound.Items {
+			if item.Kind != aipapi.ItemKindMessage || (item.Role != aipapi.RoleSystem && item.Role != aipapi.RoleDeveloper) {
+				break
+			}
+			providerInstructions++
+		}
+		if providerInstructions != wantInstructions {
 			return nil, errors.New("unexpected provider-bound instructions")
 		}
 		sample := aipapi.Event{Kind: aipapi.EventUsageDelta, InputTokens: 2, OutputTokens: 1, Accounting: aipapi.UsageAccountingMetadata{ProviderAccountKey: "account"}}

@@ -29,7 +29,8 @@
         "github.com/aiproxer/aiproxer/internal/core/modelview",
         "github.com/aiproxer/aiproxer/internal/core/safety",
         "github.com/aiproxer/aiproxer/internal/core/securesession/adapters/diag",
-        "github.com/aiproxer/aiproxer/internal/core/securesession/domain"
+        "github.com/aiproxer/aiproxer/internal/core/securesession/domain",
+        "github.com/aiproxer/aiproxer/internal/core/stream"
       ]
     },
     {
@@ -95,14 +96,15 @@
         "github.com/aiproxer/aiproxer/internal/core/routing",
         "github.com/aiproxer/aiproxer/internal/core/runtime",
         "github.com/aiproxer/aiproxer/internal/core/safety",
+        "github.com/aiproxer/aiproxer/internal/core/securesession/adapters/aipapidenial",
         "github.com/aiproxer/aiproxer/internal/core/securesession/adapters/b2bualineage",
         "github.com/aiproxer/aiproxer/internal/core/securesession/adapters/bunstore",
-        "github.com/aiproxer/aiproxer/internal/core/securesession/adapters/aipapidenial",
         "github.com/aiproxer/aiproxer/internal/core/securesession/adapters/memory",
         "github.com/aiproxer/aiproxer/internal/core/securesession/app",
         "github.com/aiproxer/aiproxer/internal/core/snapshotgen",
         "github.com/aiproxer/aiproxer/internal/core/spill",
         "github.com/aiproxer/aiproxer/internal/core/state",
+        "github.com/aiproxer/aiproxer/internal/core/stream",
         "github.com/aiproxer/aiproxer/internal/core/streamrecovery",
         "github.com/aiproxer/aiproxer/internal/core/terminalwork",
         "github.com/aiproxer/aiproxer/internal/core/terminalwork/app",

@@ -15,6 +15,14 @@ import (
 
 // DecodeAdmission bounds concurrent frontend decode work and weighted in-flight decode bytes.
 //
+// The standard distribution's concrete limiter additionally exposes a
+// queued Acquire(ctx, weight) (release func(), err error), and frontendpipe
+// uses it when the mounted admission is that limiter: requests beyond the
+// active decode width wait in a bounded FIFO queue (queue-full and
+// wait-deadline rejects map to 429 + Retry-After; ctx cancellation maps to
+// 503) before any body bytes are retained. Other implementations keep
+// fail-fast TryAcquire admission after the body read.
+//
 // TryAcquire contract:
 //   - ok=true, err=nil: capacity reserved; release is non-nil and must be called exactly once.
 //   - ok=false, err=nil: saturated / rejected without waiting; release is nil and must not be called.

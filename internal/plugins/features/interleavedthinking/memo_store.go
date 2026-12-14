@@ -46,9 +46,29 @@ type MemoStore interface {
 	LatestEntry(ctx context.Context, scope Scope) (state.MemoState, state.MemoRef, bool, error)
 }
 
+// maxMemosPerScope bounds retained memos per scope. Every finalized thinker
+// turn Puts a new entry and only the newest refs are consulted afterwards,
+// so older entries are unreachable retention; the small surplus keeps refs
+// held by concurrent race arms valid across interleaved Puts.
+const maxMemosPerScope = 8
+
+// maxRetainedScopes bounds distinct scopes held by the store. Scopes whose
+// sessions never return would otherwise retain their state for the store
+// lifetime; Put evicts the least recently mutated scope (by Put or Update)
+// past the bound. Evicted scopes read as misses, which callers already
+// handle as "no memo".
+const maxRetainedScopes = 1024
+
 type memoEntry struct {
 	state state.MemoState
 	ref   state.MemoRef
+}
+
+// scopeState is all retained state for one scope: its mutation recency and
+// its memos in Put order (oldest first, at most maxMemosPerScope).
+type scopeState struct {
+	seq     uint64
+	entries []memoEntry
 }
 
 // InMemoryMemoStore is a process-local, bounded MemoStore keyed by scope and
@@ -57,7 +77,8 @@ type InMemoryMemoStore struct {
 	mu       sync.Mutex
 	maxBytes int
 	nextKey  int64
-	byScope  map[Scope]map[string]*memoEntry
+	nextSeq  uint64
+	byScope  map[Scope]*scopeState
 }
 
 var _ MemoStore = (*InMemoryMemoStore)(nil)
@@ -67,7 +88,7 @@ var _ MemoStore = (*InMemoryMemoStore)(nil)
 func NewMemoStore(maxBytes int) *InMemoryMemoStore {
 	return &InMemoryMemoStore{
 		maxBytes: maxBytes,
-		byScope:  make(map[Scope]map[string]*memoEntry),
+		byScope:  make(map[Scope]*scopeState),
 	}
 }
 
@@ -81,22 +102,49 @@ func (s *InMemoryMemoStore) checkSize(body string) error {
 	return nil
 }
 
-func (s *InMemoryMemoStore) scopeMap(scope Scope) map[string]*memoEntry {
-	m, ok := s.byScope[scope]
-	if !ok {
-		m = make(map[string]*memoEntry)
-		s.byScope[scope] = m
-	}
-	return m
+func (s *InMemoryMemoStore) touchScopeLocked(sc *scopeState) {
+	s.nextSeq++
+	sc.seq = s.nextSeq
 }
 
-func (s *InMemoryMemoStore) lookup(scope Scope, ref state.MemoRef) (*memoEntry, bool) {
-	m, ok := s.byScope[scope]
-	if !ok {
-		return nil, false
+func (s *InMemoryMemoStore) evictOldestScopeLocked() {
+	var oldest Scope
+	var oldestSeq uint64
+	hasOldest := false
+	for scope, sc := range s.byScope {
+		if !hasOldest || sc.seq < oldestSeq {
+			oldest, oldestSeq, hasOldest = scope, sc.seq, true
+		}
 	}
-	e, ok := m[ref.Key]
-	return e, ok
+	if !hasOldest {
+		return
+	}
+	delete(s.byScope, oldest)
+}
+
+func (s *InMemoryMemoStore) scopeLocked(scope Scope) *scopeState {
+	if s.byScope == nil {
+		s.byScope = make(map[Scope]*scopeState)
+	}
+	sc, ok := s.byScope[scope]
+	if !ok {
+		sc = &scopeState{}
+		s.byScope[scope] = sc
+	}
+	return sc
+}
+
+func (s *InMemoryMemoStore) lookup(scope Scope, ref state.MemoRef) (*scopeState, *memoEntry, bool) {
+	sc, ok := s.byScope[scope]
+	if !ok {
+		return nil, nil, false
+	}
+	for i := range sc.entries {
+		if sc.entries[i].ref.Key == ref.Key {
+			return sc, &sc.entries[i], true
+		}
+	}
+	return sc, nil, false
 }
 
 func validateScopeRef(scope Scope, ref state.MemoRef) error {
@@ -123,10 +171,25 @@ func (s *InMemoryMemoStore) Put(ctx context.Context, scope Scope, st state.MemoS
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if _, present := s.byScope[scope]; !present {
+		for len(s.byScope) >= maxRetainedScopes {
+			before := len(s.byScope)
+			s.evictOldestScopeLocked()
+			if len(s.byScope) == before {
+				break
+			}
+		}
+	}
 	s.nextKey++
 	ref := state.MemoRef{Key: fmt.Sprintf("memo-%d", s.nextKey), Version: 1}
-	m := s.scopeMap(scope)
-	m[ref.Key] = &memoEntry{state: st, ref: ref}
+	sc := s.scopeLocked(scope)
+	sc.entries = append(sc.entries, memoEntry{state: st, ref: ref})
+	for len(sc.entries) > maxMemosPerScope {
+		copy(sc.entries, sc.entries[1:])
+		clear(sc.entries[len(sc.entries)-1:])
+		sc.entries = sc.entries[:len(sc.entries)-1]
+	}
+	s.touchScopeLocked(sc)
 	return ref, nil
 }
 
@@ -140,7 +203,7 @@ func (s *InMemoryMemoStore) Get(ctx context.Context, scope Scope, ref state.Memo
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	e, ok := s.lookup(scope, ref)
+	_, e, ok := s.lookup(scope, ref)
 	if !ok {
 		return state.MemoState{}, false, nil
 	}
@@ -161,13 +224,14 @@ func (s *InMemoryMemoStore) Update(ctx context.Context, scope Scope, ref state.M
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	e, ok := s.lookup(scope, ref)
+	sc, e, ok := s.lookup(scope, ref)
 	if !ok {
 		return state.MemoRef{}, ErrMemoNotFound
 	}
 	nextRef := state.MemoRef{Key: ref.Key, Version: e.ref.Version + 1}
 	e.state = st
 	e.ref = nextRef
+	s.touchScopeLocked(sc)
 	return nextRef, nil
 }
 
@@ -181,11 +245,22 @@ func (s *InMemoryMemoStore) Delete(ctx context.Context, scope Scope, ref state.M
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	m, ok := s.byScope[scope]
+	sc, ok := s.byScope[scope]
 	if !ok {
 		return nil
 	}
-	delete(m, ref.Key)
+	for i := range sc.entries {
+		if sc.entries[i].ref.Key != ref.Key {
+			continue
+		}
+		copy(sc.entries[i:], sc.entries[i+1:])
+		clear(sc.entries[len(sc.entries)-1:])
+		sc.entries = sc.entries[:len(sc.entries)-1]
+		break
+	}
+	if len(sc.entries) == 0 {
+		delete(s.byScope, scope)
+	}
 	return nil
 }
 
@@ -199,23 +274,15 @@ func (s *InMemoryMemoStore) LatestEntry(ctx context.Context, scope Scope) (state
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	m, ok := s.byScope[scope]
-	if !ok || len(m) == 0 {
+	sc, ok := s.byScope[scope]
+	if !ok || len(sc.entries) == 0 {
 		return state.MemoState{}, state.MemoRef{}, false, nil
 	}
-	var latest *memoEntry
-	for _, e := range m {
-		if latest == nil || e.ref.Version > latest.ref.Version {
-			latest = e
-		}
-	}
-	if latest == nil {
-		return state.MemoState{}, state.MemoRef{}, false, nil
-	}
+	latest := sc.entries[len(sc.entries)-1]
 	return latest.state, latest.ref, true, nil
 }
 
-// Latest returns the most recent memo state stored under scope, if any.
+// Latest returns the most recent memo state and reference stored under scope, if any.
 func (s *InMemoryMemoStore) Latest(ctx context.Context, scope Scope) (state.MemoState, bool, error) {
 	st, _, ok, err := s.LatestEntry(ctx, scope)
 	return st, ok, err

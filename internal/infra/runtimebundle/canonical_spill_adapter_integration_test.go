@@ -47,7 +47,7 @@ func TestCanonicalSpillHost_GeminiSDK(t *testing.T) {
 	}))
 	t.Cleanup(upstream.Close)
 	var stored int64
-	handler := canonicalSpillTestHandler(t, fmt.Sprintf(`server:
+	handler, _ := canonicalSpillTestHandler(t, fmt.Sprintf(`server:
   address: "127.0.0.1:0"
 continuity:
   in_memory: true
@@ -101,7 +101,7 @@ func TestCanonicalSpillHost_ExecutableCodexConnector(t *testing.T) {
 	upstream := httptest.NewServer(emulator.Handler())
 	t.Cleanup(upstream.Close)
 	var stored int64
-	handler := canonicalSpillTestHandler(t, fmt.Sprintf(`server:
+	handler, _ := canonicalSpillTestHandler(t, fmt.Sprintf(`server:
   address: "127.0.0.1:0"
 access:
   mode: single_user

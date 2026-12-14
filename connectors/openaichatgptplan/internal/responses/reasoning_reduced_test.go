@@ -38,12 +38,7 @@ func TestReasoningReplayStaysReducedByDefault(t *testing.T) {
 	}{
 		{
 			name: "message authority assistant reasoning part",
-			call: aipapi.Call{Messages: []aipapi.Message{
-				{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-					{Kind: aipapi.PartReasoning, Reasoning: &exact},
-					aipapi.TextPart("answer"),
-				}},
-			}},
+			call: aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartReasoning, Reasoning: &exact}, {Kind: aipapi.ContentPartText, Text: "answer"}}}}},
 		},
 		{
 			name: "item authority reasoning item",
@@ -76,9 +71,7 @@ func TestBaselineRequestDoesNotAskForEncryptedReasoning(t *testing.T) {
 	t.Parallel()
 	req := projectedRequest(t, responses.ProjectInput{
 		Model: fixtureModel,
-		Call: aipapi.Call{Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}},
-		}},
+		Call:  aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}}},
 	})
 	body := decodedBody(t, req)
 	if _, ok := body["include"]; ok {

@@ -345,3 +345,121 @@ func TestWalkProductionGoFiles_MutationIsolated(t *testing.T) {
 		t.Fatalf("WalkProductionGoFiles cache was mutated across runs for %s", targetRel)
 	}
 }
+
+type goListPackage struct {
+	ImportPath string   `json:"ImportPath"`
+	Standard   bool     `json:"Standard"`
+	Imports    []string `json:"Imports"`
+}
+
+// forbiddenDep is a substring match against ImportPath from `go list -deps -test=false`.
+type forbiddenDep struct {
+	Substr string
+	ErrMsg string
+}
+
+func assertDepsExcludeForbidden(t *testing.T, patterns []string, rules []forbiddenDep) {
+	t.Helper()
+	args := append([]string{"-deps", "-test=false", "-json"}, patterns...)
+	out, err := cachedGoList(t, args...)
+	if err != nil {
+		t.Fatalf("go list: %v", err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(out))
+	for dec.More() {
+		var pkg goListPackage
+		if err := dec.Decode(&pkg); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if pkg.Standard {
+			continue
+		}
+		for _, r := range rules {
+			if strings.Contains(pkg.ImportPath, r.Substr) {
+				t.Fatalf("%s: %s", r.ErrMsg, pkg.ImportPath)
+			}
+		}
+	}
+}
+
+// assertDirectImportsExclude checks that the package at pattern has no direct
+// production imports (Imports field, not Deps) containing substr.
+func assertDirectImportsExclude(t *testing.T, pattern, substr, errMsg string) {
+	t.Helper()
+	out, err := cachedGoList(t, "-test=false", "-json", pattern)
+	if err != nil {
+		t.Fatalf("go list: %v", err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(out))
+	for dec.More() {
+		var pkg goListPackage
+		if err := dec.Decode(&pkg); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		for _, imp := range pkg.Imports {
+			if strings.Contains(imp, substr) {
+				t.Fatalf("%s: %s directly imports %s", errMsg, pkg.ImportPath, imp)
+			}
+		}
+	}
+}
+
+// assertDirectImportsExcludeExcept is like assertDirectImportsExclude but skips
+// packages whose import path contains exemptSubstr (legitimate consumers), so a
+// recursive pattern can cover a whole tree while exempting the intended consumer.
+func assertDirectImportsExcludeExcept(t *testing.T, pattern, substr, exemptSubstr, errMsg string) {
+	t.Helper()
+	out, err := cachedGoList(t, "-test=false", "-json", pattern)
+	if err != nil {
+		t.Fatalf("go list: %v", err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(out))
+	for dec.More() {
+		var pkg goListPackage
+		if err := dec.Decode(&pkg); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if strings.Contains(pkg.ImportPath, exemptSubstr) {
+			continue
+		}
+		for _, imp := range pkg.Imports {
+			if strings.Contains(imp, substr) {
+				t.Fatalf("%s: %s directly imports %s", errMsg, pkg.ImportPath, imp)
+			}
+		}
+	}
+}
+
+// assertDirectImportsExcludeRules checks that no package matched by patterns
+// directly imports a forbidden substring. It fails when no package matches,
+// so a mistyped pattern cannot pass vacuously.
+func assertDirectImportsExcludeRules(t *testing.T, patterns []string, rules []forbiddenDep) {
+	t.Helper()
+	args := append([]string{"-json", "-test=false"}, patterns...)
+	out, err := cachedGoList(t, args...)
+	if err != nil {
+		t.Fatalf("go list %v: %v", patterns, err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(out))
+	pkgs := 0
+	for dec.More() {
+		var pkg goListPackage
+		if err := dec.Decode(&pkg); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		pkgs++
+		if strings.HasSuffix(pkg.ImportPath, "_test") {
+			continue
+		}
+		for _, imp := range pkg.Imports {
+			for _, r := range rules {
+				if strings.Contains(imp, r.Substr) {
+					t.Fatalf("%s: forbidden import %q in %q", r.ErrMsg, imp, pkg.ImportPath)
+				}
+			}
+		}
+	}
+	if pkgs == 0 {
+		t.Fatalf("go list returned no packages for %v", patterns)
+	}
+}

@@ -12,6 +12,7 @@ import (
 )
 
 func TestBetterLeaksLiteralCandidatesRequireOriginalFragmentBytes(t *testing.T) {
+	t.Parallel()
 	raw := []byte("literal-secret\nother-secret")
 	findings := []betterLeaksFinding{{
 		Location: "messages[0].parts[0]",
@@ -44,6 +45,7 @@ func TestBetterLeaksLiteralCandidatesRequireOriginalFragmentBytes(t *testing.T) 
 }
 
 func TestBetterLeaksLiteralCandidatesRespectSameLocationFieldIdentity(t *testing.T) {
+	t.Parallel()
 	const token = "literal-secret"
 	findings := []betterLeaksFinding{{
 		Location: "messages[0].parts[0]",
@@ -65,6 +67,7 @@ func TestBetterLeaksLiteralCandidatesRespectSameLocationFieldIdentity(t *testing
 }
 
 func TestBetterLeaksRewriteMatcherRedactsLiteralAndPreservesPrefix(t *testing.T) {
+	t.Parallel()
 	const token = adapterGitHubToken
 	matcher, err := newBetterLeaksRewriteMatcher(engine.AsMatcher(engine.NewMatcherWithOptions(nil, engine.MatcherOptions{
 		PreserveKnownPrefixes: true,
@@ -91,6 +94,7 @@ func TestBetterLeaksRewriteMatcherRedactsLiteralAndPreservesPrefix(t *testing.T)
 }
 
 func TestBetterLeaksRewriteMatcherRedactsOnlyVerifiedTextOccurrence(t *testing.T) {
+	t.Parallel()
 	const token = "same-secret"
 	raw := []byte("detected=" + token + " undetected=" + token)
 	start := bytes.Index(raw, []byte(token))
@@ -128,6 +132,7 @@ func TestBetterLeaksRewriteMatcherRedactsOnlyVerifiedTextOccurrence(t *testing.T
 }
 
 func TestBetterLeaksRewriteMatcherRedactsOnlyVerifiedJSONToken(t *testing.T) {
+	t.Parallel()
 	const token = "same-secret"
 	raw := []byte(`{"detected":"same-secret","undetected":"same-secret"}`)
 	start := bytes.Index(raw, []byte(token))
@@ -167,6 +172,7 @@ func TestBetterLeaksRewriteMatcherRedactsOnlyVerifiedJSONToken(t *testing.T) {
 }
 
 func TestBetterLeaksRewriteMatcherPreservesExactMaskAndRedactsRemainingTextOverlap(t *testing.T) {
+	t.Parallel()
 	const (
 		exactToken = "strict-secret"
 		wholeToken = "strict-secret-tail"
@@ -210,6 +216,7 @@ func TestBetterLeaksRewriteMatcherPreservesExactMaskAndRedactsRemainingTextOverl
 }
 
 func TestBetterLeaksRewriteMatcherPreservesExactMaskAndRedactsRemainingJSONOverlap(t *testing.T) {
+	t.Parallel()
 	const (
 		exactToken = "strict-secret"
 		wholeToken = "strict-secret-tail"
@@ -253,6 +260,7 @@ func TestBetterLeaksRewriteMatcherPreservesExactMaskAndRedactsRemainingJSONOverl
 }
 
 func TestBetterLeaksRewriteMatcherRedactsPartialDiscoveryOverlapWithoutTouchingUnrelatedText(t *testing.T) {
+	t.Parallel()
 	const (
 		firstToken  = "prefix-secret"
 		secondToken = "secret-tail"
@@ -291,6 +299,7 @@ func TestBetterLeaksRewriteMatcherRedactsPartialDiscoveryOverlapWithoutTouchingU
 }
 
 func TestGuard_BetterLeaksLogDetectorFailureDecisionValidatesWithoutFindings(t *testing.T) {
+	t.Parallel()
 	services, err := BuildGenerationServices(DetectorPolicy{
 		BetterLeaks: BetterLeaksPolicy{
 			Enabled:           true,
@@ -327,6 +336,7 @@ func TestGuard_BetterLeaksLogDetectorFailureDecisionValidatesWithoutFindings(t *
 }
 
 func TestGuard_BetterLeaksDiscoveryDoesNotRequireExactMatcherResolver(t *testing.T) {
+	t.Parallel()
 	services, err := BuildGenerationServices(DetectorPolicy{
 		BetterLeaks: BetterLeaksPolicy{
 			Enabled:           true,
@@ -352,6 +362,7 @@ func TestGuard_BetterLeaksDiscoveryDoesNotRequireExactMatcherResolver(t *testing
 }
 
 func TestGuard_BetterLeaksExactOverlapUsesOneCanonicalFinding(t *testing.T) {
+	t.Parallel()
 	const token = adapterGitHubToken
 	cat, err := engine.BuildCatalog([]engine.CatalogInput{{
 		Name:              "GITHUB_TOKEN",
@@ -394,6 +405,7 @@ func TestGuard_BetterLeaksExactOverlapUsesOneCanonicalFinding(t *testing.T) {
 }
 
 func TestGuard_BetterLeaksMultipartLiteralComponentsReachRewriteBridge(t *testing.T) {
+	t.Parallel()
 	services, err := BuildGenerationServices(DetectorPolicy{
 		BetterLeaks: BetterLeaksPolicy{
 			Enabled:           true,

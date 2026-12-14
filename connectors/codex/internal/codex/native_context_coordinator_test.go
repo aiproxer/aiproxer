@@ -61,10 +61,7 @@ func TestNativeContextCoordinator_PreparesAfterSelectedIdentityAndMarker(t *test
 	t.Parallel()
 	call := aipapi.Call{
 		Session: aipapi.SessionRef{AuthoritativeSessionID: "proxy-session"},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("old")}},
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("latest")}},
-		},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "old"}}}, {Kind: aipapi.ItemKindMessage, ID: "m2", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "latest"}}}},
 	}
 	payload := Payload{Model: "selected-model", Input: []inputItem{textMessageItem{Type: "message", Role: "user", Content: "old"}}}
 	var got CompactionRequest
@@ -387,9 +384,9 @@ func TestNativeContextCoordinator_CheckpointOverCheckpointExcludesCurrentTail(t 
 		Account: Config{AccountID: "account"},
 		Model:   "model", MarkerEligible: true, ClientFamily: "codex", ConversationID: "conversation",
 	}
-	base.Call = aipapi.Call{Session: aipapi.SessionRef{AuthoritativeSessionID: "session"}, Messages: []aipapi.Message{
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("old history")}},
-		nativeText(aipapi.RoleUser, olderTail),
+	base.Call = aipapi.Call{Session: aipapi.SessionRef{AuthoritativeSessionID: "session"}, Items: []aipapi.Item{
+		{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "old history"}}},
+		{Kind: aipapi.ItemKindMessage, ID: "m2", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: olderTail}}},
 	}}
 	if prepared, err := coord.Prepare(context.Background(), base); err != nil {
 		t.Fatal(err)
@@ -397,11 +394,11 @@ func TestNativeContextCoordinator_CheckpointOverCheckpointExcludesCurrentTail(t 
 		t.Fatalf("first preparation did not compact: %+v", prepared)
 	}
 
-	base.Call.Messages = append(
-		base.Call.Messages,
-		nativeText(aipapi.RoleAssistant, "prior response"),
-		nativeText(aipapi.RoleUser, currentTail),
-		nativeText(aipapi.RoleAssistant, "current response"),
+	base.Call.Items = append(
+		base.Call.Items,
+		aipapi.Item{Kind: aipapi.ItemKindMessage, ID: "m3", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "prior response"}}},
+		aipapi.Item{Kind: aipapi.ItemKindMessage, ID: "m4", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: currentTail}}},
+		aipapi.Item{Kind: aipapi.ItemKindMessage, ID: "m5", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "current response"}}},
 	)
 	if prepared, err := coord.Prepare(context.Background(), base); err != nil {
 		t.Fatal(err)
@@ -437,10 +434,7 @@ func testCoordinator(t *testing.T, compactor nativeCompactionClient, _ bool) *Na
 }
 
 func testCoordinatorCall() aipapi.Call {
-	return aipapi.Call{Session: aipapi.SessionRef{AuthoritativeSessionID: "proxy-session"}, Messages: []aipapi.Message{
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("history")}},
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("latest")}},
-	}}
+	return aipapi.Call{Session: aipapi.SessionRef{AuthoritativeSessionID: "proxy-session"}, Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "history"}}}, {Kind: aipapi.ItemKindMessage, ID: "m2", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "latest"}}}}}
 }
 
 func testCoordinatorCallWithoutAuthority() aipapi.Call {

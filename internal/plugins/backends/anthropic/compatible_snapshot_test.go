@@ -87,10 +87,7 @@ func customAnthropicNode(t *testing.T, base, root string) yaml.Node {
 func openCustomAnthropic(t *testing.T, be execbackend.Backend) string {
 	t.Helper()
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "claude-3-5-haiku-20241022"}}
 	es, err := be.Open(context.Background(), call, cand)

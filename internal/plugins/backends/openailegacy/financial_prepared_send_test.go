@@ -88,11 +88,8 @@ func bf403NonReasoningProfile() *backend.FinancialProfile {
 
 func bf403Call(streaming bool) aipapi.Call {
 	call := aipapi.Call{
-		ID: "bf403-call",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("authorize the final payload")},
-		}},
+		ID:    "bf403-call",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "authorize the final payload"}}}},
 	}
 	if !streaming {
 		call.Invocation.TransportMode = aipapi.TransportModeNonStreaming
@@ -754,8 +751,8 @@ func TestFinancialSafetyBF403(t *testing.T) {
 			control := &bf403Control{}
 			be := bf403NewBackend(srv, bf403Profile(), nil)
 			call := bf403Call(true)
-			call.Messages[0].Parts = append(call.Messages[0].Parts, aipapi.Part{
-				Kind: aipapi.PartImageRef, ImageRef: "https://example.invalid/probe.png", ImageMIME: "image/png",
+			call.Items[0].Content = append(call.Items[0].Content, aipapi.ContentPart{
+				Kind: aipapi.ContentPartImageRef, ImageRef: "https://example.invalid/probe.png", ImageMIME: "image/png",
 			})
 			ctx := billing.WithPreparedSendControl(context.Background(), control)
 			_, err := be.Open(ctx, call, bf403Candidate())

@@ -41,9 +41,10 @@ func TestExecutorView_PrePublicationALegCancelSurvivesReload(t *testing.T) {
 
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "dogfood-local:stub-default"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("create pre-publication A-leg")},
+		Items: []aipapi.Item{{
+			Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "create pre-publication A-leg"}},
 		}},
 	}
 	oldStream, err := view.Execute(context.Background(), call)
@@ -89,9 +90,10 @@ func TestExecutorView_PrePublicationALegCancelSurvivesReload(t *testing.T) {
 	// Same ExecutorView must still reach process-owned dispatch for the new generation.
 	call2 := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "dogfood-local:stub-default"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("post-reload generation")},
+		Items: []aipapi.Item{{
+			Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "post-reload generation"}},
 		}},
 	}
 	newStream, err := view.Execute(context.Background(), call2)

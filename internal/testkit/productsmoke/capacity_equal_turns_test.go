@@ -12,6 +12,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/aiproxer/aiproxer/internal/testkit/capacity"
 )
 
 type capacityTestTransport func(*http.Request) (*http.Response, error)
@@ -19,15 +21,15 @@ type capacityTestTransport func(*http.Request) (*http.Response, error)
 func (f capacityTestTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestCapacityEqualTurnsReplayAcrossPhasesAndFailure(t *testing.T) {
-	for _, workload := range []string{CapacityWorkloadCold, CapacityWorkloadSession} {
+	for _, workload := range []string{capacity.CapacityWorkloadCold, capacity.CapacityWorkloadSession} {
 		t.Run(workload, func(t *testing.T) {
 			plan := sessionTestPlan("openai-legacy")
-			if workload == CapacityWorkloadCold {
+			if workload == capacity.CapacityWorkloadCold {
 				plan.Workload, plan.Session = workload, nil
 				other := plan.Shapes[0]
 				other.Name, other.BodyBytes = "large", 8192
 				plan.Shapes = append(plan.Shapes, other)
-				plan.Mix = append(plan.Mix, CapacityMix{Shape: other.Name, Weight: 1})
+				plan.Mix = append(plan.Mix, capacity.CapacityMix{Shape: other.Name, Weight: 1})
 			}
 			plan.Load.TurnsPerWorker = 12
 			plan.Load.WarmupSeconds = 0
@@ -90,7 +92,7 @@ func TestCapacityEqualTurnsReplayAcrossPhasesAndFailure(t *testing.T) {
 						}
 					}
 				}
-				if workload == CapacityWorkloadSession && (result.Session == nil || result.Session.Starts <= concurrency || result.Session.Resets == 0 || result.Session.Turns != 36) {
+				if workload == capacity.CapacityWorkloadSession && (result.Session == nil || result.Session.Starts <= concurrency || result.Session.Resets == 0 || result.Session.Turns != 36) {
 					t.Fatalf("missing session starts/resets: %+v", result.Session)
 				}
 			}
@@ -100,7 +102,7 @@ func TestCapacityEqualTurnsReplayAcrossPhasesAndFailure(t *testing.T) {
 
 func TestCapacityEqualTurnsWaitsForUpstreamDrain(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		plan := minimalCapacityPlan()
+		plan := capacity.MinimalCapacityPlan()
 		plan.Load.TurnsPerWorker = 1
 		upstream := &capacityUpstream{}
 		client := newCapacityClient(t, &plan, "http://capacity.invalid", 1, false, 1)
@@ -125,7 +127,7 @@ func TestCapacityEqualTurnsWaitsForUpstreamDrain(t *testing.T) {
 
 func TestCapacityEqualTurnsDeadlineDoesNotClaimPartialWork(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		plan := minimalCapacityPlan()
+		plan := capacity.MinimalCapacityPlan()
 		plan.Load.TurnsPerWorker = 3
 		plan.Load.DurationSeconds = 1
 		plan.Load.DrainSeconds = 1

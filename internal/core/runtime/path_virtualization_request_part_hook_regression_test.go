@@ -350,9 +350,9 @@ type hookRegScan struct {
 
 // hookRegMeasure scans one canonical call's selected path-bearing argument documents.
 //
-// The scan walks both canonical authorities, so the measurement is a statement about the
-// backend-bound request rather than about whichever representation candidate adaptation
-// happened to choose. alias is the alias this feature derives from the authoritative
+// The scan walks the normalized item trajectory, so the measurement is a statement about
+// the backend-bound request rather than about whichever representation candidate
+// adaptation happened to choose. alias is the alias this feature derives from the authoritative
 // project root; it is compared, never formatted.
 func hookRegMeasure(call aipapi.Call, alias string) hookRegScan {
 	out := hookRegScan{validArgs: true, shapeKept: true}
@@ -363,19 +363,15 @@ func hookRegMeasure(call aipapi.Call, alias string) hookRegScan {
 	out.callBytes = len(raw)
 
 	documents := make([][]byte, 0, 4)
-	for _, msg := range call.Messages {
-		for _, part := range msg.Parts {
-			if part.Kind != aipapi.PartJSON || part.ToolCallID == "" || len(part.Content) == 0 {
-				continue
+	for _, item := range aipapi.NormalizedItems(call) {
+		if item.ToolCall != nil && len(item.ToolCall.Arguments) > 0 {
+			documents = append(documents, []byte(item.ToolCall.Arguments))
+		}
+		for _, part := range item.Content {
+			if part.Kind == aipapi.ContentPartJSON && len(part.Text) > 0 {
+				documents = append(documents, []byte(part.Text))
 			}
-			documents = append(documents, part.Content)
 		}
-	}
-	for _, item := range call.Items {
-		if item.ToolCall == nil || len(item.ToolCall.Arguments) == 0 {
-			continue
-		}
-		documents = append(documents, []byte(item.ToolCall.Arguments))
 	}
 	out.documents = len(documents)
 
@@ -584,10 +580,6 @@ type hookRegScenario struct {
 	// trajectory lineage and requirements.md 5.10 requires that to fail closed.
 	lateShaper bool
 
-	// perturbation is an additional request-part participant that runs BEFORE the
-	// feature hook and structurally alters the trajectory. Nil installs none.
-	perturbation sdkhooks.RequestPartHook
-
 	// withLatePass selects whether the real late pass contributes. The control run
 	// keeps the marker wired and hands it a typed nil of the real pass type, so the
 	// request-part stage is reached and recorded identically and the run is exactly
@@ -606,23 +598,6 @@ func hookRegStandardScenario(t *testing.T, withLatePass bool) hookRegScenario {
 		snapshot:     func(*testing.T) conversationprojection.Snapshot { return twoPassSnapshot(t) },
 		lateShaper:   true,
 		withLatePass: withLatePass,
-	}
-}
-
-// hookRegDriftScenario wires Task 1.3's anchor-drift fixture - one never_backend note
-// plus one ACTIVE after-message steering overlay anchored, under the strict fail-closed
-// policy, on the PRE-virtualization identity of a path-bearing message - into the same
-// harness. The anchored message is the one the real early pass rewrites, which is
-// exactly the shape requirements.md 5.9 and 5.10 are about.
-func hookRegDriftScenario(t *testing.T, label string, anchor aipapi.Message, resolver func(*testing.T) *pathvirtualization.Resolver, perturbation sdkhooks.RequestPartHook) hookRegScenario {
-	t.Helper()
-	return hookRegScenario{
-		label:        label,
-		call:         func() *aipapi.Call { return driftIngressCall(anchor) },
-		snapshot:     func(*testing.T) conversationprojection.Snapshot { return driftSnapshot(t, anchor) },
-		resolver:     resolver,
-		perturbation: perturbation,
-		withLatePass: true,
 	}
 }
 
@@ -670,12 +645,6 @@ func hookRegRun(t *testing.T, scenario hookRegScenario) hookRegObservation {
 	partHooks := make([]sdkhooks.RequestPartHook, 0, 3)
 	if scenario.lateShaper {
 		partHooks = append(partHooks, &hookRegShaping{})
-	}
-	if scenario.perturbation != nil {
-		// The perturbation sorts below every shipped request-part order and below the
-		// feature hook's fixed order, so the chain really runs
-		// shaper-then-perturbation-then-feature-hook.
-		partHooks = append(partHooks, scenario.perturbation)
 	}
 	partHooks = append(partHooks, &hookRegPartMarker{rec: rec, real: late})
 
@@ -1117,75 +1086,6 @@ func TestOutboundAttempt_LatePassIsArmedByTheRuntimesPinnedWorkspaceAlone(t *tes
 // root are compared, never formatted, and the workspace tag is derived in-test only.
 // ---------------------------------------------------------------------------
 
-// hookRegPerturbationOrder places the fixture's structural perturbation immediately
-// after its late shaper and far below the feature hook's fixed order, so the chain
-// really runs shaper-then-perturbation-then-feature-hook.
-const hookRegPerturbationOrder = hookRegShapingOrder + 1
-
-// hookRegPerturbation is the fixture's structural-perturbation participant. It is not
-// a rewriter and it is not a path hazard: its whole job is to make the trajectory
-// structurally ambiguous AFTER the early pass has already virtualized the anchored
-// message, so the final reassertion has to refuse to carry the placement forward.
-//
-// It also records the two guards the negative assertions depend on: that the anchored
-// message was locatable, and that its content-derived identity had ALREADY drifted by
-// the time the perturbation ran. Without the second guard a passing denial could be a
-// fixture artifact rather than a lineage refusal.
-type hookRegPerturbation struct {
-	label  string
-	loc    driftLocator
-	stored conversationprojection.MessageAnchor
-	apply  func(call *aipapi.Call)
-
-	mu             sync.Mutex
-	locatorFound   bool
-	identityDrift  bool
-	applied        bool
-	mutatedMessage int
-}
-
-// hookRegPerturbationFor builds the perturbation for one anchored surface.
-func hookRegPerturbationFor(t *testing.T, label string, anchor aipapi.Message, loc driftLocator, apply func(call *aipapi.Call)) *hookRegPerturbation {
-	t.Helper()
-	return &hookRegPerturbation{
-		label:  label,
-		loc:    loc,
-		stored: driftStoredAnchor(t, anchor),
-		apply:  apply,
-	}
-}
-
-func (p *hookRegPerturbation) ID() string {
-	return "path-virtualization-lineage-perturbation-" + p.label
-}
-func (p *hookRegPerturbation) Order() int                        { return hookRegPerturbationOrder }
-func (p *hookRegPerturbation) FailureMode() sdkhooks.FailureMode { return sdkhooks.FailOpen }
-
-func (p *hookRegPerturbation) HandleRequestParts(_ context.Context, call *aipapi.Call, _ sdkhooks.PartMeta) error {
-	if call == nil {
-		return nil
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if msg, found := driftFindAnchor(*call, p.loc); found {
-		p.locatorFound = true
-		if id, err := conversationprojection.MessageIdentityOf(msg); err == nil {
-			p.identityDrift = id != p.stored.Identity
-		}
-	}
-	before := len(call.Messages)
-	p.apply(call)
-	p.applied = true
-	p.mutatedMessage = len(call.Messages) - before
-	return nil
-}
-
-func (p *hookRegPerturbation) observation() (locatorFound, identityDrift, applied bool, delta int) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.locatorFound, p.identityDrift, p.applied, p.mutatedMessage
-}
-
 // hookRegViewObserver records the final conversation-view stage for BOTH outcomes.
 //
 // The shared Task 1.3 observer marks the reassertion checkpoint only on a SUCCESSFUL
@@ -1203,94 +1103,6 @@ func (o *hookRegViewObserver) OnProjectionFailure(stage string) {
 	if stage == conversationprojection.StageFinal {
 		o.rec.mark(twoPassCheckpointViewReassert)
 	}
-}
-
-// hookRegSteeringAfterAnchor measures one backend-bound call's steering placement
-// relative to its anchored message, reusing Task 1.3's content-free locator.
-func hookRegSteeringAfterAnchor(call aipapi.Call, loc driftLocator) (copies int, immediatelyAfter bool) {
-	return driftSteeringPlacement(call, loc)
-}
-
-// The six structural perturbations. Each one changes the trajectory in exactly one
-// documented way. The equal-cardinality cases are the anti-ordinal oracle: they keep
-// every frozen ordinal slot occupied, so an implementation that relocated the overlay
-// by position would succeed and be caught here instead.
-var (
-	// An appended complete message grows the trajectory beyond the frozen baseline.
-	hookRegInsertMessage = func(call *aipapi.Call) {
-		call.Messages = append(call.Messages, aipapi.Message{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("lineage-perturbation-inserted")},
-		})
-	}
-
-	// Removing the leading path-free control message shrinks the trajectory.
-	hookRegDeleteMessage = func(call *aipapi.Call) {
-		call.Messages = call.Messages[1:]
-	}
-
-	// Prepending a system message while removing the leading control message keeps the
-	// trajectory length IDENTICAL while changing the role at the frozen leading slot, so
-	// the anchored message no longer occupies the ordinal its frozen anchor named.
-	hookRegRoleShift = func(call *aipapi.Call) {
-		rest := call.Messages[1:]
-		call.Messages = append([]aipapi.Message{{
-			Role:  aipapi.RoleSystem,
-			Parts: []aipapi.Part{aipapi.TextPart("lineage-perturbation-system")},
-		}}, rest...)
-	}
-
-	// Swapping the anchored message with its predecessor keeps every ordinal occupied but
-	// changes the structure at both frozen slots.
-	hookRegReorder = func(call *aipapi.Call) {
-		call.Messages[0], call.Messages[1] = call.Messages[1], call.Messages[0]
-	}
-
-	// Changing the anchored message's ordered part kind is a structural change even
-	// though the trajectory length, the role, and the message count are untouched.
-	hookRegPartKindChange = func(call *aipapi.Call) {
-		for mi := range call.Messages {
-			for pi := range call.Messages[mi].Parts {
-				part := &call.Messages[mi].Parts[pi]
-				if part.Kind != aipapi.PartJSON {
-					continue
-				}
-				part.Kind = aipapi.PartText
-				part.Text = "lineage-perturbation-kind-changed"
-				part.Content = nil
-				return
-			}
-		}
-	}
-
-	// Renaming the anchored part's stable tool-call ID is a stable-identity change the
-	// lineage proof compares and identity alone cannot see, because a legacy PartJSON
-	// atom omits the tool-call ID's neighbours from the hashed content.
-	hookRegToolCallIDChange = func(call *aipapi.Call) {
-		for mi := range call.Messages {
-			for pi := range call.Messages[mi].Parts {
-				part := &call.Messages[mi].Parts[pi]
-				if part.Kind != aipapi.PartJSON {
-					continue
-				}
-				part.ToolCallID = "lineage-perturbation-renamed"
-				return
-			}
-		}
-	}
-)
-
-// hookRegCallFromBody rebuilds a canonical call from an already-serialized backend-bound
-// body so the per-turn buffer can be measured the same way as Backend.Open.
-func hookRegCallFromBody(body []byte) aipapi.Call {
-	var call aipapi.Call
-	if len(body) == 0 {
-		return call
-	}
-	if err := json.Unmarshal(body, &call); err != nil {
-		return aipapi.Call{}
-	}
-	return call
 }
 
 // TestOutboundAttempt_RequestPartHookPreservesVirtualizedAnchoredHistoryThroughBackendOpen

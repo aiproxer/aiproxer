@@ -24,12 +24,12 @@ func TestTurnStageBlobAdmissionParity(t *testing.T) {
 					withdraw()
 				}
 				call := runnerTestCall("")
-				call.Messages[0].Parts[0].TextBlob = blob
+				call.Items[0].Content[0].TextBlob = blob
 				unavailable, invoked := 0, 0
 				fixture := scopedAdmissionFixture{
 					admissionFixture: admissionFixture{id: "fixture", run: func(_ context.Context, target *aipapi.Call, _ prerequest.Meta) (prerequest.Decision, error) {
 						invoked++
-						if part := target.Messages[0].Parts[0]; part.Text != text || part.TextBlob != nil {
+						if part := target.Items[0].Content[0]; part.Text != text || part.TextBlob != nil {
 							t.Errorf("admission received incomplete callback view: %+v", part)
 						}
 						return prerequest.Allow(), nil
@@ -45,7 +45,7 @@ func TestTurnStageBlobAdmissionParity(t *testing.T) {
 				} else if err != nil || invoked != 1 || unavailable != 0 {
 					t.Errorf("valid input: err=%v invoked=%d unavailable=%d", err, invoked, unavailable)
 				}
-				if part := call.Messages[0].Parts[0]; part.Text != "" || part.TextBlob != blob {
+				if part := call.Items[0].Content[0]; part.Text != "" || part.TextBlob != blob {
 					t.Errorf("original inline/blob representation was not preserved: %+v", part)
 				}
 			}
@@ -68,13 +68,13 @@ func TestPreOpenValidatorBlobParity(t *testing.T) {
 				withdraw()
 			}
 			call := runnerTestCall("")
-			call.Messages[0].Parts[0].TextBlob = blob
+			call.Items[0].Content[0].TextBlob = blob
 			unavailable, invoked := 0, 0
 			// Binding posture ensures both pre-accounting and final invocations evaluate.
 			tr := preOpenEvidenceFixture{attemptStageFixture: attemptStageFixture{admissionFixture{id: "fixture"}}, scopedFixture: scopedFixture{mode: hooks.FailClosed, unavailable: &unavailable}}
 			check := blobPreOpenCheck(func(_ context.Context, target aipapi.Call, _ request.PreOpenMeta) (string, error) {
 				invoked++
-				if part := target.Messages[0].Parts[0]; part.Text != text || part.TextBlob != nil {
+				if part := target.Items[0].Content[0]; part.Text != text || part.TextBlob != nil {
 					t.Errorf("validator received incomplete callback view: %+v", part)
 				}
 				return "checked", nil
@@ -87,7 +87,7 @@ func TestPreOpenValidatorBlobParity(t *testing.T) {
 			} else if err != nil || invoked != 1 || unavailable != 0 {
 				t.Errorf("valid input: err=%v invoked=%d unavailable=%d", err, invoked, unavailable)
 			}
-			if part := call.Messages[0].Parts[0]; part.Text != "" || part.TextBlob != blob {
+			if part := call.Items[0].Content[0]; part.Text != "" || part.TextBlob != blob {
 				t.Errorf("original representation changed: %+v", part)
 			}
 		}

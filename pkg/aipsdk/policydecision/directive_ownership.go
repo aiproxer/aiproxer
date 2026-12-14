@@ -14,7 +14,6 @@ const (
 	DirectiveRegionUnknown      = aipapi.AuthorityUnknown
 	DirectiveRegionItems        = aipapi.AuthorityItems
 	DirectiveRegionInstructions = aipapi.AuthorityInstructions
-	DirectiveRegionMessages     = aipapi.AuthorityMessages
 )
 
 // DirectivePosition identifies one occurrence, not a matching text or item ID.
@@ -90,7 +89,7 @@ func validDirectiveOwnership(facts DirectiveOwnership) bool {
 	identities := make(map[uint64]bool, len(facts.Owned))
 	for _, owned := range facts.Owned {
 		pos := owned.Position
-		if owned.ID == 0 || pos.Region < DirectiveRegionItems || pos.Region > DirectiveRegionMessages || pos.Index < 0 || pos.Index >= aipapi.MaxItems || positions[pos] || identities[owned.ID] {
+		if owned.ID == 0 || pos.Region < DirectiveRegionItems || pos.Region > DirectiveRegionInstructions || pos.Index < 0 || pos.Index >= aipapi.MaxItems || positions[pos] || identities[owned.ID] {
 			return false
 		}
 		positions[pos], identities[owned.ID] = true, true

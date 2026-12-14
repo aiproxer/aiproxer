@@ -28,7 +28,6 @@ func TestContentExtensionMetadataPreservedThroughInvocationProto(t *testing.T) {
 
 	dto := Invocation{}
 	ApplyOrderedItemWire(&dto, call)
-	dto.ItemAuthority = true
 	if got := dto.Items[0].Content[0].ExtensionNamespace; got == nil || *got != ns {
 		t.Fatalf("namespace metadata lost: %#v", got)
 	}
@@ -64,7 +63,7 @@ func TestContentExtensionMetadataPreservedThroughInvocationProto(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	canonical, err := contentPartFromInvocationDTO(partDTO, "test")
+	canonical, err := contentPartFromInvocationDTO(partDTO, invocationItem(0))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -16,18 +16,15 @@ func TestRawResultPresence_PathRewriteUsesJSONSelectors(t *testing.T) {
 	}}, nil)
 	for _, spilled := range []bool{false, true} {
 		raw := "{\"matches\":[\"" + fixtureTarget + "\"],\"unselected\":\"" + fixtureTarget + "\"}"
-		part := aipapi.Part{Kind: aipapi.PartToolResult, ToolCallID: "c", ToolName: "glob_files", Content: []byte(raw)}
+		result := &aipapi.ToolResultItem{CallID: "c", Name: "glob_files", Output: raw, RawOutput: true}
 		if spilled {
-			part.ContentBlob, _ = blobfixture.New(t, raw)
-			part.Content = nil
+			result.OutputBlob, _ = blobfixture.New(t, raw)
+			result.Output = ""
 		}
-		source := aipapi.Call{Messages: []aipapi.Message{
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartJSON, ToolCallID: "c", ToolName: "glob_files", Content: []byte("{}")}}},
-			{Role: aipapi.RoleTool, Parts: []aipapi.Part{part}},
+		ordered := aipapi.Call{Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindToolCall, ID: "m1", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "c", Name: "glob_files", Arguments: string([]byte("{}"))}},
+			{Kind: aipapi.ItemKindToolResult, ID: "m2", Status: aipapi.ItemStatusCompleted, ToolResult: result},
 		}}
-		items, _, err := aipapi.ProjectLegacyToOrderedItems(source, aipapi.DefaultOrderedItemProjectionTarget())
-		require.NoError(t, err)
-		ordered := aipapi.Call{Items: items}
 		before := aipapi.CloneCall(ordered)
 		got, stats, err := rewriter.RewriteCall(&ordered)
 		require.NoError(t, err)

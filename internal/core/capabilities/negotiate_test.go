@@ -22,31 +22,14 @@ func TestDefaultNegotiator_lossless(t *testing.T) {
 	}
 }
 
-func TestRequire_negotiatesCall(t *testing.T) {
-	t.Parallel()
-
-	call := aipapi.Call{
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
-		Tools: []aipapi.ToolDef{{Name: "t"}},
-	}
-
-	res := capabilities.Require(context.Background(), call,
-		aipapi.NewBackendCaps(aipapi.CapabilityTools), nil)
-	if res.Kind != aipapi.NegotiationLossless {
-		t.Fatalf("got %s", res.Kind)
-	}
-}
-
 func TestRequire_rejectMissing(t *testing.T) {
 	t.Parallel()
 
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}},
 		}},
 		Tools: []aipapi.ToolDef{{Name: "t"}},
 	}

@@ -19,6 +19,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/modelregistry"
 	ssessiondiag "github.com/aiproxer/aiproxer/internal/core/securesession/adapters/diag"
 	"github.com/aiproxer/aiproxer/internal/core/spill"
+	"github.com/aiproxer/aiproxer/internal/core/stream"
 	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/internal/infra/metrics"
 	"github.com/aiproxer/aiproxer/internal/pluginreg"
@@ -53,8 +54,10 @@ type HTTPCoreInput struct {
 
 // HTTPSecurityInput uses adapter-owned narrow interfaces (no root core app imports).
 type HTTPSecurityInput struct {
-	HTTPAuthProviders    []httpauth.Provider
-	IngressAdmission     usagelimit.IngressAdmission
+	HTTPAuthProviders []httpauth.Provider
+	IngressAdmission  usagelimit.IngressAdmission
+	// KeepaliveWheel is attached to every authenticated request context; nil keeps legacy timers.
+	KeepaliveWheel       *stream.TimerWheel
 	IdentityBlocks       *coreauth.BlockSet
 	SecureSessionStore   ssessiondiag.Store
 	UsageAuthority       cpadmin.AccountingAuthorityQueries

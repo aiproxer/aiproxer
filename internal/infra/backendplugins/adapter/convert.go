@@ -2,9 +2,11 @@ package adapter
 
 import (
 	"fmt"
+	"log/slog"
 
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
 	"github.com/aiproxer/aiproxer/internal/infra/diagredact"
+	"github.com/aiproxer/aiproxer/internal/plugins/protocols/openairesponsesitem"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/prerequest"
@@ -95,6 +97,7 @@ func eventToAipapi(ev *backendplugin.CanonicalEvent) (aipapi.Event, error) {
 			out.Reasoning.Dialect = aipapi.ReasoningDialect(*ev.ReasoningDialect)
 		}
 		applyReasoningExactFieldsToAipapi(ev, out.Reasoning)
+		canonicalizePluginReasoningEnvelope(out.Reasoning)
 	}
 	if ev.ToolCallID != nil {
 		out.ToolCallID = *ev.ToolCallID
@@ -169,12 +172,12 @@ func truncate(s string, n int) string {
 func applyReasoningExactFieldsToAipapi(ev *backendplugin.CanonicalEvent, out *aipapi.ReasoningPart) {
 	switch ev.ReasoningSummary.State() {
 	case backendplugin.RawJSONValue:
-		out.Summary = append(jsoncodec.RawMessage(nil), ev.ReasoningSummary.Bytes()...)
+		out.Summary = ev.ReasoningSummary.Bytes()
 		out.SummaryPresent = true
 	}
 	switch ev.ReasoningContent.State() {
 	case backendplugin.RawJSONValue:
-		out.Content = append(jsoncodec.RawMessage(nil), ev.ReasoningContent.Bytes()...)
+		out.Content = ev.ReasoningContent.Bytes()
 		out.ContentPresent = true
 	}
 	switch ev.ReasoningEncryptedContent.State() {
@@ -182,9 +185,41 @@ func applyReasoningExactFieldsToAipapi(ev *backendplugin.CanonicalEvent, out *ai
 		out.EncryptedContent = jsoncodec.RawMessage("null")
 		out.EncryptedContentPresent = true
 	case backendplugin.RawJSONValue:
-		out.EncryptedContent = append(jsoncodec.RawMessage(nil), ev.ReasoningEncryptedContent.Bytes()...)
+		out.EncryptedContent = ev.ReasoningEncryptedContent.Bytes()
 		out.EncryptedContentPresent = true
 	}
+}
+
+// canonicalizePluginReasoningEnvelope fills the canonical carriers of a
+// plugin-originated Responses reasoning part from its opaque envelope:
+// plugins that predate the exact-fields ABI feature send only the envelope,
+// and without carriers outbound codecs leak the raw envelope under a
+// minted identity (or rewrite its status). A canonizable envelope is the
+// complete authority for the carriers — it is the vendor's own bytes, and
+// both egress directions must show one history — so it replaces any DTO
+// exact fields wholesale, including clearing a DTO field the envelope
+// omits. DTO fields survive only when there is no envelope or the
+// envelope is not canonizable. A non-canonizable envelope passes through
+// unchanged with a content-free warning: canonicalization is best-effort
+// at this boundary and must never fail a stream mid-flight. The same
+// applies to a canonizable envelope whose id exceeds the host event ID
+// limit, since applying it would fail event validation mid-stream.
+// Canonize failures are fixed item errors, so the logged reason carries
+// no envelope content (sanitized anyway as defense in depth).
+func canonicalizePluginReasoningEnvelope(rp *aipapi.ReasoningPart) {
+	if rp == nil || aipapi.NormalizeReasoningDialect(rp.Dialect) != aipapi.ReasoningDialectOpenAIResponsesItemV1 || len(rp.Opaque) == 0 {
+		return
+	}
+	_, carriers, err := openairesponsesitem.CanonizeReasoningItemOpaqueWithCarriers(rp.Opaque)
+	switch {
+	case err != nil:
+		slog.Default().Warn("backendplugin reasoning envelope is not canonizable; passing through unchanged", "reason", sanitizeDiagnosticText(err.Error(), 128))
+		return
+	case len(carriers.ID) > aipapi.MaxRefStringBytes:
+		slog.Default().Warn("backendplugin reasoning envelope is not canonizable; passing through unchanged", "reason", "invalid id")
+		return
+	}
+	carriers.ApplyTo(rp)
 }
 
 // ClassifiedError is a sanitized plugin/transport error for core ownership.

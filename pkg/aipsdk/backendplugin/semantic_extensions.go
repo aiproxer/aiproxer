@@ -37,7 +37,7 @@ func semanticExtensionToProto(in SemanticExtension) (*backendpluginv1.SemanticEx
 		out.Presence = backendpluginv1.SemanticExtensionWire_PRESENCE_NULL
 	case SemanticExtensionValue:
 		out.Presence = backendpluginv1.SemanticExtensionWire_PRESENCE_VALUE
-		out.Json = append([]byte(nil), in.Data.Bytes()...)
+		out.Json = in.Data.Bytes()
 	}
 	return out, nil
 }
@@ -54,7 +54,7 @@ func validateSemanticExtension(ext SemanticExtension) error {
 	if ext.Direction != "request" && ext.Direction != "response" && ext.Direction != "bidirectional" {
 		return fmt.Errorf("%w: semantic extension direction", ErrInvalidInvocation)
 	}
-	if len(ext.Data.Bytes()) > aipapi.MaxSemanticExtensionDataBytes {
+	if len(ext.Data.view()) > aipapi.MaxSemanticExtensionDataBytes {
 		return fmt.Errorf("%w: semantic extension data exceeds bound", ErrOversizedRawJSON)
 	}
 	if ext.Presence != SemanticExtensionNull && ext.Presence != SemanticExtensionValue {
@@ -64,7 +64,7 @@ func validateSemanticExtension(ext SemanticExtension) error {
 		return fmt.Errorf("%w: semantic extension value data", ErrInvalidInvocation)
 	}
 	if ext.Presence == SemanticExtensionValue {
-		if err := rejectSemanticEnvelope(ext.Data.Bytes()); err != nil {
+		if err := rejectSemanticEnvelope(ext.Data.view()); err != nil {
 			return fmt.Errorf("%w: %v", ErrInvalidInvocation, err)
 		}
 	}
@@ -84,7 +84,7 @@ func validateInvocationSemanticAuthority(inv Invocation) error {
 			return fmt.Errorf("%w: prompt_cache_key semantic carrier presence", ErrInvalidInvocation)
 		}
 		var value string
-		if err := jsoncodec.Unmarshal(ext.Data.Bytes(), &value); err != nil {
+		if err := jsoncodec.Unmarshal(ext.Data.view(), &value); err != nil {
 			return fmt.Errorf("%w: prompt_cache_key semantic carrier value", ErrInvalidInvocation)
 		}
 		if legacy != "" && legacy != strings.TrimSpace(value) {

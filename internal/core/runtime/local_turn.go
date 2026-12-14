@@ -32,18 +32,15 @@ func (e *Executor) localTurnHandlers() []localturn.Handler {
 
 // normalizedMessageCount returns the number of complete normalized messages
 // available for claiming in call: Instructions followed by ItemKindMessage
-// entries for item authority, or legacy Messages.
+// entries.
 func normalizedMessageCount(call aipapi.Call) int {
-	if call.HasItemAuthority() {
-		c := len(call.Instructions)
-		for _, it := range call.Items {
-			if it.Kind == aipapi.ItemKindMessage {
-				c++
-			}
+	c := len(call.Instructions)
+	for _, it := range call.Items {
+		if it.Kind == aipapi.ItemKindMessage {
+			c++
 		}
-		return c
 	}
-	return len(call.Instructions) + len(call.Messages)
+	return c
 }
 
 // messageIdentityAt returns the MessageIdentity for the normalized message at idx.
@@ -54,25 +51,18 @@ func messageIdentityAt(call aipapi.Call, idx int) (conversationprojection.Messag
 	if idx < len(call.Instructions) {
 		return conversationprojection.MessageIdentityOf(call.Instructions[idx])
 	}
-	if call.HasItemAuthority() {
-		idx -= len(call.Instructions)
-		n := 0
-		for _, it := range call.Items {
-			if it.Kind != aipapi.ItemKindMessage {
-				continue
-			}
-			if n == idx {
-				return conversationprojection.ItemIdentityOf(it)
-			}
-			n++
+	idx -= len(call.Instructions)
+	n := 0
+	for _, it := range call.Items {
+		if it.Kind != aipapi.ItemKindMessage {
+			continue
 		}
-		return "", fmt.Errorf("localturn: index %d out of range", idx)
+		if n == idx {
+			return conversationprojection.ItemIdentityOf(it)
+		}
+		n++
 	}
-	msgIdx := idx - len(call.Instructions)
-	if msgIdx < 0 || msgIdx >= len(call.Messages) {
-		return "", fmt.Errorf("localturn: index %d out of range", idx)
-	}
-	return conversationprojection.MessageIdentityOf(call.Messages[msgIdx])
+	return "", fmt.Errorf("localturn: index %d out of range", idx)
 }
 
 // mergeTagsIntoSnapshot returns a new snapshot with Tags from result merged

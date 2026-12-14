@@ -48,6 +48,17 @@ func (r RawJSON) Bytes() []byte {
 	return append([]byte(nil), r.data...)
 }
 
+// view returns the present JSON bytes without copying, or nil when
+// absent/null. Callers must not retain or mutate the result; it serves only
+// synchronous read-only checks (length, validation, decoding into a fresh
+// value) while the RawJSON value is alive.
+func (r RawJSON) view() []byte {
+	if r.state != RawJSONValue {
+		return nil
+	}
+	return r.data
+}
+
 // Validate enforces size, syntax, and depth bounds for present values.
 func (r RawJSON) Validate(maxBytes uint64) error {
 	if r.state != RawJSONValue {

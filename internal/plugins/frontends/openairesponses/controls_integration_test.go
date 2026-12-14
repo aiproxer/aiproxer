@@ -10,8 +10,10 @@ import (
 	"sync"
 	"testing"
 
+	compat "github.com/aiproxer/aiproxer/internal/plugins/backends/openaicompat"
 	backend "github.com/aiproxer/aiproxer/internal/plugins/backends/openairesponses"
 	front "github.com/aiproxer/aiproxer/internal/plugins/frontends/openairesponses"
+	"github.com/aiproxer/aiproxer/internal/plugins/protocols/openaicontrols"
 	refbackend "github.com/aiproxer/aiproxer/internal/refbackend/openairesponses"
 	"github.com/aiproxer/aiproxer/internal/testkit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
@@ -63,10 +65,76 @@ func TestHandler_StorageOptOut(t *testing.T) {
 			}
 		}
 	})
-	t.Run("unsupported backend", func(t *testing.T) {
+	t.Run("compatible responses backend forwards store=false", func(t *testing.T) {
+		var outgoing sync.Map
+		upstream := httptest.NewServer(refbackend.NewHandler(refbackend.Config{
+			OnRequestBody: func(body []byte) { outgoing.Store("body", string(body)) },
+		}))
+		t.Cleanup(upstream.Close)
+		var logs bytes.Buffer
+		ex := testkit.NewStubExecutor(t, aipapi.NewBackendCaps(aipapi.CapabilityStreaming), "unused", nil)
+		ex.Log = slog.New(slog.NewTextHandler(&logs, nil))
+		ex.Backends["stub"] = compat.NewBackend(compat.BackendSpec{
+			ID: "stub", BaseURL: upstream.URL + "/v1", APIKey: "sk-test",
+			ResolveFlavor: func(aipapi.Call) compat.Flavor { return compat.FlavorResponses },
+		})
+		h := &front.Handler{Exec: ex, DefaultRouteSelector: "stub:gpt-4o-mini"}
+		req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"gpt-4o-mini","input":"hi","store":false}`))
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status = %d, body = %s", rr.Code, rr.Body)
+		}
+		captured, _ := outgoing.Load("body")
+		raw, ok := captured.(string)
+		if !ok {
+			t.Fatal("no upstream request")
+		}
+		var body map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(raw), &body); err != nil {
+			t.Fatal(err)
+		}
+		if got := string(body["store"]); got != "false" {
+			t.Fatalf("upstream store = %q, want %q", got, "false")
+		}
+		if strings.Contains(logs.String(), "reason=store_not_forwarded") {
+			t.Fatalf("unexpected store degradation in logs: %s", &logs)
+		}
+	})
+	t.Run("unsupported backend serves with logged degradation", func(t *testing.T) {
+		var outgoing sync.Map
+		var logs bytes.Buffer
+		ex := testkit.NewStubExecutor(t, aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityOpaqueExtensions), "unused", &outgoing)
+		ex.Log = slog.New(slog.NewTextHandler(&logs, nil))
+		h := &front.Handler{Exec: ex, DefaultRouteSelector: "stub:gpt-4o-mini"}
+		req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"gpt-4o-mini","input":"hi","store":false}`))
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status = %d, body = %s", rr.Code, rr.Body)
+		}
+		last, opened := outgoing.Load("last")
+		if !opened {
+			t.Fatal("backend was not opened")
+		}
+		call, ok := last.(aipapi.Call)
+		if !ok {
+			t.Fatalf("expected canonical call, got %+v", last)
+		}
+		if _, present := call.Extensions[openaicontrols.ResponsesStore]; present {
+			t.Fatalf("exact store extension leaked to unsupported backend: %+v", call.Extensions)
+		}
+		if _, present := call.Extensions[openaicontrols.BestEffortResponsesStore]; present {
+			t.Fatalf("best-effort store extension leaked to unsupported backend: %+v", call.Extensions)
+		}
+		if !strings.Contains(logs.String(), "protocol_field_degraded") || !strings.Contains(logs.String(), "field=store") || !strings.Contains(logs.String(), "reason=store_not_forwarded") {
+			t.Fatalf("missing store degradation warning in logs: %s", &logs)
+		}
+	})
+	t.Run("unsupported backend refused under strict store", func(t *testing.T) {
 		var outgoing sync.Map
 		ex := testkit.NewStubExecutor(t, aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityOpaqueExtensions), "unused", &outgoing)
-		h := &front.Handler{Exec: ex, DefaultRouteSelector: "stub:gpt-4o-mini"}
+		h := &front.Handler{Exec: ex, DefaultRouteSelector: "stub:gpt-4o-mini", Config: front.Config{StrictStore: true}}
 		req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"gpt-4o-mini","input":"hi","store":false}`))
 		rr := httptest.NewRecorder()
 		h.ServeHTTP(rr, req)

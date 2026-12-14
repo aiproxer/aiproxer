@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/aiproxer/aiproxer/internal/testkit/capacity"
 )
 
 type capacitySampleKey struct {
@@ -31,18 +33,18 @@ type capacityControlSample struct {
 	Turn        int
 }
 
-type capacityWorkloadHistogram map[CapacityWorkloadDimensions]int
+type capacityWorkloadHistogram map[capacity.CapacityWorkloadDimensions]int
 
 func (h capacityWorkloadHistogram) add(sample capacityControlSample) {
-	h[CapacityWorkloadDimensions{Shape: sample.Shape, RequestBytes: sample.RequestSize, Turn: sample.Turn}]++
+	h[capacity.CapacityWorkloadDimensions{Shape: sample.Shape, RequestBytes: sample.RequestSize, Turn: sample.Turn}]++
 }
 
-func (h capacityWorkloadHistogram) counts() []CapacityWorkloadCount {
-	counts := make([]CapacityWorkloadCount, 0, len(h))
+func (h capacityWorkloadHistogram) counts() []capacity.CapacityWorkloadCount {
+	counts := make([]capacity.CapacityWorkloadCount, 0, len(h))
 	for dimensions, count := range h {
-		counts = append(counts, CapacityWorkloadCount{CapacityWorkloadDimensions: dimensions, Count: count})
+		counts = append(counts, capacity.CapacityWorkloadCount{CapacityWorkloadDimensions: dimensions, Count: count})
 	}
-	slices.SortFunc(counts, func(a, b CapacityWorkloadCount) int {
+	slices.SortFunc(counts, func(a, b capacity.CapacityWorkloadCount) int {
 		return cmp.Or(cmp.Compare(a.Shape, b.Shape), cmp.Compare(a.RequestBytes, b.RequestBytes), cmp.Compare(a.Turn, b.Turn))
 	})
 	return counts
@@ -99,7 +101,7 @@ func capacityPercentileFloat64(values []float64, p float64) float64 {
 // same worker, sequence, request size, shape, session, and turn. It never
 // subtracts one quantile from another or treats the scripted provider delay as
 // a control.
-func capacityPairedTTFT(proxy, control map[capacitySampleKey]capacityControlSample) ([]float64, int, []CapacityWorkloadCount) {
+func capacityPairedTTFT(proxy, control map[capacitySampleKey]capacityControlSample) ([]float64, int, []capacity.CapacityWorkloadCount) {
 	var deltas []float64
 	mismatches := 0
 	workload := make(capacityWorkloadHistogram)
@@ -119,8 +121,8 @@ func capacityPairedTTFT(proxy, control map[capacitySampleKey]capacityControlSamp
 	return deltas, mismatches, workload.counts()
 }
 
-func computeCapacityKPI(plan *CapacityPlan, result CapacityTierResult, in capacityKPIInputs) CapacityKPI {
-	kpi := CapacityKPI{
+func computeCapacityKPI(plan *capacity.CapacityPlan, result capacity.CapacityTierResult, in capacityKPIInputs) capacity.CapacityKPI {
+	kpi := capacity.CapacityKPI{
 		Requests:            result.Requests,
 		Completed:           result.Completed,
 		AchievedConcurrency: result.AchievedConcurrency,

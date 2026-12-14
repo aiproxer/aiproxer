@@ -11,7 +11,7 @@
         "arguments": "{}"
       },
       "message_envelope": {
-        "group_id": "message-v1:93fefcf33626e4d6c780815a5b2e6cfc80f79e90e81b532cf95f2fc3cb01f24a",
+        "group_id": "message-v2:f6519939afb08f28c78665f8ca83105f",
         "index": 0,
         "count": 2,
         "origin": "messages",
@@ -29,7 +29,7 @@
         "arguments": "{}"
       },
       "message_envelope": {
-        "group_id": "message-v1:93fefcf33626e4d6c780815a5b2e6cfc80f79e90e81b532cf95f2fc3cb01f24a",
+        "group_id": "message-v2:f6519939afb08f28c78665f8ca83105f",
         "index": 1,
         "count": 2,
         "origin": "messages",
@@ -53,7 +53,7 @@
         }
       ],
       "message_envelope": {
-        "group_id": "message-v1:4b6be8254a4d67376dcc1d34a6132665e92b7e808daf5921aeb0434565b5574e",
+        "group_id": "message-v2:34e8e36a0a04641ce9810c0ac9379bc5",
         "index": 0,
         "count": 2,
         "origin": "messages",
@@ -71,7 +71,7 @@
         "output": "\"\""
       },
       "message_envelope": {
-        "group_id": "message-v1:4b6be8254a4d67376dcc1d34a6132665e92b7e808daf5921aeb0434565b5574e",
+        "group_id": "message-v2:34e8e36a0a04641ce9810c0ac9379bc5",
         "index": 1,
         "count": 2,
         "origin": "messages",

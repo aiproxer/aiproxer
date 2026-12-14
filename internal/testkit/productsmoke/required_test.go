@@ -15,8 +15,8 @@ import (
 func TestRequiredForOSExcludesPOSIXOnlyJourneys(t *testing.T) {
 	t.Parallel()
 
-	if len(Required) != 22 {
-		t.Fatalf("Required has %d journeys, want 22", len(Required))
+	if len(Required) != 23 {
+		t.Fatalf("Required has %d journeys, want 23", len(Required))
 	}
 	seen := make(map[string]bool, len(Required))
 	for _, journey := range Required {

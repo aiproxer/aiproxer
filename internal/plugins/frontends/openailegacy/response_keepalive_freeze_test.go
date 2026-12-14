@@ -28,10 +28,7 @@ func freezeChatTextStream(text string) aipapi.EventStream {
 func freezeChatSessionCall(tb testing.TB) *aipapi.Call {
 	tb.Helper()
 	return &aipapi.Call{
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("freeze hello")},
-		}},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "freeze hello"}}}},
 		Extensions: mustModelExt(tb, "gpt-4o-mini"),
 		Session: aipapi.SessionRef{
 			ALegID:                 "a-leg-chat-freeze-1",
@@ -81,10 +78,7 @@ func TestChatResponseFreeze_NonStreamDefaultsIDTimestampModel(t *testing.T) {
 func TestChatResponseFreeze_NonStreamModelDefaultAndExplicitOpts(t *testing.T) {
 	t.Parallel()
 	call := &aipapi.Call{
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 
 	rec := httptest.NewRecorder()

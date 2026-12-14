@@ -416,14 +416,14 @@ func TestRestoreMissingReasoning_exactResponsesPositionAndOpaque(t *testing.T) {
 	if !got.Mutated || got.RestoredCount != 1 {
 		t.Fatalf("expected exact restore, got=%+v", got)
 	}
-	if got.RestoredBytes != aipapi.ReasoningPayloadBytes(stored.Reasoning) {
-		t.Fatalf("restored bytes = %d, want %d", got.RestoredBytes, aipapi.ReasoningPayloadBytes(stored.Reasoning))
-	}
 	if len(call.Items) != 3 {
 		t.Fatalf("items=%d want 3", len(call.Items))
 	}
 	if call.Items[0].Kind != aipapi.ItemKindMessage || call.Items[1].Kind != aipapi.ItemKindReasoning || call.Items[2].Kind != aipapi.ItemKindToolCall {
 		t.Fatalf("exact part must inject at recorded position among neighbors: %+v", call.Items)
+	}
+	if want := aipapi.ReasoningPayloadBytes(call.Items[1].Reasoning.Reasoning); got.RestoredBytes != want {
+		t.Fatalf("restored bytes = %d, want %d (the inserted part after carrier backfill)", got.RestoredBytes, want)
 	}
 	if !bytes.Equal(call.Items[1].Reasoning.Reasoning.Opaque, opaque) {
 		t.Fatal("restored opaque must match stored bytes")

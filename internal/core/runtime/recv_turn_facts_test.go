@@ -55,10 +55,13 @@ func TestRecvTurnFacts_ClonesMutableRequestFacts(t *testing.T) {
 	})
 
 	rawPart[0] = 'X'
-	rawTool[0] = 'X'
 	rawExtension[0] = 'X'
 	call.Items[0].Content[0].Extension.Data[0] = 'X'
-	call.Tools[0].Parameters[0] = 'X'
+	// ToolDef isolation covers the slice, struct, and Parameters header:
+	// Parameters bytes themselves are deliberately shared within the
+	// request (cloneCallSharingToolParameters) and never written in place.
+	call.Tools[0].Name = "tool-changed"
+	call.Tools[0].Parameters = json.RawMessage(`{"type":"changed"}`)
 	call.Extensions["ext"][0] = 'X'
 	call.Session.Metadata["session"] = "changed"
 	call.ToolChoice.AllowedTools[0] = "tool-changed"
@@ -70,6 +73,9 @@ func TestRecvTurnFacts_ClonesMutableRequestFacts(t *testing.T) {
 	}
 	if got := string(facts.baseline.Tools[0].Parameters); got != `{"type":"object"}` {
 		t.Fatalf("baseline tool parameters = %q, want original clone", got)
+	}
+	if got := facts.baseline.Tools[0].Name; got != "tool" {
+		t.Fatalf("baseline tool name = %q, want original clone", got)
 	}
 	if got := string(facts.baseline.Extensions["ext"]); got != `{"extension":"original"}` {
 		t.Fatalf("baseline extension = %q, want original clone", got)

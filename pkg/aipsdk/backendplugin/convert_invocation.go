@@ -49,7 +49,7 @@ func partFromProto(p *backendpluginv1.Part) (Part, error) {
 		ReasoningContent:          reasoningContent,
 		ReasoningEncryptedContent: reasoningEncrypted,
 	}
-	if err := validateExactReasoningRawFields(part.ReasoningSummary, part.ReasoningContent, part.ReasoningEncryptedContent, "Part"); err != nil {
+	if err := validateExactReasoningRawFields(part.ReasoningSummary, part.ReasoningContent, part.ReasoningEncryptedContent, invocationRootField("Part")); err != nil {
 		return Part{}, err
 	}
 	return part, nil
@@ -196,13 +196,6 @@ func InvocationFromProto(p *backendpluginv1.Invocation) (Invocation, error) {
 		}
 		inv.Instructions = append(inv.Instructions, msg)
 	}
-	for _, m := range p.GetMessages() {
-		msg, err := messageFromProto(m)
-		if err != nil {
-			return Invocation{}, err
-		}
-		inv.Messages = append(inv.Messages, msg)
-	}
 	for _, t := range p.GetTools() {
 		td, err := toolDefFromProto(t)
 		if err != nil {
@@ -262,13 +255,6 @@ func InvocationToProto(inv Invocation) (*backendpluginv1.Invocation, error) {
 			return nil, err
 		}
 		out.Instructions = append(out.Instructions, pm)
-	}
-	for _, m := range inv.Messages {
-		pm, err := messageToProto(m)
-		if err != nil {
-			return nil, err
-		}
-		out.Messages = append(out.Messages, pm)
 	}
 	for _, t := range inv.Tools {
 		pt, err := toolDefToProto(t)

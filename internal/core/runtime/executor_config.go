@@ -298,10 +298,14 @@ type RoutingRuntime struct {
 
 // SecurityRuntime carries secure-session gates, auth events, and session audit policy.
 type SecurityRuntime struct {
-	SecureSession                           *app.Manager
-	SyntheticLocalPrincipal                 bool
-	SecureSessionRecorder                   app.GateRecording
-	SecureSessionRecordingMandatory         bool
+	SecureSession                   *app.Manager
+	SyntheticLocalPrincipal         bool
+	SecureSessionRecorder           app.GateRecording
+	SecureSessionRecordingMandatory bool
+	// SecureSessionStreamRecording is the immutable per-turn stream-evidence
+	// granularity threaded from composition to every response pipeline.
+	// The zero value is per-delta, matching a directly constructed recorder.
+	SecureSessionStreamRecording            app.StreamRecordingMode
 	SessionDenialMapper                     func(error) error
 	SecureSessionMetrics                    SecureSessionMetrics
 	SecureSessionRequireWorkspaceID         bool

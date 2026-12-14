@@ -847,6 +847,9 @@ func TestInterleavedThinkerAdmission_FlushBarrierWithdrawalCapturesOnce(t *testi
 // and the still-running Recv claims it exactly once when the callback finally
 // returns.
 func TestInterleavedThinkerAdmission_JoinTimeoutLeavesTheInterruptedMemoForTheRunningRecv(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipped in short mode (slow); run without -short for full coverage")
+	}
 	t.Parallel()
 
 	inner := &barrierInnerStream{events: barrierThinkerPrefix(), tail: errBarrierTail}
@@ -1722,6 +1725,9 @@ func (t lateObserveErrorTurn) ObserveThinkerEvent(ev aipapi.Event) ([]aipapi.Eve
 }
 
 func TestInterleavedThinkerAdmission_TimedOutCloseThenObserveErrorConsumesPendingMemo(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipped in short mode (slow); run without -short for full coverage")
+	}
 	t.Parallel()
 	rig := newBarrierRig(t, "visible", &barrierInnerStream{events: barrierThinkerPrefix(), tail: errBarrierTail})
 	observeErr := errors.New("admitted Observe failed after real recorder mutation")

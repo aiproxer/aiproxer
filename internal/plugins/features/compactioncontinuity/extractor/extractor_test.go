@@ -49,7 +49,7 @@ func TestBuildRequestDetachedNoToolsIndependentRouteAndNoBranchExposure(t *testi
 	if request.Call == nil {
 		t.Fatal("nil child call")
 	}
-	if request.Call.Messages != nil || len(request.Call.Items) != 1 || len(request.Call.Instructions) != 1 {
+	if len(request.Call.Items) != 1 || len(request.Call.Instructions) != 1 {
 		t.Fatalf("extractor requires Items-only conversation and separate Instructions: %#v", request.Call)
 	}
 	if instruction := request.Call.Instructions[0]; instruction.Role != aipapi.RoleSystem || len(instruction.Parts) != 1 || instruction.Parts[0].Text != SystemPrompt {

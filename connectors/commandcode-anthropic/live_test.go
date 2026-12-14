@@ -81,8 +81,8 @@ func TestLive_CommandCodeAnthropic(t *testing.T) {
 	cl := anthropic.NewClient(cfg.BaseURL, key, hc)
 
 	call := aipapi.Call{
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "Say hello"}}},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, ID: "msg-0", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "Say hello"}}},
 		},
 		Invocation: aipapi.Invocation{
 			Operation:     aipapi.Operation("anthropic.messages"),

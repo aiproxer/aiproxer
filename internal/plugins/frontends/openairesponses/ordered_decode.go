@@ -117,6 +117,9 @@ func validateInputMessage(message aipapi.Message) error {
 			if err == nil {
 				err = bound(".Reasoning.Opaque", len(r.Opaque), aipapi.MaxReasoningOpaqueBytes, "opaque exceeds")
 			}
+			if err == nil {
+				err = bound(".Reasoning.ID", len(r.ID), aipapi.MaxRefStringBytes, "id exceeds")
+			}
 		}
 		if err == nil {
 			err = bound(".ToolCallID", len(part.ToolCallID), aipapi.MaxRefStringBytes, "exceeds")

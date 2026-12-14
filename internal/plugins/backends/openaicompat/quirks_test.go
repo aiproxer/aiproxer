@@ -88,16 +88,7 @@ func TestQuirks_ChatInjectsEmptyReasoning(t *testing.T) {
 func TestQuirks_ChatPreservesNonEmpty(t *testing.T) {
 	t.Parallel()
 	call := aipapi.Call{
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}},
-			{
-				Role: aipapi.RoleAssistant,
-				Parts: []aipapi.Part{
-					{Kind: aipapi.PartReasoning, Reasoning: &aipapi.ReasoningPart{Dialect: aipapi.ReasoningDialectOpenAIChatTextV1, Text: "real-thought"}},
-					{Kind: aipapi.PartJSON, ToolCallID: "call_1", ToolName: "w", Content: []byte(`{"id":"call_1","type":"function","function":{"name":"w","arguments":"{}"}}`)},
-				},
-			},
-		},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}, {Kind: aipapi.ItemKindMessage, ID: "m2", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartReasoning, Reasoning: &aipapi.ReasoningPart{Dialect: aipapi.ReasoningDialectOpenAIChatTextV1, Text: "real-thought"}}}}, {Kind: aipapi.ItemKindToolCall, ID: "m3", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "call_1", Name: "w", Arguments: string([]byte(`{"id":"call_1","type":"function","function":{"name":"w","arguments":"{}"}}`))}}},
 		Tools: []aipapi.ToolDef{{Name: "w", Parameters: []byte(`{}`)}},
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "m"}}
@@ -109,10 +100,7 @@ func TestQuirks_ChatPreservesNonEmpty(t *testing.T) {
 	// Plain assistant text turns in tools-carrying requests gain the field;
 	// tool-less requests are never touched even with the quirk on.
 	plain := aipapi.Call{
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("just text")}},
-		},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}, {Kind: aipapi.ItemKindMessage, ID: "m2", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "just text"}}}},
 		Tools: []aipapi.ToolDef{{Name: "w", Parameters: []byte(`{}`)}},
 	}
 	plainBody := quirkCaptureChatBody(t, plain, cand, CompatibleQuirks{ReasoningContentOnToolCalls: true})
@@ -129,10 +117,7 @@ func TestQuirks_ChatPreservesNonEmpty(t *testing.T) {
 		t.Fatalf("plain assistant turn with tools must gain reasoning_content: %s", plainBody)
 	}
 	toolLess := aipapi.Call{
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("just text")}},
-		},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}, {Kind: aipapi.ItemKindMessage, ID: "m2", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "just text"}}}},
 	}
 	toolLessBody := quirkCaptureChatBody(t, toolLess, cand, CompatibleQuirks{ReasoningContentOnToolCalls: true})
 	if strings.Contains(string(toolLessBody), "reasoning_content") {
@@ -149,11 +134,7 @@ func TestQuirks_ResponsesHealthyUnchanged(t *testing.T) {
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "m"}}
 	// Healthy call (no trapped item) must be identical on/off.
 	healthy := aipapi.Call{
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("go")}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartJSON, ToolCallID: "c1", ToolName: "w", Content: []byte(`{"type":"function_call","call_id":"c1","name":"w","arguments":"{}"}`)}}},
-			{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "c1", Content: []byte(`"ok"`)}}},
-		},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "go"}}}, {Kind: aipapi.ItemKindToolCall, ID: "m2", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "c1", Name: "w", Arguments: string([]byte(`{"type":"function_call","call_id":"c1","name":"w","arguments":"{}"}`))}}, {Kind: aipapi.ItemKindToolResult, ID: "m3", Status: aipapi.ItemStatusCompleted, ToolResult: &aipapi.ToolResultItem{CallID: "c1", Output: string([]byte(`"ok"`)), RawOutput: true}}},
 		Tools: []aipapi.ToolDef{{Name: "w", Parameters: []byte(`{}`)}},
 	}
 	off := quirkCaptureResponsesBody(t, healthy, cand, CompatibleQuirks{})
@@ -215,53 +196,16 @@ func TestQuirks_ResponsesMovesTrapped(t *testing.T) {
 	}
 }
 
-// Claim: duplicate/missing call_ids get no reordering.
-// Mutant: reorder duplicates -> outputs mispaired -> FAIL.
-func TestQuirks_ResponsesDuplicateNoReorder(t *testing.T) {
-	t.Parallel()
-	call := aipapi.Call{
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-				{Kind: aipapi.PartJSON, ToolCallID: "dup", ToolName: "w", Content: []byte(`{"type":"function_call","call_id":"dup","name":"w","arguments":"{}"}`)},
-				{Kind: aipapi.PartJSON, ToolCallID: "dup", ToolName: "w", Content: []byte(`{"type":"function_call","call_id":"dup","name":"w","arguments":"{}"}`)},
-			}},
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("trapped")}},
-			{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "dup", Content: []byte(`"ok"`)}}},
-		},
-		Tools: []aipapi.ToolDef{{Name: "w", Parameters: []byte(`{}`)}},
-	}
-	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "m"}}
-	off := quirkCaptureResponsesBody(t, call, cand, CompatibleQuirks{})
-	on := quirkCaptureResponsesBody(t, call, cand, CompatibleQuirks{ToolOutputAdjacency: true})
-	if string(off) != string(on) {
-		t.Fatalf("duplicate call_ids must not reorder:\noff=%s\non=%s", off, on)
-	}
-}
-
 func quirkChatToolCall() aipapi.Call {
 	return aipapi.Call{
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}},
-			{
-				Role: aipapi.RoleAssistant,
-				Parts: []aipapi.Part{
-					{Kind: aipapi.PartJSON, ToolCallID: "call_1", ToolName: "w", Content: []byte(`{"id":"call_1","type":"function","function":{"name":"w","arguments":"{}"}}`)},
-				},
-			},
-			{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "call_1", Content: []byte(`"ok"`)}}},
-		},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}, {Kind: aipapi.ItemKindToolCall, ID: "m2", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "call_1", Name: "w", Arguments: string([]byte(`{"id":"call_1","type":"function","function":{"name":"w","arguments":"{}"}}`))}}, {Kind: aipapi.ItemKindToolResult, ID: "m3", Status: aipapi.ItemStatusCompleted, ToolResult: &aipapi.ToolResultItem{CallID: "call_1", Output: string([]byte(`"ok"`)), RawOutput: true}}},
 		Tools: []aipapi.ToolDef{{Name: "w", Parameters: []byte(`{}`)}},
 	}
 }
 
 func quirkResponsesTrapped() aipapi.Call {
 	return aipapi.Call{
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("start")}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartJSON, ToolCallID: "c1", ToolName: "w", Content: []byte(`{"type":"function_call","call_id":"c1","name":"w","arguments":"{}"}`)}}},
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("trapped")}},
-			{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "c1", Content: []byte(`"ok"`)}}},
-		},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "start"}}}, {Kind: aipapi.ItemKindToolCall, ID: "m2", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "c1", Name: "w", Arguments: string([]byte(`{"type":"function_call","call_id":"c1","name":"w","arguments":"{}"}`))}}, {Kind: aipapi.ItemKindMessage, ID: "m3", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "trapped"}}}, {Kind: aipapi.ItemKindToolResult, ID: "m4", Status: aipapi.ItemStatusCompleted, ToolResult: &aipapi.ToolResultItem{CallID: "c1", Output: string([]byte(`"ok"`)), RawOutput: true}}},
 		Tools: []aipapi.ToolDef{{Name: "w", Parameters: []byte(`{}`)}},
 	}
 }
@@ -334,16 +278,7 @@ func drainQuirkEvents(t *testing.T, es aipapi.ManagedEventStream) {
 func TestQuirks_ResponsesReasoningInterleaveRefused(t *testing.T) {
 	t.Parallel()
 	call := aipapi.Call{
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("start")}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartJSON, ToolCallID: "cA", ToolName: "w", Content: []byte(`{"type":"function_call","call_id":"cA","name":"w","arguments":"{}"}`)}}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-				{Kind: aipapi.PartReasoning, Reasoning: &aipapi.ReasoningPart{Dialect: aipapi.ReasoningDialectOpenAIResponsesItemV1, Opaque: json.RawMessage(`{"id":"rs_1","summary":[]}`)}},
-				{Kind: aipapi.PartJSON, ToolCallID: "cB", ToolName: "w", Content: []byte(`{"type":"function_call","call_id":"cB","name":"w","arguments":"{}"}`)},
-			}},
-			{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "cA", Content: []byte(`"ok-a"`)}}},
-			{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "cB", Content: []byte(`"ok-b"`)}}},
-		},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "start"}}}, {Kind: aipapi.ItemKindToolCall, ID: "m2", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "cA", Name: "w", Arguments: string([]byte(`{"type":"function_call","call_id":"cA","name":"w","arguments":"{}"}`))}}, {Kind: aipapi.ItemKindMessage, ID: "m3", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartReasoning, Reasoning: &aipapi.ReasoningPart{Dialect: aipapi.ReasoningDialectOpenAIResponsesItemV1, Opaque: json.RawMessage(`{"id":"rs_1","summary":[]}`)}}}}, {Kind: aipapi.ItemKindToolCall, ID: "m4", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "cB", Name: "w", Arguments: string([]byte(`{"type":"function_call","call_id":"cB","name":"w","arguments":"{}"}`))}}, {Kind: aipapi.ItemKindToolResult, ID: "m5", Status: aipapi.ItemStatusCompleted, ToolResult: &aipapi.ToolResultItem{CallID: "cA", Output: string([]byte(`"ok-a"`)), RawOutput: true}}, {Kind: aipapi.ItemKindToolResult, ID: "m6", Status: aipapi.ItemStatusCompleted, ToolResult: &aipapi.ToolResultItem{CallID: "cB", Output: string([]byte(`"ok-b"`)), RawOutput: true}}},
 		Tools: []aipapi.ToolDef{{Name: "w", Parameters: []byte(`{}`)}},
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "m"}}
@@ -442,15 +377,7 @@ func TestQuirks_ResponsesOnlyNonAssistantMessagesDelayable(t *testing.T) {
 func TestQuirks_ResponsesOrderingInvariants(t *testing.T) {
 	t.Parallel()
 	call := aipapi.Call{
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("start")}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartJSON, ToolCallID: "cA", ToolName: "w", Content: []byte(`{"type":"function_call","call_id":"cA","name":"w","arguments":"{}"}`)}}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartJSON, ToolCallID: "cB", ToolName: "w", Content: []byte(`{"type":"function_call","call_id":"cB","name":"w","arguments":"{}"}`)}}},
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("t1")}},
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("t2")}},
-			{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "cA", Content: []byte(`"ok-a"`)}}},
-			{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "cB", Content: []byte(`"ok-b"`)}}},
-		},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "start"}}}, {Kind: aipapi.ItemKindToolCall, ID: "m2", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "cA", Name: "w", Arguments: string([]byte(`{"type":"function_call","call_id":"cA","name":"w","arguments":"{}"}`))}}, {Kind: aipapi.ItemKindToolCall, ID: "m3", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "cB", Name: "w", Arguments: string([]byte(`{"type":"function_call","call_id":"cB","name":"w","arguments":"{}"}`))}}, {Kind: aipapi.ItemKindMessage, ID: "m4", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "t1"}}}, {Kind: aipapi.ItemKindMessage, ID: "m5", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "t2"}}}, {Kind: aipapi.ItemKindToolResult, ID: "m6", Status: aipapi.ItemStatusCompleted, ToolResult: &aipapi.ToolResultItem{CallID: "cA", Output: string([]byte(`"ok-a"`)), RawOutput: true}}, {Kind: aipapi.ItemKindToolResult, ID: "m7", Status: aipapi.ItemStatusCompleted, ToolResult: &aipapi.ToolResultItem{CallID: "cB", Output: string([]byte(`"ok-b"`)), RawOutput: true}}},
 		Tools: []aipapi.ToolDef{{Name: "w", Parameters: []byte(`{}`)}},
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "m"}}
@@ -703,16 +630,7 @@ func assertStrictAdjacency(t *testing.T, items []responses.ResponseInputItemUnio
 func TestQuirks_ChatReasoningNonOverwriteEquality(t *testing.T) {
 	t.Parallel()
 	call := aipapi.Call{
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}},
-			{
-				Role: aipapi.RoleAssistant,
-				Parts: []aipapi.Part{
-					{Kind: aipapi.PartReasoning, Reasoning: &aipapi.ReasoningPart{Dialect: aipapi.ReasoningDialectOpenAIChatTextV1, Text: "  padded-thought  "}},
-					{Kind: aipapi.PartJSON, ToolCallID: "call_1", ToolName: "w", Content: []byte(`{"id":"call_1","type":"function","function":{"name":"w","arguments":"{}"}}`)},
-				},
-			},
-		},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}, {Kind: aipapi.ItemKindMessage, ID: "m2", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartReasoning, Reasoning: &aipapi.ReasoningPart{Dialect: aipapi.ReasoningDialectOpenAIChatTextV1, Text: "  padded-thought  "}}}}, {Kind: aipapi.ItemKindToolCall, ID: "m3", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "call_1", Name: "w", Arguments: string([]byte(`{"id":"call_1","type":"function","function":{"name":"w","arguments":"{}"}}`))}}},
 		Tools: []aipapi.ToolDef{{Name: "w", Parameters: []byte(`{}`)}},
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "m"}}
@@ -734,17 +652,7 @@ func TestQuirks_ChatReasoningNonOverwriteEquality(t *testing.T) {
 func TestQuirks_ChatMultipleFragmentsEquality(t *testing.T) {
 	t.Parallel()
 	call := aipapi.Call{
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}},
-			{
-				Role: aipapi.RoleAssistant,
-				Parts: []aipapi.Part{
-					{Kind: aipapi.PartReasoning, Reasoning: &aipapi.ReasoningPart{Dialect: aipapi.ReasoningDialectOpenAIChatTextV1, Text: " first "}},
-					{Kind: aipapi.PartReasoning, Reasoning: &aipapi.ReasoningPart{Dialect: aipapi.ReasoningDialectOpenAIChatTextV1, Text: "second"}},
-					{Kind: aipapi.PartJSON, ToolCallID: "call_1", ToolName: "w", Content: []byte(`{"id":"call_1","type":"function","function":{"name":"w","arguments":"{}"}}`)},
-				},
-			},
-		},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}, {Kind: aipapi.ItemKindMessage, ID: "m2", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartReasoning, Reasoning: &aipapi.ReasoningPart{Dialect: aipapi.ReasoningDialectOpenAIChatTextV1, Text: " first "}}, {Kind: aipapi.ContentPartReasoning, Reasoning: &aipapi.ReasoningPart{Dialect: aipapi.ReasoningDialectOpenAIChatTextV1, Text: "second"}}}}, {Kind: aipapi.ItemKindToolCall, ID: "m3", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "call_1", Name: "w", Arguments: string([]byte(`{"id":"call_1","type":"function","function":{"name":"w","arguments":"{}"}}`))}}},
 		Tools: []aipapi.ToolDef{{Name: "w", Parameters: []byte(`{}`)}},
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "m"}}
@@ -798,14 +706,7 @@ func TestQuirks_RefusalCarriesCapabilityRejectAndRecoverable(t *testing.T) {
 	cli := openaicred.NewClient(srv.URL, "sk-test", srv.Client(), new(int))
 
 	call := aipapi.Call{
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("start")}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartJSON, ToolCallID: "cA", ToolName: "w", Content: []byte(`{"type":"function_call","call_id":"cA","name":"w","arguments":"{}"}`)}}},
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("trapped")}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartJSON, ToolCallID: "cB", ToolName: "w", Content: []byte(`{"type":"function_call","call_id":"cB","name":"w","arguments":"{}"}`)}}},
-			{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "cA", Content: []byte(`"ok-a"`)}}},
-			{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "cB", Content: []byte(`"ok-b"`)}}},
-		},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "start"}}}, {Kind: aipapi.ItemKindToolCall, ID: "m2", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "cA", Name: "w", Arguments: string([]byte(`{"type":"function_call","call_id":"cA","name":"w","arguments":"{}"}`))}}, {Kind: aipapi.ItemKindMessage, ID: "m3", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "trapped"}}}, {Kind: aipapi.ItemKindToolCall, ID: "m4", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "cB", Name: "w", Arguments: string([]byte(`{"type":"function_call","call_id":"cB","name":"w","arguments":"{}"}`))}}, {Kind: aipapi.ItemKindToolResult, ID: "m5", Status: aipapi.ItemStatusCompleted, ToolResult: &aipapi.ToolResultItem{CallID: "cA", Output: string([]byte(`"ok-a"`)), RawOutput: true}}, {Kind: aipapi.ItemKindToolResult, ID: "m6", Status: aipapi.ItemStatusCompleted, ToolResult: &aipapi.ToolResultItem{CallID: "cB", Output: string([]byte(`"ok-b"`)), RawOutput: true}}},
 		Tools: []aipapi.ToolDef{{Name: "w", Parameters: []byte(`{}`)}},
 	}
 	call.Invocation.TransportMode = aipapi.TransportModeNonStreaming

@@ -47,7 +47,7 @@ func topLevelAssistantRefusal(raw, content jsoncodec.RawMessage) (*aipapi.Part, 
 	return &part, nil
 }
 
-func parseAssistantContent(raw jsoncodec.RawMessage, topRefusal *aipapi.Part) ([]aipapi.Part, error) {
+func parseAssistantContentArena(raw jsoncodec.RawMessage, topRefusal *aipapi.Part, arena *chatFieldArena) ([]aipapi.Part, error) {
 	if topRefusal != nil && topRefusal.ChatRefusalContent == aipapi.ChatRefusalContentText {
 		var text string
 		if err := jsoncodec.UnmarshalValidated(raw, &text); err != nil {
@@ -62,9 +62,9 @@ func parseAssistantContent(raw jsoncodec.RawMessage, topRefusal *aipapi.Part) ([
 		return []aipapi.Part{aipapi.TextPart(text)}, nil
 	}
 	if topRefusal == nil || topRefusal.ChatRefusalContent != aipapi.ChatRefusalContentArray {
-		return checkAssistantRefusalParts(parseChatContent(raw))
+		return checkAssistantRefusalParts(parseChatContentArena(raw, arena))
 	}
-	parts, err := parseChatContentArray(raw, true)
+	parts, err := parseChatContentArray(raw, true, arena)
 	if err == nil && len(parts) == 0 {
 		return nil, frontendpipe.DecodeFieldError("assistant content array must contain at least one part")
 	}

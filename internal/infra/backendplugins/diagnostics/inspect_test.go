@@ -81,27 +81,27 @@ func TestInspect_ConflictAndIncompatible(t *testing.T) {
 	d1 := discovery.Descriptor{
 		SafeID: "r/a.json", Status: discovery.StatusDiscovered,
 		Manifest: sdkmanifest.Manifest{
-			PluginID: "io.dup", ProtocolMajor: 1, ProtocolMinMinor: 0, ProtocolMaxMinor: 1,
+			PluginID: "io.dup", ProtocolMajor: 2, ProtocolMinMinor: 0, ProtocolMaxMinor: 1,
 			Exports: []sdkmanifest.Export{{Kind: "shared-kind"}},
 		},
 	}
 	d2 := discovery.Descriptor{
 		SafeID: "r/b.json", Status: discovery.StatusDiscovered,
 		Manifest: sdkmanifest.Manifest{
-			PluginID: "io.dup", ProtocolMajor: 1, ProtocolMinMinor: 0, ProtocolMaxMinor: 1,
+			PluginID: "io.dup", ProtocolMajor: 2, ProtocolMinMinor: 0, ProtocolMaxMinor: 1,
 			Exports: []sdkmanifest.Export{{Kind: "other"}},
 		},
 	}
 	d3 := discovery.Descriptor{
 		SafeID: "r/p.json", Status: discovery.StatusDiscovered,
 		Manifest: sdkmanifest.Manifest{
-			PluginID: "io.p", ProtocolMajor: 1, ProtocolMinMinor: 9, ProtocolMaxMinor: 9,
+			PluginID: "io.p", ProtocolMajor: 2, ProtocolMinMinor: 9, ProtocolMaxMinor: 9,
 			Exports: []sdkmanifest.Export{{Kind: "proto-x"}},
 		},
 	}
 	rep, err := diagnostics.Inspect(diagnostics.InspectInput{
 		DiscoveryEnabled: true,
-		HostMajor:        1,
+		HostMajor:        2,
 		HostMinor:        0,
 		Discover: func(discovery.Config) (discovery.Result, error) {
 			return discovery.Result{Descriptors: []discovery.Descriptor{d1, d2, d3}}, nil

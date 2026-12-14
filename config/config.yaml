@@ -10,8 +10,10 @@ server:
   # idle_timeout: 120s
   # shutdown_timeout: 15s  # HTTP drain + host close on process shutdown
   # Decode admission (shared across all mounted frontends). Zero selects finite defaults during Validate
-  # (not unlimited). Body is fully resident after ReadAll; admission weights Decode only (not body read):
-  # max_concurrent_decodes: 32
+  # (not unlimited). Requests beyond the active width wait in a bounded queue before their bodies are read:
+  # max_concurrent_decodes: 32        # omitted/0 = max(32, 4*GOMAXPROCS)
+  # max_decode_waiters: 10000         # omitted = 10000; 0 = strict fail-fast (no queue)
+  # max_decode_wait: 2s               # omitted = 2s; expiry rejects 429 + Retry-After
   # max_inflight_decode_bytes: 67108864  # 64 MiB; must be >= an explicit max_request_body_bytes
   # max_pending_wire_events: 0   # cap backend adapter pending-event queues per stream; 0 = unlimited
   # Raise max_request_body_bytes and max_inflight_decode_bytes together for large multimodal / long-context.
@@ -488,6 +490,9 @@ continuity:
 #   resume_window: 168h
 #   token_fingerprint_key: "replace-with-32+byte-secret----------------"
 #   audit_durability: best_effort   # or durable (requires store: sqlite or postgres, plus key; sqlite also needs sqlite_path)
+#   stream_recording: boundary   # or per_delta for one evidence row pair per stream event (forensic opt-in).
+#   # Boundary mode records rows at turn/tool/error/finish boundaries with accumulated content; in durable
+#   # stores a process kill mid-stream loses deltas since the last boundary. Changes require restart.
 #   redaction_default: standard
 #   non_durable_warning: log      # silent | log | strict (memory store: operator log when "log" at startup)
 #   diagnostics_expose_summaries: false

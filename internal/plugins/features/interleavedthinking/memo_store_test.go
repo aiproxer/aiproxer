@@ -3,6 +3,7 @@ package interleavedthinking
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -210,5 +211,92 @@ func TestMemoStore_EmptyScopeOrRef(t *testing.T) {
 	}
 	if err := store.Delete(ctx, "s", state.MemoRef{}); !errors.Is(err, ErrEmptyMemoRef) {
 		t.Fatalf("delete empty ref: got %v want ErrEmptyMemoRef", err)
+	}
+}
+
+func TestMemoStorePutBoundsPerScope(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := NewMemoStore(0)
+	var refs []state.MemoRef
+	for range maxMemosPerScope + 2 {
+		ref, err := store.Put(ctx, "session-1", newTestMemoState("plan"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		refs = append(refs, ref)
+	}
+	if _, ok, err := store.Get(ctx, "session-1", refs[0]); err != nil || ok {
+		t.Fatalf("oldest memo ok=%v err=%v, want evicted miss", ok, err)
+	}
+	if _, ok, err := store.Get(ctx, "session-1", refs[len(refs)-1]); err != nil || !ok {
+		t.Fatalf("newest memo ok=%v err=%v, want hit", ok, err)
+	}
+	if got := len(store.byScope["session-1"].entries); got != maxMemosPerScope {
+		t.Fatalf("retained memos = %d, want bound %d", got, maxMemosPerScope)
+	}
+	// Deleting the last entry of a scope drops the scope itself.
+	if err := store.Delete(ctx, "session-1", refs[len(refs)-1]); err != nil {
+		t.Fatal(err)
+	}
+	for _, ref := range refs[1 : len(refs)-1] {
+		if err := store.Delete(ctx, "session-1", ref); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, present := store.byScope["session-1"]; present {
+		t.Fatal("empty scope must be dropped")
+	}
+}
+
+// Distinct scopes are bounded too: scopes whose sessions never return must
+// not retain their memo maps for the store lifetime.
+func TestMemoStore_ScopeCountBounded(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := NewMemoStore(0)
+	var firstRef, lastRef state.MemoRef
+	for i := range 1030 {
+		ref, err := store.Put(ctx, Scope(fmt.Sprintf("scope-%d", i)), newTestMemoState("plan"))
+		if err != nil {
+			t.Fatalf("Put %d: %v", i, err)
+		}
+		if i == 0 {
+			firstRef = ref
+		}
+		lastRef = ref
+	}
+	if _, ok, err := store.Get(ctx, "scope-0", firstRef); err != nil || ok {
+		t.Fatalf("oldest scope ok=%v err=%v, want evicted miss", ok, err)
+	}
+	if _, ok, err := store.Get(ctx, "scope-1029", lastRef); err != nil || !ok {
+		t.Fatalf("newest scope ok=%v err=%v, want hit", ok, err)
+	}
+	if len(store.byScope) > 1024 {
+		t.Fatalf("retained scopes = %d, want bound 1024", len(store.byScope))
+	}
+}
+
+// LatestEntry returns the most recently Put memo, deterministically.
+func TestMemoStore_LatestEntryReturnsMostRecentPut(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := NewMemoStore(0)
+	var lastRef state.MemoRef
+	for i := range maxMemosPerScope {
+		ref, err := store.Put(ctx, "session-1", newTestMemoState(fmt.Sprintf("memo-%d", i)))
+		if err != nil {
+			t.Fatalf("Put %d: %v", i, err)
+		}
+		lastRef = ref
+	}
+	for range 32 {
+		st, ref, ok, err := store.LatestEntry(ctx, "session-1")
+		if err != nil || !ok {
+			t.Fatalf("LatestEntry ok=%v err=%v, want hit", ok, err)
+		}
+		if ref != lastRef || st.Memo != fmt.Sprintf("memo-%d", maxMemosPerScope-1) {
+			t.Fatalf("LatestEntry = (%v, %q), want most recent Put (%v, %q)", ref, st.Memo, lastRef, fmt.Sprintf("memo-%d", maxMemosPerScope-1))
+		}
 	}
 }

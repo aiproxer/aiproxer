@@ -52,15 +52,16 @@ func FuzzNativeHistoryBuilder_BoundaryMutation(f *testing.F) {
 		call := nativeHistoryTrajectoryCall([]aipapi.ToolDef{{Name: "lookup", Parameters: json.RawMessage(`{"type":"object"}`)}})
 		switch mutation % 5 {
 		case 0:
-			call.Messages[1], call.Messages[2] = call.Messages[2], call.Messages[1]
+			// Move the tool-result item ahead of the assistant call group.
+			call.Items[1], call.Items[2], call.Items[3] = call.Items[3], call.Items[1], call.Items[2]
 		case 1:
-			call.Messages[2].Parts[0].ToolCallID = "missing"
+			call.Items[3].ToolResult.CallID = "missing"
 		case 2:
-			call.Messages[1].Parts[1].Content = []byte(`{"type":"function_call","call_id":"` + string(rune('a'+discriminator%26)) + `","name":"lookup","arguments":{}}`)
+			call.Items[2].ToolCall.CallID = string(rune('a' + discriminator%26))
 		case 3:
-			call.Messages[1].Parts[0].Reasoning.Dialect = aipapi.ReasoningDialectOpenAIChatTextV1
+			call.Items[1].Content[0].Reasoning.Dialect = aipapi.ReasoningDialectOpenAIChatTextV1
 		case 4:
-			call.Messages[1].Parts[1].Content = []byte(`{"type":"future_item","payload":"opaque"}`)
+			call.Items[2] = aipapi.Item{Kind: aipapi.ItemKindMessage, ID: "future", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartJSON, Text: `{"type":"future_item","payload":"opaque"}`}}}
 		}
 
 		defer func() {
@@ -97,14 +98,7 @@ func nativeHistoryFuzzCall(raw string, mutation uint8, callID, toolName string) 
 		}}}
 	}
 	return &aipapi.Call{
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("prompt")}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-				{Kind: aipapi.PartReasoning, Reasoning: &aipapi.ReasoningPart{Dialect: aipapi.ReasoningDialectOpenAIResponsesItemV1, Opaque: json.RawMessage(raw)}},
-				{Kind: aipapi.PartJSON, ToolCallID: callID, ToolName: toolName, Content: json.RawMessage(`{"type":"function_call","call_id":"` + callID + `","name":"` + toolName + `","arguments":{}}`)},
-			}},
-			{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: callID, Content: json.RawMessage(`{"output":"result"}`)}}},
-		},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "prompt"}}}, {Kind: aipapi.ItemKindMessage, ID: "m2", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartReasoning, Reasoning: &aipapi.ReasoningPart{Dialect: aipapi.ReasoningDialectOpenAIResponsesItemV1, Opaque: json.RawMessage(raw)}}}}, {Kind: aipapi.ItemKindToolCall, ID: "m3", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: callID, Name: toolName, Arguments: string(json.RawMessage(`{"type":"function_call","call_id":"` + callID + `","name":"` + toolName + `","arguments":{}}`))}}, {Kind: aipapi.ItemKindToolResult, ID: "m4", Status: aipapi.ItemStatusCompleted, ToolResult: &aipapi.ToolResultItem{CallID: callID, Output: string(json.RawMessage(`{"output":"result"}`)), RawOutput: true}}},
 	}
 }
 

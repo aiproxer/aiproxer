@@ -279,3 +279,42 @@ func scanNDJSONLines(r io.Reader) ([]string, error) {
 	}
 	return lines, nil
 }
+
+func TestHandler_sessionsBoundedEvictsOldest(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(refbackend.NewHandler(refbackend.Config{}))
+	t.Cleanup(srv.Close)
+
+	mustInit(t, srv.URL)
+	var ids []string
+	for range 261 {
+		ids = append(ids, mustSessionNew(t, srv.URL))
+	}
+
+	// The oldest session was evicted past the retention bound.
+	oldest := `{"jsonrpc":"2.0","id":10,"method":"session/prompt","params":{"sessionId":` + jsonQuote(ids[0]) + `,"prompt":[{"type":"text","text":"hi"}]}}`
+	resp := postACP(t, srv.URL, oldest)
+	body, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), "unknown session") {
+		t.Fatalf("oldest session prompt body = %s, want unknown session after eviction", body)
+	}
+
+	// The newest session still works.
+	newest := `{"jsonrpc":"2.0","id":11,"method":"session/prompt","params":{"sessionId":` + jsonQuote(ids[len(ids)-1]) + `,"prompt":[{"type":"text","text":"hi"}]}}`
+	resp = postACP(t, srv.URL, newest)
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("newest session prompt status = %d, want 200", resp.StatusCode)
+	}
+	lines, err := scanNDJSONLines(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lines) == 0 || !strings.Contains(lines[len(lines)-1], `"end_turn"`) {
+		t.Fatalf("newest session final line = %v, want end_turn", lines)
+	}
+}

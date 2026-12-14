@@ -198,6 +198,10 @@ func BenchmarkBetterLeaksGoroutineConcurrentBound(b *testing.B) {
 // case explicitly classified as a bounded finding-cap failure rather than as a
 // throughput result.
 func TestBetterLeaksBenchmarkCorpus(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipped in short mode (slow); run without -short for full coverage")
+	}
+	t.Parallel()
 	cases := betterLeaksBenchmarkCases(t)
 	positive := 0
 	capCases := 0
@@ -223,6 +227,7 @@ func TestBetterLeaksBenchmarkCorpus(t *testing.T) {
 }
 
 func TestBetterLeaksBenchmarkNegativeControls(t *testing.T) {
+	t.Parallel()
 	var positive betterLeaksBenchmarkCase
 	var bounded betterLeaksBenchmarkCase
 	var foundPositive, foundBounded bool
@@ -258,6 +263,7 @@ func TestBetterLeaksBenchmarkNegativeControls(t *testing.T) {
 // intentionally separate from Go's allocation benchmark loop. It prints only
 // bounded case labels and durations, never request content or finding values.
 func TestBetterLeaksLatencyPercentiles(t *testing.T) {
+	t.Parallel()
 	if os.Getenv("SECRETGUARD_BENCH_PERCENTILES") != "1" {
 		t.Skip("set SECRETGUARD_BENCH_PERCENTILES=1 to collect wall-latency percentiles")
 	}
@@ -525,6 +531,99 @@ func benchmarkLatencyRepetitions(payloadBytes int) int {
 		return 2
 	default:
 		return 1
+	}
+}
+
+// BenchmarkBetterLeaksIncrementalHistory measures the steady-state turn
+// shape of a long session: a client resending its full history plus one new
+// user/tool fragment. The history fragments are warmed once before timing;
+// each timed iteration appends a fresh fragment, so an incremental scan
+// pays detector cost only for the new fragment while a full-history scan
+// pays for all of it on every turn. The resent history is still walked,
+// hashed for memo keys, and exact-matched on every iteration.
+func BenchmarkBetterLeaksIncrementalHistory(b *testing.B) {
+	generation, err := BuildGenerationServices(DetectorPolicy{BetterLeaks: benchmarkBetterLeaksPolicy()}, engine.NewDisabledSource())
+	if err != nil {
+		b.Fatal("build benchmark generation failed")
+	}
+	const (
+		historyFragments = 100
+		fragmentBytes    = benchmarkOneKiB
+	)
+	history := make([]aipapi.Item, historyFragments)
+	historyBytes := 0
+	filler := benchmarkSizedBytes(fragmentBytes, nil, false)
+	for i := range history {
+		// Each history fragment is distinct content, so warming the memo
+		// stores one entry per fragment rather than a single shared entry.
+		text := fmt.Sprintf("history-%03d-", i) + string(filler[:fragmentBytes-12])
+		history[i] = aipapi.Item{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: text}}}
+		historyBytes += len(text)
+	}
+	session := aipapi.SessionRef{AuthoritativeSessionID: "bench-incremental-session"}
+	warm := aipapi.Call{Session: session, Items: append([]aipapi.Item(nil), history...)}
+	if result, err := scanCall(context.Background(), &warm, nil, modeScan, historyBytes, generation); err != nil || len(result.Findings) != 0 {
+		b.Fatalf("history warm scan failed: err=%v findings=%d", err, len(result.Findings))
+	}
+	turn := 0
+	b.ReportAllocs()
+	// Report throughput over the resent turn bytes, not detector-scanned bytes.
+	b.SetBytes(int64(historyBytes + fragmentBytes))
+	b.ResetTimer()
+	for b.Loop() {
+		turn++
+		latest := string(filler[:fragmentBytes-16]) + fmt.Sprintf("turn-%011d", turn)
+		call := aipapi.Call{Session: session, Items: make([]aipapi.Item, 0, historyFragments+1)}
+		call.Items = append(call.Items, history...)
+		call.Items = append(call.Items, aipapi.Item{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: latest}}})
+		result, err := scanCall(context.Background(), &call, nil, modeScan, historyBytes+len(latest), generation)
+		if err != nil {
+			b.Fatal("incremental history scan failed")
+		}
+		if len(result.Findings) != 0 || result.BytesScanned != historyBytes+len(latest) {
+			b.Fatalf("incremental history scan produced findings=%d bytes=%d", len(result.Findings), result.BytesScanned)
+		}
+	}
+}
+
+// BenchmarkBetterLeaksBatchColdHistory measures a cold first-turn or
+// imported-history scan: every fragment misses the clean-fragment memo
+// (empty scope disables memoization entirely, as for unscoped sessions),
+// so the detector pays its per-scan setup for the whole burst.
+func BenchmarkBetterLeaksBatchColdHistory(b *testing.B) {
+	scanner, err := newBetterLeaksScanner(benchmarkBetterLeaksPolicy())
+	if err != nil {
+		b.Fatal("build benchmark scanner failed")
+	}
+	const (
+		coldFragments = 512
+		fragmentBytes = benchmarkOneKiB
+	)
+	filler := benchmarkSizedBytes(fragmentBytes, nil, false)
+	fragments := make([]LogicalFragment, coldFragments)
+	totalBytes := 0
+	for i := range fragments {
+		// Distinct clean content per fragment: no memo entry can be shared
+		// and no finding projection work dilutes the scan-setup cost.
+		text := fmt.Sprintf("cold-%04d-", i) + string(filler[:fragmentBytes-10])
+		fragments[i] = LogicalFragment{
+			Location: fmt.Sprintf("items[%d].content[0]", i),
+			Kind:     FragmentText,
+			Text:     text,
+		}
+		totalBytes += len(text)
+	}
+	b.ReportAllocs()
+	b.SetBytes(int64(totalBytes))
+	b.ResetTimer()
+	for b.Loop() {
+		result, err := scanner.scanFragments(b.Context(), "", fragments)
+		if err != nil {
+			b.Fatal("cold history scan failed")
+		}
+		if len(result.Findings) != 0 {
+			b.Fatalf("cold history scan produced %d findings, want 0", len(result.Findings))
+		}
 	}
 }
 

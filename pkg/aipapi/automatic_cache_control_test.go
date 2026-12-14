@@ -13,7 +13,7 @@ import (
 func automaticCacheTestCall(t *testing.T, ext aipapi.SemanticExtension) aipapi.Call {
 	t.Helper()
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 	}
 	if ext.Namespace != "" {
 		call.SemanticExtensions = []aipapi.SemanticExtension{ext}
@@ -79,7 +79,7 @@ func TestCallValidate_RejectsMalformedAutomaticCacheControl(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			call := aipapi.Call{
-				Messages:           []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+				Items:              []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 				SemanticExtensions: tc.exts,
 			}
 			err := call.Validate()
@@ -202,14 +202,13 @@ func TestStripAutomaticCacheControl_PreservesOtherExtensions(t *testing.T) {
 	}
 }
 
-func TestAdmitCandidate_AutomaticCacheControlSurvivesAuthorityProjection(t *testing.T) {
+func TestAdmitCandidate_AutomaticCacheControlSurvivesAdaptation(t *testing.T) {
 	t.Parallel()
 	ext, err := aipapi.NewAutomaticCacheControl(aipapi.AutomaticCacheTTL1h)
 	if err != nil {
 		t.Fatal(err)
 	}
-	legacy := automaticCacheTestCall(t, ext)
-	items := aipapi.Call{
+	call := aipapi.Call{
 		Items: []aipapi.Item{{
 			Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser,
 			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}},
@@ -217,30 +216,25 @@ func TestAdmitCandidate_AutomaticCacheControlSurvivesAuthorityProjection(t *test
 		SemanticExtensions: []aipapi.SemanticExtension{ext},
 	}
 	for _, tc := range []struct {
-		name    string
-		call    aipapi.Call
-		ordered bool
+		name string
+		caps aipapi.BackendCaps
 	}{
-		{"items to messages", items, false},
-		{"messages to items", legacy, true},
+		{"legacy candidate", aipapi.NewBackendCaps(aipapi.CapabilityAutomaticCacheControl)},
+		{"ordered candidate", aipapi.NewBackendCaps(aipapi.CapabilityAutomaticCacheControl, aipapi.CapabilityOrderedItems)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			caps := aipapi.NewBackendCaps(aipapi.CapabilityAutomaticCacheControl)
-			if tc.ordered {
-				caps = aipapi.NewBackendCaps(aipapi.CapabilityAutomaticCacheControl, aipapi.CapabilityOrderedItems)
-			}
-			target := aipapi.LegacyProjectionTargetFromCaps(caps, aipapi.ReasoningReplaySupport{})
+			target := aipapi.LegacyProjectionTargetFromCaps(tc.caps, aipapi.ReasoningReplaySupport{})
 			target.SupportedExtensions = []aipapi.ExtensionRequirement{aipapi.AutomaticCacheControlRequirement()}
 			res := aipapi.AdmitCandidate(aipapi.CandidateAdmissionInput{
-				Call: tc.call, BackendCaps: caps, ProjectionTarget: target,
+				Call: call, BackendCaps: tc.caps, ProjectionTarget: target,
 				DialectSupport: aipapi.DialectSupport{ExtensionTypes: target.SupportedExtensions},
 			})
 			if res.Kind != aipapi.NegotiationLossless {
 				t.Fatalf("admission = %s, want lossless: %v", res.Kind, res.Err())
 			}
-			adapted, err := aipapi.AdaptCallForCandidate(tc.call, target)
-			if err != nil || adapted.HasItemAuthority() != tc.ordered {
-				t.Fatalf("authority projection failed: %v", err)
+			adapted, err := aipapi.AdaptCallForCandidate(call, target)
+			if err != nil || !adapted.HasItemAuthority() {
+				t.Fatalf("adaptation failed: %v", err)
 			}
 			ttl, present, err := adapted.AutomaticCacheControl()
 			if err != nil || !present || ttl != aipapi.AutomaticCacheTTL1h {
@@ -271,23 +265,12 @@ func TestAutomaticCacheControl_ProjectionRequiresExactTargetSupport(t *testing.T
 	if _, err := aipapi.ProjectItemsToLegacyView(call, target); err == nil {
 		t.Error("standalone legacy projection cannot retain the TTL")
 	}
-	legacy, err := aipapi.AdaptCallForCandidate(call, target)
-	if err != nil || legacy.HasItemAuthority() {
-		t.Fatalf("adapt to legacy authority: %v", err)
+	adapted, err := aipapi.AdaptCallForCandidate(call, target)
+	if err != nil || !adapted.HasItemAuthority() {
+		t.Fatalf("adaptation must retain item authority: %v", err)
 	}
-	ordered := aipapi.OrderedItemProjectionTarget{SupportedExtensions: target.SupportedExtensions}
-	if _, _, err := aipapi.ProjectLegacyToOrderedItems(legacy, ordered); err == nil {
-		t.Error("standalone ordered projection cannot retain the TTL")
-	}
-	target.Caps = aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems)
-	restored, err := aipapi.AdaptCallForCandidate(legacy, target)
-	if err != nil || !restored.HasItemAuthority() {
-		t.Fatalf("adapt to ordered authority: %v", err)
-	}
-	for _, adapted := range []aipapi.Call{legacy, restored} {
-		ttl, present, err := adapted.AutomaticCacheControl()
-		if err != nil || !present || ttl != aipapi.AutomaticCacheTTL5m {
-			t.Fatalf("adapted cache control=(%q, %t, %v)", ttl, present, err)
-		}
+	ttl, present, err := adapted.AutomaticCacheControl()
+	if err != nil || !present || ttl != aipapi.AutomaticCacheTTL5m {
+		t.Fatalf("adapted cache control=(%q, %t, %v)", ttl, present, err)
 	}
 }

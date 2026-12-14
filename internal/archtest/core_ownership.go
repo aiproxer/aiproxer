@@ -67,6 +67,7 @@ var CoreOwnershipManifest = []CoreOwnershipEntry{
 	{Package: "jsonpresence", Category: CoreOwnershipKernelInvariant, Reason: "JSON empty-vs-null presence semantics."},
 	{Package: "jsonshape", Category: CoreOwnershipKernelInvariant, Reason: "Structural JSON validation for streams and frontends."},
 	{Package: "leglifecycle", Category: CoreOwnershipKernelInvariant, Reason: "Upstream attempt leg lifecycle tracking and abort handling."},
+	{Package: "limitdenial", Category: CoreOwnershipKernelInvariant, Reason: "Shared rendered byte budget for mandatory billed-cost limit-denial messages, agreed by the frontend renderer and the Enterprise producer."},
 	{Package: "lineage", Category: CoreOwnershipKernelInvariant, Reason: "Request/response message causal lineage tracking."},
 	{Package: "localstream", Category: CoreOwnershipKernelInvariant, Reason: "In-memory canonical stream for local execution loops."},
 	{Package: "metering", Category: CoreOwnershipKernelInvariant, Reason: "Raw usage event metering ports and aggregation."},

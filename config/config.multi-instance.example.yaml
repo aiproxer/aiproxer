@@ -20,7 +20,7 @@
 #   file:/vault:/dotenv: paths) are rejected at startup with a field-path error
 #   naming the environment root to set instead. Other providers use the same
 #   numbered-env pattern with their own root (ANTHROPIC_API_KEY, GEMINI_API_KEY,
-#   ALIBABA_TOKEN_PLAN_API_KEY).
+#   ALIBABA_TOKEN_PLAN_API_KEY, META_AI_API_KEY).
 # - Use a second backend row with a distinct `id` only for a genuinely separate deployment
 #   (e.g. different `base_url`, region, or provider account), not for each spare API key.
 #   A separate deployment with its own credential identity uses a

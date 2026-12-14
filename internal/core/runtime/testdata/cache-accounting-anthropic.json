@@ -45,7 +45,7 @@
           }
         ],
         "message_envelope": {
-          "group_id": "anthropic-message-v1:182eb5a3ecd228081eb26f0d5571d3de2f1ce437bd8e9ae4401e1c6fa8ef0b64",
+          "group_id": "anthropic-message-v2:666e781db1e73ec3062a5153f8c96c54",
           "index": 0,
           "count": 1,
           "origin": "messages",

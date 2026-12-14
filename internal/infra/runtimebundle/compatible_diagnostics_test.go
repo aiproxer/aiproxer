@@ -339,6 +339,7 @@ func TestOpenResponsesFrontendDiagnostics_unknownFieldFailsStructuralValidation(
 }
 
 func TestProviderProfile_ReloadPublishesExpandedFamilyRow(t *testing.T) {
+	t.Parallel()
 	base, err := os.ReadFile(filepath.Join("..", "..", "..", "config", "config.yaml"))
 	if err != nil {
 		t.Fatal(err)

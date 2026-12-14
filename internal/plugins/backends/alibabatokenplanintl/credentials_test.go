@@ -71,7 +71,7 @@ func openAlibaba(t *testing.T, srv *httptest.Server, threshold time.Duration, ke
 		SDKMaxRetries:        &zero,
 		QuotaSwitchThreshold: threshold,
 	})
-	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("question")}}}}
+	call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "question"}}}}}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Backend: backend.ID, Model: "qwen3.7-plus"}}
 	stream, err := be.Open(context.Background(), call, cand)
 	if err != nil {

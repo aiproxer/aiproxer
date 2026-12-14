@@ -10,23 +10,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func projectAnthropicHistory(t *testing.T, call *aipapi.Call) []aipapi.Message {
-	t.Helper()
-	if !call.HasItemAuthority() {
-		return call.Messages
-	}
-	target := aipapi.DefaultLegacyProjectionTarget(nil, aipapi.ReasoningReplaySupport{Dialects: []aipapi.ReasoningDialect{aipapi.ReasoningDialectAnthropicThinkingV1, aipapi.ReasoningDialectAnthropicRedactedThinkingV1}})
-	target.SupportedExtensions = aipapi.DeriveProtocolRequirements(*call).ExtensionTypes
-	adapted, err := aipapi.AdaptCallForCandidate(*call, target)
-	require.NoError(t, err)
-	return adapted.Messages
-}
-
 func decodeOrderedAnthropic(t *testing.T, messages string) *anthropic.DecodedMessage {
 	t.Helper()
 	d, err := anthropic.DecodeMessageRequest([]byte(`{"model":"fixture","max_tokens":64,"system":"request policy","messages":[`+messages+`]}`), anthropic.DecodeOptions{RouteSelector: "backend:fixture"})
 	require.NoError(t, err)
-	require.Zero(t, len(d.Call.Messages))
 	require.True(t, d.Call.HasItemAuthority())
 	require.NoError(t, d.Call.Validate())
 	return d
@@ -105,7 +92,7 @@ func TestOrderedAnthropic_OriginalCacheCoordinatesAfterExpansion(t *testing.T) {
 	{"role":"user","content":[{"type":"tool_result","tool_use_id":"c"},{"type":"text","text":"continue","cache_control":{"type":"ephemeral"}}]}]}`)
 	d, err := anthropic.DecodeMessageRequest(body, anthropic.DecodeOptions{RouteSelector: "backend:fixture"})
 	require.NoError(t, err)
-	require.Zero(t, len(d.Call.Messages))
+	require.True(t, d.Call.HasItemAuthority())
 	require.Len(t, d.Call.Items, 5)
 	anchors, present, err := d.Call.OrderedCacheBreakpoints()
 	require.NoError(t, err)

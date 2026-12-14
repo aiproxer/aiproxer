@@ -10,8 +10,10 @@ func TestHostBoundEconomicEvidenceV2Negotiated(t *testing.T) {
 	t.Parallel()
 	opted := Negotiation{
 		Compatible:      true,
+		NegotiatedMajor: ProtocolMajorV2,
+		PluginMajor:     ProtocolMajorV2,
 		NegotiatedMinor: ProtocolMinorHostBoundEconomicEvidenceV2,
-		EnabledFeatures: []string{FeatureAccountingEvidenceV2, FeatureHostBoundEconomicEvidenceV2},
+		EnabledFeatures: []string{FeatureOrderedItems, FeatureAccountingEvidenceV2, FeatureHostBoundEconomicEvidenceV2},
 	}
 	if !HostBoundEconomicEvidenceV2Negotiated(opted) {
 		t.Fatal("an opted-in peer was not recognized")
@@ -44,18 +46,20 @@ func TestHostBoundEconomicEvidenceV2Negotiated(t *testing.T) {
 func TestHostBoundEconomicEvidenceFeatureRequiresItsMinor(t *testing.T) {
 	t.Parallel()
 	host := ProtocolOffer{
-		Major: ProtocolMajorV1,
+		Major: ProtocolMajorV2,
 		Minor: ProtocolMinorHostBoundEconomicEvidenceV2,
 		Features: []Feature{
+			{Name: FeatureOrderedItems},
 			{Name: FeatureAccountingEvidenceV2},
 			{Name: FeatureHostBoundEconomicEvidenceV2},
 		},
 		DisableTransportRetries: true,
 	}
 	plugin := ProtocolOffer{
-		Major: ProtocolMajorV1,
+		Major: ProtocolMajorV2,
 		Minor: ProtocolMinorHostBoundEconomicEvidenceV2,
 		Features: []Feature{
+			{Name: FeatureOrderedItems},
 			{Name: FeatureAccountingEvidenceV2},
 			{Name: FeatureHostBoundEconomicEvidenceV2},
 		},

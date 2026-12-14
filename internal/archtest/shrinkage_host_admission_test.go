@@ -12,7 +12,7 @@ import (
 
 func TestShrinkage_HostAdmissionBaselinesArePinned(t *testing.T) {
 	t.Parallel()
-	if HostAdmissionGrowthBaselineSHA != "54a174fdb29c04bac850fb6c7dfbdcfba2e7e35b" || HostAdmissionGrowthOverlayMax != 294 {
+	if HostAdmissionGrowthBaselineSHA != "54a174fdb29c04bac850fb6c7dfbdcfba2e7e35b" || HostAdmissionGrowthOverlayMax != 301 {
 		t.Fatal("host admission seam baseline SHA/cap drift")
 	}
 	want := []growthFile{

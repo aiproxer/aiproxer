@@ -50,7 +50,7 @@ func TestFinancialSafetyBF103(t *testing.T) {
 			be := backend(open)
 			if scenario == "accepted_timeout" {
 				be.FinalizeBilling = func(context.Context, execbackend.BillingFinalizationInput) (aipapi.Event, error) {
-					return phase5EvidenceEvent("bf103-authoritative", aipapi.UsageSourceProviderReported, aipapi.UsageAuthorityAuthoritative, 7, 3, 11), nil
+					return EvidenceEvent("bf103-authoritative", aipapi.UsageSourceProviderReported, aipapi.UsageAuthorityAuthoritative, 7, 3, 11), nil
 				}
 			}
 			rig.ex.Backends = map[string]execbackend.Backend{"loser": be}

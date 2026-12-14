@@ -11,9 +11,10 @@ import (
 )
 
 func TestProjectWithFilteredBaseline_ParityAndOwnership(t *testing.T) {
-	for _, authority := range []string{"legacy", "item"} {
+	for _, authority := range []string{"enveloped", "item"} {
 		t.Run(authority, func(t *testing.T) {
-			call := benchCallWithMessages(2)
+			benchMsgs := []aipapi.Message{textMessage(aipapi.RoleUser, "bench-msg-0"), textMessage(aipapi.RoleUser, "bench-msg-1")}
+			var call aipapi.Call
 			var excluded cp.MessageIdentity
 			var err error
 			if authority == "item" {
@@ -23,8 +24,11 @@ func TestProjectWithFilteredBaseline_ParityAndOwnership(t *testing.T) {
 					call.Items = append(call.Items, aipapi.Item{Kind: aipapi.ItemKindItemReference, ID: "ref-" + id, Status: aipapi.ItemStatusCompleted, Reference: &aipapi.ItemReference{ID: id}})
 				}
 			} else {
-				call.Messages[0].Parts[0].Content = make(json.RawMessage, 0, 1)
-				excluded, err = cp.MessageIdentityOf(call.Messages[1])
+				excluded, err = cp.MessageIdentityOf(benchMsgs[1])
+				if err != nil {
+					t.Fatal(err)
+				}
+				call = itemsCallFromMessages(nil, benchMsgs...)
 			}
 			if err != nil {
 				t.Fatal(err)
@@ -62,11 +66,12 @@ func TestProjectWithFilteredBaseline_ParityAndOwnership(t *testing.T) {
 					t.Fatal("item storage is shared by the two views or input")
 				}
 			} else {
-				got.Messages[0].Parts[0].Text = "projected mutation"
-				baseline.Messages[0].Parts[0].Content = append(baseline.Messages[0].Parts[0].Content, 'x')
-				call.Messages[0].Parts[0].Content = append(call.Messages[0].Parts[0].Content, 'y')
-				if baseline.Messages[0].Parts[0].Text != "bench-msg-0" || call.Messages[0].Parts[0].Text != "bench-msg-0" || baseline.Messages[0].Parts[0].Content[0] != 'x' || len(got.Messages[0].Parts[0].Content) != 0 {
-					t.Fatal("legacy storage is shared by the two views or input")
+				if len(baseline.Items) != 1 || len(got.Items) != 2 {
+					t.Fatal("enveloped filtered view changed")
+				}
+				got.Items[0].Content[0].Text = "projected mutation"
+				if baseline.Items[0].Content[0].Text != "bench-msg-0" || call.Items[0].Content[0].Text != "bench-msg-0" {
+					t.Fatal("enveloped storage is shared by the two views or input")
 				}
 			}
 		})
@@ -75,9 +80,10 @@ func TestProjectWithFilteredBaseline_ParityAndOwnership(t *testing.T) {
 
 func TestReassert_DerivedBaselineMatchesExplicitFilter(t *testing.T) {
 	for _, ordered := range []bool{false, true} {
-		name := "legacy"
-		call := benchCallWithMessages(2)
-		excluded, err := cp.MessageIdentityOf(call.Messages[1])
+		name := "enveloped"
+		benchMsgs := []aipapi.Message{textMessage(aipapi.RoleUser, "bench-msg-0"), textMessage(aipapi.RoleUser, "bench-msg-1")}
+		call := itemsCallFromMessages(nil, benchMsgs...)
+		excluded, err := cp.MessageIdentityOf(benchMsgs[1])
 		if ordered {
 			name = "item"
 			call = benchCallWithItems(2)

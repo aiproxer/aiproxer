@@ -150,10 +150,7 @@ func openAgainstErrorServer(t *testing.T, status int, body string) error {
 		HTTPClient:      srv.Client(),
 	})
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Backend: ID, Model: "m"}}
 	openCtx, openCancel := context.WithTimeout(context.Background(), 30*time.Second)

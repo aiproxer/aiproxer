@@ -11,6 +11,38 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestTransientDecode_PreservesTextBlockWhitespace(t *testing.T) {
+	body := `{"model":"m","max_tokens":64,"messages":[{"role":"user","content":[{"type":"text","text":" x "}]}]}`
+	decoded, err := anthropic.DecodeMessageRequest([]byte(body), anthropic.DecodeOptions{RouteSelector: "stub:m"})
+	require.NoError(t, err)
+	items := decoded.Call.Items
+	require.Len(t, items, 1)
+	require.Len(t, items[0].Content, 1)
+	require.Equal(t, " x ", items[0].Content[0].Text)
+}
+
+func TestTransientDecode_PreservesStringContentWhitespace(t *testing.T) {
+	body := `{"model":"m","max_tokens":64,"messages":[{"role":"user","content":" x "}]}`
+	decoded, err := anthropic.DecodeMessageRequest([]byte(body), anthropic.DecodeOptions{RouteSelector: "stub:m"})
+	require.NoError(t, err)
+	items := decoded.Call.Items
+	require.Len(t, items, 1)
+	require.Len(t, items[0].Content, 1)
+	require.Equal(t, " x ", items[0].Content[0].Text)
+}
+
+func TestTransientDecode_WhitespaceOnlyTextRejected(t *testing.T) {
+	for name, body := range map[string]string{
+		"text block":     `{"model":"m","max_tokens":64,"messages":[{"role":"user","content":[{"type":"text","text":"   "}]}]}`,
+		"string content": `{"model":"m","max_tokens":64,"messages":[{"role":"user","content":"   "}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := anthropic.DecodeMessageRequest([]byte(body), anthropic.DecodeOptions{RouteSelector: "stub:m"})
+			require.Error(t, err)
+		})
+	}
+}
+
 // Proxy-parity goldens, not vendor-conformance oracles.
 func TestTransientDecode_OrderedParity(t *testing.T) {
 	for i, body := range []string{
@@ -22,7 +54,7 @@ func TestTransientDecode_OrderedParity(t *testing.T) {
 		t.Run(fmt.Sprint(i), func(t *testing.T) {
 			decoded, err := anthropic.DecodeMessageRequest([]byte(body), anthropic.DecodeOptions{RouteSelector: "stub:m"})
 			require.NoError(t, err)
-			require.Nil(t, decoded.Call.Messages)
+			require.True(t, decoded.Call.HasItemAuthority())
 			history := struct {
 				Instructions []aipapi.Message
 				Items        []aipapi.Item

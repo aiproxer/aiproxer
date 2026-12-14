@@ -46,7 +46,7 @@ func (w *lifecycleWorker) run() {
 		entries, err := os.ReadDir(root)
 		if err != nil {
 			if os.IsNotExist(err) {
-				t.Skip("runtimehost package not present yet")
+				t.Fatalf("runtimehost package must exist for the live-tree guard: %v", err)
 			}
 			t.Fatal(err)
 		}

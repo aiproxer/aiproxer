@@ -817,8 +817,9 @@ func TestMeteringCheckpoints_CompressionPlanesSettleFromOwnEvidence(t *testing.T
 	if !hook.ran.Load() {
 		t.Fatal("expected compression request-part hook to run before Open")
 	}
-	if len(openedCall.Messages) != 1 || openedCall.Messages[0].Parts[0].Text != "compressed" {
-		t.Fatalf("backend Open call must see compressed payload; got %+v", openedCall.Messages)
+	openedItems := aipapi.NormalizedItems(openedCall)
+	if len(openedItems) != 1 || len(openedItems[0].Content) == 0 || openedItems[0].Content[0].Text != "compressed" {
+		t.Fatalf("backend Open call must see compressed payload; got %+v", openedItems)
 	}
 	// The frontend snapshot contract is immutable public identity and
 	// quantities, not a private content fingerprint with no consumer.

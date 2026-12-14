@@ -11,7 +11,7 @@ import (
 )
 
 // DefaultHostProtocolMajor is the host ABI major version used for inspect compatibility.
-const DefaultHostProtocolMajor uint32 = 1
+const DefaultHostProtocolMajor uint32 = 2
 
 // ConfiguredBackend is one enabled/disabled backend row from operator config.
 type ConfiguredBackend struct {

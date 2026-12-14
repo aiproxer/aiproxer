@@ -175,9 +175,6 @@ func (c Call) validateEnvelopeSizes() error {
 	if err := validateStringField("StructuralCause", c.StructuralCause, MaxStructuralCauseBytes); err != nil {
 		return err
 	}
-	if len(c.Messages) > MaxMessages {
-		return &ValidationError{Field: "Messages", Message: fmt.Sprintf("at most %d messages", MaxMessages)}
-	}
 	if err := validateItemCount(c.Items); err != nil {
 		return err
 	}
@@ -210,16 +207,6 @@ func (c Call) validateEnvelopeSizes() error {
 		}
 		if len(v) > MaxExtensionValueBytes {
 			return &ValidationError{Field: fmt.Sprintf("Extensions[%q]", k), Message: fmt.Sprintf("extension value exceeds %d bytes", MaxExtensionValueBytes)}
-		}
-	}
-	for i, m := range c.Messages {
-		if len(m.Parts) > MaxPartsPerMessage {
-			return &ValidationError{Field: fmt.Sprintf("Messages[%d].Parts", i), Message: fmt.Sprintf("at most %d parts per message", MaxPartsPerMessage)}
-		}
-		for j, p := range m.Parts {
-			if err := validatePartSizes(partPath("Messages", i, j), p); err != nil {
-				return err
-			}
 		}
 	}
 	for i, m := range c.Instructions {
@@ -355,6 +342,9 @@ func validatePartSizes(path callElementPath, p Part) error {
 			}
 			if len(p.Reasoning.Opaque) > MaxReasoningOpaqueBytes {
 				return &ValidationError{Field: path.withSuffix(".Reasoning.Opaque").String(), Message: fmt.Sprintf("opaque exceeds %d bytes", MaxReasoningOpaqueBytes)}
+			}
+			if len(p.Reasoning.ID) > MaxRefStringBytes {
+				return &ValidationError{Field: path.withSuffix(".Reasoning.ID").String(), Message: fmt.Sprintf("id exceeds %d bytes", MaxRefStringBytes)}
 			}
 		}
 	case "":

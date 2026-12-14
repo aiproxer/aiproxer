@@ -83,6 +83,7 @@ func appendExactJSONTokenOccurrences(out []betterLeaksOccurrence, occurrences []
 		}
 		out = append(out, betterLeaksOccurrence{
 			value:          bytes.Clone(token.decoded[occurrence.Start:occurrence.End]),
+			valueOwned:     true,
 			span:           span,
 			start:          rawStart,
 			end:            rawEnd,

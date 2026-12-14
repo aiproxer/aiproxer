@@ -161,6 +161,139 @@ func TestFragmentsMiddleware_EarlyResponseKeepsSpillSkeleton(t *testing.T) {
 	}
 }
 
+type middlewareResult struct {
+	sent       []byte
+	replay     []byte
+	length     int64
+	inline     bool
+	nextCalled bool
+}
+
+func runFragmentsMiddleware(ctx context.Context, t *testing.T, fragments Fragments, skeleton string) (middlewareResult, error) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://example.test", strings.NewReader(skeleton))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var res middlewareResult
+	resp, err := fragments.Middleware(req, func(r *http.Request) (*http.Response, error) {
+		res.nextCalled = true
+		res.length = r.ContentLength
+		sent, readErr := io.ReadAll(r.Body)
+		_ = r.Body.Close()
+		res.sent = sent
+		if readErr != nil {
+			return nil, readErr
+		}
+		second, getErr := r.GetBody()
+		if getErr != nil {
+			return nil, getErr
+		}
+		_, res.inline = second.(*inlineBody)
+		replay, readErr := io.ReadAll(second)
+		_ = second.Close()
+		res.replay = replay
+		if readErr != nil {
+			return nil, readErr
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: http.NoBody}, nil
+	})
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
+	return res, err
+}
+
+func inlineSlot(marker, text string, verbatim bool) fragment {
+	return fragment{marker: marker, text: text, length: int64(len(text)), verbatim: verbatim}
+}
+
+func TestFragmentsMiddleware_AllInlineSmallBodyMatchesPrepareAndReplays(t *testing.T) {
+	t.Parallel()
+	text := strings.Repeat("a\"b\\c\n", 100)
+	fragments := Fragments{slots: []fragment{inlineSlot("slot", text, false)}}
+	want := `{"t":"` + string(marshalStringTB(t, text, false)[1:len(marshalStringTB(t, text, false))-1]) + `"}`
+	res, err := runFragmentsMiddleware(t.Context(), t, fragments, `{"t":"slot"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.inline {
+		t.Fatal("small all-inline body did not take the inline encode-once path")
+	}
+	if res.length != int64(len(want)) || string(res.sent) != want || string(res.replay) != want {
+		t.Fatalf("sent %d bytes, replay %d bytes, advertised %d, want %d exact bytes", len(res.sent), len(res.replay), res.length, len(want))
+	}
+}
+
+func TestFragmentsMiddleware_AllInlineLargeBodyStreamsThroughPrepare(t *testing.T) {
+	t.Parallel()
+	text := strings.Repeat("x", 2<<20)
+	fragments := Fragments{slots: []fragment{inlineSlot("slot", text, true)}}
+	want := `{"t":"` + text + `"}`
+	res, err := runFragmentsMiddleware(t.Context(), t, fragments, `{"t":"slot"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.inline {
+		t.Fatal("large all-inline body was retained in one inline buffer; want streaming Prepare path")
+	}
+	if res.length != int64(len(want)) || string(res.sent) != want || string(res.replay) != want {
+		t.Fatalf("sent %d bytes, replay %d bytes, advertised %d, want %d exact bytes", len(res.sent), len(res.replay), res.length, len(want))
+	}
+}
+
+func TestFragmentsMiddleware_AllInlineMarkersAbsentSendsSkeletonUnchanged(t *testing.T) {
+	t.Parallel()
+	fragments := Fragments{slots: []fragment{inlineSlot("slot", "hello", true)}}
+	const skeleton = `{"t":"other"}`
+	res, err := runFragmentsMiddleware(t.Context(), t, fragments, skeleton)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.length != int64(len(skeleton)) || string(res.sent) != skeleton {
+		t.Fatalf("sent %q (len %d), want unchanged skeleton %q", res.sent, res.length, skeleton)
+	}
+}
+
+func TestFragmentsMiddleware_MixedInlineAndBlobUsesPrepare(t *testing.T) {
+	t.Parallel()
+	blob, err := aipapi.NewContentBlob(boundedSource("blobby"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := "in\"line"
+	fragments := Fragments{slots: []fragment{
+		inlineSlot("ia", text, false),
+		{marker: "ib", blob: blob, length: blob.Len()},
+	}}
+	want := `{"a":"` + string(marshalStringTB(t, text, false)[1:len(marshalStringTB(t, text, false))-1]) + `","b":"blobby"}`
+	res, err := runFragmentsMiddleware(t.Context(), t, fragments, `{"a":"ia","b":"ib"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.inline {
+		t.Fatal("mixed inline+blob body took the all-inline path")
+	}
+	if res.length != int64(len(want)) || string(res.sent) != want || string(res.replay) != want {
+		t.Fatalf("sent %q, replay %q, advertised %d, want %q", res.sent, res.replay, res.length, want)
+	}
+}
+
+func TestFragmentsMiddleware_AllInlineCancelledContextFailsBeforeSend(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	text := strings.Repeat("a\"b\n", 16<<10)
+	fragments := Fragments{slots: []fragment{inlineSlot("slot", text, false)}}
+	res, err := runFragmentsMiddleware(ctx, t, fragments, `{"t":"slot"}`)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if res.nextCalled {
+		t.Fatal("next handler was called with a cancelled context")
+	}
+}
+
 type measuredSource struct {
 	boundedSource
 	opens int
@@ -386,19 +519,12 @@ func TestRawToolResultStringParity(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			part := aipapi.Part{Kind: aipapi.PartToolResult, ContentBlob: b}
-			call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleTool, Parts: []aipapi.Part{part}}}}
+			call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindToolResult, ID: "r1", Status: aipapi.ItemStatusCompleted, ToolResult: &aipapi.ToolResultItem{CallID: "call_1", Name: "fn", RawOutput: true, OutputBlob: b}}}}
 			projected, fragments, err := Project(t.Context(), call, format)
 			if err != nil {
 				t.Fatal(err)
 			}
-			p := projected.Messages[0].Parts[0]
-			marker := p.Text
-			if format != MessagesToolResult {
-				if err := json.Unmarshal(p.Content, &marker); err != nil {
-					t.Fatal(err)
-				}
-			}
+			marker := projected.Items[0].ToolResult.Output
 			skeleton, err := json.Marshal(marker)
 			if err != nil {
 				t.Fatal(err)

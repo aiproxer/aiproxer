@@ -20,8 +20,8 @@ func BenchmarkWriteStreamSSE_exactReasoningPart(b *testing.B) {
 		{Kind: aipapi.EventResponseFinished},
 	}
 	call := &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "stub:m"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Route: aipapi.RouteIntent{Selector: "stub:m"},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	b.ReportAllocs()
 	for b.Loop() {

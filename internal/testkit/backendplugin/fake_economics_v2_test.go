@@ -53,9 +53,9 @@ func v2StartFrame(bLeg string) backendplugin.ClientFrame {
 			RequestID: "v2-request", AttemptID: "v2-request-attempt",
 			ALegID: "v2-aleg", BLegID: bLeg,
 			CanonicalModelID: "fake/fake-model", NativeModelID: "fake-model",
-			Messages: []backendplugin.Message{{
-				Role:  backendplugin.RoleUser,
-				Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: &text}},
+			Items: []backendplugin.InvocationItem{{
+				Kind: "message", ID: "m1", Status: "completed", Role: backendplugin.RoleUser,
+				Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: &text}},
 			}},
 		},
 	}
@@ -73,7 +73,10 @@ func v2ConfigureRequest(configYAML string) backendplugin.ConfigureRequest {
 		},
 		Negotiation: backendplugin.Negotiation{
 			Compatible:      true,
+			NegotiatedMajor: backendplugin.ProtocolMajorV2,
+			PluginMajor:     backendplugin.ProtocolMajorV2,
 			NegotiatedMinor: backendplugin.ProtocolMinorHostBoundEconomicEvidenceV2,
+			EnabledFeatures: []string{backendplugin.FeatureOrderedItems, backendplugin.FeatureHostBoundEconomicEvidenceV2},
 		},
 	}
 }
@@ -96,9 +99,9 @@ func TestFakeEconomicsV2_DefaultModeKeepsTheV1Contract(t *testing.T) {
 	if err != nil {
 		t.Fatalf("describe: %v", err)
 	}
-	if desc.ProtocolMinor >= backendplugin.ProtocolMinorHostBoundEconomicEvidenceV2 {
-		t.Fatalf("the default connector advertises minor %d; the default V1 behavior must be unchanged",
-			desc.ProtocolMinor)
+	if desc.ProtocolMinor != backendplugin.ProtocolMinorRawToolResult {
+		t.Fatalf("the default connector advertises minor %d, want the raw-tool-result rollout minor %d",
+			desc.ProtocolMinor, backendplugin.ProtocolMinorRawToolResult)
 	}
 	for _, f := range desc.Features {
 		if f.Name == backendplugin.FeatureHostBoundEconomicEvidenceV2 {
@@ -114,8 +117,8 @@ func TestFakeEconomicsV2_OptInAdvertisesTheHostBoundContract(t *testing.T) {
 	if err != nil {
 		t.Fatalf("describe: %v", err)
 	}
-	if desc.ProtocolMinor != backendplugin.ProtocolMinorHostBoundEconomicEvidenceV2 {
-		t.Fatalf("advertised minor %d, want %d", desc.ProtocolMinor,
+	if desc.ProtocolMinor < backendplugin.ProtocolMinorHostBoundEconomicEvidenceV2 {
+		t.Fatalf("advertised minor %d, want at least %d", desc.ProtocolMinor,
 			backendplugin.ProtocolMinorHostBoundEconomicEvidenceV2)
 	}
 	found := false

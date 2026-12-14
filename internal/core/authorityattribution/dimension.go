@@ -2,6 +2,7 @@ package authorityattribution
 
 import (
 	"fmt"
+	"maps"
 	"net/url"
 	"sort"
 	"strings"
@@ -35,13 +36,30 @@ func (d Dimensions) Key() DimensionKey {
 	return key
 }
 
+// Equal reports whether two Dimensions agree on every field and policy label.
+func (d Dimensions) Equal(other Dimensions) bool {
+	return d.Principal.Equal(other.Principal) &&
+		d.Credential.Equal(other.Credential) &&
+		d.Tenant.Equal(other.Tenant) &&
+		d.Organization.Equal(other.Organization) &&
+		d.Workspace.Equal(other.Workspace) &&
+		d.Project.Equal(other.Project) &&
+		d.Department.Equal(other.Department) &&
+		d.CostCenter.Equal(other.CostCenter) &&
+		d.Backend.Equal(other.Backend) &&
+		d.Model.Equal(other.Model) &&
+		d.Route.Equal(other.Route) &&
+		maps.EqualFunc(d.PolicyLabels, other.PolicyLabels, scope.Value.Equal)
+}
+
 // KeyErr returns a deterministic dimension encoding or an error for unsafe labels.
 func (d Dimensions) KeyErr() (DimensionKey, error) {
 	var b strings.Builder
+	b.Grow(160)
 	write := func(name string, value scope.Value) {
 		b.WriteString(name)
 		b.WriteByte('=')
-		b.WriteString(encodeScopeValue(value))
+		writeEncodedScopeValue(&b, value)
 		b.WriteByte('|')
 	}
 	write("principal", d.Principal)
@@ -68,17 +86,36 @@ func (d Dimensions) KeyErr() (DimensionKey, error) {
 		b.WriteString("label.")
 		b.WriteString(key)
 		b.WriteByte('=')
-		b.WriteString(encodeScopeValue(d.PolicyLabels[key]))
+		writeEncodedScopeValue(&b, d.PolicyLabels[key])
 		b.WriteByte('|')
 	}
 	return DimensionKey(strings.TrimSuffix(b.String(), "|")), nil
 }
 
-func encodeScopeValue(v scope.Value) string {
+func writeEncodedScopeValue(b *strings.Builder, v scope.Value) {
 	if v.IsUnknown() {
-		return "u"
+		b.WriteByte('u')
+		return
 	}
-	return "k:" + url.QueryEscape(v.String())
+	b.WriteString("k:")
+	s := v.String()
+	if queryEscapeIdentity(s) {
+		b.WriteString(s)
+		return
+	}
+	b.WriteString(url.QueryEscape(s))
+}
+
+func queryEscapeIdentity(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if ('A' <= c && c <= 'Z') || ('a' <= c && c <= 'z') || ('0' <= c && c <= '9') ||
+			c == '-' || c == '_' || c == '.' || c == '~' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 // IsSafeLabelKey reports whether key is safe as a policy-label dimension key.

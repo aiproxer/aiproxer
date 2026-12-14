@@ -203,7 +203,7 @@ func ingressToolNames(ingress aipapi.Call) map[string]struct{} {
 // contains a tool call with exactly this name. A repeat means the client has
 // seen this call before, so delivering it unchanged is the only safe outcome.
 //
-// Item-authority calls carry prior calls as ItemKindToolCall items.
+// Prior calls are carried as ItemKindToolCall items.
 func toolNameInIngressHistory(ingress aipapi.Call, name string) bool {
 	if name == "" {
 		return false
@@ -218,11 +218,9 @@ func toolNameInIngressHistory(ingress aipapi.Call, name string) bool {
 
 func ingressHistoricalToolNames(ingress aipapi.Call) iter.Seq[string] {
 	return func(yield func(string) bool) {
-		if ingress.HasItemAuthority() {
-			for _, item := range ingress.Items {
-				if item.Kind == aipapi.ItemKindToolCall && item.ToolCall != nil && item.ToolCall.Name != "" && !yield(item.ToolCall.Name) {
-					return
-				}
+		for _, item := range ingress.Items {
+			if item.Kind == aipapi.ItemKindToolCall && item.ToolCall != nil && item.ToolCall.Name != "" && !yield(item.ToolCall.Name) {
+				return
 			}
 		}
 	}

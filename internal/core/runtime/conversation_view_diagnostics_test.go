@@ -50,6 +50,19 @@ func (r *diagRecordingObserver) OnSteeringMutation(k conversationview.CacheDisco
 	}{k, p})
 }
 
+func diagEnvelopedCall(aLegID string, msgs ...aipapi.Message) aipapi.Call {
+	var items []aipapi.Item
+	for _, m := range msgs {
+		it := textMessageItem(m.Role, m.Parts[0].Text)
+		items = append(items, it)
+		aipapi.SetMessageEnvelopes(items[len(items)-1:], m, aipapi.MessageOriginMessages)
+	}
+	return aipapi.Call{
+		Session: aipapi.SessionRef{ALegID: aLegID},
+		Items:   items,
+	}
+}
+
 func TestConversationViewDiagnostics_EarlyProjectionBounded(t *testing.T) {
 	ref := conversationview.NewReferenceStore()
 	ctx := context.Background()
@@ -58,11 +71,9 @@ func TestConversationViewDiagnostics_EarlyProjectionBounded(t *testing.T) {
 		t.Fatalf("create aleg: %v", err)
 	}
 	// Tag one message never_backend (keep second message so projection stays valid)
-	call := aipapi.Call{
-		Session:  aipapi.SessionRef{ALegID: aLegID},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}, {Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("keep")}}},
-	}
-	id, err := conversationview.MessageIdentityOf(call.Messages[0])
+	helloMsg := aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}
+	call := diagEnvelopedCall(aLegID, helloMsg, aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("keep")}})
+	id, err := conversationview.MessageIdentityOf(helloMsg)
 	if err != nil {
 		t.Fatalf("identity: %v", err)
 	}
@@ -118,10 +129,7 @@ func TestConversationViewDiagnostics_ProjectionFailureBounded(t *testing.T) {
 	ex := TestExecutor()
 	ex.ConversationViewReader = ref
 	ex.ConversationViewObserver = obs
-	call := aipapi.Call{
-		Session:  aipapi.SessionRef{ALegID: aLegID},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("different")}}},
-	}
+	call := diagEnvelopedCall(aLegID, aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("different")}})
 	_, _, _, err := ex.snapshotAndProject(ctx, aLegID, call)
 	if err == nil {
 		t.Fatalf("expected projection failure")
@@ -140,11 +148,9 @@ func TestConversationViewDiagnostics_FinalReassertFallback(t *testing.T) {
 	ctx := context.Background()
 	aLegID := "diag-final-aleg"
 	_ = ref.CreateALeg(ctx, aLegID)
-	call := aipapi.Call{
-		Session:  aipapi.SessionRef{ALegID: aLegID},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("user one")}}},
-	}
-	id, _ := conversationview.MessageIdentityOf(call.Messages[0])
+	userOneMsg := aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("user one")}}
+	call := diagEnvelopedCall(aLegID, userOneMsg)
+	id, _ := conversationview.MessageIdentityOf(userOneMsg)
 	anchor := conversationview.MessageAnchor{Identity: id, Occurrence: 1}
 	if _, err := ref.PutSteering(ctx, aLegID, conversationview.PutSteeringRequest{
 		OverlayID: "ov-fb", Message: conversationview.StoredMessageV1{Role: aipapi.RoleSystem, Text: "steer fb"}, Placement: conversationview.StoredPlacement{Kind: conversationview.PlacementAfterMessage, Anchor: &anchor}, AnchorMissingPolicy: conversationview.AnchorStablePrefixFallback, Reason: "r",
@@ -162,10 +168,7 @@ func TestConversationViewDiagnostics_FinalReassertFallback(t *testing.T) {
 	}
 	_ = ev
 	// Now create a history where anchor is missing (compacted)
-	lateCall := aipapi.Call{
-		Session:  aipapi.SessionRef{ALegID: aLegID},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("different")}}},
-	}
+	lateCall := diagEnvelopedCall(aLegID, aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("different")}})
 	filtered, _ := conversationprojection.FilterNeverBackend(lateCall, snap)
 	// Reassert should fallback, not fail
 	_, reEv, err := conversationprojection.Reassert(lateCall, snap, ev.Provenance, filtered)
@@ -183,7 +186,7 @@ func TestConversationViewDiagnostics_FinalReassertFallback(t *testing.T) {
 }
 
 func TestConversationViewDiagnostics_ValidationError_NotAnchorFailure(t *testing.T) {
-	// Validation error (e.g., empty Messages) should increment projection failure but not anchor failure.
+	// Validation error (e.g., empty conversation) should increment projection failure but not anchor failure.
 	ref := conversationview.NewReferenceStore()
 	ctx := context.Background()
 	aLegID := "diag-validation-aleg"
@@ -198,10 +201,9 @@ func TestConversationViewDiagnostics_ValidationError_NotAnchorFailure(t *testing
 	ex := TestExecutor()
 	ex.ConversationViewReader = ref
 	ex.ConversationViewObserver = obs
-	// Call with no messages will fail validation in Project, not anchor missing.
+	// Call with no items will fail validation in Project, not anchor missing.
 	badCall := aipapi.Call{
-		Session:  aipapi.SessionRef{ALegID: aLegID},
-		Messages: []aipapi.Message{},
+		Session: aipapi.SessionRef{ALegID: aLegID},
 	}
 	_, _, _, err := ex.snapshotAndProject(ctx, aLegID, badCall)
 	if err == nil {
@@ -220,11 +222,9 @@ func TestConversationViewDiagnostics_PanicIsolated_EarlyAndMutation(t *testing.T
 	ctx := context.Background()
 	aLegID := "diag-panic-aleg"
 	_ = ref.CreateALeg(ctx, aLegID)
-	call := aipapi.Call{
-		Session:  aipapi.SessionRef{ALegID: aLegID},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}, {Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("keep")}}},
-	}
-	id, _ := conversationview.MessageIdentityOf(call.Messages[0])
+	helloMsg := aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}
+	call := diagEnvelopedCall(aLegID, helloMsg, aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("keep")}})
+	id, _ := conversationview.MessageIdentityOf(helloMsg)
 	_, _ = ref.TagNeverBackend(ctx, aLegID, []conversationview.TagRequest{{Identity: id, Reason: "r"}})
 	_, _ = ref.PutSteering(ctx, aLegID, conversationview.PutSteeringRequest{
 		OverlayID: "ov1", Message: conversationview.StoredMessageV1{Role: aipapi.RoleSystem, Text: "steer"}, Placement: conversationview.StoredPlacement{Kind: conversationview.PlacementStablePrefix}, AnchorMissingPolicy: conversationview.AnchorStablePrefixFallback, Reason: "r",

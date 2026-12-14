@@ -200,6 +200,20 @@ func TestSSEStream_EmptyStreamRejected(t *testing.T) {
 	}
 }
 
+// TestSSEStream_ReadBufferIsHoldSized pins the #3049 aggregate bound: the
+// per-stream buffered reader is allocated up front for every live stream,
+// so it must stay at the small initial size (4KiB grow-only via the bounded
+// line reader), not tens of KiB that multiply to hundreds of MiB at 10K
+// held streams.
+func TestSSEStream_ReadBufferIsHoldSized(t *testing.T) {
+	t.Parallel()
+	es := newSSEStream("my-or", &bodyRecorder{Reader: strings.NewReader(textSSEBody())}, defaultResponseTestLimits(), 0)
+	defer func() { _ = es.Close() }()
+	if got := es.br.Size(); got != 4<<10 {
+		t.Fatalf("SSE read buffer size = %d, want %d", got, 4<<10)
+	}
+}
+
 func TestSSEStream_RecvNilContextRejected(t *testing.T) {
 	t.Parallel()
 	es := newSSEStream("my-or", &bodyRecorder{Reader: strings.NewReader(textSSEBody())}, defaultResponseTestLimits(), 0)

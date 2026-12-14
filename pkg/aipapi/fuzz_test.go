@@ -14,6 +14,7 @@ func FuzzCallValidateJSON(f *testing.F) {
 	f.Add([]byte(`{}`))
 	f.Add([]byte(`{"Messages":[{"Role":"user","Parts":[{"Kind":"text","Text":"x"}]}]}`))
 	f.Add([]byte(`{"Messages":[{"Role":"assistant","Parts":[{"Kind":"reasoning","Reasoning":{"Dialect":"openai.chat.reasoning_text.v1","Text":"think"}},{"Kind":"text","Text":"hi"}]}]}`))
+	f.Add([]byte(`{"Items":[{"kind":"message","role":"user","content":[{"kind":"text","text":"x"}]}]}`))
 
 	f.Fuzz(func(t *testing.T, raw []byte) {
 		raw = testkit.CapBytes(raw, 512<<10)
@@ -32,7 +33,7 @@ func FuzzSemanticExtensionValidation(f *testing.F) {
 	f.Fuzz(func(t *testing.T, raw []byte) {
 		raw = testkit.CapBytes(raw, aipapi.MaxSemanticExtensionDataBytes)
 		call := aipapi.Call{
-			Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "fuzz"}}}},
+			Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "fuzz"}}}},
 			SemanticExtensions: []aipapi.SemanticExtension{{
 				Namespace: "aip", Type: "fuzz_hint", Implementor: "fuzzer", Direction: "request",
 				Presence: aipapi.SemanticExtensionValue, Data: raw,

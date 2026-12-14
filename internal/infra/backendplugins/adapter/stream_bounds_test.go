@@ -23,7 +23,7 @@ func TestBackpressure_SlowConsumerBoundedPending(t *testing.T) {
 	fake := &testkit.FakeService{Mode: testkit.ModeValid}
 	inst, err := fake.Configure(context.Background(), backendplugin.ConfigureRequest{
 		InstanceID: "bp", FactoryKind: "fake",
-		Negotiation:   backendplugin.Negotiation{Compatible: true},
+		Negotiation:   backendplugin.Negotiation{Compatible: true, NegotiatedMajor: backendplugin.ProtocolMajorV2, PluginMajor: backendplugin.ProtocolMajorV2, EnabledFeatures: []string{backendplugin.FeatureOrderedItems}},
 		RuntimePolicy: backendplugin.RuntimePolicy{DisableTransportRetries: true, MaxPendingEvents: 1},
 	})
 	if err != nil {
@@ -70,7 +70,7 @@ func TestTerminal_DuplicateRejected(t *testing.T) {
 	fake := &testkit.FakeService{Mode: testkit.ModeDuplicateTerminal}
 	inst, err := fake.Configure(context.Background(), backendplugin.ConfigureRequest{
 		InstanceID: "dup", FactoryKind: "fake",
-		Negotiation:   backendplugin.Negotiation{Compatible: true},
+		Negotiation:   backendplugin.Negotiation{Compatible: true, NegotiatedMajor: backendplugin.ProtocolMajorV2, PluginMajor: backendplugin.ProtocolMajorV2, NegotiatedMinor: backendplugin.ProtocolMinorOrderedItems, EnabledFeatures: []string{backendplugin.FeatureOrderedItems}},
 		RuntimePolicy: backendplugin.RuntimePolicy{DisableTransportRetries: true},
 	})
 	if err != nil {
@@ -94,7 +94,7 @@ func TestStream_FrameBoundOversizeRejected(t *testing.T) {
 	fake := &testkit.FakeService{Mode: testkit.ModeOversize}
 	inst, err := fake.Configure(context.Background(), backendplugin.ConfigureRequest{
 		InstanceID: "osz", FactoryKind: "fake",
-		Negotiation:   backendplugin.Negotiation{Compatible: true},
+		Negotiation:   backendplugin.Negotiation{Compatible: true, NegotiatedMajor: backendplugin.ProtocolMajorV2, PluginMajor: backendplugin.ProtocolMajorV2, NegotiatedMinor: backendplugin.ProtocolMinorOrderedItems, EnabledFeatures: []string{backendplugin.FeatureOrderedItems}},
 		RuntimePolicy: backendplugin.RuntimePolicy{DisableTransportRetries: true},
 	})
 	if err != nil {
@@ -120,7 +120,7 @@ func TestStream_CancelTimeoutHardStops(t *testing.T) {
 	fake := &testkit.FakeService{Mode: testkit.ModeBlockedCancel, SlowWait: time.Hour}
 	inst, err := fake.Configure(context.Background(), backendplugin.ConfigureRequest{
 		InstanceID: "cto", FactoryKind: "fake",
-		Negotiation:   backendplugin.Negotiation{Compatible: true},
+		Negotiation:   backendplugin.Negotiation{Compatible: true, NegotiatedMajor: backendplugin.ProtocolMajorV2, PluginMajor: backendplugin.ProtocolMajorV2, NegotiatedMinor: backendplugin.ProtocolMinorOrderedItems, EnabledFeatures: []string{backendplugin.FeatureOrderedItems}},
 		RuntimePolicy: backendplugin.RuntimePolicy{DisableTransportRetries: true},
 	})
 	if err != nil {
@@ -347,6 +347,7 @@ func TestStream_ExactReasoningEventPreservedAtMinor3(t *testing.T) {
 	fake := &testkit.FakeService{Mode: testkit.ModeExactReasoning}
 	neg := backendplugin.Negotiation{
 		Compatible:      true,
+		NegotiatedMajor: backendplugin.ProtocolMajorV2, PluginMajor: backendplugin.ProtocolMajorV2,
 		NegotiatedMinor: backendplugin.ProtocolMinorExactOpenResponsesFields,
 		EnabledFeatures: []string{backendplugin.FeatureOrderedItems, backendplugin.FeatureExactOpenResponsesFields},
 	}
@@ -385,6 +386,8 @@ func TestStream_ExactReasoningEventRejectedAtOldMinor(t *testing.T) {
 	fake := &testkit.FakeService{Mode: testkit.ModeExactReasoning}
 	neg := backendplugin.Negotiation{
 		Compatible:      true,
+		NegotiatedMajor: backendplugin.ProtocolMajorV2,
+		PluginMajor:     backendplugin.ProtocolMajorV2,
 		NegotiatedMinor: backendplugin.ProtocolMinorOrderedItems,
 		EnabledFeatures: []string{backendplugin.FeatureOrderedItems},
 	}

@@ -424,7 +424,7 @@ func (m *Mapper) EmitCompletedOutputByIndex(resp responses.Response) error {
 func (m *Mapper) queueReasoningReady(outputIndex int64, item responses.ResponseOutputItemUnion, fromCompleted bool) error {
 	id := reasoningItemID(item)
 	if id == "" {
-		if _, err := buildReasoningOpaque(nil, item); err != nil {
+		if _, _, err := buildReasoningOpaque(nil, item); err != nil {
 			return err
 		}
 		return reasoningItemError("invalid id")
@@ -440,11 +440,14 @@ func (m *Mapper) queueReasoningReady(outputIndex int64, item responses.ResponseO
 		if d.outputIndex != outputIndex {
 			return reasoningItemError("duplicate id at different output_index")
 		}
-		opaque, err := buildReasoningOpaque(d, item)
+		opaque, _, err := buildReasoningOpaque(d, item)
 		if err != nil {
 			return err
 		}
 		if !reasoningOpaqueSemanticallyEqual(d.opaque, opaque) {
+			if reasoningOpaqueEqualIgnoringEncrypted(d.opaque, opaque) {
+				return nil
+			}
 			return reasoningItemError("conflicting duplicate id")
 		}
 		return nil
@@ -527,21 +530,19 @@ func (m *Mapper) emitReasoningDraft(d *reasoningDraft) error {
 	if d == nil || d.emitted || !d.readyHasItem {
 		return nil
 	}
-	opaque, err := buildReasoningOpaque(d, d.readyItem)
+	opaque, carriers, err := buildReasoningOpaque(d, d.readyItem)
 	if err != nil {
 		return err
 	}
-	var probe struct {
-		ID string `json:"id"`
-	}
-	if err := jsoncodec.Unmarshal(opaque, &probe); err != nil || probe.ID == "" {
-		return reasoningItemError("invalid id")
-	}
-	if existing, ok := m.reasoningByID[probe.ID]; ok && existing.emitted {
+	if existing, ok := m.reasoningByID[carriers.ID]; ok && existing.emitted {
 		if existing.outputIndex != d.outputIndex {
 			return reasoningItemError("duplicate id at different output_index")
 		}
 		if !reasoningOpaqueSemanticallyEqual(existing.opaque, opaque) {
+			if reasoningOpaqueEqualIgnoringEncrypted(existing.opaque, opaque) {
+				d.ready = false
+				return nil
+			}
 			return reasoningItemError("conflicting duplicate id")
 		}
 		d.ready = false
@@ -553,10 +554,14 @@ func (m *Mapper) emitReasoningDraft(d *reasoningDraft) error {
 	if err := m.ensureMessageStarted(); err != nil {
 		return err
 	}
+	// Populate the canonical exact fields alongside the opaque envelope
+	// so outbound codecs consume canonical fields and identity while
+	// exact-replay readers keep canonizing the envelope.
 	part := &aipapi.ReasoningPart{
 		Dialect: aipapi.ReasoningDialectOpenAIResponsesItemV1,
 		Opaque:  append(jsoncodec.RawMessage(nil), opaque...),
 	}
+	carriers.ApplyTo(part)
 	if err := m.pending.Push(aipapi.Event{Kind: aipapi.EventReasoningPart, Reasoning: part}); err != nil {
 		return err
 	}
@@ -564,13 +569,13 @@ func (m *Mapper) emitReasoningDraft(d *reasoningDraft) error {
 	d.ready = false
 	d.open = false
 	d.opaque = append(jsoncodec.RawMessage(nil), opaque...)
-	d.id = probe.ID
-	m.reasoningByID[probe.ID] = d
+	d.id = carriers.ID
+	m.reasoningByID[carriers.ID] = d
 	m.reasoningByIndex[d.outputIndex] = d
 	return nil
 }
 
-func buildReasoningOpaque(d *reasoningDraft, item responses.ResponseOutputItemUnion) (jsoncodec.RawMessage, error) {
+func buildReasoningOpaque(d *reasoningDraft, item responses.ResponseOutputItemUnion) (jsoncodec.RawMessage, openairesponsesitem.EnvelopeCarriers, error) {
 	raw := item.RawJSON()
 	if raw == "" {
 		raw = item.AsReasoning().RawJSON()
@@ -585,7 +590,7 @@ func buildReasoningOpaque(d *reasoningDraft, item responses.ResponseOutputItemUn
 		parsed, err := openairesponsesitem.ParseIncompleteFields([]byte(raw))
 		if err != nil {
 			// Authoritative done raw present but invalid: never sanitize via assembly.
-			return nil, err
+			return nil, openairesponsesitem.EnvelopeCarriers{}, err
 		}
 		fields = parsed
 	}
@@ -593,7 +598,7 @@ func buildReasoningOpaque(d *reasoningDraft, item responses.ResponseOutputItemUn
 	if d != nil && d.seedRaw != nil {
 		seed, err := openairesponsesitem.ParseIncompleteFields(d.seedRaw)
 		if err != nil {
-			return nil, err
+			return nil, openairesponsesitem.EnvelopeCarriers{}, err
 		}
 		for k, v := range seed {
 			if _, ok := fields[k]; !ok {
@@ -622,18 +627,26 @@ func buildReasoningOpaque(d *reasoningDraft, item responses.ResponseOutputItemUn
 		if d != nil && d.id != "" {
 			idBytes, err := jsoncodec.Marshal(d.id)
 			if err != nil {
-				return nil, reasoningItemError("invalid id")
+				return nil, openairesponsesitem.EnvelopeCarriers{}, reasoningItemError("invalid id")
 			}
 			fields["id"] = idBytes
 		}
 	}
 
-	// Reconstruct allowlisted key order, then validate via Canonize.
+	// Reconstruct allowlisted key order, then validate via Canonize,
+	// keeping the canonized carriers for dual-carrying emission.
 	rawOrdered, err := openairesponsesitem.MarshalEnvelope(fields)
 	if err != nil {
-		return nil, reasoningItemError("malformed")
+		return nil, openairesponsesitem.EnvelopeCarriers{}, reasoningItemError("malformed")
 	}
-	return openairesponsesitem.CanonizeReasoningItemOpaque(rawOrdered)
+	canon, carriers, err := openairesponsesitem.CanonizeReasoningItemOpaqueWithCarriers(rawOrdered)
+	if err != nil {
+		return nil, openairesponsesitem.EnvelopeCarriers{}, err
+	}
+	if len(carriers.ID) > aipapi.MaxRefStringBytes {
+		return nil, openairesponsesitem.EnvelopeCarriers{}, reasoningItemError("invalid id")
+	}
+	return canon, carriers, nil
 }
 
 func (d *reasoningDraft) assembledSummaryJSON() (jsoncodec.RawMessage, bool) {
@@ -694,6 +707,24 @@ func (d *reasoningDraft) assembledContentJSON() (jsoncodec.RawMessage, bool) {
 // (absent/in_progress -> completed) as non-conflicting when other allowlisted
 // fields match. Other status changes and field differences remain conflicts.
 func reasoningOpaqueSemanticallyEqual(a, b jsoncodec.RawMessage) bool {
+	return reasoningOpaqueEqual(a, b, false)
+}
+
+// reasoningOpaqueEqualIgnoringEncrypted is reasoningOpaqueSemanticallyEqual
+// with encrypted_content excluded from comparison. Some providers
+// re-encrypt reasoning state between output_item.done and the
+// response.completed payload (same id/summary/status, different
+// ciphertext); that alone is not a content conflict — the first emitted
+// envelope stands and the duplicate is suppressed by callers. Presence
+// differences (absent/null vs a value) are excluded too, deliberately:
+// once streamed, the first envelope cannot be retracted, so suppressing
+// the duplicate preserves session continuity over failing the turn on an
+// un-evidenced provider shape.
+func reasoningOpaqueEqualIgnoringEncrypted(a, b jsoncodec.RawMessage) bool {
+	return reasoningOpaqueEqual(a, b, true)
+}
+
+func reasoningOpaqueEqual(a, b jsoncodec.RawMessage, ignoreEncrypted bool) bool {
 	if bytes.Equal(a, b) {
 		return true
 	}
@@ -712,6 +743,18 @@ func reasoningOpaqueSemanticallyEqual(a, b jsoncodec.RawMessage) bool {
 	}
 	delete(af, "status")
 	delete(bf, "status")
+	if ignoreEncrypted {
+		delete(af, "encrypted_content")
+		delete(bf, "encrypted_content")
+	}
+	// Absent optional content and an explicit empty content array both
+	// carry zero reasoning-text parts, and providers differ on which
+	// form the streamed done item and the completed payload use; the
+	// presence difference alone is not a conflict. Populated content
+	// is never normalized away, so differing reasoning text still
+	// conflicts.
+	deleteIfEmptyContent(af)
+	deleteIfEmptyContent(bf)
 	if len(af) != len(bf) {
 		return false
 	}
@@ -722,6 +765,12 @@ func reasoningOpaqueSemanticallyEqual(a, b jsoncodec.RawMessage) bool {
 		}
 	}
 	return true
+}
+
+func deleteIfEmptyContent(fields map[string]jsoncodec.RawMessage) {
+	if raw, ok := fields["content"]; ok && bytes.Equal(bytes.TrimSpace(raw), []byte("[]")) {
+		delete(fields, "content")
+	}
 }
 
 func statusFromFields(fields map[string]jsoncodec.RawMessage) string {

@@ -39,6 +39,7 @@ var Required = []Journey{
 	{ID: "TestProduct_Protocols/systemone/collect"},
 	// Feature journeys prove one opt-in feature through the shipped binary.
 	{ID: "TestProduct_Features/model_system_prompt"},
+	{ID: "TestProduct_Features/tool_name_correction"},
 	{ID: "TestProduct_Continuity/tool_round_trip"},
 	{ID: "TestProduct_Failure/pre_output_fallback"},
 	{ID: "TestProduct_Failure/post_output_no_retry"},

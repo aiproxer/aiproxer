@@ -24,6 +24,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/aiproxer/aiproxer/internal/testkit/capacity"
 )
 
 const (
@@ -121,7 +123,7 @@ type sutConfig struct {
 	LogLevel string
 	// MaxRequestBodyBytes writes server.max_request_body_bytes when positive.
 	MaxRequestBodyBytes int64
-	PrefixReuse         *CapacityPrefixReuse
+	PrefixReuse         *capacity.CapacityPrefixReuse
 	// PprofPath enables diagnostics with the pprof endpoint mounted (health stays
 	// available). The capacity experiment uses it for allocation and GC evidence.
 	PprofPath string
@@ -132,6 +134,9 @@ type sutConfig struct {
 	// ModelSystemPrompt enables the model-system-prompt feature with one rule
 	// when set.
 	ModelSystemPrompt *modelSystemPromptFixture
+	// ToolNameCorrection enables the tool-name-correction feature with one
+	// correction per turn when true.
+	ToolNameCorrection bool
 }
 
 // sutRender holds everything needed to render one configuration revision, so a
@@ -143,11 +148,12 @@ type sutRender struct {
 	maxAttempts         int
 	loggingLevel        string
 	maxRequestBodyBytes int64
-	prefixReuse         *CapacityPrefixReuse
+	prefixReuse         *capacity.CapacityPrefixReuse
 	pprofPath           string
 	frontends           []string
 	backends            []backendWiring
 	modelSystemPrompt   *modelSystemPromptFixture
+	toolNameCorrection  bool
 }
 
 // clone copies the slices a candidate mutation may edit.
@@ -192,9 +198,15 @@ func (r sutRender) render() string {
 	for _, id := range r.frontends {
 		fmt.Fprintf(&b, "    - id: %s\n      enabled: true\n      config: {}\n", id)
 	}
-	if prompt := r.modelSystemPrompt; prompt != nil {
-		b.WriteString("  features:\n    - id: model-system-prompt\n      enabled: true\n      config:\n        rules:\n")
-		fmt.Fprintf(&b, "          - id: %q\n            model_pattern: %q\n            append: %q\n", prompt.RuleID, prompt.ModelPattern, prompt.Append)
+	if r.modelSystemPrompt != nil || r.toolNameCorrection {
+		b.WriteString("  features:\n")
+		if prompt := r.modelSystemPrompt; prompt != nil {
+			b.WriteString("    - id: model-system-prompt\n      enabled: true\n      config:\n        rules:\n")
+			fmt.Fprintf(&b, "          - id: %q\n            model_pattern: %q\n            append: %q\n", prompt.RuleID, prompt.ModelPattern, prompt.Append)
+		}
+		if r.toolNameCorrection {
+			b.WriteString("    - id: tool-name-correction\n      enabled: true\n      config:\n        max_corrections_per_turn: 1\n")
+		}
 	}
 	b.WriteString("  backends:\n")
 	for _, backend := range r.backends {
@@ -280,10 +292,12 @@ func startSUT(t *testing.T, cfg sutConfig) *sut {
 	if maxAttempts <= 0 {
 		maxAttempts = 2
 	}
-	addr := freeLoopbackAddr(t)
+	addr := reserveLoopbackAddr(t)
+	reservedAddrs := []string{addr}
 	managementAddr := ""
 	if cfg.Management {
-		managementAddr = freeLoopbackAddr(t)
+		managementAddr = reserveLoopbackAddr(t)
+		reservedAddrs = append(reservedAddrs, managementAddr)
 		// The data-plane port was released before the process bound it, so the
 		// kernel may hand the same port out twice. Two listeners on one address
 		// would make the child fail startup, not exercise the journey.
@@ -291,9 +305,18 @@ func startSUT(t *testing.T, cfg sutConfig) *sut {
 			if tries == 5 {
 				t.Fatalf("product smoke: could not reserve a management port distinct from %s", addr)
 			}
-			managementAddr = freeLoopbackAddr(t)
+			managementAddr = reserveLoopbackAddr(t)
+			reservedAddrs = append(reservedAddrs, managementAddr)
 		}
 	}
+	// Backstop for startup failures; the success path releases as soon as the
+	// child is ready (and therefore bound), so scans are blocked only for the
+	// reserve-to-bind gap.
+	t.Cleanup(func() {
+		for _, reserved := range reservedAddrs {
+			releaseSmokeLoopbackReservation(reserved)
+		}
+	})
 	loggingLevel := strings.TrimSpace(cfg.LogLevel)
 	if loggingLevel == "" {
 		loggingLevel = "info"
@@ -309,6 +332,7 @@ func startSUT(t *testing.T, cfg sutConfig) *sut {
 		frontends:           frontends,
 		backends:            backends,
 		modelSystemPrompt:   cfg.ModelSystemPrompt,
+		toolNameCorrection:  cfg.ToolNameCorrection,
 	}
 	configText := render.render()
 	if strings.Contains(configText, cfg.Canary) {
@@ -360,6 +384,9 @@ func startSUT(t *testing.T, cfg sutConfig) *sut {
 	})
 	if err := h.waitReady(t.Context()); err != nil {
 		failf(t, failureContext{sut: h, provider: h.ReadyProvider(), wire: h.LastReadyWire()}, "startup: %v", err)
+	}
+	for _, reserved := range reservedAddrs {
+		releaseSmokeLoopbackReservation(reserved)
 	}
 	return h
 }
@@ -826,6 +853,14 @@ func kernelEphemeralPortRange() (low, high int, ok bool) {
 
 var smokeLoopbackCursor atomic.Uint32
 
+// smokeLoopbackReserved holds ports reserved for a proxy child that has not
+// bound its listener yet. reserveLoopbackAddr releases its listener before
+// the child binds, so without this set a concurrent journey's
+// listenSmokeLoopback scan could claim the freed port first; the child then
+// dies on bind and its traffic cross-talks into the other journey. Scans skip
+// reserved ports until releaseSmokeLoopbackReservation runs. Keyed by port.
+var smokeLoopbackReserved sync.Map // map[int]struct{}
+
 // listenSmokeLoopback binds the next free harness-owned loopback port and keeps
 // the listener open, so its owner holds the port from bind to close.
 func listenSmokeLoopback(t *testing.T) net.Listener {
@@ -834,6 +869,9 @@ func listenSmokeLoopback(t *testing.T) net.Listener {
 	start := int(smokeLoopbackCursor.Add(1)-1) % span
 	for offset := range span {
 		port := base + (start+offset)%span
+		if _, reserved := smokeLoopbackReserved.Load(port); reserved {
+			continue
+		}
 		listener, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
 		if err == nil {
 			return listener
@@ -843,17 +881,38 @@ func listenSmokeLoopback(t *testing.T) net.Listener {
 	return nil
 }
 
-// freeLoopbackAddr reserves and releases a harness-owned loopback port for
-// aipstd. The window sits outside the kernel's ephemeral range, so a concurrent
-// test process reserving with ":0" can never be handed this port.
-func freeLoopbackAddr(t *testing.T) string {
+// reserveLoopbackAddr reserves a harness-owned loopback port for aipstd and
+// releases its listener so the child can bind it. The window sits outside the
+// kernel's ephemeral range, so a concurrent test process reserving with ":0"
+// can never be handed this port. The port stays in smokeLoopbackReserved
+// until releaseSmokeLoopbackReservation: harness scans must not claim it in
+// the gap between this release and the child's bind. The owning test must
+// release (directly once the child is ready, and via t.Cleanup for failures).
+func reserveLoopbackAddr(t *testing.T) string {
 	t.Helper()
 	listener := listenSmokeLoopback(t)
 	addr := listener.Addr().String()
+	port := listener.Addr().(*net.TCPAddr).Port
+	smokeLoopbackReserved.Store(port, struct{}{})
 	if err := listener.Close(); err != nil {
 		t.Fatalf("product smoke: release loopback port: %v", err)
 	}
 	return addr
+}
+
+// releaseSmokeLoopbackReservation frees a port reserved by
+// reserveLoopbackAddr. It is idempotent: the t.Cleanup backstop and the
+// post-readiness release may both run.
+func releaseSmokeLoopbackReservation(addr string) {
+	_, portText, err := net.SplitHostPort(addr)
+	if err != nil {
+		return
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil {
+		return
+	}
+	smokeLoopbackReserved.Delete(port)
 }
 
 // TestSmokeLoopbackAddressesStayOutsideTheEphemeralRange proves the harness
@@ -887,7 +946,7 @@ func TestSmokeLoopbackAddressesStayOutsideTheEphemeralRange(t *testing.T) {
 		}
 	}
 	for range 8 {
-		check("proxy", freeLoopbackAddr(t))
+		check("proxy", reserveLoopbackAddr(t))
 	}
 	for range 4 {
 		provider := newOpenAILegacyProvider(t, "smoke-canary", fakeScript{Model: "smoke-model"})

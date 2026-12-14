@@ -213,6 +213,7 @@ const proxyMemoryThreeModelInventory = `
 // lookup swap (Alice reading Bob and Bob reading Alice) fails at Alice's route
 // assertion; a final-open model/effort rewrite fails at the open assertion.
 func TestProxyMemoryUserControlTwoUsersChooseDifferentModels(t *testing.T) {
+	t.Parallel()
 	const (
 		aliceModel           = "openai/test-model"
 		bobModel             = "openai/alternate"
@@ -275,6 +276,7 @@ func TestProxyMemoryUserControlTwoUsersChooseDifferentModels(t *testing.T) {
 // at the consolidation route/model; a final-open rewrite fails at the open
 // assertion.
 func TestProxyMemoryUserControlPerPhaseModelsAreServed(t *testing.T) {
+	t.Parallel()
 	const (
 		extractionModel    = "openai/test-model"
 		consolidationModel = "openai/alternate"
@@ -317,6 +319,7 @@ func TestProxyMemoryUserControlPerPhaseModelsAreServed(t *testing.T) {
 // effort dropped before the provider open, would leave the two opens with the
 // same (or no) reasoning effort.
 func TestProxyMemoryUserControlPerPhaseEffortsAreServed(t *testing.T) {
+	t.Parallel()
 	const model = "openai/test-model"
 	fixture := proxyMemoryPolicyFixtureFor(t, proxyMemoryMaskedInventory, true, func(cfg *config.Config) {
 		proxyMemoryPhasePolicy(t, cfg, "extraction", "backend: openai, model: "+model, "")
@@ -345,6 +348,7 @@ func TestProxyMemoryUserControlPerPhaseEffortsAreServed(t *testing.T) {
 // (losing the operator's backend or effort), or one that applies the operator
 // default after the owner value (losing the model).
 func TestProxyMemoryUserControlPartialOverrideKeepsOperatorDefaults(t *testing.T) {
+	t.Parallel()
 	const (
 		operatorModel = "openai/test-model"
 		ownerModel    = "openai/alternate"
@@ -386,6 +390,7 @@ func TestProxyMemoryUserControlPartialOverrideKeepsOperatorDefaults(t *testing.T
 // the same transform do reach the provider when the operator does not lock the
 // field, so the refusal is the lock and not a broken fixture.
 func TestProxyMemoryUserControlLockRefusesTheStaleOwnerValue(t *testing.T) {
+	t.Parallel()
 	const model = "openai/test-model"
 	cases := []struct {
 		name       string
@@ -432,6 +437,7 @@ func TestProxyMemoryUserControlLockRefusesTheStaleOwnerValue(t *testing.T) {
 // dispatch openai/alternate (the inventory permits it, so no later check would
 // refuse it) instead of the locked operator model openai/test-model.
 func TestProxyMemoryUserControlLockIntroducedAfterOverrideWins(t *testing.T) {
+	t.Parallel()
 	const (
 		operatorModel = "openai/test-model"
 		staleModel    = "openai/alternate"
@@ -474,6 +480,7 @@ func TestProxyMemoryUserControlLockIntroducedAfterOverrideWins(t *testing.T) {
 // control serves the same route parameter under an inventory that allows high,
 // so the refusal is the inventory and not a malformed alias.
 func TestProxyMemoryUserControlQueryParameterCannotBypassTheInventory(t *testing.T) {
+	t.Parallel()
 	const narrowedInventory = `
       backends: [openai]
       models: [openai/test-model]

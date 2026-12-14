@@ -133,7 +133,7 @@ func TestStandardComposition_CertifiesEveryInProcessFamily(t *testing.T) {
 
 	tckClient := srv.Client()
 
-	keys := standardplugins.UpstreamAPIKeys{OpenAI: []string{"test-openai"}, Anthropic: []string{"test-anthropic"}, Gemini: []string{"test-gemini"}, AlibabaTokenPlan: []string{"test-alibaba"}}
+	keys := standardplugins.UpstreamAPIKeys{OpenAI: []string{"test-openai"}, Anthropic: []string{"test-anthropic"}, Gemini: []string{"test-gemini"}, AlibabaTokenPlan: []string{"test-alibaba"}, MetaAI: []string{"test-meta-ai"}}
 	reg := pluginreg.NewRegistry()
 	if err := standardplugins.InstallStandardBackendsOn(reg, keys); err != nil {
 		t.Fatal(err)
@@ -302,7 +302,7 @@ func buildStandardFamily(t *testing.T, reg *pluginreg.Registry, id, baseURL stri
 	raw := ""
 	model := "m"
 	switch id {
-	case "openai-responses", "openai-legacy":
+	case "openai-responses", "openai-legacy", "meta-ai":
 		raw = "base_url: " + baseURL + "/v1\n"
 	case "anthropic", "alibaba-token-plan-intl", "gemini":
 		raw = "base_url: " + baseURL + "\n"
@@ -335,7 +335,7 @@ func buildStandardFamily(t *testing.T, reg *pluginreg.Registry, id, baseURL stri
 
 func operationForFamily(id string) aipapi.Operation {
 	switch id {
-	case "openai-responses", standardplugins.CustomOpenAIResponsesCompatibleID:
+	case "openai-responses", "meta-ai", standardplugins.CustomOpenAIResponsesCompatibleID:
 		return aipapi.OperationOpenAIResponses
 	case "openai-legacy", standardplugins.CustomOpenAILegacyCompatibleID:
 		return aipapi.OperationOpenAIChatCompletions
@@ -373,7 +373,7 @@ func certifyStandardDecisionFamily(t *testing.T, be execbackend.Backend, model s
 	if body := string(probe.LastRequest().Body); !strings.Contains(body, `"questions"`) || !strings.Contains(body, `"tck-evidence"`) {
 		t.Fatalf("decision semantics missing upstream: %s", body)
 	}
-	chat := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}}}
+	chat := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}}}
 	streaming := call
 	streaming.Invocation.TransportMode = aipapi.TransportModeStreaming
 	for _, unsupported := range []aipapi.Call{chat, streaming} {

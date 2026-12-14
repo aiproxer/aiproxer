@@ -98,7 +98,7 @@ func TestIngressBodyModelRoute_SurvivesSpillAndCompaction(t *testing.T) {
 		// verbatim, fragment tokens included.
 		compacted = compacted || bytes.Contains([]byte(wire.Messages[0].Content), []byte("aipfragment_"))
 		call := orderingValidCall()
-		call.Messages[0].Parts = []aipapi.Part{aipapi.TextPart(wire.Messages[0].Content)}
+		call.Items[0].Content = []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: wire.Messages[0].Content}}
 		return &frontendpipe.Decoded{Call: call, RouteSelector: dctx.RouteSelector}, nil
 	}
 

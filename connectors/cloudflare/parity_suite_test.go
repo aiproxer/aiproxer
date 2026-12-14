@@ -36,14 +36,21 @@ func TestDescribe_FactoryKind(t *testing.T) {
 	if len(fact.RoutePrefixes) == 0 || fact.RoutePrefixes[0] != service.FactoryKind {
 		t.Fatalf("route_prefixes=%v want [%s]", fact.RoutePrefixes, service.FactoryKind)
 	}
-	if d.ProtocolMajor != 1 {
-		t.Fatalf("protocol_major=%d want 1", d.ProtocolMajor)
+	if d.ProtocolMajor != backendplugin.ProtocolMajorV2 {
+		t.Fatalf("protocol_major=%d want %d", d.ProtocolMajor, backendplugin.ProtocolMajorV2)
 	}
-	if d.ProtocolMinor != backendplugin.ProtocolMinorCancellationHandshake {
-		t.Fatalf("protocol_minor=%d want %d", d.ProtocolMinor, backendplugin.ProtocolMinorCancellationHandshake)
+	if d.ProtocolMinor != backendplugin.ProtocolMinorRawToolResult {
+		t.Fatalf("protocol_minor=%d want %d", d.ProtocolMinor, backendplugin.ProtocolMinorRawToolResult)
 	}
 	hasHandshake := false
+	hasOrderedItems := false
 	for _, feat := range d.Features {
+		if feat.Name == backendplugin.FeatureOrderedItems {
+			hasOrderedItems = true
+			if feat.Required {
+				t.Fatal("FeatureOrderedItems must be optional (Required false)")
+			}
+		}
 		if feat.Name == backendplugin.FeatureCancellationHandshake {
 			hasHandshake = true
 			if feat.Required {
@@ -53,6 +60,9 @@ func TestDescribe_FactoryKind(t *testing.T) {
 	}
 	if !hasHandshake {
 		t.Fatal("missing FeatureCancellationHandshake in described features")
+	}
+	if !hasOrderedItems {
+		t.Fatal("missing FeatureOrderedItems in described features")
 	}
 }
 
@@ -277,7 +287,7 @@ func TestParity_ResponsesPreferredRouting(t *testing.T) {
 
 	// 1. OperationOpenAIResponses hits /responses
 	callResponses := aipapi.Call{
-		Messages:   []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "hi"}}}},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "msg-0", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIResponses, DeliveryMode: aipapi.DeliveryModeNonStreaming, TransportMode: aipapi.TransportModeNonStreaming},
 	}
 	flavorResp := service.ResolveFlavor(callResponses)
@@ -292,7 +302,7 @@ func TestParity_ResponsesPreferredRouting(t *testing.T) {
 
 	// 2. Ambiguous operation defaults to responses
 	callAmbiguous := aipapi.Call{
-		Messages:   []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "hi"}}}},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "msg-0", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 		Invocation: aipapi.Invocation{Operation: "", DeliveryMode: aipapi.DeliveryModeNonStreaming, TransportMode: aipapi.TransportModeNonStreaming},
 	}
 	flavorAmbiguous := service.ResolveFlavor(callAmbiguous)
@@ -307,7 +317,7 @@ func TestParity_ResponsesPreferredRouting(t *testing.T) {
 
 	// 3. OperationOpenAIChatCompletions uses chat
 	callChat := aipapi.Call{
-		Messages:   []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "hi"}}}},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "msg-0", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions, DeliveryMode: aipapi.DeliveryModeNonStreaming, TransportMode: aipapi.TransportModeNonStreaming},
 	}
 	flavorChat := service.ResolveFlavor(callChat)

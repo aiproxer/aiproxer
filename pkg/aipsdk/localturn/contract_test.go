@@ -154,7 +154,7 @@ func TestReply_BoundedAssistantTextNotStream(t *testing.T) {
 	// and Validate enforces 64KiB cap. Ensure no EventStream is returned by Handle.
 	h := stubHandler{id: "x", ord: 0, mode: hooks.FailClosed}
 	reply, err := h.Handle(context.Background(), localturn.HandleInput{
-		Call:  aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "hi"}}}}},
+		Call:  aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}}},
 		Meta:  localturn.Meta{MessageCount: 1},
 		Match: localturn.MatchResult{Claimed: true, Indexes: []int{0}, Reason: "ok"},
 	})

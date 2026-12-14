@@ -42,12 +42,15 @@ func sampleInvocation(model string) backendplugin.Invocation {
 		model = "fake-model"
 	}
 	text := "hi"
+	// The sample is ordered-items shaped: major-2 peers must receive
+	// Invocation.Items. Major-1 peers accept ordered items at the ingress
+	// bridge unchanged.
 	return backendplugin.Invocation{
 		RequestID: "r1", AttemptID: "a1", ALegID: "aleg", BLegID: "bleg",
 		CanonicalModelID: model,
-		Messages: []backendplugin.Message{{
-			Role:  backendplugin.RoleUser,
-			Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: &text}},
+		Items: []backendplugin.InvocationItem{{
+			Kind: "message", ID: "msg-0", Status: "completed", Role: backendplugin.RoleUser,
+			Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: &text}},
 		}},
 		Options: backendplugin.GenerationOptions{ResponseSchemaJSON: backendplugin.RawJSONAbsentValue()},
 	}
@@ -61,8 +64,8 @@ func configure(ctx context.Context, svc backendplugin.Service, id string, opts O
 	if err := desc.Validate(); err != nil {
 		return nil, desc, err
 	}
-	host := backendplugin.ProtocolOffer{Major: 1, Minor: 0, DisableTransportRetries: true, Features: desc.Features}
-	plugin := backendplugin.ProtocolOffer{Major: 1, Minor: 0, DisableTransportRetries: true, Features: desc.Features}
+	host := backendplugin.ProtocolOffer{Major: desc.ProtocolMajor, Minor: desc.ProtocolMinor, DisableTransportRetries: true, Features: desc.Features}
+	plugin := backendplugin.ProtocolOffer{Major: desc.ProtocolMajor, Minor: desc.ProtocolMinor, DisableTransportRetries: true, Features: desc.Features}
 	neg, err := backendplugin.Negotiate(host, plugin)
 	if err != nil {
 		return nil, desc, err

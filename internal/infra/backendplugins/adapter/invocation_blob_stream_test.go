@@ -23,14 +23,20 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 )
 
+func streamedBlobItemCall(blob *aipapi.ContentBlob) aipapi.Call {
+	return aipapi.Call{
+		ID: "req-1", Session: aipapi.SessionRef{ALegID: "aleg-1"},
+		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIResponses},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "msg-1", Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, TextBlob: blob}}}},
+	}
+}
+
 //nolint:paralleltest // TotalAlloc measures the whole process, including parallel sibling tests.
 func TestInvocationForExecute_StreamedBlobHostHeapIsBounded(t *testing.T) {
 	payload := strings.Repeat("s", 6<<20)
 	blob, withdraw := blobfixture.New(t, payload)
 	defer withdraw()
-	call := legacyTestCall()
-	call.Messages[0].Parts[0].Text = ""
-	call.Messages[0].Parts[0].TextBlob = blob
+	call := streamedBlobItemCall(blob)
 
 	measure := func(neg pkgbackendplugin.Negotiation) uint64 {
 		var before, after runtime.MemStats
@@ -42,11 +48,13 @@ func TestInvocationForExecute_StreamedBlobHostHeapIsBounded(t *testing.T) {
 		runtime.KeepAlive(inv)
 		return after.TotalAlloc - before.TotalAlloc
 	}
-	materialized := measure(pkgbackendplugin.Negotiation{})
+	materialized := measure(orderedNegotiation())
 	streamed := measure(pkgbackendplugin.Negotiation{
 		Compatible:      true,
+		NegotiatedMajor: pkgbackendplugin.ProtocolMajorV2,
+		PluginMajor:     pkgbackendplugin.ProtocolMajorV2,
 		NegotiatedMinor: pkgbackendplugin.ProtocolMinorStreamingBlobs,
-		EnabledFeatures: []string{pkgbackendplugin.FeatureStreamingBlobs},
+		EnabledFeatures: []string{pkgbackendplugin.FeatureStreamingBlobs, pkgbackendplugin.FeatureOrderedItems},
 	})
 	t.Logf("start-invocation allocation: materialized=%d streamed=%d payload=%d", materialized, streamed, len(payload))
 	require.Greater(t, materialized, uint64(len(payload)))
@@ -58,9 +66,7 @@ func TestBufconn_StreamedBlobRoundTripMatchesMaterializedBaseline(t *testing.T) 
 	payload := strings.Repeat("streamed-", 700_000)
 	blob, withdraw := blobfixture.New(t, payload)
 	defer withdraw()
-	call := legacyTestCall()
-	call.Messages[0].Parts[0].Text = ""
-	call.Messages[0].Parts[0].TextBlob = blob
+	call := streamedBlobItemCall(blob)
 
 	fake := &backendplugin.FakeService{
 		Mode:          backendplugin.ModeValid,
@@ -83,15 +89,15 @@ func TestBufconn_StreamedBlobRoundTripMatchesMaterializedBaseline(t *testing.T) 
 
 	require.EqualValues(t, 1, fake.ExecuteCount.Load())
 	require.NotNil(t, fake.LastStartCall)
-	require.Equal(t, payload, fake.LastStartCall.Messages[0].Parts[0].Text)
-	require.Equal(t, [32]byte(blob.SHA256()), [32]byte(fake.LastStartCall.Messages[0].Parts[0].TextSHA256()))
+	require.Equal(t, payload, fake.LastStartCall.Items[0].Content[0].Text)
+	require.Equal(t, [32]byte(blob.SHA256()), [32]byte(fake.LastStartCall.Items[0].Content[0].TextSHA256()))
 	require.Empty(t, fake.LastStartInvocation.Blobs, "resolved invocation must clear descriptors")
-	require.Equal(t, payload, *fake.LastStartInvocation.Messages[0].Parts[0].Text)
+	require.Equal(t, payload, *fake.LastStartInvocation.Items[0].Content[0].Text)
 
-	baseline, err := adapter.InvocationFromCall(call, testCand(), pkgbackendplugin.Negotiation{})
+	baseline, err := adapter.InvocationFromCall(call, testCand(), orderedNegotiation())
 	require.NoError(t, err)
 	require.Empty(t, baseline.Blobs)
-	require.Equal(t, *baseline.Messages[0].Parts[0].Text, *fake.LastStartInvocation.Messages[0].Parts[0].Text)
+	require.Equal(t, *baseline.Items[0].Content[0].Text, *fake.LastStartInvocation.Items[0].Content[0].Text)
 }
 
 func TestBufconn_NonNegotiatingConnectorKeepsMaterializedPath(t *testing.T) {
@@ -99,14 +105,12 @@ func TestBufconn_NonNegotiatingConnectorKeepsMaterializedPath(t *testing.T) {
 	payload := strings.Repeat("materialized-", 20_000)
 	blob, withdraw := blobfixture.New(t, payload)
 	defer withdraw()
-	call := legacyTestCall()
-	call.Messages[0].Parts[0].Text = ""
-	call.Messages[0].Parts[0].TextBlob = blob
+	call := streamedBlobItemCall(blob)
 
 	fake := &backendplugin.FakeService{Mode: backendplugin.ModeValid}
 	sess, profile, closeFn := startStreamingSession(t, fake)
 	defer closeFn()
-	require.Less(t, sess.Negotiation().NegotiatedMinor, pkgbackendplugin.ProtocolMinorStreamingBlobs)
+	require.Equal(t, pkgbackendplugin.ProtocolMinorRawToolResult, sess.Negotiation().NegotiatedMinor)
 	require.False(t, pkgbackendplugin.BlobStreamingNegotiated(sess.Negotiation()))
 
 	br := adapter.Build(sess, profile, adapter.Options{InstanceID: "streamed", Negotiation: sess.Negotiation()})
@@ -116,7 +120,7 @@ func TestBufconn_NonNegotiatingConnectorKeepsMaterializedPath(t *testing.T) {
 	_ = stream.Close()
 
 	require.EqualValues(t, 1, fake.ExecuteCount.Load())
-	require.Equal(t, payload, fake.LastStartCall.Messages[0].Parts[0].Text)
+	require.Equal(t, payload, fake.LastStartCall.Items[0].Content[0].Text)
 	require.Empty(t, fake.LastStartInvocation.Blobs)
 }
 
@@ -148,9 +152,7 @@ func (closeFailureReader) Close() error { return errors.New("close failed") }
 
 func assertBlobTransferFailure(t *testing.T, blob *aipapi.ContentBlob) {
 	t.Helper()
-	call := legacyTestCall()
-	call.Messages[0].Parts[0].Text = ""
-	call.Messages[0].Parts[0].TextBlob = blob
+	call := streamedBlobItemCall(blob)
 
 	fake := &backendplugin.FakeService{
 		Mode:          backendplugin.ModeValid,
@@ -212,4 +214,31 @@ func drainStream(t *testing.T, stream aipapi.ManagedEventStream) {
 		}
 		require.NoError(t, err)
 	}
+}
+
+// TestInvocationForExecute_NegotiatedStreamingDoesNotMaterializeItemBlob is the
+// Characterization for the streaming connector boundary: a peer
+// that negotiates the streaming blob feature must receive a descriptor and
+// chunk frames, not a fully materialized text field in the start invocation.
+func TestInvocationForExecute_NegotiatedStreamingDoesNotMaterializeItemBlob(t *testing.T) {
+	t.Parallel()
+	const text = "streamed legacy payload"
+	blob, withdraw := blobfixture.New(t, text)
+	defer withdraw()
+	call := aipapi.Call{
+		ID: "req-1", Session: aipapi.SessionRef{ALegID: "aleg-1"},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "msg-1", Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, TextBlob: blob}}}},
+	}
+
+	neg := pkgbackendplugin.Negotiation{
+		Compatible:      true,
+		NegotiatedMinor: 12,
+		EnabledFeatures: []string{"streaming_blobs_v1", pkgbackendplugin.FeatureOrderedItems},
+	}
+	inv, err := adapter.InvocationForExecute(call, testCand(), neg)
+	require.NoError(t, err)
+	require.Len(t, inv.Blobs, 1)
+	require.NotNil(t, inv.Items[0].Content[0].Text)
+	require.Empty(t, *inv.Items[0].Content[0].Text,
+		"negotiated streaming peer must not receive a materialized %d-byte payload", len(text))
 }

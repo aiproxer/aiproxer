@@ -2,7 +2,11 @@ package openairesponses
 
 import (
 	"context"
+	stdjson "encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"slices"
 	"sync"
 
 	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
@@ -12,21 +16,24 @@ import (
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols/openairesponsestream"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/provideranswer"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
-	"github.com/openai/openai-go/v3/packages/ssestream"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
+	"github.com/openai/openai-go/v3"
+	"github.com/openai/openai-go/v3/option"
 	"github.com/openai/openai-go/v3/responses"
 )
 
-// sdkStream adapts the OpenAI Responses SSE stream to aipapi.EventStream.
+// responsesStream adapts the OpenAI Responses SSE stream to aipapi.EventStream.
 //
-// Concurrency: one goroutine calls Recv at a time. Close may run concurrently with
-// Recv blocked on sdk.Next; Close closes the SDK stream to unblock Next.
-// Context: sdk.Next does not observe ctx; cancel the request context alone may not
-// return from Recv until Close runs (see [aipapi.EventStream] cancellation notes).
-type sdkStream struct {
+// Concurrency: one goroutine calls Recv at a time. Close may run concurrently
+// with Recv blocked reading the next frame; Close closes the source body to
+// unblock the read. Context: reading the next frame does not observe ctx;
+// cancel the request context alone may not return from Recv until Close runs
+// (see [aipapi.EventStream] cancellation notes).
+type responsesStream struct {
 	mu        sync.Mutex
 	closeOnce sync.Once
 
-	sdk *ssestream.Stream[responses.ResponseStreamEventUnion]
+	source *leanResponsesSSESource
 
 	pending           stream.PendingEventQueue
 	mapper            *openairesponsestream.Mapper
@@ -35,16 +42,45 @@ type sdkStream struct {
 	*coremetering.ProviderEvidenceBuffer
 }
 
-func NewSDKStream(s *ssestream.Stream[responses.ResponseStreamEventUnion], maxPending int) aipapi.ManagedEventStream {
-	return newSDKStream(s, maxPending, false)
+// ExecuteResponsesStream runs a streaming Responses request through the
+// SDK's raw-response execution (identical auth, retries, and middleware to
+// the Responses streaming service for clients constructed by openaicred,
+// which both production callers use) and maps the response body with the
+// lean decoder. Auth parity is construction-dependent: a plain
+// openai.NewClient carrying an ambient admin key can differ from
+// NewStreaming's security options, because Execute applies bearer-auth
+// preference instead. It appends the service's trailing stream JSONSet on
+// a copy of opts, leaving the caller's slice untouched.
+func ExecuteResponsesStream(ctx context.Context, cli openai.Client, params responses.ResponseNewParams, maxPending int, opts ...option.RequestOption) aipapi.ManagedEventStream {
+	return executeResponsesStream(ctx, cli, params, maxPending, false, opts)
 }
 
-func newSDKStream(s *ssestream.Stream[responses.ResponseStreamEventUnion], maxPending int, observeCompletion bool) aipapi.ManagedEventStream {
-	if s == nil {
-		return aipapi.NewFixedEventStream(nil)
+// executeResponsesStream is ExecuteResponsesStream with the plugin-only
+// completion observation. An execution error is deferred to the first Recv,
+// mirroring the SDK stream's deferred-error contract, and any response body
+// is closed immediately.
+func executeResponsesStream(ctx context.Context, cli openai.Client, params responses.ResponseNewParams, maxPending int, observeCompletion bool, opts []option.RequestOption) aipapi.ManagedEventStream {
+	opts = append(slices.Clip(opts), option.WithJSONSet("stream", true))
+	var rawResp *http.Response
+	execErr := cli.Execute(ctx, http.MethodPost, "responses", params, &rawResp, opts...)
+	if execErr != nil {
+		if rawResp != nil && rawResp.Body != nil {
+			_ = rawResp.Body.Close()
+		}
+		return newResponsesStream(newLeanResponsesSSESource(nil, execErr), maxPending, observeCompletion)
 	}
-	st := &sdkStream{
-		sdk:                    s,
+	if rawResp == nil {
+		return newResponsesStream(newLeanResponsesSSESource(nil, nil), maxPending, observeCompletion)
+	}
+	return newResponsesStream(newLeanResponsesSSESource(rawResp.Body, nil), maxPending, observeCompletion)
+}
+
+func newResponsesStream(source *leanResponsesSSESource, maxPending int, observeCompletion bool) aipapi.ManagedEventStream {
+	if source == nil {
+		source = newLeanResponsesSSESource(nil, nil)
+	}
+	st := &responsesStream{
+		source:                 source,
 		observeCompletion:      observeCompletion,
 		pending:                stream.NewPendingEventQueue(maxPending),
 		ProviderEvidenceBuffer: coremetering.NewProviderEvidenceBuffer(),
@@ -53,41 +89,288 @@ func newSDKStream(s *ssestream.Stream[responses.ResponseStreamEventUnion], maxPe
 	return st
 }
 
-func (s *sdkStream) eventMapper() *openairesponsestream.Mapper {
+func (s *responsesStream) eventMapper() *openairesponsestream.Mapper {
 	if s.mapper == nil {
 		s.mapper = openairesponsestream.New(&s.pending)
 	}
 	return s.mapper
 }
 
-func (s *sdkStream) Recv(ctx context.Context) (aipapi.Event, error) {
-	pump := stream.EventPump[responses.ResponseStreamEventUnion]{
-		Lock:     &s.mu,
-		Pending:  &s.pending,
-		IsClosed: func() bool { return s.closed },
-		Read: func() (responses.ResponseStreamEventUnion, bool, error) {
-			if !s.sdk.Next() {
-				if err := s.sdk.Err(); err != nil {
-					return responses.ResponseStreamEventUnion{}, false, fmt.Errorf("openai-responses: recv stream: %w", provideranswer.FromOpenAISDK(err))
-				}
-				return responses.ResponseStreamEventUnion{}, false, nil
-			}
-			current := s.sdk.Current()
-			if s.observeCompletion && (current.Type == "response.completed" || current.Type == "response.incomplete") {
-				s.observeCompletion = false
-				observeInputTransformations(ctx, current.Response)
-			}
-			return current, true, nil
-		},
-		Handle: s.handleUnion,
-		OnEOF: func() (bool, error) {
-			return false, s.eventMapper().FinalizeOnEOF()
-		},
+func (s *responsesStream) Recv(ctx context.Context) (aipapi.Event, error) {
+	if ctx == nil {
+		return aipapi.Event{}, aipapi.ErrNilContext
 	}
-	return pump.Recv(ctx)
+	if err := ctx.Err(); err != nil {
+		return aipapi.Event{}, err
+	}
+	for {
+		s.mu.Lock()
+		if s.closed {
+			s.mu.Unlock()
+			return aipapi.Event{}, io.EOF
+		}
+		if ev, ok := s.pending.PopFront(); ok {
+			s.mu.Unlock()
+			return ev, nil
+		}
+		s.mu.Unlock()
+
+		if s.source == nil {
+			return aipapi.Event{}, io.EOF
+		}
+		data, eventName, ok, streamErr := s.source.next()
+		if streamErr != nil {
+			s.mu.Lock()
+			closed := s.closed
+			s.mu.Unlock()
+			if closed {
+				return aipapi.Event{}, io.EOF
+			}
+			return aipapi.Event{}, fmt.Errorf("openai-responses: recv stream: %w", provideranswer.FromOpenAISDK(streamErr))
+		}
+		if !ok {
+			s.mu.Lock()
+			if s.closed {
+				s.mu.Unlock()
+				return aipapi.Event{}, io.EOF
+			}
+			err := s.eventMapper().FinalizeOnEOF()
+			s.mu.Unlock()
+			if err != nil {
+				return aipapi.Event{}, err
+			}
+			return aipapi.Event{}, io.EOF
+		}
+
+		frame, decErr := s.decodeFrame(ctx, data, eventName)
+		if decErr != nil {
+			s.source.finish(decErr)
+			s.mu.Lock()
+			closed := s.closed
+			s.mu.Unlock()
+			if closed {
+				return aipapi.Event{}, io.EOF
+			}
+			return aipapi.Event{}, fmt.Errorf("openai-responses: recv stream: %w", provideranswer.FromOpenAISDK(decErr))
+		}
+
+		s.mu.Lock()
+		if s.closed {
+			s.mu.Unlock()
+			continue
+		}
+		if frame.scanned && frame.kind == frameTextDelta && s.pending.Len() == 0 {
+			if ev, ok := s.eventMapper().OutputTextDeltaPassthrough(frame.delta); ok {
+				s.mu.Unlock()
+				return ev, nil
+			}
+		}
+		if err := s.handleFrame(frame); err != nil {
+			s.mu.Unlock()
+			return aipapi.Event{}, err
+		}
+		s.mu.Unlock()
+	}
 }
 
-func (s *sdkStream) handleUnion(cur responses.ResponseStreamEventUnion) error {
+type leanFrameKind int
+
+const (
+	frameCold leanFrameKind = iota
+	frameTextDelta
+	frameFunctionArgsDelta
+	frameReasoningSummaryDelta
+	frameReasoningTextDelta
+)
+
+type decodedResponsesFrame struct {
+	kind leanFrameKind
+
+	// scanned marks a kind==frameTextDelta frame produced by the flat
+	// byte scanner (see scanPlainResponsesTextDelta) rather than the lean
+	// struct decode; only scanned frames may take the Recv passthrough.
+	scanned bool
+
+	delta        string
+	itemID       string
+	callID       string
+	outputIndex  int64
+	summaryIndex int64
+	contentIndex int64
+
+	union responses.ResponseStreamEventUnion
+}
+
+// Lean wire shapes for the hot delta events. Each carries every scalar field
+// the SDK typed event validates plus the stream-error probe field, so a
+// malformed value the SDK would reject fails lean decode and degrades to the
+// full union parse instead of being silently accepted. The parity contract
+// is exact-case lowercase wire keys: case-folded keys (for example "ERROR"
+// or "DELTA") may match these structs where the SDK's exact-case decoding
+// would not, and malformed-JSON error frames may not trip the strict error
+// probe where ssestream's tolerant gjson scan would. Both divergences are
+// accepted residuals, consistent with the landed Chat lean decoder.
+type leanOutputTextDelta struct {
+	Type           string               `json:"type"`
+	Delta          string               `json:"delta"`
+	ItemID         string               `json:"item_id"`
+	OutputIndex    int64                `json:"output_index"`
+	ContentIndex   int64                `json:"content_index"`
+	SequenceNumber int64                `json:"sequence_number"`
+	Error          jsoncodec.RawMessage `json:"error"`
+}
+
+type leanFunctionCallArgumentsDelta struct {
+	Type           string               `json:"type"`
+	Delta          string               `json:"delta"`
+	ItemID         string               `json:"item_id"`
+	CallID         string               `json:"call_id"`
+	OutputIndex    int64                `json:"output_index"`
+	SequenceNumber int64                `json:"sequence_number"`
+	Error          jsoncodec.RawMessage `json:"error"`
+}
+
+type leanReasoningSummaryTextDelta struct {
+	Type           string               `json:"type"`
+	Delta          string               `json:"delta"`
+	ItemID         string               `json:"item_id"`
+	OutputIndex    int64                `json:"output_index"`
+	SummaryIndex   int64                `json:"summary_index"`
+	SequenceNumber int64                `json:"sequence_number"`
+	Error          jsoncodec.RawMessage `json:"error"`
+}
+
+type leanReasoningTextDelta struct {
+	Type           string               `json:"type"`
+	Delta          string               `json:"delta"`
+	ItemID         string               `json:"item_id"`
+	OutputIndex    int64                `json:"output_index"`
+	ContentIndex   int64                `json:"content_index"`
+	SequenceNumber int64                `json:"sequence_number"`
+	Error          jsoncodec.RawMessage `json:"error"`
+}
+
+type leanTypeProbe struct {
+	Type  string               `json:"type"`
+	Error jsoncodec.RawMessage `json:"error"`
+}
+
+// decodeFrame classifies one SSE frame. Dispatch is on event type only: the
+// SSE event header when present, otherwise a lightweight type scan of the
+// body. Hot delta types try their lean shape first and must echo the
+// dispatched type back; anything else — cold/terminal/unknown types, type
+// mismatches, and every lean decode failure — degrades to the full SDK union
+// parse with handleUnion semantics unchanged. A present top-level "error"
+// field terminates as a StreamError before any decode, matching ssestream
+// for well-formed exact-case (lowercase) frames; see the case-folding and
+// malformed-JSON residual noted on the lean wire shapes above.
+func (s *responsesStream) decodeFrame(ctx context.Context, data []byte, eventName string) (decodedResponsesFrame, error) {
+	if text, ok := scanPlainResponsesTextDelta(data, eventName); ok {
+		return decodedResponsesFrame{kind: frameTextDelta, delta: text, scanned: true}, nil
+	}
+	candidate := eventName
+	errorProbed := false
+	if candidate == "" {
+		var probe leanTypeProbe
+		if err := jsoncodec.Unmarshal(data, &probe); err == nil {
+			candidate = probe.Type
+			if len(probe.Error) > 0 {
+				return decodedResponsesFrame{}, responsesStreamError(eventName, data, probe.Error)
+			}
+			errorProbed = true
+		}
+	}
+
+	switch candidate {
+	case "response.output_text.delta":
+		var w leanOutputTextDelta
+		if err := jsoncodec.Unmarshal(data, &w); err == nil && w.Type == candidate {
+			if len(w.Error) > 0 {
+				return decodedResponsesFrame{}, responsesStreamError(eventName, data, w.Error)
+			}
+			return decodedResponsesFrame{kind: frameTextDelta, delta: w.Delta}, nil
+		}
+	case "response.function_call_arguments.delta":
+		var w leanFunctionCallArgumentsDelta
+		if err := jsoncodec.Unmarshal(data, &w); err == nil && w.Type == candidate {
+			if len(w.Error) > 0 {
+				return decodedResponsesFrame{}, responsesStreamError(eventName, data, w.Error)
+			}
+			return decodedResponsesFrame{
+				kind:        frameFunctionArgsDelta,
+				delta:       w.Delta,
+				itemID:      w.ItemID,
+				callID:      w.CallID,
+				outputIndex: w.OutputIndex,
+			}, nil
+		}
+	case "response.reasoning_summary_text.delta":
+		var w leanReasoningSummaryTextDelta
+		if err := jsoncodec.Unmarshal(data, &w); err == nil && w.Type == candidate {
+			if len(w.Error) > 0 {
+				return decodedResponsesFrame{}, responsesStreamError(eventName, data, w.Error)
+			}
+			return decodedResponsesFrame{
+				kind:         frameReasoningSummaryDelta,
+				delta:        w.Delta,
+				itemID:       w.ItemID,
+				outputIndex:  w.OutputIndex,
+				summaryIndex: w.SummaryIndex,
+			}, nil
+		}
+	case "response.reasoning_text.delta":
+		var w leanReasoningTextDelta
+		if err := jsoncodec.Unmarshal(data, &w); err == nil && w.Type == candidate {
+			if len(w.Error) > 0 {
+				return decodedResponsesFrame{}, responsesStreamError(eventName, data, w.Error)
+			}
+			return decodedResponsesFrame{
+				kind:         frameReasoningTextDelta,
+				delta:        w.Delta,
+				itemID:       w.ItemID,
+				outputIndex:  w.OutputIndex,
+				contentIndex: w.ContentIndex,
+			}, nil
+		}
+	}
+
+	if !errorProbed {
+		if rawErr, ok := probeErrorField(data); ok {
+			return decodedResponsesFrame{}, responsesStreamError(eventName, data, rawErr)
+		}
+	}
+	var union responses.ResponseStreamEventUnion
+	if err := stdjson.Unmarshal(data, &union); err != nil {
+		return decodedResponsesFrame{}, err
+	}
+	if s.observeCompletion && (union.Type == "response.completed" || union.Type == "response.incomplete") {
+		s.observeCompletion = false
+		observeInputTransformations(ctx, union.Response)
+	}
+	return decodedResponsesFrame{kind: frameCold, union: union}, nil
+}
+
+func (s *responsesStream) handleFrame(frame decodedResponsesFrame) error {
+	m := s.eventMapper()
+	switch frame.kind {
+	case frameTextDelta:
+		return m.OutputTextDelta(frame.delta)
+	case frameFunctionArgsDelta:
+		id := frame.itemID
+		if id == "" {
+			id = frame.callID
+		}
+		return m.ToolCallArgsDelta(id, frame.delta)
+	case frameReasoningSummaryDelta:
+		return m.ReasoningSummaryTextDelta(frame.itemID, frame.outputIndex, frame.summaryIndex, frame.delta)
+	case frameReasoningTextDelta:
+		return m.ReasoningTextDelta(frame.itemID, frame.outputIndex, frame.contentIndex, frame.delta)
+	default:
+		return s.handleUnion(frame.union)
+	}
+}
+
+func (s *responsesStream) handleUnion(cur responses.ResponseStreamEventUnion) error {
 	m := s.eventMapper()
 	switch cur.Type {
 	case "response.created":
@@ -223,7 +506,7 @@ func usageFromResponse(resp responses.Response) *aipapi.Event {
 	return &ev
 }
 
-func (s *sdkStream) Close() error {
+func (s *responsesStream) Close() error {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -236,14 +519,14 @@ func (s *sdkStream) Close() error {
 	s.mu.Unlock()
 	var err error
 	s.closeOnce.Do(func() {
-		if s.sdk != nil {
-			err = s.sdk.Close()
+		if s.source != nil {
+			err = s.source.close()
 		}
 	})
 	return err
 }
 
-func (s *sdkStream) Cancel(_ context.Context, _ leglifecycle.CancelCause) leglifecycle.CancelResult {
+func (s *responsesStream) Cancel(_ context.Context, _ leglifecycle.CancelCause) leglifecycle.CancelResult {
 	err := s.Close()
 	return leglifecycle.CancelResult{Mode: leglifecycle.CancelModeTransport, Err: err}
 }

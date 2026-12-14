@@ -280,10 +280,9 @@ func TestF2_CandidateAdmission_StreamingAndNonStreaming(t *testing.T) {
 					Operation:    aipapi.OperationOpenAIChatCompletions,
 					DeliveryMode: tc.deliveryMode,
 				},
-				Messages: []aipapi.Message{{
-					Role:  aipapi.RoleUser,
-					Parts: []aipapi.Part{aipapi.TextPart("admission test")},
-				}},
+				Items: []aipapi.Item{
+					{Kind: aipapi.ItemKindMessage, ID: "msg-0", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "admission test"}}},
+				},
 			}
 			admitRes := aipapi.AdmitCandidate(aipapi.CandidateAdmissionInput{
 				Call:            call,

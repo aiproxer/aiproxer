@@ -19,7 +19,7 @@ func TestSemanticExtension_ABIRoundTripPreservesValueAndNull(t *testing.T) {
 			{Namespace: "aip", Type: "prompt_cache_key", Implementor: "proxy", Direction: "request", Presence: backendplugin.SemanticExtensionValue, Data: backendplugin.RawJSONFromBytes([]byte(`"cache-1"`))},
 			{Namespace: "aip", Type: "nullable_hint", Implementor: "proxy", Direction: "request", Presence: backendplugin.SemanticExtensionNull},
 		},
-		Messages: []backendplugin.Message{{Role: backendplugin.RoleUser, Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: strPtr("hello")}}}},
+		Items: []backendplugin.InvocationItem{{Kind: string(aipapi.ItemKindMessage), ID: "m1", Status: string(aipapi.ItemStatusCompleted), Role: backendplugin.RoleUser, Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: strPtr("hello")}}}},
 	}
 	wire, err := backendplugin.InvocationToProto(inv)
 	if err != nil {
@@ -36,7 +36,7 @@ func TestSemanticExtension_ABIRoundTripPreservesValueAndNull(t *testing.T) {
 
 func TestSemanticExtension_RejectsUnboundedIdentityAndEnvelopeData(t *testing.T) {
 	t.Parallel()
-	base := backendplugin.Invocation{RequestID: "r", AttemptID: "a", ALegID: "al", BLegID: "bl", CanonicalModelID: "m", Messages: []backendplugin.Message{{Role: backendplugin.RoleUser, Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: strPtr("hello")}}}}}
+	base := backendplugin.Invocation{RequestID: "r", AttemptID: "a", ALegID: "al", BLegID: "bl", CanonicalModelID: "m", Items: []backendplugin.InvocationItem{{Kind: string(aipapi.ItemKindMessage), ID: "m1", Status: string(aipapi.ItemStatusCompleted), Role: backendplugin.RoleUser, Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: strPtr("hello")}}}}}
 	for _, ext := range []backendplugin.SemanticExtension{
 		{Namespace: "aip", Type: "x", Implementor: "proxy", Direction: "other", Presence: backendplugin.SemanticExtensionNull},
 		{Namespace: "aip", Type: "x", Implementor: "proxy", Direction: "request", Presence: backendplugin.SemanticExtensionValue, Data: backendplugin.RawJSONFromBytes([]byte(`{"request":{"messages":[]}}`))},
@@ -53,9 +53,9 @@ func TestSemanticExtension_LegacyPromptCacheAliasBridgesToOneCarrier(t *testing.
 	t.Parallel()
 	call := aipapi.Call{
 		SemanticExtensions: []aipapi.SemanticExtension{{Namespace: "aip", Type: "prompt_cache_key", Implementor: "proxy", Direction: "request", Presence: aipapi.SemanticExtensionValue, Data: json.RawMessage(`"cache-1"`)}},
-		Messages:           []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "hello"}}}},
+		Items:              []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 	}
-	inv := backendplugin.Invocation{RequestID: "r", AttemptID: "a", ALegID: "al", BLegID: "bl", CanonicalModelID: "m", Messages: []backendplugin.Message{{Role: backendplugin.RoleUser, Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: strPtr("hello")}}}}}
+	inv := backendplugin.Invocation{RequestID: "r", AttemptID: "a", ALegID: "al", BLegID: "bl", CanonicalModelID: "m", Items: []backendplugin.InvocationItem{{Kind: string(aipapi.ItemKindMessage), ID: "m1", Status: string(aipapi.ItemStatusCompleted), Role: backendplugin.RoleUser, Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: strPtr("hello")}}}}}
 	if err := backendplugin.ApplyCallWireMetadataWithNegotiation(&inv, call, nil, semanticNegotiation()); err != nil {
 		t.Fatal(err)
 	}
@@ -75,13 +75,13 @@ func TestSemanticExtension_Minor6AliasDoesNotRequireLegacyExactFeature(t *testin
 	t.Parallel()
 	call := aipapi.Call{
 		PromptCacheKey: "cache-1",
-		Messages:       []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "hello"}}}},
+		Items:          []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 	}
-	neg := backendplugin.Negotiation{Compatible: true, NegotiatedMinor: backendplugin.ProtocolMinorSemanticExtensions, EnabledFeatures: []string{backendplugin.FeatureSemanticExtensions}}
+	neg := backendplugin.Negotiation{Compatible: true, NegotiatedMajor: backendplugin.ProtocolMajorV2, PluginMajor: backendplugin.ProtocolMajorV2, NegotiatedMinor: backendplugin.ProtocolMinorSemanticExtensions, EnabledFeatures: []string{backendplugin.FeatureOrderedItems, backendplugin.FeatureSemanticExtensions}}
 	if err := backendplugin.RequireExactOpenResponsesABISupport(neg, call); err != nil {
 		t.Fatalf("minor-6 semantic alias should not require legacy exact feature: %v", err)
 	}
-	inv := backendplugin.Invocation{RequestID: "r", AttemptID: "a", ALegID: "al", BLegID: "bl", CanonicalModelID: "m", Messages: []backendplugin.Message{{Role: backendplugin.RoleUser, Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: strPtr("hello")}}}}}
+	inv := backendplugin.Invocation{RequestID: "r", AttemptID: "a", ALegID: "al", BLegID: "bl", CanonicalModelID: "m", Items: []backendplugin.InvocationItem{{Kind: string(aipapi.ItemKindMessage), ID: "m1", Status: string(aipapi.ItemStatusCompleted), Role: backendplugin.RoleUser, Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: strPtr("hello")}}}}}
 	if err := backendplugin.ApplyCallWireMetadataWithNegotiation(&inv, call, nil, neg); err != nil || inv.PromptCacheKey != "" || len(inv.SemanticExtensions) != 1 {
 		t.Fatalf("minor-6 alias bridge failed: err=%v inv=%#v", err, inv)
 	}
@@ -92,9 +92,9 @@ func TestSemanticExtension_RejectsConflictingPromptCacheAuthorities(t *testing.T
 	call := aipapi.Call{
 		PromptCacheKey:     "legacy",
 		SemanticExtensions: []aipapi.SemanticExtension{{Namespace: "aip", Type: "prompt_cache_key", Implementor: "proxy", Direction: "request", Presence: aipapi.SemanticExtensionValue, Data: json.RawMessage(`"carrier"`)}},
-		Messages:           []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "hello"}}}},
+		Items:              []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 	}
-	inv := backendplugin.Invocation{RequestID: "r", AttemptID: "a", ALegID: "al", BLegID: "bl", CanonicalModelID: "m", Messages: []backendplugin.Message{{Role: backendplugin.RoleUser, Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: strPtr("hello")}}}}}
+	inv := backendplugin.Invocation{RequestID: "r", AttemptID: "a", ALegID: "al", BLegID: "bl", CanonicalModelID: "m", Items: []backendplugin.InvocationItem{{Kind: string(aipapi.ItemKindMessage), ID: "m1", Status: string(aipapi.ItemStatusCompleted), Role: backendplugin.RoleUser, Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: strPtr("hello")}}}}}
 	if err := backendplugin.ApplyCallWireMetadataWithNegotiation(&inv, call, nil, semanticNegotiation()); err == nil {
 		t.Fatal("expected conflicting prompt cache authorities to fail closed")
 	}
@@ -103,15 +103,15 @@ func TestSemanticExtension_RejectsConflictingPromptCacheAuthorities(t *testing.T
 func TestSemanticExtension_UnknownRequiredFeatureAndOldABI(t *testing.T) {
 	t.Parallel()
 	_, err := backendplugin.Negotiate(
-		backendplugin.ProtocolOffer{Major: 1, Minor: backendplugin.ProtocolMinorSemanticExtensions, DisableTransportRetries: true, Features: []backendplugin.Feature{{Name: backendplugin.FeatureSemanticExtensions, Required: true}}},
-		backendplugin.ProtocolOffer{Major: 1, Minor: backendplugin.ProtocolMinorExactOpenResponsesFields, DisableTransportRetries: true, Features: []backendplugin.Feature{{Name: backendplugin.FeatureExactOpenResponsesFields}}},
+		backendplugin.ProtocolOffer{Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorSemanticExtensions, DisableTransportRetries: true, Features: []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}, {Name: backendplugin.FeatureSemanticExtensions, Required: true}}},
+		backendplugin.ProtocolOffer{Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorExactOpenResponsesFields, DisableTransportRetries: true, Features: []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}, {Name: backendplugin.FeatureExactOpenResponsesFields}}},
 	)
 	if !errors.Is(err, backendplugin.ErrUnknownRequiredFeature) {
 		t.Fatalf("expected unknown required semantic feature rejection, got %v", err)
 	}
 	neg, err := backendplugin.Negotiate(
-		backendplugin.ProtocolOffer{Major: 1, Minor: backendplugin.ProtocolMinorSemanticExtensions, DisableTransportRetries: true, Features: []backendplugin.Feature{{Name: backendplugin.FeatureExactOpenResponsesFields}}},
-		backendplugin.ProtocolOffer{Major: 1, Minor: backendplugin.ProtocolMinorExactOpenResponsesFields, DisableTransportRetries: true, Features: []backendplugin.Feature{{Name: backendplugin.FeatureExactOpenResponsesFields}}},
+		backendplugin.ProtocolOffer{Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorSemanticExtensions, DisableTransportRetries: true, Features: []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}, {Name: backendplugin.FeatureExactOpenResponsesFields}}},
+		backendplugin.ProtocolOffer{Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorExactOpenResponsesFields, DisableTransportRetries: true, Features: []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}, {Name: backendplugin.FeatureExactOpenResponsesFields}}},
 	)
 	if err != nil || !neg.Compatible || neg.NegotiatedMinor != backendplugin.ProtocolMinorExactOpenResponsesFields {
 		t.Fatalf("v1.3 compatibility changed: neg=%+v err=%v", neg, err)
@@ -120,18 +120,19 @@ func TestSemanticExtension_UnknownRequiredFeatureAndOldABI(t *testing.T) {
 
 func TestSemanticExtension_NegotiationMinor6IsIndependentFromV1_5(t *testing.T) {
 	t.Parallel()
-	base := backendplugin.ProtocolOffer{Major: 1, DisableTransportRetries: true}
+	base := backendplugin.ProtocolOffer{Major: backendplugin.ProtocolMajorV2, DisableTransportRetries: true}
 	old := base
 	old.Minor = backendplugin.ProtocolMinorAccountingEvidence
-	old.Features = []backendplugin.Feature{{Name: backendplugin.FeatureSemanticExtensions, Required: true}}
+	old.Features = []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}, {Name: backendplugin.FeatureSemanticExtensions, Required: true}}
 	peer := base
 	peer.Minor = backendplugin.ProtocolMinorAccountingEvidence
+	peer.Features = []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}}
 	if _, err := backendplugin.Negotiate(old, peer); !errors.Is(err, backendplugin.ErrUnknownRequiredFeature) && !errors.Is(err, backendplugin.ErrIncompatibleMinor) {
 		t.Fatalf("v1.5 must not silently enable semantic carrier: %v", err)
 	}
 	modern := base
 	modern.Minor = backendplugin.ProtocolMinorSemanticExtensions
-	modern.Features = []backendplugin.Feature{{Name: backendplugin.FeatureSemanticExtensions}}
+	modern.Features = []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}, {Name: backendplugin.FeatureSemanticExtensions}}
 	neg, err := backendplugin.Negotiate(modern, modern)
 	if err != nil || neg.NegotiatedMinor != backendplugin.ProtocolMinorSemanticExtensions || !backendplugin.ProxyOwnedSemanticExtensionsSupported(neg) {
 		t.Fatalf("v1.6 carrier negotiation failed: %+v err=%v", neg, err)
@@ -142,7 +143,7 @@ func TestSemanticExtension_RequiresExactNegotiatedCarrier(t *testing.T) {
 	t.Parallel()
 	call := aipapi.Call{
 		SemanticExtensions: []aipapi.SemanticExtension{{Namespace: "aip", Type: "prompt_cache_key", Implementor: "proxy", Direction: "request", Presence: aipapi.SemanticExtensionValue, Data: json.RawMessage(`"cache-1"`)}},
-		Messages:           []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "hello"}}}},
+		Items:              []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 	}
 	if err := backendplugin.RequireSemanticExtensionsABISupport(oldSemanticNegotiation(), call); err == nil {
 		t.Fatal("expected old ABI to reject required semantic carrier")
@@ -167,7 +168,7 @@ func TestSemanticExtension_ABIRejectsOversizeValue(t *testing.T) {
 }
 
 func semanticNegotiation() backendplugin.Negotiation {
-	return backendplugin.Negotiation{Compatible: true, NegotiatedMinor: backendplugin.ProtocolMinorSemanticExtensions, EnabledFeatures: []string{backendplugin.FeatureExactOpenResponsesFields, backendplugin.FeatureSemanticExtensions}}
+	return backendplugin.Negotiation{Compatible: true, NegotiatedMajor: backendplugin.ProtocolMajorV2, PluginMajor: backendplugin.ProtocolMajorV2, NegotiatedMinor: backendplugin.ProtocolMinorSemanticExtensions, EnabledFeatures: []string{backendplugin.FeatureOrderedItems, backendplugin.FeatureExactOpenResponsesFields, backendplugin.FeatureSemanticExtensions}}
 }
 
 func oldSemanticNegotiation() backendplugin.Negotiation {

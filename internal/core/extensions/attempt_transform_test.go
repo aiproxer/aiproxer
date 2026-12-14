@@ -68,7 +68,7 @@ func (t atXform) HandleAttempt(ctx context.Context, call *aipapi.Call, _ request
 		return request.AttemptDecision{}, ctx.Err()
 	case "invalidate":
 		if call != nil {
-			call.Messages = nil
+			call.Items = nil
 		}
 		return request.AttemptDecision{Kind: request.AttemptContinue}, nil
 	case "invalid":
@@ -83,9 +83,10 @@ func (t atXform) HandleAttempt(ctx context.Context, call *aipapi.Call, _ request
 func validAttemptCall() *aipapi.Call {
 	return &aipapi.Call{
 		ID: "at-call",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}},
 		}},
 		Invocation: aipapi.Invocation{
 			Operation:    aipapi.OperationOpenAIChatCompletions,
@@ -274,7 +275,7 @@ func TestRunCandidateAttemptTransformStage_invalidContinueRestoresBeforeNext(t *
 	if err == nil {
 		t.Fatal("want validate error after invalid continue")
 	}
-	if len(call.Messages) == 0 {
+	if len(call.Items) == 0 {
 		t.Fatal("invalid intermediate must restore original before abort")
 	}
 	if len(call.Instructions) != 0 {
@@ -339,12 +340,13 @@ func TestRunCandidateAttemptTransformStage_recordsSafeReasoningBytes(t *testing.
 	m := &recordingCountByteMetrics{}
 	call := &aipapi.Call{
 		ID: "at-bytes",
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}},
 			{
+				Kind: aipapi.ItemKindMessage,
 				Role: aipapi.RoleAssistant,
-				Parts: []aipapi.Part{{
-					Kind: aipapi.PartReasoning,
+				Content: []aipapi.ContentPart{{
+					Kind: aipapi.ContentPartReasoning,
 					Reasoning: &aipapi.ReasoningPart{
 						Dialect:   aipapi.ReasoningDialectOpenAIChatTextV1,
 						Text:      "think",

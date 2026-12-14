@@ -80,6 +80,10 @@ func (e *Executor) previewAndApplyAttemptClamps(
 		return nil, false, nil
 	}
 
+	// The caller's call is never exposed to the counter and never assigned
+	// from working: only the narrowed output bound is applied to it on
+	// convergence, in a fresh allocation. Anything the counter retained
+	// from working therefore cannot alias or poison the returned call.
 	working := aipapi.CloneCall(*call)
 	counted := e.AdminCountService != nil
 	var contentProof checkpoint.BillableFreeze
@@ -118,7 +122,6 @@ func (e *Executor) previewAndApplyAttemptClamps(
 				return nil, true, fmt.Errorf("executor: preview clamp widened exposure: %w", verr)
 			}
 			contentProof = verified
-			working = aipapi.CloneCall(working)
 		}
 		in := authority.AttemptAdmission{
 			RequestID:   strings.TrimSpace(working.ID),
@@ -150,7 +153,10 @@ func (e *Executor) previewAndApplyAttemptClamps(
 			return nil, true, aerr
 		}
 		if clampSetsEqualExact(converged, next) && !narrowed {
-			*call = working
+			if working.Options.MaxOutputTokens != nil {
+				bound := *working.Options.MaxOutputTokens
+				call.Options.MaxOutputTokens = &bound
+			}
 			return converged, true, nil
 		}
 		converged = cloneAuthorityClamps(next)

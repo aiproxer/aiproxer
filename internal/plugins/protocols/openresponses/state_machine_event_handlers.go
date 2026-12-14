@@ -72,20 +72,38 @@ func (sm *StateMachine) handleTextDelta(ev aipapi.Event, events *[]StreamEvent) 
 	}
 	sm.journalTextBuffer(sm.activeItemIdx, builder, builderPresent)
 	builder.WriteString(ev.Delta)
+	outputIndex, contentIndex := outputContentIndexPtrs(sm.activeItemIdx, sm.activeContentIdx)
 	*events = append(*events, StreamEvent{
 		Type:           "response.output_text.delta",
 		SequenceNumber: sm.nextSeq(),
 		ItemID:         sm.activeItem.ID,
-		OutputIndex:    new(sm.activeItemIdx),
-		ContentIndex:   new(sm.activeContentIdx),
+		OutputIndex:    outputIndex,
+		ContentIndex:   contentIndex,
 		Delta:          ev.Delta,
 	})
 
 	return nil
 }
 
+func (sm *StateMachine) trajectoryHasItemID(id string) bool {
+	for _, item := range sm.trajectory {
+		if item.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
 func (sm *StateMachine) handleReasoning(ev aipapi.Event, events *[]StreamEvent) error {
-	if sm.activeItem == nil || sm.activeItem.Kind != aipapi.ItemKindReasoning {
+	// EventReasoningPart carries one complete historical reasoning part, so
+	// it always opens its own item: a second part must never overwrite the
+	// previous part's payload or inherit its identity. A progressive
+	// reasoning event after a complete part likewise opens a new item
+	// (activeReasoningPartComplete): appending delta text to the completed
+	// part would merge two distinct segments under the part's identity.
+	// Delta-origin items keep accumulating: their signature/opaque deltas
+	// belong to the same streamed block.
+	if sm.activeItem == nil || sm.activeItem.Kind != aipapi.ItemKindReasoning || ev.Kind == aipapi.EventReasoningPart || sm.activeReasoningPartComplete {
 		if err := sm.closeActiveContentPart(events); err != nil {
 			return err
 		}
@@ -93,13 +111,33 @@ func (sm *StateMachine) handleReasoning(ev aipapi.Event, events *[]StreamEvent) 
 			return err
 		}
 
+		// Adopt the upstream reasoning identity when the opening event
+		// carries one (Responses stream assembly); minted IDs are only
+		// for events with no upstream identity. Wire item ID and part
+		// ID must agree or replay bridging fails on ID mismatch.
+		rsID := "rs_" + strconv.Itoa(len(sm.trajectory))
+		if ev.Kind == aipapi.EventReasoningPart && ev.Reasoning != nil {
+			if upstreamID := strings.TrimSpace(ev.Reasoning.ID); upstreamID != "" && !sm.trajectoryHasItemID(upstreamID) {
+				rsID = upstreamID
+			}
+		}
+		for sm.trajectoryHasItemID(rsID) {
+			rsID += "_"
+		}
+		// Like the message and tool-call handlers, output_item.added always
+		// opens in_progress; a terminal upstream status is applied by the
+		// part payload below and preserved at close, never announced on
+		// the empty added item.
+		rsStatus := aipapi.ItemStatusInProgress
 		rsItem := aipapi.Item{
-			ID:     "rs_" + strconv.Itoa(len(sm.trajectory)),
+			ID:     rsID,
 			Kind:   aipapi.ItemKindReasoning,
-			Status: aipapi.ItemStatusInProgress,
+			Status: rsStatus,
 			Reasoning: &aipapi.ReasoningItem{
 				Reasoning: &aipapi.ReasoningPart{
-					Dialect: aipapi.ReasoningDialect("openresponses.reasoning.v1"),
+					ID:      rsID,
+					Dialect: aipapi.ReasoningDialectOpenResponsesItemV1,
+					Status:  rsStatus,
 					Text:    "",
 				},
 			},
@@ -110,6 +148,7 @@ func (sm *StateMachine) handleReasoning(ev aipapi.Event, events *[]StreamEvent) 
 		}
 		sm.activeItemIdx = len(sm.trajectory) - 1
 		sm.activeItem = &sm.trajectory[sm.activeItemIdx]
+		sm.activeReasoningPartComplete = false
 		if err := sm.reserveItemBytes(*sm.activeItem); err != nil {
 			return err
 		}
@@ -144,23 +183,49 @@ func (sm *StateMachine) handleReasoning(ev aipapi.Event, events *[]StreamEvent) 
 			return &SequenceError{Code: "reasoning_part_missing", Event: string(ev.Kind), Sequence: sm.sequenceNum, Message: "reasoning part payload is unavailable", Err: ErrInvalidLifecycleState}
 		}
 		part.Dialect = ev.Reasoning.Dialect
+		if ev.Reasoning.Status != "" {
+			part.Status = ev.Reasoning.Status
+			sm.activeItem.Status = ev.Reasoning.Status
+		}
+		// The resolved item ID (trimmed, collision-safe) is the identity
+		// carried on the wire and on the part; never reintroduce the raw
+		// upstream spelling.
+		part.ID = sm.activeItem.ID
 		part.Text = ev.Reasoning.Text
 		part.Signature = ev.Reasoning.Signature
-		part.Opaque = append(part.Opaque[:0], ev.Reasoning.Opaque...)
+		// Responses-dialect parts dual-carry canonical exact fields next
+		// to the opaque envelope; the envelope must not ride onto the
+		// OpenResponses wire (delta events or nested opaque fields).
+		// Share the drop rule with the request encoder.
+		skipOpaque := dropsDualCarriedResponsesOpaque(ev.Reasoning)
+		if skipOpaque {
+			part.Opaque = part.Opaque[:0]
+			// The trajectory part now carries exact fields without the
+			// Responses envelope: label it with the dialect those fields
+			// claim on the wire (matching DecodeItem) so replay bridging
+			// sees the representation the payload actually has.
+			part.Dialect = aipapi.ReasoningDialectOpenResponsesItemV1
+		} else {
+			part.Opaque = append(part.Opaque[:0], ev.Reasoning.Opaque...)
+		}
 		part.Summary = append(part.Summary[:0], ev.Reasoning.Summary...)
 		part.SummaryPresent = ev.Reasoning.SummaryPresent
 		part.Content = append(part.Content[:0], ev.Reasoning.Content...)
 		part.ContentPresent = ev.Reasoning.ContentPresent
 		part.EncryptedContent = append(part.EncryptedContent[:0], ev.Reasoning.EncryptedContent...)
 		part.EncryptedContentPresent = ev.Reasoning.EncryptedContentPresent
+		sm.activeReasoningPartComplete = true
 		if part.Text != "" {
-			*events = append(*events, StreamEvent{Type: "response.reasoning.delta", SequenceNumber: sm.nextSeq(), ItemID: sm.activeItem.ID, OutputIndex: new(sm.activeItemIdx), ContentIndex: new(0), Delta: part.Text})
+			outputIndex, contentIndex := outputContentIndexPtrs(sm.activeItemIdx, 0)
+			*events = append(*events, StreamEvent{Type: "response.reasoning.delta", SequenceNumber: sm.nextSeq(), ItemID: sm.activeItem.ID, OutputIndex: outputIndex, ContentIndex: contentIndex, Delta: part.Text})
 		}
 		if part.Signature != "" {
-			*events = append(*events, StreamEvent{Type: "response.reasoning.signature.delta", SequenceNumber: sm.nextSeq(), ItemID: sm.activeItem.ID, OutputIndex: new(sm.activeItemIdx), ContentIndex: new(0), Signature: part.Signature})
+			outputIndex, contentIndex := outputContentIndexPtrs(sm.activeItemIdx, 0)
+			*events = append(*events, StreamEvent{Type: "response.reasoning.signature.delta", SequenceNumber: sm.nextSeq(), ItemID: sm.activeItem.ID, OutputIndex: outputIndex, ContentIndex: contentIndex, Signature: part.Signature})
 		}
-		if len(part.Opaque) > 0 {
-			*events = append(*events, StreamEvent{Type: "response.reasoning.opaque.delta", SequenceNumber: sm.nextSeq(), ItemID: sm.activeItem.ID, OutputIndex: new(sm.activeItemIdx), ContentIndex: new(0), Opaque: append([]byte(nil), part.Opaque...)})
+		if len(part.Opaque) > 0 && !skipOpaque {
+			outputIndex, contentIndex := outputContentIndexPtrs(sm.activeItemIdx, 0)
+			*events = append(*events, StreamEvent{Type: "response.reasoning.opaque.delta", SequenceNumber: sm.nextSeq(), ItemID: sm.activeItem.ID, OutputIndex: outputIndex, ContentIndex: contentIndex, Opaque: append([]byte(nil), part.Opaque...)})
 		}
 	case aipapi.EventReasoningDelta:
 		if err := sm.reserveEncodedDelta(ev.Delta); err != nil {
@@ -175,32 +240,35 @@ func (sm *StateMachine) handleReasoning(ev aipapi.Event, events *[]StreamEvent) 
 		}
 		sm.journalReasoningBuffer(sm.activeItemIdx, builder, builderPresent)
 		builder.WriteString(ev.Delta)
+		outputIndex, contentIndex := outputContentIndexPtrs(sm.activeItemIdx, 0)
 		*events = append(*events, StreamEvent{
 			Type:           "response.reasoning.delta",
 			SequenceNumber: sm.nextSeq(),
 			ItemID:         sm.activeItem.ID,
-			OutputIndex:    new(sm.activeItemIdx),
-			ContentIndex:   new(0),
+			OutputIndex:    outputIndex,
+			ContentIndex:   contentIndex,
 			Delta:          ev.Delta,
 		})
 	case aipapi.EventReasoningSignatureDelta:
 		part.Signature += ev.Signature
+		outputIndex, contentIndex := outputContentIndexPtrs(sm.activeItemIdx, 0)
 		*events = append(*events, StreamEvent{
 			Type:           "response.reasoning.signature.delta",
 			SequenceNumber: sm.nextSeq(),
 			ItemID:         sm.activeItem.ID,
-			OutputIndex:    new(sm.activeItemIdx),
-			ContentIndex:   new(0),
+			OutputIndex:    outputIndex,
+			ContentIndex:   contentIndex,
 			Signature:      ev.Signature,
 		})
 	case aipapi.EventReasoningOpaqueDelta:
 		part.Opaque = append(part.Opaque, ev.Opaque...)
+		outputIndex, contentIndex := outputContentIndexPtrs(sm.activeItemIdx, 0)
 		*events = append(*events, StreamEvent{
 			Type:           "response.reasoning.opaque.delta",
 			SequenceNumber: sm.nextSeq(),
 			ItemID:         sm.activeItem.ID,
-			OutputIndex:    new(sm.activeItemIdx),
-			ContentIndex:   new(0),
+			OutputIndex:    outputIndex,
+			ContentIndex:   contentIndex,
 			Opaque:         append([]byte(nil), ev.Opaque...),
 		})
 	}
@@ -242,6 +310,7 @@ func (sm *StateMachine) handleToolCallStarted(ev aipapi.Event, events *[]StreamE
 	}
 	sm.activeItemIdx = len(sm.trajectory) - 1
 	sm.activeItem = &sm.trajectory[sm.activeItemIdx]
+	sm.activeReasoningPartComplete = false
 	if err := sm.reserveItemBytes(*sm.activeItem); err != nil {
 		return err
 	}
@@ -343,6 +412,9 @@ func (sm *StateMachine) handleCarriedItem(ev aipapi.Event, events *[]StreamEvent
 	if carried.Status == "" {
 		carried.Status = aipapi.ItemStatusCompleted
 	}
+	if carried.Kind == aipapi.ItemKindReasoning && carried.Reasoning != nil && carried.Reasoning.Reasoning != nil && carried.Reasoning.Reasoning.Status == "" {
+		carried.Reasoning.Reasoning.Status = carried.Status
+	}
 	sm.trajectory = append(sm.trajectory, carried)
 	if err := ValidateItemCount(len(sm.trajectory), sm.limits); err != nil {
 		return err
@@ -375,13 +447,91 @@ func (sm *StateMachine) handleCarriedItem(ev aipapi.Event, events *[]StreamEvent
 }
 
 func (sm *StateMachine) handleUsageDelta(ev aipapi.Event, events *[]StreamEvent) error {
-	sm.usage.InputTokens = ev.InputTokens
-	sm.usage.OutputTokens = ev.OutputTokens
-	sm.usage.TotalTokens = ev.TotalTokens
-	sm.usage.CachedTokens = ev.CacheReadTokens
-	sm.usage.ReasoningTokens = ev.ReasoningTokens
-
+	// Canonical usage events are deltas. Fold them exactly as
+	// aipapi.Collected.AccumulateUsage folds one turn: an explicit
+	// client-visible perspective (the executor's reconstructed token
+	// accounting) replaces the provider-reported fallback counters once and
+	// later fallback deltas are ignored, while split-plane provider deltas
+	// (Anthropic reports input at message_start and output at message_delta)
+	// accumulate. TestStateMachine_UsageFoldingMatchesCollected pins the
+	// equivalence. The wire total covers the accumulated inclusive input plus
+	// output, mirroring the Responses frontend.
+	entries, explicit := usageEntries(ev)
+	if !explicit && sm.usageSelected {
+		return nil
+	}
+	if explicit && !sm.usageSelected {
+		sm.usage = UsageStats{}
+		sm.usageSelected = true
+	}
+	for _, entry := range entries {
+		sm.foldUsage(entry)
+	}
+	if sm.usage.InputTokens+sm.usage.OutputTokens > 0 {
+		sm.usage.TotalTokens = sm.usage.InputTokens + sm.usage.OutputTokens
+	}
 	return nil
+}
+
+// usageEntries mirrors aipapi.Collected.AccumulateUsage and its
+// clientVisibleUsageEntries helper (pkg/aipapi/events.go), including the
+// fallback: every client-visible usage scope selects the explicit
+// perspective, a scope-less event whose own accounting plane is
+// client-visible does too, and every other shape folds the event's shell
+// totals (a scoped payload with no client-visible entry included). Change the
+// two together; TestStateMachine_UsageFoldingMatchesCollected is the
+// differential check.
+func usageEntries(ev aipapi.Event) ([]aipapi.ScopedUsageDelta, bool) {
+	if len(ev.UsageScopes) > 0 {
+		entries := make([]aipapi.ScopedUsageDelta, 0, len(ev.UsageScopes))
+		for _, scope := range ev.UsageScopes {
+			if scope.Accounting.Plane == aipapi.UsagePlaneClientVisible {
+				entries = append(entries, scope)
+			}
+		}
+		if len(entries) > 0 {
+			return entries, true
+		}
+		return []aipapi.ScopedUsageDelta{shellUsage(ev)}, false
+	}
+	if ev.Accounting.Plane == aipapi.UsagePlaneClientVisible {
+		return []aipapi.ScopedUsageDelta{shellUsage(ev)}, true
+	}
+	return []aipapi.ScopedUsageDelta{shellUsage(ev)}, false
+}
+
+// shellUsage returns the event's own legacy totals as one usage entry,
+// mirroring aipapi's shellUsageEntry.
+func shellUsage(ev aipapi.Event) aipapi.ScopedUsageDelta {
+	return aipapi.ScopedUsageDelta{
+		InputTokens:      ev.InputTokens,
+		OutputTokens:     ev.OutputTokens,
+		CacheReadTokens:  ev.CacheReadTokens,
+		CacheWriteTokens: ev.CacheWriteTokens,
+		ReasoningTokens:  ev.ReasoningTokens,
+		TotalTokens:      ev.TotalTokens,
+		UsagePresence:    ev.UsagePresence,
+		Accounting:       ev.Accounting,
+	}
+}
+
+// foldUsage adds one usage entry, honoring its own cache inclusion metadata
+// exactly as aipapi.Collected does, and keeps the wire-shaped counters.
+func (sm *StateMachine) foldUsage(entry aipapi.ScopedUsageDelta) {
+	inclusiveInput := entry.InputTokens
+	if entry.Accounting.InputTokensExcludeCacheRead {
+		inclusiveInput += entry.CacheReadTokens
+	}
+	if entry.Accounting.InputTokensExcludeCacheWrite {
+		inclusiveInput += entry.CacheWriteTokens
+	}
+	sm.usage.InputTokens += inclusiveInput
+	sm.usage.OutputTokens += entry.OutputTokens
+	sm.usage.CachedTokens += entry.CacheReadTokens
+	sm.usage.ReasoningTokens += entry.ReasoningTokens
+	if entry.TotalTokens != 0 {
+		sm.usage.TotalTokens = entry.TotalTokens
+	}
 }
 
 func (sm *StateMachine) handleError(ev aipapi.Event, events *[]StreamEvent) error {

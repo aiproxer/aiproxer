@@ -81,145 +81,46 @@ import (
 	"testing"
 
 	"github.com/aiproxer/aiproxer/internal/core/conversationprojection"
-	"github.com/aiproxer/aiproxer/internal/plugins/features/pathvirtualization"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
 // ---------------------------------------------------------------------------
-// Legacy chat family fixture: one history, two path-bearing surfaces.
+// Item-authoritative (OpenResponses) family fixture.
 // ---------------------------------------------------------------------------
 
 const (
-	// famLegacyFirstText is the leading path-free user message. Its identity is
-	// stable across every outbound pass, which makes it the anchor target of the
-	// overlay this fixture's positive run carries: if the anchor identity also
-	// drifted, the survival assertions would be measuring the lineage carry-forward
-	// instead of the ordinary exact-resolution path.
-	famLegacyFirstText = "family-legacy-first-user"
+	// famItemFirstText and famItemTailText are the two path-free message items. Only
+	// message items can carry an anchor identity, so these are the only items the
+	// conversation-view machinery can name at all.
+	famItemFirstText = "family-item-first-user"
+	famItemTailText  = "family-item-continue"
 
-	// famLegacyReasonCode and famLegacyOverlayID are bounded, content-free labels
-	// for the one never_backend tag and the one active after-message overlay.
-	famLegacyReasonCode = "legacy_family_fixture"
-	famLegacyOverlayID  = "ov-legacy-family"
+	// famItemReasonCode and famItemOverlayID bound the one never_backend tag and the
+	// one active after-message overlay of the item-authoritative fixture.
+	famItemReasonCode = "item_family_fixture"
+	famItemOverlayID  = "ov-item-family"
+	famItemSteerText  = "family-item-steering"
 
-	// famLegacySteerText is the model-visible steering payload. It carries no path, so
-	// the overlay's own identity is stable too.
-	famLegacySteerText = "family-legacy-steering"
-
-	// famLegacySlotOrdinal is the frozen placement the overlay is stored with.
-	famLegacySlotOrdinal = 1
+	// famItemFirstID and famItemLocalID are the stable item identities the fixture
+	// addresses items by. They are compared, never formatted.
+	famItemFirstID  = "fam-item-first"
+	famItemLocalID  = "fam-item-local"
+	famItemCallID   = "fam-item-call"
+	famItemCallID_2 = "fam-item-result"
 )
 
-// famLegacySurfaces are the two path-bearing surfaces of the legacy chat history,
-// located by Task 1.3's stable-identity locators so no assertion depends on an
-// ordinal.
-var famLegacySurfaces = []struct {
-	label string
-	loc   driftLocator
-}{
-	{driftSurfaceCallArgument, driftCallLocator()},
-	{driftSurfaceResultStructured, driftResultContentLocator()},
-}
+// famItemIndices are the fixture's fixed item slots, addressed by construction rather
+// than by search so a structural change to the fixture cannot silently move them.
 
-// famLegacyCall builds the ingress call: one path-bearing historical tool call, one
-// path-bearing historical tool result, one never_backend-tagged local note, and one
-// terminal forwardable user message.
-//
-// The two path-bearing messages are the delivered Task 1.3 fixtures reused verbatim,
-// so the argument and structured-result documents, their selected member, and their
-// non-path siblings are the same ones every other characterization in this package
-// measures. What is new is that they coexist in ONE history: a rewrite that only
-// understood tool-call arguments, or one that only understood tool-result documents,
-// would pass every other fixture in this package and fail here.
-func famLegacyCall() *aipapi.Call {
-	return &aipapi.Call{
-		Route: aipapi.RouteIntent{Selector: "two-pass:m"},
-		Tools: []aipapi.ToolDef{{
-			Name: twoPassToolName,
-			Parameters: []byte(`{"type":"object","properties":{"` + driftPathField +
-				`":{"type":"string"},"limit":{"type":"integer"},"` + driftResultField +
-				`":{"type":"integer"}}}`),
-		}},
-		ToolChoice: aipapi.ToolChoice{Mode: aipapi.ToolChoiceAuto},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(famLegacyFirstText)}},
-			driftCallAnchorMessage(),
-			driftResultContentAnchorMessage(),
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(twoPassLocalText)}},
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(twoPassTailText)}},
-		},
-	}
-}
-
-// famLegacySnapshot is the frozen per-turn conversation view for the legacy chat
-// fixture: one never_backend tag plus one ACTIVE after-message steering overlay
-// anchored, under the strict fail-closed anchor-missing policy, on the leading
-// path-free user message.
-//
-// Anchoring on a path-free message is what keeps this fixture's survival assertions
-// about the ORDINARY exact-resolution path. The identity-drift premise and the
-// lineage carry-forward are measured separately, on the anchored path-bearing
-// messages, by the carried-overlay test below.
-func famLegacySnapshot(t *testing.T) conversationprojection.Snapshot {
-	t.Helper()
-	localID, err := conversationprojection.MessageIdentityOf(
-		aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(twoPassLocalText)}})
-	if err != nil {
-		t.Fatalf("fixture: local message identity: %v", err)
-	}
-	anchorID, err := conversationprojection.MessageIdentityOf(
-		aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(famLegacyFirstText)}})
-	if err != nil {
-		t.Fatalf("fixture: anchor message identity: %v", err)
-	}
-	return conversationprojection.Snapshot{
-		StateRevision: 1,
-		NeverBackend:  []conversationprojection.Tag{{Identity: localID, Reason: famLegacyReasonCode}},
-		Steering: []conversationprojection.Overlay{{
-			OverlayID:   famLegacyOverlayID,
-			Revision:    1,
-			SlotOrdinal: famLegacySlotOrdinal,
-			Active:      true,
-			Message:     conversationprojection.OverlayMessage{Role: aipapi.RoleSystem, Text: famLegacySteerText},
-			Placement: conversationprojection.Placement{
-				Kind:   conversationprojection.PlacementAfterMessage,
-				Anchor: &conversationprojection.MessageAnchor{Identity: anchorID, Occurrence: 1},
-			},
-			AnchorMissingPolicy: conversationprojection.AnchorFailClosed,
-		}},
-	}
-}
-
-// famScenario is the one harness scenario for the legacy chat family. It installs no
-// late shaping participant: this fixture asserts that the real early pass virtualizes
-// both selected surfaces on its own, and an inserted complete message would additionally
-// break the one-to-one lineage the projection depends on.
-func famScenario(t *testing.T, label string, resolver func(*testing.T) *pathvirtualization.Resolver) hookRegScenario {
-	t.Helper()
-	return hookRegScenario{
-		label:    label,
-		call:     famLegacyCall,
-		snapshot: func(*testing.T) conversationprojection.Snapshot { return famLegacySnapshot(t) },
-		resolver: resolver,
-		// Both real passes stay armed in every run, so the only variable between the
-		// positive run and the loss oracle is the compiled policy.
-		withLatePass: true,
-	}
-}
-
-// famEmptyResolver is the non-vacuity oracle for the whole-body real-root scan: a
-// compiled policy with no profiles and no schema-assisted inference, which selects no
-// location for any tool. The identical fixture under this policy reaches Backend.Open
-// carrying the real root on both path-bearing surfaces, so a scan that reported "no real
-// root" against the positive run would be measuring nothing.
-func famEmptyResolver(t *testing.T) *pathvirtualization.Resolver {
-	t.Helper()
-	resolver, reject := pathvirtualization.NewResolver(nil, nil, nil)
-	if reject != pathvirtualization.SelectorRejectNone {
-		t.Fatalf("fixture: an empty compiled policy must compile: reject=%q", reject)
-	}
-	return resolver
-}
+// famItemIndices are the fixture's fixed item slots, addressed by construction rather
+// than by search so a structural change to the fixture cannot silently move them.
+const (
+	famItemMessageFirst = 0
+	famItemToolCall     = 1
+	famItemToolResult   = 2
+	famItemMessageLocal = 3
+	famItemMessageTail  = 4
+)
 
 // famDocumentCompare is the content-free comparison of one selected-location
 // document as the ingress call spells it and as the backend-bound call spells it.
@@ -278,117 +179,6 @@ func famCompareDocument(ingress, backend []byte, selected, alias string) famDocu
 	}
 	return out
 }
-
-// famSelectedDocument returns the selected-location document for one locator from a
-// canonical call, using Task 1.3's stable-identity locator rather than an ordinal.
-func famSelectedDocument(call aipapi.Call, loc driftLocator) ([]byte, bool) {
-	msg, ok := driftFindAnchor(call, loc)
-	if !ok {
-		return nil, false
-	}
-	for _, part := range msg.Parts {
-		if part.Kind != loc.kind || part.ToolCallID != loc.id {
-			continue
-		}
-		if loc.field == driftSelectedText {
-			return []byte(part.Text), part.Text != ""
-		}
-		return part.Content, len(part.Content) > 0
-	}
-	return nil, false
-}
-
-// famToolIdentityPreserved reports whether the anchored message still names the exact
-// canonical tool identity it was sent with. Comparing against a constant is
-// content-free; formatting the value would not be.
-func famToolIdentityPreserved(call aipapi.Call, loc driftLocator) bool {
-	msg, ok := driftFindAnchor(call, loc)
-	if !ok {
-		return false
-	}
-	for _, part := range msg.Parts {
-		if part.Kind != loc.kind || part.ToolCallID != loc.id {
-			continue
-		}
-		return part.ToolName == twoPassToolName
-	}
-	return false
-}
-
-// famRealRootFree is the whole-body requirement 5.2 oracle: no byte of the
-// backend-bound request may carry the authoritative real root.
-func famRealRootFree(call aipapi.Call) (free bool, occurrences int) {
-	raw, err := json.Marshal(call)
-	if err != nil {
-		return false, -1
-	}
-	n := strings.Count(string(raw), twoPassRealRoot)
-	return n == 0, n
-}
-
-// TestConversationView_LegacyChatHistoryVirtualizesBothPathBearingSurfaces is
-// requirements.md 2.8, 5.2, 5.4, 5.8, and 8.7 on the legacy chat (message authority)
-// family with a tool call AND a tool result in the same history.
-//
-// The delivered Task 1.3 and Task 5.2 fixtures anchor exactly one path-bearing message
-// per run, so neither can distinguish "the tool-call argument surface works" from "the
-// structured tool-result surface works" when both are present. This fixture drives the
-// real executor with both real outbound passes and the feature's real rewriter, then
-// measures each selected surface at the per-turn buffer and at Backend.Open:
-//
-//   - both selected members carry the derived alias and no real-root occurrence;
-//   - every unselected member of both documents survives byte-for-byte;
-//   - the stable tool-call identity and canonical tool name survive on both surfaces,
-//     which is what requirement 2.8's "preserve tool call IDs, tool names" means;
-//   - no byte of the whole backend-bound request carries the real root;
-//   - the real early pass selected and rewrote exactly the two expected occurrences and
-//     the idempotent late pass contributed nothing (requirement 2.9);
-//   - the frozen conversation view still restores its overlay at its placement and
-//     still filters the never_backend note, so the final reassertion and candidate
-//     adaptation are real stages in this run.
-//
-// The rewrite-loss oracle is the shared harness's: the identical fixture whose late
-// pass is reached but inert reaches Backend.Open carrying at least one real path,
-// which is exactly what a missing, misordered, or non-contributing late pass, or a
-// rewriter that only understood one of the two surfaces, would reproduce.
-
-// ---------------------------------------------------------------------------
-// Item-authoritative (OpenResponses) family fixture.
-// ---------------------------------------------------------------------------
-
-const (
-	// famItemFirstText and famItemTailText are the two path-free message items. Only
-	// message items can carry an anchor identity, so these are the only items the
-	// conversation-view machinery can name at all.
-	famItemFirstText = "family-item-first-user"
-	famItemTailText  = "family-item-continue"
-
-	// famItemReasonCode and famItemOverlayID bound the one never_backend tag and the
-	// one active after-message overlay of the item-authoritative fixture.
-	famItemReasonCode = "item_family_fixture"
-	famItemOverlayID  = "ov-item-family"
-	famItemSteerText  = "family-item-steering"
-
-	// famItemFirstID and famItemLocalID are the stable item identities the fixture
-	// addresses items by. They are compared, never formatted.
-	famItemFirstID  = "fam-item-first"
-	famItemLocalID  = "fam-item-local"
-	famItemCallID   = "fam-item-call"
-	famItemCallID_2 = "fam-item-result"
-)
-
-// famItemIndices are the fixture's fixed item slots, addressed by construction rather
-// than by search so a structural change to the fixture cannot silently move them.
-
-// famItemIndices are the fixture's fixed item slots, addressed by construction rather
-// than by search so a structural change to the fixture cannot silently move them.
-const (
-	famItemMessageFirst = 0
-	famItemToolCall     = 1
-	famItemToolResult   = 2
-	famItemMessageLocal = 3
-	famItemMessageTail  = 4
-)
 
 // famItemCall builds the item-authoritative ingress call: two path-free message items,
 // one path-bearing tool-call item, one path-bearing tool-result item, one
@@ -725,9 +515,9 @@ func TestConversationView_ItemAuthoritativeHistoryNeedsNoLineageCarryForward(t *
 	// THE TWO PATH-BEARING ITEM SURFACES ARE VIRTUALIZED EXACTLY LIKE THEIR
 	// MESSAGE-AUTHORITY COUNTERPARTS.
 	// -----------------------------------------------------------------------
-	if stats.Eligible != len(famLegacySurfaces) || stats.Rewritten != len(famLegacySurfaces) {
+	if stats.Eligible != 2 || stats.Rewritten != 2 {
 		t.Fatalf("fixture: the real item-authority rewrite must select and virtualize exactly one occurrence per path-bearing item surface: surface_count=%d eligible=%d rewritten=%d bytes_saved=%d",
-			len(famLegacySurfaces), stats.Eligible, stats.Rewritten, stats.BytesSaved())
+			2, stats.Eligible, stats.Rewritten, stats.BytesSaved())
 	}
 	ingressDocs, ok := famItemDocumentsOf(*ingress)
 	if !ok {
@@ -840,8 +630,8 @@ func TestConversationView_ItemAuthoritativeHistoryNeedsNoLineageCarryForward(t *
 				slot, cmp.unselectedEqual, cmp.unselectedCount)
 		}
 	}
-	if adaptErr := conversationprojection.VerifyAdaptationPreservesProjection(reasserted, reasserted, snap, reassertEvidence.Provenance); adaptErr != nil {
-		t.Fatalf("design.md \"4A\" - adaptation verification must still hold on the item authority: projection_failed=%t",
+	if adaptErr := conversationprojection.VerifyOrderedProjection(reasserted, snap, reassertEvidence.Provenance); adaptErr != nil {
+		t.Fatalf("design.md \"4A\" - ordered verification must still hold on the item authority: projection_failed=%t",
 			errors.Is(adaptErr, conversationprojection.ErrProjectionFailed))
 	}
 }

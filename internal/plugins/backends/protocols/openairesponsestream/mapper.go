@@ -83,6 +83,22 @@ func (m *Mapper) OutputTextDelta(delta string) error {
 	return m.pending.Push(aipapi.Event{Kind: aipapi.EventTextDelta, Delta: delta})
 }
 
+// OutputTextDeltaPassthrough is OutputTextDelta for a caller that has
+// already established the pending queue is empty: when the response and
+// message frames are already open, OutputTextDelta would emit exactly this
+// one event, so it is returned directly (recording the text delta) instead
+// of a Push+Pop round-trip. It reports false — without touching mapper
+// state — when the frames are not both open or the delta is empty, leaving
+// the caller to use OutputTextDelta. The caller must guarantee no events
+// are queued ahead of the returned one.
+func (m *Mapper) OutputTextDeltaPassthrough(delta string) (aipapi.Event, bool) {
+	if delta == "" || !m.sawResp || !m.sawMsg {
+		return aipapi.Event{}, false
+	}
+	m.sawTextDelta = true
+	return aipapi.Event{Kind: aipapi.EventTextDelta, Delta: delta}, true
+}
+
 // ReasoningDelta enqueues a reasoning text delta. ensureMessageStarted is not
 // message-content coupling: the canonical event sequence contract
 // (aipapi.ValidateEventSequence) treats EventReasoningDelta as a content-class

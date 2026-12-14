@@ -38,8 +38,8 @@ func TestBackendMalformedEventHeaderReturnsError(t *testing.T) {
 		BaseEndpoint: srv.URL, DisableHTTPS: true, HTTPClient: srv.Client(),
 	})
 	call := aipapi.Call{
-		ID:       "malformed-event-header",
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		ID:    "malformed-event-header",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	stream, err := be.Open(ctx, call, routing.AttemptCandidate{
 		Primary: routing.Primary{Backend: backend.ID, Model: "test-model"},

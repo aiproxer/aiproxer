@@ -22,7 +22,7 @@ func TestAdapter_TransportNegotiation_StreamingConnector(t *testing.T) {
 	fake := &testkit.FakeService{Mode: testkit.ModeValid}
 	inst, err := fake.Configure(context.Background(), backendplugin.ConfigureRequest{
 		InstanceID: "streaming-inst", FactoryKind: "fake",
-		Negotiation:   backendplugin.Negotiation{Compatible: true},
+		Negotiation:   backendplugin.Negotiation{Compatible: true, NegotiatedMajor: backendplugin.ProtocolMajorV2, PluginMajor: backendplugin.ProtocolMajorV2, EnabledFeatures: []string{backendplugin.FeatureOrderedItems}},
 		RuntimePolicy: backendplugin.RuntimePolicy{DisableTransportRetries: true, MaxPendingEvents: 8},
 	})
 	if err != nil {
@@ -55,7 +55,7 @@ func TestAdapter_TransportNegotiation_StreamingConnector(t *testing.T) {
 			Operation:    aipapi.OperationOpenAIChatCompletions,
 			DeliveryMode: aipapi.DeliveryModeStreaming,
 		},
-		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello streaming"}}}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello streaming"}}}},
 	}
 	capsStream := be.ResolveTransportCaps(context.Background(), callStreaming, cand)
 	if !capsStream.Supports(aipapi.OperationOpenAIChatCompletions, aipapi.TransportModeStreaming) {
@@ -111,7 +111,7 @@ func TestAdapter_TransportNegotiation_StreamingConnector(t *testing.T) {
 			Operation:    aipapi.OperationOpenAIChatCompletions,
 			DeliveryMode: aipapi.DeliveryModeNonStreaming,
 		},
-		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello non-streaming"}}}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello non-streaming"}}}},
 	}
 	capsNonStream := be.ResolveTransportCaps(context.Background(), callNonStreaming, cand)
 	admitNonStream := aipapi.AdmitCandidate(aipapi.CandidateAdmissionInput{
@@ -163,7 +163,7 @@ func TestAdapter_TransportNegotiation_NonStreamingOnlyConnector(t *testing.T) {
 	fake := &testkit.FakeService{Mode: testkit.ModeValid}
 	inst, err := fake.Configure(context.Background(), backendplugin.ConfigureRequest{
 		InstanceID: "nonstream-only", FactoryKind: "fake",
-		Negotiation:   backendplugin.Negotiation{Compatible: true},
+		Negotiation:   backendplugin.Negotiation{Compatible: true, NegotiatedMajor: backendplugin.ProtocolMajorV2, PluginMajor: backendplugin.ProtocolMajorV2, EnabledFeatures: []string{backendplugin.FeatureOrderedItems}},
 		RuntimePolicy: backendplugin.RuntimePolicy{DisableTransportRetries: true, MaxPendingEvents: 8},
 	})
 	if err != nil {

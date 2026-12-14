@@ -411,8 +411,8 @@ func negotiateConfigureOverConn(ctx context.Context, t *testing.T, conn net.Conn
 	t.Cleanup(func() { _ = gc.Close() })
 	client := backendpluginv1.NewBackendPluginClient(gc)
 	neg, err := client.Negotiate(ctx, &backendpluginv1.NegotiateRequest{
-		HostMajor: 1, HostMinor: 0, DisableTransportRetries: true,
-		HostFeatures: []*backendpluginv1.Feature{{Name: "count_tokens"}, {Name: "finalize_billing"}},
+		HostMajor: backendplugin.ProtocolMajorV2, HostMinor: backendplugin.ProtocolMinorOrderedItems, DisableTransportRetries: true,
+		HostFeatures: []*backendpluginv1.Feature{{Name: backendplugin.FeatureOrderedItems}, {Name: "count_tokens"}, {Name: "finalize_billing"}},
 	})
 	if err != nil {
 		return fmt.Errorf("negotiate rpc: %w", err)
@@ -451,7 +451,7 @@ func stageBuiltPlugin(t *testing.T) *trust.VerifiedArtifact {
 	digest := hex.EncodeToString(sum[:])
 	m := sdkmanifest.Manifest{
 		Schema: sdkmanifest.SchemaV1, PluginID: "com.aiproxer.fake", Version: "0.0.1", BuildID: "t",
-		Executable: rel, SHA256: digest, ProtocolMajor: 1,
+		Executable: rel, SHA256: digest, ProtocolMajor: backendplugin.ProtocolMajorV2,
 		Platforms: []sdkmanifest.Platform{{OS: "windows", Arch: "amd64"}},
 		Exports: []sdkmanifest.Export{{
 			Kind: "fake", CredentialMode: backendplugin.CredentialModeNone,

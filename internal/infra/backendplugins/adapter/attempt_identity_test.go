@@ -45,19 +45,15 @@ func TestOpenStream_UsesTheHostAttemptIdentity(t *testing.T) {
 	session := &attemptCaptureSession{invs: make(chan backendplugin.Invocation, 3)}
 	call := aipapi.Call{
 		ID:    "req-1",
-		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	cand := routing.AttemptCandidate{
 		Primary: routing.Primary{Backend: "fake", Model: "m"},
 		Key:     "fake:m",
 	}
-	call, err := aipapi.AdaptCallForCandidate(call, aipapi.DefaultLegacyProjectionTarget(nil, aipapi.ReasoningReplaySupport{}))
-	if err != nil {
-		t.Fatal(err)
-	}
 	open := func(ctx context.Context) backendplugin.Invocation {
 		t.Helper()
-		stream, err := openStream(ctx, session, Options{InstanceID: "i", MaxPendingEvents: 4}, call, cand)
+		stream, err := openStream(ctx, session, Options{InstanceID: "i", MaxPendingEvents: 4, Negotiation: backendplugin.Negotiation{Compatible: true, NegotiatedMajor: backendplugin.ProtocolMajorV2, PluginMajor: backendplugin.ProtocolMajorV2, NegotiatedMinor: backendplugin.ProtocolMinorOrderedItems, EnabledFeatures: []string{backendplugin.FeatureOrderedItems}}}, call, cand)
 		if err != nil {
 			t.Fatalf("openStream: %v", err)
 		}

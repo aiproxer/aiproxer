@@ -171,7 +171,7 @@ func TestSession_PublicHostPathCoversLifecycle(t *testing.T) {
 func validInvocation() *backendplugin.Invocation {
 	return &backendplugin.Invocation{
 		RequestID: "request", AttemptID: "attempt", ALegID: "a-leg", BLegID: "b-leg", CanonicalModelID: "model",
-		Messages: []backendplugin.Message{{Role: backendplugin.RoleUser, Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: new("hello")}}}},
+		Items: []backendplugin.InvocationItem{{Kind: "message", ID: "m1", Status: "completed", Role: backendplugin.RoleUser, Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: new("hello")}}}},
 	}
 }
 
@@ -417,7 +417,7 @@ type publicFake struct {
 
 func (f *publicFake) Describe(context.Context) (backendplugin.PluginDescriptor, error) {
 	return backendplugin.PluginDescriptor{
-		ProtocolMajor: 1, ProtocolMinor: backendplugin.ProtocolMinorProxyOwnedSessionID,
+		ProtocolMajor: backendplugin.ProtocolMajorV2, ProtocolMinor: backendplugin.ProtocolMinorProxyOwnedSessionID,
 		PluginID: "public-fake", Version: "v1",
 		Features:  []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}},
 		Factories: []backendplugin.FactoryDescriptor{{Kind: "fake", StaticCapabilities: backendplugin.CapabilitySummary{Streaming: true}}},
@@ -577,7 +577,7 @@ func startPublicFake(t *testing.T, service backendplugin.Service) net.Conn {
 	lis := bufconn.Listen(1 << 20)
 	grpcServer := grpc.NewServer()
 	backendpluginv1.RegisterBackendPluginServer(grpcServer, backendplugin.NewGRPCServer(backendplugin.ProtocolOffer{
-		Major: 1, Minor: backendplugin.ProtocolMinorAccountingEvidence, DisableTransportRetries: true,
+		Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorAccountingEvidence, DisableTransportRetries: true,
 		Features: []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}, {Name: backendplugin.FeatureAccountingEvidence, Required: true}},
 	}, service))
 	go func() { _ = grpcServer.Serve(lis) }()

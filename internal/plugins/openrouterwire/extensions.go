@@ -13,6 +13,9 @@ import (
 )
 
 // Extension keys stored in aipapi.Call.Extensions by frontend decoders.
+// Every key in this block is an internal carrier (openrouter.* namespace):
+// backend adapters consume them, and outbound encoders on other protocols
+// suppress them via aipapi.IsInternalExtensionKey.
 const (
 	ExtProvider            = "openrouter.provider"
 	ExtModels              = "openrouter.models"
@@ -191,6 +194,34 @@ func isPassthroughField(key string) bool {
 		}
 	}
 	return false
+}
+
+// IncludeValues reads the captured client include list from
+// ext[ExtInclude], trimming whitespace and dropping empties and
+// duplicates (first occurrence wins). It returns nil when the carrier
+// is absent or carries no usable values.
+func IncludeValues(ext map[string]jsoncodec.RawMessage) ([]string, error) {
+	raw := ext[ExtInclude]
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	var values []string
+	if err := jsoncodec.UnmarshalValidated(raw, &values); err != nil {
+		return nil, err
+	}
+	var out []string
+	seen := make(map[string]struct{}, len(values))
+	for _, v := range values {
+		if v = strings.TrimSpace(v); v == "" {
+			continue
+		}
+		if _, dup := seen[v]; dup {
+			continue
+		}
+		seen[v] = struct{}{}
+		out = append(out, v)
+	}
+	return out, nil
 }
 
 // GetString reads a JSON-quoted string from ext[key] or returns "".

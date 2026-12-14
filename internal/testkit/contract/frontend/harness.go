@@ -214,13 +214,6 @@ func (v mountedView) Probe(ctx context.Context, scenario semantic.ScenarioDescri
 }
 
 func callHasPart(call *aipapi.Call, kind aipapi.PartKind) bool {
-	for _, message := range call.Messages {
-		for _, part := range message.Parts {
-			if part.Kind == kind {
-				return true
-			}
-		}
-	}
 	for _, item := range call.Items {
 		for _, part := range item.Content {
 			if part.Kind == aipapi.ContentPartKind(kind) {

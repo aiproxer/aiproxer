@@ -164,7 +164,7 @@ func TestAdversarial_DigestMismatchAndPathEscape(t *testing.T) {
 	digest := hex.EncodeToString(sum[:])
 	m := sdkmanifest.Manifest{
 		Schema: sdkmanifest.SchemaV1, PluginID: "com.aiproxer.adv", Version: "0.0.1", BuildID: "b1",
-		Executable: exeName, SHA256: digest, ProtocolMajor: 1, ProtocolMinMinor: 0, ProtocolMaxMinor: 0,
+		Executable: exeName, SHA256: digest, ProtocolMajor: backendplugin.ProtocolMajorV2, ProtocolMinMinor: 0, ProtocolMaxMinor: 0,
 		Platforms: []sdkmanifest.Platform{{OS: runtime.GOOS, Arch: runtime.GOARCH}},
 		Exports: []sdkmanifest.Export{{
 			Kind: "adv", CredentialMode: backendplugin.CredentialModeNone,

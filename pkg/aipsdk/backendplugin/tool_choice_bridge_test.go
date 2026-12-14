@@ -64,10 +64,7 @@ func TestToolChoiceBridge_CallFromInvocationPreservesChoice(t *testing.T) {
 	required := "required:get_weather"
 	inv := backendplugin.Invocation{
 		RequestID: "r", AttemptID: "a", ALegID: "aleg", BLegID: "bleg", CanonicalModelID: "m",
-		Messages: []backendplugin.Message{{
-			Role:  backendplugin.RoleUser,
-			Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: strPtr("hi")}},
-		}},
+		Items: []backendplugin.InvocationItem{{Kind: string(aipapi.ItemKindMessage), ID: "m1", Status: string(aipapi.ItemStatusCompleted), Role: backendplugin.RoleUser, Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: strPtr("hi")}}}},
 		Tools: []backendplugin.ToolDef{{
 			Name: "get_weather", ParametersJSON: backendplugin.RawJSONFromBytes([]byte(`{"type":"object"}`)),
 		}},
@@ -102,9 +99,7 @@ func TestToolChoiceBridge_rejectsNamedNonRequiredModes(t *testing.T) {
 				tools = nil
 			}
 			call := aipapi.Call{
-				Messages: []aipapi.Message{{
-					Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")},
-				}},
+				Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 				Tools:      tools,
 				ToolChoice: tc.in,
 			}
@@ -134,10 +129,7 @@ func TestToolChoiceBridge_invalidWireRejectedBeforeExecute(t *testing.T) {
 	bad := "not-a-mode"
 	inv := backendplugin.Invocation{
 		RequestID: "r", AttemptID: "a", ALegID: "aleg", BLegID: "bleg", CanonicalModelID: "m",
-		Messages: []backendplugin.Message{{
-			Role:  backendplugin.RoleUser,
-			Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: strPtr("hi")}},
-		}},
+		Items:      []backendplugin.InvocationItem{{Kind: string(aipapi.ItemKindMessage), ID: "m1", Status: string(aipapi.ItemStatusCompleted), Role: backendplugin.RoleUser, Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: strPtr("hi")}}}},
 		ToolChoice: &bad,
 		Options:    backendplugin.GenerationOptions{ResponseSchemaJSON: backendplugin.RawJSONAbsentValue()},
 	}
@@ -228,9 +220,7 @@ func TestToolChoiceBridge_whitespacePaddedCanonicalRejectedBeforeRoundTrip(t *te
 
 	tools := []aipapi.ToolDef{{Name: "fn", Parameters: []byte(`{"type":"object"}`)}}
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 		Tools:      tools,
 		ToolChoice: aipapi.ToolChoice{Mode: aipapi.ToolChoiceRequired, Name: " fn"},
 	}
@@ -241,10 +231,7 @@ func TestToolChoiceBridge_whitespacePaddedCanonicalRejectedBeforeRoundTrip(t *te
 	wire := "required: fn"
 	inv := backendplugin.Invocation{
 		RequestID: "r", AttemptID: "a", ALegID: "aleg", BLegID: "bleg", CanonicalModelID: "m",
-		Messages: []backendplugin.Message{{
-			Role:  backendplugin.RoleUser,
-			Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: strPtr("hi")}},
-		}},
+		Items: []backendplugin.InvocationItem{{Kind: string(aipapi.ItemKindMessage), ID: "m1", Status: string(aipapi.ItemStatusCompleted), Role: backendplugin.RoleUser, Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: strPtr("hi")}}}},
 		Tools: []backendplugin.ToolDef{{
 			Name: "fn", ParametersJSON: backendplugin.RawJSONFromBytes([]byte(`{"type":"object"}`)),
 		}},

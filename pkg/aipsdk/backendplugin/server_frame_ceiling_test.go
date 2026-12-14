@@ -62,9 +62,9 @@ func runStartFrame(t *testing.T, client backendpluginv1.BackendPluginClient, ins
 		InstanceId: instanceID,
 		Invocation: &backendpluginv1.Invocation{
 			RequestId: "r", AttemptId: "a", ALegId: "aleg", BLegId: "bleg", CanonicalModelId: "m",
-			Messages: []*backendpluginv1.Message{{
-				Role:  backendpluginv1.Role_ROLE_USER,
-				Parts: []*backendpluginv1.Part{{Kind: backendpluginv1.PartKind_PART_KIND_TEXT, Text: &text}},
+			Items: []*backendpluginv1.InvocationItem{{
+				Kind: "message", Id: "m1", Status: "completed", Role: backendpluginv1.Role_ROLE_USER,
+				Content: []*backendpluginv1.InvocationContentPart{{Kind: backendpluginv1.PartKind_PART_KIND_TEXT, Text: &text}},
 			}},
 		},
 	}); err != nil {

@@ -110,10 +110,7 @@ func TestBuildWiresTokenAccountingContracts(t *testing.T) {
 		Backend: "stub",
 		Model:   "gpt-4o-mini",
 		CallID:  "call-1",
-		Call: aipapi.Call{Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hello")},
-		}}},
+		Call:    aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}}},
 	})
 	if err != nil {
 		t.Fatalf("admin CountCall: %v", err)
@@ -190,10 +187,7 @@ func TestBuildWiresIngressCountingWhenAccountingAdminDisabled(t *testing.T) {
 	stream, err := built.Executor().Execute(context.Background(), &aipapi.Call{
 		ID:    "request-admin-disabled",
 		Route: aipapi.RouteIntent{Selector: "stub:gpt-4o-mini"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("count this request")},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "count this request"}}}},
 	})
 	if err != nil {
 		t.Fatalf("Execute: %v", err)
@@ -297,10 +291,7 @@ func TestBuildWiresConfiguredAccountingPreflightLimits(t *testing.T) {
 		Backend: "stub",
 		Model:   "gpt-4o-mini",
 		CallID:  "call-1",
-		Call: aipapi.Call{Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hello world")},
-		}}},
+		Call:    aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello world"}}}}},
 	})
 
 	if decision.Allowed {

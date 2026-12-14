@@ -78,10 +78,7 @@ func TestBuildHost_MeteringJournalInjectsAtomicObservationSinkBeforeTerminal(t *
 
 	stream, err := executor.Execute(t.Context(), &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "backend:model"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hello")},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 	})
 	if err != nil {
 		t.Fatalf("Execute: %v", err)
