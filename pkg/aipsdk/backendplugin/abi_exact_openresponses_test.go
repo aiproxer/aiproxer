@@ -12,6 +12,8 @@ import (
 func exactNegotiation() backendplugin.Negotiation {
 	return backendplugin.Negotiation{
 		Compatible:      true,
+		NegotiatedMajor: backendplugin.ProtocolMajorV2,
+		PluginMajor:     backendplugin.ProtocolMajorV2,
 		NegotiatedMinor: backendplugin.ProtocolMinorExactOpenResponsesFields,
 		EnabledFeatures: []string{backendplugin.FeatureOrderedItems, backendplugin.FeatureExactOpenResponsesFields},
 	}
@@ -20,6 +22,8 @@ func exactNegotiation() backendplugin.Negotiation {
 func oldMinorNegotiation() backendplugin.Negotiation {
 	return backendplugin.Negotiation{
 		Compatible:      true,
+		NegotiatedMajor: backendplugin.ProtocolMajorV2,
+		PluginMajor:     backendplugin.ProtocolMajorV2,
 		NegotiatedMinor: backendplugin.ProtocolMinorOrderedItems,
 		EnabledFeatures: []string{backendplugin.FeatureOrderedItems},
 	}
@@ -91,14 +95,14 @@ func TestRequireExactOpenResponsesABISupport_rejectsAtOldMinor(t *testing.T) {
 			}}},
 		},
 		{
-			name: "legacy_part_exact_reasoning",
-			call: aipapi.Call{Messages: []aipapi.Message{{
-				Role: aipapi.RoleAssistant,
-				Parts: []aipapi.Part{{Kind: aipapi.PartReasoning, Reasoning: &aipapi.ReasoningPart{
+			name: "reasoning_exact_encrypted_content",
+			call: aipapi.Call{Items: []aipapi.Item{{
+				Kind: aipapi.ItemKindReasoning, ID: "rs-2", Status: aipapi.ItemStatusCompleted,
+				Reasoning: &aipapi.ReasoningItem{Reasoning: &aipapi.ReasoningPart{
 					Dialect:                 aipapi.ReasoningDialectOpenAIResponsesItemV1,
 					EncryptedContent:        json.RawMessage("null"),
 					EncryptedContentPresent: true,
-				}}},
+				}},
 			}}},
 		},
 	}
@@ -118,6 +122,8 @@ func TestRequireExactOpenResponsesABISupport_rejectsMissingFeature(t *testing.T)
 	call := aipapi.Call{PromptCacheKey: "k1"}
 	neg := backendplugin.Negotiation{
 		Compatible:      true,
+		NegotiatedMajor: backendplugin.ProtocolMajorV2,
+		PluginMajor:     backendplugin.ProtocolMajorV2,
 		NegotiatedMinor: backendplugin.ProtocolMinorExactOpenResponsesFields,
 		EnabledFeatures: []string{backendplugin.FeatureOrderedItems},
 	}

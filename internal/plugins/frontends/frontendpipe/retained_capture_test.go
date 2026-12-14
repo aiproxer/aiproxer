@@ -56,12 +56,16 @@ func TestCanonicalRetentionRawCaptureEligibility(t *testing.T) {
 			if tc.copy {
 				spec.TrafficPorts.Raw = httpcontract.CopyingRawCapture(copied)
 			}
+			// Retained bytes uncharge when the Guard releases the decode slot
+			// (before AfterDecode) on both legs: proven binds raw.close into
+			// the same bytes-first slot as the legacy TryRetain release, so a
+			// woken waiter sees the freed budget (M1 fix, #3126 review).
 			spec.AfterDecode = func(ctx context.Context, _ *frontendpipe.Decoded) error {
 				release, ok, err := limiter.TryAcquire(ctx, budget)
 				if release != nil {
 					release()
 				}
-				if err != nil || ok == tc.copy {
+				if err != nil || !ok {
 					t.Errorf("post-decode byte availability=%t under proven copy=%t: %v", ok, tc.copy, err)
 				}
 				return nil
@@ -289,7 +293,7 @@ func retentionSpec(exec aipsdk.ExecutorView) frontendpipe.Spec[struct{}] {
 			return frontendpipe.PathMatch{}, path == "/v1/create"
 		},
 		Decode: func(frontendpipe.DecodeContext) (*frontendpipe.Decoded, error) {
-			return &frontendpipe.Decoded{Stream: true, Call: &aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("input")}}}}}, nil
+			return &frontendpipe.Decoded{Stream: true, Call: &aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "input"}}}}}}, nil
 		},
 		BuildEncodeOpts: func(*frontendpipe.Decoded) struct{} { return struct{}{} },
 		WriteStream: func(_ context.Context, w http.ResponseWriter, _ *aipapi.Call, _ aipapi.EventStream, _ struct{}) error {

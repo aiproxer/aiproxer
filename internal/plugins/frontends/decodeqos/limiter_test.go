@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"net/http"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -192,7 +193,7 @@ func TestLimiter_Acquire_preCanceledContextRejectsWhenCapacityAvailable(t *testi
 func TestLimiter_Acquire_waitsUntilRelease(t *testing.T) {
 	t.Parallel()
 
-	l := New(1, 8)
+	l := New(1, 8, WithQueue(4, time.Second))
 	firstRelease, ok, err := l.TryAcquire(context.Background(), 4)
 	if err != nil || !ok {
 		t.Fatalf("TryAcquire = ok:%v err:%v", ok, err)
@@ -227,7 +228,7 @@ func TestLimiter_Acquire_waitsUntilRelease(t *testing.T) {
 func TestLimiter_Acquire_respectsContextCancelWhileWaiting(t *testing.T) {
 	t.Parallel()
 
-	l := New(1, 8)
+	l := New(1, 8, WithQueue(4, time.Second))
 	release, ok, err := l.TryAcquire(context.Background(), 4)
 	if err != nil || !ok {
 		t.Fatalf("TryAcquire = ok:%v err:%v", ok, err)
@@ -291,6 +292,9 @@ func TestHTTPStatus(t *testing.T) {
 		{true, nil, 0, false},
 		{false, nil, http.StatusTooManyRequests, true},
 		{false, ErrOverweight, http.StatusTooManyRequests, true},
+		{false, ErrQueueFull, http.StatusTooManyRequests, true},
+		{false, ErrWaitTimeout, http.StatusTooManyRequests, true},
+		{false, ErrSaturated, http.StatusTooManyRequests, true},
 		{false, ErrInvalidWeight, http.StatusInternalServerError, false},
 		{false, context.Canceled, http.StatusServiceUnavailable, false},
 	}
@@ -327,6 +331,374 @@ func TestDecide(t *testing.T) {
 				t.Fatalf("Decide = %+v, want status=%d retry=%v msg=%q", d, tc.wantStatus, tc.wantRetry, tc.wantMessage)
 			}
 		})
+	}
+}
+
+func waitForWaiters(t *testing.T, l *Limiter, want int64) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if got := l.Stats().Waiters; got == want {
+			return
+		}
+		runtime.Gosched()
+	}
+	t.Fatalf("waiters = %d, want %d", l.Stats().Waiters, want)
+}
+
+func TestLimiter_Acquire_queuedBurstCompletesWithoutReject(t *testing.T) {
+	t.Parallel()
+
+	l := New(4, 1<<20, WithQueue(64, 10*time.Second))
+	var holders []func()
+	for range 4 {
+		release, ok, err := l.TryAcquire(context.Background(), 0)
+		if err != nil || !ok {
+			t.Fatalf("pre-acquire: ok=%v err=%v", ok, err)
+		}
+		holders = append(holders, release)
+	}
+
+	var inUse, maxInUse atomic.Int64
+	errCh := make(chan error, 32)
+	var wg sync.WaitGroup
+	for range 32 {
+		wg.Go(func() {
+			release, err := l.Acquire(context.Background(), 0)
+			if err != nil {
+				errCh <- err
+				return
+			}
+			cur := inUse.Add(1)
+			for {
+				m := maxInUse.Load()
+				if cur <= m || maxInUse.CompareAndSwap(m, cur) {
+					break
+				}
+			}
+			runtime.Gosched()
+			inUse.Add(-1)
+			release()
+		})
+	}
+	waitForWaiters(t, l, 32)
+	for _, release := range holders {
+		release()
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Errorf("queued Acquire rejected: %v", err)
+	}
+	if got := maxInUse.Load(); got > 4 {
+		t.Fatalf("max concurrent holders = %d, want <= 4 (active width)", got)
+	}
+	stats := l.Stats()
+	if stats.Waiters != 0 || stats.QueueFullRejects != 0 || stats.WaitTimeoutRejects != 0 {
+		t.Fatalf("stats after burst = %+v, want drained queue with no rejects", stats)
+	}
+	if stats.QueuedAcquires != 32 {
+		t.Fatalf("QueuedAcquires = %d, want 32", stats.QueuedAcquires)
+	}
+}
+
+func TestLimiter_Acquire_queueFullRejectsImmediately(t *testing.T) {
+	t.Parallel()
+
+	l := New(1, 1<<20, WithQueue(2, 10*time.Second))
+	holder, ok, err := l.TryAcquire(context.Background(), 0)
+	if err != nil || !ok {
+		t.Fatalf("pre-acquire: ok=%v err=%v", ok, err)
+	}
+
+	granted := make(chan func(), 2)
+	for range 2 {
+		go func() {
+			release, err := l.Acquire(context.Background(), 0)
+			if err != nil {
+				granted <- nil
+				return
+			}
+			granted <- release
+		}()
+	}
+	waitForWaiters(t, l, 2)
+
+	start := time.Now()
+	_, err = l.Acquire(context.Background(), 0)
+	if !errors.Is(err, ErrQueueFull) {
+		t.Fatalf("Acquire beyond queue bound err = %v, want ErrQueueFull", err)
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("queue-full reject took %v, want immediate", elapsed)
+	}
+	if got := l.Stats().QueueFullRejects; got != 1 {
+		t.Fatalf("QueueFullRejects = %d, want 1", got)
+	}
+
+	holder()
+	for range 2 {
+		release := <-granted
+		if release == nil {
+			t.Fatal("queued waiter rejected unexpectedly")
+		}
+		release()
+	}
+}
+
+func TestLimiter_Acquire_waitTimeoutRejects(t *testing.T) {
+	t.Parallel()
+
+	l := New(1, 1<<20, WithQueue(4, 60*time.Millisecond))
+	holder, ok, err := l.TryAcquire(context.Background(), 0)
+	if err != nil || !ok {
+		t.Fatalf("pre-acquire: ok=%v err=%v", ok, err)
+	}
+	defer holder()
+
+	start := time.Now()
+	_, err = l.Acquire(context.Background(), 0)
+	elapsed := time.Since(start)
+	if !errors.Is(err, ErrWaitTimeout) {
+		t.Fatalf("Acquire err = %v, want ErrWaitTimeout", err)
+	}
+	if elapsed < 60*time.Millisecond {
+		t.Fatalf("wait timeout fired after %v, want >= 60ms", elapsed)
+	}
+	stats := l.Stats()
+	if stats.WaitTimeoutRejects != 1 || stats.Waiters != 0 {
+		t.Fatalf("stats = %+v, want one timeout reject and drained queue", stats)
+	}
+}
+
+func TestLimiter_Acquire_contextCancelWhileQueued(t *testing.T) {
+	t.Parallel()
+
+	l := New(1, 1<<20, WithQueue(4, 10*time.Second))
+	holder, ok, err := l.TryAcquire(context.Background(), 0)
+	if err != nil || !ok {
+		t.Fatalf("pre-acquire: ok=%v err=%v", ok, err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := l.Acquire(ctx, 0)
+		errCh <- err
+	}()
+	waitForWaiters(t, l, 1)
+	cancel()
+
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Acquire err = %v, want context.Canceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Acquire did not return after ctx cancel")
+	}
+	stats := l.Stats()
+	if stats.CanceledWaits != 1 || stats.Waiters != 0 {
+		t.Fatalf("stats = %+v, want one canceled wait and drained queue", stats)
+	}
+	if stats.TotalWaitNanos <= 0 {
+		t.Fatalf("TotalWaitNanos = %d, want canceled wait duration accounted", stats.TotalWaitNanos)
+	}
+
+	holder()
+	release, err := l.Acquire(context.Background(), 0)
+	if err != nil {
+		t.Fatalf("Acquire after cancel cleanup: %v", err)
+	}
+	release()
+}
+
+func TestLimiter_Acquire_strictNoQueueRejectsFast(t *testing.T) {
+	t.Parallel()
+
+	l := New(1, 8)
+	holder, ok, err := l.TryAcquire(context.Background(), 0)
+	if err != nil || !ok {
+		t.Fatalf("pre-acquire: ok=%v err=%v", ok, err)
+	}
+	defer holder()
+
+	_, err = l.Acquire(context.Background(), 0)
+	if !errors.Is(err, ErrQueueFull) {
+		t.Fatalf("strict Acquire err = %v, want ErrQueueFull", err)
+	}
+}
+
+func TestLimiter_Acquire_byteBudgetFailFastAfterGrant(t *testing.T) {
+	t.Parallel()
+
+	l := New(4, 10, WithQueue(4, time.Second))
+	heavy, ok, err := l.TryAcquire(context.Background(), 8)
+	if err != nil || !ok {
+		t.Fatalf("pre-acquire: ok=%v err=%v", ok, err)
+	}
+	defer heavy()
+
+	_, err = l.Acquire(context.Background(), 4)
+	if !errors.Is(err, ErrSaturated) {
+		t.Fatalf("Acquire err = %v, want ErrSaturated", err)
+	}
+	if got := l.Stats().SaturatedRejects; got != 1 {
+		t.Fatalf("SaturatedRejects = %d, want 1", got)
+	}
+
+	// The granted slot was handed back: a request that fits the byte budget
+	// still acquires immediately.
+	small, err := l.Acquire(context.Background(), 2)
+	if err != nil {
+		t.Fatalf("fitting Acquire after saturated reject: %v", err)
+	}
+	small()
+}
+
+// Grants are single-wake and strictly serial: releasing one holder admits
+// exactly one waiter (the channel FIFO head), never a broadcast herd. The
+// ack handshake makes the assertion deterministic: the next grant can only
+// happen after the current holder releases.
+func TestLimiter_Acquire_singleWakeSerialGrants(t *testing.T) {
+	t.Parallel()
+
+	l := New(1, 1<<20, WithQueue(8, 10*time.Second))
+	holder, ok, err := l.TryAcquire(context.Background(), 0)
+	if err != nil || !ok {
+		t.Fatalf("pre-acquire: ok=%v err=%v", ok, err)
+	}
+
+	const waiters = 5
+	granted := make(chan int, waiters)
+	ack := make(chan struct{})
+	for i := range waiters {
+		go func(id int) {
+			release, err := l.Acquire(context.Background(), 0)
+			if err != nil {
+				granted <- -1
+				return
+			}
+			granted <- id
+			<-ack
+			release()
+		}(i)
+	}
+	waitForWaiters(t, l, waiters)
+
+	holder()
+	seen := make(map[int]bool, waiters)
+	for range waiters {
+		select {
+		case got := <-granted:
+			if got < 0 || seen[got] {
+				t.Fatalf("duplicate or failed grant: %d", got)
+			}
+			seen[got] = true
+		case <-time.After(2 * time.Second):
+			t.Fatal("waiter never granted")
+		}
+		// Exactly one waiter was admitted by the single release: no second
+		// grant may arrive before this holder releases.
+		select {
+		case got := <-granted:
+			t.Fatalf("extra concurrent grant %d without a release (broadcast wake)", got)
+		case <-time.After(20 * time.Millisecond):
+		}
+		ack <- struct{}{}
+	}
+	if len(seen) != waiters {
+		t.Fatalf("granted set = %v, want all %d waiters", seen, waiters)
+	}
+}
+
+// A release func retained from a completed admission must stay a no-op after
+// its pooled token is reissued to a new holder: the stale call must not free
+// the successor's slot or bytes.
+func TestLimiter_release_staleAfterReuseIsNoop(t *testing.T) {
+	t.Parallel()
+
+	l := New(1, 8, WithQueue(2, time.Second))
+	stale, err := l.Acquire(context.Background(), 4)
+	if err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+	stale()
+
+	current, err := l.Acquire(context.Background(), 4)
+	if err != nil {
+		t.Fatalf("re-Acquire: %v", err)
+	}
+	stale()
+
+	if _, ok, err := l.TryAcquire(context.Background(), 0); err != nil || ok {
+		t.Fatalf("TryAcquire after stale release = ok:%v err:%v, want slot still held by current holder", ok, err)
+	}
+	if got := l.Stats().Inflight; got != 1 {
+		t.Fatalf("Inflight = %d, want 1 (current holder unaffected by stale release)", got)
+	}
+
+	current()
+	if got := l.Stats().Inflight; got != 0 {
+		t.Fatalf("Inflight = %d, want 0 after current release", got)
+	}
+}
+
+func TestLimiter_Acquire_releaseExactlyOnceUnderReuse(t *testing.T) {
+	t.Parallel()
+
+	l := New(1, 8, WithQueue(2, time.Second))
+	release, err := l.Acquire(context.Background(), 4)
+	if err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+	release()
+	release()
+	release()
+
+	// Triple release must not have freed phantom slots: exactly one holder fits.
+	release, err = l.Acquire(context.Background(), 4)
+	if err != nil {
+		t.Fatalf("re-Acquire: %v", err)
+	}
+	if _, ok, err := l.TryAcquire(context.Background(), 0); err != nil || ok {
+		t.Fatalf("second concurrent slot acquired (ok=%v err=%v); release over-freed", ok, err)
+	}
+	release()
+	if got := l.Stats().Inflight; got != 0 {
+		t.Fatalf("Inflight = %d, want 0 after release", got)
+	}
+}
+
+// Not parallel: AllocsPerRun pins GOMAXPROCS process-wide.
+//
+// The uncontended path allocates at most the generation-capturing release
+// closure (1 alloc/run measured on go1.27); the stale-release generation
+// guard is what the allocation buys. No timers or other allocations may
+// creep in.
+func TestLimiter_Acquire_uncontendedBoundedAllocs(t *testing.T) {
+	l := New(4, 1<<20, WithQueue(DefaultMaxWaiters, DefaultMaxWait))
+	allocs := testing.AllocsPerRun(100, func() {
+		release, err := l.Acquire(context.Background(), 0)
+		if err != nil || release == nil {
+			panic(err)
+		}
+		release()
+	})
+	if allocs > 1 {
+		t.Fatalf("uncontended Acquire allocs/run = %v, want <= 1 (generation closure only)", allocs)
+	}
+}
+
+func BenchmarkLimiter_Acquire_uncontended(b *testing.B) {
+	l := New(32, 64<<20, WithQueue(DefaultMaxWaiters, DefaultMaxWait))
+	b.ReportAllocs()
+	for b.Loop() {
+		release, err := l.Acquire(context.Background(), 64)
+		if err != nil {
+			b.Fatalf("Acquire: %v", err)
+		}
+		release()
 	}
 }
 

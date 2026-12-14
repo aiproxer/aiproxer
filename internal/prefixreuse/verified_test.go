@@ -23,7 +23,7 @@ func TestValueOwner_ReferenceFieldsRequireExplicitHandling(t *testing.T) {
 		{reflect.TypeFor[aipapi.Message](), "Role Parts Name Metadata"},
 		{reflect.TypeFor[aipapi.MessageEnvelope](), "GroupID Origin Role Name Metadata"},
 		{reflect.TypeFor[aipapi.Part](), "Kind Text TextBlob ChatRefusalContent ImageRef ImageMIME FileRef FileMIME FileName ToolCallID ToolName Content ContentBlob Reasoning ProviderToolItemID"},
-		{reflect.TypeFor[aipapi.ReasoningPart](), "Dialect Text Signature Opaque Summary Content EncryptedContent"},
+		{reflect.TypeFor[aipapi.ReasoningPart](), "Dialect ID Status Text Signature Opaque Summary Content EncryptedContent"},
 	} {
 		t.Run(tc.typ.Name(), func(t *testing.T) {
 			handled := make(map[string]bool)
@@ -154,13 +154,24 @@ func TestStore_DecodedCopiesDetachAllFiniteBackingAndPreservePresence(t *testing
 	if err != nil || !reflect.DeepEqual(first.Items, items) {
 		t.Fatalf("copy fidelity: %+v err=%v", first.Items, err)
 	}
-	if unsafe.StringData(first.Items[0].Message.Parts[0].Reasoning.Text) == unsafe.StringData(m.Parts[0].Reasoning.Text) || unsafe.StringData(*first.Items[0].Message.Name) == unsafe.StringData(name) {
-		t.Fatal("string backing was not independently cloned")
+	// The staged entry owns compact string copies (staging clones text);
+	// the verified copy shares those immutable strings with the entry.
+	// Detachment is proven by the mutation checks below, which reassign
+	// string fields and write []byte elements through the cloned graph.
+	if first.Items[0].Message.Parts[0].Reasoning.Text != "thought" || *first.Items[0].Message.Name != "participant" {
+		t.Fatalf("staged string values changed: %q %q", first.Items[0].Message.Parts[0].Reasoning.Text, *first.Items[0].Message.Name)
 	}
-	item0, _ := itemAt(l.entry.segs, 0)
-	retained := item0.decoded.Message
-	if unsafe.StringData(first.Items[0].Message.Parts[0].Reasoning.Text) == unsafe.StringData(retained.Parts[0].Reasoning.Text) || unsafe.StringData(*first.Items[0].Message.Name) == unsafe.StringData(*retained.Name) {
-		t.Fatal("current request retained cache string backing")
+	retainedItem, ok := itemAt(l.entry.segs, 0)
+	if !ok {
+		t.Fatal("staged entry lost its first item")
+	}
+	// Verified egress shares the entry's already-compact immutable strings,
+	// and staging owns copies detached from the producer's strings.
+	if unsafe.StringData(first.Items[0].Message.Parts[0].Reasoning.Text) != unsafe.StringData(retainedItem.decoded.Message.Parts[0].Reasoning.Text) || unsafe.StringData(*first.Items[0].Message.Name) != unsafe.StringData(*retainedItem.decoded.Message.Name) {
+		t.Fatal("verified egress did not share staged entry strings")
+	}
+	if unsafe.StringData(retainedItem.decoded.Message.Parts[0].Reasoning.Text) == unsafe.StringData(m.Parts[0].Reasoning.Text) || unsafe.StringData(*retainedItem.decoded.Message.Name) == unsafe.StringData(name) {
+		t.Fatal("staged entry retained producer string backing")
 	}
 	// Mutate both original input and returned current-request backing.
 	name = "changed original"
@@ -186,6 +197,93 @@ func TestStore_DecodedCopiesDetachAllFiniteBackingAndPreservePresence(t *testing
 	}
 	if f.b.Stats() != (BudgetStats{}) {
 		t.Fatal("decoded retention leaked charges")
+	}
+}
+
+// Trimmed producer strings (for example a whitespace-padded tool-call ID)
+// are substrings whose backing is far larger than the charged length.
+// The staged entry must retain a compact copy, because charges cover
+// string capacities (budget.go), not just visible lengths.
+func TestStore_StagedEntryDoesNotRetainOversizedStringBacking(t *testing.T) {
+	padded := strings.Repeat(" ", 1<<20) + "thought"
+	short := strings.TrimSpace(padded)
+	if short != "thought" {
+		t.Fatalf("fixture short=%q", short)
+	}
+	f := setup(t, nil, 1<<20, 8, time.Minute)
+	f.start(t)
+	seedDecoded(t, f, testView(`{"role":"user","content":"thought"}`), []DecodedItem{messageItem(0, short)})
+	l := f.acquire(t, 2)
+	item, ok := itemAt(l.entry.segs, 0)
+	if !ok {
+		t.Fatal("staged entry lost its first item")
+	}
+	retained := item.decoded.Message.Parts[0].Text
+	if retained != short {
+		t.Fatalf("retained text=%q want %q", retained, short)
+	}
+	parentStart := uintptr(unsafe.Pointer(unsafe.StringData(padded)))
+	retainedPtr := uintptr(unsafe.Pointer(unsafe.StringData(retained)))
+	if retainedPtr >= parentStart && retainedPtr < parentStart+uintptr(len(padded)) {
+		t.Fatalf("staged entry retains oversized request backing: charged %d bytes, backing is %d bytes", len(retained), len(padded))
+	}
+}
+
+// Appended-suffix staging (fillSuffix via StageDecodedFrom) must compact
+// strings exactly like full staging: a trimmed suffix string is a substring
+// of a much larger producer allocation, and the staged entry charges only
+// the visible length.
+func TestStore_AppendedSuffixDoesNotRetainOversizedStringBacking(t *testing.T) {
+	padded := strings.Repeat(" ", 1<<20) + "thought"
+	short := strings.TrimSpace(padded)
+	if short != "thought" {
+		t.Fatalf("fixture short=%q", short)
+	}
+	const a = `{"role":"user","content":"alpha"}`
+	f := setup(t, nil, 1<<20, 8, time.Minute)
+	f.start(t)
+	seedDecoded(t, f, testView(a), []DecodedItem{messageItem(0, "alpha")})
+	current := testView(a, `{"role":"user","content":"thought"}`)
+	decoded := []DecodedItem{messageItem(0, "alpha"), messageItem(1, short)}
+	l := f.acquire(t, 2)
+	if got, err := l.Verify(t.Context(), input(2), current); err != nil || len(got.Items) != 1 {
+		t.Fatalf("prefix=%d err=%v want the seeded item", len(got.Items), err)
+	}
+	base, ok := l.Base()
+	if !ok {
+		t.Fatal("verified base pin refused")
+	}
+	c, ok := f.s.StageDecodedFrom(t.Context(), input(2), current, decoded, base)
+	base.Release()
+	if !ok {
+		t.Fatal("delta staging refused")
+	}
+	t.Cleanup(c.Discard)
+	item, ok := itemAt(c.entry.segs, 1)
+	if !ok {
+		t.Fatal("staged entry lost its appended item")
+	}
+	retained := item.decoded.Message.Parts[0].Text
+	if retained != short {
+		t.Fatalf("retained suffix text=%q want %q", retained, short)
+	}
+	parentStart := uintptr(unsafe.Pointer(unsafe.StringData(padded)))
+	retainedPtr := uintptr(unsafe.Pointer(unsafe.StringData(retained)))
+	if retainedPtr >= parentStart && retainedPtr < parentStart+uintptr(len(padded)) {
+		t.Fatalf("appended suffix retains oversized request backing: charged %d bytes, backing is %d bytes", len(retained), len(padded))
+	}
+	if !f.s.Publish(t.Context(), c) {
+		t.Fatal("delta publication refused")
+	}
+	l.Release()
+	next := f.acquire(t, 3)
+	got, err := next.Verify(t.Context(), input(3), current)
+	next.Release()
+	if err != nil || len(got.Items) != 2 {
+		t.Fatalf("verify=%d err=%v", len(got.Items), err)
+	}
+	if unsafe.StringData(got.Items[1].Message.Parts[0].Text) != unsafe.StringData(retained) {
+		t.Fatal("verified egress did not share staged suffix strings")
 	}
 }
 

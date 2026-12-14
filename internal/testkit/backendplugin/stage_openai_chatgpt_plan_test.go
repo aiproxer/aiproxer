@@ -50,6 +50,9 @@ const (
 // resolves the three export kinds to the connector that actually declares
 // them.
 func TestCoexistence_OnePluginRootDiscoversLegacyAndNewConnectors(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipped in short mode (slow); run without -short for full coverage")
+	}
 	t.Parallel()
 	root := bpkit.StageCodexAndOpenAIChatGPTPlan(t)
 
@@ -135,6 +138,9 @@ func TestCoexistence_OnePluginRootDiscoversLegacyAndNewConnectors(t *testing.T) 
 // and the legacy exports stay exactly as they are while the migration gate is
 // still pending (requirement 12.1).
 func TestCoexistence_OnePluginRootConfiguresBothConnectorsWithoutAliasing(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipped in short mode (slow); run without -short for full coverage")
+	}
 	t.Parallel()
 	root := bpkit.StageCodexAndOpenAIChatGPTPlan(t)
 
@@ -205,11 +211,11 @@ func TestCoexistence_OnePluginRootConfiguresBothConnectorsWithoutAliasing(t *tes
 	// Honest execution expectation: this instance names no registration
 	// store, so the attempt ends in one explicit pre-I/O failure and
 	// fabricates no output at all.
-	stream, err := planBackend.Open(ctx, aipapi.Call{
+	stream, err := openPlanConnector(ctx, t, planBackend, aipapi.Call{
 		ID:         "coexistence-plan",
 		Session:    aipapi.SessionRef{ALegID: "aleg"},
 		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIResponses},
-		Messages:   []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}, routing.AttemptCandidate{
 		Primary: routing.Primary{Backend: "plan-1", Model: planKind + "/gpt-5"},
 		Key:     "plan-1:" + planKind + "/gpt-5",
@@ -328,6 +334,9 @@ func closeStagedArtifactsAtCleanup(t *testing.T, res runtimebundle.PluginCatalog
 // share, so the staging TempDir cannot be removed until the handle is closed;
 // a leaked handle fails TempDir cleanup even when no connector was launched.
 func TestResolveCoexistenceCatalog_ReleasesVerifiedArtifactsAtTestCleanup(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipped in short mode (slow); run without -short for full coverage")
+	}
 	t.Parallel()
 	var artifacts []*trust.VerifiedArtifact
 	t.Run("discover", func(t *testing.T) {

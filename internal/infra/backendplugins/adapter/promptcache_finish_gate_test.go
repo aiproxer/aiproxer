@@ -153,10 +153,10 @@ func (s *promptCacheGateSession) Execute(stream backendplugin.ExecuteStream) err
 
 func openPromptCacheGateStream(t *testing.T, session *promptCacheGateSession, promptCache bool) *managedStream {
 	t.Helper()
-	neg := backendplugin.Negotiation{Compatible: true}
+	neg := backendplugin.Negotiation{Compatible: true, NegotiatedMinor: backendplugin.ProtocolMinorOrderedItems, EnabledFeatures: []string{backendplugin.FeatureOrderedItems}}
 	if promptCache {
 		neg.NegotiatedMinor = backendplugin.ProtocolMinorPromptCacheResidency
-		neg.EnabledFeatures = []string{backendplugin.FeaturePromptCacheResidency}
+		neg.EnabledFeatures = []string{backendplugin.FeatureOrderedItems, backendplugin.FeaturePromptCacheResidency}
 	}
 	ms, err := openStream(context.Background(), session, Options{
 		InstanceID:       "instance",

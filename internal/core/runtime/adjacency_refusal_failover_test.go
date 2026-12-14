@@ -28,7 +28,6 @@ func refusingHistory() *aipapi.Call {
 		DeliveryMode:  aipapi.DeliveryModeNonStreaming,
 		TransportMode: aipapi.TransportModeNonStreaming,
 	}
-	call.Messages = nil
 	call.Items = []aipapi.Item{
 		{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "start"}}},
 		{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{CallID: "cA", Name: "w", Arguments: "{}"}},

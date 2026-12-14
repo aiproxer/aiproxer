@@ -1,6 +1,7 @@
 package leasestore
 
 import (
+	"slices"
 	"strings"
 	"time"
 
@@ -76,13 +77,16 @@ func sameOccupancyDeadline(a, b time.Time) bool {
 	return a.Equal(b) && hasMonotonic(a) == hasMonotonic(b) && a.Round(0).Equal(b.Round(0))
 }
 
-func (state *MemoryState) countCapacityLocked(key leaseBucket, now time.Time, exclude map[string]struct{}) int {
+func (state *MemoryState) countCapacityLocked(key leaseBucket, now time.Time, exclude []string) int {
 	b := state.capacity[key]
 	if b == nil {
 		return 0
 	}
 	live := b.total.count(now)
-	for id := range exclude {
+	for i, id := range exclude {
+		if slices.Contains(exclude[:i], id) {
+			continue
+		}
 		alias := b.byID[id]
 		switch {
 		case alias.many != nil:

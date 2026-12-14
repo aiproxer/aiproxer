@@ -9,8 +9,7 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
-func boolPtr(b bool) *bool { v := b; return &v }
-func intPtr(i int) *int    { v := i; return &v }
+func intPtr(i int) *int { v := i; return &v }
 
 func checkedCapacity(parts ...int) (int, error) {
 	total := 0
@@ -43,11 +42,10 @@ type OverlayProvenance struct {
 	ResolvedAnchor   *MessageAnchor  `json:"resolved_anchor,omitempty"`
 	InjectedIdentity MessageIdentity `json:"injected_identity"`
 	// Exact injected position for placement-aware reassertion.
-	InjectedAuthority           string `json:"injected_authority"`            // "item" or "legacy"
-	InjectedItemIndex           int    `json:"injected_item_index,omitempty"` // valid when authority == "item"
-	InjectedLegacyIsInstruction *bool  `json:"injected_legacy_is_instruction,omitempty"`
-	InjectedLegacyIndex         *int   `json:"injected_legacy_index,omitempty"`
-	InjectedTrajectoryIndex     int    `json:"injected_trajectory_index"`
+	InjectedAuthority       string `json:"injected_authority"`                // "item" or "envelope"
+	InjectedItemIndex       int    `json:"injected_item_index,omitempty"`     // valid when authority == "item"
+	InjectedEnvelopeIndex   *int   `json:"injected_envelope_index,omitempty"` // valid when authority == "envelope"
+	InjectedTrajectoryIndex int    `json:"injected_trajectory_index"`
 }
 
 // MatchesMessage reports whether msg is the projection-owned copy for this provenance entry
@@ -97,7 +95,20 @@ func Project(call aipapi.Call, snap Snapshot) (aipapi.Call, *ProjectionEvidence,
 // snapshot, exclusion, steering and reassertion decision is evaluated fresh
 // from call and snap. An empty NeverBackend and Steering view keeps the
 // unhashed validation path and never consults the memo.
+func validateOrdinaryTrajectory(call aipapi.Call) error {
+	if call.Decision == nil && !call.HasItemAuthority() && len(call.Instructions) == 0 && call.PreviousResponseID == "" {
+		if err := call.Validate(); err != nil {
+			return fmt.Errorf("%w: %w", ErrProjectionFailed, err)
+		}
+		return fmt.Errorf("%w: empty ordinary trajectory", ErrProjectionFailed)
+	}
+	return nil
+}
+
 func ProjectWithMemo(m *IdentityMemo, call aipapi.Call, snap Snapshot) (aipapi.Call, *ProjectionEvidence, error) {
+	if err := validateOrdinaryTrajectory(call); err != nil {
+		return aipapi.Call{}, nil, err
+	}
 	// An empty never_backend set cannot exclude anything, and a snapshot without
 	// steering has no anchor to resolve, so no phase of this projection can read a
 	// trajectory identity. Validate the same normalized atoms without emitting
@@ -120,10 +131,10 @@ func projectWithLineage(call aipapi.Call, in projectionInput, snap Snapshot, car
 	// in carries every trajectory identity the caller already derived, so the
 	// exclusion, anchor-resolution and carried-anchor passes below look them up
 	// instead of re-hashing the same trajectory three more times.
-	if in.itemAuthority {
-		return projectItems(call, in.items, snap, carried)
+	if !in.itemAuthority {
+		return aipapi.Call{}, nil, fmt.Errorf("%w: envelope trajectory is not an ordinary projection input", ErrProjectionFailed)
 	}
-	return projectLegacy(call, in.legacy, snap, carried)
+	return projectItems(call, in.items, snap, carried)
 }
 
 type identityDeriver struct {
@@ -149,7 +160,7 @@ func resolveAfterIngressTailAnchor(call aipapi.Call, snap Snapshot, identify ide
 	if call.HasItemAuthority() {
 		return resolveItemTailAnchor(call.Items, exclusion, identify.item)
 	}
-	return resolveLegacyTailAnchor(call, exclusion, identify.message)
+	return resolveInstructionsTailAnchor(call.Instructions, exclusion, identify.message)
 }
 
 func resolveItemTailAnchor(items []aipapi.Item, exclusion map[MessageIdentity]struct{}, identify func(aipapi.Item) (MessageIdentity, error)) (MessageAnchor, error) {
@@ -212,19 +223,11 @@ func resolveItemTailAnchor(items []aipapi.Item, exclusion map[MessageIdentity]st
 	return anchor, nil
 }
 
-func resolveLegacyTailAnchor(call aipapi.Call, exclusion map[MessageIdentity]struct{}, identify func(aipapi.Message) (MessageIdentity, error)) (MessageAnchor, error) {
-	instructions, messages := call.Instructions, call.Messages
-	var terminal aipapi.Message
-	switch {
-	case len(messages) > 0:
-		terminal = messages[len(messages)-1]
-		messages = messages[:len(messages)-1]
-	case len(instructions) > 0:
-		terminal = instructions[len(instructions)-1]
-		instructions = instructions[:len(instructions)-1]
-	default:
+func resolveInstructionsTailAnchor(instructions []aipapi.Message, exclusion map[MessageIdentity]struct{}, identify func(aipapi.Message) (MessageIdentity, error)) (MessageAnchor, error) {
+	if len(instructions) == 0 {
 		return MessageAnchor{}, fmt.Errorf("%w: empty forwardable trajectory", ErrTerminalUserNotFound)
 	}
+	terminal := instructions[len(instructions)-1]
 	termID, err := identify(terminal)
 	if err != nil {
 		return MessageAnchor{}, fmt.Errorf("%w: %w", ErrProjectionFailed, err)
@@ -236,15 +239,13 @@ func resolveLegacyTailAnchor(call aipapi.Call, exclusion map[MessageIdentity]str
 		return MessageAnchor{}, fmt.Errorf("%w: terminal is %q", ErrTerminalNotUser, terminal.Role)
 	}
 	occ := uint32(1)
-	for _, region := range [][]aipapi.Message{instructions, messages} {
-		for _, m := range region {
-			id, err := identify(m)
-			if err != nil {
-				return MessageAnchor{}, fmt.Errorf("%w: %w", ErrProjectionFailed, err)
-			}
-			if id == termID {
-				occ++
-			}
+	for _, m := range instructions[:len(instructions)-1] {
+		id, err := identify(m)
+		if err != nil {
+			return MessageAnchor{}, fmt.Errorf("%w: %w", ErrProjectionFailed, err)
+		}
+		if id == termID {
+			occ++
 		}
 	}
 	anchor := MessageAnchor{Identity: termID, Occurrence: occ}
@@ -266,12 +267,39 @@ func projectItems(call aipapi.Call, in itemTrajectory, snap Snapshot, carried ca
 	return renderItems(call, filtered, count, snap, carried, false)
 }
 
+func excludeInstructions(instr identityTrajectory[aipapi.Message], tags []Tag) (identityTrajectory[aipapi.Message], int, error) {
+	if len(tags) == 0 {
+		if err := instr.firstErr(); err != nil {
+			return identityTrajectory[aipapi.Message]{}, 0, fmt.Errorf("%w: invalid instruction message: %w", ErrProjectionFailed, err)
+		}
+		return instr, 0, nil
+	}
+	exclusion := make(map[MessageIdentity]struct{}, len(tags))
+	for _, t := range tags {
+		exclusion[t.Identity] = struct{}{}
+	}
+	filteredCount := 0
+	kept := make([]bool, instr.len())
+	for i := range instr.elems {
+		id, err := instr.identity(i)
+		if err != nil {
+			return identityTrajectory[aipapi.Message]{}, 0, fmt.Errorf("%w: invalid instruction message: %w", ErrProjectionFailed, err)
+		}
+		if _, excluded := exclusion[id]; excluded {
+			filteredCount++
+			continue
+		}
+		kept[i] = true
+	}
+	return instr.retained(kept), filteredCount, nil
+}
+
 func excludeItems(in itemTrajectory, tags []Tag) (itemTrajectory, int, error) {
-	instructions, instructionCount, err := excludeLegacy(legacyTrajectory{instr: in.instr}, tags)
+	instr, instructionCount, err := excludeInstructions(in.instr, tags)
 	if err != nil {
 		return itemTrajectory{}, 0, err
 	}
-	in.instr = instructions.instr
+	in.instr = instr
 	if len(tags) == 0 {
 		// Nothing can match an empty exclusion set, so the scan has no identity to
 		// read; it still reports the first message item whose atom validation fails,
@@ -539,17 +567,29 @@ func renderItems(call aipapi.Call, filtered itemTrajectory, filteredCount int, s
 		}
 	}
 
+	hadItems := call.Items != nil
 	call.Instructions = finalInstr
 	var out aipapi.Call
 	if ownTrajectory {
 		call.Items = final
 		out = cloneProjectionView(call)
-		if len(final) == 0 {
+		if len(final) == 0 && hadItems {
 			out.Items = []aipapi.Item{}
 		}
+		if len(final) == 0 && !hadItems {
+			out.Items = nil
+		}
 	} else {
+		// final replaces Items wholesale, so cloning the input trajectory
+		// would deep-copy every item only to discard it. Clear Items on the
+		// local copy first; final elements already share the input items'
+		// payloads, exactly as the previous clone-then-replace produced.
+		call.Items = nil
 		out = aipapi.CloneCall(call)
 		out.Items = final
+		if len(final) == 0 && !hadItems {
+			out.Items = nil
+		}
 	}
 
 	if err := out.Validate(); err != nil {
@@ -597,10 +637,9 @@ func renderItems(call aipapi.Call, filtered itemTrajectory, filteredCount int, s
 			InjectedTrajectoryIndex: len(finalInstr) + idx,
 		}
 		if instructionIdx, ok := instructionProvIndex[r.ov.OverlayID]; ok {
-			p.InjectedAuthority = "legacy"
+			p.InjectedAuthority = "envelope"
 			p.InjectedItemIndex = 0
-			p.InjectedLegacyIsInstruction = boolPtr(true)
-			p.InjectedLegacyIndex = intPtr(instructionIdx)
+			p.InjectedEnvelopeIndex = intPtr(instructionIdx)
 			p.InjectedTrajectoryIndex = instructionIdx
 		}
 		provenance = append(provenance, p)
@@ -611,310 +650,6 @@ func renderItems(call aipapi.Call, filtered itemTrajectory, filteredCount int, s
 		InjectedCount: provenanceCapacity,
 		Fallbacks:     fallbacks,
 		Provenance:    provenance,
-	}
-	return out, evidence, nil
-}
-
-// ---------------------------------------------------------------------------
-// legacy authority projection
-// ---------------------------------------------------------------------------
-
-func projectLegacy(call aipapi.Call, in legacyTrajectory, snap Snapshot, carried carriedAnchors) (aipapi.Call, *ProjectionEvidence, error) {
-	filtered, count, err := excludeLegacy(in, snap.NeverBackend)
-	if err != nil {
-		return aipapi.Call{}, nil, err
-	}
-	return renderLegacy(call, filtered, count, snap, carried, false)
-}
-
-func excludeLegacy(in legacyTrajectory, tags []Tag) (legacyTrajectory, int, error) {
-	if len(tags) == 0 {
-		// Nothing can match an empty exclusion set, so the scan has no identity to
-		// read; it still reports the first failing element in the
-		// instruction-then-message order the identity scan used.
-		if err := in.instr.firstErr(); err != nil {
-			return legacyTrajectory{}, 0, fmt.Errorf("%w: invalid instruction message: %w", ErrProjectionFailed, err)
-		}
-		if err := in.msgs.firstErr(); err != nil {
-			return legacyTrajectory{}, 0, fmt.Errorf("%w: invalid message: %w", ErrProjectionFailed, err)
-		}
-		return in, 0, nil
-	}
-	exclusion := make(map[MessageIdentity]struct{}, len(tags))
-	for _, t := range tags {
-		exclusion[t.Identity] = struct{}{}
-	}
-	// Exclusion reads the identities derived once by the caller, so the anchor
-	// resolution and carried-anchor passes below reuse the same derivation.
-	filteredCount := 0
-	keptInstr := make([]bool, in.instr.len())
-	for i := range in.instr.elems {
-		id, err := in.instr.identity(i)
-		if err != nil {
-			return legacyTrajectory{}, 0, fmt.Errorf("%w: invalid instruction message: %w", ErrProjectionFailed, err)
-		}
-		if _, excluded := exclusion[id]; excluded {
-			filteredCount++
-			continue
-		}
-		keptInstr[i] = true
-	}
-	keptMsgs := make([]bool, in.msgs.len())
-	for i := range in.msgs.elems {
-		id, err := in.msgs.identity(i)
-		if err != nil {
-			return legacyTrajectory{}, 0, fmt.Errorf("%w: invalid message: %w", ErrProjectionFailed, err)
-		}
-		if _, excluded := exclusion[id]; excluded {
-			filteredCount++
-			continue
-		}
-		keptMsgs[i] = true
-	}
-	return legacyTrajectory{instr: in.instr.retained(keptInstr), msgs: in.msgs.retained(keptMsgs)}, filteredCount, nil
-}
-
-func renderLegacy(call aipapi.Call, filtered legacyTrajectory, filteredCount int, snap Snapshot, carried carriedAnchors, ownTrajectory bool) (aipapi.Call, *ProjectionEvidence, error) {
-	filteredInstr, filteredMsgs := filtered.instr, filtered.msgs
-	var stable []Overlay
-	var after []Overlay
-	for _, ov := range snap.Steering {
-		if !ov.Active {
-			continue
-		}
-		switch ov.Placement.Kind {
-		case PlacementStablePrefix:
-			stable = append(stable, ov)
-		case PlacementAfterMessage:
-			after = append(after, ov)
-		default:
-			return aipapi.Call{}, nil, fmt.Errorf("%w: unknown placement", ErrProjectionFailed)
-		}
-	}
-	sort.Slice(stable, func(i, j int) bool { return stable[i].SlotOrdinal < stable[j].SlotOrdinal })
-
-	type resolved struct {
-		ov      Overlay
-		isInstr bool
-		idx     int
-		// anchor is the anchor this projection actually resolved for ov. It is the
-		// stored anchor unless proven lineage supplies a missing or different boundary.
-		// The stored anchor is never mutated.
-		anchor *MessageAnchor
-	}
-	var resolvedAnchors []resolved
-	var fallbackOverlays []Overlay
-	var fallbacks []FallbackEvidence
-	// Anchors resolve by lookup against the identities derived above. A legacy
-	// trajectory keeps instructions and messages as separate regions, so the
-	// index spans instructions first and answers with the region as well. The
-	// index is pure lookup state, so it is only built when an after-message
-	// overlay can query it.
-	var anchors anchorIndex
-	if len(after) > 0 {
-		anchors = newLegacyAnchorIndex(filteredInstr, filteredMsgs)
-	}
-	for _, ov := range after {
-		if ov.Placement.Anchor == nil {
-			return aipapi.Call{}, nil, fmt.Errorf("%w: overlay %s missing anchor", ErrProjectionFailed, ov.OverlayID)
-		}
-		isInstr, idx, found, err := anchors.resolveLegacy(filteredInstr.len(), *ov.Placement.Anchor)
-		if err != nil {
-			return aipapi.Call{}, nil, fmt.Errorf("%w: overlay %s: %w", ErrProjectionFailed, ov.OverlayID, err)
-		}
-		effective := ov.Placement.Anchor
-		// Compare the complete boundary, including the instruction/message region.
-		// Without proven carry-forward, exact resolution and missing-anchor policy
-		// remain authoritative; matching boundaries retain the stored evidence.
-		if carriedAnchor, ok := carried[ov.OverlayID]; ok {
-			carriedIsInstr, carriedIdx, carriedFound, carriedErr := anchors.resolveLegacy(filteredInstr.len(), carriedAnchor)
-			if carriedErr != nil {
-				return aipapi.Call{}, nil, fmt.Errorf("%w: overlay %s: %w", ErrProjectionFailed, ov.OverlayID, carriedErr)
-			}
-			if carriedFound && (!found || carriedIsInstr != isInstr || carriedIdx != idx) {
-				isInstr, idx, found = carriedIsInstr, carriedIdx, true
-				cp := carriedAnchor
-				effective = &cp
-			}
-		}
-		if !found {
-			switch ov.AnchorMissingPolicy {
-			case AnchorStablePrefixFallback:
-				fallbackOverlays = append(fallbackOverlays, ov)
-				fallbacks = append(fallbacks, FallbackEvidence{OverlayID: ov.OverlayID, Anchor: *ov.Placement.Anchor})
-			case AnchorFailClosed:
-				// Same denial contract as projectItems: the policy sentinel and the
-				// unresolvable-anchor sentinel both stay in the chain so runtime
-				// observers classify the failure without parsing text.
-				return aipapi.Call{}, nil, fmt.Errorf("%w: overlay %s anchor %s missing: %w", ErrAnchorMissing, ov.OverlayID, ov.Placement.Anchor.String(), ErrAnchorNotFound)
-			default:
-				return aipapi.Call{}, nil, fmt.Errorf("%w: unknown policy", ErrProjectionFailed)
-			}
-		} else {
-			if !isInstr {
-				// Tool-adjacency invariant: when the anchored message carries tool
-				// calls, the overlay lands after the contiguous tool-result messages
-				// answering those calls, never between a call and its result, which
-				// Chat-family, Anthropic-messages and strict-Responses upstreams
-				// reject. Only the overlay moves; client messages keep their order.
-				idx = afterMessageToolResultIndex(filteredMsgs.elems, idx)
-			}
-			resolvedAnchors = append(resolvedAnchors, resolved{ov: ov, isInstr: isInstr, idx: idx, anchor: effective})
-		}
-	}
-	if len(fallbackOverlays) > 0 {
-		stable = append(stable, fallbackOverlays...)
-		sort.Slice(stable, func(i, j int) bool { return stable[i].SlotOrdinal < stable[j].SlotOrdinal })
-	}
-	// Sort resolved: instructions first, then messages by idx, then slot.
-	sort.Slice(resolvedAnchors, func(i, j int) bool {
-		if resolvedAnchors[i].isInstr != resolvedAnchors[j].isInstr {
-			return resolvedAnchors[i].isInstr && !resolvedAnchors[j].isInstr
-		}
-		if resolvedAnchors[i].idx != resolvedAnchors[j].idx {
-			return resolvedAnchors[i].idx < resolvedAnchors[j].idx
-		}
-		return resolvedAnchors[i].ov.SlotOrdinal < resolvedAnchors[j].ov.SlotOrdinal
-	})
-
-	// Assemble instructions and messages with placement-aware provenance.
-	// effectiveAnchors records the anchor each resolved overlay was actually placed
-	// against: the stored anchor unless proven lineage supplies a missing or different
-	// boundary. Downstream stages verify
-	// placement against this value, so it must describe the position in THIS call.
-	effectiveAnchors := make(map[string]*MessageAnchor, len(resolvedAnchors))
-	for _, r := range resolvedAnchors {
-		if r.anchor != nil {
-			effectiveAnchors[r.ov.OverlayID] = r.anchor
-		}
-	}
-	provenanceCapacity, err := checkedCapacity(len(stable), len(resolvedAnchors))
-	if err != nil {
-		return aipapi.Call{}, nil, fmt.Errorf("%w: projection provenance capacity overflow", err)
-	}
-	provenanceLegacy := make([]OverlayProvenance, 0, provenanceCapacity)
-	// Build finalInstr with after injections and stable, recording provenance indices.
-	finalInstructionCapacity, err := checkedCapacity(filteredInstr.len(), len(stable), len(resolvedAnchors))
-	if err != nil {
-		return aipapi.Call{}, nil, fmt.Errorf("%w: projected instruction capacity overflow", err)
-	}
-	finalInstr := make([]aipapi.Message, 0, finalInstructionCapacity)
-	afterInstrByIdx := make(map[int][]Overlay)
-	for _, r := range resolvedAnchors {
-		if r.isInstr {
-			afterInstrByIdx[r.idx] = append(afterInstrByIdx[r.idx], r.ov)
-		}
-	}
-	for i, m := range filteredInstr.elems {
-		finalInstr = append(finalInstr, m)
-		if ovs, ok := afterInstrByIdx[i]; ok {
-			for _, ov := range ovs {
-				idx := len(finalInstr)
-				finalInstr = append(finalInstr, overlayToMessage(ov))
-				var cp *MessageAnchor
-				if anchor := effectiveAnchors[ov.OverlayID]; anchor != nil {
-					tmp := *anchor
-					cp = &tmp
-				}
-				provenanceLegacy = append(provenanceLegacy, OverlayProvenance{
-					OverlayID:                   ov.OverlayID,
-					Revision:                    ov.Revision,
-					SlotOrdinal:                 ov.SlotOrdinal,
-					ResolvedKind:                PlacementAfterMessage,
-					ResolvedAnchor:              cp,
-					InjectedIdentity:            overlayInjectedIdentity(ov),
-					InjectedAuthority:           "legacy",
-					InjectedLegacyIsInstruction: boolPtr(true),
-					InjectedLegacyIndex:         intPtr(idx),
-					InjectedTrajectoryIndex:     idx,
-				})
-			}
-		}
-	}
-	// Append stable overlays at end of instruction region (after all instruction messages and their after injections).
-	for pos, ov := range stable {
-		idx := len(finalInstr)
-		finalInstr = append(finalInstr, overlayToMessage(ov))
-		_ = pos
-		provenanceLegacy = append(provenanceLegacy, OverlayProvenance{
-			OverlayID:                   ov.OverlayID,
-			Revision:                    ov.Revision,
-			SlotOrdinal:                 ov.SlotOrdinal,
-			ResolvedKind:                PlacementStablePrefix,
-			ResolvedAnchor:              nil,
-			InjectedIdentity:            overlayInjectedIdentity(ov),
-			InjectedAuthority:           "legacy",
-			InjectedLegacyIsInstruction: boolPtr(true),
-			InjectedLegacyIndex:         intPtr(idx),
-			InjectedTrajectoryIndex:     idx,
-		})
-	}
-
-	// Assemble messages final with after injections.
-	finalMessageCapacity, err := checkedCapacity(filteredMsgs.len(), len(resolvedAnchors))
-	if err != nil {
-		return aipapi.Call{}, nil, fmt.Errorf("%w: projected message capacity overflow", err)
-	}
-	finalMsgs := make([]aipapi.Message, 0, finalMessageCapacity)
-	afterMsgByIdx := make(map[int][]Overlay)
-	for _, r := range resolvedAnchors {
-		if !r.isInstr {
-			afterMsgByIdx[r.idx] = append(afterMsgByIdx[r.idx], r.ov)
-		}
-	}
-	// We need base offset for trajectory index: instructions length.
-	instrLen := len(finalInstr)
-	for i, m := range filteredMsgs.elems {
-		finalMsgs = append(finalMsgs, m)
-		if ovs, ok := afterMsgByIdx[i]; ok {
-			for _, ov := range ovs {
-				idxInMsgs := len(finalMsgs)
-				finalMsgs = append(finalMsgs, overlayToMessage(ov))
-				var cp *MessageAnchor
-				if anchor := effectiveAnchors[ov.OverlayID]; anchor != nil {
-					tmp := *anchor
-					cp = &tmp
-				}
-				provenanceLegacy = append(provenanceLegacy, OverlayProvenance{
-					OverlayID:                   ov.OverlayID,
-					Revision:                    ov.Revision,
-					SlotOrdinal:                 ov.SlotOrdinal,
-					ResolvedKind:                PlacementAfterMessage,
-					ResolvedAnchor:              cp,
-					InjectedIdentity:            overlayInjectedIdentity(ov),
-					InjectedAuthority:           "legacy",
-					InjectedLegacyIsInstruction: boolPtr(false),
-					InjectedLegacyIndex:         intPtr(idxInMsgs),
-					InjectedTrajectoryIndex:     instrLen + idxInMsgs,
-				})
-			}
-		}
-	}
-
-	var out aipapi.Call
-	if ownTrajectory {
-		call.Instructions, call.Messages = finalInstr, finalMsgs
-		out = cloneProjectionView(call)
-		out.Instructions = preserveMessagePresence(finalInstr, out.Instructions)
-		out.Messages = preserveMessagePresence(finalMsgs, out.Messages)
-	} else {
-		call.Instructions = finalInstr
-		out = aipapi.CloneCall(call)
-		out.Instructions = preserveMessagePresence(finalInstr, out.Instructions)
-		out.Messages = finalMsgs
-	}
-
-	if err := out.Validate(); err != nil {
-		return aipapi.Call{}, nil, fmt.Errorf("%w: %w", ErrProjectionFailed, err)
-	}
-	// Stable already in provenanceLegacy, but we added stable above; ensure all stable added.
-	// The above already added stable; no extra stable loop needed.
-	sort.Slice(provenanceLegacy, func(i, j int) bool { return provenanceLegacy[i].SlotOrdinal < provenanceLegacy[j].SlotOrdinal })
-	evidence := &ProjectionEvidence{
-		FilteredCount: filteredCount,
-		InjectedCount: provenanceCapacity,
-		Fallbacks:     fallbacks,
-		Provenance:    provenanceLegacy,
 	}
 	return out, evidence, nil
 }
@@ -977,124 +712,6 @@ func overlayInjectedIdentity(ov Overlay) MessageIdentity {
 	return id
 }
 
-// toolCallIDsCarried returns the stable tool-call IDs a legacy message carries:
-// PartJSON parts with a non-empty ToolCallID, the canonical assistant tool-call
-// shape used by the frontends and by capability derivation. A message without
-// such a part carries no calls and needs no adjacency protection.
-func toolCallIDsCarried(msg aipapi.Message) []string {
-	var ids []string
-	for i := range msg.Parts {
-		if msg.Parts[i].Kind == aipapi.PartJSON && msg.Parts[i].ToolCallID != "" {
-			ids = append(ids, msg.Parts[i].ToolCallID)
-		}
-	}
-	return ids
-}
-
-// messageAnswersAnyCall reports whether msg is a tool-result message answering
-// any of want: it carries a PartToolResult part whose ToolCallID is in want.
-func messageAnswersAnyCall(msg aipapi.Message, want map[string]struct{}) bool {
-	for i := range msg.Parts {
-		p := msg.Parts[i]
-		if p.Kind != aipapi.PartToolResult || p.ToolCallID == "" {
-			continue
-		}
-		if _, ok := want[p.ToolCallID]; ok {
-			return true
-		}
-	}
-	return false
-}
-
-// afterMessageToolResultIndex returns the message-region index an AfterMessage
-// overlay anchored at idx must be injected after. When the anchored message
-// carries tool calls, the insertion point advances past the contiguous
-// tool-result messages answering those calls so a call is never separated from
-// its result on the backend wire. Incomplete results place the overlay after
-// the last present result; a message answering none of the anchor's calls ends
-// the run. The result is a pure function of msgs and idx, so identical input
-// produces identical placement across projections and prompt-cache bytes stay
-// stable.
-func afterMessageToolResultIndex(msgs []aipapi.Message, idx int) int {
-	if idx < 0 || idx >= len(msgs) {
-		return idx
-	}
-	callIDs := toolCallIDsCarried(msgs[idx])
-	if len(callIDs) == 0 {
-		return idx
-	}
-	want := make(map[string]struct{}, len(callIDs))
-	for _, id := range callIDs {
-		want[id] = struct{}{}
-	}
-	last := idx
-	for j := idx + 1; j < len(msgs); j++ {
-		if !messageAnswersAnyCall(msgs[j], want) {
-			break
-		}
-		last = j
-	}
-	return last
-}
-
-// adaptedToolAnchorPlacementIndex maps a legacy assistant tool-call message to
-// its placement point in an item-authority trajectory. Authority adaptation
-// splits the anchored message into tool_call items, so its message identity
-// cannot resolve there; the stable call IDs it carries can, because adaptation
-// preserves them one-to-one onto tool_call items. The placement point is the
-// last contiguous tool_result item answering those calls, or the last anchor
-// tool_call item when no result is present - the item-space mirror of
-// afterMessageToolResultIndex, so the same overlay verifies at the same
-// logical boundary on both sides of adaptation.
-//
-// Each stable ID must resolve to exactly one adapted tool_call item. A missing
-// ID means the adapted trajectory lost the anchor's span, and a duplicated ID
-// means the span cannot be identified; both keep the existing fail-closed
-// outcome instead of placing by guess.
-func adaptedToolAnchorPlacementIndex(items []aipapi.Item, anchor aipapi.Message) (int, bool) {
-	callIDs := toolCallIDsCarried(anchor)
-	if len(callIDs) == 0 {
-		return -1, false
-	}
-	want := make(map[string]struct{}, len(callIDs))
-	for _, id := range callIDs {
-		want[id] = struct{}{}
-	}
-	counts := make(map[string]int, len(want))
-	lastCall := -1
-	for i := range items {
-		it := items[i]
-		if it.Kind != aipapi.ItemKindToolCall || it.ToolCall == nil {
-			continue
-		}
-		if _, ok := want[it.ToolCall.CallID]; !ok {
-			continue
-		}
-		counts[it.ToolCall.CallID]++
-		lastCall = i
-	}
-	if lastCall < 0 || len(counts) != len(want) {
-		return -1, false
-	}
-	for _, n := range counts {
-		if n != 1 {
-			return -1, false
-		}
-	}
-	last := lastCall
-	for j := lastCall + 1; j < len(items); j++ {
-		it := items[j]
-		if it.Kind != aipapi.ItemKindToolResult || it.ToolResult == nil {
-			break
-		}
-		if _, ok := want[it.ToolResult.CallID]; !ok {
-			break
-		}
-		last = j
-	}
-	return last, true
-}
-
 func resolveAnchorInItems(items []aipapi.Item, anchor MessageAnchor) (int, bool, error) {
 	if err := anchor.Validate(); err != nil {
 		return -1, false, err
@@ -1114,34 +731,6 @@ func resolveAnchorInItems(items []aipapi.Item, anchor MessageAnchor) (int, bool,
 		}
 	}
 	return -1, false, nil
-}
-
-func resolveAnchorLegacy(instr []aipapi.Message, msgs []aipapi.Message, anchor MessageAnchor) (bool, int, bool, error) {
-	if err := anchor.Validate(); err != nil {
-		return false, -1, false, err
-	}
-	counts := make(map[MessageIdentity]uint32)
-	for i, m := range instr {
-		id, err := MessageIdentityOf(m)
-		if err != nil {
-			return false, -1, false, err
-		}
-		counts[id]++
-		if id == anchor.Identity && counts[id] == anchor.Occurrence {
-			return true, i, true, nil
-		}
-	}
-	for i, m := range msgs {
-		id, err := MessageIdentityOf(m)
-		if err != nil {
-			return false, -1, false, err
-		}
-		counts[id]++
-		if id == anchor.Identity && counts[id] == anchor.Occurrence {
-			return false, i, true, nil
-		}
-	}
-	return false, -1, false, nil
 }
 
 // FilterNeverBackend returns a deep clone of call with all never_backend messages removed

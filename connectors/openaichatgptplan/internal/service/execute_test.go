@@ -348,9 +348,9 @@ func invocation(delivery aipapi.DeliveryMode, options backendplugin.GenerationOp
 		CanonicalModelID: FactoryKind + "/gpt-5",
 		NativeModelID:    "gpt-5",
 		DeliveryMode:     string(delivery),
-		Messages: []backendplugin.Message{{
-			Role:  backendplugin.RoleUser,
-			Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: &text}},
+		Items: []backendplugin.InvocationItem{{
+			Kind: "message", ID: "msg-0", Status: "completed", Role: backendplugin.RoleUser,
+			Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: &text}},
 		}},
 		Options: options,
 	}

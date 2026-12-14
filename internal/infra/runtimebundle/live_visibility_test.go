@@ -31,6 +31,7 @@ func atomicReplaceFile(t testing.TB, path, body string) {
 }
 
 func TestOpenContinuityStore_TransactionPoolVerifyOnlyRejectsIncompleteLedgerWithoutDDL(t *testing.T) {
+	t.Parallel()
 	database := openMemoryBun(t)
 	if err := bunstore.RunSchemaMigrate(t.Context(), database); err != nil {
 		t.Fatal(err)
@@ -65,6 +66,7 @@ func TestOpenContinuityStore_TransactionPoolVerifyOnlyRejectsIncompleteLedgerWit
 }
 
 func TestBuildHostLiveVisibilityLocalConfiguration(t *testing.T) {
+	t.Parallel()
 	for _, subtree := range []string{"live_visibility: null\n", "live_visibility: {}\n", "live_visibility: {cluster_scope: ''}\n"} {
 		t.Run(subtree, func(t *testing.T) {
 			path := gateConfigPath(t, "127.0.0.1:0", accessmode.ModeSingleUser)
@@ -93,6 +95,7 @@ func TestBuildHostLiveVisibilityLocalConfiguration(t *testing.T) {
 }
 
 func TestBuildHostLiveVisibilityActivationRollbackAndReload(t *testing.T) {
+	t.Parallel()
 	for _, failure := range []string{"compile", "bind", "none"} {
 		t.Run(failure, func(t *testing.T) {
 			path := gateConfigPath(t, "127.0.0.1:0", accessmode.ModeSingleUser)
@@ -168,6 +171,7 @@ func TestBuildHostLiveVisibilityActivationRollbackAndReload(t *testing.T) {
 }
 
 func TestBuildHostLiveVisibilityConfiguredRequiresPostgres(t *testing.T) {
+	t.Parallel()
 	path := gateConfigPath(t, "127.0.0.1:0", accessmode.ModeSingleUser)
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {

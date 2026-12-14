@@ -68,7 +68,7 @@ routing:
 		}
 		// Hold a real accepted executor stream before installing maintenance.
 		ctx := execview.WithPrincipal(t.Context(), execview.PrincipalView{ID: "p1"})
-		held, err := host.ExecutorView().Execute(ctx, &aipapi.Call{Route: aipapi.RouteIntent{Selector: "local:stub-default"}, Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}}})
+		held, err := host.ExecutorView().Execute(ctx, &aipapi.Call{Route: aipapi.RouteIntent{Selector: "local:stub-default"}, Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -96,7 +96,7 @@ routing:
 		if ps.ALegLifecycle.SessionBlockedFor("absent", qualified) {
 			t.Fatal("session namespace widened")
 		}
-		denied, err := host.ExecutorView().Execute(ctx, &aipapi.Call{Route: aipapi.RouteIntent{Selector: "local:stub-default"}, Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}}})
+		denied, err := host.ExecutorView().Execute(ctx, &aipapi.Call{Route: aipapi.RouteIntent{Selector: "local:stub-default"}, Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}}})
 		if denied != nil {
 			_ = denied.Close()
 		}

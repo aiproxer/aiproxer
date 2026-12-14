@@ -319,7 +319,7 @@ func (p *responsePipeline) transformClientEvent(ctx context.Context, facts recvT
 			p.forgetToolClassification(out.sourceID)
 		}
 	}
-	out.gates = p.completionGatesFromContext(ctx)
+	out.gates = p.completionGatesForTransform(ctx)
 	return out
 }
 
@@ -446,6 +446,11 @@ func (p *responsePipeline) emitTrafficPTCFinal(ctx context.Context, evidence res
 	return dispatch, ev, nil
 }
 
+// emitTraffic marshals ev and emits it to one traffic leg. The noop check
+// runs before any marshal work, preserving the disabled observer's
+// zero-cost short-circuit. Each leg marshals its own payload: sharing one
+// marshaled body between the BTP and PTC legs would alias the bytes across
+// an SDK boundary whose consumers' copy semantics are not guaranteed.
 func (p *responsePipeline) emitTraffic(ctx context.Context, attempt *attemptSession, leg sdktraffic.Leg, ev aipapi.Event, pm sdk.PartMeta) {
 	if p == nil || p.runtimeSnapshot == nil || attempt == nil {
 		return
@@ -619,6 +624,18 @@ func (p *responsePipeline) completionGatesFromContext(ctx context.Context) []com
 		fallback = p.runtimeSnapshot
 	}
 	return extensions.CompletionGatesFromContext(ctx, fallback)
+}
+
+// completionGatesForTransform resolves the gates for one transformed event.
+// When the in-flight Recv refreshed the projection, the projection's cached
+// resolution describes this call's whole context chain (see recvProjection),
+// so the per-event snapshot walk is skipped; every other caller resolves
+// from its own context exactly as completionGatesFromContext always did.
+func (p *responsePipeline) completionGatesForTransform(ctx context.Context) []completion.Gate {
+	if p != nil && p.recvGatesCurrent && p.recvProjection.gatesSet {
+		return p.recvProjection.gates
+	}
+	return p.completionGatesFromContext(ctx)
 }
 
 func (p *responsePipeline) applyToolPolicies(ctx context.Context, facts recvTurnFacts, te aipapi.ToolEvent, meta sdk.ToolMeta, approvals ...*toolpolicy.Approval) error {

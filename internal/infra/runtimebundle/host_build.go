@@ -345,11 +345,16 @@ type NativeBindingRequirements func(ctx context.Context, available func(backendI
 func nativeBindingPublicationCheck(check NativeBindingRequirements, log *slog.Logger) func(context.Context, runtimehost.PublishedRequestPlane) error {
 	return func(ctx context.Context, plane runtimehost.PublishedRequestPlane) error {
 		bundle, _ := plane.(*GenerationBundle)
+		var bindings map[string]nativeBinding
+		if bundle != nil {
+			bindings = bundle.execution.nativeBindings
+		}
 		available := func(backendID, ref string) bool {
-			if ref == "" && bundle != nil {
-				ref = bundle.execution.nativeBindings[backendID].ref
+			binding := bindings[backendID]
+			if ref == "" {
+				ref = binding.ref
 			}
-			return bundle.hasNativeBinding(backendID, ref)
+			return binding.valid(ref, time.Now())
 		}
 		if err := check(ctx, available); err != nil {
 			if err := ctx.Err(); err != nil {

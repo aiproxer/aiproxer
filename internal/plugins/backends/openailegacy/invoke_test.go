@@ -16,20 +16,34 @@ import (
 	"github.com/openai/openai-go/v3/option"
 )
 
+// orderedCall converts an ordinary legacy fixture to its ordered
+// item-authority equivalent via the production candidate adaptation, so
+// mapper tests exercise the ordered path at equal assertion strength.
+func orderedCall(t *testing.T, call aipapi.Call) aipapi.Call {
+	t.Helper()
+	target := aipapi.DefaultLegacyProjectionTarget(aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems), aipapi.ReasoningReplaySupport{Dialects: []aipapi.ReasoningDialect{aipapi.ReasoningDialectOpenAIChatTextV1}})
+	ordered, err := aipapi.AdaptCallForCandidate(aipapi.CloneCall(call), target)
+	if err != nil {
+		t.Fatalf("adapt fixture to ordered: %v", err)
+	}
+	if !ordered.HasItemAuthority() {
+		t.Fatal("fixture must carry item authority after adaptation")
+	}
+	return ordered
+}
+
 func TestParamsForCall_textOnly(t *testing.T) {
 	t.Parallel()
 	call := aipapi.Call{
-		ID: "t1",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hello")},
-		}},
+		ID:    "t1",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 		Route: aipapi.RouteIntent{Selector: "openai-legacy:gpt-4o-mini"},
 	}
 	cand := routing.AttemptCandidate{
 		Primary: routing.Primary{Backend: "openai-legacy", Model: "gpt-4o-mini"},
 		Key:     "openai-legacy:gpt-4o-mini",
 	}
+	call = orderedCall(t, call)
 	p, err := backend.ParamsForCall(&call, cand)
 	if err != nil {
 		t.Fatal(err)
@@ -49,13 +63,11 @@ func TestParamsForCall_textOnly(t *testing.T) {
 func TestParamsForCall_includesStreamUsageByDefault(t *testing.T) {
 	t.Parallel()
 	call := aipapi.Call{
-		ID: "usage-default",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hello")},
-		}},
+		ID:    "usage-default",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "gpt-4o-mini"}}
+	call = orderedCall(t, call)
 	p, err := backend.ParamsForCall(&call, cand)
 	if err != nil {
 		t.Fatal(err)
@@ -73,14 +85,12 @@ func TestParamsForCall_streamUsageCannotBeDisabledByExtension(t *testing.T) {
 	t.Parallel()
 	streamOpts, _ := json.Marshal(map[string]bool{"include_usage": false})
 	call := aipapi.Call{
-		ID: "usage-disabled",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hello")},
-		}},
+		ID:         "usage-disabled",
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 		Extensions: map[string]json.RawMessage{"openailegacy.stream_options": streamOpts},
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "gpt-4o-mini"}}
+	call = orderedCall(t, call)
 	p, err := backend.ParamsForCall(&call, cand)
 	if err != nil {
 		t.Fatal(err)
@@ -98,14 +108,12 @@ func TestParamsForCall_modelFromExtensions(t *testing.T) {
 	t.Parallel()
 	rawModel, _ := json.Marshal("gpt-4o-mini")
 	call := aipapi.Call{
-		ID: "t2",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("x")},
-		}},
+		ID:         "t2",
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}}}},
 		Extensions: map[string]json.RawMessage{"openailegacy.model": rawModel},
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Backend: "openai-legacy"}}
+	call = orderedCall(t, call)
 	p, err := backend.ParamsForCall(&call, cand)
 	if err != nil {
 		t.Fatal(err)
@@ -119,14 +127,12 @@ func TestParamsForCall_forcesStreamUsage(t *testing.T) {
 	t.Parallel()
 	rawStreamOptions, _ := json.Marshal(map[string]bool{"include_usage": false})
 	call := aipapi.Call{
-		ID: "usage",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("x")},
-		}},
+		ID:         "usage",
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}}}},
 		Extensions: map[string]json.RawMessage{"openailegacy.stream_options": rawStreamOptions},
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Backend: "openai-legacy", Model: "gpt-4o-mini"}}
+	call = orderedCall(t, call)
 	p, err := backend.ParamsForCall(&call, cand)
 	if err != nil {
 		t.Fatal(err)
@@ -139,17 +145,11 @@ func TestParamsForCall_forcesStreamUsage(t *testing.T) {
 func TestParamsForCall_multimodalParts(t *testing.T) {
 	t.Parallel()
 	call := aipapi.Call{
-		ID: "t3",
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser,
-			Parts: []aipapi.Part{
-				aipapi.TextPart("describe"),
-				{Kind: aipapi.PartImageRef, ImageRef: "data:image/png;base64,AAA"},
-				aipapi.FilePart("data:application/pdf;base64,QUFB", "application/pdf", "minimal.pdf"),
-			},
-		}},
+		ID:    "t3",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "describe"}, {Kind: aipapi.ContentPartImageRef, ImageRef: "data:image/png;base64,AAA"}, {Kind: aipapi.ContentPartFileRef, FileRef: "data:application/pdf;base64,QUFB", FileMIME: "application/pdf", FileName: "minimal.pdf"}}}},
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "gpt-4o-mini"}}
+	call = orderedCall(t, call)
 	p, err := backend.ParamsForCall(&call, cand)
 	if err != nil {
 		t.Fatal(err)
@@ -171,11 +171,8 @@ func TestParamsForCall_generationOptions(t *testing.T) {
 	maxTokens := 128
 	parallel := false
 	call := aipapi.Call{
-		ID: "t4",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("x")},
-		}},
+		ID:    "t4",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}}}},
 		Options: aipapi.GenerationOptions{
 			Temperature:       &temp,
 			TopP:              &top,
@@ -184,6 +181,7 @@ func TestParamsForCall_generationOptions(t *testing.T) {
 		},
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "gpt-4o-mini"}}
+	call = orderedCall(t, call)
 	p, err := backend.ParamsForCall(&call, cand)
 	if err != nil {
 		t.Fatal(err)
@@ -204,9 +202,10 @@ func TestParamsForCall_generationOptions(t *testing.T) {
 func TestParamsForCall_verbosityIsTopLevel(t *testing.T) {
 	t.Parallel()
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("x")}}},
-		Options:  aipapi.GenerationOptions{Verbosity: aipapi.VerbosityHigh},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}}}},
+		Options: aipapi.GenerationOptions{Verbosity: aipapi.VerbosityHigh},
 	}
+	call = orderedCall(t, call)
 	p, err := backend.ParamsForCall(&call, routing.AttemptCandidate{Primary: routing.Primary{Model: "gpt-4o-mini"}})
 	if err != nil {
 		t.Fatal(err)
@@ -224,11 +223,8 @@ func TestParamsForCall_toolsAndToolChoiceWireJSON(t *testing.T) {
 	t.Parallel()
 	schema := json.RawMessage(`{"type":"object","properties":{"loc":{"type":"string"}}}`)
 	call := aipapi.Call{
-		ID: "tools",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("weather?")},
-		}},
+		ID:    "tools",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "weather?"}}}},
 		Tools: []aipapi.ToolDef{{
 			Name:        "get_weather",
 			Description: "Weather tool",
@@ -237,6 +233,7 @@ func TestParamsForCall_toolsAndToolChoiceWireJSON(t *testing.T) {
 		ToolChoice: aipapi.ToolChoice{Mode: aipapi.ToolChoiceRequired, Name: "get_weather"},
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "gpt-4o-mini"}}
+	call = orderedCall(t, call)
 	p, err := backend.ParamsForCall(&call, cand)
 	if err != nil {
 		t.Fatal(err)
@@ -257,20 +254,11 @@ func TestParamsForCall_toolsAndToolChoiceWireJSON(t *testing.T) {
 func TestParamsForCall_toolResultMessage(t *testing.T) {
 	t.Parallel()
 	call := aipapi.Call{
-		ID: "tool-msg",
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("run tool")}},
-			{
-				Role: aipapi.RoleTool,
-				Parts: []aipapi.Part{{
-					Kind:       aipapi.PartToolResult,
-					ToolCallID: "call_abc",
-					Content:    []byte(`{"temp":72}`),
-				}},
-			},
-		},
+		ID:    "tool-msg",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "run tool"}}}, {Kind: aipapi.ItemKindToolCall, ID: "m2", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "call_abc", Name: "tool", Arguments: string([]byte(`{}`))}}, {Kind: aipapi.ItemKindToolResult, ID: "m3", Status: aipapi.ItemStatusCompleted, ToolResult: &aipapi.ToolResultItem{CallID: "call_abc", Output: string([]byte(`{"temp":72}`)), RawOutput: true}}},
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "gpt-4o-mini"}}
+	call = orderedCall(t, call)
 	p, err := backend.ParamsForCall(&call, cand)
 	if err != nil {
 		t.Fatal(err)
@@ -332,42 +320,32 @@ func TestParamsForCall_everyCanonicalRoleMapsToItsWireRole(t *testing.T) {
 
 	cases := []struct {
 		name     string
-		role     aipapi.Role
-		parts    []aipapi.Part
+		items    []aipapi.Item
 		wantRole string
 	}{
 		{
 			name:     "user",
-			role:     aipapi.RoleUser,
-			parts:    []aipapi.Part{aipapi.TextPart("U")},
+			items:    []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "U"}}}},
 			wantRole: "user",
 		},
 		{
 			name:     "system",
-			role:     aipapi.RoleSystem,
-			parts:    []aipapi.Part{aipapi.TextPart("S")},
+			items:    []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleSystem, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "S"}}}},
 			wantRole: "system",
 		},
 		{
 			name:     "developer",
-			role:     aipapi.RoleDeveloper,
-			parts:    []aipapi.Part{aipapi.TextPart("D")},
+			items:    []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleDeveloper, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "D"}}}},
 			wantRole: "developer",
 		},
 		{
 			name:     "assistant",
-			role:     aipapi.RoleAssistant,
-			parts:    []aipapi.Part{aipapi.TextPart("A")},
+			items:    []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "A"}}}},
 			wantRole: "assistant",
 		},
 		{
-			name: "tool",
-			role: aipapi.RoleTool,
-			parts: []aipapi.Part{{
-				Kind:       aipapi.PartToolResult,
-				ToolCallID: "call_role_map",
-				Content:    []byte(`{"ok":true}`),
-			}},
+			name:     "tool",
+			items:    []aipapi.Item{{Kind: aipapi.ItemKindToolResult, ID: "m1", Status: aipapi.ItemStatusCompleted, ToolResult: &aipapi.ToolResultItem{CallID: "call_role_map", Output: string([]byte(`{"ok":true}`)), RawOutput: true}, MessageEnvelope: &aipapi.MessageEnvelope{GroupID: "role-map-tool", Index: 0, Count: 1, Origin: aipapi.MessageOriginMessages, Role: aipapi.RoleTool, ToolCorrelationUnavailable: true}}},
 			wantRole: "tool",
 		},
 	}
@@ -376,13 +354,13 @@ func TestParamsForCall_everyCanonicalRoleMapsToItsWireRole(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			call := aipapi.Call{
-				ID:       "role-map-" + tc.name,
-				Messages: []aipapi.Message{{Role: tc.role, Parts: tc.parts}},
+				ID:    "role-map-" + tc.name,
+				Items: tc.items,
 			}
 			cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "gpt-4o-mini"}}
 			p, err := backend.ParamsForCall(&call, cand)
 			if err != nil {
-				t.Fatalf("canonical role %q must be encodable, got error: %v", tc.role, err)
+				t.Fatalf("canonical role %q must be encodable, got error: %v", tc.wantRole, err)
 			}
 			raw, err := json.Marshal(p)
 			if err != nil {
@@ -397,10 +375,10 @@ func TestParamsForCall_everyCanonicalRoleMapsToItsWireRole(t *testing.T) {
 				t.Fatalf("decode wire params %s: %v", raw, err)
 			}
 			if len(decoded.Messages) != 1 {
-				t.Fatalf("canonical role %q produced %d wire messages, want 1; wire=%s", tc.role, len(decoded.Messages), raw)
+				t.Fatalf("canonical role %q produced %d wire messages, want 1; wire=%s", tc.wantRole, len(decoded.Messages), raw)
 			}
 			if got := decoded.Messages[0].Role; got != tc.wantRole {
-				t.Fatalf("canonical role %q mapped to wire role %q, want %q; wire=%s", tc.role, got, tc.wantRole, raw)
+				t.Fatalf("canonical role %q mapped to wire role %q, want %q; wire=%s", tc.wantRole, got, tc.wantRole, raw)
 			}
 		})
 	}

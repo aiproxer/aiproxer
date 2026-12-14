@@ -588,11 +588,11 @@ func (h lateMutateRtx) Handle(ctx context.Context, call *aipapi.Call, _ request.
 	}()
 	<-ctx.Done()
 	<-h.unblock
-	if len(call.Messages) > 0 && len(call.Messages[0].Parts) > 0 {
+	if len(call.Items) > 0 && len(call.Items[0].Content) > 0 {
 		if h.mutated != nil {
 			*h.mutated = true
 		}
-		call.Messages[0].Parts[0].Text = "late-mutation-after-timeout"
+		call.Items[0].Content[0].Text = "late-mutation-after-timeout"
 	}
 	return ctx.Err()
 }

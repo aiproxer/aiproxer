@@ -42,6 +42,9 @@ func postResponsesAuth(t *testing.T, h http.Handler, model, bearer string) strin
 // matching validation filter Reload.*Dynamic|Generic|Discovered|NoInstall|NoWatcher.
 
 func TestReloadDynamic_FrontendFeatureAuthRouteAliasModelLimitsRecompose(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipped in short mode (slow); run without -short for full coverage")
+	}
 	t.Parallel()
 	keysOld := []config.AuthLocalAPIKeyRecord{{KeyID: "k1", PrincipalID: "user-a", Key: "dynamic-old-key-16chars"}}
 	keysNew := []config.AuthLocalAPIKeyRecord{{KeyID: "k2", PrincipalID: "user-b", Key: "dynamic-new-key-16chars"}}
@@ -205,6 +208,9 @@ models:
 }
 
 func TestReloadDynamic_DiscoveredFrozen_NoInstallNoWatcher(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipped in short mode (slow); run without -short for full coverage")
+	}
 	t.Parallel()
 	reg := pluginreg.NewRegistry()
 	if err := standardplugins.InstallStandardBundleOn(reg, standardplugins.UpstreamAPIKeys{}); err != nil {

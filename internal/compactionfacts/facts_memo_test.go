@@ -93,10 +93,7 @@ func TestCompactionMemoEquivalenceAcrossTurnShapes(t *testing.T) {
 		Invocation:   aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions},
 		Tools:        []aipapi.ToolDef{{Name: "lookup"}},
 		Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("system context")}}},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("first user turn")}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("ordinary reply with a session summary to preserve context")}},
-		},
+		Items:        []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "first user turn"}}}, {Kind: aipapi.ItemKindMessage, ID: "m2", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "ordinary reply with a session summary to preserve context"}}}},
 	}
 
 	rich := aipapi.Call{Items: []aipapi.Item{

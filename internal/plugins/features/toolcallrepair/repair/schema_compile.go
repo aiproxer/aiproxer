@@ -1,7 +1,6 @@
 package repair
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"strings"
@@ -70,24 +69,32 @@ func (s *CompiledSchema) validateWithMaxArgs(ctx context.Context, argsJSON []byt
 	if maxArgsBytes <= 0 {
 		maxArgsBytes = DefaultMaxArgsBytes
 	}
-	if err := preflightArgsJSON(ctx, argsJSON, maxArgsBytes); err != nil {
+	inst, err := decodeArgsJSONPreflighted(ctx, argsJSON, maxArgsBytes)
+	if err != nil {
 		return err
 	}
-	if !jsoncodec.Valid(argsJSON) {
-		return schemaErr(SchemaKindMalformed, ReasonMalformedJSON, "")
+	return s.validateInstance(ctx, inst)
+}
+
+// validateInstance validates a materialized args value. Callers must hand it a
+// value produced by decodeArgsJSONPreflighted (or an equivalent bounded walk)
+// under the same effective policy.
+func (s *CompiledSchema) validateInstance(ctx context.Context, inst any) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = schemaErr(SchemaKindInvalid, ReasonValidatePanic, "")
+		}
+	}()
+	if s == nil || s.schema == nil {
+		return schemaErr(SchemaKindInvalid, ReasonInvalidSchema, "")
 	}
-	inst, err := unmarshalSchemaJSON(argsJSON)
-	if err != nil {
-		return schemaErr(SchemaKindMalformed, ReasonMalformedJSON, "")
+	if err := ctx.Err(); err != nil {
+		return schemaErr(SchemaKindInvalid, ReasonCanceled, "")
 	}
 	if err := s.schema.Validate(inst); err != nil {
 		return mapValidationError(err)
 	}
 	return nil
-}
-
-func unmarshalSchemaJSON(raw []byte) (any, error) {
-	return jsonschema.UnmarshalJSON(bytes.NewReader(raw))
 }
 
 func mapCompileError(err error) error {

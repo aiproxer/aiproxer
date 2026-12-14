@@ -119,7 +119,7 @@ func TestLargePayload33_RequestPartChainOccupiedBlocksWithoutWireContract(t *tes
 	suffixer := &stubReqPart{
 		id: "lp33-suffix", order: 1,
 		fn: func(_ context.Context, call *aipapi.Call, _ sdk.PartMeta) error {
-			call.Messages[0].Parts[0].Text += " [lp33]"
+			call.Items[0].Content[0].Text += " [lp33]"
 			return nil
 		},
 	}
@@ -128,11 +128,11 @@ func TestLargePayload33_RequestPartChainOccupiedBlocksWithoutWireContract(t *tes
 		t.Fatalf("request-part chain must report occupied, got requestParts=%d", r)
 	}
 	call := testCall()
-	before := call.Messages[0].Parts[0].Text
+	before := call.Items[0].Content[0].Text
 	if err := bus.RunRequestPartHooks(context.Background(), call, sdk.PartMeta{}); err != nil {
 		t.Fatalf("RunRequestPartHooks: %v", err)
 	}
-	if got := call.Messages[0].Parts[0].Text; got != before+" [lp33]" {
+	if got := call.Items[0].Content[0].Text; got != before+" [lp33]" {
 		t.Fatalf("occupied request-part chain must mutate request content, got %q", got)
 	}
 }
@@ -195,8 +195,8 @@ func TestLargePayload33_ResponseChainProvesNoRequestContentDependency(t *testing
 
 	// Two distinct request contents exist but are never passed to the response
 	// chain: the runner signature accepts only the response event.
-	requestA := &aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("request-content-A")}}}}
-	requestB := &aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("request-content-B-with-different-bytes")}}}}
+	requestA := &aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "request-content-A"}}}}}
+	requestB := &aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "request-content-B-with-different-bytes"}}}}}
 	_ = requestA
 	_ = requestB
 
@@ -214,10 +214,10 @@ func TestLargePayload33_ResponseChainProvesNoRequestContentDependency(t *testing
 
 	// The held request calls are untouched: the response chain has no Call
 	// handle to mutate.
-	if got := requestA.Messages[0].Parts[0].Text; got != "request-content-A" {
+	if got := requestA.Items[0].Content[0].Text; got != "request-content-A" {
 		t.Fatalf("response-only chain must not mutate request content, got %q", got)
 	}
-	if got := requestB.Messages[0].Parts[0].Text; got != "request-content-B-with-different-bytes" {
+	if got := requestB.Items[0].Content[0].Text; got != "request-content-B-with-different-bytes" {
 		t.Fatalf("response-only chain must not mutate request content, got %q", got)
 	}
 }

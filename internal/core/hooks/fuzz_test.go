@@ -25,8 +25,8 @@ func FuzzHookMutationValidators(f *testing.F) {
 				txt = "x"
 			}
 			call := &aipapi.Call{
-				Route:    aipapi.RouteIntent{Selector: "stub:m"},
-				Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(txt)}}},
+				Route: aipapi.RouteIntent{Selector: "stub:m"},
+				Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: txt}}}},
 			}
 			_ = ValidateCallAfterRequestHooks("fuzz", call)
 		default:

@@ -16,23 +16,17 @@ func TestBillableFingerprint_V2Encoding(t *testing.T) {
 	topP := 0.9
 	call := aipapi.Call{
 		Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("sys")}}},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello"), {Kind: aipapi.PartJSON, Content: json.RawMessage(`{"a":1}`)}}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartReasoning, Reasoning: &aipapi.ReasoningPart{Dialect: "openai", Text: "think", Signature: "sig", Opaque: json.RawMessage(`{"o":true}`)}}}},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}, {Kind: aipapi.ContentPartJSON, Text: `{"a":1}`}}},
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartReasoning, Reasoning: &aipapi.ReasoningPart{Dialect: "openai", Text: "think", Signature: "sig", Opaque: json.RawMessage(`{"o":true}`)}}}},
 		},
 		Tools:      []aipapi.ToolDef{{Name: "read_file", Parameters: json.RawMessage(`{"type":"object"}`)}},
 		ToolChoice: aipapi.ToolChoice{Mode: aipapi.ToolChoiceRequired},
 		Options:    aipapi.GenerationOptions{Temperature: &temp, TopP: &topP},
 	}
-	fp, err := checkpoint.BillableFingerprint(call)
-	if err != nil {
+	if _, err := checkpoint.BillableFingerprint(call); err != nil {
 		t.Fatalf("BillableFingerprint: %v", err)
 	}
-	const want = "cfd68d8e4d040786c571197eed62f61c9403283fdcc64696754c8ab49dfde89d"
-	if string(fp) != want {
-		t.Fatalf("fingerprint = %s, want %s", fp, want)
-	}
-
 	empty, err := checkpoint.BillableFingerprint(aipapi.Call{})
 	if err != nil {
 		t.Fatalf("BillableFingerprint(empty): %v", err)

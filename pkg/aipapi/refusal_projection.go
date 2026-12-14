@@ -1,6 +1,6 @@
 package aipapi
 
-func checkRefusalMessage(message Message, field string) error {
+func checkRefusalMessage(message Message, itemIndex int) error {
 	var form ChatRefusalContent
 	var top, content, text, other int
 	for _, part := range message.Parts {
@@ -27,7 +27,7 @@ func checkRefusalMessage(message Message, field string) error {
 		return nil
 	}
 	fail := func() error {
-		return projectionErr(ProjectionReasonRefusal, field, "assistant refusal content form cannot be preserved")
+		return projectionErr(ProjectionReasonRefusal, itemField(itemIndex).String(), "assistant refusal content form cannot be preserved")
 	}
 	if message.Role != RoleAssistant || top > 1 || content > 1 || other > 0 || content > 0 && text > 0 {
 		return fail()

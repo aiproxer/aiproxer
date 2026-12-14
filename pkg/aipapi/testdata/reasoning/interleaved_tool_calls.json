@@ -1,12 +1,14 @@
 {
-  "Messages": [
+  "Items": [
     {
+      "Kind": "message",
       "Role": "user",
-      "Parts": [{ "Kind": "text", "Text": "use tools" }]
+      "Content": [{ "Kind": "text", "Text": "use tools" }]
     },
     {
+      "Kind": "message",
       "Role": "assistant",
-      "Parts": [
+      "Content": [
         {
           "Kind": "reasoning",
           "Reasoning": {
@@ -15,15 +17,21 @@
             "Signature": "sig_before_tool"
           }
         },
-        { "Kind": "text", "Text": "Checking weather." },
-        {
-          "Kind": "json",
-          "Content": {
-            "tool_use_id": "toolu_01",
-            "name": "get_weather",
-            "input": { "city": "NYC" }
-          }
-        },
+        { "Kind": "text", "Text": "Checking weather." }
+      ]
+    },
+    {
+      "Kind": "tool_call",
+      "tool_call": {
+        "call_id": "toolu_01",
+        "name": "get_weather",
+        "arguments": "{\"tool_use_id\":\"toolu_01\",\"name\":\"get_weather\",\"input\":{\"city\":\"NYC\"}}"
+      }
+    },
+    {
+      "Kind": "message",
+      "Role": "assistant",
+      "Content": [
         {
           "Kind": "reasoning",
           "Reasoning": {
@@ -35,19 +43,18 @@
       ]
     },
     {
-      "Role": "tool",
-      "Parts": [
-        {
-          "Kind": "tool_result",
-          "ToolCallID": "toolu_01",
-          "ToolName": "get_weather",
-          "Content": { "temp_c": 21 }
-        }
-      ]
+      "Kind": "tool_result",
+      "tool_result": {
+        "call_id": "toolu_01",
+        "name": "get_weather",
+        "raw_output": true,
+        "output": "{\"temp_c\":21}"
+      }
     },
     {
+      "Kind": "message",
       "Role": "assistant",
-      "Parts": [
+      "Content": [
         {
           "Kind": "reasoning",
           "Reasoning": {

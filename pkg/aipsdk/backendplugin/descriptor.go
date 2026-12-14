@@ -5,9 +5,11 @@ import (
 	"strings"
 )
 
-// Validate reports whether the descriptor is a valid v1 export table.
+// Validate reports whether the descriptor is a valid export table for its
+// logical major (2 ordered-only). A major-2 descriptor must declare
+// FeatureOrderedItems.
 func (d PluginDescriptor) Validate() error {
-	if d.ProtocolMajor != ProtocolMajorV1 {
+	if !SupportedProtocolMajor(d.ProtocolMajor) {
 		return ErrInvalidDescriptor
 	}
 	if strings.TrimSpace(d.PluginID) == "" || strings.TrimSpace(d.Version) == "" {
@@ -16,8 +18,14 @@ func (d PluginDescriptor) Validate() error {
 	if len(d.Factories) == 0 {
 		return ErrInvalidDescriptor
 	}
-	if _, err := indexFeatures(d.Features); err != nil {
+	featuresByName, err := indexFeatures(d.Features)
+	if err != nil {
 		return err
+	}
+	if d.ProtocolMajor == ProtocolMajorV2 {
+		if _, ok := featuresByName[FeatureOrderedItems]; !ok {
+			return fmt.Errorf("%w: %w: feature %q", ErrInvalidDescriptor, ErrMajor2OrderedItemsRequired, FeatureOrderedItems)
+		}
 	}
 	seen := map[string]struct{}{}
 	for _, f := range d.Factories {

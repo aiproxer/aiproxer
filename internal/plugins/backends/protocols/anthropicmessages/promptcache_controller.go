@@ -20,6 +20,17 @@ const apiVersion = "2023-06-01"
 const (
 	minimumRenewalOutputTokens = 0
 	defaultMaxTargetBytes      = 1 << 20
+	// defaultMaxTargets bounds retained renewal targets. Release is driven
+	// by the keepwarm consumer, which may be disabled or absent while cache
+	// enrollment still issues targets; without a bound every issued target
+	// (up to defaultMaxTargetBytes of snapshot) is retained for the
+	// controller lifetime. Evicted handles renew as stale.
+	defaultMaxTargets = 2048
+	// defaultMaxTotalBytes bounds the total retained snapshot bytes across
+	// all targets; the per-target and count bounds alone would allow
+	// defaultMaxTargets * defaultMaxTargetBytes (2 GiB) of retained heap.
+	// Expired targets are swept on issue before oldest-first eviction.
+	defaultMaxTotalBytes = 64 << 20
 )
 
 var (
@@ -77,6 +88,17 @@ type CacheControllerConfig struct {
 	HTTPClient     *http.Client
 	ResolveAPIKey  func(context.Context, CacheTarget) (string, error)
 	MaxTargetBytes int
+	// MaxTargets bounds retained renewal targets; non-positive means defaultMaxTargets.
+	MaxTargets int
+	// MaxTotalBytes bounds total retained snapshot bytes; non-positive means defaultMaxTotalBytes.
+	MaxTotalBytes int
+}
+
+type cacheTargetEntry struct {
+	target    CacheTarget
+	seq       uint64
+	bytes     int
+	expiresAt time.Time
 }
 
 type CacheController struct {
@@ -85,9 +107,12 @@ type CacheController struct {
 	httpClient    *http.Client
 	resolveAPIKey func(context.Context, CacheTarget) (string, error)
 	maxBodyBytes  int
+	maxTargets    int
+	maxTotalBytes int
 	mu            sync.Mutex
 	next          uint64
-	targets       map[string]CacheTarget
+	targets       map[string]cacheTargetEntry
+	totalBytes    int
 }
 
 func NewCacheController(cfg CacheControllerConfig) (*CacheController, error) {
@@ -102,10 +127,19 @@ func NewCacheController(cfg CacheControllerConfig) (*CacheController, error) {
 	if maxBody <= 0 {
 		maxBody = defaultMaxTargetBytes
 	}
+	maxTargets := cfg.MaxTargets
+	if maxTargets <= 0 {
+		maxTargets = defaultMaxTargets
+	}
+	maxTotal := cfg.MaxTotalBytes
+	if maxTotal <= 0 {
+		maxTotal = defaultMaxTotalBytes
+	}
 	return &CacheController{
 		baseURL: strings.TrimRight(cfg.BaseURL, "/"), apiKey: cfg.APIKey,
 		httpClient: client, resolveAPIKey: cfg.ResolveAPIKey,
-		maxBodyBytes: maxBody, targets: make(map[string]CacheTarget),
+		maxBodyBytes: maxBody, maxTargets: maxTargets, maxTotalBytes: maxTotal,
+		targets: make(map[string]cacheTargetEntry),
 	}, nil
 }
 
@@ -141,10 +175,26 @@ func (c *CacheController) IssueTarget(target CacheTarget, observedAt time.Time) 
 	if len(snapshotBytes) > c.maxBodyBytes {
 		return promptcache.Observation{}, promptcache.ErrOversized
 	}
+	if c.maxTotalBytes > 0 && len(snapshotBytes) > c.maxTotalBytes {
+		return promptcache.Observation{}, promptcache.ErrOversized
+	}
 	c.mu.Lock()
+	c.sweepExpiredTargetsLocked(observedAt)
 	c.next++
 	handle := promptcache.Handle(fmt.Sprintf("anthropic-target-%d", c.next))
-	c.targets[string(handle)] = target
+	if c.maxTargets > 0 {
+		for len(c.targets) >= c.maxTargets {
+			c.evictOldestTargetLocked()
+		}
+	}
+	for c.maxTotalBytes > 0 && len(c.targets) > 0 && c.totalBytes+len(snapshotBytes) > c.maxTotalBytes {
+		c.evictOldestTargetLocked()
+	}
+	ttl, _ := time.ParseDuration(target.TTL)
+	c.targets[string(handle)] = cacheTargetEntry{
+		target: target, seq: c.next, bytes: len(snapshotBytes), expiresAt: observedAt.Add(ttl),
+	}
+	c.totalBytes += len(snapshotBytes)
 	c.mu.Unlock()
 	return c.observation(handle, target, observedAt), nil
 }
@@ -196,11 +246,12 @@ func (c *CacheController) Renew(ctx context.Context, req promptcache.RenewReques
 		return promptcache.RenewResponse{}, err
 	}
 	c.mu.Lock()
-	target, ok := c.targets[string(req.Handle)]
+	entry, ok := c.targets[string(req.Handle)]
 	c.mu.Unlock()
 	if !ok {
 		return promptcache.RenewResponse{}, promptcache.ErrStaleHandle
 	}
+	target := entry.target
 	key := c.apiKey
 	if c.resolveAPIKey != nil {
 		var err error
@@ -254,6 +305,19 @@ func (c *CacheController) Renew(ctx context.Context, req promptcache.RenewReques
 	if status == promptcache.Renewed || status == promptcache.ColdRecreated {
 		now := time.Now().UTC()
 		result.Observation = new(c.observation(req.Handle, target, now))
+		// A successful renewal makes the handle recently active under its
+		// sliding expiry; refresh its eviction recency so actively renewed
+		// handles are not evicted ahead of never-renewed ones. A handle
+		// released or evicted during the HTTP call stays absent.
+		c.mu.Lock()
+		if entry, ok := c.targets[string(req.Handle)]; ok {
+			c.next++
+			entry.seq = c.next
+			ttl, _ := time.ParseDuration(target.TTL)
+			entry.expiresAt = now.Add(ttl)
+			c.targets[string(req.Handle)] = entry
+		}
+		c.mu.Unlock()
 	}
 	return promptcache.RenewResponse{Result: result, Accounting: accounting}, nil
 }
@@ -361,11 +425,40 @@ func (c *CacheController) Release(_ context.Context, req promptcache.ReleaseRequ
 		return err
 	}
 	c.mu.Lock()
-	delete(c.targets, string(req.Handle))
+	if entry, ok := c.targets[string(req.Handle)]; ok {
+		c.totalBytes -= entry.bytes
+		delete(c.targets, string(req.Handle))
+	}
 	c.mu.Unlock()
 	return nil
 }
 
 func (c *CacheController) TargetCount() int { c.mu.Lock(); defer c.mu.Unlock(); return len(c.targets) }
+
+// evictOldestTargetLocked drops the longest-retained target. Caller holds c.mu.
+func (c *CacheController) evictOldestTargetLocked() {
+	var oldest string
+	var minSeq uint64
+	for handle, entry := range c.targets {
+		if oldest == "" || entry.seq < minSeq {
+			oldest, minSeq = handle, entry.seq
+		}
+	}
+	if oldest != "" {
+		c.totalBytes -= c.targets[oldest].bytes
+		delete(c.targets, oldest)
+	}
+}
+
+// sweepExpiredTargetsLocked drops targets whose sliding expiry has passed
+// relative to now. Caller holds c.mu.
+func (c *CacheController) sweepExpiredTargetsLocked(now time.Time) {
+	for handle, entry := range c.targets {
+		if !entry.expiresAt.IsZero() && !now.Before(entry.expiresAt) {
+			c.totalBytes -= entry.bytes
+			delete(c.targets, handle)
+		}
+	}
+}
 
 var _ promptcache.Controller = (*CacheController)(nil)

@@ -14,14 +14,14 @@ func TestCatalog_DuplicatePluginAndExportConflict(t *testing.T) {
 	d1 := discovery.Descriptor{
 		SafeID: "r/a.json", Status: discovery.StatusDiscovered,
 		Manifest: sdkmanifest.Manifest{
-			PluginID: "io.dup", ProtocolMajor: 1, ProtocolMinMinor: 0, ProtocolMaxMinor: 1,
+			PluginID: "io.dup", ProtocolMajor: 2, ProtocolMinMinor: 0, ProtocolMaxMinor: 1,
 			Exports: []sdkmanifest.Export{{Kind: "shared"}},
 		},
 	}
 	d2 := discovery.Descriptor{
 		SafeID: "r/b.json", Status: discovery.StatusDiscovered,
 		Manifest: sdkmanifest.Manifest{
-			PluginID: "io.dup", ProtocolMajor: 1, ProtocolMinMinor: 0, ProtocolMaxMinor: 1,
+			PluginID: "io.dup", ProtocolMajor: 2, ProtocolMinMinor: 0, ProtocolMaxMinor: 1,
 			Exports: []sdkmanifest.Export{{Kind: "other"}},
 		},
 	}
@@ -31,7 +31,7 @@ func TestCatalog_DuplicatePluginAndExportConflict(t *testing.T) {
 			"r/a.json": {Reason: trust.ReasonOK, Artifact: &trust.VerifiedArtifact{}},
 			"r/b.json": {Reason: trust.ReasonOK, Artifact: &trust.VerifiedArtifact{}},
 		},
-		HostMajor: 1, HostMinor: 0,
+		HostMajor: 2, HostMinor: 0,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -52,7 +52,7 @@ func TestCatalog_BuiltinCollisionAndEnabledFatal(t *testing.T) {
 	d := discovery.Descriptor{
 		SafeID: "r/c.json", Status: discovery.StatusDiscovered,
 		Manifest: sdkmanifest.Manifest{
-			PluginID: "io.c", ProtocolMajor: 1, ProtocolMinMinor: 0, ProtocolMaxMinor: 1,
+			PluginID: "io.c", ProtocolMajor: 2, ProtocolMinMinor: 0, ProtocolMaxMinor: 1,
 			Exports: []sdkmanifest.Export{{Kind: "openai-responses"}},
 		},
 	}
@@ -61,7 +61,7 @@ func TestCatalog_BuiltinCollisionAndEnabledFatal(t *testing.T) {
 		TrustBySafe:  map[string]trust.VerifyResult{"r/c.json": {Reason: trust.ReasonOK, Artifact: &trust.VerifiedArtifact{}}},
 		BuiltinKinds: []string{"openai-responses"},
 		EnabledKinds: []string{"openai-responses"},
-		HostMajor:    1, HostMinor: 0,
+		HostMajor:    2, HostMinor: 0,
 	})
 	if err == nil {
 		t.Fatal("expected enabled unresolved")
@@ -73,7 +73,7 @@ func TestCatalog_InvalidUnusedNonFatal(t *testing.T) {
 	d := discovery.Descriptor{SafeID: "r/bad.json", Status: discovery.StatusInvalid, Reason: "parse_failed"}
 	snap, err := catalog.Resolve(catalog.Input{
 		Discovered: []discovery.Descriptor{d},
-		HostMajor:  1, HostMinor: 0,
+		HostMajor:  2, HostMinor: 0,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -89,7 +89,7 @@ func TestCatalog_StrictInvalidFatal(t *testing.T) {
 	_, err := catalog.Resolve(catalog.Input{
 		Discovered: []discovery.Descriptor{d},
 		Strict:     true,
-		HostMajor:  1, HostMinor: 0,
+		HostMajor:  2, HostMinor: 0,
 	})
 	if err == nil {
 		t.Fatal("expected strict error")
@@ -101,13 +101,13 @@ func TestCatalog_MissingTrustFailClosed(t *testing.T) {
 	d := discovery.Descriptor{
 		SafeID: "r/u.json", Status: discovery.StatusDiscovered,
 		Manifest: sdkmanifest.Manifest{
-			PluginID: "io.u", ProtocolMajor: 1, ProtocolMinMinor: 0, ProtocolMaxMinor: 1,
+			PluginID: "io.u", ProtocolMajor: 2, ProtocolMinMinor: 0, ProtocolMaxMinor: 1,
 			Exports: []sdkmanifest.Export{{Kind: "u"}},
 		},
 	}
 	snap, err := catalog.Resolve(catalog.Input{
 		Discovered: []discovery.Descriptor{d},
-		HostMajor:  1, HostMinor: 0,
+		HostMajor:  2, HostMinor: 0,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -122,14 +122,14 @@ func TestCatalog_ProtocolIncompatible(t *testing.T) {
 	d := discovery.Descriptor{
 		SafeID: "r/p.json", Status: discovery.StatusDiscovered,
 		Manifest: sdkmanifest.Manifest{
-			PluginID: "io.p", ProtocolMajor: 1, ProtocolMinMinor: 2, ProtocolMaxMinor: 3,
+			PluginID: "io.p", ProtocolMajor: 2, ProtocolMinMinor: 2, ProtocolMaxMinor: 3,
 			Exports: []sdkmanifest.Export{{Kind: "p"}},
 		},
 	}
 	snap, err := catalog.Resolve(catalog.Input{
 		Discovered:  []discovery.Descriptor{d},
 		TrustBySafe: map[string]trust.VerifyResult{"r/p.json": {Reason: trust.ReasonOK, Artifact: &trust.VerifiedArtifact{}}},
-		HostMajor:   1, HostMinor: 0,
+		HostMajor:   2, HostMinor: 0,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -144,14 +144,14 @@ func TestCatalog_OwnersDeepCopied(t *testing.T) {
 	d1 := discovery.Descriptor{
 		SafeID: "r/a.json", Status: discovery.StatusDiscovered,
 		Manifest: sdkmanifest.Manifest{
-			PluginID: "io.dup", ProtocolMajor: 1, ProtocolMinMinor: 0, ProtocolMaxMinor: 1,
+			PluginID: "io.dup", ProtocolMajor: 2, ProtocolMinMinor: 0, ProtocolMaxMinor: 1,
 			Exports: []sdkmanifest.Export{{Kind: "shared"}},
 		},
 	}
 	d2 := discovery.Descriptor{
 		SafeID: "r/b.json", Status: discovery.StatusDiscovered,
 		Manifest: sdkmanifest.Manifest{
-			PluginID: "io.dup", ProtocolMajor: 1, ProtocolMinMinor: 0, ProtocolMaxMinor: 1,
+			PluginID: "io.dup", ProtocolMajor: 2, ProtocolMinMinor: 0, ProtocolMaxMinor: 1,
 			Exports: []sdkmanifest.Export{{Kind: "other"}},
 		},
 	}
@@ -161,7 +161,7 @@ func TestCatalog_OwnersDeepCopied(t *testing.T) {
 			"r/a.json": {Reason: trust.ReasonOK, Artifact: &trust.VerifiedArtifact{}},
 			"r/b.json": {Reason: trust.ReasonOK, Artifact: &trust.VerifiedArtifact{}},
 		},
-		HostMajor: 1, HostMinor: 0,
+		HostMajor: 2, HostMinor: 0,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -183,7 +183,7 @@ func TestCatalog_OwnersDeepCopied(t *testing.T) {
 			"r/a.json": {Reason: trust.ReasonOK, Artifact: &trust.VerifiedArtifact{}},
 			"r/b.json": {Reason: trust.ReasonOK, Artifact: &trust.VerifiedArtifact{}},
 		},
-		HostMajor: 1, HostMinor: 0,
+		HostMajor: 2, HostMinor: 0,
 	})
 	if err != nil {
 		t.Fatal(err)

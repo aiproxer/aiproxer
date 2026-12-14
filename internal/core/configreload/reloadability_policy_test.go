@@ -620,3 +620,32 @@ func TestClassifySecureSessionRetentionDefaultSpellingIsEquivalent(t *testing.T)
 		t.Fatalf("spelling the default explicitly gave changes %v, error %v", changes, err)
 	}
 }
+
+func TestClassifySecureSessionStreamRecordingRequiresRestart(t *testing.T) {
+	t.Parallel()
+	active, candidate := baseConfig(), baseConfig()
+	candidate.SecureSession.StreamRecording = "per_delta"
+	_, err := configreload.Classify(active, candidate)
+	var restart *configreload.RestartRequiredError
+	if !errors.As(err, &restart) {
+		t.Fatalf("want restart-required error, got %v", err)
+	}
+	found := false
+	for _, f := range restart.RestartRequiredFields {
+		if f == "secure_session.stream_recording" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("restart fields = %v, want secure_session.stream_recording", restart.RestartRequiredFields)
+	}
+}
+
+func TestClassifySecureSessionStreamRecordingDefaultSpellingIsEquivalent(t *testing.T) {
+	t.Parallel()
+	active, candidate := baseConfig(), baseConfig()
+	candidate.SecureSession.StreamRecording = "boundary"
+	if changes, err := configreload.Classify(active, candidate); err != nil || len(changes) != 0 {
+		t.Fatalf("spelling the boundary default explicitly gave changes %v, error %v", changes, err)
+	}
+}

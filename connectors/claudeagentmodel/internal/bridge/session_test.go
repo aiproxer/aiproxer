@@ -2,7 +2,6 @@ package bridge
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -80,20 +79,16 @@ func firstTextPrefix(t *testing.T, call aipapi.Call) [32]byte {
 }
 
 func freshCall(text string) aipapi.Call {
-	return aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(text)}}}}
+	return aipapi.Call{Items: []aipapi.Item{s3UserItem(text)}}
 }
 
 func continuationCall(text, assistantText, toolID, name, args, result string) aipapi.Call {
-	parts := make([]aipapi.Part, 0, 2)
+	items := []aipapi.Item{s3UserItem(text)}
 	if assistantText != "" {
-		parts = append(parts, aipapi.TextPart(assistantText))
+		items = append(items, s3AssistantItem(assistantText))
 	}
-	parts = append(parts, aipapi.Part{Kind: aipapi.PartJSON, ToolCallID: toolID, ToolName: name, Content: json.RawMessage(args)})
-	return aipapi.Call{Messages: []aipapi.Message{
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(text)}},
-		{Role: aipapi.RoleAssistant, Parts: parts},
-		{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: toolID, Text: result}}},
-	}}
+	items = append(items, s3ToolCallItem(toolID, name, args), s3ToolResultItem(toolID, name, result))
+	return aipapi.Call{Items: items}
 }
 
 func eventKinds(events []aipapi.Event) []aipapi.EventKind {
@@ -551,12 +546,10 @@ func TestToolLoop_SecondCallInTheSameNativeTurn(t *testing.T) {
 	}
 	_ = resumed.Close()
 
-	second := aipapi.Call{Messages: append(append([]aipapi.Message(nil), first.Messages...),
-		aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-			aipapi.TextPart("got:contents"),
-			{Kind: aipapi.PartJSON, ToolCallID: "toolu_02SECOND", ToolName: "Bash", Content: json.RawMessage(`{"file_path":"z"}`)},
-		}},
-		aipapi.Message{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "toolu_02SECOND", Text: "ok"}}},
+	second := aipapi.Call{Items: append(append([]aipapi.Item(nil), first.Items...),
+		s3AssistantItem("got:contents"),
+		s3ToolCallItem("toolu_02SECOND", "Bash", `{"file_path":"z"}`),
+		s3ToolResultItem("toolu_02SECOND", "Bash", "ok"),
 	)}
 	secondPrefix, found, err := VisiblePrefixThroughCall(second, "toolu_02SECOND")
 	if err != nil || !found {

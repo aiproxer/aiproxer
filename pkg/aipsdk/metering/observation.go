@@ -1002,9 +1002,7 @@ func (o Observation) Canonical() (Observation, error) {
 			}
 			out.Charges[i].Amount = &n
 		}
-		slices.SortFunc(out.Charges[i].Covers, func(a, b ChargeCoverageRef) int {
-			return strings.Compare(coverageRefKey(a), coverageRefKey(b))
-		})
+		sortByComputedKey(out.Charges[i].Covers, coverageRefKey)
 	}
 	for i := range out.Evidence {
 		if out.Evidence[i].Path == "" {
@@ -1016,15 +1014,29 @@ func (o Observation) Canonical() (Observation, error) {
 		}
 		out.Evidence[i].Value = ""
 	}
-	slices.SortFunc(out.Measures, func(a, b Measure) int { return strings.Compare(a.Key.CanonicalKey(), b.Key.CanonicalKey()) })
+	sortByComputedKey(out.Measures, func(m Measure) string { return m.Key.CanonicalKey() })
 	slices.SortFunc(out.Charges, func(a, b ReportedCharge) int { return strings.Compare(a.ChargeItemID, b.ChargeItemID) })
-	slices.SortFunc(out.Supersedes, func(a, b ObservationRef) int {
-		return strings.Compare(observationRefKey(a), observationRefKey(b))
-	})
-	slices.SortFunc(out.Evidence, func(a, b SafeEvidenceField) int {
-		return strings.Compare(evidenceKey(a), evidenceKey(b))
-	})
+	sortByComputedKey(out.Supersedes, observationRefKey)
+	sortByComputedKey(out.Evidence, evidenceKey)
 	return out, nil
+}
+
+func sortByComputedKey[T any](items []T, key func(T) string) {
+	if len(items) < 2 {
+		return
+	}
+	type decorated struct {
+		key   string
+		value T
+	}
+	sorted := make([]decorated, len(items))
+	for i := range items {
+		sorted[i] = decorated{key: key(items[i]), value: items[i]}
+	}
+	slices.SortFunc(sorted, func(a, b decorated) int { return strings.Compare(a.key, b.key) })
+	for i := range sorted {
+		items[i] = sorted[i].value
+	}
 }
 
 func observationRefKey(ref ObservationRef) string {
@@ -1036,7 +1048,7 @@ func evidenceKey(field SafeEvidenceField) string {
 }
 
 func coverageRefKey(ref ChargeCoverageRef) string {
-	return ref.Ref.StoreID + "\x00" + ref.Ref.ObservationID + "\x00" + fmt.Sprint(ref.Ref.Revision) + "\x00" + ref.Ref.ChargeItemID + "\x00" + string(ref.Relation)
+	return ref.Ref.StoreID + "\x00" + ref.Ref.ObservationID + "\x00" + strconv.FormatUint(ref.Ref.Revision, 10) + "\x00" + ref.Ref.ChargeItemID + "\x00" + string(ref.Relation)
 }
 
 // CanonicalJSON serializes the normalized V2 envelope deterministically.

@@ -357,8 +357,8 @@ func TestToolSink_ConcurrentTurnsAreIsolated(t *testing.T) {
 // share one agent runtime.
 func TestRuntimeIdentity_SameOpeningNeverSharesRuntimeState(t *testing.T) {
 	t.Parallel()
-	first := &aipapi.Call{ID: "req-1", Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}}}
-	second := &aipapi.Call{ID: "req-2", Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}}}
+	first := &aipapi.Call{ID: "req-1", Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}}}
+	second := &aipapi.Call{ID: "req-2", Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}}}
 	if CallRuntimeIdentity(first) == CallRuntimeIdentity(second) {
 		t.Fatal("two requests with the same opening resolved to one runtime identity")
 	}

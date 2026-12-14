@@ -6,7 +6,8 @@ import (
 )
 
 func ExportPreflightSchemaJSON(ctx context.Context, schema []byte, limits SchemaLimits) error {
-	return preflightSchemaJSON(ctx, schema, limits)
+	_, err := decodeSchemaJSON(ctx, schema, limits, jsonWalkPreflight)
+	return err
 }
 
 func ExportPreflightArgsJSON(ctx context.Context, args []byte, maxArgsBytes int) error {
@@ -15,6 +16,10 @@ func ExportPreflightArgsJSON(ctx context.Context, args []byte, maxArgsBytes int)
 
 func ExportParseOrderedJSON(data []byte) (any, error) {
 	return parseOrderedJSON(data)
+}
+
+func ExportPreflightParseOrderedJSON(ctx context.Context, args []byte, maxArgsBytes int) (any, error) {
+	return preflightParseArgsJSON(ctx, args, maxArgsBytes)
 }
 
 func ExportRepairArgsJSON(ctx context.Context, args []byte, schema json.RawMessage, maxArgsBytes int, schemaLimits SchemaLimits) (out []byte, reason string, err error) {

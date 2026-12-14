@@ -18,11 +18,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiproxer/aiproxer/internal/testkit/capacity"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk"
 )
 
 type capacityClient struct {
-	plan     *CapacityPlan
+	plan     *capacity.CapacityPlan
 	baseURL  string
 	path     string
 	http     *http.Client
@@ -54,7 +55,7 @@ type capacitySample struct {
 	ErrorClass          string
 }
 
-func newCapacityClient(t *testing.T, plan *CapacityPlan, baseURL string, concurrency int, direct bool, sessionEpoch int) *capacityClient {
+func newCapacityClient(t *testing.T, plan *capacity.CapacityPlan, baseURL string, concurrency int, direct bool, sessionEpoch int) *capacityClient {
 	t.Helper()
 	path, err := plan.FrontendPath()
 	phase := "proxy"
@@ -410,7 +411,7 @@ func TestCapacityWorkerRejectsTerminalWithoutOutput(t *testing.T) {
 				_, _ = w.Write([]byte(tc.stream))
 			}))
 			defer server.Close()
-			plan := minimalCapacityPlan()
+			plan := capacity.MinimalCapacityPlan()
 			plan.Frontend = tc.frontend
 			plan.Normalize()
 			client := newCapacityClient(t, &plan, server.URL, 1, false, 1)

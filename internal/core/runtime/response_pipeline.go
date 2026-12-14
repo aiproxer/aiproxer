@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
@@ -43,15 +44,23 @@ type responsePipeline struct {
 	secureSessionRecorder    secureapp.GateRecording
 	secureSessionMetrics     SecureSessionMetrics
 	secureRecordingMandatory bool
-	backends                 map[string]execbackend.Backend
-	compaction               compactionResponseState
-	observerPanicReports     *ObserverPanicReports
-	compactionServices       compaction.Services
-	promptCacheMaintenance   PromptCacheMaintenance
-	completionBufferLimits   completion.BufferLimits
+	// secureStreamRecording is the turn-immutable stream-evidence
+	// granularity copied from the executor at pipeline construction.
+	secureStreamRecording  secureapp.StreamRecordingMode
+	backends               map[string]execbackend.Backend
+	compaction             compactionResponseState
+	observerPanicReports   *ObserverPanicReports
+	compactionServices     compaction.Services
+	promptCacheMaintenance PromptCacheMaintenance
+	completionBufferLimits completion.BufferLimits
 
-	customer    *customerEvidenceAccumulator
+	customer *customerEvidenceAccumulator
+	// seenEvents retains only the evidence events a terminal or settlement
+	// consumer reads back: usage deltas (in order), tool boundaries, items,
+	// and lifecycle frames. Everything else about released events is kept
+	// as compact facts in retained (counts and omit-terminal flags).
 	seenEvents  []aipapi.Event
+	retained    retainedEventState
 	visibleText strings.Builder
 
 	toolRelease toolReleaseState
@@ -104,6 +113,16 @@ type responsePipeline struct {
 	// single-goroutine by contract.
 	recvProjection recvProjection
 
+	// recvGatesCurrent marks that recvProjection was refreshed by the
+	// in-flight Recv call, so its cached completion gates describe this
+	// call's context chain. Recv clears it on entry; projectedRecvContext
+	// sets it. Written only by Recv, single-goroutine by contract.
+	recvGatesCurrent bool
+
+	// fastRailHits counts committed text deltas delivered by the fast rail
+	// (executor_recv_fastrail.go). Written by Recv, read by tests/diagnostics.
+	fastRailHits atomic.Uint64
+
 	terminalSnapshot func() (committed, accountingFinalized bool)
 	customerUsageFn  func(context.Context, string, []aipapi.Event) aipapi.Event
 }
@@ -114,6 +133,18 @@ type responsePipeline struct {
 type recvProjection struct {
 	parent context.Context
 	ctx    context.Context
+	// gates is the completion-gates resolution of ctx, computed once when
+	// the projection is built. Every context Recv derives from the
+	// projection for this stream (decision-evidence wrappers included)
+	// resolves the snapshot value identically, because none of the layers
+	// between parent, projection, and wrapper writes the snapshot key.
+	gates    []completion.Gate
+	gatesSet bool
+	// decCtx is the decision-evidence wrapping of ctx for one terminal,
+	// computed once with the projection (see recvContextWithDecisionEvidence).
+	decCtx      context.Context
+	decTerminal *turnTerminal
+	decSet      bool
 }
 
 // lookup returns the projection already built for parent, if any.
@@ -127,6 +158,8 @@ func (m *recvProjection) lookup(parent context.Context) (context.Context, bool) 
 // remember records the projection derived from parent.
 func (m *recvProjection) remember(parent, projected context.Context) {
 	m.parent, m.ctx = parent, projected
+	m.gates, m.gatesSet = nil, false
+	m.decCtx, m.decTerminal, m.decSet = nil, nil, false
 }
 
 // projectedRecvContext returns the frozen-facts projection of parent, reusing the
@@ -145,11 +178,39 @@ func (p *responsePipeline) projectedRecvContext(parent context.Context, facts re
 		return parent
 	}
 	if projected, ok := p.recvProjection.lookup(parent); ok {
+		p.recvGatesCurrent = true
 		return projected
 	}
 	projected := facts.projectContext(parent, p.log)
 	p.recvProjection.remember(parent, projected)
+	p.recvProjection.gates = p.completionGatesFromContext(projected)
+	p.recvProjection.gatesSet = true
+	p.recvGatesCurrent = true
 	return projected
+}
+
+// recvContextWithDecisionEvidence returns the projected receive context with
+// the decision-evidence seam installed, reusing the wrapper built with the
+// projection for this parent and terminal. The evidence depends only on the
+// pipeline's immutable runtime snapshot and the terminal pointer (its
+// committed source reads the live atomic), never on the per-Recv facts, so
+// one wrapper serves every Recv of the same parent context instead of paying
+// three context.WithValue layers plus the evidence allocation per call.
+// Written only by Recv, single-goroutine by contract, like the projection.
+func (p *responsePipeline) recvContextWithDecisionEvidence(parent context.Context, facts recvTurnFacts, terminal *turnTerminal) context.Context {
+	if p == nil {
+		return parent
+	}
+	if _, ok := p.recvProjection.lookup(parent); ok && p.recvProjection.decSet && p.recvProjection.decTerminal == terminal {
+		p.recvGatesCurrent = true
+		return p.recvProjection.decCtx
+	}
+	projected := p.projectedRecvContext(parent, facts)
+	dec := p.withDecisionEvidence(projected, terminal)
+	p.recvProjection.decCtx = dec
+	p.recvProjection.decTerminal = terminal
+	p.recvProjection.decSet = true
+	return dec
 }
 
 // sameContextValue reports whether two contexts are the same value. Comparing
@@ -196,6 +257,7 @@ func newResponsePipelineWithCompaction(executor *Executor, state compactionRespo
 	p.secureSessionRecorder = executor.SecureSessionRecorder
 	p.secureSessionMetrics = executor.SecureSessionMetrics
 	p.secureRecordingMandatory = executor.SecureSessionRecordingMandatory
+	p.secureStreamRecording = executor.SecureSessionStreamRecording
 	p.backends = executor.Backends
 	p.compaction = state
 	p.observerPanicReports = executor.ObserverPanicReports
@@ -322,8 +384,164 @@ func (p *responsePipeline) rememberClientEvent(ev aipapi.Event) {
 	if tool, ok := aipapi.ToolEventFromEvent(ev); ok {
 		p.committedTools = append(p.committedTools, tool)
 	}
-	p.seenEvents = append(p.seenEvents, ev)
+	p.retained.noteOmit(ev)
+	if ev.Kind == aipapi.EventToolCallArgsDelta && p.retained.absorbArgs(ev) {
+		p.eventsMu.Unlock()
+		return
+	}
+	if retained, ok := p.retainedEventLocked(ev); ok {
+		if ev.Kind == aipapi.EventToolCallArgsDelta {
+			p.retained.finalize(p.seenEvents)
+		}
+		p.seenEvents = append(p.seenEvents, retained)
+		if ev.Kind == aipapi.EventToolCallArgsDelta {
+			p.retained.openArgs(ev, len(p.seenEvents)-1)
+		}
+	} else {
+		p.retained.dropped++
+	}
 	p.eventsMu.Unlock()
+}
+
+// retainedEventLocked reports the event worth retaining in seenEvents, or
+// false when the event is fully represented by compact facts: text and
+// reasoning deltas feed the customer accumulator and the omit facts, and
+// every other dropped kind is counted but never read back in order. Usage
+// deltas, tool boundaries, items, and lifecycle frames are retained whole
+// because their consumers read identity, names, payloads, or ordering.
+// Consecutive args deltas for one call coalesce to one marker carrying the
+// concatenated fragment bytes: the pending-action collector upserts the same
+// fact per fragment and output counters sum the same bytes, so one marker per
+// consecutive run is equivalent for both, while a new call or any tool-name
+// change (including empty after named) starts its own marker.
+func (p *responsePipeline) retainedEventLocked(ev aipapi.Event) (aipapi.Event, bool) {
+	switch ev.Kind {
+	case aipapi.EventUsageDelta, aipapi.EventToolCallStarted, aipapi.EventToolCallFinished,
+		aipapi.EventItem, aipapi.EventResponseStarted, aipapi.EventMessageStarted,
+		aipapi.EventResponseFinished:
+		return ev, true
+	case aipapi.EventToolCallArgsDelta:
+		marker := ev
+		marker.Delta = ""
+		return marker, true
+	}
+	return aipapi.Event{}, false
+}
+
+// retainedEventState is the compact fact bundle for released events that are
+// not retained in seenEvents: the dropped-event count behind the accumulator
+// snapshot total, the omit-terminal meaningful-content flags, and the open
+// tool-args run whose fragments accumulate into one retained marker.
+type retainedEventState struct {
+	dropped         int
+	meaningfulText  bool
+	meaningfulOther bool
+	argsRun         strings.Builder
+	argsRunOpen     bool
+	argsRunCallID   string
+	argsRunName     string
+	argsRunMarker   int
+}
+
+func (s *retainedEventState) reset() {
+	*s = retainedEventState{}
+}
+
+// noteOmit records the compact facts assessOmittedFinish needs from events
+// that are not retained: non-whitespace text, and default-kind events
+// aipapi.OutputCommitted counts as visible. Reasoning and tool-args kinds
+// never count there, and tool boundaries are read from the retained events
+// in order.
+func (s *retainedEventState) noteOmit(ev aipapi.Event) {
+	switch ev.Kind {
+	case aipapi.EventTextDelta:
+		if strings.TrimSpace(ev.Delta) != "" {
+			s.meaningfulText = true
+		}
+	case aipapi.EventReasoningDelta, aipapi.EventReasoningOpaqueDelta, aipapi.EventReasoningPart,
+		aipapi.EventToolCallArgsDelta, aipapi.EventToolCallStarted, aipapi.EventToolCallFinished:
+	default:
+		if aipapi.OutputCommitted(ev) {
+			s.meaningfulOther = true
+		}
+	}
+}
+
+// absorbArgs folds one args fragment into the open run when it continues the
+// same call with exactly the same tool name. Exact equality, not an
+// empty-name wildcard, keeps per-fragment pending-collector resolution
+// uniform within a run: every fragment in a run shares one raw name, so a
+// conflicting-name fragment cannot absorb a following empty-name fragment
+// that would resolve through the trusted name index on its own. Any name
+// change (empty-after-named or named-after-empty) breaks the run.
+func (s *retainedEventState) absorbArgs(ev aipapi.Event) bool {
+	if !s.argsRunOpen || s.argsRunCallID != ev.ToolCallID || ev.ToolName != s.argsRunName {
+		return false
+	}
+	s.argsRun.WriteString(ev.Delta)
+	s.dropped++
+	return true
+}
+
+// openArgs starts a run for the marker event just appended at marker.
+func (s *retainedEventState) openArgs(ev aipapi.Event, marker int) {
+	s.argsRun.WriteString(ev.Delta)
+	s.argsRunOpen = true
+	s.argsRunCallID = ev.ToolCallID
+	s.argsRunName = ev.ToolName
+	s.argsRunMarker = marker
+}
+
+// finalize stamps the concatenated fragment bytes onto the open args marker
+// in seen and closes the run. Snapshot seams call it so retained args events
+// always carry their full bytes when observed.
+func (s *retainedEventState) finalize(seen []aipapi.Event) {
+	if !s.argsRunOpen {
+		return
+	}
+	if s.argsRunMarker >= 0 && s.argsRunMarker < len(seen) {
+		seen[s.argsRunMarker].Delta = s.argsRun.String()
+	}
+	s.argsRun = strings.Builder{}
+	s.argsRunOpen = false
+	s.argsRunCallID = ""
+	s.argsRunName = ""
+	s.argsRunMarker = -1
+}
+
+// meaningfulContent reports whether any released event carries meaningful
+// omitted-finish content: the compact flags for dropped kinds, plus a scan of
+// the retained events for literals seeded directly into seenEvents.
+func (s *retainedEventState) meaningfulContent(seen []aipapi.Event) bool {
+	if s.meaningfulText || s.meaningfulOther {
+		return true
+	}
+	for _, ev := range seen {
+		switch ev.Kind {
+		case aipapi.EventTextDelta:
+			if strings.TrimSpace(ev.Delta) != "" {
+				return true
+			}
+		case aipapi.EventReasoningDelta, aipapi.EventReasoningOpaqueDelta, aipapi.EventReasoningPart,
+			aipapi.EventToolCallArgsDelta, aipapi.EventToolCallStarted, aipapi.EventToolCallFinished:
+		default:
+			if aipapi.OutputCommitted(ev) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// omitMeaningfulContent reports the retained meaningful-content facts under
+// the pipeline lock.
+func (p *responsePipeline) omitMeaningfulContent() bool {
+	if p == nil {
+		return false
+	}
+	p.eventsMu.Lock()
+	defer p.eventsMu.Unlock()
+	return p.retained.meaningfulContent(p.seenEvents)
 }
 
 func (p *responsePipeline) usageEventsSnapshot() []aipapi.Event {
@@ -335,12 +553,17 @@ func (p *responsePipeline) usageEventsSnapshot() []aipapi.Event {
 	return tokenAccountingUsageEvents(append([]aipapi.Event(nil), p.seenEvents...))
 }
 
+// seenEventsCopy returns a snapshot of the retained evidence events: usage
+// deltas, tool boundaries, items, and lifecycle frames in released order.
+// Dropped text/reasoning deltas are represented by the customer accumulator
+// and the compact omit facts instead of retained events.
 func (p *responsePipeline) seenEventsCopy() []aipapi.Event {
 	if p == nil {
 		return nil
 	}
 	p.eventsMu.Lock()
 	defer p.eventsMu.Unlock()
+	p.retained.finalize(p.seenEvents)
 	return append([]aipapi.Event(nil), p.seenEvents...)
 }
 
@@ -352,6 +575,7 @@ func (p *responsePipeline) clearClientAccumulators() {
 	defer p.eventsMu.Unlock()
 	p.ensure()
 	p.seenEvents = nil
+	p.retained.reset()
 	p.visibleText.Reset()
 	if p.customer != nil {
 		p.customer.resetContent()
@@ -486,6 +710,7 @@ func (p *responsePipeline) resetForReplacement() {
 	p.eventsMu.Lock()
 	p.ensure()
 	p.seenEvents = nil
+	p.retained.reset()
 	p.visibleText.Reset()
 	p.lastAuthorityUsage = aipapi.Event{}
 	p.lastCustomerUsage = aipapi.Event{}
@@ -493,6 +718,23 @@ func (p *responsePipeline) resetForReplacement() {
 		p.customer.resetContent()
 	}
 	p.eventsMu.Unlock()
+}
+
+// boundaryContentSnapshot returns the released content builders' current
+// contents for a boundary-mode secure-session record. Lock order matches
+// rememberClientEvent: eventsMu before the accumulator mutex.
+func (p *responsePipeline) boundaryContentSnapshot() (text, reasoning, toolArgs string) {
+	if p == nil {
+		return "", "", ""
+	}
+	p.eventsMu.Lock()
+	defer p.eventsMu.Unlock()
+	p.ensure()
+	if p.customer != nil {
+		text, reasoning, toolArgs, _ = p.customer.Snapshot()
+		return text, reasoning, toolArgs
+	}
+	return p.visibleText.String(), "", ""
 }
 
 func (p *responsePipeline) releasedOutputText() string {
@@ -868,7 +1110,7 @@ func (p *responsePipeline) accumulatorSnapshot(flags ...bool) coreterm.Accumulat
 	p.eventsMu.Lock()
 	defer p.eventsMu.Unlock()
 	p.ensure()
-	w := accumulatorSnapWire{Events: len(p.seenEvents)}
+	w := accumulatorSnapWire{Events: len(p.seenEvents) + p.retained.dropped}
 	w.Final = finalized
 	if p.customer != nil {
 		w.Text, _, _, _ = p.customer.Snapshot()
@@ -970,4 +1212,23 @@ func (p *responsePipeline) popRecoveryDrain() (aipapi.Event, bool) {
 	ev := p.recoverDrain[0]
 	p.recoverDrain = p.recoverDrain[1:]
 	return ev, true
+}
+
+// fastRailQueuesEmpty reports, under the pipeline lock, that no pending
+// completion is prepared, staged, activated, or actively draining and no
+// gate or recovery queue holds an undelivered event. pending.active is
+// read directly here under the same eventsMu hold as the other pending
+// fields (activation moves staged into active atomically under this lock),
+// so an activation refactor cannot leave an undelivered queue invisible.
+// This is the per-event half of the fast rail's publication-fence
+// equivalence argument (executor_recv_fastrail.go).
+func (p *responsePipeline) fastRailQueuesEmpty() bool {
+	if p == nil {
+		return false
+	}
+	p.eventsMu.Lock()
+	defer p.eventsMu.Unlock()
+	return p.pending.prepared == nil && !p.pending.activated && len(p.pending.staged) == 0 &&
+		len(p.pending.active) == 0 &&
+		len(p.gateBuf) == 0 && len(p.gateDrain) == 0 && len(p.recoverDrain) == 0
 }

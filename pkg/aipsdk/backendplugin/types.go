@@ -67,6 +67,8 @@ type TransportCapabilitySummary struct {
 
 // PluginDescriptor describes a plugin executable and its factory exports.
 type PluginDescriptor struct {
+	// ProtocolMajor is the logical negotiated major: 2 (ordered-only;
+	// namespace retained).
 	ProtocolMajor uint32
 	ProtocolMinor uint32
 	PluginID      string
@@ -208,7 +210,6 @@ type Invocation struct {
 	CanonicalModelID string
 	NativeModelID    string
 	Instructions     []Message
-	Messages         []Message
 	Tools            []ToolDef
 	ToolChoice       *string
 	Options          GenerationOptions
@@ -224,10 +225,11 @@ type Invocation struct {
 	SemanticExtensions []SemanticExtension
 
 	// Ordered-item ABI fields (protocol minor >= ProtocolMinorOrderedItems).
+	// A valid invocation always carries non-empty Items; instructions are
+	// carried only in Instructions.
 	Operation            string
 	DeliveryMode         string
 	TransportMode        string
-	ItemAuthority        bool
 	Items                []InvocationItem
 	ProtocolRequirements ProtocolRequirements
 
@@ -255,7 +257,6 @@ type InvocationBlobPlane string
 const (
 	InvocationBlobPlaneUnspecified        InvocationBlobPlane = ""
 	InvocationBlobPlaneInstruction        InvocationBlobPlane = "instruction"
-	InvocationBlobPlaneMessage            InvocationBlobPlane = "message"
 	InvocationBlobPlaneItemContent        InvocationBlobPlane = "item_content"
 	InvocationBlobPlaneItemToolResultOut  InvocationBlobPlane = "item_tool_result_output"
 	InvocationBlobPlaneItemToolResultPart InvocationBlobPlane = "item_tool_result_part"

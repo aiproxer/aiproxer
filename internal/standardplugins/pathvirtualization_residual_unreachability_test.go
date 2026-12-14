@@ -14,7 +14,7 @@ package standardplugins_test
 //
 // Task 7.2's review accepted and reserved that residual, and Task 12.2 owns the
 // decision. It is characterized, not hidden, by
-// internal/core/runtime/tool_call_repair_expansion_composition_test.go's
+// internal/core/runtime/tool_call_repair_composition_test.go's
 // `residual_after_the_declaring_finalizer_ran_the_replay_fallback_still_applies`.
 //
 // WHY IT IS UNREACHABLE IN THE SHIPPED COMPOSITION, AND WHY THAT MUST BE PROVEN
@@ -240,7 +240,7 @@ func TestTheFreezeStepItselfPerformsNoCrossFeatureCheck(t *testing.T) {
 		residualFeatureRegistration(t, standardplugins.ToolCallRepairFeatureID, "order: 100\n"),
 	}, featurebundle.HostContributions{})
 	if err != nil {
-		t.Skipf("the freeze step now refuses this composition itself (%v); the cross-feature guard has moved down into it, so this control no longer describes the layering", err)
+		t.Fatalf("the freeze step now refuses this composition itself (%v); the cross-feature guard has moved down into it, so this control no longer describes the layering - update the control to the new layering", err)
 	}
 	chain := toolcall.MaterializeSorted(aipfeature.Get(surface.Frozen, aipfeature.PlaneToolCallFinalizers))
 	above := 0

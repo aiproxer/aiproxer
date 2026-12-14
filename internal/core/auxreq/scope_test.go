@@ -39,8 +39,8 @@ func TestClient_Stream_preservesParentScopeAndMarksInternalOrigin(t *testing.T) 
 		t.Fatal("auxreq.NewClient must return auxreq.Client when an executor is provided")
 	}
 	call := &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	if _, err := c.Stream(ctx, auxiliary.Request{
 		ParentTraceID: "trace-parent",
@@ -76,8 +76,8 @@ func TestClient_Stream_noParentScopeNoDerivedScope(t *testing.T) {
 		t.Fatal("auxreq.NewClient must return auxreq.Client when an executor is provided")
 	}
 	call := &aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	if _, err := c.Stream(context.Background(), auxiliary.Request{
 		ParentTraceID: "trace-parent",

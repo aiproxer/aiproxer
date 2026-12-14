@@ -210,10 +210,7 @@ base_url: %s
 		}
 
 		call := aipapi.Call{
-			Messages: []aipapi.Message{{
-				Role:  aipapi.RoleUser,
-				Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "hi"}},
-			}},
+			Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 		}
 		openDrainCompatible(t, be, call, routing.AttemptCandidate{Primary: routing.Primary{Model: "claude-local"}})
 		if auth != "" || xAPIKey != "" {

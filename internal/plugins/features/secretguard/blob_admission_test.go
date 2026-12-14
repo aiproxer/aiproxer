@@ -18,6 +18,7 @@ import (
 )
 
 func TestSpillScanMatchesInlineAtBudget(t *testing.T) {
+	t.Parallel()
 	session := spill.NewSession(spill.NewLedger(), nil)
 	t.Cleanup(session.Close)
 	text := strings.Repeat("x", (32<<10)-5) + "fixture-label" + strings.Repeat("sample text ", 6000)
@@ -54,6 +55,7 @@ func TestSpillScanMatchesInlineAtBudget(t *testing.T) {
 }
 
 func TestUnscannableBlobNeverPassesEnforcement(t *testing.T) {
+	t.Parallel()
 	m := newExactStub("fixture-label", "test", sdk.SourceCategoryProxyEnv)
 	for _, action := range []string{ActionBlock, ActionRedact} {
 		t.Run(action, func(t *testing.T) {
@@ -86,6 +88,7 @@ func TestUnscannableBlobNeverPassesEnforcement(t *testing.T) {
 }
 
 func TestSpillJSONRedactionUpdatesMirror(t *testing.T) {
+	t.Parallel()
 	session := spill.NewSession(spill.NewLedger(), nil)
 	t.Cleanup(session.Close)
 	raw := `{"label":"fixture-label","text":"` + strings.Repeat("sample ", 10000) + `"}`
@@ -199,6 +202,7 @@ func TestBetterLeaksDiscoveryDoesNotCopyCleanSpillIntoHeap(t *testing.T) {
 }
 
 func TestBetterLeaksBorrowedSpillPreservesMultipartAndDecodedEnforcement(t *testing.T) {
+	t.Parallel()
 	session := spill.NewSession(spill.NewLedger(), nil)
 	t.Cleanup(session.Close)
 	preceding := strings.Repeat("q", spill.Threshold+1) + " GITHUB_TOKEN=" + adapterGitHubToken

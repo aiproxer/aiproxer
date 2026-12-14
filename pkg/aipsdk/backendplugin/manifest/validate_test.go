@@ -16,7 +16,7 @@ func TestManifestValidate_ExecutionClass(t *testing.T) {
 		return manifest.Manifest{
 			Schema: manifest.SchemaV1, PluginID: "io.x.y", Version: "1", BuildID: "b",
 			Executable: "bin/x", SHA256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-			ProtocolMajor: 1, Platforms: []manifest.Platform{{OS: "linux", Arch: "amd64"}},
+			ProtocolMajor: 2, Platforms: []manifest.Platform{{OS: "linux", Arch: "amd64"}},
 			Exports: []manifest.Export{{
 				Kind: "k", CredentialMode: backendplugin.CredentialModeNone,
 				AccessScope: backendplugin.AccessScopeLocalOnly, ProcessSharing: backendplugin.ProcessSharingPerInstance,
@@ -45,7 +45,7 @@ func TestManifestValidate_OAuthUserImpliesLocalOnly(t *testing.T) {
 		m := manifest.Manifest{
 			Schema: manifest.SchemaV1, PluginID: "io.x.y", Version: "1", BuildID: "b",
 			Executable: "bin/x", SHA256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-			ProtocolMajor: 1, Platforms: []manifest.Platform{{OS: "linux", Arch: "amd64"}},
+			ProtocolMajor: 2, Platforms: []manifest.Platform{{OS: "linux", Arch: "amd64"}},
 			Exports: []manifest.Export{{
 				Kind: "k", CredentialMode: cred, AccessScope: scope,
 				ProcessSharing: backendplugin.ProcessSharingPerInstance,
@@ -111,7 +111,7 @@ func TestManifestValidate_OAuthUserImpliesLocalOnlyIsPerExport(t *testing.T) {
 	m := manifest.Manifest{
 		Schema: manifest.SchemaV1, PluginID: "io.x.y", Version: "1", BuildID: "b",
 		Executable: "bin/x", SHA256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-		ProtocolMajor: 1, Platforms: []manifest.Platform{{OS: "linux", Arch: "amd64"}},
+		ProtocolMajor: 2, Platforms: []manifest.Platform{{OS: "linux", Arch: "amd64"}},
 		Exports: []manifest.Export{
 			{
 				Kind: "safe", CredentialMode: backendplugin.CredentialModeStatic,
@@ -134,6 +134,32 @@ func TestManifestValidate_OAuthUserImpliesLocalOnlyIsPerExport(t *testing.T) {
 	}
 	if !containsKind(err.Error(), "lying") {
 		t.Fatalf("error must name the offending export kind: %v", err)
+	}
+}
+
+func TestManifestValidate_ProtocolMajorSupported(t *testing.T) {
+	t.Parallel()
+	base := func(major uint32) manifest.Manifest {
+		return manifest.Manifest{
+			Schema: manifest.SchemaV1, PluginID: "io.x.y", Version: "1", BuildID: "b",
+			Executable: "bin/x", SHA256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			ProtocolMajor: major, Platforms: []manifest.Platform{{OS: "linux", Arch: "amd64"}},
+			Exports: []manifest.Export{{
+				Kind: "k", CredentialMode: backendplugin.CredentialModeNone,
+				AccessScope: backendplugin.AccessScopeLocalOnly, ProcessSharing: backendplugin.ProcessSharingPerInstance,
+				ExecutionClass: aipsdk.BackendExecutionInference,
+			}},
+		}
+	}
+	for _, major := range []uint32{backendplugin.ProtocolMajorV2} {
+		if err := base(major).Validate(); err != nil {
+			t.Errorf("supported major %d rejected: %v", major, err)
+		}
+	}
+	for _, major := range []uint32{0, 1, 3} {
+		if err := base(major).Validate(); !errors.Is(err, manifest.ErrInvalidManifest) {
+			t.Errorf("unsupported major %d: want ErrInvalidManifest, got %v", major, err)
+		}
 	}
 }
 

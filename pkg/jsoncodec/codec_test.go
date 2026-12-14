@@ -152,3 +152,29 @@ func TestDefaultVsStdlib_DifferentialParity(t *testing.T) {
 		require.Error(t, err)
 	})
 }
+
+// Decoded strings must own their backing: callers retain decoded values
+// beyond the input buffer's lifetime, so a zero-copy backend mode must
+// never alias the caller's input buffer.
+func TestUnmarshalDecodedStringsDoNotAliasInput(t *testing.T) {
+	t.Parallel()
+
+	for name, decode := range map[string]func([]byte, any) error{
+		"Unmarshal":          jsoncodec.Unmarshal,
+		"UnmarshalValidated": jsoncodec.UnmarshalValidated,
+	} {
+		t.Run(name, func(t *testing.T) {
+			src := []byte(`{"model":"prefix-fixture-model","msg":"hello"}`)
+			var v struct {
+				Model string `json:"model"`
+				Msg   string `json:"msg"`
+			}
+			require.NoError(t, decode(src, &v))
+			for i := range src {
+				src[i] = 'x'
+			}
+			require.Equal(t, "prefix-fixture-model", v.Model)
+			require.Equal(t, "hello", v.Msg)
+		})
+	}
+}

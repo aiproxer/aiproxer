@@ -9,11 +9,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 
+	"github.com/aiproxer/aiproxer/internal/core/spill"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/stretchr/testify/require"
 )
@@ -21,9 +21,10 @@ import (
 func TestCanonicalSpillHost_AgentLoopGuardContinuation(t *testing.T) {
 	dir := canonicalSpillTestDir(t)
 	type upload struct {
-		body  []byte
-		files int
+		body     []byte
+		resident int
 	}
+	var ledger *spill.Ledger
 	var attempts atomic.Int32
 	uploads := make(chan upload, 2)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -37,8 +38,7 @@ func TestCanonicalSpillHost_AgentLoopGuardContinuation(t *testing.T) {
 			return
 		}
 		data, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-		files, fileErr := filepath.Glob(filepath.Join(dir, "aip_spill_*.tmp"))
-		if err != nil || fileErr != nil {
+		if err != nil {
 			http.Error(w, "read failed", http.StatusInternalServerError)
 			return
 		}
@@ -47,7 +47,7 @@ func TestCanonicalSpillHost_AgentLoopGuardContinuation(t *testing.T) {
 			http.Error(w, "unexpected attempt", http.StatusInternalServerError)
 			return
 		}
-		uploads <- upload{data, len(files)}
+		uploads <- upload{data, canonicalSpillResident(ledger)}
 		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 		const chunk = "data: {\"id\":\"chatcmpl-fixture\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":%s%s}]}\n\n"
 		if n == 1 {
@@ -60,7 +60,7 @@ func TestCanonicalSpillHost_AgentLoopGuardContinuation(t *testing.T) {
 	t.Cleanup(upstream.Close)
 
 	var stored int64
-	handler := canonicalSpillTestHandler(t, fmt.Sprintf(`server:
+	handler, ledger := canonicalSpillTestHandler(t, fmt.Sprintf(`server:
   address: "127.0.0.1:0"
 continuity:
   in_memory: true
@@ -99,7 +99,7 @@ plugins:
 	require.Contains(t, rec.Body.String(), "second-visible")
 	first, next := <-uploads, <-uploads
 	for _, got := range []upload{first, next} {
-		require.Equal(t, 1, got.files)
+		require.Equal(t, 1, got.resident)
 		assertSpillHostPrompt(t, got.body, prompt)
 	}
 	require.NotContains(t, string(first.body), "<automated-completion-protocol-repair>")

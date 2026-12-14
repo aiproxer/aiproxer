@@ -69,6 +69,28 @@ func (ac *ahoCorasick) transition(state int, c byte) int {
 	return 0
 }
 
+func (ac *ahoCorasick) findAllString(input string) []matchHit {
+	if ac == nil || len(ac.nodes) == 0 || len(input) == 0 {
+		return nil
+	}
+	var out []matchHit
+	state := 0
+	for i := 0; i < len(input); i++ {
+		state = ac.transition(state, input[i])
+		for _, o := range ac.nodes[state].out {
+			if out == nil {
+				out = make([]matchHit, 0, 8)
+			}
+			out = append(out, matchHit{
+				start:    i - o.length + 1,
+				length:   o.length,
+				entryIdx: o.entryIdx,
+			})
+		}
+	}
+	return out
+}
+
 func (ac *ahoCorasick) findAll(input []byte) []matchHit {
 	if ac == nil || len(ac.nodes) == 0 || len(input) == 0 {
 		return nil

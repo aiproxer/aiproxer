@@ -219,6 +219,7 @@ func TestWalkLogicalFragments_ExcludedOnlyContentDoesNotConsumeBudget(t *testing
 }
 
 func TestWalkLogicalFragments_TextUsesImmutableStringRepresentation(t *testing.T) {
+	t.Parallel()
 	const content = "immutable text fragment"
 	call := &aipapi.Call{Items: []aipapi.Item{{
 		Kind:    aipapi.ItemKindMessage,

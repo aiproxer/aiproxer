@@ -203,6 +203,7 @@ func (h *Handler) buildPipe() {
 					Extra:                          decoded,
 				}, nil
 			}
+			carrierValid := dctx.ValidToolCarrier()
 			decoded, err := AuthenticateAndDecodeCreate(dctx.Ctx, dctx.Body, DecodeCreateOptions{
 				DefaultRouteSelector: h.cfg.DefaultRouteSelector,
 				RoutePrefixes:        h.cfg.RoutePrefixes,
@@ -213,6 +214,7 @@ func (h *Handler) buildPipe() {
 				MaxBodyBytes:         maxBytes,
 				Limits:               protocolLimits,
 				HTTPHeaders:          h.cfg.HTTPHeaders,
+				ValidToolCarrier:     &carrierValid,
 			})
 			if err != nil {
 				return nil, err

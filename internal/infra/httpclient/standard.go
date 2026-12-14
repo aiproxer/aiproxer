@@ -72,6 +72,27 @@ func StandardWithTune(trustEnv bool, tune TransportTune) *http.Client {
 	}
 }
 
+// StreamingClient returns a shallow copy of client with Timeout cleared, for
+// long-lived streaming exchanges whose body is read event by event until the
+// upstream terminates the stream. http.Client.Timeout bounds the whole
+// exchange including body reads, so a streaming client that inherits it
+// kills any stream older than the timeout even while events keep arriving.
+// The copy shares the exact Transport (connection pooling and transport
+// timeouts such as ResponseHeaderTimeout are unchanged, as is any
+// identity-policy wrapping on it) and the caller-owned client is never
+// mutated, so non-streaming and control calls on the original keep their
+// whole-body timeout. Nil and already-zero-timeout clients pass through
+// unchanged. Callers must still bound the exchange through the request
+// context and the transport's response-header timeout.
+func StreamingClient(client *http.Client) *http.Client {
+	if client == nil || client.Timeout == 0 {
+		return client
+	}
+	clone := *client
+	clone.Timeout = 0
+	return &clone
+}
+
 // DefaultTransport builds a shared transport policy for outbound HTTP from the composition root.
 // It honors HTTP_PROXY / HTTPS_PROXY from the environment.
 func DefaultTransport() *http.Transport {

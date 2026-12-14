@@ -20,8 +20,8 @@ import (
 // versions decided while hashing each element once.
 //
 // Every phase keeps its per-authority behaviour: item authority looks at message
-// items only and skips non-message items, legacy authority looks at instructions
-// and then messages, and an element whose identity cannot be derived is skipped
+// items only and skips non-message items, envelope authority looks at the
+// instruction envelope only, and an element whose identity cannot be derived is skipped
 // by the counting phases exactly as before. Candidate ranking keeps the original
 // distance comparator, so the same occurrences are selected for removal.
 // ---------------------------------------------------------------------------
@@ -72,7 +72,7 @@ func reassertRemoveProvenance(cleanedIn, frozenIn projectionInput, provenance []
 		cleanedIn.items = removeProvenanceItems(cleanedIn.items, provenance, provCount, filteredCount)
 		return cleanedIn
 	}
-	cleanedIn.legacy.instr, cleanedIn.legacy.msgs = removeProvenanceLegacy(cleanedIn.legacy, provenance, provCount, filteredCount)
+	cleanedIn.envelope = removeProvenanceEnvelope(cleanedIn.envelope, provenance, provCount, filteredCount)
 	return cleanedIn
 }
 
@@ -84,14 +84,11 @@ type removalCandidate struct {
 	dist   int
 }
 
-const (
-	regionInstructions = iota
-	regionMessages
-)
+const regionMessages = iota
 
 // unmatchedRegionDistance orders an occurrence that has no expected position in
 // its own region behind every occurrence that has one, exactly as the scanning
-// legacy phase did with its 1000 sentinel.
+// envelope phase did with its 1000 sentinel.
 const unmatchedRegionDistance = 1000
 
 // rankRemovalCandidates orders candidates by distance with the same comparator and
@@ -171,15 +168,13 @@ func removeProvenanceItems(items itemTrajectory, provenance []OverlayProvenance,
 	return items.retained(kept)
 }
 
-// removeProvenanceLegacy is removeProvenanceItems over the two legacy regions,
-// whose expected positions are recorded per region.
-func removeProvenanceLegacy(cleaned legacyTrajectory, provenance []OverlayProvenance, provCount, filteredCount map[MessageIdentity]int) (identityTrajectory[aipapi.Message], identityTrajectory[aipapi.Message]) {
-	instr, msgs := cleaned.instr, cleaned.msgs
+// removeProvenanceEnvelope is removeProvenanceItems over the envelope
+// region, whose expected positions are the recorded envelope indexes.
+func removeProvenanceEnvelope(cleaned envelopeTrajectory, provenance []OverlayProvenance, provCount, filteredCount map[MessageIdentity]int) envelopeTrajectory {
 	lateCount := map[MessageIdentity]int{}
-	lateInstrIndexes := map[MessageIdentity][]int{}
-	lateMsgIndexes := map[MessageIdentity][]int{}
-	for i := range instr.elems {
-		id, err := instr.identity(i)
+	lateIndexes := map[MessageIdentity][]int{}
+	for i := range cleaned.elems {
+		id, err := cleaned.identity(i)
 		if err != nil {
 			continue
 		}
@@ -187,60 +182,35 @@ func removeProvenanceLegacy(cleaned legacyTrajectory, provenance []OverlayProven
 			continue
 		}
 		lateCount[id]++
-		lateInstrIndexes[id] = append(lateInstrIndexes[id], i)
-	}
-	for i := range msgs.elems {
-		id, err := msgs.identity(i)
-		if err != nil {
-			continue
-		}
-		if _, ok := provCount[id]; !ok {
-			continue
-		}
-		lateCount[id]++
-		lateMsgIndexes[id] = append(lateMsgIndexes[id], i)
+		lateIndexes[id] = append(lateIndexes[id], i)
 	}
 	extraPerID := extraOccurrences(lateCount, filteredCount)
 	if len(extraPerID) == 0 {
-		return instr, msgs
+		return cleaned
 	}
 	provByID := provenanceByIdentity(provenance)
-	toRemoveInstr := map[int]struct{}{}
-	toRemoveMsgs := map[int]struct{}{}
+	toRemove := map[int]struct{}{}
 	for id, extra := range extraPerID {
-		expectedInstr, expectedMsgs := legacyExpectedIndices(provByID[id], instr.len())
-		cands := make([]removalCandidate, 0, len(lateInstrIndexes[id])+len(lateMsgIndexes[id]))
-		for _, idx := range lateInstrIndexes[id] {
-			cands = append(cands, removalCandidate{region: regionInstructions, idx: idx, dist: nearestDistance(idx, expectedInstr, unmatchedRegionDistance)})
-		}
-		for _, idx := range lateMsgIndexes[id] {
-			cands = append(cands, removalCandidate{region: regionMessages, idx: idx, dist: nearestDistance(idx, expectedMsgs, unmatchedRegionDistance)})
+		expected := envelopeExpectedIndices(provByID[id], cleaned.len())
+		cands := make([]removalCandidate, 0, len(lateIndexes[id]))
+		for _, idx := range lateIndexes[id] {
+			cands = append(cands, removalCandidate{idx: idx, dist: nearestDistance(idx, expected, unmatchedRegionDistance)})
 		}
 		rankRemovalCandidates(cands)
 		for i := 0; i < extra && i < len(cands); i++ {
-			if cands[i].region == regionInstructions {
-				toRemoveInstr[cands[i].idx] = struct{}{}
-			} else {
-				toRemoveMsgs[cands[i].idx] = struct{}{}
-			}
+			toRemove[cands[i].idx] = struct{}{}
 		}
 	}
-	if len(toRemoveInstr) == 0 && len(toRemoveMsgs) == 0 {
-		return instr, msgs
+	if len(toRemove) == 0 {
+		return cleaned
 	}
-	keptInstr := make([]bool, instr.len())
-	for i := range instr.elems {
-		if _, ok := toRemoveInstr[i]; !ok {
-			keptInstr[i] = true
+	kept := make([]bool, cleaned.len())
+	for i := range cleaned.elems {
+		if _, ok := toRemove[i]; !ok {
+			kept[i] = true
 		}
 	}
-	keptMsgs := make([]bool, msgs.len())
-	for i := range msgs.elems {
-		if _, ok := toRemoveMsgs[i]; !ok {
-			keptMsgs[i] = true
-		}
-	}
-	return instr.retained(keptInstr), msgs.retained(keptMsgs)
+	return cleaned.retained(kept)
 }
 
 // extraOccurrences returns how many occurrences of each identity exceed the
@@ -303,7 +273,7 @@ func removeExtraProvIdentities(cleanedIn, frozenIn projectionInput, provenance [
 		cleanedIn.items = keepFirstItems(cleanedIn.items, provCount, filteredCount)
 		return cleanedIn
 	}
-	cleanedIn.legacy.instr, cleanedIn.legacy.msgs = keepFirstLegacy(cleanedIn.legacy, provCount, filteredCount)
+	cleanedIn.envelope = keepFirstEnvelope(cleanedIn.envelope, provCount, filteredCount)
 	return cleanedIn
 }
 
@@ -332,14 +302,13 @@ func keepFirstItems(items itemTrajectory, provCount, keep map[MessageIdentity]in
 	return items.retained(kept)
 }
 
-// keepFirstLegacy is keepFirstItems over both legacy regions, with the occurrence
-// count spanning instructions first and then messages.
-func keepFirstLegacy(cleaned legacyTrajectory, provCount, keep map[MessageIdentity]int) (identityTrajectory[aipapi.Message], identityTrajectory[aipapi.Message]) {
+// keepFirstEnvelope is keepFirstItems over the envelope region.
+func keepFirstEnvelope(cleaned envelopeTrajectory, provCount, keep map[MessageIdentity]int) envelopeTrajectory {
 	seen := map[MessageIdentity]int{}
-	keptInstr := make([]bool, cleaned.instr.len())
-	for i := range cleaned.instr.elems {
-		keptInstr[i] = true
-		id, err := cleaned.instr.identity(i)
+	kept := make([]bool, cleaned.len())
+	for i := range cleaned.elems {
+		kept[i] = true
+		id, err := cleaned.identity(i)
 		if err != nil {
 			continue
 		}
@@ -347,47 +316,32 @@ func keepFirstLegacy(cleaned legacyTrajectory, provCount, keep map[MessageIdenti
 			continue
 		}
 		if seen[id] >= keep[id] {
-			keptInstr[i] = false
+			kept[i] = false
 		}
 		seen[id]++
 	}
-	keptMsgs := make([]bool, cleaned.msgs.len())
-	for i := range cleaned.msgs.elems {
-		keptMsgs[i] = true
-		id, err := cleaned.msgs.identity(i)
-		if err != nil {
-			continue
-		}
-		if _, ok := provCount[id]; !ok {
-			continue
-		}
-		if seen[id] >= keep[id] {
-			keptMsgs[i] = false
-		}
-		seen[id]++
-	}
-	return cleaned.instr.retained(keptInstr), cleaned.msgs.retained(keptMsgs)
+	return cleaned.retained(kept)
 }
 
 // countCleanedIdentities counts identities in the trajectory being cleaned:
-// message items for item authority, instructions and then messages for legacy.
+// message items for item authority, the envelope for envelope authority.
 func countCleanedIdentities(cleanedIn projectionInput, want map[MessageIdentity]int) map[MessageIdentity]int {
 	if cleanedIn.itemAuthority {
 		return countItemIdentities(cleanedIn.items, want)
 	}
-	return countLegacyIdentities(cleanedIn.legacy, want)
+	return countIdentities(cleanedIn.envelope, want)
 }
 
 // countFilteredIdentities counts identities in the frozen baseline region that
 // matches the cleaned call authority. Reassertion has always read the baseline
 // through the authority under construction - filtered.Items for item authority and
-// filtered.Instructions/filtered.Messages otherwise - so a baseline carrying the
+// filtered.Instructions otherwise - so a baseline carrying the
 // other authority contributes no occurrences, exactly as before.
 func countFilteredIdentities(cleanedIn, frozenIn projectionInput, want map[MessageIdentity]int) map[MessageIdentity]int {
 	if cleanedIn.itemAuthority {
 		return countItemIdentities(frozenItems(frozenIn), want)
 	}
-	return countLegacyIdentities(frozenLegacy(frozenIn), want)
+	return countIdentities(frozenEnvelope(frozenIn), want)
 }
 
 // frozenItems returns the frozen baseline's item trajectory. A baseline of the
@@ -400,13 +354,13 @@ func frozenItems(frozenIn projectionInput) itemTrajectory {
 	return frozenIn.items
 }
 
-// frozenLegacy returns the frozen baseline's legacy regions, empty when the
+// frozenEnvelope returns the frozen baseline's envelope region, empty when the
 // baseline is item authority.
-func frozenLegacy(frozenIn projectionInput) legacyTrajectory {
+func frozenEnvelope(frozenIn projectionInput) envelopeTrajectory {
 	if frozenIn.itemAuthority {
-		return legacyTrajectory{}
+		return envelopeTrajectory{}
 	}
-	return frozenIn.legacy
+	return frozenIn.envelope
 }
 
 // provenanceByIdentity groups provenance entries by their injected identity.
@@ -434,24 +388,20 @@ func itemExpectedIndices(entries []OverlayProvenance) []int {
 	return out
 }
 
-// legacyExpectedIndices splits one identity's recorded positions into the
-// instruction and message regions.
-func legacyExpectedIndices(entries []OverlayProvenance, instrLen int) (instrPositions, msgPositions []int) {
+// envelopeExpectedIndices returns one identity's recorded envelope positions.
+// A trajectory index at or beyond the envelope length named the deleted
+// message region, so it contributes no envelope position.
+func envelopeExpectedIndices(entries []OverlayProvenance, instrLen int) []int {
+	var out []int
 	for _, p := range entries {
-		if p.InjectedAuthority == "legacy" && p.InjectedLegacyIsInstruction != nil && p.InjectedLegacyIndex != nil {
-			if *p.InjectedLegacyIsInstruction {
-				instrPositions = append(instrPositions, *p.InjectedLegacyIndex)
-			} else {
-				msgPositions = append(msgPositions, *p.InjectedLegacyIndex)
-			}
+		if p.InjectedAuthority == "envelope" && p.InjectedEnvelopeIndex != nil {
+			out = append(out, *p.InjectedEnvelopeIndex)
 			continue
 		}
 		// Fall back to the trajectory index, exactly as the scanning phase did.
 		if p.InjectedTrajectoryIndex < instrLen {
-			instrPositions = append(instrPositions, p.InjectedTrajectoryIndex)
-		} else {
-			msgPositions = append(msgPositions, p.InjectedTrajectoryIndex-instrLen)
+			out = append(out, p.InjectedTrajectoryIndex)
 		}
 	}
-	return instrPositions, msgPositions
+	return out
 }

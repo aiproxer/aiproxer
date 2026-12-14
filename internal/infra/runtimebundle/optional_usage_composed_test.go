@@ -232,6 +232,7 @@ func waitOptionalUsageResponse(t testing.TB, result <-chan *httptest.ResponseRec
 }
 
 func TestOptionalUsageStockComposedCompletion(t *testing.T) {
+	t.Parallel()
 	for _, large := range []bool{false, true} {
 		for _, async := range []bool{false, true} {
 			t.Run(fmt.Sprintf("large=%t/async=%t", large, async), func(t *testing.T) {

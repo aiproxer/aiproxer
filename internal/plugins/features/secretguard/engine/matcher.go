@@ -109,6 +109,84 @@ func (m *Matcher) ScanOccurrences(input []byte) []Occurrence {
 	return out
 }
 
+// ScanOccurrencesAndFindings reports occurrences and safe findings from one
+// matching pass over input. Occurrences and findings carry their own alias
+// clones (as in ScanOccurrences), and findings match ScanString
+// attribution, ordering, and counts.
+func (m *Matcher) ScanOccurrencesAndFindings(input string) ([]Occurrence, []sdk.Finding) {
+	if m == nil || len(m.entries) == 0 || len(input) == 0 {
+		return nil, nil
+	}
+	hits := m.selectMatchesString(input)
+	if len(hits) == 0 {
+		return nil, nil
+	}
+	occurrences := make([]Occurrence, 0, len(hits))
+	if len(hits) == 1 {
+		hit := hits[0]
+		entry := m.entries[hit.entryIdx]
+		occurrences = append(occurrences, Occurrence{
+			Start:          hit.start,
+			End:            hit.start + hit.length,
+			SecretRefName:  entry.primaryName,
+			Aliases:        slices.Clone(entry.aliases),
+			SourceCategory: entry.sourceCategory,
+		})
+		return occurrences, []sdk.Finding{{
+			SecretRefName:   entry.primaryName,
+			Aliases:         slices.Clone(entry.aliases),
+			SourceCategory:  entry.sourceCategory,
+			OccurrenceCount: 1,
+			DetectorID:      sdk.DetectorIDExact,
+		}}
+	}
+	type entryCount struct {
+		entryIdx int
+		count    int
+	}
+	groups := make([]entryCount, 0, len(hits))
+	for _, hit := range hits {
+		entry := m.entries[hit.entryIdx]
+		occurrences = append(occurrences, Occurrence{
+			Start:          hit.start,
+			End:            hit.start + hit.length,
+			SecretRefName:  entry.primaryName,
+			Aliases:        slices.Clone(entry.aliases),
+			SourceCategory: entry.sourceCategory,
+		})
+		group := -1
+		for i := range groups {
+			if groups[i].entryIdx == hit.entryIdx {
+				group = i
+				break
+			}
+		}
+		if group < 0 {
+			groups = append(groups, entryCount{entryIdx: hit.entryIdx, count: 1})
+		} else {
+			groups[group].count++
+		}
+	}
+	slices.SortStableFunc(groups, func(a, b entryCount) int {
+		if c := cmp.Compare(m.entries[a.entryIdx].primaryName, m.entries[b.entryIdx].primaryName); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.entryIdx, b.entryIdx)
+	})
+	findings := make([]sdk.Finding, 0, len(groups))
+	for _, group := range groups {
+		entry := m.entries[group.entryIdx]
+		findings = append(findings, sdk.Finding{
+			SecretRefName:   entry.primaryName,
+			Aliases:         slices.Clone(entry.aliases),
+			SourceCategory:  entry.sourceCategory,
+			OccurrenceCount: group.count,
+			DetectorID:      sdk.DetectorIDExact,
+		})
+	}
+	return occurrences, findings
+}
+
 // RedactBytes returns a copy of input with matched spans masked.
 // With PreserveKnownPrefixes, a match that begins with the entry's KnownPublicPrefix
 // keeps those prefix bytes and masks only the remainder.
@@ -166,7 +244,16 @@ type matchHit struct {
 }
 
 func (m *Matcher) selectMatches(input []byte) []matchHit {
-	raw := m.ac.findAll(input)
+	return m.filterSortedHits(m.ac.findAll(input))
+}
+
+func (m *Matcher) selectMatchesString(input string) []matchHit {
+	return m.filterSortedHits(m.ac.findAllString(input))
+}
+
+// filterSortedHits sorts raw hits and greedily keeps non-overlapping ones,
+// compacting in place over the findAll backing array.
+func (m *Matcher) filterSortedHits(raw []matchHit) []matchHit {
 	if len(raw) == 0 {
 		return nil
 	}
@@ -179,7 +266,7 @@ func (m *Matcher) selectMatches(input []byte) []matchHit {
 		}
 		return cmp.Compare(m.entries[a.entryIdx].primaryName, m.entries[b.entryIdx].primaryName)
 	})
-	out := make([]matchHit, 0, len(raw))
+	out := raw[:0]
 	pos := 0
 	for _, hit := range raw {
 		if hit.start < pos {
@@ -200,7 +287,10 @@ func (m *Matcher) findingsFromCounts(counts map[int]int) []sdk.Finding {
 		idxs = append(idxs, i)
 	}
 	slices.SortFunc(idxs, func(a, b int) int {
-		return cmp.Compare(m.entries[a].primaryName, m.entries[b].primaryName)
+		if c := cmp.Compare(m.entries[a].primaryName, m.entries[b].primaryName); c != 0 {
+			return c
+		}
+		return cmp.Compare(a, b)
 	})
 	out := make([]sdk.Finding, 0, len(idxs))
 	for _, i := range idxs {

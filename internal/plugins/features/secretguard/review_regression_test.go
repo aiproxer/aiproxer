@@ -15,6 +15,7 @@ import (
 )
 
 func TestGuard_CleanJSONPreservesCanonicalBytes(t *testing.T) {
+	t.Parallel()
 	generation := newProvenanceBetterLeaksServices(t)
 	for _, detector := range []string{"exact", "hybrid"} {
 		for _, authority := range []string{"items"} {
@@ -67,6 +68,7 @@ func TestGuard_MatcherResolutionFailureSurfacesError(t *testing.T) {
 }
 
 func TestRedactJSONPayload_UnchangedFindingPreservesBytes(t *testing.T) {
+	t.Parallel()
 	m := newRecordingJSONMatcher()
 	m.redactions["unchanged"] = "unchanged"
 	m.redactHits["unchanged"] = findingForRef("SECRET")
@@ -78,9 +80,9 @@ func TestRedactJSONPayload_UnchangedFindingPreservesBytes(t *testing.T) {
 }
 
 func TestGuard_JSONMirrorRedactionSurvivesCheckpoint(t *testing.T) {
+	t.Parallel()
 	raw := `{"value":"redact-me"}`
 	call := baseCall()
-	call.Messages = nil
 	call.Instructions = nil
 	call.Items = []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartJSON, Text: raw, Annotation: &aipapi.AnnotationPart{Type: "json_content", Data: json.RawMessage(raw)}}}}}
 	if err := call.Validate(); err != nil {

@@ -28,24 +28,37 @@ func (o AuthorityOccurrence) IsInstruction() bool {
 	return o.Kind == ItemKindMessage && (o.Role == RoleSystem || o.Role == RoleDeveloper)
 }
 
+// authorityItemsValid reports whether items pass the item-side bounds and
+// original-message envelope rules AuthorityOccurrences enforces. It is the
+// single authority for both, so the allocating and allocation-free paths
+// cannot drift.
+func authorityItemsValid(items []Item) bool {
+	return validateItemCount(items) == nil && validateMessageEnvelopes(items) == nil
+}
+
+// AuthorityOccurrencesValid reports whether items satisfy exactly the
+// item-side conditions under which AuthorityOccurrences(Call{Items: items})
+// returns one occurrence per item, without allocating the occurrences.
+// Those conditions are the item count bound and the original-message
+// envelope rules; the instructions bound AuthorityOccurrences also checks
+// cannot fail here because an items-only call carries no instructions.
+// An empty slice is valid, matching the zero-length result for a valid call.
+func AuthorityOccurrencesValid(items []Item) bool {
+	return authorityItemsValid(items)
+}
+
 // AuthorityOccurrences returns the ordered, bounded structure of the call's
 // active authority without normalizing or materializing content.
 func AuthorityOccurrences(call Call) []AuthorityOccurrence {
-	if validateItemCount(call.Items) != nil || validateMessageEnvelopes(call.Items) != nil || len(call.Instructions) > MaxItems || len(call.Messages) > MaxItems {
+	if !authorityItemsValid(call.Items) || len(call.Instructions) > MaxItems {
 		return nil
 	}
-	out := make([]AuthorityOccurrence, 0, len(call.Instructions)+len(call.Messages)+len(call.Items))
+	out := make([]AuthorityOccurrence, 0, len(call.Instructions)+len(call.Items))
 	for i, msg := range call.Instructions {
 		out = append(out, AuthorityOccurrence{AuthorityPosition{AuthorityInstructions, i}, msg.Role, ItemKindMessage})
 	}
-	if call.HasItemAuthority() {
-		for i, item := range call.Items {
-			out = append(out, AuthorityOccurrence{AuthorityPosition{AuthorityItems, i}, item.Role, item.Kind})
-		}
-		return out
-	}
-	for i, msg := range call.Messages {
-		out = append(out, AuthorityOccurrence{AuthorityPosition{AuthorityMessages, i}, msg.Role, ItemKindMessage})
+	for i, item := range call.Items {
+		out = append(out, AuthorityOccurrence{AuthorityPosition{AuthorityItems, i}, item.Role, item.Kind})
 	}
 	return out
 }

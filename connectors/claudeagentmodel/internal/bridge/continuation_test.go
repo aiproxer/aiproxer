@@ -10,32 +10,6 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
-func TestToolResults_LegacyChatShape(t *testing.T) {
-	t.Parallel()
-	call := aipapi.Call{Messages: []aipapi.Message{
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("read the file")}},
-		{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{
-			Kind:       aipapi.PartJSON,
-			ToolCallID: "toolu_01",
-			ToolName:   "Read",
-			Content:    json.RawMessage(`{"file_path":"x"}`),
-		}}},
-		{Role: aipapi.RoleTool, Parts: []aipapi.Part{{
-			Kind:       aipapi.PartToolResult,
-			ToolCallID: "toolu_01",
-			Content:    json.RawMessage(`"contents"`),
-		}}},
-	}}
-	results := ToolResults(call)
-	if len(results) != 1 || results[0].CallID != "toolu_01" {
-		t.Fatalf("results=%+v", results)
-	}
-	text, err := results[0].Content()
-	if err != nil || text != "contents" {
-		t.Fatalf("text=%q err=%v", text, err)
-	}
-}
-
 func TestToolResults_ItemAuthority(t *testing.T) {
 	t.Parallel()
 	call := aipapi.Call{Items: []aipapi.Item{
@@ -68,30 +42,23 @@ func TestToolResultContent_PreservesExactJSONAndRefusesMultimodal(t *testing.T) 
 
 func TestVisiblePrefix_MatchesTheEchoedToolCall(t *testing.T) {
 	t.Parallel()
-	fresh := aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("read the file")}}},
-	}
+	fresh := s3ItemCall(s3UserItem("read the file"))
 	before, err := VisiblePrefixDigest(fresh)
 	if err != nil {
 		t.Fatal(err)
 	}
-	committed, err := ExtendPrefixWithCall(before, "", "toolu_01", "Read", json.RawMessage(`{"file_path":"x"}`))
+	committed, err := extendItemPrefixWithCall(before, "", "toolu_01", "Read", json.RawMessage(`{"file_path":"x"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	continuation := aipapi.Call{Messages: []aipapi.Message{
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("read the file")}},
-		{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{
-			Kind:       aipapi.PartJSON,
-			ToolCallID: "toolu_01",
-			ToolName:   "Read",
-			// Wire whitespace and key order may differ; the canonical content is
-			// the same call.
-			Content: json.RawMessage(`{ "file_path" : "x" }`),
-		}}},
-		{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "toolu_01", Text: "contents"}}},
-	}}
+	continuation := s3ItemCall(
+		s3UserItem("read the file"),
+		// Wire whitespace and key order may differ; the canonical content is
+		// the same call.
+		s3ToolCallItem("toolu_01", "Read", `{ "file_path" : "x" }`),
+		s3ToolResultItem("toolu_01", "Read", "contents"),
+	)
 	got, found, err := VisiblePrefixThroughCall(continuation, "toolu_01")
 	if err != nil || !found {
 		t.Fatalf("found=%v err=%v", found, err)
@@ -100,8 +67,11 @@ func TestVisiblePrefix_MatchesTheEchoedToolCall(t *testing.T) {
 		t.Fatal("the echoed tool call must reproduce the committed prefix")
 	}
 
-	reordered := continuation
-	reordered.Messages = []aipapi.Message{continuation.Messages[1], continuation.Messages[0], continuation.Messages[2]}
+	reordered := s3ItemCall(
+		s3ToolCallItem("toolu_01", "Read", `{"file_path":"x"}`),
+		s3UserItem("read the file"),
+		s3ToolResultItem("toolu_01", "Read", "contents"),
+	)
 	if _, found, _ := VisiblePrefixThroughCall(reordered, "toolu_01"); !found {
 		// The call is still present but the ordered digest differs.
 		t.Fatal("expected the call to be found in the reordered transcript")
@@ -109,10 +79,10 @@ func TestVisiblePrefix_MatchesTheEchoedToolCall(t *testing.T) {
 		t.Fatal("a reordered transcript must not reproduce the committed prefix")
 	}
 
-	omitted := aipapi.Call{Messages: []aipapi.Message{
-		continuation.Messages[0],
-		continuation.Messages[2],
-	}}
+	omitted := s3ItemCall(
+		s3UserItem("read the file"),
+		s3ToolResultItem("toolu_01", "Read", "contents"),
+	)
 	if _, found, _ := VisiblePrefixThroughCall(omitted, "toolu_01"); found {
 		t.Fatal("an omitted assistant tool call must not match")
 	}
@@ -120,24 +90,19 @@ func TestVisiblePrefix_MatchesTheEchoedToolCall(t *testing.T) {
 
 func TestVisiblePrefix_ChangedArgumentsDoNotMatch(t *testing.T) {
 	t.Parallel()
-	fresh := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("read the file")}}}}
+	fresh := s3ItemCall(s3UserItem("read the file"))
 	before, err := VisiblePrefixDigest(fresh)
 	if err != nil {
 		t.Fatal(err)
 	}
-	committed, err := ExtendPrefixWithCall(before, "", "toolu_01", "Read", json.RawMessage(`{"file_path":"x"}`))
+	committed, err := extendItemPrefixWithCall(before, "", "toolu_01", "Read", json.RawMessage(`{"file_path":"x"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	tampered := aipapi.Call{Messages: []aipapi.Message{
-		fresh.Messages[0],
-		{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{
-			Kind:       aipapi.PartJSON,
-			ToolCallID: "toolu_01",
-			ToolName:   "Read",
-			Content:    json.RawMessage(`{"file_path":"/etc/passwd"}`),
-		}}},
-	}}
+	tampered := s3ItemCall(
+		s3UserItem("read the file"),
+		s3ToolCallItem("toolu_01", "Read", `{"file_path":"/etc/passwd"}`),
+	)
 	got, found, err := VisiblePrefixThroughCall(tampered, "toolu_01")
 	if err != nil || !found {
 		t.Fatalf("found=%v err=%v", found, err)
@@ -170,14 +135,10 @@ func TestCanonicalJSON_IsOrderInsensitive(t *testing.T) {
 
 func TestClassifyContinuation(t *testing.T) {
 	t.Parallel()
-	assistant := aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{
-		Kind: aipapi.PartJSON, ToolCallID: "toolu_01", ToolName: "Read", Content: json.RawMessage(`{}`),
-	}}}
-	result := aipapi.Message{Role: aipapi.RoleTool, Parts: []aipapi.Part{{
-		Kind: aipapi.PartToolResult, ToolCallID: "toolu_01", Text: "done",
-	}}}
-	user := aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("go")}}
-	call := aipapi.Call{Messages: []aipapi.Message{user, assistant, result}}
+	user := s3UserItem("go")
+	assistant := s3ToolCallItem("toolu_01", "Read", `{}`)
+	result := s3ToolResultItem("toolu_01", "Read", "done")
+	call := s3ItemCall(user, assistant, result)
 
 	trailing, ok := TrailingResults(call)
 	if !ok || len(trailing) != 1 || trailing[0].CallID != "toolu_01" {
@@ -195,14 +156,9 @@ func TestClassifyContinuation(t *testing.T) {
 		t.Fatalf("foreign shape=%v", shape)
 	}
 
-	// A separate user message between the committed call and its result is not a
-	// clean suffix; the engine must replay instead of dropping it.
-	intervening := aipapi.Call{Messages: []aipapi.Message{
-		user,
-		assistant,
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("also check this")}},
-		result,
-	}}
+	// A separate user item between the committed call and its result is not a
+	// clean suffix; the suffix contains content that cannot be dropped.
+	intervening := s3ItemCall(user, assistant, s3UserItem("also check this"), result)
 	if trailing, ok := TrailingResults(intervening); !ok || len(trailing) != 1 {
 		t.Fatalf("intervening trailing=%+v ok=%v", trailing, ok)
 	}
@@ -210,36 +166,21 @@ func TestClassifyContinuation(t *testing.T) {
 		t.Fatalf("intervening shape=%v", shape)
 	}
 
-	// Text in the same result message is equally not a clean suffix.
-	sameMessage := aipapi.Call{Messages: []aipapi.Message{
-		user,
-		assistant,
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{
-			aipapi.TextPart("also check this"),
-			{Kind: aipapi.PartToolResult, ToolCallID: "toolu_01", Text: "done"},
-		}},
-	}}
-	if shape := ClassifyContinuation(sameMessage, "toolu_01"); shape != ContinuationMixed {
-		t.Fatalf("same-message shape=%v", shape)
+	// Assistant text after the call (with none before it) is the Codex
+	// call-then-text serialization, bound by the exact item prefix proof.
+	afterCall := s3ItemCall(user, assistant, s3AssistantItem("also check this"), result)
+	if shape := ClassifyContinuation(afterCall, "toolu_01"); shape != ContinuationCallThenText {
+		t.Fatalf("after-call shape=%v", shape)
 	}
 
 	// Content after the result is a new turn, not a continuation.
-	after := aipapi.Call{Messages: append(append([]aipapi.Message(nil), call.Messages...),
-		aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("next")}})}
+	after := s3ItemCall(user, assistant, result, s3UserItem("next"))
 	if _, ok := TrailingResults(after); ok {
 		t.Fatal("content after the result must not be a trailing result group")
 	}
 
 	// Two occurrences of the same opaque call id cannot establish one authority.
-	duplicate := aipapi.Call{Messages: []aipapi.Message{
-		user,
-		assistant,
-		{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-			aipapi.TextPart("INJECTED-VISIBLE-TEXT"),
-			{Kind: aipapi.PartJSON, ToolCallID: "toolu_01", ToolName: "Read", Content: json.RawMessage(`{}`)},
-		}},
-		result,
-	}}
+	duplicate := s3ItemCall(user, assistant, s3AssistantItem("INJECTED-VISIBLE-TEXT"), s3ToolCallItem("toolu_01", "Read", `{}`), result)
 	if trailing, ok := TrailingResults(duplicate); !ok || len(trailing) != 1 {
 		t.Fatalf("duplicate trailing=%+v ok=%v", trailing, ok)
 	}
@@ -250,55 +191,13 @@ func TestClassifyContinuation(t *testing.T) {
 		t.Fatalf("duplicate prefix found=%v err=%v", found, err)
 	}
 
-	// The committed call must be an assistant call.
-	wrongRole := aipapi.Call{Messages: []aipapi.Message{
-		user,
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{{
-			Kind: aipapi.PartJSON, ToolCallID: "toolu_01", ToolName: "Read", Content: json.RawMessage(`{}`),
-		}}},
-		result,
-	}}
-	if shape := ClassifyContinuation(wrongRole, "toolu_01"); shape != ContinuationRoleMismatch {
-		t.Fatalf("role shape=%v", shape)
-	}
-
-	// Multiple text parts for the same committed call are one result group (an
-	// item-authority tool result projected to legacy messages), not a parallel
-	// submission.
-	multiPart := aipapi.Call{Messages: []aipapi.Message{
-		user,
-		assistant,
-		{Role: aipapi.RoleTool, Parts: []aipapi.Part{
-			{Kind: aipapi.PartToolResult, ToolCallID: "toolu_01", Text: "a"},
-			{Kind: aipapi.PartToolResult, ToolCallID: "toolu_01", Text: "b"},
-		}},
-	}}
-	multiTrailing, ok := TrailingResults(multiPart)
-	if !ok || len(multiTrailing) != 1 || multiTrailing[0].Text != "ab" {
-		t.Fatalf("multi-part trailing=%+v ok=%v", multiTrailing, ok)
-	}
-	if shape := ClassifyContinuation(multiPart, "toolu_01"); shape != ContinuationReady {
-		t.Fatalf("multi-part shape=%v", shape)
-	}
-
 	// Two results in the trailing group are a parallel submission.
-	two := aipapi.Call{Messages: []aipapi.Message{
-		user,
-		assistant,
-		{Role: aipapi.RoleTool, Parts: []aipapi.Part{
-			{Kind: aipapi.PartToolResult, ToolCallID: "toolu_01", Text: "a"},
-			{Kind: aipapi.PartToolResult, ToolCallID: "toolu_02", Text: "b"},
-		}},
-	}}
+	two := s3ItemCall(user, assistant, result, s3ToolResultItem("toolu_02", "Read", "b"))
 	if trailing, ok := TrailingResults(two); !ok || len(trailing) != 2 {
 		t.Fatalf("two trailing=%+v ok=%v", trailing, ok)
 	}
-
-	items := aipapi.Call{Items: []aipapi.Item{
-		{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{CallID: "call_1", Name: "Read", Output: "done"}},
-	}}
-	if trailing, ok := TrailingResults(items); !ok || len(trailing) != 1 || trailing[0].CallID != "call_1" {
-		t.Fatalf("item-authoritative trailing=%+v ok=%v", trailing, ok)
+	if shape := ClassifyContinuation(two, "toolu_01"); shape != ContinuationMixed {
+		t.Fatalf("two-result shape=%v", shape)
 	}
 }
 

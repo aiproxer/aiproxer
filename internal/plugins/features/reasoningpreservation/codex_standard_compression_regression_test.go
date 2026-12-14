@@ -332,7 +332,7 @@ func TestCodexStandardRegression_ExactNeverCompressorInput_NoReservationSubmitPo
 					_ = bundle
 					xform := parts.Transform
 					// Build a missing-reasoning call: assistant message with only visible text, no reasoning
-					call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("visible ans")}}}}
+					call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "visible ans"}}}}}
 					// Need anchor: compute via same visible parts as store's anchor used at capture
 					// Our store's artifact anchor is derived from observed parts [reasoning + visible]; but collectRestoreCandidates uses anchor matching.
 					// For determinism, bypass anchor and use stored artifact directly via snapshot: create call with anchor-matching visible text plus empty reasoning.
@@ -348,7 +348,7 @@ func TestCodexStandardRegression_ExactNeverCompressorInput_NoReservationSubmitPo
 						// Build call that is missing: we need artifact to be candidates; so we pass snapshot and call with missing parts.
 						// For transform, collectRestoreCandidates will compute anchor for call's message and map to artifact via anchor.
 						// So we must create call with same anchor as stored artifact but no reasoning.
-						call = aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("visible ans")}}}}
+						call = aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "visible ans"}}}}}
 						// The stored anchor for exact case includes reasoning part; our missing call won't have it, but ClassifyAssistantTurns will map via anchor computed from call's parts vs artifacts anchor.
 						// However stored artifact anchor was computed from [tc.part + visible], while missing call has only [visible]. So they won't match => unmatched.
 						// To properly test exact replay, we need to use the same visible+exact composition for anchor; but missing means we want to replay exact. Instead we simulate by using the store's Snapshot and calling Restore directly.
@@ -433,7 +433,7 @@ func TestCodexStandardRegression_ExactReplayByteStructureUnchanged(t *testing.T)
 				require.Len(t, snap, 1)
 				originalBytes := aipapi.ReasoningPayloadBytes(snap[0].Reasoning[0].Part.Reasoning)
 				// Now run AttemptTransform with missing call (no reasoning, same anchor)
-				call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{visible}}}}
+				call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: visible.Text}}}}}
 				// The call's anchor for missing detection is computed from visible alone? Actually ClassifyAssistantTurns computes anchor from call's message parts.
 				// To make it match stored artifact, we need call anchor == stored anchor, but stored anchor includes exact part. So we instead craft call that has same anchor as stored artifact by including same visible string but observer's anchor includes reasoning.
 				// For replay test we use the same artifact ID and directly verify that Restore inserts exact bytes.
@@ -482,14 +482,23 @@ func TestCodexStandardRegression_ExactReplayByteStructureUnchanged(t *testing.T)
 					t.Fatalf("exact must not create surrogate/pending stats %+v", stats)
 				}
 				// If call was mutated, it must be exact bytes, not compressed
-				for _, p := range call.Messages[0].Parts {
-					if p.Kind == aipapi.PartReasoning && p.Reasoning != nil {
-						if p.Reasoning.Text == "compressed-should-not-be-used" {
-							t.Fatalf("exact replay must not contain surrogate text")
-						}
-						if p.Reasoning.Text != tc.part.Reasoning.Text || p.Reasoning.Signature != tc.part.Reasoning.Signature || !bytes.Equal(p.Reasoning.Opaque, tc.part.Reasoning.Opaque) {
-							t.Fatalf("restored exact bytes mismatch")
-						}
+				checkReasoning := func(rp *aipapi.ReasoningPart) {
+					if rp == nil {
+						return
+					}
+					if rp.Text == "compressed-should-not-be-used" {
+						t.Fatalf("exact replay must not contain surrogate text")
+					}
+					if rp.Text != tc.part.Reasoning.Text || rp.Signature != tc.part.Reasoning.Signature || !bytes.Equal(rp.Opaque, tc.part.Reasoning.Opaque) {
+						t.Fatalf("restored exact bytes mismatch")
+					}
+				}
+				for _, item := range call.Items {
+					if item.Reasoning != nil {
+						checkReasoning(item.Reasoning.Reasoning)
+					}
+					for _, cp := range item.Content {
+						checkReasoning(cp.Reasoning)
 					}
 				}
 			})

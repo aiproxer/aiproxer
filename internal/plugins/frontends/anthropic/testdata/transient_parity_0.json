@@ -30,6 +30,8 @@
           "kind": "reasoning",
           "reasoning": {
             "Dialect": "anthropic.thinking.v1",
+            "ID": "",
+            "Status": "",
             "Text": "think",
             "Signature": "sig",
             "Opaque": null,
@@ -43,11 +45,11 @@
         },
         {
           "kind": "text",
-          "text": "before"
+          "text": " before "
         }
       ],
       "message_envelope": {
-        "group_id": "anthropic-message-v1:863ec198094b12c72cbc9e411e05a8891c77d1eed4f6a49dc1bfd5dc5de25557",
+        "group_id": "anthropic-message-v2:6a2e6d0f54561230ee57f60c2dc0168f",
         "index": 0,
         "count": 3,
         "origin": "messages",
@@ -64,7 +66,7 @@
         "arguments": "{ \"n\": 1.20e+3 }"
       },
       "message_envelope": {
-        "group_id": "anthropic-message-v1:863ec198094b12c72cbc9e411e05a8891c77d1eed4f6a49dc1bfd5dc5de25557",
+        "group_id": "anthropic-message-v2:6a2e6d0f54561230ee57f60c2dc0168f",
         "index": 1,
         "count": 3,
         "origin": "messages",
@@ -83,7 +85,7 @@
         }
       ],
       "message_envelope": {
-        "group_id": "anthropic-message-v1:863ec198094b12c72cbc9e411e05a8891c77d1eed4f6a49dc1bfd5dc5de25557",
+        "group_id": "anthropic-message-v2:6a2e6d0f54561230ee57f60c2dc0168f",
         "index": 2,
         "count": 3,
         "origin": "messages",
@@ -100,7 +102,7 @@
         "output": " raw "
       },
       "message_envelope": {
-        "group_id": "anthropic-message-v1:b36771c115abd94758c45a5a2da39b34e90999a84c55e89a8d1308da4fbed276",
+        "group_id": "anthropic-message-v2:2e27311a55b1d4e9d72a990bee6daddb",
         "index": 0,
         "count": 2,
         "origin": "messages",
@@ -126,7 +128,7 @@
         }
       ],
       "message_envelope": {
-        "group_id": "anthropic-message-v1:b36771c115abd94758c45a5a2da39b34e90999a84c55e89a8d1308da4fbed276",
+        "group_id": "anthropic-message-v2:2e27311a55b1d4e9d72a990bee6daddb",
         "index": 1,
         "count": 2,
         "origin": "messages",

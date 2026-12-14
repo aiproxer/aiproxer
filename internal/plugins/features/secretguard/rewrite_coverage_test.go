@@ -26,6 +26,7 @@ type coverageTestResolver struct{ matcher sdk.Matcher }
 func (r coverageTestResolver) Resolve(context.Context) (sdk.Matcher, error) { return r.matcher, nil }
 
 func TestBetterLeaksRedactionCoverageBlocksUnrelatedSuccessfulMutation(t *testing.T) {
+	t.Parallel()
 	guard, services := newBetterLeaksActionGuard(t, ActionRedact, DefaultScanMaxBytes, 256)
 	services.MatcherResolver = coverageTestResolver{lengthChangingRewriteMatcher{engine.AsMatcher(engine.NewMatcher(nil))}}
 	text := "GITHUB_TOKEN=" + adapterGitHubToken
@@ -43,6 +44,7 @@ func TestBetterLeaksRedactionCoverageBlocksUnrelatedSuccessfulMutation(t *testin
 }
 
 func TestBetterLeaksRedactionCoverageRejectsMissedJSONMappingAfterAnotherRewrite(t *testing.T) {
+	t.Parallel()
 	text := "GITHUB_TOKEN=" + adapterGitHubToken
 	raw := []byte(`["` + text + `","` + text + `"]`)
 	var occurrences []betterLeaksOccurrence

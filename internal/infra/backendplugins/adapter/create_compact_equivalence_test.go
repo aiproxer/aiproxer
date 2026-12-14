@@ -24,6 +24,8 @@ func TestFakeConnector_EquivalentCanonicalCreateAndCompact(t *testing.T) {
 	fake := &testkit.FakeService{Mode: testkit.ModeValid}
 	neg := backendplugin.Negotiation{
 		Compatible:      true,
+		NegotiatedMajor: backendplugin.ProtocolMajorV2,
+		PluginMajor:     backendplugin.ProtocolMajorV2,
 		NegotiatedMinor: backendplugin.ProtocolMinorOrderedItems,
 		EnabledFeatures: []string{backendplugin.FeatureOrderedItems},
 	}
@@ -101,9 +103,6 @@ func assertDeliveredInvocation(t *testing.T, inv *backendplugin.Invocation, call
 	t.Helper()
 	if inv == nil {
 		t.Fatal("missing recorded invocation")
-	}
-	if !inv.ItemAuthority {
-		t.Fatalf("invocation lost item authority: %#v", inv)
 	}
 	if inv.Operation != string(call.Invocation.Operation) {
 		t.Fatalf("operation=%q want %q", inv.Operation, call.Invocation.Operation)

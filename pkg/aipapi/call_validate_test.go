@@ -10,7 +10,7 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
-func TestCallValidate_requiresMessages(t *testing.T) {
+func TestCallValidate_requiresItems(t *testing.T) {
 	t.Parallel()
 
 	call := aipapi.Call{}
@@ -26,38 +26,14 @@ func TestCallValidate_requiresMessages(t *testing.T) {
 	}
 }
 
-func TestCallValidate_messageRoleAndParts(t *testing.T) {
-	t.Parallel()
-
-	call := aipapi.Call{
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{}},
-		},
-	}
-	if err := call.Validate(); err == nil {
-		t.Fatal("expected error for empty parts")
-	}
-
-	call = aipapi.Call{
-		Messages: []aipapi.Message{
-			{Role: "", Parts: []aipapi.Part{aipapi.TextPart("hi")}},
-		},
-	}
-	if err := call.Validate(); err == nil {
-		t.Fatal("expected error for missing role")
-	}
-}
-
 func TestCallValidate_textPartInvariant(t *testing.T) {
 	t.Parallel()
 
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser,
-			Parts: []aipapi.Part{{
-				Kind: aipapi.PartText,
-				Text: "",
-			}},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: ""}},
 		}},
 	}
 	if err := call.Validate(); err == nil {
@@ -69,9 +45,10 @@ func TestCallValidate_toolChoiceNoneWithToolsRejected(t *testing.T) {
 	t.Parallel()
 
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}},
 		}},
 		Tools: []aipapi.ToolDef{{Name: "x"}},
 		ToolChoice: aipapi.ToolChoice{
@@ -87,9 +64,10 @@ func TestCallValidate_toolChoiceRequiredMissingTool(t *testing.T) {
 	t.Parallel()
 
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}},
 		}},
 		Tools: []aipapi.ToolDef{{Name: "alpha"}},
 		ToolChoice: aipapi.ToolChoice{
@@ -107,9 +85,10 @@ func TestCallValidate_generationOptionBounds(t *testing.T) {
 
 	temp := 2.1
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}},
 		}},
 		Options: aipapi.GenerationOptions{Temperature: &temp},
 	}
@@ -135,12 +114,10 @@ func TestCallValidate_jsonPartMustBeValidJSON(t *testing.T) {
 	t.Parallel()
 
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser,
-			Parts: []aipapi.Part{{
-				Kind:    aipapi.PartJSON,
-				Content: json.RawMessage(`{`),
-			}},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartJSON, Text: `{`}},
 		}},
 	}
 	if err := call.Validate(); err == nil {
@@ -153,9 +130,10 @@ func TestCallValidate_routeSelectorMaxSize(t *testing.T) {
 	sel := strings.Repeat("a", aipapi.MaxRouteSelectorBytes+1)
 	call := aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: sel},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}},
 		}},
 	}
 	if err := call.Validate(); err == nil {
@@ -167,9 +145,10 @@ func TestCallValidate_toolParametersMustBeValidJSONWhenSet(t *testing.T) {
 	t.Parallel()
 
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}},
 		}},
 		Tools: []aipapi.ToolDef{{
 			Name:       "x",
@@ -199,9 +178,10 @@ func TestCallValidate_sessionLegacyFieldsCompatible(t *testing.T) {
 			ContinuityKey:   "continuity",
 			ALegID:          "aleg-1",
 		},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hello")},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}},
 		}},
 	}
 	if err := call.Validate(); err != nil {
@@ -212,9 +192,10 @@ func TestCallValidate_sessionLegacyFieldsCompatible(t *testing.T) {
 func TestCallValidate_sessionSecureFieldsSizeLimits(t *testing.T) {
 	t.Parallel()
 	base := aipapi.Call{
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hello")},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}},
 		}},
 	}
 	t.Run("oversized session id", func(t *testing.T) {
@@ -249,9 +230,10 @@ func TestCallValidate_validMinimalCall(t *testing.T) {
 
 	call := aipapi.Call{
 		ID: "req-1",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hello")},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}},
 		}},
 		Tools: []aipapi.ToolDef{{
 			Name:        "do",
@@ -269,9 +251,10 @@ func TestCallValidate_toolChoiceNameOnlyAllowedWithRequired(t *testing.T) {
 	t.Parallel()
 
 	tools := []aipapi.ToolDef{{Name: "fn", Parameters: json.RawMessage(`{"type":"object"}`)}}
-	messages := []aipapi.Message{{
-		Role:  aipapi.RoleUser,
-		Parts: []aipapi.Part{aipapi.TextPart("hi")},
+	items := []aipapi.Item{{
+		Kind:    aipapi.ItemKindMessage,
+		Role:    aipapi.RoleUser,
+		Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}},
 	}}
 
 	cases := []struct {
@@ -287,7 +270,7 @@ func TestCallValidate_toolChoiceNameOnlyAllowedWithRequired(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			call := aipapi.Call{Messages: messages, Tools: tc.tools, ToolChoice: tc.tc}
+			call := aipapi.Call{Items: items, Tools: tc.tools, ToolChoice: tc.tc}
 			err := call.Validate()
 			if err == nil {
 				t.Fatal("expected validation error")
@@ -299,7 +282,7 @@ func TestCallValidate_toolChoiceNameOnlyAllowedWithRequired(t *testing.T) {
 		})
 	}
 
-	required := aipapi.Call{Messages: messages, Tools: tools, ToolChoice: aipapi.ToolChoice{
+	required := aipapi.Call{Items: items, Tools: tools, ToolChoice: aipapi.ToolChoice{
 		Mode: aipapi.ToolChoiceRequired, Name: "fn",
 	}}
 	if err := required.Validate(); err != nil {
@@ -314,10 +297,10 @@ func TestCallValidate_allowedToolsCommaNameAcceptedInProcess(t *testing.T) {
 	// encoding, not of the canonical model or the JSON protocol. A protocol Call
 	// executing in-process (no plugin ABI) must keep accepting comma-containing
 	// tool names, so canonical validation must not reject them.
-	messages := []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}}
+	items := []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}}
 	tools := []aipapi.ToolDef{{Name: "get,a", Parameters: []byte(`{"type":"object"}`)}}
 	call := aipapi.Call{
-		Messages:   messages,
+		Items:      items,
 		Tools:      tools,
 		ToolChoice: aipapi.ToolChoice{Mode: aipapi.ToolChoiceAuto, AllowedTools: []string{"get,a"}},
 	}
@@ -329,7 +312,7 @@ func TestCallValidate_allowedToolsCommaNameAcceptedInProcess(t *testing.T) {
 func TestCallValidate_rejectsWhitespacePaddedToolNames(t *testing.T) {
 	t.Parallel()
 
-	messages := []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}}
+	items := []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}}
 	cases := []struct {
 		name  string
 		tools []aipapi.ToolDef
@@ -349,7 +332,7 @@ func TestCallValidate_rejectsWhitespacePaddedToolNames(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			call := aipapi.Call{Messages: messages, Tools: tc.tools}
+			call := aipapi.Call{Items: items, Tools: tc.tools}
 			err := call.Validate()
 			if err == nil {
 				t.Fatal("expected validation error")
@@ -368,7 +351,7 @@ func TestCallValidate_rejectsWhitespacePaddedToolNames(t *testing.T) {
 func TestCallValidate_rejectsWhitespacePaddedToolChoiceName(t *testing.T) {
 	t.Parallel()
 
-	messages := []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}}
+	items := []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}}
 	tools := []aipapi.ToolDef{{Name: "fn", Parameters: []byte(`{"type":"object"}`)}}
 	cases := []struct {
 		name string
@@ -380,7 +363,7 @@ func TestCallValidate_rejectsWhitespacePaddedToolChoiceName(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			call := aipapi.Call{Messages: messages, Tools: tools, ToolChoice: tc.tc}
+			call := aipapi.Call{Items: items, Tools: tools, ToolChoice: tc.tc}
 			err := call.Validate()
 			if err == nil {
 				t.Fatal("expected validation error")
@@ -399,7 +382,7 @@ func TestCallValidate_rejectsWhitespacePaddedToolChoiceName(t *testing.T) {
 func TestCallValidate_allowedToolsSubset(t *testing.T) {
 	t.Parallel()
 
-	messages := []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}}
+	items := []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}}
 	tools := []aipapi.ToolDef{{Name: "fn1", Parameters: []byte(`{"type":"object"}`)}, {Name: "fn2", Parameters: []byte(`{"type":"object"}`)}}
 
 	valid := []aipapi.ToolChoice{
@@ -410,7 +393,7 @@ func TestCallValidate_allowedToolsSubset(t *testing.T) {
 		{Mode: aipapi.ToolChoiceNone, AllowedTools: []string{"fn1"}},
 	}
 	for i, tc := range valid {
-		call := aipapi.Call{Messages: messages, Tools: tools, ToolChoice: tc}
+		call := aipapi.Call{Items: items, Tools: tools, ToolChoice: tc}
 		if err := call.Validate(); err != nil {
 			t.Fatalf("valid case %d (%+v) rejected: %v", i, tc, err)
 		}
@@ -436,7 +419,7 @@ func TestCallValidate_allowedToolsSubset(t *testing.T) {
 			if tc.name == "subset with no tools declared" {
 				callTools = nil
 			}
-			call := aipapi.Call{Messages: messages, Tools: callTools, ToolChoice: tc.tc}
+			call := aipapi.Call{Items: items, Tools: callTools, ToolChoice: tc.tc}
 			err := call.Validate()
 			if err == nil {
 				t.Fatal("expected validation error")

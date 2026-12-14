@@ -68,9 +68,9 @@ func newTestExecuteStream(ctx context.Context, modelID string, op aipapi.Operati
 		Operation:        string(op),
 		DeliveryMode:     string(delivery),
 		TransportMode:    string(transport),
-		Messages: []backendplugin.Message{{
-			Role:  backendplugin.RoleUser,
-			Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: &msg}},
+		Items: []backendplugin.InvocationItem{{
+			Kind: "message", ID: "msg-0", Status: "completed", Role: backendplugin.RoleUser,
+			Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: &msg}},
 		}},
 	}
 	return &memStream{
@@ -687,9 +687,22 @@ func TestDescribe_Descriptor(t *testing.T) {
 	if desc.PluginID != service.PluginID {
 		t.Fatalf("expected plugin ID %q, got %q", service.PluginID, desc.PluginID)
 	}
-	if desc.ProtocolMajor != 1 || desc.ProtocolMinor != backendplugin.ProtocolMinorCancellationHandshake {
-		t.Fatalf("expected protocol 1.%d, got %d.%d", backendplugin.ProtocolMinorCancellationHandshake, desc.ProtocolMajor, desc.ProtocolMinor)
+	if desc.ProtocolMajor != backendplugin.ProtocolMajorV2 || desc.ProtocolMinor != backendplugin.ProtocolMinorRawToolResult {
+		t.Fatalf("expected protocol %d.%d, got %d.%d", backendplugin.ProtocolMajorV2, backendplugin.ProtocolMinorRawToolResult, desc.ProtocolMajor, desc.ProtocolMinor)
 	}
+	hasOrderedItems := false
+	for _, feat := range desc.Features {
+		if feat.Name == backendplugin.FeatureOrderedItems {
+			hasOrderedItems = true
+			if feat.Required {
+				t.Fatalf("FeatureOrderedItems must be optional (Required false) in %v", desc.Features)
+			}
+		}
+	}
+	if !hasOrderedItems {
+		t.Fatalf("missing FeatureOrderedItems in described features %v", desc.Features)
+	}
+
 	if len(desc.Factories) != 1 {
 		t.Fatalf("expected 1 factory, got %d", len(desc.Factories))
 	}

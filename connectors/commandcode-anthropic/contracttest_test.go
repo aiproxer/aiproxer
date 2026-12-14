@@ -20,7 +20,7 @@ func bufconnHost(factory string, config []byte, secrets backendplugin.SecretBund
 	return func(ctx context.Context, svc backendplugin.Service) (contracttest.HostSession, func(), error) {
 		lis := bufconn.Listen(1 << 20)
 		server := grpc.NewServer()
-		offer := backendplugin.ProtocolOffer{Major: 1, Minor: backendplugin.ProtocolMinorProxyOwnedSessionID, DisableTransportRetries: true, Features: []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}, {Name: backendplugin.FeatureExactOpenResponsesFields}, {Name: backendplugin.FeatureProxyOwnedSessionID}}}
+		offer := backendplugin.ProtocolOffer{Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorProxyOwnedSessionID, DisableTransportRetries: true, Features: []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}, {Name: backendplugin.FeatureExactOpenResponsesFields}, {Name: backendplugin.FeatureProxyOwnedSessionID}}}
 		backendpluginv1.RegisterBackendPluginServer(server, backendplugin.NewGRPCServer(offer, svc))
 		go func() { _ = server.Serve(lis) }()
 		conn, err := lis.Dial()

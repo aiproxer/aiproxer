@@ -34,7 +34,6 @@ func TestAnthropicToolResults_Replay(t *testing.T) {
 		]
 	}`), front.DecodeOptions{RouteSelector: "backend:fixture"})
 	require.NoError(t, err)
-	decoded.Call = legacyAnthropicCall(t, decoded.Call)
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "fixture"}}
 
 	t.Run("Chat", func(t *testing.T) {
@@ -91,7 +90,10 @@ func TestAnthropicToolResults_Replay(t *testing.T) {
 
 	t.Run("Results only", func(t *testing.T) {
 		call := aipapi.CloneCall(*decoded.Call)
-		call.Messages[2].Parts = call.Messages[2].Parts[:2]
+		call.Items = call.Items[:len(call.Items)-1]
+		for i := len(call.Items) - 2; i < len(call.Items); i++ {
+			call.Items[i].MessageEnvelope.Count--
+		}
 
 		chatParams, err := chat.ParamsForCall(&call, cand)
 		require.NoError(t, err)
@@ -104,35 +106,11 @@ func TestAnthropicToolResults_Replay(t *testing.T) {
 
 	t.Run("Misplaced result", func(t *testing.T) {
 		call := aipapi.CloneCall(*decoded.Call)
-		parts := call.Messages[2].Parts
-		parts[1], parts[2] = parts[2], parts[1]
+		call.Items[4], call.Items[5] = call.Items[5], call.Items[4]
+		call.Items[4].MessageEnvelope.Index, call.Items[5].MessageEnvelope.Index = 1, 2
 		_, err := chat.ParamsForCall(&call, cand)
 		require.ErrorContains(t, err, `unsupported part kind "tool_result"`)
 		_, err = responses.ParamsForCall(&call, cand)
 		require.ErrorContains(t, err, `unsupported part kind "tool_result"`)
 	})
-}
-
-func TestOpenAIToolReplay_ExplicitToolRole(t *testing.T) {
-	t.Parallel()
-
-	call := aipapi.Call{Messages: []aipapi.Message{{
-		Role: aipapi.RoleTool,
-		Parts: []aipapi.Part{{
-			Kind: aipapi.PartToolResult, ToolCallID: "call_legacy", Content: json.RawMessage(`"legacy result"`),
-		}},
-	}}}
-	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "fixture"}}
-
-	chatParams, err := chat.ParamsForCall(&call, cand)
-	require.NoError(t, err)
-	raw, err := json.Marshal(chatParams.Messages)
-	require.NoError(t, err)
-	assert.JSONEq(t, `[{"role":"tool","tool_call_id":"call_legacy","content":"legacy result"}]`, string(raw))
-
-	responseParams, err := responses.ParamsForCall(&call, cand)
-	require.NoError(t, err)
-	raw, err = json.Marshal(responseParams.Input.OfInputItemList)
-	require.NoError(t, err)
-	assert.JSONEq(t, `[{"type":"function_call_output","call_id":"call_legacy","output":"legacy result"}]`, string(raw))
 }

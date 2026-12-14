@@ -100,6 +100,7 @@ func (h *Handler) buildPipe() {
 			return frontendpipe.PathMatch{}, false
 		},
 		Decode: func(dctx frontendpipe.DecodeContext) (*frontendpipe.Decoded, error) {
+			modelRaw, modelKnown := dctx.ScannedModelRaw()
 			decoded, err := decodeMessageRequest(dctx.Body, DecodeOptions{
 				RouteSelector:            dctx.RouteSelector,
 				AnthropicVersion:         dctx.AnthropicVersion,
@@ -110,6 +111,8 @@ func (h *Handler) buildPipe() {
 				PerMessageControls:       h.Config.PerMessageControls,
 				CacheControlPolicy:       h.Config.CacheControlPolicy,
 				syntaxValidated:          dctx.BodyWasValidated(),
+				scannedModelRaw:          modelRaw,
+				scannedModelKnown:        modelKnown,
 			}, dctx.ValidToolCarrier)
 			if err != nil {
 				return nil, err

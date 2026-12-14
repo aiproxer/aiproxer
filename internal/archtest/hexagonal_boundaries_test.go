@@ -1,11 +1,6 @@
 package archtest
 
-import (
-	"bytes"
-	"encoding/json"
-	"strings"
-	"testing"
-)
+import "testing"
 
 // TestInternalCoreProductionClosureExcludesCompositionHelpers enforces dependency
 // direction from introduce-hexagonal-architecture: the policy core must not import
@@ -48,52 +43,4 @@ func TestStdHTTPProductionExcludesConcreteFrontends(t *testing.T) {
 	t.Parallel()
 	assertDirectImportsExclude(t, "./internal/stdhttp", "/internal/plugins/frontends/",
 		"internal/stdhttp must not directly import concrete frontend plugins (use pluginreg or local constants)")
-}
-
-// assertDirectImportsExclude checks that the package at pattern has no direct
-// production imports (Imports field, not Deps) containing substr.
-func assertDirectImportsExclude(t *testing.T, pattern, substr, errMsg string) {
-	t.Helper()
-	out, err := cachedGoList(t, "-test=false", "-json", pattern)
-	if err != nil {
-		t.Fatalf("go list: %v", err)
-	}
-	dec := json.NewDecoder(bytes.NewReader(out))
-	for dec.More() {
-		var pkg goListPackage
-		if err := dec.Decode(&pkg); err != nil {
-			t.Fatalf("decode: %v", err)
-		}
-		for _, imp := range pkg.Imports {
-			if strings.Contains(imp, substr) {
-				t.Fatalf("%s: %s directly imports %s", errMsg, pkg.ImportPath, imp)
-			}
-		}
-	}
-}
-
-// assertDirectImportsExcludeExcept is like assertDirectImportsExclude but skips
-// packages whose import path contains exemptSubstr (legitimate consumers), so a
-// recursive pattern can cover a whole tree while exempting the intended consumer.
-func assertDirectImportsExcludeExcept(t *testing.T, pattern, substr, exemptSubstr, errMsg string) {
-	t.Helper()
-	out, err := cachedGoList(t, "-test=false", "-json", pattern)
-	if err != nil {
-		t.Fatalf("go list: %v", err)
-	}
-	dec := json.NewDecoder(bytes.NewReader(out))
-	for dec.More() {
-		var pkg goListPackage
-		if err := dec.Decode(&pkg); err != nil {
-			t.Fatalf("decode: %v", err)
-		}
-		if strings.Contains(pkg.ImportPath, exemptSubstr) {
-			continue
-		}
-		for _, imp := range pkg.Imports {
-			if strings.Contains(imp, substr) {
-				t.Fatalf("%s: %s directly imports %s", errMsg, pkg.ImportPath, imp)
-			}
-		}
-	}
 }

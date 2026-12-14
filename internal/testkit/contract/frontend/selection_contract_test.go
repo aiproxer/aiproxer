@@ -30,7 +30,7 @@ func (selectionFrontendView) Subject() semantic.SubjectDescriptor {
 }
 
 func (selectionFrontendView) Probe(_ context.Context, scenario semantic.ScenarioDescriptor, executor *CapturingExecutor) (semantic.ExecutionEvidence, error) {
-	if _, err := executor.Execute(context.Background(), &aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser}}}); err != nil {
+	if _, err := executor.Execute(context.Background(), &aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser}}}); err != nil {
 		return semantic.ExecutionEvidence{}, err
 	}
 	// Same fixed-call limitation as the core stubs: only capability-free

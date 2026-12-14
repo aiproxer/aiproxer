@@ -150,12 +150,13 @@ func validateReasoningPart(rp *ReasoningPart) error {
 		return errors.New("reasoning dialect must be normalized")
 	}
 	if rp.Text == "" && rp.Signature == "" && len(rp.Opaque) == 0 &&
-		len(rp.Summary) == 0 && len(rp.Content) == 0 && !rp.EncryptedContentPresent {
+		len(rp.Summary) == 0 && len(rp.Content) == 0 && len(rp.EncryptedContent) == 0 && !rp.EncryptedContentPresent {
 		return errors.New("reasoning payload requires at least one reasoning field")
 	}
 	for name, raw := range map[string]jsoncodec.RawMessage{
-		"summary": rp.Summary,
-		"content": rp.Content,
+		"summary":           rp.Summary,
+		"content":           rp.Content,
+		"encrypted_content": rp.EncryptedContent,
 	} {
 		if len(raw) == 0 {
 			continue
@@ -163,9 +164,6 @@ func validateReasoningPart(rp *ReasoningPart) error {
 		if !jsoncodec.Valid(raw) {
 			return fmt.Errorf("reasoning %s must be valid JSON", name)
 		}
-	}
-	if rp.EncryptedContentPresent && len(rp.EncryptedContent) > 0 && !jsoncodec.Valid(rp.EncryptedContent) {
-		return errors.New("reasoning encrypted_content must be valid JSON")
 	}
 	if len(rp.Text) > MaxReasoningTextBytes {
 		return fmt.Errorf("reasoning text exceeds %d bytes", MaxReasoningTextBytes)
@@ -181,6 +179,14 @@ func validateReasoningPart(rp *ReasoningPart) error {
 	}
 	if len(rp.Opaque) > 0 && !jsoncodec.Valid(rp.Opaque) {
 		return errors.New("reasoning opaque must be valid JSON")
+	}
+	if len(rp.ID) > MaxRefStringBytes {
+		return fmt.Errorf("reasoning id exceeds %d bytes", MaxRefStringBytes)
+	}
+	switch rp.Status {
+	case "", ItemStatusInProgress, ItemStatusCompleted, ItemStatusIncomplete:
+	default:
+		return fmt.Errorf("invalid reasoning status %q", rp.Status)
 	}
 	return nil
 }

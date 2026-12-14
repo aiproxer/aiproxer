@@ -508,7 +508,10 @@ func (m *Manager) apply(job *renewJob, response promptcache.RenewResponse, err e
 		return
 	}
 	target.inFlight = false
-	target.cancel = nil
+	if target.cancel != nil {
+		target.cancel()
+		target.cancel = nil
+	}
 	if m.cfg.MaxProviderTokensPerIdleEpoch != nil {
 		if target.reservedTokens > 0 {
 			epoch.providerReserved -= target.reservedTokens

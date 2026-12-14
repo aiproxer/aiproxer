@@ -1,10 +1,12 @@
 package geminigenerate
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/blobread"
@@ -160,9 +162,9 @@ func prepareStreamParams(ctx context.Context, call aipapi.Call, cand routing.Att
 
 func generateInputsForCall(call aipapi.Call, model string) (generateInputs, error) {
 	inline := call
-	if blobread.HasLegacyBlobs(call) {
+	if aipapi.HasContentBlobs(call) {
 		var err error
-		inline, err = blobread.MaterializeLegacyCall(call)
+		inline, err = blobread.MaterializeOrderedCall(call)
 		if err != nil {
 			return generateInputs{}, fmt.Errorf("gemini: materialize request: %w", err)
 		}
@@ -253,54 +255,100 @@ func hoistLeadingDeveloperMessages(messages []aipapi.Message, leadingInstruction
 }
 
 func buildSystemInstruction(instructions []aipapi.Message, leadingInstructions []string) *genai.Content {
-	var parts []*genai.Part
-	if text := aipapi.JoinInstructionText(instructions); text != "" {
-		parts = append(parts, genai.NewPartFromText(text))
-	}
-	for _, text := range leadingInstructions {
-		parts = append(parts, genai.NewPartFromText(text))
-	}
-	if len(parts) == 0 {
+	text := aipapi.JoinInstructionText(instructions)
+	if text == "" && len(leadingInstructions) == 0 {
 		return nil
 	}
-	return &genai.Content{Parts: parts}
+	b := contentBuilder{
+		parts:    make([]genai.Part, len(leadingInstructions)+1),
+		partPtrs: make([]*genai.Part, len(leadingInstructions)+1),
+	}
+	if text != "" {
+		b.nextPart().Text = text
+	}
+	for _, line := range leadingInstructions {
+		b.nextPart().Text = line
+	}
+	return &genai.Content{Parts: b.partPtrs[:b.nParts:b.nParts]}
+}
+
+// contentBuilder arena-allocates every Part and Content of one request.
+// Parts are filled sequentially with no gaps, so consecutive same-role
+// messages occupy one contiguous segment of partPtrs and merge by extending
+// the previous content's slice over the next segment. Gemini requires strict
+// user/model alternation and rejects consecutive same-role turns, which
+// reverse projection of split items (one message per parallel call or result)
+// would otherwise produce. This mirrors mergeConsecutiveAnthropicMessages.
+type contentBuilder struct {
+	parts       []genai.Part
+	partPtrs    []*genai.Part
+	contents    []genai.Content
+	contentPtrs []*genai.Content
+	nParts      int
+	nContents   int
+	toolNames   map[string]string
+}
+
+func (b *contentBuilder) nextPart() *genai.Part {
+	part := &b.parts[b.nParts]
+	b.partPtrs[b.nParts] = part
+	b.nParts++
+	return part
 }
 
 func buildContents(messages []aipapi.Message) ([]*genai.Content, error) {
-	out := make([]*genai.Content, 0, len(messages))
-	toolNames := make(map[string]string)
+	totalParts := 0
 	for _, m := range messages {
-		c, err := messageToContent(m, toolNames)
+		totalParts += len(m.Parts)
+	}
+	b := contentBuilder{
+		parts:       make([]genai.Part, totalParts),
+		partPtrs:    make([]*genai.Part, totalParts),
+		contents:    make([]genai.Content, len(messages)),
+		contentPtrs: make([]*genai.Content, len(messages)),
+	}
+	for _, m := range messages {
+		role, start, err := b.fillMessage(m)
 		if err != nil {
 			return nil, fmt.Errorf("gemini: message content: %w", err)
 		}
-		out = append(out, c)
-	}
-	if len(out) == 0 {
-		return nil, fmt.Errorf("gemini: no contents")
-	}
-	return mergeConsecutiveSameRoleContents(out), nil
-}
-
-// mergeConsecutiveSameRoleContents folds adjacent contents with the same wire
-// role into one, preserving part order. Gemini requires strict user/model
-// alternation and rejects consecutive same-role turns, which reverse
-// projection of split items (one message per parallel call or result) would
-// otherwise produce. This mirrors mergeConsecutiveAnthropicMessages.
-func mergeConsecutiveSameRoleContents(contents []*genai.Content) []*genai.Content {
-	merged := make([]*genai.Content, 0, len(contents))
-	for _, c := range contents {
-		if len(merged) > 0 && merged[len(merged)-1].Role == c.Role {
-			prev := merged[len(merged)-1]
-			prev.Parts = append(prev.Parts, c.Parts...)
+		count := b.nParts - start
+		if b.nContents > 0 && b.contents[b.nContents-1].Role == role {
+			prev := &b.contents[b.nContents-1]
+			prev.Parts = prev.Parts[:len(prev.Parts)+count]
 			continue
 		}
-		merged = append(merged, c)
+		content := &b.contents[b.nContents]
+		content.Parts = b.partPtrs[start:b.nParts:len(b.partPtrs)]
+		content.Role = role
+		b.contentPtrs[b.nContents] = content
+		b.nContents++
 	}
-	return merged
+	if b.nContents == 0 {
+		return nil, fmt.Errorf("gemini: no contents")
+	}
+	for i := range b.nContents {
+		c := &b.contents[i]
+		c.Parts = c.Parts[:len(c.Parts):len(c.Parts)]
+	}
+	return b.contentPtrs[:b.nContents:b.nContents], nil
 }
 
 func messageToContent(m aipapi.Message, toolNames map[string]string) (*genai.Content, error) {
+	b := contentBuilder{
+		parts:     make([]genai.Part, len(m.Parts)),
+		partPtrs:  make([]*genai.Part, len(m.Parts)),
+		toolNames: toolNames,
+	}
+	role, start, err := b.fillMessage(m)
+	if err != nil {
+		return nil, err
+	}
+	return &genai.Content{Parts: b.partPtrs[start:b.nParts:b.nParts], Role: role}, nil
+}
+
+func (b *contentBuilder) fillMessage(m aipapi.Message) (role string, start int, err error) {
+	start = b.nParts
 	switch m.Role {
 	case aipapi.RoleUser, aipapi.RoleDeveloper:
 		// aipapi.RoleDeveloper carries proxy-owned continuation steering text
@@ -314,131 +362,147 @@ func messageToContent(m aipapi.Message, toolNames map[string]string) (*genai.Con
 		// the top-level instruction slot and hoisting a mid-conversation message
 		// there would destroy the trajectory ordering the generic runtime depends
 		// on.
-		parts, err := userPartsToGenaiParts(m.Parts, toolNames)
-		if err != nil {
-			return nil, fmt.Errorf("gemini: user parts: %w", err)
+		if err := b.fillUserParts(m.Parts); err != nil {
+			return "", start, fmt.Errorf("gemini: user parts: %w", err)
 		}
-		return genai.NewContentFromParts(parts, genai.RoleUser), nil
+		return string(genai.RoleUser), start, nil
 	case aipapi.RoleAssistant:
-		parts, err := assistantPartsToGenaiParts(m.Parts, toolNames)
-		if err != nil {
-			return nil, fmt.Errorf("gemini: assistant parts: %w", err)
+		if err := b.fillAssistantParts(m.Parts); err != nil {
+			return "", start, fmt.Errorf("gemini: assistant parts: %w", err)
 		}
-		return genai.NewContentFromParts(parts, genai.RoleModel), nil
+		return string(genai.RoleModel), start, nil
 	case aipapi.RoleTool:
 		if len(m.Parts) != 1 || m.Parts[0].Kind != aipapi.PartToolResult {
-			return nil, fmt.Errorf("gemini: tool message must have one tool_result part")
+			return "", start, fmt.Errorf("gemini: tool message must have one tool_result part")
 		}
-		part, err := toolResponsePart(m.Parts[0], toolNames)
-		if err != nil {
-			return nil, err
+		if err := b.fillToolResponsePart(m.Parts[0]); err != nil {
+			return "", start, err
 		}
-		return genai.NewContentFromParts([]*genai.Part{part}, genai.RoleUser), nil
+		return string(genai.RoleUser), start, nil
 	case aipapi.RoleSystem:
-		return nil, &aipapi.RejectError{Reason: `gemini: unsupported message role "system"`}
+		return "", start, &aipapi.RejectError{Reason: `gemini: unsupported message role "system"`}
 	default:
-		return nil, fmt.Errorf("gemini: unsupported message role %q", m.Role)
+		return "", start, fmt.Errorf("gemini: unsupported message role %q", m.Role)
 	}
 }
 
 func userPartsToGenaiParts(parts []aipapi.Part, toolNames map[string]string) ([]*genai.Part, error) {
-	out := make([]*genai.Part, 0, len(parts))
+	b := contentBuilder{
+		parts:     make([]genai.Part, len(parts)),
+		partPtrs:  make([]*genai.Part, len(parts)),
+		toolNames: toolNames,
+	}
+	if err := b.fillUserParts(parts); err != nil {
+		return nil, err
+	}
+	return b.partPtrs[:b.nParts:b.nParts], nil
+}
+
+func (b *contentBuilder) fillUserParts(parts []aipapi.Part) error {
+	start := b.nParts
 	for _, p := range parts {
 		switch p.Kind {
 		case aipapi.PartText:
 			if strings.TrimSpace(p.Text) == "" {
 				continue
 			}
-			out = append(out, genai.NewPartFromText(p.Text))
+			b.nextPart().Text = p.Text
 		case aipapi.PartImageRef:
-			pt, err := imagePartFromCanonical(p)
-			if err != nil {
-				return nil, fmt.Errorf("gemini: image part: %w", err)
+			if err := b.fillImagePart(p); err != nil {
+				return fmt.Errorf("gemini: image part: %w", err)
 			}
-			out = append(out, pt)
 		case aipapi.PartFileRef:
-			pt, err := filePartFromCanonical(p)
-			if err != nil {
-				return nil, fmt.Errorf("gemini: file part: %w", err)
+			if err := b.fillFilePart(p); err != nil {
+				return fmt.Errorf("gemini: file part: %w", err)
 			}
-			out = append(out, pt)
 		case aipapi.PartToolResult:
-			part, err := toolResponsePart(p, toolNames)
-			if err != nil {
-				return nil, err
+			if err := b.fillToolResponsePart(p); err != nil {
+				return err
 			}
-			out = append(out, part)
 		default:
-			return nil, fmt.Errorf("gemini: unsupported part kind %q in user message", p.Kind)
+			return fmt.Errorf("gemini: unsupported part kind %q in user message", p.Kind)
 		}
 	}
-	if len(out) == 0 {
-		return nil, fmt.Errorf("gemini: user message has no mappable parts")
+	if b.nParts == start {
+		return fmt.Errorf("gemini: user message has no mappable parts")
 	}
-	return out, nil
+	return nil
 }
 
 func assistantPartsToGenaiParts(parts []aipapi.Part, toolNames map[string]string) ([]*genai.Part, error) {
-	out := make([]*genai.Part, 0, len(parts))
+	b := contentBuilder{
+		parts:     make([]genai.Part, len(parts)),
+		partPtrs:  make([]*genai.Part, len(parts)),
+		toolNames: toolNames,
+	}
+	if err := b.fillAssistantParts(parts); err != nil {
+		return nil, err
+	}
+	return b.partPtrs[:b.nParts:b.nParts], nil
+}
+
+func (b *contentBuilder) fillAssistantParts(parts []aipapi.Part) error {
+	start := b.nParts
 	for _, p := range parts {
 		switch p.Kind {
 		case aipapi.PartText:
 			if strings.TrimSpace(p.Text) != "" {
-				out = append(out, genai.NewPartFromText(p.Text))
+				b.nextPart().Text = p.Text
 			}
 		case aipapi.PartJSON:
-			part, err := toolCallPart(p, toolNames)
-			if err != nil {
-				return nil, err
+			if err := b.fillToolCallPart(p); err != nil {
+				return err
 			}
-			out = append(out, part)
 		case aipapi.PartReasoning:
-			return nil, fmt.Errorf("gemini: reasoning replay unsupported (capability reasoning_replay)")
+			return fmt.Errorf("gemini: reasoning replay unsupported (capability reasoning_replay)")
 		default:
-			return nil, fmt.Errorf("gemini: unsupported part kind %q in assistant message", p.Kind)
+			return fmt.Errorf("gemini: unsupported part kind %q in assistant message", p.Kind)
 		}
 	}
-	if len(out) == 0 {
-		return nil, fmt.Errorf("gemini: assistant message is empty after trimming")
+	if b.nParts == start {
+		return fmt.Errorf("gemini: assistant message is empty after trimming")
 	}
-	return out, nil
+	return nil
 }
 
-func imagePartFromCanonical(p aipapi.Part) (*genai.Part, error) {
+func (b *contentBuilder) fillImagePart(p aipapi.Part) error {
 	ref := p.ImageRef
 	if strings.HasPrefix(ref, "data:") {
 		mime, b64, ok := aipapi.StripDataURLBase64(ref)
 		if !ok {
-			return nil, fmt.Errorf("gemini: invalid data URL in image part")
+			return fmt.Errorf("gemini: invalid data URL in image part")
 		}
 		raw, err := base64.StdEncoding.DecodeString(b64)
 		if err != nil {
-			return nil, fmt.Errorf("gemini: image base64: %w", err)
+			return fmt.Errorf("gemini: image base64: %w", err)
 		}
 		mt := pickImageMediaType(mime, p.ImageMIME)
-		return genai.NewPartFromBytes(raw, mt), nil
+		b.nextPart().InlineData = &genai.Blob{Data: raw, MIMEType: mt}
+		return nil
 	}
 	if mediaurl.IsHTTP(ref) {
-		return genai.NewPartFromURI(ref, pickImageMediaType("", p.ImageMIME)), nil
+		b.nextPart().FileData = &genai.FileData{FileURI: ref, MIMEType: pickImageMediaType("", p.ImageMIME)}
+		return nil
 	}
-	return nil, &aipapi.RejectError{Reason: "gemini: imageRef must be a data URL or an HTTP or HTTPS URL"}
+	return &aipapi.RejectError{Reason: "gemini: imageRef must be a data URL or an HTTP or HTTPS URL"}
 }
 
-func filePartFromCanonical(p aipapi.Part) (*genai.Part, error) {
+func (b *contentBuilder) fillFilePart(p aipapi.Part) error {
 	ref := p.FileRef
 	if mediaurl.IsHTTP(ref) {
-		return genai.NewPartFromURI(ref, p.FileMIME), nil
+		b.nextPart().FileData = &genai.FileData{FileURI: ref, MIMEType: p.FileMIME}
+		return nil
 	}
 	if !strings.HasPrefix(ref, "data:") {
-		return nil, fmt.Errorf("gemini: file part requires a data URL, got %q", ref)
+		return fmt.Errorf("gemini: file part requires a data URL, got %q", ref)
 	}
 	mime, b64, ok := aipapi.StripDataURLBase64(ref)
 	if !ok {
-		return nil, fmt.Errorf("gemini: invalid data URL in file part")
+		return fmt.Errorf("gemini: invalid data URL in file part")
 	}
 	raw, err := base64.StdEncoding.DecodeString(b64)
 	if err != nil {
-		return nil, fmt.Errorf("gemini: file base64: %w", err)
+		return fmt.Errorf("gemini: file base64: %w", err)
 	}
 	if mime == "" {
 		mime = p.FileMIME
@@ -446,7 +510,8 @@ func filePartFromCanonical(p aipapi.Part) (*genai.Part, error) {
 	if mime == "" {
 		mime = "application/octet-stream"
 	}
-	return genai.NewPartFromBytes(raw, mime), nil
+	b.nextPart().InlineData = &genai.Blob{Data: raw, MIMEType: mime}
+	return nil
 }
 
 func pickImageMediaType(fromDataURL, fromPart string) string {
@@ -457,22 +522,73 @@ func pickImageMediaType(fromDataURL, fromPart string) string {
 }
 
 func buildTools(tools []aipapi.ToolDef) ([]*genai.Tool, error) {
-	decls := make([]*genai.FunctionDeclaration, 0, len(tools))
-	for _, t := range tools {
-		fd := &genai.FunctionDeclaration{Name: t.Name}
+	decls := make([]genai.FunctionDeclaration, len(tools))
+	ptrs := make([]*genai.FunctionDeclaration, len(tools))
+	var schemas []jsoncodec.RawMessage
+	for i, t := range tools {
+		fd := &decls[i]
+		fd.Name = t.Name
 		if strings.TrimSpace(t.Description) != "" {
 			fd.Description = t.Description
 		}
-		if len(t.Parameters) > 0 {
-			var raw any
-			if err := jsoncodec.Unmarshal(t.Parameters, &raw); err != nil {
-				return nil, fmt.Errorf("gemini: tool %q parameters: %w", t.Name, err)
+		if len(t.Parameters) > 0 && !isJSONNull(t.Parameters) {
+			if !jsoncodec.Valid(t.Parameters) || !jsonNumbersFitFloat64(t.Parameters) {
+				return nil, fmt.Errorf("gemini: tool %q parameters: invalid JSON", t.Name)
 			}
-			fd.ParametersJsonSchema = raw
+			if schemas == nil {
+				schemas = make([]jsoncodec.RawMessage, len(tools))
+			}
+			schemas[i] = t.Parameters
+			// Pointer to the arena element: storing the RawMessage slice value
+			// in the any field would box a slice header per tool.
+			fd.ParametersJsonSchema = &schemas[i]
 		}
-		decls = append(decls, fd)
+		ptrs[i] = fd
 	}
-	return []*genai.Tool{{FunctionDeclarations: decls}}, nil
+	return []*genai.Tool{{FunctionDeclarations: ptrs}}, nil
+}
+
+func isJSONNull(raw []byte) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) == 4 && trimmed[0] == 'n' && trimmed[1] == 'u' && trimmed[2] == 'l' && trimmed[3] == 'l'
+}
+
+func jsonNumbersFitFloat64(data []byte) bool {
+	inString := false
+	escaped := false
+	for i := 0; i < len(data); i++ {
+		c := data[i]
+		if inString {
+			switch {
+			case escaped:
+				escaped = false
+			case c == '\\':
+				escaped = true
+			case c == '"':
+				inString = false
+			}
+			continue
+		}
+		if c == '"' {
+			inString = true
+			continue
+		}
+		if c == '-' || ('0' <= c && c <= '9') {
+			start := i
+			for i++; i < len(data); i++ {
+				d := data[i]
+				if '0' <= d && d <= '9' || d == '.' || d == 'e' || d == 'E' || d == '+' || d == '-' {
+					continue
+				}
+				break
+			}
+			if _, err := strconv.ParseFloat(string(data[start:i]), 64); err != nil {
+				return false
+			}
+			i--
+		}
+	}
+	return true
 }
 
 func toolConfigFromChoice(tc aipapi.ToolChoice, nTools int) *genai.ToolConfig {

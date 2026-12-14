@@ -94,13 +94,6 @@ func TestGeminiToolReplay_PreservesStockClientHistoryOnWire(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if call.HasItemAuthority() {
-				view, err := aipapi.ProjectItemsToLegacyView(*call, aipapi.DefaultLegacyProjectionTarget(nil, aipapi.ReasoningReplaySupport{}))
-				if err != nil {
-					t.Fatal(err)
-				}
-				call.Items, call.Instructions, call.Messages = nil, view.Instructions, view.Messages
-			}
 			got := make(chan json.RawMessage, 1)
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var body struct{ Contents json.RawMessage }
@@ -144,14 +137,19 @@ func TestGeminiToolReplay_ResultPayloads(t *testing.T) {
 		{name: "structured array", content: `[1,2]`, tool: "get_weather", want: `{"output":[1,2]}`},
 		{name: "empty native result", content: `{}`, tool: "get_weather", want: `{"output":{}}`},
 		{name: "malformed result JSON", content: `{"bad":`, tool: "get_weather", wantErr: "tool result JSON"},
-		{name: "unknown result name", content: `{"celsius":18}`, wantErr: "tool result requires a name or a matching prior call"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			call := &aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleTool, Parts: []aipapi.Part{{
-				Kind: aipapi.PartToolResult, ToolCallID: "call_fixture", ToolName: tc.tool,
-				Content: json.RawMessage(tc.content), Text: tc.text,
-			}}}}}
+			result := &aipapi.ToolResultItem{CallID: "call_fixture", Name: tc.tool}
+			if tc.text != "" {
+				result.Output = tc.text
+			} else {
+				result.Output, result.RawOutput = tc.content, true
+			}
+			call := &aipapi.Call{Items: []aipapi.Item{
+				{Kind: aipapi.ItemKindToolCall, ID: "m1", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "call_fixture", Name: tc.tool, Arguments: "{}"}},
+				{Kind: aipapi.ItemKindToolResult, ID: "m2", Status: aipapi.ItemStatusCompleted, ToolResult: result},
+			}}
 			sp, err := geminigenerate.StreamParamsForCall(call, routing.AttemptCandidate{Primary: routing.Primary{Model: "gemini-2.0-flash"}})
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
@@ -162,7 +160,7 @@ func TestGeminiToolReplay_ResultPayloads(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			raw, err := json.Marshal(sp.Contents[0].Parts[0].FunctionResponse.Response)
+			raw, err := json.Marshal(sp.Contents[1].Parts[0].FunctionResponse.Response)
 			if err != nil {
 				t.Fatal(err)
 			}

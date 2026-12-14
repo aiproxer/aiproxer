@@ -1,7 +1,6 @@
 package backendplugin_test
 
 import (
-	"encoding/json"
 	"slices"
 	"testing"
 
@@ -9,7 +8,7 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin"
 )
 
-func TestApplyItemAuthorityMetadata_usesFirstClassFields(t *testing.T) {
+func TestApplyCallWireMetadata_usesFirstClassFields(t *testing.T) {
 	t.Parallel()
 
 	call := aipapi.Call{
@@ -25,12 +24,12 @@ func TestApplyItemAuthorityMetadata_usesFirstClassFields(t *testing.T) {
 	}
 	inv := backendplugin.Invocation{
 		RequestID: "req-1", AttemptID: "att-1", ALegID: "a", BLegID: "b", CanonicalModelID: "model",
-		Messages: []backendplugin.Message{{Role: backendplugin.RoleUser, Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: new("hello")}}}},
+		Items: []backendplugin.InvocationItem{{Kind: string(aipapi.ItemKindMessage), ID: "m1", Status: string(aipapi.ItemStatusCompleted), Role: backendplugin.RoleUser, Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: new("hello")}}}},
 	}
 	if err := backendplugin.ApplyCallWireMetadata(&inv, call, nil); err != nil {
 		t.Fatal(err)
 	}
-	if !backendplugin.HasItemAuthorityInvocation(inv) {
+	if len(inv.Items) == 0 {
 		t.Fatal("expected item authority invocation")
 	}
 	req, ok := backendplugin.ProtocolRequirementsFromInvocation(inv)
@@ -63,20 +62,6 @@ func TestCapabilitySummaryFromAipapi_mapsDialectCapabilities(t *testing.T) {
 	if !summary.Tools || !summary.ReasoningReplay {
 		t.Fatalf("summary=%#v", summary)
 	}
-}
-
-func TestApplyItemAuthorityMetadata_noOpForLegacyAuthority(t *testing.T) {
-	t.Parallel()
-
-	call := aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("x")}}},
-	}
-	inv := backendplugin.Invocation{}
-	backendplugin.ApplyItemAuthorityMetadata(&inv, call)
-	if backendplugin.HasItemAuthorityInvocation(inv) {
-		t.Fatal("legacy authority must not set item authority")
-	}
-	_ = json.RawMessage(`{}`)
 }
 
 func containsCap(caps []aipapi.Capability, want aipapi.Capability) bool {

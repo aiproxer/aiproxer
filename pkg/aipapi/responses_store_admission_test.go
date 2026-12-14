@@ -76,12 +76,12 @@ func TestAdmitCandidate_ResponsesStorageOptOutRequiresExactSupport(t *testing.T)
 			}
 			call := aipapi.Call{
 				Invocation: aipapi.Invocation{Operation: tc.operation},
-				Messages: []aipapi.Message{
-					{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}},
+				Items: []aipapi.Item{
+					{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}},
 				},
 				Extensions: extensions,
 			}
-			caps := aipapi.NewBackendCaps(aipapi.CapabilityStreaming)
+			caps := aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityOrderedItems)
 			if tc.supportOpaque {
 				caps[aipapi.CapabilityOpaqueExtensions] = struct{}{}
 			}

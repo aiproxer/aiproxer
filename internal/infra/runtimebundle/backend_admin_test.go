@@ -118,6 +118,7 @@ func (f *scopedBackendFixture) set(t *testing.T, rule management.BackendExclusio
 }
 
 func TestBackendAdmin_AutomaticPreparation(t *testing.T) {
+	t.Parallel()
 	deadline := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
 	t.Run("complete-validation", func(t *testing.T) {
 		for _, bad := range []routing.AutomaticBackendExclusion{
@@ -157,6 +158,7 @@ func TestBackendAdmin_AutomaticPreparation(t *testing.T) {
 }
 
 func TestBackendAdmin_AutomaticManualComposition(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		f := newScopedBackendFixture(t)
 		bundle := publishSynced(t, f, scopedBackend("a", "factory"), scopedBackend("b", "factory"), scopedBackend("c", "other"))
@@ -216,6 +218,7 @@ func TestBackendAdmin_AutomaticManualComposition(t *testing.T) {
 }
 
 func TestBackendAdmin_AutomaticPublicationAndRefresh(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		f := newScopedBackendFixture(t)
 		old := publishSynced(t, f, scopedBackend("a", "old-kind"))
@@ -278,6 +281,7 @@ func TestBackendAdmin_AutomaticPublicationAndRefresh(t *testing.T) {
 }
 
 func TestBackendAdmin_AutomaticUnknownPublication(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		f := newScopedBackendFixture(t)
 		delegate := backendAdminAcceptance(f.host.process)
@@ -323,6 +327,7 @@ func TestBackendAdmin_AutomaticUnknownPublication(t *testing.T) {
 }
 
 func TestBackendAdmin_AutomaticPlannerFinalOpenAndDrain(t *testing.T) {
+	t.Parallel()
 	f := newScopedBackendFixture(t)
 	bundle := f.publish(t, scopedBackend("stub", "fake"))
 	ex := testkit.NewStubExecutor(t, aipapi.NewBackendCaps(aipapi.CapabilityStreaming), "held-stream", nil)
@@ -395,6 +400,7 @@ func TestBackendAdmin_AutomaticPlannerFinalOpenAndDrain(t *testing.T) {
 }
 
 func TestBackendRuntime_AutomaticDurableRefresh(t *testing.T) {
+	t.Parallel()
 	repository := backendTestStore(t)
 	a := newScopedBackendFixtureMode(t, repository, "automatic-a")
 	other := newScopedBackendFixtureMode(t, repository, "automatic-b")
@@ -434,6 +440,7 @@ func TestBackendRuntime_AutomaticDurableRefresh(t *testing.T) {
 }
 
 func TestBackendAdmin_ScopedLayers(t *testing.T) {
+	t.Parallel()
 	f := newScopedBackendFixture(t)
 	bundle := f.publish(t, scopedBackend("a", "factory"), scopedBackend("b", "factory"), scopedBackend("c", "other"))
 	pair := management.BackendExclusionRule{Backend: "a", Model: "logical", Reason: "maintenance-note"}
@@ -487,6 +494,7 @@ func TestBackendAdmin_ScopedLayers(t *testing.T) {
 }
 
 func TestBackendAdmin_ScopedTargetsAndValidation(t *testing.T) {
+	t.Parallel()
 	f := newScopedBackendFixture(t)
 	f.publish(t, scopedBackend("a", "configured"), scopedBackend("fallback", ""),
 		aipsdk.Registration{ID: "front", Kind: aipsdk.PluginKindFrontend, FactoryKind: "front-kind", Enabled: true},
@@ -559,6 +567,10 @@ func TestBackendAdmin_ScopedTargetsAndValidation(t *testing.T) {
 }
 
 func TestBackendAdmin_ScopedCapacity(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipped in short mode (slow); run without -short for full coverage")
+	}
+	t.Parallel()
 	f := newScopedBackendFixture(t)
 	bundle := f.publish(t, scopedBackend("a", "factory"), scopedBackend("b", "other"))
 	prepared, err := routing.PrepareAutomaticBackendExclusions([]routing.AutomaticBackendExclusion{{Backend: "b", ExpiresAt: time.Now().Add(time.Hour)}})
@@ -600,6 +612,7 @@ func TestBackendAdmin_ScopedCapacity(t *testing.T) {
 }
 
 func TestBackendAdmin_ScopedPublication(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, testBackendAdminScopedPublication)
 }
 
@@ -684,6 +697,7 @@ func testBackendAdminScopedPublication(t *testing.T) {
 }
 
 func TestBackendAdmin_ScopedRemovalSerializesWithoutOptionalCheck(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		f := newScopedBackendFixture(t)
 		f.host.manager = runtimehost.NewGuardedManager(4, nil, backendAdminAcceptance(f.host.process))
@@ -731,6 +745,7 @@ func TestBackendAdmin_ScopedRemovalSerializesWithoutOptionalCheck(t *testing.T) 
 }
 
 func TestBackendAdmin_ScopedUnavailable(t *testing.T) {
+	t.Parallel()
 	f := newScopedBackendFixture(t)
 	if _, err := f.host.BackendPolicyExclusions(t.Context()); err == nil {
 		t.Fatal("policy view silently succeeded without accepted inventory")
@@ -754,6 +769,7 @@ func TestBackendAdmin_ScopedUnavailable(t *testing.T) {
 }
 
 func TestBackendBridgeMatchesOnlySelectedLeg(t *testing.T) {
+	t.Parallel()
 	call := leglifecycle.LiveCall{BLegs: []leglifecycle.LiveBLeg{{Backend: "a", State: "opened"}, {Backend: "b", State: "bridged"}, {Backend: "c", State: "launching"}}}
 	if backendBridgeMatches(call, "a") || !backendBridgeMatches(call, "b") || backendBridgeMatches(call, "c") {
 		t.Fatal("predicate must match the selected bridge only")
@@ -894,6 +910,7 @@ func (l *backendRemovalLog) Handle(ctx context.Context, record slog.Record) erro
 }
 
 func TestLocalBackendAcceptance_RemovalPreservesRejectedStateAndLogsUnlocked(t *testing.T) {
+	t.Parallel()
 	ps := &ProcessServices{sharedMutable: &sharedMutableRuntime{}}
 	state := &ps.sharedMutable.backendAdmin
 	log := &backendRemovalLog{Handler: slog.NewTextHandler(&bytes.Buffer{}, nil), state: state}
@@ -944,6 +961,7 @@ func backendDisabled(t *testing.T, h *Host, id string) bool {
 }
 
 func TestBackendRuntime_StartupSchemaHydrationAndBorrowedOwnership(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"sqlite", "direct_verify", "pooled_verify", "missing_schema", "corrupt_schema", "unavailable"} {
 		t.Run(mode, func(t *testing.T) {
 			cfg := &config.Config{BackendOverrides: &config.BackendOverridesConfig{Scope: "inference", InstanceID: "a"}, Continuity: config.ContinuityConfig{Store: "sqlite", SQLitePath: filepath.Join(t.TempDir(), "continuity.db")}}
@@ -993,6 +1011,7 @@ func TestBackendRuntime_StartupSchemaHydrationAndBorrowedOwnership(t *testing.T)
 }
 
 func TestBackendRuntime_StartupUnknownMustResolveBeforeServing(t *testing.T) {
+	t.Parallel()
 	for _, unresolved := range []bool{false, true} {
 		t.Run(map[bool]string{false: "resolved", true: "failed_closed"}[unresolved], func(t *testing.T) {
 			probe := &backendRepoProbe{Repository: backendTestStore(t)}
@@ -1024,6 +1043,7 @@ func TestBackendRuntime_StartupUnknownMustResolveBeforeServing(t *testing.T) {
 }
 
 func TestBackendRuntime_ScopedFailureConvergenceAndPublication(t *testing.T) {
+	t.Parallel()
 	probe := &backendRepoProbe{Repository: backendTestStore(t)}
 	a := newScopedBackendFixtureMode(t, probe, "a")
 	bb := newScopedBackendFixtureMode(t, probe.Repository, "b")
@@ -1085,6 +1105,7 @@ func TestBackendRuntime_ScopedFailureConvergenceAndPublication(t *testing.T) {
 }
 
 func TestLocalBackendAcceptance_ScopedRemovalOnlyAtCommitAndOwnedSnapshot(t *testing.T) {
+	t.Parallel()
 	state := &backendAdminState{Snapshot: b.Snapshot{
 		Disabled: map[string]string{"x": "instance"}, Incarnations: map[string]int64{"x": 1},
 		ScopedRules: []b.ScopedRule{{Backend: "x", Model: "m"}, {FactoryKind: "factory"}},
@@ -1102,6 +1123,7 @@ func TestLocalBackendAcceptance_ScopedRemovalOnlyAtCommitAndOwnedSnapshot(t *tes
 }
 
 func TestBackendRuntime_LifetimeAndManagement(t *testing.T) {
+	t.Parallel()
 	probe := &backendRepoProbe{Repository: backendTestStore(t)}
 	a := backendTestHost(t, probe, "a", "x", "y")
 	other := backendTestHost(t, probe.Repository, "b", "x")
@@ -1166,6 +1188,7 @@ func TestBackendRuntime_LifetimeAndManagement(t *testing.T) {
 }
 
 func TestBackendRuntime_ScopedMutationExcludesPublicationWithoutBlockingEligibility(t *testing.T) {
+	t.Parallel()
 	probe := &backendRepoProbe{Repository: backendTestStore(t), mutationEntered: make(chan struct{}), mutationRelease: make(chan struct{})}
 	f := newScopedBackendFixtureMode(t, probe, "scoped")
 	f.publish(t, scopedBackend("x", "factory"))
@@ -1190,6 +1213,7 @@ func TestBackendRuntime_ScopedMutationExcludesPublicationWithoutBlockingEligibil
 }
 
 func TestBackendRuntime_MutationExcludesPublicationWithoutBlockingEligibility(t *testing.T) {
+	t.Parallel()
 	probe := &backendRepoProbe{Repository: backendTestStore(t), mutationEntered: make(chan struct{}), mutationRelease: make(chan struct{})}
 	h := backendTestHost(t, probe, "a", "x")
 	mutated := make(chan error, 1)
@@ -1209,6 +1233,7 @@ func TestBackendRuntime_MutationExcludesPublicationWithoutBlockingEligibility(t 
 }
 
 func TestBackendRuntime_UnknownRemovalResolutionAndRestart(t *testing.T) {
+	t.Parallel()
 	for _, resolve := range []bool{true, false} {
 		t.Run(map[bool]string{true: "resolve_without_reload", false: "terminal_then_restart"}[resolve], func(t *testing.T) {
 			probe := &backendRepoProbe{Repository: backendTestStore(t)}
@@ -1254,6 +1279,7 @@ func TestBackendRuntime_UnknownRemovalResolutionAndRestart(t *testing.T) {
 }
 
 func TestBackendRuntime_HostCloseResolvesBeforeWaitingForAttemptLease(t *testing.T) {
+	t.Parallel()
 	probe := &backendRepoProbe{Repository: backendTestStore(t)}
 	h := backendTestHost(t, probe, "a", "x")
 	candidate := backendTestPlane()
@@ -1298,6 +1324,7 @@ func (c *backendPollContext) Deadline() (time.Time, bool) {
 }
 
 func TestBackendRuntime_PollCannotMistakeOwnAcceptanceForWriterTakeover(t *testing.T) {
+	t.Parallel()
 	probe := &backendRepoProbe{Repository: backendTestStore(t)}
 	h := backendTestHost(t, probe, "a", "x")
 	ctx := &backendPollContext{Context: t.Context(), entered: make(chan struct{}), release: make(chan struct{})}
@@ -1315,6 +1342,7 @@ func TestBackendRuntime_PollCannotMistakeOwnAcceptanceForWriterTakeover(t *testi
 }
 
 func TestBackendRuntime_CloseJoinsAdmittedSQLThenDrainsActiveReferences(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		probe := &backendRepoProbe{Repository: backendTestStore(t), mutationEntered: make(chan struct{}), mutationRelease: make(chan struct{})}
 		h := backendTestHost(t, probe, "a", "x")
@@ -1351,6 +1379,7 @@ func TestBackendRuntime_CloseJoinsAdmittedSQLThenDrainsActiveReferences(t *testi
 }
 
 func TestBackendRuntime_CloseCancellationLeavesAdmittedSQLRetryable(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		probe := &backendRepoProbe{Repository: backendTestStore(t), mutationEntered: make(chan struct{}), mutationRelease: make(chan struct{})}
 		h := backendTestHost(t, probe, "a", "x")
@@ -1383,6 +1412,7 @@ func TestBackendRuntime_CloseCancellationLeavesAdmittedSQLRetryable(t *testing.T
 }
 
 func TestBackendRuntime_WorkerPanicQuiescesWithoutLeakingPayload(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		probe := &backendRepoProbe{Repository: backendTestStore(t)}
 		h := backendTestHost(t, probe, "a", "x")
@@ -1400,6 +1430,7 @@ func TestBackendRuntime_WorkerPanicQuiescesWithoutLeakingPayload(t *testing.T) {
 }
 
 func TestBackendRuntime_PollerRecoveryTakeoverAndStartupContext(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		probe := &backendRepoProbe{Repository: backendTestStore(t)}
 		startup, cancel := context.WithCancel(t.Context())

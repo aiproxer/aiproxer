@@ -17,10 +17,7 @@ func clientStartFrameWithText(instanceID, text string) backendplugin.ClientFrame
 		InstanceID: instanceID,
 		Invocation: &backendplugin.Invocation{
 			RequestID: "r", AttemptID: "a", ALegID: "aleg", BLegID: "bleg", CanonicalModelID: "m",
-			Messages: []backendplugin.Message{{
-				Role:  backendplugin.RoleUser,
-				Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: &text}},
-			}},
+			Items:   []backendplugin.InvocationItem{{Kind: string(aipapi.ItemKindMessage), ID: "m1", Status: string(aipapi.ItemStatusCompleted), Role: backendplugin.RoleUser, Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: &text}}}},
 			Options: backendplugin.GenerationOptions{ResponseSchemaJSON: backendplugin.RawJSONAbsentValue()},
 		},
 	}

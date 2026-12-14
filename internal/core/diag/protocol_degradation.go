@@ -42,6 +42,7 @@ const (
 	DegradedChatTopLogprobs
 	DegradedAnthropicToolStrictness
 	DegradedResponsesStoreStatelessByDefault
+	DegradedResponsesStoreNotForwarded
 )
 
 // Labels returns the bounded label tuple for this degradation.
@@ -63,6 +64,8 @@ func (d ProtocolDegradation) Labels() (field, protocol, reason, policy string, o
 		return "store", "openai-responses", "store_not_retained", "serve", true
 	case DegradedResponsesStoreStatelessByDefault:
 		return "store", "openai-responses", "stateless_by_default", "serve", true
+	case DegradedResponsesStoreNotForwarded:
+		return "store", "openai-responses", "store_not_forwarded", "serve", true
 	case DegradedAnthropicTopK:
 		return "top_k", "anthropic", "unsupported_field", "serve", true
 	case DegradedAnthropicAutomaticCacheControl:

@@ -26,7 +26,7 @@ func TestPhase1BuildRequestEnvelope(t *testing.T) {
 	if req.Call == nil {
 		t.Fatalf("BuildPhase1Request returned a nil call")
 	}
-	if req.Call.Messages != nil || len(req.Call.Items) != 1 || len(req.Call.Instructions) != 1 {
+	if len(req.Call.Items) != 1 || len(req.Call.Instructions) != 1 {
 		t.Fatalf("phase 1 requires Items-only conversation and separate Instructions: %#v", req.Call)
 	}
 	if instruction := req.Call.Instructions[0]; instruction.Role != aipapi.RoleSystem || len(instruction.Parts) != 1 || instruction.Parts[0].Kind != aipapi.PartText {

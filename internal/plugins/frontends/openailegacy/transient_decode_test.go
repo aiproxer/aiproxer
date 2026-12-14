@@ -22,7 +22,7 @@ func TestTransientDecode_OrderedParity(t *testing.T) {
 		t.Run(fmt.Sprint(i), func(t *testing.T) {
 			decoded, err := openailegacy.DecodeChatRequest([]byte(body), openailegacy.DecodeOptions{RouteSelector: "stub:m"})
 			require.NoError(t, err)
-			require.Nil(t, decoded.Call.Messages)
+			require.True(t, decoded.Call.HasItemAuthority())
 			history := struct {
 				Instructions []aipapi.Message
 				Items        []aipapi.Item

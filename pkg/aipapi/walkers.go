@@ -2,13 +2,11 @@ package aipapi
 
 import "fmt"
 
-// NormalizedItems returns the item trajectory for c.
-// It projects c.Instructions first, followed by c.Items for item authority
-// or c.Messages for legacy authority.
+// NormalizedItems returns the item trajectory for c: c.Instructions
+// projected first, followed by c.Items.
 // This text view shares string blob handles without opening them. Call
 // MaterializeBlobs first at a fallible boundary before using an inline-only
-// projection of blob fields. This text view does not convert raw tool-result
-// content; use ProjectLegacyToOrderedItems for that conversion.
+// projection of blob fields.
 func NormalizedItems(c Call) []Item {
 	return normalizedItems(c, 0)
 }
@@ -27,7 +25,7 @@ func NormalizedItemsCapped(c Call, max int) []Item {
 }
 
 func normalizedItems(c Call, max int) []Item {
-	if c.HasItemAuthority() && len(c.Instructions) == 0 {
+	if len(c.Instructions) == 0 {
 		if max > 0 && len(c.Items) > max {
 			return c.Items[:max]
 		}
@@ -53,28 +51,11 @@ func normalizedItems(c Call, max int) []Item {
 		items = append(items, item)
 	}
 
-	if c.HasItemAuthority() {
-		remaining := c.Items
-		if capped && len(remaining) > max-len(items) {
-			remaining = remaining[:max-len(items)]
-		}
-		return append(items, remaining...)
+	remaining := c.Items
+	if capped && len(remaining) > max-len(items) {
+		remaining = remaining[:max-len(items)]
 	}
-	for i, msg := range c.Messages {
-		if capped && len(items) == max {
-			return items
-		}
-		item := Item{
-			Kind:   ItemKindMessage,
-			ID:     fmt.Sprintf("msg-%d", i),
-			Status: ItemStatusCompleted,
-			Role:   msg.Role,
-		}
-		item.Content = partsToContentParts(msg.Parts)
-		items = append(items, item)
-	}
-
-	return items
+	return append(items, remaining...)
 }
 
 func partsToContentParts(parts []Part) []ContentPart {

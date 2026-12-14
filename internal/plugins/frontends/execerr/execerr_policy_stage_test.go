@@ -20,9 +20,10 @@ func TestClassifyExecute_RealPreRequestDenial(t *testing.T) {
 	t.Parallel()
 	call := aipapi.Call{
 		ID: "call",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}},
 		}},
 	}
 	err := extensions.RunPreRequestStage(context.Background(), nil, nil, []prerequest.Handler{

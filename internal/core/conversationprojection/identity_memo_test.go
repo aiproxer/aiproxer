@@ -76,21 +76,27 @@ func (r *memoBlobReader) IsBackingReader(reader io.ReadCloser) bool {
 	return reader == r
 }
 
-func memoBlobCall(t *testing.T, itemAuth bool, src *memoBlobSource) aipapi.Call {
+func memoBlobCall(t *testing.T, src *memoBlobSource) aipapi.Call {
 	t.Helper()
 	blob, err := aipapi.NewContentBlob(src)
 	require.NoError(t, err)
-	if itemAuth {
-		return aipapi.Call{Items: []aipapi.Item{{
-			Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted,
-			Role:    aipapi.RoleUser,
-			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, TextBlob: blob}},
-		}}}
-	}
-	return aipapi.Call{Messages: []aipapi.Message{{
+	return aipapi.Call{Items: []aipapi.Item{{
+		Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted,
+		Role:    aipapi.RoleUser,
+		Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, TextBlob: blob}},
+	}}}
+}
+
+// memoBlobMessage is the source message memoBlobCall's item derives from, for
+// the AtomOfMessage framing distinctions below.
+func memoBlobMessage(t *testing.T, src *memoBlobSource) aipapi.Message {
+	t.Helper()
+	blob, err := aipapi.NewContentBlob(src)
+	require.NoError(t, err)
+	return aipapi.Message{
 		Role:  aipapi.RoleUser,
 		Parts: []aipapi.Part{{Kind: aipapi.PartText, TextBlob: blob}},
-	}}}
+	}
 }
 
 // identityMemoStore is a minimal real prefixreuse store whose probe/confirm
@@ -196,36 +202,32 @@ func newMemoFor(t *testing.T, f *identityMemoStore, req uint64, collect bool) *c
 }
 
 func TestIdentityMemo_BlobBackedSecondTurnAvoidsRead(t *testing.T) {
-	for _, itemAuth := range []bool{false, true} {
-		name := "legacy"
-		if itemAuth {
-			name = "items"
-		}
-		t.Run(name, func(t *testing.T) {
-			text := strings.Repeat("blob-", 200)
-			snap := conversationprojection.Snapshot{
-				StateRevision: 1,
-				NeverBackend:  []conversationprojection.Tag{unrelatedNeverBackendTag()},
-			}
-			f := newIdentityMemoStore(t)
-
-			src1 := newMemoBlobSource(text, true)
-			collectTurn1(t, f, memoBlobCall(t, itemAuth, src1), snap)
-			require.Greater(t, src1.bytesRead.Load(), int64(0), "turn 1 must stream the blob through the cold path")
-
-			src2 := newMemoBlobSource(text, true)
-			im2 := newMemoFor(t, f, 2, false)
-			got, gotEv, err := conversationprojection.ProjectWithMemo(im2, memoBlobCall(t, itemAuth, src2), snap)
-			require.NoError(t, err)
-			memoBytes := src2.bytesRead.Load()
-
-			want, wantEv, wantErr := conversationprojection.Project(memoBlobCall(t, itemAuth, src2), snap)
-			require.NoError(t, wantErr)
-			require.Equal(t, want, got)
-			require.Equal(t, wantEv, gotEv)
-			require.Zero(t, memoBytes, "turn 2 memo hit must not read blob bytes (verified proof only)")
-		})
+	text := strings.Repeat("blob-", 200)
+	snap := conversationprojection.Snapshot{
+		StateRevision: 1,
+		NeverBackend:  []conversationprojection.Tag{unrelatedNeverBackendTag()},
 	}
+	f := newIdentityMemoStore(t)
+	callFor := func(src *memoBlobSource) aipapi.Call {
+		return memoBlobCall(t, src)
+	}
+	src1 := newMemoBlobSource(text, true)
+	collectTurn1(t, f, callFor(src1), snap)
+	require.Greater(t, src1.bytesRead.Load(), int64(0), "turn 1 must stream the blob through the cold path")
+
+	src2 := newMemoBlobSource(text, true)
+	im2 := newMemoFor(t, f, 2, false)
+	memoCall := callFor(src2)
+	src2.bytesRead.Store(0)
+	got, gotEv, err := conversationprojection.ProjectWithMemo(im2, memoCall, snap)
+	require.NoError(t, err)
+	memoBytes := src2.bytesRead.Load()
+
+	want, wantEv, wantErr := conversationprojection.Project(callFor(src2), snap)
+	require.NoError(t, wantErr)
+	require.Equal(t, want, got)
+	require.Equal(t, wantEv, gotEv)
+	require.Zero(t, memoBytes, "turn 2 memo hit must not read blob bytes (verified proof only)")
 }
 
 func TestIdentityMemo_NonMessageItemAlignment(t *testing.T) {
@@ -299,17 +301,14 @@ func hashedSnap(call aipapi.Call) conversationprojection.Snapshot {
 }
 
 func TestIdentityMemo_EquivalenceAcrossTurns(t *testing.T) {
-	t.Run("appended legacy", func(t *testing.T) {
-		turn1 := aipapi.Call{Messages: []aipapi.Message{textMessage(aipapi.RoleUser, "alpha")}}
-		turn2 := aipapi.Call{Messages: []aipapi.Message{
-			textMessage(aipapi.RoleUser, "alpha"),
-			textMessage(aipapi.RoleAssistant, "bravo"),
-		}}
+	t.Run("appended enveloped", func(t *testing.T) {
+		turn1 := itemsCallFromMessages(nil, textMessage(aipapi.RoleUser, "alpha"))
+		turn2 := itemsCallFromMessages(nil, textMessage(aipapi.RoleUser, "alpha"), textMessage(aipapi.RoleAssistant, "bravo"))
 		memoScenarioRun(t, turn1, turn2, hashedSnap)
 	})
-	t.Run("edited legacy", func(t *testing.T) {
-		turn1 := aipapi.Call{Messages: []aipapi.Message{textMessage(aipapi.RoleUser, "alpha")}}
-		turn2 := aipapi.Call{Messages: []aipapi.Message{textMessage(aipapi.RoleUser, "ALPHA")}}
+	t.Run("edited enveloped", func(t *testing.T) {
+		turn1 := itemsCallFromMessages(nil, textMessage(aipapi.RoleUser, "alpha"))
+		turn2 := itemsCallFromMessages(nil, textMessage(aipapi.RoleUser, "ALPHA"))
 		memoScenarioRun(t, turn1, turn2, hashedSnap)
 	})
 	t.Run("reordered items with exclusion tag", func(t *testing.T) {
@@ -325,8 +324,8 @@ func TestIdentityMemo_EquivalenceAcrossTurns(t *testing.T) {
 	t.Run("steering stable and after-anchor overlays", func(t *testing.T) {
 		anchorMsg := textMessage(aipapi.RoleUser, "anchor")
 		anchorID := mustIdentityForMsg(t, anchorMsg)
-		turn1 := aipapi.Call{Messages: []aipapi.Message{anchorMsg, textMessage(aipapi.RoleAssistant, "reply")}}
-		turn2 := aipapi.Call{Messages: []aipapi.Message{anchorMsg, textMessage(aipapi.RoleAssistant, "reply")}}
+		turn1 := itemsCallFromMessages(nil, anchorMsg, textMessage(aipapi.RoleAssistant, "reply"))
+		turn2 := itemsCallFromMessages(nil, anchorMsg, textMessage(aipapi.RoleAssistant, "reply"))
 		memoScenarioRun(t, turn1, turn2, func(aipapi.Call) conversationprojection.Snapshot {
 			return conversationprojection.Snapshot{
 				StateRevision: 7,
@@ -351,25 +350,25 @@ func TestIdentityMemo_EquivalenceAcrossTurns(t *testing.T) {
 	t.Run("blob-backed edited with lying declared digest", func(t *testing.T) {
 		src1 := newMemoBlobSource("first-blob-text", false)
 		src1.lieDigest = true
-		turn1 := memoBlobCall(t, false, src1)
+		turn1 := memoBlobCall(t, src1)
 		src2 := newMemoBlobSource("second-blob-text!", false)
 		src2.lieDigest = true
-		turn2 := memoBlobCall(t, false, src2)
-		newID := mustIdentityForMsg(t, turn2.Messages[0])
+		turn2 := memoBlobCall(t, src2)
+		newID := mustIdentityForItem(t, turn2.Items[0])
 		memoScenarioRun(t, turn1, turn2, func(aipapi.Call) conversationprojection.Snapshot {
 			return conversationprojection.Snapshot{StateRevision: 1, NeverBackend: []conversationprojection.Tag{{Identity: newID}}}
 		})
 	})
 	t.Run("empty view", func(t *testing.T) {
-		turn1 := aipapi.Call{Messages: []aipapi.Message{textMessage(aipapi.RoleUser, "alpha")}}
-		turn2 := aipapi.Call{Messages: []aipapi.Message{textMessage(aipapi.RoleUser, "alpha")}}
+		turn1 := itemsCallFromMessages(nil, textMessage(aipapi.RoleUser, "alpha"))
+		turn2 := itemsCallFromMessages(nil, textMessage(aipapi.RoleUser, "alpha"))
 		memoScenarioRun(t, turn1, turn2, func(aipapi.Call) conversationprojection.Snapshot {
 			return conversationprojection.Snapshot{}
 		})
 	})
 	t.Run("invalid message errors match cold", func(t *testing.T) {
-		turn1 := aipapi.Call{Messages: []aipapi.Message{textMessage(aipapi.RoleUser, "alpha")}}
-		turn2 := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: ""}}}}}
+		turn1 := itemsCallFromMessages(nil, textMessage(aipapi.RoleUser, "alpha"))
+		turn2 := aipapi.Call{Items: []aipapi.Item{textItem(aipapi.RoleUser, "m1", "")}}
 		memoScenarioRun(t, turn1, turn2, hashedSnap)
 	})
 }
@@ -378,8 +377,8 @@ func TestIdentityMemo_EmptyViewNeverConsultsMemo(t *testing.T) {
 	// Stage a valid-format but wrong identity for the exact frame. On the
 	// identity-consuming path the memo hit surfaces it (lookup is wired);
 	// on the empty view it must be invisible (no lookup, no hashing).
-	msg := textMessage(aipapi.RoleUser, "alpha")
-	atom, err := conversationprojection.AtomOfMessage(msg)
+	call := aipapi.Call{Items: []aipapi.Item{textItem(aipapi.RoleUser, "m1", "alpha"), textItem(aipapi.RoleUser, "m2", "keep")}}
+	atom, err := conversationprojection.AtomOfItem(call.Items[0])
 	require.NoError(t, err)
 	frame, err := conversationprojection.AtomExactFrame(atom)
 	require.NoError(t, err)
@@ -399,7 +398,6 @@ func TestIdentityMemo_EmptyViewNeverConsultsMemo(t *testing.T) {
 		},
 	}})
 
-	call := aipapi.Call{Messages: []aipapi.Message{msg, textMessage(aipapi.RoleUser, "keep")}}
 	emptySnap := conversationprojection.Snapshot{}
 	imEmpty := newMemoFor(t, f, 2, false)
 	gotEmpty, _, err := conversationprojection.ProjectWithMemo(imEmpty, call, emptySnap)
@@ -416,8 +414,8 @@ func TestIdentityMemo_EmptyViewNeverConsultsMemo(t *testing.T) {
 	require.NoError(t, err)
 	wantHashed, _, wantErr := conversationprojection.Project(call, tagSnap)
 	require.NoError(t, wantErr)
-	require.Len(t, wantHashed.Messages, 1, "cold path excludes the tagged message")
-	require.Len(t, gotHashed.Messages, 2, "memo hit identity must surface on the hashed path")
+	require.Len(t, wantHashed.Items, 1, "cold path excludes the tagged message")
+	require.Len(t, gotHashed.Items, 2, "memo hit identity must surface on the hashed path")
 }
 
 func hexEncode(sum [32]byte) string {
@@ -443,7 +441,7 @@ func TestIdentityMemo_ReassertMatchesCold(t *testing.T) {
 		}},
 	}
 	f := newIdentityMemoStore(t)
-	call1 := aipapi.Call{Messages: []aipapi.Message{anchorMsg, textMessage(aipapi.RoleAssistant, "reply")}}
+	call1 := itemsCallFromMessages(nil, anchorMsg, textMessage(aipapi.RoleAssistant, "reply"))
 	im1 := conversationprojection.NewIdentityMemo(t.Context(), nil, true)
 	projected, ev, err := conversationprojection.ProjectWithMemo(im1, call1, snap)
 	require.NoError(t, err)
@@ -469,8 +467,7 @@ func TestAtomExactFrame_Distinctions(t *testing.T) {
 	require.NoError(t, err)
 
 	src := newMemoBlobSource("same", true)
-	blobCall := memoBlobCall(t, false, src)
-	blobAtom, err := conversationprojection.AtomOfMessage(blobCall.Messages[0])
+	blobAtom, err := conversationprojection.AtomOfMessage(memoBlobMessage(t, src))
 	require.NoError(t, err)
 	blobFrame, err := conversationprojection.AtomExactFrame(blobAtom)
 	require.NoError(t, err)
@@ -478,13 +475,13 @@ func TestAtomExactFrame_Distinctions(t *testing.T) {
 
 	otherSrc := newMemoBlobSource("diff", false)
 	otherSrc.lieDigest = true
-	otherAtom, err := conversationprojection.AtomOfMessage(memoBlobCall(t, false, otherSrc).Messages[0])
+	otherAtom, err := conversationprojection.AtomOfMessage(memoBlobMessage(t, otherSrc))
 	require.NoError(t, err)
 	otherFrame, err := conversationprojection.AtomExactFrame(otherAtom)
 	require.NoError(t, err)
 	lieSrc := newMemoBlobSource("same", false)
 	lieSrc.lieDigest = true
-	lieAtom, err := conversationprojection.AtomOfMessage(memoBlobCall(t, false, lieSrc).Messages[0])
+	lieAtom, err := conversationprojection.AtomOfMessage(memoBlobMessage(t, lieSrc))
 	require.NoError(t, err)
 	lieFrame, err := conversationprojection.AtomExactFrame(lieAtom)
 	require.NoError(t, err)

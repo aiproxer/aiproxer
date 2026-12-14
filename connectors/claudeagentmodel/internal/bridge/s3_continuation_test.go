@@ -203,6 +203,7 @@ func TestS3_ClassifyItemContinuation(t *testing.T) {
 		s3UserItem("read the file"),
 		s3ToolCallItem("call_1", "Read", `{}`),
 		s3AssistantItem("also check this"),
+		s3UserItem("and this"),
 		s3ToolResultItem("call_1", "Read", "done"),
 	)
 	if shape := ClassifyContinuation(mixed, "call_1"); shape != ContinuationMixed {
@@ -254,7 +255,7 @@ func s3NameOnlyPending(t *testing.T, args json.RawMessage) *PendingCall {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prefixByName, err := ExtendPrefixWithCall(base, "let me look", "Read", "Read", args)
+	prefixByName, err := extendItemPrefixWithCall(base, "let me look", "Read", "Read", args)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -278,18 +279,11 @@ func s3NameOnlyContinuation(name, args, result string) aipapi.Call {
 }
 
 func s3NameOnlyContinuationFor(prompt, assistantText, name, args, result string) aipapi.Call {
-	return aipapi.Call{Messages: []aipapi.Message{
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(prompt)}},
-		{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-			aipapi.TextPart(assistantText),
-			{Kind: aipapi.PartJSON, ToolName: name, Content: json.RawMessage(args)},
-		}},
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{{
-			Kind:       aipapi.PartToolResult,
-			ToolCallID: name,
-			ToolName:   name,
-			Text:       result,
-		}}},
+	return aipapi.Call{Items: []aipapi.Item{
+		s3UserItem(prompt),
+		s3AssistantItem(assistantText),
+		s3ToolCallItem("", name, args),
+		s3ToolResultItem(name, name, result),
 	}}
 }
 
@@ -317,49 +311,63 @@ func TestGeminiNameOnlyModeRequiresGeneratedIDProvenance(t *testing.T) {
 
 func TestGeminiNameProofUsesCorrelatedOccurrence(t *testing.T) {
 	t.Parallel()
-	call := s3NameOnlyContinuation("Read", `{"file_path":"x"}`, `{"contents":"x"}`)
+	call := s3ItemCall(
+		s3UserItem("read the file"),
+		s3AssistantItem("let me look"),
+		s3ToolCallItem("gemini-call-1", "Read", `{"file_path":"x"}`),
+		s3ToolResultItem("gemini-call-1", "Read", `{"contents":"x"}`),
+	)
 	call.Invocation.Operation = aipapi.OperationGeminiGenerateContent
 	call.Extensions = map[string]json.RawMessage{
 		"aip.internal.gemini.synthetic_tool_id_prefix.v1": json.RawMessage(`"gemini-call-"`),
 	}
-	call.Messages[1].Parts[1].ToolCallID = "gemini-call-1"
-	call.Messages[2].Parts[0].ToolCallID = "gemini-call-1"
 	_, shape, err := NameContinuation(call, "Read")
 	if err != nil || shape != ContinuationReady {
 		t.Fatalf("one correlated call and result: shape=%v err=%v", shape, err)
 	}
 
-	call.Messages[1].Parts = append(call.Messages[1].Parts,
-		aipapi.Part{Kind: aipapi.PartJSON, ToolName: "Read", ToolCallID: "gemini-call-2", Content: json.RawMessage(`{"file_path":"y"}`)})
+	call.Items = []aipapi.Item{
+		s3UserItem("read the file"),
+		s3AssistantItem("let me look"),
+		s3ToolCallItem("gemini-call-1", "Read", `{"file_path":"x"}`),
+		s3ToolCallItem("gemini-call-2", "Read", `{"file_path":"y"}`),
+		s3ToolResultItem("gemini-call-1", "Read", `{"contents":"x"}`),
+	}
 	_, shape, err = NameContinuation(call, "Read")
 	if err != nil || shape != ContinuationMixed {
 		t.Fatalf("result for the earlier call cannot release the later same-name call: shape=%v err=%v", shape, err)
 	}
 }
 
-func TestGeminiVisiblePrefixKeepsCorrelationAcrossSyntheticNamespaces(t *testing.T) {
+func TestGeminiVisiblePrefixBindsExactSyntheticID(t *testing.T) {
 	t.Parallel()
-	call := s3NameOnlyContinuation("Read", `{"file_path":"x"}`, `{"contents":"x"}`)
+	call := s3ItemCall(
+		s3UserItem("read the file"),
+		s3AssistantItem("let me look"),
+		s3ToolCallItem("gemini-call-1", "Read", `{"file_path":"x"}`),
+		s3ToolResultItem("gemini-call-1", "Read", "contents"),
+	)
 	call.Invocation.Operation = aipapi.OperationGeminiGenerateContent
 	call.Extensions = map[string]json.RawMessage{
 		"aip.internal.gemini.synthetic_tool_id_prefix.v1": json.RawMessage(`"gemini-call-"`),
 	}
-	call.Messages[1].Parts[1].ToolCallID = "gemini-call-1"
-	call.Messages[2].Parts[0].ToolCallID = "gemini-call-1"
 	initial, err := VisiblePrefixDigest(call)
 	if err != nil {
 		t.Fatal(err)
 	}
-	call.Extensions["aip.internal.gemini.synthetic_tool_id_prefix.v1"] = json.RawMessage(`"gemini-call-4-"`)
-	call.Messages[1].Parts[1].ToolCallID = "gemini-call-4-1"
-	call.Messages[2].Parts[0].ToolCallID = "gemini-call-4-1"
-	renamed, err := VisiblePrefixDigest(call)
-	if err != nil || initial != renamed {
-		t.Fatalf("synthetic namespace change lost ordered prefix: %v", err)
+	renamed := call
+	renamed.Items = append([]aipapi.Item(nil), call.Items...)
+	renamed.Items[2] = s3ToolCallItem("gemini-call-4-1", "Read", `{"file_path":"x"}`)
+	renamed.Items[3] = s3ToolResultItem("gemini-call-4-1", "Read", "contents")
+	renamedDigest, err := VisiblePrefixDigest(renamed)
+	if err != nil || initial == renamedDigest {
+		t.Fatalf("a different synthetic correlation must not digest as the same prefix: %v", err)
 	}
-	call.Messages[2].Parts[0].ToolCallID = "gemini-call-4-2"
-	changed, err := VisiblePrefixDigest(call)
-	if err != nil || changed == renamed {
+	changed := call
+	changed.Items = append([]aipapi.Item(nil), call.Items...)
+	changed.Items[3] = s3ToolResultItem("gemini-call-2", "Read", "contents")
+	changedDigest, err := VisiblePrefixDigest(changed)
+	if err != nil || changedDigest == initial {
 		t.Fatalf("different synthetic correlation matched the same prefix: %v", err)
 	}
 }
@@ -391,14 +399,9 @@ func TestS3_MatchPendingNameOnly(t *testing.T) {
 		}
 	}
 
-	omitted := aipapi.Call{Messages: []aipapi.Message{
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("read the file")}},
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{{
-			Kind:       aipapi.PartToolResult,
-			ToolCallID: "Read",
-			ToolName:   "Read",
-			Text:       "contents",
-		}}},
+	omitted := aipapi.Call{Items: []aipapi.Item{
+		s3UserItem("read the file"),
+		s3ToolResultItem("Read", "Read", "contents"),
 	}}
 	if _, err := MatchPendingContinuation(omitted, pending, ToolResult{CallID: "Read", Name: "Read", Text: "contents"}); err == nil {
 		t.Fatal("an omitted assistant call must not match")
@@ -425,14 +428,13 @@ func TestS3_MatchPendingItemPreviousResponseUnavailable(t *testing.T) {
 		t.Fatal(err)
 	}
 	pending := &PendingCall{
-		CallID:        "call_1",
-		Name:          "Read",
-		Args:          json.RawMessage(`{"file_path":"x"}`),
-		Prefix:        committed,
-		ArgsDigest:    digest,
-		Model:         "sonnet",
-		ToolCount:     1,
-		ItemAuthority: true,
+		CallID:     "call_1",
+		Name:       "Read",
+		Args:       json.RawMessage(`{"file_path":"x"}`),
+		Prefix:     committed,
+		ArgsDigest: digest,
+		Model:      "sonnet",
+		ToolCount:  1,
 	}
 
 	truncated := s3ItemCall(
@@ -477,53 +479,25 @@ func TestS3_ClassifyNameContinuation(t *testing.T) {
 		t.Fatalf("ready shape=%v", shape)
 	}
 
-	mixed := aipapi.Call{Messages: []aipapi.Message{
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("read the file")}},
-		{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-			{Kind: aipapi.PartJSON, ToolName: "Read", Content: json.RawMessage(`{"file_path":"x"}`)},
-			aipapi.TextPart("after the call"),
-		}},
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{{
-			Kind:       aipapi.PartToolResult,
-			ToolCallID: "Read",
-			ToolName:   "Read",
-			Text:       "contents",
-		}}},
-	}}
+	mixed := s3ItemCall(
+		s3UserItem("read the file"),
+		s3ToolCallItem("", "Read", `{"file_path":"x"}`),
+		s3AssistantItem("after the call"),
+		s3ToolResultItem("Read", "Read", "contents"),
+	)
 	if shape := s3NameShape(t, mixed, "Read"); shape != ContinuationMixed {
 		t.Fatalf("mixed shape=%v", shape)
 	}
 
-	unknown := aipapi.Call{Messages: []aipapi.Message{
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("read the file")}},
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{{
-			Kind:       aipapi.PartToolResult,
-			ToolCallID: "Read",
-			ToolName:   "Read",
-			Text:       "contents",
-		}}},
-	}}
+	unknown := s3ItemCall(
+		s3UserItem("read the file"),
+		s3ToolResultItem("Read", "Read", "contents"),
+	)
 	if shape := s3NameShape(t, unknown, "Read"); shape != ContinuationNoCall {
 		t.Fatalf("unknown shape=%v", shape)
 	}
-
-	wrongRole := aipapi.Call{Messages: []aipapi.Message{
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("read the file")}},
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{{
-			Kind:     aipapi.PartJSON,
-			ToolName: "Read",
-			Content:  json.RawMessage(`{"file_path":"x"}`),
-		}}},
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{{
-			Kind:       aipapi.PartToolResult,
-			ToolCallID: "Read",
-			ToolName:   "Read",
-			Text:       "contents",
-		}}},
-	}}
-	if shape := s3NameShape(t, wrongRole, "Read"); shape != ContinuationRoleMismatch {
-		t.Fatalf("wrong-role shape=%v", shape)
-	}
+	// Item tool calls carry no role, so the legacy wrong-role shape has no
+	// item analogue and no classification arm.
 }
 
 func s3StartNameSession(t *testing.T, m *Manager, key, prompt, mode string, ttl time.Duration, catalog *Catalog) {
@@ -813,24 +787,15 @@ func TestS3_NameContinuationSelectsOneOccurrence(t *testing.T) {
 	// The original occurrence is followed by added user content and a second
 	// same-name call. Its suffix is dirty; the last occurrence is clean but its
 	// prefix/arguments differ from the parked original.
-	attack := aipapi.Call{Messages: []aipapi.Message{
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("read the file")}},
-		{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-			aipapi.TextPart("let me look"),
-			{Kind: aipapi.PartJSON, ToolName: "Read", Content: json.RawMessage(`{"file_path":"x"}`)},
-		}},
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("added user content")}},
-		{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-			aipapi.TextPart("second"),
-			{Kind: aipapi.PartJSON, ToolName: "Read", Content: json.RawMessage(`{"file_path":"y"}`)},
-		}},
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{{
-			Kind:       aipapi.PartToolResult,
-			ToolCallID: "Read",
-			ToolName:   "Read",
-			Text:       "result-for-other-call",
-		}}},
-	}}
+	attack := s3ItemCall(
+		s3UserItem("read the file"),
+		s3AssistantItem("let me look"),
+		s3ToolCallItem("", "Read", `{"file_path":"x"}`),
+		s3UserItem("added user content"),
+		s3AssistantItem("second"),
+		s3ToolCallItem("", "Read", `{"file_path":"y"}`),
+		s3ToolResultItem("Read", "Read", "result-for-other-call"),
+	)
 	proof, shape, err := NameContinuation(attack, "Read")
 	if err != nil {
 		t.Fatal(err)
@@ -975,12 +940,11 @@ func TestS3_ItemAuthorityNameOnlyContinuationProof(t *testing.T) {
 		t.Fatal("proof carries no argument digest")
 	}
 	pending := &PendingCall{
-		CallID:        "toolu_01ABC",
-		Name:          "Read",
-		PrefixByName:  proof.Prefix,
-		ArgsDigest:    proof.ArgsDigest,
-		ItemAuthority: true,
-		Prefix:        proof.Prefix,
+		CallID:       "toolu_01ABC",
+		Name:         "Read",
+		PrefixByName: proof.Prefix,
+		ArgsDigest:   proof.ArgsDigest,
+		Prefix:       proof.Prefix,
 	}
 	if _, err := MatchPendingContinuation(call, pending, result); err != nil {
 		t.Fatalf("item-authority pending must match through the name-only proof: %v", err)
@@ -1002,7 +966,7 @@ func TestS3_ItemAuthorityNameOnlySessionParksThenReleases(t *testing.T) {
 	}
 	turn, err := m.Start(context.Background(), toolTestLocation(t), toolTestRuntime(t, ""), TurnRequest{
 		RequestID: "req-item-name", Model: "sonnet", Prompt: "read the file", Catalog: catalog,
-		SessionKey: "session-item", Prefix: prefix, PendingTTL: 5 * time.Second, ItemAuthority: true,
+		SessionKey: "session-item", Prefix: prefix, PendingTTL: 5 * time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1035,8 +999,8 @@ func TestS3_ItemAuthorityNameOnlySessionParksThenReleases(t *testing.T) {
 	resumed, err := session.Resume(context.Background(), ResumeSpec{
 		CallID: pending.CallID, NameOnly: true, Model: "sonnet", CatalogDigest: catalog.Digest(),
 		Prefix: proof.Prefix, ArgsDigest: proof.ArgsDigest,
-		Result:        ToolResult{CallID: "gemini-call-1", Name: "Read", Text: "contents"},
-		ItemAuthority: true, TranscriptPrefix: transcript,
+		Result:           ToolResult{CallID: "gemini-call-1", Name: "Read", Text: "contents"},
+		TranscriptPrefix: transcript,
 	}, "req-item-name-2")
 	if err != nil {
 		t.Fatal(err)
@@ -1047,54 +1011,6 @@ func TestS3_ItemAuthorityNameOnlySessionParksThenReleases(t *testing.T) {
 	}
 	if text := s3EventText(events); text != "got:contents" {
 		t.Fatalf("text=%q", text)
-	}
-	_ = m.Close()
-}
-
-// TestS3_LegacyProjectedSplitNameOnlyContinuationResumes covers the shape the
-// host actually delivers for a flipped Gemini call: item projection splits the
-// assistant text and tool call into separate legacy messages, so the name-only
-// proof arrives in the separate-text form and must still release the parked
-// turn exactly once.
-func TestS3_LegacyProjectedSplitNameOnlyContinuationResumes(t *testing.T) {
-	t.Parallel()
-	m := NewManager(nil, 5*time.Second, time.Minute, 5*time.Second, time.Now)
-	catalog := toolTestCatalog(t, "Read")
-	s3StartNameSession(t, m, "session-split", "read the file", "", 5*time.Second, catalog)
-
-	call := aipapi.Call{
-		Invocation: aipapi.Invocation{Operation: aipapi.OperationGeminiGenerateContent},
-		Extensions: map[string]json.RawMessage{
-			"aip.internal.gemini.synthetic_tool_id_prefix.v1": json.RawMessage(`"gemini-call-"`),
-		},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("read the file")}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("let me look")}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-				{Kind: aipapi.PartJSON, ToolCallID: "gemini-call-1", ToolName: "Read", Content: json.RawMessage(`{"file_path":"x"}`)},
-			}},
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{{
-				Kind:       aipapi.PartToolResult,
-				ToolCallID: "gemini-call-1",
-				ToolName:   "Read",
-				Text:       "contents",
-			}}},
-		},
-	}
-	proof, shape, err := NameContinuation(call, "Read")
-	if err != nil || shape != ContinuationReady {
-		t.Fatalf("shape=%v err=%v", shape, err)
-	}
-	session, err := m.LookupName(proof, "session-split")
-	if err != nil {
-		t.Fatalf("lookup by separate-text name proof: %v", err)
-	}
-	events := s3ResumeName(t, session, proof, call, "contents", catalog, "req-split-2")
-	if text := s3EventText(events); text != "got:contents" {
-		t.Fatalf("text=%q", text)
-	}
-	if _, err := m.LookupName(proof, "session-split"); err == nil {
-		t.Fatal("the released split name-only call must not be releasable again")
 	}
 	_ = m.Close()
 }

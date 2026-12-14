@@ -15,8 +15,8 @@ func TestInvocationFromCall_mapsToolChoiceBothDirections(t *testing.T) {
 	call := aipapi.Call{
 		ID:      "req-tc",
 		Session: aipapi.SessionRef{ALegID: "aleg"},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")},
+		Items: []aipapi.Item{{
+			Kind: aipapi.ItemKindMessage, ID: "msg-1", Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}},
 		}},
 		Tools:      []aipapi.ToolDef{{Name: "fn", Parameters: []byte(`{"type":"object"}`)}},
 		ToolChoice: aipapi.ToolChoice{Mode: aipapi.ToolChoiceRequired, Name: "fn"},
@@ -25,7 +25,7 @@ func TestInvocationFromCall_mapsToolChoiceBothDirections(t *testing.T) {
 		Primary: routing.Primary{Backend: "fake", Model: "m"},
 		Key:     "fake:m",
 	}
-	neg := backendplugin.Negotiation{Compatible: true, NegotiatedMinor: 0}
+	neg := orderedNegotiation()
 
 	inv, err := adapter.InvocationFromCall(call, cand, neg)
 	if err != nil {
@@ -60,7 +60,7 @@ func TestInvocationFromCall_rejectsNamedNonRequiredToolChoiceBeforeExecute(t *te
 		Primary: routing.Primary{Backend: "fake", Model: "m"},
 		Key:     "fake:m",
 	}
-	neg := backendplugin.Negotiation{Compatible: true, NegotiatedMinor: 0}
+	neg := orderedNegotiation()
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -68,8 +68,8 @@ func TestInvocationFromCall_rejectsNamedNonRequiredToolChoiceBeforeExecute(t *te
 			call := aipapi.Call{
 				ID:      "req-tc-bad",
 				Session: aipapi.SessionRef{ALegID: "aleg"},
-				Messages: []aipapi.Message{{
-					Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")},
+				Items: []aipapi.Item{{
+					Kind: aipapi.ItemKindMessage, ID: "msg-1", Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}},
 				}},
 				Tools:      tc.tools,
 				ToolChoice: tc.tc,

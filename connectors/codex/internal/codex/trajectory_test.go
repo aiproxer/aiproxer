@@ -9,22 +9,21 @@ import (
 
 func TestBuildInputItems_preservesActionTrajectoryOrder(t *testing.T) {
 	t.Parallel()
-	reasoning := func(id string) aipapi.Part {
-		return aipapi.Part{Kind: aipapi.PartReasoning, Reasoning: &aipapi.ReasoningPart{
+	reasoning := func(id string) aipapi.Item {
+		return aipapi.Item{Kind: aipapi.ItemKindReasoning, Status: aipapi.ItemStatusCompleted, Reasoning: &aipapi.ReasoningItem{Reasoning: &aipapi.ReasoningPart{
 			Dialect: aipapi.ReasoningDialectOpenAIResponsesItemV1,
 			Opaque:  json.RawMessage(`{"id":"` + id + `","type":"reasoning","summary":[],"encrypted_content":"opaque-` + id + `"}`),
-		}}
+		}}}
 	}
 	call := &aipapi.Call{
 		Tools: []aipapi.ToolDef{{Name: "lookup", Parameters: json.RawMessage(`{"type":"object"}`)}},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("use lookup")}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-				reasoning("r1"),
-				{Kind: aipapi.PartJSON, ToolCallID: "call-1", ToolName: "lookup", Content: json.RawMessage(`{"q":"x"}`)},
-			}},
-			{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "call-1", Content: json.RawMessage(`{"answer":"y"}`)}}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{reasoning("r2"), aipapi.TextPart("done")}},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "use lookup"}}},
+			reasoning("r1"),
+			{Kind: aipapi.ItemKindToolCall, ID: "m3", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "call-1", Name: "lookup", Arguments: string(json.RawMessage(`{"q":"x"}`))}},
+			{Kind: aipapi.ItemKindToolResult, ID: "m4", Status: aipapi.ItemStatusCompleted, ToolResult: &aipapi.ToolResultItem{CallID: "call-1", Output: string(json.RawMessage(`{"answer":"y"}`)), RawOutput: true}},
+			reasoning("r2"),
+			{Kind: aipapi.ItemKindMessage, ID: "m6", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "done"}}},
 		},
 	}
 	items, err := buildInputItems(call)
@@ -59,16 +58,7 @@ func TestBuildInputItems_canonicalFunctionCallPartPreservesArguments(t *testing.
 	t.Parallel()
 	call := &aipapi.Call{
 		Tools: []aipapi.ToolDef{{Name: "lookup", Parameters: json.RawMessage(`{"type":"object"}`)}},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("use lookup")}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{
-				Kind:       aipapi.PartJSON,
-				ToolCallID: "call-1",
-				ToolName:   "lookup",
-				Content:    json.RawMessage(`{"query":"original"}`),
-			}}},
-			{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "call-1", Content: json.RawMessage(`{"answer":"y"}`)}}},
-		},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "use lookup"}}}, {Kind: aipapi.ItemKindToolCall, ID: "m2", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "call-1", Name: "lookup", Arguments: string(json.RawMessage(`{"query":"original"}`))}}, {Kind: aipapi.ItemKindToolResult, ID: "m3", Status: aipapi.ItemStatusCompleted, ToolResult: &aipapi.ToolResultItem{CallID: "call-1", Output: string(json.RawMessage(`{"answer":"y"}`)), RawOutput: true}}},
 	}
 	items, err := buildInputItems(call)
 	if err != nil {
@@ -93,14 +83,7 @@ func TestBuildInputItems_canonicalStringDocumentPreservesQuotes(t *testing.T) {
 	t.Parallel()
 	call := &aipapi.Call{
 		Tools: []aipapi.ToolDef{{Name: "echo", Parameters: json.RawMessage(`{"type":"object"}`)}},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{
-				Kind:       aipapi.PartJSON,
-				ToolCallID: "call-1",
-				ToolName:   "echo",
-				Content:    json.RawMessage(`"hello"`),
-			}}},
-		},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindToolCall, ID: "m1", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "call-1", Name: "echo", Arguments: string(json.RawMessage(`"hello"`))}}},
 	}
 	items, err := buildInputItems(call)
 	if err != nil {
@@ -120,7 +103,7 @@ func TestBuildInputItems_canonicalStringDocumentPreservesQuotes(t *testing.T) {
 
 func TestBuildInputItems_itemAuthorityPreservesExactTrajectory(t *testing.T) {
 	t.Parallel()
-	call := &aipapi.Call{Items: []aipapi.Item{
+	call := &aipapi.Call{Tools: []aipapi.ToolDef{{Name: "lookup", Parameters: json.RawMessage(`{"type":"object"}`)}}, Items: []aipapi.Item{
 		{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "use lookup"}}},
 		{Kind: aipapi.ItemKindReasoning, Reasoning: &aipapi.ReasoningItem{Reasoning: &aipapi.ReasoningPart{
 			Dialect: aipapi.ReasoningDialectOpenAIResponsesItemV1,
@@ -202,14 +185,21 @@ func TestBuildInputItems_itemAuthorityRejectsOrphanToolResult(t *testing.T) {
 	}
 }
 
-func TestBuildInputItems_itemAuthorityRejectsWireIllegalMessageRole(t *testing.T) {
+func TestBuildInputItems_itemAuthorityFoldsSystemItemIntoInstructions(t *testing.T) {
 	t.Parallel()
 	call := &aipapi.Call{Items: []aipapi.Item{{
 		Kind:    aipapi.ItemKindMessage,
 		Role:    aipapi.RoleSystem,
 		Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "system"}},
 	}}}
-	if _, err := buildInputItems(call); err == nil {
-		t.Fatal("system item must be handled as instructions or rejected before upstream")
+	items, err := buildInputItems(call)
+	if err != nil {
+		t.Fatalf("system item must be folded as instructions, not rejected: %v", err)
+	}
+	if len(items) != 0 {
+		t.Fatalf("system item must not appear as an input item, got %v", items)
+	}
+	if got := resolveCodexInstructions(call); got != "system" {
+		t.Fatalf("system item must fold into instructions, got %q", got)
 	}
 }

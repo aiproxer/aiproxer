@@ -5,46 +5,67 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/aiproxer/aiproxer/internal/plugins/openrouterwire"
 	"github.com/aiproxer/aiproxer/internal/plugins/protocols/appmetadata"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
-func encodeRequestParam(call aipapi.Call, includeReasoning bool) (map[string]jsoncodec.RawMessage, error) {
+func encodeRequestParam(call aipapi.Call, includeReasoning bool, measureItem func(encoded []byte) error) (map[string]jsoncodec.RawMessage, error) {
 	var instructions *string
 	items := call.Items
-	if len(call.Instructions) == 1 && call.Instructions[0].Role == aipapi.RoleSystem &&
-		call.Instructions[0].Name == nil && len(call.Instructions[0].Parts) == 1 &&
-		call.Instructions[0].Parts[0].Kind == aipapi.PartText {
-		text := call.Instructions[0].Parts[0].Text
-		instructions = &text
-	} else if len(call.Instructions) > 0 {
-		for i, msg := range call.Instructions {
-			if msg.Name != nil {
-				return nil, fmt.Errorf("%w: Instructions[%d].Name is not representable", ErrEncodeFailed, i)
+	if call.HasItemAuthority() {
+		if len(call.Instructions) == 1 && call.Instructions[0].Role == aipapi.RoleSystem &&
+			call.Instructions[0].Name == nil && len(call.Instructions[0].Parts) == 1 &&
+			call.Instructions[0].Parts[0].Kind == aipapi.PartText {
+			text := call.Instructions[0].Parts[0].Text
+			instructions = &text
+		} else if len(call.Instructions) > 0 {
+			if err := validateInstructionsRepresentable(call); err != nil {
+				return nil, err
 			}
-			for j, part := range msg.Parts {
-				switch part.Kind {
-				case aipapi.PartText:
-					continue
-				case aipapi.PartImageRef, aipapi.PartFileRef:
-					if msg.Role == aipapi.RoleUser {
-						continue
-					}
-				}
-				return nil, fmt.Errorf("%w: Instructions[%d].Parts[%d] kind %q is not representable for role %q", ErrEncodeFailed, i, j, part.Kind, msg.Role)
-			}
+			items = aipapi.NormalizedItems(call)
 		}
-		items = aipapi.NormalizedItems(call)
+	} else {
+		// Legacy-authority input reaches the item wire through the checked
+		// projection, so both authorities encode the same items. Instruction
+		// representability rejections are preserved from the established
+		// encoder contract before projection runs.
+		if err := validateInstructionsRepresentable(call); err != nil {
+			return nil, err
+		}
+		projected, err := legacyItemsForEncode(call)
+		if err != nil {
+			return nil, err
+		}
+		items = projected
 	}
 
 	var wireItems []WireItem
 	for i, item := range items {
-		wItem, err := EncodeItem(item)
+		expanded, err := ExpandMessageReasoningParts(item)
 		if err != nil {
 			return nil, fmt.Errorf("encode item[%d]: %w", i, err)
 		}
-		wireItems = append(wireItems, wItem)
+		for _, exp := range expanded {
+			if exp.Kind == aipapi.ItemKindReasoning && exp.Reasoning != nil && isEnvelopeOnlyResponsesPart(exp.Reasoning.Reasoning) {
+				return nil, fmt.Errorf("encode item[%d]: %w: responses reasoning envelope without canonical carriers", i, ErrEncodeFailed)
+			}
+			wItem, err := EncodeItem(exp)
+			if err != nil {
+				return nil, fmt.Errorf("encode item[%d]: %w", i, err)
+			}
+			if measureItem != nil {
+				encoded, err := jsoncodec.Marshal(wItem)
+				if err != nil {
+					return nil, fmt.Errorf("encode item[%d]: %w", i, err)
+				}
+				if err := measureItem(encoded); err != nil {
+					return nil, fmt.Errorf("encode item[%d]: %w", i, err)
+				}
+			}
+			wireItems = append(wireItems, wItem)
+		}
 	}
 
 	inputBytes, err := jsoncodec.Marshal(ensureNonNilSlice(wireItems))
@@ -85,6 +106,14 @@ func encodeRequestParam(call aipapi.Call, includeReasoning bool) (map[string]jso
 		Reasoning:         reasoningBytes,
 	}
 
+	// Forward the frontend-captured client include list so the upstream
+	// returns requested extras such as reasoning.encrypted_content (#2886).
+	include, err := openrouterwire.IncludeValues(call.Extensions)
+	if err != nil {
+		return nil, fmt.Errorf("%w: invalid include", ErrEncodeFailed)
+	}
+	param.Include = include
+
 	if value, err := call.PromptCacheKeyValue(); err != nil {
 		return nil, fmt.Errorf("%w: prompt cache key: %v", ErrEncodeFailed, err)
 	} else if value != "" {
@@ -104,15 +133,212 @@ func encodeRequestParam(call aipapi.Call, includeReasoning bool) (map[string]jso
 	return rawMap, nil
 }
 
+// ExpandMessageReasoningParts splits reasoning content parts out of a
+// message item into standalone reasoning items, preserving order. Other
+// frontends (notably openai-responses) carry historical reasoning as a
+// part inside the assistant message; encoding it as message content
+// would flatten it to an empty text part and lose id, summary, and
+// encrypted_content (#2886). Message segments emptied by the split are
+// omitted, never reordered. Exported so outbound builders can expand
+// once and measure exactly the item stream finally encoded.
+func ExpandMessageReasoningParts(item aipapi.Item) ([]aipapi.Item, error) {
+	if item.Kind != aipapi.ItemKindMessage {
+		return []aipapi.Item{item}, nil
+	}
+	hasReasoning := false
+	for _, cp := range item.Content {
+		if cp.Kind == aipapi.ContentPartReasoning {
+			hasReasoning = true
+			break
+		}
+	}
+	if !hasReasoning {
+		return []aipapi.Item{item}, nil
+	}
+	var out []aipapi.Item
+	var segment []aipapi.ContentPart
+	first := true
+	flush := func() {
+		if len(segment) == 0 {
+			return
+		}
+		seg := item
+		seg.Content = segment
+		if !first {
+			seg.ID = ""
+		}
+		first = false
+		out = append(out, seg)
+		segment = nil
+	}
+	for _, cp := range item.Content {
+		if cp.Kind != aipapi.ContentPartReasoning {
+			segment = append(segment, cp)
+			continue
+		}
+		flush()
+		reasoningItem, err := reasoningContentPartItem(cp)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, reasoningItem)
+	}
+	flush()
+	return out, nil
+}
+
+// isEnvelopeOnlyResponsesPart reports whether a Responses-dialect part
+// carries an opaque envelope without any canonical carrier (exact fields,
+// identity, text, or signature). Producers guarantee carriers alongside
+// any envelope; on the request path such a leftover fails closed before
+// upstream I/O instead of leaking the raw envelope onto the wire. The
+// streaming state machine does not use this check: mid-stream it passes
+// the part through explicitly rather than ending a started response.
+func isEnvelopeOnlyResponsesPart(rp *aipapi.ReasoningPart) bool {
+	return rp != nil &&
+		aipapi.NormalizeReasoningDialect(rp.Dialect) == aipapi.ReasoningDialectOpenAIResponsesItemV1 &&
+		len(rp.Opaque) > 0 &&
+		!dropsDualCarriedResponsesOpaque(rp)
+}
+
+// dropsDualCarriedResponsesOpaque reports whether a Responses-dialect part's
+// opaque envelope is only a duplicate projection of its canonical carriers
+// (exact fields, identity, text, or signature). Such an envelope must not
+// ride onto the OpenResponses wire as an opaque payload. The request encoder
+// and the streaming state machine share this rule so both paths agree.
+func dropsDualCarriedResponsesOpaque(rp *aipapi.ReasoningPart) bool {
+	if rp == nil || aipapi.NormalizeReasoningDialect(rp.Dialect) != aipapi.ReasoningDialectOpenAIResponsesItemV1 {
+		return false
+	}
+	return aipapi.ReasoningHasExactResponsesFields(rp) ||
+		strings.TrimSpace(rp.ID) != "" || rp.Text != "" || rp.Signature != ""
+}
+
+// reasoningContentPartItem converts one canonical reasoning content part
+// into a standalone reasoning item. Identity and exact fields are read
+// from the canonical ReasoningPart carriers, which producers populate at
+// decode time alongside any opaque envelope; this codec never parses a
+// sibling protocol's envelope itself. The envelope is dropped once the
+// canonical carriers hold the payload (exact fields, identity, text, or
+// signature) so it cannot leak as a wire opaque field; parts with no
+// canonical carrier and non-Responses dialects keep their opaque payload
+// for EncodeItem's canonical opaque path. When the envelope is dropped
+// the dialect is relabeled to openresponses.reasoning.v1 (matching the
+// state machine trajectory): the part now carries exact fields without
+// the Responses envelope that dialect requires for replay.
+func reasoningContentPartItem(cp aipapi.ContentPart) (aipapi.Item, error) {
+	rp := cp.Reasoning
+	if rp == nil {
+		return aipapi.Item{}, fmt.Errorf("%w: reasoning content part missing payload", ErrEncodeFailed)
+	}
+	itemStatus := rp.Status
+	if itemStatus == "" {
+		itemStatus = aipapi.ItemStatusCompleted
+	}
+	out := &aipapi.ReasoningPart{
+		ID:                      strings.TrimSpace(rp.ID),
+		Dialect:                 rp.Dialect,
+		Status:                  itemStatus,
+		Text:                    rp.Text,
+		Signature:               rp.Signature,
+		Summary:                 cloneBytes(rp.Summary),
+		SummaryPresent:          rp.SummaryPresent,
+		Content:                 cloneBytes(rp.Content),
+		ContentPresent:          rp.ContentPresent,
+		EncryptedContent:        cloneBytes(rp.EncryptedContent),
+		EncryptedContentPresent: rp.EncryptedContentPresent,
+	}
+	item := aipapi.Item{
+		Kind:   aipapi.ItemKindReasoning,
+		Status: itemStatus,
+		ID:     strings.TrimSpace(rp.ID),
+	}
+	if dropsDualCarriedResponsesOpaque(out) {
+		out.Dialect = aipapi.ReasoningDialectOpenResponsesItemV1
+	} else if len(rp.Opaque) > 0 {
+		out.Opaque = cloneBytes(rp.Opaque)
+	}
+	item.Reasoning = &aipapi.ReasoningItem{Reasoning: out}
+	return item, nil
+}
+
+// validateInstructionsRepresentable preserves the encoder's established
+// rejections for legacy instruction messages that the wire cannot carry.
+func validateInstructionsRepresentable(call aipapi.Call) error {
+	for i, msg := range call.Instructions {
+		if msg.Name != nil {
+			return fmt.Errorf("%w: Instructions[%d].Name is not representable", ErrEncodeFailed, i)
+		}
+		for j, part := range msg.Parts {
+			switch part.Kind {
+			case aipapi.PartText:
+				continue
+			case aipapi.PartImageRef, aipapi.PartFileRef:
+				if msg.Role == aipapi.RoleUser {
+					continue
+				}
+			}
+			return fmt.Errorf("%w: Instructions[%d].Parts[%d] kind %q is not representable for role %q", ErrEncodeFailed, i, j, part.Kind, msg.Role)
+		}
+	}
+	return nil
+}
+
+// legacyItemsForEncode derives the adapter-local ordered view for one wire
+// build from a legacy-authority call through checked entry normalization.
+// The established projection folded Instructions as leading message items
+// with one shared ID sequence; NormalizedItems after normalization
+// preserves that item order and renumbering keeps the established wire
+// IDs byte-identical for legacy inputs. The view is never retained.
+func legacyItemsForEncode(call aipapi.Call) ([]aipapi.Item, error) {
+	normalized := call
+	if !normalized.HasItemAuthority() && normalized.Decision == nil && len(aipapi.NormalizedItems(normalized)) > len(normalized.Instructions) {
+		proj := normalized
+		proj.Instructions = nil
+		adapted, err := aipapi.AdaptCallForCandidate(proj, aipapi.LegacyProjectionTarget{
+			Caps:                     aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems, aipapi.CapabilityOpaqueExtensions),
+			SupportsOpaqueExtensions: true,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("%w: project legacy call: %v", ErrEncodeFailed, err)
+		}
+		adapted.Instructions = normalized.Instructions
+		normalized = adapted
+	}
+	if !normalized.HasItemAuthority() {
+		return nil, fmt.Errorf("%w: project legacy call: %v", ErrEncodeFailed, &aipapi.ValidationError{Field: "Messages", Message: "at least one message is required"})
+	}
+	items := aipapi.NormalizedItems(normalized)
+	for i := range items {
+		switch items[i].Kind {
+		case aipapi.ItemKindToolCall:
+			items[i].ID = fmt.Sprintf("tool-call-%d", i)
+		case aipapi.ItemKindToolResult:
+			items[i].ID = fmt.Sprintf("tool-result-%d", i)
+		default:
+			items[i].ID = fmt.Sprintf("msg-%d", i)
+		}
+	}
+	return items, nil
+}
+
 // EncodeRequest converts a canonical aipapi.Call into WireResponseParam and marshals it to JSON bytes.
 func EncodeRequest(call aipapi.Call) ([]byte, error) {
-	rawMap, err := encodeRequestParam(call, false)
+	rawMap, err := encodeRequestParam(call, false, nil)
 	if err != nil {
 		return nil, err
 	}
 
-	// Merge top-level extensions
+	// Merge top-level passthrough extensions. Internal carriers
+	// (aipapi.IsInternalExtensionKey: the reserved aip. namespace,
+	// frontend wire-metadata keys, and the openrouter./
+	// nvidia.extra_body. carrier namespaces) are consumed by adapters
+	// (ExtInclude above as the wire "include" field); they must not
+	// leak as literal wire keys on this protocol.
 	for k, v := range call.Extensions {
+		if aipapi.IsInternalExtensionKey(k) {
+			continue
+		}
 		if !jsoncodec.Valid(v) {
 			return nil, fmt.Errorf("%w: invalid extension %q", ErrEncodeFailed, k)
 		}
@@ -335,20 +561,25 @@ func EncodeItem(item aipapi.Item) (WireItem, error) {
 		var opaque jsoncodec.RawMessage
 		var encrypted jsoncodec.RawMessage
 		var encryptedPresent bool
+		var summaryPresent, contentPresent bool
 		if item.Reasoning != nil && item.Reasoning.Reasoning != nil {
 			r := item.Reasoning.Reasoning
 			if aipapi.ReasoningHasExactResponsesFields(r) {
 				if r.SummaryPresent || len(r.Summary) > 0 {
 					summary = cloneBytes(r.Summary)
+					summaryPresent = true
 				}
 				if r.ContentPresent || len(r.Content) > 0 {
 					content = cloneBytes(r.Content)
+					contentPresent = true
 				}
 				encrypted = cloneBytes(r.EncryptedContent)
-				encryptedPresent = r.EncryptedContentPresent
+				encryptedPresent = r.EncryptedContentPresent || len(r.EncryptedContent) > 0
 				signature = r.Signature
-				opaque = cloneBytes(r.Opaque)
-				if r.Text != "" || r.Signature != "" || len(r.Opaque) > 0 {
+				if !dropsDualCarriedResponsesOpaque(r) {
+					opaque = cloneBytes(r.Opaque)
+				}
+				if r.Text != "" || r.Signature != "" || len(opaque) > 0 {
 					obj := map[string]any{}
 					if r.Text != "" {
 						obj["text"] = r.Text
@@ -356,8 +587,8 @@ func EncodeItem(item aipapi.Item) (WireItem, error) {
 					if r.Signature != "" {
 						obj["signature"] = r.Signature
 					}
-					if len(r.Opaque) > 0 {
-						obj["opaque"] = jsoncodec.RawMessage(r.Opaque)
+					if len(opaque) > 0 {
+						obj["opaque"] = jsoncodec.RawMessage(opaque)
 					}
 					reasoningBytes, _ = jsoncodec.Marshal(obj)
 				}
@@ -373,7 +604,7 @@ func EncodeItem(item aipapi.Item) (WireItem, error) {
 					signature = r.Signature
 					obj["signature"] = r.Signature
 				}
-				if len(r.Opaque) > 0 {
+				if len(r.Opaque) > 0 && !dropsDualCarriedResponsesOpaque(r) {
 					opaque = cloneBytes(r.Opaque)
 					obj["opaque"] = jsoncodec.RawMessage(r.Opaque)
 				}
@@ -389,6 +620,8 @@ func EncodeItem(item aipapi.Item) (WireItem, error) {
 			Content:                          content,
 			Signature:                        signature,
 			Opaque:                           opaque,
+			SummaryPresent:                   summaryPresent,
+			ContentPresent:                   contentPresent,
 			ReasoningEncryptedContent:        encrypted,
 			ReasoningEncryptedContentPresent: encryptedPresent,
 		}, nil
@@ -523,6 +756,12 @@ type OutboundEncodeOptions struct {
 	Model             string
 	Stream            bool
 	IncludeExtensions bool
+	// MeasureItem, when non-nil, is called with each encoded item's
+	// JSON bytes during encoding (after reasoning expansion); a
+	// non-nil error aborts the encode. It lets outbound builders
+	// enforce per-item byte limits in the same single encode pass
+	// instead of pre-encoding every item a second time.
+	MeasureItem func(encoded []byte) error
 }
 
 // EncodeOutboundRequest encodes a canonical aipapi.Call into an outbound request JSON payload.
@@ -531,7 +770,7 @@ func EncodeOutboundRequest(call aipapi.Call, opts OutboundEncodeOptions) ([]byte
 		return nil, fmt.Errorf("%w: verbosity is not representable on the pinned OpenResponses profile", ErrEncodeFailed)
 	}
 
-	rawMap, err := encodeRequestParam(call, true)
+	rawMap, err := encodeRequestParam(call, true, opts.MeasureItem)
 	if err != nil {
 		return nil, err
 	}
@@ -554,9 +793,15 @@ func EncodeOutboundRequest(call aipapi.Call, opts OutboundEncodeOptions) ([]byte
 		delete(rawMap, "stream")
 	}
 
-	// Merge top-level extensions
+	// Merge top-level passthrough extensions. Internal carriers
+	// (aipapi.IsInternalExtensionKey) are consumed by adapters
+	// (ExtInclude in encodeRequestParam as the wire "include" field);
+	// they must not leak as literal wire keys on this protocol.
 	if opts.IncludeExtensions {
 		for k, v := range call.Extensions {
+			if aipapi.IsInternalExtensionKey(k) {
+				continue
+			}
 			if !jsoncodec.Valid(v) {
 				return nil, fmt.Errorf("%w: invalid extension %q", ErrEncodeFailed, k)
 			}

@@ -22,6 +22,7 @@ import (
 	ssessionapp "github.com/aiproxer/aiproxer/internal/core/securesession/app"
 	"github.com/aiproxer/aiproxer/internal/core/snapshotgen"
 	"github.com/aiproxer/aiproxer/internal/core/spill"
+	"github.com/aiproxer/aiproxer/internal/core/stream"
 	terminalworkapp "github.com/aiproxer/aiproxer/internal/core/terminalwork/app"
 	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/internal/infra/backendplugins/processhost"
@@ -68,6 +69,8 @@ type ProcessServices struct {
 	// max_entries/state_ttl, survives policy-only generation reloads, and is
 	// disposed only with this ProcessServices. A generation borrows it and can
 	// never close or resize it.
+	// KeepaliveWheel is the process-owned timer wheel (#3046); generations borrow it via ctx, only this owner closes it.
+	KeepaliveWheel        *stream.TimerWheel
 	IngressDefense        *ingressdefense.State
 	IPBlocks              *coregeoip.IPBlocks
 	DatabasePools         *db.PoolRegistry

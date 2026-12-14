@@ -63,6 +63,7 @@ func (w *prefixBrokenWriter) Write([]byte) (int, error) {
 }
 
 func TestPrefixReuseHTTP_ConsumedFailureNeverPublishes(t *testing.T) {
+	t.Parallel()
 	for _, failure := range []string{"none", "stream", "close", "writer", "future-status"} {
 		t.Run(failure, func(t *testing.T) {
 			f := newPrefixHTTPFixture(t, prefixHTTPPolicy)
@@ -113,6 +114,7 @@ func TestPrefixReuseHTTP_ConsumedFailureNeverPublishes(t *testing.T) {
 }
 
 func TestPrefixReuseHTTP_PolicyAndTokenDenialsKeepOriginalOrdering(t *testing.T) {
+	t.Parallel()
 	for _, denial := range []string{"token", "policy"} {
 		t.Run(denial, func(t *testing.T) {
 			f := newPrefixHTTPFixture(t, prefixHTTPPolicy)
@@ -143,6 +145,7 @@ func TestPrefixReuseHTTP_PolicyAndTokenDenialsKeepOriginalOrdering(t *testing.T)
 }
 
 func TestPrefixReuseHTTP_BoundReadRechecksRevocationAndScope(t *testing.T) {
+	t.Parallel()
 	f := newPrefixHTTPFixture(t, prefixHTTPPolicy)
 	one := f.post(t, prefixHTTPSeed, nil)
 	if one.Code != 200 || f.prefix.Store.Stats().Entries != 1 {
@@ -186,6 +189,7 @@ func TestPrefixReuseHTTP_BoundReadRechecksRevocationAndScope(t *testing.T) {
 }
 
 func TestPrefixReuseHTTP_LiveGenerationFencesReadAndPublication(t *testing.T) {
+	t.Parallel()
 	f := newPrefixHTTPFixture(t, prefixHTTPPolicy)
 	one := f.post(t, prefixHTTPSeed, nil)
 	before := f.prefix.Store.Stats()
@@ -230,6 +234,7 @@ func TestPrefixReuseHTTP_LiveGenerationFencesReadAndPublication(t *testing.T) {
 }
 
 func TestPrefixReuseHTTP_StoreMetadataRefusalIsVisible(t *testing.T) {
+	t.Parallel()
 	f := newPrefixHTTPFixture(t, `{memory_budget_bytes: 1, max_entries: 1, idle_ttl: 1m}`)
 	var logs bytes.Buffer
 	f.ps.Logger = slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -252,6 +257,7 @@ func TestPrefixReuseHTTP_StoreMetadataRefusalIsVisible(t *testing.T) {
 }
 
 func TestPrefixReuseHTTP_RefusedWorkerStartIsVisible(t *testing.T) {
+	t.Parallel()
 	f := newPrefixHTTPFixture(t, prefixHTTPPolicy, func(f *prefixHTTPFixture) {
 		f.cfg.Observability.Metrics.Enabled = true
 		f.cfg.Observability.Metrics.Path = "/metrics"
@@ -274,6 +280,7 @@ func TestPrefixReuseHTTP_RefusedWorkerStartIsVisible(t *testing.T) {
 }
 
 func TestPrefixReuseHTTP_PublishedExpiryTicksUntilQuiesce(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		f := newPrefixHTTPFixture(t, `{memory_budget_bytes: 1048576, max_entries: 16, idle_ttl: 1s}`)
 		if rec := f.post(t, prefixHTTPSeed, nil); rec.Code != http.StatusOK || f.prefix.Store.Stats().Entries != 1 {
@@ -303,6 +310,7 @@ func TestPrefixReuseHTTP_PublishedExpiryTicksUntilQuiesce(t *testing.T) {
 }
 
 func TestPrefixReuseHTTP_QuiesceReleasesIdleCacheBeforeRequestDrain(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		f := newPrefixHTTPFixture(t, prefixHTTPPolicy)
 		if one := f.post(t, prefixHTTPSeed, nil); one.Code != http.StatusOK || f.prefix.Store.Stats().Entries != 1 {
@@ -348,6 +356,7 @@ func TestPrefixReuseHTTP_QuiesceReleasesIdleCacheBeforeRequestDrain(t *testing.T
 }
 
 func TestPrefixReuseHTTP_CandidateRollbackReplacementAndPinnedBudget(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		var clockReads atomic.Int64
 		f := newPrefixHTTPFixture(t, prefixHTTPPolicy, func(f *prefixHTTPFixture) {

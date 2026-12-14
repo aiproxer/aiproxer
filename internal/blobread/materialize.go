@@ -9,11 +9,6 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
-// HasLegacyBlobs reports whether messages or instructions contain spilled data.
-func HasLegacyBlobs(call aipapi.Call) bool {
-	return aipapi.HasContentBlobs(aipapi.Call{Instructions: call.Instructions, Messages: call.Messages})
-}
-
 // MaterializeDiag identifies the stage that forced materialization when a
 // consumer cannot accept spill-backed content. Log may be nil; Stage is the
 // stable pipeline stage id used for the content-free debug diagnostic.
@@ -176,15 +171,16 @@ func hasBlobs(call aipapi.Call) bool {
 	return aipapi.HasContentBlobs(call)
 }
 
-// MaterializeLegacyCall gives an inline-only consumer materialized legacy
-// messages and instructions without touching ordered items.
-func MaterializeLegacyCall(call aipapi.Call) (aipapi.Call, error) {
-	if HasLegacyBlobs(call) {
-		inline, err := aipapi.MaterializeBlobs(aipapi.Call{Instructions: call.Instructions, Messages: call.Messages})
+// MaterializeOrderedCall gives an inline-only consumer materialized
+// Instructions and ordered items; structured markers such as RawOutput
+// are preserved by materialization.
+func MaterializeOrderedCall(call aipapi.Call) (aipapi.Call, error) {
+	if hasBlobs(call) {
+		inline, err := aipapi.MaterializeBlobs(aipapi.Call{Instructions: call.Instructions, Items: call.Items})
 		if err != nil {
 			return aipapi.Call{}, err
 		}
-		call.Instructions, call.Messages = inline.Instructions, inline.Messages
+		call.Instructions, call.Items = inline.Instructions, inline.Items
 	}
 	return call, nil
 }

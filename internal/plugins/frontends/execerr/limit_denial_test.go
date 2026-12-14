@@ -12,6 +12,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/billingport"
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
 	"github.com/aiproxer/aiproxer/internal/core/leglifecycle"
+	"github.com/aiproxer/aiproxer/internal/core/limitdenial"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
@@ -67,6 +68,78 @@ func TestClassifyExecute_LimitMessageIsBounded(t *testing.T) {
 		assert.Contains(t, out.Message, fragment)
 	}
 	assert.NotContains(t, out.Message, "private-cause")
+}
+
+// The billed-cost mandatory fields must exactly fill the wire bound at the
+// producer's boundary: the limitdenial overhead constant, plus the variable
+// scope, window, currency and public ID sized here, renders to precisely
+// MaxClientMessageBytes with no mandatory fragment dropped. Any drift
+// between the renderer labels and the canonical overhead breaks this test.
+func TestClassifyExecute_BilledCostMandatoryMessageFitsBound(t *testing.T) {
+	const currency = "0123456789ABCDEF"
+	timezone := strings.Repeat("T", 64)
+	windowBytes := len("; calendar= ") + len(aipapi.LimitCalendarMonth) + len(timezone)
+	idLen := aipapi.MaxClientMessageBytes - limitdenial.BilledCostOverheadBytes - len(aipapi.LimitScopeSharedPool) - windowBytes - len(currency)
+	require.Positive(t, idLen)
+	id := strings.Repeat("i", idLen)
+	denial, err := aipapi.NewLimitDenialError(aipapi.LimitDenialDetails{
+		Class: aipapi.LimitClassCaller, Reason: aipapi.LimitReasonQuota, Disclosure: aipapi.LimitDisclosureScoped,
+		PublicLimitID: id, Metric: aipapi.LimitMetricBilledCost, Unit: aipapi.LimitUnitMoneyNano,
+		Currency: currency, Scope: aipapi.LimitScopeSharedPool, Origin: aipapi.LimitOriginTenantTier,
+		CalendarPeriod: aipapi.LimitCalendarMonth, Timezone: timezone,
+		Advice: aipapi.LimitAdviceBudgetExhausted,
+	})
+	require.NoError(t, err)
+	out := ClassifyExecute(denial)
+	assert.Equal(t, KindLimitDenied, out.Kind)
+	assert.Equal(t, aipapi.MaxClientMessageBytes, len(out.Message))
+	for _, fragment := range []string{
+		"usage quota exceeded; budget exhausted",
+		"; limit=" + id,
+		"; metric=billed_cost",
+		"; scope=shared_pool",
+		"; unit=money_nano",
+		"; currency=" + currency,
+		"; calendar=month " + timezone,
+		"; origin=tenant_tier",
+		"; contact administrator",
+	} {
+		assert.Contains(t, out.Message, fragment)
+	}
+}
+
+// A rolling window at every token cap renders all mandatory billed-cost
+// fields in exactly 255 bytes (the 256 bound is unreachable with capped
+// tokens); the rendered length must agree with the producer measurer.
+func TestClassifyExecute_BilledCostRollingMessageFitsBound(t *testing.T) {
+	t.Parallel()
+	const currency = "0123456789ABCDEF"
+	id := strings.Repeat("i", 64)
+	denial, err := aipapi.NewLimitDenialError(aipapi.LimitDenialDetails{
+		Class: aipapi.LimitClassCaller, Reason: aipapi.LimitReasonQuota, Disclosure: aipapi.LimitDisclosureScoped,
+		PublicLimitID: id, Metric: aipapi.LimitMetricBilledCost, Unit: aipapi.LimitUnitMoneyNano,
+		Currency: currency, Scope: aipapi.LimitScopeSharedPool, Origin: aipapi.LimitOriginTenantTier,
+		RollingSeconds: 31622400,
+		Advice:         aipapi.LimitAdviceBudgetExhausted,
+	})
+	require.NoError(t, err)
+	out := ClassifyExecute(denial)
+	assert.Equal(t, KindLimitDenied, out.Kind)
+	assert.Equal(t, 255, len(out.Message))
+	assert.Equal(t, len(out.Message), limitdenial.BilledCostMandatoryBytes("shared_pool", 31622400, "", "", id, currency))
+	for _, fragment := range []string{
+		"usage quota exceeded; budget exhausted",
+		"; limit=" + id,
+		"; metric=billed_cost",
+		"; scope=shared_pool",
+		"; unit=money_nano",
+		"; currency=" + currency,
+		"; rolling=31622400s",
+		"; origin=tenant_tier",
+		"; contact administrator",
+	} {
+		assert.Contains(t, out.Message, fragment)
+	}
 }
 
 func TestClassifyExecute_LimitMessageNamesModelScope(t *testing.T) {

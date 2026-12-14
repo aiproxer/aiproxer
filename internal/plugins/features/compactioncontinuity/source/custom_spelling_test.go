@@ -14,20 +14,56 @@ func customSpellingFixture(t *testing.T) (aipapi.Call, Envelope) {
 	b, err := os.ReadFile("testdata/custom_spelling_predecessor.json")
 	require.NoError(t, err)
 	var pin struct {
-		Producer string      `json:"producer_revision"`
-		Call     aipapi.Call `json:"call"`
-		Envelope Envelope    `json:"envelope"`
+		Producer string `json:"producer_revision"`
+		Call     struct {
+			Instructions []aipapi.Message `json:"Instructions"`
+			Messages     []aipapi.Message `json:"Messages"`
+		} `json:"call"`
+		Envelope Envelope      `json:"envelope"`
+		ItemJSON []aipapi.Item `json:"item_json"`
 	}
 	require.NoError(t, json.Unmarshal(b, &pin))
 	require.Equal(t, "9edd064d304de711c3f159632a584253c446b0f9", pin.Producer)
-	require.Equal(t, `"\u0061"`, string(pin.Call.Messages[1].Parts[1].Content))
 	require.Equal(t, HighWatermark{ItemCount: 3, Digest: "ccfd2f64929c9a9a88ce8f7deb4c37fbe0007511d3025e37adc9822f4177d006"}, pin.Envelope.HighWatermark)
-	predecessorItems := aipapi.NormalizedItems(pin.Call)
+	predecessorItems := pin.ItemJSON
+	require.Equal(t, `"\u0061"`, predecessorItems[2].Content[1].Text)
 	digest, err := digestItems(predecessorItems)
 	require.NoError(t, err)
 	require.Equal(t, pin.Envelope.HighWatermark, HighWatermark{ItemCount: len(predecessorItems), Digest: digest})
-	ordered, err := aipapi.AdaptCallForCandidate(pin.Call, aipapi.DefaultLegacyProjectionTarget(aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems, aipapi.CapabilityCustomTools), aipapi.ReasoningReplaySupport{}))
-	require.NoError(t, err)
+	instMsg := pin.Call.Instructions[0]
+	instItem := aipapi.Item{
+		Kind: aipapi.ItemKindMessage, ID: "msg-0", Status: aipapi.ItemStatusCompleted, Role: instMsg.Role,
+		Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "Active request instructions."}},
+	}
+	aipapi.SetMessageEnvelopes([]aipapi.Item{instItem}, instMsg, aipapi.MessageOriginInstructions)
+	// SetMessageEnvelopes stamps the slice it is given; rebuild with the
+	// stamped envelope.
+	instItems := []aipapi.Item{instItem}
+	aipapi.SetMessageEnvelopes(instItems, instMsg, aipapi.MessageOriginInstructions)
+	userMsg := pin.Call.Messages[0]
+	userItem := aipapi.Item{
+		Kind: aipapi.ItemKindMessage, ID: "msg-1", Status: aipapi.ItemStatusCompleted, Role: userMsg.Role,
+		Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "Decision: retain the original history."}},
+	}
+	userItems := []aipapi.Item{userItem}
+	aipapi.SetMessageEnvelopes(userItems, userMsg, aipapi.MessageOriginMessages)
+	assistantMsg := pin.Call.Messages[1]
+	assistantItems := []aipapi.Item{
+		{
+			Kind: aipapi.ItemKindMessage, ID: "msg-2", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "before"}},
+		},
+		{
+			Kind: aipapi.ItemKindToolCall, ID: "tool-call-3", Status: aipapi.ItemStatusCompleted,
+			ToolCall: &aipapi.ToolCallItem{CallID: "c", Name: "work", Arguments: "a", CustomArgumentJSON: `"\u0061"`, CustomTool: true},
+		},
+		{
+			Kind: aipapi.ItemKindMessage, ID: "msg-4", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "after"}},
+		},
+	}
+	aipapi.SetMessageEnvelopes(assistantItems, assistantMsg, aipapi.MessageOriginMessages)
+	ordered := aipapi.Call{Items: append(append(instItems, userItems...), assistantItems...)}
 	require.Len(t, ordered.Items, 5)
 	require.Equal(t, "a", ordered.Items[3].ToolCall.Arguments)
 	return ordered, pin.Envelope

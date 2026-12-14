@@ -37,6 +37,11 @@ func rtCacheAssistant(t string) aipapi.Message {
 
 func rtCacheTraj(call aipapi.Call) []string {
 	var out []string
+	for _, m := range call.Instructions {
+		if len(m.Parts) > 0 {
+			out = append(out, string(m.Role)+":"+m.Parts[0].Text)
+		}
+	}
 	if call.HasItemAuthority() {
 		for _, it := range call.Items {
 			if it.Kind != aipapi.ItemKindMessage {
@@ -47,17 +52,6 @@ func rtCacheTraj(call aipapi.Call) []string {
 				txt = it.Content[0].Text
 			}
 			out = append(out, string(it.Role)+":"+txt)
-		}
-	} else {
-		for _, m := range call.Instructions {
-			if len(m.Parts) > 0 {
-				out = append(out, string(m.Role)+":"+m.Parts[0].Text)
-			}
-		}
-		for _, m := range call.Messages {
-			if len(m.Parts) > 0 {
-				out = append(out, string(m.Role)+":"+m.Parts[0].Text)
-			}
 		}
 	}
 	return out
@@ -89,7 +83,7 @@ func TestCacheRegression_Runtime_FrozenSnapshot_PrefixStable_AcrossThreeTurns(t 
 	tmpEx.RuntimeSnapshot = extensions.NewRequestRuntimeSnapshot(tmpEx.Bus, extensions.SnapshotOptions{})
 	tmpEx.Rand = routing.NewSeededRng(1)
 	tmpEx.Now = func() time.Time { return time.Unix(1000, 0) }
-	callInit := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Messages: []aipapi.Message{rtCacheUser("init")}}
+	callInit := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Items: runtimeEnvelopedItems(rtCacheUser("init"))}
 	prInit, _, cleanup, err := tmpEx.prepareRequest(execDetachedCtx(ctx), callInit)
 	require.NoError(t, err)
 	aLegID := prInit.identity.aLeg.ALegID
@@ -121,13 +115,13 @@ func TestCacheRegression_Runtime_FrozenSnapshot_PrefixStable_AcrossThreeTurns(t 
 	u3 := rtCacheUser("u3")
 
 	// Turn N: [sys, u1]
-	callN := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Instructions: []aipapi.Message{sys}, Messages: []aipapi.Message{u1}}
+	callN := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Instructions: []aipapi.Message{sys}, Items: runtimeEnvelopedItems(u1)}
 	// Turn N+1: [sys, u1, a1, u2]
 	a1 := rtCacheAssistant("a1")
-	callN1 := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Instructions: []aipapi.Message{sys}, Messages: []aipapi.Message{u1, a1, u2}}
+	callN1 := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Instructions: []aipapi.Message{sys}, Items: runtimeEnvelopedItems(u1, a1, u2)}
 	// Turn N+2: [sys, u1, a1, u2, a2, u3]
 	a2 := rtCacheAssistant("a2")
-	callN2 := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Instructions: []aipapi.Message{sys}, Messages: []aipapi.Message{u1, a1, u2, a2, u3}}
+	callN2 := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Instructions: []aipapi.Message{sys}, Items: runtimeEnvelopedItems(u1, a1, u2, a2, u3)}
 	// Simulate three append-only turns via direct Project with frozen snap (runtime would do same)
 	projN, _, err := conversationprojection.Project(*callN, snap)
 	require.NoError(t, err)
@@ -180,7 +174,7 @@ func TestCacheRegression_Runtime_FixedActivation_FrozenAcrossTurns(t *testing.T)
 	tmpEx.RuntimeSnapshot = extensions.NewRequestRuntimeSnapshot(tmpEx.Bus, extensions.SnapshotOptions{})
 	tmpEx.Rand = routing.NewSeededRng(1)
 	tmpEx.Now = func() time.Time { return time.Unix(2000, 0) }
-	callInit := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Messages: []aipapi.Message{rtCacheUser("init")}}
+	callInit := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Items: runtimeEnvelopedItems(rtCacheUser("init"))}
 	prInit, _, cleanup, err := tmpEx.prepareRequest(execDetachedCtx(ctx), callInit)
 	require.NoError(t, err)
 	aLegID := prInit.identity.aLeg.ALegID
@@ -188,7 +182,7 @@ func TestCacheRegression_Runtime_FixedActivation_FrozenAcrossTurns(t *testing.T)
 	_ = cv.CreateALeg(ctx, aLegID)
 	uAnchor := rtCacheUser("anchor-N")
 	sys := rtCacheSys("sys")
-	anchorCall := aipapi.Call{Instructions: []aipapi.Message{sys}, Messages: []aipapi.Message{uAnchor}}
+	anchorCall := aipapi.Call{Instructions: []aipapi.Message{sys}, Items: runtimeEnvelopedItems(uAnchor)}
 	snap0, _ := cv.Snapshot(ctx, aLegID)
 	anchor, err := conversationprojection.ResolveAfterIngressTailAnchor(anchorCall, snap0)
 	require.NoError(t, err)
@@ -206,9 +200,9 @@ func TestCacheRegression_Runtime_FixedActivation_FrozenAcrossTurns(t *testing.T)
 	u2 := rtCacheUser("u2")
 	a2 := rtCacheAssistant("a2")
 	u3 := rtCacheUser("u3")
-	callN := aipapi.Call{Instructions: []aipapi.Message{sys}, Messages: []aipapi.Message{uAnchor}}
-	callN1 := aipapi.Call{Instructions: []aipapi.Message{sys}, Messages: []aipapi.Message{uAnchor, a1, u2}}
-	callN2 := aipapi.Call{Instructions: []aipapi.Message{sys}, Messages: []aipapi.Message{uAnchor, a1, u2, a2, u3}}
+	callN := aipapi.Call{Instructions: []aipapi.Message{sys}, Items: runtimeEnvelopedItems(uAnchor)}
+	callN1 := aipapi.Call{Instructions: []aipapi.Message{sys}, Items: runtimeEnvelopedItems(uAnchor, a1, u2)}
+	callN2 := aipapi.Call{Instructions: []aipapi.Message{sys}, Items: runtimeEnvelopedItems(uAnchor, a1, u2, a2, u3)}
 	projN, ev, _ := conversationprojection.Project(callN, snap)
 	projN1, _, _ := conversationprojection.Project(callN1, snap)
 	projN2, _, _ := conversationprojection.Project(callN2, snap)
@@ -235,7 +229,7 @@ func TestCacheRegression_Runtime_MutationDiscontinuity_FrozenIsolation(t *testin
 	tmpEx.RuntimeSnapshot = extensions.NewRequestRuntimeSnapshot(tmpEx.Bus, extensions.SnapshotOptions{})
 	tmpEx.Rand = routing.NewSeededRng(1)
 	tmpEx.Now = func() time.Time { return time.Unix(3000, 0) }
-	callInit := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Messages: []aipapi.Message{rtCacheUser("init")}}
+	callInit := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Items: runtimeEnvelopedItems(rtCacheUser("init"))}
 	prInit, _, cleanup, err := tmpEx.prepareRequest(execDetachedCtx(ctx), callInit)
 	require.NoError(t, err)
 	aLegID := prInit.identity.aLeg.ALegID
@@ -247,7 +241,7 @@ func TestCacheRegression_Runtime_MutationDiscontinuity_FrozenIsolation(t *testin
 	u2 := rtCacheUser("u2")
 	// Initial snap empty
 	snap0, _ := cv.Snapshot(ctx, aLegID)
-	traj0 := rtCacheTraj(mustProj(t, aipapi.Call{Instructions: []aipapi.Message{sys}, Messages: []aipapi.Message{u1}}, snap0))
+	traj0 := rtCacheTraj(mustProj(t, aipapi.Call{Instructions: []aipapi.Message{sys}, Items: runtimeEnvelopedItems(u1)}, snap0))
 	// CREATE discontinuity via store
 	stCreate, _ := cv.PutSteering(ctx, aLegID, conversationview.PutSteeringRequest{
 		OverlayID:           "ov-disc",
@@ -258,10 +252,10 @@ func TestCacheRegression_Runtime_MutationDiscontinuity_FrozenIsolation(t *testin
 	})
 	require.Equal(t, conversationview.CacheDiscontinuityCreate, stCreate.CacheDiscontinuityKind)
 	snap1, _ := cv.Snapshot(ctx, aLegID)
-	traj1 := rtCacheTraj(mustProj(t, aipapi.Call{Instructions: []aipapi.Message{sys}, Messages: []aipapi.Message{u1}}, snap1))
+	traj1 := rtCacheTraj(mustProj(t, aipapi.Call{Instructions: []aipapi.Message{sys}, Items: runtimeEnvelopedItems(u1)}, snap1))
 	require.False(t, rtIsPrefix(traj0, traj1), "create must be discontinuity")
 	// Subsequent turns after create stable
-	traj1b := rtCacheTraj(mustProj(t, aipapi.Call{Instructions: []aipapi.Message{sys}, Messages: []aipapi.Message{u1, a1, u2}}, snap1))
+	traj1b := rtCacheTraj(mustProj(t, aipapi.Call{Instructions: []aipapi.Message{sys}, Items: runtimeEnvelopedItems(u1, a1, u2)}, snap1))
 	require.True(t, rtIsPrefix(traj1, traj1b))
 	// REPLACE
 	stRep, _ := cv.PutSteering(ctx, aLegID, conversationview.PutSteeringRequest{
@@ -273,12 +267,12 @@ func TestCacheRegression_Runtime_MutationDiscontinuity_FrozenIsolation(t *testin
 	})
 	require.Equal(t, conversationview.CacheDiscontinuityReplace, stRep.CacheDiscontinuityKind)
 	snap2, _ := cv.Snapshot(ctx, aLegID)
-	traj2 := rtCacheTraj(mustProj(t, aipapi.Call{Instructions: []aipapi.Message{sys}, Messages: []aipapi.Message{u1}}, snap2))
+	traj2 := rtCacheTraj(mustProj(t, aipapi.Call{Instructions: []aipapi.Message{sys}, Items: runtimeEnvelopedItems(u1)}, snap2))
 	require.False(t, rtIsPrefix(traj1, traj2))
-	traj2b := rtCacheTraj(mustProj(t, aipapi.Call{Instructions: []aipapi.Message{sys}, Messages: []aipapi.Message{u1, a1, u2}}, snap2))
+	traj2b := rtCacheTraj(mustProj(t, aipapi.Call{Instructions: []aipapi.Message{sys}, Items: runtimeEnvelopedItems(u1, a1, u2)}, snap2))
 	require.True(t, rtIsPrefix(traj2, traj2b))
 	// MOVE
-	anchor, _ := conversationprojection.ResolveAfterIngressTailAnchor(aipapi.Call{Instructions: []aipapi.Message{sys}, Messages: []aipapi.Message{u1}}, snap2)
+	anchor, _ := conversationprojection.ResolveAfterIngressTailAnchor(aipapi.Call{Instructions: []aipapi.Message{sys}, Items: runtimeEnvelopedItems(u1)}, snap2)
 	stMove, _ := cv.PutSteering(ctx, aLegID, conversationview.PutSteeringRequest{
 		OverlayID:           "ov-disc",
 		Message:             conversationview.StoredMessageV1{Role: aipapi.RoleSystem, Text: "DISC_REPLACE"},
@@ -288,21 +282,21 @@ func TestCacheRegression_Runtime_MutationDiscontinuity_FrozenIsolation(t *testin
 	})
 	require.Equal(t, conversationview.CacheDiscontinuityMove, stMove.CacheDiscontinuityKind)
 	snap3, _ := cv.Snapshot(ctx, aLegID)
-	traj3 := rtCacheTraj(mustProj(t, aipapi.Call{Instructions: []aipapi.Message{sys}, Messages: []aipapi.Message{u1}}, snap3))
+	traj3 := rtCacheTraj(mustProj(t, aipapi.Call{Instructions: []aipapi.Message{sys}, Items: runtimeEnvelopedItems(u1)}, snap3))
 	require.False(t, rtIsPrefix(traj2, traj3))
-	traj3b := rtCacheTraj(mustProj(t, aipapi.Call{Instructions: []aipapi.Message{sys}, Messages: []aipapi.Message{u1, a1, u2}}, snap3))
+	traj3b := rtCacheTraj(mustProj(t, aipapi.Call{Instructions: []aipapi.Message{sys}, Items: runtimeEnvelopedItems(u1, a1, u2)}, snap3))
 	require.True(t, rtIsPrefix(traj3, traj3b))
 	// DEACTIVATE
 	stDeact, _ := cv.DeactivateSteering(ctx, aLegID, "ov-disc")
 	require.Equal(t, conversationview.CacheDiscontinuityDeactivate, stDeact.CacheDiscontinuityKind)
 	snap4, _ := cv.Snapshot(ctx, aLegID)
-	traj4 := rtCacheTraj(mustProj(t, aipapi.Call{Instructions: []aipapi.Message{sys}, Messages: []aipapi.Message{u1}}, snap4))
+	traj4 := rtCacheTraj(mustProj(t, aipapi.Call{Instructions: []aipapi.Message{sys}, Items: runtimeEnvelopedItems(u1)}, snap4))
 	require.False(t, rtIsPrefix(traj3, traj4))
-	traj4b := rtCacheTraj(mustProj(t, aipapi.Call{Instructions: []aipapi.Message{sys}, Messages: []aipapi.Message{u1, a1, u2}}, snap4))
+	traj4b := rtCacheTraj(mustProj(t, aipapi.Call{Instructions: []aipapi.Message{sys}, Items: runtimeEnvelopedItems(u1, a1, u2)}, snap4))
 	require.True(t, rtIsPrefix(traj4, traj4b))
 	// In-flight turn isolation: frozen snapshot N must not see N+1 mutation
 	// Simulate: take snap1, then mutate to snap2, but in-flight uses snap1
-	trajInflight := rtCacheTraj(mustProj(t, aipapi.Call{Instructions: []aipapi.Message{sys}, Messages: []aipapi.Message{u1, a1}}, snap1))
+	trajInflight := rtCacheTraj(mustProj(t, aipapi.Call{Instructions: []aipapi.Message{sys}, Items: runtimeEnvelopedItems(u1, a1)}, snap1))
 	assert.Contains(t, strings.Join(trajInflight, ","), "DISC_CREATE")
 	assert.NotContains(t, strings.Join(trajInflight, ","), "DISC_REPLACE")
 }
@@ -322,7 +316,7 @@ func TestCacheRegression_Runtime_AnchorDisappearance_FallbackAndFailClosed(t *te
 		tmpEx.RuntimeSnapshot = extensions.NewRequestRuntimeSnapshot(tmpEx.Bus, extensions.SnapshotOptions{})
 		tmpEx.Rand = routing.NewSeededRng(1)
 		tmpEx.Now = func() time.Time { return time.Unix(4000, 0) }
-		callInit := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Messages: []aipapi.Message{rtCacheUser("init")}}
+		callInit := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Items: runtimeEnvelopedItems(rtCacheUser("init"))}
 		prInit, _, cleanup, err := tmpEx.prepareRequest(execDetachedCtx(ctx), callInit)
 		require.NoError(t, err)
 		aLegID := prInit.identity.aLeg.ALegID
@@ -330,7 +324,7 @@ func TestCacheRegression_Runtime_AnchorDisappearance_FallbackAndFailClosed(t *te
 		_ = cv.CreateALeg(ctx, aLegID)
 		uAnchor := rtCacheUser("anchor-fb")
 		sys := rtCacheSys("sys")
-		anchor, _ := conversationprojection.ResolveAfterIngressTailAnchor(aipapi.Call{Instructions: []aipapi.Message{sys}, Messages: []aipapi.Message{uAnchor}}, mustSnap(t, cv, aLegID))
+		anchor, _ := conversationprojection.ResolveAfterIngressTailAnchor(aipapi.Call{Instructions: []aipapi.Message{sys}, Items: runtimeEnvelopedItems(uAnchor)}, mustSnap(t, cv, aLegID))
 		_, _ = cv.PutSteering(ctx, aLegID, conversationview.PutSteeringRequest{
 			OverlayID:           "ov-fb",
 			Message:             conversationview.StoredMessageV1{Role: aipapi.RoleSystem, Text: "FB_STEER"},
@@ -350,7 +344,7 @@ func TestCacheRegression_Runtime_AnchorDisappearance_FallbackAndFailClosed(t *te
 		ex.Rand = routing.NewSeededRng(1)
 		ex.Now = func() time.Time { return time.Unix(4000, 0) }
 		// Compacted history missing anchor
-		call := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Instructions: []aipapi.Message{sys}, Messages: []aipapi.Message{rtCacheUser("other"), rtCacheAssistant("a1")}}
+		call := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Instructions: []aipapi.Message{sys}, Items: runtimeEnvelopedItems(rtCacheUser("other"), rtCacheAssistant("a1"))}
 		stream, err := ex.Execute(execDetachedCtx(ctx), call)
 		require.NoError(t, err)
 		_, err = aipapi.Collect(ctx, stream)
@@ -364,9 +358,18 @@ func TestCacheRegression_Runtime_AnchorDisappearance_FallbackAndFailClosed(t *te
 				foundInInstr = true
 			}
 		}
-		require.True(t, foundInInstr, "fallback must be in Instructions")
+		if !foundInInstr {
+			for _, it := range aipapi.NormalizedItems(open) {
+				for _, cp := range it.Content {
+					if cp.Text == "FB_STEER" {
+						foundInInstr = true
+					}
+				}
+			}
+		}
+		require.True(t, foundInInstr, "fallback must be at the stable prefix")
 		// second compacted projection must be deterministic (no wandering)
-		call2 := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Instructions: []aipapi.Message{sys}, Messages: []aipapi.Message{rtCacheUser("other"), rtCacheAssistant("a1"), rtCacheUser("u2")}}
+		call2 := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Instructions: []aipapi.Message{sys}, Items: runtimeEnvelopedItems(rtCacheUser("other"), rtCacheAssistant("a1"), rtCacheUser("u2"))}
 		// Direct project with same snap should be prefix-stable in fallback position
 		proj1, ev1, _ := conversationprojection.Project(*call, snap)
 		proj2, ev2, _ := conversationprojection.Project(*call2, snap)
@@ -389,7 +392,7 @@ func TestCacheRegression_Runtime_AnchorDisappearance_FallbackAndFailClosed(t *te
 		tmpEx.RuntimeSnapshot = extensions.NewRequestRuntimeSnapshot(tmpEx.Bus, extensions.SnapshotOptions{})
 		tmpEx.Rand = routing.NewSeededRng(1)
 		tmpEx.Now = func() time.Time { return time.Unix(4000, 0) }
-		callInit := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Messages: []aipapi.Message{rtCacheUser("init")}}
+		callInit := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Items: runtimeEnvelopedItems(rtCacheUser("init"))}
 		prInit, _, cleanup, err := tmpEx.prepareRequest(execDetachedCtx(ctx), callInit)
 		require.NoError(t, err)
 		aLegID := prInit.identity.aLeg.ALegID
@@ -397,7 +400,7 @@ func TestCacheRegression_Runtime_AnchorDisappearance_FallbackAndFailClosed(t *te
 		_ = cv.CreateALeg(ctx, aLegID)
 		uAnchor := rtCacheUser("anchor-fc")
 		sys := rtCacheSys("sys")
-		anchor, _ := conversationprojection.ResolveAfterIngressTailAnchor(aipapi.Call{Instructions: []aipapi.Message{sys}, Messages: []aipapi.Message{uAnchor}}, mustSnap(t, cv, aLegID))
+		anchor, _ := conversationprojection.ResolveAfterIngressTailAnchor(aipapi.Call{Instructions: []aipapi.Message{sys}, Items: runtimeEnvelopedItems(uAnchor)}, mustSnap(t, cv, aLegID))
 		_, _ = cv.PutSteering(ctx, aLegID, conversationview.PutSteeringRequest{
 			OverlayID:           "ov-fc",
 			Message:             conversationview.StoredMessageV1{Role: aipapi.RoleSystem, Text: "FC_STEER"},
@@ -416,7 +419,7 @@ func TestCacheRegression_Runtime_AnchorDisappearance_FallbackAndFailClosed(t *te
 		ex.Backends = map[string]execbackend.Backend{"openai": capBackend.Backend()}
 		ex.Rand = routing.NewSeededRng(1)
 		ex.Now = func() time.Time { return time.Unix(4000, 0) }
-		call := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Instructions: []aipapi.Message{sys}, Messages: []aipapi.Message{rtCacheUser("other"), rtCacheAssistant("a1")}}
+		call := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Instructions: []aipapi.Message{sys}, Items: runtimeEnvelopedItems(rtCacheUser("other"), rtCacheAssistant("a1"))}
 		_, err = ex.Execute(execDetachedCtx(ctx), call)
 		require.Error(t, err)
 		assert.Equal(t, 0, capBackend.OpenCount(), "fail_closed must not open backend")
@@ -437,7 +440,7 @@ func TestCacheRegression_Runtime_NoTailReinject_And_ReassertFrozen(t *testing.T)
 	tmpEx.RuntimeSnapshot = extensions.NewRequestRuntimeSnapshot(tmpEx.Bus, extensions.SnapshotOptions{})
 	tmpEx.Rand = routing.NewSeededRng(1)
 	tmpEx.Now = func() time.Time { return time.Unix(5000, 0) }
-	callInit := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Messages: []aipapi.Message{rtCacheUser("init")}}
+	callInit := &aipapi.Call{Route: aipapi.RouteIntent{Selector: "openai:gpt-4"}, Items: runtimeEnvelopedItems(rtCacheUser("init"))}
 	prInit, _, cleanup, err := tmpEx.prepareRequest(execDetachedCtx(ctx), callInit)
 	require.NoError(t, err)
 	aLegID := prInit.identity.aLeg.ALegID
@@ -445,7 +448,7 @@ func TestCacheRegression_Runtime_NoTailReinject_And_ReassertFrozen(t *testing.T)
 	_ = cv.CreateALeg(ctx, aLegID)
 	sys := rtCacheSys("sys")
 	u1 := rtCacheUser("u1")
-	anchor, _ := conversationprojection.ResolveAfterIngressTailAnchor(aipapi.Call{Instructions: []aipapi.Message{sys}, Messages: []aipapi.Message{u1}}, mustSnap(t, cv, aLegID))
+	anchor, _ := conversationprojection.ResolveAfterIngressTailAnchor(aipapi.Call{Instructions: []aipapi.Message{sys}, Items: runtimeEnvelopedItems(u1)}, mustSnap(t, cv, aLegID))
 	_, _ = cv.PutSteering(ctx, aLegID, conversationview.PutSteeringRequest{
 		OverlayID:           "ov-reassert",
 		Message:             conversationview.StoredMessageV1{Role: aipapi.RoleSystem, Text: "REASSERT_STEER"},
@@ -455,20 +458,19 @@ func TestCacheRegression_Runtime_NoTailReinject_And_ReassertFrozen(t *testing.T)
 	})
 	snap, _ := cv.Snapshot(ctx, aLegID)
 	// Late transform that moves steering to tail must be repaired by Reassert frozen snapshot
-	baseCall := aipapi.Call{Instructions: []aipapi.Message{sys}, Messages: []aipapi.Message{u1, rtCacheAssistant("a1"), rtCacheUser("u2")}}
+	baseCall := aipapi.Call{Instructions: []aipapi.Message{sys}, Items: runtimeEnvelopedItems(u1, rtCacheAssistant("a1"), rtCacheUser("u2"))}
 	baseline, ev, _ := conversationprojection.Project(baseCall, snap)
 	late := aipapi.CloneCall(baseline)
-	// Move steering to tail (simulate per-turn tail re-inject bug)
-	var steeringMsg aipapi.Message
-	var filtered []aipapi.Message
-	for _, m := range late.Messages {
-		if len(m.Parts) > 0 && m.Parts[0].Text == "REASSERT_STEER" {
-			steeringMsg = m
+	var steeringItem aipapi.Item
+	var filtered []aipapi.Item
+	for _, it := range late.Items {
+		if it.Kind == aipapi.ItemKindMessage && len(it.Content) > 0 && it.Content[0].Text == "REASSERT_STEER" {
+			steeringItem = it
 			continue
 		}
-		filtered = append(filtered, m)
+		filtered = append(filtered, it)
 	}
-	late.Messages = append(filtered, steeringMsg)
+	late.Items = append(filtered, steeringItem)
 	filteredBaseline, _ := conversationprojection.FilterNeverBackend(baseCall, snap)
 	repaired, _, err := conversationprojection.Reassert(late, snap, ev.Provenance, filteredBaseline)
 	require.NoError(t, err)
@@ -476,7 +478,7 @@ func TestCacheRegression_Runtime_NoTailReinject_And_ReassertFrozen(t *testing.T)
 	trajBaseline := rtCacheTraj(baseline)
 	assert.Equal(t, trajBaseline, trajRepaired, "Reassert must restore frozen fixed position, not tail")
 	// Ensure repaired is prefix of later turn
-	laterCall := aipapi.Call{Instructions: []aipapi.Message{sys}, Messages: []aipapi.Message{u1, rtCacheAssistant("a1"), rtCacheUser("u2"), rtCacheAssistant("a2"), rtCacheUser("u3")}}
+	laterCall := aipapi.Call{Instructions: []aipapi.Message{sys}, Items: runtimeEnvelopedItems(u1, rtCacheAssistant("a1"), rtCacheUser("u2"), rtCacheAssistant("a2"), rtCacheUser("u3"))}
 	projLater, _, _ := conversationprojection.Project(laterCall, snap)
 	assert.True(t, rtIsPrefix(trajRepaired, rtCacheTraj(projLater)))
 	// Tail re-inject would break prefix: demonstrate

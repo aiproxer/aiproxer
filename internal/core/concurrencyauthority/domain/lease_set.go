@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -95,10 +96,30 @@ func (s LeaseSet) MemberRuleIDs() []string {
 
 // StableSetID returns set_id = stable(namespace, request, sorted rule ids).
 func StableSetID(namespace, requestID string, ruleIDs []string) string {
-	ids := append([]string(nil), ruleIDs...)
-	sort.Strings(ids)
-	sum := sha256.Sum256(fmt.Appendf(nil, "%s|%s|%s", namespace, requestID, strings.Join(ids, ",")))
-	return "cset_" + hex.EncodeToString(sum[:16])
+	ids := ruleIDs
+	if !slices.IsSorted(ids) {
+		ids = append([]string(nil), ruleIDs...)
+		sort.Strings(ids)
+	}
+	total := len(namespace) + len(requestID) + 2
+	for _, id := range ids {
+		total += len(id) + 1
+	}
+	buf := make([]byte, 0, total)
+	buf = append(buf, namespace...)
+	buf = append(buf, '|')
+	buf = append(buf, requestID...)
+	buf = append(buf, '|')
+	for i, id := range ids {
+		if i > 0 {
+			buf = append(buf, ',')
+		}
+		buf = append(buf, id...)
+	}
+	sum := sha256.Sum256(buf)
+	var encoded [32]byte
+	hex.Encode(encoded[:], sum[:16])
+	return "cset_" + string(encoded[:])
 }
 
 // SortedRuleIDs returns a deterministically ordered copy of rule IDs.

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin/conformance"
 )
@@ -21,14 +22,15 @@ func TestService_DescribePosture(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if desc.PluginID != PluginID || desc.ProtocolMajor != 1 || desc.ProtocolMinor != backendplugin.ProtocolMinorReasoningEffortValues {
+	if desc.PluginID != PluginID || desc.ProtocolMajor != backendplugin.ProtocolMajorV2 || desc.ProtocolMinor != backendplugin.ProtocolMinorRawToolResult {
 		t.Fatalf("descriptor=%+v", desc)
 	}
-	if len(desc.Features) != 5 || desc.Features[0].Name != backendplugin.FeatureOrderedItems ||
-		desc.Features[1].Name != backendplugin.FeatureProxyOwnedSessionID ||
-		desc.Features[2].Name != backendplugin.FeatureCancellationHandshake ||
-		desc.Features[3].Name != backendplugin.FeatureReasoningEffortValues ||
-		desc.Features[4].Name != backendplugin.FeatureExactOpenResponsesFields {
+	if len(desc.Features) != 6 || desc.Features[0].Name != backendplugin.FeatureRawToolResult ||
+		desc.Features[1].Name != backendplugin.FeatureOrderedItems ||
+		desc.Features[2].Name != backendplugin.FeatureProxyOwnedSessionID ||
+		desc.Features[3].Name != backendplugin.FeatureCancellationHandshake ||
+		desc.Features[4].Name != backendplugin.FeatureReasoningEffortValues ||
+		desc.Features[5].Name != backendplugin.FeatureExactOpenResponsesFields {
 		t.Fatalf("features=%+v", desc.Features)
 	}
 	factory := desc.Factories[0]
@@ -215,6 +217,8 @@ func (s *negotiatedStream) Send(frame backendplugin.ServerFrame) error {
 func (s *negotiatedStream) Negotiation() backendplugin.Negotiation {
 	return backendplugin.Negotiation{
 		Compatible:      true,
+		NegotiatedMajor: backendplugin.ProtocolMajorV2,
+		PluginMajor:     backendplugin.ProtocolMajorV2,
 		NegotiatedMinor: backendplugin.ProtocolMinorReasoningEffortValues,
 		EnabledFeatures: []string{
 			backendplugin.FeatureOrderedItems,
@@ -252,9 +256,12 @@ func textInvocation(id string) *backendplugin.Invocation {
 		RequestID: id,
 		AttemptID: "a", ALegID: "a", BLegID: "b",
 		CanonicalModelID: "anthropic/sonnet",
-		Messages: []backendplugin.Message{{
-			Role:  backendplugin.RoleUser,
-			Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: &text}},
+		Items: []backendplugin.InvocationItem{{
+			Kind:    string(aipapi.ItemKindMessage),
+			ID:      "msg_1",
+			Status:  string(aipapi.ItemStatusCompleted),
+			Role:    backendplugin.RoleUser,
+			Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: &text}},
 		}},
 		Options: backendplugin.GenerationOptions{ResponseSchemaJSON: backendplugin.RawJSONAbsentValue()},
 	}

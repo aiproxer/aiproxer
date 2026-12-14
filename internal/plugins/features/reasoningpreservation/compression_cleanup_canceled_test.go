@@ -266,7 +266,7 @@ func TestCanceledCleanup_RawGuardOversize_ClearsDespiteCanceledParent(t *testing
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	call := arts[0] // dummy
-	aipCall := &aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("visible")}}}}
+	aipCall := &aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "visible"}}}}}
 	res := reasoningpreservation.CompressionPollAttemptResult{Kind: reasoningpreservation.PollKindCompleted, Candidate: cand}
 	ar := reasoningpreservation.HandleCompletedPollCandidateForTest(ctx, cfg, cs, svc, tel, res, aipCall)
 	require.Equal(t, reasoningpreservation.AdoptionOutcomeRawOversize, ar.Outcome)

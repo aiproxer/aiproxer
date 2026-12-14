@@ -297,7 +297,7 @@ func newCrossGenerationFake() *crossGenerationFake {
 
 func (f *crossGenerationFake) Describe(context.Context) (backendplugin.PluginDescriptor, error) {
 	return backendplugin.PluginDescriptor{
-		ProtocolMajor: 1, ProtocolMinor: backendplugin.ProtocolMinorProxyOwnedSessionID,
+		ProtocolMajor: backendplugin.ProtocolMajorV2, ProtocolMinor: backendplugin.ProtocolMinorProxyOwnedSessionID,
 		PluginID: "cross-generation-fake", Version: "v1",
 		Features:  []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}},
 		Factories: []backendplugin.FactoryDescriptor{{Kind: "fake", StaticCapabilities: backendplugin.CapabilitySummary{Streaming: true}}},

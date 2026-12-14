@@ -1,22 +1,19 @@
 package openairesponses
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/aiproxer/aiproxer/internal/core/stream"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
-	"github.com/openai/openai-go/v3/packages/ssestream"
 	"github.com/openai/openai-go/v3/responses"
 )
 
 func TestHandleUnion_textDeltaThenCompleted_noDuplicateText(t *testing.T) {
 	t.Parallel()
-	s := &sdkStream{}
+	s := &responsesStream{}
 
 	_ = s.handleUnion(responses.ResponseStreamEventUnion{
 		Type:  "response.output_text.delta",
@@ -61,7 +58,7 @@ func TestHandleUnion_textDeltaThenCompleted_noDuplicateText(t *testing.T) {
 
 func TestHandleUnion_completedOnly_emitsFullText(t *testing.T) {
 	t.Parallel()
-	s := &sdkStream{}
+	s := &responsesStream{}
 
 	resp := responses.Response{
 		ID:     "r2",
@@ -101,7 +98,7 @@ func TestHandleUnion_streamError_emitsEventError(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &u); err != nil {
 		t.Fatal(err)
 	}
-	s := &sdkStream{}
+	s := &responsesStream{}
 	_ = s.handleUnion(u)
 	var errs []aipapi.Event
 	for _, ev := range stream.DrainPending(&s.pending) {
@@ -124,7 +121,7 @@ func TestHandleUnion_streamError_emptyMessage_defaults(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &u); err != nil {
 		t.Fatal(err)
 	}
-	s := &sdkStream{}
+	s := &responsesStream{}
 	_ = s.handleUnion(u)
 	for _, ev := range stream.DrainPending(&s.pending) {
 		if ev.Kind == aipapi.EventError && ev.ErrorMessage != "stream error" {
@@ -150,7 +147,7 @@ func TestHandleUnion_nonMappedEventTypes_emitNoTextOrToolDeltas(t *testing.T) {
 			if err := json.Unmarshal([]byte(tc.raw), &u); err != nil {
 				t.Fatalf("unmarshal %s: %v", tc.raw, err)
 			}
-			s := &sdkStream{}
+			s := &responsesStream{}
 			_ = s.handleUnion(u)
 			for _, ev := range stream.DrainPending(&s.pending) {
 				switch ev.Kind {
@@ -164,7 +161,7 @@ func TestHandleUnion_nonMappedEventTypes_emitNoTextOrToolDeltas(t *testing.T) {
 
 func TestHandleUnion_toolCallStream_callIDOnlyOnDeltaDone(t *testing.T) {
 	t.Parallel()
-	s := &sdkStream{}
+	s := &responsesStream{}
 
 	rawEvents := []string{
 		`{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","call_id":"call_only","name":"get_weather"}}`,
@@ -212,7 +209,7 @@ func TestHandleUnion_toolCallStream_callIDOnlyOnDeltaDone(t *testing.T) {
 // never-surface-unnamed-tool-calls rule.
 func TestHandleUnion_toolCallStream_doneWithoutAddedKeepsName(t *testing.T) {
 	t.Parallel()
-	s := &sdkStream{}
+	s := &responsesStream{}
 
 	raw := `{"type":"response.function_call_arguments.done","sequence_number":0,"item_id":"fc_raw","output_index":0,"name":"get_weather","arguments":"{\"city\":\"NYC\"}"}`
 	var u responses.ResponseStreamEventUnion
@@ -247,7 +244,7 @@ func TestHandleUnion_toolCallStream_doneWithoutAddedKeepsName(t *testing.T) {
 
 func TestHandleUnion_toolCallStream_mapsToCanonicalToolEvents(t *testing.T) {
 	t.Parallel()
-	s := &sdkStream{}
+	s := &responsesStream{}
 
 	rawAdded := `{"type":"response.output_item.added","sequence_number":0,"output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_fc_1","status":"in_progress","name":"get_weather"}}`
 	var u1 responses.ResponseStreamEventUnion
@@ -348,39 +345,6 @@ func TestUsageFromResponse_omittedUsage(t *testing.T) {
 	}
 	if ev := usageFromResponse(resp); ev != nil {
 		t.Fatalf("omitted usage must not emit, got %#v", ev)
-	}
-}
-
-type errDecoderResponses struct{ err error }
-
-func (d *errDecoderResponses) Event() ssestream.Event {
-	return ssestream.Event{Data: []byte(`{"type":"response.in_progress","sequence_number":0}`)}
-}
-
-func (d *errDecoderResponses) Next() bool { return false }
-
-func (d *errDecoderResponses) Close() error { return nil }
-
-func (d *errDecoderResponses) Err() error { return d.err }
-
-func TestSDKStream_Recv_wrapsSDKErr(t *testing.T) {
-	t.Parallel()
-	root := errors.New("root")
-	sdk := ssestream.NewStream[responses.ResponseStreamEventUnion](&errDecoderResponses{err: root}, nil)
-	es := NewSDKStream(sdk, 0)
-	s, ok := es.(*sdkStream)
-	if !ok {
-		t.Fatalf("newSDKStream returned %T", es)
-	}
-	_, err := s.Recv(context.Background())
-	if err == nil {
-		t.Fatal("expected error")
-	}
-	if !strings.Contains(err.Error(), "openai-responses: recv stream") {
-		t.Fatalf("got %q", err.Error())
-	}
-	if !errors.Is(err, root) {
-		t.Fatalf("underlying: %v", err)
 	}
 }
 

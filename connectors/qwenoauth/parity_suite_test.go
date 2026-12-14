@@ -42,7 +42,7 @@ func (m *memStream) Send(frame backendplugin.ServerFrame) error {
 	return nil
 }
 
-func newTestExecuteStream(ctx context.Context, modelID string, op aipapi.Operation, sessionID string, msgs []backendplugin.Message, nonStreaming bool) *memStream {
+func newTestExecuteStream(ctx context.Context, modelID string, op aipapi.Operation, sessionID string, items []backendplugin.InvocationItem, nonStreaming bool) *memStream {
 	delivery := aipapi.DeliveryModeStreaming
 	transport := aipapi.TransportModeStreaming
 	if nonStreaming {
@@ -64,7 +64,7 @@ func newTestExecuteStream(ctx context.Context, modelID string, op aipapi.Operati
 		SafeMetadata: map[string]string{
 			"app": "test-suite",
 		},
-		Messages: msgs,
+		Items: items,
 	}
 
 	return &memStream{
@@ -219,16 +219,16 @@ oauth_token_file: %s
 
 	sysText := "System instruction here"
 	userText := "User prompt"
-	testMsgs := []backendplugin.Message{
+	testMsgs := []backendplugin.InvocationItem{
 		{
-			Role: backendplugin.RoleSystem,
-			Parts: []backendplugin.Part{
+			Kind: "message", ID: "msg-0", Status: "completed", Role: backendplugin.RoleSystem,
+			Content: []backendplugin.InvocationContentPart{
 				{Kind: backendplugin.PartKindText, Text: &sysText},
 			},
 		},
 		{
-			Role: backendplugin.RoleUser,
-			Parts: []backendplugin.Part{
+			Kind: "message", ID: "msg-1", Status: "completed", Role: backendplugin.RoleUser,
+			Content: []backendplugin.InvocationContentPart{
 				{Kind: backendplugin.PartKindText, Text: &userText},
 			},
 		},
@@ -398,7 +398,7 @@ oauth_token_file: %s
 		}
 
 		userText := "hi"
-		msgs := []backendplugin.Message{{Role: backendplugin.RoleUser, Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: &userText}}}}
+		msgs := []backendplugin.InvocationItem{{Kind: "message", ID: "msg-0", Status: "completed", Role: backendplugin.RoleUser, Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: &userText}}}}
 		stream := newTestExecuteStream(context.Background(), "qwen-oauth/qwen-coder-plus", aipapi.OperationOpenAIChatCompletions, "", msgs, true)
 		err = inst.Execute(stream)
 		if err == nil {
@@ -477,7 +477,7 @@ oauth_token_file: %s
 		}
 
 		userText := "hi"
-		msgs := []backendplugin.Message{{Role: backendplugin.RoleUser, Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: &userText}}}}
+		msgs := []backendplugin.InvocationItem{{Kind: "message", ID: "msg-0", Status: "completed", Role: backendplugin.RoleUser, Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: &userText}}}}
 		stream := newTestExecuteStream(context.Background(), "qwen-oauth/qwen-coder-plus", aipapi.OperationOpenAIChatCompletions, "", msgs, true)
 		if err := inst.Execute(stream); err != nil {
 			t.Fatalf("Execute should have succeeded on retry: %v", err)
@@ -506,7 +506,7 @@ func TestHardNegativeNoResponsesOperation(t *testing.T) {
 	}
 
 	userText := "hi"
-	msgs := []backendplugin.Message{{Role: backendplugin.RoleUser, Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: &userText}}}}
+	msgs := []backendplugin.InvocationItem{{Kind: "message", ID: "msg-0", Status: "completed", Role: backendplugin.RoleUser, Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: &userText}}}}
 	stream := newTestExecuteStream(context.Background(), "qwen-oauth/qwen-coder-plus", aipapi.OperationOpenAIResponses, "", msgs, false)
 	err = inst.Execute(stream)
 	if err == nil {

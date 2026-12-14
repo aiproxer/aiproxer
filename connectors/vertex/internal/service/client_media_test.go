@@ -93,15 +93,7 @@ func TestClientOpen_PreservesInputMediaReferenceMIME(t *testing.T) {
 		HTTPClient:    srv.Client(),
 	}
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser,
-			Parts: []aipapi.Part{
-				{Kind: aipapi.PartImageRef, ImageRef: "gs://bucket/input.png", ImageMIME: "image/png"},
-				{Kind: aipapi.PartFileRef, FileRef: "gs://bucket/input.wav", FileMIME: "audio/wav"},
-				{Kind: aipapi.PartFileRef, FileRef: "gs://bucket/input.mp4", FileMIME: "video/mp4"},
-				{Kind: aipapi.PartFileRef, FileRef: "gs://bucket/input.pdf", FileMIME: "application/pdf"},
-			},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartImageRef, ImageRef: "gs://bucket/input.png", ImageMIME: "image/png"}, {Kind: aipapi.ContentPartFileRef, FileRef: "gs://bucket/input.wav", FileMIME: "audio/wav"}, {Kind: aipapi.ContentPartFileRef, FileRef: "gs://bucket/input.mp4", FileMIME: "video/mp4"}, {Kind: aipapi.ContentPartFileRef, FileRef: "gs://bucket/input.pdf", FileMIME: "application/pdf"}}}},
 		Invocation: aipapi.Invocation{
 			DeliveryMode:  aipapi.DeliveryModeNonStreaming,
 			TransportMode: aipapi.TransportModeNonStreaming,

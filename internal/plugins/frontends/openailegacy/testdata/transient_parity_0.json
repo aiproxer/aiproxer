@@ -13,7 +13,7 @@
         }
       ],
       "message_envelope": {
-        "group_id": "chat-message-v1:8a8fcb6b473c86ae1b960fd216c9765790b4dad0e46aeb9f03a6c4eee457e10a",
+        "group_id": "chat-message-v2:ff58aa4bbeee5bcde2150c0addc659e6",
         "index": 0,
         "count": 1,
         "origin": "messages",
@@ -31,6 +31,8 @@
           "kind": "reasoning",
           "reasoning": {
             "Dialect": "openai.chat.reasoning_text.v1",
+            "ID": "",
+            "Status": "",
             "Text": "think",
             "Signature": "",
             "Opaque": null,
@@ -49,7 +51,7 @@
         }
       ],
       "message_envelope": {
-        "group_id": "chat-message-v1:baa980cd2b58cba79a6646bbb75ed6c3ec6a437a5af42541ff6a5801ebee31ae",
+        "group_id": "chat-message-v2:c25b74ba34dd851ecc7631990ad62938",
         "index": 0,
         "count": 2,
         "origin": "messages",
@@ -67,7 +69,7 @@
         "arguments": " { \"n\": 1.20e+3 } "
       },
       "message_envelope": {
-        "group_id": "chat-message-v1:baa980cd2b58cba79a6646bbb75ed6c3ec6a437a5af42541ff6a5801ebee31ae",
+        "group_id": "chat-message-v2:c25b74ba34dd851ecc7631990ad62938",
         "index": 1,
         "count": 2,
         "origin": "messages",
@@ -86,7 +88,7 @@
         "raw_output": true
       },
       "message_envelope": {
-        "group_id": "chat-message-v1:9dfe0774eac410f016a7dcaae3e7fcb7bf38d0de5a7d0405dd81bc1e4e77091f",
+        "group_id": "chat-message-v2:5c382843f957f4a51e399cdc12a97110",
         "index": 0,
         "count": 1,
         "origin": "messages",
@@ -109,7 +111,7 @@
         }
       ],
       "message_envelope": {
-        "group_id": "chat-message-v1:5ad578f6841e884d7a315d31a7d970b0cd02c1d7e75cbeb6a5e440e174a400f0",
+        "group_id": "chat-message-v2:260f7819b7727a7ea3f9e534fc87e289",
         "index": 0,
         "count": 1,
         "origin": "messages",

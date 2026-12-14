@@ -24,6 +24,7 @@ const (
 )
 
 func TestBetterLeaksScanner_SharedGenerationConcurrentScansHaveStableSafeOrdering(t *testing.T) {
+	t.Parallel()
 	detector := newTestBetterLeaksScanner(t)
 	fragments := []LogicalFragment{
 		{
@@ -38,7 +39,7 @@ func TestBetterLeaksScanner_SharedGenerationConcurrentScansHaveStableSafeOrderin
 			privateID: "json",
 		},
 	}
-	warmup, err := detector.scanFragments(t.Context(), fragments)
+	warmup, err := detector.scanFragments(t.Context(), "", fragments)
 	if err != nil {
 		t.Fatal("scanner warmup failed")
 	}
@@ -62,7 +63,7 @@ func TestBetterLeaksScanner_SharedGenerationConcurrentScansHaveStableSafeOrderin
 	for range requestCount {
 		wg.Go(func() {
 			<-start
-			got, scanErr := detector.scanFragments(t.Context(), fragments)
+			got, scanErr := detector.scanFragments(t.Context(), "", fragments)
 			facts, factsOK := betterLeaksCanaryFactsFor(got.Findings)
 			results <- result{signature: safeBetterLeaksFindingSignature(got.Findings), facts: facts, factsOK: factsOK, err: scanErr}
 		})
@@ -91,14 +92,14 @@ func TestBetterLeaksScanner_RequestScansDoNotGrowGoroutines(t *testing.T) {
 		Raw:       []byte("GITHUB_TOKEN=" + adapterGitHubToken),
 		privateID: "request",
 	}}
-	if _, err := detector.scanFragments(t.Context(), fragments); err != nil {
+	if _, err := detector.scanFragments(t.Context(), "", fragments); err != nil {
 		t.Fatal("scanner warmup failed")
 	}
 	runtime.GC()
 	runtime.Gosched()
 	baseline := runtime.NumGoroutine()
 	for range 96 {
-		if _, err := detector.scanFragments(t.Context(), fragments); err != nil {
+		if _, err := detector.scanFragments(t.Context(), "", fragments); err != nil {
 			t.Fatal("repeated scanner request failed")
 		}
 	}
@@ -113,16 +114,11 @@ func TestBetterLeaksScanner_RequestScansDoNotGrowGoroutines(t *testing.T) {
 }
 
 func TestScanCall_CanceledHybridRedactionLeavesCallerInputUntouched(t *testing.T) {
+	t.Parallel()
 	generation := newAdversarialGenerationServices(t)
 	secret := testkit.SyntheticOpenAIAPIKey
 	matcher := newExactStub(secret, "OPENAI_API_KEY", sdk.SourceCategoryProxyEnv)
-	call := aipapi.Call{Messages: []aipapi.Message{{
-		Role: aipapi.RoleUser,
-		Parts: []aipapi.Part{
-			aipapi.TextPart("prefix " + secret),
-			{Kind: aipapi.PartJSON, Content: json.RawMessage(`{"token":"` + secret + `"}`)},
-		},
-	}}}
+	call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "prefix " + secret}, {Kind: aipapi.ContentPartJSON, Text: string(json.RawMessage(`{"token":"` + secret + `"}`)), Annotation: &aipapi.AnnotationPart{Type: "json_content", Data: json.RawMessage(`{"token":"` + secret + `"}`)}}}}}}
 	before := aipapi.CloneCall(call)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -149,15 +145,6 @@ func FuzzLogicalFragmentMapping_BoundedAndDeterministic(f *testing.F) {
 		itemText := "authoritative text:" + string(raw)
 		itemJSON := string(raw)
 		call := &aipapi.Call{
-			Messages: []aipapi.Message{{
-				Role: aipapi.RoleUser,
-				Parts: []aipapi.Part{
-					{Kind: aipapi.PartText, Text: "legacy text:" + string(raw)},
-					{Kind: aipapi.PartJSON, Content: json.RawMessage("legacy:" + string(raw))},
-				},
-			}},
-			// Non-nil Items makes the authoritative representation win over the
-			// legacy Messages slice, including for malformed JSON content.
 			Items: []aipapi.Item{{
 				Kind: aipapi.ItemKindMessage,
 				Role: aipapi.RoleUser,
@@ -328,7 +315,7 @@ func FuzzBetterLeaksFindingCapAndErrorPrivacy(f *testing.F) {
 			raw = append([]byte("GITHUB_TOKEN="+adapterGitHubToken+"\n"), raw...)
 			raw = append([]byte(nil), testkit.CapBytes(raw, adversarialFuzzMaxBytes)...)
 		}
-		result, err := detector.scanFragments(t.Context(), []LogicalFragment{{
+		result, err := detector.scanFragments(t.Context(), "", []LogicalFragment{{
 			Location:  "messages[0].parts[0]",
 			Raw:       raw,
 			privateID: "fuzz",
@@ -362,6 +349,7 @@ func FuzzBetterLeaksFindingCapAndErrorPrivacy(f *testing.F) {
 }
 
 func TestBetterLeaksScanner_FindingCapAccumulationAcrossLogicalFragments(t *testing.T) {
+	t.Parallel()
 	detector := newTestBetterLeaksScanner(t)
 	fragments := make([]LogicalFragment, DefaultBetterLeaksMaxFindings+1)
 	for i := range fragments {
@@ -371,7 +359,7 @@ func TestBetterLeaksScanner_FindingCapAccumulationAcrossLogicalFragments(t *test
 			privateID: fmt.Sprintf("fragment-%d", i),
 		}
 	}
-	result, err := detector.scanFragments(t.Context(), fragments)
+	result, err := detector.scanFragments(t.Context(), "", fragments)
 	if err == nil || !errors.Is(err, errBetterLeaksFindingCap) {
 		t.Fatal("multi-fragment finding overflow did not return the bounded cap classifier")
 	}
@@ -387,6 +375,7 @@ func TestBetterLeaksScanner_FindingCapAccumulationAcrossLogicalFragments(t *test
 }
 
 func TestBetterLeaksScanner_FindingCapZeroResultsDoesNotError(t *testing.T) {
+	t.Parallel()
 	detector := newTestBetterLeaksScanner(t)
 	fragments := make([]LogicalFragment, DefaultBetterLeaksMaxFindings+1)
 	for i := range fragments {
@@ -396,7 +385,7 @@ func TestBetterLeaksScanner_FindingCapZeroResultsDoesNotError(t *testing.T) {
 			privateID: fmt.Sprintf("safe-%d", i),
 		}
 	}
-	result, err := detector.scanFragments(t.Context(), fragments)
+	result, err := detector.scanFragments(t.Context(), "", fragments)
 	if err != nil {
 		t.Fatal("zero-result scan crossed the finding cap")
 	}

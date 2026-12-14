@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/aiproxer/aiproxer/internal/testkit/capacity"
 )
 
 func capacityCPUSeconds(pid int) (float64, bool) {
@@ -18,8 +20,8 @@ func capacityCPUSeconds(pid int) (float64, bool) {
 	return sample.CPUSeconds, true
 }
 
-func sampleCapacityResources(pid int) (CapacityResourceSample, bool) {
-	sample := CapacityResourceSample{At: time.Now()}
+func sampleCapacityResources(pid int) (capacity.CapacityResourceSample, bool) {
+	sample := capacity.CapacityResourceSample{At: time.Now()}
 	status, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
 	if err == nil {
 		for line := range strings.SplitSeq(string(status), "\n") {

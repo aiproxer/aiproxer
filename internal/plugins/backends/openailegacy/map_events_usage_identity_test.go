@@ -1,10 +1,7 @@
 package openailegacy
 
 import (
-	"encoding/json"
 	"testing"
-
-	"github.com/openai/openai-go/v3"
 
 	coremetering "github.com/aiproxer/aiproxer/internal/core/metering"
 	"github.com/aiproxer/aiproxer/internal/core/stream"
@@ -21,10 +18,7 @@ func TestChatStream_UsageDraftSharesTheCanonicalSourceIdentity(t *testing.T) {
 	raw := `{"id":"chatcmpl-dedupe","object":"chat.completion.chunk","created":1,"model":"gpt-4o-mini",` +
 		`"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],` +
 		`"usage":{"prompt_tokens":100,"completion_tokens":30,"total_tokens":130}}`
-	var chunk openai.ChatCompletionChunk
-	if err := json.Unmarshal([]byte(raw), &chunk); err != nil {
-		t.Fatal(err)
-	}
+	chunk := decodeLeanChunk(t, raw)
 	s := &chatStream{
 		pending:                stream.NewPendingEventQueue(16),
 		ProviderEvidenceBuffer: coremetering.NewProviderEvidenceBuffer(),

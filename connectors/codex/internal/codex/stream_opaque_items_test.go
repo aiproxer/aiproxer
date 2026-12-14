@@ -179,7 +179,7 @@ func TestBuildInputItems_RejectsUnsupportedReasoning(t *testing.T) {
 		{Kind: aipapi.PartReasoning},
 		{Kind: aipapi.PartReasoning, Reasoning: &aipapi.ReasoningPart{Dialect: aipapi.ReasoningDialectOpenAIChatTextV1, Text: "summary"}},
 	} {
-		call := &aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{part}}}}
+		call := &aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartReasoning, Reasoning: part.Reasoning}}}}}
 		if _, err := buildInputItems(call); err == nil {
 			t.Fatal("expected unsupported reasoning error")
 		}
@@ -189,19 +189,15 @@ func TestBuildInputItems_RejectsUnsupportedReasoning(t *testing.T) {
 func TestBuildInputItems_PreservesExactReasoningAndCompaction(t *testing.T) {
 	t.Parallel()
 
-	call := &aipapi.Call{Messages: []aipapi.Message{{
-		Role: aipapi.RoleAssistant,
-		Parts: []aipapi.Part{
-			{
-				Kind: aipapi.PartReasoning,
-				Reasoning: &aipapi.ReasoningPart{
-					Dialect: aipapi.ReasoningDialectOpenAIResponsesItemV1,
-					Opaque:  json.RawMessage(`{"id":"rs_1","type":"reasoning","summary":[],"encrypted_content":"encrypted-state"}`),
-				},
-			},
-			{Kind: aipapi.PartJSON, Content: json.RawMessage(`{"type":"compaction","id":"cmp_1","encrypted_content":"compact-state"}`)},
-		},
-	}}}
+	reasoningOpaque := json.RawMessage(`{"id":"rs_1","type":"reasoning","summary":[],"encrypted_content":"encrypted-state"}`)
+	compactionOpaque := json.RawMessage(`{"type":"compaction","id":"cmp_1","encrypted_content":"compact-state"}`)
+	call := &aipapi.Call{Items: []aipapi.Item{
+		{Kind: aipapi.ItemKindReasoning, Reasoning: &aipapi.ReasoningItem{Reasoning: &aipapi.ReasoningPart{
+			Dialect: aipapi.ReasoningDialectOpenAIResponsesItemV1,
+			Opaque:  reasoningOpaque,
+		}}},
+		{Kind: aipapi.ItemKindCompaction, Compaction: &aipapi.CompactionItem{Opaque: compactionOpaque}},
+	}}
 
 	items, err := buildInputItems(call)
 	if err != nil {
@@ -210,8 +206,8 @@ func TestBuildInputItems_PreservesExactReasoningAndCompaction(t *testing.T) {
 	if len(items) != 2 {
 		t.Fatalf("input items = %d, want 2", len(items))
 	}
-	assertJSONEqual(t, items[0], call.Messages[0].Parts[0].Reasoning.Opaque)
-	assertJSONEqual(t, items[1], call.Messages[0].Parts[1].Content)
+	assertJSONEqual(t, items[0], reasoningOpaque)
+	assertJSONEqual(t, items[1], compactionOpaque)
 }
 
 func TestSliceInputAfterReplayedOutputItems_AcceptsOpaqueItems(t *testing.T) {

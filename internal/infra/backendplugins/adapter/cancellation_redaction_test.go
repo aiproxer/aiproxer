@@ -142,7 +142,7 @@ func TestOutcomeCancelResult_ConnectorDetailCannotCrossHostBoundary(t *testing.T
 		Negotiation: backendplugin.Negotiation{
 			Compatible:      true,
 			NegotiatedMinor: backendplugin.ProtocolMinorCancellationHandshake,
-			EnabledFeatures: []string{backendplugin.FeatureCancellationHandshake},
+			EnabledFeatures: []string{backendplugin.FeatureCancellationHandshake, backendplugin.FeatureOrderedItems},
 		},
 	}, testCallWithMessages("req-redaction-boundary"), routing.AttemptCandidate{
 		Key: "candidate-redaction-boundary", Primary: routing.Primary{Backend: "backend", Model: "model"},

@@ -90,7 +90,7 @@ func CanonicalEventFromProto(p *backendpluginv1.CanonicalEvent) (*CanonicalEvent
 		FinishReason:              optString(p.FinishReason),
 		ResponseStatus:            optString(p.ResponseStatus),
 	}
-	if err := validateExactReasoningRawFields(event.ReasoningSummary, event.ReasoningContent, event.ReasoningEncryptedContent, "CanonicalEvent"); err != nil {
+	if err := validateExactReasoningRawFields(event.ReasoningSummary, event.ReasoningContent, event.ReasoningEncryptedContent, invocationRootField("CanonicalEvent")); err != nil {
 		return nil, err
 	}
 	return event, nil
@@ -101,7 +101,7 @@ func CanonicalEventToProto(e *CanonicalEvent) (*backendpluginv1.CanonicalEvent, 
 	if e == nil {
 		return nil, nil
 	}
-	if err := validateExactReasoningRawFields(e.ReasoningSummary, e.ReasoningContent, e.ReasoningEncryptedContent, "CanonicalEvent"); err != nil {
+	if err := validateExactReasoningRawFields(e.ReasoningSummary, e.ReasoningContent, e.ReasoningEncryptedContent, invocationRootField("CanonicalEvent")); err != nil {
 		return nil, err
 	}
 	kind, err := eventKindToProto(e.Kind)

@@ -36,7 +36,7 @@ func LogCall(ctx context.Context, log *slog.Logger, frontend string, call *aipap
 		"route_selector", selector,
 		"stream", stream,
 		"body_bytes", bodyBytes,
-		"messages", len(call.Messages),
+		"messages", s.messages,
 		"instructions", len(call.Instructions),
 		"tools", len(call.Tools),
 		"role_counts", strings.Join(s.roleCounts, ","),
@@ -265,6 +265,7 @@ func errString(err error) string {
 }
 
 type callSummary struct {
+	messages             int
 	roleCounts           []string
 	partCounts           []string
 	toolResultIDs        []string
@@ -320,19 +321,30 @@ func summarizeCall(call *aipapi.Call) callSummary {
 	partCounts := map[string]int{}
 	var toolResultIDs []string
 	var assistantToolCallIDs []string
-	for _, msg := range call.Messages {
-		roleCounts[string(msg.Role)]++
-		for _, part := range msg.Parts {
+	items := aipapi.NormalizedItems(*call)
+	for _, item := range items {
+		if item.Kind == aipapi.ItemKindMessage {
+			roleCounts[string(item.Role)]++
+		}
+		for _, part := range item.Content {
 			partCounts[string(part.Kind)]++
-			switch {
-			case part.Kind == aipapi.PartToolResult:
-				toolResultIDs = diag.AppendLimited(toolResultIDs, part.ToolCallID, 12)
-			case msg.Role == aipapi.RoleAssistant && part.Kind == aipapi.PartJSON:
-				assistantToolCallIDs = diag.AppendLimited(assistantToolCallIDs, assistantJSONCallID(part.Content), 12)
+			if item.Role == aipapi.RoleAssistant && part.Kind == aipapi.ContentPartJSON {
+				assistantToolCallIDs = diag.AppendLimited(assistantToolCallIDs, assistantJSONCallID([]byte(part.Text)), 12)
+			}
+		}
+		if item.ToolCall != nil {
+			assistantToolCallIDs = diag.AppendLimited(assistantToolCallIDs, item.ToolCall.CallID, 12)
+		}
+		if result := item.ToolResult; result != nil {
+			partCounts[string(aipapi.ContentPartToolResult)]++
+			toolResultIDs = diag.AppendLimited(toolResultIDs, result.CallID, 12)
+			for _, part := range result.Parts {
+				partCounts[string(part.Kind)]++
 			}
 		}
 	}
 	return callSummary{
+		messages:             len(items) - len(call.Instructions),
 		roleCounts:           diag.StableCounts(roleCounts),
 		partCounts:           diag.StableCounts(partCounts),
 		toolResultIDs:        toolResultIDs,

@@ -15,10 +15,10 @@ func TestCloneCall_deepCopiesSlicesAndOptionPointers(t *testing.T) {
 	var topK int64
 	orig := aipapi.Call{
 		Session: aipapi.SessionRef{Metadata: map[string]string{"tenant": "private"}},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Name:  new("participant"),
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
+		Items: []aipapi.Item{{
+			Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser,
+			MessageEnvelope: &aipapi.MessageEnvelope{GroupID: "g", Count: 1, Role: aipapi.RoleUser, Name: new("participant")},
+			Content:         []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}},
 		}},
 		Tools: []aipapi.ToolDef{{Name: "x", Parameters: []byte(`{}`)}},
 		Options: aipapi.GenerationOptions{
@@ -34,20 +34,20 @@ func TestCloneCall_deepCopiesSlicesAndOptionPointers(t *testing.T) {
 		},
 	}
 	cl := aipapi.CloneCall(orig)
-	cl.Messages[0].Parts[0].Text = "mutated"
+	cl.Items[0].Content[0].Text = "mutated"
 	*cl.Options.Temperature = 0.1
 	*cl.Options.TopK = 1
 	*cl.Options.Seed = 9
 	(*cl.Options.LogitBias)["42"] = 7
-	*cl.Messages[0].Name = "mutated"
+	*cl.Items[0].MessageEnvelope.Name = "mutated"
 	cl.Options.StopSequences[0] = "mutated"
 	cl.Options.Thinking.BudgetTokens = 2048
 	*cl.Options.ParallelToolCalls = false
 	cl.Tools[0].Name = "y"
 	cl.Session.Metadata["tenant"] = "mutated"
 
-	if orig.Messages[0].Parts[0].Text != "hi" {
-		t.Fatalf("messages mutated")
+	if orig.Items[0].Content[0].Text != "hi" {
+		t.Fatalf("items mutated")
 	}
 	if *orig.Options.Temperature != 0.5 {
 		t.Fatalf("temperature pointer shared")
@@ -55,7 +55,7 @@ func TestCloneCall_deepCopiesSlicesAndOptionPointers(t *testing.T) {
 	if *orig.Options.TopK != 0 || orig.Options.StopSequences[0] != "END" || orig.Options.Thinking.BudgetTokens != 1024 {
 		t.Fatalf("generation controls shared: %+v", orig.Options)
 	}
-	if *orig.Options.Seed != 0 || (*orig.Options.LogitBias)["42"] != 0 || *orig.Messages[0].Name != "participant" {
+	if *orig.Options.Seed != 0 || (*orig.Options.LogitBias)["42"] != 0 || *orig.Items[0].MessageEnvelope.Name != "participant" {
 		t.Fatalf("Chat fields shared between requests")
 	}
 	if !*orig.Options.ParallelToolCalls {
@@ -79,11 +79,11 @@ func TestCloneCallPreservesEmptyContainersWithoutSharingCapacity(t *testing.T) {
 	}
 	for name, call := range map[string]aipapi.Call{
 		"continuation": {Items: []aipapi.Item{}, PreviousResponseID: "previous"},
-		"message": {
+		"items": {
 			Instructions: []aipapi.Message{},
-			Messages: []aipapi.Message{
-				{Parts: []aipapi.Part{}},
-				{Parts: []aipapi.Part{{Content: json.RawMessage{}}}},
+			Items: []aipapi.Item{
+				{Content: []aipapi.ContentPart{}},
+				{Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartJSON}}},
 			},
 			Tools:              []aipapi.ToolDef{{Parameters: json.RawMessage{}}},
 			Extensions:         map[string]json.RawMessage{"empty": {}, "absent": nil},
@@ -103,12 +103,12 @@ func TestCloneCallPreservesEmptyContainersWithoutSharingCapacity(t *testing.T) {
 	carriers := []aipapi.SemanticExtension{{Type: "original"}}
 	clone := aipapi.CloneCall(aipapi.Call{
 		ToolChoice:         aipapi.ToolChoice{AllowedTools: allowed[:0]},
-		Messages:           []aipapi.Message{{Parts: []aipapi.Part{{Content: partData[:0]}}}},
+		Items:              []aipapi.Item{{Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartReasoning, Reasoning: &aipapi.ReasoningPart{Opaque: partData[:0]}}}}},
 		Tools:              []aipapi.ToolDef{{Parameters: toolData[:0]}},
 		SemanticExtensions: carriers[:0],
 	})
 	clone.ToolChoice.AllowedTools = append(clone.ToolChoice.AllowedTools, "new")
-	clone.Messages[0].Parts[0].Content = append(clone.Messages[0].Parts[0].Content, '3')
+	clone.Items[0].Content[0].Reasoning.Opaque = append(clone.Items[0].Content[0].Reasoning.Opaque, '3')
 	clone.Tools[0].Parameters = append(clone.Tools[0].Parameters, '4')
 	clone.SemanticExtensions = append(clone.SemanticExtensions, aipapi.SemanticExtension{Type: "new"})
 	if allowed[0] != "original" || string(partData) != "1" || string(toolData) != "2" || carriers[0].Type != "original" {
@@ -130,10 +130,11 @@ func TestCloneGenerationOptionsPreservesStopSequencePresence(t *testing.T) {
 func TestCloneCall_preservesNilReasoningOpaque(t *testing.T) {
 	t.Parallel()
 	orig := aipapi.Call{
-		Messages: []aipapi.Message{{
+		Items: []aipapi.Item{{
+			Kind: aipapi.ItemKindMessage,
 			Role: aipapi.RoleAssistant,
-			Parts: []aipapi.Part{{
-				Kind: aipapi.PartReasoning,
+			Content: []aipapi.ContentPart{{
+				Kind: aipapi.ContentPartReasoning,
 				Reasoning: &aipapi.ReasoningPart{
 					Dialect: aipapi.ReasoningDialectOpenAIChatTextV1,
 					Text:    "t",
@@ -143,11 +144,11 @@ func TestCloneCall_preservesNilReasoningOpaque(t *testing.T) {
 		}},
 	}
 	cl := aipapi.CloneCall(orig)
-	if cl.Messages[0].Parts[0].Reasoning == nil {
+	if cl.Items[0].Content[0].Reasoning == nil {
 		t.Fatal("cloned Reasoning missing")
 	}
-	if cl.Messages[0].Parts[0].Reasoning.Opaque != nil {
-		t.Fatalf("nil Opaque must stay nil, got %#v", cl.Messages[0].Parts[0].Reasoning.Opaque)
+	if cl.Items[0].Content[0].Reasoning.Opaque != nil {
+		t.Fatalf("nil Opaque must stay nil, got %#v", cl.Items[0].Content[0].Reasoning.Opaque)
 	}
 }
 
@@ -155,10 +156,11 @@ func TestCloneCall_preservesEmptyNonNilReasoningOpaque(t *testing.T) {
 	t.Parallel()
 	empty := json.RawMessage{}
 	orig := aipapi.Call{
-		Messages: []aipapi.Message{{
+		Items: []aipapi.Item{{
+			Kind: aipapi.ItemKindMessage,
 			Role: aipapi.RoleAssistant,
-			Parts: []aipapi.Part{{
-				Kind: aipapi.PartReasoning,
+			Content: []aipapi.ContentPart{{
+				Kind: aipapi.ContentPartReasoning,
 				Reasoning: &aipapi.ReasoningPart{
 					Dialect:   aipapi.ReasoningDialectAnthropicRedactedThinkingV1,
 					Signature: "sig",
@@ -168,17 +170,17 @@ func TestCloneCall_preservesEmptyNonNilReasoningOpaque(t *testing.T) {
 		}},
 	}
 	cl := aipapi.CloneCall(orig)
-	if cl.Messages[0].Parts[0].Reasoning == nil {
+	if cl.Items[0].Content[0].Reasoning == nil {
 		t.Fatal("clone lost Reasoning")
 	}
-	if cl.Messages[0].Parts[0].Reasoning.Opaque == nil {
+	if cl.Items[0].Content[0].Reasoning.Opaque == nil {
 		t.Fatal("clone must preserve empty non-nil Opaque (not coerce to nil)")
 	}
-	if !reflect.DeepEqual(orig.Messages[0].Parts[0].Reasoning.Opaque, cl.Messages[0].Parts[0].Reasoning.Opaque) {
+	if !reflect.DeepEqual(orig.Items[0].Content[0].Reasoning.Opaque, cl.Items[0].Content[0].Reasoning.Opaque) {
 		t.Fatalf("empty Opaque DeepEqual failed: orig=%#v clone=%#v",
-			orig.Messages[0].Parts[0].Reasoning.Opaque, cl.Messages[0].Parts[0].Reasoning.Opaque)
+			orig.Items[0].Content[0].Reasoning.Opaque, cl.Items[0].Content[0].Reasoning.Opaque)
 	}
-	if !reflect.DeepEqual(orig.Messages[0].Parts[0].Reasoning, cl.Messages[0].Parts[0].Reasoning) {
+	if !reflect.DeepEqual(orig.Items[0].Content[0].Reasoning, cl.Items[0].Content[0].Reasoning) {
 		t.Fatal("cloned ReasoningPart must DeepEqual original when Opaque is empty non-nil")
 	}
 }
@@ -186,9 +188,10 @@ func TestCloneCall_preservesEmptyNonNilReasoningOpaque(t *testing.T) {
 func TestCloneCall_deepCopiesAllowedToolsSubset(t *testing.T) {
 	t.Parallel()
 	orig := aipapi.Call{
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}},
 		}},
 		Tools: []aipapi.ToolDef{{Name: "fn1"}, {Name: "fn2"}},
 		ToolChoice: aipapi.ToolChoice{

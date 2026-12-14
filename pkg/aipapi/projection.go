@@ -3,8 +3,8 @@ package aipapi
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
-	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -152,6 +152,7 @@ func projectItemsToLegacyView(call Call, target LegacyProjectionTarget, retainsS
 	if err := validateProjectionSemanticExtensions(call, target.SupportedExtensions, retainsSidecar); err != nil {
 		return LegacyProjectionResult{}, err
 	}
+	replayDialects := NormalizeReasoningDialects(target.ReplaySupport.Dialects)
 	instructions := cloneMessages(call.Instructions)
 	var messages []Message
 	inLeadingInstructions := len(call.Instructions) == 0
@@ -161,8 +162,7 @@ func projectItemsToLegacyView(call Call, target LegacyProjectionTarget, retainsS
 		}
 	}
 	for i, item := range call.Items {
-		field := fmt.Sprintf("Items[%d]", i)
-		if err := checkItemLegacyRepresentable(item, field, target); err != nil {
+		if err := checkItemLegacyRepresentable(item, i, target, replayDialects); err != nil {
 			return LegacyProjectionResult{}, err
 		}
 		var msg Message
@@ -171,15 +171,15 @@ func projectItemsToLegacyView(call Call, target LegacyProjectionTarget, retainsS
 			msg.Role = item.Role
 			parts, err := contentPartsToLegacyParts(item.Content)
 			if errors.Is(err, ErrContentBlobRead) {
-				return LegacyProjectionResult{}, fmt.Errorf("%s: %w", field, err)
+				return LegacyProjectionResult{}, fmt.Errorf("%s: %w", itemField(i).String(), err)
 			}
 			if err != nil {
-				return LegacyProjectionResult{}, projectionErr(ProjectionReasonUnsupportedContent, field, err.Error())
+				return LegacyProjectionResult{}, projectionErr(ProjectionReasonUnsupportedContent, itemField(i).String(), err.Error())
 			}
 			msg.Parts = parts
 		case ItemKindToolCall:
 			if item.ToolCall == nil {
-				return LegacyProjectionResult{}, projectionErr(ProjectionReasonUnsupportedItemKind, field, "missing tool call payload")
+				return LegacyProjectionResult{}, projectionErr(ProjectionReasonUnsupportedItemKind, itemField(i).String(), "missing tool call payload")
 			}
 			arguments := jsoncodec.RawMessage(item.ToolCall.Arguments)
 			if item.ToolCall.CustomTool {
@@ -189,7 +189,7 @@ func projectItemsToLegacyView(call Call, target LegacyProjectionTarget, retainsS
 					arguments, _ = jsoncodec.Marshal(item.ToolCall.Arguments)
 				}
 			} else if !jsoncodec.Valid(arguments) {
-				return LegacyProjectionResult{}, projectionErr(ProjectionReasonUnsupportedContent, field+".ToolCall.Arguments", "argument text has no legacy JSON document representation")
+				return LegacyProjectionResult{}, projectionErr(ProjectionReasonUnsupportedContent, itemField(i).withSuffix(".ToolCall.Arguments").String(), "argument text has no legacy JSON document representation")
 			}
 			part := Part{
 				Kind:               PartJSON,
@@ -202,23 +202,30 @@ func projectItemsToLegacyView(call Call, target LegacyProjectionTarget, retainsS
 			msg = Message{Role: RoleAssistant, Parts: []Part{part}}
 		case ItemKindToolResult:
 			if item.ToolResult == nil {
-				return LegacyProjectionResult{}, projectionErr(ProjectionReasonUnsupportedItemKind, field, "missing tool result payload")
+				return LegacyProjectionResult{}, projectionErr(ProjectionReasonUnsupportedItemKind, itemField(i).String(), "missing tool result payload")
 			}
 			parts, err := toolResultToLegacyParts(*item.ToolResult)
 			if err != nil {
-				return LegacyProjectionResult{}, projectionErr(ProjectionReasonUnsupportedContent, field+".ToolResult", err.Error())
+				return LegacyProjectionResult{}, projectionErr(ProjectionReasonUnsupportedContent, itemField(i).withSuffix(".ToolResult").String(), err.Error())
 			}
 			msg = Message{Role: RoleTool, Parts: parts}
 		case ItemKindReasoning:
 			if item.Reasoning == nil || item.Reasoning.Reasoning == nil {
-				return LegacyProjectionResult{}, projectionErr(ProjectionReasonUnsupportedItemKind, field, "missing reasoning payload")
+				return LegacyProjectionResult{}, projectionErr(ProjectionReasonUnsupportedItemKind, itemField(i).String(), "missing reasoning payload")
+			}
+			part := cloneReasoningPart(item.Reasoning.Reasoning)
+			if part.ID == "" {
+				part.ID = item.ID
+			}
+			if part.Status == "" {
+				part.Status = item.Status
 			}
 			msg = Message{
 				Role:  RoleAssistant,
-				Parts: []Part{{Kind: PartReasoning, Reasoning: cloneReasoningPart(item.Reasoning.Reasoning)}},
+				Parts: []Part{{Kind: PartReasoning, Reasoning: part}},
 			}
 		default:
-			return LegacyProjectionResult{}, projectionErr(ProjectionReasonUnsupportedItemKind, field, string(item.Kind))
+			return LegacyProjectionResult{}, projectionErr(ProjectionReasonUnsupportedItemKind, itemField(i).String(), string(item.Kind))
 		}
 		origin := AuthorityMessages
 		if envelope := item.MessageEnvelope; envelope != nil {
@@ -227,8 +234,11 @@ func projectItemsToLegacyView(call Call, target LegacyProjectionTarget, retainsS
 				origin = AuthorityInstructions
 			}
 			if envelope.Index == 0 {
-				owned := cloneMessageEnvelope(envelope)
-				msg.Name, msg.Metadata = owned.Name, owned.Metadata
+				if envelope.Name != nil {
+					name := *envelope.Name
+					msg.Name = &name
+				}
+				msg.Metadata = maps.Clone(envelope.Metadata)
 			}
 			if envelope.Count > 1 && positions != nil {
 				*positions = nil
@@ -250,7 +260,7 @@ func projectItemsToLegacyView(call Call, target LegacyProjectionTarget, retainsS
 			*destination = append(*destination, msg)
 		}
 		if item.MessageEnvelope == nil || item.MessageEnvelope.Index == item.MessageEnvelope.Count-1 {
-			if err := checkRefusalMessage((*destination)[len(*destination)-1], field); err != nil {
+			if err := checkRefusalMessage((*destination)[len(*destination)-1], i); err != nil {
 				return LegacyProjectionResult{}, err
 			}
 		}
@@ -259,318 +269,81 @@ func projectItemsToLegacyView(call Call, target LegacyProjectionTarget, retainsS
 		}
 	}
 	out := LegacyProjectionResult{
-		Instructions: append([]Message(nil), instructions...),
-		Messages:     append([]Message(nil), messages...),
+		Instructions: instructions,
+		Messages:     messages,
 		Requirements: DeriveProtocolRequirements(call),
+	}
+	if len(out.Instructions) == 0 {
+		out.Instructions = nil
+	}
+	if len(out.Messages) == 0 {
+		out.Messages = nil
 	}
 	return out, nil
 }
 
-// ProjectLegacyToOrderedItems constructs native ordered items from a legacy message-authority call.
-// It leaves message provenance unmarked; only candidate authority adaptation assigns envelopes.
-func ProjectLegacyToOrderedItems(call Call, target OrderedItemProjectionTarget) ([]Item, ProtocolRequirements, error) {
-	return projectLegacyToOrderedItems(call, target, orderedItemProjectionOptions{}, nil)
-}
-
-type orderedItemProjectionOptions struct {
-	retainsSidecar           bool
-	preserveMessageEnvelopes bool
-}
-
-func projectLegacyToOrderedItems(call Call, target OrderedItemProjectionTarget, options orderedItemProjectionOptions, positions *[]AuthorityPosition) ([]Item, ProtocolRequirements, error) {
-	if call.HasItemAuthority() {
-		return nil, ProtocolRequirements{}, projectionErr(ProjectionReasonConflictingAuthority, "Items", "legacy authority required")
-	}
-	if err := validateProjectionSemanticExtensions(call, target.SupportedExtensions, options.retainsSidecar); err != nil {
-		return nil, ProtocolRequirements{}, err
-	}
-	if len(call.Messages) == 0 && len(call.Instructions) == 0 {
-		return nil, ProtocolRequirements{}, &ValidationError{Field: "Messages", Message: "at least one message is required"}
-	}
-	if err := call.Validate(); err != nil {
-		return nil, ProtocolRequirements{}, err
-	}
-	filteredExt := filterInternalExtensions(call.Extensions)
-	if len(filteredExt) > 0 && !target.SupportsCallExtensions {
-		return nil, ProtocolRequirements{}, projectionErr(ProjectionReasonOpaqueExtension, "Extensions", "call extensions not supported")
-	}
-	extKeys := sortedMapKeys(filteredExt)
-	for _, key := range extKeys {
-		if err := matchExtensionRequirement(ExtensionRequirement{Namespace: "call", Type: key}, target.SupportedExtensions); err != nil {
-			return nil, ProtocolRequirements{}, projectionErr(ProjectionReasonOpaqueExtension, "Extensions."+key, err.Error())
-		}
-	}
-
-	var items []Item
-	seq := 0
-	nextID := func(prefix string) string {
-		id := fmt.Sprintf("%s-%d", prefix, seq)
-		seq++
-		return id
-	}
-	seenCalls := make(map[string]int)
-	appendToolResult := func(p Part, field string) (bool, error) {
-		result, err := toolResultFromLegacyPart(p)
-		if err != nil {
-			return false, fmt.Errorf("%s: %w", field, err)
-		}
-		items = append(items, Item{
-			Kind: ItemKindToolResult, ID: nextID("tool-result"),
-			Status: ItemStatusCompleted, ToolResult: result,
-		})
-		return seenCalls[result.CallID] != 1, nil
-	}
-	appendMessageItem := func(role Role, parts []Part, field string, base int) error {
-		for i, p := range parts {
-			if p.ContentBlob != nil {
-				return projectionErr(ProjectionReasonUnsupportedContent, fmt.Sprintf("%s.Parts[%d]", field, base+i), "raw tool-result blobs require a tool message for ordered projection")
-			}
-		}
-		items = append(items, Item{
-			Kind:    ItemKindMessage,
-			ID:      nextID("msg"),
-			Status:  ItemStatusCompleted,
-			Role:    role,
-			Content: partsToContentParts(parts),
-		})
-		return nil
-	}
-	// appendSplitMessage emits one message's parts as message items split
-	// around tool-result items, preserving order. base offsets in segment
-	// error fields always name source part indices, never segment-relative
-	// ones.
-	appendSplitMessage := func(role Role, parts []Part, field string) (bool, error) {
-		var unavailable bool
-		var msgParts []Part
-		segStart := 0
-		flush := func() error {
-			if len(msgParts) == 0 {
-				return nil
-			}
-			err := appendMessageItem(role, msgParts, field, segStart)
-			msgParts = nil
-			return err
-		}
-		for pi, p := range parts {
-			if p.Kind != PartToolResult {
-				if len(msgParts) == 0 {
-					segStart = pi
-				}
-				msgParts = append(msgParts, p)
-				continue
-			}
-			if err := flush(); err != nil {
-				return false, err
-			}
-			u, err := appendToolResult(p, fmt.Sprintf("%s.Parts[%d]", field, pi))
-			if err != nil {
-				return false, err
-			}
-			unavailable = unavailable || u
-		}
-		return unavailable, flush()
-	}
-	for i, msg := range call.Instructions {
-		start := len(items)
-		if positions != nil {
-			*positions = append(*positions, AuthorityPosition{AuthorityItems, len(items)})
-		}
-		if err := appendMessageItem(msg.Role, msg.Parts, fmt.Sprintf("Instructions[%d]", i), 0); err != nil {
-			return nil, ProtocolRequirements{}, err
-		}
-		if options.preserveMessageEnvelopes {
-			SetMessageEnvelopes(items[start:], msg, MessageOriginInstructions)
-		}
-	}
-	for mi, msg := range call.Messages {
-		start := len(items)
-		groupUnavailable := false
-		field := fmt.Sprintf("Messages[%d]", mi)
-		switch msg.Role {
-		case RoleTool:
-			for pi, p := range msg.Parts {
-				if p.Kind != PartToolResult {
-					return nil, ProtocolRequirements{}, projectionErr(ProjectionReasonUnsupportedContent, field, "tool role requires tool_result parts")
-				}
-				unavailable, err := appendToolResult(p, fmt.Sprintf("%s.Parts[%d]", field, pi))
-				if err != nil {
-					return nil, ProtocolRequirements{}, err
-				}
-				groupUnavailable = groupUnavailable || unavailable
-			}
-		case RoleUser:
-			// User-role tool results (Anthropic tool_result blocks, Gemini
-			// functionResponse parts) split into correlated items at any
-			// position, mirroring the assistant split below; the remaining
-			// parts keep their order as message items.
-			unavailable, err := appendSplitMessage(msg.Role, msg.Parts, field)
-			if err != nil {
-				return nil, ProtocolRequirements{}, err
-			}
-			groupUnavailable = groupUnavailable || unavailable
-		case RoleAssistant:
-			var msgParts []Part
-			segStart := 0
-			for pi, p := range msg.Parts {
-				pf := fmt.Sprintf("%s.Parts[%d]", field, pi)
-				switch p.Kind {
-				case PartJSON:
-					if p.ToolCallID == "" || p.ToolName == "" {
-						return nil, ProtocolRequirements{}, projectionErr(ProjectionReasonUnsupportedContent, pf, "tool call part requires id and name")
-					}
-					if len(msgParts) > 0 {
-						if err := appendMessageItem(RoleAssistant, msgParts, field, segStart); err != nil {
-							return nil, ProtocolRequirements{}, err
-						}
-						msgParts = nil
-					}
-					arguments := string(p.Content)
-					var customArgumentJSON string
-					if p.CustomTool {
-						decoded, err := decodeCustomArgumentText(p.Content)
-						if err != nil {
-							return nil, ProtocolRequirements{}, projectionErr(ProjectionReasonUnsupportedContent, pf, err.Error())
-						}
-						arguments = decoded
-						customArgumentJSON = string(p.Content)
-					}
-					items = append(items, Item{
-						Kind:   ItemKindToolCall,
-						ID:     nextID("tool-call"),
-						Status: ItemStatusCompleted,
-						ToolCall: &ToolCallItem{
-							CallID:             p.ToolCallID,
-							Name:               p.ToolName,
-							Arguments:          arguments,
-							CustomArgumentJSON: customArgumentJSON,
-							CustomTool:         p.CustomTool,
-							ProviderItemID:     p.ProviderToolItemID,
-						},
-					})
-					if seenCalls[p.ToolCallID] != 0 {
-						groupUnavailable = true
-					}
-					seenCalls[p.ToolCallID]++
-				case PartToolResult:
-					if len(msgParts) > 0 {
-						if err := appendMessageItem(RoleAssistant, msgParts, field, segStart); err != nil {
-							return nil, ProtocolRequirements{}, err
-						}
-						msgParts = nil
-					}
-					unavailable, err := appendToolResult(p, pf)
-					if err != nil {
-						return nil, ProtocolRequirements{}, err
-					}
-					groupUnavailable = groupUnavailable || unavailable
-				default:
-					if len(msgParts) == 0 {
-						segStart = pi
-					}
-					msgParts = append(msgParts, p)
-				}
-			}
-			if len(msgParts) > 0 {
-				if err := appendMessageItem(RoleAssistant, msgParts, field, segStart); err != nil {
-					return nil, ProtocolRequirements{}, err
-				}
-			}
-		default:
-			// System/developer (and any other) messages split tool results
-			// exactly like user messages. The instructions region above is
-			// deliberately unchanged: tool results there are semantically
-			// orphaned, and splitting would manufacture invalid items.
-			unavailable, err := appendSplitMessage(msg.Role, msg.Parts, field)
-			if err != nil {
-				return nil, ProtocolRequirements{}, err
-			}
-			groupUnavailable = groupUnavailable || unavailable
-		}
-		if options.preserveMessageEnvelopes {
-			SetMessageEnvelopes(items[start:], msg, MessageOriginMessages)
-			if groupUnavailable {
-				for j := start; j < len(items); j++ {
-					items[j].MessageEnvelope.ToolCorrelationUnavailable = true
-				}
-			}
-		}
-		if positions != nil {
-			if len(items) != start+1 || items[start].Kind != ItemKindMessage || items[start].Role != msg.Role {
-				*positions = nil
-				positions = nil
-			} else {
-				*positions = append(*positions, AuthorityPosition{AuthorityItems, start})
-			}
-		}
-	}
-	req := DeriveProtocolRequirements(call)
-	return items, req, nil
-}
-
-func checkItemLegacyRepresentable(item Item, field string, target LegacyProjectionTarget) error {
+func checkItemLegacyRepresentable(item Item, index int, target LegacyProjectionTarget, replayDialects []ReasoningDialect) error {
 	switch item.Kind {
 	case ItemKindItemReference:
 		if !target.SupportsItemReferences {
-			return projectionErr(ProjectionReasonItemReference, field, "item references not supported")
+			return projectionErr(ProjectionReasonItemReference, itemField(index).String(), "item references not supported")
 		}
 	case ItemKindCompaction:
 		if !target.SupportsCompaction {
-			return projectionErr(ProjectionReasonCompaction, field, "compaction not supported")
+			return projectionErr(ProjectionReasonCompaction, itemField(index).String(), "compaction not supported")
 		}
 	case ItemKindExtension:
 		if !target.SupportsOpaqueExtensions {
-			return projectionErr(ProjectionReasonOpaqueExtension, field, "opaque extensions not supported")
+			return projectionErr(ProjectionReasonOpaqueExtension, itemField(index).String(), "opaque extensions not supported")
 		}
 		if err := matchExtensionRequirement(extensionFromItem(item.Extension), target.SupportedExtensions); err != nil {
-			return projectionErr(ProjectionReasonOpaqueExtension, field, err.Error())
+			return projectionErr(ProjectionReasonOpaqueExtension, itemField(index).String(), err.Error())
 		}
 	}
 	if item.Phase != "" {
-		return projectionErr(ProjectionReasonAssistantPhase, field+".Phase", string(item.Phase))
+		return projectionErr(ProjectionReasonAssistantPhase, itemField(index).withSuffix(".Phase").String(), string(item.Phase))
 	}
 	for j, cp := range item.Content {
-		cf := fmt.Sprintf("%s.Content[%d]", field, j)
 		switch cp.Kind {
 		case ContentPartVideoRef:
 			if !target.SupportsVideoInput {
-				return projectionErr(ProjectionReasonVideoInput, cf, "video input not supported")
+				return projectionErr(ProjectionReasonVideoInput, itemField(index).part(".Content", j).String(), "video input not supported")
 			}
 		case ContentPartExtension:
-			return projectionErr(ProjectionReasonOpaqueExtension, cf, "opaque extension content parts have no legacy carrier")
+			return projectionErr(ProjectionReasonOpaqueExtension, itemField(index).part(".Content", j).String(), "opaque extension content parts have no legacy carrier")
 		case ContentPartAnnotation:
 			if !target.SupportsAnnotations {
-				return projectionErr(ProjectionReasonAnnotation, cf, "annotations not supported")
+				return projectionErr(ProjectionReasonAnnotation, itemField(index).part(".Content", j).String(), "annotations not supported")
 			}
 		case ContentPartAssistantRef:
 			if !target.SupportsAssistantRefs {
-				return projectionErr(ProjectionReasonAssistantMediaRef, cf, "assistant media refs not supported")
+				return projectionErr(ProjectionReasonAssistantMediaRef, itemField(index).part(".Content", j).String(), "assistant media refs not supported")
 			}
 		case ContentPartRefusal:
 			if !capsHas(target.Caps, CapabilityAssistantRefusal) {
-				return projectionErr(ProjectionReasonRefusal, cf, "target cannot preserve assistant refusal content")
+				return projectionErr(ProjectionReasonRefusal, itemField(index).part(".Content", j).String(), "target cannot preserve assistant refusal content")
 			}
 		case ContentPartSummary:
-			return projectionErr(ProjectionReasonSummary, cf, "summary has no legacy carrier")
+			return projectionErr(ProjectionReasonSummary, itemField(index).part(".Content", j).String(), "summary has no legacy carrier")
 		case ContentPartReasoning:
 			if cp.Reasoning != nil {
-				if err := checkReasoningReplay(cp.Reasoning.Dialect, target.ReplaySupport); err != nil {
-					return projectionErr(ProjectionReasonReasoningReplay, cf+".Reasoning", err.Error())
+				if err := checkReasoningReplay(cp.Reasoning.Dialect, replayDialects); err != nil {
+					return projectionErr(ProjectionReasonReasoningReplay, itemField(index).part(".Content", j).withSuffix(".Reasoning").String(), err.Error())
 				}
 			}
 		default:
 		}
 	}
 	if item.Reasoning != nil && item.Reasoning.Reasoning != nil {
-		if err := checkReasoningReplay(item.Reasoning.Reasoning.Dialect, target.ReplaySupport); err != nil {
-			return projectionErr(ProjectionReasonReasoningReplay, field+".Reasoning", err.Error())
+		if err := checkReasoningReplay(item.Reasoning.Reasoning.Dialect, replayDialects); err != nil {
+			return projectionErr(ProjectionReasonReasoningReplay, itemField(index).withSuffix(".Reasoning").String(), err.Error())
 		}
 	}
 	if item.ToolResult != nil {
 		for j, cp := range item.ToolResult.Parts {
 			if cp.Kind == ContentPartReasoning && cp.Reasoning != nil {
-				cf := fmt.Sprintf("%s.ToolResult.Parts[%d].Reasoning", field, j)
-				if err := checkReasoningReplay(cp.Reasoning.Dialect, target.ReplaySupport); err != nil {
-					return projectionErr(ProjectionReasonReasoningReplay, cf, err.Error())
+				if err := checkReasoningReplay(cp.Reasoning.Dialect, replayDialects); err != nil {
+					return projectionErr(ProjectionReasonReasoningReplay, itemField(index).part(".ToolResult.Parts", j).withSuffix(".Reasoning").String(), err.Error())
 				}
 			}
 		}
@@ -578,12 +351,12 @@ func checkItemLegacyRepresentable(item Item, field string, target LegacyProjecti
 	return nil
 }
 
-func checkReasoningReplay(d ReasoningDialect, replay ReasoningReplaySupport) error {
+func checkReasoningReplay(d ReasoningDialect, replayDialects []ReasoningDialect) error {
 	d = NormalizeReasoningDialect(d)
 	if d == "" {
 		return errors.New("reasoning dialect required")
 	}
-	if slices.Contains(NormalizeReasoningDialects(replay.Dialects), d) {
+	if slices.Contains(replayDialects, d) {
 		return nil
 	}
 	return fmt.Errorf("unsupported reasoning dialect %q", d)
@@ -642,7 +415,6 @@ func matchExtensionRequirement(req ExtensionRequirement, supported []ExtensionRe
 func contentPartsToLegacyParts(parts []ContentPart) ([]Part, error) {
 	out := make([]Part, 0, len(parts))
 	for i, cp := range parts {
-		field := fmt.Sprintf("Content[%d]", i)
 		switch cp.Kind {
 		case ContentPartText:
 			out = append(out, Part{Kind: PartText, Text: cp.Text, TextBlob: cp.TextBlob})
@@ -654,7 +426,7 @@ func contentPartsToLegacyParts(parts []ContentPart) ([]Part, error) {
 			out = append(out, p)
 		case ContentPartFileRef:
 			if cp.FileRef == "" {
-				return nil, fmt.Errorf("%s: inline file data has no legacy carrier", field)
+				return nil, fmt.Errorf("%s: inline file data has no legacy carrier", fmt.Sprintf("Content[%d]", i))
 			}
 			out = append(out, FilePart(cp.FileRef, cp.FileMIME, cp.FileName))
 		case ContentPartRefusal:
@@ -668,13 +440,13 @@ func contentPartsToLegacyParts(parts []ContentPart) ([]Part, error) {
 			}
 			out = append(out, Part{Kind: PartJSON, Content: raw})
 		case ContentPartSummary:
-			return nil, fmt.Errorf("%s: summary has no legacy carrier", field)
+			return nil, fmt.Errorf("%s: summary has no legacy carrier", fmt.Sprintf("Content[%d]", i))
 		case ContentPartToolResult:
 			out = append(out, Part{Kind: PartToolResult, Text: cp.Text, TextBlob: cp.TextBlob})
 		case ContentPartExtension:
-			return nil, fmt.Errorf("%s: opaque extension content part has no legacy carrier", field)
+			return nil, fmt.Errorf("%s: opaque extension content part has no legacy carrier", fmt.Sprintf("Content[%d]", i))
 		default:
-			return nil, fmt.Errorf("%s: unsupported content kind %q", field, cp.Kind)
+			return nil, fmt.Errorf("%s: unsupported content kind %q", fmt.Sprintf("Content[%d]", i), cp.Kind)
 		}
 	}
 	return out, nil
@@ -715,7 +487,10 @@ func RequiresProjectionAdaptation(call Call, caps BackendCaps) bool {
 	return call.HasItemAuthority() != capsHas(caps, CapabilityOrderedItems)
 }
 
-// AdaptCallForCandidate projects the call into the candidate's authority/view when required.
+// AdaptCallForCandidate verifies the call is representable for the candidate
+// and returns it unchanged: item authority is the only conversation shape,
+// so no legacy Call view is ever reconstructed. Provider wire builders that
+// need a message-shaped view use ProjectItemsToLegacyView.
 func AdaptCallForCandidate(call Call, target LegacyProjectionTarget) (Call, error) {
 	return adaptCallWithPositions(call, target.Caps, target, nil)
 }
@@ -733,39 +508,25 @@ func AdaptCallForCandidateWithPositions(call Call, target LegacyProjectionTarget
 }
 
 func adaptCallWithPositions(call Call, caps BackendCaps, target LegacyProjectionTarget, positions *[]AuthorityPosition) (Call, error) {
-	view, err := projectCandidateView(call, caps, target, positions)
-	if err != nil || !RequiresProjectionAdaptation(call, caps) {
-		return view, err
-	}
-	call.Instructions, call.Messages, call.Items = nil, nil, nil
-	out := CloneCall(call)
-	out.Instructions, out.Messages, out.Items = view.Instructions, view.Messages, view.Items
-	return out, nil
+	return projectCandidateView(call, caps, target, positions)
 }
 
-// projectCandidateView borrows the envelope for synchronous read-only checks.
+// projectCandidateView verifies checked legacy-view representability when the
+// candidate lacks ordered-item support and otherwise returns the call
+// unchanged. It never reconstructs a legacy Call.
 func projectCandidateView(call Call, caps BackendCaps, target LegacyProjectionTarget, positions *[]AuthorityPosition) (Call, error) {
 	if !RequiresProjectionAdaptation(call, caps) {
 		return call, nil
 	}
-	if call.HasItemAuthority() {
-		proj, err := projectItemsToLegacyView(call, target, true, positions)
-		if err != nil {
-			return Call{}, err
-		}
-		call.Items, call.Instructions, call.Messages = nil, proj.Instructions, proj.Messages
-		return call, nil
-	}
-	orderedTarget := OrderedItemProjectionTargetFromCaps(caps)
-	orderedTarget.SupportedExtensions = append([]ExtensionRequirement(nil), target.SupportedExtensions...)
-	orderedTarget.SupportsCallExtensions = target.SupportsOpaqueExtensions
-	items, _, err := projectLegacyToOrderedItems(call, orderedTarget, orderedItemProjectionOptions{
-		retainsSidecar: true, preserveMessageEnvelopes: true,
-	}, positions)
-	if err != nil {
+	if _, err := projectItemsToLegacyView(call, target, true, nil); err != nil {
 		return Call{}, err
 	}
-	call.Instructions, call.Messages, call.Items = nil, nil, items
+	if positions != nil {
+		*positions = nil
+		for _, occ := range AuthorityOccurrences(call) {
+			*positions = append(*positions, occ.Position)
+		}
+	}
 	return call, nil
 }
 
@@ -773,32 +534,6 @@ func projectCandidateView(call Call, caps BackendCaps, target LegacyProjectionTa
 func CheckProjectionFeasibility(call Call, target LegacyProjectionTarget) error {
 	_, err := projectCandidateView(call, target.Caps, target, nil)
 	return err
-}
-
-func sortedMapKeys(m map[string]jsoncodec.RawMessage) []string {
-	if len(m) == 0 {
-		return nil
-	}
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
-}
-
-func filterInternalExtensions(m map[string]jsoncodec.RawMessage) map[string]jsoncodec.RawMessage {
-	if len(m) == 0 {
-		return nil
-	}
-	out := make(map[string]jsoncodec.RawMessage, len(m))
-	for k, v := range m {
-		if isNonProtocolExtensionKey(k) {
-			continue
-		}
-		out[k] = v
-	}
-	return out
 }
 
 // RequirementsRejectError records hard rejects from exact requirement matching.

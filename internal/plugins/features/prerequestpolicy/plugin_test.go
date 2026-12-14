@@ -61,7 +61,7 @@ func TestHandler_allowOnPatternDeniesUnlessAllowed(t *testing.T) {
 		t.Fatalf("aux requests: %d", len(aux.reqs))
 	}
 	call := aux.reqs[0].Call
-	if call == nil || call.Messages != nil || len(call.Items) != 1 || len(call.Instructions) != 1 {
+	if call == nil || len(call.Items) != 1 || len(call.Instructions) != 1 {
 		t.Fatalf("policy requires Items-only conversation and separate Instructions: %#v", call)
 	}
 	if item := call.Items[0]; item.Kind != aipapi.ItemKindMessage || item.Role != aipapi.RoleUser || len(item.Content) != 1 || item.Content[0].Kind != aipapi.ContentPartText {
@@ -173,10 +173,7 @@ func validCall() *aipapi.Call {
 		Session: aipapi.SessionRef{
 			ResumeToken: "secret-token",
 		},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hello")},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 	}
 }
 
@@ -204,8 +201,8 @@ func TestHandler_SpilledPolicyInputMatchesInlineAndHonorsDenial(t *testing.T) {
 		t.Fatal(err)
 	}
 	inline, spilled := validCall(), validCall()
-	inline.Messages[0].Parts[0] = aipapi.TextPart(text)
-	spilled.Messages[0].Parts[0] = aipapi.Part{Kind: aipapi.PartText, TextBlob: blob}
+	inline.Items[0].Content[0] = aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: text}
+	spilled.Items[0].Content[0] = aipapi.ContentPart{Kind: aipapi.ContentPartText, TextBlob: blob}
 	var payloads []string
 	for _, call := range []*aipapi.Call{inline, spilled} {
 		aux := &collectText{text: "DENY"}
@@ -219,7 +216,7 @@ func TestHandler_SpilledPolicyInputMatchesInlineAndHonorsDenial(t *testing.T) {
 		}
 		payloads = append(payloads, payload)
 	}
-	if payloads[0] != payloads[1] || spilled.Messages[0].Parts[0].TextBlob != blob {
+	if payloads[0] != payloads[1] || spilled.Items[0].Content[0].TextBlob != blob {
 		t.Fatal("spilled policy input changed its logical content or original backing")
 	}
 }

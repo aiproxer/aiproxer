@@ -6,10 +6,32 @@ import (
 
 // ProcessCanonicalEvent processes one canonical aipapi.Event, validates sequence/lifecycle rules,
 // updates accumulated state, and returns zero or more OpenResponses StreamEvents.
-func (sm *StateMachine) ProcessCanonicalEvent(ev aipapi.Event) (events []StreamEvent, err error) {
+func (sm *StateMachine) ProcessCanonicalEvent(ev aipapi.Event) ([]StreamEvent, error) {
+	return sm.ProcessCanonicalEventAppend(nil, ev)
+}
+
+// ProcessCanonicalEventAppend is ProcessCanonicalEvent writing into dst[:0]
+// instead of a fresh slice. The caller retains ownership of the returned
+// slice's backing array: it must consume the events synchronously before
+// the next call reuses dst, and must not retain the slice across calls.
+// On error the returned slice has length zero and state is rolled back.
+func (sm *StateMachine) ProcessCanonicalEventAppend(dst []StreamEvent, ev aipapi.Event) (events []StreamEvent, err error) {
+	// Release pointers retained from the previous burst: dst[:0] below
+	// would otherwise keep them alive in the backing tail until reuse.
+	clear(dst)
+	if events, handled, err := sm.processSteadyTextDelta(dst, ev); handled {
+		return events, err
+	}
 	snap := sm.takeSnapshot()
 	defer func() {
 		if err != nil {
+			// Every error return below is `return nil, err`, which assigns
+			// the named events result to nil before this defer runs, so
+			// clearing events here would be a no-op. Clear the caller's
+			// backing array through dst, whose header those returns do
+			// not touch, so no failed-transaction events are retained.
+			clear(dst[:cap(dst)])
+			events = dst[:0]
 			sm.restoreSnapshot(snap)
 		}
 		sm.txActive = false
@@ -21,6 +43,7 @@ func (sm *StateMachine) ProcessCanonicalEvent(ev aipapi.Event) (events []StreamE
 			snap.reset()
 		}
 	}()
+	events = dst[:0]
 
 	if sm.state == StateTerminal {
 		return nil, &SequenceError{
@@ -114,6 +137,54 @@ func (sm *StateMachine) ProcessCanonicalEvent(ev aipapi.Event) (events []StreamE
 		sm.resourceBytes = len(data)
 	}
 	return events, nil
+}
+
+// processSteadyTextDelta is the journal-free fast path for a text delta
+// arriving while a message item with an existing text accumulator is
+// already open — the steady state of a streaming response. It engages
+// only when handleTextDelta provably cannot reach its only post-check
+// mutations (message synthesis, accumulator creation, part-index
+// journaling): the active item is a message with an open content part
+// and a present builder. The remaining failure sources sit before any
+// mutation — ValidateEventCount is pure and setResourceBytes errors
+// before assigning — so on error the only rollback needed is the
+// eventCount increment, matching snapshot restoration exactly, and
+// the caller's backing array is cleared exactly as the error defer in
+// ProcessCanonicalEventAppend does. Anything outside the proven
+// envelope returns handled=false and the caller takes the full
+// journaled path untouched.
+func (sm *StateMachine) processSteadyTextDelta(dst []StreamEvent, ev aipapi.Event) (events []StreamEvent, handled bool, err error) {
+	if ev.Kind != aipapi.EventTextDelta || sm.txActive || sm.state == StateInit || sm.state == StateTerminal {
+		return dst, false, nil
+	}
+	if sm.activeItem == nil || sm.activeItem.Kind != aipapi.ItemKindMessage || sm.activeContentPart == nil {
+		return dst, false, nil
+	}
+	builder := sm.textBuilders[sm.activeItemIdx]
+	if builder == nil {
+		return dst, false, nil
+	}
+	if err := ValidateEventCount(sm.eventCount+1, sm.limits); err != nil {
+		clear(dst[:cap(dst)])
+		return dst[:0], true, err
+	}
+	sm.eventCount++
+	if err := sm.reserveEncodedDelta(ev.Delta); err != nil {
+		sm.eventCount--
+		clear(dst[:cap(dst)])
+		return dst[:0], true, err
+	}
+	builder.WriteString(ev.Delta)
+	outputIndex, contentIndex := outputContentIndexPtrs(sm.activeItemIdx, sm.activeContentIdx)
+	events = append(dst[:0], StreamEvent{
+		Type:           "response.output_text.delta",
+		SequenceNumber: sm.nextSeq(),
+		ItemID:         sm.activeItem.ID,
+		OutputIndex:    outputIndex,
+		ContentIndex:   contentIndex,
+		Delta:          ev.Delta,
+	})
+	return events, true, nil
 }
 
 // synthesizeMessageAfterReasoning inserts a message/text boundary when a

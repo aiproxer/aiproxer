@@ -158,13 +158,6 @@ func algCountPlainText(call aipapi.Call, text string) int {
 			}
 		}
 	}
-	for _, m := range call.Messages {
-		for _, p := range m.Parts {
-			if p.Text == text {
-				count++
-			}
-		}
-	}
 	for _, it := range call.Items {
 		if it.Kind != aipapi.ItemKindMessage {
 			continue
@@ -404,7 +397,7 @@ func algRunControlRequest(t *testing.T, h algControlHarness, ctxID string, call 
 func algControlMessageCall(selector, id string) *aipapi.Call {
 	call := algWeatherCall(selector)
 	call.ID = id
-	call.Messages = append(call.Messages, algNeverBackendMessage())
+	call.Items = append(call.Items, algNeverBackendItem())
 	return call
 }
 
@@ -427,7 +420,6 @@ func algControlUserItem(id, text string) aipapi.Item {
 func algControlItemCall(selector, id string) *aipapi.Call {
 	call := algWeatherCall(selector)
 	call.ID = id
-	call.Messages = nil
 	call.Items = []aipapi.Item{
 		algControlUserItem("msg-user-1", "report the weather"),
 		algControlUserItem("msg-user-2", algNeverBackendText),
@@ -546,9 +538,10 @@ func TestControlToolProjection_postHookPreflightAndOpenSeeOneApprovedMessageAuth
 
 	// Bind the effective call to the SDK-approved projection, not to a copy of
 	// the fixture, so task 3.2 cannot satisfy the runtime with different bytes.
-	_, approved, err := controltool.Project(aipapi.CloneCall(*call), algControlTestSpec(), algOrderedToolsCaps())
-	require.NoError(t, err, "the message-authority fixture must be a valid control spec")
-	require.True(t, approved.Active(), "the message-authority fixture must be eligible for the approved control spec")
+	approvedCall := aipapi.CloneCall(*call)
+	_, approved, err := controltool.Project(approvedCall, algControlTestSpec(), algOrderedToolsCaps())
+	require.NoError(t, err, "the entry-normalized fixture must be a valid control spec")
+	require.True(t, approved.Active(), "the entry-normalized fixture must be eligible for the approved control spec")
 
 	require.NotEmpty(t, got.Tools, "the backend-effective catalog must not be empty")
 	tail := got.Tools[len(got.Tools)-1]
@@ -801,10 +794,13 @@ func algControlIneligibleMatrix() []algControlIneligibleCase {
 			wantControlText: 1,
 		},
 		{
-			name: "client_owned_control_instruction_in_messages",
+			name: "client_owned_control_instruction_in_trajectory_item",
 			build: func() *aipapi.Call {
 				call := weather(algControlBackendID + ":" + algControlBackendModel)
-				call.Messages = append(call.Messages, algControlSystemMessage())
+				call.Items = []aipapi.Item{
+					{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}},
+					{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleSystem, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: algControlInstruction}}},
+				}
 				return call
 			},
 			backendCaps:     toolsCaps,
@@ -856,7 +852,8 @@ func TestControlToolProjection_ineligibleMatrixStaysUsableAndGainsNoControlContr
 			call := tc.build()
 			// Oracle: the pure projection must stay inactive, must report the
 			// bounded reason, and must return the candidate call unchanged.
-			projected, proj, err := controltool.Project(aipapi.CloneCall(*call), algControlTestSpec(), tc.backendCaps)
+			oracleCall := aipapi.CloneCall(*call)
+			projected, proj, err := controltool.Project(oracleCall, algControlTestSpec(), tc.backendCaps)
 			require.NoError(t, err, "an ineligible matrix row is not a spec error")
 			require.False(t, proj.Active(), "matrix row must be ineligible; reason=%q", proj.Reason())
 			assert.Equal(t, tc.wantReason, proj.Reason(), "bounded inactive reason must match the approved matrix")

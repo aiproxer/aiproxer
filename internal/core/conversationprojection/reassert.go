@@ -12,7 +12,7 @@ import (
 // (rebuild via Project). It handles late calls that are already based on the projected baseline
 // by stripping existing projection-owned copies (identified via placement-aware provenance) before
 // re-projecting, to avoid duplicate injection. Identity collisions are handled by using
-// exact injected trajectory positions (InjectedTrajectoryIndex / InjectedItemIndex / InjectedLegacy*)
+// exact injected trajectory positions (InjectedTrajectoryIndex / InjectedItemIndex / InjectedEnvelopeIndex)
 // plus anchor/slot order, preserving legitimate same role/text messages. If ambiguity remains
 // (multiple identical copies indistinguishable), it fails closed rather than silently deleting.
 // FilteredBaseline is the frozen filtered call (without never_backend, without steering) carried
@@ -49,12 +49,15 @@ func ReassertWithMemo(m *IdentityMemo, call aipapi.Call, snap Snapshot, provenan
 }
 
 func reassertWithMemo(m *IdentityMemo, call aipapi.Call, snap Snapshot, provenance []OverlayProvenance, filteredBaseline aipapi.Call) (aipapi.Call, *ProjectionEvidence, error) {
+	if err := validateOrdinaryTrajectory(call); err != nil {
+		return aipapi.Call{}, nil, err
+	}
 	// Derive provenance if empty but snap has steering (fallback).
 	if len(provenance) == 0 && len(snap.Steering) > 0 {
 		// Projection reads its input and returns a fresh call, so the frozen
 		// baseline can be projected without cloning it first.
 		var base aipapi.Call
-		if filteredBaseline.Messages != nil || filteredBaseline.Instructions != nil || filteredBaseline.Items != nil {
+		if filteredBaseline.Instructions != nil || filteredBaseline.Items != nil {
 			base = filteredBaseline
 		} else {
 			fb, err := filterNeverBackend(m, call, snap)
@@ -87,7 +90,7 @@ func reassertWithMemo(m *IdentityMemo, call aipapi.Call, snap Snapshot, provenan
 	// filtered baseline it froze at early projection. Only that pre-rewrite evidence
 	// can support transform-stable carry-forward; a baseline derived on the fly from
 	// the already-rewritten call carries no lineage information at all.
-	hasFrozenBaseline := len(filteredBaseline.Instructions) > 0 || len(filteredBaseline.Messages) > 0 || len(filteredBaseline.Items) > 0
+	hasFrozenBaseline := len(filteredBaseline.Instructions) > 0 || len(filteredBaseline.Items) > 0
 	var frozenIn projectionInput
 	if hasFrozenBaseline {
 		// The baseline is only read: no pass mutates it, and Project/A are pure.
@@ -109,8 +112,7 @@ func reassertWithMemo(m *IdentityMemo, call aipapi.Call, snap Snapshot, provenan
 	for _, t := range snap.NeverBackend {
 		neverSet[t.Identity] = struct{}{}
 	}
-	var err error
-	cleanedIn, err = cleanReassertInput(cleanedIn, frozenIn, provenance, hasFiltered, neverSet)
+	cleanedIn, err := cleanReassertInput(cleanedIn, frozenIn, provenance, hasFiltered, neverSet)
 	if err != nil {
 		return aipapi.Call{}, nil, err
 	}
@@ -139,32 +141,32 @@ func reassertWithMemo(m *IdentityMemo, call aipapi.Call, snap Snapshot, provenan
 	return out, ev, nil
 }
 
-// cleanReassertInput reuses the existing region-aware legacy phases for the
-// envelope and the item phases for history. Neither region can claim a matching
+// cleanReassertInput reuses the existing region-aware envelope phases for
+// the envelope and the item phases for history. Neither region can claim a matching
 // occurrence from the other.
 func cleanReassertInput(cleanedIn, frozenIn projectionInput, provenance []OverlayProvenance, hasFiltered bool, neverSet map[MessageIdentity]struct{}) (projectionInput, error) {
 	if cleanedIn.itemAuthority && (cleanedIn.items.instr.len() > 0 || (frozenIn.itemAuthority && frozenIn.items.instr.len() > 0)) {
 		var envelopeProv, historyProv []OverlayProvenance
 		for _, p := range provenance {
-			if p.InjectedAuthority == "legacy" && p.InjectedLegacyIsInstruction != nil && *p.InjectedLegacyIsInstruction {
+			if p.InjectedAuthority == "envelope" && p.InjectedEnvelopeIndex != nil {
 				envelopeProv = append(envelopeProv, p)
 			} else {
 				historyProv = append(historyProv, p)
 			}
 		}
-		frozenInstr := frozenIn.legacy.instr
+		frozenInstr := frozenIn.envelope
 		if frozenIn.itemAuthority {
 			frozenInstr = frozenIn.items.instr
 		}
-		envelope, err := cleanReassertInput(
-			projectionInput{legacy: legacyTrajectory{instr: cleanedIn.items.instr}},
-			projectionInput{legacy: legacyTrajectory{instr: frozenInstr}},
+		cleanedEnvelope, err := cleanReassertInput(
+			projectionInput{envelope: cleanedIn.items.instr},
+			projectionInput{envelope: frozenInstr},
 			envelopeProv, hasFiltered, neverSet,
 		)
 		if err != nil {
 			return projectionInput{}, err
 		}
-		cleanedIn.items.instr = envelope.legacy.instr
+		cleanedIn.items.instr = cleanedEnvelope.envelope
 		provenance = historyProv
 	}
 	// Fail-closed on same-slice, same-identity collision with extra duplicates
@@ -212,8 +214,8 @@ func carriedAnchorsForReassert(snap Snapshot, provenance []OverlayProvenance, fr
 	// The existing proofs retain their own regions. Both must prove the whole
 	// shape before either may carry a boundary; envelope duplicates must not
 	// become distinguishable through synthesized item IDs.
-	frozenEnvelope := projectionInput{legacy: legacyTrajectory{instr: frozenIn.items.instr}}
-	cleanedEnvelope := projectionInput{legacy: legacyTrajectory{instr: cleanedIn.items.instr}}
+	frozenEnvelope := projectionInput{envelope: frozenIn.items.instr}
+	cleanedEnvelope := projectionInput{envelope: cleanedIn.items.instr}
 	if _, ok := proveTrajectoryLineage(frozenEnvelope, cleanedEnvelope); !ok {
 		return nil
 	}
@@ -279,20 +281,24 @@ func carriedAnchorsForReassert(snap Snapshot, provenance []OverlayProvenance, fr
 	return out
 }
 
-// VerifyAdaptationPreservesProjection checks that adaptedCall still satisfies full projection:
+// VerifyOrderedProjection checks that the ordered call (the single explicit
+// projection result) still satisfies full projection:
 // - never_backend absent
 // - steering exact count per identity, SlotOrdinal order, and same resolved placement (stable prefix / after anchor)
 // - moved-tail/reordered steering rejects.
-func VerifyAdaptationPreservesProjection(reasserted, adapted aipapi.Call, snap Snapshot, provenance []OverlayProvenance) error {
-	_, err := VerifyAdaptationPreservesProjectionWithPositions(reasserted, adapted, snap, provenance)
+//
+// Candidate adaptation is the identity, so verification runs on the ordered
+// call itself; no adapted clone is a verification input.
+func VerifyOrderedProjection(call aipapi.Call, snap Snapshot, provenance []OverlayProvenance) error {
+	_, err := VerifyOrderedProjectionWithPositions(call, snap, provenance)
 	return err
 }
 
-// VerifyAdaptationPreservesProjectionWithPositions performs the same checks as
-// VerifyAdaptationPreservesProjection and returns the adapted trajectory
-// positions of the injected entries. Callers that need positional evidence use
-// this single pass instead of verifying and then rescanning the call.
-func VerifyAdaptationPreservesProjectionWithPositions(reasserted, adapted aipapi.Call, snap Snapshot, provenance []OverlayProvenance) ([]InjectedPosition, error) {
+// VerifyOrderedProjectionWithPositions performs the same checks as
+// VerifyOrderedProjection and returns the ordered trajectory positions of the
+// injected entries. Callers that need positional evidence use this single
+// pass instead of verifying and then rescanning the call.
+func VerifyOrderedProjectionWithPositions(call aipapi.Call, snap Snapshot, provenance []OverlayProvenance) ([]InjectedPosition, error) {
 	if len(provenance) == 0 && len(snap.NeverBackend) == 0 && len(snap.Steering) == 0 {
 		return nil, nil
 	}
@@ -301,28 +307,28 @@ func VerifyAdaptationPreservesProjectionWithPositions(reasserted, adapted aipapi
 	for _, t := range snap.NeverBackend {
 		neverSet[t.Identity] = struct{}{}
 	}
-	for _, m := range adapted.Instructions {
+	for _, m := range call.Instructions {
 		id, err := MessageIdentityOf(m)
 		if err != nil {
 			return nil, fmt.Errorf("%w: invalid instruction message: %w", ErrProjectionFailed, err)
 		}
 		if _, ok := neverSet[id]; ok {
-			return nil, fmt.Errorf("%w: adapted instructions still contains never_backend %s", ErrProjectionFailed, id)
+			return nil, fmt.Errorf("%w: ordered instructions still contains never_backend %s", ErrProjectionFailed, id)
 		}
 	}
-	if adapted.HasItemAuthority() {
-		originals, err := originalMessageIdentities(adapted.Items)
+	if call.HasItemAuthority() {
+		originals, err := originalMessageIdentities(call.Items)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrProjectionFailed, err)
 		}
-		for i := range adapted.Items {
+		for i := range call.Items {
 			if id, ok := originals[i]; ok {
 				if _, excluded := neverSet[id]; excluded {
-					return nil, fmt.Errorf("%w: adapted still contains never_backend %s", ErrProjectionFailed, id)
+					return nil, fmt.Errorf("%w: ordered call still contains never_backend %s", ErrProjectionFailed, id)
 				}
 			}
 		}
-		for _, it := range adapted.Items {
+		for _, it := range call.Items {
 			if it.MessageEnvelope != nil || it.Kind != aipapi.ItemKindMessage {
 				continue
 			}
@@ -331,17 +337,9 @@ func VerifyAdaptationPreservesProjectionWithPositions(reasserted, adapted aipapi
 				continue
 			}
 			if _, ok := neverSet[id]; ok {
-				return nil, fmt.Errorf("%w: adapted still contains never_backend %s", ErrProjectionFailed, id)
-			}
-		}
-	} else {
-		for _, m := range adapted.Messages {
-			if id, err := MessageIdentityOf(m); err == nil {
-				if _, ok := neverSet[id]; ok {
-					return nil, fmt.Errorf("%w: adapted messages still contains never_backend %s", ErrProjectionFailed, id)
-				}
+				return nil, fmt.Errorf("%w: ordered call still contains never_backend %s", ErrProjectionFailed, id)
 			}
 		}
 	}
-	return AdaptedInjectedPositions(reasserted, adapted, provenance)
+	return OrderedInjectedPositions(call, provenance)
 }

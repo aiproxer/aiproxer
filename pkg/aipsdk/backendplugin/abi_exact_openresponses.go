@@ -84,8 +84,26 @@ func callRequiresExactOpenResponses(call aipapi.Call) bool {
 			return true
 		}
 	}
-	for i := range call.Messages {
-		if slices.ContainsFunc(call.Messages[i].Parts, partRequiresExactOpenResponses) {
+	if !call.HasItemAuthority() && call.Decision == nil {
+		normalized := call
+		if len(aipapi.NormalizedItems(normalized)) > len(normalized.Instructions) {
+			proj := normalized
+			proj.Instructions = nil
+			adapted, err := aipapi.AdaptCallForCandidate(proj, aipapi.LegacyProjectionTarget{
+				Caps:                     aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems, aipapi.CapabilityOpaqueExtensions),
+				SupportsOpaqueExtensions: true,
+			})
+			if err != nil || !adapted.HasItemAuthority() {
+				// Unnormalizable legacy shapes (ordinary JSON, envelope tool
+				// calls) still need exact-field detection: fall back to the
+				// tolerant normalized text view, which carries reasoning
+				// parts without validation.
+				normalized.Instructions = nil
+				return slices.ContainsFunc(aipapi.NormalizedItems(normalized), itemRequiresExactOpenResponses)
+			}
+			normalized = adapted
+		}
+		if slices.ContainsFunc(normalized.Items, itemRequiresExactOpenResponses) {
 			return true
 		}
 	}

@@ -35,11 +35,15 @@ func TestCustomSpelling_RejectsAmbiguousDocument(t *testing.T) {
 
 func TestCustomSpelling_ExactInverse(t *testing.T) {
 	for _, raw := range []string{`"\u0061"`, " \t\"a\"\n", `"\\\""`, `""`} {
-		call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartJSON, ToolCallID: "c", ToolName: "work", CustomTool: true, Content: []byte(raw)}}}}}
-		items, _, err := aipapi.ProjectLegacyToOrderedItems(call, aipapi.DefaultOrderedItemProjectionTarget())
-		require.NoError(t, err)
-		call.Messages[0].Parts[0].Content[0] = 'x'
-		view, err := aipapi.ProjectItemsToLegacyView(aipapi.CloneCall(aipapi.Call{Items: items}), aipapi.DefaultLegacyProjectionTarget(nil, aipapi.ReasoningReplaySupport{}))
+		var decoded string
+		require.NoError(t, json.Unmarshal([]byte(raw), &decoded))
+		rawBytes := []byte(raw)
+		item := aipapi.Item{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{
+			CallID: "c", Name: "work", CustomTool: true,
+			Arguments: decoded, CustomArgumentJSON: string(rawBytes),
+		}}
+		rawBytes[0] = 'x'
+		view, err := aipapi.ProjectItemsToLegacyView(aipapi.CloneCall(aipapi.Call{Items: []aipapi.Item{item}}), aipapi.DefaultLegacyProjectionTarget(nil, aipapi.ReasoningReplaySupport{}))
 		require.NoError(t, err)
 		require.Equal(t, raw, string(view.Messages[0].Parts[0].Content))
 	}

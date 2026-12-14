@@ -35,6 +35,21 @@ func TestDescribe_DistinctLocalAgentFactory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if d.ProtocolMajor != backendplugin.ProtocolMajorV2 || d.ProtocolMinor != backendplugin.ProtocolMinorRawToolResult {
+		t.Fatalf("protocol offer = %d.%d, want %d.%d", d.ProtocolMajor, d.ProtocolMinor, backendplugin.ProtocolMajorV2, backendplugin.ProtocolMinorRawToolResult)
+	}
+	hasOrderedItems := false
+	for _, feat := range d.Features {
+		if feat.Name == backendplugin.FeatureOrderedItems {
+			hasOrderedItems = true
+			if feat.Required {
+				t.Fatalf("FeatureOrderedItems must be optional (Required false) in %v", d.Features)
+			}
+		}
+	}
+	if !hasOrderedItems {
+		t.Fatalf("missing FeatureOrderedItems in described features %v", d.Features)
+	}
 	if d.PluginID != "com.aiproxer.backend.claudeagentacp" || len(d.Factories) != 1 {
 		t.Fatalf("descriptor=%+v", d)
 	}
@@ -49,7 +64,7 @@ func TestDescribe_DistinctLocalAgentFactory(t *testing.T) {
 	// graded effort-values feature: the host injects the session id only for
 	// a connector that declares it, and graded facts ride ResolveProfile only
 	// when both sides negotiate the effort feature.
-	wantFeatures := []backendplugin.Feature{{Name: backendplugin.FeatureProxyOwnedSessionID}, {Name: backendplugin.FeatureReasoningEffortValues}}
+	wantFeatures := []backendplugin.Feature{{Name: backendplugin.FeatureRawToolResult}, {Name: backendplugin.FeatureProxyOwnedSessionID}, {Name: backendplugin.FeatureReasoningEffortValues}, {Name: backendplugin.FeatureOrderedItems}}
 	if f.StaticCapabilities != (backendplugin.CapabilitySummary{Streaming: true, Reasoning: true}) || f.TransportCapabilities != (backendplugin.TransportCapabilitySummary{}) || !f.SupportsDynamicInventory || !reflect.DeepEqual(d.Features, wantFeatures) || d.ProtocolMinor < backendplugin.ProtocolMinorProxyOwnedSessionID {
 		t.Fatalf("unexpected certified assembly capabilities: %+v", d)
 	}
@@ -66,8 +81,8 @@ func TestNegotiation_EnablesProxyOwnedSessionID(t *testing.T) {
 		t.Fatal(err)
 	}
 	host := backendplugin.ProtocolOffer{
-		Major: 1, Minor: backendplugin.ProtocolMinorAccountingEvidenceV2,
-		Features:                []backendplugin.Feature{{Name: backendplugin.FeatureProxyOwnedSessionID}},
+		Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorAccountingEvidenceV2,
+		Features:                []backendplugin.Feature{{Name: backendplugin.FeatureProxyOwnedSessionID}, {Name: backendplugin.FeatureOrderedItems}},
 		DisableTransportRetries: true,
 	}
 	neg, err := backendplugin.Negotiate(host, backendplugin.ProtocolOffer{
@@ -130,7 +145,7 @@ func TestServiceConformance_NegotiateDescribeAndFailClosedConfigure(t *testing.T
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 	client := backendpluginv1.NewBackendPluginClient(conn)
-	neg, err := client.Negotiate(ctx, &backendpluginv1.NegotiateRequest{HostMajor: 1, HostMinor: d.ProtocolMinor, DisableTransportRetries: true})
+	neg, err := client.Negotiate(ctx, &backendpluginv1.NegotiateRequest{HostMajor: backendplugin.ProtocolMajorV2, HostMinor: d.ProtocolMinor, HostFeatures: []*backendpluginv1.Feature{{Name: backendplugin.FeatureOrderedItems}}, DisableTransportRetries: true})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -100,6 +100,8 @@ func (b *GenerationBundle) planNativeCandidate(ctx context.Context, in NativePla
 		return NativePlan{}, errNativeGenerationUnavailable
 	}
 	exec := b.execution.executor
+	call := aipapi.CloneCall(in.Call)
+	in.Call = call
 	if exec.RequestCoordinator != nil && (exec.RequestCoordinator.Concurrency != nil || len(exec.RequestCoordinator.Slots) != 0) ||
 		exec.AttemptCoordinator != nil && len(exec.AttemptCoordinator.Slots) != 0 {
 		return NativePlan{}, errNativeMandatoryPolicyUnavailable

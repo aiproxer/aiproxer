@@ -140,3 +140,36 @@ func TestIntegration_genericBackendUpstreamError(t *testing.T) {
 		t.Fatal("expected upstream error")
 	}
 }
+
+// A JSON tool response carries its function_call item with no preceding
+// message item; the event sequence must still open a message frame before
+// the tool-call events, exactly as the streaming mapper synthesizes it.
+func TestIntegration_genericBackendNonStreamingToolCall(t *testing.T) {
+	t.Parallel()
+	tool := refbackend.NewResource("resp_int_tool", "gpt-4o-mini", 1715620000,
+		[]refbackend.Item{refbackend.NewFunctionCallItem("fc_int_tool", "call_int", "get_weather", `{"city":"Paris"}`)})
+	origin := newScriptedORServer(t, &refbackend.Script{
+		ID:          "int-json-tool",
+		Description: "integration json tool call",
+		Mode:        refbackend.ModeJSON,
+		Resource:    tool,
+	})
+	be := mustBuildORBackend(t, origin.URL, origin.Client())
+	call := itemAuthorityTextCall("ping")
+	call.Tools = []aipapi.ToolDef{{Name: "get_weather", Parameters: []byte(`{"type":"object","properties":{"city":{"type":"string"}}}`)}}
+
+	es, err := be.Open(context.Background(), call, routing.AttemptCandidate{Primary: routing.Primary{Model: "gpt-4o-mini"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	col, err := aipapi.Collect(context.Background(), es)
+	if err != nil {
+		t.Fatalf("collect: %v", err)
+	}
+	if len(col.ToolCallOrder) != 1 || col.ToolNames[col.ToolCallOrder[0]] != "get_weather" {
+		t.Fatalf("tool calls = %v names=%v, want one get_weather call", col.ToolCallOrder, col.ToolNames)
+	}
+	if args := col.ToolArgs[col.ToolCallOrder[0]]; args == nil || args.String() != `{"city":"Paris"}` {
+		t.Fatalf("tool args = %v, want Paris arguments", args)
+	}
+}

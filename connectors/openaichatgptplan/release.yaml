@@ -10,7 +10,7 @@ manifest_template: manifest/template.backendplugin.json
 version: 0.1.0
 build_id: localdev
 tag: openai-chatgpt-plan-v0.1.0
-protocol_major: 1
+protocol_major: 2
 protocol_min_minor: 0
 protocol_max_minor: 0
 profiles:

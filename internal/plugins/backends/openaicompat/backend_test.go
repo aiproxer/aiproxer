@@ -1,12 +1,14 @@
 package openaicompat
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,6 +18,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/credpool"
+	"github.com/aiproxer/aiproxer/internal/plugins/protocols/openaicontrols"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/openai/openai-go/v3/option"
 )
@@ -61,6 +64,57 @@ func TestNewBackend_transportCapsIncludeChatAndResponses(t *testing.T) {
 	}
 	if !be.TransportCaps.Supports(aipapi.OperationOpenAIResponses, aipapi.TransportModeNonStreaming) {
 		t.Fatal("responses non-streaming support missing")
+	}
+}
+
+func TestNewBackend_responsesFlavorDeclaresStoreOptOut(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		flavor Flavor
+		want   bool
+	}{
+		{"responses", FlavorResponses, true},
+		{"chat", FlavorChat, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			spec := validBackendSpec("http://127.0.0.1")
+			flavor := tc.flavor
+			spec.ResolveFlavor = func(aipapi.Call) Flavor { return flavor }
+			be := NewBackend(spec)
+			support := execbackend.EffectiveDialectSupport(context.Background(), be, invokeTestCall(), invokeTestCandidate("gpt-test"))
+			found := slices.Contains(support.ExtensionTypes, aipapi.ExtensionRequirement{Namespace: "call", Type: openaicontrols.ResponsesStore})
+			if found != tc.want {
+				t.Fatalf("store opt-out declaration = %t, want %t (support %+v)", found, tc.want, support)
+			}
+		})
+	}
+}
+
+func TestNewBackend_responsesFlavorForwardsStoreFalse(t *testing.T) {
+	t.Parallel()
+
+	rec := newInvokeRecorder()
+	srv := newInvokeServer(t, rec)
+	spec := validBackendSpec(srv.URL)
+	spec.ResolveFlavor = func(aipapi.Call) Flavor { return FlavorResponses }
+	be := NewBackend(spec)
+
+	call := invokeTestCall()
+	call.Invocation.TransportMode = aipapi.TransportModeNonStreaming
+	call.Extensions = map[string]json.RawMessage{openaicontrols.ResponsesStore: json.RawMessage("false")}
+	es, err := be.Open(context.Background(), call, invokeTestCandidate("gpt-test"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasTextDelta(drainInvokeEvents(t, es), "responses-ns-ok") {
+		t.Fatal("expected responses route")
+	}
+	body := rec.lastBody(t)
+	if !bytes.Contains(body, []byte(`"store":false`)) {
+		t.Fatalf("responses upstream body did not forward store:false: %s", body)
 	}
 }
 

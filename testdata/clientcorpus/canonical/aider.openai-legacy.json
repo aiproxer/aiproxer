@@ -12,7 +12,6 @@
       "Selector": "stub"
     },
     "Instructions": null,
-    "Messages": null,
     "Items": [
       {
         "kind": "message",
@@ -26,7 +25,7 @@
           }
         ],
         "message_envelope": {
-          "group_id": "chat-message-v1:98e84b33965f9c2c3b6460a73ee76306b91758f9fad12b5e1826cef70f9eae02",
+          "group_id": "chat-message-v2:d9c407ce5a0f970107dd6a4be5eeb420",
           "index": 0,
           "count": 1,
           "origin": "messages",
@@ -45,7 +44,7 @@
           }
         ],
         "message_envelope": {
-          "group_id": "chat-message-v1:ce27edf99887afcc544e6f87bcde09e41261a4376c8560710b8bb527a49e66ed",
+          "group_id": "chat-message-v2:c9d49dbe4033b9daebd9ba93f658f2d0",
           "index": 0,
           "count": 1,
           "origin": "messages",
@@ -64,7 +63,7 @@
           }
         ],
         "message_envelope": {
-          "group_id": "chat-message-v1:e0bc651d40f326779bce945214e2cb78093e3ed183ba98e894c1cf1d7d9ceb89",
+          "group_id": "chat-message-v2:e7a5733599eb9f79ee665a667dba39f6",
           "index": 0,
           "count": 1,
           "origin": "messages",
@@ -83,7 +82,7 @@
           }
         ],
         "message_envelope": {
-          "group_id": "chat-message-v1:98e3270e5950d6f17254b71a9bb7bc93a8295d873b55225457ee131fb490f312",
+          "group_id": "chat-message-v2:c4cdd1aef08e9161aa2d20399df10687",
           "index": 0,
           "count": 1,
           "origin": "messages",
@@ -102,7 +101,7 @@
           }
         ],
         "message_envelope": {
-          "group_id": "chat-message-v1:f8d2f5eabc1157a920fcccdff155bc1c6c0791f02cdf15930e12bea6aa31f666",
+          "group_id": "chat-message-v2:0f8f6d92f867ef697a02028de18f529f",
           "index": 0,
           "count": 1,
           "origin": "messages",

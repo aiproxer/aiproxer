@@ -2,19 +2,25 @@ package openailegacy
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
 	"strings"
 	"testing"
 
-	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/packages/ssestream"
-
 	"github.com/aiproxer/aiproxer/internal/core/stream"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
+	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
+
+func decodeLeanChunk(t *testing.T, raw string) leanChatChunk {
+	t.Helper()
+	var ch leanChatChunk
+	if err := jsoncodec.Unmarshal([]byte(raw), &ch); err != nil {
+		t.Fatal(err)
+	}
+	return ch
+}
 
 //nolint:paralleltest // chunks share chatStream; inner t.Run is for failure attribution only
 func TestHandleChunk_toolCallsStreamingFromJSON(t *testing.T) {
@@ -28,10 +34,7 @@ func TestHandleChunk_toolCallsStreamingFromJSON(t *testing.T) {
 	s := &chatStream{}
 	for i, raw := range chunks {
 		t.Run(fmt.Sprintf("chunk_%d", i), func(t *testing.T) {
-			var ch openai.ChatCompletionChunk
-			if err := json.Unmarshal([]byte(raw), &ch); err != nil {
-				t.Fatal(err)
-			}
+			ch := decodeLeanChunk(t, raw)
 			_ = s.handleChunk(ch)
 		})
 	}
@@ -58,10 +61,7 @@ func TestHandleChunk_toolCallsStreamingFromJSON(t *testing.T) {
 func TestHandleChunk_multipleToolCallsFinishInStartOrder(t *testing.T) {
 	t.Parallel()
 	raw := `{"id":"cc_tool","object":"chat.completion.chunk","created":1715620000,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_ab","type":"function","function":{"name":"get_weather"}},{"index":1,"id":"call_cd","type":"function","function":{"name":"lookup_stock"}}]},"finish_reason":"tool_calls"}]}`
-	var ch openai.ChatCompletionChunk
-	if err := json.Unmarshal([]byte(raw), &ch); err != nil {
-		t.Fatal(err)
-	}
+	ch := decodeLeanChunk(t, raw)
 
 	s := &chatStream{}
 	_ = s.handleChunk(ch)
@@ -90,10 +90,7 @@ func TestHandleChunk_multipleToolCallsFinishInStartOrder(t *testing.T) {
 func TestHandleChunk_multipleToolCallsFinishFollowsWireOrderWhenIndicesOutOfNumericOrder(t *testing.T) {
 	t.Parallel()
 	raw := `{"id":"cc_tool","object":"chat.completion.chunk","created":1715620000,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":1,"id":"call_second","type":"function","function":{"name":"b"}},{"index":0,"id":"call_first","type":"function","function":{"name":"a"}}]},"finish_reason":"tool_calls"}]}`
-	var ch openai.ChatCompletionChunk
-	if err := json.Unmarshal([]byte(raw), &ch); err != nil {
-		t.Fatal(err)
-	}
+	ch := decodeLeanChunk(t, raw)
 
 	s := &chatStream{}
 	_ = s.handleChunk(ch)
@@ -117,13 +114,94 @@ func TestHandleChunk_multipleToolCallsFinishFollowsWireOrderWhenIndicesOutOfNume
 	}
 }
 
+func chatToolLifecycle(t *testing.T, chunks []string) []aipapi.Event {
+	t.Helper()
+	s := &chatStream{}
+	for _, raw := range chunks {
+		if err := s.handleChunk(decodeLeanChunk(t, raw)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out []aipapi.Event
+	for _, ev := range stream.DrainPending(&s.pending) {
+		switch ev.Kind {
+		case aipapi.EventToolCallStarted, aipapi.EventToolCallArgsDelta, aipapi.EventToolCallFinished:
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
+func requireChatToolLifecycle(t *testing.T, got, want []aipapi.Event) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("tool lifecycle len=%d want %d\ngot=%+v", len(got), len(want), got)
+	}
+	for i := range want {
+		g, w := got[i], want[i]
+		if g.Kind != w.Kind || g.ToolCallID != w.ToolCallID || g.ToolName != w.ToolName || g.Delta != w.Delta {
+			t.Fatalf("lifecycle[%d]=%+v want %+v", i, g, w)
+		}
+	}
+}
+
+// The SSE shapes below mirror connector-support/openaicompat's
+// stream_tool_finish_test.go goldens: the dual-mapper finish contract
+// (conformance TestParity_OpenAICompat_toolCallStreamFinishContract)
+// requires the essential lean decoder to pin the same lifecycles.
+func TestHandleChunk_multiToolCallFinishByIndex(t *testing.T) {
+	t.Parallel()
+	got := chatToolLifecycle(t, []string{
+		`{"id":"cc_multi","choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_ma","type":"function","function":{"name":"alpha"}}]},"finish_reason":null}]}`,
+		`{"id":"cc_multi","choices":[{"delta":{"tool_calls":[{"index":1,"id":"call_mb","type":"function","function":{"name":"beta"}}]},"finish_reason":null}]}`,
+		`{"id":"cc_multi","choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"a\":1}"}}]},"finish_reason":null}]}`,
+		`{"id":"cc_multi","choices":[{"delta":{"tool_calls":[{"index":1,"function":{"arguments":"{\"b\":2}"}}]},"finish_reason":null}]}`,
+		`{"id":"cc_multi","choices":[{"delta":{},"finish_reason":"tool_calls"}]}`,
+	})
+	requireChatToolLifecycle(t, got, []aipapi.Event{
+		{Kind: aipapi.EventToolCallStarted, ToolCallID: "call_ma", ToolName: "alpha"},
+		{Kind: aipapi.EventToolCallStarted, ToolCallID: "call_mb", ToolName: "beta"},
+		{Kind: aipapi.EventToolCallArgsDelta, ToolCallID: "call_ma", Delta: `{"a":1}`},
+		{Kind: aipapi.EventToolCallArgsDelta, ToolCallID: "call_mb", Delta: `{"b":2}`},
+		{Kind: aipapi.EventToolCallFinished, ToolCallID: "call_ma"},
+		{Kind: aipapi.EventToolCallFinished, ToolCallID: "call_mb"},
+	})
+}
+
+func TestHandleChunk_toolCallStartedOnIDOnlyChunk(t *testing.T) {
+	t.Parallel()
+	got := chatToolLifecycle(t, []string{
+		`{"id":"cc_idonly","choices":[{"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_idonly","type":"function","function":{}}]},"finish_reason":null}]}`,
+		`{"id":"cc_idonly","choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"q\":1}"}}]},"finish_reason":null}]}`,
+		`{"id":"cc_idonly","choices":[{"delta":{},"finish_reason":"tool_calls"}]}`,
+	})
+	requireChatToolLifecycle(t, got, []aipapi.Event{
+		{Kind: aipapi.EventToolCallStarted, ToolCallID: "call_idonly", ToolName: ""},
+		{Kind: aipapi.EventToolCallArgsDelta, ToolCallID: "call_idonly", Delta: `{"q":1}`},
+		{Kind: aipapi.EventToolCallFinished, ToolCallID: "call_idonly"},
+	})
+}
+
+func TestHandleChunk_toolCallStartedOnceOnIDThenNameSplit(t *testing.T) {
+	t.Parallel()
+	got := chatToolLifecycle(t, []string{
+		`{"id":"cc_split","choices":[{"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_split","type":"function","function":{}}]},"finish_reason":null}]}`,
+		`{"id":"cc_split","choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"get_weather","arguments":"{\"city\""}}]},"finish_reason":null}]}`,
+		`{"id":"cc_split","choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":":\"NYC\"}"}}]},"finish_reason":null}]}`,
+		`{"id":"cc_split","choices":[{"delta":{},"finish_reason":"tool_calls"}]}`,
+	})
+	requireChatToolLifecycle(t, got, []aipapi.Event{
+		{Kind: aipapi.EventToolCallStarted, ToolCallID: "call_split", ToolName: ""},
+		{Kind: aipapi.EventToolCallArgsDelta, ToolCallID: "call_split", Delta: `{"city"`},
+		{Kind: aipapi.EventToolCallArgsDelta, ToolCallID: "call_split", Delta: `:"NYC"}`},
+		{Kind: aipapi.EventToolCallFinished, ToolCallID: "call_split"},
+	})
+}
+
 func TestHandleChunk_usageDetails(t *testing.T) {
 	t.Parallel()
 	raw := `{"id":"cc_usage","object":"chat.completion.chunk","created":1715620000,"model":"gpt-4o-mini","choices":[],"usage":{"prompt_tokens":11,"completion_tokens":8,"total_tokens":19,"prompt_tokens_details":{"cached_tokens":3,"x_aip_cache_write_tokens":2},"completion_tokens_details":{"reasoning_tokens":5}}}`
-	var ch openai.ChatCompletionChunk
-	if err := json.Unmarshal([]byte(raw), &ch); err != nil {
-		t.Fatal(err)
-	}
+	ch := decodeLeanChunk(t, raw)
 
 	s := &chatStream{}
 	if err := s.handleChunk(ch); err != nil {
@@ -141,23 +219,10 @@ func TestHandleChunk_usageDetails(t *testing.T) {
 	assertUsageRawJSONContains(t, ev, "total_tokens")
 }
 
-type errDecoderLegacy struct{ err error }
-
-func (d *errDecoderLegacy) Event() ssestream.Event {
-	return ssestream.Event{Data: []byte(`{"id":"c","object":"chat.completion.chunk","created":0,"model":"m","choices":[]}`)}
-}
-
-func (d *errDecoderLegacy) Next() bool { return false }
-
-func (d *errDecoderLegacy) Close() error { return nil }
-
-func (d *errDecoderLegacy) Err() error { return d.err }
-
 func TestChatStream_Recv_wrapsSDKErr(t *testing.T) {
 	t.Parallel()
 	root := errors.New("root")
-	sdk := ssestream.NewStream[openai.ChatCompletionChunk](&errDecoderLegacy{err: root}, nil)
-	es := NewChatStream(sdk, 0)
+	es := newChatStream(newLeanSSESource(nil, root), 0, nil, false)
 	s, ok := es.(*chatStream)
 	if !ok {
 		t.Fatalf("newChatStream returned %T", es)

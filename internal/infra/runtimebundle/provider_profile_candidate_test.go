@@ -69,14 +69,7 @@ func TestCandidateCompile_ProviderProfile_PreservesCapabilitiesAndPrefix(t *test
 	// vision is disabled by the groq profile, so a vision call fails before any upstream I/O.
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "groq-candidate:llama-3.3-70b"},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser,
-			Parts: []aipapi.Part{{
-				Kind:      aipapi.PartImageRef,
-				ImageRef:  "https://example.com/test.png",
-				ImageMIME: "image/png",
-			}},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartImageRef, ImageRef: "https://example.com/test.png", ImageMIME: "image/png"}}}},
 	}
 
 	_, execErr := cand.Executor().Execute(context.Background(), call)
