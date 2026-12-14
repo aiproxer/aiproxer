@@ -64,7 +64,7 @@ func TestExactHardening_errorsNeverLeakSensitiveTokens(t *testing.T) {
 			Action:            reasoningpreservation.ActionRestore,
 			OnUnrepresentable: "reject",
 			Call: &aipapi.Call{
-				Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: visible}},
+				Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "msg-0", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "visible"}}}},
 			},
 			Artifacts:     []reasoningpreservation.TurnArtifact{art},
 			Eligible:      true,

@@ -12,13 +12,7 @@ import (
 
 func TestObservePreparedInputUsesFinalResponsesPayloadFields(t *testing.T) {
 	t.Parallel()
-	call := aipapi.Call{Messages: []aipapi.Message{{
-		Role: aipapi.RoleUser,
-		Parts: []aipapi.Part{
-			aipapi.TextPart("describe"),
-			aipapi.FilePart("data:application/pdf;base64,QUJD", "application/pdf", "final.pdf"),
-		},
-	}}}
+	call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "describe"}, {Kind: aipapi.ContentPartFileRef, FileRef: "data:application/pdf;base64,QUJD", FileMIME: "application/pdf", FileName: "final.pdf"}}}}}
 	params, err := ParamsForCall(&call, routing.AttemptCandidate{Primary: routing.Primary{Model: "gpt-test"}})
 	if err != nil {
 		t.Fatalf("ParamsForCall: %v", err)

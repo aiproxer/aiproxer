@@ -42,6 +42,7 @@ Relevant fields:
 - `secure_session.postgres_dsn` when `store: postgres`
 - `secure_session.token_fingerprint_key` for durable stores
 - `secure_session.audit_durability`
+- `secure_session.stream_recording` (`boundary` default, or `per_delta`)
 
 Behavior:
 
@@ -50,6 +51,7 @@ Behavior:
 - `postgres` uses the Bun-backed managed durable path.
 - Durable audit is allowed only with `sqlite` or `postgres`.
 - `secure_session.postgres_dsn` is required for `postgres` and rejected for other backends.
+- Stream evidence granularity: `boundary` (default) records transcript/audit rows at turn, tool, error, usage, and finish boundaries carrying the accumulated content, so content deltas between boundaries create no rows and a turn holds far more history under the retention caps. Each boundary row re-carries the full accumulated snapshot, so a tool-heavy turn with large accumulated text charges roughly boundaries x snapshot against the evidence caps (e.g. 120 tool boundaries over a 32 KiB snapshot can exhaust a 1 MiB cap where per-delta recording of the identical stream retains ~100 KiB); the cap still bounds retention and the recorder surfaces the retention error rather than exceeding it. Text/reasoning/tool-argument deltas are never read by resume in either mode (resume uses session record fields; rows serve operator diagnostics only). A process kill mid-stream loses in-flight deltas since the last boundary in durable stores. `per_delta` keeps the historical one-row-pair-per-event recording for forensic opt-in. The setting is startup-only (restart-required) and immutable within a turn.
 
 ## Managed PostgreSQL pool tuning
 

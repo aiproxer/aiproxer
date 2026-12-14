@@ -13,22 +13,17 @@ import (
 // hard. Mutant-checked (see report).
 
 // codexStyleCall mirrors the real openairesponses frontend decode output for a
-// Codex-style body: legacy messages with one reasoning part between two tool
+// Codex-style body: ordered items with one reasoning item between two tool
 // calls plus their outputs.
 func codexStyleCall() aipapi.Call {
-	toolCall := func(id string) aipapi.Part {
-		return aipapi.Part{Kind: aipapi.PartJSON, ToolCallID: id, ToolName: "w", Content: []byte(`{"type":"function_call","call_id":"` + id + `"}`)}
-	}
 	return aipapi.Call{
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("start")}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{toolCall("cA")}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-				{Kind: aipapi.PartReasoning, Reasoning: &aipapi.ReasoningPart{Dialect: aipapi.ReasoningDialectOpenAIResponsesItemV1, Text: "thought", Opaque: json.RawMessage(`{"id":"rs_1"}`)}},
-			}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{toolCall("cB")}},
-			{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "cA", Content: []byte(`"ok-a"`)}}},
-			{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "cB", Content: []byte(`"ok-b"`)}}},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "start"}}},
+			{Kind: aipapi.ItemKindToolCall, ID: "tc-a", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "cA", Name: "w", Arguments: `{"type":"function_call","call_id":"cA"}`}},
+			{Kind: aipapi.ItemKindMessage, ID: "m-reasoning", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartReasoning, Reasoning: &aipapi.ReasoningPart{Dialect: aipapi.ReasoningDialectOpenAIResponsesItemV1, Text: "thought", Opaque: json.RawMessage(`{"id":"rs_1"}`)}}}},
+			{Kind: aipapi.ItemKindToolCall, ID: "tc-b", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "cB", Name: "w", Arguments: `{"type":"function_call","call_id":"cB"}`}},
+			{Kind: aipapi.ItemKindToolResult, ID: "tr-a", Status: aipapi.ItemStatusCompleted, ToolResult: &aipapi.ToolResultItem{CallID: "cA", RawOutput: true, Output: `"ok-a"`}},
+			{Kind: aipapi.ItemKindToolResult, ID: "tr-b", Status: aipapi.ItemStatusCompleted, ToolResult: &aipapi.ToolResultItem{CallID: "cB", RawOutput: true, Output: `"ok-b"`}},
 		},
 		Tools: []aipapi.ToolDef{{Name: "w", Parameters: []byte(`{}`)}},
 	}
@@ -74,10 +69,13 @@ func TestAdmitCandidate_AttemptPolicy(t *testing.T) {
 		if !aipapi.StripReasoningForAttempt(&clone) {
 			t.Fatal("reasoning_replay downgrade must strip reasoning from the attempt clone")
 		}
-		for _, m := range clone.Messages {
-			for _, p := range m.Parts {
-				if p.Kind == aipapi.PartReasoning {
-					t.Fatalf("downgrade strip must remove reasoning: %+v", m)
+		for _, item := range clone.Items {
+			if item.Kind == aipapi.ItemKindReasoning {
+				t.Fatalf("downgrade strip must remove reasoning item: %+v", item)
+			}
+			for _, p := range item.Content {
+				if p.Kind == aipapi.ContentPartReasoning {
+					t.Fatalf("downgrade strip must remove reasoning content: %+v", item)
 				}
 			}
 		}
@@ -126,8 +124,9 @@ func TestAdmitCandidate_AttemptPolicy(t *testing.T) {
 	t.Run("other gaps stay hard", func(t *testing.T) {
 		t.Parallel()
 		withVision := codexStyleCall()
-		withVision.Messages = append(withVision.Messages, aipapi.Message{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartImageRef, ImageRef: "img-1"}},
+		withVision.Items = append(withVision.Items, aipapi.Item{
+			Kind: aipapi.ItemKindMessage, ID: "m-vision", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartImageRef, ImageRef: "img-1"}},
 		})
 		got := admitWithPolicy(withVision, profileCandidateCaps(), aipapi.ReasoningReplaySupport{}, aipapi.DialectSupport{}, aipapi.AttemptLogSkip)
 		if got.Kind != aipapi.NegotiationReject {

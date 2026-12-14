@@ -33,12 +33,15 @@ func (s *Store) Quarantine(ctx context.Context, in domain.QuarantineInput) error
 	if !plan.Apply {
 		return nil
 	}
+	seq, err := nextAuditSeqLocked(row)
+	if err != nil {
+		return err
+	}
 	row.rec.Status = plan.Status
 	row.rec.ResumeEligible = plan.ResumeEligible
 	row.rec.QuarantinedAt = plan.QuarantinedAt
 	row.rec.QuarantineReasonCode = plan.ReasonCode
 	row.rec.QuarantineEventID = plan.EventID
-	seq := nextAuditSeqLocked(row)
 	row.audit = append(row.audit, domain.AuditItem{
 		SessionID: row.rec.SessionID,
 		TurnID:    in.TurnID,

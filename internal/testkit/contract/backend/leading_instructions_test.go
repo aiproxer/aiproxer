@@ -82,11 +82,6 @@ func TestOpenAILeadingInstructions_Responses(t *testing.T) {
 		]
 	}`), frontresponses.DecodeOptions{RouteSelector: "backend:fixture"})
 	require.NoError(t, err)
-	view, err := aipapi.ProjectItemsToLegacyView(*decoded.Call, aipapi.DefaultLegacyProjectionTarget(nil, aipapi.ReasoningReplaySupport{}))
-	require.NoError(t, err)
-	legacy := *decoded.Call
-	legacy.Items, legacy.Instructions, legacy.Messages = nil, view.Instructions, view.Messages
-	decoded.Call = &legacy
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "fixture"}}
 
 	t.Run("Anthropic", func(t *testing.T) {

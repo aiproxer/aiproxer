@@ -9,7 +9,6 @@ func invocationWireFromProto(p *backendpluginv1.Invocation, inv *Invocation) err
 	inv.Operation = p.GetOperation()
 	inv.DeliveryMode = p.GetDeliveryMode()
 	inv.TransportMode = p.GetTransportMode()
-	inv.ItemAuthority = p.GetItemAuthority()
 	inv.PromptCacheKey = p.GetPromptCacheKey()
 	for _, item := range p.GetItems() {
 		mapped, err := invocationItemFromProto(item)
@@ -31,7 +30,6 @@ func invocationWireToProto(inv Invocation, out *backendpluginv1.Invocation) erro
 	out.Operation = inv.Operation
 	out.DeliveryMode = inv.DeliveryMode
 	out.TransportMode = inv.TransportMode
-	out.ItemAuthority = inv.ItemAuthority
 	out.PromptCacheKey = inv.PromptCacheKey
 	for _, item := range inv.Items {
 		pi, err := invocationItemToProto(item)
@@ -40,7 +38,7 @@ func invocationWireToProto(inv Invocation, out *backendpluginv1.Invocation) erro
 		}
 		out.Items = append(out.Items, pi)
 	}
-	if inv.ItemAuthority {
+	if len(inv.Items) > 0 {
 		out.ProtocolRequirements = protocolRequirementsToProto(inv.ProtocolRequirements)
 	}
 	return nil
@@ -132,7 +130,7 @@ func invocationItemFromProto(p *backendpluginv1.InvocationItem) (InvocationItem,
 		}
 	}
 	if tr := p.GetToolResult(); tr != nil {
-		res := &InvocationToolResult{CallID: tr.GetCallId(), Name: tr.GetName()}
+		res := &InvocationToolResult{CallID: tr.GetCallId(), Name: tr.GetName(), RawOutput: tr.GetRawOutput()}
 		if tr.Output != nil {
 			v := tr.GetOutput()
 			res.Output = &v
@@ -206,7 +204,7 @@ func invocationItemToProto(item InvocationItem) (*backendpluginv1.InvocationItem
 		}
 	}
 	if item.ToolResult != nil {
-		out.ToolResult = &backendpluginv1.InvocationToolResult{CallId: item.ToolResult.CallID, Name: item.ToolResult.Name}
+		out.ToolResult = &backendpluginv1.InvocationToolResult{CallId: item.ToolResult.CallID, Name: item.ToolResult.Name, RawOutput: item.ToolResult.RawOutput}
 		if item.ToolResult.Output != nil {
 			out.ToolResult.Output = item.ToolResult.Output
 		}

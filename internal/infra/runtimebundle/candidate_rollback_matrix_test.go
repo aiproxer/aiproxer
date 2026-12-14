@@ -16,6 +16,9 @@ import (
 )
 
 func TestCompileGeneration_FailureMatrix_RollbackNotClose_NoOrphan(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipped in short mode (slow); run without -short for full coverage")
+	}
 	t.Parallel()
 
 	cases := []struct {

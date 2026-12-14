@@ -14,9 +14,10 @@ import (
 
 func testCall() *aipapi.Call {
 	return &aipapi.Call{
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}},
 		}},
 	}
 }
@@ -44,7 +45,7 @@ func TestRunSubmit_rejectsInvalidCallAfterHooks(t *testing.T) {
 	h := &stubSubmit{
 		id: "inflate", order: 0,
 		handle: func(_ context.Context, call *aipapi.Call, _ *sdk.SubmitMeta) (sdk.SubmitDecision, error) {
-			call.Messages[0].Parts[0].Text = strings.Repeat("x", aipapi.MaxPartTextBytes+1)
+			call.Items[0].Content[0].Text = strings.Repeat("x", aipapi.MaxPartTextBytes+1)
 			return sdk.SubmitDecision{}, nil
 		},
 	}
@@ -63,20 +64,20 @@ func TestRunSubmit_InlinePolicySeesSpilledContentAndUnreadableInputCannotSkipPol
 	const text = "denied fixture"
 	blob, unlink := blobfixture.New(t, text)
 	c := testCall()
-	c.Messages[0].Parts[0] = aipapi.Part{Kind: aipapi.PartText, TextBlob: blob}
+	c.Items[0].Content[0] = aipapi.ContentPart{Kind: aipapi.ContentPartText, TextBlob: blob}
 	policyCalls := 0
 	bus := corehooks.New(corehooks.Config{SubmitHooks: []sdk.SubmitHook{&stubSubmit{
 		id: "inline-policy", explicitMode: true, mode: sdk.FailOpen,
 		handle: func(_ context.Context, call *aipapi.Call, _ *sdk.SubmitMeta) (sdk.SubmitDecision, error) {
 			policyCalls++
-			return sdk.SubmitDecision{Reject: call.Messages[0].Parts[0].Text == text}, nil
+			return sdk.SubmitDecision{Reject: call.Items[0].Content[0].Text == text}, nil
 		},
 	}}})
 	ready := aipapi.CloneCall(*c)
 	if err := bus.RunSubmit(t.Context(), &ready, nil); !sdk.IsSubmitReject(err) || policyCalls != 1 {
 		t.Fatalf("inline policy did not reject readable spill: calls=%d, err=%v", policyCalls, err)
 	}
-	if ready.Messages[0].Parts[0].TextBlob != blob || ready.Messages[0].Parts[0].Text != "" {
+	if ready.Items[0].Content[0].TextBlob != blob || ready.Items[0].Content[0].Text != "" {
 		t.Fatal("unchanged policy input lost its backing")
 	}
 	unlink()

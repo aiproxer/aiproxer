@@ -2,7 +2,9 @@ package adapter_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -80,6 +82,80 @@ func TestCapability_ReasoningReplayReturnsExactResponsesDialect(t *testing.T) {
 	support := br.Backend.ResolveReplaySupport(context.Background(), testCall(), testCand())
 	if len(support.Dialects) != 1 || support.Dialects[0] != aipapi.ReasoningDialectOpenAIResponsesItemV1 {
 		t.Fatalf("dialects = %v", support.Dialects)
+	}
+}
+
+// Claim: the Backend Build constructs answers the same replay dialects
+// from ResolveSupport and ResolveReplaySupport, claiming the
+// openresponses dialect exactly when this call's openresponses reasoning
+// is bridgeable and the exact-fields ABI is negotiated — the single
+// eligibility definition execution enforces (#2886 plugin bridge
+// follow-up). EffectiveSupport prefers ResolveSupport, so a stale
+// ResolveSupport silently shadows the bridged claim at admission.
+// Source: replaySupportForCall (one eligibility definition for admission
+// and execution); execbackend.EffectiveSupport compound preference.
+// Mutant: ResolveSupport falls back to replaySupportFromProfile ->
+// bridgeable call claims openresponses via ResolveReplaySupport but not
+// via ResolveSupport -> FAIL.
+func TestBuild_ReplaySupportCallbacksAgreeOnOpenResponsesBridge2886(t *testing.T) {
+	t.Parallel()
+
+	exactNeg := backendplugin.Negotiation{Compatible: true, NegotiatedMinor: backendplugin.ProtocolMinorExactOpenResponsesFields, EnabledFeatures: []string{backendplugin.FeatureExactOpenResponsesFields}}
+	embedded := func(id string) aipapi.Call {
+		return aipapi.Call{Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, ID: "msg-0", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}},
+			{Kind: aipapi.ItemKindMessage, ID: "msg-1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{
+				{Kind: aipapi.ContentPartReasoning, Reasoning: &aipapi.ReasoningPart{
+					ID:             id,
+					Dialect:        aipapi.ReasoningDialectOpenResponsesItemV1,
+					Summary:        json.RawMessage(`[{"type":"summary_text","text":"plan"}]`),
+					SummaryPresent: true,
+				}},
+				{Kind: aipapi.ContentPartText, Text: "answer"},
+			}},
+		}}
+	}
+	contains := func(support aipapi.ReasoningReplaySupport, d aipapi.ReasoningDialect) bool {
+		for _, got := range support.Dialects {
+			if aipapi.NormalizeReasoningDialect(got) == d {
+				return true
+			}
+		}
+		return false
+	}
+	for _, tt := range []struct {
+		name              string
+		call              aipapi.Call
+		neg               backendplugin.Negotiation
+		wantOpenResponses bool
+	}{
+		{"bridgeable with exact negotiation", embedded("rs_2"), exactNeg, true},
+		{"unbridgeable ID-less part", embedded(""), exactNeg, false},
+		{"bridgeable without exact negotiation", embedded("rs_2"), backendplugin.Negotiation{}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			sess := &reasoningReplaySession{}
+			profile, err := sess.Resolve(context.Background(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			br := adapter.Build(sess, profile, adapter.Options{InstanceID: "reasoning-bridge-callbacks", Negotiation: tt.neg})
+			if br.Backend.ResolveSupport == nil || br.Backend.ResolveReplaySupport == nil {
+				t.Fatal("expected both replay support callbacks")
+			}
+			viaSupport := br.Backend.ResolveSupport(context.Background(), tt.call, testCand()).Replay
+			viaReplay := br.Backend.ResolveReplaySupport(context.Background(), tt.call, testCand())
+			if !slices.Equal(viaSupport.Dialects, viaReplay.Dialects) {
+				t.Fatalf("callbacks disagree: ResolveSupport dialects = %v, ResolveReplaySupport dialects = %v", viaSupport.Dialects, viaReplay.Dialects)
+			}
+			if !contains(viaSupport, aipapi.ReasoningDialectOpenAIResponsesItemV1) {
+				t.Fatalf("replay-enabled backend must claim the responses dialect, got %v", viaSupport.Dialects)
+			}
+			if got := contains(viaSupport, aipapi.ReasoningDialectOpenResponsesItemV1); got != tt.wantOpenResponses {
+				t.Fatalf("openresponses claimed = %v, want %v, dialects = %v", got, tt.wantOpenResponses, viaSupport.Dialects)
+			}
+		})
 	}
 }
 

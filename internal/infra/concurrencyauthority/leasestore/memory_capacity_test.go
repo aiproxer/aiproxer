@@ -3,6 +3,7 @@ package leasestore
 import (
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -29,7 +30,7 @@ func TestMemoryCapacityMatchesRawRowsAcrossUpdates(t *testing.T) {
 	dimensions := []domain.Dimensions{{}, {Principal: scope.Known("principal")}}
 	rules := []string{"rule", " padded rule "}
 	ids := []string{"", " ", "lease", " lease ", "\tlease", "other"}
-	exclusions := []map[string]struct{}{nil, {"": {}}, {"lease": {}}, {"lease": {}, "other": {}}}
+	exclusions := [][]string{nil, {""}, {"lease"}, {"lease", "other"}, {"lease", "lease", "other"}}
 	rng := rand.New(rand.NewPCG(1, 19))
 
 	state.mu.Lock()
@@ -49,7 +50,7 @@ func TestMemoryCapacityMatchesRawRowsAcrossUpdates(t *testing.T) {
 								if !strings.HasPrefix(key, prefix) || row.RuleID != rule || string(row.Dimensions.Key()) != dimKey {
 									continue
 								}
-								if _, excluded := exclude[strings.TrimSpace(row.LeaseID)]; !excluded && row.IsLive(now) {
+								if !slices.Contains(exclude, strings.TrimSpace(row.LeaseID)) && row.IsLive(now) {
 									want++
 								}
 							}

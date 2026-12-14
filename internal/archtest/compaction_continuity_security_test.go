@@ -157,8 +157,8 @@ func TestCompactionContinuitySecurity_ExtractorEgressIsSanitizedAndContentBounde
 	if req.SessionMode != auxiliary.SessionModeDetached || req.Call == nil || req.Call.ToolChoice.Mode != aipapi.ToolChoiceNone {
 		t.Fatalf("child request lost detached/no-tools policy: %+v", req)
 	}
-	if req.Call.Messages != nil || len(req.Call.Instructions) != 1 || len(req.Call.Items) != 1 {
-		t.Fatalf("extractor must build nil Messages, one fixed instruction and one user item: %+v", req.Call)
+	if !req.Call.HasItemAuthority() || len(req.Call.Instructions) != 1 || len(req.Call.Items) != 1 {
+		t.Fatalf("extractor must build item authority, one fixed instruction and one user item: %+v", req.Call)
 	}
 	instruction, item := req.Call.Instructions[0], req.Call.Items[0]
 	if instruction.Role != aipapi.RoleSystem || !reflect.DeepEqual(instruction.Parts, []aipapi.Part{aipapi.TextPart(extractor.SystemPrompt)}) {
@@ -203,9 +203,10 @@ func TestCompactionContinuitySecurity_DetectorOwnsSignatureAndBoundaryIdentity(t
 	t.Parallel()
 	d := compactiondetect.New(compactiondetect.Config{})
 	meta := compaction.PreservationMeta{TraceID: "detector-trace", ALegID: "detector-a-leg"}
-	call := aipapi.Call{Messages: []aipapi.Message{{
-		Role:  aipapi.RoleUser,
-		Parts: []aipapi.Part{aipapi.TextPart("context checkpoint compaction")},
+	call := aipapi.Call{Items: []aipapi.Item{{
+		Kind:    aipapi.ItemKindMessage,
+		Role:    aipapi.RoleUser,
+		Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "context checkpoint compaction"}},
 	}}}
 	preview := d.PreviewRequest(meta, call)
 	if preview.Kind != compaction.PreviewStartCandidate || preview.RuleID == "" {

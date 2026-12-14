@@ -22,6 +22,7 @@ import (
 // only its reuse leases. The active generation's stream and query plane remain
 // usable, and no active physical resource is cleaned up or invalidated.
 func TestBackendResourceGeneration_CandidateRollbackReuseFailure(t *testing.T) {
+	t.Parallel()
 	fixture := newBackendResourceFixture(t)
 	active := fixture.compile(t, backendResourceCandidate(t, 0, nil), false)
 	registerBackendResourceGenerationCleanup(t, active)
@@ -66,6 +67,7 @@ func TestBackendResourceGeneration_CandidateRollbackReuseFailure(t *testing.T) {
 // acquired physical identities. The old generation's identities and claims
 // remain current and usable after the candidate ledger rolls back.
 func TestBackendResourceGeneration_CandidateRollbackChangedFailure(t *testing.T) {
+	t.Parallel()
 	fixture := newBackendResourceFixture(t)
 	active := fixture.compile(t, backendResourceCandidate(t, 0, nil), false)
 	registerBackendResourceGenerationCleanup(t, active)
@@ -110,6 +112,7 @@ func TestBackendResourceGeneration_CandidateRollbackChangedFailure(t *testing.T)
 // early. A candidate removes one row, disables another, and changes one
 // same-ID config while the old generation remains retained.
 func TestBackendResourceGeneration_RetainedOldClaimsOnRemoveDisableAndChange(t *testing.T) {
+	t.Parallel()
 	fixture := newBackendResourceFixture(t)
 	active := fixture.compile(t, backendResourceCandidate(t, 0, nil), false)
 	registerBackendResourceGenerationCleanup(t, active)
@@ -165,6 +168,7 @@ func TestBackendResourceGeneration_RetainedOldClaimsOnRemoveDisableAndChange(t *
 // registry/catalog, routing projection, lifecycle context, and ledger remain
 // generation-local across actual CompileGeneration calls.
 func TestBackendResourceGeneration_LocalProjectionsRemainDistinct(t *testing.T) {
+	t.Parallel()
 	fixture := newBackendResourceFixture(t)
 	old := compileBackendResourceProjectionGeneration(t, fixture, backendResourceCandidateWithRoute(t, "synthetic-000:fake-model"))
 	registerBackendResourceGenerationCleanup(t, old)
@@ -220,6 +224,7 @@ func TestBackendResourceGeneration_LocalProjectionsRemainDistinct(t *testing.T) 
 // lifecycle mutation counters stay flat while generation-local model inventory
 // queries may run, and pooled backend values expose no lifecycle bypass.
 func TestBackendResourceGeneration_ReuseHitIsQueryOnly(t *testing.T) {
+	t.Parallel()
 	fixture := newBackendResourceFixture(t)
 	active := fixture.compile(t, backendResourceCandidate(t, 0, nil), false)
 	registerBackendResourceGenerationCleanup(t, active)
@@ -338,8 +343,9 @@ func assertGenerationBackendQuery(t *testing.T, backend execBackendForGeneration
 }
 
 func TestCompositionFixtures_DefaultToItemAuthority(t *testing.T) {
+	t.Parallel()
 	call := backendResourceCall("probe")
-	if !call.HasItemAuthority() || call.Messages != nil {
+	if !call.HasItemAuthority() {
 		t.Fatalf("ordinary resource fixture must use only ordered authority: %+v", call)
 	}
 	if len(call.Items) != 1 || call.Items[0].Kind != aipapi.ItemKindMessage || call.Items[0].Role != aipapi.RoleUser || len(call.Items[0].Content) != 1 || call.Items[0].Content[0].Text != "retained" {

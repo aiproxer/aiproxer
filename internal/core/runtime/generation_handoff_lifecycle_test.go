@@ -641,7 +641,7 @@ func newGenerationHandoffFixture(t *testing.T, provider authority.RequestProvide
 		}
 	}
 	proc, err := terminalworkapp.NewProcessor(store, reg, terminalworkapp.Config{
-		OwnerID: "recovery", ClaimTTL: time.Minute, ClaimLimit: 10, Clock: phase45Clock{t: clock},
+		OwnerID: "recovery", ClaimTTL: time.Minute, ClaimLimit: 10, Clock: Clock{t: clock},
 		GenerationPins: pins,
 	})
 	if err != nil {
@@ -837,7 +837,7 @@ func TestRequestAuthority_DurableHandoffReleasesLiveGenerationUntilRecoveryDrain
 	}
 	proc, err := terminalworkapp.NewProcessor(store, reg, terminalworkapp.Config{
 		OwnerID: "recovery", ClaimTTL: time.Minute, ClaimLimit: 10,
-		Clock: phase45Clock{t: clock},
+		Clock: Clock{t: clock},
 		OnTerminalDone: func(rec terminalwork.WorkRecord) {
 			defer func() { _ = recover() }()
 			gid, perr := strconv.ParseInt(strings.TrimSpace(rec.Versions.ExecutableGenerationID()), 10, 64)

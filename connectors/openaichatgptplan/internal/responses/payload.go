@@ -211,9 +211,10 @@ func projectionError(reason ProjectionReason, field, detail string) error {
 // the public route always streams, and a non-streaming client is a downstream
 // collection concern.
 //
-// The canonical call is read through its own authority. Call.Items wins when
-// the item authority is present, and Call.Instructions/Call.Messages otherwise;
-// the projector never rebuilds one authority from the other.
+// The canonical call is read through the item authority. A legacy call is
+// converted once through the checked legacy projection (see
+// entry normalization), so both authorities project the same items and
+// neither is rebuilt from the other downstream.
 //
 // A call the public route cannot represent is refused with a ProjectionError
 // and never projected partially. Spec task 4.3 adds the preview request policy
@@ -230,6 +231,23 @@ func ProjectCall(in ProjectInput) (WireRequest, error) {
 	}
 	if err := checkProjectableEnvelope(call); err != nil {
 		return WireRequest{}, err
+	}
+	if !call.HasItemAuthority() && call.Decision == nil && len(aipapi.NormalizedItems(call)) > len(call.Instructions) {
+		proj := call
+		proj.Instructions = nil
+		adapted, err := aipapi.AdaptCallForCandidate(proj, aipapi.LegacyProjectionTarget{
+			Caps:                     aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems, aipapi.CapabilityOpaqueExtensions),
+			SupportsOpaqueExtensions: true,
+		})
+		if err != nil {
+			return WireRequest{}, projectionError(ProjectionReasonItemKind, "Items", err.Error())
+		}
+		if !adapted.HasItemAuthority() {
+			return WireRequest{}, projectionError(ProjectionReasonItemKind, "Items", (&aipapi.ValidationError{Field: "Messages", Message: "at least one message is required"}).Error())
+		}
+		instructions := call.Instructions
+		call = adapted
+		call.Instructions = instructions
 	}
 	instructions, err := projectInstructions(call)
 	if err != nil {
@@ -363,9 +381,12 @@ func projectReasoning(options aipapi.GenerationOptions) *wireReasoning {
 // nothing. The blocks are joined with "\n\n": the instruction blocks first, in
 // Call.Instructions order, and then the system blocks, in conversation order,
 // wherever they sit in the conversation. No system-role item is emitted as an
-// input item - the public route rejects it.
+// input item - the public route rejects it. Legacy calls reach here with
+// only their system messages converted to items (instructions stay in the
+// envelope), so system blocks fold through the item loop in conversation
+// order after the instruction blocks.
 func projectInstructions(call aipapi.Call) (string, error) {
-	blocks := make([]string, 0, len(call.Instructions)+len(call.Messages))
+	blocks := make([]string, 0, len(call.Instructions)+len(call.Items))
 	appendBlock := func(block string) {
 		if block != "" {
 			blocks = append(blocks, block)
@@ -373,16 +394,6 @@ func projectInstructions(call aipapi.Call) (string, error) {
 	}
 	for i, msg := range call.Instructions {
 		block, err := textBlockFromParts(msg.Parts, fmt.Sprintf("Instructions[%d]", i), ProjectionReasonInstructions)
-		if err != nil {
-			return "", err
-		}
-		appendBlock(block)
-	}
-	for i, msg := range call.Messages {
-		if msg.Role != aipapi.RoleSystem {
-			continue
-		}
-		block, err := textBlockFromParts(msg.Parts, fmt.Sprintf("Messages[%d]", i), ProjectionReasonSystemContent)
 		if err != nil {
 			return "", err
 		}

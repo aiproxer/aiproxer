@@ -17,7 +17,7 @@ func TestCallValidate_sizeLimitFieldPaths(t *testing.T) {
 	t.Parallel()
 
 	okPart := func() aipapi.Part { return aipapi.TextPart("ok") }
-	validMessages := []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{okPart()}}}
+	validItems := []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "ok"}}}}
 
 	cases := []struct {
 		name  string
@@ -25,24 +25,24 @@ func TestCallValidate_sizeLimitFieldPaths(t *testing.T) {
 		field string
 	}{
 		{
-			name: "message part text",
-			call: aipapi.Call{Messages: []aipapi.Message{
+			name: "instruction part text",
+			call: aipapi.Call{Instructions: []aipapi.Message{
 				{Role: aipapi.RoleUser, Parts: []aipapi.Part{okPart()}},
 				{Role: aipapi.RoleUser, Parts: []aipapi.Part{okPart(), aipapi.TextPart(strings.Repeat("x", aipapi.MaxPartTextBytes+1))}},
-			}},
-			field: "Messages[1].Parts[1].Text",
+			}, Items: validItems},
+			field: "Instructions[1].Parts[1].Text",
 		},
 		{
-			name: "message part image ref",
-			call: aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{
+			name: "instruction part image ref",
+			call: aipapi.Call{Instructions: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{
 				Kind:     aipapi.PartImageRef,
 				ImageRef: strings.Repeat("r", aipapi.MaxRefStringBytes+1),
-			}}}}},
-			field: "Messages[0].Parts[0].ImageRef",
+			}}}}, Items: validItems},
+			field: "Instructions[0].Parts[0].ImageRef",
 		},
 		{
 			name: "instruction part file mime",
-			call: aipapi.Call{Messages: validMessages, Instructions: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{
+			call: aipapi.Call{Items: validItems, Instructions: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{
 				Kind:     aipapi.PartFileRef,
 				FileRef:  "file:///tmp/x",
 				FileMIME: strings.Repeat("m", aipapi.MaxRefStringBytes+1),
@@ -50,38 +50,38 @@ func TestCallValidate_sizeLimitFieldPaths(t *testing.T) {
 			field: "Instructions[0].Parts[0].FileMIME",
 		},
 		{
-			name: "message part tool call id",
-			call: aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{
+			name: "instruction part tool call id",
+			call: aipapi.Call{Instructions: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{
 				Kind:       aipapi.PartToolResult,
 				ToolCallID: strings.Repeat("c", aipapi.MaxRefStringBytes+1),
-			}}}}},
-			field: "Messages[0].Parts[0].ToolCallID",
+			}}}}, Items: validItems},
+			field: "Instructions[0].Parts[0].ToolCallID",
 		},
 		{
-			name: "message part tool result text",
-			call: aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleTool, Parts: []aipapi.Part{{
+			name: "instruction part tool result text",
+			call: aipapi.Call{Instructions: []aipapi.Message{{Role: aipapi.RoleTool, Parts: []aipapi.Part{{
 				Kind:       aipapi.PartToolResult,
 				ToolCallID: "call_text",
 				Text:       strings.Repeat("x", aipapi.MaxPartTextBytes+1),
-			}}}}},
-			field: "Messages[0].Parts[0].Text",
+			}}}}, Items: validItems},
+			field: "Instructions[0].Parts[0].Text",
 		},
 		{
-			name: "message part json content",
-			call: aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{
+			name: "instruction part json content",
+			call: aipapi.Call{Instructions: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{
 				Kind:    aipapi.PartJSON,
 				Content: json.RawMessage(strings.Repeat("1", aipapi.MaxPartJSONBytes+1)),
-			}}}}},
-			field: "Messages[0].Parts[0].Content",
+			}}}}, Items: validItems},
+			field: "Instructions[0].Parts[0].Content",
 		},
 		{
 			name:  "tool name whitespace",
-			call:  aipapi.Call{Messages: validMessages, Tools: []aipapi.ToolDef{{Name: " fn"}}},
+			call:  aipapi.Call{Items: validItems, Tools: []aipapi.ToolDef{{Name: " fn"}}},
 			field: "Tools[0].Name",
 		},
 		{
 			name: "tool description",
-			call: aipapi.Call{Messages: validMessages, Tools: []aipapi.ToolDef{
+			call: aipapi.Call{Items: validItems, Tools: []aipapi.ToolDef{
 				{Name: "a"},
 				{Name: "b", Description: strings.Repeat("d", aipapi.MaxToolDescriptionBytes+1)},
 			}},
@@ -89,7 +89,7 @@ func TestCallValidate_sizeLimitFieldPaths(t *testing.T) {
 		},
 		{
 			name: "tool parameters",
-			call: aipapi.Call{Messages: validMessages, Tools: []aipapi.ToolDef{
+			call: aipapi.Call{Items: validItems, Tools: []aipapi.ToolDef{
 				{Name: "a"},
 				{Name: "b"},
 				{Name: "c", Parameters: json.RawMessage(strings.Repeat("p", aipapi.MaxToolParametersBytes+1))},
@@ -119,20 +119,23 @@ func TestCallValidate_sizeLimitFieldPaths(t *testing.T) {
 }
 
 // TestCallValidate_toolResultTextBoundary pins the canonical tool-result text
-// bound. The ABI now preserves this carrier, so admission must not accept a
-// payload that the legacy message carrier never bounded.
+// bound.
 func TestCallValidate_toolResultTextBoundary(t *testing.T) {
 	t.Parallel()
-	atLimit := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleTool, Parts: []aipapi.Part{{
-		Kind:       aipapi.PartToolResult,
-		ToolCallID: "call_text",
-		Text:       strings.Repeat("x", aipapi.MaxPartTextBytes),
-	}}}}}
+	validItems := []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "ok"}}}}
+	atLimit := aipapi.Call{
+		Instructions: []aipapi.Message{{Role: aipapi.RoleTool, Parts: []aipapi.Part{{
+			Kind:       aipapi.PartToolResult,
+			ToolCallID: "call_text",
+			Text:       strings.Repeat("x", aipapi.MaxPartTextBytes),
+		}}}},
+		Items: validItems,
+	}
 	if err := atLimit.Validate(); err != nil {
 		t.Fatalf("tool-result text exactly at the canonical bound must be accepted: %v", err)
 	}
 	overLimit := atLimit
-	overLimit.Messages = []aipapi.Message{{Role: aipapi.RoleTool, Parts: []aipapi.Part{{
+	overLimit.Instructions = []aipapi.Message{{Role: aipapi.RoleTool, Parts: []aipapi.Part{{
 		Kind:       aipapi.PartToolResult,
 		ToolCallID: "call_text",
 		Text:       strings.Repeat("x", aipapi.MaxPartTextBytes+1),
@@ -142,7 +145,7 @@ func TestCallValidate_toolResultTextBoundary(t *testing.T) {
 		t.Fatal("tool-result text over the canonical bound must be refused")
 	}
 	var ve *aipapi.ValidationError
-	if !errors.As(err, &ve) || ve.Field != "Messages[0].Parts[0].Text" {
-		t.Fatalf("validation error=%v, want Messages[0].Parts[0].Text", err)
+	if !errors.As(err, &ve) || ve.Field != "Instructions[0].Parts[0].Text" {
+		t.Fatalf("validation error=%v, want Instructions[0].Parts[0].Text", err)
 	}
 }

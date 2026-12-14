@@ -280,11 +280,11 @@ func TestSeamItemDigests_InstructionsLeadTrajectory(t *testing.T) {
 	key := seamTestKey()
 	base := aipapi.Call{
 		Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("sys")}}},
-		Messages:     []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Items:        runtimeEnvelopedItems(aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}),
 	}
 	changed := aipapi.Call{
 		Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("CHANGED-sys")}}},
-		Messages:     []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Items:        runtimeEnvelopedItems(aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}),
 	}
 	first := seamItemDigests(base, key)
 	second := seamItemDigests(changed, key)

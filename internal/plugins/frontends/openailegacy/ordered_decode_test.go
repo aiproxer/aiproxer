@@ -68,7 +68,7 @@ func TestOrderedChatPartialMalformedCallKeepsUnavailableCoverage(t *testing.T) {
 		t.Run(path.name, func(t *testing.T) {
 			d := path.decoded
 			require.NoError(t, d.Call.Validate())
-			require.Empty(t, d.Call.Messages)
+			require.True(t, d.Call.HasItemAuthority())
 			require.Empty(t, d.Call.Instructions)
 			require.Len(t, d.Call.Items, 3)
 			for i, want := range []struct {

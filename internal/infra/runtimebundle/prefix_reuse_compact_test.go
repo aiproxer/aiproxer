@@ -19,24 +19,28 @@ func compactHistoryBody(history []string, temperature float64) string {
 
 func compactCallContents(t *testing.T, call aipapi.Call) []string {
 	t.Helper()
-	out := make([]string, 0, len(call.Messages))
-	for i, message := range call.Messages {
-		if len(message.Parts) != 1 {
-			t.Fatalf("message %d parts=%d", i, len(message.Parts))
+	normalized := aipapi.NormalizedItems(call)
+	out := make([]string, 0, len(normalized))
+	for i, item := range normalized {
+		if item.Kind != aipapi.ItemKindMessage {
+			t.Fatalf("item %d kind=%s, want message", i, item.Kind)
 		}
-		part := message.Parts[0]
+		if len(item.Content) != 1 {
+			t.Fatalf("item %d content=%d", i, len(item.Content))
+		}
+		part := item.Content[0]
 		if part.TextBlob == nil {
 			out = append(out, part.Text)
 			continue
 		}
 		r, err := part.TextBlob.Open()
 		if err != nil {
-			t.Fatalf("message %d blob open: %v", i, err)
+			t.Fatalf("item %d blob open: %v", i, err)
 		}
 		payload, readErr := io.ReadAll(r)
 		closeErr := r.Close()
 		if readErr != nil || closeErr != nil {
-			t.Fatalf("message %d blob read=%v close=%v", i, readErr, closeErr)
+			t.Fatalf("item %d blob read=%v close=%v", i, readErr, closeErr)
 		}
 		out = append(out, string(payload))
 	}

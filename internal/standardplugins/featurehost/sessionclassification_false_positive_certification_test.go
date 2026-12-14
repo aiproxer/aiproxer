@@ -623,12 +623,12 @@ func (o *falsePositiveDeliveryObserver) Handle(
 	for _, tool := range call.Tools {
 		delivery.ToolNames = append(delivery.ToolNames, tool.Name)
 	}
-	for _, message := range call.Messages {
-		if message.Role != aipapi.RoleUser {
+	for _, item := range call.Items {
+		if item.Kind != aipapi.ItemKindMessage || item.Role != aipapi.RoleUser {
 			continue
 		}
-		for _, part := range message.Parts {
-			if part.Kind == aipapi.PartText && part.Text != "" {
+		for _, part := range item.Content {
+			if part.Kind == aipapi.ContentPartText && part.Text != "" {
 				delivery.UserText = append(delivery.UserText, part.Text)
 			}
 		}
@@ -962,7 +962,7 @@ func falsePositiveCall(
 	decisive *decisiveRule,
 	history int,
 ) *aipapi.Call {
-	messages := make([]aipapi.Message, 0, history+1)
+	items := make([]aipapi.Item, 0, history+1)
 	// The accumulated history exists to prove requirement 3.8: an unknown turn
 	// whose transcript is large must be evaluated from bounded current-turn
 	// metadata, so the outcome cannot depend on the history.
@@ -971,14 +971,16 @@ func falsePositiveCall(
 		if i%2 == 1 {
 			role = aipapi.RoleAssistant
 		}
-		messages = append(messages, aipapi.Message{
-			Role:  role,
-			Parts: []aipapi.Part{aipapi.TextPart(fmt.Sprintf("turn %d of earlier conversation", i))},
+		items = append(items, aipapi.Item{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    role,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: fmt.Sprintf("turn %d of earlier conversation", i)}},
 		})
 	}
-	messages = append(messages, aipapi.Message{
-		Role:  aipapi.RoleUser,
-		Parts: []aipapi.Part{aipapi.TextPart(falsePositivePromptFor(c))},
+	items = append(items, aipapi.Item{
+		Kind:    aipapi.ItemKindMessage,
+		Role:    aipapi.RoleUser,
+		Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: falsePositivePromptFor(c)}},
 	})
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: falsePositiveRoute(c)},
@@ -986,7 +988,7 @@ func falsePositiveCall(
 			ClientSessionID: clientSessionID,
 			ResumeToken:     resumeToken,
 		},
-		Messages: messages,
+		Items: items,
 		Invocation: aipapi.Invocation{
 			Operation:       aipapi.OperationOpenAIResponses,
 			ClientUserAgent: falsePositiveIdentity(c, decisive),

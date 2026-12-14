@@ -83,8 +83,8 @@ func NewWithReferenceEndpoint(baseURL string) (*Service, error) {
 // evidence, not a price.
 func (s *Service) Describe(context.Context) (backendplugin.PluginDescriptor, error) {
 	return backendplugin.PluginDescriptor{
-		ProtocolMajor: backendplugin.ProtocolMajorV1,
-		ProtocolMinor: backendplugin.ProtocolMinorCancellationHandshake,
+		ProtocolMajor: backendplugin.ProtocolMajorV2,
+		ProtocolMinor: backendplugin.ProtocolMinorRawToolResult,
 		PluginID:      PluginID,
 		Version:       Version,
 		BuildID:       BuildID,
@@ -102,12 +102,15 @@ func (s *Service) Describe(context.Context) (backendplugin.PluginDescriptor, err
 		//
 		// exact_openresponses_fields is deliberately NOT advertised: the SIWC
 		// preview route does not accept exact Responses fields, so claiming
-		// that feature would promise semantics this build cannot honor. Ordered
-		// items and proxy-owned session authority are likewise not advertised.
+		// that feature would promise semantics this build cannot honor. Proxy-owned
+		// session authority is likewise not advertised; ordered items are advertised
+		// because protocol major 2 requires them.
 		Features: []backendplugin.Feature{
+			{Name: backendplugin.FeatureRawToolResult},
 			{Name: backendplugin.FeatureCancellationHandshake},
 			{Name: backendplugin.FeatureAccountingEvidence},
 			{Name: backendplugin.FeatureSemanticExtensions},
+			{Name: backendplugin.FeatureOrderedItems},
 		},
 		Factories: []backendplugin.FactoryDescriptor{{
 			Kind:        FactoryKind,

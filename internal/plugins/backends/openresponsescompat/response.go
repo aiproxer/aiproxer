@@ -67,6 +67,7 @@ func resourceToEvents(id string, resource *proto.WireResponseResource, limits Re
 	events := []aipapi.Event{{Kind: aipapi.EventResponseStarted}}
 
 	var textBytes, reasoningBytes int
+	messageOpen := false
 	for i, w := range resource.Output {
 		item, err := proto.DecodeItem(w, proto.DefaultLimits())
 		if err != nil {
@@ -80,6 +81,7 @@ func resourceToEvents(id string, resource *proto.WireResponseResource, limits Re
 				return nil, native, err
 			}
 			events = append(events, evs...)
+			messageOpen = true
 			textBytes += added
 			if textBytes > limits.MaxTextBytes {
 				return nil, native, fmt.Errorf("%s: %w", id, limitError("response_text", textBytes, limits.MaxTextBytes))
@@ -88,6 +90,14 @@ func resourceToEvents(id string, resource *proto.WireResponseResource, limits Re
 			evs, added, err := toolCallOutputEvents(id, item)
 			if err != nil {
 				return nil, native, err
+			}
+			// Mirror the streaming mapper: the canonical sequence contract
+			// requires an open message frame before tool-call events, and a
+			// JSON resource may carry a function_call item with no preceding
+			// message item.
+			if !messageOpen {
+				events = append(events, aipapi.Event{Kind: aipapi.EventMessageStarted})
+				messageOpen = true
 			}
 			events = append(events, evs...)
 			textBytes += added
@@ -101,6 +111,10 @@ func resourceToEvents(id string, resource *proto.WireResponseResource, limits Re
 			evs, added, err := reasoningOutputEvents(id, item)
 			if err != nil {
 				return nil, native, err
+			}
+			if !messageOpen {
+				events = append(events, aipapi.Event{Kind: aipapi.EventMessageStarted})
+				messageOpen = true
 			}
 			events = append(events, evs...)
 			reasoningBytes += added

@@ -101,7 +101,7 @@ func TestRuntimeBatch2Fixtures_DefaultToItemAuthority(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			call := tc.call
-			if !call.HasItemAuthority() || len(call.Messages) != 0 || len(call.Instructions) != 0 {
+			if !call.HasItemAuthority() || len(call.Instructions) != 0 {
 				t.Fatalf("ordinary fixture must use only ordered authority: %+v", call)
 			}
 			if len(call.Items) != len(tc.texts) {

@@ -545,7 +545,10 @@ func (e *Executor) evaluateCandidate(
 			return candidateEvaluationOutcome{rejection: candidateRejection{kind: rejectAdminDisabled}}, nil
 		}
 	}
-	attempt := aipapi.CloneCall(rf.baseline)
+	// Per-candidate scratch within this request: transforms may replace
+	// Tools wholesale on this clone's own slice, never Parameters bytes
+	// in place, so the frozen baseline's schema bytes can be shared.
+	attempt := cloneCallSharingToolParameters(rf.baseline)
 	if e.MaxPendingWireEvents > 0 {
 		attempt.MaxPendingWireEvents = e.MaxPendingWireEvents
 	}
@@ -1118,43 +1121,46 @@ func (e *Executor) openAttemptTx(
 		tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, usagelimit.ReleaseKindAdmissionFailure, usageevidence.LegOutcomeNeverStarted, err, "")
 		return err
 	}
-	var adaptedCall aipapi.Call
-	var adaptationPositions []aipapi.AuthorityPosition
-	var adaptErr error
-	if conversationprojection.DirectiveStateFromContext(hookCtx) != nil && aipapi.RequiresProjectionAdaptation(openCall, projTarget.Caps) {
-		adaptedCall, adaptationPositions, adaptErr = aipapi.AdaptCallForCandidateWithPositions(aipapi.CloneCall(openCall), projTarget)
-	} else {
-		adaptedCall, adaptErr = aipapi.AdaptCallForCandidate(aipapi.CloneCall(openCall), projTarget)
-	}
+	// Candidate feasibility gate (retained with owners 2601-09-01/2601-10):
+	// identity adaptation surfaces a legacy-representability error before
+	// backend open for candidates without ordered-item support. The adapted
+	// result is the unchanged call and becomes the wire call; it is not a
+	// verification input.
+	// AdaptCallForCandidate returns its input unchanged as the wire call;
+	// the clone shares only immutable Parameters bytes with openCall
+	// while every other field stays deep-cloned for projection safety.
+	adaptedCall, adaptErr := aipapi.AdaptCallForCandidate(cloneCallSharingToolParameters(openCall), projTarget)
 	if adaptErr != nil {
 		tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, usagelimit.ReleaseKindAdmissionFailure, usageevidence.LegOutcomeNeverStarted, nil, "")
 		return adaptErr
 	}
-	// Verify candidate adaptation preserved full projection (never_backend absent, steering exact count/order/placement).
-	// The same pass returns the adapted positions of injected entries, so the
-	// instruction-identity feed never reuses pre-adaptation indexes or rescans
-	// the call to locate volatile emissions.
-	var adaptedInjectedPositions []conversationprojection.InjectedPosition
+	// Verify the ordered call directly against full projection (never_backend
+	// absent, steering exact count/order/placement). The same pass returns the
+	// ordered positions of injected entries, so the instruction-identity feed
+	// never reuses pre-verification indexes or rescans the call to locate
+	// volatile emissions.
+	var orderedInjectedPositions []conversationprojection.InjectedPosition
 	if len(tx.reqFacts.conversationSnapshot.NeverBackend) > 0 || len(tx.reqFacts.conversationProvenance) > 0 || len(reassertProvenance) > 0 {
 		provForVerify := reassertProvenance
 		if len(provForVerify) == 0 {
 			provForVerify = tx.reqFacts.conversationProvenance
 		}
-		positions, verr := conversationprojection.VerifyAdaptationPreservesProjectionWithPositions(openCall, adaptedCall, tx.reqFacts.conversationSnapshot, provForVerify)
+		positions, verr := conversationprojection.VerifyOrderedProjectionWithPositions(openCall, tx.reqFacts.conversationSnapshot, provForVerify)
 		if verr != nil {
 			if obs := e.conversationViewObserver(); obs != nil {
 				safeObserver{obs: obs}.OnProjectionFailure(conversationprojection.StageFinal)
 			}
 			tx.rollbackSimple(ctx, sdkterminal.CommandPreBackendDenial, usagelimit.ReleaseKindAdmissionFailure, usageevidence.LegOutcomeNeverStarted, nil, "")
-			return fmt.Errorf("executor: conversation view adaptation integrity: %w", verr)
+			return fmt.Errorf("executor: conversation view projection integrity: %w", verr)
 		}
-		adaptedInjectedPositions = positions
+		orderedInjectedPositions = positions
 	}
 	if aipapi.RequiresProjectionAdaptation(openCall, projTarget.Caps) {
-		conversationprojection.ApplyDirectiveAdaptation(hookCtx, openCall, adaptedCall, adaptationPositions, adaptedInjectedPositions)
+		conversationprojection.ApplyDirectiveVerification(hookCtx, openCall, orderedInjectedPositions)
 	}
 	wireCall := adaptedCall
 	truncationLost := stripUnsupportedResponsesTruncation(&wireCall, dialect)
+	storeLost := stripUnsupportedResponsesStore(&wireCall, dialect)
 	wireCall.Session.ClientSessionID = ""
 	wireCall.Session.ContinuityKey = ""
 	wireCall.Session.AuthoritativeSessionID = ""
@@ -1505,9 +1511,7 @@ func (e *Executor) openAttemptTx(
 	tx.observeModelFallbackDispatch(openCtx, c.Primary, err)
 	if !isPreparedSendNotDispatched(err) {
 		e.reportCandidateFieldLoss(openCtx, tx.reqFacts.traceID, c, fieldLossReport)
-		if truncationLost {
-			e.noteCandidateProtocolDegradation(openCtx, tx.reqFacts.traceID, c, "post_request_hooks", diag.DegradedResponsesTruncation)
-		}
+		e.noteResponsesControlLosses(openCtx, tx.reqFacts.traceID, c, truncationLost, storeLost)
 		for _, loss := range postHook.generationControls.actualLossesForCall(wireCall) {
 			e.noteCandidateProtocolDegradation(openCtx, tx.reqFacts.traceID, c, "post_request_hooks", loss)
 		}
@@ -1646,12 +1650,12 @@ func (e *Executor) openAttemptTx(
 		// authority adaptation, because each of those can change the
 		// instruction prefix the backend caches. Volatile steering emissions
 		// are excluded by positions re-resolved in that final call, never by
-		// pre-adaptation indexes. A failure to prove the placement, or to
+		// pre-verification indexes. A failure to prove the placement, or to
 		// marshal an instruction, yields no identity rather than a fabricated
 		// one, so a leg with no identity leaves the diagnostic's comparison
 		// baseline untouched.
 		if e != nil && e.SystemPromptDigestEnabled && !e.SystemPromptDigestKey.IsZero() {
-			if volatile, ok := volatileEmissionIndices(adaptedInjectedPositions, tx.reqFacts.conversationSnapshot); ok {
+			if volatile, ok := volatileEmissionIndices(orderedInjectedPositions, tx.reqFacts.conversationSnapshot); ok {
 				if digest, ok := systemPromptDigestReusing(wireCall, volatile, e.SystemPromptDigestKey, instructionLeaves); ok {
 					tx.promptCache.systemPromptDigest = digest
 				}

@@ -1,7 +1,9 @@
 package config_test
 
 import (
+	"runtime"
 	"testing"
+	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/config"
 )
@@ -22,8 +24,11 @@ func TestValidate_serverLimitsDefaultsApplied(t *testing.T) {
 	if err := config.Validate(cfg); err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Server.MaxConcurrentDecodes != config.DefaultMaxConcurrentDecodes {
-		t.Fatalf("MaxConcurrentDecodes = %d, want %d", cfg.Server.MaxConcurrentDecodes, config.DefaultMaxConcurrentDecodes)
+	if cfg.Server.MaxConcurrentDecodes != 0 {
+		t.Fatalf("MaxConcurrentDecodes = %d, want 0 (unstamped; EffectiveMaxConcurrentDecodes applies the core-proportional default)", cfg.Server.MaxConcurrentDecodes)
+	}
+	if got, want := cfg.Server.EffectiveMaxConcurrentDecodes(), max(32, 4*runtime.GOMAXPROCS(0)); got != want {
+		t.Fatalf("EffectiveMaxConcurrentDecodes() = %d, want %d", got, want)
 	}
 	if cfg.Server.MaxInflightDecodeBytes != config.DefaultMaxInflightDecodeBytes {
 		t.Fatalf("MaxInflightDecodeBytes = %d, want %d", cfg.Server.MaxInflightDecodeBytes, config.DefaultMaxInflightDecodeBytes)
@@ -77,6 +82,9 @@ func TestValidate_serverLimitsNegativeRejected(t *testing.T) {
 		{"concurrent", config.ServerConfig{MaxConcurrentDecodes: -1}},
 		{"inflight", config.ServerConfig{MaxInflightDecodeBytes: -1}},
 		{"pending", config.ServerConfig{MaxPendingWireEvents: -1}},
+		{"decode_waiters", config.ServerConfig{MaxDecodeWaiters: ptrIntForTest(-1)}},
+		{"decode_wait", config.ServerConfig{MaxDecodeWait: "bogus"}},
+		{"decode_wait_zero", config.ServerConfig{MaxDecodeWait: "0s"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -109,12 +117,74 @@ func TestValidate_serverLimitsExplicitCustomPreserved(t *testing.T) {
 	}
 }
 
+func ptrIntForTest(v int) *int { return &v }
+
+// Not parallel: pins process-wide GOMAXPROCS to exercise the formula edges.
+func TestServerConfig_effectiveMaxConcurrentDecodesFormula(t *testing.T) {
+	prev := runtime.GOMAXPROCS(0)
+	t.Cleanup(func() { runtime.GOMAXPROCS(prev) })
+
+	for _, tc := range []struct {
+		gomaxprocs int
+		want       int
+	}{
+		{1, 32},
+		{8, 32},
+		{9, 36},
+		{16, 64},
+	} {
+		runtime.GOMAXPROCS(tc.gomaxprocs)
+		s := config.ServerConfig{}
+		if got := s.EffectiveMaxConcurrentDecodes(); got != tc.want {
+			t.Fatalf("GOMAXPROCS=%d: EffectiveMaxConcurrentDecodes() = %d, want %d", tc.gomaxprocs, got, tc.want)
+		}
+		// Explicit configuration always wins over the formula.
+		s.MaxConcurrentDecodes = 7
+		if got := s.EffectiveMaxConcurrentDecodes(); got != 7 {
+			t.Fatalf("GOMAXPROCS=%d explicit: EffectiveMaxConcurrentDecodes() = %d, want 7", tc.gomaxprocs, got)
+		}
+	}
+}
+
+func TestServerConfig_effectiveDecodeQueueLimits(t *testing.T) {
+	t.Parallel()
+
+	unset := config.ServerConfig{}
+	if got := unset.EffectiveMaxDecodeWaiters(); got != config.DefaultMaxDecodeWaiters {
+		t.Fatalf("unset EffectiveMaxDecodeWaiters() = %d, want %d", got, config.DefaultMaxDecodeWaiters)
+	}
+	if got := unset.EffectiveMaxDecodeWait(); got != config.DefaultMaxDecodeWait {
+		t.Fatalf("unset EffectiveMaxDecodeWait() = %v, want %v", got, config.DefaultMaxDecodeWait)
+	}
+
+	strict := config.ServerConfig{MaxDecodeWaiters: ptrIntForTest(0), MaxDecodeWait: "500ms"}
+	if got := strict.EffectiveMaxDecodeWaiters(); got != 0 {
+		t.Fatalf("explicit zero EffectiveMaxDecodeWaiters() = %d, want 0 (strict fail-fast)", got)
+	}
+	if got := strict.EffectiveMaxDecodeWait(); got != 500*time.Millisecond {
+		t.Fatalf("EffectiveMaxDecodeWait() = %v, want 500ms", got)
+	}
+
+	custom := config.ServerConfig{MaxDecodeWaiters: ptrIntForTest(42)}
+	if got := custom.EffectiveMaxDecodeWaiters(); got != 42 {
+		t.Fatalf("EffectiveMaxDecodeWaiters() = %d, want 42", got)
+	}
+
+	negative := config.ServerConfig{MaxDecodeWaiters: ptrIntForTest(-3), MaxDecodeWait: "-1s"}
+	if got := negative.EffectiveMaxDecodeWaiters(); got != 0 {
+		t.Fatalf("negative EffectiveMaxDecodeWaiters() = %d, want 0 clamped (strict)", got)
+	}
+	if got := negative.EffectiveMaxDecodeWait(); got != config.DefaultMaxDecodeWait {
+		t.Fatalf("negative EffectiveMaxDecodeWait() = %v, want %v default", got, config.DefaultMaxDecodeWait)
+	}
+}
+
 func TestServerConfig_effectiveLimitsBeforeValidate(t *testing.T) {
 	t.Parallel()
 
 	s := config.ServerConfig{}
-	if got := s.EffectiveMaxConcurrentDecodes(); got != config.DefaultMaxConcurrentDecodes {
-		t.Fatalf("EffectiveMaxConcurrentDecodes() = %d, want %d", got, config.DefaultMaxConcurrentDecodes)
+	if got, want := s.EffectiveMaxConcurrentDecodes(), max(32, 4*runtime.GOMAXPROCS(0)); got != want {
+		t.Fatalf("EffectiveMaxConcurrentDecodes() = %d, want %d", got, want)
 	}
 	if got := s.EffectiveMaxInflightDecodeBytes(); got != config.DefaultMaxInflightDecodeBytes {
 		t.Fatalf("EffectiveMaxInflightDecodeBytes() = %d, want %d", got, config.DefaultMaxInflightDecodeBytes)

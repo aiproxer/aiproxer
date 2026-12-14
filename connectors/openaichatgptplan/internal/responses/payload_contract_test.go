@@ -170,9 +170,7 @@ func contractGate(implemented bool, redSwitch bool) contractGateState {
 func projectionImplemented() bool {
 	_, err := responses.ProjectCall(responses.ProjectInput{
 		Call: aipapi.Call{
-			Messages: []aipapi.Message{
-				{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("probe")}},
-			},
+			Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "probe"}}}},
 		},
 		Model: fixtureModel,
 	})

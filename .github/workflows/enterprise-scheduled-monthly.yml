@@ -22,3 +22,5 @@ jobs:
     uses: ./.github/workflows/enterprise-verification.yml
     with:
       lane: ${{ matrix.lane }}
+    secrets:
+      OSS_EXPORT_ENTERPRISE_READ_TOKEN: ${{ secrets.OSS_EXPORT_ENTERPRISE_READ_TOKEN }}

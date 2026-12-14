@@ -11,7 +11,7 @@ import (
 // Claims (golang-testing): policy matrix pins log_skip softening only
 // reasoning_replay, hard reject under reject/empty, lossless passthrough,
 // and hard other-capabilities (req 1.1, 1.2, 1.5); strip tests pin
-// clone-only byte-identical order-preserved removal per authority with no-op
+// clone-only byte-identical order-preserved removal with no-op
 // when absent (req 2.1-2.3). Every row is mutant-checked (see report).
 
 func TestNegotiateWithAttemptPolicy_Matrix(t *testing.T) {
@@ -61,44 +61,6 @@ func TestNegotiateWithAttemptPolicy_Matrix(t *testing.T) {
 	}
 }
 
-func TestStripReasoningForAttempt_RemovesOnlyReasoningParts(t *testing.T) {
-	t.Parallel()
-	call := aipapi.Call{
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("start")}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartJSON, ToolCallID: "cA", ToolName: "w", Content: []byte(`{"type":"function_call"}`)}}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-				{Kind: aipapi.PartReasoning, Reasoning: &aipapi.ReasoningPart{Dialect: aipapi.ReasoningDialectOpenAIResponsesItemV1, Text: "secret-thought", Opaque: json.RawMessage(`{"id":"rs_1"}`)}},
-			}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartJSON, ToolCallID: "cB", ToolName: "w", Content: []byte(`{"type":"function_call"}`)}}},
-			{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "cA", Content: []byte(`"ok-a"`)}}},
-			{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "cB", Content: []byte(`"ok-b"`)}}},
-		},
-	}
-	if !aipapi.StripReasoningForAttempt(&call) {
-		t.Fatal("strip must report true when reasoning parts were removed")
-	}
-	if len(call.Messages) != 5 {
-		t.Fatalf("messages must drop only the reasoning message, got %d", len(call.Messages))
-	}
-	if got := call.Messages[1].Parts[0].ToolCallID; got != "cA" {
-		t.Fatalf("message order must be preserved, got %q", got)
-	}
-	if got := call.Messages[2].Parts[0].ToolCallID; got != "cB" {
-		t.Fatalf("message order must be preserved, got %q", got)
-	}
-	for _, m := range call.Messages {
-		for _, p := range m.Parts {
-			if p.Kind == aipapi.PartReasoning {
-				t.Fatalf("no PartReasoning may remain: %+v", m)
-			}
-		}
-	}
-	if err := call.Validate(); err != nil {
-		t.Fatalf("stripped call must stay valid: %v", err)
-	}
-}
-
 func TestStripReasoningForAttempt_ItemAuthorityDissolvesReasoningItems(t *testing.T) {
 	t.Parallel()
 	call := aipapi.Call{
@@ -142,12 +104,12 @@ func TestStripReasoningForAttempt_ItemAuthorityDissolvesReasoningItems(t *testin
 func TestStripReasoningForAttempt_NoReasoningNoOp(t *testing.T) {
 	t.Parallel()
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	if aipapi.StripReasoningForAttempt(&call) {
 		t.Fatal("strip must report false when nothing was removed")
 	}
-	if len(call.Messages) != 1 || call.Messages[0].Parts[0].Text != "hi" {
-		t.Fatalf("no-op strip must leave the call untouched: %+v", call.Messages)
+	if len(call.Items) != 1 || call.Items[0].Content[0].Text != "hi" {
+		t.Fatalf("no-op strip must leave the call untouched: %+v", call.Items)
 	}
 }

@@ -485,7 +485,7 @@ func stageFixture(t *testing.T, name string) *trust.VerifiedArtifact {
 	m := sdkmanifest.Manifest{
 		Schema: sdkmanifest.SchemaV1, PluginID: "com.aiproxer.processhost." + name,
 		Version: "0.0.1", BuildID: "test",
-		Executable: rel, SHA256: hex.EncodeToString(sum[:]), ProtocolMajor: 1,
+		Executable: rel, SHA256: hex.EncodeToString(sum[:]), ProtocolMajor: backendplugin.ProtocolMajorV2,
 		Platforms: []sdkmanifest.Platform{{OS: runtime.GOOS, Arch: runtime.GOARCH}},
 		Exports: []sdkmanifest.Export{{
 			Kind: name + "-fixture", CredentialMode: backendplugin.CredentialModeNone,

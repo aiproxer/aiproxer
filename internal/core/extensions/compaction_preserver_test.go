@@ -80,7 +80,7 @@ func (*idCountingPreserver) BeforeResponseRelease(context.Context, *aipapi.Event
 }
 
 func preservationCall() *aipapi.Call {
-	return &aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "hi"}}}}}
+	return &aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}}}
 }
 
 func TestRunCompactionPreserverBeforeRequest_orderedTransactionalFailOpen(t *testing.T) {
@@ -90,22 +90,22 @@ func TestRunCompactionPreserverBeforeRequest_orderedTransactionalFailOpen(t *tes
 	ps := []compaction.Preserver{
 		requestPreserver{preservingCallback{id: "one", before: func(c *aipapi.Call) error {
 			order = append(order, "one")
-			c.Messages[0].Parts[0].Text += "-one"
+			c.Items[0].Content[0].Text += "-one"
 			return nil
 		}}},
 		requestPreserver{preservingCallback{id: "error", before: func(c *aipapi.Call) error {
 			order = append(order, "error")
-			c.Messages[0].Parts[0].Text += "-error"
+			c.Items[0].Content[0].Text += "-error"
 			return errors.New("preserver failed")
 		}}},
 		requestPreserver{preservingCallback{id: "panic", before: func(c *aipapi.Call) error {
 			order = append(order, "panic")
-			c.Messages[0].Parts[0].Text += "-panic"
+			c.Items[0].Content[0].Text += "-panic"
 			panic("preserver panic")
 		}}},
 		requestPreserver{preservingCallback{id: "last", before: func(c *aipapi.Call) error {
 			order = append(order, "last")
-			c.Messages[0].Parts[0].Text += "-last"
+			c.Items[0].Content[0].Text += "-last"
 			return nil
 		}}},
 	}
@@ -115,7 +115,7 @@ func TestRunCompactionPreserverBeforeRequest_orderedTransactionalFailOpen(t *tes
 	if !reflect.DeepEqual(order, []string{"one", "error", "panic", "last"}) {
 		t.Fatalf("order=%v", order)
 	}
-	if got := call.Messages[0].Parts[0].Text; got != "hi-one-last" {
+	if got := call.Items[0].Content[0].Text; got != "hi-one-last" {
 		t.Fatalf("call text=%q; failed callbacks must roll back", got)
 	}
 }
@@ -126,19 +126,18 @@ func TestRunCompactionPreserverBeforeRequest_invalidMutationRestoresExactCall(t 
 	prior := aipapi.CloneCall(*call)
 	ps := []compaction.Preserver{
 		requestPreserver{preservingCallback{id: "invalid", before: func(c *aipapi.Call) error {
-			c.Messages = nil
 			c.Items = []aipapi.Item{}
 			return nil
 		}}},
 		requestPreserver{preservingCallback{id: "ok", before: func(c *aipapi.Call) error {
-			c.Messages[0].Parts[0].Text += "-ok"
+			c.Items[0].Content[0].Text += "-ok"
 			return nil
 		}}},
 	}
 	if err := extensions.RunCompactionPreserverBeforeRequest(context.Background(), nil, nil, ps, call, compaction.RequestPreview{}, compaction.PreservationMeta{}, compaction.Services{}); err != nil {
 		t.Fatal(err)
 	}
-	prior.Messages[0].Parts[0].Text += "-ok"
+	prior.Items[0].Content[0].Text += "-ok"
 	if !reflect.DeepEqual(*call, prior) {
 		t.Fatalf("call=%#v want exact restored baseline then successful mutation %#v", *call, prior)
 	}
@@ -149,16 +148,16 @@ func TestRunCompactionPreserverBeforeRequest_preservesEmptyPresenceOnRollback(t 
 	call := preservationCall()
 	call.Tools = []aipapi.ToolDef{}
 	call.Extensions = map[string]json.RawMessage{}
-	call.Messages[0].Parts[0].Content = json.RawMessage{}
+	call.Instructions = []aipapi.Message{}
 	original := aipapi.CloneCall(*call)
-	original.Messages[0].Parts[0].Content = json.RawMessage{}
+	original.Instructions = []aipapi.Message{}
 	original.Tools = []aipapi.ToolDef{}
 	original.Extensions = map[string]json.RawMessage{}
 	if err := extensions.RunCompactionPreserverBeforeRequest(context.Background(), nil, nil, []compaction.Preserver{
 		requestPreserver{preservingCallback{id: "error", before: func(c *aipapi.Call) error {
 			c.Tools = nil
 			c.Extensions = nil
-			c.Messages[0].Parts[0].Content = nil
+			c.Instructions = nil
 			return errors.New("rollback")
 		}}},
 	}, call, compaction.RequestPreview{}, compaction.PreservationMeta{}, compaction.Services{}); err != nil {
@@ -206,13 +205,13 @@ func TestRunCompactionPreserverRequestOpened_isolatedAndFailOpen(t *testing.T) {
 	seen := make([]string, 0, 2)
 	ps := []compaction.Preserver{
 		openedPreserver{preservingCallback{id: "mutator", opened: func(c aipapi.Call, evs []compaction.Event) error {
-			seen = append(seen, c.Messages[0].Parts[0].Text+":"+evs[0].TransactionID)
-			c.Messages[0].Parts[0].Text = "mutated"
+			seen = append(seen, c.Items[0].Content[0].Text+":"+evs[0].TransactionID)
+			c.Items[0].Content[0].Text = "mutated"
 			evs[0].TransactionID = "changed"
 			return errors.New("ignored")
 		}}},
 		openedPreserver{preservingCallback{id: "next", opened: func(c aipapi.Call, evs []compaction.Event) error {
-			seen = append(seen, c.Messages[0].Parts[0].Text+":"+evs[0].TransactionID)
+			seen = append(seen, c.Items[0].Content[0].Text+":"+evs[0].TransactionID)
 			return nil
 		}}},
 	}

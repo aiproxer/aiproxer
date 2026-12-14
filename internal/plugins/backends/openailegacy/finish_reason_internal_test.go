@@ -1,39 +1,22 @@
 package openailegacy
 
 import (
+	"bytes"
 	"context"
 	"io"
+	"strings"
 	"testing"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
-	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/packages/ssestream"
 )
-
-// scriptedChatDecoderLegacy replays a fixed list of chat-completion SSE payloads
-// and then reports end of stream.
-type scriptedChatDecoderLegacy struct {
-	payloads []string
-	pos      int
-}
-
-func (d *scriptedChatDecoderLegacy) Event() ssestream.Event {
-	if d.pos >= len(d.payloads) {
-		return ssestream.Event{}
-	}
-	ev := ssestream.Event{Data: []byte(d.payloads[d.pos])}
-	d.pos++
-	return ev
-}
-
-func (d *scriptedChatDecoderLegacy) Next() bool   { return d.pos < len(d.payloads) }
-func (d *scriptedChatDecoderLegacy) Close() error { return nil }
-func (d *scriptedChatDecoderLegacy) Err() error   { return nil }
 
 func drainLegacyTerminal(t *testing.T, payloads []string) aipapi.Event {
 	t.Helper()
-	sdk := ssestream.NewStream[openai.ChatCompletionChunk](&scriptedChatDecoderLegacy{payloads: payloads}, nil)
-	es := NewChatStream(sdk, 0)
+	var body strings.Builder
+	for _, payload := range payloads {
+		body.WriteString("data: " + payload + "\n\n")
+	}
+	es := newChatStream(newLeanSSESource(io.NopCloser(bytes.NewReader([]byte(body.String()))), nil), 0, nil, false)
 	defer func() { _ = es.Close() }()
 
 	var terminal aipapi.Event
@@ -92,6 +75,15 @@ func TestChatStream_terminalFinishReason(t *testing.T) {
 			payloads: []string{
 				`{"id":"c","object":"chat.completion.chunk","created":0,"model":"m","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_ab","type":"function","function":{"name":"get_weather","arguments":"{}"}}]},"finish_reason":null}]}`,
 				`{"id":"c","object":"chat.completion.chunk","created":0,"model":"m","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}`,
+			},
+		},
+		{
+			name:       "length_inside_tool_call",
+			wantStatus: "incomplete",
+			wantFinish: "length",
+			payloads: []string{
+				`{"id":"c","object":"chat.completion.chunk","created":0,"model":"m","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_ab","type":"function","function":{"name":"get_weather","arguments":"{\"city\":"}}]},"finish_reason":null}]}`,
+				`{"id":"c","object":"chat.completion.chunk","created":0,"model":"m","choices":[{"index":0,"delta":{},"finish_reason":"length"}]}`,
 			},
 		},
 		{

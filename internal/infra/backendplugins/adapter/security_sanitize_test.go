@@ -17,7 +17,7 @@ func TestAdversarial_UnknownPluginEventKindRejected(t *testing.T) {
 	fake := &testkit.FakeService{Mode: testkit.ModeUnknownEventKind}
 	inst, err := fake.Configure(context.Background(), backendplugin.ConfigureRequest{
 		InstanceID: "unk", FactoryKind: "fake",
-		Negotiation:   backendplugin.Negotiation{Compatible: true},
+		Negotiation:   backendplugin.Negotiation{Compatible: true, NegotiatedMajor: backendplugin.ProtocolMajorV2, PluginMajor: backendplugin.ProtocolMajorV2, EnabledFeatures: []string{backendplugin.FeatureOrderedItems}},
 		RuntimePolicy: backendplugin.RuntimePolicy{DisableTransportRetries: true},
 	})
 	if err != nil {
@@ -48,7 +48,7 @@ func TestAdversarial_PluginTerminalErrorRedactsSecrets(t *testing.T) {
 	fake := &testkit.FakeService{Mode: testkit.ModeSecretTerminal}
 	inst, err := fake.Configure(context.Background(), backendplugin.ConfigureRequest{
 		InstanceID: "sec", FactoryKind: "fake",
-		Negotiation:   backendplugin.Negotiation{Compatible: true},
+		Negotiation:   backendplugin.Negotiation{Compatible: true, NegotiatedMajor: backendplugin.ProtocolMajorV2, PluginMajor: backendplugin.ProtocolMajorV2, EnabledFeatures: []string{backendplugin.FeatureOrderedItems}},
 		RuntimePolicy: backendplugin.RuntimePolicy{DisableTransportRetries: true},
 	})
 	if err != nil {

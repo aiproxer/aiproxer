@@ -12,9 +12,11 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/infra/httpclient"
 	"github.com/aiproxer/aiproxer/internal/pluginreg"
+	"github.com/aiproxer/aiproxer/internal/plugins/backends/alibabatokenplanintl"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/anthropic"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/bedrock"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/gemini"
+	"github.com/aiproxer/aiproxer/internal/plugins/backends/metaai"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/openailegacy"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/openairesponses"
 	"github.com/aiproxer/aiproxer/internal/standardplugins"
@@ -106,6 +108,8 @@ func credentialedBackendCandidates(keys standardplugins.UpstreamAPIKeys, awsEnv 
 		{openailegacy.ID, "OPENAI_API_KEY", keys.OpenAI},
 		{anthropic.ID, "ANTHROPIC_API_KEY", keys.Anthropic},
 		{gemini.ID, "GEMINI_API_KEY", keys.Gemini},
+		{alibabatokenplanintl.ID, "ALIBABA_TOKEN_PLAN_API_KEY", keys.AlibabaTokenPlan},
+		{metaai.ID, "META_AI_API_KEY", keys.MetaAI},
 	}
 	candidates := make([]backendCandidate, 0, len(staticBackends)+1)
 	skipped := make([]skipReport, 0, len(staticBackends)+1)

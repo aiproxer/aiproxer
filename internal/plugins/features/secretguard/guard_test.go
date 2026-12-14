@@ -217,33 +217,6 @@ func validateProvenanceCall(t *testing.T, call *aipapi.Call) {
 	}
 }
 
-func provenanceMessageCall(secret string) aipapi.Call {
-	return aipapi.Call{
-		Instructions: []aipapi.Message{{
-			Role:  aipapi.RoleSystem,
-			Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "instruction " + secret}},
-		}},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{
-				{Kind: aipapi.PartText, Text: "prompt " + secret},
-				{Kind: aipapi.PartJSON, Content: json.RawMessage(fmt.Sprintf(`{"api_key":%q}`, secret))},
-				// Tool metadata cannot override trusted user provenance.
-				{Kind: aipapi.PartJSON, ToolCallID: "model-call", ToolName: "lookup", Content: json.RawMessage(fmt.Sprintf(`{"argument":%q}`, secret))},
-			}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "assistant " + secret}, {Kind: aipapi.PartJSON, ToolCallID: "assistant-call", ToolName: "lookup", Content: json.RawMessage(fmt.Sprintf(`{"argument":%q}`, secret))}}},
-			{Role: aipapi.RoleTool, Parts: []aipapi.Part{
-				{Kind: aipapi.PartText, Text: "tool output " + secret},
-				{Kind: aipapi.PartJSON, ToolCallID: "model-call", ToolName: "lookup", Content: json.RawMessage(fmt.Sprintf(`{"result":%q}`, secret))},
-			}},
-		},
-		Tools: []aipapi.ToolDef{{
-			Name:        "lookup-" + secret,
-			Description: "tool definition " + secret,
-			Parameters:  json.RawMessage(fmt.Sprintf(`{"default":%q}`, secret)),
-		}},
-	}
-}
-
 func provenanceItemCall(secret string) aipapi.Call {
 	return aipapi.Call{Items: []aipapi.Item{
 		{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "assistant history " + secret}}},
@@ -279,7 +252,7 @@ func provenanceExcludedOnlyCall(authority string, secret string) aipapi.Call {
 	}
 	return aipapi.Call{
 		Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "instruction " + secret}}}},
-		Messages:     []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartJSON, ToolCallID: "model-call", ToolName: "lookup", Content: json.RawMessage(fmt.Sprintf(`{"argument":%q}`, secret))}}}, {Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "assistant " + secret}}}},
+		Items:        []aipapi.Item{{Kind: aipapi.ItemKindToolCall, ID: "m1", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "model-call", Name: "lookup", Arguments: string(json.RawMessage(fmt.Sprintf(`{"argument":%q}`, secret)))}}, {Kind: aipapi.ItemKindMessage, ID: "m2", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "assistant " + secret}}}},
 		Tools:        []aipapi.ToolDef{{Name: "lookup-" + secret, Description: "tool definition " + secret, Parameters: json.RawMessage(fmt.Sprintf(`{"default":%q}`, secret))}},
 	}
 }
@@ -289,29 +262,21 @@ func assertProvenanceExcludedFieldsUnchanged(t *testing.T, before, after aipapi.
 	if !reflect.DeepEqual(before.Instructions, after.Instructions) || !reflect.DeepEqual(before.Tools, after.Tools) {
 		t.Fatal("instructions or tool definitions changed")
 	}
-	if authority == "items" {
-		if len(before.Items) != len(after.Items) || !reflect.DeepEqual(before.Items[0], after.Items[0]) || !reflect.DeepEqual(before.Items[3], after.Items[3]) || !reflect.DeepEqual(before.Items[5], after.Items[5]) {
-			t.Fatal("excluded item content changed")
-		}
-		return
-	}
-	if len(before.Messages) != len(after.Messages) || !reflect.DeepEqual(before.Messages[1], after.Messages[1]) {
-		t.Fatal("excluded message content changed")
+	if len(before.Items) != len(after.Items) || !reflect.DeepEqual(before.Items[0], after.Items[0]) || !reflect.DeepEqual(before.Items[3], after.Items[3]) || !reflect.DeepEqual(before.Items[5], after.Items[5]) {
+		t.Fatal("excluded item content changed")
 	}
 }
 
 func assertProvenanceEligibleRedacted(t *testing.T, call aipapi.Call, secret, authority string) {
 	t.Helper()
-	if authority == "items" {
-		parts := call.Items[1].Content
-		if strings.Contains(parts[0].Text, secret) || strings.Contains(parts[1].Text, secret) || strings.Contains(call.Items[2].Content[0].Text, secret) || strings.Contains(call.Items[2].Content[1].Text, secret) || strings.Contains(call.Items[4].ToolResult.Output, secret) || strings.Contains(call.Items[6].ToolResult.Parts[0].Text, secret) || strings.Contains(call.Items[6].ToolResult.Parts[1].Text, secret) {
-			t.Fatal("eligible item content retained the secret")
-		}
-		return
+	parts := call.Items[1].Content
+	if strings.Contains(parts[0].Text, secret) || strings.Contains(parts[1].Text, secret) || strings.Contains(call.Items[2].Content[0].Text, secret) || strings.Contains(call.Items[2].Content[1].Text, secret) || strings.Contains(call.Items[4].ToolResult.Output, secret) || strings.Contains(call.Items[6].ToolResult.Parts[0].Text, secret) || strings.Contains(call.Items[6].ToolResult.Parts[1].Text, secret) {
+		t.Fatal("eligible item content retained the secret")
 	}
 }
 
 func TestGuard_ProvenanceMatrixPreservesExcludedContentAcrossActions(t *testing.T) {
+	t.Parallel()
 	secret := testkit.SyntheticGitHubPAT
 	exact := newExactStub(secret, "GITHUB_TOKEN", sdk.SourceCategoryProxyEnv)
 	betterLeaks := newProvenanceBetterLeaksServices(t)
@@ -320,12 +285,7 @@ func TestGuard_ProvenanceMatrixPreservesExcludedContentAcrossActions(t *testing.
 			for _, action := range []string{ActionBlock, ActionLog, ActionRedact} {
 				name := detector + "/" + authority + "/" + action
 				t.Run(name, func(t *testing.T) {
-					var call aipapi.Call
-					if authority == "items" {
-						call = provenanceItemCall(secret)
-					} else {
-						call = provenanceMessageCall(secret)
-					}
+					call := provenanceItemCall(secret)
 					validateProvenanceCall(t, &call)
 					before := aipapi.CloneCall(call)
 					decision, err := NewGuard(Config{Action: action}).Evaluate(t.Context(), &call, sdk.Meta{}, provenanceServices(detector, exact, betterLeaks))
@@ -337,14 +297,8 @@ func TestGuard_ProvenanceMatrixPreservesExcludedContentAcrossActions(t *testing.
 						t.Fatal("eligible secret produced no findings")
 					}
 					allowed := map[string]bool{}
-					if authority == "items" {
-						for _, location := range []string{"items[1].content[0]", "items[1].content[1]", "items[2].content[0]", "items[2].content[1]", "items[4].tool_result.output", "items[6].tool_result.parts[0]", "items[6].tool_result.parts[1]"} {
-							allowed[location] = true
-						}
-					} else {
-						for _, location := range []string{"messages[0].parts[0]", "messages[0].parts[1]", "messages[0].parts[2]", "messages[2].parts[0]", "messages[2].parts[1]"} {
-							allowed[location] = true
-						}
+					for _, location := range []string{"items[1].content[0]", "items[1].content[1]", "items[2].content[0]", "items[2].content[1]", "items[4].tool_result.output", "items[6].tool_result.parts[0]", "items[6].tool_result.parts[1]"} {
+						allowed[location] = true
 					}
 					for _, finding := range decision.Findings {
 						if !allowed[finding.Location] {
@@ -375,6 +329,7 @@ func TestGuard_ProvenanceMatrixPreservesExcludedContentAcrossActions(t *testing.
 }
 
 func TestGuard_ExcludedOnlyProvenancePassesWithoutBudgetAdmission(t *testing.T) {
+	t.Parallel()
 	secret := testkit.SyntheticGitHubPAT
 	exact := newExactStub(secret, "GITHUB_TOKEN", sdk.SourceCategoryProxyEnv)
 	betterLeaks := newProvenanceBetterLeaksServices(t)

@@ -465,7 +465,7 @@ func (r rtxAppendNamed) ID() string                      { return r.id }
 func (rtxAppendNamed) Order() int                        { return 0 }
 func (rtxAppendNamed) FailureMode() sdkhooks.FailureMode { return sdkhooks.FailOpen }
 func (rtxAppendNamed) Handle(_ context.Context, call *aipapi.Call, _ request.RequestMeta, _ request.Services) error {
-	call.Messages[0].Parts[0].Text += "!"
+	call.Items[0].Content[0].Text += "!"
 	return nil
 }
 
@@ -495,8 +495,8 @@ func TestRunToolCatalogFilterStage_EmitsPerFilterMutationEvidence(t *testing.T) 
 	obs := &runnerEvidenceObserver{}
 	ctx := withRunnerEvidence(context.Background(), obs)
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
-		Tools:    []aipapi.ToolDef{{Name: "orig"}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
+		Tools: []aipapi.ToolDef{{Name: "orig"}},
 	}
 	if err := extensions.RunToolCatalogFilterStage(ctx, nil, nil,
 		[]toolcatalog.Filter{runnerCatalogMutate{id: "cat-add"}},

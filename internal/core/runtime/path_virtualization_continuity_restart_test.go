@@ -411,9 +411,9 @@ func contAssertCanonicalContinuationShape(t *testing.T, call *aipapi.Call) {
 	if !call.HasItemAuthority() {
 		t.Fatal("fixture: the continuation request must carry item authority, not legacy message authority")
 	}
-	if len(call.Messages) != 0 || len(call.Instructions) != 0 {
-		t.Fatalf("fixture: materialization CLEARS the legacy authorities (pkg/aipsdk/continuation/materialize.go:60-61): messages=%d instructions=%d",
-			len(call.Messages), len(call.Instructions))
+	if len(call.Instructions) != 0 {
+		t.Fatalf("fixture: materialization CLEARS the legacy authorities (pkg/aipsdk/continuation/materialize.go:60-61): instructions=%d",
+			len(call.Instructions))
 	}
 	// The retained history must really carry a path-bearing tool call, or the continued
 	// turn would have no surface for requirement 6.4 to be about.
@@ -748,9 +748,20 @@ func contSelectedPath(t *testing.T, call *aipapi.Call) string {
 func contSelectedPaths(t *testing.T, call *aipapi.Call) (string, bool) {
 	t.Helper()
 	documents := 0
-	for _, item := range call.Items {
+	for _, item := range aipapi.NormalizedItems(*call) {
 		if item.ToolCall == nil || len(item.ToolCall.Arguments) == 0 {
-			continue
+			// Legacy-projected tool calls surface as JSON content parts.
+			legacyJSON := ""
+			for _, cp := range item.Content {
+				if cp.Kind == aipapi.ContentPartJSON && cp.Text != "" {
+					legacyJSON = cp.Text
+					break
+				}
+			}
+			if legacyJSON == "" {
+				continue
+			}
+			item.ToolCall = &aipapi.ToolCallItem{Arguments: legacyJSON}
 		}
 		documents++
 		if documents > 1 {
@@ -768,29 +779,6 @@ func contSelectedPaths(t *testing.T, call *aipapi.Call) (string, bool) {
 			t.Fatalf("fixture: the published argument document must carry a readable selected path field")
 		}
 		return selected, true
-	}
-	for _, msg := range call.Messages {
-		for _, part := range msg.Parts {
-			if part.Kind != aipapi.PartJSON || part.ToolCallID == "" || len(part.Content) == 0 {
-				continue
-			}
-			documents++
-			if documents > 1 {
-				t.Fatalf("fixture: a canonical call must carry exactly ONE path-bearing tool call, or the alias comparison is ambiguous: documents=%d", documents)
-			}
-			if !json.Valid(part.Content) {
-				t.Fatalf("fixture: the published argument document must be one complete JSON value: bytes=%d", len(part.Content))
-			}
-			var fields map[string]json.RawMessage
-			if err := json.Unmarshal(part.Content, &fields); err != nil {
-				t.Fatalf("fixture: the published argument document must be a JSON object: error_type=%T", err)
-			}
-			var selected string
-			if json.Unmarshal(fields[expPathField], &selected) != nil {
-				t.Fatalf("fixture: the published argument document must carry a readable selected path field")
-			}
-			return selected, true
-		}
 	}
 	return "", false
 }

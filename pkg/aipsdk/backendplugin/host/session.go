@@ -167,7 +167,7 @@ func DialConfiguredSession(ctx context.Context, conn net.Conn, instanceID, facto
 	}()
 	client := backendpluginv1.NewBackendPluginClient(gc)
 	offer := backendplugin.ProtocolOffer{
-		Major: 1, Minor: backendplugin.ProtocolMinorStreamingBlobs,
+		Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorRawToolResult,
 		Features: []backendplugin.Feature{
 			{Name: backendplugin.FeatureExactReasoningParts},
 			{Name: backendplugin.FeatureOrderedItems},
@@ -180,6 +180,7 @@ func DialConfiguredSession(ctx context.Context, conn net.Conn, instanceID, facto
 			{Name: backendplugin.FeatureCancellationHandshake},
 			{Name: backendplugin.FeatureReasoningEffortValues},
 			{Name: backendplugin.FeatureStreamingBlobs},
+			{Name: backendplugin.FeatureRawToolResult},
 			{Name: backendplugin.FeatureConfiguredInvocationFrames},
 			// The host-bound economic evidence contract is additive and never
 			// required: a peer that predates it keeps negotiating the older
@@ -193,20 +194,22 @@ func DialConfiguredSession(ctx context.Context, conn net.Conn, instanceID, facto
 	if err != nil {
 		return nil, backendplugin.ResolvedProfile{}, fmt.Errorf("host: negotiation offer: %w", err)
 	}
-	neg, err := client.Negotiate(ctx, negotiateRequest)
+	resp, err := client.Negotiate(ctx, negotiateRequest)
 	if err != nil {
 		return nil, backendplugin.ResolvedProfile{}, fmt.Errorf("host: negotiate: %w", err)
 	}
-	if !neg.GetCompatible() {
-		return nil, backendplugin.ResolvedProfile{}, fmt.Errorf("host: negotiate incompatible: %s", neg.GetRejectReason())
+	if !resp.GetCompatible() {
+		return nil, backendplugin.ResolvedProfile{}, fmt.Errorf("host: negotiate incompatible: %w: %s", backendplugin.ErrIncompatibleMajor, resp.GetRejectReason())
 	}
-	negotiated, err := backendplugin.NegotiationFromNegotiateResponse(neg)
+	negotiated, err := backendplugin.NegotiationFromNegotiateResponse(resp)
 	if err != nil {
 		return nil, backendplugin.ResolvedProfile{}, fmt.Errorf("host: negotiate response: %w", err)
 	}
+	negotiated.NegotiatedMajor = negotiated.PluginMajor
 	if err := backendplugin.ValidateNegotiationResult(offer, negotiated); err != nil {
 		return nil, backendplugin.ResolvedProfile{}, fmt.Errorf("host: negotiate response validation: %w", err)
 	}
+	neg := resp
 	_, err = client.Configure(ctx, backendplugin.ConfigureRequestToProto(backendplugin.ConfigureRequest{
 		InstanceID: instanceID, FactoryKind: factoryKind, ConfigYAML: configYAML,
 		Secrets: secrets, RuntimePolicy: policy, NegotiationToken: neg.GetNegotiationToken(),
@@ -221,7 +224,7 @@ func DialConfiguredSession(ctx context.Context, conn net.Conn, instanceID, facto
 		frameCeiling = min(frameCeiling, backendplugin.DefaultMaxStreamFrameBytes)
 	}
 	s := &Session{client: client, conn: gc, instanceID: instanceID, maxClientFrameBytes: frameCeiling, lifecycle: newSessionLifecycle(), negotiation: backendplugin.Negotiation{
-		Compatible: negotiated.Compatible, NegotiatedMinor: negotiated.NegotiatedMinor,
+		Compatible: negotiated.Compatible, NegotiatedMinor: negotiated.NegotiatedMinor, NegotiatedMajor: negotiated.NegotiatedMajor,
 		EnabledFeatures: negotiatedEnabled, PluginMajor: negotiated.PluginMajor,
 		PluginMinor: negotiated.PluginMinor, PluginFeatures: negotiated.PluginFeatures, TransportPolicy: negotiated.TransportPolicy,
 	}}
@@ -385,7 +388,7 @@ func (s *Session) Execute(stream backendplugin.ExecuteStream) (err error) {
 	pumpDone := make(chan struct{})
 	go func() {
 		defer close(pumpDone)
-		report(pumpExecuteInput(ctx, s.clientFrameLimit(), stream, send))
+		report(pumpExecuteInput(ctx, s.clientFrameLimit(), s.negotiation, stream, send))
 		report(closeSend())
 	}()
 	closePump := sync.OnceFunc(func() {
@@ -585,7 +588,7 @@ func (s *Session) clientFrameLimit() uint64 {
 	return s.maxClientFrameBytes
 }
 
-func pumpExecuteInput(ctx context.Context, maxClientFrameBytes uint64, stream backendplugin.ExecuteStream, send func(*backendpluginv1.ExecuteClientFrame) error) (err error) {
+func pumpExecuteInput(ctx context.Context, maxClientFrameBytes uint64, neg backendplugin.Negotiation, stream backendplugin.ExecuteStream, send func(*backendpluginv1.ExecuteClientFrame) error) (err error) {
 	defer recoverExecutePanic("execute_input", &err)
 	for ctx.Err() == nil {
 		frame, err := stream.Recv()

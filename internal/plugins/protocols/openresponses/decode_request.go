@@ -52,25 +52,47 @@ func decodeRequest(data []byte, limits Limits, allowPlainMessages bool) (*WireRe
 		return nil, aipapi.Call{}, err
 	}
 
-	// Perform strict JSON validation for UTF-8, duplicate keys, depth, and trailing data.
-	if err := validateJSONStrictWithLimits(data, limits); err != nil {
-		return nil, aipapi.Call{}, err
-	}
-
-	decoder := jsoncodec.NewDecoder(bytes.NewReader(data))
-	decoder.UseNumber()
-
+	// One strict scan validates the body (UTF-8, duplicate keys, depth,
+	// trailing data) and, when its shape allows, also supplies the
+	// raw-field map and input item facts. The typed decode then runs over
+	// a controls envelope with the input array stripped. Any other shape
+	// takes the legacy multi-pass path below with identical errors.
+	scan, fastOK := scanRequestStrict(data, limits)
 	var rawMap map[string]jsoncodec.RawMessage
-	if err := decoder.Decode(&rawMap); err != nil {
-		return nil, aipapi.Call{}, fmt.Errorf("%w: %w", ErrDecodeFailed, err)
+	var param WireResponseParam
+	var scanFacts []*wireItemFacts
+	usedFast := false
+	if fastOK {
+		rawMap = scan.rawMapValues(data)
+		if scan.canEnvelope(data) {
+			envelope := stripInputSpan(data, scan.inputSpan)
+			if err := jsoncodec.UnmarshalValidated(envelope, &param); err == nil {
+				param.Input = data[scan.inputSpan.Offset : scan.inputSpan.Offset+scan.inputSpan.Length : scan.inputSpan.Offset+scan.inputSpan.Length]
+				scanFacts = scan.itemFacts
+				usedFast = true
+			}
+		}
+	}
+	if !usedFast {
+		if fastOK {
+			// Scan already validated strictly; only the envelope declined.
+			if err := jsoncodec.UnmarshalValidated(data, &param); err != nil {
+				return nil, aipapi.Call{}, fmt.Errorf("%w: %w", ErrDecodeFailed, err)
+			}
+		} else {
+			if err := validateJSONStrictWithLimits(data, limits); err != nil {
+				return nil, aipapi.Call{}, err
+			}
+			if err := jsoncodec.UnmarshalValidated(data, &rawMap); err != nil {
+				return nil, aipapi.Call{}, fmt.Errorf("%w: %w", ErrDecodeFailed, err)
+			}
+			if err := jsoncodec.UnmarshalValidated(data, &param); err != nil {
+				return nil, aipapi.Call{}, fmt.Errorf("%w: %w", ErrDecodeFailed, err)
+			}
+		}
 	}
 
-	// The strict pass above already proved these bytes, so the validated entry
-	// point skips a second scan.
-	var param WireResponseParam
-	if err := jsoncodec.UnmarshalValidated(data, &param); err != nil {
-		return nil, aipapi.Call{}, fmt.Errorf("%w: %w", ErrDecodeFailed, err)
-	}
+	param.RawTools = rawMap["tools"]
 
 	param.DirectiveSourceMappingComplete = true
 
@@ -141,8 +163,8 @@ func decodeRequest(data []byte, limits Limits, allowPlainMessages bool) (*WireRe
 			}
 		} else if len(trimmed) > 0 && trimmed[0] == '[' {
 			// Input is an item array
-			var wireItems []WireItem
-			if err := jsoncodec.UnmarshalValidated(trimmed, &wireItems); err != nil {
+			wireItems, err := decodeWireItems(trimmed, scanFacts)
+			if err != nil {
 				return nil, aipapi.Call{}, fmt.Errorf("%w: invalid item array input: %v", ErrDecodeFailed, err)
 			}
 			if err := ValidateItemCount(len(wireItems), limits); err != nil {

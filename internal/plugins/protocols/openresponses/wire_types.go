@@ -2,8 +2,12 @@ package openresponses
 
 import (
 	"bytes"
+	"context"
+	"slices"
+	"strings"
 	"time"
 
+	"github.com/aiproxer/aiproxer/internal/core/jsonshape"
 	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
@@ -23,23 +27,27 @@ type WireResponseParam struct {
 	Input                          jsoncodec.RawMessage `json:"input"`
 	Instructions                   *string              `json:"instructions,omitempty"`
 	Tools                          []WireTool           `json:"tools,omitempty"`
-	ToolChoice                     jsoncodec.RawMessage `json:"tool_choice,omitempty"`
-	ParallelToolCalls              *bool                `json:"parallel_tool_calls,omitempty"`
-	Temperature                    *float64             `json:"temperature,omitempty"`
-	TopP                           *float64             `json:"top_p,omitempty"`
-	MaxOutputTokens                *int                 `json:"max_output_tokens,omitempty"`
-	MaxToolCalls                   *int                 `json:"max_tool_calls,omitempty"`
-	Truncation                     *string              `json:"truncation,omitempty"`
-	Text                           jsoncodec.RawMessage `json:"text,omitempty"`
-	Reasoning                      jsoncodec.RawMessage `json:"reasoning,omitempty"`
-	Store                          *bool                `json:"store,omitempty"`
-	Background                     *bool                `json:"background,omitempty"`
-	PreviousResponseID             *string              `json:"previous_response_id,omitempty"`
-	Metadata                       jsoncodec.RawMessage `json:"metadata,omitempty"`
-	ServiceTier                    *string              `json:"service_tier,omitempty"`
-	SafetyIdentifier               *string              `json:"safety_identifier,omitempty"`
-	PromptCacheKey                 *string              `json:"prompt_cache_key,omitempty"`
-	PromptCacheRetention           *string              `json:"prompt_cache_retention,omitempty"`
+	// RawTools is the original top-level tools member bytes, when present.
+	// It lets frontends certify original declarations without re-reading the
+	// request body; it is never re-serialized.
+	RawTools             jsoncodec.RawMessage `json:"-"`
+	ToolChoice           jsoncodec.RawMessage `json:"tool_choice,omitempty"`
+	ParallelToolCalls    *bool                `json:"parallel_tool_calls,omitempty"`
+	Temperature          *float64             `json:"temperature,omitempty"`
+	TopP                 *float64             `json:"top_p,omitempty"`
+	MaxOutputTokens      *int                 `json:"max_output_tokens,omitempty"`
+	MaxToolCalls         *int                 `json:"max_tool_calls,omitempty"`
+	Truncation           *string              `json:"truncation,omitempty"`
+	Text                 jsoncodec.RawMessage `json:"text,omitempty"`
+	Reasoning            jsoncodec.RawMessage `json:"reasoning,omitempty"`
+	Store                *bool                `json:"store,omitempty"`
+	Background           *bool                `json:"background,omitempty"`
+	PreviousResponseID   *string              `json:"previous_response_id,omitempty"`
+	Metadata             jsoncodec.RawMessage `json:"metadata,omitempty"`
+	ServiceTier          *string              `json:"service_tier,omitempty"`
+	SafetyIdentifier     *string              `json:"safety_identifier,omitempty"`
+	PromptCacheKey       *string              `json:"prompt_cache_key,omitempty"`
+	PromptCacheRetention *string              `json:"prompt_cache_retention,omitempty"`
 	// Include selects additional fields to include in the response resource.
 	Include []string `json:"include,omitempty"`
 	// PresencePenalty/FrequencyPenalty/TopLogprobs are pinned standard sampling
@@ -137,6 +145,209 @@ func (w *WireItem) UnmarshalJSON(data []byte) error {
 		}
 	}
 	return nil
+}
+
+// wireItemRaw is the plain, goccy-eligible decode shape for WireItem. It
+// mirrors WireItem's wire fields except encrypted_content, which stays raw
+// so conversion can reproduce UnmarshalJSON's reasoning/compaction split
+// without a map decode, delete, re-marshal, and second decode per item.
+type wireItemRaw struct {
+	ID               string               `json:"id,omitempty"`
+	Type             *string              `json:"type,omitempty"`
+	Status           string               `json:"status,omitempty"`
+	Role             string               `json:"role,omitempty"`
+	Phase            string               `json:"phase,omitempty"`
+	Content          jsoncodec.RawMessage `json:"content,omitempty"`
+	CallID           string               `json:"call_id,omitempty"`
+	Name             string               `json:"name,omitempty"`
+	Arguments        jsoncodec.RawMessage `json:"arguments,omitempty"`
+	Output           jsoncodec.RawMessage `json:"output,omitempty"`
+	Reasoning        jsoncodec.RawMessage `json:"reasoning,omitempty"`
+	Summary          jsoncodec.RawMessage `json:"summary,omitempty"`
+	Signature        string               `json:"signature,omitempty"`
+	EncapsulatedID   string               `json:"encapsulated_id,omitempty"`
+	Dialect          string               `json:"dialect,omitempty"`
+	Implementor      string               `json:"implementor,omitempty"`
+	EncryptedContent jsoncodec.RawMessage `json:"encrypted_content,omitempty"`
+	Opaque           jsoncodec.RawMessage `json:"opaque,omitempty"`
+	Namespace        string               `json:"namespace,omitempty"`
+	Direction        string               `json:"direction,omitempty"`
+	Data             jsoncodec.RawMessage `json:"data,omitempty"`
+}
+
+// decodeWireItems decodes an input item array in one goccy pass into plain
+// wireItemRaw values, converting each to WireItem without re-marshaling.
+// Bodies whose per-item semantics the plain shape cannot reproduce exactly
+// (non-object items, case-folded duplicate keys, unscannable layouts, or a
+// plain-decode failure) fall back to the historical whole-array legacy
+// decode, which also owns the returned error.
+func decodeWireItems(data []byte, facts []*wireItemFacts) ([]WireItem, error) {
+	var raws []wireItemRaw
+	if err := jsoncodec.UnmarshalValidated(data, &raws); err != nil {
+		return decodeWireItemsLegacy(data)
+	}
+	if facts == nil {
+		f, scanOK := scanWireItemFacts(data)
+		if !scanOK {
+			return decodeWireItemsLegacy(data)
+		}
+		facts = f
+	}
+	if len(facts) != len(raws) {
+		return decodeWireItemsLegacy(data)
+	}
+	items := make([]WireItem, len(raws))
+	for i := range raws {
+		if facts[i] == nil || foldCollides(facts[i].keys) || hasFoldedExactExtractedVariant(facts[i].keys) {
+			return decodeWireItemsLegacy(data)
+		}
+		w, err := raws[i].wireItem(facts[i].keys)
+		if err != nil {
+			return nil, err
+		}
+		items[i] = w
+	}
+	return items, nil
+}
+
+func decodeWireItemsLegacy(data []byte) ([]WireItem, error) {
+	var items []WireItem
+	if err := jsoncodec.UnmarshalValidated(data, &items); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+// wireItem converts a plain decode result to WireItem, reproducing
+// UnmarshalJSON's reasoning encrypted_content presence split and
+// legacy-plain-message detection from the scanned top-level keys.
+func (r wireItemRaw) wireItem(keys []string) (WireItem, error) {
+	w := WireItem{
+		ID: r.ID, Status: r.Status, Role: r.Role, Phase: r.Phase,
+		Content: r.Content, CallID: r.CallID, Name: r.Name,
+		Arguments: r.Arguments, Output: r.Output, Reasoning: r.Reasoning,
+		Summary: r.Summary, Signature: r.Signature,
+		EncapsulatedID: r.EncapsulatedID, Dialect: r.Dialect, Implementor: r.Implementor,
+		Opaque: r.Opaque, Namespace: r.Namespace, Direction: r.Direction, Data: r.Data,
+	}
+	if r.Type != nil {
+		w.Type = *r.Type
+	}
+	w.legacyPlainMessage = isLegacyPlainMessageKeys(keys, r.Role, r.Content)
+	if w.Type == "reasoning" {
+		w.SummaryPresent = len(r.Summary) > 0
+		w.ContentPresent = len(r.Content) > 0
+	}
+	if len(r.EncryptedContent) > 0 {
+		if w.Type == "reasoning" {
+			w.ReasoningEncryptedContentPresent = true
+			w.ReasoningEncryptedContent = append(jsoncodec.RawMessage(nil), r.EncryptedContent...)
+		} else if err := jsoncodec.UnmarshalValidated(r.EncryptedContent, &w.EncryptedContent); err != nil {
+			return WireItem{}, err
+		}
+	}
+	return w, nil
+}
+
+// isLegacyPlainMessageKeys is isLegacyPlainMessage over decoded top-level
+// key names plus the already-decoded role and content values.
+func isLegacyPlainMessageKeys(keys []string, role string, content jsoncodec.RawMessage) bool {
+	if slices.Contains(keys, "type") {
+		return false
+	}
+	trimmed := bytes.TrimSpace(content)
+	if len(trimmed) == 0 || trimmed[0] != '"' {
+		return false
+	}
+	for _, key := range keys {
+		switch key {
+		case "role", "content", "id", "status":
+		default:
+			return false
+		}
+	}
+	switch role {
+	case "user", "assistant", "system":
+		return true
+	default:
+		return false
+	}
+}
+
+// hasFoldedExactExtractedVariant reports whether keys contain a
+// case-folded spelling of a field the historical decode extracted by
+// exact key (encrypted_content, summary, content presence). Plain struct
+// decode folded-matches those fields, which would change presence
+// semantics, so such items take the legacy decode path.
+func hasFoldedExactExtractedVariant(keys []string) bool {
+	for _, key := range keys {
+		for _, target := range [...]string{"encrypted_content", "summary", "content"} {
+			if key != target && strings.EqualFold(key, target) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// foldCollides reports whether two distinct decoded keys fold to the same
+// name, where plain struct decode's last-wins order can differ from the
+// historical map+marshal+alias decode.
+func foldCollides(keys []string) bool {
+	for i := range keys {
+		for j := i + 1; j < len(keys); j++ {
+			if keys[i] != keys[j] && strings.EqualFold(keys[i], keys[j]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+type wireItemFacts struct {
+	keys []string
+}
+
+// scanWireItemFacts walks the input array once, collecting each object
+// item's top-level decoded member names in order. facts[i] is nil for
+// non-object items. ok is false when the scan cannot complete.
+func scanWireItemFacts(data []byte) ([]*wireItemFacts, bool) {
+	var items []*wireItemFacts
+	var current *wireItemFacts
+	depth := 0
+	handler := jsonshape.EventHandlerFunc(func(e jsonshape.Event) error {
+		switch e.Type {
+		case jsonshape.EventObjectStart, jsonshape.EventArrayStart:
+			if depth == 1 {
+				current = &wireItemFacts{}
+				items = append(items, current)
+			}
+			depth++
+		case jsonshape.EventObjectEnd, jsonshape.EventArrayEnd:
+			depth--
+			if depth == 1 {
+				current = nil
+			}
+		case jsonshape.EventKey:
+			if depth == 2 && current != nil {
+				current.keys = append(current.keys, e.Key)
+			}
+		default:
+			if depth == 1 {
+				items = append(items, nil)
+			}
+		}
+		return nil
+	})
+	limits := jsonshape.Limits{MaxBytes: int64(len(data)), MaxDepth: 10000}.Normalized(jsonshape.RequestEnvelopeLimits())
+	scanner := jsonshape.NewScanner(context.Background(), limits, jsonshape.WithKeyEvents(), jsonshape.WithEventHandler(handler))
+	if err := scanner.Feed(data); err != nil {
+		return nil, false
+	}
+	if _, err := scanner.Finish(); err != nil {
+		return nil, false
+	}
+	return items, true
 }
 
 func isLegacyPlainMessage(raw map[string]jsoncodec.RawMessage) bool {

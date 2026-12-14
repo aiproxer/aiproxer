@@ -9,6 +9,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/anthropic"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/bedrock"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/gemini"
+	"github.com/aiproxer/aiproxer/internal/plugins/backends/metaai"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/openailegacy"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/openairesponses"
 )
@@ -211,6 +212,7 @@ func multiUserBackendApprovals() []MultiUserBackendApproval {
 		{FactoryKind: anthropic.ID, CredentialClass: MultiUserCredentialOperatorStatic, ExecutionLocation: MultiUserExecutionRemoteProvider, Reference: operatorAPIKey},
 		{FactoryKind: alibabatokenplanintl.ID, CredentialClass: MultiUserCredentialOperatorStatic, ExecutionLocation: MultiUserExecutionRemoteProvider, Reference: operatorAPIKey},
 		{FactoryKind: gemini.ID, CredentialClass: MultiUserCredentialOperatorStatic, ExecutionLocation: MultiUserExecutionRemoteProvider, Reference: operatorAPIKey},
+		{FactoryKind: metaai.ID, CredentialClass: MultiUserCredentialOperatorStatic, ExecutionLocation: MultiUserExecutionRemoteProvider, Reference: operatorAPIKey},
 		{FactoryKind: bedrock.ID, CredentialClass: MultiUserCredentialWorkload, ExecutionLocation: MultiUserExecutionRemoteProvider, Reference: workloadID},
 		// Generic compatible-provider modes: operator-configured base_url + api_key.
 		{FactoryKind: CustomOpenAILegacyCompatibleID, CredentialClass: MultiUserCredentialOperatorStatic, ExecutionLocation: MultiUserExecutionRemoteProvider, Reference: operatorAPIKey},

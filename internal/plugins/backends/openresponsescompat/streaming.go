@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/aiproxer/aiproxer/internal/infra/httpclient"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols/streamjson"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/streampeek"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/transporterr"
@@ -18,7 +19,11 @@ import (
 // The first-event peek stays inside the credential attempt so a key switch
 // ends the failed attempt before starting the next.
 func openStreamingAttempt(id string, spec BackendSpec, req *http.Request, body *streamjson.EncodedBody, maxPending int) (aipapi.ManagedEventStream, error) {
-	resp, err := body.Send(req, spec.HTTPClient.Do)
+	// The body is read until the upstream terminates the stream, so this
+	// attempt must not inherit the whole-body Client.Timeout. The view
+	// shares the exact transport; the shared spec client keeps its timeout
+	// for the non-streaming create and compaction calls.
+	resp, err := body.Send(req, httpclient.StreamingClient(spec.HTTPClient).Do)
 	resp, err = checkStreamingResponse(resp, err)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", id, err)

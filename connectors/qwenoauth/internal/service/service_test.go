@@ -49,6 +49,21 @@ func TestDescribe(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Describe: %v", err)
 	}
+	if desc.ProtocolMajor != backendplugin.ProtocolMajorV2 || desc.ProtocolMinor != backendplugin.ProtocolMinorRawToolResult {
+		t.Fatalf("protocol offer = %d.%d, want %d.%d", desc.ProtocolMajor, desc.ProtocolMinor, backendplugin.ProtocolMajorV2, backendplugin.ProtocolMinorRawToolResult)
+	}
+	hasOrderedItems := false
+	for _, feat := range desc.Features {
+		if feat.Name == backendplugin.FeatureOrderedItems {
+			hasOrderedItems = true
+			if feat.Required {
+				t.Fatalf("FeatureOrderedItems must be optional (Required false) in %v", desc.Features)
+			}
+		}
+	}
+	if !hasOrderedItems {
+		t.Fatalf("missing FeatureOrderedItems in described features %v", desc.Features)
+	}
 	if desc.PluginID != PluginID {
 		t.Fatalf("expected PluginID %q, got %q", PluginID, desc.PluginID)
 	}

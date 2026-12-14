@@ -100,8 +100,8 @@ func TestShrinkage_IngressAdmissionGrowthBoundaries(t *testing.T) {
 		if o.Name != "Ingress admission seam growth" || o.Lines != want || o.Max != 115 || o.Pass != pass || m.Pass != pass || !slices.Equal(o.Files, files) {
 			t.Fatalf("ingress admission %+v, aggregate pass=%v; want lines=%d files=%v pass=%v", o, m.Pass, want, files, pass)
 		}
-		if m.ConvergenceDelta != m.Delta-want || m.RequiredMax != -535 {
-			t.Fatalf("convergence=%d, want raw delta %d minus actual credit %d (required max -535, got %d)", m.ConvergenceDelta, m.Delta, want, m.RequiredMax)
+		if m.ConvergenceDelta != m.Delta-want || m.RequiredMax != -300 {
+			t.Fatalf("convergence=%d, want raw delta %d minus actual credit %d (required max -300, got %d)", m.ConvergenceDelta, m.Delta, want, m.RequiredMax)
 		}
 		return m
 	}

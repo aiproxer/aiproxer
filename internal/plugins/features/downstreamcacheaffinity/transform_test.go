@@ -62,7 +62,7 @@ func TestTransform_FillOnlyAndContinue(t *testing.T) {
 	m.Session.Labels = map[string]string{"label": "v"}
 	fixture := aipapi.Call{
 		ID: "request", Route: aipapi.RouteIntent{Selector: "model"},
-		Messages:   []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 		Session:    aipapi.SessionRef{ClientSessionID: "client", ALegID: "aleg", Metadata: map[string]string{"k": "v"}},
 		Invocation: aipapi.Invocation{ClientUserAgent: "codex/1.0"}, Extensions: map[string]json.RawMessage{"x": json.RawMessage(`{"a":1}`)}, PreviousResponseID: "resp",
 	}

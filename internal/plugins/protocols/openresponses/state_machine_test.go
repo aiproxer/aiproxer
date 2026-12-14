@@ -396,6 +396,107 @@ func TestStateMachine_SequenceAndLifecycleErrors(t *testing.T) {
 	}
 }
 
+// TestStateMachine_UsageFoldingMatchesCollected pins the usage fold against
+// aipapi.Collected.AccumulateUsage, the authority every other frontend uses.
+// Provider planes may arrive split across events (Anthropic reports input at
+// message_start and output at message_delta), and the executor may later
+// replace them with one explicit client-visible accounting event; the wire
+// must report the selected perspective once, never the sum of both.
+func TestStateMachine_UsageFoldingMatchesCollected(t *testing.T) {
+	t.Parallel()
+	provider := func(input, output, total int) aipapi.Event {
+		return aipapi.Event{
+			Kind: aipapi.EventUsageDelta, InputTokens: input, OutputTokens: output,
+			TotalTokens:   total,
+			UsagePresence: aipapi.UsagePresence{InputTokens: true, OutputTokens: true, TotalTokens: true},
+			Accounting:    aipapi.UsageAccountingMetadata{Plane: aipapi.UsagePlaneProviderBillable},
+		}
+	}
+	clientVisible := func(input, output int) aipapi.Event {
+		return aipapi.Event{
+			Kind: aipapi.EventUsageDelta, InputTokens: input, OutputTokens: output,
+			TotalTokens:   input + output,
+			UsagePresence: aipapi.UsagePresence{InputTokens: true, OutputTokens: true, TotalTokens: true},
+			Accounting:    aipapi.UsageAccountingMetadata{Plane: aipapi.UsagePlaneClientVisible},
+		}
+	}
+	scoped := func(input, output int) aipapi.Event {
+		return aipapi.Event{
+			Kind: aipapi.EventUsageDelta,
+			UsageScopes: []aipapi.ScopedUsageDelta{
+				{InputTokens: 99, OutputTokens: 99, Accounting: aipapi.UsageAccountingMetadata{Plane: aipapi.UsagePlaneProviderBillable}},
+				{InputTokens: input, OutputTokens: output, Accounting: aipapi.UsageAccountingMetadata{Plane: aipapi.UsagePlaneClientVisible}},
+			},
+			Accounting: aipapi.UsageAccountingMetadata{Plane: aipapi.UsagePlaneProviderBillable},
+		}
+	}
+	scopedProviderOnly := aipapi.Event{
+		Kind:        aipapi.EventUsageDelta,
+		InputTokens: 6, OutputTokens: 2, TotalTokens: 8,
+		UsageScopes: []aipapi.ScopedUsageDelta{
+			{InputTokens: 99, OutputTokens: 99, Accounting: aipapi.UsageAccountingMetadata{Plane: aipapi.UsagePlaneProviderBillable}},
+		},
+		Accounting: aipapi.UsageAccountingMetadata{Plane: aipapi.UsagePlaneProviderBillable},
+	}
+	scopedProviderThenShell := aipapi.Event{
+		Kind:        aipapi.EventUsageDelta,
+		InputTokens: 5, OutputTokens: 6, TotalTokens: 11,
+		UsageScopes: []aipapi.ScopedUsageDelta{
+			{InputTokens: 99, OutputTokens: 99, Accounting: aipapi.UsageAccountingMetadata{Plane: aipapi.UsagePlaneProviderBillable}},
+		},
+		Accounting: aipapi.UsageAccountingMetadata{Plane: aipapi.UsagePlaneProviderBillable},
+	}
+	cacheExcluded := aipapi.Event{
+		Kind: aipapi.EventUsageDelta, InputTokens: 10, OutputTokens: 4, CacheReadTokens: 3, TotalTokens: 14,
+		Accounting: aipapi.UsageAccountingMetadata{
+			Plane: aipapi.UsagePlaneProviderBillable, InputTokensExcludeCacheRead: true,
+		},
+	}
+	for _, tc := range []struct {
+		name   string
+		events []aipapi.Event
+	}{
+		{name: "split provider planes accumulate", events: []aipapi.Event{provider(3, 0, 3), provider(0, 7, 7)}},
+		{name: "client-visible replaces provider fallback", events: []aipapi.Event{provider(3, 7, 10), clientVisible(5, 2)}},
+		{name: "provider after client-visible is ignored", events: []aipapi.Event{clientVisible(5, 2), provider(3, 7, 10)}},
+		{name: "scoped client-visible entries sum", events: []aipapi.Event{scoped(4, 1), scoped(2, 3)}},
+		{name: "explicit zero client-visible replaces", events: []aipapi.Event{provider(3, 7, 10), clientVisible(0, 0)}},
+		{name: "cache read stays outside provider input", events: []aipapi.Event{cacheExcluded}},
+		{name: "scoped provider-only folds shell totals", events: []aipapi.Event{scopedProviderThenShell}},
+		{name: "scoped provider-only does not fold scope entries", events: []aipapi.Event{scopedProviderOnly}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sm := NewStateMachine(EnvelopeMetadata{ResponseID: "resp_usage", Model: "gpt-4o"}, aipapi.GenerationOptions{})
+			col := &aipapi.Collected{}
+			sequence := append([]aipapi.Event{{Kind: aipapi.EventResponseStarted}, {Kind: aipapi.EventMessageStarted}, {Kind: aipapi.EventTextDelta, Delta: "ok"}}, tc.events...)
+			for _, ev := range sequence {
+				if _, err := sm.ProcessCanonicalEvent(ev); err != nil {
+					t.Fatalf("ProcessCanonicalEvent %s: %v", ev.Kind, err)
+				}
+				if ev.Kind == aipapi.EventUsageDelta {
+					col.AccumulateUsage(ev)
+				}
+			}
+			res, _, err := sm.AccumulateResource()
+			if err != nil {
+				t.Fatalf("AccumulateResource: %v", err)
+			}
+			wantInput := col.InclusiveInputTokens()
+			wantTotal := wantInput + col.OutputTokens
+			if res.Usage.InputTokens != wantInput || res.Usage.OutputTokens != col.OutputTokens ||
+				res.Usage.InputTokensDetails.CachedTokens != col.CacheReadTokens ||
+				res.Usage.OutputTokensDetails.ReasoningTokens != col.ReasoningTokens {
+				t.Fatalf("usage = %+v, want input=%d output=%d cached=%d reasoning=%d (Collected)",
+					res.Usage, wantInput, col.OutputTokens, col.CacheReadTokens, col.ReasoningTokens)
+			}
+			if res.Usage.TotalTokens != wantTotal {
+				t.Fatalf("total = %d, want %d (inclusive input + output)", res.Usage.TotalTokens, wantTotal)
+			}
+		})
+	}
+}
+
 func TestStateMachine_ConservativeLegacyNormalize(t *testing.T) {
 	envelope := EnvelopeMetadata{
 		ResponseID: "resp_norm",

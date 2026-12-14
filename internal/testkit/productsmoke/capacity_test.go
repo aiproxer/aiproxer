@@ -19,6 +19,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/aiproxer/aiproxer/internal/testkit/capacity"
 )
 
 const (
@@ -34,7 +36,7 @@ func TestProductCapacity(t *testing.T) {
 	if planPath == "" {
 		t.Skipf("%s is not set; capacity experiment skipped", capacityPlanEnv)
 	}
-	plan, err := LoadCapacityPlan(planPath)
+	plan, err := capacity.LoadCapacityPlan(planPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,9 +51,9 @@ func TestProductCapacity(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var prefixReuse *CapacityPrefixReuse
+	var prefixReuse *capacity.CapacityPrefixReuse
 	if raw := os.Getenv("AIP_CAPACITY_PREFIX_REUSE"); raw != "" {
-		prefixReuse, err = ParseCapacityPrefixReuse(raw)
+		prefixReuse, err = capacity.ParseCapacityPrefixReuse(raw)
 		if err != nil {
 			t.Fatalf("capacity: invalid prefix_reuse: %v", err)
 		}
@@ -112,14 +114,14 @@ func TestProductCapacity(t *testing.T) {
 	if err := os.WriteFile(configPath, configBytes, 0o600); err != nil {
 		t.Fatalf("capacity: write proxy config: %v", err)
 	}
-	configIdentity, err := CapacityConfigIdentity(configBytes)
+	configIdentity, err := capacity.CapacityConfigIdentity(configBytes)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(configIdentity.PrefixReuse, prefixReuse) {
 		t.Fatal("capacity: actual rendered prefix_reuse differs from requested settings")
 	}
-	report := CapacityReport{
+	report := capacity.CapacityReport{
 		Name:      plan.Name,
 		Plan:      plan,
 		StartedAt: time.Now(),
@@ -134,7 +136,7 @@ func TestProductCapacity(t *testing.T) {
 	var stopAt int
 	for i, concurrency := range plan.Load.Concurrency {
 		stopAt = i
-		var result CapacityTierResult
+		var result capacity.CapacityTierResult
 		if plan.IsPaced() {
 			result = runPacedTier(t, h, upstream, plan, concurrency, pprofPath, samplesTSV, resourcesTSV)
 		} else {
@@ -154,7 +156,7 @@ func TestProductCapacity(t *testing.T) {
 	}
 	if stopAt < len(plan.Load.Concurrency)-1 {
 		for _, concurrency := range plan.Load.Concurrency[stopAt+1:] {
-			report.Tiers = append(report.Tiers, CapacityTierResult{
+			report.Tiers = append(report.Tiers, capacity.CapacityTierResult{
 				Concurrency: concurrency,
 				Notes:       []string{"unmeasured: stopped after an earlier tier failed"},
 			})
@@ -169,22 +171,22 @@ func TestProductCapacity(t *testing.T) {
 	t.Logf("capacity: artifacts written to %s", outDir)
 }
 
-func controlCompleted(result CapacityTierResult) int {
+func controlCompleted(result capacity.CapacityTierResult) int {
 	if result.Control == nil {
 		return 0
 	}
 	return result.Control.Completed
 }
 
-func controlErrors(result CapacityTierResult) int {
+func controlErrors(result capacity.CapacityTierResult) int {
 	if result.Control == nil {
 		return 0
 	}
 	return result.Control.Errors
 }
 
-func capacityHostInfo() CapacityHost {
-	host := CapacityHost{
+func capacityHostInfo() capacity.CapacityHost {
+	host := capacity.CapacityHost{
 		GOOS:       runtime.GOOS,
 		GOARCH:     runtime.GOARCH,
 		NumCPU:     runtime.NumCPU(),
@@ -205,7 +207,7 @@ func capacityHostInfo() CapacityHost {
 	return host
 }
 
-func capacityBinaryInfo(t *testing.T) CapacityBinary {
+func capacityBinaryInfo(t *testing.T) capacity.CapacityBinary {
 	t.Helper()
 	path := requireProductSmokeBinary(t)
 	file, err := os.Open(path)
@@ -218,10 +220,10 @@ func capacityBinaryInfo(t *testing.T) CapacityBinary {
 	if err != nil {
 		t.Fatalf("capacity: hash binary %q: %v", path, err)
 	}
-	return CapacityBinary{Path: path, SHA256: hex.EncodeToString(hash.Sum(nil)), Bytes: size}
+	return capacity.CapacityBinary{Path: path, SHA256: hex.EncodeToString(hash.Sum(nil)), Bytes: size}
 }
 
-func runCapacityTier(t *testing.T, h *sut, upstream *capacityUpstream, plan *CapacityPlan, concurrency int, pprofPath string, samplesTSV, resourcesTSV *bufio.Writer) CapacityTierResult {
+func runCapacityTier(t *testing.T, h *sut, upstream *capacityUpstream, plan *capacity.CapacityPlan, concurrency int, pprofPath string, samplesTSV, resourcesTSV *bufio.Writer) capacity.CapacityTierResult {
 	t.Helper()
 	if plan.Load.WarmupSeconds > 0 {
 		warmup := newCapacityClient(t, plan, h.BaseURL(), concurrency, false, 0)
@@ -272,7 +274,7 @@ func runCapacityTier(t *testing.T, h *sut, upstream *capacityUpstream, plan *Cap
 	controlEnd := time.Now()
 	controlUpstream := upstream.Snapshot()
 	control := controlAgg.finish(controlEnd.Sub(controlStart), controlUpstream, nil, nil)
-	result.Control = &CapacityControl{
+	result.Control = &capacity.CapacityControl{
 		Requests:  control.Requests,
 		Completed: control.Completed,
 		Errors:    control.Errors,
@@ -292,7 +294,7 @@ func runCapacityTier(t *testing.T, h *sut, upstream *capacityUpstream, plan *Cap
 	return result
 }
 
-func runCapacityPhase(t *testing.T, h *sut, client *capacityClient, upstream *capacityUpstream, plan *CapacityPlan, concurrency, seconds int, collect, sampleResources bool, agg *capacityAggregator) []CapacityResourceSample {
+func runCapacityPhase(t *testing.T, h *sut, client *capacityClient, upstream *capacityUpstream, plan *capacity.CapacityPlan, concurrency, seconds int, collect, sampleResources bool, agg *capacityAggregator) []capacity.CapacityResourceSample {
 	t.Helper()
 	duration := time.Duration(seconds) * time.Second
 	drain := time.Duration(plan.Load.DrainSeconds) * time.Second
@@ -320,7 +322,7 @@ func runCapacityPhase(t *testing.T, h *sut, client *capacityClient, upstream *ca
 		}
 	})
 
-	var resources []CapacityResourceSample
+	var resources []capacity.CapacityResourceSample
 	stopResources := make(chan struct{})
 	resourcesDone := make(chan struct{})
 	if collect && sampleResources {
@@ -401,7 +403,7 @@ func capacityPprofPath() string {
 	return ""
 }
 
-func writeCapacityReport(outDir string, report *CapacityReport, plan *CapacityPlan) error {
+func writeCapacityReport(outDir string, report *capacity.CapacityReport, plan *capacity.CapacityPlan) error {
 	rawPlan, err := json.MarshalIndent(plan, "", "  ")
 	if err != nil {
 		return err

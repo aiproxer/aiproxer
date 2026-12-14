@@ -15,7 +15,7 @@ func contractJSON() string {
   "build_id":"b1",
   "executable":"bin/plugin",
   "sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-  "protocol_major":1,
+  "protocol_major":2,
   "protocol_min_minor":0,
   "protocol_max_minor":0,
   "platforms":[{"os":"linux","arch":"amd64"}],

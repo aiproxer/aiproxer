@@ -470,7 +470,7 @@ func TestExecutor_nativeAgentDoesNotReceiveClientToolsOrSystemPrompt(t *testing.
 				if err := json.Unmarshal(call.Extensions["workspace_path"], &gotWorkspace); err != nil || gotWorkspace != workspace {
 					t.Errorf("backend workspace = %q, %v; want %q", gotWorkspace, err, workspace)
 				}
-				if len(call.Tools) != 0 || call.ToolChoice.Mode != "" || len(call.Instructions) != 0 || len(call.Messages) != 0 || len(call.Items) != 1 || call.Items[0].Role != aipapi.RoleUser || call.Items[0].Content[0].Text != "edit the file" {
+				if len(call.Tools) != 0 || call.ToolChoice.Mode != "" || len(call.Instructions) != 0 || len(call.Items) != 1 || call.Items[0].Role != aipapi.RoleUser || call.Items[0].Content[0].Text != "edit the file" {
 					t.Errorf("unexpected native agent call: %+v", call)
 				}
 				return aipapi.NewFixedEventStream([]aipapi.Event{

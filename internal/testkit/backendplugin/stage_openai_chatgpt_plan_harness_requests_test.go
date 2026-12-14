@@ -83,6 +83,9 @@ const (
 // TestHostIntegration_OpenAIChatGPTPlanHarnessRequestsWithoutCodexPromptBridges
 // is the task 9.1 observable completion.
 func TestHostIntegration_OpenAIChatGPTPlanHarnessRequestsWithoutCodexPromptBridges(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipped in short mode (slow); run without -short for full coverage")
+	}
 	t.Parallel()
 
 	reference := newPlanHarnessReference(t)

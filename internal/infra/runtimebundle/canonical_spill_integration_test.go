@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/config"
+	"github.com/aiproxer/aiproxer/internal/core/spill"
 	"github.com/aiproxer/aiproxer/internal/infra/runtimebundle"
 	"github.com/aiproxer/aiproxer/internal/stdhttp"
 	httpcontract "github.com/aiproxer/aiproxer/internal/stdhttp/contract"
@@ -40,6 +41,7 @@ func TestCanonicalSpillHost_ResponsesToChatParityAndReplay(t *testing.T) {
 		readError error
 	}
 	sends := make(chan send, 2)
+	var ledger *spill.Ledger
 	firstRead := make(chan struct{}, 1)
 	firstCanceled := make(chan struct{}, 1)
 	releaseHeld := make(chan struct{}, 1)
@@ -55,12 +57,8 @@ func TestCanonicalSpillHost_ResponsesToChatParityAndReplay(t *testing.T) {
 		case "/v1/chat/completions", "/first/v1/chat/completions":
 			first := strings.HasPrefix(r.URL.Path, "/first/")
 			body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-			paths, pathErr := filepath.Glob(filepath.Join(spillDir, "aip_spill_*.tmp"))
-			if err == nil {
-				err = pathErr
-			}
 			select {
-			case sends <- send{body: body, first: first, spill: len(paths), length: r.ContentLength, readError: err}:
+			case sends <- send{body: body, first: first, spill: canonicalSpillResident(ledger), length: r.ContentLength, readError: err}:
 			default:
 				http.Error(w, "unexpected attempt", http.StatusInternalServerError)
 				return
@@ -169,6 +167,7 @@ plugins:
 		Mandatory:  aipsdk.StandardDistributionRequirements(),
 		LogWriter:  io.Discard,
 		HandlerComposer: func(ctx context.Context, cfg *config.Config, log *slog.Logger, in httpcontract.StandardHTTPInput) (http.Handler, error) {
+			ledger = in.Frontends.SpillLedger
 			in.Frontends.Executor = canonicalSpillObserver{in.Frontends.Executor, func(_ context.Context, call *aipapi.Call) {
 				stored := lengths{text: canonicalSpilledTextLen(*call)}
 				for _, item := range aipapi.NormalizedItems(*call) {
@@ -362,7 +361,7 @@ plugins:
 		assertNoCanonicalSpillFiles(t, spillDir)
 	})
 
-	t.Run("committed stream holds spill until disconnect without failover", func(t *testing.T) {
+	t.Run("committed stream releases spill at first visible commit without failover", func(t *testing.T) {
 		finished := make(chan struct{})
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			defer close(finished)
@@ -389,9 +388,12 @@ plugins:
 				break
 			}
 		}
-		paths, err := filepath.Glob(filepath.Join(spillDir, "aip_spill_*.tmp"))
-		require.NoError(t, err)
-		require.Len(t, paths, 1, "committed request lost its lexical spill while upstream was still open")
+		// First visible content commits the turn: the spill session is
+		// released at commit (#2712) even though the upstream stream is
+		// still open, because the upstream already consumed the body
+		// and visible output forbids failover.
+		require.NotNil(t, ledger)
+		require.Zero(t, ledger.UsedBytes(), "spill must release at first visible commit")
 		select {
 		case stored := <-observed:
 			require.Equal(t, lengths{text: int64(len(text))}, stored)
@@ -402,6 +404,7 @@ plugins:
 		case got := <-sends:
 			require.True(t, got.first)
 			require.NoError(t, got.readError)
+			require.Equal(t, 1, got.spill, "spill must be resident during the upstream upload")
 			assertSpillHostPrompt(t, got.body, text)
 		default:
 			t.Fatal("missing committed upstream upload")

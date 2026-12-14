@@ -36,10 +36,7 @@ func buildCompatibleBackend(t *testing.T, reg *pluginreg.Registry, kind, instanc
 
 func customCompatibleTestCall(op aipapi.Operation) aipapi.Call {
 	return aipapi.Call{
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "hi"}},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 		Invocation: aipapi.Invocation{
 			Operation:     op,
 			DeliveryMode:  aipapi.DeliveryModeNonStreaming,

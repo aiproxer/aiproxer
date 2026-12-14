@@ -70,7 +70,7 @@ func TestRuntimeFixtureHelpers_DefaultToItemAuthority(t *testing.T) {
 		"backend ingress": inlineAttemptCall("hi"),
 	} {
 		t.Run(name, func(t *testing.T) {
-			if !call.HasItemAuthority() || len(call.Messages) != 0 || len(call.Instructions) != 0 {
+			if !call.HasItemAuthority() || len(call.Instructions) != 0 {
 				t.Fatalf("ordinary fixture must use only ordered authority: %+v", call)
 			}
 			if len(call.Items) != 1 || call.Items[0].Kind != aipapi.ItemKindMessage || call.Items[0].Role != aipapi.RoleUser || len(call.Items[0].Content) != 1 || call.Items[0].Content[0].Text == "" {
@@ -85,7 +85,7 @@ func TestRuntimeFixtureHelpers_DefaultToItemAuthority(t *testing.T) {
 // It populates typed requestFacts explicitly; no context fallback is used.
 func authorityOpenRequest(t *testing.T, aLegID string, budget *attemptBudget) openNextRequest {
 	t.Helper()
-	return authorityOpenRequestWithHistory(t, aLegID, budget, aipapi.Call{Messages: testMinimalUserMessages()})
+	return orderedAuthorityOpenRequest(t, aLegID, budget)
 }
 
 func orderedAuthorityOpenRequest(t *testing.T, aLegID string, budget *attemptBudget) openNextRequest {

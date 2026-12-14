@@ -155,9 +155,12 @@ func withBillingStoreID(input recvTurnFactsInput, storeID string, stamped bool) 
 }
 
 // recvTurnFacts is the request-lifetime authority for facts needed after stream
-// assembly. Its slices/maps are owned clones; the referenced owner pointers have
-// their own lifecycle and synchronization. It intentionally contains no retry,
-// event, terminal, current-attempt, or lock-bearing state.
+// assembly. Its slices/maps are owned clones, except ToolDef.Parameters bytes
+// in the retained calls, which stay shared within the request and must never
+// be written in place (see cloneCallSharingToolParameters); the referenced
+// owner pointers have their own lifecycle and synchronization. It
+// intentionally contains no retry, event, terminal, current-attempt, or
+// lock-bearing state.
 type recvTurnFacts struct {
 	baseline aipapi.Call
 	traceID  string
@@ -243,8 +246,9 @@ func (f requestTerminalFacts) toRecvTurnFacts(ctx context.Context) recvTurnFacts
 		metering:                f.metering,
 		conversationSnapshot:    f.conversationSnapshot,
 		conversationProvenance:  f.conversationProvenance,
-		// newRecvTurnFacts deep-copies every mutable input, including the
-		// full-history calls. Passing the frozen values through directly
+		// newRecvTurnFacts clones every mutable input, including the
+		// full-history calls (ToolDef.Parameters bytes stay shared within
+		// the request). Passing the frozen values through directly
 		// avoids a second copy of each here.
 		conversationFilteredBaseline: f.conversationFilteredBaseline,
 		ingressCall:                  f.ingressCall,
@@ -255,9 +259,15 @@ func (f requestTerminalFacts) toRecvTurnFacts(ctx context.Context) recvTurnFacts
 func newRecvTurnFacts(ctx context.Context, in recvTurnFactsInput) recvTurnFacts {
 	f := recvTurnFacts(in)
 	f.directiveSnapshot = conversationprojection.DirectiveStateFromContext(ctx).Snapshot()
-	f.baseline = aipapi.CloneCall(in.baseline)
-	if in.ingressCall.ID != "" || len(in.ingressCall.Items) > 0 || len(in.ingressCall.Messages) > 0 {
-		f.ingressCall = aipapi.CloneCall(in.ingressCall)
+	// Frozen request facts: inputs stay caller-owned and may be reused
+	// after freezing provided nobody writes ToolDef.Parameters bytes in
+	// place, so the clones stay; only ToolDef.Parameters bytes remain
+	// shared within this request (cloneCallSharingToolParameters).
+	f.baseline = cloneCallSharingToolParameters(in.baseline)
+	// Ingress presence reads the normalized trajectory: it carries more than
+	// the instruction items exactly when the call has items or legacy messages.
+	if in.ingressCall.ID != "" || len(aipapi.NormalizedItems(in.ingressCall)) > len(in.ingressCall.Instructions) {
+		f.ingressCall = cloneCallSharingToolParameters(in.ingressCall)
 	} else {
 		f.ingressCall = f.baseline
 	}
@@ -265,7 +275,7 @@ func newRecvTurnFacts(ctx context.Context, in recvTurnFactsInput) recvTurnFacts 
 	f.routePrefs = slices.Clone(in.routePrefs)
 	f.conversationSnapshot = cloneSnapshot(in.conversationSnapshot)
 	f.conversationProvenance = slices.Clone(in.conversationProvenance)
-	f.conversationFilteredBaseline = aipapi.CloneCall(in.conversationFilteredBaseline)
+	f.conversationFilteredBaseline = cloneCallSharingToolParameters(in.conversationFilteredBaseline)
 	if f.billingCallState == nil {
 		if f.billingCallID == "" {
 			if callID, err := usageevidence.NewBillingCallID(); err == nil {

@@ -15,20 +15,20 @@ import (
 // or provider money. Released text is the StreamUsage / CountOutput OutputText
 // source; reasoning and tool-arg deltas are retained as non-usage events for the
 // same counting seam (CountOutput may ignore them — preserve that behavior).
+//
+// Retention is one concatenated builder per content kind plus a run list
+// (kind, offset, length) describing how the builders partition back into
+// released content events. Consecutive same-kind deltas extend one run, so a
+// text-only stream retains a single run regardless of delta count; the delta
+// strings themselves are copied into the builders and never retained by
+// reference.
 type customerEvidenceAccumulator struct {
-	mu sync.Mutex
-	// content retains every released content delta in order. The concatenated
-	// text, reasoning, and tool-arg views are derived from it on demand: an
-	// append-only builder that grows one streamed delta at a time re-copies the
-	// whole accumulated payload at every capacity step, so a multi-megabyte
-	// response allocates several times its own size before settlement.
-	content   []releasedContent
+	mu        sync.Mutex
 	text      strings.Builder
 	reasoning strings.Builder
 	toolArgs  strings.Builder
-	// joined reports whether those builders match content; textLen is the number
-	// of observed text bytes. ObserveReleased and resetContent invalidate both.
-	joined  bool
+	runs      []releasedContentRun
+	// textLen is the number of observed text bytes.
 	textLen int
 	events  int
 	settled atomic.Bool
@@ -51,66 +51,48 @@ func (a *customerEvidenceAccumulator) ObserveReleased(ev aipapi.Event) {
 	if a == nil {
 		return
 	}
+	var builder *strings.Builder
 	switch ev.Kind {
-	case aipapi.EventTextDelta, aipapi.EventReasoningDelta, aipapi.EventToolCallArgsDelta:
+	case aipapi.EventTextDelta:
+		builder = &a.text
+	case aipapi.EventReasoningDelta:
+		builder = &a.reasoning
+	case aipapi.EventToolCallArgsDelta:
+		builder = &a.toolArgs
 	default:
 		return
 	}
 	a.mu.Lock()
-	a.content = append(a.content, releasedContent{kind: ev.Kind, delta: ev.Delta})
+	off := builder.Len()
+	if off+len(ev.Delta) > builder.Cap() {
+		// strings.Builder.Grow allocates 2*cap+n; plain appends of large chunks
+		// grow by only ~1.25x and re-copy the payload per chunk. Growing by the
+		// current length keeps total copying near-linear in the payload.
+		builder.Grow(off + len(ev.Delta))
+	}
+	builder.WriteString(ev.Delta)
 	if ev.Kind == aipapi.EventTextDelta {
 		a.textLen += len(ev.Delta)
 	}
-	a.joined = false
+	if len(ev.Delta) > 0 {
+		if n := len(a.runs); n > 0 && a.runs[n-1].kind == ev.Kind && a.runs[n-1].off+a.runs[n-1].n == off {
+			a.runs[n-1].n += len(ev.Delta)
+		} else {
+			a.runs = append(a.runs, releasedContentRun{kind: ev.Kind, off: off, n: len(ev.Delta)})
+		}
+	}
 	a.events++
 	a.mu.Unlock()
 }
 
-// joinLocked rebuilds the concatenated views from the retained deltas once per
-// batch of observations. Each builder is grown to its exact final size first, so
-// the whole payload is copied once per kind instead of once per capacity step.
-func (a *customerEvidenceAccumulator) joinLocked() {
-	if a.joined {
-		return
-	}
-	var textBytes, reasoningBytes, toolArgsBytes int
-	for _, c := range a.content {
-		switch c.kind {
-		case aipapi.EventTextDelta:
-			textBytes += len(c.delta)
-		case aipapi.EventReasoningDelta:
-			reasoningBytes += len(c.delta)
-		case aipapi.EventToolCallArgsDelta:
-			toolArgsBytes += len(c.delta)
-		}
-	}
-	a.text.Reset()
-	a.reasoning.Reset()
-	a.toolArgs.Reset()
-	a.text.Grow(textBytes)
-	a.reasoning.Grow(reasoningBytes)
-	a.toolArgs.Grow(toolArgsBytes)
-	for _, c := range a.content {
-		switch c.kind {
-		case aipapi.EventTextDelta:
-			a.text.WriteString(c.delta)
-		case aipapi.EventReasoningDelta:
-			a.reasoning.WriteString(c.delta)
-		case aipapi.EventToolCallArgsDelta:
-			a.toolArgs.WriteString(c.delta)
-		}
-	}
-	a.joined = true
-}
-
-// releasedContent is the compact retention of one released content event. Only
-// the kind and the delta are observable through [customerEvidenceAccumulator.contentEvents],
-// while [aipapi.Event] is over 600 bytes, so retaining the canonical struct for
-// every streamed delta costs an order of magnitude more than the evidence it
-// carries on the per-event release path.
-type releasedContent struct {
-	kind  aipapi.EventKind
-	delta string
+// releasedContentRun partitions one kind builder back into released content
+// events: consecutive same-kind deltas share one run, so [customerEvidenceAccumulator.contentEvents]
+// rebuilds coalesced events whose concatenated deltas per kind are byte-identical
+// to the released stream. Zero-length deltas contribute no run.
+type releasedContentRun struct {
+	kind aipapi.EventKind
+	off  int
+	n    int
 }
 
 // Snapshot returns released text and content-event count for settlement.
@@ -120,21 +102,21 @@ func (a *customerEvidenceAccumulator) Snapshot() (text, reasoning, toolArgs stri
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.joinLocked()
 	return a.text.String(), a.reasoning.String(), a.toolArgs.String(), a.events
 }
 
 // resetContent clears released buffers on B-leg replacement (mirrors visibleText.Reset).
+// Builders are replaced rather than reset so strings already handed out by
+// Snapshot keep their own backing array.
 func (a *customerEvidenceAccumulator) resetContent() {
 	if a == nil {
 		return
 	}
 	a.mu.Lock()
-	a.text.Reset()
-	a.reasoning.Reset()
-	a.toolArgs.Reset()
-	a.content = nil
-	a.joined = false
+	a.text = strings.Builder{}
+	a.reasoning = strings.Builder{}
+	a.toolArgs = strings.Builder{}
+	a.runs = nil
 	a.textLen = 0
 	a.events = 0
 	a.boundary = 0
@@ -166,7 +148,6 @@ func (a *customerEvidenceAccumulator) attemptText() string {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.joinLocked()
 	full := a.text.String()
 	if a.boundary > 0 && a.boundary <= len(full) {
 		return full[a.boundary:]
@@ -174,21 +155,27 @@ func (a *customerEvidenceAccumulator) attemptText() string {
 	return full
 }
 
-// contentEvents returns a copy of released content events for StreamUsage.Reconstruct.
-// The canonical events are rebuilt from the compact retention: only kind and delta
-// were ever observable through this seam.
+// contentEvents returns released content events for StreamUsage.Reconstruct,
+// rebuilt from the run partition: one event per run carrying only kind and the
+// coalesced delta, which were the only fields ever observable through this seam.
 func (a *customerEvidenceAccumulator) contentEvents() []aipapi.Event {
 	if a == nil {
 		return nil
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if len(a.content) == 0 {
+	if len(a.runs) == 0 {
 		return nil
 	}
-	out := make([]aipapi.Event, len(a.content))
-	for i, c := range a.content {
-		out[i] = aipapi.Event{Kind: c.kind, Delta: c.delta}
+	views := map[aipapi.EventKind]string{
+		aipapi.EventTextDelta:         a.text.String(),
+		aipapi.EventReasoningDelta:    a.reasoning.String(),
+		aipapi.EventToolCallArgsDelta: a.toolArgs.String(),
+	}
+	out := make([]aipapi.Event, len(a.runs))
+	for i, run := range a.runs {
+		view := views[run.kind]
+		out[i] = aipapi.Event{Kind: run.kind, Delta: view[run.off : run.off+run.n]}
 	}
 	return out
 }

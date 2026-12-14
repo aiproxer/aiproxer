@@ -15,21 +15,23 @@ import (
 func TestStreamingBlobNegotiationMatrix(t *testing.T) {
 	t.Parallel()
 	hostNew := backendplugin.ProtocolOffer{
-		Major: 1, Minor: backendplugin.ProtocolMinorStreamingBlobs,
-		Features:                []backendplugin.Feature{{Name: backendplugin.FeatureStreamingBlobs}},
+		Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorStreamingBlobs,
+		Features:                []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}, {Name: backendplugin.FeatureStreamingBlobs}},
 		DisableTransportRetries: true,
 	}
 	hostOld := backendplugin.ProtocolOffer{
-		Major: 1, Minor: backendplugin.ProtocolMinorReasoningEffortValues,
+		Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorReasoningEffortValues,
+		Features:                []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}},
 		DisableTransportRetries: true,
 	}
 	pluginNew := backendplugin.ProtocolOffer{
-		Major: 1, Minor: backendplugin.ProtocolMinorStreamingBlobs,
-		Features:                []backendplugin.Feature{{Name: backendplugin.FeatureStreamingBlobs}},
+		Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorStreamingBlobs,
+		Features:                []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}, {Name: backendplugin.FeatureStreamingBlobs}},
 		DisableTransportRetries: true,
 	}
 	pluginOld := backendplugin.ProtocolOffer{
-		Major: 1, Minor: backendplugin.ProtocolMinorReasoningEffortValues,
+		Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorReasoningEffortValues,
+		Features:                []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}},
 		DisableTransportRetries: true,
 	}
 
@@ -45,7 +47,8 @@ func TestStreamingBlobNegotiationMatrix(t *testing.T) {
 		"new host old connector": {host: hostNew, plugin: pluginOld, wantMinor: backendplugin.ProtocolMinorReasoningEffortValues},
 		"old host new connector": {host: hostOld, plugin: pluginNew, wantMinor: backendplugin.ProtocolMinorReasoningEffortValues},
 		"new host plugin no feature": {host: hostNew, plugin: backendplugin.ProtocolOffer{
-			Major: 1, Minor: backendplugin.ProtocolMinorStreamingBlobs, DisableTransportRetries: true,
+			Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorStreamingBlobs, DisableTransportRetries: true,
+			Features: []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}},
 		}, wantMinor: backendplugin.ProtocolMinorStreamingBlobs},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -79,8 +82,9 @@ func TestStreamedInvocationBlobDescriptorRoundTrip(t *testing.T) {
 	require.Empty(t, decoded.Blobs)
 	call, err := backendplugin.CallFromInvocation(decoded)
 	require.NoError(t, err)
-	require.Equal(t, string(payload), call.Messages[0].Parts[0].Text)
-	require.Equal(t, sha256.Sum256(payload), call.Messages[0].Parts[0].TextSHA256())
+	require.True(t, call.HasItemAuthority())
+	require.Equal(t, string(payload), call.Items[0].Content[0].Text)
+	require.Equal(t, sha256.Sum256(payload), call.Items[0].Content[0].TextSHA256())
 }
 
 func TestStreamedInvocationIntegrityFailures(t *testing.T) {
@@ -156,7 +160,7 @@ func TestPlanBlobTransferFallsBackForCustomOutput(t *testing.T) {
 		Kind:       aipapi.ItemKindToolResult,
 		ToolResult: &aipapi.ToolResultItem{CallID: "c", Name: "n", CustomOutputBlob: blob},
 	}}}
-	neg := backendplugin.Negotiation{Compatible: true, NegotiatedMinor: backendplugin.ProtocolMinorStreamingBlobs, EnabledFeatures: []string{backendplugin.FeatureStreamingBlobs, backendplugin.FeatureOrderedItems, backendplugin.FeatureExactOpenResponsesFields}}
+	neg := backendplugin.Negotiation{Compatible: true, NegotiatedMajor: backendplugin.ProtocolMajorV2, PluginMajor: backendplugin.ProtocolMajorV2, NegotiatedMinor: backendplugin.ProtocolMinorStreamingBlobs, EnabledFeatures: []string{backendplugin.FeatureStreamingBlobs, backendplugin.FeatureOrderedItems, backendplugin.FeatureExactOpenResponsesFields}}
 	require.Empty(t, backendplugin.PlanBlobTransfer(neg, call))
 }
 
@@ -164,12 +168,15 @@ func streamedTextInvocation(payload []byte) backendplugin.Invocation {
 	text := ""
 	inv := backendplugin.Invocation{
 		RequestID: "req", AttemptID: "attempt", ALegID: "aleg", BLegID: "bleg", CanonicalModelID: "model",
-		Messages: []backendplugin.Message{{Role: backendplugin.RoleUser, Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: &text}}}},
+		Items: []backendplugin.InvocationItem{{
+			Kind: "message", ID: "m1", Status: "completed", Role: backendplugin.RoleUser,
+			Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: &text}},
+		}},
 		Blobs: []backendplugin.InvocationBlob{{
 			ID:     "0",
 			Length: uint64(len(payload)),
 			SHA256: sha256.Sum256(payload),
-			Slot:   backendplugin.InvocationBlobSlot{Plane: backendplugin.InvocationBlobPlaneMessage, ItemIndex: 0, PartIndex: 0, Field: backendplugin.InvocationBlobFieldText},
+			Slot:   backendplugin.InvocationBlobSlot{Plane: backendplugin.InvocationBlobPlaneItemContent, ItemIndex: 0, PartIndex: 0, Field: backendplugin.InvocationBlobFieldText},
 		}},
 	}
 	return inv
@@ -218,8 +225,8 @@ func TestForwardExecute_CancelDuringBlobTransferAcknowledgesWithdrawal(t *testin
 	inv := streamedTextInvocation([]byte("pending payload"))
 	stream := &scriptedStream{
 		neg: backendplugin.Negotiation{
-			Compatible: true, NegotiatedMinor: backendplugin.ProtocolMinorStreamingBlobs,
-			EnabledFeatures: []string{backendplugin.FeatureStreamingBlobs, backendplugin.FeatureCancellationHandshake},
+			Compatible: true, NegotiatedMajor: backendplugin.ProtocolMajorV2, PluginMajor: backendplugin.ProtocolMajorV2, NegotiatedMinor: backendplugin.ProtocolMinorStreamingBlobs,
+			EnabledFeatures: []string{backendplugin.FeatureOrderedItems, backendplugin.FeatureStreamingBlobs, backendplugin.FeatureCancellationHandshake},
 		},
 		frames: []backendplugin.ClientFrame{
 			{Kind: backendplugin.ClientFrameStart, InstanceID: "i", Invocation: &inv},
@@ -300,7 +307,7 @@ func TestStreamedItemSlotsResolveToMaterializedCall(t *testing.T) {
 	baseline, err := aipapi.MaterializeBlobs(call)
 	require.NoError(t, err)
 
-	neg := backendplugin.Negotiation{Compatible: true, NegotiatedMinor: backendplugin.ProtocolMinorStreamingBlobs, EnabledFeatures: []string{backendplugin.FeatureStreamingBlobs, backendplugin.FeatureOrderedItems, backendplugin.FeatureExactOpenResponsesFields}}
+	neg := backendplugin.Negotiation{Compatible: true, NegotiatedMajor: backendplugin.ProtocolMajorV2, PluginMajor: backendplugin.ProtocolMajorV2, NegotiatedMinor: backendplugin.ProtocolMinorStreamingBlobs, EnabledFeatures: []string{backendplugin.FeatureStreamingBlobs, backendplugin.FeatureOrderedItems, backendplugin.FeatureExactOpenResponsesFields}}
 	inv := backendplugin.Invocation{RequestID: "req-items", AttemptID: "attempt", ALegID: "aleg", BLegID: "bleg", CanonicalModelID: "model", Blobs: backendplugin.PlanBlobTransfer(neg, call)}
 	require.NoError(t, backendplugin.ApplyCallWireMetadataWithNegotiation(&inv, call, nil, neg))
 	require.Len(t, inv.Blobs, 5)

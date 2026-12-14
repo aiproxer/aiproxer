@@ -458,6 +458,9 @@ func TestWebSocketSession_AgeLimitEmitsLimitReached(t *testing.T) {
 }
 
 func TestWebSocketSession_IdleProbePingKeepsAlivePeer(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipped in short mode (slow); run without -short for full coverage")
+	}
 	cfg := wsTestConfig(func(w *openresponses.WebSocketConfig) {
 		w.MaxConnectionAge = "60m"
 		w.IdleTimeout = "2s"

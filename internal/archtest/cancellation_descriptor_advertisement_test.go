@@ -26,7 +26,7 @@ func TestArch_CancellationHandshake_DescriptorAdvertisement(t *testing.T) {
 		t.Run(rel, func(t *testing.T) {
 			t.Parallel()
 			if hasForwardExecute {
-				if !dirHasIdentAST(t, dir, "ProtocolMinorCancellationHandshake") && !dirHasIdentAST(t, dir, "ProtocolMinorStreamingBlobs") {
+				if !dirHasIdentAST(t, dir, "ProtocolMinorCancellationHandshake") && !dirHasIdentAST(t, dir, "ProtocolMinorStreamingBlobs") && !dirHasIdentAST(t, dir, "ProtocolMinorRawToolResult") {
 					t.Fatalf("%s: eligible connector must advertise ProtocolMinorCancellationHandshake (minor 8) or a negotiated successor", rel)
 				}
 				if !dirHasIdentAST(t, dir, "FeatureCancellationHandshake") {
@@ -120,8 +120,8 @@ func TestArch_CancellationHandshake_CodexPreservesExistingFeatures(t *testing.T)
 			t.Fatalf("codex descriptor must preserve %s", feat)
 		}
 	}
-	if !dirHasIdentAST(t, dir, "ProtocolMinorCancellationHandshake") {
-		t.Fatalf("codex descriptor must be upgraded to ProtocolMinorCancellationHandshake")
+	if !dirHasIdentAST(t, dir, "ProtocolMinorCancellationHandshake") && !dirHasIdentAST(t, dir, "ProtocolMinorStreamingBlobs") && !dirHasIdentAST(t, dir, "ProtocolMinorRawToolResult") {
+		t.Fatalf("codex descriptor must advertise ProtocolMinorCancellationHandshake or a negotiated successor minor")
 	}
 	if !dirHasIdentAST(t, dir, "FeatureCancellationHandshake") {
 		t.Fatalf("codex descriptor must include FeatureCancellationHandshake")

@@ -141,4 +141,8 @@ type InvocationToolResult struct {
 	Name            string
 	Output          *string
 	StructuredParts []InvocationContentPart
+	// RawOutput marks Output as exact raw bytes that must be restored as
+	// aipapi.ToolResultItem.RawOutput. It is carried only when
+	// raw_tool_result_v1 negotiated (ProtocolMinorRawToolResult).
+	RawOutput bool
 }

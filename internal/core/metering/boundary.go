@@ -534,12 +534,6 @@ func preparedInputSummaryFromCall(call aipapi.Call, config BoundaryConfig) Prepa
 				addText(int64(len(item.Reasoning.Reasoning.Text)))
 			}
 		}
-	} else {
-		for _, message := range call.Messages {
-			for _, part := range message.Parts {
-				addPart(part)
-			}
-		}
 	}
 	for _, tool := range call.Tools {
 		addText(int64(len(tool.Name)))

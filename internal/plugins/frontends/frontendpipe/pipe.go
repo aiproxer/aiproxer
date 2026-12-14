@@ -89,11 +89,23 @@ type DecodeContext struct {
 	carrierValid     bool
 	bodyValidated    bool
 	history          *historyCapture
+	modelRaw         []byte
+	modelRawKnown    bool
 }
 
 // BodyWasValidated reports syntax evidence for the unchanged buffered Body.
 // A rewritten capture or a directly constructed context retains the safe fallback.
 func (d DecodeContext) BodyWasValidated() bool { return d.bodyValidated }
+
+// ScannedModelRaw returns the raw JSON value bytes of the top-level model
+// member recorded by the completed ingress scan of the original body,
+// materialized for this synchronous decode. known reports scan evidence,
+// not presence: a nil slice with known true means the member is absent. A
+// directly constructed context or an unusable scan reports known false and
+// callers fall back to reading the body.
+func (d DecodeContext) ScannedModelRaw() (raw []byte, known bool) {
+	return d.modelRaw, d.modelRawKnown
+}
 
 // ValidToolCarrier uses the complete original-body scan even when Body is a
 // compact rewrite. Decode contexts constructed directly retain the safe fallback.
@@ -197,6 +209,13 @@ func (c Config) logWriteJSONErr(ctx context.Context, msg string, werr error) {
 		return
 	}
 	diag.LogError(ctx, c.Logger(), msg, diag.AttrOpts{}, werr)
+}
+
+func rejectAdmission[Opts any](ctx context.Context, spec *Spec[Opts], w http.ResponseWriter, d decodeqos.Decision) {
+	if d.RetryAfter {
+		w.Header().Set("Retry-After", decodeqos.RetryAfterSeconds)
+	}
+	spec.logWriteJSONErr(ctx, "write error json failed", spec.Wire.WriteAdmissionReject(w, d))
 }
 
 func rejectRetainedAdmission[Opts any](ctx context.Context, spec *Spec[Opts], w http.ResponseWriter, err error) bool {
@@ -307,6 +326,54 @@ func ServeHTTP[Opts any](spec *Spec[Opts], w http.ResponseWriter, r *http.Reques
 		spillSession = spill.NewSession(ledger, spec.Logger())
 		defer spillSession.Close()
 		ctx = spill.WithReleaseCallback(ctx, spillSession.Close)
+	}
+	// Two-tier decode admission (#3126): with the concrete limiter, the
+	// active-slot queue wait happens BEFORE any body is read or retained, so
+	// queued requests hold only headers/socket (kernel-buffered body is
+	// backpressure) and burn no inflight-byte budget while waiting. Bytes are
+	// charged fail-fast after the slot is granted — during the retained read
+	// on the proven-capture path, or by TryRetain below on the legacy path.
+	// Other DecodeAdmission values keep the legacy fail-fast TryAdmit after
+	// the body read (weight semantics unchanged).
+	var limiter *decodeqos.Limiter
+	if l, ok := spec.DecodeAdmission.(*decodeqos.Limiter); ok && l != nil {
+		limiter = l
+	}
+	var releaseCount, releaseBytes func()
+	releaseDecodeSlot := func() {
+		if releaseCount == nil {
+			return
+		}
+		if releaseBytes != nil {
+			releaseBytes()
+			releaseBytes = nil
+		}
+		release := releaseCount
+		releaseCount = nil
+		release()
+	}
+	defer releaseDecodeSlot()
+	if limiter != nil {
+		release, aerr := limiter.Acquire(ctx, 0)
+		if aerr != nil {
+			rejectAdmission(ctx, spec, w, decodeqos.Decide(false, aerr))
+			return
+		}
+		releaseCount = release
+		if raw.limiter != nil {
+			// Proven-capture path: retained bytes are charged during the
+			// read and owned by raw, not by a TryRetain release. Bind
+			// raw.close into the bytes slot so releaseDecodeSlot uncharges
+			// bytes before the count token on every path (Guard success,
+			// decode error/panic, and every early return). A waiter woken
+			// by the count release therefore sees the freed byte budget
+			// instead of failing its first retain against a charge that
+			// is about to be returned. raw.close is idempotent, so the
+			// deferred close and the post-Emit close become no-ops.
+			releaseBytes = raw.close
+		}
+	}
+	if spillSession != nil {
 		capture, err = captureCanonical(ctx, w, r, limits.MaxBytes, spillSession, spec.SpillFields, &raw, history)
 	} else {
 		body, err = raw.readRequest(w, r, limits.MaxBytes)
@@ -347,11 +414,15 @@ func ServeHTTP[Opts any](spec *Spec[Opts], w http.ResponseWriter, r *http.Reques
 	var modelSpan jsonshape.Span
 	var modelSpanOK, carrierValid, bodyValidated bool
 	trackModel := spec.RouteFromBodyModel && resolved.Selector == "" && pm.Model == ""
+	// Decode evidence needs the scanned model span whenever the body carries
+	// the model, even when a header already resolved the route; routing
+	// itself keeps the narrower trackModel gate below.
+	trackedModelSpan := spec.RouteFromBodyModel && pm.Model == ""
 	if capture != nil {
 		preflightErr = capture.scanErr
 		carrierValid = capture.carrierValid
 	} else {
-		modelSpan, modelSpanOK, carrierValid, preflightErr = preflightBody(ctx, body, limits, trackModel)
+		modelSpan, modelSpanOK, carrierValid, preflightErr = preflightBody(ctx, body, limits, trackedModelSpan)
 		// Evidence, not a heuristic: this branch scanned the exact bytes decode
 		// reads, so a successful scan is syntax proof for Body. The capture
 		// branch may hand decode a rewritten body and claims nothing.
@@ -372,19 +443,66 @@ func ServeHTTP[Opts any](spec *Spec[Opts], w http.ResponseWriter, r *http.Reques
 	if raw.limiter != nil {
 		weight = 0
 	}
-	releaseDecode, ok, aerr := decodeqos.TryAdmit(ctx, spec.DecodeAdmission, weight)
-	if d := decodeqos.Decide(ok, aerr); d.Status != 0 {
-		if d.RetryAfter {
-			w.Header().Set("Retry-After", decodeqos.RetryAfterSeconds)
+	var releaseDecode func()
+	if limiter != nil {
+		if raw.limiter == nil {
+			// Legacy unproven-capture path: the body was read uncharged, so
+			// charge its bytes fail-fast now. Semantics preserved: an
+			// overweight or byte-saturated request rejects 429 exactly as
+			// the former single weighted TryAdmit did; the count slot is
+			// returned by the deferred releaseDecodeSlot.
+			release, ok, berr := limiter.TryRetain(ctx, weight)
+			if d := decodeqos.Decide(ok, berr); d.Status != 0 {
+				if !ok && berr == nil {
+					limiter.RecordSaturatedReject()
+				}
+				rejectAdmission(ctx, spec, w, d)
+				return
+			}
+			releaseBytes = release
 		}
-		spec.logWriteJSONErr(ctx, "write error json failed", spec.Wire.WriteAdmissionReject(w, d))
-		return
+		releaseDecode = releaseDecodeSlot
+	} else {
+		release, ok, aerr := decodeqos.TryAdmit(ctx, spec.DecodeAdmission, weight)
+		if d := decodeqos.Decide(ok, aerr); d.Status != 0 {
+			rejectAdmission(ctx, spec, w, d)
+			return
+		}
+		releaseDecode = release
 	}
 	err = decodeqos.Guard(releaseDecode, func() error {
 		preAdmission := resolved
+		// Materialize the scanned model value once, before any compact
+		// rewrite or prefix projection can move the members it was recorded
+		// against; routing and decode evidence share this single read. The
+		// buffered branch borrows the immutable body slice; the capture
+		// branch copies the recorded extent out, bounded like requestModel.
+		var modelRaw []byte
+		var modelRawKnown bool
+		if trackedModelSpan {
+			if capture != nil {
+				if raw, known := capture.scannedModelRaw(ctx); known && int64(len(raw)) <= retainedBodyChunk {
+					modelRawKnown = true
+					if raw != nil {
+						modelRaw = append([]byte(nil), raw...)
+					}
+				}
+			} else if preflightErr == nil {
+				modelRawKnown = true
+				if modelSpanOK {
+					if modelSpan.Offset < 0 || modelSpan.Length <= 0 || modelSpan.Offset+modelSpan.Length > int64(len(body)) {
+						modelRawKnown = false
+					} else {
+						modelRaw = body[modelSpan.Offset : modelSpan.Offset+modelSpan.Length : modelSpan.Offset+modelSpan.Length]
+					}
+				}
+			}
+		}
 		model := bodyModel{}
 		if trackModel && spec.ResolveBodyRoute == nil {
-			if capture != nil {
+			if modelRawKnown {
+				model = modelFromRawValue(modelRaw)
+			} else if capture != nil {
 				model = capture.requestModel(ctx)
 			} else {
 				model = modelFromSpan(body, modelSpan, modelSpanOK)
@@ -408,6 +526,8 @@ func ServeHTTP[Opts any](spec *Spec[Opts], w http.ResponseWriter, r *http.Reques
 				carrierScanned:   true,
 				carrierValid:     carrierValid,
 				bodyValidated:    bodyValidated,
+				modelRaw:         modelRaw,
+				modelRawKnown:    modelRawKnown,
 			})
 			if out != nil && spec.ReleaseDecoded != nil {
 				releaseDecoded = func() { spec.ReleaseDecoded(ctx, out) }
@@ -428,7 +548,7 @@ func ServeHTTP[Opts any](spec *Spec[Opts], w http.ResponseWriter, r *http.Reques
 						}
 					}
 					resolved = resolveDecodeRoute(ctx, spec, preAdmission, pm, routeBody, model)
-					bound, result, err := reuse.decode(ctx, spec.PrefixReuse, spec.PrefixCodec, DecodeContext{Ctx: ctx, RouteSelector: resolved.Selector, Headers: r.Header, Path: pm, URLPath: r.URL.Path, carrierScanned: true, carrierValid: carrierValid}, resolved, capture, src)
+					bound, result, err := reuse.decode(ctx, spec.PrefixReuse, spec.PrefixCodec, DecodeContext{Ctx: ctx, RouteSelector: resolved.Selector, Headers: r.Header, Path: pm, URLPath: r.URL.Path, carrierScanned: true, carrierValid: carrierValid, modelRaw: modelRaw, modelRawKnown: modelRawKnown}, resolved, capture, src)
 					ctx = bound
 					return result, err
 				})

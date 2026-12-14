@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
-
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
@@ -22,22 +20,18 @@ func applyInvocationWireToCall(call *aipapi.Call, inv Invocation) error {
 	if pck := strings.TrimSpace(inv.PromptCacheKey); pck != "" {
 		call.PromptCacheKey = pck
 	}
-	if !inv.ItemAuthority {
-		return nil
-	}
 	items, err := itemsFromInvocationDTO(inv.Items)
 	if err != nil {
 		return err
 	}
 	call.Items = items
-	call.Messages = nil
 	return nil
 }
 
 func itemsFromInvocationDTO(in []InvocationItem) ([]aipapi.Item, error) {
 	out := make([]aipapi.Item, 0, len(in))
 	for i, item := range in {
-		mapped, err := itemFromInvocationDTO(item, fmt.Sprintf("Items[%d]", i))
+		mapped, err := itemFromInvocationDTO(item, invocationItem(i))
 		if err != nil {
 			return nil, err
 		}
@@ -46,7 +40,7 @@ func itemsFromInvocationDTO(in []InvocationItem) ([]aipapi.Item, error) {
 	return out, nil
 }
 
-func itemFromInvocationDTO(item InvocationItem, field string) (aipapi.Item, error) {
+func itemFromInvocationDTO(item InvocationItem, field invocationItemPath) (aipapi.Item, error) {
 	out := aipapi.Item{
 		Kind:   aipapi.ItemKind(item.Kind),
 		ID:     item.ID,
@@ -56,8 +50,11 @@ func itemFromInvocationDTO(item InvocationItem, field string) (aipapi.Item, erro
 	if item.Role != "" && strings.ToLower(strings.TrimSpace(item.Kind)) != "tool_result" {
 		out.Role = item.Role
 	}
+	if len(item.Content) > 0 {
+		out.Content = make([]aipapi.ContentPart, 0, len(item.Content))
+	}
 	for j, cp := range item.Content {
-		part, err := contentPartFromInvocationDTO(cp, fmt.Sprintf("%s.Content[%d]", field, j))
+		part, err := contentPartFromInvocationDTO(cp, field.contentPart(j))
 		if err != nil {
 			return aipapi.Item{}, err
 		}
@@ -72,14 +69,18 @@ func itemFromInvocationDTO(item InvocationItem, field string) (aipapi.Item, erro
 	}
 	if item.ToolResult != nil {
 		tr := &aipapi.ToolResultItem{
-			CallID: item.ToolResult.CallID,
-			Name:   item.ToolResult.Name,
+			CallID:    item.ToolResult.CallID,
+			Name:      item.ToolResult.Name,
+			RawOutput: item.ToolResult.RawOutput,
 		}
 		if item.ToolResult.Output != nil {
 			tr.Output = *item.ToolResult.Output
 		}
+		if len(item.ToolResult.StructuredParts) > 0 {
+			tr.Parts = make([]aipapi.ContentPart, 0, len(item.ToolResult.StructuredParts))
+		}
 		for j, cp := range item.ToolResult.StructuredParts {
-			part, err := contentPartFromInvocationDTO(cp, fmt.Sprintf("%s.ToolResult.StructuredParts[%d]", field, j))
+			part, err := contentPartFromInvocationDTO(cp, field.structuredPart(j))
 			if err != nil {
 				return aipapi.Item{}, err
 			}
@@ -91,11 +92,7 @@ func itemFromInvocationDTO(item InvocationItem, field string) (aipapi.Item, erro
 		out.Reference = &aipapi.ItemReference{ID: item.ItemReference.ID}
 	}
 	if item.Reasoning != nil {
-		rp, err := reasoningPartFromInvocationItem(*item.Reasoning, field+".Reasoning")
-		if err != nil {
-			return aipapi.Item{}, err
-		}
-		out.Reasoning = &aipapi.ReasoningItem{Reasoning: rp}
+		out.Reasoning = &aipapi.ReasoningItem{Reasoning: reasoningPartFromInvocationItem(*item.Reasoning)}
 	}
 	if item.Compaction != nil {
 		out.Compaction = &aipapi.CompactionItem{
@@ -103,7 +100,7 @@ func itemFromInvocationDTO(item InvocationItem, field string) (aipapi.Item, erro
 			Dialect:          item.Compaction.Dialect,
 			Implementor:      item.Compaction.Implementor,
 			EncryptedContent: item.Compaction.EncryptedContent,
-			Opaque:           append(jsoncodec.RawMessage(nil), item.Compaction.Opaque.Bytes()...),
+			Opaque:           item.Compaction.Opaque.Bytes(),
 		}
 	}
 	if item.Extension != nil {
@@ -112,33 +109,33 @@ func itemFromInvocationDTO(item InvocationItem, field string) (aipapi.Item, erro
 			Type:        item.Extension.Type,
 			Implementor: item.Extension.Implementor,
 			Direction:   item.Extension.Direction,
-			Data:        append(jsoncodec.RawMessage(nil), item.Extension.Opaque.Bytes()...),
+			Data:        item.Extension.Opaque.Bytes(),
 		}
 	}
 	return out, nil
 }
 
-func contentPartFromInvocationDTO(cp InvocationContentPart, field string) (aipapi.ContentPart, error) {
+func contentPartFromInvocationDTO(cp InvocationContentPart, field invocationItemPath) (aipapi.ContentPart, error) {
 	out := aipapi.ContentPart{Kind: mapContentPartKindToAipapi(cp.Kind)}
 	switch cp.Kind {
 	case PartKindText:
 		if cp.Text == nil {
-			return aipapi.ContentPart{}, fmt.Errorf("%w: %s requires text", ErrInvalidInvocation, field)
+			return aipapi.ContentPart{}, fmt.Errorf("%w: %s requires text", ErrInvalidInvocation, field.String())
 		}
 		out.Text = *cp.Text
 	case PartKindJSON:
 		if cp.Text == nil {
-			return aipapi.ContentPart{}, fmt.Errorf("%w: %s requires json text", ErrInvalidInvocation, field)
+			return aipapi.ContentPart{}, fmt.Errorf("%w: %s requires json text", ErrInvalidInvocation, field.String())
 		}
 		out.Text = *cp.Text
 	case PartKindToolResult:
 		if cp.Text == nil {
-			return aipapi.ContentPart{}, fmt.Errorf("%w: %s requires tool result text", ErrInvalidInvocation, field)
+			return aipapi.ContentPart{}, fmt.Errorf("%w: %s requires tool result text", ErrInvalidInvocation, field.String())
 		}
 		out.Text = *cp.Text
 	case PartKindImageRef:
 		if cp.ImageRef == nil {
-			return aipapi.ContentPart{}, fmt.Errorf("%w: %s requires image_ref", ErrInvalidInvocation, field)
+			return aipapi.ContentPart{}, fmt.Errorf("%w: %s requires image_ref", ErrInvalidInvocation, field.String())
 		}
 		out.ImageRef = *cp.ImageRef
 		if cp.ImageMIME != nil {
@@ -146,7 +143,7 @@ func contentPartFromInvocationDTO(cp InvocationContentPart, field string) (aipap
 		}
 	case PartKindFileRef:
 		if cp.FileRef == nil && cp.FileData == nil {
-			return aipapi.ContentPart{}, fmt.Errorf("%w: %s requires file_ref or file_data", ErrInvalidInvocation, field)
+			return aipapi.ContentPart{}, fmt.Errorf("%w: %s requires file_ref or file_data", ErrInvalidInvocation, field.String())
 		}
 		if cp.FileRef != nil {
 			out.FileRef = *cp.FileRef
@@ -162,7 +159,7 @@ func contentPartFromInvocationDTO(cp InvocationContentPart, field string) (aipap
 		}
 	case PartKindVideoRef:
 		if cp.VideoRef == nil {
-			return aipapi.ContentPart{}, fmt.Errorf("%w: %s requires video_ref", ErrInvalidInvocation, field)
+			return aipapi.ContentPart{}, fmt.Errorf("%w: %s requires video_ref", ErrInvalidInvocation, field.String())
 		}
 		out.VideoRef = *cp.VideoRef
 		if cp.VideoMIME != nil {
@@ -170,40 +167,36 @@ func contentPartFromInvocationDTO(cp InvocationContentPart, field string) (aipap
 		}
 	case PartKindRefusal:
 		if cp.Refusal == nil {
-			return aipapi.ContentPart{}, fmt.Errorf("%w: %s requires refusal", ErrInvalidInvocation, field)
+			return aipapi.ContentPart{}, fmt.Errorf("%w: %s requires refusal", ErrInvalidInvocation, field.String())
 		}
 		out.Refusal = *cp.Refusal
 	case PartKindSummary:
 		if cp.Summary == nil {
-			return aipapi.ContentPart{}, fmt.Errorf("%w: %s requires summary", ErrInvalidInvocation, field)
+			return aipapi.ContentPart{}, fmt.Errorf("%w: %s requires summary", ErrInvalidInvocation, field.String())
 		}
 		out.Summary = *cp.Summary
 	case PartKindAssistantRef:
 		if cp.AssistantRef == nil {
-			return aipapi.ContentPart{}, fmt.Errorf("%w: %s requires assistant_ref", ErrInvalidInvocation, field)
+			return aipapi.ContentPart{}, fmt.Errorf("%w: %s requires assistant_ref", ErrInvalidInvocation, field.String())
 		}
 		out.AssistantRef = *cp.AssistantRef
 	case PartKindReasoning:
 		if cp.Reasoning == nil {
-			return aipapi.ContentPart{}, fmt.Errorf("%w: %s requires reasoning", ErrInvalidInvocation, field)
+			return aipapi.ContentPart{}, fmt.Errorf("%w: %s requires reasoning", ErrInvalidInvocation, field.String())
 		}
-		rp, err := reasoningPartFromInvocationPart(*cp.Reasoning, field+".Reasoning")
-		if err != nil {
-			return aipapi.ContentPart{}, err
-		}
-		out.Reasoning = rp
+		out.Reasoning = reasoningPartFromInvocationPart(*cp.Reasoning)
 	case PartKindAnnotation:
 		if cp.AnnotationType == nil {
-			return aipapi.ContentPart{}, fmt.Errorf("%w: %s requires annotation type", ErrInvalidInvocation, field)
+			return aipapi.ContentPart{}, fmt.Errorf("%w: %s requires annotation type", ErrInvalidInvocation, field.String())
 		}
 		ann := &aipapi.AnnotationPart{Type: *cp.AnnotationType}
 		if cp.AnnotationData.State() == RawJSONValue {
-			ann.Data = append(jsoncodec.RawMessage(nil), cp.AnnotationData.Bytes()...)
+			ann.Data = cp.AnnotationData.Bytes()
 		}
 		out.Annotation = ann
 	case PartKindExtension:
 		if cp.ExtensionType == nil {
-			return aipapi.ContentPart{}, fmt.Errorf("%w: %s requires extension type", ErrInvalidInvocation, field)
+			return aipapi.ContentPart{}, fmt.Errorf("%w: %s requires extension type", ErrInvalidInvocation, field.String())
 		}
 		ext := &aipapi.ExtensionContentPart{Type: *cp.ExtensionType}
 		if cp.ExtensionNamespace != nil {
@@ -213,16 +206,16 @@ func contentPartFromInvocationDTO(cp InvocationContentPart, field string) (aipap
 			ext.Implementor = *cp.ExtensionImplementor
 		}
 		if cp.ExtensionData.State() == RawJSONValue {
-			ext.Data = append(jsoncodec.RawMessage(nil), cp.ExtensionData.Bytes()...)
+			ext.Data = cp.ExtensionData.Bytes()
 		}
 		out.Extension = ext
 	default:
-		return aipapi.ContentPart{}, fmt.Errorf("%w: %s unsupported kind %q", ErrInvalidInvocation, field, cp.Kind)
+		return aipapi.ContentPart{}, fmt.Errorf("%w: %s unsupported kind %q", ErrInvalidInvocation, field.String(), cp.Kind)
 	}
 	return out, nil
 }
 
-func reasoningPartFromInvocationItem(r InvocationReasoningItem, field string) (*aipapi.ReasoningPart, error) {
+func reasoningPartFromInvocationItem(r InvocationReasoningItem) *aipapi.ReasoningPart {
 	out := &aipapi.ReasoningPart{}
 	if r.Dialect != nil {
 		out.Dialect = aipapi.ReasoningDialect(*r.Dialect)
@@ -234,28 +227,17 @@ func reasoningPartFromInvocationItem(r InvocationReasoningItem, field string) (*
 		out.Signature = *r.Signature
 	}
 	if r.Opaque.State() == RawJSONValue {
-		out.Opaque = append([]byte(nil), r.Opaque.Bytes()...)
+		out.Opaque = r.Opaque.Bytes()
 	}
 	applyReasoningExactFields(r.Summary, r.Content, r.EncryptedContent, out)
-	return out, nil
+	return out
 }
 
-func reasoningPartFromInvocationPart(r InvocationReasoningPart, field string) (*aipapi.ReasoningPart, error) {
-	out := &aipapi.ReasoningPart{}
-	if r.Dialect != nil {
-		out.Dialect = aipapi.ReasoningDialect(*r.Dialect)
-	}
-	if r.Text != nil {
-		out.Text = *r.Text
-	}
-	if r.Signature != nil {
-		out.Signature = *r.Signature
-	}
-	if r.Opaque.State() == RawJSONValue {
-		out.Opaque = append([]byte(nil), r.Opaque.Bytes()...)
-	}
-	applyReasoningExactFields(r.Summary, r.Content, r.EncryptedContent, out)
-	return out, nil
+// InvocationReasoningPart shares InvocationReasoningItem's field layout, so
+// both DTOs map through the single implementation above; the conversion
+// fails to compile if the layouts ever diverge.
+func reasoningPartFromInvocationPart(r InvocationReasoningPart) *aipapi.ReasoningPart {
+	return reasoningPartFromInvocationItem(InvocationReasoningItem(r))
 }
 
 func mapContentPartKindToAipapi(k PartKind) aipapi.ContentPartKind {

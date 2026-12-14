@@ -72,10 +72,9 @@ type carriedAnchors map[string]MessageAnchor
 // The correspondence is the identity on the canonical trajectory slot order:
 // slot i of the cleaned trajectory corresponds to slot i of the frozen baseline,
 // and the lineage exists only because every slot's structural descriptor
-// matched. Slots are enumerated instructions-then-messages for legacy authority
-// and by index for item authority, which keeps the instruction/message partition
-// and the item partition part of the proof rather than something inferred from
-// the content.
+// matched. Slots are enumerated over the envelope for envelope authority
+// and by index for item authority, which keeps the envelope/item partition
+// part of the proof rather than something inferred from the content.
 type trajectoryLineage struct {
 	itemAuthority bool
 	slots         int
@@ -107,21 +106,16 @@ func proveTrajectoryLineage(frozenIn, cleanedIn projectionInput) (trajectoryLine
 		}
 		return trajectoryLineage{itemAuthority: true, slots: frozen.len()}, true
 	}
-	frozen, cleaned := frozenIn.legacy, cleanedIn.legacy
-	if frozen.instr.len() != cleaned.instr.len() || frozen.msgs.len() != cleaned.msgs.len() {
+	frozen, cleaned := frozenIn.envelope, cleanedIn.envelope
+	if frozen.len() != cleaned.len() {
 		return trajectoryLineage{}, false
 	}
-	for i := range frozen.instr.elems {
-		if !messageLineageCompatible(frozen.instr.elems[i], cleaned.instr.elems[i]) {
+	for i := range frozen.elems {
+		if !messageLineageCompatible(frozen.elems[i], cleaned.elems[i]) {
 			return trajectoryLineage{}, false
 		}
 	}
-	for i := range frozen.msgs.elems {
-		if !messageLineageCompatible(frozen.msgs.elems[i], cleaned.msgs.elems[i]) {
-			return trajectoryLineage{}, false
-		}
-	}
-	return trajectoryLineage{slots: frozen.instr.len() + frozen.msgs.len()}, true
+	return trajectoryLineage{slots: frozen.len()}, true
 }
 
 // frozenSlot resolves a frozen after-message anchor to its slot in the frozen
@@ -143,15 +137,11 @@ func (l trajectoryLineage) frozenSlot(frozenIn projectionInput, anchor MessageAn
 		}
 		return idx, true
 	}
-	frozen := frozenIn.legacy
-	slots := newLegacyAnchorIndex(frozen.instr, frozen.msgs)
-	isInstr, idx, found, err := slots.resolveLegacy(frozen.instr.len(), anchor)
+	frozen := frozenIn.envelope
+	slots := newEnvelopeAnchorIndex(frozen)
+	slot, found, err := slots.resolve(anchor)
 	if err != nil || !found {
 		return 0, false
-	}
-	slot := idx
-	if !isInstr {
-		slot = frozen.instr.len() + idx
 	}
 	if !l.slotDistinguishable(frozenIn, slot) {
 		return 0, false
@@ -186,9 +176,9 @@ func (l trajectoryLineage) frozenSlot(frozenIn projectionInput, anchor MessageAn
 // would refuse legitimate rewrites, so the check runs once per placement, over
 // the frozen baseline, in the region that placement's slot belongs to.
 //
-// Instructions and messages are compared within their own region because the
-// proof already established the partition, so a message can never be the
-// counterpart of an instruction. Items share one region. A nonempty unique item
+// Envelope messages are compared within the envelope region because the
+// proof already established the partition, so an envelope message can never
+// be the counterpart of a history item. Items share one region. A nonempty unique item
 // ID distinguishes its descriptor, but IDs are optional: ID-less items must also
 // be compared using the same payload-free structural comparator as the proof.
 func (l trajectoryLineage) slotDistinguishable(frozenIn projectionInput, slot int) bool {
@@ -204,24 +194,12 @@ func (l trajectoryLineage) slotDistinguishable(frozenIn projectionInput, slot in
 		}
 		return true
 	}
-	if slot < 0 {
+	frozen := frozenIn.envelope
+	if slot < 0 || slot >= frozen.len() {
 		return false
 	}
-	frozen := frozenIn.legacy
-	if slot < frozen.instr.len() {
-		for j := range frozen.instr.elems {
-			if j != slot && messageLineageCompatible(frozen.instr.elems[slot], frozen.instr.elems[j]) {
-				return false
-			}
-		}
-		return true
-	}
-	msg := slot - frozen.instr.len()
-	if msg >= frozen.msgs.len() {
-		return false
-	}
-	for j := range frozen.msgs.elems {
-		if j != msg && messageLineageCompatible(frozen.msgs.elems[msg], frozen.msgs.elems[j]) {
+	for j := range frozen.elems {
+		if j != slot && messageLineageCompatible(frozen.elems[slot], frozen.elems[j]) {
 			return false
 		}
 	}
@@ -258,40 +236,19 @@ func (l trajectoryLineage) currentAnchorAt(cleanedIn projectionInput, slot int) 
 		}
 		return validatedAnchor(id, occ)
 	}
-	cleaned := cleanedIn.legacy
-	slotCount := cleaned.instr.len() + cleaned.msgs.len()
-	if slot < 0 || slot >= slotCount {
+	cleaned := cleanedIn.envelope
+	if slot < 0 || slot >= cleaned.len() {
 		return MessageAnchor{}, false
 	}
-	var id MessageIdentity
-	if slot < cleaned.instr.len() {
-		var err error
-		id, err = cleaned.instr.identity(slot)
-		if err != nil {
-			return MessageAnchor{}, false
-		}
-	} else {
-		var err error
-		id, err = cleaned.msgs.identity(slot - cleaned.instr.len())
-		if err != nil {
-			return MessageAnchor{}, false
-		}
+	id, err := cleaned.identity(slot)
+	if err != nil {
+		return MessageAnchor{}, false
 	}
 	occ := uint32(0)
 	for i := 0; i <= slot; i++ {
-		var cid MessageIdentity
-		if i < cleaned.instr.len() {
-			var err error
-			cid, err = cleaned.instr.identity(i)
-			if err != nil {
-				return MessageAnchor{}, false
-			}
-		} else {
-			var err error
-			cid, err = cleaned.msgs.identity(i - cleaned.instr.len())
-			if err != nil {
-				return MessageAnchor{}, false
-			}
+		cid, err := cleaned.identity(i)
+		if err != nil {
+			return MessageAnchor{}, false
 		}
 		if cid == id {
 			occ++

@@ -134,14 +134,14 @@ func TestDeriveProject(t *testing.T) {
 		},
 		{
 			name:      "a developer message yields a primary working directory line",
-			call:      &aipapi.Call{Messages: []aipapi.Message{textMessage(aipapi.RoleDeveloper, `Primary working directory: C:\x\y`)}},
+			call:      &aipapi.Call{Items: []aipapi.Item{textItem(aipapi.RoleDeveloper, `Primary working directory: C:\x\y`)}},
 			wantLabel: "C:/x/y",
 			wantKey:   projectKeyCXY,
 			wantOK:    true,
 		},
 		{
 			name:      "a system message yields a primary working directory line",
-			call:      &aipapi.Call{Messages: []aipapi.Message{textMessage(aipapi.RoleSystem, `Primary working directory: C:\x\y`)}},
+			call:      &aipapi.Call{Items: []aipapi.Item{textItem(aipapi.RoleSystem, `Primary working directory: C:\x\y`)}},
 			wantLabel: "C:/x/y",
 			wantKey:   projectKeyCXY,
 			wantOK:    true,
@@ -161,7 +161,7 @@ func TestDeriveProject(t *testing.T) {
 		},
 		{
 			name: "an unanchored bulleted primary working directory line is not a project",
-			call: &aipapi.Call{Messages: []aipapi.Message{textMessage(
+			call: &aipapi.Call{Items: []aipapi.Item{textItem(
 				aipapi.RoleSystem, "- Primary working directory: /home/user/project")}},
 			// A bullet is presentation of Claude Code's anchored environment
 			// block, not a general line form: arbitrary prose must not name a
@@ -171,16 +171,16 @@ func TestDeriveProject(t *testing.T) {
 		},
 		{
 			name: "an unanchored bulleted line cannot outrank the Codex environment context",
-			call: &aipapi.Call{Messages: []aipapi.Message{
-				textMessage(aipapi.RoleSystem, "Notes:\n- Primary working directory: /other"),
-				textMessage(aipapi.RoleUser, envContextR),
+			call: &aipapi.Call{Items: []aipapi.Item{
+				textItem(aipapi.RoleSystem, "Notes:\n- Primary working directory: /other"),
+				textItem(aipapi.RoleUser, envContextR),
 			}},
 			wantLabel: "/r",
 			wantOK:    true,
 		},
 		{
 			name: "an anchored environment fact run keeps its bulleted facts",
-			call: &aipapi.Call{Messages: []aipapi.Message{textMessage(aipapi.RoleSystem,
+			call: &aipapi.Call{Items: []aipapi.Item{textItem(aipapi.RoleSystem,
 				claudeBlockOpen+" - Primary working directory: /real\n - Platform: linux"+
 					"\n\nQuoted transcript below:\n - Primary working directory: /quoted")}},
 			// The fact run is the list immediately under the lead line; prose
@@ -191,13 +191,13 @@ func TestDeriveProject(t *testing.T) {
 		},
 		{
 			name: "a bulleted quoted line below the fact run is not a project",
-			call: &aipapi.Call{Messages: []aipapi.Message{textMessage(aipapi.RoleSystem,
+			call: &aipapi.Call{Items: []aipapi.Item{textItem(aipapi.RoleSystem,
 				claudeBlockPlatform+"\n\n - Primary working directory: /quoted")}},
 			wantOK: false,
 		},
 		{
 			name: "a plain line below the fact run keeps its pre-existing trust",
-			call: &aipapi.Call{Messages: []aipapi.Message{textMessage(aipapi.RoleSystem,
+			call: &aipapi.Call{Items: []aipapi.Item{textItem(aipapi.RoleSystem,
 				claudeBlockPlatform+"\n\nPrimary working directory: /below")}},
 			// Unchanged by this slice: a plain, unbulleted line is the design
 			// §3 source wherever it appears in instruction text, so this pins
@@ -208,7 +208,7 @@ func TestDeriveProject(t *testing.T) {
 		},
 		{
 			name: "a CRLF anchored environment block yields the working directory",
-			call: &aipapi.Call{Messages: []aipapi.Message{textMessage(aipapi.RoleSystem,
+			call: &aipapi.Call{Items: []aipapi.Item{textItem(aipapi.RoleSystem,
 				"# Environment\r\nYou have been invoked in the following environment: \r\n"+
 					" - Primary working directory: C:\\work\\project\r\n - Platform: windows")}},
 			wantLabel: "C:/work/project",
@@ -216,7 +216,7 @@ func TestDeriveProject(t *testing.T) {
 		},
 		{
 			name: "a blank line directly after the lead line ends the fact run",
-			call: &aipapi.Call{Messages: []aipapi.Message{textMessage(aipapi.RoleSystem,
+			call: &aipapi.Call{Items: []aipapi.Item{textItem(aipapi.RoleSystem,
 				"# Environment\nYou have been invoked in the following environment:\n\n"+
 					"Transcript:\n - Primary working directory: /other")}},
 			// The block has no facts, and the bulleted line below belongs to a
@@ -226,14 +226,14 @@ func TestDeriveProject(t *testing.T) {
 		},
 		{
 			name: "prose that continues the lead line is not the anchor",
-			call: &aipapi.Call{Messages: []aipapi.Message{textMessage(aipapi.RoleSystem,
+			call: &aipapi.Call{Items: []aipapi.Item{textItem(aipapi.RoleSystem,
 				"# Environment\nYou have been invoked in the following environment: Transcript:\n"+
 					" - Primary working directory: /other")}},
 			wantOK: false,
 		},
 		{
 			name: "a bulleted CWD line is not a project",
-			call: &aipapi.Call{Messages: []aipapi.Message{textMessage(aipapi.RoleSystem,
+			call: &aipapi.Call{Items: []aipapi.Item{textItem(aipapi.RoleSystem,
 				claudeBlockOpen+" - CWD: /a/b")}},
 			// No harness was observed to bullet a "CWD:" line, so only the two
 			// environment facts accept a bullet inside the anchored block.
@@ -241,27 +241,27 @@ func TestDeriveProject(t *testing.T) {
 		},
 		{
 			name: "a double-bulleted environment fact is not a project",
-			call: &aipapi.Call{Messages: []aipapi.Message{textMessage(aipapi.RoleSystem,
+			call: &aipapi.Call{Items: []aipapi.Item{textItem(aipapi.RoleSystem,
 				claudeBlockOpen+" - - Primary working directory: /a/b")}},
 			wantOK: false,
 		},
 		{
 			name: "the environment header without its lead line is not an anchor",
-			call: &aipapi.Call{Messages: []aipapi.Message{textMessage(aipapi.RoleSystem,
+			call: &aipapi.Call{Items: []aipapi.Item{textItem(aipapi.RoleSystem,
 				"# Environment\n - Primary working directory: /a/b")}},
 			wantOK: false,
 		},
 		{
 			name: "an environment block embedded in a rendered transcript is not live",
-			call: &aipapi.Call{Messages: []aipapi.Message{textMessage(aipapi.RoleSystem,
+			call: &aipapi.Call{Items: []aipapi.Item{textItem(aipapi.RoleSystem,
 				"Transcript follows:\n"+claudeBlockA)}},
 			wantOK: false,
 		},
 		{
 			name: "the native Claude Code non-bare environment block yields the working directory",
-			call: &aipapi.Call{Messages: []aipapi.Message{
-				textMessage(aipapi.RoleUser, "probe"),
-				textMessage(aipapi.RoleSystem,
+			call: &aipapi.Call{Items: []aipapi.Item{
+				textItem(aipapi.RoleUser, "probe"),
+				textItem(aipapi.RoleSystem,
 					"# Environment\nYou have been invoked in the following environment: \n"+
 						" - Primary working directory: /home/user/project\n - Is a git repository: true"),
 			}},
@@ -270,9 +270,9 @@ func TestDeriveProject(t *testing.T) {
 		},
 		{
 			name: "an anchored Claude environment block outranks the Codex environment context",
-			call: &aipapi.Call{Messages: []aipapi.Message{
-				textMessage(aipapi.RoleUser, envContextR),
-				textMessage(aipapi.RoleSystem, claudeBlockA),
+			call: &aipapi.Call{Items: []aipapi.Item{
+				textItem(aipapi.RoleUser, envContextR),
+				textItem(aipapi.RoleSystem, claudeBlockA),
 			}},
 			// The declared design §3 order is unchanged: an instruction line
 			// outranks the environment context. This pins the existing order; a
@@ -291,24 +291,24 @@ func TestDeriveProject(t *testing.T) {
 		},
 		{
 			name:   "a bulleted line without a recognized prefix is not a project",
-			call:   &aipapi.Call{Messages: []aipapi.Message{textMessage(aipapi.RoleSystem, "- Build: run make")}},
+			call:   &aipapi.Call{Items: []aipapi.Item{textItem(aipapi.RoleSystem, "- Build: run make")}},
 			wantOK: false,
 		},
 		{
 			name:      "a CWD line accepts rooted Windows syntax",
-			call:      &aipapi.Call{Messages: []aipapi.Message{textMessage(aipapi.RoleSystem, `CWD: C:\work\project`)}},
+			call:      &aipapi.Call{Items: []aipapi.Item{textItem(aipapi.RoleSystem, `CWD: C:\work\project`)}},
 			wantLabel: "C:/work/project",
 			wantOK:    true,
 		},
 		{
 			name:      "a CWD line accepts a UNC path",
-			call:      &aipapi.Call{Messages: []aipapi.Message{textMessage(aipapi.RoleSystem, `CWD: \\server\share\project`)}},
+			call:      &aipapi.Call{Items: []aipapi.Item{textItem(aipapi.RoleSystem, `CWD: \\server\share\project`)}},
 			wantLabel: "/server/share/project",
 			wantOK:    true,
 		},
 		{
 			name:   "a CWD line rejects a UNC root without a share",
-			call:   &aipapi.Call{Messages: []aipapi.Message{textMessage(aipapi.RoleSystem, `CWD: \\server`)}},
+			call:   &aipapi.Call{Items: []aipapi.Item{textItem(aipapi.RoleSystem, `CWD: \\server`)}},
 			wantOK: false,
 		},
 		{
@@ -328,13 +328,13 @@ func TestDeriveProject(t *testing.T) {
 		},
 		{
 			name:      "a Codex environment context part yields the cwd",
-			call:      &aipapi.Call{Messages: []aipapi.Message{textMessage(aipapi.RoleUser, envContextR)}},
+			call:      &aipapi.Call{Items: []aipapi.Item{textItem(aipapi.RoleUser, envContextR)}},
 			wantLabel: "/r",
 			wantOK:    true,
 		},
 		{
 			name:   "the environment tag not at the start of user text is ignored",
-			call:   &aipapi.Call{Messages: []aipapi.Message{textMessage(aipapi.RoleUser, "prefix "+envContextR)}},
+			call:   &aipapi.Call{Items: []aipapi.Item{textItem(aipapi.RoleUser, "prefix "+envContextR)}},
 			wantOK: false,
 		},
 		{
@@ -393,45 +393,45 @@ func TestDeriveProject(t *testing.T) {
 		},
 		{
 			name: "an instruction line with a control character falls through to the environment context",
-			call: &aipapi.Call{Messages: []aipapi.Message{
-				textMessage(aipapi.RoleSystem, "Working directory: /bad\x02path"),
-				textMessage(aipapi.RoleUser, envContextR),
+			call: &aipapi.Call{Items: []aipapi.Item{
+				textItem(aipapi.RoleSystem, "Working directory: /bad\x02path"),
+				textItem(aipapi.RoleUser, envContextR),
 			}},
 			wantLabel: "/r",
 			wantOK:    true,
 		},
 		{
 			name: "a blank instruction value falls through to the environment context",
-			call: &aipapi.Call{Messages: []aipapi.Message{
-				textMessage(aipapi.RoleSystem, "Working directory:    "),
-				textMessage(aipapi.RoleUser, envContextR),
+			call: &aipapi.Call{Items: []aipapi.Item{
+				textItem(aipapi.RoleSystem, "Working directory:    "),
+				textItem(aipapi.RoleUser, envContextR),
 			}},
 			wantLabel: "/r",
 			wantOK:    true,
 		},
 		{
 			name:   "a double-bulleted line is not a project",
-			call:   &aipapi.Call{Messages: []aipapi.Message{textMessage(aipapi.RoleSystem, "- - Primary working directory: /two")}},
+			call:   &aipapi.Call{Items: []aipapi.Item{textItem(aipapi.RoleSystem, "- - Primary working directory: /two")}},
 			wantOK: false,
 		},
 		{
 			name: "no source gives ok=false",
 			call: &aipapi.Call{
 				Extensions: map[string]json.RawMessage{"unrelated": rawExtension(t, "/ignored")},
-				Messages:   []aipapi.Message{textMessage(aipapi.RoleAssistant, "Working directory: /not-a-source")},
+				Items:      []aipapi.Item{textItem(aipapi.RoleAssistant, "Working directory: /not-a-source")},
 			},
 			wantOK: false,
 		},
 		{
 			name: "a user message is not scanned for instruction lines",
-			call: &aipapi.Call{Messages: []aipapi.Message{textMessage(aipapi.RoleUser, "Working directory: /user")}},
+			call: &aipapi.Call{Items: []aipapi.Item{textItem(aipapi.RoleUser, "Working directory: /user")}},
 			// The working-directory line is a system/developer source; user role
 			// supplies only the environment context, so there is no project here.
 			wantOK: false,
 		},
 		{
 			name:   "a user-role CWD line is not a project",
-			call:   &aipapi.Call{Messages: []aipapi.Message{textMessage(aipapi.RoleUser, "CWD: /user")}},
+			call:   &aipapi.Call{Items: []aipapi.Item{textItem(aipapi.RoleUser, "CWD: /user")}},
 			wantOK: false,
 		},
 		{
@@ -444,7 +444,12 @@ func TestDeriveProject(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got, ok, err := DeriveProject(tc.call)
+			call := tc.call
+			if call != nil {
+				normalized := aipapi.CloneCall(*call)
+				call = &normalized
+			}
+			got, ok, err := DeriveProject(call)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -474,8 +479,8 @@ func TestDeriveProject(t *testing.T) {
 func TestDeriveProject_ClaudeCWDSharesProjectWithCodexEnvironment(t *testing.T) {
 	t.Parallel()
 
-	codex, ok, err := DeriveProject(&aipapi.Call{Messages: []aipapi.Message{
-		textMessage(aipapi.RoleUser, "<environment_context>\n<cwd>/r</cwd>\n</environment_context>"),
+	codex, ok, err := DeriveProject(&aipapi.Call{Items: []aipapi.Item{
+		textItem(aipapi.RoleUser, "<environment_context>\n<cwd>/r</cwd>\n</environment_context>"),
 	}})
 	if err != nil || !ok {
 		t.Fatal("DeriveProject did not derive the Codex environment project")

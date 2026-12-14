@@ -39,6 +39,20 @@ func (q *PendingEventQueue) Push(ev aipapi.Event) error {
 	if q.maxLen > 0 && q.Len() >= q.maxLen {
 		return ErrPendingQueueFull
 	}
+	if cap(q.buf) == 0 {
+		// Lazy presize on first push: a fresh queue otherwise grows
+		// 1, 2, 4, ... and copies the buffered events at every step.
+		// The constructor stays allocation-free for streams that never push.
+		// Presize only to a typical per-chunk burst (8 events): events are
+		// ~664 bytes, so a larger presize would retain tens of KiB in the
+		// backing array for the stream's whole lifetime, and a bounded
+		// queue must never presize above its own maxLen.
+		presize := 8
+		if q.maxLen > 0 {
+			presize = min(q.maxLen, presize)
+		}
+		q.buf = make([]aipapi.Event, 0, presize)
+	}
 	q.compactIfNeeded()
 	q.buf = append(q.buf, ev)
 	return nil

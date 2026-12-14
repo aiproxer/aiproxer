@@ -11,8 +11,8 @@ import (
 	"github.com/anthropics/anthropic-sdk-go/option"
 	"github.com/anthropics/anthropic-sdk-go/packages/param"
 
-	"github.com/aiproxer/aiproxer/internal/blobread"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
+	"github.com/aiproxer/aiproxer/internal/infra/httpclient"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols/mediaurl"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols/streamjson"
@@ -35,7 +35,7 @@ func newSDKClientForSecret(cfg Config, apiSecret string) anthropic.Client {
 		opts = append(opts, option.WithAPIKey(secret))
 	}
 	if cfg.HTTPClient != nil {
-		opts = append(opts, option.WithHTTPClient(cfg.HTTPClient))
+		opts = append(opts, option.WithHTTPClient(httpclient.StreamingClient(cfg.HTTPClient)))
 	}
 	if cfg.SDKMaxRetries != nil {
 		opts = append(opts, option.WithMaxRetries(*cfg.SDKMaxRetries))
@@ -83,7 +83,7 @@ func resolveModel(cand routing.AttemptCandidate, call aipapi.Call) string {
 
 // ParamsForCall builds a native Anthropic Messages payload from inline or projected content.
 func ParamsForCall(call *aipapi.Call, cand routing.AttemptCandidate) (anthropic.MessageNewParams, error) {
-	if call != nil && blobread.HasLegacyBlobs(*call) {
+	if call != nil && aipapi.HasContentBlobs(*call) {
 		return anthropic.MessageNewParams{}, aipapi.ErrUnmaterializedContentBlob
 	}
 	return paramsForCall(call, cand, false, nil)
@@ -120,14 +120,21 @@ func paramsForCallWithCache(call *aipapi.Call, cand routing.AttemptCandidate, co
 		}
 	}
 
-	messages := call.Messages
+	view, err := legacyViewForCall(call, model)
+	if err != nil {
+		return anthropic.MessageNewParams{}, err
+	}
+
+	messages := view.Messages
 	var leadingInstructions []string
-	var err error
 	if !orderedPresent {
 		if compatibleSystemPlacement {
-			messages, leadingInstructions, err = protocols.SplitLeadingSystemInstructions(call.Messages)
+			messages, leadingInstructions, err = protocols.SplitLeadingSystemInstructions(view.Messages)
 		} else {
-			messages, leadingInstructions, err = protocols.SplitOpenAILeadingInstructions(call)
+			switch call.Invocation.Operation {
+			case aipapi.OperationOpenAIChatCompletions, aipapi.OperationOpenAIResponses:
+				messages, leadingInstructions, err = protocols.SplitLeadingSystemInstructions(view.Messages)
+			}
 		}
 		if err != nil {
 			return anthropic.MessageNewParams{}, err
@@ -149,7 +156,9 @@ func paramsForCallWithCache(call *aipapi.Call, cand routing.AttemptCandidate, co
 		p.SetExtraFields(map[string]any{"metadata": metadata})
 	}
 
-	system := buildSystemBlocksWithCache(call, marks.system, orderedPresent)
+	viewCall := *call
+	viewCall.Instructions = view.Instructions
+	system := buildSystemBlocksWithCache(&viewCall, marks.system, orderedPresent)
 	for _, text := range leadingInstructions {
 		system = append(system, anthropic.TextBlockParam{Text: text})
 	}
@@ -259,8 +268,55 @@ func buildSystemBlocksWithCache(call *aipapi.Call, marks map[cachePartKey]anthro
 	return []anthropic.TextBlockParam{{Text: t}}
 }
 
+// legacyViewForCall derives the adapter-local legacy view for one wire
+// build. The call is normalized to item authority on a local copy, then
+// goes through checked projection with this adapter's caps and replay
+// dialects, so unrepresentable items are rejected before any upstream
+// I/O. The view is never retained. Cache carriers are admitted as
+// projection sidecars here; resolveOrderedCacheMarks has already
+// rechecked support.
+func legacyViewForCall(call *aipapi.Call, model string) (aipapi.LegacyProjectionResult, error) {
+	caps := ModelCapabilities(model)
+	delete(caps, aipapi.CapabilityOrderedItems)
+	target := aipapi.LegacyProjectionTargetFromCaps(caps, ReplaySupport())
+	target.SupportedExtensions = []aipapi.ExtensionRequirement{aipapi.AutomaticCacheControlRequirement(), aipapi.OrderedCacheBreakpointRequirement()}
+	normalized := *call
+	if !normalized.HasItemAuthority() && normalized.Decision == nil && len(aipapi.NormalizedItems(normalized)) > len(normalized.Instructions) {
+		adapted, err := aipapi.AdaptCallForCandidate(normalized, aipapi.LegacyProjectionTarget{
+			Caps:                     aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems, aipapi.CapabilityOpaqueExtensions),
+			SupportedExtensions:      target.SupportedExtensions,
+			SupportsOpaqueExtensions: true,
+		})
+		if err != nil {
+			return aipapi.LegacyProjectionResult{}, fmt.Errorf("anthropic: project ordered call: %w", err)
+		}
+		normalized = adapted
+		if !normalized.HasItemAuthority() {
+			return aipapi.LegacyProjectionResult{}, fmt.Errorf("anthropic: project ordered call: %w", &aipapi.ValidationError{Field: "Messages", Message: "at least one message is required"})
+		}
+	}
+	if !normalized.HasItemAuthority() {
+		return aipapi.LegacyProjectionResult{Instructions: normalized.Instructions}, nil
+	}
+	if len(normalized.SemanticExtensions) > 0 {
+		if err := aipapi.CheckProjectionFeasibility(normalized, target); err != nil {
+			return aipapi.LegacyProjectionResult{}, fmt.Errorf("anthropic: project ordered call: %w", err)
+		}
+		normalized.SemanticExtensions = nil
+	}
+	view, err := aipapi.ProjectItemsToLegacyView(normalized, target)
+	if err != nil {
+		return aipapi.LegacyProjectionResult{}, fmt.Errorf("anthropic: project ordered call: %w", err)
+	}
+	return view, nil
+}
+
 func buildAnthropicMessages(call *aipapi.Call) ([]anthropic.MessageParam, error) {
-	return buildAnthropicMessagesWithCache(call.Messages, nil, true)
+	view, err := legacyViewForCall(call, "")
+	if err != nil {
+		return nil, err
+	}
+	return buildAnthropicMessagesWithCache(view.Messages, nil, true)
 }
 
 func buildAnthropicMessagesWithCache(messages []aipapi.Message, marks map[cachePartKey]anthropic.CacheControlEphemeralParam, nativeSystemPlacement bool) ([]anthropic.MessageParam, error) {
@@ -377,6 +433,8 @@ func systemMessageParam(m aipapi.Message) (anthropic.MessageParam, error) {
 
 func systemMessageParamWithCache(m aipapi.Message, marks map[int]anthropic.CacheControlEphemeralParam) (anthropic.MessageParam, error) {
 	blocks := make([]anthropic.ContentBlockParamUnion, 0, len(m.Parts))
+	var textArena []anthropic.TextBlockParam
+	textCount := 0
 	for i, p := range m.Parts {
 		if p.Kind != aipapi.PartText {
 			return anthropic.MessageParam{}, &aipapi.RejectError{Reason: "system message supports text parts only"}
@@ -384,11 +442,16 @@ func systemMessageParamWithCache(m aipapi.Message, marks map[int]anthropic.Cache
 		if strings.TrimSpace(p.Text) == "" {
 			continue
 		}
-		block := anthropic.NewTextBlock(p.Text)
-		if cc, ok := marks[i]; ok && block.OfText != nil {
-			block.OfText.CacheControl = cc
+		if textArena == nil {
+			textArena = make([]anthropic.TextBlockParam, len(m.Parts))
 		}
-		blocks = append(blocks, block)
+		tp := &textArena[textCount]
+		textCount++
+		tp.Text = p.Text
+		if cc, ok := marks[i]; ok {
+			tp.CacheControl = cc
+		}
+		blocks = append(blocks, anthropic.ContentBlockParamUnion{OfText: tp})
 	}
 	if len(blocks) == 0 {
 		return anthropic.MessageParam{}, &aipapi.RejectError{Reason: "system message is empty after trimming"}
@@ -405,11 +468,12 @@ func userMessageParam(m aipapi.Message) (anthropic.MessageParam, error) {
 
 func userMessageParamWithCache(m aipapi.Message, marks map[int]anthropic.CacheControlEphemeralParam) (anthropic.MessageParam, error) {
 	if len(m.Parts) == 1 && m.Parts[0].Kind == aipapi.PartText && strings.TrimSpace(m.Parts[0].Text) != "" {
-		block := anthropic.NewTextBlock(m.Parts[0].Text)
-		if cc, ok := marks[0]; ok && block.OfText != nil {
-			block.OfText.CacheControl = cc
+		textArena := make([]anthropic.TextBlockParam, 1)
+		textArena[0].Text = m.Parts[0].Text
+		if cc, ok := marks[0]; ok {
+			textArena[0].CacheControl = cc
 		}
-		return anthropic.NewUserMessage(block), nil
+		return anthropic.NewUserMessage(anthropic.ContentBlockParamUnion{OfText: &textArena[0]}), nil
 	}
 	blocks, err := userPartsToBlocksWithCache(m.Parts, marks)
 	if err != nil {
@@ -424,17 +488,24 @@ func assistantMessageParam(m aipapi.Message) (anthropic.MessageParam, error) {
 
 func assistantMessageParamWithCache(m aipapi.Message, marks map[int]anthropic.CacheControlEphemeralParam) (anthropic.MessageParam, error) {
 	blocks := make([]anthropic.ContentBlockParamUnion, 0, len(m.Parts))
+	var textArena []anthropic.TextBlockParam
+	textCount := 0
 	for i, p := range m.Parts {
 		switch p.Kind {
 		case aipapi.PartText:
 			if strings.TrimSpace(p.Text) == "" {
 				continue
 			}
-			block := anthropic.NewTextBlock(p.Text)
-			if cc, ok := marks[i]; ok && block.OfText != nil {
-				block.OfText.CacheControl = cc
+			if textArena == nil {
+				textArena = make([]anthropic.TextBlockParam, len(m.Parts))
 			}
-			blocks = append(blocks, block)
+			tp := &textArena[textCount]
+			textCount++
+			tp.Text = p.Text
+			if cc, ok := marks[i]; ok {
+				tp.CacheControl = cc
+			}
+			blocks = append(blocks, anthropic.ContentBlockParamUnion{OfText: tp})
 		case aipapi.PartReasoning:
 			blk, err := reasoningPartToAnthropicBlock(p)
 			if err != nil {
@@ -497,17 +568,24 @@ func userPartsToBlocks(parts []aipapi.Part) ([]anthropic.ContentBlockParamUnion,
 
 func userPartsToBlocksWithCache(parts []aipapi.Part, marks map[int]anthropic.CacheControlEphemeralParam) ([]anthropic.ContentBlockParamUnion, error) {
 	out := make([]anthropic.ContentBlockParamUnion, 0, len(parts))
+	var textArena []anthropic.TextBlockParam
+	textCount := 0
 	for i, p := range parts {
 		switch p.Kind {
 		case aipapi.PartText:
 			if strings.TrimSpace(p.Text) == "" {
 				continue
 			}
-			block := anthropic.NewTextBlock(p.Text)
-			if cc, ok := marks[i]; ok && block.OfText != nil {
-				block.OfText.CacheControl = cc
+			if textArena == nil {
+				textArena = make([]anthropic.TextBlockParam, len(parts))
 			}
-			out = append(out, block)
+			tp := &textArena[textCount]
+			textCount++
+			tp.Text = p.Text
+			if cc, ok := marks[i]; ok {
+				tp.CacheControl = cc
+			}
+			out = append(out, anthropic.ContentBlockParamUnion{OfText: tp})
 		case aipapi.PartToolResult:
 			blk, err := toolResultBlockFromPart(p)
 			if err != nil {

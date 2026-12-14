@@ -44,15 +44,44 @@ func argsShapeLimits(maxArgsBytes int) jsonshape.Limits {
 	return out
 }
 
-func preflightSchemaJSON(ctx context.Context, schema []byte, limits SchemaLimits) error {
-	limits = limits.normalized()
-	_, err := jsonshape.PreflightWithContext(ctx, schema, schemaShapeLimits(limits))
-	return mapSchemaJSONShapeErr(err, limits)
+// walkArgsJSON enforces the args shape limits while walking args in mode.
+// Shape errors map to the args SchemaError vocabulary.
+func walkArgsJSON(ctx context.Context, args []byte, maxArgsBytes int, mode jsonWalkMode) (any, error) {
+	v, _, err := walkJSON(ctx, args, argsShapeLimits(maxArgsBytes), mode)
+	if err != nil {
+		return nil, mapArgsJSONShapeErr(err)
+	}
+	return v, nil
 }
 
+// preflightArgsJSON enforces the args shape limits in a single byte walk
+// without materializing a value.
 func preflightArgsJSON(ctx context.Context, args []byte, maxArgsBytes int) error {
-	_, err := jsonshape.PreflightWithContext(ctx, args, argsShapeLimits(maxArgsBytes))
-	return mapArgsJSONShapeErr(err)
+	_, err := walkArgsJSON(ctx, args, maxArgsBytes, jsonWalkPreflight)
+	return err
+}
+
+// preflightParseArgsJSON fuses args shape preflight with ordered-tree
+// materialization in one walk. Errors map exactly like preflightArgsJSON's.
+func preflightParseArgsJSON(ctx context.Context, args []byte, maxArgsBytes int) (any, error) {
+	return walkArgsJSON(ctx, args, maxArgsBytes, jsonWalkOrdered)
+}
+
+// decodeArgsJSONPreflighted fuses args shape preflight with plain-DOM
+// materialization for schema validation. Errors map like preflightArgsJSON's.
+func decodeArgsJSONPreflighted(ctx context.Context, args []byte, maxArgsBytes int) (any, error) {
+	return walkArgsJSON(ctx, args, maxArgsBytes, jsonWalkPlain)
+}
+
+// decodeSchemaJSON fuses schema shape preflight with materialization in the
+// requested mode.
+func decodeSchemaJSON(ctx context.Context, schema []byte, limits SchemaLimits, mode jsonWalkMode) (any, error) {
+	limits = limits.normalized()
+	v, _, err := walkJSON(ctx, schema, schemaShapeLimits(limits), mode)
+	if err != nil {
+		return nil, mapSchemaJSONShapeErr(err, limits)
+	}
+	return v, nil
 }
 
 func mapSchemaJSONShapeErr(err error, limits SchemaLimits) error {

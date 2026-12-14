@@ -220,6 +220,34 @@ func stripUnsupportedResponsesTruncation(call *aipapi.Call, dialect aipapi.Diale
 	return true
 }
 
+func stripUnsupportedResponsesStore(call *aipapi.Call, dialect aipapi.DialectSupport) bool {
+	if call.Invocation.Operation != aipapi.OperationOpenAIResponses {
+		return false
+	}
+	raw, ok := call.Extensions[capabilityfacts.ResponsesStore]
+	if !ok || string(raw) != "false" {
+		return false
+	}
+	delete(call.Extensions, capabilityfacts.ResponsesStore)
+	if slices.Contains(dialect.ExtensionTypes, aipapi.ExtensionRequirement{
+		Namespace: "call",
+		Type:      capabilityfacts.RequiredResponsesStore,
+	}) {
+		call.Extensions[capabilityfacts.RequiredResponsesStore] = raw
+		return false
+	}
+	return true
+}
+
+func (e *Executor) noteResponsesControlLosses(ctx context.Context, traceID string, c routing.AttemptCandidate, truncationLost, storeLost bool) {
+	if truncationLost {
+		e.noteCandidateProtocolDegradation(ctx, traceID, c, "post_request_hooks", diag.DegradedResponsesTruncation)
+	}
+	if storeLost {
+		e.noteCandidateProtocolDegradation(ctx, traceID, c, "post_request_hooks", diag.DegradedResponsesStoreNotForwarded)
+	}
+}
+
 func (p generationControlProjection) actualLossesForCall(call aipapi.Call) []diag.ProtocolDegradation {
 	losses := p.actualLosses(call.Options)
 	if p.chat != 0 {

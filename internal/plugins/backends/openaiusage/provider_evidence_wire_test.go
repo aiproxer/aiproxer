@@ -111,7 +111,7 @@ func wireAudioServer(t *testing.T) *httptest.Server {
 func openWireObservations(t *testing.T, server *httptest.Server, path string, identity coremetering.ObservationIdentity) []sdkmetering.Observation {
 	t.Helper()
 	call := aipapi.Call{
-		Messages:   []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "hi"}}}},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 		Invocation: aipapi.Invocation{TransportMode: aipapi.TransportModeNonStreaming},
 	}
 	candidate := routing.AttemptCandidate{Primary: routing.Primary{Model: "gpt-test"}}

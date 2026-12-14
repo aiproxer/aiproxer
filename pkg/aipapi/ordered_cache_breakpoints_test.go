@@ -20,18 +20,17 @@ func TestOrderedCacheAnchor_MatchesWholeBlock(t *testing.T) {
 }
 
 func TestOrderedCacheBreakpoints_EnvelopeCoordinates(t *testing.T) {
-	call := aipapi.Call{
-		Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("same"), aipapi.TextPart("same")}}},
-		Messages: []aipapi.Message{
+	call := envelopeCall(t,
+		[]aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("same"), aipapi.TextPart("same")}}},
+		[]aipapi.Message{
 			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("same")}},
 			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
 				aipapi.TextPart("before"),
 				{Kind: aipapi.PartJSON, ToolCallID: "c", ToolName: "lookup", Content: json.RawMessage("{}")},
 				aipapi.TextPart("same"), aipapi.TextPart("same"),
 			}},
-		},
-		Tools: []aipapi.ToolDef{{Name: "lookup", Parameters: json.RawMessage(`{"type":"object"}`)}},
-	}
+		})
+	call.Tools = []aipapi.ToolDef{{Name: "lookup", Parameters: json.RawMessage(`{"type":"object"}`)}}
 	anchors := []aipapi.OrderedCacheAnchor{
 		mustOrderedAnchor(t, "tool", 0, 0, aipapi.AutomaticCacheTTL1h, "lookup"),
 		mustOrderedAnchor(t, "system", 0, 1, aipapi.AutomaticCacheTTL1h, "same"),
@@ -80,20 +79,19 @@ func TestOrderedCacheBreakpoints_EnvelopeCoordinates(t *testing.T) {
 }
 
 func TestRestoreOrderedCacheBreakpointDigests_OriginalCoordinates(t *testing.T) {
-	for _, authority := range []string{"legacy", "ordered", "unmarked"} {
+	for _, authority := range []string{"ordered", "unmarked"} {
 		t.Run(authority, func(t *testing.T) {
-			call := aipapi.Call{
-				Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("restored system")}}},
-				Messages: []aipapi.Message{
+			call := envelopeCall(t,
+				[]aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("restored system")}}},
+				[]aipapi.Message{
 					{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("prior")}},
 					{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
 						aipapi.TextPart("before"),
 						{Kind: aipapi.PartJSON, ToolCallID: "c", ToolName: "lookup", Content: json.RawMessage("{}")},
 						aipapi.TextPart("restored message <é>\n"),
 					}},
-				},
-				Tools: []aipapi.ToolDef{{Name: "lookup", Parameters: json.RawMessage(`{"type":"object"}`)}},
-			}
+				})
+			call.Tools = []aipapi.ToolDef{{Name: "lookup", Parameters: json.RawMessage(`{"type":"object"}`)}}
 			anchors := []aipapi.OrderedCacheAnchor{
 				mustOrderedAnchor(t, "tool", 0, 0, aipapi.AutomaticCacheTTL1h, "lookup"),
 				mustOrderedAnchor(t, "system", 0, 0, aipapi.AutomaticCacheTTL5m, "restored system"),
@@ -111,20 +109,12 @@ func TestRestoreOrderedCacheBreakpointDigests_OriginalCoordinates(t *testing.T) 
 				t.Fatal(err)
 			}
 			call.SemanticExtensions = []aipapi.SemanticExtension{placeholderExtension}
-			if authority != "legacy" {
-				target := aipapi.DefaultLegacyProjectionTarget(aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems), aipapi.ReasoningReplaySupport{})
-				target.SupportedExtensions = []aipapi.ExtensionRequirement{aipapi.OrderedCacheBreakpointRequirement()}
-				call, err = aipapi.AdaptCallForCandidate(call, target)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if call.Messages != nil || len(call.Items) != 5 {
-					t.Fatal("expected Items-only history with expanded original message")
-				}
-				if authority == "unmarked" {
-					for i := range call.Items {
-						call.Items[i].MessageEnvelope = nil
-					}
+			if len(call.Items) != 4 {
+				t.Fatal("expected Items history with expanded original message")
+			}
+			if authority == "unmarked" {
+				for i := range call.Items {
+					call.Items[i].MessageEnvelope = nil
 				}
 			}
 			want := aipapi.CloneCall(call)
@@ -211,7 +201,11 @@ func TestOrderedCacheBreakpoints_DuplicateMutationCannotInheritSlot(t *testing.T
 				duplicate.Role = aipapi.RoleSystem
 				call.Instructions = []aipapi.Message{duplicate}
 			case "message":
-				call.Messages = []aipapi.Message{duplicate}
+				call.Items = []aipapi.Item{{
+					Kind: aipapi.ItemKindMessage, Role: duplicate.Role,
+					MessageEnvelope: &aipapi.MessageEnvelope{GroupID: "duplicate", Count: 1, Origin: aipapi.MessageOriginMessages, Role: duplicate.Role},
+					Content:         []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "same"}, {Kind: aipapi.ContentPartText, Text: "same"}},
+				}}
 			case "tool":
 				call.Tools = []aipapi.ToolDef{{Name: "same"}, {Name: "same"}}
 			}
@@ -229,7 +223,7 @@ func TestOrderedCacheBreakpoints_DuplicateMutationCannotInheritSlot(t *testing.T
 			case "system":
 				changed.Instructions[0].Parts = changed.Instructions[0].Parts[1:]
 			case "message":
-				changed.Messages[0].Parts = changed.Messages[0].Parts[1:]
+				changed.Items[0].Content = changed.Items[0].Content[1:]
 			case "tool":
 				changed.Tools = changed.Tools[1:]
 			}
@@ -245,7 +239,11 @@ func TestOrderedCacheBreakpoints_DuplicateMutationCannotInheritSlot(t *testing.T
 
 func orderedCall() aipapi.Call {
 	return aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+		Items: []aipapi.Item{{
+			Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser,
+			MessageEnvelope: &aipapi.MessageEnvelope{GroupID: "ordered-call", Count: 1, Origin: aipapi.MessageOriginMessages, Role: aipapi.RoleUser},
+			Content:         []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}},
+		}},
 	}
 }
 
@@ -422,9 +420,9 @@ func TestValidateOrderedCacheBreakpoints_RefusesInvalidLayouts(t *testing.T) {
 			name: "cap",
 			call: func() aipapi.Call {
 				c := orderedCall()
-				c.Messages = []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{
+				c.Items = envelopeItems(t, aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{
 					aipapi.TextPart("text-0"), aipapi.TextPart("text-1"), aipapi.TextPart("text-2"), aipapi.TextPart("text-3"),
-				}}}
+				}})
 				ext, err := aipapi.NewOrderedCacheBreakpoints([]aipapi.OrderedCacheAnchor{
 					msg(0, aipapi.AutomaticCacheTTL5m), mustOrderedAnchor(t, "message", 0, 1, aipapi.AutomaticCacheTTL5m, "text-1"),
 					mustOrderedAnchor(t, "message", 0, 2, aipapi.AutomaticCacheTTL5m, "text-2"), mustOrderedAnchor(t, "message", 0, 3, aipapi.AutomaticCacheTTL5m, "text-3"),
@@ -441,7 +439,7 @@ func TestValidateOrderedCacheBreakpoints_RefusesInvalidLayouts(t *testing.T) {
 			name: "one hour after short",
 			call: func() aipapi.Call {
 				c := orderedCall()
-				c.Messages = []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("text-0"), aipapi.TextPart("text-1")}}}
+				c.Items = envelopeItems(t, aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("text-0"), aipapi.TextPart("text-1")}})
 				ext, err := aipapi.NewOrderedCacheBreakpoints([]aipapi.OrderedCacheAnchor{msg(0, aipapi.AutomaticCacheTTL5m), mustOrderedAnchor(t, "message", 0, 1, aipapi.AutomaticCacheTTL1h, "text-1")})
 				if err != nil {
 					t.Fatal(err)

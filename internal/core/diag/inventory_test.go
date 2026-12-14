@@ -41,6 +41,9 @@ func compiledInventoryMetadata(t *testing.T, cfg *config.Config, registry *plugi
 func TestInventorySnapshot_matchesCurrentCompatibilityGolden(t *testing.T) {
 	t.Parallel()
 	cfg := &config.Config{
+		// Explicit decode width keeps the golden host-independent: the
+		// unset default is core-proportional (max(32, 4*GOMAXPROCS)).
+		Server: config.ServerConfig{MaxConcurrentDecodes: 32},
 		Plugins: config.PluginsConfig{
 			Frontends: []config.PluginConfig{{ID: "openai-responses", Enabled: true}},
 			Backends:  []config.PluginConfig{{ID: "anthropic", Enabled: false}},

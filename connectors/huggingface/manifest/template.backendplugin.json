@@ -5,7 +5,7 @@
   "build_id": "REPLACE_BUILD_ID",
   "executable": "bin/aip-backend-huggingface",
   "sha256": "REPLACE_SHA256",
-  "protocol_major": 1,
+  "protocol_major": 2,
   "protocol_min_minor": 0,
   "protocol_max_minor": 0,
   "platforms": [

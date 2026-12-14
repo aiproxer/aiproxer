@@ -211,10 +211,9 @@ func buildTextPrompt(call *aipapi.Call) (string, string, []aipapi.Event, error) 
 		return nil
 	}
 
-	// Envelope instructions precede the conversation in both shapes: an
-	// item-authority call carries them outside Items (for example Gemini
-	// systemInstruction), so they must land before item content exactly as
-	// they precede legacy messages.
+	// Envelope instructions precede the conversation: an item-authority call
+	// carries them outside Items (for example Gemini systemInstruction), so
+	// they must land before item content.
 	for _, message := range call.Instructions {
 		if message.Role != aipapi.RoleSystem && message.Role != aipapi.RoleDeveloper {
 			return "", "", nil, capabilityReject("instructions must use the system or developer role")
@@ -223,26 +222,15 @@ func buildTextPrompt(call *aipapi.Call) (string, string, []aipapi.Event, error) 
 			return "", "", nil, err
 		}
 	}
-	if call.HasItemAuthority() {
-		for _, item := range call.Items {
-			switch item.Kind {
-			case aipapi.ItemKindMessage:
-				switch item.Role {
-				case aipapi.RoleSystem, aipapi.RoleDeveloper:
-					if sawConversation {
-						text, err := contentText(item.Content)
-						if err != nil {
-							return "", "", nil, err
-						}
-						if err := addTurn(item.Role, text); err != nil {
-							return "", "", nil, err
-						}
-						continue
-					}
-					if err := addInstructionContent(item.Role, item.Content); err != nil {
-						return "", "", nil, err
-					}
-				case aipapi.RoleUser, aipapi.RoleAssistant:
+	if !call.HasItemAuthority() {
+		return "", "", nil, capabilityReject("ordered item input is required by this connector")
+	}
+	for _, item := range call.Items {
+		switch item.Kind {
+		case aipapi.ItemKindMessage:
+			switch item.Role {
+			case aipapi.RoleSystem, aipapi.RoleDeveloper:
+				if sawConversation {
 					text, err := contentText(item.Content)
 					if err != nil {
 						return "", "", nil, err
@@ -250,84 +238,51 @@ func buildTextPrompt(call *aipapi.Call) (string, string, []aipapi.Event, error) 
 					if err := addTurn(item.Role, text); err != nil {
 						return "", "", nil, err
 					}
-				default:
-					return "", "", nil, capabilityReject("unsupported message role")
+					continue
 				}
-			case aipapi.ItemKindToolCall:
-				if item.ToolCall == nil {
-					return "", "", nil, capabilityReject("the request contains an incomplete tool call")
-				}
-				if err := addCall(item.ToolCall.CallID, item.ToolCall.Name, item.ToolCall.Arguments); err != nil {
+				if err := addInstructionContent(item.Role, item.Content); err != nil {
 					return "", "", nil, err
 				}
-			case aipapi.ItemKindToolResult:
-				if item.ToolResult == nil {
-					return "", "", nil, capabilityReject("the request contains an incomplete tool result")
-				}
-				if err := addResult(bridge.ToolResult{
-					CallID: item.ToolResult.CallID,
-					Name:   item.ToolResult.Name,
-					Text:   item.ToolResult.Output,
-					Parts:  item.ToolResult.Parts,
-				}); err != nil {
-					return "", "", nil, err
-				}
-			default:
-				return "", "", nil, capabilityReject("only message and tool items are supported by this connector slice")
-			}
-		}
-	} else {
-		for _, message := range call.Messages {
-			if message.Role == aipapi.RoleSystem || message.Role == aipapi.RoleDeveloper {
-				text, err := partText(message.Parts)
+			case aipapi.RoleUser, aipapi.RoleAssistant:
+				text, err := contentText(item.Content)
 				if err != nil {
 					return "", "", nil, err
 				}
-				if err := addTurn(message.Role, text); err != nil {
+				if err := addTurn(item.Role, text); err != nil {
 					return "", "", nil, err
 				}
-				continue
+			default:
+				return "", "", nil, capabilityReject("unsupported message role")
 			}
-			var text strings.Builder
-			flush := func() error {
-				if text.Len() == 0 {
-					return nil
-				}
-				value := text.String()
-				text.Reset()
-				return addTurn(message.Role, value)
+		case aipapi.ItemKindToolCall:
+			if item.ToolCall == nil {
+				return "", "", nil, capabilityReject("the request contains an incomplete tool call")
 			}
-			for _, part := range message.Parts {
-				switch part.Kind {
-				case aipapi.PartText:
-					text.WriteString(part.Text)
-				case aipapi.PartJSON:
-					if err := flush(); err != nil {
-						return "", "", nil, err
-					}
-					callID, name, args := bridge.ToolCallFields(part)
-					if err := addCall(callID, name, string(args)); err != nil {
-						return "", "", nil, err
-					}
-				case aipapi.PartToolResult:
-					if err := flush(); err != nil {
-						return "", "", nil, err
-					}
-					if err := addResult(bridge.ToolResult{
-						CallID: part.ToolCallID,
-						Name:   part.ToolName,
-						Text:   part.Text,
-						JSON:   part.Content,
-					}); err != nil {
-						return "", "", nil, err
-					}
-				default:
-					return "", "", nil, capabilityReject("only text and tool content is supported by this connector slice")
-				}
-			}
-			if err := flush(); err != nil {
+			if err := addCall(item.ToolCall.CallID, item.ToolCall.Name, item.ToolCall.Arguments); err != nil {
 				return "", "", nil, err
 			}
+		case aipapi.ItemKindToolResult:
+			if item.ToolResult == nil {
+				return "", "", nil, capabilityReject("the request contains an incomplete tool result")
+			}
+			result := bridge.ToolResult{
+				CallID: item.ToolResult.CallID,
+				Name:   item.ToolResult.Name,
+				Text:   item.ToolResult.Output,
+				Parts:  item.ToolResult.Parts,
+			}
+			if item.ToolResult.RawOutput && item.ToolResult.Output != "" {
+				// A raw-output result carries its exact JSON bytes; Content
+				// applies the same unquoting/canonicalization as the legacy
+				// carrier instead of rendering the quoted document.
+				result.JSON = []byte(item.ToolResult.Output)
+				result.Text = ""
+			}
+			if err := addResult(result); err != nil {
+				return "", "", nil, err
+			}
+		default:
+			return "", "", nil, capabilityReject("only message and tool items are supported by this connector slice")
 		}
 	}
 
@@ -439,22 +394,6 @@ func contentText(parts []aipapi.ContentPart) (string, error) {
 		default:
 			return "", capabilityReject("only text content is supported by this connector slice")
 		}
-	}
-	return b.String(), nil
-}
-
-func partText(parts []aipapi.Part) (string, error) {
-	var b strings.Builder
-	for _, part := range parts {
-		switch part.Kind {
-		case aipapi.PartText:
-			b.WriteString(part.Text)
-		default:
-			return "", capabilityReject("only text content is supported by this connector slice")
-		}
-	}
-	if b.Len() == 0 {
-		return "", errors.New("claudeagentmodel: message contains no text")
 	}
 	return b.String(), nil
 }

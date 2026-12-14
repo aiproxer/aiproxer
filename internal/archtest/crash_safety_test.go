@@ -15,6 +15,7 @@ import (
 	"testing/fstest"
 
 	"github.com/aiproxer/aiproxer/internal/testkit/gitscope"
+	"github.com/aiproxer/aiproxer/internal/testkit/opensource"
 )
 
 func TestCrashSafetyPolicy(t *testing.T) {
@@ -25,7 +26,7 @@ func TestCrashSafetyPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	scanCrashSafetyGate(t, tree, enterprise)
+	scanCrashSafetyGate(t, root, tree, enterprise)
 }
 
 func TestCrashSafetyFixtures(t *testing.T) {
@@ -249,7 +250,7 @@ func crashSafetyEnterpriseCheckout(t *testing.T, root string, tree fs.FS, requir
 	return strings.TrimSpace(string(out)) == "enterprise", nil
 }
 
-func scanCrashSafetyGate(t *testing.T, tree fs.FS, enterprise bool) {
+func scanCrashSafetyGate(t *testing.T, root string, tree fs.FS, enterprise bool) {
 	t.Helper()
 	roots := append(ProductionScanRoots(), "api", "connector-support", "connectors")
 	baseline := []string{crashSafetyTestdata + "crash_safety_pending.tsv"}
@@ -266,12 +267,26 @@ func scanCrashSafetyGate(t *testing.T, tree fs.FS, enterprise bool) {
 			t.Fatal(err)
 		}
 	}
-	pending := len(exceptions)
+	pendingKeys := maps.Clone(exceptions)
 	for _, path := range reviewed {
 		if err := readCrashSafetyEntries(tree, path, true, exceptions); err != nil {
 			t.Fatal(err)
 		}
 	}
+	// The published tree excludes some scanned roots (for example the
+	// claudeagentacp acceptance harness): approvals for files the
+	// distribution does not carry can never reconcile there, so they are
+	// not stale. A development tree keeps the fail-closed stale check.
+	if !opensource.IsDevelopmentTree(root) {
+		for key := range exceptions {
+			file, _, _ := strings.Cut(key, "\t")
+			if _, err := fs.Stat(tree, file); errors.Is(err, fs.ErrNotExist) {
+				delete(exceptions, key)
+				delete(pendingKeys, key)
+			}
+		}
+	}
+	pending := len(pendingKeys)
 	if pending != 0 {
 		t.Errorf("%d launch sites still require CS15/CS16 reconciliation", pending)
 	}

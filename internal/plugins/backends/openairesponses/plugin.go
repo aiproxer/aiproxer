@@ -9,6 +9,7 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
+	"github.com/aiproxer/aiproxer/internal/infra/httpclient"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/checkcfg"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/credpool"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/modeldiscover"
@@ -93,10 +94,10 @@ func New(cfg Config) execbackend.Backend {
 			CanonicalPrefix:      "openai",
 		},
 		ResolveCaps: func(_ context.Context, call aipapi.Call, cand routing.AttemptCandidate) aipapi.BackendCaps {
-			return responsesCaps(openaicaps.ForHostedModelCompatibleReplay(resolveModel(cand, call), prefixes))
+			return responsesCaps(openaicaps.ForHostedModelCompatibleReplay(openaicaps.FlavorResponses, resolveModel(cand, call), prefixes))
 		},
 		ResolveReplaySupport: func(_ context.Context, call aipapi.Call, cand routing.AttemptCandidate) aipapi.ReasoningReplaySupport {
-			return openaicaps.ResolveCompatibleReplaySupport(openaicaps.FlavorResponses, resolveModel(cand, call), prefixes)
+			return openaicaps.ResponsesReplaySupportForCall(call, openaicaps.ResolveCompatibleReplaySupport(openaicaps.FlavorResponses, resolveModel(cand, call), prefixes))
 		},
 		ResolveEffortSupport: resolveEffortSupport(cfg),
 		ResolveGenerationControlSupport: func(_ context.Context, call aipapi.Call, cand routing.AttemptCandidate) execbackend.GenerationControlSupport {
@@ -124,7 +125,15 @@ func New(cfg Config) execbackend.Backend {
 			}
 			sendOption := option.WithMiddleware(fragments.Middleware)
 			return openaicred.ExecuteWithCredentialPool(ctx, ID, pool, cfg.QuotaSwitchThreshold, func(ctx context.Context, cred credpool.Credential) (aipapi.ManagedEventStream, error) {
-				cli := openaicred.NewClient(cfg.BaseURL, cred.Secret, cfg.HTTPClient, cfg.SDKMaxRetries)
+				httpClient := cfg.HTTPClient
+				if call.Invocation.TransportMode != aipapi.TransportModeNonStreaming {
+					// Streaming execution must not inherit the whole-body
+					// Client.Timeout; the view shares the exact transport
+					// and leaves the configured client (also used for
+					// inventory) untouched.
+					httpClient = httpclient.StreamingClient(httpClient)
+				}
+				cli := openaicred.NewClient(cfg.BaseURL, cred.Secret, httpClient, cfg.SDKMaxRetries)
 				if call.Invocation.TransportMode == aipapi.TransportModeNonStreaming {
 					observePreparedInput(ctx, p, fragments)
 					resp, nerr := cli.Responses.New(ctx, p, sendOption)
@@ -141,8 +150,7 @@ func New(cfg Config) execbackend.Backend {
 					return openaiusage.NewProviderEvidenceStream(events, "openai.responses.v2"), nil
 				}
 				observePreparedInput(ctx, p, fragments)
-				raw := cli.Responses.NewStreaming(ctx, p, sendOption)
-				es := newSDKStream(raw, call.MaxPendingWireEvents, official)
+				es := executeResponsesStream(ctx, cli, p, call.MaxPendingWireEvents, official, []option.RequestOption{sendOption})
 				return streampeek.PeekFirst(ctx, es)
 			})
 		},

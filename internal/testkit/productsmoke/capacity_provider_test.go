@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/aiproxer/aiproxer/internal/testkit/capacity"
 )
 
 // capacityUpstream is a fast scripted provider for the capacity experiment. It
@@ -21,7 +23,7 @@ import (
 // bounded body capture is a correctness aid rather than a load-path tool.
 type capacityUpstream struct {
 	t      *testing.T
-	plan   *CapacityPlan
+	plan   *capacity.CapacityPlan
 	srv    *httptest.Server
 	suffix string
 
@@ -47,7 +49,7 @@ type capacityUpstream struct {
 	badRequests atomic.Int64
 }
 
-func newCapacityUpstream(t *testing.T, plan *CapacityPlan) *capacityUpstream {
+func newCapacityUpstream(t *testing.T, plan *capacity.CapacityPlan) *capacityUpstream {
 	t.Helper()
 	suffix, err := plan.UpstreamPath()
 	if err != nil {
@@ -312,8 +314,8 @@ func (u *capacityUpstream) write(r *http.Request, w http.ResponseWriter, rc *htt
 	return true
 }
 
-func (u *capacityUpstream) Snapshot() CapacityUpstreamSnapshot {
-	return CapacityUpstreamSnapshot{
+func (u *capacityUpstream) Snapshot() capacity.CapacityUpstreamSnapshot {
+	return capacity.CapacityUpstreamSnapshot{
 		Requests:    u.requests.Load(),
 		Bytes:       u.bytes.Load(),
 		Cancelled:   u.cancelled.Load(),

@@ -23,7 +23,22 @@ func manyExactFragments(n int) []exactPrivateFinding {
 	return out
 }
 
+// manyExactFragmentsOwned mirrors the production allocation sites: every
+// value is a fresh conversion and every occurrences slice is built solely
+// for its finding, so the merger may adopt both without cloning. The
+// unowned manyExactFragments above remains the default for tests that
+// mutate input after merging.
+func manyExactFragmentsOwned(n int) []exactPrivateFinding {
+	out := manyExactFragments(n)
+	for i := range out {
+		out[i].occurrencesOwned = true
+		out[i].occurrences[0].valueOwned = true
+	}
+	return out
+}
+
 func TestHybridMergeIndexedOverlapIdentity(t *testing.T) {
+	t.Parallel()
 	exact := manyExactFragments(2)
 	exact[1] = exact[0]
 	exact[1].finding.SecretRefName = "OTHER_REFERENCE"
@@ -71,6 +86,7 @@ func TestHybridMergeIndexedOverlapIdentity(t *testing.T) {
 }
 
 func TestHybridMergeAccumulationOwnsAndDeduplicatesOccurrences(t *testing.T) {
+	t.Parallel()
 	exact := manyExactFragments(4096)
 	for i := range exact {
 		exact[i].finding.Location = "messages[0].parts[0]"
@@ -84,6 +100,71 @@ func TestHybridMergeAccumulationOwnsAndDeduplicatesOccurrences(t *testing.T) {
 	exact[0].occurrences[0].value[0] = 'X'
 	if !bytes.Equal(got[0].occurrences[0].value, before) {
 		t.Fatal("merged value aliases input bytes")
+	}
+}
+
+func TestHybridMergeMixedOwnershipClonesOnlyUnownedValues(t *testing.T) {
+	t.Parallel()
+	finding := sdk.Finding{Location: "messages[0].parts[0]", SecretRefName: "OPAQUE_KEY", SourceCategory: sdk.SourceCategoryProxyEnv}
+	unownedValue := []byte("shared-secret-a")
+	ownedValue := []byte("owned-secret-bb")
+	exact := []exactPrivateFinding{
+		{finding: finding, occurrences: []betterLeaksOccurrence{{value: unownedValue, fieldID: "f", span: betterLeaksSpan{1, 1, 1, 15}}}},
+		{finding: finding, occurrencesOwned: true, occurrences: []betterLeaksOccurrence{{value: ownedValue, valueOwned: true, fieldID: "f", span: betterLeaksSpan{1, 1, 20, 34}}}},
+	}
+	got := mergePrivateHybridFindings(exact, nil)
+	if len(got) != 1 || len(got[0].occurrences) != 2 {
+		t.Fatalf("mixed group = %+v, want one group with two occurrences", got)
+	}
+	unownedValue[0] = 'X'
+	if got[0].occurrences[0].value[0] == 'X' {
+		t.Fatal("unowned value was not cloned")
+	}
+	ownedValue[0] = 'Y'
+	if got[0].occurrences[1].value[0] != 'Y' {
+		t.Fatal("owned value was cloned instead of adopted")
+	}
+}
+
+func TestHybridMergeAdoptedSliceStillClonesUnownedValues(t *testing.T) {
+	t.Parallel()
+	first := []byte("second-secret")
+	second := []byte("first-secret!")
+	exact := []exactPrivateFinding{{
+		finding:          sdk.Finding{Location: "messages[0].parts[0]", SecretRefName: "OPAQUE_KEY", SourceCategory: sdk.SourceCategoryProxyEnv},
+		occurrencesOwned: true,
+		occurrences: []betterLeaksOccurrence{
+			{value: first, fieldID: "f", span: betterLeaksSpan{1, 1, 20, 32}},
+			{value: second, fieldID: "f", span: betterLeaksSpan{1, 1, 1, 13}},
+		},
+	}}
+	got := mergePrivateHybridFindings(exact, nil)
+	if len(got) != 1 || len(got[0].occurrences) != 2 {
+		t.Fatalf("adopted group = %+v, want one group with two occurrences", got)
+	}
+	if string(got[0].occurrences[0].value) != "first-secret!" {
+		t.Fatal("adopted slice was not sorted by span")
+	}
+	second[0] = 'X'
+	if got[0].occurrences[0].value[0] == 'X' {
+		t.Fatal("unowned value in adopted slice was not cloned")
+	}
+}
+
+func TestHybridMergeOwnedDiscoveryValueSkipsClone(t *testing.T) {
+	t.Parallel()
+	value := []byte("discovery-secret")
+	discovery := []betterLeaksFinding{{
+		Location: "messages[0]", RuleID: "some-rule", Confidence: sdk.ConfidenceHigh, OccurrenceCount: 1,
+		occurrences: []betterLeaksOccurrence{{value: value, valueOwned: true, span: betterLeaksSpan{1, 1, 1, 16}, ruleID: "some-rule", role: betterLeaksOccurrencePrimary}},
+	}}
+	got := mergePrivateHybridFindings(nil, discovery)
+	if len(got) != 1 || len(got[0].occurrences) != 1 {
+		t.Fatalf("discovery group = %+v, want one group with one occurrence", got)
+	}
+	value[0] = 'X'
+	if got[0].occurrences[0].value[0] != 'X' {
+		t.Fatal("owned discovery value was cloned instead of adopted")
 	}
 }
 
@@ -122,6 +203,7 @@ func checkManyExactFragmentCall(tb testing.TB, call *aipapi.Call, matcher sdk.Ma
 }
 
 func TestHybridMergeManyFragmentCallCorpus(t *testing.T) {
+	t.Parallel()
 	call, matcher, generation := manyExactFragmentCall(t, 2048)
 	checkManyExactFragmentCall(t, &call, matcher, generation)
 }
@@ -144,6 +226,7 @@ func TestHybridMergeManyFragmentCallAllocationBound(t *testing.T) {
 }
 
 func TestScanOutcomeIndexedFindingsPreserveExactAttribution(t *testing.T) {
+	t.Parallel()
 	first := sdk.Finding{Location: "initial", SecretRefName: "KEY", Aliases: []string{"FIRST"}, SourceCategory: sdk.SourceCategoryProxyEnv, OccurrenceCount: 2}
 	for _, preloaded := range []bool{false, true} {
 		out := scanOutcome{}
@@ -172,6 +255,7 @@ func TestScanOutcomeIndexedFindingsPreserveExactAttribution(t *testing.T) {
 }
 
 func TestScanCall_RejectsInconsistentJSONMirrorBeforeScanning(t *testing.T) {
+	t.Parallel()
 	const secret = "opaque-secret-value"
 	raw := `{"value":"` + secret + `"}`
 	for _, tc := range []struct {
@@ -184,7 +268,6 @@ func TestScanCall_RejectsInconsistentJSONMirrorBeforeScanning(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			call := baseCall()
-			call.Messages = nil
 			call.Instructions = nil
 			call.Items = []aipapi.Item{{
 				Kind: aipapi.ItemKindMessage,
@@ -279,6 +362,7 @@ func TestHybridMergeManyExactFragmentsAllocationBound(t *testing.T) {
 }
 
 func TestHybridMergeGroupKeyBoundaries(t *testing.T) {
+	t.Parallel()
 	for _, aliases := range [][][]string{{{"A\x00B"}, {"A", "B"}}, {{}, {""}}} {
 		exact := manyExactFragments(2)
 		exact[1].finding = exact[0].finding
@@ -292,7 +376,7 @@ func TestHybridMergeGroupKeyBoundaries(t *testing.T) {
 func BenchmarkHybridMergeManyExactFragments(b *testing.B) {
 	for _, n := range []int{256, 1024, 4096} {
 		b.Run(fmt.Sprint(n), func(b *testing.B) {
-			exact := manyExactFragments(n)
+			exact := manyExactFragmentsOwned(n)
 			b.ReportAllocs()
 			for b.Loop() {
 				if len(mergePrivateHybridFindings(exact, nil)) != n {

@@ -3,6 +3,8 @@ package config
 import (
 	"fmt"
 	"time"
+
+	"github.com/aiproxer/aiproxer/internal/core/spill"
 )
 
 // PrefixReuseConfig is startup-fixed bounded retention. Either zero heap
@@ -17,6 +19,27 @@ type PrefixReuseConfig struct {
 }
 
 func (p PrefixReuseConfig) Enabled() bool { return p.MemoryBudgetBytes > 0 && p.MaxEntries > 0 }
+
+const (
+	defaultPrefixReuseMemoryBudgetBytes   = 512 << 20
+	defaultPrefixReuseRetainedBudgetBytes = 128 << 20
+)
+
+// defaultRetainedBudgetBytes derives the retained sub-ceiling when a config
+// omits retained_budget_bytes: a quarter of the process pool, capped at
+// 128 MiB (the measured value at the default 512 MiB pool). A pool too small
+// to admit one slab-backed group keeps heap retention instead of refusing
+// every staging.
+func defaultRetainedBudgetBytes(memoryBudgetBytes int64) int64 {
+	if memoryBudgetBytes <= 0 {
+		return 0
+	}
+	retained := min(memoryBudgetBytes/4, defaultPrefixReuseRetainedBudgetBytes)
+	if minCharge, ok := spill.RetainedGroupCharge(1); ok && retained < minCharge {
+		return 0
+	}
+	return retained
+}
 
 func (p PrefixReuseConfig) Validate() error {
 	if p.MemoryBudgetBytes < 0 || p.RetainedBudgetBytes < 0 || p.MaxEntries < 0 {

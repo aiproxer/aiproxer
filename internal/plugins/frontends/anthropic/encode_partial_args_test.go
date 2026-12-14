@@ -69,7 +69,7 @@ func TestWriteNonStreamJSON_partialToolArguments(t *testing.T) {
 			})
 			call := &aipapi.Call{
 				Route:      aipapi.RouteIntent{Selector: "x:y"},
-				Messages:   []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("p")}}},
+				Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "p"}}}},
 				Extensions: mustModelExt(t, "claude-3-5-haiku-20241022"),
 			}
 			rec := httptest.NewRecorder()

@@ -64,33 +64,59 @@ func buildNativeHistoryWithPrior(call *aipapi.Call, prior []nativeItemDigest) (N
 	if call == nil {
 		return NativeHistory{}, nativeHistoryError("malformed_history")
 	}
-	if err := validateNativeHistoryCall(call); err != nil {
+	// One ordered build for both authorities: a legacy call is converted once
+	// through the checked projection (orderedConversationItems), so the exact
+	// items — and therefore the fingerprints — are the ordered loop's output
+	// regardless of the authority the call arrived in. Instructions are not
+	// conversation history and never enter the native history.
+	items, err := orderedConversationItems(call)
+	if err != nil {
+		// Conversion runs canonical validation; map those failures through
+		// the same category table as direct validation so legacy-form
+		// fixtures (malformed/oversized opaque reasoning) keep their
+		// established error categories.
+		var validation *aipapi.ValidationError
+		if errors.As(err, &validation) {
+			return NativeHistory{}, nativeHistoryErrorForValidation(err)
+		}
+		return NativeHistory{}, nativeHistoryErrorForBuild(err)
+	}
+	converted := *call
+	converted.Items = items
+	converted.Instructions = nil
+	if !call.HasItemAuthority() {
+		// The legacy exact builder skipped system messages (they are carried
+		// by the instructions field, never as input items). Preserve that
+		// skip for converted legacy calls; an ordered-native system item is
+		// still rejected by validation below.
+		filtered := converted.Items[:0]
+		for _, item := range converted.Items {
+			if item.Kind == aipapi.ItemKindMessage && item.Role == aipapi.RoleSystem {
+				continue
+			}
+			filtered = append(filtered, item)
+		}
+		converted.Items = filtered
+	}
+	if err := validateNativeHistoryCall(&converted); err != nil {
 		return NativeHistory{}, err
 	}
-	if estimateNativeHistoryCallBytes(call) > maxNativeHistoryBytes {
+	if estimateNativeHistoryCallBytes(&converted) > maxNativeHistoryBytes {
 		return NativeHistory{}, nativeHistoryError("history_bounds")
 	}
 
-	var (
-		items []inputItem
-		err   error
-	)
-	if call.HasItemAuthority() {
-		items, err = buildItemAuthorityInputItems(call.Items)
-	} else {
-		items, err = buildExactLegacyInputItems(call)
-	}
+	inputItems, err := buildItemAuthorityInputItems(converted.Items, true)
 	if err != nil {
 		return NativeHistory{}, nativeHistoryErrorForBuild(err)
 	}
-	if len(items) == 0 || len(items) > maxNativeHistoryItems {
+	if len(inputItems) == 0 || len(inputItems) > maxNativeHistoryItems {
 		return NativeHistory{}, nativeHistoryError("history_bounds")
 	}
-	if err := validateNativeInputPairs(items); err != nil {
+	if err := validateNativeInputPairs(inputItems); err != nil {
 		return NativeHistory{}, err
 	}
 
-	history := NativeHistory{Items: cloneInputItems(items)}
+	history := NativeHistory{Items: cloneInputItems(inputItems)}
 	digests, totalBytes, err := fingerprintNativeItemsBounded(history.Items, prior, hashNativeItem, maxNativeHistoryBytes)
 	if err != nil {
 		return NativeHistory{}, err
@@ -100,46 +126,6 @@ func buildNativeHistoryWithPrior(call *aipapi.Call, prior []nativeItemDigest) (N
 	history.Boundaries = nativeTrajectoryBoundaries(history.Items)
 	history.TotalBytes = int64(totalBytes)
 	return history, nil
-}
-
-func buildExactLegacyInputItems(call *aipapi.Call) ([]inputItem, error) {
-	out := make([]inputItem, 0, len(call.Messages))
-	for _, message := range call.Messages {
-		// System messages are represented by the connector instructions field and
-		// are not legal Responses input items.
-		if message.Role == aipapi.RoleSystem {
-			continue
-		}
-		if message.Role == aipapi.RoleTool {
-			for _, part := range message.Parts {
-				if part.Kind != aipapi.PartToolResult {
-					return nil, newNativeHistoryBuildError("unsupported_item")
-				}
-				out = append(out, functionCallOutputItem{
-					Type:   "function_call_output",
-					CallID: strings.TrimSpace(part.ToolCallID),
-					Output: toolResultString(part),
-				})
-			}
-			continue
-		}
-		if message.Role == aipapi.RoleAssistant {
-			items, structured, err := assistantFunctionCallItems(message.Parts, true)
-			if err != nil {
-				return nil, err
-			}
-			if structured {
-				out = append(out, items...)
-				continue
-			}
-		}
-		item, err := messageToInputItem(message)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, item)
-	}
-	return out, nil
 }
 
 func validateNativeHistoryCall(call *aipapi.Call) error {
@@ -200,75 +186,6 @@ func validateNativeHistoryCall(call *aipapi.Call) error {
 		return nil
 	}
 
-	if len(call.Messages) == 0 || len(call.Messages) > aipapi.MaxMessages {
-		return nativeHistoryError("history_bounds")
-	}
-	seenCalls := make(map[string]struct{})
-	seenOutputs := make(map[string]struct{})
-	for _, message := range call.Messages {
-		if message.Role == "" {
-			return nativeHistoryError("illegal_role")
-		}
-		if message.Role == aipapi.RoleSystem {
-			continue
-		}
-		if message.Role != aipapi.RoleUser && message.Role != aipapi.RoleDeveloper && message.Role != aipapi.RoleAssistant && message.Role != aipapi.RoleTool {
-			return nativeHistoryError("illegal_role")
-		}
-		for _, part := range message.Parts {
-			switch part.Kind {
-			case aipapi.PartReasoning:
-				if part.Reasoning == nil || part.Reasoning.Dialect != aipapi.ReasoningDialectOpenAIResponsesItemV1 {
-					return nativeHistoryError("unsupported_dialect")
-				}
-				if len(part.Reasoning.Opaque) > aipapi.MaxReasoningOpaqueBytes {
-					return nativeHistoryError("oversized_opaque")
-				}
-			case aipapi.PartToolResult:
-				if message.Role != aipapi.RoleTool || strings.TrimSpace(part.ToolCallID) == "" {
-					return nativeHistoryError("missing_call_id")
-				}
-				id := strings.TrimSpace(part.ToolCallID)
-				if _, exists := seenCalls[id]; !exists {
-					return nativeHistoryError("orphan_output")
-				}
-				if _, exists := seenOutputs[id]; exists {
-					return nativeHistoryError("duplicate_output")
-				}
-				seenOutputs[id] = struct{}{}
-			case aipapi.PartJSON:
-				if len(part.Content) > aipapi.MaxPartJSONBytes {
-					return nativeHistoryError("oversized_opaque")
-				}
-				if message.Role == aipapi.RoleAssistant {
-					if item, ok, err := partToFunctionCallItem(part); err != nil {
-						return nativeHistoryError("malformed_item")
-					} else if ok {
-						fnCall, isFnCall := item.(functionCallItem)
-						if !isFnCall {
-							return nativeHistoryError("malformed_item")
-						}
-						id := strings.TrimSpace(fnCall.CallID)
-						if _, exists := seenCalls[id]; exists {
-							return nativeHistoryError("duplicate_call_id")
-						}
-						seenCalls[id] = struct{}{}
-					} else {
-						var header struct {
-							Type string `json:"type"`
-						}
-						if jsoncodec.Unmarshal(part.Content, &header) == nil && header.Type == "compaction" {
-							continue
-						}
-						return nativeHistoryError("unsupported_item")
-					}
-				}
-			}
-		}
-	}
-	if err := call.Validate(); err != nil {
-		return nativeHistoryErrorForValidation(err)
-	}
 	return nil
 }
 
@@ -284,18 +201,8 @@ func estimateNativeHistoryCallBytes(call *aipapi.Call) int {
 		}
 		total += n
 	}
-	if call.HasItemAuthority() {
-		for _, item := range call.Items {
-			body, err := jsoncodec.Marshal(item)
-			if err != nil {
-				return maxNativeHistoryBytes
-			}
-			add(len(body))
-		}
-		return total
-	}
-	for _, message := range call.Messages {
-		body, err := jsoncodec.Marshal(message.Parts)
+	for _, item := range call.Items {
+		body, err := jsoncodec.Marshal(item)
 		if err != nil {
 			return maxNativeHistoryBytes
 		}
@@ -563,10 +470,12 @@ func nativeHistoryErrorForValidation(err error) error {
 		return nativeHistoryError("illegal_role")
 	case strings.Contains(field, "reasoning") && strings.Contains(message, "dialect"):
 		return nativeHistoryError("unsupported_dialect")
+	case strings.Contains(message, "exceeds"):
+		// Size is checked before validity: an oversized opaque payload is a
+		// bounds failure even when its field name also mentions opaque.
+		return nativeHistoryError("oversized_opaque")
 	case strings.Contains(field, "opaque"), strings.Contains(message, "must be valid json"):
 		return nativeHistoryError("invalid_opaque")
-	case strings.Contains(message, "exceeds"):
-		return nativeHistoryError("oversized_opaque")
 	default:
 		return nativeHistoryError("malformed_history")
 	}

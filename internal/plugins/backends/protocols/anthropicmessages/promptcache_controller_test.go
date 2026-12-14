@@ -128,7 +128,7 @@ func TestRenewalBodyPreservesGeneratedToolWireShape(t *testing.T) {
 	t.Parallel()
 	parallel := false
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("run a command")}}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "run a command"}}}},
 		Tools: []aipapi.ToolDef{{
 			Name:        "shell",
 			Description: "run shell commands",
@@ -137,6 +137,7 @@ func TestRenewalBodyPreservesGeneratedToolWireShape(t *testing.T) {
 		ToolChoice: aipapi.ToolChoice{Mode: aipapi.ToolChoiceAuto},
 		Options:    aipapi.GenerationOptions{ParallelToolCalls: &parallel},
 	}
+	call = orderedCall(t, call)
 	params, err := ParamsForCall(&call, routing.AttemptCandidate{Primary: routing.Primary{Model: "claude"}})
 	if err != nil {
 		t.Fatal(err)
@@ -183,7 +184,7 @@ func TestAnthropicRenewalCapabilityRejectsForcedToolAndThinkingShapes(t *testing
 		CacheTTL:        "5m",
 	})
 	candidate := routing.AttemptCandidate{Primary: routing.Primary{Backend: "anthropic", Model: "claude"}}
-	plain := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}}}
+	plain := orderedCall(t, aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}}})
 	profile := be.ResolvePromptCacheProfile(context.Background(), plain, candidate)
 	if !profile.RenewalSupported {
 		t.Fatal("plain request should be eligible for certified active renewal")

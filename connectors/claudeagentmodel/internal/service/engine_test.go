@@ -68,10 +68,7 @@ func textCall(model string) *aipapi.Call {
 	return &aipapi.Call{
 		ID:    "req-1",
 		Route: aipapi.RouteIntent{Selector: model},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hello")},
-		}},
+		Items: []aipapi.Item{responsesUserItem("hello")},
 	}
 }
 
@@ -247,10 +244,10 @@ func TestEngine_HistoryReplayIsExplicit(t *testing.T) {
 	t.Parallel()
 	eng := testEngine(t, "")
 	call := textCall("anthropic/sonnet")
-	call.Messages = []aipapi.Message{
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("first")}},
-		{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("answer")}},
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("second")}},
+	call.Items = []aipapi.Item{
+		responsesUserItem("first"),
+		responsesAssistantItem("answer"),
+		responsesUserItem("second"),
 	}
 	stream, err := eng.Open(context.Background(), call)
 	if err != nil {
@@ -306,7 +303,7 @@ func TestEngine_RejectsInvalidToolsAndNonText(t *testing.T) {
 		t.Fatalf("invalid schema err=%v", err)
 	}
 	call = textCall("anthropic/sonnet")
-	call.Messages[0].Parts = []aipapi.Part{{Kind: aipapi.PartImageRef, ImageRef: "file://x"}}
+	call.Items[0].Content = []aipapi.ContentPart{{Kind: aipapi.ContentPartImageRef}}
 	if _, err := eng.Open(context.Background(), call); !errors.Is(err, aipapi.ErrCapabilityReject) {
 		t.Fatalf("image err=%v", err)
 	}
@@ -677,7 +674,7 @@ func TestEngine_SidecarFailureCannotEchoPromptPayload(t *testing.T) {
 	const prompt = "PRIVATE_PROMPT_PAYLOAD_CANARY"
 	eng := testEngine(t, "error_prompt")
 	call := textCall("")
-	call.Messages[0].Parts = []aipapi.Part{aipapi.TextPart(prompt)}
+	call.Items[0].Content = []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: prompt}}
 	stream, err := eng.Open(context.Background(), call)
 	if err != nil {
 		t.Fatal(err)
@@ -703,7 +700,7 @@ func TestEngine_CancelUnblocksBlockedStartWrite(t *testing.T) {
 	t.Parallel()
 	eng := testEngine(t, "no_read")
 	call := textCall("")
-	call.Messages[0].Parts = []aipapi.Part{aipapi.TextPart(strings.Repeat("x", 1<<20))}
+	call.Items[0].Content = []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: strings.Repeat("x", 1<<20)}}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {

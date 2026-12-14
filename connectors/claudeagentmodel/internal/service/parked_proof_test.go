@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -108,11 +107,13 @@ func finishParkedProof(t *testing.T, eng *engine, call *aipapi.Call) {
 }
 
 func TestParkedProof_ProducerTransition(t *testing.T) {
-	for _, freshName := range []string{"legacy_fresh", "ordered_fresh"} {
-		t.Run(freshName, func(t *testing.T) {
+	for _, producer := range []struct{ fresh, continuation string }{
+		{"ordered_fresh", "ordered_continuation"},
+	} {
+		t.Run(producer.fresh, func(t *testing.T) {
 			t.Parallel()
 			eng, log := parkedProofEngine(t, nil)
-			events := openAndPark(t, eng, parkedProducerCall(t, freshName))
+			events := openAndPark(t, eng, parkedProducerCall(t, producer.fresh))
 			if len(events) == 0 || events[len(events)-1].FinishReason != "tool_use" {
 				t.Fatalf("did not park: %v", events)
 			}
@@ -121,13 +122,8 @@ func TestParkedProof_ProducerTransition(t *testing.T) {
 				t.Fatal(err)
 			}
 			pending, ok := session.PendingSnapshot()
-			if !ok || pending.ItemAuthority != (freshName == "ordered_fresh") {
+			if !ok || pending.Prefix == ([32]byte{}) {
 				t.Fatalf("pending=%+v ok=%t", pending, ok)
-			}
-			if freshName == "legacy_fresh" {
-				if fmt.Sprintf("%x", pending.Prefix) != "893bf6b97b9ac26f129a2257ea59c1f5b19d3fd75270c28cb7224e249b1a268b" || fmt.Sprintf("%x", pending.PrefixSeparateText) != "bc0babd3451b85227ed06324e7900da684fbcd93d16e976417dadf3035d2651c" {
-					t.Fatalf("legacy proof changed: %+v", pending)
-				}
 			}
 			for _, tc := range []struct {
 				name   string
@@ -138,7 +134,7 @@ func TestParkedProof_ProducerTransition(t *testing.T) {
 				{"instruction role", func(c *aipapi.Call) { c.Instructions[0].Role = aipapi.RoleDeveloper }},
 				{"changed arguments", func(c *aipapi.Call) { c.Items[2].ToolCall.Arguments = `{"file_path":"elsewhere"}` }},
 				{"duplicate call", func(c *aipapi.Call) { c.Items = append(c.Items[:3], c.Items[2], c.Items[3]) }},
-				{"reordered text", func(c *aipapi.Call) { c.Items[1], c.Items[2] = c.Items[2], c.Items[1] }},
+				{"reordered text", func(c *aipapi.Call) { c.Items[0], c.Items[1] = c.Items[1], c.Items[0] }},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					call := parkedProducerCall(t, "ordered_continuation")
@@ -152,7 +148,7 @@ func TestParkedProof_ProducerTransition(t *testing.T) {
 						t.Fatalf("err=%v", err)
 					}
 					after, ok := session.PendingSnapshot()
-					if !ok || after.Prefix != pending.Prefix || after.ItemAuthority != pending.ItemAuthority {
+					if !ok || after.Prefix != pending.Prefix {
 						t.Fatal("refusal consumed or changed the parked proof")
 					}
 					parkedReleases(t, log, 0)
@@ -160,7 +156,7 @@ func TestParkedProof_ProducerTransition(t *testing.T) {
 			}
 			// A selected live session is binding; an unknown session key is not a veto
 			// of the existing stateless exact-ID proof.
-			foreign := parkedProducerCall(t, freshName)
+			foreign := parkedProducerCall(t, producer.fresh)
 			foreign.ID = "foreign"
 			foreign.Session.AuthoritativeSessionID = "foreign"
 			foreign.Instructions[0].Parts[0].Text = "another conversation"
@@ -175,7 +171,7 @@ func TestParkedProof_ProducerTransition(t *testing.T) {
 			}
 			parkedReleases(t, log, 0)
 
-			honest := parkedProducerCall(t, "ordered_continuation")
+			honest := parkedProducerCall(t, producer.continuation)
 			finishParkedProof(t, eng, honest)
 			if stream, err := eng.Open(t.Context(), honest); err == nil {
 				_ = stream.Close()
@@ -194,28 +190,11 @@ func TestParkedProof_ProducerTransition(t *testing.T) {
 	}
 }
 
-func TestParkedProof_OrderedToLegacySeparateText(t *testing.T) {
-	eng, log := parkedProofEngine(t, nil)
-	openAndPark(t, eng, parkedProducerCall(t, "ordered_fresh"))
-	if stream, err := eng.Open(t.Context(), parkedProducerCall(t, "legacy_inline")); err == nil {
-		_ = stream.Close()
-		t.Fatal("item proof accepted inline text domain")
-	} else if !strings.Contains(terminalCode(t, err), bridge.CodeContinuationMismatch) {
-		t.Fatal(err)
-	}
-	parkedReleases(t, log, 0)
-	finishParkedProof(t, eng, parkedProducerCall(t, "legacy_separate"))
-	if err := eng.Close(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	parkedReleases(t, log, 1)
-}
-
 func TestParkedProof_ExpiredTransitionNeverReleases(t *testing.T) {
 	var offset atomic.Int64
 	base := time.Now()
 	eng, log := parkedProofEngine(t, func() time.Time { return base.Add(time.Duration(offset.Load())) })
-	openAndPark(t, eng, parkedProducerCall(t, "legacy_fresh"))
+	openAndPark(t, eng, parkedProducerCall(t, "ordered_fresh"))
 	offset.Store(int64(2 * time.Hour))
 	if stream, err := eng.Open(t.Context(), parkedProducerCall(t, "ordered_continuation")); err == nil {
 		_ = stream.Close()

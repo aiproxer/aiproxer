@@ -3,81 +3,60 @@ package openairesponses
 import (
 	"context"
 	"io"
+	"strings"
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/openai/openai-go/v3/packages/ssestream"
-	"github.com/openai/openai-go/v3/responses"
 )
 
-type stallDecoder struct {
-	enteredNext chan struct{}
-	release     chan struct{}
-	closeOnce   sync.Once
-	err         error
+// blockingBody blocks in Read until Close releases it, mirroring a live
+// upstream body with no frame in flight.
+type blockingBody struct {
+	entered   chan struct{}
+	release   chan struct{}
+	closeOnce sync.Once
 }
 
-func (d *stallDecoder) Event() ssestream.Event {
-	return ssestream.Event{Data: []byte(`{"type":"response.in_progress","sequence_number":0}`)}
+func newBlockingBody() *blockingBody {
+	return &blockingBody{entered: make(chan struct{}, 1), release: make(chan struct{})}
 }
 
-func (d *stallDecoder) Next() bool {
-	if d.enteredNext != nil {
-		select {
-		case d.enteredNext <- struct{}{}:
-		default:
-		}
+func (b *blockingBody) Read([]byte) (int, error) {
+	select {
+	case b.entered <- struct{}{}:
+	default:
 	}
-	<-d.release
-	return false
+	<-b.release
+	return 0, io.EOF
 }
 
-func (d *stallDecoder) Close() error {
-	d.closeOnce.Do(func() {
-		close(d.release)
-	})
+func (b *blockingBody) Close() error {
+	b.closeOnce.Do(func() { close(b.release) })
 	return nil
 }
 
-func (d *stallDecoder) Err() error {
-	return d.err
-}
-
-type instantDecoder struct{}
-
-func (d *instantDecoder) Event() ssestream.Event {
-	return ssestream.Event{Data: []byte(`{"type":"response.in_progress","sequence_number":0}`)}
-}
-
-func (d *instantDecoder) Next() bool { return false }
-
-func (d *instantDecoder) Close() error { return nil }
-
-func (d *instantDecoder) Err() error { return nil }
-
-func TestSDKStream_CloseConcurrentWhileRecvBlocked(t *testing.T) {
+func TestResponsesStream_CloseConcurrentWhileRecvBlocked(t *testing.T) {
 	t.Parallel()
-	release := make(chan struct{})
-	dec := &stallDecoder{enteredNext: make(chan struct{}, 1), release: release}
-	sdk := ssestream.NewStream[responses.ResponseStreamEventUnion](dec, nil)
-	es := NewSDKStream(sdk, 0)
-	s, ok := es.(*sdkStream)
+	body := newBlockingBody()
+	es := newResponsesStream(newLeanResponsesSSESource(body, nil), 0, false)
+	s, ok := es.(*responsesStream)
 	if !ok {
-		t.Fatalf("newSDKStream returned %T", es)
+		t.Fatalf("newResponsesStream returned %T", es)
 	}
 
+	recvErr := make(chan error, 1)
 	var wg sync.WaitGroup
 	wg.Go(func() {
-		_, _ = s.Recv(context.Background())
+		_, err := s.Recv(context.Background())
+		recvErr <- err
 	})
 
 	waitTimer := time.NewTimer(2 * time.Second)
 	defer waitTimer.Stop()
 	select {
-	case <-dec.enteredNext:
+	case <-body.entered:
 	case <-waitTimer.C:
-		t.Fatal("Recv did not reach sdk.Next")
+		t.Fatal("Recv did not reach body Read")
 	}
 
 	const n = 32
@@ -89,16 +68,17 @@ func TestSDKStream_CloseConcurrentWhileRecvBlocked(t *testing.T) {
 	}
 	closes.Wait()
 	wg.Wait()
+	if err := <-recvErr; err != io.EOF {
+		t.Fatalf("blocked Recv after Close = %v, want io.EOF", err)
+	}
 }
 
-func TestSDKStream_CloseConcurrentAfterEOF(t *testing.T) {
+func TestResponsesStream_CloseConcurrentAfterEOF(t *testing.T) {
 	t.Parallel()
-	dec := &instantDecoder{}
-	sdk := ssestream.NewStream[responses.ResponseStreamEventUnion](dec, nil)
-	es := NewSDKStream(sdk, 0)
-	s, ok := es.(*sdkStream)
+	es := newResponsesStream(newLeanResponsesSSESource(io.NopCloser(strings.NewReader("")), nil), 0, false)
+	s, ok := es.(*responsesStream)
 	if !ok {
-		t.Fatalf("newSDKStream returned %T", es)
+		t.Fatalf("newResponsesStream returned %T", es)
 	}
 	if _, err := s.Recv(context.Background()); err != io.EOF {
 		t.Fatalf("recv: %v", err)

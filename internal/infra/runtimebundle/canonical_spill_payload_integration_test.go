@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/aiproxer/aiproxer/internal/core/config"
+	"github.com/aiproxer/aiproxer/internal/core/spill"
 	"github.com/aiproxer/aiproxer/internal/infra/runtimebundle"
 	"github.com/aiproxer/aiproxer/internal/stdhttp"
 	httpcontract "github.com/aiproxer/aiproxer/internal/stdhttp/contract"
@@ -28,11 +29,12 @@ func TestCanonicalSpillHost_OpenResponsesFileAndToolResults(t *testing.T) {
 	dir := canonicalSpillTestDir(t)
 	t.Setenv("AIP_SPILL_HOST_FIXTURE_KEY", "fixture")
 	type upload struct {
-		body   []byte
-		files  []string
-		err    error
-		length int64
+		body     []byte
+		resident int
+		err      error
+		length   int64
 	}
+	var ledger *spill.Ledger
 	sends := make(chan upload, 1)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -41,12 +43,8 @@ func TestCanonicalSpillHost_OpenResponsesFileAndToolResults(t *testing.T) {
 			_, _ = io.WriteString(w, `{"object":"list","data":[{"id":"fixture"}]}`)
 		case "/v1/responses":
 			data, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-			paths, pathErr := filepath.Glob(filepath.Join(dir, "aip_spill_*.tmp"))
-			if err == nil {
-				err = pathErr
-			}
 			select {
-			case sends <- upload{data, paths, err, r.ContentLength}:
+			case sends <- upload{data, canonicalSpillResident(ledger), err, r.ContentLength}:
 			default:
 				http.Error(w, "unexpected attempt", http.StatusInternalServerError)
 				return
@@ -62,7 +60,7 @@ func TestCanonicalSpillHost_OpenResponsesFileAndToolResults(t *testing.T) {
 	const virtual = "/.__aip_v1__/w_hr7xnivm5at2ku356qya/"
 	const suffix = "pkg/aipapi/call.go"
 	var blobs [3]int64
-	handler := canonicalSpillTestHandler(t, fmt.Sprintf(`server:
+	handler, ledger := canonicalSpillTestHandler(t, fmt.Sprintf(`server:
   address: "127.0.0.1:0"
 continuity:
   in_memory: true
@@ -143,7 +141,7 @@ plugins:
 		t.Fatal("no upstream upload")
 	}
 	require.NoError(t, got.err)
-	require.Len(t, got.files, 1)
+	require.Equal(t, 1, got.resident)
 	require.Equal(t, int64(len(got.body)), got.length)
 	var wire struct {
 		Input []struct {
@@ -211,7 +209,7 @@ func TestCanonicalSpillHost_RawResultCrossAuthorityCandidate(t *testing.T) {
 			}))
 			t.Cleanup(upstream.Close)
 			var source *aipapi.ContentBlob
-			handler := canonicalSpillTestHandler(t, fmt.Sprintf(`server:
+			handler, _ := canonicalSpillTestHandler(t, fmt.Sprintf(`server:
   address: "127.0.0.1:0"
 continuity:
   in_memory: true
@@ -237,7 +235,6 @@ plugins:
               native_id: fixture
 `, backendKind, upstream.URL+"/v1"), func(_ context.Context, call *aipapi.Call) {
 				require.True(t, call.HasItemAuthority(), "Responses ingress must use item authority")
-				require.Empty(t, call.Messages)
 				require.Len(t, call.Items, 2)
 				if legacy {
 					require.True(t, aipapi.RequiresProjectionAdaptation(*call, nil), "fixture must exercise actual cross-authority candidate projection")
@@ -322,22 +319,35 @@ func canonicalSpillTestDir(t *testing.T) string {
 	return dir
 }
 
-func canonicalSpillTestHandler(t *testing.T, cfg string, observe func(context.Context, *aipapi.Call)) http.Handler {
+func canonicalSpillTestHandler(t *testing.T, cfg string, observe func(context.Context, *aipapi.Call)) (http.Handler, *spill.Ledger) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "canonical-spill-host.yaml")
 	require.NoError(t, os.WriteFile(path, []byte(cfg), 0o600))
+	var ledger *spill.Ledger
 	host, err := runtimebundle.BuildHost(t.Context(), runtimebundle.BuildHostInput{
 		ConfigPath: path,
 		Mandatory:  aipsdk.StandardDistributionRequirements(),
 		LogWriter:  io.Discard,
 		HandlerComposer: func(ctx context.Context, cfg *config.Config, log *slog.Logger, in httpcontract.StandardHTTPInput) (http.Handler, error) {
+			ledger = in.Frontends.SpillLedger
 			in.Frontends.Executor = canonicalSpillObserver{in.Frontends.Executor, observe}
 			return stdhttp.ComposeStandardHTTP(ctx, cfg, log, in)
 		},
 	})
 	require.NoError(t, err)
 	hostServeCleanup(t, host)
-	return host.HTTPHandler()
+	return host.HTTPHandler(), ledger
+}
+
+// canonicalSpillResident reports 1 while any spill slab is resident in
+// the ledger (the slab-pool successor of the retired aip_spill temp
+// file), else 0. Upstream handlers sample it mid-request to pin that a
+// spilled request holds its spill until the upstream exchange ends.
+func canonicalSpillResident(ledger *spill.Ledger) int {
+	if ledger != nil && ledger.UsedBytes() > 0 {
+		return 1
+	}
+	return 0
 }
 
 func postCanonicalSpill(t *testing.T, handler http.Handler, path, body string) *httptest.ResponseRecorder {
@@ -353,5 +363,5 @@ func assertNoCanonicalSpillFiles(t *testing.T, dir string) {
 	t.Helper()
 	paths, err := filepath.Glob(filepath.Join(dir, "aip_spill_*.tmp"))
 	require.NoError(t, err)
-	require.Empty(t, paths, "request did not unlink its spill")
+	require.Empty(t, paths, "spill must stay in the slab pool, never reach disk")
 }

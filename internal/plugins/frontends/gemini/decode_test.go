@@ -47,8 +47,8 @@ func TestDecodeGenerateContent_minimalUserText(t *testing.T) {
 	if d.Call.Options.TopP == nil || *d.Call.Options.TopP != 0.9 {
 		t.Fatalf("topP: %+v", d.Call.Options.TopP)
 	}
-	if len(d.Call.Messages) != 0 {
-		t.Fatalf("messages must be cleared at decode: %+v", d.Call.Messages)
+	if !d.Call.HasItemAuthority() {
+		t.Fatalf("decode must produce item authority: %+v", d.Call.Items)
 	}
 	require.Len(t, d.Call.Items, 1)
 	if d.Call.Items[0].Kind != aipapi.ItemKindMessage || d.Call.Items[0].Role != aipapi.RoleUser {
@@ -608,6 +608,17 @@ func TestDecodeGenerateContent_functionDeclarationSchemaForms(t *testing.T) {
 	opts := gemini.DecodeOptions{RouteSelector: "stub:gemini-2.0-flash", Model: "gemini-2.0-flash"}
 	_, err := gemini.DecodeGenerateContentRequest(body, opts)
 	require.ErrorContains(t, err, "parameters and parametersJsonSchema are mutually exclusive")
+
+	// The stock Python SDK emits the proto snake_case spelling; both forms
+	// carry the same JSON schema.
+	snake := []byte(`{
+	  "contents": [{"role":"user","parts":[{"text":"call lookup"}]}],
+	  "tools": [{"functionDeclarations":[{"name":"lookup","parameters_json_schema":{"type":"object","properties":{"city":{"type":"string"}}}}]}]
+	}`)
+	decoded, err := gemini.DecodeGenerateContentRequest(snake, opts)
+	require.NoError(t, err)
+	require.Len(t, decoded.Call.Tools, 1)
+	require.JSONEq(t, `{"type":"object","properties":{"city":{"type":"string"}}}`, string(decoded.Call.Tools[0].Parameters))
 }
 
 func TestDecodeGenerateContent_functionResponse_snakeCase(t *testing.T) {

@@ -162,14 +162,12 @@ var providerEvidenceLossCauses = [...]string{
 }
 
 // NewProviderEvidenceBuffer creates a stream-local provider evidence buffer.
+// The buffer starts zero-sized: one is allocated per backend stream
+// (including streams that never emit usage evidence), so the maps stay nil
+// until Add or Drain first needs them instead of charging every held
+// stream five empty maps (#3049).
 func NewProviderEvidenceBuffer() *ProviderEvidenceBuffer {
-	return &ProviderEvidenceBuffer{
-		lastFingerprint: make(map[string]string),
-		lastRevision:    make(map[string]uint64),
-		lastObservation: make(map[string]aipsdkmetering.Observation),
-		anchorSizes:     make(map[string]int),
-		lossCauses:      make(map[string]struct{}),
-	}
+	return &ProviderEvidenceBuffer{}
 }
 
 // Add appends one provider-owned draft. Exact replay under the same source key
@@ -527,7 +525,7 @@ func (b *ProviderEvidenceBuffer) DrainEconomicObservations() []aipsdkmetering.Ob
 		}
 	}
 	b.lossDrafts = nil
-	b.lossCauses = make(map[string]struct{})
+	b.lossCauses = nil
 	return observations
 }
 
@@ -732,6 +730,12 @@ func (b *ProviderEvidenceBuffer) rememberAnchorLocked(key, fingerprint string, d
 	}
 	if b.lastFingerprint == nil {
 		b.lastFingerprint = make(map[string]string)
+	}
+	if b.lastRevision == nil {
+		b.lastRevision = make(map[string]uint64)
+	}
+	if b.lastObservation == nil {
+		b.lastObservation = make(map[string]aipsdkmetering.Observation)
 	}
 	if b.anchorSizes == nil {
 		b.anchorSizes = make(map[string]int)

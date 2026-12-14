@@ -68,14 +68,17 @@ func TestContentBlobFileDataHasCanonicalJSONParity(t *testing.T) {
 }
 
 func TestContentBlobEmptyRawPartDoesNotBecomeNull(t *testing.T) {
-	spilled := aipapi.Call{Messages: []aipapi.Message{{Parts: []aipapi.Part{{
-		Kind: aipapi.PartToolResult, ToolCallID: "1", ContentBlob: contentBlob(t, blobString("")),
-	}}}}}
+	spilled := aipapi.Call{
+		Instructions: []aipapi.Message{{Role: aipapi.RoleTool, Parts: []aipapi.Part{{
+			Kind: aipapi.PartToolResult, ToolCallID: "1", ContentBlob: contentBlob(t, blobString("")),
+		}}}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
+	}
 	materialized, err := aipapi.MaterializeBlobs(spilled)
 	if err != nil {
 		t.Fatal(err)
 	}
-	content := materialized.Messages[0].Parts[0].Content
+	content := materialized.Instructions[0].Parts[0].Content
 	if content == nil || len(content) != 0 {
 		t.Fatalf("zero-byte raw presence lost: %#v", content)
 	}
@@ -98,19 +101,6 @@ func TestContentBlobCanonicalJSONAndMaterialization(t *testing.T) {
 		name            string
 		inline, spilled aipapi.Call
 	}{
-		{"legacy", aipapi.Call{
-			Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart(quoted)}}},
-			Messages: []aipapi.Message{
-				{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartRefusal, Text: refusal}}},
-				{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "1", Content: json.RawMessage(raw)}}},
-			},
-		}, aipapi.Call{
-			Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{{Kind: aipapi.PartText, TextBlob: textBlob}}}},
-			Messages: []aipapi.Message{
-				{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartRefusal, TextBlob: refusalBlob}}},
-				{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "1", ContentBlob: rawBlob}}},
-			},
-		}},
 		{"ordered", aipapi.Call{Items: []aipapi.Item{
 			itemWith(aipapi.ContentPart{Kind: aipapi.ContentPartJSON, Text: jsonText}, aipapi.ContentPart{Kind: aipapi.ContentPartRefusal, Refusal: refusal}),
 			toolCallItem("1"), toolResultItem(aipapi.ToolResultItem{CallID: "1", Output: quoted}),
@@ -258,9 +248,6 @@ func TestContentBlobValidationPreservesInlineRules(t *testing.T) {
 		tr.CallID = "1"
 		return callWith(toolCallItem("1"), toolResultItem(tr))
 	}
-	legacy := func(p aipapi.Part) aipapi.Call {
-		return aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleTool, Parts: []aipapi.Part{p}}}}
-	}
 	for _, tc := range []struct {
 		name  string
 		call  aipapi.Call
@@ -278,7 +265,6 @@ func TestContentBlobValidationPreservesInlineRules(t *testing.T) {
 		{"ordinary output or parts", result(aipapi.ToolResultItem{OutputBlob: b("text"), Parts: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "other"}}}), "Items[1].ToolResult"},
 		{"function vs custom", result(aipapi.ToolResultItem{OutputBlob: b("text"), CustomOutputBlob: b(`"raw"`)}), "Items[1].ToolResult"},
 		{"custom output shape", result(aipapi.ToolResultItem{CustomOutputBlob: b(`{"bad":true}`)}), "Items[1].ToolResult"},
-		{"legacy raw size", legacy(aipapi.Part{Kind: aipapi.PartToolResult, ToolCallID: "1", ContentBlob: large(aipapi.MaxPartJSONBytes + 1)}), "Messages[0].Parts[0].Content"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var err *aipapi.ValidationError
@@ -287,7 +273,10 @@ func TestContentBlobValidationPreservesInlineRules(t *testing.T) {
 			}
 		})
 	}
-	malformed := legacy(aipapi.Part{Kind: aipapi.PartToolResult, ToolCallID: "1", ContentBlob: b("[")})
+	malformed := aipapi.Call{
+		Instructions: []aipapi.Message{{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "1", ContentBlob: b("[")}}}},
+		Items:        []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
+	}
 	if err := malformed.Validate(); err != nil {
 		t.Fatalf("legacy ordinary result grammar is checked only upon serialization: %v", err)
 	}
@@ -310,34 +299,37 @@ func TestContentBlobValidationPreservesInlineRules(t *testing.T) {
 func TestContentBlobProjectionPreservesRepresentablePayloads(t *testing.T) {
 	source := &testBlobSource{blobString: "refused or tool output"}
 	blob := contentBlob(t, source)
-	legacy := aipapi.Call{Messages: []aipapi.Message{
-		{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartRefusal, TextBlob: blob}, {
-			Kind: aipapi.PartJSON, ToolCallID: "1", ToolName: "work", Content: json.RawMessage(`{}`),
-		}}},
-		{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "1", TextBlob: blob}}},
+	ordered := aipapi.Call{Items: []aipapi.Item{
+		{
+			Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant,
+			MessageEnvelope: &aipapi.MessageEnvelope{GroupID: "g1", Index: 0, Count: 2, Origin: aipapi.MessageOriginMessages, Role: aipapi.RoleAssistant},
+			Content:         []aipapi.ContentPart{{Kind: aipapi.ContentPartRefusal, RefusalBlob: blob}},
+		},
+		{
+			Kind: aipapi.ItemKindToolCall, ID: "tc1", Status: aipapi.ItemStatusCompleted,
+			MessageEnvelope: &aipapi.MessageEnvelope{GroupID: "g1", Index: 1, Count: 2, Origin: aipapi.MessageOriginMessages, Role: aipapi.RoleAssistant},
+			ToolCall:        &aipapi.ToolCallItem{CallID: "1", Name: "work", Arguments: `{}`},
+		},
+		{
+			Kind: aipapi.ItemKindToolResult, ID: "tr1", Status: aipapi.ItemStatusCompleted,
+			ToolResult: &aipapi.ToolResultItem{CallID: "1", OutputBlob: blob},
+		},
 	}}
-	clone := aipapi.CloneCall(legacy)
-	if clone.Messages[0].Parts[0].TextBlob != blob || clone.Messages[1].Parts[0].TextBlob != blob {
+	clone := aipapi.CloneCall(ordered)
+	if clone.Items[0].Content[0].RefusalBlob != blob || clone.Items[2].ToolResult.OutputBlob != blob {
 		t.Fatal("CloneCall did not share the immutable handle")
 	}
-	for _, items := range [][]aipapi.Item{aipapi.NormalizedItems(clone), aipapi.NormalizedItemsCapped(clone, 2)} {
-		if items[0].Content[0].RefusalBlob != blob || items[1].Content[0].TextBlob != blob {
-			t.Fatal("normalization lost refusal or tool text")
+	for _, items := range [][]aipapi.Item{aipapi.NormalizedItems(clone), aipapi.NormalizedItemsCapped(clone, 3)} {
+		if items[0].Content[0].RefusalBlob != blob || items[2].ToolResult.OutputBlob != blob {
+			t.Fatal("normalization lost refusal or tool output")
 		}
 	}
-	items, _, err := aipapi.ProjectLegacyToOrderedItems(clone, aipapi.DefaultOrderedItemProjectionTarget())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if items[0].Content[0].RefusalBlob != blob || items[2].ToolResult.OutputBlob != blob {
-		t.Fatal("ordered projection lost refusal or tool output")
-	}
-	ordered, err := aipapi.AdaptCallForCandidate(clone, aipapi.DefaultLegacyProjectionTarget(aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems), aipapi.ReasoningReplaySupport{}))
+	adapted, err := aipapi.AdaptCallForCandidate(clone, aipapi.DefaultLegacyProjectionTarget(aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems), aipapi.ReasoningReplaySupport{}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	target := aipapi.LegacyProjectionTarget{Caps: aipapi.BackendCaps{aipapi.CapabilityAssistantRefusal: {}}}
-	view, err := aipapi.ProjectItemsToLegacyView(aipapi.CloneCall(ordered), target)
+	view, err := aipapi.ProjectItemsToLegacyView(aipapi.CloneCall(adapted), target)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -348,25 +340,14 @@ func TestContentBlobProjectionPreservesRepresentablePayloads(t *testing.T) {
 		t.Fatal("clone, validation, or view projection lost a handle or opened a string payload")
 	}
 
-	clone.Messages[1].Parts[0].TextBlob = nil
-	clone.Messages[1].Parts[0].ContentBlob = contentBlob(t, blobString(`"decoded\noutput"`))
-	items, _, err = aipapi.ProjectLegacyToOrderedItems(clone, aipapi.DefaultOrderedItemProjectionTarget())
-	if err != nil || !items[2].ToolResult.RawOutput || items[2].ToolResult.OutputBlob != clone.Messages[1].Parts[0].ContentBlob {
-		t.Fatalf("raw projection did not retain the exact JSON string blob: %v", err)
+	rawBlob := contentBlob(t, blobString(`"decoded\noutput"`))
+	clone.Items[2].ToolResult = &aipapi.ToolResultItem{CallID: "1", RawOutput: true, OutputBlob: rawBlob}
+	view, err = aipapi.ProjectItemsToLegacyView(clone, target)
+	if err != nil {
+		t.Fatal(err)
 	}
-	unavailable := &testBlobSource{blobString: `"failed"`, open: func() (io.ReadCloser, error) {
-		return nil, errors.New("/tmp/private")
-	}}
-	clone.Messages[1].Parts[0].ContentBlob = contentBlob(t, unavailable)
-	if items, _, err := aipapi.ProjectLegacyToOrderedItems(clone, aipapi.DefaultOrderedItemProjectionTarget()); items != nil || !errors.Is(err, aipapi.ErrContentBlobRead) {
-		t.Fatalf("projection must fail rather than substitute empty output: %v", err)
-	}
-	clone.Messages[1].Role = aipapi.RoleUser
-	// User-role tool results now split like tool-role results, so the
-	// blob is opened (and its read failure surfaced) instead of being
-	// rejected as an unsupported content part.
-	if items, _, err := aipapi.ProjectLegacyToOrderedItems(clone, aipapi.DefaultOrderedItemProjectionTarget()); items != nil || !errors.Is(err, aipapi.ErrContentBlobRead) || unavailable.opens != 2 {
-		t.Fatalf("user-role raw result must surface blob read failure like the tool-role path: %v (opens=%d)", err, unavailable.opens)
+	if len(view.Messages) != 2 || view.Messages[1].Parts[0].ContentBlob != rawBlob || view.Messages[1].Parts[0].TextBlob != nil {
+		t.Fatalf("raw view projection did not retain the exact JSON string blob: %#v", view.Messages)
 	}
 }
 

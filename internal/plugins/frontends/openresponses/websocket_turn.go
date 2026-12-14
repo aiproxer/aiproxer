@@ -592,7 +592,7 @@ func decodeWSCreateEnvelope(ctx context.Context, data []byte, opts wsTurnDecodeO
 		maxBytes = min(maxBytes, int64(limit))
 	}
 
-	fields, err := parseWSTurnObject(data)
+	fields, carrierValid, err := parseWSTurnObject(data)
 	if err != nil {
 		return nil, &wsTurnError{
 			status:  http.StatusBadRequest,
@@ -691,7 +691,7 @@ func decodeWSCreateEnvelope(ctx context.Context, data []byte, opts wsTurnDecodeO
 			DefaultRouteSelector: opts.DefaultRouteSelector,
 			RoutePrefixes:        opts.RoutePrefixes,
 			Limits:               limits,
-		}, createDecodeWebSocket, true)
+		}, createDecodeWebSocket, true, toolCarrierEvidence{known: true, valid: carrierValid, rawTools: fields["tools"]})
 		if decodeErr != nil {
 			return nil, decodeErr
 		}
@@ -711,43 +711,55 @@ func decodeWSCreateEnvelope(ctx context.Context, data []byte, opts wsTurnDecodeO
 
 // parseWSTurnObject strict-parses a single JSON object and rejects duplicate
 // top-level keys and trailing data, matching the HTTP decode path's strictness.
-func parseWSTurnObject(data []byte) (map[string]jsoncodec.RawMessage, error) {
+// carrierValid reports whether the original frame's top-level tools envelope
+// is unambiguous (at most one case-folded member, exact spelling) — the same
+// fact the HTTP preflight scan records, captured here because the map parse
+// and re-marshal that follow would destroy the original evidence.
+func parseWSTurnObject(data []byte) (map[string]jsoncodec.RawMessage, bool, error) {
 	if len(data) == 0 {
-		return nil, errors.New("empty turn payload")
+		return nil, false, errors.New("empty turn payload")
 	}
 	dec := jsoncodec.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
 	tok, err := dec.Token()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	delim, ok := tok.(jsoncodec.Delim)
 	if !ok || delim != '{' {
-		return nil, errors.New("turn must be an object")
+		return nil, false, errors.New("turn must be an object")
 	}
 	fields := make(map[string]jsoncodec.RawMessage)
+	toolsCount := 0
+	toolsAlias := false
 	for dec.More() {
 		keyToken, err := dec.Token()
 		key, ok := keyToken.(string)
 		if err != nil || !ok {
-			return nil, errors.New("invalid turn field")
+			return nil, false, errors.New("invalid turn field")
 		}
 		if _, exists := fields[key]; exists {
-			return nil, fmt.Errorf("duplicate turn field %q", key)
+			return nil, false, fmt.Errorf("duplicate turn field %q", key)
+		}
+		if strings.EqualFold(key, "tools") {
+			toolsCount++
+			if key != "tools" {
+				toolsAlias = true
+			}
 		}
 		var raw jsoncodec.RawMessage
 		if err := dec.Decode(&raw); err != nil {
-			return nil, fmt.Errorf("invalid turn field %q", key)
+			return nil, false, fmt.Errorf("invalid turn field %q", key)
 		}
 		fields[key] = raw
 	}
 	if _, err := dec.Token(); err != nil {
-		return nil, errors.New("invalid turn object")
+		return nil, false, errors.New("invalid turn object")
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return nil, errors.New("trailing turn data")
+		return nil, false, errors.New("trailing turn data")
 	}
-	return fields, nil
+	return fields, toolsCount <= 1 && !toolsAlias, nil
 }
 
 // wsTurnErrorFromProtoErr reuses the protocol error classifier so WebSocket turn

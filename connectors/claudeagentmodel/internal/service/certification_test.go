@@ -20,6 +20,7 @@ import (
 
 	backendpluginv1 "github.com/aiproxer/aiproxer/api/backendplugin/v1"
 	"github.com/aiproxer/aiproxer/connectors/claudeagentmodel/internal/bridge"
+	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 )
@@ -227,7 +228,7 @@ func collectInstalledBundleIdentity(ctx context.Context, runtimeRoot, cliPath st
 	if manifest.SHA256 != binarySHA {
 		return installedBundleIdentity{}, fmt.Errorf("installed binary digest=%s manifest expects=%s", binarySHA, manifest.SHA256)
 	}
-	if manifest.ProtocolMajor != 1 || manifest.ProtocolMaxMinor != descriptorMinor {
+	if manifest.ProtocolMajor != backendplugin.ProtocolMajorV2 || manifest.ProtocolMaxMinor != descriptorMinor {
 		return installedBundleIdentity{}, fmt.Errorf("installed manifest protocol=%d/%d", manifest.ProtocolMajor, manifest.ProtocolMaxMinor)
 	}
 	if len(manifest.Platforms) != 1 || manifest.Platforms[0].OS != "linux" || manifest.Platforms[0].Arch != "amd64" {
@@ -359,7 +360,7 @@ func verifyInstalledBinary(ctx context.Context, binary, cliPath, workspace strin
 	defer stop()
 	defer func() { _ = conn.Close() }()
 
-	neg, err := client.Negotiate(ctx, &backendpluginv1.NegotiateRequest{HostMajor: 1, DisableTransportRetries: true})
+	neg, err := client.Negotiate(ctx, &backendpluginv1.NegotiateRequest{HostMajor: backendplugin.ProtocolMajorV2, HostMinor: backendplugin.ProtocolMinorOrderedItems, HostFeatures: []*backendpluginv1.Feature{{Name: backendplugin.FeatureOrderedItems}}, DisableTransportRetries: true})
 	if err != nil || !neg.GetCompatible() || neg.GetNegotiationToken() == "" {
 		return nil, fmt.Errorf("installed Go executable negotiation: %v, %v", neg, err)
 	}

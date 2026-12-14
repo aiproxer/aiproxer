@@ -21,6 +21,7 @@ const (
 	anthropicCredentialRoot        = "ANTHROPIC_API_KEY"
 	alibabaTokenPlanCredentialRoot = "ALIBABA_TOKEN_PLAN_API_KEY"
 	geminiCredentialRoot           = "GEMINI_API_KEY"
+	metaAICredentialRoot           = "META_AI_API_KEY"
 )
 
 // BuiltInCredentialRoots returns the fixed built-in provider roots in stable
@@ -32,6 +33,7 @@ func BuiltInCredentialRoots() []string {
 		anthropicCredentialRoot,
 		alibabaTokenPlanCredentialRoot,
 		geminiCredentialRoot,
+		metaAICredentialRoot,
 	}
 }
 
@@ -44,6 +46,7 @@ type UpstreamAPIKeys struct {
 	Anthropic        []string
 	AlibabaTokenPlan []string
 	Gemini           []string
+	MetaAI           []string
 	// QuotaSwitchThreshold is the nonsecret proxy-wide quota-switch
 	// threshold bound at capture from upstream_credentials. Zero selects the
 	// coordinator default; adapters pass it to the credential coordinator.
@@ -95,6 +98,7 @@ func ResolveUpstreamAPIKeysWithPolicy(env CredentialEnvironment, maxIndex int) (
 		Anthropic:        hostcredentials.Values(resolved[anthropicCredentialRoot]),
 		AlibabaTokenPlan: hostcredentials.Values(resolved[alibabaTokenPlanCredentialRoot]),
 		Gemini:           hostcredentials.Values(resolved[geminiCredentialRoot]),
+		MetaAI:           hostcredentials.Values(resolved[metaAICredentialRoot]),
 	}, nil
 }
 
@@ -120,6 +124,7 @@ func upstreamKeysFromSnapshot(snap pluginreg.HostCredentialSnapshot) UpstreamAPI
 		Anthropic:            snap.Keys(anthropicCredentialRoot),
 		AlibabaTokenPlan:     snap.Keys(alibabaTokenPlanCredentialRoot),
 		Gemini:               snap.Keys(geminiCredentialRoot),
+		MetaAI:               snap.Keys(metaAICredentialRoot),
 		QuotaSwitchThreshold: snap.QuotaSwitchRetryAfter,
 	}
 }

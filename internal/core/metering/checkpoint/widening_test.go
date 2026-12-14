@@ -16,15 +16,17 @@ func TestAssertNotWidened_DetectsAddedMessage(t *testing.T) {
 	t.Parallel()
 	base := aipapi.Call{
 		ID: "r",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("a")},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "a"}},
 		}},
 	}
 	wide := aipapi.CloneCall(base)
-	wide.Messages = append(wide.Messages, aipapi.Message{
-		Role:  aipapi.RoleUser,
-		Parts: []aipapi.Part{aipapi.TextPart("extra")},
+	wide.Items = append(wide.Items, aipapi.Item{
+		Kind:    aipapi.ItemKindMessage,
+		Role:    aipapi.RoleUser,
+		Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "extra"}},
 	})
 	if err := checkpoint.AssertNotWidened(base, wide); !errors.Is(err, checkpoint.ErrUnmeasuredWidening) {
 		t.Fatalf("err=%v", err)
@@ -40,9 +42,10 @@ func TestAssertNotWidened_AllowsMaxOutputNarrowing(t *testing.T) {
 	limit := 100
 	base := aipapi.Call{
 		ID: "r",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("a")},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "a"}},
 		}},
 		Options: aipapi.GenerationOptions{MaxOutputTokens: &limit},
 	}
@@ -62,7 +65,7 @@ func TestAssertNotWidened_AllowsMaxOutputNarrowing(t *testing.T) {
 
 func TestCheckNotWidenedKeepsNarrowedBound(t *testing.T) {
 	t.Parallel()
-	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("same")}}}}
+	call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "same"}}}}}
 	before, err := checkpoint.FreezeBillable(call)
 	if err != nil {
 		t.Fatal(err)
@@ -105,9 +108,10 @@ func TestCaptureBackendIngress(t *testing.T) {
 	snap, err := checkpoint.CaptureBackendIngress(checkpoint.BackendIngressInput{
 		Call: aipapi.Call{
 			ID: "req-1",
-			Messages: []aipapi.Message{{
-				Role:  aipapi.RoleUser,
-				Parts: []aipapi.Part{aipapi.TextPart("final")},
+			Items: []aipapi.Item{{
+				Kind:    aipapi.ItemKindMessage,
+				Role:    aipapi.RoleUser,
+				Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "final"}},
 			}},
 			Session: aipapi.SessionRef{ALegID: "a-1"},
 		},
@@ -149,7 +153,7 @@ func TestRequestHolder_ParallelBackendIngressShareFEStream(t *testing.T) {
 		t.Fatal(err)
 	}
 	a, err := h.StoreBackendIngress(checkpoint.BackendIngressInput{
-		Call:         aipapi.Call{ID: "req-1", Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("a")}}}},
+		Call:         aipapi.Call{ID: "req-1", Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "a"}}}}},
 		AttemptID:    "att-a",
 		BLegID:       "b-a",
 		CheckpointID: "be-a",
@@ -160,7 +164,7 @@ func TestRequestHolder_ParallelBackendIngressShareFEStream(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, err := h.StoreBackendIngress(checkpoint.BackendIngressInput{
-		Call:         aipapi.Call{ID: "req-1", Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("b")}}}},
+		Call:         aipapi.Call{ID: "req-1", Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "b"}}}}},
 		AttemptID:    "att-b",
 		BLegID:       "b-b",
 		CheckpointID: "be-b",
@@ -178,41 +182,6 @@ func TestRequestHolder_ParallelBackendIngressShareFEStream(t *testing.T) {
 	}
 }
 
-func TestBillableFingerprint_ignoresReasoningUnlessKindReasoning(t *testing.T) {
-	t.Parallel()
-	base := aipapi.Call{
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("visible")},
-		}},
-	}
-	leaky := aipapi.CloneCall(base)
-	leaky.Messages[0].Parts[0].Reasoning = &aipapi.ReasoningPart{
-		Dialect: aipapi.ReasoningDialectOpenAIChatTextV1,
-		Text:    "should-not-fingerprint",
-	}
-	nilReasoningKind := aipapi.Call{
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleAssistant,
-			Parts: []aipapi.Part{{Kind: aipapi.PartReasoning}},
-		}},
-	}
-	fpBase, err := checkpoint.BillableFingerprint(base)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fpLeaky, err := checkpoint.BillableFingerprint(leaky)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(fpBase, fpLeaky) {
-		t.Fatal("non-reasoning Kind must ignore leaked Reasoning pointer for fingerprint")
-	}
-	if _, err := checkpoint.BillableFingerprint(nilReasoningKind); err != nil {
-		t.Fatalf("nil Reasoning payload must be defensive: %v", err)
-	}
-}
-
 func TestBillableFingerprint_includesReasoningPayload(t *testing.T) {
 	t.Parallel()
 	opaqueA := json.RawMessage(`{"data":"a"}`)
@@ -221,10 +190,11 @@ func TestBillableFingerprint_includesReasoningPayload(t *testing.T) {
 		t.Fatal("opaque must be valid JSON")
 	}
 	left := aipapi.Call{
-		Messages: []aipapi.Message{{
+		Items: []aipapi.Item{{
+			Kind: aipapi.ItemKindMessage,
 			Role: aipapi.RoleAssistant,
-			Parts: []aipapi.Part{{
-				Kind: aipapi.PartReasoning,
+			Content: []aipapi.ContentPart{{
+				Kind: aipapi.ContentPartReasoning,
 				Reasoning: &aipapi.ReasoningPart{
 					Dialect:   aipapi.ReasoningDialectAnthropicThinkingV1,
 					Text:      "think-a",
@@ -235,9 +205,9 @@ func TestBillableFingerprint_includesReasoningPayload(t *testing.T) {
 		}},
 	}
 	right := aipapi.CloneCall(left)
-	right.Messages[0].Parts[0].Reasoning.Text = "think-b"
-	right.Messages[0].Parts[0].Reasoning.Signature = "sig-b"
-	right.Messages[0].Parts[0].Reasoning.Opaque = append(json.RawMessage(nil), opaqueB...)
+	right.Items[0].Content[0].Reasoning.Text = "think-b"
+	right.Items[0].Content[0].Reasoning.Signature = "sig-b"
+	right.Items[0].Content[0].Reasoning.Opaque = append(json.RawMessage(nil), opaqueB...)
 
 	fpLeft, err := checkpoint.BillableFingerprint(left)
 	if err != nil {
@@ -256,10 +226,11 @@ func TestBillableFingerprint_reasoningLengthFrameNoCollision(t *testing.T) {
 	t.Parallel()
 
 	mk := func(dialect aipapi.ReasoningDialect, text, sig string, opaque json.RawMessage) aipapi.Call {
-		return aipapi.Call{Messages: []aipapi.Message{{
+		return aipapi.Call{Items: []aipapi.Item{{
+			Kind: aipapi.ItemKindMessage,
 			Role: aipapi.RoleAssistant,
-			Parts: []aipapi.Part{{
-				Kind: aipapi.PartReasoning,
+			Content: []aipapi.ContentPart{{
+				Kind: aipapi.ContentPartReasoning,
 				Reasoning: &aipapi.ReasoningPart{
 					Dialect:   dialect,
 					Text:      text,

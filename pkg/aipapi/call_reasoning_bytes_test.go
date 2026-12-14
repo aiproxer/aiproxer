@@ -10,11 +10,12 @@ import (
 func TestCallReasoningPayloadBytes_aggregatesReasoningOnly(t *testing.T) {
 	t.Parallel()
 	call := &aipapi.Call{
-		Messages: []aipapi.Message{{
+		Items: []aipapi.Item{{
+			Kind: aipapi.ItemKindMessage,
 			Role: aipapi.RoleAssistant,
-			Parts: []aipapi.Part{
-				aipapi.TextPart("ignored"),
-				{Kind: aipapi.PartReasoning, Reasoning: &aipapi.ReasoningPart{Text: "ab", Signature: "cd"}},
+			Content: []aipapi.ContentPart{
+				{Kind: aipapi.ContentPartText, Text: "ignored"},
+				{Kind: aipapi.ContentPartReasoning, Reasoning: &aipapi.ReasoningPart{Text: "ab", Signature: "cd"}},
 			},
 		}},
 		Instructions: []aipapi.Message{{

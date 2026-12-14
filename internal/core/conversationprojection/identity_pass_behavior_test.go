@@ -19,30 +19,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// invalidRoleMessage carries no derivable identity because MessageIdentityOf
-// rejects the role. It is the element the phases must skip or fail closed on.
-func invalidRoleMessage(text string) aipapi.Message {
-	return aipapi.Message{Role: "", Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: text}}}
-}
-
-// countMessagesWithText counts legacy messages whose single text part equals text.
-func countMessagesWithText(msgs []aipapi.Message, text string) int {
-	n := 0
-	for _, m := range msgs {
-		if len(m.Parts) == 1 && m.Parts[0].Kind == aipapi.PartText && m.Parts[0].Text == text {
-			n++
-		}
-	}
-	return n
-}
-
 // TestProjectFailsClosedOnTheSameElementTheDerivationRejected pins the fail-closed
-// contract of the legacy projection: deriving identities up front must not turn a
-// rejected message into a silently dropped one.
+// contract of the projection: deriving identities up front must not turn a
+// rejected message item into a silently dropped one.
 func TestProjectFailsClosedOnTheSameElementTheDerivationRejected(t *testing.T) {
 	t.Parallel()
 	_, _, err := conversationprojection.Project(aipapi.Call{
-		Messages: []aipapi.Message{textMessage(aipapi.RoleUser, "ok"), invalidRoleMessage("bad")},
+		Items: []aipapi.Item{textItem(aipapi.RoleUser, "m1", "ok"), textItem("", "m2", "bad")},
 	}, snapshotWithTagsAndOverlays(nil, nil))
 	require.Error(t, err)
 	require.ErrorIs(t, err, conversationprojection.ErrProjectionFailed)
@@ -102,15 +85,12 @@ func TestAnchorIndexResolvesDuplicateOccurrencesInBothRegions(t *testing.T) {
 		Placement:           conversationprojection.Placement{Kind: conversationprojection.PlacementAfterMessage, Anchor: &anchor},
 		AnchorMissingPolicy: conversationprojection.AnchorFailClosed,
 	}})
-	projected, _, err := conversationprojection.Project(aipapi.Call{
-		Instructions: []aipapi.Message{dup},
-		Messages:     []aipapi.Message{dup, dup},
-	}, snap)
+	projected, _, err := conversationprojection.Project(itemsCallFromMessages([]aipapi.Message{dup}, dup, dup), snap)
 	require.NoError(t, err)
 	require.Len(t, projected.Instructions, 1,
 		"the instruction region must not receive an after-message overlay")
-	require.Len(t, projected.Messages, 3)
-	assert.Equal(t, "steer-second", projected.Messages[1].Parts[0].Text,
+	require.Len(t, projected.Items, 3)
+	assert.Equal(t, "steer-second", projected.Items[1].Content[0].Text,
 		"occurrence 2 is the first message copy; the overlay lands after it, not after the last duplicate")
 }
 
@@ -130,10 +110,7 @@ func TestAnchorIndexAnswersAnOccurrenceBeyondTheDuplicates(t *testing.T) {
 		Placement:           conversationprojection.Placement{Kind: conversationprojection.PlacementAfterMessage, Anchor: &anchor},
 		AnchorMissingPolicy: conversationprojection.AnchorFailClosed,
 	}})
-	_, _, err := conversationprojection.Project(aipapi.Call{
-		Instructions: []aipapi.Message{dup},
-		Messages:     []aipapi.Message{dup, dup},
-	}, snap)
+	_, _, err := conversationprojection.Project(itemsCallFromMessages([]aipapi.Message{dup}, dup, dup), snap)
 	require.Error(t, err)
 	require.ErrorIs(t, err, conversationprojection.ErrAnchorMissing)
 	require.ErrorIs(t, err, conversationprojection.ErrAnchorNotFound)
@@ -202,7 +179,8 @@ func TestReassertKeepsLegitimateContentThatSharesAProvenanceIdentity(t *testing.
 		Placement:           conversationprojection.Placement{Kind: conversationprojection.PlacementStablePrefix},
 		AnchorMissingPolicy: conversationprojection.AnchorStablePrefixFallback,
 	}})
-	call := aipapi.Call{Messages: []aipapi.Message{shared, textMessage(aipapi.RoleAssistant, "reply")}}
+	call := itemsCallFromMessages(nil, shared, textMessage(aipapi.RoleAssistant, "reply"))
+	sharedItem := call.Items[0]
 	projected, evidence, err := conversationprojection.Project(call, snap)
 	require.NoError(t, err)
 	frozen, err := conversationprojection.FilterNeverBackend(call, snap)
@@ -211,17 +189,23 @@ func TestReassertKeepsLegitimateContentThatSharesAProvenanceIdentity(t *testing.
 	reasserted, ev, err := conversationprojection.Reassert(projected, snap, evidence.Provenance, frozen)
 	require.NoError(t, err)
 	require.Len(t, ev.Provenance, 1)
-	// A stable-prefix overlay is injected into the instruction region, so the
-	// legitimate client copy stays the only such message in the message region.
-	assert.Equal(t, 1, countMessagesWithText(reasserted.Messages, "same text"),
-		"the legitimate client copy must survive reassertion")
-	assert.Equal(t, 1, countMessagesWithText(reasserted.Instructions, "same text"),
-		"the steering copy must stay injected exactly once")
+	steerCopies, legitCopies := 0, 0
+	for _, it := range reasserted.Items {
+		if it.Kind == aipapi.ItemKindMessage && len(it.Content) > 0 && it.Content[0].Text == "same text" {
+			if it.ID == "aip-steering-ov-collide" {
+				steerCopies++
+			} else {
+				legitCopies++
+			}
+		}
+	}
+	assert.Equal(t, 1, legitCopies, "the legitimate client copy must survive reassertion")
+	assert.Equal(t, 1, steerCopies, "the steering copy must stay injected exactly once")
 
 	// An unexplained extra duplicate of the same identity is genuine ambiguity:
 	// the collision check must fail closed rather than pick a copy to delete.
 	ambiguous := aipapi.CloneCall(projected)
-	ambiguous.Messages = append(ambiguous.Messages, shared)
+	ambiguous.Items = append(ambiguous.Items, sharedItem)
 	_, _, err = conversationprojection.Reassert(ambiguous, snap, evidence.Provenance, frozen)
 	require.Error(t, err)
 	require.ErrorIs(t, err, conversationprojection.ErrProjectionFailed)

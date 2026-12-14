@@ -48,8 +48,8 @@ func TestCheckpointIdentityParity_FromSumSeam(t *testing.T) {
 		return &aipapi.Call{
 			ID:    explicitID,
 			Route: aipapi.RouteIntent{Selector: "stub:model-checkpoint-parity"},
-			Messages: []aipapi.Message{
-				{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("Checkpoint parity test payload")}},
+			Items: []aipapi.Item{
+				{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "Checkpoint parity test payload"}}},
 			},
 		}
 	}
@@ -115,8 +115,8 @@ func TestCheckpointIdentityParity_FactParityAcrossSeams(t *testing.T) {
 			ClientSessionID:        "client-hint-888",
 			ALegID:                 "aleg-fe-1",
 		},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("Fact parity test payload")}},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "Fact parity test payload"}}},
 		},
 	}
 
@@ -231,8 +231,8 @@ func TestCheckpointIdentityParity_Task10WiringObligation(t *testing.T) {
 	explicitCallerID := "caller-task10-explicit"
 	rawSum := diag.StableCallSum(&aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "stub:model"},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("Task 10 wiring payload")}},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "Task 10 wiring payload"}}},
 		},
 	})
 

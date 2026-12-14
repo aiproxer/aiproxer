@@ -467,8 +467,8 @@ func TestCompileGeneration_RequestTransformsExecution(t *testing.T) {
 					events: &executedTransforms,
 					mu:     &mu,
 					mutate: func(c *aipapi.Call) {
-						if len(c.Messages) > 0 && len(c.Messages[0].Parts) > 0 {
-							c.Messages[0].Parts[0].Text = "[PREFIX] " + c.Messages[0].Parts[0].Text
+						if len(c.Items) > 0 && len(c.Items[0].Content) > 0 {
+							c.Items[0].Content[0].Text = "[PREFIX] " + c.Items[0].Content[0].Text
 						}
 					},
 				},
@@ -491,8 +491,8 @@ func TestCompileGeneration_RequestTransformsExecution(t *testing.T) {
 					events: &executedAttempts,
 					mu:     &mu,
 					mutate: func(c *aipapi.Call) {
-						if len(c.Messages) > 0 && len(c.Messages[0].Parts) > 0 {
-							c.Messages[0].Parts[0].Text = c.Messages[0].Parts[0].Text + " [ATTEMPT]"
+						if len(c.Items) > 0 && len(c.Items[0].Content) > 0 {
+							c.Items[0].Content[0].Text = c.Items[0].Content[0].Text + " [ATTEMPT]"
 						}
 					},
 				},
@@ -557,9 +557,7 @@ func TestCompileGeneration_RequestTransformsExecution(t *testing.T) {
 
 	inputCall := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "stub-backend:default"},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "hello world"}}},
-		},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello world"}}}},
 	}
 
 	stream, execErr := ex.Execute(context.Background(), inputCall)
@@ -581,9 +579,9 @@ func TestCompileGeneration_RequestTransformsExecution(t *testing.T) {
 	// Verify text received both prefix transform and attempt transform
 	gotMu.Lock()
 	defer gotMu.Unlock()
-	require.Len(t, capturedCall.Messages, 1)
-	require.Len(t, capturedCall.Messages[0].Parts, 1)
-	assert.Equal(t, "[PREFIX] hello world [ATTEMPT]", capturedCall.Messages[0].Parts[0].Text)
+	require.Len(t, aipapi.NormalizedItems(capturedCall), 1)
+	require.Len(t, aipapi.NormalizedItems(capturedCall)[0].Content, 1)
+	assert.Equal(t, "[PREFIX] hello world [ATTEMPT]", aipapi.NormalizedItems(capturedCall)[0].Content[0].Text)
 }
 
 func TestCompileGeneration_DisabledFeatureContributesNothing(t *testing.T) {
@@ -680,8 +678,8 @@ func TestCompileGeneration_CandidateFeaturePlanesOverlayShaping(t *testing.T) {
 				events: &executedTransforms,
 				mu:     &mu,
 				mutate: func(c *aipapi.Call) {
-					if len(c.Messages) > 0 && len(c.Messages[0].Parts) > 0 {
-						c.Messages[0].Parts[0].Text = "[CAND_PREFIX] " + c.Messages[0].Parts[0].Text
+					if len(c.Items) > 0 && len(c.Items[0].Content) > 0 {
+						c.Items[0].Content[0].Text = "[CAND_PREFIX] " + c.Items[0].Content[0].Text
 					}
 				},
 			},
@@ -700,8 +698,8 @@ func TestCompileGeneration_CandidateFeaturePlanesOverlayShaping(t *testing.T) {
 				events: &executedAttempts,
 				mu:     &mu,
 				mutate: func(c *aipapi.Call) {
-					if len(c.Messages) > 0 && len(c.Messages[0].Parts) > 0 {
-						c.Messages[0].Parts[0].Text = c.Messages[0].Parts[0].Text + " [CAND_ATTEMPT]"
+					if len(c.Items) > 0 && len(c.Items[0].Content) > 0 {
+						c.Items[0].Content[0].Text = c.Items[0].Content[0].Text + " [CAND_ATTEMPT]"
 					}
 				},
 			},
@@ -756,9 +754,7 @@ func TestCompileGeneration_CandidateFeaturePlanesOverlayShaping(t *testing.T) {
 
 	inputCall := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "stub-backend:default"},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "candidate input"}}},
-		},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "candidate input"}}}},
 	}
 
 	stream, execErr := ex.Execute(context.Background(), inputCall)
@@ -778,9 +774,9 @@ func TestCompileGeneration_CandidateFeaturePlanesOverlayShaping(t *testing.T) {
 
 	gotMu.Lock()
 	defer gotMu.Unlock()
-	require.Len(t, capturedCall.Messages, 1)
-	require.Len(t, capturedCall.Messages[0].Parts, 1)
-	assert.Equal(t, "[CAND_PREFIX] candidate input [CAND_ATTEMPT]", capturedCall.Messages[0].Parts[0].Text)
+	require.Len(t, aipapi.NormalizedItems(capturedCall), 1)
+	require.Len(t, aipapi.NormalizedItems(capturedCall)[0].Content, 1)
+	assert.Equal(t, "[CAND_PREFIX] candidate input [CAND_ATTEMPT]", aipapi.NormalizedItems(capturedCall)[0].Content[0].Text)
 }
 
 func TestCompileGeneration_CandidateFeaturePlanes_UnrelatedPlanesIgnored(t *testing.T) {
@@ -930,9 +926,7 @@ func TestCompileGeneration_CandidateFeaturePlanes_UnrelatedPlanesIgnored(t *test
 
 	inputCall := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "stub-backend:default"},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "negative candidate test"}}},
-		},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "negative candidate test"}}}},
 	}
 
 	stream, execErr := ex.Execute(context.Background(), inputCall)
@@ -1027,8 +1021,8 @@ func TestCompileGeneration_CandidateFeaturePlanes_ReasoningPreservationAttemptRe
 				events: &executionSequence,
 				mu:     &mu,
 				mutate: func(c *aipapi.Call) {
-					if len(c.Messages) > 0 && len(c.Messages[0].Parts) > 0 {
-						c.Messages[0].Parts[0].Text += " [CAND_RAW_STUB]"
+					if len(c.Items) > 0 && len(c.Items[0].Content) > 0 {
+						c.Items[0].Content[0].Text += " [CAND_RAW_STUB]"
 					}
 				},
 			},
@@ -1098,9 +1092,7 @@ func TestCompileGeneration_CandidateFeaturePlanes_ReasoningPreservationAttemptRe
 
 	inputCall := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "stub-backend:default"},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "reasoning test"}}},
-		},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "reasoning test"}}}},
 	}
 
 	stream, execErr := ex.Execute(context.Background(), inputCall)
@@ -1119,7 +1111,7 @@ func TestCompileGeneration_CandidateFeaturePlanes_ReasoningPreservationAttemptRe
 
 	gotMu.Lock()
 	defer gotMu.Unlock()
-	assert.NotContains(t, capturedCall.Messages[0].Parts[0].Text, "[CAND_RAW_STUB]", "candidate stub transform must be replaced by bound generation binder")
+	assert.NotContains(t, aipapi.NormalizedItems(capturedCall)[0].Content[0].Text, "[CAND_RAW_STUB]", "candidate stub transform must be replaced by bound generation binder")
 }
 
 func TestCompileGeneration_PreRequestDenyDecisionEvidence(t *testing.T) {
@@ -1217,9 +1209,7 @@ func TestCompileGeneration_PreRequestDenyDecisionEvidence(t *testing.T) {
 
 	inputCall := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "stub-backend:default"},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "should deny"}}},
-		},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "should deny"}}}},
 	}
 
 	_, execErr := ex.Execute(context.Background(), inputCall)

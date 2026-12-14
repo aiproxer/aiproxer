@@ -14,7 +14,7 @@ import (
 type fakeConnector struct{}
 
 func (*fakeConnector) Describe(context.Context) (backendplugin.PluginDescriptor, error) {
-	return backendplugin.PluginDescriptor{ProtocolMajor: 1, PluginID: "external-fake", Version: "v1"}, nil
+	return backendplugin.PluginDescriptor{ProtocolMajor: backendplugin.ProtocolMajorV2, PluginID: "external-fake", Version: "v1"}, nil
 }
 
 func (*fakeConnector) Configure(context.Context, backendplugin.ConfigureRequest) (backendplugin.ConfiguredInstance, error) {

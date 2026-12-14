@@ -19,8 +19,8 @@ func TestSession_PromptCacheControllerUsesNegotiatedInstancePlane(t *testing.T) 
 	server := grpc.NewServer()
 	service := &fakebp.FakeService{Mode: fakebp.ModeValid, PromptCache: true}
 	backendpluginv1.RegisterBackendPluginServer(server, backendplugin.NewGRPCServer(backendplugin.ProtocolOffer{
-		Major: 1, Minor: backendplugin.ProtocolMinorPromptCacheResidency, DisableTransportRetries: true,
-		Features: []backendplugin.Feature{{Name: backendplugin.FeaturePromptCacheResidency}},
+		Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorPromptCacheResidency, DisableTransportRetries: true,
+		Features: []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}, {Name: backendplugin.FeaturePromptCacheResidency}},
 	}, service))
 	go func() { _ = server.Serve(lis) }()
 	t.Cleanup(func() { server.Stop(); _ = lis.Close() })

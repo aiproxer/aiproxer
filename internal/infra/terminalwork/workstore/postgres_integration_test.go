@@ -17,17 +17,17 @@ var (
 	directWorkSchemaErr  error
 )
 
-func TestPostgresStore_Phase43Contracts(t *testing.T) {
+func TestPostgresStore_WorkStoreContracts(t *testing.T) {
 	dsn := testkit.SkipUnlessPostgres(t)
 	storeID := testkit.UniquePostgresStoreID("pg-work")
 	t.Cleanup(func() {
 		testkit.CleanupPostgresStoreByID(t, adminDSNForCleanup(dsn), storeID, testkit.PostgresComponentTerminalWork)
 	})
-	open := func(t *testing.T, id string) phase43Store {
+	open := func(t *testing.T, id string) contractStore {
 		t.Helper()
 		return newPostgresWorkStore(t, dsn, id)
 	}
-	runPhase43WorkStoreContracts(t, phase43Adapter{
+	runWorkStoreContracts(t, contractAdapter{
 		name:     "postgres",
 		open:     open,
 		openPeer: open,

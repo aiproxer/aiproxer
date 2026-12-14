@@ -2,6 +2,7 @@ package checkpoint_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -16,16 +17,19 @@ import (
 func largeHistoryCall(textBytes int) aipapi.Call {
 	const messages = 64
 	body := strings.Repeat("x", textBytes)
-	msgs := make([]aipapi.Message, 0, messages)
-	for range messages {
-		msgs = append(msgs, aipapi.Message{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart(body)},
+	items := make([]aipapi.Item, 0, messages)
+	for i := range messages {
+		items = append(items, aipapi.Item{
+			Kind:    aipapi.ItemKindMessage,
+			ID:      fmt.Sprintf("msg-%d", i),
+			Status:  aipapi.ItemStatusCompleted,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: body}},
 		})
 	}
 	return aipapi.Call{
-		ID:       "bench-fingerprint",
-		Messages: msgs,
+		ID:    "bench-fingerprint",
+		Items: items,
 		Tools: []aipapi.ToolDef{{
 			Name:       "read_file",
 			Parameters: json.RawMessage(`{"type":"object","properties":{"path":{"type":"string"}}}`),

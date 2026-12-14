@@ -1,10 +1,12 @@
 package openairesponses
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
 
+	"github.com/aiproxer/aiproxer/internal/core/jsonshape"
 	frontendlimits "github.com/aiproxer/aiproxer/internal/plugins/frontends/limits"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/toolprovenance"
 	"github.com/aiproxer/aiproxer/internal/prefixreuse"
@@ -58,23 +60,7 @@ func parseInputRecorded(raw jsoncodec.RawMessage, namespaceTools *namespaceToolM
 		if err := jsoncodec.UnmarshalValidated(raw, &rawItems); err != nil {
 			return nil, nil, false, fmt.Errorf("openairesponses: input array: %w", err)
 		}
-		if err := frontendlimits.Count("input", len(rawItems), frontendlimits.MaxMessages); err != nil {
-			return nil, nil, false, err
-		}
-		if canResume {
-			if out, recorded, complete, ok := resumePrefixItems(rawItems, namespaceTools, policy, prefix); ok {
-				return out, recorded, complete, nil
-			}
-		}
-		var recorded []prefixreuse.DecodedItem
-		if prefix != nil {
-			recorded = make([]prefixreuse.DecodedItem, len(rawItems))
-		}
-		out, recorded, complete, err := parseInputColdRange(rawItems, 0, namespaceTools, policy, nil, recorded)
-		if err != nil {
-			return nil, nil, false, err
-		}
-		return out, recorded, complete, nil
+		return parseInputArrayItems(rawItems, namespaceTools, policy, prefix, canResume)
 	default:
 		return nil, nil, false, errors.New("openairesponses: input must be a string or array")
 	}
@@ -225,4 +211,104 @@ func resumePrefixItems(rawItems []jsoncodec.RawMessage, namespaceTools *namespac
 	}
 	*namespaceTools = *replayMapping
 	return out, recorded, complete && suffixComplete, true
+}
+
+// spannedResponsesEnvelope replaces the capture-spanned input array with an
+// empty one so the controls decodes do not copy every item twice (once as
+// wire RawMessages, once as the raw-body map values). The caller slices
+// each item from the validated body for the duration of the decode and the
+// item parsers copy every retained string or raw part out, so no decoded
+// value aliases the body.
+func spannedResponsesEnvelope(body []byte, opts DecodeOptions) ([]byte, bool) {
+	if len(opts.historyItems) == 0 {
+		return body, false
+	}
+	span := opts.historySpan
+	end, err := span.End()
+	if err != nil || span.Offset < 0 || span.Length < 2 || end > int64(len(body)) || body[span.Offset] != '[' || body[end-1] != ']' {
+		return body, false
+	}
+	last := span.Offset + 1
+	for _, item := range opts.historyItems {
+		next, err := item.End()
+		if err != nil || item.Offset < last || item.Length <= 0 || next > end-1 {
+			return body, false
+		}
+		last = next
+	}
+	size := len(body) - int(span.Length) + 2
+	// Do not add a large controls copy when history cannot pay for it.
+	if int64(size) > span.Length {
+		return body, false
+	}
+	controls := make([]byte, size)
+	start := int(span.Offset)
+	copy(controls, body[:start])
+	controls[start], controls[start+1] = '[', ']'
+	copy(controls[start+2:], body[end:])
+	return controls, true
+}
+
+// parseInputArrayItems is the array branch of parseInputRecorded: it
+// resumes any verified prefix, then cold-parses the remaining items. It
+// takes already-split raw items so the capture-spanned decode can feed
+// item slices without re-joining and re-parsing the whole input array.
+func parseInputArrayItems(rawItems []jsoncodec.RawMessage, namespaceTools *namespaceToolMapping, policy string, prefix *prefixreuse.VerifiedPrefix, canResume bool) ([]aipapi.Item, []prefixreuse.DecodedItem, bool, error) {
+	if err := frontendlimits.Count("input", len(rawItems), frontendlimits.MaxMessages); err != nil {
+		return nil, nil, false, err
+	}
+	if canResume {
+		if out, recorded, complete, ok := resumePrefixItems(rawItems, namespaceTools, policy, prefix); ok {
+			return out, recorded, complete, nil
+		}
+	}
+	var recorded []prefixreuse.DecodedItem
+	if prefix != nil {
+		recorded = make([]prefixreuse.DecodedItem, len(rawItems))
+	}
+	out, recorded, complete, err := parseInputColdRange(rawItems, 0, namespaceTools, policy, nil, recorded)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	return out, recorded, complete, nil
+}
+
+// spannedRawItems slices each capture-spanned input item out of the scanned
+// body without copying a byte. The item parsers copy every retained string
+// or raw part out of these slices, so no decoded value aliases the body
+// beyond this synchronous decode.
+func spannedRawItems(body []byte, items []jsonshape.Span) []jsoncodec.RawMessage {
+	rawItems := make([]jsoncodec.RawMessage, len(items))
+	for i, item := range items {
+		rawItems[i] = body[item.Offset : item.Offset+item.Length : item.Offset+item.Length]
+	}
+	return rawItems
+}
+
+// envelopeInputKeyOK reports whether the spliced controls envelope contains
+// exactly one top-level input member under its exact spelling. Folded or
+// duplicate members change which array the plain struct decode selects, so
+// the caller must fall back to the original body when they are present.
+func envelopeInputKeyOK(envelope []byte) bool {
+	exact, folded := 0, 0
+	handler := jsonshape.EventHandlerFunc(func(e jsonshape.Event) error {
+		if e.Type == jsonshape.EventKey && e.TopLevel {
+			switch {
+			case e.Key == "input":
+				exact++
+			case strings.EqualFold(e.Key, "input"):
+				folded++
+			}
+		}
+		return nil
+	})
+	limits := jsonshape.Limits{MaxBytes: int64(len(envelope))}.Normalized(jsonshape.RequestEnvelopeLimits())
+	scanner := jsonshape.NewScanner(context.Background(), limits, jsonshape.WithKeyEvents(), jsonshape.WithEventHandler(handler))
+	if err := scanner.Feed(envelope); err != nil {
+		return false
+	}
+	if _, err := scanner.Finish(); err != nil {
+		return false
+	}
+	return exact == 1 && folded == 0
 }

@@ -67,10 +67,6 @@ type adversarialCase struct {
 	// byte-identical to the ingress, which is the strongest available statement for a
 	// probe whose shape the rewriter must refuse outright.
 	wantArgumentsUnchanged bool
-	// wantLegacyAuthorityUntouched requires a call that ALSO carries legacy message
-	// parts to leave them byte-identical, proving the pass never walks a second
-	// authority over the same candidate.
-	wantLegacyAuthorityUntouched bool
 }
 
 // adversarialCall builds a canonical candidate over the supplied argument document.
@@ -168,31 +164,6 @@ func TestAdversarialOutboundInputs(t *testing.T) {
 			wantOutcome: outbound.OutcomeRewriterRan,
 			// The already-virtual path is what was there; the real root is absent.
 			wantAliasAfter: true,
-		},
-		{
-			name: "candidate_with_both_authorities_is_refused_by_canonical_validation",
-			root: attemptRoot,
-			build: func(t *testing.T) *aipapi.Call {
-				t.Helper()
-				// The runtime never builds this, because Call.Validate rejects it, and
-				// the pass must not become a way to smuggle one past validation.
-				call := attemptItemCall(attemptPathArguments)
-				call.Messages = []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("both")}}}
-				if err := call.Validate(); err == nil {
-					t.Fatal("fixture: a call carrying both authorities must be rejected by canonical validation")
-				}
-				return call
-			},
-			wantOutcome:    outbound.OutcomeRewriterRan,
-			wantAliasAfter: true,
-			// Canonical validation refuses this shape before the pass ever sees one, so
-			// the probe exists to prove the pass cannot be used to smuggle one through:
-			// the rewriter walks the ITEM authority exactly as its documented
-			// discrimination requires, and the legacy message part the call also carries
-			// is never inspected. The item argument document therefore IS rewritten,
-			// while the extra legacy message authority is left byte-for-byte alone.
-			skipCanonicalValidation:      true,
-			wantLegacyAuthorityUntouched: true,
 		},
 		{
 			name: "ordered_tool_result_carrying_opaque_text",
@@ -388,23 +359,6 @@ func attemptAdversarialNoPartialRewrite(t *testing.T, call *aipapi.Call, ingress
 	if tc.wantArgumentsUnchanged {
 		if got := attemptToolCallDocument(call); string(got) != string(ingressArguments) {
 			t.Fatalf("requirements.md 8.5 - a payload the rewriter cannot read must reach the backend byte-for-byte unchanged")
-		}
-		return
-	}
-	if tc.wantLegacyAuthorityUntouched {
-		// The dual-authority probe is deliberately not canonically valid, so it
-		// cannot be validated as a whole; the item surface must still carry the
-		// published alias while the legacy surface stays untouched.
-		if tc.wantAliasAfter {
-			if selected := attemptSelectedPath(t, call); !strings.Contains(selected, ".__aip_v1__") {
-				t.Fatalf("the item authority must be rewritten while the legacy authority is left alone")
-			}
-		}
-		if len(call.Messages) != 1 || len(call.Messages[0].Parts) != 1 {
-			t.Fatalf("the pass must not add or remove a legacy message authority")
-		}
-		if call.Messages[0].Parts[0].Text != "both" {
-			t.Fatalf("the pass must not rewrite a legacy message authority on a call that carries the item authority")
 		}
 		return
 	}

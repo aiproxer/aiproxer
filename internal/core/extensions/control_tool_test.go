@@ -61,9 +61,10 @@ func stageControlSpec() controltool.Spec {
 func stageControlRequest(provider controltool.Provider) extensions.ControlToolProjectionRequest {
 	call := aipapi.Call{
 		ID: "stage-control",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("do the work")},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "do the work"}},
 		}},
 	}
 	return extensions.ControlToolProjectionRequest{
@@ -88,6 +89,15 @@ func stageCountControlText(call aipapi.Call) int {
 	count := 0
 	for _, message := range call.Instructions {
 		for _, part := range message.Parts {
+			if part.Text == stageControlInstruction {
+				count++
+			}
+		}
+	}
+	// Item-authoritative projections prepend the control instruction as a
+	// leading item instead of an Instructions message.
+	for _, item := range call.Items {
+		for _, part := range item.Content {
 			if part.Text == stageControlInstruction {
 				count++
 			}

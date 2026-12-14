@@ -16,6 +16,7 @@ import (
 
 	backend "github.com/aiproxer/aiproxer/internal/plugins/backends/openairesponses"
 	front "github.com/aiproxer/aiproxer/internal/plugins/frontends/openairesponses"
+	"github.com/aiproxer/aiproxer/internal/plugins/protocols/openaicontrols"
 	refbackend "github.com/aiproxer/aiproxer/internal/refbackend/openairesponses"
 	"github.com/aiproxer/aiproxer/internal/testkit"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
@@ -42,7 +43,7 @@ func TestMountedResponses_StoreTrueStoragePolicy(t *testing.T) {
 		{name: "strict", strict: true, errorCode: "unsupported_parameter", errorParam: "store"},
 		{name: "strict authenticated", strict: true, owned: true},
 		{name: "continuation requires scope", previousID: "resp_parent", errorCode: "previous_response_not_found", errorParam: "previous_response_id"},
-		{name: "backend cannot opt out", noOptOut: true, errorCode: "unsupported_parameter", errorParam: "store"},
+		{name: "backend cannot opt out", noOptOut: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var node yaml.Node
@@ -51,6 +52,7 @@ func TestMountedResponses_StoreTrueStoragePolicy(t *testing.T) {
 			}
 			var logs bytes.Buffer
 			ex := testkit.NewStubExecutor(t, aipapi.NewBackendCaps(aipapi.CapabilityStreaming, aipapi.CapabilityOpaqueExtensions), "unused", &outgoing)
+			ex.Log = slog.New(slog.NewTextHandler(&logs, nil))
 			if !tc.noOptOut {
 				ex.Backends["stub"] = backend.New(backend.Config{BaseURL: upstream.URL + "/v1", APIKey: "sk-test"})
 			}
@@ -79,8 +81,12 @@ func TestMountedResponses_StoreTrueStoragePolicy(t *testing.T) {
 			rr := httptest.NewRecorder()
 			mux.ServeHTTP(rr, req)
 			captured, opened := outgoing.LoadAndDelete("body")
-			_, unsupportedOpened := outgoing.LoadAndDelete("last")
-			assert.False(t, unsupportedOpened)
+			lastRaw, unsupportedOpened := outgoing.LoadAndDelete("last")
+			if tc.noOptOut {
+				assert.True(t, unsupportedOpened, "stub backend was not opened")
+			} else {
+				assert.False(t, unsupportedOpened)
+			}
 			warnings := strings.Count(logs.String(), "reason=store_not_retained")
 			var envelope struct {
 				Object, Status string
@@ -94,11 +100,7 @@ func TestMountedResponses_StoreTrueStoragePolicy(t *testing.T) {
 				assert.Equal(t, tc.errorCode, envelope.Error.Code)
 				assert.Equal(t, tc.errorParam, envelope.Error.Param)
 				assert.False(t, opened)
-				if tc.noOptOut {
-					assert.Contains(t, envelope.Error.Message, "No configured backend on this route can honor store=false")
-				} else {
-					assert.Zero(t, warnings)
-				}
+				assert.Zero(t, warnings)
 				return
 			}
 
@@ -107,6 +109,18 @@ func TestMountedResponses_StoreTrueStoragePolicy(t *testing.T) {
 			assert.Equal(t, "completed", envelope.Status)
 			require.NotNil(t, envelope.Store)
 			assert.Equal(t, tc.owned, *envelope.Store)
+			if tc.noOptOut {
+				call, ok := lastRaw.(aipapi.Call)
+				require.True(t, ok, "expected stub-opened canonical call, got %+v", lastRaw)
+				_, exactPresent := call.Extensions[openaicontrols.ResponsesStore]
+				assert.False(t, exactPresent)
+				_, bestPresent := call.Extensions[openaicontrols.BestEffortResponsesStore]
+				assert.False(t, bestPresent)
+				assert.Equal(t, 1, warnings)
+				assert.Contains(t, logs.String(), "reason=store_not_forwarded")
+				assert.NotContains(t, logs.String(), prompt)
+				return
+			}
 			raw, ok := captured.(string)
 			require.True(t, ok, "no upstream body")
 			var sent struct{ Store *bool }

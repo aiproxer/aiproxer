@@ -19,12 +19,15 @@ import (
 // incident: one scenario outlived the run budget while teardown waited
 // without a bound.
 func TestCertify_StuckScenarioFailsFast(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipped in short mode (slow); run without -short for full coverage")
+	}
 	t.Parallel()
 	svc := &stallOnceService{}
 	lis := bufconn.Listen(1 << 20)
 	server := grpc.NewServer()
 	backendpluginv1.RegisterBackendPluginServer(server, backendplugin.NewGRPCServer(backendplugin.ProtocolOffer{
-		Major: 1, Minor: backendplugin.ProtocolMinorCancellationHandshake, DisableTransportRetries: true,
+		Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorCancellationHandshake, DisableTransportRetries: true,
 		Features: []backendplugin.Feature{
 			{Name: backendplugin.FeatureOrderedItems},
 			{Name: backendplugin.FeatureExactOpenResponsesFields},
@@ -75,7 +78,7 @@ type stallOnceService struct {
 
 func (s *stallOnceService) Describe(context.Context) (backendplugin.PluginDescriptor, error) {
 	return backendplugin.PluginDescriptor{
-		ProtocolMajor: 1, ProtocolMinor: backendplugin.ProtocolMinorCancellationHandshake,
+		ProtocolMajor: backendplugin.ProtocolMajorV2, ProtocolMinor: backendplugin.ProtocolMinorCancellationHandshake,
 		PluginID: "stall-once", Version: "test",
 		Features: []backendplugin.Feature{
 			{Name: backendplugin.FeatureOrderedItems},

@@ -49,7 +49,7 @@ func TestBlobReadErrorAtWindowBoundary(t *testing.T) {
 			text := strings.Repeat("sample text ", tc.size/12+1)[:tc.size]
 			blob, err := aipapi.NewContentBlob(boundaryReadErrorSource(text))
 			require.NoError(t, err)
-			call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("earlier text"), {Kind: aipapi.PartText, TextBlob: blob}}}}}
+			call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "earlier text"}, {Kind: aipapi.ContentPartText, TextBlob: blob}}}}}
 			require.NoError(t, call.Validate())
 			got, err := counter.CountCall(t.Context(), app.CountCallInput{Model: encodingCL100KBase, Call: call})
 			require.ErrorIs(t, err, app.ErrLocalUnavailable)
@@ -67,9 +67,9 @@ func TestBlobCountMatchesInlineAcrossChunks(t *testing.T) {
 	require.NoError(t, err)
 	blob, err := aipapi.NewContentBlob(source)
 	require.NoError(t, err)
-	inline := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: text}}}}}
+	inline := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: text}}}}}
 	spilled := aipapi.CloneCall(inline)
-	spilled.Messages[0].Parts[0] = aipapi.Part{Kind: aipapi.PartText, TextBlob: blob}
+	spilled.Items[0].Content[0] = aipapi.ContentPart{Kind: aipapi.ContentPartText, TextBlob: blob}
 	counter, err := NewCounter(Config{})
 	require.NoError(t, err)
 	for _, model := range []string{encodingCL100KBase, encodingO200KBase} {
@@ -97,9 +97,9 @@ func TestBlobCountMatchesInlineWithoutASCIIChunkBoundary(t *testing.T) {
 			require.NoError(t, err)
 			blob, err := aipapi.NewContentBlob(src)
 			require.NoError(t, err)
-			inline := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(text)}}}}
+			inline := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: text}}}}}
 			spilled := aipapi.CloneCall(inline)
-			spilled.Messages[0].Parts[0] = aipapi.Part{Kind: aipapi.PartText, TextBlob: blob}
+			spilled.Items[0].Content[0] = aipapi.ContentPart{Kind: aipapi.ContentPartText, TextBlob: blob}
 			for _, model := range []string{encodingCL100KBase, encodingO200KBase} {
 				t.Run(model, func(t *testing.T) {
 					want, err := counter.CountCall(t.Context(), app.CountCallInput{Model: model, Call: inline})

@@ -29,6 +29,7 @@ type secureSessionRuntime struct {
 	appStore                                                           app.Store
 	recorder                                                           app.GateRecording
 	recordingMandatory, requireWorkspaceID, workspaceResolveFailClosed bool
+	streamRecordingMode                                                app.StreamRecordingMode
 	closer                                                             func() error
 }
 
@@ -118,9 +119,19 @@ func buildSecureSessionRuntime(in secureSessionBuildInput) (*secureSessionRuntim
 		touchCB = bundle.SecureSession.RecordActivityTouchSeconds
 	}
 
+	streamMode := app.StreamRecordingBoundary
+	if config.EffectiveSecureSessionStreamRecording(*ss) == string(app.StreamRecordingPerDelta) {
+		streamMode = app.StreamRecordingPerDelta
+	}
+	if streamMode == app.StreamRecordingBoundary && storeName != "memory" && log != nil {
+		log.WarnContext(startupCtx, "secure_session: boundary stream recording; a process kill mid-stream loses in-flight deltas since the last boundary in the durable store (set secure_session.stream_recording: per_delta for per-event forensic rows)",
+			slog.String("component", "secure_session"), slog.String("store", storeName), slog.String("notice", "boundary_stream_recording"))
+	}
+
 	common := ssAssembleInput{
 		wrap: in.ControlPlaneStoreWrap, gen: gen, lin: lin, fp: fp, rw: rw,
 		requireDurable: requireDurable, touchCB: touchCB, ss: ss, failClosedWS: failClosedWS,
+		streamRecordingMode: streamMode,
 	}
 
 	switch storeName {
@@ -212,15 +223,16 @@ func buildSecureSessionRuntime(in secureSessionBuildInput) (*secureSessionRuntim
 }
 
 type ssAssembleInput struct {
-	wrap           func(app.Store) app.Store
-	gen            app.Generator
-	lin            app.LineageStore
-	fp             []byte
-	rw             time.Duration
-	requireDurable bool
-	touchCB        func(float64)
-	ss             *config.SecureSessionConfig
-	failClosedWS   bool
+	wrap                func(app.Store) app.Store
+	gen                 app.Generator
+	lin                 app.LineageStore
+	fp                  []byte
+	rw                  time.Duration
+	requireDurable      bool
+	touchCB             func(float64)
+	ss                  *config.SecureSessionConfig
+	failClosedWS        bool
+	streamRecordingMode app.StreamRecordingMode
 }
 
 func secureSessionRetentionObserver(log *slog.Logger, bundle *metrics.Bundle) func(string) {
@@ -248,7 +260,7 @@ func secureSessionRetentionObserver(log *slog.Logger, bundle *metrics.Bundle) fu
 
 func assembleSecureSession(appStore, delegate app.Store, durable bool, closer func() error, in ssAssembleInput) (*secureSessionRuntime, error) {
 	wrapped := wrapSecureSessionStore(delegate, in.wrap)
-	rec, err := app.NewRecorder(wrapped)
+	rec, err := app.NewRecorder(wrapped, app.WithStreamRecordingMode(in.streamRecordingMode))
 	if err != nil {
 		return nil, fmt.Errorf("runtimebundle: secure_session: new recorder: %w", err)
 	}
@@ -263,6 +275,7 @@ func assembleSecureSession(appStore, delegate app.Store, durable bool, closer fu
 	return &secureSessionRuntime{
 		manager: mgr, appStore: appStore, recorder: rec, recordingMandatory: in.requireDurable,
 		closer: closer, requireWorkspaceID: in.ss.RequireWorkspaceID, workspaceResolveFailClosed: in.failClosedWS,
+		streamRecordingMode: in.streamRecordingMode,
 	}, nil
 }
 
@@ -282,7 +295,8 @@ func securityRuntimeFromSecureSession(ss *secureSessionRuntime) runtime.Security
 	}
 	return runtime.SecurityRuntime{
 		SecureSession: ss.manager, SecureSessionRecorder: ss.recorder,
-		SecureSessionRecordingMandatory: ss.recordingMandatory, SessionDenialMapper: aipapidenial.MapToSessionDenial,
+		SecureSessionRecordingMandatory: ss.recordingMandatory, SecureSessionStreamRecording: ss.streamRecordingMode,
+		SessionDenialMapper:             aipapidenial.MapToSessionDenial,
 		SecureSessionRequireWorkspaceID: ss.requireWorkspaceID, SecureSessionWorkspaceResolveFailClosed: ss.workspaceResolveFailClosed,
 	}
 }

@@ -346,6 +346,8 @@
   "server_limits": {
     "max_request_body_bytes": 33554432,
     "max_concurrent_decodes": 32,
+    "max_decode_wait_ms": 2000,
+    "max_decode_waiters": 10000,
     "max_inflight_decode_bytes": 67108864,
     "max_pending_wire_events": 0
   }

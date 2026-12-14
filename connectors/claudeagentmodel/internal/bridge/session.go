@@ -275,12 +275,9 @@ type TurnRequest struct {
 	// SessionKey is the host-validated proxy-owned session id, or empty for a
 	// stateless client.
 	SessionKey string
-	// Prefix digests the whole client-visible request transcript before this
-	// turn's response.
+	// Prefix digests the whole client-visible ordered-item request transcript
+	// before this turn's response. A subsequent emitted call extends it.
 	Prefix [32]byte
-	// ItemAuthority records whether Prefix is an ordered-item digest or a
-	// legacy message digest. A subsequent emitted call extends it accordingly.
-	ItemAuthority bool
 	// Effort is the validated SDK effort level, empty when the request carried
 	// none or the selected model does not support the requested level.
 	Effort string
@@ -306,8 +303,6 @@ type ResumeSpec struct {
 	// ArgsDigest is the exact canonical argument digest proved from the
 	// client-visible assistant call for the name-only form.
 	ArgsDigest [32]byte
-	// ItemAuthority records whether the continuation request uses ordered items.
-	ItemAuthority bool
 	// TranscriptPrefix digests the whole continuation request transcript; a
 	// further tool call emitted in this step extends it.
 	TranscriptPrefix [32]byte
@@ -387,11 +382,10 @@ func (s *Session) releaseSlot() {
 }
 
 type turnContext struct {
-	prefix        [32]byte
-	model         string
-	effort        string
-	catalog       *Catalog
-	itemAuthority bool
+	prefix  [32]byte
+	model   string
+	effort  string
+	catalog *Catalog
 }
 
 // Turn is one HTTP response reader over a session-owned native turn. Closing it
@@ -448,7 +442,7 @@ func (m *Manager) Start(ctx context.Context, loc Location, runtime Runtime, req 
 	}
 	sess := newSession(m, proc, req.SessionKey, req.Catalog, slot)
 	sess.pendingTTLOverride = req.PendingTTL
-	turn := sess.newTurn(req.RequestID, turnContext{prefix: req.Prefix, model: req.Model, effort: req.Effort, catalog: req.Catalog, itemAuthority: req.ItemAuthority})
+	turn := sess.newTurn(req.RequestID, turnContext{prefix: req.Prefix, model: req.Model, effort: req.Effort, catalog: req.Catalog})
 	if err := sess.acquire(ctx, m.turnWait); err != nil {
 		_ = proc.Close()
 		slot.Release()
@@ -560,8 +554,7 @@ func (s *Session) Resume(ctx context.Context, spec ResumeSpec, requestID string)
 			s.releaseSlot()
 			return nil, continuationError(CodeContinuationMismatch, "the tool result does not match the pending native call")
 		}
-		if !PrefixesEqual(pending.Prefix, spec.Prefix) &&
-			(pending.PrefixSeparateText == ([32]byte{}) || !PrefixesEqual(pending.PrefixSeparateText, spec.Prefix)) {
+		if !PrefixesEqual(pending.Prefix, spec.Prefix) {
 			s.mu.Unlock()
 			s.releaseSlot()
 			return nil, continuationError(CodeContinuationMismatch, "the request history does not match the committed tool-call prefix")
@@ -588,7 +581,7 @@ func (s *Session) Resume(ctx context.Context, spec ResumeSpec, requestID string)
 		s.expiry.Stop()
 		s.expiry = nil
 	}
-	turn := s.newTurn(requestID, turnContext{prefix: spec.TranscriptPrefix, model: spec.Model, effort: spec.Effort, catalog: s.catalog, itemAuthority: spec.ItemAuthority})
+	turn := s.newTurn(requestID, turnContext{prefix: spec.TranscriptPrefix, model: spec.Model, effort: spec.Effort, catalog: s.catalog})
 	s.active = turn
 	s.mu.Unlock()
 
@@ -644,34 +637,14 @@ func (s *Session) acceptToolCall(frame Frame, tc turnContext, emittedText string
 	if len(args) == 0 {
 		args = jsoncodec.RawMessage(`{}`)
 	}
-	var prefix, prefixSeparateText, prefixByName, prefixByNameSeparateText [32]byte
-	var err error
-	if tc.itemAuthority {
-		prefix, err = extendItemPrefixWithCall(tc.prefix, emittedText, callID, spec.Name, args)
-		if err == nil {
-			// The name-only form used by Gemini item clients hashes the name in
-			// the call identity slot over the ordered-item prefix, binding the
-			// exact arguments separately through ArgsDigest.
-			prefixByName, err = extendItemPrefixWithCall(tc.prefix, emittedText, spec.Name, spec.Name, args)
-		}
-	} else {
-		prefix, err = ExtendPrefixWithCall(tc.prefix, emittedText, callID, spec.Name, args)
-		if err == nil {
-			// An item-authority continuation projected to legacy messages places
-			// the assistant text in its own message; accept that exact ordered
-			// form as well as the inline Chat/Anthropic form.
-			prefixSeparateText, err = extendPrefixWithSeparateText(tc.prefix, emittedText, callID, spec.Name, args)
-		}
-		if err == nil {
-			// The name-only form is a second, independent proof used by Gemini,
-			// whose wire has no distinct call id. It hashes the name in the call
-			// identity slot and binds the exact arguments separately.
-			prefixByName, err = ExtendPrefixWithCall(tc.prefix, emittedText, spec.Name, spec.Name, args)
-		}
-		if err == nil {
-			prefixByNameSeparateText, err = extendPrefixWithSeparateText(tc.prefix, emittedText, spec.Name, spec.Name, args)
-		}
+	prefix, err := extendItemPrefixWithCall(tc.prefix, emittedText, callID, spec.Name, args)
+	if err != nil {
+		return nil, err
 	}
+	// The name-only form used by Gemini clients hashes the name in the call
+	// identity slot over the ordered-item prefix, binding the exact arguments
+	// separately through ArgsDigest.
+	prefixByName, err := extendItemPrefixWithCall(tc.prefix, emittedText, spec.Name, spec.Name, args)
 	if err != nil {
 		return nil, err
 	}
@@ -681,22 +654,19 @@ func (s *Session) acceptToolCall(frame Frame, tc turnContext, emittedText string
 	}
 	now := s.now()
 	pending := &PendingCall{
-		CallID:                   callID,
-		Name:                     spec.Name,
-		NativeName:               frame.NativeName,
-		Args:                     append(jsoncodec.RawMessage(nil), args...),
-		Prefix:                   prefix,
-		PrefixSeparateText:       prefixSeparateText,
-		PrefixByName:             prefixByName,
-		PrefixByNameSeparateText: prefixByNameSeparateText,
-		ArgsDigest:               digest,
-		Model:                    tc.model,
-		Effort:                   tc.effort,
-		CatalogDigest:            catalogDigestOf(tc.catalog),
-		ToolCount:                tc.catalog.Len(),
-		ItemAuthority:            tc.itemAuthority,
-		CreatedAt:                now,
-		ExpiresAt:                now.Add(s.pendingTTL()),
+		CallID:        callID,
+		Name:          spec.Name,
+		NativeName:    frame.NativeName,
+		Args:          append(jsoncodec.RawMessage(nil), args...),
+		Prefix:        prefix,
+		PrefixByName:  prefixByName,
+		ArgsDigest:    digest,
+		Model:         tc.model,
+		Effort:        tc.effort,
+		CatalogDigest: catalogDigestOf(tc.catalog),
+		ToolCount:     tc.catalog.Len(),
+		CreatedAt:     now,
+		ExpiresAt:     now.Add(s.pendingTTL()),
 	}
 	s.mu.Lock()
 	if s.closed {

@@ -93,7 +93,7 @@ func stageExecutable(t *testing.T, src string) string {
   "build_id":"test",
   "executable":%q,
   "sha256":%q,
-  "protocol_major":1,
+  "protocol_major":2,
   "protocol_min_minor":0,
   "protocol_max_minor":0,
   "platforms":[{"os":%q,"arch":%q}],

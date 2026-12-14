@@ -343,7 +343,6 @@ func TestSessionClassificationEvidenceIgnoresRequestContent(t *testing.T) {
 	withContent := classificationCall()
 	stripped := classificationCall()
 	stripped.Instructions = nil
-	stripped.Messages = nil
 	stripped.Items = nil
 	for i := range stripped.Tools {
 		stripped.Tools[i].Description = ""
