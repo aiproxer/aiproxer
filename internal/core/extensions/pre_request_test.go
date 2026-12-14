@@ -105,7 +105,7 @@ func TestRunPreRequestStage_validatesAfterChain(t *testing.T) {
 	t.Parallel()
 	call := validCall()
 	err := extensions.RunPreRequestStage(context.Background(), nil, nil, []prerequest.Handler{
-		preReqHandler{id: "mutate-bad", order: 1, mutate: func(c *aipapi.Call) { c.Messages = nil }},
+		preReqHandler{id: "mutate-bad", order: 1, mutate: func(c *aipapi.Call) { c.Items = nil }},
 	}, &call, prerequest.Meta{}, prerequest.Services{})
 	if err == nil {
 		t.Fatal("expected validation error")
@@ -147,9 +147,10 @@ func (h preReqHandler) Handle(_ context.Context, call *aipapi.Call, _ prerequest
 func validCall() aipapi.Call {
 	return aipapi.Call{
 		ID: "call",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}},
 		}},
 	}
 }

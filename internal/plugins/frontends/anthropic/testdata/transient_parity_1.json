@@ -10,7 +10,7 @@
         "name": ""
       },
       "message_envelope": {
-        "group_id": "anthropic-message-v1:550d034f356ee45973f924f9555b8bf98ec771cbe1feed11f83ff201f1e26940",
+        "group_id": "anthropic-message-v2:45654d0129e5f0e9818e0bd3077805ad",
         "index": 0,
         "count": 2,
         "origin": "messages",
@@ -30,7 +30,7 @@
         }
       ],
       "message_envelope": {
-        "group_id": "anthropic-message-v1:550d034f356ee45973f924f9555b8bf98ec771cbe1feed11f83ff201f1e26940",
+        "group_id": "anthropic-message-v2:45654d0129e5f0e9818e0bd3077805ad",
         "index": 1,
         "count": 2,
         "origin": "messages",
@@ -48,6 +48,8 @@
           "kind": "reasoning",
           "reasoning": {
             "Dialect": "anthropic.redacted_thinking.v1",
+            "ID": "",
+            "Status": "",
             "Text": "",
             "Signature": "",
             "Opaque": {
@@ -64,7 +66,7 @@
         }
       ],
       "message_envelope": {
-        "group_id": "anthropic-message-v1:cac5a74c862bc7ec37eb90e9d8089429eb98923057c7eba7278b6b5258545ef9",
+        "group_id": "anthropic-message-v2:34702f3ccfc7b98ba38019e45a6a682f",
         "index": 0,
         "count": 3,
         "origin": "messages",
@@ -82,7 +84,7 @@
         "arguments": "{}"
       },
       "message_envelope": {
-        "group_id": "anthropic-message-v1:cac5a74c862bc7ec37eb90e9d8089429eb98923057c7eba7278b6b5258545ef9",
+        "group_id": "anthropic-message-v2:34702f3ccfc7b98ba38019e45a6a682f",
         "index": 1,
         "count": 3,
         "origin": "messages",
@@ -100,7 +102,7 @@
         "arguments": "{}"
       },
       "message_envelope": {
-        "group_id": "anthropic-message-v1:cac5a74c862bc7ec37eb90e9d8089429eb98923057c7eba7278b6b5258545ef9",
+        "group_id": "anthropic-message-v2:34702f3ccfc7b98ba38019e45a6a682f",
         "index": 2,
         "count": 3,
         "origin": "messages",

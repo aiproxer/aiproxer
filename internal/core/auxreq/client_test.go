@@ -80,8 +80,8 @@ func TestClient_suppressedSubmitSkipped(t *testing.T) {
 	ctx := context.Background()
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("x")},
+		Items: []aipapi.Item{{
+			Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}},
 		}},
 	}
 
@@ -141,8 +141,8 @@ func TestClient_Stream_auxiliaryDepthIncremented(t *testing.T) {
 	ex.Rand = routing.NewSeededRng(2)
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("x")},
+		Items: []aipapi.Item{{
+			Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}},
 		}},
 	}
 	_, err := snap.Aux().Stream(context.Background(), auxiliary.Request{Call: call})
@@ -186,8 +186,8 @@ func TestClient_lineageExtension(t *testing.T) {
 	ex.Rand = routing.NewSeededRng(3)
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("x")},
+		Items: []aipapi.Item{{
+			Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}},
 		}},
 	}
 	_, err := snap.Aux().Stream(context.Background(), auxiliary.Request{

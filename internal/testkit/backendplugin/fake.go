@@ -94,7 +94,7 @@ func (f *FakeService) Describe(ctx context.Context) (backendplugin.PluginDescrip
 	_ = ctx
 	minor := f.ProtocolMinor
 	if minor == 0 {
-		minor = backendplugin.ProtocolMinorCancellationHandshake
+		minor = backendplugin.ProtocolMinorRawToolResult
 	}
 	if f.PromptCache && minor < backendplugin.ProtocolMinorPromptCacheResidency {
 		minor = backendplugin.ProtocolMinorPromptCacheResidency
@@ -102,6 +102,7 @@ func (f *FakeService) Describe(ctx context.Context) (backendplugin.PluginDescrip
 	features := []backendplugin.Feature{
 		{Name: backendplugin.FeatureOrderedItems, Required: false},
 		{Name: backendplugin.FeatureExactOpenResponsesFields, Required: false},
+		{Name: backendplugin.FeatureRawToolResult, Required: false},
 		{Name: backendplugin.FeatureCancellationHandshake, Required: false},
 		{Name: "count_tokens", Required: false},
 		{Name: "finalize_billing", Required: false},
@@ -127,7 +128,7 @@ func (f *FakeService) Describe(ctx context.Context) (backendplugin.PluginDescrip
 		)
 	}
 	return backendplugin.PluginDescriptor{
-		ProtocolMajor: 1,
+		ProtocolMajor: backendplugin.ProtocolMajorV2,
 		ProtocolMinor: minor,
 		PluginID:      "com.aiproxer.fake",
 		Version:       "0.0.1",
@@ -262,16 +263,19 @@ func (f *fakeInstance) Negotiation() backendplugin.Negotiation {
 	if f.neg.Compatible && f.neg.NegotiatedMinor > 0 {
 		return f.neg
 	}
-	minor := backendplugin.ProtocolMinorCancellationHandshake
+	minor := backendplugin.ProtocolMinorRawToolResult
 	features := []string{
 		backendplugin.FeatureOrderedItems,
 		backendplugin.FeatureExactOpenResponsesFields,
+		backendplugin.FeatureRawToolResult,
 		backendplugin.FeatureCancellationHandshake,
 	}
 	if f.economicsV2 != nil {
 		// The V2 mode never claims a negotiated capability it does not
 		// implement: the minor and the features follow the advertised offer.
-		minor = backendplugin.ProtocolMinorHostBoundEconomicEvidenceV2
+		if minor < backendplugin.ProtocolMinorHostBoundEconomicEvidenceV2 {
+			minor = backendplugin.ProtocolMinorHostBoundEconomicEvidenceV2
+		}
 		features = append(features,
 			backendplugin.FeatureAccountingEvidence,
 			backendplugin.FeatureAccountingEvidenceV2,
@@ -280,6 +284,8 @@ func (f *fakeInstance) Negotiation() backendplugin.Negotiation {
 	}
 	return backendplugin.Negotiation{
 		Compatible:      true,
+		NegotiatedMajor: backendplugin.ProtocolMajorV2,
+		PluginMajor:     backendplugin.ProtocolMajorV2,
 		NegotiatedMinor: minor,
 		EnabledFeatures: features,
 	}
@@ -346,6 +352,15 @@ func (f *fakeInstance) Execute(stream backendplugin.ExecuteStream) error {
 	}
 	if start.Kind != backendplugin.ClientFrameStart || start.Invocation == nil {
 		return fmt.Errorf("%w: expected start", backendplugin.ErrInvalidFrame)
+	}
+	neg := f.Negotiation()
+	if major := neg.Major(); !backendplugin.SupportedProtocolMajor(major) {
+		return fmt.Errorf("%w: negotiated major %d", backendplugin.ErrIncompatibleMajor, major)
+	}
+	for i := range start.Invocation.Items {
+		if tr := start.Invocation.Items[i].ToolResult; tr != nil && tr.RawOutput && !backendplugin.RawToolResultNegotiated(neg) {
+			return fmt.Errorf("%w: Items[%d].ToolResult: raw output requires negotiated %s carrier", backendplugin.ErrRawOutputCarrierUnsupported, i, backendplugin.FeatureRawToolResult)
+		}
 	}
 	call, err := backendplugin.CallFromInvocation(*start.Invocation)
 	if err != nil {
@@ -766,7 +781,7 @@ func (f *fakeInstance) Close(ctx context.Context) error {
 
 func (f *fakeInstance) CountTokens(ctx context.Context, req backendplugin.CountTokensRequest) (backendplugin.CountTokensResponse, error) {
 	_ = ctx
-	n := int64(len(req.Invocation.Messages))
+	n := int64(len(req.Invocation.Items))
 	return backendplugin.CountTokensResponse{
 		InputTokens:     &n,
 		Presence:        backendplugin.UsagePresence{InputTokens: true},

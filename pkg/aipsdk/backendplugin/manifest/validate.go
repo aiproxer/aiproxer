@@ -57,7 +57,7 @@ func (m Manifest) Validate() error {
 	if !sha256Hex.MatchString(m.SHA256) {
 		return fmt.Errorf("%w", ErrInvalidDigest)
 	}
-	if m.ProtocolMajor != 1 {
+	if !backendplugin.SupportedProtocolMajor(m.ProtocolMajor) {
 		return fmt.Errorf("%w: protocol_major", ErrInvalidManifest)
 	}
 	if m.ProtocolMaxMinor < m.ProtocolMinMinor {

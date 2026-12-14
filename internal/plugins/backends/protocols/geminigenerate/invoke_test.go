@@ -14,11 +14,8 @@ import (
 func TestStreamParamsForCall_textOnly(t *testing.T) {
 	t.Parallel()
 	call := aipapi.Call{
-		ID: "t1",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hello")},
-		}},
+		ID:    "t1",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 	}
 	cand := routing.AttemptCandidate{
 		Primary: routing.Primary{Backend: "gemini", Model: "gemini-2.0-flash"},
@@ -37,7 +34,7 @@ func TestStreamParamsForCall_textOnly(t *testing.T) {
 
 func TestStreamParamsForCall_validateRejectsInvalidCall(t *testing.T) {
 	t.Parallel()
-	call := aipapi.Call{ID: "bad", Messages: nil}
+	call := aipapi.Call{ID: "bad", Items: nil}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "gemini-2.0-flash"}}
 	_, err := geminigenerate.StreamParamsForCall(&call, cand)
 	if err == nil {
@@ -49,11 +46,8 @@ func TestStreamParamsForCall_modelFromExtensions(t *testing.T) {
 	t.Parallel()
 	rawModel, _ := json.Marshal("gemini-2.0-flash")
 	call := aipapi.Call{
-		ID: "t2",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("x")},
-		}},
+		ID:         "t2",
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}}}},
 		Extensions: map[string]json.RawMessage{"gemini.model": rawModel},
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Backend: "gemini"}}
@@ -74,10 +68,7 @@ func TestStreamParamsForCall_systemInstruction(t *testing.T) {
 			Role:  aipapi.RoleUser,
 			Parts: []aipapi.Part{aipapi.TextPart("Be brief.")},
 		}},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "gemini-2.0-flash"}}
 	sp, err := geminigenerate.StreamParamsForCall(&call, cand)
@@ -93,11 +84,8 @@ func TestStreamParamsForCall_maxOutputTokensInt32Bound(t *testing.T) {
 	t.Parallel()
 	maxTok := math.MaxInt32
 	call := aipapi.Call{
-		ID: "mt",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		ID:      "mt",
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 		Options: aipapi.GenerationOptions{MaxOutputTokens: &maxTok},
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "gemini-2.0-flash"}}
@@ -113,11 +101,8 @@ func TestStreamParamsForCall_maxOutputTokensInt32Bound(t *testing.T) {
 func TestStreamParamsForCall_toolsAndChoice(t *testing.T) {
 	t.Parallel()
 	call := aipapi.Call{
-		ID: "t4",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("x")},
-		}},
+		ID:    "t4",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}}}},
 		Tools: []aipapi.ToolDef{{
 			Name:        "do_thing",
 			Description: "d",
@@ -147,6 +132,38 @@ func TestStreamParamsForCall_toolsAndChoice(t *testing.T) {
 	}
 }
 
+func TestStreamParamsForCall_toolParametersEdgeCases(t *testing.T) {
+	t.Parallel()
+	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "gemini-2.0-flash"}}
+	build := func(params string) (geminigenerate.StreamParams, error) {
+		call := aipapi.Call{
+			ID:    "t4-edge",
+			Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}}}},
+			Tools: []aipapi.ToolDef{{Name: "do_thing", Parameters: json.RawMessage(params)}},
+		}
+		return geminigenerate.StreamParamsForCall(&call, cand)
+	}
+	if _, err := build(`{"type":"object","x":1e999}`); err == nil || !strings.Contains(err.Error(), "parameters") {
+		t.Fatalf("float64-overflow parameters: err = %v, want parameters rejection", err)
+	}
+	sp, err := build(" null ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(sp.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "parametersJsonSchema") {
+		t.Fatalf("null parameters must omit parametersJsonSchema, got %s", raw)
+	}
+	sp, err = build(`{"type":"object","properties":{"q":{"type":"string","default":"1e999"}}}`)
+	if err != nil {
+		t.Fatalf("digits inside strings are not numbers: %v", err)
+	}
+	_ = sp
+}
+
 // TestStreamParamsForCall_developerRoleCoercedToUserKeepingPosition pins the
 // modeled downgrade for the canonical developer role on the Gemini wire, whose
 // Content.role is a closed user|model enum with no developer value.
@@ -171,11 +188,7 @@ func TestStreamParamsForCall_developerRoleCoercedToUserKeepingPosition(t *testin
 			Role:  aipapi.RoleSystem,
 			Parts: []aipapi.Part{aipapi.TextPart("stable instruction")},
 		}},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("U1")}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("A1")}},
-			{Role: aipapi.RoleDeveloper, Parts: []aipapi.Part{aipapi.TextPart("STEER-NOW")}},
-		},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "U1"}}}, {Kind: aipapi.ItemKindMessage, ID: "m2", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "A1"}}}, {Kind: aipapi.ItemKindMessage, ID: "m3", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleDeveloper, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "STEER-NOW"}}}},
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Backend: "gemini", Model: "gemini-2.0-flash"}}
 	sp, err := geminigenerate.StreamParamsForCall(&call, cand)
@@ -224,46 +237,33 @@ func TestStreamParamsForCall_everyCanonicalRoleMapsToItsWireRole(t *testing.T) {
 
 	cases := []struct {
 		name      string
-		role      aipapi.Role
-		parts     []aipapi.Part
+		items     []aipapi.Item
 		wantRole  string
 		wantError string
 	}{
 		{
 			name:     "user",
-			role:     aipapi.RoleUser,
-			parts:    []aipapi.Part{aipapi.TextPart("U")},
+			items:    []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "U"}}}},
 			wantRole: "user",
 		},
 		{
 			name:     "assistant",
-			role:     aipapi.RoleAssistant,
-			parts:    []aipapi.Part{aipapi.TextPart("A")},
+			items:    []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "A"}}}},
 			wantRole: "model",
 		},
 		{
 			name:     "developer",
-			role:     aipapi.RoleDeveloper,
-			parts:    []aipapi.Part{aipapi.TextPart("D")},
+			items:    []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleDeveloper, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "D"}}}},
 			wantRole: "user",
 		},
 		{
-			name: "tool",
-			role: aipapi.RoleTool,
-			parts: []aipapi.Part{{
-				Kind:       aipapi.PartToolResult,
-				ToolCallID: "call_role_map",
-				ToolName:   "get_weather",
-				Content:    json.RawMessage(`{"ok":true}`),
-			}},
+			name:     "tool",
+			items:    []aipapi.Item{{Kind: aipapi.ItemKindToolResult, ID: "m1", Status: aipapi.ItemStatusCompleted, MessageEnvelope: &aipapi.MessageEnvelope{GroupID: "role-map-tool", Index: 0, Count: 1, Origin: aipapi.MessageOriginMessages, Role: aipapi.RoleTool, ToolCorrelationUnavailable: true}, ToolResult: &aipapi.ToolResultItem{CallID: "call_role_map", Name: "get_weather", Output: string(json.RawMessage(`{"ok":true}`)), RawOutput: true}}},
 			wantRole: "user",
 		},
 		{
-			// The default arm is unchanged: a mid-conversation system message
-			// still fails explicitly instead of being lifted or coerced.
 			name:      "system mid-conversation still rejected",
-			role:      aipapi.RoleSystem,
-			parts:     []aipapi.Part{aipapi.TextPart("S")},
+			items:     []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleSystem, MessageEnvelope: &aipapi.MessageEnvelope{GroupID: "role-map-system", Index: 0, Count: 1, Origin: aipapi.MessageOriginMessages, Role: aipapi.RoleSystem}, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "S"}}}},
 			wantError: `gemini: unsupported message role "system"`,
 		},
 	}
@@ -272,28 +272,28 @@ func TestStreamParamsForCall_everyCanonicalRoleMapsToItsWireRole(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			call := aipapi.Call{
-				ID:       "role-map-" + tc.name,
-				Messages: []aipapi.Message{{Role: tc.role, Parts: tc.parts}},
+				ID:    "role-map-" + tc.name,
+				Items: tc.items,
 			}
 			cand := routing.AttemptCandidate{Primary: routing.Primary{Backend: "gemini", Model: "gemini-2.0-flash"}}
 			sp, err := geminigenerate.StreamParamsForCall(&call, cand)
 			if tc.wantError != "" {
 				if err == nil {
-					t.Fatalf("canonical role %q must still fail, got contents %+v", tc.role, sp.Contents)
+					t.Fatalf("canonical role %q must still fail, got contents %+v", tc.items[0].Role, sp.Contents)
 				}
 				if !strings.Contains(err.Error(), tc.wantError) {
-					t.Fatalf("canonical role %q error %q, want it to contain %q", tc.role, err.Error(), tc.wantError)
+					t.Fatalf("canonical role %q error %q, want it to contain %q", tc.items[0].Role, err.Error(), tc.wantError)
 				}
 				return
 			}
 			if err != nil {
-				t.Fatalf("canonical role %q must be encodable, got error: %v", tc.role, err)
+				t.Fatalf("canonical role %q must be encodable, got error: %v", tc.wantRole, err)
 			}
 			if len(sp.Contents) != 1 {
-				t.Fatalf("canonical role %q produced %d wire contents, want 1", tc.role, len(sp.Contents))
+				t.Fatalf("canonical role %q produced %d wire contents, want 1", tc.wantRole, len(sp.Contents))
 			}
 			if got := string(sp.Contents[0].Role); got != tc.wantRole {
-				t.Fatalf("canonical role %q mapped to wire role %q, want %q", tc.role, got, tc.wantRole)
+				t.Fatalf("canonical role %q mapped to wire role %q, want %q", tc.wantRole, got, tc.wantRole)
 			}
 		})
 	}
@@ -302,22 +302,8 @@ func TestStreamParamsForCall_everyCanonicalRoleMapsToItsWireRole(t *testing.T) {
 func TestStreamParamsForCall_toolResultMessage(t *testing.T) {
 	t.Parallel()
 	call := aipapi.Call{
-		ID: "tool-res",
-		Messages: []aipapi.Message{
-			{
-				Role:  aipapi.RoleUser,
-				Parts: []aipapi.Part{aipapi.TextPart("call the tool")},
-			},
-			{
-				Role: aipapi.RoleTool,
-				Parts: []aipapi.Part{{
-					Kind:       aipapi.PartToolResult,
-					ToolCallID: "call_gem_1",
-					ToolName:   "get_weather",
-					Content:    json.RawMessage(`{"ok":true}`),
-				}},
-			},
-		},
+		ID:    "tool-res",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "call the tool"}}}, {Kind: aipapi.ItemKindToolCall, ID: "m2", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "call_gem_1", Name: "get_weather", Arguments: string(json.RawMessage(`{}`))}}, {Kind: aipapi.ItemKindToolResult, ID: "m3", Status: aipapi.ItemStatusCompleted, ToolResult: &aipapi.ToolResultItem{CallID: "call_gem_1", Name: "get_weather", Output: string(json.RawMessage(`{"ok":true}`)), RawOutput: true}}},
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "gemini-2.0-flash"}}
 	sp, err := geminigenerate.StreamParamsForCall(&call, cand)
@@ -341,25 +327,15 @@ func TestStreamParamsForCall_toolResultMessage(t *testing.T) {
 // order instead of emitting consecutive same-role contents the API rejects.
 func TestStreamParamsForCall_mergesConsecutiveSameRoleContents(t *testing.T) {
 	t.Parallel()
-	callPart := func(id, name, args string) aipapi.Part {
-		return aipapi.Part{Kind: aipapi.PartJSON, ToolCallID: id, ToolName: name, Content: json.RawMessage(args)}
-	}
-	resultPart := func(id, name, out string) aipapi.Part {
-		return aipapi.Part{Kind: aipapi.PartToolResult, ToolCallID: id, ToolName: name, Content: json.RawMessage(out)}
-	}
 	call := aipapi.Call{
 		ID: "merge-same-role",
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("prompt")}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-				aipapi.TextPart("let me look"),
-				callPart("call_f", "lookup_f", `{"q":"f"}`),
-			}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-				callPart("call_g", "lookup_g", `{"q":"g"}`),
-			}},
-			{Role: aipapi.RoleTool, Parts: []aipapi.Part{resultPart("call_g", "lookup_g", `{"output":"g"}`)}},
-			{Role: aipapi.RoleTool, Parts: []aipapi.Part{resultPart("call_f", "lookup_f", `{"output":"f"}`)}},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "prompt"}}},
+			{Kind: aipapi.ItemKindMessage, ID: "m2", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "let me look"}}},
+			{Kind: aipapi.ItemKindToolCall, ID: "m3", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "call_f", Name: "lookup_f", Arguments: string(json.RawMessage(`{"q":"f"}`))}},
+			{Kind: aipapi.ItemKindToolCall, ID: "m4", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "call_g", Name: "lookup_g", Arguments: string(json.RawMessage(`{"q":"g"}`))}},
+			{Kind: aipapi.ItemKindToolResult, ID: "m5", Status: aipapi.ItemStatusCompleted, ToolResult: &aipapi.ToolResultItem{CallID: "call_g", Name: "lookup_g", Output: string(json.RawMessage(`{"output":"g"}`)), RawOutput: true}},
+			{Kind: aipapi.ItemKindToolResult, ID: "m6", Status: aipapi.ItemStatusCompleted, ToolResult: &aipapi.ToolResultItem{CallID: "call_f", Name: "lookup_f", Output: string(json.RawMessage(`{"output":"f"}`)), RawOutput: true}},
 		},
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "gemini-2.0-flash"}}

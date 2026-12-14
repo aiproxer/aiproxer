@@ -390,7 +390,10 @@ func (e *Executor) prepareSubmitAndALegSecure(
 	// to be consumed before RequestOpened extracts user decisions/constraints.
 	// Capture the immutable customer view before mutation and keep it for
 	// metering and ingress provenance.
-	unaugmentedForIngress := aipapi.CloneCall(work)
+	// Request-local ingress snapshot (ibt.ingressCall below): shares
+	// immutable Parameters bytes with work; later stages mutate work's own
+	// Tools slice/fields wholesale, never Parameters bytes in place.
+	unaugmentedForIngress := cloneCallSharingToolParameters(work)
 
 	// TP-2 pre-open seam: after the per-turn override snapshot and route
 	// authority barrier (inside ResolveALeg) and before secret-guard, submit,
@@ -541,8 +544,13 @@ func (e *Executor) prepareSubmitAndALegSecure(
 			}
 		}
 	}
-	ingressClone := aipapi.CloneCall(unaugmentedForIngress)
-	ibt.ingressCall = &ingressClone
+	// Retain the unaugmented clone directly as the ingress view instead of
+	// cloning it again: unaugmentedForIngress already clones work's Tools
+	// slice and every other mutable field (only immutable Parameters bytes
+	// are shared), no workingCall mutation can reach it, admission is the
+	// last writer, and the only later use reads it as the cache-control
+	// baseline. Clone isolation for ingressCall is therefore unchanged.
+	ibt.ingressCall = &unaugmentedForIngress
 	if err := e.selectLocalAndBootstrap(outCtx, ibt, workingCall, frontendSelector); err != nil {
 		return failAfterRequestAdmit(err)
 	}
@@ -554,7 +562,10 @@ func (e *Executor) prepareSubmitAndALegSecure(
 		// projection errors; evidence stays bounded content-free.
 		// P2: ingress is customer perspective (unaugmented); backend is the
 		// augmented workingCall that already carries the continuity block.
-		backendClone := aipapi.CloneCall(*workingCall)
+		// Request-local backend scratch: snapshot/projection and the
+		// catalog, request-transform, and pre-request stages below replace
+		// Tools wholesale on this clone's own slice if they change tools.
+		backendClone := cloneCallSharingToolParameters(*workingCall)
 		var filtered aipapi.Call
 		snapView, projEv, projected, perr := e.snapshotAndProjectViews(outCtx, ibt.aLeg.ALegID, backendClone, &filtered)
 		if perr != nil {
@@ -638,7 +649,21 @@ func (e *Executor) prepareSubmitAndALegSecure(
 			return failAfterRequestAdmit(err)
 		}
 	}
-	effective := aipapi.CloneCall(*workingCall)
+	var routeHintProviders []routehint.Provider
+	if snap != nil {
+		routeHintProviders = snap.RouteHintProviders()
+	}
+	// Request-local effective call: shares immutable Parameters bytes with
+	// workingCall; route hints may replace Tools on this clone's own slice.
+	// When route hint providers exist they are handed this call (and may
+	// retain it): keep effective fully detached in that case, exactly as
+	// the deep clone below detaches the working call after the stage, so a
+	// provider write to Parameters bytes cannot reach the ingress snapshot
+	// or the caller's call through the shared backing.
+	effective := cloneCallSharingToolParameters(*workingCall)
+	if len(routeHintProviders) > 0 {
+		effective = aipapi.CloneCall(*workingCall)
+	}
 	// The early conversation projection needs an explicit empty Instructions
 	// container, while the returned working call and ingress snapshot use the
 	// canonical nil form. Normalize only the returned call so both contracts
@@ -651,7 +676,7 @@ func (e *Executor) prepareSubmitAndALegSecure(
 	}
 	workingCall = &effective
 	if snap != nil {
-		providers := snap.RouteHintProviders()
+		providers := routeHintProviders
 		hintIn := routehint.Input{
 			TraceID:   ibt.traceID,
 			Call:      &effective,

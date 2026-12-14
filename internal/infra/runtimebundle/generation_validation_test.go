@@ -38,6 +38,7 @@ import (
 )
 
 func TestCompileGeneration_ValidationRejectsAfterMountBeforeTransfer(t *testing.T) {
+	t.Parallel()
 	ps := newProcessForGeneration(t)
 	mounted, called := false, false
 	rejection := errors.New("selected-egress incompatible")
@@ -73,6 +74,7 @@ func TestCompileGeneration_ValidationRejectsAfterMountBeforeTransfer(t *testing.
 }
 
 func TestRealResponseNoops_CertifyExactToolOutputPreservation(t *testing.T) {
+	t.Parallel()
 	part := partsnoop.NewResponsePartHook()
 	reactor := toolreactornoop.NewToolReactor()
 	for _, p := range []any{part, reactor} {
@@ -161,6 +163,7 @@ func requireOutputPreservation(view feature.GenerationView) error {
 }
 
 func TestCompileGeneration_UsesBoundParticipantsAndSelectedEgress(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name              string
 		features          []config.PluginConfig
@@ -300,6 +303,7 @@ func (l *validationLife) Stop(context.Context) error {
 }
 
 func TestGenerationValidation_StartupReloadRollbackAndPinnedRetirement(t *testing.T) {
+	t.Parallel()
 	const base = `server: {address: "127.0.0.1:0"}
 continuity: {in_memory: true, store: memory}
 routing: {default_route: "local-stub:stub-default"}
@@ -467,6 +471,7 @@ func (boundObserver) BeginNativeBatch() func(policydecision.TurnFacts) (bool, fu
 }
 
 func TestCompileGeneration_ProofUsesExecutionOrderAndInstalledReleaseRoles(t *testing.T) {
+	t.Parallel()
 	for _, last := range []bool{false, true} {
 		t.Run(fmt.Sprint("validator-last=", last), func(t *testing.T) {
 			ps := newProcessForGeneration(t)

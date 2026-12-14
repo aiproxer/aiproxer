@@ -7,6 +7,9 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
+// Wire characterization (2601-02-01): an ordered item-authority call must
+// produce the byte-identical request body as its legacy equivalent.
+
 func TestTextOnlyRequestBuildersRejectMedia(t *testing.T) {
 	t.Parallel()
 
@@ -16,17 +19,11 @@ func TestTextOnlyRequestBuildersRejectMedia(t *testing.T) {
 	}{
 		{
 			name: "image reference",
-			call: aipapi.Call{Messages: []aipapi.Message{{
-				Role:  aipapi.RoleUser,
-				Parts: []aipapi.Part{{Kind: aipapi.PartImageRef, ImageRef: "https://example.invalid/image.png"}},
-			}}},
+			call: aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartImageRef, ImageRef: "https://example.invalid/image.png"}}}}},
 		},
 		{
 			name: "file reference",
-			call: aipapi.Call{Messages: []aipapi.Message{{
-				Role:  aipapi.RoleUser,
-				Parts: []aipapi.Part{{Kind: aipapi.PartFileRef, FileRef: "https://example.invalid/document.pdf"}},
-			}}},
+			call: aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartFileRef, FileRef: "https://example.invalid/document.pdf"}}}}},
 		},
 		{
 			name: "video item",
@@ -84,7 +81,7 @@ func TestTextOnlyRequestBuildersRejectMedia(t *testing.T) {
 func TestTextOnlyRequestBuildersAcceptText(t *testing.T) {
 	t.Parallel()
 
-	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}}}
+	call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}}}
 	if _, err := anthropicRequestBody(call, "claude"); err != nil {
 		t.Fatalf("anthropic text request: %v", err)
 	}

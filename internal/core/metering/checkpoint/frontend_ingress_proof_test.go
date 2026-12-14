@@ -37,16 +37,17 @@ func frontendInput(call aipapi.Call) checkpoint.FrontendIngressInput {
 func inlineCall(text string) aipapi.Call {
 	return aipapi.Call{
 		ID: "req-inline",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart(text)},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: text}},
 		}},
 	}
 }
 
 // The frontend snapshot has no content-comparison consumer. Its public
-// identity and quantities are the contract; a pure inline legacy call has no
-// content-read or ordered-shape failure path, so the private proof is dead work.
+// identity and quantities are the contract; a pure inline call has no
+// content-read failure path, so the private proof is dead work.
 func TestCaptureFrontendIngress_InlineSkipsUnconsumedProof(t *testing.T) {
 	t.Parallel()
 	max := 120
@@ -79,7 +80,7 @@ func TestCaptureFrontendIngress_ZeroProofCannotPassMutation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	call.Messages[0].Parts[0].Text = "mutated"
+	call.Items[0].Content[0].Text = "mutated"
 	if err := snap.Billable.AssertNotWidened(call); !errors.Is(err, checkpoint.ErrUnmeasuredWidening) {
 		t.Fatalf("zero proof accepted a mutation: %v", err)
 	}
@@ -93,9 +94,10 @@ func TestCaptureFrontendIngress_BlobReadFailureStillRejected(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	call := aipapi.Call{ID: "req-bad-blob", Messages: []aipapi.Message{{
-		Role:  aipapi.RoleUser,
-		Parts: []aipapi.Part{{Kind: aipapi.PartText, TextBlob: blob}},
+	call := aipapi.Call{ID: "req-bad-blob", Items: []aipapi.Item{{
+		Kind:    aipapi.ItemKindMessage,
+		Role:    aipapi.RoleUser,
+		Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, TextBlob: blob}},
 	}}}
 	if _, err := checkpoint.CaptureFrontendIngress(frontendInput(call)); err == nil {
 		t.Fatal("unreadable frontend blob accepted")
@@ -108,16 +110,17 @@ func TestCaptureFrontendIngress_VerifiedBlobValidatesWithoutProof(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	call := aipapi.Call{ID: "req-blob", Messages: []aipapi.Message{{
-		Role:  aipapi.RoleUser,
-		Parts: []aipapi.Part{{Kind: aipapi.PartText, TextBlob: blob}},
+	call := aipapi.Call{ID: "req-blob", Items: []aipapi.Item{{
+		Kind:    aipapi.ItemKindMessage,
+		Role:    aipapi.RoleUser,
+		Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, TextBlob: blob}},
 	}}}
 	snap, err := checkpoint.CaptureFrontendIngress(frontendInput(call))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if snap.Billable != (checkpoint.BillableFreeze{}) {
-		t.Fatalf("legacy frontend proof must not be computed: %+v", snap.Billable)
+		t.Fatalf("frontend proof must not be computed: %+v", snap.Billable)
 	}
 	if got, ok := checkpoint.QuantityComponentValue(snap.Public.Quantities, metering.ComponentRequest); !ok || got != 1 {
 		t.Fatalf("request quantity=%d present=%t", got, ok)
@@ -132,7 +135,7 @@ func (s staticBlobSource) Open() (io.ReadCloser, error) {
 	return io.NopCloser(strings.NewReader(s.text)), nil
 }
 
-// A mixed legacy request keeps its 100 KiB inline history and adds a valid
+// A mixed request keeps its 100 KiB inline history and adds a valid
 // spill blob. Only the blob's read validation remains: the snapshot has no
 // comparison proof, and the same unreadable blob still fails closed.
 func TestCaptureFrontendIngress_MixedInlineAndSpillValidatesOnlyBlob(t *testing.T) {
@@ -142,13 +145,13 @@ func TestCaptureFrontendIngress_MixedInlineAndSpillValidatesOnlyBlob(t *testing.
 		t.Fatal(err)
 	}
 	mixed := inlineCall(strings.Repeat("inline history\n", 100<<10/len("inline history\n")+1))
-	mixed.Messages[0].Parts = append(mixed.Messages[0].Parts, aipapi.Part{Kind: aipapi.PartText, TextBlob: valid})
+	mixed.Items[0].Content = append(mixed.Items[0].Content, aipapi.ContentPart{Kind: aipapi.ContentPartText, TextBlob: valid})
 	snap, err := checkpoint.CaptureFrontendIngress(frontendInput(mixed))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if snap.Billable != (checkpoint.BillableFreeze{}) {
-		t.Fatalf("mixed legacy snapshot retained an unused comparator: %+v", snap.Billable)
+		t.Fatalf("mixed snapshot retained an unused comparator: %+v", snap.Billable)
 	}
 	if got, ok := checkpoint.QuantityComponentValue(snap.Public.Quantities, metering.ComponentRequest); !ok || got != 1 {
 		t.Fatalf("request quantity=%d present=%t", got, ok)
@@ -159,7 +162,7 @@ func TestCaptureFrontendIngress_MixedInlineAndSpillValidatesOnlyBlob(t *testing.
 		t.Fatal(err)
 	}
 	broken := inlineCall(strings.Repeat("inline history\n", 100<<10/len("inline history\n")+1))
-	broken.Messages[0].Parts = append(broken.Messages[0].Parts, aipapi.Part{Kind: aipapi.PartText, TextBlob: bad})
+	broken.Items[0].Content = append(broken.Items[0].Content, aipapi.ContentPart{Kind: aipapi.ContentPartText, TextBlob: bad})
 	if _, err := checkpoint.CaptureFrontendIngress(frontendInput(broken)); err == nil {
 		t.Fatal("mixed unreadable spill was accepted")
 	}

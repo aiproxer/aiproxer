@@ -1,6 +1,7 @@
 package standardplugins
 
 import (
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -68,6 +69,14 @@ func TestBuiltinBackends_rejectLiteralStaticCredentials(t *testing.T) {
 			envRoot: alibabaTokenPlanCredentialRoot,
 			build: func(node yaml.Node, keys UpstreamAPIKeys) error {
 				_, err := backendAlibabaTokenPlanIntl(node, nil, keys, identity.Config{})
+				return err
+			},
+		},
+		{
+			name:    "meta-ai",
+			envRoot: metaAICredentialRoot,
+			build: func(node yaml.Node, keys UpstreamAPIKeys) error {
+				_, err := backendMetaAI(node, nil, keys, identity.Config{})
 				return err
 			},
 		},
@@ -154,6 +163,7 @@ func TestBuiltinBackends_envOnlyKeysReachUpstream(t *testing.T) {
 		Anthropic:        []string{"env-anthropic"},
 		AlibabaTokenPlan: []string{"env-alibaba"},
 		Gemini:           []string{"env-gemini"},
+		MetaAI:           []string{"env-meta-ai"},
 	}
 
 	families := []struct {
@@ -178,7 +188,7 @@ func TestBuiltinBackends_envOnlyKeysReachUpstream(t *testing.T) {
 						DeliveryMode:  aipapi.DeliveryModeNonStreaming,
 						TransportMode: aipapi.TransportModeNonStreaming,
 					},
-					Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("ping")}}},
+					Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "ping"}}}},
 				}
 			},
 			model: "gpt-4o-mini",
@@ -200,7 +210,7 @@ func TestBuiltinBackends_envOnlyKeysReachUpstream(t *testing.T) {
 						DeliveryMode:  aipapi.DeliveryModeNonStreaming,
 						TransportMode: aipapi.TransportModeNonStreaming,
 					},
-					Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("ping")}}},
+					Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "ping"}}}},
 				}
 			},
 			model: "gpt-4o-mini",
@@ -215,7 +225,7 @@ func TestBuiltinBackends_envOnlyKeysReachUpstream(t *testing.T) {
 				return backendAnthropic(node, client, keys, identity.Config{})
 			},
 			call: func() aipapi.Call {
-				return aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("ping")}}}}
+				return aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "ping"}}}}}
 			},
 			model: "claude-3-5-haiku-20241022",
 			handler: func(capture func(string)) http.Handler {
@@ -229,7 +239,7 @@ func TestBuiltinBackends_envOnlyKeysReachUpstream(t *testing.T) {
 				return backendGemini(node, client, keys, identity.Config{})
 			},
 			call: func() aipapi.Call {
-				return aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("ping")}}}}
+				return aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "ping"}}}}}
 			},
 			model: "gemini-2.0-flash",
 			handler: func(capture func(string)) http.Handler {
@@ -238,12 +248,34 @@ func TestBuiltinBackends_envOnlyKeysReachUpstream(t *testing.T) {
 			wantKey: "env-gemini",
 		},
 		{
+			name:    "meta-ai",
+			baseDiv: "/v1",
+			build: func(node yaml.Node, client *http.Client, keys UpstreamAPIKeys) (execbackend.Backend, error) {
+				return backendMetaAI(node, client, keys, identity.Config{})
+			},
+			call: func() aipapi.Call {
+				return aipapi.Call{
+					Invocation: aipapi.Invocation{
+						Operation:     aipapi.OperationOpenAIResponses,
+						DeliveryMode:  aipapi.DeliveryModeNonStreaming,
+						TransportMode: aipapi.TransportModeNonStreaming,
+					},
+					Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "ping"}}}},
+				}
+			},
+			model: "muse-spark-1.3",
+			handler: func(capture func(string)) http.Handler {
+				return refresponses.NewHandler(refresponses.Config{OnAuthorizedCredential: capture})
+			},
+			wantKey: "env-meta-ai",
+		},
+		{
 			name: "alibaba-token-plan-intl",
 			build: func(node yaml.Node, client *http.Client, keys UpstreamAPIKeys) (execbackend.Backend, error) {
 				return backendAlibabaTokenPlanIntl(node, client, keys, identity.Config{})
 			},
 			call: func() aipapi.Call {
-				return aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("ping")}}}}
+				return aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "ping"}}}}}
 			},
 			model: "qwen3.7-plus",
 			handler: func(capture func(string)) http.Handler {
@@ -274,7 +306,18 @@ func TestBuiltinBackends_envOnlyKeysReachUpstream(t *testing.T) {
 			if err != nil {
 				t.Fatalf("build with env-only keys: %v", err)
 			}
-			stream, err := be.Open(t.Context(), f.call(), routing.AttemptCandidate{Primary: routing.Primary{Backend: f.name, Model: f.model}})
+			cand := routing.AttemptCandidate{Primary: routing.Primary{Backend: f.name, Model: f.model}}
+			call := f.call()
+			caps := maps.Clone(execbackend.EffectiveCaps(t.Context(), be, call, cand))
+			delete(caps, aipapi.CapabilityOrderedItems)
+			replay, dialect := execbackend.EffectiveReplayDialectSupport(t.Context(), be, call, cand)
+			target := aipapi.LegacyProjectionTargetFromCaps(caps, replay)
+			target.SupportedExtensions = append([]aipapi.ExtensionRequirement(nil), dialect.ExtensionTypes...)
+			adapted, err := aipapi.AdaptCallForCandidate(aipapi.CloneCall(call), target)
+			if err != nil {
+				t.Fatalf("adapt for legacy producer: %v", err)
+			}
+			stream, err := be.Open(t.Context(), adapted, cand)
 			if err != nil {
 				t.Fatalf("Open: %v", err)
 			}

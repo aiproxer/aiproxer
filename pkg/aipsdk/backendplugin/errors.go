@@ -5,7 +5,7 @@ import "errors"
 // Sentinel errors for fail-closed public validation and conversion.
 var (
 	// ErrIncompatibleMajor is returned when host and plugin protocol majors differ
-	// or are not ProtocolMajorV1.
+	// or are not ProtocolMajorV2.
 	ErrIncompatibleMajor = errors.New("backendplugin: incompatible protocol major version")
 	ErrIncompatibleMinor = errors.New("backendplugin: incompatible protocol minor version")
 	// ErrUnknownRequiredFeature is returned when a required feature is unknown to the peer.

@@ -47,11 +47,11 @@ func TestManagedStream_CanceledSDKPanicStillInvalidates(t *testing.T) {
 	defer cancel()
 	entered := make(chan struct{})
 	client := canceledPanicClient{entered: entered, cancelRecv: true}
-	session := host.NewSessionForTesting(client, nil, "instance", backendplugin.Negotiation{})
+	session := host.NewSessionForTesting(client, nil, "instance", backendplugin.Negotiation{Compatible: true, NegotiatedMajor: backendplugin.ProtocolMajorV2, PluginMajor: backendplugin.ProtocolMajorV2, NegotiatedMinor: backendplugin.ProtocolMinorOrderedItems, EnabledFeatures: []string{backendplugin.FeatureOrderedItems}})
 	var invalidations atomic.Int32
 	stream := openPanicTestStream(ctx, t, executeOnlySession{execute: func(stream backendplugin.ExecuteStream) error {
 		return session.Execute(panicClosingStream{ExecuteStream: stream})
-	}}, Options{InvalidateGeneration: func() { invalidations.Add(1) }})
+	}}, Options{InvalidateGeneration: func() { invalidations.Add(1) }, Negotiation: backendplugin.Negotiation{Compatible: true, NegotiatedMajor: backendplugin.ProtocolMajorV2, PluginMajor: backendplugin.ProtocolMajorV2, NegotiatedMinor: backendplugin.ProtocolMinorOrderedItems, EnabledFeatures: []string{backendplugin.FeatureOrderedItems}}})
 
 	select {
 	case <-entered:
@@ -134,7 +134,7 @@ func testAdapterHostPanic(t *testing.T, fault string) {
 			Kind: backendplugin.ServerFrameTerminal, Sequence: 1,
 			Terminal: &backendplugin.Terminal{Status: backendplugin.TerminalSuccess},
 		})
-	}}, Options{InvalidateGeneration: func() { panic("unrelated generation invalidated") }})
+	}}, Options{InvalidateGeneration: func() { panic("unrelated generation invalidated") }, Negotiation: backendplugin.Negotiation{Compatible: true, NegotiatedMajor: backendplugin.ProtocolMajorV2, PluginMajor: backendplugin.ProtocolMajorV2, NegotiatedMinor: backendplugin.ProtocolMinorOrderedItems, EnabledFeatures: []string{backendplugin.FeatureOrderedItems}}})
 	select {
 	case <-unrelatedReady:
 	case <-ctx.Done():

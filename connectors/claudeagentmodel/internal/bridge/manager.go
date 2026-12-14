@@ -252,12 +252,6 @@ func (m *Manager) markTombstoneLocked(pending *PendingCall, code string) {
 			m.nameTombstones[key] = nameTombstone{code: code, at: m.now()}
 		}
 	}
-	if pending.Name != "" && pending.PrefixByNameSeparateText != ([32]byte{}) {
-		key := nameTombstoneKey{name: pending.Name, prefix: pending.PrefixByNameSeparateText, args: pending.ArgsDigest}
-		if _, exists := m.nameTombstones[key]; !exists {
-			m.nameTombstones[key] = nameTombstone{code: code, at: m.now()}
-		}
-	}
 }
 
 // Lookup resolves the parked conversation a tool result continues. It never
@@ -368,8 +362,8 @@ func (m *Manager) LookupName(proof NameProof, sessionKey string) (*Session, erro
 }
 
 // HasLiveName reports whether any live conversation currently holds a pending
-// call with this name. It does not release or prove anything; the engine uses it
-// only to decide whether a mixed suffix is a replay or a strict refusal.
+// call with this name. It does not release or prove anything; tests use it to
+// assert pending liveness after refusals.
 func (m *Manager) HasLiveName(name string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()

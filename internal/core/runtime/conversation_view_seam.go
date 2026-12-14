@@ -18,9 +18,10 @@ package runtime
 // no-op behavior.
 //
 // Invariants for 3.1:
-//   - ingressCall is aipapi.CloneCall of the accepted call after CTP and before
-//     ToolCatalog/RequestTransform/PreRequest. It is the unmodified client/A-leg
-//     view for CTP/continuation.
+//   - ingressCall is the unaugmented deep clone of the accepted call, taken
+//     before submit and frozen after admission (the secure path retains that
+//     clone directly; nothing mutates it after the seam point). It is the
+//     unmodified client/A-leg view for CTP/continuation.
 //   - call is a distinct deep clone that carries inference-specific transforms,
 //     billing, and routing. Mutating its slices/parts does not affect ingressCall.
 //   - With no tags/overlays and no local-turn claim, routing/billing/stream

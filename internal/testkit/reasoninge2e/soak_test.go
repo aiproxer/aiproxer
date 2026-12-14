@@ -10,199 +10,180 @@ import (
 	"github.com/aiproxer/aiproxer/internal/testkit/reasoninge2e"
 )
 
-func TestDefaultSoakCases_exact1000Split(t *testing.T) {
-	t.Parallel()
-	cases := reasoninge2e.SoakCases(reasoninge2e.SoakConfig{
-		Enabled: true,
-		Seeds:   reasoninge2e.DefaultSoakSeeds,
-		Turns:   reasoninge2e.DefaultSoakTurns,
-		Workers: reasoninge2e.DefaultSoakWorkers,
-	})
-	if len(cases) != 1000 {
-		t.Fatalf("cases=%d want=1000", len(cases))
-	}
-	var dropAll, always, combined int
-	for _, c := range cases {
-		switch c.Mode {
-		case reasoninge2e.MatrixModeRandomBackendDropAll:
-			dropAll++
-		case reasoninge2e.MatrixModeAlwaysReasonRandomClient:
-			always++
-		case reasoninge2e.MatrixModeCombined:
-			combined++
-		default:
-			t.Fatalf("unexpected mode %q", c.Mode)
-		}
-	}
-	if dropAll != 250 || always != 250 || combined != 500 {
-		t.Fatalf("split drop=%d always=%d combined=%d want 250/250/500", dropAll, always, combined)
-	}
-}
-
-func TestSoakCases_allocationPreservesRatios(t *testing.T) {
-	t.Parallel()
-	cases := reasoninge2e.SoakCases(reasoninge2e.SoakConfig{Enabled: true, Seeds: 4, Turns: 10, Workers: 2})
-	if len(cases) != 4 {
-		t.Fatalf("cases=%d want=4", len(cases))
-	}
-	var dropAll, always, combined int
-	for _, c := range cases {
-		switch c.Mode {
-		case reasoninge2e.MatrixModeRandomBackendDropAll:
-			dropAll++
-		case reasoninge2e.MatrixModeAlwaysReasonRandomClient:
-			always++
-		case reasoninge2e.MatrixModeCombined:
-			combined++
-		}
-	}
-	if dropAll != 1 || always != 1 || combined != 2 {
-		t.Fatalf("split drop=%d always=%d combined=%d want 1/1/2", dropAll, always, combined)
-	}
-}
-
-func TestParseSoakConfig_disabledByDefault(t *testing.T) {
-	t.Parallel()
-	cfg, err := reasoninge2e.ParseSoakConfig(func(string) string { return "" })
-	if err != nil {
-		t.Fatalf("unexpected err: %v", err)
-	}
-	if cfg.Enabled {
-		t.Fatal("soak must be disabled when AIP_REASONING_E2E_SOAK unset")
-	}
-}
-
-func TestParseSoakConfig_defaultsWhenEnabled(t *testing.T) {
-	t.Parallel()
-	cfg, err := reasoninge2e.ParseSoakConfig(func(k string) string {
-		if k == reasoninge2e.EnvSoakGate {
-			return "1"
-		}
-		return ""
-	})
-	if err != nil {
-		t.Fatalf("unexpected err: %v", err)
-	}
-	if !cfg.Enabled {
-		t.Fatal("expected enabled")
-	}
-	if cfg.Seeds != 1000 || cfg.Turns != 100 || cfg.Workers != reasoninge2e.DefaultSoakWorkers {
-		t.Fatalf("defaults seeds=%d turns=%d workers=%d", cfg.Seeds, cfg.Turns, cfg.Workers)
-	}
-	if cfg.Replay != nil {
-		t.Fatal("replay must be nil by default")
-	}
-}
-
-func TestParseSoakConfig_envOverrides(t *testing.T) {
-	t.Parallel()
-	env := map[string]string{
-		reasoninge2e.EnvSoakGate:    "1",
-		reasoninge2e.EnvSoakSeeds:   "3",
-		reasoninge2e.EnvSoakTurns:   "4",
-		reasoninge2e.EnvSoakWorkers: "2",
-	}
-	cfg, err := reasoninge2e.ParseSoakConfig(func(k string) string { return env[k] })
-	if err != nil {
-		t.Fatalf("unexpected err: %v", err)
-	}
-	if cfg.Seeds != 3 || cfg.Turns != 4 || cfg.Workers != 2 {
-		t.Fatalf("got seeds=%d turns=%d workers=%d", cfg.Seeds, cfg.Turns, cfg.Workers)
-	}
-}
-
-func TestParseSoakConfig_rejectsNonPositive(t *testing.T) {
+func TestSoakCases_split(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
-		name string
-		env  map[string]string
+		name                                          string
+		cfg                                           reasoninge2e.SoakConfig
+		wantTotal, wantDrop, wantAlways, wantCombined int
 	}{
-		{name: "seeds_zero", env: map[string]string{reasoninge2e.EnvSoakGate: "1", reasoninge2e.EnvSoakSeeds: "0"}},
-		{name: "turns_neg", env: map[string]string{reasoninge2e.EnvSoakGate: "1", reasoninge2e.EnvSoakTurns: "-1"}},
-		{name: "workers_zero", env: map[string]string{reasoninge2e.EnvSoakGate: "1", reasoninge2e.EnvSoakWorkers: "0"}},
-		{name: "seeds_non_int", env: map[string]string{reasoninge2e.EnvSoakGate: "1", reasoninge2e.EnvSoakSeeds: "x"}},
+		{
+			name: "exact1000Split",
+			cfg: reasoninge2e.SoakConfig{
+				Enabled: true,
+				Seeds:   reasoninge2e.DefaultSoakSeeds,
+				Turns:   reasoninge2e.DefaultSoakTurns,
+				Workers: reasoninge2e.DefaultSoakWorkers,
+			},
+			wantTotal: 1000, wantDrop: 250, wantAlways: 250, wantCombined: 500,
+		},
+		{
+			name:      "allocationPreservesRatios",
+			cfg:       reasoninge2e.SoakConfig{Enabled: true, Seeds: 4, Turns: 10, Workers: 2},
+			wantTotal: 4, wantDrop: 1, wantAlways: 1, wantCombined: 2,
+		},
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			_, err := reasoninge2e.ParseSoakConfig(func(k string) string { return tt.env[k] })
-			if err == nil {
-				t.Fatal("expected error")
+			cases := reasoninge2e.SoakCases(tc.cfg)
+			if len(cases) != tc.wantTotal {
+				t.Fatalf("cases=%d want=%d", len(cases), tc.wantTotal)
+			}
+			var dropAll, always, combined int
+			for _, c := range cases {
+				switch c.Mode {
+				case reasoninge2e.MatrixModeRandomBackendDropAll:
+					dropAll++
+				case reasoninge2e.MatrixModeAlwaysReasonRandomClient:
+					always++
+				case reasoninge2e.MatrixModeCombined:
+					combined++
+				default:
+					t.Fatalf("unexpected mode %q", c.Mode)
+				}
+			}
+			if dropAll != tc.wantDrop || always != tc.wantAlways || combined != tc.wantCombined {
+				t.Fatalf("split drop=%d always=%d combined=%d want %d/%d/%d", dropAll, always, combined, tc.wantDrop, tc.wantAlways, tc.wantCombined)
 			}
 		})
 	}
 }
 
-func TestParseSoakConfig_rejectsUnbounded(t *testing.T) {
+func TestParseSoakConfig(t *testing.T) {
 	t.Parallel()
-	_, err := reasoninge2e.ParseSoakConfig(func(k string) string {
-		switch k {
-		case reasoninge2e.EnvSoakGate:
-			return "1"
-		case reasoninge2e.EnvSoakWorkers:
-			return "9999"
-		default:
-			return ""
-		}
-	})
-	if err == nil {
-		t.Fatal("expected workers upper bound error")
+	gate := reasoninge2e.EnvSoakGate
+	tests := []struct {
+		name    string
+		env     map[string]string
+		wantErr bool
+		check   func(t *testing.T, cfg reasoninge2e.SoakConfig)
+	}{
+		{
+			name: "disabledByDefault",
+			env:  map[string]string{},
+			check: func(t *testing.T, cfg reasoninge2e.SoakConfig) {
+				if cfg.Enabled {
+					t.Fatal("soak must be disabled when AIP_REASONING_E2E_SOAK unset")
+				}
+			},
+		},
+		{
+			name: "defaultsWhenEnabled",
+			env:  map[string]string{gate: "1"},
+			check: func(t *testing.T, cfg reasoninge2e.SoakConfig) {
+				if !cfg.Enabled {
+					t.Fatal("expected enabled")
+				}
+				if cfg.Seeds != 1000 || cfg.Turns != 100 || cfg.Workers != reasoninge2e.DefaultSoakWorkers {
+					t.Fatalf("defaults seeds=%d turns=%d workers=%d", cfg.Seeds, cfg.Turns, cfg.Workers)
+				}
+				if cfg.Replay != nil {
+					t.Fatal("replay must be nil by default")
+				}
+			},
+		},
+		{
+			name: "envOverrides",
+			env: map[string]string{
+				gate:                        "1",
+				reasoninge2e.EnvSoakSeeds:   "3",
+				reasoninge2e.EnvSoakTurns:   "4",
+				reasoninge2e.EnvSoakWorkers: "2",
+			},
+			check: func(t *testing.T, cfg reasoninge2e.SoakConfig) {
+				if cfg.Seeds != 3 || cfg.Turns != 4 || cfg.Workers != 2 {
+					t.Fatalf("got seeds=%d turns=%d workers=%d", cfg.Seeds, cfg.Turns, cfg.Workers)
+				}
+			},
+		},
+		{
+			name:    "rejectsNonPositive_seeds_zero",
+			env:     map[string]string{gate: "1", reasoninge2e.EnvSoakSeeds: "0"},
+			wantErr: true,
+		},
+		{
+			name:    "rejectsNonPositive_turns_neg",
+			env:     map[string]string{gate: "1", reasoninge2e.EnvSoakTurns: "-1"},
+			wantErr: true,
+		},
+		{
+			name:    "rejectsNonPositive_workers_zero",
+			env:     map[string]string{gate: "1", reasoninge2e.EnvSoakWorkers: "0"},
+			wantErr: true,
+		},
+		{
+			name:    "rejectsNonPositive_seeds_non_int",
+			env:     map[string]string{gate: "1", reasoninge2e.EnvSoakSeeds: "x"},
+			wantErr: true,
+		},
+		{
+			name:    "rejectsUnbounded_workers",
+			env:     map[string]string{gate: "1", reasoninge2e.EnvSoakWorkers: "9999"},
+			wantErr: true,
+		},
+		{
+			name:    "replayRequiresModeAndSeed_modeOnly",
+			env:     map[string]string{gate: "1", reasoninge2e.EnvSoakMode: string(reasoninge2e.MatrixModeCombined)},
+			wantErr: true,
+		},
+		{
+			name:    "replayRequiresModeAndSeed_seedOnly",
+			env:     map[string]string{gate: "1", reasoninge2e.EnvSoakSeed: "7"},
+			wantErr: true,
+		},
+		{
+			name: "replayPair",
+			env: map[string]string{
+				gate:                     "1",
+				reasoninge2e.EnvSoakMode: string(reasoninge2e.MatrixModeCombined),
+				reasoninge2e.EnvSoakSeed: "42",
+			},
+			check: func(t *testing.T, cfg reasoninge2e.SoakConfig) {
+				if cfg.Replay == nil || cfg.Replay.Mode != reasoninge2e.MatrixModeCombined || cfg.Replay.Seed != 42 {
+					t.Fatalf("replay=%+v", cfg.Replay)
+				}
+				cases := reasoninge2e.SoakCases(cfg)
+				if len(cases) != 1 || cases[0].Mode != reasoninge2e.MatrixModeCombined || cases[0].Seed != 42 {
+					t.Fatalf("replay cases=%+v", cases)
+				}
+			},
+		},
+		{
+			name: "disabledIgnoresInvalidOverrides",
+			env:  map[string]string{reasoninge2e.EnvSoakSeeds: "nope"},
+			check: func(t *testing.T, cfg reasoninge2e.SoakConfig) {
+				if cfg.Enabled {
+					t.Fatal("expected disabled")
+				}
+			},
+		},
 	}
-}
-
-func TestParseSoakConfig_replayRequiresModeAndSeed(t *testing.T) {
-	t.Parallel()
-	_, err := reasoninge2e.ParseSoakConfig(func(k string) string {
-		switch k {
-		case reasoninge2e.EnvSoakGate:
-			return "1"
-		case reasoninge2e.EnvSoakMode:
-			return string(reasoninge2e.MatrixModeCombined)
-		default:
-			return ""
-		}
-	})
-	if err == nil {
-		t.Fatal("expected mode/seed pairing error")
-	}
-	_, err = reasoninge2e.ParseSoakConfig(func(k string) string {
-		switch k {
-		case reasoninge2e.EnvSoakGate:
-			return "1"
-		case reasoninge2e.EnvSoakSeed:
-			return "7"
-		default:
-			return ""
-		}
-	})
-	if err == nil {
-		t.Fatal("expected mode/seed pairing error")
-	}
-}
-
-func TestParseSoakConfig_replayPair(t *testing.T) {
-	t.Parallel()
-	cfg, err := reasoninge2e.ParseSoakConfig(func(k string) string {
-		switch k {
-		case reasoninge2e.EnvSoakGate:
-			return "1"
-		case reasoninge2e.EnvSoakMode:
-			return string(reasoninge2e.MatrixModeCombined)
-		case reasoninge2e.EnvSoakSeed:
-			return "42"
-		default:
-			return ""
-		}
-	})
-	if err != nil {
-		t.Fatalf("unexpected err: %v", err)
-	}
-	if cfg.Replay == nil || cfg.Replay.Mode != reasoninge2e.MatrixModeCombined || cfg.Replay.Seed != 42 {
-		t.Fatalf("replay=%+v", cfg.Replay)
-	}
-	cases := reasoninge2e.SoakCases(cfg)
-	if len(cases) != 1 || cases[0].Mode != reasoninge2e.MatrixModeCombined || cases[0].Seed != 42 {
-		t.Fatalf("replay cases=%+v", cases)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg, err := reasoninge2e.ParseSoakConfig(func(k string) string { return tc.env[k] })
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("expected error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected err: %v", err)
+			}
+			tc.check(t, cfg)
+		})
 	}
 }
 
@@ -237,22 +218,6 @@ func TestSoakReplayCommand_contentSafeSingleCommand(t *testing.T) {
 	}
 }
 
-func TestParseSoakConfig_disabledIgnoresInvalidOverrides(t *testing.T) {
-	t.Parallel()
-	cfg, err := reasoninge2e.ParseSoakConfig(func(k string) string {
-		if k == reasoninge2e.EnvSoakSeeds {
-			return "nope"
-		}
-		return ""
-	})
-	if err != nil {
-		t.Fatalf("disabled soak must not validate overrides: %v", err)
-	}
-	if cfg.Enabled {
-		t.Fatal("expected disabled")
-	}
-}
-
 func TestErrSoakDisabled_sentinel(t *testing.T) {
 	t.Parallel()
 	if !errors.Is(reasoninge2e.ErrSoakDisabled, reasoninge2e.ErrSoakDisabled) {
@@ -265,18 +230,10 @@ func TestRunSoakWorkerPool_boundsConcurrency(t *testing.T) {
 	const workers = 3
 	const jobsN = 40
 	var current, maxSeen atomic.Int64
-	jobs := make([]reasoninge2e.SoakPoolJob, jobsN)
-	for i := range jobs {
-		jobs[i] = reasoninge2e.SoakPoolJob{Index: i, Case: reasoninge2e.MatrixCase{Mode: reasoninge2e.MatrixModeCombined, Seed: uint64(i)}}
-	}
+	jobs := soakPoolJobs(jobsN, reasoninge2e.MatrixModeCombined)
 	results := reasoninge2e.RunSoakWorkerPool(workers, jobs, func(job reasoninge2e.SoakPoolJob) reasoninge2e.SoakPoolResult {
 		c := current.Add(1)
-		for {
-			m := maxSeen.Load()
-			if c <= m || maxSeen.CompareAndSwap(m, c) {
-				break
-			}
-		}
+		observeAtomicMax(&maxSeen, c)
 		time.Sleep(5 * time.Millisecond)
 		current.Add(-1)
 		return reasoninge2e.SoakPoolResult{Index: job.Index, Case: job.Case, HTTPTurns: 1}
@@ -306,21 +263,13 @@ func TestRunSoakWorkerPool_noPerJobGoroutineGrowth(t *testing.T) {
 	t.Parallel()
 	const workers = 4
 	const jobsN = 500
-	jobs := make([]reasoninge2e.SoakPoolJob, jobsN)
-	for i := range jobs {
-		jobs[i] = reasoninge2e.SoakPoolJob{Index: i, Case: reasoninge2e.MatrixCase{Seed: uint64(i)}}
-	}
+	jobs := soakPoolJobs(jobsN, "")
 	var executorStarts atomic.Int64
 	var executorActive, executorMax atomic.Int64
 	results, stats := reasoninge2e.RunSoakWorkerPoolWithStats(workers, jobs, func(job reasoninge2e.SoakPoolJob) reasoninge2e.SoakPoolResult {
 		executorStarts.Add(1)
 		c := executorActive.Add(1)
-		for {
-			m := executorMax.Load()
-			if c <= m || executorMax.CompareAndSwap(m, c) {
-				break
-			}
-		}
+		observeAtomicMax(&executorMax, c)
 		time.Sleep(time.Millisecond)
 		executorActive.Add(-1)
 		return reasoninge2e.SoakPoolResult{Index: job.Index, Case: job.Case, HTTPTurns: 1}
@@ -378,4 +327,21 @@ func mustSoakPlan(t *testing.T, mode reasoninge2e.MatrixMode, seed uint64, turns
 		t.Fatal(err)
 	}
 	return p
+}
+
+func soakPoolJobs(n int, mode reasoninge2e.MatrixMode) []reasoninge2e.SoakPoolJob {
+	jobs := make([]reasoninge2e.SoakPoolJob, n)
+	for i := range jobs {
+		jobs[i] = reasoninge2e.SoakPoolJob{Index: i, Case: reasoninge2e.MatrixCase{Mode: mode, Seed: uint64(i)}}
+	}
+	return jobs
+}
+
+func observeAtomicMax(max *atomic.Int64, v int64) {
+	for {
+		m := max.Load()
+		if v <= m || max.CompareAndSwap(m, v) {
+			break
+		}
+	}
 }

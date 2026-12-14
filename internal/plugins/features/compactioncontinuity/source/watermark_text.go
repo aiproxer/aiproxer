@@ -6,8 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"hash"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -29,7 +29,26 @@ func digestItems(items []aipapi.Item) (string, error) {
 const itemJSONBufferLimit = 32 << 10
 
 type itemJSONBuffer struct {
-	data []byte
+	data   []byte
+	header []byte
+}
+
+const hexDigits = "0123456789abcdef"
+
+// appendItemSizeHeader appends the frame header fmt's "%08x:" produced for
+// size: lowercase hex zero-padded to eight digits (wider when size needs
+// more digits), then a colon. The digest bytes are unchanged.
+func appendItemSizeHeader(dst []byte, size int64) []byte {
+	var tmp [17]byte
+	tmp[16] = ':'
+	pos := 16
+	v := uint64(size)
+	for digits := 0; digits < 8 || v > 0; digits++ {
+		pos--
+		tmp[pos] = hexDigits[v&0xf]
+		v >>= 4
+	}
+	return append(dst, tmp[pos:]...)
 }
 
 func (b *itemJSONBuffer) Write(p []byte) (int, error) {
@@ -40,8 +59,9 @@ func (b *itemJSONBuffer) Write(p []byte) (int, error) {
 }
 
 func appendItemsDigest(h hash.Hash, items []aipapi.Item) error {
+	var buf itemJSONBuffer
 	for _, item := range items {
-		if err := appendItemDigest(h, item); err != nil {
+		if err := appendItemDigest(h, item, &buf); err != nil {
 			return err
 		}
 	}
@@ -51,22 +71,26 @@ func appendItemsDigest(h hash.Hash, items []aipapi.Item) error {
 // appendItemDigest writes exactly the bytes itemDigestFrame materializes:
 // an eight-digit lowercase hex size, a colon, then the item's canonical
 // JSON (or the zero frame for items that cannot marshal as JSON).
-func appendItemDigest(h hash.Hash, item aipapi.Item) error {
-	var buf itemJSONBuffer
+func appendItemDigest(h hash.Hash, item aipapi.Item, buf *itemJSONBuffer) error {
 	if err := checkItemSpillLimits(item); err != nil {
 		return err
 	}
 	buf.data = buf.data[:0]
-	size, err := canonicaljson.WriteItemJSON(&buf, item)
+	if cap(buf.data) == 0 {
+		buf.data = slices.Grow(buf.data, min(item.PayloadBytes(), itemJSONBufferLimit))
+	}
+	size, err := canonicaljson.WriteItemJSON(buf, item)
 	if errors.Is(err, canonicaljson.ErrItemJSON) {
 		// Older watermarks framed items that could not marshal as empty JSON.
-		_, _ = h.Write([]byte("00000000:"))
+		buf.header = appendItemSizeHeader(buf.header[:0], 0)
+		_, _ = h.Write(buf.header)
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	_, _ = h.Write(fmt.Appendf(nil, "%08x:", size))
+	buf.header = appendItemSizeHeader(buf.header[:0], size)
+	_, _ = h.Write(buf.header)
 	if size <= itemJSONBufferLimit {
 		_, _ = h.Write(buf.data)
 	} else if _, err := canonicaljson.WriteItemJSON(h, item); err != nil {
@@ -90,7 +114,7 @@ func itemDigestFrame(item aipapi.Item) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	frame := fmt.Appendf(nil, "%08x:", size)
+	frame := appendItemSizeHeader(nil, size)
 	return append(frame, buf.Bytes()...), nil
 }
 
@@ -99,8 +123,9 @@ func itemDigestFrame(item aipapi.Item) ([]byte, error) {
 // into its exact frame; a frame or marshal failure records an empty slot so
 // later items stay aligned.
 func appendItemsDigestCollect(h hash.Hash, items []aipapi.Item, base int, memo *WatermarkMemo) error {
+	var buf itemJSONBuffer
 	for i, item := range items {
-		if err := appendItemDigest(h, item); err != nil {
+		if err := appendItemDigest(h, item, &buf); err != nil {
 			return err
 		}
 		if memo == nil || !memo.collect || memo.closed {

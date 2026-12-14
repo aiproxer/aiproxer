@@ -41,12 +41,10 @@ func WalkBlobSlots(call *Call, visit func(BlobSlotValue) error) error {
 	if call == nil {
 		return nil
 	}
-	for _, messages := range [][]Message{call.Instructions, call.Messages} {
-		for i := range messages {
-			for j := range messages[i].Parts {
-				if err := walkPartBlobSlots(&messages[i].Parts[j], visit); err != nil {
-					return err
-				}
+	for i := range call.Instructions {
+		for j := range call.Instructions[i].Parts {
+			if err := walkPartBlobSlots(&call.Instructions[i].Parts[j], visit); err != nil {
+				return err
 			}
 		}
 	}
@@ -98,13 +96,11 @@ func walkContentPartBlobSlots(parts []ContentPart, visit func(BlobSlotValue) err
 
 // HasContentBlobs reports whether call holds any ContentBlob handle.
 func HasContentBlobs(call Call) bool {
-	for _, messages := range [][]Message{call.Instructions, call.Messages} {
-		for i := range messages {
-			for j := range messages[i].Parts {
-				part := &messages[i].Parts[j]
-				if part.TextBlob != nil || part.ContentBlob != nil {
-					return true
-				}
+	for i := range call.Instructions {
+		for j := range call.Instructions[i].Parts {
+			part := &call.Instructions[i].Parts[j]
+			if part.TextBlob != nil || part.ContentBlob != nil {
+				return true
 			}
 		}
 	}

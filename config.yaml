@@ -9,8 +9,10 @@ server:
   # write_timeout: 120s  # per response write; long streams stay open while output continues
   # idle_timeout: 120s
   # Decode admission (shared across all mounted frontends). Zero selects finite defaults during Validate
-  # (not unlimited). Body is fully resident after ReadAll; admission weights Decode only (not body read):
-  # max_concurrent_decodes: 32
+  # (not unlimited). Requests beyond the active width wait in a bounded queue before their bodies are read:
+  # max_concurrent_decodes: 32        # omitted/0 = max(32, 4*GOMAXPROCS)
+  # max_decode_waiters: 10000         # omitted = 10000; 0 = strict fail-fast (no queue)
+  # max_decode_wait: 2s               # omitted = 2s; expiry rejects 429 + Retry-After
   # max_inflight_decode_bytes: 67108864  # 64 MiB; must be >= an explicit max_request_body_bytes
   # max_pending_wire_events: 0   # cap backend adapter pending-event queues per stream; 0 = unlimited
   # Raise max_request_body_bytes and max_inflight_decode_bytes together for large multimodal / long-context.

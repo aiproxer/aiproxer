@@ -61,9 +61,9 @@ func newTestExecuteStream(ctx context.Context, modelID string, op aipapi.Operati
 		Operation:        string(op),
 		DeliveryMode:     string(delivery),
 		TransportMode:    string(transport),
-		Messages: []backendplugin.Message{{
-			Role:  backendplugin.RoleUser,
-			Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: &msg}},
+		Items: []backendplugin.InvocationItem{{
+			Kind: "message", ID: "msg-0", Status: "completed", Role: backendplugin.RoleUser,
+			Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: &msg}},
 		}},
 	}
 	return &memStream{
@@ -617,9 +617,9 @@ func TestParity_HardNegative_NoACP_NoRepoTools(t *testing.T) {
 		Operation:        string(aipapi.OperationOpenAIChatCompletions),
 		DeliveryMode:     string(aipapi.DeliveryModeNonStreaming),
 		TransportMode:    string(aipapi.TransportModeNonStreaming),
-		Messages: []backendplugin.Message{{
-			Role:  backendplugin.RoleUser,
-			Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: &msg}},
+		Items: []backendplugin.InvocationItem{{
+			Kind: "message", ID: "msg-0", Status: "completed", Role: backendplugin.RoleUser,
+			Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: &msg}},
 		}},
 		Tools: []backendplugin.ToolDef{{
 			Name: "gitlab_mr_create",

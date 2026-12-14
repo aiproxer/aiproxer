@@ -72,6 +72,9 @@ func TestBackendProvisioning_FactoryConstructionCannotMisdeliverFrozenInputs(t *
 }
 
 func TestBackendProvisioning_StockInstallAuthorizationAndCaptureRollback(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipped in short mode (slow); run without -short for full coverage")
+	}
 	// Isolate the temp root: production creates staging via
 	// os.MkdirTemp("", "aip-plugin-serve-*"), which lands in os.TempDir()
 	// — a process-global directory shared with every concurrent go test

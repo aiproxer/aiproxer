@@ -7,6 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
+
+	"github.com/aiproxer/aiproxer/internal/blobread"
 
 	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 	blconfig "github.com/betterleaks/betterleaks/v2/config"
@@ -178,7 +181,13 @@ func (m *betterLeaksLocationIndex) spanForByteRange(start, end int) (betterLeaks
 }
 
 type betterLeaksOccurrence struct {
-	value          []byte
+	value []byte
+	// valueOwned reports value was freshly allocated by its producer
+	// exclusively for feature-private merger consumption and will not be
+	// mutated by the producer afterwards, so the merger may retain it
+	// without cloning. It says nothing about the exclusivity of the
+	// containing slice.
+	valueOwned     bool
 	span           betterLeaksSpan
 	start          int
 	end            int
@@ -246,6 +255,81 @@ func (s betterLeaksLogicalFragmentSource) Fragments(ctx context.Context, yield s
 	return ctx.Err()
 }
 
+// betterLeaksFragmentIndexAttribute carries the batch-local entry index on
+// every fragment yielded by betterLeaksBatchSource. Upstream copies fragment
+// attributes into each finding (SetAttributes), so the sequential handler
+// can attribute a finding to its logical fragment without new locks.
+const betterLeaksFragmentIndexAttribute = "aip.fragment_index"
+
+// betterLeaksBatchEntry is one inline memo-miss fragment pending a batched
+// upstream scan. admitted and locIndex are lazy per-fragment lookups,
+// built only when a finding for this entry needs literal raw bytes,
+// mirroring the single-fragment path in scanSourceWithFieldID.
+type betterLeaksBatchEntry struct {
+	source   betterLeaksLogicalFragmentSource
+	location string
+	fieldID  string
+	key      betterLeaksCacheKey
+	useCache bool
+	dirty    bool
+	admitted []byte
+	locIndex *betterLeaksLocationIndex
+}
+
+func (e *betterLeaksBatchEntry) raw() []byte {
+	if e.admitted != nil {
+		return e.admitted
+	}
+	e.admitted = e.source.betterLeaksRaw()
+	return e.admitted
+}
+
+func (e *betterLeaksBatchEntry) index() *betterLeaksLocationIndex {
+	if e.locIndex != nil {
+		return e.locIndex
+	}
+	raw := e.raw()
+	if raw == nil {
+		return nil
+	}
+	e.locIndex = newBetterLeaksLocationIndex(raw)
+	return e.locIndex
+}
+
+// betterLeaksBatchSource yields each batched entry as its own upstream
+// fragment, never concatenated, so per-fragment context, locations, and
+// multipart boundaries are exactly those of one Scan per fragment.
+type betterLeaksBatchSource struct {
+	entries []betterLeaksBatchEntry
+}
+
+func (s betterLeaksBatchSource) Fragments(ctx context.Context, yield sources.FragmentsFunc) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if yield == nil {
+		return errors.New("betterleaks fragment source requires a yield function")
+	}
+	for i := range s.entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		fragment := sources.Fragment{
+			Raw: s.entries[i].source.content(),
+			Attributes: map[string]string{
+				betterLeaksFragmentIndexAttribute: strconv.Itoa(i),
+			},
+		}
+		if err := yield(fragment, nil); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
+}
+
 type betterLeaksScanError struct {
 	kind  string
 	cause error
@@ -296,6 +380,7 @@ type betterLeaksScanner struct {
 	scanner     *blscan.Scanner
 	facts       DetectorFacts
 	maxFindings int
+	cache       *betterLeaksFragmentCache
 }
 
 // DetectorFacts is the bounded, request-independent BetterLeaks policy
@@ -348,13 +433,20 @@ func newBetterLeaksScanner(policy BetterLeaksPolicy) (*betterLeaksScanner, error
 	if maxFindings <= 0 || maxFindings > DefaultBetterLeaksMaxFindings {
 		maxFindings = DefaultBetterLeaksMaxFindings
 	}
-	return &betterLeaksScanner{scanner: scanner, facts: facts, maxFindings: maxFindings}, nil
+	return &betterLeaksScanner{scanner: scanner, facts: facts, maxFindings: maxFindings, cache: newBetterLeaksFragmentCache()}, nil
 }
 
 // scanFragments scans the already-admitted logical fragments using the one
-// immutable generation scanner. A source is constructed per fragment, while
-// the BetterLeaks scanner itself is never reconstructed on the request path.
-func (s *betterLeaksScanner) scanFragments(ctx context.Context, fragments []LogicalFragment) (betterLeaksScanResult, error) {
+// immutable generation scanner, which is never reconstructed on the request
+// path. Inline fragments are cache-filtered first and the misses are
+// batched into one upstream Scan (see scanBatch), so a cold-history burst
+// pays the per-Scan setup once instead of per fragment. Blob fragments stay
+// on the existing per-fragment path; the pending batch is flushed before
+// each blob fragment and at the end, preserving sequential partial
+// findings and stop-on-error behavior. The scope is the
+// proxy-authoritative session identity keying the clean-fragment memo; an
+// empty scope disables memoization.
+func (s *betterLeaksScanner) scanFragments(ctx context.Context, scope string, fragments []LogicalFragment) (betterLeaksScanResult, error) {
 	var result betterLeaksScanResult
 	if s == nil || s.scanner == nil {
 		return result, newBetterLeaksUnavailableError()
@@ -365,18 +457,186 @@ func (s *betterLeaksScanner) scanFragments(ctx context.Context, fragments []Logi
 	if err := ctx.Err(); err != nil {
 		return result, newBetterLeaksScanError(err)
 	}
-	for index := range fragments {
-		fragment := &fragments[index]
+	// The first pending miss is kept inline so the steady-state single-miss
+	// turn allocates no batch slice; the slice is allocated only from the
+	// second pending miss. The loop runs one past the last fragment so the
+	// final flush shares the blob-boundary flush site.
+	var firstEntry betterLeaksBatchEntry
+	hasFirst := false
+	var pending []betterLeaksBatchEntry
+	for index := 0; index <= len(fragments); index++ {
+		atEnd := index == len(fragments)
+		var fragment *LogicalFragment
+		if !atEnd {
+			fragment = &fragments[index]
+		}
+		if atEnd || fragment.blob != nil {
+			switch {
+			case pending != nil:
+				err := s.scanBatch(ctx, pending, &result)
+				pending = nil
+				hasFirst = false
+				if err != nil {
+					return result, err
+				}
+			case hasFirst:
+				hasFirst = false
+				if err := s.scanPendingOne(ctx, &firstEntry, &result); err != nil {
+					return result, err
+				}
+			}
+			if atEnd {
+				break
+			}
+			if err := ctx.Err(); err != nil {
+				return result, newBetterLeaksScanError(err)
+			}
+			// Scan joins all scanner workers even when cancellation or a finding cap
+			// ends iteration, so no worker can outlive the mapped input.
+			err := blobread.WithText(fragment.blob, MaxScanMaxBytes, func(text string, raw []byte) error {
+				if fragment.mirror != nil {
+					if err := validateJSONMirror(raw, fragment.mirror); err != nil {
+						return err
+					}
+				}
+				source := betterLeaksLogicalFragmentSource{text: text, raw: raw}
+				return s.scanOneFragment(ctx, scope, source, fragment.Location, fragment.privateID, &result)
+			})
+			if err != nil {
+				return result, err
+			}
+			continue
+		}
 		if fragment.Text == "" && len(fragment.Raw) == 0 {
 			continue
 		}
 		source := betterLeaksLogicalFragmentSource{text: fragment.Text, raw: fragment.Raw, rawCache: &fragment.Raw}
-		if err := s.scanSourceWithFieldID(ctx, source, fragment.Location, fragment.privateID, &result); err != nil {
-			return result, err
+		key, useCache := s.cacheKey(scope, source)
+		if useCache && s.cache.get(key) {
+			continue
+		}
+		entry := betterLeaksBatchEntry{
+			source:   source,
+			location: fragment.Location,
+			fieldID:  fragment.privateID,
+			key:      key,
+			useCache: useCache,
+		}
+		switch {
+		case pending != nil:
+			pending = append(pending, entry)
+		case hasFirst:
+			pending = make([]betterLeaksBatchEntry, 0, min(len(fragments), 512))
+			pending = append(pending, firstEntry, entry)
+		default:
+			firstEntry = entry
+			hasFirst = true
 		}
 	}
 	sortBetterLeaksFindings(result.Findings)
 	return result, nil
+}
+
+// scanPendingOne scans a lone pending miss through the direct
+// per-fragment path and memoizes it only when that scan produced no new
+// findings, matching scanOneFragment without a second cache lookup.
+func (s *betterLeaksScanner) scanPendingOne(ctx context.Context, entry *betterLeaksBatchEntry, result *betterLeaksScanResult) error {
+	before := len(result.Findings)
+	if err := s.scanSourceWithFieldID(ctx, entry.source, entry.location, entry.fieldID, result); err != nil {
+		return err
+	}
+	if entry.useCache && len(result.Findings) == before {
+		s.cache.put(entry.key)
+	}
+	return nil
+}
+
+// cacheKey derives the memo key for one fragment source under a scope,
+// keying by the same representation the detector scans: text wins over raw
+// when both are present (see content). An empty scope, absent cache, or
+// empty content disables memoization for the fragment.
+func (s *betterLeaksScanner) cacheKey(scope string, source betterLeaksLogicalFragmentSource) (betterLeaksCacheKey, bool) {
+	if s == nil || scope == "" || s.cache == nil {
+		return betterLeaksCacheKey{}, false
+	}
+	switch {
+	case source.text != "":
+		return s.cache.keyFor(scope, source.text), true
+	case len(source.raw) > 0:
+		return s.cache.keyForBytes(scope, source.raw), true
+	}
+	return betterLeaksCacheKey{}, false
+}
+
+// scanBatch scans every pending inline memo-miss entry with one upstream
+// Scan and projects findings into the shared result. A single pending
+// entry delegates to scanPendingOne, so the steady-state turn shape (one
+// miss) is exactly the pre-batch path. The upstream handler runs
+// sequentially in the scan consumer loop, so per-entry dirty and lazy
+// raw/index state needs no locks. The finding-cap check runs before
+// attribution and projection, exactly as in scanSourceWithFieldID, so cap
+// classification and the capped partial prefix are unchanged; which
+// fragments fill the prefix may differ because batched arrival order is
+// unordered. Entries are memoized only after a fully successful scan and
+// only when the handler saw no finding for that entry: on error upstream
+// may not have detected every entry, so a zero-count entry is not proven
+// clean and no entry from the failed batch is memoized.
+func (s *betterLeaksScanner) scanBatch(ctx context.Context, entries []betterLeaksBatchEntry, result *betterLeaksScanResult) error {
+	if s == nil || s.scanner == nil || result == nil {
+		return newBetterLeaksUnavailableError()
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return newBetterLeaksScanError(err)
+	}
+	if len(entries) == 1 {
+		return s.scanPendingOne(ctx, &entries[0], result)
+	}
+	_, err := s.scanner.Scan(ctx, betterLeaksBatchSource{entries: entries}, func(finding report.Finding) error {
+		if len(result.Findings) >= s.findingCap() {
+			return errBetterLeaksFindingCap
+		}
+		indexText, ok := finding.Attributes[betterLeaksFragmentIndexAttribute]
+		if !ok {
+			return errBetterLeaksProjection
+		}
+		index, convErr := strconv.Atoi(indexText)
+		if convErr != nil || index < 0 || index >= len(entries) {
+			return errBetterLeaksProjection
+		}
+		entry := &entries[index]
+		entry.dirty = true
+		var admitted []byte
+		if betterLeaksFindingNeedsRaw(finding) {
+			admitted = entry.raw()
+		}
+		var locIndex *betterLeaksLocationIndex
+		if admitted != nil {
+			locIndex = entry.index()
+		}
+		projected, err := projectBetterLeaksFindingWithFieldIDAndLocationIndex(finding, entry.location, entry.fieldID, admitted, locIndex)
+		if err != nil {
+			return err
+		}
+		result.Findings = append(result.Findings, projected)
+		return nil
+	})
+	if err != nil {
+		return newBetterLeaksScanError(err)
+	}
+	if err := ctx.Err(); err != nil {
+		return newBetterLeaksScanError(err)
+	}
+	if s.cache != nil {
+		for i := range entries {
+			if entries[i].useCache && !entries[i].dirty {
+				s.cache.put(entries[i].key)
+			}
+		}
+	}
+	return nil
 }
 
 // scanSource is the private source boundary used by scanFragments and by
@@ -384,6 +644,36 @@ func (s *betterLeaksScanner) scanFragments(ctx context.Context, fragments []Logi
 // stops before the request-wide projected finding cap can be exceeded.
 func (s *betterLeaksScanner) scanSource(ctx context.Context, source sources.Source, location string, result *betterLeaksScanResult) error {
 	return s.scanSourceWithFieldID(ctx, source, location, "", result)
+}
+
+// scanOneFragment scans one fragment source into the shared result,
+// consulting the scoped clean-fragment memo first. A fragment is memoized
+// only after a fully successful scan that produced no new findings;
+// fragments with findings always rescan, so finding-cap enforcement,
+// partial findings on error, and occurrence-byte release in scanCall are
+// exactly those of a direct scanSourceWithFieldID.
+func (s *betterLeaksScanner) scanOneFragment(ctx context.Context, scope string, source betterLeaksLogicalFragmentSource, location, fieldID string, result *betterLeaksScanResult) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return newBetterLeaksScanError(err)
+	}
+	key, useCache := s.cacheKey(scope, source)
+	if useCache && s.cache.get(key) {
+		return nil
+	}
+	before := 0
+	if result != nil {
+		before = len(result.Findings)
+	}
+	if err := s.scanSourceWithFieldID(ctx, source, location, fieldID, result); err != nil {
+		return err
+	}
+	if useCache && result != nil && len(result.Findings) == before {
+		s.cache.put(key)
+	}
+	return nil
 }
 
 func betterLeaksFindingNeedsRaw(finding report.Finding) bool {
@@ -613,6 +903,7 @@ func newBetterLeaksOccurrenceWithLocationIndex(role betterLeaksOccurrenceRole, r
 	}
 	return betterLeaksOccurrence{
 		value:          []byte(value),
+		valueOwned:     true,
 		span:           span,
 		start:          start,
 		end:            end,

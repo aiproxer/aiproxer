@@ -601,9 +601,9 @@ func wireCanonicalCall(mode aipapi.DeliveryMode) aipapi.Call {
 			Role:  aipapi.RoleDeveloper,
 			Parts: []aipapi.Part{aipapi.TextPart(wireInstructions)},
 		}},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}},
-			{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart(wireSystemText)}},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, ID: "msg-0", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}},
+			{Kind: aipapi.ItemKindMessage, ID: "msg-1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleSystem, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: wireSystemText}}},
 		},
 		Invocation: aipapi.Invocation{
 			Operation:    aipapi.OperationOpenAIResponses,

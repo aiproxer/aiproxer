@@ -37,9 +37,10 @@ func TestRunSecretGuardStage_blockReturnsPolicyDeniedSafeMessage(t *testing.T) {
 	secret := testkit.SyntheticOpenAIAPIKey
 	call := aipapi.Call{
 		ID: "call",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("token=" + secret)},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "token=" + secret}},
 		}},
 	}
 	block, err := extensions.RunSecretGuardStage(t.Context(), nil, nil, []secretguard.Guard{
@@ -50,7 +51,7 @@ func TestRunSecretGuardStage_blockReturnsPolicyDeniedSafeMessage(t *testing.T) {
 				Findings: []secretguard.Finding{{
 					SecretRefName:   "OPENAI_API_KEY",
 					SourceCategory:  secretguard.SourceCategoryProxyEnv,
-					Location:        "messages[0].parts[0].text",
+					Location:        "items[0].content[0].text",
 					OccurrenceCount: 1,
 				}},
 			},
@@ -111,7 +112,7 @@ func TestRunSecretGuardStage_providerErrorIgnoresForgedDecisionData(t *testing.T
 				Findings: []secretguard.Finding{{
 					SecretRefName:   "OPENAI_API_KEY",
 					SourceCategory:  secretguard.SourceCategoryProxyEnv,
-					Location:        "messages[0].parts[0].text",
+					Location:        "items[0].content[0].text",
 					OccurrenceCount: 1,
 				}},
 			},
@@ -218,11 +219,11 @@ func TestRunSecretGuardStage_postRedactionInvalidCallIsPolicyMalformed(t *testin
 				Findings: []secretguard.Finding{{
 					SecretRefName:   "OPENAI_API_KEY",
 					SourceCategory:  secretguard.SourceCategoryProxyEnv,
-					Location:        "messages[0].parts[0].text",
+					Location:        "items[0].content[0].text",
 					OccurrenceCount: 1,
 				}},
 			},
-			mutate: func(c *aipapi.Call) { c.Messages = nil },
+			mutate: func(c *aipapi.Call) { c.Items = nil },
 		},
 	}, &call, secretguard.Meta{}, secretguard.Services{}, nil, nil)
 	if err == nil {
@@ -275,12 +276,13 @@ func TestRunSecretGuardStage_redactMutatesInPlaceWithoutRunnerClone(t *testing.T
 	const redacted = "*****"
 	call := aipapi.Call{
 		ID: "call",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart(original)},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: original}},
 		}},
 	}
-	textPtr := &call.Messages[0].Parts[0].Text
+	textPtr := &call.Items[0].Content[0].Text
 	_, err := extensions.RunSecretGuardStage(t.Context(), nil, nil, []secretguard.Guard{
 		sgGuard{
 			id: "redactor",
@@ -289,22 +291,22 @@ func TestRunSecretGuardStage_redactMutatesInPlaceWithoutRunnerClone(t *testing.T
 				MutationCount: 1,
 				Findings: []secretguard.Finding{{
 					SecretRefName:   "OPENAI_API_KEY",
-					Location:        "messages[0].parts[0].text",
+					Location:        "items[0].content[0].text",
 					OccurrenceCount: 1,
 				}},
 			},
 			mutate: func(c *aipapi.Call) {
-				c.Messages[0].Parts[0].Text = redacted
+				c.Items[0].Content[0].Text = redacted
 			},
 		},
 	}, &call, secretguard.Meta{}, secretguard.Services{}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if call.Messages[0].Parts[0].Text != redacted {
-		t.Fatalf("want redacted text %q got %q", redacted, call.Messages[0].Parts[0].Text)
+	if call.Items[0].Content[0].Text != redacted {
+		t.Fatalf("want redacted text %q got %q", redacted, call.Items[0].Content[0].Text)
 	}
-	if textPtr != &call.Messages[0].Parts[0].Text {
+	if textPtr != &call.Items[0].Content[0].Text {
 		t.Fatal("runner must not replace call message parts via CloneCall for redact path")
 	}
 	if vErr := call.Validate(); vErr != nil {
@@ -334,7 +336,7 @@ func TestProjectSecretGuardDecision_safeAndLegal(t *testing.T) {
 		Outcome: secretguard.OutcomeBlock,
 		Findings: []secretguard.Finding{{
 			SecretRefName: "OPENAI_API_KEY",
-			Location:      "messages[0]",
+			Location:      "items[0]",
 		}},
 		FailureReason: secret,
 	})
@@ -401,7 +403,7 @@ func TestRunSecretGuardStage_rejectsMalformedDecisionBeforeAuditAndContinuation(
 			name: "pass_with_findings",
 			decision: secretguard.Decision{
 				Outcome:  secretguard.OutcomePass,
-				Findings: []secretguard.Finding{{SecretRefName: "OPENAI_API_KEY", Location: "messages[0].parts[0]", OccurrenceCount: 1}},
+				Findings: []secretguard.Finding{{SecretRefName: "OPENAI_API_KEY", Location: "items[0].content[0]", OccurrenceCount: 1}},
 			},
 		},
 		{
@@ -418,14 +420,14 @@ func TestRunSecretGuardStage_rejectsMalformedDecisionBeforeAuditAndContinuation(
 			decision: secretguard.Decision{
 				Outcome:       secretguard.OutcomeLog,
 				MutationCount: 1,
-				Findings:      []secretguard.Finding{{SecretRefName: "OPENAI_API_KEY", Location: "messages[0].parts[0]", OccurrenceCount: 1}},
+				Findings:      []secretguard.Finding{{SecretRefName: "OPENAI_API_KEY", Location: "items[0].content[0]", OccurrenceCount: 1}},
 			},
 		},
 		{
 			name: "redacted_without_mutation",
 			decision: secretguard.Decision{
 				Outcome:  secretguard.OutcomeRedacted,
-				Findings: []secretguard.Finding{{SecretRefName: "OPENAI_API_KEY", Location: "messages[0].parts[0]", OccurrenceCount: 1}},
+				Findings: []secretguard.Finding{{SecretRefName: "OPENAI_API_KEY", Location: "items[0].content[0]", OccurrenceCount: 1}},
 			},
 		},
 	}
@@ -453,7 +455,7 @@ func TestRunSecretGuardStage_rejectsMalformedDecisionBeforeAuditAndContinuation(
 					id:       "bad-" + tc.name,
 					decision: tc.decision,
 					mutate: func(c *aipapi.Call) {
-						c.Messages[0].Parts[0].Text = "mutated-" + secret
+						c.Items[0].Content[0].Text = "mutated-" + secret
 					},
 				},
 				sgGuard{

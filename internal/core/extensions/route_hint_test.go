@@ -34,8 +34,8 @@ func TestRunRouteHintStage_failOpenSkipsError(t *testing.T) {
 	t.Parallel()
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "a:m"},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")},
+		Items: []aipapi.Item{{
+			Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}},
 		}},
 	}
 	in := routehint.Input{TraceID: "t1", Call: call}
@@ -56,8 +56,8 @@ func TestRunRouteHintStage_suppressionSkipsProvider(t *testing.T) {
 	ctx := execctx.WithSuppressedPluginIDs(context.Background(), []string{"prefer"})
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "a:m"},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")},
+		Items: []aipapi.Item{{
+			Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}},
 		}},
 	}
 	in := routehint.Input{TraceID: "t1", Call: call}

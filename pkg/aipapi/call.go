@@ -70,19 +70,10 @@ type Call struct {
 	Session SessionRef
 	Route   RouteIntent
 	// Instructions is the top-level request-instruction envelope, independent
-	// of the conversation in Items or legacy Messages. In-input directives
-	// retain their positions in the conversation. Messages and Items are exclusive.
+	// of the conversation in Items. In-input directives retain their
+	// positions in the conversation.
 	Instructions []Message
-	// Messages is the legacy conversation authority. All built-in
-	// frontends now produce Items; Messages remains supported for
-	// adapted legacy views (candidate projection for legacy backends),
-	// connector/SDK compatibility, and existing public callers. New
-	// callers should construct Items instead (see
-	// ProjectLegacyToOrderedItems for converting legacy-shaped input).
-	// Removal requires a separately approved public-contract version
-	// change; until then both shapes validate and round-trip.
-	Messages []Message
-	Items    []Item
+	Items        []Item
 	// Decision is exclusive request authority for typed evaluations.
 	Decision *DecisionRequest `json:",omitempty"`
 	// PreviousResponseID identifies a proxy-owned continuation parent. It allows
@@ -157,9 +148,9 @@ func (c Call) ValidateForAssembly() error {
 func (c Call) validate(forAssembly bool) error {
 	var reasoningBytes int64
 	if c.Decision != nil {
-		if len(c.Messages) > 0 || len(c.Instructions) > 0 || c.Items != nil || c.PreviousResponseID != "" ||
+		if len(c.Instructions) > 0 || c.Items != nil || c.PreviousResponseID != "" ||
 			len(c.Tools) > 0 || c.ToolChoice.Mode != "" || c.ToolChoice.Name != "" || len(c.ToolChoice.AllowedTools) > 0 {
-			return &ValidationError{Field: "Decision", Message: "conflicting decision and message, item, continuation or tool authorities"}
+			return &ValidationError{Field: "Decision", Message: "conflicting decision and instruction, item, continuation or tool authorities"}
 		}
 		if err := c.validateEnvelopeSizes(); err != nil {
 			return err
@@ -167,10 +158,7 @@ func (c Call) validate(forAssembly bool) error {
 		if err := c.Decision.Validate(); err != nil {
 			return err
 		}
-	} else if c.HasItemAuthority() {
-		if len(c.Messages) > 0 {
-			return &ValidationError{Field: "Items", Message: "conflicting raw item and legacy message authorities"}
-		}
+	} else {
 		if len(c.Items) == 0 && strings.TrimSpace(c.PreviousResponseID) == "" {
 			return &ValidationError{Field: "Items", Message: "at least one item is required unless previous_response_id is set"}
 		}
@@ -233,45 +221,6 @@ func (c Call) validate(forAssembly bool) error {
 				return &ValidationError{
 					Field:   path.String(),
 					Message: fmt.Sprintf("total reasoning payload exceeds %d bytes", MaxReasoningBytesPerCall),
-				}
-			}
-		}
-	} else {
-		if len(c.Messages) == 0 {
-			return &ValidationError{Field: "Messages", Message: "at least one message is required"}
-		}
-		if err := c.validateEnvelopeSizes(); err != nil {
-			return err
-		}
-		for i, m := range c.Messages {
-			if m.Role == "" {
-				return &ValidationError{Field: fmt.Sprintf("Messages[%d].Role", i), Message: "role is required"}
-			}
-			if len(m.Parts) == 0 {
-				return &ValidationError{Field: fmt.Sprintf("Messages[%d].Parts", i), Message: "at least one part is required"}
-			}
-			for j := range m.Parts {
-				p := &m.Parts[j]
-				if err := p.validate(); err != nil {
-					return &ValidationError{Field: fmt.Sprintf("Messages[%d].Parts[%d]", i, j), Message: err.Error()}
-				}
-				if p.Kind == PartRefusal && m.Role != RoleAssistant {
-					return &ValidationError{Field: fmt.Sprintf("Messages[%d].Parts[%d]", i, j), Message: "refusal requires an assistant message"}
-				}
-				if p.Kind == PartReasoning {
-					if m.Role != RoleAssistant {
-						return &ValidationError{
-							Field:   fmt.Sprintf("Messages[%d].Parts[%d]", i, j),
-							Message: "reasoning parts are only allowed on assistant messages",
-						}
-					}
-					reasoningBytes = addSaturatingInt64(reasoningBytes, int64(ReasoningPayloadBytes(p.Reasoning)))
-					if reasoningBytes > int64(MaxReasoningBytesPerCall) {
-						return &ValidationError{
-							Field:   fmt.Sprintf("Messages[%d].Parts[%d]", i, j),
-							Message: fmt.Sprintf("total reasoning payload exceeds %d bytes", MaxReasoningBytesPerCall),
-						}
-					}
 				}
 			}
 		}

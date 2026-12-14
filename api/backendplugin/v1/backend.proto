@@ -120,7 +120,8 @@ enum ClientFrameKind {
 enum InvocationBlobPlane {
   INVOCATION_BLOB_PLANE_UNSPECIFIED = 0;
   INVOCATION_BLOB_PLANE_INSTRUCTION = 1;
-  INVOCATION_BLOB_PLANE_MESSAGE = 2;
+  reserved 2;
+  reserved "INVOCATION_BLOB_PLANE_MESSAGE";
   INVOCATION_BLOB_PLANE_ITEM_CONTENT = 3;
   INVOCATION_BLOB_PLANE_ITEM_TOOL_RESULT_OUTPUT = 4;
   INVOCATION_BLOB_PLANE_ITEM_TOOL_RESULT_PART = 5;
@@ -548,7 +549,8 @@ message Invocation {
   string canonical_model_id = 5;
   string native_model_id = 6;
   repeated Message instructions = 7;
-  repeated Message messages = 8;
+  reserved 8;
+  reserved "messages";
   repeated ToolDef tools = 9;
   optional string tool_choice = 10;
   GenerationOptions options = 11;
@@ -556,7 +558,8 @@ message Invocation {
   string operation = 13;
   string delivery_mode = 14;
   string transport_mode = 15;
-  bool item_authority = 16;
+  reserved 16;
+  reserved "item_authority";
   repeated InvocationItem items = 17;
   ProtocolRequirementsWire protocol_requirements = 18;
   // prompt_cache_key is a proxy-carried prompt-caching hint (minor >= 3,
@@ -737,6 +740,9 @@ message InvocationToolResult {
   string name = 2;
   optional string output = 3;
   repeated InvocationContentPart structured_parts = 4;
+  // raw_output marks output as exact raw bytes (minor >= 13, feature
+  // raw_tool_result_v1); unnegotiated peers must refuse it typed.
+  bool raw_output = 5;
 }
 
 message Message {

@@ -154,6 +154,7 @@ func prefixHTTPStats(t *testing.T, g runtimebundle.GenerationRuntime) prefixreus
 }
 
 func TestPrefixReuseHTTP_RealSessionConsumesVerifiedHistory(t *testing.T) {
+	t.Parallel()
 	f := newPrefixHTTPFixture(t, "")
 	const first = `{"messages":[{"role":"user","content":"original"}],"model":"prefix-fixture:fixture-model","stream":true}`
 	one := f.post(t, first, nil)
@@ -190,12 +191,13 @@ func TestPrefixReuseHTTP_RealSessionConsumesVerifiedHistory(t *testing.T) {
 	if stats.Hits != 1 || stats.Entries != 1 || stats.VerifiedResumes != 1 || stats.VerifiedItems != 1 {
 		t.Fatalf("no endpoint hit: %+v", stats)
 	}
-	if len(f.calls) != 2 || len(f.calls[1].Messages) != 3 || f.calls[1].Messages[0].Parts[0].Text != "original" || f.calls[1].Messages[2].Parts[0].Text != "next" {
+	if len(f.calls) != 2 || len(aipapi.NormalizedItems(f.calls[1])) != 3 || aipapi.NormalizedItems(f.calls[1])[0].Content[0].Text != "original" || aipapi.NormalizedItems(f.calls[1])[2].Content[0].Text != "next" {
 		t.Fatalf("execution lost current full history: %+v", f.calls)
 	}
 }
 
 func TestPrefixReuseHTTP_TokenOnlyResumeConsumesSameSessionHistory(t *testing.T) {
+	t.Parallel()
 	f := newPrefixHTTPFixture(t, "")
 	one := f.post(t, prefixHTTPSeed, nil)
 	if one.Code != http.StatusOK || one.Header().Get(aipsdk.HeaderResumeToken) == "" {
@@ -207,7 +209,7 @@ func TestPrefixReuseHTTP_TokenOnlyResumeConsumesSameSessionHistory(t *testing.T)
 	if two.Code != http.StatusOK || two.Header().Get(aipsdk.HeaderSessionID) != one.Header().Get(aipsdk.HeaderSessionID) {
 		t.Fatalf("token-only resume changed authorized session: HTTP=%d", two.Code)
 	}
-	if len(f.calls) != 2 || f.calls[1].Session.ALegID != f.calls[0].Session.ALegID || f.calls[1].Session.AuthoritativeSessionID != f.calls[0].Session.AuthoritativeSessionID || len(f.calls[1].Messages) != 3 || f.calls[1].Messages[0].Parts[0].Text != "original" || f.calls[1].Messages[2].Parts[0].Text != "next" || f.scopes[0].PrincipalID != f.scopes[1].PrincipalID {
+	if len(f.calls) != 2 || f.calls[1].Session.ALegID != f.calls[0].Session.ALegID || f.calls[1].Session.AuthoritativeSessionID != f.calls[0].Session.AuthoritativeSessionID || len(aipapi.NormalizedItems(f.calls[1])) != 3 || aipapi.NormalizedItems(f.calls[1])[0].Content[0].Text != "original" || aipapi.NormalizedItems(f.calls[1])[2].Content[0].Text != "next" || f.scopes[0].PrincipalID != f.scopes[1].PrincipalID {
 		t.Fatalf("token-only resume lost authorized content: %+v", f.calls)
 	}
 	if got := prefixHTTPStats(t, f.gen); got.Hits != 1 || got.VerifiedResumes != 1 || got.VerifiedItems != 1 {
@@ -216,6 +218,7 @@ func TestPrefixReuseHTTP_TokenOnlyResumeConsumesSameSessionHistory(t *testing.T)
 }
 
 func TestPrefixReuseHTTP_OptionalCaptureKeepsColdAdmission(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		contents []string
@@ -245,14 +248,15 @@ func TestPrefixReuseHTTP_OptionalCaptureKeepsColdAdmission(t *testing.T) {
 					})
 					observed := false
 					f.open = func(_ context.Context, call aipapi.Call) (aipapi.ManagedEventStream, error) {
-						if len(call.Messages) != len(tc.contents) {
+						normalized := aipapi.NormalizedItems(call)
+						if len(normalized) != len(tc.contents) {
 							return nil, fmt.Errorf("cold fallback changed message count")
 						}
-						for i, message := range call.Messages {
-							if message.Role != aipapi.RoleUser || len(message.Parts) != 1 {
+						for i, message := range normalized {
+							if message.Role != aipapi.RoleUser || len(message.Content) != 1 {
 								return nil, fmt.Errorf("cold fallback changed message %d role/parts", i)
 							}
-							part := message.Parts[0]
+							part := message.Content[0]
 							content := part.Text
 							if part.TextBlob != nil {
 								r, err := part.TextBlob.Open()
@@ -310,6 +314,7 @@ func TestPrefixReuseHTTP_OptionalCaptureKeepsColdAdmission(t *testing.T) {
 }
 
 func TestPrefixReuseHTTP_DisabledNoCoverage(t *testing.T) {
+	t.Parallel()
 	f := newPrefixHTTPFixture(t, `{memory_budget_bytes: 0}`)
 	const body = `{"messages":[{"role":"user","content":"test"}],"model":"prefix-fixture:fixture-model","stream":true}`
 	rec := f.post(t, body, nil)
@@ -325,6 +330,7 @@ func TestPrefixReuseHTTP_DisabledNoCoverage(t *testing.T) {
 }
 
 func TestPrefixReuseHTTP_UpstreamErrorNoPublish(t *testing.T) {
+	t.Parallel()
 	f := newPrefixHTTPFixture(t, `{memory_budget_bytes: 1048576, max_entries: 16, idle_ttl: 1m}`)
 	f.open = func(_ context.Context, _ aipapi.Call) (aipapi.ManagedEventStream, error) {
 		return nil, fmt.Errorf("upstream unavailable")

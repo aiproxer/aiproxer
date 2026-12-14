@@ -576,7 +576,6 @@ type InvocationBlobPlane int32
 const (
 	InvocationBlobPlane_INVOCATION_BLOB_PLANE_UNSPECIFIED             InvocationBlobPlane = 0
 	InvocationBlobPlane_INVOCATION_BLOB_PLANE_INSTRUCTION             InvocationBlobPlane = 1
-	InvocationBlobPlane_INVOCATION_BLOB_PLANE_MESSAGE                 InvocationBlobPlane = 2
 	InvocationBlobPlane_INVOCATION_BLOB_PLANE_ITEM_CONTENT            InvocationBlobPlane = 3
 	InvocationBlobPlane_INVOCATION_BLOB_PLANE_ITEM_TOOL_RESULT_OUTPUT InvocationBlobPlane = 4
 	InvocationBlobPlane_INVOCATION_BLOB_PLANE_ITEM_TOOL_RESULT_PART   InvocationBlobPlane = 5
@@ -587,7 +586,6 @@ var (
 	InvocationBlobPlane_name = map[int32]string{
 		0: "INVOCATION_BLOB_PLANE_UNSPECIFIED",
 		1: "INVOCATION_BLOB_PLANE_INSTRUCTION",
-		2: "INVOCATION_BLOB_PLANE_MESSAGE",
 		3: "INVOCATION_BLOB_PLANE_ITEM_CONTENT",
 		4: "INVOCATION_BLOB_PLANE_ITEM_TOOL_RESULT_OUTPUT",
 		5: "INVOCATION_BLOB_PLANE_ITEM_TOOL_RESULT_PART",
@@ -595,7 +593,6 @@ var (
 	InvocationBlobPlane_value = map[string]int32{
 		"INVOCATION_BLOB_PLANE_UNSPECIFIED":             0,
 		"INVOCATION_BLOB_PLANE_INSTRUCTION":             1,
-		"INVOCATION_BLOB_PLANE_MESSAGE":                 2,
 		"INVOCATION_BLOB_PLANE_ITEM_CONTENT":            3,
 		"INVOCATION_BLOB_PLANE_ITEM_TOOL_RESULT_OUTPUT": 4,
 		"INVOCATION_BLOB_PLANE_ITEM_TOOL_RESULT_PART":   5,
@@ -4099,7 +4096,6 @@ type Invocation struct {
 	CanonicalModelId     string                    `protobuf:"bytes,5,opt,name=canonical_model_id,json=canonicalModelId,proto3" json:"canonical_model_id,omitempty"`
 	NativeModelId        string                    `protobuf:"bytes,6,opt,name=native_model_id,json=nativeModelId,proto3" json:"native_model_id,omitempty"`
 	Instructions         []*Message                `protobuf:"bytes,7,rep,name=instructions,proto3" json:"instructions,omitempty"`
-	Messages             []*Message                `protobuf:"bytes,8,rep,name=messages,proto3" json:"messages,omitempty"`
 	Tools                []*ToolDef                `protobuf:"bytes,9,rep,name=tools,proto3" json:"tools,omitempty"`
 	ToolChoice           *string                   `protobuf:"bytes,10,opt,name=tool_choice,json=toolChoice,proto3,oneof" json:"tool_choice,omitempty"`
 	Options              *GenerationOptions        `protobuf:"bytes,11,opt,name=options,proto3" json:"options,omitempty"`
@@ -4107,7 +4103,6 @@ type Invocation struct {
 	Operation            string                    `protobuf:"bytes,13,opt,name=operation,proto3" json:"operation,omitempty"`
 	DeliveryMode         string                    `protobuf:"bytes,14,opt,name=delivery_mode,json=deliveryMode,proto3" json:"delivery_mode,omitempty"`
 	TransportMode        string                    `protobuf:"bytes,15,opt,name=transport_mode,json=transportMode,proto3" json:"transport_mode,omitempty"`
-	ItemAuthority        bool                      `protobuf:"varint,16,opt,name=item_authority,json=itemAuthority,proto3" json:"item_authority,omitempty"`
 	Items                []*InvocationItem         `protobuf:"bytes,17,rep,name=items,proto3" json:"items,omitempty"`
 	ProtocolRequirements *ProtocolRequirementsWire `protobuf:"bytes,18,opt,name=protocol_requirements,json=protocolRequirements,proto3" json:"protocol_requirements,omitempty"`
 	// prompt_cache_key is a proxy-carried prompt-caching hint (minor >= 3,
@@ -4204,13 +4199,6 @@ func (x *Invocation) GetInstructions() []*Message {
 	return nil
 }
 
-func (x *Invocation) GetMessages() []*Message {
-	if x != nil {
-		return x.Messages
-	}
-	return nil
-}
-
 func (x *Invocation) GetTools() []*ToolDef {
 	if x != nil {
 		return x.Tools
@@ -4258,13 +4246,6 @@ func (x *Invocation) GetTransportMode() string {
 		return x.TransportMode
 	}
 	return ""
-}
-
-func (x *Invocation) GetItemAuthority() bool {
-	if x != nil {
-		return x.ItemAuthority
-	}
-	return false
 }
 
 func (x *Invocation) GetItems() []*InvocationItem {
@@ -5555,8 +5536,11 @@ type InvocationToolResult struct {
 	Name            string                   `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
 	Output          *string                  `protobuf:"bytes,3,opt,name=output,proto3,oneof" json:"output,omitempty"`
 	StructuredParts []*InvocationContentPart `protobuf:"bytes,4,rep,name=structured_parts,json=structuredParts,proto3" json:"structured_parts,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// raw_output marks output as exact raw bytes (minor >= 13, feature
+	// raw_tool_result_v1); unnegotiated peers must refuse it typed.
+	RawOutput     bool `protobuf:"varint,5,opt,name=raw_output,json=rawOutput,proto3" json:"raw_output,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *InvocationToolResult) Reset() {
@@ -5615,6 +5599,13 @@ func (x *InvocationToolResult) GetStructuredParts() []*InvocationContentPart {
 		return x.StructuredParts
 	}
 	return nil
+}
+
+func (x *InvocationToolResult) GetRawOutput() bool {
+	if x != nil {
+		return x.RawOutput
+	}
+	return false
 }
 
 type Message struct {
@@ -8728,7 +8719,7 @@ const file_backendplugin_v1_backend_proto_rawDesc = "" +
 	"\fRawJSONValue\x12\x19\n" +
 	"\ais_null\x18\x01 \x01(\bH\x00R\x06isNull\x12\x14\n" +
 	"\x04json\x18\x02 \x01(\fH\x00R\x04jsonB\a\n" +
-	"\x05state\"\xf2\t\n" +
+	"\x05state\"\xb1\t\n" +
 	"\n" +
 	"Invocation\x12\x1d\n" +
 	"\n" +
@@ -8739,8 +8730,7 @@ const file_backendplugin_v1_backend_proto_rawDesc = "" +
 	"\bb_leg_id\x18\x04 \x01(\tR\x06bLegId\x12,\n" +
 	"\x12canonical_model_id\x18\x05 \x01(\tR\x10canonicalModelId\x12&\n" +
 	"\x0fnative_model_id\x18\x06 \x01(\tR\rnativeModelId\x12F\n" +
-	"\finstructions\x18\a \x03(\v2\".aiproxer.backendplugin.v1.MessageR\finstructions\x12>\n" +
-	"\bmessages\x18\b \x03(\v2\".aiproxer.backendplugin.v1.MessageR\bmessages\x128\n" +
+	"\finstructions\x18\a \x03(\v2\".aiproxer.backendplugin.v1.MessageR\finstructions\x128\n" +
 	"\x05tools\x18\t \x03(\v2\".aiproxer.backendplugin.v1.ToolDefR\x05tools\x12$\n" +
 	"\vtool_choice\x18\n" +
 	" \x01(\tH\x00R\n" +
@@ -8749,8 +8739,7 @@ const file_backendplugin_v1_backend_proto_rawDesc = "" +
 	"\rsafe_metadata\x18\f \x03(\v27.aiproxer.backendplugin.v1.Invocation.SafeMetadataEntryR\fsafeMetadata\x12\x1c\n" +
 	"\toperation\x18\r \x01(\tR\toperation\x12#\n" +
 	"\rdelivery_mode\x18\x0e \x01(\tR\fdeliveryMode\x12%\n" +
-	"\x0etransport_mode\x18\x0f \x01(\tR\rtransportMode\x12%\n" +
-	"\x0eitem_authority\x18\x10 \x01(\bR\ritemAuthority\x12?\n" +
+	"\x0etransport_mode\x18\x0f \x01(\tR\rtransportMode\x12?\n" +
 	"\x05items\x18\x11 \x03(\v2).aiproxer.backendplugin.v1.InvocationItemR\x05items\x12h\n" +
 	"\x15protocol_requirements\x18\x12 \x01(\v23.aiproxer.backendplugin.v1.ProtocolRequirementsWireR\x14protocolRequirements\x12(\n" +
 	"\x10prompt_cache_key\x18\x13 \x01(\tR\x0epromptCacheKey\x123\n" +
@@ -8760,7 +8749,7 @@ const file_backendplugin_v1_backend_proto_rawDesc = "" +
 	"\x11SafeMetadataEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\x0e\n" +
-	"\f_tool_choice\"\x93\x01\n" +
+	"\f_tool_choiceJ\x04\b\b\x10\tJ\x04\b\x10\x10\x11R\bmessagesR\x0eitem_authority\"\x93\x01\n" +
 	"\x0eInvocationBlob\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x16\n" +
 	"\x06length\x18\x02 \x01(\x04R\x06length\x12\x16\n" +
@@ -8912,12 +8901,14 @@ const file_backendplugin_v1_backend_proto_rawDesc = "" +
 	"\x12InvocationToolCall\x12\x17\n" +
 	"\acall_id\x18\x01 \x01(\tR\x06callId\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x1c\n" +
-	"\targuments\x18\x03 \x01(\tR\targuments\"\xc8\x01\n" +
+	"\targuments\x18\x03 \x01(\tR\targuments\"\xe7\x01\n" +
 	"\x14InvocationToolResult\x12\x17\n" +
 	"\acall_id\x18\x01 \x01(\tR\x06callId\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x1b\n" +
 	"\x06output\x18\x03 \x01(\tH\x00R\x06output\x88\x01\x01\x12[\n" +
-	"\x10structured_parts\x18\x04 \x03(\v20.aiproxer.backendplugin.v1.InvocationContentPartR\x0fstructuredPartsB\t\n" +
+	"\x10structured_parts\x18\x04 \x03(\v20.aiproxer.backendplugin.v1.InvocationContentPartR\x0fstructuredParts\x12\x1d\n" +
+	"\n" +
+	"raw_output\x18\x05 \x01(\bR\trawOutputB\t\n" +
 	"\a_output\"u\n" +
 	"\aMessage\x123\n" +
 	"\x04role\x18\x01 \x01(\x0e2\x1f.aiproxer.backendplugin.v1.RoleR\x04role\x125\n" +
@@ -9309,14 +9300,13 @@ const file_backendplugin_v1_backend_proto_rawDesc = "" +
 	"\x17CLIENT_FRAME_KIND_START\x10\x01\x12\x1c\n" +
 	"\x18CLIENT_FRAME_KIND_CANCEL\x10\x02\x12!\n" +
 	"\x1dCLIENT_FRAME_KIND_CLOSE_INPUT\x10\x03\x12 \n" +
-	"\x1cCLIENT_FRAME_KIND_BLOB_CHUNK\x10\x04*\x92\x02\n" +
+	"\x1cCLIENT_FRAME_KIND_BLOB_CHUNK\x10\x04*\x94\x02\n" +
 	"\x13InvocationBlobPlane\x12%\n" +
 	"!INVOCATION_BLOB_PLANE_UNSPECIFIED\x10\x00\x12%\n" +
-	"!INVOCATION_BLOB_PLANE_INSTRUCTION\x10\x01\x12!\n" +
-	"\x1dINVOCATION_BLOB_PLANE_MESSAGE\x10\x02\x12&\n" +
+	"!INVOCATION_BLOB_PLANE_INSTRUCTION\x10\x01\x12&\n" +
 	"\"INVOCATION_BLOB_PLANE_ITEM_CONTENT\x10\x03\x121\n" +
 	"-INVOCATION_BLOB_PLANE_ITEM_TOOL_RESULT_OUTPUT\x10\x04\x12/\n" +
-	"+INVOCATION_BLOB_PLANE_ITEM_TOOL_RESULT_PART\x10\x05*\xf0\x01\n" +
+	"+INVOCATION_BLOB_PLANE_ITEM_TOOL_RESULT_PART\x10\x05\"\x04\b\x02\x10\x02*\x1dINVOCATION_BLOB_PLANE_MESSAGE*\xf0\x01\n" +
 	"\x13InvocationBlobField\x12%\n" +
 	"!INVOCATION_BLOB_FIELD_UNSPECIFIED\x10\x00\x12\x1e\n" +
 	"\x1aINVOCATION_BLOB_FIELD_TEXT\x10\x01\x12!\n" +
@@ -9569,140 +9559,139 @@ var file_backendplugin_v1_backend_proto_depIdxs = []int32{
 	55,  // 37: aiproxer.backendplugin.v1.UsageEvidence.presence:type_name -> aiproxer.backendplugin.v1.UsagePresence
 	57,  // 38: aiproxer.backendplugin.v1.UsageEvidence.raw_usage_json:type_name -> aiproxer.backendplugin.v1.RawJSONValue
 	74,  // 39: aiproxer.backendplugin.v1.Invocation.instructions:type_name -> aiproxer.backendplugin.v1.Message
-	74,  // 40: aiproxer.backendplugin.v1.Invocation.messages:type_name -> aiproxer.backendplugin.v1.Message
-	76,  // 41: aiproxer.backendplugin.v1.Invocation.tools:type_name -> aiproxer.backendplugin.v1.ToolDef
-	77,  // 42: aiproxer.backendplugin.v1.Invocation.options:type_name -> aiproxer.backendplugin.v1.GenerationOptions
-	106, // 43: aiproxer.backendplugin.v1.Invocation.safe_metadata:type_name -> aiproxer.backendplugin.v1.Invocation.SafeMetadataEntry
-	66,  // 44: aiproxer.backendplugin.v1.Invocation.items:type_name -> aiproxer.backendplugin.v1.InvocationItem
-	63,  // 45: aiproxer.backendplugin.v1.Invocation.protocol_requirements:type_name -> aiproxer.backendplugin.v1.ProtocolRequirementsWire
-	62,  // 46: aiproxer.backendplugin.v1.Invocation.semantic_extensions:type_name -> aiproxer.backendplugin.v1.SemanticExtensionWire
-	59,  // 47: aiproxer.backendplugin.v1.Invocation.blobs:type_name -> aiproxer.backendplugin.v1.InvocationBlob
-	60,  // 48: aiproxer.backendplugin.v1.InvocationBlob.slot:type_name -> aiproxer.backendplugin.v1.InvocationBlobSlot
-	9,   // 49: aiproxer.backendplugin.v1.InvocationBlobSlot.plane:type_name -> aiproxer.backendplugin.v1.InvocationBlobPlane
-	10,  // 50: aiproxer.backendplugin.v1.InvocationBlobSlot.field:type_name -> aiproxer.backendplugin.v1.InvocationBlobField
-	19,  // 51: aiproxer.backendplugin.v1.SemanticExtensionWire.presence:type_name -> aiproxer.backendplugin.v1.SemanticExtensionWire.Presence
-	64,  // 52: aiproxer.backendplugin.v1.ProtocolRequirementsWire.item_dialects:type_name -> aiproxer.backendplugin.v1.DialectRequirementWire
-	64,  // 53: aiproxer.backendplugin.v1.ProtocolRequirementsWire.reasoning_dialects:type_name -> aiproxer.backendplugin.v1.DialectRequirementWire
-	64,  // 54: aiproxer.backendplugin.v1.ProtocolRequirementsWire.compaction_dialects:type_name -> aiproxer.backendplugin.v1.DialectRequirementWire
-	65,  // 55: aiproxer.backendplugin.v1.ProtocolRequirementsWire.extension_types:type_name -> aiproxer.backendplugin.v1.ExtensionRequirementWire
-	3,   // 56: aiproxer.backendplugin.v1.InvocationItem.role:type_name -> aiproxer.backendplugin.v1.Role
-	71,  // 57: aiproxer.backendplugin.v1.InvocationItem.content:type_name -> aiproxer.backendplugin.v1.InvocationContentPart
-	72,  // 58: aiproxer.backendplugin.v1.InvocationItem.tool_call:type_name -> aiproxer.backendplugin.v1.InvocationToolCall
-	73,  // 59: aiproxer.backendplugin.v1.InvocationItem.tool_result:type_name -> aiproxer.backendplugin.v1.InvocationToolResult
-	67,  // 60: aiproxer.backendplugin.v1.InvocationItem.item_reference:type_name -> aiproxer.backendplugin.v1.InvocationItemReference
-	68,  // 61: aiproxer.backendplugin.v1.InvocationItem.reasoning:type_name -> aiproxer.backendplugin.v1.InvocationReasoningItem
-	69,  // 62: aiproxer.backendplugin.v1.InvocationItem.compaction:type_name -> aiproxer.backendplugin.v1.InvocationCompactionItem
-	70,  // 63: aiproxer.backendplugin.v1.InvocationItem.extension:type_name -> aiproxer.backendplugin.v1.InvocationExtensionItem
-	57,  // 64: aiproxer.backendplugin.v1.InvocationReasoningItem.opaque:type_name -> aiproxer.backendplugin.v1.RawJSONValue
-	57,  // 65: aiproxer.backendplugin.v1.InvocationReasoningItem.summary:type_name -> aiproxer.backendplugin.v1.RawJSONValue
-	57,  // 66: aiproxer.backendplugin.v1.InvocationReasoningItem.content:type_name -> aiproxer.backendplugin.v1.RawJSONValue
-	57,  // 67: aiproxer.backendplugin.v1.InvocationReasoningItem.encrypted_content:type_name -> aiproxer.backendplugin.v1.RawJSONValue
-	57,  // 68: aiproxer.backendplugin.v1.InvocationCompactionItem.opaque:type_name -> aiproxer.backendplugin.v1.RawJSONValue
-	57,  // 69: aiproxer.backendplugin.v1.InvocationExtensionItem.opaque:type_name -> aiproxer.backendplugin.v1.RawJSONValue
-	4,   // 70: aiproxer.backendplugin.v1.InvocationContentPart.kind:type_name -> aiproxer.backendplugin.v1.PartKind
-	57,  // 71: aiproxer.backendplugin.v1.InvocationContentPart.reasoning_opaque:type_name -> aiproxer.backendplugin.v1.RawJSONValue
-	57,  // 72: aiproxer.backendplugin.v1.InvocationContentPart.annotation_data:type_name -> aiproxer.backendplugin.v1.RawJSONValue
-	57,  // 73: aiproxer.backendplugin.v1.InvocationContentPart.extension_data:type_name -> aiproxer.backendplugin.v1.RawJSONValue
-	57,  // 74: aiproxer.backendplugin.v1.InvocationContentPart.reasoning_summary:type_name -> aiproxer.backendplugin.v1.RawJSONValue
-	57,  // 75: aiproxer.backendplugin.v1.InvocationContentPart.reasoning_content:type_name -> aiproxer.backendplugin.v1.RawJSONValue
-	57,  // 76: aiproxer.backendplugin.v1.InvocationContentPart.reasoning_encrypted_content:type_name -> aiproxer.backendplugin.v1.RawJSONValue
-	71,  // 77: aiproxer.backendplugin.v1.InvocationToolResult.structured_parts:type_name -> aiproxer.backendplugin.v1.InvocationContentPart
-	3,   // 78: aiproxer.backendplugin.v1.Message.role:type_name -> aiproxer.backendplugin.v1.Role
-	75,  // 79: aiproxer.backendplugin.v1.Message.parts:type_name -> aiproxer.backendplugin.v1.Part
-	4,   // 80: aiproxer.backendplugin.v1.Part.kind:type_name -> aiproxer.backendplugin.v1.PartKind
-	57,  // 81: aiproxer.backendplugin.v1.Part.tool_args_json:type_name -> aiproxer.backendplugin.v1.RawJSONValue
-	57,  // 82: aiproxer.backendplugin.v1.Part.reasoning_opaque:type_name -> aiproxer.backendplugin.v1.RawJSONValue
-	57,  // 83: aiproxer.backendplugin.v1.Part.reasoning_summary:type_name -> aiproxer.backendplugin.v1.RawJSONValue
-	57,  // 84: aiproxer.backendplugin.v1.Part.reasoning_content:type_name -> aiproxer.backendplugin.v1.RawJSONValue
-	57,  // 85: aiproxer.backendplugin.v1.Part.reasoning_encrypted_content:type_name -> aiproxer.backendplugin.v1.RawJSONValue
-	57,  // 86: aiproxer.backendplugin.v1.ToolDef.parameters_json:type_name -> aiproxer.backendplugin.v1.RawJSONValue
-	57,  // 87: aiproxer.backendplugin.v1.GenerationOptions.response_schema_json:type_name -> aiproxer.backendplugin.v1.RawJSONValue
-	8,   // 88: aiproxer.backendplugin.v1.ExecuteClientFrame.kind:type_name -> aiproxer.backendplugin.v1.ClientFrameKind
-	58,  // 89: aiproxer.backendplugin.v1.ExecuteClientFrame.invocation:type_name -> aiproxer.backendplugin.v1.Invocation
-	6,   // 90: aiproxer.backendplugin.v1.ExecuteClientFrame.cancel_reason:type_name -> aiproxer.backendplugin.v1.CancelReason
-	61,  // 91: aiproxer.backendplugin.v1.ExecuteClientFrame.blob_chunk:type_name -> aiproxer.backendplugin.v1.InvocationBlobChunk
-	55,  // 92: aiproxer.backendplugin.v1.AccountingEvidence.presence:type_name -> aiproxer.backendplugin.v1.UsagePresence
-	12,  // 93: aiproxer.backendplugin.v1.AccountingEvidence.source:type_name -> aiproxer.backendplugin.v1.AccountingSource
-	13,  // 94: aiproxer.backendplugin.v1.AccountingEvidence.authority:type_name -> aiproxer.backendplugin.v1.AccountingAuthority
-	14,  // 95: aiproxer.backendplugin.v1.AccountingEvidence.plane:type_name -> aiproxer.backendplugin.v1.AccountingPlane
-	15,  // 96: aiproxer.backendplugin.v1.CanonicalEvent.kind:type_name -> aiproxer.backendplugin.v1.EventKind
-	56,  // 97: aiproxer.backendplugin.v1.CanonicalEvent.usage:type_name -> aiproxer.backendplugin.v1.UsageEvidence
-	84,  // 98: aiproxer.backendplugin.v1.CanonicalEvent.error:type_name -> aiproxer.backendplugin.v1.PluginError
-	57,  // 99: aiproxer.backendplugin.v1.CanonicalEvent.reasoning_summary:type_name -> aiproxer.backendplugin.v1.RawJSONValue
-	57,  // 100: aiproxer.backendplugin.v1.CanonicalEvent.reasoning_content:type_name -> aiproxer.backendplugin.v1.RawJSONValue
-	57,  // 101: aiproxer.backendplugin.v1.CanonicalEvent.reasoning_encrypted_content:type_name -> aiproxer.backendplugin.v1.RawJSONValue
-	16,  // 102: aiproxer.backendplugin.v1.Terminal.status:type_name -> aiproxer.backendplugin.v1.TerminalStatus
-	84,  // 103: aiproxer.backendplugin.v1.Terminal.error:type_name -> aiproxer.backendplugin.v1.PluginError
-	6,   // 104: aiproxer.backendplugin.v1.CancelOutcome.reason:type_name -> aiproxer.backendplugin.v1.CancelReason
-	7,   // 105: aiproxer.backendplugin.v1.CancelOutcome.mode:type_name -> aiproxer.backendplugin.v1.CancelMode
-	11,  // 106: aiproxer.backendplugin.v1.ExecuteServerFrame.kind:type_name -> aiproxer.backendplugin.v1.ServerFrameKind
-	80,  // 107: aiproxer.backendplugin.v1.ExecuteServerFrame.event:type_name -> aiproxer.backendplugin.v1.CanonicalEvent
-	82,  // 108: aiproxer.backendplugin.v1.ExecuteServerFrame.cancel_outcome:type_name -> aiproxer.backendplugin.v1.CancelOutcome
-	81,  // 109: aiproxer.backendplugin.v1.ExecuteServerFrame.terminal:type_name -> aiproxer.backendplugin.v1.Terminal
-	79,  // 110: aiproxer.backendplugin.v1.ExecuteServerFrame.accounting_evidence:type_name -> aiproxer.backendplugin.v1.AccountingEvidence
-	43,  // 111: aiproxer.backendplugin.v1.ExecuteServerFrame.prompt_cache_observation:type_name -> aiproxer.backendplugin.v1.PromptCacheObservation
-	89,  // 112: aiproxer.backendplugin.v1.ExecuteServerFrame.accounting_evidence_v2:type_name -> aiproxer.backendplugin.v1.AccountingEvidenceV2
-	5,   // 113: aiproxer.backendplugin.v1.PluginError.code:type_name -> aiproxer.backendplugin.v1.ErrorCode
-	104, // 114: aiproxer.backendplugin.v1.AccountingEvidenceV2.observation:type_name -> aiproxer.backendplugin.v1.EconomicObservationV2
-	91,  // 115: aiproxer.backendplugin.v1.EconomicComponentKeyV2.dimensions:type_name -> aiproxer.backendplugin.v1.EconomicDimensionV2
-	92,  // 116: aiproxer.backendplugin.v1.EconomicMeasureV2.key:type_name -> aiproxer.backendplugin.v1.EconomicComponentKeyV2
-	90,  // 117: aiproxer.backendplugin.v1.EconomicMeasureV2.value:type_name -> aiproxer.backendplugin.v1.EconomicDecimalV2
-	96,  // 118: aiproxer.backendplugin.v1.EconomicScopeV2.principal_id:type_name -> aiproxer.backendplugin.v1.EconomicScopeValueV2
-	96,  // 119: aiproxer.backendplugin.v1.EconomicScopeV2.display_name:type_name -> aiproxer.backendplugin.v1.EconomicScopeValueV2
-	96,  // 120: aiproxer.backendplugin.v1.EconomicScopeV2.auth_method:type_name -> aiproxer.backendplugin.v1.EconomicScopeValueV2
-	96,  // 121: aiproxer.backendplugin.v1.EconomicScopeV2.credential_id:type_name -> aiproxer.backendplugin.v1.EconomicScopeValueV2
-	107, // 122: aiproxer.backendplugin.v1.EconomicScopeV2.safe_claims:type_name -> aiproxer.backendplugin.v1.EconomicScopeV2.SafeClaimsEntry
-	96,  // 123: aiproxer.backendplugin.v1.EconomicScopeV2.tenant_id:type_name -> aiproxer.backendplugin.v1.EconomicScopeValueV2
-	96,  // 124: aiproxer.backendplugin.v1.EconomicScopeV2.organization_id:type_name -> aiproxer.backendplugin.v1.EconomicScopeValueV2
-	96,  // 125: aiproxer.backendplugin.v1.EconomicScopeV2.workspace_id:type_name -> aiproxer.backendplugin.v1.EconomicScopeValueV2
-	96,  // 126: aiproxer.backendplugin.v1.EconomicScopeV2.project_id:type_name -> aiproxer.backendplugin.v1.EconomicScopeValueV2
-	96,  // 127: aiproxer.backendplugin.v1.EconomicScopeV2.department_id:type_name -> aiproxer.backendplugin.v1.EconomicScopeValueV2
-	96,  // 128: aiproxer.backendplugin.v1.EconomicScopeV2.cost_center_id:type_name -> aiproxer.backendplugin.v1.EconomicScopeValueV2
-	108, // 129: aiproxer.backendplugin.v1.EconomicScopeV2.policy_labels:type_name -> aiproxer.backendplugin.v1.EconomicScopeV2.PolicyLabelsEntry
-	96,  // 130: aiproxer.backendplugin.v1.EconomicScopeV2.parent_trace_id:type_name -> aiproxer.backendplugin.v1.EconomicScopeValueV2
-	98,  // 131: aiproxer.backendplugin.v1.EconomicCoverageV2.ref:type_name -> aiproxer.backendplugin.v1.EconomicChargeRefV2
-	92,  // 132: aiproxer.backendplugin.v1.EconomicChargeV2.component:type_name -> aiproxer.backendplugin.v1.EconomicComponentKeyV2
-	90,  // 133: aiproxer.backendplugin.v1.EconomicChargeV2.amount:type_name -> aiproxer.backendplugin.v1.EconomicDecimalV2
-	100, // 134: aiproxer.backendplugin.v1.EconomicChargeV2.payer:type_name -> aiproxer.backendplugin.v1.EconomicPaymentPartyV2
-	99,  // 135: aiproxer.backendplugin.v1.EconomicChargeV2.covers:type_name -> aiproxer.backendplugin.v1.EconomicCoverageV2
-	94,  // 136: aiproxer.backendplugin.v1.EconomicObservationV2.subject:type_name -> aiproxer.backendplugin.v1.EconomicSubjectV2
-	95,  // 137: aiproxer.backendplugin.v1.EconomicObservationV2.correlation:type_name -> aiproxer.backendplugin.v1.EconomicCorrelationV2
-	97,  // 138: aiproxer.backendplugin.v1.EconomicObservationV2.scope:type_name -> aiproxer.backendplugin.v1.EconomicScopeV2
-	93,  // 139: aiproxer.backendplugin.v1.EconomicObservationV2.measures:type_name -> aiproxer.backendplugin.v1.EconomicMeasureV2
-	101, // 140: aiproxer.backendplugin.v1.EconomicObservationV2.charges:type_name -> aiproxer.backendplugin.v1.EconomicChargeV2
-	102, // 141: aiproxer.backendplugin.v1.EconomicObservationV2.supersedes:type_name -> aiproxer.backendplugin.v1.EconomicObservationRefV2
-	103, // 142: aiproxer.backendplugin.v1.EconomicObservationV2.evidence:type_name -> aiproxer.backendplugin.v1.EconomicEvidenceFieldV2
-	21,  // 143: aiproxer.backendplugin.v1.BackendPlugin.Negotiate:input_type -> aiproxer.backendplugin.v1.NegotiateRequest
-	23,  // 144: aiproxer.backendplugin.v1.BackendPlugin.Describe:input_type -> aiproxer.backendplugin.v1.DescribeRequest
-	32,  // 145: aiproxer.backendplugin.v1.BackendPlugin.Configure:input_type -> aiproxer.backendplugin.v1.ConfigureRequest
-	34,  // 146: aiproxer.backendplugin.v1.BackendPlugin.CloseInstance:input_type -> aiproxer.backendplugin.v1.CloseInstanceRequest
-	36,  // 147: aiproxer.backendplugin.v1.BackendPlugin.ResolveProfile:input_type -> aiproxer.backendplugin.v1.ResolveProfileRequest
-	48,  // 148: aiproxer.backendplugin.v1.BackendPlugin.ListModels:input_type -> aiproxer.backendplugin.v1.ListModelsRequest
-	51,  // 149: aiproxer.backendplugin.v1.BackendPlugin.CountTokens:input_type -> aiproxer.backendplugin.v1.CountTokensRequest
-	53,  // 150: aiproxer.backendplugin.v1.BackendPlugin.FinalizeBilling:input_type -> aiproxer.backendplugin.v1.FinalizeBillingRequest
-	44,  // 151: aiproxer.backendplugin.v1.BackendPlugin.RenewPromptCache:input_type -> aiproxer.backendplugin.v1.RenewPromptCacheRequest
-	46,  // 152: aiproxer.backendplugin.v1.BackendPlugin.ReleasePromptCache:input_type -> aiproxer.backendplugin.v1.ReleasePromptCacheRequest
-	78,  // 153: aiproxer.backendplugin.v1.BackendPlugin.Execute:input_type -> aiproxer.backendplugin.v1.ExecuteClientFrame
-	85,  // 154: aiproxer.backendplugin.v1.BackendPlugin.Health:input_type -> aiproxer.backendplugin.v1.HealthRequest
-	87,  // 155: aiproxer.backendplugin.v1.BackendPlugin.GracefulShutdown:input_type -> aiproxer.backendplugin.v1.GracefulShutdownRequest
-	22,  // 156: aiproxer.backendplugin.v1.BackendPlugin.Negotiate:output_type -> aiproxer.backendplugin.v1.NegotiateResponse
-	24,  // 157: aiproxer.backendplugin.v1.BackendPlugin.Describe:output_type -> aiproxer.backendplugin.v1.DescribeResponse
-	33,  // 158: aiproxer.backendplugin.v1.BackendPlugin.Configure:output_type -> aiproxer.backendplugin.v1.ConfigureResponse
-	35,  // 159: aiproxer.backendplugin.v1.BackendPlugin.CloseInstance:output_type -> aiproxer.backendplugin.v1.CloseInstanceResponse
-	37,  // 160: aiproxer.backendplugin.v1.BackendPlugin.ResolveProfile:output_type -> aiproxer.backendplugin.v1.ResolveProfileResponse
-	49,  // 161: aiproxer.backendplugin.v1.BackendPlugin.ListModels:output_type -> aiproxer.backendplugin.v1.ListModelsResponse
-	52,  // 162: aiproxer.backendplugin.v1.BackendPlugin.CountTokens:output_type -> aiproxer.backendplugin.v1.CountTokensResponse
-	54,  // 163: aiproxer.backendplugin.v1.BackendPlugin.FinalizeBilling:output_type -> aiproxer.backendplugin.v1.FinalizeBillingResponse
-	45,  // 164: aiproxer.backendplugin.v1.BackendPlugin.RenewPromptCache:output_type -> aiproxer.backendplugin.v1.RenewPromptCacheResponse
-	47,  // 165: aiproxer.backendplugin.v1.BackendPlugin.ReleasePromptCache:output_type -> aiproxer.backendplugin.v1.ReleasePromptCacheResponse
-	83,  // 166: aiproxer.backendplugin.v1.BackendPlugin.Execute:output_type -> aiproxer.backendplugin.v1.ExecuteServerFrame
-	86,  // 167: aiproxer.backendplugin.v1.BackendPlugin.Health:output_type -> aiproxer.backendplugin.v1.HealthResponse
-	88,  // 168: aiproxer.backendplugin.v1.BackendPlugin.GracefulShutdown:output_type -> aiproxer.backendplugin.v1.GracefulShutdownResponse
-	156, // [156:169] is the sub-list for method output_type
-	143, // [143:156] is the sub-list for method input_type
-	143, // [143:143] is the sub-list for extension type_name
-	143, // [143:143] is the sub-list for extension extendee
-	0,   // [0:143] is the sub-list for field type_name
+	76,  // 40: aiproxer.backendplugin.v1.Invocation.tools:type_name -> aiproxer.backendplugin.v1.ToolDef
+	77,  // 41: aiproxer.backendplugin.v1.Invocation.options:type_name -> aiproxer.backendplugin.v1.GenerationOptions
+	106, // 42: aiproxer.backendplugin.v1.Invocation.safe_metadata:type_name -> aiproxer.backendplugin.v1.Invocation.SafeMetadataEntry
+	66,  // 43: aiproxer.backendplugin.v1.Invocation.items:type_name -> aiproxer.backendplugin.v1.InvocationItem
+	63,  // 44: aiproxer.backendplugin.v1.Invocation.protocol_requirements:type_name -> aiproxer.backendplugin.v1.ProtocolRequirementsWire
+	62,  // 45: aiproxer.backendplugin.v1.Invocation.semantic_extensions:type_name -> aiproxer.backendplugin.v1.SemanticExtensionWire
+	59,  // 46: aiproxer.backendplugin.v1.Invocation.blobs:type_name -> aiproxer.backendplugin.v1.InvocationBlob
+	60,  // 47: aiproxer.backendplugin.v1.InvocationBlob.slot:type_name -> aiproxer.backendplugin.v1.InvocationBlobSlot
+	9,   // 48: aiproxer.backendplugin.v1.InvocationBlobSlot.plane:type_name -> aiproxer.backendplugin.v1.InvocationBlobPlane
+	10,  // 49: aiproxer.backendplugin.v1.InvocationBlobSlot.field:type_name -> aiproxer.backendplugin.v1.InvocationBlobField
+	19,  // 50: aiproxer.backendplugin.v1.SemanticExtensionWire.presence:type_name -> aiproxer.backendplugin.v1.SemanticExtensionWire.Presence
+	64,  // 51: aiproxer.backendplugin.v1.ProtocolRequirementsWire.item_dialects:type_name -> aiproxer.backendplugin.v1.DialectRequirementWire
+	64,  // 52: aiproxer.backendplugin.v1.ProtocolRequirementsWire.reasoning_dialects:type_name -> aiproxer.backendplugin.v1.DialectRequirementWire
+	64,  // 53: aiproxer.backendplugin.v1.ProtocolRequirementsWire.compaction_dialects:type_name -> aiproxer.backendplugin.v1.DialectRequirementWire
+	65,  // 54: aiproxer.backendplugin.v1.ProtocolRequirementsWire.extension_types:type_name -> aiproxer.backendplugin.v1.ExtensionRequirementWire
+	3,   // 55: aiproxer.backendplugin.v1.InvocationItem.role:type_name -> aiproxer.backendplugin.v1.Role
+	71,  // 56: aiproxer.backendplugin.v1.InvocationItem.content:type_name -> aiproxer.backendplugin.v1.InvocationContentPart
+	72,  // 57: aiproxer.backendplugin.v1.InvocationItem.tool_call:type_name -> aiproxer.backendplugin.v1.InvocationToolCall
+	73,  // 58: aiproxer.backendplugin.v1.InvocationItem.tool_result:type_name -> aiproxer.backendplugin.v1.InvocationToolResult
+	67,  // 59: aiproxer.backendplugin.v1.InvocationItem.item_reference:type_name -> aiproxer.backendplugin.v1.InvocationItemReference
+	68,  // 60: aiproxer.backendplugin.v1.InvocationItem.reasoning:type_name -> aiproxer.backendplugin.v1.InvocationReasoningItem
+	69,  // 61: aiproxer.backendplugin.v1.InvocationItem.compaction:type_name -> aiproxer.backendplugin.v1.InvocationCompactionItem
+	70,  // 62: aiproxer.backendplugin.v1.InvocationItem.extension:type_name -> aiproxer.backendplugin.v1.InvocationExtensionItem
+	57,  // 63: aiproxer.backendplugin.v1.InvocationReasoningItem.opaque:type_name -> aiproxer.backendplugin.v1.RawJSONValue
+	57,  // 64: aiproxer.backendplugin.v1.InvocationReasoningItem.summary:type_name -> aiproxer.backendplugin.v1.RawJSONValue
+	57,  // 65: aiproxer.backendplugin.v1.InvocationReasoningItem.content:type_name -> aiproxer.backendplugin.v1.RawJSONValue
+	57,  // 66: aiproxer.backendplugin.v1.InvocationReasoningItem.encrypted_content:type_name -> aiproxer.backendplugin.v1.RawJSONValue
+	57,  // 67: aiproxer.backendplugin.v1.InvocationCompactionItem.opaque:type_name -> aiproxer.backendplugin.v1.RawJSONValue
+	57,  // 68: aiproxer.backendplugin.v1.InvocationExtensionItem.opaque:type_name -> aiproxer.backendplugin.v1.RawJSONValue
+	4,   // 69: aiproxer.backendplugin.v1.InvocationContentPart.kind:type_name -> aiproxer.backendplugin.v1.PartKind
+	57,  // 70: aiproxer.backendplugin.v1.InvocationContentPart.reasoning_opaque:type_name -> aiproxer.backendplugin.v1.RawJSONValue
+	57,  // 71: aiproxer.backendplugin.v1.InvocationContentPart.annotation_data:type_name -> aiproxer.backendplugin.v1.RawJSONValue
+	57,  // 72: aiproxer.backendplugin.v1.InvocationContentPart.extension_data:type_name -> aiproxer.backendplugin.v1.RawJSONValue
+	57,  // 73: aiproxer.backendplugin.v1.InvocationContentPart.reasoning_summary:type_name -> aiproxer.backendplugin.v1.RawJSONValue
+	57,  // 74: aiproxer.backendplugin.v1.InvocationContentPart.reasoning_content:type_name -> aiproxer.backendplugin.v1.RawJSONValue
+	57,  // 75: aiproxer.backendplugin.v1.InvocationContentPart.reasoning_encrypted_content:type_name -> aiproxer.backendplugin.v1.RawJSONValue
+	71,  // 76: aiproxer.backendplugin.v1.InvocationToolResult.structured_parts:type_name -> aiproxer.backendplugin.v1.InvocationContentPart
+	3,   // 77: aiproxer.backendplugin.v1.Message.role:type_name -> aiproxer.backendplugin.v1.Role
+	75,  // 78: aiproxer.backendplugin.v1.Message.parts:type_name -> aiproxer.backendplugin.v1.Part
+	4,   // 79: aiproxer.backendplugin.v1.Part.kind:type_name -> aiproxer.backendplugin.v1.PartKind
+	57,  // 80: aiproxer.backendplugin.v1.Part.tool_args_json:type_name -> aiproxer.backendplugin.v1.RawJSONValue
+	57,  // 81: aiproxer.backendplugin.v1.Part.reasoning_opaque:type_name -> aiproxer.backendplugin.v1.RawJSONValue
+	57,  // 82: aiproxer.backendplugin.v1.Part.reasoning_summary:type_name -> aiproxer.backendplugin.v1.RawJSONValue
+	57,  // 83: aiproxer.backendplugin.v1.Part.reasoning_content:type_name -> aiproxer.backendplugin.v1.RawJSONValue
+	57,  // 84: aiproxer.backendplugin.v1.Part.reasoning_encrypted_content:type_name -> aiproxer.backendplugin.v1.RawJSONValue
+	57,  // 85: aiproxer.backendplugin.v1.ToolDef.parameters_json:type_name -> aiproxer.backendplugin.v1.RawJSONValue
+	57,  // 86: aiproxer.backendplugin.v1.GenerationOptions.response_schema_json:type_name -> aiproxer.backendplugin.v1.RawJSONValue
+	8,   // 87: aiproxer.backendplugin.v1.ExecuteClientFrame.kind:type_name -> aiproxer.backendplugin.v1.ClientFrameKind
+	58,  // 88: aiproxer.backendplugin.v1.ExecuteClientFrame.invocation:type_name -> aiproxer.backendplugin.v1.Invocation
+	6,   // 89: aiproxer.backendplugin.v1.ExecuteClientFrame.cancel_reason:type_name -> aiproxer.backendplugin.v1.CancelReason
+	61,  // 90: aiproxer.backendplugin.v1.ExecuteClientFrame.blob_chunk:type_name -> aiproxer.backendplugin.v1.InvocationBlobChunk
+	55,  // 91: aiproxer.backendplugin.v1.AccountingEvidence.presence:type_name -> aiproxer.backendplugin.v1.UsagePresence
+	12,  // 92: aiproxer.backendplugin.v1.AccountingEvidence.source:type_name -> aiproxer.backendplugin.v1.AccountingSource
+	13,  // 93: aiproxer.backendplugin.v1.AccountingEvidence.authority:type_name -> aiproxer.backendplugin.v1.AccountingAuthority
+	14,  // 94: aiproxer.backendplugin.v1.AccountingEvidence.plane:type_name -> aiproxer.backendplugin.v1.AccountingPlane
+	15,  // 95: aiproxer.backendplugin.v1.CanonicalEvent.kind:type_name -> aiproxer.backendplugin.v1.EventKind
+	56,  // 96: aiproxer.backendplugin.v1.CanonicalEvent.usage:type_name -> aiproxer.backendplugin.v1.UsageEvidence
+	84,  // 97: aiproxer.backendplugin.v1.CanonicalEvent.error:type_name -> aiproxer.backendplugin.v1.PluginError
+	57,  // 98: aiproxer.backendplugin.v1.CanonicalEvent.reasoning_summary:type_name -> aiproxer.backendplugin.v1.RawJSONValue
+	57,  // 99: aiproxer.backendplugin.v1.CanonicalEvent.reasoning_content:type_name -> aiproxer.backendplugin.v1.RawJSONValue
+	57,  // 100: aiproxer.backendplugin.v1.CanonicalEvent.reasoning_encrypted_content:type_name -> aiproxer.backendplugin.v1.RawJSONValue
+	16,  // 101: aiproxer.backendplugin.v1.Terminal.status:type_name -> aiproxer.backendplugin.v1.TerminalStatus
+	84,  // 102: aiproxer.backendplugin.v1.Terminal.error:type_name -> aiproxer.backendplugin.v1.PluginError
+	6,   // 103: aiproxer.backendplugin.v1.CancelOutcome.reason:type_name -> aiproxer.backendplugin.v1.CancelReason
+	7,   // 104: aiproxer.backendplugin.v1.CancelOutcome.mode:type_name -> aiproxer.backendplugin.v1.CancelMode
+	11,  // 105: aiproxer.backendplugin.v1.ExecuteServerFrame.kind:type_name -> aiproxer.backendplugin.v1.ServerFrameKind
+	80,  // 106: aiproxer.backendplugin.v1.ExecuteServerFrame.event:type_name -> aiproxer.backendplugin.v1.CanonicalEvent
+	82,  // 107: aiproxer.backendplugin.v1.ExecuteServerFrame.cancel_outcome:type_name -> aiproxer.backendplugin.v1.CancelOutcome
+	81,  // 108: aiproxer.backendplugin.v1.ExecuteServerFrame.terminal:type_name -> aiproxer.backendplugin.v1.Terminal
+	79,  // 109: aiproxer.backendplugin.v1.ExecuteServerFrame.accounting_evidence:type_name -> aiproxer.backendplugin.v1.AccountingEvidence
+	43,  // 110: aiproxer.backendplugin.v1.ExecuteServerFrame.prompt_cache_observation:type_name -> aiproxer.backendplugin.v1.PromptCacheObservation
+	89,  // 111: aiproxer.backendplugin.v1.ExecuteServerFrame.accounting_evidence_v2:type_name -> aiproxer.backendplugin.v1.AccountingEvidenceV2
+	5,   // 112: aiproxer.backendplugin.v1.PluginError.code:type_name -> aiproxer.backendplugin.v1.ErrorCode
+	104, // 113: aiproxer.backendplugin.v1.AccountingEvidenceV2.observation:type_name -> aiproxer.backendplugin.v1.EconomicObservationV2
+	91,  // 114: aiproxer.backendplugin.v1.EconomicComponentKeyV2.dimensions:type_name -> aiproxer.backendplugin.v1.EconomicDimensionV2
+	92,  // 115: aiproxer.backendplugin.v1.EconomicMeasureV2.key:type_name -> aiproxer.backendplugin.v1.EconomicComponentKeyV2
+	90,  // 116: aiproxer.backendplugin.v1.EconomicMeasureV2.value:type_name -> aiproxer.backendplugin.v1.EconomicDecimalV2
+	96,  // 117: aiproxer.backendplugin.v1.EconomicScopeV2.principal_id:type_name -> aiproxer.backendplugin.v1.EconomicScopeValueV2
+	96,  // 118: aiproxer.backendplugin.v1.EconomicScopeV2.display_name:type_name -> aiproxer.backendplugin.v1.EconomicScopeValueV2
+	96,  // 119: aiproxer.backendplugin.v1.EconomicScopeV2.auth_method:type_name -> aiproxer.backendplugin.v1.EconomicScopeValueV2
+	96,  // 120: aiproxer.backendplugin.v1.EconomicScopeV2.credential_id:type_name -> aiproxer.backendplugin.v1.EconomicScopeValueV2
+	107, // 121: aiproxer.backendplugin.v1.EconomicScopeV2.safe_claims:type_name -> aiproxer.backendplugin.v1.EconomicScopeV2.SafeClaimsEntry
+	96,  // 122: aiproxer.backendplugin.v1.EconomicScopeV2.tenant_id:type_name -> aiproxer.backendplugin.v1.EconomicScopeValueV2
+	96,  // 123: aiproxer.backendplugin.v1.EconomicScopeV2.organization_id:type_name -> aiproxer.backendplugin.v1.EconomicScopeValueV2
+	96,  // 124: aiproxer.backendplugin.v1.EconomicScopeV2.workspace_id:type_name -> aiproxer.backendplugin.v1.EconomicScopeValueV2
+	96,  // 125: aiproxer.backendplugin.v1.EconomicScopeV2.project_id:type_name -> aiproxer.backendplugin.v1.EconomicScopeValueV2
+	96,  // 126: aiproxer.backendplugin.v1.EconomicScopeV2.department_id:type_name -> aiproxer.backendplugin.v1.EconomicScopeValueV2
+	96,  // 127: aiproxer.backendplugin.v1.EconomicScopeV2.cost_center_id:type_name -> aiproxer.backendplugin.v1.EconomicScopeValueV2
+	108, // 128: aiproxer.backendplugin.v1.EconomicScopeV2.policy_labels:type_name -> aiproxer.backendplugin.v1.EconomicScopeV2.PolicyLabelsEntry
+	96,  // 129: aiproxer.backendplugin.v1.EconomicScopeV2.parent_trace_id:type_name -> aiproxer.backendplugin.v1.EconomicScopeValueV2
+	98,  // 130: aiproxer.backendplugin.v1.EconomicCoverageV2.ref:type_name -> aiproxer.backendplugin.v1.EconomicChargeRefV2
+	92,  // 131: aiproxer.backendplugin.v1.EconomicChargeV2.component:type_name -> aiproxer.backendplugin.v1.EconomicComponentKeyV2
+	90,  // 132: aiproxer.backendplugin.v1.EconomicChargeV2.amount:type_name -> aiproxer.backendplugin.v1.EconomicDecimalV2
+	100, // 133: aiproxer.backendplugin.v1.EconomicChargeV2.payer:type_name -> aiproxer.backendplugin.v1.EconomicPaymentPartyV2
+	99,  // 134: aiproxer.backendplugin.v1.EconomicChargeV2.covers:type_name -> aiproxer.backendplugin.v1.EconomicCoverageV2
+	94,  // 135: aiproxer.backendplugin.v1.EconomicObservationV2.subject:type_name -> aiproxer.backendplugin.v1.EconomicSubjectV2
+	95,  // 136: aiproxer.backendplugin.v1.EconomicObservationV2.correlation:type_name -> aiproxer.backendplugin.v1.EconomicCorrelationV2
+	97,  // 137: aiproxer.backendplugin.v1.EconomicObservationV2.scope:type_name -> aiproxer.backendplugin.v1.EconomicScopeV2
+	93,  // 138: aiproxer.backendplugin.v1.EconomicObservationV2.measures:type_name -> aiproxer.backendplugin.v1.EconomicMeasureV2
+	101, // 139: aiproxer.backendplugin.v1.EconomicObservationV2.charges:type_name -> aiproxer.backendplugin.v1.EconomicChargeV2
+	102, // 140: aiproxer.backendplugin.v1.EconomicObservationV2.supersedes:type_name -> aiproxer.backendplugin.v1.EconomicObservationRefV2
+	103, // 141: aiproxer.backendplugin.v1.EconomicObservationV2.evidence:type_name -> aiproxer.backendplugin.v1.EconomicEvidenceFieldV2
+	21,  // 142: aiproxer.backendplugin.v1.BackendPlugin.Negotiate:input_type -> aiproxer.backendplugin.v1.NegotiateRequest
+	23,  // 143: aiproxer.backendplugin.v1.BackendPlugin.Describe:input_type -> aiproxer.backendplugin.v1.DescribeRequest
+	32,  // 144: aiproxer.backendplugin.v1.BackendPlugin.Configure:input_type -> aiproxer.backendplugin.v1.ConfigureRequest
+	34,  // 145: aiproxer.backendplugin.v1.BackendPlugin.CloseInstance:input_type -> aiproxer.backendplugin.v1.CloseInstanceRequest
+	36,  // 146: aiproxer.backendplugin.v1.BackendPlugin.ResolveProfile:input_type -> aiproxer.backendplugin.v1.ResolveProfileRequest
+	48,  // 147: aiproxer.backendplugin.v1.BackendPlugin.ListModels:input_type -> aiproxer.backendplugin.v1.ListModelsRequest
+	51,  // 148: aiproxer.backendplugin.v1.BackendPlugin.CountTokens:input_type -> aiproxer.backendplugin.v1.CountTokensRequest
+	53,  // 149: aiproxer.backendplugin.v1.BackendPlugin.FinalizeBilling:input_type -> aiproxer.backendplugin.v1.FinalizeBillingRequest
+	44,  // 150: aiproxer.backendplugin.v1.BackendPlugin.RenewPromptCache:input_type -> aiproxer.backendplugin.v1.RenewPromptCacheRequest
+	46,  // 151: aiproxer.backendplugin.v1.BackendPlugin.ReleasePromptCache:input_type -> aiproxer.backendplugin.v1.ReleasePromptCacheRequest
+	78,  // 152: aiproxer.backendplugin.v1.BackendPlugin.Execute:input_type -> aiproxer.backendplugin.v1.ExecuteClientFrame
+	85,  // 153: aiproxer.backendplugin.v1.BackendPlugin.Health:input_type -> aiproxer.backendplugin.v1.HealthRequest
+	87,  // 154: aiproxer.backendplugin.v1.BackendPlugin.GracefulShutdown:input_type -> aiproxer.backendplugin.v1.GracefulShutdownRequest
+	22,  // 155: aiproxer.backendplugin.v1.BackendPlugin.Negotiate:output_type -> aiproxer.backendplugin.v1.NegotiateResponse
+	24,  // 156: aiproxer.backendplugin.v1.BackendPlugin.Describe:output_type -> aiproxer.backendplugin.v1.DescribeResponse
+	33,  // 157: aiproxer.backendplugin.v1.BackendPlugin.Configure:output_type -> aiproxer.backendplugin.v1.ConfigureResponse
+	35,  // 158: aiproxer.backendplugin.v1.BackendPlugin.CloseInstance:output_type -> aiproxer.backendplugin.v1.CloseInstanceResponse
+	37,  // 159: aiproxer.backendplugin.v1.BackendPlugin.ResolveProfile:output_type -> aiproxer.backendplugin.v1.ResolveProfileResponse
+	49,  // 160: aiproxer.backendplugin.v1.BackendPlugin.ListModels:output_type -> aiproxer.backendplugin.v1.ListModelsResponse
+	52,  // 161: aiproxer.backendplugin.v1.BackendPlugin.CountTokens:output_type -> aiproxer.backendplugin.v1.CountTokensResponse
+	54,  // 162: aiproxer.backendplugin.v1.BackendPlugin.FinalizeBilling:output_type -> aiproxer.backendplugin.v1.FinalizeBillingResponse
+	45,  // 163: aiproxer.backendplugin.v1.BackendPlugin.RenewPromptCache:output_type -> aiproxer.backendplugin.v1.RenewPromptCacheResponse
+	47,  // 164: aiproxer.backendplugin.v1.BackendPlugin.ReleasePromptCache:output_type -> aiproxer.backendplugin.v1.ReleasePromptCacheResponse
+	83,  // 165: aiproxer.backendplugin.v1.BackendPlugin.Execute:output_type -> aiproxer.backendplugin.v1.ExecuteServerFrame
+	86,  // 166: aiproxer.backendplugin.v1.BackendPlugin.Health:output_type -> aiproxer.backendplugin.v1.HealthResponse
+	88,  // 167: aiproxer.backendplugin.v1.BackendPlugin.GracefulShutdown:output_type -> aiproxer.backendplugin.v1.GracefulShutdownResponse
+	155, // [155:168] is the sub-list for method output_type
+	142, // [142:155] is the sub-list for method input_type
+	142, // [142:142] is the sub-list for extension type_name
+	142, // [142:142] is the sub-list for extension extendee
+	0,   // [0:142] is the sub-list for field type_name
 }
 
 func init() { file_backendplugin_v1_backend_proto_init() }

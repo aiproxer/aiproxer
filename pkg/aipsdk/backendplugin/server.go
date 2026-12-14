@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	backendpluginv1 "github.com/aiproxer/aiproxer/api/backendplugin/v1"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/promptcache"
@@ -33,11 +34,29 @@ type GRPCServer struct {
 	PluginOffer ProtocolOffer
 	Service     Service
 
-	mu           sync.Mutex
-	leaseCond    *sync.Cond
-	status       HealthResponse
-	negotiations map[string]Negotiation
-	instances    map[string]*trackedInstance
+	mu             sync.Mutex
+	leaseCond      *sync.Cond
+	status         HealthResponse
+	negotiations   map[string]pendingNegotiation
+	negotiationSeq uint64
+	instances      map[string]*trackedInstance
+}
+
+// pendingNegotiationTTL bounds how long a minted negotiation token stays
+// redeemable. Orphaned tokens (host crash or cancel between Negotiate and
+// Configure) are pruned on later Negotiate calls and refused at Configure.
+const pendingNegotiationTTL = 5 * time.Minute
+
+// maxPendingNegotiations bounds tokens retained awaiting Configure; excess
+// tokens evict the oldest minted first.
+const maxPendingNegotiations = 256
+
+type pendingNegotiation struct {
+	negotiation Negotiation
+	mintedAt    time.Time
+	// seq is the mint order under s.mu; eviction follows it exactly,
+	// unlike mintedAt, which coarse clocks can tie.
+	seq uint64
 }
 
 type trackedInstance struct {
@@ -55,7 +74,7 @@ func NewGRPCServer(offer ProtocolOffer, svc Service) *GRPCServer {
 		PluginOffer:  offer,
 		Service:      svc,
 		status:       HealthResponse{Serving: true},
-		negotiations: make(map[string]Negotiation),
+		negotiations: make(map[string]pendingNegotiation),
 		instances:    make(map[string]*trackedInstance),
 	}
 	s.leaseCond = sync.NewCond(&s.mu)
@@ -87,14 +106,46 @@ func (s *GRPCServer) Negotiate(ctx context.Context, req *backendpluginv1.Negotia
 		return nil, status.Error(codes.Internal, err.Error())
 	}
 	neg.NegotiationToken = token
-	s.mu.Lock()
-	s.negotiations[token] = neg
-	s.mu.Unlock()
+	// Convert before mutating pending state so a conversion failure cannot
+	// evict an unrelated valid token.
 	resp, convErr := NegotiationToNegotiateResponse(neg)
 	if convErr != nil {
 		return nil, status.Error(codes.InvalidArgument, convErr.Error())
 	}
+	s.mu.Lock()
+	now := time.Now()
+	s.pruneExpiredNegotiationsLocked(now)
+	for len(s.negotiations) >= maxPendingNegotiations {
+		s.evictOldestNegotiationLocked()
+	}
+	s.negotiationSeq++
+	s.negotiations[token] = pendingNegotiation{negotiation: neg, mintedAt: now, seq: s.negotiationSeq}
+	s.mu.Unlock()
 	return resp, nil
+}
+
+// pruneExpiredNegotiationsLocked drops tokens past their TTL. Caller holds s.mu.
+func (s *GRPCServer) pruneExpiredNegotiationsLocked(now time.Time) {
+	for token, pending := range s.negotiations {
+		if now.Sub(pending.mintedAt) >= pendingNegotiationTTL {
+			delete(s.negotiations, token)
+		}
+	}
+}
+
+// evictOldestNegotiationLocked drops the token minted first (lowest seq).
+// Caller holds s.mu.
+func (s *GRPCServer) evictOldestNegotiationLocked() {
+	var oldest string
+	var oldestSeq uint64
+	for token, pending := range s.negotiations {
+		if oldest == "" || pending.seq < oldestSeq {
+			oldest, oldestSeq = token, pending.seq
+		}
+	}
+	if oldest != "" {
+		delete(s.negotiations, oldest)
+	}
 }
 
 // Describe returns the plugin descriptor.
@@ -123,11 +174,17 @@ func (s *GRPCServer) Configure(ctx context.Context, req *backendpluginv1.Configu
 		return nil, status.Error(codes.FailedPrecondition, ErrNegotiationRequired.Error())
 	}
 	s.mu.Lock()
-	neg, ok := s.negotiations[token]
+	pending, ok := s.negotiations[token]
 	if !ok {
 		s.mu.Unlock()
 		return nil, status.Error(codes.FailedPrecondition, ErrUnknownNegotiationToken.Error())
 	}
+	if time.Since(pending.mintedAt) >= pendingNegotiationTTL {
+		delete(s.negotiations, token)
+		s.mu.Unlock()
+		return nil, status.Error(codes.FailedPrecondition, ErrUnknownNegotiationToken.Error())
+	}
+	neg := pending.negotiation
 	instanceID := ""
 	if req != nil {
 		instanceID = req.GetInstanceId()

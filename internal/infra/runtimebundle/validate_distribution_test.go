@@ -59,7 +59,7 @@ func TestValidateDistribution_NilGuards(t *testing.T) {
 
 // TestValidateDistribution_OneStrictLoad proves ValidateDistribution reads the
 // effective snapshot exactly once, including a controlled A/B disagreement
-// (TOCTOU dual-load pattern mirroring one_snapshot_toctou_red_test.go).
+// (TOCTOU dual-load pattern mirroring one_snapshot_toctou_test.go).
 func TestValidateDistribution_OneStrictLoad(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -251,6 +251,9 @@ func TestValidateDistribution_ComposeFailureClosesProcessAndTracingWithoutRollba
 // failure through the real production transaction (validateDistributionFaulting)
 // and asserts acquire/cleanup evidence in deterministic reverse order.
 func TestValidateDistribution_StageFaultMatrix(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipped in short mode (slow); run without -short for full coverage")
+	}
 	t.Parallel()
 	in := validDistributionInput(dogfoodConfigPath(t))
 

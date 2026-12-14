@@ -11,6 +11,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/aiproxer/aiproxer/internal/infra/osidentity"
+	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
 func prefixDecisions(t *testing.T, reg *prometheus.Registry) map[string]float64 {
@@ -55,6 +56,9 @@ func TestPrefixReuseHTTP_DiagnosticsReflectRealDecodeDecisions(t *testing.T) {
 	f := newPrefixHTTPFixture(t, prefixHTTPPolicy, func(f *prefixHTTPFixture) {
 		f.cfg.Server.PrefixReuse.MaxEntries = 1
 		f.cfg.Server.PrefixReuse.MemoryBudgetBytes = 4096
+		// This test pins heap-retention refusal diagnostics; keep the fixture
+		// on the heap path instead of the slab-backed default.
+		f.cfg.Server.PrefixReuse.RetainedBudgetBytes = 0
 		// The local-noop principal id is the OS username by default, and its
 		// length is charged into every retained scope key. Pin it so the
 		// tight byte budget above has the same margin on every platform.
@@ -95,14 +99,14 @@ func TestPrefixReuseHTTP_DiagnosticsReflectRealDecodeDecisions(t *testing.T) {
 	if got["probe_count"] == 0 || got["probe_sum"] <= 0 {
 		t.Fatalf("real probes require nonempty positive-duration samples: %v", got)
 	}
-	if len(f.calls) != 4 || f.calls[1].Messages[0].Parts[0].Text != "original" || f.calls[2].Messages[0].Parts[0].Text != "private changed history" {
+	if len(f.calls) != 4 || aipapi.NormalizedItems(f.calls[1])[0].Content[0].Text != "original" || aipapi.NormalizedItems(f.calls[2])[0].Content[0].Text != "private changed history" {
 		t.Fatal("diagnostics changed execution/fallback history")
 	}
 	if rec := f.post(t, strings.Replace(prefixHTTPSeed, "original", strings.Repeat("x", 8192), 1), one.Header()); rec.Code != 200 {
 		t.Fatalf("heap refusal changed ordinary admission: %d", rec.Code)
 	}
 	got = prefixDecisions(t, f.ps.Metrics.Registry)
-	if got["budget"] == 0 || got["aip_prefix_reuse_charged_entries"] != 1 || got["evicted"] != 2 || got["aip_prefix_reuse_charged_bytes"] <= 0 || len(f.calls) != 5 || len(f.calls[4].Messages[0].Parts[0].Text) != 8192 {
+	if got["budget"] == 0 || got["aip_prefix_reuse_charged_entries"] != 1 || got["evicted"] != 2 || got["aip_prefix_reuse_charged_bytes"] <= 0 || len(f.calls) != 5 || len(aipapi.NormalizedItems(f.calls[4])[0].Content[0].Text) != 8192 {
 		t.Fatalf("heap refusal was hidden, leaked or changed current content: %v", got)
 	}
 }

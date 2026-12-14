@@ -27,15 +27,20 @@ func benchmarkStateMachine(b *testing.B) *StateMachine {
 }
 
 // BenchmarkProcessTextDeltaStream reports the amortized cost of one canonical
-// text delta in a streaming response.
+// text delta in a streaming response. It uses the append variant with a
+// reused scratch slice, mirroring driveStateMachine's synchronous
+// consumption in the frontend.
 func BenchmarkProcessTextDeltaStream(b *testing.B) {
 	const deltasPerStream = 256
 	ev := aipapi.Event{Kind: aipapi.EventTextDelta, Delta: "hello world delta chunk"}
 	b.ReportAllocs()
 	for b.Loop() {
 		sm := benchmarkStateMachine(b)
+		var scratch []StreamEvent
 		for range deltasPerStream {
-			if _, err := sm.ProcessCanonicalEvent(ev); err != nil {
+			var err error
+			scratch, err = sm.ProcessCanonicalEventAppend(scratch, ev)
+			if err != nil {
 				b.Fatal(err)
 			}
 		}
@@ -50,8 +55,11 @@ func BenchmarkProcessTextDeltaEscapedStream(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
 		sm := benchmarkStateMachine(b)
+		var scratch []StreamEvent
 		for range deltasPerStream {
-			if _, err := sm.ProcessCanonicalEvent(ev); err != nil {
+			var err error
+			scratch, err = sm.ProcessCanonicalEventAppend(scratch, ev)
+			if err != nil {
 				b.Fatal(err)
 			}
 		}

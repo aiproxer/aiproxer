@@ -19,13 +19,9 @@ func TestSystemInMessages_KeepsRoleAndPosition(t *testing.T) {
 	t.Parallel()
 	call := aipapi.Call{
 		Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("stable instruction")}}},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("U1")}},
-			{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("mid-system")}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("A1")}},
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("U2")}},
-		},
+		Items:        []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "U1"}}}, {Kind: aipapi.ItemKindMessage, ID: "m2", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleSystem, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "mid-system"}}}, {Kind: aipapi.ItemKindMessage, ID: "m3", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "A1"}}}, {Kind: aipapi.ItemKindMessage, ID: "m4", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "U2"}}}},
 	}
+	call = orderedCall(t, call)
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Backend: "anthropic", Model: "claude-sonnet-5-5"}}
 	p, err := anthropicmessages.ParamsForCall(&call, cand)
 	if err != nil {
@@ -62,41 +58,50 @@ func TestSystemInMessages_KeepsRoleAndPosition(t *testing.T) {
 func TestSystemInMessages_PlacementViolationsRefused(t *testing.T) {
 	t.Parallel()
 
+	msgItem := func(id string, role aipapi.Role, texts ...string) aipapi.Item {
+		content := make([]aipapi.ContentPart, 0, len(texts))
+		for _, text := range texts {
+			content = append(content, aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: text})
+		}
+		item := aipapi.Item{Kind: aipapi.ItemKindMessage, ID: id, Status: aipapi.ItemStatusCompleted, Role: role, Content: content}
+		if role == aipapi.RoleSystem {
+			item.MessageEnvelope = &aipapi.MessageEnvelope{GroupID: "mid-system-" + id, Index: 0, Count: 1, Origin: aipapi.MessageOriginMessages, Role: role}
+		}
+		return item
+	}
 	cases := []struct {
-		name     string
-		messages []aipapi.Message
-		wantErr  string
+		name    string
+		items   []aipapi.Item
+		wantErr string
 	}{
 		{
-			name: "system as the only turn",
-			messages: []aipapi.Message{
-				{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("S")}},
-			},
+			name:    "system as the only turn",
+			items:   []aipapi.Item{msgItem("m1", aipapi.RoleSystem, "S")},
 			wantErr: "cannot be the first message",
 		},
 		{
 			name: "system right after an assistant turn",
-			messages: []aipapi.Message{
-				{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("U1")}},
-				{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("A1")}},
-				{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("S")}},
+			items: []aipapi.Item{
+				msgItem("m1", aipapi.RoleUser, "U1"),
+				msgItem("m2", aipapi.RoleAssistant, "A1"),
+				msgItem("m3", aipapi.RoleSystem, "S"),
 			},
 			wantErr: "must follow a user message",
 		},
 		{
 			name: "system followed by a user turn",
-			messages: []aipapi.Message{
-				{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("U1")}},
-				{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("S")}},
-				{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("U2")}},
+			items: []aipapi.Item{
+				msgItem("m1", aipapi.RoleUser, "U1"),
+				msgItem("m2", aipapi.RoleSystem, "S"),
+				msgItem("m3", aipapi.RoleUser, "U2"),
 			},
 			wantErr: "must be followed by an assistant turn or end the request",
 		},
 		{
 			name: "system carrying a non-text part",
-			messages: []aipapi.Message{
-				{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("U1")}},
-				{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("S"), {Kind: aipapi.PartImageRef, ImageRef: "data:image/png;base64,AAA"}}},
+			items: []aipapi.Item{
+				msgItem("m1", aipapi.RoleUser, "U1"),
+				{Kind: aipapi.ItemKindMessage, ID: "m2", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleSystem, MessageEnvelope: &aipapi.MessageEnvelope{GroupID: "mid-system-m2", Index: 0, Count: 1, Origin: aipapi.MessageOriginMessages, Role: aipapi.RoleSystem}, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "S"}, {Kind: aipapi.ContentPartImageRef, ImageRef: "data:image/png;base64,AAA"}}},
 			},
 			wantErr: "system message supports text parts only",
 		},
@@ -105,7 +110,7 @@ func TestSystemInMessages_PlacementViolationsRefused(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			call := aipapi.Call{Messages: tc.messages}
+			call := aipapi.Call{Items: tc.items}
 			cand := routing.AttemptCandidate{Primary: routing.Primary{Backend: "anthropic", Model: "claude-sonnet-5-5"}}
 			_, err := anthropicmessages.ParamsForCall(&call, cand)
 			if err == nil {
@@ -135,8 +140,9 @@ func TestSystemInInstructions_StillMapsToSystemBlocks(t *testing.T) {
 			{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("stable instruction")}},
 			{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("steering stable")}},
 		},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("U1")}}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "U1"}}}},
 	}
+	call = orderedCall(t, call)
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Backend: "anthropic", Model: "claude-3-5-sonnet"}}
 	p, err := anthropicmessages.ParamsForCall(&call, cand)
 	if err != nil {

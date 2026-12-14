@@ -82,9 +82,12 @@ func TestStateMachine_RollbackJournalIsReused(t *testing.T) {
 	requireClearedCheckpoints(t, journal.toolChanges)
 	require.Equal(t, beforeSeq, sm.sequenceNum)
 	require.NotEqual(t, StateTerminal, sm.state)
-	require.Equal(t, "committed", sm.textBuilders[1].String())
-	require.Equal(t, `{"x":1}`, sm.toolArgBuilders[2].String())
-	require.Equal(t, 2, sm.activeToolCalls["call_journal"])
+	// Trajectory indexes: 0 = complete reasoning part, 1 = reasoning delta
+	// item (a delta after a complete part opens its own item), 2 = message,
+	// 3 = tool call.
+	require.Equal(t, "committed", sm.textBuilders[2].String())
+	require.Equal(t, `{"x":1}`, sm.toolArgBuilders[3].String())
+	require.Equal(t, 3, sm.activeToolCalls["call_journal"])
 
 	sm.limits.MaxResourceSizeBytes = originalLimit
 	events, err = sm.ProcessCanonicalEvent(finish)
@@ -93,6 +96,63 @@ func TestStateMachine_RollbackJournalIsReused(t *testing.T) {
 	require.Equal(t, "response.completed", events[len(events)-1].Type)
 	require.Equal(t, StateTerminal, sm.state)
 	require.Nil(t, sm.tx)
+}
+
+// TestStateMachine_SteadyTextDeltaFastPathRollback pins the journal-free
+// steady-state text-delta path to snapshot semantics: a rejected delta
+// (resource or event-count limit) leaves builder, counters, and sequence
+// untouched, and the next accepted delta continues the sequence.
+func TestStateMachine_SteadyTextDeltaFastPathRollback(t *testing.T) {
+	t.Parallel()
+	newSteady := func() *StateMachine {
+		sm := NewStateMachine(EnvelopeMetadata{ResponseID: "resp_steady"}, aipapi.GenerationOptions{})
+		_, err := sm.ProcessCanonicalEvent(aipapi.Event{Kind: aipapi.EventResponseStarted})
+		require.NoError(t, err)
+		_, err = sm.ProcessCanonicalEvent(aipapi.Event{Kind: aipapi.EventMessageStarted})
+		require.NoError(t, err)
+		_, err = sm.ProcessCanonicalEvent(aipapi.Event{Kind: aipapi.EventTextDelta, Delta: "committed"})
+		require.NoError(t, err)
+		return sm
+	}
+
+	// Resource-limit rejection.
+	sm := newSteady()
+	builder := sm.textBuilders[sm.activeItemIdx]
+	require.NotNil(t, builder)
+	seq, count, bytes := sm.sequenceNum, sm.eventCount, sm.resourceBytes
+	origLimit := sm.limits.MaxResourceSizeBytes
+	sm.limits.MaxResourceSizeBytes = sm.resourceBytes
+	var scratch []StreamEvent
+	events, err := sm.ProcessCanonicalEventAppend(scratch, aipapi.Event{Kind: aipapi.EventTextDelta, Delta: "rejected"})
+	require.ErrorIs(t, err, ErrLimitExceeded)
+	require.Empty(t, events)
+	require.Equal(t, "committed", builder.String())
+	require.Equal(t, seq, sm.sequenceNum)
+	require.Equal(t, count, sm.eventCount)
+	require.Equal(t, bytes, sm.resourceBytes)
+	require.False(t, sm.txActive)
+
+	sm.limits.MaxResourceSizeBytes = origLimit
+	events, err = sm.ProcessCanonicalEventAppend(scratch, aipapi.Event{Kind: aipapi.EventTextDelta, Delta: "rejected"})
+	require.NoError(t, err)
+	require.Len(t, events, 1)
+	require.Equal(t, "response.output_text.delta", events[0].Type)
+	require.Equal(t, seq, events[0].SequenceNumber)
+	require.Equal(t, "rejected", events[0].Delta)
+	require.Equal(t, "committedrejected", builder.String())
+
+	// Event-count rejection.
+	sm = newSteady()
+	builder = sm.textBuilders[sm.activeItemIdx]
+	seq, count, bytes = sm.sequenceNum, sm.eventCount, sm.resourceBytes
+	sm.limits.MaxEventCount = sm.eventCount
+	events, err = sm.ProcessCanonicalEventAppend(nil, aipapi.Event{Kind: aipapi.EventTextDelta, Delta: "rejected"})
+	require.ErrorIs(t, err, ErrLimitExceeded)
+	require.Empty(t, events)
+	require.Equal(t, "committed", builder.String())
+	require.Equal(t, seq, sm.sequenceNum)
+	require.Equal(t, count, sm.eventCount)
+	require.Equal(t, bytes, sm.resourceBytes)
 }
 
 func requireClearedCheckpoints[T any](t *testing.T, checkpoints []T) {

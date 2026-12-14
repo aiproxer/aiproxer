@@ -1,11 +1,51 @@
 package reasoningpreservation_test
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/aiproxer/aiproxer/internal/plugins/features/reasoningpreservation"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
+
+func legacyMessagesToItems(msgs []aipapi.Message) []aipapi.Item {
+	items := make([]aipapi.Item, 0, len(msgs))
+	for i, m := range msgs {
+		content := make([]aipapi.ContentPart, 0, len(m.Parts))
+		for _, p := range m.Parts {
+			switch p.Kind {
+			case aipapi.PartText:
+				content = append(content, aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: p.Text, TextBlob: p.TextBlob})
+			case aipapi.PartRefusal:
+				content = append(content, aipapi.ContentPart{Kind: aipapi.ContentPartRefusal, Refusal: p.Text, RefusalBlob: p.TextBlob, ChatRefusalContent: p.ChatRefusalContent})
+			case aipapi.PartImageRef:
+				cp := aipapi.ContentPart{Kind: aipapi.ContentPartImageRef, ImageRef: p.ImageRef, ImageMIME: p.ImageMIME}
+				if len(p.Content) > 0 {
+					cp.Annotation = &aipapi.AnnotationPart{Type: "image_detail", Data: p.Content}
+				}
+				content = append(content, cp)
+			case aipapi.PartFileRef:
+				content = append(content, aipapi.ContentPart{Kind: aipapi.ContentPartFileRef, FileRef: p.FileRef, FileMIME: p.FileMIME, FileName: p.FileName})
+			case aipapi.PartReasoning:
+				content = append(content, aipapi.ContentPart{Kind: aipapi.ContentPartReasoning, Reasoning: p.Reasoning})
+			case aipapi.PartToolResult:
+				content = append(content, aipapi.ContentPart{Kind: aipapi.ContentPartToolResult, Text: p.Text, TextBlob: p.TextBlob})
+			case aipapi.PartJSON:
+				cp := aipapi.ContentPart{Kind: aipapi.ContentPartJSON, Text: string(p.Content)}
+				if len(p.Content) > 0 {
+					cp.Annotation = &aipapi.AnnotationPart{Type: "json_content", Data: p.Content}
+				}
+				content = append(content, cp)
+			default:
+				if p.Text != "" {
+					content = append(content, aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: p.Text})
+				}
+			}
+		}
+		items = append(items, aipapi.Item{Kind: aipapi.ItemKindMessage, ID: fmt.Sprintf("msg-%d", i), Status: aipapi.ItemStatusCompleted, Role: m.Role, Content: content})
+	}
+	return items
+}
 
 func classifyTurns(t *testing.T, messages []aipapi.Message, artifacts []reasoningpreservation.TurnArtifact) []reasoningpreservation.ClassifiedTurn {
 	t.Helper()
@@ -16,7 +56,7 @@ func classifyTurns(t *testing.T, messages []aipapi.Message, artifacts []reasonin
 		}
 		proj = append(proj, m)
 	}
-	call := &aipapi.Call{Items: aipapi.NormalizedItems(aipapi.Call{Messages: proj})}
+	call := &aipapi.Call{Items: legacyMessagesToItems(proj)}
 	res, err := reasoningpreservation.RestoreMissingReasoning(reasoningpreservation.RestoreInput{
 		Action:    reasoningpreservation.ActionObserve,
 		Call:      call,

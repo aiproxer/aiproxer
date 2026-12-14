@@ -26,6 +26,7 @@ Operators must observe the explicit boundary between catalog API-key profiles an
 - **Alibaba / Qwen:** API-key profiles `alibaba*` / DashScope (`kind: provider-profile`) vs. `qwen-oauth` connector (`kind: qwen-oauth`, plugin `com.aiproxer.backend.qwenoauth`) vs. `alibaba-token-plan-intl` (dedicated in-process backend).
 - **Anthropic / Claude:** In-process `anthropic` API-key backend vs. your own subscription through the official Claude Code runtime ([`claudeagentacp`](claude-agent-acp-backend.md), personal single-user use). A raw `claude-subscription` / `anthropic-oauth` bridge is [unsupported-by-policy](backend-plugins/unsupported.md).
 - **Google / Gemini:** In-process `gemini` API-key backend vs. `vertex` connector (`kind: vertex`, using Google Cloud IAM / OAuth2).
+- **Meta AI:** dedicated in-process `meta-ai` backend (`META_AI_API_KEY`, Responses-flavored Meta Model API at `https://api.meta.ai/v1` with `GET /models` enumeration filtered to the Muse text models). The former data-driven `meta` profile was removed when this backend landed; migrate `profile: meta` rows to `kind: meta-ai` and rename `META_MODEL_API_KEY` to `META_AI_API_KEY`.
 
 > [!IMPORTANT]
 > **ACP is outside this feature.**
@@ -178,11 +179,11 @@ To prevent credential leaks or unintended billing crossover between global and r
 ## Dedicated Products (Not Profile Collisions)
 
 The provider profile catalog explicitly forbids profile collisions with dedicated built-in backends or external connectors:
-- Dedicated built-in / connectors: `openrouter`, `nvidia`, `huggingface`, `opencode-go`, `opencode-zen`, `openai-codex`, `commandcode-*`, `ollama*`, `lmstudio`, `vllm`, `alibaba-token-plan-intl`.
+- Dedicated built-in / connectors: `openrouter`, `nvidia`, `huggingface`, `opencode-go`, `opencode-zen`, `openai-codex`, `commandcode-*`, `ollama*`, `lmstudio`, `vllm`, `alibaba-token-plan-intl`, `meta-ai`.
 
 ## Supported First-Class Provider Profiles
 
-The catalog contains **145** standard profiles:
+The catalog contains **144** standard profiles:
 
 | Profile ID | Protocol Family | Status | Base Endpoint | Credential Env Var | Inventory | Region / Plan Notes | Capability Caveats |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -191,7 +192,6 @@ The catalog contains **145** standard profiles:
 | `digitalocean` | openai-responses-compatible | Responses-First | `https://inference.do-ai.run/v1` | `DIGITALOCEAN_ACCESS_TOKEN` | Family default | Standard hosted API | Tools + streaming; disabled: vision, documents, reasoning, parallel_tool_calls |
 | `vercel-ai-gateway` | openai-responses-compatible | Responses-First | `https://ai-gateway.vercel.sh/v1` | `AI_GATEWAY_API_KEY` | Family default | Standard hosted API | Tools + streaming; disabled: vision, documents, reasoning, parallel_tool_calls |
 | `requesty` | openai-responses-compatible | Responses-First | `https://router.requesty.ai/v1` | `REQUESTY_API_KEY` | Family default | Standard hosted API | Tools + streaming; disabled: vision, documents, reasoning, parallel_tool_calls |
-| `meta` | openai-responses-compatible | Responses-First | `https://api.meta.ai/v1` | `META_MODEL_API_KEY` | Family default | Standard hosted API | Tools + streaming; disabled: vision, documents, reasoning, parallel_tool_calls |
 | `deepseek-responses` | openai-responses-compatible | Preferred (Responses) | `https://api.deepseek.com` | `DEEPSEEK_API_KEY` | Static: deepseek-v4-flash | Standard hosted API | Tools + streaming; disabled: vision, documents, parallel_tool_calls; quirk: openai.responses.tool_output_adjacency |
 | `deepseek-openai` | openai-chat-compatible | Supplemental (Chat) | `https://api.deepseek.com` | `DEEPSEEK_API_KEY` | Family default | Standard hosted API | Tools + streaming; disabled: vision, documents, parallel_tool_calls; quirk: openai.chat.reasoning_content_on_tool_calls |
 | `scaleway-responses` | openai-responses-compatible | Preferred (Responses) | `https://api.scaleway.ai/v1` | `SCW_SECRET_KEY` | Static: openai/gpt-oss-120b:fp4, openai/gpt-oss-20b:fp4 | Standard hosted API | Tools + streaming; disabled: vision, documents, reasoning, parallel_tool_calls |

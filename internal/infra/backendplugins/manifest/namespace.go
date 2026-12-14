@@ -52,6 +52,7 @@ func canonicalCredentialNamespaces() []canonicalEntry {
 		entry("anthropic", "ANTHROPIC_API_KEY", key, apiKey, quota, "anthropic", ""),
 		entry("gemini", "GEMINI_API_KEY", key, apiKey, quota, "gemini", ""),
 		entry("alibaba-token-plan-intl", "ALIBABA_TOKEN_PLAN_API_KEY", key, apiKey, quota, "alibaba-token-plan", ""),
+		entry("meta-ai", "META_AI_API_KEY", key, apiKey, quota, "meta-ai", ""),
 		// Executable inference connectors: bearer-key cohort.
 		entry("openrouter", "OPENROUTER_API_KEY", key, apiKey, quota, "openrouter", ""),
 		entry("nvidia", "NVIDIA_API_KEY", key, apiKey, quota, "nvidia", ""),

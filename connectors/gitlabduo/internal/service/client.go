@@ -35,6 +35,22 @@ func (c *Client) getHTTPClient() *http.Client {
 	return http.DefaultClient
 }
 
+// streamingHTTPClient returns a shallow copy of client with Timeout cleared
+// for long-lived SSE exchanges: http.Client.Timeout bounds the whole
+// exchange including body reads, so a streaming response read event by
+// event would die at the timeout even while events keep arriving. The copy
+// shares Transport, Jar, and CheckRedirect with the shared client, which
+// is never mutated, so unary calls on it keep their whole-body timeout.
+// Nil and already-zero-timeout clients pass through unchanged.
+func streamingHTTPClient(client *http.Client) *http.Client {
+	if client == nil || client.Timeout == 0 {
+		return client
+	}
+	clone := *client
+	clone.Timeout = 0
+	return &clone
+}
+
 // StaticModels returns the agentic chat models documented at the pin.
 func StaticModels() []backendplugin.ModelDescriptor {
 	return []backendplugin.ModelDescriptor{
@@ -381,66 +397,81 @@ type messageItem struct {
 	Content string `json:"content"`
 }
 
-func extractMessages(call aipapi.Call, inv backendplugin.Invocation) ([]messageItem, string) {
+// legacyViewForCall derives the adapter-local legacy view for one wire
+// The call is normalized to item authority on a local copy, then goes
+// through checked projection, so unrepresentable items are rejected
+// before any upstream I/O. The view is never retained.
+func legacyViewForCall(call aipapi.Call) (aipapi.LegacyProjectionResult, error) {
+	target := aipapi.DefaultLegacyProjectionTarget(nil, aipapi.ReasoningReplaySupport{})
+	target.SupportedExtensions = []aipapi.ExtensionRequirement{aipapi.AutomaticCacheControlRequirement(), aipapi.OrderedCacheBreakpointRequirement()}
+	normalized := call
+	if !normalized.HasItemAuthority() && normalized.Decision == nil && len(aipapi.NormalizedItems(normalized)) > len(normalized.Instructions) {
+		adapted, err := aipapi.AdaptCallForCandidate(normalized, aipapi.LegacyProjectionTarget{
+			Caps:                     aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems, aipapi.CapabilityOpaqueExtensions),
+			SupportedExtensions:      target.SupportedExtensions,
+			SupportsOpaqueExtensions: true,
+		})
+		if err != nil {
+			return aipapi.LegacyProjectionResult{}, fmt.Errorf("gitlab-duo: project ordered call: %w", err)
+		}
+		normalized = adapted
+		if !normalized.HasItemAuthority() {
+			return aipapi.LegacyProjectionResult{}, fmt.Errorf("gitlab-duo: project ordered call: %w", &aipapi.ValidationError{Field: "Messages", Message: "at least one message is required"})
+		}
+	}
+	if !normalized.HasItemAuthority() {
+		return aipapi.LegacyProjectionResult{Instructions: normalized.Instructions}, nil
+	}
+	if len(normalized.SemanticExtensions) > 0 {
+		if err := aipapi.CheckProjectionFeasibility(normalized, target); err != nil {
+			return aipapi.LegacyProjectionResult{}, fmt.Errorf("gitlab-duo: project ordered call: %w", err)
+		}
+		normalized.SemanticExtensions = nil
+	}
+	view, err := aipapi.ProjectItemsToLegacyView(normalized, target)
+	if err != nil {
+		return aipapi.LegacyProjectionResult{}, fmt.Errorf("gitlab-duo: project ordered call: %w", err)
+	}
+	return view, nil
+}
+
+func extractMessages(call aipapi.Call) ([]messageItem, string, error) {
+	view, err := legacyViewForCall(call)
+	if err != nil {
+		return nil, "", err
+	}
 	var items []messageItem
 	var systemPrompt string
 
-	if len(call.Messages) > 0 {
-		for _, m := range call.Messages {
-			if m.Role == aipapi.RoleSystem {
-				for _, p := range m.Parts {
-					if p.Kind == aipapi.PartText {
-						if systemPrompt != "" {
-							systemPrompt += "\n\n"
-						}
-						systemPrompt += p.Text
-					}
-				}
-				continue
-			}
-			role := "user"
-			if m.Role == aipapi.RoleAssistant {
-				role = "assistant"
-			}
-			var sb strings.Builder
+	for _, m := range append(append([]aipapi.Message(nil), view.Instructions...), view.Messages...) {
+		if m.Role == aipapi.RoleSystem {
 			for _, p := range m.Parts {
 				if p.Kind == aipapi.PartText {
-					sb.WriteString(p.Text)
-				}
-			}
-			items = append(items, messageItem{Role: role, Content: sb.String()})
-		}
-	} else {
-		for _, m := range inv.Messages {
-			if m.Role == backendplugin.RoleSystem {
-				for _, p := range m.Parts {
-					if p.Kind == backendplugin.PartKindText && p.Text != nil {
-						if systemPrompt != "" {
-							systemPrompt += "\n\n"
-						}
-						systemPrompt += *p.Text
+					if systemPrompt != "" {
+						systemPrompt += "\n\n"
 					}
-				}
-				continue
-			}
-			role := "user"
-			if m.Role == backendplugin.RoleAssistant {
-				role = "assistant"
-			}
-			var sb strings.Builder
-			for _, p := range m.Parts {
-				if p.Kind == backendplugin.PartKindText && p.Text != nil {
-					sb.WriteString(*p.Text)
+					systemPrompt += p.Text
 				}
 			}
-			items = append(items, messageItem{Role: role, Content: sb.String()})
+			continue
 		}
+		role := "user"
+		if m.Role == aipapi.RoleAssistant {
+			role = "assistant"
+		}
+		var sb strings.Builder
+		for _, p := range m.Parts {
+			if p.Kind == aipapi.PartText {
+				sb.WriteString(p.Text)
+			}
+		}
+		items = append(items, messageItem{Role: role, Content: sb.String()})
 	}
 
 	if len(items) == 0 {
 		items = append(items, messageItem{Role: "user", Content: "Hello"})
 	}
-	return items, systemPrompt
+	return items, systemPrompt, nil
 }
 
 func (c *Client) executeAnthropic(ctx context.Context, da DirectAccessToken, backendModel string, inv backendplugin.Invocation, call aipapi.Call) (aipapi.ManagedEventStream, error) {
@@ -449,7 +480,10 @@ func (c *Client) executeAnthropic(ctx context.Context, da DirectAccessToken, bac
 
 	isStreaming := inv.DeliveryMode != string(aipapi.DeliveryModeNonStreaming)
 
-	msgs, systemPrompt := extractMessages(call, inv)
+	msgs, systemPrompt, err := extractMessages(call)
+	if err != nil {
+		return nil, err
+	}
 
 	reqPayload := map[string]any{
 		"model":      backendModel,
@@ -480,7 +514,11 @@ func (c *Client) executeAnthropic(ctx context.Context, da DirectAccessToken, bac
 		req.Header.Set(k, v)
 	}
 
-	resp, err := c.getHTTPClient().Do(req)
+	httpClient := c.getHTTPClient()
+	if isStreaming {
+		httpClient = streamingHTTPClient(httpClient)
+	}
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("gitlab-duo: messages request: %w", err)
 	}
@@ -504,7 +542,7 @@ func (c *Client) executeAnthropic(ctx context.Context, da DirectAccessToken, bac
 		for k, v := range da2.Headers {
 			req2.Header.Set(k, v)
 		}
-		resp, err = c.getHTTPClient().Do(req2)
+		resp, err = httpClient.Do(req2)
 		if err != nil {
 			return nil, fmt.Errorf("gitlab-duo: retry messages request: %w", err)
 		}
@@ -538,7 +576,10 @@ func (c *Client) executeOpenAI(ctx context.Context, da DirectAccessToken, backen
 
 	isStreaming := inv.DeliveryMode != string(aipapi.DeliveryModeNonStreaming)
 
-	msgs, systemPrompt := extractMessages(call, inv)
+	msgs, systemPrompt, err := extractMessages(call)
+	if err != nil {
+		return nil, err
+	}
 	if systemPrompt != "" {
 		msgs = append([]messageItem{{Role: "system", Content: systemPrompt}}, msgs...)
 	}
@@ -568,7 +609,11 @@ func (c *Client) executeOpenAI(ctx context.Context, da DirectAccessToken, backen
 		req.Header.Set(k, v)
 	}
 
-	resp, err := c.getHTTPClient().Do(req)
+	httpClient := c.getHTTPClient()
+	if isStreaming {
+		httpClient = streamingHTTPClient(httpClient)
+	}
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("gitlab-duo: openai proxy request: %w", err)
 	}
@@ -591,7 +636,7 @@ func (c *Client) executeOpenAI(ctx context.Context, da DirectAccessToken, backen
 		for k, v := range da2.Headers {
 			req2.Header.Set(k, v)
 		}
-		resp, err = c.getHTTPClient().Do(req2)
+		resp, err = httpClient.Do(req2)
 		if err != nil {
 			return nil, fmt.Errorf("gitlab-duo: retry openai proxy request: %w", err)
 		}

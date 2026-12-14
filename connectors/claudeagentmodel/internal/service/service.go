@@ -18,7 +18,7 @@ const ConnectorVersion = "0.1.0"
 // descriptorMinor is the latest supported ABI minor. The array length is a
 // compile-time guard that it never regresses below the cancellation-handshake
 // minor the descriptor also advertises.
-const descriptorMinor = backendplugin.ProtocolMinorReasoningEffortValues
+const descriptorMinor = backendplugin.ProtocolMinorRawToolResult
 
 var _ [descriptorMinor - backendplugin.ProtocolMinorCancellationHandshake]struct{}
 
@@ -31,11 +31,12 @@ func New() *Service { return &Service{} }
 
 func (*Service) Describe(context.Context) (backendplugin.PluginDescriptor, error) {
 	return backendplugin.PluginDescriptor{
-		ProtocolMajor: 1,
+		ProtocolMajor: backendplugin.ProtocolMajorV2,
 		// The proxy-owned session id names the conversation a sidecar serves and
 		// binds a parked tool turn to its continuation authority.
 		ProtocolMinor: descriptorMinor,
 		Features: []backendplugin.Feature{
+			{Name: backendplugin.FeatureRawToolResult},
 			{Name: backendplugin.FeatureOrderedItems},
 			{Name: backendplugin.FeatureProxyOwnedSessionID},
 			{Name: backendplugin.FeatureCancellationHandshake},

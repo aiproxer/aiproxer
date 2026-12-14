@@ -147,13 +147,6 @@ func gateAttachValidSurrogate(t *testing.T, cs reasoningpreservation.Compression
 }
 
 func gateCallHasCompressed(call aipapi.Call) bool {
-	for _, m := range call.Messages {
-		for _, p := range m.Parts {
-			if p.Reasoning != nil && p.Reasoning.Text == "compressed" {
-				return true
-			}
-		}
-	}
 	for _, item := range call.Items {
 		if item.Kind == aipapi.ItemKindReasoning && item.Reasoning != nil && item.Reasoning.Reasoning != nil && item.Reasoning.Reasoning.Text == "compressed" {
 			return true
@@ -239,7 +232,7 @@ func TestTDD_Gate_ModesTable(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, request.AttemptContinue, dec.Kind)
 			hasCompressed := gateCallHasCompressed(call)
-			require.Equal(t, tc.wantCompressed, hasCompressed, "mode %s compressed mismatch call=%+v", tc.name, call.Messages)
+			require.Equal(t, tc.wantCompressed, hasCompressed, "mode %s compressed mismatch call=%+v", tc.name, call.Items)
 			snap := tel.Snapshot()
 			require.Equal(t, tc.wantActiveUsed, snap[reasoningpreservation.OutcomeActiveUsed], "mode %s active_used", tc.name)
 			if tc.name == "active" && tc.wantActiveUsed == 1 {

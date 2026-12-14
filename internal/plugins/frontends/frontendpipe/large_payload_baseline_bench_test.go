@@ -245,13 +245,6 @@ func unifiedHandler(b *testing.B, wantSpill bool, hold <-chan struct{}) http.Han
 }
 
 func unifiedHasTextBlob(call aipapi.Call) bool {
-	for _, m := range call.Messages {
-		for _, p := range m.Parts {
-			if p.TextBlob != nil {
-				return true
-			}
-		}
-	}
 	for _, item := range call.Items {
 		for _, p := range item.Content {
 			if p.TextBlob != nil {

@@ -18,9 +18,12 @@ func NewClient(baseURL, apiSecret string, httpClient *http.Client, maxRetries *i
 // extraOpts are appended after base URL, API key, HTTP client, and max retries.
 // An empty apiSecret omits Authorization entirely (compatible-mode no-auth); non-empty
 // secrets including native dummy credentials still set option.WithAPIKey.
+// Clearing AdminAPIKey before APIKey/extraOpts keeps raw Client.Execute calls from
+// falling back to an ambient OPENAI_ADMIN_KEY while preserving explicit Authorization
+// header overrides in extraOpts.
 func NewClientWithOptions(baseURL, apiSecret string, httpClient *http.Client, maxRetries *int, extraOpts []option.RequestOption) openai.Client {
-	opts := make([]option.RequestOption, 0, 4+len(extraOpts))
-	opts = append(opts, option.WithBaseURL(baseURL))
+	opts := make([]option.RequestOption, 0, 5+len(extraOpts))
+	opts = append(opts, option.WithBaseURL(baseURL), option.WithAdminAPIKey(""))
 	if secret := strings.TrimSpace(apiSecret); secret != "" {
 		opts = append(opts, option.WithAPIKey(secret))
 	}

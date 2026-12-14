@@ -283,19 +283,16 @@ type expMeasure struct {
 func expMeasureDocuments(call aipapi.Call, alias, realRoot string) expMeasure {
 	out := expMeasure{shapeKept: true}
 	documents := make([][]byte, 0, 4)
-	for _, msg := range call.Messages {
-		for _, part := range msg.Parts {
-			if part.Kind != aipapi.PartJSON || part.ToolCallID == "" || len(part.Content) == 0 {
-				continue
-			}
-			documents = append(documents, part.Content)
-		}
-	}
-	for _, item := range call.Items {
-		if item.ToolCall == nil || len(item.ToolCall.Arguments) == 0 {
+	for _, item := range aipapi.NormalizedItems(call) {
+		if item.ToolCall != nil && len(item.ToolCall.Arguments) > 0 {
+			documents = append(documents, []byte(item.ToolCall.Arguments))
 			continue
 		}
-		documents = append(documents, []byte(item.ToolCall.Arguments))
+		for _, cp := range item.Content {
+			if cp.Kind == aipapi.ContentPartJSON && cp.Text != "" {
+				documents = append(documents, []byte(cp.Text))
+			}
+		}
 	}
 	out.documents = len(documents)
 	for _, doc := range documents {
@@ -1123,22 +1120,20 @@ func expRun(t *testing.T, scenario expScenario) expRunResult {
 // would pass every counter in this file. The value is returned for comparison only and
 // is never formatted.
 func expFirstSelectedPath(call aipapi.Call) string {
-	for _, msg := range call.Messages {
-		for _, part := range msg.Parts {
-			if part.Kind != aipapi.PartJSON || part.ToolCallID == "" || len(part.Content) == 0 {
-				continue
-			}
-			if selected, ok := expSelectedPathOf(part.Content); ok {
+	for _, item := range aipapi.NormalizedItems(call) {
+		if item.ToolCall != nil && len(item.ToolCall.Arguments) > 0 {
+			if selected, ok := expSelectedPathOf([]byte(item.ToolCall.Arguments)); ok {
 				return selected
 			}
-		}
-	}
-	for _, item := range call.Items {
-		if item.ToolCall == nil || len(item.ToolCall.Arguments) == 0 {
 			continue
 		}
-		if selected, ok := expSelectedPathOf([]byte(item.ToolCall.Arguments)); ok {
-			return selected
+		for _, cp := range item.Content {
+			if cp.Kind != aipapi.ContentPartJSON || cp.Text == "" {
+				continue
+			}
+			if selected, ok := expSelectedPathOf([]byte(cp.Text)); ok {
+				return selected
+			}
 		}
 	}
 	return ""

@@ -39,7 +39,10 @@ type Bundle struct {
 	PromptCacheWriteChurnProm *PromptCacheWriteChurnProm
 	// PromptCacheWriteChurn is initialized by the process owner before publication.
 	PromptCacheWriteChurn *PromptCacheWriteChurn
-	LongContext           usage.Observer
+	// DecodeAdmission exposes the process decode limiter's queue counters;
+	// the process owner installs its stats source before publication.
+	DecodeAdmission *DecodeAdmissionProm
+	LongContext     usage.Observer
 	// SystemPromptLaunchSeq is the process-owned request launch ordinal source
 	// shared by every generation executor. NewBundle creates it once, so a
 	// reload or an overlapping retired generation never restarts the chronology
@@ -98,6 +101,7 @@ func NewBundle(cfg *config.Config, poolStats func() []sql.DBStats, selfDefenseEn
 		QuirkApplied:              RegisterQuirkAppliedProm(r),
 		PromptCacheCollapseProm:   RegisterPromptCacheCollapseProm(r),
 		PromptCacheWriteChurnProm: RegisterPromptCacheWriteChurnProm(r),
+		DecodeAdmission:           RegisterDecodeAdmissionProm(r),
 		SystemPromptLaunchSeq:     runtime.NewRequestLaunchSequence(),
 		sink:                      NewExecutorPromSink(exec),
 		tokenAccountingSink:       NewTokenAccountingPromSink(tok),

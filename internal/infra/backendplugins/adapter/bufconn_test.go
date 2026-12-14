@@ -24,9 +24,9 @@ func TestBufconn_RealServerExecuteWithInvocation(t *testing.T) {
 	t.Parallel()
 	lis := bufconn.Listen(1 << 20)
 	offer := backendplugin.ProtocolOffer{
-		Major: 1, Minor: 0, DisableTransportRetries: true,
+		Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorOrderedItems, DisableTransportRetries: true,
 		Features: []backendplugin.Feature{
-			{Name: "count_tokens"}, {Name: "finalize_billing"},
+			{Name: backendplugin.FeatureOrderedItems}, {Name: "count_tokens"}, {Name: "finalize_billing"},
 		},
 	}
 	gs := grpc.NewServer()
@@ -46,8 +46,8 @@ func TestBufconn_RealServerExecuteWithInvocation(t *testing.T) {
 	client := backendpluginv1.NewBackendPluginClient(conn)
 
 	neg, err := client.Negotiate(context.Background(), &backendpluginv1.NegotiateRequest{
-		HostMajor: 1, HostMinor: 0, DisableTransportRetries: true,
-		HostFeatures: []*backendpluginv1.Feature{{Name: "count_tokens"}, {Name: "finalize_billing"}},
+		HostMajor: backendplugin.ProtocolMajorV2, HostMinor: backendplugin.ProtocolMinorOrderedItems, DisableTransportRetries: true,
+		HostFeatures: []*backendpluginv1.Feature{{Name: backendplugin.FeatureOrderedItems}, {Name: "count_tokens"}, {Name: "finalize_billing"}},
 	})
 	if err != nil || !neg.GetCompatible() {
 		t.Fatalf("negotiate: %+v %v", neg, err)
@@ -61,7 +61,7 @@ func TestBufconn_RealServerExecuteWithInvocation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	sess := host.NewSessionForTesting(client, conn, "buf1", backendplugin.Negotiation{})
+	sess := host.NewSessionForTesting(client, conn, "buf1", backendplugin.Negotiation{Compatible: true, NegotiatedMajor: backendplugin.ProtocolMajorV2, PluginMajor: backendplugin.ProtocolMajorV2, NegotiatedMinor: backendplugin.ProtocolMinorOrderedItems, EnabledFeatures: []string{backendplugin.FeatureOrderedItems}})
 	profile, err := sess.Resolve(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -97,7 +97,7 @@ func TestDialConfiguredSession_negotiatesOrderedItemsAndExecutes(t *testing.T) {
 	fake := &testkit.FakeService{Mode: testkit.ModeValid}
 	lis := bufconn.Listen(1 << 20)
 	offer := backendplugin.ProtocolOffer{
-		Major: 1, Minor: backendplugin.ProtocolMinorOrderedItems, DisableTransportRetries: true,
+		Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorOrderedItems, DisableTransportRetries: true,
 		Features: []backendplugin.Feature{
 			{Name: backendplugin.FeatureOrderedItems},
 			{Name: backendplugin.FeatureExactReasoningParts},
@@ -173,8 +173,8 @@ func TestDialConfiguredSession_PreservesOptionalAccountingThroughInternalAlias(t
 	lis := bufconn.Listen(1 << 20)
 	gs := grpc.NewServer()
 	backendpluginv1.RegisterBackendPluginServer(gs, backendplugin.NewGRPCServer(backendplugin.ProtocolOffer{
-		Major: 1, Minor: backendplugin.ProtocolMinorProxyOwnedSessionID, DisableTransportRetries: true,
-		Features: []backendplugin.Feature{{Name: backendplugin.FeatureProxyOwnedSessionID}},
+		Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorProxyOwnedSessionID, DisableTransportRetries: true,
+		Features: []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}, {Name: backendplugin.FeatureProxyOwnedSessionID}},
 	}, fake))
 	go func() { _ = gs.Serve(lis) }()
 	t.Cleanup(func() { gs.Stop(); _ = lis.Close() })
@@ -218,7 +218,10 @@ func backendInvocation() backendplugin.Invocation {
 	text := "hello"
 	return backendplugin.Invocation{
 		RequestID: "request", AttemptID: "attempt", ALegID: "a", BLegID: "b", CanonicalModelID: "fake-model",
-		Messages: []backendplugin.Message{{Role: backendplugin.RoleUser, Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: &text}}}},
+		Items: []backendplugin.InvocationItem{{
+			Kind: "message", ID: "m1", Status: "completed", Role: backendplugin.RoleUser,
+			Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: &text}},
+		}},
 	}
 }
 
@@ -233,8 +236,8 @@ func TestDialConfiguredSession_ProviderCountReachesConnectorWithPayload(t *testi
 	lis := bufconn.Listen(1 << 20)
 	gs := grpc.NewServer()
 	backendpluginv1.RegisterBackendPluginServer(gs, backendplugin.NewGRPCServer(backendplugin.ProtocolOffer{
-		Major: 1, Minor: backendplugin.ProtocolMinorProxyOwnedSessionID, DisableTransportRetries: true,
-		Features: []backendplugin.Feature{{Name: backendplugin.FeatureProxyOwnedSessionID}},
+		Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorProxyOwnedSessionID, DisableTransportRetries: true,
+		Features: []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}, {Name: backendplugin.FeatureProxyOwnedSessionID}},
 	}, fake))
 	go func() { _ = gs.Serve(lis) }()
 	t.Cleanup(func() { gs.Stop(); _ = lis.Close() })
@@ -257,7 +260,7 @@ func TestDialConfiguredSession_ProviderCountReachesConnectorWithPayload(t *testi
 		t.Fatal("expected provider counter")
 	}
 
-	call := legacyCountPayloadCall()
+	call := countPayloadCall()
 	res, err := counter.CountCall(context.Background(), app.CountCallInput{
 		Backend: "fake", Model: "fake-model", CallID: call.ID, Call: call,
 	})
@@ -280,23 +283,23 @@ func TestDialConfiguredSession_ProviderCountReachesConnectorWithPayload(t *testi
 	}
 }
 
-func TestDialConfiguredSession_rejectsItemAuthorityOnOldMinorRealGRPC(t *testing.T) {
+func TestDialConfiguredSession_rejectsMajor1PeerOnOldMinorRealGRPC(t *testing.T) {
 	t.Parallel()
-	runDialConfiguredOrderedItemRejection(t, backendplugin.ProtocolOffer{
+	runDialConfiguredRejectsMajor1(t, backendplugin.ProtocolOffer{
 		Major: 1, Minor: 0, DisableTransportRetries: true,
 		Features: []backendplugin.Feature{{Name: backendplugin.FeatureExactReasoningParts}},
 	}, "old-minor")
 }
 
-func TestDialConfiguredSession_rejectsItemAuthorityWhenMinor2MissingOrderedItemsFeature(t *testing.T) {
+func TestDialConfiguredSession_rejectsMajor1PeerWhenMinor2MissingOrderedItemsFeature(t *testing.T) {
 	t.Parallel()
-	runDialConfiguredOrderedItemRejection(t, backendplugin.ProtocolOffer{
+	runDialConfiguredRejectsMajor1(t, backendplugin.ProtocolOffer{
 		Major: 1, Minor: backendplugin.ProtocolMinorOrderedItems, DisableTransportRetries: true,
 		Features: []backendplugin.Feature{{Name: backendplugin.FeatureExactReasoningParts}},
 	}, "minor2-no-feature")
 }
 
-func runDialConfiguredOrderedItemRejection(t *testing.T, offer backendplugin.ProtocolOffer, instanceID string) {
+func runDialConfiguredRejectsMajor1(t *testing.T, offer backendplugin.ProtocolOffer, instanceID string) {
 	t.Helper()
 	fake := &testkit.FakeService{Mode: testkit.ModeValid}
 	lis := bufconn.Listen(1 << 20)
@@ -314,34 +317,18 @@ func runDialConfiguredOrderedItemRejection(t *testing.T, offer backendplugin.Pro
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 
-	sess, profile, err := adapter.DialConfiguredSession(
+	sess, _, err := adapter.DialConfiguredSession(
 		context.Background(), conn, instanceID, "fake", []byte("k: v\n"),
 		backendplugin.SecretBundle{}, backendplugin.RuntimePolicy{DisableTransportRetries: true, MaxPendingEvents: 8},
 	)
-	if err != nil {
-		t.Fatalf("DialConfiguredSession: %v", err)
+	if sess != nil {
+		t.Fatalf("major-1 dial must return no session: %#v", sess)
 	}
-	t.Cleanup(func() { _ = sess.Close(context.Background()) })
-
-	br := adapter.Build(sess, profile, adapter.Options{
-		InstanceID:  instanceID,
-		Negotiation: sess.Negotiation(),
-	})
-	call := aipapi.Call{
-		ID:         "req-reject",
-		Session:    aipapi.SessionRef{ALegID: "aleg-reject"},
-		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenResponsesCreate},
-		Items: []aipapi.Item{{
-			Kind: aipapi.ItemKindMessage, ID: "msg-1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser,
-			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}},
-		}},
-	}
-	_, err = br.Backend.Open(context.Background(), call, testCand())
-	if err == nil {
-		t.Fatal("expected ordered-item ABI rejection before connector Execute")
+	if !errors.Is(err, backendplugin.ErrIncompatibleMajor) {
+		t.Fatalf("dial err=%v, want typed ErrIncompatibleMajor before Configure", err)
 	}
 	if fake.ExecuteCount.Load() != 0 {
-		t.Fatalf("ExecuteCount=%d want zero upstream visibility", fake.ExecuteCount.Load())
+		t.Fatalf("ExecuteCount=%d want 0", fake.ExecuteCount.Load())
 	}
 }
 
@@ -350,7 +337,7 @@ func TestBufconn_FullAdapterBridgeExecuteStream_TerminalFramePumpShutdown(t *tes
 	fake := &testkit.FakeService{Mode: testkit.ModeValid}
 	lis := bufconn.Listen(1 << 20)
 	offer := backendplugin.ProtocolOffer{
-		Major: 1, Minor: backendplugin.ProtocolMinorAccountingEvidence, DisableTransportRetries: true,
+		Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorAccountingEvidence, DisableTransportRetries: true,
 		Features: []backendplugin.Feature{
 			{Name: backendplugin.FeatureOrderedItems},
 			{Name: backendplugin.FeatureAccountingEvidence},
@@ -384,7 +371,7 @@ func TestBufconn_FullAdapterBridgeExecuteStream_TerminalFramePumpShutdown(t *tes
 		ID:         "req-full",
 		Session:    aipapi.SessionRef{ALegID: "aleg-full"},
 		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenResponsesCreate},
-		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "msg-1", Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 	}
 	stream, err := openCandidate(context.Background(), br.Backend, call, testCand())
 	if err != nil {
@@ -412,14 +399,15 @@ func TestBufconn_FullAdapterBridgeExecuteStream_TerminalFramePumpShutdown(t *tes
 	}
 }
 
-func TestBufconn_LegacyConnectorKeepsServingAfterOversizedInvocation(t *testing.T) {
+func TestBufconn_ConnectorKeepsServingAfterOversizedInvocation(t *testing.T) {
 	t.Parallel()
 
 	fake := &testkit.FakeService{Mode: testkit.ModeValid}
 	lis := bufconn.Listen(1 << 20)
 	gs := grpc.NewServer(grpc.MaxRecvMsgSize(1 << 20))
 	backendpluginv1.RegisterBackendPluginServer(gs, backendplugin.NewGRPCServer(backendplugin.ProtocolOffer{
-		Major: 1, Minor: backendplugin.ProtocolMinorReasoningEffortValues, DisableTransportRetries: true,
+		Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorOrderedItems, DisableTransportRetries: true,
+		Features: []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}},
 	}, fake))
 	go func() { _ = gs.Serve(lis) }()
 	t.Cleanup(func() { gs.Stop(); _ = lis.Close() })
@@ -446,7 +434,7 @@ func TestBufconn_LegacyConnectorKeepsServingAfterOversizedInvocation(t *testing.
 	stream, err := openCandidate(t.Context(), br.Backend, large, testCand())
 	var classified *adapter.ClassifiedError
 	if !errors.As(err, &classified) || classified.Code != "oversized_frame" {
-		t.Errorf("oversized legacy invocation must fail before Execute, got %v", err)
+		t.Errorf("oversized invocation must fail before Execute, got %v", err)
 		if stream != nil {
 			_, _ = stream.Recv(t.Context())
 			_ = stream.Close()
@@ -469,7 +457,7 @@ func TestBufconn_LegacyConnectorKeepsServingAfterOversizedInvocation(t *testing.
 	}
 	select {
 	case <-invalidated:
-		t.Fatal("oversized invocation invalidated the legacy connector")
+		t.Fatal("oversized invocation invalidated the connector")
 	default:
 	}
 	if got := fake.ExecuteCount.Load(); got != 1 {

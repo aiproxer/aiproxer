@@ -52,9 +52,9 @@ type negotiationProbeService struct{}
 
 func (negotiationProbeService) Describe(context.Context) (backendplugin.PluginDescriptor, error) {
 	return backendplugin.PluginDescriptor{
-		ProtocolMajor: 1, ProtocolMinor: backendplugin.ProtocolMinorHostBoundEconomicEvidenceV2,
+		ProtocolMajor: backendplugin.ProtocolMajorV2, ProtocolMinor: backendplugin.ProtocolMinorHostBoundEconomicEvidenceV2,
 		PluginID: "negotiation-probe", Version: "v1",
-		Features:  []backendplugin.Feature{{Name: backendplugin.FeatureHostBoundEconomicEvidenceV2}},
+		Features:  []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}, {Name: backendplugin.FeatureHostBoundEconomicEvidenceV2}},
 		Factories: []backendplugin.FactoryDescriptor{{Kind: "fake", StaticCapabilities: backendplugin.CapabilitySummary{Streaming: true}}},
 	}, nil
 }
@@ -134,9 +134,10 @@ func TestHostOfferNegotiatesHostBoundEconomicEvidenceV2(t *testing.T) {
 	t.Parallel()
 	capture := &hostOfferCapture{}
 	pluginOffer := backendplugin.ProtocolOffer{
-		Major: 1, Minor: backendplugin.ProtocolMinorHostBoundEconomicEvidenceV2,
+		Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorHostBoundEconomicEvidenceV2,
 		DisableTransportRetries: true,
 		Features: []backendplugin.Feature{
+			{Name: backendplugin.FeatureOrderedItems},
 			{Name: backendplugin.FeatureAccountingEvidence},
 			{Name: backendplugin.FeatureAccountingEvidenceV2},
 			{Name: backendplugin.FeatureHostBoundEconomicEvidenceV2},
@@ -146,12 +147,12 @@ func TestHostOfferNegotiatesHostBoundEconomicEvidenceV2(t *testing.T) {
 	defer cleanup()
 
 	major, minor, features, required := capture.snapshot()
-	if major != 1 {
-		t.Fatalf("host offered major %d, want 1", major)
+	if major != backendplugin.ProtocolMajorV2 {
+		t.Fatalf("host offered major %d, want %d", major, backendplugin.ProtocolMajorV2)
 	}
-	if minor != backendplugin.ProtocolMinorStreamingBlobs {
+	if minor != backendplugin.ProtocolMinorRawToolResult {
 		t.Fatalf("host offered minor %d, want %d: the latest contract is unreachable for every peer",
-			minor, backendplugin.ProtocolMinorStreamingBlobs)
+			minor, backendplugin.ProtocolMinorRawToolResult)
 	}
 	if !slices.Contains(features, backendplugin.FeatureHostBoundEconomicEvidenceV2) {
 		t.Fatalf("host offer does not advertise %s: %v",
@@ -179,9 +180,10 @@ func TestHostOfferKeepsMinorNinePeerCompatible(t *testing.T) {
 	t.Parallel()
 	capture := &hostOfferCapture{}
 	pluginOffer := backendplugin.ProtocolOffer{
-		Major: 1, Minor: backendplugin.ProtocolMinorAccountingEvidenceV2,
+		Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorAccountingEvidenceV2,
 		DisableTransportRetries: true,
 		Features: []backendplugin.Feature{
+			{Name: backendplugin.FeatureOrderedItems},
 			{Name: backendplugin.FeatureAccountingEvidence},
 			{Name: backendplugin.FeatureAccountingEvidenceV2},
 		},
@@ -211,16 +213,18 @@ func TestHostOfferKeepsMinorNinePeerCompatible(t *testing.T) {
 func TestHostBoundEconomicEvidenceV2RequiresMinorTen(t *testing.T) {
 	t.Parallel()
 	hostOffer := backendplugin.ProtocolOffer{
-		Major: 1, Minor: backendplugin.ProtocolMinorAccountingEvidenceV2,
+		Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorAccountingEvidenceV2,
 		DisableTransportRetries: true,
 		Features: []backendplugin.Feature{
+			{Name: backendplugin.FeatureOrderedItems},
 			{Name: backendplugin.FeatureHostBoundEconomicEvidenceV2, Required: true},
 		},
 	}
 	pluginOffer := backendplugin.ProtocolOffer{
-		Major: 1, Minor: backendplugin.ProtocolMinorHostBoundEconomicEvidenceV2,
+		Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorHostBoundEconomicEvidenceV2,
 		DisableTransportRetries: true,
 		Features: []backendplugin.Feature{
+			{Name: backendplugin.FeatureOrderedItems},
 			{Name: backendplugin.FeatureHostBoundEconomicEvidenceV2, Required: true},
 		},
 	}

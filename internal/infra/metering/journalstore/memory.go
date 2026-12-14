@@ -3,15 +3,16 @@ package journalstore
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/metering"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/scope"
-	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
 
 // MemoryConfig configures an in-memory metering journal.
@@ -108,10 +109,7 @@ func (s *MemoryStore) Append(ctx context.Context, fact metering.Fact) error {
 	if err := fact.Validate(); err != nil {
 		return fmt.Errorf("metering/journalstore: %w", err)
 	}
-	cloned, err := cloneFact(fact)
-	if err != nil {
-		return err
-	}
+	cloned := cloneFact(fact)
 	if cloned.RecordedAt.IsZero() {
 		cloned.RecordedAt = s.now().UTC()
 	}
@@ -219,10 +217,7 @@ func (s *MemoryStore) SeedSourceKeyForTest(key string, fact metering.Fact) error
 	if strings.TrimSpace(key) == "" {
 		return fmt.Errorf("metering/journalstore: seed source key is required")
 	}
-	cloned, err := cloneFact(fact)
-	if err != nil {
-		return err
-	}
+	cloned := cloneFact(fact)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, ok := s.bySource[key]; ok {
@@ -265,11 +260,7 @@ func (s *MemoryStore) List(ctx context.Context, q metering.Query) (metering.Page
 		if !metering.FactMatchesQuery(row.fact, q) {
 			continue
 		}
-		cloned, err := cloneFact(row.fact)
-		if err != nil {
-			return metering.Page{}, err
-		}
-		matched = append(matched, cloned)
+		matched = append(matched, cloneFact(row.fact))
 	}
 	sort.SliceStable(matched, func(i, j int) bool {
 		if matched[i].StreamID != matched[j].StreamID {
@@ -291,17 +282,92 @@ func (s *MemoryStore) List(ctx context.Context, q metering.Query) (metering.Page
 	return page, nil
 }
 
-func cloneFact(f metering.Fact) (metering.Fact, error) {
-	raw, err := jsoncodec.Marshal(f)
-	if err != nil {
-		return metering.Fact{}, fmt.Errorf("metering/journalstore: marshal fact: %w", err)
-	}
-	var out metering.Fact
-	if err := jsoncodec.Unmarshal(raw, &out); err != nil {
-		return metering.Fact{}, fmt.Errorf("metering/journalstore: unmarshal fact: %w", err)
-	}
+// cloneFact deep-copies f field by field, reproducing the normalization the
+// former JSON round-trip applied: empty slices become nil, invalid UTF-8
+// bytes become U+FFFD, and RecordedAt loses its monotonic reading. Scope
+// keeps the former behavior of a verbatim Scope.Clone() deep copy.
+func cloneFact(f metering.Fact) metering.Fact {
+	out := f
+	out.FactID = coerceJSONUTF8(f.FactID)
+	out.StreamID = coerceJSONUTF8(f.StreamID)
+	out.SourceEventKind = coerceJSONUTF8(f.SourceEventKind)
+	out.SourceID = coerceJSONUTF8(f.SourceID)
+	out.Kind = metering.FactKind(coerceJSONUTF8(string(f.Kind)))
+	out.Perspective = metering.EconomicPerspective(coerceJSONUTF8(string(f.Perspective)))
+	out.Boundary = metering.Boundary(coerceJSONUTF8(string(f.Boundary)))
+	out.Lifecycle = metering.LifecycleScope(coerceJSONUTF8(string(f.Lifecycle)))
+	// Coerce Correlation fields in place on the copy out := f already made,
+	// never via a struct literal: a literal would silently zero any field
+	// added to Correlation after this clone was written.
+	out.Correlation.RequestID = coerceJSONUTF8(f.Correlation.RequestID)
+	out.Correlation.ALegID = coerceJSONUTF8(f.Correlation.ALegID)
+	out.Correlation.BLegID = coerceJSONUTF8(f.Correlation.BLegID)
+	out.Correlation.AttemptID = coerceJSONUTF8(f.Correlation.AttemptID)
+	out.Correlation.TraceID = coerceJSONUTF8(f.Correlation.TraceID)
+	out.Correlation.SessionID = coerceJSONUTF8(f.Correlation.SessionID)
 	out.Scope = f.Scope.Clone()
-	return out, nil
+	out.FrontendID = coerceJSONUTF8(f.FrontendID)
+	out.BackendID = coerceJSONUTF8(f.BackendID)
+	out.Model = coerceJSONUTF8(f.Model)
+	out.AttemptOutcome = metering.AttemptOutcome(coerceJSONUTF8(string(f.AttemptOutcome)))
+	out.Surfaced = metering.SurfacedState(coerceJSONUTF8(string(f.Surfaced)))
+	if len(f.Quantities) > 0 {
+		out.Quantities = slices.Clone(f.Quantities)
+		for i := range out.Quantities {
+			out.Quantities[i].Component = coerceJSONUTF8(out.Quantities[i].Component)
+			out.Quantities[i].Unit = coerceJSONUTF8(out.Quantities[i].Unit)
+			out.Quantities[i].Schema = coerceJSONUTF8(out.Quantities[i].Schema)
+		}
+	} else {
+		out.Quantities = nil
+	}
+	if f.Money != nil {
+		money := *f.Money
+		money.Currency = coerceJSONUTF8(money.Currency)
+		money.Source = metering.Source(coerceJSONUTF8(string(money.Source)))
+		out.Money = &money
+	}
+	out.Source = metering.Source(coerceJSONUTF8(string(f.Source)))
+	out.Authority = metering.Authority(coerceJSONUTF8(string(f.Authority)))
+	out.Presence = metering.Presence(coerceJSONUTF8(string(f.Presence)))
+	out.Supersedes = cloneStringSlice(f.Supersedes)
+	out.PolicyVersion.ID = coerceJSONUTF8(f.PolicyVersion.ID)
+	out.PolicyVersion.Version = coerceJSONUTF8(f.PolicyVersion.Version)
+	out.RecordedAt = f.RecordedAt.Round(0)
+	return out
+}
+
+func cloneStringSlice(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := slices.Clone(in)
+	for i := range out {
+		out[i] = coerceJSONUTF8(out[i])
+	}
+	return out
+}
+
+// coerceJSONUTF8 replaces each invalid UTF-8 byte with U+FFFD, matching the
+// string coercion encoding/json applies when marshaling. Valid strings are
+// returned unchanged without allocating.
+func coerceJSONUTF8(s string) string {
+	if utf8.ValidString(s) {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for len(s) > 0 {
+		r, size := utf8.DecodeRuneInString(s)
+		if r == utf8.RuneError && size == 1 {
+			b.WriteRune('\uFFFD')
+			s = s[1:]
+			continue
+		}
+		b.WriteString(s[:size])
+		s = s[size:]
+	}
+	return b.String()
 }
 
 // filterPairs returns safe indexed projections for durable filter rows.

@@ -196,7 +196,10 @@ func (c *NativeContextCoordinator) Prepare(ctx context.Context, in NativeContext
 	if c.config.NativeContext.ReasoningContinuity == ContinuityDisabled {
 		in.MarkerEligible = false
 	}
-	if strings.TrimSpace(in.Call.Session.AuthoritativeSessionID) == "" && len(in.Call.Messages) == 0 {
+	// Legacy conversation emptiness reads through the normalized trajectory:
+	// it holds exactly the instruction items when the call carries no legacy
+	// messages (one normalized item per instruction and per message).
+	if strings.TrimSpace(in.Call.Session.AuthoritativeSessionID) == "" && !in.Call.HasItemAuthority() && len(aipapi.NormalizedItems(in.Call)) == len(in.Call.Instructions) {
 		return NativeContextPrepared{}, ErrNativeContextAuthority
 	}
 	if c.compactor == nil {

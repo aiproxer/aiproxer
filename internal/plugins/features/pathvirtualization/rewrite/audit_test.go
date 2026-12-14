@@ -506,36 +506,13 @@ func auditCorpus(t *testing.T) []auditCase {
 			name:     "legacy_tool_call_and_result_part",
 			root:     fixtureRoot,
 			profiles: pathProfiles(tool),
-			call: &aipapi.Call{Messages: []aipapi.Message{
-				{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-					{
-						Kind: aipapi.PartJSON, ToolCallID: "call_7f3a", ToolName: tool,
-						Content: json.RawMessage(`{"file_path":"` + fixtureTarget + `"}`),
-					},
-				}},
-				{Role: aipapi.RoleUser, Parts: []aipapi.Part{
-					{
-						Kind: aipapi.PartToolResult, ToolCallID: "call_7f3a", ToolName: tool,
-						Content: json.RawMessage(`{"entries":["` + fixtureTarget + `"]}`), Text: fixtureRoot + "/pkg/aipapi/call.go",
-					},
-				}},
-			}},
+			call:     &aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindToolCall, ID: "m1", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "call_7f3a", Name: tool, Arguments: string(json.RawMessage(`{"file_path":"` + fixtureTarget + `"}`))}}, {Kind: aipapi.ItemKindToolResult, ID: "m2", Status: aipapi.ItemStatusCompleted, ToolResult: &aipapi.ToolResultItem{CallID: "call_7f3a", Name: tool, Output: fixtureRoot + "/pkg/aipapi/call.go"}}}},
 		},
 		{
 			name:     "legacy_result_with_null_structured_content",
 			root:     fixtureRoot,
 			profiles: pathProfiles(tool),
-			call: &aipapi.Call{Messages: []aipapi.Message{
-				{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-					{
-						Kind: aipapi.PartJSON, ToolCallID: "call_7f3a", ToolName: tool,
-						Content: json.RawMessage(`{"file_path":"` + fixtureTarget + `"}`),
-					},
-				}},
-				{Role: aipapi.RoleUser, Parts: []aipapi.Part{
-					{Kind: aipapi.PartToolResult, ToolCallID: "call_7f3a", ToolName: tool, Content: json.RawMessage(`null`)},
-				}},
-			}},
+			call:     &aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindToolCall, ID: "m1", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "call_7f3a", Name: tool, Arguments: string(json.RawMessage(`{"file_path":"` + fixtureTarget + `"}`))}}, {Kind: aipapi.ItemKindToolResult, ID: "m2", Status: aipapi.ItemStatusCompleted, ToolResult: &aipapi.ToolResultItem{CallID: "call_7f3a", Name: tool, Output: string(json.RawMessage(`null`)), RawOutput: true}}}},
 		},
 		{
 			// Assistant content is not a tool call: it carries no canonical tool
@@ -543,21 +520,13 @@ func auditCorpus(t *testing.T) []auditCase {
 			name:     "legacy_part_json_without_a_tool_name",
 			root:     fixtureRoot,
 			profiles: pathProfiles(tool),
-			call: &aipapi.Call{Messages: []aipapi.Message{
-				{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-					{Kind: aipapi.PartJSON, Content: json.RawMessage(`{"file_path":"` + fixtureTarget + `"}`)},
-				}},
-			}},
+			call:     &aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartJSON, Text: string(json.RawMessage(`{"file_path":"` + fixtureTarget + `"}`)), Annotation: &aipapi.AnnotationPart{Type: "json_content", Data: json.RawMessage(`{"file_path":"` + fixtureTarget + `"}`)}}}}}},
 		},
 		{
 			name:     "call_without_any_path_bearing_surface",
 			root:     fixtureRoot,
 			profiles: pathProfiles(tool),
-			call: &aipapi.Call{Messages: []aipapi.Message{
-				{Role: aipapi.RoleUser, Parts: []aipapi.Part{
-					{Kind: aipapi.PartText, Text: "hello"},
-				}},
-			}},
+			call:     &aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}}},
 		},
 		{
 			// Item authority with an empty item list: the walk has no surface to

@@ -95,7 +95,14 @@ type CountOutputInput struct {
 	Model   string
 	CallID  string
 	Text    string
-	Events  []aipapi.Event
+	// Events is evidence for counters that need it, but delta boundaries
+	// are not preserved: on the operator finalize path per-delta
+	// text/reasoning events are absent and tool-args fragments arrive
+	// coalesced in markers, while the customer path supplies coalesced
+	// per-kind content runs. Text is the authoritative output; counters
+	// must count from Text and any coalesced event bytes, not per-delta
+	// events.
+	Events []aipapi.Event
 }
 
 type CountResult struct {

@@ -159,6 +159,7 @@ func (h *Handler) buildPipe() {
 				HTTPHeaders:               h.HTTPHeaders,
 				NamespaceTools:            h.Config.NamespaceTools,
 				StrictTruncation:          h.Config.StrictTruncation,
+				StrictStore:               h.Config.StrictStore,
 				StatelessCodex:            h.Config.StatelessCodex,
 				storeFalseByDefault:       storeFalseByDefault,
 				storeTrueWithoutPrincipal: storeTrueWithoutPrincipal,

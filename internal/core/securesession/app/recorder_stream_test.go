@@ -32,7 +32,7 @@ func TestRecorder_RecordPostHookStreamEvent_orderAndUsage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec, err := app.NewRecorder(st)
+	rec, err := app.NewRecorder(st, app.WithStreamRecordingMode(app.StreamRecordingPerDelta))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +85,7 @@ func TestRecorder_RecordPostHookStreamEvent_usageUnavailableMarker(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec, err := app.NewRecorder(st)
+	rec, err := app.NewRecorder(st, app.WithStreamRecordingMode(app.StreamRecordingPerDelta))
 	if err != nil {
 		t.Fatal(err)
 	}

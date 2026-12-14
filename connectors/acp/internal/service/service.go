@@ -18,13 +18,15 @@ func New() *Service { return &Service{} }
 
 func (s *Service) Describe(context.Context) (backendplugin.PluginDescriptor, error) {
 	return backendplugin.PluginDescriptor{
-		ProtocolMajor: 1,
-		ProtocolMinor: backendplugin.ProtocolMinorCancellationHandshake,
+		ProtocolMajor: backendplugin.ProtocolMajorV2,
+		ProtocolMinor: backendplugin.ProtocolMinorRawToolResult,
 		PluginID:      "com.aiproxer.backend.acp",
 		Version:       "0.1.0",
 		BuildID:       "localdev",
 		Features: []backendplugin.Feature{
+			{Name: backendplugin.FeatureRawToolResult},
 			{Name: backendplugin.FeatureCancellationHandshake},
+			{Name: backendplugin.FeatureOrderedItems},
 		},
 		Factories: []backendplugin.FactoryDescriptor{{
 			Kind:               FactoryKind,

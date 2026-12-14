@@ -18,6 +18,12 @@ import (
 
 const maxBodyBytes = 10 << 20
 
+// maxEmuSessions bounds emulator sessions retained for the handler
+// lifetime; the subset emulator has no session/close, so unbounded
+// session/new traffic would otherwise accumulate forever. Oldest sessions
+// are evicted FIFO and their prompts then report unknown session.
+const maxEmuSessions = 256
+
 // Config tunes the emulator handler.
 type Config struct {
 	// OnRequestBody is invoked with the raw HTTP body after a successful POST /v1/acp
@@ -181,6 +187,11 @@ func (h *handler) handleSessionNew(w http.ResponseWriter, req rpcRequest) {
 	h.nextSessionID++
 	sid := "sess_ref_" + strconv.Itoa(h.nextSessionID)
 	h.sessions[sid] = &emuSession{}
+	// IDs are sequential and never reused, and session/new is the only
+	// insert site, so the FIFO victim is exactly maxEmuSessions back.
+	if h.nextSessionID > maxEmuSessions {
+		delete(h.sessions, "sess_ref_"+strconv.Itoa(h.nextSessionID-maxEmuSessions))
+	}
 	h.mu.Unlock()
 
 	res := map[string]any{

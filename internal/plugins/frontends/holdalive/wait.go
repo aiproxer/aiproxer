@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/safety"
+	"github.com/aiproxer/aiproxer/internal/core/stream"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/genpin"
 )
 
@@ -170,8 +171,29 @@ func Wait[T any](ctx context.Context, w http.ResponseWriter, cfg Config, fn func
 		}
 	}()
 
-	timer := time.NewTimer(cfg.Interval)
-	defer timer.Stop()
+	// Idle cadence: a wheel slot when composition attached one (no
+	// per-request timer), else the legacy per-request timer. The producer
+	// goroutine above stays either way: fn itself blocks and must race
+	// against cancellation with transfer-or-dispose ownership.
+	var timer *time.Timer
+	var timerC <-chan time.Time
+	var notifyC <-chan struct{}
+	var slot *stream.WheelSlot
+	if wheel := stream.TimerWheelFromContext(ctx); wheel != nil {
+		notify := make(chan struct{}, 1)
+		notifyC = notify
+		slot = wheel.NewSlot(cfg.Interval, func() {
+			select {
+			case notify <- struct{}{}:
+			default:
+			}
+		})
+		defer slot.Release()
+	} else {
+		timer = time.NewTimer(cfg.Interval)
+		defer timer.Stop()
+		timerC = timer.C
+	}
 	for {
 		select {
 		case r := <-resultCh:
@@ -185,7 +207,10 @@ func Wait[T any](ctx context.Context, w http.ResponseWriter, cfg Config, fn func
 			}
 			var zero T
 			return zero, ctx.Err()
-		case <-timer.C:
+		case <-notifyC:
+			w.WriteHeader(http.StatusProcessing)
+			slot.Touch()
+		case <-timerC:
 			w.WriteHeader(http.StatusProcessing)
 			// net/http sends informational headers immediately. Flush here
 			// would implicitly commit a final 200 before Execute completes.

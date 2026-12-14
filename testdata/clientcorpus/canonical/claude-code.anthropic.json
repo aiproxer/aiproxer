@@ -57,7 +57,6 @@
         ]
       }
     ],
-    "Messages": null,
     "Items": [
       {
         "kind": "message",
@@ -71,7 +70,7 @@
           }
         ],
         "message_envelope": {
-          "group_id": "anthropic-message-v1:edf2490359c92d9a0190539fd730b1a9dd692ff7f01a13f563b1fc02f879f8b9",
+          "group_id": "anthropic-message-v2:944ff3db410680e54b610bafbb1e6d6d",
           "index": 0,
           "count": 1,
           "origin": "messages",

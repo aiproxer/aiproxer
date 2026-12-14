@@ -48,6 +48,9 @@ const planHistoryProviderAnswer = "Hello from the plan."
 // trajectory and long context survive a real connector restart over public
 // HTTP without provider continuation state.
 func TestHostIntegration_OpenAIChatGPTPlanFullHistorySurvivesConnectorRestart(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipped in short mode (slow); run without -short for full coverage")
+	}
 	t.Parallel()
 	reference := newPlanHostReference(t)
 	storePath := stagePlanHostStore(t)
@@ -81,12 +84,12 @@ func TestHostIntegration_OpenAIChatGPTPlanFullHistorySurvivesConnectorRestart(t 
 		ID:         "plan-history-1",
 		Session:    aipapi.SessionRef{ALegID: "aleg-plan-history"},
 		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIResponses, DeliveryMode: aipapi.DeliveryModeNonStreaming},
-		Messages:   []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(firstQuestion)}}},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: firstQuestion}}}},
 	}
 	if err := firstCall.Validate(); err != nil {
 		t.Fatalf("the first-turn call is not canonical-valid: %v", err)
 	}
-	firstStream, err := first.Open(ctx, firstCall, candidate)
+	firstStream, err := openPlanConnector(ctx, t, first, firstCall, candidate)
 	if err != nil {
 		t.Fatalf("open the first turn: %v", err)
 	}
@@ -126,18 +129,13 @@ func TestHostIntegration_OpenAIChatGPTPlanFullHistorySurvivesConnectorRestart(t 
 		ID:         "plan-history-2",
 		Session:    aipapi.SessionRef{ALegID: "aleg-plan-history"},
 		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIResponses, DeliveryMode: aipapi.DeliveryModeNonStreaming},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(firstQuestion)}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart(firstResult.Text.String())}},
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(longContext)}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{
-				Kind: aipapi.PartJSON, ToolCallID: toolCallID, ToolName: toolName,
-				Content: json.RawMessage(`{"id":"w7"}`),
-			}}},
-			{Role: aipapi.RoleTool, Parts: []aipapi.Part{{
-				Kind: aipapi.PartToolResult, ToolCallID: toolCallID, ToolName: toolName, Text: toolResult,
-			}}},
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(finalQuestion)}},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: firstQuestion}}},
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: firstResult.Text.String()}}},
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: longContext}}},
+			{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{CallID: toolCallID, Name: toolName, Arguments: `{"id":"w7"}`}},
+			{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{CallID: toolCallID, Name: toolName, Output: toolResult}},
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: finalQuestion}}},
 		},
 		Tools: []aipapi.ToolDef{{
 			Name:        toolName,
@@ -148,7 +146,7 @@ func TestHostIntegration_OpenAIChatGPTPlanFullHistorySurvivesConnectorRestart(t 
 	if err := secondCall.Validate(); err != nil {
 		t.Fatalf("the second-turn call is not canonical-valid: %v", err)
 	}
-	secondStream, err := second.Open(ctx, secondCall, candidate)
+	secondStream, err := openPlanConnector(ctx, t, second, secondCall, candidate)
 	if err != nil {
 		t.Fatalf("open the second turn after restart: %v", err)
 	}

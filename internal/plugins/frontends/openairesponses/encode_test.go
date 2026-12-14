@@ -26,10 +26,8 @@ func TestWriteNonStreamJSON_matchesGolden(t *testing.T) {
 		{Kind: aipapi.EventResponseFinished},
 	})
 	call := &aipapi.Call{
-		Route: aipapi.RouteIntent{Selector: "x:y"},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("p")},
-		}},
+		Route:      aipapi.RouteIntent{Selector: "x:y"},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "p"}}}},
 		Extensions: mustModelExt(t, "gpt-4o-mini"),
 	}
 	rec := httptest.NewRecorder()
@@ -92,10 +90,8 @@ func TestWriteNonStreamJSON_defaultsUseOpaqueID(t *testing.T) {
 		{Kind: aipapi.EventResponseFinished},
 	}
 	call := &aipapi.Call{
-		Route: aipapi.RouteIntent{Selector: "x:y"},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("p")},
-		}},
+		Route:      aipapi.RouteIntent{Selector: "x:y"},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "p"}}}},
 		Extensions: mustModelExt(t, "gpt-4o-mini"),
 	}
 	before := time.Now().Unix()
@@ -148,10 +144,8 @@ func TestWriteNonStreamJSON_usageFromCollect(t *testing.T) {
 		{Kind: aipapi.EventResponseFinished},
 	})
 	call := &aipapi.Call{
-		Route: aipapi.RouteIntent{Selector: "x:y"},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("p")},
-		}},
+		Route:      aipapi.RouteIntent{Selector: "x:y"},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "p"}}}},
 		Extensions: mustModelExt(t, "gpt-4o-mini"),
 	}
 	rec := httptest.NewRecorder()
@@ -393,10 +387,8 @@ func TestWriteStreamSSE_containsCompletedAndDone(t *testing.T) {
 		{Kind: aipapi.EventResponseFinished},
 	})}
 	call := &aipapi.Call{
-		Route: aipapi.RouteIntent{Selector: "x:y"},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("p")},
-		}},
+		Route:      aipapi.RouteIntent{Selector: "x:y"},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "p"}}}},
 		Extensions: mustModelExt(t, "gpt-4o-mini"),
 	}
 	rec := httptest.NewRecorder()
@@ -432,10 +424,8 @@ func TestWriteStreamSSE_incrementalTextDeltas(t *testing.T) {
 		{Kind: aipapi.EventResponseFinished},
 	})
 	call := &aipapi.Call{
-		Route: aipapi.RouteIntent{Selector: "x:y"},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("p")},
-		}},
+		Route:      aipapi.RouteIntent{Selector: "x:y"},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "p"}}}},
 		Extensions: mustModelExt(t, "gpt-4o-mini"),
 	}
 	rec := httptest.NewRecorder()
@@ -544,10 +534,8 @@ func TestWriteNonStreamJSON_functionCallOutput(t *testing.T) {
 		{Kind: aipapi.EventResponseFinished},
 	})
 	call := &aipapi.Call{
-		Route: aipapi.RouteIntent{Selector: "x:y"},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("p")},
-		}},
+		Route:      aipapi.RouteIntent{Selector: "x:y"},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "p"}}}},
 		Extensions: mustModelExt(t, "gpt-4o-mini"),
 	}
 	rec := httptest.NewRecorder()
@@ -579,10 +567,8 @@ func TestWriteStreamSSE_reasoningDeltaDoesNotBreakCompletion(t *testing.T) {
 		{Kind: aipapi.EventResponseFinished},
 	})
 	call := &aipapi.Call{
-		Route: aipapi.RouteIntent{Selector: "x:y"},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("p")},
-		}},
+		Route:      aipapi.RouteIntent{Selector: "x:y"},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "p"}}}},
 		Extensions: mustModelExt(t, "gpt-4o-mini"),
 	}
 	rec := httptest.NewRecorder()
@@ -775,10 +761,8 @@ func TestWriteNonStreamJSON_reasoningOutputItem(t *testing.T) {
 		{Kind: aipapi.EventResponseFinished},
 	})
 	call := &aipapi.Call{
-		Route: aipapi.RouteIntent{Selector: "x:y"},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("p")},
-		}},
+		Route:      aipapi.RouteIntent{Selector: "x:y"},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "p"}}}},
 		Extensions: mustModelExt(t, "gpt-4o-mini"),
 	}
 	rec := httptest.NewRecorder()
@@ -847,10 +831,8 @@ func TestWriteStreamSSE_toolCallEvents(t *testing.T) {
 		{Kind: aipapi.EventResponseFinished},
 	})
 	call := &aipapi.Call{
-		Route: aipapi.RouteIntent{Selector: "x:y"},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("p")},
-		}},
+		Route:      aipapi.RouteIntent{Selector: "x:y"},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "p"}}}},
 		Extensions: mustModelExt(t, "gpt-4o-mini"),
 	}
 	rec := httptest.NewRecorder()
@@ -919,7 +901,7 @@ func TestWriteStreamSSE_reasoningSignatureDeltaNoOp(t *testing.T) {
 	})
 	call := &aipapi.Call{
 		Route:      aipapi.RouteIntent{Selector: "x:y"},
-		Messages:   []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("p")}}},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "p"}}}},
 		Extensions: mustModelExt(t, "gpt-4o-mini"),
 	}
 	rec := httptest.NewRecorder()
@@ -950,7 +932,7 @@ func TestWriteNonStreamJSON_messageContentIncludesAssistantImageRef(t *testing.T
 	})
 	call := &aipapi.Call{
 		Route:      aipapi.RouteIntent{Selector: "a:b"},
-		Messages:   []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("u")}}},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "u"}}}},
 		Extensions: mustModelExt(t, "gpt-4o-mini"),
 	}
 	rec := httptest.NewRecorder()

@@ -151,7 +151,7 @@ func TestRunSubmit_failOpen_panicThenValidateStillRuns(t *testing.T) {
 	h := &stubSubmit{
 		id: "p", order: 0, explicitMode: true, mode: sdk.FailOpen,
 		handle: func(_ context.Context, call *aipapi.Call, _ *sdk.SubmitMeta) (sdk.SubmitDecision, error) {
-			call.Messages[0].Parts[0].Text = strings.Repeat("x", aipapi.MaxPartTextBytes+1)
+			call.Items[0].Content[0].Text = strings.Repeat("x", aipapi.MaxPartTextBytes+1)
 			panic("mutate then panic")
 		},
 	}

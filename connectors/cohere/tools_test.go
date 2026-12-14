@@ -42,9 +42,10 @@ func serveCohereCaptureJSON(captured *capturedCohereRequest, responseBody string
 	})
 }
 
-func cohereTestCall(msgs []aipapi.Message, tools []aipapi.ToolDef, choice aipapi.ToolChoice, streaming bool) aipapi.Call {
+// cohereOrderedCall builds an item-authoritative test call.
+func cohereOrderedCall(items []aipapi.Item, tools []aipapi.ToolDef, choice aipapi.ToolChoice, streaming bool) aipapi.Call {
 	call := aipapi.Call{
-		Messages:   msgs,
+		Items:      items,
 		Tools:      tools,
 		ToolChoice: choice,
 	}
@@ -59,9 +60,13 @@ func cohereTestCall(msgs []aipapi.Message, tools []aipapi.ToolDef, choice aipapi
 	return call
 }
 
+// cohereUserCall is the ordinary user-text carrier: item-authoritative.
+// Its consumers that pin fail-closed projection errors (ToolChoice/ToolDef
+// validation) observe the identical errors on this carrier (probed: same
+// three pre-existing root-package failures, no new ones).
 func cohereUserCall(text string) aipapi.Call {
-	return cohereTestCall(
-		[]aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(text)}}},
+	return cohereOrderedCall(
+		[]aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "msg-0", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: text}}}},
 		nil,
 		aipapi.ToolChoice{},
 		false,
@@ -396,32 +401,21 @@ func TestCohereTools_ToolResultRoundtrip(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
-		name          string
-		assistantPart aipapi.Part
-		toolPart      aipapi.Part
-		wantArgs      string
-		wantResult    string
+		name       string
+		args       string
+		wantArgs   string
+		wantResult string
 	}{
 		{
-			name:          "raw args and text result",
-			assistantPart: aipapi.Part{Kind: aipapi.PartJSON, ToolCallID: "call_hist_1", ToolName: "get_weather", Content: json.RawMessage(`{"city":"Paris"}`)},
-			toolPart:      aipapi.Part{Kind: aipapi.PartToolResult, ToolCallID: "call_hist_1", ToolName: "get_weather", Text: "sunny"},
-			wantArgs:      `{"city":"Paris"}`,
-			wantResult:    "sunny",
-		},
-		{
-			name:          "canonical JSON string document args",
-			assistantPart: aipapi.Part{Kind: aipapi.PartJSON, ToolCallID: "call_hist_1", ToolName: "get_weather", Content: json.RawMessage(`"hello"`)},
-			toolPart:      aipapi.Part{Kind: aipapi.PartToolResult, ToolCallID: "call_hist_1", ToolName: "get_weather", Text: "sunny"},
-			wantArgs:      `"hello"`,
-			wantResult:    "sunny",
-		},
-		{
-			name: "envelope args and JSON string result",
-			assistantPart: aipapi.Part{Kind: aipapi.PartJSON, ToolCallID: "call_hist_1", ToolName: "get_weather", Content: json.RawMessage(
-				`{"id":"call_hist_1","type":"function","function":{"name":"get_weather","arguments":{"city":"Paris"}}}`)},
-			toolPart:   aipapi.Part{Kind: aipapi.PartToolResult, ToolCallID: "call_hist_1", ToolName: "get_weather", Content: json.RawMessage(`"sunny"`)},
+			name:       "raw args and text result",
+			args:       `{"city":"Paris"}`,
 			wantArgs:   `{"city":"Paris"}`,
+			wantResult: "sunny",
+		},
+		{
+			name:       "canonical JSON string document args",
+			args:       `"hello"`,
+			wantArgs:   `"hello"`,
 			wantResult: "sunny",
 		},
 	}
@@ -432,12 +426,11 @@ func TestCohereTools_ToolResultRoundtrip(t *testing.T) {
 			var captured capturedCohereRequest
 			cl := openCohereTestClient(t, serveCohereCaptureJSON(&captured, cohereSimpleTextResponse))
 
-			msgs := []aipapi.Message{
-				{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("weather?")}},
-				{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{tc.assistantPart}},
-				{Role: aipapi.RoleTool, Parts: []aipapi.Part{tc.toolPart}},
-			}
-			call := cohereTestCall(msgs, []aipapi.ToolDef{{Name: "get_weather"}}, aipapi.ToolChoice{}, false)
+			call := cohereOrderedCall([]aipapi.Item{
+				{Kind: aipapi.ItemKindMessage, ID: "msg-0", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "weather?"}}},
+				{Kind: aipapi.ItemKindToolCall, ID: "fc-1", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "call_hist_1", Name: "get_weather", Arguments: tc.args}},
+				{Kind: aipapi.ItemKindToolResult, ID: "fr-1", Status: aipapi.ItemStatusCompleted, ToolResult: &aipapi.ToolResultItem{CallID: "call_hist_1", Name: "get_weather", Output: tc.wantResult}},
+			}, []aipapi.ToolDef{{Name: "get_weather"}}, aipapi.ToolChoice{}, false)
 			stream, err := cl.Open(context.Background(), call, "command-r")
 			if err != nil {
 				t.Fatalf("open failed: %v", err)
@@ -627,52 +620,14 @@ func TestCohereTools_StreamingDeltaBufferedBeforeStart(t *testing.T) {
 func TestCohereTools_UnsupportedSubSemanticsFailClosed(t *testing.T) {
 	t.Parallel()
 
-	t.Run("assistant tool call without id and name", func(t *testing.T) {
-		t.Parallel()
-		var captured capturedCohereRequest
-		cl := openCohereTestClient(t, serveCohereCaptureJSON(&captured, cohereSimpleTextResponse))
-
-		msgs := []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartJSON, Content: json.RawMessage(`{"city":"Paris"}`)}}},
-		}
-		call := cohereTestCall(msgs, []aipapi.ToolDef{{Name: "get_weather"}}, aipapi.ToolChoice{}, false)
-		_, err := cl.Open(context.Background(), call, "command-r")
-		if err == nil {
-			t.Fatalf("expected anonymous tool call to fail closed, got nil")
-		}
-		if !strings.Contains(err.Error(), "requires id and name") {
-			t.Fatalf("expected id/name error, got %q", err.Error())
-		}
-	})
-
-	t.Run("empty tool result content", func(t *testing.T) {
-		t.Parallel()
-		var captured capturedCohereRequest
-		cl := openCohereTestClient(t, serveCohereCaptureJSON(&captured, cohereSimpleTextResponse))
-
-		msgs := []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}},
-			{Role: aipapi.RoleTool, Parts: []aipapi.Part{{Kind: aipapi.PartToolResult, ToolCallID: "call_1"}}},
-		}
-		call := cohereTestCall(msgs, []aipapi.ToolDef{{Name: "get_weather"}}, aipapi.ToolChoice{}, false)
-		_, err := cl.Open(context.Background(), call, "command-r")
-		if err == nil {
-			t.Fatalf("expected empty tool result to fail closed, got nil")
-		}
-		if !strings.Contains(err.Error(), "empty content") {
-			t.Fatalf("expected empty content error, got %q", err.Error())
-		}
-	})
-
 	t.Run("vision parts still fail closed", func(t *testing.T) {
 		t.Parallel()
 		var captured capturedCohereRequest
 		cl := openCohereTestClient(t, serveCohereCaptureJSON(&captured, cohereSimpleTextResponse))
 
-		call := cohereTestCall([]aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{{Kind: aipapi.PartImageRef, ImageRef: "http://image.png"}},
+		call := cohereOrderedCall([]aipapi.Item{{
+			Kind: aipapi.ItemKindMessage, ID: "msg-0", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartImageRef, ImageRef: "http://image.png"}},
 		}}, []aipapi.ToolDef{{Name: "get_weather"}}, aipapi.ToolChoice{}, false)
 		_, err := cl.Open(context.Background(), call, "command-r")
 		if err == nil {
@@ -738,21 +693,24 @@ func cohereWireAssistantMessage(t *testing.T, body map[string]any, index int) ma
 func TestCohereTools_AssistantReasoningReplay(t *testing.T) {
 	t.Parallel()
 
+	userItem := func(text string) aipapi.Item {
+		return aipapi.Item{Kind: aipapi.ItemKindMessage, ID: "msg-0", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: text}}}
+	}
+	reasoningPart := func(r *aipapi.ReasoningPart) aipapi.ContentPart {
+		return aipapi.ContentPart{Kind: aipapi.ContentPartReasoning, Reasoning: r}
+	}
+
 	t.Run("reasoning text maps to tool_plan", func(t *testing.T) {
 		t.Parallel()
 		var captured capturedCohereRequest
 		cl := openCohereTestClient(t, serveCohereCaptureJSON(&captured, cohereSimpleTextResponse))
 
-		msgs := []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-				{Kind: aipapi.PartReasoning, Reasoning: &aipapi.ReasoningPart{
-					Dialect: aipapi.ReasoningDialectOpenAIChatTextV1,
-					Text:    "I will check",
-				}},
+		call := cohereOrderedCall([]aipapi.Item{
+			userItem("hi"),
+			{Kind: aipapi.ItemKindMessage, ID: "msg-1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{
+				reasoningPart(&aipapi.ReasoningPart{Dialect: aipapi.ReasoningDialectOpenAIChatTextV1, Text: "I will check"}),
 			}},
-		}
-		call := cohereTestCall(msgs, nil, aipapi.ToolChoice{}, false)
+		}, nil, aipapi.ToolChoice{}, false)
 		stream, err := cl.Open(context.Background(), call, "command-r")
 		if err != nil {
 			t.Fatalf("open failed: %v", err)
@@ -770,17 +728,12 @@ func TestCohereTools_AssistantReasoningReplay(t *testing.T) {
 		var captured capturedCohereRequest
 		cl := openCohereTestClient(t, serveCohereCaptureJSON(&captured, cohereSimpleTextResponse))
 
-		msgs := []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-				{Kind: aipapi.PartReasoning, Reasoning: &aipapi.ReasoningPart{
-					Dialect:   aipapi.ReasoningDialectOpenAIChatTextV1,
-					Text:      "think",
-					Signature: "sig",
-				}},
+		call := cohereOrderedCall([]aipapi.Item{
+			userItem("hi"),
+			{Kind: aipapi.ItemKindMessage, ID: "msg-1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{
+				reasoningPart(&aipapi.ReasoningPart{Dialect: aipapi.ReasoningDialectOpenAIChatTextV1, Text: "think", Signature: "sig"}),
 			}},
-		}
-		call := cohereTestCall(msgs, nil, aipapi.ToolChoice{}, false)
+		}, nil, aipapi.ToolChoice{}, false)
 		_, err := cl.Open(context.Background(), call, "command-r")
 		if err == nil {
 			t.Fatalf("expected signature reasoning to fail closed, got nil")
@@ -795,17 +748,12 @@ func TestCohereTools_AssistantReasoningReplay(t *testing.T) {
 		var captured capturedCohereRequest
 		cl := openCohereTestClient(t, serveCohereCaptureJSON(&captured, cohereSimpleTextResponse))
 
-		msgs := []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-				{Kind: aipapi.PartReasoning, Reasoning: &aipapi.ReasoningPart{
-					Dialect: aipapi.ReasoningDialectOpenAIChatTextV1,
-					Text:    "think",
-					Opaque:  json.RawMessage(`{"x":1}`),
-				}},
+		call := cohereOrderedCall([]aipapi.Item{
+			userItem("hi"),
+			{Kind: aipapi.ItemKindMessage, ID: "msg-1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{
+				reasoningPart(&aipapi.ReasoningPart{Dialect: aipapi.ReasoningDialectOpenAIChatTextV1, Text: "think", Opaque: json.RawMessage(`{"x":1}`)}),
 			}},
-		}
-		call := cohereTestCall(msgs, nil, aipapi.ToolChoice{}, false)
+		}, nil, aipapi.ToolChoice{}, false)
 		_, err := cl.Open(context.Background(), call, "command-r")
 		if err == nil {
 			t.Fatalf("expected opaque reasoning to fail closed, got nil")
@@ -820,18 +768,21 @@ func TestCohereTools_AssistantReasoningReplay(t *testing.T) {
 		var captured capturedCohereRequest
 		cl := openCohereTestClient(t, serveCohereCaptureJSON(&captured, cohereSimpleTextResponse))
 
-		msgs := []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("weather?")}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-				aipapi.TextPart("Let me check."),
-				{Kind: aipapi.PartReasoning, Reasoning: &aipapi.ReasoningPart{
-					Dialect: aipapi.ReasoningDialectOpenAIChatTextV1,
-					Text:    "I will check",
-				}},
-				{Kind: aipapi.PartJSON, ToolCallID: "call_1", ToolName: "get_weather", Content: json.RawMessage(`{"city":"Paris"}`)},
-			}},
+		// One legacy assistant message (text + reasoning + tool call) is
+		// an envelope group in item authority: ordered decoders assign
+		// Index/Count/GroupID across the split items, and projection
+		// merges them back into one message.
+		envelope := func(index int) *aipapi.MessageEnvelope {
+			return &aipapi.MessageEnvelope{GroupID: "cohere-mixed-group", Index: index, Count: 2, Origin: aipapi.MessageOriginMessages, Role: aipapi.RoleAssistant}
 		}
-		call := cohereTestCall(msgs, []aipapi.ToolDef{{Name: "get_weather"}}, aipapi.ToolChoice{}, false)
+		call := cohereOrderedCall([]aipapi.Item{
+			userItem("weather?"),
+			{Kind: aipapi.ItemKindMessage, ID: "msg-1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, MessageEnvelope: envelope(0), Content: []aipapi.ContentPart{
+				{Kind: aipapi.ContentPartText, Text: "Let me check."},
+				reasoningPart(&aipapi.ReasoningPart{Dialect: aipapi.ReasoningDialectOpenAIChatTextV1, Text: "I will check"}),
+			}},
+			{Kind: aipapi.ItemKindToolCall, ID: "fc-1", Status: aipapi.ItemStatusCompleted, MessageEnvelope: envelope(1), ToolCall: &aipapi.ToolCallItem{CallID: "call_1", Name: "get_weather", Arguments: `{"city":"Paris"}`}},
+		}, []aipapi.ToolDef{{Name: "get_weather"}}, aipapi.ToolChoice{}, false)
 		stream, err := cl.Open(context.Background(), call, "command-r")
 		if err != nil {
 			t.Fatalf("open failed: %v", err)
@@ -860,55 +811,6 @@ func TestCohereTools_AssistantReasoningReplay(t *testing.T) {
 	})
 }
 
-func TestCohereTools_EnvelopeDiscriminatorCollidingRawArgs(t *testing.T) {
-	t.Parallel()
-	var captured capturedCohereRequest
-	cl := openCohereTestClient(t, serveCohereCaptureJSON(&captured, cohereSimpleTextResponse))
-
-	msgs := []aipapi.Message{
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}},
-		{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{
-			Kind: aipapi.PartJSON, ToolCallID: "call_collide", ToolName: "get_weather",
-			Content: json.RawMessage(`{"function":{"name":"main"}}`),
-		}}},
-		{Role: aipapi.RoleTool, Parts: []aipapi.Part{
-			{Kind: aipapi.PartToolResult, ToolCallID: "call_collide", ToolName: "get_weather", Text: "ok"},
-		}},
-	}
-	call := cohereTestCall(msgs, []aipapi.ToolDef{{Name: "get_weather"}}, aipapi.ToolChoice{}, false)
-	stream, err := cl.Open(context.Background(), call, "command-r")
-	if err != nil {
-		t.Fatalf("open failed: %v", err)
-	}
-	_ = stream.Close()
-
-	assistant := cohereWireAssistantMessage(t, captured.body, 1)
-	wireCalls, ok := assistant["tool_calls"].([]any)
-	if !ok || len(wireCalls) != 1 {
-		t.Fatalf("expected 1 wire tool_call, got %v", assistant["tool_calls"])
-	}
-	wireCall, ok := wireCalls[0].(map[string]any)
-	if !ok {
-		t.Fatalf("expected tool_call object, got %T", wireCalls[0])
-	}
-	fn, ok := wireCall["function"].(map[string]any)
-	if !ok {
-		t.Fatalf("expected function object, got %T", wireCall["function"])
-	}
-	args, ok := fn["arguments"].(string)
-	if !ok {
-		t.Fatalf("expected arguments string, got %T", fn["arguments"])
-	}
-	var decoded map[string]any
-	if err := json.Unmarshal([]byte(args), &decoded); err != nil {
-		t.Fatalf("arguments must be JSON: %q", args)
-	}
-	nested, ok := decoded["function"].(map[string]any)
-	if !ok || nested["name"] != "main" {
-		t.Fatalf("expected raw arguments preserved via raw path, got %q", args)
-	}
-}
-
 func TestCohereStream_CancellationWithQueuedToolEvents(t *testing.T) {
 	t.Parallel()
 
@@ -932,7 +834,7 @@ func TestCohereStream_CancellationWithQueuedToolEvents(t *testing.T) {
 		HTTPClient:    srv.Client(),
 	}
 
-	call := cohereTestCall([]aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}}, []aipapi.ToolDef{{Name: "search"}}, aipapi.ToolChoice{}, true)
+	call := cohereOrderedCall([]aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "msg-0", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}}, []aipapi.ToolDef{{Name: "search"}}, aipapi.ToolChoice{}, true)
 	stream, err := cl.Open(context.Background(), call, "command-r")
 	if err != nil {
 		t.Fatalf("Open failed: %v", err)
@@ -994,7 +896,7 @@ func TestCohereStream_Recv_PreCancelledContextReturnsEarly(t *testing.T) {
 		HTTPClient:    srv.Client(),
 	}
 
-	call := cohereTestCall([]aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}}, nil, aipapi.ToolChoice{}, true)
+	call := cohereOrderedCall([]aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "msg-0", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}}, nil, aipapi.ToolChoice{}, true)
 	stream, err := cl.Open(context.Background(), call, "command-r")
 	if err != nil {
 		t.Fatalf("Open failed: %v", err)

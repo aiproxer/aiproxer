@@ -87,6 +87,24 @@ func (c *Client) validate() error {
 	return nil
 }
 
+// streamingHTTPClient returns a shallow copy of client with Timeout
+// cleared, for long-lived streaming exchanges whose body is read event by
+// event. http.Client.Timeout bounds the whole exchange including body
+// reads, so a streaming client that inherits it kills any stream older
+// than the timeout even while events keep arriving. The copy shares the
+// exact Transport, Jar and CheckRedirect (including any identity-policy
+// wrapping) and the caller-owned client is never mutated, so
+// non-streaming calls keep their whole-body timeout. Nil and
+// already-zero-timeout clients pass through unchanged.
+func streamingHTTPClient(client *http.Client) *http.Client {
+	if client == nil || client.Timeout == 0 {
+		return client
+	}
+	clone := *client
+	clone.Timeout = 0
+	return &clone
+}
+
 // Open starts a managed canonical event stream for call using model.
 func (c *Client) Open(ctx context.Context, call aipapi.Call, model string, flavor Flavor) (aipapi.ManagedEventStream, error) {
 	if err := c.validate(); err != nil {
@@ -120,7 +138,11 @@ func (c *Client) Open(ctx context.Context, call aipapi.Call, model string, flavo
 		return nil, err
 	}
 	c.applyHeaders(req.Header, call, model, flavor)
-	resp, err := c.HTTPClient.Do(req)
+	httpClient := c.HTTPClient
+	if stream {
+		httpClient = streamingHTTPClient(httpClient)
+	}
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("openaicompat: request: %w", err)
 	}

@@ -31,7 +31,7 @@ func TestTransientDecode_PreservesTextWhitespace(t *testing.T) {
 		require.Equal(t, aipapi.MessageOriginMessages, item.MessageEnvelope.Origin)
 		require.Equal(t, aipapi.RoleUser, item.MessageEnvelope.Role)
 		if tc.text == "x" {
-			require.Equal(t, "message-v1:24010930b788a4b681eb0de8bf0ed127db927d4eeeb2953059110a7276aee4f8", item.MessageEnvelope.GroupID)
+			require.Equal(t, "message-v2:371d87a827a5890e7e48ce6c4de08a06", item.MessageEnvelope.GroupID)
 		}
 	}
 }
@@ -53,7 +53,7 @@ func TestTransientDecode_OrderedParity(t *testing.T) {
 		t.Run(fmt.Sprint(i), func(t *testing.T) {
 			decoded, err := gemini.DecodeGenerateContentRequest([]byte(body), gemini.DecodeOptions{RouteSelector: "stub:m", Model: "m"})
 			require.NoError(t, err)
-			require.Nil(t, decoded.Call.Messages)
+			require.True(t, decoded.Call.HasItemAuthority())
 			history := struct {
 				Instructions []aipapi.Message
 				Items        []aipapi.Item

@@ -10,6 +10,8 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"slices"
+	"strings"
 	"sync"
 
 	"github.com/aiproxer/aiproxer/internal/core/safety"
@@ -18,6 +20,16 @@ import (
 )
 
 const smallBody = 64 << 10
+
+// maxInlineMiddlewareBody bounds the encode-once Middleware fast path.
+// Above it, all-inline bodies keep the streaming Prepare path: #2893
+// deliberately streams slots whose escaped forms exceed the 64 KiB
+// measure cache instead of retaining a duplicate of the whole body.
+// Measured with BenchmarkEgressTypicalChain on this host: the ~600 KiB
+// typical/plain shape wins by avoiding the pipe goroutine, while the
+// 4.2 MiB max/plain shape gains no CPU and the 2.2 MiB bigparts shape
+// trades 42% CPU for +252% allocated bytes when buffered eagerly.
+const maxInlineMiddlewareBody = 1 << 20
 
 var inlineBuffers sync.Pool
 
@@ -76,9 +88,30 @@ func inlineEncodedBody(skeleton []byte) *EncodedBody {
 type LengthMeasure struct {
 	fragments Fragments
 	lengths   map[int]int64
+	encoded   [][]byte
+	cache     bool
 }
 
+// Measure returns f's LengthMeasure, backfilling escaped markers for
+// custom (non-"__aip_") slots that lack one. Project slots arrive
+// ready (blank markers precomputed, normal markers never need one),
+// so the common path copies nothing; the clone happens only when a
+// literal-built slot actually needs a fill, and the caller's slots
+// are never mutated.
 func (f Fragments) Measure() *LengthMeasure {
+	var slots []fragment
+	for i := range f.slots {
+		slot := &f.slots[i]
+		if slot.escapedMarker == nil && slot.marker != "" && !strings.HasPrefix(slot.marker, "__aip_") {
+			if slots == nil {
+				slots = slices.Clone(f.slots)
+			}
+			slots[i].escapedMarker = escapedMarkerBytes(slot.marker)
+		}
+	}
+	if slots != nil {
+		f.slots = slots
+	}
 	return &LengthMeasure{fragments: f}
 }
 
@@ -94,6 +127,7 @@ func (m *LengthMeasure) EncodedLen(ctx context.Context, skeleton []byte) (int, e
 }
 
 func (m *LengthMeasure) Prepare(ctx context.Context, skeleton []byte) (*EncodedBody, error) {
+	m.cache = true
 	spans := m.fragments.replacements(skeleton)
 	length, err := m.measure(ctx, skeleton, spans)
 	if err != nil {
@@ -102,14 +136,26 @@ func (m *LengthMeasure) Prepare(ctx context.Context, skeleton []byte) (*EncodedB
 	if len(spans) == 0 {
 		return inlineEncodedBody(skeleton), nil
 	}
-	return &EncodedBody{write: m.fragments.encodeReplacements(skeleton, spans), length: length}, nil
+	return &EncodedBody{write: m.fragments.encodeReplacementsCached(skeleton, spans, m.encoded), length: length}, nil
 }
 
 func (m *LengthMeasure) measure(ctx context.Context, skeleton []byte, spans []replacement) (int64, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
+	if len(spans) == 0 {
+		return int64(len(skeleton)), nil
+	}
 	length, cursor := int64(len(skeleton)), 0
+	var w *countWriter
+	var buf *bufio.Writer
+	var scratchBuf *[]byte
+	var reader *bufio.Reader
+	defer func() {
+		releaseFragmentWriter(buf)
+		releaseFragmentBuf(scratchBuf)
+		releaseFragmentReader(reader)
+	}()
 	for _, span := range spans {
 		if span.start < cursor {
 			return 0, aipapi.ErrInvalidContentBlob
@@ -123,21 +169,58 @@ func (m *LengthMeasure) measure(ctx context.Context, skeleton []byte, spans []re
 					return 0, err
 				}
 				n = int64(len(text))
+			} else if text, ok := slot.inlineText(); ok {
+				if m.cache && len(text) <= 64<<10 {
+					var err error
+					if n, err = m.cacheInlineSlot(ctx, span.slot, text); err != nil {
+						return 0, err
+					}
+				} else {
+					if scratchBuf == nil {
+						scratchBuf = acquireFragmentBuf()
+					}
+					dst, err := slot.appendEncodedInline(ctx, (*scratchBuf)[:0], text, m.fragments.escapeHTML)
+					*scratchBuf = dst
+					if err != nil {
+						return 0, err
+					}
+					n = int64(len(dst))
+				}
 			} else {
-				w := countWriter{Writer: io.Discard}
-				buf := bufio.NewWriterSize(&w, 32<<10)
-				if err := slot.encode(ctx, buf, m.fragments.escapeHTML); err != nil {
+				if buf == nil {
+					if w == nil {
+						w = &countWriter{Writer: io.Discard}
+					}
+					buf = acquireFragmentWriter(w)
+				} else {
+					buf.Reset(w)
+				}
+				if reader == nil {
+					reader = acquireFragmentReader()
+				}
+				before := w.n
+				if err := slot.encodeBlob(ctx, buf, m.fragments.escapeHTML, reader); err != nil {
 					return 0, err
 				}
 				if err := buf.Flush(); err != nil {
 					return 0, err
 				}
-				n = w.n
+				n = w.n - before
 			}
 			if m.lengths == nil {
 				m.lengths = make(map[int]int64)
 			}
 			m.lengths[span.slot] = n
+		} else if m.cache {
+			// Lengths may have been populated by EncodedLen before
+			// Prepare (openresponsescompat per-item ceilings). Populate
+			// the fused encode cache now so send does not re-encode.
+			slot := m.fragments.slots[span.slot]
+			if text, ok := slot.inlineText(); ok && len(text) <= 64<<10 && (m.encoded == nil || m.encoded[span.slot] == nil) {
+				if _, err := m.cacheInlineSlot(ctx, span.slot, text); err != nil {
+					return 0, err
+				}
+			}
 		}
 		length -= int64(span.end - span.start)
 		if n > math.MaxInt64-length {
@@ -146,6 +229,22 @@ func (m *LengthMeasure) measure(ctx context.Context, skeleton []byte, spans []re
 		length += n
 	}
 	return length, nil
+}
+
+// cacheInlineSlot encodes an inline slot's text once into the fused
+// measure/encode cache and returns its encoded length, so Prepare's
+// send writes the cached bytes instead of encoding again.
+func (m *LengthMeasure) cacheInlineSlot(ctx context.Context, slotIdx int, text string) (int64, error) {
+	slot := m.fragments.slots[slotIdx]
+	dst, err := slot.appendEncodedInline(ctx, make([]byte, 0, len(text)+64), text, m.fragments.escapeHTML)
+	if err != nil {
+		return 0, err
+	}
+	if m.encoded == nil {
+		m.encoded = make([][]byte, len(m.fragments.slots))
+	}
+	m.encoded[slotIdx] = dst
+	return int64(len(dst)), nil
 }
 
 // Capture adds no new payload owner: it is for consumers with an existing
@@ -217,6 +316,9 @@ func (f Fragments) Middleware(req *http.Request, next func(*http.Request) (*http
 	if f.Present() {
 		// The upload can still read the template after Middleware returns.
 		buf = new(bytes.Buffer)
+		if req.ContentLength > 0 && req.ContentLength <= int64(math.MaxInt-bytes.MinRead) {
+			buf.Grow(int(req.ContentLength) + bytes.MinRead)
+		}
 	} else {
 		buf = acquireInline()
 		defer releaseInline(buf)
@@ -227,6 +329,32 @@ func (f Fragments) Middleware(req *http.Request, next func(*http.Request) (*http
 	}
 	if !f.Present() {
 		return (&EncodedBody{inline: buf, length: int64(buf.Len())}).Send(req, next)
+	}
+	if f.allInline() && int64(len(buf.Bytes()))+int64(f.inlinePayloadLen()) <= maxInlineMiddlewareBody {
+		// Every slot payload already lives in memory as a string, so a
+		// bounded final body can be encoded exactly once into a presized
+		// buffer: no measure pass, no pipe goroutine, no second escape
+		// scan. The measured length is simply the buffer length afterwards.
+		// Larger bodies fall through to the streaming Prepare path.
+		skeleton := buf.Bytes()
+		spans := f.replacements(skeleton)
+		if len(spans) == 0 {
+			return (&EncodedBody{inline: buf, length: int64(buf.Len())}).Send(req, next)
+		}
+		estimated := int64(len(skeleton))
+		for _, span := range spans {
+			estimated += f.slots[span.slot].length - int64(span.end-span.start)
+		}
+		if estimated <= maxInlineMiddlewareBody {
+			out := new(bytes.Buffer)
+			out.Grow(int(estimated))
+			if err := f.encodeReplacements(skeleton, spans)(req.Context(), out); err != nil {
+				return nil, err
+			}
+			body := &EncodedBody{inline: out, length: int64(out.Len())}
+			defer body.Close()
+			return body.Send(req, next)
+		}
 	}
 	b, err := Prepare(req.Context(), buf.Bytes(), f)
 	if err != nil {

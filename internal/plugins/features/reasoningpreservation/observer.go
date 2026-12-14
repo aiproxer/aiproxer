@@ -418,7 +418,9 @@ func (o *streamObserver) captureExactReasoningPartLocked(src *aipapi.ReasoningPa
 		return nil
 	}
 	cloned := &aipapi.ReasoningPart{
+		ID:                      src.ID,
 		Dialect:                 src.Dialect,
+		Status:                  src.Status,
 		Text:                    src.Text,
 		Signature:               src.Signature,
 		Summary:                 append(jsoncodec.RawMessage(nil), src.Summary...),

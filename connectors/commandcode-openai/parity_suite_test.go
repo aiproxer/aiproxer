@@ -23,6 +23,21 @@ func TestDescribe_FactoryKind(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if d.ProtocolMajor != backendplugin.ProtocolMajorV2 || d.ProtocolMinor != backendplugin.ProtocolMinorRawToolResult {
+		t.Fatalf("protocol offer = %d.%d, want %d.%d", d.ProtocolMajor, d.ProtocolMinor, backendplugin.ProtocolMajorV2, backendplugin.ProtocolMinorRawToolResult)
+	}
+	hasOrderedItems := false
+	for _, feat := range d.Features {
+		if feat.Name == backendplugin.FeatureOrderedItems {
+			hasOrderedItems = true
+			if feat.Required {
+				t.Fatalf("FeatureOrderedItems must be optional (Required false) in %v", d.Features)
+			}
+		}
+	}
+	if !hasOrderedItems {
+		t.Fatalf("missing FeatureOrderedItems in described features %v", d.Features)
+	}
 	f := d.Factories[0]
 	if f.Kind != service.FactoryKind || f.RoutePrefixes[0] != service.FactoryKind || f.SupportsFinalizeBilling {
 		t.Fatalf("%+v", f)
@@ -58,7 +73,7 @@ func TestParity_ExtraBodyPropagation(t *testing.T) {
 	}
 	cl := service.NewCompatClient(cfg, srv.Client(), "sk", service.ProviderHooks())
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "hi"}}}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "msg-0", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 		Extensions: map[string]json.RawMessage{
 			"commandcode.extra_body.custom_param": json.RawMessage(`"val"`),
 			"openai.extra_body.foo":               json.RawMessage(`"bar"`),
@@ -101,7 +116,7 @@ func TestParity_ResponsesPathAndUsage(t *testing.T) {
 	}
 	cl := service.NewCompatClient(cfg, srv.Client(), "sk", service.ProviderHooks())
 	call := aipapi.Call{
-		Messages:   []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "hi"}}}},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "msg-0", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIResponses, DeliveryMode: aipapi.DeliveryModeStreaming, TransportMode: aipapi.TransportModeStreaming},
 	}
 	es, err := cl.Open(context.Background(), call, "Qwen/Qwen3.7-Flash", openaicompat.FlavorResponses)
@@ -160,7 +175,7 @@ func TestParity_InventoryAndProviderErrors(t *testing.T) {
 	cfg403, _ := service.ParseConfigYAML([]byte("base_url: " + bad403.URL + "/v1\n"))
 	cl403 := service.NewCompatClient(cfg403, bad403.Client(), "sk", service.ProviderHooks())
 	_, err = cl403.Open(context.Background(), aipapi.Call{
-		Messages:   []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "hi"}}}},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "msg-0", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions, DeliveryMode: aipapi.DeliveryModeStreaming, TransportMode: aipapi.TransportModeStreaming},
 	}, "m", openaicompat.FlavorChat)
 	he, ok := err.(*openaicompat.HTTPError)
@@ -174,7 +189,7 @@ func TestParity_InventoryAndProviderErrors(t *testing.T) {
 	cfg429, _ := service.ParseConfigYAML([]byte("base_url: " + bad429.URL + "/v1\n"))
 	cl429 := service.NewCompatClient(cfg429, bad429.Client(), "sk", service.ProviderHooks())
 	_, err = cl429.Open(context.Background(), aipapi.Call{
-		Messages:   []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "hi"}}}},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "msg-0", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions, DeliveryMode: aipapi.DeliveryModeStreaming, TransportMode: aipapi.TransportModeStreaming},
 	}, "m", openaicompat.FlavorChat)
 	he, ok = err.(*openaicompat.HTTPError)
@@ -218,7 +233,7 @@ func TestParity_ToolCallStreamFinish(t *testing.T) {
 	}
 	cl := service.NewCompatClient(cfg, srv.Client(), "sk", service.ProviderHooks())
 	call := aipapi.Call{
-		Messages:   []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "hi"}}}},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "msg-0", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 		Invocation: aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions, DeliveryMode: aipapi.DeliveryModeStreaming, TransportMode: aipapi.TransportModeStreaming},
 	}
 	es, err := cl.Open(context.Background(), call, "Qwen/Qwen3.7-Flash", openaicompat.FlavorChat)

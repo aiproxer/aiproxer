@@ -237,9 +237,9 @@ func TestRequiredAuthorityEvidence_ReloadRefusalRetainsGeneration(t *testing.T) 
 			serve := func(id string) {
 				t.Helper()
 				stream, err := host.ExecutorView().Execute(t.Context(), &aipapi.Call{
-					ID:       id,
-					Route:    aipapi.RouteIntent{Selector: "wire-backend:gpt-4o-mini"},
-					Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("ping")}}},
+					ID:    id,
+					Route: aipapi.RouteIntent{Selector: "wire-backend:gpt-4o-mini"},
+					Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "ping"}}}},
 				})
 				if err != nil {
 					t.Fatalf("%s: Execute: %v", id, err)

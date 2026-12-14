@@ -36,7 +36,10 @@ func (s panicBuildSession) Negotiation() backendplugin.Negotiation {
 	if s.negotiate != nil {
 		s.negotiate()
 	}
-	return backendplugin.Negotiation{Compatible: true}
+	return backendplugin.Negotiation{
+		Compatible: true, NegotiatedMajor: backendplugin.ProtocolMajorV2,
+		PluginMajor: backendplugin.ProtocolMajorV2, EnabledFeatures: []string{backendplugin.FeatureOrderedItems},
+	}
 }
 
 func (s panicBuildSession) Close(context.Context) error {

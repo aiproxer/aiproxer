@@ -10,6 +10,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/blobread"
 	"github.com/aiproxer/aiproxer/internal/core/execbackend"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
+	"github.com/aiproxer/aiproxer/internal/plugins/protocols/openairesponsesitem"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/backendplugin"
 )
@@ -22,6 +23,71 @@ func InvocationFromCall(call aipapi.Call, cand routing.AttemptCandidate, neg bac
 // InvocationForExecute prepares the invocation and its optional blob transfer.
 func InvocationForExecute(call aipapi.Call, cand routing.AttemptCandidate, neg backendplugin.Negotiation) (backendplugin.Invocation, error) {
 	return invocationFromCall(call, cand, neg, backendplugin.PlanBlobTransfer(neg, call))
+}
+
+// callHasOpenResponsesReasoning reports whether any reasoning part in the
+// call carries the openresponses dialect — the only parts the plugin
+// bridge must transform.
+func callHasOpenResponsesReasoning(call aipapi.Call) bool {
+	isOpenResponses := func(rp *aipapi.ReasoningPart) bool {
+		return rp != nil && aipapi.NormalizeReasoningDialect(rp.Dialect) == aipapi.ReasoningDialectOpenResponsesItemV1
+	}
+	for _, msg := range call.Instructions {
+		for _, p := range msg.Parts {
+			if p.Kind == aipapi.PartReasoning && isOpenResponses(p.Reasoning) {
+				return true
+			}
+		}
+	}
+	for i := range call.Items {
+		item := &call.Items[i]
+		if item.Reasoning != nil && isOpenResponses(item.Reasoning.Reasoning) {
+			return true
+		}
+		for j := range item.Content {
+			cp := &item.Content[j]
+			if cp.Kind == aipapi.ContentPartReasoning && isOpenResponses(cp.Reasoning) {
+				return true
+			}
+		}
+		if item.ToolResult != nil {
+			for j := range item.ToolResult.Parts {
+				cp := &item.ToolResult.Parts[j]
+				if cp.Kind == aipapi.ContentPartReasoning && isOpenResponses(cp.Reasoning) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// bridgeCallForPlugin bridges OpenResponses-dialect reasoning history in
+// an item-authoritative call into exact Responses form for delivery to a
+// plugin backend (calls are item-authoritative since the wire-clean-break
+// deleted the public legacy Messages authority, and plugin invocations
+// require ordered ABI support for item calls). Calls without
+// openresponses reasoning, and calls without item authority (instructions
+// only), return untouched. This is the single transform admission
+// (replaySupportForCall) simulates and execution runs.
+//
+// Bridged parts carry exact fields, which the ABI may only carry when the
+// exact-fields feature is negotiated at a sufficient minor; when it is
+// not, the call returns untouched (admission withholds the claim and
+// routed execution receives the stripped call, preserving the pre-bridge
+// degraded-but-working behavior for older plugins).
+func bridgeCallForPlugin(call aipapi.Call, neg backendplugin.Negotiation) (aipapi.Call, bool, error) {
+	if !call.HasItemAuthority() || !callHasOpenResponsesReasoning(call) {
+		return call, false, nil
+	}
+	bridged, err := openairesponsesitem.BridgeOpenResponsesReasoningCall(call)
+	if err != nil {
+		return call, false, err
+	}
+	if err := backendplugin.RequireExactOpenResponsesABISupport(neg, bridged); err != nil {
+		return call, false, nil
+	}
+	return bridged, true, nil
 }
 
 func invocationFromCall(call aipapi.Call, cand routing.AttemptCandidate, neg backendplugin.Negotiation, blobs []backendplugin.InvocationBlob) (backendplugin.Invocation, error) {
@@ -58,20 +124,22 @@ func invocationFromCall(call aipapi.Call, cand routing.AttemptCandidate, neg bac
 		model = "model"
 	}
 	if len(blobs) == 0 {
-		materialized, err := blobread.MaterializeLegacyCall(call)
+		materialized, err := blobread.MaterializeOrderedCall(call)
 		if err != nil {
 			return backendplugin.Invocation{}, fmt.Errorf("connector: materialize request: %w", err)
 		}
 		call = materialized
 	}
+	bridged, _, err := bridgeCallForPlugin(call, neg)
+	if err != nil {
+		return backendplugin.Invocation{}, err
+	}
+	call = bridged
 	instructions, err := mapMessages(call.Instructions)
 	if err != nil {
 		return backendplugin.Invocation{}, err
 	}
-	messages, err := mapMessages(call.Messages)
-	if err != nil {
-		return backendplugin.Invocation{}, err
-	}
+	wireCall := call
 	inv := backendplugin.Invocation{
 		RequestID:        reqID,
 		AttemptID:        attemptID,
@@ -80,7 +148,6 @@ func invocationFromCall(call aipapi.Call, cand routing.AttemptCandidate, neg bac
 		CanonicalModelID: model,
 		NativeModelID:    model,
 		Instructions:     instructions,
-		Messages:         messages,
 		Tools:            mapTools(call.Tools),
 		ToolChoice:       backendplugin.ToolChoiceToWire(call.ToolChoice),
 		Options:          mapOptions(call.Options),
@@ -94,7 +161,7 @@ func invocationFromCall(call aipapi.Call, cand routing.AttemptCandidate, neg bac
 			}
 		}
 	}
-	if err := backendplugin.ApplyCallWireMetadataWithNegotiation(&inv, call, routeParams, neg); err != nil {
+	if err := backendplugin.ApplyCallWireMetadataWithNegotiation(&inv, wireCall, routeParams, neg); err != nil {
 		return backendplugin.Invocation{}, err
 	}
 	if err := inv.Validate(); err != nil {

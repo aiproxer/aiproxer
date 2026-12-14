@@ -89,14 +89,14 @@ func TestStableFromSum_ParityFixtures(t *testing.T) {
 	t.Run("huge string fixture", func(t *testing.T) {
 		t.Parallel()
 		c := freezeBaseCall()
-		c.Messages[0].Parts[0] = aipapi.TextPart(strings.Repeat("a", 1<<20))
+		c.Items[0].Content[0].Text = strings.Repeat("a", 1<<20)
 		assertParityWithFromSum(t, c)
 	})
 
 	t.Run("tricky unicode and html escapes", func(t *testing.T) {
 		t.Parallel()
 		c := freezeBaseCall()
-		c.Messages[0].Parts[0] = aipapi.TextPart("<div>&\"'\\</div>\u2028\u2029🧪 café \\u0041 \n\t\r")
+		c.Items[0].Content[0].Text = "<div>&\"'\\</div>\u2028\u2029🧪 café \\u0041 \n\t\r"
 		assertParityWithFromSum(t, c)
 	})
 

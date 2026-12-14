@@ -294,36 +294,20 @@ func famItemCall() *aipapi.Call {
 	}
 }
 
-// famLegacyCall is the legacy chat (message authority) history: a path-free user message, a
+// famOrderedCall is the item-authority history: a path-free user message, a
 // path-bearing historical tool call, a path-bearing historical tool result, and a terminal
-// user message.
-//
-// The tool result's selected location is its opaque Text line rather than a structured
-// document, for one reason: this fixture is also the input to the canonical authority bridge,
-// and that bridge carries a legacy tool result's Text as the item-authority Output while it
-// has no carrier for a legacy structured tool-result document. Both path-bearing surfaces
-// still coexist in ONE history, so a rewriter that only understood one of them would fail
-// here.
-func famLegacyCall() *aipapi.Call {
-	return &aipapi.Call{
+// user message. The tool result carries its selected location as the opaque
+// Output line, so both path-bearing surfaces coexist in ONE history.
+func famOrderedCall() aipapi.Call {
+	return aipapi.Call{
 		Route:      aipapi.RouteIntent{Selector: "family:m"},
 		Tools:      famTools(),
 		ToolChoice: aipapi.ToolChoice{Mode: aipapi.ToolChoiceAuto},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("family-legacy-open")}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{
-				Kind:       aipapi.PartJSON,
-				ToolCallID: famCallID,
-				ToolName:   famToolName,
-				Content:    json.RawMessage(famCallDocument()),
-			}}},
-			{Role: aipapi.RoleTool, Parts: []aipapi.Part{{
-				Kind:       aipapi.PartToolResult,
-				ToolCallID: famCallID,
-				ToolName:   famToolName,
-				Text:       famRoot + "/" + famResultSuffix,
-			}}},
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("family-legacy-close")}},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, ID: "msg-0", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "family-legacy-open"}}},
+			{Kind: aipapi.ItemKindToolCall, ID: "tool-call-1", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: famCallID, Name: famToolName, Arguments: famCallDocument()}},
+			{Kind: aipapi.ItemKindToolResult, ID: "tool-result-2", Status: aipapi.ItemStatusCompleted, ToolResult: &aipapi.ToolResultItem{CallID: famCallID, Name: famToolName, Output: famRoot + "/" + famResultSuffix}},
+			{Kind: aipapi.ItemKindMessage, ID: "msg-3", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "family-legacy-close"}}},
 		},
 	}
 }
@@ -737,16 +721,6 @@ func famAssertToolIdentity(t *testing.T, label string, decoded aipapi.Call) {
 	t.Helper()
 	names := 0
 	identities := 0
-	for _, msg := range decoded.Messages {
-		for _, part := range msg.Parts {
-			if part.Kind == aipapi.PartJSON && part.ToolCallID != "" {
-				identities++
-				if part.ToolName == famToolName {
-					names++
-				}
-			}
-		}
-	}
 	for _, item := range decoded.Items {
 		if item.ToolCall != nil {
 			identities++
@@ -829,27 +803,6 @@ func famOpenResponsesRoundTrip(t *testing.T, call aipapi.Call) ([]byte, aipapi.C
 	return body, decoded
 }
 
-// famOrderedItems applies the canonical legacy -> ordered-items bridge and returns the
-// item-authoritative call an item-authoritative backend would encode.
-//
-// This is a canonical authority bridge, not a protocol pairing: it lives in pkg/aipapi and is
-// the projection every item-authoritative backend applies to a message-authority A-leg.
-func famOrderedItems(t *testing.T, call aipapi.Call) aipapi.Call {
-	t.Helper()
-	items, _, err := aipapi.ProjectLegacyToOrderedItems(call, aipapi.OrderedItemProjectionTarget{})
-	if err != nil {
-		t.Fatalf("fixture: the canonical legacy -> ordered-items bridge must accept the call: %v", err)
-	}
-	out := aipapi.CloneCall(call)
-	out.Instructions = nil
-	out.Messages = nil
-	out.Items = items
-	if err := out.Validate(); err != nil {
-		t.Fatalf("requirements.md 8.5 - the bridged call must stay canonically valid: %v", err)
-	}
-	return out
-}
-
 // famAnthropicBody runs the additional family sentinel's canonical encoder and returns the wire
 // body it produced.
 //
@@ -926,7 +879,7 @@ func TestProtocolFamilies_CarryTheCanonicalMutationUnchanged(t *testing.T) {
 		t.Parallel()
 
 		const label = "openresponses_projected_fixture"
-		ordered := famOrderedItems(t, *famLegacyCall())
+		ordered := famOrderedCall()
 		ingress := &ordered
 		rewritten, stats := famRewrite(t, famOpaqueResolver(t), ingress)
 		alias := famAlias(t)
@@ -946,7 +899,7 @@ func TestProtocolFamilies_CarryTheCanonicalMutationUnchanged(t *testing.T) {
 		t.Parallel()
 
 		const label = "anthropic_messages"
-		ordered := famOrderedItems(t, *famLegacyCall())
+		ordered := famOrderedCall()
 		ingress := &ordered
 		rewritten, stats := famRewrite(t, famOpaqueResolver(t), ingress)
 		alias := famAlias(t)

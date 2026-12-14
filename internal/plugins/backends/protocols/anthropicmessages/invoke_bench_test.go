@@ -12,11 +12,7 @@ func BenchmarkBuildSystemBlocks(b *testing.B) {
 			{Role: aipapi.RoleSystem, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "Instruction 1"}}},
 			{Role: aipapi.RoleSystem, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "Instruction 2"}}},
 		},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleSystem, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "Sys 1"}, {Kind: aipapi.PartText, Text: "Sys 2"}}},
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "User 1"}}},
-			{Role: aipapi.RoleSystem, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "Sys 3"}, {Kind: aipapi.PartText, Text: "Sys 4"}, {Kind: aipapi.PartText, Text: "Sys 5"}}},
-		},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleSystem, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "Sys 1"}, {Kind: aipapi.ContentPartText, Text: "Sys 2"}}}, {Kind: aipapi.ItemKindMessage, ID: "m2", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "User 1"}}}, {Kind: aipapi.ItemKindMessage, ID: "m3", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleSystem, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "Sys 3"}, {Kind: aipapi.ContentPartText, Text: "Sys 4"}, {Kind: aipapi.ContentPartText, Text: "Sys 5"}}}},
 	}
 
 	for b.Loop() {
@@ -25,14 +21,20 @@ func BenchmarkBuildSystemBlocks(b *testing.B) {
 }
 
 func BenchmarkBuildAnthropicMessages(b *testing.B) {
+	textItem := func(id string, role aipapi.Role, text string) aipapi.Item {
+		return aipapi.Item{
+			Kind: aipapi.ItemKindMessage, ID: id, Status: aipapi.ItemStatusCompleted, Role: role,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: text}},
+		}
+	}
 	call := &aipapi.Call{
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleSystem, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "Sys 1"}}},
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "User 1"}}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "Assistant 1"}}},
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "User 2"}}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "Assistant 2"}}},
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "User 3"}}},
+		Items: []aipapi.Item{
+			textItem("s1", aipapi.RoleSystem, "Sys 1"),
+			textItem("u1", aipapi.RoleUser, "User 1"),
+			textItem("a1", aipapi.RoleAssistant, "Assistant 1"),
+			textItem("u2", aipapi.RoleUser, "User 2"),
+			textItem("a2", aipapi.RoleAssistant, "Assistant 2"),
+			textItem("u3", aipapi.RoleUser, "User 3"),
 		},
 	}
 

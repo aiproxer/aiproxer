@@ -1,6 +1,7 @@
 package streamjson
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/aiproxer/aiproxer/internal/core/spill"
+	"github.com/aiproxer/aiproxer/internal/testkit/blobfixture"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
 )
 
@@ -59,10 +61,10 @@ func assertSlotRoundTrip(t *testing.T, projected aipapi.Call, fragments Fragment
 	_ = set
 }
 
-func legacyTextCall(text string) (aipapi.Call, func(aipapi.Call) (string, func(aipapi.Call, string))) {
-	return aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart(text)}}}},
+func orderedTextCall(text string) (aipapi.Call, func(aipapi.Call) (string, func(aipapi.Call, string))) {
+	return aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "msg-0", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: text}}}}},
 		func(c aipapi.Call) (string, func(aipapi.Call, string)) {
-			return c.Messages[0].Parts[0].Text, func(aipapi.Call, string) {}
+			return c.Items[0].Content[0].Text, func(aipapi.Call, string) {}
 		}
 }
 
@@ -91,20 +93,20 @@ func TestProjectInlineTextSlotting(t *testing.T) {
 	for pname, payload := range payloads {
 		for fname, format := range formats {
 			t.Run(pname+"/"+fname, func(t *testing.T) {
-				call, get := legacyTextCall(payload)
+				call, get := orderedTextCall(payload)
 				projected, fragments, err := Project(t.Context(), call, format)
 				if err != nil {
 					t.Fatal(err)
 				}
 				if pname == "whitespace-only" {
-					marker := projected.Messages[0].Parts[0].Text
+					marker := projected.Items[0].Content[0].Text
 					if strings.TrimSpace(marker) != "" {
 						t.Fatalf("whitespace-only slot marker must itself be whitespace, got %q", marker)
 					}
 				}
 				assertSlotRoundTrip(t, projected, fragments, get, payload)
 				// The caller's call must not be mutated by projection.
-				if call.Messages[0].Parts[0].Text != payload {
+				if call.Items[0].Content[0].Text != payload {
 					t.Fatal("Project mutated the caller's inline text")
 				}
 			})
@@ -112,10 +114,51 @@ func TestProjectInlineTextSlotting(t *testing.T) {
 	}
 }
 
+func TestReplacementsOutOfOrderRepeatedAndBlankMarkers(t *testing.T) {
+	t.Parallel()
+	nonce := strings.Repeat("a", 32)
+	m0 := "__aip_" + nonce + "_0__"
+	m1 := "__aip_" + nonce + "_1__"
+	blank := " \t \t" // whitespace-pattern marker: never contains the normal prefix
+	f := Fragments{slots: []fragment{{marker: m0}, {marker: m1}, {marker: blank}}}
+	inner := func(m string) []byte { q := marshalStringTB(t, m, true); return q[1 : len(q)-1] }
+	var skeleton []byte
+	// Record (slot, start) in skeleton order: slot 1 first (out of
+	// order), slot 0 twice (repeated), then the blank marker.
+	var want []replacement
+	appendSpan := func(slot int, m string) {
+		start := len(skeleton)
+		skeleton = append(skeleton, inner(m)...)
+		want = append(want, replacement{start, start + len(inner(m)), slot})
+	}
+	skeleton = append(skeleton, []byte(`{"x":"`)...)
+	appendSpan(1, m1)
+	skeleton = append(skeleton, []byte(`","y":"`)...)
+	appendSpan(0, m0)
+	skeleton = append(skeleton, []byte(`","z":"`)...)
+	appendSpan(0, m0)
+	skeleton = append(skeleton, []byte(`","w":"`)...)
+	appendSpan(2, blank)
+	skeleton = append(skeleton, []byte(`"}`)...)
+	// A crafted lookalike with the wrong nonce must not match.
+	fake := "__aip_" + strings.Repeat("b", 32) + "_0__"
+	skeleton = append(skeleton, []byte(`"`+fake+`"`)...)
+
+	spans := f.replacements(skeleton)
+	if len(spans) != len(want) {
+		t.Fatalf("spans = %v, want %v", spans, want)
+	}
+	for i := range want {
+		if spans[i] != want[i] {
+			t.Fatalf("span %d = %+v, want %+v", i, spans[i], want[i])
+		}
+	}
+}
+
 func TestProjectInlineBelowThresholdNoop(t *testing.T) {
-	for _, size := range []int{0, 1, 64, 1024} {
+	for _, size := range []int{0, 1, 64, 512} {
 		text := strings.Repeat("h", size)
-		call, _ := legacyTextCall(text)
+		call, _ := orderedTextCall(text)
 		projected, fragments, err := Project(t.Context(), call, ChatToolResult)
 		if err != nil {
 			t.Fatal(err)
@@ -123,34 +166,129 @@ func TestProjectInlineBelowThresholdNoop(t *testing.T) {
 		if fragments.Present() {
 			t.Fatalf("size %d: fragments present below threshold", size)
 		}
-		if got := projected.Messages[0].Parts[0].Text; got != text {
+		if got := projected.Items[0].Content[0].Text; got != text {
 			t.Fatalf("size %d: text changed: %q", size, got)
 		}
 	}
 }
 
+func TestInlineTextEncodeParity(t *testing.T) {
+	t.Parallel()
+	payloads := []string{
+		"plain text 123",
+		"quotes \" backslash \\ newline\n tab\t",
+		"controls \x00\x01\b\f\x1f\x7f",
+		"<>&",
+		"\u2028\u2029",
+		"αβγ 中文 \U0001f600",
+		string([]byte{0xff, 0xfe, 'a', 0x80}),
+		strings.Repeat("a\"b\\\\c\nα\u2028<>&", 100),
+		// Above the 64 KiB chunk boundary: exercises chunked encode.
+		strings.Repeat("a\"b\\\\c\n\t\b\f\x00α\u2028<>&", 3000),
+		// Invalid byte run across the chunk boundary.
+		strings.Repeat("\x80\xff", 40000),
+	}
+	for _, escapeHTML := range []bool{false, true} {
+		for _, payload := range payloads {
+			frag := fragment{text: payload, length: int64(len(payload))}
+			var buf bytes.Buffer
+			w := bufio.NewWriter(&buf)
+			if err := frag.encode(t.Context(), w, escapeHTML); err != nil {
+				t.Fatal(err)
+			}
+			if err := w.Flush(); err != nil {
+				t.Fatal(err)
+			}
+			want := marshalStringTB(t, payload, escapeHTML)
+			wantInner := want[1 : len(want)-1]
+			if !bytes.Equal(buf.Bytes(), wantInner) {
+				t.Fatalf("escapeHTML=%v payload %q: got %q want %q", escapeHTML, payload, buf.Bytes(), wantInner)
+			}
+			dst, err := frag.appendEncodedInline(t.Context(), nil, payload, escapeHTML)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(dst, wantInner) {
+				t.Fatalf("escapeHTML=%v payload %q: appendEncodedInline got %q want %q", escapeHTML, payload, dst, wantInner)
+			}
+		}
+	}
+	trimmed := fragment{text: "  a\"b  ", leading: 2, trailing: 2, length: 3}
+	text, ok := trimmed.inlineText()
+	if !ok || text != "a\"b" {
+		t.Fatalf("inlineText trimmed = %q, %v", text, ok)
+	}
+}
+
+func TestProjectInlineVerbatimBelowThreshold(t *testing.T) {
+	t.Parallel()
+	plain := strings.Repeat("h", 3072)
+	call, get := orderedTextCall(plain)
+	projected, fragments, err := Project(t.Context(), call, ChatToolResult)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertSlotRoundTrip(t, projected, fragments, get, plain)
+	if call.Items[0].Content[0].Text != plain {
+		t.Fatal("Project mutated the caller's inline text")
+	}
+
+	escapable := strings.Repeat(`{"k":"v"}`, 400)
+	call, _ = orderedTextCall(escapable)
+	projected, fragments, err = Project(t.Context(), call, ChatToolResult)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fragments.Present() {
+		t.Fatal("escapable text below the inline threshold must stay in the skeleton")
+	}
+	if got := projected.Items[0].Content[0].Text; got != escapable {
+		t.Fatalf("escapable text changed: %q", got[:16])
+	}
+}
+
+// EncodedLen (per-item ceilings) populates slot lengths before
+// Prepare; Prepare must still fill the fused encode cache so send
+// does not re-encode slots it already measured.
+func TestLengthMeasurePrepareCachesAfterEncodedLen(t *testing.T) {
+	t.Parallel()
+	text := strings.Repeat(`{"k":"v"}`, 1000)
+	call, _ := orderedTextCall(text)
+	projected, fragments, err := Project(t.Context(), call, ChatToolResult)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !fragments.Present() {
+		t.Fatal("escapable text at this size must slot")
+	}
+	skeleton := marshalStringTB(t, projected.Items[0].Content[0].Text, fragments.escapeHTML)
+	measure := fragments.Measure()
+	if _, err := measure.EncodedLen(t.Context(), skeleton); err != nil {
+		t.Fatal(err)
+	}
+	body, err := measure.Prepare(t.Context(), skeleton)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer body.Close()
+	if len(measure.encoded) == 0 || measure.encoded[0] == nil {
+		t.Fatal("Prepare must populate the fused encode cache after EncodedLen")
+	}
+	var buf bytes.Buffer
+	if err := body.write(t.Context(), &buf); err != nil {
+		t.Fatal(err)
+	}
+	want := marshalStringTB(t, text, fragments.escapeHTML)
+	if !bytes.Equal(buf.Bytes(), want) {
+		t.Fatalf("body mismatch: got %q want %q", buf.Bytes(), want)
+	}
+	if body.Len() != int64(len(want)) {
+		t.Fatalf("body length = %d, want %d", body.Len(), len(want))
+	}
+}
+
 func TestProjectInlineToolResultExclusions(t *testing.T) {
 	big := strings.Repeat("r", 200<<10)
-	toolText := func(format ToolResultFormat) (aipapi.Call, Fragments) {
-		part := aipapi.Part{Kind: aipapi.PartToolResult, ToolCallID: "call_1", ToolName: "fn", Text: big}
-		call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleTool, Parts: []aipapi.Part{part}}}}
-		projected, fragments, err := Project(t.Context(), call, format)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return projected, fragments
-	}
-	// Gemini parses tool-result text as a JSON object for FunctionResponse:
-	// the text must stay inline there (mirrors the TextBlob exclusion).
-	projected, fragments := toolText(GeminiToolResult)
-	if fragments.Present() || projected.Messages[0].Parts[0].Text != big {
-		t.Fatal("Gemini tool-result text must not be slotted")
-	}
-	projected, fragments = toolText(ChatToolResult)
-	assertSlotRoundTrip(t, projected, fragments, func(c aipapi.Call) (string, func(aipapi.Call, string)) {
-		return c.Messages[0].Parts[0].Text, func(aipapi.Call, string) {}
-	}, big)
-
 	itemOutput := func(format ToolResultFormat, raw bool) (aipapi.Call, Fragments) {
 		call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{
 			CallID: "call_1", Name: "fn", Output: big, RawOutput: raw,
@@ -161,7 +299,8 @@ func TestProjectInlineToolResultExclusions(t *testing.T) {
 		}
 		return projected, fragments
 	}
-	if projected, fragments = itemOutput(GeminiToolResult, false); fragments.Present() || projected.Items[0].ToolResult.Output != big {
+	projected, fragments := itemOutput(GeminiToolResult, false)
+	if fragments.Present() || projected.Items[0].ToolResult.Output != big {
 		t.Fatal("Gemini ToolResultItem output must not be slotted (JSON-object parsing)")
 	}
 	if projected, fragments = itemOutput(ChatToolResult, true); fragments.Present() || projected.Items[0].ToolResult.Output != big {
@@ -171,6 +310,84 @@ func TestProjectInlineToolResultExclusions(t *testing.T) {
 	assertSlotRoundTrip(t, projected, fragments, func(c aipapi.Call) (string, func(aipapi.Call, string)) {
 		return c.Items[0].ToolResult.Output, func(aipapi.Call, string) {}
 	}, big)
+}
+
+func spillBlobForProject(t *testing.T, data string) *aipapi.ContentBlob {
+	t.Helper()
+	blob, _ := blobfixture.New(t, data)
+	return blob
+}
+
+func TestProjectGeminiOrderedToolResultBlobsStayUnslotted(t *testing.T) {
+	outputBlob := spillBlobForProject(t, `{"result":1}`)
+	customBlob := spillBlobForProject(t, `[1,2]`)
+	call := aipapi.Call{Items: []aipapi.Item{
+		{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{CallID: "c1", Name: "fn", OutputBlob: outputBlob, RawOutput: true}},
+		{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{CallID: "c2", Name: "fn", CustomOutputBlob: customBlob}},
+	}}
+	projected, fragments, err := Project(t.Context(), call, GeminiToolResult)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fragments.Present() {
+		t.Fatal("Gemini ordered tool-result blobs must not slot; the adapter materializes them for JSON-object parsing")
+	}
+	result := projected.Items[0].ToolResult
+	if result.OutputBlob != outputBlob || result.Output != "" || !result.RawOutput {
+		t.Fatalf("Gemini ordered OutputBlob must stay spilled with RawOutput preserved: %+v", result)
+	}
+	custom := projected.Items[1].ToolResult
+	if custom.CustomOutputBlob != customBlob || custom.CustomOutput != nil {
+		t.Fatalf("Gemini ordered CustomOutputBlob must stay spilled: %+v", custom)
+	}
+}
+
+func TestProjectOrderedCustomOutputBlobChatResponses(t *testing.T) {
+	const structured = ` [ { "type": "input_text", "text": "custom <>&" } ] `
+	for _, format := range []ToolResultFormat{ChatToolResult, ResponsesToolResult} {
+		call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{
+			CallID: "c1", Name: "custom", CustomOutputBlob: spillBlobForProject(t, structured),
+		}}}}
+		projected, fragments, err := Project(t.Context(), call, format)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result := projected.Items[0].ToolResult
+		if string(result.CustomOutput) != structured || result.CustomOutputBlob != nil {
+			t.Fatalf("format %d: structured custom blob must inline raw exactly like the legacy arm: %q", format, result.CustomOutput)
+		}
+		if fragments.Present() {
+			t.Fatalf("format %d: structured custom blob must not take a string slot", format)
+		}
+	}
+	const decoded = "custom <>&\n"
+	quoted := ` "custom <>&\n" `
+	for _, format := range []ToolResultFormat{ChatToolResult, ResponsesToolResult} {
+		call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{
+			CallID: "c1", Name: "custom", CustomOutputBlob: spillBlobForProject(t, quoted),
+		}}}}
+		projected, fragments, err := Project(t.Context(), call, format)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result := projected.Items[0].ToolResult
+		if result.CustomOutputBlob != nil {
+			t.Fatalf("format %d: quoted custom blob must be consumed: %+v", format, result)
+		}
+		var marker string
+		if err := json.Unmarshal(result.CustomOutput, &marker); err != nil || !strings.HasPrefix(marker, "__aip_") {
+			t.Fatalf("format %d: quoted custom blob must project to a marker string: %q (%v)", format, result.CustomOutput, err)
+		}
+		if !fragments.Present() {
+			t.Fatalf("format %d: quoted custom blob must take a slot", format)
+		}
+		skeleton := marshalStringTB(t, marker, false)
+		want := marshalStringTB(t, decoded, false)
+		out, err := fragments.Capture(t.Context(), skeleton, len(want)+64)
+		if err != nil || !bytes.Equal(out, want) {
+			t.Fatalf("format %d: quoted custom capture mismatch: err=%v got %q want %q", format, err, out, want)
+		}
+	}
 }
 
 func TestProjectInlineContentPartFields(t *testing.T) {
@@ -228,7 +445,10 @@ func TestProjectJoinedInstructionsInlineTrim(t *testing.T) {
 			for i, s := range tc.parts {
 				parts[i] = aipapi.TextPart(s)
 			}
-			call := aipapi.Call{Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: parts}}}
+			call := aipapi.Call{
+				Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: parts}},
+				Items:        []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "msg-0", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "question"}}}},
+			}
 			projected, fragments, err := ProjectJoinedInstructions(t.Context(), call, ChatToolResult)
 			if err != nil {
 				t.Fatal(err)
@@ -280,7 +500,7 @@ func TestProjectInlineVerbatimCertification(t *testing.T) {
 			name ToolResultFormat
 			want bool
 		}{{ChatToolResult, tc.chat}, {MessagesToolResult, tc.msgs}, {GeminiToolResult, tc.msgs}} {
-			call, _ := legacyTextCall(tc.text)
+			call, _ := orderedTextCall(tc.text)
 			_, fragments, err := Project(t.Context(), call, format.name)
 			if err != nil {
 				t.Fatal(err)
@@ -306,7 +526,7 @@ func TestProjectInlineVerbatimCertification(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	call := aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, TextBlob: blob}}}}}
+	call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "msg-0", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, TextBlob: blob}}}}}
 	_, fragments, err := Project(t.Context(), call, ChatToolResult)
 	if err != nil {
 		t.Fatal(err)
@@ -327,7 +547,7 @@ func BenchmarkInlineTextEncode(b *testing.B) {
 			}
 		})
 		b.Run(fmt.Sprintf("project/%d", size), func(b *testing.B) {
-			call, _ := legacyTextCall(text)
+			call, _ := orderedTextCall(text)
 			b.SetBytes(int64(size))
 			b.ReportAllocs()
 			for b.Loop() {
@@ -335,7 +555,7 @@ func BenchmarkInlineTextEncode(b *testing.B) {
 				if err != nil {
 					b.Fatal(err)
 				}
-				skeleton := marshalStringTB(b, projected.Messages[0].Parts[0].Text, fragments.escapeHTML)
+				skeleton := marshalStringTB(b, projected.Items[0].Content[0].Text, fragments.escapeHTML)
 				body, err := fragments.Measure().Prepare(b.Context(), skeleton)
 				if err != nil {
 					b.Fatal(err)
@@ -370,7 +590,7 @@ func BenchmarkInlineTextVerbatimEncode(b *testing.B) {
 			{"ineligible-late-quote", ChatToolResult, lateQuote},
 		} {
 			b.Run(fmt.Sprintf("%s/%d", tc.name, size), func(b *testing.B) {
-				call, _ := legacyTextCall(tc.text)
+				call, _ := orderedTextCall(tc.text)
 				b.SetBytes(int64(len(tc.text)))
 				b.ReportAllocs()
 				for b.Loop() {
@@ -378,7 +598,7 @@ func BenchmarkInlineTextVerbatimEncode(b *testing.B) {
 					if err != nil {
 						b.Fatal(err)
 					}
-					skeleton := marshalStringTB(b, projected.Messages[0].Parts[0].Text, fragments.escapeHTML)
+					skeleton := marshalStringTB(b, projected.Items[0].Content[0].Text, fragments.escapeHTML)
 					body, err := fragments.Measure().Prepare(b.Context(), skeleton)
 					if err != nil {
 						b.Fatal(err)

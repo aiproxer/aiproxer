@@ -39,9 +39,10 @@ func TestClose_ProductionBuild_PinnedStreamDeadlineRetry(t *testing.T) {
 
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "dogfood-local:stub-default"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hold-pin-for-close")},
+		Items: []aipapi.Item{{
+			Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hold-pin-for-close"}},
 		}},
 	}
 	stream, err := view.Execute(ctx, call)

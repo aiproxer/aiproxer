@@ -7,17 +7,19 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"github.com/aiproxer/aiproxer/internal/testkit/capacity"
 )
 
-func sessionTestPlan(frontend string) *CapacityPlan {
-	plan := &CapacityPlan{
-		SchemaVersion:       CapacityPlanSchemaVersion,
+func sessionTestPlan(frontend string) *capacity.CapacityPlan {
+	plan := &capacity.CapacityPlan{
+		SchemaVersion:       capacity.CapacityPlanSchemaVersion,
 		Name:                "session-unit",
-		Workload:            CapacityWorkloadSession,
+		Workload:            capacity.CapacityWorkloadSession,
 		Frontend:            frontend,
 		Model:               "capacity-model",
 		MaxRequestBodyBytes: 64 << 10,
-		Shapes: []CapacityShape{{
+		Shapes: []capacity.CapacityShape{{
 			Name:            "base",
 			BodyBytes:       4096,
 			HistoryMessages: 4,
@@ -25,8 +27,8 @@ func sessionTestPlan(frontend string) *CapacityPlan {
 			ToolResultBytes: 0,
 			ToolCount:       2,
 		}},
-		Mix: []CapacityMix{{Shape: "base", Weight: 1}},
-		Session: &CapacitySession{
+		Mix: []capacity.CapacityMix{{Shape: "base", Weight: 1}},
+		Session: &capacity.CapacitySession{
 			StartShape:       "base",
 			MaxBodyBytes:     8192,
 			DeltaBytesMin:    512,
@@ -37,8 +39,8 @@ func sessionTestPlan(frontend string) *CapacityPlan {
 			ToolResultShare:  55,
 			UserShare:        20,
 		},
-		Output: CapacityOutput{Tokens: 64, ChunkEvents: 4, TTFTms: 10, BetweenEventsMs: 1},
-		Load:   CapacityLoad{Concurrency: []int{1}, WarmupSeconds: 1, DurationSeconds: 1, DrainSeconds: 1},
+		Output: capacity.CapacityOutput{Tokens: 64, ChunkEvents: 4, TTFTms: 10, BetweenEventsMs: 1},
+		Load:   capacity.CapacityLoad{Concurrency: []int{1}, WarmupSeconds: 1, DurationSeconds: 1, DrainSeconds: 1},
 	}
 	plan.Normalize()
 	return plan
@@ -48,7 +50,7 @@ func TestReferencePlanBodies(t *testing.T) {
 	root := filepath.Join("..", "..", "..", "testdata", "capacity")
 	for _, name := range []string{"cold-agent-mix-v1.json", "session-agent-v1.json"} {
 		t.Run(name, func(t *testing.T) {
-			plan, err := LoadCapacityPlan(filepath.Join(root, name))
+			plan, err := capacity.LoadCapacityPlan(filepath.Join(root, name))
 			if err != nil {
 				t.Fatal(err)
 			}

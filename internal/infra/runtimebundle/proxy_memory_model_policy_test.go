@@ -257,6 +257,7 @@ func proxyMemorySessionNextAttempt(t *testing.T, memory *bun.DB) (bool, int64) {
 // unchanged, and the recorded usage describes the target that served the
 // call.
 func TestProxyMemoryModelPolicyDispatchesThePermittedTarget(t *testing.T) {
+	t.Parallel()
 	// These composed tests stay sequential: the accepted composed test's
 	// cleanup observes the process-wide proxy-memory goroutines, so a
 	// concurrent generation would read as a leaked loop.
@@ -285,6 +286,7 @@ func TestProxyMemoryModelPolicyDispatchesThePermittedTarget(t *testing.T) {
 // does not cover, so the phase is refused before the dispatch and never
 // reaches the provider.
 func TestProxyMemoryModelPolicyRefusesAnUncoveredTarget(t *testing.T) {
+	t.Parallel()
 	backend, sink, memory := proxyMemoryPolicyRun(t, proxyMemoryUncoveredInventory, true)
 
 	require.Empty(t, backend.observed(), "a refused phase must not reach the provider")
@@ -300,6 +302,7 @@ func TestProxyMemoryModelPolicyRefusesAnUncoveredTarget(t *testing.T) {
 // capability, so the phase is refused before the dispatch and the effort is
 // never silently downgraded on the provider.
 func TestProxyMemoryModelPolicyRefusesAnUnsupportedEffort(t *testing.T) {
+	t.Parallel()
 	backend, sink, memory := proxyMemoryPolicyRun(t, proxyMemoryPermittedInventory, false)
 
 	require.Empty(t, backend.observed(), "a refused phase must not reach the provider")
@@ -446,6 +449,7 @@ func (proxyMemoryEffortHook) HandleRequestParts(_ context.Context, call *aipapi.
 // lock of design §3: locking the operator's own, unchanged alias must not
 // refuse its own compiled target, so the phase reaches the provider.
 func TestProxyMemoryModelPolicyKeepsTheOperatorsLockedAlias(t *testing.T) {
+	t.Parallel()
 	backend, _, _ := proxyMemoryPolicyRunWith(t, proxyMemoryPermittedInventory, true, func(cfg *config.Config) {
 		proxyMemoryPolicyEditFeature(t, cfg, "locks: {}", "locks: {model: true}")
 	}, nil)
@@ -460,6 +464,7 @@ func TestProxyMemoryModelPolicyKeepsTheOperatorsLockedAlias(t *testing.T) {
 // fact of design §3: an allowed model the deployment does not carry is
 // refused before the provider I/O, in both phases.
 func TestProxyMemoryModelPolicyRefusesANotInstalledTarget(t *testing.T) {
+	t.Parallel()
 	inventory := strings.ReplaceAll(proxyMemoryPermittedInventory, "openai/test-model", "openai/not-installed")
 	backend, _, _ := proxyMemoryPolicyRunWith(t, inventory, true, func(cfg *config.Config) {
 		for i := range cfg.ModelAliases {
@@ -475,6 +480,7 @@ func TestProxyMemoryModelPolicyRefusesANotInstalledTarget(t *testing.T) {
 // reasoning effort must not slip past the policy between the dispatch and
 // the provider open.
 func TestProxyMemoryModelPolicyRefusesADivergedEffort(t *testing.T) {
+	t.Parallel()
 	backend, _, _ := proxyMemoryPolicyRunWith(t, proxyMemoryPermittedInventory, true, func(cfg *config.Config) {
 		proxyMemoryPolicyEditFeature(t, cfg, "locks: {}", "locks: {reasoning_effort: true}")
 	}, func(exec *runtime.Executor) {
@@ -499,6 +505,7 @@ func TestProxyMemoryModelPolicyRefusesADivergedEffort(t *testing.T) {
 // control of the same invariant: an attempt that still carries the frozen
 // effort reaches the provider with that effort unchanged.
 func TestProxyMemoryModelPolicyKeepsTheUnchangedEffort(t *testing.T) {
+	t.Parallel()
 	backend, _, _ := proxyMemoryPolicyRunWith(t, proxyMemoryPermittedInventory, true, func(cfg *config.Config) {
 		proxyMemoryPolicyEditFeature(t, cfg, "locks: {}", "locks: {reasoning_effort: true}")
 	}, func(exec *runtime.Executor) {
@@ -521,6 +528,7 @@ func TestProxyMemoryModelPolicyKeepsTheUnchangedEffort(t *testing.T) {
 // candidate coverage of Requirement 1.5: a later candidate the policy does
 // not cover refuses the phase before any provider I/O.
 func TestProxyMemoryModelPolicyRefusesALaterUncoveredCandidate(t *testing.T) {
+	t.Parallel()
 	backend, _, _ := proxyMemoryPolicyRunWith(t, proxyMemoryPermittedInventory, true, func(cfg *config.Config) {
 		cfg.ModelAliases[0].Replacement = "openai:openai/test-model | openai:openai/uncovered"
 	}, nil)
@@ -548,6 +556,7 @@ func proxyMemoryExtractionPolicy(t *testing.T, cfg *config.Config, defaults, loc
 // operator's own unchanged alias was refused and the phase never reached the
 // provider.
 func TestProxyMemoryModelPolicyServesTheOperatorsMultiLeafAlias(t *testing.T) {
+	t.Parallel()
 	backend, _, _ := proxyMemoryPolicyRunWith(t, proxyMemoryMultiLeafInventory, true, func(cfg *config.Config) {
 		cfg.ModelAliases[0].Replacement = "openai:openai/test-model | openai:openai/alternate"
 		proxyMemoryExtractionPolicy(t, cfg, "model: gpt5", "model: true")
@@ -564,6 +573,7 @@ func TestProxyMemoryModelPolicyServesTheOperatorsMultiLeafAlias(t *testing.T) {
 // default, so the operator's default route supplies the model, and the lock
 // pins that inherited value. The operator's own route is still served.
 func TestProxyMemoryModelPolicyKeepsTheInheritedLockedModel(t *testing.T) {
+	t.Parallel()
 	backend, _, _ := proxyMemoryPolicyRunWith(t, proxyMemoryPermittedInventory, true, func(cfg *config.Config) {
 		proxyMemoryExtractionPolicy(t, cfg, "", "model: true")
 	}, nil)
@@ -593,6 +603,7 @@ const proxyMemoryConsolidationDistinctModels = "    consolidation:\n        defa
 // the call and records its leg usage, and the refused consolidation phase
 // records none.
 func TestProxyMemoryModelPolicyAppliesDistinctTriplesPerPhase(t *testing.T) {
+	t.Parallel()
 	backend, sink, _ := proxyMemoryPolicyRunWith(t, proxyMemoryPermittedInventory, true, func(cfg *config.Config) {
 		proxyMemoryPolicyEditFeature(t, cfg, proxyMemoryConsolidationAllowedModels, proxyMemoryConsolidationDistinctModels)
 	}, nil)
@@ -650,6 +661,7 @@ const (
 // different identity and a different usage, so neither can satisfy the
 // served arm's evidence.
 func TestProxyMemoryModelPolicyServesTheRecoverableSecondArm(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var served []proxyMemoryPhaseCall
 	var opens []proxyMemoryServedOpen
@@ -814,6 +826,7 @@ func TestProxyMemoryModelPolicyServesTheRecoverableSecondArm(t *testing.T) {
 // zero, while the phase's own compile still resolves the capabilities of its
 // candidates.
 func TestProxyMemoryModelPolicyReferenceAddsNoCapabilityResolution(t *testing.T) {
+	t.Parallel()
 	var counter *proxyMemoryCountingResolver
 	backend, _, _ := proxyMemoryPolicyRunWith(t, proxyMemoryPermittedInventory, true, func(cfg *config.Config) {
 		proxyMemoryExtractionPolicy(t, cfg, "model: gpt5", "model: true")
@@ -880,6 +893,7 @@ func proxyMemoryEventCount(t *testing.T, bundle *metrics.Bundle, event string) f
 // the compiled model. The unknown state is not support: the phase is refused
 // before the provider open and the refusal is counted.
 func TestProxyMemoryModelPolicyRefusesAnUnknownReasoningCapability(t *testing.T) {
+	t.Parallel()
 	fixture := proxyMemoryPolicyFixtureFor(t, proxyMemoryPermittedInventory, true, func(cfg *config.Config) {
 		cfg.Observability.Metrics.Enabled = true
 	}, func(exec *runtime.Executor) {
@@ -904,6 +918,7 @@ func TestProxyMemoryModelPolicyRefusesAnUnknownReasoningCapability(t *testing.T)
 // control of the same case: a model catalog entry that establishes the
 // capability serves the phase with the effort unchanged.
 func TestProxyMemoryModelPolicyServesAProvenReasoningCapability(t *testing.T) {
+	t.Parallel()
 	fixture := proxyMemoryPolicyFixtureFor(t, proxyMemoryPermittedInventory, true, func(cfg *config.Config) {
 		cfg.Observability.Metrics.Enabled = true
 	}, func(exec *runtime.Executor) {
@@ -931,6 +946,7 @@ func TestProxyMemoryModelPolicyServesAProvenReasoningCapability(t *testing.T) {
 // The refusal must come from the strip site and not from the later open guard:
 // only the strip-site refusal increments the negotiated-strip event.
 func TestProxyMemoryModelPolicyRefusesAPreAdmissionNegotiatedStrip(t *testing.T) {
+	t.Parallel()
 	var resolutions atomic.Int32
 	fixture := proxyMemoryPolicyFixtureFor(t, proxyMemoryPermittedInventory, true, func(cfg *config.Config) {
 		cfg.Observability.Metrics.Enabled = true
@@ -961,6 +977,7 @@ func TestProxyMemoryModelPolicyRefusesAPreAdmissionNegotiatedStrip(t *testing.T)
 // the same call-sensitive resolver again and no longer gets the capability.
 // The strip is refused and counted at that site, before the provider open.
 func TestProxyMemoryModelPolicyRefusesAPostHookNegotiatedStrip(t *testing.T) {
+	t.Parallel()
 	var resolutions atomic.Int32
 	fixture := proxyMemoryPolicyFixtureFor(t, proxyMemoryPermittedInventory, true, func(cfg *config.Config) {
 		cfg.Observability.Metrics.Enabled = true
@@ -992,6 +1009,7 @@ func TestProxyMemoryModelPolicyRefusesAPostHookNegotiatedStrip(t *testing.T) {
 // served with the route parameter's effort, and the strip refusal is not
 // counted.
 func TestProxyMemoryModelPolicyServesTheRouteParameterEffortTheTargetProves(t *testing.T) {
+	t.Parallel()
 	fixture := proxyMemoryPolicyFixtureFor(t, proxyMemoryPermittedInventory, true, func(cfg *config.Config) {
 		cfg.Observability.Metrics.Enabled = true
 		cfg.ModelAliases[0].Replacement = "openai:openai/test-model?reasoning_effort=high"

@@ -31,7 +31,6 @@
         ]
       }
     ],
-    "Messages": null,
     "Items": [
       {
         "kind": "message",
@@ -45,7 +44,7 @@
           }
         ],
         "message_envelope": {
-          "group_id": "message-v1:7cb74220eacdf7158b9ddf552109af9286a9dc79f75be3d9b6b482d8fd43c5bc",
+          "group_id": "message-v2:010009117acbb6bc712a12f2490e4ab3",
           "index": 0,
           "count": 1,
           "origin": "messages",

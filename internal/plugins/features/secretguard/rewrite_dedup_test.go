@@ -6,6 +6,7 @@ import (
 )
 
 func TestPrivateCandidates_PreserveFirstIdentityAndOwnBytes(t *testing.T) {
+	t.Parallel()
 	raw := []byte("credential credential")
 	first := betterLeaksOccurrence{value: []byte("credential"), fieldID: "field", span: betterLeaksSpan{1, 1, 1, 10}, start: 0, end: 10, offsetsValid: true, ruleID: "first"}
 	duplicate := first

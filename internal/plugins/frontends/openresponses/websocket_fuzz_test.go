@@ -132,6 +132,10 @@ func FuzzWebSocketParseObject(f *testing.F) {
 		[]byte(`{"previous_response_\u0069d":"\tresp_AAAAAAAAAAAAAAAAAAAAAAAA\u2003","input":{"a":1,"a":2}}`),
 		[]byte(`{"previous_response_id":"resp_AAAAAAAAAAAAAAAAAAAAAAAA","a":1,"\u0061":2}`),
 		[]byte(`{"previous_response_id":"resp_AAAAAAAAAAAAAAAAAAAAAAAA"} trailing`),
+		[]byte(`{"tools":[]}`),
+		[]byte(`{"tools":[],"Tools":[]}`),
+		[]byte(`{"TOOLS":[]}`),
+		[]byte(`{"t\u006fols":[]}`),
 		[]byte("{\"previous_response_id\":\"\xff\xfe\"}"),
 	}
 	for _, seed := range seeds {
@@ -142,12 +146,22 @@ func FuzzWebSocketParseObject(f *testing.F) {
 			return
 		}
 		parent := wsPreviousResponseIDFromFrame(data)
-		fields, err := parseWSTurnObject(data)
+		fields, carrierValid, err := parseWSTurnObject(data)
 		if err != nil {
 			if parent != "" {
 				t.Fatalf("malformed frame extracted parent %q", parent)
 			}
 			return
+		}
+		toolsCount, toolsAlias := 0, false
+		for key := range fields {
+			if strings.EqualFold(key, "tools") {
+				toolsCount++
+				toolsAlias = toolsAlias || key != "tools"
+			}
+		}
+		if want := toolsCount <= 1 && !toolsAlias; carrierValid != want {
+			t.Fatalf("carrierValid=%t, want %t from parsed fields", carrierValid, want)
 		}
 		wantParent := wsPreviousResponseIDFromFields(fields)
 		if len(wantParent) > aipcont.MaxResponseIDLength {

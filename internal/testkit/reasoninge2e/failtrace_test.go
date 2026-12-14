@@ -13,7 +13,7 @@ func TestFailtrace_omitsSensitivePayloads(t *testing.T) {
 	secretText := "SECRET-REASONING-PAYLOAD"
 	secretSig := "sig-SECRET-XYZ"
 	secretOpaque := "opaque-SECRET-BYTES"
-	plan, err := reasoninge2e.BuildPlan(reasoninge2e.PlanConfig{
+	plan := mustBuildPlan(t, reasoninge2e.PlanConfig{
 		Seed:   99,
 		Policy: reasoninge2e.DropAllReasoning,
 		Turns: []reasoninge2e.TurnSpec{{
@@ -26,9 +26,6 @@ func TestFailtrace_omitsSensitivePayloads(t *testing.T) {
 			}},
 		}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	msg := reasoninge2e.FormatFail(plan, plan.Turns()[0].ID, reasoninge2e.ModeDropped, "restoration_incomplete", "count_got=0 count_want=1")
 	for _, needle := range []string{secretText, secretSig, secretOpaque, "visible"} {
 		if strings.Contains(msg, needle) {
@@ -74,7 +71,7 @@ func TestFormatRetentionDiag_composedWithMatrixAndSoakFail(t *testing.T) {
 	plan := tp.Plan()
 	turns := plan.Turns()
 	// Force a dropped reasoned prefix long enough to evict under bound=2.
-	dropPlan, err := reasoninge2e.BuildPlan(reasoninge2e.PlanConfig{
+	dropPlan := mustBuildPlan(t, reasoninge2e.PlanConfig{
 		Seed:   208,
 		Policy: reasoninge2e.DropAllReasoning,
 		Turns: []reasoninge2e.TurnSpec{
@@ -84,17 +81,8 @@ func TestFormatRetentionDiag_composedWithMatrixAndSoakFail(t *testing.T) {
 			{VisibleText: "d", Reasoning: sampleReasoning("rd")},
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	dropTurns := dropPlan.Turns()
-	blind := reasoninge2e.BackendRequestObservation{
-		AssistantTurns: []reasoninge2e.BackendTurnObservation{
-			{TurnID: dropTurns[0].ID, VisibleText: "a", Reasoning: sampleReasoning("ra")},
-			{TurnID: dropTurns[1].ID, VisibleText: "b", Reasoning: sampleReasoning("rb")},
-			{TurnID: dropTurns[2].ID, VisibleText: "c", Reasoning: sampleReasoning("rc")},
-		},
-	}
+	blind := obsFromExpected(dropPlan, 3)
 	oracleErr := reasoninge2e.CheckPrefixRetention(dropPlan, blind, 2)
 	if oracleErr == nil {
 		t.Fatal("expected eviction oracle error")
@@ -129,7 +117,7 @@ func TestFormatRetentionDiag_composedWithMatrixAndSoakFail(t *testing.T) {
 
 func TestCheckPrefix_partialHistory(t *testing.T) {
 	t.Parallel()
-	plan, err := reasoninge2e.BuildPlan(reasoninge2e.PlanConfig{
+	plan := mustBuildPlan(t, reasoninge2e.PlanConfig{
 		Seed:   3,
 		Policy: reasoninge2e.DropAllReasoning,
 		Turns: []reasoninge2e.TurnSpec{
@@ -137,17 +125,7 @@ func TestCheckPrefix_partialHistory(t *testing.T) {
 			{VisibleText: "a2", Reasoning: sampleReasoning("r2")},
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	turns := plan.Turns()
-	obs := reasoninge2e.BackendRequestObservation{
-		AssistantTurns: []reasoninge2e.BackendTurnObservation{{
-			TurnID:      turns[0].ID,
-			VisibleText: turns[0].ExpectedBackend.VisibleText,
-			Reasoning:   turns[0].ExpectedBackend.Reasoning,
-		}},
-	}
+	obs := obsFromExpected(plan, 1)
 	if err := reasoninge2e.CheckPrefix(plan, obs); err != nil {
 		t.Fatalf("prefix check: %v", err)
 	}

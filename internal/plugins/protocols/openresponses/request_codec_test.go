@@ -686,3 +686,78 @@ func TestDecodeRequest_RejectsInvalidUTF8FunctionArguments(t *testing.T) {
 		t.Fatal("invalid UTF-8 provider argument must be rejected before string decoding")
 	}
 }
+
+// Wire characterization (2601-01-02): the OpenResponses encoder must
+// consume legacy-authority and ordered item-authority equivalents through
+// the same checked item view, producing byte-identical bodies. The ordered
+// equivalent is the production candidate adaptation of the legacy call.
+func TestEncodeRequest_LegacyVsOrderedWireIdentical(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		call aipapi.Call
+	}{
+		{
+			name: "instructions and tool exchange",
+			call: aipapi.Call{
+				Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("be brief")}}},
+				Items:        []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}, {Kind: aipapi.ItemKindMessage, ID: "m2", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "working"}}}, {Kind: aipapi.ItemKindToolCall, ID: "m3", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "c1", Name: "lookup", Arguments: string(json.RawMessage(`{"q":"x"}`))}}, {Kind: aipapi.ItemKindToolResult, ID: "m4", Status: aipapi.ItemStatusCompleted, ToolResult: &aipapi.ToolResultItem{CallID: "c1", Output: "ok"}}, {Kind: aipapi.ItemKindMessage, ID: "m5", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "next"}}}},
+				Tools:        []aipapi.ToolDef{{Name: "lookup", Parameters: json.RawMessage(`{"type":"object"}`)}},
+			},
+		},
+		{
+			name: "messages only",
+			call: aipapi.Call{
+				Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}, {Kind: aipapi.ItemKindMessage, ID: "m2", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
+			},
+		},
+		{
+			name: "multi-part instructions",
+			call: aipapi.Call{
+				Instructions: []aipapi.Message{
+					{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("one")}},
+					{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("two")}},
+				},
+				Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
+			},
+		},
+	}
+	orderedTarget := aipapi.DefaultLegacyProjectionTarget(aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems), aipapi.ReasoningReplaySupport{})
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			legacyBytes, err := EncodeRequest(tc.call)
+			if err != nil {
+				t.Fatalf("legacy encode: %v", err)
+			}
+			if len(legacyBytes) == 0 || bytes.Contains(legacyBytes, []byte(`"input":[]`)) {
+				t.Fatalf("legacy encode dropped the trajectory: %s", legacyBytes)
+			}
+			ordered, err := aipapi.AdaptCallForCandidate(aipapi.CloneCall(tc.call), orderedTarget)
+			if err != nil {
+				t.Fatalf("adapt legacy fixture to ordered: %v", err)
+			}
+			if !ordered.HasItemAuthority() {
+				t.Fatal("ordered equivalent must carry item authority")
+			}
+			orderedBytes, err := EncodeRequest(ordered)
+			if err != nil {
+				t.Fatalf("ordered encode: %v", err)
+			}
+			if !bytes.Equal(legacyBytes, orderedBytes) {
+				t.Fatalf("wire drift:\nlegacy:  %s\nordered: %s", legacyBytes, orderedBytes)
+			}
+			legacyOut, err := EncodeOutboundRequest(tc.call, OutboundEncodeOptions{Model: "m", Stream: true})
+			if err != nil {
+				t.Fatalf("legacy outbound encode: %v", err)
+			}
+			orderedOut, err := EncodeOutboundRequest(ordered, OutboundEncodeOptions{Model: "m", Stream: true})
+			if err != nil {
+				t.Fatalf("ordered outbound encode: %v", err)
+			}
+			if !bytes.Equal(legacyOut, orderedOut) {
+				t.Fatalf("outbound wire drift:\nlegacy:  %s\nordered: %s", legacyOut, orderedOut)
+			}
+		})
+	}
+}

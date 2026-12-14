@@ -12,7 +12,6 @@ func exactItemInvocation(t *testing.T) backendplugin.Invocation {
 	t.Helper()
 	inv := backendplugin.Invocation{
 		RequestID: "r", AttemptID: "a", ALegID: "aleg", BLegID: "bleg", CanonicalModelID: "m",
-		ItemAuthority: true,
 		Items: []backendplugin.InvocationItem{{
 			Kind: "message", ID: "m1", Status: "completed", Role: backendplugin.RoleUser,
 			Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: strPtr("hi")}},

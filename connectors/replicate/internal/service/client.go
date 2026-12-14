@@ -24,6 +24,22 @@ type Client struct {
 	HTTPClient    *http.Client
 }
 
+// streamingHTTPClient returns a shallow copy of client with Timeout cleared
+// for long-lived SSE exchanges: http.Client.Timeout bounds the whole
+// exchange including body reads, so a streaming response read event by
+// event would die at the timeout even while events keep arriving. The copy
+// shares Transport, Jar, and CheckRedirect with the shared client, which
+// is never mutated, so unary calls on it keep their whole-body timeout.
+// Nil and already-zero-timeout clients pass through unchanged.
+func streamingHTTPClient(client *http.Client) *http.Client {
+	if client == nil || client.Timeout == 0 {
+		return client
+	}
+	clone := *client
+	clone.Timeout = 0
+	return &clone
+}
+
 // HTTPError is a bounded Replicate HTTP failure. StatusCode drives provider
 // quota classification; RetryAfter carries the verbatim Retry-After response
 // header for threshold-gated rotation (empty when the provider sent no
@@ -134,6 +150,44 @@ func mapPredictionOutput(raw any) (string, error) {
 	}
 }
 
+// legacyViewForCall derives the adapter-local legacy view for one wire
+// The call is normalized to item authority on a local copy, then goes
+// through checked projection, so unrepresentable items are rejected
+// before any upstream I/O. The view is never retained.
+func legacyViewForCall(call aipapi.Call) (aipapi.LegacyProjectionResult, error) {
+	target := aipapi.DefaultLegacyProjectionTarget(nil, aipapi.ReasoningReplaySupport{})
+	target.SupportedExtensions = []aipapi.ExtensionRequirement{aipapi.AutomaticCacheControlRequirement(), aipapi.OrderedCacheBreakpointRequirement()}
+	normalized := call
+	if !normalized.HasItemAuthority() && normalized.Decision == nil && len(aipapi.NormalizedItems(normalized)) > len(normalized.Instructions) {
+		adapted, err := aipapi.AdaptCallForCandidate(normalized, aipapi.LegacyProjectionTarget{
+			Caps:                     aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems, aipapi.CapabilityOpaqueExtensions),
+			SupportedExtensions:      target.SupportedExtensions,
+			SupportsOpaqueExtensions: true,
+		})
+		if err != nil {
+			return aipapi.LegacyProjectionResult{}, fmt.Errorf("replicate: project ordered call: %w", err)
+		}
+		normalized = adapted
+		if !normalized.HasItemAuthority() {
+			return aipapi.LegacyProjectionResult{}, fmt.Errorf("replicate: project ordered call: %w", &aipapi.ValidationError{Field: "Messages", Message: "at least one message is required"})
+		}
+	}
+	if !normalized.HasItemAuthority() {
+		return aipapi.LegacyProjectionResult{Instructions: normalized.Instructions}, nil
+	}
+	if len(normalized.SemanticExtensions) > 0 {
+		if err := aipapi.CheckProjectionFeasibility(normalized, target); err != nil {
+			return aipapi.LegacyProjectionResult{}, fmt.Errorf("replicate: project ordered call: %w", err)
+		}
+		normalized.SemanticExtensions = nil
+	}
+	view, err := aipapi.ProjectItemsToLegacyView(normalized, target)
+	if err != nil {
+		return aipapi.LegacyProjectionResult{}, fmt.Errorf("replicate: project ordered call: %w", err)
+	}
+	return view, nil
+}
+
 func (c *Client) Open(ctx context.Context, call aipapi.Call, targetModel string) (aipapi.ManagedEventStream, error) {
 	if ctx == nil {
 		return nil, aipapi.ErrNilContext
@@ -149,8 +203,13 @@ func (c *Client) Open(ctx context.Context, call aipapi.Call, targetModel string)
 		return nil, fmt.Errorf("replicate: instructions/system prompts are not supported for prompt-text contract; only user text is supported")
 	}
 
+	view, err := legacyViewForCall(call)
+	if err != nil {
+		return nil, err
+	}
+
 	var promptBuilder strings.Builder
-	for _, msg := range call.Messages {
+	for _, msg := range append(append([]aipapi.Message(nil), view.Instructions...), view.Messages...) {
 		if msg.Role != aipapi.RoleUser {
 			return nil, fmt.Errorf("replicate: non-user role %q is not supported (contract prompt-text only supports user prompt)", msg.Role)
 		}
@@ -253,7 +312,7 @@ func (c *Client) Open(ctx context.Context, call aipapi.Call, targetModel string)
 		sReq.Header.Set("Accept", "text/event-stream")
 		sReq.Header.Set("Authorization", "Bearer "+tok)
 
-		sResp, err := httpClient.Do(sReq)
+		sResp, err := streamingHTTPClient(httpClient).Do(sReq)
 		if err != nil {
 			cancelPrediction(httpClient, cancelURL, tok)
 			return nil, fmt.Errorf("replicate: open stream: %s", sanitizeSecret(err.Error(), tok))
@@ -269,6 +328,9 @@ func (c *Client) Open(ctx context.Context, call aipapi.Call, targetModel string)
 			}
 		}
 
+		// The stream object keeps the shared timed client for its
+		// cancelPrediction calls (bounded by that helper's own 5s
+		// context); only the long-lived stream GET uses the clone.
 		return aipapi.CloseOnlyManagedStream{
 			Stream: newSSEPredictionStream(ctx, sResp.Body, cancelURL, tok, httpClient),
 		}, nil

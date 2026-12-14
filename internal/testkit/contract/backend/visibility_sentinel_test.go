@@ -32,8 +32,7 @@ func visibilityProjectedCall(t *testing.T, fixedRole aipapi.Role, fixedText stri
 	})
 	require.NoError(t, err)
 	sys := aipapi.Message{Role: aipapi.RoleSystem, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "SYS_BASE"}}}
-	u1 := aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "U1"}}}
-	anchorCall := aipapi.Call{Instructions: []aipapi.Message{sys}, Messages: []aipapi.Message{u1}}
+	anchorCall := aipapi.Call{Instructions: []aipapi.Message{sys}, Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "U1"}}}}}
 	snap0, err := store.Snapshot(ctx, aLeg)
 	require.NoError(t, err)
 	anchor, err := conversationprojection.ResolveAfterIngressTailAnchor(anchorCall, snap0)
@@ -48,16 +47,22 @@ func visibilityProjectedCall(t *testing.T, fixedRole aipapi.Role, fixedText stri
 	require.NoError(t, err)
 	snap, err := store.Snapshot(ctx, aLeg)
 	require.NoError(t, err)
-	a1 := aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "A1"}}}
-	u2 := aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "U2"}}}
 	call := aipapi.Call{
-		Instructions:   []aipapi.Message{sys},
-		Messages:       []aipapi.Message{u1, a1, u2},
+		Instructions: []aipapi.Message{sys},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "U1"}}},
+			{Kind: aipapi.ItemKindMessage, ID: "m2", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "A1"}}},
+			{Kind: aipapi.ItemKindMessage, ID: "m3", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "U2"}}},
+		},
 		PromptCacheKey: "cache-key-123",
+		Invocation:     aipapi.Invocation{Operation: aipapi.OperationOpenAIChatCompletions},
 	}
 	proj, _, err := conversationprojection.Project(call, snap)
 	require.NoError(t, err)
 	require.NoError(t, proj.Validate())
+	adapted, err := aipapi.AdaptCallForCandidate(aipapi.CloneCall(proj), aipapi.DefaultLegacyProjectionTarget(nil, aipapi.ReasoningReplaySupport{}))
+	require.NoError(t, err)
+	proj = adapted
 	assert.Equal(t, "cache-key-123", proj.PromptCacheKey)
 	return proj, "cache-key-123"
 }
@@ -68,23 +73,24 @@ func TestVisibilitySentinel_OpenAI_SystemMidPreserves(t *testing.T) {
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Backend: "openai", Model: "gpt-4o-mini"}}
 	params, err := legacy.ParamsForCall(&proj, cand)
 	require.NoError(t, err)
-	require.Len(t, params.Messages, 5)
+	require.Len(t, params.Messages, 6)
 	sysJSON, _ := params.Messages[0].MarshalJSON()
 	assert.Contains(t, string(sysJSON), "SYS_BASE")
-	assert.Contains(t, string(sysJSON), "STEER_STABLE")
-	assert.True(t, strings.Index(string(sysJSON), "SYS_BASE") < strings.Index(string(sysJSON), "STEER_STABLE"))
+	stableJSON, _ := params.Messages[1].MarshalJSON()
+	assert.Contains(t, string(stableJSON), "STEER_STABLE")
+	assert.Contains(t, string(stableJSON), "system")
 	for i, exp := range []struct{ role, text string }{
 		{"user", "U1"},
 		{"system", "STEER_FIXED_SYSTEM"},
 		{"assistant", "A1"},
 		{"user", "U2"},
 	} {
-		b, _ := params.Messages[i+1].MarshalJSON()
+		b, _ := params.Messages[i+2].MarshalJSON()
 		s := string(b)
 		assert.Contains(t, s, exp.text)
 		assert.Contains(t, s, exp.role)
 	}
-	b2, _ := params.Messages[2].MarshalJSON()
+	b2, _ := params.Messages[3].MarshalJSON()
 	assert.Contains(t, string(b2), "STEER_FIXED_SYSTEM")
 	assert.Equal(t, "cache-key-123", proj.PromptCacheKey)
 }
@@ -99,10 +105,11 @@ func TestVisibilitySentinel_AnthropicSystemMidPreserved_GeminiRejects(t *testing
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Backend: "any", Model: "sentinel-model"}}
 	pA, err := anthropic.ParamsForCall(&proj, cand)
 	require.NoError(t, err)
-	require.Len(t, pA.System, 1)
+	require.Len(t, pA.System, 2)
 	assert.Contains(t, pA.System[0].Text, "SYS_BASE")
-	assert.Contains(t, pA.System[0].Text, "STEER_STABLE")
+	assert.Contains(t, pA.System[1].Text, "STEER_STABLE")
 	assert.NotContains(t, pA.System[0].Text, "STEER_FIXED_SYSTEM")
+	assert.NotContains(t, pA.System[1].Text, "STEER_FIXED_SYSTEM")
 	require.Len(t, pA.Messages, 4)
 	for i, exp := range []struct{ role, text string }{
 		{"user", "U1"},
@@ -122,8 +129,8 @@ func TestVisibilitySentinel_AnthropicSystemMidPreserved_GeminiRejects(t *testing
 	assert.NotContains(t, err.Error(), "STEER_FIXED_SYSTEM")
 
 	found := false
-	for _, m := range proj.Messages {
-		if len(m.Parts) > 0 && m.Parts[0].Text == "STEER_FIXED_SYSTEM" {
+	for _, m := range aipapi.NormalizedItems(proj) {
+		if len(m.Content) > 0 && m.Content[0].Text == "STEER_FIXED_SYSTEM" {
 			found = true
 			assert.Equal(t, aipapi.RoleSystem, m.Role)
 		}
@@ -132,7 +139,7 @@ func TestVisibilitySentinel_AnthropicSystemMidPreserved_GeminiRejects(t *testing
 	// Stable prefix still maps via Instructions, not Messages mid lift
 	sysCall := aipapi.Call{
 		Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("SYS_BASE")}}, {Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("STEER_STABLE")}}},
-		Messages:     []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("U1")}}},
+		Items:        []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "U1"}}}},
 	}
 	cand2 := routing.AttemptCandidate{Primary: routing.Primary{Backend: "anthropic", Model: "claude-3-5-sonnet"}}
 	p, err := anthropic.ParamsForCall(&sysCall, cand2)
@@ -153,12 +160,13 @@ func TestVisibilitySentinel_UserFixedPreservesAllFamilies(t *testing.T) {
 	// OpenAI
 	pO, err := legacy.ParamsForCall(&proj, cand)
 	require.NoError(t, err)
-	require.Len(t, pO.Messages, 5)
+	require.Len(t, pO.Messages, 6)
 	// Anthropic - user fixed merges with preceding U1 but preserves order
 	pA, err := anthropic.ParamsForCall(&proj, cand)
 	require.NoError(t, err)
-	require.Len(t, pA.System, 1)
+	require.Len(t, pA.System, 2)
 	assert.NotContains(t, pA.System[0].Text, "STEER_FIXED_USER")
+	assert.NotContains(t, pA.System[1].Text, "STEER_FIXED_USER")
 	var flat []string
 	for _, m := range pA.Messages {
 		for _, blk := range m.Content {

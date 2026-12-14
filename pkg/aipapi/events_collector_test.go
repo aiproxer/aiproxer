@@ -3,6 +3,7 @@ package aipapi_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -322,5 +323,112 @@ func TestCollect_toolArgsTotalLimitUsesRunningSum(t *testing.T) {
 	}
 	if !errors.Is(err, aipapi.ErrCollectLimitExceeded) {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// TestCollect_partitionedContentDeltasMatchSingleChunk proves that how a
+// logical text, reasoning, or tool-argument payload is partitioned into
+// delta events does not change what Collect aggregates: one chunk, per-rune
+// chunks, uneven splits, and empty chunks interleaved all collect to the
+// same hard-coded result.
+func TestCollect_partitionedContentDeltasMatchSingleChunk(t *testing.T) {
+	t.Parallel()
+
+	const (
+		wantText      = "hello world"
+		wantReasoning = "thinking aloud"
+		wantArgs      = `{"x":1}`
+	)
+	singleRunes := func(s string) []string {
+		out := make([]string, 0, len(s))
+		for _, r := range s {
+			out = append(out, string(r))
+		}
+		return out
+	}
+	type variant struct {
+		name      string
+		text      []string
+		reasoning []string
+		args      []string
+	}
+	variants := []variant{
+		{
+			name:      "singleChunk",
+			text:      []string{wantText},
+			reasoning: []string{wantReasoning},
+			args:      []string{wantArgs},
+		},
+		{
+			name:      "perRune",
+			text:      singleRunes(wantText),
+			reasoning: singleRunes(wantReasoning),
+			args:      singleRunes(wantArgs),
+		},
+		{
+			name:      "unevenSplits",
+			text:      []string{"hell", "o wo", "rld"},
+			reasoning: []string{"thinking ", "aloud"},
+			args:      []string{`{"x"`, `:1}`},
+		},
+		{
+			name:      "emptyChunksInterleaved",
+			text:      []string{"", "hello ", "", "world", ""},
+			reasoning: []string{"", wantReasoning, ""},
+			args:      []string{"", wantArgs, ""},
+		},
+	}
+	for _, v := range variants {
+		t.Run(v.name, func(t *testing.T) {
+			t.Parallel()
+			events := []aipapi.Event{
+				{Kind: aipapi.EventResponseStarted},
+				{Kind: aipapi.EventMessageStarted},
+			}
+			for _, chunk := range v.text {
+				events = append(events, aipapi.Event{Kind: aipapi.EventTextDelta, Delta: chunk})
+			}
+			for _, chunk := range v.reasoning {
+				events = append(events, aipapi.Event{Kind: aipapi.EventReasoningDelta, Delta: chunk})
+			}
+			events = append(events, aipapi.Event{Kind: aipapi.EventToolCallStarted, ToolCallID: "t1", ToolName: "fn"})
+			for _, chunk := range v.args {
+				events = append(events, aipapi.Event{Kind: aipapi.EventToolCallArgsDelta, ToolCallID: "t1", Delta: chunk})
+			}
+			events = append(events,
+				aipapi.Event{Kind: aipapi.EventUsageDelta, InputTokens: 3, OutputTokens: 2},
+				aipapi.Event{Kind: aipapi.EventWarning, WarningMessage: "x"},
+				aipapi.Event{Kind: aipapi.EventResponseFinished, FinishReason: "stop"},
+			)
+			out, err := aipapi.Collect(context.Background(), aipapi.NewFixedEventStream(events))
+			if err != nil {
+				t.Fatalf("collect partitioned stream: %v", err)
+			}
+			if got := out.Text.String(); got != wantText {
+				t.Fatalf("text: got %q want %q", got, wantText)
+			}
+			if got := out.Reasoning.String(); got != wantReasoning {
+				t.Fatalf("reasoning: got %q want %q", got, wantReasoning)
+			}
+			wantTools := []aipapi.ToolCallSummary{{ID: "t1", Name: "fn", Arguments: wantArgs}}
+			if got := out.OrderedToolCalls(); !slices.Equal(got, wantTools) {
+				t.Fatalf("tool calls: got %+v want %+v", got, wantTools)
+			}
+			if out.InputTokens != 3 || out.OutputTokens != 2 {
+				t.Fatalf("usage: got in=%d out=%d want 3/2", out.InputTokens, out.OutputTokens)
+			}
+			if !slices.Equal(out.Warnings, []string{"x"}) {
+				t.Fatalf("warnings: got %v want [x]", out.Warnings)
+			}
+			if !out.FinishReceived || out.FinishReason != "stop" {
+				t.Fatalf("terminal: received=%v reason=%q want true/stop", out.FinishReceived, out.FinishReason)
+			}
+			if out.TerminalError != nil {
+				t.Fatalf("terminal error must be nil on success, got %+v", out.TerminalError)
+			}
+			if len(out.AssistantMedia) != 0 || len(out.ReasoningParts) != 0 {
+				t.Fatalf("unexpected media/reasoning parts: media=%v reasoningParts=%v", out.AssistantMedia, out.ReasoningParts)
+			}
+		})
 	}
 }

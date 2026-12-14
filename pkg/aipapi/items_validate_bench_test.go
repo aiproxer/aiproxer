@@ -2,6 +2,7 @@ package aipapi_test
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
@@ -44,6 +45,34 @@ func benchValidateItemHistoryCall(items int) aipapi.Call {
 		}
 	}
 	return aipapi.Call{Route: aipapi.RouteIntent{Selector: "stub:m"}, Items: out}
+}
+
+func BenchmarkSetMessageEnvelopes(b *testing.B) {
+	text := strings.Repeat("lorem ipsum dolor sit amet ", 151) // ~4KiB per part
+	longRef := strings.Repeat("ref-", 16)
+	parts := make([]aipapi.Part, 20)
+	for i := range parts {
+		parts[i] = aipapi.Part{
+			Kind: aipapi.PartText, Text: text,
+			ImageRef: longRef, ImageMIME: "image/png", FileRef: longRef,
+			FileMIME: "text/plain", FileName: longRef,
+			ToolCallID: longRef, ToolName: longRef, ProviderToolItemID: longRef,
+			Reasoning: &aipapi.ReasoningPart{
+				Dialect: "test-dialect", Text: longRef, Signature: longRef,
+				Opaque: []byte(longRef), Summary: []byte(longRef),
+				Content: []byte(longRef), EncryptedContent: []byte(longRef),
+			},
+		}
+	}
+	msg := aipapi.Message{
+		Role: aipapi.RoleAssistant, Name: new("agent"), Parts: parts,
+		Metadata: map[string]string{"trace": "bench"},
+	}
+	items := make([]aipapi.Item, 1)
+	b.ReportAllocs()
+	for b.Loop() {
+		aipapi.SetMessageEnvelopes(items, msg, aipapi.MessageOriginMessages)
+	}
 }
 
 func BenchmarkCallValidate_items(b *testing.B) {

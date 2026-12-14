@@ -81,41 +81,59 @@ func TestGenerateTranscriptPlan_defensiveCopies(t *testing.T) {
 	}
 }
 
-func TestGenerateTranscriptPlan_forcedCategories_randomBackendDropAll(t *testing.T) {
+func TestGenerateTranscriptPlan_forcedCategories(t *testing.T) {
 	t.Parallel()
-	plan, err := reasoninge2e.GenerateTranscriptPlan(reasoninge2e.MatrixModeRandomBackendDropAll, 3, 20)
-	if err != nil {
-		t.Fatal(err)
+	tests := []struct {
+		name                string
+		mode                reasoninge2e.MatrixMode
+		seed                uint64
+		needUnreasoned      bool
+		needPreserveDrop    bool
+		wantAllReasoned     bool
+		wantReasonedDropped bool
+	}{
+		{
+			name:                "randomBackendDropAll",
+			mode:                reasoninge2e.MatrixModeRandomBackendDropAll,
+			seed:                3,
+			needUnreasoned:      true,
+			needPreserveDrop:    false,
+			wantReasonedDropped: true,
+		},
+		{
+			name:             "alwaysReasonRandomClient",
+			mode:             reasoninge2e.MatrixModeAlwaysReasonRandomClient,
+			seed:             4,
+			needUnreasoned:   false,
+			needPreserveDrop: true,
+			wantAllReasoned:  true,
+		},
+		{
+			name:             "combined",
+			mode:             reasoninge2e.MatrixModeCombined,
+			seed:             9,
+			needUnreasoned:   true,
+			needPreserveDrop: true,
+		},
 	}
-	assertForcedCategories(t, plan, true, false, true)
-	for _, d := range plan.Decisions() {
-		if d.HasReasoning && d.ClientDecision != "drop" {
-			t.Fatalf("drop_all mode must drop reasoned turns; idx=%d got=%s", d.Index, d.ClientDecision)
-		}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			plan, err := reasoninge2e.GenerateTranscriptPlan(tc.mode, tc.seed, 20)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertForcedCategories(t, plan, tc.needUnreasoned, tc.needPreserveDrop, true)
+			for _, d := range plan.Decisions() {
+				if tc.wantReasonedDropped && d.HasReasoning && d.ClientDecision != "drop" {
+					t.Fatalf("drop_all mode must drop reasoned turns; idx=%d got=%s", d.Index, d.ClientDecision)
+				}
+				if tc.wantAllReasoned && !d.HasReasoning {
+					t.Fatalf("always_reason must reason every turn; idx=%d", d.Index)
+				}
+			}
+		})
 	}
-}
-
-func TestGenerateTranscriptPlan_forcedCategories_alwaysReasonRandomClient(t *testing.T) {
-	t.Parallel()
-	plan, err := reasoninge2e.GenerateTranscriptPlan(reasoninge2e.MatrixModeAlwaysReasonRandomClient, 4, 20)
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertForcedCategories(t, plan, false, true, true)
-	for _, d := range plan.Decisions() {
-		if !d.HasReasoning {
-			t.Fatalf("always_reason must reason every turn; idx=%d", d.Index)
-		}
-	}
-}
-
-func TestGenerateTranscriptPlan_forcedCategories_combined(t *testing.T) {
-	t.Parallel()
-	plan, err := reasoninge2e.GenerateTranscriptPlan(reasoninge2e.MatrixModeCombined, 9, 20)
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertForcedCategories(t, plan, true, true, true)
 }
 
 func TestGenerateTranscriptPlan_streamAlternation(t *testing.T) {

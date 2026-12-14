@@ -53,9 +53,10 @@ func freezeScope() scope.PrincipalScopeView {
 func freezeCall(id string) aipapi.Call {
 	return aipapi.Call{
 		ID: id,
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("freeze hello")},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "freeze hello"}},
 		}},
 	}
 }
@@ -315,9 +316,9 @@ func TestMeteringIdentityFreeze_ContentDoesNotShiftFactIdentity(t *testing.T) {
 	t.Parallel()
 	small := freezeCall("req-content-stable")
 	hugeCall := freezeCall("req-content-stable")
-	hugeCall.Messages[0].Parts[0] = aipapi.TextPart(strings.Repeat("b", 1<<20))
+	hugeCall.Items[0].Content[0] = aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: strings.Repeat("b", 1<<20)}
 	escapedCall := freezeCall("req-content-stable")
-	escapedCall.Messages[0].Parts[0] = aipapi.TextPart("<>&\"'\u2028🧪")
+	escapedCall.Items[0].Content[0] = aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: "<>&\"'\u2028🧪"}
 
 	for name, call := range map[string]aipapi.Call{"small": small, "huge": hugeCall, "escaped": escapedCall} {
 		snap, err := checkpoint.CaptureFrontendIngress(checkpoint.FrontendIngressInput{

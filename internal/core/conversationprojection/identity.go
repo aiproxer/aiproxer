@@ -5,9 +5,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"hash"
 	"io"
 	"math"
 	"strings"
+	"sync"
 
 	"github.com/aiproxer/aiproxer/internal/blobread"
 	"github.com/aiproxer/aiproxer/internal/canonicaljson"
@@ -187,17 +189,28 @@ func ItemIdentityOf(item aipapi.Item) (MessageIdentity, error) {
 	return HashAtom(atom)
 }
 
+// trimmedValidatedRole is the single role authority shared by AtomOfItem,
+// AtomOfMessage, and the direct empty-view validation, so the hashed and
+// unhashed trajectories cannot drift on role acceptance or error identity.
+func trimmedValidatedRole(role aipapi.Role) (aipapi.Role, error) {
+	trimmed := aipapi.Role(strings.TrimSpace(string(role)))
+	if trimmed == "" {
+		return "", ErrInvalidRole
+	}
+	switch trimmed {
+	case aipapi.RoleSystem, aipapi.RoleDeveloper, aipapi.RoleUser, aipapi.RoleAssistant, aipapi.RoleTool:
+		return trimmed, nil
+	default:
+		return "", fmt.Errorf("%w: %q", ErrInvalidRole, trimmed)
+	}
+}
+
 // AtomOfMessage projects a legacy message to its normalized MessageAtomV1.
 // Streamable blob fields remain backed by their source until serialization.
 func AtomOfMessage(msg aipapi.Message) (MessageAtomV1, error) {
-	role := aipapi.Role(strings.TrimSpace(string(msg.Role)))
-	if role == "" {
-		return MessageAtomV1{}, ErrInvalidRole
-	}
-	switch role {
-	case aipapi.RoleSystem, aipapi.RoleDeveloper, aipapi.RoleUser, aipapi.RoleAssistant, aipapi.RoleTool:
-	default:
-		return MessageAtomV1{}, fmt.Errorf("%w: %q", ErrInvalidRole, role)
+	role, err := trimmedValidatedRole(msg.Role)
+	if err != nil {
+		return MessageAtomV1{}, err
 	}
 
 	if len(msg.Parts) == 0 {
@@ -230,14 +243,9 @@ func AtomOfItem(item aipapi.Item) (MessageAtomV1, error) {
 		return MessageAtomV1{}, fmt.Errorf("%w: message item contains non-message variant fields", ErrNonMessageItem)
 	}
 
-	role := aipapi.Role(strings.TrimSpace(string(item.Role)))
-	if role == "" {
-		return MessageAtomV1{}, ErrInvalidRole
-	}
-	switch role {
-	case aipapi.RoleSystem, aipapi.RoleDeveloper, aipapi.RoleUser, aipapi.RoleAssistant, aipapi.RoleTool:
-	default:
-		return MessageAtomV1{}, fmt.Errorf("%w: %q", ErrInvalidRole, role)
+	role, err := trimmedValidatedRole(item.Role)
+	if err != nil {
+		return MessageAtomV1{}, err
 	}
 
 	if len(item.Content) == 0 {
@@ -259,13 +267,73 @@ func AtomOfItem(item aipapi.Item) (MessageAtomV1, error) {
 	}, nil
 }
 
+var atomHasherPool = sync.Pool{New: func() any { return sha256.New() }}
+
 // HashAtom returns the versioned MessageIdentity for atom.
 func HashAtom(atom MessageAtomV1) (MessageIdentity, error) {
-	h := sha256.New()
+	h, ok := atomHasherPool.Get().(hash.Hash)
+	if !ok || h == nil {
+		h = sha256.New()
+	}
+	h.Reset()
+	defer atomHasherPool.Put(h)
 	if err := writeAtom(h, atom); err != nil {
 		return "", err
 	}
-	return MessageIdentity(IdentityVersion1 + ":" + hex.EncodeToString(h.Sum(nil))), nil
+	var sum [sha256.Size]byte
+	h.Sum(sum[:0])
+	var hexBuf [2 * sha256.Size]byte
+	hex.Encode(hexBuf[:], sum[:])
+	var b strings.Builder
+	b.Grow(len(IdentityVersion1) + 1 + len(hexBuf))
+	b.WriteString(IdentityVersion1)
+	b.WriteByte(':')
+	b.Write(hexBuf[:])
+	return MessageIdentity(b.String()), nil
+}
+
+type atomPartEncoder struct {
+	buf bytes.Buffer
+	enc *jsoncodec.Encoder
+}
+
+var atomPartEncoderPool = sync.Pool{New: func() any { return newAtomPartEncoder() }}
+
+func newAtomPartEncoder() *atomPartEncoder {
+	e := &atomPartEncoder{}
+	e.enc = jsoncodec.NewEncoder(&e.buf)
+	return e
+}
+
+func acquireAtomPartEncoder() *atomPartEncoder {
+	e, ok := atomPartEncoderPool.Get().(*atomPartEncoder)
+	if !ok || e == nil {
+		return newAtomPartEncoder()
+	}
+	e.buf.Reset()
+	return e
+}
+
+// maxPooledAtomBufCap bounds the backing arrays retained by the pool, in
+// the spirit of encoding/json's internal buffer pool: a single part with
+// megabyte inline text must not pin its buffer per pooled encoder.
+const maxPooledAtomBufCap = 64 << 10
+
+func releaseAtomPartEncoder(e *atomPartEncoder) {
+	if e.buf.Cap() > maxPooledAtomBufCap {
+		return
+	}
+	e.buf.Reset()
+	atomPartEncoderPool.Put(e)
+}
+
+func (e *atomPartEncoder) encode(v any) ([]byte, error) {
+	e.buf.Reset()
+	if err := e.enc.Encode(v); err != nil {
+		return nil, err
+	}
+	b := e.buf.Bytes()
+	return b[:len(b)-1], nil
 }
 
 // CanonicalAtomBytes returns the deterministic JSON bytes for atom.
@@ -281,44 +349,65 @@ func (atom MessageAtomV1) MarshalJSON() ([]byte, error) {
 	return CanonicalAtomBytes(atom)
 }
 
+var (
+	atomRolePrefixBytes    = []byte(`{"role":`)
+	atomContentNullBytes   = []byte(`,"content":null}`)
+	atomContentOpenBytes   = []byte(`,"content":[`)
+	atomContentCloseBytes  = []byte(`]}`)
+	atomCommaBytes         = []byte(",")
+	atomRoleSystemBytes    = []byte(`"system"`)
+	atomRoleDeveloperBytes = []byte(`"developer"`)
+	atomRoleUserBytes      = []byte(`"user"`)
+	atomRoleAssistantBytes = []byte(`"assistant"`)
+	atomRoleToolBytes      = []byte(`"tool"`)
+)
+
 func writeAtom(w io.Writer, atom MessageAtomV1) error {
-	role, err := jsoncodec.Marshal(atom.Role)
-	if err != nil {
+	// The only writers are bytes.Buffer and hash.Hash, whose writes cannot fail.
+	_, _ = w.Write(atomRolePrefixBytes)
+	if err := writeAtomRole(w, atom.Role); err != nil {
 		return err
 	}
-	// The only writers are bytes.Buffer and hash.Hash, whose writes cannot fail.
-	_, _ = io.WriteString(w, `{"role":`)
-	_, _ = w.Write(role)
 	if atom.Content == nil {
-		_, _ = io.WriteString(w, `,"content":null}`)
+		_, _ = w.Write(atomContentNullBytes)
 		return nil
 	}
-	_, _ = io.WriteString(w, `,"content":[`)
+	_, _ = w.Write(atomContentOpenBytes)
 	for i, part := range atom.Content {
 		if i > 0 {
-			_, _ = io.WriteString(w, ",")
+			_, _ = w.Write(atomCommaBytes)
 		}
 		if err := writeAtomPart(w, part); err != nil {
 			return err
 		}
 	}
-	_, _ = io.WriteString(w, `]}`)
+	_, _ = w.Write(atomContentCloseBytes)
 	return nil
 }
 
-// validateAtom operates on an already normalized atom. Its role and scalar
-// fields are strings, which JSON marshaling cannot reject (even invalid UTF-8).
-// Preserve the serialization path for blobs and JSON-bearing fields, including
-// any marshal errors after normalization and every source read/close failure.
-func validateAtom(atom MessageAtomV1) error {
-	for _, part := range atom.Content {
-		if part.blob == nil && part.Reasoning == nil && part.Annotation == nil && part.Extension == nil && len(part.JSON) == 0 {
-			continue
-		}
-		if err := writeAtomPart(io.Discard, part); err != nil {
-			return err
-		}
+func writeAtomRole(w io.Writer, role aipapi.Role) error {
+	switch role {
+	case aipapi.RoleSystem:
+		_, _ = w.Write(atomRoleSystemBytes)
+		return nil
+	case aipapi.RoleDeveloper:
+		_, _ = w.Write(atomRoleDeveloperBytes)
+		return nil
+	case aipapi.RoleUser:
+		_, _ = w.Write(atomRoleUserBytes)
+		return nil
+	case aipapi.RoleAssistant:
+		_, _ = w.Write(atomRoleAssistantBytes)
+		return nil
+	case aipapi.RoleTool:
+		_, _ = w.Write(atomRoleToolBytes)
+		return nil
 	}
+	b, err := jsoncodec.Marshal(role)
+	if err != nil {
+		return err
+	}
+	_, _ = w.Write(b)
 	return nil
 }
 
@@ -330,7 +419,9 @@ func writeAtomPart(w io.Writer, part NormalizedContent) error {
 				return err
 			}
 		}
-		b, err := jsoncodec.Marshal(part)
+		enc := acquireAtomPartEncoder()
+		defer releaseAtomPartEncoder(enc)
+		b, err := enc.encode(part)
 		if err != nil {
 			return err
 		}
@@ -354,7 +445,9 @@ func writeAtomPart(w io.Writer, part NormalizedContent) error {
 	default:
 		part.Text, marker = "x", `,"text":"x"`
 	}
-	b, err := jsoncodec.Marshal(part)
+	enc := acquireAtomPartEncoder()
+	defer releaseAtomPartEncoder(enc)
+	b, err := enc.encode(part)
 	if err != nil {
 		return err
 	}
@@ -373,7 +466,9 @@ func writeAtomPart(w io.Writer, part NormalizedContent) error {
 
 func writeJSONAtomPart(w io.Writer, part NormalizedContent) error {
 	part.Text, part.JSON = "x", jsoncodec.RawMessage("0")
-	shape, err := jsoncodec.Marshal(part)
+	enc := acquireAtomPartEncoder()
+	defer releaseAtomPartEncoder(enc)
+	shape, err := enc.encode(part)
 	if err != nil {
 		return err
 	}

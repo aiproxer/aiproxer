@@ -21,9 +21,9 @@ func Test_PublishedCauseIdentitySurvivesProjectionWraps(t *testing.T) {
 	t.Parallel()
 
 	// An empty role has no semantic identity, so identity derivation refuses it.
-	invalidRole := aipapi.Call{Messages: []aipapi.Message{
-		{Role: "", Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "hello"}}},
-		{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "done"}}},
+	invalidRole := aipapi.Call{Items: []aipapi.Item{
+		{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}},
+		{Kind: aipapi.ItemKindMessage, ID: "m2", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "done"}}},
 	}}
 	tagged := aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "tagged"}}}
 	id, err := conversationprojection.MessageIdentityOf(tagged)
