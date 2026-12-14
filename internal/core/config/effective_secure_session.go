@@ -25,6 +25,17 @@ func EffectiveSecureSessionSQLQueryCache(ss SecureSessionConfig) (ttl time.Durat
 	return d, uint64(me), true
 }
 
+// EffectiveSecureSessionStreamRecording returns the secure-session stream
+// evidence granularity: "per_delta" only when explicitly configured,
+// otherwise "boundary" (the default). Validation rejects unknown values;
+// the accessor stays defensive for configs that never passed validation.
+func EffectiveSecureSessionStreamRecording(ss SecureSessionConfig) string {
+	if strings.EqualFold(strings.TrimSpace(ss.StreamRecording), "per_delta") {
+		return "per_delta"
+	}
+	return "boundary"
+}
+
 func (c *Config) SecureSessionEffectivelyEnabled() bool {
 	if c == nil {
 		return false

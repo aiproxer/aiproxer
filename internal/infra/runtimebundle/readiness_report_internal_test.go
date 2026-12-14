@@ -168,10 +168,7 @@ func TestBuildReadinessReportService_secretGuardQuarantineUnavailableAfterPersis
 	ctx := execview.WithPrincipal(t.Context(), execview.PrincipalView{ID: "user-fault"})
 	call := &aipapi.Call{
 		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("trigger")},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "trigger"}}}},
 	}
 	if _, err := ex.Execute(ctx, call); err == nil {
 		t.Fatal("expected secret-guard block denial")
@@ -244,10 +241,7 @@ func TestBuildReadinessReportService_secretGuardQuarantineStoreBackings(t *testi
 				ctx := execview.WithPrincipal(t.Context(), execview.PrincipalView{ID: "user-fault"})
 				call := &aipapi.Call{
 					Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-					Messages: []aipapi.Message{{
-						Role:  aipapi.RoleUser,
-						Parts: []aipapi.Part{aipapi.TextPart("trigger")},
-					}},
+					Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "trigger"}}}},
 				}
 				if _, err := ex.Execute(ctx, call); err == nil {
 					t.Fatal("expected secret-guard block denial")

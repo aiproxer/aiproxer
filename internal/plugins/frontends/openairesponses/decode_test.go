@@ -2,7 +2,6 @@ package openairesponses_test
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -43,13 +42,7 @@ func TestDecodeCreate_EmptyFunctionOutputSurvivesOrderedPreparation(t *testing.T
 				t.Fatalf("supported decoded input must validate: %v", err)
 			}
 			if !call.HasItemAuthority() {
-				items, _, err := aipapi.ProjectLegacyToOrderedItems(aipapi.Call{
-					Route: call.Route, Instructions: call.Instructions, Messages: call.Messages,
-				}, aipapi.DefaultOrderedItemProjectionTarget())
-				if err != nil {
-					t.Fatal(err)
-				}
-				call.Items, call.Messages, call.Instructions = items, nil, nil
+				t.Fatalf("decoded call must carry item authority: %+v", call)
 			}
 			if len(call.Items) != 2 || call.Items[0].Kind != aipapi.ItemKindToolCall ||
 				call.Items[1].Kind != aipapi.ItemKindToolResult || call.Items[1].ToolResult == nil {
@@ -76,20 +69,14 @@ func TestDecodeCreate_OrderedFunctionResultReachesConnector(t *testing.T) {
 		t.Fatal(err)
 	}
 	neg := backendplugin.Negotiation{
-		Compatible: true, NegotiatedMinor: backendplugin.ProtocolMinorOrderedItems,
+		Compatible: true, NegotiatedMajor: backendplugin.ProtocolMajorV2, PluginMajor: backendplugin.ProtocolMajorV2, NegotiatedMinor: backendplugin.ProtocolMinorOrderedItems,
 		EnabledFeatures: []string{backendplugin.FeatureOrderedItems},
 	}
 	if _, err := adapter.InvocationFromCall(call, routing.AttemptCandidate{}, neg); err != nil {
 		t.Fatalf("existing decoded history must reach the connector: %v", err)
 	}
 	if !call.HasItemAuthority() {
-		items, _, err := aipapi.ProjectLegacyToOrderedItems(aipapi.Call{
-			Route: call.Route, Messages: call.Messages,
-		}, aipapi.DefaultOrderedItemProjectionTarget())
-		if err != nil {
-			t.Fatal(err)
-		}
-		call.Items, call.Messages = items, nil
+		t.Fatalf("decoded call must carry item authority: %+v", call)
 	}
 	if err := call.Validate(); err != nil {
 		t.Fatalf("ordered history must validate: %v", err)
@@ -124,7 +111,7 @@ func TestDecodeCreate_textNonStream(t *testing.T) {
 	if got := d.Call.Route.Selector; got != "stub:gpt-4o-mini" {
 		t.Fatalf("route %q", got)
 	}
-	if d.Call.Messages != nil || len(d.Call.Items) != 1 || d.Call.Items[0].Role != aipapi.RoleUser {
+	if !d.Call.HasItemAuthority() || len(d.Call.Items) != 1 || d.Call.Items[0].Role != aipapi.RoleUser {
 		t.Fatalf("messages: %+v", d.Call.Items)
 	}
 	if len(d.Call.Items[0].Content) != 1 || d.Call.Items[0].Content[0].Kind != aipapi.ContentPartText {
@@ -327,7 +314,7 @@ func TestDecodeCreate_multimodal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(d.Call.Items) != 1 || d.Call.Items[0].Kind != aipapi.ItemKindMessage || d.Call.Messages != nil {
+	if len(d.Call.Items) != 1 || d.Call.Items[0].Kind != aipapi.ItemKindMessage || !d.Call.HasItemAuthority() {
 		t.Fatalf("ordered message: %+v", d.Call)
 	}
 	parts := d.Call.Items[0].Content
@@ -379,7 +366,7 @@ func TestDecodeCreate_functionCallInputItem(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(d.Call.Items) != 1 || d.Call.Items[0].Kind != aipapi.ItemKindToolCall || d.Call.Items[0].ToolCall == nil || d.Call.Messages != nil {
+	if len(d.Call.Items) != 1 || d.Call.Items[0].Kind != aipapi.ItemKindToolCall || d.Call.Items[0].ToolCall == nil || !d.Call.HasItemAuthority() {
 		t.Fatalf("ordered call: %+v", d.Call)
 	}
 	tool := d.Call.Items[0].ToolCall
@@ -427,8 +414,8 @@ func TestDecodeCreate_functionCallHistoryPreservesOrderAndExactArguments(t *test
 		{"call_1", "close_agent", `{"target":"nope","nested":{"b":2,"a":1}}`},
 		{"call_2", "exec_command", `{"cmd":"echo hi"}`},
 	}
-	if d.Call.Messages != nil {
-		t.Fatalf("legacy history retained: %+v", d.Call.Messages)
+	if !d.Call.HasItemAuthority() {
+		t.Fatalf("legacy history retained: %+v", d.Call.Items)
 	}
 	items := d.Call.Items
 	wantKinds := []aipapi.ItemKind{
@@ -1006,20 +993,20 @@ func TestDecodeCreate_PinnedV1InstructionAnchorProjection(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := conversationprojection.VerifyAdaptationPreservesProjection(reasserted, reasserted, snap, finalEvidence.Provenance); err != nil {
+			if err := conversationprojection.VerifyOrderedProjection(reasserted, snap, finalEvidence.Provenance); err != nil {
 				t.Fatal(err)
 			}
 			conversationprojection.ApplyDirectiveProjection(ctx, projected, reasserted, finalEvidence, true)
 			target := aipapi.DefaultLegacyProjectionTarget(nil, aipapi.ReasoningReplaySupport{})
-			adapted, destinations, err := aipapi.AdaptCallForCandidateWithPositions(reasserted, target)
+			adapted, err := aipapi.AdaptCallForCandidate(reasserted, target)
 			if err != nil {
 				t.Fatal(err)
 			}
-			verified, err := conversationprojection.VerifyAdaptationPreservesProjectionWithPositions(reasserted, adapted, snap, finalEvidence.Provenance)
+			verified, err := conversationprojection.VerifyOrderedProjectionWithPositions(reasserted, snap, finalEvidence.Provenance)
 			if err != nil || len(verified) != 1 || verified[0].TrajectoryIndex != int(tc.occurrence) {
-				t.Fatalf("exact decoded projection must verify after real adaptation: positions=%+v err=%v", verified, err)
+				t.Fatalf("exact decoded projection must verify on the ordered call: positions=%+v err=%v", verified, err)
 			}
-			conversationprojection.ApplyDirectiveAdaptation(ctx, reasserted, adapted, destinations, verified)
+			conversationprojection.ApplyDirectiveVerification(ctx, reasserted, verified)
 			facts := state.Facts(adapted)
 			if !facts.Complete || !facts.SourceMappingComplete || len(facts.Owned) != 1 {
 				t.Fatalf("one-to-one adaptation must retain only the projected directive: %+v", facts)
@@ -1035,18 +1022,13 @@ func TestDecodeCreate_PinnedV1InstructionAnchorProjection(t *testing.T) {
 	}
 }
 
-func TestDecodeCreate_EnvelopeAnchorAdaptationVerification(t *testing.T) {
+func TestDecodeCreate_EnvelopeAnchorOrderedVerification(t *testing.T) {
 	t.Parallel()
 	decoded, err := openairesponses.DecodeCreateRequest([]byte(`{"model":"m","instructions":"You are concise.","input":[{"type":"message","role":"user","content":"hello"}]}`), openairesponses.DecodeOptions{RouteSelector: "stub:m"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	current := *decoded.Call
-	view, err := aipapi.ProjectItemsToLegacyView(current, aipapi.DefaultLegacyProjectionTarget(nil, aipapi.ReasoningReplaySupport{}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	legacy := aipapi.Call{Instructions: view.Instructions, Messages: view.Messages}
 	anchor := conversationprojection.MessageAnchor{Identity: "v1:426acae3ed09c79038f72a7394ed6b4c24da2b311c7da56f84dfbb04032312fb", Occurrence: 1}
 	snap := conversationprojection.Snapshot{Steering: []conversationprojection.Overlay{{
 		OverlayID: "steer", Revision: 1, SlotOrdinal: 1, Active: true,
@@ -1054,26 +1036,27 @@ func TestDecodeCreate_EnvelopeAnchorAdaptationVerification(t *testing.T) {
 		Placement:           conversationprojection.Placement{Kind: conversationprojection.PlacementAfterMessage, Anchor: &anchor},
 		AnchorMissingPolicy: conversationprojection.AnchorFailClosed,
 	}}}
-	projected, evidence, err := conversationprojection.Project(legacy, snap)
+	projected, evidence, err := conversationprojection.Project(current, snap)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(projected.Instructions) != 2 || len(evidence.Provenance) != 1 {
-		t.Fatalf("legacy control must inject after the envelope instruction: %+v / %+v", projected, evidence)
+		t.Fatalf("ordered projection must inject after the envelope instruction: %+v / %+v", projected, evidence)
 	}
-	if err := conversationprojection.VerifyAdaptationPreservesProjection(projected, projected, snap, evidence.Provenance); err != nil {
-		t.Fatalf("legacy control must verify: %v", err)
+	if err := conversationprojection.VerifyOrderedProjection(projected, snap, evidence.Provenance); err != nil {
+		t.Fatalf("ordered projection must verify: %v", err)
 	}
-	// Adapt only the history to the decoded current authority; both calls retain
-	// the exact same projected envelope, so its placement is already proven.
+	// Compose the decoded current history with the exact projected envelope;
+	// both shapes retain that envelope, so its placement is proven on the
+	// composed ordered call itself.
 	adapted := aipapi.CloneCall(current)
 	adapted.Instructions = aipapi.CloneCall(projected).Instructions
 	if err := adapted.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	positions, err := conversationprojection.VerifyAdaptationPreservesProjectionWithPositions(projected, adapted, snap, evidence.Provenance)
+	positions, err := conversationprojection.VerifyOrderedProjectionWithPositions(adapted, snap, evidence.Provenance)
 	if err != nil {
-		t.Fatalf("unchanged projected envelope must verify across history authority adaptation: %v", err)
+		t.Fatalf("unchanged projected envelope must verify on the ordered call: %v", err)
 	}
 	if len(positions) != 1 || positions[0].TrajectoryIndex != 1 {
 		t.Fatalf("projected envelope directive must remain at logical index 1: %+v", positions)
@@ -1132,21 +1115,21 @@ func TestDecodeCreate_EnvelopeProjectionIsolationAndExclusion(t *testing.T) {
 				t.Fatalf("reassert must exclude the reintroduced instruction without duplicating steering: %+v", reasserted.Instructions)
 			}
 			target := aipapi.DefaultLegacyProjectionTarget(nil, aipapi.ReasoningReplaySupport{})
-			adapted, _, err := aipapi.AdaptCallForCandidateWithPositions(reasserted, target)
+			adapted, _, err := aipapi.AdaptCallForCandidateWithPositions(aipapi.CloneCall(reasserted), target)
 			if err != nil {
 				t.Fatal(err)
 			}
-			adaptedSibling, _, err := aipapi.AdaptCallForCandidateWithPositions(reasserted, target)
+			adaptedSibling, _, err := aipapi.AdaptCallForCandidateWithPositions(aipapi.CloneCall(reasserted), target)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := conversationprojection.VerifyAdaptationPreservesProjection(reasserted, adapted, snap, finalEvidence.Provenance); err != nil {
+			if err := conversationprojection.VerifyOrderedProjection(reasserted, snap, finalEvidence.Provenance); err != nil {
 				t.Fatal(err)
 			}
 			forbidden := aipapi.CloneCall(adapted)
 			forbidden.Instructions = append(forbidden.Instructions, private)
-			if err := conversationprojection.VerifyAdaptationPreservesProjection(reasserted, forbidden, snap, finalEvidence.Provenance); err == nil {
-				t.Fatal("adaptation must reject a reintroduced never_backend envelope instruction")
+			if err := conversationprojection.VerifyOrderedProjection(forbidden, snap, finalEvidence.Provenance); err == nil {
+				t.Fatal("ordered verification must reject a reintroduced never_backend envelope instruction")
 			}
 			projected.Instructions[0].Parts[0].Text = "projected mutation"
 			projected.Instructions[0].Metadata["source"] = "projected"
@@ -1158,52 +1141,6 @@ func TestDecodeCreate_EnvelopeProjectionIsolationAndExclusion(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestDecodeCreate_EnvelopeAnchorExpandedAdaptationUnavailable(t *testing.T) {
-	t.Parallel()
-	decoded, err := openairesponses.DecodeCreateRequest([]byte(`{"model":"m","instructions":"You are concise.","input":[{"type":"message","role":"user","content":"hello"}]}`), openairesponses.DecodeOptions{RouteSelector: "stub:m"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	call, _, err := aipapi.AdaptCallForCandidateWithPositions(*decoded.Call, aipapi.DefaultLegacyProjectionTarget(nil, aipapi.ReasoningReplaySupport{}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw := aipapi.Part{Kind: aipapi.PartToolResult, ToolCallID: "c", Content: []byte(`{"ok":true}`)}
-	call.Messages = append(call.Messages, aipapi.Message{Role: aipapi.RoleTool, Parts: []aipapi.Part{raw, raw}})
-	var snap conversationprojection.Snapshot
-	if err := json.Unmarshal([]byte(pinnedV1InstructionSnapshot), &snap); err != nil {
-		t.Fatal(err)
-	}
-	state := conversationprojection.NewDirectiveState(call, true)
-	ctx := conversationprojection.WithDirectiveState(t.Context(), state)
-	projected, evidence, err := conversationprojection.Project(call, snap)
-	if err != nil {
-		t.Fatal(err)
-	}
-	conversationprojection.ApplyDirectiveProjection(ctx, call, projected, evidence, false)
-	target := aipapi.DefaultLegacyProjectionTarget(aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems), aipapi.ReasoningReplaySupport{})
-	adapted, destinations, err := aipapi.AdaptCallForCandidateWithPositions(projected, target)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if destinations != nil {
-		t.Fatal("expanded tool results must not invent occurrence correspondence")
-	}
-	verified, err := conversationprojection.VerifyAdaptationPreservesProjectionWithPositions(projected, adapted, snap, evidence.Provenance)
-	if err != nil {
-		t.Fatal(err)
-	}
-	conversationprojection.ApplyDirectiveAdaptation(ctx, projected, adapted, destinations, verified)
-	if facts := state.Facts(adapted); facts.Complete || facts.SourceMappingComplete || len(facts.Owned) != 0 {
-		t.Fatalf("matching envelope text must not invent directive coverage after expansion: %+v", facts)
-	}
-	drifted := aipapi.CloneCall(*decoded.Call)
-	drifted.Instructions[0].Parts[0].Text = "You are concise!"
-	if _, _, err := conversationprojection.Project(drifted, snap); !errors.Is(err, conversationprojection.ErrAnchorMissing) {
-		t.Fatalf("similar envelope text must report the missing pinned anchor: %v", err)
 	}
 }
 

@@ -151,7 +151,7 @@ func (s *Store) stageDecoded(ctx context.Context, in ProbeInput, current History
 		if !seg.fillFrom(ctx, current.Source, span.Offset, offset, span.Length) {
 			return nil, false
 		}
-		seg.items[i] = historyItem{span: jsonshape.Span{Offset: offset, Length: span.Length}, decoded: cloneItem(decoded[i])}
+		seg.items[i] = historyItem{span: jsonshape.Span{Offset: offset, Length: span.Length}, decoded: cloneItem(decoded[i], true)}
 		offset += span.Length
 	}
 	setSegmentDerived(seg, derived)
@@ -199,8 +199,12 @@ func decodedBytes(items []DecodedItem, first int) (int64, bool) {
 	return o.bytes, o.ok
 }
 
-func cloneItem(item DecodedItem) DecodedItem {
-	o := valueOwner{clone: true, ok: true}
+// cloneItem detaches the mutable graph from the source item. Staging
+// (compactStrings) also detaches strings so the entry retains compact
+// copies within its charge; verified egress shares the entry's immutable
+// strings with the current request.
+func cloneItem(item DecodedItem, compactStrings bool) DecodedItem {
+	o := valueOwner{clone: true, cloneText: compactStrings, ok: true}
 	item.Message = o.message(item.Message)
 	if item.Items != nil {
 		items := make([]aipapi.Item, len(item.Items))
@@ -278,7 +282,7 @@ clone:
 			if i >= matched {
 				break clone
 			}
-			out.Items[i] = cloneItem(item.decoded)
+			out.Items[i] = cloneItem(item.decoded, false)
 			i++
 		}
 	}
@@ -529,7 +533,7 @@ func fillSuffix(ctx context.Context, seg *segment, offset int64, current History
 		if !seg.fillFrom(ctx, current.Source, span.Offset, start, span.Length) {
 			return false
 		}
-		seg.items = append(seg.items, historyItem{span: jsonshape.Span{Offset: offset, Length: span.Length}, decoded: cloneItem(decoded[i])})
+		seg.items = append(seg.items, historyItem{span: jsonshape.Span{Offset: offset, Length: span.Length}, decoded: cloneItem(decoded[i], true)})
 		offset = end
 	}
 	return true

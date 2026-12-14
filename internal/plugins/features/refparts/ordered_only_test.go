@@ -29,7 +29,7 @@ func TestOrderedOnlyConsumer(t *testing.T) {
 				t.Fatal(err)
 			}
 			got := call.Items[1].Content[1]
-			if got.Text != "hi suffix" || got.TextBlob != nil || call.Messages != nil || call.Items[0].Content[0].Text != "untouched" || call.Items[1].Content[2].Text != "later" {
+			if got.Text != "hi suffix" || got.TextBlob != nil || call.Items[0].Content[0].Text != "untouched" || call.Items[1].Content[2].Text != "later" {
 				t.Fatalf("ordered mutation missing or too broad: %+v", call)
 			}
 			if original != nil {
@@ -48,12 +48,5 @@ func TestOrderedOnlyConsumer(t *testing.T) {
 	}
 	if call.Items[0].Content[0].TextBlob != blob || call.Items[0].Content[0].Text != "" {
 		t.Fatal("failed read changed the original part")
-	}
-	legacy := &aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("legacy")}}}}
-	if err := run(legacy); err != nil {
-		t.Fatal(err)
-	}
-	if legacy.Messages[0].Parts[0].Text != "legacy" || legacy.Items != nil {
-		t.Fatal("legacy mutation remains active")
 	}
 }

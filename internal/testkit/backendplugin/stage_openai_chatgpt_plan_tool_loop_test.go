@@ -19,6 +19,9 @@ import (
 // The connector's declared surface is message authority; the shared bridge
 // must therefore preserve the message-part carriers.
 func TestHostIntegration_OpenAIChatGPTPlanReplaysAToolMessageTurn(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipped in short mode (slow); run without -short for full coverage")
+	}
 	t.Parallel()
 	reference := newPlanHostReference(t)
 	storePath := stagePlanHostStore(t)
@@ -40,10 +43,6 @@ func TestHostIntegration_OpenAIChatGPTPlanReplaysAToolMessageTurn(t *testing.T) 
 	backend := buildCoexistenceBackend(t, reg, planKind, "plan-tool-message", string(instanceConfig))
 
 	result := "the widget is available"
-	resultJSON, err := json.Marshal(result)
-	if err != nil {
-		t.Fatal(err)
-	}
 	call := aipapi.Call{
 		ID:      "plan-tool-message",
 		Session: aipapi.SessionRef{ALegID: "aleg-plan-tool-message"},
@@ -51,17 +50,11 @@ func TestHostIntegration_OpenAIChatGPTPlanReplaysAToolMessageTurn(t *testing.T) 
 			Operation:    aipapi.OperationOpenAIResponses,
 			DeliveryMode: aipapi.DeliveryModeNonStreaming,
 		},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("find the widget")}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{
-				Kind: aipapi.PartJSON, ToolCallID: "call_widget_1", ToolName: "widget_lookup",
-				Content: json.RawMessage(`{"id":"w1"}`),
-			}}},
-			{Role: aipapi.RoleTool, Parts: []aipapi.Part{{
-				Kind: aipapi.PartToolResult, ToolCallID: "call_widget_1", ToolName: "widget_lookup",
-				Text: result, Content: resultJSON,
-			}}},
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("summarize it")}},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "find the widget"}}},
+			{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{CallID: "call_widget_1", Name: "widget_lookup", Arguments: `{"id":"w1"}`}},
+			{Kind: aipapi.ItemKindToolResult, ToolResult: &aipapi.ToolResultItem{CallID: "call_widget_1", Name: "widget_lookup", Output: result}},
+			{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "summarize it"}}},
 		},
 	}
 	if err := call.Validate(); err != nil {
@@ -69,7 +62,7 @@ func TestHostIntegration_OpenAIChatGPTPlanReplaysAToolMessageTurn(t *testing.T) 
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	stream, err := backend.Open(ctx, call, routing.AttemptCandidate{
+	stream, err := openPlanConnector(ctx, t, backend, call, routing.AttemptCandidate{
 		Primary: routing.Primary{Backend: "plan-tool-message", Model: planKind + "/gpt-5"},
 		Key:     "plan-tool-message:" + planKind + "/gpt-5",
 	})

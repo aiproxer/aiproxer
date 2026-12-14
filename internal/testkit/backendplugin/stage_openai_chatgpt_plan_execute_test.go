@@ -41,6 +41,9 @@ import (
 // on the invocation, the connector does not read it, and the local reference
 // server observes the streaming request the connector actually sends.
 func TestHostIntegration_OpenAIChatGPTPlanNonStreamCollectsOneStreamingAttempt(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipped in short mode (slow); run without -short for full coverage")
+	}
 	t.Parallel()
 	reference := newPlanHostReference(t)
 	storePath := stagePlanHostStore(t)
@@ -75,9 +78,9 @@ func TestHostIntegration_OpenAIChatGPTPlanNonStreamCollectsOneStreamingAttempt(t
 			Operation:    aipapi.OperationOpenAIResponses,
 			DeliveryMode: aipapi.DeliveryModeNonStreaming,
 		},
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello plan")}}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello plan"}}}},
 	}
-	stream, err := backend.Open(ctx, call, routing.AttemptCandidate{
+	stream, err := openPlanConnector(ctx, t, backend, call, routing.AttemptCandidate{
 		Primary: routing.Primary{Backend: "plan-execute", Model: planKind + "/gpt-5"},
 		Key:     "plan-execute:" + planKind + "/gpt-5",
 	})

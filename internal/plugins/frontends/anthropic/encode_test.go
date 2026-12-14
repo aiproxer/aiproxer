@@ -24,10 +24,8 @@ func TestWriteNonStreamJSON_toolUseBlock(t *testing.T) {
 		{Kind: aipapi.EventResponseFinished},
 	})
 	call := &aipapi.Call{
-		Route: aipapi.RouteIntent{Selector: "x:y"},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("p")},
-		}},
+		Route:      aipapi.RouteIntent{Selector: "x:y"},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "p"}}}},
 		Extensions: mustModelExt(t, "claude-3-5-haiku-20241022"),
 	}
 	rec := httptest.NewRecorder()
@@ -94,10 +92,8 @@ func TestWriteNonStreamJSON_defaultsUseOpaqueID(t *testing.T) {
 		{Kind: aipapi.EventResponseFinished},
 	}
 	call := &aipapi.Call{
-		Route: aipapi.RouteIntent{Selector: "x:y"},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("p")},
-		}},
+		Route:      aipapi.RouteIntent{Selector: "x:y"},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "p"}}}},
 		Extensions: mustModelExt(t, "claude-3-5-haiku-20241022"),
 	}
 	rec := httptest.NewRecorder()
@@ -150,10 +146,8 @@ func TestWriteNonStreamJSON_shape(t *testing.T) {
 		{Kind: aipapi.EventResponseFinished},
 	})
 	call := &aipapi.Call{
-		Route: aipapi.RouteIntent{Selector: "x:y"},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("p")},
-		}},
+		Route:      aipapi.RouteIntent{Selector: "x:y"},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "p"}}}},
 		Extensions: mustModelExt(t, "claude-3-5-haiku-20241022"),
 	}
 	rec := httptest.NewRecorder()
@@ -206,10 +200,8 @@ func TestWriteNonStreamJSON_usageFromCollect(t *testing.T) {
 		{Kind: aipapi.EventResponseFinished},
 	})
 	call := &aipapi.Call{
-		Route: aipapi.RouteIntent{Selector: "x:y"},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("p")},
-		}},
+		Route:      aipapi.RouteIntent{Selector: "x:y"},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "p"}}}},
 		Extensions: mustModelExt(t, "claude-3-5-haiku-20241022"),
 	}
 	rec := httptest.NewRecorder()
@@ -264,10 +256,8 @@ func TestWriteStreamSSE_eventsAndText(t *testing.T) {
 		{Kind: aipapi.EventResponseFinished},
 	})
 	call := &aipapi.Call{
-		Route: aipapi.RouteIntent{Selector: "x:y"},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("p")},
-		}},
+		Route:      aipapi.RouteIntent{Selector: "x:y"},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "p"}}}},
 		Extensions: mustModelExt(t, "claude-3-5-haiku-20241022"),
 	}
 	rec := httptest.NewRecorder()
@@ -303,10 +293,8 @@ func TestWriteStreamSSE_incrementalTextDeltas(t *testing.T) {
 		{Kind: aipapi.EventResponseFinished},
 	})
 	call := &aipapi.Call{
-		Route: aipapi.RouteIntent{Selector: "x:y"},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("p")},
-		}},
+		Route:      aipapi.RouteIntent{Selector: "x:y"},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "p"}}}},
 		Extensions: mustModelExt(t, "claude-3-5-haiku-20241022"),
 	}
 	rec := httptest.NewRecorder()
@@ -382,10 +370,8 @@ func TestWriteStreamSSE_toolUseBlock(t *testing.T) {
 		{Kind: aipapi.EventResponseFinished},
 	})
 	call := &aipapi.Call{
-		Route: aipapi.RouteIntent{Selector: "x:y"},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("p")},
-		}},
+		Route:      aipapi.RouteIntent{Selector: "x:y"},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "p"}}}},
 		Extensions: mustModelExt(t, "claude-3-5-haiku-20241022"),
 	}
 	rec := httptest.NewRecorder()
@@ -483,10 +469,8 @@ func TestWriteStreamSSE_thinkingBlock(t *testing.T) {
 		{Kind: aipapi.EventResponseFinished},
 	})
 	call := &aipapi.Call{
-		Route: aipapi.RouteIntent{Selector: "x:y"},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("p")},
-		}},
+		Route:      aipapi.RouteIntent{Selector: "x:y"},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "p"}}}},
 		Extensions: mustModelExt(t, "claude-3-5-haiku-20241022"),
 	}
 	rec := httptest.NewRecorder()
@@ -631,10 +615,8 @@ func TestWriteStreamSSE_thinkingBlockThenTool(t *testing.T) {
 		{Kind: aipapi.EventResponseFinished},
 	})
 	call := &aipapi.Call{
-		Route: aipapi.RouteIntent{Selector: "x:y"},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("p")},
-		}},
+		Route:      aipapi.RouteIntent{Selector: "x:y"},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "p"}}}},
 		Extensions: mustModelExt(t, "claude-3-5-haiku-20241022"),
 	}
 	rec := httptest.NewRecorder()
@@ -696,10 +678,8 @@ func TestWriteStreamSSE_thinkingBlockThenMedia(t *testing.T) {
 		{Kind: aipapi.EventResponseFinished},
 	})
 	call := &aipapi.Call{
-		Route: aipapi.RouteIntent{Selector: "x:y"},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("p")},
-		}},
+		Route:      aipapi.RouteIntent{Selector: "x:y"},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "p"}}}},
 		Extensions: mustModelExt(t, "claude-3-5-haiku-20241022"),
 	}
 	rec := httptest.NewRecorder()
@@ -737,10 +717,8 @@ func TestWriteNonStreamJSON_toolUseOutput(t *testing.T) {
 		{Kind: aipapi.EventResponseFinished},
 	})
 	call := &aipapi.Call{
-		Route: aipapi.RouteIntent{Selector: "x:y"},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("p")},
-		}},
+		Route:      aipapi.RouteIntent{Selector: "x:y"},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "p"}}}},
 		Extensions: mustModelExt(t, "claude-3-5-haiku-20241022"),
 	}
 	rec := httptest.NewRecorder()
@@ -788,7 +766,7 @@ func TestWriteStreamSSE_usageDetails_defaultOmitsAipExtensions(t *testing.T) {
 		{Kind: aipapi.EventResponseFinished},
 	})
 	call := &aipapi.Call{
-		Messages:   []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("p")}}},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "p"}}}},
 		Extensions: mustModelExt(t, "claude-3-5-haiku-20241022"),
 	}
 	rec := httptest.NewRecorder()
@@ -834,7 +812,7 @@ func TestWriteStreamSSE_usageDetails_exposesAipExtensionsWhenConfigured(t *testi
 		{Kind: aipapi.EventResponseFinished},
 	})
 	call := &aipapi.Call{
-		Messages:   []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("p")}}},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "p"}}}},
 		Extensions: mustModelExt(t, "claude-3-5-haiku-20241022"),
 	}
 	rec := httptest.NewRecorder()

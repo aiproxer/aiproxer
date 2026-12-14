@@ -23,22 +23,27 @@ import (
 )
 
 func TestLiveCalls_StockHostAcrossReload(t *testing.T) {
+	t.Parallel()
 	testLiveCallsStockHost(t, "list")
 }
 
 func TestCallSessions_StockHostRecentIdle(t *testing.T) {
+	t.Parallel()
 	testLiveCallsStockHost(t, "sessions")
 }
 
 func TestOperatorTerminate_StockHostAcrossReload(t *testing.T) {
+	t.Parallel()
 	testLiveCallsStockHost(t, "committed")
 }
 
 func TestOperatorTerminate_StockHostBeforeCommit(t *testing.T) {
+	t.Parallel()
 	testLiveCallsStockHost(t, "opening")
 }
 
 func TestBulkTerminate_StockHostAcrossReload(t *testing.T) {
+	t.Parallel()
 	testLiveCallsStockHost(t, "bulk")
 }
 

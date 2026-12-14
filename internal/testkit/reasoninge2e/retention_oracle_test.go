@@ -2,6 +2,7 @@ package reasoninge2e_test
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -46,31 +47,73 @@ func obsCustom(
 	return reasoninge2e.BackendRequestObservation{AssistantTurns: out}
 }
 
-func TestCheckPrefixRetention_bound2_droppedRestoredWhileRetained(t *testing.T) {
-	t.Parallel()
-	plan, err := reasoninge2e.BuildPlan(reasoninge2e.PlanConfig{
-		Seed:   101,
-		Policy: reasoninge2e.DropAllReasoning,
-		Turns: []reasoninge2e.TurnSpec{
-			{VisibleText: "a", Reasoning: sampleReasoning("ra")},
-			{VisibleText: "b", Reasoning: sampleReasoning("rb")},
-			{VisibleText: "c", Reasoning: sampleReasoning("rc")},
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
+func assertRetentionErrContains(t *testing.T, err error, wants ...string) {
+	t.Helper()
+	if err == nil {
+		t.Fatal("expected retention oracle error")
 	}
-	const bound = 2
-	// Request turn 1: history=[A]; A is sole artifact → retained → restore.
-	obs := obsFromExpected(plan, 1)
-	if err := reasoninge2e.CheckPrefixRetention(plan, obs, bound); err != nil {
-		t.Fatalf("retained dropped A must restore: %v", err)
+	for _, want := range wants {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("want %q in %q", want, err.Error())
+		}
+	}
+	assertNoPayloadLeak(t, err.Error())
+}
+
+func TestCheckPrefixRetention_bound2_passes(t *testing.T) {
+	t.Parallel()
+	alt := sampleReasoning("alt")
+	tests := []struct {
+		name    string
+		cfg     reasoninge2e.PlanConfig
+		histLen int
+		failMsg string
+	}{
+		{
+			name: "droppedRestoredWhileRetained",
+			cfg: reasoninge2e.PlanConfig{
+				Seed:   101,
+				Policy: reasoninge2e.DropAllReasoning,
+				Turns: []reasoninge2e.TurnSpec{
+					{VisibleText: "a", Reasoning: sampleReasoning("ra")},
+					{VisibleText: "b", Reasoning: sampleReasoning("rb")},
+					{VisibleText: "c", Reasoning: sampleReasoning("rc")},
+				},
+			},
+			histLen: 1,
+			failMsg: "retained dropped A must restore",
+		},
+		{
+			name: "conflictUnchangedByEviction",
+			cfg: reasoninge2e.PlanConfig{
+				Seed:   107,
+				Policy: reasoninge2e.ConflictReasoning,
+				Turns: []reasoninge2e.TurnSpec{
+					{VisibleText: "a", Reasoning: sampleReasoning("obs"), ConflictReasoning: alt},
+					{VisibleText: "b", Reasoning: sampleReasoning("ob2"), ConflictReasoning: sampleReasoning("alt2")},
+					{VisibleText: "c", Reasoning: sampleReasoning("ob3"), ConflictReasoning: sampleReasoning("alt3")},
+				},
+			},
+			histLen: 3,
+			failMsg: "conflict expectations must ignore eviction",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const bound = 2
+			plan := mustBuildPlan(t, tc.cfg)
+			obs := obsFromExpected(plan, tc.histLen)
+			if err := reasoninge2e.CheckPrefixRetention(plan, obs, bound); err != nil {
+				t.Fatalf("%s: %v", tc.failMsg, err)
+			}
+		})
 	}
 }
 
 func TestCheckPrefixRetention_bound2_evictedDroppedExpectsAbsence(t *testing.T) {
 	t.Parallel()
-	plan, err := reasoninge2e.BuildPlan(reasoninge2e.PlanConfig{
+	plan := mustBuildPlan(t, reasoninge2e.PlanConfig{
 		Seed:   102,
 		Policy: reasoninge2e.DropAllReasoning,
 		Turns: []reasoninge2e.TurnSpec{
@@ -80,9 +123,6 @@ func TestCheckPrefixRetention_bound2_evictedDroppedExpectsAbsence(t *testing.T) 
 			{VisibleText: "d", Reasoning: sampleReasoning("rd")}, // next request turn for request_turn=3
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	const bound = 2
 	turns := plan.Turns()
 	// Request turn 3: history=[A,B,C]; newest 2 artifacts are B,C → A evicted.
@@ -124,7 +164,7 @@ func TestCheckPrefixRetention_bound2_evictedDroppedExpectsAbsence(t *testing.T) 
 
 func TestCheckPrefixRetention_bound2_retainedDroppedStillStrict(t *testing.T) {
 	t.Parallel()
-	plan, err := reasoninge2e.BuildPlan(reasoninge2e.PlanConfig{
+	plan := mustBuildPlan(t, reasoninge2e.PlanConfig{
 		Seed:   103,
 		Policy: reasoninge2e.DropAllReasoning,
 		Turns: []reasoninge2e.TurnSpec{
@@ -132,65 +172,56 @@ func TestCheckPrefixRetention_bound2_retainedDroppedStillStrict(t *testing.T) {
 			{VisibleText: "b", Reasoning: sampleReasoning("rb")},
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	const bound = 2
 	turns := plan.Turns()
-
-	t.Run("missing_restore_while_retained", func(t *testing.T) {
-		t.Parallel()
-		obs := obsCustom(plan, 2, map[int][]reasoninge2e.ReasoningBlock{0: nil})
-		err := reasoninge2e.CheckPrefixRetention(plan, obs, bound)
-		if err == nil {
-			t.Fatal("missing restore for retained dropped turn must fail")
-		}
-		msg := err.Error()
-		if !strings.Contains(msg, "restoration_incomplete") {
-			t.Fatalf("want restoration_incomplete: %q", msg)
-		}
-		if !strings.Contains(msg, "artifact_state=retained") {
-			t.Fatalf("want artifact_state=retained: %q", msg)
-		}
-		if !strings.Contains(msg, turns[0].ID) {
-			t.Fatalf("want turn id: %q", msg)
-		}
-		assertNoPayloadLeak(t, msg)
-	})
-
-	t.Run("duplication_while_retained", func(t *testing.T) {
-		t.Parallel()
-		dup := append(sampleReasoning("ra"), sampleReasoning("extra")...)
-		obs := obsCustom(plan, 2, map[int][]reasoninge2e.ReasoningBlock{0: dup})
-		err := reasoninge2e.CheckPrefixRetention(plan, obs, bound)
-		if err == nil {
-			t.Fatal("duplication for retained dropped turn must fail")
-		}
-		if !strings.Contains(err.Error(), "reasoning_duplication") {
-			t.Fatalf("want reasoning_duplication: %v", err)
-		}
-		assertNoPayloadLeak(t, err.Error())
-	})
-
-	t.Run("content_mismatch_while_retained", func(t *testing.T) {
-		t.Parallel()
-		obs := obsCustom(plan, 2, map[int][]reasoninge2e.ReasoningBlock{
-			0: sampleReasoning("wrong"),
+	dup := append(sampleReasoning("ra"), sampleReasoning("extra")...)
+	tests := []struct {
+		name        string
+		reasoning   []reasoninge2e.ReasoningBlock
+		wantErrMsg  string
+		wants       []string
+		wantTurn0ID bool
+	}{
+		{
+			name:        "missing_restore_while_retained",
+			reasoning:   nil,
+			wantErrMsg:  "missing restore for retained dropped turn must fail",
+			wants:       []string{"restoration_incomplete", "artifact_state=retained"},
+			wantTurn0ID: true,
+		},
+		{
+			name:       "duplication_while_retained",
+			reasoning:  dup,
+			wantErrMsg: "duplication for retained dropped turn must fail",
+			wants:      []string{"reasoning_duplication"},
+		},
+		{
+			name:       "content_mismatch_while_retained",
+			reasoning:  sampleReasoning("wrong"),
+			wantErrMsg: "content mismatch for retained dropped turn must fail",
+			wants:      []string{"restoration_content"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			obs := obsCustom(plan, 2, map[int][]reasoninge2e.ReasoningBlock{0: tc.reasoning})
+			err := reasoninge2e.CheckPrefixRetention(plan, obs, bound)
+			if err == nil {
+				t.Fatal(tc.wantErrMsg)
+			}
+			wants := tc.wants
+			if tc.wantTurn0ID {
+				wants = append(slices.Clone(tc.wants), turns[0].ID)
+			}
+			assertRetentionErrContains(t, err, wants...)
 		})
-		err := reasoninge2e.CheckPrefixRetention(plan, obs, bound)
-		if err == nil {
-			t.Fatal("content mismatch for retained dropped turn must fail")
-		}
-		if !strings.Contains(err.Error(), "restoration_content") {
-			t.Fatalf("want restoration_content: %v", err)
-		}
-		assertNoPayloadLeak(t, err.Error())
-	})
+	}
 }
 
 func TestCheckPrefixRetention_preservedSurvivesEviction(t *testing.T) {
 	t.Parallel()
-	plan, err := reasoninge2e.BuildPlan(reasoninge2e.PlanConfig{
+	plan := mustBuildPlan(t, reasoninge2e.PlanConfig{
 		Seed:   104,
 		Policy: reasoninge2e.PreserveAllReasoning,
 		Turns: []reasoninge2e.TurnSpec{
@@ -199,9 +230,6 @@ func TestCheckPrefixRetention_preservedSurvivesEviction(t *testing.T) {
 			{VisibleText: "c", Reasoning: sampleReasoning("rc"), ClientMode: reasoninge2e.ModeDropped},
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	const bound = 2
 	// After B+C push A out of FIFO, preserved A still carries client reasoning.
 	obs := obsFromExpected(plan, 3)
@@ -210,7 +238,7 @@ func TestCheckPrefixRetention_preservedSurvivesEviction(t *testing.T) {
 	}
 	// Absence of preserved A reasoning must fail even when artifact is evicted.
 	missing := obsCustom(plan, 3, map[int][]reasoninge2e.ReasoningBlock{0: nil})
-	err = reasoninge2e.CheckPrefixRetention(plan, missing, bound)
+	err := reasoninge2e.CheckPrefixRetention(plan, missing, bound)
 	if err == nil {
 		t.Fatal("missing preserved reasoning must fail after eviction")
 	}
@@ -222,7 +250,7 @@ func TestCheckPrefixRetention_preservedSurvivesEviction(t *testing.T) {
 
 func TestCheckPrefixRetention_noReasonTurnsDoNotConsumeBound(t *testing.T) {
 	t.Parallel()
-	plan, err := reasoninge2e.BuildPlan(reasoninge2e.PlanConfig{
+	plan := mustBuildPlan(t, reasoninge2e.PlanConfig{
 		Seed:   105,
 		Policy: reasoninge2e.DropAllReasoning,
 		Turns: []reasoninge2e.TurnSpec{
@@ -232,9 +260,6 @@ func TestCheckPrefixRetention_noReasonTurnsDoNotConsumeBound(t *testing.T) {
 			{VisibleText: "c", Reasoning: sampleReasoning("rc")},
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	const bound = 2
 	// Artifacts among history=[A,plain,B,C] are A,B,C; newest 2 are B,C → A evicted.
 	// plain never counted.
@@ -255,14 +280,11 @@ func TestCheckPrefixRetention_noReasonTurnsDoNotConsumeBound(t *testing.T) {
 
 func TestCheckPrefixRetention_rejectsNonPositiveBound(t *testing.T) {
 	t.Parallel()
-	plan, err := reasoninge2e.BuildPlan(reasoninge2e.PlanConfig{
+	plan := mustBuildPlan(t, reasoninge2e.PlanConfig{
 		Seed:   106,
 		Policy: reasoninge2e.DropAllReasoning,
 		Turns:  []reasoninge2e.TurnSpec{{VisibleText: "a", Reasoning: sampleReasoning("ra")}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	obs := obsFromExpected(plan, 1)
 	for _, bound := range []int{0, -1} {
 		t.Run(fmt.Sprintf("bound_%d", bound), func(t *testing.T) {
@@ -280,27 +302,5 @@ func TestCheckPrefixRetention_rejectsNonPositiveBound(t *testing.T) {
 			}
 			assertNoPayloadLeak(t, msg)
 		})
-	}
-}
-
-func TestCheckPrefixRetention_conflictUnchangedByEviction(t *testing.T) {
-	t.Parallel()
-	alt := sampleReasoning("alt")
-	plan, err := reasoninge2e.BuildPlan(reasoninge2e.PlanConfig{
-		Seed:   107,
-		Policy: reasoninge2e.ConflictReasoning,
-		Turns: []reasoninge2e.TurnSpec{
-			{VisibleText: "a", Reasoning: sampleReasoning("obs"), ConflictReasoning: alt},
-			{VisibleText: "b", Reasoning: sampleReasoning("ob2"), ConflictReasoning: sampleReasoning("alt2")},
-			{VisibleText: "c", Reasoning: sampleReasoning("ob3"), ConflictReasoning: sampleReasoning("alt3")},
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	const bound = 2
-	obs := obsFromExpected(plan, 3)
-	if err := reasoninge2e.CheckPrefixRetention(plan, obs, bound); err != nil {
-		t.Fatalf("conflict expectations must ignore eviction: %v", err)
 	}
 }

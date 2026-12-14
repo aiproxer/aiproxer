@@ -195,7 +195,9 @@ func DecodeItem(wire WireItem, limits Limits) (aipapi.Item, error) {
 		item.Kind = aipapi.ItemKindReasoning
 		rItem := &aipapi.ReasoningItem{
 			Reasoning: &aipapi.ReasoningPart{
-				Dialect: aipapi.ReasoningDialect("openresponses.reasoning.v1"),
+				ID:      wire.ID,
+				Dialect: aipapi.ReasoningDialectOpenResponsesItemV1,
+				Status:  status,
 			},
 		}
 

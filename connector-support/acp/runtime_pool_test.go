@@ -259,7 +259,10 @@ func (p *blockedRetirementProcess) Kill() error {
 func waitFor(t *testing.T, deadline, pollInterval time.Duration, msg string, cond func() bool) {
 	t.Helper()
 	if deadline <= 0 {
-		deadline = 2 * time.Second
+		// Generous default: retirement runs in pool-owned goroutines
+		// doing process-tree cleanup, which exceeds 2s under load on
+		// windows-latest CI (the passing path returns immediately).
+		deadline = 10 * time.Second
 	}
 	if pollInterval <= 0 {
 		pollInterval = 5 * time.Millisecond

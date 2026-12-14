@@ -223,16 +223,6 @@ func TestObserver_ItemAuthorityZeroRoundTripsUnsupported(t *testing.T) {
 		wantErr error
 	}{
 		{
-			name: "conflicting_authority",
-			call: func() aipapi.Call {
-				c := itemAuthorityCreateCall()
-				c.Messages = []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("y")}}}
-				return c
-			}(),
-			cand:    routing.AttemptCandidate{Primary: routing.Primary{Model: "model-x"}},
-			wantErr: aipapi.ErrInvalidCall,
-		},
-		{
 			// Compaction is now served by the remote compact mapping; this
 			// legacy-authority call with no resolvable model must still be
 			// rejected before any round trip.

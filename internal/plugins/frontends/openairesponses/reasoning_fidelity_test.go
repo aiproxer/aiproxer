@@ -29,10 +29,8 @@ func exactResponsesPart(t *testing.T, id string, extra string) *aipapi.Reasoning
 func fidelityCall(t *testing.T) *aipapi.Call {
 	t.Helper()
 	return &aipapi.Call{
-		Route: aipapi.RouteIntent{Selector: "x:y"},
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("p")},
-		}},
+		Route:      aipapi.RouteIntent{Selector: "x:y"},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "p"}}}},
 		Extensions: mustModelExt(t, "gpt-4o-mini"),
 	}
 }

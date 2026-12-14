@@ -99,6 +99,9 @@ func planWebSearchCandidate(instanceID string) routing.AttemptCandidate {
 //   - the interoperable posture omits the declaration upstream without
 //     dropping or fabricating a history item.
 func TestHostIntegration_OpenAIChatGPTPlanRuntimeProfileAdmitsHostedWebSearchCarriage(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipped in short mode (slow); run without -short for full coverage")
+	}
 	t.Parallel()
 	reference := newPlanHostReference(t)
 	storePath := stagePlanHostStore(t)
@@ -277,6 +280,9 @@ func TestHostIntegration_OpenAIChatGPTPlanRuntimeProfileAdmitsHostedWebSearchCar
 // proves requirement 6.4's strict posture through the real staged executable:
 // the declaration is refused before the provider request exists.
 func TestHostIntegration_OpenAIChatGPTPlanStrictWebSearchRefusalStopsBeforeProvider(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipped in short mode (slow); run without -short for full coverage")
+	}
 	t.Parallel()
 	reference := newPlanHostReference(t)
 	storePath := stagePlanHostStore(t)

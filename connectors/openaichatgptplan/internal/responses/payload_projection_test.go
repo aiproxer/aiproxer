@@ -22,7 +22,10 @@ package responses_test
 //     fails here with the tool's answer replaced by empty output;
 //   - the function-call carrier proof says complete canonical identity owns the
 //     call id and name while Content stays argument JSON, so argument data
-//     named "type" or shaped like an envelope is neither refused nor rewritten;
+//     named "type" or shaped like an envelope is neither refused nor rewritten
+//     (2601-02-01: the envelope-in-Content carrier is retired with the legacy
+//     loop; legacy input reaches the wire through the checked projection,
+//     which requires canonical identity on the part);
 //   - the join-key proof says a tool call and its result must carry the same
 //     canonical id bytes, so trimming a copy for a presence check and then
 //     emitting the trimmed value fails here with the mismatched ids.
@@ -162,14 +165,7 @@ func TestSystemConversationTextIsFoldedIntoInstructions(t *testing.T) {
 				}},
 				{Role: aipapi.RoleDeveloper, Parts: []aipapi.Part{aipapi.TextPart("Use the repository's own tests.")}},
 			},
-			Messages: []aipapi.Message{
-				{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("Where is order 42?")}},
-				{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("Never invent citations.")}},
-				{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("Let me look that up.")}},
-				{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("   ")}},
-				{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("And order 43?")}},
-				{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("Always name the shipping file.")}},
-			},
+			Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "Where is order 42?"}}}, {Kind: aipapi.ItemKindMessage, ID: "m2", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleSystem, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "Never invent citations."}}}, {Kind: aipapi.ItemKindMessage, ID: "m3", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "Let me look that up."}}}, {Kind: aipapi.ItemKindMessage, ID: "m4", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleSystem, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "   "}}}, {Kind: aipapi.ItemKindMessage, ID: "m5", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "And order 43?"}}}, {Kind: aipapi.ItemKindMessage, ID: "m6", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleSystem, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "Always name the shipping file."}}}},
 		}
 		body := decodedBody(t, projectedRequest(t, responses.ProjectInput{Call: call, Model: fixtureModel}))
 		const want = "Answer in one sentence.\nPrefer small diffs.\n\nUse the repository's own tests.\n\nNever invent citations.\n\nAlways name the shipping file."
@@ -221,19 +217,7 @@ func TestInputPreservesCanonicalToolChronology(t *testing.T) {
 				{Name: "get_weather", Parameters: json.RawMessage(`{"type":"object"}`)},
 				{Name: "ping"},
 			},
-			Messages: []aipapi.Message{
-				{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("start")}},
-				{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-					aipapi.TextPart("before"),
-					{Kind: aipapi.PartJSON, Content: json.RawMessage(`{"type":"function_call","call_id":"call_a","name":"get_weather","arguments":"{\"city\":\"Paris\"}"}`)},
-					aipapi.TextPart("after"),
-					{Kind: aipapi.PartJSON, Content: json.RawMessage(`{"type":"function_call","call_id":"call_b","name":"ping","arguments":"{}"}`)},
-				}},
-				{Role: aipapi.RoleTool, Parts: []aipapi.Part{
-					{Kind: aipapi.PartToolResult, ToolCallID: "call_a", Content: json.RawMessage(`"sunny"`)},
-					{Kind: aipapi.PartToolResult, ToolCallID: "call_b", Content: json.RawMessage(`{"ok":true}`)},
-				}},
-			},
+			Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "start"}}}, {Kind: aipapi.ItemKindMessage, ID: "m2", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "before"}}}, {Kind: aipapi.ItemKindToolCall, ID: "m3", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "call_a", Name: "get_weather", Arguments: string(json.RawMessage(`{"city":"Paris"}`))}}, {Kind: aipapi.ItemKindMessage, ID: "m4", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "after"}}}, {Kind: aipapi.ItemKindToolCall, ID: "m5", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "call_b", Name: "ping", Arguments: string(json.RawMessage(`{}`))}}, {Kind: aipapi.ItemKindToolResult, ID: "m6", Status: aipapi.ItemStatusCompleted, ToolResult: &aipapi.ToolResultItem{CallID: "call_a", Output: string(json.RawMessage(`"sunny"`)), RawOutput: true}}, {Kind: aipapi.ItemKindToolResult, ID: "m7", Status: aipapi.ItemStatusCompleted, ToolResult: &aipapi.ToolResultItem{CallID: "call_b", Output: string(json.RawMessage(`{"ok":true}`)), RawOutput: true}}},
 		}
 		body := decodedBody(t, projectedRequest(t, responses.ProjectInput{Call: call, Model: fixtureModel}))
 		requireSequence(t, chronologyRule,
@@ -396,22 +380,18 @@ func TestProjectedItemAuthorityMessageAndToolContent(t *testing.T) {
 	}
 }
 
-// TestProjectedChatCompletionsStyleFunctionCall pins the second ordinary
-// function-call carrier the canonical message model accepts: a Chat
-// Completions entry whose identity sits under id/function. A projector that
-// only reads the Responses field names would drop the call or invent a
-// missing identity.
+// TestProjectedChatCompletionsStyleFunctionCall pins the canonical
+// function-call carrier for a call whose legacy wire form was a Chat
+// Completions id/function entry: the identity now sits on the part
+// (ToolCallID/ToolName) and Content is the argument document, which the
+// checked legacy projection carries to the wire unchanged.
 func TestProjectedChatCompletionsStyleFunctionCall(t *testing.T) {
 	t.Parallel()
 	call := aipapi.Call{
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("ping?")}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-				{Kind: aipapi.PartJSON, Content: json.RawMessage(`{"type":"function","id":"call_chat","function":{"name":"ping","arguments":"{\"n\":1}"}}`)},
-			}},
-			{Role: aipapi.RoleTool, Parts: []aipapi.Part{
-				{Kind: aipapi.PartToolResult, ToolCallID: "call_chat", Content: json.RawMessage(`"pong"`)},
-			}},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "ping?"}}},
+			{Kind: aipapi.ItemKindToolCall, ID: "m2", Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "call_chat", Name: "ping", Arguments: string(json.RawMessage(`{"n":1}`))}},
+			{Kind: aipapi.ItemKindToolResult, ID: "m3", Status: aipapi.ItemStatusCompleted, ToolResult: &aipapi.ToolResultItem{CallID: "call_chat", Output: string(json.RawMessage(`"pong"`)), RawOutput: true}},
 		},
 	}
 	body := decodedBody(t, projectedRequest(t, responses.ProjectInput{Call: call, Model: fixtureModel}))
@@ -428,143 +408,15 @@ func TestProjectedChatCompletionsStyleFunctionCall(t *testing.T) {
 	}
 }
 
-// TestProjectedToolResultCarrierSelection pins which canonical carrier owns a
-// tool result's output text.
-//
-// aipapi.ProjectItemsToLegacyView emits an ordinary ToolResultItem as a
-// PartToolResult whose literal output is Part.Text and whose Part.Content is
-// empty; the stream-observer form carries the same answer as JSON in
-// Part.Content. The projector must read the populated carrier, and when both
-// are populated it must not pick one silently.
-func TestProjectedToolResultCarrierSelection(t *testing.T) {
-	t.Parallel()
-	const carrierRule = "a canonical tool result must reach the wire as its complete output text, joined to its call id"
-
-	t.Run("real item projection preserves the literal output", func(t *testing.T) {
-		t.Parallel()
-		const output = "result must survive\nsecond line: \"quoted\""
-		items := aipapi.Call{Items: []aipapi.Item{
-			{Kind: aipapi.ItemKindMessage, ID: "msg_user", Role: aipapi.RoleUser, Content: []aipapi.ContentPart{
-				{Kind: aipapi.ContentPartText, Text: "What is in the box?"},
-			}},
-			{Kind: aipapi.ItemKindToolCall, ID: "fc_item", ToolCall: &aipapi.ToolCallItem{
-				CallID: "call_1", Name: "inspect_box", Arguments: string(`{"box":"A"}`),
-			}},
-			{Kind: aipapi.ItemKindToolResult, ID: "result_item", ToolResult: &aipapi.ToolResultItem{
-				CallID: "call_1", Name: "inspect_box", Output: output,
-			}},
-		}}
-		if err := items.Validate(); err != nil {
-			t.Fatalf("the item-authority fixture must be a valid canonical call: %v", err)
-		}
-		view, err := aipapi.ProjectItemsToLegacyView(items, aipapi.DefaultLegacyProjectionTarget(nil, aipapi.ReasoningReplaySupport{}))
-		if err != nil {
-			t.Fatalf("the public item-to-message projection must produce the legacy view, got error: %v", err)
-		}
-		call := aipapi.Call{Instructions: view.Instructions, Messages: view.Messages}
-		if err := call.Validate(); err != nil {
-			t.Fatalf("the projected message-authority call must be valid: %v", err)
-		}
-		carrier, ok := findToolResultPart(call.Messages, "call_1")
-		if !ok {
-			t.Fatalf("the real item-to-message projection must produce the tool result part for call_1")
-		}
-		if carrier.Text != output || len(carrier.Content) != 0 {
-			t.Fatalf("this regression's premise is that the real item-to-message projection carries the output as Part.Text and leaves Part.Content empty; got Text %q Content %q", carrier.Text, carrier.Content)
-		}
-
-		body := decodedBody(t, projectedRequest(t, responses.ProjectInput{Call: call, Model: fixtureModel}))
-		requireSequence(t, "the projected input must carry the item-authority call and its result in canonical order",
-			inputSequence(t, body),
-			[]string{"message:user", "function_call:call_1", "function_call_output:call_1"})
-		projected := inputItems(t, body)
-		if got := projected[1]["arguments"]; got != `{"box":"A"}` {
-			t.Fatalf("%s\n  projected arguments: %v", carrierRule, got)
-		}
-		if got := projected[2]["call_id"]; got != "call_1" {
-			t.Fatalf("%s\n  projected call id: %v", carrierRule, got)
-		}
-		if got := projected[2]["output"]; got != output {
-			t.Fatalf("%s\n  projected output: %q\n  canonical output: %q", carrierRule, got, output)
-		}
-	})
-
-	t.Run("agreeing duplicate carriers project once", func(t *testing.T) {
-		t.Parallel()
-		call := aipapi.Call{Messages: []aipapi.Message{
-			{Role: aipapi.RoleTool, Parts: []aipapi.Part{{
-				Kind:       aipapi.PartToolResult,
-				ToolCallID: "call_1",
-				Text:       "sunny",
-				Content:    json.RawMessage(`"sunny"`),
-			}}},
-		}}
-		body := decodedBody(t, projectedRequest(t, responses.ProjectInput{Call: call, Model: fixtureModel}))
-		items := inputItems(t, body)
-		if len(items) != 1 {
-			t.Fatalf("%s\n  the agreeing carriers are one answer and must not produce %d items: %v", carrierRule, len(items), items)
-		}
-		if got := items[0]["output"]; got != "sunny" {
-			t.Fatalf("%s\n  projected output: %v", carrierRule, got)
-		}
-	})
-
-	t.Run("disagreeing carriers are refused explicitly", func(t *testing.T) {
-		t.Parallel()
-		call := aipapi.Call{Messages: []aipapi.Message{
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{
-				Kind:       aipapi.PartJSON,
-				ToolCallID: "call_1",
-				ToolName:   "widget",
-				Content:    json.RawMessage(`{"id":"w1"}`),
-			}}},
-			{Role: aipapi.RoleTool, Parts: []aipapi.Part{{
-				Kind:       aipapi.PartToolResult,
-				ToolCallID: "call_1",
-				ToolName:   "widget",
-				Text:       "the widget is available",
-				Content:    json.RawMessage(`{"ok":true}`),
-			}}},
-		}}
-		if err := call.Validate(); err != nil {
-			t.Fatalf("the disagreeing-carrier fixture must be canonical-valid: %v", err)
-		}
-		_, err := responses.ProjectCall(responses.ProjectInput{Call: call, Model: fixtureModel})
-		if !errors.Is(err, responses.ErrCallNotRepresentable) {
-			t.Fatalf("a disagreeing literal/JSON tool result must be refused, got %v", err)
-		}
-		var projection *responses.ProjectionError
-		if !errors.As(err, &projection) || projection.Reason != responses.ProjectionReasonToolResult {
-			t.Fatalf("refusal=%v, want the tool_result projection reason", err)
-		}
-	})
-}
-
-// findToolResultPart returns the tool-result part for one call id.
-func findToolResultPart(messages []aipapi.Message, callID string) (aipapi.Part, bool) {
-	for _, msg := range messages {
-		if msg.Role != aipapi.RoleTool {
-			continue
-		}
-		for _, part := range msg.Parts {
-			if part.Kind == aipapi.PartToolResult && part.ToolCallID == callID {
-				return part, true
-			}
-		}
-	}
-	return aipapi.Part{}, false
-}
-
-// TestProjectedStableJoinKeyThroughRealLegacyProjection pins fixture rule 9 for
-// a call id that canonical validation admits by its trimmed presence.
+// TestProjectedStableJoinKeyPreservesAuthoredBytesOnItems pins fixture rule 9
+// for a call id that canonical validation admits by its trimmed presence.
 //
 // Canonical validation accepts a tool call/result id whose bytes have
-// surrounding whitespace, and the public item-to-message projection copies the
-// id verbatim into both message parts. A presence check may therefore trim a
-// copy, but the authoritative join key itself must reach the wire unchanged on
-// both items: a tool answer whose call id no longer equals its model-authored
-// call's id is a corrupted history, not a lawful degradation.
-func TestProjectedStableJoinKeyThroughRealLegacyProjection(t *testing.T) {
+// surrounding whitespace. A presence check may trim a copy, but the
+// authoritative join key itself must reach the wire unchanged on both items:
+// a tool answer whose call id no longer equals its model-authored call's id
+// is a corrupted history, not a lawful degradation.
+func TestProjectedStableJoinKeyPreservesAuthoredBytesOnItems(t *testing.T) {
 	t.Parallel()
 	const (
 		joinKey  = " call_1 "
@@ -596,349 +448,16 @@ func TestProjectedStableJoinKeyThroughRealLegacyProjection(t *testing.T) {
 	if got := direct[2]["call_id"]; got != joinKey {
 		t.Fatalf("%s\n  the item-authority function call output must keep the canonical call id %q, got %v", joinRule, joinKey, got)
 	}
-
-	// The real public item-to-message projection must copy the id verbatim, so
-	// the message authority starts from the same join-key premise.
-	view, err := aipapi.ProjectItemsToLegacyView(items, aipapi.DefaultLegacyProjectionTarget(nil, aipapi.ReasoningReplaySupport{}))
-	if err != nil {
-		t.Fatalf("the public item-to-message projection must produce the legacy view, got error: %v", err)
-	}
-	messageCall := aipapi.Call{Instructions: view.Instructions, Messages: view.Messages}
-	if err := messageCall.Validate(); err != nil {
-		t.Fatalf("the projected message-authority call must be valid: %v", err)
-	}
-	if len(messageCall.Messages) != 3 || len(messageCall.Messages[1].Parts) != 1 || len(messageCall.Messages[2].Parts) != 1 {
-		t.Fatalf("%s\n  this regression's premise is a user message followed by one call and one result, got %d messages: %v", joinRule, len(messageCall.Messages), messageCall.Messages)
-	}
-	callPart := messageCall.Messages[1].Parts[0]
-	resultPart := messageCall.Messages[2].Parts[0]
-	if callPart.ToolCallID != joinKey || resultPart.ToolCallID != joinKey {
-		t.Fatalf("%s\n  the public item-to-message projection must copy the call id verbatim, got call %q and result %q", joinRule, callPart.ToolCallID, resultPart.ToolCallID)
-	}
-
-	projected := inputItems(t, decodedBody(t, projectedRequest(t, responses.ProjectInput{Call: messageCall, Model: fixtureModel})))
-	if len(projected) != 3 {
-		t.Fatalf("%s\n  the message-authority input must carry the message, the call and its result, got %d items: %v", joinRule, len(projected), projected)
-	}
-	callID, _ := projected[1]["call_id"].(string)
-	resultID, _ := projected[2]["call_id"].(string)
-	if callID != resultID {
-		t.Fatalf("%s\n  the projected function call carries call_id %q while its function call output carries %q, so the answer no longer joins its model-authored call", joinRule, callID, resultID)
-	}
-	if callID != joinKey {
-		t.Fatalf("%s\n  the projected function call must keep the canonical call id %q, got %q", joinRule, joinKey, callID)
-	}
 }
 
-// TestProjectedEnvelopeJoinKeyKeepsAuthoredBytes applies the same identity-bytes
-// rule to the envelope carrier. When the Part carries no identity the JSON
-// envelope owns the call id; trimming a copy may decide presence, but the id the
-// envelope authored is the join key and must reach the wire unchanged.
-func TestProjectedEnvelopeJoinKeyKeepsAuthoredBytes(t *testing.T) {
-	t.Parallel()
-	const (
-		joinKey  = " call_2 "
-		joinRule = "when the envelope owns the identity, the authored call id is the join key and must be carried through unchanged"
-	)
-	call := aipapi.Call{Messages: []aipapi.Message{
-		{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{
-			Kind:    aipapi.PartJSON,
-			Content: json.RawMessage(`{"type":"function_call","call_id":" call_2 ","name":"widget","arguments":"{}"}`),
-		}}},
-		{Role: aipapi.RoleTool, Parts: []aipapi.Part{{
-			Kind:       aipapi.PartToolResult,
-			ToolCallID: joinKey,
-			Content:    json.RawMessage(`"ok"`),
-		}}},
-	}}
-	if err := call.Validate(); err != nil {
-		t.Fatalf("the premise must be a valid canonical call whose envelope call id has surrounding whitespace: %v", err)
-	}
-	projected := inputItems(t, decodedBody(t, projectedRequest(t, responses.ProjectInput{Call: call, Model: fixtureModel})))
-	if len(projected) != 2 {
-		t.Fatalf("%s\n  the input must carry the envelope call and its result, got %d items: %v", joinRule, len(projected), projected)
-	}
-	callID, _ := projected[0]["call_id"].(string)
-	resultID, _ := projected[1]["call_id"].(string)
-	if callID != resultID {
-		t.Fatalf("%s\n  the projected function call carries call_id %q while its function call output carries %q, so the answer no longer joins its model-authored call", joinRule, callID, resultID)
-	}
-	if callID != joinKey {
-		t.Fatalf("%s\n  the projected function call must keep the authored call id %q, got %q", joinRule, joinKey, callID)
-	}
-}
-
-// TestProjectedIdentityNameKeepsAuthoredBytes pins the authored function name
-// against the same trimming pass that decides its presence.
-//
-// Presence is decided on a trimmed copy, so " widget " is a usable name, but the
-// name is still model-authored content: the projector must emit the bytes the
-// producer put in the history, next to the result that joins the call. Emitting
-// the trimmed copy would silently rename the call the model authored.
-func TestProjectedIdentityNameKeepsAuthoredBytes(t *testing.T) {
-	t.Parallel()
-	const (
-		authoredName = " widget "
-		nameRule     = "a tool call's authored name must reach the wire unchanged while its result still joins the call"
-	)
-	cases := []struct {
-		name   string
-		callID string
-		part   aipapi.Part
-	}{
-		{
-			name:   "part identity name",
-			callID: "call_1",
-			part: aipapi.Part{
-				Kind:       aipapi.PartJSON,
-				ToolCallID: "call_1",
-				ToolName:   authoredName,
-				Content:    json.RawMessage(`{"box":"A"}`),
-			},
-		},
-		{
-			name:   "responses envelope identity name",
-			callID: "call_2",
-			part: aipapi.Part{
-				Kind:    aipapi.PartJSON,
-				Content: json.RawMessage(`{"type":"function_call","call_id":"call_2","name":" widget ","arguments":"{}"}`),
-			},
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			call := aipapi.Call{Messages: []aipapi.Message{
-				{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{tc.part}},
-				{Role: aipapi.RoleTool, Parts: []aipapi.Part{{
-					Kind:       aipapi.PartToolResult,
-					ToolCallID: tc.callID,
-					Text:       "packing peanuts",
-				}}},
-			}}
-			if err := call.Validate(); err != nil {
-				t.Fatalf("the premise must be a valid canonical call whose part or envelope name has surrounding whitespace: %v", err)
-			}
-			body := decodedBody(t, projectedRequest(t, responses.ProjectInput{Call: call, Model: fixtureModel}))
-			requireSequence(t, nameRule, inputSequence(t, body),
-				[]string{"function_call:" + tc.callID, "function_call_output:" + tc.callID})
-			projected := inputItems(t, body)
-			if got := projected[0]["name"]; got != authoredName {
-				t.Fatalf("%s\n  projected name: %v\n  authored name: %q", nameRule, got, authoredName)
-			}
-			if got := projected[1]["call_id"]; got != tc.callID {
-				t.Fatalf("%s\n  the result must keep the call id %q, got %v", nameRule, tc.callID, got)
-			}
-		})
-	}
-}
-
-// TestProjectedChatCompletionsFallbackIdKeepsAuthoredBytes applies the same
-// identity-bytes rule to the Chat Completions id fallback.
-//
-// A Chat Completions function entry carries its join key in "id" when it has no
-// "call_id". The trimmed copy decides presence and the fallback, but the id the
-// entry authored is the key its output joins and must reach the wire unchanged
-// on both items.
-func TestProjectedChatCompletionsFallbackIdKeepsAuthoredBytes(t *testing.T) {
-	t.Parallel()
-	const (
-		joinKey  = " call_3 "
-		joinRule = "a Chat Completions function entry's authored id is the fallback join key and must reach the wire unchanged on both items"
-	)
-	call := aipapi.Call{Messages: []aipapi.Message{
-		{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{
-			Kind:    aipapi.PartJSON,
-			Content: json.RawMessage(`{"type":"function","id":" call_3 ","function":{"name":"widget","arguments":"{}"}}`),
-		}}},
-		{Role: aipapi.RoleTool, Parts: []aipapi.Part{{
-			Kind:       aipapi.PartToolResult,
-			ToolCallID: joinKey,
-			Content:    json.RawMessage(`"ok"`),
-		}}},
-	}}
-	if err := call.Validate(); err != nil {
-		t.Fatalf("the premise must be a valid canonical call whose Chat Completions id has surrounding whitespace: %v", err)
-	}
-	projected := inputItems(t, decodedBody(t, projectedRequest(t, responses.ProjectInput{Call: call, Model: fixtureModel})))
-	if len(projected) != 2 {
-		t.Fatalf("%s\n  the input must carry the fallback-id call and its result, got %d items: %v", joinRule, len(projected), projected)
-	}
-	callID, _ := projected[0]["call_id"].(string)
-	resultID, _ := projected[1]["call_id"].(string)
-	if callID != resultID {
-		t.Fatalf("%s\n  the projected function call carries call_id %q while its function call output carries %q, so the answer no longer joins its model-authored call", joinRule, callID, resultID)
-	}
-	if callID != joinKey {
-		t.Fatalf("%s\n  the projected function call must keep the authored call id %q, got %q", joinRule, joinKey, callID)
-	}
-}
-
-// TestProjectedFunctionCallCarrierSelection pins which carrier owns the
-// function-call identity and which one owns the arguments.
-//
-// Complete canonical identity on the Part wins before argument data is
-// inspected, so an argument member named "type" - or argument data shaped like
-// a function-call envelope - is model-authored JSON, not a second identity
-// authority. Only a Part with no identity lets the JSON envelope own identity,
-// and a Responses item id is never accepted as its call id.
-func TestProjectedFunctionCallCarrierSelection(t *testing.T) {
-	t.Parallel()
-	const carrierRule = "complete canonical tool call identity owns the call id and name, and Part.Content is argument JSON verbatim"
-
-	t.Run("ordinary type parameter is an argument", func(t *testing.T) {
-		t.Parallel()
-		const arguments = `{"type":"function","description":"function to create"}`
-		call := aipapi.Call{Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("create the thing")}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{
-				Kind:       aipapi.PartJSON,
-				ToolCallID: "call_1",
-				ToolName:   "widget",
-				Content:    json.RawMessage(arguments),
-			}}},
-			{Role: aipapi.RoleTool, Parts: []aipapi.Part{{
-				Kind:       aipapi.PartToolResult,
-				ToolCallID: "call_1",
-				Content:    json.RawMessage(`"created"`),
-			}}},
-		}}
-		body := decodedBody(t, projectedRequest(t, responses.ProjectInput{Call: call, Model: fixtureModel}))
-		requireSequence(t, carrierRule, inputSequence(t, body),
-			[]string{"message:user", "function_call:call_1", "function_call_output:call_1"})
-		projected := inputItems(t, body)[1]
-		if got := projected["call_id"]; got != "call_1" {
-			t.Fatalf("%s\n  projected call id: %v", carrierRule, got)
-		}
-		if got := projected["name"]; got != "widget" {
-			t.Fatalf("%s\n  projected name: %v", carrierRule, got)
-		}
-		if got := projected["arguments"]; got != arguments {
-			t.Fatalf("%s\n  an ordinary argument member named \"type\" must not be mistaken for an envelope\n  projected arguments: %v\n  canonical arguments: %s", carrierRule, got, arguments)
-		}
-	})
-
-	t.Run("JSON string document is argument text", func(t *testing.T) {
-		t.Parallel()
-		const arguments = `"hello"`
-		call := aipapi.Call{Messages: []aipapi.Message{
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{
-				Kind:       aipapi.PartJSON,
-				ToolCallID: "call_1",
-				ToolName:   "widget",
-				Content:    json.RawMessage(arguments),
-			}}},
-		}}
-		body := decodedBody(t, projectedRequest(t, responses.ProjectInput{Call: call, Model: fixtureModel}))
-		projected := inputItems(t, body)[0]
-		if got := projected["arguments"]; got != arguments {
-			t.Fatalf("%s\n  a canonical JSON string document is argument text and must not be decoded a second time\n  projected arguments: %v\n  canonical arguments: %s", carrierRule, got, arguments)
-		}
-	})
-
-	t.Run("envelope-looking argument data is not an identity authority", func(t *testing.T) {
-		t.Parallel()
-		const arguments = `{"type":"function_call","call_id":"call_1","name":"widget","arguments":{"x":1},"keep":true}`
-		call := aipapi.Call{Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("create the thing")}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{
-				Kind:       aipapi.PartJSON,
-				ToolCallID: "call_1",
-				ToolName:   "widget",
-				Content:    json.RawMessage(arguments),
-			}}},
-			{Role: aipapi.RoleTool, Parts: []aipapi.Part{{
-				Kind:       aipapi.PartToolResult,
-				ToolCallID: "call_1",
-				Content:    json.RawMessage(`"created"`),
-			}}},
-		}}
-		body := decodedBody(t, projectedRequest(t, responses.ProjectInput{Call: call, Model: fixtureModel}))
-		requireSequence(t, carrierRule+" (argument data must not add, duplicate or replace a call)",
-			inputSequence(t, body),
-			[]string{"message:user", "function_call:call_1", "function_call_output:call_1"})
-		projected := inputItems(t, body)[1]
-		if got := projected["arguments"]; got != arguments {
-			t.Fatalf("%s\n  envelope-shaped argument data must be preserved whole, not reinterpreted as a duplicate identity or rewritten\n  projected arguments: %v\n  canonical arguments: %s", carrierRule, got, arguments)
-		}
-	})
-
-	t.Run("a contradictory embedded identity does not replace the canonical one", func(t *testing.T) {
-		t.Parallel()
-		const arguments = `{"type":"function_call","call_id":"other_call","name":"other_widget","arguments":{"x":1},"keep":true}`
-		call := aipapi.Call{Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("create the thing")}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{
-				Kind:       aipapi.PartJSON,
-				ToolCallID: "canonical_authority",
-				ToolName:   "widget",
-				Content:    json.RawMessage(arguments),
-			}}},
-			{Role: aipapi.RoleTool, Parts: []aipapi.Part{{
-				Kind:       aipapi.PartToolResult,
-				ToolCallID: "canonical_authority",
-				Content:    json.RawMessage(`"created"`),
-			}}},
-		}}
-		body := decodedBody(t, projectedRequest(t, responses.ProjectInput{Call: call, Model: fixtureModel}))
-		requireSequence(t, carrierRule+" (a contradictory embedded identity must not replace the canonical one)",
-			inputSequence(t, body),
-			[]string{"message:user", "function_call:canonical_authority", "function_call_output:canonical_authority"})
-		projected := inputItems(t, body)[1]
-		if got := projected["call_id"]; got != "canonical_authority" {
-			t.Fatalf("%s\n  the embedded argument call_id must not replace the canonical call id\n  projected call id: %v", carrierRule, got)
-		}
-		if got := projected["name"]; got != "widget" {
-			t.Fatalf("%s\n  the embedded argument name must not replace the canonical name\n  projected name: %v", carrierRule, got)
-		}
-		if got := projected["arguments"]; got != arguments {
-			t.Fatalf("%s\n  the whole argument object, including its outer members, must survive under the canonical identity\n  projected arguments: %v\n  canonical arguments: %s", carrierRule, got, arguments)
-		}
-	})
-
-	t.Run("responses item id is not a call id", func(t *testing.T) {
-		t.Parallel()
-		call := aipapi.Call{Messages: []aipapi.Message{
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{
-				Kind:    aipapi.PartJSON,
-				Content: json.RawMessage(`{"type":"function_call","id":"fc_item","name":"widget","arguments":"{}"}`),
-			}}},
-		}}
-		_, err := responses.ProjectCall(responses.ProjectInput{Call: call, Model: fixtureModel})
-		if err == nil {
-			t.Fatalf("a Responses function_call item without call_id must be refused: its item id is a different identity and is not the join key")
-		}
-		if !errors.Is(err, responses.ErrCallNotRepresentable) {
-			t.Fatalf("the refusal must classify as ErrCallNotRepresentable, got %v", err)
-		}
-		var refusal *responses.ProjectionError
-		if !errors.As(err, &refusal) {
-			t.Fatalf("the refusal must carry a ProjectionError, got %T: %v", err, err)
-		}
-		if refusal.Reason != responses.ProjectionReasonToolCall || refusal.Field != "Messages[0].Parts[0]" {
-			t.Fatalf("the refusal reason must be %q at %q, got %q at %q: %v",
-				responses.ProjectionReasonToolCall, "Messages[0].Parts[0]", refusal.Reason, refusal.Field, err)
-		}
-		if !strings.Contains(refusal.Detail, "call_id") {
-			t.Fatalf("the refusal must name the missing call_id so the Responses item id is not mistaken for the join key: %v", err)
-		}
-	})
-}
-
-// TestProjectedRequestCarriesNoCodexIdentityGlue is the absence proof.
-//
-// The whole projected request is searched - endpoint, raw headers, raw body
-// bytes and every decoded body string - for the Codex identity prompt, the
-// <user_instructions> wrapper, the Codex CLI originator, the private ChatGPT
-// route and the Codex-private header names.
 func TestProjectedRequestCarriesNoCodexIdentityGlue(t *testing.T) {
 	t.Parallel()
 	call := aipapi.Call{
 		Instructions: []aipapi.Message{
 			{Role: aipapi.RoleDeveloper, Parts: []aipapi.Part{aipapi.TextPart("Be precise.")}},
 		},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("Say hello.")}},
+		Items: []aipapi.Item{
+			{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "Say hello."}}},
 		},
 	}
 	req := projectedRequest(t, responses.ProjectInput{Call: call, Model: fixtureModel})
@@ -979,9 +498,7 @@ func TestProjectionRefusesUnrepresentableContent(t *testing.T) {
 		{
 			name: "model id is required",
 			in: responses.ProjectInput{
-				Call: aipapi.Call{Messages: []aipapi.Message{
-					{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}},
-				}},
+				Call: aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}}},
 			},
 			wantReason: responses.ProjectionReasonModelRequired,
 			wantField:  "Model",
@@ -1016,9 +533,7 @@ func TestProjectionRefusesUnrepresentableContent(t *testing.T) {
 			in: responses.ProjectInput{
 				Model: fixtureModel,
 				Call: aipapi.Call{
-					Messages: []aipapi.Message{
-						{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}},
-					},
+					Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 					SemanticExtensions: []aipapi.SemanticExtension{{
 						Namespace:   "aip",
 						Type:        "prompt_cache_key",
@@ -1039,9 +554,7 @@ func TestProjectionRefusesUnrepresentableContent(t *testing.T) {
 				Call: aipapi.Call{
 					Tools:      []aipapi.ToolDef{{Name: "lookup"}},
 					ToolChoice: aipapi.ToolChoice{Mode: aipapi.ToolChoiceAuto, AllowedTools: []string{"lookup"}},
-					Messages: []aipapi.Message{
-						{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}},
-					},
+					Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 				},
 			},
 			wantReason: responses.ProjectionReasonToolChoiceSubset,
@@ -1058,9 +571,7 @@ func TestProjectionRefusesUnrepresentableContent(t *testing.T) {
 							{Kind: aipapi.PartImageRef, ImageRef: "data:image/png;base64,iVBORw0KGgo="},
 						}},
 					},
-					Messages: []aipapi.Message{
-						{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}},
-					},
+					Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 				},
 			},
 			wantReason: responses.ProjectionReasonInstructions,
@@ -1070,101 +581,37 @@ func TestProjectionRefusesUnrepresentableContent(t *testing.T) {
 			name: "system message image cannot be folded",
 			in: responses.ProjectInput{
 				Model: fixtureModel,
-				Call: aipapi.Call{Messages: []aipapi.Message{
-					{Role: aipapi.RoleSystem, Parts: []aipapi.Part{{Kind: aipapi.PartImageRef, ImageRef: "data:image/png;base64,iVBORw0KGgo="}}},
-					{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}},
-				}},
+				Call:  aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleSystem, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartImageRef, ImageRef: "data:image/png;base64,iVBORw0KGgo="}}}, {Kind: aipapi.ItemKindMessage, ID: "m2", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}}},
 			},
 			wantReason: responses.ProjectionReasonSystemContent,
-			wantField:  "Messages[0].Parts[0]",
-		},
-		{
-			name: "tool-role message may carry only tool results",
-			in: responses.ProjectInput{
-				Model: fixtureModel,
-				Call: aipapi.Call{Messages: []aipapi.Message{
-					{Role: aipapi.RoleTool, Parts: []aipapi.Part{aipapi.TextPart("plain text in a tool role")}},
-				}},
-			},
-			wantReason: responses.ProjectionReasonPart,
-			wantField:  "Messages[0].Parts[0]",
+			wantField:  "Items[0].Content[0]",
 		},
 		{
 			name: "user-role function call is not a client turn",
 			in: responses.ProjectInput{
 				Model: fixtureModel,
-				Call: aipapi.Call{Messages: []aipapi.Message{
-					{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartJSON, Content: json.RawMessage(`{"type":"function_call","call_id":"call_1","name":"ping","arguments":"{}"}`)}}},
-				}},
+				Call:  aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartJSON, Text: string(json.RawMessage(`{"type":"function_call","call_id":"call_1","name":"ping","arguments":"{}"}`)), Annotation: &aipapi.AnnotationPart{Type: "json_content", Data: json.RawMessage(`{"type":"function_call","call_id":"call_1","name":"ping","arguments":"{}"}`)}}}}}},
 			},
 			wantReason: responses.ProjectionReasonPart,
-			wantField:  "Messages[0].Parts[0]",
-		},
-		{
-			name: "function call without a call id has no join key",
-			in: responses.ProjectInput{
-				Model: fixtureModel,
-				Call: aipapi.Call{Messages: []aipapi.Message{
-					{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartJSON, Content: json.RawMessage(`{"type":"function_call","name":"ping","arguments":"{}"}`)}}},
-				}},
-			},
-			wantReason: responses.ProjectionReasonToolCall,
-			wantField:  "Messages[0].Parts[0]",
-		},
-		{
-			name: "canonical function call identity is incomplete",
-			in: responses.ProjectInput{
-				Model: fixtureModel,
-				Call: aipapi.Call{Messages: []aipapi.Message{
-					{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{
-						Kind:       aipapi.PartJSON,
-						ToolCallID: "call_1",
-						Content:    json.RawMessage(`{"x":1}`),
-					}}},
-				}},
-			},
-			wantReason: responses.ProjectionReasonToolCall,
-			wantField:  "Messages[0].Parts[0]",
-		},
-		{
-			name: "literal tool result text and its JSON copy disagree",
-			in: responses.ProjectInput{
-				Model: fixtureModel,
-				Call: aipapi.Call{Messages: []aipapi.Message{
-					{Role: aipapi.RoleTool, Parts: []aipapi.Part{{
-						Kind:       aipapi.PartToolResult,
-						ToolCallID: "call_1",
-						Text:       "sunny",
-						Content:    json.RawMessage(`"rainy"`),
-					}}},
-				}},
-			},
-			wantReason: responses.ProjectionReasonToolResult,
-			wantField:  "Messages[0].Parts[0]",
+			wantField:  "Items[0].Content[0]",
 		},
 		{
 			name: "assistant reasoning part is not replayed",
 			in: responses.ProjectInput{
 				Model: fixtureModel,
-				Call: aipapi.Call{Messages: []aipapi.Message{
-					{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{reasoningPart}},
-				}},
+				Call:  aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartReasoning, Reasoning: reasoningPart.Reasoning}}}}},
 			},
 			wantReason: responses.ProjectionReasonReasoningReplay,
-			wantField:  "Messages[0].Parts[0]",
+			wantField:  "Items[0].Content[0]",
 		},
 		{
 			name: "file reference without inline bytes has no file_data",
 			in: responses.ProjectInput{
 				Model: fixtureModel,
-				Call: aipapi.Call{Messages: []aipapi.Message{
-					{Role: aipapi.RoleUser, Parts: []aipapi.Part{
-						aipapi.FilePart("https://example.test/report.pdf", "application/pdf", "report.pdf"),
-					}},
-				}},
+				Call:  aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartFileRef, FileRef: "https://example.test/report.pdf", FileMIME: "application/pdf", FileName: "report.pdf"}}}}},
 			},
 			wantReason: responses.ProjectionReasonFileReference,
-			wantField:  "Messages[0].Parts[0]",
+			wantField:  "Items[0].Content[0]",
 		},
 		{
 			name: "inline file bytes and their data-URL copy disagree",
@@ -1186,12 +633,10 @@ func TestProjectionRefusesUnrepresentableContent(t *testing.T) {
 			name: "assistant media has no documented input form",
 			in: responses.ProjectInput{
 				Model: fixtureModel,
-				Call: aipapi.Call{Messages: []aipapi.Message{
-					{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartImageRef, ImageRef: "data:image/png;base64,iVBORw0KGgo="}}},
-				}},
+				Call:  aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartImageRef, ImageRef: "data:image/png;base64,iVBORw0KGgo="}}}}},
 			},
 			wantReason: responses.ProjectionReasonAssistantMedia,
-			wantField:  "Messages[0].Parts[0]",
+			wantField:  "Items[0].Content[0]",
 		},
 		{
 			name: "provider item reference cannot be resolved over HTTP",

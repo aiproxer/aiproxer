@@ -22,6 +22,8 @@ jobs:
     uses: ./.github/workflows/enterprise-verification.yml
     with:
       lane: ${{ matrix.lane }}
+    secrets:
+      OSS_EXPORT_ENTERPRISE_READ_TOKEN: ${{ secrets.OSS_EXPORT_ENTERPRISE_READ_TOKEN }}
 
   native:
     if: github.repository == 'aiproxer/aiproxer' && github.ref == 'refs/heads/main'
@@ -33,3 +35,5 @@ jobs:
     with:
       lane: native
       runner: ${{ matrix.os == 'macos-latest' && 'macos-15-intel' || matrix.os }}
+    secrets:
+      OSS_EXPORT_ENTERPRISE_READ_TOKEN: ${{ secrets.OSS_EXPORT_ENTERPRISE_READ_TOKEN }}

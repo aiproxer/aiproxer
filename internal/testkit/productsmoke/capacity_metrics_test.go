@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/aiproxer/aiproxer/internal/testkit/capacity"
 )
 
 const capacitySamplesTSVHeader = "tier\tphase\tworker\tseq\tsession\tturn\tshape\tstarted_ms\tttft_ms\ttotal_ms\trequest_bytes\tresponse_bytes\tevents\tcommon_prefix_bytes\treset\tstatus\terror"
@@ -50,7 +52,7 @@ type capacityAggregator struct {
 	proxyTotal []int64
 }
 
-func newCapacityAggregator(tier int, phase string, start time.Time, plan *CapacityPlan, tsv *bufio.Writer) *capacityAggregator {
+func newCapacityAggregator(tier int, phase string, start time.Time, plan *capacity.CapacityPlan, tsv *bufio.Writer) *capacityAggregator {
 	scriptedTotal := time.Duration(plan.Output.TTFTms+plan.Output.ChunkEvents*plan.Output.BetweenEventsMs) * time.Millisecond
 	return &capacityAggregator{
 		tier:          tier,
@@ -146,12 +148,12 @@ func (a *capacityAggregator) add(sample capacitySample) {
 	}
 }
 
-func (a *capacityAggregator) finish(duration time.Duration, upstream CapacityUpstreamSnapshot, resources []CapacityResourceSample, notes []string) CapacityTierResult {
+func (a *capacityAggregator) finish(duration time.Duration, upstream capacity.CapacityUpstreamSnapshot, resources []capacity.CapacityResourceSample, notes []string) capacity.CapacityTierResult {
 	workload := make(capacityWorkloadHistogram)
 	for _, sample := range a.ttftByKey {
 		workload.add(sample)
 	}
-	result := CapacityTierResult{
+	result := capacity.CapacityTierResult{
 		CompletedWorkload:     workload.counts(),
 		Concurrency:           a.tier,
 		Requests:              a.requests,
@@ -175,7 +177,7 @@ func (a *capacityAggregator) finish(duration time.Duration, upstream CapacityUps
 		Notes:                 notes,
 	}
 	if a.sessionTurns > 0 {
-		result.Session = &CapacitySessionSummary{
+		result.Session = &capacity.CapacitySessionSummary{
 			Starts:                  a.sessionStarts,
 			Resets:                  a.sessionResets,
 			ResumedTurns:            a.sessionResumed,
@@ -200,9 +202,9 @@ func durationMs(d time.Duration) float64 {
 	return float64(d) / float64(time.Millisecond)
 }
 
-func capacityPercentileResult(values []int64) CapacityPercentiles {
+func capacityPercentileResult(values []int64) capacity.CapacityPercentiles {
 	if len(values) == 0 {
-		return CapacityPercentiles{}
+		return capacity.CapacityPercentiles{}
 	}
 	sorted := slices.Clone(values)
 	slices.Sort(sorted)
@@ -211,7 +213,7 @@ func capacityPercentileResult(values []int64) CapacityPercentiles {
 		idx = max(0, min(idx, len(sorted)-1))
 		return float64(sorted[idx]) / float64(time.Millisecond)
 	}
-	return CapacityPercentiles{
+	return capacity.CapacityPercentiles{
 		Count: len(sorted),
 		P50:   at(0.50),
 		P75:   at(0.75),
@@ -222,11 +224,11 @@ func capacityPercentileResult(values []int64) CapacityPercentiles {
 	}
 }
 
-func summarizeCapacityResources(samples []CapacityResourceSample) CapacityResourceSummary {
+func summarizeCapacityResources(samples []capacity.CapacityResourceSample) capacity.CapacityResourceSummary {
 	if len(samples) == 0 {
-		return CapacityResourceSummary{Unavailable: "no /proc resource samples on this host"}
+		return capacity.CapacityResourceSummary{Unavailable: "no /proc resource samples on this host"}
 	}
-	summary := CapacityResourceSummary{Samples: len(samples)}
+	summary := capacity.CapacityResourceSummary{Samples: len(samples)}
 	first := samples[0]
 	last := samples[len(samples)-1]
 	summary.RSSStart = first.RSSBytes
@@ -247,7 +249,7 @@ func summarizeCapacityResources(samples []CapacityResourceSample) CapacityResour
 	return summary
 }
 
-func writeCapacityResourceTSV(w *bufio.Writer, tier int, start time.Time, samples []CapacityResourceSample) {
+func writeCapacityResourceTSV(w *bufio.Writer, tier int, start time.Time, samples []capacity.CapacityResourceSample) {
 	for _, sample := range samples {
 		_, _ = fmt.Fprintf(w, "%d\t%d\t%d\t%d\t%d\t%.3f\n",
 			tier,
@@ -260,7 +262,7 @@ func writeCapacityResourceTSV(w *bufio.Writer, tier int, start time.Time, sample
 	}
 }
 
-func formatCapacityTier(result CapacityTierResult) string {
+func formatCapacityTier(result capacity.CapacityTierResult) string {
 	if result.Paced != nil {
 		p := result.Paced
 		return fmt.Sprintf(
@@ -290,7 +292,7 @@ func formatCapacityTier(result CapacityTierResult) string {
 	)
 }
 
-func capacityPercentilePtr(p *CapacityPercentiles, which int) *float64 {
+func capacityPercentilePtr(p *capacity.CapacityPercentiles, which int) *float64 {
 	if p == nil {
 		return nil
 	}

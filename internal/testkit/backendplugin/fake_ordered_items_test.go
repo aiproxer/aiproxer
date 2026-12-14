@@ -3,6 +3,7 @@ package backendplugin_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"testing"
 
@@ -18,7 +19,7 @@ func TestFake_ResolveProfile_advertisesDialectSupport(t *testing.T) {
 	inst, err := svc.Configure(context.Background(), backendplugin.ConfigureRequest{
 		InstanceID: "inst", FactoryKind: "fake",
 		RuntimePolicy: backendplugin.RuntimePolicy{DisableTransportRetries: true},
-		Negotiation:   backendplugin.Negotiation{Compatible: true, NegotiatedMinor: backendplugin.ProtocolMinorOrderedItems},
+		Negotiation:   backendplugin.Negotiation{Compatible: true, NegotiatedMajor: backendplugin.ProtocolMajorV2, PluginMajor: backendplugin.ProtocolMajorV2, NegotiatedMinor: backendplugin.ProtocolMinorOrderedItems, EnabledFeatures: []string{backendplugin.FeatureOrderedItems}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -51,10 +52,13 @@ func TestFake_orderedItemWire_conformanceRoundTrip(t *testing.T) {
 	}
 	inv := backendplugin.Invocation{
 		RequestID: "req", AttemptID: "att", ALegID: "a", BLegID: "b", CanonicalModelID: "m",
-		Messages: []backendplugin.Message{{Role: backendplugin.RoleUser, Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: new("x")}}}},
+		Items: []backendplugin.InvocationItem{{
+			Kind: "message", ID: "m1", Status: "completed", Role: backendplugin.RoleUser,
+			Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: new("x")}},
+		}},
 	}
 	neg := backendplugin.Negotiation{
-		Compatible: true, NegotiatedMinor: backendplugin.ProtocolMinorOrderedItems,
+		Compatible: true, NegotiatedMajor: backendplugin.ProtocolMajorV2, PluginMajor: backendplugin.ProtocolMajorV2, NegotiatedMinor: backendplugin.ProtocolMinorOrderedItems,
 		EnabledFeatures: []string{backendplugin.FeatureOrderedItems},
 	}
 	if err := backendplugin.ApplyCallWireMetadataWithNegotiation(&inv, call, nil, neg); err != nil {
@@ -68,27 +72,40 @@ func TestFake_orderedItemWire_conformanceRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !back.ItemAuthority || len(back.Items) != 4 {
+	if len(back.Items) != 4 {
 		t.Fatalf("back=%#v", back)
 	}
 }
 
-func TestFake_orderedItemWire_rejectsOldMinor(t *testing.T) {
+func TestFake_orderedItemWire_rejectsRawOutputWithoutCarrier(t *testing.T) {
 	t.Parallel()
 
-	call := aipapi.Call{Items: []aipapi.Item{{
-		Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser,
-		Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}},
-	}}}
+	call := aipapi.Call{Items: []aipapi.Item{
+		{
+			Kind: aipapi.ItemKindToolCall, ID: "call-1", Status: aipapi.ItemStatusCompleted,
+			ToolCall: &aipapi.ToolCallItem{CallID: "c", Name: "lookup", Arguments: `{}`},
+		},
+		{
+			Kind: aipapi.ItemKindToolResult, ID: "result-1", Status: aipapi.ItemStatusCompleted,
+			ToolResult: &aipapi.ToolResultItem{CallID: "c", Name: "lookup", Output: "{}", RawOutput: true},
+		},
+	}}
 	inv := backendplugin.Invocation{
 		RequestID: "req", AttemptID: "att", ALegID: "a", BLegID: "b", CanonicalModelID: "m",
-		Messages: []backendplugin.Message{{Role: backendplugin.RoleUser, Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: new("x")}}}},
+		Items: []backendplugin.InvocationItem{{
+			Kind: "message", ID: "m1", Status: "completed", Role: backendplugin.RoleUser,
+			Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: new("x")}},
+		}},
 	}
 	err := backendplugin.ApplyCallWireMetadataWithNegotiation(&inv, call, nil, backendplugin.Negotiation{
-		Compatible: true, NegotiatedMinor: 0,
+		Compatible: true, NegotiatedMajor: backendplugin.ProtocolMajorV2, PluginMajor: backendplugin.ProtocolMajorV2,
+		NegotiatedMinor: 0, EnabledFeatures: []string{backendplugin.FeatureOrderedItems},
 	})
-	if err == nil {
-		t.Fatal("expected ABI rejection")
+	if !errors.Is(err, backendplugin.ErrRawOutputCarrierUnsupported) {
+		t.Fatalf("expected typed raw-carrier rejection, got %v", err)
+	}
+	if len(inv.Items) != 1 || inv.Items[0].ID != "m1" {
+		t.Fatalf("refusal must not partially map: %#v", inv.Items)
 	}
 }
 
@@ -132,6 +149,8 @@ func TestFake_exactOpenResponsesConformanceRoundTrip(t *testing.T) {
 	}
 	neg := backendplugin.Negotiation{
 		Compatible:      true,
+		NegotiatedMajor: backendplugin.ProtocolMajorV2,
+		PluginMajor:     backendplugin.ProtocolMajorV2,
 		NegotiatedMinor: backendplugin.ProtocolMinorExactOpenResponsesFields,
 		EnabledFeatures: []string{backendplugin.FeatureOrderedItems, backendplugin.FeatureExactOpenResponsesFields},
 	}

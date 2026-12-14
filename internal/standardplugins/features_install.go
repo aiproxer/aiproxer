@@ -225,13 +225,13 @@ func featureRefTrafficTranscript(n yaml.Node) (aipfeature.FeatureBundle, error) 
 		return aipfeature.FeatureBundle{}, err
 	}
 	cs := aipfeature.NewContributionSet()
-	if err := aipfeature.Contribute(cs, aipfeature.PlaneTrafficObservers, reftraffictranscript.ID, []sdktraffic.Observer{reftraffictranscript.NewTranscript()}); err != nil {
+	if err := aipfeature.Contribute(cs, aipfeature.PlaneTrafficObservers, reftraffictranscript.ID, []sdktraffic.Observer{reftraffictranscript.NewTranscriptWithLimits(cfg.MaxRetainedRows, cfg.MaxRetainedBytes)}); err != nil {
 		return aipfeature.FeatureBundle{}, fmt.Errorf("%s: %w", reftraffictranscript.ID, err)
 	}
-	if err := aipfeature.Contribute(cs, aipfeature.PlaneUsageObservers, reftraffictranscript.ID, []usage.Observer{reftraffictranscript.NewUsageLedger()}); err != nil {
+	if err := aipfeature.Contribute(cs, aipfeature.PlaneUsageObservers, reftraffictranscript.ID, []usage.Observer{reftraffictranscript.NewUsageLedgerWithLimits(cfg.MaxRetainedRows)}); err != nil {
 		return aipfeature.FeatureBundle{}, fmt.Errorf("%s: %w", reftraffictranscript.ID, err)
 	}
-	if err := aipfeature.Contribute(cs, aipfeature.PlaneRawCaptureSinks, reftraffictranscript.ID, []sdktraffic.RawCaptureSink{httpcontract.CopyingRawCapture(reftraffictranscript.NewRawLog())}); err != nil {
+	if err := aipfeature.Contribute(cs, aipfeature.PlaneRawCaptureSinks, reftraffictranscript.ID, []sdktraffic.RawCaptureSink{httpcontract.CopyingRawCapture(reftraffictranscript.NewRawLogWithLimits(cfg.MaxRetainedRows, cfg.MaxRetainedBytes))}); err != nil {
 		return aipfeature.FeatureBundle{}, fmt.Errorf("%s: %w", reftraffictranscript.ID, err)
 	}
 	if err := aipfeature.Contribute(cs, aipfeature.PlaneTrafficRedactors, reftraffictranscript.ID, []sdktraffic.Redactor{reftraffictranscript.NewPatternRedactor(cfg)}); err != nil {

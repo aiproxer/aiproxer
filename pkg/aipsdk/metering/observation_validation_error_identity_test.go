@@ -17,10 +17,10 @@ import (
 
 func meteringIdentityObservation(t *testing.T) metering.Observation {
 	t.Helper()
-	obs := phase193BaseObservation()
+	obs := boundedBaseObservation()
 	obs.Measures = []metering.Measure{{
 		Key:     metering.ComponentKey{Direction: metering.DirectionInput, Component: metering.ComponentInputToken, Unit: metering.UnitToken, SchemaID: metering.DefaultInclusionSchemaID},
-		Value:   phase193Decimal(t, "1"),
+		Value:   boundedDecimal(t, "1"),
 		Quality: metering.QualityObserved,
 	}}
 	return obs
@@ -47,7 +47,7 @@ func TestObservationValidationPreservesNestedPublicCauses(t *testing.T) {
 		"coverage edge relation": {
 			mutate: func(o *metering.Observation) {
 				o.Charges = []metering.ReportedCharge{{
-					ChargeItemID: "charge-identity", Amount: phase193Decimal(t, "1"), Currency: "USD",
+					ChargeItemID: "charge-identity", Amount: boundedDecimal(t, "1"), Currency: "USD",
 					Kind:  metering.ChargeKindAggregate,
 					Payer: metering.PaymentParty{Kind: metering.PaymentPartyOperator},
 					Covers: []metering.ChargeCoverageRef{{
@@ -120,7 +120,7 @@ func TestComponentSchemaValidationPreservesNestedKeyCause(t *testing.T) {
 func TestObservationFromFactPreservesComponentKeyCause(t *testing.T) {
 	t.Parallel()
 
-	fact := phase3CustomerIngressFact("req-identity", "fact-identity", 1)
+	fact := customerIngressFact("req-identity", "fact-identity", 1)
 	// A schema-qualified native image quantity is a valid V1 fact, but the V1
 	// lift fixes the direction to none for an unregistered component, which the
 	// component-key contract refuses.

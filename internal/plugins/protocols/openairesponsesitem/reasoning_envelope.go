@@ -74,105 +74,158 @@ func ParseIncompleteFields(raw []byte) (map[string]jsoncodec.RawMessage, error) 
 	return out, nil
 }
 
+// EnvelopeCarriers is the canonical ReasoningPart carrier set extracted from
+// a Responses reasoning envelope: identity, lifecycle status, and the exact
+// summary/content/encrypted_content fields with their presence.
+type EnvelopeCarriers struct {
+	ID                      string
+	Status                  aipapi.ItemStatus
+	Summary                 jsoncodec.RawMessage
+	SummaryPresent          bool
+	Content                 jsoncodec.RawMessage
+	ContentPresent          bool
+	EncryptedContent        jsoncodec.RawMessage
+	EncryptedContentPresent bool
+}
+
+// ApplyTo overwrites rp's canonical carriers with the envelope carrier
+// set: identity and status come from the envelope, present exact fields
+// replace any existing values, and fields absent from the envelope clear
+// existing values (including presence flags), so a dual-carried part
+// shows one history in both carrier-reading and envelope-reading egress.
+// Carrier byte slices transfer to rp (they are caller-owned); the
+// EnvelopeCarriers value must not be reused afterwards.
+func (c EnvelopeCarriers) ApplyTo(rp *aipapi.ReasoningPart) {
+	if rp == nil {
+		return
+	}
+	rp.ID = c.ID
+	rp.Status = c.Status
+	rp.Summary = c.Summary
+	rp.SummaryPresent = c.SummaryPresent
+	rp.Content = c.Content
+	rp.ContentPresent = c.ContentPresent
+	rp.EncryptedContent = c.EncryptedContent
+	rp.EncryptedContentPresent = c.EncryptedContentPresent
+}
+
 // CanonizeReasoningItemOpaque validates a Responses reasoning item JSON object
 // against the exact Opaque allowlist and returns a presence-preserving canonical form.
 //
 // type may be absent on input; it is always emitted as "reasoning" (required semantically).
 func CanonizeReasoningItemOpaque(raw []byte) (jsoncodec.RawMessage, error) {
+	canon, _, err := CanonizeReasoningItemOpaqueWithCarriers(raw)
+	return canon, err
+}
+
+// CanonizeReasoningItemOpaqueWithCarriers is CanonizeReasoningItemOpaque
+// plus the canonical carriers extracted from the canonical form in the
+// same pass, for producers that dual-carry carriers alongside the
+// envelope. Carrier byte slices are caller-owned and transfer with
+// EnvelopeCarriers.ApplyTo.
+func CanonizeReasoningItemOpaqueWithCarriers(raw []byte) (jsoncodec.RawMessage, EnvelopeCarriers, error) {
 	obj, err := ParseIncompleteFields(raw)
 	if err != nil {
-		return nil, err
+		return nil, EnvelopeCarriers{}, err
 	}
 
 	idRaw, ok := obj["id"]
 	if !ok {
-		return nil, itemError("missing id")
+		return nil, EnvelopeCarriers{}, itemError("missing id")
 	}
 	var id string
 	if err := jsoncodec.Unmarshal(idRaw, &id); err != nil {
-		return nil, itemError("invalid id")
+		return nil, EnvelopeCarriers{}, itemError("invalid id")
 	}
 	if strings.TrimSpace(id) == "" {
-		return nil, itemError("invalid id")
+		return nil, EnvelopeCarriers{}, itemError("invalid id")
 	}
 
 	sumRaw, ok := obj["summary"]
 	if !ok {
-		return nil, itemError("missing summary")
+		return nil, EnvelopeCarriers{}, itemError("missing summary")
 	}
 	sumCanon, err := canonizeReasoningTextArray(sumRaw, "summary_text", "invalid summary")
 	if err != nil {
-		return nil, err
+		return nil, EnvelopeCarriers{}, err
 	}
 
 	out := make(map[string]jsoncodec.RawMessage, 6)
 	idBytes, err := jsoncodec.Marshal(id)
 	if err != nil {
-		return nil, itemError("invalid id")
+		return nil, EnvelopeCarriers{}, itemError("invalid id")
 	}
 	out["id"] = idBytes
 	out["type"] = jsoncodec.RawMessage(`"reasoning"`)
 	out["summary"] = sumCanon
+	carriers := EnvelopeCarriers{ID: id, Summary: sumCanon, SummaryPresent: true}
 
 	if typRaw, ok := obj["type"]; ok {
 		var typ string
 		if err := jsoncodec.Unmarshal(typRaw, &typ); err != nil || typ != "reasoning" {
-			return nil, itemError("invalid type")
+			return nil, EnvelopeCarriers{}, itemError("invalid type")
 		}
 	}
 
 	if contentRaw, ok := obj["content"]; ok {
 		if isJSONNull(contentRaw) {
-			return nil, itemError("invalid content")
+			return nil, EnvelopeCarriers{}, itemError("invalid content")
 		}
 		contentCanon, err := canonizeReasoningTextArray(contentRaw, "reasoning_text", "invalid content")
 		if err != nil {
-			return nil, err
+			return nil, EnvelopeCarriers{}, err
 		}
 		out["content"] = contentCanon
+		carriers.Content = contentCanon
+		carriers.ContentPresent = true
 	}
 
 	if encRaw, ok := obj["encrypted_content"]; ok {
 		if isJSONNull(encRaw) {
 			out["encrypted_content"] = jsoncodec.RawMessage("null")
+			carriers.EncryptedContent = jsoncodec.RawMessage("null")
+			carriers.EncryptedContentPresent = true
 		} else {
 			var enc string
 			if err := jsoncodec.Unmarshal(encRaw, &enc); err != nil {
-				return nil, itemError("invalid encrypted_content")
+				return nil, EnvelopeCarriers{}, itemError("invalid encrypted_content")
 			}
 			encBytes, err := jsoncodec.Marshal(enc)
 			if err != nil {
-				return nil, itemError("invalid encrypted_content")
+				return nil, EnvelopeCarriers{}, itemError("invalid encrypted_content")
 			}
 			out["encrypted_content"] = encBytes
+			carriers.EncryptedContent = encBytes
+			carriers.EncryptedContentPresent = true
 		}
 	}
 
 	if statusRaw, ok := obj["status"]; ok {
 		var status string
 		if err := jsoncodec.Unmarshal(statusRaw, &status); err != nil {
-			return nil, itemError("invalid status")
+			return nil, EnvelopeCarriers{}, itemError("invalid status")
 		}
 		switch status {
 		case "in_progress", "completed", "incomplete":
 			statusBytes, err := jsoncodec.Marshal(status)
 			if err != nil {
-				return nil, itemError("invalid status")
+				return nil, EnvelopeCarriers{}, itemError("invalid status")
 			}
 			out["status"] = statusBytes
+			carriers.Status = aipapi.ItemStatus(status)
 		default:
-			return nil, itemError("invalid status")
+			return nil, EnvelopeCarriers{}, itemError("invalid status")
 		}
 	}
 
 	canon, err := MarshalEnvelope(out)
 	if err != nil {
-		return nil, itemError("malformed")
+		return nil, EnvelopeCarriers{}, itemError("malformed")
 	}
 	if len(canon) > aipapi.MaxReasoningOpaqueBytes {
-		return nil, itemError("oversize")
+		return nil, EnvelopeCarriers{}, itemError("oversize")
 	}
-	return jsoncodec.RawMessage(canon), nil
+	return jsoncodec.RawMessage(canon), carriers, nil
 }
 
 // MarshalEnvelope writes allowlisted fields in deterministic envelope key order.

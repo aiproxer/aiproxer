@@ -234,7 +234,7 @@ func newInvokeServerWithHook(t *testing.T, rec *invokeRecorder, hook func(*http.
 }
 
 func invokeTestCall() aipapi.Call {
-	return aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "hi"}}}}}
+	return aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}}}
 }
 
 func invokeTestCandidate(model string) routing.AttemptCandidate {

@@ -78,5 +78,5 @@ func ReportDirectiveMutation(ctx context.Context, report DirectiveMutation) bool
 }
 
 func validDirectivePosition(pos DirectivePosition) bool {
-	return pos.Region >= DirectiveRegionItems && pos.Region <= DirectiveRegionMessages && pos.Index >= 0 && pos.Index < aipapi.MaxItems
+	return pos.Region >= DirectiveRegionItems && pos.Region <= DirectiveRegionInstructions && pos.Index >= 0 && pos.Index < aipapi.MaxItems
 }

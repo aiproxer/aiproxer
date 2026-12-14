@@ -11,7 +11,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -26,9 +25,8 @@ func TestCanonicalSpillHost_OpenResponsesCreateBodyLimit(t *testing.T) {
 		Messages []struct{ Role, Content string }
 	}
 	type send struct {
-		wire  upload
-		files []string
-		err   error
+		wire upload
+		err  error
 	}
 	sends := make(chan send, 4)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -44,11 +42,6 @@ func TestCanonicalSpillHost_OpenResponsesCreateBodyLimit(t *testing.T) {
 				got.err = fmt.Errorf("expected EOF after upstream JSON: %v", err)
 			}
 		}
-		var pathErr error
-		got.files, pathErr = filepath.Glob(filepath.Join(dir, "aip_spill_*.tmp"))
-		if got.err == nil {
-			got.err = pathErr
-		}
 		sends <- got
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = io.WriteString(w, "data: {\"id\":\"chatcmpl-fixture\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"fixture-ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
@@ -57,7 +50,7 @@ func TestCanonicalSpillHost_OpenResponsesCreateBodyLimit(t *testing.T) {
 
 	observed := make(chan []int64, 4)
 	newHandler := func(t *testing.T, limits string) http.Handler {
-		return canonicalSpillTestHandler(t, fmt.Sprintf(`server:
+		handler, _ := canonicalSpillTestHandler(t, fmt.Sprintf(`server:
   address: "127.0.0.1:0"
 %scontinuity:
   in_memory: true
@@ -93,28 +86,23 @@ plugins:
 			}
 			observed <- spilled
 		})
+		return handler
 	}
 	const create = "/openresponses/v1/responses"
 	const compact = create + "/compact"
 	const mib = 1 << 20
 	handler := newHandler(t, "  max_request_body_bytes: 33554432\n")
 	for _, tc := range []struct {
-		name                     string
-		parts, size              int
-		typed, gzip, unavailable bool
-		files                    int
+		name        string
+		parts, size int
+		typed, gzip bool
+		spilled     bool
 	}{
 		{name: "inert shorthand below threshold", parts: 1, size: 32 << 10},
-		{name: "unavailable spill stays canonical and inline", parts: 1, size: 96 << 10, unavailable: true},
-		{name: "typed 20 MiB", parts: 4, size: 5 * mib, typed: true, files: 1},
-		{name: "shorthand 20 MiB gzip", parts: 4, size: 5 * mib, gzip: true, files: 1},
+		{name: "typed 20 MiB", parts: 4, size: 5 * mib, typed: true, spilled: true},
+		{name: "shorthand 20 MiB gzip", parts: 4, size: 5 * mib, gzip: true, spilled: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.unavailable {
-				for _, name := range []string{"TMPDIR", "TEMP", "TMP"} {
-					t.Setenv(name, filepath.Join(dir, "missing"))
-				}
-			}
 			body, texts := sizedOpenResponsesInput(tc.parts, tc.size, tc.typed)
 			var reader io.Reader = strings.NewReader(body)
 			if tc.gzip {
@@ -137,7 +125,7 @@ plugins:
 			require.Contains(t, rec.Body.String(), "event: response.completed\n")
 			require.Len(t, observed, 1, "canonical execute")
 			var want []int64
-			if tc.files != 0 {
+			if tc.spilled {
 				for _, value := range texts {
 					want = append(want, int64(len(value)))
 				}
@@ -146,7 +134,6 @@ plugins:
 			require.Len(t, sends, 1, "one full upstream POST")
 			got := <-sends
 			require.NoError(t, got.err)
-			require.Len(t, got.files, tc.files)
 			require.Len(t, got.wire.Messages, len(texts))
 			for i, msg := range got.wire.Messages {
 				require.Equal(t, "user", msg.Role)
@@ -155,6 +142,31 @@ plugins:
 			assertNoCanonicalSpillFiles(t, dir)
 		})
 	}
+
+	// Spill storage is the in-memory slab pool, so unavailability is a
+	// ledger budget refusal: a one-slab budget cannot admit a 96 KiB
+	// part (two slabs), and the fragment stays canonical and inline.
+	t.Run("unavailable spill stays canonical and inline", func(t *testing.T) {
+		unavailableHandler := newHandler(t, "  max_request_body_bytes: 33554432\n  spill:\n    budget_bytes: 65536\n")
+		body, texts := sizedOpenResponsesInput(1, 96<<10, false)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, create, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		unavailableHandler.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.Contains(t, rec.Body.String(), "fixture-ok")
+		require.Len(t, observed, 1, "canonical execute")
+		require.Empty(t, <-observed, "no part may spill when the ledger refuses")
+		require.Len(t, sends, 1, "one full upstream POST")
+		got := <-sends
+		require.NoError(t, got.err)
+		require.Len(t, got.wire.Messages, len(texts))
+		for i, msg := range got.wire.Messages {
+			require.Equal(t, "user", msg.Role)
+			require.True(t, msg.Content == texts[i], "text or order changed at message %d (got %d bytes)", i, len(msg.Content))
+		}
+		assertNoCanonicalSpillFiles(t, dir)
+	})
 
 	t.Run("default aggregate", func(t *testing.T) {
 		defaultHandler := newHandler(t, "")

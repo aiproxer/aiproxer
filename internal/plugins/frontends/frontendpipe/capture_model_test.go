@@ -113,3 +113,47 @@ func TestCanonicalCaptureModelAbsentOrNotAString(t *testing.T) {
 		})
 	}
 }
+
+// TestCanonicalCaptureScannedModelRawParity pins the raw evidence behind
+// requestModel to the historical map-decode semantics: exact decoded key,
+// last duplicate wins, non-string values recorded verbatim, absent member
+// known-empty.
+func TestCanonicalCaptureScannedModelRawParity(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		body string
+		want string // empty means absent (known, nil raw).
+	}{
+		{body: `{"model":"m","input":"x"}`, want: `"m"`},
+		{body: `{"model":42,"input":"x"}`, want: `42`},
+		{body: `{"model":null,"input":"x"}`, want: `null`},
+		{body: `{"model":"stub:first","model":{"nested":"x"},"input":"x"}`, want: `{"nested":"x"}`},
+		{body: `{"model":null,"model":"stub:last","input":"x"}`, want: `"stub:last"`},
+		{body: `{"mod\u0065l":"m","input":"x"}`, want: `"m"`},
+		{body: `{"Model":"m","input":"x"}`, want: ""},
+		{body: `{"input":"x"}`, want: ""},
+	} {
+		t.Run(tc.body, func(t *testing.T) {
+			t.Parallel()
+			ledger := spill.NewLedger()
+			session := spill.NewSession(ledger, nil)
+			t.Cleanup(session.Close)
+			retained := &retainedBody{}
+			t.Cleanup(retained.close)
+			body := []byte(tc.body)
+			req := httptest.NewRequest(http.MethodPost, "/v1/create", bytes.NewReader(body))
+			req.ContentLength = int64(len(body))
+			captured, err := captureCanonical(t.Context(), httptest.NewRecorder(), req, int64(len(body))+1, session, nil, retained)
+			if err != nil {
+				t.Fatalf("capture: %v", err)
+			}
+			raw, known := captured.scannedModelRaw(t.Context())
+			if !known {
+				t.Fatalf("scannedModelRaw: evidence must be known for %s", tc.body)
+			}
+			if got := string(raw); got != tc.want {
+				t.Fatalf("scannedModelRaw = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

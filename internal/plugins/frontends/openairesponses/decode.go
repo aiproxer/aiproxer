@@ -11,6 +11,7 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/core/diag"
 	"github.com/aiproxer/aiproxer/internal/core/jsonpresence"
+	"github.com/aiproxer/aiproxer/internal/core/jsonshape"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/identitywire"
 	frontendlimits "github.com/aiproxer/aiproxer/internal/plugins/frontends/limits"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/openaiwire"
@@ -108,8 +109,13 @@ type DecodeOptions struct {
 	AllowBodySessionMetadata bool
 	// NamespaceTools selects the operator policy for OpenAI Responses namespace
 	// tool declarations: "project" (default) or "reject".
-	NamespaceTools    string
-	StrictTruncation  bool
+	NamespaceTools   string
+	StrictTruncation bool
+	// StrictStore makes an explicit store:false an exact requirement: only
+	// backends declaring the storage opt-out may serve the request. Off, the
+	// opt-out rides the best-effort carrier and a backend that cannot honor
+	// it serves with a logged degradation instead.
+	StrictStore       bool
 	AllowContinuation bool
 	StatelessCodex    bool
 	// storeFalseByDefault reports that the operator enabled
@@ -125,6 +131,13 @@ type DecodeOptions struct {
 	// syntaxValidated marks body as the unchanged bytes of a completed ingress
 	// scan, so decode can skip validating them again.
 	syntaxValidated bool
+	// historySpan and historyItems borrow the capture scan's input array
+	// layout for this synchronous decode, mirroring openailegacy: the
+	// controls envelope replaces the array so the typed and raw-body
+	// decodes skip every input item, and items are sliced from the
+	// scanned body.
+	historySpan  jsonshape.Span
+	historyItems []jsonshape.Span
 }
 
 // DecodedCreate is the result of decoding POST /v1/responses JSON.
@@ -142,6 +155,13 @@ type DecodedCreate struct {
 	continuation       *continuationTurn
 	degradations       []diag.ProtocolDegradation
 	statelessCodex     bool
+}
+
+func responsesStoreFalseKey(strictStore bool) string {
+	if strictStore {
+		return openaicontrols.ResponsesStore
+	}
+	return openaicontrols.BestEffortResponsesStore
 }
 
 type wireCreate struct {
@@ -214,17 +234,50 @@ func decodeCreateRequest(body []byte, opts DecodeOptions, prefix *prefixreuse.Ve
 	if sel == "" {
 		return nil, nil, errors.New("openairesponses: route selector is required: send a model with a route prefix (for example \"backend:model\")")
 	}
-	var w wireCreate
+	envelope, captured := spannedResponsesEnvelope(body, opts)
 	unmarshal := jsoncodec.Unmarshal
-	if opts.syntaxValidated {
+	if opts.syntaxValidated && !captured {
 		unmarshal = jsoncodec.UnmarshalValidated
 	}
-	if err := unmarshal(body, &w); err != nil {
+	var w wireCreate
+	err := unmarshal(envelope, &w)
+	if captured && err != nil {
+		// Typed errors retain their original field order and absolute offsets.
+		envelope, captured, w = body, false, wireCreate{}
+		err = jsoncodec.Unmarshal(body, &w)
+	}
+	if err != nil {
 		return nil, nil, fmt.Errorf("openairesponses: invalid json: %w", err)
 	}
 	var rawBody map[string]jsoncodec.RawMessage
-	if err := unmarshal(body, &rawBody); err != nil {
-		return nil, nil, fmt.Errorf("openairesponses: invalid json: %w", err)
+	rawUnmarshal := unmarshal
+	if captured {
+		rawUnmarshal = jsoncodec.UnmarshalValidated
+	}
+	if err := rawUnmarshal(envelope, &rawBody); err != nil {
+		if !captured {
+			return nil, nil, fmt.Errorf("openairesponses: invalid json: %w", err)
+		}
+		// The stripped envelope splice must never change error ownership:
+		// re-decode the original body exactly as the unspanned path does.
+		captured, w = false, wireCreate{}
+		if err := jsoncodec.Unmarshal(body, &w); err != nil {
+			return nil, nil, fmt.Errorf("openairesponses: invalid json: %w", err)
+		}
+		if err := jsoncodec.Unmarshal(body, &rawBody); err != nil {
+			return nil, nil, fmt.Errorf("openairesponses: invalid json: %w", err)
+		}
+	}
+	if captured && !envelopeInputKeyOK(envelope) {
+		// A folded or duplicate input member changes which array the plain
+		// decode selects; replay the original body exactly.
+		envelope, captured, w = body, false, wireCreate{}
+		if err := jsoncodec.Unmarshal(body, &w); err != nil {
+			return nil, nil, fmt.Errorf("openairesponses: invalid json: %w", err)
+		}
+		if err := jsoncodec.Unmarshal(body, &rawBody); err != nil {
+			return nil, nil, fmt.Errorf("openairesponses: invalid json: %w", err)
+		}
 	}
 	if raw, present := rawBody["background"]; present {
 		var background bool
@@ -234,7 +287,19 @@ func decodeCreateRequest(body []byte, opts DecodeOptions, prefix *prefixreuse.Ve
 		if background {
 			return nil, nil, unsupportedControlError("background execution mode is unsupported")
 		}
-		if err := rejectDuplicateBackground(body); err != nil {
+		dupTarget := body
+		if captured {
+			dupTarget = envelope
+		}
+		if err := rejectDuplicateBackground(dupTarget); err != nil {
+			if captured {
+				// The envelope retains every top-level key, so the verdict
+				// is identical; replay against the original body anyway so
+				// the returned error is always the unspanned one.
+				if bodyErr := rejectDuplicateBackground(body); bodyErr != nil {
+					err = bodyErr
+				}
+			}
 			return nil, nil, err
 		}
 	}
@@ -283,7 +348,14 @@ func decodeCreateRequest(body []byte, opts DecodeOptions, prefix *prefixreuse.Ve
 		toolprovenance.InvalidateCarrier(parsedToolSet.Tools)
 	}
 	canResume := prefix != nil && w.PreviousResponseID == nil
-	items, recorded, sourceComplete, err := parseInputRecorded(w.Input, parsedToolSet.Namespace, namespacePolicy, prefix, canResume)
+	var items []aipapi.Item
+	var recorded []prefixreuse.DecodedItem
+	var sourceComplete bool
+	if captured {
+		items, recorded, sourceComplete, err = parseInputArrayItems(spannedRawItems(body, opts.historyItems), parsedToolSet.Namespace, namespacePolicy, prefix, canResume)
+	} else {
+		items, recorded, sourceComplete, err = parseInputRecorded(w.Input, parsedToolSet.Namespace, namespacePolicy, prefix, canResume)
+	}
 	if err != nil {
 		return nil, nil, fmt.Errorf("openairesponses: input: %w", err)
 	}
@@ -302,7 +374,7 @@ func decodeCreateRequest(body []byte, opts DecodeOptions, prefix *prefixreuse.Ve
 	}
 	ext := map[string]jsoncodec.RawMessage{extModelJSONKey: modelRaw}
 	if w.Store != nil && !*w.Store {
-		ext[openaicontrols.ResponsesStore] = jsoncodec.RawMessage("false")
+		ext[responsesStoreFalseKey(opts.StrictStore)] = jsoncodec.RawMessage("false")
 	}
 	if w.Truncation != nil {
 		key := openaicontrols.ResponsesTruncation
@@ -511,25 +583,24 @@ func parseReasoningInputItem(raw jsoncodec.RawMessage) (aipapi.Message, error) {
 	if err := frontendlimits.Bytes("reasoning", len(raw), aipapi.MaxReasoningOpaqueBytes); err != nil {
 		return aipapi.Message{}, err
 	}
-	canon, err := openairesponsesitem.CanonizeReasoningItemOpaque(raw)
+	canon, carriers, err := openairesponsesitem.CanonizeReasoningItemOpaqueWithCarriers(raw)
 	if err != nil {
 		return aipapi.Message{}, err
 	}
-	var wire struct {
-		Summary jsoncodec.RawMessage `json:"summary"`
+	// Populate the canonical exact fields alongside the opaque envelope:
+	// outbound codecs consume the canonical fields and identity, while
+	// the envelope remains for exact-replay readers that canonize it.
+	part := &aipapi.ReasoningPart{
+		Dialect: aipapi.ReasoningDialectOpenAIResponsesItemV1,
+		Text:    reasoningSummaryText(carriers.Summary),
+		Opaque:  canon,
 	}
-	if err := jsoncodec.UnmarshalValidated(canon, &wire); err != nil {
-		return aipapi.Message{}, fmt.Errorf("openairesponses: invalid reasoning item")
-	}
+	carriers.ApplyTo(part)
 	return aipapi.Message{
 		Role: aipapi.RoleAssistant,
 		Parts: []aipapi.Part{{
-			Kind: aipapi.PartReasoning,
-			Reasoning: &aipapi.ReasoningPart{
-				Dialect: aipapi.ReasoningDialectOpenAIResponsesItemV1,
-				Text:    reasoningSummaryText(wire.Summary),
-				Opaque:  append(jsoncodec.RawMessage(nil), canon...),
-			},
+			Kind:      aipapi.PartReasoning,
+			Reasoning: part,
 		}},
 	}, nil
 }

@@ -20,9 +20,9 @@ type effortValuesFakeService struct{}
 
 func (effortValuesFakeService) Describe(context.Context) (backendplugin.PluginDescriptor, error) {
 	return backendplugin.PluginDescriptor{
-		ProtocolMajor: 1, ProtocolMinor: backendplugin.ProtocolMinorReasoningEffortValues,
+		ProtocolMajor: backendplugin.ProtocolMajorV2, ProtocolMinor: backendplugin.ProtocolMinorReasoningEffortValues,
 		PluginID: "effort-values-fake", Version: "v1",
-		Features:  []backendplugin.Feature{{Name: backendplugin.FeatureReasoningEffortValues}},
+		Features:  []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}, {Name: backendplugin.FeatureReasoningEffortValues}},
 		Factories: []backendplugin.FactoryDescriptor{{Kind: "fake", StaticCapabilities: backendplugin.CapabilitySummary{Streaming: true, Reasoning: true}}},
 	}, nil
 }

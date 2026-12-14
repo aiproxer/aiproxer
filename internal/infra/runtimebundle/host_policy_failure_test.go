@@ -151,7 +151,7 @@ func TestHost_EarlyCriticalFailurePreventsExposureAndFencesManager(t *testing.T)
 	host, err := bindHost(filepath.Join(t.TempDir(), "config.yaml"), bindHostInput{
 		Manager: manager, Process: &ProcessServices{critical: failure},
 		Compose: stubHandlerComposer, Logger: slog.New(slog.DiscardHandler),
-		BindPolicyCommands: func(hostadmission.PolicyCommand) { exposed = true },
+		BindPolicyCommands: func(hostadmission.PolicyCommandExecutor) { exposed = true },
 	})
 	if host != nil || !errors.Is(err, errHostCritical) || !manager.ShuttingDown() || exposed {
 		t.Fatalf("early failure exposed host=%p error=%v fenced=%v callback=%v", host, err, manager.ShuttingDown(), exposed)

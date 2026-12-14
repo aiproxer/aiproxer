@@ -120,7 +120,7 @@ func (e *Executor) refreshMemoSteeringFacts(
 		return facts, true
 	}
 	ingress := memoProjectionIngress(facts)
-	if len(ingress.Items) == 0 && len(ingress.Messages) == 0 {
+	if len(ingress.Items) == 0 && ingress.Decision == nil {
 		ingress = memoProjectionBaseline(facts)
 	}
 	identityMemo, releaseIdentityMemo, hasIdentityMemo := prefixIdentityMemoForSnap(ctx, snap)
@@ -153,7 +153,7 @@ func (e *Executor) refreshMemoSteeringFacts(
 	// already-frozen baseline so route overrides and all other admission fields
 	// remain identical across thinker/executor legs.
 	baseline := memoProjectionBaseline(facts)
-	baseline.Instructions, baseline.Messages, baseline.Items = projected.Instructions, projected.Messages, projected.Items
+	baseline.Instructions, baseline.Items = projected.Instructions, projected.Items
 	// Only a demonstrated change to the effective provider-bound system or
 	// developer instructions records the bounded cause. Both sides are
 	// projected from the same ingress, so unrelated request-wide
@@ -189,7 +189,7 @@ func conversationRevision(source recvTurnFacts) uint64 {
 
 // providerInstructionsChanged reports whether the effective provider-bound
 // system/developer instructions differ between two canonical calls. It
-// compares only that instruction content, for both legacy and item authority,
+// compares only that instruction content, for both envelope and item authority,
 // and additionally honors genuine placement changes that move the retained
 // instructions within the projected trajectory. The boolean result is the
 // only thing that leaves this helper: no instruction text, content,
@@ -278,6 +278,27 @@ func cleanedTrajectory(call aipapi.Call, prov []conversationprojection.OverlayPr
 		return ok
 	}
 	slots := make([]trajectorySlot, 0, len(call.Instructions)+len(call.Items))
+	if !call.HasItemAuthority() {
+		// Envelope-only ordered calls carry their whole trajectory in the
+		// Instructions envelope. Emit those slots (region 0) instead of an
+		// empty trajectory: volatile overlay emissions are removed by their
+		// exact projected positions (trajectory indexes here are envelope
+		// indexes), projection-owned emissions are never excluded, and
+		// excluded ingress instructions are removed symmetrically.
+		for i, message := range call.Instructions {
+			if _, skipped := volatile[i]; skipped {
+				continue
+			}
+			if excludedMessage(message) {
+				if _, overlay := overlayIndices[i]; !overlay {
+					continue
+				}
+			}
+			message.Metadata = nil
+			slots = append(slots, trajectorySlot{region: 0, message: message})
+		}
+		return slots
+	}
 	if call.HasItemAuthority() {
 		// Overlay indexes remain item-space positions; the explicit envelope is not an overlay region.
 		for _, message := range call.Instructions {
@@ -351,9 +372,16 @@ func cleanedItemTrajectory(items []aipapi.Item, volatile, overlayOwned map[int]s
 func overlayEmissionIndices(prov []conversationprojection.OverlayProvenance) map[int]struct{} {
 	out := make(map[int]struct{}, len(prov))
 	for _, p := range prov {
-		out[p.InjectedTrajectoryIndex] = struct{}{}
+		out[emissionItemIndex(p)] = struct{}{}
 	}
 	return out
+}
+
+func emissionItemIndex(p conversationprojection.OverlayProvenance) int {
+	if p.InjectedAuthority == "item" {
+		return p.InjectedItemIndex
+	}
+	return p.InjectedTrajectoryIndex
 }
 
 // volatileOverlayEmissionIndices returns the projected trajectory positions of
@@ -382,7 +410,7 @@ func volatileOverlayEmissionIndices(prov []conversationprojection.OverlayProvena
 		if _, ok := volatileOverlays[p.OverlayID]; !ok {
 			continue
 		}
-		out[p.InjectedTrajectoryIndex] = struct{}{}
+		out[emissionItemIndex(p)] = struct{}{}
 	}
 	return out
 }
@@ -402,8 +430,8 @@ func unionExclusionIdentities(before, after conversationprojection.Snapshot) map
 }
 
 // providerInstruction is one ordered system/developer instruction in the
-// provider-bound trajectory. Region preserves whether legacy content reaches
-// the instruction or message section; item authority uses its own region.
+// provider-bound trajectory. Region preserves whether envelope content
+// reaches the instruction section; item authority uses its own region.
 type providerInstruction struct {
 	region  int
 	message aipapi.Message
@@ -419,8 +447,8 @@ type providerInstruction struct {
 // the message envelope rather than its instruction content, so they are also
 // excluded; the payload itself is compared exactly.
 func providerInstructions(call aipapi.Call) []providerInstruction {
-	instructions := make([]providerInstruction, 0, len(call.Instructions)+len(call.Messages)+len(call.Items))
-	appendLegacy := func(region int, messages []aipapi.Message) {
+	instructions := make([]providerInstruction, 0, len(call.Instructions)+len(call.Items))
+	appendEnvelope := func(region int, messages []aipapi.Message) {
 		for _, message := range messages {
 			switch message.Role {
 			case aipapi.RoleSystem, aipapi.RoleDeveloper:
@@ -428,18 +456,15 @@ func providerInstructions(call aipapi.Call) []providerInstruction {
 			}
 		}
 	}
-	appendLegacy(0, call.Instructions)
-	if call.HasItemAuthority() {
-		for _, item := range call.Items {
-			if item.Kind != aipapi.ItemKindMessage {
-				continue
-			}
-			switch item.Role {
-			case aipapi.RoleSystem, aipapi.RoleDeveloper:
-				instructions = append(instructions, providerInstruction{region: 2, item: providerInstructionItem(item), isItem: true})
-			}
+	appendEnvelope(0, call.Instructions)
+	for _, item := range call.Items {
+		if item.Kind != aipapi.ItemKindMessage {
+			continue
 		}
-		return instructions
+		switch item.Role {
+		case aipapi.RoleSystem, aipapi.RoleDeveloper:
+			instructions = append(instructions, providerInstruction{region: 2, item: providerInstructionItem(item), isItem: true})
+		}
 	}
 	return instructions
 }

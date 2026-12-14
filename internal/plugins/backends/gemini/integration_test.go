@@ -25,11 +25,8 @@ func TestIntegration_refbackendMissingAPIKeyOpenFails(t *testing.T) {
 
 	be := backend.New(backend.Config{BaseURL: srv.URL, APIKey: "", HTTPClient: srv.Client()})
 	call := aipapi.Call{
-		ID: "auth",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		ID:    "auth",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "gemini-2.0-flash"}}
 	_, err := be.Open(context.Background(), call, cand)
@@ -45,11 +42,8 @@ func TestIntegration_refbackendStreamingText(t *testing.T) {
 
 	be := backend.New(backend.Config{BaseURL: srv.URL, APIKey: "fake-key", HTTPClient: srv.Client()})
 	call := aipapi.Call{
-		ID: "int1",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		ID:    "int1",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	cand := routing.AttemptCandidate{
 		Primary: routing.Primary{Backend: backend.ID, Model: "gemini-2.0-flash"},
@@ -78,11 +72,8 @@ func TestIntegration_refbackendStreamUsage(t *testing.T) {
 
 	be := backend.New(backend.Config{BaseURL: srv.URL, APIKey: "k", HTTPClient: srv.Client()})
 	call := aipapi.Call{
-		ID: "int2",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("ping")},
-		}},
+		ID:    "int2",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "ping"}}}},
 	}
 	cand := routing.AttemptCandidate{
 		Primary: routing.Primary{Backend: backend.ID, Model: "gemini-2.0-flash"},
@@ -118,15 +109,8 @@ func TestIntegration_refbackendMultimodalRequestBody(t *testing.T) {
 
 	be := backend.New(backend.Config{BaseURL: srv.URL, APIKey: "k", HTTPClient: srv.Client()})
 	call := aipapi.Call{
-		ID: "mm",
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser,
-			Parts: []aipapi.Part{
-				aipapi.TextPart("x"),
-				{Kind: aipapi.PartImageRef, ImageRef: "data:image/png;base64," + pngB64},
-				aipapi.FilePart("data:application/pdf;base64,"+pdfB64, "application/pdf", "f.pdf"),
-			},
-		}},
+		ID:    "mm",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}, {Kind: aipapi.ContentPartImageRef, ImageRef: "data:image/png;base64," + pngB64}, {Kind: aipapi.ContentPartFileRef, FileRef: "data:application/pdf;base64," + pdfB64, FileMIME: "application/pdf", FileName: "f.pdf"}}}},
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "gemini-2.0-flash"}}
 	es, err := be.Open(context.Background(), call, cand)
@@ -150,11 +134,8 @@ func TestIntegration_refbackendToolCallStream(t *testing.T) {
 
 	be := backend.New(backend.Config{BaseURL: srv.URL, APIKey: "k", HTTPClient: srv.Client()})
 	call := aipapi.Call{
-		ID: "tool-int",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("weather?")},
-		}},
+		ID:    "tool-int",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "weather?"}}}},
 		Tools: []aipapi.ToolDef{{
 			Name:        "get_temp",
 			Description: "Temperature",
@@ -198,11 +179,8 @@ func TestIntegration_refbackend429_singleUpstreamHTTPAttempt(t *testing.T) {
 
 	be := backend.New(backend.Config{BaseURL: srv.URL, APIKey: "k", HTTPClient: srv.Client()})
 	call := aipapi.Call{
-		ID: "rl",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		ID:    "rl",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "gemini-2.0-flash"}}
 	_, err := be.Open(context.Background(), call, cand)
@@ -259,11 +237,8 @@ func TestIntegration_multiKey429ThenSuccessOnSecondCredential(t *testing.T) {
 		HTTPClient: srv.Client(),
 	})
 	call := aipapi.Call{
-		ID: "rot429",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		ID:    "rot429",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "gemini-2.0-flash"}}
 	es, err := be.Open(context.Background(), call, cand)
@@ -314,11 +289,8 @@ func TestIntegration_multiKey401ThenSuccessOnSecondCredential(t *testing.T) {
 		HTTPClient: srv.Client(),
 	})
 	call := aipapi.Call{
-		ID: "rot401",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		ID:    "rot401",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "gemini-2.0-flash"}}
 	es, err := be.Open(context.Background(), call, cand)

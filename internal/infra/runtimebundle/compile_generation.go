@@ -17,6 +17,7 @@ import (
 	"github.com/aiproxer/aiproxer/internal/core/hooks"
 	"github.com/aiproxer/aiproxer/internal/core/runtime"
 	"github.com/aiproxer/aiproxer/internal/core/safety"
+	"github.com/aiproxer/aiproxer/internal/core/stream"
 	terminalworkapp "github.com/aiproxer/aiproxer/internal/core/terminalwork/app"
 	"github.com/aiproxer/aiproxer/internal/core/usagelimit"
 	"github.com/aiproxer/aiproxer/internal/featurebundle"
@@ -170,6 +171,7 @@ func buildStandardHTTPInput(genCtx context.Context, cand *candidateAssembly, fro
 	// a frontend without one drops every internal failure record.
 	var processLog *slog.Logger
 	var ingressAdmission usagelimit.IngressAdmission
+	var keepaliveWheel *stream.TimerWheel
 	var ipBlockObserver httpcontract.SelfDefenseObserver
 	if cand != nil {
 		authProviders = httpcontract.CloneHTTPAuthProviders(cand.security.httpAuth)
@@ -179,6 +181,7 @@ func buildStandardHTTPInput(genCtx context.Context, cand *candidateAssembly, fro
 		if cand.process.ps != nil {
 			processLog = cand.process.ps.Logger
 			ingressAdmission = cand.process.ps.ingressAdmission
+			keepaliveWheel = cand.process.ps.KeepaliveWheel
 		}
 	}
 	var (
@@ -236,6 +239,7 @@ func buildStandardHTTPInput(genCtx context.Context, cand *candidateAssembly, fro
 		Security: httpcontract.HTTPSecurityInput{
 			HTTPAuthProviders:    authProviders,
 			IngressAdmission:     ingressAdmission,
+			KeepaliveWheel:       keepaliveWheel,
 			IdentityBlocks:       identityBlocksForGeneration(cand),
 			SecureSessionStore:   cand.security.secureSessionStore,
 			UsageAuthority:       adaptAccountingAuthorityQueries(cand.process.usageAuthority),

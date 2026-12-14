@@ -567,27 +567,6 @@ func TestOrderedCanonicalItems_TableValidation(t *testing.T) {
 			errSub:  "at least one item is required unless previous_response_id is set",
 		},
 		{
-			name: "conflicting authority - items + messages",
-			call: aipapi.Call{
-				ID: "call-conflict-1",
-				Messages: []aipapi.Message{
-					{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("msg")}},
-				},
-				Items: []aipapi.Item{
-					{
-						Kind:   aipapi.ItemKindMessage,
-						Role:   aipapi.RoleUser,
-						Status: aipapi.ItemStatusCompleted,
-						Content: []aipapi.ContentPart{
-							{Kind: aipapi.ContentPartText, Text: "item"},
-						},
-					},
-				},
-			},
-			wantErr: true,
-			errSub:  "conflicting raw item and legacy message authorities",
-		},
-		{
 			name: "item conversation with instruction envelope",
 			call: aipapi.Call{
 				ID: "call-conflict-2",
@@ -635,26 +614,12 @@ func TestArgumentTextIsNotParsedAsJSON(t *testing.T) {
 	if err := call.Validate(); err != nil {
 		t.Fatalf("argument text is not parsed as JSON: %v", err)
 	}
-	call.Items = nil
-	call.Messages = []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{
-		Kind: aipapi.PartJSON, ToolCallID: "c1", ToolName: "test", Content: []byte(text),
-	}}}}
-	if _, _, err := aipapi.ProjectLegacyToOrderedItems(call, aipapi.DefaultOrderedItemProjectionTarget()); err != nil {
-		t.Fatalf("valid legacy document must project: %v", err)
-	}
-	call.Messages[0].Parts[0].Content = []byte(`{`)
-	if _, _, err := aipapi.ProjectLegacyToOrderedItems(call, aipapi.DefaultOrderedItemProjectionTarget()); err == nil || !strings.Contains(err.Error(), "valid JSON") {
-		t.Fatalf("malformed legacy document must remain rejected: %v", err)
-	}
 }
 
 func TestHasItemAuthority(t *testing.T) {
 	t.Parallel()
-	callLegacy := aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")}}},
-	}
-	if callLegacy.HasItemAuthority() {
-		t.Fatal("nil Items slice must be legacy message authority")
+	if (aipapi.Call{}).HasItemAuthority() {
+		t.Fatal("nil Items slice must not have item authority")
 	}
 
 	callItemEmpty := aipapi.Call{
@@ -662,6 +627,13 @@ func TestHasItemAuthority(t *testing.T) {
 	}
 	if !callItemEmpty.HasItemAuthority() {
 		t.Fatal("non-nil Items slice must be item authority")
+	}
+
+	callItem := aipapi.Call{
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Status: aipapi.ItemStatusCompleted, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
+	}
+	if !callItem.HasItemAuthority() {
+		t.Fatal("non-empty Items slice must be item authority")
 	}
 }
 

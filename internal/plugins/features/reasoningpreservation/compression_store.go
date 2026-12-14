@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"time"
 
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/auxiliary"
@@ -177,8 +176,12 @@ type compressionEntry struct {
 // artifactExistsLocked reports whether artifactID exists in session key.
 // Caller must hold s.mu.
 func (s *memoryTurnStore) artifactExistsLocked(key, artifactID string) bool {
-	for i := range s.by[key] {
-		if s.by[key][i].ID == artifactID {
+	sess := s.sessions[key]
+	if sess == nil {
+		return false
+	}
+	for i := range sess.turns {
+		if sess.turns[i].ID == artifactID {
 			return true
 		}
 	}
@@ -188,11 +191,11 @@ func (s *memoryTurnStore) artifactExistsLocked(key, artifactID string) bool {
 // claimLocked validates and returns the pending entry for artifactID.
 // Caller must hold s.mu. Errors wrap ErrCompressionConflict with exact legacy messages.
 func (s *memoryTurnStore) claimLocked(key, artifactID, reservationID string) (*compressionEntry, error) {
-	m, ok := s.compBy[key]
-	if !ok {
+	sess := s.sessions[key]
+	if sess == nil {
 		return nil, fmt.Errorf("%w: no pending for %q", ErrCompressionConflict, artifactID)
 	}
-	entry, ok := m[artifactID]
+	entry, ok := sess.comp[artifactID]
 	if !ok || entry.pending == nil {
 		return nil, fmt.Errorf("%w: no pending for %q", ErrCompressionConflict, artifactID)
 	}
@@ -229,8 +232,11 @@ func (s *memoryTurnStore) ReserveCompression(ctx context.Context, partition Sess
 		return CompressionClaim{}, fmt.Errorf("%w: artifact %q not found", ErrCompressionNotFound, artifactID)
 	}
 	// check existing optional state
-	if m, ok := s.compBy[key]; ok {
-		if e, ok := m[artifactID]; ok {
+	sess := s.sessions[key]
+	var pendingPerSession int
+	if sess != nil {
+		pendingPerSession = sess.pending
+		if e, ok := sess.comp[artifactID]; ok {
 			if e.pending != nil {
 				return CompressionClaim{}, fmt.Errorf("%w: pending already exists for %q", ErrCompressionConflict, artifactID)
 			}
@@ -240,24 +246,22 @@ func (s *memoryTurnStore) ReserveCompression(ctx context.Context, partition Sess
 		}
 	}
 	// per-session pending
-	if s.opts.CompressionLimits.MaxPendingPerSession > 0 && s.pendingPerSession[key] >= s.opts.CompressionLimits.MaxPendingPerSession {
-		return CompressionClaim{}, &BudgetError{Kind: BudgetPendingPerSession, Limit: s.opts.CompressionLimits.MaxPendingPerSession, Current: s.pendingPerSession[key]}
+	if s.opts.CompressionLimits.MaxPendingPerSession > 0 && pendingPerSession >= s.opts.CompressionLimits.MaxPendingPerSession {
+		return CompressionClaim{}, &BudgetError{Kind: BudgetPendingPerSession, Limit: s.opts.CompressionLimits.MaxPendingPerSession, Current: pendingPerSession}
 	}
 	if s.opts.CompressionLimits.MaxPendingTotal > 0 && s.totalPending >= s.opts.CompressionLimits.MaxPendingTotal {
 		return CompressionClaim{}, &BudgetError{Kind: BudgetPendingTotal, Limit: s.opts.CompressionLimits.MaxPendingTotal, Current: s.totalPending}
 	}
 	s.reservationSeq++
 	reservationID := fmt.Sprintf("res-%d", s.reservationSeq)
-	if s.compBy[key] == nil {
-		if s.compBy == nil {
-			s.compBy = make(map[string]map[string]*compressionEntry)
-		}
-		s.compBy[key] = make(map[string]*compressionEntry)
+	sess = s.ensureSessionLocked(key)
+	if sess.comp == nil {
+		sess.comp = make(map[string]*compressionEntry)
 	}
-	entry, ok := s.compBy[key][artifactID]
+	entry, ok := sess.comp[artifactID]
 	if !ok {
 		entry = &compressionEntry{}
-		s.compBy[key][artifactID] = entry
+		sess.comp[artifactID] = entry
 	}
 	entry.claim = compressionClaim{
 		reservationID:  reservationID,
@@ -273,10 +277,7 @@ func (s *memoryTurnStore) ReserveCompression(ctx context.Context, partition Sess
 		PolicyRevision:          policyRevision,
 		ReservationID:           reservationID,
 	}
-	if s.pendingPerSession == nil {
-		s.pendingPerSession = make(map[string]int)
-	}
-	s.pendingPerSession[key]++
+	sess.pending++
 	s.totalPending++
 	return CompressionClaim{
 		Partition:      partition,
@@ -442,8 +443,9 @@ func (s *memoryTurnStore) AttachSurrogate(ctx context.Context, claim Compression
 	if s.opts.CompressionLimits.MaxSurrogateBytesPerTurn > 0 && clone.Bytes > s.opts.CompressionLimits.MaxSurrogateBytesPerTurn {
 		return &BudgetError{Kind: BudgetSurrogatePerTurn, Limit: s.opts.CompressionLimits.MaxSurrogateBytesPerTurn, Current: clone.Bytes}
 	}
+	sess := s.sessions[key]
 	if s.opts.CompressionLimits.MaxSurrogateBytesPerSession > 0 {
-		cur := s.surrogateBytesPerSession[key]
+		cur := sess.surrogateBytes
 		// oldBytes <= cur by invariant; cur-oldBytes+new is the post-replacement total.
 		if cur-oldBytes+clone.Bytes > s.opts.CompressionLimits.MaxSurrogateBytesPerSession {
 			return &BudgetError{Kind: BudgetSurrogatePerSession, Limit: s.opts.CompressionLimits.MaxSurrogateBytesPerSession, Current: cur}
@@ -456,11 +458,11 @@ func (s *memoryTurnStore) AttachSurrogate(ctx context.Context, claim Compression
 		}
 	}
 	// success: decrement pending exactly once
-	if s.pendingPerSession[key] > 0 {
-		s.pendingPerSession[key]--
-		if s.pendingPerSession[key] == 0 {
-			delete(s.pendingPerSession, key)
-		}
+	if sess == nil {
+		sess = s.ensureSessionLocked(key)
+	}
+	if sess.pending > 0 {
+		sess.pending--
 	}
 	if s.totalPending > 0 {
 		s.totalPending--
@@ -468,15 +470,9 @@ func (s *memoryTurnStore) AttachSurrogate(ctx context.Context, claim Compression
 	entry.surrogate = &clone
 	entry.pending = nil
 	// keep reservationID/policy for lookup but pending cleared
-	if s.surrogateBytesPerSession == nil {
-		s.surrogateBytesPerSession = make(map[string]int)
-	}
-	curSess := s.surrogateBytesPerSession[key]
-	newSess := curSess - oldBytes + clone.Bytes
-	if newSess <= 0 {
-		delete(s.surrogateBytesPerSession, key)
-	} else {
-		s.surrogateBytesPerSession[key] = newSess
+	sess.surrogateBytes += clone.Bytes - oldBytes
+	if sess.surrogateBytes < 0 {
+		sess.surrogateBytes = 0
 	}
 	s.totalSurrogateBytes = s.totalSurrogateBytes - oldBytes + clone.Bytes
 	return nil
@@ -492,11 +488,11 @@ func (s *memoryTurnStore) ClearCompression(ctx context.Context, partition Sessio
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	key := partition.key()
-	m, ok := s.compBy[key]
-	if !ok {
+	sess := s.sessions[key]
+	if sess == nil {
 		return nil
 	}
-	entry, ok := m[artifactID]
+	entry, ok := sess.comp[artifactID]
 	if !ok {
 		return nil
 	}
@@ -509,21 +505,16 @@ func (s *memoryTurnStore) ClearCompression(ctx context.Context, partition Sessio
 	// CAS clear of expected pending: preserve surrogate if exists.
 	if expectedReservationID != "" {
 		if entry.pending != nil {
-			if c := s.pendingPerSession[key]; c > 0 {
-				s.pendingPerSession[key] = c - 1
-				if s.pendingPerSession[key] == 0 {
-					delete(s.pendingPerSession, key)
-				}
+			if sess.pending > 0 {
+				sess.pending--
 			}
 			if s.totalPending > 0 {
 				s.totalPending--
 			}
 			entry.pending = nil
 			if entry.surrogate == nil {
-				delete(m, artifactID)
-				if len(m) == 0 {
-					delete(s.compBy, key)
-				}
+				delete(sess.comp, artifactID)
+				s.maybeDeleteSessionLocked(key)
 			}
 		}
 		return nil
@@ -539,11 +530,11 @@ func (s *memoryTurnStore) GetCompressionState(ctx context.Context, partition Ses
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	key := partition.key()
-	m, ok := s.compBy[key]
-	if !ok {
+	sess := s.sessions[key]
+	if sess == nil {
 		return CompressionState{}, false, nil
 	}
-	entry, ok := m[artifactID]
+	entry, ok := sess.comp[artifactID]
 	if !ok {
 		return CompressionState{}, false, nil
 	}
@@ -568,11 +559,17 @@ func (s *memoryTurnStore) CompressionStats() CompressionStats {
 	out := CompressionStats{
 		TotalPending:             s.totalPending,
 		TotalSurrogateBytes:      s.totalSurrogateBytes,
-		PendingPerSession:        make(map[string]int, len(s.pendingPerSession)),
-		SurrogateBytesPerSession: make(map[string]int, len(s.surrogateBytesPerSession)),
+		PendingPerSession:        make(map[string]int, len(s.sessions)),
+		SurrogateBytesPerSession: make(map[string]int, len(s.sessions)),
 	}
-	maps.Copy(out.PendingPerSession, s.pendingPerSession)
-	maps.Copy(out.SurrogateBytesPerSession, s.surrogateBytesPerSession)
+	for key, sess := range s.sessions {
+		if sess.pending > 0 {
+			out.PendingPerSession[key] = sess.pending
+		}
+		if sess.surrogateBytes > 0 {
+			out.SurrogateBytesPerSession[key] = sess.surrogateBytes
+		}
+	}
 	return out
 }
 

@@ -67,10 +67,7 @@ func TestBackendOpenAIResponses_defaultDisablesSDKRetries(t *testing.T) {
 		t.Fatal(err)
 	}
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "gpt-4o-mini"}}
 	if _, err := be.Open(context.Background(), call, cand); err == nil {
@@ -102,10 +99,7 @@ func TestBackendAnthropic_defaultDisablesSDKRetries(t *testing.T) {
 		t.Fatal(err)
 	}
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "claude-3-5-haiku-20241022"}}
 	if _, err := be.Open(context.Background(), call, cand); err == nil {

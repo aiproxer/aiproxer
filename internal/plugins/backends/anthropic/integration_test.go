@@ -23,11 +23,8 @@ func TestIntegration_refbackendMissingAPIKeyOpenFails(t *testing.T) {
 
 	be := backend.New(backend.Config{BaseURL: srv.URL, APIKey: ""})
 	call := aipapi.Call{
-		ID: "auth",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		ID:    "auth",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "claude-3-5-haiku-20241022"}}
 	_, err := be.Open(context.Background(), call, cand)
@@ -62,11 +59,8 @@ func TestIntegration_refbackendStreamingText(t *testing.T) {
 
 	be := backend.New(backend.Config{BaseURL: srv.URL, APIKey: testkit.SyntheticAnthropicAPIKey})
 	call := aipapi.Call{
-		ID: "int1",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		ID:    "int1",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	cand := routing.AttemptCandidate{
 		Primary: routing.Primary{Backend: backend.ID, Model: "claude-3-5-haiku-20241022"},
@@ -92,11 +86,8 @@ func TestIntegration_refbackendDefaultStreamCompletes(t *testing.T) {
 
 	be := backend.New(backend.Config{BaseURL: srv.URL, APIKey: testkit.SyntheticAnthropicAPIKey})
 	call := aipapi.Call{
-		ID: "int-def",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("ping")},
-		}},
+		ID:    "int-def",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "ping"}}}},
 	}
 	cand := routing.AttemptCandidate{
 		Primary: routing.Primary{Backend: backend.ID, Model: "claude-3-5-haiku-20241022"},
@@ -146,11 +137,8 @@ func TestIntegration_refbackendStreamUsage(t *testing.T) {
 
 	be := backend.New(backend.Config{BaseURL: srv.URL, APIKey: testkit.SyntheticAnthropicAPIKey})
 	call := aipapi.Call{
-		ID: "int2",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("ping")},
-		}},
+		ID:    "int2",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "ping"}}}},
 	}
 	cand := routing.AttemptCandidate{
 		Primary: routing.Primary{Backend: backend.ID, Model: "claude-3-5-haiku-20241022"},
@@ -181,15 +169,8 @@ func TestIntegration_refbackendMultimodalRequestBody(t *testing.T) {
 
 	be := backend.New(backend.Config{BaseURL: srv.URL, APIKey: testkit.SyntheticAnthropicAPIKey})
 	call := aipapi.Call{
-		ID: "mm",
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser,
-			Parts: []aipapi.Part{
-				aipapi.TextPart("x"),
-				{Kind: aipapi.PartImageRef, ImageRef: "https://example.com/i.png"},
-				aipapi.FilePart("data:application/pdf;base64,QUFB", "application/pdf", "f.pdf"),
-			},
-		}},
+		ID:    "mm",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}, {Kind: aipapi.ContentPartImageRef, ImageRef: "https://example.com/i.png"}, {Kind: aipapi.ContentPartFileRef, FileRef: "data:application/pdf;base64,QUFB", FileMIME: "application/pdf", FileName: "f.pdf"}}}},
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "claude-3-5-haiku-20241022"}}
 	es, err := be.Open(context.Background(), call, cand)
@@ -230,11 +211,8 @@ func TestIntegration_refbackendToolUseStream(t *testing.T) {
 
 	be := backend.New(backend.Config{BaseURL: srv.URL, APIKey: testkit.SyntheticAnthropicAPIKey})
 	call := aipapi.Call{
-		ID: "tool-int",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("weather?")},
-		}},
+		ID:    "tool-int",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "weather?"}}}},
 	}
 	cand := routing.AttemptCandidate{
 		Primary: routing.Primary{Backend: backend.ID, Model: "claude-3-5-haiku-20241022"},
@@ -276,11 +254,8 @@ func TestIntegration_refbackend429_singleUpstreamHTTPAttemptWhenSDKMaxRetriesZer
 		SDKMaxRetries: new(int),
 	})
 	call := aipapi.Call{
-		ID: "rl",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		ID:    "rl",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	cand := routing.AttemptCandidate{
 		Primary: routing.Primary{Backend: backend.ID, Model: "claude-3-5-haiku-20241022"},
@@ -334,11 +309,8 @@ func TestIntegration_multiKey429ThenSuccessOnSecondCredential(t *testing.T) {
 		SDKMaxRetries: new(int),
 	})
 	call := aipapi.Call{
-		ID: "rot429",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		ID:    "rot429",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "claude-3-5-haiku-20241022"}}
 	es, err := be.Open(context.Background(), call, cand)
@@ -385,11 +357,8 @@ func TestIntegration_multiKey401ThenSuccessOnSecondCredential(t *testing.T) {
 		SDKMaxRetries: new(int),
 	})
 	call := aipapi.Call{
-		ID: "rot401",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		ID:    "rot401",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "claude-3-5-haiku-20241022"}}
 	es, err := be.Open(context.Background(), call, cand)
@@ -427,11 +396,8 @@ func TestIntegration_paramsErrorDoesNotRotateCredentials(t *testing.T) {
 		SDKMaxRetries: new(int),
 	})
 	call := aipapi.Call{
-		ID: "params",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		ID:    "params",
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	// No model on candidate or call extensions — ParamsForCall fails before any HTTP.
 	cand := routing.AttemptCandidate{Primary: routing.Primary{}}
@@ -460,11 +426,8 @@ func TestIntegration_nativeForwardsReasoningEffort(t *testing.T) {
 
 	be := backend.New(backend.Config{BaseURL: srv.URL, APIKey: testkit.SyntheticAnthropicAPIKey})
 	call := aipapi.Call{
-		ID: "effort",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		ID:      "effort",
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 		Options: aipapi.GenerationOptions{ReasoningEffort: "xhigh"},
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "claude-sonnet-5-5"}}
@@ -504,11 +467,8 @@ func TestIntegration_compatibleDoesNotForwardReasoningEffort(t *testing.T) {
 
 	be := backend.New(backend.Config{BaseURL: srv.URL, APIKey: testkit.SyntheticAnthropicAPIKey, CompatibleModeAuth: true})
 	call := aipapi.Call{
-		ID: "effort-compatible",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		ID:      "effort-compatible",
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 		Options: aipapi.GenerationOptions{ReasoningEffort: "high"},
 	}
 	cand := routing.AttemptCandidate{Primary: routing.Primary{Model: "claude-sonnet-5-5"}}

@@ -36,7 +36,6 @@ func TestOmitClientSystemPrompt_MaterializedContent(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, omitClientSystemPrompt(&attempt, captured))
 		require.Empty(t, attempt.Instructions)
-		require.Empty(t, attempt.Messages)
 		require.Empty(t, attempt.Items)
 
 		attempt, err = aipapi.MaterializeBlobs(client)

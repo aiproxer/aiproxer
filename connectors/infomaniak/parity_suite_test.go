@@ -47,9 +47,9 @@ func newTestExecuteStream(ctx context.Context, modelID string, op aipapi.Operati
 		BLegID:           "bl1",
 		CanonicalModelID: modelID,
 		Operation:        string(op),
-		Messages: []backendplugin.Message{{
-			Role:  backendplugin.RoleUser,
-			Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: &text}},
+		Items: []backendplugin.InvocationItem{{
+			Kind: "message", ID: "msg-0", Status: "completed", Role: backendplugin.RoleUser,
+			Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: &text}},
 		}},
 		Options: backendplugin.GenerationOptions{ResponseSchemaJSON: backendplugin.RawJSONAbsentValue()},
 	}
@@ -75,11 +75,23 @@ func TestDescribe_FactoryKind(t *testing.T) {
 	if desc.PluginID != service.PluginID {
 		t.Fatalf("plugin_id=%s want %s", desc.PluginID, service.PluginID)
 	}
-	if desc.ProtocolMajor != 1 {
-		t.Fatalf("major=%d want 1", desc.ProtocolMajor)
+	if desc.ProtocolMajor != backendplugin.ProtocolMajorV2 {
+		t.Fatalf("major=%d want %d", desc.ProtocolMajor, backendplugin.ProtocolMajorV2)
 	}
 	if desc.ProtocolMinor < backendplugin.ProtocolMinorCancellationHandshake {
 		t.Fatalf("minor=%d must be at least %d", desc.ProtocolMinor, backendplugin.ProtocolMinorCancellationHandshake)
+	}
+	hasOrderedItems := false
+	for _, feat := range desc.Features {
+		if feat.Name == backendplugin.FeatureOrderedItems {
+			hasOrderedItems = true
+			if feat.Required {
+				t.Fatalf("FeatureOrderedItems must be optional (Required false) in %v", desc.Features)
+			}
+		}
+	}
+	if !hasOrderedItems {
+		t.Fatalf("missing FeatureOrderedItems in described features %v", desc.Features)
 	}
 
 	var found bool

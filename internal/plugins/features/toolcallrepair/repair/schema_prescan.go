@@ -24,22 +24,18 @@ func preScanSchema(ctx context.Context, schema []byte, limits SchemaLimits) (*pr
 	if !utf8.Valid(schema) {
 		return nil, schemaErr(SchemaKindMalformed, ReasonMalformedUTF8, "")
 	}
-	if err := preflightSchemaJSON(ctx, schema, limits); err != nil {
+	// The schema is walked twice on purpose: the plain document feeds the
+	// jsonschema compiler, while the ordered document preserves key order for
+	// repair that CompiledSchema retains. Both walks enforce schema shape limits
+	// and are cached per schema digest; the retained ordered document adds at
+	// most one schema-sized allocation to the LRU cache.
+	doc, err := decodeSchemaJSON(ctx, schema, limits, jsonWalkPlain)
+	if err != nil {
 		return nil, err
 	}
-	// The schema is decoded twice on purpose: unmarshalSchemaJSON produces the
-	// plain document the jsonschema compiler consumes, while parseOrderedJSON
-	// preserves key order and duplicate rejection for the repair document that
-	// CompiledSchema retains. Both are bounded by preflightSchemaJSON above and
-	// cached per schema digest; the retained ordered document adds at most one
-	// schema-sized allocation to the LRU cache.
-	doc, err := unmarshalSchemaJSON(schema)
+	orderedDoc, err := decodeSchemaJSON(ctx, schema, limits, jsonWalkOrdered)
 	if err != nil {
-		return nil, schemaErr(SchemaKindMalformed, ReasonMalformedJSON, "")
-	}
-	orderedDoc, err := parseOrderedJSON(schema)
-	if err != nil {
-		return nil, schemaErr(SchemaKindMalformed, ReasonMalformedJSON, "")
+		return nil, err
 	}
 	state := &prescanState{limits: limits, root: doc}
 	if err := state.walk(ctx, doc, 0); err != nil {

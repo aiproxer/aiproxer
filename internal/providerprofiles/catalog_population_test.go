@@ -124,20 +124,6 @@ var expectedCatalogProfiles = []expectedProfile{
 		},
 	},
 	{
-		ID:        "meta",
-		Family:    providerprofiles.FamilyOpenAIResponses,
-		BaseURL:   "https://api.meta.ai/v1",
-		AuthMode:  providerprofiles.AuthBearerEnv,
-		EnvVar:    "META_MODEL_API_KEY",
-		Discovery: providerprofiles.DiscoveryFamilyDefault,
-		DisabledCaps: []aipapi.Capability{
-			aipapi.CapabilityVision,
-			aipapi.CapabilityDocuments,
-			aipapi.CapabilityReasoning,
-			aipapi.CapabilityParallelToolCalls,
-		},
-	},
-	{
 		ID:        "deepseek-responses",
 		Family:    providerprofiles.FamilyOpenAIResponses,
 		BaseURL:   "https://api.deepseek.com",
@@ -2607,148 +2593,6 @@ func TestCatalogPopulation_FailClosedOnMutation(t *testing.T) {
 	}
 }
 
-func TestMeta_OfflineResponsesAndModelDiscoveryFixture(t *testing.T) {
-	const testAPIKey = "meta-test-secret-key"
-	t.Setenv("META_MODEL_API_KEY", testAPIKey)
-
-	var (
-		receivedModelsAuth    atomic.Pointer[string]
-		receivedResponsesAuth atomic.Pointer[string]
-		receivedResponsesBody atomic.Pointer[string]
-		modelsHit             atomic.Int32
-		responsesHit          atomic.Int32
-	)
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		auth := r.Header.Get("Authorization")
-		switch {
-		case strings.HasSuffix(r.URL.Path, "/models") && r.Method == http.MethodGet:
-			modelsHit.Add(1)
-			receivedModelsAuth.Store(&auth)
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = io.WriteString(w, `{"object":"list","data":[{"id":"meta-llama/Llama-3.3-70B-Instruct"}]}`)
-		case strings.HasSuffix(r.URL.Path, "/responses") && r.Method == http.MethodPost:
-			responsesHit.Add(1)
-			receivedResponsesAuth.Store(&auth)
-			body, _ := io.ReadAll(r.Body)
-			s := string(body)
-			receivedResponsesBody.Store(&s)
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = io.WriteString(w, `{"id":"resp-meta-ns","object":"response","created_at":1715620000,"status":"completed","model":"meta-llama/Llama-3.3-70B-Instruct","output":[{"type":"message","id":"msg-1","status":"completed","role":"assistant","content":[{"type":"output_text","text":"hello from meta"}]}],"usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3}}`)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	t.Cleanup(srv.Close)
-
-	// 1. Copy the embedded meta profile but set Endpoint.BaseURL to the httptest server family root.
-	// Meta's catalog endpoint is https://api.meta.ai/v1, so the family root includes /v1.
-	embeddedMeta, err := providerprofiles.EmbeddedProfile("meta")
-	if err != nil {
-		t.Fatalf("EmbeddedProfile(meta): %v", err)
-	}
-	testMeta := embeddedMeta
-	testMeta.Endpoint.BaseURL = srv.URL + "/v1"
-
-	testCatalog, err := providerprofiles.NewCatalog([]providerprofiles.Profile{testMeta})
-	if err != nil {
-		t.Fatalf("NewCatalog: %v", err)
-	}
-
-	// 2. Drive PrepareProviderProfilesWithCatalog + InstallStandardBundleOn + BuildBackendWithLifecycle.
-	var node yaml.Node
-	if err := yaml.Unmarshal([]byte("profile: meta\n"), &node); err != nil {
-		t.Fatal(err)
-	}
-	cfg := &config.Config{
-		Plugins: config.PluginsConfig{
-			Backends: []config.PluginConfig{
-				{ID: "meta-instance", Kind: standardplugins.ProviderProfileKind, Enabled: true, Config: node},
-			},
-		},
-	}
-	prepared, err := standardplugins.PrepareProviderProfilesWithCatalog(cfg, testCatalog)
-	if err != nil {
-		t.Fatalf("PrepareProviderProfilesWithCatalog: %v", err)
-	}
-
-	reg := pluginreg.NewRegistry()
-	if err := standardplugins.InstallStandardBundleOn(reg, standardplugins.UpstreamAPIKeys{}); err != nil {
-		t.Fatalf("InstallStandardBundleOn: %v", err)
-	}
-
-	backendRow := prepared.Plugins.Backends[0]
-	res, err := prepared.BuildBackendWithLifecycle(reg,
-		backendRow.FactoryID(),
-		backendRow.InstanceID(),
-		backendRow.Config,
-		srv.Client(),
-		pluginreg.BackendFactoryDeps{Identity: cfg.Identity},
-	)
-	if err != nil {
-		t.Fatalf("BuildBackendWithLifecycle: %v", err)
-	}
-	backend := res.Backend
-
-	// 3. LoadModels must hit GET /models and accept the official {object,data:[{id}]} list shape.
-	if backend.ModelInventory == nil {
-		t.Fatal("expected non-nil ModelInventory on meta backend")
-	}
-	snapshot, err := backend.ModelInventory.LoadModels(context.Background())
-	if err != nil {
-		t.Fatalf("LoadModels: %v", err)
-	}
-	if modelsHit.Load() == 0 {
-		t.Fatal("expected GET /models to be called on upstream server")
-	}
-	if len(snapshot.Models) != 1 || snapshot.Models[0].NativeID != "meta-llama/Llama-3.3-70B-Instruct" {
-		t.Fatalf("unexpected snapshot models: %+v", snapshot.Models)
-	}
-
-	// 4. A non-streaming Responses call must hit POST .../responses and decode a completed Responses body with output message/text.
-	call := aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
-		Invocation: aipapi.Invocation{
-			Operation:     aipapi.OperationOpenAIResponses,
-			DeliveryMode:  aipapi.DeliveryModeNonStreaming,
-			TransportMode: aipapi.TransportModeNonStreaming,
-		},
-	}
-	stream, err := backend.Open(context.Background(), call, routing.AttemptCandidate{
-		Primary: routing.Primary{Backend: "meta-instance", Model: "meta-llama/Llama-3.3-70B-Instruct"},
-	})
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	collected, err := aipapi.Collect(context.Background(), stream)
-	if err != nil {
-		t.Fatalf("Collect: %v", err)
-	}
-	if responsesHit.Load() == 0 {
-		t.Fatal("expected POST /responses to be called on upstream server")
-	}
-	if collected.Text.String() != "hello from meta" {
-		t.Fatalf("decoded response text mismatch: got %q, want %q", collected.Text.String(), "hello from meta")
-	}
-
-	// 5. Assert bearer META_MODEL_API_KEY is sent.
-	wantAuth := "Bearer " + testAPIKey
-	if auth := receivedModelsAuth.Load(); auth == nil || *auth != wantAuth {
-		got := "<nil>"
-		if auth != nil {
-			got = *auth
-		}
-		t.Fatalf("GET /models Authorization mismatch: got %q, want %q", got, wantAuth)
-	}
-	if auth := receivedResponsesAuth.Load(); auth == nil || *auth != wantAuth {
-		got := "<nil>"
-		if auth != nil {
-			got = *auth
-		}
-		t.Fatalf("POST /responses Authorization mismatch: got %q, want %q", got, wantAuth)
-	}
-}
-
 func TestDeepSeek_FlavorSplitIsolation(t *testing.T) {
 	t.Parallel()
 	cat, err := providerprofiles.EmbeddedCatalog()
@@ -3037,7 +2881,7 @@ func TestKimiCoding_OfflineMessagesAndStreamFixture(t *testing.T) {
 
 	// 4. Open streaming Anthropic messages call
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 		Invocation: aipapi.Invocation{
 			Operation:     aipapi.OperationAnthropicMessages,
 			DeliveryMode:  aipapi.DeliveryModeStreaming,
@@ -3168,7 +3012,7 @@ func TestThinkingMachines_OfflineRequestPathAuthStreamFixture(t *testing.T) {
 
 	// 4. Open streaming Anthropic messages call
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hello")}}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}}}},
 		Invocation: aipapi.Invocation{
 			Operation:     aipapi.OperationAnthropicMessages,
 			DeliveryMode:  aipapi.DeliveryModeStreaming,

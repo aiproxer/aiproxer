@@ -13,7 +13,7 @@ func TestBackendScenarioCall_DefaultsUseItemAuthority(t *testing.T) {
 	for _, scenario := range semantic.BaselineScenarioCorpus() {
 		t.Run(string(scenario.ID), func(t *testing.T) {
 			call := backendScenarioCall(scenario, aipapi.Invocation{})
-			if !call.HasItemAuthority() || call.Messages != nil {
+			if !call.HasItemAuthority() {
 				t.Fatalf("scenario default must use Items without a Messages mirror: %+v", call)
 			}
 			if len(call.Items) != 1 || call.Items[0].Role != aipapi.RoleUser || len(call.Items[0].Content) == 0 || call.Items[0].Content[0].Text != "hello" {

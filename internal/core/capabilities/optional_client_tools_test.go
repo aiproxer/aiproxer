@@ -24,14 +24,14 @@ func TestOptionalClientTools_CandidateAdmission(t *testing.T) {
 		{name: "named", enable: true, mutate: func(c *aipapi.Call) { c.ToolChoice = aipapi.ToolChoice{Mode: aipapi.ToolChoiceRequired, Name: "edit"} }, want: aipapi.NegotiationReject},
 		{name: "none", enable: true, mutate: func(c *aipapi.Call) { c.ToolChoice.Mode = aipapi.ToolChoiceNone }, want: aipapi.NegotiationReject},
 		{name: "allowed subset", enable: true, mutate: func(c *aipapi.Call) { c.ToolChoice.AllowedTools = []string{"edit"} }, want: aipapi.NegotiationReject},
-		{name: "legacy history", enable: true, mutate: func(c *aipapi.Call) {
-			c.Messages = []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartJSON, ToolCallID: "tool-1"}}}}
-		}, changeAttempt: func(c *aipapi.Call) { c.Messages = nil }, want: aipapi.NegotiationReject},
+		{name: "tool-call history", enable: true, mutate: func(c *aipapi.Call) {
+			c.Items = []aipapi.Item{{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{CallID: "tool-1", Name: "edit"}}}
+		}, changeAttempt: func(c *aipapi.Call) { c.Items = nil }, want: aipapi.NegotiationReject},
 		{name: "ordered history", enable: true, mutate: func(c *aipapi.Call) {
 			c.Items = []aipapi.Item{{Kind: aipapi.ItemKindToolResult}}
 		}, want: aipapi.NegotiationReject},
 		{name: "unsupported image remains hard", enable: true, mutate: func(c *aipapi.Call) {
-			c.Messages = []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartImageRef}}}}
+			c.Items = []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartImageRef}}}}
 		}, want: aipapi.NegotiationReject},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

@@ -92,7 +92,7 @@ func TestAssemblyReleaseOnRestorationFailure(t *testing.T) {
 			return nil, err
 		}
 		call := validCall()
-		call.Messages[0].Parts[0] = aipapi.TextPart(input.Input)
+		call.Items[0].Content[0] = aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: input.Input}
 		cancel()
 		return &frontendpipe.Decoded{Call: call}, nil
 	}
@@ -137,7 +137,7 @@ func TestAssemblyReleaseDecodedOnFailure(t *testing.T) {
 				case "decode":
 					return d, errors.New("decode rejected after allocation")
 				case "local validation":
-					d.Call.Messages[0].Parts = nil
+					d.Call.Items[0].Content = nil
 				case "nil call":
 					d.Call = nil
 				case "nil decoded":

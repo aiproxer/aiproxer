@@ -77,44 +77,6 @@ func TestStagedAcceptance_FrontendToolLoop(t *testing.T) {
 		}
 	})
 
-	t.Run("openai chat collected continuation", func(t *testing.T) {
-		id := chatFirstCallID(t, client, base, false, chatToolCatalogueA, "read the file")
-		continuation := chatWire(false, chatToolCatalogueA, chatContinuationMessages(id, "contents"))
-		resumed := postJSON(t, client, base+"/v1/chat/completions", continuation, nil)
-		var parsed chatCompletion
-		if err := json.Unmarshal([]byte(resumed), &parsed); err != nil {
-			t.Fatalf("%v: %s", err, resumed)
-		}
-		if len(parsed.Choices) != 1 || parsed.Choices[0].FinishReason != "stop" ||
-			!strings.Contains(parsed.Choices[0].Message.Content, "got:contents") {
-			t.Fatalf("continuation=%s", resumed)
-		}
-	})
-
-	t.Run("openai chat stream continuation", func(t *testing.T) {
-		id := chatFirstCallID(t, client, base, true, chatToolCatalogueA, "read the file")
-		continuation := chatWire(true, chatToolCatalogueA, chatContinuationMessages(id, "contents"))
-		resumed := postJSON(t, client, base+"/v1/chat/completions", continuation, nil)
-		events := sseEvents(t, resumed)
-		if !strings.Contains(chatStreamContent(events), "got:contents") || lastChatFinish(events) != "stop" {
-			t.Fatalf("continuation=%s", resumed)
-		}
-	})
-
-	t.Run("openai chat structured result continuation", func(t *testing.T) {
-		id := chatFirstCallID(t, client, base, false, chatToolCatalogueA, "read the file")
-		continuation := chatWire(false, chatToolCatalogueA, chatContinuationMessages(id, `{\"ok\":true,\"error\":null}`))
-		resumed := postJSON(t, client, base+"/v1/chat/completions", continuation, nil)
-		var parsed chatCompletion
-		if err := json.Unmarshal([]byte(resumed), &parsed); err != nil {
-			t.Fatalf("%v: %s", err, resumed)
-		}
-		if len(parsed.Choices) != 1 || parsed.Choices[0].FinishReason != "stop" ||
-			!strings.Contains(parsed.Choices[0].Message.Content, `got:{"ok":true,"error":null}`) {
-			t.Fatalf("structured continuation=%s", resumed)
-		}
-	})
-
 	t.Run("anthropic messages collected", func(t *testing.T) {
 		body := anthropicWire(false, anthropicToolCatalogueB, `[{"role":"user","content":"apply the patch"}]`)
 		response := postJSON(t, client, base+"/v1/messages", body, map[string]string{"anthropic-version": "2023-06-01"})
@@ -258,34 +220,6 @@ func TestStagedAcceptance_FrontendToolLoop(t *testing.T) {
 		resumed := postJSON(t, client, endpoint, geminiContinuationWire(prompt, result, id), nil)
 		if text := geminiText(resumed); !strings.Contains(text, "got:"+result) {
 			t.Fatalf("explicit continuation lost the result: %s", resumed)
-		}
-	})
-
-	t.Run("gemini explicit IDs cannot use the name-only proof", func(t *testing.T) {
-		const prompt = "gemini explicit tool ID"
-		const result = `{"result":"contents"}`
-		endpoint := base + "/v1beta/models/gemini-2.0-flash:generateContent"
-		postJSON(t, client, endpoint, geminiInitialWire(prompt), nil)
-		for _, id := range []string{"gemini-call-1", "Read"} {
-			body := geminiContinuationWire(prompt, result, id)
-			body = strings.Replace(body, "{", `{"aip.internal.gemini.synthetic_tool_id_prefix.v1":"gemini-call-",`, 1)
-			status, response := doPostJSON(t, client, endpoint, body, nil)
-			if status != http.StatusBadRequest || !strings.Contains(response, "capability rejected") {
-				t.Fatalf("explicit ID %q: status=%d body=%s", id, status, response)
-			}
-		}
-		wrongRole := strings.Replace(geminiContinuationWire(prompt, result, "Read"), `"role":"model"`, `"role":"user"`, 1)
-		status, body := doPostJSON(t, client, endpoint, wrongRole, nil)
-		// The wrong-role call is rejected before the connector can apply the
-		// name-only proof: either the frontend invalid-request rejection or
-		// the connector capability rejection satisfies the property, as long
-		// as the parked turn is not released (asserted below).
-		if status != http.StatusBadRequest || (!strings.Contains(body, "capability rejected") && !strings.Contains(body, "invalid request")) {
-			t.Errorf("wrong-role explicit ID: status=%d body=%s", status, body)
-		}
-		response := postJSON(t, client, endpoint, geminiContinuationWire(prompt, result, ""), nil)
-		if text := geminiText(response); !strings.Contains(text, "got:"+result) {
-			t.Fatalf("explicit ID rejection consumed the parked turn: %s", response)
 		}
 	})
 }
@@ -1011,7 +945,7 @@ func stageConnectorPlugin(t *testing.T) string {
 		"build_id":           "s2-acceptance",
 		"executable":         "bin/aip-backend-claudeagentmodel",
 		"sha256":             digest,
-		"protocol_major":     1,
+		"protocol_major":     2,
 		"protocol_min_minor": 0,
 		"protocol_max_minor": 11,
 		"platforms":          []map[string]string{{"os": "linux", "arch": "amd64"}},

@@ -167,11 +167,12 @@ func TestProtocolVersionABIPolicyIsExact(t *testing.T) {
 		}
 	}
 	for _, symbol := range []PublicABISymbol{
-		{Category: "const", Name: "ProtocolMajorV1", Detail: "ProtocolMajorV1 uint32 = 1"},
+		{Category: "const", Name: "ProtocolMajorV2", Detail: "ProtocolMajorV2 uint32 = 2"},
 		{Category: "const", Name: "ProtocolMinorExactReasoningParts", Detail: "ProtocolMinorExactReasoningParts uint32 = 1"},
 		{Category: "const", Name: "ProtocolMinorOrderedItems", Detail: "ProtocolMinorOrderedItems uint32 = 2"},
 		{Category: "const", Name: "ProtocolMinorExactOpenResponsesFields", Detail: "ProtocolMinorExactOpenResponsesFields uint32 = 3"},
 		{Category: "const", Name: "ProtocolMinorProxyOwnedSessionID", Detail: "ProtocolMinorProxyOwnedSessionID uint32 = 4"},
+		{Category: "const", Name: "ProtocolMinorRawToolResult", Detail: "ProtocolMinorRawToolResult uint32 = 13"},
 	} {
 		if err := ValidatePublicBackendPluginABIMutation([]PublicABISymbol{symbol}); err != nil {
 			t.Fatalf("legitimate protocol declaration %q rejected: %v", symbol.Name, err)

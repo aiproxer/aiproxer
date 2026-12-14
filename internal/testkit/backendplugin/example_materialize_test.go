@@ -10,6 +10,9 @@ import (
 )
 
 func TestMaterializeExampleConfig_InjectsDiscoveryForLocalStub(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipped in short mode (slow); run without -short for full coverage")
+	}
 	t.Parallel()
 	src := filepath.Join(t.TempDir(), "stub.yaml")
 	body := "server:\n  address: \"127.0.0.1:1\"\nplugins:\n  backends:\n    - kind: local-stub\n      id: x\n      enabled: true\n  frontends:\n    - id: openai-responses\n      enabled: true\n"
@@ -34,6 +37,9 @@ func TestMaterializeExampleConfig_InjectsDiscoveryForLocalStub(t *testing.T) {
 }
 
 func TestMaterializeExampleConfig_RewritesExistingDiscoveryWithoutEatingSiblings(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipped in short mode (slow); run without -short for full coverage")
+	}
 	t.Parallel()
 	src := filepath.Join(t.TempDir(), "stub.yaml")
 	body := "plugins:\n  backend_discovery:\n    enabled: true\n    development_mode: true\n    paths:\n      - .aip-plugins/full/localstub\n  frontends:\n    - id: openai-responses\n      enabled: true\n  backends:\n    - kind: local-stub\n      id: x\n      enabled: true\n"

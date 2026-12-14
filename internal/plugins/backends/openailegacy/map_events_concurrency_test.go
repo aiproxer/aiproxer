@@ -3,65 +3,38 @@ package openailegacy
 import (
 	"context"
 	"io"
+	"strings"
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/packages/ssestream"
 )
 
-type stallDecoderLegacy struct {
-	enteredNext chan struct{}
-	release     chan struct{}
-	closeOnce   sync.Once
-	err         error
+// stallBody blocks Read until Close releases it, so concurrent-Close tests
+// exercise leanSSESource itself rather than a chunk-source fake.
+type stallBody struct {
+	entered   chan struct{}
+	release   chan struct{}
+	closeOnce sync.Once
 }
 
-func (d *stallDecoderLegacy) Event() ssestream.Event {
-	return ssestream.Event{Data: []byte(`{"id":"c","object":"chat.completion.chunk","created":0,"model":"m","choices":[]}`)}
-}
-
-func (d *stallDecoderLegacy) Next() bool {
-	if d.enteredNext != nil {
-		select {
-		case d.enteredNext <- struct{}{}:
-		default:
-		}
+func (b *stallBody) Read([]byte) (int, error) {
+	select {
+	case b.entered <- struct{}{}:
+	default:
 	}
-	<-d.release
-	return false
+	<-b.release
+	return 0, io.EOF
 }
 
-func (d *stallDecoderLegacy) Close() error {
-	d.closeOnce.Do(func() {
-		close(d.release)
-	})
+func (b *stallBody) Close() error {
+	b.closeOnce.Do(func() { close(b.release) })
 	return nil
 }
 
-func (d *stallDecoderLegacy) Err() error {
-	return d.err
-}
-
-type instantDecoderLegacy struct{}
-
-func (d *instantDecoderLegacy) Event() ssestream.Event {
-	return ssestream.Event{Data: []byte(`{"id":"c","object":"chat.completion.chunk","created":0,"model":"m","choices":[]}`)}
-}
-
-func (d *instantDecoderLegacy) Next() bool { return false }
-
-func (d *instantDecoderLegacy) Close() error { return nil }
-
-func (d *instantDecoderLegacy) Err() error { return nil }
-
 func TestChatStream_CloseConcurrentWhileRecvBlocked(t *testing.T) {
 	t.Parallel()
-	release := make(chan struct{})
-	dec := &stallDecoderLegacy{enteredNext: make(chan struct{}, 1), release: release}
-	sdk := ssestream.NewStream[openai.ChatCompletionChunk](dec, nil)
-	es := NewChatStream(sdk, 0)
+	body := &stallBody{entered: make(chan struct{}, 1), release: make(chan struct{})}
+	es := newChatStream(newLeanSSESource(body, nil), 0, nil, false)
 	s, ok := es.(*chatStream)
 	if !ok {
 		t.Fatalf("newChatStream returned %T", es)
@@ -75,9 +48,9 @@ func TestChatStream_CloseConcurrentWhileRecvBlocked(t *testing.T) {
 	waitTimer := time.NewTimer(2 * time.Second)
 	defer waitTimer.Stop()
 	select {
-	case <-dec.enteredNext:
+	case <-body.entered:
 	case <-waitTimer.C:
-		t.Fatal("Recv did not reach sdk.Next")
+		t.Fatal("Recv did not reach source read")
 	}
 
 	const n = 32
@@ -93,9 +66,7 @@ func TestChatStream_CloseConcurrentWhileRecvBlocked(t *testing.T) {
 
 func TestChatStream_CloseConcurrentAfterEOF(t *testing.T) {
 	t.Parallel()
-	dec := &instantDecoderLegacy{}
-	sdk := ssestream.NewStream[openai.ChatCompletionChunk](dec, nil)
-	es := NewChatStream(sdk, 0)
+	es := newChatStream(newLeanSSESource(io.NopCloser(strings.NewReader("")), nil), 0, nil, false)
 	s, ok := es.(*chatStream)
 	if !ok {
 		t.Fatalf("newChatStream returned %T", es)

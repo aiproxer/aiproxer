@@ -80,8 +80,6 @@ func TestAnthropicEmptyResults_CandidateRecordedBodies(t *testing.T) {
 					require.NoError(t, restored.Validate())
 					if restored.HasItemAuthority() {
 						require.Equal(t, ordered.Items, restored.Items)
-					} else {
-						require.Equal(t, legacyAnthropicCall(t, &before).Messages, restored.Messages)
 					}
 					for _, call := range []aipapi.Call{*decoded.Call, restored} {
 						adapted, err := aipapi.AdaptCallForCandidate(call, aipapi.DefaultLegacyProjectionTarget(be.Caps, be.ReplaySupport))

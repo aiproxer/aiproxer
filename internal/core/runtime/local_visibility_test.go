@@ -35,19 +35,20 @@ func TestLocalStream_LegacyFullHistory_ClientVisibleBackendFiltered(t *testing.T
 		t.Fatalf("snapshot never_backend %d want 2", len(snap.NeverBackend))
 	}
 	// Client replays full history containing the local messages plus a new turn.
+	clientMsgs := []aipapi.Message{
+		sourceMsg,
+		replyMsg,
+		{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("next question")}},
+	}
 	legacyCall := aipapi.Call{
-		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{
-			sourceMsg,
-			replyMsg,
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("next question")}},
-		},
+		Route:   aipapi.RouteIntent{Selector: "openai:gpt-4"},
+		Items:   runtimeItemsFromMessages(clientMsgs),
 		Session: aipapi.SessionRef{ALegID: aLegID},
 	}
 	// Client-visible truth must still contain the local messages.
 	foundSource := false
 	foundReply := false
-	for _, m := range legacyCall.Messages {
+	for _, m := range clientMsgs {
 		if id, _ := conversationprojection.MessageIdentityOf(m); id == sourceID {
 			foundSource = true
 		}
@@ -66,9 +67,11 @@ func TestLocalStream_LegacyFullHistory_ClientVisibleBackendFiltered(t *testing.T
 	if ev.FilteredCount != 2 {
 		t.Fatalf("filtered %d want 2", ev.FilteredCount)
 	}
-	for _, m := range out.Messages {
-		if id, _ := conversationprojection.MessageIdentityOf(m); id == sourceID || id == replyID {
-			t.Fatalf("backend call still contains tagged %s", id)
+	for _, it := range out.Items {
+		if it.Kind == aipapi.ItemKindMessage {
+			if id, _ := conversationprojection.ItemIdentityOf(it); id == sourceID || id == replyID {
+				t.Fatalf("backend call still contains tagged %s", id)
+			}
 		}
 	}
 	for _, m := range out.Instructions {
@@ -76,9 +79,8 @@ func TestLocalStream_LegacyFullHistory_ClientVisibleBackendFiltered(t *testing.T
 			t.Fatalf("backend instructions still contains tagged %s", id)
 		}
 	}
-	// Exactly one forwardable message remains.
-	if len(out.Messages) != 1 || out.Messages[0].Parts[0].Text != "next question" {
-		t.Fatalf("backend messages %+v want single next question", out.Messages)
+	if len(out.Items) != 1 || out.Items[0].Content[0].Text != "next question" {
+		t.Fatalf("backend items %+v want single next question", out.Items)
 	}
 	// Feature does not require frontend to delete from A-leg history; snap still holds tags.
 	if len(snap.NeverBackend) != 2 {
@@ -241,8 +243,8 @@ func TestLocalStream_LocalHandlerClaimPreservesClientVisibilityYetFiltersNextTur
 	}
 	// Next backend call from same A-leg replays both local messages plus new turn.
 	nextCall := aipapi.Call{
-		Route:    aipapi.RouteIntent{Selector: "openai:gpt-4"},
-		Messages: []aipapi.Message{sourceMsg, replyMsg, {Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("follow up")}}},
+		Route: aipapi.RouteIntent{Selector: "openai:gpt-4"},
+		Items: runtimeEnvelopedItems(sourceMsg, replyMsg, aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("follow up")}}),
 	}
 	out, ev, err := conversationprojection.Project(nextCall, snap)
 	if err != nil {
@@ -251,11 +253,11 @@ func TestLocalStream_LocalHandlerClaimPreservesClientVisibilityYetFiltersNextTur
 	if ev.FilteredCount != 2 {
 		t.Fatalf("filtered %d want 2", ev.FilteredCount)
 	}
-	if len(out.Messages) != 1 {
-		t.Fatalf("out messages %d want 1", len(out.Messages))
+	if len(out.Items) != 1 || out.Items[0].Content[0].Text != "follow up" {
+		t.Fatalf("out items %d want single follow-up", len(out.Items))
 	}
 	// Prove the *client* view (nextCall) still had them before projection.
-	if len(nextCall.Messages) != 3 {
+	if len(nextCall.Items) != 3 {
 		t.Fatalf("client call lost visibility")
 	}
 }

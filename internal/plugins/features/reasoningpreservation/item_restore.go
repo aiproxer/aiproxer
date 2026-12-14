@@ -2,7 +2,6 @@ package reasoningpreservation
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/aiproxer/aiproxer/internal/plugins/protocols/openairesponsesitem"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
@@ -230,7 +229,8 @@ func insertItemPlacements(items []aipapi.Item, candidate restoreCandidate, place
 		if boundary < 0 {
 			return nil, 0, fmt.Errorf("%s: reasoning placement falls inside one item", ID)
 		}
-		id := reasoningItemIdentity(placement.Part.Reasoning)
+		restored := clonePart(placement.Part).Reasoning
+		id := restoreReasoningPart(restored)
 		if usedIDs[id] {
 			id = ""
 		}
@@ -240,10 +240,10 @@ func insertItemPlacements(items []aipapi.Item, candidate restoreCandidate, place
 			ID:     id,
 			Status: aipapi.ItemStatusCompleted,
 			Reasoning: &aipapi.ReasoningItem{
-				Reasoning: clonePart(placement.Part).Reasoning,
+				Reasoning: restored,
 			},
 		})
-		restoredBytes += aipapi.ReasoningPayloadBytes(placement.Part.Reasoning)
+		restoredBytes += aipapi.ReasoningPayloadBytes(restored)
 	}
 	out := make([]aipapi.Item, 0, len(items)+len(placements))
 	out = append(out, items[:candidate.ItemStart]...)
@@ -257,30 +257,30 @@ func insertItemPlacements(items []aipapi.Item, candidate restoreCandidate, place
 	return out, restoredBytes, nil
 }
 
-// reasoningItemIdentity returns the provider item identity carried by an exact
-// OpenResponses reasoning envelope, which is the same identity the client sees
-// on the replayed wire item. Dialects without an item envelope carry none, and
-// an envelope without a usable id keeps the item id-less: restore never invents
-// an identity the provider did not emit.
-func reasoningItemIdentity(part *aipapi.ReasoningPart) string {
+// restoreReasoningPart backfills the canonical carriers of an exact
+// OpenResponses envelope-carrying part from its envelope and returns the
+// provider item identity the envelope carries, which is the same identity
+// the client sees on the replayed wire item. Backfilling keeps a restored
+// envelope-only artifact encodable on carrier-reading egress instead of
+// failing the request encoder as envelope-only. Dialects without an item
+// envelope carry no identity, and an envelope without a usable id keeps
+// the item id-less: restore never invents an identity the provider did
+// not emit. An envelope that does not canonize — or whose id cannot be
+// an item reference — leaves the part unchanged: only canonized carriers
+// are faithful, and partially backfilled carriers could split the
+// item identity from the part identity.
+func restoreReasoningPart(part *aipapi.ReasoningPart) string {
 	if part == nil || len(part.Opaque) == 0 ||
 		aipapi.NormalizeReasoningDialect(part.Dialect) != aipapi.ReasoningDialectOpenAIResponsesItemV1 {
 		return ""
 	}
-	fields, err := openairesponsesitem.ParseIncompleteFields(part.Opaque)
+	_, carriers, err := openairesponsesitem.CanonizeReasoningItemOpaqueWithCarriers(part.Opaque)
 	if err != nil {
 		return ""
 	}
-	raw, ok := fields["id"]
-	if !ok {
+	if len(carriers.ID) > aipapi.MaxItemReferenceIDBytes {
 		return ""
 	}
-	var id string
-	if err := jsoncodec.Unmarshal(raw, &id); err != nil {
-		return ""
-	}
-	if strings.TrimSpace(id) == "" || len(id) > aipapi.MaxItemReferenceIDBytes {
-		return ""
-	}
-	return id
+	carriers.ApplyTo(part)
+	return carriers.ID
 }

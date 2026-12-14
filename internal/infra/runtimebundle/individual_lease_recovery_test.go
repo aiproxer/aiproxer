@@ -15,6 +15,7 @@ import (
 )
 
 func TestBuild_IndividualLeaseRecoveryThroughGenerationLimiter(t *testing.T) {
+	t.Parallel()
 	provider := newIndividualReleaseProvider()
 	_, candidate, query := startIndividualLeaseRecovery(t, provider)
 	generation := runtimebundle.CandidateSnapshotGeneration(candidate).CurrentExecutable()
@@ -26,6 +27,7 @@ func TestBuild_IndividualLeaseRecoveryThroughGenerationLimiter(t *testing.T) {
 }
 
 func TestHostClose_IndividualLeaseRecoveryDeadlineLeavesProcessOpen(t *testing.T) {
+	t.Parallel()
 	provider := newIndividualReleaseProvider()
 	provider.ignoreCancellation = true
 	unblock := sync.OnceFunc(func() { close(provider.confirm) })

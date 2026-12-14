@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/aiproxer/aiproxer/internal/core/config"
+	secureapp "github.com/aiproxer/aiproxer/internal/core/securesession/app"
 	"github.com/aiproxer/aiproxer/internal/core/securesession/domain"
 	"github.com/aiproxer/aiproxer/internal/infra/runtimebundle"
 	"github.com/aiproxer/aiproxer/internal/pluginreg"
@@ -137,10 +138,7 @@ func TestBuild_nonLoopback_unauthenticatedExecuteSessionDenial(t *testing.T) {
 	call := &aipapi.Call{
 		Session: aipapi.SessionRef{ClientSessionID: "noloop"},
 		Route:   aipapi.RouteIntent{Selector: "stub-be:gpt-4o-mini"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items:   []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	_, err := b.Executor().Execute(ctx, call)
 	if err == nil {
@@ -180,6 +178,10 @@ func TestBuild_secureSessionMemory_wiresManagerDenialMapperAndStore(t *testing.T
 	if ex.SecureSessionRecordingMandatory {
 		t.Fatal("expected recording not mandatory for memory when audit_durability is not durable")
 	}
+	if ex.SecureSessionStreamRecording != secureapp.StreamRecordingBoundary {
+		t.Fatalf("expected boundary stream recording by default, got %q", ex.SecureSessionStreamRecording)
+	}
+	assertRecorderStreamModeMatchesExecutor(t, ex.SecureSessionRecorder, ex.SecureSessionStreamRecording)
 	if ex.SessionDenialMapper == nil {
 		t.Fatal("expected SessionDenialMapper")
 	}
@@ -341,5 +343,42 @@ func TestBuild_secureSessionMemory_logsRetentionWithoutMetrics(t *testing.T) {
 		!strings.Contains(got, "event=session_evicted total=2") ||
 		!strings.Contains(got, "event=item_rejected total=1") {
 		t.Fatalf("unexpected retention warnings: %s", got)
+	}
+}
+
+func TestBuild_secureSessionStreamRecordingPerDeltaOptIn(t *testing.T) {
+	t.Parallel()
+	cfg := &config.Config{
+		Server:     config.ServerConfig{Address: ":0"},
+		Routing:    config.RoutingConfig{MaxAttempts: 3},
+		Plugins:    testRuntimeBundlePlugins(),
+		Continuity: config.ContinuityConfig{InMemory: true},
+		SecureSession: config.SecureSessionConfig{
+			Enabled:             config.BoolPtr(true),
+			Store:               "memory",
+			TokenFingerprintKey: testSecureKey32,
+			StreamRecording:     "per_delta",
+		},
+	}
+	_, b := mustProcessAndCandidate(t, cfg, &runtimebundle.BuildOptions{
+		PluginRegistry: pluginreg.NewRegistry(),
+	})
+	ex := b.Executor()
+	if ex.SecureSessionStreamRecording != secureapp.StreamRecordingPerDelta {
+		t.Fatalf("expected per-delta stream recording, got %q", ex.SecureSessionStreamRecording)
+	}
+	assertRecorderStreamModeMatchesExecutor(t, ex.SecureSessionRecorder, ex.SecureSessionStreamRecording)
+}
+
+func assertRecorderStreamModeMatchesExecutor(t *testing.T, recorder secureapp.GateRecording, threaded secureapp.StreamRecordingMode) {
+	t.Helper()
+	modeOf, ok := recorder.(interface {
+		StreamRecordingMode() secureapp.StreamRecordingMode
+	})
+	if !ok {
+		t.Fatalf("recorder %T does not expose StreamRecordingMode", recorder)
+	}
+	if got := modeOf.StreamRecordingMode(); got != threaded {
+		t.Fatalf("recorder stream recording mode %q diverges from executor-threaded mode %q; pipeline skip and recorder guard must key off the same threaded value", got, threaded)
 	}
 }

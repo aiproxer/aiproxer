@@ -13,7 +13,7 @@ func TestConfigureRequest_ValidateStreamFrameFollowsSmallRequestCap(t *testing.T
 		InstanceID:  "i1",
 		FactoryKind: "stub",
 		ConfigYAML:  []byte("k: v\n"),
-		Negotiation: backendplugin.Negotiation{Compatible: true, NegotiatedMinor: 0},
+		Negotiation: backendplugin.Negotiation{Compatible: true, NegotiatedMajor: backendplugin.ProtocolMajorV2, PluginMajor: backendplugin.ProtocolMajorV2, NegotiatedMinor: 0, EnabledFeatures: []string{backendplugin.FeatureOrderedItems}},
 		RuntimePolicy: backendplugin.RuntimePolicy{
 			DisableTransportRetries: true,
 			// A request cap below the ABI stream-frame default must also lower

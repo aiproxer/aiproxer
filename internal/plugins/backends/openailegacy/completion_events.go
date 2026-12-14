@@ -39,7 +39,9 @@ func completionEvents(comp openai.ChatCompletion, logprobs bool) []aipapi.Event 
 			events = append(events, aipapi.Event{Kind: aipapi.EventTextDelta, Delta: msg.Content})
 		}
 
-		if logprobs && msg.Refusal != "" {
+		// A refusal is assistant content, not logprobs metadata: it reaches
+		// the client whether or not logprobs were requested.
+		if msg.Refusal != "" {
 			events = append(events, openaicontrols.ChatRefusalEvent(msg.Refusal))
 		}
 		if logprobs && choice.JSON.Logprobs.Valid() {

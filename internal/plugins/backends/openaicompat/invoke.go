@@ -52,8 +52,7 @@ func OpenChat(ctx context.Context, cli openai.Client, req InvokeRequest) (aipapi
 		return openaiusage.NewProviderEvidenceStream(ChatCompletionEvents(*comp), "openai.chat.v2"), nil
 	}
 	// Empty TransportMode is the legacy default and maps to streaming.
-	raw := cli.Chat.Completions.NewStreaming(ctx, p, opts...)
-	return legacybackend.NewChatStream(raw, req.Call.MaxPendingWireEvents), nil
+	return legacybackend.ExecuteChatStream(ctx, cli, p, req.Call.MaxPendingWireEvents, opts...), nil
 }
 
 // wrapOpenError keeps the adapter/provider error chain intact while attaching
@@ -99,8 +98,7 @@ func OpenResponses(ctx context.Context, cli openai.Client, req InvokeRequest) (a
 		return openaiusage.NewProviderEvidenceStream(events, "openai.responses.v2"), nil
 	}
 	// Empty TransportMode is the legacy default and maps to streaming.
-	raw := cli.Responses.NewStreaming(ctx, p, opts...)
-	return responsesbackend.NewSDKStream(raw, req.Call.MaxPendingWireEvents), nil
+	return responsesbackend.ExecuteResponsesStream(ctx, cli, p, req.Call.MaxPendingWireEvents, opts...), nil
 }
 
 func requestOptions(opts []option.RequestOption, fragments streamjson.Fragments) []option.RequestOption {

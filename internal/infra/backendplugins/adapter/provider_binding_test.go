@@ -17,6 +17,20 @@ import (
 	"github.com/aiproxer/aiproxer/pkg/aipsdk/scope"
 )
 
+// testCallWithMessages is the item-plane fixture for the pre-ordered
+// negotiation subjects in this package's final-slice files.
+func testCallWithMessages(id string) aipapi.Call {
+	return aipapi.Call{
+		ID: id,
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			ID:      "m1",
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}},
+		}},
+	}
+}
+
 // hostBoundNegotiation is the negotiated peer that opted into the host-bound
 // economic evidence contract.
 func hostBoundNegotiation() backendplugin.Negotiation {
@@ -26,6 +40,7 @@ func hostBoundNegotiation() backendplugin.Negotiation {
 		EnabledFeatures: []string{
 			backendplugin.FeatureAccountingEvidenceV2,
 			backendplugin.FeatureHostBoundEconomicEvidenceV2,
+			backendplugin.FeatureOrderedItems,
 		},
 	}
 }

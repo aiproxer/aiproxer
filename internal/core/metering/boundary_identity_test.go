@@ -19,9 +19,10 @@ import (
 func TestPhase6BoundaryEveryLocalMeasureCarriesTheLocalMappingIdentity(t *testing.T) {
 	t.Parallel()
 	acc := NewBoundaryAccumulator(BoundaryConfig{MaxTextBytes: 64, MaxMediaEntries: 8})
-	acc.PrepareCall(aipapi.Call{Messages: []aipapi.Message{{
-		Role:  aipapi.RoleUser,
-		Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "hello"}},
+	acc.PrepareCall(aipapi.Call{Items: []aipapi.Item{{
+		Kind:    aipapi.ItemKindMessage,
+		Role:    aipapi.RoleUser,
+		Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hello"}},
 	}}})
 	acc.ObservePreparedInput(PreparedInputSummary{
 		TextBytes:        6,

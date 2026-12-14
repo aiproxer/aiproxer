@@ -55,16 +55,6 @@ func TestRunnerMode_Validation(t *testing.T) {
 	}
 }
 
-func TestPlan_ListMode(t *testing.T) {
-	plans, err := dbparity.Plan(dbparity.ModeList, dbparity.PlanOptions{})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(plans) != 0 {
-		t.Fatalf("expected 0 plans for list mode, got %d", len(plans))
-	}
-}
-
 func expectedCatalogPackages(cat dbparity.Catalog) []string {
 	seen := make(map[string]bool)
 	var pkgs []string
@@ -79,22 +69,55 @@ func expectedCatalogPackages(cat dbparity.Catalog) []string {
 	return pkgs
 }
 
-func TestPlan_SQLiteMode(t *testing.T) {
-	cat := dbparity.DefaultCatalog()
-	expectedPkgs := expectedCatalogPackages(cat)
-
-	plans, err := dbparity.Plan(dbparity.ModeSQLite, dbparity.PlanOptions{})
+func mustPlan(t *testing.T, mode dbparity.RunnerMode, opts dbparity.PlanOptions) []dbparity.CommandPlan {
+	t.Helper()
+	plans, err := dbparity.Plan(mode, opts)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
+	return plans
+}
 
+func mustOnePlan(t *testing.T, mode dbparity.RunnerMode, opts dbparity.PlanOptions) dbparity.CommandPlan {
+	t.Helper()
+	plans := mustPlan(t, mode, opts)
+	if len(plans) != 1 {
+		t.Fatalf("expected 1 plan, got %d", len(plans))
+	}
+	return plans[0]
+}
+
+// envValues returns the values of every entry whose key matches key
+// case-insensitively, in order.
+func envValues(env []string, key string) []string {
+	var vals []string
+	for _, e := range env {
+		k, v, ok := strings.Cut(e, "=")
+		if !ok {
+			k, v = e, ""
+		}
+		if strings.EqualFold(k, key) {
+			vals = append(vals, v)
+		}
+	}
+	return vals
+}
+
+type planShapeWant struct {
+	backend             string
+	selector            string
+	wantIntegrationTags bool
+	forbidSkipArg       bool
+}
+
+func assertPlanShape(t *testing.T, plans []dbparity.CommandPlan, expectedPkgs []string, want planShapeWant) {
+	t.Helper()
 	if len(plans) != len(expectedPkgs) {
 		t.Fatalf("expected %d plans, got %d", len(expectedPkgs), len(plans))
 	}
-
 	for i, plan := range plans {
-		if plan.Backend != "sqlite" {
-			t.Errorf("plan[%d] backend = %q, want 'sqlite'", i, plan.Backend)
+		if plan.Backend != want.backend {
+			t.Errorf("plan[%d] backend = %q, want %q", i, plan.Backend, want.backend)
 		}
 		if plan.Package != expectedPkgs[i] {
 			t.Errorf("plan[%d] package = %q, want %q", i, plan.Package, expectedPkgs[i])
@@ -102,13 +125,18 @@ func TestPlan_SQLiteMode(t *testing.T) {
 		if plan.ComponentID == "" {
 			t.Errorf("plan[%d] component ID is empty", i)
 		}
-
 		argsStr := strings.Join(plan.Args, " ")
 		if !strings.HasPrefix(argsStr, "go test") {
 			t.Errorf("plan[%d] args do not start with 'go test': %s", i, argsStr)
 		}
-		if !strings.Contains(argsStr, "-run ^TestDBParity_SQLite$") {
-			t.Errorf("plan[%d] missing SQLite run selector: %s", i, argsStr)
+		if want.wantIntegrationTags && !strings.Contains(argsStr, "-tags=integration") {
+			t.Errorf("plan[%d] missing -tags=integration: %s", i, argsStr)
+		}
+		if !strings.Contains(argsStr, want.selector) {
+			t.Errorf("plan[%d] missing run selector %q: %s", i, want.selector, argsStr)
+		}
+		if want.forbidSkipArg && (slices.Contains(plan.Args, "-skip") || strings.Contains(argsStr, "-skip") || strings.Contains(argsStr, "Pooled")) {
+			t.Errorf("plan[%d] should not contain -skip or Pooled flags: %s", i, argsStr)
 		}
 		if !strings.Contains(argsStr, "-count=1") {
 			t.Errorf("plan[%d] missing -count=1 flag: %s", i, argsStr)
@@ -120,77 +148,105 @@ func TestPlan_SQLiteMode(t *testing.T) {
 	}
 }
 
-func TestPlan_PostgresDirectMode(t *testing.T) {
+func TestPlan_Modes(t *testing.T) {
 	cat := dbparity.DefaultCatalog()
 	expectedPkgs := expectedCatalogPackages(cat)
-
-	baseEnv := []string{
-		"AIP_TEST_POSTGRES_ADMIN_DSN=postgres://admin:secret@localhost:5432/admin_db",
-	}
-
-	plans, err := dbparity.Plan(dbparity.ModePostgresDirect, dbparity.PlanOptions{
-		BaseEnv: baseEnv,
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	if len(plans) != len(expectedPkgs) {
-		t.Fatalf("expected %d plans, got %d", len(expectedPkgs), len(plans))
-	}
-
-	for i, plan := range plans {
-		if plan.Backend != "postgres-direct" {
-			t.Errorf("plan[%d] backend = %q, want 'postgres-direct'", i, plan.Backend)
-		}
-		if plan.Package != expectedPkgs[i] {
-			t.Errorf("plan[%d] package = %q, want %q", i, plan.Package, expectedPkgs[i])
-		}
-		if plan.ComponentID == "" {
-			t.Errorf("plan[%d] component ID is empty", i)
-		}
-
-		argsStr := strings.Join(plan.Args, " ")
-		if !strings.HasPrefix(argsStr, "go test") {
-			t.Errorf("plan[%d] args do not start with 'go test': %s", i, argsStr)
-		}
-		if !strings.Contains(argsStr, "-tags=integration") {
-			t.Errorf("plan[%d] missing -tags=integration: %s", i, argsStr)
-		}
-		if !strings.Contains(argsStr, "-run ^TestDBParity_PostgresDirect$") {
-			t.Errorf("plan[%d] missing PostgresDirect run selector: %s", i, argsStr)
-		}
-		if strings.Contains(argsStr, "-skip") || strings.Contains(argsStr, "Pooled") {
-			t.Errorf("plan[%d] should not contain -skip or Pooled flags: %s", i, argsStr)
-		}
-		if !strings.Contains(argsStr, "-count=1") {
-			t.Errorf("plan[%d] missing -count=1 flag: %s", i, argsStr)
-		}
-		expectedPkgPath := "./" + expectedPkgs[i]
-		if !strings.HasSuffix(argsStr, expectedPkgPath) {
-			t.Errorf("plan[%d] expected package arg %q, got args: %s", i, expectedPkgPath, argsStr)
-		}
-
-		// Verify child environment handling
-		hasRequire := false
-		hasTestDSN := false
-		for _, env := range plan.Env {
-			if env == "AIP_REQUIRE_POSTGRES=1" {
-				hasRequire = true
-			}
-			if strings.HasPrefix(env, "AIP_TEST_POSTGRES_DSN=") {
-				hasTestDSN = true
-				if env != "AIP_TEST_POSTGRES_DSN=postgres://admin:secret@localhost:5432/admin_db" {
-					t.Errorf("plan[%d] expected AIP_TEST_POSTGRES_DSN fallback to admin DSN, got %q", i, env)
+	adminDSN := "postgres://admin:secret@localhost:5432/admin_db"
+	tests := []struct {
+		name    string
+		mode    dbparity.RunnerMode
+		baseEnv []string
+		check   func(t *testing.T, plans []dbparity.CommandPlan)
+	}{
+		{
+			name: "ListMode",
+			mode: dbparity.ModeList,
+			check: func(t *testing.T, plans []dbparity.CommandPlan) {
+				if len(plans) != 0 {
+					t.Fatalf("expected 0 plans for list mode, got %d", len(plans))
 				}
-			}
-		}
-		if !hasRequire {
-			t.Errorf("plan[%d] missing AIP_REQUIRE_POSTGRES=1 in Env", i)
-		}
-		if !hasTestDSN {
-			t.Errorf("plan[%d] missing AIP_TEST_POSTGRES_DSN fallback in Env", i)
-		}
+			},
+		},
+		{
+			name: "SQLiteMode",
+			mode: dbparity.ModeSQLite,
+			check: func(t *testing.T, plans []dbparity.CommandPlan) {
+				assertPlanShape(t, plans, expectedPkgs, planShapeWant{
+					backend:  "sqlite",
+					selector: "-run ^TestDBParity_SQLite$",
+				})
+			},
+		},
+		{
+			name:    "PostgresDirectMode",
+			mode:    dbparity.ModePostgresDirect,
+			baseEnv: []string{"AIP_TEST_POSTGRES_ADMIN_DSN=" + adminDSN},
+			check: func(t *testing.T, plans []dbparity.CommandPlan) {
+				assertPlanShape(t, plans, expectedPkgs, planShapeWant{
+					backend:             "postgres-direct",
+					selector:            "-run ^TestDBParity_PostgresDirect$",
+					wantIntegrationTags: true,
+					forbidSkipArg:       true,
+				})
+				for i, plan := range plans {
+					if vals := envValues(plan.Env, "AIP_REQUIRE_POSTGRES"); len(vals) == 0 || vals[len(vals)-1] != "1" {
+						t.Errorf("plan[%d] missing AIP_REQUIRE_POSTGRES=1 in Env", i)
+					}
+					vals := envValues(plan.Env, "AIP_TEST_POSTGRES_DSN")
+					if len(vals) == 0 {
+						t.Errorf("plan[%d] missing AIP_TEST_POSTGRES_DSN fallback in Env", i)
+					}
+					for _, v := range vals {
+						if v != adminDSN {
+							t.Errorf("plan[%d] expected AIP_TEST_POSTGRES_DSN fallback to admin DSN, got %q", i, "AIP_TEST_POSTGRES_DSN="+v)
+						}
+					}
+				}
+			},
+		},
+		{
+			name: "AllMode",
+			mode: dbparity.ModeAll,
+			baseEnv: []string{
+				"AIP_TEST_POSTGRES_DSN=postgres://user:pass@localhost:5432/db",
+			},
+			check: func(t *testing.T, plans []dbparity.CommandPlan) {
+				if len(plans) != len(expectedPkgs)*2 {
+					t.Fatalf("expected %d plans (sqlite + postgres-direct), got %d", len(expectedPkgs)*2, len(plans))
+				}
+				// First half is SQLite, second half is PostgresDirect
+				for i := range expectedPkgs {
+					if plans[i].Backend != "sqlite" {
+						t.Errorf("plans[%d] backend = %q, want 'sqlite'", i, plans[i].Backend)
+					}
+				}
+				for i := len(expectedPkgs); i < len(plans); i++ {
+					if plans[i].Backend != "postgres-direct" {
+						t.Errorf("plans[%d] backend = %q, want 'postgres-direct'", i, plans[i].Backend)
+					}
+				}
+			},
+		},
+		{
+			name:    "SQLiteAndList_DoNotRequireDSN",
+			mode:    dbparity.ModeSQLite,
+			baseEnv: []string{},
+			check: func(t *testing.T, plans []dbparity.CommandPlan) {
+				if len(plans) == 0 {
+					t.Fatal("Plan(ModeSQLite) returned 0 plans")
+				}
+				listPlans := mustPlan(t, dbparity.ModeList, dbparity.PlanOptions{BaseEnv: []string{}})
+				if len(listPlans) != 0 {
+					t.Fatalf("Plan(ModeList) should return 0 plans, got %d", len(listPlans))
+				}
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			plans := mustPlan(t, tc.mode, dbparity.PlanOptions{BaseEnv: tc.baseEnv})
+			tc.check(t, plans)
+		})
 	}
 }
 
@@ -269,29 +325,13 @@ func TestPlan_PostgresDirect_DSNPrecedenceAndChildEnv(t *testing.T) {
 
 			for i, plan := range plans {
 				// 1. plan.Env must ALWAYS contain AIP_TEST_POSTGRES_DSN=<effective> and AIP_REQUIRE_POSTGRES=1
-				foundPlanTestDSN := false
-				var planDSNVal string
-				foundPlanRequire := false
-				for _, env := range plan.Env {
-					k, v, ok := strings.Cut(env, "=")
-					if !ok {
-						continue
-					}
-					if strings.EqualFold(k, "AIP_TEST_POSTGRES_DSN") {
-						foundPlanTestDSN = true
-						planDSNVal = v
-					}
-					if strings.EqualFold(k, "AIP_REQUIRE_POSTGRES") && v == "1" {
-						foundPlanRequire = true
-					}
-				}
-
-				if !foundPlanTestDSN {
+				planDSNVals := envValues(plan.Env, "AIP_TEST_POSTGRES_DSN")
+				if len(planDSNVals) == 0 {
 					t.Errorf("plan[%d].Env missing AIP_TEST_POSTGRES_DSN for %s", i, tc.expectedDesc)
-				} else if planDSNVal != tc.wantDSN {
-					t.Errorf("plan[%d].Env AIP_TEST_POSTGRES_DSN = %q, want %q for %s", i, planDSNVal, tc.wantDSN, tc.expectedDesc)
+				} else if planDSNVals[len(planDSNVals)-1] != tc.wantDSN {
+					t.Errorf("plan[%d].Env AIP_TEST_POSTGRES_DSN = %q, want %q for %s", i, planDSNVals[len(planDSNVals)-1], tc.wantDSN, tc.expectedDesc)
 				}
-				if !foundPlanRequire {
+				if vals := envValues(plan.Env, "AIP_REQUIRE_POSTGRES"); len(vals) == 0 || vals[len(vals)-1] != "1" {
 					t.Errorf("plan[%d].Env missing AIP_REQUIRE_POSTGRES=1 for %s", i, tc.expectedDesc)
 				}
 
@@ -301,22 +341,13 @@ func TestPlan_PostgresDirect_DSNPrecedenceAndChildEnv(t *testing.T) {
 					t.Fatalf("plan[%d].Cmd returned nil", i)
 				}
 
-				dsnCount := 0
+				dsnVals := envValues(cmd.Env, "AIP_TEST_POSTGRES_DSN")
+				dsnCount := len(dsnVals)
 				var cmdDSNVal string
-				requireCount := 0
-				for _, env := range cmd.Env {
-					k, v, ok := strings.Cut(env, "=")
-					if !ok {
-						continue
-					}
-					if strings.EqualFold(k, "AIP_TEST_POSTGRES_DSN") {
-						dsnCount++
-						cmdDSNVal = v
-					}
-					if strings.EqualFold(k, "AIP_REQUIRE_POSTGRES") {
-						requireCount++
-					}
+				if dsnCount > 0 {
+					cmdDSNVal = dsnVals[dsnCount-1]
 				}
+				requireCount := len(envValues(cmd.Env, "AIP_REQUIRE_POSTGRES"))
 
 				if dsnCount != 1 {
 					t.Errorf("plan[%d] cmd.Env expected exactly 1 AIP_TEST_POSTGRES_DSN, got %d for %s", i, dsnCount, tc.expectedDesc)
@@ -332,120 +363,95 @@ func TestPlan_PostgresDirect_DSNPrecedenceAndChildEnv(t *testing.T) {
 	}
 }
 
-func TestPlan_AllMode(t *testing.T) {
-	cat := dbparity.DefaultCatalog()
-	expectedPkgs := expectedCatalogPackages(cat)
-
-	plans, err := dbparity.Plan(dbparity.ModeAll, dbparity.PlanOptions{
-		BaseEnv: []string{"AIP_TEST_POSTGRES_DSN=postgres://user:pass@localhost:5432/db"},
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	if len(plans) != len(expectedPkgs)*2 {
-		t.Fatalf("expected %d plans (sqlite + postgres-direct), got %d", len(expectedPkgs)*2, len(plans))
-	}
-
-	// First half is SQLite, second half is PostgresDirect
-	for i := range expectedPkgs {
-		if plans[i].Backend != "sqlite" {
-			t.Errorf("plans[%d] backend = %q, want 'sqlite'", i, plans[i].Backend)
-		}
-	}
-	for i := len(expectedPkgs); i < len(plans); i++ {
-		if plans[i].Backend != "postgres-direct" {
-			t.Errorf("plans[%d] backend = %q, want 'postgres-direct'", i, plans[i].Backend)
-		}
-	}
-}
-
 func TestPlan_ComponentFilter(t *testing.T) {
-	plans, err := dbparity.Plan(dbparity.ModeSQLite, dbparity.PlanOptions{
-		ComponentID: "concurrency-authority",
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	tests := []struct {
+		name             string
+		componentID      string
+		wantLen          int
+		wantFirstComp    string
+		wantFirstPkg     string
+		wantErrSubstring []string
+	}{
+		{
+			name:          "concurrency-authority",
+			componentID:   "concurrency-authority",
+			wantLen:       1,
+			wantFirstComp: "concurrency-authority",
+			wantFirstPkg:  "internal/infra/concurrencyauthority/leasestore",
+		},
+		{
+			name:        "secure-sessions",
+			componentID: "secure-sessions",
+			wantLen:     2,
+		},
+		{
+			name:             "unknownComponent",
+			componentID:      "nonexistent",
+			wantErrSubstring: []string{"unknown component", "concurrency-authority"},
+		},
 	}
-	if len(plans) != 1 {
-		t.Fatalf("expected 1 plan for concurrency-authority, got %d", len(plans))
-	}
-	if plans[0].ComponentID != "concurrency-authority" || plans[0].Package != "internal/infra/concurrencyauthority/leasestore" {
-		t.Errorf("unexpected plan: %+v", plans[0])
-	}
-
-	// secure-sessions has 2 test packages
-	plans, err = dbparity.Plan(dbparity.ModeSQLite, dbparity.PlanOptions{
-		ComponentID: "secure-sessions",
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(plans) != 2 {
-		t.Fatalf("expected 2 plans for secure-sessions, got %d", len(plans))
-	}
-
-	// unknown component returns actionable error
-	_, err = dbparity.Plan(dbparity.ModeSQLite, dbparity.PlanOptions{
-		ComponentID: "nonexistent",
-	})
-	if err == nil {
-		t.Fatal("expected error for nonexistent component")
-	}
-	if !strings.Contains(err.Error(), "unknown component") || !strings.Contains(err.Error(), "concurrency-authority") {
-		t.Errorf("expected actionable error naming valid components, got: %v", err)
-	}
-}
-
-func TestPlan_GoTestFlagsPassthrough(t *testing.T) {
-	flags := []string{"-timeout=5m", "-parallel=4"}
-	plans, err := dbparity.Plan(dbparity.ModeSQLite, dbparity.PlanOptions{
-		GoTestFlags: flags,
-		ComponentID: "concurrency-authority",
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(plans) != 1 {
-		t.Fatalf("expected 1 plan, got %d", len(plans))
-	}
-
-	argsStr := strings.Join(plans[0].Args, " ")
-	if !strings.Contains(argsStr, "-timeout=5m") || !strings.Contains(argsStr, "-parallel=4") {
-		t.Errorf("flags not passed through to args: %s", argsStr)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := dbparity.PlanOptions{ComponentID: tc.componentID}
+			if tc.wantErrSubstring != nil {
+				_, err := dbparity.Plan(dbparity.ModeSQLite, opts)
+				if err == nil {
+					t.Fatal("expected error for nonexistent component")
+				}
+				for _, want := range tc.wantErrSubstring {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("expected actionable error naming valid components, got: %v", err)
+					}
+				}
+				return
+			}
+			plans := mustPlan(t, dbparity.ModeSQLite, opts)
+			if len(plans) != tc.wantLen {
+				t.Fatalf("expected %d plans, got %d", tc.wantLen, len(plans))
+			}
+			if tc.wantFirstComp != "" && (plans[0].ComponentID != tc.wantFirstComp || plans[0].Package != tc.wantFirstPkg) {
+				t.Errorf("unexpected plan: %+v", plans[0])
+			}
+		})
 	}
 }
 
-func TestPlan_GoTestFlagsQuotedGroupPreservation(t *testing.T) {
-	rawFlags := `-run "Test Name" -count=1 -timeout='10m'`
-	parsedFlags, err := dbparity.ParseFlagWords(rawFlags)
-	if err != nil {
-		t.Fatalf("ParseFlagWords failed: %v", err)
-	}
-	plans, err := dbparity.Plan(dbparity.ModeSQLite, dbparity.PlanOptions{
-		GoTestFlags: parsedFlags,
-		ComponentID: "concurrency-authority",
+func TestPlan_GoTestFlags(t *testing.T) {
+	t.Run("passthrough", func(t *testing.T) {
+		plan := mustOnePlan(t, dbparity.ModeSQLite, dbparity.PlanOptions{
+			GoTestFlags: []string{"-timeout=5m", "-parallel=4"},
+			ComponentID: "concurrency-authority",
+		})
+		argsStr := strings.Join(plan.Args, " ")
+		if !strings.Contains(argsStr, "-timeout=5m") || !strings.Contains(argsStr, "-parallel=4") {
+			t.Errorf("flags not passed through to args: %s", argsStr)
+		}
 	})
-	if err != nil {
-		t.Fatalf("Plan failed: %v", err)
-	}
-	if len(plans) != 1 {
-		t.Fatalf("expected 1 plan, got %d", len(plans))
-	}
-	plan := plans[0]
 
-	foundQuotedGroup := false
-	for _, arg := range plan.Args {
-		if arg == "Test Name" {
-			foundQuotedGroup = true
+	t.Run("quotedGroupPreservation", func(t *testing.T) {
+		rawFlags := `-run "Test Name" -count=1 -timeout='10m'`
+		parsedFlags, err := dbparity.ParseFlagWords(rawFlags)
+		if err != nil {
+			t.Fatalf("ParseFlagWords failed: %v", err)
 		}
-		if arg == "Test" || arg == "Name" {
-			t.Errorf("found split individual argument %q in plan.Args: %#v", arg, plan.Args)
+		plan := mustOnePlan(t, dbparity.ModeSQLite, dbparity.PlanOptions{
+			GoTestFlags: parsedFlags,
+			ComponentID: "concurrency-authority",
+		})
+
+		foundQuotedGroup := false
+		for _, arg := range plan.Args {
+			if arg == "Test Name" {
+				foundQuotedGroup = true
+			}
+			if arg == "Test" || arg == "Name" {
+				t.Errorf("found split individual argument %q in plan.Args: %#v", arg, plan.Args)
+			}
 		}
-	}
-	if !foundQuotedGroup {
-		t.Errorf("plan.Args missing preserved grouped argument %q: %#v", "Test Name", plan.Args)
-	}
+		if !foundQuotedGroup {
+			t.Errorf("plan.Args missing preserved grouped argument %q: %#v", "Test Name", plan.Args)
+		}
+	})
 }
 
 func TestPlan_Deduplication(t *testing.T) {
@@ -632,17 +638,10 @@ func TestCommandPlan_Cmd(t *testing.T) {
 		t.Fatal("expected non-nil *exec.Cmd")
 	}
 
-	foundRequire := false
-	foundPath := false
-	for _, e := range cmd.Env {
-		if e == "AIP_REQUIRE_POSTGRES=1" {
-			foundRequire = true
-		}
-		if e == "PATH=/usr/bin" {
-			foundPath = true
-		}
+	if vals := envValues(cmd.Env, "AIP_REQUIRE_POSTGRES"); len(vals) == 0 || vals[len(vals)-1] != "1" {
+		t.Errorf("cmd.Env missing expected vars: %v", cmd.Env)
 	}
-	if !foundRequire || !foundPath {
+	if vals := envValues(cmd.Env, "PATH"); len(vals) == 0 || vals[len(vals)-1] != "/usr/bin" {
 		t.Errorf("cmd.Env missing expected vars: %v", cmd.Env)
 	}
 }
@@ -671,51 +670,25 @@ func TestCommandPlan_Cmd_NormalizesEnvironmentWithoutDuplicates(t *testing.T) {
 		t.Fatal("expected non-nil *exec.Cmd")
 	}
 
-	requireCount := 0
-	var requireVal string
-	dsnCount := 0
-	var dsnVal string
-	pathCount := 0
-	otherCount := 0
-
-	for _, e := range cmd.Env {
-		k, v, ok := strings.Cut(e, "=")
-		if !ok {
-			k = e
-		}
-		switch {
-		case strings.EqualFold(k, "AIP_REQUIRE_POSTGRES"):
-			requireCount++
-			requireVal = v
-		case strings.EqualFold(k, "AIP_TEST_POSTGRES_DSN"):
-			dsnCount++
-			dsnVal = v
-		case strings.EqualFold(k, "PATH"):
-			pathCount++
-		case strings.EqualFold(k, "OTHER_VAR"):
-			otherCount++
-		}
+	requireVals := envValues(cmd.Env, "AIP_REQUIRE_POSTGRES")
+	if len(requireVals) != 1 {
+		t.Errorf("expected exactly 1 AIP_REQUIRE_POSTGRES in cmd.Env, got %d (all env: %v)", len(requireVals), cmd.Env)
+	} else if requireVals[0] != "1" {
+		t.Errorf("expected AIP_REQUIRE_POSTGRES=1 in cmd.Env, got %q", requireVals[0])
 	}
 
-	if requireCount != 1 {
-		t.Errorf("expected exactly 1 AIP_REQUIRE_POSTGRES in cmd.Env, got %d (all env: %v)", requireCount, cmd.Env)
-	}
-	if requireVal != "1" {
-		t.Errorf("expected AIP_REQUIRE_POSTGRES=1 in cmd.Env, got %q", requireVal)
-	}
-
-	if dsnCount != 1 {
-		t.Errorf("expected exactly 1 AIP_TEST_POSTGRES_DSN in cmd.Env, got %d (all env: %v)", dsnCount, cmd.Env)
-	}
-	if dsnVal != "postgres://admin:secret@localhost:5432/admin_db" {
-		t.Errorf("expected AIP_TEST_POSTGRES_DSN to be overridden with admin DSN fallback, got %q", dsnVal)
+	dsnVals := envValues(cmd.Env, "AIP_TEST_POSTGRES_DSN")
+	if len(dsnVals) != 1 {
+		t.Errorf("expected exactly 1 AIP_TEST_POSTGRES_DSN in cmd.Env, got %d (all env: %v)", len(dsnVals), cmd.Env)
+	} else if dsnVals[0] != "postgres://admin:secret@localhost:5432/admin_db" {
+		t.Errorf("expected AIP_TEST_POSTGRES_DSN to be overridden with admin DSN fallback, got %q", dsnVals[0])
 	}
 
-	if pathCount != 1 {
-		t.Errorf("expected PATH to be preserved, got count %d", pathCount)
+	if n := len(envValues(cmd.Env, "PATH")); n != 1 {
+		t.Errorf("expected PATH to be preserved, got count %d", n)
 	}
-	if otherCount != 1 {
-		t.Errorf("expected OTHER_VAR to be preserved, got count %d", otherCount)
+	if n := len(envValues(cmd.Env, "OTHER_VAR")); n != 1 {
+		t.Errorf("expected OTHER_VAR to be preserved, got count %d", n)
 	}
 }
 
@@ -815,27 +788,39 @@ func TestRun_ListMode(t *testing.T) {
 	}
 }
 
-func TestRun_InvalidMode(t *testing.T) {
-	var stdout, stderr strings.Builder
-	err := dbparity.Run(context.Background(), "invalid-mode", dbparity.PlanOptions{}, &stdout, &stderr)
-	if err == nil {
-		t.Fatal("expected error for invalid mode")
+func TestRun_Errors(t *testing.T) {
+	tests := []struct {
+		name          string
+		mode          dbparity.RunnerMode
+		opts          dbparity.PlanOptions
+		wantErrMsg    string
+		wantErrSubstr string
+	}{
+		{
+			name:          "invalidMode",
+			mode:          "invalid-mode",
+			wantErrMsg:    "expected error for invalid mode",
+			wantErrSubstr: "unknown runner mode",
+		},
+		{
+			name:          "componentFilterError",
+			mode:          dbparity.ModeSQLite,
+			opts:          dbparity.PlanOptions{ComponentID: "invalid-comp"},
+			wantErrMsg:    "expected error for invalid component",
+			wantErrSubstr: "unknown component",
+		},
 	}
-	if !strings.Contains(err.Error(), "unknown runner mode") {
-		t.Errorf("expected unknown runner mode error, got: %v", err)
-	}
-}
-
-func TestRun_ComponentFilterError(t *testing.T) {
-	var stdout, stderr strings.Builder
-	err := dbparity.Run(context.Background(), dbparity.ModeSQLite, dbparity.PlanOptions{
-		ComponentID: "invalid-comp",
-	}, &stdout, &stderr)
-	if err == nil {
-		t.Fatal("expected error for invalid component")
-	}
-	if !strings.Contains(err.Error(), "unknown component") {
-		t.Errorf("expected unknown component error, got: %v", err)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr strings.Builder
+			err := dbparity.Run(context.Background(), tc.mode, tc.opts, &stdout, &stderr)
+			if err == nil {
+				t.Fatal(tc.wantErrMsg)
+			}
+			if !strings.Contains(err.Error(), tc.wantErrSubstr) {
+				t.Errorf("expected %s error, got: %v", tc.wantErrSubstr, err)
+			}
+		})
 	}
 }
 
@@ -959,368 +944,251 @@ func TestMapExitStatus(t *testing.T) {
 	}
 }
 
-func TestRun_ErrorPropagation_PreservesExitCode(t *testing.T) {
-	var stdout, stderr strings.Builder
-	stubErr := &stubExitError{code: 42}
-
-	opts := dbparity.PlanOptions{
-		ComponentID: "concurrency-authority",
-		CmdRunner: func(cmd *exec.Cmd) error {
-			return stubErr
-		},
-	}
-
-	err := dbparity.Run(context.Background(), dbparity.ModeSQLite, opts, &stdout, &stderr)
-	if err == nil {
-		t.Fatal("expected Run to return an error")
-	}
-
-	var stepErr *dbparity.RunStepError
-	if !errors.As(err, &stepErr) {
-		t.Fatalf("expected Run to return *RunStepError, got: %T (%v)", err, err)
-	}
-
-	if stepErr.Component != "concurrency-authority" {
-		t.Errorf("stepErr.Component = %q, want 'concurrency-authority'", stepErr.Component)
-	}
-	if stepErr.Backend != "sqlite" {
-		t.Errorf("stepErr.Backend = %q, want 'sqlite'", stepErr.Backend)
-	}
-
-	exitCode := dbparity.MapExitStatus(err)
-	if exitCode != 42 {
-		t.Errorf("dbparity.MapExitStatus(err) = %d, want 42", exitCode)
-	}
-}
-
-func TestRun_ErrorPropagation_PreservesContextCanceled(t *testing.T) {
-	var stdout, stderr strings.Builder
-
-	opts := dbparity.PlanOptions{
-		ComponentID: "concurrency-authority",
-		CmdRunner: func(cmd *exec.Cmd) error {
-			return context.Canceled
-		},
-	}
-
-	err := dbparity.Run(context.Background(), dbparity.ModeSQLite, opts, &stdout, &stderr)
-	if err == nil {
-		t.Fatal("expected Run to return an error")
-	}
-
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("expected errors.Is(err, context.Canceled) to be true, got: %v", err)
-	}
-
-	exitCode := dbparity.MapExitStatus(err)
-	if exitCode != 130 {
-		t.Errorf("dbparity.MapExitStatus(err) = %d, want 130", exitCode)
-	}
-}
-
-func TestRun_ErrorPropagation_ContextCancellationWithExitCoder(t *testing.T) {
-	// Scenario A: cancel the parent context then have CmdRunner return an *exec.ExitError-like ExitCoder;
-	// assert errors.Is(err, context.Canceled) == true, MapExitStatus == 130, and RunStepError metadata is preserved.
-	t.Run("canceled context with exit coder wraps context.Canceled", func(t *testing.T) {
-		var stdout, stderr strings.Builder
-		ctx, cancel := context.WithCancel(context.Background())
-
-		stubErr := &stubExitError{code: 1, msg: "signal: killed"}
-		opts := dbparity.PlanOptions{
-			ComponentID: "concurrency-authority",
-			CmdRunner: func(cmd *exec.Cmd) error {
-				cancel()
-				<-ctx.Done()
-				return stubErr
-			},
-		}
-
-		err := dbparity.Run(ctx, dbparity.ModeSQLite, opts, &stdout, &stderr)
-		if err == nil {
-			t.Fatal("expected Run to return an error")
-		}
-
-		var stepErr *dbparity.RunStepError
-		if !errors.As(err, &stepErr) {
-			t.Fatalf("expected Run to return *RunStepError, got: %T (%v)", err, err)
-		}
-		if stepErr.Component != "concurrency-authority" {
-			t.Errorf("stepErr.Component = %q, want 'concurrency-authority'", stepErr.Component)
-		}
-		if stepErr.Backend != "sqlite" {
-			t.Errorf("stepErr.Backend = %q, want 'sqlite'", stepErr.Backend)
-		}
-
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("expected errors.Is(err, context.Canceled) to be true, got: %v", err)
-		}
-		if stepErr.Err != context.Canceled {
-			t.Errorf("stepErr.Err = %v, want context.Canceled", stepErr.Err)
-		}
-
-		exitCode := dbparity.MapExitStatus(err)
-		if exitCode != 130 {
-			t.Errorf("dbparity.MapExitStatus(err) = %d, want 130", exitCode)
-		}
-	})
-
-	// Scenario B: ctx alive + failing ExitCoder -> errors.Is false and exact code preserved.
-	t.Run("alive context with failing exit coder preserves exit code and is not canceled", func(t *testing.T) {
-		var stdout, stderr strings.Builder
-		ctx := context.Background()
-
-		stubErr := &stubExitError{code: 42, msg: "exit status 42"}
-		opts := dbparity.PlanOptions{
-			ComponentID: "concurrency-authority",
-			CmdRunner: func(cmd *exec.Cmd) error {
-				return stubErr
-			},
-		}
-
-		err := dbparity.Run(ctx, dbparity.ModeSQLite, opts, &stdout, &stderr)
-		if err == nil {
-			t.Fatal("expected Run to return an error")
-		}
-
-		var stepErr *dbparity.RunStepError
-		if !errors.As(err, &stepErr) {
-			t.Fatalf("expected Run to return *RunStepError, got: %T (%v)", err, err)
-		}
-		if stepErr.Component != "concurrency-authority" {
-			t.Errorf("stepErr.Component = %q, want 'concurrency-authority'", stepErr.Component)
-		}
-		if stepErr.Backend != "sqlite" {
-			t.Errorf("stepErr.Backend = %q, want 'sqlite'", stepErr.Backend)
-		}
-
-		if errors.Is(err, context.Canceled) {
-			t.Errorf("expected errors.Is(err, context.Canceled) to be false")
-		}
-
-		exitCode := dbparity.MapExitStatus(err)
-		if exitCode != 42 {
-			t.Errorf("dbparity.MapExitStatus(err) = %d, want 42", exitCode)
-		}
-	})
-}
-
-func TestPlan_PostgresDirect_MissingDSN_FailsImmediately(t *testing.T) {
-	testCases := []struct {
-		name    string
-		baseEnv []string
+func TestRun_ErrorPropagation(t *testing.T) {
+	tests := []struct {
+		name                string
+		setup               func() (context.Context, func(cmd *exec.Cmd) error)
+		wantStepErr         bool
+		checkCanceled       bool
+		wantCanceled        bool
+		wantStepErrCanceled bool
+		wantExit            int
 	}{
 		{
-			name:    "scrubbed empty environment",
-			baseEnv: []string{},
+			name: "preservesExitCode",
+			setup: func() (context.Context, func(cmd *exec.Cmd) error) {
+				stubErr := &stubExitError{code: 42}
+				return context.Background(), func(cmd *exec.Cmd) error { return stubErr }
+			},
+			wantStepErr: true,
+			wantExit:    42,
 		},
 		{
-			name:    "unrelated environment variables only",
-			baseEnv: []string{"PATH=/usr/bin", "FOO=BAR", "USER=tester"},
+			name: "preservesContextCanceled",
+			setup: func() (context.Context, func(cmd *exec.Cmd) error) {
+				return context.Background(), func(cmd *exec.Cmd) error { return context.Canceled }
+			},
+			checkCanceled: true,
+			wantCanceled:  true,
+			wantExit:      130,
 		},
 		{
-			name:    "whitespace only DSN environment variables",
-			baseEnv: []string{"AIP_TEST_POSTGRES_DSN=   ", "AIP_TEST_POSTGRES_ADMIN_DSN=\t \n", "AIP_MANAGED_POSTGRES_DSN=  "},
+			name: "canceledContextWithExitCoder",
+			setup: func() (context.Context, func(cmd *exec.Cmd) error) {
+				ctx, cancel := context.WithCancel(context.Background())
+				stubErr := &stubExitError{code: 1, msg: "signal: killed"}
+				return ctx, func(cmd *exec.Cmd) error {
+					cancel()
+					<-ctx.Done()
+					return stubErr
+				}
+			},
+			wantStepErr:         true,
+			checkCanceled:       true,
+			wantCanceled:        true,
+			wantStepErrCanceled: true,
+			wantExit:            130,
+		},
+		{
+			name: "aliveContextWithExitCoder",
+			setup: func() (context.Context, func(cmd *exec.Cmd) error) {
+				stubErr := &stubExitError{code: 42, msg: "exit status 42"}
+				return context.Background(), func(cmd *exec.Cmd) error { return stubErr }
+			},
+			wantStepErr:   true,
+			checkCanceled: true,
+			wantCanceled:  false,
+			wantExit:      42,
 		},
 	}
-
-	for _, tc := range testCases {
+	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr strings.Builder
+			ctx, runner := tc.setup()
 			opts := dbparity.PlanOptions{
-				BaseEnv: tc.baseEnv,
+				ComponentID: "concurrency-authority",
+				CmdRunner:   runner,
 			}
-			plans, err := dbparity.Plan(dbparity.ModePostgresDirect, opts)
+			err := dbparity.Run(ctx, dbparity.ModeSQLite, opts, &stdout, &stderr)
 			if err == nil {
-				t.Fatalf("expected Plan(ModePostgresDirect) to fail without DSN, got plans: %+v", plans)
+				t.Fatal("expected Run to return an error")
 			}
-			if len(plans) != 0 {
-				t.Errorf("expected 0 plans on error, got %d", len(plans))
+			if tc.wantStepErr {
+				var stepErr *dbparity.RunStepError
+				if !errors.As(err, &stepErr) {
+					t.Fatalf("expected Run to return *RunStepError, got: %T (%v)", err, err)
+				}
+				if stepErr.Component != "concurrency-authority" {
+					t.Errorf("stepErr.Component = %q, want 'concurrency-authority'", stepErr.Component)
+				}
+				if stepErr.Backend != "sqlite" {
+					t.Errorf("stepErr.Backend = %q, want 'sqlite'", stepErr.Backend)
+				}
+				if tc.wantStepErrCanceled && stepErr.Err != context.Canceled {
+					t.Errorf("stepErr.Err = %v, want context.Canceled", stepErr.Err)
+				}
 			}
+			if tc.checkCanceled {
+				isCanceled := errors.Is(err, context.Canceled)
+				if tc.wantCanceled && !isCanceled {
+					t.Fatalf("expected errors.Is(err, context.Canceled) to be true, got: %v", err)
+				}
+				if !tc.wantCanceled && isCanceled {
+					t.Errorf("expected errors.Is(err, context.Canceled) to be false")
+				}
+			}
+			if exitCode := dbparity.MapExitStatus(err); exitCode != tc.wantExit {
+				t.Errorf("dbparity.MapExitStatus(err) = %d, want %d", exitCode, tc.wantExit)
+			}
+		})
+	}
+}
 
+func TestMissingDSN(t *testing.T) {
+	dsnVars := []string{"AIP_TEST_POSTGRES_DSN", "AIP_TEST_POSTGRES_ADMIN_DSN", "AIP_MANAGED_POSTGRES_DSN"}
+	tests := []struct {
+		name             string
+		mode             dbparity.RunnerMode
+		useRun           bool
+		baseEnv          []string
+		wantErrSubstring []string
+		checkNoLeak      bool
+	}{
+		{
+			name:             "planPostgresDirect_scrubbedEmpty",
+			mode:             dbparity.ModePostgresDirect,
+			baseEnv:          []string{},
+			wantErrSubstring: dsnVars,
+			checkNoLeak:      true,
+		},
+		{
+			name:             "planPostgresDirect_unrelatedEnv",
+			mode:             dbparity.ModePostgresDirect,
+			baseEnv:          []string{"PATH=/usr/bin", "FOO=BAR", "USER=tester"},
+			wantErrSubstring: dsnVars,
+			checkNoLeak:      true,
+		},
+		{
+			name: "planPostgresDirect_whitespaceDSNs",
+			mode: dbparity.ModePostgresDirect,
+			baseEnv: []string{
+				"AIP_TEST_POSTGRES_DSN=   ",
+				"AIP_TEST_POSTGRES_ADMIN_DSN=\t \n",
+				"AIP_MANAGED_POSTGRES_DSN=  ",
+			},
+			wantErrSubstring: dsnVars,
+			checkNoLeak:      true,
+		},
+		{
+			name:             "planAll",
+			mode:             dbparity.ModeAll,
+			baseEnv:          []string{},
+			wantErrSubstring: []string{"AIP_TEST_POSTGRES_DSN"},
+		},
+		{
+			name:             "runPostgresDirect_noCommandInvocation",
+			mode:             dbparity.ModePostgresDirect,
+			useRun:           true,
+			baseEnv:          []string{},
+			wantErrSubstring: []string{"AIP_TEST_POSTGRES_DSN"},
+		},
+		{
+			name:             "runAll_noCommandInvocation",
+			mode:             dbparity.ModeAll,
+			useRun:           true,
+			baseEnv:          []string{},
+			wantErrSubstring: []string{"AIP_TEST_POSTGRES_DSN"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var err error
+			if tc.useRun {
+				var stdout, stderr strings.Builder
+				cmdInvocationCount := 0
+				opts := dbparity.PlanOptions{
+					BaseEnv: tc.baseEnv,
+					CmdRunner: func(cmd *exec.Cmd) error {
+						cmdInvocationCount++
+						return nil
+					},
+				}
+				err = dbparity.Run(context.Background(), tc.mode, opts, &stdout, &stderr)
+				if err == nil {
+					t.Fatal("expected Run to fail without DSN")
+				}
+				if cmdInvocationCount != 0 {
+					t.Fatalf("expected 0 commands invoked when DSN is missing, got %d", cmdInvocationCount)
+				}
+			} else {
+				var plans []dbparity.CommandPlan
+				plans, err = dbparity.Plan(tc.mode, dbparity.PlanOptions{BaseEnv: tc.baseEnv})
+				if err == nil {
+					t.Fatalf("expected Plan to fail without DSN, got plans: %+v", plans)
+				}
+				if len(plans) != 0 {
+					t.Errorf("expected 0 plans on error, got %d", len(plans))
+				}
+			}
 			errMsg := err.Error()
-			// Must name the accepted environment variables
-			if !strings.Contains(errMsg, "AIP_TEST_POSTGRES_DSN") {
-				t.Errorf("error message %q should name AIP_TEST_POSTGRES_DSN", errMsg)
+			for _, want := range tc.wantErrSubstring {
+				if !strings.Contains(errMsg, want) {
+					t.Errorf("error message %q should name %s", errMsg, want)
+				}
 			}
-			if !strings.Contains(errMsg, "AIP_TEST_POSTGRES_ADMIN_DSN") {
-				t.Errorf("error message %q should name AIP_TEST_POSTGRES_ADMIN_DSN", errMsg)
-			}
-			if !strings.Contains(errMsg, "AIP_MANAGED_POSTGRES_DSN") {
-				t.Errorf("error message %q should name AIP_MANAGED_POSTGRES_DSN", errMsg)
-			}
-			// Must be actionable and secret-safe
-			if strings.Contains(errMsg, "password=") || strings.Contains(errMsg, "postgres://") {
+			if tc.checkNoLeak && (strings.Contains(errMsg, "password=") || strings.Contains(errMsg, "postgres://")) {
 				t.Errorf("error message leaked secret or DSN: %q", errMsg)
 			}
 		})
 	}
 }
 
-func TestPlan_AllMode_MissingDSN_FailsImmediately(t *testing.T) {
-	opts := dbparity.PlanOptions{
-		BaseEnv: []string{},
-	}
-	plans, err := dbparity.Plan(dbparity.ModeAll, opts)
-	if err == nil {
-		t.Fatalf("expected Plan(ModeAll) to fail immediately without DSN, got plans: %+v", plans)
-	}
-	if len(plans) != 0 {
-		t.Errorf("expected 0 plans on error, got %d", len(plans))
-	}
-	errMsg := err.Error()
-	if !strings.Contains(errMsg, "AIP_TEST_POSTGRES_DSN") {
-		t.Errorf("error message %q should name AIP_TEST_POSTGRES_DSN", errMsg)
-	}
-}
-
-func TestRun_PostgresDirect_MissingDSN_NoCommandInvocation(t *testing.T) {
-	var stdout, stderr strings.Builder
-	var cmdInvocationCount int
-
-	opts := dbparity.PlanOptions{
-		BaseEnv: []string{},
-		CmdRunner: func(cmd *exec.Cmd) error {
-			cmdInvocationCount++
-			return nil
+func TestPlan_PostgresDirect_Aliases(t *testing.T) {
+	tests := []struct {
+		name            string
+		baseEnv         []string
+		wantInjectedDSN string
+	}{
+		{
+			name:    "runtime DSN alias",
+			baseEnv: []string{"AIP_TEST_POSTGRES_DSN=postgres://app:secret@localhost:5432/appdb"},
+		},
+		{
+			name:    "legacy managed DSN alias",
+			baseEnv: []string{"AIP_MANAGED_POSTGRES_DSN=postgres://legacy:secret@localhost:5432/legacydb"},
+		},
+		{
+			name:            "admin DSN fallback alias injects runtime DSN",
+			baseEnv:         []string{"AIP_TEST_POSTGRES_ADMIN_DSN=postgres://admin:secret@localhost:5432/admindb"},
+			wantInjectedDSN: "postgres://admin:secret@localhost:5432/admindb",
+		},
+		{
+			name:    "lowercase_runtime_dsn",
+			baseEnv: []string{"aip_test_postgres_dsn=postgres://user:pass@localhost:5432/db"},
+		},
+		{
+			name:            "mixed_case_admin_dsn_injects_runtime",
+			baseEnv:         []string{"Aip_Test_Postgres_Admin_Dsn=postgres://admin:pass@localhost:5432/admin"},
+			wantInjectedDSN: "postgres://admin:pass@localhost:5432/admin",
+		},
+		{
+			name:    "mixed_case_legacy_managed_dsn",
+			baseEnv: []string{"aip_managed_postgres_dsn=postgres://legacy:pass@localhost:5432/legacy"},
 		},
 	}
-
-	err := dbparity.Run(context.Background(), dbparity.ModePostgresDirect, opts, &stdout, &stderr)
-	if err == nil {
-		t.Fatal("expected Run(ModePostgresDirect) to fail without DSN")
-	}
-
-	if cmdInvocationCount != 0 {
-		t.Fatalf("expected 0 commands invoked when DSN is missing, got %d", cmdInvocationCount)
-	}
-
-	errMsg := err.Error()
-	if !strings.Contains(errMsg, "AIP_TEST_POSTGRES_DSN") {
-		t.Errorf("error message %q should name AIP_TEST_POSTGRES_DSN", errMsg)
-	}
-}
-
-func TestRun_AllMode_MissingDSN_NoCommandInvocation(t *testing.T) {
-	var stdout, stderr strings.Builder
-	var cmdInvocationCount int
-
-	opts := dbparity.PlanOptions{
-		BaseEnv: []string{},
-		CmdRunner: func(cmd *exec.Cmd) error {
-			cmdInvocationCount++
-			return nil
-		},
-	}
-
-	err := dbparity.Run(context.Background(), dbparity.ModeAll, opts, &stdout, &stderr)
-	if err == nil {
-		t.Fatal("expected Run(ModeAll) to fail without DSN")
-	}
-
-	if cmdInvocationCount != 0 {
-		t.Fatalf("expected 0 commands invoked when DSN is missing in all mode (not even SQLite should run), got %d", cmdInvocationCount)
-	}
-
-	errMsg := err.Error()
-	if !strings.Contains(errMsg, "AIP_TEST_POSTGRES_DSN") {
-		t.Errorf("error message %q should name AIP_TEST_POSTGRES_DSN", errMsg)
-	}
-}
-
-func TestPlan_PostgresDirect_AcceptedAliases(t *testing.T) {
-	t.Run("runtime DSN alias", func(t *testing.T) {
-		opts := dbparity.PlanOptions{
-			BaseEnv: []string{"AIP_TEST_POSTGRES_DSN=postgres://app:secret@localhost:5432/appdb"},
-		}
-		plans, err := dbparity.Plan(dbparity.ModePostgresDirect, opts)
-		if err != nil {
-			t.Fatalf("unexpected error with AIP_TEST_POSTGRES_DSN: %v", err)
-		}
-		if len(plans) == 0 {
-			t.Fatal("expected non-empty plans")
-		}
-	})
-
-	t.Run("legacy managed DSN alias", func(t *testing.T) {
-		opts := dbparity.PlanOptions{
-			BaseEnv: []string{"AIP_MANAGED_POSTGRES_DSN=postgres://legacy:secret@localhost:5432/legacydb"},
-		}
-		plans, err := dbparity.Plan(dbparity.ModePostgresDirect, opts)
-		if err != nil {
-			t.Fatalf("unexpected error with AIP_MANAGED_POSTGRES_DSN: %v", err)
-		}
-		if len(plans) == 0 {
-			t.Fatal("expected non-empty plans")
-		}
-	})
-
-	t.Run("admin DSN fallback alias injects runtime DSN", func(t *testing.T) {
-		adminDSN := "postgres://admin:secret@localhost:5432/admindb"
-		opts := dbparity.PlanOptions{
-			BaseEnv: []string{"AIP_TEST_POSTGRES_ADMIN_DSN=" + adminDSN},
-		}
-		plans, err := dbparity.Plan(dbparity.ModePostgresDirect, opts)
-		if err != nil {
-			t.Fatalf("unexpected error with AIP_TEST_POSTGRES_ADMIN_DSN: %v", err)
-		}
-		if len(plans) == 0 {
-			t.Fatal("expected non-empty plans")
-		}
-		foundFallback := false
-		for _, env := range plans[0].Env {
-			if env == "AIP_TEST_POSTGRES_DSN="+adminDSN {
-				foundFallback = true
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			plans, err := dbparity.Plan(dbparity.ModePostgresDirect, dbparity.PlanOptions{BaseEnv: tc.baseEnv})
+			if err != nil {
+				t.Fatalf("unexpected Plan error: %v", err)
 			}
-		}
-		if !foundFallback {
-			t.Errorf("expected plan.Env to contain AIP_TEST_POSTGRES_DSN fallback to admin DSN, got: %v", plans[0].Env)
-		}
-	})
-}
-
-func TestPlan_PostgresDirect_ExactSelectorWithoutSkip(t *testing.T) {
-	opts := dbparity.PlanOptions{
-		BaseEnv: []string{"AIP_TEST_POSTGRES_DSN=postgres://user:pass@localhost:5432/db"},
-	}
-	plans, err := dbparity.Plan(dbparity.ModePostgresDirect, opts)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	for i, plan := range plans {
-		argsStr := strings.Join(plan.Args, " ")
-		if !strings.Contains(argsStr, "-run ^TestDBParity_PostgresDirect$") {
-			t.Errorf("plan[%d] missing exact direct run selector: %s", i, argsStr)
-		}
-		if slices.Contains(plan.Args, "-skip") || strings.Contains(argsStr, "Pooled") {
-			t.Errorf("plan[%d] direct plan must not contain -skip or Pooled flags: %s", i, argsStr)
-		}
-		if !strings.Contains(argsStr, "-tags=integration") {
-			t.Errorf("plan[%d] missing integration build tag: %s", i, argsStr)
-		}
-	}
-}
-
-func TestPlan_SQLiteAndList_DoNotRequireDSN(t *testing.T) {
-	opts := dbparity.PlanOptions{
-		BaseEnv: []string{}, // Scrubbed environment
-	}
-
-	// SQLite mode succeeds without any PostgreSQL DSN
-	sqlitePlans, err := dbparity.Plan(dbparity.ModeSQLite, opts)
-	if err != nil {
-		t.Fatalf("Plan(ModeSQLite) should succeed with empty baseEnv, got: %v", err)
-	}
-	if len(sqlitePlans) == 0 {
-		t.Fatal("Plan(ModeSQLite) returned 0 plans")
-	}
-
-	// List mode succeeds without any PostgreSQL DSN
-	listPlans, err := dbparity.Plan(dbparity.ModeList, opts)
-	if err != nil {
-		t.Fatalf("Plan(ModeList) should succeed with empty baseEnv, got: %v", err)
-	}
-	if len(listPlans) != 0 {
-		t.Fatalf("Plan(ModeList) should return 0 plans, got %d", len(listPlans))
+			if len(plans) == 0 {
+				t.Fatal("expected non-empty plans")
+			}
+			if tc.wantInjectedDSN != "" && !slices.Contains(plans[0].Env, "AIP_TEST_POSTGRES_DSN="+tc.wantInjectedDSN) {
+				t.Errorf("expected plan.Env to contain AIP_TEST_POSTGRES_DSN fallback to %q, got: %v", tc.wantInjectedDSN, plans[0].Env)
+			}
+		})
 	}
 }
 
@@ -1427,11 +1295,18 @@ func validatePostgresDirectWrapperAST(files []*ast.File) error {
 	return nil
 }
 
-func TestValidatePostgresDirectWrapper_RejectsPooledGate(t *testing.T) {
-	fset := token.NewFileSet()
-
-	t.Run("direct_pooled_gate_call_rejected", func(t *testing.T) {
-		src := `package testpkg_test
+func TestValidatePostgresDirectWrapper(t *testing.T) {
+	tests := []struct {
+		name             string
+		filename         string
+		src              string
+		wantErrMsg       string
+		wantErrSubstring string
+	}{
+		{
+			name:     "direct_pooled_gate_call_rejected",
+			filename: "dbparity_postgres_test.go",
+			src: `package testpkg_test
 import (
 	"testing"
 	"github.com/aiproxer/aiproxer/internal/testkit"
@@ -1441,22 +1316,14 @@ func TestDBParity_PostgresDirect(t *testing.T) {
 	_ = adminDSN
 	_ = runtimeDSN
 }
-`
-		f, err := parser.ParseFile(fset, "dbparity_postgres_test.go", src, 0)
-		if err != nil {
-			t.Fatalf("parse failed: %v", err)
-		}
-		err = validatePostgresDirectWrapperAST([]*ast.File{f})
-		if err == nil {
-			t.Fatal("expected validation to reject wrapper calling SkipUnlessPostgresPooled directly")
-		}
-		if !strings.Contains(err.Error(), "SkipUnlessPostgresPooled") {
-			t.Errorf("expected error mentioning SkipUnlessPostgresPooled, got: %v", err)
-		}
-	})
-
-	t.Run("helper_pooled_gate_call_rejected", func(t *testing.T) {
-		src := `package testpkg_test
+`,
+			wantErrMsg:       "expected validation to reject wrapper calling SkipUnlessPostgresPooled directly",
+			wantErrSubstring: "SkipUnlessPostgresPooled",
+		},
+		{
+			name:     "helper_pooled_gate_call_rejected",
+			filename: "dbparity_postgres_test.go",
+			src: `package testpkg_test
 import (
 	"testing"
 	"github.com/aiproxer/aiproxer/internal/testkit"
@@ -1467,64 +1334,36 @@ func setupPooled(t *testing.T) {
 func TestDBParity_PostgresDirect(t *testing.T) {
 	setupPooled(t)
 }
-`
-		f, err := parser.ParseFile(fset, "dbparity_postgres_test.go", src, 0)
-		if err != nil {
-			t.Fatalf("parse failed: %v", err)
-		}
-		err = validatePostgresDirectWrapperAST([]*ast.File{f})
-		if err == nil {
-			t.Fatal("expected validation to reject wrapper delegating to helper calling SkipUnlessPostgresPooled")
-		}
-		if !strings.Contains(err.Error(), "SkipUnlessPostgresPooled") {
-			t.Errorf("expected error mentioning SkipUnlessPostgresPooled, got: %v", err)
-		}
-	})
-
-	t.Run("missing_wrapper_rejected", func(t *testing.T) {
-		src := `package testpkg_test
+`,
+			wantErrMsg:       "expected validation to reject wrapper delegating to helper calling SkipUnlessPostgresPooled",
+			wantErrSubstring: "SkipUnlessPostgresPooled",
+		},
+		{
+			name:     "missing_wrapper_rejected",
+			filename: "other_test.go",
+			src: `package testpkg_test
 import "testing"
 func TestOtherThing(t *testing.T) {}
-`
-		f, err := parser.ParseFile(fset, "other_test.go", src, 0)
-		if err != nil {
-			t.Fatalf("parse failed: %v", err)
-		}
-		err = validatePostgresDirectWrapperAST([]*ast.File{f})
-		if err == nil {
-			t.Fatal("expected validation to fail when TestDBParity_PostgresDirect is missing")
-		}
-		if !strings.Contains(err.Error(), "missing canonical") {
-			t.Errorf("expected missing canonical error, got: %v", err)
-		}
-	})
-
-	t.Run("no_gate_call_rejected", func(t *testing.T) {
-		src := `package testpkg_test
+`,
+			wantErrMsg:       "expected validation to fail when TestDBParity_PostgresDirect is missing",
+			wantErrSubstring: "missing canonical",
+		},
+		{
+			name:     "no_gate_call_rejected",
+			filename: "dbparity_postgres_test.go",
+			src: `package testpkg_test
 import "testing"
 func TestDBParity_PostgresDirect(t *testing.T) {
 	t.Log("no gate call here")
 }
-`
-		f, err := parser.ParseFile(fset, "dbparity_postgres_test.go", src, 0)
-		if err != nil {
-			t.Fatalf("parse failed: %v", err)
-		}
-		err = validatePostgresDirectWrapperAST([]*ast.File{f})
-		if err == nil {
-			t.Fatal("expected validation to fail when TestDBParity_PostgresDirect does not call SkipUnlessPostgres")
-		}
-		if !strings.Contains(err.Error(), "does not invoke SkipUnlessPostgres") {
-			t.Errorf("expected error about missing SkipUnlessPostgres call, got: %v", err)
-		}
-	})
-}
-
-func TestValidatePostgresDirectWrapper_AcceptsValidDirectWrappers(t *testing.T) {
-	fset := token.NewFileSet()
-
-	t.Run("direct_call_accepted", func(t *testing.T) {
-		src := `package testpkg_test
+`,
+			wantErrMsg:       "expected validation to fail when TestDBParity_PostgresDirect does not call SkipUnlessPostgres",
+			wantErrSubstring: "does not invoke SkipUnlessPostgres",
+		},
+		{
+			name:     "direct_call_accepted",
+			filename: "dbparity_postgres_test.go",
+			src: `package testpkg_test
 import (
 	"testing"
 	"github.com/aiproxer/aiproxer/internal/testkit"
@@ -1533,18 +1372,12 @@ func TestDBParity_PostgresDirect(t *testing.T) {
 	dsn := testkit.SkipUnlessPostgres(t)
 	_ = dsn
 }
-`
-		f, err := parser.ParseFile(fset, "dbparity_postgres_test.go", src, 0)
-		if err != nil {
-			t.Fatalf("parse failed: %v", err)
-		}
-		if err := validatePostgresDirectWrapperAST([]*ast.File{f}); err != nil {
-			t.Errorf("expected valid direct wrapper to pass, got: %v", err)
-		}
-	})
-
-	t.Run("helper_delegation_accepted", func(t *testing.T) {
-		src := `package testpkg_test
+`,
+		},
+		{
+			name:     "helper_delegation_accepted",
+			filename: "dbparity_postgres_test.go",
+			src: `package testpkg_test
 import (
 	"testing"
 	"github.com/aiproxer/aiproxer/internal/testkit"
@@ -1556,15 +1389,31 @@ func TestDBParity_PostgresDirect(t *testing.T) {
 	dsn := setupDirect(t)
 	_ = dsn
 }
-`
-		f, err := parser.ParseFile(fset, "dbparity_postgres_test.go", src, 0)
-		if err != nil {
-			t.Fatalf("parse failed: %v", err)
-		}
-		if err := validatePostgresDirectWrapperAST([]*ast.File{f}); err != nil {
-			t.Errorf("expected helper delegation to pass, got: %v", err)
-		}
-	})
+`,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fset := token.NewFileSet()
+			f, err := parser.ParseFile(fset, tc.filename, tc.src, 0)
+			if err != nil {
+				t.Fatalf("parse failed: %v", err)
+			}
+			err = validatePostgresDirectWrapperAST([]*ast.File{f})
+			if tc.wantErrSubstring != "" {
+				if err == nil {
+					t.Fatal(tc.wantErrMsg)
+				}
+				if !strings.Contains(err.Error(), tc.wantErrSubstring) {
+					t.Errorf("expected error mentioning %q, got: %v", tc.wantErrSubstring, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Errorf("expected valid direct wrapper to pass, got: %v", err)
+			}
+		})
+	}
 }
 
 func TestPostgresDirect_AllCatalogPackagesUseDirectGate(t *testing.T) {
@@ -1598,92 +1447,60 @@ func TestPostgresDirect_AllCatalogPackagesUseDirectGate(t *testing.T) {
 	}
 }
 
-func TestPlan_PostgresDirect_MixedCaseBaseEnv(t *testing.T) {
-	t.Run("lowercase_runtime_dsn", func(t *testing.T) {
-		opts := dbparity.PlanOptions{
-			BaseEnv: []string{"aip_test_postgres_dsn=postgres://user:pass@localhost:5432/db"},
-		}
-		plans, err := dbparity.Plan(dbparity.ModePostgresDirect, opts)
-		if err != nil {
-			t.Fatalf("expected lowercase aip_test_postgres_dsn to pass preflight, got error: %v", err)
-		}
-		if len(plans) == 0 {
-			t.Fatal("expected plans to be generated for lowercase aip_test_postgres_dsn")
-		}
-	})
-
-	t.Run("mixed_case_admin_dsn_injects_runtime", func(t *testing.T) {
-		opts := dbparity.PlanOptions{
-			BaseEnv: []string{"Aip_Test_Postgres_Admin_Dsn=postgres://admin:pass@localhost:5432/admin"},
-		}
-		plans, err := dbparity.Plan(dbparity.ModePostgresDirect, opts)
-		if err != nil {
-			t.Fatalf("expected mixed-case Aip_Test_Postgres_Admin_Dsn to pass preflight, got error: %v", err)
-		}
-		if len(plans) == 0 {
-			t.Fatal("expected plans to be generated")
-		}
-		if !slices.Contains(plans[0].Env, "AIP_TEST_POSTGRES_DSN=postgres://admin:pass@localhost:5432/admin") {
-			t.Errorf("expected plans[0].Env to contain injected runtime DSN from mixed-case admin DSN, got: %v", plans[0].Env)
-		}
-	})
-
-	t.Run("mixed_case_legacy_managed_dsn", func(t *testing.T) {
-		opts := dbparity.PlanOptions{
-			BaseEnv: []string{"aip_managed_postgres_dsn=postgres://legacy:pass@localhost:5432/legacy"},
-		}
-		plans, err := dbparity.Plan(dbparity.ModePostgresDirect, opts)
-		if err != nil {
-			t.Fatalf("expected mixed-case aip_managed_postgres_dsn to pass preflight, got error: %v", err)
-		}
-		if len(plans) == 0 {
-			t.Fatal("expected plans to be generated")
-		}
-	})
-}
-
 func TestPlan_PostgresDirect_DuplicateAliasesAndPrecedence(t *testing.T) {
-	t.Run("duplicate_aliases_latest_wins", func(t *testing.T) {
-		opts := dbparity.PlanOptions{
-			BaseEnv: []string{
+	tests := []struct {
+		name        string
+		baseEnv     []string
+		wantErr     bool
+		wantDSN     string
+		forbidInErr string
+	}{
+		{
+			name: "duplicate_aliases_latest_wins",
+			baseEnv: []string{
 				"AIP_TEST_POSTGRES_DSN=postgres://first:pass@localhost:5432/first",
 				"aip_test_postgres_dsn=postgres://second:pass@localhost:5432/second",
 			},
-		}
-		plans, err := dbparity.Plan(dbparity.ModePostgresDirect, opts)
-		if err != nil {
-			t.Fatalf("unexpected Plan error: %v", err)
-		}
-		cmd := plans[0].Cmd(context.Background(), opts.BaseEnv)
-		count := 0
-		for _, envVar := range cmd.Env {
-			if strings.HasPrefix(strings.ToUpper(envVar), "AIP_TEST_POSTGRES_DSN=") {
-				count++
-				if envVar != "AIP_TEST_POSTGRES_DSN=postgres://second:pass@localhost:5432/second" {
-					t.Errorf("expected effective value to be second DSN with canonical key, got: %s", envVar)
-				}
-			}
-		}
-		if count != 1 {
-			t.Errorf("expected exactly 1 AIP_TEST_POSTGRES_DSN in cmd.Env, got %d", count)
-		}
-	})
-
-	t.Run("duplicate_aliases_latest_cleared_fails_preflight", func(t *testing.T) {
-		opts := dbparity.PlanOptions{
-			BaseEnv: []string{
+			wantDSN: "AIP_TEST_POSTGRES_DSN=postgres://second:pass@localhost:5432/second",
+		},
+		{
+			name: "duplicate_aliases_latest_cleared_fails_preflight",
+			baseEnv: []string{
 				"aip_test_postgres_dsn=postgres://first:secret_password@localhost:5432/first",
 				"AIP_TEST_POSTGRES_DSN=",
 			},
-		}
-		_, err := dbparity.Plan(dbparity.ModePostgresDirect, opts)
-		if err == nil {
-			t.Fatal("expected Plan to fail when latest duplicate alias is empty")
-		}
-		if strings.Contains(err.Error(), "secret_password") {
-			t.Errorf("preflight error leaked DSN credentials: %s", err.Error())
-		}
-	})
+			wantErr:     true,
+			forbidInErr: "secret_password",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := dbparity.PlanOptions{BaseEnv: tc.baseEnv}
+			plans, err := dbparity.Plan(dbparity.ModePostgresDirect, opts)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("expected Plan to fail when latest duplicate alias is empty")
+				}
+				if strings.Contains(err.Error(), tc.forbidInErr) {
+					t.Errorf("preflight error leaked DSN credentials: %s", err.Error())
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected Plan error: %v", err)
+			}
+			cmd := plans[0].Cmd(context.Background(), opts.BaseEnv)
+			vals := envValues(cmd.Env, "AIP_TEST_POSTGRES_DSN")
+			for _, v := range vals {
+				if "AIP_TEST_POSTGRES_DSN="+v != tc.wantDSN {
+					t.Errorf("expected effective value to be second DSN with canonical key, got: %s", "AIP_TEST_POSTGRES_DSN="+v)
+				}
+			}
+			if len(vals) != 1 {
+				t.Errorf("expected exactly 1 AIP_TEST_POSTGRES_DSN in cmd.Env, got %d", len(vals))
+			}
+		})
+	}
 }
 
 func allModeOpts(runner func(*exec.Cmd) error) dbparity.PlanOptions {

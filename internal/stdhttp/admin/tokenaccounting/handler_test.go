@@ -109,7 +109,7 @@ func TestSuccessfulCountShapeDoesNotEchoContentOrSecrets(t *testing.T) {
 			t.Fatalf("response leaked %q: %s", forbidden, body)
 		}
 	}
-	if svc.last.Backend != "openai" || svc.last.Model != "gpt-test" || len(svc.last.Call.Messages) != 1 {
+	if svc.last.Backend != "openai" || svc.last.Model != "gpt-test" || len(svc.last.Call.Items) != 1 {
 		t.Fatalf("service request not decoded: %#v", svc.last)
 	}
 }
@@ -182,7 +182,7 @@ func TestRequestContextPropagatesToService(t *testing.T) {
 }
 
 func validRequestBody() string {
-	return `{"backend":"openai","model":"gpt-test","mode":"provider_first","call":{"ID":"call-1","Messages":[{"Role":"user","Parts":[{"Kind":"text","Text":"secret prompt"}]}]}}`
+	return `{"backend":"openai","model":"gpt-test","mode":"provider_first","call":{"ID":"call-1","Items":[{"Kind":"message","Role":"user","Content":[{"Kind":"text","Text":"secret prompt"}]}]}}`
 }
 
 type fakeService struct {

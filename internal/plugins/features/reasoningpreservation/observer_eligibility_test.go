@@ -2,6 +2,7 @@ package reasoningpreservation_test
 
 import (
 	"context"
+	"reflect"
 	"testing"
 	"time"
 
@@ -229,7 +230,7 @@ state:
 	if dec.Kind != request.AttemptContinue {
 		t.Fatalf("dec=%+v", dec)
 	}
-	if !reflectDeepEqualMessages(before.Messages, call.Messages) {
+	if !reflect.DeepEqual(before.Items, call.Items) {
 		t.Fatal("unmatched model must not mutate")
 	}
 	if len(tel.Snapshot()) != 0 {

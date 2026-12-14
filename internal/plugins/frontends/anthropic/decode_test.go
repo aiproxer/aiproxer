@@ -41,14 +41,14 @@ func TestDecodeMessage_minimalUserText(t *testing.T) {
 	if d.Call.Options.MaxOutputTokens == nil || *d.Call.Options.MaxOutputTokens != 64 {
 		t.Fatalf("max tokens: %+v", d.Call.Options.MaxOutputTokens)
 	}
-	if len(projectAnthropicHistory(t, d.Call)) != 1 || projectAnthropicHistory(t, d.Call)[0].Role != aipapi.RoleUser {
-		t.Fatalf("messages: %+v", projectAnthropicHistory(t, d.Call))
+	if len(d.Call.Items) != 1 || d.Call.Items[0].Kind != aipapi.ItemKindMessage || d.Call.Items[0].Role != aipapi.RoleUser {
+		t.Fatalf("items: %+v", d.Call.Items)
 	}
-	if len(projectAnthropicHistory(t, d.Call)[0].Parts) != 1 || projectAnthropicHistory(t, d.Call)[0].Parts[0].Kind != aipapi.PartText {
-		t.Fatalf("parts: %+v", projectAnthropicHistory(t, d.Call)[0].Parts)
+	if len(d.Call.Items[0].Content) != 1 || d.Call.Items[0].Content[0].Kind != aipapi.ContentPartText {
+		t.Fatalf("content: %+v", d.Call.Items[0].Content)
 	}
-	if projectAnthropicHistory(t, d.Call)[0].Parts[0].Text != "ping" {
-		t.Fatalf("text %q", projectAnthropicHistory(t, d.Call)[0].Parts[0].Text)
+	if d.Call.Items[0].Content[0].Text != "ping" {
+		t.Fatalf("text %q", d.Call.Items[0].Content[0].Text)
 	}
 	if err := d.Call.Validate(); err != nil {
 		t.Fatal(err)
@@ -157,14 +157,14 @@ func TestDecodeMessage_multimodal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	parts := projectAnthropicHistory(t, d.Call)[0].Parts
+	parts := d.Call.Items[0].Content
 	if len(parts) != 3 {
-		t.Fatalf("parts: %+v", parts)
+		t.Fatalf("content: %+v", parts)
 	}
-	if parts[1].Kind != aipapi.PartImageRef || !strings.Contains(parts[1].ImageRef, "base64,") {
+	if parts[1].Kind != aipapi.ContentPartImageRef || !strings.Contains(parts[1].ImageRef, "base64,") {
 		t.Fatalf("image part: %+v", parts[1])
 	}
-	if parts[2].Kind != aipapi.PartFileRef || parts[2].FileMIME != "application/pdf" {
+	if parts[2].Kind != aipapi.ContentPartFileRef || parts[2].FileMIME != "application/pdf" {
 		t.Fatalf("file part: %+v", parts[2])
 	}
 	if err := d.Call.Validate(); err != nil {
@@ -311,8 +311,8 @@ func TestDecodeMessage_forwardsApplicationMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(projectAnthropicHistory(t, d.Call)) != 1 || projectAnthropicHistory(t, d.Call)[0].Parts[0].Text != "hi" {
-		t.Fatalf("messages: %+v", projectAnthropicHistory(t, d.Call))
+	if len(d.Call.Items) != 1 || d.Call.Items[0].Content[0].Text != "hi" {
+		t.Fatalf("items: %+v", d.Call.Items)
 	}
 	if d.Call.Options.TopP != nil || d.Call.Options.Temperature != nil {
 		t.Fatalf("unexpected sampling from top_k passthrough: %+v", d.Call.Options)
@@ -359,26 +359,19 @@ func TestDecodeMessage_toolResultBlock_stringContent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	msgs := projectAnthropicHistory(t, d.Call)
-	if len(msgs) != 3 {
-		t.Fatalf("messages: %d", len(msgs))
+	items := d.Call.Items
+	if len(items) != 3 {
+		t.Fatalf("items: %d", len(items))
 	}
-	lastMsg := msgs[2]
-	if lastMsg.Role != aipapi.RoleUser {
-		t.Fatalf("role: %q", lastMsg.Role)
+	last := items[2]
+	if last.Kind != aipapi.ItemKindToolResult || last.MessageEnvelope == nil || last.MessageEnvelope.Role != aipapi.RoleUser {
+		t.Fatalf("kind/role: %+v envelope:%+v", last, last.MessageEnvelope)
 	}
-	if len(lastMsg.Parts) != 1 {
-		t.Fatalf("parts: %+v", lastMsg.Parts)
+	if last.ToolResult == nil || last.ToolResult.CallID != "tu_1" {
+		t.Fatalf("tool_use_id: %+v", last.ToolResult)
 	}
-	p := lastMsg.Parts[0]
-	if p.Kind != aipapi.PartToolResult {
-		t.Fatalf("kind: %q", p.Kind)
-	}
-	if p.ToolCallID != "tu_1" {
-		t.Fatalf("tool_use_id: %q", p.ToolCallID)
-	}
-	if p.Text != "42" {
-		t.Fatalf("text: %q", p.Text)
+	if last.ToolResult.Output != "42" {
+		t.Fatalf("text: %q", last.ToolResult.Output)
 	}
 }
 
@@ -406,15 +399,15 @@ func TestDecodeMessage_toolResultBlock_arrayContent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := projectAnthropicHistory(t, d.Call)[2].Parts[0]
-	if p.Kind != aipapi.PartToolResult {
-		t.Fatalf("kind: %q", p.Kind)
+	last := d.Call.Items[2]
+	if last.Kind != aipapi.ItemKindToolResult || last.ToolResult == nil {
+		t.Fatalf("kind: %+v", last)
 	}
-	if p.ToolCallID != "tu_2" {
-		t.Fatalf("tool_use_id: %q", p.ToolCallID)
+	if last.ToolResult.CallID != "tu_2" {
+		t.Fatalf("tool_use_id: %q", last.ToolResult.CallID)
 	}
-	if p.Text != "first second" {
-		t.Fatalf("text: %q", p.Text)
+	if last.ToolResult.Output != "first second" {
+		t.Fatalf("text: %q", last.ToolResult.Output)
 	}
 }
 

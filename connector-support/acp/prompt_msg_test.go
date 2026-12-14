@@ -19,10 +19,8 @@ func TestMessageIDForCall_fromExtension(t *testing.T) {
 	t.Parallel()
 	raw, _ := json.Marshal("fixed-id")
 	call := aipapi.Call{
-		ID: "x",
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		ID:         "x",
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 		Extensions: map[string]json.RawMessage{extMessageIDJSONKey: raw},
 	}
 	if messageIDForCall(&call) != "fixed-id" {
@@ -33,9 +31,7 @@ func TestMessageIDForCall_fromExtension(t *testing.T) {
 func TestMessageIDForCall_fallbackIsDeterministic(t *testing.T) {
 	t.Parallel()
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{
-			Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 	want := "msg_" + stableCallToken(&call)
 	if got := messageIDForCall(&call); got != want {

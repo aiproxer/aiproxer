@@ -43,12 +43,12 @@ func TestNegotiate_IncompatibleMajorRejectedBeforeConfigure(t *testing.T) {
 func TestNegotiate_HostRequiredUnknownFailClosed(t *testing.T) {
 	t.Parallel()
 	host := backendplugin.ProtocolOffer{
-		Major: 1, Minor: 1, DisableTransportRetries: true,
-		Features: []backendplugin.Feature{{Name: "future.mandatory", Required: true}},
+		Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorOrderedItems, DisableTransportRetries: true,
+		Features: []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}, {Name: "future.mandatory", Required: true}},
 	}
 	plugin := backendplugin.ProtocolOffer{
-		Major: 1, Minor: 1, DisableTransportRetries: true,
-		Features: []backendplugin.Feature{{Name: "count_tokens", Required: false}},
+		Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorOrderedItems, DisableTransportRetries: true,
+		Features: []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}, {Name: "count_tokens", Required: false}},
 	}
 	_, err := backendplugin.Negotiate(host, plugin)
 	if !errors.Is(err, backendplugin.ErrUnknownRequiredFeature) {
@@ -58,10 +58,10 @@ func TestNegotiate_HostRequiredUnknownFailClosed(t *testing.T) {
 
 func TestNegotiate_PluginRequiredUnknownFailClosed(t *testing.T) {
 	t.Parallel()
-	host := backendplugin.ProtocolOffer{Major: 1, Minor: 1, DisableTransportRetries: true}
+	host := backendplugin.ProtocolOffer{Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorOrderedItems, DisableTransportRetries: true, Features: []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}}}
 	plugin := backendplugin.ProtocolOffer{
-		Major: 1, Minor: 1, DisableTransportRetries: true,
-		Features: []backendplugin.Feature{{Name: "plugin.required", Required: true}},
+		Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorOrderedItems, DisableTransportRetries: true,
+		Features: []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}, {Name: "plugin.required", Required: true}},
 	}
 	_, err := backendplugin.Negotiate(host, plugin)
 	if !errors.Is(err, backendplugin.ErrUnknownRequiredFeature) {
@@ -71,7 +71,7 @@ func TestNegotiate_PluginRequiredUnknownFailClosed(t *testing.T) {
 
 func TestNegotiate_DuplicateAndEmptyFeatureNames(t *testing.T) {
 	t.Parallel()
-	base := backendplugin.ProtocolOffer{Major: 1, Minor: 1, DisableTransportRetries: true}
+	base := backendplugin.ProtocolOffer{Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorOrderedItems, DisableTransportRetries: true, Features: []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}}}
 	dup := base
 	dup.Features = []backendplugin.Feature{{Name: "a"}, {Name: "a"}}
 	if _, err := backendplugin.Negotiate(dup, base); !errors.Is(err, backendplugin.ErrDuplicateFeature) {
@@ -90,16 +90,18 @@ func TestNegotiate_DuplicateAndEmptyFeatureNames(t *testing.T) {
 func TestNegotiate_EnabledIntersectionDeterministic(t *testing.T) {
 	t.Parallel()
 	host := backendplugin.ProtocolOffer{
-		Major: 1, Minor: 3, DisableTransportRetries: true,
+		Major: backendplugin.ProtocolMajorV2, Minor: 3, DisableTransportRetries: true,
 		Features: []backendplugin.Feature{
+			{Name: backendplugin.FeatureOrderedItems},
 			{Name: "zeta", Required: false},
 			{Name: "alpha", Required: false},
 			{Name: "missing.optional", Required: false},
 		},
 	}
 	plugin := backendplugin.ProtocolOffer{
-		Major: 1, Minor: 2, DisableTransportRetries: true,
+		Major: backendplugin.ProtocolMajorV2, Minor: 2, DisableTransportRetries: true,
 		Features: []backendplugin.Feature{
+			{Name: backendplugin.FeatureOrderedItems},
 			{Name: "alpha", Required: false},
 			{Name: "zeta", Required: false},
 			{Name: "beta", Required: false},
@@ -112,7 +114,7 @@ func TestNegotiate_EnabledIntersectionDeterministic(t *testing.T) {
 	if neg.NegotiatedMinor != 2 {
 		t.Fatalf("minor=%d", neg.NegotiatedMinor)
 	}
-	if len(neg.EnabledFeatures) != 2 || neg.EnabledFeatures[0] != "alpha" || neg.EnabledFeatures[1] != "zeta" {
+	if len(neg.EnabledFeatures) != 3 || neg.EnabledFeatures[0] != "alpha" || neg.EnabledFeatures[1] != backendplugin.FeatureOrderedItems || neg.EnabledFeatures[2] != "zeta" {
 		t.Fatalf("enabled=%v", neg.EnabledFeatures)
 	}
 }
@@ -120,27 +122,27 @@ func TestNegotiate_EnabledIntersectionDeterministic(t *testing.T) {
 func TestNegotiate_OptionalUnknownFeatureIgnored(t *testing.T) {
 	t.Parallel()
 	host := backendplugin.ProtocolOffer{
-		Major: 1, Minor: 1, DisableTransportRetries: true,
-		Features: []backendplugin.Feature{{Name: "future.optional", Required: false}},
+		Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorOrderedItems, DisableTransportRetries: true,
+		Features: []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}, {Name: "future.optional", Required: false}},
 	}
-	plugin := backendplugin.ProtocolOffer{Major: 1, Minor: 3, DisableTransportRetries: true}
+	plugin := backendplugin.ProtocolOffer{Major: backendplugin.ProtocolMajorV2, Minor: 3, DisableTransportRetries: true, Features: []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}}}
 	neg, err := backendplugin.Negotiate(host, plugin)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !neg.Compatible || neg.NegotiatedMinor != 1 || len(neg.EnabledFeatures) != 0 {
+	if !neg.Compatible || neg.NegotiatedMinor != backendplugin.ProtocolMinorOrderedItems || len(neg.EnabledFeatures) != 1 || neg.EnabledFeatures[0] != backendplugin.FeatureOrderedItems {
 		t.Fatalf("neg=%+v", neg)
 	}
 }
 
 func TestValidateNegotiationResult_RejectsPeerFeatureEscalation(t *testing.T) {
 	t.Parallel()
-	host := backendplugin.ProtocolOffer{Major: 1, Minor: 2, DisableTransportRetries: true}
+	host := backendplugin.ProtocolOffer{Major: backendplugin.ProtocolMajorV2, Minor: 2, DisableTransportRetries: true, Features: []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}}}
 	neg := backendplugin.Negotiation{
-		Compatible: true, PluginMajor: 1, PluginMinor: 2, NegotiatedMinor: 2,
+		Compatible: true, NegotiatedMajor: backendplugin.ProtocolMajorV2, PluginMajor: backendplugin.ProtocolMajorV2, PluginMinor: 2, NegotiatedMinor: 2,
 		TransportPolicy: backendplugin.DefaultTransportPolicy(),
-		PluginFeatures:  []backendplugin.Feature{{Name: "plugin-only"}},
-		EnabledFeatures: []string{"plugin-only"},
+		PluginFeatures:  []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}, {Name: "plugin-only"}},
+		EnabledFeatures: []string{backendplugin.FeatureOrderedItems, "plugin-only"},
 	}
 	if err := backendplugin.ValidateNegotiationResult(host, neg); !errors.Is(err, backendplugin.ErrUnknownRequiredFeature) {
 		t.Fatalf("err=%v, want feature escalation rejection", err)
@@ -150,13 +152,14 @@ func TestValidateNegotiationResult_RejectsPeerFeatureEscalation(t *testing.T) {
 func TestValidateNegotiationResult_RequiresAllRequiredFeatures(t *testing.T) {
 	t.Parallel()
 	host := backendplugin.ProtocolOffer{
-		Major: 1, Minor: 2, DisableTransportRetries: true,
-		Features: []backendplugin.Feature{{Name: "required", Required: true}},
+		Major: backendplugin.ProtocolMajorV2, Minor: 2, DisableTransportRetries: true,
+		Features: []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}, {Name: "required", Required: true}},
 	}
 	neg := backendplugin.Negotiation{
-		Compatible: true, PluginMajor: 1, PluginMinor: 2, NegotiatedMinor: 2,
+		Compatible: true, NegotiatedMajor: backendplugin.ProtocolMajorV2, PluginMajor: backendplugin.ProtocolMajorV2, PluginMinor: 2, NegotiatedMinor: 2,
 		TransportPolicy: backendplugin.DefaultTransportPolicy(),
-		PluginFeatures:  []backendplugin.Feature{{Name: "required", Required: true}},
+		PluginFeatures:  []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}, {Name: "required", Required: true}},
+		EnabledFeatures: []string{backendplugin.FeatureOrderedItems},
 	}
 	if err := backendplugin.ValidateNegotiationResult(host, neg); !errors.Is(err, backendplugin.ErrUnknownRequiredFeature) {
 		t.Fatalf("err=%v, want required feature rejection", err)
@@ -284,8 +287,9 @@ func validFactory() backendplugin.FactoryDescriptor {
 func TestDescriptorAndInvocationValidation(t *testing.T) {
 	t.Parallel()
 	d := backendplugin.PluginDescriptor{
-		ProtocolMajor: 1,
-		ProtocolMinor: 0,
+		ProtocolMajor: backendplugin.ProtocolMajorV2,
+		ProtocolMinor: backendplugin.ProtocolMinorOrderedItems,
+		Features:      []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}},
 		PluginID:      "com.aiproxer.localstub",
 		Version:       "1.0.0",
 		Factories:     []backendplugin.FactoryDescriptor{validFactory()},
@@ -313,7 +317,8 @@ func TestDescriptorValidate_OAuthUserImpliesLocalOnly(t *testing.T) {
 	t.Parallel()
 	base := func(cred backendplugin.CredentialMode, scope backendplugin.AccessScope) backendplugin.PluginDescriptor {
 		return backendplugin.PluginDescriptor{
-			ProtocolMajor: 1,
+			ProtocolMajor: backendplugin.ProtocolMajorV2,
+			Features:      []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}},
 			PluginID:      "com.aiproxer.oauth",
 			Version:       "1.0.0",
 			Factories: []backendplugin.FactoryDescriptor{{
@@ -367,10 +372,7 @@ func sampleInvocation(text string) backendplugin.Invocation {
 		ALegID:           "aleg",
 		BLegID:           "bleg",
 		CanonicalModelID: "m1",
-		Messages: []backendplugin.Message{{
-			Role:  backendplugin.RoleUser,
-			Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: &text}},
-		}},
+		Items:            []backendplugin.InvocationItem{{Kind: "message", ID: "m1", Status: "completed", Role: backendplugin.RoleUser, Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: &text}}}},
 		Options: backendplugin.GenerationOptions{
 			ResponseSchemaJSON: backendplugin.RawJSONAbsentValue(),
 		},
@@ -475,8 +477,9 @@ func TestCategoryRoundtrips_ProfileInventoryCountFinalizeErrorsCancelTerminal(t 
 	t.Parallel()
 	text := "hi"
 	desc := backendplugin.PluginDescriptor{
-		ProtocolMajor: 1,
-		ProtocolMinor: 0,
+		ProtocolMajor: backendplugin.ProtocolMajorV2,
+		ProtocolMinor: backendplugin.ProtocolMinorOrderedItems,
+		Features:      []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}},
 		PluginID:      "com.aiproxer.localstub",
 		Version:       "1.0.0",
 		Factories:     []backendplugin.FactoryDescriptor{validFactory()},
@@ -490,8 +493,8 @@ func TestCategoryRoundtrips_ProfileInventoryCountFinalizeErrorsCancelTerminal(t 
 	}
 
 	neg, err := backendplugin.Negotiate(
-		backendplugin.ProtocolOffer{Major: 1, Minor: 1, DisableTransportRetries: true},
-		backendplugin.ProtocolOffer{Major: 1, Minor: 1, DisableTransportRetries: true},
+		backendplugin.ProtocolOffer{Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorOrderedItems, DisableTransportRetries: true, Features: []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}}},
+		backendplugin.ProtocolOffer{Major: backendplugin.ProtocolMajorV2, Minor: backendplugin.ProtocolMinorOrderedItems, DisableTransportRetries: true, Features: []backendplugin.Feature{{Name: backendplugin.FeatureOrderedItems}}},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -638,7 +641,7 @@ func TestCategoryRoundtrips_ProfileInventoryCountFinalizeErrorsCancelTerminal(t 
 func TestEnumFailClosed_UnspecifiedProto(t *testing.T) {
 	t.Parallel()
 	_, err := backendplugin.PluginDescriptorFromProto(&backendpluginv1.PluginDescriptor{
-		ProtocolMajor: 1,
+		ProtocolMajor: 2,
 		PluginId:      "com.aiproxer.x",
 		Version:       "1",
 		Factories: []*backendpluginv1.FactoryDescriptor{{
@@ -668,7 +671,7 @@ func TestAipsdkSecurityConversion(t *testing.T) {
 func TestProtoGolden_NegotiateRoundTrip(t *testing.T) {
 	t.Parallel()
 	req := &backendpluginv1.NegotiateRequest{
-		HostMajor:               1,
+		HostMajor:               2,
 		HostMinor:               2,
 		DisableTransportRetries: true,
 		HostFeatures: []*backendpluginv1.Feature{
@@ -700,7 +703,7 @@ func TestProtoGolden_NegotiateRoundTrip(t *testing.T) {
 func TestProto_UnknownFieldsRetained(t *testing.T) {
 	t.Parallel()
 	msg := &backendpluginv1.PluginDescriptor{
-		ProtocolMajor: 1,
+		ProtocolMajor: 2,
 		PluginId:      "com.aiproxer.x",
 		Version:       "1.0.0",
 	}

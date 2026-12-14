@@ -15,6 +15,7 @@ type ReasoningDialect string
 const (
 	ReasoningDialectOpenAIChatTextV1            ReasoningDialect = "openai.chat.reasoning_text.v1"
 	ReasoningDialectOpenAIResponsesItemV1       ReasoningDialect = "openai.responses.reasoning_item.v1"
+	ReasoningDialectOpenResponsesItemV1         ReasoningDialect = "openresponses.reasoning.v1"
 	ReasoningDialectAnthropicThinkingV1         ReasoningDialect = "anthropic.thinking.v1"
 	ReasoningDialectAnthropicRedactedThinkingV1 ReasoningDialect = "anthropic.redacted_thinking.v1"
 )
@@ -50,7 +51,19 @@ func NormalizeReasoningDialects(in []ReasoningDialect) []ReasoningDialect {
 // ReasoningPart is the provider-neutral historical reasoning payload for PartReasoning.
 // At least one of the legacy carriers or official exact fields must be present.
 type ReasoningPart struct {
-	Dialect   ReasoningDialect
+	Dialect ReasoningDialect
+	// ID carries the provider reasoning-item identity this part was
+	// decoded from. Standalone reasoning items also carry it as
+	// Item.ID; embedded parts have no surrounding item and rely on
+	// this field. Empty means no identity is known; adapters must
+	// never fabricate one (#2886).
+	ID string
+	// Status carries the provider reasoning-item lifecycle status this part
+	// was decoded from. Standalone reasoning items also carry it as
+	// Item.Status; embedded parts have no surrounding item and rely on this
+	// field. Empty means unknown; consumers apply the item status or the
+	// completed default rather than fabricating a different status.
+	Status    ItemStatus
 	Text      string
 	Signature string
 	Opaque    jsoncodec.RawMessage
@@ -72,15 +85,26 @@ type ReasoningPart struct {
 // ReasoningHasExactResponsesFields reports whether rp carries any official
 // OpenResponses reasoning-item fields rather than only the legacy text carrier.
 func ReasoningHasExactResponsesFields(rp *ReasoningPart) bool {
-	return rp != nil && (rp.SummaryPresent || rp.ContentPresent || rp.EncryptedContentPresent || len(rp.Summary) > 0 || len(rp.Content) > 0)
+	return rp != nil && (rp.SummaryPresent || rp.ContentPresent || rp.EncryptedContentPresent || len(rp.Summary) > 0 || len(rp.Content) > 0 || len(rp.EncryptedContent) > 0)
 }
 
-// ReasoningPayloadBytes returns Text+Signature+Opaque byte length (dialect excluded).
+// ReasoningPayloadBytes returns ID+Status+Text+Signature byte length plus the
+// reasoning carrier bytes (dialect excluded). On an exact Responses part the
+// opaque envelope encloses the canonical Summary/Content/EncryptedContent
+// fields (dual-carried at decode/assembly time), so the carrier charges the
+// larger of the two and never double-counts; a stub envelope cannot mask the
+// exact fields. Other dialects carry opaque as an independent wire field, so
+// both opaque and the exact fields are charged.
 func ReasoningPayloadBytes(rp *ReasoningPart) int {
 	if rp == nil {
 		return 0
 	}
-	return len(rp.Text) + len(rp.Signature) + len(rp.Opaque) + len(rp.Summary) + len(rp.Content) + len(rp.EncryptedContent)
+	n := len(rp.ID) + len(rp.Status) + len(rp.Text) + len(rp.Signature)
+	exact := len(rp.Summary) + len(rp.Content) + len(rp.EncryptedContent)
+	if NormalizeReasoningDialect(rp.Dialect) == ReasoningDialectOpenAIResponsesItemV1 {
+		return n + max(len(rp.Opaque), exact)
+	}
+	return n + len(rp.Opaque) + exact
 }
 
 // ReasoningReplaySupport declares which historical reasoning dialects a backend candidate can replay.

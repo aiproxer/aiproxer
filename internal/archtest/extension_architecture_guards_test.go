@@ -26,6 +26,7 @@ var LegacyABIAllowlist = []string{
 	backendplugin.FeatureCancellationHandshake,
 	backendplugin.FeatureReasoningEffortValues,
 	backendplugin.FeatureStreamingBlobs,
+	backendplugin.FeatureRawToolResult,
 }
 
 var genericABIFieldTerms = map[string]bool{
@@ -322,6 +323,9 @@ func TestBackendPluginABI_DetectorRejectsNewProtocolNamedFeature(t *testing.T) {
 	if err := ValidateABIFeatureSymbol("exact_openresponses_fields"); err != nil {
 		t.Fatalf("expected v1.3 exact_openresponses_fields legacy exception to pass: %v", err)
 	}
+	if err := ValidateABIFeatureSymbol("raw_tool_result_v1"); err != nil {
+		t.Fatalf("expected minor-13 raw_tool_result_v1 legacy exception to pass: %v", err)
+	}
 
 	// The approved host-bound economic evidence feature is a role/domain name,
 	// not a provider name: it must validate. The two negatives pin the same
@@ -415,7 +419,7 @@ func TestArchGuard_DetectorMutations(t *testing.T) {
 }
 
 // TestCentralProtocolRouteKindsInRepo asserts that no central RouteKind* declarations
-// exist in internal/stdhttp/contract in default CI (without requiring -tags=architecture_red).
+// exist in internal/stdhttp/contract in default CI.
 func TestCentralProtocolRouteKindsInRepo(t *testing.T) {
 	t.Parallel()
 	repoRoot := filepath.Join("..", "..")

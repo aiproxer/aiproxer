@@ -42,23 +42,69 @@ func (r *Router) OpenWithKey(ctx context.Context, call aipapi.Call, resolved cat
 		return nil, fmt.Errorf("opencode: %w", aipapi.ErrNilContext)
 	}
 	baseURL := catalog.EndpointBaseURL(resolved.Entry, r.baseURL, resolved.Flavor)
+	hc := r.hc
+	if liveStreamPredicate(call, resolved.Flavor) {
+		hc = streamingHTTPClient(r.hc)
+	}
 	switch resolved.Flavor {
 	case catalog.FlavorAnthropicMessages:
-		return openAnthropic(ctx, r.hc, baseURL, apiKey, call, resolved.WireModel)
+		return openAnthropic(ctx, hc, baseURL, apiKey, call, resolved.WireModel)
 	case catalog.FlavorGoogleGemini:
-		return openGemini(ctx, r.hc, baseURL, apiKey, call, resolved.WireModel)
+		return openGemini(ctx, hc, baseURL, apiKey, call, resolved.WireModel)
 	case catalog.FlavorOpenAIResponses:
-		return r.openAIClientFor(baseURL, apiKey).Open(ctx, call, resolved.WireModel, openaicompat.FlavorResponses)
+		return r.openAIClientFor(hc, baseURL, apiKey).Open(ctx, call, resolved.WireModel, openaicompat.FlavorResponses)
 	default:
-		return r.openAIClientFor(baseURL, apiKey).Open(ctx, call, resolved.WireModel, openaicompat.FlavorChat)
+		return r.openAIClientFor(hc, baseURL, apiKey).Open(ctx, call, resolved.WireModel, openaicompat.FlavorChat)
 	}
 }
 
-func (r *Router) openAIClientFor(baseURL, apiKey string) *openaicompat.Client {
+// liveStreamPredicate reports whether flavor's own dispatch will return a
+// live response body for call, which is the only case entitled to the
+// Timeout-cleared clone; every other cell keeps the timed client so its
+// whole-body read stays bounded. The flavors disagree on the empty and
+// mixed cells, so the gate must be per flavor:
+//
+//   - Anthropic/Gemini (streaming in anthropic.go):
+//     Delivery==Streaming || Transport==Streaming. The zero-mode call is
+//     false and falls through to those flavors' unary JSON read on the
+//     timed client; either field Streaming (even if the other is
+//     NonStreaming) selects their live SSE body.
+//   - OpenAI chat/responses (openaicompat Client.Open, the default branch
+//     below): Delivery!=NonStreaming && Transport!=NonStreaming, mirrored
+//     exactly. The zero-mode call is true and streams live, so it needs
+//     the clone; a contradictory pair (one field NonStreaming) is false
+//     and its unary whole-body read stays on the timed client.
+func liveStreamPredicate(call aipapi.Call, flavor catalog.Flavor) bool {
+	switch flavor {
+	case catalog.FlavorAnthropicMessages, catalog.FlavorGoogleGemini:
+		return streaming(call)
+	default:
+		return call.Invocation.DeliveryMode != aipapi.DeliveryModeNonStreaming &&
+			call.Invocation.TransportMode != aipapi.TransportModeNonStreaming
+	}
+}
+
+// streamingHTTPClient returns a shallow copy of client with Timeout cleared:
+// http.Client.Timeout bounds the whole exchange including body reads, so a
+// streaming call on the timed client dies mid-stream once the timeout
+// elapses even while events keep arriving. The copy shares the caller's
+// Transport, Jar, and CheckRedirect unchanged, and the caller-owned client
+// is never mutated, so non-streaming calls and catalog discovery keep their
+// whole-body timeout. Nil and already-zero-timeout clients pass through.
+func streamingHTTPClient(client *http.Client) *http.Client {
+	if client == nil || client.Timeout == 0 {
+		return client
+	}
+	clone := *client
+	clone.Timeout = 0
+	return &clone
+}
+
+func (r *Router) openAIClientFor(hc *http.Client, baseURL, apiKey string) *openaicompat.Client {
 	return &openaicompat.Client{
 		BaseURL:    baseURL,
 		APIKey:     apiKey,
-		HTTPClient: r.hc,
+		HTTPClient: hc,
 		Transport:  openaicompat.TransportChatAndResponses,
 		Hooks: openaicompat.RequestHooks{
 			PrepareHeaders: func(h http.Header, call aipapi.Call, model string, flavor openaicompat.Flavor) {

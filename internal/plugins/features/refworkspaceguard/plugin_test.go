@@ -42,9 +42,10 @@ func TestCatalogAndUnlock_twoRequests(t *testing.T) {
 	svcR := request.Services{State: st, Aux: nil}
 	svcC := toolcatalog.Services{State: st, Aux: nil}
 	call1 := aipapi.Call{
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "x"}},
+		Items: []aipapi.Item{{
+			Kind:    aipapi.ItemKindMessage,
+			Role:    aipapi.RoleUser,
+			Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}},
 		}},
 		Tools: []aipapi.ToolDef{
 			{Name: refworkspaceguard.GatedToolName},
@@ -63,7 +64,7 @@ func TestCatalogAndUnlock_twoRequests(t *testing.T) {
 	}
 
 	call2 := aipapi.Call{
-		Messages: call1.Messages,
+		Items: call1.Items,
 		Tools: []aipapi.ToolDef{
 			{Name: refworkspaceguard.GatedToolName},
 			{Name: "ok"},

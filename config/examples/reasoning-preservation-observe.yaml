@@ -1,6 +1,6 @@
 # NO-KEY LOCAL STUB — config-validation dogfood only.
 # action: observe — wiring proves check-config/routes/inventory; stub has no reasoning stream.
-# Behavioral E2E: TestPhase5_* (internal/core/runtime, reasoningpreservation).
+# Behavioral E2E: TestPhase5_* (internal/core/runtime) and the reasoningpreservation isolation/telemetry tests.
 # Operator guide: docs/reasoning-output-preservation.md
 #
 # Validate: aipstd check-config|routes|inventory --config config/examples/reasoning-preservation-observe.yaml

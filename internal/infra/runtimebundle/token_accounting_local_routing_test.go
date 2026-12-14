@@ -139,10 +139,7 @@ func TestBindTokenAccountingRuntime_compatibleInstancesUseDistinctLocalCounts(t 
 		Backend: "compat-b",
 		Model:   "probe-model",
 		CallID:  "call-1",
-		Call: aipapi.Call{Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart(text)},
-		}}},
+		Call:    aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: text}}}}},
 	})
 	if !preflight.Allowed {
 		t.Fatalf("preflight must route per-backend local counter: %+v", preflight)
@@ -152,11 +149,8 @@ func TestBindTokenAccountingRuntime_compatibleInstancesUseDistinctLocalCounts(t 
 		Backend: "compat-a",
 		Model:   "probe-model",
 		Call: aipapi.Call{
-			ID: "call-2",
-			Messages: []aipapi.Message{{
-				Role:  aipapi.RoleUser,
-				Parts: []aipapi.Part{aipapi.TextPart(text)},
-			}},
+			ID:    "call-2",
+			Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: text}}}},
 		},
 		OutputText: text,
 		Events: []aipapi.Event{

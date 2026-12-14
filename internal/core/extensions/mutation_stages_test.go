@@ -25,10 +25,11 @@ func (rtxFail) Handle(context.Context, *aipapi.Call, request.RequestMeta, reques
 func TestRunRequestTransformStage_failClosedStops(t *testing.T) {
 	t.Parallel()
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{
+		Items: []aipapi.Item{{
+			Kind: aipapi.ItemKindMessage,
 			Role: aipapi.RoleUser,
-			Parts: []aipapi.Part{{
-				Kind: aipapi.PartText,
+			Content: []aipapi.ContentPart{{
+				Kind: aipapi.ContentPartText,
 				Text: "hi",
 			}},
 		}},
@@ -47,17 +48,18 @@ func (rtxAppend) ID() string                        { return "append" }
 func (rtxAppend) Order() int                        { return 0 }
 func (rtxAppend) FailureMode() sdkhooks.FailureMode { return sdkhooks.FailOpen }
 func (rtxAppend) Handle(_ context.Context, call *aipapi.Call, _ request.RequestMeta, _ request.Services) error {
-	call.Messages[0].Parts[0].Text += "!"
+	call.Items[0].Content[0].Text += "!"
 	return nil
 }
 
 func TestRunRequestTransformStage_mutatesCall(t *testing.T) {
 	t.Parallel()
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{
+		Items: []aipapi.Item{{
+			Kind: aipapi.ItemKindMessage,
 			Role: aipapi.RoleUser,
-			Parts: []aipapi.Part{{
-				Kind: aipapi.PartText,
+			Content: []aipapi.ContentPart{{
+				Kind: aipapi.ContentPartText,
 				Text: "hi",
 			}},
 		}},
@@ -67,8 +69,8 @@ func TestRunRequestTransformStage_mutatesCall(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if call.Messages[0].Parts[0].Text != "hi!" {
-		t.Fatalf("got %q", call.Messages[0].Parts[0].Text)
+	if call.Items[0].Content[0].Text != "hi!" {
+		t.Fatalf("got %q", call.Items[0].Content[0].Text)
 	}
 }
 
@@ -85,10 +87,11 @@ func (catDrop) Handle(_ context.Context, call *aipapi.Call, _ toolcatalog.Catalo
 func TestRunToolCatalogFilterStage_reconcilesToolChoice(t *testing.T) {
 	t.Parallel()
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{
+		Items: []aipapi.Item{{
+			Kind: aipapi.ItemKindMessage,
 			Role: aipapi.RoleUser,
-			Parts: []aipapi.Part{{
-				Kind: aipapi.PartText,
+			Content: []aipapi.ContentPart{{
+				Kind: aipapi.ContentPartText,
 				Text: "hi",
 			}},
 		}},

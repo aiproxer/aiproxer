@@ -295,7 +295,13 @@ func proxyMemoryJ5Script(exec *runtime.Executor, backend *proxyMemoryPhaseBacken
 func proxyMemoryJ5LiveLoops() int {
 	buf := make([]byte, 4<<20)
 	count := 0
-	for range 1000 {
+	// A loop goroutine closes its done channel before it exits, so a dump
+	// taken in that window can still name it. Poll until a bounded deadline
+	// instead of spinning: under CI load the winding-down loops may not be
+	// scheduled within a fixed number of Gosched turns, and a spin-only
+	// retry burns all its iterations in well under a millisecond.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
 		n := goruntime.Stack(buf, true)
 		stack := string(buf[:n])
 		count = strings.Count(stack, "proxymemory.(*Worker).run") +
@@ -303,12 +309,11 @@ func proxyMemoryJ5LiveLoops() int {
 		if count == 0 {
 			return 0
 		}
-		// A loop goroutine closes its done channel before it exits, so a dump
-		// taken in that window can still name it. The scheduler gets a turn
-		// and the dump is taken again; nothing sleeps.
-		goruntime.Gosched()
+		if time.Now().After(deadline) {
+			return count
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
-	return count
 }
 
 // proxyMemoryBillingSeams admits the background phases without the money

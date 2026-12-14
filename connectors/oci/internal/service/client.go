@@ -43,6 +43,44 @@ type ChatContent struct {
 	Text string `json:"text"`
 }
 
+// legacyViewForCall derives the adapter-local legacy view for one wire
+// The call is normalized to item authority on a local copy, then goes
+// through checked projection, so unrepresentable items are rejected
+// before any upstream I/O. The view is never retained.
+func legacyViewForCall(call aipapi.Call) (aipapi.LegacyProjectionResult, error) {
+	target := aipapi.DefaultLegacyProjectionTarget(nil, aipapi.ReasoningReplaySupport{})
+	target.SupportedExtensions = []aipapi.ExtensionRequirement{aipapi.AutomaticCacheControlRequirement(), aipapi.OrderedCacheBreakpointRequirement()}
+	normalized := call
+	if !normalized.HasItemAuthority() && normalized.Decision == nil && len(aipapi.NormalizedItems(normalized)) > len(normalized.Instructions) {
+		adapted, err := aipapi.AdaptCallForCandidate(normalized, aipapi.LegacyProjectionTarget{
+			Caps:                     aipapi.NewBackendCaps(aipapi.CapabilityOrderedItems, aipapi.CapabilityOpaqueExtensions),
+			SupportedExtensions:      target.SupportedExtensions,
+			SupportsOpaqueExtensions: true,
+		})
+		if err != nil {
+			return aipapi.LegacyProjectionResult{}, fmt.Errorf("oci-generative-ai: project ordered call: %w", err)
+		}
+		normalized = adapted
+		if !normalized.HasItemAuthority() {
+			return aipapi.LegacyProjectionResult{}, fmt.Errorf("oci-generative-ai: project ordered call: %w", &aipapi.ValidationError{Field: "Messages", Message: "at least one message is required"})
+		}
+	}
+	if !normalized.HasItemAuthority() {
+		return aipapi.LegacyProjectionResult{Instructions: normalized.Instructions}, nil
+	}
+	if len(normalized.SemanticExtensions) > 0 {
+		if err := aipapi.CheckProjectionFeasibility(normalized, target); err != nil {
+			return aipapi.LegacyProjectionResult{}, fmt.Errorf("oci-generative-ai: project ordered call: %w", err)
+		}
+		normalized.SemanticExtensions = nil
+	}
+	view, err := aipapi.ProjectItemsToLegacyView(normalized, target)
+	if err != nil {
+		return aipapi.LegacyProjectionResult{}, fmt.Errorf("oci-generative-ai: project ordered call: %w", err)
+	}
+	return view, nil
+}
+
 func extractTextFromChatResponse(raw []byte) (string, error) {
 	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 {
@@ -82,6 +120,22 @@ type Client struct {
 	HTTPClient *http.Client
 }
 
+// streamingHTTPClient returns a shallow copy of client with Timeout cleared
+// for long-lived SSE exchanges: http.Client.Timeout bounds the whole
+// exchange including body reads, so a streaming response read event by
+// event would die at the timeout even while events keep arriving. The copy
+// shares Transport, Jar, and CheckRedirect with the shared client, which
+// is never mutated, so unary calls on it keep their whole-body timeout.
+// Nil and already-zero-timeout clients pass through unchanged.
+func streamingHTTPClient(client *http.Client) *http.Client {
+	if client == nil || client.Timeout == 0 {
+		return client
+	}
+	clone := *client
+	clone.Timeout = 0
+	return &clone
+}
+
 func (c *Client) Open(ctx context.Context, call aipapi.Call, model string) (aipapi.ManagedEventStream, error) {
 	if ctx == nil {
 		return nil, aipapi.ErrNilContext
@@ -90,8 +144,13 @@ func (c *Client) Open(ctx context.Context, call aipapi.Call, model string) (aipa
 		return nil, fmt.Errorf("oci-generative-ai: tools are unsupported in this connector")
 	}
 
+	view, err := legacyViewForCall(call)
+	if err != nil {
+		return nil, err
+	}
+
 	var messages []ChatMessage
-	for _, m := range call.Messages {
+	for _, m := range append(append([]aipapi.Message(nil), view.Instructions...), view.Messages...) {
 		var role string
 		switch m.Role {
 		case aipapi.RoleUser:
@@ -176,6 +235,9 @@ func (c *Client) Open(ctx context.Context, call aipapi.Call, model string) (aipa
 	httpClient := c.HTTPClient
 	if httpClient == nil {
 		httpClient = http.DefaultClient
+	}
+	if isStreaming {
+		httpClient = streamingHTTPClient(httpClient)
 	}
 
 	resp, err := httpClient.Do(req)

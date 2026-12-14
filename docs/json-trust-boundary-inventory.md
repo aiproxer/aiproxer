@@ -55,7 +55,7 @@ Focused regression coverage lives in:
 - `internal/jsonbody/jsonbody_test.go`;
 - `internal/stdhttp/admin/tokenaccounting/handler_test.go`;
 - `internal/stdhttp/admin/keepwarm/handler_test.go`;
-- `internal/plugins/protocols/openresponses/phase7_quality_gate_test.go`;
+- `internal/plugins/protocols/openresponses/quality_gate_test.go`;
 - `connectors/opencode/internal/upstream/json_response_test.go`;
 - `connectors/opencode/internal/upstream/sse_frame_test.go`.
 

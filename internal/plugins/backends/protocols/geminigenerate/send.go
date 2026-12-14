@@ -5,11 +5,13 @@ import (
 	"iter"
 	"net/http"
 
+	"github.com/aiproxer/aiproxer/internal/infra/httpclient"
 	"github.com/aiproxer/aiproxer/internal/plugins/backends/protocols/streamjson"
 	"google.golang.org/genai"
 )
 
 func generateContentStream(ctx context.Context, cfg Config, key string, sp StreamParams, fragments streamjson.Fragments) (iter.Seq2[*genai.GenerateContentResponse, error], error) {
+	cfg.HTTPClient = httpclient.StreamingClient(cfg.HTTPClient)
 	if fragments.Present() {
 		cfg.HTTPClient = clientWithFragments(cfg.HTTPClient, fragments)
 	}

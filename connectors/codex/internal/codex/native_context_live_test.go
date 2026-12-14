@@ -100,7 +100,7 @@ func TestNativeContextCodexLive(t *testing.T) {
 	marker := func() map[string]json.RawMessage {
 		return map[string]json.RawMessage{nativeContinuityMarkerKey: json.RawMessage(nativeContinuityMarkerValue)}
 	}
-	first := aipapi.Call{Session: aipapi.SessionRef{AuthoritativeSessionID: "live-validation"}, Extensions: marker(), Messages: []aipapi.Message{nativeText(aipapi.RoleUser, "State one short deterministic fact for the next turn.")}}
+	first := aipapi.Call{Session: aipapi.SessionRef{AuthoritativeSessionID: "live-validation"}, Extensions: marker(), Items: []aipapi.Item{nativeText(aipapi.RoleUser, "State one short deterministic fact for the next turn.")}}
 	firstEvents := collectNativeEvents(t, engine, first, model)
 	assertLiveReasoning(t, firstEvents, "normal encrypted reasoning")
 	var exact *aipapi.ReasoningPart
@@ -113,10 +113,10 @@ func TestNativeContextCodexLive(t *testing.T) {
 	if exact == nil {
 		t.Fatal("live response contained no exact reasoning part")
 	}
-	second := aipapi.Call{Session: aipapi.SessionRef{AuthoritativeSessionID: "live-validation"}, Extensions: marker(), Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartReasoning, Reasoning: exact}}}, nativeText(aipapi.RoleUser, strings.Repeat("Keep the prior fact available. ", 80))}}
+	second := aipapi.Call{Session: aipapi.SessionRef{AuthoritativeSessionID: "live-validation"}, Extensions: marker(), Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartReasoning, Reasoning: exact}}}, nativeText(aipapi.RoleUser, strings.Repeat("Keep the prior fact available. ", 80))}}
 	secondEvents := collectNativeEvents(t, engine, second, model)
 	assertLiveReasoning(t, secondEvents, "post-replay reasoning")
-	third := aipapi.Call{Session: aipapi.SessionRef{AuthoritativeSessionID: "live-validation"}, Extensions: marker(), Messages: append(second.Messages, nativeText(aipapi.RoleUser, "Use the retained fact once."))}
+	third := aipapi.Call{Session: aipapi.SessionRef{AuthoritativeSessionID: "live-validation"}, Extensions: marker(), Items: append(second.Items, nativeText(aipapi.RoleUser, "Use the retained fact once."))}
 	thirdEvents := collectNativeEvents(t, engine, third, model)
 	assertLiveReasoning(t, thirdEvents, "post-compaction reasoning")
 }
@@ -213,7 +213,7 @@ func TestNativeContextAutomaticCompactionLive(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = engine.Close() })
 
-	firstCall := nativeContextLiveCall([]aipapi.Message{
+	firstCall := nativeContextLiveCall([]aipapi.Item{
 		nativeText(aipapi.RoleUser, "State one short deterministic fact for the next turn."),
 	})
 	firstEvents, err := collectNativeContextLiveEvents(engine, firstCall, model)
@@ -234,7 +234,7 @@ func TestNativeContextAutomaticCompactionLive(t *testing.T) {
 	}
 	assertNoClientVisibleCompaction(t, firstEvents, "first request")
 
-	secondMessages := nativeContextLiveHistory(firstCall.Messages[0], assistantText, exact, nativeContextLiveTailTwo+" "+strings.Repeat("safe prior context ", 100))
+	secondMessages := nativeContextLiveHistory(firstCall.Items[0], assistantText, exact, nativeContextLiveTailTwo+" "+strings.Repeat("safe prior context ", 100))
 	secondCall := nativeContextLiveCall(secondMessages)
 	secondEvents, err := collectNativeContextLiveEvents(engine, secondCall, model)
 	if err != nil {
@@ -242,14 +242,14 @@ func TestNativeContextAutomaticCompactionLive(t *testing.T) {
 	}
 	assertNoClientVisibleCompaction(t, secondEvents, "request after compaction")
 
-	thirdMessages := append(append([]aipapi.Message(nil), secondMessages...), nativeText(aipapi.RoleUser, nativeContextLiveTailThree+" Follow up now."))
+	thirdMessages := append(append([]aipapi.Item(nil), secondMessages...), nativeText(aipapi.RoleUser, nativeContextLiveTailThree+" Follow up now."))
 	thirdCall := nativeContextLiveCall(thirdMessages)
 	thirdEvents, err := collectNativeContextLiveEvents(engine, thirdCall, model)
 	if err != nil {
 		t.Fatalf("live Codex checkpoint-reuse request failed: %s", classifyNativeContextLiveError(err, observer))
 	}
 	assertNoClientVisibleCompaction(t, thirdEvents, "checkpoint reuse")
-	fourthMessages := append(append([]aipapi.Message(nil), thirdMessages...), nativeText(aipapi.RoleUser, nativeContextLiveTailFour))
+	fourthMessages := append(append([]aipapi.Item(nil), thirdMessages...), nativeText(aipapi.RoleUser, nativeContextLiveTailFour))
 	fourthEvents, err := collectNativeContextLiveEvents(engine, nativeContextLiveCall(fourthMessages), model)
 	if err != nil {
 		t.Fatalf("live Codex post-second-compaction request failed: %s", classifyNativeContextLiveError(err, observer))
@@ -378,7 +378,7 @@ func TestNativeContextAutomaticCompactionLive(t *testing.T) {
 		usageEvidence, countUnscopedUsageEvents(normalEvents))
 }
 
-func nativeContextLiveCall(messages []aipapi.Message) aipapi.Call {
+func nativeContextLiveCall(items []aipapi.Item) aipapi.Call {
 	return aipapi.Call{
 		Session: aipapi.SessionRef{AuthoritativeSessionID: "live-native-context-proof"},
 		// This value represents the proxy/feature-injected marker at the
@@ -386,16 +386,16 @@ func nativeContextLiveCall(messages []aipapi.Message) aipapi.Call {
 		Extensions: map[string]json.RawMessage{
 			nativeContinuityMarkerKey: json.RawMessage(nativeContinuityMarkerValue),
 		},
-		Messages: messages,
+		Items: items,
 	}
 }
 
-func nativeContextLiveHistory(firstUser aipapi.Message, assistantText string, reasoning *aipapi.ReasoningPart, tail string) []aipapi.Message {
-	history := []aipapi.Message{
+func nativeContextLiveHistory(firstUser aipapi.Item, assistantText string, reasoning *aipapi.ReasoningPart, tail string) []aipapi.Item {
+	history := []aipapi.Item{
 		firstUser,
-		{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-			aipapi.TextPart(assistantText),
-			{Kind: aipapi.PartReasoning, Reasoning: reasoning},
+		{Kind: aipapi.ItemKindMessage, Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleAssistant, Content: []aipapi.ContentPart{
+			{Kind: aipapi.ContentPartText, Text: assistantText},
+			{Kind: aipapi.ContentPartReasoning, Reasoning: reasoning},
 		}},
 		nativeText(aipapi.RoleUser, strings.Repeat("safe prior context ", 72)),
 		nativeText(aipapi.RoleAssistant, "The safe prior context remains available."),

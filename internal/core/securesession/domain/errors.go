@@ -23,6 +23,8 @@ var (
 	ErrTranscriptDisabled    = errors.New("securesession: transcript capture disabled for session")
 	// ErrEvidenceRetentionLimit identifies evidence declined by the bounded memory store.
 	ErrEvidenceRetentionLimit = fmt.Errorf("%w: memory evidence retention limit reached", ErrStorageUnavailable)
+	// ErrSeqOverflow identifies a transcript/audit seq allocation at math.MaxInt64.
+	ErrSeqOverflow = fmt.Errorf("%w: seq overflow", ErrStorageUnavailable)
 	// ErrWorkspaceUnresolved is returned when workspace resolution failed under fail-closed policy
 	// (Req 11.6: do not fail open into an ambiguous empty workspace for secure-session turns).
 	ErrWorkspaceUnresolved = errors.New("securesession: workspace could not be resolved")

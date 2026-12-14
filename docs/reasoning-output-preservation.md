@@ -56,7 +56,7 @@ Shipped `config/config.yaml` and root `config.yaml` document this same row expli
 
 ### Operator examples (config-validation dogfood)
 
-These YAML files prove `check-config` / `routes` / `inventory` composition with a **local-stub** backend. They do **not** exercise live reasoning capture/restore end-to-end (stub text has no reasoning stream). Behavioral proofs: `TestPhase5_*` in `internal/core/runtime` and `internal/plugins/features/reasoningpreservation`.
+These YAML files prove `check-config` / `routes` / `inventory` composition with a **local-stub** backend. They do **not** exercise live reasoning capture/restore end-to-end (stub text has no reasoning stream). Behavioral proofs: `TestPhase5_*` in `internal/core/runtime` and the isolation/privacy/telemetry tests in `internal/plugins/features/reasoningpreservation`.
 
 | File | Action | Use |
 |------|--------|-----|

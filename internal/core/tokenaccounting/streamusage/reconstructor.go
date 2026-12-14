@@ -32,7 +32,15 @@ type Input struct {
 	Model      string
 	Call       aipapi.Call
 	OutputText string
-	Events     []aipapi.Event
+	// Events is the evidence list for reconstruction: provider usage deltas
+	// are extracted in order and the remaining events go to CountOutput.
+	// Delta boundaries are not preserved. On the operator finalize path the
+	// retained events no longer carry per-delta text/reasoning events and
+	// tool-args fragments arrive coalesced in markers; on the customer path
+	// the events are coalesced per-kind content runs. Counters must count
+	// output from OutputText, and any args bytes from the coalesced events,
+	// not from per-delta text/reasoning events.
+	Events []aipapi.Event
 }
 
 type WarningCode string

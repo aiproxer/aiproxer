@@ -2,6 +2,8 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
 	"maps"
 	"time"
@@ -185,12 +187,197 @@ func testBillingIdentity() BillingIdentity {
 	}
 }
 
+// runtimeItemsFromMessages mirrors the item expansion entry normalization
+// performs for a legacy Messages fixture: assistant PartJSON parts become
+// tool-call items, tool-result parts split into tool-result items (raw,
+// blob, and custom outputs preserved), and every other part becomes a
+// content part. Each source message's expansion is envelope-stamped, and
+// expansions whose tool results lack a unique preceding call are marked
+// ToolCorrelationUnavailable, exactly as normalization marks them.
+func runtimeItemsFromMessages(msgs []aipapi.Message) []aipapi.Item {
+	var items []aipapi.Item
+	seq := 0
+	nextID := func(prefix string) string {
+		id := fmt.Sprintf("%s-%d", prefix, seq)
+		seq++
+		return id
+	}
+	seenCalls := make(map[string]int)
+	appendToolResult := func(p aipapi.Part) bool {
+		result := &aipapi.ToolResultItem{CallID: p.ToolCallID, Name: p.ToolName}
+		if p.CustomTool {
+			result.CustomOutput = append(json.RawMessage(nil), p.Content...)
+			result.CustomOutputBlob = p.ContentBlob
+			result.ProviderItemID = p.ProviderToolItemID
+		} else if p.TextLen() > 0 {
+			result.Output, result.OutputBlob = p.Text, p.TextBlob
+		} else if p.ContentBlob != nil {
+			result.OutputBlob = p.ContentBlob
+			result.RawOutput = true
+		} else {
+			result.Output = string(p.Content)
+			result.RawOutput = p.Content != nil
+		}
+		items = append(items, aipapi.Item{
+			Kind: aipapi.ItemKindToolResult, ID: nextID("tool-result"),
+			Status: aipapi.ItemStatusCompleted, ToolResult: result,
+		})
+		return seenCalls[result.CallID] != 1
+	}
+	appendMessageItem := func(role aipapi.Role, parts []aipapi.Part) {
+		items = append(items, aipapi.Item{
+			Kind:    aipapi.ItemKindMessage,
+			ID:      nextID("msg"),
+			Status:  aipapi.ItemStatusCompleted,
+			Role:    role,
+			Content: runtimePartsToContentParts(parts),
+		})
+	}
+	appendSplitMessage := func(role aipapi.Role, parts []aipapi.Part) bool {
+		var unavailable bool
+		var msgParts []aipapi.Part
+		flush := func() {
+			if len(msgParts) == 0 {
+				return
+			}
+			appendMessageItem(role, msgParts)
+			msgParts = nil
+		}
+		for _, p := range parts {
+			if p.Kind != aipapi.PartToolResult {
+				msgParts = append(msgParts, p)
+				continue
+			}
+			flush()
+			unavailable = appendToolResult(p) || unavailable
+		}
+		flush()
+		return unavailable
+	}
+	for _, msg := range msgs {
+		start := len(items)
+		groupUnavailable := false
+		switch msg.Role {
+		case aipapi.RoleTool:
+			for _, p := range msg.Parts {
+				if p.Kind == aipapi.PartToolResult {
+					groupUnavailable = appendToolResult(p) || groupUnavailable
+				}
+			}
+		case aipapi.RoleUser:
+			groupUnavailable = appendSplitMessage(msg.Role, msg.Parts) || groupUnavailable
+		case aipapi.RoleAssistant:
+			var msgParts []aipapi.Part
+			flush := func() {
+				if len(msgParts) == 0 {
+					return
+				}
+				appendMessageItem(aipapi.RoleAssistant, msgParts)
+				msgParts = nil
+			}
+			for _, p := range msg.Parts {
+				switch p.Kind {
+				case aipapi.PartJSON:
+					flush()
+					arguments := string(p.Content)
+					var customArgumentJSON string
+					if p.CustomTool {
+						var decoded string
+						_ = json.Unmarshal(p.Content, &decoded)
+						arguments = decoded
+						customArgumentJSON = string(p.Content)
+					}
+					items = append(items, aipapi.Item{
+						Kind:   aipapi.ItemKindToolCall,
+						ID:     nextID("tool-call"),
+						Status: aipapi.ItemStatusCompleted,
+						ToolCall: &aipapi.ToolCallItem{
+							CallID:             p.ToolCallID,
+							Name:               p.ToolName,
+							Arguments:          arguments,
+							CustomArgumentJSON: customArgumentJSON,
+							CustomTool:         p.CustomTool,
+							ProviderItemID:     p.ProviderToolItemID,
+						},
+					})
+					if seenCalls[p.ToolCallID] != 0 {
+						groupUnavailable = true
+					}
+					seenCalls[p.ToolCallID]++
+				case aipapi.PartToolResult:
+					flush()
+					groupUnavailable = appendToolResult(p) || groupUnavailable
+				default:
+					msgParts = append(msgParts, p)
+				}
+			}
+			flush()
+		default:
+			groupUnavailable = appendSplitMessage(msg.Role, msg.Parts) || groupUnavailable
+		}
+		aipapi.SetMessageEnvelopes(items[start:], msg, aipapi.MessageOriginMessages)
+		if groupUnavailable {
+			for j := start; j < len(items); j++ {
+				items[j].MessageEnvelope.ToolCorrelationUnavailable = true
+			}
+		}
+	}
+	return items
+}
+
+func runtimePartsToContentParts(parts []aipapi.Part) []aipapi.ContentPart {
+	out := make([]aipapi.ContentPart, 0, len(parts))
+	for _, p := range parts {
+		switch p.Kind {
+		case aipapi.PartText:
+			out = append(out, aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: p.Text, TextBlob: p.TextBlob})
+		case aipapi.PartRefusal:
+			out = append(out, aipapi.ContentPart{Kind: aipapi.ContentPartRefusal, Refusal: p.Text, RefusalBlob: p.TextBlob, ChatRefusalContent: p.ChatRefusalContent})
+		case aipapi.PartImageRef:
+			var ann *aipapi.AnnotationPart
+			if len(p.Content) > 0 {
+				ann = &aipapi.AnnotationPart{Type: "image_detail", Data: p.Content}
+			}
+			out = append(out, aipapi.ContentPart{Kind: aipapi.ContentPartImageRef, ImageRef: p.ImageRef, ImageMIME: p.ImageMIME, Annotation: ann})
+		case aipapi.PartFileRef:
+			out = append(out, aipapi.ContentPart{Kind: aipapi.ContentPartFileRef, FileRef: p.FileRef, FileMIME: p.FileMIME, FileName: p.FileName})
+		case aipapi.PartReasoning:
+			out = append(out, aipapi.ContentPart{Kind: aipapi.ContentPartReasoning, Reasoning: p.Reasoning})
+		case aipapi.PartToolResult:
+			out = append(out, aipapi.ContentPart{Kind: aipapi.ContentPartToolResult, Text: p.Text, TextBlob: p.TextBlob})
+		case aipapi.PartJSON:
+			var ann *aipapi.AnnotationPart
+			if len(p.Content) > 0 {
+				ann = &aipapi.AnnotationPart{Type: "json_content", Data: p.Content}
+			}
+			out = append(out, aipapi.ContentPart{Kind: aipapi.ContentPartJSON, Text: string(p.Content), Annotation: ann})
+		default:
+			if p.Text != "" {
+				out = append(out, aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: p.Text})
+			}
+		}
+	}
+	return out
+}
+
+func runtimeAppendEnvelopedItems(items []aipapi.Item, msgs ...aipapi.Message) []aipapi.Item {
+	extra := runtimeItemsFromMessages(msgs)
+	for i := range extra {
+		extra[i].ID = fmt.Sprintf("%s-next-%d", extra[i].ID, len(items)+i)
+	}
+	return append(items, extra...)
+}
+
+func runtimeEnvelopedItems(msgs ...aipapi.Message) []aipapi.Item {
+	return runtimeItemsFromMessages(msgs)
+}
+
 func testRecvTurnFacts(f recvTurnFacts) recvTurnFacts {
 	if f.billingCallState == nil {
 		f.billingCallState = newBillingCallState(f.billingCallID)
 	}
-	if len(f.ingressCall.Items) == 0 && len(f.ingressCall.Messages) == 0 {
-		if len(f.baseline.Items) > 0 || len(f.baseline.Messages) > 0 {
+	if len(f.ingressCall.Items) == 0 {
+		if len(f.baseline.Items) > 0 {
 			f.ingressCall = aipapi.CloneCall(f.baseline)
 		}
 	}

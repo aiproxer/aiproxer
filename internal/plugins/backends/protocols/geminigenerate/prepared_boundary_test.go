@@ -18,7 +18,7 @@ func TestObservePreparedInputCountsProjectedSpilledText(t *testing.T) {
 	blob, _ := blobfixture.New(t, text)
 	call := aipapi.Call{
 		Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("system")}}},
-		Messages:     []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, TextBlob: blob}}}},
+		Items:        []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, TextBlob: blob}}}},
 	}
 	projected, fragments, err := streamjson.ProjectJoinedInstructions(t.Context(), call, streamjson.GeminiToolResult)
 	if err != nil {
@@ -42,13 +42,7 @@ func TestObservePreparedInputCountsProjectedSpilledText(t *testing.T) {
 
 func TestObservePreparedInputUsesDecodedGeminiProviderRepresentation(t *testing.T) {
 	t.Parallel()
-	call := aipapi.Call{Messages: []aipapi.Message{{
-		Role: aipapi.RoleUser,
-		Parts: []aipapi.Part{
-			aipapi.TextPart("describe"),
-			{Kind: aipapi.PartImageRef, ImageRef: "data:image/png;base64,QUJD", ImageMIME: "image/png"},
-		},
-	}}}
+	call := aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "describe"}, {Kind: aipapi.ContentPartImageRef, ImageRef: "data:image/png;base64,QUJD", ImageMIME: "image/png"}}}}}
 	params, err := StreamParamsForCall(&call, routing.AttemptCandidate{Primary: routing.Primary{Model: "gemini-test"}})
 	if err != nil {
 		t.Fatalf("StreamParamsForCall: %v", err)

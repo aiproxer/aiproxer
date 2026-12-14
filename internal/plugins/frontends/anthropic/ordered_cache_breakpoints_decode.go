@@ -17,6 +17,15 @@ var (
 	errMalformedBlockCacheControl = errors.New("anthropic: cache_control is malformed")
 )
 
+// mayContainCacheControl reports whether raw could carry a cache_control
+// member under any spelling: the literal key, or an escaped spelling, which
+// necessarily contains a \u escape. Skipping the full field decode when both
+// are absent cannot change any outcome, because no cache_control member can
+// decode from such bytes.
+func mayContainCacheControl(raw []byte) bool {
+	return bytes.Contains(raw, []byte(cacheControlWireKey)) || bytes.Contains(raw, []byte(`\u`))
+}
+
 func duplicateCacheControlField(err error) bool {
 	return err != nil && strings.Contains(err.Error(), `duplicate field "cache_control"`)
 }
@@ -31,6 +40,9 @@ func extractOrderedCacheBreakpoints(w wireCreate, instructions []aipapi.Message,
 	var blocks CacheControlBlockReduction
 
 	for i, raw := range rawObjectArray(w.Tools) {
+		if !mayContainCacheControl(raw) {
+			continue
+		}
 		fields, err := decodeObjectFields(raw)
 		if err != nil {
 			if duplicateCacheControlField(err) {
@@ -55,6 +67,9 @@ func extractOrderedCacheBreakpoints(w wireCreate, instructions []aipapi.Message,
 	var systemBlocks []jsoncodec.RawMessage
 	if jsoncodec.UnmarshalValidated(w.System, &systemBlocks) == nil {
 		for j, raw := range systemBlocks {
+			if !mayContainCacheControl(raw) {
+				continue
+			}
 			fields, err := decodeObjectFields(raw)
 			if err != nil {
 				if duplicateCacheControlField(err) {
@@ -85,6 +100,9 @@ func extractOrderedCacheBreakpoints(w wireCreate, instructions []aipapi.Message,
 	}
 
 	for i, raw := range w.Messages {
+		if !mayContainCacheControl(raw) {
+			continue
+		}
 		var probe map[string]jsoncodec.RawMessage
 		if jsoncodec.UnmarshalValidated(raw, &probe) != nil {
 			continue // Message decoding already refuses this body.
@@ -144,6 +162,9 @@ func extractOrderedCacheBreakpoints(w wireCreate, instructions []aipapi.Message,
 }
 
 func (r *CacheControlBlockReduction) recordNestedCacheControls(raw jsoncodec.RawMessage) {
+	if !mayContainCacheControl(raw) {
+		return
+	}
 	for _, block := range rawObjectArray(raw) {
 		var fields map[string]jsoncodec.RawMessage
 		if jsoncodec.UnmarshalValidated(block, &fields) != nil {

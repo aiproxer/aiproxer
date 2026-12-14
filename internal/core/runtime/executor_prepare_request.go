@@ -196,9 +196,12 @@ func (e *Executor) prepareRequest(ctx context.Context, call *aipapi.Call) (_ *pr
 	}
 	switch pr.identity.ingressCall {
 	case nil:
-		ing := aipapi.CloneCall(*workingCall)
+		// Request-local frozen ingress snapshot and divergent pr.call:
+		// both share immutable Parameters bytes with workingCall, while
+		// later Tools-slice mutations stay on each clone's own slice.
+		ing := cloneCallSharingToolParameters(*workingCall)
 		pr.identity.ingressCall = &ing
-		bk := aipapi.CloneCall(*workingCall)
+		bk := cloneCallSharingToolParameters(*workingCall)
 		pr.call = &bk
 	case pr.call:
 		bk := aipapi.CloneCall(*pr.call)

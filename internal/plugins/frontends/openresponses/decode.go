@@ -10,11 +10,13 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/aiproxer/aiproxer/internal/core/jsonshape"
 	"github.com/aiproxer/aiproxer/internal/core/routing"
 	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/routeselect"
 	"github.com/aiproxer/aiproxer/internal/plugins/frontends/sessionwire"
+	"github.com/aiproxer/aiproxer/internal/plugins/frontends/toolprovenance"
 	"github.com/aiproxer/aiproxer/internal/plugins/protocols/appmetadata"
 	proto "github.com/aiproxer/aiproxer/internal/plugins/protocols/openresponses"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
@@ -66,6 +68,12 @@ type DecodeCreateOptions struct {
 	Path                 string
 	RemoteAddr           string
 	HTTPHeaders          aipsdk.HTTPHeaders
+	// ValidToolCarrier optionally carries the original-body verdict on the
+	// top-level tools envelope from the ingress preflight scan (see
+	// frontendpipe.DecodeContext.ValidToolCarrier). Nil means no scan
+	// evidence is bound to this call; decode then validates the carrier on
+	// the body it was handed, mirroring the other frontends' direct path.
+	ValidToolCarrier *bool
 }
 
 // DecodedCreate holds the outcome of authenticated create request decoding.
@@ -126,7 +134,7 @@ func AuthenticateAndDecodeCreate(ctx context.Context, body []byte, opts DecodeCr
 		return nil, err
 	}
 
-	decoded, err := decodeCreateBody(ctx, decodeBody, opts, createDecodeHTTP, stream)
+	decoded, err := decodeCreateBody(ctx, decodeBody, opts, createDecodeHTTP, stream, toolCarrierEvidenceFromOptions(opts))
 	if err != nil {
 		return nil, err
 	}
@@ -160,9 +168,84 @@ func authenticateDecode(ctx context.Context, auth Authorizer, method, path, remo
 	return decision, nil
 }
 
+// toolCarrierEvidence carries original-body facts about the top-level tools
+// envelope into decode. known=false means no original-body scan supplied a
+// fact (direct decoder callers): certification then falls back to validating
+// the carrier on the body decode was handed, as the other frontends do.
+// rawTools, when set, is the original tools array bytes (WebSocket frames);
+// otherwise the protocol decoder's raw tools member is used. Ingress never
+// rewrites the tools member, so its element bytes are always original;
+// only the carrier verdict must come from the original body.
+type toolCarrierEvidence struct {
+	known    bool
+	valid    bool
+	rawTools []byte
+}
+
+func toolCarrierEvidenceFromOptions(opts DecodeCreateOptions) toolCarrierEvidence {
+	if opts.ValidToolCarrier == nil {
+		return toolCarrierEvidence{}
+	}
+	return toolCarrierEvidence{known: true, valid: *opts.ValidToolCarrier}
+}
+
+// certifyToolDeclarations attaches original-declaration certificates to the
+// decoded tools, mirroring the other frontends: certificates are captured
+// from the raw declaration elements, then invalidated wholesale when the
+// original carrier envelope is ambiguous. openresponses' strict codec
+// already rejects ambiguous envelopes, so the invalidation path is a guard
+// against future strictness changes, never a bypass. Element counts or
+// decoded names that do not line up with the decoded tools leave the
+// declarations uncertified rather than guessing an alignment.
+func certifyToolDeclarations(call *aipapi.Call, body, wireRawTools []byte, evidence toolCarrierEvidence) {
+	if len(call.Tools) == 0 {
+		return
+	}
+	valid := evidence.valid
+	if !evidence.known {
+		valid = toolprovenance.ValidCarrier(body)
+	}
+	rawTools := evidence.rawTools
+	if rawTools == nil {
+		rawTools = wireRawTools
+	}
+	if elems := rawToolDeclarationElements(rawTools); len(elems) == len(call.Tools) {
+		for i := range call.Tools {
+			var wire proto.WireTool
+			if err := jsoncodec.Unmarshal(elems[i], &wire); err != nil || wire.Name != call.Tools[i].Name {
+				continue
+			}
+			call.Tools[i].OriginalDeclaration = toolprovenance.Capture(elems[i]).Function(false, false, "parameters")
+		}
+	}
+	if !valid {
+		toolprovenance.InvalidateCarrier(call.Tools)
+	}
+}
+
+func rawToolDeclarationElements(raw []byte) []jsoncodec.RawMessage {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil
+	}
+	dec := jsoncodec.NewDecoder(bytes.NewReader(raw))
+	tok, err := dec.Token()
+	if err != nil || tok != jsoncodec.Delim('[') {
+		return nil
+	}
+	var elems []jsoncodec.RawMessage
+	for dec.More() {
+		var elem jsoncodec.RawMessage
+		if err := dec.Decode(&elem); err != nil {
+			return nil
+		}
+		elems = append(elems, elem)
+	}
+	return elems
+}
+
 // decodeCreateBody maps a create payload (stream control already stripped for HTTP,
 // envelope type already stripped for WebSocket) onto the shared canonical create call.
-func decodeCreateBody(ctx context.Context, body []byte, opts DecodeCreateOptions, kind createDecodeKind, stream bool) (*DecodedCreate, error) {
+func decodeCreateBody(ctx context.Context, body []byte, opts DecodeCreateOptions, kind createDecodeKind, stream bool, carrier toolCarrierEvidence) (*DecodedCreate, error) {
 	limits := opts.Limits
 	if limits == (proto.Limits{}) {
 		limits = proto.DefaultLimits()
@@ -182,6 +265,8 @@ func decodeCreateBody(ctx context.Context, body []byte, opts DecodeCreateOptions
 	if err := rejectUnsupportedControls(wireParam, createUnsupportedControls); err != nil {
 		return nil, err
 	}
+
+	certifyToolDeclarations(&canonicalCall, body, wireParam.RawTools, carrier)
 
 	modelStr := ""
 	if wireParam.Model != nil {
@@ -264,7 +349,151 @@ func decodeCreateBody(ctx context.Context, body []byte, opts DecodeCreateOptions
 	}, nil
 }
 
+// splitStreamControl extracts the top-level stream member (if any) with
+// one shape-scanner pass that records member spans without copying values,
+// then splices the member out of the body exactly as the previous
+// streaming-decoder walk did. Error texts are preserved per phase:
+// invalid stream control (no root value), request must be an object,
+// duplicate request field, invalid request field (with the member name
+// when the failure is inside its value), invalid request object
+// (malformed after the root object), and trailing request data.
 func splitStreamControl(body []byte) ([]byte, bool, error) {
+	type field struct {
+		key        string
+		keyStart   int
+		valueStart int
+		valueEnd   int
+	}
+	var fields []field
+	seen := make(map[string]struct{})
+	var (
+		depth    int
+		rootSeen bool
+		rootObj  bool
+		rootDone bool
+		trailing bool
+		scanErr  error
+	)
+	completeValue := func(e jsonshape.Event) {
+		if depth != 1 || len(fields) == 0 {
+			return
+		}
+		last := &fields[len(fields)-1]
+		if last.valueEnd == 0 {
+			last.valueStart = int(e.Span.Offset)
+			last.valueEnd = int(e.Span.Offset + e.Span.Length)
+		}
+	}
+	handler := jsonshape.EventHandlerFunc(func(e jsonshape.Event) error {
+		if scanErr != nil {
+			return nil
+		}
+		if rootDone {
+			trailing = true
+			return nil
+		}
+		if !rootSeen {
+			rootSeen = true
+			rootObj = e.Type == jsonshape.EventObjectStart
+			if e.Type == jsonshape.EventObjectStart || e.Type == jsonshape.EventArrayStart {
+				depth++
+			}
+			return nil
+		}
+		switch e.Type {
+		case jsonshape.EventObjectStart, jsonshape.EventArrayStart:
+			depth++
+		case jsonshape.EventObjectEnd, jsonshape.EventArrayEnd:
+			depth--
+			if depth == 0 {
+				rootDone = true
+				return nil
+			}
+			completeValue(e)
+		case jsonshape.EventKey:
+			if depth == 1 {
+				if _, exists := seen[e.Key]; exists {
+					scanErr = fmt.Errorf("%w: duplicate request field %q", proto.ErrDecodeFailed, e.Key)
+					return nil
+				}
+				seen[e.Key] = struct{}{}
+				fields = append(fields, field{key: e.Key, keyStart: int(e.Span.Offset)})
+			}
+		default:
+			completeValue(e)
+		}
+		return nil
+	})
+	limits := jsonshape.Limits{
+		MaxBytes: int64(len(body)), MaxDepth: 10000,
+		MaxTokens: len(body), MaxArrayElems: len(body), MaxObjectKeys: len(body),
+		MaxStringBytes: len(body), MaxKeyBytes: len(body), MaxNumberBytes: len(body),
+	}.Normalized(jsonshape.RequestEnvelopeLimits())
+	scanner := jsonshape.NewScanner(context.Background(), limits, jsonshape.WithKeyEvents(), jsonshape.WithEventHandler(handler))
+	feedErr := scanner.Feed(body)
+	_, finErr := scanner.Finish()
+	if scanErr != nil {
+		return nil, false, scanErr
+	}
+	if !rootSeen {
+		return splitStreamControlLegacy(body)
+	}
+	if !rootObj {
+		return nil, false, fmt.Errorf("%w: request must be an object", proto.ErrDecodeFailed)
+	}
+	if feedErr != nil || finErr != nil {
+		// Malformed or unscannable bodies: the historical decoder walk
+		// owns the diagnostic (its Token-by-Token phases cannot be
+		// reconstructed faithfully from scanner outcomes). Valid bodies
+		// never take this path.
+		return splitStreamControlLegacy(body)
+	}
+	if trailing {
+		return nil, false, fmt.Errorf("%w: trailing request data", proto.ErrDecodeFailed)
+	}
+	if !rootDone {
+		return splitStreamControlLegacy(body)
+	}
+	for i := range fields {
+		if fields[i].valueEnd == 0 {
+			return nil, false, fmt.Errorf("%w: invalid request field %q", proto.ErrDecodeFailed, fields[i].key)
+		}
+	}
+	streamIndex := -1
+	for i, item := range fields {
+		if item.key == "stream" {
+			streamIndex = i
+			break
+		}
+	}
+	if streamIndex < 0 {
+		return body, false, nil
+	}
+	var stream bool
+	streamField := fields[streamIndex]
+	if err := jsoncodec.UnmarshalValidated(body[streamField.valueStart:streamField.valueEnd], &stream); err != nil {
+		return nil, false, fmt.Errorf("%w: stream must be a boolean", proto.ErrDecodeFailed)
+	}
+	start := streamField.keyStart
+	end := streamField.valueEnd
+	if streamIndex > 0 {
+		start = commaBefore(body, start)
+	} else if streamIndex+1 < len(fields) {
+		end = commaAfter(body, end)
+	}
+	if start < 1 || end <= start || end > len(body) {
+		return nil, false, fmt.Errorf("%w: stream control", proto.ErrDecodeFailed)
+	}
+	withoutStream := make([]byte, 0, len(body)-(end-start))
+	withoutStream = append(withoutStream, body[:start]...)
+	withoutStream = append(withoutStream, body[end:]...)
+	return withoutStream, stream, nil
+}
+
+// splitStreamControlLegacy is the previous streaming-decoder walk,
+// retained verbatim as the diagnostic owner for bodies the scanner
+// cannot process. Successful scanner parses never reach it.
+func splitStreamControlLegacy(body []byte) ([]byte, bool, error) {
 	dec := jsoncodec.NewDecoder(bytes.NewReader(body))
 	dec.UseNumber()
 	tok, err := dec.Token()

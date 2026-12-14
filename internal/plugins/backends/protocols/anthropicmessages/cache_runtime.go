@@ -31,8 +31,10 @@ func newCacheRuntime(cfg Config, pool *credpool.Pool, noAuth bool) (*cacheRuntim
 		return runtime, nil
 	}
 	controller, err := NewCacheController(CacheControllerConfig{
-		BaseURL:    cfg.BaseURL,
-		HTTPClient: cfg.HTTPClient,
+		BaseURL:       cfg.BaseURL,
+		HTTPClient:    cfg.HTTPClient,
+		MaxTargets:    cfg.CacheMaxTargets,
+		MaxTotalBytes: cfg.CacheMaxTotalBytes,
 		ResolveAPIKey: func(ctx context.Context, target CacheTarget) (string, error) {
 			_ = ctx
 			if target.AccountID != "" {

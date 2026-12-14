@@ -164,8 +164,9 @@ func TestParity_ConformanceAndScriptedStreamCancel(t *testing.T) {
 		RequestID: "r", AttemptID: "a", ALegID: "a", BLegID: "b",
 		CanonicalModelID: "composer-2",
 		SafeMetadata:     map[string]string{"session.id": "sess-1"},
-		Messages: []backendplugin.Message{{
-			Role: backendplugin.RoleUser, Parts: []backendplugin.Part{{Kind: backendplugin.PartKindText, Text: &text}},
+		Items: []backendplugin.InvocationItem{{
+			Kind: "message", ID: "msg-0", Status: "completed", Role: backendplugin.RoleUser,
+			Content: []backendplugin.InvocationContentPart{{Kind: backendplugin.PartKindText, Text: &text}},
 		}},
 		Options: backendplugin.GenerationOptions{ResponseSchemaJSON: backendplugin.RawJSONAbsentValue()},
 	}

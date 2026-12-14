@@ -162,15 +162,9 @@ func identifyCallWithMemo(call aipapi.Call, m *IdentityMemo) projectionInput {
 	if m == nil {
 		return identifyCall(call)
 	}
-	if call.HasItemAuthority() {
-		instr := newMemoIdentityTrajectory(call.Instructions, AtomOfMessage, m, 0)
-		items := newMemoMessageItemTrajectory(call, m, len(call.Instructions))
-		return projectionInput{itemAuthority: true, items: itemTrajectory{identityTrajectory: items, instr: instr}}
-	}
-	return projectionInput{legacy: legacyTrajectory{
-		instr: newMemoIdentityTrajectory(call.Instructions, AtomOfMessage, m, 0),
-		msgs:  newMemoIdentityTrajectory(call.Messages, AtomOfMessage, m, len(call.Instructions)),
-	}}
+	instr := newMemoIdentityTrajectory(call.Instructions, AtomOfMessage, m, 0)
+	items := newMemoMessageItemTrajectory(call, m, len(call.Instructions))
+	return projectionInput{itemAuthority: true, items: itemTrajectory{identityTrajectory: items, instr: instr}}
 }
 
 type exactField struct {

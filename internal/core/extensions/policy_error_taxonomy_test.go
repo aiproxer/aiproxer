@@ -84,7 +84,7 @@ func TestRunPreRequestStage_MalformedValidationIsPolicyMalformed(t *testing.T) {
 	t.Parallel()
 	call := validCall()
 	err := extensions.RunPreRequestStage(context.Background(), nil, nil, []prerequest.Handler{
-		preReqHandler{id: "mutate-bad", order: 1, mutate: func(c *aipapi.Call) { c.Messages = nil }},
+		preReqHandler{id: "mutate-bad", order: 1, mutate: func(c *aipapi.Call) { c.Items = nil }},
 	}, &call, prerequest.Meta{}, prerequest.Services{})
 	if err == nil {
 		t.Fatal("expected malformed validation error")
@@ -196,7 +196,7 @@ func TestRunRequestTransformStage_MalformedValidationIsPolicyMalformed(t *testin
 	t.Parallel()
 	call := validCall()
 	err := extensions.RunRequestTransformStage(context.Background(), nil, nil, []request.Transform{
-		rtxHandler{id: "mutate-bad", mode: sdkhooks.FailClosed, mut: func(c *aipapi.Call) { c.Messages = nil }},
+		rtxHandler{id: "mutate-bad", mode: sdkhooks.FailClosed, mut: func(c *aipapi.Call) { c.Items = nil }},
 	}, &call, request.RequestMeta{}, request.Services{})
 	if err == nil {
 		t.Fatal("expected malformed validation error")

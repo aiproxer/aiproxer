@@ -116,13 +116,29 @@ func (t *httpTransport) CallUnary(ctx context.Context, body []byte, expectStatus
 	return readHTTPBodyLimited(resp.Body, maxUnaryHTTPResponseBytes)
 }
 
+// streamingHTTPClient returns a shallow copy of client with Timeout cleared.
+// http.Client.Timeout bounds the whole exchange including body reads, so a
+// prompt stream on the caller's timed client dies mid-stream once the
+// timeout elapses even while NDJSON chunks keep arriving. The copy shares
+// the caller's Transport, Jar, and CheckRedirect unchanged and never
+// mutates the caller-owned client, so CallUnary and SendJSONRPC keep their
+// whole-body timeout. Nil and already-zero-timeout clients pass through.
+func streamingHTTPClient(client *http.Client) *http.Client {
+	if client == nil || client.Timeout == 0 {
+		return client
+	}
+	clone := *client
+	clone.Timeout = 0
+	return &clone
+}
+
 func (t *httpTransport) CallPromptStream(ctx context.Context, body []byte) (io.ReadCloser, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.endpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("acp: prompt stream http request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := t.hc.Do(req)
+	resp, err := streamingHTTPClient(t.hc).Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("acp: prompt stream http do: %w", err)
 	}

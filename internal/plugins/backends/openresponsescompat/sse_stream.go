@@ -16,7 +16,10 @@ import (
 // sseReadBufferSize is the bufio reader buffer used for one SSE response body.
 // Lines longer than the buffer are still handled by the bounded line reader,
 // so this size only affects read amplification, not the accepted payload size.
-const sseReadBufferSize = 64 << 10
+// It stays at the small initial size because the buffer is allocated up
+// front for every live stream: 64KiB per stream would reserve 625MiB at
+// 10K held streams before any event is read (#3049).
+const sseReadBufferSize = 4 << 10
 
 // sseStream is the canonical managed stream for one remote SSE create response.
 // Reads are strictly pull-driven: each Recv consumes at most one SSE record and

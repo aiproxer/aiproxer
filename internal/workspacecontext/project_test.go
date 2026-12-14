@@ -25,7 +25,7 @@ func TestInfer_SpillMatchesInline(t *testing.T) {
 		{"ordered Claude facts", "\u2003# Environment\r\nYou have been invoked in the following environment:\r\n" + long + "- Primary working directory: " + path, path, aipapi.RoleDeveloper, "items"},
 		{"ordered trailing CWD", long + "<cwd>\r\n" + path + "\r\n</cwd>\r\n<agent_memory>\r\n" + long, path, aipapi.RoleSystem, "items"},
 		{"ordered Codex context", "\u2003<environment_context>\n" + long + "<cwd>" + path + "</cwd>", path, aipapi.RoleUser, "items"},
-		{"unanchored Codex context", long + "<environment_context>\n<cwd>" + path + "</cwd>", "", aipapi.RoleUser, "messages"},
+		{"unanchored Codex context", long + "<environment_context>\n<cwd>" + path + "</cwd>", "", aipapi.RoleUser, "items"},
 		{"unanchored Claude facts", long + "- Primary working directory: " + path, "", aipapi.RoleSystem, "instructions"},
 		{"embedded trailing CWD", long + "<cwd>\n" + path + "\n</cwd>\nprose", "", aipapi.RoleSystem, "items"},
 	} {
@@ -35,8 +35,6 @@ func TestInfer_SpillMatchesInline(t *testing.T) {
 				switch tt.region {
 				case "instructions":
 					return &aipapi.Call{Instructions: []aipapi.Message{msg}}
-				case "messages":
-					return &aipapi.Call{Messages: []aipapi.Message{msg}}
 				default:
 					return &aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: tt.role, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: text, TextBlob: blob}}}}}
 				}
@@ -87,7 +85,7 @@ func TestDerive_UnreadablePreferredContextIsNotAbsence(t *testing.T) {
 	session.Close()
 	call := &aipapi.Call{
 		Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{{Kind: aipapi.PartText, TextBlob: blob}}}},
-		Messages:     []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("<environment_context><cwd>/fallback</cwd>")}}},
+		Items:        []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "<environment_context><cwd>/fallback</cwd>"}}}},
 	}
 	got, ok, err := Derive(call)
 	require.ErrorIs(t, err, aipapi.ErrContentBlobRead)

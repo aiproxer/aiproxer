@@ -1,6 +1,7 @@
 package prefixreuse
 
 import (
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -83,13 +84,23 @@ func TestStaging_DeltaMatchesFullCopyOutputs(t *testing.T) {
 	}
 
 	call := func(items []DecodedItem) aipapi.Call {
-		msgs := make([]aipapi.Message, 0, len(items))
+		var out []aipapi.Item
+		seq := 0
 		for _, item := range items {
-			if item.Outcome == DecodedMessage {
-				msgs = append(msgs, item.Message)
+			if item.Outcome != DecodedMessage {
+				continue
 			}
+			msg := item.Message
+			converted := aipapi.Item{Kind: aipapi.ItemKindMessage, ID: fmt.Sprintf("msg-%d", seq), Status: aipapi.ItemStatusCompleted, Role: msg.Role}
+			seq++
+			for _, part := range msg.Parts {
+				converted.Content = append(converted.Content, aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: part.Text, TextBlob: part.TextBlob})
+			}
+			group := []aipapi.Item{converted}
+			aipapi.SetMessageEnvelopes(group, msg, aipapi.MessageOriginMessages)
+			out = append(out, group...)
 		}
-		return aipapi.Call{Messages: msgs}
+		return aipapi.Call{Items: out}
 	}
 	deltaCall, fullCall := call(deltaItems), call(fullItems)
 	deltaBytes, err := jsoncodec.Marshal(deltaCall)
@@ -103,12 +114,12 @@ func TestStaging_DeltaMatchesFullCopyOutputs(t *testing.T) {
 	if string(deltaBytes) != string(fullBytes) {
 		t.Fatal("canonical call bytes differ")
 	}
-	for i := range deltaCall.Messages {
-		deltaIdentity, err := conversationprojection.MessageIdentityOf(deltaCall.Messages[i])
+	for i := range deltaCall.Items {
+		deltaIdentity, err := conversationprojection.ItemIdentityOf(deltaCall.Items[i])
 		if err != nil {
 			t.Fatal(err)
 		}
-		fullIdentity, err := conversationprojection.MessageIdentityOf(fullCall.Messages[i])
+		fullIdentity, err := conversationprojection.ItemIdentityOf(fullCall.Items[i])
 		if err != nil {
 			t.Fatal(err)
 		}

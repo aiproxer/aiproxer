@@ -27,10 +27,6 @@ func assertEmptyViewValidation(t *testing.T, call aipapi.Call, wantErr bool) {
 	}
 }
 
-func legacyPartCall(parts ...aipapi.Part) aipapi.Call {
-	return aipapi.Call{Messages: []aipapi.Message{{Role: aipapi.RoleAssistant, Parts: parts}}}
-}
-
 func orderedPartCall(parts ...aipapi.ContentPart) aipapi.Call {
 	return aipapi.Call{Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleAssistant, Status: aipapi.ItemStatusCompleted, Content: parts}}}
 }
@@ -39,15 +35,6 @@ func TestEmptyViewValidation_MixedContentMatchesIdentityPath(t *testing.T) {
 	text := " \r\n<>&\t\x00\xff\u2028\u2029\"\\😀\r "
 	raw := json.RawMessage(` {"z":null,"a":"<>&","z":1} `)
 	reasoning := &aipapi.ReasoningPart{Dialect: aipapi.ReasoningDialectOpenAIResponsesItemV1, Text: text, Opaque: raw, EncryptedContentPresent: true, EncryptedContent: json.RawMessage("null")}
-	assertEmptyViewValidation(t, legacyPartCall(
-		aipapi.TextPart(text),
-		aipapi.Part{Kind: aipapi.PartRefusal, ChatRefusalContent: aipapi.ChatRefusalContentNull},
-		aipapi.Part{Kind: aipapi.PartImageRef, ImageRef: "image", Content: raw},
-		aipapi.FilePart("file", "text/plain", "file.txt"),
-		aipapi.Part{Kind: aipapi.PartToolResult, ToolCallID: "call", Text: text},
-		aipapi.Part{Kind: aipapi.PartJSON, Content: raw},
-		aipapi.Part{Kind: aipapi.PartReasoning, Reasoning: reasoning},
-	), false)
 	assertEmptyViewValidation(t, orderedPartCall(
 		aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: text},
 		aipapi.ContentPart{Kind: aipapi.ContentPartRefusal, Refusal: text},
@@ -73,12 +60,7 @@ func TestEmptyViewValidation_PreservesErrorPrecedence(t *testing.T) {
 		name string
 		call aipapi.Call
 	}{
-		{"legacy unsupported kind", legacyPartCall(aipapi.Part{Kind: "unknown"})},
-		{"legacy raw tool JSON", legacyPartCall(aipapi.Part{Kind: aipapi.PartJSON, ToolCallID: "call", Content: bad})},
-		{"legacy raw image JSON", legacyPartCall(aipapi.Part{Kind: aipapi.PartImageRef, ImageRef: "image", Content: bad})},
-		{"legacy empty text", legacyPartCall(aipapi.TextPart(""))},
-		{"legacy inline size", legacyPartCall(aipapi.TextPart(strings.Repeat("x", aipapi.MaxPartTextBytes+1)))},
-		{"legacy normalization before blob read", legacyPartCall(aipapi.Part{Kind: aipapi.PartText, TextBlob: blob}, aipapi.Part{Kind: aipapi.PartJSON, Content: bad})},
+		{"ordered raw image annotation JSON", orderedPartCall(aipapi.ContentPart{Kind: aipapi.ContentPartImageRef, ImageRef: "image", Annotation: &aipapi.AnnotationPart{Data: bad}})},
 		{"ordered unsupported kind", orderedPartCall(aipapi.ContentPart{Kind: "unknown"})},
 		{"ordered normalization before blob read", orderedPartCall(aipapi.ContentPart{Kind: aipapi.ContentPartText, TextBlob: blob}, aipapi.ContentPart{Kind: aipapi.ContentPartJSON, Text: string(bad)})},
 		{"ordered annotation JSON", orderedPartCall(aipapi.ContentPart{Kind: aipapi.ContentPartAnnotation, Annotation: &aipapi.AnnotationPart{Data: bad}})},
@@ -86,7 +68,7 @@ func TestEmptyViewValidation_PreservesErrorPrecedence(t *testing.T) {
 		{"ordered extension JSON", orderedPartCall(aipapi.ContentPart{Kind: aipapi.ContentPartExtension, Extension: &aipapi.ExtensionContentPart{Data: bad}})},
 		{"ordered empty text", orderedPartCall(aipapi.ContentPart{Kind: aipapi.ContentPartText})},
 		{"ordered inline size", orderedPartCall(aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: strings.Repeat("x", aipapi.MaxPartTextBytes+1)})},
-		{"legacy deep raw JSON", legacyPartCall(aipapi.Part{Kind: aipapi.PartJSON, Content: json.RawMessage(deep + "[")})},
+		{"ordered deep raw JSON", orderedPartCall(aipapi.ContentPart{Kind: aipapi.ContentPartJSON, Text: deep + "["})},
 		{"ordered invalid trailing JSON", orderedPartCall(aipapi.ContentPart{Kind: aipapi.ContentPartJSON, Text: "null x"})},
 		{"ordered invalid tool arguments", aipapi.Call{Items: []aipapi.Item{
 			{Kind: aipapi.ItemKindToolCall, Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: "c", Name: "f", Arguments: string([]byte{0xff})}},
@@ -111,8 +93,6 @@ func TestEmptyViewValidation_BlobKindsAndReadFailures(t *testing.T) {
 			blob, err := aipapi.NewContentBlob(tc.source)
 			require.NoError(t, err)
 			for _, call := range []aipapi.Call{
-				legacyPartCall(aipapi.Part{Kind: aipapi.PartText, TextBlob: blob}),
-				legacyPartCall(aipapi.Part{Kind: aipapi.PartToolResult, ToolCallID: "c", TextBlob: blob}),
 				orderedPartCall(aipapi.ContentPart{Kind: aipapi.ContentPartText, TextBlob: blob}),
 				orderedPartCall(aipapi.ContentPart{Kind: aipapi.ContentPartRefusal, RefusalBlob: blob}),
 				orderedPartCall(aipapi.ContentPart{Kind: aipapi.ContentPartFileRef, FileDataBlob: blob}),

@@ -15,14 +15,27 @@ func groupedPredecessor(t *testing.T) (aipapi.Call, cp.Snapshot, cp.MessageIdent
 	b, err := os.ReadFile("testdata/grouped_predecessor.json")
 	require.NoError(t, err)
 	var pin struct {
-		Producer      string             `json:"producer"`
-		Call          aipapi.Call        `json:"call"`
+		Producer string `json:"producer"`
+		Call     struct {
+			Instructions []aipapi.Message `json:"Instructions"`
+			Messages     []aipapi.Message `json:"Messages"`
+		} `json:"call"`
 		Snapshot      cp.Snapshot        `json:"snapshot"`
 		FirstFragment cp.MessageIdentity `json:"first_fragment"`
 	}
 	require.NoError(t, json.Unmarshal(b, &pin))
 	require.Equal(t, "9edd064d304de711c3f159632a584253c446b0f9", pin.Producer)
-	return pin.Call, pin.Snapshot, pin.FirstFragment
+	var items []aipapi.Item
+	for _, inst := range pin.Call.Instructions {
+		instItems := []aipapi.Item{{
+			Kind: aipapi.ItemKindMessage, ID: "inst-0", Status: aipapi.ItemStatusCompleted, Role: inst.Role,
+			Content: itemsPartsToContentParts(inst.Parts),
+		}}
+		aipapi.SetMessageEnvelopes(instItems, inst, aipapi.MessageOriginInstructions)
+		items = append(items, instItems...)
+	}
+	items = append(items, itemsFromMessages(pin.Call.Messages)...)
+	return aipapi.Call{Items: items}, pin.Snapshot, pin.FirstFragment
 }
 
 func TestProject_GroupedHistoryResolvesPinnedWholeMessage(t *testing.T) {
@@ -40,14 +53,28 @@ func TestProject_GroupedHistoryResolvesPinnedWholeMessage(t *testing.T) {
 		{"interrupted_results", false, true, 7},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			call := aipapi.CloneCall(old)
+			items := adaptToOrderedItems(t, aipapi.CloneCall(old))
 			if tc.removeResults {
-				call.Messages = append(call.Messages[:2], call.Messages[4:]...)
+				kept := items.Items[:0]
+				for _, it := range items.Items {
+					if it.Kind != aipapi.ItemKindToolResult {
+						kept = append(kept, it)
+					}
+				}
+				items.Items = kept
 			}
 			if tc.interrupt {
-				call.Messages = append(call.Messages[:3], append([]aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("interrupt")}}}, call.Messages[3:]...)...)
+				at := -1
+				for i, it := range items.Items {
+					if it.Kind == aipapi.ItemKindToolResult {
+						at = i
+						break
+					}
+				}
+				items.Items = append(items.Items, aipapi.Item{})
+				copy(items.Items[at+2:], items.Items[at+1:])
+				items.Items[at+1] = aipapi.Item{Kind: aipapi.ItemKindMessage, ID: "interrupt-1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "interrupt"}}}
 			}
-			items := adaptToOrderedItems(t, call)
 			require.NotNil(t, items.Items[2].MessageEnvelope)
 			fragment, err := cp.ItemIdentityOf(items.Items[2])
 			require.NoError(t, err)
@@ -61,26 +88,9 @@ func TestProject_GroupedHistoryResolvesPinnedWholeMessage(t *testing.T) {
 			without := append(out.Items[:tc.wantIndex:tc.wantIndex], out.Items[tc.wantIndex+1:]...)
 			require.Equal(t, items.Items, without, "the whole expansion must remain ordered and unchanged")
 			require.NoError(t, out.Validate())
-			require.NoError(t, cp.VerifyAdaptationPreservesProjection(out, out, snap, ev.Provenance))
+			require.NoError(t, cp.VerifyOrderedProjection(out, snap, ev.Provenance))
 		})
 	}
-}
-
-func TestProject_GroupedHistoryAdjacencyKeepsTheWholeAnswerMessage(t *testing.T) {
-	old, snap, _ := groupedPredecessor(t)
-	old.Messages[3].Parts[0].ToolCallID = "unrelated"
-	old.Messages[2].Parts = append(old.Messages[2].Parts, old.Messages[3].Parts...)
-	old.Messages = append(old.Messages[:3], old.Messages[4:]...)
-	unrelated := aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{{Kind: aipapi.PartJSON, ToolCallID: "unrelated", ToolName: "work", Content: []byte(`{}`)}}}
-	old.Messages = append([]aipapi.Message{unrelated}, old.Messages...)
-	_, legacyEvidence, err := cp.Project(old, snap)
-	require.NoError(t, err)
-	require.Equal(t, 4, *legacyEvidence.Provenance[0].InjectedLegacyIndex, "the existing policy follows the entire message when any result answers the anchor")
-	out, ev, err := cp.Project(adaptToOrderedItems(t, old), snap)
-	require.NoError(t, err)
-	require.Equal(t, 9, ev.Provenance[0].InjectedItemIndex, "the unrelated result in the same original message must not be split away")
-	require.NoError(t, out.Validate())
-	require.NoError(t, cp.VerifyAdaptationPreservesProjection(out, out, snap, ev.Provenance))
 }
 
 func TestProject_GroupedHistoryFirstFragmentIsNotAnOriginalBoundary(t *testing.T) {
@@ -88,10 +98,15 @@ func TestProject_GroupedHistoryFirstFragmentIsNotAnOriginalBoundary(t *testing.T
 		t.Run(map[bool]string{false: "missing", true: "standalone_after_group"}[standalone], func(t *testing.T) {
 			old, snap, first := groupedPredecessor(t)
 			snap.Steering[0].Placement.Anchor = &cp.MessageAnchor{Identity: first, Occurrence: 1}
+			items := adaptToOrderedItems(t, old)
 			if standalone {
-				old.Messages = append(old.Messages, aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("before")}})
+				before := itemsFromMessages([]aipapi.Message{{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{aipapi.TextPart("before")}}})
+				for i := range before {
+					before[i].ID += "-standalone"
+				}
+				items.Items = append(items.Items, before...)
 			}
-			out, ev, err := cp.Project(adaptToOrderedItems(t, old), snap)
+			out, ev, err := cp.Project(items, snap)
 			if !standalone {
 				require.ErrorIs(t, err, cp.ErrAnchorNotFound, "a before-only message does not exist; its text fragment must not become an anchor")
 				return

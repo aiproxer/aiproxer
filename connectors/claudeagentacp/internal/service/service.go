@@ -25,15 +25,17 @@ func New() *Service { return &Service{} }
 
 func (*Service) Describe(context.Context) (backendplugin.PluginDescriptor, error) {
 	return backendplugin.PluginDescriptor{
-		ProtocolMajor: 1,
+		ProtocolMajor: backendplugin.ProtocolMajorV2,
 		// The proxy-owned session id names the conversation the agent process
 		// serves. The host injects it only when the connector advertises the
 		// feature, so the connector can key one agent process per conversation
 		// instead of one per request.
-		ProtocolMinor: backendplugin.ProtocolMinorReasoningEffortValues,
+		ProtocolMinor: backendplugin.ProtocolMinorRawToolResult,
 		Features: []backendplugin.Feature{
+			{Name: backendplugin.FeatureRawToolResult},
 			{Name: backendplugin.FeatureProxyOwnedSessionID},
 			{Name: backendplugin.FeatureReasoningEffortValues},
+			{Name: backendplugin.FeatureOrderedItems},
 		},
 		PluginID: "com.aiproxer.backend.claudeagentacp",
 		Version:  "0.1.0",

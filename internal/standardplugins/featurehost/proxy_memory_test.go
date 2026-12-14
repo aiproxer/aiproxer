@@ -1170,9 +1170,9 @@ func (f *proxyMemoryBackendFixture) serve(t *testing.T, call *aipapi.Call) aipap
 }
 
 // proxyMemoryCallCarriesMemory reports whether the backend-bound call carries
-// the memory text in any content carrier: its instructions, its items or its
-// messages. The walk is typed: it inspects the message parts and the item
-// content parts, never a rendered body.
+// the memory text in any content carrier: its instructions, its items or,
+// via the normalized trajectory, its legacy messages. The walk is typed: it
+// inspects the message parts and the item content parts, never a rendered body.
 func proxyMemoryCallCarriesMemory(call aipapi.Call, needle string) bool {
 	for _, message := range call.Instructions {
 		for _, part := range message.Parts {
@@ -1188,9 +1188,9 @@ func proxyMemoryCallCarriesMemory(call aipapi.Call, needle string) bool {
 			}
 		}
 	}
-	for _, message := range call.Messages {
-		for _, part := range message.Parts {
-			if part.Kind == aipapi.PartText && strings.Contains(part.Text, needle) {
+	for _, item := range aipapi.NormalizedItems(call) {
+		for _, part := range item.Content {
+			if part.Kind == aipapi.ContentPartText && strings.Contains(part.Text, needle) {
 				return true
 			}
 		}
@@ -1199,12 +1199,17 @@ func proxyMemoryCallCarriesMemory(call aipapi.Call, needle string) bool {
 }
 
 // proxyMemoryCallTexts returns the text parts of the backend-bound call's
-// messages, in order.
+// normalized trajectory (legacy messages or items, excluding instructions),
+// in order.
 func proxyMemoryCallTexts(call aipapi.Call) []string {
-	texts := make([]string, 0, len(call.Messages))
-	for _, message := range call.Messages {
-		for _, part := range message.Parts {
-			if part.Kind == aipapi.PartText {
+	trajectory := aipapi.NormalizedItems(call)
+	if len(call.Instructions) > 0 {
+		trajectory = trajectory[len(call.Instructions):]
+	}
+	texts := make([]string, 0, len(trajectory))
+	for _, item := range trajectory {
+		for _, part := range item.Content {
+			if part.Kind == aipapi.ContentPartText {
 				texts = append(texts, part.Text)
 			}
 		}
@@ -1311,7 +1316,9 @@ func TestProxyMemoryBackendBoundFirstTurnDecisionEligibility(t *testing.T) {
 				"a failed decision must not be replayed on the resumed request")
 			require.False(t, proxyMemoryCallCarriesMemory(observed, newSummary),
 				"a missing decision must not be reconstructed from the current bank")
-			require.Empty(t, observed.Items, "the resumed request must not gain a memory item")
+			require.Len(t, observed.Items, 2, "the resumed request must not gain a memory item")
+			require.Equal(t, "item-original", observed.Items[0].ID)
+			require.Equal(t, "item-second", observed.Items[1].ID)
 			require.Equal(t, []string{"continue", "and then"}, proxyMemoryCallTexts(observed),
 				"the original item order must survive the request")
 			require.Equal(t, "response-one", observed.PreviousResponseID,

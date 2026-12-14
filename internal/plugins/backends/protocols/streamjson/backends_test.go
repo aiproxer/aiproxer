@@ -94,32 +94,15 @@ func TestBackendWireAndCredentialReplay(t *testing.T) {
 								{Kind: aipapi.ItemKindMessage, ID: "msg_1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: parts},
 							}
 						} else {
-							part := aipapi.TextPart(text)
+							part := aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: text}
 							if spilled {
 								part.Text, part.TextBlob = "", blob(t, text)
 							}
-							c.Messages = []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{part}}}
+							c.Items = []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "msg_1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{part}}}
 						}
 						return c
 					}
 					assertWireParity(t, tc.newBackend, tc.path, call)
-					if tc.name == "chat" || tc.name == "responses" {
-						t.Run("custom-tool-output", func(t *testing.T) {
-							assertWireParity(t, tc.newBackend, tc.path, func(spilled bool) aipapi.Call {
-								raw := ` [ { "type": "input_text", "text": "` + strings.Repeat("α <>& ", 12000) +
-									`\u2028\n\"\\" }, {"type":"input_text","text":"tail <>&"} ] `
-								c := call(spilled)
-								for _, output := range []struct{ id, raw string }{{"array", raw}, {"string", ` "custom <>&\n" `}} {
-									result := aipapi.Part{Kind: aipapi.PartToolResult, CustomTool: true, ToolCallID: output.id, Content: json.RawMessage(output.raw)}
-									if spilled {
-										result.Content, result.ContentBlob = nil, blob(t, output.raw)
-									}
-									c.Messages = append(c.Messages, aipapi.Message{Role: aipapi.RoleTool, Parts: []aipapi.Part{result}})
-								}
-								return c
-							})
-						})
-					}
 					for _, fixture := range []struct{ name, instruction string }{
 						{"leading-only", "\t\u2003 " + text + "end"},
 						{"trailing-only", "start" + text + " \u2028\n"},
@@ -185,7 +168,9 @@ func TestBackendWireAndCredentialReplay(t *testing.T) {
 								assertWireParity(t, tc.newBackend, tc.path, func(spilled bool) aipapi.Call {
 									c := build(spilled)
 									c.Invocation.Operation = aipapi.OperationOpenAIChatCompletions
-									c.Messages = append(c.Instructions, c.Messages...)
+									instruction := c.Instructions[0].Parts[0]
+									system := aipapi.Item{Kind: aipapi.ItemKindMessage, ID: "system_1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleSystem, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: instruction.Text, TextBlob: instruction.TextBlob}}}
+									c.Items = append([]aipapi.Item{system}, c.Items...)
 									c.Instructions = nil
 									return c
 								})
@@ -244,7 +229,7 @@ func instructionCall(t *testing.T, mode aipapi.TransportMode, texts []string, sp
 		return aipapi.Call{
 			Invocation:   aipapi.Invocation{TransportMode: mode},
 			Instructions: []aipapi.Message{{Role: aipapi.RoleSystem, Parts: parts}},
-			Messages:     []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("question")}}},
+			Items:        []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "question"}}}},
 		}
 	}
 }
@@ -343,4 +328,77 @@ func captureSends(t *testing.T, factory func(string, []string) execbackend.Backe
 		sends = append(sends, o.raw)
 	}
 	return sends
+}
+
+// Wire characterization (2601-01-02): spilled ordered item content must
+// reach the Anthropic wire byte-identical to inline ordered content.
+// Fragment projection slots the ordered ContentPart blobs per call; the
+// marker path must survive the adapter's checked legacy view derivation.
+func TestMessagesOrderedSpillWireParity(t *testing.T) {
+	retries := 0
+	factory := func(url string, keys []string) execbackend.Backend {
+		return anthropicmessages.NewBackend(anthropicmessages.Config{BaseURL: strings.TrimSuffix(url, "/v1"), APIKeys: keys, SDKMaxRetries: &retries, SupportsClientOrderedCacheBreakpoints: true})
+	}
+	text := strings.Repeat("α <>& ", 12000) + "\u2028\n\"\\"
+	call := func(spilled bool) aipapi.Call {
+		instruction := aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: "\u2003 " + text + " \u2028"}
+		user := aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: text}
+		if spilled {
+			instruction.Text, instruction.TextBlob = "", blob(t, instruction.Text)
+			user.Text, user.TextBlob = "", blob(t, user.Text)
+		}
+		return aipapi.Call{
+			Invocation: aipapi.Invocation{TransportMode: aipapi.TransportModeStreaming},
+			Items: []aipapi.Item{
+				{Kind: aipapi.ItemKindMessage, ID: "system_1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleSystem, Content: []aipapi.ContentPart{instruction}},
+				{Kind: aipapi.ItemKindMessage, ID: "msg_1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{user}},
+			},
+		}
+	}
+	assertWireParity(t, factory, "/v1/messages", call)
+}
+
+// Ordered twin of the deleted legacy custom-tool-output leg: spilled
+// ordered CustomOutputBlob must reach the chat and responses wires
+// byte-identical to inline CustomOutput for structured and quoted
+// string payloads.
+func TestOrderedCustomToolOutputSpillWireParity(t *testing.T) {
+	retries := 0
+	text := strings.Repeat("\u03b1 <>& ", 12000) + "\u2028\n\"\\"
+	outputs := []struct{ id, raw string }{
+		{"array", ` [ { "type": "input_text", "text": "` + strings.Repeat("\u03b1 <>& ", 12000) + `\u2028\n\"\\" }, {"type":"input_text","text":"tail <>&"} ] `},
+		{"string", ` "custom <>&\n" `},
+	}
+	call := func(spilled bool) aipapi.Call {
+		user := aipapi.ContentPart{Kind: aipapi.ContentPartText, Text: text}
+		if spilled {
+			user.Text, user.TextBlob = "", blob(t, text)
+		}
+		c := aipapi.Call{
+			Invocation: aipapi.Invocation{TransportMode: aipapi.TransportModeStreaming},
+			Tools:      []aipapi.ToolDef{{Name: "custom_tool", Custom: &aipapi.CustomToolFormat{Type: "text"}}},
+			Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "msg_1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{user}}},
+		}
+		for _, output := range outputs {
+			c.Items = append(c.Items,
+				aipapi.Item{Kind: aipapi.ItemKindToolCall, ID: "m_call_" + output.id, Status: aipapi.ItemStatusCompleted, ToolCall: &aipapi.ToolCallItem{CallID: output.id, Name: "custom_tool", Arguments: "do it", CustomArgumentJSON: `"do it"`, CustomTool: true}},
+			)
+			result := &aipapi.ToolResultItem{CallID: output.id, Name: "custom_tool"}
+			if spilled {
+				result.CustomOutputBlob = blob(t, output.raw)
+			} else {
+				result.CustomOutput = json.RawMessage(output.raw)
+			}
+			c.Items = append(c.Items, aipapi.Item{Kind: aipapi.ItemKindToolResult, ID: "m_res_" + output.id, Status: aipapi.ItemStatusCompleted, ToolResult: result})
+		}
+		return c
+	}
+	chat := func(url string, keys []string) execbackend.Backend {
+		return openailegacy.New(openailegacy.Config{BaseURL: url, APIKeys: keys, SDKMaxRetries: &retries})
+	}
+	assertWireParity(t, chat, "/v1/chat/completions", call)
+	responses := func(url string, keys []string) execbackend.Backend {
+		return openairesponses.New(openairesponses.Config{BaseURL: url, APIKeys: keys, SDKMaxRetries: &retries})
+	}
+	assertWireParity(t, responses, "/v1/responses", call)
 }

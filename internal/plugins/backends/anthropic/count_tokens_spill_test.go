@@ -29,7 +29,6 @@ func TestTokenCounterOrderedSpillMatchesLegacyPayload(t *testing.T) {
 		t.Fatal(err)
 	}
 	ordered := textCall("question")
-	ordered.Messages = nil
 	ordered.Items = []aipapi.Item{
 		{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "question"}}},
 		{Kind: aipapi.ItemKindToolCall, ToolCall: &aipapi.ToolCallItem{CallID: "toolu_1", Name: "read", Arguments: string(`{}`)}},
@@ -99,7 +98,8 @@ func TestTokenCounterSpillMatchesInlinePayload(t *testing.T) {
 	}
 	call := textCall("short")
 	call.Instructions = []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{spilled(" \n" + strings.Repeat("system<é>\n", 1<<14) + " "), aipapi.TextPart("other instruction")}}}
-	call.Messages[0].Parts = []aipapi.Part{spilled(strings.Repeat("user<é>\n", 1<<14))}
+	spillPart := spilled(strings.Repeat("user<é>\n", 1<<14))
+	call.Items[0].Content = []aipapi.ContentPart{{Kind: aipapi.ContentPartText, TextBlob: spillPart.TextBlob}}
 	inline, err := aipapi.MaterializeBlobs(call)
 	if err != nil {
 		t.Fatal(err)

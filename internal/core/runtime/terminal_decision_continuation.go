@@ -245,7 +245,7 @@ func continuationTransactionWithOverlay(ctx context.Context, t *turnTerminal, s 
 }
 
 func continuationIngress(f recvTurnFacts) aipapi.Call {
-	if len(f.ingressCall.Items) == 0 && len(f.ingressCall.Messages) == 0 {
+	if len(f.ingressCall.Items) == 0 {
 		return f.baseline
 	}
 	return f.ingressCall

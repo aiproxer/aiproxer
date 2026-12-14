@@ -35,10 +35,7 @@ func freezeTextStream(text string) aipapi.EventStream {
 func freezeSessionCall(tb testing.TB, model string) *aipapi.Call {
 	tb.Helper()
 	return &aipapi.Call{
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("freeze hello")},
-		}},
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "freeze hello"}}}},
 		Extensions: mustModelExt(tb, model),
 		Session: aipapi.SessionRef{
 			ALegID:                 "a-leg-freeze-1",
@@ -99,10 +96,7 @@ func TestResponseFreeze_NonStreamDefaultsIDTimestampModel(t *testing.T) {
 func TestResponseFreeze_NonStreamModelDefaultAndExplicitOpts(t *testing.T) {
 	t.Parallel()
 	call := &aipapi.Call{
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart("hi")},
-		}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 	}
 
 	rec := httptest.NewRecorder()
@@ -327,11 +321,8 @@ func TestResponseFreeze_DebugHelpersNeverEmitPromptOrResumeSecrets(t *testing.T)
 	var buf bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&buf, nil))
 	call := &aipapi.Call{
-		ID: "call-freeze-debug-1",
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart(freezePromptSentinel)},
-		}},
+		ID:         "call-freeze-debug-1",
+		Items:      []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: freezePromptSentinel}}}},
 		Extensions: mustModelExt(t, "gpt-4o-mini"),
 		Session: aipapi.SessionRef{
 			ALegID:                 "a-leg-freeze-1",

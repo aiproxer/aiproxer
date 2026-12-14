@@ -16,25 +16,19 @@ import (
 )
 
 // The connector module must not import root-module internal packages (the host
-// owns multi-user authority), so these fixtures are the canonical calls the
-// unchanged OpenAI Chat and Anthropic Messages decoders produce for the wire
-// bodies quoted in each test. The wire mapping itself is covered by the root
-// frontend suites; this file proves the connector's canonical envelope, the
-// collected shape those encoders consume, and the parked/resume loop.
+// owns multi-user authority), so these fixtures are the ordered canonical
+// calls the OpenAI Chat and Anthropic Messages decoders produce. The wire
+// mapping itself is covered by the root frontend suites; this file proves
+// the connector's canonical envelope, the collected shape those encoders
+// consume, and the parked/resume loop.
 
-// chatToolCallCall mirrors openailegacy DecodeChatRequest for:
-//
-//	{"messages":[{"role":"user","content":"read the file"}],
-//	 "tools":[{"type":"function","function":{"name":"Read","description":"read a file",
-//	   "parameters":{"type":"object","properties":{"file_path":{"type":"string"}},"required":["file_path"]}}}]}
+// chatToolCallCall mirrors the ordered canonical shape the Chat decoder
+// produces for a user prompt with one Read tool.
 func chatToolCallCall(prompt string) *aipapi.Call {
 	return &aipapi.Call{
 		ID:    "chat-turn",
 		Route: aipapi.RouteIntent{Selector: "anthropic/sonnet"},
-		Messages: []aipapi.Message{{
-			Role:  aipapi.RoleUser,
-			Parts: []aipapi.Part{aipapi.TextPart(prompt)},
-		}},
+		Items: []aipapi.Item{responsesUserItem(prompt)},
 		Tools: []aipapi.ToolDef{{
 			Name:        "Read",
 			Description: "read a file",
@@ -44,44 +38,50 @@ func chatToolCallCall(prompt string) *aipapi.Call {
 	}
 }
 
-// chatContinuationCall mirrors openailegacy DecodeChatRequest for a role:tool
-// message: the result content is carried as JSON in Part.Content and the assistant
-// tool call keeps the exact opaque id and argument bytes.
+// chatResultText renders a JSON result document the way the delivered tool
+// result text reads: a JSON string unquotes, structured JSON canonicalizes.
+func chatResultText(resultJSON string) string {
+	var text string
+	if err := json.Unmarshal([]byte(resultJSON), &text); err == nil {
+		return text
+	}
+	var value any
+	if err := json.Unmarshal([]byte(resultJSON), &value); err != nil {
+		return resultJSON
+	}
+	canonical, err := json.Marshal(value)
+	if err != nil {
+		return resultJSON
+	}
+	return string(canonical)
+}
+
+// chatContinuationCall builds the ordered continuation for a role:tool result:
+// the assistant tool call keeps the exact opaque id and argument bytes.
 func chatContinuationCall(prompt, assistantText, callID, resultJSON string) *aipapi.Call {
 	call := chatToolCallCall(prompt)
 	call.ID = "chat-continuation"
-	call.Messages = append(call.Messages,
-		aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-			aipapi.TextPart(assistantText),
-			{Kind: aipapi.PartJSON, ToolCallID: callID, ToolName: "Read", Content: json.RawMessage(`{"file_path":"x"}`)},
-		}},
-		aipapi.Message{Role: aipapi.RoleTool, Parts: []aipapi.Part{
-			{Kind: aipapi.PartToolResult, ToolCallID: callID, Content: json.RawMessage(resultJSON)},
-		}},
+	call.Items = append(call.Items,
+		responsesAssistantItem(assistantText),
+		responsesToolCallItem(callID, "Read", `{"file_path":"x"}`),
+		responsesToolResultItem(callID, "Read", chatResultText(resultJSON)),
 	)
 	return call
 }
 
-// anthropicContinuationCall mirrors anthropic DecodeMessageRequest: tool_use
-// keeps the id/name/input and tool_result flattens text into Part.Text.
+// anthropicContinuationCall builds the ordered continuation for an Anthropic
+// tool_result: tool_use keeps the id/name/input and the result keeps its text.
 func anthropicContinuationCall(prompt, assistantText, callID, resultText string) *aipapi.Call {
 	call := chatToolCallCall(prompt)
 	call.ID = "anthropic-continuation"
-	call.Messages = append(call.Messages,
-		aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-			aipapi.TextPart(assistantText),
-			{Kind: aipapi.PartJSON, ToolCallID: callID, ToolName: "Read", Content: json.RawMessage(`{"file_path":"x"}`)},
-		}},
-		aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{
-			{Kind: aipapi.PartToolResult, ToolCallID: callID, Text: resultText},
-		}},
+	call.Items = append(call.Items,
+		responsesAssistantItem(assistantText),
+		responsesToolCallItem(callID, "Read", `{"file_path":"x"}`),
+		responsesToolResultItem(callID, "Read", resultText),
 	)
 	return call
 }
 
-// toolEngine builds an engine whose private sidecar is the SDK-shaped tool
-// fixture. It proves the canonical event envelope and the parked/resume loop
-// without a token or a real SDK process.
 func toolEngine(t testing.TB, mode string) *engine {
 	t.Helper()
 	deps := testDeps(t)
@@ -381,47 +381,45 @@ func TestToolLoop_RouteOrCatalogueChangeWhileParkedRefuses(t *testing.T) {
 	}
 }
 
-func TestToolLoop_MixedResultAndUserTextKeepsSourceOrderWithoutRelease(t *testing.T) {
+func TestToolLoop_MixedResultAndUserTextRefusesWithoutRelease(t *testing.T) {
 	t.Parallel()
-	parked := toolEngine(t, "")
-	defer func() { _ = parked.Close(context.Background()) }()
-	openAndPark(t, parked, chatToolCallCall("read the file"))
-
-	eng := toolEngine(t, "echo_prompt")
+	eng := toolEngine(t, "")
 	defer func() { _ = eng.Close(context.Background()) }()
+	openAndPark(t, eng, chatToolCallCall("read the file"))
+
 	mixed := anthropicContinuationCall("read the file", "let me look", "toolu_01ABC", "contents")
-	mixed.Messages[len(mixed.Messages)-1] = aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{
-		aipapi.TextPart("also check this"),
-		{Kind: aipapi.PartToolResult, ToolCallID: "toolu_01ABC", Text: "contents"},
-	}}
+	mixed.Items = append(mixed.Items[:len(mixed.Items)-1], responsesUserItem("also check this"), mixed.Items[len(mixed.Items)-1])
 	stream, err := eng.Open(context.Background(), mixed)
+	if err == nil {
+		_ = stream.Close()
+		t.Fatal("mixed result with intervening user text released the parked turn")
+	}
+	if code := terminalCode(t, err); !strings.Contains(code, bridge.CodeContinuationMismatch) {
+		t.Fatalf("mixed refusal=%s", code)
+	}
+	session, err := eng.sessions.Lookup("toolu_01ABC", "")
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("the parked call must stay pending: %v", err)
+	}
+	if _, ok := session.PendingSnapshot(); !ok {
+		t.Fatal("mixed refusal consumed the parked call")
+	}
+	stream, err = eng.Open(context.Background(), anthropicContinuationCall("read the file", "let me look", "toolu_01ABC", "contents"))
+	if err != nil {
+		t.Fatalf("honest retry after mixed refusal: %v", err)
 	}
 	events, err := drainEvents(t, stream)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sawReplayWarning := false
-	var transcript strings.Builder
+	var text strings.Builder
 	for _, event := range events {
-		if event.Kind == aipapi.EventWarning && event.WarningCode == "history_replay_degraded" {
-			sawReplayWarning = true
-		}
 		if event.Kind == aipapi.EventTextDelta {
-			transcript.WriteString(event.Delta)
+			text.WriteString(event.Delta)
 		}
 	}
-	if !sawReplayWarning {
-		t.Fatalf("mixed content must disclose the history replay: %v", eventKindsOf(events))
-	}
-	userIndex := strings.Index(transcript.String(), "also check this")
-	toolIndex := strings.Index(transcript.String(), "[tool_result toolu_01ABC]")
-	if userIndex < 0 || toolIndex < 0 || userIndex > toolIndex {
-		t.Fatalf("source order was not preserved: %q", transcript.String())
-	}
-	if _, err := parked.sessions.Lookup("toolu_01ABC", ""); err != nil {
-		t.Fatalf("the parked call must stay pending: %v", err)
+	if text.String() != "got:contents" {
+		t.Fatalf("honest retry text=%q", text.String())
 	}
 }
 
@@ -442,15 +440,11 @@ func TestToolLoop_NextUserTurnAfterASettledLoopIsAReplay(t *testing.T) {
 	settled := chatContinuationCall("read the file", "let me look", "toolu_01ABC", `"contents"`)
 	// A second completed call in the history is replayed too; only a trailing
 	// result group can be a continuation.
-	settled.Messages = append(settled.Messages,
-		aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-			aipapi.TextPart("got:contents"),
-			{Kind: aipapi.PartJSON, ToolCallID: "toolu_02SECOND", ToolName: "Read", Content: json.RawMessage(`{"file_path":"y"}`)},
-		}},
-		aipapi.Message{Role: aipapi.RoleTool, Parts: []aipapi.Part{
-			{Kind: aipapi.PartToolResult, ToolCallID: "toolu_02SECOND", Content: json.RawMessage(`"more"`)},
-		}},
-		aipapi.Message{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("thanks")}},
+	settled.Items = append(settled.Items,
+		responsesAssistantItem("got:contents"),
+		responsesToolCallItem("toolu_02SECOND", "Read", `{"file_path":"y"}`),
+		responsesToolResultItem("toolu_02SECOND", "Read", "more"),
+		responsesUserItem("thanks"),
 	)
 	next, err := eng.Open(context.Background(), settled)
 	if err != nil {
@@ -603,14 +597,10 @@ func TestToolLoop_SequentialCallsPreserveFullHistory(t *testing.T) {
 		Route:      aipapi.RouteIntent{Selector: "anthropic/sonnet"},
 		Tools:      toolCatalogueTwo(),
 		ToolChoice: aipapi.ToolChoice{Mode: aipapi.ToolChoiceAuto},
-		Messages: append(append([]aipapi.Message(nil), first.Messages...),
-			aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-				aipapi.TextPart("got:contents"),
-				{Kind: aipapi.PartJSON, ToolCallID: "toolu_02SECOND", ToolName: "Bash", Content: json.RawMessage(`{"file_path":"z"}`)},
-			}},
-			aipapi.Message{Role: aipapi.RoleTool, Parts: []aipapi.Part{
-				{Kind: aipapi.PartToolResult, ToolCallID: "toolu_02SECOND", Content: json.RawMessage(`"ok"`)},
-			}},
+		Items: append(append([]aipapi.Item(nil), first.Items...),
+			responsesAssistantItem("got:contents"),
+			responsesToolCallItem("toolu_02SECOND", "Bash", `{"file_path":"z"}`),
+			responsesToolResultItem("toolu_02SECOND", "Bash", "ok"),
 		),
 	}
 	resumed, err := eng.Open(context.Background(), &second)
@@ -639,106 +629,75 @@ func TestToolLoop_SequentialCallsPreserveFullHistory(t *testing.T) {
 func TestToolLoop_InterveningUserTextNeverSilentlyDrops(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
-		name     string
-		messages []aipapi.Message
+		name  string
+		items []aipapi.Item
 	}{
 		{
-			name: "separate message before the result",
-			messages: []aipapi.Message{
-				{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("read the file")}},
-				{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-					aipapi.TextPart("let me look"),
-					{Kind: aipapi.PartJSON, ToolCallID: "toolu_01ABC", ToolName: "Read", Content: json.RawMessage(`{"file_path":"x"}`)},
-				}},
-				{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("also check this")}},
-				{Role: aipapi.RoleTool, Parts: []aipapi.Part{
-					{Kind: aipapi.PartToolResult, ToolCallID: "toolu_01ABC", Content: json.RawMessage(`"contents"`)},
-				}},
+			name: "separate item before the result",
+			items: []aipapi.Item{
+				responsesUserItem("read the file"),
+				responsesAssistantItem("let me look"),
+				responsesToolCallItem("toolu_01ABC", "Read", `{"file_path":"x"}`),
+				responsesUserItem("also check this"),
+				responsesToolResultItem("toolu_01ABC", "Read", "contents"),
 			},
 		},
 		{
-			name: "same message as the result",
-			messages: []aipapi.Message{
-				{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("read the file")}},
-				{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-					aipapi.TextPart("let me look"),
-					{Kind: aipapi.PartJSON, ToolCallID: "toolu_01ABC", ToolName: "Read", Content: json.RawMessage(`{"file_path":"x"}`)},
-				}},
-				{Role: aipapi.RoleUser, Parts: []aipapi.Part{
-					aipapi.TextPart("also check this"),
-					{Kind: aipapi.PartToolResult, ToolCallID: "toolu_01ABC", Content: json.RawMessage(`"contents"`)},
-				}},
+			name: "assistant text after the call",
+			items: []aipapi.Item{
+				responsesUserItem("read the file"),
+				responsesAssistantItem("let me look"),
+				responsesToolCallItem("toolu_01ABC", "Read", `{"file_path":"x"}`),
+				responsesAssistantItem("also check this"),
+				responsesToolResultItem("toolu_01ABC", "Read", "contents"),
 			},
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			parked := toolEngine(t, "")
-			defer func() { _ = parked.Close(context.Background()) }()
-			openAndPark(t, parked, chatToolCallCall("read the file"))
-
-			// A prompt-echo engine proves the replay carried the intervening text.
-			eng := toolEngine(t, "echo_prompt")
+			eng := toolEngine(t, "")
 			defer func() { _ = eng.Close(context.Background()) }()
+			openAndPark(t, eng, chatToolCallCall("read the file"))
+
 			call := &aipapi.Call{
 				ID:         "mixed",
 				Route:      aipapi.RouteIntent{Selector: "anthropic/sonnet"},
 				Tools:      chatToolCallCall("x").Tools,
 				ToolChoice: aipapi.ToolChoice{Mode: aipapi.ToolChoiceAuto},
-				Messages:   tc.messages,
+				Items:      tc.items,
 			}
 			stream, err := eng.Open(context.Background(), call)
-			if err != nil {
-				t.Fatal(err)
+			if err == nil {
+				_ = stream.Close()
+				t.Fatal("intervening content released the parked turn")
 			}
-			events, err := drainEvents(t, stream)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var transcript strings.Builder
-			sawReplay := false
-			for _, event := range events {
-				if event.Kind == aipapi.EventWarning && event.WarningCode == "continuation_replayed" {
-					sawReplay = true
-				}
-				if event.Kind == aipapi.EventTextDelta {
-					transcript.WriteString(event.Delta)
-				}
-			}
-			if !sawReplay {
-				t.Fatalf("missing continuation_replayed warning: %v", eventKindsOf(events))
-			}
-			if !strings.Contains(transcript.String(), "also check this") {
-				t.Fatalf("intervening text was dropped: %q", transcript.String())
+			if code := terminalCode(t, err); !strings.Contains(code, bridge.CodeContinuationMismatch) {
+				t.Fatalf("intervening refusal=%s", code)
 			}
 			// The parked native turn was not released.
-			if _, err := parked.sessions.Lookup("toolu_01ABC", ""); err != nil {
+			if _, err := eng.sessions.Lookup("toolu_01ABC", ""); err != nil {
 				t.Fatalf("the parked call must stay pending: %v", err)
 			}
 		})
 	}
 }
 
-func TestToolLoop_ChangedCommittedRoleRefuses(t *testing.T) {
+func TestToolLoop_MissingCommittedTextRefuses(t *testing.T) {
 	t.Parallel()
 	eng := toolEngine(t, "")
 	defer func() { _ = eng.Close(context.Background()) }()
 	openAndPark(t, eng, chatToolCallCall("read the file"))
 
 	call := &aipapi.Call{
-		ID:         "wrong-role",
+		ID:         "missing-text",
 		Route:      aipapi.RouteIntent{Selector: "anthropic/sonnet"},
 		Tools:      chatToolCallCall("x").Tools,
 		ToolChoice: aipapi.ToolChoice{Mode: aipapi.ToolChoiceAuto},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("read the file")}},
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{
-				{Kind: aipapi.PartJSON, ToolCallID: "toolu_01ABC", ToolName: "Read", Content: json.RawMessage(`{"file_path":"x"}`)},
-			}},
-			{Role: aipapi.RoleTool, Parts: []aipapi.Part{
-				{Kind: aipapi.PartToolResult, ToolCallID: "toolu_01ABC", Content: json.RawMessage(`"contents"`)},
-			}},
+		Items: []aipapi.Item{
+			responsesUserItem("read the file"),
+			responsesToolCallItem("toolu_01ABC", "Read", `{"file_path":"x"}`),
+			responsesToolResultItem("toolu_01ABC", "Read", "contents"),
 		},
 	}
 	_, err := eng.Open(context.Background(), call)
@@ -776,18 +735,14 @@ func TestToolLoop_ChangedPriorResultRefuses(t *testing.T) {
 		Route:      aipapi.RouteIntent{Selector: "anthropic/sonnet"},
 		Tools:      toolCatalogueTwo(),
 		ToolChoice: aipapi.ToolChoice{Mode: aipapi.ToolChoiceAuto},
-		Messages: append(append([]aipapi.Message(nil), first.Messages...),
-			aipapi.Message{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-				aipapi.TextPart("got:contents"),
-				{Kind: aipapi.PartJSON, ToolCallID: "toolu_02SECOND", ToolName: "Bash", Content: json.RawMessage(`{"file_path":"z"}`)},
-			}},
-			aipapi.Message{Role: aipapi.RoleTool, Parts: []aipapi.Part{
-				{Kind: aipapi.PartToolResult, ToolCallID: "toolu_02SECOND", Content: json.RawMessage(`"ok"`)},
-			}},
+		Items: append(append([]aipapi.Item(nil), first.Items...),
+			responsesAssistantItem("got:contents"),
+			responsesToolCallItem("toolu_02SECOND", "Bash", `{"file_path":"z"}`),
+			responsesToolResultItem("toolu_02SECOND", "Bash", "ok"),
 		),
 	}
 	// Replace the first completed result with tampered content.
-	tampered.Messages[2].Parts[0].Content = json.RawMessage(`"TAMPERED"`)
+	tampered.Items[3].ToolResult.Output = "TAMPERED"
 	_, err = eng.Open(context.Background(), &tampered)
 	var terminal backendplugin.TerminalError
 	if !errors.As(err, &terminal) || !strings.Contains(terminal.TerminalPluginError().Message, "continuation_mismatch") {
@@ -828,31 +783,22 @@ func TestToolLoop_DuplicateCommittedCallRefuses(t *testing.T) {
 	defer func() { _ = eng.Close(context.Background()) }()
 	openAndPark(t, eng, chatToolCallCall("read the file"))
 
-	// The same opaque call id appears in two assistant messages. Canonical
-	// validation accepts the message-based request, so the connector must refuse
-	// it before releasing; otherwise the text between the occurrences disappears.
+	// The same opaque call id appears in two tool-call items. The connector
+	// must refuse it before releasing; otherwise the text between the
+	// occurrences could move visible content.
 	call := &aipapi.Call{
 		ID:         "duplicate-call",
 		Route:      aipapi.RouteIntent{Selector: "anthropic/sonnet"},
 		Tools:      chatToolCallCall("x").Tools,
 		ToolChoice: aipapi.ToolChoice{Mode: aipapi.ToolChoiceAuto},
-		Messages: []aipapi.Message{
-			{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("read the file")}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-				aipapi.TextPart("let me look"),
-				{Kind: aipapi.PartJSON, ToolCallID: "toolu_01ABC", ToolName: "Read", Content: json.RawMessage(`{"file_path":"x"}`)},
-			}},
-			{Role: aipapi.RoleAssistant, Parts: []aipapi.Part{
-				aipapi.TextPart("INJECTED-VISIBLE-TEXT"),
-				{Kind: aipapi.PartJSON, ToolCallID: "toolu_01ABC", ToolName: "Read", Content: json.RawMessage(`{"file_path":"x"}`)},
-			}},
-			{Role: aipapi.RoleTool, Parts: []aipapi.Part{
-				{Kind: aipapi.PartToolResult, ToolCallID: "toolu_01ABC", Content: json.RawMessage(`"contents"`)},
-			}},
+		Items: []aipapi.Item{
+			responsesUserItem("read the file"),
+			responsesAssistantItem("let me look"),
+			responsesToolCallItem("toolu_01ABC", "Read", `{"file_path":"x"}`),
+			responsesAssistantItem("INJECTED-VISIBLE-TEXT"),
+			responsesToolCallItem("toolu_01ABC", "Read", `{"file_path":"x"}`),
+			responsesToolResultItem("toolu_01ABC", "Read", "contents"),
 		},
-	}
-	if err := call.Validate(); err != nil {
-		t.Fatalf("canonical validation rejected the fixture: %v", err)
 	}
 	_, err := eng.Open(context.Background(), call)
 	var terminal backendplugin.TerminalError

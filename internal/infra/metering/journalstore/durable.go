@@ -751,10 +751,7 @@ func (s *DurableStore) Append(ctx context.Context, fact metering.Fact) error {
 	if err := fact.Validate(); err != nil {
 		return fmt.Errorf("metering/journalstore: %w", err)
 	}
-	cloned, err := cloneFact(fact)
-	if err != nil {
-		return err
-	}
+	cloned := cloneFact(fact)
 	if cloned.RecordedAt.IsZero() {
 		cloned.RecordedAt = s.now().UTC()
 	}

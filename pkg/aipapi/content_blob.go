@@ -9,6 +9,7 @@ import (
 	"math"
 	"reflect"
 	"strings"
+	"unsafe"
 
 	"github.com/aiproxer/aiproxer/pkg/jsoncodec"
 )
@@ -195,11 +196,24 @@ func blobLen[T ~string | ~[]byte](inline T, b *ContentBlob) int64 {
 	return int64(len(inline))
 }
 
-func blobSHA256[T ~string | ~[]byte](inline T, b *ContentBlob) [32]byte {
+// blobSHA256String hashes inline through a read-only alias of its bytes
+// instead of copying the payload with []byte(inline). Sum256 reads the alias
+// synchronously and retains nothing.
+func blobSHA256String(inline string, b *ContentBlob) [32]byte {
 	if b != nil {
 		return b.SHA256()
 	}
-	return sha256.Sum256([]byte(inline))
+	if len(inline) == 0 {
+		return sha256.Sum256(nil)
+	}
+	return sha256.Sum256(unsafe.Slice(unsafe.StringData(inline), len(inline)))
+}
+
+func blobSHA256Bytes(inline []byte, b *ContentBlob) [32]byte {
+	if b != nil {
+		return b.SHA256()
+	}
+	return sha256.Sum256(inline)
 }
 
 func openTextBlob(inline string, b *ContentBlob) (io.ReadCloser, error) {
@@ -268,7 +282,7 @@ func (out *Call) materializeBlobs() error {
 func (p Part) TextLen() int64 { return blobLen(p.Text, p.TextBlob) }
 
 // TextSHA256 returns the SHA-256 digest of the logical Text field.
-func (p Part) TextSHA256() [32]byte { return blobSHA256(p.Text, p.TextBlob) }
+func (p Part) TextSHA256() [32]byte { return blobSHA256String(p.Text, p.TextBlob) }
 
 // OpenText opens the logical Text field at byte zero. The caller must close it.
 func (p Part) OpenText() (io.ReadCloser, error) {
@@ -279,7 +293,7 @@ func (p Part) OpenText() (io.ReadCloser, error) {
 func (p Part) ContentLen() int64 { return blobLen(p.Content, p.ContentBlob) }
 
 // ContentSHA256 returns the SHA-256 digest of the logical Content field.
-func (p Part) ContentSHA256() [32]byte { return blobSHA256(p.Content, p.ContentBlob) }
+func (p Part) ContentSHA256() [32]byte { return blobSHA256Bytes(p.Content, p.ContentBlob) }
 
 // OpenContent opens the logical Content field at byte zero. The caller must close it.
 func (p Part) OpenContent() (io.ReadCloser, error) {
@@ -303,7 +317,7 @@ func (p *Part) checkBlobs() (string, error) {
 func (cp ContentPart) TextLen() int64 { return blobLen(cp.Text, cp.TextBlob) }
 
 // TextSHA256 returns the SHA-256 digest of the logical Text field.
-func (cp ContentPart) TextSHA256() [32]byte { return blobSHA256(cp.Text, cp.TextBlob) }
+func (cp ContentPart) TextSHA256() [32]byte { return blobSHA256String(cp.Text, cp.TextBlob) }
 
 // OpenText opens the logical Text field at byte zero. The caller must close it.
 func (cp ContentPart) OpenText() (io.ReadCloser, error) {
@@ -314,7 +328,7 @@ func (cp ContentPart) OpenText() (io.ReadCloser, error) {
 func (cp ContentPart) RefusalLen() int64 { return blobLen(cp.Refusal, cp.RefusalBlob) }
 
 // RefusalSHA256 returns the SHA-256 digest of the logical Refusal field.
-func (cp ContentPart) RefusalSHA256() [32]byte { return blobSHA256(cp.Refusal, cp.RefusalBlob) }
+func (cp ContentPart) RefusalSHA256() [32]byte { return blobSHA256String(cp.Refusal, cp.RefusalBlob) }
 
 // OpenRefusal opens the logical Refusal field at byte zero. The caller must close it.
 func (cp ContentPart) OpenRefusal() (io.ReadCloser, error) {
@@ -325,7 +339,9 @@ func (cp ContentPart) OpenRefusal() (io.ReadCloser, error) {
 func (cp ContentPart) FileDataLen() int64 { return blobLen(cp.FileData, cp.FileDataBlob) }
 
 // FileDataSHA256 returns the SHA-256 digest of the logical FileData field.
-func (cp ContentPart) FileDataSHA256() [32]byte { return blobSHA256(cp.FileData, cp.FileDataBlob) }
+func (cp ContentPart) FileDataSHA256() [32]byte {
+	return blobSHA256String(cp.FileData, cp.FileDataBlob)
+}
 
 // OpenFileData opens the logical FileData field at byte zero. The caller must close it.
 func (cp ContentPart) OpenFileData() (io.ReadCloser, error) {
@@ -352,7 +368,7 @@ func (cp *ContentPart) checkBlobs() (string, error) {
 func (tr ToolResultItem) OutputLen() int64 { return blobLen(tr.Output, tr.OutputBlob) }
 
 // OutputSHA256 returns the SHA-256 digest of the logical Output field.
-func (tr ToolResultItem) OutputSHA256() [32]byte { return blobSHA256(tr.Output, tr.OutputBlob) }
+func (tr ToolResultItem) OutputSHA256() [32]byte { return blobSHA256String(tr.Output, tr.OutputBlob) }
 
 // OpenOutput opens the logical Output field at byte zero. The caller must close it.
 func (tr ToolResultItem) OpenOutput() (io.ReadCloser, error) {
@@ -366,7 +382,7 @@ func (tr ToolResultItem) CustomOutputLen() int64 {
 
 // CustomOutputSHA256 returns the SHA-256 digest of the logical CustomOutput field.
 func (tr ToolResultItem) CustomOutputSHA256() [32]byte {
-	return blobSHA256(tr.CustomOutput, tr.CustomOutputBlob)
+	return blobSHA256Bytes(tr.CustomOutput, tr.CustomOutputBlob)
 }
 
 // OpenCustomOutput opens the logical CustomOutput field at byte zero. The caller must close it.

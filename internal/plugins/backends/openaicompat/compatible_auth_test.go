@@ -31,7 +31,7 @@ func TestCompatibleNoAuth_omitsAuthorizationHeader(t *testing.T) {
 		ResolveFlavor:      func(aipapi.Call) openaicompat.Flavor { return openaicompat.FlavorChat },
 	})
 	call := aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "hi"}}}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 		Invocation: aipapi.Invocation{
 			Operation:     aipapi.OperationOpenAIChatCompletions,
 			DeliveryMode:  aipapi.DeliveryModeNonStreaming,
@@ -72,7 +72,7 @@ func TestCompatibleCredential_poolSnapshotNeverContainsSecrets(t *testing.T) {
 	}
 	// Force a config-error style projection by opening against unreachable host and checking error text.
 	es, err := be.Open(context.Background(), aipapi.Call{
-		Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{{Kind: aipapi.PartText, Text: "hi"}}}},
+		Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, ID: "m1", Status: aipapi.ItemStatusCompleted, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "hi"}}}},
 		Invocation: aipapi.Invocation{
 			Operation:     aipapi.OperationOpenAIChatCompletions,
 			DeliveryMode:  aipapi.DeliveryModeNonStreaming,

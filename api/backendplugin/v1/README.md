@@ -72,6 +72,17 @@ an exhaustive omission decides Unsupported; anything else stays Unknown.
 Model-agnostic Resolve calls leave the field absent, and unnegotiated peers
 never send or trust it.
 
+The 2601-10 wire clean break deleted `Invocation.messages` (field 8) and
+`Invocation.item_authority` (field 16) and blob plane
+`INVOCATION_BLOB_PLANE_MESSAGE` (2); each number and name is reserved in
+`backend.proto` and must never be reused. Only protocol major 2 is
+supported: a major-1 (or 0, or >= 3) offer is incompatible
+(`ErrIncompatibleMajor`) and is rejected before any `Configure` call.
+`InvocationToolResult.raw_output` (field 5) is additive, usable only after
+protocol minor 13 negotiation with the `raw_tool_result_v1` feature;
+unnegotiated peers must refuse raw output with the typed
+`ErrRawOutputCarrierUnsupported` error, never a silent downgrade to text.
+
 `Invocation.blobs` and `ExecuteClientFrame.blob_chunk` are additive
 protocol-minor-12 fields gated by `streaming_blobs_v1`. A negotiated host sends
 the start frame with bounded descriptors instead of materialized payloads, then

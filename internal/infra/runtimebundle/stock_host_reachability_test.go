@@ -735,8 +735,8 @@ plugins:
 	captured := capturedCall.Load()
 	require.NotNil(t, captured)
 
-	for _, msg := range captured.Messages {
-		for _, part := range msg.Parts {
+	for _, item := range aipapi.NormalizedItems(*captured) {
+		for _, part := range item.Content {
 			if strings.Contains(part.Text, "never-backend-tagged-part") {
 				t.Fatalf("projected backend call still contains never-backend tagged turn: %q", part.Text)
 			}
@@ -744,12 +744,21 @@ plugins:
 	}
 
 	hasSteering := false
-	for _, msgList := range [][]aipapi.Message{captured.Instructions, captured.Messages} {
+	for _, msgList := range [][]aipapi.Message{captured.Instructions} {
 		for _, msg := range msgList {
 			for _, part := range msg.Parts {
 				if strings.Contains(part.Text, steeringText) {
 					hasSteering = true
 					break
+				}
+			}
+		}
+	}
+	if !hasSteering {
+		for _, item := range aipapi.NormalizedItems(*captured) {
+			for _, part := range item.Content {
+				if strings.Contains(part.Text, steeringText) {
+					hasSteering = true
 				}
 			}
 		}

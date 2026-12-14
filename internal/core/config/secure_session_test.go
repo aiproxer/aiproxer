@@ -444,3 +444,68 @@ secure_session:
 		t.Fatalf("store: %q", cfg.SecureSession.Store)
 	}
 }
+
+func TestValidate_secureSession_streamRecording(t *testing.T) {
+	t.Parallel()
+	base := func() *config.Config {
+		return &config.Config{
+			Plugins: secureSessionBaselinePlugins(),
+			SecureSession: config.SecureSessionConfig{
+				Enabled:             config.BoolPtr(true),
+				Store:               "memory",
+				TokenFingerprintKey: strings.Repeat("k", 32),
+			},
+		}
+	}
+
+	t.Run("default is boundary", func(t *testing.T) {
+		t.Parallel()
+		cfg := base()
+		if err := config.Validate(cfg); err != nil {
+			t.Fatal(err)
+		}
+		if cfg.SecureSession.StreamRecording != "boundary" {
+			t.Fatalf("normalized StreamRecording = %q, want boundary", cfg.SecureSession.StreamRecording)
+		}
+		if got := config.EffectiveSecureSessionStreamRecording(cfg.SecureSession); got != "boundary" {
+			t.Fatalf("effective = %q, want boundary", got)
+		}
+	})
+
+	t.Run("per_delta accepted", func(t *testing.T) {
+		t.Parallel()
+		cfg := base()
+		cfg.SecureSession.StreamRecording = "PER_DELTA"
+		if err := config.Validate(cfg); err != nil {
+			t.Fatal(err)
+		}
+		if got := config.EffectiveSecureSessionStreamRecording(cfg.SecureSession); got != "per_delta" {
+			t.Fatalf("effective = %q, want per_delta", got)
+		}
+	})
+
+	t.Run("invalid rejected", func(t *testing.T) {
+		t.Parallel()
+		cfg := base()
+		cfg.SecureSession.StreamRecording = "sometimes"
+		err := config.Validate(cfg)
+		if err == nil || !strings.Contains(err.Error(), "stream_recording") {
+			t.Fatalf("want stream_recording rejection, got %v", err)
+		}
+	})
+}
+
+func TestEffectiveSecureSessionStreamRecording_defensive(t *testing.T) {
+	t.Parallel()
+	cases := map[string]string{
+		"":          "boundary",
+		"boundary":  "boundary",
+		"per_delta": "per_delta",
+		"junk":      "boundary",
+	}
+	for in, want := range cases {
+		if got := config.EffectiveSecureSessionStreamRecording(config.SecureSessionConfig{StreamRecording: in}); got != want {
+			t.Fatalf("Effective(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

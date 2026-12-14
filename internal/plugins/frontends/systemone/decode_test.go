@@ -19,7 +19,7 @@ func TestDecode_PreservesEvidenceAndQuestionOrder(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if call.Decision == nil || string(call.Decision.Evidence) != state || call.Invocation.Operation != aipapi.OperationDecisionEvaluate || call.Invocation.DeliveryMode != aipapi.DeliveryModeNonStreaming || call.Route.Selector != "decision:jev" || call.Messages != nil || call.Tools != nil {
+			if call.Decision == nil || string(call.Decision.Evidence) != state || call.Invocation.Operation != aipapi.OperationDecisionEvaluate || call.Invocation.DeliveryMode != aipapi.DeliveryModeNonStreaming || call.Route.Selector != "decision:jev" || call.Tools != nil {
 				t.Fatalf("decoded call = %+v", call)
 			}
 			qs := call.Decision.Questions

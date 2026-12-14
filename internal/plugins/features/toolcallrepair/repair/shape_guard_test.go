@@ -1,6 +1,7 @@
 package repair_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -174,6 +175,31 @@ func TestEngineRepairHonorsCacheLimitsAndLargeMaxArgs(t *testing.T) {
 			t.Fatalf("kind=%v reason=%q want pass under custom schema depth", out.Kind, out.ReasonCode)
 		}
 	})
+}
+
+// TestEngineRepairUnrepairableWithNormalizedName pins the repair tail: when
+// the repair pass changes nothing (enum mismatch on a correctly typed
+// scalar), the outcome is unrepairable even though the tool name was
+// normalized. Name normalization alone must not produce a rewrite when the
+// (unchanged) args still fail schema validation.
+func TestEngineRepairUnrepairableWithNormalizedName(t *testing.T) {
+	t.Parallel()
+	schema := json.RawMessage(`{"type":"object","properties":{"color":{"type":"string","enum":["red"]}},"additionalProperties":true}`)
+	args := []byte(`{"color":"blue"}`)
+	out, err := repair.NewEngine().Repair(repair.Input{
+		ToolName: "Get_Color",
+		ArgsJSON: args,
+		Catalog:  []aipapi.ToolDef{{Name: "get_color", Parameters: schema}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Kind != repair.OutcomeUnrepairable || out.ReasonCode != toolcall.ReasonUnrepairable {
+		t.Fatalf("kind=%v reason=%q want unrepairable/%q", out.Kind, out.ReasonCode, toolcall.ReasonUnrepairable)
+	}
+	if !bytes.Equal(out.ArgsJSON, args) {
+		t.Fatalf("ArgsJSON=%s want unchanged %s", out.ArgsJSON, args)
+	}
 }
 
 func TestSchemaPreflightRejectsBeforeMaterialize(t *testing.T) {

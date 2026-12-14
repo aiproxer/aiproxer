@@ -8,7 +8,6 @@ import (
 
 	"github.com/aiproxer/aiproxer/internal/core/conversationprojection"
 	"github.com/aiproxer/aiproxer/internal/core/diag"
-	"github.com/aiproxer/aiproxer/internal/core/metering/checkpoint"
 	"github.com/aiproxer/aiproxer/internal/jsonshape"
 	"github.com/aiproxer/aiproxer/internal/prefixreuse"
 	"github.com/aiproxer/aiproxer/pkg/aipapi"
@@ -85,12 +84,6 @@ func TestPrefixReuse_ProductionDerivedHitsUnifiedPublish(t *testing.T) {
 			require.NoError(t, err)
 			_, err = aipapi.Collect(ctx1, stream)
 			require.NoError(t, err)
-			// The production authorized-freeze entry point (the prefix
-			// fixture runs no counter service, so the open-attempt freeze
-			// is invoked at its real entry rather than through billing).
-			if _, err := f.e.freezeBillableWithLeafMemo(ctx1, prefixLegacyBillableCall(f.session)); err != nil {
-				t.Fatal(err)
-			}
 			// Item-authority freeze: the ordered-region sum is consumed only
 			// for item calls, so its leaves are harvested here.
 			if _, err := f.e.freezeBillableWithLeafMemo(ctx1, leafOrderedCall(f.session)); err != nil {
@@ -103,8 +96,6 @@ func TestPrefixReuse_ProductionDerivedHitsUnifiedPublish(t *testing.T) {
 			require.NotEmpty(t, sets, "production collectors harvested nothing on turn 1")
 			atomSet := findDerivedSet(sets, conversationprojection.AtomMemoFormat)
 			require.NotEmpty(t, atomSet, "no atom collector set harvested")
-			billableSet := findDerivedSet(sets, checkpoint.BillableLeafMemoFormat)
-			require.NotEmpty(t, billableSet, "no billable leaf collector set harvested")
 			orderedSet := findDerivedSet(sets, diag.OrderedLeafMemoFormat)
 			require.NotEmpty(t, orderedSet, "no ordered leaf collector set harvested")
 
@@ -126,12 +117,6 @@ func TestPrefixReuse_ProductionDerivedHitsUnifiedPublish(t *testing.T) {
 			require.True(t, ok, "turn-2 atom lookup missed production-staged identity")
 			require.Equal(t, atomItem.Values.Atom.Identity, gotAtom.Atom.Identity)
 
-			for i, item := range billableSet {
-				require.True(t, item.Values.HasLeaf, "harvested billable item %d carries no leaf", i)
-				got, ok := memo.ValuesFor(ctx2, prefixreuse.CurrentItemView{Index: i, Format: item.Format, Exact: item.Exact})
-				require.True(t, ok, "turn-2 billable lookup missed at %d", i)
-				require.Equal(t, item.Values.Leaf, got.Leaf)
-			}
 			for i, item := range orderedSet {
 				require.True(t, item.Values.HasLeaf, "harvested ordered item %d carries no leaf", i)
 				got, ok := memo.ValuesFor(ctx2, prefixreuse.CurrentItemView{Index: i, Format: item.Format, Exact: item.Exact})
@@ -140,20 +125,15 @@ func TestPrefixReuse_ProductionDerivedHitsUnifiedPublish(t *testing.T) {
 			}
 
 			// Mutated input must miss even though the slot exists.
-			mutated := append([]byte(nil), billableSet[0].Exact...)
+			mutated := append([]byte(nil), orderedSet[0].Exact...)
 			mutated[len(mutated)-1] ^= 0xff
-			_, ok = memo.ValuesFor(ctx2, prefixreuse.CurrentItemView{Index: 0, Format: checkpoint.BillableLeafMemoFormat, Exact: mutated})
-			require.False(t, ok, "mutated billable frame hit a staged leaf")
+			_, ok = memo.ValuesFor(ctx2, prefixreuse.CurrentItemView{Index: 0, Format: diag.OrderedLeafMemoFormat, Exact: mutated})
+			require.False(t, ok, "mutated ordered frame hit a staged leaf")
 
-			// Memo freeze stays bit-identical to the cold freeze.
-			bm, om, releaseMemos, ok := prefixMeteringLeafMemos(ctx2)
+			// Memo ordered sum stays bit-identical to the cold sum.
+			_, om, releaseMemos, ok := prefixMeteringLeafMemos(ctx2)
 			require.True(t, ok, "turn-2 metering memos refused")
 			defer releaseMemos()
-			gotFreeze, err := checkpoint.FreezeBillableWithMemo(prefixLegacyBillableCall(f.session), bm)
-			require.NoError(t, err)
-			wantFreeze, err := checkpoint.FreezeBillable(prefixLegacyBillableCall(f.session))
-			require.NoError(t, err)
-			require.Equal(t, wantFreeze, gotFreeze)
 			gotSum, ok := diag.OrderedMeteringSumWithMemo(leafOrderedCall(f.session).Items, "", om)
 			require.True(t, ok, "memo ordered sum failed")
 			wantSum, ok := diag.OrderedMeteringSum(leafOrderedCall(f.session).Items, "")

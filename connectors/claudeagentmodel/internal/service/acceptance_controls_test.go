@@ -16,7 +16,6 @@ import (
 // matching the legacy branch, instead of silently dropping them.
 func TestAcceptance_ItemAuthorityInstructionsLandInSystemPrompt(t *testing.T) {
 	call := textCall("anthropic/sonnet")
-	call.Messages = nil
 	call.Instructions = []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("gemini system instruction")}}}
 	call.Items = []aipapi.Item{responsesUserItem("hello")}
 
@@ -32,35 +31,29 @@ func TestAcceptance_ItemAuthorityInstructionsLandInSystemPrompt(t *testing.T) {
 // #822: stock workers append instructions after the user message. Rejection or
 // hoisting them would respectively break the harness or reorder its history.
 func TestAcceptance_InlineInstructionsStayInTranscript(t *testing.T) {
-	for _, items := range []bool{false, true} {
-		call := textCall("anthropic/sonnet")
-		call.Instructions = []aipapi.Message{{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("top")}}}
-		call.Messages = append(call.Messages, aipapi.Message{Role: aipapi.RoleSystem, Parts: []aipapi.Part{aipapi.TextPart("worker")}})
-		if items {
-			// The folded item shape carries the instruction as a system item, so
-			// the envelope Instructions field stays empty; carrying both would
-			// represent the same instruction twice.
-			call.Instructions = nil
-			call.Items = []aipapi.Item{
-				{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleSystem, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "top"}}},
-				responsesUserItem("hello"),
-				{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleSystem, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "worker"}}},
-			}
-		}
-		system, prompt, warnings, err := buildTextPrompt(call)
-		if err != nil {
-			t.Fatalf("items=%v: %v", items, err)
-		}
-		if system != "top" || !strings.Contains(prompt, "[user]\nhello\n\n[system]\nworker") || warningIndex(warnings, "inline_instruction_degraded") < 0 {
-			t.Fatalf("items=%v system=%q prompt=%q warnings=%+v", items, system, prompt, warnings)
-		}
-		eng := testEngine(t, "")
-		eng.cfg.StrictSemantics = true
-		_, err = eng.Open(context.Background(), call)
-		_ = eng.Close(context.Background())
-		if !errors.Is(err, aipapi.ErrCapabilityReject) {
-			t.Fatalf("strict items=%v: %v", items, err)
-		}
+	call := textCall("anthropic/sonnet")
+	// The folded item shape carries the instruction as a system item, so
+	// the envelope Instructions field stays empty; carrying both would
+	// represent the same instruction twice.
+	call.Instructions = nil
+	call.Items = []aipapi.Item{
+		{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleSystem, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "top"}}},
+		responsesUserItem("hello"),
+		{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleSystem, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "worker"}}},
+	}
+	system, prompt, warnings, err := buildTextPrompt(call)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if system != "top" || !strings.Contains(prompt, "[user]\nhello\n\n[system]\nworker") || warningIndex(warnings, "inline_instruction_degraded") < 0 {
+		t.Fatalf("system=%q prompt=%q warnings=%+v", system, prompt, warnings)
+	}
+	eng := testEngine(t, "")
+	eng.cfg.StrictSemantics = true
+	_, err = eng.Open(context.Background(), call)
+	_ = eng.Close(context.Background())
+	if !errors.Is(err, aipapi.ErrCapabilityReject) {
+		t.Fatalf("strict: %v", err)
 	}
 }
 

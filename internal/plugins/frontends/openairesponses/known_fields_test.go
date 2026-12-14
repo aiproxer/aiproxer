@@ -67,7 +67,7 @@ func TestKnownRequestFields(t *testing.T) {
 		"metadata":             {Got: string(call.Extensions[appmetadata.Responses]), Want: `{"application":"responses-field-guard"}`},
 		"prompt_cache_key":     {Got: call.PromptCacheKey, Want: "responses-field-guard"},
 		"previous_response_id": {Got: decoded.previousResponseID, Want: "resp_guard_parent"},
-		"store":                {Got: string(call.Extensions[openaicontrols.ResponsesStore]), Want: "false"},
+		"store":                {Got: string(call.Extensions[openaicontrols.BestEffortResponsesStore]), Want: "false"},
 		"truncation":           {Got: string(call.Extensions[openaicontrols.ResponsesTruncation]), Want: `"auto"`},
 		"text": {
 			Got:  textControls{call.Options.Verbosity, string(call.Extensions[openrouterwire.ExtraBodyExtPrefix+"text"])},

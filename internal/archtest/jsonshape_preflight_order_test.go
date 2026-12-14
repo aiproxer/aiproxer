@@ -1,6 +1,7 @@
 package archtest
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -344,27 +345,99 @@ func TestResolveRouteHelperDoesNotParseTheBody(t *testing.T) {
 	}
 }
 
-// TestToolCallRepairMaterializeAfterPreflight requires parseOrderedJSON /
-// unmarshalSchemaJSON call sites (outside exempt helpers) to be preceded in the
-// same function by preflightArgsJSON or preflightSchemaJSON (source order only).
-// repairPreflightedArgsJSON is exempt: engine calls it only after args preflight
-// and schema cache compile. materializeFillValue re-parses trusted in-memory fills.
-func TestToolCallRepairMaterializeAfterPreflight(t *testing.T) {
+// TestToolCallRepairTrustedMaterializeAllowlist requires the unbounded
+// trusted materialization path (parseOrderedJSON over trustedJSONLimits) to
+// stay confined to materializeFillValue: every other materialization in the
+// repair package goes through a bounded walker that enforces shape limits
+// while building the DOM.
+func TestToolCallRepairTrustedMaterializeAllowlist(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
 	dir := filepath.Join(root, "internal", "plugins", "features", "toolcallrepair", "repair")
+	violations, err := repairTrustedMaterializeViolations(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, violation := range violations {
+		t.Fatal(violation)
+	}
+}
+
+// TestRepairTrustedMaterializeGuardrailDetectsUnboundedUse pins the
+// guardrail itself: parseOrderedJSON outside materializeFillValue and
+// trustedJSONLimits outside parseOrderedJSON must be reported, while the
+// trusted fill path itself passes.
+func TestRepairTrustedMaterializeGuardrailDetectsUnboundedUse(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	unboundedParse := `package repair
+
+func badMaterialize(args []byte) (any, error) {
+	return parseOrderedJSON(args)
+}
+`
+	unboundedLimits := `package repair
+
+func badLimits(args []byte) (any, error) {
+	_, _, err := walkJSON(nil, args, trustedJSONLimits, jsonWalkOrdered)
+	return nil, err
+}
+`
+	trusted := `package repair
+
+func materializeFillValue(data []byte) (any, error) {
+	return parseOrderedJSON(data)
+}
+
+func parseOrderedJSON(data []byte) (any, error) {
+	v, _, err := walkJSON(nil, data, trustedJSONLimits, jsonWalkOrdered)
+	return v, err
+}
+`
+	if err := os.WriteFile(filepath.Join(dir, "unbounded_parse.go"), []byte(unboundedParse), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "unbounded_limits.go"), []byte(unboundedLimits), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "trusted.go"), []byte(trusted), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	violations, err := repairTrustedMaterializeViolations(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(violations) != 2 {
+		t.Fatalf("violations=%v want exactly the unbounded parse and limits uses", violations)
+	}
+	joined := strings.Join(violations, "\n")
+	for _, want := range []string{"unbounded_parse.go:badMaterialize", "unbounded_limits.go:badLimits"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("violations=%v want %q", violations, want)
+		}
+	}
+}
+
+// repairTrustedMaterializeViolations enforces the allowlist for the one
+// unbounded materialization path: parseOrderedJSON may only be called from
+// materializeFillValue (which re-parses trusted in-memory fills), and
+// trustedJSONLimits may only be referenced from parseOrderedJSON itself.
+// Every other materialization goes through a bounded walker, so ordering
+// checks are unnecessary.
+func repairTrustedMaterializeViolations(dir string) ([]string, error) {
 	paths, err := filepath.Glob(filepath.Join(dir, "*.go"))
 	if err != nil {
-		t.Fatalf("glob: %v", err)
+		return nil, fmt.Errorf("glob: %w", err)
 	}
 	fset := token.NewFileSet()
+	var violations []string
 	for _, path := range paths {
 		if strings.HasSuffix(path, "_test.go") {
 			continue
 		}
 		f, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
 		if err != nil {
-			t.Fatalf("parse %s: %v", path, err)
+			return nil, fmt.Errorf("parse %s: %w", path, err)
 		}
 		for _, decl := range f.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
@@ -373,35 +446,25 @@ func TestToolCallRepairMaterializeAfterPreflight(t *testing.T) {
 			}
 			fname := fn.Name.Name
 			switch fname {
-			case "parseOrderedJSON", "unmarshalSchemaJSON", "materializeFillValue", "repairPreflightedArgsJSON":
+			case "parseOrderedJSON", "materializeFillValue":
 				continue
 			}
-			var preflightPos token.Pos
-			var materializeCalls []token.Pos
 			ast.Inspect(fn.Body, func(n ast.Node) bool {
-				call, ok := n.(*ast.CallExpr)
+				id, ok := n.(*ast.Ident)
 				if !ok {
 					return true
 				}
-				_, cname := qualifiedCall(call.Fun)
-				switch cname {
-				case "preflightArgsJSON", "preflightSchemaJSON":
-					if preflightPos == 0 {
-						preflightPos = call.Pos()
-					}
-				case "parseOrderedJSON", "unmarshalSchemaJSON":
-					materializeCalls = append(materializeCalls, call.Pos())
+				switch id.Name {
+				case "parseOrderedJSON":
+					violations = append(violations, fmt.Sprintf("%s:%s: parseOrderedJSON may only be called from materializeFillValue", filepath.Base(path), fname))
+				case "trustedJSONLimits":
+					violations = append(violations, fmt.Sprintf("%s:%s: trustedJSONLimits may only be referenced from parseOrderedJSON", filepath.Base(path), fname))
 				}
 				return true
 			})
-			for _, mp := range materializeCalls {
-				if preflightPos == 0 || preflightPos >= mp {
-					t.Fatalf("%s:%s: must call preflightArgsJSON/preflightSchemaJSON before materialize",
-						filepath.Base(path), fname)
-				}
-			}
 		}
 	}
+	return violations, nil
 }
 
 func qualifiedCall(fun ast.Expr) (pkg, name string) {

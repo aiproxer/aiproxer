@@ -17,7 +17,7 @@ func TestPreOutput_ClassifiedRetryable(t *testing.T) {
 	fake := &testkit.FakeService{Mode: testkit.ModeProcessExit}
 	inst, err := fake.Configure(context.Background(), backendplugin.ConfigureRequest{
 		InstanceID: "pre", FactoryKind: "fake",
-		Negotiation:   backendplugin.Negotiation{Compatible: true},
+		Negotiation:   backendplugin.Negotiation{Compatible: true, NegotiatedMajor: backendplugin.ProtocolMajorV2, PluginMajor: backendplugin.ProtocolMajorV2, EnabledFeatures: []string{backendplugin.FeatureOrderedItems}},
 		RuntimePolicy: backendplugin.RuntimePolicy{DisableTransportRetries: true},
 	})
 	if err != nil {
@@ -105,8 +105,9 @@ func TestCancel_ProviderVsTransport(t *testing.T) {
 		fake := &testkit.FakeService{Mode: testkit.ModeBlockedCancel}
 		neg := backendplugin.Negotiation{
 			Compatible:      true,
+			NegotiatedMajor: backendplugin.ProtocolMajorV2, PluginMajor: backendplugin.ProtocolMajorV2,
 			NegotiatedMinor: backendplugin.ProtocolMinorCancellationHandshake,
-			EnabledFeatures: []string{backendplugin.FeatureCancellationHandshake},
+			EnabledFeatures: []string{backendplugin.FeatureCancellationHandshake, backendplugin.FeatureOrderedItems},
 		}
 		inst, err := fake.Configure(context.Background(), backendplugin.ConfigureRequest{
 			InstanceID:    "cancel-transport",
@@ -137,8 +138,9 @@ func TestCancel_ProviderVsTransport(t *testing.T) {
 		inst := &fakeProviderCancelInstance{}
 		neg := backendplugin.Negotiation{
 			Compatible:      true,
+			NegotiatedMajor: backendplugin.ProtocolMajorV2, PluginMajor: backendplugin.ProtocolMajorV2,
 			NegotiatedMinor: backendplugin.ProtocolMinorCancellationHandshake,
-			EnabledFeatures: []string{backendplugin.FeatureCancellationHandshake},
+			EnabledFeatures: []string{backendplugin.FeatureCancellationHandshake, backendplugin.FeatureOrderedItems},
 		}
 		br := adapter.Build(inst, backendplugin.ResolvedProfile{}, adapter.Options{InstanceID: "cancel-provider", Negotiation: neg})
 		stream, err := openCandidate(context.Background(), br.Backend, testCall(), testCand())
@@ -158,7 +160,7 @@ func TestPostOutput_DiagnosticAndUsageDoNotCommit(t *testing.T) {
 	fake := &testkit.FakeService{Mode: testkit.ModeValid}
 	inst, err := fake.Configure(context.Background(), backendplugin.ConfigureRequest{
 		InstanceID: "diag", FactoryKind: "fake",
-		Negotiation:   backendplugin.Negotiation{Compatible: true},
+		Negotiation:   backendplugin.Negotiation{Compatible: true, NegotiatedMajor: backendplugin.ProtocolMajorV2, PluginMajor: backendplugin.ProtocolMajorV2, EnabledFeatures: []string{backendplugin.FeatureOrderedItems}},
 		RuntimePolicy: backendplugin.RuntimePolicy{DisableTransportRetries: true, MaxPendingEvents: 8},
 	})
 	if err != nil {

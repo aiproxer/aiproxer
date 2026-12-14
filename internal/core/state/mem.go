@@ -15,7 +15,7 @@ func NewMem(now func() time.Time) aipstate.Store {
 	if now == nil {
 		now = time.Now
 	}
-	return &memStore{now: now, data: make(map[memKey]entry)}
+	return &memStore{now: now, data: make(map[memKey]entry), sweepAfterPuts: memSweepPuts}
 }
 
 type memKey struct {
@@ -30,10 +30,24 @@ type entry struct {
 	deadline time.Time // zero means no TTL
 }
 
+// memSweepInterval bounds how long expired entries can outlive their
+// deadline when their key is never read again; Put sweeps opportunistically
+// once the interval has passed since the previous sweep. The sweep check
+// itself is sampled: checking the clock on every Put would break the
+// no-sample discipline of TTL-free writes, so it happens at most once per
+// memSweepPuts writes (reusing the deadline sample when the write has a TTL).
+const (
+	memSweepInterval = time.Minute
+	memSweepPuts     = 1024
+)
+
 type memStore struct {
-	mu   sync.Mutex
-	now  func() time.Time
-	data map[memKey]entry
+	mu             sync.Mutex
+	now            func() time.Time
+	data           map[memKey]entry
+	lastSweep      time.Time
+	putsSinceSweep int
+	sweepAfterPuts int
 }
 
 var _ aipstate.Store = (*memStore)(nil)
@@ -90,9 +104,34 @@ func (m *memStore) Put(ctx context.Context, scope aipstate.Scope, ns, key string
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	var now time.Time
+	sampled := false
+	if ttl > 0 {
+		now = m.now()
+		sampled = true
+	}
+	m.putsSinceSweep++
+	sweepAfter := m.sweepAfterPuts
+	if sweepAfter <= 0 {
+		sweepAfter = memSweepPuts
+	}
+	if m.putsSinceSweep >= sweepAfter {
+		m.putsSinceSweep = 0
+		if !sampled {
+			now = m.now()
+		}
+		if now.Sub(m.lastSweep) >= memSweepInterval {
+			for k, ent := range m.data {
+				if !ent.deadline.IsZero() && !now.Before(ent.deadline) {
+					delete(m.data, k)
+				}
+			}
+			m.lastSweep = now
+		}
+	}
 	ent := entry{value: enc}
 	if ttl > 0 {
-		ent.deadline = m.now().Add(ttl)
+		ent.deadline = now.Add(ttl)
 	}
 	m.data[memKey{scope: scope, part: part, ns: ns, key: key}] = ent
 	return nil

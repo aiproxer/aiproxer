@@ -30,6 +30,8 @@ type InventoryServerLimits struct {
 	MaxRequestBodyBytes    int64 `json:"max_request_body_bytes"`
 	MaxConcurrentDecodes   int   `json:"max_concurrent_decodes"`
 	MaxInflightDecodeBytes int64 `json:"max_inflight_decode_bytes"`
+	MaxDecodeWaiters       int   `json:"max_decode_waiters"`
+	MaxDecodeWaitMs        int64 `json:"max_decode_wait_ms"`
 	MaxPendingWireEvents   int   `json:"max_pending_wire_events"`
 }
 
@@ -67,6 +69,8 @@ func InventorySnapshotForConfig(
 			MaxRequestBodyBytes:    cfg.Server.EffectiveMaxRequestBodyBytesForBudget(),
 			MaxConcurrentDecodes:   cfg.Server.EffectiveMaxConcurrentDecodes(),
 			MaxInflightDecodeBytes: cfg.Server.EffectiveMaxInflightDecodeBytes(),
+			MaxDecodeWaiters:       cfg.Server.EffectiveMaxDecodeWaiters(),
+			MaxDecodeWaitMs:        cfg.Server.EffectiveMaxDecodeWait().Milliseconds(),
 			MaxPendingWireEvents:   cfg.Server.EffectiveMaxPendingWireEvents(),
 		},
 	}

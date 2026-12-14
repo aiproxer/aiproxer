@@ -23,7 +23,7 @@ func (m *memRecorder) Append(ctx context.Context, fact metering.Fact) error {
 func TestFactFromEgress_BackendAndFrontend(t *testing.T) {
 	t.Parallel()
 	beIn, err := checkpoint.CaptureBackendIngress(checkpoint.BackendIngressInput{
-		Call:         aipapi.Call{ID: "r1", Messages: []aipapi.Message{{Role: aipapi.RoleUser, Parts: []aipapi.Part{aipapi.TextPart("x")}}}},
+		Call:         aipapi.Call{ID: "r1", Items: []aipapi.Item{{Kind: aipapi.ItemKindMessage, Role: aipapi.RoleUser, Content: []aipapi.ContentPart{{Kind: aipapi.ContentPartText, Text: "x"}}}}},
 		AttemptID:    "att-1",
 		BLegID:       "b-1",
 		CheckpointID: "be-in",

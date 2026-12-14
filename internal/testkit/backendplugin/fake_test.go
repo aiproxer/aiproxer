@@ -27,7 +27,7 @@ func TestFake_ValidDescribeConfigure(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = backendplugin.NewGRPCServer(backendplugin.ProtocolOffer{
-		Major: 1, Minor: 0, DisableTransportRetries: true, Features: desc.Features,
+		Major: desc.ProtocolMajor, Minor: desc.ProtocolMinor, DisableTransportRetries: true, Features: desc.Features,
 	}, svc)
 	rep := conformance.Run(context.Background(), svc)
 	if !rep.Ok() {

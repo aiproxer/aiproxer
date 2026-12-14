@@ -33,7 +33,7 @@ func StageFakeEconomicsV2(tb testing.TB) (pluginRoot string) {
   "build_id":"test",
   "executable":%q,
   "sha256":%q,
-  "protocol_major":1,
+  "protocol_major":2,
   "protocol_min_minor":0,
   "protocol_max_minor":10,
   "platforms":[{"os":%q,"arch":%q}],
